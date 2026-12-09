@@ -321,6 +321,30 @@ inline float LampAlpha(float alpha, float size, float dist) {
     return std::min(1.0f, alpha + std::max(size, 0.0f) / (2.0f * std::max(dist, 1e-4f)));
 }
 
+// ---- shadows from see-through things (shadow_tint.okayshader; round 11) ----
+/// What a see-through surface lets through of a light that crosses it once, per colour channel, as the shadow tint pass
+/// draws it: `add` + `mul` x the surface's picture (white without one). Our own rule, from two ends that are fixed:
+///   * an alpha-blended surface of opacity a hides the share a of what is behind it and shows its own colour c there, so
+///     a white one lets 1 - a through (half see-through: a shadow half as dark); a coloured one also filters what passes
+///     by its colour in proportion to its opacity: (1 - a) x mix(1, c, a). a = 0 casts nothing, a = 1 a full shadow;
+///   * glass (`transmission` t, 0..1) passes its base colour's share of the light that is not reflected at the surface
+///     (Fresnel at normal incidence, F0 = ((ior - 1) / (ior + 1))^2) and not absorbed on the way through `thickness`
+///     metres (Beer-Lambert, VolumeTransmittance): (1 - F0) x c x absorb, behind the share a that the surface covers.
+/// Between the two by t. A closed shape is crossed twice (in and out): the pass multiplies both crossings.
+inline void ShadowTransmittance(const float color[3], float alpha, float transmission, float ior, const float attenuationColor[3],
+                                float attenuationDistance, float thickness, float add[3], float mul[3]) {
+    const float a = std::min(1.0f, std::max(alpha, 0.0f));
+    const float t = std::min(1.0f, std::max(transmission, 0.0f));
+    const float n = std::max(ior, 1.0f);
+    const float f0 = ((n - 1.0f) / (n + 1.0f)) * ((n - 1.0f) / (n + 1.0f));
+    for (int k = 0; k < 3; ++k) {
+        const float c = std::min(1.0f, std::max(color[k], 0.0f));
+        const float glass = a * (1.0f - f0) * c * VolumeTransmittance(attenuationColor[k], attenuationDistance, std::max(thickness, 0.0f));
+        add[k] = (1.0f - a) * (1.0f - a) * (1.0f - t) + (1.0f - a) * t;
+        mul[k] = (1.0f - a) * a * c * (1.0f - t) + glass * t;
+    }
+}
+
 } // namespace pbr
 } // namespace okr
 } // namespace okay

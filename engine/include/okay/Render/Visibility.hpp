@@ -57,6 +57,9 @@ struct Frame {
     /// ShadowCasterAnyView without the cast-shadows switch: every opaque mesh object rays can see (OkayRenderer's ray
     /// tracing: an object that casts no shadow still shows in reflections).
     const Mesh* OpaqueAnyView(const GameObject* go, const GameObject* ignore, const MeshRenderer** mrOut = nullptr) const;
+    /// OpaqueAnyView without the alpha test: every solid (not wireframe) mesh object, see-through or not (OkayRenderer's
+    /// shadow tint pass picks the see-through casters from these).
+    const Mesh* SolidAnyView(const GameObject* go, const GameObject* ignore, const MeshRenderer** mrOut = nullptr) const;
     /// False when this camera should not draw the object (mask, frustum, occlusion, LOD).
     bool Visible(const GameObject* go) const;
     /// LOD (or display) mesh for a visible object. Null when not visible.

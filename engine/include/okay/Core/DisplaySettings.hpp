@@ -52,6 +52,9 @@ enum class RendererSwitch : int {
     // Round 10: the particles (ParticleSystem::lighting / softness choose per system; these allow it).
     ParticleLighting,     ///< particles take the scene's light and the sun's shadow (OKAY_PARTICLE_LIGHTING)
     SoftParticles,        ///< particles fade where they meet a surface instead of a hard line (OKAY_SOFT_PARTICLES)
+    // Round 11: shadows from see-through objects, and depth in flat surfaces (MeshRenderer::heightMap).
+    SeeThroughShadows,    ///< see-through and glass objects cast partial, tinted shadows (OKAY_SEETHROUGH_SHADOWS)
+    Relief,               ///< surfaces with a height picture show real depth (parallax occlusion mapping) (OKAY_RELIEF)
     Count
 };
 constexpr int kRendererSwitches = (int)RendererSwitch::Count;

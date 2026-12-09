@@ -55,18 +55,21 @@ constexpr std::uint16_t kLocalViewBase = 4;
 static_assert(ShadowPlan::kMaxLocalTilesAll == 64, "SceneRenderer::m_localKey holds one key per local tile");
 // Views (okay_renderer.md, "Views"): 0..3 the sun's cascades; 4..67 the local lights' shadow tiles (up to 8 x 8), of which a
 // ray-traced frame gives the last two to the GI probes, four before them to the fog's cascades and two before those to the
-// water's traced reflections (its normals, then its mirror rays); 68 the ray-traced results' smoothing (compute, before the
-// view's draws) and the opaque scene's distances drawn before the colour pass, 69 the screen shadows from them (contact
-// shadows; gtao.okayshader MODE 3) and 70 their temporal smoothing (MODE 4); 71..73 the clouds' three passes (Sky.hpp);
-// 74 the colour pass; 75..79 the opaque frame copied for the see-through items; 80 the water's distance picture (when 68
-// did not draw it); 81 the caustics (Water.hpp; the FFT ocean's dispatches go in view 0, before both); 82 the see-through
-// items and the water; 83 the linear depth; 84 on the screen effects and the post chain; 120 the probe captures' face copy
-// (ReflectionProbes.cpp); the occluder, present and read-back views at the end.
-constexpr std::uint16_t kEarlyDistView = kLocalViewBase + ShadowPlan::kMaxLocalTilesAll;   // 68: after up to 64 local tiles
-constexpr std::uint16_t kScreenShadowView = kEarlyDistView + 1;                            // 69
-constexpr std::uint16_t kScreenShadowHistView = kEarlyDistView + 2;                        // 70
-constexpr std::uint16_t kSkyViewBase = kEarlyDistView + 3;   // 71: the clouds' three passes (Sky.hpp)
-constexpr std::uint16_t kColorView = kSkyViewBase + 3;     // 74
+// water's traced reflections (its normals, then its mirror rays); 68 and 69 the shadow tint maps (round 11: the sun's, the
+// local lights'; after every depth view, whose depths they compare with); 70 the ray-traced results' smoothing (compute,
+// before the view's draws) and the opaque scene's distances drawn before the colour pass, 71 the screen shadows from them
+// (contact shadows; gtao.okayshader MODE 3) and 72 their temporal smoothing (MODE 4); 73..75 the clouds' three passes
+// (Sky.hpp); 76 the colour pass; 77..81 the opaque frame copied for the see-through items; 82 the water's distance picture
+// (when 70 did not draw it); 83 the caustics (Water.hpp; the FFT ocean's dispatches go in view 0, before both); 84 the
+// see-through items and the water; 85 the linear depth; 86 on the screen effects and the post chain; 120 the probe
+// captures' face copy (ReflectionProbes.cpp); the occluder, present and read-back views at the end.
+constexpr std::uint16_t kLocalViewEnd = kLocalViewBase + ShadowPlan::kMaxLocalTilesAll;    // 68: after up to 64 local tiles
+constexpr std::uint16_t kSunTintView = kLocalViewEnd, kLocalTintView = kLocalViewEnd + 1;  // 68, 69: shadow_tint.okayshader
+constexpr std::uint16_t kEarlyDistView = kLocalViewEnd + 2;                                // 70
+constexpr std::uint16_t kScreenShadowView = kEarlyDistView + 1;                            // 71
+constexpr std::uint16_t kScreenShadowHistView = kEarlyDistView + 2;                        // 72
+constexpr std::uint16_t kSkyViewBase = kEarlyDistView + 3;   // 73: the clouds' three passes (Sky.hpp)
+constexpr std::uint16_t kColorView = kSkyViewBase + 3;     // 76
 constexpr std::uint16_t kRefractView = kColorView + 1;   // 5 views: the opaque frame copied for the see-through items
 constexpr std::uint16_t kWaterDistView = kColorView + 6;      // the opaque scene's distances for the water (Water.hpp)
 constexpr std::uint16_t kWaterCausticView = kColorView + 7;   // the caustics picture
@@ -75,7 +78,7 @@ constexpr std::uint16_t kDepthView = kColorView + 9;     // linear depth for the
 constexpr std::uint16_t kPostView = kColorView + 10;     // the post chain's first pass
 // Ray-traced global illumination: the probes' rays and their update take the last two local-tile views (a traced frame
 // then draws at most 62 local tiles).
-constexpr std::uint16_t kGIRayView = kEarlyDistView - 2, kGIUpdateView = kEarlyDistView - 1;
+constexpr std::uint16_t kGIRayView = kLocalViewEnd - 2, kGIUpdateView = kLocalViewEnd - 1;
 // In a traced frame with the froxel fog: the sun's cascades for the fog only (lit takes the rays' shadow), in the local
 // tile views just below the GI's (views 0-3, the cascades' own, are the trace passes').
 constexpr std::uint16_t kFogCascadeView = kGIRayView - 4;
@@ -186,6 +189,11 @@ void ExpandMesh(const Mesh& mesh, std::vector<float>& out, std::vector<std::arra
         Vec3 tan = std::fabs(det) > 1e-8f ? (e1 * dv2 - e2 * dv1) * (1.0f / det) : e1;
         const float tl = tan.Magnitude();
         tan = tl > 1e-6f ? tan * (1.0f / tl) : Vec3{1, 0, 0};
+        // Round 11: which way v grows across the face, for lit's parallax march: 1 where it is cross(normal, tangent) (the
+        // bitangent lit builds), 0 where the uvs are mirrored (v grows the other way; a face whose uvs are projected along
+        // +y is one). It rides in the vertex colour's alpha, which lit reads for nothing else.
+        float uvHand = 1.0f;
+        if (std::fabs(det) > 1e-8f && Vec3::Dot(Vec3::Cross(n, tan), (e2 * du1 - e1 * du2) * (1.0f / det)) < 0.0f) uvHand = 0.0f;
         for (int k = 0; k < 3; ++k) {
             const int vi = corner[k];
             const Vec3& p = V[vi];
@@ -193,7 +201,7 @@ void ExpandMesh(const Mesh& mesh, std::vector<float>& out, std::vector<std::arra
             const float u = tu[k], v = tv[k];
             Color c = face;
             if (vertexColors) { const Color& vc = mesh.vertexColors[vi]; c.r *= vc.r; c.g *= vc.g; c.b *= vc.b; }
-            const float vert[kFloatsPerVertex] = {p.x, p.y, p.z, vn.x, vn.y, vn.z, tan.x, tan.y, tan.z, u, v, c.r, c.g, c.b, 1.0f};
+            const float vert[kFloatsPerVertex] = {p.x, p.y, p.z, vn.x, vn.y, vn.z, tan.x, tan.y, tan.z, u, v, c.r, c.g, c.b, uvHand};
             out.insert(out.end(), vert, vert + kFloatsPerVertex);
         }
     }
@@ -326,7 +334,7 @@ std::vector<PrecompileItem> ScenePrecompileItems(const std::vector<std::string>&
         list.push_back({n, "", none, n, ""});
     list.push_back({"sky", "", {{"CUBE", 1.0f}}, "sky (CUBE)", ""});
     list.push_back({"ssr", "", {{"MASK", 1.0f}}, "ssr (MASK)", ""});   // the hit mask the ray-traced reflections read
-    for (const char* n : {"lineardepth", "contactshadow"}) {
+    for (const char* n : {"lineardepth", "contactshadow", "shadow_tint"}) {
         list.push_back({n, "", none, n, ""});
         list.push_back({n, "", skinned, std::string(n) + " (SKINNED)", ""});
     }
@@ -462,6 +470,8 @@ void ScreenFromSettings(SceneRenderer::ScreenSettings& s) {
     cam.lensFlare = DisplaySettings::EffectiveRendererSwitch(RS::LensFlare) != 0;
     s.particleLighting = DisplaySettings::EffectiveRendererSwitch(RS::ParticleLighting) != 0;
     s.softParticles = DisplaySettings::EffectiveRendererSwitch(RS::SoftParticles) != 0;
+    s.seeThroughShadows = DisplaySettings::EffectiveRendererSwitch(RS::SeeThroughShadows) != 0;
+    s.relief = DisplaySettings::EffectiveRendererSwitch(RS::Relief) != 0;
     // The water pieces (Water.hpp).
     WaterSettings& wat = s.water;
     wat.fftWaves = DisplaySettings::EffectiveRendererSwitch(RS::OceanWaves) != 0;
@@ -726,6 +736,10 @@ void SceneRenderer::BuildPasses() {
     pass(m_particlesTried, m_particlesOk, "particle pass", m_particles.Init(m_dev), m_particles.Error());
     pass(m_depthTried, m_depthOk, "linear depth pass", m_depthProg.Build(m_dev, "lineardepth"), m_depthProg.Error());
     pass(m_contactTried, m_contactOk, "contact shadows", m_contactProg.Build(m_dev, "contactshadow"), m_contactProg.Error());
+    m_tintProg.Destroy(); m_tintSkinProg.Destroy();
+    pass(m_tintTried, m_tintOk, "shadows from see-through objects", m_tintProg.Build(m_dev, "shadow_tint"), m_tintProg.Error());
+    if (m_tintOk && !m_tintSkinProg.Build(m_dev, "shadow_tint", std::string(), {{"SKINNED", 1.0f}}))
+        Log::Warning("[OkayRenderer] skinned shadow tint program: ", m_tintSkinProg.Error(), " (skinned see-through casters cast no tint)");
     m_env.MakeBlackCube(m_dev);   // bound to every cube sampler that has nothing (also when the rest cannot be made)
     pass(m_envTried, m_envOk, "environment light", quad && m_skyOk && m_env.Init(m_dev), m_env.Error());
     // The screen effects are made again on their next use (they are off unless asked for).
@@ -755,7 +769,7 @@ bool FileStamp(const std::string& path, std::uint64_t& stamp) {
 // shadow, so an edit shows on the next frame.
 void SceneRenderer::WatchEngineFiles() {
     m_watch.clear();
-    for (const char* n : {"sky", "post", "particles", "lineardepth", "contactshadow", "motion", "taa", "sharpen", "ssr", "ssrblur", "volfog", "volfog_atlas", "volfog_apply", "gtao", "envlight", "cluster"}) {
+    for (const char* n : {"sky", "post", "particles", "lineardepth", "contactshadow", "shadow_tint", "motion", "taa", "sharpen", "ssr", "ssrblur", "volfog", "volfog_atlas", "volfog_apply", "gtao", "envlight", "cluster"}) {
         std::string src, path;
         if (!EngineShaderSource(n, src, &path) || path.empty()) continue;
         WatchedFile w;
@@ -1033,12 +1047,19 @@ namespace {
 // One caster of a shadow view by the rules DrawCasters and the shadow cache share: what every GPU renderer draws
 // (visibility::Frame::ShadowCaster), inside a local light's range, not narrower than the cascade's `minDiameter`. Its
 // mesh, or null; `tooSmall`: left out for being narrower.
+// Round 11: a see-through caster (alpha under 1, or glass: transmission on a lit material). In a frame with the shadow
+// tint maps it is drawn into those (what it lets through) and left out of the depth atlases and of the shadow rays.
+bool SeeThroughCaster(const MeshRenderer& mr) {
+    const bool unlit = mr.unlit || mr.shader == MeshRenderer::Shader::Unlit;
+    return mr.color.a < 0.999f || (mr.transmission > 0.0f && !unlit);
+}
 const Mesh* ViewCaster(const visibility::Frame& vis, GameObject* go, const GameObject* ignore, const Frustum& lightFr,
-                       const LightSample* range, float minDiameter, bool* tooSmall) {
+                       const LightSample* range, float minDiameter, bool* tooSmall, bool tintFrame) {
     if (tooSmall) *tooSmall = false;
     const MeshRenderer* cmr = nullptr;
     const Mesh* mesh = vis.ShadowCaster(go, ignore, lightFr, &cmr);   // the casters every GPU renderer draws
     if (!mesh) return nullptr;
+    if (tintFrame && SeeThroughCaster(*cmr)) return nullptr;   // (glass: the tint maps take it)
     if (range || minDiameter > 0.0f) {
         Vec3 cc; float cr;
         if (ObjectWorldSphere(go, cmr, cc, cr)) {
@@ -1075,7 +1096,7 @@ void SceneRenderer::DrawCasters(std::uint16_t view, const Scene& scene, const Ga
         GameObject* go = up.get();
         if (m_cullActive && range == nullptr && m_cullOnGpu.count(go)) continue;   // the GPU culls and draws it (GpuCastersDraw)
         bool tooSmall = false;
-        const Mesh* mesh = ViewCaster(vis, go, ignore, lightFr, range, minDiameter, &tooSmall);
+        const Mesh* mesh = ViewCaster(vis, go, ignore, lightFr, range, minDiameter, &tooSmall, m_tintFrame);
         if (!mesh) { if (tooSmall) ++m_stats.smallCastersSkipped; continue; }
         ++m_stats.shadowCasters;
         const Mat4 casterModel = go->transform->LocalToWorldMatrix();
@@ -1143,7 +1164,7 @@ std::uint64_t SceneRenderer::ShadowViewKey(const Scene& scene, const GameObject*
     }
     for (const auto& up : scene.Objects()) {
         GameObject* go = up.get();
-        const Mesh* mesh = ViewCaster(vis, go, ignore, lightFr, range, minDiameter, nullptr);
+        const Mesh* mesh = ViewCaster(vis, go, ignore, lightFr, range, minDiameter, nullptr, m_tintFrame);
         if (!mesh) continue;
         if (go->GetComponent<Character>() != nullptr || go->GetComponent<SkinnedMesh>() != nullptr) return 0;
         const Mat4 model = go->transform->LocalToWorldMatrix();
@@ -1153,6 +1174,80 @@ std::uint64_t SceneRenderer::ShadowViewKey(const Scene& scene, const GameObject*
         h = meshhash::Fold(h, meshhash::MeshSample(*mesh));
     }
     return h | 1u;   // never 0 (0: nothing kept)
+}
+
+// ---- round 11: shadows from see-through things (shadow_tint.okayshader; docs/rendering/okay_renderer.md "Round 11") ----
+void SceneRenderer::GatherTintCasters(const Scene& scene, const GameObject* ignore) {
+    m_tintCasters.clear();
+    if (!m_tintFrame) return;
+    const visibility::Frame& vis = visibility::Current();
+    for (const auto& up : scene.Objects()) {
+        GameObject* go = up.get();
+        const MeshRenderer* mr = nullptr;
+        const Mesh* mesh = vis.SolidAnyView(go, ignore, &mr);
+        if (!mesh || !mr->castShadows || !SeeThroughCaster(*mr)) continue;
+        // A Water's surface is not a caster here (lit WATER shades what is under it itself); a Decal's cut mesh is no surface.
+        if (go->GetComponent<Water>() != nullptr || go->GetComponent<Decal>() != nullptr) continue;
+        TintCaster c{go, mesh, mr, Vec3{0, 0, 0}, 0.0f};
+        if (!ObjectWorldSphere(go, mr, c.centre, c.radius)) c.radius = 0.0f;
+        m_tintCasters.push_back(c);
+    }
+    m_stats.tintCasters = (std::uint32_t)m_tintCasters.size();
+}
+
+bool SceneRenderer::TintCasterInRange(const LightSample& light) const {
+    for (const TintCaster& c : m_tintCasters)
+        if (c.radius <= 0.0f || CasterInLightRange(light, c.centre, c.radius)) return true;
+    return false;
+}
+
+std::uint32_t SceneRenderer::DrawShadowTint(std::uint16_t view, const Mat4& lightVp, const Mat4& tileToDevice, const Mat4& toMap,
+                                            const float atlas[4], float halfTexel, TextureHandle depth, const LightSample* range) {
+    const Frustum lightFr = Frustum::FromVP(lightVp);
+    const Mat4 clip = tileToDevice * lightVp;
+    RenderState st;
+    st.depth = RenderState::Depth::Off;
+    st.depthWrite = false;
+    st.cull = RenderState::Cull::None;          // every face the light crosses filters it once
+    st.blend = RenderState::Blend::Multiply;    // the map times what this face lets through
+    SamplerDesc depthCompare;
+    depthCompare.clamp = true; depthCompare.linear = true; depthCompare.compareLessEqual = true;
+    std::uint32_t draws = 0;
+    for (const TintCaster& c : m_tintCasters) {
+        if (c.radius > 0.0f) {
+            if (range && !CasterInLightRange(*range, c.centre, c.radius)) continue;
+            if (!lightFr.SphereVisible(c.centre, c.radius * 1.01f + 1e-3f)) continue;
+        }
+        const MeshRenderer& mr = *c.mr;
+        const SkinnedMesh* skin = GpuSkin(c.go, *c.mesh, false);
+        PassProgram& prog = skin ? m_tintSkinProg : m_tintProg;
+        if (!prog.Valid()) continue;
+        const Mat4 model = c.go->transform->LocalToWorldMatrix();
+        if (skin ? !BindSkinned(*skin, *c.mesh, &model) : !BindDrawGeometry(c.go, *c.mesh, false)) continue;
+        // What one crossing lets through (Pbr.hpp ShadowTransmittance); a glass's own colour only where it is lit glass.
+        const bool unlit = mr.unlit || mr.shader == MeshRenderer::Shader::Unlit;
+        const float rgb[3] = {mr.color.r, mr.color.g, mr.color.b};
+        const float att[3] = {mr.attenuationColor.r, mr.attenuationColor.g, mr.attenuationColor.b};
+        float add[4] = {0, 0, 0, 0}, mul[4] = {0, 0, 0, 0};
+        pbr::ShadowTransmittance(rgb, mr.color.a, unlit ? 0.0f : mr.transmission, mr.ior, att, mr.attenuationDistance, mr.thickness, add, mul);
+        const TextureHandle pic = mr.shader == MeshRenderer::Shader::Custom ? TextureHandle{} : TextureFor(mr.texture);
+        add[3] = pic.Valid() ? 1.0f : 0.0f;
+        prog.Uniform("u_stModel", model.m);
+        prog.Uniform("u_stClip", clip.m);
+        prog.Uniform("u_stMap", toMap.m);
+        prog.Uniform("u_stAtlas", atlas);
+        prog.Uniform("u_stAdd", add);
+        prog.Uniform("u_stMul", mul);
+        // The depth bias: a see-through face lying on an opaque one still counts as in front of it.
+        prog.Uniform4("u_stInfo", 0.0005f, halfTexel);
+        prog.Uniform4("u_stUv", mr.tiling.x, mr.tiling.y, mr.texOffset.x, mr.texOffset.y);
+        // Bound right before each submit (bgfx forgets a draw's textures after it; Direct3D 11 would read nothing).
+        prog.Texture("albedoMap", pic.Valid() ? pic : m_white, SamplerFor(pic, mr.texFilter == MeshRenderer::TexFilter::Pixel));
+        prog.Texture("depthMap", depth, depthCompare);
+        prog.Submit(view, st);
+        ++draws;
+    }
+    return draws;
 }
 
 // Opaque meshes as packed linear distance at half size (the post chain's ambient occlusion and depth of field read it),
@@ -1953,7 +2048,7 @@ bool SceneRenderer::GpuCastersPrepare(const Scene& scene, const GameObject* igno
         const GameObject* go = up.get();
         const MeshRenderer* cmr = nullptr;
         const Mesh* mesh = vis.ShadowCasterAnyView(go, ignore, &cmr);
-        if (!mesh) continue;
+        if (!mesh || (m_tintFrame && SeeThroughCaster(*cmr))) continue;
         if (go->GetComponent<Character>() != nullptr || go->GetComponent<SkinnedMesh>() != nullptr) continue;
         const MeshEntry* e = MeshFor(*mesh, false);
         if (!e || !e->ib.Valid()) continue;
@@ -2476,6 +2571,10 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
 
     visibility::Build(scene, vp, eye, w, h, visibility::RenderViewFovY(), ignore);
     const visibility::Frame& vis = visibility::Current();
+    // Round 11: the frame's see-through shadow casters go into the tint maps (drawn after the depth atlases, below).
+    m_tintFrame = m_screenSettings.seeThroughShadows && ShadowsEnabled() && m_tintOk && caps.backend != Backend::Noop;
+    GatherTintCasters(scene, ignore);
+    if (m_tintCasters.empty()) m_tintFrame = false;   // (nothing see-through casts: every caster rule is as before)
     // Custom surfaces' programs are built (or rebuilt after an edit) before anything of this frame is submitted: making a
     // program runs a device frame to surface driver errors, which must not cut this frame in two.
     for (const visibility::Item& it : vis.items)
@@ -2594,6 +2693,8 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     ShadowPlan plan;
     bool shadowOn = false, localOn = false;
     bool fogCascades = false;   // a traced frame's cascades, drawn for the volumetric fog only
+    int sunTintCascades = 0;    // round 11: the sun's shadow tint map is drawn (its cascades), and the local lights'
+    bool localTint = false;
     if (ShadowsEnabled()) {
         const int maxTex = (int)std::min<std::uint32_t>(caps.maxTextureSize ? caps.maxTextureSize : 4096u, 8192u);
         // With the light clusters every light may cast and the local atlas may grow to 8 x 8 tiles; the fixed list: 16, 4 x 4.
@@ -2601,7 +2702,8 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
                     &m_lightImportance);
         if (m_rtFrame) RayTracingPickLocal(plan, lights);   // spot / point lights whose shadows the rays trace (no tiles)
         const int S = plan.cascadeSize;
-        const bool forFog = m_rtFrame && (volOn || particleSunShadow) && plan.cascades <= 4;   // (the fog's, and the lit particles')
+        // (the fog's, the lit particles', and round 11: the depths the sun's shadow tint is compared with)
+        const bool forFog = m_rtFrame && (volOn || particleSunShadow || m_tintFrame) && plan.cascades <= 4;
         if (plan.cascades > 0 && S > 0 && (!m_rtFrame || forFog) && EnsureShadowAtlas(S * plan.cascades, S)) {
             shadowOn = !m_rtFrame;
             fogCascades = m_rtFrame;
@@ -2649,6 +2751,27 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
             m_cullActive = false;
             (shadowOn ? m_stats.cascades : m_stats.fogCascades) = (std::uint32_t)plan.cascades;
         }
+        // Round 11: what the see-through casters let through of the sun, in the tint map's sun region: one view over the
+        // region (cleared to white: all the light), the cascades side by side as in the depth atlas, each face compared
+        // with the cascade's depths (this frame's or kept ones; a traced frame draws the cascades for it, above).
+        if (m_tintFrame && (shadowOn || fogCascades) && m_lightData.Valid()) {
+            int rx, ry, rw, rh;
+            m_lightData.Region(5, rx, ry, rw, rh);
+            ViewDesc tv;
+            tv.target = m_lightData.Target();
+            tv.x = rx; tv.y = ry; tv.width = rw; tv.height = rh;
+            tv.clearColor = true;
+            tv.clear[0] = tv.clear[1] = tv.clear[2] = tv.clear[3] = 1.0f;
+            m_dev.SetView(kSunTintView, tv);
+            const Mat4 toMapBase = ShadowTexture(caps);
+            const TextureHandle sunDepth = m_dev.RenderTargetDepth(m_shadow);
+            for (int c = 0; c < plan.cascades && c < 4; ++c) {
+                const float atlas[4] = {(float)c / (float)plan.cascades, 0.0f, 1.0f / (float)plan.cascades, 1.0f};
+                m_stats.sunTintDraws += DrawShadowTint(kSunTintView, plan.cascade[c].vp, AtlasTileClip(c, 0, plan.cascades, 1) * toDevice,
+                                                       toMapBase * plan.cascade[c].vp, atlas, 0.5f / (float)S, sunDepth, nullptr);
+            }
+            sunTintCascades = plan.cascades;
+        }
         // Spot / point / area lights: one perspective tile per spot light, six per point / area light (cube faces), in
         // the local atlas (PlanShadows assigns the tiles; the OpenGL renderer's local pass). One view per tile.
         const int T = plan.tileSize, G = plan.localGrid;
@@ -2661,6 +2784,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
             std::uint64_t tileKey[ShadowPlan::kMaxLocalTilesAll] = {};
             bool tileWanted[ShadowPlan::kMaxLocalTilesAll] = {};
             int tilesKept = 0, tilesWanted = 0;
+            bool tileLive[ShadowPlan::kMaxLocalTilesAll] = {};   // its depths are this frame's (drawn or kept): the tint pass's tiles
             for (const LocalShadowGpu& ls : plan.local) {
                 if (ls.light < 0 || ls.light >= (int)L.size()) continue;
                 bool traced = false;
@@ -2709,12 +2833,41 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
                     }
                     m_dev.SetView(view, v);
                     ++m_stats.localShadowTiles;
+                    tileLive[t] = true;
                     if (keepTile) { ++m_stats.shadowViewsCached; continue; }
                     ++m_stats.shadowViewsDrawn;
                     m_stats.localTilesDrawn |= std::uint64_t{1} << t;
                     m_localKey[t] = tileKey[t];
                     DrawCasters(view, scene, ignore, ls.vp[f], partial ? toDevice : AtlasTileClip(t % G, t / G, G, G) * toDevice, &L[ls.light]);
                 }
+            }
+            // Round 11: what the see-through casters let through of each lamp, in the tint map's local region: one view over
+            // the region (cleared to white: all the light), each tile at its depth tile's own place.
+            if (m_tintFrame && m_lightData.Valid()) {
+                int rx, ry, rw, rh;
+                m_lightData.Region(6, rx, ry, rw, rh);
+                ViewDesc tv;
+                tv.target = m_lightData.Target();
+                tv.x = rx; tv.y = ry; tv.width = rw; tv.height = rh;
+                tv.clearColor = true;
+                tv.clear[0] = tv.clear[1] = tv.clear[2] = tv.clear[3] = 1.0f;
+                m_dev.SetView(kLocalTintView, tv);   // (the device clears a set view also when nothing is drawn in it)
+                const Mat4 toMapBase = ShadowTexture(caps);
+                const TextureHandle localDepth = m_dev.RenderTargetDepth(m_local);
+                for (const LocalShadowGpu& ls : plan.local) {
+                    if (ls.light < 0 || ls.light >= (int)L.size()) continue;
+                    for (int f = 0; f < ls.tiles; ++f) {
+                        const int t = ls.firstTile + f;
+                        if (t < 0 || t >= G * G || !tileLive[t]) continue;
+                        const int col = t % G, row = t / G;
+                        // The tile in the depth atlas as lit reads it (lit.okayshader's `org`).
+                        const float atlas[4] = {(float)col / (float)G, (float)(caps.originBottomLeft ? G - 1 - row : row) / (float)G,
+                                                1.0f / (float)G, 1.0f / (float)G};
+                        m_stats.localTintDraws += DrawShadowTint(kLocalTintView, ls.vp[f], AtlasTileClip(col, row, G, G) * toDevice,
+                                                                 toMapBase * ls.vp[f], atlas, 0.5f / (float)T, localDepth, &L[ls.light]);
+                    }
+                }
+                localTint = true;
             }
         }
     }
@@ -2847,6 +3000,17 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
                                  cloudRect ? std::max(cloudRect[2], 1e-3f) : 1.0f, 0.0f};
     float ldClouds[4] = {0, 0, 0, 0};
     if (m_lightData.Valid()) m_lightData.RectOf(4, ldClouds);
+    // Round 11 (lit.okayshader u_tintMap): the tint maps' regions, the sun's cascades in its map, the local map, texels.
+    float tintMapU[16] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    if (m_lightData.Valid() && (sunTintCascades > 0 || localTint)) {
+        m_lightData.RectOf(5, &tintMapU[0]);
+        m_lightData.RectOf(6, &tintMapU[4]);
+        tintMapU[8] = (float)sunTintCascades;
+        tintMapU[9] = localTint ? 1.0f : 0.0f;
+        tintMapU[10] = (float)std::max(sunTintCascades, 1) / (float)LightDataTarget::kTintWidth;
+        tintMapU[11] = 1.0f / (float)LightDataTarget::kTintSun;
+        tintMapU[12] = (float)std::max(plan.localGrid, 1) / (float)LightDataTarget::kTintLocal;
+    }
     // ---- the screen shadows (gtao.okayshader MODE 3; docs "Shadows"), before the colour pass: the opaque scene's distances
     // (view kEarlyDistView; the water and the volumetric fog then reuse them), then per pixel the contact shadows toward the
     // sun and the strongest local lights that cast shadows (six in an RGBA32F picture, round 8; two where the device cannot
@@ -3105,6 +3269,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         Uniform("u_cloudShadow", cloudShadowU);
         Uniform("u_cloudRect", cloudRectU);
         Uniform("u_ldClouds", ldClouds);
+        Uniform("u_tintMap", tintMapU, 4);
         Uniform("u_sunDir", sunDirU);
         Uniform("u_cascadeMatrix", casM, 4);
         Uniform("u_cascadeSphere", casSphere, 4);
@@ -3156,7 +3321,8 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         "okp_useGlossMap", "okp_rimGlowColor", "okp_rimGlowStrength", "okp_shadingMode", "okp_toonBands",
         "okp_gradientTop", "okp_gradientBottom", "okp_roughness",
         // the richer material models
-        "okp_matCoat", "okp_matSheen", "okp_matSss", "okp_matExtra", "okp_matVolume", "okp_matTiles", "okp_matTiles2"};
+        "okp_matCoat", "okp_matSheen", "okp_matSss", "okp_matExtra", "okp_matVolume", "okp_matTiles", "okp_matTiles2",
+        "okp_matRelief"};   // round 11: the height picture (parallax occlusion mapping)
     constexpr int kPropCount = (int)(sizeof kProps / sizeof kProps[0]);
     struct Material {
         float v[kPropCount][4];
@@ -3212,7 +3378,10 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         set(30, mr->attenuationColor.r, mr->attenuationColor.g, mr->attenuationColor.b, std::max(0.0f, mr->attenuationDistance));
         set(31, (float)PictureTile(mr->clearCoatMap), (float)PictureTile(mr->clearCoatRoughnessMap), (float)PictureTile(mr->sheenColorMap),
             (float)PictureTile(mr->sheenRoughnessMap));
-        set(32, (float)PictureTile(mr->anisotropyMap), -1.0f, -1.0f, -1.0f);
+        // Round 11: the height picture's tile and its values (Depth 0 without a tile, with the switch off, or unlit: flat).
+        const int reliefTile = m_screenSettings.relief && !unlit && mr->heightScale > 0.0f ? PictureTile(mr->heightMap) : -1;
+        set(32, (float)PictureTile(mr->anisotropyMap), (float)reliefTile, -1.0f, -1.0f);
+        set(33, reliefTile >= 0 ? std::min(mr->heightScale, 0.5f) : 0.0f, mr->heightShadows ? 1.0f : 0.0f, mr->heightClipEdges ? 1.0f : 0.0f);
         const TextureHandle t6[6] = {tex, nTex, gTex, aoTex, mrTex, eTex};
         for (int k = 0; k < 6; ++k) m.tex[k] = t6[k].id;
         m.pixel = mr->texFilter == MeshRenderer::TexFilter::Pixel ? 1 : 0;
@@ -3221,6 +3390,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     };
     auto setMaterial = [&](const Material& m) {
         for (int k = 0; k < kPropCount; ++k) Uniform(kProps[k], m.v[k]);
+        if (m.v[33][0] > 0.0f) ++m_stats.reliefDraws;
         // The item's reflection probes (lit.okayshader u_refl*): boxes, blend, intensity, capture point, box projection.
         float rInfo[4] = {0, 0, 0, 0}, rMin[8] = {0}, rMax[8] = {0}, rPos[8] = {0};
         for (int k = 0; k < 2; ++k) {
@@ -4097,7 +4267,9 @@ bool SceneRenderer::RayTracingPrepare(const Scene& scene, const GameObject* igno
         mat.tiling[0] = mr->tiling.x; mat.tiling[1] = mr->tiling.y;
         mat.offset[0] = mr->texOffset.x; mat.offset[1] = mr->texOffset.y;
         mat.emission = Vec3{mr->emissive.r, mr->emissive.g, mr->emissive.b};
-        const std::uint32_t flags = kRayReflects | (mr->castShadows ? (std::uint32_t)kRayCastsShadow : 0u);
+        // (round 11: glass is in the shadow tint maps, so the shadow rays pass it; reflection rays still see it)
+        const bool raysShadow = mr->castShadows && !(m_tintFrame && SeeThroughCaster(*mr));
+        const std::uint32_t flags = kRayReflects | (raysShadow ? (std::uint32_t)kRayCastsShadow : 0u);
         const Mat4 model = go->transform->LocalToWorldMatrix();
         if (const SkinnedMesh* skin = GpuSkin(go, *mesh, false)) {
             ++m_stats.rtDeforming;
@@ -4349,6 +4521,8 @@ void SceneRenderer::RayTracingPickLocal(const ShadowPlan& plan, const std::vecto
         if (ls.light < 0 || ls.light >= (int)all.size()) continue;
         const int type = all[(std::size_t)ls.light].type;
         if (type != 1 && type != 2) continue;   // point and spot lights (area lights keep their tiles)
+        // Round 11: a lamp a see-through caster stands in keeps its tiles (the tint map is compared with their depths).
+        if (m_tintFrame && TintCasterInRange(all[(std::size_t)ls.light])) continue;
         const int place = ls.light < (int)m_lightPlace.size() ? m_lightPlace[(std::size_t)ls.light] : -1;
         if (place < 0 || place >= (int)lights.size()) continue;
         m_rtLocal[n] = ls.light;

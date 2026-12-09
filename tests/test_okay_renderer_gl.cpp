@@ -737,6 +737,9 @@ int main() {
         // the end turn them on and measure them).
         sc0->Screen().particleLighting = false;
         sc0->Screen().softParticles = false;
+        // ... nor shadows from see-through things (round 11: theirs cast none, their glass a black one; its own steps at the
+        // end turn it on and measure it).
+        sc0->Screen().seeThroughShadows = false;
     }
 
     TEST_STEP("the box scene: OkayRenderer (OpenGL) against the software renderer");
@@ -8357,6 +8360,450 @@ int main() {
             const std::vector<std::uint8_t> px = rhitest::Bytes(r->RenderScene(s, vp, eye, BW, BH, night), BW, BH);
             rhitest::SaveUpright(std::string(shots) + (pass ? "/okr_r10_lamps_after.png" : "/okr_r10_lamps_before.png"),
                                  rhitest::FlipRows(px.data(), BW, BH), BW, BH);
+        }
+        SceneRenderer::RayTracing() = keepRt; SceneRenderer::RayTracedGI() = keepGi; ShadowsEnabled() = keepSh;
+        fs->Screen() = keepP;
+    }
+
+    // ---- Round 11 (docs/rendering/okay_renderer.md "Round 11"). Each step sets the settings it needs and puts them back.
+    // Anti-aliasing is off in all of them and every picture is compared with another of the same step, so no step depends
+    // on how many frames an earlier one drew (TAA's jitter phase, the temporal histories). ----
+    // The settings these steps share: one sample, nothing that moves from frame to frame, hard shadow edges.
+    auto r11Plain = [](SceneRenderer* fs) {
+        fs->FollowSettingsNow();
+        fs->Screen().antiAliasing = AntiAliasing::Off; fs->Screen().ssr.on = false; fs->Screen().fog.on = false;
+        fs->Screen().sky.atmosphere = false; fs->Screen().sky.clouds = false; fs->Screen().camera.lensFlare = false;
+        fs->Screen().contactShadows = false; fs->Screen().softShadows = false; fs->Screen().ao = false;
+        fs->Screen().seeThroughShadows = true; fs->Screen().relief = true;
+    };
+    // A thin pane (2 x 0.05 x 2 m) 1.5 m over a light floor, lit from straight above by the sun (`lamp` 0), a spot light
+    // (1) or a point light (2) 4 m up; the camera looks in under the pane from the side, so the floor under it is seen
+    // past the pane, not through it. `pane` sets the pane's material; null: no pane.
+    const int TPW = 200, TPH = 120;
+    const Vec3 r11Eye{0, 1.3f, 5.0f};
+    const Mat4 r11Vp = Mat4::Perspective(50.0f, (float)TPW / TPH, 0.1f, 100.0f) * Mat4::LookAt(r11Eye, Vec3{0, 0.3f, 0}, Vec3{0, 1, 0});
+    auto r11Pane = [&](int lamp, const std::function<void(MeshRenderer&)>* pane, SceneRenderer::Stats* stOut) {
+        Scene s{"see-through shadow"};
+        s.renderSettings.skybox = false;
+        s.renderSettings.tonemap = false;
+        AddLightFloor(s, 12.0f);
+        if (pane) {
+            GameObject* g = s.CreateGameObject("Pane");
+            auto* m = g->AddComponent<MeshRenderer>();
+            m->mesh = Mesh::Cube(1.0f);
+            g->transform->localPosition = Vec3{0, 1.5f, 0};
+            g->transform->localScale = Vec3{2.0f, 0.05f, 2.0f};
+            (*pane)(*m);
+        }
+        GameObject* sun = s.CreateGameObject("Sun");
+        Light* sl = sun->AddComponent<Light>();
+        sl->intensity = lamp == 0 ? 0.55f : 0.0005f; sl->ambient = 0.15f; sl->castShadows = lamp == 0;
+        sun->transform->localRotation = Quat::Euler(90.0f, 0, 0);   // straight down
+        if (sun->transform->Forward().y > 0.0f) sun->transform->localRotation = Quat::Euler(-90.0f, 0, 0);
+        if (lamp != 0) {
+            GameObject* lg = s.CreateGameObject("Lamp");
+            Light* l = lg->AddComponent<Light>();
+            l->type = lamp == 1 ? Light::Type::Spot : Light::Type::Point;
+            l->spotAngle = 80.0f; l->range = 12.0f; l->intensity = lamp == 1 ? 1.5f : 1.2f;   // (the open floor stays under white)
+            lg->transform->localPosition = Vec3{0, 4.0f, 0};
+            lg->transform->LookAt(Vec3{0, 0, 0.001f});
+        }
+        s.Start(); s.Update(0.0f); ApplySceneLight(s);
+        const float black[4] = {0, 0, 0, 1};
+        std::vector<std::uint8_t> px = rhitest::Bytes(r->RenderScene(s, r11Vp, r11Eye, TPW, TPH, black), TPW, TPH);
+        if (stOut && r->Scene3D()) *stOut = r->Scene3D()->LastStats();
+        return px;
+    };
+    const Vec3 r11Under{0, 0, 0.3f};   // the floor under the pane's middle
+    // Of the light at the floor under the pane, the share (per channel) the pane lets through: 0 the solid pane's shadow,
+    // 1 the floor with no pane.
+    struct Share { double r, g, b; };
+    auto r11Share = [&](const std::vector<std::uint8_t>& px, const std::vector<std::uint8_t>& dark, const std::vector<std::uint8_t>& open) {
+        double v[3];
+        for (int ch = 0; ch < 3; ++ch) {
+            const double d = r10Mean(dark, TPW, TPH, r11Vp, r11Under, ch, 2), o = r10Mean(open, TPW, TPH, r11Vp, r11Under, ch, 2);
+            v[ch] = (r10Mean(px, TPW, TPH, r11Vp, r11Under, ch, 2) - d) / std::max(o - d, 1.0);
+        }
+        return Share{v[0], v[1], v[2]};
+    };
+    const std::function<void(MeshRenderer&)> r11Solid = [](MeshRenderer&) {};
+    const std::function<void(MeshRenderer&)> r11HalfWhite = [](MeshRenderer& m) { m.color = Color{1.0f, 1.0f, 1.0f, 0.5f}; };
+    const std::function<void(MeshRenderer&)> r11HalfRed = [](MeshRenderer& m) { m.color = Color{1.0f, 0.0f, 0.0f, 0.5f}; };
+    const std::function<void(MeshRenderer&)> r11Glass = [](MeshRenderer& m) { m.color = Color{0.2f, 0.8f, 0.3f, 1.0f}; m.transmission = 1.0f; };
+
+    TEST_STEP("round 11: shadows from see-through things: a half see-through pane casts half a shadow, coloured glass a coloured one (sun, spot, point)");
+    if (SceneRenderer* fs = r->Scene3D()) {
+        const SceneRenderer::ScreenSettings keepP = fs->Screen();
+        const bool keepRt = SceneRenderer::RayTracing(), keepGi = SceneRenderer::RayTracedGI(), keepSh = ShadowsEnabled();
+        r11Plain(fs);
+        SceneRenderer::RayTracing() = false; SceneRenderer::RayTracedGI() = false; ShadowsEnabled() = true;
+        // What one crossing lets through (test_okay_renderer checks ShadowTransmittance by hand): half white 0.5; half red
+        // (0.5, 0.25, 0.25); the glass 0.96 x its colour. The pane is a box, so the light crosses two faces (its top and
+        // its bottom, as the picture shows both): each share squared.
+        const double w2 = 0.25, r2[3] = {0.25, 0.0625, 0.0625};
+        const double g2[3] = {0.96 * 0.2 * 0.96 * 0.2, 0.96 * 0.8 * 0.96 * 0.8, 0.96 * 0.3 * 0.96 * 0.3};
+        static const char* const kLamp[3] = {"the sun", "a spot light", "a point light"};
+        for (int lamp = 0; lamp < 3; ++lamp) {
+            SceneRenderer::Stats stSolid, stTint;
+            const std::vector<std::uint8_t> open = r11Pane(lamp, nullptr, nullptr), dark = r11Pane(lamp, &r11Solid, &stSolid);
+            const std::vector<std::uint8_t> white = r11Pane(lamp, &r11HalfWhite, &stTint), red = r11Pane(lamp, &r11HalfRed, nullptr);
+            const std::vector<std::uint8_t> glass = r11Pane(lamp, &r11Glass, nullptr);
+            const Share sw = r11Share(white, dark, open), sr = r11Share(red, dark, open), sg = r11Share(glass, dark, open);
+            const double lOpen = r10Mean(open, TPW, TPH, r11Vp, r11Under, 3, 2), lDark = r10Mean(dark, TPW, TPH, r11Vp, r11Under, 3, 2);
+            std::printf("  %s: the floor under the pane %.1f open, %.1f under a solid pane; let through (r g b): half white %.2f %.2f %.2f,"
+                        " half red %.2f %.2f %.2f, green glass %.3f %.3f %.3f (the rule: %.3f %.3f %.3f); tint casters %u, draws sun %u lamps %u\n",
+                        kLamp[lamp], lOpen, lDark, sw.r, sw.g, sw.b, sr.r, sr.g, sr.b, sg.r, sg.g, sg.b, g2[0], g2[1], g2[2],
+                        stTint.tintCasters, stTint.sunTintDraws, stTint.localTintDraws);
+            // Measured on llvmpipe: within 0.02 of the rule for every lamp. 0.06 of room: the shares are ratios of 8-bit
+            // differences of about 100 levels (1 level is 0.01), and the map is read through a 3 x 3 tent well inside the
+            // pane's shadow, so another rasterizer (WARP) moves them by a level or two, not by six.
+            CHECK(lOpen > lDark + 60.0 && lOpen < 250.0);   // (a real shadow to measure against, nothing past white)
+            CHECK(stSolid.tintCasters == 0 && stSolid.sunTintDraws + stSolid.localTintDraws == 0);
+            CHECK(stTint.tintCasters == 1 && (lamp == 0 ? stTint.sunTintDraws >= 1 && stTint.localTintDraws == 0 : stTint.localTintDraws >= 1));
+            CHECK(std::fabs(sw.r - w2) < 0.06 && std::fabs(sw.g - w2) < 0.06 && std::fabs(sw.b - w2) < 0.06);
+            CHECK(std::fabs(sr.r - r2[0]) < 0.06 && std::fabs(sr.g - r2[1]) < 0.06 && std::fabs(sr.b - r2[2]) < 0.06);
+            CHECK(std::fabs(sg.r - g2[0]) < 0.06 && std::fabs(sg.g - g2[1]) < 0.06 && std::fabs(sg.b - g2[2]) < 0.06);
+            // The switch off (OKAY_SEETHROUGH_SHADOWS=0): as before, alpha under 1 casts nothing and glass a full shadow.
+            fs->Screen().seeThroughShadows = false;
+            const Share ow = r11Share(r11Pane(lamp, &r11HalfWhite, nullptr), dark, open), og = r11Share(r11Pane(lamp, &r11Glass, nullptr), dark, open);
+            fs->Screen().seeThroughShadows = true;
+            std::printf("    the switch off: half white %.2f, glass %.2f\n", ow.g, og.g);
+            CHECK(ow.g > 0.97 && og.g < 0.03);
+        }
+        // The pane's own lit top takes no tint (it is the caster), and neither does an opaque box that stands above the
+        // pane, nearer the sun: its top is as bright with the pane as without (the tint pass compares depths).
+        {
+            auto topOf = [&](bool withPane) {
+                Scene s{"above the pane"};
+                s.renderSettings.skybox = false;
+                s.renderSettings.tonemap = false;
+                AddLightFloor(s, 12.0f);
+                if (withPane) {
+                    GameObject* g = s.CreateGameObject("Pane");
+                    auto* m = g->AddComponent<MeshRenderer>();
+                    m->mesh = Mesh::Cube(1.0f);
+                    r11HalfRed(*m);
+                    g->transform->localPosition = Vec3{0, 1.5f, 0};
+                    g->transform->localScale = Vec3{2.0f, 0.05f, 2.0f};
+                }
+                GameObject* box = s.CreateGameObject("Box");
+                box->AddComponent<MeshRenderer>()->mesh = Mesh::Cube(1.0f);
+                box->transform->localPosition = Vec3{0, 2.2f, 0};
+                box->transform->localScale = Vec3{0.8f, 0.4f, 0.8f};
+                GameObject* sun = s.CreateGameObject("Sun");
+                Light* sl = sun->AddComponent<Light>();
+                sl->intensity = 0.55f; sl->ambient = 0.15f;
+                sun->transform->localRotation = Quat::Euler(90.0f, 0, 0);
+                if (sun->transform->Forward().y > 0.0f) sun->transform->localRotation = Quat::Euler(-90.0f, 0, 0);
+                s.Start(); s.Update(0.0f); ApplySceneLight(s);
+                const Vec3 eye{0, 7, 5};
+                const Mat4 vp = Mat4::Perspective(50.0f, (float)TPW / TPH, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 1.5f, 0}, Vec3{0, 1, 0});
+                const float black[4] = {0, 0, 0, 1};
+                return r10Mean(rhitest::Bytes(r->RenderScene(s, vp, eye, TPW, TPH, black), TPW, TPH), TPW, TPH, vp, Vec3{0, 2.4f, 0}, 3, 2);
+            };
+            const double with = topOf(true), without = topOf(false);
+            std::printf("  an opaque box above the pane: its top %.1f with the pane, %.1f without\n", with, without);
+            CHECK(std::fabs(with - without) < 2.0 && without > 100.0);
+        }
+        SceneRenderer::RayTracing() = keepRt; SceneRenderer::RayTracedGI() = keepGi; ShadowsEnabled() = keepSh;
+        fs->Screen() = keepP;
+    }
+
+    TEST_STEP("round 11: shadows from see-through things in a ray-traced frame: the rays pass the glass, the tint map colours the sun");
+    if (SceneRenderer* fs = r->Scene3D()) {
+        const SceneRenderer::ScreenSettings keepP = fs->Screen();
+        const bool keepRt = SceneRenderer::RayTracing(), keepGi = SceneRenderer::RayTracedGI(), keepSh = ShadowsEnabled();
+        r11Plain(fs);
+        SceneRenderer::RayTracing() = true; SceneRenderer::RayTracedGI() = false; ShadowsEnabled() = true;
+        if (fs->RayTracingReady()) {
+            SceneRenderer::Stats st, stLamp;
+            // (three frames each: the traced shadow is smoothed over frames; a still scene settles at once)
+            auto settled = [&](int lamp, const std::function<void(MeshRenderer&)>* pane, SceneRenderer::Stats* out) {
+                r11Pane(lamp, pane, nullptr); r11Pane(lamp, pane, nullptr);
+                return r11Pane(lamp, pane, out);
+            };
+            const std::vector<std::uint8_t> open = settled(0, nullptr, nullptr), dark = settled(0, &r11Solid, nullptr);
+            const std::vector<std::uint8_t> glass = settled(0, &r11Glass, &st);
+            const Share sg = r11Share(glass, dark, open);
+            settled(1, &r11Glass, &stLamp);
+            std::printf("  traced frame %d, cascades drawn for the tint %u, sun tint draws %u; green glass lets through %.3f %.3f %.3f;"
+                        " a spot light with the glass in reach: traced lamps %u, tiles %u, tint draws %u\n",
+                        st.rayTraced ? 1 : 0, st.fogCascades, st.sunTintDraws, sg.r, sg.g, sg.b, stLamp.rtLocalLights, stLamp.localShadowTiles,
+                        stLamp.localTintDraws);
+            CHECK(st.rayTraced && st.fogCascades >= 1 && st.sunTintDraws >= 1);
+            // The same rule as the shadow maps' (above); 0.08 of room: measured 0.000 / 0.556 / 0.051 against 0.037 / 0.590 /
+            // 0.083, a little under the rule because the traced ambient occlusion also darkens the floor under a pane (the
+            // open floor it is compared with has none).
+            CHECK(std::fabs(sg.r - 0.96 * 0.2 * 0.96 * 0.2) < 0.08 && std::fabs(sg.g - 0.96 * 0.8 * 0.96 * 0.8) < 0.08 &&
+                  std::fabs(sg.b - 0.96 * 0.3 * 0.96 * 0.3) < 0.08);
+            // A lamp the glass stands in keeps its shadow tile (the tint is compared with its depths): not traced.
+            CHECK(stLamp.rtLocalLights == 0 && stLamp.localShadowTiles >= 1 && stLamp.localTintDraws >= 1);
+        } else {
+            std::printf("  (no ray tracing on this device: skipped)\n");
+        }
+        SceneRenderer::RayTracing() = keepRt; SceneRenderer::RayTracedGI() = keepGi; ShadowsEnabled() = keepSh;
+        fs->Screen() = keepP;
+    }
+
+    TEST_STEP("round 11: depth in a flat surface (parallax occlusion mapping): the shift by the view angle, a cliff hides the floor behind it, its shadow, the cut at the edge");
+    if (SceneRenderer* fs = r->Scene3D()) {
+        const SceneRenderer::ScreenSettings keepP = fs->Screen();
+        const bool keepRt = SceneRenderer::RayTracing(), keepGi = SceneRenderer::RayTracedGI(), keepSh = ShadowsEnabled();
+        r11Plain(fs);
+        SceneRenderer::RayTracing() = false; SceneRenderer::RayTracedGI() = false; ShadowsEnabled() = false;
+        // Pictures (64 x 64). Heights: `mid` grey 128 everywhere (a flat floor at 0.502 of the depth); `step`: the left half
+        // high (white), the right half deep (black): a cliff along u = 0.5. Colours: `halves`: red left of u = 0.5, green
+        // right of it; `strip`: blue on the high half, a red strip on the floor right under the cliff (u 0.5..0.625), green
+        // beyond it.
+        {
+            Image mid(64, 64), step(64, 64), halves(64, 64), strip(64, 64);
+            for (int y = 0; y < 64; ++y)
+                for (int x = 0; x < 64; ++x) {
+                    mid.SetPixel(x, y, Color::FromBytes(128, 128, 128));
+                    step.SetPixel(x, y, x < 32 ? Color::FromBytes(255, 255, 255) : Color::FromBytes(0, 0, 0));
+                    halves.SetPixel(x, y, x < 32 ? Color::FromBytes(255, 0, 0) : Color::FromBytes(0, 255, 0));
+                    strip.SetPixel(x, y, x < 32 ? Color::FromBytes(0, 0, 255) : x < 40 ? Color::FromBytes(255, 0, 0) : Color::FromBytes(0, 255, 0));
+                }
+            RegisterTexture("@okr_r11_mid", mid); RegisterTexture("@okr_r11_step", step);
+            RegisterTexture("@okr_r11_halves", halves); RegisterTexture("@okr_r11_strip", strip);
+            Image halvesV(64, 64);   // red below v = 0.5, green above
+            for (int y = 0; y < 64; ++y)
+                for (int x = 0; x < 64; ++x) halvesV.SetPixel(x, y, y < 32 ? Color::FromBytes(255, 0, 0) : Color::FromBytes(0, 255, 0));
+            RegisterTexture("@okr_r11_halves_v", halvesV);
+        }
+        const int RW = 240, RH = 160;
+        // A 4 m square panel facing up (its texture once across it: u along +x), unlit-bright under a sun from straight
+        // above or tilted `sunTilt` degrees toward -x (its light then travels toward +x); the camera `angle` degrees from
+        // straight above, leaning toward `side` x (-1: it looks toward +x).
+        struct Relief { const char* height = ""; const char* colour = ""; float scale = 0.1f; bool shadows = false; bool clip = false;
+                        float angle = 45.0f; float side = -1.0f; float sunTilt = 0.0f; float turn = 0.0f; float fov = 35.0f; };
+        auto shootR = [&](const Relief& o, Mat4* vpOut, SceneRenderer::Stats* stOut) {
+            Scene s{"relief"};
+            s.renderSettings.skybox = false;
+            s.renderSettings.tonemap = false;
+            GameObject* g = s.CreateGameObject("Panel");
+            auto* m = g->AddComponent<MeshRenderer>();
+            m->mesh = Mesh::Plane(4.0f);
+            m->mesh.uvs = {{0, 0}, {1, 0}, {1, 1}, {0, 1}};   // u along +x, v along +z: mirrored uvs (v does not grow along normal x tangent)
+            g->transform->localRotation = Quat::Euler(0.0f, o.turn, 0.0f);
+            m->texture = o.colour; m->texFilter = MeshRenderer::TexFilter::Pixel;
+            m->heightMap = o.height; m->heightScale = o.scale; m->heightShadows = o.shadows; m->heightClipEdges = o.clip;
+            GameObject* sun = s.CreateGameObject("Sun");
+            Light* sl = sun->AddComponent<Light>();
+            sl->intensity = 0.6f; sl->ambient = 0.2f; sl->castShadows = false;
+            sun->transform->localRotation = Quat::Euler(90.0f, 0, 0);
+            if (sun->transform->Forward().y > 0.0f) sun->transform->localRotation = Quat::Euler(-90.0f, 0, 0);
+            if (o.sunTilt != 0.0f) {   // its light travels down and toward +x
+                const float t = o.sunTilt * 0.0174532925f;
+                sun->transform->LookAt(sun->transform->Position() + Vec3{std::sin(t), -std::cos(t), 0.0f});
+            }
+            s.Start(); s.Update(0.0f); ApplySceneLight(s);
+            const float a = o.angle * 0.0174532925f;
+            const Vec3 eye{o.side * 9.0f * std::sin(a), 9.0f * std::cos(a), 0.0f};
+            const Mat4 vp = Mat4::Perspective(o.fov, (float)RW / RH, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 0, -1});
+            if (vpOut) *vpOut = vp;
+            const float black[4] = {0, 0, 0, 1};
+            std::vector<std::uint8_t> px = rhitest::Bytes(r->RenderScene(s, vp, eye, RW, RH, black), RW, RH);
+            if (stOut) *stOut = fs->LastStats();
+            return px;
+        };
+        // In the picture's middle row band: the world x where red turns to green (found between pixel centres along the
+        // panel's own x, through the view-projection), and counts of mostly-red and of drawn pixels over the whole picture.
+        auto worldXOfColumn = [&](const Mat4& vp, int col) {   // the panel's x seen at the middle row's pixel `col`
+            double lo = -2.5, hi = 2.5;
+            const Vec4 a0 = vp * Vec4{Vec3{(float)lo, 0, 0}, 1.0f}, a1 = vp * Vec4{Vec3{(float)hi, 0, 0}, 1.0f};
+            const bool rising = a1.x / a1.w > a0.x / a0.w;
+            for (int k = 0; k < 40; ++k) {
+                const double mdl = 0.5 * (lo + hi);
+                const Vec4 c = vp * Vec4{Vec3{(float)mdl, 0, 0}, 1.0f};
+                const double px = (c.x / c.w * 0.5 + 0.5) * RW;
+                if ((px < col + 0.5) == rising) lo = mdl; else hi = mdl;
+            }
+            return 0.5 * (lo + hi);
+        };
+        auto edgeX = [&](const std::vector<std::uint8_t>& px, const Mat4& vp) {   // where red hands over to green, in world x
+            double sum = 0.0; int n = 0;
+            // Only the panel's inner 2 m: toward its far edge the texture repeats (the ray lands past the edge: the other colour).
+            const Vec4 e0 = vp * Vec4{Vec3{-1.0f, 0, 0}, 1.0f}, e1 = vp * Vec4{Vec3{1.0f, 0, 0}, 1.0f};
+            const int c0 = (int)((e0.x / e0.w * 0.5f + 0.5f) * (float)RW), c1 = (int)((e1.x / e1.w * 0.5f + 0.5f) * (float)RW);
+            for (int y = RH / 2 - 3; y <= RH / 2 + 3; ++y) {
+                int redFirst = -1, redLast = -1, greenFirst = -1, greenLast = -1;   // the red and the green runs' ends in this row
+                for (int x = std::max(0, std::min(c0, c1)); x <= std::min(RW - 1, std::max(c0, c1)); ++x) {
+                    const std::size_t i = ((std::size_t)y * RW + x) * 4;
+                    if (px[i] > px[i + 1] + 30) { if (redFirst < 0) redFirst = x; redLast = x; }
+                    if (px[i + 1] > px[i] + 30) { if (greenFirst < 0) greenFirst = x; greenLast = x; }
+                }
+                if (redFirst < 0 || greenFirst < 0) continue;
+                // Between the two runs (a pixel on the edge may be a mix of both and belong to neither).
+                if (redLast < greenFirst) sum += 0.5 * (worldXOfColumn(vp, redLast) + worldXOfColumn(vp, greenFirst));
+                else if (greenLast < redFirst) sum += 0.5 * (worldXOfColumn(vp, greenLast) + worldXOfColumn(vp, redFirst));
+                else continue;
+                ++n;
+            }
+            return n ? sum / n : 1e9;
+        };
+        auto count = [&](const std::vector<std::uint8_t>& px, int mode) {   // 0: mostly red, 1: anything drawn
+            int n = 0;
+            for (std::size_t i = 0; i + 3 < px.size(); i += 4)
+                n += mode == 0 ? (px[i] > px[i + 1] + 30 && px[i] > px[i + 2] + 30) : (px[i] + px[i + 1] + px[i + 2] > 24);
+            return n;
+        };
+        // 1. A flat floor at 0.502 of the depth: every point of it is seen where the ray lands, further from the camera by
+        //    tan(the ray's angle) x the floor's depth (Depth 0.1 of a 4 m repeat: 0.4 m; the floor 0.2008 m down).
+        Relief flat; flat.colour = "@okr_r11_halves";
+        Relief deep = flat; deep.height = "@okr_r11_mid";
+        Mat4 vp45, vp75;
+        SceneRenderer::Stats stFlat, stDeep;
+        const std::vector<std::uint8_t> flat45 = shootR(flat, &vp45, &stFlat), deep45 = shootR(deep, nullptr, &stDeep);
+        Relief flatG = flat, deepG = deep;
+        flatG.angle = deepG.angle = 75.0f;
+        flatG.fov = deepG.fov = 14.0f;   // (zoomed in: seen this flat the panel is narrow in the picture)
+        const std::vector<std::uint8_t> flat75 = shootR(flatG, &vp75, nullptr), deep75 = shootR(deepG, nullptr, nullptr);
+        const double floorDepth = 0.1 * 4.0 * (128.0 / 255.0);
+        if (shots) {
+            rhitest::SaveUpright(std::string(shots) + "/okr_r11_relief_flat45.png", rhitest::FlipRows(flat45.data(), RW, RH), RW, RH);
+            rhitest::SaveUpright(std::string(shots) + "/okr_r11_relief_deep45.png", rhitest::FlipRows(deep45.data(), RW, RH), RW, RH);
+        }
+        const double shift45 = edgeX(deep45, vp45) - edgeX(flat45, vp45), shift75 = edgeX(deep75, vp75) - edgeX(flat75, vp75);
+        // The ray that lands on the colour edge (x = 0, the floor's depth down) from the eye (9 sin a to the side, 9 cos a
+        // up) enters the surface s = depth x 9 sin a / (9 cos a + depth) before it (similar triangles).
+        auto entry = [&](double degrees) {
+            const double a = degrees * 0.0174532925;
+            return floorDepth * 9.0 * std::sin(a) / (9.0 * std::cos(a) + floorDepth);
+        };
+        std::printf("  a floor %.3f m down: the colour edge is seen %.3f m further on at 45 degrees (similar triangles: %.3f), %.3f m at 75 (%.3f);"
+                    " relief draws %u (flat %u)\n", floorDepth, shift45, entry(45.0), shift75, entry(75.0), stDeep.reliefDraws, stFlat.reliefDraws);
+        CHECK(stDeep.reliefDraws == 1 && stFlat.reliefDraws == 0);
+        // The camera leans toward -x, so the landing point is further toward +x: the edge is seen at a smaller x. A pixel
+        // is about 0.05 m of the panel at 45 degrees and, zoomed in, 0.06 m at 75 (the panel foreshortened): the room
+        // below is a pixel and a half, for a rasterizer (WARP) that puts the edge one pixel elsewhere.
+        CHECK(std::fabs(-shift45 - entry(45.0)) < 0.07);
+        CHECK(std::fabs(-shift75 - entry(75.0)) < 0.09);
+        // The same along the texture's other axis (the panel turned a quarter: its v now lies along the view; this panel's
+        // uvs are mirrored, which the march must know, or the floor would shift the wrong way).
+        Relief flatV = flat, deepV = deep;
+        flatV.turn = deepV.turn = 90.0f; flatV.colour = deepV.colour = "@okr_r11_halves_v";
+        const double shiftV = edgeX(shootR(deepV, nullptr, nullptr), vp45) - edgeX(shootR(flatV, nullptr, nullptr), vp45);
+        std::printf("  along v (the panel turned a quarter): %.3f m\n", shiftV);
+        CHECK(std::fabs(-shiftV - entry(45.0)) < 0.07);
+        // The switch off (OKAY_RELIEF=0): the flat picture exactly.
+        fs->Screen().relief = false;
+        const std::vector<std::uint8_t> offPx = shootR(deep, nullptr, nullptr);
+        fs->Screen().relief = true;
+        int differ = 0;
+        for (std::size_t i = 0; i + 3 < offPx.size(); i += 4) differ += offPx[i] != flat45[i] || offPx[i + 1] != flat45[i + 1] || offPx[i + 2] != flat45[i + 2];
+        CHECK(differ == 0);
+        // 2. A cliff: seen from the high side the floor right under it (the red strip, 0.5 m wide, the cliff 0.4 m high)
+        //    is hidden at 60 degrees (the cliff hides tan(60) x 0.4 = 0.69 m of floor); seen from the low side it shows.
+        Relief cliff; cliff.colour = "@okr_r11_strip"; cliff.height = "@okr_r11_step"; cliff.angle = 60.0f;
+        Relief cliffFlat = cliff; cliffFlat.height = "";
+        Relief cliffBack = cliff; cliffBack.side = 1.0f;
+        const int redFlat = count(shootR(cliffFlat, nullptr, nullptr), 0), redHidden = count(shootR(cliff, nullptr, nullptr), 0);
+        const int redShown = count(shootR(cliffBack, nullptr, nullptr), 0);
+        std::printf("  a cliff: red pixels of the strip under it: %d flat, %d seen from the high side, %d from the low side\n", redFlat, redHidden, redShown);
+        // (the height picture is a 128 x 128 copy, so the cliff's edge is a texel's ramp: a few red pixels may be left)
+        CHECK(redFlat > 400 && redHidden * 10 < redFlat && redShown * 2 > redFlat);
+        // 3. Depth Shadows: the sun 45 degrees from the high side, the camera straight above (no shift): the floor within
+        //    0.4 m of the cliff is in its shadow, the floor far from it is not; without Depth Shadows both are lit alike.
+        Relief sh; sh.colour = ""; sh.height = "@okr_r11_step"; sh.angle = 0.0f; sh.sunTilt = 45.0f; sh.shadows = true;
+        Relief noSh = sh; noSh.shadows = false;
+        Mat4 vpTop;
+        const std::vector<std::uint8_t> shPx = shootR(sh, &vpTop, nullptr), noShPx = shootR(noSh, nullptr, nullptr);
+        const double nearOn = r10Mean(shPx, RW, RH, vpTop, Vec3{0.2f, 0, 0}, 3, 2), farOn = r10Mean(shPx, RW, RH, vpTop, Vec3{1.3f, 0, 0}, 3, 2);
+        const double nearOff = r10Mean(noShPx, RW, RH, vpTop, Vec3{0.2f, 0, 0}, 3, 2), farOff = r10Mean(noShPx, RW, RH, vpTop, Vec3{1.3f, 0, 0}, 3, 2);
+        const double highOn = r10Mean(shPx, RW, RH, vpTop, Vec3{-1.0f, 0, 0}, 3, 2);
+        std::printf("  the cliff's shadow from the sun at 45 degrees: the floor 0.2 m from it %.1f, 1.3 m from it %.1f, the high part %.1f;"
+                    " without Depth Shadows %.1f and %.1f\n", nearOn, farOn, highOn, nearOff, farOff);
+        CHECK(nearOn < farOn - 40.0 && std::fabs(nearOff - farOff) < 3.0 && std::fabs(farOn - farOff) < 3.0 && std::fabs(highOn - farOn) < 3.0);
+        // 4. Cut Off At Edges: at 45 degrees the floor 0.2 m down is cut where its ray leaves the panel: the panel's far
+        //    0.2 m is gone (a twentieth of its 4 m), nothing else.
+        Relief cut = deep; cut.clip = true;
+        const int drawnAll = count(deep45, 1), drawnCut = count(shootR(cut, nullptr, nullptr), 1);
+        std::printf("  Cut Off At Edges: %d pixels of the panel drawn, %d with the cut (%.3f; the far 0.2 m of 4 m: about 0.95)\n",
+                    drawnAll, drawnCut, (double)drawnCut / std::max(drawnAll, 1));
+        CHECK(drawnCut < drawnAll * 0.975 && drawnCut > drawnAll * 0.91);
+        SceneRenderer::RayTracing() = keepRt; SceneRenderer::RayTracedGI() = keepGi; ShadowsEnabled() = keepSh;
+        fs->Screen() = keepP;
+    }
+
+    TEST_STEP("round 11: large pictures for people to look at (only with OKAY_TEST_SHOTS)");
+    if (SceneRenderer* fs = shots ? r->Scene3D() : nullptr) {
+        const SceneRenderer::ScreenSettings keepP = fs->Screen();
+        const bool keepRt = SceneRenderer::RayTracing(), keepGi = SceneRenderer::RayTracedGI(), keepSh = ShadowsEnabled();
+        r11Plain(fs);
+        fs->Screen().softShadows = true;
+        SceneRenderer::RayTracing() = false; SceneRenderer::RayTracedGI() = false; ShadowsEnabled() = true;
+        const int BW = 640, BH = 400;
+        const float sky[4] = {0.45f, 0.6f, 0.8f, 1.0f};
+        auto save = [&](const char* name, const std::vector<std::uint8_t>& px) {
+            rhitest::SaveUpright(std::string(shots) + "/" + name, rhitest::FlipRows(px.data(), BW, BH), BW, BH);
+        };
+        // Three panes of coloured glass and a half see-through white sheet standing on a floor, the sun low behind them,
+        // a solid post beside them: before (the switch off) the glass casts black and the sheet nothing.
+        {
+            Scene s{"round 11 glass"};
+            s.renderSettings.skybox = false;
+            s.renderSettings.tonemap = false;
+            AddLightFloor(s, 30.0f);
+            auto slab = [&](const char* name, Vec3 at, Vec3 scale, Color c, float transmission) {
+                GameObject* g = s.CreateGameObject(name);
+                auto* m = g->AddComponent<MeshRenderer>();
+                m->mesh = Mesh::Cube(1.0f); m->color = c; m->transmission = transmission; m->roughness = 0.1f; m->specular = 0.5f;
+                g->transform->localPosition = at; g->transform->localScale = scale;
+            };
+            slab("Red glass", Vec3{-3.0f, 1.0f, 0}, Vec3{1.4f, 2.0f, 0.06f}, Color{0.95f, 0.25f, 0.2f, 1.0f}, 1.0f);
+            slab("Green glass", Vec3{-1.3f, 1.0f, 0}, Vec3{1.4f, 2.0f, 0.06f}, Color{0.3f, 0.9f, 0.35f, 1.0f}, 1.0f);
+            slab("Blue glass", Vec3{0.4f, 1.0f, 0}, Vec3{1.4f, 2.0f, 0.06f}, Color{0.3f, 0.45f, 0.95f, 1.0f}, 1.0f);
+            slab("Sheet", Vec3{2.1f, 1.0f, 0}, Vec3{1.4f, 2.0f, 0.02f}, Color{1.0f, 1.0f, 1.0f, 0.5f}, 0.0f);
+            slab("Post", Vec3{3.6f, 1.0f, 0}, Vec3{0.3f, 2.0f, 0.3f}, Color::FromBytes(150, 120, 90), 0.0f);
+            GameObject* sun = s.CreateGameObject("Sun");
+            Light* sl = sun->AddComponent<Light>();
+            sl->intensity = 0.75f; sl->ambient = 0.18f;
+            sun->transform->LookAt(sun->transform->Position() + Vec3{0.15f, -0.75f, 1.0f});   // from behind the panes, toward the camera
+            s.Start(); s.Update(0.0f); ApplySceneLight(s);
+            const Vec3 eye{0.5f, 3.2f, 7.5f};
+            const Mat4 vp = Mat4::Perspective(45.0f, (float)BW / BH, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0.3f, 0.5f, 1.2f}, Vec3{0, 1, 0});
+            fs->Screen().seeThroughShadows = false;
+            save("okr_r11_glass_before.png", rhitest::Bytes(r->RenderScene(s, vp, eye, BW, BH, sky), BW, BH));
+            fs->Screen().seeThroughShadows = true;
+            save("okr_r11_glass_after.png", rhitest::Bytes(r->RenderScene(s, vp, eye, BW, BH, sky), BW, BH));
+        }
+        // A cobbled floor seen along it: round stones (a height picture of domes, a colour picture of grey stones in dark
+        // joints), the sun low from the side: before (the switch off) flat paint, after stones that hide and shade the joints.
+        {
+            Image hgt(128, 128), col(128, 128);
+            for (int y = 0; y < 128; ++y)
+                for (int x = 0; x < 128; ++x) {
+                    const int row = y / 32;
+                    const float fx = std::fmod((float)x + (row % 2 ? 16.0f : 0.0f), 32.0f) - 16.0f, fy = (float)(y % 32) - 16.0f;
+                    const float d = std::sqrt(fx * fx + fy * fy) / 14.0f;   // 0 at a stone's middle, 1 at its rim
+                    const float h = d < 1.0f ? std::sqrt(1.0f - d * d) : 0.0f;
+                    const int stone = (x / 32 * 7 + row * 13) % 5;
+                    const std::uint8_t g = (std::uint8_t)(d < 1.0f ? 120 + stone * 14 : 52);
+                    hgt.SetPixel(x, y, Color::FromBytes((std::uint8_t)(h * 255.0f), (std::uint8_t)(h * 255.0f), (std::uint8_t)(h * 255.0f)));
+                    col.SetPixel(x, y, Color::FromBytes(g, (std::uint8_t)(g - 6), (std::uint8_t)(g - 14)));
+                }
+            RegisterTexture("@okr_r11_cobble_h", hgt); RegisterTexture("@okr_r11_cobble_c", col);
+            Scene s{"round 11 cobbles"};
+            s.renderSettings.skybox = false;
+            s.renderSettings.tonemap = false;
+            GameObject* g = s.CreateGameObject("Cobbles");
+            auto* m = g->AddComponent<MeshRenderer>();
+            m->mesh = Mesh::Plane(8.0f);
+            m->mesh.uvs = {{0, 1}, {1, 1}, {1, 0}, {0, 0}};
+            m->tiling = Vec2{4.0f, 4.0f};
+            m->texture = "@okr_r11_cobble_c"; m->heightMap = "@okr_r11_cobble_h"; m->heightScale = 0.08f;
+            GameObject* sun = s.CreateGameObject("Sun");
+            Light* sl = sun->AddComponent<Light>();
+            sl->intensity = 0.85f; sl->ambient = 0.2f; sl->castShadows = false;
+            sun->transform->LookAt(sun->transform->Position() + Vec3{1.0f, -0.55f, 0.3f});
+            s.Start(); s.Update(0.0f); ApplySceneLight(s);
+            const Vec3 eye{0.0f, 1.1f, 4.6f};
+            const Mat4 vp = Mat4::Perspective(45.0f, (float)BW / BH, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0, 1.0f}, Vec3{0, 1, 0});
+            fs->Screen().relief = false;
+            save("okr_r11_cobbles_before.png", rhitest::Bytes(r->RenderScene(s, vp, eye, BW, BH, sky), BW, BH));
+            fs->Screen().relief = true;
+            save("okr_r11_cobbles_after.png", rhitest::Bytes(r->RenderScene(s, vp, eye, BW, BH, sky), BW, BH));
         }
         SceneRenderer::RayTracing() = keepRt; SceneRenderer::RayTracedGI() = keepGi; ShadowsEnabled() = keepSh;
         fs->Screen() = keepP;

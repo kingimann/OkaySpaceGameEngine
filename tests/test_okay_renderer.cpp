@@ -212,7 +212,7 @@ int main() {
         std::vector<float> v;
         ExpandMesh(cube, v);
         CHECK(v.size() == cube.triangles.size() * kSceneFloatsPerVertex);
-        CHECK(v.size() >= 15 && v[14] == 1.0f);   // colour alpha
+        CHECK(v.size() >= 15 && (v[14] == 1.0f || v[14] == 0.0f));   // the colour's alpha: which way v grows (round 11, below)
         // The face tangent is a unit vector along the face (perpendicular to its normal).
         CHECK(std::fabs(v[6] * v[6] + v[7] * v[7] + v[8] * v[8] - 1.0f) < 1e-4f);
         CHECK(std::fabs(v[3] * v[6] + v[4] * v[7] + v[5] * v[8]) < 1e-4f);
@@ -1726,6 +1726,93 @@ int main() {
             SceneRenderer::ScreenSettings again;
             CHECK(again.particleLighting && again.softParticles);
         }
+    }
+
+    TEST_STEP("round 11: what a see-through caster lets through (ShadowTransmittance), the height picture saved and loaded, the switches");
+    {
+        // Hand-worked values of the rule (Pbr.hpp): add + mul x the picture (white here).
+        auto through = [](float r, float g, float b, float alpha, float transmission, float ior, const float att[3], float attDist,
+                          float thickness, float out[3]) {
+            const float c[3] = {r, g, b};
+            float add[3], mul[3];
+            pbr::ShadowTransmittance(c, alpha, transmission, ior, att, attDist, thickness, add, mul);
+            for (int k = 0; k < 3; ++k) out[k] = add[k] + mul[k];
+        };
+        const float white[3] = {1, 1, 1};
+        float t[3];
+        through(1, 1, 1, 1.0f, 0.0f, 1.5f, white, 0.0f, 0.1f, t);            // opaque: nothing
+        CHECK(t[0] == 0.0f && t[1] == 0.0f && t[2] == 0.0f);
+        through(1, 1, 1, 0.0f, 0.0f, 1.5f, white, 0.0f, 0.1f, t);            // invisible: everything
+        CHECK(t[0] == 1.0f && t[1] == 1.0f && t[2] == 1.0f);
+        through(1, 1, 1, 0.5f, 0.0f, 1.5f, white, 0.0f, 0.1f, t);            // half see-through white: half
+        CHECK(std::fabs(t[0] - 0.5f) < 1e-6f && std::fabs(t[2] - 0.5f) < 1e-6f);
+        through(1, 0, 0, 0.5f, 0.0f, 1.5f, white, 0.0f, 0.1f, t);            // half see-through red: 0.5 x mix(1, c, 0.5)
+        CHECK(std::fabs(t[0] - 0.5f) < 1e-6f && std::fabs(t[1] - 0.25f) < 1e-6f && std::fabs(t[2] - 0.25f) < 1e-6f);
+        through(0.2f, 0.8f, 0.3f, 1.0f, 1.0f, 1.5f, white, 0.0f, 0.1f, t);   // clear glass: (1 - 0.04) x its colour
+        CHECK(std::fabs(t[0] - 0.96f * 0.2f) < 1e-6f && std::fabs(t[1] - 0.96f * 0.8f) < 1e-6f && std::fabs(t[2] - 0.96f * 0.3f) < 1e-6f);
+        const float amber[3] = {1.0f, 0.5f, 0.25f};
+        through(1, 1, 1, 1.0f, 1.0f, 1.0f, amber, 0.2f, 0.4f, t);            // absorbing glass, twice the tint distance thick, no Fresnel loss
+        CHECK(std::fabs(t[0] - 1.0f) < 1e-6f && std::fabs(t[1] - 0.25f) < 1e-6f && std::fabs(t[2] - 0.0625f) < 1e-6f);
+        through(1, 1, 1, 1.0f, 0.5f, 1.5f, white, 0.0f, 0.1f, t);            // half glass, half solid: half of the glass's share
+        CHECK(std::fabs(t[0] - 0.48f) < 1e-6f);
+        float lo[3], hi[3];
+        through(0.3f, 0.6f, 0.9f, 0.3f, 0.0f, 1.5f, white, 0.0f, 0.1f, hi);
+        through(0.3f, 0.6f, 0.9f, 0.7f, 0.0f, 1.5f, white, 0.0f, 0.1f, lo);  // more opaque: less through, in every channel
+        CHECK(lo[0] < hi[0] && lo[1] < hi[1] && lo[2] < hi[2] && lo[0] >= 0.0f && hi[2] <= 1.0f);
+
+        // The height picture's record ("relief"): written only when a picture is set, read back, the same text again.
+        Scene s{"wall scene"};
+        GameObject* wall = s.CreateGameObject("Wall");
+        auto* mr = wall->AddComponent<MeshRenderer>();
+        mr->heightMap = "bricks height.png"; mr->heightScale = 0.08f; mr->heightShadows = false; mr->heightClipEdges = true;
+        s.CreateGameObject("Plain")->AddComponent<MeshRenderer>();
+        const std::string text = SceneSerializer::Serialize(s);
+        CHECK(text.find("  relief") != std::string::npos && text.find("  relief") == text.rfind("  relief"));   // one record: the wall's
+        Scene back{"back"};
+        CHECK(SceneSerializer::Deserialize(back, text));
+        CHECK(SceneSerializer::Serialize(back) == text);
+        for (const auto& go : back.Objects()) {
+            const MeshRenderer* m = go->GetComponent<MeshRenderer>();
+            if (go->name == "Wall") CHECK(m && m->heightMap == "bricks height.png" && m->heightScale == 0.08f && !m->heightShadows && m->heightClipEdges);
+            if (go->name == "Plain") CHECK(m && m->heightMap.empty() && m->heightScale == 0.05f && m->heightShadows && !m->heightClipEdges);
+        }
+        // Hostile values: a depth that is not a number or far too large is held to 0..0.5.
+        auto replaced = [](std::string txt, const char* key, const char* with) {
+            const std::size_t at = txt.find(key), end = txt.find('\n', at);
+            return at == std::string::npos ? txt : txt.substr(0, at) + with + txt.substr(end);
+        };
+        Scene bad{"bad"}, nan{"nan"};
+        CHECK(SceneSerializer::Deserialize(bad, replaced(text, "  relief", "  relief map=\"h.png\" scale=1e30 shadows=1 clip=0")));
+        CHECK(SceneSerializer::Deserialize(nan, replaced(text, "  relief", "  relief map=\"h.png\" scale=nan")));
+        for (const auto& go : bad.Objects())
+            if (go->name == "Wall") CHECK(go->GetComponent<MeshRenderer>()->heightScale == 0.5f && go->GetComponent<MeshRenderer>()->heightMap == "h.png");
+        for (const auto& go : nan.Objects())
+            if (go->name == "Wall") { const float v = go->GetComponent<MeshRenderer>()->heightScale; CHECK(v >= 0.0f && v <= 0.5f); }
+        // Which way v grows across a face, in the vertex colour's alpha (ExpandMesh; lit's parallax march reads it): 1 where
+        // it is along normal x tangent, 0 where the uvs are mirrored. A panel facing up with u along +x: v along -z is the
+        // first kind, v along +z the second.
+        {
+            Mesh panel = Mesh::Plane(2.0f);
+            std::vector<float> pv;
+            panel.uvs = {{0, 1}, {1, 1}, {1, 0}, {0, 0}};   // v = 0.5 - z / 2
+            ExpandMesh(panel, pv);
+            bool allOne = !pv.empty(), allZero = true;
+            for (std::size_t c = 0; c < pv.size() / kSceneFloatsPerVertex; ++c) allOne = allOne && pv[c * kSceneFloatsPerVertex + 14] == 1.0f;
+            panel.uvs = {{0, 0}, {1, 0}, {1, 1}, {0, 1}};   // v = 0.5 + z / 2: mirrored
+            ExpandMesh(panel, pv);
+            for (std::size_t c = 0; c < pv.size() / kSceneFloatsPerVertex; ++c) allZero = allZero && pv[c * kSceneFloatsPerVertex + 14] == 0.0f;
+            CHECK(allOne && allZero && pv.size() == 6 * (std::size_t)kSceneFloatsPerVertex);
+        }
+        // The switches reach the renderer's settings (DisplaySettings; OKAY_SEETHROUGH_SHADOWS, OKAY_RELIEF).
+        SceneRenderer::ScreenSettings on;
+        CHECK(on.seeThroughShadows && on.relief);
+        CHECK(DisplaySettings::SetRendererSwitch(RendererSwitch::SeeThroughShadows, 0));
+        CHECK(DisplaySettings::SetRendererSwitch(RendererSwitch::Relief, 0));
+        SceneRenderer::ScreenSettings off;
+        CHECK(!off.seeThroughShadows && !off.relief);
+        DisplaySettings::ClearRendererChoices();
+        SceneRenderer::ScreenSettings again;
+        CHECK(again.seeThroughShadows && again.relief);
     }
 
     TEST_STEP("soft shadows' maths (ShadowMath.hpp): the light's size, the penumbra by similar triangles, a round light's edge");

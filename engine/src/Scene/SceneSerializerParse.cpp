@@ -1404,6 +1404,16 @@ bool ParseStep(Scene& scene, ParseSession& S, bool clear,
                         if (!std::isfinite(mr->emissiveStrength) || mr->emissiveStrength < 0.0f) mr->emissiveStrength = 1.0f;
                         if (!std::isfinite(mr->emissiveNits) || mr->emissiveNits < 0.0f) mr->emissiveNits = 0.0f;
                     }
+                } else if (field == "relief") {   // round 11: the height picture (parallax occlusion mapping)
+                    if (auto* mr = LastOf(go->GetComponents<MeshRenderer>())) {
+                        KvIn k(in);
+                        float shadows = 1.0f, clip = 0.0f;
+                        k.str("map", mr->heightMap); k.f("scale", mr->heightScale); k.f("shadows", shadows); k.f("clip", clip);
+                        if (!std::isfinite(mr->heightScale)) mr->heightScale = 0.05f;
+                        mr->heightScale = std::min(0.5f, std::max(0.0f, mr->heightScale));
+                        mr->heightShadows = !(shadows == 0.0f);
+                        mr->heightClipEdges = clip > 0.5f;
+                    }
                 } else if (field == "specmap") {
                     if (auto* mr = LastOf(go->GetComponents<MeshRenderer>())) {
                         in >> std::ws;

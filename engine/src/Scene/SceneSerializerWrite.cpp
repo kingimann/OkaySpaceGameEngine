@@ -474,6 +474,18 @@ void WriteComponentRecords(std::ostream& out, GameObject* go, const ObjectNumber
                 out << "\n";
             }
         }
+        // Round 11, the height picture (parallax occlusion mapping): its own record, only when something of it is set.
+        {
+            const MeshRenderer d;
+            if (!mr->heightMap.empty() || mr->heightScale != d.heightScale || mr->heightShadows != d.heightShadows ||
+                mr->heightClipEdges != d.heightClipEdges) {
+                out << "  relief";
+                KvOut k{out};
+                if (!mr->heightMap.empty()) k.str("map", mr->heightMap);
+                k("scale", mr->heightScale).b("shadows", mr->heightShadows).b("clip", mr->heightClipEdges);
+                out << "\n";
+            }
+        }
         // Specular/gloss map (separate record so older scenes still load).
         if (!mr->specularMap.empty())
             out << "  specmap " << Quote(mr->specularMap) << "\n";

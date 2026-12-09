@@ -77,8 +77,7 @@ bool ScriptIdeApp::Impl::startCheckAll() {
         int errors = 0, warnings = 0;
         for (const auto& kv : projectProblems)
             for (const Diagnostic& d : kv.second) (d.severity == 0 ? errors : warnings)++;
-        notice = "Checked " + std::to_string(checkList.size()) + " scripts: " + std::to_string(errors) + " errors, " +
-                 std::to_string(warnings) + " warnings in " + std::to_string(projectProblems.size()) + " files";
+        notice = okayscriptide::CheckAllNotice((int)checkList.size(), errors, warnings, (int)projectProblems.size());   // "1 warning"
         panel = P_Problems;
     };
     return true;

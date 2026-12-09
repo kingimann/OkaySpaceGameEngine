@@ -763,4 +763,55 @@ struct AskOnce {
     void Forget() { known = false; }
 };
 
+
+// ---- two fixes after the group 3 pictures (coordinator's review, 2026-12-09) ------------------------------------------------------
+
+/// A line of a program's output in a list `room` wide: the pieces it is drawn in, one row each (the Output panel wraps; it cut a
+/// long line at its right edge). Every character is kept, the spaces that indent it too. A piece ends before the last space that
+/// fits (that one space is where the line breaks), or, in a word wider than the row, after the last whole character that fits (a
+/// UTF-8 character is never cut; a row always takes at least one). A line that fits is one piece; an empty line is one empty
+/// piece. `measure(text)` gives a text's width.
+template <class Measure>
+std::vector<std::string> BreakOutputLine(const std::string& text, float room, Measure&& measure) {
+    std::vector<std::string> out;
+    if (!(room > 1.0f)) room = 1.0f;   // NaN or a panel with no room: still one character a row, and the loop ends
+    std::size_t from = 0;
+    for (;;) {
+        if (!(measure(text.substr(from)) > room)) { out.push_back(text.substr(from)); break; }
+        std::vector<std::size_t> ends;   // where a whole character ends, after `from`
+        for (std::size_t i = from + 1; i <= text.size(); ++i)
+            if (i == text.size() || (static_cast<unsigned char>(text[i]) & 0xC0) != 0x80) ends.push_back(i);
+        std::size_t lo = 0, hi = ends.size() - 1;   // the last end that fits (the widths only grow); the first one at least
+        while (lo < hi) {
+            const std::size_t mid = (lo + hi + 1) / 2;
+            if (measure(text.substr(from, ends[mid] - from)) > room) hi = mid - 1; else lo = mid;
+        }
+        const std::size_t end = ends[lo];
+        std::size_t cut = end, next = end;
+        if (end < text.size() && text[end] == ' ') {
+            next = end + 1;   // the break falls on a space: it goes, the next row starts after it
+        } else {
+            const std::size_t sp = text.rfind(' ', end - 1);
+            const std::size_t firstWord = text.find_first_not_of(' ', from);
+            if (sp != std::string::npos && sp > from && firstWord < sp) { cut = sp; next = sp + 1; }   // not inside the indent
+        }
+        out.push_back(text.substr(from, cut - from));
+        from = next;
+        if (from >= text.size()) break;
+    }
+    return out;
+}
+
+/// "1 script", "2 scripts" (the count and the word that goes with it). The editor's own is okaypb::ctx::Plural
+/// (editor/ProjectContextModel.hpp); this header is also built into the installer, OkayInput and the engine's C interface, which
+/// do not see editor/, so it says the same rule here.
+inline std::string CountOf(int n, const char* one, const char* many) { return std::to_string(n) + " " + (n == 1 ? one : many); }
+
+/// The status line after Check All Scripts: "Checked 3 scripts: 2 errors, 1 warning in 2 files" (one of each is said in the
+/// singular; it said "1 warnings" and "1 files").
+inline std::string CheckAllNotice(int scripts, int errors, int warnings, int files) {
+    return "Checked " + CountOf(scripts, "script", "scripts") + ": " + CountOf(errors, "error", "errors") + ", " +
+           CountOf(warnings, "warning", "warnings") + " in " + CountOf(files, "file", "files");
+}
+
 } // namespace okayscriptide

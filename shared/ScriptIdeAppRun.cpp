@@ -387,31 +387,48 @@ void ScriptIdeApp::Impl::drawOutputPanel(float X, float Y, float W, float H, boo
         int pick = -1;
         if (r) {
             // UI round 20: the lines are a log, each a text line and 2 px (they took a field's height and the full item spacing,
-            // about 39 px, so the panel showed three lines of a program's output). A line longer than the list is cut at its edge
-            // and shows whole in a tooltip.
+            // about 39 px, so the panel showed three lines of a program's output). After the group 3 pictures: a line longer than
+            // the list wraps onto more rows (BreakOutputLine; it was cut at the list's edge, "...or put oka"), every character kept.
             const auto& dl = UI::GetWindowDrawList();
-            const float lineH = UI::GetTextLineHeight(), listW = UI::GetContentRegionAvail().x;
-            UI::PushStyleVar(UI::StyleVar_ItemSpacing, UI::Vec2(px(8.0f), 2.0f));
+            const float lineH = UI::GetTextLineHeight(), listW = UI::GetContentRegionAvail().x, rowGap = 2.0f;
+            const float room = std::max(px(40.0f), listW - 4.0f);
+            auto measure = [](const std::string& t) { return UI::CalcTextWidth(t.c_str()); };
+            if (outputRowsRun != r || outputRowsWidth != room || outputRows.size() > r->output.size()) {
+                outputRows.clear(); outputRowsRun = r; outputRowsWidth = room;
+            }
+            for (std::size_t i = 0; i < r->output.size(); ++i) {   // new lines, and a line that is not the one counted (a cut list)
+                const std::string& t = r->output[i].text;
+                if (i < outputRows.size() && outputRows[i].length == t.size()) continue;
+                const OutputRows rows{t.size(), (int)okayscriptide::BreakOutputLine(t, room, measure).size()};
+                if (i < outputRows.size()) outputRows[i] = rows; else outputRows.push_back(rows);
+            }
+            UI::PushStyleVar(UI::StyleVar_ItemSpacing, UI::Vec2(px(8.0f), rowGap));
             UI::PushStyleVar(UI::StyleVar_TextRowHeight, lineH);
             for (std::size_t i = 0; i < r->output.size(); ++i) {
                 const RunOutputLine& l = r->output[i];
+                const int n = std::max(1, outputRows[i].rows);
+                const float h = lineH * (float)n + rowGap * (float)(n - 1);
+                if (!UI::IsRectVisible(UI::Vec2(std::max(1.0f, listW), h))) { UI::Dummy(1.0f, h); continue; }   // off screen: its room only
+                const std::vector<std::string> pieces = n == 1 ? std::vector<std::string>{l.text} : okayscriptide::BreakOutputLine(l.text, room, measure);
                 const UI::Color32 col = l.stream == 2 ? kError : l.stream == 0 ? kDim : l.stream == 3 ? Rgb(206, 214, 160) : kText;
                 if (!l.file.empty()) {
-                    if (UI::Selectable(("##ol" + std::to_string(i)).c_str(), false, 0u, UI::Vec2(0.0f, lineH)) && !modal) pick = (int)i;
+                    if (UI::Selectable(("##ol" + std::to_string(i)).c_str(), false, 0u, UI::Vec2(0.0f, h)) && !modal) pick = (int)i;
                     const UI::Rect ir = UI::GetItemRect();
+                    const bool hovered = UI::IsItemHovered();
                     dl->PushClipRect(UI::Vec2(ir.x, ir.y), UI::Vec2(ir.x + ir.w, ir.y + ir.h + 2.0f), true);
-                    dl->AddText(UI::Vec2(ir.x + 2, ir.y), col, l.text.c_str());
-                    if (UI::IsItemHovered()) {
-                        const float tw = UI::CalcTextWidth(l.text.c_str()), shownW = std::min(tw, ir.w - 4.0f);
-                        dl->AddLine(UI::Vec2(ir.x + 2, ir.y + ir.h - 1), UI::Vec2(ir.x + 2 + shownW, ir.y + ir.h - 1), col, 1.0f);
-                        const std::string file = fs::u8path(l.file).filename().u8string();
-                        if (tw > ir.w - 4.0f) UI::SetTooltip("%s\nGo to %s:%d", TipLines(l.text).c_str(), file.c_str(), l.line);
-                        else UI::SetTooltip("Go to %s:%d", file.c_str(), l.line);
+                    for (std::size_t k = 0; k < pieces.size(); ++k) {
+                        const float y = ir.y + (lineH + rowGap) * (float)k;
+                        dl->AddText(UI::Vec2(ir.x + 2, y), col, pieces[k].c_str());
+                        if (hovered) {   // underlined: a click goes to the place
+                            const float shownW = std::min(UI::CalcTextWidth(pieces[k].c_str()), ir.w - 4.0f);
+                            dl->AddLine(UI::Vec2(ir.x + 2, y + lineH - 1), UI::Vec2(ir.x + 2 + shownW, y + lineH - 1), col, 1.0f);
+                        }
                     }
+                    if (hovered) UI::SetTooltip("Go to %s:%d", fs::u8path(l.file).filename().u8string().c_str(), l.line);
                     dl->PopClipRect();
                 } else {
-                    UI::TextColored((int)((col >> 0) & 255), (int)((col >> 8) & 255), (int)((col >> 16) & 255), l.text.empty() ? " " : l.text.c_str());
-                    if (UI::IsItemHovered() && UI::CalcTextWidth(l.text.c_str()) > listW) UI::SetTooltip("%s", TipLines(l.text).c_str());
+                    for (const std::string& piece : pieces)
+                        UI::TextColored((int)((col >> 0) & 255), (int)((col >> 8) & 255), (int)((col >> 16) & 255), piece.empty() ? " " : piece.c_str());
                 }
             }
             UI::PopStyleVar(2);

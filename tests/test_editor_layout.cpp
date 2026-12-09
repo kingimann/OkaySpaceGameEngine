@@ -1814,5 +1814,31 @@ int main() {
         once.Forget();                                               // the box was opened again
         CHECK(!once.Get("Assets/Scripts/Player.lua", ask) && asked == 4);
     }
+    {   // Two fixes after the group 3 pictures: the Output panel wraps long lines (it cut them at its edge, "...or put oka"), and the
+        // status line after Check All Scripts says one of each in the singular (it said "1 warnings").
+        using namespace okayscriptide;
+        auto w = [](const std::string& t) { return 10.0f * (float)t.size(); };   // 10 px a letter
+        auto joined = [](const std::vector<std::string>& v) { std::string o; for (const auto& p : v) o += p; return o; };
+        CHECK(BreakOutputLine("hello", 100.0f, w) == std::vector<std::string>{"hello"});            // it fits: one row, as before
+        CHECK(BreakOutputLine("", 100.0f, w) == std::vector<std::string>{""});                      // an empty line keeps its row
+        const std::string msg = "error: no compiler found, install it or put okayscript on the PATH";
+        const std::vector<std::string> rows = BreakOutputLine(msg, 200.0f, w);
+        CHECK(rows.size() > 1);
+        bool fit = true; for (const auto& r : rows) fit = fit && w(r) <= 200.0f;
+        CHECK(fit);                                                                                   // no row runs past the list
+        CHECK(rows.front() == "error: no compiler" && rows.back() == "the PATH");                   // broken at spaces
+        std::string back; for (std::size_t i = 0; i < rows.size(); ++i) back += (i ? " " : "") + rows[i];
+        CHECK(back == msg);                                                                           // every character kept (the break spaces go)
+        CHECK(BreakOutputLine("    indented line", 120.0f, w) == (std::vector<std::string>{"    indented", "line"}));   // the indent stays
+        const std::vector<std::string> path = BreakOutputLine("/home/user/Assets/Scripts/Player.okay:12", 100.0f, w);  // no space in it
+        CHECK(path.size() == 4 && joined(path) == "/home/user/Assets/Scripts/Player.okay:12" && path[0].size() == 10);
+        const std::vector<std::string> utf = BreakOutputLine("\xc3\xa9\xc3\xa9\xc3\xa9", 25.0f, w);   // "eee" with accents: 2 bytes a letter
+        CHECK(utf.size() == 3 && utf[0] == "\xc3\xa9");                                                   // a letter is never cut in half
+        CHECK(BreakOutputLine("abc", 0.0f, w).size() == 3 && BreakOutputLine("abc", std::nanf(""), w).size() == 3);   // no room: one letter a row, and it ends
+
+        CHECK(CheckAllNotice(3, 2, 1, 2) == "Checked 3 scripts: 2 errors, 1 warning in 2 files");
+        CHECK(CheckAllNotice(1, 1, 0, 1) == "Checked 1 script: 1 error, 0 warnings in 1 file");
+        CHECK(CheckAllNotice(0, 0, 0, 0) == "Checked 0 scripts: 0 errors, 0 warnings in 0 files");
+    }
     TEST_MAIN_RESULT();
 }

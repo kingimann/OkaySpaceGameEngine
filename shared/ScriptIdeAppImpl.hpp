@@ -329,6 +329,12 @@ struct ScriptIdeApp::Impl {
     double runStarted = 0;                          // runSeconds() when the running program started
     bool outputFollow = true;                       // the Output list keeps its end in view while lines come in
     bool outputToEnd = false;                       // a run just ended while following: the list scrolls to its last line once
+    // The Output list wraps its lines (BreakOutputLine): how many rows each line takes at the list's width, worked out once per line
+    // (with the line's length, to see that it is still the same line) and again when the width or the shown run changes.
+    struct OutputRows { std::size_t length = 0; int rows = 1; };
+    std::vector<OutputRows> outputRows;
+    float outputRowsWidth = -1.0f;
+    const RunRecord* outputRowsRun = nullptr;
     char runArgsBuf[512] = "", runFolderBuf[1024] = "", compilerBuf[1024] = "";
     bool runBufsLoaded = false;
     bool runActive();

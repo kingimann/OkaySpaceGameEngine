@@ -10,6 +10,7 @@
 #include "test_framework.hpp"
 #include "OkayUIAppTestKit.hpp"
 #include "ScriptIdeApp.hpp"
+#include "ScriptIdeRows.hpp"   // CheckAllNotice: the status line after Check All Scripts
 
 #include <chrono>
 #include <filesystem>
@@ -175,6 +176,12 @@ int main() {
         int broken = 0;
         for (const auto& kv : app.ProjectProblems()) broken += kv.first.find("Unit") != std::string::npos;
         CHECK(broken == kFiles / 50);   // Unit7, Unit57, ... each has one syntax error
+        int errors = 0, warnings = 0;
+        for (const auto& kv : app.ProjectProblems())
+            for (const auto& d : kv.second) (d.severity == 0 ? errors : warnings)++;
+        // the status line counts them, one of each in the singular (okayscriptide::CheckAllNotice; it said "1 warnings in 1 files")
+        CHECK(app.Notice() == okayscriptide::CheckAllNotice(kScripts, errors, warnings, (int)app.ProjectProblems().size()));
+        CHECK(app.Notice().find("Checked " + std::to_string(kScripts) + " scripts: ") == 0);
         std::cout << "  check all: " << counts.size() << " steps, " << app.ProjectProblems().size() << " files with problems\n";
     }
     {   // cancelled part way: stops, keeps nothing

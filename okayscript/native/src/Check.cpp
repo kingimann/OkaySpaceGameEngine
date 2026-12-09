@@ -4084,6 +4084,7 @@ private:
         // design note 117: a statement of the body failed (and was kept): the body is not whole, so what is said about
         // its end would only follow from that, and whoever asked for this body must not use it
         if (failCount_ != failsBefore) {
+            NoteWarnVars(f);  // the variables its good statements declared are still known
             ctorFields_.clear();
             ctorFn_ = nullptr;
             fn = nullptr;

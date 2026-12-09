@@ -3,6 +3,7 @@
 #include "Warn.hpp"
 
 #include <cstring>
+#include <set>
 
 namespace okayscript {
 namespace native {
@@ -21,6 +22,7 @@ public:
     // lists interfaces, a C function, an accessor: their shape is fixed by something else).
     void Func(const FuncDecl& f, bool params) {
         if (!f.body) return;
+        topLevel_ = f.generated;
         scopes_.emplace_back();
         const std::size_t first = decls_.size();
         if (params && !f.cExport && !f.cExtern && !f.generated && f.propertyOf.empty())
@@ -40,6 +42,22 @@ private:
     };
     int file_;
     WarnList& out_;
+    bool topLevel_ = false;  // the function is a program file's top-level code
+    bool collect_ = false;   // only note every name that is written (Names)
+    std::set<std::string> written_;
+public:
+    // Every name the functions of a program file write: a top-level variable one of them names is not "unused" (the
+    // checker refuses that use with OS2112, which says what to do).
+    void Names(const FuncDecl& f) {
+        if (!f.body || f.generated) return;
+        collect_ = true;
+        scopes_.emplace_back();
+        S(*f.body);
+        scopes_.pop_back();
+        decls_.clear();
+        collect_ = false;
+    }
+private:
     std::vector<Decl> decls_;
     std::vector<std::vector<int>> scopes_;  // per open scope: indices into decls_
 
@@ -73,7 +91,8 @@ private:
     void Leave(std::size_t first) {
         for (int idx : scopes_.back()) {
             const Decl& d = decls_[static_cast<std::size_t>(idx)];
-            if (d.reads > 0) continue;
+            if (d.reads > 0 || collect_) continue;
+            if (topLevel_ && written_.count(d.name)) continue;
             if (d.param && d.writes > 0) continue;  // a `ref` parameter that is only set: setting it is its use
             if (d.param) {
                 out_.ready.push_back(Make("OS3002", d.line, d.col,
@@ -122,7 +141,7 @@ private:
             if (!told && i > 0 && body[i - 1] && body[i]->line > 0) {
                 if (const char* word = Leaves(*body[i - 1])) {
                     told = true;
-                    out_.ready.push_back(Make("OS3004", body[i]->line, body[i]->col,
+                    if (!collect_) out_.ready.push_back(Make("OS3004", body[i]->line, body[i]->col,
                                               std::string("this code is never reached: the `") + word +
                                                   "` before it always leaves"));
                 }
@@ -201,6 +220,7 @@ private:
     }
     void E(const Expr& e) {
         if (e.kind == ExprKind::Name) {
+            if (collect_) written_.insert(e.text);
             if (Decl* d = Find(e.text)) ++d->reads;
         }
         for (const auto& k : e.kids)
@@ -278,6 +298,11 @@ void Imports(const ModuleFile& m, int file, const std::string& source, const std
 void WarnFile(const ModuleFile& m, int file, const std::string& source, const std::vector<const ModuleFile*>& imported,
               WarnList& out) {
     Walker w(file, out);
+    if (m.generatedMain) {
+        for (const FuncDecl& f : m.funcs) w.Names(f);
+        for (const StructDecl& s : m.structs)
+            for (const FuncDecl& f : s.methods) w.Names(f);
+    }
     for (const FuncDecl& f : m.funcs) w.Func(f, true);
     // a method of a type that lists interfaces has the shape the interface gives it; so does a method `extend` adds
     // with an interface, and a type some `extend` of this file gives an interface

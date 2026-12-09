@@ -8,6 +8,7 @@
 // without a server. The rules (who may file, read or review what, duplicates,
 // self-reports, flood limits) live in the SQL; the checks here only stop
 // malformed input and turn the server's answer into an honest sentence.
+#include <cstdint>
 #include "okay/AntiCheat/AntiCheatBackend.hpp"
 
 namespace okayrep {
@@ -89,7 +90,7 @@ inline bool Build(Target t, const std::string& id, const std::string& reason, co
 enum class Outcome { Sent, SignedOut, NotSetUp, Duplicate, RateLimited, Self, TargetGone, Denied, NoNetwork, Other };
 
 // Classify the server's answer to a Build()'d insert (201 / 204 = accepted).
-inline Outcome Classify(long status, const std::string& body) {
+inline Outcome Classify(std::int64_t status, const std::string& body) {
     if (status == 201 || status == 204 || status == 200) return Outcome::Sent;
     if (status == 0) return Outcome::NoNetwork;
     const std::string low = okayofficial::Lower(body.size() < 65536 ? body : body.substr(0, 65536));
@@ -125,11 +126,11 @@ inline std::string Message(Outcome o) {
     return "";
 }
 // A Classify()'d answer in one step.
-inline std::string MessageFor(long status, const std::string& body) { return Message(Classify(status, body)); }
+inline std::string MessageFor(std::int64_t status, const std::string& body) { return Message(Classify(status, body)); }
 
 // ---- Moderator side ---------------------------------------------------------
 // A failed list / review call, in words for the Admin > Reports page.
-inline std::string AdminError(long status, const std::string& body) {
+inline std::string AdminError(std::int64_t status, const std::string& body) {
     switch (Classify(status, body)) {
         case Outcome::NotSetUp: return "Reports aren't set up on this server yet (run docs/sql/reports.sql in the Supabase SQL editor).";
         case Outcome::SignedOut: return "You're signed out. Sign in again to review reports.";
@@ -140,9 +141,9 @@ inline std::string AdminError(long status, const std::string& body) {
     return "The server refused (HTTP " + std::to_string(status) + ").";
 }
 struct Row {
-    long id = 0;
+    std::int64_t id = 0;
     std::string reporter, targetType, targetId, targetUser, reason, note, snapshot, status, reviewNote;
-    long created = 0;
+    std::int64_t created = 0;
 };
 
 // status "" = all. Most recent first.
@@ -155,7 +156,7 @@ inline Request List(const std::string& status, int limit = 200) {
     return r;
 }
 
-inline bool SetStatus(long id, const std::string& status, const std::string& note, Request& out, std::string* err = nullptr) {
+inline bool SetStatus(std::int64_t id, const std::string& status, const std::string& note, Request& out, std::string* err = nullptr) {
     using okayac::backend::detail::Fail;
     if (id <= 0) return Fail(err, "No report picked.");
     if (!ValidStatus(status)) return Fail(err, "Unknown report status.");

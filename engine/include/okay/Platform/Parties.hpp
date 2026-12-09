@@ -8,6 +8,7 @@
 // what it always sent (tests/test_okay_backend_golden_community1.cpp). The party id
 // and the user ids are sent unencoded, as they always were (docs/platform/
 // okay_backend.md section 18).
+#include <cstdint>
 #include "okay/Platform/Account/AccountService.hpp"
 #include "okay/Platform/Privacy.hpp"
 
@@ -26,7 +27,7 @@ struct PartyMember {
     bool ready = false;
     bool online = false;
     std::string playing;        // their presence text
-    long joinedAt = 0;
+    std::int64_t joinedAt = 0;
     std::string Name() const { return display.empty() ? username : display; }
 };
 
@@ -66,7 +67,7 @@ public:
         if (ps.empty()) return true;
         out.id = Field(ps[0], "id"); out.leader = Field(ps[0], "leader");
         out.game = Field(ps[0], "game"); out.joinLink = Field(ps[0], "join_link");
-        out.maxSize = std::max(1, std::atoi(Field(ps[0], "max_size").c_str()));
+        out.maxSize = std::max(1, okay::numparse::Atoi(Field(ps[0], "max_size").c_str()));
         auto mr = acct_.Db().From("party_members").Select("member,ready,joined_at").Eq("party_id", pid, asIs).Order("joined_at").Get();
         if (!mr.ok) return false;
         std::vector<std::string> ids;
@@ -87,7 +88,7 @@ public:
                     for (auto& m : out.members) if (m.uid == id) {
                         m.username = okay::account::PublicName(Field(o, "username")); m.display = okay::account::PublicName(Field(o, "display_name"));
                         m.avatar = Field(o, "avatar_url"); m.playing = Field(o, "playing");
-                        const long seen = ParseIso(Field(o, "last_seen"));
+                        const std::int64_t seen = ParseIso(Field(o, "last_seen"));
                         m.online = seen > 0 && std::difftime(std::time(nullptr), (std::time_t)seen) < 180.0;
                     }
                 }
@@ -157,16 +158,8 @@ private:
         }
         return false;
     }
-    static long ParseIso(const std::string& ls) {
-        if (ls.size() < 19) return 0;
-        std::tm tm{};
-        if (std::sscanf(ls.c_str(), "%d-%d-%dT%d:%d:%d", &tm.tm_year, &tm.tm_mon, &tm.tm_mday, &tm.tm_hour, &tm.tm_min, &tm.tm_sec) != 6) return 0;
-        tm.tm_year -= 1900; tm.tm_mon -= 1;
-#if defined(_WIN32)
-        return (long)_mkgmtime(&tm);
-#else
-        return (long)timegm(&tm);
-#endif
+    static std::int64_t ParseIso(const std::string& ls) {
+        return (std::int64_t)okay::account::detail::ParseIsoUtc(ls);   // counted by hand: the same on every platform (no sscanf, timegm or _mkgmtime)
     }
     static std::vector<std::string> SplitObjects(const std::string& json) {
         std::vector<std::string> out; int depth = 0; std::size_t start = 0; bool inStr = false;

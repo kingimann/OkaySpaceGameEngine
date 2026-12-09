@@ -1547,7 +1547,7 @@ private:
         static const char* const words[] = {"module", "import", "as", "public", "private", "internal", "struct", "enum", "unsafe", "const", "var",
                                             "if", "else", "while", "for", "foreach", "in", "switch", "case", "default",
                                             "match", "return", "break", "continue", "extern", "export", "ref", "own",
-                                            "try", "catch", "throw", "throws", "do", "interface", "extend",
+                                            "try", "catch", "throw", "throws", "do", "repeat", "until", "interface", "extend",
                                             "function", "constructor", "destructor", "get", "set",
                                             "this", "true", "false"};
         for (const char* w : words) items.push_back({w, 14, "keyword"});

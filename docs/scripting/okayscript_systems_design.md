@@ -2830,10 +2830,30 @@ code sets no thread pointer in a program without threads; `exit_group` instead o
   or List of one), so it cannot outlive its Mutex across functions. Inside okay.sync, okay.thread and okay.mem the code is
   `unsafe` and was checked by hand: every shared word is read and written with the atomic builtins, the channel's
   fields change only under its lock, the heap's lists only under the heap lock.
-- **Known gaps (unsafe sharing the checker does not see yet):** a Guard taken from a temporary Mutex
-  (`sync.Mutex<i64>(5).Lock()`) or kept while its Mutex variable is reassigned in the same function points at memory
-  that is gone, as a `str` taken from a String can (22.6): both need borrow lifetimes on struct values. The implicit
-  Cleanup calls are not followed by the race walk. `unsafe` code is trusted.
+- **Closed 2026-12-08 (the language audit's UH-1 to UH-5 and CRASH-1):**
+  - UH-2: `Lock()` on a temporary Mutex is refused (OS2088), and so is `Lock()` on a Mutex inside an object of a class
+    that is not `shareable` (another reference to the object could replace the Mutex while the Guard holds it).
+  - UH-3: a Guard kept in a local variable is tied to the local variables its Mutex is inside (`VarInfo::guardOf`, set
+    from the `Lock()` call's receiver, through fields, array items, `ref` locals and `ref` results such as
+    `shared.Get()`); replacing, moving or lending one of them with `ref` while the Guard is in scope, set and not moved
+    is OS2088 (only for a place that holds a Mutex: another field of the struct is free). A module variable's Mutex
+    cannot be replaced or lent with `ref` at all: any function or thread may hold a Guard of it.
+  - UH-4: the race walk follows a call through an interface value to the method of every type that implements it.
+  - UH-5: the race walk follows the destructors each reached function's values run when they end (its variables and
+    its temporaries: their own Cleanup and those of their fields, List and Box items, enum cases and every type that
+    implements an interface they hold). Calls through function values and lambdas were already followed.
+  - CRASH-1: Transferable and Shareable had no case for an interface type (the checker crashed on one at a thread
+    boundary). An interface value is Transferable (Shareable) only when every type in the program that implements it
+    is; the error names the type. The uses are recorded per interface, and an implementation the checker meets later (a
+    generic struct's instance, `extend`) is checked against them (OS2082/OS2083 at its declaration).
+  - UH-1 (section 38): a `string_view` or slice argument made from a place inside a class object (`d.text.AsStr()`,
+    `b.items.Items()`, a slice of it, a call's view result made from it) marks the object busy to read for the call, as a
+    place lent to read does: replacing or growing that place through another reference to the object inside the call
+    panics instead of freeing the bytes the view shows (`Lower.cpp` `ViewPlaces`/`LendViews`).
+  - A constant `Order` that an Atomic's Load (Release, AcqRel) or Store (Acquire, AcqRel) cannot take is OS2086 while
+    compiling (a value worked out while running still panics).
+- **Known gaps:** `unsafe` code is trusted. A Guard is tied to whole local variables: replacing a second Mutex field of
+  the same struct while a Guard of the first lives is refused too (safe, stricter than needed).
 - **Stack overflow:** a new thread's 1 MiB stack has a 1 MiB guard of no-access pages below it on Linux; running off
   the end ends the process with SIGSEGV (checked: a thread recursing 100,000,000 deep with 512-byte frames ends with
   signal 11, exit status 139, nothing overwritten). There is no message: a fault handler that prints the thread's trace
@@ -2851,10 +2871,10 @@ code sets no thread pointer in a program without threads; `exit_group` instead o
 ### 30.7 Not done, unverified
 
 - Not done: spawning methods and function values kept in variables (lambdas written at the spawn and the structured
-  calls are done: section 71; the race walk does not follow calls through function values or interface values yet);
+  calls are done: section 71; the race walk follows function values, interface calls and destructors since 2026-12-08);
   `Once`, `WaitGroup`, read-write locks, timed waits, thread pools (Jobs); a trace for a thread that runs off its stack;
   thread-local variables that need cleanup; a heap lock that sleeps (it spins with PAUSE/YIELD, so a thread waits
-  out the holder's time slice when there are more threads than cores); threads in `--emit obj`; the Guard gaps of 30.6. (User `class` types: only a `shareable class`
+  out the holder's time slice when there are more threads than cores); threads in `--emit obj`. (User `class` types: only a `shareable class`
   is Transferable or Shareable, section 38.)
 - Unverified: real Windows (CreateThread, SRW locks, TLS slots, the real kernel32; the stand-ins model them with Linux
   threads) and real ARM64 hardware (the simulator interleaves but does not reorder memory, so the barriers of the
@@ -3759,6 +3779,9 @@ Sharing makes two dangers that a value with one owner does not have; both are ch
   says so, and an assignment that replaces such a place checks it first: a conflict is a panic ("a place inside this
   object is replaced while a call, match or foreach uses it"), never a use after free. Shareable classes need no busy
   word: their fields cannot be changed after Init.
+  A `string_view` or slice argument made from such a place (`Show(d.text.AsStr(), d)`, `Sum(b.items.Items(), b)`)
+  lends it to read in the same way (2026-12-08, UH-1 of note 30.6): before, the call could replace the place through
+  the second reference and go on reading freed bytes through the view.
 - What is not covered: the `str` borrows of 22.6 (a str taken from a String field of an object, kept after the String
   changes); `unsafe` code.
 
@@ -9341,3 +9364,202 @@ Tables, the X Resize and Rotate extension protocol, and Microsoft's public docum
 window messages and Shell_NotifyIcon; the C standard's descriptions of the integer and float conversions. Our own code;
 no other project's code. **Possible IP conflicts:** none found (the cursor ids, scan codes and message numbers are
 interface facts from public documentation, as in the C++).
+
+## 111. Audio port, step 2: the FLAC decoder (2026-12-08)
+
+The next step of the "Audio" row (`docs/status/okayscript_migration.md`): `engine/src/Audio/FlacDecoder.cpp` and its
+header, ported whole to `okayscript/engine/audio/flac.okay` with the C interface `flac_c.okay`, compared with the C++;
+not switched on in the engine.
+
+**What is ported.** `DecodeFlac` and the decoder behind it (the C++ `Engine`): the optional ID3v2 tag in front (its
+size in 7-bit bytes, the footer flag), the fLaC marker, up to 128 metadata blocks with their lengths checked against the
+file and the 16 MiB cap, STREAMINFO (rate, channels, bits, total frames; a second one or a short one refused, the same
+limits), then frames: the sync code and reserved bits, the block size, rate, channel and sample size codes with their
+extra 8 or 16 bits (rate code 15 and sample size code 3 fall back to STREAMINFO, as in the C++), the coded frame or sample
+number of 1 to 7 bytes, the CRC-8 of the header, one subframe per channel (constant, verbatim, fixed orders 0 to 4, LPC
+orders 1 to 32 with a precision of 1 to 15 bits and a shift of 0 to 15; the reserved bit, wasted bits, the side
+channel's extra bit), Rice and Rice2 residuals with partition orders 0 to 15 and escaped partitions, the unary limit of
+2^22, zero padding to the byte, the CRC-16 of the frame, the left/side, side/right and mid/side modes, and the samples
+as floats (the integer times 2^(1-bits)). A frame that fails anywhere is retried one byte on, at most 4 MiB from where
+the search began. `FlacStream`'s Open, Read, Seek (from the nearest frame already visited), SampleRate, Channels and
+TotalFrames, over bytes the stream keeps. The seven error texts are the C++ ones (`flac.Message`).
+
+**Shared code.** CRC-8 (polynomial 0x07) and CRC-16 (0x8005) were not in OkayScript yet; they went into
+`okayscript/engine/core/checksum.okay` beside CRC-32 and Adler-32 (`ck.Crc8`, `ck.Crc16`, with compile-time tables and a
+running value), and `docs/engine/shared_code.md` lists them. The C++ keeps its two loops inside `FlacDecoder.cpp`.
+
+**Not the same, on purpose.** The port reads a slice of bytes in memory; the C++ reads an `AudioByteSource` one byte at
+a time (memory or a file in pieces). `FlacStream.Open` takes a `List` of the bytes it then owns (the C++ `FromPointer`
+source does not copy). The bit reader fails at once when a read needs more bits than are left, where the C++ reads the
+ones it has first; nothing looks at the position of a failed reader (every failure ends the frame), so the answers are
+the same. `MemoryBytes` (sizes of C++ objects) is not ported. Where the C++ cuts a 64-bit sum to `int32_t` and where its
+left/side and side/right sums overflow `int32_t` (undefined in C++, GCC wraps; only damaged or wrapped data gets there),
+the port computes in `long` and cuts with `as int`, so debug builds do not stop on the overflow check.
+
+**Results** (`tests/okayscript_compare/interop/flac_compare.cpp`, run by `okayscript/native/tests/run_interop.sh`; the
+engine's `FlacDecoder.cpp` compiled into the test). The streams come from an encoder in the test, written from RFC 9639:
+STREAMINFO with the total right, 0, too small or too big, other metadata blocks of random types, an ID3v2 tag now and
+then; frames of 1 to 65,536 samples (every block size code, standard sizes also given in extra bytes), every rate code,
+every sample size code, 1 to 8 channels and the three stereo modes, fixed and variable blocking; signals of silence,
+noise, triangles, random walks and extremes, 1 to 32 bits, with wasted bits; residuals worked out from the predictor the
+decoder uses (wrapping to 32 bits where the decoder does), each partition coded with a Rice parameter near the mean or
+escaped; and wrong reserved bits, reserved subframe types and precisions, negative shifts, partition orders the block
+does not allow, unary runs past the limit, flipped CRCs, non-zero padding, garbage between frames, cut, bit-flipped and
+random streams. 6,000 streams (5,155 decoded, 845 refused: 124 not FLAC, 157 cut metadata, 109 bad stream info, 77
+unsupported, 28 without stream info, 348 without a readable frame), 35,480 frames made (4,188 constant, 11,299
+verbatim, 29,570 fixed and 39,879 LPC subframes; 14,262 with wasted bits; 27,364 Rice2 residuals; 224,747 escaped
+partitions; 30,884 residuals with partitions; about 4,000 of each stereo mode; coded numbers of every length): DecodeFlac
+gave 23,506,275 samples, the same bits, the same error texts, rates and channels; `FlacStream` on a third of them, 1,795
+opened, 8,978 reads (3,395,944 samples) and 4,549 seeks: the same. 40,000 CRC-8 and CRC-16 values on random bytes with
+running values. The five FLAC files of `tests/data/audio/flac` (made by another encoder), whole and 995 damaged
+copies. 0 differences everywhere. Run as linux-x64 objects (debug and `--release`), as a shared library and as
+windows-x64 code through the stand-ins; linked for windows-x64 by MinGW and checked by `check_pe` (not run; the
+repository part prints "not run" there, `flac_compare.windows-x64.out`); the linux-arm64 object builds (not run).
+
+**Planted bugs.** 16 one-line changes, each run and then removed: mid/side without the side's low bit, the Rice sign
+without its `- 1`, a fixed order-3 coefficient, wasted bits one short, STREAMINFO's bits field with 4 bits, the first
+partition shortened when there is one partition, rate code 14 times 100, the resync stepping two bytes, an escape width
+of 1 read as 0, the CRC-16 polynomial 0x8007, a shift of -1 allowed, mid/side's side channel without its extra bit,
+Seek's restart sample 0, Seek's clamp one short: 14 caught (5 to 4,649 streams each). The two missed give the same
+answers: `served > total` for `>=` in Read (the next line already caps the count at 0), and `<` for `<=` in Seek's choice
+of mark (it decodes forward from the mark before to the same samples).
+
+**Speed** (`OKAY_INTEROP_TIMING=1`, through the C boundary, which copies the samples out; machine shared with other
+builds): 108 frames of 16-bit stereo, 0.84x to 0.95x the C++ time per sample; 40 frames of 24-bit 6 channels, 0.81x to
+0.85x; debug and `--release` about the same. The C++ is slower here because it pulls every byte through a virtual
+one-byte `Read` and reads one bit at a time; the port reads several bits at once from the slice. Not tuned further.
+
+**Language gaps found** (worked around, the compiler not changed): (1) a method of one struct field given a view of
+another field of the same struct, `dec.Open(bytes.Items())` in a method of the struct, is refused (OS2049: `this` lent
+to be changed twice), and so is the view in a local first (OS2155) or the same through a free function: the checker does
+not see that `dec` and `bytes` are different fields when one is a view. `FlacStream` makes the view from the List's
+pointer inside `unsafe`; (2) `List` has no `Resize` or fill (a `Push` loop grows the work buffer); (3) as in note 109,
+no `~`. None blocked the port.
+
+**Not done.** `WavStream` (next), MP3 and Vorbis; a byte-source interface so `FlacStream` can read a file in pieces as
+the C++ does; `MemoryBytes`; switching the engine to the port. A real Windows and a real ARM64 run.
+
+**Written from** our own C++ (`engine/src/Audio/FlacDecoder.cpp`, `engine/include/okay/Audio/FlacDecoder.hpp`) and the
+FLAC format specification, RFC 9639 (stream and metadata layout, frame header, coded number, CRC-8 and CRC-16
+polynomials, subframes, residual coding, channel modes); the test's encoder from the same RFC; the ID3v2 header layout
+(10 bytes, size in four 7-bit bytes, footer flag) from the public ID3v2.4 structure document. No other decoder or
+encoder was read or run, and no FLAC tool made any of the test's streams. Our own code. **Possible IP conflicts:** none
+found (FLAC is an open, royalty-free format; the rate table and the fixed predictor coefficients are format facts from
+the RFC, as in the C++).
+
+## 112. Language gaps from the ports, part 3: `~` on vectors, `\xHH`, `repeat`, views of a sibling field, float literals, `1.2.3`, polymorphic recursion (2026-12-08)
+
+Owner, 2026-12-08: "Just focus on expanding okayscript we will port once it's done". The gaps the recent ports wrote
+down (notes 101, 106, 109) and the syntax tracker's point 6, closed in the native compiler (`okayscript/native/`).
+The script VM is not changed. Native programs on linux-x64, linux-arm64 and windows-x64.
+
+Two of the five asked for were already closed by note 82 (2026-12-06), and nothing more was needed there: `~x` on every
+integer type with folded constants (`run/bit_not`), and the `for i in 0..fx.LINES {` head
+(`run/for_range_qualified/`, `bad/for_head_struct_literal*`). `if`, `while`, `switch`, `match` and `foreach` keep
+their condition in parentheses, so the clash cannot happen there. What was left of `~` is below.
+
+- **`~` on integer SIMD vectors.** The integer vector types have `&`, `|` and `^` (note 61), and `~v` was OS2012
+  pointing to `v.Not()`. Now `~v` is `v.Not()`: every bit of every lane turned around, the result of `v`'s type, the same
+  vector instruction (the checker marks the unary node as the vector operation `kVNot`, which the lowering already
+  had). A float vector stays OS2012 (its message points to `T.FromBits`). Vectors are not constants, so nothing folds.
+- **`\xHH` escapes.** In a string (normal or interpolated) `\x` and exactly two hex digits (either case) put that one
+  byte in the text. `\x00` to `\x7F` are the ASCII characters, as `\u{0}` to `\u{7F}`. `\x80` to `\xFF` are single
+  bytes, not characters: `"\xFF"` is one byte, `"\u{FF}"` is two (UTF-8 of U+00FF). So a string with them is UTF-8
+  only when its bytes form whole sequences (`"caf\xC3\xA9" == "café"`); the compiler does not check that, as C does
+  not, because the use is binary data written as text (a file signature, `"\x89PNG\r\n\x1a\n"`; note 106's and 109's
+  ports wrote these with `PushByte`). A `char` holds a Unicode scalar value, so in a character literal only `\x00` to
+  `\x7F` are allowed; `'\xE9'` is OS1001 and says to write `'\u{E9}'`. Fewer than two hex digits is OS1001 ("`\x`
+  needs two hex digits, as in \x41"), at the literal's position as the other escape errors are (inside an interpolated
+  string, at the escape). Rust's rule is the same for characters; for strings Rust refuses `\x80` and up, which would
+  leave binary text no way in, so the byte is kept as in C. The escape is read in `ReadEscape` (`ModuleParser.cpp`),
+  which now says whether the value is a raw byte; the shared lexer (`okayscript/src/Lexer.cpp`) is not changed (it
+  reads `\x` as `x` and the native compiler reads the literal again from the source, as for `\u{..}`). The OkayScript
+  lexer (`selfhost/lexer.okay`, note 27) got the same rule, and the self-hosting comparison's random pieces
+  (`tests/selfhost/lexdump.cpp`) gained `\x` strings and characters, good and bad, so the two lexers are compared on
+  them.
+- **`repeat N { }` and `repeat { } until (c)`** (owner point 6). The tracker named the two forms without a shape; the
+  shape chosen: the count form takes any whole-number expression, worked out once before the first round, and zero or a
+  negative count runs the block no time; the `until` form runs the block, then stops once the condition is true (so at
+  least once), the condition in parentheses as `while (c)` and `do .. while (c)` have it. Both need a block. The parser
+  makes them into loops the checker already has, so they add no new code below it and cost what those cost:
+  `repeat N { B }` is `for $repeatK in 0..N { B }` (a hidden name with `$`, which no program name has; the range's
+  type rules, so `N` may be any integer type), and `repeat { B } until (C)` is `do { B } while (!(C))` (`continue`
+  goes to the condition, `break` leaves). The count is read with note 82's head rule (`noStructAt_`): a `{` after it
+  starts the block, and a struct literal goes in parentheses (OS1002 says so). Messages name the form: a count that
+  is not a whole number is OS2002 "`repeat` needs a whole number of times, found double", a condition that is not a
+  bool OS2012 "`until` needs a bool condition, found int", a missing `until` OS1002. `repeat` and `until` are not
+  reserved: `repeat` starts a loop only at the start of a statement followed on its line by `{`, a number, a name, `-`,
+  `~`, or `( .. )` that a `{` follows (so `int repeat`, `repeat += 1`, `repeat++`, `e.repeat`, `repeat(x)` are as
+  before; the engine ports use `repeat` as a field and a local). The language server offers both words. The script VM
+  still refuses `repeat` (since 2026-12-04, "not in OkayScript yet"); its parser's comment guessed `repeat until (c)
+  { }`, and the VM should take the native shape when it gets the loop (point 13, one syntax), so point 6 stays
+  **Incomplete**.
+- **A method on one field given a view of a sibling field** (OS2049, OS2155). `r.dec.Open(r.bytes.Items())` was
+  refused: `r.dec` is lent to be changed (`ref this`), and the argument names `r`, so the call check (note 98's
+  `ExclusiveCheck`) said "`r` is lent to be changed in this call, so it cannot be used again in it", and the view check
+  (`ViewCallCheck`) said the view "looks into `r`, which the same call may change". Both now ask whether the argument
+  reaches the variable only through places apart from the lent one (`UsesOnlyApart`): every use of `r` inside the
+  argument is a chain of struct fields and array items (no class object crossed, a method's receiver counted as the
+  place it is called on) that note 98's `Compare` finds apart from the lent place (different fields, array items at
+  different constant indexes). Then nothing the call changes can move the bytes the view looks at, nor change what the
+  argument reads, and the call is allowed. The lent place must itself be in the variable's own storage (`OwnRoot`,
+  not a `ref` local, not through a List item or a class object). Refused as before: the same field or one inside the
+  other (`r.dec.Open(r.dec.buf.Items())`), array items at indexes not known while compiling, anything through a class
+  object (two fields can refer to one object), a lambda or a `match` value that names the variable, and a view taken
+  first into a local (`var v = r.bytes.Items()` then `r.dec.Open(v)`, OS2155). That last one is the design left: a
+  view local keeps the variables it looks into (`VarInfo::viewRoots`, whole variables), so the checker cannot tell
+  that `v` looks only into `r.bytes`. The step is to keep, per root, the place it was taken from (a `Loc`, note 98)
+  and to end the view only on a change of a place that is not apart from it (both the "changed in this call" check and
+  the "changed, then used" check at `ExprKind::Name`); a place that is not known stays the whole variable, so nothing
+  that is refused now becomes allowed by accident. It touches every place that adds a view root (assignments, calls,
+  `ref` results, lambdas), so it was left for its own change.
+- **A float literal beside a whole number** (found by the language audit; silent wrong answers). In `+ - * / % & | ^`
+  with a literal on one side, the checker checked the literal as the other side's type and took that type, without
+  looking at what the check gave: `7.5 % 2` printed 1, `9.9 % 4` 1, `long a = 2; 7.5 % a` 0, `7.5 & 2` 1, and
+  `7.5 + a` printed 4620130267728707586 (the double's bits added as a long). (`7.5 + 2` was right: arithmetic on
+  literals alone is folded as a float constant.) Now (`FloatLiteralSide` in `Check.cpp`): beside an integer variable
+  it is the mix two variables give, OS2012 "`%` mixes long and double: convert one side with `as`"; beside a
+  whole-number literal the operation is a double one, so `%` and the bit operators give OS2012 "`%` needs integers,
+  found double", the rule `7.5 % 2.0` and `double % double` already had (refused, not computed: there is no `%` on
+  floats in the language; the remainder of floats is `math.Fmod`).
+- **Numbers with more than one `.`** (the same audit). The shared lexer reads digits and dots as one number, so
+  `print(1.2.3.4)` printed 1.2 and `double x = 1.2.3` was 1.2 in compiled programs (the script VM already refused
+  them). `SplitRanges` (`ModuleParser.cpp`), after it has split the ranges (`0..3`), refuses a number text with more
+  than one `.` with OS1001 "'1.2.3' is not a number (more than one '.')", the VM's words, at the number. A text that
+  starts with `.` follows a value (`t.0.1`, a tuple's items) and is left to the parser. `0...3` and `1.2..3` (a float
+  range) are refused the same way. `selfhost/lexer.okay` has the same rule (the self-hosting comparison checks it).
+- **Polymorphic recursion in generics** (tracker rows T-50, C-17). A generic function that calls itself with a type one
+  level bigger each time (`Deep<T>` calling `Deep(W<T> { inner = value }, n - 1)`) needs a new instance per depth, and
+  `okayscript check` (and the language server, which runs the same checker) never ended. Before each call instantiates
+  a generic function, `InstanceDepthCheck` measures how deeply its type arguments nest (type arguments of struct and
+  enum instances, element types of pointers, arrays and slices, function parameter and result types); more than 32
+  levels (`kMaxInstanceDepth`) is OS2240 at the call, naming the function and the first three instances made
+  (`Deep<int> -> Deep<W<int>> -> Deep<W<W<int>>> -> ...`). It stops in about 0.1 s, also through `okayscript lsp`
+  (checked by hand with a didOpen request). Real code nests a few levels; a recursion whose type does not grow makes
+  one instance and is not affected. A generic struct whose field names a bigger instance of itself
+  (`struct W<T> { Box<W<W<T>>>? next }`) does not hang: it is OS2018 "struct W<int> contains itself" (tried by hand,
+  not made a test). Not added: a cap on the total number of instances was not added
+  (the depth is what grows in this shape).
+- **Tests** (written before the code; not run against an unchanged compiler, since no build of main was at hand and
+  the disk is tight): `run/bit_not_vector` (every integer vector type against `Not()`, lanes worked out by hand, `~~v`,
+  `~m & v`); `run/hex_escape` (ASCII and high bytes, upper and lower case digits, the bytes of `é`, `\xFF` one byte
+  against `\u{FF}` two, a file signature, characters `\x00`/`\x41`/`\x7F`, one compared with an `unsigned char`, an
+  interpolated string); `run/repeat_loops` (counts from a literal, a call read once, `unsigned long`, a constant, zero,
+  a negative number, a field, a struct literal in parentheses; `break`, `continue`, nesting; `until` with a body that
+  runs once, `continue` to the condition, `break`; `repeat` still a function and a local's name);
+  `run/field_view_apart` (a method on a field with a List view and a string view of siblings, `ref` to a field in a
+  plain call, array items at different constant indexes). Bad programs: `bit_not_vector` (now a float vector),
+  `hex_escape_short`, `_not_hex`, `_char_high`, `_interp`, `repeat_count_float`, `repeat_until_not_bool`,
+  `repeat_no_until`, `repeat_count_struct_literal`, `field_view_same_field`, `field_view_unknown_index`,
+  `field_view_apart_then_same` (OS2049) and `field_view_local` (OS2155). `run/float_literal_mix` (the mixes that stay: a literal with
+  a float variable either side, `7.5 + 2`, `10.0 / 4`, whole numbers), `bad/float_literal_mod_int`, `_and_int`,
+  `_mod_var`, `_plus_var`, `_or_var`, `bad/number_two_dots`, `_decl`. `bad/generic_deep_recursion` (OS2240; before the change
+  `check` ran until a 10 s timeout stopped it). `tests/fmt/cases/statements` has both loops
+  (`okayscript fmt` keeps the space written between `repeat`/`until` and `(`, as either may be a name). RUNRESULTS
+- **Not done.** The VM side of `repeat` and `\x`; the view-local case above. Other gaps the ports noted and this note
+  did not take: an `export "C"` function of an imported module used as a C function pointer on windows-x64, `in` as a
+  parameter name, `[0; N]` array repeats, `.Copy()` of a struct with a `string` field, `ref var` through `(*p).`, and
+  `List.Set` (note 109's list).
+- **Written from** our own compiler code and these rules: the hexadecimal escape of C11 6.4.4.4 (one byte), fixed at
+  two digits, and the Unicode standard's definition of a scalar value for characters; the loops from the owner's point 6. Our own code; no
+  other project's code. **Possible IP conflicts:** none found.

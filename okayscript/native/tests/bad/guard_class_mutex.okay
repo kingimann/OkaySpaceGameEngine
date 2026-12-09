@@ -1,0 +1,16 @@
+module guard_class_mutex
+
+// UH-3: a Mutex inside an object of a class that is not `shareable`: another reference to the object could replace
+// the Mutex while the Guard holds its lock, so Lock() there is refused.
+import okay.sync
+
+class Box {
+    public sync.Mutex<long> m
+    public constructor() { m = sync.Mutex<long>(1) }
+}
+
+function main() {
+    var b = Box()
+    var g = b.m.Lock()
+    print(g.Get())
+}

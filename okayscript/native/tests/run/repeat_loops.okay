@@ -1,0 +1,112 @@
+module repeat_loops
+
+// design note 112 (owner point 6): `repeat N { }` runs its body N times (N read once, before the first turn; zero or
+// less runs it no time); `repeat { } until (c)` runs its body, then stops once c is true (so at least once).
+
+const int TIMES = 3
+
+struct Grid {
+    public int cells
+}
+
+function Count() -> int {
+    print("count read")
+    return 2
+}
+
+function main() {
+    int a = 0
+    repeat 4 {
+        a += 1
+    }
+    print(a)
+    // the count is any whole number expression, read once
+    int b = 0
+    repeat Count() {
+        b += 10
+    }
+    print(b)
+    // a constant, another type, a zero and a negative count
+    unsigned long n = 5
+    int c = 0
+    repeat n {
+        c++
+    }
+    repeat TIMES {
+        c += 100
+    }
+    repeat 0 {
+        print("never")
+    }
+    int m = -2
+    repeat m {
+        print("never")
+    }
+    print(c)
+    // a struct's field as the count: the `{` starts the body (the `for i in a..b` head rule)
+    Grid g = Grid { cells = 2 }
+    repeat g.cells {
+        print("cell")
+    }
+    repeat (Grid { cells = 1 }).cells {
+        print("one")
+    }
+    // break and continue
+    int d = 0
+    repeat 10 {
+        d++
+        if (d == 3) {
+            continue
+        }
+        if (d == 6) {
+            break
+        }
+        print(d)
+    }
+    // nested
+    int e = 0
+    repeat 3 {
+        repeat 4 {
+            e++
+        }
+    }
+    print(e)
+    // repeat until: the body runs first
+    int f = 0
+    repeat {
+        f++
+    } until (f >= 5)
+    print(f)
+    int g2 = 100
+    repeat {
+        g2++
+    } until (true)
+    print(g2)
+    // continue goes to the condition; break leaves
+    int h = 0
+    repeat {
+        h++
+        if (h % 2 == 0) {
+            continue
+        }
+        if (h > 7) {
+            break
+        }
+        print(h)
+    } until (h >= 20)
+    print(h)
+    Names()
+    repeat(9)
+}
+
+// `repeat` is still a name everywhere else: a function, a local
+function repeat(int n) {
+    print(n)
+}
+
+function Names() {
+    int repeat = 2
+    repeat += 1
+    repeat++
+    print(repeat)
+}

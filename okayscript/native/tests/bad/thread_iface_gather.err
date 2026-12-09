@@ -1,0 +1,1 @@
+bad/thread_iface_gather.okay:15:29: error OS2172: the lambda given to thread.Gather uses `x`, which threads would read at the same time, and an I cannot be shared: I is implemented by D (D is a class whose reference count is not atomic: write `shareable class D` to use its objects from several threads)

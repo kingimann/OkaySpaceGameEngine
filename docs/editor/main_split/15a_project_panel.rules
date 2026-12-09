@@ -1,0 +1,109 @@
+# Move 15a of the editor/main.cpp split (docs/engine/modularization_plan.md Part B): section 23 (the Project panel:
+# asset colour labels, thumbnails, DrawProject) with the Project panel's state and view preferences (section 19's
+# first half), the asset import and drag-and-drop helpers and the folder tree (section 20's second half), the asset
+# kinds and icons, the material swatch cache and the Date column's "ago" text -> editor/ProjectPanel.hpp/.cpp.
+# The file pickers, the character model swap and auto-rig (move 13) and "Map Humanoid Bones" stay in main.cpp.
+# OkayTrace and OKAY_BREADCRUMB moved from main.cpp into MainShared.hpp whole (DrawProject leaves a breadcrumb).
+# Check it with (the parent of the move 15a commit):
+#   python3 scripts/check_pure_move.py --base <move 15a commit>~1 --head <move 15a commit> --source editor/main.cpp \
+#       --dest editor/ProjectPanel.hpp --dest editor/ProjectPanel.cpp --dest editor/MainShared.hpp \
+#       --rules docs/editor/main_split/15a_project_panel.rules
+
+# Names main.cpp uses: `static` dropped (external linkage), declared in ProjectPanel.hpp.
+change: static std::unique_ptr<okaypb::Browser> g_pb; ==> std::unique_ptr<okaypb::Browser> g_pb;
+change: static std::string g_projectSelected;   // the file picked in the Project panel (the Inspector shows its import settings) ==> std::string g_projectSelected;   // the file picked in the Project panel (the Inspector shows its import settings)
+change: static std::string g_pbRoot; ==> std::string g_pbRoot;
+change: static void ApplyModelImportScale(GameObject* root, const std::string& path) { ==> void ApplyModelImportScale(GameObject* root, const std::string& path) {
+change: static void SaveProjectViewPrefs() { ==> void SaveProjectViewPrefs() {
+change: static std::string ImportAssetFile(const std::string& srcPath, std::filesystem::path destDir) { ==> std::string ImportAssetFile(const std::string& srcPath, std::filesystem::path destDir) {
+change: static void ProjectThumbFrame() { ==> void ProjectThumbFrame() {
+change: static void ProjectForgetThumb(const std::string& abs) { ==> void ProjectForgetThumb(const std::string& abs) {
+change: static void SavePrefabInto(GameObject* go, const std::filesystem::path& destDir) { ==> void SavePrefabInto(GameObject* go, const std::filesystem::path& destDir) {
+change: static okay::ui2d::Tex ProjectThumb(const std::string& abs) { ==> okay::ui2d::Tex ProjectThumb(const std::string& abs) {
+# main.cpp's static forward declarations of those two go (ProjectPanel.hpp declares them).
+drop: ^static void SavePrefabInto\(GameObject\* go, const std::filesystem::path& destDir\);   // defined below; used by the UI menu$
+drop: ^static okay::ui2d::Tex ProjectThumb\(const std::string& abs\);$
+add: ^ *okay::ui2d::Tex ProjectThumb\(const std::string\& abs\);$
+add: ^ *void SavePrefabInto\(okay::GameObject\* go, const std::filesystem::path\& destDir\);$
+
+# main.cpp: what the Project panel calls there loses `static` (and the extide helpers lose `inline`), declared in
+# MainShared.hpp; the static forward declarations of RequestLoad and OpenPrefabMode go (MainShared.hpp declares them).
+drop: ^ *static okay::Image RenderPrefabImage\(const std::string\& path\) \{$
+drop: ^ *static okay::Image RenderSceneImage\(const std::string\& path\) \{$
+drop: ^ *static okay::Image RenderModelImage\(const std::string\& path\) \{$
+drop: ^ *static okay::Image RenderMeshFileImage\(const std::string\& path\) \{   // a \.okaymesh file on its own$
+drop: ^ *static okay::Image RenderMaterialImage\(const std::string\& path\) \{   // the material on a sphere$
+drop: ^ *static void LogModelReport\(EditorState\& ed, GameObject\* root\) \{$
+drop: ^ *static void DrawMaterialBall\(ImDrawList\* dl, const ImVec2\& mn, const ImVec2\& mx, const ImVec4\& col\) \{$
+drop: ^ *static void PushHeadingFont\(\) \{$
+drop: ^ *static void PopHeadingFont\(\) \{$
+drop: ^ *static void RequestLoad\(EditorState\& ed, const std::string\& path\);$
+drop: ^ *static void OpenPrefabMode\(EditorState\& ed, const std::string\& path\);$
+drop: ^ *static void OpenScriptFileInEditor\(const std::string\& path\) \{ ScriptEditorOpenFile\(path, 0\); \}$
+drop: ^ *static bool SaveBuildLive\(EditorState\& ed\) \{ return SaveBuildLiveTo\(ed\.projectDir\(\)\); \}$
+drop: ^ *static void MergeSceneIntoCurrent\(EditorState\& ed, const std::string\& path\) \{$
+drop: ^ *inline std::string ClassIdent\(const std::string\& stem\) \{ return scriptide::ClassIdentifier\(stem\); \}$
+drop: ^ *inline std::string RenameScriptClass\(const std::string\& src, const std::string\& newName\) \{ return scriptide::RenameScriptClass\(src, newName\); \}$
+drop: ^ *static const char\* ImportKindLabel\(const std::string\& extLower\) \{$
+drop: ^ *static std::string ModelImportFailLine\(const std::string\& what, const std::string\& path\) \{$
+drop: ^ *static GameObject\* SelectedPlayableAvatar\(EditorState\& ed\) \{$
+drop: ^ *static void OpenPrefabMode\(EditorState\&, const std::string\& path\) \{ g_pmQueue\.open = path; \}$
+drop: ^ *static void RequestLoad\(EditorState\& ed, const std::string\& path\) \{$
+add: ^ *okay::Image RenderPrefabImage\(const std::string\& path\) \{$
+add: ^ *okay::Image RenderSceneImage\(const std::string\& path\) \{$
+add: ^ *okay::Image RenderModelImage\(const std::string\& path\) \{$
+add: ^ *okay::Image RenderMeshFileImage\(const std::string\& path\) \{   // a \.okaymesh file on its own$
+add: ^ *okay::Image RenderMaterialImage\(const std::string\& path\) \{   // the material on a sphere$
+add: ^ *void LogModelReport\(EditorState\& ed, GameObject\* root\) \{$
+add: ^ *void DrawMaterialBall\(ImDrawList\* dl, const ImVec2\& mn, const ImVec2\& mx, const ImVec4\& col\) \{$
+add: ^ *void PushHeadingFont\(\) \{$
+add: ^ *void PopHeadingFont\(\) \{$
+add: ^ *void OpenScriptFileInEditor\(const std::string\& path\) \{ ScriptEditorOpenFile\(path, 0\); \}$
+add: ^ *bool SaveBuildLive\(EditorState\& ed\) \{ return SaveBuildLiveTo\(ed\.projectDir\(\)\); \}$
+add: ^ *void MergeSceneIntoCurrent\(EditorState\& ed, const std::string\& path\) \{$
+add: ^ *std::string ClassIdent\(const std::string\& stem\) \{ return scriptide::ClassIdentifier\(stem\); \}$
+add: ^ *std::string RenameScriptClass\(const std::string\& src, const std::string\& newName\) \{ return scriptide::RenameScriptClass\(src, newName\); \}$
+add: ^ *const char\* ImportKindLabel\(const std::string\& extLower\) \{$
+add: ^ *std::string ModelImportFailLine\(const std::string\& what, const std::string\& path\) \{$
+add: ^ *GameObject\* SelectedPlayableAvatar\(EditorState\& ed\) \{$
+add: ^ *void OpenPrefabMode\(EditorState\&, const std::string\& path\) \{ g_pmQueue\.open = path; \}$
+add: ^ *void RequestLoad\(EditorState\& ed, const std::string\& path\) \{$
+
+# The new declarations: ProjectPanel.hpp (the moved names main.cpp uses), ProjectPanel.cpp (Lower, as FindInFiles.cpp
+# declares it: several editor files have their own) and MainShared.hpp (what DrawProject calls in main.cpp).
+add: ^ *namespace okay \{ class GameObject; \}$
+add: ^ *extern std::string g_assetImportDir;$
+add: ^ *extern std::unique_ptr<okaypb::Browser> g_pb;$
+add: ^ *extern std::string g_projectSelected;$
+add: ^ *extern std::string g_pbRoot;$
+add: ^ *void ApplyModelImportScale\(okay::GameObject\* root, const std::string\& path\);$
+add: ^ *std::string ImportAssetFile\(const std::string\& srcPath, std::filesystem::path destDir\);$
+add: ^ *void SaveProjectViewPrefs\(\);$
+add: ^ *void ProjectThumbFrame\(\);$
+add: ^ *void ProjectForgetThumb\(const std::string\& abs\);$
+add: ^ *void DrawProject\(okay::editor::EditorState\& ed\);$
+add: ^ *std::string Lower\(std::string s\);$
+add: ^ *namespace okay \{ class Image; \}$
+add: ^ *const char\* StarterScript\(const std::string\& lang\);$
+add: ^ *std::string ClassIdent\(const std::string\& stem\);$
+add: ^ *std::string RenameScriptClass\(const std::string\& src, const std::string\& newName\);$
+add: ^ *const char\* ImportKindLabel\(const std::string\& extLower\);$
+add: ^ *okay::Image RenderPrefabImage\(const std::string\& path\);$
+add: ^ *okay::Image RenderSceneImage\(const std::string\& path\);$
+add: ^ *okay::Image RenderMaterialImage\(const std::string\& path\);$
+add: ^ *okay::Image RenderMeshFileImage\(const std::string\& path\);$
+add: ^ *okay::Image RenderModelImage\(const std::string\& path\);$
+add: ^ *void OpenScriptFileInEditor\(const std::string\& path\);$
+add: ^ *void RequestLoad\(okay::editor::EditorState\& ed, const std::string\& path\);$
+add: ^ *void MergeSceneIntoCurrent\(okay::editor::EditorState\& ed, const std::string\& path\);$
+add: ^ *void OpenPrefabMode\(okay::editor::EditorState\& ed, const std::string\& path\);$
+add: ^ *struct BuildSettings;$
+add: ^ *extern BuildSettings g_build;$
+add: ^ *bool SaveBuildLive\(okay::editor::EditorState\& ed\);$
+add: ^ *extern okay::edlayout::ViewPrefs g_view;$
+add: ^ *okay::GameObject\* SelectedPlayableAvatar\(okay::editor::EditorState\& ed\);$
+add: ^ *void LogModelReport\(okay::editor::EditorState\& ed, okay::GameObject\* root\);$
+add: ^ *std::string ModelImportFailLine\(const std::string\& what, const std::string\& path\);$
+add: ^ *void DrawMaterialBall\(ImDrawList\* dl, const ImVec2\& mn, const ImVec2\& mx, const ImVec4\& col\);$
+add: ^ *void PushHeadingFont\(\);$
+add: ^ *void PopHeadingFont\(\);$

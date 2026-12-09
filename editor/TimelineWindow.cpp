@@ -16,6 +16,7 @@
 #include "EditorWidgets.hpp"            // AccentCol, SameLineRight
 #include "EditorLayoutMath.hpp"         // KeyLabelFits: a key's label whole or not at all (UI round 13)
 #include "MainShared.hpp"               // the Animation window's transport, ruler, playhead and key widgets
+#include "AnimationTab.hpp"             // AnimGlyphButton, AnimTransport, AnimDrawRuler... (AnimationTabCharacter.cpp)
 #include "okay/Components/Camera.hpp"
 #include "okay/Components/SequencePlayer.hpp"
 #include "imgui.h"

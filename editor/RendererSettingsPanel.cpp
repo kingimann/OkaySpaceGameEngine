@@ -101,6 +101,10 @@ bool DrawRendererSwitches() {
     changed |= DrawSwitch(RendererSwitch::Decals);
     ImGui::TextDisabled("Light and shadow");
     changed |= DrawSwitch(RendererSwitch::ShadowQuality);
+    changed |= DrawSwitch(RendererSwitch::SoftShadows, RendererSwitch::ShadowQuality);
+    const int detailed = 2;   // Shading in corners: "Detailed" (the contact rays ride on its horizon pass)
+    changed |= DrawSwitch(RendererSwitch::ContactShadows, RendererSwitch::AmbientOcclusion, detailed);
+    changed |= DrawSwitch(RendererSwitch::ShadowCache, RendererSwitch::ShadowQuality);
     changed |= DrawSwitch(RendererSwitch::ManyLights);
     changed |= DrawSwitch(RendererSwitch::VolumetricFog);
     ImGui::TextDisabled("Speed and memory");
@@ -128,6 +132,13 @@ bool DrawRendererSwitches() {
     changed |= DrawSwitch(RendererSwitch::RenderScale, RendererSwitch::AntiAliasing, overTime);
     changed |= DrawSwitch(RendererSwitch::Sharpening, RendererSwitch::AntiAliasing, overTime);
     changed |= DrawSwitch(RendererSwitch::DynamicResolution, RendererSwitch::AntiAliasing, overTime);
+    ImGui::TextDisabled("Water");
+    changed |= DrawSwitch(RendererSwitch::OceanWaves);
+    changed |= DrawSwitch(RendererSwitch::WaterRefraction);
+    changed |= DrawSwitch(RendererSwitch::WaterReflections);
+    changed |= DrawSwitch(RendererSwitch::WaterFoam);
+    changed |= DrawSwitch(RendererSwitch::Caustics);
+    changed |= DrawSwitch(RendererSwitch::Underwater);
     return changed;
 }
 

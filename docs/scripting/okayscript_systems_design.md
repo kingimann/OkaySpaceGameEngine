@@ -9365,6 +9365,142 @@ window messages and Shell_NotifyIcon; the C standard's descriptions of the integ
 no other project's code. **Possible IP conflicts:** none found (the cursor ids, scan codes and message numbers are
 interface facts from public documentation, as in the C++).
 
+## 110. Platform layer port, step 2: the community request builders and answer readers, privacy, chat delivery, the text filter, the HTTP cache rules, battery saving, the app lifecycle (2026-12-08)
+
+The second step of the "Platform layer and windowing" row (`docs/status/okayscript_migration.md`), from note 109's "Next"
+list in its order: the pure text and JSON parts of the online-service headers first, then the chat, filter and cache rules,
+then the small Mobile and Windows rules. Comparative, as step 1: nothing is switched on in the engine.
+
+**What the community headers hold.** Their pure parts are of three kinds. (1) `Account/AccountDetail.hpp`'s text helpers,
+used by every header and the backend. (2) Each header's own row helpers: `SplitObjects`, `Field` and `JStr` are copied into
+Admin, Forums, Friends, Messages, Parties, Profiles, Servers and Workshop, and the copies differ: Admin's `SplitObjects`
+counts a `}` with nothing open (the depth goes below 0); Friends reads a string with `JsonReadString` (every escape, `\u`
+as UTF-8), Admin, Forums, Messages and Servers read only `\n` and `\t`, Parties only `\n`, Profiles skips any white space
+and trims the value, Workshop parses the row as JSON and writes a number with `%.17g`; Friends' `JStr` is
+`okay::json::Escape`, the others drop `\r` (Parties also leaves a tab raw). Each port follows its own C++ (note 109), so the
+differences are kept as a "kind" argument (`FIELD_NT`, `FIELD_DECODE`, `FIELD_N`, `FIELD_PROFILES`, `FIELD_JSON`;
+`JSTR_FULL`, `JSTR_DROP_CR`, `JSTR_PARTIES`; `SPLIT_GUARDED`, `SPLIT_ADMIN`) named after the headers that use them, and
+the test compares every header's copy with its kind. Making the C++ copies one is a separate decision (it changes what
+damaged rows read as); listed below. (3) Builders and readers callable without the network: the static and free functions.
+Readers that sit inside a network call (Forums', Servers' and Profiles' row loops, most of Messages) are not reachable
+without a server; they are listed for a later split into pure readers.
+
+**Modules** in `okayscript/engine/platform/`, each with a C interface:
+
+- **`account_text.okay`**: `PublicName`, `JsonEscape`, `JsonReadString`, `JsonField`, `JsonStringArray`,
+  `JsonFieldValues`, `JsonNumberValues`, `ParseIsoUtc`, `PercentEncode`, `PlainNetReason` (the WinHTTP codes, our own
+  client's error names, "?..." parts cut, 160 bytes), `NotReachedMessage`, `ChooseServerUrl`. Not ported: SHA-256, HMAC,
+  PBKDF2, the password records, OS random bytes (rule 18) and the file writes.
+- **`social_rows.okay`**: the row helpers above with their kinds; Profiles' `RawField`, `FlatObject`, `Array`; `Trim`,
+  `Upper`, `Url`.
+- **`privacy.okay`**: `Privacy.hpp` but `ProfilesGet` (a network read): the missing-table test, the `okay_rule:` refusals
+  and their sentences, the settings JSON both ways, the offline block-list changes (`QueueOp`, `ApplyPending` on a sorted
+  set, `EncodeOp`, `DecodeOp`) and the old list's move.
+- **`social.okay`**: Friends' `GroupFeed`; Admin's `RankOf`, `RankName`; Parties' invite message; Messages' client-id
+  field and missing-column test, its own missing-table test, `DmFromRow`, `GroupFromRow`, `HumanSize` (`%.1f`, `%.2f`
+  through `AppendFixed`), `FileMessageBody`, `MimeFor` (POSIX path rules for the extension: the file names are local ones,
+  and Windows' `\` and drive letters are where the C++ itself differs by platform); Workshop's `IsPlatform`, `RunsOn`,
+  `PlatformFields`, `ReadPlatforms`, `ParseItems` with `IsServerPublicObjectUrl` (from `Backend/SupabaseRoutes.hpp`);
+  Invites' cards (`ViewInvite`, `ViewLegacyInvite`, `ViewSentInvite`, `CardForInvite`), answers, events, `CheckJoinFriend`,
+  `ValidKind`, `SendBody` (without its expiry, which the C++ reads from the clock), `FromRow`, `RpcAnswer`.
+- **`chat_delivery.okay`**: `ChatDelivery.hpp` but `MakeClientId` (the C++'s seeded generator): client ids, retries, the
+  "okaychatq1" queue file, `MergeById` and `OldestId` (for a row of an id and a text), the scroll rule, unread counts,
+  pictures and file messages, badges, the link rules (with the C++'s quirk kept: `strchr` finds a zero byte, so a link may
+  hold one), `CheckOutgoing` (characters counted with `engine.core.utf8`), the event.
+- **`text_filter.okay`**: `TextFilter.hpp`; the player's list goes in and out as text (`LoadUserText`, `SaveUserText`),
+  the files stay C++.
+- **`http_cache.okay`**: `HttpCache.hpp`'s record text, Cache-Control, and `ResponseCache::Get`'s rules over a list in
+  memory: the key (the C++'s SHA-256 of the address and headers) and the network answer are inputs, the clock an argument,
+  and Get says what it would have asked (the conditional headers). Eviction by age, then sequence, the new entry last.
+- **`mobile.okay`**: `MobilePower.hpp`'s `DecidePower`; `Lifecycle.hpp`'s state machine (sizes through step 1's
+  `DipsToPixels`), `LifecycleEvents` and `AppRunState`.
+- **`desktop.okay`** (extended): `Win32Messages.hpp` (the click counter across the 32-bit message time wrap, `SC_KEYMENU`,
+  `WM_MENUCHAR`) and `BmpWriter.hpp` (both encoders).
+- **`okayscript/engine/net/join_link.okay`**: `Net/JoinLink.hpp`, which the invite cards and the join check read (its home is
+  the Networking row's folder).
+
+**C interfaces.** The community, chat, filter and cache modules are many functions of short texts, so their `*_c.okay`
+files are one call by number each (`okay_platform_social_call`, `okay_platform_chat_call`, and with a handle
+`okay_platform_text_filter_call`, `okay_platform_http_cache_call`); inputs and answers are fields framed as
+`<length>:<bytes>` by the new `engine.platform.c_fields` (any byte may be in a text, which damaged inputs need;
+`debug_util`'s `Records` / `Fields` use separator bytes). Listed in `docs/engine/shared_code.md`. `mobile_c.okay` and the
+desktop additions are plain functions, as in step 1. A switch in the engine would give each function its own entry.
+
+**C++ fixed first** (the brief's rule: a platform-dependent number reader is fixed before it is compared; `-fsyntax-only`
+with g++ and MinGW, and compiled into the tests): the community headers read numbers with `std::atol` and `std::atoi` (in
+74 places), their eight copies of `ParseIso` used `sscanf` and `timegm` / `_mkgmtime` (Windows' `_mkgmtime` refuses what
+`timegm` normalises, and both differ from the hand-counted reader on damaged times), `JsonNumberValues` used `std::stol`
+(32-bit `long` on Windows), ChatDelivery's queue reader `strtol`, HttpCache's record reader `std::stoll`. Now: a new
+`okay::numparse::Atol` (strtol held to this platform's `long`), `Atoi`, `ReadLong`, and `ParseIsoUtc` for every
+`ParseIso`. Server times with a space for the T now read (PostgREST may send either); a time that is not one reads as 0
+everywhere. Tests: `tests/test_number_parse.cpp` (Atol by hand and against glibc's `atol`) and `tests/test_friends_json.cpp`
+(good, zoned and damaged times; three of its checks failed before). `HttpCache.hpp`'s max-age reader kept multiplying a
+`long long` along a run of digits it had already refused (overflow, undefined behaviour); it now stops counting there. The
+compare runs these on the C++ side, so the C++ and the port agree on the fixed readers. `MatchResults.hpp` (Networking) keeps
+its own copy of the old `ParseIso`; listed.
+
+**Results** (`tests/okayscript_compare/interop/platform_social_compare.cpp`, `platform_chat_compare.cpp`,
+`platform_mobile_compare.cpp`, new sections of `platform_desktop_compare.cpp`): 2,818,429 community answers: 60,000 names and
+escapes; 150,000 JSON-reader calls on PostgREST answers built from rows of every field the headers read (strings with every
+escape, numbers past a long, nested objects and arrays, braces in strings) and damaged; 280,000 times, encodings, reasons and
+server addresses; 900,000 row-helper calls against each header's own copy; 446,000 privacy checks with 6,000 block-list
+sessions; 240,000 join-link checks (15,149 links read); 368,000 feed, rank, party and message checks; 80,000 workshop
+checks (7,951 listings read); 294,429 invite checks. 952,725 chat, filter and cache answers: 325,000 client-id, retry and
+queue-file checks (16,540 queued messages read back from damaged files), 60,000 history, scroll and unread checks, 360,000
+picture, file, link and limit checks, 88,078 filter answers over 2,000 sessions (14,865 texts refused; the player's list
+read and written through real files on the C++ side), 119,647 cache answers: 30,000 record and Cache-Control checks and
+600 sessions of 25 steps where the C++ `ResponseCache` works on a folder of files with a scripted network and clock and the
+port on its list, compared after every step (the answer, the conditional headers asked, and every stored record's text).
+450,000 mobile answers (200,000 power decisions, 4,000 lifecycle sessions of 40 steps, 3,000 run-state sessions),
+220,001 window-message checks (10,359 double clicks) and 3,000 BMP files. 0 differences. Run as linux-x64 objects, as a
+shared library and as windows-x64 code through the stand-ins; the four programs linked for windows-x64 by MinGW and checked
+by `check_pe` (not run; `interop_windows.sh` now also links WinHTTP's import library, which `HttpCache.hpp`'s seam needs);
+the linux-arm64 objects build (not run). Random draws are one per statement (the ARM64 trap of note 105).
+
+**Planted bugs.** 23 one-line changes: the seconds' limit of a time, the reason's 160 bytes, Parties' tab escape, Admin's
+unguarded `}`, the join link's 13 digits, the rule word's end, the minute of `Left`, Workshop's `.exe` test, the zero byte
+of a link, the retry delay's cap, the endings' shortest word, the joined single letters, the freshness edge, the eviction
+order, the max-age's 12 digits, the file size's last byte, `DecidePower`'s critical heat, the suspend deadline's 500 ms,
+`Resuming` from Inactive, the frame-clock reset, the double-click gap, the BMP's channel order, `SC_KEYMENU`'s mask. 21
+caught; four of them only after stronger inputs (13-digit counts with a cap past 13 digits, invites sent exactly a minute
+ago, two-letter user words, cache steps in the same second). Two change no answer: the retry cap at 6 tries instead of 5
+(2 << 5 is 64, held to 60 either way) and the deadline test at `>= 500` (500 - 500 is 0 either way).
+
+**Speed** (`OKAY_INTEROP_TIMING=1`, default level, through the C interfaces): a text through the filter 1.5x the C++
+time, a 200-row message page split and read 4.8x, a 200-message queue file 5.2x, a join link 6.9x. Most of the gap is
+the call-by-number framing at the C boundary (each answer is written as fields and read back by the C++); not tuned.
+
+**Language and library gaps found** (worked around; the compiler and library not changed, so the wiki is unchanged):
+(1) no `\x..` escape in a string (notes 106 and 109): `PushByte` for the middle dot; (2) `string.Slice` asks for UTF-8
+character boundaries and panics inside a character: byte work uses `ByteRange` (a trap more than a gap: the port's first
+run panicked on a JSON escape); (3) no ordered map or set (`std::map`, `std::set`): sorted `List`s with a binary search
+(`privacy.SetInsert`, `chat_delivery.PeerSet`); (4) no float-to-bits builtin: a pointer cast in `unsafe`; (5) as in
+note 109, `ref var` from `List.Get` reads only (`At` to change); (6) checked integer arithmetic panics where the C++ wraps
+or has undefined behaviour (HttpCache's max-age, found this way; `+%`, `-%`, `*%` where the C++ wraps on purpose:
+unsigned times, BMP sizes).
+
+**Still C++, and why.** Everything of note 109's list; the network calls of every community header (OkayBackend's
+Database and Storage), `MakeClientId`'s generator, the clock in `SendBody`'s expiry, the files of the cache and the filter,
+SHA-256 for the cache key (rule 18).
+
+**Not done** (next steps): `ProjectSync`'s plans (hashes as inputs), `MobileSettings.cpp`, `Mobile.cpp`'s rules,
+`SuspendSave`, the row readers inside Forums', Servers', Profiles' and Notifications' network calls (a split into pure
+readers first), `TestSessions` (its header reaches `shared/OfficialGame.hpp`, outside the interop include path), `PlayFab`,
+`PullAudio`, `AudioPump`, `WebInput`, `Win32PadIdentity`, `Win32XInput`, `HardwareModel.cpp`, `TrianglePainter.cpp`,
+`Fetch`'s redirect loop; making the headers' row-helper copies one (an owner-visible change for damaged rows); the same
+`ParseIso` fix in `Net/MatchResults.hpp`; switches in the engine. A real Windows and a real ARM64 run.
+
+**Written from** our own C++ (`engine/include/okay/Platform/Account/AccountDetail.hpp`, `Privacy.hpp`, `Friends.hpp`,
+`Admin.hpp`, `Forums.hpp`, `Messages.hpp`, `Parties.hpp`, `Profiles.hpp`, `Servers.hpp`, `Workshop.hpp`, `Invites.hpp`,
+`ChatDelivery.hpp`, `TextFilter.hpp`, `HttpCache.hpp`, `MobilePower.hpp`, `Lifecycle.hpp`, `BmpWriter.hpp`,
+`engine/src/Platform/Win32Messages.hpp`, `engine/include/okay/Net/JoinLink.hpp`, `Backend/SupabaseRoutes.hpp`), itself
+written from RFC 8259, RFC 3629, RFC 3986, RFC 4122, RFC 9111 and RFC 7232, the BMP file format description, Microsoft's
+documentation of WM_SYSCOMMAND, WM_MENUCHAR, GetDoubleClickTime and the WinHTTP error codes, Apple's App Review guideline
+1.2, the platforms' public app-lifecycle documentation, and our SQL rules (`docs/sql/`); the C standard's descriptions of
+strtol, atol and atoi. Our own code; no other project's code. The filter's word list is the engine's own (written for it,
+not a third-party list). **Possible IP conflicts:** none found (WinHTTP error numbers and window-message numbers are
+interface facts from public documentation, as in the C++).
+
 ## 111. Audio port, step 2: the FLAC decoder (2026-12-08)
 
 The next step of the "Audio" row (`docs/status/okayscript_migration.md`): `engine/src/Audio/FlacDecoder.cpp` and its
@@ -9563,3 +9699,152 @@ their condition in parentheses, so the clash cannot happen there. What was left 
 - **Written from** our own compiler code and these rules: the hexadecimal escape of C11 6.4.4.4 (one byte), fixed at
   two digits, and the Unicode standard's definition of a scalar value for characters; the loops from the owner's point 6. Our own code; no
   other project's code. **Possible IP conflicts:** none found.
+
+## 115. Compile time and memory: the inlining budget, unreachable functions left out, `-O` (2026-12-08)
+
+Work order step 13 of `okayscript/LANGUAGE_COMPLETENESS.md` (rows O-5, O-25, O-2, D-20, D-22; O-27 for the wiki).
+
+**The problem.** The audit of main 2877ea1ca: a 14,000-line file that is a chain of 2,000 functions, each calling the
+next, took 354 s, 1.1 GB and made a 14.8 MB program with `--release`; a one-line program took 1.9 s with `--release`
+(0.22 s by default) and the 52-line json_bench 6.4 s. On this machine the same shapes measured 10.65 s, 925 MB and
+12.3 MB (the chain), 0.94 s (hello world) and 2.92 s (json_bench): the size and memory match the audit, the time does
+not (a busier machine then; the chain file of the audit was a scratch file and is not in the repository, ours is
+`tests/compile_time/gen_stress.py chain 2000`). `OKAYCODEGEN_TIME=1` (new, `PhaseClock` in `ir/ir.hpp`) printed each
+phase's time and peak memory and showed four causes.
+
+**1. Inlining had no total.** `opt/inline.cpp` limits what one pass adds to one caller (1,200 instructions), and
+`opt/opt.cpp` runs up to four passes. In a chain each function inlines the next, the next's callee and so on until
+its 1,200 are used, so every function of the program grows by that much. Now `InlineBudget` (`opt/opt.hpp`) is one
+total for the whole optimization: three times the module's instructions (outside cold blocks) when the first pass
+starts, at least 40,000; every inlined copy draws on it, and a call whose copy no longer fits stays a call. The
+numbers came from the 19 benchmarks: the most any used was json_typed's 17,372 instructions added to a module of 8,306
+(2.1x), string_bench 2.9x of a small module; 40,000 or 3x leaves all of them untouched (their `--release --ir` is the
+same), while the chain stops at 40,000 added instructions instead of 2.4 million. Callers take the budget in module
+order; that only matters for a program that reaches the total, which none of the benchmarks or tests does. A per-caller
+cap across passes was considered and not taken: it changes the benchmarks' code for nothing the total does not
+already bound. test_opt's 400-function chain failed first (2,396 -> 132,296 instructions) and now passes (14,704).
+
+**2. The standard library went through the optimizer every build.** Lowering emits every function of every module
+imported (187 functions for hello world), and nothing removed the unused ones before the optimizer and the writer.
+`PruneExecutable` (`SharedRuntime.cpp`, beside `PruneRuntime`, using the same `KeepReachable`) keeps, for an
+executable, the functions reached from `main` and the compiler's own `__okay*` functions (the start code's
+initializers and finalizers, the Windows layer and stand-ins, which program writers call by name), through calls,
+symbol addresses and every data item's relocations; every data item stays (the writer fills some by name). Hello
+world goes to 16 functions. This replaces the cache the work order named (D-20 stays Missing): with the unused library
+gone, hello world's `--release` build is 0.09 s, so a cache would save little and would need invalidation. Objects
+(`--emit obj`, `--emit runtime`) are not pruned this way: their functions are called from outside.
+
+**3. Constant propagation on big functions.** `propagate` (`opt/scalar.cpp`) repeats rounds over every block, each
+walk copying and joining a state of every register; json_bench's `main` after inlining has 363 blocks, 1,751 registers
+and needs 17 rounds. A block is now walked again only when a predecessor's facts (state, reachable successors) changed
+after its last walk: its walk would give the same result, so the rounds, their count (the round budget) and the code
+are unchanged. `Cell` went from 24 to 16 bytes (field order).
+
+**4. Quadratic memory.** The redundancy pass (`opt/cse.cpp`) copied its table into each dominator-tree child; a long
+chain of blocks (overflow checks: each splits the block) held one growing copy per level. The last child now gets the
+parent's table moved in (the parent needs only its marks afterwards). `splice` in `opt/inline.cpp` cut a block at each
+inlined call and kept the old capacity each time (46 MB per caller with 300 inlined calls); it now gives it back.
+
+All four are checked to change no code: the `--ir` of every function kept, compared against main's compiler for the
+19 benchmarks and 414 test programs (`run/`, `run/*/main.okay`, `panic/`), default and `--release`: no difference. The
+ARM64 instruction counts of `bench_check.py` equal main's (json_bench +0.63% and json_typed_bench +0.83% against the
+stored baseline are main's too, under the 2% limit); `run_compare.sh` (3 runs) all 19 outputs the same bytes, every
+benchmark within 2x, geometric mean 0.98 (main 1.04 in the same session: noise).
+
+**Results** (best of 3, wall clock, peak memory, program size; shared machine): hello world `--release` 0.94 s ->
+0.09 s, 0.35 -> 0.05 MB; json_bench `--release` 2.92 s -> 1.21 s; chain 250 `--release` 1.80 s -> 0.23 s; chain 500
+2.97 s, 241 MB -> 0.23 s, 48 MB; chain 2,000 10.65 s, 925 MB, 12.31 MB -> 0.32 s, 67 MB, 0.80 MB; fan-out 300 default
+2.42 s, 263 MB -> 1.14 s, 159 MB, `--release` 2.74 s, 369 MB -> 1.02 s, 114 MB.
+
+**`-O`.** `--release` was the only way to get level 2 and also made overflow wrap. `-O` (also `--optimize`) is level 2
+with every check of a debug build (overflow panics, the leak report, `debug` true for `when`); `--release` is unchanged.
+Only `Driver.cpp`'s choice of level reads it, so the shared runtime's mark (which names `--release`) is the same as a
+debug build's. Fan-out 300 with `-O` takes 3.2 s and 160 MB: its four big functions keep their overflow blocks, and
+the scalar passes' state is per block per register.
+
+**Test.** `tests/compile_time/run_compile_time.py` (in `build.sh --test`) builds the 2,000-deep chain and the
+300-wide fan-out with `--no-opt`, `-O` and `--release`, runs them (the printed number is worked out by the generator),
+and fails a build over 30 s, over 300 MB, or an optimized program over 3 times the `--no-opt` one. Main's compiler fails
+it on the chain's memory (925 MB) and size (9.5x); today's builds take at most 3.4 s and 160 MB, so the limits leave
+room for a loaded machine while still catching the old growth.
+
+**Not done.** Several errors per run, warnings, "did you mean" and the language-server requests of step 13; a cache
+or incremental build (D-20); the scalar passes' dense per-block state (big single functions still cost seconds).
+
+**Written from** our own compiler's code and measurements; the inlining budget is the general idea of a unit growth
+limit (any optimizing compiler textbook's size-limited inlining; Aho, Lam, Sethi, Ullman, "Compilers", procedure
+calls), reachability is a plain graph walk. No other compiler's code or tool was read or run. Our own code.
+**Possible IP conflicts:** none found.
+
+## 117. Compiler reports: several mistakes per run, warnings, "did you mean", and the language server's missing requests (2026-12-09)
+
+Work order step 13 of `okayscript/LANGUAGE_COMPLETENESS.md` (rows D-9, D-12, D-16, D-17, D-18, D-19). Before: the
+compiler stopped at the first mistake, had no warnings, said only "unknown name" for a misspelt word, and the language
+server sent one diagnostic and refused references, highlights, signature help, workspace symbols and code actions.
+
+- **Mistakes stay thrown; some places catch.** Inside the parser and the checker a mistake is still a thrown
+  `CompileError` (`Diag.hpp`), so the 13,000 lines that find mistakes did not change. What changed is who catches:
+  - *Parser* (`ModuleParser.cpp`, `Recovering`): one top-level declaration (or top-level statement of a program file)
+    at a time. After a mistake the parser's small state is cleared and reading goes on at the next token in the first
+    column that starts a declaration (a program file: any token there that does not close something). The first column
+    is used, not brace counting, because the usual syntax mistake is a missing or extra brace. `ParseModule` still
+    throws the first mistake; the later ones are in an optional list. A file with a syntax mistake is not checked.
+  - *Checker* (`Check.cpp`), with a `CheckReport`: `Item` wraps one item of a pass (a file's declarations, a struct's
+    layout, a function's signature, a constant, a function body), `BlockStmts` wraps each statement. `Record` keeps
+    the mistake; `StatementFailed` puts the checker's per-function state back to where the statement began (scope,
+    loop, try, defer and lambda stacks by their sizes; the flow facts become "everything is set, nothing moved, this
+    place is reached", so nothing after the statement is refused for what it might have done).
+  - A declaration pass that found mistakes ends the run (`PassEnd`): the next pass builds on what it made. Function
+    bodies, constants and module variables are the passes whose mistakes are all reported together.
+- **No follow-on mistakes** ("poison"). What depends on something that failed ends quietly, with a `CompileError`
+  marked `silent` that is counted but never printed: a use of a variable whose declaration failed (`poisoned_`, asked
+  only where "unknown name" would be said); a struct, enum, interface, constant or module variable left "in progress"
+  by a mistake (state 3); a function body with a failed statement (its end-of-body checks, "can reach its end
+  without returning", are skipped, and a body asked for in the middle of another one, for a compile-time call, is not
+  used); a lambda with a failed statement (the statement it is in ends). A `try` block with a failed statement is not
+  told "nothing in it can fail". Values worked out by running code and the thread race check run only when no
+  statement failed. One mistake per place, and per message inside copies of generics, is kept.
+- **Order and cap.** The first mistake found is printed first: it is exactly the one mistake the compiler gave
+  before, so the first line of every older `bad/` test is unchanged (the 688 of them pass unedited). The rest follow
+  in file order. 20 are printed, then `... and N more errors`; the checker stops looking after 100. Not chosen:
+  sorting all of them, which would have put a later-found mistake of an earlier line first and changed what existing
+  tests and users see first.
+- **Inside copies made for a field or a case** (`when foreach`, design note 67) the statement level does not catch:
+  the mistake must pass `FieldLoop`, which adds which copy it was.
+- **Warnings** (`Warn.hpp`, `Warn.cpp`): codes OS3001 to OS3006, printed after the mistakes with the word `warning`;
+  exit code unchanged (0 for a correct program). `--warnings-as-errors` (exit 2) and `--no-warnings`. OS3001 to
+  OS3005 are found on the syntax tree as the parser made it, before the checker rewrites it: one walk per file of the
+  program's own files, with a scope stack (no name hides another in OkayScript, so a use is the innermost
+  declaration of that name). The checker adds what needs types: it marks the unused variables it met and drops the
+  ones whose type has cleanup (`NoteWarnVars`), and finds OS3006 (`AlwaysCompare`). A name starting with `_` and a
+  line with `// allow(CODE)` are the two ways to silence one. Choices that keep warnings true: a parameter is only
+  reported where nothing else fixes the function's shape; an import is used when `alias.` is written anywhere after
+  the import lines (comments and strings count: a warning that is wrong is worse than one that is missing), and
+  `okay.thread`, `okay.async` and modules that add `extend` methods, attributes or C functions are never reported;
+  unreachable code is only what follows a `return`, `break`, `continue`, `throw` or `panic(..)` in the same block;
+  OS3006 is only an unsigned value against a literal 0, outside generics.
+- **"Did you mean"** (`Diag.cpp`, `ClosestName`): the edit distance with swaps of neighbours over the names that
+  could have been meant (locals, the module's names, the prelude's public functions, imports; a type's fields and
+  methods; an enum's cases; a call's parameter names; an imported module's names; the library's modules). Allowed
+  distance 1 for words up to 4 letters, 2 up to 8, else 3; a suggestion only when one name is strictly the closest.
+  It is a second line (`note`), so first lines do not change. The names are gathered only when a mistake is made.
+- **Language server** (`Lsp.cpp`): all diagnostics of the run (severity 1 and 2); a module file without `main`
+  checked as a module; the Program of a run whose only mistakes are in bodies (`FrontendResult::partial`) is used for
+  hover, definition and completion, so they work in a file with a mistake; `textDocument/references` and
+  `documentHighlight` over rename's `PlacesOf`; `signatureHelp` from the text before the cursor (the open parenthesis,
+  the name before it), because a call being typed does not check; `workspace/symbol` over the parsed trees of the
+  open documents' folders; `codeAction` for a "did you mean"; incremental `didChange` (TextDocumentSyncKind 2).
+  The message shapes are the Language Server Protocol 3.17 specification's (interface facts); the code is ours.
+- **Speed** (rule 2b): `okayscript check` of an 18,107-line file, best of 15 runs, measured twice: 0.136 and 0.139 s before, 0.133 and 0.147 s after (the same within this shared machine's noise). A statement costs one
+  small state copy more; the warning walk is one pass over the program's own files.
+- **Tests.** `bad/multi_*` and `bad/meant_*` with the whole report in `NAME.errs` (`run_tests.sh` compares it when the
+  file is there); `warn/` (a new folder: everything `okayscript check` prints, and the exit code);
+  `tests/lsp/test_lsp.py`; `scripts/wiki_examples.py` has a `warning=CODE` block and refuses an example that is meant
+  to compile and warns. Seen passing on linux-x64 on 2026-12-09: native 343, panic 77, bad 697, warn 9, zero cost 2, same code 7; `test_lsp.py` 123 checks; `commands.sh` 29; `run_fmt.sh`; `wiki_examples.py` 436 of 436; `bench_check.py` unchanged counts; and a scratch run of 35,205 hover, definition, highlight, signature-help and completion requests at every word of 236 `bad/` programs, all answered (it found one crash, hover on a field of a generic struct's own declaration, fixed and now a `test_lsp.py` check). linux-arm64 and windows-x64 suites were not run for this change (unverified).
+- **Not done.** Semantic tokens and inlay hints in the language server; `--explain CODE`; a JSON report; more than
+  one syntax mistake inside one declaration; going on after a mistake in a declaration pass; warnings for unused
+  functions, fields and constants, for code unreachable for other reasons, and for comparisons against other
+  constants; the script VM has none of this (it reports as before).
+- **Written from** our own compiler code; the textbook dynamic-programming definition of edit distance (with
+  neighbour swaps); the Language Server Protocol 3.17 specification for the message shapes. Our own code; no other
+  compiler's or language server's code. **Possible IP conflicts:** none found.

@@ -889,6 +889,35 @@ void inlineTests() {
                    runFunction(m, "joined", {x}) == runFunction(m, "split", {x});
         check("returned join: same results", same, text(m));
     }
+    {  // a total for inlining (design note 115): a chain of small functions, each calling the next, once grew every
+       // function by up to the per-caller limit (here about 130,000 instructions added to a module of 2,000); the module's
+       // budget caps the sum at kMinModuleGrowth (40,000) or three times the module, whichever is more, and the
+       // results stay the same
+        const int depth = 400;
+        Module m;
+        for (int i = 0; i < depth; ++i) {
+            const std::string name = "c" + std::to_string(i);
+            if (i + 1 == depth) m.funcs.push_back(func(name, 1, {block("entry", {op(Op::Add, 1, v(0), n(1)), ret(v(1))})}));
+            else
+                m.funcs.push_back(func(name, 1, {block("entry", {call("c" + std::to_string(i + 1), 1, {v(0)}),
+                                                                 op(Op::Mul, 2, v(1), v(0)), op(Op::Xor, 3, v(2), v(0)),
+                                                                 op(Op::Sub, 4, v(3), v(1)), op(Op::Add, 5, v(4), v(0)),
+                                                                 ret(v(5))})}));
+        }
+        Module before = m;
+        long long size0 = 0, size1 = 0;
+        for (const Function& f : m.funcs) size0 += countInsts(f);
+        optimizeModule(m);
+        for (const Function& f : m.funcs) size1 += countInsts(f);
+        std::printf("inline chain: %lld -> %lld instructions\n", size0, size1);
+        check("inline chain: total growth capped", size1 <= size0 + 40000, std::to_string(size0) + " -> " + std::to_string(size1));
+        check("inline chain: still inlined", countOp(*find(m, "c0"), Op::Call) < 1 || size1 > size0, text(m).substr(0, 400));
+        bool same = true;
+        for (long long x : {0LL, 3LL, -7LL})
+            for (const char* f : {"c360", "c390", "c398"})  // the interpreter's depth limit is 60 calls
+                same = same && runFunction(before, f, {x}) == runFunction(m, f, {x});
+        check("inline chain: same results", same, "");
+    }
     {  // a narrow return value keeps its narrowing through the inlined copy
         Module m;
         m.funcs.push_back(func("narrow", 1, {block("entry", {withExtra(ret(v(0)), 1, false)})}));

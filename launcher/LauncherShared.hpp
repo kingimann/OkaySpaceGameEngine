@@ -84,9 +84,9 @@ okay::ui2d::Tex ChatImageTexture(const std::string& url, int* w = nullptr, int* 
 std::string ChatMediaPicker(const char* id, char* buf, std::size_t cap,
                             const std::vector<std::string>* recentGifs, bool canSendMedia);   // emoji / GIF / sticker picker
 // Shared look helpers (main.cpp).
-std::string RelTime(long when);                // "5 min ago"
+std::string RelTime(std::int64_t when);                // "5 min ago"
 bool PrimaryButton(const char* label, const ImVec2& size);   // the accent-coloured main button
-std::string FormatDate(long t);                // a date for lists
+std::string FormatDate(std::int64_t t);                // a date for lists
 bool ToggleSwitch(const char* id, bool* v);     // the on/off pill switch; true on the frame it flips
 std::string FitText(const std::string& s, float maxW);   // s shortened with "..." to fit maxW
 void DrawVerifiedBadge(ImDrawList* d, ImVec2 c, float r);   // the blue "verified" tick
@@ -153,7 +153,7 @@ void MpJoinFriend(const std::string& sessionCode, const std::string& name);
 std::vector<okay::joinplan::Candidate> MpJoinProjects();
 std::vector<std::string> MpInstalledEditors();
 bool MpOpenProjectForJoin(const std::string& editorVersion, const std::string& scene);
-void MpInviteGroup(long gid, const std::string& name);         // a whole group chat
+void MpInviteGroup(std::int64_t gid, const std::string& name);         // a whole group chat
 std::string MpMyJoin();                                        // my session's public link ("" = none)
 void MpPartyInvite(const std::string& uid, const std::string& name);
 void DrawRecentPlayersPanel(bool signedIn);                     // Multiplayer's recent players (Friends > Add friend shows it too)   // (makes a party if needed)
@@ -168,8 +168,8 @@ extern bool g_openPublishForm;                 // request the Market tab to open
 extern bool g_chatInOwnWindow;                 // true while drawing the chat window's own frame
 void OpenChatWith(const std::string& uid, const std::string& name, const std::string& avatar);   // open a chat with someone
 // Chat (main.cpp): the message types and helpers the chat screens share.
-struct StarredMsg { std::string uid; std::string preview; long when = 0; };
-struct SchedMsg { long id = 0; std::string toUid, toName; long toGroup = 0; std::string body; long at = 0; };
+struct StarredMsg { std::string uid; std::string preview; std::int64_t when = 0; };
+struct SchedMsg { std::int64_t id = 0; std::string toUid, toName; std::int64_t toGroup = 0; std::string body; std::int64_t at = 0; };
 struct ChatFileInfo { std::string name, size, url; };
 struct ChatPollInfo { std::string question; std::vector<std::string> options; };
 struct ChatInviteInfo { std::string title; okay::JoinLink link; };
@@ -178,77 +178,77 @@ struct ChatInviteInfo { std::string title; okay::JoinLink link; };
 struct ChatInviteCtx { std::string peerUid, peerName; bool peerKnown = false; std::string peerLink; };
 struct ChatFwd { bool ok = false; std::string from, body; };
 struct ChatVoiceInfo { int secs = 0; std::string url; };
-struct ChatPinRef { long id = 0; long when = 0; std::string preview, who; };
+struct ChatPinRef { std::int64_t id = 0; std::int64_t when = 0; std::string preview, who; };
 struct ChatTbBtn { char icon; const char* tip; };
 static constexpr int kChatThemeCount = 8;
-void ChatDateSeparator(long when);
+void ChatDateSeparator(std::int64_t when);
 bool ChatDemo();
 float ChatFileCardWidth(const ChatFileInfo& f, float maxW);
 void ChatForward(const std::string& body, const std::string& from);
 void ChatForwardedLabel(const std::string& from);
 bool ChatHeaderIconButton(const char* id, ImVec2 pos, bool active, const char* tip, ImVec2* centre);
 float ChatInviteWidth(float maxW);
-bool ChatIsPinned(bool group, long id);
-int ChatMsgToolbar(long msgId, ImVec2 rowMin, ImVec2 rowMax, const ChatTbBtn* btns, int nb, bool liked);
-void ChatPinToggle(bool group, long id);
+bool ChatIsPinned(bool group, std::int64_t id);
+int ChatMsgToolbar(std::int64_t msgId, ImVec2 rowMin, ImVec2 rowMax, const ChatTbBtn* btns, int nb, bool liked);
+void ChatPinToggle(bool group, std::int64_t id);
 float ChatPollWidth(float maxW);
 std::string ChatPreview(const std::string& body, std::size_t n);
 std::string ChatPreviewSmart(const std::string& body, std::size_t n);
-bool ChatSaveEdit(okay::Messages& dm, bool group, long id, const std::string& oldBody, const std::string& newBody);
-bool ChatSlashCommand(const std::string& text, const std::string& uid, const std::string& name, long gid);
+bool ChatSaveEdit(okay::Messages& dm, bool group, std::int64_t id, const std::string& oldBody, const std::string& newBody);
+bool ChatSlashCommand(const std::string& text, const std::string& uid, const std::string& name, std::int64_t gid);
 ImVec4 ChatThemeColor(int idx);
 ImVec4 ChatThemeFor(const std::string& uid);
 float ChatVoiceWidth(float maxW);
-void ComposerPlusButton(const char* id, float size, const std::string& toUid, long toGroup, long toChannel = 0);
-long DayKey(long when);
+void ComposerPlusButton(const char* id, float size, const std::string& toUid, std::int64_t toGroup, std::int64_t toChannel = 0);
+std::int64_t DayKey(std::int64_t when);
 void DrawDotsIcon(ImDrawList* d, ImVec2 c, ImU32 col);
-void DrawPinnedBar(const char* id, std::vector<ChatPinRef> pins, bool group, long& jumpTo);
-void DrawScheduledStrip(const std::string& toUid, long toGroup);
-void DrawVoiceMicButton(const char* id, ImVec2 size, ImVec4 col, const std::string& toUid, long toGroup, long toChannel = 0);
+void DrawPinnedBar(const char* id, std::vector<ChatPinRef> pins, bool group, std::int64_t& jumpTo);
+void DrawScheduledStrip(const std::string& toUid, std::int64_t toGroup);
+void DrawVoiceMicButton(const char* id, ImVec2 size, ImVec4 col, const std::string& toUid, std::int64_t toGroup, std::int64_t toChannel = 0);
 void DrawVoiceRecorderBar(float h, ImVec4 sendCol);
 std::string ExpandCustomEmoji(const std::string& text);
 void FinishVoiceRecord(bool send);
 std::string FirstImageUrl(const std::string& body);
-bool HasVisibleReactions(const std::map<std::string, long>& m);
+bool HasVisibleReactions(const std::map<std::string, std::int64_t>& m);
 bool IsPollReaction(const std::string& k);
-void OpenEditHistory(okay::Messages& dm, bool group, long id, const std::string& current);
+void OpenEditHistory(okay::Messages& dm, bool group, std::int64_t id, const std::string& current);
 bool ParseChatFile(const std::string& body, ChatFileInfo& out);
 bool ParseChatInvite(const std::string& body, ChatInviteInfo& out);
 bool ParseChatPoll(const std::string& body, ChatPollInfo& p);
 bool ParseChatVoice(const std::string& body, ChatVoiceInfo& out);
 void RenderChatFileCard(const ChatFileInfo& f, float width);
-void RenderChatInvite(const ChatInviteInfo& inv, bool mine, long when, float width, const ChatInviteCtx* ctx = nullptr);
+void RenderChatInvite(const ChatInviteInfo& inv, bool mine, std::int64_t when, float width, const ChatInviteCtx* ctx = nullptr);
 void OpenChatLink(const std::string& url);       // a click on a link in a message (okay::chat::ClickLink: confirm, join or refuse)
 void DrawChatLinkConfirm();                       // the "Open link?" question, in the window where the link was clicked
 void RenderChatVoice(const ChatVoiceInfo& v, float width, bool mine, ImVec4 accent);
-bool VoiceRecordingFor(const std::string& uid, long gid, long channel = 0);
+bool VoiceRecordingFor(const std::string& uid, std::int64_t gid, std::int64_t channel = 0);
 extern volatile bool g_attBusy;
 extern std::string   g_attName;
 extern std::map<std::string,int>          g_chatColor;
 extern volatile bool g_chatForceLog;
-extern long g_chatJumpGroup;
+extern std::int64_t g_chatJumpGroup;
 extern std::string g_chatLightboxReq;
-extern volatile long g_chatSelGroup;
+extern volatile std::int64_t g_chatSelGroup;
 extern std::vector<okay::Messages::GroupMemberInfo> g_groupMembers;
-extern long g_groupMembersFor;
+extern std::int64_t g_groupMembersFor;
 extern std::set<std::string>              g_mutedChats;
 extern std::set<std::string>              g_pinnedChats;
 extern bool g_schedOpenReq;
 extern std::vector<SchedMsg>              g_scheduled;
-extern std::map<long, StarredMsg>         g_starred;
-int DrawOutbox(const std::string& uid, long gid, float avW, float baseX, ImVec4 bubbleCol,
-               const std::function<bool(const std::string&, long)>& inLog);   // the not-yet-sent messages of a chat
+extern std::map<std::int64_t, StarredMsg>         g_starred;
+int DrawOutbox(const std::string& uid, std::int64_t gid, float avW, float baseX, ImVec4 bubbleCol,
+               const std::function<bool(const std::string&, std::int64_t)>& inLog);   // the not-yet-sent messages of a chat
 void DrawScheduleDialog(const char* popupId, char* text, std::size_t cap,
-                        const std::string& toUid, const std::string& toName, long toGroup);
-void RenderChatPoll(const ChatPollInfo& p, bool group, long id, const std::map<std::string, long>* counts,
+                        const std::string& toUid, const std::string& toName, std::int64_t toGroup);
+void RenderChatPoll(const ChatPollInfo& p, bool group, std::int64_t id, const std::map<std::string, std::int64_t>* counts,
                     const std::set<std::string>* mine, float width, bool mineBubble, ImVec4 accent);
 void DrawStar(ImDrawList* dl, ImVec2 c, float r, ImU32 col);
 bool VoiceRecording();                         // a voice message is being recorded
-void OutboxSend(const std::string& toUid, long toGroup, const std::string& body, long replyTo = 0, long toChannel = 0);   // send through the outbox
+void OutboxSend(const std::string& toUid, std::int64_t toGroup, const std::string& body, std::int64_t replyTo = 0, std::int64_t toChannel = 0);   // send through the outbox
 void OutboxSendInvite(const std::string& toUid, const std::string& body);   // a game invite card to a friend, with its game_invites record
 void SavePrefs();                              // write the launcher's preferences file
 ChatFwd ParseChatFwd(const std::string& b);    // a forwarded message: who from, and the body
-extern std::map<long, long> g_pinsDm, g_pinsGroup;   // message id -> pinned at (unix)
+extern std::map<std::int64_t, std::int64_t> g_pinsDm, g_pinsGroup;   // message id -> pinned at (unix)
 extern ImVec4 kAccentDim;                      // the darker accent
 extern const char* kChatThemeNames[];          // the chat colour themes (kChatThemeCount)
 extern const ImVec4& kChatWinBg;
@@ -264,9 +264,9 @@ struct PlayProc {
     pid_t pid = -1;
 #endif
 };
-struct PendingInvite { long id = 0; std::string from, fromName, body; long when = 0; };
+struct PendingInvite { std::int64_t id = 0; std::string from, fromName, body; std::int64_t when = 0; };
 
-std::string AgoText(long when);
+std::string AgoText(std::int64_t when);
 bool AntiCheatAllowsSceneLaunch(const std::string& scene);
 void DrawGamepadIcon(ImDrawList* d, ImVec2 c, float s, ImU32 col);
 std::string FindExe(std::initializer_list<const char*> names);
@@ -279,7 +279,7 @@ std::string InviteMessageBody(const std::string& title, const std::string& link)
 bool IsExportedGame(const fs::path& scene);
 /// IsExportedGame, and when it is not one says so in a toast ("Export this project from the editor (Build) to play it.").
 bool PlayerMayRun(const std::string& scene);
-std::string LastOnline(long when);
+std::string LastOnline(std::int64_t when);
 void PlayChatChime();
 int MyOnlineStatus();   // your status: okayfriends::kOnline / kAway / kInvisible / kDoNotDisturb (launcher/FriendsList.hpp)
 std::string PresenceText();
@@ -288,7 +288,7 @@ bool SpawnTracked(const std::string& exe, const std::string& args, const std::st
 extern volatile bool g_frFetching;
 extern std::vector<okay::Friend> g_frList;
 extern okay::thr::Mutex* g_frMutex;
-extern volatile long g_inviteSeenId;
+extern volatile std::int64_t g_inviteSeenId;
 extern int g_onlineStatus;
 extern bool g_partyFollow;
 extern std::vector<PlayProc> g_playProcs;

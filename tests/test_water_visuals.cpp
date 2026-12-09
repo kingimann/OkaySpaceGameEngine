@@ -3,6 +3,7 @@
 #include "test_framework.hpp"
 #include "water_scenes.hpp"
 #include "okay/Environment/WaterShading.hpp"
+#include "okay/Environment/WaterWaves.hpp"
 #include "okay/Components/BoatController.hpp"
 #include "okay/Scene/SceneTemplates.hpp"
 #include "okay/Render/SoftwareRenderer.hpp"
@@ -18,6 +19,9 @@ using namespace okay;
 namespace ws = okay::watershade;
 
 namespace {
+
+// The wave number of grid index i on an N grid of spacing dk (WaterWaves.hpp OceanCascade::K).
+float oc_k(int i, int N, float dk) { return dk * (float)(i - N / 2); }
 
 // ---- pictures ----
 Raster Render(Scene& sc, int w, int h) {
@@ -560,6 +564,219 @@ int main() {
             CHECK(!e.FindObjectsOfType<Water>().empty());
             Scene e2("loaded"); SceneSerializer::Deserialize(e2, txt);
             { const std::string again = NoMesh(SceneSerializer::Serialize(e2)); if (again != NoMesh(txt)) ShowDiff(NoMesh(txt), again); CHECK(again == NoMesh(txt)); }
+        }
+    }
+
+    // ---------------------------------------------------------------- the ocean from a spectrum (WaterWaves.hpp, Tessendorf 2001)
+    {
+        namespace wv = okay::waves;
+        TEST_STEP("spectrum: JONSWAP's energy and peak match its formula, Phillips' its closed form");
+        wv::SpectrumParams p;
+        p.kind = wv::SpectrumKind::Jonswap; p.windSpeed = 12.0f; p.fetchKm = 150.0f; p.gamma = 1.0f;
+        const float wp = wv::JonswapPeak(p), alpha = wv::JonswapAlpha(p);
+        // With gamma 1 (Pierson-Moskowitz form) the integral of alpha g^2 w^-5 exp(-5/4 (wp/w)^4) dw is alpha g^2 / (5 wp^4).
+        double e = 0.0, best = 0.0, at = 0.0;
+        for (int i = 0; i < 200000; ++i) {
+            const double w0 = 0.01 + i * 0.0001, s0 = wv::JonswapOmega((float)w0, p), s1 = wv::JonswapOmega((float)(w0 + 0.0001), p);
+            e += 0.5 * (s0 + s1) * 0.0001;
+            if (s0 > best) { best = s0; at = w0; }
+        }
+        const double closed = alpha * 9.81 * 9.81 / (5.0 * std::pow((double)wp, 4.0));
+        std::printf("  JONSWAP (gamma 1): energy %.6f m^2, formula %.6f; peak at %.4f rad/s, wp %.4f\n", e, closed, at, wp);
+        CHECK(std::fabs(e - closed) < 0.01 * closed);
+        CHECK(std::fabs(at - wp) < 0.01 * wp);
+        // Over the wave-vector plane (w = sqrt(g k), the spreading 2 / pi cos^2 downwind) the same energy: polar sum.
+        p.gamma = 3.3f;
+        double eOmega = 0.0, ePlane = 0.0;
+        for (int i = 0; i < 40000; ++i) { const double w0 = 0.01 + (i + 0.5) * 0.0005; eOmega += wv::JonswapOmega((float)w0, p) * 0.0005; }
+        for (int i = 0; i < 4000; ++i) {
+            const double k = 0.0005 + (i + 0.5) * 0.001;
+            for (int j = 0; j < 360; ++j) {
+                const double th = (j + 0.5) * 6.283185307179586 / 360.0;
+                ePlane += wv::JonswapSpectrum((float)(k * std::cos(th)), (float)(k * std::sin(th)), p) * k * 0.001 * (6.283185307179586 / 360.0);
+            }
+        }
+        std::printf("  JONSWAP (gamma 3.3): energy over w %.6f, over the wave-vector plane %.6f\n", eOmega, ePlane);
+        CHECK(std::fabs(ePlane - eOmega) < 0.02 * eOmega);
+        // Phillips without its small-wave cut: A pi L^2 / 2 (its constant gives Hs = 0.21 V^2 / g, 4 sigma).
+        wv::SpectrumParams ph;
+        ph.kind = wv::SpectrumKind::Phillips; ph.windSpeed = 8.0f;
+        const double L = 8.0 * 8.0 / 9.81;
+        double eP = 0.0;
+        for (int i = 0; i < 20000; ++i) {
+            const double k = 0.0002 + (i + 0.5) * 0.0005;
+            for (int j = 0; j < 180; ++j) {
+                const double th = (j + 0.5) * 6.283185307179586 / 180.0;
+                eP += wv::PhillipsSpectrum((float)(k * std::cos(th)), (float)(k * std::sin(th)), ph) * k * 0.0005 * (6.283185307179586 / 180.0);
+            }
+        }
+        const double phClosed = wv::kPhillipsA * 3.14159265358979 * L * L / 2.0;
+        std::printf("  Phillips (8 m/s): energy %.5f m^2, closed form %.5f, Hs %.3f m (0.21 V^2 / g = %.3f)\n", eP, phClosed,
+                    4.0 * std::sqrt(eP), 0.21 * 64.0 / 9.81);
+        CHECK(std::fabs(eP - phClosed) < 0.03 * phClosed);
+
+        TEST_STEP("spectrum: the random waves' mean square energy is E(k) dk^2 / 2, and the field's variance is the sum (Parseval)");
+        {
+            wv::SpectrumParams q;
+            q.kind = wv::SpectrumKind::Jonswap; q.windSpeed = 9.0f; q.fetchKm = 80.0f; q.patch = 60.0f;
+            const int N = 32;
+            const int pick[3][2] = {{N / 2 + 2, N / 2}, {N / 2 + 3, N / 2 + 1}, {N / 2 + 4, N / 2 - 1}};
+            double mean[3] = {0, 0, 0};
+            const int seeds = 400;
+            for (int sd = 0; sd < seeds; ++sd) {
+                q.seed = (std::uint32_t)(1000 + sd);
+                wv::OceanCascade oc;
+                oc.Build(q, 0, N);
+                for (int k = 0; k < 3; ++k) mean[k] += std::norm(oc.Amplitude(pick[k][0], pick[k][1])) / seeds;
+            }
+            const float dk = 6.283185307f / q.patch;
+            for (int k = 0; k < 3; ++k) {
+                const double want = wv::SpectrumAt(oc_k(pick[k][0], N, dk), oc_k(pick[k][1], N, dk), q) * dk * dk * 0.5;
+                std::printf("  mode (%d, %d): mean |a|^2 over %d seas %.3e, E(k) dk^2 / 2 = %.3e\n", pick[k][0] - N / 2, pick[k][1] - N / 2, seeds, mean[k], want);
+                CHECK(std::fabs(mean[k] - want) < 0.15 * want);
+            }
+            q.seed = 7u;
+            wv::OceanCascade oc;
+            oc.Build(q, 0, N);
+            oc.Evaluate(0.0f);
+            double sum = 0.0, sum2 = 0.0;
+            for (int j = 0; j < N; ++j)
+                for (int i = 0; i < N; ++i) { const double h = oc.Grid(wv::kOH, i, j); sum += h; sum2 += h * h; }
+            double modes = 0.0;   // sum over the grid of |h^(k)|^2 (Parseval: the mean square of the heights)
+            std::complex<float> sp[wv::kOceanFields];
+            for (int m = 0; m < N; ++m) for (int n = 0; n < N; ++n) { oc.ModeSpectra(n, m, 0.0f, sp); modes += std::norm(sp[wv::kOH]); }
+            std::printf("  one sea: mean square height %.5f, sum of |h^(k)|^2 %.5f, spectrum's variance %.5f\n", sum2 / (N * N), modes, oc.Variance());
+            CHECK(std::fabs(sum / (N * N)) < 1e-4);
+            CHECK(std::fabs(sum2 / (N * N) - modes) < 1e-3 * std::max(modes, 1e-9));
+        }
+
+        TEST_STEP("FFT: every field on a 16 x 16 grid matches the direct sum of its waves");
+        {
+            wv::SpectrumParams q;
+            q.kind = wv::SpectrumKind::Phillips; q.windSpeed = 6.0f; q.patch = 20.0f; q.detailPatch = 4.0f; q.choppiness = 0.8f; q.seed = 3u;
+            for (int c = 0; c < 2; ++c) {
+                wv::OceanCascade oc;
+                oc.Build(q, c, 16);
+                const float t = 2.37f;
+                oc.Evaluate(t);
+                double worst = 0.0, scale[wv::kOceanFields] = {};
+                double ref[wv::kOceanFields];
+                for (int j = 0; j < 16; ++j)
+                    for (int i = 0; i < 16; ++i) {
+                        oc.DirectSum(i * oc.Size() / 16.0f, j * oc.Size() / 16.0f, t, ref);
+                        for (int f = 0; f < wv::kOceanFields; ++f) {
+                            scale[f] = std::max(scale[f], std::fabs(ref[f]));
+                            worst = std::max(worst, std::fabs(ref[f] - oc.Grid(f, i, j)) / std::max(scale[f], 1e-6));
+                        }
+                    }
+                std::printf("  cascade %d: largest difference between the FFT and the direct sum %.2e of the field's size (height up to %.3f m)\n",
+                            c, worst, scale[wv::kOH]);
+                CHECK(worst < 2e-4);
+                CHECK(scale[wv::kOH] > 1e-4);
+            }
+        }
+
+        TEST_STEP("FFT ocean: the sideways shift gathers water at the crests (Jacobian below 1 on the highest crest)");
+        {
+            wv::SpectrumParams q;
+            q.windSpeed = 14.0f; q.patch = 80.0f; q.choppiness = 1.0f;
+            wv::Ocean o(q);
+            float hi = -1e9f, jAtHi = 1.0f, lo = 1e9f, jAtLo = 1.0f;
+            for (int j = 0; j < 64; ++j)
+                for (int i = 0; i < 64; ++i) {
+                    float x, y, z;
+                    o.Displace(i * 1.25f, j * 1.25f, 1.0f, x, y, z);
+                    const float J = o.JacobianAt(i * 1.25f, j * 1.25f, 1.0f);
+                    if (y > hi) { hi = y; jAtHi = J; }
+                    if (y < lo) { lo = y; jAtLo = J; }
+                }
+            std::printf("  highest crest %.2f m: J %.3f; deepest trough %.2f m: J %.3f\n", hi, jAtHi, lo, jAtLo);
+            CHECK(jAtHi < 1.0f && jAtLo > 1.0f);
+            // At(x, z) finds the shifted surface: the height at a displaced vertex's place is the vertex's height.
+            float x, y, z;
+            o.Displace(13.0f, 7.5f, 1.0f, x, y, z);
+            CHECK(std::fabs(o.Height(x, z, 1.0f) - y) < 0.01f);
+        }
+
+        TEST_STEP("absorption follows Beer-Lambert: ln T falls linearly with depth, per channel, red fastest");
+        {
+            const float clarity = 5.0f;
+            const ws::RGB s = ws::Absorption(clarity);
+            for (float d : {0.5f, 1.0f, 2.0f, 4.0f, 8.0f}) {
+                const ws::RGB t = ws::Transmit(d, clarity);
+                CHECK(std::fabs(std::log(t.r) + s.r * d) < 1e-4f && std::fabs(std::log(t.g) + s.g * d) < 1e-4f && std::fabs(std::log(t.b) + s.b * d) < 1e-4f);
+                const ws::RGB a = ws::Transmit(d * 0.3f, clarity), b = ws::Transmit(d * 0.7f, clarity);
+                CHECK(std::fabs(a.g * b.g - t.g) < 1e-5f);   // T(d1 + d2) = T(d1) T(d2)
+            }
+            CHECK(s.r > s.g && s.g > s.b);
+        }
+
+        TEST_STEP("caustics: flat water lights the bottom evenly (1), waves focus the light (brighter lines) and keep the mean near 1");
+        {
+            const float toSun[3] = {0.0f, 1.0f, 0.0f};
+            auto flat = [](float, float, float* n) { n[0] = 0.0f; n[1] = 1.0f; n[2] = 0.0f; };
+            CHECK(std::fabs(ws::CausticIntensity(flat, 3.0f, 4.0f, 3.0f, toSun, 0.05f) - 1.0f) < 1e-5f);
+            // A gentle wave along x: h = A sin(k x), slope A k cos(k x).
+            const float A = 0.04f, k = 2.0f;
+            auto wave = [&](float x, float, float* n) {
+                const float sl = A * k * std::cos(k * x), l = std::sqrt(1.0f + sl * sl);
+                n[0] = -sl / l; n[1] = 1.0f / l; n[2] = 0.0f;
+            };
+            double sum = 0.0; float mx = 0.0f, mn = 10.0f;
+            const int M = 400;
+            for (int i = 0; i < M; ++i) {
+                const float b = ws::CausticIntensity(wave, i * 3.14159265f / (k * M) * 2.0f, 0.0f, 8.0f, toSun, 0.01f);
+                sum += b; mx = std::max(mx, b); mn = std::min(mn, b);
+            }
+            std::printf("  caustics under a 4 cm wave 3.1 m long, 8 m down: mean %.3f, brightest %.2f, darkest %.2f\n", sum / M, mx, mn);
+            CHECK(std::fabs(sum / M - 1.0) < 0.1);
+            CHECK(mx > 1.4f && mn < 0.9f);
+        }
+
+        TEST_STEP("underwater: the fog starts exactly at the surface (camera 1 mm under: fog; 1 mm over: none)");
+        {
+            const float dir[3] = {0.0f, 0.0f, -1.0f};
+            for (float sy : {0.0f, 2.5f}) {
+                const float under[3] = {0.0f, sy - 0.001f, 0.0f}, over[3] = {0.0f, sy + 0.001f, 0.0f};
+                const float lu = ws::UnderwaterLength(under, dir, 10.0f, sy, 0.0f, 0.0f, 0.0f, 0.0f);
+                const float lo2 = ws::UnderwaterLength(over, dir, 10.0f, sy, 0.0f, 0.0f, 0.0f, 0.0f);
+                CHECK(lu == 10.0f && lo2 == 0.0f);
+            }
+            // A sloped surface: the near plane's points on either side of the tangent plane's line split at it.
+            const float a[3] = {0.1f, 1.0f + 0.1f * 0.2f - 0.0005f, 0.0f}, b[3] = {0.1f, 1.0f + 0.1f * 0.2f + 0.0005f, 0.0f};
+            CHECK(ws::UnderwaterLength(a, dir, 5.0f, 1.0f, 0.0f, 0.0f, 0.2f, 0.0f) > 0.0f);
+            CHECK(ws::UnderwaterLength(b, dir, 5.0f, 1.0f, 0.0f, 0.0f, 0.2f, 0.0f) == 0.0f);
+            // Looking up from 2 m down: the water reaches the surface 2 / sin(angle) away, not the far scene.
+            const float up[3] = {0.0f, 0.6f, 0.8f}, p0[3] = {0.0f, -2.0f, 0.0f};
+            CHECK(std::fabs(ws::UnderwaterLength(p0, up, 100.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f) - 2.0f / 0.6f) < 1e-4f);
+        }
+
+        TEST_STEP("Water's Spectrum style: the mesh, the surface height and saving and loading its settings");
+        {
+            Scene sc("spectrum sea");
+            GameObject* go = sc.CreateGameObject("Sea");
+            auto* w = go->AddComponent<Water>();
+            w->style = Water::WaveStyle::Spectrum; w->windSpeed = 11.0f; w->fetch = 90.0f; w->patchSize = 70.0f; w->choppiness = 0.7f;
+            w->spectrumKind = 0; w->spectrumScale = 1.3f; w->size = 40.0f; w->resolution = 40;
+            w->foamThreshold = 0.3f; w->causticStrength = 1.4f; w->causticDepth = 5.0f; w->refractionStrength = 0.6f;
+            sc.Start(); sc.Update(0.5f);
+            Water::Surface su;
+            CHECK(w->SurfaceAt(Vec3{3.0f, 0.0f, -4.0f}, su));
+            const waves::Sample smp = w->OceanNow().At(3.0f, -4.0f, w->WaveTime());
+            CHECK(std::fabs(su.height - smp.height) < 1e-4f && std::fabs(su.height) > 1e-4f);
+            auto* mr = go->GetComponent<MeshRenderer>();
+            CHECK(mr && mr->mesh.vertices.size() == (std::size_t)41 * 41);
+            const std::string txt = SceneSerializer::Serialize(sc);
+            Scene back("loaded");
+            SceneSerializer::Deserialize(back, txt);
+            auto ws2 = back.FindObjectsOfType<Water>();
+            CHECK(ws2.size() == 1);
+            if (!ws2.empty()) {
+                const Water* b = ws2[0];
+                CHECK(b->style == Water::WaveStyle::Spectrum && b->windSpeed == 11.0f && b->fetch == 90.0f && b->patchSize == 70.0f &&
+                      b->choppiness == 0.7f && b->spectrumKind == 0 && b->spectrumScale == 1.3f);
+                CHECK(b->foamThreshold == 0.3f && b->causticStrength == 1.4f && b->causticDepth == 5.0f && b->refractionStrength == 0.6f);
+            }
         }
     }
 

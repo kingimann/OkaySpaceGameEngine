@@ -1,0 +1,198 @@
+module engine.net.join_link
+
+// The join link (okay://join?game=...&addr=... or &relay=...&code=...) in OkayScript, a comparative port of our own C++
+// engine/include/okay/Net/JoinLink.hpp (okay::JoinLink): the fields, Format, Parse, the count rule, the percent coding,
+// SameSession, Full, Relayed, Valid and Where. The launcher, friend presence and chat invites share this text; the
+// Platform port's invite cards (engine.platform.social, design note 110 of docs/scripting/okayscript_systems_design.md)
+// read it. tests/okayscript_compare/interop/platform_social_compare.cpp checks it against the C++. Written from our own
+// C++, itself written from RFC 3986 (percent-encoding); our own code.
+
+public struct JoinLink {
+    public string game
+    public string addr
+    public string relay
+    public string code
+    public string room
+    public string name
+    public string password
+    public bool needsPassword
+    public string host
+    public string version
+    public string engine
+    public string target
+    public int players
+    public int maxPlayers
+    public long inviteId
+}
+
+public function Empty() -> JoinLink {
+    return JoinLink { game = string(), addr = string(), relay = string(), code = string(), room = string(), name = string(),
+                      password = string(), needsPassword = false, host = string(), version = string(), engine = string(),
+                      target = string(), players = 0, maxPlayers = 0, inviteId = 0 }
+}
+
+// The largest invite id a link carries: the largest `long` on every platform (Windows' long is 32 bits).
+public const long MAX_INVITE_ID = 2147483647
+
+public function Full(JoinLink l) -> bool { return l.maxPlayers > 0 && l.players >= l.maxPlayers }
+public function Relayed(JoinLink l) -> bool { return l.relay.Length() > 0 && l.code.Length() > 0 }
+public function Valid(JoinLink l) -> bool { return l.game.Length() > 0 && (l.addr.Length() > 0 || Relayed(l)) }
+public function Where(JoinLink l) -> string {
+    if (!Relayed(l)) { return l.addr.Copy() }
+    string s = string("relay ")
+    s.PushByte(194)   // U+00B7 middle dot, in UTF-8
+    s.PushByte(183)
+    s.PushByte(32)
+    s.Append(l.code)
+    return s
+}
+public function SameSession(JoinLink a, JoinLink b) -> bool {
+    return a.game.Equals(b.game) && a.addr.Equals(b.addr) && a.relay.Equals(b.relay) && a.code.Equals(b.code) && a.room.Equals(b.room)
+}
+
+// A plain decimal count in 1..cap (13 digits at most), else 0.
+public function Count(string_view v, long cap) -> long {
+    if (v.length == 0 || v.length > 13) { return 0 }
+    long n = 0
+    for (unsigned long i = 0; i < v.length; i++) {
+        if (v[i] < 48 || v[i] > 57) { return 0 }
+        n = n * 10 + (v[i] - 48) as long
+    }
+    return if (n <= cap) n else 0
+}
+// Letters, digits and -_.~: as they are; every other byte as %XX (upper-case hex).
+public function Enc(string_view s) -> string {
+    string o = string()
+    for (unsigned long i = 0; i < s.length; i++) {
+        unsigned char c = s[i]
+        if ((c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 45 || c == 95 || c == 46 || c == 126 || c == 58) {
+            o.PushByte(c)
+        } else {
+            o.PushByte(37)
+            o.AppendHex(c as unsigned long, 2, true)
+        }
+    }
+    return o
+}
+function HexV(unsigned char c) -> int {
+    if (c >= 48 && c <= 57) { return (c - 48) as int }
+    if (c >= 65 && c <= 70) { return (c - 55) as int }
+    if (c >= 97 && c <= 102) { return (c - 87) as int }
+    return -1
+}
+// "%XX" is one byte; a '%' not followed by two hex digits stays a '%'; '+' is a space.
+public function Dec(string_view s) -> string {
+    string o = string()
+    unsigned long i = 0
+    while (i < s.length) {
+        int hi = if (s[i] == 37 && i + 2 < s.length) HexV(s[i + 1]) else -1
+        int lo = if (hi >= 0) HexV(s[i + 2]) else -1
+        if (hi >= 0 && lo >= 0) {
+            o.PushByte((hi * 16 + lo) as unsigned char)
+            i += 2
+        } else if (s[i] == 43) {
+            o.PushByte(32)
+        } else {
+            o.PushByte(s[i])
+        }
+        i++
+    }
+    return o
+}
+
+function Add(ref string s, string_view k, string_view v) {
+    if (v.length == 0) { return }
+    s.Append(k)
+    s.Append(Enc(v))
+}
+public function Format(JoinLink l) -> string {
+    string s = string("okay://join?game=")
+    s.Append(Enc(l.game))
+    Add(ref s, "&addr=", l.addr)
+    Add(ref s, "&relay=", l.relay)
+    Add(ref s, "&code=", l.code)
+    Add(ref s, "&room=", l.room)
+    Add(ref s, "&name=", l.name)
+    Add(ref s, "&host=", l.host)
+    Add(ref s, "&ver=", l.version)
+    Add(ref s, "&eng=", l.engine)
+    Add(ref s, "&kind=", l.target)
+    if (l.players > 0) {
+        s.Append("&p=")
+        s.AppendI64(l.players as long)
+    }
+    if (l.maxPlayers > 0) {
+        s.Append("&max=")
+        s.AppendI64(l.maxPlayers as long)
+    }
+    if (l.inviteId > 0) {
+        s.Append("&inv=")
+        s.AppendI64(l.inviteId)
+    }
+    if (l.password.Length() > 0) {
+        s.Append("&pass=")
+        s.Append(Enc(l.password))
+    } else if (l.needsPassword) {
+        s.Append("&pw=1")
+    }
+    return s
+}
+
+function Cut(string_view v, unsigned long n) -> string { return string(if (v.length > n) v.ByteRange(0, n) else v) }
+
+// Parse a link (the spaces, CR and LF at its end dropped). False when it is not an okay://join link with an address or
+// a relay and a code; `out` is filled either way.
+public function Parse(string_view text, ref JoinLink out) -> bool {
+    out = Empty()
+    string_view prefix = "okay://join?"
+    unsigned long n = text.length
+    while (n > 0 && (text[n - 1] == 32 || text[n - 1] == 10 || text[n - 1] == 13)) { n-- }
+    string_view t = text.ByteRange(0, n)
+    if (t.length < prefix.length || !(t.ByteRange(0, prefix.length) == prefix)) { return false }
+    unsigned long p = prefix.length
+    while (p < t.length) {
+        unsigned long amp = p
+        while (amp < t.length && t[amp] != 38) { amp++ }
+        string_view kv = t.ByteRange(p, amp)
+        unsigned long eq = 0
+        while (eq < kv.length && kv[eq] != 61) { eq++ }
+        string_view k = kv.ByteRange(0, eq)
+        string v = if (eq < kv.length) Dec(kv.ByteRange(eq + 1, kv.length)) else string()
+        if (k == "game") {
+            out.game = v
+        } else if (k == "addr") {
+            out.addr = v
+        } else if (k == "relay") {
+            out.relay = v
+        } else if (k == "code") {
+            out.code = v
+        } else if (k == "room") {
+            out.room = v
+        } else if (k == "name") {
+            out.name = v
+        } else if (k == "host") {
+            out.host = v
+        } else if (k == "pass") {
+            out.needsPassword = v.Length() > 0
+            out.password = v
+        } else if (k == "pw") {
+            string_view one = v
+            out.needsPassword = one == "1"
+        } else if (k == "ver") {
+            out.version = Cut(v, 40)
+        } else if (k == "eng") {
+            out.engine = Cut(v, 40)
+        } else if (k == "kind") {
+            string_view w = v
+            out.target = if (w == "exported" || w == "project" || w == "dedicated") v.Copy() else string()
+        } else if (k == "p") {
+            out.players = Count(v, 100000) as int
+        } else if (k == "max") {
+            out.maxPlayers = Count(v, 100000) as int
+        } else if (k == "inv") {
+            out.inviteId = Count(v, MAX_INVITE_ID)
+        }
+        p = amp + 1
+    }
+    return out.addr.Length() > 0 || Relayed(out)
+}

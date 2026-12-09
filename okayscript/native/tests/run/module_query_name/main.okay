@@ -1,5 +1,5 @@
 module main
-import okay.text
+
 import stats
 import stats as st
 

@@ -1,5 +1,5 @@
 module map_bench
-import okay.math
+
 
 // Comparative test (section 22): the same work as map_bench.cpp (std::unordered_map), same checksums. 1,000,000
 // pseudo-random keys set, all looked up, 1,000,000 keys looked up that are not there, every second key removed, all

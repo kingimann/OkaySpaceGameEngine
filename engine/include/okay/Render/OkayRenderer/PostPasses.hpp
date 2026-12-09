@@ -14,6 +14,7 @@
 #include "okay/Math/Vec3.hpp"
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -53,9 +54,15 @@ struct PostTargets {
     float focalHalf = 1.0f;        ///< 1 / (2 tan(fovY / 2)): world size to picture heights at distance 1
     int slot = 0;                  ///< the view's history (ScreenEffects::kViews)
     std::uint64_t frameNumber = 0; ///< turns the slices from frame to frame
+    // Contact shadows, marched in the same pass (gtao.okayshader MODE 0, its blue channel; lit reads it next frame):
+    Mat4 viewProj;                 ///< the camera without the jitter, OpenGL clip space (where a point on the ray falls)
+    float contact[4] = {0, 0, 0, 0};   ///< xyz unit vector toward the sun, w the ray's length in metres (0: none)
     // ---- camera effects ----
     CameraEffectSwitches camera;
     TextureHandle velocity;        ///< the motion pass's picture (motion blur), w x h; invalid: no motion blur
+    /// Called with the next free view just before motion blur (after the ambient occlusion, which wants the scene under the
+    /// water): the renderer draws the water's own motion into `velocity`'s picture there. Returns the next free view.
+    std::function<std::uint16_t(std::uint16_t)> beforeMotionBlur;
     float dt = 1.0f / 60.0f;       ///< seconds since the last frame (eye adaptation)
 };
 

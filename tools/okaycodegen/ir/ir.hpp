@@ -300,6 +300,22 @@ void optimizeModule(Module& m);
 // motion (opt/opt.hpp; the one-argument form is level 2).
 void optimizeModule(Module& m, int level);
 
+// Compile-time report (design note 115): when the environment variable OKAYCODEGEN_TIME is set (to anything), each
+// PhaseClock prints "time: NAME N.NNN s" to standard error when it ends, so a slow build shows where its time went.
+// Off, a PhaseClock reads no clock. Our own counters, not another project's profiler (CLAUDE.md rule 19a).
+bool phaseTimesOn();
+class PhaseClock {
+public:
+    explicit PhaseClock(const char* name);
+    ~PhaseClock();
+    PhaseClock(const PhaseClock&) = delete;
+    PhaseClock& operator=(const PhaseClock&) = delete;
+
+private:
+    const char* name_;
+    long long start_ = 0;  // nanoseconds, steady clock
+};
+
 // Linear scan over rbx, r12–r15, rsi, rdi, and r8–r11. rax, rcx, and rdx stay
 // scratch. home[v] is -1 when v stays in its stack slot, otherwise an index into
 // that list (0..4 are callee-saved). saved lists the callee-saved indices the

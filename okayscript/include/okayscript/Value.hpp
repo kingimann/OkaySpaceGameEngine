@@ -10,6 +10,12 @@
 // The standalone value also has whole numbers of 64 bits (`Value::Int`), which the engine's value does not: a script
 // makes one with a literal written `123L`, `(long)x` or `long(x)`, and integer maths stays exact (Eval.ipp Arith).
 // Plain literals stay 32-bit floats, so every engine rule is unchanged (docs/scripting/okayscript_vm.md "Integers").
+//
+// The typed number model (2026-12-08, Limits::nativeNumbers, on in `okayscript script`; LANGUAGE_COMPLETENESS U-1)
+// uses two more forms, made only while it is on: a whole number with its exact type (Int64::kind: int, unsigned char,
+// ... as the native compiler has them, range-checked) and a float of 64 or 32 bits (`Real`). Their maths are the
+// native compiler's (detail/TypedNumbers.hpp). The engine's value has neither, and nothing made with the model off
+// changes.
 #include <cmath>
 #include <cstdint>
 #include <map>
@@ -37,8 +43,18 @@ struct Vec3 {
 };
 inline const Vec3 Vec3::Zero{};
 
-/// A whole number of 64 bits (only the standalone value has these).
-struct Int64 { std::int64_t v = 0; };
+/// The type of a whole number (Int64::kind). Legacy: the engine-compatible 64-bit whole number (`123L`, `(long)x`):
+/// + - * wrap and x / 0 is 0, as before. The others are the typed number model's (the native compiler's types; Char is
+/// a Unicode code point): their maths are range-checked. Lit: a whole-number literal that has no type yet (beside a
+/// typed number it takes that type; an untyped variable makes it an int).
+enum class IntKind : std::uint8_t { Legacy, I8, I16, I32, I64, U8, U16, U32, U64, Char, Lit };
+/// The type of a Real: double, float (a value kept rounded to 32 bits), or a float literal with no type yet.
+enum class RealKind : std::uint8_t { F64, F32, Lit };
+
+/// A whole number of 64 bits (only the standalone value has these); an unsigned long keeps its bits in `v`.
+struct Int64 { std::int64_t v = 0; IntKind kind = IntKind::Legacy; };
+/// A float of the typed number model (only the standalone value has these).
+struct Real { double v = 0.0; RealKind kind = RealKind::F64; };
 
 /// A reference to an object the host owns (an instance id; 0 = none). The host says what it is called and whether
 /// it still exists (SetHandleHooks); without hooks a handle has no name and is alive while its id is not 0.
@@ -78,12 +94,32 @@ public:
     static Value MakeMap() { return Value(std::make_shared<Map>()); }
     static Value List(std::vector<Value> items) { return Value(std::make_shared<Array>(std::move(items))); }
     static Value Int(std::int64_t i) { Value v; v.m_data = Int64{i}; return v; }
+    /// A whole number of the typed number model (an unsigned long passes its bits).
+    static Value Int(std::int64_t i, IntKind kind) { Value v; v.m_data = Int64{i, kind}; return v; }
+    /// A float of the typed number model (a float is rounded to 32 bits here).
+    static Value MakeReal(double d, RealKind kind) {
+        Value v;
+        v.m_data = Real{kind == RealKind::F32 ? (double)(float)d : d, kind};
+        return v;
+    }
 
-    /// A number: a float, or a whole number (Int).
-    bool IsNumber() const { return std::holds_alternative<Number>(m_data) || std::holds_alternative<Int64>(m_data); }
+    /// A number: a float, a whole number (Int) or a Real.
+    bool IsNumber() const {
+        return std::holds_alternative<Number>(m_data) || std::holds_alternative<Int64>(m_data) ||
+               std::holds_alternative<Real>(m_data);
+    }
     bool IsInt() const { return std::holds_alternative<Int64>(m_data); }
     /// The whole number itself when this is one, else nullptr (the core's integer maths).
     const std::int64_t* IntPtr() const { auto* p = std::get_if<Int64>(&m_data); return p ? &p->v : nullptr; }
+    /// The whole number with its type, or nullptr.
+    const Int64* IntValuePtr() const { return std::get_if<Int64>(&m_data); }
+    /// The typed model's float, or nullptr.
+    const Real* RealPtr() const { return std::get_if<Real>(&m_data); }
+    /// A number of the typed number model: a whole number with a type (not Legacy), or a Real.
+    bool IsTypedNumber() const {
+        if (auto* i = std::get_if<Int64>(&m_data)) return i->kind != IntKind::Legacy;
+        return std::holds_alternative<Real>(m_data);
+    }
     /// The number itself when this is a number, else nullptr (the interpreter's fast path for number maths).
     const Number* NumberPtr() const { return std::get_if<Number>(&m_data); }
     /// Make this the number f / the bool b (in place when it already is one: the interpreter's hot path).
@@ -105,7 +141,8 @@ public:
     Color4 AsColor() const;
     /// A number: true is 1, a vector its length, a colour its alpha, a list or map its size, numeric text that number.
     float AsFloat() const;
-    double AsNumber() const { return AsFloat(); }
+    /// The number as a double: exact for a Real and (up to 2^53) a whole number; else AsFloat.
+    double AsNumber() const;
     /// True for true, a non-zero number, a non-empty list or map, a live handle, and text other than ""/"false"/"no"/"0".
     bool AsBool() const;
     Vec3 AsVec3() const;
@@ -117,11 +154,17 @@ public:
 
     static std::string HexColor(const Color4& c);
     static std::string FormatNumber(float f);
+    /// A float of the typed number model as the native compiler prints it: the shortest text that reads back to the
+    /// same double (or, `f32`, the same float), with ".0" on a whole number, an exponent below 1e-5 and from 1e16
+    /// ("1e-7", "1e20"), "inf", "-inf", "nan", "-0.0".
+    static std::string FormatReal(double d, bool f32);
+    /// A whole number of the typed number model as text (a char as its UTF-8 character).
+    static std::string FormatInt(const Int64& i);
     /// `s` as a finite number when the whole string (apart from surrounding spaces) is one.
     static bool ParseFinite(const std::string& s, float& out);
 
 private:
-    std::variant<Number, bool, Vec3, std::string, ArrayRef, MapRef, Handle, Color4, Int64> m_data;
+    std::variant<Number, bool, Vec3, std::string, ArrayRef, MapRef, Handle, Color4, Int64, Real> m_data;
 };
 
 } // namespace okayscript

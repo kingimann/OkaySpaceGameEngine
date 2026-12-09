@@ -1,0 +1,1 @@
+float g = 0.1; double d = g; print(d); var e = 1.5; float h = 2.5; print(e + h)

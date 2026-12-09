@@ -75,6 +75,12 @@ template <class V> inline bool IntArith(Tok op, std::int64_t x, std::int64_t y, 
 
 template <class V> V Arith(Tok op, const V& a, const V& b) {
     using Vec = VecOf<V>;
+    if constexpr (HasInt<V>::value) {   // the typed number model (detail/TypedNumbers.hpp): the native compiler's rules
+        if (a.IsTypedNumber() || b.IsTypedNumber()) {
+            V out;
+            if (TypedBinary(op, a, b, out)) return out;
+        }
+    }
     if constexpr (HasInt<V>::value) {   // an Int on either side: whole-number maths when both sides are whole
         if ((IntOf(a) || IntOf(b)) && !a.IsVec3() && !b.IsVec3() && !a.IsString() && !b.IsString()) {
             std::int64_t x = 0, y = 0;
@@ -280,6 +286,12 @@ template <class V> void BasicRuntime<V>::WriteMember(const V& target, const std:
 }
 template <class V> V BasicRuntime<V>::CastValue(const std::string& type, const V& v) {
     using detail::SafeInt;
+    if constexpr (detail::HasInt<V>::value) {   // the typed number model: the native compiler's `as`
+        if (detail::TypedNumbersOn()) {
+            V out;
+            if (detail::TypedCast(type, v, out)) return out;
+        }
+    }
     // The type names are the C++-style ones (`unsigned int` is one name); a .okbc file with an old word in a cast has it
     // renamed when it is read (BytecodeFile.cpp), so only these reach here.
     if (type == "string" || type == "string_view") return V{v.AsString()};
@@ -744,7 +756,8 @@ template <class V>
 V BasicRuntime<V>::IndexCompound(const V& a, const V& rhs, const V& index, Tok op) {
     using detail::SafeInt;
     auto apply = [&](const V& cur) -> V {
-        if (detail::IntOf(cur) || detail::IntOf(rhs)) return detail::Arith<V>(op, cur, rhs);   // whole numbers stay exact
+        if (detail::IntOf(cur) || detail::IntOf(rhs) || detail::TypedNum(cur) || detail::TypedNum(rhs))
+            return detail::Arith<V>(op, cur, rhs);   // whole numbers stay exact; the typed model's rules
         switch (op) {
             case Tok::Plus:  if (cur.IsString() || rhs.IsString()) return V{detail::JoinText(cur.AsString(), rhs.AsString())};
                              return V{cur.AsFloat() + rhs.AsFloat()};

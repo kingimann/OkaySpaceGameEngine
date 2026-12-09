@@ -683,3 +683,23 @@ top level done
 #### cli:async_unawaited_error.okay
 started
 
+#### cli:typed_numbers.okay
+3.5
+15000000512
+255
+0.3
+0.1
+0
+100000002004087734272
+é
+233
+-1
+2500000000 1
+
+[a=7]
+[b=2]
+[c=250]
+#### cli:typed_overflow.okay
+2147483648
+2147483648
+

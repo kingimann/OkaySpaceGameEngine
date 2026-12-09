@@ -5,7 +5,12 @@
 // verbatim strings and operators are shared, the rest is in the "engine dialect" part at the end.
 #include "okayscript/Lexer.hpp"
 #include "okayscript/detail/Text.hpp"
+#include <algorithm>
 #include <cctype>
+#include <cerrno>
+#include <cmath>
+#include <cstdlib>
+#include <cstdint>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -51,7 +56,9 @@ std::vector<Token> Lexer::Scan() {
         if (AtEnd()) break;
         const int line = m_line, col = m_col;
         char c = Peek();
-        Token t = (std::isdigit((unsigned char)c) || (c == '.' && std::isdigit((unsigned char)Peek(1)))) ? Number()
+        // a '.' starts a number before a digit (.5), but not as a range's second dot (`i..3` is i, '.', '.', 3)
+        const bool dotNumber = c == '.' && std::isdigit((unsigned char)Peek(1)) && !(m_pos > 0 && m_src[m_pos - 1] == '.');
+        Token t = (std::isdigit((unsigned char)c) || dotNumber) ? Number()
                 : (std::isalpha((unsigned char)c) || c == '_') ? Ident()
                 : (c == '"' && Peek(1) == '"' && Peek(2) == '"') ? TripleString(false)
                 : c == '"' ? String()
@@ -96,52 +103,78 @@ bool Lexer::SimpleEscape(char e, std::string& out) const {
     }
 }
 
-void Lexer::ScriptEscape(std::string& out, int line, int col, bool interp) {
-    const char e = Advance();
-    switch (e) {
-        case 'n': out += '\n'; return;
-        case 't': out += '\t'; return;
-        case 'r': out += '\r'; return;
-        case '0': out += '\0'; return;
-        case '\\': out += '\\'; return;
-        case '"': out += '"'; return;
-        case '\'': out += '\''; return;
+std::string ReadEscape(const std::string& s, std::size_t& i, std::uint32_t& cp, const char* what, bool* rawByte) {
+    const std::size_t start = i;
+    if (rawByte) *rawByte = false;
+    ++i;
+    if (i >= s.size()) return std::string("unterminated ") + what;
+    const char c = s[i++];
+    switch (c) {
+        case 'n': cp = 10; return "";
+        case 't': cp = 9; return "";
+        case 'r': cp = 13; return "";
+        case '0': cp = 0; return "";
+        case '\\': cp = '\\'; return "";
+        case '"': cp = '"'; return "";
+        case '\'': cp = '\''; return "";
         case 'u': break;
         case 'x': {
-            // \xHH: exactly two hex digits, one byte of the string (00 to 7F are the ASCII characters; 80 to FF are
-            // single bytes, so the text is UTF-8 only if such bytes form whole sequences). The native rule (note 112).
+            // \xHH: exactly two hex digits, one byte (design note 112). 00 to 7F are the ASCII characters; 80 to FF,
+            // where rawByte is given (a string), set *rawByte and go in the text as that one byte, not as a UTF-8
+            // sequence; where it is not (a character literal, which holds one Unicode character) they are refused.
             auto hex = [](char d) { return d <= '9' ? d - '0' : (d | 0x20) - 'a' + 10; };
-            if (!std::isxdigit((unsigned char)Peek()) || !std::isxdigit((unsigned char)Peek(1)))
-                throw ScriptError("`\\x` needs two hex digits, as in \\x41", line, col);
-            const char hi = Advance();
-            const char lo = Advance();
-            const char byte = (char)(hex(hi) * 16 + hex(lo));
-            if (interp && (byte == '{' || byte == '}')) out += byte;   // doubled: the template's {{ / }}
-            out += byte;
-            return;
+            if (i + 1 >= s.size() || !std::isxdigit((unsigned char)s[i]) || !std::isxdigit((unsigned char)s[i + 1]))
+                return "`\\x` needs two hex digits, as in \\x41";
+            cp = (std::uint32_t)(hex(s[i]) * 16 + hex(s[i + 1]));
+            i += 2;
+            if (cp < 0x80) return "";
+            if (!rawByte) {
+                static const char kDigits[] = "0123456789ABCDEF";
+                const std::string u{kDigits[cp >> 4], kDigits[cp & 15]};
+                return "`" + s.substr(start, i - start) + "` is above \\x7F: a " + what +
+                       " holds one Unicode character, which is written \\u{" + u + "}";
+            }
+            *rawByte = true;
+            return "";
         }
-        default:
-            if (interp && (e == '{' || e == '}'))
-                throw ScriptError("write `{{` or `}}` for a brace in an interpolated string, not a backslash", line, col);
-            throw ScriptError(std::string("unknown escape `\\") + e + "` in a string", line, col);
+        default: return std::string("unknown escape `\\") + c + "` in a " + what;
     }
     // \u{1F600}: one to six hex digits, a code point that is a character (not a surrogate, at most 10FFFF)
-    if (Peek() != '{') throw ScriptError("`\\u` needs {hex digits}, as in \\u{1F600}", line, col);
-    Advance();
-    std::uint32_t cp = 0;
+    const char* const needs = "`\\u` needs {hex digits}, as in \\u{1F600}";
+    if (i >= s.size() || s[i] != '{') return needs;
+    ++i;
+    std::uint64_t v = 0;
     int digits = 0;
-    while (std::isxdigit((unsigned char)Peek()) && digits < 7) {
-        const char h = Advance();
-        cp = cp * 16 + (std::uint32_t)(std::isdigit((unsigned char)h) ? h - '0' : (std::tolower((unsigned char)h) - 'a' + 10));
+    while (i < s.size() && std::isxdigit((unsigned char)s[i]) && digits <= 8) {
+        const char d = s[i++];
+        v = v * 16 + (std::uint64_t)(std::isdigit((unsigned char)d) ? d - '0' : (std::tolower((unsigned char)d) - 'a' + 10));
         ++digits;
     }
-    if (Peek() != '}' || digits == 0 || digits > 6)
-        throw ScriptError("`\\u` needs {hex digits}, as in \\u{1F600}", line, col);
-    Advance();
-    if (cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF))
-        throw ScriptError("`\\u{..}` is not a character: a code point is at most 10FFFF and not D800 to DFFF", line, col);
+    if (i >= s.size() || s[i] != '}' || digits == 0) return needs;
+    ++i;
+    if (v > 0x10FFFF || (v >= 0xD800 && v <= 0xDFFF)) return "`" + s.substr(start, i - start) + "` is not a valid character";
+    cp = (std::uint32_t)v;
+    return "";
+}
+
+void Lexer::AdvanceTo(std::size_t to) {
+    while (m_pos < to && !AtEnd()) Advance();
+}
+
+void Lexer::ScriptEscape(std::string& out, int line, int col, bool interp) {
+    std::size_t j = m_pos - 1;   // the backslash (just read)
+    std::uint32_t cp = 0;
+    bool raw = false;   // \x80 to \xFF: one byte, not a code point
+    const std::string err = ReadEscape(m_src, j, cp, "string", &raw);
+    if (!err.empty()) {
+        if (interp && (Peek() == '{' || Peek() == '}'))
+            throw ScriptError("write `{{` or `}}` for a brace in an interpolated string, not a backslash", line, col);
+        throw ScriptError(err, line, col);
+    }
+    AdvanceTo(j);
     if (interp && (cp == '{' || cp == '}')) out += (char)cp;   // doubled: the template's {{ / }}
-    out += detail::Utf8Encode(cp);
+    if (raw) out += (char)cp;
+    else out += detail::Utf8Encode(cp);
 }
 
 bool Lexer::AtEnd() const { return m_pos >= m_src.size(); }
@@ -164,36 +197,83 @@ void Lexer::SkipTrivia() {
     }
 }
 
+// The one reading of number literals for the script VM and the native compiler (LANGUAGE_COMPLETENESS U-2): decimal
+// (42, 2.5, .5), with an exponent (1e3, 1.5e-7), hex (0xFF) and binary (0b101) whole numbers; the C# suffixes f, d and
+// L are read (the native compiler refuses them, OS2011). A malformed number is an error here, at the number: two
+// '.' (1.2.3), a digit not of the base (0x1G), a letter or '_' glued on (12abc), a hex or binary number past 64 bits,
+// a value too large for a double. A '.' followed by '.' ends the number: `0..3` is 0, '.', '.', 3 (a range). A number
+// that starts with '.' right after a value is a tuple's item (`t.0.1`): it is read as written, for the parser.
 Token Lexer::Number() {
     const int sl = m_line, sc = m_col;
+    auto glued = [&](const std::string& s) {
+        std::string w = s;
+        while (std::isalnum((unsigned char)Peek()) || Peek() == '_') w += Advance();
+        return w;
+    };
+    if (Peek() == '0' && (Peek(1) == 'x' || Peek(1) == 'X' || Peek(1) == 'b' || Peek(1) == 'B') &&
+        (std::isalnum((unsigned char)Peek(2)) || Peek(2) == '_')) {
+        // 0x9E3779B1, 0b1010: a whole number of at most 64 bits; its token text is its decimal digits
+        std::string spelled;
+        spelled += Advance();
+        spelled += Advance();
+        const unsigned base = (spelled[1] == 'x' || spelled[1] == 'X') ? 16 : 2;
+        spelled = glued(spelled);
+        std::uint64_t v = 0;
+        for (std::size_t k = 2; k < spelled.size(); ++k) {
+            const char c = spelled[k];
+            const unsigned d = c >= '0' && c <= '9' ? (unsigned)(c - '0') : c >= 'a' && c <= 'f' ? (unsigned)(c - 'a' + 10)
+                             : c >= 'A' && c <= 'F' ? (unsigned)(c - 'A' + 10) : 99u;
+            if (d >= base)
+                throw ScriptError("`" + spelled + "` is not a number: '" + std::string(1, c) + "' is not a base-" +
+                                  std::to_string(base) + " digit", sl, sc);
+            if (v > (UINT64_MAX - d) / base) throw ScriptError("`" + spelled + "` does not fit in unsigned long", sl, sc);
+            v = v * base + d;
+        }
+        Token t{Tok::Number, std::to_string(v), (double)v, m_line};
+        return t;
+    }
     std::string s;
-    while (std::isdigit((unsigned char)Peek()) || Peek() == '.') s += Advance();
-    // Accept C# numeric suffixes (5f, 1.0f, 2d) so pasted code runs; every
-    // number is already a decimal, so the editor flags them as unnecessary.
+    // digits and dots; a '.' before another '.' is a range's, not the number's
+    while (std::isdigit((unsigned char)Peek()) || (Peek() == '.' && Peek(1) != '.')) s += Advance();
+    // a '.' right after a name, a number, ')' or ']' starts a tuple's item (`t.0.1`, `f().1`), not a fraction
+    const char before = m_pos > s.size() ? m_src[m_pos - s.size() - 1] : ' ';
+    const bool tupleItem = s[0] == '.' && (std::isalnum((unsigned char)before) || before == '_' || before == ')' || before == ']');
+    if (tupleItem) {   // `t.0.1` (round E6): the parser reads the items
+        return Token{Tok::Number, s, std::strtod(s.c_str(), nullptr), m_line};
+    }
+    if (std::count(s.begin(), s.end(), '.') > 1)
+        throw ScriptError("'" + s + "' is not a number (more than one '.')", sl, sc);
+    // an exponent: e or E, an optional sign, at least one digit
+    if ((Peek() == 'e' || Peek() == 'E') &&
+        (std::isdigit((unsigned char)Peek(1)) || ((Peek(1) == '+' || Peek(1) == '-') && std::isdigit((unsigned char)Peek(2))))) {
+        s += Advance();
+        if (!std::isdigit((unsigned char)Peek())) s += Advance();
+        while (std::isdigit((unsigned char)Peek())) s += Advance();
+    }
+    // Accept C# numeric suffixes (5f, 1.0f, 2d) so pasted code reads: the VM's migration notes say they do nothing, the
+    // native compiler refuses them (OS2011).
     bool suffix = false, isLong = false;
-    // `0..n`: the range's two dots end the number, and a letter after them starts a name (`0..dims`, `0..l`), not a
-    // suffix (round E6)
-    const bool rangeDots = s.size() >= 2 && s.compare(s.size() - 2, 2, "..") == 0;
-    if (rangeDots) {
-    } else if (Peek() == 'f' || Peek() == 'F' || Peek() == 'd' || Peek() == 'D') { Advance(); suffix = true; }
+    if (Peek() == 'f' || Peek() == 'F' || Peek() == 'd' || Peek() == 'D') { Advance(); suffix = true; }
     else if ((Peek() == 'L' || Peek() == 'l') && !std::isalnum((unsigned char)Peek(1)) && Peek(1) != '_') {
         // 123L: a 64-bit whole number (where the value type has them; else the same number as 123)
-        if (s.find('.') != std::string::npos) throw ScriptError("a number with a fraction can't be a whole number (L)", m_line, m_col);
+        if (s.find_first_of(".eE") != std::string::npos)
+            throw ScriptError("a number with a fraction can't be a whole number (L)", m_line, m_col);
         Advance();
         isLong = true;
     }
-    // std::stod reads the longest number at the start of s ("1.2.3" is 1.2). It throws std::out_of_range when the
-    // value is too large for a double, or so close to zero that it lost precision (C's ERANGE); that is the lexer's
-    // error at the number, not an exception that escapes the lexer.
-    double value = 0.0;
-    try {
-        value = std::stod(s);
-    } catch (const std::out_of_range&) {
-        throw ScriptError("number out of range", sl, sc);
+    if (std::isalnum((unsigned char)Peek()) || Peek() == '_') {
+        const std::string written = (suffix || isLong) ? m_src.substr(m_pos - s.size() - 1, s.size() + 1) : s;
+        throw ScriptError("'" + glued(written) + "' is not a number", sl, sc);
     }
+    // Too large for a double, or so small that nothing is left (C's ERANGE with infinity or 0): the lexer's error at
+    // the number. A subnormal number (5e-324) is a number.
+    errno = 0;
+    const double value = std::strtod(s.c_str(), nullptr);
+    if (errno == ERANGE && (std::isinf(value) || value == 0.0)) throw ScriptError("number out of range", sl, sc);
     Token t{Tok::Number, s, value, m_line};
     t.suffix = suffix;
     t.isLong = isLong;
+    t.isFloat = s.find_first_of(".eE") != std::string::npos;
     return t;
 }
 
@@ -212,22 +292,51 @@ Token Lexer::String() {
     return {Tok::String, s, 0, m_line};
 }
 
-// C# char literal 'x' (or '\n') — a one-character string.
+namespace {
+// The UTF-8 sequence at s[i] (RFC 3629: no overlong forms, no surrogates, nothing above U+10FFFF); advances i.
+bool DecodeUtf8At(const std::string& s, std::size_t& i, std::uint32_t& cp) {
+    const unsigned char c = (unsigned char)s[i];
+    const int n = c < 0x80 ? 1 : (c >> 5) == 6 ? 2 : (c >> 4) == 14 ? 3 : (c >> 3) == 30 ? 4 : 0;
+    if (n == 0 || i + (std::size_t)n > s.size()) return false;
+    std::uint32_t v = n == 1 ? c : n == 2 ? (c & 0x1F) : n == 3 ? (c & 0x0F) : (c & 0x07);
+    for (int k = 1; k < n; ++k) {
+        const unsigned char d = (unsigned char)s[i + (std::size_t)k];
+        if ((d >> 6) != 2) return false;
+        v = (v << 6) | (d & 0x3F);
+    }
+    static const std::uint32_t least[5] = {0, 0, 0x80, 0x800, 0x10000};
+    if (v < least[n] || v > 0x10FFFF || (v >= 0xD800 && v <= 0xDFFF)) return false;
+    cp = v;
+    i += (std::size_t)n;
+    return true;
+}
+} // namespace
+
+// A character literal: exactly one character, written as itself (UTF-8) or as an escape ('\n', '\u{1F600}'). A
+// Tok::Char token: the code point in `number`, its UTF-8 bytes in `text`. Errors are at the opening quote.
 Token Lexer::CharLiteral() {
     const int sl = m_line, sc = m_col;
     Advance();   // opening quote
-    std::string s;
-    while (!AtEnd() && Peek() != '\'' && Peek() != '\n') {
-        char c = Advance();
-        if (c == '\\' && !AtEnd()) {
-            char e = Advance();
-            switch (e) { case 'n': c = '\n'; break; case 't': c = '\t'; break; case '0': c = '\0'; break; default: c = e; }
-        }
-        s += c;
+    if (AtEnd() || Peek() == '\n') throw ScriptError("unterminated character literal", sl, sc);
+    if (Peek() == '\'') throw ScriptError("an empty character literal", sl, sc);
+    std::size_t j = m_pos;
+    std::uint32_t cp = 0;
+    if (Peek() == '\\') {
+        const std::string err = ReadEscape(m_src, j, cp, "character literal");
+        if (!err.empty()) throw ScriptError(err, sl, sc);
+    } else if (!DecodeUtf8At(m_src, j, cp)) {
+        throw ScriptError("this character is not valid UTF-8", sl, sc);
     }
-    if (AtEnd() || Peek() != '\'') throw ScriptError("unterminated character literal", sl, sc);
+    AdvanceTo(j);
+    if (Peek() != '\'') {
+        // 'ab': a closing quote later on the line; 'a with none
+        while (!AtEnd() && Peek() != '\'' && Peek() != '\n') Advance();
+        if (Peek() == '\'') throw ScriptError("a character literal holds exactly one character", sl, sc);
+        throw ScriptError("unterminated character literal", sl, sc);
+    }
     Advance();   // closing quote
-    return {Tok::String, s, 0, m_line};
+    Token t{Tok::Char, detail::Utf8Encode(cp), (double)cp, m_line};
+    return t;
 }
 
 std::vector<InterpPiece> SplitInterpolation(const std::string& tpl, bool rawEscapes) {

@@ -300,8 +300,14 @@ Status: **Implemented**.
 | hexadecimal | `0xFF`, `0X1f` | digits `0-9a-fA-F`; at most 64 bits (OS1001 otherwise) |
 | binary | `0b1010` | digits `0` and `1` |
 
-- There are no digit separators (`1_000` is OS1002), no octal form, and no suffixes (`5L`, `2u`, `1.0f` are OS2011:
-  "a number suffix is not in the language").
+- There are no digit separators (`1_000` is OS1001: `'1_000' is not a number`), no octal form, and no suffixes (`5L`,
+  `2u`, `1.0f` are OS2011: "a number suffix is not in the language").
+- A malformed number is refused where it is written (OS1001): two points (`1.2.3`), a letter glued on (`12abc`), a digit
+  that is not of the base (`0x12G4`, `0b102`), a hex or binary number past 64 bits, a value too large for a double
+  (`1e999`). Compiled programs and game scripts read numbers, escapes and character literals with the same code (one
+  lexer, since 2026-12-08), so they take the same values and give the same errors; `okayscript script` gives the value
+  the same type too, while game scripts in the engine keep it as a 32-bit float
+  ([Scripts and Programs](Scripts-and-Programs#the-same-text-the-same-numbers)).
 - A whole-number literal has no fixed type. It takes the type it is used as: the declared type of the variable, the
   parameter's type, or the other operand's type (`unsigned char a ...; a + 1000` makes `1000` an `unsigned char`, which does not fit:
   OS2003). When nothing decides, it is `int` (`var a = 5` is an `int`; `var a = 3000000000` is OS2003).
@@ -349,13 +355,14 @@ Escapes in normal strings and character literals:
 
 Any other escape is OS1001 (`unknown escape \`\q\` in a character literal`).
 
-`\xHH` (native compiler, since 2026-12-08) puts one byte in the text. `\x00` to `\x7F` are the ASCII characters (the
+`\xHH` (since 2026-12-08; the native compiler and `okayscript script` read it with the same code) puts one byte in the
+text. `\x00` to `\x7F` are the ASCII characters (the
 same as `\u{0}` to `\u{7F}`). `\x80` to `\xFF` are single bytes, not characters: `"\xFF"` is one byte long, while
 `"\u{FF}"` is `ÿ`, two bytes of UTF-8. So a string with them is valid UTF-8 only when its bytes make whole UTF-8
 sequences (`"caf\xC3\xA9"` is `"café"`); the compiler does not check that, and `.length` counts bytes. This is for
 binary data written as text, such as a file signature (`"\x89PNG\r\n\x1a\n"`). In a character literal only `\x00` to
 `\x7F` are allowed (a `char` holds a Unicode character, so `'\xE9'` is OS1001, which says to write `'\u{E9}'`). Fewer
-than two hex digits (`"\x4"`) is OS1001. The script VM does not read `\x` yet. A string literal has type `string_view`.
+than two hex digits (`"\x4"`) is OS1001. A string literal has type `string_view`.
 A `string` is read as its `string_view` wherever a `string_view` is wanted (round E5, X28), under the view rule
 ([Memory Management](Memory-Management#views-of-strings)).
 

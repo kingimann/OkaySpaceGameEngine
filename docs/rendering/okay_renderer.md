@@ -1674,8 +1674,8 @@ chosen, 133 ms at High, 84 ms at Medium; island + sea + fog 354, 175 and 106 ms.
 `DisplaySettings::SetQualityForThisRun`; what a built game picks on its first run), says so in the Console, and Lighting
 > Graphics features shows "(automatic for this PC)". Nothing is saved; a saved or picked level or switch replaces it;
 Ultra is still every feature. This is the owner's to reverse (rule 17 against the frame rate): it is one commit.
-Not compiled into an editor here (no editor build on this machine; the two files pass a syntax check only as far as
-the UI headers that are not on this machine's include path allow) and **never run**.
+No editor was built here: the two files pass `-fsyntax-only` with g++ and with the MinGW compiler, and the change was
+**never run**.
 
 **Not done:** the colour pass's overdraw (a depth-only pass before it, or drawing the instanced groups nearest first;
 needs a GPU to check that the two programs' depths agree); ray tracing's own speed; the froxel passes and the sea's two

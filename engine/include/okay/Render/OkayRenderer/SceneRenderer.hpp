@@ -149,7 +149,8 @@ public:
         float cascadeTexel[4] = {};           ///< the world size of one shadow texel in each cascade
         bool softShadows = false;             ///< lit widened the shadow edges by the gap to the caster (blocker search)
         bool screenContactShadows = false;    ///< the screen-shadow pass marched contact shadows before the colour pass
-        std::uint32_t contactLights = 0;      ///< local lights (0-2) given contact shadows this frame, besides the sun
+        std::uint32_t contactLights = 0;      ///< local lights (0-6; 0-2 without RGBA32F) given contact shadows this frame, besides the sun
+        bool contactPacked = false;           ///< the screen shadows in the packed RGBA32F layout (six lamps; round 8)
         bool contactHistory = false;          ///< the contact shadows were blended with last frame's (their own history)
         std::uint32_t distanceDraws = 0;      ///< draws of the distance passes (DrawLinearDepth; instanced groups count once)
         std::uint32_t distanceInstancedDraws = 0;   ///< of those: draws of several copies of one mesh at once
@@ -244,6 +245,8 @@ public:
         std::uint32_t oceanFfts = 0;             ///< FFT oceans computed this frame (one per distinct spectrum and time)
         std::uint32_t causticWaters = 0;         ///< Water surfaces whose caustics were drawn this frame (one atlas tile each)
         std::uint32_t waterMotion = 0;           ///< Water surfaces drawn into the motion picture (their own motion for TAA)
+        bool skyMotion = false;                  ///< the sky's motion (the camera's turning) drawn into the motion picture (round 8)
+        std::uint32_t waterPatternMotion = 0;    ///< of them, those carried by their waves' pattern (round 8; waves::PatternFlow)
         bool waterReflections = false;           ///< the water marched its screen-space reflections
     };
     /// The environment atlas's bakes so far (a still scene bakes once).
@@ -366,9 +369,15 @@ public:
         /// The contact shadows' own temporal smoothing (round 7): how much of last frame's smoothed picture is kept, read
         /// where each point was then and clamped to this frame's 3 x 3 neighbourhood (0: none; TAA alone smooths them).
         float contactHistory = 0.8f;
+        /// Round 8: how many shadowed local lights (the brightest at the camera) get contact shadows, at most 6; more than 2
+        /// need an RGBA32F picture (the packed layout), else 2.
+        int contactLamps = 6;
         bool shadowCache = true;
         /// The camera effects this renderer may run (a scene's post settings choose which a frame uses).
         CameraEffectSwitches camera;
+        /// The sky's own motion when the camera turns (round 8): where the motion pass drew nothing, the camera's rotation
+        /// (the sky is infinitely far: its moving does not shift it), so TAA reprojects it and motion blur smears it.
+        bool skyMotion = true;
         /// The water pieces (DisplaySettings' water switches).
         WaterSettings water;
         /// From DisplaySettings' renderer switches (the quality level, the player's own choices, the environment
@@ -562,6 +571,9 @@ private:
     // and the two strongest local lights. m_distanceEarly: m_fogDepthRt already holds this frame's distances.
     PassProgram m_screenShadowProg;
     bool m_ssTried = false, m_ssOk = false;
+    static constexpr int kContactLamps = 6;   // local lights with contact shadows in the packed RGBA32F picture (round 8)
+    bool m_ssPackedOk = true;                 // false once an RGBA32F picture could not be made (then RGBA8, two lamps)
+    bool m_ssHistPacked = false;              // the history pictures hold the packed layout
     RenderTargetHandle m_ssRt;
     int m_ssW = 0, m_ssH = 0;
     TextureFormat m_ssF = TextureFormat::RGBA8;
@@ -582,18 +594,22 @@ private:
     PassProgram m_motionDeformProg;                     // MODE 0 with DEFORMED: CPU-deformed meshes' own motion
     bool DrawDeformedMotion(std::uint16_t view, const visibility::Item& it, const Mat4& jitDevice, const Mat4& vp, const Mat4& prevVp,
                             const Vec3& eye, bool water = false);
+    void DrawSkyMotion(std::uint16_t view, const Mat4& jitDevice, const Mat4& vp, const Mat4& prevVp, const Vec3& eye, const Vec3& prevEye);
     bool m_screenTried = false, m_screenOk = false;
     // Per view (one renderer draws the editor's Scene and Game views in turn): the last camera and object matrices that
     // view drew with, matched by the camera (a slot whose last view-projection is close) and the size.
     struct PrevModel { Mat4 model; std::uint64_t frame = 0; };
     struct ViewState {
         Mat4 vp;
+        Vec3 eye{0, 0, 0};             // the camera's place last frame (the sky's motion: round 8)
         int w = 0, h = 0;
         std::uint64_t lastFrame = 0;   // 0: free
         std::unordered_map<const GameObject*, PrevModel> models;
         struct PrevJoints { std::vector<float> m; std::uint64_t frame = 0; };   // a GPU-skinned object's joint matrices
         std::unordered_map<const GameObject*, PrevJoints> joints;
-        struct PrevCorners { std::vector<float> world; std::uint64_t frame = 0; };   // a CPU-deformed mesh's corners (world)
+        // A CPU-deformed mesh's corners (world); for a Water also its model matrix and water time then (its waves' pattern
+        // is carried from there: round 8).
+        struct PrevCorners { std::vector<float> world; std::uint64_t frame = 0; Mat4 model; float waterTime = 0.0f; };
         std::unordered_map<const GameObject*, PrevCorners> corners;
     };
     SkySettings m_skyFrame;   // this frame's: ScreenSettings::sky with the scene's sky settings

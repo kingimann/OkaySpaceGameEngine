@@ -43,8 +43,9 @@
 // receiver's plane at the tap (the receiver-plane depth of shadowmath::ReceiverPlaneShift, worked out here from two
 // tangents projected into the map), so a wide filter on sloped ground does not shadow itself.
 // Contact shadows (u_sunSoft.y 1): the screen-shadow pass (gtao.okayshader MODE 3) drew this frame's before this pass,
-// from a distance picture of the opaque scene drawn first: a short ray toward the sun (blue) and toward up to two local
-// lights (green, alpha; u_contactLights), each darkening only its own light.
+// from a distance picture of the opaque scene drawn first: a short ray toward the sun (blue) and toward up to six local
+// lights (green, alpha; u_contactLights), each darkening only its own light (round 8: RGBA32F, three lamps a channel as
+// 8-bit parts of one whole number; two lamps, one a channel, where the device cannot draw RGBA32F).
 // The Standard shader's modes (toon, gradient, fresnel, iridescent, hologram, posterize, velvet) are here.
 //
 // Defines: SKINNED (1: blend up to four of bgfx's u_model matrices by a_indices / a_weight; at most 32 joints).
@@ -164,8 +165,9 @@ uniform vec4 u_sunDir;
 uniform vec4 u_sunSoft;   // x the sun's Soft Edges (LightSample::shadowSoftness), y 1: screenAo holds this frame's screen
                           // shadows (gtao.okayshader MODE 3: contact shadows in blue, green, alpha; the AO in red),
                           // z tan of the sun's half angle (shadowmath::SunHalfAngle), w 1: soft shadows by distance
-uniform vec4 u_contactLights;   // the local lights with contact shadows: x, y 1 + their place in the light list (0: none),
-                                // z, w their shadow strengths (green and alpha of screenAo)
+uniform vec4 u_contactLights[4];   // the local lights with contact shadows: [0] xyzw, [1] xy 1 + the places in the light
+                                   // list of lamps 1-6 (0: none), [1] z 1: screenAo's green and alpha are packed (three
+                                   // lamps each, gtao MODE 3), [2] xyzw, [3] xy their shadow strengths
 uniform mat4 u_cascadeMatrix[4];
 uniform vec4 u_cascadeSphere[4];
 uniform vec4 u_cascadeInfo[4];
@@ -1075,12 +1077,29 @@ fragment {
         // Contact shadows (gtao.okayshader MODE 3, this frame's, drawn before this pass; u_aoPrevVP is then this frame's
         // matrix): blue the sun's, green and alpha the two local lights u_contactLights names.
         vec4 contactSh = vec4(1.0);
+        vec3 contactA = vec3(1.0);   // lamps 1-3
+        vec3 contactB = vec3(1.0);   // lamps 4-6
         if (u_sunSoft.y > 0.5 && u_aoInfo.x > 0.5 && receiveShadows > 0.5) {
             vec4 cpc = u_aoPrevVP * vec4(v_world, 1.0);
             if (cpc.w > 0.00001) {
                 vec2 cuv = cpc.xy / cpc.w * 0.5 + 0.5;
                 if (u_aoInfo.w > 0.5) cuv.y = 1.0 - cuv.y;
-                if (cuv.x >= 0.0 && cuv.x <= 1.0 && cuv.y >= 0.0 && cuv.y <= 1.0) contactSh = clamp(sampleLevel(screenAo, cuv, 0.0), vec4(0.0), vec4(1.0));
+                if (cuv.x >= 0.0 && cuv.x <= 1.0 && cuv.y >= 0.0 && cuv.y <= 1.0) {
+                    vec4 craw = sampleLevel(screenAo, cuv, 0.0);
+                    contactSh = clamp(craw, vec4(0.0), vec4(1.0));
+                    if (u_contactLights[1].z > 0.5) {
+                        float ca1 = floor((craw.g + 0.5) / 65536.0);
+                        float car = craw.g - ca1 * 65536.0;
+                        float ca2 = floor((car + 0.5) / 256.0);
+                        contactA = vec3(ca1, ca2, car - ca2 * 256.0) / 255.0;
+                        float cb1 = floor((craw.a + 0.5) / 65536.0);
+                        float cbr = craw.a - cb1 * 65536.0;
+                        float cb2 = floor((cbr + 0.5) / 256.0);
+                        contactB = vec3(cb1, cb2, cbr - cb2 * 256.0) / 255.0;
+                    } else {
+                        contactA = vec3(contactSh.g, contactSh.a, 1.0);
+                    }
+                }
             }
         }
         if (rtHere && mod(u_rt.w, 2.0) > 0.5 && receiveShadows > 0.5) sunShadow = 1.0 - u_shadowSun.y * (1.0 - rtA.x);   // traced
@@ -1376,9 +1395,15 @@ fragment {
                     if (traced) lsh = 1.0 - linfo.y * (1.0 - rv);
                 }
                 vec3 fl = f0;
-                // A local light's contact shadow (one of the two the screen-shadow pass marched toward).
-                if (abs(i + 1.0 - u_contactLights.x) < 0.5) lsh = min(lsh, 1.0 - u_contactLights.z * (1.0 - contactSh.g));
-                if (abs(i + 1.0 - u_contactLights.y) < 0.5) lsh = min(lsh, 1.0 - u_contactLights.w * (1.0 - contactSh.a));
+                // A local light's contact shadow (one of the six the screen-shadow pass marched toward).
+                vec4 cIdA = abs(vec4(i + 1.0) - u_contactLights[0]);
+                vec2 cIdB = abs(vec2(i + 1.0) - u_contactLights[1].xy);
+                if (cIdA.x < 0.5) lsh = min(lsh, 1.0 - u_contactLights[2].x * (1.0 - contactA.x));
+                if (cIdA.y < 0.5) lsh = min(lsh, 1.0 - u_contactLights[2].y * (1.0 - contactA.y));
+                if (cIdA.z < 0.5) lsh = min(lsh, 1.0 - u_contactLights[2].z * (1.0 - contactA.z));
+                if (cIdA.w < 0.5) lsh = min(lsh, 1.0 - u_contactLights[2].w * (1.0 - contactB.x));
+                if (cIdB.x < 0.5) lsh = min(lsh, 1.0 - u_contactLights[3].x * (1.0 - contactB.y));
+                if (cIdB.y < 0.5) lsh = min(lsh, 1.0 - u_contactLights[3].y * (1.0 - contactB.z));
                 if ((specOn || ccK > 0.0 || sheenOn) && at * lsh > 0.0) {   // the coat and the sheen also on a material with no specular
                     // GGX x height-correlated Smith x Schlick (Pbr.hpp SpecularTerm), times pi: the light colours carry
                     // the 1 / pi of a Lambert surface.

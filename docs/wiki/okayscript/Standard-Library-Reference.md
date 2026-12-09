@@ -1125,7 +1125,6 @@ File: `okayscript/okay/thread.okay`; `import okay.thread` (required to use `spaw
 
 ```okayscript run
 import okay.thread
-import okay.sync
 
 function SumRange(long from, long to) -> long {
     long s = 0

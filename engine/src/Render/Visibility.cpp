@@ -86,10 +86,10 @@ std::uint64_t MaterialKey(const MeshRenderer& mr) {
 }
 
 Bounds WorldBox(const GameObject* go, const Mesh& mesh) {
-    Vec3 lo, hi;
-    mesh.Bounds(lo, hi);
     Bounds b;
     if (mesh.vertices.empty() || !go->transform) return b;
+    Vec3 lo, hi;
+    MeshLocalBox(mesh, lo, hi);   // cached (Culling.hpp): Mesh::Bounds reads every vertex
     const Mat4 M = go->transform->LocalToWorldMatrix();
     for (int i = 0; i < 8; ++i)
         b.Encapsulate(M.MultiplyPoint({(i & 1) ? hi.x : lo.x, (i & 2) ? hi.y : lo.y, (i & 4) ? hi.z : lo.z}));

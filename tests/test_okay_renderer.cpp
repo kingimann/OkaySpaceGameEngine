@@ -4,6 +4,7 @@
 #include "test_framework.hpp"
 #include "test_sandbox.hpp"
 #include "renderer_box_scene.hpp"
+#include "island_scene.hpp"
 #include "okay/Render/OkayRenderer/OkayRenderer.hpp"
 #include "okay/Render/OkayRenderer/OkayRendererC.h"
 #include "okay/Render/OkayRenderer/SceneRenderer.hpp"
@@ -732,6 +733,46 @@ int main() {
                     CHECK(st.shadowDraws >= 1 && st.shadowDraws <= st.cascades);   // at most one draw per cascade
                 }
                 CHECK(dev->LastFrame().draws < 24);
+            }
+
+            TEST_STEP("instancing: the distance and motion passes draw copies of one mesh together (the island scene)");
+            if (sc) {
+                // The island (tests/island_scene.hpp: 446 mesh objects, 300 trees of three kinds, a sea) with TAA, SSR and
+                // detailed corner shading on: a motion, a surface and a reflection-weight pass, and the water's distance
+                // pass, each over every visible item. They drew one item per draw (1,588 draws for 398 items).
+                Scene isl{"island"};
+                const islandscene::Island info = islandscene::Build(isl);
+                isl.Start(); isl.Update(0.0f);
+                ApplySceneLight(isl);
+                const SceneRenderer::ScreenSettings saved = sc->Screen();
+                sc->Screen().antiAliasing = AntiAliasing::Temporal;
+                sc->Screen().ssr.on = true;
+                sc->Screen().ao = sc->Screen().aoHorizon = true;
+                const Mat4 ivp = Mat4::Perspective(60.0f, 16.0f / 9.0f, 0.1f, 500.0f) * Mat4::LookAt(info.eye, info.lookAt, Vec3{0, 1, 0});
+                SceneRenderer::Stats st{};
+                auto passDraws = [&]() { return sc->LastStats().distanceDraws + sc->LastStats().motionDraws; };
+                for (int f = 0; f < 3; ++f) {   // the third frame: every object has a last frame in this view
+                    CHECK(r->RenderScene(isl, ivp, info.eye, 160, 90, clear) != nullptr);
+                    st = sc->LastStats();
+                }
+                std::printf("  island: %d mesh objects, items %u, colour draws %u, distance and motion draws %u, screen passes %u, "
+                            "device draws %u\n", info.meshObjects, st.items, st.colorDraws, passDraws(), st.screenPasses, dev->LastFrame().draws);
+                CHECK(st.items >= 350);
+                CHECK(st.screenPasses >= 3);              // the three motion passes ran
+                CHECK(passDraws() >= 4 && st.motionInstancedDraws >= 3);                 // ... and drew
+                CHECK(passDraws() <= 100);               // a few draws per pass, not one per item
+                CHECK(dev->LastFrame().draws <= 160);
+                // One tree moves: it alone leaves its group in the motion pass (its own last-frame matrix), nothing else.
+                const std::uint32_t still = passDraws();
+                for (const auto& up : isl.Objects())
+                    if (up->name == "Tree") { up->transform->localPosition.x += 0.25f; break; }
+                isl.Update(0.0f);
+                CHECK(r->RenderScene(isl, ivp, info.eye, 160, 90, clear) != nullptr);
+                std::printf("  one tree moved: distance and motion draws %u\n", passDraws());
+                CHECK(passDraws() >= still && passDraws() <= still + 2);
+                CHECK(r->RenderScene(isl, ivp, info.eye, 160, 90, clear) != nullptr);   // it stands again
+                CHECK(passDraws() == still);
+                sc->Screen() = saved;
             }
 
             TEST_STEP("clustered lighting: past 16 lights where the device has compute (the fixed list of 16 elsewhere)");

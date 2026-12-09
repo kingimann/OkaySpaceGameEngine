@@ -27098,6 +27098,18 @@ int main(int argc, char** argv) {
         okay::hwstartup::NoteRenderer(okay::rhi::ToHardwareInfo(used));
         ConsoleLog("This PC: " + okay::hw::SummaryLine(okay::hw::Current()) + ". Quality profile Auto would pick: " +
                    okay::hwstartup::ProfileText(okay::hwstartup::Resolved()) + " (Help > System Information).");
+        // No quality level chosen yet: the Scene and Game views start at this PC's automatic level for this run, as a built
+        // game does on its first run. Before, they drew every feature at once, ray tracing included, on any PC: that held
+        // the Scene view of a 450-object map under 30 frames a second (docs/rendering/okay_renderer.md, "Frame cost of a
+        // built map"). Nothing is saved: a level or a switch saved in the editor's settings (loaded next) or picked in
+        // Lighting > Graphics features replaces it.
+        if (!okay::DisplaySettings::QualityChosen() && !okay::DisplaySettings::QualityForThisRun()) {
+            const int pick = (int)okay::hwstartup::Resolved().profile;
+            okay::DisplaySettings::SetQualityForThisRun(pick);
+            ConsoleLog(std::string("Graphics: no quality level was chosen, so the views use this PC's automatic level, ") +
+                       okay::DisplaySettings::QualityName(okay::DisplaySettings::Quality()) +
+                       ". Change it in Lighting > Graphics features (Ultra turns everything on, ray tracing included).");
+        }
     }
 
     splashTick("Loading your settings and layouts");

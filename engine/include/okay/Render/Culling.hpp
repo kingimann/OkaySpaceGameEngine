@@ -72,17 +72,19 @@ namespace cull_detail {
 struct LocalBounds {
     const void* data = nullptr; std::size_t count = 0;
     Vec3 probe[3];                 // a few vertices: catches edits made in place
+    Vec3 lo{0, 0, 0}, hi{0, 0, 0}; // the box (Mesh::Bounds' values)
     Vec3 center{0, 0, 0}; float radius = 0.0f;
+    unsigned uses = 0;             // lookups since the bounds were last worked out
 };
 inline std::unordered_map<const Mesh*, LocalBounds>& Cache() {
     static std::unordered_map<const Mesh*, LocalBounds> c;
     return c;
 }
-} // namespace cull_detail
-
-/// Local-space bounding sphere of a mesh (box centre, farthest vertex), cached.
-inline void MeshLocalSphere(const Mesh& mesh, Vec3& center, float& radius) {
-    auto& cache = cull_detail::Cache();
+/// The mesh's cached local bounds, worked out again when its vertex array is another one, has another size, or one of
+/// the probed vertices changed, and on every 64th lookup anyway (a vertex moved in place that no probe sees: its bounds
+/// are right again a few frames later).
+inline const LocalBounds& Local(const Mesh& mesh) {
+    auto& cache = Cache();
     if (cache.size() > 8192) cache.clear();   // meshes come and go; rebuilding is cheap
     auto& e = cache[&mesh];
     const auto& V = mesh.vertices;
@@ -91,7 +93,9 @@ inline void MeshLocalSphere(const Mesh& mesh, Vec3& center, float& radius) {
     bool same = e.data == (const void*)V.data() && e.count == n;
     if (same && n)
         for (int k = 0; k < 3 && same; ++k) same = std::memcmp(&e.probe[k], &probeAt(k), sizeof(Vec3)) == 0;
+    if (same && ++e.uses >= 64u) same = false;
     if (!same) {
+        e.uses = 0;
         e.data = V.data(); e.count = n;
         if (n) {
             Vec3 lo = V[0], hi = V[0];
@@ -99,14 +103,29 @@ inline void MeshLocalSphere(const Mesh& mesh, Vec3& center, float& radius) {
                 lo.x = v.x < lo.x ? v.x : lo.x; lo.y = v.y < lo.y ? v.y : lo.y; lo.z = v.z < lo.z ? v.z : lo.z;
                 hi.x = v.x > hi.x ? v.x : hi.x; hi.y = v.y > hi.y ? v.y : hi.y; hi.z = v.z > hi.z ? v.z : hi.z;
             }
+            e.lo = lo; e.hi = hi;
             e.center = (lo + hi) * 0.5f;
             float r2 = 0.0f;
             for (const Vec3& v : V) { Vec3 d = v - e.center; float q = d.x * d.x + d.y * d.y + d.z * d.z; if (q > r2) r2 = q; }
             e.radius = std::sqrt(r2);
             for (int k = 0; k < 3; ++k) e.probe[k] = probeAt(k);
-        } else { e.center = {0, 0, 0}; e.radius = 0.0f; }
+        } else { e.lo = e.hi = e.center = {0, 0, 0}; e.radius = 0.0f; }
     }
+    return e;
+}
+} // namespace cull_detail
+
+/// Local-space bounding sphere of a mesh (box centre, farthest vertex), cached.
+inline void MeshLocalSphere(const Mesh& mesh, Vec3& center, float& radius) {
+    const cull_detail::LocalBounds& e = cull_detail::Local(mesh);
     center = e.center; radius = e.radius;
+}
+
+/// Local-space box of a mesh (the values of Mesh::Bounds), from the same cache: the per-frame callers (the visible list's
+/// boxes, the shadow plan's scene bounds) read every vertex of every object each frame before.
+inline void MeshLocalBox(const Mesh& mesh, Vec3& lo, Vec3& hi) {
+    const cull_detail::LocalBounds& e = cull_detail::Local(mesh);
+    lo = e.lo; hi = e.hi;
 }
 
 /// World-space bounding sphere of what a renderer draws for `go`. False when it

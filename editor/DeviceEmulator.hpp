@@ -35,7 +35,7 @@ void DevEmuSave();
 // ---- the Game view ----
 /// The Device dropdown, then the device's own controls (rotate, zoom, Back, the "..." menu with everything else).
 /// Returns true while a device is picked (the Screen dropdown is not shown then).
-bool DevEmuToolbar(bool playing);
+bool DevEmuToolbar(bool playing, float deviceW = 0.0f);   // deviceW: the Device dropdown's width (0: its usual 170 px times the UI scale)
 /// Where the device screen goes in a region of the view: its top-left, its size, and the HUD preview scale (view units
 /// per device pixel). `fitOnly`: always Fit (the UI editor). With no device: false, nothing set.
 bool DevEmuPlace(ImVec2 origin, ImVec2 avail, bool fitOnly, ImVec2& pos, ImVec2& size, float& resScale);

@@ -339,7 +339,7 @@ void TickPlugins(EditorState& ed) {
             float off = 28.0f * (float)(&up - &g_plugins[0]);
             ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x * 0.55f + off, vp->WorkPos.y + vp->WorkSize.y * 0.18f + off), ImGuiCond_FirstUseEver);
         }
-        ImGui::SetNextWindowSize(ImVec2(320, 260), ImGuiCond_FirstUseEver);
+        oked::SetFirstUseToolWindowSize(320.0f, 260.0f);   // UI round 17: grows with the UI scale (audit item 68)
         std::string title = p.name + "###plugin:" + p.path;
         if (ImGui::Begin(title.c_str(), &p.open)) {
             g_pluginUI.n = 0;

@@ -1,5 +1,6 @@
 #include "OkayPanels.hpp"
 #include "MainShared.hpp"
+#include "EditorLayoutMath.hpp"   // FirstUseWindowSize (UI round 16)
 
 // What the Crash Log, Audio Mixer and History windows show. These windows are drawn by OkayUI's screens.
 #include "imgui.h"
@@ -39,11 +40,27 @@ namespace oked {
 // The editor's windows are OkayUI windows (it is compiled against OkayUI's Dear ImGui names, docs/ui/own_ui_toolkit.md 6.26 and 33), so the
 // body is drawn straight into the window.
 namespace {
+// UI round 12: the size the next PanelWindow takes now (SetNextPanelWindowSize). A SetNextWindowSize made before PanelWindow was
+// replaced by its first-use size, so a window floated out of a dock came up at OkayUI's 320 x 240 default.
+ImVec2 g_panelSizeNow(0.0f, 0.0f);
 template <class Draw>
 bool PanelWindow(const char* title, bool* open, const char*, Draw draw, float firstW = 440.0f, float firstH = 340.0f,
                  ImGuiWindowFlags flags = 0, const ImVec2* fit = nullptr) {
     if (open && !*open) return false;
-    if (!fit) ImGui::SetNextWindowSize(ImVec2(firstW * g_uiScaleAll, firstH * g_uiScaleAll), ImGuiCond_FirstUseEver);
+    if (g_panelSizeNow.x > 0.0f && g_panelSizeNow.y > 0.0f) {   // SetNextPanelWindowSize: this size now (it replaces the first-use one)
+        ImGui::SetNextWindowSize(g_panelSizeNow, ImGuiCond_Always);
+        g_panelSizeNow = ImVec2(0.0f, 0.0f);
+    } else if (!fit) {
+        // UI round 16: above 100% the first size is batch 14's (FirstUseWindowSize): times the scale but inside the editor's window (at
+        // 150% in 1280 x 800 Input Actions opened 1350 x 900, over the menu bar and past the window's edges). At 100% and under: as before.
+        ImVec2 sz(firstW * g_uiScaleAll, firstH * g_uiScaleAll);
+        if (g_uiScaleAll > 1.0f) {
+            const ImVec2 vp = ImGui::GetMainViewport()->Size;
+            const okay::edlayout::WinSize ws = okay::edlayout::FirstUseWindowSize(firstW, firstH, g_uiScaleAll, vp.x, vp.y);
+            sz = ImVec2(ws.w, ws.h);
+        }
+        ImGui::SetNextWindowSize(sz, ImGuiCond_FirstUseEver);
+    }
     const bool shown = ImGui::Begin(title, open, flags);
     if (shown) {
         const ImVec2 p = ImGui::GetCursorScreenPos(), a = fit ? *fit : ImGui::GetContentRegionAvail();
@@ -359,6 +376,8 @@ bool DrawInputActionsOkayUI(bool* open, okaypanels::InputActionsModel& model, co
         OkayUI::PopTextScale();
     }, 900.0f, 600.0f);
 }
+
+void SetNextPanelWindowSize(float w, float h) { g_panelSizeNow = (w > 0.0f && h > 0.0f) ? ImVec2(w, h) : ImVec2(0.0f, 0.0f); }
 
 // A whole OkayUI app in a window (the Script Editor's shared app): the free area is the app's.
 bool DrawAppWindowOkayUI(const char* title, bool* open, const char* itemId, const std::function<void(float x, float y, float w, float h)>& frame,

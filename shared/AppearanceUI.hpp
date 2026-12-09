@@ -7,6 +7,7 @@
 // Written by us (it grew out of the launcher's theme cards); no code from another project.
 #include "imgui.h"
 #include "OkayTheme.hpp"
+#include "AppearanceLayout.hpp"   // the cards' and the option rows' sizes at a UI scale (UI round 10, audit item 37)
 
 #include <algorithm>
 #include <cmath>
@@ -70,14 +71,33 @@ inline void DrawPreview(ImDrawList* dl, ImVec2 p, float w, float h, const D::Tok
     dl->AddCircleFilled(ImVec2(s0.x + 12.0f, s0.y + 4.0f), 3.0f, U(c.onAccent), 12);
 }
 
-/// The design cards. Returns true when the person picked another design (already applied and saved).
-inline bool DesignPicker(float width) {
+/// The widest design name, as drawn.
+inline float WidestDesignName() {
+    float w = 0.0f;
+    for (int i = 0; i < D::DesignCount(); ++i) w = std::max(w, ImGui::CalcTextSize(D::DesignAt(i).name).x);
+    return w;
+}
+
+/// The cards' height at a width and scale, as DesignPicker draws them (FitDesignCardsToHeight with `maxH`; 0: no limit).
+inline float DesignPickerHeight(float width, float scale = 1.0f, float maxH = 0.0f) {
+    const int n = D::DesignCount();
+    const float gapY = ImGui::GetStyle().ItemSpacing.y;
+    return CardsHeight(FitDesignCardsToHeight(width, n, ImGui::GetTextLineHeight(), scale, maxH, gapY, WidestDesignName()), n, gapY);
+}
+
+/// The design cards. Returns true when the person picked another design (already applied and saved). `scale` is the UI scale the
+/// sizes grow with (the editor passes its own; 1 keeps the sizes of 100%). The name strip is always tall enough for the text line.
+/// `maxH` (above 0; the editor in a short window, UI round 11): the cards get smaller, more to a row, to fit that height, never so
+/// small that a name leaves its card. The launcher passes none.
+inline bool DesignPicker(float width, float scale = 1.0f, float maxH = 0.0f) {
     D::Options o = D::Current();
     const int cur = D::DesignIndexOf(o);
     const int n = D::DesignCount();
-    const float gap = 10.0f;
-    const int perRow = std::max(1, std::min(n, (int)((width + gap) / (150.0f + gap))));
-    const float cw = std::floor((width - gap * (perRow - 1)) / perRow), ch = std::floor(cw * 0.62f) + 22.0f;
+    const CardLayout L = maxH > 0.0f ? FitDesignCardsToHeight(width, n, ImGui::GetTextLineHeight(), scale, maxH, ImGui::GetStyle().ItemSpacing.y, WidestDesignName())
+                                     : FitDesignCards(width, n, ImGui::GetTextLineHeight(), scale);
+    const float s = std::isfinite(scale) && scale > 0.0f ? scale : 1.0f;
+    const float gap = L.gap, cw = L.w, ch = L.h, in = 4.0f * s;
+    const int perRow = L.perRow;
     bool changed = false;
     for (int i = 0; i < n; ++i) {
         if (i % perRow) ImGui::SameLine(0, gap);
@@ -88,13 +108,13 @@ inline bool DesignPicker(float width) {
         D::Options po = o; std::snprintf(po.design, sizeof po.design, "%s", D::DesignAt(i).name);
         const D::Tokens pt = D::Resolve(po);
         ImDrawList* dl = ImGui::GetWindowDrawList();
-        DrawPreview(dl, ImVec2(p.x + 4.0f, p.y + 4.0f), cw - 8.0f, ch - 26.0f, pt);
+        DrawPreview(dl, ImVec2(p.x + in, p.y + in), cw - 2.0f * in, ch - L.strip - in, pt);
         const char* name = D::DesignAt(i).name;
         const ImVec2 ts = ImGui::CalcTextSize(name);
-        dl->AddText(ImVec2(p.x + (cw - ts.x) * 0.5f, p.y + ch - 20.0f), on ? okaytheme::TextU32() : okaytheme::TextDimU32(), name);
+        dl->AddText(ImVec2(p.x + (cw - ts.x) * 0.5f, p.y + ch - L.strip + L.nameY), on ? okaytheme::TextU32() : okaytheme::TextDimU32(), name);
         const ImVec4 acc = okaytheme::DesignAccent(D::CurrentTokens());
         dl->AddRect(p, ImVec2(p.x + cw, p.y + ch), on ? ImGui::GetColorU32(acc) : (hov ? ImGui::GetColorU32(ImVec4(acc.x, acc.y, acc.z, 0.6f)) : okaytheme::Ink(26)),
-                    10.0f, 0, on ? 2.5f : 1.5f);
+                    10.0f * s, 0, on ? 2.5f : 1.5f);
         if (hov) { ImGui::SetMouseCursor(ImGuiMouseCursor_Hand); ImGui::SetTooltip("%s", D::DesignAt(i).blurb); }
         if (clicked && !on) { Commit(po); changed = true; }
         ImGui::PopID();
@@ -116,11 +136,17 @@ inline const AccentChoice* AccentChoices(int* count) {
 /// The person's options. `showScale`: the UI scale slider (the launcher; the editor sizes itself to the screen and multiplies).
 /// Returns true when something changed (already applied and saved).
 // `showDensity` false: no Density row (the editor has one look since UI round 5 and ignores the choice; the launcher still shows it).
-inline bool Customization(float width, bool showScale = true, bool showDensity = true) {
+// `scale`: the UI scale the sizes grow with (1: the sizes of 100%). The label column is never narrower than its widest label and a gap.
+inline bool Customization(float width, bool showScale = true, bool showDensity = true, float scale = 1.0f) {
     D::Options o = D::Current();
     const D::Design& d = D::DesignAt(D::DesignIndexOf(o));
     bool ch = false;
-    const float labelW = std::min(170.0f, width * 0.36f), ctrlW = std::max(120.0f, std::min(320.0f, width - labelW - 8.0f));
+    const float sc = std::isfinite(scale) && scale > 0.0f ? scale : 1.0f;
+    float widest = 0.0f;
+    for (const char* l : {"Light or dark", "Accent color", "Density", "Corner roundness", "UI scale", "Text size", "Shadows", "Reduce motion"})
+        widest = std::max(widest, ImGui::CalcTextSize(l).x);
+    const OptionColumns cols = FitOptionColumns(width, widest, sc);
+    const float labelW = cols.labelW, ctrlW = cols.ctrlW;
     auto row = [&](const char* label) { ImGui::AlignTextToFramePadding(); ImGui::TextUnformatted(label); ImGui::SameLine(labelW); ImGui::SetNextItemWidth(ctrlW); };
     // Light or dark (only the schemes the design has).
     {
@@ -143,9 +169,9 @@ inline bool Customization(float width, bool showScale = true, bool showDensity =
         ImGui::BeginGroup();
         int na = 0; const AccentChoice* acc = AccentChoices(&na);
         ImDrawList* dl = ImGui::GetWindowDrawList();
-        const float sz = 22.0f;
+        const float sz = 22.0f * sc;
         for (int i = -1; i < na; ++i) {
-            if (i >= 0) ImGui::SameLine(0, 6);
+            if (i >= 0) ImGui::SameLine(0, 6.0f * sc);
             ImGui::PushID(i + 100);
             const ImVec2 p = ImGui::GetCursorScreenPos();
             const D::Rgba col = i < 0 ? D::Resolve([&] { D::Options x = o; x.customAccent = false; return x; }()).c.accent : acc[i].c;
@@ -156,14 +182,14 @@ inline bool Customization(float width, bool showScale = true, bool showDensity =
             }
             const bool hov = ImGui::IsItemHovered();
             const ImVec2 c(p.x + sz * 0.5f, p.y + sz * 0.5f);
-            if (on) dl->AddCircle(c, sz * 0.5f, okaytheme::TextU32(0.9f), 24, 2.0f);
-            else if (hov) dl->AddCircle(c, sz * 0.5f, okaytheme::Ink(90), 24, 1.5f);
-            dl->AddCircleFilled(c, sz * 0.5f - 3.0f, U(col), 24);
-            if (i < 0) dl->AddLine(ImVec2(c.x - 4.0f, c.y + 4.0f), ImVec2(c.x + 4.0f, c.y - 4.0f), IM_COL32(255, 255, 255, 200), 1.5f);   // "the design's"
+            if (on) dl->AddCircle(c, sz * 0.5f, okaytheme::TextU32(0.9f), 24, 2.0f * sc);
+            else if (hov) dl->AddCircle(c, sz * 0.5f, okaytheme::Ink(90), 24, 1.5f * sc);
+            dl->AddCircleFilled(c, sz * 0.5f - 3.0f * sc, U(col), 24);
+            if (i < 0) dl->AddLine(ImVec2(c.x - 4.0f * sc, c.y + 4.0f * sc), ImVec2(c.x + 4.0f * sc, c.y - 4.0f * sc), IM_COL32(255, 255, 255, 200), 1.5f * sc);   // "the design's"
             if (hov) ImGui::SetTooltip("%s", i < 0 ? "The design's own accent" : acc[i].name);
             ImGui::PopID();
         }
-        ImGui::SameLine(0, 10);
+        ImGui::SameLine(0, 10.0f * sc);
         float rgb[3] = {o.accent.r / 255.0f, o.accent.g / 255.0f, o.accent.b / 255.0f};
         if (!o.customAccent) { const D::Rgba a = D::CurrentTokens().c.accent; rgb[0] = a.r / 255.0f; rgb[1] = a.g / 255.0f; rgb[2] = a.b / 255.0f; }
         if (ImGui::ColorEdit3("##accentpick", rgb, ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_NoLabel)) {
@@ -208,7 +234,7 @@ inline bool Customization(float width, bool showScale = true, bool showDensity =
         if (ImGui::Checkbox("##motion", &v)) { o.reduceMotion = v; ch = true; }
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("No hover, press or open animations.");
     }
-    ImGui::Dummy(ImVec2(0, 4));
+    ImGui::Dummy(ImVec2(0, 4.0f * sc));
     if (ImGui::Button("Reset to defaults")) { D::Options def; std::snprintf(def.design, sizeof def.design, "%s", o.design); o = def; ch = true; }
     if (ch) Commit(o);
     return ch;

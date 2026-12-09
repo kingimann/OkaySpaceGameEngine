@@ -1,0 +1,136 @@
+module main
+
+import okay.collections as c
+import names
+
+// design note 116.3: `type Name = Existing` gives a type another name. It is the same type, not a new one: values pass
+// between the two with no conversion, and everything the type has (its literal, constructor, cases, methods) is there
+// under the new name.
+
+struct Vec2 {
+    public int x
+    public int y
+
+    public function Sum(this) -> int {
+        return x + y
+    }
+}
+
+enum Color { Red, Green, Blue }
+
+type Id = unsigned long
+type IdAgain = Id                    // an alias of an alias
+type Scores = c.List<int>
+type Row = int[3]
+type Handler = (int) => int
+type Point = Vec2
+type Shade = Color
+type Many<T> = c.List<T>             // a generic alias
+type ById<V> = c.Map<Id, V>          // with an alias inside
+type Maybe<T> = T?
+type Bytes = unsigned char[]
+type Later = Tail                    // declared before what it names
+type Tail = c.List<Point>
+
+struct Player {
+    public Id id
+    public Scores scores
+    public Maybe<Point> spawn
+}
+
+function Next(unsigned long n) -> Id {
+    return n + 1
+}
+
+function Twice(int v) -> int {
+    return v * 2
+}
+
+function Apply(Handler h, int v) -> int {
+    return h(v)
+}
+
+function Count<T>(Many<T> xs) -> unsigned long {
+    return xs.Length()
+}
+
+function Name(Shade s) -> string_view {
+    match (s) {
+        Red => return "red"
+        Green => return "green"
+        Blue => return "blue"
+    }
+}
+
+function First(Bytes b) -> int {
+    return b[0] as int
+}
+
+const Id START = 40
+
+function main() {
+    Id a = START
+    unsigned long plain = a          // the same type: no `as`
+    IdAgain b = Next(plain)
+    print(b)                         // 41
+    print((7 as Id) + b)             // 48
+
+    Scores s = Scores()
+    s.Push(3)
+    s.Push(4)
+    c.List<int> same = s             // moves: one type
+    print(same.Length())             // 2
+
+    Row r = [1, 2, 3]
+    int[3] copy = r
+    print(copy[2])                   // 3
+
+    print(Apply(Twice, 21))          // 42
+    Handler h = (int v) => v + 1
+    print(h(1))                      // 2
+
+    Point p = Point { x = 3, y = 4 } // the struct literal under the alias's name
+    Vec2 q = p
+    print(q.Sum())                   // 7
+
+    Shade shade = Shade.Green        // the cases under the alias's name
+    Color col = shade
+    print(Name(col))                 // green
+    print(shade == Color.Green)      // true
+
+    Many<int> xs = Many<int>()
+    xs.Push(5)
+    xs.Push(6)
+    print(Count<int>(xs))            // 2: Many<T> in a generic function
+
+    ById<int> ages = ById<int>()
+    ages.Set(b, 30)
+    print(ages.Get(41))              // 30
+
+    Maybe<int> none = None
+    Maybe<int> some = 9
+    print((none ?? 0) + (some ?? 0)) // 9
+
+    Player pl = Player { id = 7, scores = Scores(), spawn = p }
+    pl.scores.Push(100)
+    print(pl.id + pl.scores.Length())  // 8
+    match (pl.spawn) {
+        Has(at) => print(at.x)       // 3
+        None => print("no spawn")
+    }
+
+    unsigned char[2] raw = [65, 66]
+    print(First(raw[0..2]))          // 65
+
+    Later tail = Later()
+    tail.Push(q)
+    print(tail.Length())             // 1
+
+    // a public alias of another module, and that module's own use of it
+    names.Meters m = 2.5
+    double d = m
+    print(names.Double(d))           // 5.0
+    names.Words w = names.Words()
+    w.Push(1)
+    print(names.Count(w))            // 1
+}

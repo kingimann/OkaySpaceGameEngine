@@ -1,0 +1,14 @@
+module bad
+
+// an alias is not a new type: Feet passes as Meters (both are double); the error is the 1.5 given for the int
+
+type Meters = double
+type Feet = double
+
+function Go(Meters m, int n) {
+}
+
+function main() {
+    Feet f = 3.0
+    Go(f, 1.5)
+}

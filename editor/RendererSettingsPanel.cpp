@@ -19,6 +19,21 @@ void Tip(const std::string& text) {
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("%s", text.c_str());
 }
 
+// The rows in a form with a label column (the Lighting tab, UI round 18; the Graphics features window has none and is unchanged).
+// A list: its name goes in the column and the box after it, as every other row of the form (FitCombo put the name after the box).
+bool SwitchList(const char* label, int* value, const char* const* items, int count) {
+    if (OkayUI::LabelColumnWidth() > 0.0f) return ImGui::Combo(label, value, items, count);
+    return FitCombo(label, value, items, count);
+}
+// A tick box: these names are whole phrases ("Faster shadows with many objects") that a label column would cut short, so a tick box
+// keeps its name after it, a row of its own.
+bool SwitchBox(const char* label, bool* on) {
+    OkayUI::PushStyleVar(OkayUI::StyleVar_LabelColumn, 0.0f);
+    const bool hit = ImGui::Checkbox(label, on);
+    OkayUI::PopStyleVar();
+    return hit;
+}
+
 // One switch: a tick box (on / off) or a list; greyed out with the reason where the device cannot run it, or while the
 // switch it is part of (`parent`: ray-traced shadows, volumetric clouds) is off, or (`parentNeeds` >= 0) not at that
 // value (the render scale's rows need Smooth edges at "Over time").
@@ -46,8 +61,8 @@ bool DrawSwitch(RendererSwitch s, RendererSwitch parent = RendererSwitch::Count,
     ImGui::BeginDisabled(!supported);
     if (info.values == 2) {
         bool on = value != 0;
-        if (ImGui::Checkbox(label.c_str(), &on)) { DisplaySettings::SetRendererSwitch(s, on ? 1 : 0); changed = true; }
-    } else if (FitCombo(label.c_str(), &value, info.choices, info.values)) {
+        if (SwitchBox(label.c_str(), &on)) { DisplaySettings::SetRendererSwitch(s, on ? 1 : 0); changed = true; }
+    } else if (SwitchList(label.c_str(), &value, info.choices, info.values)) {
         DisplaySettings::SetRendererSwitch(s, value);
         changed = true;
     }
@@ -63,16 +78,17 @@ bool DrawRendererSwitches() {
     const char* levels[okay::DisplaySettings::kQualityLevels];
     for (int q = 0; q < DisplaySettings::kQualityLevels; ++q) levels[q] = DisplaySettings::QualityName(q);
     int q = DisplaySettings::Quality();
-    if (FitCombo("Quality level##rquality", &q, levels, DisplaySettings::kQualityLevels)) { DisplaySettings::SetQuality(q); changed = true; }
+    const bool inForm = OkayUI::LabelColumnWidth() > 0.0f;   // the list fills its row there: what follows it goes on the next line
+    if (SwitchList("Quality level##rquality", &q, levels, DisplaySettings::kQualityLevels)) { DisplaySettings::SetQuality(q); changed = true; }
     Tip("Sets every switch below at once, and the shadow and post switches above. Low is the fastest, Ultra the best looking.");
     if (!DisplaySettings::QualityChosen()) {
-        ImGui::SameLine();
+        if (!inForm) ImGui::SameLine();
         ImGui::TextDisabled("(not chosen: every feature on)");
         Tip("No level was chosen yet: the renderer draws every feature as it ships, ray tracing included, each camera effect as "
             "the scene sets it, at full render scale. Pick a level to set them all.");
     }
     if (DisplaySettings::QualityCustom()) {
-        ImGui::SameLine();
+        if (!inForm) ImGui::SameLine();
         ImGui::TextDisabled("(custom)");
         ImGui::SameLine();
         if (ImGui::SmallButton("Back to the level")) { DisplaySettings::ClearRendererChoices(); changed = true; }

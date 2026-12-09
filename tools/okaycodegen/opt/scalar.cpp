@@ -63,6 +63,11 @@ bool foldInst(const Inst& in, std::int64_t& out) {
         out = static_cast<std::int64_t>(~static_cast<std::uint64_t>(x));
         return true;
     }
+    if (in.op == Inst::Op::Bit) {  // a bit operation or overflow test of constants (ir/ir.hpp foldBit)
+        if (!asImm(in.a, x) || (!bitUnary(bitOp(in)) && !asImm(in.b, y))) return false;
+        out = static_cast<std::int64_t>(foldBit(in, static_cast<std::uint64_t>(x), static_cast<std::uint64_t>(y)));
+        return true;
+    }
     if (!asImm(in.a, x) || !asImm(in.b, y)) return false;
     switch (in.op) {
     case Inst::Op::Add:

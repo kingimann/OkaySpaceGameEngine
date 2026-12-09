@@ -7,7 +7,9 @@
 #include "okay/Scene/UIGallery.hpp"
 #include "okay/Components/UIOwnerData.hpp"
 #include "okay/Scene/PropertyRegistry.hpp"
-#include "EditorWidgets.hpp"   // oked::UiPx
+#include "EditorWidgets.hpp"   // oked::UiPx, PushInspectorForm
+#include "InspectorPanel.hpp"   // oked::LeadLabel, AssetField: the Inspector's file field
+#include "okay/Graphics/TtfFont.hpp"   // okay::GetFont: is the chosen font file loaded
 #include <algorithm>
 #include <cstring>
 #include <filesystem>
@@ -299,6 +301,33 @@ void DrawUIThemeWindowBody(EditorState& ed) {
             }
         if (any) ImGui::NewLine();
     }
+
+    // ---- The scene's own text settings (moved here from the Lighting window's "UI Font" section: they are about the game's UI,
+    // not its light). Saved with the scene as before (Scene::uiFont, Scene::uiQuality), so the exported game matches.
+    ImGui::Spacing();
+    ImGui::SeparatorText("Text in this scene");
+    PushInspectorForm();   // the Inspector's rows: the label in a column on the left, the field after it
+    {
+        std::string& uf = scene.uiFont;
+        const char* fontTip = "The font of every button, label and text that has no font of its own. Drop a .ttf or .otf file from the "
+                              "Project panel here. Empty = the built-in font (Roboto). Saved with the scene.";
+        const bool led = LeadLabel("Font", fontTip);
+        if (AssetField(led ? "##scenefont" : "Font##scenefont", uf, "font", ed.projectDir(), false, fontTip)) ed.dirty = true;
+        if (led) ImGui::PopItemWidth();
+        bool pixel = uf == "pixel";
+        if (ImGui::Checkbox("Pixel font", &pixel)) { uf = pixel ? "pixel" : ""; ed.dirty = true; }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Use the built-in blocky 8 x 8 pixel font instead (the classic look).");
+        if (uf.empty())             ImGui::TextDisabled("Using the built-in font (Roboto).");
+        else if (pixel)             ImGui::TextDisabled("Using the built-in 8 x 8 pixel font.");
+        else if (okay::GetFont(uf)) ImGui::TextColored(ImVec4(0.5f, 0.85f, 0.5f, 1.0f), "Font file loaded.");
+        else                        ImGui::TextColored(ImVec4(0.9f, 0.5f, 0.4f, 1.0f), "This font file was not found or could not be read.");
+        static const char* kQ[] = {"Fast", "Good (default)", "Best", "Old look (for comparison)"};
+        if (ImGui::Combo("UI quality##uiquality", &scene.uiQuality, kQ, 4)) ed.dirty = true;
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("How carefully the game's UI is drawn: sharper text, smooth shadows and filtered pictures.\n"
+                              "Saved with the scene, so the exported game matches.");
+    }
+    PopInspectorForm();
 }
 
 bool DrawRuntimeUIComponentInspector(Component* comp, EditorState& ed, Component** toRemove, const UIInspectorHooks& hooks) {

@@ -1,0 +1,1 @@
+bad/float_literal_right_ne.okay:6:13: error OS2012: `!=` compares int and double

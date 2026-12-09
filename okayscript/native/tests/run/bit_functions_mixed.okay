@@ -1,0 +1,163 @@
+module bit_functions_mixed
+
+import okay.math as math
+
+// design notes 116.5 and 116.7, the paths run/bit_functions and run/checked_math leave out: a rotate by a count
+// written in the program on a value only known when the program runs (the instruction's own count field), the
+// overflow tests with one side written in the program, many values alive around a bit function (its work registers
+// must not take one of theirs), a bit function whose operands do not change inside a loop, and the functions on a
+// type parameter with `math.Integer`. The values come from module variables, so the instructions run.
+// The expected lines were worked out with exact integers (a Python script outside the repository).
+
+long A = 81985529216486895
+unsigned long B = 9223372036854775809
+int C = -1985229329
+unsigned int D = 2309737967
+short E = -12817
+unsigned short F = 52719
+signed char G = -17
+unsigned char H = 239
+long BIG = 9223372036854775807
+long LOW = -9223372036854775808
+unsigned long UBIG = 18446744073709551615
+long ROOT = 3037000500
+
+function ConstCounts() {
+    print(math.RotateLeft(A, 0))
+    print(math.RotateLeft(A, 1))
+    print(math.RotateLeft(A, 63))
+    print(math.RotateLeft(A, 64))
+    print(math.RotateLeft(A, -8))
+    print(math.RotateRight(A, 1))
+    print(math.RotateRight(A, 12))
+    print(math.RotateRight(A, 100))
+    print(math.RotateLeft(B, 1))
+    print(math.RotateRight(B, 1))
+    print(math.RotateRight(B, 63))
+    print(math.RotateLeft(C, 0))
+    print(math.RotateLeft(C, 1))
+    print(math.RotateLeft(C, 31))
+    print(math.RotateLeft(C, 32))
+    print(math.RotateLeft(C, 36))
+    print(math.RotateRight(C, 4))
+    print(math.RotateRight(C, -4))
+    print(math.RotateLeft(D, 13))
+    print(math.RotateRight(D, 13))
+    print(math.RotateRight(D, 32))
+    print(math.RotateLeft(E, 4))
+    print(math.RotateRight(E, 4))
+    print(math.RotateLeft(E, 16))
+    print(math.RotateLeft(F, 5))
+    print(math.RotateRight(F, 21))
+    print(math.RotateLeft(G, 3))
+    print(math.RotateRight(G, 1))
+    print(math.RotateLeft(H, 4))
+    print(math.RotateRight(H, 9))
+    print(math.RotateLeft(H, 8))
+}
+
+function ConstSides() {
+    print(math.AddOverflows(BIG, 1))
+    print(math.AddOverflows(BIG, 0))
+    print(math.AddOverflows(1, BIG))
+    print(math.AddOverflows(LOW, -1))
+    print(math.SubOverflows(LOW, 1))
+    print(math.SubOverflows(0, LOW))
+    print(math.SubOverflows(-1, LOW))
+    print(math.MulOverflows(BIG, 2))
+    print(math.MulOverflows(ROOT, 3037000500))
+    print(math.MulOverflows(ROOT, 3037000499))
+    print(math.MulOverflows(LOW, -1))
+    print(math.MulOverflows(-1, LOW))
+    print(math.MulOverflows(A, 16))
+    print(math.MulOverflows(A, 128))
+    print(math.MulOverflows(A, 5000000000))
+    print(math.AddOverflows(UBIG, 1))
+    print(math.AddOverflows(B, 9223372036854775807))
+    print(math.AddOverflows(B, 9223372036854775806))
+    print(math.SubOverflows(B, 9223372036854775810))
+    print(math.SubOverflows(0, UBIG))
+    print(math.MulOverflows(UBIG, 2))
+    print(math.MulOverflows(B, 1))
+    print(math.MulOverflows(2, B))
+    print(math.MulOverflows(4294967296, B))
+    print(math.CheckedMul(A, 16) ?? -1)
+    print(math.CheckedMul(A, 128) ?? -1)
+    print(math.CheckedAdd(BIG, -1) ?? -1)
+    print(math.CheckedSub(B, 2) ?? 7)
+    print(math.SaturatingMul(A, -1000))
+    print(math.SaturatingAdd(B, 9223372036854775807))
+    print(math.SaturatingSub(LOW, 1))
+}
+
+// eight values alive before, across and after each bit function
+function Pressure(long a, long b, long c, long d, unsigned long e, unsigned long f, int g, int h) -> long {
+    long n1 = math.CountOnes(a) as long
+    long n2 = math.LeadingZeros(b) as long
+    long n3 = math.TrailingZeros(c) as long
+    long s = math.SwapBytes(d)
+    unsigned long r1 = math.RotateLeft(e, g)
+    unsigned long r2 = math.RotateRight(f, h)
+    bool o1 = math.AddOverflows(a, b)
+    bool o2 = math.SubOverflows(c, d)
+    bool o3 = math.MulOverflows(e, f)
+    bool o4 = math.MulOverflows(a, d)
+    print(n1)
+    print(n2)
+    print(n3)
+    print(s)
+    print(r1)
+    print(r2)
+    print(o1)
+    print(o2)
+    print(o3)
+    print(o4)
+    long back = a +% b +% c +% d +% (e as long) +% (f as long) +% (g as long) +% (h as long)
+    return back +% n1 *% 3 +% n2 *% 5 +% n3 *% 7 +% s +% (r1 as long) +% (r2 as long)
+}
+
+// the bit functions of A and B do not change inside the loop; the ones of i do
+function Loop(int rounds) -> unsigned long {
+    unsigned long total = 0
+    for (int i = 1; i <= rounds; i++) {
+        unsigned long x = (i as unsigned long) *% 2654435761
+        total = total +% (math.CountOnes(A) as unsigned long) +% (math.LeadingZeros(B >> 7) as unsigned long)
+        total = math.RotateLeft(total, math.TrailingZeros(i)) ^ math.SwapBytes(x)
+        total = total +% (math.CountOnes(x) as unsigned long)
+        if (math.MulOverflows(total, x)) { total = total +% 1 }
+        total = total ^ math.RotateRight(B, i)
+    }
+    return total
+}
+
+function LowBit<T: math.Integer>(T x) -> int {
+    return math.TrailingZeros(x) * 100 + math.CountOnes(x)
+}
+
+function Turn<T: math.Integer>(T x) -> T {
+    return math.RotateLeft(math.SwapBytes(x), 3)
+}
+
+function main() {
+    ConstCounts()
+    ConstSides()
+    print(Pressure(A, BIG, LOW, ROOT, B, UBIG, 5, 77))
+    print(Pressure(LOW, LOW, 0, -1, 4294967296, 4294967296, -3, 64))
+    print(Loop(1000))
+    print(LowBit(A))
+    print(LowBit(C))
+    print(LowBit(F))
+    print(LowBit(H))
+    print(LowBit<long>(0))
+    print(Turn(A))
+    print(Turn(D))
+    print(Turn(E))
+    print(Turn(H))
+    // with the bit assignments of 116.1
+    unsigned int mask = D
+    mask <<= math.TrailingZeros(F)
+    mask |= math.RotateLeft(D, 8)
+    mask ^= math.SwapBytes(D)
+    mask >>= math.CountOnes(H) - 4
+    print(mask)
+}

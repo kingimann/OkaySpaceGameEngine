@@ -1,0 +1,7 @@
+module bad
+
+type Id = Missing
+
+function main() {
+    Id x = 1
+}

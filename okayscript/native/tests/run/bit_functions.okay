@@ -1,0 +1,80 @@
+module bit_functions
+
+import okay.math as math
+
+// design note 116.7: the bit functions of okay.math for every integer type. math.CountOnes(x): how many bits are 1;
+// math.LeadingZeros(x) / math.TrailingZeros(x): the 0 bits above the highest / below the lowest 1 bit (the type's
+// width for 0); math.RotateLeft(x, n) / math.RotateRight(x, n): the bits turned round by n places (n taken modulo the
+// width, so a negative n turns the other way); math.SwapBytes(x): the bytes in the opposite order. The values come
+// from module variables, so the compiled instructions run; the constants further down are worked out while compiling.
+// The expected lines were worked out with exact integers (a Python script outside the repository).
+
+int[14] COUNTS = [0, 1, 3, 7, 8, 13, 31, 32, 33, 63, 64, 67, -1, -5]
+
+function Walk<T>(T[] xs) {
+    foreach (x in xs) {
+        print(x)
+        print(math.CountOnes(x))
+        print(math.LeadingZeros(x))
+        print(math.TrailingZeros(x))
+        print(math.SwapBytes(x))
+        foreach (n in COUNTS) {
+            print(math.RotateLeft(x, n))
+            print(math.RotateRight(x, n))
+        }
+    }
+}
+signed char[13] V0 = [0, 1, 2, 3, 127, -128, 126, -17, -16, 85, 16, -1, -2]
+short[13] V1 = [0, 1, 2, 3, 32767, -32768, 32766, -12817, 240, 21845, 256, -1, -2]
+int[13] V2 = [0, 1, 2, 3, 2147483647, -2147483648, 2147483646, -1985229329, 240, 1431655765, 65536, -1, -2]
+long[14] V3 = [0, 1, 2, 3, 9223372036854775807, -9223372036854775808, 9223372036854775806, 81985529216486895, -9223372036854775807, 240, 6148914691236517205, 4294967296, -1, -2]
+unsigned char[11] V4 = [0, 1, 2, 3, 255, 254, 239, 128, 240, 85, 16]
+unsigned short[11] V5 = [0, 1, 2, 3, 65535, 65534, 52719, 32768, 240, 21845, 256]
+unsigned int[11] V6 = [0, 1, 2, 3, 4294967295, 4294967294, 2309737967, 2147483648, 240, 1431655765, 65536]
+unsigned long[11] V7 = [0, 1, 2, 3, 18446744073709551615, 18446744073709551614, 81985529216486895, 9223372036854775809, 240, 6148914691236517205, 4294967296]
+
+const int ONES = math.CountOnes(0x00FF00FF)
+const unsigned int ENDS = 0x80000001
+const long WIDE = 0x0123456789ABCDEF
+const unsigned int TURNED = math.RotateLeft(ENDS, 4)
+const assert(math.CountOnes(255) == 8, "eight ones")
+const assert(math.LeadingZeros(1) == 31, "an int literal is 32 bits")
+const assert(math.TrailingZeros(0x100) == 8, "eight zeros below")
+const assert(math.LeadingZeros(0 as unsigned char) == 8 && math.TrailingZeros(0 as long) == 64, "the width for 0")
+const assert(math.SwapBytes(0x11223344) == 0x44332211, "bytes swapped")
+const assert(math.RotateRight(1 as unsigned char, 1) == 128, "round the end")
+const assert(math.RotateLeft(WIDE, 8) == 0x23456789ABCDEF01, "a long turned by a byte")
+
+// run by the compile-time evaluator
+function Parity(unsigned long v) -> int {
+    unsigned long x = v
+    int total = 0
+    while (x != 0) {
+        total += math.TrailingZeros(x) + 1
+        x = math.RotateRight(x, math.TrailingZeros(x) + 1) & 0x0FFFFFFFFFFFFFFF
+    }
+    return total * 100 + math.CountOnes(v)
+}
+
+const int AT_COMPILE = Parity(0x8421)
+
+function main() {
+    Walk<signed char>(V0[0..13])
+    Walk<short>(V1[0..13])
+    Walk<int>(V2[0..13])
+    Walk<long>(V3[0..14])
+    Walk<unsigned char>(V4[0..11])
+    Walk<unsigned short>(V5[0..11])
+    Walk<unsigned int>(V6[0..11])
+    Walk<unsigned long>(V7[0..11])
+    print(ONES)
+    print(TURNED)
+    print(AT_COMPILE)
+    unsigned long seed = 0x8421
+    print(Parity(seed))
+    // a hash step and a byte order change, as real code writes them
+    unsigned int h = 2166136261
+    h = math.RotateLeft(h, 13) ^ math.SwapBytes(h)
+    print(h)
+    print(math.CountOnes(seed) + math.LeadingZeros(seed) + math.TrailingZeros(seed))
+}

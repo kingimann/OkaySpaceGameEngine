@@ -68,6 +68,9 @@ public struct Command : Copying {
 
 public struct Registry : Copying {
     public List<Command> commands   // sorted by name
+    // What a language model is told about the world these commands build in (Registry::WorldNotes: in the C++ the
+    // engine registry writes it, EngineRegistrySummary, and hands it over here as text). "" = none.
+    public string worldNotes
 }
 
 // ---- JSON text
@@ -251,7 +254,8 @@ function Get(js.Value v, string_view key) -> long {
     unsafe { return js.Find(v, key.Data()[0..key.length]) }
 }
 
-// A Vec3 in either form ({x, y, z} or [x, y, z]), each part a finite number.
+// A Vec3 in either form ({x, y, z} or [x, y, z]), each part a number that is finite as a float too (JsonToVec3 in
+// Automation.cpp): 1e39 is a fine double but becomes infinity in a position.
 public function ReadVec3(js.Value v, ref float x, ref float y, ref float z) -> bool {
     float f0 = 0.0
     float f1 = 0.0
@@ -270,7 +274,7 @@ public function ReadVec3(js.Value v, ref float x, ref float y, ref float z) -> b
         } else {
             return false
         }
-        if (!math.IsFinite(n)) { return false }
+        if (!math.IsFinite(n) || !math.IsFinite(n as float)) { return false }
         if (i == 0) { f0 = n as float } else if (i == 1) { f1 = n as float } else { f2 = n as float }
     }
     x = f0
@@ -281,7 +285,8 @@ public function ReadVec3(js.Value v, ref float x, ref float y, ref float z) -> b
 
 public function Fits(int t, js.Value v) -> bool {
     if (t == STRING) { return v.type == js.STRING }
-    if (t == NUMBER) { return v.type == js.NUMBER }
+    // The engine keeps numbers as floats: one too large for a float does not fit.
+    if (t == NUMBER) { return v.type == js.NUMBER && math.IsFinite(v.number as float) }
     if (t == INTEGER) { return v.type == js.NUMBER && math.IsFinite(v.number) && v.number == math.Floor(v.number) }
     if (t == BOOLEAN) { return v.type == js.BOOL }
     if (t == OBJECT) { return v.type == js.OBJECT }
@@ -340,7 +345,9 @@ public function Validate(Command c, js.Value params) -> string {
             m.Append(p.name)
             m.Append("' must be ")
             if (p.type == VEC3) {
-                m.Append("{\"x\":..,\"y\":..,\"z\":..}")
+                m.Append("{\"x\":..,\"y\":..,\"z\":..} or [x, y, z] with finite numbers")
+            } else if (p.type == NUMBER && kv.value.type == js.NUMBER) {
+                m.Append("a finite number (it is too large)")
             } else {
                 m.Append("a ")
                 m.Append(ParamTypeName(p.type))

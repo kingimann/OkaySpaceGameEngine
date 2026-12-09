@@ -262,6 +262,8 @@ std::string EngineRegistrySummary(const Registry& r) {
 
 namespace detail {
 void RegisterRegistryCommands(Registry& r) {
+    // The Agent's system prompt and the MCP server's instructions read the summary through the table (Registry::WorldNotes).
+    r.SetWorldNotes(&EngineRegistrySummary);
     r.Add(MakeCommand("registry.get", "Look up what the engine can do without reading its source: the engine registry. With no section: the sections and how many entries each has. With a section: its entries' names (and a short line each). With a section and a name: that entry in full (a command's JSON Schema, a component's properties with ranges and units, a shape's size).",
               {ArgChoice("section", EngineRegistrySections(), "about, commands, editorActions, components, scriptApi, kinds, environment, assetKinds or materials.", nullptr),
                Arg("name", ParamType::String, "One entry of the section, such as \"world.place\" or \"Light\" or \"mesh:Tree\"."),

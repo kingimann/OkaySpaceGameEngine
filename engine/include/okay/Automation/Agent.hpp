@@ -73,8 +73,8 @@ struct AgentSettings {
     /// look and change; tool groups), effort, temperature, streaming. Fewer tools mean fewer tokens on every request.
     chat::ChatSettings chat;
     /// What the model is told about the world it builds in (units, axes, the shapes with their sizes, the build - check -
-    /// look - fix loop): EngineRegistrySummary of the command table, filled in by the Agent when left empty. Sent after
-    /// the short system prompt whenever tools are offered.
+    /// look - fix loop): the command table's Registry::WorldNotes (EngineRegistrySummary), filled in by the Agent when
+    /// left empty. Sent after the short system prompt whenever tools are offered.
     std::string worldNotes;
     /// Pictures (screenshots) kept in the conversation: when more than twice this many are in it, the oldest are
     /// replaced by a short note so a long build does not send every old picture again with each request (0 = keep all).

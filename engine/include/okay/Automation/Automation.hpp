@@ -291,8 +291,19 @@ public:
     /// required one, wrong type, a value not among the options).
     static std::string Validate(const Command& c, const json::Value& params);
 
+    /// What a language model is told about the world these commands build in (units, axes, the shapes with their
+    /// sizes, the build - check - look - fix loop): the Agent's system prompt and the MCP server's instructions carry
+    /// it. The text is written by whoever knows the world (EngineRegistrySummary, handed over when the engine's
+    /// commands are added), read when asked for, so it lists the commands the table has then. "" for a table that was
+    /// given none (a hand-made table in a test): the Agent and the MCP server then say nothing about the world, and
+    /// their code does not need the engine registry, the scene or the meshes to link.
+    using WorldNotesFn = std::string (*)(const Registry&);
+    void SetWorldNotes(WorldNotesFn fn) { m_worldNotes = fn; }
+    std::string WorldNotes() const { return m_worldNotes ? m_worldNotes(*this) : std::string(); }
+
 private:
     std::vector<Command> m_commands;
+    WorldNotesFn m_worldNotes = nullptr;
 };
 
 /// A system hands over the function that adds its commands. Called once, the first time Commands() is used after it;

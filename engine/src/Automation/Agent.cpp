@@ -3,7 +3,6 @@
 // with name, description and input_schema; tool_use and tool_result blocks; stop_reason; usage) and the engine's own
 // HTTP seam (okay/Platform/NativeFetch.hpp). Our own code; no SDK.
 #include "okay/Automation/Agent.hpp"
-#include "okay/Automation/EngineRegistry.hpp"
 
 #include "okay/Automation/Mcp.hpp"                  // McpServer::ToolName: the same tool names MCP agents see
 #include "okay/Core/Jobs.hpp"                       // EngineJobs: the request runs on a worker
@@ -280,13 +279,13 @@ const char* Agent::StateName(State s) {
 Agent::Agent(const Registry& registry, Host& host, AgentSettings settings, std::unique_ptr<AgentTransport> transport, std::string apiKey)
     : m_registry(registry), m_host(host), m_settings(std::move(settings)), m_transport(std::move(transport)), m_key(std::move(apiKey)) {
     m_settings.backend = AgentBackend::Api;
-    if (m_settings.worldNotes.empty()) m_settings.worldNotes = EngineRegistrySummary(registry);
+    if (m_settings.worldNotes.empty()) m_settings.worldNotes = registry.WorldNotes();
 }
 
 Agent::Agent(const Registry& registry, Host& host, AgentSettings settings, std::unique_ptr<AgentProcess> process, ApprovalGate* gate)
     : m_registry(registry), m_host(host), m_settings(std::move(settings)), m_process(std::move(process)), m_gate(gate) {
     m_settings.backend = AgentBackend::ClaudeCode;
-    if (m_settings.worldNotes.empty()) m_settings.worldNotes = EngineRegistrySummary(registry);
+    if (m_settings.worldNotes.empty()) m_settings.worldNotes = registry.WorldNotes();
 }
 
 // ---- ApprovalGate --------------------------------------------------------------------------------------------------

@@ -2,6 +2,7 @@
 // moved here from QuickBlocks.hpp (Stage 3) and learnt answers by name; IF, FN and REPEAT are new. Written for this project.
 #include "okay/VisualScript/Builder/RuleBody.hpp"
 #include "okay/VisualScript/QuickBlocks.hpp"
+#include "okay/Core/StringUtil.hpp"
 
 #include <cctype>
 #include <cstdio>
@@ -125,17 +126,10 @@ std::string FillPlaceholders(const std::string& tmpl, const BodyValues& v) {
 
 namespace {
 
-/// Split `s` on the word `sep` (" and ", " or ").
-std::vector<std::string> SplitWord(const std::string& s, const std::string& sep) {
-    std::vector<std::string> out;
-    std::size_t at = 0;
-    for (;;) {
-        const std::size_t p = s.find(sep, at);
-        if (p == std::string::npos) { out.push_back(Trim(s.substr(at))); break; }
-        out.push_back(Trim(s.substr(at, p - at)));
-        at = p + sep.size();
-    }
-    return out;
+/// `s` with every `word` (" and ", " or ") replaced by one \x01, so okay::str::SplitExact can cut it there.
+std::string MarkWord(std::string s, const std::string& word) {
+    for (std::size_t p = s.find(word); p != std::string::npos; p = s.find(word, p + 1)) s.replace(p, word.size(), "\x01");
+    return s;
 }
 
 bool EvalTerm(const std::string& term, const BodyValues& v, std::string* error) {
@@ -328,9 +322,10 @@ struct Expander {
 
 bool EvalCondition(const std::string& condition, const BodyValues& v, std::string* error) {
     bool any = false;
-    for (const std::string& alt : SplitWord(Trim(condition), " or ")) {
+    for (const std::string& alt : okay::str::SplitExact(MarkWord(" " + Trim(condition) + " ", " or "), '\x01')) {
         bool all = true;
-        for (const std::string& term : SplitWord(alt, " and ")) {
+        for (const std::string& rawTerm : okay::str::SplitExact(MarkWord(" " + Trim(alt) + " ", " and "), '\x01')) {
+            const std::string term = Trim(rawTerm);
             std::string err;
             const bool r = EvalTerm(term, v, &err);
             if (!err.empty()) { if (error) *error = err; return false; }
@@ -341,13 +336,12 @@ bool EvalCondition(const std::string& condition, const BodyValues& v, std::strin
     return any;
 }
 
-std::vector<std::string> ListItems(const std::string& value) {
+std::vector<std::string> ListItems(const std::string& value) { return okay::str::SplitTrimmed(value, ';'); }
+
+std::vector<std::string> ConditionTerms(const std::string& condition) {
     std::vector<std::string> out;
-    std::string cur;
-    for (char c : value + ";") {
-        if (c == ';') { const std::string t = Trim(cur); if (!t.empty()) out.push_back(t); cur.clear(); }
-        else cur += c;
-    }
+    for (const std::string& alt : okay::str::SplitExact(MarkWord(" " + Trim(condition) + " ", " or "), '\x01'))
+        for (const std::string& term : okay::str::SplitExact(MarkWord(" " + Trim(alt) + " ", " and "), '\x01')) out.push_back(Trim(term));
     return out;
 }
 

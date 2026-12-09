@@ -265,21 +265,7 @@ namespace {
 
 /// A condition's names must be questions of this rule, `<capability>.<answer>`, or `has` / `object has` forms.
 bool CheckCondition(const std::string& cond, const Rule& r, const std::set<std::string>& extra, std::string& why) {
-    std::string c = " " + cond + " ";
-    std::vector<std::string> terms;
-    for (const char* sep : {" or ", " and "}) {
-        std::string out;
-        std::size_t at = 0;
-        for (;;) {
-            const std::size_t p = c.find(sep, at);
-            if (p == std::string::npos) { out += c.substr(at); break; }
-            out += c.substr(at, p - at) + "\x01";
-            at = p + std::string(sep).size() - 1;
-        }
-        c = out;
-    }
-    std::string cur;
-    for (char ch : c + "\x01") { if (ch == '\x01') { terms.push_back(Trim(cur)); cur.clear(); } else cur += ch; }
+    const std::vector<std::string> terms = ConditionTerms(cond);
     for (const std::string& t : terms) {
         if (t.empty()) { why = "an empty part in the condition '" + cond + "'"; return false; }
         if (t.compare(0, 11, "object has ") == 0) {

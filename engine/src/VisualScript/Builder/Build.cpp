@@ -4,6 +4,7 @@
 // Written for this project from the design note.
 #include "okay/VisualScript/Builder/OkayBuilder.hpp"
 #include "okay/VisualScript/VsEditGraph.hpp"
+#include "okay/Core/StringId.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -235,11 +236,11 @@ Plan Resolve(const Setup& setup, const std::set<std::string>& objectParts) {
 // ---- The writer
 namespace {
 
-std::string FnvHex(const std::string& s) {
-    unsigned h = 2166136261u;
-    for (unsigned char c : s) { h ^= c; h *= 16777619u; }
+/// A short hash of a text as four hex digits (the frame record's check, 6.1), from the engine's one string hash.
+std::string ShortHash(const std::string& s) {
+    const okay::StringId::Value h = okay::StringId::HashOf(s);
     char buf[8];
-    std::snprintf(buf, sizeof buf, "%04x", (h ^ (h >> 16)) & 0xffffu);
+    std::snprintf(buf, sizeof buf, "%04x", (unsigned)((h ^ (h >> 16) ^ (h >> 32) ^ (h >> 48)) & 0xffffu));
     return buf;
 }
 /// The estimated size of a block on the canvas; every generated layout uses these numbers. Measured from the Visual Script app's
@@ -446,7 +447,7 @@ struct Writer {
             VsComment frame = VsFrameAround(s, ids, &ok, 230.0f, maxH);
             frame.x = std::round(frame.x); frame.y = std::round(frame.y); frame.w = std::round(frame.w); frame.h = std::round(frame.h);
             frame.text = note.empty() ? r.title : note;
-            frame.color = (int)(std::strtoul(FnvHex(r.topic).c_str(), nullptr, 16) % 6u);
+            frame.color = (int)(std::strtoul(ShortHash(r.topic).c_str(), nullptr, 16) % 6u);
             s.comments.push_back(frame);
             const float top = g.nodes.empty() && g.comments.empty() ? 40.0f : std::round(Bottom() + 80.0f);
             const VsMergeResult m = VsMergeFragment(g, s, frame.x, frame.y, Left(), top, false);
@@ -469,7 +470,7 @@ struct Writer {
                                                   : "#ob wire " + sid + " w " + w.a + " " + w.b + " " + w.c + " " + w.d + " live");
             markLines.push_back("#ob frame " + sid + " " + std::to_string(g.comments.size() - 1) + " " + std::to_string(VsCoord(placed.x)) + " " +
                                 std::to_string(VsCoord(placed.y)) + " " + std::to_string(VsCoord(placed.w)) + " " + std::to_string(VsCoord(placed.h)) + " " +
-                                okay::vs::QuoteText(placed.text) + " " + FnvHex(frameLine));
+                                okay::vs::QuoteText(placed.text) + " " + ShortHash(frameLine));
         }
         std::vector<std::string> sectionLine = {"#ob section " + sid + " " + r.id + " " + std::to_string(r.version) + " " + okay::vs::QuoteText(Pairs(ps.answers)) +
                                                 " parts " + (ps.parts.empty() ? std::string("-") : Join(ps.parts, ","))};

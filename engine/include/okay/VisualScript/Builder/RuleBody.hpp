@@ -54,6 +54,8 @@ constexpr int kMaxRepeatItems = 64;
 std::string FillPlaceholders(const std::string& text, const BodyValues& v);
 /// The value of a condition. False with `error` set when it cannot be read.
 bool EvalCondition(const std::string& condition, const BodyValues& v, std::string* error = nullptr);
+/// The parts of a condition joined by `or` and `and`, each trimmed (the rule loader checks each one's names).
+std::vector<std::string> ConditionTerms(const std::string& condition);
 /// The items of a List answer: separated by ';', each trimmed, empty ones dropped.
 std::vector<std::string> ListItems(const std::string& value);
 /// Expand a body: IF evaluated, REPEAT unrolled, placeholders filled. False with `error` ("line N: ...") on a body that is not

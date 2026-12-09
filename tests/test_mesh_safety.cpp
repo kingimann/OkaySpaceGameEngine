@@ -9,6 +9,7 @@
 #include "okay/Modeling/PolyOps.hpp"
 #include <cmath>
 #include <cstdio>
+#include <string>
 #include <vector>
 
 using namespace okay;
@@ -76,6 +77,49 @@ int main() {
         { Mesh m = broken(); const int before = m.TriangleCount(); m.Subdivide(); CHECK(AllFinite(m)); CHECK(m.TriangleCount() > before); }
         { Mesh m = broken(); m.SubdivideFaces(pick);                CHECK(AllFinite(m)); CHECK(m.TriangleCount() == 14 + 3); }
         { Mesh m = broken(); m.PokeFaces(pick, 0.2f);               CHECK(AllFinite(m)); CHECK(m.TriangleCount() == 14 + 2); }
+        // The same on SMOOTH meshes (per-vertex normals): the tools end by rebuilding the normals from every
+        // triangle, so the damaged triangle must be skipped there too, even when it was not picked.
+        auto brokenSmooth = [] {
+            Mesh m = Mesh::Sphere(0.5f, 6, 8);
+            m.triangles.insert(m.triangles.end(), {0, 1, 9999});
+            m.triangles.insert(m.triangles.end(), {-5, 2, 3});
+            return m;
+        };
+        const int sn = brokenSmooth().TriangleCount();
+        const std::vector<int> spick = {4, sn - 2, sn - 1, -1, 40000};
+        auto smoothOk = [](const Mesh& m) {
+            if (m.normals.size() != m.vertices.size()) return false;
+            for (const Vec3& n : m.normals) if (!std::isfinite(n.x + n.y + n.z)) return false;
+            return AllFinite(m);
+        };
+        CHECK(brokenSmooth().HasNormals());
+        { Mesh m = brokenSmooth(); CHECK(m.ExtrudeFaces({4}, 0.5f));               CHECK(smoothOk(m)); }
+        { Mesh m = brokenSmooth(); CHECK(m.ExtrudeFaces(spick, 0.5f));             CHECK(smoothOk(m)); }
+        { Mesh m = brokenSmooth(); CHECK(m.InsetFaces(spick, 0.3f));               CHECK(smoothOk(m)); }
+        { Mesh m = brokenSmooth(); CHECK(m.ExtrudeFacesIndividual(spick, 0.5f));   CHECK(smoothOk(m)); }
+        { Mesh m = brokenSmooth(); CHECK(m.InsetFacesIndividual(spick, 0.3f));     CHECK(smoothOk(m)); }
+        { Mesh m = brokenSmooth(); CHECK(m.SubdivideFaces(spick));                 CHECK(smoothOk(m)); }
+        { Mesh m = brokenSmooth(); CHECK(m.PokeFaces(spick, 0.2f));                CHECK(smoothOk(m)); }
+        { Mesh m = brokenSmooth(); CHECK(m.Subdivide());                           CHECK(smoothOk(m)); }
+        { Mesh m = brokenSmooth(); m.ComputeSmoothNormals();                       CHECK(smoothOk(m)); }
+        { Mesh m = brokenSmooth(); const Mesh was = m; m.ComputeAutoSmoothNormals(30.0f); CHECK(SameGeometry(m, was)); }
+        { Mesh m = brokenSmooth(); CHECK(m.Normals().size() == m.vertices.size()); }
+        // The reviewer's small case: 4 vertices with normals, one triangle pointing at vertex 9999.
+        {
+            Mesh m;
+            m.vertices = {{0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {1, 1, 0}};
+            m.normals.assign(4, Vec3{0, 0, 1});
+            m.triangles = {0, 1, 2,  1, 3, 2,  0, 1, 9999};
+            CHECK(m.ExtrudeFaces({0}, 0.5f));
+            CHECK(smoothOk(m));
+        }
+        // Subdivide + smooth, and the smoothing tools themselves, on the damaged meshes (flat and smooth).
+        { Mesh m = broken();       CHECK(m.SubdivideSmooth(1));  CHECK(AllFinite(m)); }
+        { Mesh m = brokenSmooth(); CHECK(m.SubdivideSmooth(2));  CHECK(smoothOk(m)); }
+        { Mesh m = broken();       m.Smooth(0.5f);               CHECK(AllFinite(m)); }
+        { Mesh m = broken();       m.SmoothVertices({0, 1, 2, 9999, -4}, 0.5f); CHECK(AllFinite(m)); }
+        // Why nothing happened is said.
+        { Mesh m = broken(); std::string why; CHECK(!m.ExtrudeFaces({12, 13, 99}, 0.5f, &why)); CHECK(!why.empty()); }
         // Only bad numbers picked: nothing changes.
         { Mesh m = broken(); const Mesh was = m; m.ExtrudeFaces({12, 13, 99}, 0.5f); CHECK(SameGeometry(m, was)); }
         { Mesh m = broken(); const Mesh was = m; m.InsetFaces({12, 13, 99}, 0.5f);   CHECK(SameGeometry(m, was)); }
@@ -108,6 +152,59 @@ int main() {
         CHECK(m.TriangleCount() == 786432 && m.vertices.size() == verts);
         m.PokeFaces(all);                                            // 3 times the triangles: also over
         CHECK(m.TriangleCount() == 786432 && m.vertices.size() == verts);
+        // The other four face tools are on the same budget, and every refusal says why.
+        {
+            std::string why;
+            CHECK(!m.ExtrudeFacesIndividual(all, 0.1f, &why));       // 7 times the triangles
+            CHECK(why == Mesh::BudgetText());
+            CHECK(m.TriangleCount() == 786432 && m.vertices.size() == verts);
+            why.clear();
+            CHECK(!m.InsetFacesIndividual(all, 0.3f, &why));
+            CHECK(why == Mesh::BudgetText());
+            CHECK(m.TriangleCount() == 786432 && m.vertices.size() == verts);
+            why.clear(); CHECK(!m.SubdivideFaces(all, &why)); CHECK(why == Mesh::BudgetText());
+            why.clear(); CHECK(!m.PokeFaces(all, 0.0f, &why)); CHECK(why == Mesh::BudgetText());
+            why.clear(); CHECK(!m.Subdivide(&why));            CHECK(why == Mesh::BudgetText());
+            why.clear(); CHECK(!m.SubdivideSmooth(1, 0.5f, &why)); CHECK(why == Mesh::BudgetText());
+            why.clear(); CHECK(!m.Array(2, Vec3{1, 0, 0}, &why));  CHECK(why == Mesh::BudgetText());
+        }
+        // Region extrude and inset add two wall triangles for each edge on the rim of the picked faces.
+        // A soup of separate triangles one short of the budget: every edge is a rim edge, so 6 more each.
+        {
+            Mesh soup;
+            const int nt = Mesh::kMaxTriangles - 1;
+            soup.vertices.resize((std::size_t)nt * 3);
+            soup.triangles.resize((std::size_t)nt * 3);
+            for (int t = 0; t < nt; ++t) {
+                const float x = (float)(t % 1024) * 2.0f, z = (float)(t / 1024) * 2.0f;
+                soup.vertices[(std::size_t)t * 3] = {x, 0, z}; soup.vertices[(std::size_t)t * 3 + 1] = {x, 0, z + 1}; soup.vertices[(std::size_t)t * 3 + 2] = {x + 1, 0, z};
+                for (int k = 0; k < 3; ++k) soup.triangles[(std::size_t)t * 3 + k] = t * 3 + k;
+            }
+            std::string why;
+            CHECK(!soup.ExtrudeFaces({0}, 0.5f, &why));              // + 6 walls would pass the budget
+            CHECK(why == Mesh::BudgetText());
+            CHECK(soup.TriangleCount() == nt && soup.vertices.size() == (std::size_t)nt * 3);
+            why.clear();
+            CHECK(!soup.InsetFaces({0}, 0.3f, &why));
+            CHECK(why == Mesh::BudgetText());
+            CHECK(soup.TriangleCount() == nt && soup.vertices.size() == (std::size_t)nt * 3);
+        }
+        // Copies are limited by vertices too: a mesh with no triangles (points, or every face deleted)
+        // used to pass any count.
+        {
+            Mesh pts; pts.vertices = {{0, 0, 0}, {1, 0, 0}};
+            CHECK(Mesh::kMaxVertices == 4500000);
+            CHECK(pts.CopiesFit(2250000) && !pts.CopiesFit(2250001));
+            std::string why;
+            CHECK(!pts.Array(2000000000, Vec3{1, 0, 0}, &why));
+            CHECK(why == Mesh::BudgetText() && pts.vertices.size() == 2);
+            CHECK(pts.Array(1000, Vec3{1, 0, 0}) && pts.vertices.size() == 2000);
+            Mesh holes = Mesh::Cube();
+            holes.DeleteFaces({0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11});
+            CHECK(holes.TriangleCount() == 0 && !holes.vertices.empty());
+            CHECK(!holes.Array(2000000000, Vec3{1, 0, 0}));
+            CHECK(!Mesh::Cube().CopiesFit(125001) && Mesh::Cube().CopiesFit(125000));   // 12 triangles each
+        }
 
         Mesh c = Mesh::Cube();
         CHECK(!c.Array(2000000000, Vec3{1, 0, 0}));
@@ -143,6 +240,20 @@ int main() {
         // Ordinary counts are untouched.
         CHECK(Mesh::Sphere(0.5f, 8, 12).TriangleCount() == 8 * 12 * 2);
         CHECK(Mesh::Icosphere(0.5f, 2).TriangleCount() == 320);
+    }
+
+    // --- Grid has a highest count too ------------------------------------------------------
+    {
+        const Mesh g = Mesh::Grid(10.0f, 10.0f, 100000, 100000);     // used to ask for about 10 billion vertices
+        CHECK(g.TriangleCount() == 866 * 866 * 2);
+        CHECK(g.TriangleCount() <= Mesh::kMaxTriangles);
+        CHECK(g.vertices.size() == 867u * 867u);
+        CHECK(AllFinite(g));
+        CHECK(Mesh::Grid(4.0f, 4.0f, 0, -7).TriangleCount() == 2);
+        CHECK(Mesh::Grid(4.0f, 4.0f, 8, 3).TriangleCount() == 8 * 3 * 2);    // ordinary counts are untouched
+        bool inRange = true;
+        for (int t : g.triangles) if (t < 0 || t >= (int)g.vertices.size()) inRange = false;
+        CHECK(inRange);
     }
 
     // --- Box with three sizes; Cube is a Box ----------------------------------------------
@@ -193,6 +304,40 @@ int main() {
         CHECK(CatmullClark(cube, 2000000000).faces.size() == 6);
         CHECK(CatmullClark(cube, 2).faces.size() == 96);
         CHECK(CatmullClark(cube, -3).faces.size() == 6);
+
+        // The first round makes one four-sided face per CORNER: a 40-sided face becomes 40, not 4.
+        {
+            PolyMesh ngon;
+            PolyFace f;
+            for (int i = 0; i < 40; ++i) { ngon.verts.push_back(Vec3{std::cos(i * 0.15707963f), 0.0f, std::sin(i * 0.15707963f)}); f.verts.push_back(i); }
+            ngon.faces.push_back(f);
+            long long est = 0;
+            CHECK(CatmullClarkFits(ngon, 1, &est) && est == 40);
+            CHECK(CatmullClark(ngon, 1).faces.size() == 40);
+            CHECK(CatmullClarkFits(ngon, 2, &est) && est == 160);
+            CHECK(CatmullClark(ngon, 2).faces.size() == 160);
+        }
+        // The budget is in triangles and a four-sided face is two: 187,500 quads fit one round (exactly
+        // 1,500,000 triangles), one more quad does not. Only counted here, not built.
+        {
+            PolyMesh many;
+            many.verts = {{0, 0, 0}, {1, 0, 0}, {1, 0, 1}, {0, 0, 1}};
+            PolyFace q; q.verts = {0, 1, 2, 3};
+            many.faces.assign(187500, q);
+            long long est = 0;
+            CHECK(CatmullClarkFits(many, 1, &est) && est == 750000);
+            many.faces.push_back(q);
+            CHECK(!CatmullClarkFits(many, 1, &est) && est == 750004);
+            CHECK(CatmullClarkFits(many, 0) && CatmullClarkFits(many, -2));     // no rounds: nothing is made
+        }
+
+        // Loop cut says why it made nothing.
+        {
+            PolyMesh c2 = cube;
+            std::string why;
+            CHECK(LoopCut(c2, 0, 0, 1, 0.5f, &why).empty());
+            CHECK(!why.empty() && why != Mesh::BudgetText());
+        }
 
         // Loop cut: the number of cuts is capped.
         PolyMesh a = cube, b = cube;

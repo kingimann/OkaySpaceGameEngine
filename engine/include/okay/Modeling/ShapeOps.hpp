@@ -44,15 +44,21 @@ inline const char* ShapeOpTip(ShapeOp op) {
 /// the console (empty when there is nothing to say).
 inline std::string ApplyShapeOp(Mesh& m, ShapeOp op, const std::vector<int>& selFaces = {}) {
     switch (op) {
-        case ShapeOp::Subdivide:
-            if (!selFaces.empty()) m.SubdivideFaces(selFaces); else m.Subdivide();
-            return "";
-        case ShapeOp::SubdivSmooth:
-            m.SubdivideSmooth(1, 0.5f);
+        // A refused operation (too many triangles) leaves the mesh as it was and returns the reason.
+        case ShapeOp::Subdivide: {
+            std::string why;
+            if (!selFaces.empty()) m.SubdivideFaces(selFaces, &why); else m.Subdivide(&why);
+            return why;
+        }
+        case ShapeOp::SubdivSmooth: {
+            std::string why;
+            if (!m.SubdivideSmooth(1, 0.5f, &why)) return why;
             return "Subdivided + smoothed: " + std::to_string(m.TriangleCount()) + " triangles";
+        }
         case ShapeOp::SmoothRound: {
             const Vec3 sz = m.Size();
-            m.Subdivide();
+            std::string why;
+            if (!m.Subdivide(&why) && !why.empty()) return why;   // not rounded without the extra detail
             m.ProjectToSphere(0.5f * std::fmax(sz.x, std::fmax(sz.y, sz.z)));
             return "";
         }

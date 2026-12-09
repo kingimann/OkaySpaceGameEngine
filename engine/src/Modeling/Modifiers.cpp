@@ -76,6 +76,14 @@ Mesh ViaPoly(const Mesh& in, const std::function<bool(modeling::PolyMesh&, std::
     return out;
 }
 
+// The Array and Curve Array modifiers share Mesh::Array's limit (Mesh::CopiesFit): the copies together stay
+// inside the triangle budget and the vertex limit. False, with the reason, when they would not.
+bool CopiesAllowed(const Mesh& in, int count, std::string* error) {
+    if (in.CopiesFit(count)) return true;
+    if (error) *error = "Too many triangles for that many copies (" + std::to_string((long long)in.TriangleCount() * count) + ")";
+    return false;
+}
+
 // Copies of `in` side by side; polyFace ids are offset per copy so polygons survive.
 Mesh ArrayCopies(const Mesh& in, int count, const Vec3& step) {
     Mesh out = in;
@@ -214,6 +222,7 @@ static bool ApplyModifierImpl(const Mesh& in, const MeshModifier& mod, const Mod
         }
         case T::Array: {
             int n = std::clamp(mod.count, 1, 1000);
+            if (!CopiesAllowed(in, n, error)) return false;
             Vec3 step = mod.offset;
             if (mod.relative) {
                 Vec3 lo, hi; in.Bounds(lo, hi);
@@ -229,6 +238,7 @@ static bool ApplyModifierImpl(const Mesh& in, const MeshModifier& mod, const Mod
                 return false;
             }
             const int n = std::clamp(mod.count, 1, 1000);
+            if (!CopiesAllowed(in, n, error)) return false;
             std::vector<Vec3> pos, dir;
             SamplePath(mod.path, n, pos, dir);
             out = CopiesWith(in, n, [&](int c, Vec3& p, Quat& r) {

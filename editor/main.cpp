@@ -3234,10 +3234,10 @@ std::vector<ModelCmd> BuildModelCmds(EditorState& ed, MeshRenderer* mr) {
         ConsoleLog("Reduce Polygons: " + std::to_string(before) + " -> " + std::to_string(mr->mesh.TriangleCount()) + " triangles (error " + std::to_string(res.error) + ")" + (res.reachedTarget ? "" : ", stopped early by borders or seams"));
         ed.dirty = true;
     });
-    add("Extrude Faces", "", "Edit", "Push the selected faces out by the Extrude distance.", anyFaces, needFaces, edit([](Mesh& m) { m.ExtrudeFaces(g_meshSelFaces, g_extrudeDist); }));
-    add("Inset Faces", "", "Edit", "Shrink the selected faces into a border plus a smaller face.", anyFaces, needFaces, edit([](Mesh& m) { m.InsetFaces(g_meshSelFaces, g_insetAmt); }));
-    add("Subdivide Selection", "", "Edit", "Split the selected faces into smaller ones.", anyFaces, needFaces, edit([](Mesh& m) { m.SubdivideFaces(g_meshSelFaces); g_meshSelFaces.clear(); }));
-    add("Poke Faces", "", "Edit", "Fan each selected face from a centre point.", anyFaces, needFaces, edit([](Mesh& m) { m.PokeFaces(g_meshSelFaces, 0.15f); g_meshSelFaces.clear(); }));
+    add("Extrude Faces", "", "Edit", "Push the selected faces out by the Extrude distance.", anyFaces, needFaces, edit([](Mesh& m) { std::string why; m.ExtrudeFaces(g_meshSelFaces, g_extrudeDist, &why); if (!why.empty()) ConsoleLog(why, 1); }));
+    add("Inset Faces", "", "Edit", "Shrink the selected faces into a border plus a smaller face.", anyFaces, needFaces, edit([](Mesh& m) { std::string why; m.InsetFaces(g_meshSelFaces, g_insetAmt, &why); if (!why.empty()) ConsoleLog(why, 1); }));
+    add("Subdivide Selection", "", "Edit", "Split the selected faces into smaller ones.", anyFaces, needFaces, edit([](Mesh& m) { std::string why; m.SubdivideFaces(g_meshSelFaces, &why); g_meshSelFaces.clear(); if (!why.empty()) ConsoleLog(why, 1); }));
+    add("Poke Faces", "", "Edit", "Fan each selected face from a centre point.", anyFaces, needFaces, edit([](Mesh& m) { std::string why; m.PokeFaces(g_meshSelFaces, 0.15f, &why); g_meshSelFaces.clear(); if (!why.empty()) ConsoleLog(why, 1); }));
     add("Delete Faces", "", "Edit", "Remove the selected faces (leaves a hole).", anyFaces, needFaces, edit([](Mesh& m) { m.DeleteFaces(g_meshSelFaces); g_meshSelFaces.clear(); }));
     add("Duplicate Faces", "", "Edit", "Copy the selected faces in place; the copies stay selected.", anyFaces, needFaces, edit([](Mesh& m) { g_meshSelFaces = m.DuplicateFaces(g_meshSelFaces); g_meshSelVerts.clear(); g_meshSelEdges.clear(); }));
     add("Flip Normals", "", "Edit", "Turn the selected faces the other way round (Face mode), or every face when none are selected.", true, "", edit([](Mesh& m) { FlipNormalsNow(m); }));

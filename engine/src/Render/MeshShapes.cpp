@@ -14,6 +14,10 @@ namespace okay {
         constexpr int kMinRings = 2, kMaxRings = 256;
         int ClampCount(int v, int lo, int hi) { return v < lo ? lo : (v > hi ? hi : v); }
         int Sectors(int v) { return ClampCount(v, kMinSectors, kMaxSectors); }
+        // Grid: at most 866 squares each way, because 866 x 866 x 2 = 1,499,912 triangles is the largest
+        // square grid inside Mesh::kMaxTriangles (867 x 867 x 2 is over).
+        constexpr int kMaxGridSide = 866;
+        static_assert(2LL * kMaxGridSide * kMaxGridSide <= Mesh::kMaxTriangles, "the largest Grid fits the triangle budget");
     }
 
     Mesh Mesh::Quad(float size) {
@@ -90,8 +94,10 @@ namespace okay {
     Mesh Mesh::Grid(float width, float depth, int cols, int rows) {
         Mesh m;
         m.name = "Grid";
-        if (cols < 1) cols = 1;
-        if (rows < 1) rows = 1;
+        cols = ClampCount(cols, 1, kMaxGridSide);   // 0 would divide by zero; a huge count would ask for all the memory
+        rows = ClampCount(rows, 1, kMaxGridSide);
+        m.vertices.reserve((std::size_t)(cols + 1) * (std::size_t)(rows + 1));
+        m.triangles.reserve((std::size_t)cols * (std::size_t)rows * 6);
         for (int z = 0; z <= rows; ++z)
             for (int x = 0; x <= cols; ++x)
                 m.vertices.push_back({-width * 0.5f + width * (float)x / cols, 0.0f,

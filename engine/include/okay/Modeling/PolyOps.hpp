@@ -49,10 +49,11 @@ std::vector<EdgeChain> OrderChains(const EdgeList& edges);
 /// Loop cut: cut the ring through a-b with `cuts` new edge loops, evenly
 /// spaced. With one cut, `position` (0..1) places it along the ring's edges
 /// (0.5 = middle). Returns the new loops' edges (empty if a-b isn't an edge).
-/// `cuts` is kept to 1..kMaxLoopCuts, and a cut that would pass Mesh::kMaxTriangles faces is refused
-/// (empty result, mesh unchanged).
+/// `cuts` is kept to 1..kMaxLoopCuts, and a cut that would pass Mesh::kMaxTriangles triangles is refused
+/// (empty result, mesh unchanged). `error` gets the reason for an empty result (no ring through the edge,
+/// or too many triangles).
 constexpr int kMaxLoopCuts = 64;
-EdgeList LoopCut(PolyMesh& pm, int a, int b, int cuts = 1, float position = 0.5f);
+EdgeList LoopCut(PolyMesh& pm, int a, int b, int cuts = 1, float position = 0.5f, std::string* error = nullptr);
 
 /// Edge slide: move each vertex of the edge loop(s) along the edge leaving it
 /// to one side of the loop. amount in -1..1 (0 = stay, 1 = all the way to the
@@ -127,11 +128,12 @@ std::vector<int> CompactVerts(PolyMesh& pm);
 /// follow the 1/8-3/4-1/8 border rule; vertices on non-manifold edges stay put).
 /// UVs are split linearly per face (corners keep theirs), materials and colours
 /// are inherited. Original vertices keep their indices.
-/// A result above Mesh::kMaxTriangles faces is refused: the mesh comes back unchanged. Ask CatmullClarkFits
-/// first to tell the person why.
+/// A result above Mesh::kMaxTriangles triangles (two for each four-sided face) is refused: the mesh comes
+/// back unchanged. Ask CatmullClarkFits first to tell the person why.
 PolyMesh CatmullClark(const PolyMesh& pm, int levels = 1);
-/// True when `levels` rounds of CatmullClark stay inside the budget (each round is about 4 times the faces).
-/// `resultFaces` gets the estimated face count (it stops growing once it is over the budget).
+/// True when `levels` rounds of CatmullClark stay inside the budget. The first round makes one four-sided
+/// face per corner, each later round 4 from each, and each is counted as 2 triangles.
+/// `resultFaces` gets the face count of the result (it stops growing once it is over the budget).
 bool CatmullClarkFits(const PolyMesh& pm, int levels, long long* resultFaces = nullptr);
 
 /// Spin: turn the edge chain(s) `edges` around the axis through `center` in direction `axis`

@@ -32,11 +32,11 @@ inline ToolResult RunMeshTool(okay::Mesh& m, const std::string& id, const ToolAr
     else if (id == "smooth")        m.Smooth(s);
     else if (id == "mirror")        m.Mirror(0, true);
     else if (id == "cut.half")      m.SliceAxis(1, 1);
-    else if (id == "detail.add") {  if (validFaces()) m.SubdivideFaces(a.faces); else m.Subdivide(); }
-    else if (id == "round.it")      m.SubdivideSmooth(1, 0.25f + 0.5f * s);
+    else if (id == "detail.add") {  if (validFaces()) m.SubdivideFaces(a.faces, &r.message); else m.Subdivide(&r.message); r.ok = r.message.empty(); }
+    else if (id == "round.it")    { m.SubdivideSmooth(1, 0.25f + 0.5f * s, &r.message); r.ok = r.message.empty(); }
     else if (id == "hollow")        m.Solidify(0.1f);
-    else if (id == "push.out")    { if (!validFaces()) { r.ok = false; r.message = "Select at least one face first."; } else m.ExtrudeFaces(a.faces, 0.3f); }
-    else if (id == "make.hole")   { if (!validFaces()) { r.ok = false; r.message = "Select at least one face first."; } else { m.InsetFaces(a.faces, 0.3f); m.DeleteFaces(a.faces); } }
+    else if (id == "push.out")    { if (!validFaces()) { r.ok = false; r.message = "Select at least one face first."; } else { m.ExtrudeFaces(a.faces, 0.3f, &r.message); r.ok = r.message.empty(); } }
+    else if (id == "make.hole")   { if (!validFaces()) { r.ok = false; r.message = "Select at least one face first."; } else if (m.InsetFaces(a.faces, 0.3f, &r.message)) m.DeleteFaces(a.faces); else r.ok = r.message.empty(); }
     else if (id == "delete.faces"){ if (!validFaces()) { r.ok = false; r.message = "Select at least one face first."; } else m.DeleteFaces(a.faces); }
     else if (id == "round.corners") {
         if (a.corners.empty()) { r.ok = false; r.message = "Select at least one corner first."; }

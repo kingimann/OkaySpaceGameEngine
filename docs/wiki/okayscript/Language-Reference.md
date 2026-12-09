@@ -286,7 +286,8 @@ Words with a meaning in module files:
 | `dynamic` | the type of a [value whose kind is known while running](Data-Types-and-Variables#dynamic-values-whose-kind-is-known-while-running) (okay.dynamic) |
 
 There is no `null`, `new`, `delete`, `goto`, `static`, `private`, `protected`, `virtual`, `override`, `namespace`,
-`using`, `typedef` or `sizeof`. Using one is an unknown name (OS2001) or a syntax error (OS1002).
+`using`, `typedef` or `sizeof` (a type gets another name with
+[`type Name = Existing`](Data-Types-and-Variables#type-aliases)). Using one is an unknown name (OS2001) or a syntax error (OS1002).
 
 ## Literals
 

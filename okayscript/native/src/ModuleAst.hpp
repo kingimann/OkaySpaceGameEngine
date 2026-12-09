@@ -540,6 +540,17 @@ struct ExportList {
     std::vector<ExportListEntry> entries;
 };
 
+// `type Name = Existing` (design note 116.3): another name for a type; with type parameters (`type Many<T> = List<T>`)
+// a name for a family of them. Not a new type.
+struct AliasDecl {
+    std::string name;
+    int line = 0;
+    int col = 0;
+    bool isPublic = false;
+    std::vector<TypeParam> typeParams;
+    std::unique_ptr<TypeRef> target;
+};
+
 struct ModuleFile {
     std::string path;  // the file, for messages
     std::string name;  // `module a.b`
@@ -553,6 +564,7 @@ struct ModuleFile {
     std::vector<FuncDecl> funcs;
     std::vector<GlobalDecl> globals;
     std::vector<AttributeDecl> attributes;  // round E3
+    std::vector<AliasDecl> aliases;         // design note 116.3
     std::vector<ExportList> exportLists;   // round E8
     bool usesDynamic = false;  // the word `dynamic` is written in the file: the program needs okay.dynamic (design note 62)
     // A program file (design note 65): the file given to build/run/check without a `module` line. Its top-level

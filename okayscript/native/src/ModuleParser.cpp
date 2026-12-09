@@ -52,6 +52,13 @@ public:
                 if (t_[i].text == "struct" || t_[i].text == "class") structs_.insert(t_[i + 1].text);
                 types_.insert(t_[i + 1].text);
             }
+        // a type alias (design note 116.3) may name a struct or a generic type: `Point { .. }`, `Many<int>` through it
+        for (std::size_t i = 0; i + 2 < t_.size(); ++i)
+            if (t_[i].type == Tok::Ident && t_[i].text == "type" && t_[i + 1].type == Tok::Ident &&
+                t_[i + 1].line == t_[i].line && (t_[i + 2].type == Tok::Assign || t_[i + 2].type == Tok::Lt)) {
+                structs_.insert(t_[i + 1].text);
+                types_.insert(t_[i + 1].text);
+            }
         for (const char* w : {"List", "Map", "Box", "string", "Optional"}) types_.insert(w);  // the standard library's (okay.core)
         // `dynamic` (design note 62): okay.dynamic's type, loaded only for programs that write the word
         types_.insert("dynamic");
@@ -343,11 +350,38 @@ public:
             Peek(1).type == Tok::Ident)
             return true;
         if (IsWord("shareable") && IsWord("class", 1)) return true;
+        if (AtTypeAlias()) return true;
         if (IsWord("async") && Peek(1).type == Tok::Function) return true;  // design note 73 (async)
         if (AtVisibility()) return true;  // design note 75 (visibility)
         if (IsWord("unsafe") && Peek(1).type != Tok::LBrace) return true;  // `unsafe { }` is a statement
         if ((IsWord("extern") || IsWord("export")) && Peek(1).type == Tok::String) return true;
         return false;
+    }
+    // `type Name = ..` and `type Name<T> = ..` (design note 116.3): `type`, a name and `=` or `<` on one line (so
+    // `type` stays a usable name: `type = 1`, `kind type`).
+    bool AtTypeAlias() const {
+        return IsWord("type") && Peek(1).type == Tok::Ident && Peek(1).line == Peek().line &&
+               (Peek(2).type == Tok::Assign || Peek(2).type == Tok::Lt) && Peek(2).line == Peek().line;
+    }
+    void TypeAlias(ModuleFile& m, bool isPublic) {
+        Next();  // type
+        AliasDecl a;
+        a.isPublic = isPublic;
+        a.line = Peek().line;
+        a.col = Peek().column;
+        a.name = ExpectPlainIdent("a name for the type");
+        if (Is(Tok::Lt)) a.typeParams = TypeParams();
+        for (const TypeParam& tp : a.typeParams)
+            if (!tp.constraints.empty())
+                Fail("OS2261", tp.line, tp.col,
+                     "a type alias's parameter takes no constraint (`" + tp.name + "` is checked by the type the alias "
+                     "names)");
+        if (!Is(Tok::Assign)) Expected("'=' and the type `" + a.name + "` names");
+        Next();
+        TypeScope scope(*this, a.typeParams);
+        a.target = Type();
+        EndOfStatement();
+        m.aliases.push_back(std::move(a));
     }
     // `defer statement` (round E8): `defer`, then on the same line a name, `{` or `if` (so `defer` stays a usable name)
     bool AtDefer() const {
@@ -1122,6 +1156,12 @@ private:
             }
             EndOfStatement();
             m.attributes.push_back(std::move(d));
+            return;
+        }
+        if (AtTypeAlias()) {
+            NoAttributes(pending_, "a type alias");
+            if (c != 0) Fail("OS2040", Peek().line, Peek().column, "`extern \"C\"` and `export \"C\"` go with functions");
+            TypeAlias(m, isPublic);
             return;
         }
         if (IsWord("struct")) {
@@ -1914,6 +1954,8 @@ private:
             });
             return kept;
         }
+        if (AtTypeAlias())
+            Fail("OS2261", at.line, at.column, "a type alias is declared in the module, outside functions");
         if (AtLoopName()) {
             // `rows: for ..` (design note 116.2): the loop's name, for `break rows` and `continue rows` inside it
             const Token name = Next();

@@ -1,0 +1,16 @@
+module names
+
+import okay.collections as c
+
+public type Meters = double
+public type Words = c.List<int>
+type Hidden = int
+
+public function Double(Meters m) -> Meters {
+    Hidden two = 2
+    return m * (two as double)
+}
+
+public function Count(Words w) -> unsigned long {
+    return w.Length()
+}

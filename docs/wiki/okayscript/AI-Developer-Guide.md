@@ -79,7 +79,8 @@ file       = program | module
 program    = { import } { item | stmt }                          // no `module` line: the stmts are main's body
 module     = "module" path NEWLINE { import } { item }           // declarations only
 import     = "import" path [ "as" ident ]                       // okay.math, geo, okay.arch.linux_x64 as sys
-item       = [ vis ] ( func | struct | class | enum | interface | const | global )
+item       = [ vis ] ( func | struct | class | enum | interface | const | global | alias )
+alias      = "type" ident [ "<" ident { "," ident } ">" ] "=" type   // another name for a type, not a new type
 vis        = "public" | "internal" | "private"                  // members: private by default; top level: the module
            | extend | when
            | "extern" "\"C\"" "{" { signature } "}"             // only with --emit obj

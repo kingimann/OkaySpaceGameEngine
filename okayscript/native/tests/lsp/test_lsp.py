@@ -460,6 +460,17 @@ def main():
               loc.get("range", {}).get("start") == pos(news, "rows"), r)
     h = hover_text(s.request("textDocument/hover", {"textDocument": {"uri": nu}, "position": pos(news, "at <<=")}))
     check("hover: the place of a bit assignment", "int at" in h, h)
+    h = hover_text(s.request("textDocument/hover", {"textDocument": {"uri": nu}, "position": pos(news, "Id n")}))
+    check("hover: a type alias where it is used", "type Id = unsigned long" in h, h)
+    h = hover_text(s.request("textDocument/hover", {"textDocument": {"uri": nu}, "position": pos(news, "Many<Id> seen")}))
+    check("hover: a generic type alias", "type Many<T> = c.List<T>" in h, h)
+    r = s.request("textDocument/definition", {"textDocument": {"uri": nu}, "position": pos(news, "Id n")})
+    loc = (r or {}).get("result") or {}
+    check("definition: a type alias", loc.get("range", {}).get("start") == pos(news, "Id = "), r)
+    r = s.request("textDocument/documentSymbol", {"textDocument": {"uri": nu}})
+    names = {x["name"]: x for x in (r or {}).get("result") or []}
+    check("symbols: type aliases", names.get("Id", {}).get("detail") == "type Id = unsigned long"
+          and names.get("Many", {}).get("kind") == 26, names)
     wrong = news.replace("break rows", "break cols")
     s.notify("textDocument/didChange", {"textDocument": {"uri": nu, "version": 2}, "contentChanges": [{"text": wrong}]})
     d = s.diagnostics(nu)

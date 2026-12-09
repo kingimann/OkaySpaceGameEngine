@@ -9633,3 +9633,37 @@ tried on this branch, with every arithmetic and comparison operator and the comp
 (OS2012 "mixes int and double: convert one side with `as`", "compares int and double"; OS2002 "expected int, found
 double" for `i *= 1.5`), since note 112's fix handles the literal on either side. No code change. Twelve refusal
 tests keep it so: `bad/float_literal_right_*`.
+
+### 116.3 Type aliases: `type Name = Existing` (tracker row T-55)
+
+- **What.** `type Id = unsigned long`, `public type Words = c.List<int>`, `type Handler = (int) => int`,
+  `type Row = int[3]`, and with parameters `type Many<T> = c.List<T>`. Module level only. A pure alias: `Resolve`
+  returns the very `Type` object the target resolves to, so nothing else in the checker, the lowering or the debug
+  information knows an alias was written (messages and debuggers show the type's own name).
+- **Reading.** `type` is not reserved: it starts an alias only when a name and then `=` or `<` follow on its line
+  (`AtTypeAlias`), so `type = 1` and a field named `type` stay. The parser's first pass over the tokens (the one that
+  collects struct names, so `Name {` can be read as a struct literal and `Name<` as a type) also takes alias names.
+  `AliasDecl` in `ModuleAst.hpp`; `ModuleFile::aliases`.
+- **Checking.** `DeclareAliases` registers each alias in its module's scope after structs, enums and interfaces (a
+  second declaration of a name is OS2004; the name of a type of the language is OS2261). `Resolve` asks `FindAlias`
+  after type parameters and the built-in types and before interfaces, structs and enums: the module's own alias, a
+  public one of an imported module (`names.Meters`; a private one is OS2030), a public one of the prelude.
+  `AliasOf` resolves the target in the alias's own module scope and file (`InFile`), once for an alias without
+  parameters (`state` 0, 1, 2), each time with the arguments bound for a generic one (`bind`, as a generic struct's
+  fields are resolved). Aliases without parameters are all resolved once after the declarations, so a wrong target
+  is an error where the alias is written even when nothing uses it.
+- **Cycles.** An alias met again while it is being resolved is OS2261 with the chain (`A -> B -> C -> A`), also
+  through a type argument (`type Nest = c.List<Nest>`). A generic alias that names a bigger instance of itself each
+  time (`type Wrap<T> = Wrap<ptr<T>>`) is stopped when 32 aliases are being resolved at once, the same message. A
+  struct whose field names an alias of a type that holds the struct by value is the existing OS2018.
+- **Names used as values.** `FindNamed` (what `Point { .. }`, `Scores()`, `Shade.Green`, `x is Pet`, `extend Pet`
+  and constraints `T: Speaker` look names up with) asks `AliasNamed` first: an alias without parameters whose type is
+  a struct, enum or interface stands for that one. `TypeCallee` knows alias names, so `Many<int>()` and
+  `names.Words()` make the value. Programs with no alias anywhere skip the lookups (`aliasInfos_.empty()`).
+- **Tools.** The language server: hover (`type Many<T> = c.List<T>`) and definition on an alias of the file, and
+  aliases in the outline. `okayscript fmt`: nothing new needed (`tests/fmt/cases/layout`).
+- **Tests** (seen failing first with OS2001 "unknown type `type`"): `run/type_alias` (two modules), eleven
+  `bad/type_alias_*`. By hand: `extend` through an alias, an alias of an interface as a constraint and as a value's
+  type, `is` and `as` with aliases, a program file.
+- **Not done.** An alias inside a function; an alias that makes a new distinct type; the VM side. A generic alias
+  cannot be used without its arguments (`Many()` does not work out `T`).

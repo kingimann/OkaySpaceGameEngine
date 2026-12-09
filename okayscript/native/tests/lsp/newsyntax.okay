@@ -1,5 +1,10 @@
 module newsyntax
 
+import okay.collections as c
+
+type Id = unsigned long
+type Many<T> = c.List<T>
+
 function Find(int want) -> int {
     int at = -1
     rows: for y in 0..4 {
@@ -16,6 +21,13 @@ function Find(int want) -> int {
     return at
 }
 
+function Next(Id n) -> Id {
+    Many<Id> seen = Many<Id>()
+    seen.Push(n)
+    return n + seen.Length()
+}
+
 function main() {
+    print(Next(4))
     print(Find(6))
 }

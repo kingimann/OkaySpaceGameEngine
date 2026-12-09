@@ -707,6 +707,91 @@ Not done yet: conversions between `unsigned long` lanes and floats, from floats 
 code runs on every x86-64 processor). Some operations SSE2 lacks (8-bit and 64-bit multiplies, 64-bit compares,
 min and max) go one lane at a time on x86-64 and are slower there.
 
+## Type aliases
+
+Status: **Implemented** in the native compiler (design note 116, 2026-12-09); the script VM does not have them.
+
+`type Name = Existing` gives a type another name. It goes in the module, outside functions, and may be `public`. The
+alias **is** the type it names, not a new one: values pass between the two with no conversion, and the alias has
+everything the type has (its struct literal, constructor, enum cases, methods, `extend`). Error messages show the
+type's own name. An alias may be used before the line that declares it.
+
+With type parameters, an alias names a family of types: `type Many<T> = c.List<T>` makes `Many<int>` the type
+`c.List<int>`. The parameters take no constraints (the type the alias names checks them).
+
+```okayscript run
+import okay.collections as c
+
+struct Vec2 {
+    public int x
+    public int y
+}
+
+type Id = unsigned long
+type Point = Vec2
+type Handler = (int) => int
+type Row = int[3]
+type Many<T> = c.List<T>
+
+function Next(unsigned long n) -> Id {
+    return n + 1
+}
+
+function Twice(int v) -> int {
+    return v * 2
+}
+
+Id a = Next(40)
+unsigned long plain = a            // the same type: no `as`
+print(plain)
+
+Point p = Point { x = 3, y = 4 }   // the struct literal under the alias's name
+Vec2 q = p
+print(q.x + q.y)
+
+Handler h = Twice
+print(h(21))
+
+Row r = [1, 2, 3]
+print(r[2])
+
+Many<Id> ids = Many<Id>()
+ids.Push(a)
+print(ids.Length())
+```
+
+```output
+41
+7
+42
+3
+1
+```
+
+An alias that names itself, straight or through other aliases, is OS2261; so is an alias with the name of a type of
+the language (`type int = long`), and one written inside a function. Two declarations of one name in a module are
+OS2004. Using another module's alias needs `public` there (OS2030).
+
+```okayscript error=OS2261
+module cycle
+
+type A = B
+type B = A
+
+function main() {
+    A x = 1
+}
+```
+
+```text
+cycle.okay:4:10: error OS2261: the type alias `A` names itself (A -> B -> A): an alias is another name for a type that exists without it
+    type B = A
+             ^
+```
+
+Not there: an alias that makes a new, separate type (a `Meters` that does not mix with `Feet`); use a struct with
+one field for that.
+
 ## Sizes
 
 Status: **Implemented**. These sizes are the same on every target (linux-x64, linux-arm64, windows-x64).

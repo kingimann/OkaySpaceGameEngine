@@ -440,6 +440,7 @@ struct ModScope {
     std::map<std::string, int> ifaces;           // name -> index into Program::ifaces
     std::map<std::string, std::string> imports;  // alias -> module path
     std::map<std::string, int> attrs;            // `attribute name` (round E3): name -> index into the checker's attrInfos_
+    std::map<std::string, int> aliases;          // `type Name = ..` (design note 116.3): name -> index into aliasInfos_
 };
 
 // The most bytes one value on the stack may take (a local, a parameter, a result, an array literal): stack frames stay
@@ -491,6 +492,10 @@ public:
         for (std::size_t i = 0; i < P.files.size(); ++i) InFile(static_cast<int>(i), [&] { Declare(mods[i], *P.files[i]); });
         for (std::size_t i = 0; i < P.files.size(); ++i) InFile(static_cast<int>(i), [&] { DeclareExtends(mods[i], *P.files[i]); });
         for (std::size_t i = 0; i < P.files.size(); ++i) InFile(static_cast<int>(i), [&] { ResolveAttributes(mods[i], *P.files[i]); });
+        for (std::size_t i = 0; i < aliasInfos_.size(); ++i)  // design note 116.3: a wrong alias is an error where it is written
+            if (aliasInfos_[i].decl->typeParams.empty())
+                InFile(ScopeOf(aliasInfos_[i].module).file,
+                       [&] { AliasOf(static_cast<int>(i), {}, aliasInfos_[i].decl->line, aliasInfos_[i].decl->col); });
         for (std::size_t i = 0; i < P.structs.size(); ++i)
             if (!P.structs[i].isGeneric) InFile(ScopeOf(P.structs[i].module).file, [&] { Layout(static_cast<int>(i)); });
         for (std::size_t i = 0; i < P.enums.size(); ++i)
@@ -1170,6 +1175,17 @@ private:
         if (n == "float") return f32T;
         if (n == "double") return f64T;
         if (n == "char") return charT;
+        if (int ai = FindAlias(n, ms, r.line, r.col); ai >= 0) {  // `type Name = ..` (design note 116.3)
+            const AliasDecl& ad = *aliasInfos_[static_cast<std::size_t>(ai)].decl;
+            if (ad.typeParams.empty() && !r.args.empty()) Fail("OS2056", r.line, r.col, "`" + ad.name + "` takes no type arguments");
+            if (r.args.size() != ad.typeParams.size())
+                Fail("OS2056", r.line, r.col,
+                     "`" + ad.name + "` takes " + Plural(ad.typeParams.size(), "type argument") + " (" + ad.name + "<" +
+                         ParamList(ad.typeParams) + ">), got " + std::to_string(r.args.size()));
+            std::vector<const Type*> args;
+            for (const auto& ta : r.args) args.push_back(Resolve(*ta, ms));
+            return AliasOf(ai, args, r.line, r.col);
+        }
         RefuseOldTypeName(n, r.line, r.col);
         if (n == "void") Fail("OS2002", r.line, r.col, "`void` is not a type of value");
         {  // an interface (a generic one makes the instance for its type arguments)
@@ -2227,6 +2243,7 @@ private:
             ms.enums[ed.name] = static_cast<int>(P.enums.size());
             P.enums.push_back(std::move(ei));
         }
+        DeclareAliases(ms, file);
         for (const FuncDecl& fd : file.funcs) {
             auto dup = ms.funcs.find(fd.name);
             if (dup != ms.funcs.end())
@@ -3433,7 +3450,120 @@ private:
             if (im.second != kArchModule) out.push_back(&ScopeOf(im.second));
         return out;
     }
+    // ---- type aliases (design note 116.3): `type Name = Existing`, `type Many<T> = List<T>`. An alias is the type it
+    // names (the same Type object), worked out the first time it is needed, in its own module's scope.
+    struct AliasInfo {
+        const AliasDecl* decl = nullptr;
+        std::string module;
+        int state = 0;               // not generic: 0 not worked out, 1 being worked out, 2 done
+        const Type* type = nullptr;  // not generic: the type, once done
+    };
+    std::vector<AliasInfo> aliasInfos_;
+    std::vector<int> aliasStack_;    // the aliases being worked out, outermost first (a cycle's message, its limit)
+    void DeclareAliases(ModScope& ms, const ModuleFile& file) {
+        static const char* const builtIn[] = {"int", "long", "short", "char", "bool", "float", "double", "string_view",
+                                              "void", "signed", "unsigned", "Self", "dynamic"};
+        for (const AliasDecl& d : file.aliases) {
+            for (const char* b : builtIn)
+                if (d.name == b)
+                    Fail("OS2261", d.line, d.col, "`" + d.name + "` is a type of the language: give the alias another name");
+            int prev = 0;
+            if (ms.structs.count(d.name)) prev = P.structs[static_cast<std::size_t>(ms.structs[d.name])].decl->line;
+            if (ms.enums.count(d.name)) prev = P.enums[static_cast<std::size_t>(ms.enums[d.name])].decl->line;
+            if (ms.ifaces.count(d.name)) prev = P.ifaces[static_cast<std::size_t>(ms.ifaces[d.name])].decl->line;
+            if (ms.aliases.count(d.name)) prev = aliasInfos_[static_cast<std::size_t>(ms.aliases[d.name])].decl->line;
+            if (prev) Fail("OS2004", d.line, d.col, "`" + d.name + "` is already defined (line " + std::to_string(prev) + ")");
+            ms.aliases[d.name] = static_cast<int>(aliasInfos_.size());
+            AliasInfo ai;
+            ai.decl = &d;
+            ai.module = ms.name;
+            aliasInfos_.push_back(ai);
+        }
+    }
+    // The alias a (maybe qualified) type name stands for where module `ms` writes it: the module's own, a public one
+    // of an imported module (`alias.Name`), or a public one of the prelude. -1: not an alias.
+    int FindAlias(const std::string& name, const ModScope& ms, int line, int col) {
+        if (aliasInfos_.empty()) return -1;
+        const std::size_t dot = name.rfind('.');
+        if (dot != std::string::npos) {
+            auto imp = ms.imports.find(name.substr(0, dot));
+            if (imp == ms.imports.end() || imp->second == kArchModule) return -1;
+            const ModScope& owner = ScopeOf(imp->second);
+            auto a = owner.aliases.find(name.substr(dot + 1));
+            if (a == owner.aliases.end()) return -1;
+            if (&owner != &ms)
+                NeedPublic(aliasInfos_[static_cast<std::size_t>(a->second)].decl->isPublic, name.substr(dot + 1), owner, line, col);
+            return a->second;
+        }
+        auto own = ms.aliases.find(name);
+        if (own != ms.aliases.end()) return own->second;
+        if (ms.structs.count(name) || ms.enums.count(name) || ms.ifaces.count(name)) return -1;  // the module's own hide the prelude's
+        for (const ModScope* pre : PreludeScopes()) {
+            if (pre == &ms) continue;
+            auto f = pre->aliases.find(name);
+            if (f != pre->aliases.end() && aliasInfos_[static_cast<std::size_t>(f->second)].decl->isPublic) return f->second;
+        }
+        return -1;
+    }
+    // The type alias `ai` names, with `args` for its type parameters. An alias that names itself, straight or through
+    // others, is OS2261 (a generic one that grows each time is stopped at 32 levels).
+    const Type* AliasOf(int ai, const std::vector<const Type*>& args, int line, int col) {
+        AliasInfo& info = aliasInfos_[static_cast<std::size_t>(ai)];
+        const AliasDecl& d = *info.decl;
+        const bool generic = !d.typeParams.empty();
+        if (!generic && info.state == 2) return info.type;
+        if ((!generic && info.state == 1) || aliasStack_.size() > 32) {
+            std::string chain;
+            std::size_t from = 0;
+            for (std::size_t i = 0; i < aliasStack_.size(); ++i)
+                if (aliasStack_[i] == ai) { from = i; break; }
+            for (std::size_t i = from; i < aliasStack_.size() && i < from + 4; ++i)
+                chain += aliasInfos_[static_cast<std::size_t>(aliasStack_[i])].decl->name + " -> ";
+            if (aliasStack_.size() > from + 4) chain += "... -> ";
+            Fail("OS2261", line, col,
+                 "the type alias `" + d.name + "` names itself (" + chain + d.name + "): an alias is another name for a "
+                 "type that exists without it");
+        }
+        std::map<std::string, const Type*> tb;
+        for (std::size_t i = 0; i < d.typeParams.size(); ++i) tb[d.typeParams[i].name] = args[i];
+        const auto* savedBind = bind;
+        const std::size_t depth = aliasStack_.size();
+        info.state = generic ? 0 : 1;
+        aliasStack_.push_back(ai);
+        const Type* t = nullptr;
+        try {
+            bind = generic ? &tb : nullptr;
+            const ModScope& own = ScopeOf(info.module);
+            InFile(own.file, [&] { t = Resolve(*d.target, own); });
+        } catch (...) {
+            bind = savedBind;
+            aliasStack_.resize(depth);
+            info.state = 0;
+            throw;
+        }
+        bind = savedBind;
+        aliasStack_.resize(depth);
+        if (!generic) {
+            info.state = 2;
+            info.type = t;
+        }
+        return t;
+    }
+    // The struct, enum or interface an alias without type parameters names, as FindNamed gives them (`Point { .. }`,
+    // `Shade.Green`, `Scores()` through an alias); -1 when the name is no such alias.
+    int AliasNamed(const std::string& name, const ModScope& ms, int which, int line, int col) {
+        if (which != kFindStruct && which != kFindEnum && which != kFindIface) return -1;
+        const int ai = FindAlias(name, ms, line, col);
+        if (ai < 0 || !aliasInfos_[static_cast<std::size_t>(ai)].decl->typeParams.empty()) return -1;
+        const Type* t = AliasOf(ai, {}, line, col);
+        if (which == kFindStruct && t->kind == Type::Kind::Struct) return t->structId;
+        if (which == kFindEnum && t->kind == Type::Kind::Enum) return t->enumId;
+        if (which == kFindIface && t->kind == Type::Kind::Iface) return t->ifaceId;
+        return -1;
+    }
     int FindNamed(const std::string& name, const ModScope& ms, int which, int line, int col) {
+        if (!aliasInfos_.empty())
+            if (int a = AliasNamed(name, ms, which, line, col); a >= 0) return a;
         std::size_t dot = name.rfind('.');
         const ModScope* owner = &ms;
         std::string plain = name;
@@ -6865,8 +6995,9 @@ private:
             if (fi == t.funcs.end() && path == "okay.math") {
                 if (const Type* r = MathIntrinsic(e, member, callee)) return r;
             }
-            if (fi == t.funcs.end() && t.structs.count(member)) {
-                // `sync.Shared<T>(v)`: another module's type made like a local one (its name kept qualified)
+            if (fi == t.funcs.end() && (t.structs.count(member) || t.aliases.count(member))) {
+                // `sync.Shared<T>(v)`: another module's type made like a local one (its name kept qualified); also
+                // through a type alias of that module (design note 116.3)
                 std::string qualified = base.text + "." + member;
                 callee.kind = ExprKind::Name;
                 callee.text = qualified;
@@ -7679,7 +7810,8 @@ private:
             r.line = callee.line;
             r.col = callee.col;
             r.args = CloneTypes(callee.typeArgs);
-            bool known = sid >= 0 || FindNamed(name, *mod, kFindEnum, callee.line, callee.col) >= 0 || (bind && bind->count(name));
+            bool known = sid >= 0 || FindNamed(name, *mod, kFindEnum, callee.line, callee.col) >= 0 || (bind && bind->count(name)) ||
+                         FindAlias(name, *mod, callee.line, callee.col) >= 0;  // `Many<int>()`, `Id(5)` through an alias
             // the primitive types (a multi-word name is one token: `unsigned int(5)`), and the old names, which Resolve
             // refuses with the new spelling (OS2100)
             static const std::set<std::string> prims = {"signed char", "short", "int", "long", "unsigned char", "unsigned short",

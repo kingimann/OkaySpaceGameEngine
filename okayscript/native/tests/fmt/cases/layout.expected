@@ -6,6 +6,9 @@ struct Point {
     public int y     // aligned comments keep their gap
 }
 
+type Whole = int
+public type Pairs<T> = Point[2]
+
 enum Shape {
     Dot,
     Box(int w, int h)

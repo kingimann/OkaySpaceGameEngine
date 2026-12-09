@@ -1,0 +1,10 @@
+module bad
+
+struct Id {
+    public int v
+}
+
+type Id = unsigned long
+
+function main() {
+}

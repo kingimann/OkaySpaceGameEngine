@@ -213,6 +213,7 @@ program. Codes not in this list are not used.
 | OS2240 | a generic function that calls itself with a type nested one level deeper each time (it would be made for ever more types; design note 112) | `` `Deep` would be made for a type nested more than 32 levels deep (Deep<int> -> Deep<W<int>> -> ...) `` |
 | OS2250 | a constructor reads a field that has no value yet, uses `this` before then, or does not set it on every path | `` `file` is used before the constructor sets it: it cannot start as zeros ... `` |
 | OS2260 | a loop name that is wrong: no loop of that name around a `break name` / `continue name`, two nested loops with one name, or a name before something that is not a loop | ``no loop around this `break` is named `cols` (a loop is named with `cols: for ..` before it)``; ``a loop around this one is already named `rows`: give this loop another name``; `` `block:` names a loop: `for`, `foreach`, `while`, `do` or `repeat` comes after it, found 'if'`` |
+| OS2261 | a type alias that cannot be: it names itself, has the name of a type of the language, is written inside a function, or gives its parameter a constraint | ``the type alias `A` names itself (A -> B -> A): an alias is another name for a type that exists without it``; `` `int` is a type of the language: give the alias another name``; `a type alias is declared in the module, outside functions` |
 
 ## Common mistakes and fixes
 

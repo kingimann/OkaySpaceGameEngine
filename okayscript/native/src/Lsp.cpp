@@ -406,10 +406,11 @@ std::string EnumText(const EnumDecl& e) {
 // ---- Finding what a word of the program file is: walks the checked syntax tree (the checker's annotations).
 
 struct Hit {
-    enum Kind { None, Var, Func, Global, Const, Struct, Enum, Field, Variant, Module, TypeOnly, LoopName } kind = None;
+    enum Kind { None, Var, Func, Global, Const, Struct, Enum, Field, Variant, Module, TypeOnly, LoopName, Alias } kind = None;
     int func = -1;   // Var: the function
     int index = -1;  // Var: the variable; Func, Global, Const, Struct, Enum: the program's index; Module: the file
     int sub = -1;    // Field: the field (in the struct's fields); Variant: the case
+                     // Alias: index is the alias in the file's `aliases` (design note 116.3)
     const Type* type = nullptr;
     int line = 0, col = 0;  // LoopName: where the loop is named (`rows: for ..`), 0 when no loop around has the name
 };
@@ -454,6 +455,15 @@ public:
             }
             for (const FuncDecl& m : s.methods)
                 if (At(m.line, m.col, m.name)) return FuncNamed(m.name, s.name);
+            if (hit.kind != Hit::None) return hit;
+        }
+        for (std::size_t a = 0; a < file.aliases.size(); ++a) {
+            if (At(file.aliases[a].line, file.aliases[a].col, file.aliases[a].name)) {
+                hit.kind = Hit::Alias;
+                hit.index = static_cast<int>(a);
+                return hit;
+            }
+            TypeAt(file.aliases[a].target.get());
             if (hit.kind != Hit::None) return hit;
         }
         for (const EnumDecl& e : file.enums) {
@@ -594,6 +604,12 @@ private:
     void TypeAt(const TypeRef* t) {
         if (!t || hit.kind != Hit::None) return;
         if (t->kind == TypeRef::Kind::Named && At(t->line, t->col, t->name)) {
+            for (std::size_t a = 0; a < P.files[0]->aliases.size(); ++a)  // the file's own `type Name = ..`
+                if (P.files[0]->aliases[a].name == t->name) {
+                    hit.kind = Hit::Alias;
+                    hit.index = static_cast<int>(a);
+                    return;
+                }
             std::string plain;
             std::string module = ModuleOf(t->name, plain);
             if (StructIndex(plain, module) >= 0) StructNamed(plain, module);
@@ -1194,6 +1210,13 @@ private:
         return "{\"contents\":{\"kind\":\"markdown\",\"value\":" + Q("```okayscript\n" + name + "\n```\n" + text) + "}}";
     }
 
+    // `type Many<T> = List<T>`, as hover and the outline show an alias.
+    static std::string AliasText(const AliasDecl& a) {
+        std::string params;
+        for (const TypeParam& tp : a.typeParams) params += (params.empty() ? "<" : ", ") + tp.name;
+        if (!params.empty()) params += ">";
+        return "type " + a.name + params + " = " + TypeRefText(a.target.get());
+    }
     std::string Hover(Document& d, int line0, int ch) {
         Hit h;
         std::string word;
@@ -1264,6 +1287,7 @@ private:
             text = "module " + (h.index >= 0 ? P.files[static_cast<std::size_t>(h.index)]->name : word);
             break;
         case Hit::TypeOnly: text = (h.type ? h.type->name : "?") + " " + word; break;
+        case Hit::Alias: text = AliasText(P.files[0]->aliases[static_cast<std::size_t>(h.index)]); break;
         case Hit::LoopName:
             text = word + ": loop   // `break " + word + "` leaves this loop, `continue " + word + "` starts its next turn";
             break;
@@ -1340,6 +1364,10 @@ private:
             return Location(r, h.index, P.files[static_cast<std::size_t>(h.index)]->line,
                             P.files[static_cast<std::size_t>(h.index)]->col, "module");
         case Hit::LoopName: return h.line > 0 ? Location(r, 0, h.line, h.col, word) : "null";
+        case Hit::Alias: {
+            const AliasDecl& a = P.files[0]->aliases[static_cast<std::size_t>(h.index)];
+            return Location(r, 0, a.line, a.col, a.name);
+        }
         default: return "null";
         }
     }
@@ -2065,6 +2093,8 @@ private:
                 kids += (kids.empty() ? "" : ",") + Symbol(d.text, v.name, VariantText(e, v), 22, v.line, v.col, "");
             list.push_back(Symbol(d.text, e.name, "enum", 10, e.line, e.col, kids));
         }
+        for (const AliasDecl& a : m->aliases)  // 26: TypeParameter, the nearest kind the protocol has for an alias
+            list.push_back(Symbol(d.text, a.name, AliasText(a), 26, a.line, a.col, ""));
         for (const FuncDecl& f : m->funcs)
             if (!f.generated) list.push_back(Symbol(d.text, f.name, Signature(f), 12, f.line, f.col, ""));
         for (const GlobalDecl& g : m->globals)

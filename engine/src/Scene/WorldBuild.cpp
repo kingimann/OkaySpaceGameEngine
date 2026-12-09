@@ -9,6 +9,7 @@
 #include "okay/Components/Light.hpp"
 #include "okay/Components/MeshRenderer.hpp"
 #include "okay/Components/Terrain.hpp"
+#include "okay/Components/SplineMesh.hpp"
 #include "okay/Components/Water.hpp"
 #include "okay/Math/Mathf.hpp"
 #include "okay/Math/Quat.hpp"
@@ -21,6 +22,7 @@
 #include "okay/Scene/SceneSerializer.hpp"
 #include "okay/Scene/Transform.hpp"
 #include "okay/Scene/WorldKinds.hpp"
+#include "WorldBuildInternal.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -28,6 +30,59 @@
 #include <cstdio>
 
 namespace okay::world {
+
+namespace detail {
+
+bool Live(const GameObject* g) { return g && !g->IsDestroyed() && !g->transient; }
+
+/// What an object mainly is, for a compact listing.
+std::string KindOf(const GameObject& go) {
+    if (go.GetComponent<Terrain>()) return "Terrain";
+    if (go.GetComponent<Water>()) return "Water";
+    if (go.GetComponent<Foliage>()) return "Foliage";
+    if (const auto* mr = go.GetComponent<MeshRenderer>()) return mr->mesh.name.empty() ? std::string("Mesh") : mr->mesh.name;
+    if (go.GetComponent<Light>()) return "Light";
+    if (go.GetComponent<Camera>()) return "Camera";
+    for (const auto& c : go.Components()) if (c && dynamic_cast<const Collider3D*>(c.get())) return "Collider";
+    if (go.transform) for (Transform* k : go.transform->Children()) if (k && Live(k->gameObject)) return "Group";
+    return "Empty";
+}
+
+bool IsUnder(const GameObject& go, const GameObject& root) {
+    for (const Transform* t = go.transform; t; t = t->Parent()) if (t->gameObject == &root) return true;
+    return false;
+}
+
+std::string Num(float v, int places) {
+    char buf[48];
+    std::snprintf(buf, sizeof buf, "%.*f", places, (double)v);
+    std::string s = buf;
+    if (s.find('.') != std::string::npos) {
+        while (!s.empty() && s.back() == '0') s.pop_back();
+        if (!s.empty() && s.back() == '.') s.pop_back();
+    }
+    return s == "-0" ? "0" : s;
+}
+
+bool IsNatureKind(const std::string& kind) {
+    for (const ShapeEntry& e : kNature) if (kind == e.mesh) return true;
+    return false;
+}
+
+bool IsGround(const GameObject& go, const Bounds& box) {
+    if (go.GetComponent<Terrain>() || go.GetComponent<Water>() || go.GetComponent<Foliage>() || go.GetComponent<SplineMesh>()) return true;
+    if (box.IsEmpty()) return false;
+    const Vec3 size = box.Size();
+    return (size.y < 0.6f && size.x + size.z > 6.0f) || (size.x > 40.0f && size.z > 40.0f) ||
+           (std::min(size.x, size.z) >= 15.0f && size.y <= std::min(size.x, size.z) * 0.25f);   // a wide flat slab
+}
+
+} // namespace detail
+
+using detail::IsUnder;
+using detail::KindOf;
+using detail::Live;
+using detail::Num;
 
 namespace {
 
@@ -39,7 +94,6 @@ bool EndsWith(const std::string& s, const char* tail) {
     const std::string t = tail;
     return s.size() >= t.size() && str::LowerAscii(s.substr(s.size() - t.size())) == t;
 }
-bool Live(const GameObject* g) { return g && !g->IsDestroyed() && !g->transient; }
 
 Kind MeshKind(const ShapeEntry& e, const char* group, const char* shortId = nullptr) {
     Kind k;
@@ -77,18 +131,6 @@ std::vector<Kind> BuildKinds() {
     return out;
 }
 
-/// What an object mainly is, for a compact listing.
-std::string KindOf(const GameObject& go) {
-    if (go.GetComponent<Terrain>()) return "Terrain";
-    if (go.GetComponent<Water>()) return "Water";
-    if (go.GetComponent<Foliage>()) return "Foliage";
-    if (const auto* mr = go.GetComponent<MeshRenderer>()) return mr->mesh.name.empty() ? std::string("Mesh") : mr->mesh.name;
-    if (go.GetComponent<Light>()) return "Light";
-    if (go.GetComponent<Camera>()) return "Camera";
-    for (const auto& c : go.Components()) if (c && dynamic_cast<const Collider3D*>(c.get())) return "Collider";
-    if (go.transform) for (Transform* k : go.transform->Children()) if (k && Live(k->gameObject)) return "Group";
-    return "Empty";
-}
 
 /// Lights, cameras and empty objects: a place, no size.
 bool KindHasNoSize(const GameObject& go) {
@@ -116,10 +158,6 @@ bool IsOneThing(const GameObject& go) {
     return false;
 }
 
-bool IsUnder(const GameObject& go, const GameObject& root) {
-    for (const Transform* t = go.transform; t; t = t->Parent()) if (t->gameObject == &root) return true;
-    return false;
-}
 
 GameObject* FindRef(Scene& scene, const std::string& ref) {
     if (ref.empty()) return nullptr;
@@ -163,16 +201,6 @@ GroundHit GroundFor(Scene& scene, GameObject& go, const Bounds& box) {
     return g;
 }
 
-std::string Num(float v, int places = 2) {
-    char buf[48];
-    std::snprintf(buf, sizeof buf, "%.*f", places, (double)v);
-    std::string s = buf;
-    if (s.find('.') != std::string::npos) {
-        while (!s.empty() && s.back() == '0') s.pop_back();
-        if (!s.empty() && s.back() == '.') s.pop_back();
-    }
-    return s == "-0" ? "0" : s;
-}
 
 }  // namespace
 
@@ -476,7 +504,45 @@ ScatterResult Scatter(Scene& scene, GameObject& terrain, const ScatterOptions& o
     auto* f = layer->GetComponent<Foliage>();
     f->minScale = o.minScale; f->maxScale = o.maxScale; f->maxSlope = o.maxSlope;
     f->minHeight = o.minHeight; f->maxHeight = o.maxHeight;
+    if (o.keepOut.size() > 1000) { out.error = "give at most 1000 keep-out areas"; return out; }
+    for (const Bounds& b : o.keepOut) if (!Finite(b.center) || !Finite(b.extents)) { out.error = "a keep-out area is not finite"; return out; }
+    const std::size_t before = f->instances.size();
     out.planted = f->ScatterOnTerrain(*t, o.count, o.seed);
+    // Keep-out: what was just planted on a road, in or beside a building, under water or in a given area goes again.
+    std::vector<detail::RoadLine> roads;
+    if (o.avoidRoads) roads = detail::CollectRoads(scene);
+    std::vector<Bounds> blocked;
+    if (o.avoidBuildings)
+        for (GameObject* g : Things(scene, nullptr)) {
+            if (g == &terrain || IsUnder(*g, terrain)) continue;
+            const Bounds b = ObjectBounds(*g);
+            if (b.IsEmpty() || detail::IsGround(*g, b)) continue;
+            const Vec3 size = b.Size();
+            bool structure = size.x * size.z > 12.0f && size.y > 2.0f;
+            for (const ShapeEntry& e : kStructures) structure |= KindOf(*g) == e.mesh;
+            if (structure) blocked.push_back(Bounds::FromMinMax(b.Min() - Vec3{1.5f, 0.0f, 1.5f}, b.Max() + Vec3{1.5f, 0.0f, 1.5f}));
+        }
+    auto inArea = [](const Bounds& b, const Vec3& p) { return p.x >= b.Min().x && p.x <= b.Max().x && p.z >= b.Min().z && p.z <= b.Max().z; };
+    std::vector<FoliageInstance> keep(f->instances.begin(), f->instances.begin() + (std::ptrdiff_t)std::min(before, f->instances.size()));
+    for (std::size_t i = before; i < f->instances.size(); ++i) {
+        const Vec3 p = layer->transform->TransformPoint(f->instances[i].position);
+        bool out_ = false;
+        for (const Bounds& b : o.keepOut) if (inArea(b, p)) { out_ = true; break; }
+        for (std::size_t k = 0; !out_ && k < blocked.size(); ++k) out_ = inArea(blocked[k], p);
+        for (std::size_t k = 0; !out_ && k < roads.size(); ++k)
+            out_ = inArea(Bounds::FromMinMax(roads[k].box.Min() - Vec3{1, 0, 1}, roads[k].box.Max() + Vec3{1, 0, 1}), p) && detail::DistanceToRoad(roads[k], p.x, p.z) < roads[k].halfWidth + 1.0f;
+        if (!out_ && o.avoidWater) {
+            const GroundHit g = GroundAt(scene, p.x, p.z);
+            out_ = g.hit && g.underWater && g.waterHeight > p.y + 0.05f;
+        }
+        if (out_) ++out.keptOut;
+        else keep.push_back(f->instances[i]);
+    }
+    if (out.keptOut > 0) {
+        f->instances = std::move(keep);
+        out.planted -= out.keptOut;
+        f->MarkAllDirty();
+    }
     f->EnsureBuilt();
     out.layer = layer;
     out.total = f->Count();
@@ -494,6 +560,7 @@ const char* ProblemName(Problem p) {
         case Problem::UnderWater: return "under_water";
         case Problem::NoGround: return "no_ground";
         case Problem::FarAway: return "far_away";
+        case Problem::OnRoad: return "on_road";
     }
     return "floating";
 }
@@ -502,21 +569,21 @@ CheckReport Check(Scene& scene, const CheckOptions& opt) {
     CheckReport rep;
     const GameObject* under = opt.under.empty() ? nullptr : FindRef(scene, opt.under);
     if (!opt.under.empty() && !under) return rep;
-    struct Thing { GameObject* go; Bounds box; Bounds core; bool ground; bool structure; };
+    struct Thing { GameObject* go; Bounds box; Bounds core; bool ground; bool structure; bool plant; };
     std::vector<Thing> things;
     for (GameObject* g : Things(scene, nullptr)) {
-        Thing t{g, ObjectBounds(*g), Bounds(), false, false};
+        Thing t{g, ObjectBounds(*g), Bounds(), false, false, false};
         if (t.box.IsEmpty()) continue;
         t.core = t.box;
         const Vec3 size = t.box.Size();
-        // The ground itself: a terrain, water, or anything wide and flat (a floor, a road) is stood on, not checked.
-        t.ground = g->GetComponent<Terrain>() || g->GetComponent<Water>() || g->GetComponent<Foliage>() || (size.y < 0.6f && size.x + size.z > 6.0f) || (size.x > 40.0f && size.z > 40.0f) ||
-                   (std::min(size.x, size.z) >= 15.0f && size.y <= std::min(size.x, size.z) * 0.25f);   // a wide flat slab
+        // The ground itself: a terrain, water, a road, or anything wide and flat (a floor) is stood on, not checked.
+        t.ground = detail::IsGround(*g, t.box);
         const std::string kind = KindOf(*g);
         for (const ShapeEntry& e : kStructures) if (kind == e.mesh) t.structure = true;
         // A plant's box is its crown; crowns of neighbours may touch. What must not share a place is the trunk: the
         // middle third of the box.
-        for (const ShapeEntry& e : kNature) if (kind == e.mesh) { t.core.extents.x *= 0.35f; t.core.extents.z *= 0.35f; }
+        t.plant = detail::IsNatureKind(kind);
+        if (t.plant) { t.core.extents.x *= 0.35f; t.core.extents.z *= 0.35f; }
         if (size.x * size.z > 12.0f && size.y > 2.0f) t.structure = true;   // anything house-sized
         things.push_back(t);
     }
@@ -525,6 +592,7 @@ CheckReport Check(Scene& scene, const CheckOptions& opt) {
         if (rep.issues.size() < opt.maxIssues) rep.issues.push_back(std::move(i));
     };
     const bool haveGround = std::any_of(things.begin(), things.end(), [](const Thing& t) { return t.ground; });
+    const std::vector<detail::RoadLine> roads = detail::CollectRoads(scene);
     for (const Thing& t : things) {
         if (t.ground) continue;
         if (under && !IsUnder(*t.go, *under)) continue;
@@ -549,6 +617,19 @@ CheckReport Check(Scene& scene, const CheckOptions& opt) {
                 add({Problem::SteepSlope, t.go, g.object, g.slopeDegrees, false, name + " stands on a " + Num(g.slopeDegrees, 0) + " degree slope: move it to flatter ground or flatten the ground under it."});
             if (g.underWater && g.waterHeight - bottom > 0.3f)
                 add({Problem::UnderWater, t.go, nullptr, g.waterHeight - bottom, false, name + " stands " + Num(g.waterHeight - bottom) + " m under water: move it to dry ground."});
+        }
+        // A tree or a building on a road or path: its trunk (or most of its footprint) is inside the road's width, at
+        // the road's height (a bridge over it is fine). Props (a cart, a bench) may stand on a road.
+        if (t.plant || t.structure) {
+            const float reach = std::min(t.core.extents.x, t.core.extents.z) * 0.7f;
+            for (const detail::RoadLine& line : roads) {
+                Vec3 at;
+                const float d = detail::DistanceToRoad(line, t.core.center.x, t.core.center.z, &at);
+                if (d > line.halfWidth + reach || std::fabs(bottom - at.y) > 3.0f) continue;
+                add({Problem::OnRoad, t.go, line.road, std::max(0.0f, line.halfWidth + reach - d), false,
+                     name + " stands on the road '" + line.road->name + "': move it " + Num(line.halfWidth + reach - d + 0.5f, 1) + " m off to the side."});
+                break;
+            }
         }
     }
     // Overlaps: every pair once, sorted along x so far-apart things are never compared.

@@ -222,7 +222,7 @@ void AddSceneCommands(Registry& r) {
 /// (oked::sceneadd::Catalog; the rest of the catalogue is made by editor/main.cpp's creators and is not offered yet).
 bool CanCreateKind(const std::string& kind) {
     static const char* const kOwn[] = {"empty", "cube", "sphere", "plane", "cylinder", "pyramid", "camera", "sprite",
-                                       "2d:sprite", "light:directional", "light:point", "light:spot", "player:controller"};
+                                       "2d:sprite", "light:directional", "light:point", "light:spot", "player:controller", "terrain", "water"};
     for (const char* k : kOwn) if (kind == k) return true;
     if (kind.rfind("mesh:", 0) == 0) {
         const std::string mesh = kind.substr(5);
@@ -247,13 +247,33 @@ GameObject* CreateKind(EditorState& ed, const std::string& kind, const std::stri
         ed.dirty = true;
         return g;
     }
+    if (kind == "terrain" || kind == "water") {   // the engine's makers (okay::world), as world.terrain and world.water make them
+        GameObject* g = nullptr;
+        if (kind == "terrain") {
+            okay::world::TerrainOptions o;
+            o.name = name.empty() ? "Terrain" : name;
+            o.size = 80.0f;
+            o.resolution = 64;
+            o.shape.height = 10.0f;
+            g = okay::world::MakeTerrain(ed.scene(), o);
+        } else {
+            okay::world::WaterOptions o;
+            o.name = name;
+            o.size = 80.0f;
+            o.depth = 6.0f;
+            g = okay::world::MakeWater(ed.scene(), o);
+        }
+        ed.view3D = true;
+        ed.dirty = true;
+        return g;
+    }
     const std::string mesh = kind.rfind("mesh:", 0) == 0 ? kind.substr(5) : kMesh.at(kind);
     return mesh == "Cube" ? ed.CreateCube() : mesh == "Pyramid" ? ed.CreatePyramid() : ed.CreateMesh(mesh);
 }
 
 void AddObjectCommands(Registry& r) {
-    r.Add(EditorCommand("object.create", "Create an object as GameObject > Create and the Scene view's add menu do: empty, a shape (with a fitted collider), a light, a camera or a sprite; it is selected. object.kinds lists every kind.",
-              {Arg("kind", ParamType::String, "What to make: empty, cube, sphere, plane, cylinder, pyramid, camera, sprite, or an id object.kinds lists (\"mesh:Torus\", \"light:point\", \"2d:sprite\"). Default empty."),
+    r.Add(EditorCommand("object.create", "Create an object as GameObject > Create and the Scene view's add menu do: empty, a shape (with a fitted collider), a light, a camera, a sprite, a terrain (80 m of rolling hills) or water (an 80 m lake); it is selected. object.kinds lists every kind.",
+              {Arg("kind", ParamType::String, "What to make: empty, cube, sphere, plane, cylinder, pyramid, camera, sprite, terrain, water, or an id object.kinds lists (\"mesh:Torus\", \"light:point\", \"2d:sprite\"). Default empty."),
                Arg("name", ParamType::String, "Its name (default: the kind's name)."),
                Arg("parent", ParamType::String, "Put it under this object (default: at the top of the scene)."),
                Arg("position", ParamType::Vec3, "Its local position (default: where the editor places new objects).")},

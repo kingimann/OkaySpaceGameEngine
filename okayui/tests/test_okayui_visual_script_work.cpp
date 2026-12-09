@@ -170,6 +170,41 @@ int main() {
         CHECK(app.LibraryProgress().done == 2);   // stopped
     }
 
+    // ---- UI round 23 (VS-19): the keys work before the first click; a text field keeps its own keys ----
+    {
+        vsed::Session() = vsed::VsSession{};
+        Sim ks(1000, 640);
+        vsapp::VisualScriptApp::Config kc;
+        kc.idPrefix = "##test_vskeys";
+        vsapp::VisualScriptApp kapp(kc);
+        auto kui = [&] { kapp.Frame(0, 0, 1000, 640); };
+        kapp.NewGraph(true);
+        kapp.FinishWork();
+        ks.Move(500, 300);   // over the canvas, but never clicked
+        ks.Frames(2, kui);
+        CHECK(!kapp.PaletteOpen());
+        CHECK(kapp.WantsKeyboard());
+        ks.Hold(UI::KeyId_Space, true); ks.Frame(kui); ks.Hold(UI::KeyId_Space, false); ks.Frame(kui);
+        CHECK(kapp.PaletteOpen());   // Space opened Add Block with no click on the canvas
+        // the Blocks list's search field has the keyboard: Delete edits its text and leaves the selected block alone
+        const std::size_t blocks = kapp.Active().g.nodes.size();
+        kapp.Active().sel = {kapp.Active().g.nodes.front().id};
+        ks.Type("wait");
+        ks.Frames(2, kui);
+        ks.Hold(UI::KeyId_Delete, true); ks.Frame(kui); ks.Hold(UI::KeyId_Delete, false); ks.Frame(kui);
+        ks.Hold(UI::KeyId_Backspace, true); ks.Frame(kui); ks.Hold(UI::KeyId_Backspace, false); ks.Frame(kui);
+        CHECK(kapp.Active().g.nodes.size() == blocks);
+        CHECK(!kapp.PaletteRows().empty());
+        // a new graph gives the canvas the keys back: Delete takes the selected block away
+        kapp.ShowSideTab(0);
+        kapp.NewGraph(true);
+        ks.Frames(2, kui);
+        const std::size_t before = kapp.Active().g.nodes.size();
+        kapp.Active().sel = {kapp.Active().g.nodes.back().id};
+        ks.Hold(UI::KeyId_Delete, true); ks.Frame(kui); ks.Hold(UI::KeyId_Delete, false); ks.Frame(kui);
+        CHECK(kapp.Active().g.nodes.size() + 1 == before);
+    }
+
     fs::remove_all(dir, ec);
     TEST_MAIN_RESULT();
 }

@@ -35,7 +35,7 @@ file to use per job. Methods are not listed: open the class. Plain rules: [no_du
 | engine-Physics | 30 | 158 | [code_index/engine-Physics.md](code_index/engine-Physics.md) |
 | engine-Platform | 46 | 495 | [code_index/engine-Platform.md](code_index/engine-Platform.md) |
 | engine-Render | 82 | 800 | [code_index/engine-Render.md](code_index/engine-Render.md) |
-| engine-Scene | 33 | 199 | [code_index/engine-Scene.md](code_index/engine-Scene.md) |
+| engine-Scene | 33 | 220 | [code_index/engine-Scene.md](code_index/engine-Scene.md) |
 | engine-Script | 1 | 12 | [code_index/engine-Script.md](code_index/engine-Script.md) |
 | engine-Scripting | 11 | 158 | [code_index/engine-Scripting.md](code_index/engine-Scripting.md) |
 | engine-Stream | 8 | 57 | [code_index/engine-Stream.md](code_index/engine-Stream.md) |

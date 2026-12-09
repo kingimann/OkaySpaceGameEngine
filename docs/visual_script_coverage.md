@@ -34,7 +34,7 @@ Escape hatches: **Get Property**, **Set Property**, **Call Method** (`Type.Metho
 
 ## Builtin parity
 
-Every text-script builtin whose name is a single token (letters, digits, `_`, `.`) is the node `Fn.<name>`. It runs that builtin on this object. Wire only the arguments it takes. 1925 builtins are nodes.
+Every text-script builtin whose name is a single token (letters, digits, `_`, `.`) is the node `Fn.<name>`. It runs that builtin on this object. Wire only the arguments it takes. 1948 builtins are nodes.
 
 | Builtin | Node |
 | --- | --- |
@@ -85,6 +85,10 @@ Every text-script builtin whose name is a single token (letters, digits, `_`, `.
 | `Okay.Audio.set_volume` | `Fn.Okay.Audio.set_volume` |
 | `Okay.Audio.stop` | `Fn.Okay.Audio.stop` |
 | `Okay.Automation.call` | `Fn.Okay.Automation.call` |
+| `Okay.Behavior.run` | `Fn.Okay.Behavior.run` |
+| `Okay.Behavior.set_value` | `Fn.Okay.Behavior.set_value` |
+| `Okay.Behavior.stop` | `Fn.Okay.Behavior.stop` |
+| `Okay.Behavior.value` | `Fn.Okay.Behavior.value` |
 | `Okay.Camera.follow` | `Fn.Okay.Camera.follow` |
 | `Okay.Camera.fov` | `Fn.Okay.Camera.fov` |
 | `Okay.Camera.main` | `Fn.Okay.Camera.main` |
@@ -138,12 +142,15 @@ Every text-script builtin whose name is a single token (letters, digits, `_`, `.
 | `Okay.Inventory.has` | `Fn.Okay.Inventory.has` |
 | `Okay.Inventory.is_building` | `Fn.Okay.Inventory.is_building` |
 | `Okay.Inventory.is_full` | `Fn.Okay.Inventory.is_full` |
+| `Okay.Inventory.item_info` | `Fn.Okay.Inventory.item_info` |
 | `Okay.Inventory.move_stack` | `Fn.Okay.Inventory.move_stack` |
+| `Okay.Inventory.roll_loot` | `Fn.Okay.Inventory.roll_loot` |
 | `Okay.Inventory.select_slot` | `Fn.Okay.Inventory.select_slot` |
 | `Okay.Inventory.selected_item` | `Fn.Okay.Inventory.selected_item` |
 | `Okay.Inventory.set_building` | `Fn.Okay.Inventory.set_building` |
 | `Okay.Inventory.set_slot` | `Fn.Okay.Inventory.set_slot` |
 | `Okay.Inventory.slot` | `Fn.Okay.Inventory.slot` |
+| `Okay.Inventory.spawn_pickup` | `Fn.Okay.Inventory.spawn_pickup` |
 | `Okay.Inventory.take` | `Fn.Okay.Inventory.take` |
 | `Okay.Inventory.unequip` | `Fn.Okay.Inventory.unequip` |
 | `Okay.Logic.fire_output` | `Fn.Okay.Logic.fire_output` |
@@ -391,6 +398,22 @@ Every text-script builtin whose name is a single token (letters, digits, `_`, `.
 | `Okay.UI.toggle_section` | `Fn.Okay.UI.toggle_section` |
 | `Okay.UI.toggle_value` | `Fn.Okay.UI.toggle_value` |
 | `Okay.UI.was_clicked` | `Fn.Okay.UI.was_clicked` |
+| `Okay.World.center_of` | `Fn.Okay.World.center_of` |
+| `Okay.World.gap_between` | `Fn.Okay.World.gap_between` |
+| `Okay.World.ground_height` | `Fn.Okay.World.ground_height` |
+| `Okay.World.ground_slope` | `Fn.Okay.World.ground_slope` |
+| `Okay.World.has_ground` | `Fn.Okay.World.has_ground` |
+| `Okay.World.make_building` | `Fn.Okay.World.make_building` |
+| `Okay.World.make_road` | `Fn.Okay.World.make_road` |
+| `Okay.World.make_terrain` | `Fn.Okay.World.make_terrain` |
+| `Okay.World.make_water` | `Fn.Okay.World.make_water` |
+| `Okay.World.on_road` | `Fn.Okay.World.on_road` |
+| `Okay.World.place` | `Fn.Okay.World.place` |
+| `Okay.World.problem_count` | `Fn.Okay.World.problem_count` |
+| `Okay.World.problems` | `Fn.Okay.World.problems` |
+| `Okay.World.rest_on_ground` | `Fn.Okay.World.rest_on_ground` |
+| `Okay.World.scatter` | `Fn.Okay.World.scatter` |
+| `Okay.World.size_of` | `Fn.Okay.World.size_of` |
 | `Okay.error` | `Fn.Okay.error` |
 | `Okay.log` | `Fn.Okay.log` |
 | `Okay.warn` | `Fn.Okay.warn` |

@@ -957,7 +957,7 @@ lines:
 
 ## okayscript lsp (the language server)
 
-**Status: Experimental** (tested by `tests/lsp/test_lsp.py`: 122 checks passed on 2026-12-09; not yet tried in a real editor
+**Status: Experimental** (tested by `tests/lsp/test_lsp.py`: 123 checks passed on 2026-12-09; not yet tried in a real editor
 session).
 
 `okayscript lsp` (with no other argument) speaks the Language Server Protocol 3.17 on standard input and output:

@@ -11771,7 +11771,7 @@ private:
     }
     // ---- events (design note 73, section 73.9) -------------------------------------------------------------------
     // `event Name(T a)` is okay.core's Event<(T) => void>; `+=` and `-=` on one call Subscribe and Unsubscribe; `emit`
-    // is written out here as the loop over its handlers. Error codes OS2220-OS2229.
+    // is written out here as the loop over its handlers. Error codes OS2220-OS2224 (OS2225-OS2229 are kept free).
     const Type* EventOf(const TypeRef& r, const ModScope& ms) {
         const ModScope& core = ScopeOf("okay.core");
         auto t = core.structs.find("Event");

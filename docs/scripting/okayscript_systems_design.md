@@ -9623,12 +9623,12 @@ server sent one diagnostic and refused references, highlights, signature help, w
   the name before it), because a call being typed does not check; `workspace/symbol` over the parsed trees of the
   open documents' folders; `codeAction` for a "did you mean"; incremental `didChange` (TextDocumentSyncKind 2).
   The message shapes are the Language Server Protocol 3.17 specification's (interface facts); the code is ours.
-- **Speed** (rule 2b): `okayscript check` of an 18,107-line file, best of 15 runs: SPEEDLINE. A statement costs one
+- **Speed** (rule 2b): `okayscript check` of an 18,107-line file, best of 15 runs, measured twice: 0.136 and 0.139 s before, 0.133 and 0.147 s after (the same within this shared machine's noise). A statement costs one
   small state copy more; the warning walk is one pass over the program's own files.
 - **Tests.** `bad/multi_*` and `bad/meant_*` with the whole report in `NAME.errs` (`run_tests.sh` compares it when the
   file is there); `warn/` (a new folder: everything `okayscript check` prints, and the exit code);
   `tests/lsp/test_lsp.py`; `scripts/wiki_examples.py` has a `warning=CODE` block and refuses an example that is meant
-  to compile and warns. RESULTLINE
+  to compile and warns. Seen passing on linux-x64 on 2026-12-09: native 343, panic 77, bad 697, warn 9, zero cost 2, same code 7; `test_lsp.py` 123 checks; `commands.sh` 29; `run_fmt.sh`; `wiki_examples.py` 436 of 436; `bench_check.py` unchanged counts; and a scratch run of 35,205 hover, definition, highlight, signature-help and completion requests at every word of 236 `bad/` programs, all answered (it found one crash, hover on a field of a generic struct's own declaration, fixed and now a `test_lsp.py` check). linux-arm64 and windows-x64 suites were not run for this change (unverified).
 - **Not done.** Semantic tokens and inlay hints in the language server; `--explain CODE`; a JSON report; more than
   one syntax mistake inside one declaration; going on after a mistake in a declaration pass; warnings for unused
   functions, fields and constants, for code unreachable for other reasons, and for comparisons against other

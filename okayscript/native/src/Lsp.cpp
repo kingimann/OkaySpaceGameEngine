@@ -1356,6 +1356,14 @@ private:
         }
         case Hit::Field: {
             const StructInfo& s = P.structs[static_cast<std::size_t>(h.index)];
+            // a generic struct's own declaration has no laid-out fields (each instance has): the field as written
+            if (h.sub < 0 || static_cast<std::size_t>(h.sub) >= s.fields.size()) {
+                if (s.decl)
+                    for (const FieldDecl& fd : s.decl->fields)
+                        if (fd.name == word) text = TypeRefText(fd.type.get()) + " " + s.name + "." + fd.name;
+                if (text.empty()) return "null";
+                break;
+            }
             const FieldInfo& f = s.fields[static_cast<std::size_t>(h.sub)];
             text = (f.type ? f.type->name : "?") + " " + s.name + "." + f.name + "   // offset " + std::to_string(f.offset);
             break;
@@ -1426,7 +1434,9 @@ private:
         }
         case Hit::Field: {
             const StructInfo& s = P.structs[static_cast<std::size_t>(h.index)];
-            const std::string& name = s.fields[static_cast<std::size_t>(h.sub)].name;
+            const std::string name = h.sub >= 0 && static_cast<std::size_t>(h.sub) < s.fields.size()
+                                         ? s.fields[static_cast<std::size_t>(h.sub)].name
+                                         : word;  // a generic struct's own declaration: the field as written
             if (s.decl)
                 for (const FieldDecl& f : s.decl->fields)
                     if (f.name == name) return Location(r, FileOfStruct(P, h.index), f.line, f.col, f.name);

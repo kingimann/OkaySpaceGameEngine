@@ -589,6 +589,14 @@ def main():
     check("a module file without main: its mistakes are still found",
           d and [x.get("code") for x in d] == ["OS2001", "OS3002"] and d[0]["message"] == "unknown name `w`", d)
     s.notify("textDocument/didClose", {"textDocument": {"uri": mou}})
+    # hover on a field of a generic struct's own declaration (it has no laid-out fields; this once stopped the server)
+    ge = "module boxes\n\npublic struct Crate<T> {\n    public T item\n}\n"
+    geu2 = uri_of("diag/boxes.okay")
+    s.notify("textDocument/didOpen", {"textDocument": {"uri": geu2, "languageId": "okayscript", "version": 1, "text": ge}})
+    s.diagnostics(geu2)
+    h = hover_text(s.request("textDocument/hover", {"textDocument": {"uri": geu2}, "position": pos(ge, "item")}))
+    check("hover: a generic struct's field", "T Crate.item" in h, h)
+    s.notify("textDocument/didClose", {"textDocument": {"uri": geu2}})
     # a program file with no statements and no main still has nothing to run
     pu = uri_of("diag/empty_program.okay")
     s.notify("textDocument/didOpen", {"textDocument": {"uri": pu, "languageId": "okayscript", "version": 1,

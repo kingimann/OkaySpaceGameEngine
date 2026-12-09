@@ -1,0 +1,19 @@
+// The parser goes on after a mistake at the next top-level declaration (design note 117): both broken functions are
+// reported, and while a file does not parse nothing else is (Good and main would only give mistakes that follow).
+module multi_parse
+
+function First( -> int {
+    return 1
+}
+
+function Good() -> int {
+    return undefined_here
+}
+
+function Second() -> int {
+    return 1 +
+}
+
+function main() {
+    print(Good())
+}

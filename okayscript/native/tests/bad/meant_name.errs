@@ -1,0 +1,17 @@
+bad/meant_name.okay:6:12: error OS2001: unknown name `coutn`
+        return coutn + 1
+               ^
+    did you mean `count`?
+bad/meant_name.okay:12:11: error OS2001: unknown name `cat`
+        print(cat)
+              ^
+bad/meant_name.okay:13:11: error OS2001: unknown name `zebra`
+        print(zebra)
+              ^
+bad/meant_name.okay:14:11: error OS2001: unknown name `Totl`
+        print(Totl(3))
+              ^
+    did you mean `Total`?
+bad/meant_name.okay:5:20: warning OS3002: the parameter `count` is never used (name it `_count` if that is meant)
+    function Total(int count) -> int {
+                       ^

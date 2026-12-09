@@ -1,5 +1,5 @@
 module div_by_constant
-import okay.math
+
 
 // Unsigned division and remainder by a constant (OkayCodegen x64/select.cpp turns them into a multiply by a
 // "magic" number, design note 32) against the same division by a divisor the compiler cannot see (read from a List):

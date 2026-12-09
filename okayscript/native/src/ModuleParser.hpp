@@ -7,6 +7,7 @@
 // okayscript/src/Parser.cpp, for the module grammar only. Design note 6.1 puts the module grammar inside that one
 // parser; open PR #1517 rewrites Parser.cpp, so this one waits here and folds into it after #1517 merges.
 // dup-allow: the module grammar waits outside okayscript/src/Parser.cpp until PR #1517 merges (design note 6.1)
+#include "Diag.hpp"
 #include "ModuleAst.hpp"
 #include "okayscript/Token.hpp"
 
@@ -39,8 +40,11 @@ struct BuildConstants {
 // Import: a file another file imports as `importedAs`: it must start with `module`, so it never runs statements.
 enum class FileRole { Module, Program, Import };
 
+// `more` (design note 117): with a list, the parser goes on after a mistake at the next top-level declaration; the
+// file's first mistake is still what is thrown, and the list gets the later ones, in file order.
 ModuleFile ParseModule(const std::string& source, const std::string& path, const BuildConstants& build = BuildConstants(),
-                       FileRole role = FileRole::Module, const std::string& importedAs = std::string());
+                       FileRole role = FileRole::Module, const std::string& importedAs = std::string(),
+                       std::vector<CompileError>* more = nullptr);
 
 // True when the source's first token is `module` followed by a name on the same line (design note 1.1: a script
 // whose first line is `module = 5` stays a script). False also when the lexer refuses the source.

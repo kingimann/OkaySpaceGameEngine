@@ -1,5 +1,5 @@
 module two_modules_b
-import okay.math
+
 
 unsigned long calls = 0
 export "C" function okay_second(unsigned long n) -> unsigned long {

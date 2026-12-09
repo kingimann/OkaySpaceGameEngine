@@ -3,7 +3,6 @@ import engine.okayinput.actions as a
 import engine.okayinput.controller_mapping as cm
 import engine.okayinput.gamepad_info as gi
 import engine.okayinput.keys as k
-import engine.okayinput.text_bytes as tb
 
 // OkayInput's per-controller profiles in OkayScript (docs/status/okayscript_migration.md, row "OkayInput"; design note
 // 97.3 of docs/scripting/okayscript_systems_design.md), a comparative port of our own C++ okayinput/src/PadProfiles.cpp:

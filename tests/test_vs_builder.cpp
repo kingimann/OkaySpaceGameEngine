@@ -47,7 +47,7 @@ std::string BuildText(int parts) {
 struct Times { double build = 0, check = 0, load = 0, run = 0, digest = 0; double Total() const { return build + check + load + run + digest; } };
 struct Outcome { std::string hash, digestText, vars; float x = 0; int issues = 0; bool loaded = false; };
 
-Outcome RunCase(int parts, int frames, Times* times) {
+Outcome PlayCase(int parts, int frames, Times* times) {
     Outcome o;
     const auto t0 = Clock::now();
     const std::string text = BuildText(parts);
@@ -79,7 +79,7 @@ int main() {
 
     // ---- The case does what it says, and the checker has nothing to say about it ----
     {
-        const Outcome o = RunCase(1, 60, nullptr);
+        const Outcome o = PlayCase(1, 60, nullptr);
         CHECK(o.loaded);
         CHECK(o.issues == 0);
         CHECK(o.vars == "60;");     // 60 frames, 1 a frame
@@ -88,7 +88,7 @@ int main() {
 
     // ---- Same case twice: same fingerprint, same variables, same place ----
     for (int parts : {1, 8}) {
-        const Outcome a = RunCase(parts, 60, nullptr), b = RunCase(parts, 60, nullptr);
+        const Outcome a = PlayCase(parts, 60, nullptr), b = PlayCase(parts, 60, nullptr);
         CHECK(a.hash == b.hash);
         CHECK(a.digestText == b.digestText);
         CHECK(a.vars == b.vars);
@@ -96,7 +96,7 @@ int main() {
         // The text is the same text too (the model writes nothing that depends on the run).
         CHECK(BuildText(parts) == BuildText(parts));
         // And the fingerprint can tell a different run apart: one frame more moves the object.
-        const Outcome c = RunCase(parts, 61, nullptr);
+        const Outcome c = PlayCase(parts, 61, nullptr);
         CHECK(c.hash != a.hash);
         if (parts == 1) std::printf("  fingerprint of the 9-block case after 60 frames: %s (twice)\n", a.hash.c_str());
     }
@@ -105,7 +105,7 @@ int main() {
     for (int parts : {1, 8}) {
         const int rounds = 100;
         Times t;
-        for (int i = 0; i < rounds; ++i) RunCase(parts, 60, &t);
+        for (int i = 0; i < rounds; ++i) PlayCase(parts, 60, &t);
         const double per = t.Total() / rounds;
         std::printf("  one case, %d blocks, 60 frames: %.3f ms (build %.3f, check %.3f, attach %.3f, run %.3f, fingerprint %.3f); %d cases in %.0f ms\n",
                     parts * 9, per, t.build / rounds, t.check / rounds, t.load / rounds, t.run / rounds, t.digest / rounds, rounds, t.Total());

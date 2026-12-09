@@ -152,7 +152,7 @@ function SettingsOf(string_view text) -> ag.Settings {
 function ParseJson(string_view text) -> js.Value {
     js.Value v = js.Null()
     string err = string()
-    unsafe { bool ok = js.Parse(text.Data()[0..text.length], ref v, ref err) }
+    unsafe { bool _ok = js.Parse(text.Data()[0..text.length], ref v, ref err) }
     return v
 }
 

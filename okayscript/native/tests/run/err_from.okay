@@ -1,5 +1,5 @@
 module err_from
-import okay.text
+
 
 // Round E1 (X14): a case of an error enum written `Case(from E e)` takes the error E of a `try` call in a function
 // that throws the enum (or in a `try` block that catches it): no `try { } catch { throw }` by hand.

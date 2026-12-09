@@ -1,5 +1,4 @@
 module engine.core.checksum
-import okay.math
 
 // The engine's two checksums in OkayScript, a comparative port (docs/scripting/okayscript_systems_design.md sections
 // 23.3 and 59): CRC-32 (okay::ImageWrite::Crc32 in engine/include/okay/Core/ImageWrite.hpp, the engine's one copy) and

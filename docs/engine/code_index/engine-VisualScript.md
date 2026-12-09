@@ -2,7 +2,7 @@
 
 # Code index: engine-VisualScript
 
-Back to the [code index](../code_index.md). 33 headers, 663 names.
+Back to the [code index](../code_index.md). 35 headers, 711 names.
 
 ## `engine/include/okay/VisualScript/ActionGraph.hpp`
 
@@ -614,6 +614,10 @@ Back to the [code index](../code_index.md). 33 headers, 663 names.
 - `VsApiCheckLiteral` function, line 59: The binding's own check of a typed-in value for input 'pin' (key names,
 - `VsApiReference` function, line 62: The reference page for the whole binding table (docs/engine_api.md is this text):
 
+## `engine/include/okay/VisualScript/VsArrange.hpp`
+
+- `VsArrangeEdge` struct, line 13: One wire for auto-arrange: 'from' runs or feeds 'to'.
+
 ## `engine/include/okay/VisualScript/VsBuiltins.hpp`
 
 - `BuiltinNodeInfo` struct, line 14
@@ -674,6 +678,49 @@ Back to the [code index](../code_index.md). 33 headers, 663 names.
 - `VsKindName` function, line 82: The type a value has, as a word for messages ("Number", "Vector3", "List"...).
 - `VsCompare` function, line 85: A total order over any two values (kind first, then content) so sorting a mixed
 
+## `engine/include/okay/VisualScript/VsEditGraph.hpp`
+
+- `VsQuickContext` function, line 37: What a new Quick block fills itself in from: the last key picked, the selected object, the scene's objects.
+- `VsEditNode` struct, line 39
+- `VsIsNumberOrBool` function, line 47: A typed value as it goes into the file / OkayScript: numbers and true/false
+- `VsQuoted` function, line 55: Quoted for the .okayvs file: \" and \\ escapes (the runtime reads the same).
+- `VsConstField` function, line 58: A Const's text is a literal: a number / bool stays bare, an already-"quoted"
+- `VsCoord` function, line 65: A layout coordinate as an int for the file (NaN / huge values clamp: the cast
+- `VsReadCoord` function, line 73: A layout value read from a file: any number text (1e40, nan, inf too) as a
+- `VsLiteral` function, line 82
+- `VsExecLink` struct, line 83
+- `VsDataLink` struct, line 84
+- `VsComment` struct, line 87: A comment frame: a titled, tinted box that groups nodes (moves them with it).
+- `VsKnot` struct, line 92: A knot (reroute point): a dot a wire passes through, so long wires can go around blocks. Only where the wire is drawn
+- `VsStartsOnItsOwn` function, line 98: The runtime entry name an event node registers under ("" = not an event):
+- `VsEntryName` function, line 102
+- `IsSwitchNode` function, line 146
+- `VsEditorSwitchCases` function, line 148: Cases in a Switch node's text field (comma separated). Empty pieces are dropped.
+- `VsEditGraph` struct, line 164
+- `VsFind` function, line 715
+- `IsFunctionNode` function, line 738
+- `VsSigFor` function, line 740: The signature of the function 'n' is (Function node) or uses (Call / Return).
+- `VsMoveSwitchDefault` function, line 749: Default is the pin after the last case. Moving the list moves that wire with it.
+- `VsOutPinType` function, line 756: ---- Pin types of a block in a graph (from the engine's table; a function block's from its signature) ----
+- `VsInPinType` function, line 768
+- `VsExecTarget` function, line 780
+- `VsExecTargets` function, line 785: Every node an exec output leads to, in the order they run.
+- `VsBlockSize` struct, line 794: ---- Layout of blocks in a graph, with no drawing (OkayBuilder Stage 2: lifted out of the editor's Arrange command and its
+- `VsArrangeBlocks` function, line 798: Arrange blocks 'ids' of 'g' in columns by flow (VsAutoArrange), the wires between them deciding the columns; the group keeps
+- `VsFrameAround` function, line 815: The comment frame around blocks 'ids' with room for its title: each block taken as 'blockW' x 'blockH' (the editor's
+- `VsEditResult` struct, line 834: ---- Checked edits (OkayBuilder Stage 2): the same edits as add / linkExec / linkData, but a call that would make a block or a wire
+- `VsEditRefused` function, line 839
+- `VsKnownBlockType` function, line 843: True when the game can build a block of 'type': a block in the table, a Quick block, an engine-API block, a text-script builtin,
+- `VsExitCount` function, line 850: How many flow exits block 'n' has: the game builds the block from its own line and says (the checker counts them the same
+- `VsValuePinCount` function, line 860: How many value inputs ('outputs' false) or outputs a block in graph 'g' has: a function block's from its signature, a custom
+- `VsHasFlowIn` function, line 877
+- `VsAddChecked` function, line 884: add(), refused for a type the game cannot build.
+- `VsLinkExecChecked` function, line 891: linkExec(), refused when a block is not in the graph, 'pin' is not one of 'from''s flow exits, or 'to' takes no flow.
+- `VsLinkDataChecked` function, line 906: linkData(), refused when a block is not in the graph, a pin number is not one the block has, the value cannot mean what the
+- `VsSelectionText` function, line 927: ---- Copy and paste ----
+- `VsMergeResult` struct, line 947: What VsMergeFragment did: each fragment block's new id, and the variables and record types the graph already had under the
+- `VsPasteText` function, line 1002: Paste OkayVS text with fresh ids, its top-left block at (wx, wy). Returns the new block ids. Variables and record types the
+
 ## `engine/include/okay/VisualScript/VsFacing.hpp`
 
 - `VsFacing` function, line 15: The world direction a rotation faces (its -Z).
@@ -723,25 +770,32 @@ Back to the [code index](../code_index.md). 33 headers, 663 names.
 - `IsGraphLineKind` function, line 24: Every kind of line the game's parser (NodeGraph::Parse) reads without a warning.
 - `IsEditorRecordLine` function, line 30: OkayBuilder's records are comment lines that start '#ob' (docs/design/okaybuilder.md 6.1): every reader skips them, and
 - `StripEditorRecords` function, line 37: The text a game ships: every '#ob' record line removed, every other byte kept (line ends included). Export uses it.
-- `NodeSignature` struct, line 42: A node type's pins: whether it has an exec input, then one PinType letter per
-- `SignatureFor` function, line 47: nullptr for an unknown type.
-- `AllNodeTypes` function, line 49: Every node type in the table (the editor's palette, by type name).
-- `ConstType` function, line 51: The type a Const node's typed value has ("3" number, "true" bool, else text).
-- `OutputType` function, line 53: The output type of 'type''s pin 'pin' given the node's text field (Const).
-- `InputType` function, line 54
-- `PinTypeFromName` function, line 57: A pin type from its name as a function signature or a custom node writes it ("Number", "float", "Text", "Vector3",
-- `DeclOutType` function, line 62: Pin types that come from declared variables: Get Var / Get Scene Var / Get Global Var
-- `DeclInType` function, line 63
-- `PinCompatible` function, line 68: Can a value of type 'from' feed an input of type 'to' and mean something?
-- `PinTypeName` function, line 69
-- `ConversionHint` function, line 71: What to use instead when 'from' can't feed 'to' ("" when there's no tip).
-- `FunctionSig` struct, line 77: A visual-script function's signature, written in its Function node's text
-- `ParseFunctionSignature` function, line 83: False (with 'error' saying what's wrong) when 'text' isn't a valid signature.
-- `FunctionNameOf` function, line 85: The function name a signature text starts with (whatever is before '('), trimmed.
-- `VsIssue` struct, line 91: One problem found in a graph. 'node' is the node's id in the file/editor
-- `ValidateGraphText` function, line 106: Check a graph (OkayVS text): wires between pins that don't fit, nodes no
-- `SceneGraphIssue` struct, line 110: Every visual script in a scene, checked. 'object' names the GameObject, 'graph'
-- `ValidateSceneGraphs` function, line 116
+- `VsCat` enum, line 42: ---- The block table: one description per block type (OkayBuilder Stage 2) ----
+- `BlockPin` struct, line 44: One value pin of a block: the label shown on it, what it carries, and whether the block does not work without a value there.
+- `BlockInfo` struct, line 50: One block type, as the table describes it: the editor's node list, the checker and OkayBuilder read the same row.
+- `BlockTable` function, line 65: Every hand-described block and every Quick block, in the table's order. Engine-API blocks ('Transform.Translate/3'), the
+- `FindBlock` function, line 67: The table's row for 'type' (an old name finds its new one); nullptr when it has none.
+- `PinSide` enum, line 68
+- `PinIndex` function, line 70: The number of the pin or flow exit labelled 'label' on 'type' (labels as the table has them); -1 when there is none.
+- `NodeSignature` struct, line 74: A node type's pins: whether it has an exec input, then one PinType letter per
+- `SignatureFor` function, line 79: nullptr for an unknown type.
+- `AllNodeTypes` function, line 81: Every node type in the table (the editor's palette, by type name).
+- `ConstType` function, line 83: The type a Const node's typed value has ("3" number, "true" bool, else text).
+- `OutputType` function, line 85: The output type of 'type''s pin 'pin' given the node's text field (Const).
+- `InputType` function, line 86
+- `PinTypeFromName` function, line 89: A pin type from its name as a function signature or a custom node writes it ("Number", "float", "Text", "Vector3",
+- `DeclOutType` function, line 94: Pin types that come from declared variables: Get Var / Get Scene Var / Get Global Var
+- `DeclInType` function, line 95
+- `PinCompatible` function, line 100: Can a value of type 'from' feed an input of type 'to' and mean something?
+- `PinTypeName` function, line 101
+- `ConversionHint` function, line 103: What to use instead when 'from' can't feed 'to' ("" when there's no tip).
+- `FunctionSig` struct, line 109: A visual-script function's signature, written in its Function node's text
+- `ParseFunctionSignature` function, line 115: False (with 'error' saying what's wrong) when 'text' isn't a valid signature.
+- `FunctionNameOf` function, line 117: The function name a signature text starts with (whatever is before '('), trimmed.
+- `VsIssue` struct, line 123: One problem found in a graph. 'node' is the node's id in the file/editor
+- `ValidateGraphText` function, line 138: Check a graph (OkayVS text): wires between pins that don't fit, nodes no
+- `SceneGraphIssue` struct, line 142: Every visual script in a scene, checked. 'object' names the GameObject, 'graph'
+- `ValidateSceneGraphs` function, line 148
 
 ## `engine/include/okay/VisualScript/VsValue.hpp`
 

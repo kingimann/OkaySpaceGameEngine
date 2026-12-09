@@ -237,11 +237,11 @@ int main() {
         CHECK(undone.toText() == loose);
         CHECK(VsDeleteBlock(g, mid, false));
         // Delete-and-rejoin undoes the insert exactly, but for one line: the deleted block's id (4) is not given out again, and
-        // the `ids` line right after the header is what remembers that across a save (docs/design/okaybuilder.md 11.1).
+        // the `#ob ids` comment right after the header is what remembers that across a save (docs/design/okaybuilder.md 11.1).
         std::string rejoined = before;
-        rejoined.insert(rejoined.find('\n') + 1, "ids 5\n");
+        rejoined.insert(rejoined.find('\n') + 1, "#ob ids 5\n");
         CHECK(roundTrips(g) && g.toText() == rejoined);
-        CHECK(g.add("Print", 0, 0) == 5 && g.toText().find("\nids ") == std::string::npos);   // 5 is the highest again: no line
+        CHECK(g.add("Print", 0, 0) == 5 && g.toText().find("ids ") == std::string::npos);   // 5 is the highest again: no record
         VsEditGraph e;
         VsInsertRecipe(e, VsRecipes()[2].graph);
         CHECK(roundTrips(e));

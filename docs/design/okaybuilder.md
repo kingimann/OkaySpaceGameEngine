@@ -311,8 +311,9 @@ no side file. It is written as **comment lines of a fixed shape, `#ob ...`**. Ev
 game's parser, the content check that players and Live Updates use (`shared/GameContentValidators.hpp:42`), and older editors. So:
 
 - No new line kind enters the frozen format, and no installed player refuses a generated graph.
-- An older editor that saves the file drops the marks, as it drops all comments. Nothing can keep the marks without maintaining
-  them, so a kept-but-stale mark cannot come from a tool. (The earlier idea "the editor keeps unknown lines" is dropped.)
+- An editor from before 2026-12-09 that saves the file drops the marks, as it drops all comments. Since then the editor keeps
+  comment lines and lines of unknown kinds (11.1), so a mark can outlive an edit made by an editor that keeps but does not yet
+  maintain it; the "trust on load" rules below are what make that safe (a mark that does not reconcile is dropped).
 - On export and on publish the `#ob` lines are stripped. They are editor records only.
 - A test checks that every generated graph, as exported, passes the content check as released.
 
@@ -750,23 +751,27 @@ Built on Linux, Release, and run there. Not run on Windows; the editor program i
   different fingerprint. (The fingerprint still does not cover variables; the test compares them beside it.)
 - **Not done in Stage 0:** the failing test for Action List score against scene score, and the claim on #422.
 
-**Stage 1, file safety. This is where the build differs from section 6.1, and the difference is not settled.**
+**Stage 1, file safety. What the editor writes follows section 6.1: only comment lines.**
 
-- Section 6.1 keeps the record in `#ob` comment lines and drops "the editor keeps unknown lines". What was asked for and built
-  instead: four **layout-only line kinds**, `format`, `ids`, `section`, `own`, read and skipped exactly like `pos`, `comment` and
-  `knot` by the game's parser (no warning), by the editor's checker key (`VsCheckKey`) and by the content check; and the editor now
-  **keeps every line of a kind it does not maintain** and writes it back unchanged, after the knots, in file order
-  (`VsEditGraph::keptLines`). One list says what the kinds are (`okay::vs::IsLayoutLineKind` / `IsGraphLineKind`,
-  `VsTypes.hpp`); the parser and the content check both read it, so they cannot drift apart again.
-- **The cost 6.1 warned about is real and stays:** a player released before this change refuses a downloaded graph that has any of
-  the four kinds (its content check does not know them), and an editor from before this change drops them on save. To keep that
-  small, **the editor writes an `ids` line only when it carries information** (the next id is more than "highest id + 1", that is,
-  after the highest blocks were deleted). A graph that never had its last block deleted saves exactly as before. Nothing writes
-  `format`, `section` or `own` yet. Before anything does, either the lines are stripped on export and publish (as 6.1 says for
-  `#ob`) or 6.1 is rewritten; that choice is open.
-- **Ids are never reused across a save.** `ids <n>` is the id the next block gets; on load the next id is the larger of that and
-  "highest id + 1". Undo and redo are text snapshots, so the value comes back with them. An `ids` line of any other shape is not
-  ours and is kept as it is.
+- **The editor never writes a line kind a released player refuses.** Its one record so far, the id high-water mark, is the
+  comment line `#ob ids <n>`, right after the first line. A game or a player's content check from before this change skips it as
+  a comment: no warning, no refusal. A test checks that a graph saved after "add a block, delete it, save" holds only the old
+  line kinds plus comments, and that the game loads it with no warning. (6.1 sketches one first line, `#ob 1 ids 57 s 4`; the
+  version and the section mark join it when something writes sections. Today the line is `#ob ids <n>` alone.)
+- **The record is written only when it carries information** (the next id is more than "highest id + 1", that is, after the
+  highest blocks were deleted). A graph that never had its last block deleted saves exactly as before.
+- **Ids are never reused across a save.** On load the next id is the larger of the record and "highest id + 1". Undo and redo
+  are text snapshots, so the value comes back with them. A `#ob ids` line of any other shape is kept as a comment, not read.
+- **The editor now keeps comment lines**, which it used to drop on load: every `#` line except its own first line and its own
+  `#ob ids` line is kept as read and written back after everything else, in file order (`VsEditGraph::keptLines`). So `#ob`
+  records survive this editor even before it maintains them, and a person's notes in a file survive a save (they move to the
+  end of the file on the first save, then stay put). An editor from before this change still drops them, as 6.1 says; that is
+  the safe direction. Lines of a kind the editor does not know are kept the same way.
+- **Read, not written: four layout-only line kinds**, `format`, `ids`, `section`, `own`. The game's parser (no warning), the
+  editor's checker key (`VsCheckKey`) and the content check skip them exactly like `pos`, `comment` and `knot`, and the editor
+  reads `ids <n>` as the same record (and saves it as the comment). This costs nothing and lets a later release switch to line
+  kinds once no player from before this change is in use. One list says what the kinds are (`okay::vs::IsLayoutLineKind` /
+  `IsGraphLineKind`, `VsTypes.hpp`); the parser and the content check both read it, so they cannot drift apart again.
 - **`nodelib` and the content check.** The check's list really had no `nodelib` (audit 1.2), so a downloaded graph with custom
   blocks is refused. It was **left refused, on purpose, with a test**: a `nodelib` line makes the loader read a script by path,
   custom-block scripts can be Lua or C#, and those files do not go through the content check. Whether to allow it is a security
@@ -775,10 +780,12 @@ Built on Linux, Release, and run there. Not run on Windows; the editor program i
   edits through `vs.*` commands), so it keeps unknown lines exactly as the desktop model does. Nothing was changed there.
 - **A side effect to know:** a line of a kind nobody knows used to vanish at the first save. It now stays, so the game's "ignoring
   unknown line" warning for it repeats on every load until someone removes the line.
-- **Not done in Stage 1:** block names (owner decision 2), stripping on export and publish, anything that writes `section` or `own`.
-- Tests: `vs_saved_graphs` (every repository graph, recipe and template saves, loads and saves as the same text, with no unknown
-  line), `vs_editor_model` (a file with the four kinds and unknown lines round-trips byte for byte, through the loading-bar loader
-  too; the game runs it with no warning for the four kinds; ids), `content_validators`, `vs_types` (the three codes).
+- **Not done in Stage 1:** block names (owner decision 2), stripping `#ob` lines on export and publish, anything that writes
+  section, node, wire, var or frame records.
+- Tests: `vs_saved_graphs` (every repository graph, recipe and template saves, loads and saves as the same text; the only lines
+  kept are comments), `vs_editor_model` (a file with comments, `#ob` records, the four kinds and unknown lines round-trips byte
+  for byte, through the loading-bar loader too; the game runs it with no warning for the four kinds; ids; the saved text has
+  only old line kinds and comments), `content_validators`, `vs_easy_ops`, `vs_types` (the three codes).
 
 **What the owner's request does not get until when.** A page to click: Stage 6. Functions made automatically: Stage 3.
 "Thousands of graphs": Stage 5. General-purpose logic and the larger areas: Stage 8. Developer-made rules: Stage 9.

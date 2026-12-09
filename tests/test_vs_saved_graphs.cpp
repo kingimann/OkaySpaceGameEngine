@@ -25,7 +25,7 @@ using namespace okay::editor::vsed;
 namespace fs = std::filesystem;
 
 namespace {
-int g_keepChecked = 0;
+int g_keepChecked = 0, g_commentsKept = 0;
 // What the editor does to a graph's text: load, save, load, save. The second save must equal the first (nothing is lost or
 // reordered by a round trip), no line is of an unknown kind, no `ids` line appears where none is needed, and no wire names a pin
 // its block does not have.
@@ -37,9 +37,14 @@ void CheckKeeps(const std::string& what, const std::string& text, const std::str
     const bool same = again.toText() == once;
     CHECK(same);
     if (!same) std::printf("  %s: saving twice gives different text\n", what.c_str());
-    CHECK(g.keptLines.empty());
-    for (const std::string& l : g.keptLines) std::printf("  %s: a line of a kind the editor does not know: %s\n", what.c_str(), l.c_str());
-    CHECK(g.idsLineValue() == 0 && once.find("\nids ") == std::string::npos);
+    for (const std::string& l : g.keptLines) {   // comments are kept; nothing else in these files is unknown to the editor
+        const std::size_t first = l.find_first_not_of(" \t");
+        const bool comment = first != std::string::npos && l[first] == '#';
+        CHECK(comment);
+        if (!comment) std::printf("  %s: a line of a kind the editor does not know: %s\n", what.c_str(), l.c_str());
+        else ++g_commentsKept;
+    }
+    CHECK(g.idsLineValue() == 0 && once.find("#ob ids") == std::string::npos && once.find("\nids ") == std::string::npos);
     for (const std::string& t : {text, once})
         for (const okay::vs::VsIssue& is : okay::vs::ValidateGraphText(t, path.empty() ? std::string() : fs::path(path).parent_path().string())) {
             const bool pinGone = is.code == "wire.input.missing" || is.code == "wire.output.missing" || is.code == "flow.exit.missing";
@@ -113,7 +118,7 @@ int main() {
     for (const VsRecipe& r : VsRecipes()) CheckKeeps(std::string("recipe ") + r.name, r.graph, "");
     for (const VsExtraRecipe& r : VsExtraRecipes()) CheckKeeps(std::string("recipe ") + r.name, r.text, "");
     for (const VsTemplate& t : VsTemplates()) CheckKeeps(std::string("template ") + t.name, t.graph, "");
-    std::printf("  save, load, save gives the same text: %d graph files, %d recipes and templates\n", files, g_keepChecked - files);
+    std::printf("  save, load, save gives the same text: %d graph files, %d recipes and templates; %d comment lines kept\n", files, g_keepChecked - files, g_commentsKept);
     // The missing-pin warnings count value pins from the engine's pin-type table; the editor draws pins from its own list. If the two
     // disagreed about how many pins a block has, a wire the editor let someone make would get a warning.
     int disagree = 0;

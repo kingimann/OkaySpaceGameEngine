@@ -977,7 +977,7 @@ int main() {
         g.linkData(pr, 1, k, 0);
         g.comments.push_back({16, 8, 300, 90, "says hi", 1});
         const std::string base = g.toText();
-        CHECK(base.find("\nids ") == std::string::npos);   // no `ids` line while "highest id + 1" is right
+        CHECK(base.find("ids ") == std::string::npos);   // no id record while "highest id + 1" is right
         // ...with OkayBuilder's four layout-only kinds and lines from an editor that does not exist yet, after it.
         const std::string extra =
             "format 1\n"
@@ -985,12 +985,15 @@ int main() {
             "own node 2 s1 add live \"{slot:score.total}\" \"Amount=1\"\n"
             "own wire s1 x touch 0 add live\n"
             "hologram 3 \"a # is text here\"   spaced   out\n"
-            "ids 9 and more words\n";   // not the shape this editor writes: kept as it is, not read
+            "ids 9 and more words\n"    // not the shape this editor reads: kept as it is
+            "# a note someone typed into the file\n"
+            "   #ob section s1 okay.core/pickup.score 1 \"points=1\" parts Trigger\n"   // OkayBuilder's records are comments (6.1)
+            "#ob ids not a number\n";
         const std::string head = "# OkayVS graph (edited in the Visual Script editor)\n";
         CHECK(base.compare(0, head.size(), head) == 0);
-        const std::string file = head + "ids 40\n" + base.substr(head.size()) + extra;
+        const std::string file = head + "#ob ids 40\n" + base.substr(head.size()) + extra;
         VsEditGraph a; a.fromText(file);
-        CHECK(a.keptLines.size() == 6);
+        CHECK(a.keptLines.size() == 9);
         CHECK(a.nextId == 40);
         const std::string saved = a.toText();
         CHECK(saved == file);                                // byte for byte
@@ -1026,7 +1029,7 @@ int main() {
         // The checker's key leaves the four layout-only kinds out (changing one does not re-run the checker); a line of an
         // unknown kind stays in it.
         const std::string key = VsCheckKey(file);
-        for (const char* gone : {"format 1", "section s1", "own node", "own wire", "ids 40", "ids 9", "pos ", "comment "})
+        for (const char* gone : {"format 1", "\nsection s1", "own node", "own wire", "\nids 9", "pos ", "comment "})
             CHECK(key.find(gone) == std::string::npos);
         CHECK(key.find("hologram 3") != std::string::npos && key.find("node 2 Print") != std::string::npos);
         for (const char* kind : {"pos", "comment", "knot", "format", "ids", "section", "own"}) CHECK(okay::vs::IsLayoutLineKind(kind) && okay::vs::IsGraphLineKind(kind));
@@ -1064,20 +1067,46 @@ int main() {
         d.removeNode(n3);
         CHECK(d.idsLineValue() == 4);
         const std::string afterDelete = d.toText();
-        CHECK(afterDelete.find("\nids 4\n") != std::string::npos);
+        CHECK(afterDelete.find("\n#ob ids 4\n") != std::string::npos);
+        // What the editor saved has only the line kinds a game and a player's content check knew before the record existed,
+        // plus comments: the record is a comment, so a released player does not refuse the graph and an old game does not warn.
+        {
+            std::istringstream lines(afterDelete); std::string l; int comments = 0;
+            while (std::getline(lines, l)) {
+                if (l.empty()) continue;
+                if (l[0] == '#') { ++comments; continue; }
+                const std::string kind = l.substr(0, l.find(' '));
+                bool old = false;
+                for (const char* k : {"node", "exec", "data", "entry", "default", "var", "struct", "decl", "pos", "comment", "knot"}) old = old || kind == k;
+                CHECK(old);
+                if (!old) std::printf("  a line of a new kind was written: %s\n", l.c_str());
+            }
+            CHECK(comments == 2);   // the first line and the id record
+            std::vector<std::string> warnings;
+            auto was = Log::sink;
+            Log::sink = [&](Log::Level lv, const std::string& m) { if (lv == Log::Level::Warning || lv == Log::Level::Error) warnings.push_back(m); };
+            std::string err;
+            CHECK(okay::vs::NodeGraph::Parse(afterDelete, &err) != nullptr);
+            Log::sink = was;
+            CHECK(warnings.empty());
+        }
         VsEditGraph e; e.fromText(afterDelete);
         CHECK(e.nextId == 4);
         CHECK(e.add("Print", 400, 0) == 4);                  // not 3 again
-        CHECK(e.toText().find("\nids ") == std::string::npos);   // 4 is the highest again: the line is not needed
+        CHECK(e.toText().find("ids ") == std::string::npos);   // 4 is the highest again: the record is not needed
         CHECK(e.toText().find("node 4 Print") != std::string::npos);
         // A stored value lower than the blocks in the file cannot bring an id back; the highest id + 1 wins.
-        VsEditGraph f; f.fromText("ids 2\nnode 5 OnStart\nnode 9 Print\n");
+        VsEditGraph f; f.fromText("#ob ids 2\nnode 5 OnStart\nnode 9 Print\n");
         CHECK(f.nextId == 10 && f.keptLines.empty());
+        // The record is also read as a line kind (`ids <n>`), which the game and the content check skip; it is saved as the comment.
+        VsEditGraph asKind; asKind.fromText("ids 40\nnode 1 OnStart\n");
+        CHECK(asKind.nextId == 40 && asKind.keptLines.empty());
+        CHECK(asKind.toText().find("\n#ob ids 40\n") != std::string::npos && asKind.toText().find("\nids ") == std::string::npos);
         // Two lines: the higher one. Zero, a negative number or no number is not an `ids` line this editor wrote: kept.
-        VsEditGraph h; h.fromText("ids 30\nids 12\nnode 1 OnStart\n");
+        VsEditGraph h; h.fromText("#ob ids 30\nids 12\n#ob ids 7\nnode 1 OnStart\n");
         CHECK(h.nextId == 30 && h.keptLines.empty());
-        VsEditGraph bad; bad.fromText("ids 0\nids -4\nids\nids many\nnode 1 OnStart\n");
-        CHECK(bad.nextId == 2 && bad.keptLines.size() == 4);
+        VsEditGraph bad; bad.fromText("ids 0\nids -4\nids\nids many\n#ob ids 0\n#ob ids 5 6\nnode 1 OnStart\n");
+        CHECK(bad.nextId == 2 && bad.keptLines.size() == 6);
         // Deleting a block in the middle needs no line.
         VsEditGraph mid; mid.add("OnStart", 0, 0); const int m2 = mid.add("Print", 0, 0); mid.add("Print", 0, 0);
         mid.removeNode(m2);

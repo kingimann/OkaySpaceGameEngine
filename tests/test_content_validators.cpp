@@ -72,6 +72,9 @@ int main() {
         // The lines only an editor reads are part of a graph: positions and frames, and OkayBuilder's records (format, ids, section, own).
         e.path = "s/layout.okayvs"; CHECK(ValidateContentFile(e, write("layout.okayvs", goodGraph + "pos 1 40 40\ncomment 0 0 300 90 1 \"a note\"\nformat 1\nids 12\n"
                                                                                                     "section s1 okay.core/pickup.score 1 \"points=1\" parts Trigger\nown node 1 s1 start live\n")).empty());
+        // What the editor writes for its own records is a comment (`#ob ...`), which this check always skipped: a player from before
+        // the records existed accepts the graph too.
+        e.path = "s/marks.okayvs";  CHECK(ValidateContentFile(e, write("marks.okayvs", "# OkayVS graph (edited in the Visual Script editor)\n#ob ids 12\n" + goodGraph + "#ob section s1 x 1\n")).empty());
         // A graph that names a custom-node script (`nodelib`) is refused, as it always was: the line makes the loader read a script by
         // path, and Lua and C# node scripts are not checked here. (Found 2026-12-09: the old list had simply never had the kind.)
         e.path = "s/lib.okayvs";    CHECK(!ValidateContentFile(e, write("lib.okayvs", "nodelib \"my_nodes.okayscript\"\n" + goodGraph)).empty());

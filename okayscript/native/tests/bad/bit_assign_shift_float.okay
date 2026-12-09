@@ -1,0 +1,6 @@
+module bad
+
+function main() {
+    int a = 1
+    a >>= 1.5
+}

@@ -412,6 +412,7 @@ struct LoopLabels {
     std::string breakTo;
     std::string continueTo;  // empty for a switch: `continue` goes on to the loop around it
     std::size_t owned = 0;   // the owned values from before the loop: `break` and `continue` clean up the rest
+    std::string name;        // the loop's name (`rows: for ..`, design note 116.2), or empty
 };
 
 // A value the function owns and must clean up (design note 3.1 rule 1): a variable that needs cleanup, an `own`
@@ -1361,8 +1362,8 @@ private:
     std::vector<LoopLabels> loops_;
     std::vector<Owned> owned_;
     std::vector<int> flagOf_;  // per variable: its drop flag (a Local), or -1
-    void PushLoop(const std::string& breakTo, const std::string& continueTo) {
-        loops_.push_back(LoopLabels{breakTo, continueTo, owned_.size()});
+    void PushLoop(const std::string& breakTo, const std::string& continueTo, const std::string& name = std::string()) {
+        loops_.push_back(LoopLabels{breakTo, continueTo, owned_.size(), name});
     }
 
     // ---- emitting
@@ -1761,8 +1762,8 @@ private:
         return R(Load(addr, Width(t), Unsigned(t)));
     }
     // The body of a loop whose `break` goes to `end` and `continue` to `step`; ends by starting the `step` block.
-    void LoopBody(const Stmt& body, const std::string& end, const std::string& step) {
-        PushLoop(end, step);
+    void LoopBody(const Stmt& body, const std::string& end, const std::string& step, const std::string& name) {
+        PushLoop(end, step, name);
         Statement(body);
         loops_.pop_back();
         Jump(step);
@@ -3037,7 +3038,7 @@ private:
             SetVar(static_cast<std::size_t>(s.var), LoadOrAddress(R(Bin(Op::Add, base, Scaled(R(idx), item->size))), item));
         }
         if (s.idxVar >= 0) SetVar(static_cast<std::size_t>(s.idxVar), R(idx));
-        LoopBody(*s.loop, end, step);
+        LoopBody(*s.loop, end, step, s.label);
         MovTo(idx, R(Bin(Op::Add, R(idx), I(1))));
         Jump(cond);
         StartBlock(end);
@@ -3070,6 +3071,7 @@ private:
         switch (s.kind) {
         case StmtKind::TypeChoice:  // the checker put the chosen block in its place (round E2): never reached
         case StmtKind::FieldLoop:   // the checker put its copies in its place (round E3): never reached
+        case StmtKind::ConstAssert:  // checked while compiling (design note 116.4): no code
             return;
         case StmtKind::Block:
         case StmtKind::Unsafe: Stmts(s); return;
@@ -3225,7 +3227,7 @@ private:
                 bool first = true;
                 CondBranch(*s.expr, body, exit, first);
                 StartBlock(body);
-                PushLoop(exit, step);
+                PushLoop(exit, step, s.label);
                 Statement(*s.loop);
                 loops_.pop_back();
                 Jump(step);
@@ -3244,7 +3246,7 @@ private:
             CleanTo(mark, true);
             Branch(c, body, end);
             StartBlock(body);
-            PushLoop(end, cond);
+            PushLoop(end, cond, s.label);
             Statement(*s.loop);
             loops_.pop_back();
             Jump(cond);
@@ -3255,7 +3257,7 @@ private:
             std::string body = NewLabel(), cond = NewLabel(), end = NewLabel();
             Jump(body);
             StartBlock(body);
-            PushLoop(end, cond);
+            PushLoop(end, cond, s.label);
             Statement(*s.loop);
             loops_.pop_back();
             Jump(cond);
@@ -3282,7 +3284,7 @@ private:
                 Jump(body);
             }
             StartBlock(body);
-            PushLoop(end, step);
+            PushLoop(end, step, s.label);
             Statement(*s.loop);
             loops_.pop_back();
             Jump(step);
@@ -3338,7 +3340,7 @@ private:
                 } else {
                     SetVar(static_cast<std::size_t>(s.var), LoadOrAddress(at, si.targs[1]));
                 }
-                LoopBody(*s.loop, end, step);
+                LoopBody(*s.loop, end, step, s.label);
                 MovTo(idx, R(Bin(Op::Add, R(idx), I(1))));
                 Jump(cond);
                 StartBlock(end);
@@ -3367,7 +3369,7 @@ private:
                 MovTo(adv, R(Emit(call).dst));
                 SetVar(item, R(Load(R(slot), 4, true)));
                 if (s.idxVar >= 0) SetVar(static_cast<std::size_t>(s.idxVar), R(idx));
-                LoopBody(*s.loop, end, step);
+                LoopBody(*s.loop, end, step, s.label);
                 MovTo(idx, R(Bin(Op::Add, R(idx), R(adv))));
                 Jump(cond);
                 StartBlock(end);
@@ -3378,23 +3380,19 @@ private:
         }
         case StmtKind::Break:
         case StmtKind::Continue: {
-            std::string to;
+            // The loop (or, for a plain `break`, the switch) this leaves: the innermost, or the one of that name
+            // (design note 116.2; the checker made sure there is one). A named one may be several loops out: all that
+            // the loops in between own, and their `defer`s, end here too, the innermost first (owned_ is in that order).
+            std::size_t at = loops_.size();
             for (std::size_t i = loops_.size(); i-- > 0;) {
-                if (s.kind == StmtKind::Break) {
-                    to = loops_[i].breakTo;
-                    break;
-                }
-                if (!loops_[i].continueTo.empty()) {
-                    to = loops_[i].continueTo;
+                if (!s.label.empty() ? loops_[i].name == s.label
+                                     : (s.kind == StmtKind::Break || !loops_[i].continueTo.empty())) {
+                    at = i;
                     break;
                 }
             }
-            for (std::size_t i = loops_.size(); i-- > 0;) {
-                if (s.kind == StmtKind::Break || !loops_[i].continueTo.empty()) {
-                    CleanTo(loops_[i].owned, false);  // what the body owns ends here; the loop's own values stay
-                    break;
-                }
-            }
+            const std::string to = s.kind == StmtKind::Break ? loops_[at].breakTo : loops_[at].continueTo;
+            CleanTo(loops_[at].owned, false);  // what the body owns ends here; the loop's own values stay
             Jump(to);
             StartBlock(NewLabel());  // anything after it is never run
             return;
@@ -3631,6 +3629,95 @@ private:
         }
         if (op == "<<") return Fit(Bin(Op::Shl, a, b), t);
         return R(Bin(Op::Shr, a, b, false, !uns));  // >>: arithmetic for signed values, logical for unsigned
+    }
+
+    // One Op::Bit instruction (tools/okaycodegen/ir/ir.hpp): a bit count, a byte swap or a rotate.
+    int BitInst(Inst::BitOp k, Operand a, Operand b = Operand(), int width = 8) {
+        Inst in;
+        in.op = Op::Bit;
+        in.extra = okaycodegen::makeBitExtra(k, width);
+        in.dst = NewReg();
+        in.a = a;
+        in.b = b;
+        return Emit(in).dst;
+    }
+    // math.CountOnes, LeadingZeros, TrailingZeros, SwapBytes, RotateLeft, RotateRight (design note 116.7). Op::Bit works
+    // on 64 bits (and rotates 32); a narrower value is first made a plain 64-bit number of its bits (zero-extended),
+    // and the counts corrected for the width:
+    //   leading zeros of w bits  = those of the 64-bit number, less the 64 - w it gained
+    //   trailing zeros of w bits = those of the number with bit w set, so 0 gives w
+    //   bytes swapped            = the 64-bit swap, moved down from the top
+    //   8 and 16 bit rotates     = two shifts and an OR on the zero-extended value (the count mod the width)
+    Operand BitFunction(const Expr& e) {
+        const Type* t = e.kids[1]->ty;
+        Operand x = Value(*e.kids[1]);
+        Operand n = e.kids.size() > 2 ? Value(*e.kids[2]) : Operand();
+        pos_ = SrcPos{F.file, e.line, e.col};
+        const int w = t->size, bits = w * 8;
+        const bool wide = w == 8;
+        auto zext = [&]() { return wide ? x : R(Mov(x, w, true)); };
+        switch (e.builtin) {
+        case kCountOnes: return R(BitInst(Inst::BitOp::Popcnt, zext()));
+        case kLeadingZeros: {
+            int c = BitInst(Inst::BitOp::Clz, zext());
+            return wide ? R(c) : R(Bin(Op::Sub, R(c), I(64 - bits)));
+        }
+        case kTrailingZeros:
+            if (wide) return R(BitInst(Inst::BitOp::Ctz, x));
+            return R(BitInst(Inst::BitOp::Ctz, R(Bin(Op::Or, zext(), I(std::int64_t{1} << bits)))));
+        case kSwapBytes: {
+            if (w == 1) return x;
+            int s = BitInst(Inst::BitOp::Bswap, x);
+            if (wide) return R(s);
+            return Fit(Bin(Op::Shr, R(s), I(64 - bits)), t);
+        }
+        default: break;
+        }
+        const bool left = e.builtin == kRotateLeft;
+        if (w >= 4) {
+            int r = BitInst(left ? Inst::BitOp::Rotl : Inst::BitOp::Rotr, w == 4 ? zext() : x, n, w);
+            return w == 4 ? Fit(r, t) : R(r);
+        }
+        Operand z = zext();
+        int by = Bin(Op::And, n, I(bits - 1));
+        int back = Bin(Op::And, R(Bin(Op::Sub, I(bits), R(by))), I(bits - 1));
+        int hi = Bin(left ? Op::Shl : Op::Shr, z, R(by));
+        int lo = Bin(left ? Op::Shr : Op::Shl, z, R(back));
+        return Fit(Bin(Op::Or, R(hi), R(lo)), t);
+    }
+
+    // math.AddOverflows(a, b) and the like (design note 116.5): 1 when the exact result is no value of the operands'
+    // type. Under 8 bytes both operands are exact in 64 bits, so is the result, and it fits when cutting it back to
+    // the type changes nothing. For 8 bytes the code generator reads the flags of the operation itself (Op::Bit:
+    // overflow for signed, carry for unsigned; x86-64 SETO/SETC, AArch64 CSET VS/CS). A division has no result for a
+    // zero divisor and for the smallest signed value by -1.
+    Operand IntOverflows(const Expr& e) {
+        const Type* t = e.kids[1]->ty;
+        Operand a = Value(*e.kids[1]);
+        Operand b = Value(*e.kids[2]);
+        pos_ = SrcPos{F.file, e.line, e.col};
+        const bool uns = !t->isSigned;
+        if (e.builtin == kDivOverflows) {
+            int zero = Bin(Op::Ceq, b, I(0));
+            if (uns) return R(zero);
+            const std::int64_t lowest = t->size == 8 ? INT64_MIN : -(std::int64_t{1} << (t->size * 8 - 1));
+            int both = Bin(Op::And, R(Bin(Op::Ceq, b, I(-1))), R(Bin(Op::Ceq, a, I(lowest))));
+            return R(Bin(Op::Or, R(zero), R(both)));
+        }
+        const Op op = e.builtin == kAddOverflows ? Op::Add : e.builtin == kSubOverflows ? Op::Sub : Op::Mul;
+        if (t->size < 8) {
+            int r = Bin(op, a, b);
+            return R(Bin(Op::Cne, R(Mov(R(r), t->size, uns)), R(r)));
+        }
+        Inst in;
+        in.op = Op::Bit;
+        in.extra = okaycodegen::makeBitExtra(e.builtin == kAddOverflows ? Inst::BitOp::AddOv
+                                             : e.builtin == kSubOverflows ? Inst::BitOp::SubOv : Inst::BitOp::MulOv);
+        in.uns = uns;
+        in.dst = NewReg();
+        in.a = a;
+        in.b = b;
+        return R(Emit(in).dst);
     }
 
     // + - * with the overflow panic of a debug build.
@@ -4302,6 +4389,16 @@ private:
         const Expr& r = *e.kids[1];
         const std::string& op = e.op;
         if (e.builtin == kVecOp) return VecCall(e);
+        if (e.builtin == kPtrDiff) {
+            // `q - p` (design note 116.6): the bytes between them over the element's size (a signed division: the
+            // optimizer makes it a shift for a power of two; the bytes are a whole number of elements)
+            Operand a = Value(l);
+            Operand b = Value(r);
+            pos_ = SrcPos{F.file, e.line, e.col};
+            const int size = l.ty->elem->size;
+            int bytes = Bin(Op::Sub, a, b);
+            return size == 1 ? R(bytes) : R(Bin(Op::Div, R(bytes), I(size)));
+        }
         if (op == "&&" || op == "||") {
             int res = NewReg();
             Operand a = Value(l);
@@ -4630,6 +4727,8 @@ private:
             if (opt_.objectFile) return I(0);  // no trace table in an object (core.okay's PanicSite checks)
             return R(SymAddr(okaycodegen::kTraceGlobal));
         }
+        if (e.builtin >= kAddOverflows && e.builtin <= kDivOverflows) return IntOverflows(e);
+        if (e.builtin >= kCountOnes && e.builtin <= kSwapBytes) return BitFunction(e);
         if (e.builtin == kMathSqrt || e.builtin == kMathFloor) {
             Operand v = Value(*e.kids[1]);
             const int w = e.kids[1]->ty->size;

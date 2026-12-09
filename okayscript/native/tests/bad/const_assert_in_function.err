@@ -1,0 +1,1 @@
+bad/const_assert_in_function.okay:9:18: error OS2262: const assert failed: Header is 5 bytes in the file format

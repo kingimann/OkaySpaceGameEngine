@@ -446,6 +446,47 @@ def main():
     r = rename("doubled = n", "2x")
     check("rename: not a name is refused", r and "not a name" in r.get("error", {}).get("message", ""), r)
 
+    # Syntax of design note 116: a loop's name (hover, and definition from `break name` / `continue name`), the bit
+    # assignments.
+    news = text_of("newsyntax.okay")
+    nu = uri_of("newsyntax.okay")
+    s.notify("textDocument/didOpen", {"textDocument": {"uri": nu, "languageId": "okayscript", "version": 1, "text": news}})
+    d = s.diagnostics(nu)
+    check("new syntax file: no diagnostics", d == [], d)
+    h = hover_text(s.request("textDocument/hover", {"textDocument": {"uri": nu}, "position": pos(news, "rows", 2)}))
+    check("hover: a loop's name in `break`", "rows: loop" in h, h)
+    for nth, what in ((1, "continue"), (2, "break")):
+        r = s.request("textDocument/definition", {"textDocument": {"uri": nu}, "position": pos(news, "rows", nth)})
+        loc = (r or {}).get("result") or {}
+        check("definition: `%s rows` goes to the loop's name" % what,
+              loc.get("range", {}).get("start") == pos(news, "rows"), r)
+    h = hover_text(s.request("textDocument/hover", {"textDocument": {"uri": nu}, "position": pos(news, "at <<=")}))
+    check("hover: the place of a bit assignment", "int at" in h, h)
+    h = hover_text(s.request("textDocument/hover", {"textDocument": {"uri": nu}, "position": pos(news, "Id n")}))
+    check("hover: a type alias where it is used", "type Id = unsigned long" in h, h)
+    h = hover_text(s.request("textDocument/hover", {"textDocument": {"uri": nu}, "position": pos(news, "Many<Id> seen")}))
+    check("hover: a generic type alias", "type Many<T> = c.List<T>" in h, h)
+    r = s.request("textDocument/definition", {"textDocument": {"uri": nu}, "position": pos(news, "Id n")})
+    loc = (r or {}).get("result") or {}
+    check("definition: a type alias", loc.get("range", {}).get("start") == pos(news, "Id = "), r)
+    r = s.request("textDocument/documentSymbol", {"textDocument": {"uri": nu}})
+    names = {x["name"]: x for x in (r or {}).get("result") or []}
+    check("symbols: type aliases", names.get("Id", {}).get("detail") == "type Id = unsigned long"
+          and names.get("Many", {}).get("kind") == 26, names)
+    h = hover_text(s.request("textDocument/hover", {"textDocument": {"uri": nu}, "position": pos(news, "WIDTH % 4")}))
+    check("hover: a constant inside `const assert`", "WIDTH" in h, h)
+    wrong = news.replace("WIDTH = 8", "WIDTH = 6")
+    s.notify("textDocument/didChange", {"textDocument": {"uri": nu, "version": 2}, "contentChanges": [{"text": wrong}]})
+    d = s.diagnostics(nu)
+    check("a `const assert` that fails: diagnostic", d and len(d) == 1
+          and d[0]["message"] == "const assert failed: WIDTH is a multiple of 4", d)
+    wrong = news.replace("break rows", "break cols")
+    s.notify("textDocument/didChange", {"textDocument": {"uri": nu, "version": 3}, "contentChanges": [{"text": wrong}]})
+    d = s.diagnostics(nu)
+    check("a `break` of an unknown loop name: diagnostic", d and len(d) == 1 and "named `cols`" in d[0]["message"]
+          and d[0]["range"]["start"] == pos(wrong, "cols"), d)
+    s.notify("textDocument/didClose", {"textDocument": {"uri": nu}})
+    s.diagnostics(nu)
     # ---- Design note 117: several diagnostics per file, warnings, "did you mean" and its quick fix, incremental sync,
     # a module file checked as a module, hover in a file that has a mistake and on library functions, references,
     # highlights, signature help and workspace symbols. The documents are only open in the editor (not on disk).

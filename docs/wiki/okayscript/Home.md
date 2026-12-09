@@ -91,7 +91,7 @@ the language yet", or a syntax error), so nothing silently half-works. Checked a
 - In compiled programs: `const` type parameters (`struct Buf<const unsigned long N>`), number suffixes (`5L`,
   OS2011), `a ? b : c` (write `if (c) a else b`), named arguments,
   properties with `get`/`set`, `private`/`protected` on members, `[1, 2]` as a `List` literal (it is an array), a
-  generic function used as a value (OS2011), `ptr<void>`.
+  generic function used as a value (OS2011).
 - `async` methods (OS2201), `await` inside a larger expression (OS2203), and awaiting a socket or a file from `async`
   code (stage 14).
 - TLS (encrypted network connections), buffered `okay.io`, a test runner, a formatter, a debugger command, a package

@@ -1,0 +1,9 @@
+module bad
+
+function main() {
+    rows: for y in 0..3 {
+        rows: for x in 0..3 {
+            if (x == y) break rows
+        }
+    }
+}

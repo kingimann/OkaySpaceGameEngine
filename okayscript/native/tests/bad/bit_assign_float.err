@@ -1,0 +1,1 @@
+bad/bit_assign_float.okay:5:5: error OS2012: `&=` needs an integer, found double

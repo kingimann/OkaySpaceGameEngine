@@ -221,6 +221,10 @@ program. Codes not in this list are not used.
 | OS2225 to OS2229 | not used: kept free for events (the compiler's source names the range OS2220 to OS2229 for them, and only OS2220 to OS2224 exist) | none |
 | OS2240 | a generic function that calls itself with a type nested one level deeper each time (it would be made for ever more types; design note 112) | `` `Deep` would be made for a type nested more than 32 levels deep (Deep<int> -> Deep<W<int>> -> ...) `` |
 | OS2250 | a constructor reads a field that has no value yet, uses `this` before then, or does not set it on every path | `` `file` is used before the constructor sets it: it cannot start as zeros ... `` |
+| OS2260 | a loop name that is wrong: no loop of that name around a `break name` / `continue name`, two nested loops with one name, or a name before something that is not a loop | ``no loop around this `break` is named `cols` (a loop is named with `cols: for ..` before it)``; ``a loop around this one is already named `rows`: give this loop another name``; `` `block:` names a loop: `for`, `foreach`, `while`, `do` or `repeat` comes after it, found 'if'`` |
+| OS2261 | a type alias that cannot be: it names itself, has the name of a type of the language, is written inside a function, or gives its parameter a constraint | ``the type alias `A` names itself (A -> B -> A): an alias is another name for a type that exists without it``; `` `int` is a type of the language: give the alias another name``; `a type alias is declared in the module, outside functions` |
+| OS2262 | a `const assert` that is false, or whose condition is not known while compiling | `const assert failed: LIMIT must be a multiple of 8`; `const assert failed: Small takes values of at most 8 bytes (in Small<Big>)`; `` `const assert` is checked while compiling, and `n` is a variable: its value is only known when the program runs (use constants, or `if` and `panic`)`` |
+| OS2263 | something done through a `ptr<void>` that needs the pointed-at type: `*p`, `p[i]`, `p[a..b]`, `p + n`, `q - p` | ``reading or writing through it (`*p`) needs to know what the pointer points at, and a `ptr<void>` does not say: convert it first (`p as ptr<T>`)`` |
 
 ## Warnings
 
@@ -355,7 +359,7 @@ Each mistake shows a refused program, the compiler's exact output, and a fixed p
 
 ### OS1002: a syntax error
 
-Often a missing bracket, a `?:` or a C operator OkayScript does not have (`x++` inside an expression, `<<=`, `??=`).
+Often a missing bracket, a `?:` or a C operator OkayScript does not have (`x++` inside an expression, `**`, `??=`).
 
 ```okayscript error=OS1002
 module syntax
@@ -736,7 +740,7 @@ print(v.y)
 ### OS2011: not in the language yet
 
 The feature is planned but not built, or is not part of module files. The message names the stage or the reason.
-Common ones: number suffixes (`5L`, `1.0f`), `ptr<void>`,
+Common ones: number suffixes (`5L`, `1.0f`),
 returning or storing a slice, a method with its own type parameters, `const` type parameters, `extend` of a generic
 type, an interface with more than one base. (`do`-`while`, `extend`, interface default bodies and generic interfaces
 were OS2011 before 2026-12-03; they are in the language now.)

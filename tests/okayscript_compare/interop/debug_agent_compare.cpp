@@ -678,18 +678,21 @@ int main() {
                 c.Push(json::Value::Obj().Set("type", json::Value::Str("thinking")).Set("thinking", json::Value::Str("t")));
                 c.Push(json::Value::Obj().Set("type", json::Value::Str("tool_use")).Set("id", json::Value::Str("toolu_old")).Set("name", json::Value::Str("log_read")));
                 hist.Push(json::Value::Obj().Set("role", json::Value::Str("assistant")).Set("content", c));
+                // The answer to that old tool call, as the next user turn.
+                auto oldResult = [&](json::Value content) {
+                    json::Value tr = json::Value::Obj().Set("type", json::Value::Str("tool_result")).Set("tool_use_id", json::Value::Str("toolu_old"));
+                    tr.Set("content", std::move(content));
+                    hist.Push(json::Value::Obj().Set("role", json::Value::Str("user")).Set("content", json::Value::Arr().Push(tr)));
+                };
                 const uint32_t old = rnd.Below(4);   // 1 and 2: pictures
-                if (old == 0)
-                    hist.Push(json::Value::Obj().Set("role", json::Value::Str("user")).Set("content", json::Value::Arr().Push(
-                        json::Value::Obj().Set("type", json::Value::Str("tool_result")).Set("tool_use_id", json::Value::Str("toolu_old")).Set("content", json::Value::Str(std::string(400, 'r'))))));
+                if (old == 0) oldResult(json::Value::Str(std::string(400, 'r')));
                 if (old == 1 || old == 2) {   // earlier screenshots: more than are kept, so the next finished turn takes the oldest out
                     json::Value inner = json::Value::Arr();
                     inner.Push(json::Value::Obj().Set("type", json::Value::Str("text")).Set("text", json::Value::Str("{\"ok\":true}")));
                     for (int q = 0; q < 5; ++q)
                         inner.Push(json::Value::Obj().Set("type", json::Value::Str("image")).Set("source", json::Value::Obj().Set("type", json::Value::Str("base64"))
                                        .Set("media_type", json::Value::Str("image/png")).Set("data", json::Value::Str("iVBORw0KGgo="))));
-                    hist.Push(json::Value::Obj().Set("role", json::Value::Str("user")).Set("content", json::Value::Arr().Push(
-                        json::Value::Obj().Set("type", json::Value::Str("tool_result")).Set("tool_use_id", json::Value::Str("toolu_old")).Set("content", inner))));
+                    oldResult(inner);
                 }
             }
             const std::string ht = json::Write(hist);

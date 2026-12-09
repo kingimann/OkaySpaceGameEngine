@@ -1,0 +1,4 @@
+panic: this position of the SortedMap holds no key
+  at okay.collections.SortedMap<int,int>.Live (okay/collections.okay:927:17)
+  at okay.collections.SortedMap<int,int>.KeyAt (okay/collections.okay:912:26)
+  at main (panic/sorted_map_position.okay:9:13)

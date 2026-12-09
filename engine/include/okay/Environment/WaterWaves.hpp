@@ -55,6 +55,49 @@ struct Sample {
     float vx = 0.0f, vy = 0.0f, vz = 0.0f;    ///< velocity of the water there, metres per second
 };
 
+/// How the waves' pattern travels as a whole: the one sideways velocity (water-local metres per second of water time)
+/// that best carries the surface's slopes from one moment to the next. The optical-flow constraint ds/dt + v . grad s = 0
+/// over a sum of travelling waves h = sum A_i cos(k_i . x - w_i t + p_i): for each wave the residual's amplitude is
+/// A_i |k_i| (w_i - v . k_i) (its slope times how far v is from the wave's own phase speed along k_i), and with the
+/// phases independent the cross terms average out, so the mean squared residual is sum A_i^2 |k_i|^2 (w_i - v . k_i)^2 / 2.
+/// Its least-squares minimum solves (sum W_i k_i k_i^T) v = sum W_i w_i k_i, W_i = A_i^2 |k_i|^2 (a 2 x 2 system). One wave:
+/// its phase speed w / |k| along it (the system is singular across the wave: the smallest v, nothing sideways), exact.
+/// `coherence` = 1 - the residual left / the residual at v = 0: 1 when one velocity moves the whole pattern (one wave, or
+/// waves of one speed and way), near 0 when it is a mix running every way at once (no single motion fits it).
+/// Our own derivation from the optical-flow constraint (brightness constancy, as Horn and Schunck 1981 state it).
+struct PatternFlow {
+    float vx = 0.0f, vz = 0.0f;   ///< water-local metres per second of water time
+    float coherence = 0.0f;       ///< 0 .. 1: how much of the pattern's change this velocity explains
+};
+class PatternFlowFit {
+public:
+    /// One travelling wave: amplitude (any consistent unit), wave vector, angular frequency.
+    void Add(double amp, double kx, double kz, double omega) {
+        const double W = amp * amp * (kx * kx + kz * kz);
+        if (!(W > 0.0) || !std::isfinite(W)) return;
+        m_a += W * kx * kx; m_b += W * kx * kz; m_d += W * kz * kz;
+        m_bx += W * omega * kx; m_bz += W * omega * kz;
+        m_c += W * omega * omega;
+    }
+    PatternFlow Solve() const {
+        PatternFlow f;
+        if (!(m_c > 0.0)) return f;
+        // A tiny ridge (1e-9 of the trace) makes the one-wave case's singular system give the smallest solution.
+        const double eps = (m_a + m_d) * 1e-9;
+        const double a = m_a + eps, d = m_d + eps, det = a * d - m_b * m_b;
+        if (!(std::fabs(det) > 0.0)) return f;
+        const double vx = (d * m_bx - m_b * m_bz) / det, vz = (a * m_bz - m_b * m_bx) / det;
+        // The residual left: c - 2 v.b + v^T M v.
+        const double res = m_c - 2.0 * (vx * m_bx + vz * m_bz) + (vx * (m_a * vx + m_b * vz) + vz * (m_b * vx + m_d * vz));
+        f.vx = (float)vx; f.vz = (float)vz;
+        f.coherence = (float)std::min(1.0, std::max(0.0, 1.0 - res / m_c));
+        return f;
+    }
+
+private:
+    double m_a = 0, m_b = 0, m_d = 0, m_bx = 0, m_bz = 0, m_c = 0;
+};
+
 class Field {
 public:
     Field() { Build(Params{}); }
@@ -138,6 +181,12 @@ public:
 
     /// Largest height the surface can reach above its rest level (sum of the amplitudes).
     float MaxAmplitude() const { float a = 0.0f; for (int i = 0; i < m_n; ++i) a += m_w[i].A; return a; }
+    /// How the waves' pattern travels as a whole (PatternFlow; OkayRenderer's motion picture moves the water's look by it).
+    PatternFlow Flow() const {
+        PatternFlowFit fit;
+        for (int i = 0; i < m_n; ++i) fit.Add(m_w[i].A, m_w[i].k * m_w[i].dx, m_w[i].k * m_w[i].dz, m_w[i].omega);
+        return fit.Solve();
+    }
 
     /// One of the waves, as Displace adds it (OkayRenderer sums the same waves per pixel: lit.okayshader WATER).
     struct Wave { float A = 0, k = 1, omega = 1, dx = 1, dz = 0, phase = 0, Q = 0; };
@@ -433,6 +482,16 @@ public:
                     out[f] += (std::complex<double>(spec[(std::size_t)f].real(), spec[(std::size_t)f].imag()) * e).real();
             }
     }
+    /// Every wave of this cascade into a PatternFlowFit (a(k) runs along +k at w = sqrt(g |k|)).
+    void AddFlow(PatternFlowFit& fit) const {
+        for (int m = 0; m < m_n; ++m)
+            for (int n = 0; n < m_n; ++n) {
+                const float amp = std::abs(m_a[(std::size_t)m * m_n + n]);
+                if (!(amp > 0.0f)) continue;
+                const float kx = K(n), kz = K(m);
+                fit.Add(amp, kx, kz, std::sqrt(kGravity * std::sqrt(kx * kx + kz * kz)));
+            }
+    }
     /// The `count` strongest waves of this cascade as Gerstner waves (y = A sin(k d.x - w t + phase), the sideways shift
     /// Q = lambda): a(k) e^(i(k.x - w t)) and its conjugate are the travelling wave 2 |a| cos(k.x - w t + arg a).
     int StrongestWaves(int count, Field::Wave* out) const {
@@ -483,6 +542,10 @@ public:
         m_p = p;
         m_c[0].Build(p, 0, kOceanGrid);
         m_c[1].Build(p, 1, kOceanGrid);
+        PatternFlowFit fit;   // once per spectrum (8,192 modes)
+        m_c[0].AddFlow(fit);
+        m_c[1].AddFlow(fit);
+        m_flow = fit.Solve();
     }
     const SpectrumParams& params() const { return m_p; }
     const OceanCascade& Cascade(int i) const { return m_c[i ? 1 : 0]; }
@@ -512,6 +575,8 @@ public:
         return s;
     }
     float Height(float x, float z, float t) const { return At(x, z, t).height; }
+    /// How the whole sea's pattern travels (both cascades' waves; PatternFlow).
+    PatternFlow Flow() const { return m_flow; }
     /// Three standard deviations of cascade 0's height (crests above it are rare).
     float MaxAmplitude() const { return 3.0f * std::sqrt(std::max(m_c[0].Variance(), 0.0f)); }
     /// The Jacobian of the sideways squeeze at a rest point (1 flat, < 1 bunched on a crest, < 0 folded over).
@@ -534,6 +599,7 @@ public:
 private:
     SpectrumParams m_p;
     mutable OceanCascade m_c[2];
+    PatternFlow m_flow;
     void SampleAt(float x0, float z0, float t, float* f) const {
         m_c[0].Evaluate(t);
         m_c[0].Sample(x0, z0, f);

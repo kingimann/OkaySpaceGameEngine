@@ -1,0 +1,23 @@
+// OS3006 (design note 117): a comparison of an unsigned value with a literal 0 that its type already answers. Not
+// reported: the comparisons that can go either way, a signed value, and a generic's copy made for an unsigned type.
+module always_compare
+import okay.math
+
+function AtLeast<T: math.Integer>(T v) -> bool {
+    return v >= 0
+}
+
+function main() {
+    unsigned int u = 3
+    unsigned char b = 4
+    int s = -1
+    if (u >= 0) { print("always") }
+    if (u < 0) { print("never") }
+    if (0 > b) { print("never") }
+    if (0 <= b) { print("always") }
+    if (u > 0) { print("can be") }
+    if (u == 0) { print("can be") }
+    if (s >= 0) { print("can be") }
+    print(AtLeast<unsigned int>(u))
+    if (u >= 0) { print("allowed") }  // allow(OS3006)
+}

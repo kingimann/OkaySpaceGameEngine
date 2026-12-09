@@ -1,0 +1,1 @@
+bad/const_assert_fails.okay:5:14: error OS2262: const assert failed: LIMIT must be a multiple of 8

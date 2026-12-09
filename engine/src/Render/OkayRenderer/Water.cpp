@@ -47,9 +47,14 @@ bool WaterPasses::Init(Device& dev) {
         }
         const std::uint32_t records = (std::uint32_t)(2 * kGpuGrid * kGpuGrid);
         if (ok) {
-            m_init = dev.CreateComputeBuffer(records);
             for (ComputeBufferHandle& b : m_buf) b = dev.CreateComputeBuffer(records * 2u);
-            ok = m_init.Valid() && m_buf[0].Valid() && m_buf[1].Valid() && m_buf[2].Valid();
+            ok = m_buf[0].Valid() && m_buf[1].Valid();
+            for (OceanSlot& sl : m_slots) {
+                if (!ok) break;
+                sl.init = dev.CreateComputeBuffer(records);
+                sl.out = dev.CreateComputeBuffer(records * 2u);
+                ok = sl.init.Valid() && sl.out.Valid();
+            }
         }
         if (!ok) {
             Log::Warning("[OkayRenderer] FFT ocean: ", dev.LastError(), " (Gerstner waves per pixel instead)");
@@ -63,7 +68,7 @@ bool WaterPasses::Init(Device& dev) {
     if (ok && !m_underwater.Build(dev, "underwater")) { m_error = "underwater: " + m_underwater.Error(); ok = false; }
     if (ok) {
         RenderTargetDesc d;
-        d.width = d.height = kCausticSize;
+        d.width = d.height = kCausticSize * 2;   // the atlas: 2 x 2 tiles
         d.colorFormat = TextureFormat::RGBA8;
         d.depth = false;
         m_causticRt = dev.CreateRenderTarget(d);
@@ -75,8 +80,11 @@ bool WaterPasses::Init(Device& dev) {
 void WaterPasses::Destroy() {
     if (!m_dev) return;
     for (ProgramHandle& p : m_ocean) { if (p.Valid()) m_dev->Destroy(p); p = ProgramHandle{}; }
-    if (m_init.Valid()) m_dev->Destroy(m_init);
-    m_init = ComputeBufferHandle{};
+    for (OceanSlot& sl : m_slots) {
+        if (sl.init.Valid()) m_dev->Destroy(sl.init);
+        if (sl.out.Valid()) m_dev->Destroy(sl.out);
+        sl = OceanSlot{};
+    }
     for (ComputeBufferHandle& b : m_buf) { if (b.Valid()) m_dev->Destroy(b); b = ComputeBufferHandle{}; }
     for (PassProgram& p : m_caustics) p.Destroy();
     m_underwater.Destroy();
@@ -85,16 +93,41 @@ void WaterPasses::Destroy() {
     m_dev->Destroy(m_uwOut);
     m_uwOut = RenderTargetHandle{};
     m_uw = m_uh = 0;
-    m_paramsSet = false;
+    m_oceansThisFrame = 0;
+    m_causticTiles = 0;
     for (auto& s : m_oceanStage) s[0] = s[1] = -1;
     m_dev = nullptr;
 }
 
-bool WaterPasses::UpdateOcean(std::uint16_t view, const waves::SpectrumParams& p, float t) {
-    if (!m_dev || !OceanReady()) return false;
+void WaterPasses::BeginFrame() {
+    for (OceanSlot& sl : m_slots) sl.usedThisFrame = false;
+    m_oceansThisFrame = 0;
+    m_causticTiles = 0;
+}
+
+ComputeBufferHandle WaterPasses::OceanBuffer(int slot) const {
+    return slot >= 0 && slot < kMaxOceans ? m_slots[slot].out : ComputeBufferHandle{};
+}
+
+int WaterPasses::UpdateOcean(std::uint16_t view, const waves::SpectrumParams& p, float t) {
+    if (!m_dev || !OceanReady()) return -1;
     Device& dev = *m_dev;
     const int N = kGpuGrid;
-    if (!m_paramsSet || p != m_params) {
+    // Already computed this frame for the same waves and time: shared.
+    for (int i = 0; i < kMaxOceans; ++i)
+        if (m_slots[i].usedThisFrame && m_slots[i].paramsSet && !(m_slots[i].params != p) && m_slots[i].time == t) return i;
+    // A free slot: the one that last held these waves (no upload), else one never used, else any free one.
+    int pickSlot = -1;
+    for (int i = 0; i < kMaxOceans && pickSlot < 0; ++i)
+        if (!m_slots[i].usedThisFrame && m_slots[i].paramsSet && !(m_slots[i].params != p)) pickSlot = i;
+    for (int i = 0; i < kMaxOceans && pickSlot < 0; ++i) if (!m_slots[i].usedThisFrame && !m_slots[i].paramsSet) pickSlot = i;
+    for (int i = 0; i < kMaxOceans && pickSlot < 0; ++i) if (!m_slots[i].usedThisFrame) pickSlot = i;
+    if (pickSlot < 0) return -1;
+    OceanSlot& slot = m_slots[pickSlot];
+    slot.usedThisFrame = true;
+    slot.time = t;
+    ++m_oceansThisFrame;
+    if (!slot.paramsSet || slot.params != p) {
         // The waves at rest, from the same code (and the same modes) as the CPU's grid: a(k) and conj(a(-k)) per point.
         std::vector<float> rec((std::size_t)2 * N * N * 4, 0.0f);
         for (int c = 0; c < 2; ++c) {
@@ -108,9 +141,9 @@ bool WaterPasses::UpdateOcean(std::uint16_t view, const waves::SpectrumParams& p
                     r[0] = a.real(); r[1] = a.imag(); r[2] = b.real(); r[3] = b.imag();
                 }
         }
-        dev.UpdateComputeBuffer(m_init, 0, rec.data(), (std::uint32_t)(2 * N * N));
-        m_params = p;
-        m_paramsSet = true;
+        dev.UpdateComputeBuffer(slot.init, 0, rec.data(), (std::uint32_t)(2 * N * N));
+        slot.params = p;
+        slot.paramsSet = true;
         ++m_uploads;
     }
     const float lambda = std::max(0.0f, p.choppiness);
@@ -132,27 +165,34 @@ bool WaterPasses::UpdateOcean(std::uint16_t view, const waves::SpectrumParams& p
     };
     // The spectra at t, then log2 N rounds along the rows and as many along the columns (ping-pong), then the records.
     int cur = 0;
-    dispatch(0, m_init, m_buf[0], 0.0f, 0.0f);
+    dispatch(0, slot.init, m_buf[0], 0.0f, 0.0f);
     for (int dir = 0; dir < 2; ++dir)
         for (int r = 0; r < logN; ++r) {
             dispatch(1, m_buf[cur], m_buf[cur ^ 1], (float)r, (float)dir);
             cur ^= 1;
         }
-    dispatch(2, m_buf[cur], m_buf[2], 0.0f, 0.0f);
-    return true;
+    dispatch(2, m_buf[cur], slot.out, 0.0f, 0.0f);
+    return pickSlot;
 }
 
-bool WaterPasses::DrawCaustics(std::uint16_t view, const CausticsInput& in, ComputeBufferHandle ocean,
-                               const waves::SpectrumParams& p, const ScreenQuad& quad) {
-    if (!m_dev || !m_causticRt.Valid()) return false;
+int WaterPasses::DrawCaustics(std::uint16_t view, const CausticsInput& in, ComputeBufferHandle ocean,
+                              const waves::SpectrumParams& p, const ScreenQuad& quad) {
+    if (!m_dev || !m_causticRt.Valid() || m_causticTiles >= kMaxCaustics) return -1;
     const bool fft = in.fft && ocean.Valid() && m_caustics[1].Valid();
     PassProgram& prog = m_caustics[fft ? 1 : 0];
-    if (!prog.Valid()) return false;
+    if (!prog.Valid()) return -1;
+    const int tile = m_causticTiles++;
     ViewDesc v;
     v.target = m_causticRt;
-    v.width = v.height = kCausticSize;
+    v.width = v.height = kCausticSize * 2;
     m_dev->SetView(view, v);
-    prog.Uniform4("u_uvFlip", m_dev->GetCaps().originBottomLeft ? 0.0f : 1.0f);
+    const bool bottomLeft = m_dev->GetCaps().originBottomLeft;
+    prog.Uniform4("u_uvFlip", bottomLeft ? 0.0f : 1.0f);
+    // The tile's place: the quad at half size, centred on the tile (texture rows run up on a bottom-left device, down
+    // otherwise, so the tile at texture v0 sits at clip y 2 v0 - 0.5 or 0.5 - 2 v0).
+    float tu = 0.0f, tv = 0.0f;
+    CausticTileOrigin(tile, tu, tv);
+    prog.Uniform4("u_cauTile", 2.0f * tu - 0.5f, bottomLeft ? 2.0f * tv - 0.5f : 0.5f - 2.0f * tv, 0.5f, 0.0f);
     prog.Uniform("u_cauLocal", in.worldToLocal.m);
     prog.Uniform4("u_cauRect", in.rect[0], in.rect[1], in.rect[2], in.surfaceY);
     prog.Uniform4("u_cauSun", in.toSunLocal.x, in.toSunLocal.y, in.toSunLocal.z, std::max(in.depth, 0.05f));
@@ -168,7 +208,7 @@ bool WaterPasses::DrawCaustics(std::uint16_t view, const CausticsInput& in, Comp
     st.depthWrite = false;
     st.cull = RenderState::Cull::None;
     prog.Submit(view, st);
-    return true;
+    return tile;
 }
 
 TextureHandle WaterPasses::Caustics() const {
@@ -191,7 +231,9 @@ RenderTargetHandle WaterPasses::ApplyUnderwater(std::uint16_t view, TextureHandl
     p.Uniform4("u_uwColor", in.color[0], in.color[1], in.color[2], 1.0f);
     p.Uniform4("u_uwSigma", in.sigma[0], in.sigma[1], in.sigma[2], 0.0f);
     p.Uniform4("u_uwCaustic", in.causticRect[0], in.causticRect[1], std::max(in.causticRect[2], 0.001f), in.causticStrength);
-    p.Uniform4("u_uwCaustic2", 0.0f, in.clarity, 0.0f, 0.0f);
+    float tu = 0.0f, tv = 0.0f;
+    CausticTileOrigin(std::max(in.causticTile, 0), tu, tv);
+    p.Uniform4("u_uwCaustic2", 0.0f, in.clarity, tu, tv);
     SamplerDesc lin;
     lin.clamp = true; lin.linear = true;
     SamplerDesc pt;

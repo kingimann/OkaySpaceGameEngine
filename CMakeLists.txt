@@ -409,7 +409,7 @@ add_library(okay_editor_core STATIC
     editor/MenuActions.cpp editor/InspectorModel.cpp editor/PrefabEdit.cpp editor/ProjectBrowser.cpp editor/ProjectUpgrade.cpp
     # header-only parts, listed so they show with the library: the template table, the Visual Script model, the Scene
     # view's maths, the toolbar, the scene's undo commands, recovery, autosave
-    editor/TemplateTable.hpp editor/VisualScriptModel.hpp editor/SceneViewCore.hpp editor/ToolbarModel.hpp
+    editor/TemplateTable.hpp editor/VisualScriptModel.hpp editor/SceneViewCore.hpp editor/ToolbarModel.hpp editor/ToolbarState.hpp
     editor/SceneUndo.hpp editor/DocRecovery.hpp editor/AutosaveModel.hpp)
 target_include_directories(okay_editor_core PUBLIC ${CMAKE_SOURCE_DIR}/editor ${CMAKE_SOURCE_DIR}/shared)
 target_link_libraries(okay_editor_core PUBLIC okay::engine okayscript::lang)

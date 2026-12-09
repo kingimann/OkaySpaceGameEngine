@@ -172,10 +172,26 @@ struct NumberExpr : ExprOf<ExprKind::Number> {
     double v;
     bool isInt = false;     ///< written 123L: a 64-bit whole number (iv)
     std::int64_t iv = 0;
-    explicit NumberExpr(double x) : v(x) {}
+    /// No fraction and no exponent (42, 0xFF): a whole number, `whole` its exact value; `wholeFits` is false when it
+    /// is past 64 bits (the typed number model refuses it). The typed model reads these; the engine's rules read `v`.
+    bool isWhole = false;
+    bool wholeFits = true;
+    std::uint64_t whole = 0;
+    /// A number the parser makes itself (the 1 of `x++`) is whole when it has no fraction; a literal's token decides.
+    explicit NumberExpr(double x) : v(x) {
+        if (x >= 0 && x < 9007199254740992.0 && x == (double)(std::uint64_t)x) { isWhole = true; whole = (std::uint64_t)x; }
+    }
     std::string Dump() const override;
 };
-struct StringExpr : ExprOf<ExprKind::String> { std::string v; explicit StringExpr(std::string s) : v(std::move(s)) {} std::string Dump() const override; };
+struct StringExpr : ExprOf<ExprKind::String> {
+    std::string v;
+    /// A character literal ('a'): `v` is its UTF-8 bytes, `codePoint` its code point. The engine's rules keep it as
+    /// text; the typed number model makes it a char.
+    bool isChar = false;
+    std::uint32_t codePoint = 0;
+    explicit StringExpr(std::string s) : v(std::move(s)) {}
+    std::string Dump() const override;
+};
 struct BoolExpr : ExprOf<ExprKind::Bool> { bool v; explicit BoolExpr(bool b) : v(b) {} std::string Dump() const override; };
 /// $"text {expr} more"
 struct InterpStringExpr : ExprOf<ExprKind::InterpString> {
@@ -190,6 +206,8 @@ struct VarExpr : ExprOf<ExprKind::Var> {
     std::string n;
     bool dotted = false;      ///< has a '.' (worked out once here, not on every read)
     bool thisPrefix = false;  ///< starts with "this."
+    int column = 0;           ///< where the name is written (0: not known), for the error of a name nothing declared
+    bool emitTarget = false;  ///< the event of `emit Name(..)` (a function's name there gets emit's own error)
     explicit VarExpr(std::string s) : n(std::move(s)) {
         dotted = n.find('.') != std::string::npos;
         thisPrefix = n.rfind("this.", 0) == 0;
@@ -323,6 +341,9 @@ struct EventOrCompoundExpr : ExprOf<ExprKind::EventOrCompound> {
 struct ExprStmt : StmtOf<StmtKind::Expr> { ExprPtr e; explicit ExprStmt(ExprPtr x) : e(std::move(x)) {} std::string Dump() const override; };
 struct VarDeclStmt : StmtOf<StmtKind::VarDecl> {
     std::string n; ExprPtr init; unsigned char kind = KAny;
+    /// The first part of `for (int i = 0; ...)`: the engine's rules keep its variable untyped, as they always did; the
+    /// typed number model gives it its type (`for (long i ...)` is a long).
+    bool loopInit = false;
     VarDeclStmt(std::string s, ExprPtr e, unsigned char k = KAny) : n(std::move(s)), init(std::move(e)), kind(k) {}
     std::string Dump() const override;
 };

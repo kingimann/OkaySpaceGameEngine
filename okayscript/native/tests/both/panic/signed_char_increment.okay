@@ -1,0 +1,1 @@
+signed char c = 126; c++; print(c); c++

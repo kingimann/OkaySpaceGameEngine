@@ -23,7 +23,7 @@ constexpr unsigned char kBytecodeMagic[8] = {0x89, 'O', 'K', 'B', 'C', 0x0D, 0x0
 /// The file layout. A different major is refused; a newer minor is read as long as it has no section this reader
 /// must understand but does not.
 constexpr std::uint16_t kBytecodeFormatMajor = 1;
-constexpr std::uint16_t kBytecodeFormatMinor = 0;
+constexpr std::uint16_t kBytecodeFormatMinor = 1;   // 1 (2026-12-08): value kind 2, PushReal, PushInt's type, exact kinds
 /// The language the chunks were compiled for (instruction meanings, operand rules). A different one is refused: the
 /// file must be compiled again from its source.
 constexpr std::uint16_t kBytecodeLanguageVersion = 3;   // 2: ~ << >> and `is` (2026-11-30); 3: a member's visibility byte may be 2 (internal) and `new` may name its arguments (2026-12-05, design note 75)
@@ -38,7 +38,9 @@ struct BytecodeError : SyntaxError {
 struct BytecodeInfo {
     std::uint16_t formatMajor = 0, formatMinor = 0, languageVersion = 0;
     /// 0: the program runs the same on any value type; 1: it has 64-bit whole numbers (123L), which a value type
-    /// without them (the engine's) runs as floats, exactly as it runs the same source.
+    /// without them (the engine's) runs as floats, exactly as it runs the same source; 2: it was compiled for the typed
+    /// number model (Limits::nativeNumbers): typed whole numbers and floats (PushInt's type, PushReal) and the exact
+    /// number kinds of declarations (KI8 ... KChar), which a value type without them runs as floats.
     unsigned char valueKind = 0;
     std::uint32_t flags = 0;
     std::string sourceName;

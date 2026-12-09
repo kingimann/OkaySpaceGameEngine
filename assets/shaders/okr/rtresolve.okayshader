@@ -4,9 +4,11 @@
 // surface's sun share and distance), smooths the shadows and the occlusion over the 5 x 5 pixels around it that lie at
 // about the same distance (a cross-bilateral filter: a Gaussian in the picture times a weight that falls off with the
 // difference in distance, after C. Tomasi and R. Manduchi, "Bilateral filtering for gray and color images", ICCV 1998),
-// and writes four records per pixel into rtOut from record u_rtOut.z: (sun, open, distance, 1 where a surface was
-// drawn), (reflected colour, hit), (the local lights' visibility), (see-through: sun, 1, distance, 1 where one was drawn).
-// lit reads them by its pixel (RAYTRACED).
+// and writes five records per pixel into rtOut from record u_rtOut.z: (sun, open, distance, 1 where a surface was
+// drawn), (reflected colour, hit), (the local lights' visibility), (see-through: sun, 1, distance, 1 where one was drawn),
+// (round 7: the nearest water surface's mirror ray, rtWater: its colour and 1 where it hit, 0 where it missed or no water
+// was traced, u_rtPack.w 0). lit reads them by its pixel (RAYTRACED; the fifth WATER). The water's record is this frame's
+// ray alone: water is a mirror (its roughness 0.05 gives a cone of 0.17 degrees), and its surface moves under the history.
 // Temporal denoise (second round): the traced passes turn their noise every frame (u_rtFrame in raytrace.okayshader), and
 // this pass keeps a history of its results (histIn, written to histOut: the buffers swap every frame). A pixel's surface
 // point (its distance along its view ray) is moved into last frame's picture with last frame's view-projection; the record
@@ -32,11 +34,13 @@ uniform mat4 u_rtInv;      // this frame's clip (OpenGL's) -> world
 uniform mat4 u_rtPrev;     // last frame's world -> clip
 uniform vec4 u_rtCam;      // xyz this frame's eye, w 1 when texture row 0 is the bottom of the picture (OpenGL)
 uniform vec4 u_rtHist;     // xyz last frame's eye, w how much of the history is kept (0: none, a fresh start)
-uniform vec4 u_rtPack;     // x the traced local lights (0..4), y 2^(bits each) for them in the history's w, z 1: write it
+uniform vec4 u_rtPack;     // x the traced local lights (0..4), y 2^(bits each) for them in the history's w, z 1: write it,
+                           // w 1: rtWater holds this frame's water reflections
 texture rtShadow;
 texture rtReflect;
 texture rtLocal;
 texture rtClear;
+texture rtWater;           // raytrace MODE 1 WATER: (colour, + where the ray hit, - where it missed; 0 no water there)
 buffer rtOut write;
 buffer histIn read;        // last frame's results, one packed record per pixel (above)
 buffer histOut write;
@@ -188,11 +192,13 @@ compute(8, 8) {
             histOut[idx] = vec4(sq.x * 4096.0 + sq.y, dcode * 4096.0 + floor(clamp(outR.w, 0.0, 1.0) * 4095.0 + 0.5),
                                 rc.x * 65536.0 + rc.y * 256.0 + rc.z, lw);
         }
-        float rec = u_rtOut.z + idx * 4.0;
+        float rec = u_rtOut.z + idx * 5.0;
         rtOut[rec] = outS;
         rtOut[rec + 1.0] = outR;
         rtOut[rec + 2.0] = outL;
         vec4 t = sampleLevel(rtClear, uv, 0.0);   // a see-through surface: its own sun share, not smoothed
         rtOut[rec + 3.0] = vec4(t.x, 1.0, t.z, t.w);
+        vec4 wr = sampleLevel(rtWater, uv, 0.0);
+        rtOut[rec + 4.0] = u_rtPack.w > 0.5 && wr.w > 0.5 ? vec4(wr.rgb, 1.0) : vec4(0.0);
     }
 }

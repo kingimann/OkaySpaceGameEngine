@@ -6,11 +6,12 @@
 // chunks, answers cut off, broken, refused, API errors, no connection), and for the Claude Code backend a fake `claude`
 // process whose stream-json output arrives in random chunks, with an approval gate the test asks as the editor's MCP
 // server would. Random sessions: settings of every kind (models, limits, tool modes and groups, effort, streaming,
-// temperature, history trimming), a start, then ticks, approvals (once and "always"), refusals, stops, follow-ups and
+// temperature, history trimming, pictures kept, world notes of their own or the command table's, a tick with no time
+// or no limit for commands), a start, then ticks, approvals (once and "always"), refusals, stops, follow-ups and
 // undoing the run, in a random order; after each, everything the agent shows (state, texts, log, steps with their
 // results, tokens, cost, history, the next request body, the waiting step, the gate) and at the end every request sent
 // and every command line started. Then the pure helpers: Describe, ClaudeCodeArgs, ToolsJson, the effort and tool search
-// rules, CutResult, EstimateTokens, TrimOldResults, the prices, PlanError, the endpoint, the gate. The key is a fake
+// rules, CutResult, EstimateTokens, TrimOldResults, DropOldImages, the prices, PlanError, the endpoint, the gate. The key is a fake
 // value. The network half of Agent.cpp and the scene-bound rest of Automation.cpp are left out by the linker
 // (debug_agent_compare.cxxflags). Every answer: the same text. Our own code.
 #include "c_abi.hpp"
@@ -24,6 +25,7 @@
 #include "okay/Core/StringUtil.hpp"   // str::SplitExact
 #include "compare_util.hpp"
 
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <deque>
@@ -35,7 +37,7 @@ typedef const uint8_t* (OKAY_C* HookFn)(uint64_t user, int32_t kind, const uint8
 #define S_(name) const uint8_t* name, uint64_t n##name
 
 extern "C" {
-OKAY_C uint64_t okay_debug_agent_new(S_(settings), S_(key), int32_t backend, bool hasTransport, bool hasProcess, bool hasGate);
+OKAY_C uint64_t okay_debug_agent_new(S_(settings), S_(key), int32_t backend, bool hasTransport, bool hasProcess, bool hasGate, S_(worldNotes));
 OKAY_C void okay_debug_agent_free(uint64_t h);
 OKAY_C bool okay_debug_agent_add(uint64_t h, S_(c));
 OKAY_C bool okay_debug_agent_start(uint64_t h, HookFn fn, uint64_t user, S_(t));
@@ -63,6 +65,7 @@ OKAY_C uint64_t okay_debug_agent_plan_error(S_(t), uint8_t* out, uint64_t room);
 OKAY_C uint64_t okay_debug_agent_endpoint(bool hasBase, S_(b), uint8_t* out, uint64_t room);
 OKAY_C bool okay_debug_agent_gate_needs(uint64_t h, S_(c), S_(t));
 OKAY_C bool okay_debug_agent_gate_offers(uint64_t h, S_(c), S_(t));
+OKAY_C uint64_t okay_debug_agent_drop_images(S_(j), int32_t keep, uint8_t* out, uint64_t room);
 }
 #define A_(s) CBytes(s), (s).size()
 
@@ -72,6 +75,10 @@ using namespace okay;
 using namespace okay::automation;
 
 const char* const kFakeKey = "test-key-not-a-real-one";
+// The command table's world notes (Registry::WorldNotes): in the engine EngineRegistrySummary writes them; here a fixed
+// text, handed to the port as text.
+const char* const kTableNotes = "Table notes: +Y is up.\nUse world_place.";
+std::string TableNotes(const Registry&) { return kTableNotes; }
 
 std::string Pick(InputRandom& r, std::initializer_list<const char*> v) {
     const uint32_t i = r.Below((uint32_t)v.size());
@@ -108,7 +115,7 @@ Result Handle(Call& c) {
     if (n == "object.delete" && c.Str("name") == "Box") return Result::Fail(code::Failed, "It broke \"badly\".");
     if (n == "object.create" || n == "transform.set" || n == "material.create" || n == "object.delete") h.undo += 1;
     Result r = Result::Ok(json::Value::Obj().Set("command", json::Value::Str(n)).Set("params", c.params()).Set("long", json::Value::Str(std::string(300, 'x'))));
-    if (n == "scene.hierarchy" && c.Has("name")) {
+    if ((n == "scene.hierarchy" || n == "log.read" || n == "anim.play" || n == "op.list") && c.Has("name")) {   // a picture comes back
         Attachment a;
         a.mimeType = "image/png";
         a.base64 = "iVBORw0KGgo=";
@@ -314,6 +321,7 @@ const uint8_t* OKAY_C PortHook(uint64_t user, int32_t kind, const uint8_t* in, u
     case 13: s.stopped = true; break;
     case 14: s.text = std::to_string(s.exitCode); break;
     case 15: s.text = s.tag; break;
+    case 16: s.text = HexBits(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count()); break;
     default: break;
     }
     *len = s.text.size();
@@ -530,6 +538,12 @@ AgentSettings MakeSettings(InputRandom& r, std::string& text) {
     const uint32_t th = r.Below(3);
     s.trimHistoryTokens = th == 0 ? 0 : th == 1 ? 60 : 40000;
     s.keepResults = RandInt(r, 0, 3);
+    // Old pictures are taken out sooner or later (or never: 0), and the settings may carry their own world notes.
+    s.keepImages = RandInt(r, 0, 2);
+    if (r.Below(3) == 0) s.worldNotes = "World facts: 1 unit = 1 metre.\nShapes: \"mesh:House\" 6.0x4.0x5.0";
+    // The tick's time budget, at its two ends, so that the same commands run in each tick on both sides whatever the
+    // machine is doing: no time (one command per tick) or no limit (the whole turn in one tick).
+    s.tickBudgetMs = r.Below(2) == 0 ? 0.0 : 1e12;
     const std::string chatText = ChatSettingsText(r);
     chat::LoadSettingsText(chatText, s.chat);
     auto list = [](const std::vector<std::string>& v) {
@@ -540,7 +554,7 @@ AgentSettings MakeSettings(InputRandom& r, std::string& text) {
     text = s.model + "\x1f" + s.endpoint + "\x1f" + std::to_string(s.maxSteps) + "\x1f" + std::to_string(s.maxTokens) + "\x1f" + HexBits(s.maxCostUsd) + "\x1f" +
            (s.askFirst ? "1" : "0") + "\x1f" + (s.allowScripts ? "1" : "0") + "\x1f" + std::to_string(s.maxOutputTokens) + "\x1f" + list(s.claudeProgram) + "\x1f" +
            list(s.okayProgram) + "\x1f" + std::to_string(s.resultChars) + "\x1f" + std::to_string(s.trimHistoryTokens) + "\x1f" + std::to_string(s.keepResults) +
-           "\x1f" + chatText;
+           "\x1f" + chatText + "\x1f" + std::to_string(s.keepImages) + "\x1f" + s.worldNotes + "\x1f" + HexBits(s.tickBudgetMs);
     return s;
 }
 
@@ -598,7 +612,7 @@ std::string TagOf(const Side& s, const ApprovalGate* g) {
 
 int main() {
     InputRandom rnd(0xa6e7c0de);
-    int bad = 0, n = 0, steps = 0, requests = 0, streamedFails = 0, approvals = 0, runsDone = 0, runsFailed = 0, runsStopped = 0, undone = 0;
+    int bad = 0, n = 0, steps = 0, requests = 0, streamedFails = 0, approvals = 0, runsDone = 0, runsFailed = 0, runsStopped = 0, undone = 0, picturesOut = 0;
     for (int session = 0; session < 2400; ++session) {
         const bool plan = rnd.Below(3) == 0;
         std::string settingsText;
@@ -614,6 +628,8 @@ int main() {
             port.reg.Add(c);
             tools.push_back(McpServer::ToolName(c.name));
         }
+        const std::string tableNotes = rnd.Below(2) == 0 ? std::string(kTableNotes) : std::string();
+        if (!tableNotes.empty()) cpp.reg.SetWorldNotes(&TableNotes);
         const int undo0 = rnd.Below(5) == 0 ? -1 : RandInt(rnd, 0, 3);
         cpp.host.undo = port.host.undo = undo0;
         int ids = 1;
@@ -644,7 +660,7 @@ int main() {
         if (plan) agent = std::make_unique<Agent>(cpp.reg, cpp.host, settings, hasProcess ? std::unique_ptr<AgentProcess>(new FakeProcess(cpp)) : nullptr,
                                                   hasGate ? &cpp.gate : nullptr);
         else agent = std::make_unique<Agent>(cpp.reg, cpp.host, settings, hasTransport ? std::unique_ptr<AgentTransport>(new FakeTransport(cpp)) : nullptr, key);
-        const uint64_t h = okay_debug_agent_new(A_(settingsText), A_(key), plan ? 1 : 0, !plan && hasTransport, plan && hasProcess, hasGate);
+        const uint64_t h = okay_debug_agent_new(A_(settingsText), A_(key), plan ? 1 : 0, !plan && hasTransport, plan && hasProcess, hasGate, A_(tableNotes));
         for (const Command& c : cmds) {
             const std::string t = AutomationCommandText(c, [](const json::Value& v) { return v.IsNull() ? std::string() : json::Write(v); });
             okay_debug_agent_add(h, A_(t));
@@ -654,17 +670,30 @@ int main() {
             ++n;
             if (!SameTextShown(ViewText(*agent, hasGate ? &cpp.gate : nullptr), PortView(h), what, session)) ++bad;
         };
-        if (rnd.Below(4) == 0) {   // a chat that goes on from earlier turns
+        if (rnd.Below(3) == 0) {   // a chat that goes on from earlier turns
             json::Value hist = json::Value::Arr();
             hist.Push(json::Value::Obj().Set("role", json::Value::Str("user")).Set("content", json::Value::Str("Earlier question")));
-            if (rnd.Below(2) == 0) {
+            if (rnd.Below(3) != 0) {
                 json::Value c = json::Value::Arr();
                 c.Push(json::Value::Obj().Set("type", json::Value::Str("thinking")).Set("thinking", json::Value::Str("t")));
                 c.Push(json::Value::Obj().Set("type", json::Value::Str("tool_use")).Set("id", json::Value::Str("toolu_old")).Set("name", json::Value::Str("log_read")));
                 hist.Push(json::Value::Obj().Set("role", json::Value::Str("assistant")).Set("content", c));
-                if (rnd.Below(2) == 0)
-                    hist.Push(json::Value::Obj().Set("role", json::Value::Str("user")).Set("content", json::Value::Arr().Push(
-                        json::Value::Obj().Set("type", json::Value::Str("tool_result")).Set("tool_use_id", json::Value::Str("toolu_old")).Set("content", json::Value::Str(std::string(400, 'r'))))));
+                // The answer to that old tool call, as the next user turn.
+                auto oldResult = [&](json::Value content) {
+                    json::Value tr = json::Value::Obj().Set("type", json::Value::Str("tool_result")).Set("tool_use_id", json::Value::Str("toolu_old"));
+                    tr.Set("content", std::move(content));
+                    hist.Push(json::Value::Obj().Set("role", json::Value::Str("user")).Set("content", json::Value::Arr().Push(tr)));
+                };
+                const uint32_t old = rnd.Below(4);   // 1 and 2: pictures
+                if (old == 0) oldResult(json::Value::Str(std::string(400, 'r')));
+                if (old == 1 || old == 2) {   // earlier screenshots: more than are kept, so the next finished turn takes the oldest out
+                    json::Value inner = json::Value::Arr();
+                    inner.Push(json::Value::Obj().Set("type", json::Value::Str("text")).Set("text", json::Value::Str("{\"ok\":true}")));
+                    for (int q = 0; q < 5; ++q)
+                        inner.Push(json::Value::Obj().Set("type", json::Value::Str("image")).Set("source", json::Value::Obj().Set("type", json::Value::Str("base64"))
+                                       .Set("media_type", json::Value::Str("image/png")).Set("data", json::Value::Str("iVBORw0KGgo="))));
+                    oldResult(inner);
+                }
             }
             const std::string ht = json::Write(hist);
             agent->SetHistory(hist);
@@ -738,11 +767,12 @@ int main() {
         if (agent->state() == Agent::State::Failed) ++runsFailed;
         if (agent->state() == Agent::State::Stopped) ++runsStopped;
         if (agent->error().find("stopped the answer") != std::string::npos || agent->error().find("cut off") != std::string::npos) ++streamedFails;
+        for (const std::string& l : agent->log()) if (l.find("Old pictures (") != std::string::npos) ++picturesOut;
         okay_debug_agent_free(h);
     }
     ReportCount("agent sessions", n, bad);
-    std::printf("requests: %d, steps: %d, approvals: %d, done: %d, failed: %d, stopped: %d, streams cut or stopped: %d, runs undone: %d\n", requests, steps,
-                approvals, runsDone, runsFailed, runsStopped, streamedFails, undone);
+    std::printf("requests: %d, steps: %d, approvals: %d, done: %d, failed: %d, stopped: %d, streams cut or stopped: %d, runs undone: %d, turns that took old pictures out: %d\n", requests, steps,
+                approvals, runsDone, runsFailed, runsStopped, streamedFails, undone, picturesOut);
 
     // ---- the pure helpers
     bad = 0;
@@ -752,7 +782,7 @@ int main() {
         const AgentSettings settings = MakeSettings(rnd, settingsText);
         const std::vector<Command> cmds = MakeCommands(rnd);
         Registry reg;
-        const uint64_t h = okay_debug_agent_new(A_(settingsText), A_(std::string()), 0, true, false, true);
+        const uint64_t h = okay_debug_agent_new(A_(settingsText), A_(std::string()), 0, true, false, true, A_(std::string()));
         for (const Command& c : cmds) {
             reg.Add(c);
             const std::string t = AutomationCommandText(c, [](const json::Value& v) { return v.IsNull() ? std::string() : json::Write(v); });
@@ -870,6 +900,45 @@ int main() {
         ++n;
         if (!SameIntShown(Agent::EstimateTokens(msgs), okay_debug_agent_estimate(A_(j)), "estimate", i)) ++bad;
     }
+    // DropOldImages: conversations with pictures inside tool results (and things that only look like them).
+    int imagesDropped = 0;
+    for (int i = 0; i < 3000; ++i) {
+        json::Value msgs = rnd.Below(40) == 0 ? json::Value::Obj() : json::Value::Arr();
+        const uint32_t count = msgs.IsArray() ? rnd.Below(7) : 0;
+        for (uint32_t k = 0; k < count; ++k) {
+            json::Value c = json::Value::Arr();
+            const uint32_t blocks = rnd.Below(4);
+            for (uint32_t b = 0; b < blocks; ++b) {
+                json::Value inner = json::Value::Arr();
+                const uint32_t parts = rnd.Below(4);
+                for (uint32_t q = 0; q < parts; ++q) {
+                    const uint32_t t = rnd.Below(8);
+                    if (t < 4) inner.Push(json::Value::Obj().Set("type", json::Value::Str("image")).Set("source", json::Value::Obj().Set("data", json::Value::Str("p" + std::to_string(i)))));
+                    else if (t == 4) inner.Push(json::Value::Obj().Set("type", json::Value::Str("text")).Set("text", json::Value::Str("{\"ok\":true}")));
+                    else if (t == 5) inner.Push(json::Value::Obj().Set("type", json::Value::Num(1)));
+                    else if (t == 6) inner.Push(json::Value::Str("image"));
+                    else inner.Push(json::Value::Obj().Set("type", json::Value::Str(Agent::kRemovedImage)));
+                }
+                const uint32_t t = rnd.Below(8);
+                if (t < 5) c.Push(json::Value::Obj().Set("type", json::Value::Str("tool_result")).Set("content", inner));
+                else if (t == 5) c.Push(json::Value::Obj().Set("type", json::Value::Str("tool_result")).Set("content", json::Value::Str("image")));
+                else if (t == 6) c.Push(json::Value::Obj().Set("type", json::Value::Str("image")));
+                else c.Push(json::Value::Num(2));
+            }
+            json::Value m = json::Value::Obj().Set("role", json::Value::Str(k % 2 ? "assistant" : "user"));
+            if (rnd.Below(10) != 0) m.Set("content", rnd.Below(10) == 0 ? json::Value::Str("image") : c);
+            msgs.Push(rnd.Below(20) == 0 ? json::Value::Str("image") : m);
+        }
+        const std::string j = json::Write(msgs);
+        const int keep = RandInt(rnd, -1, 3);
+        json::Value t = msgs;
+        const int dropped = Agent::DropOldImages(t, keep);
+        imagesDropped += dropped;
+        ++n;
+        if (!SameTextShown(std::to_string(dropped) + "\x1f" + json::Write(t),
+                           CBufferText([&](uint8_t* o, uint64_t room) { return okay_debug_agent_drop_images(A_(j), keep, o, room); }), "drop images", i)) ++bad;
+    }
+    std::printf("pictures taken out of conversations: %d\n", imagesDropped);
     for (int s = 0; s < 8; ++s) {
         ++n;
         if (!SameTextShown(Agent::StateName((Agent::State)s), CBufferText([&](uint8_t* o, uint64_t room) { return okay_debug_agent_state_name(s, o, room); }),
@@ -907,7 +976,7 @@ int main() {
         AgentSettings settings = MakeSettings(tr, settingsText);
         const std::vector<Command> cmds = MakeCommands(tr);
         Registry reg;
-        const uint64_t h = okay_debug_agent_new(A_(settingsText), A_(std::string(kFakeKey)), 0, true, false, false);
+        const uint64_t h = okay_debug_agent_new(A_(settingsText), A_(std::string(kFakeKey)), 0, true, false, false, A_(std::string()));
         for (const Command& c : cmds) {
             reg.Add(c);
             const std::string t = AutomationCommandText(c, [](const json::Value& v) { return v.IsNull() ? std::string() : json::Write(v); });

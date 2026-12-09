@@ -539,12 +539,12 @@ std::string SceneSerializer::Serialize(const Scene& scene) {
                 p.adaptationSpeed != q.adaptationSpeed || p.gradingLut != q.gradingLut || p.lutStrength != q.lutStrength ||
                 p.dofFStop != q.dofFStop || p.dofFocalLength != q.dofFocalLength || p.dofSensorHeight != q.dofSensorHeight ||
                 p.motionBlur != q.motionBlur || p.motionBlurShutter != q.motionBlurShutter || p.filmGrain != q.filmGrain ||
-                p.grainSize != q.grainSize) {
+                p.grainSize != q.grainSize || p.lensFlare != q.lensFlare || p.lensFlareStrength != q.lensFlareStrength) {
                 out << "postcam";
                 KvOut{out}.b("ae", p.autoExposure)("aeEv", p.exposureCompensation)("aeSpeed", p.adaptationSpeed)
                     .str("lut", p.gradingLut)("lutStr", p.lutStrength)("fstop", p.dofFStop)("focal", p.dofFocalLength)
                     ("sensor", p.dofSensorHeight).b("mblur", p.motionBlur)("shutter", p.motionBlurShutter)("grain", p.filmGrain)
-                    ("grainSize", p.grainSize);
+                    ("grainSize", p.grainSize).b("flare", p.lensFlare)("flareStr", p.lensFlareStrength);
                 out << "\n";
             }
             const auto& w = rs.weather; const auto& dw = d.weather;

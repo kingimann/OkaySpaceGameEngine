@@ -2,7 +2,7 @@
 
 # Code index: engine-Scene
 
-Back to the [code index](../code_index.md). 31 headers, 163 names.
+Back to the [code index](../code_index.md). 33 headers, 199 names.
 
 ## `engine/include/okay/Scene/ClearSpawn.hpp`
 
@@ -154,7 +154,7 @@ Back to the [code index](../code_index.md). 31 headers, 163 names.
 
 - `SceneGraphStats` struct, line 34: What a scene holds, counted in one pass (Scene::Stats): enough for a debug overlay or a log line.
 - `Scene` class, line 56: Owns a graph of GameObjects and drives their lifecycle and rendering.
-- `ScriptsRun` function, line 781: True when 'go''s scene lets scripts run (see Scene::runScripts).
+- `ScriptsRun` function, line 786: True when 'go''s scene lets scripts run (see Scene::runScripts).
 
 ## `engine/include/okay/Scene/SceneDeviceEvents.hpp`
 
@@ -259,3 +259,45 @@ Back to the [code index](../code_index.md). 31 headers, 163 names.
 - `Shapes` function, line 29
 - `FindShape` function, line 44
 - `Make` function, line 49: Make a vehicle of type 'type' (a preset name) at 'pos', facing +Z turned by 'yawDeg'. The car root is unscaled so
+
+## `engine/include/okay/Scene/WorldBuild.hpp`
+
+- `Kind` struct, line 38
+- `Kinds` function, line 48: Every kind, in menu order. Sizes are measured from the meshes the first time this is called.
+- `FindKind` function, line 50: The kind with this id (any case; "cube" and "mesh:Cube" are one), or null.
+- `ObjectBrief` struct, line 54
+- `ListFilter` struct, line 68
+- `ListResult` struct, line 78
+- `ListObjects` function, line 84: The scene's objects (not destroyed, not transient), in scene order.
+- `Describe` function, line 85
+- `ObjectBounds` function, line 91: The world box of an object and what is below it: what it draws (Scene::WorldBounds), else its colliders, else a
+- `GroundHit` struct, line 93
+- `GroundAt` function, line 104: The highest solid ground at (x, z): a ray straight down from 'fromY' through the colliders and terrains, skipping
+- `Distance` function, line 107: The gap between two objects' boxes in metres (0 when they touch or overlap; centre to centre when one has no size).
+- `OverlapDepth` function, line 109: How deep two boxes are inside each other on the axis where they overlap least (0 when they do not overlap).
+- `ObjectsInBox` function, line 111: The objects whose box touches [mn, mx] (roots of drawn things: a parent with children that draw is listed once).
+- `PlaceItem` struct, line 115
+- `PlaceResult` struct, line 127
+- `CheckItem` function, line 133: Checks one item without making anything: "" when it is fine, else what is wrong (unknown kind, a number that is
+- `Place` function, line 136: Make the objects. A bad item is skipped and reported; the others are made. Nothing is selected and no undo step is
+- `MakeShape` function, line 139: One shape the way the editor's create menu makes it: an object named 'name' with the mesh, the neutral grey and a
+- `SnapToGround` function, line 143: Move 'go' straight up or down so the lowest point of its box rests on the ground under its centre (plus 'lift'): the
+- `ScatterOptions` struct, line 147
+- `ScatterResult` struct, line 155
+- `Scatter` function, line 164: Plant copies of a nature shape over a terrain, into the terrain's Foliage layer for that shape (one layer per shape,
+- `ScatterLayer` function, line 166: The terrain's scatter layer for 'mesh', or null.
+- `Problem` enum, line 170
+- `ProblemName` function, line 171
+- `Issue` struct, line 173
+- `CheckOptions` struct, line 181
+- `CheckReport` struct, line 190
+- `Check` function, line 199: Look at every top-level drawn object (a model with children is one thing): is it resting on the ground, inside
+- `Fix` function, line 201: Settle every fixable issue (SnapToGround). Returns how many objects moved.
+- `View` struct, line 205
+- `ViewAngles` function, line 213: The named sides: "top", "front", "back", "left", "right", "corner" (from above at 45 degrees; the default), "low".
+- `FrameView` function, line 215: Where a camera with this vertical field of view stands so that 'box' fills the picture, from the given angles.
+- `ViewFromEye` function, line 217: The same from an eye and a target (for a host that keeps yaw, pitch and distance).
+
+## `engine/include/okay/Scene/WorldKinds.hpp`
+
+- `ShapeEntry` struct, line 10: 'label' is what a menu shows, 'mesh' the name Mesh::FromName takes.

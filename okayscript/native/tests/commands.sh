@@ -3,8 +3,8 @@
 #   commands.sh <okayscript>
 # build, run and check compile natively; script (and the bare `okayscript file.okay`) runs the script VM, with its
 # limits and arguments passed on unchanged; a program file needs no `main` and no `module`. The same text gives the
-# native answer with run (7 / 2 is 3: integer division) and the VM's with script (3.5). Expected values worked out by
-# hand. Our own code.
+# same answer both ways (7 / 2 is 3: integer division; before 2026-12-08 the VM gave 3.5, LANGUAGE_COMPLETENESS U-1).
+# Expected values worked out by hand. Our own code.
 set -u
 OK="${1:-$(dirname "$0")/../build/okayscript}"
 OK="$(cd "$(dirname "$OK")" && pwd)/$(basename "$OK")"
@@ -49,24 +49,55 @@ expect "check a mistake" 2 "bad.okay:3:12: error OS2112: \`x\` is a variable of 
         return x
                ^" "$OK" check bad.okay
 expect "run: native integer division" 0 "3" "$OK" run div.okay
-expect "script: the VM" 0 "3.5" "$OK" script div.okay
-expect "no command: the VM, as script" 0 "3.5" "$OK" div.okay
+expect "script: the VM agrees" 0 "3" "$OK" script div.okay
+expect "no command: the VM, as script" 0 "3" "$OK" div.okay
 expect "script passes the arguments" 0 "[x, y]" "$OK" script args.okay x y
 expect "script passes the limits" 1 "loop.okay:2:16: the script ran out of its instruction budget and was stopped (an endless loop?)" \
   "$OK" script --max-instructions 1000 loop.okay
 expect "run a module file with main" 0 "1" "$OK" run mod.okay
 expect "script refuses a module file" 2 "mod.okay:1:1: this is a module file (\`module m\`): the script runner can't run it; compile it with \`okayscript run <file>\` or \`okayscript build <file>\`" \
   "$OK" script mod.okay
+# Design note 117: every mistake of a run with a "did you mean"; warnings do not change the exit code (check, build and
+# run), --warnings-as-errors makes them stop the build, --no-warnings prints none.
+printf 'function Add(int count) -> int {\n    return coutn + 1\n}\nbool b = 5\nprint(Add(1))\n' > "$W/two.okay"
+printf 'int spare = 3\nprint("ran")\n' > "$W/warn.okay"
+expect "check: two mistakes and a suggestion" 2 "two.okay:2:12: error OS2001: unknown name \`coutn\`
+        return coutn + 1
+               ^
+    did you mean \`count\`?
+two.okay:4:10: error OS2002: expected bool, found int
+    bool b = 5
+             ^
+two.okay:1:18: warning OS3002: the parameter \`count\` is never used (name it \`_count\` if that is meant)
+    function Add(int count) -> int {
+                     ^" "$OK" check two.okay
+warning="warn.okay:1:5: warning OS3001: the variable \`spare\` is never used (remove it, or name it \`_spare\`)
+    int spare = 3
+        ^"
+expect "check: a warning is not a mistake" 0 "$warning" "$OK" check warn.okay
+expect "run: the warning, then the program" 0 "$warning
+ran" "$OK" run warn.okay
+expect "build: a warning still builds" 0 "$warning" "$OK" build warn.okay -o warned
+expect "the program built with a warning" 0 "ran" "$W/warned"
+expect "check --no-warnings" 0 "" "$OK" check --no-warnings warn.okay
+expect "check --warnings-as-errors" 2 "$warning
+okayscript: 1 warning, and --warnings-as-errors makes a warning stop the build" "$OK" check --warnings-as-errors warn.okay
+rm -f "$W/strict"
+expect "build --warnings-as-errors writes nothing" 2 "$warning
+okayscript: 1 warning, and --warnings-as-errors makes a warning stop the build" "$OK" build --warnings-as-errors warn.okay -o strict
+if [[ ! -e "$W/strict" ]]; then pass=$((pass + 1)); else echo "FAIL commands: --warnings-as-errors wrote an executable"; fail=$((fail + 1)); fi
 help="$("$OK" --help)"
 if [[ "$help" == *"  script <file.okay>"* && "$help" == *"needs no \`main\` and no \`module\`"* ]]; then pass=$((pass + 1)); else
   echo "FAIL commands --help: $help"; fail=$((fail + 1)); fi
+# (the upgraded file keeps `import okay.math`, which nothing names once WrappingAdd is `+%`: a warning, OS3003, on
+# standard error since design note 117; the program's own output is what is compared)
 # migrate (okayscript/src/Migrate.cpp): an old module file is upgraded, checked by this compiler, and then runs; a
 # second run changes nothing; a module whose upgrade the compiler would refuse is left as it is.
 mkdir -p "$W/mig" "$W/migbad"
 printf 'module m\nimport std.math\ni64 Twice(i64 x) { return x * 2 }\nvoid main() {\n    print(Twice(math.WrappingAdd(1, 2)))\n}\n' > "$W/mig/m.okay"
 out="$(cd "$W" && "$OK" migrate mig --apply 2>&1)"
 rc=$?
-if [[ "$rc" == 0 && "$out" == *"the native compiler checks the result"* && "$(cd "$W/mig" && "$OK" run m.okay 2>&1)" == "6" &&
+if [[ "$rc" == 0 && "$out" == *"the native compiler checks the result"* && "$(cd "$W/mig" && "$OK" run m.okay 2>/dev/null)" == "6" &&
       "$(cd "$W" && "$OK" migrate mig --check 2>&1)" == *"0 to upgrade"* ]]; then pass=$((pass + 1)); else
   echo "FAIL commands migrate: exit $rc: $out"; fail=$((fail + 1)); fi
 printf 'module m\ni64 F() { return undefined_name }\n' > "$W/migbad/m.okay"

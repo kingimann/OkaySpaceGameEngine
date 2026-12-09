@@ -7,7 +7,9 @@ Starts the server, sends Language Server Protocol messages (JSON-RPC 2.0 after a
 protocol's base specification describes) and checks every reply: the diagnostics of a good file (none) and of a bad
 one (the checker's code, message and range), hover, go to definition, completion, document symbols, a change that
 breaks the file, a program file (no `module` line), a script file of an engine project, the fileKind setting, an
-unknown method, and shutdown and exit. The expected values were worked out by hand
+unknown method, several diagnostics per file with warnings and "did you mean" (design note 117), its quick fix,
+incremental changes, a module file without main, hover in a file with mistakes and on library functions, references,
+highlights, signature help, workspace symbols, and shutdown and exit. The expected values were worked out by hand
 from the files in this folder. Standard library only. Our own code.
 """
 import json
@@ -129,7 +131,7 @@ def main():
     r = s.request("initialize", {"processId": None, "rootUri": None, "capabilities": {}})
     caps = (r or {}).get("result", {}).get("capabilities", {})
     check("initialize capabilities", caps.get("hoverProvider") is True and caps.get("definitionProvider") is True
-          and caps.get("documentSymbolProvider") is True and caps.get("textDocumentSync", {}).get("change") == 1
+          and caps.get("documentSymbolProvider") is True and caps.get("textDocumentSync", {}).get("change") == 2
           and "." in caps.get("completionProvider", {}).get("triggerCharacters", []), r)
     s.notify("initialized", {})
 
@@ -259,7 +261,7 @@ def main():
     broken = good.replace("print(total + area(b))", "print(total + aera(b))")
     s.notify("textDocument/didChange", {"textDocument": {"uri": gu, "version": 2}, "contentChanges": [{"text": broken}]})
     d = s.diagnostics(gu)
-    check("didChange: diagnostic", d and len(d) == 1 and d[0]["message"] == "unknown name `aera`"
+    check("didChange: diagnostic", d and len(d) == 1 and d[0]["message"] == "unknown name `aera`\ndid you mean `area`?"
           and d[0]["range"]["start"] == pos(broken, "aera"), d)
     h = hover("total", 1)
     check("hover while the file has a mistake", "int total" in h, h)
@@ -443,6 +445,206 @@ def main():
     check("rename: a keyword is refused", r and "not a name" in r.get("error", {}).get("message", ""), r)
     r = rename("doubled = n", "2x")
     check("rename: not a name is refused", r and "not a name" in r.get("error", {}).get("message", ""), r)
+
+    # Syntax of design note 116: a loop's name (hover, and definition from `break name` / `continue name`), the bit
+    # assignments.
+    news = text_of("newsyntax.okay")
+    nu = uri_of("newsyntax.okay")
+    s.notify("textDocument/didOpen", {"textDocument": {"uri": nu, "languageId": "okayscript", "version": 1, "text": news}})
+    d = s.diagnostics(nu)
+    check("new syntax file: no diagnostics", d == [], d)
+    h = hover_text(s.request("textDocument/hover", {"textDocument": {"uri": nu}, "position": pos(news, "rows", 2)}))
+    check("hover: a loop's name in `break`", "rows: loop" in h, h)
+    for nth, what in ((1, "continue"), (2, "break")):
+        r = s.request("textDocument/definition", {"textDocument": {"uri": nu}, "position": pos(news, "rows", nth)})
+        loc = (r or {}).get("result") or {}
+        check("definition: `%s rows` goes to the loop's name" % what,
+              loc.get("range", {}).get("start") == pos(news, "rows"), r)
+    h = hover_text(s.request("textDocument/hover", {"textDocument": {"uri": nu}, "position": pos(news, "at <<=")}))
+    check("hover: the place of a bit assignment", "int at" in h, h)
+    h = hover_text(s.request("textDocument/hover", {"textDocument": {"uri": nu}, "position": pos(news, "Id n")}))
+    check("hover: a type alias where it is used", "type Id = unsigned long" in h, h)
+    h = hover_text(s.request("textDocument/hover", {"textDocument": {"uri": nu}, "position": pos(news, "Many<Id> seen")}))
+    check("hover: a generic type alias", "type Many<T> = c.List<T>" in h, h)
+    r = s.request("textDocument/definition", {"textDocument": {"uri": nu}, "position": pos(news, "Id n")})
+    loc = (r or {}).get("result") or {}
+    check("definition: a type alias", loc.get("range", {}).get("start") == pos(news, "Id = "), r)
+    r = s.request("textDocument/documentSymbol", {"textDocument": {"uri": nu}})
+    names = {x["name"]: x for x in (r or {}).get("result") or []}
+    check("symbols: type aliases", names.get("Id", {}).get("detail") == "type Id = unsigned long"
+          and names.get("Many", {}).get("kind") == 26, names)
+    h = hover_text(s.request("textDocument/hover", {"textDocument": {"uri": nu}, "position": pos(news, "WIDTH % 4")}))
+    check("hover: a constant inside `const assert`", "WIDTH" in h, h)
+    wrong = news.replace("WIDTH = 8", "WIDTH = 6")
+    s.notify("textDocument/didChange", {"textDocument": {"uri": nu, "version": 2}, "contentChanges": [{"text": wrong}]})
+    d = s.diagnostics(nu)
+    check("a `const assert` that fails: diagnostic", d and len(d) == 1
+          and d[0]["message"] == "const assert failed: WIDTH is a multiple of 4", d)
+    wrong = news.replace("break rows", "break cols")
+    s.notify("textDocument/didChange", {"textDocument": {"uri": nu, "version": 3}, "contentChanges": [{"text": wrong}]})
+    d = s.diagnostics(nu)
+    check("a `break` of an unknown loop name: diagnostic", d and len(d) == 1 and "named `cols`" in d[0]["message"]
+          and d[0]["range"]["start"] == pos(wrong, "cols"), d)
+    s.notify("textDocument/didClose", {"textDocument": {"uri": nu}})
+    s.diagnostics(nu)
+    # ---- Design note 117: several diagnostics per file, warnings, "did you mean" and its quick fix, incremental sync,
+    # a module file checked as a module, hover in a file that has a mistake and on library functions, references,
+    # highlights, signature help and workspace symbols. The documents are only open in the editor (not on disk).
+    check("initialize: the new capabilities", caps.get("referencesProvider") is True
+          and caps.get("documentHighlightProvider") is True and caps.get("workspaceSymbolProvider") is True
+          and "(" in caps.get("signatureHelpProvider", {}).get("triggerCharacters", [])
+          and "quickfix" in caps.get("codeActionProvider", {}).get("codeActionKinds", []), caps)
+    dt = ("module diagnostics\n"
+          "import okay.math\n"
+          "import okay.text\n"
+          "\n"
+          "function Add(int count, int step) -> int {\n"
+          "    return count + step\n"
+          "}\n"
+          "\n"
+          "function main() {\n"
+          "    int total = Add(1, 2)\n"
+          "    int spare = 3\n"
+          "    print(math.Sqrt(2.0))\n"
+          "    print(math.Abs(-3))\n"
+          "    print(text.Trim(\" x \"))\n"
+          "    print(totl)\n"
+          "    bool wrong = 5\n"
+          "    print(total)\n"
+          "}\n")
+    du = uri_of("diag/diagnostics.okay")
+    s.notify("textDocument/didOpen", {"textDocument": {"uri": du, "languageId": "okayscript", "version": 1, "text": dt}})
+    d = s.diagnostics(du)
+    codes = [(x.get("code"), x.get("severity")) for x in d or []]
+    check("several diagnostics: two mistakes and a warning", codes == [("OS2001", 1), ("OS2002", 1), ("OS3001", 2)], d)
+    if d and len(d) == 3:
+        check("several diagnostics: did you mean, as a second line",
+              d[0]["message"] == "unknown name `totl`\ndid you mean `total`?" and d[0]["range"]["start"] == pos(dt, "totl"), d[0])
+        check("several diagnostics: the second mistake", d[1]["message"] == "expected bool, found int"
+              and d[1]["range"]["start"] == pos(dt, "5\n"), d[1])
+        check("several diagnostics: the warning", "`spare` is never used" in d[2]["message"]
+              and d[2]["range"]["start"] == pos(dt, "spare"), d[2])
+
+    def dreq(method, needle, nth=0, offset=0, extra=None):
+        params = {"textDocument": {"uri": du}, "position": pos(dt, needle, nth, offset)}
+        params.update(extra or {})
+        return (s.request(method, params) or {}).get("result")
+
+    # hover, definition and completion work although the file has mistakes (the checker goes on after them)
+    h = hover_text({"result": dreq("textDocument/hover", "total)")})
+    check("hover in a file with mistakes: a local", "int total" in h, h)
+    h = hover_text({"result": dreq("textDocument/hover", "Add(1")})
+    check("hover in a file with mistakes: a function", "function Add(int count, int step) -> int" in h, h)
+    loc = dreq("textDocument/definition", "total)")
+    check("definition in a file with mistakes", loc and loc["range"]["start"] == pos(dt, "total = Add"), loc)
+    c = labels({"result": dreq("textDocument/completion", "print(totl)", 0, 6)})
+    check("completion in a file with mistakes", {"total", "spare", "Add"} <= c, sorted(c)[:40])
+    # library functions: one declared in the library, a method of a library type, and okay.math's Sqrt (the compiler's own)
+    h = hover_text({"result": dreq("textDocument/hover", "Abs")})
+    check("hover: a library function", "function Abs" in h and "okay.math" in h, h)
+    h = hover_text({"result": dreq("textDocument/hover", "Trim")})
+    check("hover: another library function", "function Trim(string_view s) -> string_view" in h and "okay.text" in h, h)
+    h = hover_text({"result": dreq("textDocument/hover", "Sqrt")})
+    check("hover: math.Sqrt", "function Sqrt(double x) -> double" in h and "okay.math" in h, h)
+
+    # the quick fix of the "did you mean": only on the line asked about
+    line = pos(dt, "totl")
+    r = s.request("textDocument/codeAction", {"textDocument": {"uri": du}, "range": {"start": line, "end": line},
+                                              "context": {"diagnostics": []}})
+    acts = (r or {}).get("result") or []
+    edits = acts[0]["edit"]["changes"][du] if len(acts) == 1 else None
+    check("code action: change totl to total", edits and acts[0]["kind"] == "quickfix"
+          and acts[0]["title"] == "Change `totl` to `total`" and edits[0]["newText"] == "total"
+          and edits[0]["range"] == {"start": line, "end": {"line": line["line"], "character": line["character"] + 4}}, r)
+    r = s.request("textDocument/codeAction", {"textDocument": {"uri": du}, "range": {"start": pos(dt, "wrong"), "end": pos(dt, "wrong")},
+                                              "context": {"diagnostics": []}})
+    check("code action: none where nothing is suggested", r and r.get("result") == [], r)
+
+    # references (with and without the declaration), highlights, signature help
+    refs = dreq("textDocument/references", "total)", 0, 0, {"context": {"includeDeclaration": True}})
+    check("references: a local, with its declaration", refs and sorted(x["range"]["start"]["line"] for x in refs) ==
+          [pos(dt, "total = Add")["line"], pos(dt, "total)")["line"]] and all(x["uri"] == du for x in refs), refs)
+    refs = dreq("textDocument/references", "total)", 0, 0, {"context": {"includeDeclaration": False}})
+    check("references: without the declaration", refs and len(refs) == 1
+          and refs[0]["range"]["start"] == pos(dt, "total)"), refs)
+    refs = dreq("textDocument/references", "Add(1", 0, 0, {"context": {"includeDeclaration": True}})
+    check("references: a function", refs and sorted((x["range"]["start"]["line"], x["range"]["start"]["character"]) for x in refs)
+          == [(4, 9), (9, 16)], refs)
+    refs = dreq("textDocument/references", "print(totl", 0, 0, {"context": {"includeDeclaration": True}})
+    check("references: nothing for a word that is no name of the program", refs == [], refs)
+    hl = dreq("textDocument/documentHighlight", "count +")
+    check("highlights: a parameter", hl and [x["range"]["start"] for x in hl] == [pos(dt, "count,"), pos(dt, "count +")]
+          and all(x["kind"] == 1 for x in hl), hl)
+    sh = dreq("textDocument/signatureHelp", "Add(1, 2", 0, 4)
+    check("signature help: the first argument", sh and sh["signatures"][0]["label"] == "function Add(int count, int step) -> int"
+          and [x["label"] for x in sh["signatures"][0]["parameters"]] == ["int count", "int step"]
+          and sh["activeParameter"] == 0, sh)
+    sh = dreq("textDocument/signatureHelp", "Add(1, 2", 0, 7)
+    check("signature help: the second argument", sh and sh["activeParameter"] == 1, sh)
+    sh = dreq("textDocument/signatureHelp", "math.Abs(", 0, 9)
+    check("signature help: a library function", sh and "function Abs" in sh["signatures"][0]["label"]
+          and len(sh["signatures"][0]["parameters"]) == 1, sh)
+    sh = dreq("textDocument/signatureHelp", "int total")
+    check("signature help: none outside a call", sh is None, sh)
+
+    # workspace symbols: the open documents' names that contain the query, whatever the capitals
+    r = s.request("workspace/symbol", {"query": "ADD"})
+    syms = (r or {}).get("result") or []
+    mine = [x for x in syms if x["location"]["uri"] == du]
+    check("workspace symbols", len(mine) == 1 and mine[0]["name"] == "Add" and mine[0]["kind"] == 12
+          and mine[0]["containerName"] == "diagnostics" and mine[0]["location"]["range"]["start"] == pos(dt, "Add("), r)
+    r = s.request("workspace/symbol", {"query": "no_such_name_anywhere"})
+    check("workspace symbols: none", r and r.get("result") == [], r)
+
+    # incremental sync: one change with a range fixes the misspelt word, a second one removes the wrong line
+    a = pos(dt, "totl")
+    s.notify("textDocument/didChange", {"textDocument": {"uri": du, "version": 2}, "contentChanges": [
+        {"range": {"start": a, "end": {"line": a["line"], "character": a["character"] + 4}}, "text": "total"}]})
+    d = s.diagnostics(du)
+    check("incremental change: one mistake left", [x.get("code") for x in d or []] == ["OS2002", "OS3001"], d)
+    b = pos(dt, "    bool wrong")
+    s.notify("textDocument/didChange", {"textDocument": {"uri": du, "version": 3}, "contentChanges": [
+        {"range": {"start": b, "end": {"line": b["line"] + 1, "character": 0}}, "text": ""},
+        {"range": {"start": pos(dt, "spare = 3", 0, 9), "end": pos(dt, "spare = 3", 0, 9)}, "text": "\n    print(spare)"}]})
+    d = s.diagnostics(du)
+    check("incremental change: two changes in one message, clean", d == [], d)
+    fixed = dt.replace("totl", "total").replace("    bool wrong = 5\n", "").replace("spare = 3", "spare = 3\n    print(spare)")
+    h = hover_text(s.request("textDocument/hover", {"textDocument": {"uri": du}, "position": pos(fixed, "print(spare)", 0, 6)}))
+    check("incremental change: the text the server has is the edited one", "int spare" in h, h)
+    s.notify("textDocument/didChange", {"textDocument": {"uri": du, "version": 4}, "contentChanges": [{"text": dt}]})
+    d = s.diagnostics(du)
+    check("a change without a range is the whole text", len(d or []) == 3, d)
+    s.notify("textDocument/didClose", {"textDocument": {"uri": du}})
+
+    # a module file (`module name`, no `main`) is checked as a module: nothing to run is not a mistake there
+    mo = "module helpers\n\npublic function Twice(int v) -> int {\n    return v * 2\n}\n"
+    mou = uri_of("diag/helpers.okay")
+    s.notify("textDocument/didOpen", {"textDocument": {"uri": mou, "languageId": "okayscript", "version": 1, "text": mo}})
+    d = s.diagnostics(mou)
+    check("a module file without main: no diagnostics", d == [], d)
+    h = hover_text(s.request("textDocument/hover", {"textDocument": {"uri": mou}, "position": pos(mo, "Twice")}))
+    check("a module file without main: hover", "function Twice(int v) -> int" in h, h)
+    s.notify("textDocument/didChange", {"textDocument": {"uri": mou, "version": 2},
+                                        "contentChanges": [{"text": mo.replace("v * 2", "w * 2")}]})
+    d = s.diagnostics(mou)
+    check("a module file without main: its mistakes are still found",
+          d and [x.get("code") for x in d] == ["OS2001", "OS3002"] and d[0]["message"] == "unknown name `w`", d)
+    s.notify("textDocument/didClose", {"textDocument": {"uri": mou}})
+    # hover on a field of a generic struct's own declaration (it has no laid-out fields; this once stopped the server)
+    ge = "module boxes\n\npublic struct Crate<T> {\n    public T item\n}\n"
+    geu2 = uri_of("diag/boxes.okay")
+    s.notify("textDocument/didOpen", {"textDocument": {"uri": geu2, "languageId": "okayscript", "version": 1, "text": ge}})
+    s.diagnostics(geu2)
+    h = hover_text(s.request("textDocument/hover", {"textDocument": {"uri": geu2}, "position": pos(ge, "item")}))
+    check("hover: a generic struct's field", "T Crate.item" in h, h)
+    s.notify("textDocument/didClose", {"textDocument": {"uri": geu2}})
+    # a program file with no statements and no main still has nothing to run
+    pu = uri_of("diag/empty_program.okay")
+    s.notify("textDocument/didOpen", {"textDocument": {"uri": pu, "languageId": "okayscript", "version": 1,
+                                                       "text": "function Unused() {\n}\n"}})
+    d = s.diagnostics(pu)
+    check("a program file with nothing to run: OS2014", d and d[0].get("code") == "OS2014", d)
+    s.notify("textDocument/didClose", {"textDocument": {"uri": pu}})
 
     r = s.request("shutdown", None)
     check("shutdown", r is not None and "result" in r and r["result"] is None, r)

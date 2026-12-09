@@ -27,6 +27,7 @@ library. The list was made from the source files (every line that starts with `p
 - [okay.binary](#okaybinary)
 - [okay.math](#okaymath)
 - [okay.meta](#okaymeta)
+- [okay.test](#okaytest)
 - [okay.os](#okayos)
 - [okay.fs](#okayfs)
 - [okay.sync](#okaysync)
@@ -85,6 +86,12 @@ These are handled by the compiler itself; they are not in any `.okay` file. **Im
 | `CleanupAndFree(p, size)` | **unsafe**: `CleanupAt(p)`, then `Free` of its block (how `Box` ends) | OS2009 outside `unsafe` |
 | `math.Sqrt(x)` | square root of a `float` or `double`, correctly rounded (one CPU instruction) | OS2002 for an integer |
 | `math.Floor(x)` | the largest whole number not above `x` (`float` or `double`; -0.0, NaN and infinities are returned unchanged) | |
+| `math.AddOverflows(a, b)`, `SubOverflows`, `MulOverflows`, `DivOverflows` | whether the exact result of `a + b` (`-`, `*`, `/`) is no value of the operands' integer type, a `bool` (design note 116; the CPU's overflow or carry flag for 64-bit operands) | OS2002 for a float or two different types |
+| `math.CountOnes(x)`, `math.LeadingZeros(x)`, `math.TrailingZeros(x)` | design note 116: how many bits of a whole number are 1; how many 0 bits are above its highest 1 bit; below its lowest 1 bit (the type's width for 0). An `int`. One or two CPU instructions where the CPU has them | OS2002 for a float or a `bool` |
+| `math.RotateLeft(x, n)`, `math.RotateRight(x, n)` | the bits of a whole number turned round by `n` places, in its own width; `n` is any whole number, taken modulo the width (a negative `n` turns the other way). One instruction for 32 and 64 bits | OS2002 |
+| `math.SwapBytes(x)` | the bytes of a whole number in the opposite order (big-endian to little-endian and back) | OS2002 |
+| `math.MinValue<T>()`, `math.MaxValue<T>()` | the smallest and largest value of an integer type, constants (design note 116) | OS2002 for another type |
+| `math.Narrow<To>(x)` | a whole number as another integer type, `None` when `To` does not have that value (design note 116) | OS2002 for a float; OS2056 without `<To>` |
 | `math.WrappingAdd`, `math.WrappingSub`, `math.WrappingMul` | **Removed** (round E1): the operators `a +% b`, `a -% b`, `a *% b` of the language do this (OS2109 names the operator) | OS2109 |
 
 The two `math.` intrinsics need `import okay.math`.
@@ -230,7 +237,8 @@ Interoperability](Native-Library-Interoperability#loading-libraries-while-runnin
 
 ## okay.collections (prelude)
 
-File: `okayscript/okay/collections.okay`. `List<T>`, `Map<K, V>` and sorting (the hash functions are
+File: `okayscript/okay/collections.okay`. `List<T>`, `Map<K, V>`, sorting, and (design note 113) `SortedMap`, `SortedSet`
+and `PriorityQueue` (the hash functions are
 [okay.hash](#okayhash)'s since round E5). All three targets. Every member with its panics and examples: [Arrays and
 Collections](Arrays-and-Collections).
 
@@ -264,6 +272,84 @@ Collections](Arrays-and-Collections).
 | `KeyAt` | `function KeyAt(this, unsigned long slot) -> ref K` | key in a filled slot | `this slot of the Map is empty` |
 | `ValueAt` | `function ValueAt(ref this, unsigned long slot) -> ref V` | value in a filled slot | `this slot of the Map is empty` |
 | `Equals`, `Copy`, `AppendText` | `function Equals(this, Map<K, V> other) -> bool` and so on | round E3: the same keys with equal values (any order); a copy of every key and value; text `{key: value, ...}` in slot order | |
+| `Resize` | `function Resize(ref this, unsigned long n, T fill)` | design note 113, **Implemented**: exactly `n` items: the ones past `n` are cleaned up, or copies of `fill` (its `Copy()`) are added at the end; `fill` may be one of the List's own items | `out of memory` |
+| `Fill` | `function Fill(ref this, T value)` | design note 113, **Implemented**: every item made a copy of `value` (the old items cleaned up); the length stays | |
+| `ListOf` | `function ListOf<T>(unsigned long n, T value) -> List<T>` | design note 113, **Implemented**: a List of `n` copies of `value` (`ListOf(3, 0)` is `[0, 0, 0]`) | `out of memory` |
+
+A `List` is not taken where a slice (`T[]`) is wanted: write `list.Items()` (the compiler does not turn one into the
+other; design note 113 lists it as a language gap).
+
+**Ordered collections** (design note 113, **Implemented** on all three targets). `SortedMap<K, V>` keeps its keys in
+order by their `Compare` (any `core.Ordered` key: numbers, `char`, `string_view`, `string`, a struct with `Compare`), in a
+balanced tree (an AA tree), so `Set`, `Get`, `Remove` and every range query take O(log n). It is walked with
+**positions**: `First()` is the smallest key's, `Next(p)` the next larger key's, and `End()` (0) means "no key"; a
+position stays good until its key is removed or the map is cleared (removing other keys does not move it). The bytes
+of an empty one are all zero, so it can be a field of a struct that starts as zeros.
+
+| Name | Signature | What it does | Panics |
+|---|---|---|---|
+| `SortedMap<K, V>` | `public struct SortedMap<K: Ordered, V>` | keys in order with a value each; `SortedMap<K, V>()` is empty | |
+| `Length`, `Has` | `function Has(this, K key) -> bool` | key count; is the key there | |
+| `Get`, `At` | `function Get(this, K key) -> ref V`; `At(ref this, ..)` to change | the value of a key | `the SortedMap has no such key` |
+| `Set` | `function Set(ref this, own K key, own V value)` | adds or replaces (the old value is cleaned up) | `out of memory`; more than 4,294,967,295 keys |
+| `Remove` | `function Remove(ref this, K key) -> bool` | removes and cleans up; `false` when missing | |
+| `Clear` | `function Clear(ref this)` | removes everything; keeps the room | |
+| `First`, `Last`, `End` | `function First(this) -> unsigned long` | the position of the smallest, the largest key; `End()` (0) when empty | |
+| `Next`, `Prev` | `function Next(this, unsigned long at) -> unsigned long` | the position of the next larger (smaller) key, `End()` past the end | `this position of the SortedMap holds no key` |
+| `AtOrAfter`, `After`, `AtOrBefore`, `Before` | `function AtOrAfter(this, K key) -> unsigned long` | range queries: the first key at or after `key` (C++'s lower_bound), after it (upper_bound), the last key at or before it, before it; `End()` when none | |
+| `KeyAt`, `ValueAt` | `function KeyAt(this, unsigned long at) -> ref K`; `ValueAt(ref this, ..) -> ref V` | the key (to read) and value (to change) at a position | `this position of the SortedMap holds no key` |
+| `Equals`, `Copy`, `AppendText` | `function Equals(this, SortedMap<K, V> other) -> bool` and so on | the same keys in order with equal values; a copy of each key and value; text `{key: value, ...}` in key order | |
+| `CheckShape` | `function CheckShape(this) -> bool` | whether the tree keeps all its rules (levels, links, order, count): a check for tests | |
+| `SortedSet<K>` | `public struct SortedSet<K: Ordered>` | keys in order (a SortedMap with nothing beside each key): `Add(own K key) -> bool` (true when new), `Has`, `Remove`, `Clear`, `Length`, the same positions and range queries, `KeyAt`, `==`, `Copy`, text `{a, b}` | as SortedMap |
+| `PriorityQueue<T>` | `public struct PriorityQueue<T>` | a binary heap: `Push(own T)` and `Pop() -> T` in O(log n), `Peek() -> ref T` (the item Pop would give), `Length`, `Clear`; the **smallest** item by `<` comes out first; equal items in no promised order. Empty is all zeros | `Pop on an empty PriorityQueue`, `Peek on an empty PriorityQueue` |
+| `PriorityQueueBy<T>` | `public struct PriorityQueueBy<T>` with `constructor(own (T, T) => bool order)` | the same, in the order a function value gives: `order(a, b)` is true when `a` must come out before `b` (`(a, b) => a > b`: the largest first). Made by its constructor (a lambda that keeps nothing, a named function or an `own` lambda), so a struct field of this type is given one where the struct is made (OS2054 otherwise) | as PriorityQueue |
+
+```okayscript run
+SortedMap<string_view, int> stock = SortedMap<string_view, int>()
+stock.Set("pear", 4)
+stock.Set("apple", 9)
+stock.Set("fig", 2)
+print(stock)
+for (unsigned long p = stock.AtOrAfter("b"); p != stock.End(); p = stock.Next(p)) {
+    print($"{stock.KeyAt(p)}: {stock.ValueAt(p)}")
+}
+print(stock.KeyAt(stock.Before("fig")))
+SortedSet<long> seen = SortedSet<long>()
+seen.Add(30)
+seen.Add(10)
+print(seen.Add(30))
+print(seen)
+
+PriorityQueue<int> low = PriorityQueue<int>()
+low.Push(5)
+low.Push(1)
+low.Push(3)
+print(low.Pop())
+PriorityQueueBy<string_view> longest = PriorityQueueBy<string_view>((a, b) => a.length > b.length)
+longest.Push("ab")
+longest.Push("abcd")
+longest.Push("abc")
+print(longest.Pop())
+
+List<int> row = ListOf(3, 0)
+row.Resize(5, 7)
+print(row)
+row.Fill(1)
+print(row)
+```
+
+```output
+{apple: 9, fig: 2, pear: 4}
+fig: 2
+pear: 4
+apple
+false
+{10, 30}
+1
+abcd
+[0, 0, 0, 7, 7]
+[1, 1, 1, 1, 1]
+```
 
 **Queries** (round E6, design note 70): on a `List`, an array, a slice, a `Map` (a key and a value), text (its
 characters), a range `(a..b)`, a struct with `Next() -> T?`, and `Iterate(start, step)` (start, step(start), ..., which
@@ -316,9 +402,38 @@ the `string` exists and is not changed. **The compiler checks that** (round E5, 
 | `ParseF64Status` | `function ParseF64Status(string_view s, ref double out) -> int` | `ParseF64` that says what it found: 0 in range, 1 not a number, 2 out of range (overflow to infinity, or a tiny inexact result) | |
 | `ParseF32Status` | `function ParseF32Status(string_view s, ref float out) -> int` | the nearest float, as C's strtof reads it (ties to even, never rounded twice through a double), and what it found: 0 in range, 1 not a number, 2 out of range (overflow to infinity, or below the smallest normal float and not exact) | design note 87 |
 | `AppendUtf16` (function) | `function AppendUtf16(ref List<unsigned short> out, string_view s) -> bool` | appends the UTF-16 units of `s` to `out`; `false` at the first invalid UTF-8 byte | |
+| `ReadF64Prefix` | `function ReadF64Prefix(string_view s, ref double out, ref int status) -> unsigned long` | design note 94: C's `strtod` on the **start** of `s`: white space, then the longest number there (decimal, `inf`/`infinity`, `nan` or `nan(..)`, or hexadecimal `0x1.8p3`, any case, with a sign), correctly rounded; returns the bytes used (0 when there is no number: `out` 0). `status` 2 where strtod sets ERANGE, else 0. Checked against the C library | |
+| `ReadF32Prefix` | `function ReadF32Prefix(string_view s, ref float out, ref int status) -> unsigned long` | design note 113, **Implemented**: the same for a `float` (C's `strtof`): the nearest float to the exact value in one rounding, for decimal and hexadecimal texts alike (never a double rounded again); `status` 2 on overflow or a tiny inexact result | |
+| `ReadI64Prefix` | `function ReadI64Prefix(string_view s, ref long out, ref int status, unsigned int base = 10) -> unsigned long` | design note 113, **Implemented**: C23's `strtol` on the start of `s`: white space, a sign, the digits of `base` (2 to 36; `0-9`, then `a-z`/`A-Z`), `0x` allowed first in base 16 and `0b` in base 2; base 0 picks 16 after `0x`, 2 after `0b`, 8 after a `0`, else 10. Returns the bytes used (0: no digit, `out` 0). Too large: `out` is the largest (smallest) long, every digit still used, `status` 2. A base of 1 or above 36: nothing read, `status` 1 | |
+| `ReadU64Prefix` | `function ReadU64Prefix(string_view s, ref unsigned long out, ref int status, unsigned int base = 10) -> unsigned long` | design note 113, **Implemented**: C23's `strtoull` the same way: past 64 bits `out` is 18446744073709551615 and `status` 2; as C says, a `-` negates in unsigned arithmetic (`"-1"` gives 18446744073709551615) | |
 
 `ParseI64` and `ParseF64` take the whole text: spaces, `0x` prefixes, `inf` and `nan` are not numbers; `.5` and `5.`
 are.
+
+The `Read...Prefix` functions read a number at the start of a text and say how many bytes it used, for parsers that go
+on from there:
+
+```okayscript run
+float f = 0.0
+int status = 0
+unsigned long used = ReadF32Prefix("  0.1f, rest", ref f, ref status)
+print($"{f} {used} {status}")
+long n = 0
+used = ReadI64Prefix("-0x1Fz", ref n, ref status, 0)
+print($"{n} {used} {status}")
+used = ReadI64Prefix("99999999999999999999", ref n, ref status)
+print($"{n} {used} {status}")
+unsigned long u = 0
+used = ReadU64Prefix("0b1011!", ref u, ref status, 2)
+print($"{u} {used}")
+```
+
+```output
+0.1 5 0
+-31 5 0
+9223372036854775807 20 2
+11 6
+```
 
 **Text tools** (round E5, **Implemented**, design note 69). Each is a function of okay.text (`text.Trim(s)`) and a
 method of `string_view` and `string` (`s.Trim()`). Views in, views out where no new bytes are needed (no heap); a new
@@ -705,6 +820,13 @@ target.
 | `Min`, `Max` | `function Min<T: Ordered>(T a, T b) -> T` | on `float` and `double` IEEE 754-2019 minimumNumber/maximumNumber: a NaN counts as missing, -0 is below +0; on the other types the smaller (larger) one, the first when neither is |
 | `MinOrFirst`, `MaxOrFirst` | `function MinOrFirst<T: Ordered>(T a, T b) -> T` | design note 82: exactly C++'s `std::min` / `std::max`, `b < a ? b : a` and `a < b ? b : a`: when neither is smaller (equal, two zeros, or a NaN on either side, where every comparison is false) the answer is the **first** argument, so `MinOrFirst(NAN, 1.0)` is NaN and `MinOrFirst(1.0, NAN)` is 1. For ports that must give the C++ answer bit for bit; `Min`/`Max` give the same answer in either order. (Not named `MinNum`: IEEE 754-2008's minNum ignores NaNs, like `Min`.) |
 | `Clamp` | `function Clamp<T: Ordered>(T x, T lo, T hi) -> T` | `lo` when below, `hi` when above, else `x` (a NaN `x` stays NaN); `lo <= hi` is the caller's promise |
+| `CheckedAdd`, `CheckedSub`, `CheckedMul`, `CheckedDiv` | `function CheckedAdd<T: Integer>(T a, T b) -> T?` | design note 116: the result, or `None` when it is no value of `T` (past either end; for `CheckedDiv` a zero divisor, or the smallest signed value by -1). Never a panic, in any build |
+| `SaturatingAdd`, `SaturatingSub`, `SaturatingMul` | `function SaturatingAdd<T: Integer>(T a, T b) -> T` | design note 116: the result, or the nearest value `T` has when it does not fit (`math.SaturatingAdd<unsigned char>(250, 10)` is 255) |
+| `AddOverflows`, `SubOverflows`, `MulOverflows`, `DivOverflows` | `math.AddOverflows(a, b) -> bool` (two whole numbers of one type) | design note 116, compiler intrinsics: whether `a + b` (`-`, `*`, `/`) has no value in the operands' type. For 64-bit operands the CPU's overflow or carry flag of the operation itself; a constant when both operands are |
+| `MinValue`, `MaxValue` | `math.MinValue<T>() -> T`, `math.MaxValue<T>() -> T` (an integer type) | design note 116, compiler intrinsics: the smallest and the largest value of `T`, constants (`math.MaxValue<short>()` is 32767) |
+| `Narrow` | `math.Narrow<To>(x) -> To?` (`x` and `To` whole-number types) | design note 116: `x` as a `To` when `To` has that value, else `None` (`x as To` keeps the low bits without a word). Its body is `NarrowFrom<To, From>` |
+| `CountOnes`, `LeadingZeros`, `TrailingZeros` | `math.CountOnes(x) -> int` (any integer type) | design note 116, compiler intrinsics ([above](#built-in-functions-compiler-intrinsics)): bit counts in the value's own width; `LeadingZeros` and `TrailingZeros` of 0 are the width |
+| `RotateLeft`, `RotateRight`, `SwapBytes` | `math.RotateLeft(x, n) -> T`, `math.SwapBytes(x) -> T` | design note 116, compiler intrinsics: the bits turned round by `n` modulo the width; the bytes reversed. Worked out while compiling for constants |
 | `Trunc`, `Ceil` | `function Trunc<T: Floating>(T x) -> T` | round toward zero / up |
 | `Round` | `function Round<T: Floating>(T x) -> T` | nearest whole number, halves away from zero (as C's `round`) |
 | `RoundEven` | `function RoundEven<T: Floating>(T x) -> T` | design note 82: nearest whole number, halves to the **even** one (IEEE 754 roundToIntegralTiesToEven; C's `nearbyint`/`rint` in the default rounding mode): 0.5 and -0.5 give 0.0 and -0.0, 1.5 and 2.5 give 2.0; infinities and whole numbers stay, a NaN comes back quiet |
@@ -850,6 +972,44 @@ id
 7
 14
 2
+```
+
+## okay.test
+
+File: `okayscript/okay/test.okay` (design note 114, **Implemented** 2026-12-08, run by `okayscript test` on Linux
+x86-64; not yet run on Windows). The checks of [`okayscript test`](Compiler-Commands-and-Options#okayscript-test). A
+module file that imports it marks its tests with `@test`.
+
+| Name | Signature | What it does |
+|---|---|---|
+| `@test` | `public attribute test` | marks a test: a function with no parameters and no result (`@t.test` when imported `as t`) |
+| `Equal` | `function Equal<T>(T got, T want)` | `got == want`, else the test fails with `Equal: got X, want Y` (any type with `==` and text: numbers, bool, char, strings, structs) |
+| `True` | `function True(bool condition)` | the condition holds, else `True: the condition is false` |
+| `Near` | `function Near(double got, double want, double within)` | at most `within` apart (two NaNs count as near), else `Near: got X, want Y (within Z)` |
+| `RunnerPicked` | `function RunnerPicked(string_view name) -> bool` | used by the program `okayscript test` makes: whether the program was started for the test `name` |
+
+A failed check ends its test: it writes `check failed: ...` on standard error and panics, so the stack trace gives the
+line and column of the check. A test is an ordinary function, so it can also be called by hand:
+
+```okayscript run
+module test_by_hand
+import okay.test
+
+@test
+function AddsUp() {
+    test.Equal(2 + 2, 4)
+    test.True(10 > 3)
+    test.Near(0.1 + 0.2, 0.3, 0.000001)
+}
+
+function main() {
+    AddsUp()
+    print("checked")
+}
+```
+
+```output
+checked
 ```
 
 ## okay.os
@@ -1125,7 +1285,6 @@ File: `okayscript/okay/thread.okay`; `import okay.thread` (required to use `spaw
 
 ```okayscript run
 import okay.thread
-import okay.sync
 
 function SumRange(long from, long to) -> long {
     long s = 0
@@ -1517,7 +1676,8 @@ Planned or missing; none of these exist today (the design note's section 8 lists
 
 - `okay.io` (buffered readers and writers), TLS (encrypted connections; encryption stays with libsodium),
   `okay.time` (dates, calendars and time zones),
-  regular expressions, random numbers (write a generator with `*%` and `+%`), `Set<T>`.
+  regular expressions, random numbers (write a generator with `*%` and `+%`), a hash `Set<T>` (`SortedSet<T>`
+  keeps keys in order; `Map<T, bool>` hashes them).
 - Formatting with numbered placeholders (`"{0} items"`) at run time: use interpolation, `$"{n} items"`, which is
   worked out while compiling ([Language Reference](Language-Reference#interpolated-strings)).
 - `sync.Once`, `sync.WaitGroup`, read-write locks, timed waits, thread pools (design note 30.7).

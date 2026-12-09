@@ -1,0 +1,4 @@
+module names
+
+type Hidden = int
+public type Shown = int

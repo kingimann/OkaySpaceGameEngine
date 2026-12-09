@@ -1,0 +1,1 @@
+bad/bit_assign_shift_float.okay:5:11: error OS2002: expected an integer, found double

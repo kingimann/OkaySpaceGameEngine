@@ -14,6 +14,7 @@
 #include "okay/Math/Vec3.hpp"
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -25,7 +26,8 @@ namespace okr {
 /// this renderer may run. Each is on (rule 17); the scene's post settings say whether a frame uses it (automatic exposure,
 /// a look-up table, motion blur and film grain are off in a scene until set). Off falls back: the old glow, the old
 /// depth of field, no motion blur. SceneRenderer::ScreenSettings::camera; the environment variables turn one off for
-/// comparisons (OKAY_AUTO_EXPOSURE=0, OKAY_PHYSICAL_BLOOM=0, OKAY_LUT=0, OKAY_BOKEH=0, OKAY_MOTION_BLUR=0, OKAY_FILM_GRAIN=0).
+/// comparisons (OKAY_AUTO_EXPOSURE=0, OKAY_PHYSICAL_BLOOM=0, OKAY_LUT=0, OKAY_BOKEH=0, OKAY_MOTION_BLUR=0, OKAY_FILM_GRAIN=0,
+/// OKAY_LENS_FLARE=0).
 struct CameraEffectSwitches {
     bool autoExposure = true;    ///< measured exposure with eye adaptation (compute)
     bool physicalBloom = true;   ///< the downsample / upsample bloom (off: the old bright-pass glow)
@@ -33,6 +35,7 @@ struct CameraEffectSwitches {
     bool bokeh = true;           ///< depth of field with bokeh and the lens (off: the old blur by focus range)
     bool motionBlur = true;      ///< per-object motion blur from TAA's motion picture
     bool filmGrain = true;       ///< film grain (and the vignette, which the old chain already had)
+    bool lensFlare = true;       ///< lens flare: ghosts and a halo of the brightest light, the sun's star (round 9)
 };
 
 /// The textures one frame of the chain reads and writes. `frame` is a render target (AO is multiplied into it, the
@@ -59,7 +62,16 @@ struct PostTargets {
     // ---- camera effects ----
     CameraEffectSwitches camera;
     TextureHandle velocity;        ///< the motion pass's picture (motion blur), w x h; invalid: no motion blur
+    /// Called with the next free view just before motion blur (after the ambient occlusion, which wants the scene under the
+    /// water): the renderer draws the water's own motion into `velocity`'s picture there. Returns the next free view.
+    std::function<std::uint16_t(std::uint16_t)> beforeMotionBlur;
     float dt = 1.0f / 60.0f;       ///< seconds since the last frame (eye adaptation)
+    // ---- lens flare (round 9): the sun's place (camfx::SunInPicture), for its star; `depth` gives its visibility ----
+    bool sunStar = false;          ///< the sun is in front of the camera, near or in the picture, and the scene has a sun
+    float sunUv[2] = {0.5f, 0.5f}; ///< its place in the picture (v = 0 at the bottom)
+    float sunRadius = 0.0f;        ///< its disc's radius, picture heights
+    float sunFade = 0.0f;          ///< 1 inside the picture, to 0 a quarter of the picture outside (camfx::FlareEdgeFade)
+    float sunLight[3] = {0, 0, 0}; ///< its light in the frame's light (linear in the HDR chain)
 };
 
 class PostPasses {
@@ -94,7 +106,8 @@ public:
     /// frame (where each point was) to darken only the ambient light.
     TextureHandle HorizonAo(int w, int h, bool hdr, int slot, float& strength, float& power) const;
     /// The camera effects the last Apply ran (stats and tests).
-    struct CameraEffectsRan { bool autoExposure = false, physicalBloom = false, lut = false, bokeh = false, motionBlur = false, grain = false; };
+    struct CameraEffectsRan { bool autoExposure = false, physicalBloom = false, lut = false, bokeh = false, motionBlur = false, grain = false,
+                              lensFlare = false, sunStar = false; };
     const CameraEffectsRan& LastCameraEffects() const { return m_lastFx; }
     /// Camera-effect draws so far that had a texture slot left unbound (PassProgram::UnboundDraws): always 0 when right.
     std::uint32_t CameraEffectsUnboundDraws() const;
@@ -119,7 +132,7 @@ private:
     bool RecordHorizonAo(std::uint16_t& view, const PostTargets& t, Set& s, float radius, float strength, float power);
     PassProgram m_gtao[3];   // gtao.okayshader MODE 0 / 1 / 2 (invalid: the old SSAO only)
     // ---- camera effects (built in Init; an effect whose programs failed is skipped) ----
-    PassProgram m_bloom[4], m_bokeh[2], m_motionBlur, m_finish, m_aeApply;
+    PassProgram m_bloom[4], m_bokeh[2], m_motionBlur, m_finish, m_aeApply, m_flare[3];
     ProgramHandle m_ae[3];                       // exposure.okayshader MODE 0 / 1 / 2 (compute)
     int m_aeStage[3][6] = {};                    // per mode: the stages of tiles, tilesIn, hist, histIn, stateIn, stateOut
     ComputeBufferHandle m_aeTiles, m_aeHist, m_aeState[4][2], m_aeDummy[6];
@@ -130,7 +143,9 @@ private:
     int m_lutSize = 0;
     CameraEffectsRan m_lastFx;
     Device* m_fxDev = nullptr;                   // the device the camera effects' programs and buffers are on
-    bool EnsureCameraTargets(Set& s, bool bloom, bool fx);
+    bool EnsureCameraTargets(Set& s, bool bloom, bool fx, bool flare = false);
+    void RecordLensFlare(std::uint16_t& view, const PostTargets& t, const rhi::PostChainSettings& ps, Set& s, TextureHandle frame,
+                         RenderTargetHandle dst);
     bool BuildCameraEffects(Device& dev);
     void DestroyCameraEffects();
     bool RecordAutoExposure(std::uint16_t& view, const PostTargets& t, const rhi::PostChainSettings& ps);

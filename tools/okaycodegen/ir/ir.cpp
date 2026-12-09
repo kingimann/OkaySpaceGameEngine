@@ -3,10 +3,17 @@
 #include "opt/opt.hpp"
 
 #include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
 #include <cstdint>
 #include <map>
 #include <string>
 #include <vector>
+
+#ifndef _WIN32
+#include <sys/resource.h>
+#endif
 
 namespace okaycodegen {
 namespace {
@@ -49,6 +56,7 @@ const char* opName(Inst::Op op) {
     case Inst::Op::Switch: return "switch";
     case Inst::Op::Vec: return "vec";
     case Inst::Op::Select: return "select";
+    case Inst::Op::Bit: return "bit";
     }
     return "?";
 }
@@ -141,6 +149,19 @@ std::string printModule(const Module& m, bool positions) {
                         s += ", (";
                         for (std::size_t i = 0; i < in.args.size(); ++i) s += (i ? ", " : "") + opnd(in.args[i]);
                         s += ")";
+                    }
+                } else if (in.op == Inst::Op::Bit) {
+                    s += "bit.";
+                    s += bitOpName(bitOp(in));
+                    if (bitWidth(in) != 8) s += "." + std::to_string(bitWidth(in));
+                    if (in.uns) s += ".u";
+                    s += " v";
+                    s += std::to_string(in.dst);
+                    s += ", ";
+                    s += opnd(in.a);
+                    if (!bitUnary(bitOp(in))) {
+                        s += ", ";
+                        s += opnd(in.b);
                     }
                 } else if (in.op == Inst::Op::Select) {
                     s += "select v";
@@ -268,6 +289,31 @@ std::string printModule(const Module& m, bool positions) {
 void optimizeModule(Module& m) { opt::run(m, opt::kLevelDefault); }
 
 void optimizeModule(Module& m, int level) { opt::run(m, level); }
+
+bool phaseTimesOn() {
+    static const bool on = std::getenv("OKAYCODEGEN_TIME") != nullptr;
+    return on;
+}
+
+namespace {
+long long nowNs() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+}  // namespace
+
+PhaseClock::PhaseClock(const char* name) : name_(name) {
+    if (phaseTimesOn()) start_ = nowNs();
+}
+
+PhaseClock::~PhaseClock() {
+    if (!phaseTimesOn()) return;
+    long peakMb = -1;  // the process's peak memory so far, where the system says it
+#ifndef _WIN32
+    struct rusage ru;
+    if (getrusage(RUSAGE_SELF, &ru) == 0) peakMb = ru.ru_maxrss / 1024;
+#endif
+    std::fprintf(stderr, "time: %s %.3f s (peak %ld MB)\n", name_, static_cast<double>(nowNs() - start_) / 1e9, peakMb);
+}
 
 namespace {
 

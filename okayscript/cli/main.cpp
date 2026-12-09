@@ -202,6 +202,9 @@ int RunProgram(const std::string& source, const std::string& file, const std::st
     okayscript::InstallSystemLibrary(in);   // files, sleep and env: the CLI's only (Stdlib.hpp)
     in.SetModuleLoader(LoadModule);
     in.GetLimits().maxLoopIterations = 0;   // a program may loop as long as it likes; recursion stays capped
+    in.GetLimits().unknownNamesAreErrors = true;   // a name nothing declared is an error, as natively (OS2001)
+    in.GetLimits().nativeNumbers = true;   // the typed number model: the native compiler's numbers (LANGUAGE_COMPLETENESS U-1)
+    okayscript::detail::TypedNumbersScope typed(true);   // also for the tasks RunTasks runs after Run
     if (opt.maxInstructions > 0) in.GetLimits().maxInstructions = opt.maxInstructions;
     if (opt.maxMemory > 0) { in.GetLimits().maxMemoryBytes = opt.maxMemory; in.GetLimits().memoryMeter = HeapInUse; }
     if (opt.maxDepth > 0) in.GetLimits().maxCallDepth = opt.maxDepth;
@@ -227,6 +230,12 @@ int RunProgram(const std::string& source, const std::string& file, const std::st
     } catch (const okayscript::ExitRequest& e) {
         std::cout.flush();
         return e.code;
+    } catch (const okayscript::PanicError& e) {   // as a native program: "panic: ...", the place, exit code 70
+        std::cout.flush();
+        std::cerr << "panic: " << e.what() << "\n  at " << shown;
+        if (e.line > 0) std::cerr << ":" << e.line << (e.column > 0 ? ":" + std::to_string(e.column) : std::string());
+        std::cerr << "\n";
+        return 70;
     } catch (const okayscript::BytecodeError& e) {   // the file itself can't be read: name the file, not its source
         std::cout.flush();
         std::cerr << okayscript::FormatError(file, e) << "\n";
@@ -258,6 +267,7 @@ int Compile(const std::string& path, std::string outPath) {
     if (outPath.empty()) outPath = std::filesystem::path(path).replace_extension(".okbc").generic_string();
     std::string bytes;
     try {
+        okayscript::detail::TypedNumbersScope typed(true);   // compiled for the typed number model, as `script` runs it
         okayscript::Program prog;
         okayscript::ParseSource(source, prog);
         bytes = okayscript::WriteBytecode(prog, path);
@@ -290,7 +300,8 @@ int Verify(const std::string& path) {
               << info.languageVersion << ", compiled from " << (info.sourceName.empty() ? "?" : info.sourceName) << "\n"
               << "  " << info.bytes << " bytes, " << info.chunks << " chunks, " << info.instructions << " instructions, "
               << info.functions << " functions, " << info.classes << " classes, " << info.lambdas << " lambdas"
-              << (info.valueKind ? ", uses 64-bit whole numbers" : "") << "\n";
+              << (info.valueKind == 2 ? ", uses the typed number model" : info.valueKind ? ", uses 64-bit whole numbers" : "")
+              << "\n";
     return 0;
 }
 
@@ -315,6 +326,7 @@ int Disasm(const std::string& path) {
     if (!ReadFile(path, text)) { std::cerr << "okayscript: can't read '" << path << "'\n"; return kNoInput; }
     okayscript::Program prog;
     try {
+        okayscript::detail::TypedNumbersScope typed(true);
         okayscript::LoadProgram(text, prog);
         okayscript::CompileProgram(prog);
     } catch (const okayscript::ScriptError& e) {

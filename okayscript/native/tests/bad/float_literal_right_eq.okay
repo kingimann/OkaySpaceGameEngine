@@ -1,0 +1,7 @@
+module bad
+
+// a float literal to the right of a whole-number variable (coordinator's check, 2026-12-09)
+function main() {
+    int i = 3
+    print(i == 1.5)
+}

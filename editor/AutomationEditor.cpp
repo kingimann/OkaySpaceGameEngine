@@ -14,6 +14,7 @@
 #include "ToolbarModel.hpp"          // editor.tools: the toolbar and Scene view tools' state
 #include "SceneAddMenu.hpp"          // object.kinds: the Scene view's add catalogue (the shapes, lights, camera, sprites)
 #include "EditorTabs.hpp"          // okay::edtabs::UserFile: the editor's per-user folder
+#include "okay/Scene/WorldBuild.hpp"       // view.set (ViewFromEye), object.kinds (each shape's size)
 #include "okay/Scene/SceneTemplates.hpp"   // okay::Templates::AddThirdPersonPlayer (object.create's player:controller)
 #include "okay/Automation/Link.hpp"
 #include "okay/Core/Jobs.hpp"            // EngineJobs: the Claude Code check runs on a worker
@@ -93,6 +94,18 @@ bool EditorHost::EditorView(float eye[3], float target[3], bool& orthographic, f
     target[0] = m_ed.cameraPos.x; target[1] = m_ed.cameraPos.y; target[2] = 0.0f;
     orthographic = true;
     size = m_ed.cameraZoom * 0.5f;
+    return true;
+}
+
+bool EditorHost::SetEditorView(const float eye[3], const float target[3]) {
+    // The orbit camera is a target, a distance and two angles (EditorView above is the way back).
+    const okay::world::View v = okay::world::ViewFromEye(okay::Vec3{eye[0], eye[1], eye[2]}, okay::Vec3{target[0], target[1], target[2]});
+    if (!(v.distance > 0.01f) || !std::isfinite(v.distance)) return false;
+    m_ed.view3D = true;
+    m_ed.camTarget = v.target;
+    m_ed.camDist = v.distance;
+    m_ed.camYaw = v.yawDegrees;
+    m_ed.camPitch = v.pitchDegrees;
     return true;
 }
 
@@ -261,12 +274,22 @@ void AddObjectCommands(Registry& r) {
                   ed.Select(go);
                   return Result::Ok(okay::automation::ObjectSummary(*go));
               }, {code::InvalidParams, code::NotFound, code::Failed}));
-    r.Add(EditorCommand("object.kinds", "What object.create can make in this scene (the Scene view's add catalogue: shapes, lights, the camera, sprites in a 2D scene) and the project's prefabs, grouped as the add menu groups them.",
-              {}, "{is2D, kinds: [{id, label, group}], prefabs: [{path, label}]}", 0, [](Call&, EditorState& ed) {
+    r.Add(EditorCommand("object.kinds", "What object.create and world.place can make in this scene (the Scene view's add catalogue: shapes with their size in metres, lights, the camera, sprites in a 2D scene) and the project's prefabs, grouped as the add menu groups them.",
+              {}, "{is2D, kinds: [{id, label, group, size: [w, h, d], bottom}], prefabs: [{path, label}]}", 0, [](Call&, EditorState& ed) {
                   const bool is2D = okay::SceneLooks2D(ed.scene());
                   Value kinds = Value::Arr();
                   for (const oked::sceneadd::SearchItem& it : oked::sceneadd::Catalog(is2D))
-                      if (CanCreateKind(it.id)) kinds.Push(Value::Obj().Set("id", Value::Str(it.id)).Set("label", Value::Str(it.label)).Set("group", Value::Str(it.group)));
+                      if (CanCreateKind(it.id)) {
+                          Value k = Value::Obj().Set("id", Value::Str(it.id)).Set("label", Value::Str(it.label)).Set("group", Value::Str(it.group));
+                          // The shape's real size in metres at scale 1 and where its lowest point is (0 = it stands on its pivot).
+                          if (const okay::world::Kind* wk = okay::world::FindKind(it.id); wk && !wk->mesh.empty()) {
+                              auto r2 = [](float v) { return Value::Num(std::round((double)v * 100.0) / 100.0); };
+                              Value size = Value::Arr();
+                              size.Push(r2(wk->size.x)); size.Push(r2(wk->size.y)); size.Push(r2(wk->size.z));
+                              k.Set("size", std::move(size)).Set("bottom", r2(wk->min.y));
+                          }
+                          kinds.Push(std::move(k));
+                      }
                   Value prefabs = Value::Arr();
                   namespace fs = std::filesystem;
                   std::error_code ec;

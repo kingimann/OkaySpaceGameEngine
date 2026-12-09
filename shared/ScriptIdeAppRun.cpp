@@ -17,147 +17,8 @@
 
 namespace scriptide {
 
-// ---- what does not need the app --------------------------------------------------------------------------------------------
-
-const char* RunKindName(RunKind kind) {
-    switch (kind) {
-        case RunKind::Auto: return "Auto";
-        case RunKind::GameScript: return "Game script";
-        case RunKind::Program: return "Program";
-        case RunKind::ScriptVm: return "Script VM";
-    }
-    return "Auto";
-}
-
-RunKind DetectRunKind(const std::string& language, const std::string& text) {
-    if (language != "okayscript") return RunKind::GameScript;   // Lua, JavaScript, C#: only the sandbox scene runs them
-    // The names the engine calls on a script's object (docs/scripting: the script lifecycle), in the spellings scripts use.
-    static const std::set<std::string> kGame = {
-        "on_start", "on_update", "on_fixed_update", "on_late_update", "on_destroy", "on_enable", "on_disable", "on_awake",
-        "on_collision", "on_collision_enter", "on_collision_exit", "on_trigger_enter", "on_trigger_exit", "on_message",
-        "start", "update", "fixed_update", "late_update", "awake", "Start", "Update", "FixedUpdate", "LateUpdate", "Awake",
-        "OnStart", "OnUpdate", "OnDestroy", "OnCollisionEnter", "OnTriggerEnter"};
-    // Words a line may start with at the top level and still not be a statement that runs.
-    static const std::set<std::string> kDeclare = {
-        "var", "let", "const", "function", "async", "class", "struct", "enum", "event", "import", "module", "using", "export",
-        "public", "private", "protected", "static", "interface", "type", "extern", "namespace", "@", "else", "}"};
-    static const std::set<std::string> kRuns = {"for", "while", "if", "do", "return", "foreach", "switch", "try", "await", "emit"};
-    const std::vector<char> mask = CodeMaskFor(language, text);
-    bool hasMain = false, hasGame = false, usesApi = false, topStatement = false;
-    int depth = 0;
-    std::size_t i = 0;
-    while (i < text.size()) {
-        // one line, its comments and strings blanked
-        const std::size_t end = std::min(text.find('\n', i), text.size());
-        std::string code;
-        for (std::size_t k = i; k < end; ++k) code += (k < mask.size() && mask[k]) ? text[k] : ' ';
-        const int lineDepth = depth;
-        for (char c : code) { if (c == '{') ++depth; else if (c == '}') depth = std::max(0, depth - 1); }
-        if (code.find("Okay.") != std::string::npos) usesApi = true;
-        // the words of the line
-        std::vector<std::string> words;
-        for (std::size_t k = 0; k < code.size();) {
-            if (std::isalnum((unsigned char)code[k]) || code[k] == '_') {
-                std::size_t e = k;
-                while (e < code.size() && (std::isalnum((unsigned char)code[e]) || code[e] == '_')) ++e;
-                words.push_back(code.substr(k, e - k));
-                k = e;
-            } else ++k;
-        }
-        for (std::size_t w = 0; w + 1 < words.size(); ++w)
-            if (words[w] == "function") {
-                if (kGame.count(words[w + 1])) hasGame = true;
-                if (words[w + 1] == "main" && lineDepth == 0) hasMain = true;
-            }
-        const std::size_t first = code.find_first_not_of(" \t\r");
-        if (lineDepth == 0 && first != std::string::npos && !words.empty() && code.compare(first, words[0].size(), words[0]) == 0 &&
-            !kDeclare.count(words[0])) {
-            // a top-level line that does something: a call (print(...), Console.write(...)), or a loop or a branch
-            const std::size_t after = code.find_first_not_of(" \t", first + words[0].size());
-            const char next = after == std::string::npos ? '\0' : code[after];
-            if (kRuns.count(words[0]) || next == '(' || (next == '.' && words[0] != "Okay")) topStatement = true;
-        }
-        i = end + 1;
-    }
-    if (hasGame || usesApi) return RunKind::GameScript;
-    if (hasMain || topStatement) return RunKind::Program;
-    return RunKind::GameScript;
-}
-
-CompilerLookup FindOkayScriptCompiler(const std::string& setting, const std::string& exeFolder) {
-#if defined(_WIN32)
-    const std::string name = "okayscript.exe";
-#else
-    const std::string name = "okayscript";
-#endif
-    CompilerLookup r;
-    auto tryPath = [&](const fs::path& p) {
-        const std::string s = p.u8string();
-        r.looked.push_back(s);
-        std::error_code ec;
-        if (fs::is_regular_file(p, ec)) { r.path = s; return true; }
-        return false;
-    };
-    if (!setting.empty()) {
-        std::error_code ec;
-        const fs::path p = fs::u8path(setting);
-        if (tryPath(fs::is_directory(p, ec) ? p / name : p)) return r;
-    }
-    if (!exeFolder.empty()) {
-        if (tryPath(fs::u8path(exeFolder) / name)) return r;
-        if (tryPath(fs::u8path(exeFolder) / "Tools" / name)) return r;
-    }
-    for (const std::string& dir : okayproc::PathFolders())
-        if (tryPath(fs::u8path(dir) / name)) return r;
-    return r;
-}
-
-bool ParseOutputPlace(const std::string& text, OutputPlace& out) {
-    for (std::size_t p = text.find(':'); p != std::string::npos; p = text.find(':', p + 1)) {
-        std::size_t k = p + 1;
-        int line = 0;
-        while (k < text.size() && std::isdigit((unsigned char)text[k]) && line < 100000000) line = line * 10 + (text[k++] - '0');
-        if (k == p + 1 || line <= 0) continue;
-        int col = 0;
-        if (k + 1 < text.size() && text[k] == ':' && std::isdigit((unsigned char)text[k + 1])) {
-            ++k;
-            while (k < text.size() && std::isdigit((unsigned char)text[k]) && col < 100000000) col = col * 10 + (text[k++] - '0');
-        }
-        if (k < text.size() && text[k] != ':' && text[k] != ')' && text[k] != ' ' && text[k] != ',') continue;
-        // the file: from the last '(' before it (a panic's "at main (file:7:15)"), else from the line's first non-space
-        std::size_t start = text.rfind('(', p);
-        start = start == std::string::npos ? text.find_first_not_of(" \t") : start + 1;
-        if (start >= p) continue;
-        std::string file = text.substr(start, p - start);
-        if (file.rfind("at ", 0) == 0) file = file.substr(3);
-        const std::size_t dot = file.find_last_of('.');
-        if (file.empty() || dot == std::string::npos || dot + 1 >= file.size() || file.find_first_of("<>|\"*?") != std::string::npos) continue;
-        out.file = file;
-        out.line = line;
-        out.col = col;
-        return true;
-    }
-    return false;
-}
-
-std::vector<std::string> SplitRunArguments(const std::string& text) {   // dup-allow: quote-aware argument splitting, not a plain Split
-    std::vector<std::string> out;
-    std::string cur;
-    bool quoted = false, any = false;
-    for (char c : text) {
-        if (c == '"') { quoted = !quoted; any = true; continue; }
-        if (!quoted && (c == ' ' || c == '\t')) {
-            if (any) out.push_back(cur);
-            cur.clear();
-            any = false;
-            continue;
-        }
-        cur += c;
-        any = true;
-    }
-    if (any) out.push_back(cur);
-    return out;
-}
+// ---- what does not need the app: RunKindName, DetectRunKind, FindOkayScriptCompiler, ParseOutputPlace and
+// SplitRunArguments are in ScriptIdeRunKinds.cpp (unit tested without the engine) ---------------------------------------------------
 
 TestRunResult TestRunScript(const std::string& language, const std::string& text, int frames, std::vector<std::string>* output,
                             const std::function<void(okay::ScriptComponent&)>& prepare) {
@@ -209,12 +70,19 @@ std::string Seconds(double s) { char b[32]; std::snprintf(b, sizeof b, "%.2f s",
 
 RunKind ScriptIdeApp::Impl::chosenKind(const std::string& keyOrPath) const {
     const auto it = settings.runKinds.find(KeyOf(keyOrPath));
-    return it == settings.runKinds.end() ? RunKind::Auto : (RunKind)std::min(std::max(it->second, 0), 3);
+    return it == settings.runKinds.end() ? RunKind::Auto : (RunKind)std::min(std::max(it->second, 0), kRunKindLast);
 }
 
 RunKind ScriptIdeApp::Impl::kindFor(const Doc& d) const {
     const RunKind k = chosenKind(d.path.empty() ? d.key : d.path);
-    return k == RunKind::Auto ? DetectRunKind(d.language, d.code.Edit().GetText()) : k;
+    if (k != RunKind::Auto) return k;
+    const unsigned v = d.code.Edit().Version();   // asked every frame (the language server, the toolbar): worked out once per edit
+    if (d.kindVersion != v || d.kindLanguage != d.language) {
+        d.kindDetected = DetectRunKind(d.language, d.code.Edit().GetText());
+        d.kindVersion = v;
+        d.kindLanguage = d.language;
+    }
+    return d.kindDetected;
 }
 
 void ScriptIdeApp::Impl::setKind(const Doc& d, RunKind k) {
@@ -297,7 +165,9 @@ bool ScriptIdeApp::Impl::runGameScript(Doc& d) {
     return runs.front().ok;
 }
 
-bool ScriptIdeApp::Impl::runProgram(Doc& d, RunKind kind) {
+bool ScriptIdeApp::Impl::runProgram(Doc& d, RunKind kind, CompilerAction action) {
+    if (kind == RunKind::Module && action == CompilerAction::Run) action = CompilerAction::Check;   // a module has no main to run
+    const char* what = action == CompilerAction::Build ? "Build " : action == CompilerAction::Check ? "Check " : "Run ";
     RunRecord r;
     r.file = d.path.empty() ? d.key : d.path;
     r.label = d.label;
@@ -313,7 +183,8 @@ bool ScriptIdeApp::Impl::runProgram(Doc& d, RunKind kind) {
     };
     const CompilerLookup c = compiler();
     if (c.path.empty()) {
-        addRunLine(r, 0, "Run " + d.label + " as " + (kind == RunKind::Program ? "a program" : "a script on the script VM") +
+        addRunLine(r, 0, what + d.label + " as " +
+                         (kind == RunKind::Program ? "a program" : kind == RunKind::Module ? "a module" : "a script on the script VM") +
                          " needs the OkayScript compiler (okayscript), and it was not found. Looked in:");
         for (const std::string& p : c.looked) addRunLine(r, 0, "  " + p);
         addRunLine(r, 0, "Choose it on the sidebar's Run page (OkayScript compiler), or put okayscript next to this program.");
@@ -333,8 +204,8 @@ bool ScriptIdeApp::Impl::runProgram(Doc& d, RunKind kind) {
     runWorkDir = !folderSetting.empty() ? folderSetting
                                         : (d.path.empty() ? (folder.empty() ? fs::u8path(file).parent_path().u8string() : folder)
                                                           : fs::u8path(file).parent_path().u8string());
-    std::vector<std::string> argv = {c.path, kind == RunKind::Program ? "run" : "script", file};
-    for (const std::string& a : SplitRunArguments(settings.runArgs)) argv.push_back(a);
+    std::vector<std::string> argv = {c.path};
+    for (const std::string& a : CompilerArguments(kind, action, file, SplitRunArguments(settings.runArgs))) argv.push_back(a);
     std::string shown = "> " + fs::u8path(c.path).filename().u8string();
     for (std::size_t i = 1; i < argv.size(); ++i) shown += " " + okayproc::QuoteWindowsArgument(i == 2 ? fs::u8path(argv[i]).filename().u8string() : argv[i]);
     addRunLine(r, 0, shown + "    (in the folder " + fs::u8path(runWorkDir).filename().u8string() + ")");
@@ -347,7 +218,9 @@ bool ScriptIdeApp::Impl::runProgram(Doc& d, RunKind kind) {
     }
     runStarted = runSeconds();
     r.running = true;
-    notice = std::string(kind == RunKind::Program ? "Running " : "Running on the script VM: ") + d.label + "  (Stop ends it)";
+    notice = action == CompilerAction::Build   ? "Building " + d.label + "  (Stop ends it)"
+             : action == CompilerAction::Check ? "Checking " + d.label + " with the compiler"
+                                               : std::string(kind == RunKind::Program ? "Running " : "Running on the script VM: ") + d.label + "  (Stop ends it)";
     runs.insert(runs.begin(), std::move(r));
     if (runs.size() > 12) runs.pop_back();
     runShown = 0;
@@ -438,12 +311,15 @@ void ScriptIdeApp::Impl::drawRunToolbar(float X, float Y, float W, float h, bool
     UI::BeginDisabled(!d || proc != nullptr);
     const bool runNow = UI::Button("##runplay", UI::Vec2(rw, bh));
     UI::EndDisabled();
-    if (UI::IsItemHovered()) UI::SetTooltip("Run the shown script (F5)");
+    const RunKind shownKind = d ? kindFor(*d) : RunKind::GameScript;
+    if (UI::IsItemHovered())
+        UI::SetTooltip("%s", shownKind == RunKind::Module ? "Check the shown module with the OkayScript compiler (F5): it has no main, so it does not run"
+                                                          : "Run the shown script (F5)");
     {
         const float k = sz.iconScale, cx = x + px(14), cy = by + bh * 0.5f;
         const UI::Color32 green = (d && !proc) ? kAdd : kDim;
         dl->AddTriangleFilled(UI::Vec2(cx - 4 * k, cy - 6 * k), UI::Vec2(cx - 4 * k, cy + 6 * k), UI::Vec2(cx + 6 * k, cy), green);
-        dl->AddText(UI::Vec2(cx + px(12), cy - UI::GetTextLineHeight() * 0.5f), (d && !proc) ? kText : kDim, "Run");
+        dl->AddText(UI::Vec2(cx + px(12), cy - UI::GetTextLineHeight() * 0.5f), (d && !proc) ? kText : kDim, RunVerb(shownKind));
     }
     // Run as: Auto / Game script / Program / Script VM, for the shown file
     const float cw = std::min(sz.runAsW, W - (px(8) + sw + px(4) + rw + px(6)) - px(24));   // 170 px at 100%; less in a narrow row
@@ -455,14 +331,16 @@ void ScriptIdeApp::Impl::drawRunToolbar(float X, float Y, float W, float h, bool
         UI::SetCursorScreenPos(UI::Vec2(x, by + (bh - UI::GetFrameHeight()) * 0.5f));
         UI::SetNextItemWidth(cw);
         if (UI::BeginCombo("##runas", ("Run as: " + preview).c_str())) {
-            for (int k = 0; k <= 3; ++k) {
+            for (int k = 0; k <= kRunKindLast; ++k) {
                 std::string label = RunKindName((RunKind)k);
                 if (k == 0) label += " (" + std::string(RunKindName(DetectRunKind(d->language, d->code.Edit().GetText()))) + " here)";
                 if (UI::Selectable((label + "##rk" + std::to_string(k)).c_str(), (int)chosen == k) && !modal) { setKind(*d, (RunKind)k); UI::CloseCurrentPopup(); }
+                if (UI::IsItemHovered()) UI::SetTooltip("%s", RunKindHelp((RunKind)k));
             }
             UI::EndCombo();
         }
-        if (UI::IsItemHovered()) UI::SetTooltip("How Run runs this file (kept for this file)");
+        if (UI::IsItemHovered())
+            UI::SetTooltip("What kind of file this is, and so how Run runs it (kept for this file): %s", RunKindHelp(meant));
     }
     if (modal) return;
     if (stop) stopRun();
@@ -539,22 +417,37 @@ void ScriptIdeApp::Impl::drawRunPage(float X, float Y, float W, float H, bool mo
         const RunKind chosen = chosenKind(d->path.empty() ? d->key : d->path);
         int k = (int)chosen;
         const std::string autoLabel = std::string("Auto (") + RunKindName(DetectRunKind(d->language, d->code.Edit().GetText())) + " here)";
-        const char* items[4] = {autoLabel.c_str(), "Game script", "Program", "Script VM"};
+        const char* items[kRunKindLast + 1] = {autoLabel.c_str(), "Game script", "Program", "Script VM", "Module"};
         label("Run as");
         UI::SetCursorScreenPos(UI::Vec2(X + 8, UI::GetCursorScreenPos().y));
         UI::SetNextItemWidth(fieldW);
-        if (UI::Combo("##runaspage", items, 4, &k) && !modal) setKind(*d, (RunKind)k);
+        if (UI::Combo("##runaspage", items, kRunKindLast + 1, &k) && !modal) setKind(*d, (RunKind)k);
+        if (UI::IsItemHovered()) UI::SetTooltip("%s", RunKindHelp(kindFor(*d)));
     } else {
         UI::TextDisabled("Open a script to run it");
     }
     UI::SetCursorScreenPos(UI::Vec2(X + 8, UI::GetCursorScreenPos().y + 4));
     UI::BeginDisabled(!d || proc != nullptr);
-    if (UI::Button("Run (F5)##runpage") && !modal) runActive();
+    if (UI::Button((std::string(RunVerb(d ? kindFor(*d) : RunKind::GameScript)) + " (F5)##runpage").c_str()) && !modal) runActive();
     UI::EndDisabled();
     UI::SameLine();
     UI::BeginDisabled(!proc);
     if (UI::Button("Stop##runpage") && !modal) stopRun();
     UI::EndDisabled();
+    if (d && d->language == "okayscript" && kindFor(*d) != RunKind::GameScript) {   // a program or module: made into a file
+        // beside Stop while the whole button fits in the page; otherwise on its own row (at the sidebar's first width it was
+        // cut off after 8 px). Its width: its text and the room Stop has around its own text.
+        const UI::Vec2 stopMin = UI::GetItemRectMin(), stopMax = UI::GetItemRectMax();
+        const float buildW = UI::CalcTextWidth("Build") + (stopMax.x - stopMin.x) - UI::CalcTextWidth("Stop");
+        UI::SameLine();
+        if (UI::GetCursorScreenPos().x + buildW > X + W - 8) UI::SetCursorScreenPos(UI::Vec2(X + 8, stopMax.y + 4));
+        UI::BeginDisabled(proc != nullptr);
+        if (UI::Button("Build##runpage") && !modal) buildActive();
+        UI::EndDisabled();
+        if (UI::IsItemHovered())
+            UI::SetTooltip("%s", kindFor(*d) == RunKind::Module ? "Make this module's object file (okayscript build --emit obj)"
+                                                                : "Make this program into a program file (okayscript build)");
+    }
 
     label("Game script: frames to run (60 = 1 s)");
     UI::SetCursorScreenPos(UI::Vec2(X + 8, UI::GetCursorScreenPos().y));
@@ -584,6 +477,15 @@ void ScriptIdeApp::Impl::drawRunPage(float X, float Y, float W, float H, bool mo
             std::string all;
             for (const std::string& p : c.looked) all += p + "\n";
             UI::SetTooltip("%s", all.c_str());
+        }
+        // who checks programs and modules now (the compiler's language server), once such a file was open
+        if (cfg.languageServer && !lspStatus.empty()) {
+            UI::SetCursorScreenPos(UI::Vec2(X + 8, UI::GetCursorScreenPos().y + 2));
+            const bool ok = lsp && lsp->GetState() == LanguageServerClient::State::Ready;
+            const std::string line = ok ? "Programs and modules: checked by the compiler" : lspStatus;
+            if (ok) UI::TextDisabled(Fit(line, fieldW).c_str());
+            else UI::TextColored(226, 182, 76, Fit(line, fieldW).c_str());
+            if (UI::IsItemHovered()) UI::SetTooltip("%s", lspStatus.c_str());
         }
     }
     label("Recent runs (click: show the output)");

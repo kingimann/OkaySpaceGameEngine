@@ -1,0 +1,12 @@
+module bad
+
+function main() {
+    int[4] xs = [1, 2, 3, 4]
+    long[4] ls = [1, 2, 3, 4]
+    unsafe {
+        ptr<int> p = &xs[0]
+        ptr<long> q = &ls[0]
+        ptr<void> v = p as ptr<void>
+        v = v + 1
+    }
+}

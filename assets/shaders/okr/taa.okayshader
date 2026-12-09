@@ -8,6 +8,8 @@
 //   3. a history that comes from outside the picture, or the first frame, is not used;
 //   4. the new frame is sharpened a little before it is blended in (`u_taa2.x`, an unsharp mask of the 4 neighbours),
 //      against the softening the blending brings.
+//   4b. a history read between its texels counts less (round 9): the further from a texel centre, the more detail
+//      the reprojection's filter loses, and kept frame after frame that loss blurs anything moving (below).
 //   5. upscaling (`u_taa.w` 1: the frame was drawn at a lower render scale, `u_taa3` its texel and this frame's jitter in
 //      its pixels): the history is at the output's size; each output pixel takes the drawn sample nearest it (the drawn
 //      pixel whose jittered sample point is closest), weighted by how close it is (a Gaussian of the distance in output
@@ -23,7 +25,7 @@ attribute vec2 a_position;
 varying vec2 v_uv;
 uniform vec4 u_uvFlip;   // x = 1 when texture row 0 is the top (the post host's rule)
 uniform vec4 u_taa;      // xy one output texel, z the history's weight (0: no history), w 1 when upscaling
-uniform vec4 u_taa2;     // x sharpen (0..1)
+uniform vec4 u_taa2;     // x sharpen (0..1), y the history's loss between its texels (round 9; 0 off)
 uniform vec4 u_taa3;     // upscaling: xy one texel of the drawn frame, zw this frame's jitter in its pixels (x right, y up)
 texture cur;
 texture hist;
@@ -72,6 +74,11 @@ fragment {
         vec4 m = sampleLevel(motion, fl + q * one, 0.0);
         if (m.a > 0.5 && m.b < nearest) { nearest = m.b; vel = m.rg; }
     }
+    // No surface in the 3 x 3: the sky's own motion (alpha 0.25, the camera's turning; round 8), else none.
+    if (nearest > 999999.0) {
+        vec4 ms = sampleLevel(motion, fl + base * one, 0.0);
+        if (ms.a > 0.1) vel = ms.rg;
+    }
     vec3 sharp = max(c.rgb + (c.rgb - sum4 * 0.25) * u_taa2.x, vec3(0.0));
     vec2 prev = uv - vel;
     float w = u_taa.z;
@@ -86,6 +93,15 @@ fragment {
     vec2 sp = prev * size;
     vec2 p1 = floor(sp - 0.5) + 0.5;
     vec2 f = sp - p1;
+    // Round 9: each frame the history is read between its texels (f from the nearest texel centre, 0 .. 0.5 per axis) and
+    // the filter loses some fine detail there; kept frame after frame (the history's weight 0.9) the loss adds up: a
+    // pattern 4 pixels across moving about half a pixel a frame keeps about half its contrast (the Catmull-Rom's response
+    // there is 0.88; 0.1 / (1 - 0.9 x 0.88) = 0.49). Measured on a sea moved rigidly 1 pixel a frame: 3.9 grey levels
+    // from the frame without anti-aliasing against 0.9 standing still. So the history counts less the further between its
+    // texels it is read: x (1 - u_taa2.y (fx + fy)), u_taa2.y 0.6 (TaaSettings::subTexel); 1 when it moves by whole pixels
+    // or stands still.
+    vec2 fr = min(f, vec2(1.0) - f);
+    w = w * max(1.0 - u_taa2.y * (fr.x + fr.y), 0.0);
     vec2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
     vec2 w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
     vec2 w2 = f * (0.5 + f * (2.0 - 1.5 * f));

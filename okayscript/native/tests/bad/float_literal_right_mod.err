@@ -1,0 +1,1 @@
+bad/float_literal_right_mod.okay:6:13: error OS2012: `%` mixes int and double: convert one side with `as`

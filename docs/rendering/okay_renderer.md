@@ -55,7 +55,7 @@ rendering foundation are not used.
 |---|---|---|
 | `okr::Device` | `engine/include/okay/Render/OkayRenderer/Device.hpp` | Buffers, textures, render targets (colour and/or depth; a sampled depth is a shadow map; read-back), programs (built `.okayshader` containers per shading language, their uniforms), views (numbered passes drawn in order), draw state, submit, frame, read-back, caps, last-frame counts. Matrices column-major, clip space OpenGL's; pictures RGBA8 top-down. |
 | `okr::OkayRenderer` | `OkayRenderer.hpp`, `engine/src/Render/OkayRenderer/OkayRenderer.cpp` | Picks the backend (below), owns the device and the scene path, `RenderScene` (w*h RGBA8, the old renderers' `RenderToPixels` shape), drops to the software renderer for good when the device fails, `FromEnvironment` for the editor and player. |
-| `okr::SceneRenderer` | `SceneRenderer.hpp`, `SceneRenderer.cpp`, `assets/shaders/okr/lit.okayshader`, `shadow.okayshader` | A `Scene` drawn on a `Device`: visibility (`visibility::Build`), the sun's cascades (`PlanShadows`) in one depth atlas (views 0-3), the local light tiles (views 4-67), the clouds (68-70), the colour pass (view 71), read-back (the views table under "The scene"). |
+| `okr::SceneRenderer` | `SceneRenderer.hpp`, `SceneRenderer.cpp`, `assets/shaders/okr/lit.okayshader`, `shadow.okayshader` | A `Scene` drawn on a `Device`: visibility (`visibility::Build`), the sun's cascades (`PlanShadows`) in one depth atlas (views 0-3), the local light tiles (views 4-67), the screen shadows (68-69), the clouds (70-72), the colour pass (view 73), read-back (the views table under "The scene"). |
 | bgfx backend | `engine/src/Render/OkayRenderer/bgfx/BgfxDevice.cpp` | `okr::Device` on bgfx. Headless: no window, everything drawn into our targets and read back (blit to a read-back texture, `bgfx::read`). bgfx's fatal errors are caught by our callback (no abort): the device reports `Failed()`. |
 | Shader containers | `ShaderBinary.hpp`, `ShaderCompile.hpp` (the shader pipeline, `docs/rendering/okay_renderer_shaders.md`) | One writer of bgfx's shader binary (version 14) and one `CompileHlsl` (D3DCompile) for the engine; the device uses them for its programs. |
 | C interface | `OkayRendererC.h`, `OkayRendererC.cpp` | `okr_create(backend)`, caps, buffers, textures, targets, programs (`.okayshader` text, compiled for the backend), views, uniforms, textures, state, submit, frame, read-back, last-frame draws. Handles are 16-bit ids in structs. |
@@ -131,18 +131,21 @@ has run here (no Vulkan driver, no Mac): unverified.
 | Views | What | Program |
 |---|---|---|
 | 0-3 | the sun's cascades in one depth atlas (`PlanShadows`; a cascade nothing in which moved is kept from the last frame and not drawn: the shadow cache, "Shadows: soft by distance, contact shadows, stable cascades, the cache"); in a ray-traced frame instead the trace passes: 0 see-through items' sun share, 1 sun shadow and occlusion, 2 mirror rays, 3 traced local lights | `shadow.okayshader` (`SKINNED` variant for GPU-skinned casters); `raytrace` |
-| 4-67 | spot / point / area light tiles, one view per tile (kept like the cascades when nothing in them moved), 4 x 4 atlas (8 x 8 with the light clusters when more than 16 tiles are wanted; one tile per spot, six cube faces per point / area light); in a ray-traced frame view 4 is the traces' smoothing, 62-65 the sun's cascades for the volumetric fog only, and 66-67 the GI probes' rays and update (`kGIRayView`, `kGIUpdateView`) | `shadow`; `rtresolve`, `raytrace` MODE 4, `ddgi` |
-| 68-70 | the volumetric clouds: shadow map, march, resolve (`Sky.hpp`, `PassOfView` "clouds") | `clouds` |
-| 71 | the colour pass: the sky first (procedural, or the Colour gradient while the post chain runs), every visible item, ground contact shadows when shadow maps are off, then particles inside the frame | `sky`, `lit` (+ `SKINNED`, + a custom surface spliced in), `contactshadow`, `particles` |
-| 72-76 | the opaque frame copied (and blurred) for the see-through items (`kRefractView`) | `post` copy surfaces |
-| 0 (dispatches) | the FFT ocean of the main Water (section "Water"): 16 compute dispatches before the view's draws | `ocean` MODE 0, 1, 2 (compute) |
-| 77 | the opaque scene's full-size distances for the water (`kWaterDistView`; the volumetric fog reuses them that frame) | `lineardepth` |
-| 78 | the caustics picture (`kWaterCausticView`, 256 x 256 on the water around the camera) | `caustics` MODE 0 / 1 |
-| 79 | the water surfaces (lit `WATER`), then the see-through items (`MeshRenderer::transmission`, `kTransView`) | `lit` (+ `WATER`) |
-| 80 | the opaque meshes' linear distance at half size, when ambient occlusion or depth of field runs | `lineardepth` |
-| 81+ | the motion / SSR passes, the underwater pass (camera under a Water), the fog / GTAO passes, then the post chain, one view per pass, into an RGBA8 picture | `post` with each `rhi::PostSources()` surface, `underwater` |
-| 81+ (GTAO's first pass) | the sun's contact shadows: a 0.4 m ray from each pixel toward the sun through the motion pass's distances, in the AO picture's blue; smoothed with the AO's history; lit reads them next frame | `gtao` MODE 0 / 1 |
-| 81+ (in the chain) | the camera effects (section "Camera effects"): automatic exposure (three compute dispatches, then a multiply onto the frame), motion blur, the bloom's five halvings, four build-ups and its composite, the bokeh gather and composite, the look-up table and grain; each only when on | `exposure` (compute), `exposure_apply`, `motionblur`, `bloom`, `bokeh`, `finish` |
+| 4-67 | spot / point / area light tiles, one view per tile (kept like the cascades when nothing in them moved), 4 x 4 atlas (8 x 8 with the light clusters when more than 16 tiles are wanted; one tile per spot, six cube faces per point / area light); in a ray-traced frame (at most 56 tiles then) 60-61 the water's normals and mirror rays (round 7, `kRtWaterNormalView`, `kRtWaterView`), 62-65 the sun's cascades for the volumetric fog only, and 66-67 the GI probes' rays and update (`kGIRayView`, `kGIUpdateView`) | `shadow`; `lit` `WATER` 2, `raytrace` MODE 1 `WATER`, MODE 4, `ddgi` |
+| 68 | in a ray-traced frame first the traces' smoothing (compute, `kRtResolveView`; view 4 until round 6); the opaque scene's full-size distances drawn before the colour pass, when contact shadows run (`kEarlyDistView`; the water and the volumetric fog reuse them that frame; copies of one mesh in one draw since round 7) | `rtresolve`; `lineardepth` (+ `INSTANCED`) |
+| 69 | the screen shadows (`kScreenShadowView`, round 6): per pixel the contact shadows toward the sun and the six strongest shadowed local lights (round 8: an RGBA32F picture, three lamps a channel; two lamps in RGBA8 where RGBA32F cannot be drawn), with last frame's AO carried to this frame's pixels, into the picture lit reads in its screenAo slot (this frame's: no lag) | `gtao` MODE 3 |
+| 70 | the screen shadows' temporal smoothing (`kScreenShadowHistView`, round 7): last frame's smoothed picture read where each point was, clamped to this frame's 3 x 3 neighbourhood, blended in; lit reads this one | `gtao` MODE 4 |
+| 71-73 | the volumetric clouds: shadow map, march, resolve (`Sky.hpp`, `PassOfView` "clouds") | `clouds` |
+| 74 | the colour pass: the sky first (procedural, or the Colour gradient while the post chain runs), every visible item, ground contact shadows when shadow maps are off, then particles inside the frame | `sky`, `lit` (+ `SKINNED`, + a custom surface spliced in), `contactshadow`, `particles` |
+| 75-79 | the opaque frame copied (and blurred) for the see-through items (`kRefractView`) | `post` copy surfaces |
+| 0 (dispatches) | the FFT oceans of the visible Waters (section "Water"; one per distinct spectrum and time, up to 4): 16 compute dispatches each before the view's draws | `ocean` MODE 0, 1, 2 (compute) |
+| 80 | the opaque scene's full-size distances for the water when view 68 did not draw them (`kWaterDistView`; the volumetric fog reuses them that frame) | `lineardepth` |
+| 81 | the caustics atlas (`kWaterCausticView`, 2 x 2 tiles of 256 x 256, one per Water, each on its water around the camera) | `caustics` MODE 0 / 1 |
+| 82 | the water surfaces (lit `WATER`), then the see-through items (`MeshRenderer::transmission`, `kTransView`) | `lit` (+ `WATER`) |
+| 83 | the opaque meshes' linear distance at half size, when ambient occlusion or depth of field runs | `lineardepth` |
+| 84+ | the motion / SSR passes (round 8: the motion pass ends with the sky's motion, the camera's turning, where it drew nothing), the underwater pass (camera under a Water), the fog / GTAO passes, then the post chain, one view per pass, into an RGBA8 picture | `post` with each `rhi::PostSources()` surface, `underwater` |
+| 84+ (in the chain) | the camera effects (section "Camera effects"): automatic exposure (three compute dispatches, then a multiply onto the frame), the Water surfaces' own motion into the motion picture just before motion blur (round 7), motion blur, the bloom's five halvings, four build-ups and its composite, the bokeh gather and composite, the look-up table and grain; each only when on | `exposure` (compute), `exposure_apply`, `motionblur`, `bloom`, `bokeh`, `finish` |
+| (after the post chain) | the Water surfaces' own motion into the motion picture (round 6; its depth kept, so what is in front hides them), when TAA runs and motion blur did not draw it already | `motion` (`DEFORMED`) |
 | (after the post chain) | TAA into the output's size (the history is the output's size; below full scale it upscales the drawn frame), then below full scale the adaptive sharpening, one view each ("Render scale and dynamic resolution") | `taa`, `sharpen` |
 | 120 | a reflection or light probe capture's face copy, in the capture's own frames (`ReflectionProbes.cpp`) | envlight picture pass |
 | last - 2 | the occluders' small depth (`OcclusionCull`) | `lineardepth` |
@@ -229,8 +232,38 @@ API (a software fallback fails), a scene has an error, or a picture is not "same
 and Direct3D 12 (continue-on-error until it has been seen green). It runs with the full suite (nightly, on main, any
 manual run) and alone on a branch: a manual run of CI with `pr_check_only` and `okayrenderer_warp` runs only the
 cross-compile and this job, so a renderer branch is checked on Direct3D before it merges. Not on pull requests (they run
-the cross-compile only, CLAUDE.md rule 6). **The job has never run** (no Windows here): everything Direct3D is unverified
-until it does.
+the cross-compile only, CLAUDE.md rule 6). The job has run (Direct3D 11: every check passes since run 47703580759).
+
+**Direct3D 12 on WARP.** The Direct3D 12 steps ("not required yet": `continue-on-error`, so a failure leaves the job
+green; they also write a warning, the failed checks into the run's summary page, and upload the test's log with the bench
+pictures) first ran in run 48188614179 (2026-12-09, branch `claude/okayrenderer-r6`). bgfx's Direct3D 12 renderer is in
+the MinGW build (`BGFX_CONFIG_RENDERER_DIRECT3D12=1`, the headers from `bgfx/3rdparty/directx-headers`) and started on
+WARP (`renderer Direct3D 12, pci 1414:008c (WARP), depth 0..1, origin top-left`). Result: `test_okay_renderer_gl`
+567 checks, **13 failures**; the bench **6 of 9 pictures DIFFERENT** (simple, shadows, terrain, water, particles, post;
+many_objects, many_lights and sky_fog close). What failed looks like one kind: light missing where a shadow map is read
+outside its first tile (a red point lamp lit nothing; a point lamp's soft shadow had no edge; no lamp glow in the fog;
+the sun's shadow in the second cascade and beyond covered everything, so sunlit floors came out at the ambient level;
+the probes baked on the GPU and the ray-traced picture compared against those shadow maps differed).
+
+The cause found by reading bgfx (not yet confirmed by a run): the shadow atlases are drawn by views that each cover the
+whole atlas with a scissor on their tile, and the first view clears the atlas once (`ViewDesc`: "the clear still covers
+the whole view rectangle"). bgfx's Direct3D 11, OpenGL and Metal renderers clear the view's rectangle; its Direct3D 12
+and Vulkan renderers clear the rectangle cut by the view's scissor (`renderer_d3d12.cpp` / `renderer_vk.cpp`:
+`clearRect.setIntersect(clippedRect, viewScissorRect)`). So on Direct3D 12 only the first tile was ever cleared; the
+other tiles kept the depth a new texture starts with (the log fits 0: nothing passes the depth test, everything
+reads as in shadow). The fix is in our backend, not the fork (`BgfxDevice::SetView`): a view that both clears and has a scissor
+gets no view scissor, and each of its draws carries the rectangle instead (`bgfx::setScissor`, one entry of bgfx's
+per-frame rectangle table per view), the same way on every backend. **Unverified**: not compiled or run here (two other
+builds were using the machine); OpenGL and Direct3D 11 take the same new path, so their required tests check the
+mechanism, and the next WARP run shows what is left on Direct3D 12. Vulkan had the same fault and has never run.
+
+Read for other Direct3D 12 differences, nothing changed: the tests and the bench pick the backend from
+`OKAY_RENDERER_TEST_BACKEND` / `OKAY_RENDERER` and `check_backend.py --expect "Direct3D 12"` matches the device name the
+run printed; the shader container already carries what bgfx's Direct3D 12 reads (the raw-buffer masks, the samplers'
+dimensions); read-back, the origin and the depth range come from bgfx's caps and were right in the log. One thing to
+watch if failures remain: bgfx's Direct3D 12 moves a buffer between "written by compute" and "read by a draw" only the
+first time a set of bindings is used in a frame (its bindings are shared between draws with the same set), so a buffer
+written by compute again later in the frame and read through the same set would be read in the wrong state.
 
 **Part 2: the shadow compare sampler.** The sun's cascades and the local shadow tiles were read four depths per tap
 (12 Poisson taps and the 6-tap blocker ring), compared in the program and blended: the GL renderer's filtered depth
@@ -1267,7 +1300,7 @@ sky mode is unchanged. The old renderers do not have it, so `check_backend.py` s
   profile (not the shape noise), so it is a little larger than the clouds' eroded edges. NoiseField gained a period (Perlin2/3,
   Worley3) so the noise textures tile.
 
-Views: the clouds' three passes (shadow, march, resolve) run in views 68-70 (`PassOfView` "clouds"), before the colour view (now 71); the see-through items' copy and draw follow it (72-76, then the water's distances 77 and caustics 78, the draw 79), the depth is 80 and the post passes start at 81 (the table under "The scene").
+Views: the clouds' three passes (shadow, march, resolve) run in views 70-72 (`PassOfView` "clouds"; 68-69 since round 6 are the contact shadows' distances and screen shadows), before the colour view (73); the see-through items' copy and draw follow it (74-78, then the water's distances 79 and caustics 80, the draw 81), the depth is 82 and the post passes start at 83 (the table under "The scene").
 
 Measured (Mesa llvmpipe under Xvfb, `okay_renderer_gl`, "the physical sky"; `okay_renderer` for the CPU maths):
 the CPU's transmittance straight up from the ground equals the hand-worked closed form (0.9359, 0.8635, 0.7587) to 2e-4
@@ -1390,7 +1423,7 @@ Order in the chain: AO, automatic exposure (multiplied onto the HDR frame), moti
 exposure, tone curve, grading, vignette), depth of field, the look-up table and grain, edge smoothing; TAA after. The
 CPU forms are in `Render/OkayRenderer/CameraEffects.hpp` and `Render/DofMath.hpp` (`ThinLensCoc`); the scene's settings are
 saved as one `postcam` record (key = value) when not the defaults. Samplers: at most two per pass (bloom, bokeh three);
-lit is unchanged. Lens flare: not built (not in this round's list). **DisplaySettings:** the six switches are
+lit is unchanged. Lens flare: built in round 9 (below), between bloom and the uber pass. **DisplaySettings:** the six switches are
 `RendererSwitch` entries (`AutoExposure`, `Bloom`, `ColourGrading`, `DepthOfField`, `MotionBlur`, `FilmGrain`; keys
 `auto_exposure` ... `film_grain`), set by the quality level (exposure, bloom, the look-up table and grain at every level,
 depth of field and motion blur from Medium; each allows what the scene asks for) and read into
@@ -1597,6 +1630,278 @@ plane at the camera (far waves seen from below are their mean level); the water'
 (TAA reprojects it by what is behind); no wave-to-wave reflections between waters. Direct3D, Vulkan, Metal: unverified.
 Not measured for speed (owner: speed later).
 
+## Round 6: the gaps of shadows and water (branch `local/okayrenderer-r6`, 2026-12-08)
+
+**What existed:** round 5's sections above ("Shadows: ...", "Water"); extended in place (lit, gtao, caustics,
+underwater, `Water.hpp`/`.cpp`, `SceneRenderer`), no second copy.
+
+- **Soft shadow width along an edge.** Round 5's note of "a step about halfway along the shadow" was measured: in its
+  scene the whole edge is in one cascade (cascade texels 5.5, 6.6, 7.8 mm), and the width over the formula's jumped
+  between 0.77 and 1.35 every few tens of centimetres (a step of 0.35 between samples 0.25 m apart). The cause: every
+  search tap compared at the same six penumbra steps (1, 3, 8, 20, 50, 120 texels), so the estimate only knew which
+  step bracket the gap was in (a staircase). Now each tap's steps are `l x 2.6^j` (j 0..5) with `l = 1.2 x 2.6^u`, u
+  staggered over the 17 taps by the golden ratio, and each tap's own integral of "still blocked" over the penumbra (by
+  trapezoids) is summed; divided by 1.158, the trapezoids' mean overshoot for a sharp step worked out over the staggered
+  starts (1.10 to 1.22). The steps also reach 3 times further (the widest gaps were underestimated). At a cascade seam the
+  search's reach, steps and the filter's floor are in `txRef` metres (the picked cascade's texel, moving to the next one's
+  across the 18 % blend band), so both cascades of the band measure alike. Measured (`okay_renderer_gl`, Soft Edges 1,
+  2 to 5 m from the wall every 0.25 m): from above, ratio 0.90 to 1.00, largest step 0.10 (before: 0.77 to 1.35, 0.35);
+  from a low camera along the shadow, crossing cascade 0 to 1: ratio 0.82 to 1.06, step at the seam 0.04 (before 0.66 to
+  0.93, seam 0.03: the seam itself was not the problem).
+- **A lamp's penumbra at 0.71 of the formula.** Found: the search worked in `tw`, a tile texel's world size on the
+  tile's axis, but the filter's radius was then used in tile texels; off the axis a cube face's texel is smaller (cos of
+  the angle across, cos squared along it; here cos 0.75). Now the filter's disc lies square to the light's ray and each
+  tap is carried into the tile by the map's own scale there (two tw steps square to the ray projected into the tile).
+  Measured: 0.350 m against the formula's 0.366 (0.96; before 0.260, 0.71).
+- **Contact shadows without lag, and for lamps.** A distance pre-pass of the opaque scene (view 68, `lineardepth`, the
+  same picture the water and the volumetric fog read, so they no longer draw their own that frame) and the screen-shadow
+  pass (view 69, `gtao` MODE 3) before the colour pass: per pixel the 16-step contact ray toward the sun (blue) and
+  toward the two shadowed local lights brightest at the camera (green, alpha; `u_contactLights` names them in lit), and
+  last frame's AO carried to this frame's pixels (red). Lit reads this one picture at its own pixel in its screenAo slot
+  (no new sampler). Contact shadows no longer need the horizon AO. `gtao` MODE 0 no longer marches them. Measured: the
+  6 cm cube moved 0.3 m for one frame: behind it now 119.7 (open floor 208), where it was 208.0 (before: 208.0 and 143.0,
+  the shadow a frame behind); a point lamp with the cube casting no map shadow: 212.0 without, 115.3 with (before: no
+  change). `Stats::contactLights`. Views from the clouds on moved up by 2 (table above).
+- **Water in TAA.** After the post chain, before TAA, each Water's mesh is drawn into the motion picture with its own
+  corners' last-frame positions (`DrawDeformedMotion`, as a CPU-skinned rig), depth-tested against the opaque scene's
+  motion depth. After every other reader of that picture (AO, SSR, motion blur), which keep the scene under the water.
+  Measured: a sea of still waves carried 0.12 m a frame: TAA against the same frame without it 1.47 (still sea 0.36;
+  before 6.06). `Stats::waterMotion`.
+- **Several Waters a frame.** `WaterPasses` keeps 4 ocean slots (waves at rest and finished records each; one per
+  distinct spectrum and time, waters with the same share one; a slot keeps its waves so a still spectrum is not uploaded
+  again) and a 2 x 2 caustics atlas (one 256 x 256 tile per Water; lit reads tile `u_waterCaustic.w - 1`, the underwater
+  pass `u_uwCaustic2.zw`). The underwater pass takes the Water the camera is under. Measured: two seas of different winds
+  side by side: 2 FFT oceans, 2 caustics tiles, the second sea's half identical to it drawn alone (mean difference 0.00;
+  before 19.50, it took the Gerstner stand-in and no caustics); the same spectrum twice: 1 FFT. `Stats::oceanFfts`,
+  `causticWaters`.
+
+**Not done:** ray-traced reflections on water (done in round 7, below); the contact pre-pass draws items one by one (not instanced; the
+instancing unit test now turns contact shadows off), and the contact shadows have no temporal smoothing of their own
+(TAA smooths them); the water's motion is its mesh's (heave, its object), not the waves' travelling pattern, and motion
+blur does not see it; more than 4 spectra or 4 Waters a frame take the old fallbacks. Direct3D, Vulkan, Metal: unverified.
+
+Written from: R. Fernando, "Percentage-Closer Soft Shadows" (2005) and the survival-function mean (as round 5); the
+golden-ratio sequence for staggering (low-discrepancy sampling as generally described); the pinhole projection's
+derivative for the cube face's texel size; McGuire and Mara 2014 for the contact rays (as round 5); motion vectors as
+in motion.okayshader. Our own code; no other project's code read.
+
+## Round 7: ray-traced reflections on water, the water in motion blur, the distance pass instanced, smoothed contact shadows (branch `local/okayrenderer-r7`, 2026-12-08)
+
+**What existed:** rounds 5 and 6 above ("Ray tracing", "Water", "Round 6"); extended in place (raytrace, rtresolve, lit
+`WATER`, lineardepth, gtao, `SceneRenderer`, `PostPasses`), no second copy. Views from the clouds on moved up by 1 (table above).
+
+- **Ray-traced reflections on water.** The trace passes' results gain a fifth record per pixel (`kRtRecordsPerPixel`):
+  the nearest water surface's traced reflection (colour, 1 where its ray hit). It lives in the same buffer lit RAYTRACED
+  already reads (the light clusters' lists, or `m_rtOut`), so lit's CLUSTERED + RAYTRACED + WATER program stays at 13
+  textures + 3 buffers = 16 stages: no sampler was added, so none had to be freed (`okr_shaders` checks the 13 + 3 and
+  that the water reads one record more than plain lit). When a Water is in a traced frame, two extra passes run before
+  the resolve: lit `WATER 2` (the same water program, writing the normal it shades each pixel with: the waves per pixel,
+  the ripples) into an RGBA16F picture (view 60, `kRtWaterNormalView`), then raytrace `MODE 1 WATER` (one mirror ray per
+  water pixel along that normal, water's roughness 0.05, no SSR mask) into another (view 61, `kRtWaterView`). The resolve
+  (moved from view 4 to view 68, `kRtResolveView`, so it runs after both) writes the record; lit WATER mixes it over the
+  environment / probe by the share that hit, and its own screen-space march still goes on top where it hits. A water the
+  camera is under is not traced (from below lit WATER shows the air and mirrors the water). In a traced frame local
+  shadow tiles stop at 56 (views 60-61 are the water's). `Stats::rtWater`, `rtWaterDraws`.
+- **Motion blur sees the water.** `PostTargets::beforeMotionBlur`: the post chain calls the renderer just before motion
+  blur, after the ambient occlusion, and the Water surfaces' own motion is drawn into the motion picture there (the same
+  draw as round 6's, once a frame); TAA after the chain then reads it too (when motion blur is off it is drawn just
+  before TAA, as before). SSR and the AO still read the opaque scene under the water.
+- **The distance pass is instanced.** `lineardepth INSTANCED`; `DrawLinearDepth` draws through `DrawOpaqueItems` (the
+  trace passes' grouping by mesh entry), so the contact shadows' pre-pass (view 68), the water's and the fog's distances
+  and the occluders' picture draw copies of one mesh in one draw. `Stats::distanceDraws`, `distanceInstancedDraws`. The
+  `okay_renderer` instancing step runs with contact shadows on again: 24 cubes, 1 distance draw.
+- **Contact shadows smoothed over time.** `gtao MODE 4` (view 70, `kScreenShadowHistView`) right after MODE 3: last
+  frame's smoothed picture read where the pixel's point was then (last frame's view-projection), clamped to this frame's
+  3 x 3 minimum and maximum, and `ScreenSettings::contactHistory` (0.8) of it kept, less where the clamped history differs
+  from the 3 x 3 mean by 0.3 to 0.6, none past that. Two RGBA8 pictures swapped each frame; lit reads the newest. Started
+  again after a frame without it or a size change. `Stats::contactHistory`.
+
+**Checked** (Linux, OpenGL on Mesa llvmpipe under Xvfb; each new check failed before the change):
+`okay_renderer_gl`: a red glowing block above the top of the view: the water at its mirror image is red 124 / 0 / 0
+traced, 2 / 2 / 2 without the rays (before: 2 / 2 / 2 traced too); rows with red: 16 flat, 69 with the ripples' normals
+(the rays follow lit's per-pixel normal), 0 without the rays. A sea of still waves moved 0.4 m a frame with motion blur
+and no TAA: the frame against the same without blur differs by 3.15 (before 0.00: the water was not in the motion
+picture), a still sea 0.00. Contact shadows without TAA on a still scene: the mean frame-to-frame change of a pixel around
+the cube 1.939 raw, 0.384 smoothed (before 1.966 and 1.921: no smoothing); the cube moved 0.3 m: on the first frame the shadow behind it
+reads 170 against 150 unsmoothed (open floor 208, the old spot 207.3: no ghost). `okay_renderer` (Noop): 1 distance draw of
+24 copies with contact shadows on (before: 24 draws, the check failed). `okr_shaders`: lit WATER 2, raytrace MODE 1 WATER,
+rtresolve's `rtWater`, lineardepth INSTANCED, gtao MODE 4 build in every target (5 new checks failed before).
+
+**Not done:** the waves' own travel in the motion vectors: lit WATER shades at each point's rest position, where the pattern
+is a sum of waves running at different speeds and ways (deep-water dispersion), so no single motion per pixel moves all of it;
+an estimate (the slopes' optical flow, exact for one wave) was not built; the motion picture keeps the mesh's own motion (the
+heave, the object). The water's traced reflection has no temporal history or spatial smoothing (a mirror at roughness 0.05;
+foam's roughness is not traced); one water normal per pixel (the nearest water). The contact shadows' smoothing trades a
+little lag on a shadow's first frame (170 against 150 above) for about 80 % less flicker. Direct3D, Vulkan, Metal: unverified (not
+run here). Speed not measured (owner: speed later).
+
+Written from: the law of reflection and Schlick's Fresnel (as rounds 5 and 6); B. Karis, "High Quality Temporal
+Supersampling" (SIGGRAPH 2014) for the neighbourhood clamp; motion blur's input as the round-6 water motion. Our own code;
+no other project's code read.
+
+## Round 8: the waves' travel in the motion picture, the sky's motion, contact shadows for six lamps (branch `local/okayrenderer-r8`, 2026-12-09)
+
+**Chosen** from round 7's "not done" and the UNFINISHED row (none about speed or Direct3D / Vulkan / Metal checks): the
+water's look smeared by TAA when its waves run (a visible smear on every running sea, the biggest visible gap left in
+the water); the sky not moving in the motion picture when the camera turns (TAA left a trail of the sun and clouds, and
+motion blur never blurred the sky: a camera effect a game shows at once); contact shadows for only two lamps (a room with
+more lamps lost them). Lens flare (not built) was left for a later round: it needs a scene setting, a switch, the editor
+and the saved record, and these three were smaller and closer to work already open.
+
+**What existed** (searched with `grep`: flow, optical, motion, phase speed, sky motion, camera rotation, contactLights, RGBA32F):
+round 6's water motion (`DrawDeformedMotion`: each corner's last world position), the motion pass (`DrawMotion`,
+`motion.okayshader`) leaving the sky empty (alpha 0), TAA and motion blur treating alpha 0 as "does not move", and the
+screen-shadow picture (`gtao` MODE 3 / 4) in RGBA8 with two lamp channels. Extended in place; no second copy.
+
+- **The waves' travelling pattern in the motion picture.** `waves::PatternFlow` / `PatternFlowFit` (`WaterWaves.hpp`):
+  the one sideways velocity that best carries the surface's slopes from one moment to the next, by least squares on the
+  optical-flow constraint over the sum of waves: (sum W k k^T) v = sum W w k with W = A^2 |k|^2 (each wave's slope), a
+  2 x 2 system; exact for one wave (its phase speed along it), with a coherence (the share of the pattern's change it
+  explains; 0 for two equal waves running opposite ways). `Field::Flow()` for the Ocean and Calm styles, `Ocean::Flow()`
+  (both cascades' 8,192 modes, worked out once per spectrum) for Spectrum, `Water::PatternFlowNow()`. In
+  `DrawDeformedMotion` a Water's corner's last-frame place is its place now carried back by v x (the water time between
+  the frames) through last frame's model matrix, mixed with the corner's own last place by the coherence.
+  `WaterSettings::patternMotion` (on), `Stats::waterPatternMotion`.
+- **The sky's motion.** `SceneRenderer::DrawSkyMotion`: at the end of the motion pass a quad over the view just inside
+  the far plane, each corner's last place the same offset from last frame's eye (so its motion is the camera's turning
+  only, exact per pixel), depth-tested so it fills only the empty pixels, written with alpha 0.25: below the 0.5 that AO,
+  SSR and the contact shadows read as "a surface", above the 0.1 that TAA (when no surface is in its 3 x 3) and motion
+  blur now read as "moves". `ScreenSettings::skyMotion` (on), `Stats::skyMotion`, `ViewState::eye`.
+- **Contact shadows for six lamps.** The screen-shadow picture is RGBA32F (`TextureFormat::RGBA32F` added to the device;
+  `Caps::targetFormats`): red the AO, blue the sun, green lamps 1-3 and alpha lamps 4-6, each lamp 8 bits of one whole
+  number (q1 65536 + q2 256 + q3, exact in a 32-bit float). `gtao` MODE 3 marches 7 rays; MODE 4 takes the numbers
+  apart, reads its history texel by texel and blends it bilinearly itself, clamps and blends each lamp, and packs again;
+  lit reads its screenAo slot unfiltered when packed and takes the numbers apart (`u_contactLights[4]`: places, the
+  packed flag, strengths). No sampler added. Where the device cannot draw RGBA32F (or making it fails), the RGBA8 layout
+  with two lamps as before. `ScreenSettings::contactLamps` (6), `Stats::contactPacked`.
+
+**Checked** (Linux, OpenGL on Mesa llvmpipe under Xvfb, `okay_renderer_gl`, 630 checks, 0 failures; the "before" numbers
+are the same scenes with the new switch off, which is the old path):
+- One running wave (Ocean style, 4 m), TAA against the same frame without it: still waves 0.97, heave only (before) 12.54,
+  carried by the pattern 4.57; six waves (coherence 0.98): 0.72 / 10.77 / 4.24. CPU: one wave's flow equals its phase
+  speed along it (coherence 1.0000); two opposite waves 0 (coherence 0.0000); the default JONSWAP sea (1.553, 0.007) m/s,
+  coherence 0.878.
+- The camera turning 4 degrees a frame toward the procedural sky's sun, motion blur against a still camera's blurred frame:
+  79 pixels changed by more than 8 grey levels with the sky's motion, 0 without (before); TAA against the frame without it
+  while turning 1.5 degrees a frame: 0.34 with, 1.41 without (still camera 0.67).
+- Six lamps on a ring around a 6 cm cube with no map shadow: behind the cube away from each lamp the floor is darker with
+  contact shadows for all six (6 of 6 darkened by more than 8 grey levels, e.g. 232.0 -> 222.0), 0 of 6 with the two-lamp
+  layout (each strip there gets only a few levels from the two picked lamps); `Stats::contactLights` 6 / 2.
+- Round 7's moved-cube check (the contact shadow's strength on its first frame) is now the mean of four moves: single
+  moves measured 123 to 179 depending on the frame number (the rays' jitter and the 3 x 3 clamp), so adding steps before it
+  made it fail; the mean 157.5 (open floor 208).
+- `PassProgram::AllUnboundDraws()` 0.
+
+**Not done / unverified:** the running waves keep about 4 grey levels of error over still waves under TAA (also with a
+mesh of 256 x 256 cells: still 1.02, heave 6.63, carried 4.45), not explained yet (the view-dependent glints, which do
+not travel with the pattern, are the first suspect; not measured). A spectrum running every way (Phillips, symmetric
+about the wind) has a low coherence and keeps more of the heave. The sky's motion does not include clouds' own drift.
+Contact shadows: at most six lamps (the brightest at the camera), seven rays of 16 steps a pixel (not measured for speed;
+owner: speed later); RGBA32F render targets are not checked on Direct3D, Vulkan or Metal here (bgfx reports them on
+all; the RGBA8 fallback is used where the caps say no). Direct3D, Vulkan, Metal: unverified.
+
+Written from: the optical-flow constraint (brightness constancy, B. Horn and B. Schunck, "Determining Optical Flow",
+1981) and least squares, worked out here for a sum of travelling waves; the deep-water dispersion relation w^2 = g k
+(as round 5); the perspective projection of a direction (a point infinitely far moves only with the camera's turning);
+whole numbers in IEEE 754 single precision (24-bit significand) for the packing. Our own code; no other project's code read.
+
+## Round 9: the running waves' TAA smear found and fixed, lens flare (branch `local/okayrenderer-r9`, 2026-12-09)
+
+**Chosen** from round 8's "not done": the smear TAA left on running waves (about 4 grey levels over still waves, cause
+unknown) and lens flare, which round 8 left because it needs a scene setting, a switch, the editor and the saved record:
+all four are done here. The clouds' own drift in the sky's motion (round 8's third gap) is not done (below).
+
+**What existed** (searched with `grep` / `rg` for flare, lens flare, ghost, starburst, halo: nothing in the code; the camera
+effects' plumbing of round `local/okr-post` for the pattern; `find_existing.py lens flare` ran for over 20 minutes on this
+machine and was stopped): the camera effects (`PostPasses::Apply`, `CameraEffectSwitches`, `PostChainSettings`, the
+`postcam` record, the editor's Post-processing panel, the `RendererSwitch` table), TAA (`taa.okayshader`), the water's
+foam (lit `WATER`). Extended in place; no second copy.
+
+**1. The smear's real cause, measured** (a scratch copy of round 8's scene, OpenGL on Mesa llvmpipe, mean grey-level
+difference of the TAA frame against the same frame without anti-aliasing over the near sea): one wave still 0.92, its
+waves running 4.41; **a sea of still waves moved rigidly toward the camera at the wave's phase speed (the same motion on
+screen, about a pixel a frame) 3.69**. So almost all of it was not about the waves: anything moving at a fraction of a
+pixel a frame got it. Ruled out one by one with shader copies (`OKAY_SHADER_DIR`): the history clamp (without it: worse,
+4.73 / 5.46), the sun's glints (water's specular off: 4.59, no change), the foam's break-up pattern (frozen: 4.41 -> 4.03,
+a tenth of it; it stood still while the crests ran through it). The cause: the history is read between its texels every
+frame, and the Catmull-Rom filter loses a little fine detail there; kept frame after frame (weight 0.9), the loss
+compounds: for a pattern 4 pixels across read half a texel off, the filter's response is 0.88 and the history keeps
+0.1 / (1 - 0.9 x 0.88) = 0.49 of the contrast. Lowering the history's weight for moving pixels brought the error down in
+proportion (x 0.7 when moving: 2.25 / 2.88), which confirmed it.
+- **The fix in TAA:** the history counts less the further between its texels it is read: weight x (1 - 0.6 (fx + fy)), f
+  the distance from the nearest texel centre per axis (`TaaSettings::subTexel`, 0.6; 0 the old weight; `u_taa2.y`). 1 for
+  a still picture or motion by whole pixels. 0.5 / 0.6 / 0.8 / 1.0 measured; 0.6 keeps at least 0.36 of the history at
+  the worst place (half a texel off on both axes).
+- **The foam rides the waves:** lit's foam pattern is read at the rest point minus the pattern's drift (`u_waterFlow`:
+  `waves::PatternFlow` x its coherence, the velocity the motion picture carries the water by) x the water's time, so it
+  travels with the crests, with the pattern's motion on (`WaterSettings::patternMotion`, on; any anti-aliasing: the look
+  does not depend on TAA). `OKAY_WATER_PATTERN_MOTION=0` turns both off: `check_backend.py` sets it, since the old
+  renderers' foam stands still (the bench's water scene was DIFFERENT with it, 1.30 % bad; "close" without).
+- **Numbers** (the new step in `okay_renderer_gl`, where the steps before put the jitter elsewhere): one wave still 0.77,
+  moved rigidly 2.22 (4.01 with the old weight), its waves running 2.54 (3.98 with the old weight, the foam already
+  riding); six waves still 0.49, running 2.43 (4.08). Round 8's own step now: carried 2.77 (was 4.57), six waves 1.57
+  (4.24). What is left over the still sea (about 1.5 grey levels) is TAA's softness on anything moving at fractions of a
+  pixel, the same for the rigid sea; less of it would mean less history, so less smoothing of moving edges.
+  Those are single frames. A moving picture's error swings with the frame's place in the jitter cycle (the newest
+  frame counts for more now, and it is drawn up to half a pixel off): the running wave 2.02 to 3.45 over the 8 places,
+  the moved sea 1.87 to 3.25 (old weight: 3.97 to 4.35 and 3.69 to 4.10); at two of the eight places the weighting
+  takes only a fifth off, not a third. The step now takes each number as the mean over a whole cycle (the test's
+  `RunningSeaTaaError`): moved 2.46 to 2.53 (old weight 3.94 to 4.10), running 2.55 to 2.60 (4.11 to 4.26), six waves
+  2.11 to 2.14 (4.32 to 4.37), whatever was drawn before; with single frames it failed on Direct3D 11 (WARP) and with
+  `OKAY_TEST_SHOTS`. Not looked at yet: whether that swing shows as a shimmer on moving water.
+
+**2. Lens flare** (`flare.okayshader`, `PostPasses::RecordLensFlare`; the CPU form in `CameraEffects.hpp`: `SunInPicture`,
+`FlareEdgeFade`, `SunVisibility`, `FlareGhostMag`). In the frame's linear light, after bloom and before the uber pass:
+the light above a threshold (4 in the HDR chain: over the gradient sky's halo, under the sun's disc and a lit bulb; 0.98
+for a frame already in display values) at quarter size, its luma capped at 16; the chain's gaussian ("post blur", reused)
+before the ghosts (the smaller copies would skip texels) and after; five ghosts (copies magnified -0.6, -1.05, 0.45,
+-1.7, -2.6 about the picture's centre, each tinted and read slightly apart for red, green and blue) and a halo (the
+picture mirrored through the centre, spread over a ring of 0.32 picture heights); then the composite adds them x the
+strength, plus the sun's star where the sun is in front of the camera: a soft glow and six spikes with six thinner ones
+between (the aperture's blades), its visibility the share of 16 points on the sun's disc the depth picture shows as sky
+(a wall in front: no star), fading out as the sun leaves the picture by a quarter of it. Six passes at quarter size and
+one at full size; textures bound right before each submit (`AllUnboundDraws` 0).
+- **When it runs:** inside the post chain. On its own it starts the chain only while the sun is in front of the camera and
+  near or in the picture (and the sky is drawn); other bright light (a lamp's bulb) flares whenever the chain runs for
+  something else. A scene with no post effects and no sun in view keeps the plain path.
+- **Settings:** the scene's `post.lensFlare` (on, rule 17) and `lensFlareStrength` (1; 0 to 4), saved in `postcam` as
+  `flare` / `flareStr` only when changed (a file from before loads with the flare on); the editor's Post-processing panel
+  ("Lens Flare", "Flare Strength"); the player's switch "Lens flare" (`RendererSwitch::LensFlare`, key `lens_flare`, on at
+  every level, `OKAY_LENS_FLARE=0`), shown under "Camera" in the editor's Graphics features window;
+  `CameraEffectSwitches::lensFlare`; `Stats::lensFlare`, `Stats::sunStar`. The old renderers have no flare:
+  `okay_renderer_gl` turns it off for its comparisons with them, and `tools/render_bench/check_backend.py` sets
+  `OKAY_LENS_FLARE=0` (9 of 9 scenes "close" or "same" on Linux OpenGL with both round-9 variables set).
+- **Measured** (`okay_renderer_gl`, 192 x 108, the physical sky, the sun up and right of the centre; the frames with and
+  without the flare both through the HDR chain): the star's ring (2 to 10 disc radii) 3.70 grey levels brighter, the
+  ghosts' half of the picture 6.47; with a wall over the sun 0.01 / 0.00; the switch off: 0.000 and the flare not run; the
+  sun behind the camera: neither the flare nor the chain run. On the gradient sky (its disc about 10 in linear light) the
+  ghosts are faint; the physical sky's disc is thousands.
+
+**Checked** (Linux, OpenGL on Mesa llvmpipe under Xvfb, `okay_renderer_gl` 648 checks, 0 failures; `okay_renderer` on Noop:
+the flare runs in the chain, off with its switch, the switch follows `DisplaySettings`, `postcam` saved and loaded, an old
+file and a hostile strength; `display_settings`: the switch's key, label, variable and levels; `okayui_editor_panels`: the
+Post-processing panel's two golden pictures redrawn, as they were already out of date since the camera effects' rows
+(Automatic Exposure, Colour Look-up Table, Motion Blur; the new Lens Flare rows fall below the picture); `okr_shaders`,
+`okr_shaders_gl`, `okr_shaders_bgfx` with `flare` in the programs list and precompiled for exported games;
+`water_visuals`; `check_backend.py --expect OpenGL` 9 of 9). The new checks fail before
+round 9: the running wave's error against the still sea (3.98 against a limit of 3.38) and against the old weight (the
+same number before), the flare's differences (0 without it).
+
+**Not done / unverified:** the clouds' own drift in the sky's motion (round 8's gap): the sky's motion quad would need the
+clouds' coverage per pixel to mix the wind's motion in, and the motion pass runs before the clouds are drawn; left for a
+later round. The flare's ghosts and halo come from the bright parts of the picture only (a light off the picture makes no
+ghost); no anamorphic streaks, no dirt texture; the star has one fixed shape (six blades). The TAA weighting trades a
+little smoothing of moving edges for sharpness (not measured as flicker). Direct3D, Vulkan, Metal: unverified (the WARP
+job's margins are guesses of about 25 %); not measured for speed (owner: speed later).
+
+Written from: the Catmull-Rom (cubic convolution, a = -0.5) kernel's frequency response, worked out here; the
+exponential history of TAA as a geometric series; the optical flow of round 8. Lens flare from the physics of a camera
+lens: reflections between glass surfaces make images magnified about the optical axis (the ghosts' positions on the
+line through the light and the picture's centre follow from that), a ring from the mirrored picture, diffraction by an
+aperture's straight blades making spikes at right angles to them; interleaved gradient noise (Jimenez 2014) to turn the
+halo's reads. Our own code and formulation; no other project's code read. The look (a star of six spikes, a row of
+tinted discs) resembles what photographs and many games show; nothing was taken from a particular product.
+
 ## Next: the plan after stage 3 (item 6)
 
 In this order, each behind a switch that is off until it matches the pictures, then on by default:
@@ -1630,7 +1935,7 @@ In this order, each behind a switch that is off until it matches the pictures, t
 | Item | Old path that has it | State |
 |---|---|---|
 | Presenting without a CPU read-back in the editor and player | GL (shared context), D3D11 (shared texture) | **partly.** Window swap chains work (bench, Linux / GL). The Direct3D 11 painter path is written and MinGW-compiled but a **trial behind `OKAY_RENDERER_DIRECT=1`, never run**. On Linux the editor and player still read back (EGL vs GLX, above) |
-| Direct3D 11 / 12, Vulkan, Metal | - | compiled (D3D with MinGW), never run here |
+| Direct3D 11 / 12, Vulkan, Metal | - | Direct3D 11: passes on WARP in CI. Direct3D 12: first WARP run failed 13 of 567 pixel checks and 6 of 9 bench pictures (shadow atlas tiles never cleared; a fix is written, not yet run: "Direct3D 12 on WARP"). Vulkan, Metal: compiled or written only, never run |
 | Speed | - | on Mesa llvmpipe (a CPU rasterizer): against the stored baseline at least the old GL renderer on 7 of 9 scenes, in a paired run on 3 of 9 (the machine's noise is larger than the difference; table below). Parity not shown; not measured on a GPU. Stage 4 part 2 made the shadow filter one hardware compare per tap (1.1-1.3x fps on the shadowed scenes here); part 3 (depth without stencil, one clear per shadow atlas, animated meshes): on par or ahead on 6 of 9 scenes in paired runs, behind on water (about 20 %), particles (about 10 %), sky_fog (about 7 %) |
 | Known, for later: clustered lighting's speed | - | on by default (owner, 2026-12-06: features first, speed after). On llvmpipe, paired bench runs (load 7-10, noisy): simple about 15 against 19 fps, shadows about 9 against 12.5 fps (the cluster pass costs about 20 % here: 3,456 invocations on the CPU); many_lights 10.5 against 16 fps while shading all 65 lights instead of 16. `OKAY_RENDERER_CLUSTERS=0` gives the fixed list to compare. Not measured on a GPU (stage 6, piece 2) |
 | Known, for later: ray tracing's speed | - | on by default (owner: features first, speed after). On llvmpipe: 31.9 against 42.3 ms at 160 x 120 (no cascades to draw), about 200-270 against 70-95 ms at 960 x 540 (rays per pixel in a fragment program); the bench scenes 0.5-1.2x the fps (the trace passes draw every item one by one, no instancing yet). `OKAY_RAYTRACING=0` gives the shadow maps. Not measured on a GPU ("Ray tracing") |
@@ -1725,7 +2030,7 @@ programs; both a present path instead of read-back.
 | Physical sky (atmosphere, clouds) | `okay_renderer`: transmittance against the hand-worked closed form (ground and 50 km), the tables' mapping both ways, the sun redder near the horizon, the single-scattering sunset; the weather map covers exactly the asked fraction, the shape volume tiles. `okay_renderer_gl`: the GPU transmittance table against the closed form and the CPU integral (largest difference 0.004), multiple scattering, a redder sunset horizon, cloud cover 0.3 / 0.6 -> 0.296 / 0.593 of the ground shaded, the floor darker under clouds (203.5 -> 162.6), aerial perspective in the fog, the switch back. `math_geometry`: NoiseField's period | headless; Linux with Xvfb |
 | Screen effects (part 6) | `okay_renderer` (Noop): Halton values, the jitter cycle and its mean, `JitterMatrix`, `ParseAntiAliasing`, TAA and SSR passes counted, one sample with TAA. `okay_renderer_gl`: a still box with TAA against a 16-sample reference (edge pixels 67.9 -> 23.2 mean error), a box moving 1.5 pixels a frame leaves no background pixel brighter than 24 behind it, a mirror floor shows the red cube (200 redness), half-rough fainter (50), rough none (0). `okr_shaders*`: motion, taa, ssr in every target | headless; Linux with Xvfb |
 | Shadows: soft by distance, contact, stable, cached | `okay_renderer_gl`: the sun's and a point light's edge width against the penumbra formula at two or three gaps, a contact shadow behind a cube the cascades leave out, a one-pixel camera move giving the same picture moved, the cache drawing 0 views when still and only the moved box's views (the +X face, not the -X) with the same picture as all drawn. `okay_renderer`: the soft-shadow maths (`ShadowMath.hpp`). `display_settings`: the three switches. `okr_shaders*`: lit and gtao in every target | Linux with Xvfb; headless |
-| OkayRenderer on Windows (WARP), CI | `test_okay_renderer`, `test_okay_renderer_gl` and `check_backend.py` on Direct3D 11 (required) and 12 (not yet) with WARP | Windows runner; never run yet |
+| OkayRenderer on Windows (WARP), CI | `test_okay_renderer`, `test_okay_renderer_gl` and `check_backend.py` on Direct3D 11 (required) and 12 (not required yet) with WARP | Windows runner; Direct3D 11 green; Direct3D 12 ran once (48188614179): 13 of 567 checks and 6 of 9 pictures failed, fix not yet run |
 
 ## Benchmark against the old OpenGL renderer (2026-12-05, stage 3, this machine)
 

@@ -152,6 +152,7 @@ the next frame after `Generation()` moves).
 | `water_foam` | Foam on waves and shores | on | on | on | on |
 | `caustics` | Light patterns under water | off | off | on | on |
 | `underwater` | Underwater view (fading and colour under the surface, a clean waterline) | on | on | on | on |
+| `lens_flare` | Lens flare (ghosts and a halo of the brightest light, the sun's star while it shows; round 9, where the scene keeps it on: on in a new scene) | on | on | on | on |
 
 The camera effects' switches allow what the scene's post settings ask for: a scene with no motion blur or film grain
 (the default for a new scene; grain is an artistic choice) draws none at any level. Low smooths edges over time (TAA)
@@ -193,7 +194,7 @@ refuses any value but off with that reason, and `EffectiveRendererSwitch` gives 
 **Environment variables still win**, for tests and comparisons: `OKAY_ANTIALIAS`, `OKAY_SSR`, `OKAY_VOLUMETRIC_FOG`,
 `OKAY_AO`, `OKAY_RENDERER_CLUSTERS`, `OKAY_GPU_CULLING`, `OKAY_SHADOW_QUALITY`, `OKAY_RAYTRACING`, `OKAY_RAYTRACED_GI`,
 `OKAY_ATMOSPHERE`, `OKAY_CLOUDS`, `OKAY_AUTO_EXPOSURE`, `OKAY_PHYSICAL_BLOOM`, `OKAY_LUT`, `OKAY_BOKEH`,
-`OKAY_MOTION_BLUR`, `OKAY_FILM_GRAIN`, `OKAY_RENDER_SCALE`, `OKAY_SHARPEN`, `OKAY_DYNAMIC_RESOLUTION` (`EnvOverride` reads
+`OKAY_MOTION_BLUR`, `OKAY_FILM_GRAIN`, `OKAY_LENS_FLARE`, `OKAY_RENDER_SCALE`, `OKAY_SHARPEN`, `OKAY_DYNAMIC_RESOLUTION` (`EnvOverride` reads
 their text; `OKAY_TEXTURE_STREAM_MB` keeps its exact size, and the render scale's three keep their exact numbers: 0.6,
 a strength, a target in milliseconds, with the nearest choice shown). The
 editor shows "(set for this run)" on a switch one of them sets.

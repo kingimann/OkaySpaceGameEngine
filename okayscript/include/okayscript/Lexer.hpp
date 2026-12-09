@@ -5,6 +5,7 @@
 #include "okayscript/Error.hpp"
 #include "okayscript/Token.hpp"
 #include <cstddef>
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -27,6 +28,16 @@ struct InterpPiece {
 /// `rawEscapes`: the text still has its backslash escapes (the native compiler decodes them itself): a backslash and
 /// the byte after it stay together in literal text, so `\{` is not a hole.
 std::vector<InterpPiece> SplitInterpolation(const std::string& text, bool rawEscapes);
+
+/// The escape that starts at s[i] (a backslash) in a string or a character literal (`what`: "string" or "character
+/// literal"): its code point, with i moved past it. Returns "" or the error's message. \n \t \r \0 \\ \" \' and
+/// \u{1 to 6 hex digits} (a code point that is a character: at most 10FFFF, not D800 to DFFF), and \xHH (two hex
+/// digits, one byte: 00 to 7F the ASCII character; 80 to FF set *rawByte, the byte goes in the text as itself, and
+/// with no rawByte, a character literal, they are refused); any other is an error.
+/// The one reader of escapes: the lexer's strings, interpolated strings and character literals, and the native
+/// compiler's interpolated strings (which keep their source text for the positions of their holes).
+std::string ReadEscape(const std::string& s, std::size_t& i, std::uint32_t& cp, const char* what,
+                       bool* rawByte = nullptr);
 
 /// How the lexer reads. The default is the language of the script VM and the native compiler.
 ///
@@ -88,6 +99,11 @@ private:
     std::string Word();            ///< letters, digits and '_' from here
     bool SkipBlockComment();       ///< at "/*": past the "*/"; false when the file ends first
     bool SimpleEscape(char e, std::string& out) const;   ///< \n \t \" \\ (and \r \' in C#): appended, true
+    /// A script file's escape whose backslash (at line, col) was just read, read by ReadEscape and appended as UTF-8; an error is
+    /// thrown at the backslash. `interp`: a { or } from \u{..} is doubled.
+    void ScriptEscape(std::string& out, int line, int col, bool interp);
+    /// The cursor moved to byte `to` of the source (after a read that did not go through Advance).
+    void AdvanceTo(std::size_t to);
 
     // The engine dialect (LexOptions::engine)
     std::vector<Token> ScanEngine();

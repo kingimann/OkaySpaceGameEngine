@@ -669,7 +669,8 @@ Silencing one warning in the code:
 What is never reported, on purpose: a variable whose type has cleanup (a `string`, a `List`, a file, a lock's guard:
 holding it is its use); a `ref` parameter that is only set; a parameter of a method of a type that lists an interface,
 of an interface's own method, of a C function (`export "C"`, `extern "C"`) or of a lambda (their shape is fixed by
-something else); an import of `okay.thread` or `okay.async` (`spawn` and `async` need them without naming them) and of
+something else), and a parameter whose type is a generic function's own type parameter (`Kind<T>(T x)`: it may be
+there only to say the type); an import of `okay.thread` or `okay.async` (`spawn` and `async` need them without naming them) and of
 a module that adds `extend` methods, attributes or C functions; OS3006 inside a generic function's copy. The details
 per code are on [Common Errors and Solutions](Common-Errors-and-Solutions#warnings).
 
@@ -956,7 +957,7 @@ lines:
 
 ## okayscript lsp (the language server)
 
-**Status: Experimental** (tested by `tests/lsp/test_lsp.py`: 135 checks passed on 2026-12-09; not yet tried in a real editor
+**Status: Experimental** (tested by `tests/lsp/test_lsp.py`: 122 checks passed on 2026-12-09; not yet tried in a real editor
 session).
 
 `okayscript lsp` (with no other argument) speaks the Language Server Protocol 3.17 on standard input and output:

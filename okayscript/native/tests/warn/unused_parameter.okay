@@ -25,7 +25,12 @@ function Allowed(int used, int later) -> int {  // allow(OS3002): kept for calle
     return used
 }
 
+function Kind<T>(T value) -> int {  // `value` only says which T: not reported
+    return 1
+}
+
 function main() {
+    print(Kind<int>(7))
     Square s = Square { side = 2 }
     s.Grow(1, 0)
     int r = 0

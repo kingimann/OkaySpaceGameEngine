@@ -26,7 +26,13 @@ public:
         scopes_.emplace_back();
         const std::size_t first = decls_.size();
         if (params && !f.cExport && !f.cExtern && !f.generated && f.propertyOf.empty())
-            for (const Param& p : f.params) Declare(p.name, p.line, p.col, true);
+            for (const Param& p : f.params) {
+                // a parameter of a generic's own type parameter may be there only to say the type (`Kind<T>(T x)`)
+                bool carriesType = false;
+                for (const TypeParam& tp : f.typeParams)
+                    if (p.type && p.type->kind == TypeRef::Kind::Named && p.type->name == tp.name) carriesType = true;
+                if (!carriesType) Declare(p.name, p.line, p.col, true);
+            }
         for (const Param& p : f.params)
             if (p.def) E(*p.def);
         S(*f.body);

@@ -301,7 +301,8 @@ print(Scale(2, 3))
 Fix it by using the parameter, removing it (and the argument at every call), or naming it `_factor` when the function
 must keep its shape (it is given to something that calls it with those arguments). Not reported: a `ref` parameter
 that is only set (setting it is its use); a method of a type that lists an interface and an interface's own methods;
-`export "C"` and `extern "C"` functions; property accessors; a lambda's parameters.
+`export "C"` and `extern "C"` functions; property accessors; a lambda's parameters; a parameter whose type is a
+generic function's own type parameter (`Kind<T>(T x)`: it may be there only to say the type).
 
 ### OS3003: an import that is not used
 

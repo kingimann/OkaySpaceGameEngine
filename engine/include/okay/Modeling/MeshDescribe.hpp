@@ -77,7 +77,7 @@ bool SideDirection(const std::string& side, Vec3& out);
 std::vector<int> PickFaces(const Mesh& mesh, const FaceRule& rule, std::vector<int>* faces = nullptr, std::string* error = nullptr);
 
 // ---- Summary -----------------------------------------------------------------------------------------
-struct SlotUse { int slot = 0; Color colour{1, 1, 1, 1}; int faces = 0, triangles = 0; };
+struct SlotColourUse { int slot = 0; Color colour{1, 1, 1, 1}; int faces = 0, triangles = 0; };
 struct MeshSummary {
     int   vertices = 0, triangles = 0;
     int   faces = 0;                        ///< polygon faces, as DescribeFaces counts them
@@ -87,7 +87,7 @@ struct MeshSummary {
     Vec3  pivotFromBottom{0, 0, 0};         ///< the pivot minus the middle of the bottom of the bounds; all zero = stands on its pivot
     float area = 0.0f, volume = 0.0f;       ///< volume is signed: above zero = faces point out
     bool  hasSlots = false, hasFaceColours = false, hasVertexColours = false, hasPictureWrap = false;
-    std::vector<SlotUse> slots;             ///< the slots faces really use, lowest number first
+    std::vector<SlotColourUse> slots;             ///< the slots faces really use, lowest number first
     std::string Text() const;               ///< one short line
 };
 MeshSummary SummariseMesh(const Mesh& mesh, const Vec3& objectScale = Vec3{1, 1, 1});

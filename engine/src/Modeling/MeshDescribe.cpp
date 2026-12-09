@@ -2,10 +2,10 @@
 // and shared edges from PolyMesh::Check / Edges, picking from SelectOps, sizes and volume from MeasureMesh.
 // Written from plain polygon geometry; our own code.
 #include "okay/Modeling/MeshDescribe.hpp"
+#include "okay/Core/StringUtil.hpp"
 #include "okay/Modeling/Measure.hpp"
 #include "okay/Modeling/PolyMesh.hpp"
 #include <algorithm>
-#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <map>
@@ -69,11 +69,6 @@ Flat MeasureFace(const PolyMesh& pm, int face, const Vec3& scale) {
     return r;
 }
 
-std::string Lower(const std::string& s) {
-    std::string out = s;
-    for (char& c : out) c = (char)std::tolower((unsigned char)c);
-    return out;
-}
 void Say(std::string* error, const char* text) { if (error) *error = text; }
 } // namespace
 
@@ -109,7 +104,7 @@ FaceList DescribeFaces(const Mesh& mesh, int first, int max, const Vec3& objectS
 
 // ---- Pick faces by rule ------------------------------------------------------------------------------
 bool SideDirection(const std::string& side, Vec3& out) {
-    std::string s = Lower(side);
+    std::string s = okay::str::LowerAscii(side);
     float sign = 1.0f;
     if (s.size() == 2 && (s[0] == '+' || s[0] == '-')) { sign = s[0] == '-' ? -1.0f : 1.0f; s.erase(0, 1); }
     if (s.size() != 1 || s[0] < 'x' || s[0] > 'z') return false;
@@ -226,10 +221,10 @@ MeshSummary SummariseMesh(const Mesh& mesh, const Vec3& objectScale) {
     s.hasVertexColours = mesh.HasVertexColors();
     s.hasPictureWrap = mesh.HasCornerUVs() || (!mesh.uvs.empty() && mesh.uvs.size() == mesh.vertices.size());
     if (s.hasSlots) {
-        std::map<int, SlotUse> use;
+        std::map<int, SlotColourUse> use;
         for (int f = 0; f < p.Faces(); ++f) {
             const int slot = p.pm.faces[(std::size_t)f].material;
-            SlotUse& u = use[slot];
+            SlotColourUse& u = use[slot];
             u.slot = slot;
             ++u.faces;
             u.triangles += p.triCount[(std::size_t)f];

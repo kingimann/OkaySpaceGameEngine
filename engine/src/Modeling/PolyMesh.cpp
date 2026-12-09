@@ -257,7 +257,7 @@ PolyMesh PolyMesh::FromMesh(const Mesh& mesh, const FromMeshOptions& opt, std::v
     std::vector<int> remap(nv);
     if (opt.weld) {
         struct PosKey { long x, y, z; bool operator==(const PosKey& o) const { return x == o.x && y == o.y && z == o.z; } };
-        struct PosHash { std::size_t operator()(const PosKey& k) const { return (std::size_t)(k.x * 73856093L) ^ (std::size_t)(k.y * 19349663L) ^ (std::size_t)(k.z * 83492791L); } };
+        struct PosHash { std::size_t operator()(const PosKey& k) const { return ((std::size_t)k.x * 73856093u) ^ ((std::size_t)k.y * 19349663u) ^ ((std::size_t)k.z * 83492791u); } };
         std::unordered_map<PosKey, int, PosHash> ids;
         ids.reserve((std::size_t)nv * 2 + 1);
         for (int i = 0; i < nv; ++i) {
@@ -325,7 +325,7 @@ PolyMesh PolyMesh::FromMesh(const Mesh& mesh, const FromMeshOptions& opt, std::v
         if (!opt.weld) {
             canon.resize(pm.verts.size());
             struct PosKey { long x, y, z; bool operator==(const PosKey& o) const { return x == o.x && y == o.y && z == o.z; } };
-            struct PosHash { std::size_t operator()(const PosKey& k) const { return (std::size_t)(k.x * 73856093L) ^ (std::size_t)(k.y * 19349663L) ^ (std::size_t)(k.z * 83492791L); } };
+            struct PosHash { std::size_t operator()(const PosKey& k) const { return ((std::size_t)k.x * 73856093u) ^ ((std::size_t)k.y * 19349663u) ^ ((std::size_t)k.z * 83492791u); } };
             std::unordered_map<PosKey, int, PosHash> first;
             first.reserve(pm.verts.size() * 2);
             for (int i = 0; i < (int)pm.verts.size(); ++i) {

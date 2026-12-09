@@ -1,6 +1,7 @@
 #include "okay/Modeling/SelectOps.hpp"
 #include "okay/Modeling/Measure.hpp"
 #include "okay/Modeling/PolyOps.hpp"
+#include "okay/Modeling/PositionKey.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -13,8 +14,9 @@
 namespace okay::modeling {
 
 namespace {
-using Key = std::tuple<long, long, long>;
-Key KeyOf(const Vec3& p) { return {std::lround(p.x * 4096.0f), std::lround(p.y * 4096.0f), std::lround(p.z * 4096.0f)}; }
+// Corners closer than 1/4096 of a unit are one place. 64-bit keys (PositionKey.hpp): the same on Windows and Linux.
+using Key = PositionKey;
+Key KeyOf(const Vec3& p) { return KeyOfPosition(p, 4096.0); }
 bool Valid(const Mesh& m, int t) { return t >= 0 && t < m.TriangleCount(); }
 bool TriOk(const Mesh& m, int t) {
     for (int k = 0; k < 3; ++k) { const int v = m.triangles[t * 3 + k]; if (v < 0 || v >= (int)m.vertices.size()) return false; }
@@ -25,14 +27,7 @@ Vec3 Normal(const Mesh& m, int t) {
     return Vec3::Cross(m.vertices[m.triangles[t * 3 + 1]] - a, m.vertices[m.triangles[t * 3 + 2]] - a);
 }
 // Corner position ids of every triangle, and the triangles around each position.
-struct KeyHash {
-    std::size_t operator()(const Key& k) const {
-        std::uint64_t h = (std::uint64_t)std::get<0>(k) * 0x9E3779B97F4A7C15ull;
-        h ^= (std::uint64_t)std::get<1>(k) + 0x7F4A7C15ull + (h << 6) + (h >> 2);
-        h ^= (std::uint64_t)std::get<2>(k) * 0xC2B2AE3D27D4EB4Full + (h << 6) + (h >> 2);
-        return (std::size_t)h;
-    }
-};
+using KeyHash = PositionKeyHash;
 struct Adj {
     std::vector<std::array<int, 3>> corner;
     std::vector<std::vector<int>> around;      // by position id

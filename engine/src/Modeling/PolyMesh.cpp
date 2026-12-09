@@ -1,4 +1,5 @@
 #include "okay/Modeling/PolyMesh.hpp"
+#include "okay/Modeling/PositionKey.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -45,8 +46,9 @@ std::vector<PolyMesh::Edge> PolyMesh::Edges() const {
     return out;
 }
 
-PolyMesh::Report PolyMesh::Check() const {
+PolyMesh::Report PolyMesh::Check(std::vector<Edge>* edges) const {
     Report r;
+    if (edges) edges->clear();
     std::vector<char> used(verts.size(), 0);
     for (const PolyFace& f : faces) {
         bool bad = false;
@@ -60,10 +62,12 @@ PolyMesh::Report PolyMesh::Check() const {
     }
     for (char u : used) if (!u) ++r.unusedVerts;
     if (r.badIndices) return r;
-    for (const Edge& e : Edges()) {
+    std::vector<Edge> walked = Edges();
+    for (const Edge& e : walked) {
         if (e.faceCount == 1) ++r.boundaryEdges;
         else if (e.faceCount > 2) ++r.nonManifoldEdges;
     }
+    if (edges) *edges = std::move(walked);
     return r;
 }
 
@@ -244,6 +248,9 @@ void PolyMesh::SetBevelWeight(int a, int b, float w) {
     if (w > 0.0f) bevelWeights.push_back({a, b, std::min(w, 1.0f)});
 }
 
+// Corners closer than 1/100000 of a unit are one corner.
+static constexpr double kWeldStepsPerUnit = 1e5;
+
 PolyMesh PolyMesh::FromMesh(const Mesh& mesh, const FromMeshOptions& opt, std::vector<int>* triFace) {
     PolyMesh pm;
     if (triFace) triFace->assign(mesh.TriangleCount(), -1);
@@ -256,13 +263,11 @@ PolyMesh PolyMesh::FromMesh(const Mesh& mesh, const FromMeshOptions& opt, std::v
     // Weld by position: corners keep their own UVs, so seams survive.
     std::vector<int> remap(nv);
     if (opt.weld) {
-        struct PosKey { long x, y, z; bool operator==(const PosKey& o) const { return x == o.x && y == o.y && z == o.z; } };
-        struct PosHash { std::size_t operator()(const PosKey& k) const { return ((std::size_t)k.x * 73856093u) ^ ((std::size_t)k.y * 19349663u) ^ ((std::size_t)k.z * 83492791u); } };
-        std::unordered_map<PosKey, int, PosHash> ids;
+        std::unordered_map<PositionKey, int, PositionKeyHash> ids;   // 64-bit keys: the same weld on Windows and Linux
         ids.reserve((std::size_t)nv * 2 + 1);
         for (int i = 0; i < nv; ++i) {
             const Vec3& v = mesh.vertices[i];
-            const PosKey key{std::lround(v.x * 1e5f), std::lround(v.y * 1e5f), std::lround(v.z * 1e5f)};
+            const PositionKey key = KeyOfPosition(v, kWeldStepsPerUnit);
             auto it = ids.find(key);
             if (it == ids.end()) { it = ids.emplace(key, (int)pm.verts.size()).first; pm.verts.push_back(v); }
             remap[i] = it->second;
@@ -324,13 +329,11 @@ PolyMesh PolyMesh::FromMesh(const Mesh& mesh, const FromMeshOptions& opt, std::v
         std::vector<int> canon;
         if (!opt.weld) {
             canon.resize(pm.verts.size());
-            struct PosKey { long x, y, z; bool operator==(const PosKey& o) const { return x == o.x && y == o.y && z == o.z; } };
-            struct PosHash { std::size_t operator()(const PosKey& k) const { return ((std::size_t)k.x * 73856093u) ^ ((std::size_t)k.y * 19349663u) ^ ((std::size_t)k.z * 83492791u); } };
-            std::unordered_map<PosKey, int, PosHash> first;
+            std::unordered_map<PositionKey, int, PositionKeyHash> first;
             first.reserve(pm.verts.size() * 2);
             for (int i = 0; i < (int)pm.verts.size(); ++i) {
                 const Vec3& p = pm.verts[i];
-                const PosKey k{std::lround(p.x * 1e5f), std::lround(p.y * 1e5f), std::lround(p.z * 1e5f)};
+                const PositionKey k = KeyOfPosition(p, kWeldStepsPerUnit);
                 canon[i] = i;
                 auto it = first.find(k);
                 if (it == first.end()) first.emplace(k, i); else canon[i] = it->second;

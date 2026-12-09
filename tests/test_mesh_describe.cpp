@@ -4,8 +4,11 @@
 #include "test_framework.hpp"
 #include "okay/Modeling/Measure.hpp"
 #include "okay/Modeling/MeshDescribe.hpp"
+#include "okay/Modeling/PositionKey.hpp"
 #include <chrono>
 #include <cmath>
+#include <cstdint>
+#include <iostream>
 #include <limits>
 #include <set>
 #include <string>
@@ -214,11 +217,11 @@ static void Summary() {
 
 static void HealthReport() {
     RUN_SUITE("health report");
-    const char* codes[8] = {"bad_vertex_numbers", "open_edges", "shared_edges", "zero_area_faces", "inside_out", "loose_parts", "duplicate_corners", "triangle_budget"};
+    const char* codes[9] = {"bad_vertex_numbers", "bad_positions", "open_edges", "shared_edges", "zero_area_faces", "inside_out", "loose_parts", "duplicate_corners", "triangle_budget"};
     const Mesh cube = Mesh::Cube();
     MeshCheckReport r = CheckMesh(cube);
-    CHECK(r.ok && r.checks.size() == 8 && r.Problems().empty() && r.Text() == "Sound.");
-    for (std::size_t i = 0; i < r.checks.size() && i < 8; ++i) CHECK(r.checks[i].code == codes[i] && r.checks[i].passed && !r.checks[i].message.empty());
+    CHECK(r.ok && r.checks.size() == 9 && r.Problems().empty() && r.Text() == "Sound.");
+    for (std::size_t i = 0; i < r.checks.size() && i < 9; ++i) CHECK(r.checks[i].code == codes[i] && r.checks[i].passed && !r.checks[i].message.empty());
     CHECK(r.triangles == 12 && r.faces == 6 && r.openEdges == 0 && r.looseParts == 1 && r.insideOutParts == 0 && r.zeroAreaFaces == 0);
     CHECK(Near(r.size, Vec3{1, 1, 1}));
     CHECK_NEAR(r.volume, 1.0, 1e-5);
@@ -342,7 +345,105 @@ static void DamagedMeshIsReportedNotRead() {
     CHECK(nl.totalFaces == 6 && nl.faces[0].slot == 40 && !nl.faces[0].hasColour);
     Mesh nan = Mesh::Cube();
     nan.vertices[0].x = std::numeric_limits<float>::quiet_NaN();
-    CheckMesh(nan); DescribeFaces(nan); SummariseMesh(nan); PickFaces(nan, all);   // must not crash or hang
+    DescribeFaces(nan); SummariseMesh(nan); PickFaces(nan, all);   // must not crash or hang
+    // A corner that is not a number is a failure with its own row, pointing at the triangles that use it;
+    // the rows that need positions are not judged, and no size or volume is made up.
+    MeshCheckReport nr = CheckMesh(nan);
+    const MeshCheckRow* nrow = nr.Find("bad_positions");
+    CHECK(!nr.ok && nr.Text() != "Sound." && nr.badPositions == 1 && nr.checks.size() == 9);
+    CHECK(nrow && !nrow->passed && nrow->count == 1 && !nrow->sampleFaces.empty());
+    if (nrow) for (int t : nrow->sampleFaces) {
+        CHECK(t >= 0 && t < 12);
+        CHECK(nan.triangles[(std::size_t)t * 3] == 0 || nan.triangles[(std::size_t)t * 3 + 1] == 0 || nan.triangles[(std::size_t)t * 3 + 2] == 0);
+    }
+    CHECK(Near(nr.size, Vec3{0, 0, 0}) && nr.volume == 0.0f);
+    const MeshCheckRow* skipped = nr.Find("open_edges");
+    CHECK(skipped && skipped->passed && skipped->message.find("Not checked") != std::string::npos);
+    CHECK(nr.Problems().size() == 1);
+    Mesh inf = Mesh::Cube();
+    inf.vertices[3].y = std::numeric_limits<float>::infinity();
+    inf.vertices[5].z = -std::numeric_limits<float>::infinity();
+    nr = CheckMesh(inf);
+    CHECK(!nr.ok && nr.badPositions == 2 && nr.Find("bad_positions") && nr.Find("bad_positions")->count == 2);
+    // A corner that no triangle uses still counts (it breaks the bounds), with no triangle to point at.
+    Mesh stray = Mesh::Cube();
+    stray.vertices.push_back(Vec3{std::numeric_limits<float>::quiet_NaN(), 0, 0});
+    nr = CheckMesh(stray);
+    CHECK(!nr.ok && nr.badPositions == 1 && nr.Find("bad_positions")->sampleFaces.empty());
+    // Describing such a mesh gives the same answer every time (the key of "not a number" is one fixed value).
+    CHECK(DescribeFaces(nan).totalFaces == DescribeFaces(nan).totalFaces);
+}
+
+// Corners far from the middle: the keys that match corners are 64 bits on every platform, so a model 30,000
+// or 600,000 units away reads the same as at the middle. (With a 32-bit key, which is what `long` is on
+// Windows, 30,000 units times 100,000 steps does not fit.)
+static void FarFromTheMiddle() {
+    RUN_SUITE("far corners: the same answer as at the middle");
+    CHECK(sizeof(PositionKey) == 3 * sizeof(std::int64_t));
+    CHECK(GridCoord(30000.0f, 1e5) == 3000000000LL && GridCoord(-30000.0f, 1e5) == -3000000000LL);
+    CHECK(GridCoord(30000.0f, 1e5) != GridCoord(30001.0f, 1e5));
+    CHECK(GridCoord(0.25f, 4096.0) == 1024 && GridCoord(-0.25f, 4096.0) == -1024 && GridCoord(0.0f, 1e5) == 0);
+    // Out of range and not a number: fixed values, never undefined.
+    const float big = std::numeric_limits<float>::max(), nanv = std::numeric_limits<float>::quiet_NaN(), infv = std::numeric_limits<float>::infinity();
+    CHECK(GridCoord(big, 1e5) == GridCoord(infv, 1e5) && GridCoord(-big, 1e5) == GridCoord(-infv, 1e5));
+    CHECK(GridCoord(big, 1e5) > 0 && GridCoord(-big, 1e5) < 0 && GridCoord(big, 1e5) == -GridCoord(-big, 1e5));
+    CHECK(GridCoord(nanv, 1e5) == GridCoord(nanv, 4096.0) && GridCoord(nanv, 1e5) != GridCoord(big, 1e5) && GridCoord(nanv, 1e5) != GridCoord(-big, 1e5));
+    CHECK(PositionIsNumber(Vec3{1, 2, 3}) && !PositionIsNumber(Vec3{1, nanv, 3}) && !PositionIsNumber(Vec3{infv, 2, 3}));
+    for (float far : {30000.0f, -30000.0f, 600000.0f}) {
+        const Mesh cube = Mesh::Cube().Transformed(Vec3{1, 1, 1}, Vec3{far, far * 0.5f, -far});
+        const FaceList l = DescribeFaces(cube);
+        CHECK(l.totalFaces == 6 && l.faces.size() == 6);
+        for (const FaceInfo& f : l.faces) CHECK(f.corners == 4 && f.triangles.size() == 2);
+        const MeshCheckReport r = CheckMesh(cube);
+        CHECK(r.ok && r.openEdges == 0 && r.looseParts == 1 && r.faces == 6 && r.insideOutParts == 0);
+        CHECK(r.duplicateCorners == (int)cube.vertices.size() - 8);
+        FaceRule part; part.connectedTo = 0;
+        CHECK(PickFaces(cube, part).size() == 12);
+    }
+}
+
+// The polygons worked out once: the same answers as the plain functions, and a budget that is never walked.
+static void BuiltOnce() {
+    RUN_SUITE("MeshFaces: built once, same answers, budget");
+    const Mesh grid = Mesh::Grid(10, 10, 30, 30);
+    const MeshFaces faces(grid);
+    CHECK(!faces.OverBudget() && faces.Count() == 900);
+    for (int first : {0, 7, 450, 899, 900}) {
+        const FaceList a = faces.Describe(first, 13), b = DescribeFaces(grid, first, 13);
+        CHECK(a.totalFaces == b.totalFaces && a.first == b.first && a.faces.size() == b.faces.size() && !a.overBudget);
+        for (std::size_t i = 0; i < a.faces.size() && i < b.faces.size(); ++i)
+            CHECK(a.faces[i].face == b.faces[i].face && a.faces[i].triangles == b.faces[i].triangles && Near(a.faces[i].centre, b.faces[i].centre) && a.faces[i].triangles.size() == 2);
+    }
+    FaceRule box; box.useBox = true; box.boxMin = Vec3{-1, -1, -1}; box.boxMax = Vec3{2, 1, 2};
+    std::vector<int> fa, fb;
+    CHECK(faces.Pick(box, &fa) == PickFaces(grid, box, &fb) && fa == fb && !fa.empty());
+    CHECK(faces.FaceOfTriangle(-1) == -1 && faces.FaceOfTriangle(1800) == -1 && faces.FaceOfTriangle(0) >= 0);
+    CHECK(faces.TrianglesOf(-1).empty() && faces.TrianglesOf(900).empty() && faces.TriangleCountOf(0) == 2 && faces.TriangleCountOf(900) == 0);
+    // Over a budget the caller gives: nothing is walked, and every answer says so.
+    const MeshFaces small(grid, 1000);
+    std::string why;
+    std::vector<int> picked = {5};
+    CHECK(small.OverBudget() && small.Count() == 0 && small.Describe().overBudget && small.Describe().faces.empty());
+    CHECK(small.Pick(FaceRule(), &picked, &why).empty() && picked.empty() && why.find("budget") != std::string::npos);
+    CHECK(MeshFaces(grid, std::numeric_limits<int>::max()).Count() == 900 && MeshFaces(grid, -5).OverBudget());
+    // Over the engine's own budget (1,500,001 triangles on three corners): none of the plain functions walks it.
+    Mesh huge;
+    huge.vertices = {Vec3{0, 0, 0}, Vec3{1, 0, 0}, Vec3{0, 1, 0}};
+    huge.triangles.reserve((std::size_t)(Mesh::kMaxTriangles + 1) * 3);
+    for (int t = 0; t <= Mesh::kMaxTriangles; ++t) { huge.triangles.push_back(0); huge.triangles.push_back(1); huge.triangles.push_back(2); }
+    const auto t0 = std::chrono::steady_clock::now();
+    const FaceList hl = DescribeFaces(huge);
+    why.clear();
+    const std::vector<int> hp = PickFaces(huge, FaceRule(), nullptr, &why);
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    CHECK(hl.overBudget && hl.totalFaces == 0 && hl.faces.empty() && hp.empty() && why.find("budget") != std::string::npos);
+    std::cout << "  describe + pick refused on " << huge.TriangleCount() << " triangles: " << ms << " ms\n";
+    CHECK(ms < 200.0);                                           // a refusal is a count, not a walk
+    const MeshSummary hs = SummariseMesh(huge);
+    CHECK(hs.overBudget && hs.faces == 0 && hs.triangles == Mesh::kMaxTriangles + 1 && hs.Text().find("budget") != std::string::npos);
+    CHECK(!SummariseMesh(grid).overBudget && !DescribeFaces(grid).overBudget);
+    const MeshCheckReport hr = CheckMesh(huge);
+    CHECK(!hr.ok && hr.Find("triangle_budget") && !hr.Find("triangle_budget")->passed && hr.Find("open_edges")->message.find("Not checked") != std::string::npos);
 }
 
 static void Angles() {
@@ -378,22 +479,41 @@ static void Angles() {
 }
 
 static void CostGuard() {
-    RUN_SUITE("cost guard: a page of a big mesh");
-    const Mesh grid = Mesh::Grid(100, 100, 224, 224);            // 100,352 triangles
+    RUN_SUITE("cost guard: every page of a big mesh costs one build");
+    const Mesh grid = Mesh::Grid(100, 100, 224, 224);            // 100,352 triangles, 50,176 faces
     CHECK(grid.TriangleCount() >= 100000);
-    const auto t0 = std::chrono::steady_clock::now();
-    const FaceList l = DescribeFaces(grid, 1000, 50);
-    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    using Clock = std::chrono::steady_clock;
+    auto since = [](Clock::time_point t) { return std::chrono::duration<double, std::milli>(Clock::now() - t).count(); };
+    auto t = Clock::now();
+    const MeshFaces faces(grid);
+    const double buildMs = since(t);
+    // Every page at the largest size: 101 calls. Each face and each triangle is seen exactly once.
+    t = Clock::now();
+    int calls = 0, seenFaces = 0;
+    long long seenTris = 0;
+    for (int first = 0; first < faces.Count() && calls < 1000; first += kMaxFaceRows, ++calls) {
+        const FaceList page = faces.Describe(first, kMaxFaceRows);
+        seenFaces += (int)page.faces.size();
+        for (const FaceInfo& f : page.faces) seenTris += (long long)f.triangles.size();
+    }
+    const double pagesMs = since(t);
+    CHECK(faces.Count() == 224 * 224 && seenFaces == faces.Count() && seenTris == grid.TriangleCount() && calls == 101);
+    std::cout << "  build " << buildMs << " ms; all " << calls << " pages after it: " << pagesMs << " ms\n";
+    // The guard: reading every page must cost about one build, not one build a page (which would be about
+    // 100 times the build). Twice the build plus a fixed allowance leaves room for a busy shared machine.
+    CHECK(pagesMs < buildMs * 2.0 + 250.0);
+    t = Clock::now();
+    const FaceList l = DescribeFaces(grid, 1000, 50);            // the plain call: one build
+    const double oneMs = since(t);
     CHECK(l.faces.size() == 50 && l.first == 1000 && l.totalFaces == 224 * 224);
-    std::cout << "  describe 50 of " << l.totalFaces << " faces: " << ms << " ms\n";
-    CHECK(ms < 20000.0);                                         // loose: this machine is shared
-    const auto t1 = std::chrono::steady_clock::now();
+    std::cout << "  plain call, 50 of " << l.totalFaces << " faces: " << oneMs << " ms\n";
+    t = Clock::now();
     MeshCheckLimits open; open.allowOpenEdges = true;
     const MeshCheckReport r = CheckMesh(grid, open);
-    const double ms2 = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t1).count();
+    const double ms2 = since(t);
     std::cout << "  health report of " << r.triangles << " triangles: " << ms2 << " ms\n";
     CHECK(r.ok && r.looseParts == 1 && r.openEdges == 4 * 224);
-    CHECK(ms2 < 40000.0);
+    CHECK(ms2 < buildMs * 20.0 + 2000.0);                        // loose: a few walks of the mesh, never hundreds
 }
 
 int main() {
@@ -403,6 +523,8 @@ int main() {
     Summary();
     HealthReport();
     DamagedMeshIsReportedNotRead();
+    FarFromTheMiddle();
+    BuiltOnce();
     Angles();
     CostGuard();
     TEST_MAIN_RESULT();

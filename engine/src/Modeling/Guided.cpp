@@ -1,6 +1,7 @@
 #include "okay/Modeling/Guided.hpp"
 #include <chrono>
 #include "okay/Modeling/PolyOps.hpp"
+#include "okay/Modeling/PositionKey.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -1042,7 +1043,7 @@ ValidationReport Validate(const std::vector<GeneratedPart>& parts, bool checkVol
         bool finite = true;
         lo[i] = {1e30f, 1e30f, 1e30f}; hi[i] = {-1e30f, -1e30f, -1e30f};
         for (const Vec3& v : m.verts) {
-            if (!std::isfinite(v.x) || !std::isfinite(v.y) || !std::isfinite(v.z)) { finite = false; continue; }
+            if (!PositionIsNumber(v)) { finite = false; continue; }   // the same test CheckMesh uses (PositionKey.hpp)
             lo[i] = {std::min(lo[i].x, v.x), std::min(lo[i].y, v.y), std::min(lo[i].z, v.z)};
             hi[i] = {std::max(hi[i].x, v.x), std::max(hi[i].y, v.y), std::max(hi[i].z, v.z)};
         }

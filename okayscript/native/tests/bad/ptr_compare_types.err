@@ -1,0 +1,1 @@
+bad/ptr_compare_types.okay:10:17: error OS2012: `<` compares ptr<int> and ptr<long>

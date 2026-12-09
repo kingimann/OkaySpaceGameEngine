@@ -57,7 +57,7 @@ Mostly on main and tested. Nothing is open: #574 added the optimization tools (L
   Home: `engine/include/okay/Render/`. Entry: `engine/include/okay/Render/Lighting.hpp`. Also called: lights, shadows, lightmaps, light probes, baked lighting.
 - **What:** Lights (sun, point, spot, area), how every renderer shades with them, cascaded and local shadows, baked per-face lighting, and a 24-hour day/night cycle.
 - **Parts:**
-  - 2.3.1 Light component - `Components/Light` - Directional, Point, Spot, Area; colour or Kelvin temperature, intensity, range, linear or inverse-square falloff, spot angle and softness, flicker, shadow strength and bias; `ApplySceneLight` fills `SceneLights`
+  - 2.3.1 Light component - `Components/Light` - Directional, Point, Spot, Area; colour or Kelvin temperature, intensity, range, linear or inverse-square falloff, spot angle and softness, flicker, shadow strength and bias; `ApplySceneLight` fills `SceneLights`; round 10: `sourceRadius` and `sourceLength` give a Point or Spot light a size (a ball or a tube; OkayRenderer only: 38.13.33)
   - 2.3.2 Shared shading maths - `Render/Lighting` - `SceneLight`, `SceneLights`, `LightSample`, Lambert shade, attenuation, area wrap, hemisphere ambient; the GPU shaders mirror it
   - 2.3.3 Shadow plan - `Render/ShadowSetup` - sun cascades side by side in one atlas, a 4x4 tile atlas for spot (1 tile) and point/area (6 faces), world-space bias, texel snapping; shared by OpenGL and Direct3D 11
   - 2.3.4 Lightmap bake - `Render/Lightmap` - `BakeFaceLighting` writes lighting, shadows and ambient occlusion into a static mesh's per-face colours; editor Bake Lighting button
@@ -113,11 +113,11 @@ Mostly on main and tested. Nothing is open: #574 added the optimization tools (L
   - 2.5.4 Quality presets - `Core/DisplaySettings` - Low/Medium/High flips shadows, bloom, SSAO, FXAA and per-pixel lighting, and sets shadow map resolution, cascade count and shadow distance (Low 512/1/40 m, Medium 1024/2/60 m, High 2048/3/80 m)
 - **Code:** `Render/Atmosphere`, `Render/SoftwareRenderer`, `Scene/Scene`, `Core/DisplaySettings`
 - **API:** `Scene::RenderSettings::PostSettings`, `PostActive`, `TonemapACES`, `ExposureScale`, `BloomEnabled()`, `SSAOEnabled()`, script `post_set`
-- **Editor:** View > Lighting panel: Post-processing section and Look Preset; "Rendering (Lighting & Post FX)" holds the editor's own process-wide switches
+- **Editor:** View > Lighting panel: Post-processing section and Look Preset; "Quality and speed" (under "This editor only") holds the editor's own process-wide switches
 - **Docs:** `docs/rendering/rendering.md`
 - **Tests:** `post_sky`, `dof_math`, `post_quality_math`, `ssao_math`, `software_scene_post`, `gl_post_alpha`
 - **Status:** Works - read `Atmosphere.hpp`, the post fields of `Scene.hpp` and the effect counts in the backends; settings round-trip per `post_sky`
-- **Open:** SSAO and depth of field on Direct3D 11 have never run on a GPU; Direct3D 12 has no post chain, and software skips depth of field with an orthographic camera and ignores Bloom Softness; the Lighting window, Build Settings and the Light Inspector name the switches a renderer ignores (`docs/rendering/rendering.md`); FXAA and per-pixel lighting switches only affect software; no motion blur, lens flare or colour LUT
+- **Open:** SSAO and depth of field on Direct3D 11 have never run on a GPU; Direct3D 12 has no post chain, and software skips depth of field with an orthographic camera and ignores Bloom Softness; the Lighting window, Build Settings and the Light Inspector name the switches a renderer ignores (`docs/rendering/rendering.md`); FXAA and per-pixel lighting switches only affect software; motion blur, lens flare (round 9, on by default) and the colour LUT are OkayRenderer's only (38.13.29), the old renderers have none
 - **Related:** 2.4, 1.15, 38.2, 38.3, 38.5, 26
 - **Words:** post-processing, post FX, bloom, tonemap, ACES, exposure, colour grading, vignette, FXAA, SSAO, ambient occlusion, depth of field, DoF, HDR, look preset
 - **Seen as:** bloom or occlusion missing on one renderer; the frame looks washed out or too contrasty; vignette drawn twice; effects change between editor and player
@@ -160,7 +160,7 @@ Mostly on main and tested. Nothing is open: #574 added the optimization tools (L
   - 2.7.3 Motion modules - `Components/ParticleSystem` - noise, orbit, vortex, inherited velocity, local space
   - 2.7.4 Line renderer - `Components/LineRenderer` - camera-facing or flat ribbons; points from the Inspector, a script or a Spline; stretch or tile texture
   - 2.7.5 Trail renderer - `Components/LineRenderer` - fading ribbon behind a moving object; saved through the component serializer registry
-  - 2.7.6 How they are drawn - built on the CPU each frame and drawn over the 3D image by the player and editor, depth-sorted; hide behind geometry where scene depth is known (software path, or a half-resolution depth pass in the player and the GPU editor view)
+  - 2.7.6 How they are drawn - built on the CPU each frame and drawn over the 3D image by the player and editor, depth-sorted; hide behind geometry where scene depth is known (software path, or a half-resolution depth pass in the player and the GPU editor view); in OkayRenderer they are drawn inside the frame and, since round 10, take the scene's light, the sun's shadow (`lighting`, `receiveShadows`) and a soft edge where they meet a surface (`softness`): 38.13.33
 - **Code:** `Components/ParticleSystem`, `Components/LineRenderer`
 - **API:** `ParticleSystem`, `ParticleSystem::ApplyPreset`, `ParticleGradient`, `ParticleCurve`, `LineRenderer`, `TrailRenderer`, `BuildRibbon`, script `emit`
 - **Editor:** Particle System, Line Renderer and Trail Renderer inspector sections (editor/main.cpp); spline-driven lines in 2.11
@@ -207,7 +207,7 @@ Mostly on main and tested. Nothing is open: #574 added the optimization tools (L
   - 2.9.5 Text component - `Components/TextRenderer` - world or screen-space text, pixel size, alignment, wrap, auto size, shadow, outline, gradient, typewriter reveal, localized text
 - **Code:** `Graphics/Font`, `Graphics/TtfFont`, `Graphics/TtfRaster`, `Graphics/EmbeddedFont`, `Graphics/Image`, `Core/ImageDecode`, `Components/TextRenderer`
 - **API:** `Font8x8`, `TtfFont`, `ttf::Face`, `ttf::BakeGlyph`, `Image::Load`, `Image::Save`, `DecodeImage`, `DecodeGifFrames`, `GetImageInfo`, `Inflate`, `TextRenderer`, `TextRenderer::text`, `TextRenderer::screenSpace`
-- **Editor:** Text Renderer inspector section; Lighting panel "UI Font" (editor/main.cpp); thumbnails in the Project panel
+- **Editor:** Text Renderer inspector section; UI Theme window "Text in this scene" (the scene's font, editor/UIRuntimeTools.cpp); thumbnails in the Project panel
 - **Docs:** `docs/engine/localization.md` (Fonts section)
 - **Tests:** `text`, `ttf`, `ttf_rasterizer`, `image`, `image_decoder`, `loaders_robust`, `image_hostile`, `image_webp`, `image_svg`
 - **Status:** Works - read the headers; the `ttf` test skips its assertions when no system font exists, so CI proves less than a dev box; `ttf_rasterizer` needs no system font (synthetic fonts, DejaVu from assets/fonts, fuzzed files)

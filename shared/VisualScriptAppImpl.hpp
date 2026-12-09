@@ -118,7 +118,14 @@ struct VisualScriptApp::Impl {
     std::map<int, Rect> blockRects;
     std::vector<Plug> plugs;
     Rect canvas;                                  // the canvas's rectangle on screen
-    float drawnScale = 1.4f;                      // screen pixels per stored unit as drawn (kLayout x zoom)
+    float drawnScale = 1.4f;                      // screen pixels per stored unit as drawn (kLayout x zoom x the UI scale)
+    float uiScale = 1.0f;                         // the host's UI scale (SetUiScale; 1 in the standalone program)
+    float px(float v) const { return okayscriptide::IdePx(v, uiScale); }   // a size written for 100%, at the UI scale
+    // UI round 13 (audit item 49): a plain dialog's height (a line of text, `fields` fields, a row of buttons; at least `minH`, the
+    // 100% size, times the scale) and how tall a dialog's list can be (`below`: the 100% room under it, times the scale; never past
+    // the buttons' row). shared/ScriptIdeRows.hpp SimpleDialogHeight / DialogListHeight.
+    float dialogHeight(int fields, float minH, float gapBeforeButtons = 6.0f) const;
+    float dialogListHeight(float bh, float below, float by, float listY) const;
 
     // ---- drags in progress ----
     int nodeDrag = -1;                            // a block grabbed (the selection moves with it)
@@ -133,7 +140,16 @@ struct VisualScriptApp::Impl {
     // Frame All's last fit: the tab, the stored-unit box it fitted, the canvas size it fitted to and the view it gave. While the tab's
     // view is still exactly that one, a canvas that changes size (a loading bar comes or goes, a panel or the window is resized) is
     // fitted again, so the graph stays centred; a pan or zoom by the person ends it.
-    struct FrameFit { int tab = -1; float x0 = 0, y0 = 0, x1 = 0, y1 = 0, w = 0, h = 0, zoom = 0, panX = 0, panY = 0; } lastFit;
+    struct FrameFit { int tab = -1; std::vector<Rect> boxes; float w = 0, h = 0, zoom = 0, panX = 0, panY = 0; } lastFit;   // boxes: stored units
+    // UI round 16 (audit item 62): how much wider the canvas would be with the Details / Blocks pane and the Outline at their 100% widths
+    // (frame() sets it; 0 at 100%). Frame All never draws the graph smaller on screen than at 100% in that wider canvas (round 14's rule).
+    float canvasMore100 = 0.0f;
+    // the minimap's size, its margin, and the size the canvas needs to show it, at the UI scale (UI round 16; at 100% 160 x 100, 10 px,
+    // 320 x 220); minimapShown: whether a canvas W x H draws it
+    float minimapW() const { return px(160.0f); }
+    float minimapH() const { return px(100.0f); }
+    float minimapGap() const { return px(10.0f); }
+    bool minimapShown(float W, float H) const;
     bool wantsKeys = false;
     double lastCheckAt = -1.0;
 
@@ -247,7 +263,7 @@ struct VisualScriptApp::Impl {
     void buildPaletteAll();
     void toggleFavourite(std::size_t index);
     void frameAll(bool selectionOnly);
-    void fitBox(float x0, float y0, float x1, float y1);   // the view that shows this stored-unit box centred on the canvas
+    void fitBox(const std::vector<Rect>& boxes);   // the view that shows these stored-unit boxes on the canvas (Frame All's rules)
     float scale() const;
     UI::Vec2 toScreen(float wx, float wy) const;
     UI::Vec2 toWorld(float sx, float sy) const;

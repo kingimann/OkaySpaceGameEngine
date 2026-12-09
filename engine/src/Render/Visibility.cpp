@@ -86,6 +86,11 @@ std::uint64_t MaterialKey(const MeshRenderer& mr) {
         ++mapPlace;
         if (!m->empty()) { h = Mix(h, mapPlace); h = Mix(h, std::hash<std::string>{}(*m)); }
     }
+    // Round 11, the height picture: its name and values only when one is set (a material without one keeps its key).
+    if (!mr.heightMap.empty()) {
+        h = Mix(h, 200); h = Mix(h, std::hash<std::string>{}(mr.heightMap)); h = MixF(h, mr.heightScale);
+        h = Mix(h, (mr.heightShadows ? 1u : 0u) | (mr.heightClipEdges ? 2u : 0u));
+    }
     return h;
 }
 
@@ -254,10 +259,17 @@ const Mesh* Frame::ShadowCasterAnyView(const GameObject* go, const GameObject* i
 }
 
 const Mesh* Frame::OpaqueAnyView(const GameObject* go, const GameObject* ignore, const MeshRenderer** mrOut) const {
+    const MeshRenderer* mr = nullptr;
+    const Mesh* mesh = SolidAnyView(go, ignore, &mr);
+    if (!mesh || mr->color.a < 0.999f) return nullptr;   // transparent meshes don't cast
+    if (mrOut) *mrOut = mr;
+    return mesh;
+}
+
+const Mesh* Frame::SolidAnyView(const GameObject* go, const GameObject* ignore, const MeshRenderer** mrOut) const {
     if (!go || !go->ActiveInHierarchy() || go->firstPersonOnly || go->HiddenFromCamera(ignore)) return nullptr;
     const auto* mr = go->GetComponent<MeshRenderer>();
     if (!mr || mr->wireframe || !mr->enabled) return nullptr;
-    if (mr->color.a < 0.999f) return nullptr;   // transparent meshes don't cast
     const Mesh* mesh = ShadowMesh(go, mr);
     if (!mesh || mesh->vertices.empty() || mesh->triangles.size() < 3) return nullptr;   // LOD dropped it, or nothing to draw
     if (mrOut) *mrOut = mr;

@@ -1,0 +1,4 @@
+import okay.async
+async function Work(long x) -> long { return x * 2 }
+var t = Work(4)
+print(t.Wait())

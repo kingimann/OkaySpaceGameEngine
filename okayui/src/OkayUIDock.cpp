@@ -64,6 +64,11 @@ struct Ctx {
 
     // the DockBegin in progress
     bool inBegin = false, began = false, clipped = false, floating = false;
+    // A DockBegin that opened no window (a tab that is not the chosen one, a closed window, a leaf with no room) holds an empty clip
+    // until its DockEnd. A host that ignores the result and goes on (Dear ImGui lets it: the window is hidden, its items are skipped)
+    // makes no widget here either, but what it draws straight onto the draw list had no window and no clip: it landed at the display's
+    // top-left corner, over everything (the editor's Inspector behind the Lighting tab, owner 2026-12-09).
+    bool noWindowClip = false;
     std::string curName;
     bool* pOpen = nullptr;
     // Dear ImGui's rule: a docked window that is not submitted (its Begin not called) has no tab that frame. The frame each window last
@@ -650,11 +655,17 @@ void DockSpace(Rect area) {
 }
 bool DockDragging() { const Ctx& c = C(); return c.kind == Ctx::TabDrag || (c.kind == Ctx::WinDrag && c.moving); }
 
+// No window opens for this DockBegin: nothing the host draws before its DockEnd shows (see Ctx::noWindowClip). Always false.
+static bool NoWindow(Ctx& c) {
+    PushClipRect(0.0f, 0.0f, 0.0f, 0.0f);
+    c.noWindowClip = true;
+    return false;
+}
 bool DockBegin(const char* title, bool* p_open, int flags) {
     Ctx& c = C();
     if (c.inBegin) DockEnd();   // an unmatched DockBegin
     c.inBegin = true; c.began = c.clipped = c.floating = false; c.curName.clear(); c.pOpen = p_open;
-    if (!title || !*title) { DockBuilderDropNext(); return false; }
+    if (!title || !*title) { DockBuilderDropNext(); return NoWindow(c); }
     std::string name = title;
     if ((int)name.size() > DockLayout::kMaxNameLen) name.resize((size_t)DockLayout::kMaxNameLen);
     c.curName = name;
@@ -662,23 +673,23 @@ bool DockBegin(const char* title, bool* p_open, int flags) {
         c.closed.erase(c.closed.begin() + (long)i);
         if (p_open) *p_open = false;
         DockBuilderDropNext();
-        return false;
+        return NoWindow(c);
     }
-    if (p_open && !*p_open) { DockBuilderDropNext(); return false; }
+    if (p_open && !*p_open) { DockBuilderDropNext(); return NoWindow(c); }
     c.seen[Ctx::SeenKey(name)] = GetFrameCount();   // submitted this frame: it has a tab
     DockBuilderApplyNext(name);   // SetNextWindowDockID
     if (!c.layout.Contains(name)) ReturnHome(c, name);
     if (!c.layout.Contains(name)) {
         const float k = (float)(c.layout.FloatingWindows().size() % 8) * 26.0f;
-        if (!c.layout.AddFloating(name, Rect{c.area.x + 40.0f + k, c.area.y + 40.0f + k, 320.0f, 240.0f})) return false;   // layout full
+        if (!c.layout.AddFloating(name, Rect{c.area.x + 40.0f + k, c.area.y + 40.0f + k, 320.0f, 240.0f})) return NoWindow(c);   // layout full
     }
     const int node = c.layout.NodeOf(name);
     if (node) {
         const DockLayout::Node* n = c.layout.Find(node);
-        if (!n || n->tabs.empty() || n->tabs[(size_t)n->active] != name) return false;   // not the chosen tab
+        if (!n || n->tabs.empty() || n->tabs[(size_t)n->active] != name) return NoWindow(c);   // not the chosen tab
         // drawn again into a leaf that has no room this frame: it gets its room (and its tab) at the next DockSpace. Not laid out again here:
         // the windows begun before it this frame would keep the old places and overlap it for a frame
-        if (n->hidden) return false;
+        if (n->hidden) return NoWindow(c);
         const Rect r = c.layout.ContentRect(node);
         SetNextWindowPos(V(r.x, r.y), Cond_Always);
         SetNextWindowSize(V(std::max(1.0f, r.w), std::max(1.0f, r.h)), Cond_Always);
@@ -785,6 +796,7 @@ void DockEnd() {
         if (c.clipped) PopClipRect();
         End();
     }
+    if (c.noWindowClip) { PopClipRect(); c.noWindowClip = false; }
     c.inBegin = c.began = c.clipped = c.floating = false;
     c.pOpen = nullptr;
 }

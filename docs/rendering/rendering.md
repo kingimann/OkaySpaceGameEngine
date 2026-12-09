@@ -60,7 +60,7 @@ Direct3D 11 while the post chain runs. The Direct3D 11 pass is new and has not
 been run on a GPU. Direct3D 12 is a preview with no post-processing. For the
 full list, see [render_status.md](rendering.md#render-status-our-own-renderers-honestly).
 
-The *Rendering (Lighting & Post FX)* section below these is the editor's own
+The *Quality and speed* section under "This editor only" is the editor's own
 process-wide switches (shadow quality, the software renderer's effects). It is
 not the same list as the scene's Post-processing section, and it is not saved
 with the scene.
@@ -88,8 +88,8 @@ storm blinks even with every other effect off.
 
 **Sky Mode** chooses between:
 
-- **Colour** — the gradient in *Environment (Sky & Light)*: Sky Top / Horizon /
-  Sky Bottom, the horizon position, the screen-space sun disc and star field.
+- **Colour** ("Colours you pick") — the gradient under *Sky > Sky colours*: Top / Horizon /
+  Bottom colour, the horizon position, the screen-space sun disc and star field.
   This is what every scene had before.
 - **Procedural** — a sky the GPU renderers draw behind everything, following the
   camera's rotation and field of view. Its colours come from the **sun's

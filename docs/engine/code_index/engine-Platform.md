@@ -25,7 +25,7 @@ Back to the [code index](../code_index.md). 46 headers, 495 names.
 
 ## `engine/include/okay/Platform/Account/AccountDetail.hpp`
 
-- `PublicName` function, line 48: The name shown to OTHER people for an account: never an email address. Names come from the server as free text
+- `PublicName` function, line 49: The name shown to OTHER people for an account: never an email address. Names come from the server as free text
 
 ## `engine/include/okay/Platform/Account/AccountService.hpp`
 
@@ -44,12 +44,12 @@ Back to the [code index](../code_index.md). 46 headers, 495 names.
 
 ## `engine/include/okay/Platform/Admin.hpp`
 
-- `AdminUser` struct, line 30
-- `AdminBan` struct, line 38
-- `AdminLogEntry` struct, line 39
-- `AdminStats` struct, line 40
-- `MyBanInfo` struct, line 44
-- `Admin` class, line 46
+- `AdminUser` struct, line 31
+- `AdminBan` struct, line 39
+- `AdminLogEntry` struct, line 40
+- `AdminStats` struct, line 41
+- `MyBanInfo` struct, line 45
+- `Admin` class, line 47
 
 ## `engine/include/okay/Platform/BlockList.hpp`
 
@@ -64,51 +64,51 @@ Back to the [code index](../code_index.md). 46 headers, 495 names.
 
 ## `engine/include/okay/Platform/ChatDelivery.hpp`
 
-- `MakeClientId` function, line 52: A random version-4 id: "xxxxxxxx-xxxx-4xxx-Yxxx-xxxxxxxxxxxx" (Y is 8, 9, a or b). Only for telling
-- `IsClientId` function, line 73: True for 8-4-4-4-12 hex digits (any case): the only thing that may go into a URL or JSON as a client id.
-- `IsRetryable` function, line 86: Worth sending again later? A refusal by a server rule is final, except the rate limit.
-- `RetryDelaySeconds` function, line 95: Seconds to wait before attempt number 'attempts' + 1: 2, 4, 8, ... at most 60.
-- `QueuedMessage` struct, line 103
-- `EncodeQueue` function, line 141: The queue as text: a "okaychatq1" header line, then one tab-separated line per message.
-- `DecodeQueue` function, line 152: Reads EncodeQueue's text; damaged lines and lines with a bad client id are skipped.
-- `ShouldGiveUp` function, line 172: A queued message older than a week is dropped rather than posted late.
-- `ResumeQueue` function, line 176: The queue read back after a restart: what is not too old, once per client id, with the tries counted from 0 again
-- `MergeById` function, line 192: Merge 'incoming' (an older page, a re-poll, a resent copy) into 'log': one row per 'id', the incoming
-- `OldestId` function, line 201: The cursor for "load older messages": the smallest id held, 0 when empty.
-- `KeepScrollAfterPrepend` function, line 210: "Load older messages" adds rows above what is on screen. The scroll offset that keeps the same message under
-- `UnreadRow` struct, line 219
-- `UnreadSummary` struct, line 220
-- `SeenWithFloor` function, line 242: The 'seen' map for CountUnread with a floor: nothing at or below 'floor' counts as unread. The floor is the old
-- `FirstImageUrl` function, line 253: The first http(s) address in a message that points at a picture (by its ending: .png .jpg .jpeg .bmp .gif .webp, before
-- `FileMessage` struct, line 276: A file message, "[File] <name> (<size>) <url>" (okay::Messages::FileMessageBody): its parts. False for anything else.
-- `ParseFileMessage` function, line 277
-- `BadgeText` function, line 296: The badge on an avatar or a tab: "" for none, the number, "99+" above 99.
-- `LinkKind` enum, line 300
-- `LinkHost` function, line 303: The host of an http(s) URL, lowercased, without user info or port ("" when there is none).
-- `ClassifyLink` function, line 318: Web: an http(s) link made only of plain URL characters, with a host; Join: an okay://join link (opened
-- `LooksDeceptive` function, line 335: True when the link may not go where it seems to: a punycode ("xn--") host that can imitate another name,
-- `ConfirmText` function, line 344: What the confirm box says before an outside link opens.
-- `LinkClick` struct, line 355: What a click on a link in a message does: Web asks first (Confirm, with 'text' from ConfirmText), Join goes
-- `ClickLink` function, line 360
-- `CheckOutgoing` function, line 378: "" when 'body' may be sent now, else a plain sentence. 'recentSends' are the unix times of my own
-- `Event` struct, line 392: Something the person may want to hear about. The chat and invite code only produce these; the one
+- `MakeClientId` function, line 53: A random version-4 id: "xxxxxxxx-xxxx-4xxx-Yxxx-xxxxxxxxxxxx" (Y is 8, 9, a or b). Only for telling
+- `IsClientId` function, line 74: True for 8-4-4-4-12 hex digits (any case): the only thing that may go into a URL or JSON as a client id.
+- `IsRetryable` function, line 87: Worth sending again later? A refusal by a server rule is final, except the rate limit.
+- `RetryDelaySeconds` function, line 96: Seconds to wait before attempt number 'attempts' + 1: 2, 4, 8, ... at most 60.
+- `QueuedMessage` struct, line 104
+- `EncodeQueue` function, line 150: The queue as text: a "okaychatq1" header line, then one tab-separated line per message.
+- `DecodeQueue` function, line 161: Reads EncodeQueue's text; damaged lines and lines with a bad client id are skipped.
+- `ShouldGiveUp` function, line 181: A queued message older than a week is dropped rather than posted late.
+- `ResumeQueue` function, line 185: The queue read back after a restart: what is not too old, once per client id, with the tries counted from 0 again
+- `MergeById` function, line 201: Merge 'incoming' (an older page, a re-poll, a resent copy) into 'log': one row per 'id', the incoming
+- `OldestId` function, line 210: The cursor for "load older messages": the smallest id held, 0 when empty.
+- `KeepScrollAfterPrepend` function, line 219: "Load older messages" adds rows above what is on screen. The scroll offset that keeps the same message under
+- `UnreadRow` struct, line 228
+- `UnreadSummary` struct, line 229
+- `SeenWithFloor` function, line 251: The 'seen' map for CountUnread with a floor: nothing at or below 'floor' counts as unread. The floor is the old
+- `FirstImageUrl` function, line 262: The first http(s) address in a message that points at a picture (by its ending: .png .jpg .jpeg .bmp .gif .webp, before
+- `FileMessage` struct, line 285: A file message, "[File] <name> (<size>) <url>" (okay::Messages::FileMessageBody): its parts. False for anything else.
+- `ParseFileMessage` function, line 286
+- `BadgeText` function, line 305: The badge on an avatar or a tab: "" for none, the number, "99+" above 99.
+- `LinkKind` enum, line 309
+- `LinkHost` function, line 312: The host of an http(s) URL, lowercased, without user info or port ("" when there is none).
+- `ClassifyLink` function, line 327: Web: an http(s) link made only of plain URL characters, with a host; Join: an okay://join link (opened
+- `LooksDeceptive` function, line 344: True when the link may not go where it seems to: a punycode ("xn--") host that can imitate another name,
+- `ConfirmText` function, line 353: What the confirm box says before an outside link opens.
+- `LinkClick` struct, line 364: What a click on a link in a message does: Web asks first (Confirm, with 'text' from ConfirmText), Join goes
+- `ClickLink` function, line 369
+- `CheckOutgoing` function, line 387: "" when 'body' may be sent now, else a plain sentence. 'recentSends' are the unix times of my own
+- `Event` struct, line 401: Something the person may want to hear about. The chat and invite code only produce these; the one
 
 ## `engine/include/okay/Platform/Forums.hpp`
 
-- `ForumThread` struct, line 21
-- `ForumSection` struct, line 35: A Reddit-style community (docs/sql/forum_sections.sql). Its creator is admin.
-- `ForumMember` struct, line 41
-- `ForumBan` struct, line 42
-- `ForumPost` struct, line 43
-- `Forums` class, line 50
+- `ForumThread` struct, line 22
+- `ForumSection` struct, line 36: A Reddit-style community (docs/sql/forum_sections.sql). Its creator is admin.
+- `ForumMember` struct, line 42
+- `ForumBan` struct, line 43
+- `ForumPost` struct, line 44
+- `Forums` class, line 51
 
 ## `engine/include/okay/Platform/Friends.hpp`
 
-- `Friend` struct, line 36
-- `FriendEvent` struct, line 55
-- `FeedLine` struct, line 65: One line of the friends' activity panel: the newest of a run of the same event (same person, same kind, same detail), how
-- `GroupFeed` function, line 70: The activity panel's lines from the feed (newest first): your own events are left out (the server's activity policy lets
-- `Friends` class, line 89
+- `Friend` struct, line 38
+- `FriendEvent` struct, line 57
+- `FeedLine` struct, line 67: One line of the friends' activity panel: the newest of a run of the same event (same person, same kind, same detail), how
+- `GroupFeed` function, line 72: The activity panel's lines from the feed (newest first): your own events are left out (the server's activity policy lets
+- `Friends` class, line 91
 
 ## `engine/include/okay/Platform/GameIpc.hpp`
 
@@ -199,27 +199,27 @@ Back to the [code index](../code_index.md). 46 headers, 495 names.
 
 - `CacheOptions` struct, line 38
 - `CachedAnswer` struct, line 46: What Get gives back. 'reached' is true when there is an answer (from the network or the disk).
-- `ResponseCache` class, line 153
+- `ResponseCache` class, line 157
 
 ## `engine/include/okay/Platform/Invites.hpp`
 
-- `GameInvite` struct, line 29
-- `InviteState` enum, line 42
-- `PresenceSeen` enum, line 44: Whether the sender's presence was read. Known + an empty link means they are not in a joinable game now.
-- `InviteView` struct, line 46
-- `Left` function, line 54
-- `What` function, line 60
-- `ViewInvite` function, line 70: What the card for 'inv' says at 'now'. For a game invite, 'senderLink' is the sender's current presence
-- `ViewLegacyInvite` function, line 97: A chat invite with no record (an older launcher, or before chat_invites.sql ran): only its age is known.
-- `ViewSentInvite` function, line 105: The sender's own copy of an invite card: what happened to the invite they sent to 'recipientName'.
-- `InviteCard` struct, line 121: What one invite card in chat shows and which buttons it has. 'rec' is the game_invites record the card's link
-- `InviteAnswerOk` function, line 179: respond_invite / cancel_invite answered this: the change was made.
-- `InviteAnswerText` function, line 181: The server's answer (or an okay_rule reason) in a plain sentence.
-- `InviteEventsSince` function, line 195: The notification event for invites that are new since 'seenId' and still worth showing at 'now'
-- `JoinCheck` struct, line 212
-- `CheckJoinFriend` function, line 219: Whether "Join game" on 'f' works now. 'blocked' = either of you blocked the other.
-- `Joinable` function, line 239: For the friend list's Join button: shown enabled only when CheckJoinFriend would pass (not blocked).
-- `Invites` class, line 245: game_invites through the signed-in AccountService and OkayBackend's Database (acct_.Db(); round 5), byte for byte what it
+- `GameInvite` struct, line 30
+- `InviteState` enum, line 43
+- `PresenceSeen` enum, line 45: Whether the sender's presence was read. Known + an empty link means they are not in a joinable game now.
+- `InviteView` struct, line 47
+- `Left` function, line 55
+- `What` function, line 61
+- `ViewInvite` function, line 71: What the card for 'inv' says at 'now'. For a game invite, 'senderLink' is the sender's current presence
+- `ViewLegacyInvite` function, line 98: A chat invite with no record (an older launcher, or before chat_invites.sql ran): only its age is known.
+- `ViewSentInvite` function, line 106: The sender's own copy of an invite card: what happened to the invite they sent to 'recipientName'.
+- `InviteCard` struct, line 122: What one invite card in chat shows and which buttons it has. 'rec' is the game_invites record the card's link
+- `InviteAnswerOk` function, line 180: respond_invite / cancel_invite answered this: the change was made.
+- `InviteAnswerText` function, line 182: The server's answer (or an okay_rule reason) in a plain sentence.
+- `InviteEventsSince` function, line 196: The notification event for invites that are new since 'seenId' and still worth showing at 'now'
+- `JoinCheck` struct, line 213
+- `CheckJoinFriend` function, line 220: Whether "Join game" on 'f' works now. 'blocked' = either of you blocked the other.
+- `Joinable` function, line 240: For the friend list's Join button: shown enabled only when CheckJoinFriend would pass (not blocked).
+- `Invites` class, line 246: game_invites through the signed-in AccountService and OkayBackend's Database (acct_.Db(); round 5), byte for byte what it
 
 ## `engine/include/okay/Platform/Lifecycle.hpp`
 
@@ -231,8 +231,8 @@ Back to the [code index](../code_index.md). 46 headers, 495 names.
 
 ## `engine/include/okay/Platform/Messages.hpp`
 
-- `DirectMessage` struct, line 29
-- `Messages` class, line 40
+- `DirectMessage` struct, line 31
+- `Messages` class, line 42
 
 ## `engine/include/okay/Platform/Mobile.hpp`
 
@@ -446,9 +446,9 @@ Back to the [code index](../code_index.md). 46 headers, 495 names.
 
 ## `engine/include/okay/Platform/Parties.hpp`
 
-- `PartyMember` struct, line 24
-- `Party` struct, line 33
-- `Parties` class, line 47
+- `PartyMember` struct, line 25
+- `Party` struct, line 34
+- `Parties` class, line 48
 
 ## `engine/include/okay/Platform/Platform.hpp`
 
@@ -521,11 +521,11 @@ Back to the [code index](../code_index.md). 46 headers, 495 names.
 
 ## `engine/include/okay/Platform/Profiles.hpp`
 
-- `PublicProfile` struct, line 34
-- `FollowEntry` struct, line 48: Someone in a followers / following list.
-- `PlaytimeEntry` struct, line 51: Time played in one game (or "editor" for time in the editor).
-- `ProfileBundle` struct, line 53
-- `Profiles` class, line 78
+- `PublicProfile` struct, line 35
+- `FollowEntry` struct, line 49: Someone in a followers / following list.
+- `PlaytimeEntry` struct, line 52: Time played in one game (or "editor" for time in the editor).
+- `ProfileBundle` struct, line 54
+- `Profiles` class, line 79
 
 ## `engine/include/okay/Platform/ProjectSync.hpp`
 
@@ -560,11 +560,11 @@ Back to the [code index](../code_index.md). 46 headers, 495 names.
 
 ## `engine/include/okay/Platform/Servers.hpp`
 
-- `Server` struct, line 22
-- `Channel` struct, line 23
-- `ChannelMessage` struct, line 24
-- `ServerMember` struct, line 25
-- `Servers` class, line 27
+- `Server` struct, line 23
+- `Channel` struct, line 24
+- `ChannelMessage` struct, line 25
+- `ServerMember` struct, line 26
+- `Servers` class, line 28
 
 ## `engine/include/okay/Platform/Steam/Steam.hpp`
 
@@ -632,7 +632,7 @@ Back to the [code index](../code_index.md). 46 headers, 495 names.
 
 ## `engine/include/okay/Platform/Workshop.hpp`
 
-- `WorkshopKind` struct, line 32: The listing kinds (workshop_items.kind) in the Marketplace's order, with their words: one table for the launcher (which adds
-- `WorkshopItem` struct, line 46
-- `WorkshopReview` struct, line 68
-- `Workshop` class, line 76
+- `WorkshopKind` struct, line 33: The listing kinds (workshop_items.kind) in the Marketplace's order, with their words: one table for the launcher (which adds
+- `WorkshopItem` struct, line 47
+- `WorkshopReview` struct, line 69
+- `Workshop` class, line 77

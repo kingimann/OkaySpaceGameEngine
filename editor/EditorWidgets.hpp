@@ -62,6 +62,20 @@ float UiPx(float px);
 // A negative item width "to the right edge less `roomPx`", with the room written for 100% and grown with the UI scale
 // (okay::edlayout::EdgeLessPx; audit item 6a). At 100% it is -roomPx; the label or small button kept in that room no longer gets cut.
 float UiEdgeLess(float roomPx);
+// The first-use size of a big tool window (Animator, Behavior Tree, Dialogue), written for 100%: times the UI scale, inside the editor's
+// window, never under the 100% size (okay::edlayout::FirstUseWindowSize; UI round 14, audit item 57). At 100% exactly w100 x h100.
+void SetFirstUseToolWindowSize(float w100, float h100);
+
+// ---- Forms: the Inspector's one look ---------------------------------------------------------------------------
+// A plain form in another window (Items, Loot & Recipes; Weapons; Navigation's bake settings) laid out as the Inspector lays out its
+// fields (editor UI round 17, audit item 66): the same row spacing, field padding and label column, all from
+// okay::edlayout::ComputeInspectorMetrics for the room left on this row. Each labelled field that starts a row puts its label in a
+// column on the left (cut with "..." when longer, the whole label in its tooltip) and its box after it, so the boxes line up; a form
+// too narrow for both side by side keeps the plain layout, as a narrow Inspector does. Pushes four style values: always pair it with
+// PopInspectorForm(). Returns the label column's width (0 when the form is too narrow for one); `metrics`, when given, gets the
+// numbers it used (the Inspector itself calls this and reads its value width and section gap from them).
+float PushInspectorForm(okay::edlayout::InspectorMetrics* metrics = nullptr);
+void PopInspectorForm();
 
 // ---- Empty panels and lists ------------------------------------------------------------------------------------
 // One look for a panel or a list with nothing in it (editor UI audit item 10; before, three looks were mixed: this centred one,

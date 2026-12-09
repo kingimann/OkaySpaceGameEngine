@@ -1,0 +1,1 @@
+bad/narrow_float.okay:7:30: error OS2002: `math.Narrow<To>(x)` converts a whole number, found double

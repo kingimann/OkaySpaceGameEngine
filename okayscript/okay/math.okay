@@ -1583,3 +1583,64 @@ public interface Fieldwise<T> {
         panic("no field")
     }
 }
+
+// ---- Checked and saturating whole-number arithmetic, and a checked conversion (design note 116.5). For every integer
+// type. None of these panics or wraps, in any build: a checked function gives None when the exact result is no value
+// of T, a saturating one gives the nearest value T has. The tests behind them, AddOverflows, SubOverflows,
+// MulOverflows and DivOverflows, and the limits MinValue<T>() and MaxValue<T>(), are the compiler's own (Check.cpp
+// MathIntrinsic): for 64-bit operands they read the CPU's overflow or carry flag after the operation.
+public function CheckedAdd<T: Integer>(T a, T b) -> T? {
+    if (AddOverflows(a, b)) {
+        return None
+    }
+    return a +% b
+}
+public function CheckedSub<T: Integer>(T a, T b) -> T? {
+    if (SubOverflows(a, b)) {
+        return None
+    }
+    return a -% b
+}
+public function CheckedMul<T: Integer>(T a, T b) -> T? {
+    if (MulOverflows(a, b)) {
+        return None
+    }
+    return a *% b
+}
+// None for a zero divisor, and for the smallest signed value divided by -1 (its result is one above the largest).
+public function CheckedDiv<T: Integer>(T a, T b) -> T? {
+    if (DivOverflows(a, b)) {
+        return None
+    }
+    return a / b
+}
+// A sum past the largest value is the largest; one below the smallest is the smallest (it can only pass the end that
+// b points to).
+public function SaturatingAdd<T: Integer>(T a, T b) -> T {
+    if (!AddOverflows(a, b)) {
+        return a +% b
+    }
+    return if (b < 0) MinValue<T>() else MaxValue<T>()
+}
+public function SaturatingSub<T: Integer>(T a, T b) -> T {
+    if (!SubOverflows(a, b)) {
+        return a -% b
+    }
+    return if (b < 0) MaxValue<T>() else MinValue<T>()
+}
+// A product that does not fit is the largest value when the signs agree, the smallest when they differ.
+public function SaturatingMul<T: Integer>(T a, T b) -> T {
+    if (!MulOverflows(a, b)) {
+        return a *% b
+    }
+    return if ((a < 0) != (b < 0)) MinValue<T>() else MaxValue<T>()
+}
+// The body of math.Narrow<To>(x) (the compiler adds From, the type of x): x as a To when To has that value. `as`
+// keeps the low bits; the value is the same when converting back gives x again and the sign did not change.
+public function NarrowFrom<To: Integer, From: Integer>(From x) -> To? {
+    To y = x as To
+    if ((y as From) != x || (y < 0) != (x < 0)) {
+        return None
+    }
+    return y
+}

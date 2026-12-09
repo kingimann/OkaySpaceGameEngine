@@ -1,0 +1,1 @@
+bad/multi_generic_once.okay:5:16: error OS2001: unknown name `nothing` (in Pick<int>, used at bad/multi_generic_once.okay:9:11)

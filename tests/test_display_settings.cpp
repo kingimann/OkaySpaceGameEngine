@@ -242,7 +242,7 @@ int main() {
         CHECK((int)RS::AutoExposure == 17 && (int)RS::DynamicResolution == 25);
         // The shadow switches, appended after the render scale: soft shadows by distance from Medium, contact shadows from
         // High (with the detailed corner shading they ride on, also from High), the shadow cache at every level.
-        CHECK((int)RS::SoftShadows == 26 && (int)RS::ContactShadows == 27 && (int)RS::ShadowCache == 28 && kRendererSwitches == 38);
+        CHECK((int)RS::SoftShadows == 26 && (int)RS::ContactShadows == 27 && (int)RS::ShadowCache == 28 && kRendererSwitches == 43);
         {
             const RS sh[] = {RS::SoftShadows, RS::ContactShadows, RS::ShadowCache};
             const char* keys[] = {"soft_shadows", "contact_shadows", "shadow_cache"};
@@ -260,9 +260,44 @@ int main() {
             CHECK(DisplaySettings::EnvOverride(RS::SoftShadows, "0") == 0 && DisplaySettings::EnvOverride(RS::ContactShadows, "on") == 1);
         }
         // The water's switches: appended after the shadow switches, with their keys and variables.
-        CHECK((int)RS::OceanWaves == 29 && (int)RS::Underwater == 34 && kRendererSwitches == 38);
-        // Detail of far objects (LOD), appended after the water: Low keeps each level half as far, Ultra twice as far.
-        CHECK((int)RS::ObjectDetail == 35 && std::string(DisplaySettings::SwitchInfo(RS::ObjectDetail).key) == "object_detail" &&
+        CHECK((int)RS::OceanWaves == 29 && (int)RS::Underwater == 34 && kRendererSwitches == 43);
+        // Round 9: the lens flare, appended after the water's switches, on at every level (the scene's setting decides).
+        {
+            const RendererSwitchInfo& info = DisplaySettings::SwitchInfo(RS::LensFlare);
+            CHECK((int)RS::LensFlare == 35 && std::string(info.key) == "lens_flare" && info.env &&
+                  std::string(info.env) == "OKAY_LENS_FLARE" && info.values == 2 && std::string(info.label) == "Lens flare");
+            for (int q = 0; q < DisplaySettings::kQualityLevels; ++q) CHECK(DisplaySettings::Preset(q).features[(int)RS::LensFlare] == 1);
+            CHECK(DisplaySettings::EnvOverride(RS::LensFlare, "0") == 0 && DisplaySettings::EnvOverride(RS::LensFlare, "1") == 1);
+        }
+        // Round 10: the particles' two switches, appended, on at every level (each effect's own settings decide).
+        {
+            const RendererSwitchInfo& lit = DisplaySettings::SwitchInfo(RS::ParticleLighting);
+            const RendererSwitchInfo& soft = DisplaySettings::SwitchInfo(RS::SoftParticles);
+            CHECK((int)RS::ParticleLighting == 36 && std::string(lit.key) == "particle_lighting" && lit.env &&
+                  std::string(lit.env) == "OKAY_PARTICLE_LIGHTING" && lit.values == 2 &&
+                  std::string(lit.label) == "Light and shadow on particles");
+            CHECK((int)RS::SoftParticles == 37 && std::string(soft.key) == "soft_particles" && soft.env &&
+                  std::string(soft.env) == "OKAY_SOFT_PARTICLES" && soft.values == 2 && std::string(soft.label) == "Soft particle edges");
+            for (int q = 0; q < DisplaySettings::kQualityLevels; ++q)
+                CHECK(DisplaySettings::Preset(q).features[(int)RS::ParticleLighting] == 1 &&
+                      DisplaySettings::Preset(q).features[(int)RS::SoftParticles] == 1);
+            CHECK(DisplaySettings::EnvOverride(RS::ParticleLighting, "0") == 0 && DisplaySettings::EnvOverride(RS::SoftParticles, "off") == 0);
+        }
+        // Round 11: shadows from see-through objects and depth in flat surfaces, appended, on at every level.
+        {
+            const RendererSwitchInfo& tint = DisplaySettings::SwitchInfo(RS::SeeThroughShadows);
+            const RendererSwitchInfo& relief = DisplaySettings::SwitchInfo(RS::Relief);
+            CHECK((int)RS::SeeThroughShadows == 38 && std::string(tint.key) == "seethrough_shadows" && tint.env &&
+                  std::string(tint.env) == "OKAY_SEETHROUGH_SHADOWS" && tint.values == 2 &&
+                  std::string(tint.label) == "Shadows from see-through objects");
+            CHECK((int)RS::Relief == 39 && std::string(relief.key) == "relief" && relief.env &&
+                  std::string(relief.env) == "OKAY_RELIEF" && relief.values == 2 && std::string(relief.label) == "Depth in flat surfaces");
+            for (int q = 0; q < DisplaySettings::kQualityLevels; ++q)
+                CHECK(DisplaySettings::Preset(q).features[(int)RS::SeeThroughShadows] == 1 && DisplaySettings::Preset(q).features[(int)RS::Relief] == 1);
+            CHECK(DisplaySettings::EnvOverride(RS::SeeThroughShadows, "0") == 0 && DisplaySettings::EnvOverride(RS::Relief, "off") == 0);
+        }
+        // Detail of far objects (LOD), appended after rounds 9 to 11: Low keeps each level half as far, Ultra twice as far.
+        CHECK((int)RS::ObjectDetail == 40 && std::string(DisplaySettings::SwitchInfo(RS::ObjectDetail).key) == "object_detail" &&
               DisplaySettings::SwitchInfo(RS::ObjectDetail).values == 4);
         for (int q = 0; q < DisplaySettings::kQualityLevels; ++q) CHECK(DisplaySettings::Preset(q).features[(int)RS::ObjectDetail] == q);
         CHECK(DisplaySettings::RendererSwitchValue(RS::ObjectDetail) == 2);   // nobody chose: the groups' own thresholds
@@ -270,7 +305,7 @@ int main() {
               DisplaySettings::LodBiasOf(3) == 2.0f && DisplaySettings::LodBiasOf(-4) == 0.5f && DisplaySettings::LodBiasOf(9) == 2.0f);
         // Smooth detail changes (the LOD cross-fade) and Mesh memory, appended after it: the fade on at every level
         // and as shipped, the mesh budget as the texture budget (256 MB at Low, 512 MB, 1 GB at Ultra).
-        CHECK((int)RS::LodCrossFade == 36 && (int)RS::MeshMemory == 37 &&
+        CHECK((int)RS::LodCrossFade == 41 && (int)RS::MeshMemory == 42 &&
               std::string(DisplaySettings::SwitchInfo(RS::LodCrossFade).key) == "lod_cross_fade" &&
               std::string(DisplaySettings::SwitchInfo(RS::LodCrossFade).env) == "OKAY_LOD_CROSS_FADE" &&
               std::string(DisplaySettings::SwitchInfo(RS::MeshMemory).key) == "mesh_memory" &&

@@ -1,0 +1,1 @@
+bad/float_literal_right_to_double.okay:6:18: error OS2012: `*` mixes int and double: convert one side with `as`

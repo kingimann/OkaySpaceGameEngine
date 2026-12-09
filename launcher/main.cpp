@@ -5,6 +5,7 @@
 //
 // It looks for OkayEngine.exe (editor) and OkaySpacePlayer.exe (runtime)
 // sitting next to it, and launches them. Drawn with OkayUI on our own okay::platform.
+#include <cinttypes>
 #include "okay/Platform/Platform.hpp"   // okay::platform: windows, events, timers
 #include "okay/Platform/WindowLogic.hpp" // frame-rate / flash / background decisions
 
@@ -1568,10 +1569,10 @@ void LoadPlaytime() {
     for (const okay::PlaytimeEntry& e : okaygames::ReadPlaytime(PlaytimeFile())) g_playtime.push_back(e);   // shared/GameLibrary.cpp (OkayConsole reads it too)
 }
 // Read, add, write (shared/GameLibrary.cpp): OkayConsole credits the same file, so neither overwrites the other's time.
-static void CreditPlaytime(const std::string& key, const std::string& title, long secs) {
+static void CreditPlaytime(const std::string& key, const std::string& title, std::int64_t secs) {
     if (secs <= 0) return;
     LoadPlaytime();
-    okaygames::CreditPlaytime(PlaytimeFile(), key, title, secs, (long)std::time(nullptr), &g_playtime);
+    okaygames::CreditPlaytime(PlaytimeFile(), key, title, secs, (std::int64_t)std::time(nullptr), &g_playtime);
     g_playtimeDirty = true;
 }
 // What OkayConsole wrote meanwhile: the play history in launcher.cfg and the playtime file, read again when their time changes
@@ -1621,14 +1622,14 @@ static void PumpPlaytime() {
         const bool done = waitpid(pp.pid, &st, WNOHANG) == pp.pid;
 #endif
         if (done || now - pp.lastCredit >= 60000) {
-            CreditPlaytime(pp.key, pp.title, (long)(now - pp.lastCredit) / 1000);
+            CreditPlaytime(pp.key, pp.title, (std::int64_t)(now - pp.lastCredit) / 1000);
             pp.lastCredit = now;
         }
         if (done) {
 #if defined(_WIN32)
             CloseHandle(pp.h);
 #endif
-            g_playProcs.erase(g_playProcs.begin() + (long)i);
+            g_playProcs.erase(g_playProcs.begin() + (std::int64_t)i);
         } else ++i;
     }
 }
@@ -2077,17 +2078,17 @@ std::set<std::string>              g_archivedChats;
 // Messenger/WhatsApp-style per-conversation extras (client-side, persisted).
 std::set<std::string>              g_blockedUsers;   // uids I've blocked: their messages hidden, can't send
 std::map<std::string,int>          g_chatColor;      // uid -> per-chat theme colour index (0 = default)
-std::map<long, StarredMsg>         g_starred;        // message id -> starred ("saved") message
+std::map<std::int64_t, StarredMsg>         g_starred;        // message id -> starred ("saved") message
 // Pinned messages (shared with everyone in the chat via message_pins). Until
 // the server has that table, pins live here only, persisted as "lpin=".
-std::map<long, long>               g_pinsDm, g_pinsGroup;   // message id -> pinned at (unix)
+std::map<std::int64_t, std::int64_t>               g_pinsDm, g_pinsGroup;   // message id -> pinned at (unix)
 bool                               g_pinsShared = false;    // true once the server confirms message_pins exists
 // Scheduled messages: sent by this launcher when they're due (scheduled.cfg).
 std::vector<SchedMsg>              g_scheduled;
 // Custom status ("profiles.status") and when to clear it (0 = never).
 std::string                        g_myStatus;
 bool                               g_myStatusKnown = false;
-long                               g_statusUntil = 0;
+std::int64_t                               g_statusUntil = 0;
 
 // Shared accent so UI code can match the theme.
 // Mutable so the Appearance setting can recolor the UI live (DarkTheme() reads
@@ -2200,16 +2201,16 @@ std::string g_pendingPublishTitle;
 bool g_openPublishForm = false;   // request the Market tab to open its publish form
 int g_friendRequests = 0;   // incoming pending friend requests (nav badge), polled in the background
 int  g_dmUnread = 0;        // unread direct messages (nav badge)
-long g_lastDmId = 0;        // newest incoming DM id the user has seen (persisted)
-long g_newestDmId = 0;      // newest incoming DM id currently on the server
-volatile long g_inviteSeenId = 0;   // newest game/party invite already shown (persisted; the poll thread reads it)
+std::int64_t g_lastDmId = 0;        // newest incoming DM id the user has seen (persisted)
+std::int64_t g_newestDmId = 0;      // newest incoming DM id currently on the server
+volatile std::int64_t g_inviteSeenId = 0;   // newest game/party invite already shown (persisted; the poll thread reads it)
 // Per-conversation "seen up to" ids for the chat list's unread dots. Kept on disk
 // (chat_seen_<account>.cfg beside the launcher) so a restart doesn't mark every
 // chat unread again.
-std::map<std::string, long> g_chatSeenDm;   // friend uid -> newest DM id I've viewed
-std::map<long, long> g_chatSeenGroup;       // group id -> newest message id I've viewed
+std::map<std::string, std::int64_t> g_chatSeenDm;   // friend uid -> newest DM id I've viewed
+std::map<std::int64_t, std::int64_t> g_chatSeenGroup;       // group id -> newest message id I've viewed
 static std::string g_chatSeenUser;          // whose file is loaded
-static long g_chatUnreadFloor = 0;          // nothing at or below this counts as unread (the old global mark; okay::chat::SeenWithFloor)
+static std::int64_t g_chatUnreadFloor = 0;          // nothing at or below this counts as unread (the old global mark; okay::chat::SeenWithFloor)
 // The file and its rules are shared/ChatSeen.hpp (OkayConsole reads and writes the same file).
 static std::string SafeUserFileName(const std::string& user) { return okaychat::SafeUserFileName(user); }
 static fs::path ChatSeenFile(const std::string& user) { return okaychat::SeenFile(fs::path(g_exeDir), user); }
@@ -2222,7 +2223,7 @@ static okaychat::SeenMarks ChatSeenNow() {
 // meanwhile is folded in first (the newer id wins), so neither program undoes the other's reading.
 // Called once a frame from the main loop (cheap: a checksum every ~2 s).
 void SyncChatSeen(const std::string& user) {
-    static long savedSum = 0;
+    static std::int64_t savedSum = 0;
     static std::uint32_t nextCheck = 0;
     static fs::file_time_type stamp;   // the file's time when this program last read or wrote it
     std::error_code ec;
@@ -2233,7 +2234,7 @@ void SyncChatSeen(const std::string& user) {
         g_chatSeenDm = m.dm; g_chatSeenGroup = m.group; g_chatUnreadFloor = m.floor;
         savedSum = okaychat::SeenChecksum(ChatSeenNow());
         // First run with unread numbers: what the old badge already counted as seen stays seen (saved below).
-        if (!user.empty() && !m.haveFloor) { g_chatUnreadFloor = std::max(0L, (long)g_lastDmId); savedSum = 0; }
+        if (!user.empty() && !m.haveFloor) { g_chatUnreadFloor = std::max<std::int64_t>(0, (std::int64_t)g_lastDmId); savedSum = 0; }
         return;
     }
     if (user.empty() || okay::platform::TicksMs32() < nextCheck) return;
@@ -2245,7 +2246,7 @@ void SyncChatSeen(const std::string& user) {
         stamp = t;
         if (okaychat::MergeSeen(m, okaychat::ReadSeen(file))) { g_chatSeenDm = m.dm; g_chatSeenGroup = m.group; g_chatUnreadFloor = m.floor; }
     }
-    const long sum = okaychat::SeenChecksum(m);
+    const std::int64_t sum = okaychat::SeenChecksum(m);
     if (sum == savedSum) return;
     if (!okaychat::WriteSeen(file, m)) return;
     savedSum = sum;
@@ -2334,7 +2335,7 @@ void SaveNotifs() {
     g_notifFeed.AddKeysTo(g_notifKnown);
     okayfile::RewriteLocked(fs::path(g_exeDir) / "notifications.cfg", [](std::string& text) {
         okay::feed::Feed disk;
-        disk.FromText(text, okay::platform::TicksMs32(), (long)std::time(nullptr));
+        disk.FromText(text, okay::platform::TicksMs32(), (std::int64_t)std::time(nullptr));
         g_notifFeed.MergeFrom(disk, g_notifKnown);
         text = g_notifFeed.ToText();
         g_notifDiskText = text;
@@ -2351,12 +2352,12 @@ static void NotifsFromDisk() {
     if (text == g_notifDiskText) return;
     g_notifDiskText = text;
     okay::feed::Feed disk;
-    disk.FromText(text, now, (long)std::time(nullptr));
+    disk.FromText(text, now, (std::int64_t)std::time(nullptr));
     g_notifFeed.AddKeysTo(g_notifKnown);
     g_notifFeed.MergeFrom(disk, g_notifKnown);
 }
 void LoadNotifs() {
-    if (!g_notifFeed.Load((fs::path(g_exeDir) / "notifications.cfg").u8string(), okay::platform::TicksMs32(), (long)std::time(nullptr))) return;
+    if (!g_notifFeed.Load((fs::path(g_exeDir) / "notifications.cfg").u8string(), okay::platform::TicksMs32(), (std::int64_t)std::time(nullptr))) return;
     g_notifFeed.AddKeysTo(g_notifKnown);
     for (auto& n : g_notifs)
         if (n.title.rfind("What's new in vv", 0) == 0) n.title.erase(14, 1);   // saved by an older launcher with a doubled "v"
@@ -2370,7 +2371,7 @@ int NotifUnread() { return g_notifFeed.Unread(); }
 // if a brand-new notification was created (so a toast can be shown once).
 bool UpsertNotif(const std::string& key, const std::string& title,
                  const std::string& body, int kind, int gotoTab) {
-    return g_notifFeed.Upsert(key, title, body, kind, gotoTab, okay::platform::TicksMs32(), (long)std::time(nullptr));
+    return g_notifFeed.Upsert(key, title, body, kind, gotoTab, okay::platform::TicksMs32(), (std::int64_t)std::time(nullptr));
 }
 // Drop a dynamic notification whose condition no longer holds (e.g. the last
 // friend request was accepted).
@@ -2481,19 +2482,19 @@ void OpenChatWith(const std::string& uid, const std::string& name, const std::st
     g_chatReqUid = uid; g_chatReqName = name; g_chatReqAvatar = avatar;
     g_chatReqPending = true; g_chatWinOpen = true;
 }
-static long g_chatReqGroup = 0;   // a group chat to open (a group message's notification); DrawChatWindow consumes it
-static void OpenGroupChat(long gid) { g_chatReqGroup = gid; g_chatWinOpen = true; }
+static std::int64_t g_chatReqGroup = 0;   // a group chat to open (a group message's notification); DrawChatWindow consumes it
+static void OpenGroupChat(std::int64_t gid) { g_chatReqGroup = gid; g_chatWinOpen = true; }
 int  PlayCount(const std::string& p)  { auto it = g_stats.find(p); return it == g_stats.end() ? 0 : it->second.count; }
-long LastPlayed(const std::string& p) { auto it = g_stats.find(p); return it == g_stats.end() ? 0 : it->second.last; }
+std::int64_t LastPlayed(const std::string& p) { auto it = g_stats.find(p); return it == g_stats.end() ? 0 : it->second.last; }
 // A short "2h ago" / "3d ago" from a unix time (empty if never).
-std::string AgoText(long when) {
+std::string AgoText(std::int64_t when) {
     if (when <= 0) return "";
-    long s = (long)std::time(nullptr) - when; if (s < 0) s = 0;
+    std::int64_t s = (std::int64_t)std::time(nullptr) - when; if (s < 0) s = 0;
     char b[32];
     if (s < 60)        std::snprintf(b, sizeof(b), "just now");
-    else if (s < 3600) std::snprintf(b, sizeof(b), "%ldm ago", s / 60);
-    else if (s < 86400)std::snprintf(b, sizeof(b), "%ldh ago", s / 3600);
-    else               std::snprintf(b, sizeof(b), "%ldd ago", s / 86400);
+    else if (s < 3600) std::snprintf(b, sizeof(b), "%" PRId64 "m ago", s / 60);
+    else if (s < 86400)std::snprintf(b, sizeof(b), "%" PRId64 "h ago", s / 3600);
+    else               std::snprintf(b, sizeof(b), "%" PRId64 "d ago", s / 86400);
     return b;
 }
 
@@ -2511,9 +2512,9 @@ std::size_t RecentRank(const std::string& p) { return okaygames::RecentRank(g_hi
 std::map<std::string, std::vector<std::string>> g_collections;
 std::string g_collFilter;   // active collection filter on the Play tab ("" = all games)
 
-std::vector<long> g_wishlist;   // wishlisted marketplace item ids (persisted)
-bool IsWishlisted(long id) { return std::find(g_wishlist.begin(), g_wishlist.end(), id) != g_wishlist.end(); }
-void ToggleWishlist(long id) {
+std::vector<std::int64_t> g_wishlist;   // wishlisted marketplace item ids (persisted)
+bool IsWishlisted(std::int64_t id) { return std::find(g_wishlist.begin(), g_wishlist.end(), id) != g_wishlist.end(); }
+void ToggleWishlist(std::int64_t id) {
     auto it = std::find(g_wishlist.begin(), g_wishlist.end(), id);
     if (it != g_wishlist.end()) g_wishlist.erase(it); else g_wishlist.push_back(id);
 }
@@ -2541,7 +2542,7 @@ static std::string GameNameFromPath(const std::string& p) {
 }
 
 void RecordPlayed(const std::string& p) {
-    okaygames::RecordPlay(g_history, p, (long)std::time(nullptr));   // recently played, the play count and time (shared with OkayConsole)
+    okaygames::RecordPlay(g_history, p, (std::int64_t)std::time(nullptr));   // recently played, the play count and time (shared with OkayConsole)
 
     // Let friends see what I'm playing, and drop it in the activity feed —
     // unless I'm Invisible (status 2), in which case stay quiet.
@@ -2613,7 +2614,7 @@ ImVec4 NameColor(const std::string& s) { return okaycover::NameColor(s); }   // 
 
 // Day bucket (YYYYMMDD in local time) for a unix timestamp — used to draw a
 // date separator in chat when the day rolls over between messages.
-long DayKey(long when) {
+std::int64_t DayKey(std::int64_t when) {
     if (when <= 0) return 0;
     std::time_t t = (std::time_t)when; std::tm* tm = std::localtime(&t);
     if (!tm) return 0;
@@ -2621,16 +2622,16 @@ long DayKey(long when) {
 }
 
 // "just now" / "5m ago" / "3h ago" / "2d ago" / "Mar 04" for a unix time.
-std::string RelTime(long when) {
+std::string RelTime(std::int64_t when) {
     if (when <= 0) return "";
-    long now = (long)std::time(nullptr);
-    long d = now - when;
+    std::int64_t now = (std::int64_t)std::time(nullptr);
+    std::int64_t d = now - when;
     if (d < 0) d = 0;
     char out[32];
     if (d < 45)            std::snprintf(out, sizeof(out), "just now");
-    else if (d < 3600)     std::snprintf(out, sizeof(out), "%ldm ago", d / 60);
-    else if (d < 86400)    std::snprintf(out, sizeof(out), "%ldh ago", d / 3600);
-    else if (d < 7*86400)  std::snprintf(out, sizeof(out), "%ldd ago", d / 86400);
+    else if (d < 3600)     std::snprintf(out, sizeof(out), "%" PRId64 "m ago", d / 60);
+    else if (d < 86400)    std::snprintf(out, sizeof(out), "%" PRId64 "h ago", d / 3600);
+    else if (d < 7*86400)  std::snprintf(out, sizeof(out), "%" PRId64 "d ago", d / 86400);
     else {
         std::time_t t = (std::time_t)when; std::tm* tm = std::localtime(&t);
         if (tm) std::strftime(out, sizeof(out), "%b %d", tm); else out[0] = '\0';
@@ -2639,19 +2640,19 @@ std::string RelTime(long when) {
 }
 // "Last online 3h ago" for someone offline (empty when we don't know: never
 // seen, or hidden by the Invisible status).
-std::string LastOnline(long when) {
+std::string LastOnline(std::int64_t when) {
     if (when <= 978307200) return std::string();
     return "Last online " + RelTime(when);
 }
 
 // A centered "— Month DD, YYYY —" divider line across the chat width.
-void ChatDateSeparator(long when) {
+void ChatDateSeparator(std::int64_t when) {
     char d[48] = "";
     std::time_t t = (std::time_t)when; std::tm* tm = std::localtime(&t);
     // "Today" / "Yesterday" for recent days, else the full date.
-    long today = DayKey((long)std::time(nullptr));
-    long yday  = DayKey((long)std::time(nullptr) - 86400);
-    long key   = DayKey(when);
+    std::int64_t today = DayKey((std::int64_t)std::time(nullptr));
+    std::int64_t yday  = DayKey((std::int64_t)std::time(nullptr) - 86400);
+    std::int64_t key   = DayKey(when);
     if (key == today)      std::snprintf(d, sizeof(d), "Today");
     else if (key == yday)  std::snprintf(d, sizeof(d), "Yesterday");
     else if (tm)           std::strftime(d, sizeof(d), "%B %d, %Y", tm);
@@ -3448,8 +3449,8 @@ void LoadPrefs() {
         else if (k == "chat_list_folded") g_chatListFolded = (v == "1");
         else if (k == "play_sort") { try { g_playSort = std::stoi(v); } catch (...) {} }
         else if (k == "online_status") { try { g_onlineStatus = std::stoi(v); } catch (...) {} }
-        else if (k == "last_dm_id") { try { g_lastDmId = std::stol(v); } catch (...) {} }
-        else if (k == "invite_seen_id") { try { g_inviteSeenId = std::stol(v); } catch (...) {} }
+        else if (k == "last_dm_id") { try { g_lastDmId = std::stoll(v); } catch (...) {} }
+        else if (k == "invite_seen_id") { try { g_inviteSeenId = std::stoll(v); } catch (...) {} }
         else if (k == "share_presence") g_sharePresence = (v != "0");
         else if (k == "party_follow") g_partyFollow = (v != "0");
         else if (k == "play_view") { try { g_playView = std::stoi(v) ? 1 : 0; } catch (...) {} }
@@ -3458,10 +3459,10 @@ void LoadPrefs() {
         else if (k == "news_seen") g_newsSeen = v;
         else if (k == "projects_dir") g_projectsDir = v;
         else if (okayproj::ApplyPrefLine(k, v, g_extraProjects, g_hiddenProjects)) {}   // extra_project / hidden_project
-        else if (k == "status_until") { try { g_statusUntil = std::stol(v); } catch (...) {} }
+        else if (k == "status_until") { try { g_statusUntil = std::stoll(v); } catch (...) {} }
         else if (k == "lpin" && v.size() > 2) {   // lpin=d|<id>|<when> or g|...
-            long id = 0, when = 0;
-            if (std::sscanf(v.c_str() + 2, "%ld|%ld", &id, &when) >= 1 && id > 0) (v[0] == 'g' ? g_pinsGroup : g_pinsDm)[id] = when;
+            std::int64_t id = 0, when = 0;
+            if (std::sscanf(v.c_str() + 2, "%" SCNd64 "|%" SCNd64, &id, &when) >= 1 && id > 0) (v[0] == 'g' ? g_pinsGroup : g_pinsDm)[id] = when;
         }
         else if (okaygames::ApplyHistoryPref(k, v, g_history)) {}   // fav, recent, libdir, stat (shared/GameLibrary.cpp)
         else if (k == "favfriend" && !v.empty()) g_favFriends.insert(v);
@@ -3480,9 +3481,9 @@ void LoadPrefs() {
             auto c = (b == std::string::npos) ? b : v.find('|', b + 1);
             if (c != std::string::npos) {
                 try {
-                    StarredMsg s; long id = std::stol(v.substr(0, a));
+                    StarredMsg s; std::int64_t id = std::stoll(v.substr(0, a));
                     s.uid = v.substr(a + 1, b - a - 1);
-                    s.when = std::stol(v.substr(b + 1, c - b - 1));
+                    s.when = std::stoll(v.substr(b + 1, c - b - 1));
                     s.preview = v.substr(c + 1);
                     if (id > 0) g_starred[id] = s;
                 } catch (...) {}
@@ -3493,7 +3494,7 @@ void LoadPrefs() {
         else if (k == "forums_sections_folded") g_foSectionsFolded = (v != "0");
         else if (k == "market_rail_folded") g_mktRailFolded = (v != "0");
         else if (k == "nick" && !v.empty()) { auto bar = v.find('|'); if (bar != std::string::npos && bar + 1 < v.size()) g_friendNicks[v.substr(0, bar)] = v.substr(bar + 1); }
-        else if (k == "wish" && !v.empty()) { try { g_wishlist.push_back(std::stol(v)); } catch (...) {} }
+        else if (k == "wish" && !v.empty()) { try { g_wishlist.push_back(std::stoll(v)); } catch (...) {} }
         else if (k == "collname" && !v.empty()) g_collections[v];   // ensure (possibly empty) collection
         else if (k == "coll" && !v.empty()) {
             auto bar = v.find('|');
@@ -3596,7 +3597,7 @@ static void WritePrefLines(std::ostream& f) {
     f << "play_sort=" << g_playSort << "\n";
     f << "online_status=" << g_onlineStatus << "\n";
     f << "last_dm_id=" << g_lastDmId << "\n";
-    f << "invite_seen_id=" << (long)g_inviteSeenId << "\n";
+    f << "invite_seen_id=" << (std::int64_t)g_inviteSeenId << "\n";
     f << "share_presence=" << (g_sharePresence ? 1 : 0) << "\n";
     f << "party_follow=" << (g_partyFollow ? 1 : 0) << "\n";
     f << "play_view=" << g_playView << "\n";
@@ -3649,7 +3650,7 @@ static void WritePrefLines(std::ostream& f) {
     for (const auto& kv : g_friendNicks) if (!kv.second.empty()) f << "nick=" << kv.first << "|" << kv.second << "\n";
     for (const auto& p : g_recent)       f << "recent=" << p << "\n";
     for (const auto& p : g_libraryDirs)  f << "libdir=" << p << "\n";
-    for (long id : g_wishlist)           f << "wish=" << id << "\n";
+    for (std::int64_t id : g_wishlist)           f << "wish=" << id << "\n";
     for (const auto& kv : g_collections) {
         f << "collname=" << kv.first << "\n";
         for (const auto& p : kv.second) f << "coll=" << kv.first << "|" << p << "\n";
@@ -3815,17 +3816,17 @@ float ChatInviteWidth(float maxW) { return std::min(maxW, 270.0f); }
 // A card whose link carries inv=<id> shows that record's state. The chat poll thread (ChatPollWorker -> InviteWork) looks
 // the records up and answers them (Accept / Decline / Withdraw); the UI thread only reads and queues, under g_invMutex.
 struct InviteRecSlot { okay::GameInvite rec; bool loaded = false; std::uint32_t at = 0; };
-struct InviteAct { long id = 0; int what = 0; okay::JoinLink link; std::string from; std::string answer; };   // what: 1 accept, 2 decline, 3 withdraw
+struct InviteAct { std::int64_t id = 0; int what = 0; okay::JoinLink link; std::string from; std::string answer; };   // what: 1 accept, 2 decline, 3 withdraw
 static okay::thr::Mutex* g_invMutex = nullptr;
-static std::map<long, InviteRecSlot> g_invRecs;     // (guarded) id -> the record (rec.id 0 = not found / not mine)
-static std::set<long> g_invWant;                    // (guarded) ids to look up
+static std::map<std::int64_t, InviteRecSlot> g_invRecs;     // (guarded) id -> the record (rec.id 0 = not found / not mine)
+static std::set<std::int64_t> g_invWant;                    // (guarded) ids to look up
 static std::vector<InviteAct> g_invTodo, g_invDone; // (guarded) answers to send / answered
-static std::set<long> g_invBusy;                    // (UI thread) answers on their way
+static std::set<std::int64_t> g_invBusy;                    // (UI thread) answers on their way
 static void InviteDemoSeed() {   // OKAY_CHAT_DEMO_INVITE: one received and one sent invite with records (no network)
     static bool done = false;
     if (done) return;
     done = true;
-    const long now = (long)std::time(nullptr);
+    const std::int64_t now = (std::int64_t)std::time(nullptr);
     okay::GameInvite in; in.id = 101; in.senderId = "demo-uid"; in.recipientId = "me"; in.title = "Star Arena"; in.status = "pending";
     in.created = now - 240; in.expires = now + 100 * 60;
     okay::GameInvite out = in; out.id = 102; out.senderId = "me"; out.recipientId = "demo-uid"; out.title = "Kart Rush"; out.expires = now + 45 * 60;
@@ -3833,7 +3834,7 @@ static void InviteDemoSeed() {   // OKAY_CHAT_DEMO_INVITE: one received and one 
     g_invRecs[102] = {out, true, okay::platform::TicksMs32()};
 }
 // The record for a card (nullptr while it loads or when there is none); asks for it, and again every 20 s.
-static const okay::GameInvite* InviteRecordFor(long id, okay::GameInvite& copy) {
+static const okay::GameInvite* InviteRecordFor(std::int64_t id, okay::GameInvite& copy) {
     if (id <= 0) return nullptr;
     if (!g_invMutex) g_invMutex = okay::thr::CreateMutex();
     if (ChatDemo() && std::getenv("OKAY_CHAT_DEMO_INVITE")) InviteDemoSeed();
@@ -3845,7 +3846,7 @@ static const okay::GameInvite* InviteRecordFor(long id, okay::GameInvite& copy) 
     okay::thr::UnlockMutex(g_invMutex);
     return have && copy.id > 0 ? &copy : nullptr;
 }
-static void InviteAnswer(long id, int what, const okay::JoinLink& link, const std::string& from) {
+static void InviteAnswer(std::int64_t id, int what, const okay::JoinLink& link, const std::string& from) {
     if (id <= 0 || g_invBusy.count(id)) return;
     if (!g_invMutex) g_invMutex = okay::thr::CreateMutex();
     g_invBusy.insert(id);
@@ -3858,17 +3859,17 @@ static void InviteAnswer(long id, int what, const okay::JoinLink& link, const st
 // The chat poll thread's share: answers first, then a few lookups.
 static void InviteWork(okay::account::AccountService& acct) {
     if (!g_invMutex) return;
-    std::vector<InviteAct> todo; std::vector<long> want;
+    std::vector<InviteAct> todo; std::vector<std::int64_t> want;
     okay::thr::LockMutex(g_invMutex);
     todo.swap(g_invTodo);
-    for (long id : g_invWant) { want.push_back(id); if (want.size() >= 4) break; }
-    for (long id : want) g_invWant.erase(id);
+    for (std::int64_t id : g_invWant) { want.push_back(id); if (want.size() >= 4) break; }
+    for (std::int64_t id : want) g_invWant.erase(id);
     okay::thr::UnlockMutex(g_invMutex);
     if (todo.empty() && want.empty()) return;
     okay::Invites inv(acct);
     for (InviteAct& a : todo) a.answer = a.what == 3 ? inv.Cancel(a.id) : inv.Respond(a.id, a.what == 1);
-    std::vector<std::pair<long, okay::GameInvite>> got;
-    for (long id : want) got.push_back({id, inv.Get(id)});
+    std::vector<std::pair<std::int64_t, okay::GameInvite>> got;
+    for (std::int64_t id : want) got.push_back({id, inv.Get(id)});
     okay::thr::LockMutex(g_invMutex);
     for (auto& a : todo) g_invDone.push_back(a);
     for (auto& [id, g] : got) g_invRecs[id] = {g, true, okay::platform::TicksMs32()};
@@ -3896,7 +3897,7 @@ static void InvitePumpAnswers() {
 }
 // The card: the game, the session, the invite's state from its record (time left, expired, ended, full, answered) and
 // Accept / Decline (received) or Withdraw (sent). A card with no record keeps the plain Join of older launchers.
-void RenderChatInvite(const ChatInviteInfo& inv, bool mine, long when, float width, const ChatInviteCtx* ctx) {
+void RenderChatInvite(const ChatInviteInfo& inv, bool mine, std::int64_t when, float width, const ChatInviteCtx* ctx) {
     ImDrawList* d = ImGui::GetWindowDrawList();
     const ImVec2 p = ImGui::GetCursorScreenPos();
     const float tile = 44.0f;
@@ -3918,7 +3919,7 @@ void RenderChatInvite(const ChatInviteInfo& inv, bool mine, long when, float wid
     const okay::GameInvite* rec = InviteRecordFor(inv.link.inviteId, copy);
     const std::string peerName = ctx ? ctx->peerName : std::string();
     const std::string senderName = mine ? std::string() : (!peerName.empty() ? peerName : inv.link.host);
-    const okay::InviteCard card = okay::CardForInvite(inv.title, mine, senderName, peerName, rec, when, (long)std::time(nullptr),
+    const okay::InviteCard card = okay::CardForInvite(inv.title, mine, senderName, peerName, rec, when, (std::int64_t)std::time(nullptr),
                                                       ctx && ctx->peerKnown ? okay::PresenceSeen::Known : okay::PresenceSeen::Unknown,
                                                       ctx ? ctx->peerLink : std::string());
     const okay::InviteState st = card.view.state;
@@ -4056,9 +4057,9 @@ std::string   g_attName;           // file being uploaded (composer status)
 static okay::thr::Mutex*    g_attMutex = nullptr;
 static bool          g_attDone = false;   // (guarded) finished -> toast result
 static std::string   g_attError;          // (guarded) "" on success
-static void StartChatUpload(const std::string& path, const std::string& toUid, long toGroup,
-                            int voiceSecs = -1, long toChannel = 0);                        // defined below
-static void PickAndSendAttachment(const std::string& toUid, long toGroup, long toChannel = 0); // defined below
+static void StartChatUpload(const std::string& path, const std::string& toUid, std::int64_t toGroup,
+                            int voiceSecs = -1, std::int64_t toChannel = 0);                        // defined below
+static void PickAndSendAttachment(const std::string& toUid, std::int64_t toGroup, std::int64_t toChannel = 0); // defined below
 static constexpr unsigned long long kMaxChatUpload = 25ULL * 1024ULL * 1024ULL;  // matches the bucket limit
 
 // ---- Voice messages ------------------------------------------------------------
@@ -4099,15 +4100,15 @@ static std::vector<std::int16_t> g_recPcm;
 static std::vector<float>  g_recLevels;           // loudness per 50 ms (live meter)
 static std::uint32_t              g_recStart = 0;
 static std::string         g_recToUid;            // which chat the recording is for
-static long                g_recToGroup = 0;
-static long                g_recToChannel = 0;    // a server channel (0 = a DM / group)
+static std::int64_t                g_recToGroup = 0;
+static std::int64_t                g_recToChannel = 0;    // a server channel (0 = a DM / group)
 
 bool VoiceRecording() { return g_recDev != nullptr || g_recFake; }
-bool VoiceRecordingFor(const std::string& uid, long gid, long channel) {
+bool VoiceRecordingFor(const std::string& uid, std::int64_t gid, std::int64_t channel) {
     return VoiceRecording() && g_recToUid == uid && g_recToGroup == gid && g_recToChannel == channel;
 }
 static float VoiceRecSeconds() { return VoiceRecording() ? (okay::platform::TicksMs32() - g_recStart) / 1000.0f : 0.0f; }
-static bool StartVoiceRecord(const std::string& toUid, long toGroup, long toChannel = 0) {
+static bool StartVoiceRecord(const std::string& toUid, std::int64_t toGroup, std::int64_t toChannel = 0) {
     if (VoiceRecording()) return false;
     if (g_attBusy) { Toast("An upload is already in progress", 2); return false; }
     if (!EnsureAudio()) { Toast("Audio isn't available on this system", 2); return false; }
@@ -4209,16 +4210,16 @@ static std::vector<std::int16_t> VoiceTimeStretch(const std::int16_t* in, std::s
     for (int i = 0; i < N; ++i) win[(std::size_t)i] = 0.5f - 0.5f * std::cos(6.2831853f * i / N);
     const std::size_t outN = (std::size_t)(n / speed) + (std::size_t)N;
     std::vector<float> acc(outN, 0.0f), norm(outN, 0.0f);
-    long prev = 0;
-    for (long k = 0;; ++k) {
-        const long nominal = (long)(k * hopA);
-        if (nominal + N + tol >= (long)n) break;
-        long pos = nominal;
+    std::int64_t prev = 0;
+    for (std::int64_t k = 0;; ++k) {
+        const std::int64_t nominal = (std::int64_t)(k * hopA);
+        if (nominal + N + tol >= (std::int64_t)n) break;
+        std::int64_t pos = nominal;
         if (k > 0) {   // best match for the natural continuation of the previous window
-            const long ref = prev + hopS;
+            const std::int64_t ref = prev + hopS;
             float best = -1e30f;
-            for (long dlt = -tol; dlt <= tol; dlt += 2) {
-                const long c = nominal + dlt;
+            for (std::int64_t dlt = -tol; dlt <= tol; dlt += 2) {
+                const std::int64_t c = nominal + dlt;
                 if (c < 0) continue;
                 float sum = 0.0f;
                 for (int i = 0; i < hopS; i += 4) sum += (float)in[c + i] * (float)in[ref + i];
@@ -4557,10 +4558,10 @@ void PlayChatChime() {
 static bool        g_chatDropOk = false;
 static ImVec2      g_chatDropMin, g_chatDropMax;
 static std::string g_chatDropUid;
-static long        g_chatDropGroup = 0;
+static std::int64_t        g_chatDropGroup = 0;
 
 // Round mic button that stands in for Send while the composer is empty.
-void DrawVoiceMicButton(const char* id, ImVec2 size, ImVec4 col, const std::string& toUid, long toGroup, long toChannel) {
+void DrawVoiceMicButton(const char* id, ImVec2 size, ImVec4 col, const std::string& toUid, std::int64_t toGroup, std::int64_t toChannel) {
     auto brighten = [](ImVec4 c, float k) { return ImVec4(std::min(1.0f, c.x * k), std::min(1.0f, c.y * k), std::min(1.0f, c.z * k), 1.0f); };
     ImGui::PushStyleColor(ImGuiCol_Button, brighten(col, 1.25f));
     ImGui::PushStyleColor(ImGuiCol_ButtonHovered, brighten(col, 1.45f));
@@ -4796,7 +4797,7 @@ static int CrashUploadWorker(void* p) {
                 return r;
             };
             okaycrash::upload::Options o;
-            o.now = (long)std::time(nullptr);
+            o.now = (std::int64_t)std::time(nullptr);
             o.nowLocal = j->nowLocal;
             const okaycrash::upload::Result out = okaycrash::upload::Run(j->reports, ledger, send, j->ctx, o);
             if (out.changedLedger && !okaycrash::upload::SaveLedger(j->ledgerPath, ledger))
@@ -4845,7 +4846,7 @@ static void PumpCrashUpload() {
     okaycrash::upload::Ledger ledger;
     okaycrash::upload::LoadLedger((dir / okaycrash::upload::kLedgerName).string(), ledger);
     okaycrash::upload::Options o;
-    o.now = (long)std::time(nullptr);
+    o.now = (std::int64_t)std::time(nullptr);
     if (ledger.Paused() || ledger.RetryAfter() > o.now) return;
     switch (okaycrash::upload::NextStep(CrashUploadOn(), g_crashNoticeSeen, okaycrash::upload::Pending(g_crashes, ledger, o).size())) {
         case okaycrash::upload::Step::Idle: return;
@@ -4872,10 +4873,10 @@ volatile bool g_chatForceLog = false;   // a send/edit/react asks for an immedia
 // appeared after the next poll.) Each entry renders as a "Sending" bubble until
 // the conversation log contains it; a failed send offers Retry / Discard.
 struct OutMsg {
-    long localId = 0; std::string toUid; long toGroup = 0; long toChannel = 0; std::string body; long replyTo = 0;
+    std::int64_t localId = 0; std::string toUid; std::int64_t toGroup = 0; std::int64_t toChannel = 0; std::string body; std::int64_t replyTo = 0;
     int state = 0;            // 0 queued/sending, 1 sent (waiting for the log), -1 failed
     std::string err;          // why it failed, when the server said (e.g. a privacy rule: "This person does not accept messages from you.")
-    long when = 0; std::uint32_t sentAt = 0;
+    std::int64_t when = 0; std::uint32_t sentAt = 0;
     std::string clientId;     // okay::chat::MakeClientId, kept across retries so a resend is stored once (docs/sql/chat_invites.sql)
     int attempts = 0;         // failed tries that were worth retrying (no connection, 5xx, the rate limit)
     std::uint32_t nextTry = 0;       // ...and when the next one may start (TicksMs32)
@@ -4884,17 +4885,17 @@ struct OutMsg {
 static okay::thr::Mutex* g_outMutex = nullptr;
 static std::vector<OutMsg> g_outbox;   // (guarded)
 static bool g_outWorkerRunning = false; // (guarded)
-static long g_outNextId = 1;
+static std::int64_t g_outNextId = 1;
 static volatile bool g_srvForce = false; // Servers poller: refresh now (set after a channel post lands)
 static void OutboxKick();               // starts the sender thread (defined with the chat workers)
-static std::vector<long> g_outRecent;   // (guarded) unix times of my recent sends, for okay::chat::CheckOutgoing
+static std::vector<std::int64_t> g_outRecent;   // (guarded) unix times of my recent sends, for okay::chat::CheckOutgoing
 static void OutboxQueue(OutMsg o) {
     if (o.body.empty()) return;
     if (!g_outMutex) g_outMutex = okay::thr::CreateMutex();
-    o.localId = g_outNextId++; o.when = (long)std::time(nullptr); o.clientId = okay::chat::MakeClientId();
+    o.localId = g_outNextId++; o.when = (std::int64_t)std::time(nullptr); o.clientId = okay::chat::MakeClientId();
     okay::thr::LockMutex(g_outMutex);
     // The same limits the server enforces: a message over them stays as "Not sent" with the reason.
-    g_outRecent.erase(std::remove_if(g_outRecent.begin(), g_outRecent.end(), [&](long t) { return o.when - t >= 60; }), g_outRecent.end());
+    g_outRecent.erase(std::remove_if(g_outRecent.begin(), g_outRecent.end(), [&](std::int64_t t) { return o.when - t >= 60; }), g_outRecent.end());
     o.err = okay::chat::CheckOutgoing(o.body, g_outRecent, o.when);
     if (!o.err.empty()) o.state = -1; else g_outRecent.push_back(o.when);
     g_outbox.push_back(o);
@@ -4919,7 +4920,7 @@ static void SyncOutboxFile(const std::string& user) {
         std::ifstream f(OutboxFile(user), std::ios::binary);
         std::stringstream ss; ss << f.rdbuf();
         savedText = ss.str();
-        const auto back = okay::chat::ResumeQueue(okay::chat::DecodeQueue(savedText), (long)std::time(nullptr));
+        const auto back = okay::chat::ResumeQueue(okay::chat::DecodeQueue(savedText), (std::int64_t)std::time(nullptr));
         if (back.empty()) return;
         okay::thr::LockMutex(g_outMutex);
         for (const auto& m : back) {
@@ -4952,7 +4953,7 @@ static void SyncOutboxFile(const std::string& user) {
     else { std::ofstream f(OutboxFile(user), std::ios::binary | std::ios::trunc); if (!f) return; f << text; }
     savedText = text;
 }
-void OutboxSend(const std::string& toUid, long toGroup, const std::string& body, long replyTo, long toChannel) {
+void OutboxSend(const std::string& toUid, std::int64_t toGroup, const std::string& body, std::int64_t replyTo, std::int64_t toChannel) {
     OutMsg o; o.toUid = toUid; o.toGroup = toGroup; o.toChannel = toChannel; o.body = body; o.replyTo = replyTo;
     OutboxQueue(o);
 }
@@ -4965,12 +4966,12 @@ void OutboxSendInvite(const std::string& toUid, const std::string& body) {
 // no reply column): "[re:ID] text" answers message ID inline, "[th:ID] text" is
 // a reply inside ID's thread, kept out of the main channel. Older clients just
 // show the tag.
-struct SvBody { int kind = 0; long ref = 0; std::string text; };   // 0 plain, 1 reply, 2 thread reply
+struct SvBody { int kind = 0; std::int64_t ref = 0; std::string text; };   // 0 plain, 1 reply, 2 thread reply
 static SvBody ParseSvBody(const std::string& b) {
     SvBody r; r.text = b;
     if (b.size() > 5 && b[0] == '[' && (b.compare(1, 3, "re:") == 0 || b.compare(1, 3, "th:") == 0)) {
         const std::size_t e = b.find(']');
-        const long id = std::atol(b.c_str() + 4);
+        const std::int64_t id = std::atoll(b.c_str() + 4);
         if (e != std::string::npos && e < 24 && id > 0) {
             r.kind = b[1] == 'r' ? 1 : 2; r.ref = id; r.text = b.substr(e + 1);
             if (!r.text.empty() && r.text[0] == ' ') r.text.erase(0, 1);
@@ -4978,7 +4979,7 @@ static SvBody ParseSvBody(const std::string& b) {
     }
     return r;
 }
-static std::string SvTag(int kind, long ref) { return kind == 0 || ref <= 0 ? std::string() : std::string(kind == 1 ? "[re:" : "[th:") + std::to_string(ref) + "] "; }
+static std::string SvTag(int kind, std::int64_t ref) { return kind == 0 || ref <= 0 ? std::string() : std::string(kind == 1 ? "[re:" : "[th:") + std::to_string(ref) + "] "; }
 
 // ============================================================================
 // Chat extras: shared pins, edit history, scheduled messages, custom status,
@@ -4990,7 +4991,7 @@ bool ChatDemo() { static const bool d = std::getenv("OKAY_CHAT_DEMO") != nullptr
 
 // ---- Pinned messages -----------------------------------------------------------
 static std::uint32_t g_pinsTouchedMs = 0;   // a local pin change: polled pins wait a moment (no flicker)
-struct ChatPinJob { bool group = false; long id = 0; bool on = false; };
+struct ChatPinJob { bool group = false; std::int64_t id = 0; bool on = false; };
 static int ChatPinWorker(void* p) {
     std::unique_ptr<ChatPinJob> j(static_cast<ChatPinJob*>(p));
     try {
@@ -5000,16 +5001,16 @@ static int ChatPinWorker(void* p) {
     g_chatForceLog = true;
     return 0;
 }
-static void ChatPinAsync(bool group, long id, bool on) {
+static void ChatPinAsync(bool group, std::int64_t id, bool on) {
     auto* j = new ChatPinJob{group, id, on};
     if (okay::thr::Thread* t = okay::thr::CreateThread(ChatPinWorker, "okay-pin", j)) okay::thr::DetachThread(t);
     else delete j;
 }
-bool ChatIsPinned(bool group, long id) { return (group ? g_pinsGroup : g_pinsDm).count(id) != 0; }
-void ChatPinToggle(bool group, long id) {
+bool ChatIsPinned(bool group, std::int64_t id) { return (group ? g_pinsGroup : g_pinsDm).count(id) != 0; }
+void ChatPinToggle(bool group, std::int64_t id) {
     auto& m = group ? g_pinsGroup : g_pinsDm;
     const bool on = m.count(id) == 0;
-    if (on) m[id] = (long)std::time(nullptr); else m.erase(id);
+    if (on) m[id] = (std::int64_t)std::time(nullptr); else m.erase(id);
     g_pinsTouchedMs = okay::platform::TicksMs32();
     if (g_pinsShared && !ChatDemo()) ChatPinAsync(group, id, on);
     else SavePrefs();
@@ -5017,14 +5018,14 @@ void ChatPinToggle(bool group, long id) {
 }
 // Pins published by the chat poller: everything the server says I can see.
 static bool g_chatPinsReady = false, g_chatPinsSupported = true;   // (guarded by g_chatMutex)
-static std::map<long, long> g_chatPinsDmIn, g_chatPinsGroupIn;      // (guarded)
+static std::map<std::int64_t, std::int64_t> g_chatPinsDmIn, g_chatPinsGroupIn;      // (guarded)
 // Apply them on the UI thread. The first time the server confirms it keeps
 // pins, any device-only pins are uploaded so nothing is lost.
-static void ChatApplyPolledPins(const std::map<long, long>& dmPins, const std::map<long, long>& grPins, bool supported) {
+static void ChatApplyPolledPins(const std::map<std::int64_t, std::int64_t>& dmPins, const std::map<std::int64_t, std::int64_t>& grPins, bool supported) {
     if (!supported) { if (g_pinsShared) { g_pinsShared = false; SavePrefs(); } return; }
     if (!g_pinsShared) {
         g_pinsShared = true;
-        std::map<long, long> d = dmPins, g = grPins;
+        std::map<std::int64_t, std::int64_t> d = dmPins, g = grPins;
         for (const auto& kv : g_pinsDm)    if (!d.count(kv.first)) { d[kv.first] = kv.second; ChatPinAsync(false, kv.first, true); }
         for (const auto& kv : g_pinsGroup) if (!g.count(kv.first)) { g[kv.first] = kv.second; ChatPinAsync(true, kv.first, true); }
         g_pinsDm = d; g_pinsGroup = g;
@@ -5038,7 +5039,7 @@ static void ChatApplyPolledPins(const std::map<long, long>& dmPins, const std::m
 // The strip under a conversation's header: the newest pinned message (click to
 // jump; clicking again walks back through older pins, Telegram-style), a count,
 // and a list button with every pin (jump / unpin).
-void DrawPinnedBar(const char* id, std::vector<ChatPinRef> pins, bool group, long& jumpTo) {
+void DrawPinnedBar(const char* id, std::vector<ChatPinRef> pins, bool group, std::int64_t& jumpTo) {
     if (pins.empty()) return;
     std::sort(pins.begin(), pins.end(), [](const ChatPinRef& a, const ChatPinRef& b) { return a.when > b.when; });
     static std::map<std::string, int> s_idx;      // which pin each chat's bar shows
@@ -5095,7 +5096,7 @@ void DrawPinnedBar(const char* id, std::vector<ChatPinRef> pins, bool group, lon
     if (ImGui::BeginPopup("##pinlistpop")) {
         ImGui::TextDisabled("Pinned messages (%d)", (int)pins.size());
         ImGui::Separator();
-        long unpin = 0;
+        std::int64_t unpin = 0;
         for (std::size_t k = 0; k < pins.size(); ++k) {
             const ChatPinRef& p = pins[k];
             ImGui::PushID((int)k);
@@ -5123,19 +5124,19 @@ void DrawPinnedBar(const char* id, std::vector<ChatPinRef> pins, bool group, lon
 // Save an edit: the old text is recorded first (message_edits), then the new
 // text is written. Recording is best-effort: a server without the table still
 // saves the edit itself.
-bool ChatSaveEdit(okay::Messages& dm, bool group, long id, const std::string& oldBody, const std::string& newBody) {
+bool ChatSaveEdit(okay::Messages& dm, bool group, std::int64_t id, const std::string& oldBody, const std::string& newBody) {
     if (oldBody == newBody) return true;
     if (!oldBody.empty()) dm.RecordEdit(group ? "group" : "dm", id, oldBody);
     return group ? dm.EditGroup(id, newBody) : dm.Edit(id, newBody);
 }
-struct EditHistView { bool open = false; std::string scope; long id = 0; std::string current; bool supported = true;
+struct EditHistView { bool open = false; std::string scope; std::int64_t id = 0; std::string current; bool supported = true;
                       std::vector<okay::Messages::EditVersion> versions; };
 static EditHistView g_editHist;
-void OpenEditHistory(okay::Messages& dm, bool group, long id, const std::string& current) {
+void OpenEditHistory(okay::Messages& dm, bool group, std::int64_t id, const std::string& current) {
     g_editHist = EditHistView{};
     g_editHist.open = true; g_editHist.scope = group ? "group" : "dm"; g_editHist.id = id; g_editHist.current = current;
     if (ChatDemo()) {   // dev screenshot data
-        const long t = (long)std::time(nullptr);
+        const std::int64_t t = (std::int64_t)std::time(nullptr);
         g_editHist.versions = {{"sure, ping me when your free", t - 470}, {"sure, ping me when you're free!", t - 465}};
         return;
     }
@@ -5210,19 +5211,19 @@ static void LoadScheduled() {
         for (std::size_t i = 0; i <= ln.size(); ++i) if (i == ln.size() || ln[i] == '\t') { c.push_back(ln.substr(s, i - s)); s = i + 1; }
         if (c.size() < 6) continue;
         SchedMsg m;
-        m.id = std::atol(c[0].c_str()); m.at = std::atol(c[1].c_str()); m.toGroup = std::atol(c[2].c_str());
+        m.id = std::atoll(c[0].c_str()); m.at = std::atoll(c[1].c_str()); m.toGroup = std::atoll(c[2].c_str());
         m.toUid = SchedUnesc(c[3]); m.toName = SchedUnesc(c[4]); m.body = SchedUnesc(c[5]);
         if (m.id > 0 && !m.body.empty() && (m.toGroup > 0 || !m.toUid.empty())) g_scheduled.push_back(m);
     }
 }
-static void ScheduleMessage(const std::string& toUid, const std::string& toName, long toGroup, const std::string& body, long at) {
-    long id = 1; for (const auto& m : g_scheduled) id = std::max(id, m.id + 1);
+static void ScheduleMessage(const std::string& toUid, const std::string& toName, std::int64_t toGroup, const std::string& body, std::int64_t at) {
+    std::int64_t id = 1; for (const auto& m : g_scheduled) id = std::max(id, m.id + 1);
     g_scheduled.push_back(SchedMsg{id, toUid, toName, toGroup, body, at});
     std::sort(g_scheduled.begin(), g_scheduled.end(), [](const SchedMsg& a, const SchedMsg& b) { return a.at < b.at; });
     SaveScheduled();
 }
 // When a time is, in words: "today at 18:30", "tomorrow at 09:00", "Fri 12 Jan at 09:00".
-static std::string SchedWhen(long at) {
+static std::string SchedWhen(std::int64_t at) {
     std::time_t t = (std::time_t)at, now = std::time(nullptr);
     std::tm a = *std::localtime(&t), n = *std::localtime(&now);
     char hm[16]; std::strftime(hm, sizeof(hm), "%H:%M", &a);
@@ -5235,14 +5236,14 @@ static std::string SchedWhen(long at) {
 // Once a frame: send anything that's due.
 static void PumpScheduled(bool signedIn) {
     if (!signedIn || g_scheduled.empty() || ChatDemo()) return;
-    const long now = (long)std::time(nullptr);
+    const std::int64_t now = (std::int64_t)std::time(nullptr);
     bool changed = false;
     for (std::size_t i = 0; i < g_scheduled.size();) {
         if (g_scheduled[i].at <= now) {
             const SchedMsg m = g_scheduled[i];
             OutboxSend(m.toUid, m.toGroup, m.body);
             Toast("Sent your scheduled message" + (m.toName.empty() ? std::string() : " to " + m.toName), 1);
-            g_scheduled.erase(g_scheduled.begin() + (long)i);
+            g_scheduled.erase(g_scheduled.begin() + (std::int64_t)i);
             changed = true;
         } else ++i;
     }
@@ -5252,7 +5253,7 @@ static void PumpScheduled(bool signedIn) {
 // buffer (prefilled into the dialog, cleared when scheduled).
 bool g_schedOpenReq = false;   // the composer's "+" menu asked for it
 void DrawScheduleDialog(const char* popupId, char* text, std::size_t cap,
-                               const std::string& toUid, const std::string& toName, long toGroup) {
+                               const std::string& toUid, const std::string& toName, std::int64_t toGroup) {
     static char body[1024] = "";
     static int preset = 1;
     static char dateBuf[16] = "", timeBuf[8] = "";
@@ -5276,14 +5277,14 @@ void DrawScheduleDialog(const char* popupId, char* text, std::size_t cap,
     std::tm lt = *std::localtime(&now);
     auto at = [&](int addDays, int hour, int minute) {
         std::tm x = lt; x.tm_mday += addDays; x.tm_hour = hour; x.tm_min = minute; x.tm_sec = 0; x.tm_isdst = -1;
-        return (long)std::mktime(&x);
+        return (std::int64_t)std::mktime(&x);
     };
-    const long tonight = at(lt.tm_hour >= 20 ? 1 : 0, 20, 0);
-    const long tomorrowAm = at(1, 9, 0);
+    const std::int64_t tonight = at(lt.tm_hour >= 20 ? 1 : 0, 20, 0);
+    const std::int64_t tomorrowAm = at(1, 9, 0);
     const int daysToMon = ((8 - lt.tm_wday) % 7 == 0) ? 7 : (8 - lt.tm_wday) % 7;
-    struct Opt { const char* label; long when; };
+    struct Opt { const char* label; std::int64_t when; };
     const Opt opts[] = {
-        {"In 30 minutes", (long)now + 30 * 60}, {"In 1 hour", (long)now + 3600}, {"In 3 hours", (long)now + 3 * 3600},
+        {"In 30 minutes", (std::int64_t)now + 30 * 60}, {"In 1 hour", (std::int64_t)now + 3600}, {"In 3 hours", (std::int64_t)now + 3 * 3600},
         {lt.tm_hour >= 20 ? "Tomorrow evening (20:00)" : "This evening (20:00)", tonight},
         {"Tomorrow morning (09:00)", tomorrowAm}, {"Monday morning (09:00)", at(daysToMon, 9, 0)},
         {"Pick a date and time", 0},
@@ -5293,7 +5294,7 @@ void DrawScheduleDialog(const char* popupId, char* text, std::size_t cap,
         if (ImGui::RadioButton(opts[k].label, preset == k)) preset = k;
         if (opts[k].when > 0) { ImGui::SameLine(); ImGui::TextDisabled("%s", SchedWhen(opts[k].when).c_str()); }
     }
-    long when = preset < nOpts - 1 ? opts[preset].when : 0;
+    std::int64_t when = preset < nOpts - 1 ? opts[preset].when : 0;
     if (preset == nOpts - 1) {
         ImGui::Indent(24.0f);
         ImGui::SetNextItemWidth(110); ImGui::InputTextWithHint("##sdate", "YYYY-MM-DD", dateBuf, sizeof(dateBuf));
@@ -5302,8 +5303,8 @@ void DrawScheduleDialog(const char* popupId, char* text, std::size_t cap,
         if (std::sscanf(dateBuf, "%d-%d-%d", &Y, &Mo, &D) == 3 && std::sscanf(timeBuf, "%d:%d", &h, &mi) == 2 &&
             Mo >= 1 && Mo <= 12 && D >= 1 && D <= 31 && h >= 0 && h < 24 && mi >= 0 && mi < 60) {
             std::tm x{}; x.tm_year = Y - 1900; x.tm_mon = Mo - 1; x.tm_mday = D; x.tm_hour = h; x.tm_min = mi; x.tm_isdst = -1;
-            when = (long)std::mktime(&x);
-            ImGui::SameLine(); ImGui::TextDisabled("%s", when > (long)now ? SchedWhen(when).c_str() : "that's in the past");
+            when = (std::int64_t)std::mktime(&x);
+            ImGui::SameLine(); ImGui::TextDisabled("%s", when > (std::int64_t)now ? SchedWhen(when).c_str() : "that's in the past");
         } else { ImGui::SameLine(); ImGui::TextDisabled("enter a date and time"); }
         ImGui::Unindent(24.0f);
     }
@@ -5311,7 +5312,7 @@ void DrawScheduleDialog(const char* popupId, char* text, std::size_t cap,
     ImGui::TextDisabled("OkaySpace sends it at that time if the launcher is open (or as soon as it next opens).");
     ImGui::Dummy(ImVec2(0, 4));
     std::string b = body; while (!b.empty() && (b.back() == ' ' || b.back() == '\n')) b.pop_back();
-    const bool ok = !b.empty() && when > (long)now;
+    const bool ok = !b.empty() && when > (std::int64_t)now;
     if (ImGui::Button("Cancel", ImVec2(okl::FitButtonW("Cancel", okl::UiPx(100.0f)), okl::UiPx(30.0f)))) ImGui::CloseCurrentPopup();
     ImGui::SameLine();
     ImGui::BeginDisabled(!ok);
@@ -5326,7 +5327,7 @@ void DrawScheduleDialog(const char* popupId, char* text, std::size_t cap,
 }
 // A slim line above the composer when this chat has scheduled messages, with
 // a popup to send one now, edit its time (reschedule) or delete it.
-void DrawScheduledStrip(const std::string& toUid, long toGroup) {
+void DrawScheduledStrip(const std::string& toUid, std::int64_t toGroup) {
     std::vector<SchedMsg*> mine;
     for (auto& m : g_scheduled) if ((toGroup > 0 && m.toGroup == toGroup) || (toGroup == 0 && m.toGroup == 0 && m.toUid == toUid)) mine.push_back(&m);
     if (mine.empty()) return;
@@ -5350,7 +5351,7 @@ void DrawScheduledStrip(const std::string& toUid, long toGroup) {
     if (ImGui::BeginPopup("##schedlist")) {
         ImGui::TextDisabled("Scheduled messages");
         ImGui::Separator();
-        long sendNow = 0, drop = 0;
+        std::int64_t sendNow = 0, drop = 0;
         for (SchedMsg* m : mine) {
             ImGui::PushID((int)m->id);
             ImGui::TextColored(okaytheme::AccentText(kAccent), "%s", SchedWhen(m->at).c_str());
@@ -5368,9 +5369,9 @@ void DrawScheduledStrip(const std::string& toUid, long toGroup) {
         for (std::size_t i = 0; i < g_scheduled.size(); ++i) {
             if (g_scheduled[i].id == sendNow) {
                 if (!ChatDemo()) OutboxSend(g_scheduled[i].toUid, g_scheduled[i].toGroup, g_scheduled[i].body);
-                g_scheduled.erase(g_scheduled.begin() + (long)i); SaveScheduled(); Toast("Sent", 1); break;
+                g_scheduled.erase(g_scheduled.begin() + (std::int64_t)i); SaveScheduled(); Toast("Sent", 1); break;
             }
-            if (g_scheduled[i].id == drop) { g_scheduled.erase(g_scheduled.begin() + (long)i); SaveScheduled(); Toast("Scheduled message deleted", 1); break; }
+            if (g_scheduled[i].id == drop) { g_scheduled.erase(g_scheduled.begin() + (std::int64_t)i); SaveScheduled(); Toast("Scheduled message deleted", 1); break; }
         }
         ImGui::EndPopup();
     }
@@ -5402,7 +5403,7 @@ static int StatusFetchWorker(void*) {
     g_statusBusy = false;
     return 0;
 }
-static void SetMyStatus(const std::string& text, long until) {
+static void SetMyStatus(const std::string& text, std::int64_t until) {
     g_myStatus = text; g_myStatusKnown = true; g_statusUntil = text.empty() ? 0 : until;
     SavePrefs();
     if (ChatDemo()) return;
@@ -5423,7 +5424,7 @@ static void PumpStatus(bool signedIn) {
             else g_statusBusy = false;
         }
     }
-    if (g_statusUntil > 0 && (long)std::time(nullptr) >= g_statusUntil && !g_statusBusy) {
+    if (g_statusUntil > 0 && (std::int64_t)std::time(nullptr) >= g_statusUntil && !g_statusBusy) {
         SetMyStatus("", 0);
         Toast("Your status was cleared", 0);
     }
@@ -5487,14 +5488,14 @@ static void DrawStatusDialog(bool& req) {
     ImGui::SameLine();
     std::string t = text; while (!t.empty() && t.back() == ' ') t.pop_back();
     if (PrimaryButton("Save", ImVec2(okl::FitButtonW("Save", okl::UiPx(100.0f)), okl::UiPx(30.0f)))) {
-        long until = 0;
+        std::int64_t until = 0;
         const std::time_t now = std::time(nullptr);
         switch (clearAfter) {
-            case 1: until = (long)now + 30 * 60; break;
-            case 2: until = (long)now + 3600; break;
-            case 3: until = (long)now + 4 * 3600; break;
-            case 4: { std::tm x = *std::localtime(&now); x.tm_hour = 23; x.tm_min = 59; x.tm_sec = 59; x.tm_isdst = -1; until = (long)std::mktime(&x); break; }
-            case 5: { std::tm x = *std::localtime(&now); x.tm_mday += (7 - x.tm_wday) % 7; x.tm_hour = 23; x.tm_min = 59; x.tm_sec = 59; x.tm_isdst = -1; until = (long)std::mktime(&x); break; }
+            case 1: until = (std::int64_t)now + 30 * 60; break;
+            case 2: until = (std::int64_t)now + 3600; break;
+            case 3: until = (std::int64_t)now + 4 * 3600; break;
+            case 4: { std::tm x = *std::localtime(&now); x.tm_hour = 23; x.tm_min = 59; x.tm_sec = 59; x.tm_isdst = -1; until = (std::int64_t)std::mktime(&x); break; }
+            case 5: { std::tm x = *std::localtime(&now); x.tm_mday += (7 - x.tm_wday) % 7; x.tm_hour = 23; x.tm_min = 59; x.tm_sec = 59; x.tm_isdst = -1; until = (std::int64_t)std::mktime(&x); break; }
             default: break;
         }
         SetMyStatus(t, until);
@@ -5536,7 +5537,7 @@ static void ChatSearchStart(const std::string& q) {
 // ---- Forwarding ------------------------------------------------------------------
 // Any message (DM or group) can be forwarded to several friends and groups at
 // once, optionally with a note. Drawn by the chat window (it has the lists).
-long g_chatJumpGroup = 0;   // a group message to scroll to once its thread is open
+std::int64_t g_chatJumpGroup = 0;   // a group message to scroll to once its thread is open
 static bool g_fwdOpenReq = false;
 static std::string g_fwdBody, g_fwdFrom;   // what to forward and who wrote it
 void ChatForward(const std::string& body, const std::string& from) {
@@ -5569,8 +5570,8 @@ void DrawDotsIcon(ImDrawList* d, ImVec2 c, ImU32 col) {   // "more" (⋯)
 // 'E' edit, 'M' more. Drawn in its own child window so it sits on top of the
 // bubble, and it stays up while the mouse moves from the message onto it.
 // Returns the index of the clicked button, or -1.
-int ChatMsgToolbar(long msgId, ImVec2 rowMin, ImVec2 rowMax, const ChatTbBtn* btns, int nb, bool liked) {
-    static long s_owner = 0; static ImVec2 s_min, s_max; static int s_frame = -1;
+int ChatMsgToolbar(std::int64_t msgId, ImVec2 rowMin, ImVec2 rowMax, const ChatTbBtn* btns, int nb, bool liked) {
+    static std::int64_t s_owner = 0; static ImVec2 s_min, s_max; static int s_frame = -1;
     if (!ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows | ImGuiHoveredFlags_AllowWhenBlockedByActiveItem)) return -1;
     const float bs = 28.0f;
     const ImVec2 tb(rowMax.x - nb * bs - 10, std::max(rowMin.y - 16, ImGui::GetWindowPos().y + 2));
@@ -5634,10 +5635,10 @@ bool ChatHeaderIconButton(const char* id, ImVec2 pos, bool active, const char* t
     return hit;
 }
 
-static void OutboxSendChannel(long channelId, const std::string& body) { OutboxSend(std::string(), 0, body, 0, channelId); }
+static void OutboxSendChannel(std::int64_t channelId, const std::string& body) { OutboxSend(std::string(), 0, body, 0, channelId); }
 // My pending posts for a server channel, after dropping the ones the channel log
 // now contains (inLog(body, when)).
-static std::vector<OutMsg> OutboxForChannel(long channelId, const std::function<bool(const std::string&, long)>& inLog) {
+static std::vector<OutMsg> OutboxForChannel(std::int64_t channelId, const std::function<bool(const std::string&, std::int64_t)>& inLog) {
     std::vector<OutMsg> pend;
     if (!g_outMutex || channelId <= 0) return pend;
     okay::thr::LockMutex(g_outMutex);
@@ -5649,14 +5650,14 @@ static std::vector<OutMsg> OutboxForChannel(long channelId, const std::function<
     okay::thr::UnlockMutex(g_outMutex);
     return pend;
 }
-static void OutboxRetry(long localId) {
+static void OutboxRetry(std::int64_t localId) {
     if (!g_outMutex) return;
     okay::thr::LockMutex(g_outMutex);
     for (auto& x : g_outbox) if (x.localId == localId) { x.state = 0; x.attempts = 0; x.nextTry = 0; }
     okay::thr::UnlockMutex(g_outMutex);
     OutboxKick();
 }
-static void OutboxDiscard(long localId) {
+static void OutboxDiscard(std::int64_t localId) {
     if (!g_outMutex) return;
     okay::thr::LockMutex(g_outMutex);
     g_outbox.erase(std::remove_if(g_outbox.begin(), g_outbox.end(), [&](const OutMsg& x) { return x.localId == localId; }), g_outbox.end());
@@ -5665,8 +5666,8 @@ static void OutboxDiscard(long localId) {
 // Draw my pending messages for one conversation (right-aligned, after the log)
 // and drop the ones the log now contains. inLog(body, when) says whether the
 // real message has arrived.
-int DrawOutbox(const std::string& uid, long gid, float avW, float baseX, ImVec4 bubbleCol,
-                      const std::function<bool(const std::string&, long)>& inLog) {
+int DrawOutbox(const std::string& uid, std::int64_t gid, float avW, float baseX, ImVec4 bubbleCol,
+                      const std::function<bool(const std::string&, std::int64_t)>& inLog) {
     if (!g_outMutex) return 0;
     std::vector<OutMsg> pend;
     okay::thr::LockMutex(g_outMutex);
@@ -5741,31 +5742,31 @@ static std::vector<okay::DirectMessage> g_chatLog;                      // (guar
 static bool g_chatLogMore = false;                                      // (guarded) older messages exist (Messages::WithPage)
 // "Load older messages": the UI asks for the page before `g_chatOlderBefore`; the chat poll answers.
 static std::string g_chatOlderReqUid, g_chatOlderFor;                   // (guarded) asked for / answered for
-static long g_chatOlderBefore = 0;                                      // (guarded)
+static std::int64_t g_chatOlderBefore = 0;                                      // (guarded)
 static std::vector<okay::DirectMessage> g_chatOlderRows;                // (guarded)
 static bool g_chatOlderMore = false, g_chatOlderReady = false;          // (guarded)
-static std::map<long, std::map<std::string,long>> g_chatReacts;        // (guarded)
-static std::map<long, std::set<std::string>> g_chatMyReacts;           // (guarded)
-static long g_chatPeerRead = 0;                                         // (guarded)
+static std::map<std::int64_t, std::map<std::string,std::int64_t>> g_chatReacts;        // (guarded)
+static std::map<std::int64_t, std::set<std::string>> g_chatMyReacts;           // (guarded)
+static std::int64_t g_chatPeerRead = 0;                                         // (guarded)
 static bool g_chatPeerHere = false;        // (guarded) the peer has our chat open right now
-static long g_chatPeerLastSeen = 0;        // (guarded) peer's last online heartbeat (unix)
+static std::int64_t g_chatPeerLastSeen = 0;        // (guarded) peer's last online heartbeat (unix)
 static std::string g_chatPeerStateUid;     // (guarded) which conversation the three above describe
 static volatile std::uint32_t g_chatViewMs = 0;   // last frame an open DM was on screen with the app focused
 static std::vector<okay::Messages::ConversationPreview> g_chatConvs;    // (guarded)
 static std::vector<okay::Friend> g_chatFriends;                        // (guarded)
 // ---- Group chats (multi-person DMs) ----------------------------------------
-volatile long g_chatSelGroup = 0;        // (guarded input) open group id (0 = DM mode)
+volatile std::int64_t g_chatSelGroup = 0;        // (guarded input) open group id (0 = DM mode)
 static bool g_chatGroupsReady = false, g_chatGLogReady = false;        // (guarded)
 static std::vector<okay::Messages::GroupConvo>  g_chatGroups;          // (guarded) my groups
 static std::vector<okay::Messages::GroupMessage> g_chatGLog;          // (guarded) open group thread
-static std::map<long, std::map<std::string,long>> g_chatGReacts;      // (guarded)
-static std::map<long, std::set<std::string>>      g_chatGMyReacts;    // (guarded)
+static std::map<std::int64_t, std::map<std::string,std::int64_t>> g_chatGReacts;      // (guarded)
+static std::map<std::int64_t, std::set<std::string>>      g_chatGMyReacts;    // (guarded)
 static std::vector<okay::Messages::GroupMemberInfo> g_chatGMembersIn;  // (guarded) the open group's members
-static long g_chatGMembersInFor = 0;                                    // (guarded) which group they belong to
+static std::int64_t g_chatGMembersInFor = 0;                                    // (guarded) which group they belong to
 static bool g_chatGMembersReady = false;                                // (guarded)
 // UI-thread copy of the open group's members (names, avatars, "Seen by").
 std::vector<okay::Messages::GroupMemberInfo> g_groupMembers;
-long g_groupMembersFor = 0;
+std::int64_t g_groupMembersFor = 0;
 std::string g_chatLightboxReq;   // an image to show full-size (set from the group view)
 
 // Messenger-style per-chat theme colours: the fill of *your* bubbles in that
@@ -5805,16 +5806,16 @@ void DrawStar(ImDrawList* dl, ImVec2 c, float r, ImU32 col) {
 // message, so no extra tables; one vote per person (voting again moves it,
 // tapping your choice again takes it back).
 float ChatPollWidth(float maxW) { return std::min(maxW, 300.0f); }
-static void ChatReactAsync(bool group, long id, const std::string& removeKey, const std::string& addKey);   // defined with the chat workers
+static void ChatReactAsync(bool group, std::int64_t id, const std::string& removeKey, const std::string& addKey);   // defined with the chat workers
 // My vote as just tapped, shown until the poller's data agrees (or 15 s pass).
 struct PollLocalVote { int choice = -1; std::uint32_t at = 0; };
-static std::map<std::pair<int, long>, PollLocalVote> g_pollLocal;
-static void PollTally(bool group, long id, std::size_t n, const std::map<std::string, long>* counts,
-                      const std::set<std::string>* mine, std::vector<long>& out, int& myChoice) {
+static std::map<std::pair<int, std::int64_t>, PollLocalVote> g_pollLocal;
+static void PollTally(bool group, std::int64_t id, std::size_t n, const std::map<std::string, std::int64_t>* counts,
+                      const std::set<std::string>* mine, std::vector<std::int64_t>& out, int& myChoice) {
     out.assign(n, 0); myChoice = -1;
     for (std::size_t i = 0; i < n; ++i) {
         const std::string k = "poll:" + std::to_string(i);
-        if (counts) { auto it = counts->find(k); if (it != counts->end()) out[i] = std::max(0L, it->second); }
+        if (counts) { auto it = counts->find(k); if (it != counts->end()) out[i] = std::max<std::int64_t>(0, it->second); }
         if (mine && myChoice < 0 && mine->count(k)) myChoice = (int)i;
     }
     auto it = g_pollLocal.find({group ? 1 : 0, id});
@@ -5826,11 +5827,11 @@ static void PollTally(bool group, long id, std::size_t n, const std::map<std::st
 }
 // The poll card: question, one row per option (tap to vote) with a result bar,
 // and the vote total. Votes apply locally at once and sync in the background.
-void RenderChatPoll(const ChatPollInfo& p, bool group, long id, const std::map<std::string, long>* counts,
+void RenderChatPoll(const ChatPollInfo& p, bool group, std::int64_t id, const std::map<std::string, std::int64_t>* counts,
                            const std::set<std::string>* mine, float width, bool mineBubble, ImVec4 accent) {
-    std::vector<long> tally; int myChoice = -1;
+    std::vector<std::int64_t> tally; int myChoice = -1;
     PollTally(group, id, p.options.size(), counts, mine, tally, myChoice);
-    long total = 0; for (long v : tally) total += v;
+    std::int64_t total = 0; for (std::int64_t v : tally) total += v;
     ImDrawList* d = ImGui::GetWindowDrawList();
     ImGui::PushID((int)id);
     {   // header: a little bar-chart glyph + "Poll", then the question
@@ -5882,7 +5883,7 @@ void RenderChatPoll(const ChatPollInfo& p, bool group, long id, const std::map<s
         ImGui::PopID();
     }
     ImGui::TextColored(mineBubble ? okaytheme::WithAlpha(okaytheme::kText, 0.7f) : okaytheme::WithAlpha(okaytheme::kTextDim, 0.95f),
-                       "%ld vote%s%s", total, total == 1 ? "" : "s", myChoice >= 0 ? "  \xC2\xB7  tap your choice to undo" : "");
+                       "%" PRId64 " vote%s%s", total, total == 1 ? "" : "s", myChoice >= 0 ? "  \xC2\xB7  tap your choice to undo" : "");
     ImGui::PopID();
     if (clicked >= 0) {
         const int next = clicked == myChoice ? -1 : clicked;
@@ -5892,12 +5893,12 @@ void RenderChatPoll(const ChatPollInfo& p, bool group, long id, const std::map<s
     }
 }
 bool IsPollReaction(const std::string& k) { return k.rfind("poll:", 0) == 0; }
-bool HasVisibleReactions(const std::map<std::string, long>& m) {
+bool HasVisibleReactions(const std::map<std::string, std::int64_t>& m) {
     for (const auto& kv : m) if (kv.second > 0 && !IsPollReaction(kv.first)) return true;
     return false;
 }
 // Poll creator (shared by DM + group composers): question + 2..10 options.
-static void PollCreatorPopup(const char* id, const std::string& toUid, long toGroup) {
+static void PollCreatorPopup(const char* id, const std::string& toUid, std::int64_t toGroup) {
     static char q[200] = "";
     static std::vector<std::array<char, 100>> opts(2);
     ImGui::SetNextWindowSize(ImVec2(380, 0), ImGuiCond_Appearing);
@@ -5938,7 +5939,7 @@ static void PollCreatorPopup(const char* id, const std::string& toUid, long toGr
 }
 // The composer's "+" button: photo/file or a poll (polls need reactions for votes,
 // so server channels get files only).
-void ComposerPlusButton(const char* id, float size, const std::string& toUid, long toGroup, long toChannel) {
+void ComposerPlusButton(const char* id, float size, const std::string& toUid, std::int64_t toGroup, std::int64_t toChannel) {
     ImGui::PushID(id);
     ImVec2 ap = ImGui::GetCursorScreenPos();
     if (ImGui::InvisibleButton("##plus", ImVec2(size, size))) ImGui::OpenPopup("##plusmenu");
@@ -6099,7 +6100,7 @@ static void RenderPartyInvite(const std::string& partyId, const std::string& fro
 
 // Chat commands: "/invite" sends a game invite to this chat, "/party" (in a DM)
 // invites them to my party. True if handled.
-bool ChatSlashCommand(const std::string& text, const std::string& uid, const std::string& name, long gid) {
+bool ChatSlashCommand(const std::string& text, const std::string& uid, const std::string& name, std::int64_t gid) {
     std::string t = text; while (!t.empty() && (t.back() == ' ' || t.back() == '\n')) t.pop_back();
     if (t == "/party" && gid <= 0) { MpPartyInvite(uid, name); return true; }
     if (t != "/invite") return false;
@@ -6143,17 +6144,17 @@ static okay::voice::Session g_voice;
 struct VoiceCall {
     int kind = 0;                 // 0 none, 1 DM call, 2 server room
     std::string peerUid, peerName, peerAvatar, code, title;
-    long serverId = 0;
+    std::int64_t serverId = 0;
     bool outgoing = false, answered = false;
     std::uint32_t started = 0, emptySince = 0;
 };
 static VoiceCall g_call;
-struct IncomingCall { std::string fromUid, fromName, fromAvatar, code, key; long msgId = 0; std::uint32_t ringStart = 0; };
+struct IncomingCall { std::string fromUid, fromName, fromAvatar, code, key; std::int64_t msgId = 0; std::uint32_t ringStart = 0; };
 static IncomingCall g_incoming;
-static std::set<long> g_callSeen;   // call messages already rung/handled
+static std::set<std::int64_t> g_callSeen;   // call messages already rung/handled
 
 // "[Call] code key" -> kind 1; "[CallEnd] code secs" -> kind 2.
-struct CallBody { int kind = 0; std::string code, key; long secs = 0; };
+struct CallBody { int kind = 0; std::string code, key; std::int64_t secs = 0; };
 static CallBody ParseCallBody(const std::string& b) {
     CallBody c;
     std::istringstream in(b);
@@ -6168,10 +6169,10 @@ static std::string RandHex(int bytes) {
     for (int i = 0; i < bytes; ++i) { std::snprintf(h, sizeof(h), "%02x", (unsigned)(rd() & 0xFF)); s += h; }
     return s;
 }
-static std::string CallClock(long secs) {
+static std::string CallClock(std::int64_t secs) {
     char b[16];
-    if (secs >= 3600) std::snprintf(b, sizeof(b), "%ld:%02ld:%02ld", secs / 3600, secs / 60 % 60, secs % 60);
-    else std::snprintf(b, sizeof(b), "%ld:%02ld", secs / 60, secs % 60);
+    if (secs >= 3600) std::snprintf(b, sizeof(b), "%" PRId64 ":%02" PRId64 ":%02" PRId64, secs / 3600, secs / 60 % 60, secs % 60);
+    else std::snprintf(b, sizeof(b), "%" PRId64 ":%02" PRId64, secs / 60, secs % 60);
     return b;
 }
 static bool VoiceJoin(const std::string& room, const std::string& key) {
@@ -6192,8 +6193,8 @@ static bool VoiceJoin(const std::string& room, const std::string& key) {
 }
 static void VoiceHangup() {
     if (g_call.kind == 1) {
-        const long secs = g_call.answered && g_voice.ConnectedSince() ? (long)(okay::platform::TicksMs32() - g_voice.ConnectedSince()) / 1000 : 0;
-        OutboxSend(g_call.peerUid, 0, "[CallEnd] " + g_call.code + " " + std::to_string(g_call.answered ? std::max(1L, secs) : 0));
+        const std::int64_t secs = g_call.answered && g_voice.ConnectedSince() ? (std::int64_t)(okay::platform::TicksMs32() - g_voice.ConnectedSince()) / 1000 : 0;
+        OutboxSend(g_call.peerUid, 0, "[CallEnd] " + g_call.code + " " + std::to_string(g_call.answered ? std::max<std::int64_t>(1, secs) : 0));
     }
     g_voice.Stop();
     g_call = VoiceCall{};
@@ -6213,7 +6214,7 @@ static void VoiceJoinDmCall(const std::string& uid, const std::string& name, con
     g_call = VoiceCall{}; g_call.kind = 1; g_call.peerUid = uid; g_call.peerName = name; g_call.peerAvatar = avatar;
     g_call.code = code; g_call.title = name; g_call.answered = true; g_call.started = okay::platform::TicksMs32();
 }
-static void VoiceJoinServer(long serverId, const std::string& serverName, const std::string& invite) {
+static void VoiceJoinServer(std::int64_t serverId, const std::string& serverName, const std::string& invite) {
     if (g_call.kind == 2 && g_call.serverId == serverId) return;
     if (g_call.kind) VoiceHangup();
     if (!VoiceJoin("sv-" + std::to_string(serverId), "server|" + std::to_string(serverId) + "|" + invite)) return;
@@ -6294,7 +6295,7 @@ static void VoiceHandleSignals() {
     for (const auto& c : sigs) { CallBody b = ParseCallBody(c.s.body); if (b.kind == 2) ended.insert(b.code); }
     if (!g_incoming.code.empty() && ended.count(g_incoming.code)) g_incoming = IncomingCall{};   // they hung up first: missed
     if (g_call.kind == 1 && ended.count(g_call.code)) { g_voice.Stop(); g_call = VoiceCall{}; Toast("Call ended", 0); }
-    const long now = (long)std::time(nullptr);
+    const std::int64_t now = (std::int64_t)std::time(nullptr);
     for (const auto& c : sigs) {
         CallBody b = ParseCallBody(c.s.body);
         if (b.kind != 1 || g_callSeen.count(c.s.id) || ended.count(b.code)) continue;
@@ -6424,7 +6425,7 @@ static void DrawVoicePanel(float width, bool compact) {
     // signal bars + status
     for (int b = 0; b < 3; ++b) d->AddRectFilled(ImVec2(p.x + 10 + b * 4.5f, p.y + 18 - 4 - b * 3.0f), ImVec2(p.x + 13 + b * 4.5f, p.y + 18), connected ? green : okaytheme::TextDimU32(), 1.0f);
     d->AddText(ImVec2(p.x + 28, p.y + 6), connected && !ringing ? green : okaytheme::WarningU32(), status.c_str());
-    const long secs = connected && g_voice.ConnectedSince() ? (long)(okay::platform::TicksMs32() - g_voice.ConnectedSince()) / 1000 : 0;
+    const std::int64_t secs = connected && g_voice.ConnectedSince() ? (std::int64_t)(okay::platform::TicksMs32() - g_voice.ConnectedSince()) / 1000 : 0;
     const std::string clock = CallClock(secs);
     const float cw = ImGui::CalcTextSize(clock.c_str()).x;
     if (!compact) d->AddText(ImVec2(p.x + 28 + ImGui::CalcTextSize(status.c_str()).x + 8, p.y + 6), okaytheme::TextDimU32(), clock.c_str());
@@ -6474,7 +6475,7 @@ static void DrawVoicePanel(float width, bool compact) {
 
 // A call entry in the DM log: icon + "Outgoing call · 3:12" / "Missed call" / Join.
 static float ChatCallWidth(float maxW) { return std::min(maxW, 240.0f); }
-static void RenderChatCallCard(const CallBody& cb, long endSecs, bool ended, bool mine, long when,
+static void RenderChatCallCard(const CallBody& cb, std::int64_t endSecs, bool ended, bool mine, std::int64_t when,
                                const std::string& peerUid, const std::string& peerName, const std::string& peerAvatar) {
     ImDrawList* d = ImGui::GetWindowDrawList();
     ImVec2 p = ImGui::GetCursorScreenPos();
@@ -6486,7 +6487,7 @@ static void RenderChatCallCard(const CallBody& cb, long endSecs, bool ended, boo
     ImGui::SetCursorScreenPos(ImVec2(p.x + 44, p.y));
     ImGui::BeginGroup();
     ImGui::TextUnformatted(missed ? (mine ? "No answer" : "Missed voice call") : mine ? "Outgoing voice call" : "Incoming voice call");
-    const long age = (long)std::time(nullptr) - when;
+    const std::int64_t age = (std::int64_t)std::time(nullptr) - when;
     if (live) ImGui::TextColored(okaytheme::Current().success, "In progress");
     else if (ended && endSecs > 0) ImGui::TextDisabled("%s", CallClock(endSecs).c_str());
     else if (!ended && age < 2 * 3600) {
@@ -6627,7 +6628,7 @@ static void DrawChatFriendsColumn(ChatFriendsColumn& c) {
     using namespace okayfriends;
     static char filter[96] = "";
     static std::set<int> collapsed;                         // folded sections (by Group)
-    static std::string confirmId, confirmName; static Act confirmAct = Act::Remove; static long confirmRow = 0;
+    static std::string confirmId, confirmName; static Act confirmAct = Act::Remove; static std::int64_t confirmRow = 0;
     static char addBuf[48] = ""; static std::string addErr;
     bool openConfirm = false;
     ImDrawList* dl = ImGui::GetWindowDrawList();
@@ -6925,11 +6926,11 @@ void DrawChatWindow(okay::account::AccountService& account) {
     static std::vector<okay::Messages::ConversationPreview> convs; static std::uint32_t convsNext = 0;
     static std::string selUid, selName, selAvatar; static bool selOnline = false;
     static std::vector<okay::DirectMessage> log; static std::uint32_t logNext = 0;
-    static std::map<long, std::map<std::string,long>> reacts;   // id -> emoji -> count
-    static std::map<long, std::set<std::string>> myReacts;      // id -> emojis I used
-    static long peerRead = 0;                        // peer's last-read id (Seen marker)
-    std::map<std::string,long>& seenId = g_chatSeenDm;   // newest id I've viewed, per friend (unread; saved)
-    static long editId = 0, replyTo = 0;
+    static std::map<std::int64_t, std::map<std::string,std::int64_t>> reacts;   // id -> emoji -> count
+    static std::map<std::int64_t, std::set<std::string>> myReacts;      // id -> emojis I used
+    static std::int64_t peerRead = 0;                        // peer's last-read id (Seen marker)
+    std::map<std::string,std::int64_t>& seenId = g_chatSeenDm;   // newest id I've viewed, per friend (unread; saved)
+    static std::int64_t editId = 0, replyTo = 0;
     static std::string replyName, replySnippet;
     static char input[1024] = ""; static int lastShown = -1; static std::string lastConv;
     static char convFilter[96] = ""; static char msgSearch[96] = ""; static bool showSearch = false;
@@ -6938,12 +6939,12 @@ void DrawChatWindow(okay::account::AccountService& account) {
     static std::uint32_t typingSentAt = 0, typingPollNext = 0;  // typing indicator timers
     static bool peerTyping = false;                  // the other person is typing
     static bool peerHere = false;                    // they have this chat open right now (Snapchat-style)
-    static long peerLastSeen = 0;                    // their last online heartbeat (for "Delivered")
-    static long scrollToId = 0, flashId = 0;         // jump to a replied-to message
+    static std::int64_t peerLastSeen = 0;                    // their last online heartbeat (for "Delivered")
+    static std::int64_t scrollToId = 0, flashId = 0;         // jump to a replied-to message
     static std::uint32_t flashUntil = 0;
     static int scrollHits = 0;                       // frames spent aiming at scrollToId
     {   // a jump target that never shows up (deleted message) stops blocking auto-scroll
-        static long target = 0; static std::uint32_t since = 0;
+        static std::int64_t target = 0; static std::uint32_t since = 0;
         if (scrollToId != target) { target = scrollToId; since = okay::platform::TicksMs32(); scrollHits = 0; }
         if (scrollToId != 0 && okay::platform::TicksMs32() - since > 4000) { scrollToId = 0; target = 0; }
     }
@@ -6953,20 +6954,20 @@ void DrawChatWindow(okay::account::AccountService& account) {
     static bool openStarred = false;                  // conversation menu -> "Starred messages" popup
     static bool openMedia = false;                    // conversation menu -> "Media & links" popup
     // Group-chat composer / edit state (parallel to the DM ones above).
-    static char   gInput[1024] = ""; static long gEditId = 0, gReplyTo = 0;
+    static char   gInput[1024] = ""; static std::int64_t gEditId = 0, gReplyTo = 0;
     static std::string gReplyName, gReplySnippet;
-    std::map<long,long>& gSeenId = g_chatSeenGroup;   // newest group msg id I've viewed (unread; saved)
+    std::map<std::int64_t,std::int64_t>& gSeenId = g_chatSeenGroup;   // newest group msg id I've viewed (unread; saved)
     static bool   showNewGroup = false;               // create-group dialog open
     static std::set<std::string> newGroupPick;        // friends picked for the new group
     static char   newGroupName[64] = "";
     // Group data published by the chat poller (read under g_chatMutex below).
     static std::vector<okay::Messages::GroupConvo>  groups;
     static std::vector<okay::Messages::GroupMessage> glog;
-    static std::map<long, std::map<std::string,long>> greacts;
-    static std::map<long, std::set<std::string>>      gmyreacts;
+    static std::map<std::int64_t, std::map<std::string,std::int64_t>> greacts;
+    static std::map<std::int64_t, std::set<std::string>>      gmyreacts;
 
     // Open conversations as tabs above the thread (DMs and groups), browser-style.
-    struct ChatTab { std::string key, uid, name, avatar; long gid = 0; };
+    struct ChatTab { std::string key, uid, name, avatar; std::int64_t gid = 0; };
     static std::vector<ChatTab> chatTabs;
     auto addTab = [&](const ChatTab& t) {
         for (auto& x : chatTabs)
@@ -6998,7 +6999,7 @@ void DrawChatWindow(okay::account::AccountService& account) {
         peerTyping = false; typingPollNext = 0; typingSentAt = 0;
     };
     // Open a group conversation (mutually exclusive with a 1:1 DM).
-    auto openGroup = [&](long gid) {
+    auto openGroup = [&](std::int64_t gid) {
         stashDraft();
         std::string gname;
         for (const auto& gc : groups) if (gc.id == gid) gname = gc.title.empty() ? ("Group (" + std::to_string(gc.members) + ")") : gc.title;
@@ -7014,7 +7015,7 @@ void DrawChatWindow(okay::account::AccountService& account) {
         if (i >= chatTabs.size()) return;
         const std::string cur = g_chatSelGroup > 0 ? "g:" + std::to_string(g_chatSelGroup) : selUid;
         const bool wasOpen = chatTabs[i].key == cur;
-        chatTabs.erase(chatTabs.begin() + (long)i);
+        chatTabs.erase(chatTabs.begin() + (std::int64_t)i);
         if (!wasOpen) return;
         if (chatTabs.empty()) { stashDraft(); selUid.clear(); g_chatSelGroup = 0; input[0] = '\0'; gInput[0] = '\0'; return; }
         const ChatTab& n = chatTabs[std::min(i, chatTabs.size() - 1)];
@@ -7039,8 +7040,8 @@ void DrawChatWindow(okay::account::AccountService& account) {
         g_chatWinOpen = true;
         static bool di = false;
         if (!di) { di = true; selUid = "demo-uid"; selName = "Alex Rivera"; selOnline = true;
-            long tt = (long)time(nullptr);
-            auto add = [&](long id, const char* b, long dt, bool mine, bool ed=false) {
+            std::int64_t tt = (std::int64_t)time(nullptr);
+            auto add = [&](std::int64_t id, const char* b, std::int64_t dt, bool mine, bool ed=false) {
                 okay::DirectMessage m; m.id=id; m.body=b; m.when=tt-dt; m.mine=mine; m.edited=ed; log.push_back(m); };
             add(1,"Hey! Did you get the new build working?",900,false);
             add(2,"yeah just pulled it",880,true);
@@ -7084,7 +7085,7 @@ void DrawChatWindow(okay::account::AccountService& account) {
                     if (f.id == "u-leo") f.lastSeen = tt - 3 * 3600;
                     if (f.id == "u-sam") f.lastSeen = tt - 3 * 86400;
                 }
-                auto cv = [&](const char* uid, const char* body, long ago, long id, bool mine) {
+                auto cv = [&](const char* uid, const char* body, std::int64_t ago, std::int64_t id, bool mine) {
                     okay::Messages::ConversationPreview c; c.uid = uid; c.lastBody = body; c.when = tt - ago; c.lastId = id; c.lastMine = mine; convs.push_back(c); };
                 cv("demo-uid", "sure, ping me when you're free", 460, 6, true);
                 cv("u-maya", "Pushed the new tileset, can you check the collision layer?", 300, 40, false);
@@ -7110,7 +7111,7 @@ void DrawChatWindow(okay::account::AccountService& account) {
                         if (f.id == "u-maya") { f.playing = "In OkaySpace"; f.customStatus = "Tileset day"; }
                         if (f.id == "u-priya") f.playing = okayfriends::kBusyText;
                     }
-                    auto more = [&](const char* id, const char* nm, const char* st, bool in, bool on, const char* playing, long row) {
+                    auto more = [&](const char* id, const char* nm, const char* st, bool in, bool on, const char* playing, std::int64_t row) {
                         okay::Friend f; f.id = id; f.username = nm; f.status = st; f.incoming = in; f.online = on; f.playing = playing; f.rowId = row;
                         friends.push_back(f); };
                     more("u-ola", "Ola Nordmann", "accepted", false, true, "Away", 20);
@@ -7166,7 +7167,7 @@ void DrawChatWindow(okay::account::AccountService& account) {
                 add(22, "> quoting your last message\nyes! and code blocks:\n```\nvoid Update(float dt) {\n    pos += vel * dt;\n}\n```", 8, true);
             }
             if (std::getenv("OKAY_CHAT_DEMO_GROUP")) {   // the Game Jam Team group, open
-                auto gm = [&](long id, const char* uid, const char* nm, const char* b, long ago, long rep = 0, bool ed = false) {
+                auto gm = [&](std::int64_t id, const char* uid, const char* nm, const char* b, std::int64_t ago, std::int64_t rep = 0, bool ed = false) {
                     okay::Messages::GroupMessage m; m.id = id; m.sender = uid; m.senderName = nm; m.body = b; m.when = tt - ago;
                     m.mine = std::strcmp(uid, "me") == 0; m.replyTo = rep; m.edited = ed; glog.push_back(m); };
                 gm(80, "u-maya", "Maya", "Morning team! Jam ends in 6 hours â°", 86400 + 3600);
@@ -7183,7 +7184,7 @@ void DrawChatWindow(okay::account::AccountService& account) {
                 greacts[86]["heart"] = 2; greacts[90]["fire"] = 3; greacts[90]["heart"] = 1; gmyreacts[90].insert("heart");
                 g_pinsGroup[90] = tt - 100;
                 g_groupMembers.clear(); g_groupMembersFor = 7;
-                auto mem = [&](const char* uid, const char* un, const char* nm, long lastRead, long seenAgo) {
+                auto mem = [&](const char* uid, const char* un, const char* nm, std::int64_t lastRead, std::int64_t seenAgo) {
                     okay::Messages::GroupMemberInfo mi; mi.uid = uid; mi.username = un; mi.name = nm; mi.lastRead = lastRead;
                     mi.lastSeen = seenAgo < 0 ? 0 : tt - seenAgo; g_groupMembers.push_back(mi); };
                 mem("me", "kingimann", "kingimann", 91, 0); mem("u-maya", "maya", "Maya", 91, 30); mem("u-jon", "jonas", "Jonas", 91, 7200);
@@ -7292,7 +7293,7 @@ void DrawChatWindow(okay::account::AccountService& account) {
             if (g_chatConvReady) { convs   = g_chatConvs;   g_chatConvReady = false; chatNewsCheck = true; }
             if (g_chatGroupsReady) { groups = g_chatGroups; g_chatGroupsReady = false; chatNewsCheck = true; }
             if (g_chatGLogReady) { glog = g_chatGLog; greacts = g_chatGReacts; gmyreacts = g_chatGMyReacts; g_chatGLogReady = false; }
-            std::map<long, long> pinsD, pinsG; bool pinsSup = true, pinsIn = false;
+            std::map<std::int64_t, std::int64_t> pinsD, pinsG; bool pinsSup = true, pinsIn = false;
             if (g_chatPinsReady) { pinsD = g_chatPinsDmIn; pinsG = g_chatPinsGroupIn; pinsSup = g_chatPinsSupported; pinsIn = true; g_chatPinsReady = false; }
             okay::thr::UnlockMutex(g_chatMutex);
             if (pinsIn) ChatApplyPolledPins(pinsD, pinsG, pinsSup);
@@ -7306,23 +7307,23 @@ void DrawChatWindow(okay::account::AccountService& account) {
         // Chime when a chat gets a new incoming message (not muted/blocked, and
         // not the conversation you're already looking at).
         if (chatNewsCheck) {
-            static std::map<std::string, long> lastIds;
+            static std::map<std::string, std::int64_t> lastIds;
             static bool primed = false;
             const bool focused = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
             const std::string me = account.CurrentSession().username;
             bool ding = false;
             for (const auto& c : convs) {
-                long& prev = lastIds[c.uid];
+                std::int64_t& prev = lastIds[c.uid];
                 if (primed && c.lastId > prev && !c.lastMine && !g_mutedChats.count(c.uid) && !g_blockedUsers.count(c.uid)
                     && !(focused && g_chatSelGroup == 0 && c.uid == selUid)) ding = true;
-                prev = std::max(prev, c.lastId);
+                prev = std::max<std::int64_t>(prev, c.lastId);
             }
             for (const auto& gc : groups) {
                 std::string key = "g:" + std::to_string(gc.id);
-                long& prev = lastIds[key];
+                std::int64_t& prev = lastIds[key];
                 if (primed && gc.lastId > prev && gc.lastSender != me && !g_mutedChats.count(key)
                     && !(focused && g_chatSelGroup == gc.id)) ding = true;
-                prev = std::max(prev, gc.lastId);
+                prev = std::max<std::int64_t>(prev, gc.lastId);
             }
             primed = true;
             if (ding) PlayChatChime();
@@ -7527,7 +7528,7 @@ void DrawChatWindow(okay::account::AccountService& account) {
         // ---- Build one list: DM conversations + groups, then friends to start.
         struct Row {
             std::string key, uid, name, avatar, preview;
-            long gid = 0, when = 0, lastId = 0, lastSeen = 0;
+            std::int64_t gid = 0, when = 0, lastId = 0, lastSeen = 0;
             int members = 0;
             bool mine = false, online = false, unread = false, starter = false;
             int unreadN = 0;   // the number on its badge (okayfriends::UnreadFor)
@@ -7558,7 +7559,7 @@ void DrawChatWindow(okay::account::AccountService& account) {
             r.name = gc.title.empty() ? ("Group (" + std::to_string(gc.members) + ")") : gc.title;
             r.preview = gc.lastBody.empty() ? std::string("No messages yet")
                       : (gc.lastSender.empty() ? "" : gc.lastSender + ": ") + ChatPreviewSmart(gc.lastBody, 90);
-            r.unread = gc.lastId > 0 && gc.lastId > std::max(gSeenId[gc.id], gc.lastRead) && g_chatSelGroup != gc.id;
+            r.unread = gc.lastId > 0 && gc.lastId > std::max<std::int64_t>(gSeenId[gc.id], gc.lastRead) && g_chatSelGroup != gc.id;
             rows.push_back(r);
         }
         for (const auto& f : friends) {
@@ -7670,11 +7671,11 @@ void DrawChatWindow(okay::account::AccountService& account) {
                     rdl->AddCircleFilled(pd, 5.0f, okaytheme::SuccessFillU32(), 16);
                 } else if (r.lastSeen > 0 && !g_blockedUsers.count(r.uid)) {
                     // Recently active (Messenger-style): a tiny "12m" / "3h" tag on the avatar.
-                    const long ago = std::max(0L, (long)std::time(nullptr) - r.lastSeen);
+                    const std::int64_t ago = std::max<std::int64_t>(0, (std::int64_t)std::time(nullptr) - r.lastSeen);
                     if (ago < 86400) {
                         char tag[8];
-                        if (ago < 3600) std::snprintf(tag, sizeof(tag), "%ldm", std::max(1L, ago / 60));
-                        else std::snprintf(tag, sizeof(tag), "%ldh", ago / 3600);
+                        if (ago < 3600) std::snprintf(tag, sizeof(tag), "%" PRId64 "m", std::max<std::int64_t>(1, ago / 60));
+                        else std::snprintf(tag, sizeof(tag), "%" PRId64 "h", ago / 3600);
                         ImFont* tf = ImGui::GetFont(); const float fs = ImGui::GetFontSize() * 0.68f;
                         const ImVec2 ts = tf->CalcTextSizeA(fs, FLT_MAX, 0.0f, tag);
                         const ImVec2 tc(ac.x + A * 0.30f, ac.y + A * 0.36f);
@@ -7807,7 +7808,7 @@ void DrawChatWindow(okay::account::AccountService& account) {
                     }
                     if (lq.find("build") != std::string::npos) {
                         okay::Messages::SearchHit h; h.scope = "group"; h.id = 90; h.groupId = 7; h.senderName = "Maya";
-                        h.body = "Build is up on itch, 3 hours left!"; h.when = (long)std::time(nullptr) - 180; hits.push_back(h);
+                        h.body = "Build is up on itch, 3 hours left!"; h.when = (std::int64_t)std::time(nullptr) - 180; hits.push_back(h);
                     }
                 }
             } else {
@@ -8182,10 +8183,10 @@ void DrawChatWindow(okay::account::AccountService& account) {
             if (ImGui::BeginPopup("##starredpop")) {
                 ImGui::TextDisabled("Starred messages");
                 ImGui::Separator();
-                std::vector<std::pair<long, const StarredMsg*>> mine;
+                std::vector<std::pair<std::int64_t, const StarredMsg*>> mine;
                 for (const auto& kv : g_starred) if (kv.second.uid == selUid) mine.push_back({kv.first, &kv.second});
                 std::sort(mine.begin(), mine.end(), [](const auto& a, const auto& b) { return a.second->when > b.second->when; });
-                long unstar = 0;
+                std::int64_t unstar = 0;
                 for (const auto& s : mine) {
                     ImGui::PushID((int)s.first);
                     ImVec2 sp = ImGui::GetCursorScreenPos();
@@ -8290,7 +8291,7 @@ void DrawChatWindow(okay::account::AccountService& account) {
                 for (const auto& m : log)
                     if (auto pi = g_pinsDm.find(m.id); pi != g_pinsDm.end() && !(selBlocked && !m.mine))
                         pins.push_back({m.id, pi->second, ChatPreviewSmart(m.body, 90), m.mine ? std::string("You") : selName});
-                long jump = 0;
+                std::int64_t jump = 0;
                 DrawPinnedBar(("dm:" + selUid).c_str(), pins, false, jump);
                 if (jump) { scrollToId = jump; flashId = jump; flashUntil = now + 1400; }
             }
@@ -8337,18 +8338,18 @@ void DrawChatWindow(okay::account::AccountService& account) {
             // lets the poller mark it read and tell the peer we're in the chat.
             if (!selUid.empty() && lw::AnyKeyboardFocus()) g_chatViewMs = okay::platform::TicksMs32();
             // Mark everything seen locally (clears the unread dot for this chat).
-            long firstUnread = 0;
+            std::int64_t firstUnread = 0;
             for (const auto& m : log) {
                 if (!m.mine && m.id > seenId[selUid] && firstUnread == 0) firstUnread = m.id;
             }
             for (const auto& m : log) if (!m.mine && m.id > seenId[selUid]) seenId[selUid] = m.id;
             // id -> message, for rendering reply quotes.
-            std::map<long, const okay::DirectMessage*> byId;
+            std::map<std::int64_t, const okay::DirectMessage*> byId;
             for (const auto& m : log) byId[m.id] = &m;
-            long lastMineId = 0; for (const auto& m : log) if (m.mine) lastMineId = m.id;
+            std::int64_t lastMineId = 0; for (const auto& m : log) if (m.mine) lastMineId = m.id;
             // 1 sent, 2 delivered (they've been online / in the chat since), 3 read.
-            const long nowT = (long)std::time(nullptr);
-            auto deliveryState = [&](long id, long when) -> int {
+            const std::int64_t nowT = (std::int64_t)std::time(nullptr);
+            auto deliveryState = [&](std::int64_t id, std::int64_t when) -> int {
                 if (g_readReceipts && id <= peerRead) return 3;   // (receipts off: you don't see theirs either)
                 if (peerHere || (peerLastSeen > 0 && peerLastSeen >= when) || (selOnline && nowT - when >= 6)) return 2;
                 return 1;
@@ -8406,7 +8407,7 @@ void DrawChatWindow(okay::account::AccountService& account) {
                     ImGui::EndDisabled();
                 }
             }
-            long prevDay = 0; bool prevMine = false; long prevWhen = 0; bool first = true;
+            std::int64_t prevDay = 0; bool prevMine = false; std::int64_t prevWhen = 0; bool first = true;
             ImDrawList* dl = ImGui::GetWindowDrawList();
             const float avatarW = 28.0f, avatarGap = 6.0f, padX = 14.0f, padY = 8.0f;
             int matches = 0;
@@ -8416,7 +8417,7 @@ void DrawChatWindow(okay::account::AccountService& account) {
                 ImGui::SetCursorPosX(baseX + (avW - ImGui::CalcTextSize(bl).x) * 0.5f);
                 ImGui::TextDisabled("%s", bl);
             }
-            std::map<std::string, long> callEnds;   // call code -> seconds (0 = missed/declined)
+            std::map<std::string, std::int64_t> callEnds;   // call code -> seconds (0 = missed/declined)
             for (const auto& m : log) { CallBody cb = ParseCallBody(m.body); if (cb.kind == 2) callEnds[cb.code] = cb.secs; }
             ChatInviteCtx invCtx;   // invite cards: who they are with, and that person's current join link
             invCtx.peerUid = selUid; invCtx.peerName = okay::account::PublicName(selName, selUid);
@@ -8432,7 +8433,7 @@ void DrawChatWindow(okay::account::AccountService& account) {
                     if (low.find(msFilt) == std::string::npos) continue;
                     ++matches;
                 }
-                long day = DayKey(m.when);
+                std::int64_t day = DayKey(m.when);
                 if (day != 0 && day != prevDay) { ImGui::SetCursorPosX(baseX); ChatDateSeparator(m.when); prevDay = day; prevMine = false; first = true; }
                 // "Unread messages" divider before the first message I hadn't seen.
                 if (firstUnread != 0 && m.id == firstUnread) {
@@ -8780,7 +8781,7 @@ void DrawChatWindow(okay::account::AccountService& account) {
             // growing the window (the "MESSAGE FROM DEAR IMGUI" overlay).
             ImGui::Dummy(ImVec2(0.0f, 0.0f));
             // My messages that are still on their way (instant feedback).
-            const int pendingOut = DrawOutbox(selUid, 0, avW, baseX, myBubble, [&](const std::string& body, long when) {
+            const int pendingOut = DrawOutbox(selUid, 0, avW, baseX, myBubble, [&](const std::string& body, std::int64_t when) {
                 for (auto it = log.rbegin(); it != log.rend(); ++it)
                     if (it->mine && it->body == body && it->when >= when - 120) return true;
                 return false;
@@ -8953,7 +8954,7 @@ void DrawChatWindow(okay::account::AccountService& account) {
                 if (!media.empty()) {
                     if (kChatDemo) {
                         okay::DirectMessage dmm; dmm.id = log.empty() ? 1 : log.back().id + 1; dmm.body = media;
-                        dmm.when = (long)time(nullptr); dmm.mine = true; log.push_back(dmm); wantScrollBottom = true;
+                        dmm.when = (std::int64_t)time(nullptr); dmm.mine = true; log.push_back(dmm); wantScrollBottom = true;
                     } else { OutboxSend(selUid, 0, media); wantScrollBottom = true; }
                 }
                 ImGui::SameLine(0, 6);
@@ -8986,7 +8987,7 @@ void DrawChatWindow(okay::account::AccountService& account) {
             if (!micMode && (ImGui::Button(editId ? "Save" : "Send", ImVec2(62, inH)) || send) && input[0]) {
                 if (kChatDemo && !std::getenv("OKAY_CHAT_DEMO_OUTBOX")) {   // demo: echo locally (no network)
                     okay::DirectMessage dmm; dmm.id = log.empty() ? 1 : log.back().id + 1; dmm.body = ExpandCustomEmoji(input);
-                    dmm.when = (long)time(nullptr); dmm.mine = true; dmm.replyTo = replyTo; log.push_back(dmm);
+                    dmm.when = (std::int64_t)time(nullptr); dmm.mine = true; dmm.replyTo = replyTo; log.push_back(dmm);
                     input[0] = '\0'; replyTo = 0; wantScrollBottom = true;
                 }
                 else if (editId) {
@@ -9113,7 +9114,7 @@ void DrawChatWindow(okay::account::AccountService& account) {
                     for (const auto& k : fwdSel) {
                         const bool grp = k[0] == 'g';
                         const std::string uid = grp ? std::string() : k.substr(2);
-                        const long gid = grp ? std::atol(k.c_str() + 2) : 0;
+                        const std::int64_t gid = grp ? std::atoll(k.c_str() + 2) : 0;
                         if (kChatDemo) continue;
                         if (!note.empty()) OutboxSend(uid, gid, ExpandCustomEmoji(note));
                         OutboxSend(uid, gid, body);
@@ -9152,7 +9153,7 @@ void DrawChatWindow(okay::account::AccountService& account) {
             ImGui::BeginDisabled(newGroupPick.empty());
             if (ImGui::Button("Create group")) {
                 std::vector<std::string> uids(newGroupPick.begin(), newGroupPick.end());
-                long nid = dm.CreateGroup(newGroupName, uids);
+                std::int64_t nid = dm.CreateGroup(newGroupName, uids);
                 if (nid > 0) { g_chatForceLog = true; openGroup(nid); Toast("Group created", 1); }
                 else Toast("Couldn't create group", 2);
                 newGroupPick.clear(); newGroupName[0] = '\0';
@@ -9330,7 +9331,7 @@ static volatile bool g_pollRun = true;
 static bool g_pollReady = false;        // a fresh result is waiting (guarded)
 static int  g_pollFriendReqs = 0;       // (guarded)
 static int  g_pollUnread = 0;           // (guarded)
-static long g_pollNewestDm = 0;         // (guarded)
+static std::int64_t g_pollNewestDm = 0;         // (guarded)
 // Game / party invites waiting for the "X invited you" pop-up.
 std::vector<PendingInvite> g_pollInvites;   // (guarded) fresh ones not yet shown
 // New incoming direct messages since the last poll, for desktop notifications (okl::notify::Post).
@@ -9343,9 +9344,9 @@ static std::vector<PolledChatEvent> g_pollChatEvents;   // (guarded) not yet pos
 static std::vector<PolledChatEvent> PollChatEvents(okay::account::AccountService& poller, okay::Messages& msgs, bool counts) {
     std::vector<PolledChatEvent> out;
     static std::string evFor;
-    static long invSeen = -1;
-    static std::map<long, std::string> sentKnown;
-    static std::map<long, long> groupSeen;
+    static std::int64_t invSeen = -1;
+    static std::map<std::int64_t, std::string> sentKnown;
+    static std::map<std::int64_t, std::int64_t> groupSeen;
     static std::uint32_t invOffUntil = 0;
     const std::string who = poller.CurrentSession().username;
     if (who != evFor) { evFor = who; invSeen = -1; sentKnown.clear(); groupSeen.clear(); invOffUntil = 0; }
@@ -9362,14 +9363,14 @@ static std::vector<PolledChatEvent> PollChatEvents(okay::account::AccountService
     if (invOffUntil == 0 || (std::int32_t)(nowMs - invOffUntil) >= 0) {
         invOffUntil = 0;
         okay::Invites invs(poller);
-        auto recs = invs.Incoming(std::max(0L, invSeen), 20);
+        auto recs = invs.Incoming(std::max<std::int64_t>(0, invSeen), 20);
         if (invs.SupportState() == okay::Invites::Support::Missing) invOffUntil = nowMs + 600000u;   // chat_invites.sql not run: look again in 10 min
         else {
-            long newest = std::max(0L, invSeen);
-            for (const auto& r : recs) newest = std::max(newest, r.id);
+            std::int64_t newest = std::max<std::int64_t>(0, invSeen);
+            for (const auto& r : recs) newest = std::max<std::int64_t>(newest, r.id);
             if (invSeen >= 0 && !recs.empty()) {
                 for (auto& r : recs) r.senderName = nameOf(r.senderId);
-                for (const auto& e : okay::InviteEventsSince(recs, invSeen, (long)std::time(nullptr))) out.push_back({e, std::string()});
+                for (const auto& e : okay::InviteEventsSince(recs, invSeen, (std::int64_t)std::time(nullptr))) out.push_back({e, std::string()});
             }
             invSeen = newest;
             if (counts) {
@@ -9396,7 +9397,7 @@ static std::vector<PolledChatEvent> PollChatEvents(okay::account::AccountService
 static int PollWorker(void*) {
     int cycle = 0;
     while (g_pollRun) {
-        long since = g_lastDmId;   // benign read of a long written by the main thread
+        std::int64_t since = g_lastDmId;   // benign read of an id written by the main thread
         try {
             okay::account::AccountService poller(fs::path(g_pollCfgDir), g_pollUrl, g_pollKey);
             if (poller.IsLoggedIn()) {
@@ -9415,7 +9416,7 @@ static int PollWorker(void*) {
                 }
                 const bool counts = cycle % 3 == 0;
                 std::vector<PolledChatEvent> chatEv = PollChatEvents(poller, msgs, counts);
-                int fr = 0, unread = 0; long newest = since;
+                int fr = 0, unread = 0; std::int64_t newest = since;
                 std::vector<PolledDm> newDms;
                 if (counts) {
                     fr = okay::Friends(poller).PendingRequests();
@@ -9424,7 +9425,7 @@ static int PollWorker(void*) {
                     PublishUnreadRows(msgs.UnreadRows(), msgs.MyUserId());   // the real numbers per conversation (ChatUnread)
                     // Only messages that arrived since the last poll (the first poll of an account only sets the mark:
                     // what was already unread is in the badge and the Notifications tab, not a burst of pop-ups).
-                    static long notifiedUpTo = -1;
+                    static std::int64_t notifiedUpTo = -1;
                     static std::string notifiedFor;
                     const std::string who = poller.CurrentSession().username;
                     if (who != notifiedFor) { notifiedFor = who; notifiedUpTo = -1; }
@@ -9475,8 +9476,8 @@ static okay::thr::Mutex* g_foMutex = nullptr;
 static volatile bool g_foFetching = false;
 static bool g_foReady = false;                       // (guarded) fresh results waiting
 static std::vector<okay::ForumThread> g_foThreads;   // (guarded)
-static std::map<long,long> g_foScores;               // (guarded)
-static std::map<long,int>  g_foMy, g_foComments;     // (guarded)
+static std::map<std::int64_t,std::int64_t> g_foScores;               // (guarded)
+static std::map<std::int64_t,int>  g_foMy, g_foComments;     // (guarded)
 static std::vector<okay::ForumSection> g_foSections;  // (guarded) forum sections (o/slug)
 static bool g_foSecSupported = false, g_foStaff = false;   // (guarded)
 static int ForumFetchWorker(void*) {
@@ -9507,12 +9508,12 @@ static int ForumFetchWorker(void*) {
 // shows "Loading comments..." until g_foPostHave matches the open thread.
 static volatile bool g_foPostFetching = false;
 static bool g_foPostReady = false;                      // (guarded) fresh detail waiting
-static long g_foPostHave  = 0;                          // (guarded) thread id in the cache
+static std::int64_t g_foPostHave  = 0;                          // (guarded) thread id in the cache
 static std::vector<okay::ForumPost> g_foPosts;          // (guarded)
-static std::map<long,long> g_foPostScores, g_foPostThScores;  // (guarded)
-static std::map<long,int>  g_foPostMy, g_foPostThMy;          // (guarded)
+static std::map<std::int64_t,std::int64_t> g_foPostScores, g_foPostThScores;  // (guarded)
+static std::map<std::int64_t,int>  g_foPostMy, g_foPostThMy;          // (guarded)
 static int ForumPostWorker(void* arg) {
-    long tid = (long)(intptr_t)arg;
+    std::int64_t tid = (std::int64_t)(intptr_t)arg;
     try {
         okay::account::AccountService a(fs::path(g_pollCfgDir), g_pollUrl, g_pollKey);
         okay::Forums fo(a);
@@ -9536,7 +9537,7 @@ static int ForumPostWorker(void* arg) {
 // or posting a comment never stalls the frame. g_foActionDone asks the UI to
 // kick a background refresh so the authoritative counts replace the optimistic
 // ones shortly after.
-struct FoAction { int type; std::string kind; long id; int value; std::string a, b, c; };
+struct FoAction { int type; std::string kind; std::int64_t id; int value; std::string a, b, c; };
 static okay::thr::AtomicInt g_foActionBusy;     // number of in-flight actions (for a subtle hint)
 static volatile bool g_foActionDone = false;
 // Section admin tools data + action feedback (guarded by g_foMutex).
@@ -9564,7 +9565,7 @@ static int ForumActionWorker(void* arg) {
         else if (j->type == 2) { std::string err; if (!fo.StartThread(j->a, j->b, j->c, &err, j->id)) { msg = err.empty() ? "Couldn't post" : err; kind = 2; } }
         else if (j->type == 3) say(fo.Join(j->id), "Joined", "Couldn't join (banned?)");
         else if (j->type == 4) say(fo.Leave(j->id), "Left the section", "Couldn't leave");
-        else if (j->type == 5) { std::string err; long id = fo.CreateSection(j->a, j->b, j->c, j->value, &err); if (id) say(true, "Section created \xE2\x80\x94 you're its admin", ""); else { msg = err; kind = 2; } }
+        else if (j->type == 5) { std::string err; std::int64_t id = fo.CreateSection(j->a, j->b, j->c, j->value, &err); if (id) say(true, "Section created \xE2\x80\x94 you're its admin", ""); else { msg = err; kind = 2; } }
         else if (j->type == 6) say(fo.UpdateSection(j->id, j->a, j->b, j->value), "Section updated", "Couldn't save (admins only)");
         else if (j->type == 7) say(fo.DeleteSection(j->id), "Section deleted", "Only the owner can delete it");
         else if (j->type == 8) say(fo.SetPinned(j->id, j->value != 0), j->value ? "Pinned" : "Unpinned", "Moderators only");
@@ -9686,7 +9687,7 @@ static okay::thr::Mutex* g_wsMutex = nullptr;
 static volatile bool g_wsFetching = false;
 static bool g_wsReady = false;                       // (guarded)
 static std::vector<okay::WorkshopItem> g_wsList;     // (guarded)
-static std::map<long, std::pair<long,long>> g_wsRatings;  // (guarded)
+static std::map<std::int64_t, std::pair<std::int64_t,std::int64_t>> g_wsRatings;  // (guarded)
 static bool g_wsFailed = false;                      // (guarded) the last fetch did not reach the server
 static bool g_wsEverDone = false;                    // (guarded) a fetch has finished (the Community showcase reads the list without taking g_wsReady)
 static int MarketListWorker(void*) {
@@ -9695,7 +9696,7 @@ static int MarketListWorker(void*) {
         okay::account::AccountService a(fs::path(g_pollCfgDir), g_pollUrl, g_pollKey);
         okay::Workshop ws(a);
         auto l = ws.List(&reached);
-        auto r = reached ? ws.Ratings() : std::map<long, std::pair<long, long>>{};
+        auto r = reached ? ws.Ratings() : std::map<std::int64_t, std::pair<std::int64_t, std::int64_t>>{};
         if (g_wsMutex) okay::thr::LockMutex(g_wsMutex);
         if (reached) { g_wsList = std::move(l); g_wsRatings = std::move(r); }   // a failed fetch keeps what is shown
         g_wsFailed = !reached; g_wsReady = true; g_wsEverDone = true;
@@ -9984,7 +9985,7 @@ static int MktVisibleCounts(const std::vector<okay::WorkshopItem>& items, const 
 }
 // Publish in the background: upload the file (if any) to the workshop bucket,
 // then create the listing.
-struct MktPublishJob { std::string title, desc, kind, url, file; long editId = 0; };   // editId: update that listing
+struct MktPublishJob { std::string title, desc, kind, url, file; std::int64_t editId = 0; };   // editId: update that listing
 static volatile bool g_mktPublishing = false;
 static okay::thr::Mutex* g_mktMutex = nullptr;
 static std::string g_mktResult; static int g_mktResultKind = 0;   // (guarded) 1 ok, 2 error
@@ -10025,7 +10026,7 @@ static int MarketPublishWorker(void* p) {
 // the page only hides what your rank can't do. All requests run on a worker.
 // ============================================================================
 // Local date ("Mar 04, 2027") for ban expiry.
-std::string FormatDate(long t) {
+std::string FormatDate(std::int64_t t) {
     char b[48] = ""; std::time_t tt = (std::time_t)t;
     if (std::tm* tm = std::localtime(&tt)) std::strftime(b, sizeof(b), "%b %d, %Y %H:%M", tm);
     return b;
@@ -10132,7 +10133,7 @@ static void SaveSiteVoiceRelay(const std::string& value) {
 // Upload worker: own account service (thread-safe, like the pollers), upload to
 // the "chat" Storage bucket, then send — images as the bare URL (rendered
 // inline), anything else as a "[File] name (size) url" card.
-struct ChatUploadJob { std::string path, toUid; long toGroup = 0; int voiceSecs = -1; long toChannel = 0; };
+struct ChatUploadJob { std::string path, toUid; std::int64_t toGroup = 0; int voiceSecs = -1; std::int64_t toChannel = 0; };
 static ChatUploadJob g_attJob;
 static int ChatUploadWorker(void*) {
     ChatUploadJob job = g_attJob;
@@ -10159,7 +10160,7 @@ static int ChatUploadWorker(void*) {
     g_attBusy = false;
     return 0;
 }
-static void StartChatUpload(const std::string& path, const std::string& toUid, long toGroup, int voiceSecs, long toChannel) {
+static void StartChatUpload(const std::string& path, const std::string& toUid, std::int64_t toGroup, int voiceSecs, std::int64_t toChannel) {
     if (g_attBusy || path.empty()) return;
     if (!g_attMutex) g_attMutex = okay::thr::CreateMutex();
     g_attJob = ChatUploadJob{path, toUid, toGroup, voiceSecs, toChannel};
@@ -10285,7 +10286,7 @@ static bool OutboxPrepareInvite(okay::account::AccountService& acct, OutMsg& job
     okay::GameInvite gi; gi.kind = job.inviteKind; gi.title = ci.title; gi.link = ci.link.Format();
     gi.gameVersion = ci.link.version; gi.target = ci.link.target;
     okay::Invites inv(acct);
-    const long id = inv.Send(job.toUid, gi, &why);
+    const std::int64_t id = inv.Send(job.toUid, gi, &why);
     if (id > 0) { ci.link.inviteId = id; job.body = InviteMessageBody(ci.title, ci.link.Format()); return true; }
     return inv.SupportState() == okay::Invites::Support::Missing || why.empty() || why.rfind("No connection", 0) == 0;
 }
@@ -10335,7 +10336,7 @@ static int OutboxWorker(void*) {
 }
 // Poll votes (and other reaction changes) without blocking the UI: remove one
 // reaction and/or add another on a DM or group message, then refresh.
-struct ChatReactJob { bool group = false; long id = 0; std::string removeKey, addKey; };
+struct ChatReactJob { bool group = false; std::int64_t id = 0; std::string removeKey, addKey; };
 static int ChatReactWorker(void* p) {
     std::unique_ptr<ChatReactJob> j(static_cast<ChatReactJob*>(p));
     try {
@@ -10347,7 +10348,7 @@ static int ChatReactWorker(void* p) {
     g_chatForceLog = true;
     return 0;
 }
-static void ChatReactAsync(bool group, long id, const std::string& removeKey, const std::string& addKey) {
+static void ChatReactAsync(bool group, std::int64_t id, const std::string& removeKey, const std::string& addKey) {
     if (std::getenv("OKAY_CHAT_DEMO")) return;   // demo: the local vote is enough
     auto* j = new ChatReactJob{group, id, removeKey, addKey};
     if (okay::thr::Thread* t = okay::thr::CreateThread(ChatReactWorker, "okay-react", j)) okay::thr::DetachThread(t);
@@ -10365,7 +10366,7 @@ static void OutboxKick() {
 }
 
 // Pick a file with the native dialog and start uploading it to a chat.
-static void PickAndSendAttachment(const std::string& toUid, long toGroup, long toChannel) {
+static void PickAndSendAttachment(const std::string& toUid, std::int64_t toGroup, std::int64_t toChannel) {
     if (g_attBusy) { Toast("An upload is already in progress", 2); return; }
     okay::filedialog::OpenOne("Send a photo or file", "", {}, [toUid, toGroup, toChannel](const std::string& pick) {
         if (g_attBusy) { Toast("An upload is already in progress", 2); return; }
@@ -10381,11 +10382,11 @@ static int ChatPollWorker(void*) {
     okay::Messages dm(a); okay::Friends fr(a);
     std::uint32_t nextLog = 0, nextTyping = 0, nextConv = 0, nextFri = 0, nextGroups = 0, nextGLog = 0;
     std::uint32_t nextHere = 0, nextSeen = 0, nextPins = 0, nextGMem = 0;
-    std::string lastUid; long lastGid = 0, lastMark = 0, peerLastSeen = 0;
+    std::string lastUid; std::int64_t lastGid = 0, lastMark = 0, peerLastSeen = 0;
     while (g_chatPollRun) {
         if (!g_chatWinOpen) { okay::platform::DelayMs(200); continue; }
         std::uint32_t now = okay::platform::TicksMs32();
-        std::string uid; long gid = 0;
+        std::string uid; std::int64_t gid = 0;
         if (g_chatMutex) { okay::thr::LockMutex(g_chatMutex); uid = g_chatSelUid; gid = g_chatSelGroup; okay::thr::UnlockMutex(g_chatMutex); }
         if (uid != lastUid) { lastUid = uid; nextLog = 0; nextTyping = 0; nextHere = 0; nextSeen = 0; lastMark = 0; peerLastSeen = 0; }   // conversation changed → poll now
         // Only an open, focused conversation counts as read / "in the chat".
@@ -10417,7 +10418,7 @@ static int ChatPollWorker(void*) {
             if (gid > 0 && now >= nextGLog) {
                 auto gl = dm.GroupThread(gid);
                 auto grc = dm.GroupReactions(); auto gmr = dm.GroupMyReactions();
-                long markId = gl.empty() ? 0 : gl.back().id;
+                std::int64_t markId = gl.empty() ? 0 : gl.back().id;
                 if (markId) dm.MarkGroupRead(gid, markId);
                 if (g_chatMutex) {
                     okay::thr::LockMutex(g_chatMutex);
@@ -10430,7 +10431,7 @@ static int ChatPollWorker(void*) {
             if (now >= nextPins) {   // shared pinned messages (DMs + groups)
                 bool supD = true, supG = true;
                 auto pd = dm.Pins("dm", &supD); auto pg = dm.Pins("group", &supG);
-                std::map<long, long> md, mg;
+                std::map<std::int64_t, std::int64_t> md, mg;
                 for (const auto& p : pd) md[p.id] = p.when;
                 for (const auto& p : pg) mg[p.id] = p.when;
                 if (g_chatMutex) {
@@ -10449,7 +10450,7 @@ static int ChatPollWorker(void*) {
             if (!uid.empty()) {
                 if (g_chatTypingReq) { g_chatTypingReq = false; dm.SetTyping(uid); }
                 {   // an older page asked for ("Load older messages")
-                    std::string ou; long before = 0;
+                    std::string ou; std::int64_t before = 0;
                     if (g_chatMutex) { okay::thr::LockMutex(g_chatMutex); ou = g_chatOlderReqUid; before = g_chatOlderBefore; g_chatOlderReqUid.clear(); okay::thr::UnlockMutex(g_chatMutex); }
                     if (!ou.empty() && before > 0) {
                         bool more = false;
@@ -10465,7 +10466,7 @@ static int ChatPollWorker(void*) {
                     bool more = false;
                     auto l = dm.WithPage(uid, 0, 100, &more);   // the newest 100; older pages on request
                     auto rc = dm.Reactions(); auto mr = dm.MyReactions();
-                    long markId = l.empty() ? 0 : l.back().id;
+                    std::int64_t markId = l.empty() ? 0 : l.back().id;
                     if (markId && viewing && g_readReceipts) { dm.MarkRead(uid, markId); nextHere = now + 3000; }
                     if (markId) lastMark = markId;
                     if (g_chatMutex) {
@@ -10486,7 +10487,7 @@ static int ChatPollWorker(void*) {
                     auto ps = dm.PeerStateOf(uid, wantSeen);
                     if (wantSeen && ps.ok) { peerLastSeen = ps.lastSeen; nextSeen = now + 15000; }
                     if (ps.ok && g_chatMutex) {
-                        const long t = (long)std::time(nullptr);
+                        const std::int64_t t = (std::int64_t)std::time(nullptr);
                         okay::thr::LockMutex(g_chatMutex);
                         g_chatPeerRead = ps.readId;
                         g_chatPeerHere = ps.viewingAt > 0 && t - ps.viewingAt >= -3 && t - ps.viewingAt < 9;
@@ -10514,23 +10515,23 @@ static int ChatPollWorker(void*) {
 static okay::thr::Mutex*  g_srvMutex = nullptr;
 static okay::thr::Thread* g_srvThread = nullptr;
 static volatile bool g_srvPollRun = true;
-static volatile long g_srvSel = 0, g_srvChan = 0;    // inputs set by the main thread
+static volatile std::int64_t g_srvSel = 0, g_srvChan = 0;    // inputs set by the main thread
 static volatile std::uint32_t g_srvActiveMs = 0;            // last frame the Servers tab rendered
 static bool g_srvChanReady = false, g_srvMemReady = false, g_srvMsgReady = false;  // (guarded)
 static std::vector<okay::Channel> g_srvChannels;      // (guarded)
 static std::vector<okay::ServerMember> g_srvMembers;  // (guarded)
 static std::vector<okay::ChannelMessage> g_srvMsgs;   // (guarded)
-static std::map<long,long> g_srvLikes;                // (guarded)
-static std::map<long,bool> g_srvMyLikes;              // (guarded)
+static std::map<std::int64_t,std::int64_t> g_srvLikes;                // (guarded)
+static std::map<std::int64_t,bool> g_srvMyLikes;              // (guarded)
 static int ServerPollWorker(void*) {
     okay::account::AccountService a(fs::path(g_pollCfgDir), g_pollUrl, g_pollKey);
     okay::Servers sv(a);
     std::uint32_t nextChan = 0, nextMem = 0, nextMsg = 0;
-    long lastSel = 0, lastChan = 0;
+    std::int64_t lastSel = 0, lastChan = 0;
     while (g_srvPollRun) {
         std::uint32_t now = okay::platform::TicksMs32();
         if (now - g_srvActiveMs > 2500) { okay::platform::DelayMs(200); continue; }   // only while viewing Servers
-        long sel = g_srvSel, chan = g_srvChan;
+        std::int64_t sel = g_srvSel, chan = g_srvChan;
         if (sel != lastSel)  { lastSel = sel;  nextChan = 0; nextMem = 0; }
         if (chan != lastChan) { lastChan = chan; nextMsg = 0; }
         if (g_srvForce) { g_srvForce = false; nextChan = 0; nextMem = 0; nextMsg = 0; }
@@ -10566,7 +10567,7 @@ static int ServerPollWorker(void*) {
 // Likes and edits on channel messages: applied to the local copy right away,
 // sent off-thread. While one is in flight, poll snapshots (which may predate
 // it) are ignored so the change doesn't flicker back; a fresh poll follows.
-struct SrvActJob { int kind = 0; long id = 0; std::string body; };   // 0 like, 1 unlike, 2 edit
+struct SrvActJob { int kind = 0; std::int64_t id = 0; std::string body; };   // 0 like, 1 unlike, 2 edit
 static okay::thr::AtomicInt g_srvActPending;
 static volatile bool g_srvActFailed = false;
 static int SrvActWorker(void* p) {
@@ -10582,7 +10583,7 @@ static int SrvActWorker(void* p) {
     g_srvForce = true;
     return 0;
 }
-static void ServerActionAsync(int kind, long id, const std::string& body = std::string()) {
+static void ServerActionAsync(int kind, std::int64_t id, const std::string& body = std::string()) {
     auto* j = new SrvActJob; j->kind = kind; j->id = id; j->body = body;
     okay::thr::AtomicAdd(&g_srvActPending, 1);
     if (okay::thr::Thread* t = okay::thr::CreateThread(SrvActWorker, "okay-srvact", j)) okay::thr::DetachThread(t);
@@ -10830,7 +10831,7 @@ PostResult Post(const Event& ev) {
     if (ev.kind == Kind::Message) {
         const std::string conv = ev.target.place == Place::GroupChat ? "g:" + ev.target.id : (ev.target.id.empty() ? ev.fromUid : ev.target.id);
         c.conversationMuted = g_mutedChats.count(conv) != 0;
-        const bool open = ev.target.place == Place::GroupChat ? std::to_string((long)g_chatSelGroup) == ev.target.id
+        const bool open = ev.target.place == Place::GroupChat ? std::to_string((std::int64_t)g_chatSelGroup) == ev.target.id
                                                               : (g_chatSelGroup == 0 && !conv.empty() && g_chatSelUid == conv);
         c.conversationFocused = g_chatWinOpen && open && okay::platform::TicksMs32() - g_chatViewMs < 1500;
     }
@@ -10894,7 +10895,7 @@ static void NotifyFriendRequests(int added) {
 // Game and party invites the poll found. The launcher's own "X invited you" pop-up (DrawInvitePopups) shows them once
 // it draws; this pops them up on the desktop while the launcher is hidden, minimized or in the background.
 static void NotifyInvites() {
-    static long notifiedUpTo = 0;
+    static std::int64_t notifiedUpTo = 0;
     std::vector<PendingInvite> fresh;
     if (g_pollMutex) { okay::thr::LockMutex(g_pollMutex); fresh = g_pollInvites; okay::thr::UnlockMutex(g_pollMutex); }   // a copy: DrawInvitePopups takes them
     for (const PendingInvite& f : fresh) {
@@ -10949,7 +10950,7 @@ static void NotifyOpenTarget(const okl::notify::Target& t, int& tab) {
     ClosePublicProfile();
     switch (t.place) {
         case P::Chat:    if (!t.id.empty()) OpenChatWith(t.id, t.name, ""); else tab = 6; break;
-        case P::GroupChat: if (std::atol(t.id.c_str()) > 0) OpenGroupChat(std::atol(t.id.c_str())); else tab = 6; break;
+        case P::GroupChat: if (std::atoll(t.id.c_str()) > 0) OpenGroupChat(std::atoll(t.id.c_str())); else tab = 6; break;
         case P::Invite:  if (!t.id.empty()) OpenChatWith(t.id, t.name, ""); else tab = 14; break;   // the invite's Join is in the chat
         case P::Update:  StartUpdateCheck(true); break;                                              // the update dialog, as the tray's Check for Updates
         case P::Versions: okayversionsui::RequestPage(t.id); break;                                   // (the loop switches to the page)
@@ -12332,11 +12333,11 @@ static void WhatsNewData(std::vector<DevBuildRow>& devRows, std::string& devNote
 
 // Sample listings for the dev screenshot hooks (OKAY_UI_DEMO_USER): the Marketplace and the Community showcase use the same ones.
 // `mode` "many" adds rows to scroll, "long" adds long titles. Never used outside the demo hooks.
-static void MarketDemoListings(const std::string& mode, std::vector<okay::WorkshopItem>& out, std::map<long, std::pair<long, long>>& ratings) {
+static void MarketDemoListings(const std::string& mode, std::vector<okay::WorkshopItem>& out, std::map<std::int64_t, std::pair<std::int64_t, std::int64_t>>& ratings) {
     const std::string& mktDemo = mode;
-    auto it = [&](long id, const char* t, const char* a, const char* k, const char* d, long dl, long rs, long rc) {
+    auto it = [&](std::int64_t id, const char* t, const char* a, const char* k, const char* d, std::int64_t dl, std::int64_t rs, std::int64_t rc) {
         okay::WorkshopItem w; w.id = id; w.title = t; w.author = a; w.kind = k; w.description = d; w.downloads = dl; w.url = "https://example.com/x.zip";
-        w.created = (long)std::time(nullptr) - id * 7200; w.featured = id == 1 || id == 7;
+        w.created = (std::int64_t)std::time(nullptr) - id * 7200; w.featured = id == 1 || id == 7;
         out.push_back(w); ratings[id] = {rs, rc}; };
                     it(1, "Neon Drift", "kingimann", "game", "Synthwave arcade racer with drift combos.", 4210, 46, 10);
                     it(2, "Low-poly Space Props", "maya", "model", "120 ships, crates and stations. CC0.", 980, 28, 6);
@@ -12347,7 +12348,7 @@ static void MarketDemoListings(const std::string& mode, std::vector<okay::Worksh
                     it(7, "Platformer Starter", "kingimann", "template", "Tight jump physics + checkpoints.", 3120, 47, 10);
                     it(8, "Level Lint", "maya", "tool", "Editor tool that flags unreachable tiles.", 210, 0, 0);
                     if (mktDemo == "many")
-                        for (long i = 9; i <= 40; ++i) {
+                        for (std::int64_t i = 9; i <= 40; ++i) {
                             static const char* kinds[] = {"game", "model", "texture", "sprite", "audio", "script", "template", "tool"};
                             const std::string t = "Community pack " + std::to_string(i);
                             it(i, t.c_str(), i % 3 ? "maya" : "jonas", kinds[i % 8], "A sample listing so the page scrolls.", i * 37, (i % 5) * 9, i % 5 ? 2 : 0);
@@ -12390,12 +12391,12 @@ static void SkeletonGrid(const okay::launcherlayout::Grid& grid, float cardH, fl
 // creation's page, which is the Marketplace item page (one page for an item: big picture, description, Get, the creator,
 // reviews). Real numbers only: downloads and reviews; the server has no likes yet (no table for them), so there is no like count.
 // Where things go: launcher/PageLayout.hpp LayoutShowcase (tests/test_launcher_page_layout.cpp).
-long g_mktOpenItem = 0;   // a creation to open on the Marketplace item page (set by the Community showcase)
+std::int64_t g_mktOpenItem = 0;   // a creation to open on the Marketplace item page (set by the Community showcase)
 static void DrawCommunityShowcase(okay::account::AccountService& account, int view, int& tab, const char* demoUser, const std::vector<fs::path>& scenes) {
     namespace PL = okay::launcherlayout;
     static std::uint32_t s_nextFetch = 0;
     static std::vector<okay::WorkshopItem> items;
-    static std::map<long, std::pair<long, long>> ratings;
+    static std::map<std::int64_t, std::pair<std::int64_t, std::int64_t>> ratings;
     static bool loaded = false, failed = false;
     const std::uint32_t now = okay::platform::TicksMs32();
     if (!g_wsMutex) g_wsMutex = okay::thr::CreateMutex();
@@ -12414,8 +12415,8 @@ static void DrawCommunityShowcase(okay::account::AccountService& account, int vi
     if (demoUser && demo == "empty") { loaded = true; failed = false; items.clear(); }
     if (demoUser && demo == "offline") { loaded = true; failed = true; items.clear(); }
     const std::string me = demoUser ? std::string(demoUser) : account.CurrentSession().username;
-    auto avgOf = [&](long id) { auto it = ratings.find(id); return it != ratings.end() && it->second.second > 0 ? (float)it->second.first / (float)it->second.second : 0.0f; };
-    auto countOf = [&](long id) { auto it = ratings.find(id); return it != ratings.end() ? it->second.second : 0L; };
+    auto avgOf = [&](std::int64_t id) { auto it = ratings.find(id); return it != ratings.end() && it->second.second > 0 ? (float)it->second.first / (float)it->second.second : 0.0f; };
+    auto countOf = [&](std::int64_t id) { auto it = ratings.find(id); return it != ratings.end() ? it->second.second : 0L; };
     // Friends (for Following and the "playing now" rail), from the Friends worker's list.
     std::set<std::string> friendNames;
     std::vector<std::pair<std::string, std::string>> playing;   // name, what
@@ -12570,7 +12571,7 @@ static void DrawCommunityShowcase(okay::account::AccountService& account, int vi
                 ImGui::SetCursorScreenPos(ImVec2(a.x + pad, y));
                 const bool play = PrimaryButton(MktKindIndex(w.kind) == MktKindIndex("game") || MktKindIndex(w.kind) == MktKindIndex("scene") ? "Play" : "Get", ImVec2(pw, ph));
                 char st[64];
-                const long rc = countOf(w.id);
+                const std::int64_t rc = countOf(w.id);
                 if (rc > 0) std::snprintf(st, sizeof(st), "%s downloads  \xC2\xB7  %.1f/5", PL::ShortCount(w.downloads).c_str(), avgOf(w.id));
                 else std::snprintf(st, sizeof(st), "%s downloads", PL::ShortCount(w.downloads).c_str());
                 dl->AddText(ImVec2(a.x + pad + pw + UiPx(12.0f), y + (ph - lh) * 0.5f), cDim, FitText(st, tw - pw - UiPx(12.0f)).c_str());
@@ -12603,7 +12604,7 @@ static void DrawCommunityShowcase(okay::account::AccountService& account, int vi
             ImGui::Dummy(ImVec2(0, UiPx(16.0f)));
         };
         railCard("##topcreators", "TOP CREATORS", [&]() {
-            std::vector<std::pair<std::string, std::pair<long, int>>> v;   // name, (downloads, creations): PageLayout.hpp TopCreators
+            std::vector<std::pair<std::string, std::pair<std::int64_t, int>>> v;   // name, (downloads, creations): PageLayout.hpp TopCreators
             for (const PL::CreatorStat& c : PL::TopCreators(entries, 5)) v.push_back({c.name, {c.downloads, c.creations}});
             if (v.empty()) ImGui::TextDisabled("No creators yet.");
             for (std::size_t i = 0; i < v.size() && i < 5; ++i) {
@@ -12709,7 +12710,7 @@ static int DrawNotificationsPage(okay::account::AccountService& account) {
 
     // ---- Friend requests waiting for an answer (Accept / Decline right here) ----
     if (s_ntFilter == 0 || s_ntFilter == 2) {
-        struct Req { std::string name; long rowId; };
+        struct Req { std::string name; std::int64_t rowId; };
         std::vector<Req> reqs;
         if (demo) reqs = {{"alexr", 0}, {"nova_builds", 0}};
         else if (account.IsLoggedIn()) {
@@ -12764,8 +12765,8 @@ static int DrawNotificationsPage(okay::account::AccountService& account) {
 
     // ---- The feed, newest first, grouped Today / Yesterday / Earlier ----
     const std::uint32_t nowT = okay::platform::TicksMs32();
-    const long nowUnix = (long)std::time(nullptr);
-    const long today = DayKey(nowUnix), yday = DayKey(nowUnix - 86400);
+    const std::int64_t nowUnix = (std::int64_t)std::time(nullptr);
+    const std::int64_t today = DayKey(nowUnix), yday = DayKey(nowUnix - 86400);
     std::vector<int> order;
     for (int i = 0; i < (int)g_notifs.size(); ++i) {
         const Notif& n = g_notifs[(std::size_t)i];
@@ -12783,7 +12784,7 @@ static int DrawNotificationsPage(okay::account::AccountService& account) {
         const int kind = kindOf(n);
         const bool un = isUnread(n);
         const std::uint32_t ageS = (std::uint32_t)(nowT - n.time) / 1000u;
-        const long dk = DayKey(nowUnix - (long)ageS);
+        const std::int64_t dk = DayKey(nowUnix - (std::int64_t)ageS);
         const int grp = dk == today ? 0 : dk == yday ? 1 : 2;
         if (grp != lastGroup) {
             if (lastGroup != -1) ImGui::Dummy(ImVec2(0, UiPx(8.0f)));
@@ -13278,7 +13279,7 @@ static void ForgetPlayLibrary() { g_playWebScanned = false; g_playInstalled.clea
 static std::vector<okay::launcherlayout::PlayGame> PlayLibrary(const std::vector<fs::path>& scenes) {
     if (!g_playWebScanned || g_webNeedRescan) { g_playWebGames = FindWebGames(); g_playWebScanned = true; g_webNeedRescan = false; g_webGameCount = (int)g_playWebGames.size(); }
     LoadPlaytime();
-    std::map<std::string, long> secsByKey;
+    std::map<std::string, std::int64_t> secsByKey;
     for (const auto& e : g_playtime) secsByKey[e.key] = e.seconds;
     auto installed = [](const std::string& path) {
         auto ins = g_playInstalled.find(path);
@@ -13809,7 +13810,7 @@ int main(int argc, char** argv) {
         {
             static int lastReqSeen = -1;
             if (account.IsLoggedIn()) {
-                bool apply = false; int fr = 0, unread = 0; long newest = 0;
+                bool apply = false; int fr = 0, unread = 0; std::int64_t newest = 0;
                 std::vector<PolledDm> newDms;
                 std::vector<PolledChatEvent> chatEv;
                 if (g_pollMutex) {
@@ -16535,7 +16536,7 @@ int main(int argc, char** argv) {
                         ImGui::Dummy(ImVec2(0, 0));
                     }
                     if (!order.empty()) {
-                        long launches = 0; long secs = 0;
+                        std::int64_t launches = 0; std::int64_t secs = 0;
                         for (const PL::PlayGame& g : games) { launches += g.plays; secs += g.seconds; }
                         std::string foot = std::to_string(order.size()) + (order.size() == 1 ? " game" : " games") + (needle.empty() ? "" : " matching");
                         if (launches > 0) foot += kDot + std::to_string(launches) + (launches == 1 ? " launch" : " launches") + " in all";
@@ -18637,8 +18638,8 @@ int main(int argc, char** argv) {
                 achShow = LoadLocalShowcase();
                 if (!kAchDemo) achs = okay::Achievements::All();
                 else if (achs.empty()) {
-                    const long t0 = (long)std::time(nullptr), day = 86400;
-                    auto a = [&](const char* id, const char* lb, long ago) { okay::Achievement x; x.id = id; x.label = lb; x.when = t0 - ago;
+                    const std::int64_t t0 = (std::int64_t)std::time(nullptr), day = 86400;
+                    auto a = [&](const char* id, const char* lb, std::int64_t ago) { okay::Achievement x; x.id = id; x.label = lb; x.when = t0 - ago;
                         x.points = (int)(std::hash<std::string>{}(id) % 4) == 0 ? 50 : (std::hash<std::string>{}(id) % 3 == 0 ? 25 : 10); achs.push_back(x); };
                     a("first_win", "First Victory", 120 * day); a("coin_hoarder", "Coin Hoarder", 60 * day);
                     a("speed_demon", "Speed Demon", 20 * day); a("night_owl", "Night Owl", 9 * day);
@@ -18650,14 +18651,14 @@ int main(int argc, char** argv) {
             const ImU32 cText = ImGui::GetColorU32(ImGuiCol_Text), cDim = ImGui::GetColorU32(ImGuiCol_TextDisabled);
             const ImVec4 accLt = okaytheme::AccentText(kAccent);
             const ImU32 gold = okaytheme::WarningFillU32();
-            const long nowT = (long)std::time(nullptr);
+            const std::int64_t nowT = (std::int64_t)std::time(nullptr);
             int monthN = 0; const okay::Achievement* latest = nullptr;
             for (const auto& a : achs) {
                 if (a.when > nowT - 30L * 86400) ++monthN;
                 if (!latest || a.when > latest->when) latest = &a;
             }
             auto showcased = [&](const std::string& id) { return std::find(achShow.ach.begin(), achShow.ach.end(), id) != achShow.ach.end(); };
-            auto dateOf = [](long when) {
+            auto dateOf = [](std::int64_t when) {
                 char b[32] = "";
                 if (when > 0) { std::time_t t = (std::time_t)when; if (std::tm* tm = std::localtime(&t)) std::strftime(b, sizeof(b), "%b %d, %Y", tm); }
                 return std::string(b);
@@ -18934,8 +18935,8 @@ int main(int argc, char** argv) {
                         static bool flSeeded = false;
                         if (!flSeeded) {
                             flSeeded = true;
-                            const long t0 = (long)std::time(nullptr);
-                            auto fe = [&](std::vector<okay::FollowEntry>& v, const char* id, const char* u, const char* d, bool on, long ago) {
+                            const std::int64_t t0 = (std::int64_t)std::time(nullptr);
+                            auto fe = [&](std::vector<okay::FollowEntry>& v, const char* id, const char* u, const char* d, bool on, std::int64_t ago) {
                                 okay::FollowEntry e; e.id = id; e.username = u; e.display = d; e.online = on; e.lastSeen = t0 - ago; v.push_back(e); };
                             fe(flFollowing, "u-maya", "maya", "Maya Chen", true, 0);
                             fe(flFollowing, "u-studio", "pixelforge", "PixelForge Studio", false, 3 * 3600);
@@ -18968,8 +18969,8 @@ int main(int argc, char** argv) {
                     static bool seeded = false;
                     if (!seeded) {
                         seeded = true;
-                        long t0 = (long)std::time(nullptr);
-                        auto mk = [&](long row, const char* id, const char* user, const char* disp, const char* st, bool in, bool on, const char* playing, const char* custom) {
+                        std::int64_t t0 = (std::int64_t)std::time(nullptr);
+                        auto mk = [&](std::int64_t row, const char* id, const char* user, const char* disp, const char* st, bool in, bool on, const char* playing, const char* custom) {
                             okay::Friend f; f.rowId = row; f.id = id; f.username = user; f.display = disp; f.status = st;
                             f.incoming = in; f.online = on; f.playing = playing; f.customStatus = custom; fCache.push_back(f); };
                         mk(1, "u-maya", "maya", "Maya Chen", "accepted", false, true, "Playing Neon Drift", "");
@@ -18982,7 +18983,7 @@ int main(int argc, char** argv) {
                         fCache[3].lastSeen = t0 - 12 * 60; fCache[4].lastSeen = t0 - 3 * 3600 - 600;   // "Last online …"
                         fCache[0].sessionCode = "QX7-42";
                         g_favFriends.insert("u-maya");
-                        auto ev = [&](const char* a, const char* k, const char* d, long ago) { okay::FriendEvent e; e.actor = a; e.kind = k; e.detail = d; e.when = t0 - ago; fFeed.push_back(e); };
+                        auto ev = [&](const char* a, const char* k, const char* d, std::int64_t ago) { okay::FriendEvent e; e.actor = a; e.kind = k; e.detail = d; e.when = t0 - ago; fFeed.push_back(e); };
                         ev("maya", "playing", "Neon Drift", 240); ev("alexr", "publish", "Coin Collector Deluxe", 3600);
                         ev("priya", "achievement", "First Build", 7200); ev("jonas", "online", "", 86400);
                         fCode = "OKAY-7K2F";
@@ -19241,7 +19242,7 @@ int main(int argc, char** argv) {
                     ImGui::Dummy(ImVec2(0, UiPx(8.0f)));
                     // Friends only (never your own events), repeats grouped: "maya played Neon Drift · 3 times this week".
                     const std::string myName = kUiDemoUser ? std::string(kUiDemoUser) : account.CurrentSession().username;
-                    const long nowS = (long)std::time(nullptr);
+                    const std::int64_t nowS = (std::int64_t)std::time(nullptr);
                     const std::vector<okay::FeedLine> lines = okay::GroupFeed(fFeed, kUiDemoUser ? std::string() : account.UserId(), myName, nowS);
                     if (lines.empty()) ImGui::TextDisabled("It's quiet\xE2\x80\xA6 nothing new from friends yet.");
                     int n = 0;
@@ -19531,26 +19532,26 @@ int main(int argc, char** argv) {
             {   // browsing needs no account; Get, Sell, reviews and reports ask to sign in (needSignIn)
             okay::Workshop ws(account);
             static std::vector<okay::WorkshopItem> wCache;
-            static std::map<long, std::pair<long, long>> wRatings;  // itemId -> (starSum, count)
+            static std::map<std::int64_t, std::pair<std::int64_t, std::int64_t>> wRatings;  // itemId -> (starSum, count)
             static std::uint32_t wNextRefresh = 0;
             static bool wShowPublish = false;
             // Reviews popup (one item at a time).
             static bool rvOpen = false;        // request to open the reviews popup
-            static long rvItem = 0;
+            static std::int64_t rvItem = 0;
             static std::string rvTitle, rvErr;
             static std::string rvDesc, rvMeta;
-            static long dvReviewsFor = 0;                       // the item page's reviews (loaded when it opens)
+            static std::int64_t dvReviewsFor = 0;                       // the item page's reviews (loaded when it opens)
             static std::vector<okay::WorkshopReview> dvReviews;   // the listing's full description and "Game  ·  by maya", shown over its reviews
             static std::vector<okay::WorkshopReview> rvList;
             static int  rvStars = 5;
             static char rvBody[400] = "";
             // Download-safety confirm (community downloads are untrusted).
             static bool getConfirmOpen = false;
-            static long getId = 0, getDl = 0;
+            static std::int64_t getId = 0, getDl = 0;
             static std::string getUrl, getTitle, getAuthor, getKind;
             // Edit-my-item popup.
             static bool edOpen = false;
-            static long edId = 0;
+            static std::int64_t edId = 0;
             static int  edKind = 0;
             static char edTitle[128] = "", edUrl[256] = "", edDesc[512] = "";
             static std::string edErr;
@@ -19749,11 +19750,11 @@ int main(int argc, char** argv) {
             } else {
                 auto mlo = [](std::string s){ for (char& c : s) c = (char)std::tolower((unsigned char)c); return s; };
                 mq.needle = mlo(wSearch);
-                auto avgOf = [&](long id)->float {
+                auto avgOf = [&](std::int64_t id)->float {
                     auto it = wRatings.find(id);
                     return (it != wRatings.end() && it->second.second > 0) ? (float)it->second.first / (float)it->second.second : 0.0f;
                 };
-                auto rateCount = [&](long id)->long { auto it = wRatings.find(id); return it != wRatings.end() ? it->second.second : 0; };
+                auto rateCount = [&](std::int64_t id)->std::int64_t { auto it = wRatings.find(id); return it != wRatings.end() ? it->second.second : 0; };
                 const ImU32 cText = ImGui::GetColorU32(ImGuiCol_Text), cDim = ImGui::GetColorU32(ImGuiCol_TextDisabled);
                 const float lh = ImGui::GetTextLineHeight();
                 auto openReviews = [&](const okay::WorkshopItem& w) {
@@ -20065,7 +20066,7 @@ int main(int argc, char** argv) {
                         const float sx = p.x + ks.x + UiPx(28.0f);
                         const float s5 = DrawStars(dl, ImVec2(sx, p.y + (lh + UiPx(6.0f) - UiPx(12.0f)) * 0.5f), UiPx(12.0f), avgOf(w.id), okaytheme::WarningFillU32(), okaytheme::Ink(46));
                         char rt[64];
-                        if (rateCount(w.id) > 0) std::snprintf(rt, sizeof(rt), "%.1f (%ld)  \xC2\xB7  %s downloads", avgOf(w.id), rateCount(w.id), PL::ShortCount(w.downloads).c_str());
+                        if (rateCount(w.id) > 0) std::snprintf(rt, sizeof(rt), "%.1f (%" PRId64 ")  \xC2\xB7  %s downloads", avgOf(w.id), rateCount(w.id), PL::ShortCount(w.downloads).c_str());
                         else std::snprintf(rt, sizeof(rt), "No ratings yet  \xC2\xB7  %s downloads", PL::ShortCount(w.downloads).c_str());
                         dl->AddText(ImVec2(sx + s5 + UiPx(8.0f), p.y + UiPx(3.0f)), cDim, rt);
                         ImGui::Dummy(ImVec2(D.info.w, lh + UiPx(10.0f)));
@@ -20360,7 +20361,7 @@ int main(int argc, char** argv) {
                 }
                 ImGui::Dummy(ImVec2(0, 2));
                 // Aggregate for this item.
-                long sum = 0, cnt = 0;
+                std::int64_t sum = 0, cnt = 0;
                 auto rit = wRatings.find(rvItem);
                 if (rit != wRatings.end()) { sum = rit->second.first; cnt = rit->second.second; }
                 float avg = cnt > 0 ? (float)sum / (float)cnt : 0.0f;
@@ -20368,7 +20369,7 @@ int main(int argc, char** argv) {
                 float aw = DrawStars(ImGui::GetWindowDrawList(), ap, 13.0f, avg,
                                      okaytheme::WarningFillU32(), okaytheme::Ink(46));
                 ImGui::Dummy(ImVec2(aw, 17)); ImGui::SameLine(0, 8);
-                if (cnt > 0) ImGui::TextDisabled("%.1f out of 5  -  %ld review%s", avg, cnt, cnt==1?"":"s");
+                if (cnt > 0) ImGui::TextDisabled("%.1f out of 5  -  %" PRId64 " review%s", avg, cnt, cnt==1?"":"s");
                 else         ImGui::TextDisabled("No reviews yet");
                 ImGui::Separator();
 
@@ -20442,36 +20443,36 @@ int main(int argc, char** argv) {
                 static std::vector<okay::Channel> svChannels;
                 static std::vector<okay::ChannelMessage> svMsgs;
                 static std::vector<okay::ServerMember> svMembers;
-                static long svSel = 0, svChan = 0;
+                static std::int64_t svSel = 0, svChan = 0;
                 static std::string svSelName, svErr;
                 static char svNew[64] = "", svJoin[24] = "", svMsg[800] = "", svNewChan[40] = "";
                 static std::uint32_t svNextList = 0, svNextChan = 0, svNextMsg = 0, svNextMem = 0;
                 // Owner-management state.
-                static long svRenChanId = 0;             // channel being renamed (0 = none)
+                static std::int64_t svRenChanId = 0;             // channel being renamed (0 = none)
                 static char svRenChanBuf[64] = "", svRenSrvBuf[64] = "";
                 static bool svSettingsOpen = false, svRenChanOpen = false;
                 static bool svShowMembers = true, svAddOpen = false, svAddChan = false, svFocus = false;
-                static std::map<long,long> svLikes; static std::map<long,bool> svMyLikes; static long svEditId = 0;
-                static long svReplyTo = 0, svThreadRoot = 0;       // replying to / thread panel open on
+                static std::map<std::int64_t,std::int64_t> svLikes; static std::map<std::int64_t,bool> svMyLikes; static std::int64_t svEditId = 0;
+                static std::int64_t svReplyTo = 0, svThreadRoot = 0;       // replying to / thread panel open on
                 static std::string svEditTag;                       // reply/thread tag kept when editing
                 static char svThreadMsg[800] = ""; static bool svThreadFocus = false;
                 // Browser-style tabs: one per opened channel, across servers.
-                struct SvTab { long sel = 0, chan = 0; std::string chanName, srvName; };
+                struct SvTab { std::int64_t sel = 0, chan = 0; std::string chanName, srvName; };
                 static std::vector<SvTab> svTabs;
-                static long svTabSkipSel = 0, svTabSkipChan = 0;   // last tab was closed: don't re-add this view
+                static std::int64_t svTabSkipSel = 0, svTabSkipChan = 0;   // last tab was closed: don't re-add this view
                 std::uint32_t now = okay::platform::TicksMs32();
                 if (kSvDemo) {
                     static bool seeded = false;
                     if (!seeded) {
                         seeded = true;
-                        long t0 = (long)std::time(nullptr);
+                        std::int64_t t0 = (std::int64_t)std::time(nullptr);
                         svList = {{1, "Game Jam Crew", "JAM-2026", "me"}, {2, "Pixel Artists", "PIX-88", "x"}, {3, "OkaySpace Devs", "OKAY-1", "x"}};
                         svChannels = {{11, "general"}, {12, "game-jam"}, {13, "showcase"}, {14, "help"}};
                         auto mem = [&](const char* n, const char* role, bool on) { okay::ServerMember m; m.name = n; m.role = role; m.online = on; svMembers.push_back(m); };
                         mem("kingimann", "owner", true); mem("maya", "member", true); mem("alexr", "member", true);
                         mem("priya", "member", false); mem("jonas", "member", false);
                         svMembers[3].lastSeen = t0 - 47 * 60; svMembers[4].lastSeen = t0 - 2 * 86400;
-                        auto msg = [&](long id, const char* a, const char* b, long ago, long likes) {
+                        auto msg = [&](std::int64_t id, const char* a, const char* b, std::int64_t ago, std::int64_t likes) {
                             okay::ChannelMessage m; m.id = id; m.author = a; m.body = b; m.when = t0 - ago; svMsgs.push_back(m); if (likes) svLikes[id] = likes; };
                         msg(1, "maya", "Morning! Theme for the jam just dropped: orbit", 5400, 3);
                         msg(2, "maya", "I'm thinking a tiny planet hopper, anyone want to team up?", 5340, 0);
@@ -20789,7 +20790,7 @@ int main(int argc, char** argv) {
                         svThreadRoot = 0;   // root scrolled out / deleted / switched channel
                     const bool showMem = (svShowMembers || svThreadRoot) && (availW - leftUsed) > (svThreadRoot ? 520.0f : 620.0f);
                     const float memW = showMem ? (svThreadRoot ? 300.0f : 210.0f) : 0.0f;
-                    auto svToggleLike = [&](long id) {   // instant; saved in the background
+                    auto svToggleLike = [&](std::int64_t id) {   // instant; saved in the background
                         const bool liked = svMyLikes.count(id) != 0;
                         if (liked) { svMyLikes.erase(id); if (svLikes[id] > 0) --svLikes[id]; }
                         else { svMyLikes[id] = true; ++svLikes[id]; }
@@ -20931,21 +20932,21 @@ int main(int argc, char** argv) {
                         // Inline per-message actions: like + count, "(edited)", and an
                         // Edit affordance on my own messages (loads it into the box).
                         // Thread stats per root, and quick lookup for reply quotes.
-                        std::map<long, const okay::ChannelMessage*> svById;
+                        std::map<std::int64_t, const okay::ChannelMessage*> svById;
                         for (const auto& x : svMsgs) svById[x.id] = &x;
-                        std::map<long, int> threadN; std::map<long, long> threadLast;
+                        std::map<std::int64_t, int> threadN; std::map<std::int64_t, std::int64_t> threadLast;
                         for (const auto& x : svMsgs) {
                             SvBody pb = ParseSvBody(x.body);
                             if (pb.kind == 2 && svById.count(pb.ref)) { ++threadN[pb.ref]; threadLast[pb.ref] = std::max(threadLast[pb.ref], x.when); }
                         }
                         auto msgActions = [&](const okay::ChannelMessage& m) {
-                            long lc = svLikes.count(m.id) ? svLikes[m.id] : 0;
+                            std::int64_t lc = svLikes.count(m.id) ? svLikes[m.id] : 0;
                             bool liked = svMyLikes.count(m.id) != 0;
                             ImGui::PushID((int)m.id);
                             bool any = false;
                             if (lc > 0 || liked) {   // like pill (tap to toggle) once someone liked it
                                 ImVec2 hp2 = ImGui::GetCursorScreenPos();
-                                const std::string cnt = std::to_string(std::max(1L, lc));
+                                const std::string cnt = std::to_string(std::max<std::int64_t>(1, lc));
                                 const float pw = 26.0f + ImGui::CalcTextSize(cnt.c_str()).x;
                                 if (ImGui::InvisibleButton("likepill", ImVec2(pw, 20))) svToggleLike(m.id);
                                 const bool ph = ImGui::IsItemHovered();
@@ -21016,7 +21017,7 @@ int main(int argc, char** argv) {
                                               + (svMention.empty() ? 0.0f : ImGui::GetFrameHeightWithSpacing());
                         ImGui::BeginChild("##svscroll", ImVec2(0, ImGui::GetContentRegionAvail().y - composerH), false);
                         static int svLastShown = -1;
-                        std::string prevAuthor; bool firstMsg = true; long prevDay = 0, prevWhen = 0;
+                        std::string prevAuthor; bool firstMsg = true; std::int64_t prevDay = 0, prevWhen = 0;
                         {   // channel intro at the top of the history (Discord-style "start of #channel")
                             ImGui::Dummy(ImVec2(0, 6));
                             ImVec2 ip = ImGui::GetCursorScreenPos();
@@ -21112,7 +21113,7 @@ int main(int argc, char** argv) {
                             const okay::ChannelMessage* quoted = pb.kind == 1 && svById.count(pb.ref) ? svById[pb.ref] : nullptr;
                             std::string who = m.author.empty() ? "unknown" : m.author;
                             const bool mine = !svMe.empty() && who == svMe;
-                            long day = DayKey(m.when);
+                            std::int64_t day = DayKey(m.when);
                             if (day != 0 && day != prevDay) { ChatDateSeparator(m.when); prevDay = day; prevAuthor.clear(); }
                             char w[24] = ""; if (m.when > 0) { std::time_t tt=(std::time_t)m.when; std::tm* tm=std::localtime(&tt); if(tm) std::strftime(w,sizeof(w),"%H:%M",tm); }
                             std::string meta = w; if (m.edited) meta += " \xC2\xB7 edited";
@@ -21142,7 +21143,7 @@ int main(int argc, char** argv) {
                         ImGui::Dummy(ImVec2(0, 0));
                         {   // My posts still on their way: same row layout, dimmed, with a clock
                             // while sending and Retry / Discard if the post failed.
-                            const std::vector<OutMsg> pend = OutboxForChannel(svChan, [&](const std::string& body, long when) {
+                            const std::vector<OutMsg> pend = OutboxForChannel(svChan, [&](const std::string& body, std::int64_t when) {
                                 for (auto it = svMsgs.rbegin(); it != svMsgs.rend(); ++it)
                                     if (it->author == svMe && it->body == body && (it->when == 0 || it->when >= when - 120)) return true;
                                 return false;
@@ -21235,8 +21236,8 @@ int main(int argc, char** argv) {
                                 svEditId = 0; svMsg[0] = '\0'; svEditTag.clear();
                             }
                             else if (kSvDemo && !std::getenv("OKAY_CHAT_DEMO_OUTBOX")) {   // demo: local echo
-                                okay::ChannelMessage em; em.id = 900000 + (long)svMsgs.size(); em.author = svMe;
-                                em.body = SvTag(1, svReplyTo) + svMsg; em.when = (long)std::time(nullptr);
+                                okay::ChannelMessage em; em.id = 900000 + (std::int64_t)svMsgs.size(); em.author = svMe;
+                                em.body = SvTag(1, svReplyTo) + svMsg; em.when = (std::int64_t)std::time(nullptr);
                                 svMsgs.push_back(em); svMsg[0] = '\0'; svReplyTo = 0;
                             } else {   // instant: shows as a pending row now, posts off-thread
                                 OutboxSendChannel(svChan, SvTag(1, svReplyTo) + ExpandCustomEmoji(svMsg)); svMsg[0] = '\0'; svReplyTo = 0;
@@ -21287,7 +21288,7 @@ int main(int argc, char** argv) {
                                 if (m.when > 0) { ImGui::SameLine(0, 6); ImGui::TextDisabled("%s", RelTime(m.when).c_str()); }
                                 RenderChatAny(text, ImGui::GetContentRegionAvail().x, false);
                                 if (m.id > 0) {   // like pill / heart
-                                    const bool liked = svMyLikes.count(m.id) != 0; const long lc = svLikes.count(m.id) ? svLikes[m.id] : 0;
+                                    const bool liked = svMyLikes.count(m.id) != 0; const std::int64_t lc = svLikes.count(m.id) ? svLikes[m.id] : 0;
                                     ImGui::PushID((int)m.id);
                                     ImVec2 lp = ImGui::GetCursorScreenPos();
                                     if (ImGui::InvisibleButton("tl", ImVec2(lc > 0 ? 40.0f : 20.0f, 18))) svToggleLike(m.id);
@@ -21317,7 +21318,7 @@ int main(int argc, char** argv) {
                                     if (pb.kind == 2 && pb.ref == svThreadRoot) thrRow(x, pb.text, 1.0f);
                                 }
                                 const std::string tag = SvTag(2, svThreadRoot);
-                                for (const auto& o : OutboxForChannel(svChan, [&](const std::string& body, long when) {
+                                for (const auto& o : OutboxForChannel(svChan, [&](const std::string& body, std::int64_t when) {
                                          for (auto it = svMsgs.rbegin(); it != svMsgs.rend(); ++it)
                                              if (it->author == svMe && it->body == body && (it->when == 0 || it->when >= when - 120)) return true;
                                          return false; })) {
@@ -21348,7 +21349,7 @@ int main(int argc, char** argv) {
                             if (tsend && svThreadMsg[0] && root) {
                                 const std::string body = SvTag(2, svThreadRoot) + ExpandCustomEmoji(svThreadMsg);
                                 if (kSvDemo && !std::getenv("OKAY_CHAT_DEMO_OUTBOX")) {
-                                    okay::ChannelMessage em; em.id = 900000 + (long)svMsgs.size(); em.author = svMe; em.body = body; em.when = (long)std::time(nullptr);
+                                    okay::ChannelMessage em; em.id = 900000 + (std::int64_t)svMsgs.size(); em.author = svMe; em.body = body; em.when = (std::int64_t)std::time(nullptr);
                                     svMsgs.push_back(em);
                                 } else OutboxSendChannel(svChan, body);
                                 svThreadMsg[0] = '\0'; svThreadFocus = true;
@@ -21518,11 +21519,11 @@ int main(int argc, char** argv) {
             okay::Forums fo(account);
             static std::vector<okay::ForumThread> ftCache;
             static std::vector<okay::ForumPost> fpCache;
-            static std::map<long,long> thScores, poScores;
-            static std::map<long,int>  thMy, poMy, thComments;
-            static long   openThread = 0;
+            static std::map<std::int64_t,std::int64_t> thScores, poScores;
+            static std::map<std::int64_t,int>  thMy, poMy, thComments;
+            static std::int64_t   openThread = 0;
             static std::string openTitle, openAuthor, openBody, openCat, foErr;
-            static long openWhen = 0;
+            static std::int64_t openWhen = 0;
             static char newThread[160] = "", newBody[800] = "", newCat[48] = "", replyBuf[600] = "", foSearch[64] = "";
             static int  foSort = 0;      // 0 Hot, 1 New, 2 Top
             static bool foShowNew = false, foReplyFocus = false;
@@ -21530,9 +21531,9 @@ int main(int argc, char** argv) {
             static std::uint32_t foNext = 0, fpNext = 0;
             static std::vector<okay::ForumSection> foSections;   // o/slug communities
             static bool foSecSup = false, foStaff = false;
-            static long foSection = 0;                // open section (0 = everything)
-            static long openSection = 0; static bool openPinned = false, openLocked = false;
-            static long foNewSection = -1;            // section picked in the composer (-1 = follow foSection)
+            static std::int64_t foSection = 0;                // open section (0 = everything)
+            static std::int64_t openSection = 0; static bool openPinned = false, openLocked = false;
+            static std::int64_t foNewSection = -1;            // section picked in the composer (-1 = follow foSection)
             static bool foCreateOpen = false, foAdminOpen = false, foStaffOpen = false;
             static std::vector<okay::ForumMember> foAdmMembers; static std::vector<okay::ForumBan> foAdmBans;
             std::uint32_t tnow = okay::platform::TicksMs32();
@@ -21543,8 +21544,8 @@ int main(int argc, char** argv) {
                 static bool seeded = false;
                 if (!seeded) {
                     seeded = true;
-                    const long t0 = (long)std::time(nullptr);
-                    auto th = [&](long id, const char* title, const char* au, const char* cat, const char* body, long ago, long score, int comments) {
+                    const std::int64_t t0 = (std::int64_t)std::time(nullptr);
+                    auto th = [&](std::int64_t id, const char* title, const char* au, const char* cat, const char* body, std::int64_t ago, std::int64_t score, int comments) {
                         okay::ForumThread t; t.id = id; t.title = title; t.author = au; t.category = cat; t.body = body; t.when = t0 - ago;
                         ftCache.push_back(t); thScores[id] = score; thComments[id] = comments; };
                     th(1, "Show off your jam games!", "maya", "showcase", "Post a screenshot and a link. Planet hoppers especially welcome.", 3600, 42, 12);
@@ -21553,7 +21554,7 @@ int main(int argc, char** argv) {
                     th(4, "Feature idea: tilemap auto-tiling", "jonas", "ideas", "", 3 * 86400, 9, 3);
                     th(5, "Weekly jam #12: theme is ORBIT", "kingimann", "events", "48 hours, any engine feature goes. Submit by Sunday night.", 5 * 3600, 56, 21);
                     thMy[5] = 1; thMy[1] = 1;
-                    auto sec = [&](long id, const char* slug, const char* name, const char* desc, int color, long members, long threads, const char* role) {
+                    auto sec = [&](std::int64_t id, const char* slug, const char* name, const char* desc, int color, std::int64_t members, std::int64_t threads, const char* role) {
                         okay::ForumSection x; x.id = id; x.slug = slug; x.name = name; x.description = desc; x.color = color;
                         x.members = members; x.threads = threads; x.myRole = role; foSections.push_back(x); };
                     sec(1, "gamejams", "Game Jams", "Weekly jams, themes and submissions. Ship something small!", 2, 1240, 2, "admin");
@@ -21568,20 +21569,20 @@ int main(int argc, char** argv) {
                     }
                     for (auto& t : ftCache) if (t.id == 5) t.pinned = true;
                     for (auto& t : ftCache) if (t.id == 4) t.locked = true;
-                    if (const char* fs2 = std::getenv("OKAY_UI_DEMO_SECTION")) foSection = std::atol(fs2);
+                    if (const char* fs2 = std::getenv("OKAY_UI_DEMO_SECTION")) foSection = std::atoll(fs2);
                     if (std::getenv("OKAY_UI_DEMO_FOADMIN")) {
                         foAdminOpen = true;
                         foAdmMembers = {{"u1", "kingimann", "admin", t0 - 90 * 86400}, {"u2", "maya", "moderator", t0 - 60 * 86400},
                                         {"u3", "alexr", "member", t0 - 20 * 86400}, {"u4", "priya", "member", t0 - 5 * 86400}};
                         foAdmBans = {{"u9", "spambot42", "Posting ads", t0 - 2 * 86400}};
                     }
-                    auto po = [&](long id, const char* au, const char* body, long ago, long score) {
+                    auto po = [&](std::int64_t id, const char* au, const char* body, std::int64_t ago, std::int64_t score) {
                         okay::ForumPost p; p.id = id; p.author = au; p.body = body; p.when = t0 - ago; fpCache.push_back(p); poScores[id] = score; };
                     po(101, "priya", "Use the Camera Follow component and set damping to ~0.15. Way smoother.", 6500, 9);
                     po(102, "alexr", "That fixed it, thank you!! \xF0\x9F\x99\x8F", 6200, 3);
                     po(103, "maya", "Also turn on pixel snapping if your sprites shimmer.", 5000, 5);
                     if (const char* ot = std::getenv("OKAY_UI_DEMO_THREAD")) {
-                        long id = std::atol(ot);
+                        std::int64_t id = std::atoll(ot);
                         for (const auto& t : ftCache) if (t.id == id) { openThread = t.id; openTitle = t.title; openAuthor = t.author; openBody = t.body; openCat = t.category; openWhen = t.when; }
                     }
                 }
@@ -21612,8 +21613,8 @@ int main(int argc, char** argv) {
             // direction clears the vote. Updates the caches OPTIMISTICALLY and fires
             // the POST on a background thread, so a click never stalls the frame.
             // horizontal = compact inline widget for comments.
-            auto voteWidget = [&](const char* kind, long id, std::map<long,long>& scores, std::map<long,int>& myVotes, bool horizontal) {
-                const long baseScore = scores.count(id) ? scores[id] : 0L;
+            auto voteWidget = [&](const char* kind, std::int64_t id, std::map<std::int64_t,std::int64_t>& scores, std::map<std::int64_t,int>& myVotes, bool horizontal) {
+                const std::int64_t baseScore = scores.count(id) ? scores[id] : 0L;
                 const int  myVote    = myVotes.count(id) ? myVotes[id] : 0;
                 auto apply = [&](int nv) {
                     scores[id] = baseScore + (nv - myVote);
@@ -21625,7 +21626,7 @@ int main(int argc, char** argv) {
                 const ImU32 upC = okaytheme::WarningFillU32(), dnC = okaytheme::U32(kAccent);
                 ImVec2 p = ImGui::GetCursorScreenPos();
                 const float b = 24.0f;
-                char sc[16]; std::snprintf(sc, sizeof(sc), "%ld", scores.count(id) ? scores[id] : baseScore);
+                char sc[16]; std::snprintf(sc, sizeof(sc), "%" PRId64, scores.count(id) ? scores[id] : baseScore);
                 const ImVec2 ss = ImGui::CalcTextSize(sc);
                 const ImU32 scCol = myVote == 1 ? upC : myVote == -1 ? dnC : cText;
                 auto arrow = [&](const char* bid, ImVec2 at, bool up, bool on, ImU32 col) {
@@ -21672,12 +21673,12 @@ int main(int argc, char** argv) {
 
             // ---- Sections (o/slug, Reddit-style; docs/sql/forum_sections.sql) ----
             const int nSecColors = (int)(sizeof(kAccentPresets) / sizeof(kAccentPresets[0]));
-            auto sectionById = [&](long id) -> const okay::ForumSection* {
+            auto sectionById = [&](std::int64_t id) -> const okay::ForumSection* {
                 for (const auto& x : foSections) if (x.id == id) return &x;
                 return nullptr;
             };
             auto sectionColor = [&](const okay::ForumSection& x) { return kAccentPresets[std::clamp(x.color, 0, nSecColors - 1)].col; };
-            auto canModerate = [&](long sectionId) {
+            auto canModerate = [&](std::int64_t sectionId) {
                 if (foStaff) return true;
                 const okay::ForumSection* sx = sectionById(sectionId);
                 return sx && (sx->myRole == "admin" || sx->myRole == "moderator");
@@ -21708,9 +21709,9 @@ int main(int argc, char** argv) {
                 const ImVec2 is = ImGui::GetFont()->CalcTextSizeA(fs, FLT_MAX, 0.0f, ini);
                 d->AddText(ImGui::GetFont(), fs, ImVec2(c.x - is.x * 0.5f, c.y - is.y * 0.5f), IM_COL32_WHITE, ini);
             };
-            static std::map<long, long> foSecSeen;   // section -> its newest post when you last opened it (this run): newer ones get a dot
-            auto newestIn = [&](long sid) { long t = 0; for (const auto& th : ftCache) if (th.sectionId == sid) t = std::max(t, th.when); return t; };
-            auto openSectionPage = [&](long id) { foSection = id; foCat.clear(); foNewSection = -1; foSecSeen[id] = newestIn(id); };
+            static std::map<std::int64_t, std::int64_t> foSecSeen;   // section -> its newest post when you last opened it (this run): newer ones get a dot
+            auto newestIn = [&](std::int64_t sid) { std::int64_t t = 0; for (const auto& th : ftCache) if (th.sectionId == sid) t = std::max(t, th.when); return t; };
+            auto openSectionPage = [&](std::int64_t id) { foSection = id; foCat.clear(); foNewSection = -1; foSecSeen[id] = newestIn(id); };
             // Left rail: Home, joined sections, all sections, create. It folds away (g_foSectionsFolded, PanelToggle, Ctrl+B) and opens
             // over the list on a narrow page (okay::launcherlayout::LayoutSidePanel).
             bool foRailToggle = TakePanelShortcut();
@@ -21815,7 +21816,7 @@ int main(int argc, char** argv) {
                 ImGui::SetWindowFontScale(1.25f);
                 d->AddText(ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(p.x + 80, p.y + 40), cText, x->name.c_str());
                 ImGui::SetWindowFontScale(1.0f);
-                char meta[96]; std::snprintf(meta, sizeof(meta), "o/%s  \xC2\xB7  %ld members  \xC2\xB7  %ld posts", x->slug.c_str(), x->members, x->threads);
+                char meta[96]; std::snprintf(meta, sizeof(meta), "o/%s  \xC2\xB7  %" PRId64 " members  \xC2\xB7  %" PRId64 " posts", x->slug.c_str(), x->members, x->threads);
                 d->AddText(ImVec2(p.x + 80, p.y + 66), cDim, meta);
                 if (!x->description.empty()) d->AddText(ImVec2(p.x + 80, p.y + 84), okaytheme::TextU32(), FitText(x->description, w - 340).c_str());
                 // Buttons (right).
@@ -21884,7 +21885,7 @@ int main(int argc, char** argv) {
                     ImGui::BeginDisabled(!ok);
                     if (PrimaryButton("Create", ImVec2(okl::FitButtonW("Create", okl::UiPx(110.0f)), okl::UiPx(32.0f)))) {
                         if (!kFoDemo) FireForumAction(new FoAction{5, "", 0, col, slug, nm, desc});
-                        else { okay::ForumSection x; x.id = 50 + (long)foSections.size(); x.slug = slug; x.name = nm; x.description = desc; x.color = col; x.members = 1; x.myRole = "admin"; foSections.push_back(x); foSection = x.id; }
+                        else { okay::ForumSection x; x.id = 50 + (std::int64_t)foSections.size(); x.slug = slug; x.name = nm; x.description = desc; x.color = col; x.members = 1; x.myRole = "admin"; foSections.push_back(x); foSection = x.id; }
                         nm[0] = slug[0] = desc[0] = '\0'; slugEdited = false; foNext = tnow + 1500;
                         ImGui::CloseCurrentPopup();
                     }
@@ -21911,7 +21912,7 @@ int main(int argc, char** argv) {
                                 ImGui::SameLine();
                                 if (ImGui::Button("Make moderator") && addMod[0]) {
                                     if (!kFoDemo) FireForumAction(new FoAction{16, "", ax->id, 0, addMod, "", ""});
-                                    else foAdmMembers.push_back({"new", addMod, "moderator", (long)std::time(nullptr)});
+                                    else foAdmMembers.push_back({"new", addMod, "moderator", (std::int64_t)std::time(nullptr)});
                                     addMod[0] = '\0';
                                 }
                             }
@@ -21934,7 +21935,7 @@ int main(int argc, char** argv) {
                                     ImGui::SameLine();
                                     if (ImGui::SmallButton("Ban")) {
                                         if (!kFoDemo) FireForumAction(new FoAction{14, "", ax->id, 0, m.uid, "Banned by a moderator", m.name});
-                                        else foAdmBans.push_back({m.uid, m.name, "Banned by a moderator", (long)std::time(nullptr)});
+                                        else foAdmBans.push_back({m.uid, m.name, "Banned by a moderator", (std::int64_t)std::time(nullptr)});
                                     }
                                 }
                                 ImGui::PopID();
@@ -21950,7 +21951,7 @@ int main(int argc, char** argv) {
                             ImGui::SameLine();
                             if (ImGui::Button("Ban") && banUser[0]) {
                                 if (!kFoDemo) FireForumAction(new FoAction{14, "", ax->id, 0, banUser, banWhy, banUser});
-                                else foAdmBans.push_back({"x", banUser, banWhy, (long)std::time(nullptr)});
+                                else foAdmBans.push_back({"x", banUser, banWhy, (std::int64_t)std::time(nullptr)});
                                 banUser[0] = banWhy[0] = '\0';
                             }
                             ImGui::Separator();
@@ -21972,7 +21973,7 @@ int main(int argc, char** argv) {
                             ImGui::EndTabItem();
                         }
                         if (isAdmin && ImGui::BeginTabItem("Settings")) {
-                            static long editing = 0; static char desc[300] = "", rules[2000] = ""; static int col = 0;
+                            static std::int64_t editing = 0; static char desc[300] = "", rules[2000] = ""; static int col = 0;
                             if (editing != ax->id) {
                                 editing = ax->id; col = ax->color;
                                 std::snprintf(desc, sizeof(desc), "%s", ax->description.c_str());
@@ -22005,7 +22006,7 @@ int main(int argc, char** argv) {
                                 ImGui::TextUnformatted("Delete this section and every post in it?");
                                 if (ImGui::Button("Delete", ImVec2(okl::FitButtonW("Delete", okl::UiPx(100.0f)), 0))) {
                                     if (!kFoDemo) FireForumAction(new FoAction{7, "", ax->id, 0, "", "", ""});
-                                    const long gone = ax->id;
+                                    const std::int64_t gone = ax->id;
                                     foSections.erase(std::remove_if(foSections.begin(), foSections.end(), [&](const okay::ForumSection& y) { return y.id == gone; }), foSections.end());
                                     foSection = 0; ImGui::CloseCurrentPopup();
                                 }
@@ -22090,7 +22091,7 @@ int main(int argc, char** argv) {
                             it.fill = ImGui::GetColorU32(sectionColor(x));
                             it.selected = foSection == x.id;
                             {   // new posts since you last opened it (first sight: remembered, no dot)
-                                const long newest = newestIn(x.id);
+                                const std::int64_t newest = newestIn(x.id);
                                 auto seen = foSecSeen.find(x.id);
                                 if (seen == foSecSeen.end()) foSecSeen[x.id] = newest;
                                 else it.dot = foSection != x.id && newest > seen->second;
@@ -22197,7 +22198,7 @@ int main(int argc, char** argv) {
                         ImGui::SetNextItemWidth(-1);
                         ImGui::InputTextWithHint("##nt", "Title", newThread, sizeof(newThread));
                         if (foSecSup) {   // where it goes
-                            const long cur = foNewSection >= 0 ? foNewSection : foSection;
+                            const std::int64_t cur = foNewSection >= 0 ? foNewSection : foSection;
                             std::string lbl = "General";
                             for (const auto& x : foSections) if (x.id == cur) lbl = "o/" + x.slug;
                             ImGui::SetNextItemWidth(200);
@@ -22222,10 +22223,10 @@ int main(int argc, char** argv) {
                         ImGui::BeginDisabled(!newThread[0]);
                         if (PrimaryButton("Post", ImVec2(okl::FitButtonW("Post", okl::UiPx(110.0f)), okl::UiPx(32.0f)))) {
                             // Fire the post off-thread; optimistically close the form.
-                            const long toSec = foNewSection >= 0 ? foNewSection : foSection;
+                            const std::int64_t toSec = foNewSection >= 0 ? foNewSection : foSection;
                             if (!kFoDemo) FireForumAction(new FoAction{2, "", toSec, 0, newThread, newBody, newCat});
-                            else { okay::ForumThread t; t.id = 900 + (long)ftCache.size(); t.title = newThread; t.body = newBody; t.category = newCat;
-                                   t.author = std::getenv("OKAY_UI_DEMO_USER"); t.when = (long)std::time(nullptr); t.sectionId = toSec; ftCache.push_back(t); }
+                            else { okay::ForumThread t; t.id = 900 + (std::int64_t)ftCache.size(); t.title = newThread; t.body = newBody; t.category = newCat;
+                                   t.author = std::getenv("OKAY_UI_DEMO_USER"); t.when = (std::int64_t)std::time(nullptr); t.sectionId = toSec; ftCache.push_back(t); }
                             foNewSection = -1;
                             newThread[0] = newBody[0] = newCat[0] = '\0'; foErr.clear();
                             foShowNew = false; foNext = tnow + 1200;   // refresh shortly after
@@ -22255,12 +22256,12 @@ int main(int argc, char** argv) {
                     if (!q.empty() && lo(t.title + " " + t.body + " " + t.author).find(q) == std::string::npos) continue;
                     order.push_back(&t);
                 }
-                auto scoreOf = [&](long id) { auto it = thScores.find(id); return it != thScores.end() ? it->second : 0L; };
+                auto scoreOf = [&](std::int64_t id) { auto it = thScores.find(id); return it != thScores.end() ? it->second : 0L; };
                 if (foSort == 2)        // Top: highest score
                     std::stable_sort(order.begin(), order.end(), [&](auto a, auto b) { return scoreOf(a->id) > scoreOf(b->id); });
                 else if (foSort == 0)   // Hot: score decays with age (hours)
                     std::stable_sort(order.begin(), order.end(), [&](auto a, auto b) {
-                        const long n = (long)std::time(nullptr);
+                        const std::int64_t n = (std::int64_t)std::time(nullptr);
                         auto hot = [&](const okay::ForumThread* t) { return (scoreOf(t->id) + 1.0) / std::pow((n - t->when) / 3600.0 + 2.0, 1.5); };
                         return hot(a) > hot(b); });
                 else                    // New
@@ -22520,7 +22521,7 @@ int main(int argc, char** argv) {
                     // Post the comment off-thread; clear the box immediately and
                     // refresh the detail shortly after so it appears.
                     if (kFoDemo) {
-                        okay::ForumPost np; np.id = 1000 + (long)fpCache.size(); np.author = me; np.body = replyBuf; np.when = (long)std::time(nullptr); fpCache.push_back(np);
+                        okay::ForumPost np; np.id = 1000 + (std::int64_t)fpCache.size(); np.author = me; np.body = replyBuf; np.when = (std::int64_t)std::time(nullptr); fpCache.push_back(np);
                     } else FireForumAction(new FoAction{1, "", openThread, 0, replyBuf, "", ""});
                     replyBuf[0] = '\0'; foErr.clear(); fpNext = tnow + 1000;
                     foReplyFocus = true;   // keep typing (Enter deactivates a single-line input)
@@ -22659,9 +22660,24 @@ int main(int argc, char** argv) {
         // ---- Footer (pinned to the bottom of the content panel; the welcome screen shows the version itself) ----
         if (gateOpen) {
             float fy = ImGui::GetWindowHeight() - (PageFooterH() - 8.0f);   // the pages leave PageFooterH() free for it
-            if (fy > ImGui::GetCursorPosY()) ImGui::SetCursorPosY(fy);
-            ImGui::Separator();
-            ImGui::TextDisabled("OkaySpace v%s%s", OKAY_ENGINE_VERSION, okay::testbuild::Suffix(OKAY_ENGINE_VERSION).c_str());
+            char footer[96];
+            std::snprintf(footer, sizeof footer, "OkaySpace v%s%s", OKAY_ENGINE_VERSION, okay::testbuild::Suffix(OKAY_ENGINE_VERSION).c_str());
+            if (fy > ImGui::GetCursorPosY()) {
+                // UI round 12 (audit item 44): drawn where it always was, but not laid out. As items, the line and the version took
+                // two item spacings and a text line below fy, 15 px more than the panel had under it at 100%, so every page whose
+                // body fills the panel (Settings, Play, ...) was 15 px too tall: a second scroll bar showed at the window's right edge
+                // and the wheel moved the page's title. Drawn, they take no room, so only the page's own list scrolls.
+                ImDrawList* footDl = ImGui::GetWindowDrawList();
+                const ImVec2 cur = ImGui::GetCursorScreenPos();   // a new line: its x is the panel's content left edge
+                const float top = cur.y - ImGui::GetCursorPosY() + fy;   // fy on screen
+                const float sy = ImGui::GetStyle().ItemSpacing.y, right = cur.x + ImGui::GetContentRegionAvail().x;
+                const float lineY = top + std::floor(sy * 0.5f) + 0.5f;
+                footDl->AddLine(ImVec2(cur.x, lineY), ImVec2(right, lineY), ImGui::GetColorU32(ImGuiCol_Separator), 1.0f);
+                footDl->AddText(ImVec2(cur.x, top + sy * 2.0f), ImGui::GetColorU32(ImGuiCol_TextDisabled), footer);
+            } else {   // a page taller than the panel (it scrolls): the line follows its end, as before
+                ImGui::Separator();
+                ImGui::TextDisabled("%s", footer);
+            }
         }
 
         ImGui::EndChild();

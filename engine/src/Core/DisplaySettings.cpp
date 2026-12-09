@@ -57,15 +57,16 @@ const DisplayResolution kStandard[] = {
 // Shadows: soft shadows (widening with the gap to the caster) from Medium, contact shadows from High (they need the detailed
 // corner shading, which starts there), the shadow cache at every level (the same picture, less drawing).
 // The water: the FFT ocean and the caustics from High (Gerstner waves per pixel below), its screen-space reflections from
-// Medium, refraction, foam and the underwater view at every level.
+// Medium, refraction, foam and the underwater view at every level. The lens flare (round 9) at every level. The particles'
+// light and soft edges (round 10) at every level.
 // Detail of far objects (LOD): Low at Low up to Ultra at Ultra (LodBiasOf: each level kept 0.5 / 0.75 / 1 / 2 times as far).
 // Smooth detail changes (the LOD cross-fade) at every level: it draws an object twice only for the few frames its level
 // changes. Mesh memory as the texture memory: 256 MB at Low, 512 MB at Medium and High, 1 GB at Ultra.
 const QualityPreset kPresets[DisplaySettings::kQualityLevels] = {
-    {"Low",    false, false, false, false, false, 1024,  40.0f, 1, 1.0f, {3, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 1, 1, 0, 0, 1, 2, 1, 0, 0, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0}},
-    {"Medium", true,  false, false, false, true,  2048,  80.0f, 3, 2.5f, {3, 0, 0, 1, 1, 1, 2, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 1, 0, 1, 1, 1, 0, 1, 1, 1, 1}},
-    {"High",   true,  true,  true,  true,  true,  4096, 120.0f, 4, 3.0f, {3, 1, 1, 2, 1, 1, 3, 1, 0, 0, 0, 1, 1, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 1, 1}},
-    {"Ultra",  true,  true,  true,  true,  true,  4096, 200.0f, 4, 3.0f, {3, 1, 1, 2, 1, 1, 4, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 3, 1, 2}},
+    {"Low",    false, false, false, false, false, 1024,  40.0f, 1, 1.0f, {3, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 1, 1, 0, 0, 1, 2, 1, 0, 0, 0, 1, 0, 1, 0, 1, 0, 1, 1, 1, 1, 1, 1, 0, 1, 0}},
+    {"Medium", true,  false, false, false, true,  2048,  80.0f, 3, 2.5f, {3, 0, 0, 1, 1, 1, 2, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 1, 0, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1}},
+    {"High",   true,  true,  true,  true,  true,  4096, 120.0f, 4, 3.0f, {3, 1, 1, 2, 1, 1, 3, 1, 0, 0, 0, 1, 1, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 1, 1}},
+    {"Ultra",  true,  true,  true,  true,  true,  4096, 200.0f, 4, 3.0f, {3, 1, 1, 2, 1, 1, 4, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 3, 1, 2}},
 };
 
 // OkayRenderer's switches: their keys, labels (what they do, in plain words) and the accurate names for the tooltips.
@@ -184,6 +185,26 @@ const RendererSwitchInfo kSwitches[kRendererSwitches] = {
     {"underwater", 2, "Underwater view",
      "Under the surface: the light fades with distance through the water and takes its colour, with a clean line where "
      "the camera crosses the surface. Used where the water turns its underwater look on.", nullptr, "OKAY_UNDERWATER"},
+    {"lens_flare", 2, "Lens flare",
+     "Lens flare: faint coloured copies and a ring of the brightest light, reflected inside the camera's lens, and a star of "
+     "rays around the sun while it is in view and not hidden. Used where the scene keeps it on (on in a new scene).",
+     nullptr, "OKAY_LENS_FLARE"},
+    {"particle_lighting", 2, "Light and shadow on particles",
+     "Lit particles: smoke, dust, rain and snow take the colour and brightness of the sun, the lamps near them and the "
+     "ambient light, and go dark in the sun's shadow. Used by the particle effects that ask for it (Lit by Lights); "
+     "fire and sparks shine by themselves either way.", nullptr, "OKAY_PARTICLE_LIGHTING"},
+    {"soft_particles", 2, "Soft particle edges",
+     "Soft particles: a particle fades out where it meets the ground or an object (its distance behind it is read from "
+     "the depth picture) instead of being cut off along a hard line. Used by the particle effects that set a Soft Edge.",
+     nullptr, "OKAY_SOFT_PARTICLES"},
+    {"seethrough_shadows", 2, "Shadows from see-through objects",
+     "Tinted shadows: a see-through object lets part of the light through, so its shadow is lighter, and coloured glass "
+     "colours the light that passes it (a second shadow picture holds what each such object lets through). Off: a "
+     "see-through object casts no shadow and glass casts a solid black one.", nullptr, "OKAY_SEETHROUGH_SHADOWS"},
+    {"relief", 2, "Depth in flat surfaces",
+     "Parallax occlusion mapping: a surface with a Height Picture (bricks, cobbles, bark) shows real depth as the camera "
+     "moves, with the high parts hiding and shading the low parts, though the mesh stays flat. Off: such a surface is "
+     "drawn flat.", nullptr, "OKAY_RELIEF"},
     {"object_detail", 4, "Detail of far objects",
      "Level of detail (LOD): how far away objects that have simpler versions of their mesh switch to them. Low switches "
      "at half the distance, Medium at three quarters, High at the distances the objects were set up with, Ultra at twice "
@@ -199,29 +220,35 @@ const RendererSwitchInfo kSwitches[kRendererSwitches] = {
 
 // The settings lists (the editor's Graphics features window, the game's Settings screen): every switch once, by group,
 // with the switch it works with. Shading in corners must be "Detailed" (2) for the contact shadows (they ride on its
-// horizon pass); Smooth edges must be "Over time" (3) for the render scale's rows (TAA brings the picture to full size).
+// horizon pass); Smooth edges must be "Over time" (3) for the render scale's rows (TAA brings the picture to full size);
+// the shadows of see-through objects are a second picture beside the shadow maps, so they need Shadows on. No group has
+// more rows than the Settings screen has places (SettingsScreen::kGraphicsSlots, 6): that is why the fog stands with the
+// particles and the colour grading with the grain.
 const char* const kGroupNames[kRendererSwitchGroups] = {
-    "Edges and surfaces", "Light and shadow", "Speed and memory", "Ray tracing", "Sky", "Camera", "Resolution", "Water",
+    "Edges and surfaces", "Light and shadow", "Speed and memory", "Ray tracing", "Sky", "Camera", "Film look",
+    "Fog and particles", "Resolution", "Water",
 };
 using RS = RendererSwitch;
 const RendererSwitchRow kRows[kRendererSwitches] = {
     {RS::AntiAliasing, 0, RS::Count, -1}, {RS::Reflections, 0, RS::Count, -1}, {RS::AmbientOcclusion, 0, RS::Count, -1},
-    {RS::Decals, 0, RS::Count, -1},
+    {RS::Decals, 0, RS::Count, -1}, {RS::Relief, 0, RS::Count, -1},
     {RS::ShadowQuality, 1, RS::Count, -1}, {RS::SoftShadows, 1, RS::ShadowQuality, -1},
     {RS::ContactShadows, 1, RS::AmbientOcclusion, 2}, {RS::ShadowCache, 1, RS::ShadowQuality, -1},
-    {RS::ManyLights, 1, RS::Count, -1}, {RS::VolumetricFog, 1, RS::Count, -1},
+    {RS::SeeThroughShadows, 1, RS::ShadowQuality, -1}, {RS::ManyLights, 1, RS::Count, -1},
     {RS::GpuCulling, 2, RS::Count, -1}, {RS::TextureMemory, 2, RS::Count, -1}, {RS::MeshMemory, 2, RS::Count, -1},
     {RS::ObjectDetail, 2, RS::Count, -1}, {RS::LodCrossFade, 2, RS::Count, -1},
     {RS::RayTracing, 3, RS::Count, -1}, {RS::RayTracedOcclusion, 3, RS::RayTracing, -1},
     {RS::RayTracedReflections, 3, RS::RayTracing, -1}, {RS::RayTracedGi, 3, RS::RayTracing, -1},
     {RS::RayTracedDenoise, 3, RS::RayTracing, -1},
     {RS::Atmosphere, 4, RS::Count, -1}, {RS::Clouds, 4, RS::Count, -1}, {RS::CloudShadows, 4, RS::Clouds, -1},
-    {RS::AutoExposure, 5, RS::Count, -1}, {RS::Bloom, 5, RS::Count, -1}, {RS::ColourGrading, 5, RS::Count, -1},
-    {RS::DepthOfField, 5, RS::Count, -1}, {RS::MotionBlur, 5, RS::Count, -1}, {RS::FilmGrain, 5, RS::Count, -1},
-    {RS::RenderScale, 6, RS::AntiAliasing, 3}, {RS::Sharpening, 6, RS::AntiAliasing, 3},
-    {RS::DynamicResolution, 6, RS::AntiAliasing, 3},
-    {RS::OceanWaves, 7, RS::Count, -1}, {RS::WaterRefraction, 7, RS::Count, -1}, {RS::WaterReflections, 7, RS::Count, -1},
-    {RS::WaterFoam, 7, RS::Count, -1}, {RS::Caustics, 7, RS::Count, -1}, {RS::Underwater, 7, RS::Count, -1},
+    {RS::AutoExposure, 5, RS::Count, -1}, {RS::Bloom, 5, RS::Count, -1}, {RS::DepthOfField, 5, RS::Count, -1},
+    {RS::MotionBlur, 5, RS::Count, -1}, {RS::LensFlare, 5, RS::Count, -1},
+    {RS::ColourGrading, 6, RS::Count, -1}, {RS::FilmGrain, 6, RS::Count, -1},
+    {RS::VolumetricFog, 7, RS::Count, -1}, {RS::ParticleLighting, 7, RS::Count, -1}, {RS::SoftParticles, 7, RS::Count, -1},
+    {RS::RenderScale, 8, RS::AntiAliasing, 3}, {RS::Sharpening, 8, RS::AntiAliasing, 3},
+    {RS::DynamicResolution, 8, RS::AntiAliasing, 3},
+    {RS::OceanWaves, 9, RS::Count, -1}, {RS::WaterRefraction, 9, RS::Count, -1}, {RS::WaterReflections, 9, RS::Count, -1},
+    {RS::WaterFoam, 9, RS::Count, -1}, {RS::Caustics, 9, RS::Count, -1}, {RS::Underwater, 9, RS::Count, -1},
 };
 
 int  g_switch[kRendererSwitches] = {};
@@ -243,7 +270,7 @@ int ClampSwitch(int i, int v) { return std::clamp(v, 0, kSwitches[i].values - 1)
 
 // The renderer as it ships, while nobody chose a level: every feature on (rule 17), the shadows and textures at High,
 // each camera effect as the scene sets it, full render scale, no dynamic resolution.
-const int kShipped[kRendererSwitches] = {3, 1, 1, 2, 1, 1, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 1, 1};
+const int kShipped[kRendererSwitches] = {3, 1, 1, 2, 1, 1, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 1, 1};
 
 // Shadow quality levels: off, then texels per cascade, reach, cascades and softness.
 struct ShadowLevel { int resolution; float distance; int cascades; float softness; };

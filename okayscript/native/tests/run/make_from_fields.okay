@@ -1,5 +1,5 @@
 module make_from_fields
-import okay.text
+
 
 // Round E1 (X3): a struct or class with no constructor is made from its fields in the order they are written;
 // fields with a starting value may be left off the end. `P()` still means every field at its starting value or zero.

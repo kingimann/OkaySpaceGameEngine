@@ -1,5 +1,4 @@
 module engine.okayinput.pad_profiles_c
-import okay.math
 import okay.mem
 import engine.okayinput.actions as a
 import engine.okayinput.controller_c as cc

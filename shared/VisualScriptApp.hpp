@@ -284,6 +284,15 @@ public:
     AppSettings& Settings();
     /// The keyboard is the app's this frame (a field has it, or the canvas is focused): a host routes keys to it.
     bool WantsKeyboard() const;
+    /// The host's UI scale (UI round 12, audit item 47): the editor calls it every frame with its own. The menu row, the tab strip
+    /// and the status line grow when their text would be cut, the panes' widths and the dialogs follow the scale, and the canvas
+    /// draws the graph that much bigger (so a block's header holds its larger title). At 1 (never called: the standalone Visual
+    /// Script program) everything is as before. A bad scale counts as 1.
+    void SetUiScale(float scale);
+    /// Open one of the app's dialogs as its menu or key would (screenshots and tests; UI round 13): "open" (File > Open), "saveas"
+    /// (File > Save As), "prompt" (the "Save changes?" question, as closing a changed tab asks), "rename" (a comment frame's name:
+    /// a frame is put round the selection or the middle of the view), "recipes" (Pick a Recipe), "templates". False for other names.
+    bool OpenDialog(const std::string& which);
 
     struct Impl;
 

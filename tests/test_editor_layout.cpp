@@ -4,6 +4,9 @@
 #include "HierarchyPanelModel.hpp"   // shared/: the Hierarchy row marks and their sizes at a UI scale
 #include "okay/UI/OkayUITabFit.hpp"    // okayui/include: dock tabs that show their icon only when the title does not fit
 #include "okay/UI/OkayUIWindowFit.hpp" // okayui/include: a window that opens is held inside the editor window (audit item 27)
+#include "okay/UI/OkayUIPopupFit.hpp"  // okayui/include: right-click menu rows and a popup taller than the display (audit item 29)
+#include "ScriptIdeRows.hpp"          // shared/: the Script Editor's menu row, tabs and status line (audit item 40)
+#include "AppearanceLayout.hpp"        // shared/: Edit > Appearance's cards and option rows at a UI scale (audit item 37)
 #include <cmath>
 #include <string>
 #include <vector>
@@ -731,6 +734,557 @@ int main() {
         CHECK_NEAR(negMargin.x, 1180.0f, 1e-4);
         const Rect zero = FitRectInside(Rect{1300.0f, 900.0f, 0.0f, 0.0f}, disp, 12.0f);
         CHECK(zero.w >= 1.0f && zero.h >= 1.0f && inside(zero, 12.0f));
+    }
+    {   // Right-click menus' rows and a popup taller than the display (UI round 9, audit item 29; okay/UI/OkayUIPopupFit.hpp)
+        using OkayUI::popfit::RowHeight;
+        using OkayUI::popfit::FitTallPopup;
+        CHECK_NEAR(RowHeight(0.0f, 14.0f, 4.0f), 18.0f, 1e-4);                 // nothing asked: a text line and the spacing, as before
+        CHECK_NEAR(RowHeight(26.0f, 14.0f, 4.0f), 26.0f, 1e-4);                // asked: that tall
+        CHECK_NEAR(RowHeight(10.0f, 14.0f, 4.0f), 18.0f, 1e-4);                // never shorter than before
+        CHECK_NEAR(RowHeight(std::nanf(""), 14.0f, 4.0f), 18.0f, 1e-4);
+        CHECK_NEAR(RowHeight(1e9f, 14.0f, 4.0f), 4096.0f, 1e-4);
+        CHECK_NEAR(RowHeight(30.0f, std::nanf(""), -3.0f), 30.0f, 1e-4);
+        // The Hierarchy's menu at 150% (25 rows and its separators) in a 800 px window: as tall as the window less 8 px above and
+        // below, from 8 px down, and it scrolls.
+        const auto tall = FitTallPopup(300.0f, 1050.0f, 6.0f, 800.0f, 8.0f);
+        CHECK(tall.scrolls);
+        CHECK_NEAR(tall.y, 8.0f, 1e-4);
+        CHECK_NEAR(tall.contentH, 800.0f - 16.0f - 12.0f, 1e-4);
+        CHECK(tall.y + tall.contentH + 12.0f <= 800.0f - 8.0f + 1e-3f);
+        const auto fits = FitTallPopup(300.0f, 600.0f, 6.0f, 800.0f, 8.0f);   // it fits: where it was, not scrolled
+        CHECK(!fits.scrolls && fits.y == 300.0f && fits.contentH == 600.0f);
+        const auto edge = FitTallPopup(0.0f, 772.0f, 6.0f, 800.0f, 8.0f);     // exactly the room: still fits
+        CHECK(!edge.scrolls);
+        CHECK(FitTallPopup(0.0f, 773.0f, 6.0f, 800.0f, 8.0f).scrolls);
+        CHECK(!FitTallPopup(0.0f, 5000.0f, 6.0f, 60.0f, 8.0f).scrolls);           // a display too short: old behaviour
+        CHECK(!FitTallPopup(std::nanf(""), 5000.0f, 6.0f, 800.0f, 8.0f).scrolls);
+        const auto badPad = FitTallPopup(10.0f, 5000.0f, std::nanf(""), 800.0f, -4.0f);
+        CHECK(badPad.scrolls && badPad.y == 0.0f && badPad.contentH == 800.0f);
+        for (float h = 100.0f; h <= 3000.0f; h += 37.0f)                          // never past the display's bottom
+            for (float y = 0.0f; y <= 800.0f; y += 50.0f) {
+                const auto b = FitTallPopup(y, h, 6.0f, 800.0f, 8.0f);
+                if (b.scrolls) CHECK(b.y + b.contentH + 12.0f <= 800.0f + 1e-3f && b.contentH > 0.0f && b.contentH < h);
+            }
+        // the editor asks for a text line with one spacing step above and below: roomier than before, at every scale
+        for (float sc : {1.0f, 1.25f, 1.5f, 2.0f}) {
+            const float text = 18.0f * sc;
+            const auto e = ComputeEditorSpacing(sc, text);
+            CHECK_NEAR(e.popupRowHeight, std::round(text + 2.0f * SpaceStep(1, sc)), 1e-4);
+            CHECK(e.popupRowHeight > text + 4.0f * sc);
+            CHECK(e.popupRowHeight < e.rowHeight + 1.0f);   // no taller than the menu bar's rows (a frame)
+        }
+    }
+    {   // Build Settings: the description line gives its room when the columns are short (UI round 9, audit item 30; FitBuildDialog)
+        // 100% in the usual window: plenty of room, nothing changes (the line stays, the summary keeps its 140 px)
+        const BuildDialogFit roomy = FitBuildDialog(560.0f, 30.0f, 240.0f, 140.0f, 40.0f, 160.0f);
+        CHECK(!roomy.introHidden); CHECK_NEAR(roomy.pane, 320.0f, 1e-4); CHECK_NEAR(roomy.summary, 140.0f, 1e-4);
+        // a little short: the summary gives up room and that is enough; the line stays
+        const BuildDialogFit some = FitBuildDialog(420.0f, 30.0f, 300.0f, 140.0f, 40.0f, 160.0f);
+        CHECK(!some.introHidden); CHECK_NEAR(some.pane, 160.0f, 1e-4); CHECK_NEAR(some.summary, 100.0f, 1e-4);
+        // 150% in 1280 x 800: the summary at its least is not enough, so the line goes and its room joins the columns
+        const BuildDialogFit tight = FitBuildDialog(377.0f, 63.0f, 380.0f, 210.0f, 58.0f, 232.0f);
+        CHECK(tight.introHidden);
+        CHECK_NEAR(tight.summary, 58.0f, 1e-4);
+        CHECK_NEAR(tight.pane, 377.0f + 63.0f - (380.0f - 210.0f + 58.0f), 1e-4);
+        CHECK(tight.pane > SplitBuildPanes(377.0f, 380.0f, 210.0f, 58.0f, 232.0f).pane + 62.0f);
+        // the choice depends only on the room with the line shown, so the same numbers give the same answer every frame
+        const BuildDialogFit again = FitBuildDialog(377.0f, 63.0f, 380.0f, 210.0f, 58.0f, 232.0f);
+        CHECK(again.introHidden == tight.introHidden && again.pane == tight.pane);
+        // no line measured yet (first frame): nothing to hide; bad numbers stay positive and finite
+        CHECK(!FitBuildDialog(100.0f, 0.0f, 380.0f, 210.0f, 58.0f, 232.0f).introHidden);
+        const BuildDialogFit bad = FitBuildDialog(std::nanf(""), std::nanf(""), std::nanf(""), 140.0f, std::nanf(""), std::nanf(""));
+        CHECK(bad.pane >= 1.0f && std::isfinite(bad.summary));
+    }
+    {   // A drawn icon, then a word (the menu bar's Build button; UI round 9): the gap is the same at every scale
+        for (float sc : {1.0f, 1.5f, 2.0f}) {
+            const float tb = 32.0f * sc, iconW = tb * 0.34f, wordW = 40.0f * sc;
+            const IconLabelRow r = LayIconLabel(iconW, wordW, 10.0f * sc, 8.0f * sc, 12.0f * sc);
+            CHECK(r.labelX - (r.iconX + iconW) >= 8.0f * sc - 0.5f);      // the word starts 8 px (times the scale) after the icon
+            CHECK(r.width >= r.labelX + wordW + 12.0f * sc - 1e-3f);       // and the box ends 12 px after the word
+            CHECK_NEAR(r.iconX, 10.0f * sc, 1e-4);
+        }
+        const IconLabelRow bad = LayIconLabel(std::nanf(""), -5.0f, -1.0f, std::nanf(""), 4.0f);
+        CHECK(bad.iconX == 0.0f && bad.labelX == 0.0f && bad.width == 4.0f);
+    }
+    {   // Room for a mark drawn in front of a row's label (the Console's dot, the Hierarchy's icon; UI round 9)
+        CHECK(LeadSpaces(10.0f, 3.5f, 5) == 5);            // already enough: never fewer than before
+        CHECK(LeadSpaces(31.7f, 5.3f, 5) == 6);            // the Hierarchy at 150%: one more space
+        CHECK(LeadSpaces(21.0f, 3.5f, 5) == 6);            // 21 / 3.5 is exactly 6
+        CHECK(LeadSpaces(21.1f, 3.5f, 5) == 7);
+        CHECK(LeadSpaces(1e9f, 1.0f, 5) == 64);            // capped
+        CHECK(LeadSpaces(20.0f, 0.0f, 5) == 5 && LeadSpaces(std::nanf(""), 3.0f, 2) == 2 && LeadSpaces(20.0f, 3.0f, -4) == 7);
+        for (float sp = 2.0f; sp < 9.0f; sp += 0.37f)       // the spaces always reach the room asked for
+            for (float need = 1.0f; need < 80.0f; need += 3.1f) CHECK(LeadSpaces(need, sp, 0) * sp >= need - 1e-2f);
+    }
+    {   // A name and a dim note in one list row (the New Project form's templates; UI round 10, audit item 36)
+        const TitleNoteRow a = LayTitleNoteRow(18.0f, 60.0f, 1.0f);   // 100%, a short name: as before
+        CHECK(a.h == 22.0f && a.textY == 3.0f && a.titleX == 8.0f && a.noteX == 196.0f);
+        for (float sc : {1.0f, 1.25f, 1.5f, 2.0f}) {
+            const float lineH = 18.0f * sc;
+            const TitleNoteRow r = LayTitleNoteRow(lineH, 60.0f * sc, sc);
+            CHECK(r.h >= lineH + 4.0f * sc - 1e-3f);                  // the text fits the row with room
+            CHECK(r.textY + lineH <= r.h - 1.0f * sc + 1e-3f);        // and never touches its bottom
+            CHECK(r.textY >= 1.0f);
+            CHECK(r.noteX >= 196.0f * sc - 0.5f);
+            const TitleNoteRow longName = LayTitleNoteRow(lineH, 250.0f * sc, sc);   // "Driving World (open-world cars)"
+            CHECK(longName.noteX >= longName.titleX + 250.0f * sc + 16.0f * sc - 1e-3f);
+            CHECK(longName.h == r.h && longName.textY == r.textY);
+        }
+        const TitleNoteRow bad = LayTitleNoteRow(std::nanf(""), -4.0f, std::nanf(""));
+        CHECK(bad.h == 22.0f && bad.noteX == 196.0f && std::isfinite(bad.textY));
+    }
+    {   // Edit > Appearance's design cards and option rows (UI round 10, audit item 37; shared/AppearanceLayout.hpp)
+        using namespace okayappearance;
+        const CardLayout c1 = FitDesignCards(560.0f, 11, 18.0f, 1.0f);   // 100%: as before (3 a row, 180 x 133, the name 2 px into a 22 px strip)
+        CHECK(c1.perRow == 3 && c1.w == 180.0f && c1.h == 133.0f && c1.strip == 22.0f && c1.nameY == 2.0f);
+        for (float sc : {1.0f, 1.25f, 1.5f, 2.0f}) {
+            const float lineH = 18.0f * sc;
+            const CardLayout c = FitDesignCards(560.0f * sc, 11, lineH, sc);
+            CHECK(c.perRow == 3);                                          // the same cards a row at every scale
+            CHECK(c.nameY + lineH <= c.strip - 1.0f);                      // the name stays inside its card
+            CHECK(c.w * (float)c.perRow + c.gap * (float)(c.perRow - 1) <= 560.0f * sc + 1e-3f);
+            const OptionColumns o = FitOptionColumns(560.0f * sc, 130.0f * sc, sc);   // "Corner roundness"
+            CHECK(o.labelW >= 130.0f * sc + 12.0f * sc - 1e-3f);           // the widest label has its gap before the control
+            CHECK(o.ctrlW >= 120.0f * sc - 1e-3f && o.labelW + o.ctrlW <= 560.0f * sc);
+        }
+        const OptionColumns o1 = FitOptionColumns(560.0f, 125.0f, 1.0f);   // 100%: the old 170 px column and 320 px controls
+        CHECK(o1.labelW == 170.0f && o1.ctrlW == 320.0f);
+        const OptionColumns wide = FitOptionColumns(560.0f, 190.0f, 1.0f);  // a label wider than the column widens it
+        CHECK(wide.labelW == 202.0f);
+        const CardLayout bad = FitDesignCards(std::nanf(""), 0, -1.0f, std::nanf(""));
+        CHECK(bad.perRow == 1 && std::isfinite(bad.h) && bad.strip == 22.0f);
+        const OptionColumns badO = FitOptionColumns(std::nanf(""), std::nanf(""), -2.0f);
+        CHECK(std::isfinite(badO.labelW) && badO.ctrlW == 120.0f);
+    }
+    {   // The Script Editor's fixed rows grow only when their text would be cut (UI round 10, audit item 40; shared/ScriptIdeRows.hpp)
+        using namespace okayscriptide;
+        const FixedRows e100 = FitFixedRows(18.0f, 32.0f);                // the editor at 100%: as before
+        CHECK(e100.menu == 26.0f && e100.tabs == 30.0f && e100.status == 24.0f);
+        const FixedRows small = FitFixedRows(15.0f, 24.0f);               // smaller text (the standalone program): as before
+        CHECK(small.menu == 26.0f && small.tabs == 30.0f && small.status == 24.0f);
+        const FixedRows e150 = FitFixedRows(27.0f, 48.0f);                // the editor at 150%: the whole bar, roomier tabs and status
+        CHECK(e150.menu == 48.0f && e150.tabs == 39.0f && e150.status == 33.0f);
+        for (float sc = 1.0f; sc <= 2.01f; sc += 0.25f) {                  // the text always fits each row
+            const float lh = 18.0f * sc, bh = 32.0f * sc;
+            const FixedRows r = FitFixedRows(lh, bh);
+            CHECK((bh + lh) * 0.5f <= r.menu + 0.5f && lh + 8.0f <= r.tabs + 1e-3f && lh + 4.0f <= r.status + 1e-3f);
+        }
+        const FixedRows bad = FitFixedRows(std::nanf(""), -3.0f);
+        CHECK(bad.menu == 26.0f && bad.tabs == 30.0f && bad.status == 24.0f);
+    }
+    {   // The Game view's Device and Screen dropdowns leave room for the "..." button (UI round 10, audit item 39; FitSideColumns)
+        const float sp = 12.0f, fh = 39.0f, least = 144.0f;                 // 150%: item spacing, button, 96 px least
+        const SideColumns roomy = FitSideColumns(1200.0f, 255.0f, 268.0f, fh + sp, least, 2.0f * sp);
+        CHECK(roomy.left == 255.0f && roomy.right == 268.0f);             // a wide view: unchanged
+        const SideColumns narrow = FitSideColumns(553.0f, 255.0f, 268.0f, fh + sp, least, 2.0f * sp);
+        CHECK(narrow.left + narrow.right + 2.0f * sp + fh + sp <= 553.0f);  // the "..." button fits after them
+        CHECK(narrow.left >= least && narrow.right >= least);
+        CHECK(std::fabs(narrow.left / narrow.right - 255.0f / 268.0f) < 0.02f);   // both give up room by the same factor
+    }
+    {   // UI round 11, audit item 41: a plain popup's padding follows the UI scale (okay/UI/OkayUIPopupFit.hpp Padding; the editor's
+        // EditorSpacing::popupPadding, set with OkayUI::SetPopupPadding)
+        using namespace OkayUI::popfit;
+        CHECK(Padding(0.0f) == 6.0f && Padding(-3.0f) == 6.0f && Padding(std::nanf("")) == 6.0f);   // nothing asked: the old 6 px
+        CHECK(Padding(9.0f) == 9.0f && Padding(500.0f) == 40.0f);
+        CHECK(ComputeEditorSpacing(1.0f, 18.0f).popupPadding == 6.0f);   // 100%: exactly as before
+        CHECK(ComputeEditorSpacing(1.5f, 27.0f).popupPadding == 9.0f);   // 150%: as the menu bar's lists inset their text
+        CHECK(ComputeEditorSpacing(2.0f, 36.0f).popupPadding == 12.0f);
+        float last = 0.0f;
+        for (float sc = 0.75f; sc <= 2.01f; sc += 0.25f) {               // grows with the scale, never under 1
+            const float p = ComputeEditorSpacing(sc, 18.0f * sc).popupPadding;
+            CHECK(p >= last && p >= 1.0f && std::fabs(p - 6.0f * sc) <= 0.5f);
+            last = p;
+        }
+        CHECK(ComputeEditorSpacing(std::nanf(""), -1.0f).popupPadding == 6.0f);   // a bad scale counts as 100%
+    }
+    {   // UI round 11, audit item 42: the Script Editor's other fixed sizes follow the host's UI scale (shared/ScriptIdeRows.hpp)
+        using namespace okayscriptide;
+        CHECK(IdePx(34.0f, 1.0f) == 34.0f && IdePx(2.5f, 1.0f) == 2.5f);  // 1: the number itself, not rounded
+        CHECK(IdePx(34.0f, 1.5f) == 51.0f && IdePx(5.0f, 1.5f) == 8.0f);  // whole pixels
+        CHECK(IdePx(34.0f, std::nanf("")) == 34.0f && IdePx(34.0f, -2.0f) == 34.0f && IdePx(std::nanf(""), 1.5f) == 0.0f);
+        const IdeSizes one = FitIdeSizes(1.0f, 15.0f);                     // the standalone program and the editor at 100%: as before
+        CHECK(one.railW == 34.0f && one.railButtonH == 34.0f && one.iconScale == 1.0f && one.headButtonW == 22.0f);
+        CHECK(one.sideMin == 170.0f && one.sideMax == 260.0f && one.runToolbarW == 300.0f && one.runAsW == 170.0f);
+        CHECK(one.runW == 62.0f && one.stopW == 26.0f && one.menuRunMinW == 680.0f && one.panelMin == 120.0f && one.panelMax == 240.0f);
+        CHECK(one.treeIndent == 12.0f && one.codeFontPx == 15.0f);
+        CHECK(FitIdeSizes(1.0f, 21.0f).codeFontPx == 21.0f);              // View > Larger Code Text is kept as it is at 100%
+        const IdeSizes big = FitIdeSizes(1.5f, 15.0f);                     // the editor at 150%
+        CHECK(big.railW == 51.0f && big.railButtonH == 51.0f && big.iconScale == 1.5f && big.sideMin == 255.0f && big.sideMax == 390.0f);
+        CHECK(big.runToolbarW == 450.0f && big.runAsW == 255.0f && big.panelMax == 360.0f && big.codeFontPx == 23.0f);
+        CHECK(big.runAsW + big.runW + big.stopW + 6.0f * 1.5f + 4.0f * 1.5f + 8.0f * 1.5f <= big.runToolbarW);   // the toolbar holds them
+        for (float sc = 0.75f; sc <= 2.01f; sc += 0.25f) {
+            const IdeSizes z = FitIdeSizes(sc, 15.0f);
+            CHECK(std::fabs(z.railW - 34.0f * sc) <= 0.5f && std::fabs(z.panelMax - 240.0f * sc) <= 0.5f);
+            CHECK(z.panelMin < z.panelMax && z.sideMin < z.sideMax && z.codeFontPx >= 10.0f);
+        }
+        const IdeSizes bad = FitIdeSizes(std::nanf(""), std::nanf(""));
+        CHECK(bad.railW == 34.0f && bad.codeFontPx == 15.0f);
+        CHECK(FitIdeSizes(1.0f, 99.0f).codeFontPx == 32.0f && FitIdeSizes(2.0f, 32.0f).codeFontPx == 64.0f);
+        // the find bar: the standalone program's 26 px fields keep 5 px down, a 30 px step, 36 / 66 px bars
+        const FindBarRows f26 = FitFindBar(26.0f, 1.0f);
+        CHECK(f26.top == 5.0f && f26.step == 30.0f && f26.one == 36.0f && f26.two == 66.0f);
+        CHECK(FitFindBar(22.0f, 1.0f).one == 36.0f && FitFindBar(22.0f, 1.0f).two == 66.0f);
+        // the editor's fields (32 px at 100%, 48 at 150%) ran past the bar: now each row holds its field with room to spare
+        for (float sc : {1.0f, 1.25f, 1.5f, 2.0f}) {
+            const float fh = 32.0f * sc;
+            const FindBarRows f = FitFindBar(fh, sc);
+            CHECK(f.top + fh <= f.one - 2.0f);                              // the Find field ends inside the bar, above its line
+            CHECK(f.step >= fh + 2.0f);                                     // the Replace row does not overlap the Find row
+            CHECK(f.top + f.step + fh <= f.two - 2.0f);                     // the Replace field ends inside the bar
+            CHECK(f.one >= IdePx(36.0f, sc) && f.two >= IdePx(66.0f, sc));
+        }
+        const FindBarRows fbad = FitFindBar(std::nanf(""), -1.0f);
+        CHECK(fbad.one == 36.0f && fbad.two == 66.0f);
+    }
+    {   // UI round 11, audit item 43: Edit > Appearance in a short window (shared/AppearanceLayout.hpp)
+        using namespace okayappearance;
+        const CardLayout c3 = FitDesignCards(840.0f, 11, 27.0f, 1.5f);   // 150%: 3 a row, 4 rows
+        CHECK(CardsHeight(c3, 11, 12.0f) == 4.0f * c3.h + 3.0f * 12.0f);
+        CHECK(CardsHeight(c3, 0, 12.0f) == 0.0f && CardsHeight(c3, 3, 12.0f) == c3.h);
+        // no limit, or room enough: exactly FitDesignCards
+        const CardLayout same = FitDesignCardsToHeight(840.0f, 11, 27.0f, 1.5f, 0.0f, 12.0f, 150.0f);
+        CHECK(same.perRow == c3.perRow && same.w == c3.w && same.h == c3.h);
+        const CardLayout roomy = FitDesignCardsToHeight(840.0f, 11, 27.0f, 1.5f, 5000.0f, 12.0f, 150.0f);
+        CHECK(roomy.perRow == 3 && roomy.w == c3.w);
+        // 150% in an 800 px window: about 590 px for the cards: 4 a row, 3 rows, every name inside its card
+        const CardLayout fit = FitDesignCardsToHeight(840.0f, 11, 27.0f, 1.5f, 590.0f, 12.0f, 150.0f);
+        CHECK(fit.perRow == 4 && CardsHeight(fit, 11, 12.0f) <= 590.0f);
+        CHECK(fit.w >= 150.0f + 16.0f * 1.5f && fit.strip == c3.strip && fit.nameY + 27.0f <= fit.strip - 1.0f);
+        CHECK(fit.w * 4.0f + fit.gap * 3.0f <= 840.0f + 1e-3f);
+        // too little room: the narrowest cards that still hold the widest name (the list scrolls the rest)
+        const CardLayout tight = FitDesignCardsToHeight(840.0f, 11, 27.0f, 1.5f, 100.0f, 12.0f, 150.0f);
+        CHECK(tight.w >= 174.0f && tight.w >= 150.0f && tight.perRow >= 4);
+        const CardLayout wideName = FitDesignCardsToHeight(840.0f, 11, 27.0f, 1.5f, 100.0f, 12.0f, 400.0f);   // a name too wide: as before
+        CHECK(wideName.perRow == c3.perRow && wideName.w == c3.w);
+        // the sections: only when everything is taller than the room
+        CHECK(!AppearanceNeedsSections(1000.0f, 30.0f, 560.0f, 300.0f));
+        CHECK(AppearanceNeedsSections(752.0f, 39.0f, 4.0f * c3.h + 48.0f, 540.0f));   // 150%, 800 px window
+        CHECK(!AppearanceNeedsSections(std::nanf(""), 30.0f, 5000.0f, 300.0f) && !AppearanceNeedsSections(-5.0f, 30.0f, 5000.0f, 300.0f));
+        CHECK(!AppearanceNeedsSections(800.0f, std::nanf(""), 400.0f, std::nanf("")));
+    }
+    {   // UI round 12, audit item 45: the Script Editor's dialogs at a UI scale (shared/ScriptIdeRows.hpp)
+        using namespace okayscriptide;
+        // at 1 the box is exactly the old one: at most the app's width less 20, 20 to 60 px down, content 14 in and 12 down
+        const DialogBox d1 = FitDialogBox(10.0f, 20.0f, 1000.0f, 700.0f, 460.0f, 300.0f, 1.0f);
+        CHECK(d1.w == 460.0f && d1.h == 300.0f && d1.x0 == 10.0f + 270.0f && d1.y0 == 20.0f + 60.0f);
+        CHECK(d1.padX == 14.0f && d1.padY == 12.0f && d1.round == 6.0f);
+        const DialogBox dn = FitDialogBox(0.0f, 0.0f, 300.0f, 200.0f, 460.0f, 300.0f, 1.0f);   // narrow app, short app
+        CHECK(dn.w == 280.0f && dn.y0 == 20.0f);
+        // at 1.5 the margins and padding are half again as big (whole pixels); the box keeps inside the app's width
+        const DialogBox d15 = FitDialogBox(0.0f, 0.0f, 1200.0f, 900.0f, 690.0f, 450.0f, 1.5f);
+        CHECK(d15.padX == 21.0f && d15.padY == 18.0f && d15.w == 690.0f && d15.y0 == 90.0f);
+        CHECK(FitDialogBox(0.0f, 0.0f, 600.0f, 900.0f, 690.0f, 450.0f, 1.5f).w == 570.0f);
+        const DialogBox dbad = FitDialogBox(std::nanf(""), 0.0f, -5.0f, std::nanf(""), 100.0f, 100.0f, -2.0f);
+        CHECK(dbad.w == 0.0f && dbad.padX == 14.0f);
+        // New Script: 300 (340 with the attach box) at 100% for the standalone program's and the editor's rows
+        CHECK(NewScriptDialogHeight(17.0f, 31.0f, 4.0f, false, false, 1.0f) == 300.0f);
+        CHECK(NewScriptDialogHeight(17.0f, 32.0f, 8.0f, true, true, 1.0f) == 340.0f);
+        // at 150% and 200% every row fits inside the box, with the box's padding below the buttons
+        for (float sc : {1.5f, 2.0f}) {
+            const float lh = 18.0f * sc, fh = 32.0f * sc, sy = 8.0f * sc;
+            const float h = NewScriptDialogHeight(lh, fh, sy, true, true, sc);
+            const float rows = 3.0f * (lh + sy) + 4.0f * (fh + sy) + fh + 2.0f * IdePx(6.0f, sc);
+            CHECK(h >= IdePx(340.0f, sc) && h >= rows + 2.0f * IdePx(12.0f, sc));
+        }
+        CHECK(NewScriptDialogHeight(std::nanf(""), -1.0f, std::nanf(""), false, false, std::nanf("")) == 300.0f);
+    }
+    {   // UI round 12, audit item 46: rows of buttons that wrap (editor/EditorLayoutMath.hpp FitsOnRow)
+        using namespace okay::edlayout;
+        CHECK(FitsOnRow(0.0f, 8.0f, 5000.0f, 100.0f));             // the first item of a row always fits
+        CHECK(FitsOnRow(100.0f, 8.0f, 92.0f, 200.0f));             // ends exactly at the edge
+        CHECK(FitsOnRow(100.0f, 8.0f, 92.4f, 200.0f));             // half a pixel of slack
+        CHECK(!FitsOnRow(100.0f, 8.0f, 93.0f, 200.0f));            // past it: a new row
+        CHECK(FitsOnRow(std::nanf(""), 8.0f, 10.0f, 20.0f) && FitsOnRow(10.0f, -50.0f, 10.0f, 20.0f));
+    }
+    {   // UI round 13, audit item 48: the Animator's canvas and side panel at a UI scale (editor/EditorLayoutMath.hpp)
+        using namespace okay::edlayout;
+        CHECK(CanvasUiScale(1.0f) == 1.0f && CanvasUiScale(1.5f) == 1.5f && CanvasUiScale(2.0f) == 2.0f);
+        CHECK(CanvasUiScale(0.1f) == 0.5f && CanvasUiScale(9.0f) == 4.0f);
+        CHECK(CanvasUiScale(std::nanf("")) == 1.0f && CanvasUiScale(-1.0f) == 1.0f && CanvasUiScale(0.0f) == 1.0f);
+        // at 100% the old layout exactly: 380 px, at least 240, at most 60% of the room, an 8 px splitter
+        const SideSplit a = LaySideSplit(380.0f, 1200.0f, 1.0f);
+        CHECK(a.sidePx == 380.0f && a.splitW == 8.0f && a.sideW100 == 380.0f);
+        CHECK(LaySideSplit(100.0f, 1200.0f, 1.0f).sidePx == 240.0f);              // never under 240
+        CHECK(LaySideSplit(900.0f, 1000.0f, 1.0f).sidePx == 600.0f);              // 60% of the room at most
+        CHECK(LaySideSplit(380.0f, 300.0f, 1.0f).sidePx == 240.0f);               // a narrow window: still 240
+        CHECK(LaySideSplit(381.3f, 1200.0f, 1.0f).sidePx == 381.3f);              // a dragged width is kept as it is at 100%
+        // at 150% everything is half again as big, in whole pixels; the width kept is the 100% one
+        const SideSplit b = LaySideSplit(380.0f, 1200.0f, 1.5f);
+        CHECK(b.sidePx == 570.0f && b.splitW == 12.0f && b.sideW100 == 380.0f);
+        CHECK(LaySideSplit(100.0f, 1200.0f, 1.5f).sidePx == 360.0f);
+        const SideSplit c = LaySideSplit(380.0f, 800.0f, 1.5f);                   // 60% of 800 = 480 < 570
+        CHECK(c.sidePx == 480.0f && c.sideW100 == 320.0f);
+        const SideSplit bad = LaySideSplit(std::nanf(""), std::nanf(""), std::nanf(""));
+        CHECK(bad.sidePx == 240.0f && bad.splitW == 8.0f);
+        CHECK(LaySideSplit(-5.0f, 1200.0f, 1.0f).sidePx == 380.0f);
+        // Frame All on a node canvas (items 48, 50, 51): at 100% the old formula exactly
+        {
+            const CanvasFrame f = FrameCanvasBounds(20.0f, 10.0f, 500.0f, 210.0f, 800.0f, 500.0f, 1.0f);
+            const float z = std::clamp(std::min((800.0f - 80.0f) / 480.0f, (500.0f - 80.0f) / 200.0f), 0.25f, 1.25f);
+            CHECK(f.zoom == z && f.zoom == 1.25f);
+            CHECK(f.panX == 800.0f * 0.5f - 520.0f * 0.5f * z && f.panY == 500.0f * 0.5f - 220.0f * 0.5f * z);
+            // at 150% the zoom shown is smaller, and the drawn graph (zoom x 1.5) fits with 60 px round it, centred
+            const CanvasFrame g = FrameCanvasBounds(20.0f, 10.0f, 500.0f, 210.0f, 800.0f, 500.0f, 1.5f);
+            CHECK(std::fabs(g.zoom - 680.0f / 480.0f / 1.5f) < 1e-5f);
+            CHECK(480.0f * g.zoom * 1.5f <= 800.0f - 120.0f + 0.01f && 200.0f * g.zoom * 1.5f <= 500.0f - 120.0f + 0.01f);
+            CHECK(std::fabs(g.panX + 260.0f * g.zoom * 1.5f - 400.0f) < 1e-3f);   // the graph's centre is the canvas's centre
+            CHECK(FrameCanvasBounds(0.0f, 0.0f, 5000.0f, 5000.0f, 800.0f, 500.0f, 1.0f).zoom == 0.25f);   // never under 25%
+            const CanvasFrame bad = FrameCanvasBounds(std::nanf(""), 0.0f, 1.0f, 1.0f, 800.0f, 500.0f, 1.0f);
+            CHECK(bad.zoom == 1.0f && bad.panX == 0.0f && bad.panY == 0.0f);
+            CHECK(FrameCanvasBounds(0.0f, 0.0f, 100.0f, 100.0f, 800.0f, 500.0f, std::nanf("")).zoom == 1.25f);   // a bad scale counts as 1
+        }
+        {   // UI round 14, audit item 55: at 150% Frame All never draws the graph smaller on screen than Frame All at 100% did
+            // A 900 x 400 graph; the canvas is 690 px wide at 150% (a 570 px side panel) and 880 px with the panel at 100%.
+            const CanvasFrame old100 = FrameCanvasBounds(0.0f, 0.0f, 900.0f, 400.0f, 880.0f, 640.0f, 1.0f);
+            const float z100 = std::clamp(std::min(800.0f / 900.0f, 560.0f / 400.0f), 0.25f, 1.25f);
+            CHECK(old100.zoom == z100);                                                     // 100%: the old formula, nothing moves
+            const CanvasFrame a = FrameCanvasBounds(0.0f, 0.0f, 900.0f, 400.0f, 690.0f, 640.0f, 1.5f, 880.0f);
+            const float fitOnly = (690.0f - 120.0f) / 900.0f / 1.5f;                        // round 13: 42% shown, 63% on screen
+            CHECK(a.zoom > fitOnly + 0.1f);
+            CHECK(std::fabs(a.zoom * 1.5f - z100) < 1e-5f);                                 // on screen: exactly the 100% size
+            CHECK(std::fabs(a.panX + 450.0f * a.zoom * 1.5f - 345.0f) < 1e-3f);             // no anchor: the graph's centre
+            // with an anchor (a node at the left end) the view keeps it in, with the 40 px x 1.5 margin, and stays inside the graph
+            const CanvasFrame b = FrameCanvasBounds(0.0f, 0.0f, 900.0f, 400.0f, 690.0f, 640.0f, 1.5f, 880.0f, true, 0.0f, 100.0f, 160.0f, 160.0f);
+            CHECK(b.zoom == a.zoom);
+            const float zb = b.zoom * 1.5f;
+            CHECK(std::fabs(b.panX - 60.0f) < 1e-3f);                                       // the graph's left edge 60 px in
+            CHECK(b.panX + 160.0f * zb <= 690.0f - 60.0f + 1e-3f);                          // the anchor's right edge in view
+            CHECK(std::fabs(b.panY - a.panY) < 1e-3f);                                      // it fits up and down: centred
+            // an anchor at the right end: the view's right edge is the graph's, 60 px in
+            const CanvasFrame r = FrameCanvasBounds(0.0f, 0.0f, 900.0f, 400.0f, 690.0f, 640.0f, 1.5f, 880.0f, true, 740.0f, 100.0f, 900.0f, 160.0f);
+            CHECK(std::fabs(r.panX + 900.0f * zb - (690.0f - 60.0f)) < 1e-3f);
+            // an anchor in the middle that is already in view: the graph's centre is kept
+            const CanvasFrame mid = FrameCanvasBounds(0.0f, 0.0f, 900.0f, 400.0f, 690.0f, 640.0f, 1.5f, 880.0f, true, 400.0f, 100.0f, 500.0f, 160.0f);
+            CHECK(std::fabs(mid.panX - a.panX) < 1e-3f);
+            // a graph that fits at 150% keeps round 13's fit (bigger than the floor) and is centred, whatever the anchor
+            const CanvasFrame small = FrameCanvasBounds(20.0f, 10.0f, 500.0f, 210.0f, 800.0f, 500.0f, 1.5f, 900.0f, true, 20.0f, 10.0f, 180.0f, 70.0f);
+            CHECK(std::fabs(small.zoom - 680.0f / 480.0f / 1.5f) < 1e-5f);
+            CHECK(std::fabs(small.panX + 260.0f * small.zoom * 1.5f - 400.0f) < 1e-3f);
+            // no canvasW100 (0): the floor is the 100% fit in the same canvas; a bad anchor is ignored; at 100% an anchor only
+            // matters when even 25% does not fit
+            const CanvasFrame d = FrameCanvasBounds(0.0f, 0.0f, 900.0f, 400.0f, 690.0f, 640.0f, 1.5f);
+            CHECK(std::fabs(d.zoom * 1.5f - (690.0f - 80.0f) / 900.0f) < 1e-5f);
+            const CanvasFrame nanA = FrameCanvasBounds(0.0f, 0.0f, 900.0f, 400.0f, 690.0f, 640.0f, 1.5f, 880.0f, true, std::nanf(""), 0.0f, 1.0f, 1.0f);
+            CHECK(nanA.panX == a.panX && nanA.panY == a.panY);
+            CHECK(FrameCanvasBounds(0.0f, 0.0f, 900.0f, 400.0f, 880.0f, 640.0f, 1.0f, 0.0f, true, 0.0f, 0.0f, 100.0f, 60.0f).panX == old100.panX);
+            const CanvasFrame huge = FrameCanvasBounds(0.0f, 0.0f, 8000.0f, 400.0f, 800.0f, 500.0f, 1.0f, 0.0f, true, 0.0f, 0.0f, 160.0f, 60.0f);
+            CHECK(huge.zoom == 0.25f && std::fabs(huge.panX - 40.0f) < 1e-3f);             // the anchor's end of the graph, 40 px in
+            // the shown zoom never passes 125%, even when the 100% fit is bigger than 150%'s
+            CHECK(FrameCanvasBounds(0.0f, 0.0f, 100.0f, 100.0f, 800.0f, 500.0f, 0.5f, 800.0f).zoom == 1.25f);
+        }
+        {   // UI round 15, audit item 61: a number box shows fewer decimals when its number does not fit
+            auto w = [](int d) { return 8.0f * (float)(2 + d); };   // "0." and d digits, 8 px a character
+            CHECK(DecimalsThatFit(200.0f, 6.0f, 3.0f, w) == 3);                               // room: 3, as before
+            CHECK(DecimalsThatFit(40.0f + 18.0f, 6.0f, 3.0f, w) == 3);                        // an exact fit of "0.000"
+            CHECK(DecimalsThatFit(57.0f, 6.0f, 3.0f, w) == 2);                                // one pixel short: "0.00"
+            CHECK(DecimalsThatFit(42.0f, 6.0f, 3.0f, w) == 1);
+            CHECK(DecimalsThatFit(10.0f, 6.0f, 3.0f, w) == 0);                                // nothing fits: no decimals
+            CHECK(DecimalsThatFit(std::nanf(""), 6.0f, 3.0f, w) == 3);                        // nothing to measure: as before
+        }
+        {   // UI round 15, audit item 59: a canvas's help line leaves out its last hints, whole, to fit left of the minimap
+            const std::string dot = "  \xC2\xB7  ";
+            const std::string line = "drag: move" + dot + "wheel: zoom" + dot + "double-click: add";
+            auto w = [](const std::string& t) { return (float)t.size() * 7.0f; };   // 7 px a byte
+            CHECK(FitHintLine(line, 1000.0f, w) == line);                                     // it fits: nothing left out
+            CHECK(FitHintLine(line, w(line), w) == line);                                     // an exact fit
+            CHECK(FitHintLine(line, w(line) - 1.0f, w) == "drag: move" + dot + "wheel: zoom");
+            CHECK(FitHintLine(line, 80.0f, w) == "drag: move");                               // the first hint always stays
+            CHECK(FitHintLine("one long hint with no dots", 10.0f, w) == "one long hint with no dots");
+            CHECK(FitHintLine(line, std::nanf(""), w) == line);
+        }
+        {   // UI round 15, audit item 58: Frame All keeps the nodes off the minimap's corner
+            // three 160 x 60 nodes down a diagonal (bounds 800 x 460) in an 800 x 500 canvas; the minimap's block is 190 x 130
+            const std::vector<Rc> diag = {MakeRc(0, 0, 160, 60), MakeRc(320, 200, 160, 60), MakeRc(640, 400, 160, 60)};
+            const Rc none{};
+            const CanvasCorner hidden{}, map{190.0f, 130.0f};
+            // the minimap hidden: exactly FrameCanvasBounds, at 100% and 150%
+            for (float sc : {1.0f, 1.5f}) {
+                const CanvasFrame p = FrameCanvasBounds(0.0f, 0.0f, 800.0f, 460.0f, 800.0f, 500.0f, sc);
+                const CanvasFrame q = FrameCanvasClear(diag, 800.0f, 500.0f, sc, 0.0f, false, none, hidden);
+                CHECK(q.zoom == p.zoom && q.panX == p.panX && q.panY == p.panY);
+            }
+            // the plain frame puts the last node on the minimap ...
+            const CanvasFrame plain = FrameCanvasBounds(0.0f, 0.0f, 800.0f, 460.0f, 800.0f, 500.0f, 1.0f);
+            CHECK(FrameHitsCorner(plain, 1.0f, diag, 800.0f, 500.0f, map));
+            // ... Frame All with the minimap keeps every node off it, as big as it can (here a little smaller), inside the canvas
+            const CanvasFrame c = FrameCanvasClear(diag, 800.0f, 500.0f, 1.0f, 0.0f, false, none, map);
+            CHECK(!FrameHitsCorner(c, 1.0f, diag, 800.0f, 500.0f, map));
+            CHECK(c.zoom < plain.zoom && c.zoom > 0.7f);
+            CHECK(c.panX >= 10.0f - 1e-3f && c.panY >= 10.0f - 1e-3f);                     // the whole graph still shows
+            CHECK(c.panX + 800.0f * c.zoom <= 800.0f - 10.0f + 1e-3f && c.panY + 460.0f * c.zoom <= 500.0f - 10.0f + 1e-3f);
+            // a graph that does not reach the corner: nothing moves
+            const std::vector<Rc> away = {MakeRc(0, 0, 160, 60), MakeRc(0, 400, 160, 60), MakeRc(640, 0, 160, 60)};
+            const CanvasFrame ac = FrameCanvasClear(away, 800.0f, 500.0f, 1.0f, 0.0f, false, none, map);
+            CHECK(ac.zoom == plain.zoom && ac.panX == plain.panX && ac.panY == plain.panY);
+            // a flat graph that has room above the minimap keeps its zoom and only moves up
+            const std::vector<Rc> flat = {MakeRc(0, 0, 160, 60), MakeRc(640, 80, 160, 60)};
+            const CanvasFrame fp = FrameCanvasBounds(0.0f, 0.0f, 800.0f, 140.0f, 900.0f, 600.0f, 1.0f);
+            const CanvasCorner tall{190.0f, 400.0f};
+            CHECK(FrameHitsCorner(fp, 1.0f, flat, 900.0f, 600.0f, tall));
+            const CanvasFrame fc = FrameCanvasClear(flat, 900.0f, 600.0f, 1.0f, 0.0f, false, none, tall);
+            CHECK(fc.zoom == fp.zoom && fc.panX == fp.panX && fc.panY < fp.panY);
+            CHECK(!FrameHitsCorner(fc, 1.0f, flat, 900.0f, 600.0f, tall));
+            // at 150% (the Animator in a 1280 x 800 editor: a 612 x 515 canvas, a 285 x 195 block) the graph keeps the zoom the
+            // 100% floor gave it and moves up, clear of the minimap
+            const std::vector<Rc> ag = {MakeRc(0, 120, 150, 40), MakeRc(370, 120, 160, 52), MakeRc(160, 240, 190, 52), MakeRc(370, 240, 160, 52)};
+            const Rc idle = MakeRc(160, 240, 190, 52);
+            const CanvasFrame ap = FrameCanvasBounds(0.0f, 120.0f, 530.0f, 292.0f, 612.0f, 515.0f, 1.5f, 802.0f, true, idle.x0, idle.y0, idle.x1, idle.y1);
+            const CanvasCorner map15{285.0f, 195.0f};
+            const CanvasFrame a15 = FrameCanvasClear(ag, 612.0f, 515.0f, 1.5f, 802.0f, true, idle, map15);
+            CHECK(!FrameHitsCorner(a15, 1.5f, ag, 612.0f, 515.0f, map15));
+            if (FrameHitsCorner(ap, 1.5f, ag, 612.0f, 515.0f, map15)) CHECK(a15.zoom == ap.zoom && a15.panX == ap.panX);
+            // a graph far too big to clear the block even at 25%: the plain frame stays, its anchor in view
+            std::vector<Rc> huge;
+            for (int i = 0; i < 40; ++i) huge.push_back(MakeRc(i * 200.0f, (i % 5) * 120.0f, 160.0f, 60.0f));
+            const Rc an = MakeRc(0, 0, 160, 60);
+            const CanvasFrame hp = FrameCanvasBounds(0.0f, 0.0f, 7960.0f, 540.0f, 800.0f, 500.0f, 1.0f, 0.0f, true, an.x0, an.y0, an.x1, an.y1);
+            const CanvasFrame hc = FrameCanvasClear(huge, 800.0f, 500.0f, 1.0f, 0.0f, true, an, map);
+            CHECK(hc.zoom == 0.25f);
+            CHECK(hc.panX + an.x0 * 0.25f >= 0.0f && hc.panX + an.x1 * 0.25f <= 800.0f);
+            if (FrameHitsCorner(hc, 1.0f, huge, 800.0f, 500.0f, map)) CHECK(hc.panX == hp.panX && hc.panY == hp.panY);
+            // bad numbers: no nodes give the default frame; a bad block keeps nothing off
+            const CanvasFrame e = FrameCanvasClear({}, 800.0f, 500.0f, 1.0f, 0.0f, false, none, map);
+            CHECK(e.zoom == 1.0f && e.panX == 0.0f && e.panY == 0.0f);
+            const CanvasFrame nk = FrameCanvasClear(diag, 800.0f, 500.0f, 1.0f, 0.0f, false, none, CanvasCorner{std::nanf(""), 130.0f});
+            CHECK(nk.zoom == plain.zoom && nk.panX == plain.panX && nk.panY == plain.panY);
+            CHECK(!FrameHitsCorner(plain, 1.0f, diag, 800.0f, 500.0f, CanvasCorner{-5.0f, 130.0f}));
+        }
+        {   // UI round 16, audit item 62: the Visual Script canvas's Frame All uses these rules with its own zoom limits (0.28 to 1.2)
+            // the default limits are the old ones
+            const CanvasFrame d0 = FrameCanvasBounds(0.0f, 0.0f, 800.0f, 460.0f, 900.0f, 600.0f, 1.5f, 1000.0f);
+            const CanvasFrame d1 = FrameCanvasBounds(0.0f, 0.0f, 800.0f, 460.0f, 900.0f, 600.0f, 1.5f, 1000.0f, false, 0, 0, 0, 0, 0.25f, 1.25f);
+            CHECK(d0.zoom == d1.zoom && d0.panX == d1.panX && d0.panY == d1.panY);
+            // a tiny graph stops at 1.2, a huge one at 0.28 (the defaults: 1.25 and 0.25)
+            CHECK(FrameCanvasBounds(0.0f, 0.0f, 10.0f, 10.0f, 800.0f, 500.0f, 1.0f).zoom == 1.25f);
+            CHECK(FrameCanvasBounds(0.0f, 0.0f, 10.0f, 10.0f, 800.0f, 500.0f, 1.0f, 0.0f, false, 0, 0, 0, 0, 0.28f, 1.2f).zoom == 1.2f);
+            CHECK(FrameCanvasBounds(0.0f, 0.0f, 8000.0f, 5000.0f, 800.0f, 500.0f, 1.0f, 0.0f, false, 0, 0, 0, 0, 0.28f, 1.2f).zoom == 0.28f);
+            // bad limits count as the defaults
+            CHECK(FrameCanvasBounds(0.0f, 0.0f, 10.0f, 10.0f, 800.0f, 500.0f, 1.0f, 0.0f, false, 0, 0, 0, 0, std::nanf(""), 1.2f).zoom == 1.25f);
+            CHECK(FrameCanvasBounds(0.0f, 0.0f, 10.0f, 10.0f, 800.0f, 500.0f, 1.0f, 0.0f, false, 0, 0, 0, 0, 2.0f, 1.0f).zoom == 1.25f);
+            // 100%: the Visual Script's old formula (40 px round the graph, centred)
+            const CanvasFrame v1 = FrameCanvasBounds(0.0f, 0.0f, 1500.0f, 700.0f, 1180.0f, 800.0f, 1.0f, 1180.0f, false, 0, 0, 0, 0, 0.28f, 1.2f);
+            CHECK_NEAR(v1.zoom, std::clamp(std::min(1100.0f / 1500.0f, 720.0f / 700.0f), 0.28f, 1.2f), 1e-6);
+            CHECK_NEAR(v1.panX, 590.0f - 750.0f * v1.zoom, 1e-3); CHECK_NEAR(v1.panY, 400.0f - 350.0f * v1.zoom, 1e-3);
+            // 150% in a 1920 x 1080 editor: a 1180 px canvas that would be 1300 px with the Details pane at its 100% width. Without the
+            // floor the graph would be drawn as at 100% in the narrower canvas (zoom 0.47); with it, as at 100% in the wider one (0.54),
+            // and the first block (the anchor, the graph's left end) stays in view with its 60 px margin
+            const Rc first = MakeRc(0, 0, 200, 80);
+            const CanvasFrame v15 = FrameCanvasBounds(0.0f, 0.0f, 1500.0f, 700.0f, 1180.0f, 800.0f, 1.5f, 1300.0f, true, first.x0, first.y0,
+                                                      first.x1, first.y1, 0.28f, 1.2f);
+            CHECK_NEAR(v15.zoom, (1220.0f / 1500.0f) / 1.5f, 1e-4);
+            CHECK(v15.zoom > (1060.0f / 1500.0f) / 1.5f + 0.05f);
+            CHECK_NEAR(v15.panX, 60.0f, 1e-2);
+            // with the minimap's corner hidden, FrameCanvasClear is FrameCanvasBounds with the same limits
+            const std::vector<Rc> vs = {MakeRc(0, 0, 200, 80), MakeRc(640, 300, 200, 80), MakeRc(1300, 620, 200, 80)};
+            const CanvasFrame vc = FrameCanvasClear(vs, 1180.0f, 800.0f, 1.5f, 1300.0f, true, first, CanvasCorner{}, 0.28f, 1.2f);
+            CHECK(vc.zoom == v15.zoom && vc.panX == v15.panX && vc.panY == v15.panY);
+            // with it, the last block (bottom right) is moved off the minimap's 270 x 180 px corner; the zoom stays inside the limits
+            const CanvasCorner vmap{270.0f, 180.0f};
+            CHECK(FrameHitsCorner(v15, 1.5f, vs, 1180.0f, 800.0f, vmap));
+            const CanvasFrame vm = FrameCanvasClear(vs, 1180.0f, 800.0f, 1.5f, 1300.0f, true, first, vmap, 0.28f, 1.2f);
+            CHECK(!FrameHitsCorner(vm, 1.5f, vs, 1180.0f, 800.0f, vmap));
+            CHECK(vm.zoom >= 0.28f && vm.zoom <= v15.zoom);
+        }
+        {   // UI round 14, audit item 57: a big tool window's first size grows with the UI scale, inside the editor's window
+            const WinSize a = FirstUseWindowSize(1100.0f, 640.0f, 1.0f, 1920.0f, 1080.0f);
+            CHECK(a.w == 1100.0f && a.h == 640.0f);                                         // 100%: exactly as before
+            const WinSize b = FirstUseWindowSize(1100.0f, 640.0f, 1.5f, 1920.0f, 1080.0f);
+            CHECK(b.w == 1650.0f && b.h == 960.0f);                                         // 150% in 1920 x 1080: room for it
+            const WinSize c = FirstUseWindowSize(1100.0f, 640.0f, 1.5f, 1280.0f, 800.0f);
+            CHECK(c.w == 1232.0f && c.h == 728.0f);                                         // a small window: inside it
+            const WinSize d = FirstUseWindowSize(1100.0f, 640.0f, 1.5f, 900.0f, 600.0f);
+            CHECK(d.w == 1100.0f && d.h == 640.0f);                                         // never under the 100% size
+            const WinSize e = FirstUseWindowSize(1100.0f, 640.0f, std::nanf(""), 1920.0f, 1080.0f);
+            CHECK(e.w == 1100.0f && e.h == 640.0f);                                         // bad numbers: the 100% size
+            const WinSize f = FirstUseWindowSize(1100.0f, 640.0f, 1.5f, std::nanf(""), std::nanf(""));
+            CHECK(f.w == 1100.0f && f.h == 640.0f);
+            CHECK(FirstUseWindowSize(1100.0f, 640.0f, 0.75f, 1920.0f, 1080.0f).w == 1100.0f);   // a scale under 1: unchanged
+        }
+        {   // UI round 14, audit item 56: arrow labels show when their text is as big on screen as the smallest at 100% (55%)
+            CHECK(CanvasLabelsReadable(0.55f, 1.0f) && !CanvasLabelsReadable(0.54f, 1.0f));   // 100%: the old rule exactly
+            CHECK(CanvasLabelsReadable(0.48f, 1.5f) && CanvasLabelsReadable(0.37f, 1.5f) && !CanvasLabelsReadable(0.36f, 1.5f));
+            CHECK(CanvasLabelsReadable(0.28f, 2.0f) && !CanvasLabelsReadable(0.27f, 2.0f));
+            CHECK(!CanvasLabelsReadable(std::nanf(""), 1.0f) && CanvasLabelsReadable(0.6f, std::nanf("")));   // a bad scale counts as 1
+        }
+        // audit item 50: the Behavior Tree's own numbers (360 px, at least 240, at most 50%)
+        CHECK(LaySideSplit(360.0f, 1200.0f, 1.0f, 240.0f, 0.5f, 360.0f).sidePx == 360.0f);
+        CHECK(LaySideSplit(360.0f, 1200.0f, 1.5f, 240.0f, 0.5f, 360.0f).sidePx == 540.0f);
+        CHECK(LaySideSplit(360.0f, 900.0f, 1.5f, 240.0f, 0.5f, 360.0f).sidePx == 450.0f);   // 50% of 900
+        CHECK(LaySideSplit(std::nanf(""), 1200.0f, 1.0f, 240.0f, 0.5f, 360.0f).sidePx == 360.0f);
+    }
+    {   // UI round 13, audit item 52: the loot table's number columns give way to its Item column (editor/EditorLayoutMath.hpp)
+        using namespace okay::edlayout;
+        CHECK(FixedColumnsFit(1000.0f, 360.0f, 150.0f, 160.0f) == 1.0f);           // room enough: as before
+        CHECK(FixedColumnsFit(670.0f, 360.0f, 150.0f, 160.0f) == 1.0f);            // exactly enough
+        CHECK(std::fabs(FixedColumnsFit(850.0f, 540.0f, 225.0f, 240.0f) - 0.7130f) < 1e-3f);   // 150% in a narrow window: they shrink
+        CHECK(FixedColumnsFit(100.0f, 540.0f, 225.0f, 240.0f) == 0.5f);            // never under half
+        CHECK(FixedColumnsFit(std::nanf(""), 1.0f, 1.0f, 1.0f) == 1.0f && FixedColumnsFit(500.0f, 0.0f, 1.0f, 1.0f) == 1.0f);
+    }
+    {   // UI round 16: the Loot tab's roll preview gives the entry list room for three rows above 100% (EditorLayoutMath.hpp LootPreviewHeight)
+        using namespace okay::edlayout;
+        CHECK(LootPreviewHeight(1000.0f, 1.0f, 30.0f) == 340.0f && LootPreviewHeight(300.0f, 1.0f, 30.0f) == 340.0f);   // 100%: as before
+        CHECK(LootPreviewHeight(1000.0f, 0.75f, 30.0f) == 255.0f);                             // under 100%: round 13's rule as it was
+        CHECK(LootPreviewHeight(1200.0f, 1.5f, 48.0f) == 510.0f);                              // 150% with room: round 13's 510 px
+        CHECK(LootPreviewHeight(454.0f, 1.5f, 48.0f) == 214.0f);                               // a short panel: 5 rows of 48 px stay for the list
+        CHECK(LootPreviewHeight(300.0f, 1.5f, 48.0f) == 200.0f);                               // never under 200 px
+        CHECK(LootPreviewHeight(620.0f, 1.5f, 48.0f) == 340.0f);                               // enough room: unchanged
+        CHECK(LootPreviewHeight(std::nanf(""), 1.5f, 48.0f) == 340.0f);
+    }
+    {   // UI round 13, audit item 53: a Timeline key's label is drawn whole or not at all (editor/EditorLayoutMath.hpp KeyLabelFits)
+        using namespace okay::edlayout;
+        CHECK(KeyLabelFits(100.0f, 140.0f, 40.0f, true, 3.0f));      // a value label that fits exactly
+        CHECK(KeyLabelFits(100.0f, 140.0f, 40.4f, true, 3.0f));      // half a pixel of slack
+        CHECK(!KeyLabelFits(100.0f, 140.0f, 41.0f, true, 3.0f));     // "100%" next to a close key: left out, not cut to "10("
+        CHECK(KeyLabelFits(100.0f, 104.0f, 400.0f, false, 3.0f));    // a name is cut at the next key, as before (more than 3 px shows)
+        CHECK(!KeyLabelFits(100.0f, 103.0f, 400.0f, false, 3.0f));   // the old rule: nothing when 3 px or less would show
+        CHECK(!KeyLabelFits(std::nanf(""), 140.0f, 10.0f, true, 3.0f) && !KeyLabelFits(0.0f, 140.0f, std::nanf(""), false, 3.0f));
+    }
+    {   // UI round 13, audit item 49: the Visual Script editor's plain dialogs and lists at a UI scale (shared/ScriptIdeRows.hpp)
+        using namespace okayscriptide;
+        // at 100% the old heights: Save As 120, the Comment name 104, "Save changes?" 104 (their rows fit with room to spare)
+        CHECK(SimpleDialogHeight(17.0f, 23.0f, 4.0f, 1, 6.0f, 120.0f, 1.0f) == 120.0f);
+        CHECK(SimpleDialogHeight(17.0f, 23.0f, 4.0f, 1, 6.0f, 104.0f, 1.0f) == 104.0f);
+        CHECK(SimpleDialogHeight(17.0f, 23.0f, 4.0f, 0, 10.0f, 104.0f, 1.0f) == 104.0f);
+        // at 150% and 200% at least the old size times the scale, and every row plus the padding fits
+        for (float sc : {1.5f, 2.0f}) {
+            const float lh = 20.0f * sc, fh = 30.0f * sc, sy = 6.0f * sc;
+            const float h1 = SimpleDialogHeight(lh, fh, sy, 1, 6.0f, 104.0f, sc);
+            CHECK(h1 >= IdePx(104.0f, sc));
+            CHECK(h1 >= lh + sy + IdePx(4.0f, sc) + fh + sy + IdePx(6.0f, sc) + fh + IdePx(12.0f, sc) + IdePx(8.0f, sc));
+            CHECK(h1 == std::ceil(h1));
+        }
+        // a font much bigger than the box: the box grows with it, even at 100%
+        CHECK(SimpleDialogHeight(40.0f, 50.0f, 8.0f, 1, 6.0f, 104.0f, 1.0f) == 40.0f + 8.0f + 4.0f + 50.0f + 8.0f + 6.0f + 50.0f + 12.0f + 8.0f);
+        CHECK(SimpleDialogHeight(std::nanf(""), -1.0f, std::nanf(""), -3, std::nanf(""), 104.0f, std::nanf("")) == 104.0f);
+        // a dialog's list: the old height (box less `below`) while the buttons fit under it ...
+        CHECK(DialogListHeight(360.0f, 110.0f, 100.0f, 160.0f, 23.0f, 4.0f, 1.0f) == 250.0f);
+        // ... and shorter when they would not: the buttons' row and the box's padding stay inside the box
+        const float lh = DialogListHeight(540.0f, 120.0f, 100.0f, 260.0f, 36.0f, 12.0f, 1.5f);
+        CHECK(lh == 100.0f + 540.0f - 260.0f - 12.0f - 9.0f - 36.0f - 18.0f);
+        CHECK(260.0f + lh + 12.0f + 9.0f + 36.0f + 18.0f <= 100.0f + 540.0f + 0.01f);
+        CHECK(DialogListHeight(100.0f, 400.0f, 0.0f, 90.0f, 20.0f, 4.0f, 1.0f) == 40.0f);   // never under two rows
+        CHECK(DialogListHeight(std::nanf(""), std::nanf(""), std::nanf(""), std::nanf(""), std::nanf(""), std::nanf(""), std::nanf("")) == 0.0f);
+    }
+    {   // UI round 17, audit item 66: a roll preview row keeps its words off its bar (EditorLayoutMath.hpp LayoutLabelledBar)
+        // wide: name in the column, bar, numbers after it, nothing overlapping and all inside the row
+        const LabelledBarRow a = LayoutLabelledBar(900.0f, 170.0f, 300.0f, 8.0f, 60.0f);
+        CHECK(!a.labelAbove && !a.noteBelow);
+        CHECK(a.barX == 170.0f && a.barX + a.barW <= a.noteX - 8.0f + 0.01f && a.noteX + 300.0f <= 900.0f + 0.01f);
+        CHECK(a.barW == 900.0f - 170.0f - 8.0f - 300.0f);
+        // 150%: a bigger column and longer numbers, the same rules
+        const LabelledBarRow b = LayoutLabelledBar(1300.0f, 255.0f, 450.0f, 12.0f, 90.0f);
+        CHECK(!b.noteBelow && b.barX >= 255.0f && b.barX + b.barW + 12.0f <= b.noteX + 0.01f && b.noteX + 450.0f <= 1300.0f + 0.01f);
+        // narrower: the numbers go under the bar; the bar starts after the column
+        const LabelledBarRow c = LayoutLabelledBar(400.0f, 150.0f, 300.0f, 8.0f, 60.0f);
+        CHECK(!c.labelAbove && c.noteBelow && c.barX == 150.0f && c.barW == 250.0f && c.noteX == 150.0f);
+        // no column (a narrow panel): the name on its own line, the bar across the row
+        const LabelledBarRow d = LayoutLabelledBar(200.0f, 0.0f, 300.0f, 8.0f, 60.0f);
+        CHECK(d.labelAbove && d.noteBelow && d.barX == 0.0f && d.barW == 200.0f);
+        const LabelledBarRow e = LayoutLabelledBar(180.0f, 150.0f, 300.0f, 8.0f, 60.0f);   // a column with no room for a bar after it
+        CHECK(e.labelAbove && e.barX == 0.0f);
+        // bad numbers: a 1 px bar on its own lines, never NaN
+        const LabelledBarRow f = LayoutLabelledBar(std::nanf(""), std::nanf(""), -5.0f, std::nanf(""), std::nanf(""));
+        CHECK(f.labelAbove && f.noteBelow && f.barW == 1.0f && f.barX == 0.0f && f.noteX == 0.0f);
     }
     TEST_MAIN_RESULT();
 }

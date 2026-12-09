@@ -47,6 +47,14 @@ enum class RendererSwitch : int {
     WaterFoam,            ///< foam on wave crests and along the shore (OKAY_WATER_FOAM)
     Caustics,             ///< light patterns on the bottom under the waves (OKAY_CAUSTICS)
     Underwater,           ///< the view from under the surface: absorption and the water's colour (OKAY_UNDERWATER)
+    // Round 9: a camera effect added at the end (the keys and their order stay).
+    LensFlare,            ///< lens flare: ghosts and a halo of the brightest light, the sun's star (OKAY_LENS_FLARE)
+    // Round 10: the particles (ParticleSystem::lighting / softness choose per system; these allow it).
+    ParticleLighting,     ///< particles take the scene's light and the sun's shadow (OKAY_PARTICLE_LIGHTING)
+    SoftParticles,        ///< particles fade where they meet a surface instead of a hard line (OKAY_SOFT_PARTICLES)
+    // Round 11: shadows from see-through objects, and depth in flat surfaces (MeshRenderer::heightMap).
+    SeeThroughShadows,    ///< see-through and glass objects cast partial, tinted shadows (OKAY_SEETHROUGH_SHADOWS)
+    Relief,               ///< surfaces with a height picture show real depth (parallax occlusion mapping) (OKAY_RELIEF)
     // Level of detail (visibility::LodBias, read by every renderer's LOD Group choice).
     ObjectDetail,         ///< how far objects keep their detailed meshes: 0 low (half), 1 medium, 2 high, 3 ultra (twice)
     LodCrossFade,         ///< a change of LOD level fades over a few frames with a dither (visibility::LodFadeFrames)
@@ -78,7 +86,7 @@ struct RendererSwitchRow {
     RendererSwitch parent;
     int parentNeeds;
 };
-constexpr int kRendererSwitchGroups = 8;
+constexpr int kRendererSwitchGroups = 10;
 
 /// What a quality level sets in the renderer's shared switches (declared in
 /// Render/SoftwareRenderer.hpp, read by the software path and by the OpenGL and Direct3D

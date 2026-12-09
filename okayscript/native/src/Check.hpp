@@ -7,8 +7,10 @@
 // Design note 6.6 puts the checker in okayscript/src/Check*.cpp inside okayscript_lang (built by CMake, used by the
 // editor too). It lives here until PR #1517 merges, because the checker reads the syntax tree that #1517 changes;
 // then it moves there unchanged in behaviour (only its includes change).
+#include "Diag.hpp"
 #include "ModuleAst.hpp"
 #include "Target.hpp"
+#include "Warn.hpp"
 
 #include <deque>
 #include <map>
@@ -335,6 +337,13 @@ enum Builtin {
     // okay.math intrinsics (section 21): math.Sqrt and math.Floor of float/double. (Wrapping arithmetic is the
     // operators `+%`, `-%`, `*%` since round E1; math.WrappingAdd/Sub/Mul are refused with OS2109.)
     kMathSqrt = 30, kMathFloor = 31,
+    // okay.math's whole-number intrinsics (design note 116.5): whether a + b, a - b, a * b or a / b has no value in
+    // the operands' type (kids[1], kids[2]), a bool; and MinValue<T>() / MaxValue<T>(), constants.
+    // okay.math's bit functions (design note 116.7), on the integer in kids[1] (the rotates' count in kids[2]): the
+    // counts give an int, the others the operand's type. Real instructions where the CPU has them (Lower.cpp, Op::Bit).
+    kCountOnes = 70, kLeadingZeros = 71, kTrailingZeros = 72, kRotateLeft = 73, kRotateRight = 74, kSwapBytes = 75,
+    kPtrDiff = 76,  // `q - p` on two pointers of one type (design note 116.6): how many elements apart, a long
+    kAddOverflows = 65, kSubOverflows = 66, kMulOverflows = 67, kDivOverflows = 68, kIntLimit = 69,
     // Threads (design note 30): okay.arch.linux_x64's thread intrinsics; Expr::made is the atomic value's type.
     kAtomicLoad = 80, kAtomicStore = 81, kAtomicStoreRelease = 82, kAtomicExchange = 83, kAtomicCas = 84,
     kAtomicAdd = 85, kAtomicFence = 86, kSpinHint = 87, kThreadPointer = 88, kSetThreadPointer = 89,
@@ -358,6 +367,62 @@ enum Builtin {
     kVecOp = 63,        // an operator or method on vectors: Expr::vecOp (VecOpCode) says which
     kVecFromBits = 64   // T.FromBits(v): the same 16 bytes seen as T
 };
+
+// What an okay.math whole-number intrinsic gives for known operands of the integer type with `size` bytes (`isSigned`):
+// the checker's folding and the compile-time evaluator share it, so both agree with the compiled code.
+inline __int128 IntIntrinsicValue(int builtin, int size, bool isSigned, __int128 a, __int128 b) {
+    const int bits = size * 8;
+    const __int128 lo = isSigned ? -(static_cast<__int128>(1) << (bits - 1)) : 0;
+    const __int128 hi = isSigned ? (static_cast<__int128>(1) << (bits - 1)) - 1 : (static_cast<__int128>(1) << bits) - 1;
+    auto outside = [&](__int128 v) { return v < lo || v > hi; };
+    switch (builtin) {
+    case kAddOverflows: return outside(a + b);
+    case kSubOverflows: return outside(a - b);
+    case kMulOverflows: return outside(a * b);
+    case kDivOverflows: return b == 0 || (isSigned && a == lo && b == -1);
+    default: break;
+    }
+    // the bit functions work on the value's `bits` bits, as an unsigned number; a result that is a value of the type
+    // is read back with the type's sign
+    const unsigned __int128 mask = (static_cast<unsigned __int128>(1) << bits) - 1;
+    unsigned __int128 x = static_cast<unsigned __int128>(a) & mask;
+    auto typed = [&](unsigned __int128 v) {
+        v &= mask;
+        if (isSigned && ((v >> (bits - 1)) & 1)) return static_cast<__int128>(v) - (static_cast<__int128>(1) << bits);
+        return static_cast<__int128>(v);
+    };
+    switch (builtin) {
+    case kCountOnes: {
+        int n = 0;
+        for (; x != 0; x &= x - 1) ++n;
+        return n;
+    }
+    case kLeadingZeros: {
+        int n = 0;
+        while (n < bits && !((x >> (bits - 1 - n)) & 1)) ++n;
+        return n;
+    }
+    case kTrailingZeros: {
+        int n = 0;
+        while (n < bits && !((x >> n) & 1)) ++n;
+        return n;
+    }
+    case kRotateLeft:
+    case kRotateRight: {
+        int n = static_cast<int>(static_cast<unsigned __int128>(b) & static_cast<unsigned>(bits - 1));  // modulo the width
+        if (builtin == kRotateRight) n = (bits - n) % bits;
+        if (n == 0) return typed(x);
+        return typed((x << n) | (x >> (bits - n)));
+    }
+    case kSwapBytes: {
+        unsigned __int128 r = 0;
+        for (int i = 0; i < size; ++i) r = (r << 8) | ((x >> (8 * i)) & 0xff);
+        return typed(r);
+    }
+    default: return 0;
+    }
+}
+
 
 // The vector operations of kVecOp (design note 61). Binary operators and methods take the receiver (or left side) and
 // one more vector; Select takes the mask as receiver and two vectors; Shuffle and ShuffleWith their lane numbers in
@@ -410,8 +475,19 @@ struct Program {
 // modules it imports. The trees are moved into the returned Program.
 // `files` is the program (file 0), the prelude (file 1), then every module they import, directly or not.
 // `target`: on linux-arm64 and windows-x64 each system call must be one the target has (Target.hpp, error OS2031).
+// `report` (design note 117): with one, the checker goes on after a mistake where that is safe (the next item of a
+// declaration pass, the next statement, the next function) and never throws CompileError: every mistake is in
+// report->errors, in the order found (the first is the one a run without a report throws). The Program is then for
+// reading only (hover, completion), and only when report->bodiesOnly says the declarations were all right.
+struct CheckReport {
+    std::vector<CompileError> errors;
+    std::vector<Diagnostic> warnings;        // the checker's own warnings (OS3006)
+    std::vector<WarnList>* warn = nullptr;   // per file: Warn.cpp's variables; the checker marks the ones it met
+    bool bodiesOnly = false;                 // every mistake is inside a function body, a constant or a variable
+};
 std::unique_ptr<Program> CheckProgram(std::vector<std::unique_ptr<ModuleFile>> files,
-                                      Target target = Target::LinuxX64, bool objectMode = false);
+                                      Target target = Target::LinuxX64, bool objectMode = false,
+                                      CheckReport* report = nullptr);
 // objectMode: the files become an object file for a C or C++ program (`--emit obj`, section 21), not an executable.
 
 // Whether a value of type `t` needs cleanup (design note 3.1 rule 1): its type has a Cleanup method or holds a value

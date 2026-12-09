@@ -2,12 +2,13 @@
 // The public profile page (PublicProfilePage.cpp). Moved out of launcher/main.cpp unchanged
 // (docs/engine/modularization_plan.md, Part C section 21, batch L6).
 #include "LauncherShared.hpp"
+#include <cstdint>
 #include <string>
 #include <vector>
 
 namespace okl {
 
-struct PfLocalShowcase { std::vector<std::string> ach; std::vector<long> games; int banner = -1; };
+struct PfLocalShowcase { std::vector<std::string> ach; std::vector<std::int64_t> games; int banner = -1; };
 // Sample profiles for the OKAY_UI_DEMO_USER screenshot hook.
 // Social links a profile can show: key, label, URL prefix for a handle ("" =
 // the value is a full URL (website) or not a link at all (Discord tag)).

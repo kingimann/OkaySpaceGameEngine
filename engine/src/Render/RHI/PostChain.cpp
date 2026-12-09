@@ -596,6 +596,7 @@ PostChainSettings PostSettingsFor(const Scene::RenderSettings& rs, bool hdr) {
     s.dofFStop = p.dofFStop; s.dofFocalLength = p.dofFocalLength; s.dofSensorHeight = p.dofSensorHeight;
     s.motionBlur = p.motionBlur; s.motionShutter = p.motionBlurShutter;
     s.grain = p.filmGrain; s.grainSize = p.grainSize;
+    s.lensFlare = p.lensFlare && p.lensFlareStrength > 0.0f ? p.lensFlareStrength : 0.0f;
     return s;
 }
 

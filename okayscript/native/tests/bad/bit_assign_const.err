@@ -1,0 +1,1 @@
+bad/bit_assign_const.okay:5:5: error OS2022: `K` is a constant: it cannot be changed

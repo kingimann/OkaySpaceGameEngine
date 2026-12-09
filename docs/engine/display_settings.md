@@ -152,6 +152,11 @@ the next frame after `Generation()` moves).
 | `water_foam` | Foam on waves and shores | on | on | on | on |
 | `caustics` | Light patterns under water | off | off | on | on |
 | `underwater` | Underwater view (fading and colour under the surface, a clean waterline) | on | on | on | on |
+| `lens_flare` | Lens flare (ghosts and a halo of the brightest light, the sun's star while it shows; round 9, where the scene keeps it on: on in a new scene) | on | on | on | on |
+| `particle_lighting` | Light and shadow on particles (round 10: smoke, dust, rain and snow take the sun's, the lamps' and the ambient light and the sun's shadow; for the effects that keep "Lit by Lights") | on | on | on | on |
+| `soft_particles` | Soft particle edges (round 10: a particle fades where it meets a surface; for the effects with a "Soft Edge") | on | on | on | on |
+| `seethrough_shadows` | Shadows from see-through objects (round 11: a see-through object casts a lighter shadow, coloured glass a coloured one; off: none, and glass a black one) | on | on | on | on |
+| `relief` | Depth in flat surfaces (round 11: a surface with a Height Picture shows real depth, parallax occlusion mapping; off: flat) | on | on | on | on |
 | `object_detail` | Detail of far objects: Low / Medium / High / Ultra (level of detail: LOD Groups keep each level 0.5 / 0.75 / 1 / 2 times as far, `visibility::LodBias`) | Low | Medium | High | Ultra |
 | `lod_cross_fade` | Smooth detail changes (the LOD cross-fade: a change of level is mixed over 8 frames with a dither, `visibility::LodFadeFrames`; off: in one frame) | on | on | on | on |
 | `mesh_memory` | Mesh memory (mesh streaming budget, `SceneRenderer::MeshBudgetBytes`): 256 MB / 512 MB / 1 GB / 2 GB | 256 MB | 512 MB | 512 MB | 1 GB |
@@ -172,10 +177,14 @@ is too much for High, which keeps the shadow maps. Unverified on a graphics card
 
 **One table for both lists** (2026-12-09). `DisplaySettings::SwitchRow(i)` lists every switch exactly once, in the
 order the lists show them, with its group (`SwitchGroupName`: Edges and surfaces, Light and shadow, Speed and memory,
-Ray tracing, Sky, Camera, Resolution, Water) and the switch it works with, if any (`parent`, `parentNeeds`:
+Ray tracing, Sky, Camera, Film look, Fog and particles, Resolution, Water; no group has more than the six places the
+Settings screen shows at once, which is why the fog stands with the particles and the colour grading with the grain)
+and the switch it works with, if any (`parent`, `parentNeeds`:
 `SwitchRowUsable` says whether that one allows it, with the reason). The editor's Graphics features window and the
 game's Settings screen both draw from it, so a new switch cannot be in one and missing from the other; before, each
-had its own hand-written list and the game's had 8 of the 36. `display_settings` fails when a switch has no row, or
+had its own hand-written list and the game's had 8 of the 36. Rounds 9 to 11 added five switches (43 now): Lens flare
+under Camera, the two particle switches under Fog and particles, Shadows from see-through objects under Light and
+shadow (it works with Shadow quality on), Depth in flat surfaces under Edges and surfaces. `display_settings` fails when a switch has no row, or
 two, or no label; `ui_input_guard` fails when a row has no control or label on the Settings screen, or a label does not
 fit its place.
 
@@ -208,7 +217,7 @@ refuses any value but off with that reason, and `EffectiveRendererSwitch` gives 
 **Environment variables still win**, for tests and comparisons: `OKAY_ANTIALIAS`, `OKAY_SSR`, `OKAY_VOLUMETRIC_FOG`,
 `OKAY_AO`, `OKAY_RENDERER_CLUSTERS`, `OKAY_GPU_CULLING`, `OKAY_SHADOW_QUALITY`, `OKAY_RAYTRACING`, `OKAY_RAYTRACED_GI`,
 `OKAY_ATMOSPHERE`, `OKAY_CLOUDS`, `OKAY_AUTO_EXPOSURE`, `OKAY_PHYSICAL_BLOOM`, `OKAY_LUT`, `OKAY_BOKEH`,
-`OKAY_MOTION_BLUR`, `OKAY_FILM_GRAIN`, `OKAY_RENDER_SCALE`, `OKAY_SHARPEN`, `OKAY_DYNAMIC_RESOLUTION`,
+`OKAY_MOTION_BLUR`, `OKAY_FILM_GRAIN`, `OKAY_LENS_FLARE`, `OKAY_RENDER_SCALE`, `OKAY_SHARPEN`, `OKAY_DYNAMIC_RESOLUTION`,
 `OKAY_LOD_CROSS_FADE` (`EnvOverride` reads
 their text; `OKAY_TEXTURE_STREAM_MB` and `OKAY_MESH_STREAM_MB` keep their exact sizes, and the render scale's three keep their exact numbers: 0.6,
 a strength, a target in milliseconds, with the nearest choice shown). The

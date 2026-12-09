@@ -52,6 +52,10 @@ bool ParseAntiAliasing(const char* text, AntiAliasing& out);
 struct TaaSettings {
     float historyWeight = 0.9f;   ///< how much of the history a pixel keeps each frame (0.9: about the last 10 frames)
     float sharpen = 0.25f;        ///< 0 off .. 1 strong: the new frame's unsharp mask before it is blended in
+    /// Round 9: how much less the history counts when it is read between its texels (x 1 - this x (fx + fy), f the distance
+    /// from the nearest texel centre per axis): the reprojection's filter loses detail there, and frame after frame that
+    /// blurs anything moving. 0: the history's weight as before round 9.
+    float subTexel = 0.6f;
     int jitterFrames = 8;         ///< the Halton cycle's length
 };
 

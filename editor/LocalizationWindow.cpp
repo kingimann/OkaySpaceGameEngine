@@ -391,11 +391,12 @@ void DrawTable(EditorState& ed, float height, const LocGrid& grid) {
                                   ImGuiTableFlags_SizingFixedFit;
     if (!ImGui::BeginTable("##strings", 2 + nLang, flags, ImVec2(0, height))) return;
     ImGui::TableSetupScrollFreeze(1, 1);
-    ImGui::TableSetupColumn("Key", ImGuiTableColumnFlags_NoHide, 190.0f);
-    ImGui::TableSetupColumn("Note", 0, 150.0f);
+    // UI round 16: the columns' widths follow the UI scale (at 150% a key or a translation was cut at its 100% width)
+    ImGui::TableSetupColumn("Key", ImGuiTableColumnFlags_NoHide, oked::UiPx(190.0f));
+    ImGui::TableSetupColumn("Note", 0, oked::UiPx(150.0f));
     for (const LocLanguage& l : t.languages) {
         const std::string head = l.name + " (" + l.code + ")" + (l.code == t.DefaultLanguage() ? " *" : "");
-        ImGui::TableSetupColumn(head.c_str(), 0, 210.0f);
+        ImGui::TableSetupColumn(head.c_str(), 0, oked::UiPx(210.0f));
     }
     ImGui::TableHeadersRow();
     ImGuiListClipper clip;
@@ -693,7 +694,7 @@ void ApplyImport(const EditorState& ed) {
 
 void DrawImportConfirm(const EditorState& ed) {
     if (s_openImport) { ImGui::OpenPopup("Import Translations##loc"); s_openImport = false; }
-    ImGui::SetNextWindowSize(ImVec2(560, 0), ImGuiCond_Appearing);
+    ImGui::SetNextWindowSize(ImVec2(oked::UiPx(560.0f), 0), ImGuiCond_Appearing);   // UI round 16: at the UI scale
     if (!ImGui::BeginPopupModal("Import Translations##loc", nullptr, ImGuiWindowFlags_NoSavedSettings)) return;
     ImGui::TextDisabled("%s", s_importPath.c_str());
     ImGui::TextWrapped("%s", LocImportSummary(s_importPlan).c_str());
@@ -801,7 +802,7 @@ void DrawCheck(const LocWindowModel& model) {
 // =====================================================================================
 void DrawLocalizationWindow(EditorState& ed) {
     if (!g_showLocalization) { s_focused = false; return; }
-    ImGui::SetNextWindowSize(ImVec2(980, 560), ImGuiCond_FirstUseEver);
+    oked::SetFirstUseToolWindowSize(980.0f, 560.0f);   // UI round 16: grows with the UI scale, inside the editor window (as item 57)
     if (!ImGui::Begin("Localization", &g_showLocalization)) { s_focused = false; ImGui::End(); return; }
     s_focused = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
     StringTable& t = Localization::Table();

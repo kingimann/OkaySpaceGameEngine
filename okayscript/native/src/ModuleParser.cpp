@@ -9,7 +9,8 @@
 #include "ModuleParser.hpp"
 
 #include "Diag.hpp"
-#include "okayscript/Lexer.hpp"
+#include "okayscript/Lexer.hpp"  // the one lexer, and ReadEscape (one reading of escapes)
+#include "okayscript/detail/Text.hpp"  // Utf8Encode
 #include "okayscript/TypeNames.hpp"  // the messages for the old declaration forms (shared with the script VM)
 
 #include <algorithm>
@@ -37,8 +38,6 @@ const char* LaterStage(const std::string& word) {
 }
 
 std::vector<Token> Lex(const std::string& source);
-std::string ReadEscape(const std::string& s, std::size_t& i, std::uint32_t& cp, const char* what, bool* rawByte = nullptr);
-std::string EncodeUtf8(std::uint32_t cp);
 
 class Parser {
 public:
@@ -50,6 +49,13 @@ public:
                 (t_[i].text == "struct" || t_[i].text == "class" || t_[i].text == "enum" || t_[i].text == "interface") &&
                 t_[i + 1].type == Tok::Ident) {
                 if (t_[i].text == "struct" || t_[i].text == "class") structs_.insert(t_[i + 1].text);
+                types_.insert(t_[i + 1].text);
+            }
+        // a type alias (design note 116.3) may name a struct or a generic type: `Point { .. }`, `Many<int>` through it
+        for (std::size_t i = 0; i + 2 < t_.size(); ++i)
+            if (t_[i].type == Tok::Ident && t_[i].text == "type" && t_[i + 1].type == Tok::Ident &&
+                t_[i + 1].line == t_[i].line && (t_[i + 2].type == Tok::Assign || t_[i + 2].type == Tok::Lt)) {
+                structs_.insert(t_[i + 1].text);
                 types_.insert(t_[i + 1].text);
             }
         for (const char* w : {"List", "Map", "Box", "string", "Optional"}) types_.insert(w);  // the standard library's (okay.core)
@@ -98,14 +104,58 @@ public:
             m.imports.push_back(std::move(im));
         }
         if (!m.isProgram) {
-            while (Peek().type != Tok::End) TopItem(m);
+            while (Peek().type != Tok::End) Recovering([&] { TopItem(m); }, false);
+            ThrowFirst();
             return m;
         }
         m.name = ProgramName(path, m.imports);
         std::vector<StmtP> body;
-        while (Peek().type != Tok::End) TopLevel(m, body);
+        while (Peek().type != Tok::End) Recovering([&] { TopLevel(m, body); }, true);
+        ThrowFirst();
         GeneratedMain(m, body);
         return m;
+    }
+
+    // ---- Several mistakes per run (design note 117). With a list to fill (SetErrors), a mistake in one top-level
+    // declaration (or top-level statement of a program file) is kept, and reading goes on at the next one: the next
+    // token in the first column that starts a declaration (in a program file: any token there that does not close
+    // something). The file's first mistake is still thrown at the end, with the later ones in the list.
+    void SetErrors(std::vector<CompileError>* errors) { errors_ = errors; }
+    template <class Fn>
+    void Recovering(Fn read, bool program) {
+        if (!errors_) {
+            read();
+            return;
+        }
+        const std::size_t start = pos_;
+        try {
+            read();
+            return;
+        } catch (const CompileError& e) {
+            if (!first_) first_ = std::make_unique<CompileError>(e);
+            else if (static_cast<int>(errors_->size()) < kMaxErrorsKept) errors_->push_back(e);
+        }
+        depth_ = 0;
+        noStructAt_ = -1;
+        refusedLit_ = false;
+        nest_ = 0;
+        pending_.clear();
+        typeScope_.clear();
+        inArm_ = doBody_ = awaitOperand_ = noLambda_ = false;
+        if (pos_ <= start) pos_ = start + 1;
+        if (pos_ > t_.size() - 1) pos_ = t_.size() - 1;
+        while (Peek().type != Tok::End) {
+            if (Peek().column == 1) {
+                if (AtDeclaration() || AtWhen()) break;
+                if (program && !Is(Tok::RBrace) && !Is(Tok::RParen) && !Is(Tok::RBracket) && !Is(Tok::Else) &&
+                    !IsWord("catch") && !IsWord("case") && !IsWord("default"))
+                    break;
+            }
+            ++pos_;
+        }
+    }
+    void ThrowFirst() {
+        if (first_) throw *first_;
     }
 
     // ---- `when` (design note 23.4, 48): a choice made while compiling, from the build constants. Every branch is
@@ -343,11 +393,61 @@ public:
             Peek(1).type == Tok::Ident)
             return true;
         if (IsWord("shareable") && IsWord("class", 1)) return true;
+        if (AtTypeAlias()) return true;
         if (IsWord("async") && Peek(1).type == Tok::Function) return true;  // design note 73 (async)
         if (AtVisibility()) return true;  // design note 75 (visibility)
         if (IsWord("unsafe") && Peek(1).type != Tok::LBrace) return true;  // `unsafe { }` is a statement
         if ((IsWord("extern") || IsWord("export")) && Peek(1).type == Tok::String) return true;
         return false;
+    }
+    // `const assert(condition, "message")` (design note 116.4): `const`, `assert` and `(` on one line. A constant is
+    // `const [Type] name = value`, so nothing else starts this way.
+    bool AtConstAssert() const {
+        return IsWord("const") && IsWord("assert", 1) && Peek(1).line == Peek().line && Peek(2).type == Tok::LParen &&
+               Peek(2).line == Peek().line;
+    }
+    ExprP ConstAssertParts(std::string& message) {
+        Next();  // const
+        Next();  // assert
+        Expect(Tok::LParen);
+        ++depth_;
+        ExprP cond = Expression();
+        if (Is(Tok::Comma)) {
+            Next();
+            if (!Is(Tok::String))
+                Expected("the message of `const assert`, a text in quotes (`const assert(SIZE == 8, \"SIZE must be 8\")`)");
+            message = Next().text;
+        }
+        --depth_;
+        Expect(Tok::RParen);
+        EndOfStatement();
+        return cond;
+    }
+    // `type Name = ..` and `type Name<T> = ..` (design note 116.3): `type`, a name and `=` or `<` on one line (so
+    // `type` stays a usable name: `type = 1`, `kind type`).
+    bool AtTypeAlias() const {
+        return IsWord("type") && Peek(1).type == Tok::Ident && Peek(1).line == Peek().line &&
+               (Peek(2).type == Tok::Assign || Peek(2).type == Tok::Lt) && Peek(2).line == Peek().line;
+    }
+    void TypeAlias(ModuleFile& m, bool isPublic) {
+        Next();  // type
+        AliasDecl a;
+        a.isPublic = isPublic;
+        a.line = Peek().line;
+        a.col = Peek().column;
+        a.name = ExpectPlainIdent("a name for the type");
+        if (Is(Tok::Lt)) a.typeParams = TypeParams();
+        for (const TypeParam& tp : a.typeParams)
+            if (!tp.constraints.empty())
+                Fail("OS2261", tp.line, tp.col,
+                     "a type alias's parameter takes no constraint (`" + tp.name + "` is checked by the type the alias "
+                     "names)");
+        if (!Is(Tok::Assign)) Expected("'=' and the type `" + a.name + "` names");
+        Next();
+        TypeScope scope(*this, a.typeParams);
+        a.target = Type();
+        EndOfStatement();
+        m.aliases.push_back(std::move(a));
     }
     // `defer statement` (round E8): `defer`, then on the same line a name, `{` or `if` (so `defer` stays a usable name)
     bool AtDefer() const {
@@ -482,6 +582,8 @@ public:
 private:
     const std::vector<Token>& t_;
     BuildConstants build_;
+    std::vector<CompileError>* errors_ = nullptr;  // design note 117: the mistakes after the first (Recovering)
+    std::unique_ptr<CompileError> first_;
     const std::string* src_ = nullptr;
     std::vector<std::size_t> lineStart_;
     std::size_t pos_ = 0;
@@ -583,6 +685,7 @@ private:
         case Tok::Ident: return "'" + tk.text + "'";
         case Tok::Number: return "'" + tk.text + "'";
         case Tok::String: return "a string";
+        case Tok::Char: return "a character";
         default: return TokName(tk.type);
         }
     }
@@ -1122,6 +1225,23 @@ private:
             }
             EndOfStatement();
             m.attributes.push_back(std::move(d));
+            return;
+        }
+        if (AtConstAssert()) {
+            NoAttributes(pending_, "`const assert`");
+            if (visWritten)
+                Fail("OS2262", visAt.line, visAt.column, "`" + visAt.text + "` does not go with `const assert`: it is a check, not a name");
+            AssertDecl a;
+            a.line = Peek().line;
+            a.col = Peek().column;
+            a.cond = ConstAssertParts(a.message);
+            m.asserts.push_back(std::move(a));
+            return;
+        }
+        if (AtTypeAlias()) {
+            NoAttributes(pending_, "a type alias");
+            if (c != 0) Fail("OS2040", Peek().line, Peek().column, "`extern \"C\"` and `export \"C\"` go with functions");
+            TypeAlias(m, isPublic);
             return;
         }
         if (IsWord("struct")) {
@@ -1819,6 +1939,18 @@ private:
             if (terminated) EndOfStatement();
             return s;
         }
+        if (const char* bitOp = BitAssign()) {  // a <<= b, a >>= b, a &= b, a |= b, a ^= b (design note 116)
+            StmtP s = NewStmt(StmtKind::Assign, at);
+            s->opLine = Peek().line;
+            s->opCol = Peek().column;
+            Next();
+            Next();
+            s->op = bitOp;
+            s->target = std::move(e);
+            s->expr = Expression();
+            if (terminated) EndOfStatement();
+            return s;
+        }
         if (Is(Tok::Assign) || Is(Tok::PlusEq) || Is(Tok::MinusEq) || Is(Tok::StarEq) || Is(Tok::SlashEq) ||
             Is(Tok::PercentEq)) {
             StmtP s = NewStmt(StmtKind::Assign, at);
@@ -1902,6 +2034,25 @@ private:
             });
             return kept;
         }
+        if (AtTypeAlias())
+            Fail("OS2261", at.line, at.column, "a type alias is declared in the module, outside functions");
+        if (AtLoopName()) {
+            // `rows: for ..` (design note 116.2): the loop's name, for `break rows` and `continue rows` inside it
+            const Token name = Next();
+            Next();  // :
+            const Token& loopAt = Peek();
+            const bool loop = Is(Tok::For) || Is(Tok::While) || IsWord("foreach") || AtRepeat() ||
+                              (IsWord("do") && (Peek(1).type == Tok::LBrace || Peek(1).type == Tok::Ident));
+            if (!loop)
+                Fail("OS2260", name.line, name.column,
+                     "`" + name.text + ":` names a loop: `for`, `foreach`, `while`, `do` or `repeat` comes after it, found " +
+                         Describe(loopAt));
+            StmtP s = Statement();
+            s->label = name.text;
+            s->labelLine = name.line;
+            s->labelCol = name.column;
+            return s;
+        }
         if (AtRepeat()) return RepeatStatement(at);
         // `defer statement` (round E8, X25): `defer` alone at the start, then a statement on the same line (so `defer`
         // stays a usable name: `defer = 1`, `defer(x)`)
@@ -1966,11 +2117,17 @@ private:
         if (Is(Tok::For)) return ForStatement(at);
         if (IsWord("foreach")) return ForEachStatement(at);
         if (IsWord("switch") && Peek(1).type == Tok::LParen) return SwitchStatement(at);
+        if (AtConstAssert()) {
+            StmtP s = NewStmt(StmtKind::ConstAssert, at);
+            s->expr = ConstAssertParts(s->name);
+            return s;
+        }
         if (IsWord("const") && Peek(1).type == Tok::Ident) return ConstStatement(at);
         if (IsWord("match") && Peek(1).type == Tok::LParen) return MatchStatement(at);
         if (Is(Tok::Break) || Is(Tok::Continue)) {
             StmtP s = NewStmt(Is(Tok::Break) ? StmtKind::Break : StmtKind::Continue, at);
             Next();
+            LeaveName(*s, at.line);
             EndOfStatement();
             return s;
         }
@@ -2147,6 +2304,19 @@ private:
     }
 
     // match (value) { pattern [if guard] => statement ... }: arms end at a new line, a ';' or a ','.
+    // A loop's name (design note 116.2): a plain name and a `:` on one line at the start of a statement. Nothing else
+    // starts that way (`case X:` and `default:` are read by the switch, a named argument is inside a call).
+    bool AtLoopName() const {
+        return Is(Tok::Ident) && Peek(1).type == Tok::Colon && Peek(1).line == Peek().line && !IsWord("default") &&
+               !IsWord("case");
+    }
+    // `break rows`, `continue rows`: the name of the loop to leave or go on with, on the line of the keyword.
+    void LeaveName(Stmt& s, int line) {
+        if (!Is(Tok::Ident) || Peek().line != line || IsWord("until")) return;
+        s.labelLine = Peek().line;
+        s.labelCol = Peek().column;
+        s.label = Next().text;
+    }
     // `repeat` starts a loop (design note 112) only at the start of a statement and followed, on the same line, by `{`
     // (`repeat { } until (c)`) or by the start of a count: a number, a name, `-`, `~`, or a `(` when a `{` outside
     // brackets comes later on that line before any `=` (`repeat (n) {`, `repeat (P { n = 1 }).n {`). So `repeat`
@@ -2305,7 +2475,7 @@ private:
         Pattern p;
         p.line = Peek().line;
         p.col = Peek().column;
-        if (Is(Tok::Number) || Is(Tok::String) || Is(Tok::True) || Is(Tok::False) || Is(Tok::Minus)) {
+        if (Is(Tok::Number) || Is(Tok::String) || Is(Tok::Char) || Is(Tok::True) || Is(Tok::False) || Is(Tok::Minus)) {
             p.kind = Pattern::Kind::Literal;
             ++depth_;
             p.literal = Unary();
@@ -2404,6 +2574,18 @@ private:
         return Peek().type == k && Peek(1).type == Tok::PercentEq && Peek(1).line == Peek().line &&
                Peek(1).column == Peek().column + 1;
     }
+    // `<<=`, `>>=`, `&=`, `|=`, `^=` (design note 116): the lexer has no tokens for them, so they are read as it
+    // gives them, side by side with nothing between: '<' '<=', '>' '>=', and '&', '|' or '^' then '='. No expression
+    // has those pairs, so the binary operators stop before them. Returns the statement's operator, or null.
+    const char* BitAssign() const {
+        const Token& a = Peek();
+        const Token& b = Peek(1);
+        if (b.line != a.line || b.column != a.column + 1) return nullptr;
+        if (a.type == Tok::Lt && b.type == Tok::Le) return "<<=";
+        if (a.type == Tok::Gt && b.type == Tok::Ge) return ">>=";
+        if (b.type != Tok::Assign) return nullptr;
+        return a.type == Tok::BitAnd ? "&=" : a.type == Tok::BitOr ? "|=" : a.type == Tok::BitXor ? "^=" : nullptr;
+    }
 
     ExprP Or() {
         ExprP l = And();
@@ -2428,7 +2610,7 @@ private:
     ExprP BitOr() {
         ExprP l = BitXor();
         Deeper chain(*this);
-        while (Is(Tok::BitOr) && Continues()) {
+        while (Is(Tok::BitOr) && !BitAssign() && Continues()) {
             Token op = Next();
             chain.Add();
             l = Binary(std::move(l), op, "|", BitXor());
@@ -2438,7 +2620,7 @@ private:
     ExprP BitXor() {
         ExprP l = BitAnd();
         Deeper chain(*this);
-        while (Is(Tok::BitXor) && Continues()) {
+        while (Is(Tok::BitXor) && !BitAssign() && Continues()) {
             Token op = Next();
             chain.Add();
             l = Binary(std::move(l), op, "^", BitAnd());
@@ -2448,7 +2630,7 @@ private:
     ExprP BitAnd() {
         ExprP l = Equality();
         Deeper chain(*this);
-        while (Is(Tok::BitAnd) && Continues()) {
+        while (Is(Tok::BitAnd) && !BitAssign() && Continues()) {
             Token op = Next();
             chain.Add();
             l = Binary(std::move(l), op, "&", Equality());
@@ -2469,7 +2651,7 @@ private:
         ExprP l = Shift();
         Deeper chain(*this);
         while ((Is(Tok::Lt) || Is(Tok::Gt) || Is(Tok::Le) || Is(Tok::Ge)) && !IsShift(Tok::Lt) && !IsShift(Tok::Gt) &&
-               Continues()) {
+               !BitAssign() && Continues()) {
             Token op = Next();
             chain.Add();
             const char* s = op.type == Tok::Lt ? "<" : op.type == Tok::Gt ? ">" : op.type == Tok::Le ? "<=" : ">=";
@@ -2756,6 +2938,7 @@ private:
                     st->kind = w.type == Tok::Return ? StmtKind::Return : w.type == Tok::Break ? StmtKind::Break : StmtKind::Continue;
                     st->line = w.line;
                     st->col = w.column;
+                    if (w.type != Tok::Return) LeaveName(*st, w.line);
                     if (w.type == Tok::Return && Peek().line == w.line && !Is(Tok::RParen) && !Is(Tok::RBrace) &&
                         !Is(Tok::Comma) && !Is(Tok::Semicolon) && !Is(Tok::End))
                         st->expr = Expression();
@@ -2898,14 +3081,15 @@ private:
             e->text = at.text;
             return e;
         }
+        case Tok::Char: {  // a character literal: its code point and UTF-8 bytes, read by the lexer
+            Next();
+            ExprP e = NewExpr(ExprKind::Char, at.line, at.column);
+            e->text = at.text;
+            e->value = static_cast<__int128>(at.number);
+            return e;
+        }
         case Tok::String: {
             Next();
-            if (at.isLong) {  // a character literal (see FixLiterals)
-                ExprP e = NewExpr(ExprKind::Char, at.line, at.column);
-                e->text = at.text;
-                e->value = static_cast<__int128>(at.number);
-                return e;
-            }
             ExprP e = NewExpr(ExprKind::Str, at.line, at.column);
             e->text = at.text;
             return e;
@@ -3098,7 +3282,7 @@ private:
                             err = "write `{{` or `}}` for a brace in an interpolated string, not a backslash";
                         Fail("OS1001", p.first, p.second, err);
                     }
-                    text += raw ? std::string(1, static_cast<char>(cp)) : EncodeUtf8(cp);
+                    text += raw ? std::string(1, static_cast<char>(cp)) : okayscript::detail::Utf8Encode(cp);
                 }
                 continue;
             }
@@ -3215,264 +3399,12 @@ private:
     }
 };
 
-// The lexer reads `0..3` as the one number "0..3", and `i..3` as `i`, '.', then the number ".3". Put the range's two
-// dots back as two '.' tokens and the numbers beside them as numbers.
-std::vector<Token> SplitRanges(std::vector<Token> in) {
-    std::vector<Token> out;
-    auto number = [](const std::string& text, const Token& at, int col) {
-        Token t{Tok::Number, text, 0.0, at.line};
-        try {
-            t.number = std::stod(text);
-        } catch (const std::out_of_range&) {  // the end of a range too large for a double (the lexer's own message)
-            Fail("OS1001", at.line, col, "number out of range");
-        }
-        t.column = col;
-        return t;
-    };
-    auto dot = [](const Token& at, int col) {
-        Token t{Tok::Dot, "", 0.0, at.line};
-        t.column = col;
-        return t;
-    };
-    auto digits = [](const std::string& x) {
-        for (char c : x)
-            if (c < '0' || c > '9') return false;
-        return true;
-    };
-    auto numberDots = [&](const std::string& left, const Token& tk, int col) {  // `left` and the range's two dots
-        if (!left.empty()) out.push_back(number(left, tk, col));
-        out.push_back(dot(tk, col + static_cast<int>(left.size())));
-        out.push_back(dot(tk, col + static_cast<int>(left.size()) + 1));
-    };
-    for (std::size_t ti = 0; ti < in.size(); ++ti) {
-        const Token& tk = in[ti];
-        std::size_t two = tk.type == Tok::Number ? tk.text.find("..") : std::string::npos;
-        if (two != std::string::npos && !tk.suffix && !tk.isLong && digits(tk.text.substr(0, two)) &&
-            digits(tk.text.substr(two + 2))) {
-            std::string left = tk.text.substr(0, two), right = tk.text.substr(two + 2);
-            int col = tk.column;
-            numberDots(left, tk, col);
-            if (!right.empty()) out.push_back(number(right, tk, col + static_cast<int>(left.size()) + 2));
-            continue;
-        }
-        if (tk.type == Tok::Number && tk.text.size() > 1 && tk.text[0] == '.' && !tk.suffix && !out.empty() &&
-            out.back().type == Tok::Dot && out.back().line == tk.line && out.back().column + 1 == tk.column &&
-            digits(tk.text.substr(1))) {
-            out.push_back(dot(tk, tk.column));
-            out.push_back(number(tk.text.substr(1), tk, tk.column + 1));
-            continue;
-        }
-        // The lexer reads digits and dots as one number: `1.2.3` was the number 1.2 without a word (design note 112).
-        // A text that starts with '.' follows a value (`t.0.1`, a tuple's items) and is the parser's.
-        if (tk.type == Tok::Number && !tk.text.empty() && tk.text[0] != '.' &&
-            std::count(tk.text.begin(), tk.text.end(), '.') > 1)
-            Fail("OS1001", tk.line, tk.column, "'" + tk.text + "' is not a number (more than one '.')");
-        out.push_back(tk);
-    }
-    return out;
-}
-
-// ---- literals the lexer reads too simply
-// The lexer (okayscript/src/Lexer.cpp, not changed here) reads `1e5` as the number 1 and the name e5, `1.5e-7` as four
-// tokens, a character literal as a one-character string, and turns `\r`, `\0` and `\u{..}` in a string into other
-// characters. This pass joins and re-reads those from the source text, where each token says it starts (line, column).
-// A character literal becomes a String token with isLong set and the code point in `number` (the Token type has no
-// character kind); its text is the UTF-8 bytes.
-
-std::string EncodeUtf8(std::uint32_t cp) {
-    std::string o;
-    if (cp < 0x80) {
-        o += static_cast<char>(cp);
-    } else if (cp < 0x800) {
-        o += static_cast<char>(0xC0 | (cp >> 6));
-        o += static_cast<char>(0x80 | (cp & 0x3F));
-    } else if (cp < 0x10000) {
-        o += static_cast<char>(0xE0 | (cp >> 12));
-        o += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
-        o += static_cast<char>(0x80 | (cp & 0x3F));
-    } else {
-        o += static_cast<char>(0xF0 | (cp >> 18));
-        o += static_cast<char>(0x80 | ((cp >> 12) & 0x3F));
-        o += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
-        o += static_cast<char>(0x80 | (cp & 0x3F));
-    }
-    return o;
-}
-
-bool ValidScalar(std::uint32_t cp) { return cp <= 0x10FFFF && !(cp >= 0xD800 && cp <= 0xDFFF); }
-
-// The UTF-8 sequence at s[i] (RFC 3629: no overlong forms, no surrogates, nothing above U+10FFFF); advances i.
-bool DecodeUtf8At(const std::string& s, std::size_t& i, std::uint32_t& cp) {
-    unsigned char c = static_cast<unsigned char>(s[i]);
-    int n = c < 0x80 ? 1 : (c >> 5) == 6 ? 2 : (c >> 4) == 14 ? 3 : (c >> 3) == 30 ? 4 : 0;
-    if (n == 0 || i + static_cast<std::size_t>(n) > s.size()) return false;
-    std::uint32_t v = n == 1 ? c : n == 2 ? (c & 0x1F) : n == 3 ? (c & 0x0F) : (c & 0x07);
-    for (int k = 1; k < n; ++k) {
-        unsigned char d = static_cast<unsigned char>(s[i + static_cast<std::size_t>(k)]);
-        if ((d >> 6) != 2) return false;
-        v = (v << 6) | (d & 0x3F);
-    }
-    static const std::uint32_t least[5] = {0, 0, 0x80, 0x800, 0x10000};
-    if (v < least[n] || !ValidScalar(v)) return false;
-    cp = v;
-    i += static_cast<std::size_t>(n);
-    return true;
-}
-
-// The escape that starts at s[i] (a backslash): its code point, with i moved past it. Returns "" or the message.
-// `\xHH` (design note 112) is one byte: \x00 to \x7F the ASCII character; \x80 to \xFF, where rawByte is given (a
-// string), set *rawByte and are put in the text as that one byte, not as a UTF-8 sequence; where it is not (a
-// character literal, which holds a Unicode character) they are refused.
-std::string ReadEscape(const std::string& s, std::size_t& i, std::uint32_t& cp, const char* what, bool* rawByte) {
-    std::size_t start = i;
-    if (rawByte) *rawByte = false;
-    ++i;
-    if (i >= s.size()) return std::string("unterminated ") + what;
-    char c = s[i++];
-    switch (c) {
-    case 'n': cp = 10; return "";
-    case 't': cp = 9; return "";
-    case 'r': cp = 13; return "";
-    case '0': cp = 0; return "";
-    case '\\': cp = '\\'; return "";
-    case '"': cp = '"'; return "";
-    case '\'': cp = '\''; return "";
-    case 'x': {
-        auto hex = [](char d) { return d <= '9' ? d - '0' : (d | 0x20) - 'a' + 10; };
-        if (i + 1 >= s.size() || !std::isxdigit(static_cast<unsigned char>(s[i])) ||
-            !std::isxdigit(static_cast<unsigned char>(s[i + 1])))
-            return "`\\x` needs two hex digits, as in \\x41";
-        cp = static_cast<std::uint32_t>(hex(s[i]) * 16 + hex(s[i + 1]));
-        i += 2;
-        if (cp < 0x80) return "";
-        if (!rawByte) {
-            static const char kDigits[] = "0123456789ABCDEF";
-            const std::string u{kDigits[cp >> 4], kDigits[cp & 15]};
-            return "`" + s.substr(start, i - start) + "` is above \\x7F: a " + what + " holds one Unicode character, which is "
-                   "written \\u{" + u + "}";
-        }
-        *rawByte = true;
-        return "";
-    }
-    case 'u': break;
-    default: return std::string("unknown escape `\\") + c + "` in a " + what;
-    }
-    if (i >= s.size() || s[i] != '{') return std::string("`\\u` needs {hex digits}, as in \\u{1F600}");
-    ++i;
-    std::uint64_t v = 0;
-    int digits = 0;
-    while (i < s.size() && std::isxdigit(static_cast<unsigned char>(s[i]))) {
-        char d = s[i++];
-        v = v * 16 + static_cast<std::uint64_t>(d <= '9' ? d - '0' : (d | 0x20) - 'a' + 10);
-        if (++digits > 8) break;
-    }
-    if (i >= s.size() || s[i] != '}' || digits == 0) return std::string("`\\u` needs {hex digits}, as in \\u{1F600}");
-    ++i;
-    if (v > 0x10FFFF || !ValidScalar(static_cast<std::uint32_t>(v))) return "`" + s.substr(start, i - start) + "` is not a valid character";
-    cp = static_cast<std::uint32_t>(v);
-    return "";
-}
-
-std::vector<Token> FixLiterals(std::vector<Token> in, const std::string& src) {
-    std::vector<std::size_t> lineStart(1, 0);
-    for (std::size_t i = 0; i < src.size(); ++i)
-        if (src[i] == '\n') lineStart.push_back(i + 1);
-    auto offset = [&](const Token& t) -> std::size_t {
-        if (t.line < 1 || static_cast<std::size_t>(t.line) > lineStart.size()) return src.size();
-        return lineStart[static_cast<std::size_t>(t.line) - 1] + static_cast<std::size_t>(t.column - 1);
-    };
-    auto digitsOnly = [](const std::string& x) {
-        if (x.empty()) return false;
-        for (char c : x)
-            if (c < '0' || c > '9') return false;
-        return true;
-    };
-    auto adjacent = [](const Token& a, std::size_t len, const Token& b) {
-        return a.line == b.line && b.column == a.column + static_cast<int>(len);
-    };
-    std::vector<Token> out;
-    for (std::size_t i = 0; i < in.size(); ++i) {
-        Token tk = in[i];
-        if (tk.type == Tok::Number && !tk.suffix && !tk.isLong && i + 1 < in.size() && in[i + 1].type == Tok::Ident &&
-            adjacent(tk, tk.text.size(), in[i + 1])) {
-            const std::string& id = in[i + 1].text;
-            if (tk.text == "0" && id.size() > 1 && (id[0] == 'x' || id[0] == 'X' || id[0] == 'b' || id[0] == 'B')) {
-                // 0x9E3779B1, 0b1010 (section 21): the shared lexer reads `0` and a name; the literal's value becomes its
-                // decimal text, which is what the checker reads.
-                const unsigned base = (id[0] == 'x' || id[0] == 'X') ? 16 : 2;
-                unsigned __int128 v = 0;
-                for (std::size_t k = 1; k < id.size(); ++k) {
-                    const char c = id[k];
-                    int d = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : 99;
-                    if (d >= static_cast<int>(base))
-                        Fail("OS1001", tk.line, tk.column, "`0" + id + "` is not a number: '" + std::string(1, c) + "' is not a base-" +
-                                                               std::to_string(base) + " digit");
-                    v = v * base + static_cast<unsigned>(d);
-                    if (v >> 64) Fail("OS1001", tk.line, tk.column, "`0" + id + "` does not fit in unsigned long");
-                }
-                std::string dec;
-                std::uint64_t u = static_cast<std::uint64_t>(v);
-                do {
-                    dec.insert(dec.begin(), static_cast<char>('0' + u % 10));
-                    u /= 10;
-                } while (u);
-                tk.text = dec;
-                ++i;
-            } else if (id.size() > 1 && (id[0] == 'e' || id[0] == 'E') && digitsOnly(id.substr(1))) {
-                tk.text += id;  // 1e16
-                ++i;
-            } else if ((id == "e" || id == "E") && i + 3 < in.size() &&
-                       (in[i + 2].type == Tok::Minus || in[i + 2].type == Tok::Plus) &&
-                       adjacent(in[i + 1], 1, in[i + 2]) && in[i + 3].type == Tok::Number && !in[i + 3].suffix &&
-                       adjacent(in[i + 2], 1, in[i + 3]) && digitsOnly(in[i + 3].text)) {
-                tk.text += id + (in[i + 2].type == Tok::Minus ? "-" : "+") + in[i + 3].text;  // 1.5e-7
-                i += 3;
-            }
-            tk.number = std::strtod(tk.text.c_str(), nullptr);
-        }
-        if (tk.type == Tok::String) {
-            std::size_t o = offset(tk);
-            if (o < src.size() && src[o] == '\'') {
-                std::size_t j = o + 1;
-                std::uint32_t cp = 0;
-                if (j >= src.size() || src[j] == '\'') Fail("OS1001", tk.line, tk.column, "an empty character literal");
-                if (src[j] == '\\') {
-                    std::string err = ReadEscape(src, j, cp, "character literal");
-                    if (!err.empty()) Fail("OS1001", tk.line, tk.column, err);
-                } else if (!DecodeUtf8At(src, j, cp)) {
-                    Fail("OS1001", tk.line, tk.column, "this character is not valid UTF-8");
-                }
-                if (j >= src.size() || src[j] != '\'')
-                    Fail("OS1001", tk.line, tk.column, "a character literal holds exactly one character");
-                tk.text = EncodeUtf8(cp);
-                tk.number = static_cast<double>(cp);
-                tk.isLong = true;
-            } else if (o < src.size() && src[o] == '"' && !(o + 2 < src.size() && src[o + 1] == '"' && src[o + 2] == '"')) {
-                std::string bytes;
-                std::size_t j = o + 1;
-                while (j < src.size() && src[j] != '"') {
-                    if (src[j] == '\\') {
-                        std::uint32_t cp = 0;
-                        bool raw = false;
-                        std::string err = ReadEscape(src, j, cp, "string", &raw);
-                        if (!err.empty()) Fail("OS1001", tk.line, tk.column, err);
-                        bytes += raw ? std::string(1, static_cast<char>(cp)) : EncodeUtf8(cp);
-                    } else {
-                        bytes += src[j++];
-                    }
-                }
-                tk.text = bytes;
-            }
-        }
-        out.push_back(std::move(tk));
-    }
-    return out;
-}
-
 std::vector<Token> Lex(const std::string& source) {
     try {
+        // The shared lexer reads every number, escape and character literal (one reading with the script VM:
+        // LANGUAGE_COMPLETENESS U-2, U-3).
         Lexer lx(source, true);  // attributes (`@packed`, round E3)
-        return FixLiterals(SplitRanges(lx.Scan()), source);
+        return lx.Scan();
     } catch (const ScriptError& e) {
         Fail("OS1001", e.line, e.column, e.what());
     }
@@ -3511,11 +3443,12 @@ void MergeTypeWords(std::vector<Token>& toks) {
 }
 
 ModuleFile ParseModule(const std::string& source, const std::string& path, const BuildConstants& build, FileRole role,
-                       const std::string& importedAs) {
+                       const std::string& importedAs, std::vector<CompileError>* more) {
     std::vector<Token> toks = Lex(source);
     MergeTypeWords(toks);
     Parser p(toks, build);
     p.SetSource(&source);
+    p.SetErrors(more);
     return p.File(path, role, importedAs);
 }
 

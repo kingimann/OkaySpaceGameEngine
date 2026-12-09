@@ -549,6 +549,55 @@ void emitInst(Image& im, const Function& f, const Inst& in, const std::vector<in
         else movReg(im, X0, X2);
         storeValue(im, in.dst, X0);
         break;
+    case Inst::Op::Bit: {
+        // ir/ir.hpp; OkayScript design note 116. Arm ARM C6.2 (CLZ, RBIT, REV, RORV, ADDS, SUBS, SMULH, UMULH, CSET)
+        // and C7.2 (CNT, ADDV): all in the base A64 instruction set, with Advanced SIMD as AArch64 Linux requires.
+        const Inst::BitOp k = bitOp(in);
+        const bool wide = bitWidth(in) == 8;
+        loadTo(im, X0, in.a);
+        if (!bitUnary(k)) loadTo(im, X1, in.b);
+        switch (k) {
+        case Inst::BitOp::Popcnt:  // the count of each byte, then their sum, in the float scratch register
+            fmovFromGp(im, 0, X0, true);
+            cnt16b(im, 0, 0);
+            addv16b(im, 0, 0);
+            fmovToGp(im, X0, 0, false);
+            break;
+        case Inst::BitOp::Clz: clz(im, X0, X0); break;
+        case Inst::BitOp::Ctz:  // the trailing zeros are the leading zeros of the reversed bits
+            rbit(im, X0, X0);
+            clz(im, X0, X0);
+            break;
+        case Inst::BitOp::Bswap: rev(im, X0, X0); break;
+        case Inst::BitOp::Rotl:  // left by n is right by -n (RORV takes the count mod the width)
+            negReg(im, X1, X1);
+            rorv(im, X0, X0, X1, wide);
+            break;
+        case Inst::BitOp::Rotr: rorv(im, X0, X0, X1, wide); break;
+        case Inst::BitOp::AddOv:  // V: signed overflow; C set: an unsigned carry out
+            addsReg(im, X0, X0, X1);
+            cset(im, X0, in.uns ? CS : VS);
+            break;
+        case Inst::BitOp::SubOv:  // C clear after SUBS: an unsigned borrow
+            subsReg(im, X0, X0, X1);
+            cset(im, X0, in.uns ? CC : VS);
+            break;
+        case Inst::BitOp::MulOv:
+            if (in.uns) {  // the high half of the 128-bit product is not 0
+                umulh(im, X0, X0, X1);
+                cmpImm(im, X0, 0);
+            } else {  // the high half is not the sign of the low half, 64 times
+                mul(im, X2, X0, X1);
+                smulh(im, X0, X0, X1);
+                asrImm(im, X2, X2, 63);
+                cmpReg(im, X0, X2);
+            }
+            cset(im, X0, NE);
+            break;
+        }
+        storeValue(im, in.dst, X0);
+        break;
+    }
     case Inst::Op::Neg:
         loadTo(im, X0, in.a);
         negReg(im, X0, X0);

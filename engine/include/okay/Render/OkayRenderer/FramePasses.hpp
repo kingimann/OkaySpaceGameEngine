@@ -169,6 +169,32 @@ private:
 bool ReadTextureBack(Device& dev, PassProgram& copy, ScreenQuad& quad, TextureHandle tex, int w, int h,
                      std::vector<std::uint8_t>& rgba);
 
+/// The frame's light for the particles (round 10; particles.okayshader). A system with ParticleSystem::lighting takes the
+/// ambient light and the first 16 lights of the frame (the lit program's fixed list: position and type, direction and
+/// range, colour and falloff, cone), each brighter on the side of the puff that faces it, and the sun's shadow through its
+/// cascades where the frame has them. A system with ParticleSystem::softness fades where it meets the opaque scene (the
+/// frame's distance picture, lineardepth.okayshader's packing). Everything is optional: a default one draws the
+/// particles as they were (unlit, hard).
+struct ParticleFrameLight {
+    bool lighting = false;              ///< the renderer's switch (ScreenSettings::particleLighting)
+    float ambientSky[3] = {1, 1, 1};    ///< the ambient light from above and from below (lit's u_ambientSky / u_ambientGround)
+    float ambientGround[3] = {1, 1, 1};
+    int lights = 0;                     ///< how many of the arrays' entries count (at most 16)
+    const float* pos = nullptr;         ///< 16 x (xyz position, w type: 0 directional, 1 point, 2 spot, 3 area)
+    const float* dir = nullptr;         ///< 16 x (xyz direction, w range)
+    const float* color = nullptr;       ///< 16 x (rgb colour x intensity, w falloff: 1 inverse square)
+    const float* cone = nullptr;        ///< 16 x (x cos of the outer angle, y of the inner)
+    int sun = -1;                       ///< the place of the light whose shadow the cascades hold (-1: none)
+    int cascades = 0;                   ///< the sun's cascades (0: no shadow on the particles)
+    const float* cascadeMatrices = nullptr;   ///< 4 x world -> a cascade's (u, v, depth)
+    const float* cascadeSpheres = nullptr;    ///< 4 x (centre, radius)
+    TextureHandle shadowMap;            ///< the cascades' depth atlas (side by side); always a depth texture when valid
+    float shadowStrength = 1.0f;
+    bool soft = false;                  ///< the renderer's switch (ScreenSettings::softParticles) and a distance picture
+    TextureHandle distance;             ///< the opaque scene's distances at the frame's size (invalid: hard edges)
+    float distanceFar = 1.0f;           ///< the distance its value 1 stands for
+};
+
 /// Particle Systems inside the frame (particles.okayshader): every live particle as one instance of a camera-facing
 /// quad, one instanced draw per system, alpha blended back to front, depth-tested against the frame's depth without
 /// writing it (the RHI particle pass's rules; the gathering and sorting is rhi::ParticlePass's, run on the CPU).
@@ -181,8 +207,15 @@ public:
     /// Gather and submit into `view` (after the meshes). textureFor: the picture of a ParticleSystem::texture name
     /// (invalid: the soft round puff). Returns the particles drawn.
     std::size_t Draw(std::uint16_t view, const Scene& scene, const Mat4& vp, const Vec3& eye, bool linearOut,
-                     const GameObject* ignore, TextureHandle (*textureFor)(void*, const std::string&), void* user);
+                     const GameObject* ignore, TextureHandle (*textureFor)(void*, const std::string&), void* user,
+                     const ParticleFrameLight& light = ParticleFrameLight());
     std::size_t LastBatches() const { return m_lastBatches; }
+    /// Of the last Draw: the batches drawn with the scene's light, with the sun's shadow, and with soft edges.
+    std::size_t LastLit() const { return m_lastLit; }
+    std::size_t LastShadowed() const { return m_lastShadowed; }
+    std::size_t LastSoft() const { return m_lastSoft; }
+    /// Whether any live system of `scene` asks for soft edges (the renderer then draws the distance picture first).
+    static bool WantsSoftEdges(const Scene& scene);
     const std::string& Error() const { return m_error; }
 private:
     struct Impl;
@@ -192,7 +225,7 @@ private:
     VertexBufferHandle m_corners;
     IndexBufferHandle m_indices;
     TextureHandle m_white;
-    std::size_t m_lastBatches = 0;
+    std::size_t m_lastBatches = 0, m_lastLit = 0, m_lastShadowed = 0, m_lastSoft = 0;
     std::string m_error;
 };
 

@@ -12,6 +12,8 @@
 #include "okay/Components/WorldStreamer.hpp"
 #include "okay/Components/LODGroup.hpp"
 #include "okay/Components/Water.hpp"
+#include "okay/Components/Light.hpp"
+#include "okay/Components/ParticleSystem.hpp"
 #include "okay/Render/OkayRenderer/ShaderCompile.hpp"
 #include "okay/Render/OkayRenderer/RayTracing.hpp"
 #include "okay/Render/ModelImport.hpp"
@@ -236,7 +238,7 @@ int main() {
         std::vector<float> v;
         ExpandMesh(cube, v);
         CHECK(v.size() == cube.triangles.size() * kSceneFloatsPerVertex);
-        CHECK(v.size() >= 15 && v[14] == 1.0f);   // colour alpha
+        CHECK(v.size() >= 15 && (v[14] == 1.0f || v[14] == 0.0f));   // the colour's alpha: which way v grows (round 11, below)
         // The face tangent is a unit vector along the face (perpendicular to its normal).
         CHECK(std::fabs(v[6] * v[6] + v[7] * v[7] + v[8] * v[8] - 1.0f) < 1e-4f);
         CHECK(std::fabs(v[3] * v[6] + v[4] * v[7] + v[5] * v[8]) < 1e-4f);
@@ -546,6 +548,7 @@ int main() {
                             (int)on.autoExposure, (int)compute, (int)on.physicalBloom, (int)on.colorLut, sc->LutSize(), (int)on.bokeh,
                             (int)on.motionBlur, (int)on.filmGrain, on.postPasses);
                 CHECK(on.postChain && on.physicalBloom && on.colorLut && sc->LutSize() == 4 && on.bokeh && on.motionBlur && on.filmGrain);
+                CHECK(on.lensFlare);   // round 9: on by default, inside every chain
                 // Every camera-effect draw had all its textures bound for itself (bgfx forgets them with each submit; on
                 // Direct3D 11 a slot left over from an earlier pass reads nothing: the depth of field once lost its depth).
                 std::printf("  camera-effect draws with a texture slot left unbound: %u\n", sc->CameraEffectsUnboundDraws());
@@ -555,11 +558,12 @@ int main() {
                 if (compute) CHECK(on.autoExposure);
                 // Every switch off: the old glow and depth of field, no exposure, table, motion blur or grain.
                 SceneRenderer::ScreenSettings offS = sc->Screen();
-                offS.camera = CameraEffectSwitches{false, false, false, false, false, false};
+                offS.camera = CameraEffectSwitches{false, false, false, false, false, false, false};
                 sc->Screen() = offS;
                 CHECK(r->RenderScene(b.s, b.vp, b.eye, b.W, b.H, clear) != nullptr);
                 const SceneRenderer::Stats off = sc->LastStats();
                 CHECK(off.postChain && !off.autoExposure && !off.physicalBloom && !off.colorLut && !off.bokeh && !off.motionBlur && !off.filmGrain);
+                CHECK(!off.lensFlare);
                 std::printf("  with the switches off: post passes %u (the old glow and depth of field)\n", off.postPasses);
                 sc->Screen() = keep;
                 rs = keepRs;
@@ -1033,14 +1037,17 @@ int main() {
                         const CameraEffectSwitches& cam = sc->Screen().camera;
                         const UpscaleSettings& up = sc->Screen().upscale;
                         CHECK(cam.physicalBloom && cam.lut && cam.bokeh && cam.motionBlur && cam.filmGrain && cam.autoExposure == compute);
+                        CHECK(cam.lensFlare);
                         CHECK(up.renderScale == 1.0f && up.sharpen == UpscaleSettings().sharpen && !up.dynamic);
-                        for (RS c : {RS::AutoExposure, RS::Bloom, RS::ColourGrading, RS::DepthOfField, RS::MotionBlur, RS::FilmGrain, RS::Sharpening})
+                        for (RS c : {RS::AutoExposure, RS::Bloom, RS::ColourGrading, RS::DepthOfField, RS::MotionBlur, RS::FilmGrain, RS::Sharpening,
+                                     RS::LensFlare})
                             CHECK(DisplaySettings::SetRendererSwitch(c, 0));
                         CHECK(DisplaySettings::SetRendererSwitch(RS::RenderScale, 3) && DisplaySettings::SetRendererSwitch(RS::DynamicResolution, 2));
                         frame();
                         CHECK(!cam.autoExposure && !cam.physicalBloom && !cam.lut && !cam.bokeh && !cam.motionBlur && !cam.filmGrain);
+                        CHECK(!cam.lensFlare);
                         CHECK(up.renderScale == 0.5f && up.sharpen == 0.0f && up.dynamic && std::fabs(up.targetMs - 1000.0f / 60.0f) < 0.01f);
-                        for (RS c : {RS::Bloom, RS::ColourGrading, RS::DepthOfField, RS::MotionBlur, RS::FilmGrain, RS::Sharpening})
+                        for (RS c : {RS::Bloom, RS::ColourGrading, RS::DepthOfField, RS::MotionBlur, RS::FilmGrain, RS::Sharpening, RS::LensFlare})
                             CHECK(DisplaySettings::SetRendererSwitch(c, 1));
                         std::string noCompute;   // refused with the reason where the device has no compute
                         CHECK(DisplaySettings::SetRendererSwitch(RS::AutoExposure, 1, &noCompute) == compute);
@@ -1048,6 +1055,7 @@ int main() {
                         CHECK(DisplaySettings::SetRendererSwitch(RS::RenderScale, 1) && DisplaySettings::SetRendererSwitch(RS::DynamicResolution, 0));
                         frame();
                         CHECK(cam.physicalBloom && cam.lut && cam.bokeh && cam.motionBlur && cam.filmGrain && cam.autoExposure == compute);
+                        CHECK(cam.lensFlare);
                         CHECK(up.renderScale == 0.85f && up.sharpen == UpscaleSettings().sharpen && !up.dynamic);
                     }
                     // The water's switches (Water.hpp): followed the same way; the FFT ocean needs compute.
@@ -1836,6 +1844,7 @@ int main() {
         p.autoExposure = true; p.exposureCompensation = -0.5f; p.adaptationSpeed = 3.0f; p.gradingLut = "looks/warm film.cube";
         p.lutStrength = 0.75f; p.dofFStop = 2.8f; p.dofFocalLength = 85.0f; p.dofSensorHeight = 15.6f; p.motionBlur = true;
         p.motionBlurShutter = 0.25f; p.filmGrain = 0.2f; p.grainSize = 2.0f;
+        p.lensFlare = false; p.lensFlareStrength = 2.5f;   // round 9 (on, 1.0 by default)
         const std::string text = SceneSerializer::Serialize(s);
         Scene b2{"back"};
         CHECK(text.find("postcam") != std::string::npos && SceneSerializer::Deserialize(b2, text));
@@ -1843,7 +1852,219 @@ int main() {
         CHECK(q2.autoExposure && q2.exposureCompensation == -0.5f && q2.adaptationSpeed == 3.0f && q2.gradingLut == "looks/warm film.cube");
         CHECK(q2.lutStrength == 0.75f && q2.dofFStop == 2.8f && q2.dofFocalLength == 85.0f && q2.dofSensorHeight == 15.6f);
         CHECK(q2.motionBlur && q2.motionBlurShutter == 0.25f && q2.filmGrain == 0.2f && q2.grainSize == 2.0f);
+        CHECK(!q2.lensFlare && q2.lensFlareStrength == 2.5f);
         CHECK(SceneSerializer::Serialize(b2) == text);
+        {   // a file from before round 9 (its postcam record without the flare keys) loads with the flare on at 1.0; a
+            // hostile strength is clamped
+            const std::size_t at = text.find("postcam");
+            const std::size_t end = text.find('\n', at);
+            CHECK(at != std::string::npos && end != std::string::npos);
+            const std::string before = text.substr(0, at) + "postcam mblur=1" + text.substr(end);
+            const std::string hostile = text.substr(0, at) + "postcam flareStr=1e30 flare=0" + text.substr(end);
+            Scene old{"old"}, bad{"bad"};
+            CHECK(SceneSerializer::Deserialize(old, before) && old.renderSettings.post.lensFlare &&
+                  old.renderSettings.post.lensFlareStrength == 1.0f && old.renderSettings.post.motionBlur);
+            CHECK(SceneSerializer::Deserialize(bad, hostile) && !bad.renderSettings.post.lensFlare &&
+                  bad.renderSettings.post.lensFlareStrength == 4.0f);
+        }
+    }
+
+    TEST_STEP("round 10: lamps with a size (Pbr.hpp), the particles' light and soft edge: maths, save and load, presets");
+    {
+        // A ball lamp 2 m straight up, the mirror ray passing 0.5 m beside its centre: the ball's nearest point is on the
+        // line from the centre to the ray, `radius` out; a ray through the ball keeps its own point.
+        const Vec3 c{0, 2, 0};
+        const Vec3 ray = Vec3{0.5f, 2.0f, 0.0f}.Normalized();
+        const Vec3 foot = ray * Vec3::Dot(c, ray);   // the ray's point nearest the centre
+        const float miss = (foot - c).Magnitude();
+        const Vec3 p1 = pbr::SphereLightPoint(c, ray, 0.2f), p2 = pbr::SphereLightPoint(c, ray, 1.0f);
+        CHECK(std::fabs((p1 - c).Magnitude() - 0.2f) < 1e-5f && Vec3::Dot((p1 - c).Normalized(), (foot - c).Normalized()) > 0.9999f);
+        CHECK(miss < 1.0f && (p2 - foot).Magnitude() < 1e-5f);
+        CHECK((pbr::SphereLightPoint(c, Vec3{0, 1, 0}, 0.2f) - c).Magnitude() < 1e-6f);   // straight at the centre
+        CHECK((pbr::SphereLightPoint(c, ray, 0.0f) - c).Magnitude() < 1e-6f);             // a pinpoint
+        // A tube from (-1, 2, 0) to (1, 2, 0): the mirror ray toward (0.4, 2, 0) meets it there; one aimed past its end
+        // gets the end; a ray that passes over it (z off) gets the point under the ray: a brute-force search agrees.
+        const Vec3 a{-1, 2, 0}, b{1, 2, 0};
+        CHECK((pbr::TubeLightPoint(a, b, Vec3{0.4f, 2, 0}.Normalized()) - Vec3{0.4f, 2, 0}).Magnitude() < 1e-4f);
+        CHECK((pbr::TubeLightPoint(a, b, Vec3{3.0f, 2, 0}.Normalized()) - b).Magnitude() < 1e-5f);
+        double worst = 0.0;
+        for (const Vec3 rd : {Vec3{0.3f, 2.0f, 0.7f}, Vec3{-0.8f, 1.0f, -0.2f}, Vec3{0.1f, 0.5f, 2.0f}}) {
+            const Vec3 rr = rd.Normalized();
+            float best = 1e9f, bestT = 0.0f;
+            for (int k = 0; k <= 2000; ++k) {
+                const float t = (float)k / 2000.0f;
+                const Vec3 q = a + (b - a) * t;
+                const float d = (q - rr * Vec3::Dot(q, rr)).Magnitude();
+                if (d < best) { best = d; bestT = t; }
+            }
+            worst = std::max(worst, (double)(pbr::TubeLightPoint(a, b, rr) - (a + (b - a) * bestT)).Magnitude());
+        }
+        std::printf("  the tube's nearest point against a search over 2001 points: worst %.5f m apart\n", worst);
+        CHECK(worst < 2e-3);
+        CHECK(std::fabs(pbr::LampAlpha(0.1f, 0.5f, 2.5f) - 0.2f) < 1e-6f && pbr::LampAlpha(0.9f, 5.0f, 1.0f) == 1.0f &&
+              pbr::LampAlpha(0.3f, 0.0f, 1.0f) == 0.3f);
+
+        // The light's sample carries the lamp's size for point and spot lights only, hostile values held.
+        Scene s{"lamps"};
+        GameObject* lg = s.CreateGameObject("Lamp");
+        Light* l = lg->AddComponent<Light>();
+        l->type = Light::Type::Point; l->sourceRadius = 0.15f; l->sourceLength = 1.2f;
+        GameObject* sg = s.CreateGameObject("Sun");
+        Light* sl = sg->AddComponent<Light>();
+        sl->sourceRadius = 0.5f; sl->sourceLength = 2.0f;   // a directional light has no size
+        GameObject* pg = s.CreateGameObject("Smoke");
+        ParticleSystem* ps = pg->AddComponent<ParticleSystem>();
+        CHECK(ps->lighting == 1.0f && ps->receiveShadows && ps->softness == 0.3f);   // on by default (rule 17)
+        CHECK(SceneSerializer::Serialize(s).find("particleslight") == std::string::npos);   // nothing written for the defaults
+        ps->lighting = 0.25f; ps->receiveShadows = false; ps->softness = 0.8f;
+        ApplySceneLight(s);
+        bool sawLamp = false, sawSun = false;
+        for (const LightSample& ls : SceneLights::List()) {
+            if (ls.type == 1) { sawLamp = true; CHECK(std::fabs(ls.sourceRadius - 0.15f) < 1e-6f && std::fabs(ls.sourceHalfLength - 0.6f) < 1e-6f); }
+            if (ls.type == 0) { sawSun = true; CHECK(ls.sourceRadius == 0.0f && ls.sourceHalfLength == 0.0f); }
+        }
+        CHECK(sawLamp && sawSun);
+        const std::string text = SceneSerializer::Serialize(s);
+        CHECK(text.find("lightsize 0.15 1.2") != std::string::npos && text.find("particleslight 0.25 0 0.8") != std::string::npos);
+        Scene back{"back"};
+        CHECK(SceneSerializer::Deserialize(back, text));
+        const Light* bl = nullptr;
+        const ParticleSystem* bp = nullptr;
+        for (const auto& go : back.Objects()) {
+            if (go->name == "Lamp") bl = go->GetComponent<Light>();
+            if (auto* q = go->GetComponent<ParticleSystem>()) bp = q;
+        }
+        CHECK(bl && bl->sourceRadius == 0.15f && bl->sourceLength == 1.2f);
+        CHECK(bp && bp->lighting == 0.25f && !bp->receiveShadows && bp->softness == 0.8f);
+        CHECK(SceneSerializer::Serialize(back) == text);
+        {   // a file from before round 10 (no such records): a pinpoint lamp, particles lit with a 0.3 m soft edge; a
+            // hand-edited file's endless or negative values are held
+            auto without = [](std::string t, const char* key) {
+                const std::size_t at = t.find(key);
+                if (at == std::string::npos) return t;
+                const std::size_t line = t.rfind('\n', at), end = t.find('\n', at);
+                return t.substr(0, line) + t.substr(end);
+            };
+            auto replaced = [](std::string t, const char* key, const char* with) {
+                const std::size_t at = t.find(key), end = t.find('\n', at);
+                return at == std::string::npos ? t : t.substr(0, at) + with + t.substr(end);
+            };
+            Scene old{"old"}, bad{"bad"};
+            CHECK(SceneSerializer::Deserialize(old, without(without(text, "lightsize"), "particleslight")));
+            CHECK(SceneSerializer::Deserialize(bad, replaced(replaced(text, "lightsize", "lightsize -3 1e30"), "particleslight", "particleslight 7 1 -2")));
+            for (const auto& go : old.Objects()) {
+                if (go->name == "Lamp") CHECK(go->GetComponent<Light>()->sourceRadius == 0.0f && go->GetComponent<Light>()->sourceLength == 0.0f);
+                if (auto* q = go->GetComponent<ParticleSystem>()) CHECK(q->lighting == 1.0f && q->receiveShadows && q->softness == 0.3f);
+            }
+            for (const auto& go : bad.Objects()) {
+                if (go->name == "Lamp") CHECK(go->GetComponent<Light>()->sourceRadius == 0.0f && go->GetComponent<Light>()->sourceLength == 1000.0f);
+                if (auto* q = go->GetComponent<ParticleSystem>()) CHECK(q->lighting == 1.0f && q->receiveShadows && q->softness == 0.0f);
+            }
+        }
+        // The presets: what shines by itself is not lit by the scene; smoke, dust, rain and snow are.
+        ParticleSystem preset;
+        using PP = ParticleSystem::Preset;
+        for (PP which : {PP::Fire, PP::Sparks, PP::Explosion, PP::Magic}) { preset.ApplyPreset(which); CHECK(preset.lighting == 0.0f); }
+        for (PP which : {PP::Smoke, PP::Rain, PP::Snow, PP::Dust}) { preset.ApplyPreset(which); CHECK(preset.lighting == 1.0f && preset.receiveShadows); }
+        // The switches reach the renderer's settings (DisplaySettings; OKAY_PARTICLE_LIGHTING, OKAY_SOFT_PARTICLES).
+        {
+            SceneRenderer::ScreenSettings on;
+            CHECK(on.particleLighting && on.softParticles);
+            CHECK(DisplaySettings::SetRendererSwitch(RendererSwitch::ParticleLighting, 0));
+            CHECK(DisplaySettings::SetRendererSwitch(RendererSwitch::SoftParticles, 0));
+            SceneRenderer::ScreenSettings off;
+            CHECK(!off.particleLighting && !off.softParticles);
+            DisplaySettings::ClearRendererChoices();
+            SceneRenderer::ScreenSettings again;
+            CHECK(again.particleLighting && again.softParticles);
+        }
+    }
+
+    TEST_STEP("round 11: what a see-through caster lets through (ShadowTransmittance), the height picture saved and loaded, the switches");
+    {
+        // Hand-worked values of the rule (Pbr.hpp): add + mul x the picture (white here).
+        auto through = [](float r, float g, float b, float alpha, float transmission, float ior, const float att[3], float attDist,
+                          float thickness, float out[3]) {
+            const float c[3] = {r, g, b};
+            float add[3], mul[3];
+            pbr::ShadowTransmittance(c, alpha, transmission, ior, att, attDist, thickness, add, mul);
+            for (int k = 0; k < 3; ++k) out[k] = add[k] + mul[k];
+        };
+        const float white[3] = {1, 1, 1};
+        float t[3];
+        through(1, 1, 1, 1.0f, 0.0f, 1.5f, white, 0.0f, 0.1f, t);            // opaque: nothing
+        CHECK(t[0] == 0.0f && t[1] == 0.0f && t[2] == 0.0f);
+        through(1, 1, 1, 0.0f, 0.0f, 1.5f, white, 0.0f, 0.1f, t);            // invisible: everything
+        CHECK(t[0] == 1.0f && t[1] == 1.0f && t[2] == 1.0f);
+        through(1, 1, 1, 0.5f, 0.0f, 1.5f, white, 0.0f, 0.1f, t);            // half see-through white: half
+        CHECK(std::fabs(t[0] - 0.5f) < 1e-6f && std::fabs(t[2] - 0.5f) < 1e-6f);
+        through(1, 0, 0, 0.5f, 0.0f, 1.5f, white, 0.0f, 0.1f, t);            // half see-through red: 0.5 x mix(1, c, 0.5)
+        CHECK(std::fabs(t[0] - 0.5f) < 1e-6f && std::fabs(t[1] - 0.25f) < 1e-6f && std::fabs(t[2] - 0.25f) < 1e-6f);
+        through(0.2f, 0.8f, 0.3f, 1.0f, 1.0f, 1.5f, white, 0.0f, 0.1f, t);   // clear glass: (1 - 0.04) x its colour
+        CHECK(std::fabs(t[0] - 0.96f * 0.2f) < 1e-6f && std::fabs(t[1] - 0.96f * 0.8f) < 1e-6f && std::fabs(t[2] - 0.96f * 0.3f) < 1e-6f);
+        const float amber[3] = {1.0f, 0.5f, 0.25f};
+        through(1, 1, 1, 1.0f, 1.0f, 1.0f, amber, 0.2f, 0.4f, t);            // absorbing glass, twice the tint distance thick, no Fresnel loss
+        CHECK(std::fabs(t[0] - 1.0f) < 1e-6f && std::fabs(t[1] - 0.25f) < 1e-6f && std::fabs(t[2] - 0.0625f) < 1e-6f);
+        through(1, 1, 1, 1.0f, 0.5f, 1.5f, white, 0.0f, 0.1f, t);            // half glass, half solid: half of the glass's share
+        CHECK(std::fabs(t[0] - 0.48f) < 1e-6f);
+        float lo[3], hi[3];
+        through(0.3f, 0.6f, 0.9f, 0.3f, 0.0f, 1.5f, white, 0.0f, 0.1f, hi);
+        through(0.3f, 0.6f, 0.9f, 0.7f, 0.0f, 1.5f, white, 0.0f, 0.1f, lo);  // more opaque: less through, in every channel
+        CHECK(lo[0] < hi[0] && lo[1] < hi[1] && lo[2] < hi[2] && lo[0] >= 0.0f && hi[2] <= 1.0f);
+
+        // The height picture's record ("relief"): written only when a picture is set, read back, the same text again.
+        Scene s{"wall scene"};
+        GameObject* wall = s.CreateGameObject("Wall");
+        auto* mr = wall->AddComponent<MeshRenderer>();
+        mr->heightMap = "bricks height.png"; mr->heightScale = 0.08f; mr->heightShadows = false; mr->heightClipEdges = true;
+        s.CreateGameObject("Plain")->AddComponent<MeshRenderer>();
+        const std::string text = SceneSerializer::Serialize(s);
+        CHECK(text.find("  relief") != std::string::npos && text.find("  relief") == text.rfind("  relief"));   // one record: the wall's
+        Scene back{"back"};
+        CHECK(SceneSerializer::Deserialize(back, text));
+        CHECK(SceneSerializer::Serialize(back) == text);
+        for (const auto& go : back.Objects()) {
+            const MeshRenderer* m = go->GetComponent<MeshRenderer>();
+            if (go->name == "Wall") CHECK(m && m->heightMap == "bricks height.png" && m->heightScale == 0.08f && !m->heightShadows && m->heightClipEdges);
+            if (go->name == "Plain") CHECK(m && m->heightMap.empty() && m->heightScale == 0.05f && m->heightShadows && !m->heightClipEdges);
+        }
+        // Hostile values: a depth that is not a number or far too large is held to 0..0.5.
+        auto replaced = [](std::string txt, const char* key, const char* with) {
+            const std::size_t at = txt.find(key), end = txt.find('\n', at);
+            return at == std::string::npos ? txt : txt.substr(0, at) + with + txt.substr(end);
+        };
+        Scene bad{"bad"}, nan{"nan"};
+        CHECK(SceneSerializer::Deserialize(bad, replaced(text, "  relief", "  relief map=\"h.png\" scale=1e30 shadows=1 clip=0")));
+        CHECK(SceneSerializer::Deserialize(nan, replaced(text, "  relief", "  relief map=\"h.png\" scale=nan")));
+        for (const auto& go : bad.Objects())
+            if (go->name == "Wall") CHECK(go->GetComponent<MeshRenderer>()->heightScale == 0.5f && go->GetComponent<MeshRenderer>()->heightMap == "h.png");
+        for (const auto& go : nan.Objects())
+            if (go->name == "Wall") { const float v = go->GetComponent<MeshRenderer>()->heightScale; CHECK(v >= 0.0f && v <= 0.5f); }
+        // Which way v grows across a face, in the vertex colour's alpha (ExpandMesh; lit's parallax march reads it): 1 where
+        // it is along normal x tangent, 0 where the uvs are mirrored. A panel facing up with u along +x: v along -z is the
+        // first kind, v along +z the second.
+        {
+            Mesh panel = Mesh::Plane(2.0f);
+            std::vector<float> pv;
+            panel.uvs = {{0, 1}, {1, 1}, {1, 0}, {0, 0}};   // v = 0.5 - z / 2
+            ExpandMesh(panel, pv);
+            bool allOne = !pv.empty(), allZero = true;
+            for (std::size_t c = 0; c < pv.size() / kSceneFloatsPerVertex; ++c) allOne = allOne && pv[c * kSceneFloatsPerVertex + 14] == 1.0f;
+            panel.uvs = {{0, 0}, {1, 0}, {1, 1}, {0, 1}};   // v = 0.5 + z / 2: mirrored
+            ExpandMesh(panel, pv);
+            for (std::size_t c = 0; c < pv.size() / kSceneFloatsPerVertex; ++c) allZero = allZero && pv[c * kSceneFloatsPerVertex + 14] == 0.0f;
+            CHECK(allOne && allZero && pv.size() == 6 * (std::size_t)kSceneFloatsPerVertex);
+        }
+        // The switches reach the renderer's settings (DisplaySettings; OKAY_SEETHROUGH_SHADOWS, OKAY_RELIEF).
+        SceneRenderer::ScreenSettings on;
+        CHECK(on.seeThroughShadows && on.relief);
+        CHECK(DisplaySettings::SetRendererSwitch(RendererSwitch::SeeThroughShadows, 0));
+        CHECK(DisplaySettings::SetRendererSwitch(RendererSwitch::Relief, 0));
+        SceneRenderer::ScreenSettings off;
+        CHECK(!off.seeThroughShadows && !off.relief);
+        DisplaySettings::ClearRendererChoices();
+        SceneRenderer::ScreenSettings again;
+        CHECK(again.seeThroughShadows && again.relief);
     }
 
     TEST_STEP("soft shadows' maths (ShadowMath.hpp): the light's size, the penumbra by similar triangles, a round light's edge");

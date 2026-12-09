@@ -12,7 +12,9 @@
 #                                        installed), and the short comparison
 #                                        of the OkayScript lexer with the C++ one (tests/selfhost/run_selfhost.sh), and
 #                                        okay.fs/okay.os against C++ (tests/compare/fs/run_fs_compare.sh), and the
-#                                        commands build/run/check/script (tests/commands.sh)
+#                                        commands build/run/check/script (tests/commands.sh), `test` and `doc`
+#                                        (tests/testcmd/run_testcmd.sh), and the programs run (native) and script
+#                                        (the VM) must agree on (tests/both/run_both.sh)
 #   SAN=1 okayscript/native/build.sh --test   the same with AddressSanitizer and UBSan, in build-san/
 #   okayscript/native/build.sh --compiler-only   only build/okayscript (no test tools): what the engine's CMake build runs
 #                                        to compile engine systems written in OkayScript (cmake/OkayScriptSystems.cmake);
@@ -193,13 +195,18 @@ if [[ "${1:-}" == "--test" ]]; then
   bash tests/pdb/run_lldb_pdb.sh "$BP/okayscript" || status=1
   bash tests/profile/run_profile.sh "$BP/okayscript" || status=1
   bash tests/fmt/run_fmt.sh "$BP/okayscript" || status=1
+  bash tests/testcmd/run_testcmd.sh "$BP/okayscript" || status=1  # `okayscript test` and `okayscript doc` (design note 114)
   bash tests/commands.sh "$BP/okayscript" || status=1  # build/run/check/script and the bare form (design note 65)
+  bash tests/both/run_both.sh "$BP/okayscript" || status=1  # run and script agree: one language on both sides (U-18)
   bash tests/shipped_examples.sh "$BP/okayscript" || status=1  # examples/okayscript_native, what releases ship
   # The benchmark check (section 32.5, CLAUDE.md rule 2b): executed instructions of every benchmark at a small size, in
   # the AArch64 simulator and (with the CPU's counter, when the machine allows it) on x86-64, against
   # tests/bench/baseline.txt; more than the allowed rise fails.
   python3 -I tests/bench/bench_check.py --okayscript "$BP/okayscript" --arm64-run "$BP/arm64_run" \
     --count-insns "$BP/count_insns" || status=1
+  # Compile time and memory on a 2,000-function call chain and a wide fan-out (design note 115): under 30 s, 300 MB, and
+  # an optimized program at most 3 times the --no-opt one.
+  python3 -I tests/compile_time/run_compile_time.py "$BP/okayscript" || status=1
   # okay.math against g++'s <cmath> (section 24), the short run: 20,000 records per function (5,000 in the simulator).
   # The full run (1,000,000 each, and timings): bash tests/math/run_math.sh --bench
   for t in ${TARGETS:-linux-x64 linux-arm64 windows-x64}; do

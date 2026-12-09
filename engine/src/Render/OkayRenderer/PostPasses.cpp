@@ -35,10 +35,11 @@ struct PostPasses::Set {
     // The camera effects' targets, the frame's format, made when first used: the bloom's halvings and its built-up levels,
     // and two full-size pictures the effects before the uber pass write in turn (motion blur, the bloom's composite).
     RenderTargetHandle bl[camfx::kBloomLevels], up[camfx::kBloomLevels - 1], fx[2];
+    RenderTargetHandle fl[2];            // the lens flare's two quarter-size pictures (bright, ghosts; blurred in turn)
     std::uint64_t lastUse = 0;
     /// Every target of the set (for destroying).
     std::vector<RenderTargetHandle*> All() {
-        std::vector<RenderTargetHandle*> v = {&bA, &bB, &bC, &bD, &ping[0], &ping[1], &aoA, &aoB, &hRaw, &fx[0], &fx[1]};
+        std::vector<RenderTargetHandle*> v = {&bA, &bB, &bC, &bD, &ping[0], &ping[1], &aoA, &aoB, &hRaw, &fx[0], &fx[1], &fl[0], &fl[1]};
         for (auto& h : hHist) for (RenderTargetHandle& t : h) v.push_back(&t);
         for (RenderTargetHandle& t : bl) v.push_back(&t);
         for (RenderTargetHandle& t : up) v.push_back(&t);
@@ -211,6 +212,8 @@ bool PostPasses::RecordHorizonAo(std::uint16_t& view, const PostTargets& t, Set&
         p.Uniform4("u_aoEye", t.eye.x, t.eye.y, t.eye.z, (float)t.w / (float)t.h);
         p.Uniform4("u_aoParams", radius, t.focalHalf, turn, s.hValid[t.slot] ? 0.9f : 0.0f);
         p.Uniform4("u_aoTexel", 1.0f / (float)t.w, 1.0f / (float)t.h, strength, power);
+        p.Uniform("u_aoViewProj", t.viewProj.m);
+        p.Uniform4("u_aoContact", t.contact[0], t.contact[1], t.contact[2], t.contact[3]);
     }
     auto bindIn = [&](PassProgram& p) {
         SamplerDesc nearest; nearest.linear = false; nearest.clamp = true;
@@ -299,6 +302,7 @@ bool PostPasses::BuildCameraEffects(Device& dev) {
     for (int m = 0; m < 2; ++m) ok = m_bokeh[m].Build(dev, "bokeh", std::string(), {{"MODE", (float)m}}) && ok;
     ok = m_motionBlur.Build(dev, "motionblur") && ok;
     ok = m_finish.Build(dev, "finish") && ok;
+    for (int m = 0; m < 3; ++m) ok = m_flare[m].Build(dev, "flare", std::string(), {{"MODE", (float)m}}) && ok;
     if (!ok) Log::Warning("[OkayRenderer] camera effects: a program did not build (that effect is skipped)");
     // Automatic exposure needs compute: three compute passes and the apply pass that reads their buffer.
     ShaderTarget target;
@@ -337,6 +341,7 @@ void PostPasses::DestroyCameraEffects() {
     m_motionBlur.Destroy();
     m_finish.Destroy();
     m_aeApply.Destroy();
+    for (PassProgram& p : m_flare) p.Destroy();
     if (m_fxDev) {
         for (ProgramHandle& p : m_ae) if (p.Valid()) m_fxDev->Destroy(p);
         if (m_aeTiles.Valid()) m_fxDev->Destroy(m_aeTiles);
@@ -360,6 +365,7 @@ std::uint32_t PostPasses::CameraEffectsUnboundDraws() const {
     std::uint32_t n = m_motionBlur.UnboundDraws() + m_finish.UnboundDraws() + m_aeApply.UnboundDraws();
     for (const PassProgram& p : m_bloom) n += p.UnboundDraws();
     for (const PassProgram& p : m_bokeh) n += p.UnboundDraws();
+    for (const PassProgram& p : m_flare) n += p.UnboundDraws();
     return n;
 }
 
@@ -367,7 +373,7 @@ void PostPasses::ResetExposure(int slot) {
     if (slot >= 0 && slot < 4) m_aeValid[slot] = false;
 }
 
-bool PostPasses::EnsureCameraTargets(Set& s, bool bloom, bool fx) {
+bool PostPasses::EnsureCameraTargets(Set& s, bool bloom, bool fx, bool flare) {
     const TextureFormat ff = s.hdr ? TextureFormat::RGBA16F : TextureFormat::RGBA8;
     auto make = [&](RenderTargetHandle& h, int w, int ht) {
         if (h.Valid()) return true;
@@ -383,6 +389,7 @@ bool PostPasses::EnsureCameraTargets(Set& s, bool bloom, bool fx) {
             if (i < camfx::kBloomLevels - 1) ok = make(s.up[i], s.w >> (i + 1), s.h >> (i + 1)) && ok;
         }
     if (fx) { ok = make(s.fx[0], s.w, s.h) && ok; ok = make(s.fx[1], s.w, s.h) && ok; }
+    if (flare) { ok = make(s.fl[0], s.w / 4, s.h / 4) && ok; ok = make(s.fl[1], s.w / 4, s.h / 4) && ok; }
     if (!ok) m_error = "camera effect targets: " + m_dev->LastError();
     return ok;
 }
@@ -456,6 +463,53 @@ bool PostPasses::RecordAutoExposure(std::uint16_t& view, const PostTargets& t, c
     return true;
 }
 
+// Lens flare (flare.okayshader; CameraEffects.hpp "lens flare"): the bright parts to quarter size, the ghosts and the halo
+// from them, two rounds of the chain's gaussian blur (rhi::PostSources' "post blur", as the old glow), then the composite
+// with the sun's star. Every pass binds all three of the program's textures right before its own submit.
+void PostPasses::RecordLensFlare(std::uint16_t& view, const PostTargets& t, const rhi::PostChainSettings& ps, Set& s,
+                                 TextureHandle frame, RenderTargetHandle dst) {
+    SamplerDesc lin; lin.clamp = true; lin.linear = true;
+    SamplerDesc nearest; nearest.clamp = true; nearest.linear = false;
+    const int qw = std::max(t.w / 4, 1), qh = std::max(t.h / 4, 1);
+    const float aspect = (float)t.w / (float)t.h;
+    const bool haveDepth = t.depth.Valid() && t.dw > 0 && t.dh > 0;
+    auto bindAll = [&](PassProgram& p, TextureHandle src, TextureHandle flare, TextureHandle depth) {
+        p.Texture("src", src, lin);
+        p.Texture("flare", flare, lin);
+        p.Texture("depth", depth, nearest);
+    };
+    // MODE 0: the light above the threshold, to quarter size (four bilinear reads one texel of the frame off the centre).
+    m_flare[0].Uniform4("u_flare", 1.0f / (float)t.w, 1.0f / (float)t.h,
+                        t.hdr ? camfx::kFlareThresholdHdr : camfx::kFlareThresholdLdr, aspect);
+    bindAll(m_flare[0], frame, frame, haveDepth ? t.depth : frame);
+    PassOn(view, s.fl[0], qw, qh, m_flare[0], RenderState::Blend::None);
+    // The chain's gaussian (two quarter texels a tap apart) before the ghosts (a copy smaller than its source would skip
+    // texels) and after them (soft ghosts, the halo's reads joined into a ring).
+    PassProgram& blur = *m_prog[rhi::kPostBlur];
+    blur.Prop("dir", 2.0f / (float)qw, 0.0f);
+    Pass(view, s.fl[1], qw, qh, rhi::kPostBlur, {{"src", Color(s.fl[0]), false}});
+    blur.Prop("dir", 0.0f, 2.0f / (float)qh);
+    Pass(view, s.fl[0], qw, qh, rhi::kPostBlur, {{"src", Color(s.fl[1]), false}});
+    // MODE 1: the ghosts and the halo (fl[0] -> fl[1]), then blurred again (into fl[0]).
+    m_flare[1].Uniform4("u_flare", 1.0f / (float)qw, 1.0f / (float)qh, 0.0f, aspect);
+    bindAll(m_flare[1], Color(s.fl[0]), Color(s.fl[0]), haveDepth ? t.depth : Color(s.fl[0]));
+    PassOn(view, s.fl[1], qw, qh, m_flare[1], RenderState::Blend::None);
+    blur.Prop("dir", 2.0f / (float)qw, 0.0f);
+    Pass(view, s.fl[0], qw, qh, rhi::kPostBlur, {{"src", Color(s.fl[1]), false}});
+    blur.Prop("dir", 0.0f, 2.0f / (float)qh);
+    Pass(view, s.fl[1], qw, qh, rhi::kPostBlur, {{"src", Color(s.fl[0]), false}});
+    // MODE 2: the composite and the sun's star (its visibility from the depth picture; without one, no star).
+    const bool star = t.sunStar && haveDepth && t.sunFade > 0.0f;
+    m_flare[2].Uniform4("u_flare", 1.0f / (float)t.w, 1.0f / (float)t.h, ps.lensFlare, aspect);
+    m_flare[2].Uniform4("u_flareSun", t.sunUv[0], t.sunUv[1], std::max(t.sunRadius, 1e-4f),
+                        star ? camfx::kFlareSunStar * ps.lensFlare * t.sunFade : 0.0f);
+    m_flare[2].Uniform4("u_flareSunColor", t.sunLight[0], t.sunLight[1], t.sunLight[2], 0.0f);
+    bindAll(m_flare[2], frame, Color(s.fl[1]), haveDepth ? t.depth : frame);
+    PassOn(view, dst, t.w, t.h, m_flare[2], RenderState::Blend::None);
+    m_lastFx.lensFlare = true;
+    m_lastFx.sunStar = star;
+}
+
 std::uint16_t PostPasses::Apply(std::uint16_t firstView, const PostTargets& t, const rhi::PostChainSettings& ps) {
     m_lastPasses = 0;
     m_lastHorizon = false;
@@ -475,7 +529,8 @@ std::uint16_t PostPasses::Apply(std::uint16_t firstView, const PostTargets& t, c
     const bool bokehOn = dofOn && t.camera.bokeh && m_bokeh[0].Valid() && m_bokeh[1].Valid();
     const bool lutOn = !ps.lut.empty() && t.camera.lut && ps.lutStrength > 0.0f && m_finish.Valid() && EnsureLut(ps.lut);
     const bool grainOn = ps.grain > 0.0f && t.camera.filmGrain && m_finish.Valid();
-    if ((mbOn || pbOn) && !EnsureCameraTargets(s, pbOn, true)) return firstView;
+    const bool flareOn = ps.lensFlare > 0.0f && t.camera.lensFlare && m_flare[0].Valid() && m_flare[1].Valid() && m_flare[2].Valid();
+    if ((mbOn || pbOn || flareOn) && !EnsureCameraTargets(s, pbOn, true, flareOn)) return firstView;
     std::uint16_t view = firstView;
     TextureHandle frame = Color(t.frame);
     // 1) ambient occlusion, multiplied onto the frame
@@ -550,6 +605,13 @@ std::uint16_t PostPasses::Apply(std::uint16_t firstView, const PostTargets& t, c
             blur.Prop("dir", 0.0f, ps.bloomRadius * 1.5f / qh);
             Pass(view, s.bC, qwI, qhI, rhi::kPostBlur, {{"src", Color(s.bD), false}});
         }
+    }
+    // 2b) lens flare (round 9): ghosts and the halo of the bright parts, and the sun's star, added in the frame's light
+    //     before the tone curve, into the next full-size picture
+    if (flareOn) {
+        RecordLensFlare(view, t, ps, s, frame, s.fx[fxNext]);
+        frame = Color(s.fx[fxNext]);
+        fxNext ^= 1;
     }
     const bool oldBloom = ps.bloom && !pbOn;
     // 3) exposure, bloom composite, tone curve, grading, vignette -> out, or a ping target when more passes follow

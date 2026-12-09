@@ -25,7 +25,7 @@ namespace okayscript {
 enum class Op : unsigned char {
     Line,          ///< curLine = a (the start of a statement)
     PushNum,       ///< push the number f
-    PushInt,       ///< push the whole number ints[k] (a 123L literal; a float where V has no Int)
+    PushInt,       ///< push the whole number ints[k] (a 123L literal; a float where V has no Int); a: its type (IntKind)
     PushBool,      ///< push a != 0
     PushStr,       ///< push the text strings[k]
     PushNull,      ///< push 0 (an unset value)
@@ -106,6 +106,9 @@ enum class Op : unsigned char {
     Await,         ///< the value on top is a task: replace it by its result once it has ended (line a). In an async
                    ///< body whose task has not ended, the body stops here and runs this op again when it is woken
     Emit,          ///< pop a arguments and the event under them, call its handlers in order, push null (line b)
+    // The typed number model (2026-12-08, Limits::nativeNumbers). PushInt's a is then the whole number's type
+    // (IntKind; 0: the engine-compatible whole number, as in older files).
+    PushReal,      ///< push the float whose 64 bits are ints[k], of type a (RealKind: 0 double, 1 float, 2 a literal)
     Count          ///< not an instruction: the number of ops
 };
 

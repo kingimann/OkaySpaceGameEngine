@@ -219,7 +219,7 @@ void DrawWindInspector(EditorState& ed, GameObject* go, Component* comp, Compone
             if (ImGui::SliderFloat("Gusts", &z->gustAmount, 0.0f, 1.0f, "%.2f")) ed.dirty = true;
             Tip("How much the wind swells and drops. 0 = steady, 1 = from calm up to double.");
             if (z->gustAmount > 0.0f) {
-                if (ImGui::DragFloat("Gust every (s)", &z->gustFrequency, 0.01f, 0.01f, 10.0f, "%.2f gusts/s")) ed.dirty = true;
+                if (ImGui::DragFloat("Gust rate", &z->gustFrequency, 0.01f, 0.01f, 10.0f, "%.2f gusts/s")) ed.dirty = true;
                 Tip("How often a gust comes. 0.2 = one every 5 seconds.");
                 if (ImGui::DragFloat("Gust travel speed", &z->gustSpeed, 0.5f, 0.0f, 200.0f, "%.1f m/s")) ed.dirty = true;
                 Tip("How fast a gust sweeps across the land. 0 = everything is hit at the same moment.");
@@ -394,7 +394,9 @@ void DrawWindSettingsSection(EditorState& ed) {
     if (!ImGui::CollapsingHeader("Wind", ImGuiTreeNodeFlags_DefaultOpen)) return;
     Scene& scene = ed.scene();
     WindZone* z = FindGlobal(scene);
+    ImGui::PushTextWrapPos(0.0f);   // (wrapped: in a narrow Lighting tab the line ran past the panel's edge)
     ImGui::TextDisabled("Trees, grass, flags, cables, particles and Wind Drag bodies follow this wind.");
+    ImGui::PopTextWrapPos();
     if (!z) {
         if (ImGui::Button("Add the scene's wind")) { ed.PushUndo(); ed.Select(MakeGlobalWind(ed)); ed.dirty = true; }
         Tip("Makes a \"Wind\" object. It is saved with the scene. Weather's own Wind (above) keeps working without it.");
@@ -402,15 +404,18 @@ void DrawWindSettingsSection(EditorState& ed) {
     }
     ImGui::PushID("globalwind");
     float yaw = YawOf(*z->transform);
-    if (ImGui::SliderFloat("Direction (compass)", &yaw, -180.0f, 180.0f, "%.0f deg")) {
+    if (ImGui::SliderFloat("Direction", &yaw, -180.0f, 180.0f, "%.0f deg")) {
         ed.PushUndo(); z->transform->SetRotation(Quat::Euler(0.0f, yaw, 0.0f)); ed.dirty = true;
     }
-    Tip("Seen from above: 0 = toward the forward (blue) axis, 90 = to the right.");
+    Tip("The way the wind blows, as a compass seen from above: 0 = toward the forward (blue) axis, 90 = to the right.");
     if (ImGui::DragFloat("Strength", &z->strength, 0.1f, 0.0f, 100.0f, "%.1f m/s")) ed.dirty = true;
     Tip("About 3 is a breeze, 10 a strong wind, 20 a storm.");
     if (ImGui::SliderFloat("Gusts", &z->gustAmount, 0.0f, 1.0f, "%.2f")) ed.dirty = true;
-    if (ImGui::DragFloat("Gust every (s)", &z->gustFrequency, 0.01f, 0.01f, 10.0f, "%.2f gusts/s")) ed.dirty = true;
+    Tip("How much the wind swells and drops. 0 = steady, 1 = from calm up to double.");
+    if (ImGui::DragFloat("Gust rate", &z->gustFrequency, 0.01f, 0.01f, 10.0f, "%.2f gusts/s")) ed.dirty = true;
+    Tip("How often a gust comes. 0.2 = one every 5 seconds.");
     if (ImGui::SliderFloat("Swirl", &z->turbulence, 0.0f, 1.0f, "%.2f")) ed.dirty = true;
+    Tip("How unsteady the wind is from place to place (turbulence).");
     if (ImGui::Button("Select the Wind object")) ed.Select(z->gameObject);
     // Live preview: a compass seen from above (up on screen = +Z), the arrow follows the real wind at the Scene view's middle.
     const Vec3 at = SpawnPoint(ed);

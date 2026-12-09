@@ -862,7 +862,8 @@ Async](Multithreading-and-Async).
 ## Raw pointers: unsafe and ptr<T>
 
 `ptr<T>` is a raw pointer. Holding one is safe; using it (`*p`, `p[i]`, `&x`, pointer arithmetic, casts between
-pointers and integers) needs an `unsafe` block or `unsafe` function (OS2009). Arithmetic counts elements, as in C.
+pointers and integers) needs an `unsafe` block or `unsafe` function (OS2009). Arithmetic counts elements, as in C,
+and so does `q - p`; C's `void*` is `ptr<void>` (cast to a `ptr<T>` before use).
 
 ```okayscript run
 struct Four { public int a; public int b; public int c; public int d }

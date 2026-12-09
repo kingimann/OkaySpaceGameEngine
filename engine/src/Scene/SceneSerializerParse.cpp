@@ -519,12 +519,12 @@ bool ParseStep(Scene& scene, ParseSession& S, bool clear,
                 k.b("ae", p.autoExposure); k.f("aeEv", p.exposureCompensation); k.f("aeSpeed", p.adaptationSpeed);
                 k.str("lut", p.gradingLut); k.f("lutStr", p.lutStrength); k.f("fstop", p.dofFStop); k.f("focal", p.dofFocalLength);
                 k.f("sensor", p.dofSensorHeight); k.b("mblur", p.motionBlur); k.f("shutter", p.motionBlurShutter);
-                k.f("grain", p.filmGrain); k.f("grainSize", p.grainSize);
+                k.f("grain", p.filmGrain); k.f("grainSize", p.grainSize); k.b("flare", p.lensFlare); k.f("flareStr", p.lensFlareStrength);
                 auto fin = [](float& v, float lo, float hi, float def) { v = std::isfinite(v) ? std::min(hi, std::max(lo, v)) : def; };
                 fin(p.exposureCompensation, -10.0f, 10.0f, 0.0f); fin(p.adaptationSpeed, 0.0f, 100.0f, 1.5f);
                 fin(p.lutStrength, 0.0f, 1.0f, 1.0f); fin(p.dofFStop, 0.0f, 128.0f, 0.0f); fin(p.dofFocalLength, 1.0f, 2000.0f, 50.0f);
                 fin(p.dofSensorHeight, 1.0f, 200.0f, 24.0f); fin(p.motionBlurShutter, 0.0f, 1.0f, 0.5f);
-                fin(p.filmGrain, 0.0f, 1.0f, 0.0f); fin(p.grainSize, 0.5f, 8.0f, 1.0f);
+                fin(p.filmGrain, 0.0f, 1.0f, 0.0f); fin(p.grainSize, 0.5f, 8.0f, 1.0f); fin(p.lensFlareStrength, 0.0f, 4.0f, 1.0f);
             }
         } else if (token == "postq") {
             float soft = 0.0f, power = 1.0f;
@@ -1404,6 +1404,16 @@ bool ParseStep(Scene& scene, ParseSession& S, bool clear,
                         if (!std::isfinite(mr->emissiveStrength) || mr->emissiveStrength < 0.0f) mr->emissiveStrength = 1.0f;
                         if (!std::isfinite(mr->emissiveNits) || mr->emissiveNits < 0.0f) mr->emissiveNits = 0.0f;
                     }
+                } else if (field == "relief") {   // round 11: the height picture (parallax occlusion mapping)
+                    if (auto* mr = LastOf(go->GetComponents<MeshRenderer>())) {
+                        KvIn k(in);
+                        float shadows = 1.0f, clip = 0.0f;
+                        k.str("map", mr->heightMap); k.f("scale", mr->heightScale); k.f("shadows", shadows); k.f("clip", clip);
+                        if (!std::isfinite(mr->heightScale)) mr->heightScale = 0.05f;
+                        mr->heightScale = std::min(0.5f, std::max(0.0f, mr->heightScale));
+                        mr->heightShadows = !(shadows == 0.0f);
+                        mr->heightClipEdges = clip > 0.5f;
+                    }
                 } else if (field == "specmap") {
                     if (auto* mr = LastOf(go->GetComponents<MeshRenderer>())) {
                         in >> std::ws;
@@ -1515,6 +1525,14 @@ bool ParseStep(Scene& scene, ParseSession& S, bool clear,
                         li->unit = unit == 1 ? Light::Unit::RealWorld : Light::Unit::Simple;
                         in >> std::ws;
                         if (in.peek() == '"') li->cookie = ReadQuoted(in);
+                    }
+                } else if (field == "lightsize") {
+                    if (auto* li = LastOf(go->GetComponents<Light>())) {
+                        float r = 0.0f, len = 0.0f;
+                        in >> r >> len;
+                        // (a hand-edited file: no negative, endless or not-a-number size)
+                        li->sourceRadius = std::isfinite(r) ? std::min(std::max(r, 0.0f), 100.0f) : 0.0f;
+                        li->sourceLength = std::isfinite(len) ? std::min(std::max(len, 0.0f), 1000.0f) : 0.0f;
                     }
                 } else if (field == "groundshadow") {
                     if (auto* mr = LastOf(go->GetComponents<MeshRenderer>())) {
@@ -5179,6 +5197,14 @@ bool ParseStep(Scene& scene, ParseSession& S, bool clear,
                     if (!ps) ps = go->AddComponent<ParticleSystem>();
                     int on = 0; in >> on;
                     ps->collideTerrain = (on != 0);
+                } else if (field == "particleslight") {
+                    auto* ps = LastOf(go->GetComponents<ParticleSystem>());   // the one the `particles` record above made
+                    if (!ps) ps = go->AddComponent<ParticleSystem>();
+                    float lit = 1.0f, soft = 0.3f; int sh = 1;
+                    in >> lit >> sh >> soft;
+                    ps->lighting = std::isfinite(lit) ? std::min(std::max(lit, 0.0f), 1.0f) : 1.0f;
+                    ps->receiveShadows = (sh != 0);
+                    ps->softness = std::isfinite(soft) ? std::min(std::max(soft, 0.0f), 100.0f) : 0.3f;
                 } else if (field == "particleswind") {
                     auto* ps = LastOf(go->GetComponents<ParticleSystem>());   // the one the `particles` record above made
                     if (!ps) ps = go->AddComponent<ParticleSystem>();

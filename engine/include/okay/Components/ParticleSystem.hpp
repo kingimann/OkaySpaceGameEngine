@@ -200,6 +200,17 @@ public:
     RenderMode renderMode = RenderMode::Billboard;
     float stretchScale = 0.15f;   // length added per unit of speed
 
+    // ---- Light on the particles (OkayRenderer, round 10; docs/rendering/okay_renderer.md "Round 10") ----
+    /// How much the scene's light colours the particles. 1 = lit like smoke, dust, rain or snow: the sun, the lamps in
+    /// reach and the ambient light, brighter on the side that faces each light. 0 = they shine by themselves, as they
+    /// always did (fire, sparks, magic). Between: a mix of both.
+    float lighting = 1.0f;
+    /// Lit particles in the sun's shadow lose the sun's light (a smoke column half in a building's shadow).
+    bool  receiveShadows = true;
+    /// Soft edges: a particle fades out over this many metres where it meets the ground or an object, instead of
+    /// being cut off along a hard line. 0 = the hard line.
+    float softness = 0.3f;
+
     // ---- Over-lifetime ----
     Color endColor = Color::White;
     bool  colorOverLife = false;        // lerp startColor -> endColor over life
@@ -317,9 +328,12 @@ public:
         noiseStrength = 0.0f; noiseFrequency = 1.0f; noiseScroll = 0.5f;
         orbitSpeed = 0.0f; orbitAxis = {0.0f, 1.0f, 0.0f}; vortexStrength = 0.0f; vortexPull = 0.0f;
         collision = false; collideTerrain = false;
+        // Smoke, rain, snow and dust take the scene's light; what glows by itself (below) does not.
+        lighting = 1.0f; receiveShadows = true; softness = 0.3f;
         auto& G = colorGradient;
         switch (which) {
             case Preset::Fire:   // rising tongues: white-hot core -> orange -> red smoke, flickering
+                lighting = 0.0f;   // it shines by itself
                 emissionRate = 60; maxParticles = 400;
                 shape = Shape::Circle; shapeRadius = 0.25f;
                 startLifetime = 0.9f; startLifetimeRandom = 0.3f;
@@ -347,6 +361,7 @@ public:
                 rotationSpeed = 20.0f; startRotationRandom = 180.0f;
                 break;
             case Preset::Sparks: // fast streaks that arc down under gravity and cool
+                lighting = 0.0f; softness = 0.0f;   // glowing, and too thin for a soft edge
                 emissionRate = 90; maxParticles = 500;
                 startLifetime = 0.6f; startLifetimeRandom = 0.2f;
                 startSize = 0.08f; startSizeRandom = 0.03f;
@@ -358,6 +373,7 @@ public:
                 renderMode = RenderMode::Stretch;
                 break;
             case Preset::Explosion: // one big burst every 2 s: flash -> fireball -> drifting smoke
+                lighting = 0.0f;   // the fireball shines by itself (its last smoke with it: one setting per system)
                 emissionRate = 0; maxParticles = 300;
                 burstCount = 150; burstTime = 0.0f; duration = 2.0f; loop = true;
                 shape = Shape::Sphere; shapeRadius = 0.3f;
@@ -373,6 +389,7 @@ public:
                 noiseStrength = 0.5f; noiseFrequency = 1.0f; noiseScroll = 0.8f;
                 break;
             case Preset::Rain:   // fast streaks falling through a wide box
+                softness = 0.0f;   // thin streaks: a soft edge would only hide them near the ground
                 emissionRate = 300; maxParticles = 2000;
                 shape = Shape::Box; boxSize = {12, 0.1f, 12};
                 startLifetime = 1.6f; startLifetimeRandom = 0.2f;
@@ -393,6 +410,7 @@ public:
                 noiseStrength = 0.5f; noiseFrequency = 0.8f; noiseScroll = 0.3f;
                 break;
             case Preset::Magic:  // violet-to-cyan motes circling and twinkling around the emitter
+                lighting = 0.0f;
                 emissionRate = 40; maxParticles = 400;
                 shape = Shape::Sphere; shapeRadius = 0.6f;
                 startLifetime = 1.6f; startLifetimeRandom = 0.5f;

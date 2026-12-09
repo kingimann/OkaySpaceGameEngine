@@ -28,7 +28,11 @@ Contents
 
 ## Integers
 
-Status: **Implemented** (linux-x64, linux-arm64, windows-x64).
+Status: **Implemented** (linux-x64, linux-arm64, windows-x64). Since 2026-12-08 the command-line script runner
+(`okayscript script`) has these types too, with the same ranges, overflow panics, division and printing as a compiled
+program ([Scripts and Programs](Scripts-and-Programs#the-same-text-the-same-numbers)); game scripts in the engine still
+keep every number as a 32-bit float. The script runner does not yet refuse a mix the compiler refuses (`int` with
+`unsigned int`): it takes the wider type.
 
 | Type | Bytes | Smallest | Largest |
 |---|---|---|---|
@@ -305,7 +309,8 @@ Fix: `var c = a + (b as int)` or `var c = (a as unsigned int) + b`.
 
 ## Floats
 
-Status: **Implemented**.
+Status: **Implemented**. `okayscript script` has `double` and `float` with these rules and this printing since
+2026-12-08; game scripts in the engine keep 32-bit floats.
 
 `float` (4 bytes, IEEE 754 binary32) and `double` (8 bytes, IEEE 754 binary64) are the floating point types, the same
 on every target. There is no `long double` (OS2100: write `double`). A literal with a `.` or an exponent is a `double`
@@ -364,7 +369,8 @@ integer cannot become a `bool` with `as` (OS2016).
 
 ## char
 
-Status: **Implemented**.
+Status: **Implemented**. In `okayscript script` a `char` is a code point too (since 2026-12-08); in game scripts in
+the engine it is text of one character.
 
 `char` is one Unicode scalar value: a code point from `U+0000` to `U+10FFFF`, not a surrogate (`U+D800` to `U+DFFF`).
 It is stored in 4 bytes as an unsigned number (its value is never negative), on every target. Text (`string_view`,

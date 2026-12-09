@@ -119,5 +119,122 @@ int main() {
     TEST("the old words are still fine as names and in text");
     CHECK_EQ(Run("var str = \"i32 u8\"\nvar byte = 2\nprint(str, byte, to_str(3))"), std::string("i32 u8 2 3\n"));
 
+    TEST("with Limits::unknownNamesAreErrors (the okayscript command line), a name nothing declared is an error");
+    {
+        Interpreter in;
+        okayscript::InstallStandardLibrary(in);
+        in.GetLimits().unknownNamesAreErrors = true;
+        CHECK_EQ(Run("print(1)\nprint(nope)", &in),
+                 std::string("1\nERROR runtime 2: unknown name `nope`: nothing called that is declared here (declare it first, such as `var nope = 0`)"));
+        CHECK_EQ(Run("var a = 2\nvar b\nprint(a, b, null)", &in), std::string("2 0 0\n"));   // declared (even unset), and null
+        CHECK_EQ(Run("count = 3\nprint(count)", &in), std::string("3\n"));   // assigning makes a global, as before
+        CHECK_EQ(Run("class P {\n  public int x = 1\n  public function Get(this) -> int {\n    return x + y\n  }\n}\nprint(new P().Get())", &in),
+                 std::string("ERROR runtime 4: unknown name `y`: nothing called that is declared here (declare it first, such as `var y = 0`)"));
+        CHECK_EQ(Run("class P {\n  public int x = 4\n  public function Get(this) -> int {\n    return x\n  }\n}\nprint(new P().Get())", &in),
+                 std::string("4\n"));   // a field read in a method is declared
+        CHECK_EQ(Run("function Add(a, b) {\n  return a + b\n}\nvar f = Add", &in),
+                 std::string("ERROR runtime 4: `Add` is a function: a script can't use a function as a value yet; call it (`Add(..)`) or wrap the call in a lambda, such as `(x) => Add(x)`"));
+        // `return try Div(a, 0)` once returned 0 and never called Div (S-100)
+        CHECK_EQ(Run("function Div(a, b) {\n  print(\"called\")\n  return a / b\n}\nfunction F(a) {\n  return try Div(a, 0)\n}\nprint(F(4))", &in),
+                 std::string("ERROR runtime 6: `try` before a call (`try F(..)`) is not in script files yet: catch the error with `try { .. } catch (e) { .. }`"));
+        CHECK_EQ(Run("int[3] a = [1, 2, 3]\na[0] = 9\nprint(a[0], a[2])", &in), std::string("9 3\n"));   // a fixed-size array type
+        CHECK_EQ(Run("import okay.async\nasync function W(x) {\n  return x * 2\n}\nprint(W(4).Wait())", &in),
+                 std::string("8\n"));   // the native async library: the VM has it built in
+        CHECK_EQ(Run("class Box {\n  public int v = 1\n}\nvar b = Box", &in),
+                 std::string("ERROR runtime 4: `Box` is a type, not a value: a script makes one with `new Box(..)`"));
+        CHECK_EQ(Run("try {\n  print(missing)\n} catch (e) {\n  print(\"caught\")\n}", &in), std::string("caught\n"));
+        int line = 0, column = 0;
+        try { in.Run("var a = 1\nprint(a +  zz)"); } catch (const okayscript::ScriptError& e) { line = e.line; column = e.column; }
+        CHECK_EQ(line, 2);
+        CHECK_EQ(column, 12);   // the name itself, not the statement
+    }
+    TEST("without it (the engine, the library's default) a name nothing set still reads as 0");
+    CHECK_EQ(Run("print(nope)"), std::string("0\n"));
+
+    TEST("an escape the language does not have is an error, as natively (OS1001)");
+    CHECK_EQ(Run("print(\"a\\qb\")"), std::string("ERROR syntax 1: unknown escape `\\q` in a string"));
+    CHECK_EQ(Run("print($\"a\\q{1}\")"), std::string("ERROR syntax 1: unknown escape `\\q` in a string"));
+    CHECK_EQ(Run("print($\"a\\{1}\")"), std::string("ERROR syntax 1: write `{{` or `}}` for a brace in an interpolated string, not a backslash"));
+    CHECK_EQ(Run("print(\"\\u{110000}\")"), std::string("ERROR syntax 1: `\\u{110000}` is not a valid character"));
+    CHECK_EQ(Run("print(\"\\u263A\")"), std::string("ERROR syntax 1: `\\u` needs {hex digits}, as in \\u{1F600}"));
+    CHECK_EQ(Run("print(\"t\\tq\\\"b\\\\s\\'e\\u{263A}\\u{41}\")"), std::string("t\tq\"b\\s'e\xE2\x98\xBA" "A\n"));
+    CHECK_EQ(Run("print(len(\"a\\rb\\0c\"))"), std::string("5\n"));
+    CHECK_EQ(Run("print($\"{1}\\u{7B}x\\u{7D}\")"), std::string("1{x}\n"));   // a brace from \u{..} is text, not a hole
+    {
+        Interpreter in;
+        int column = 0;
+        try { in.Run("var s = \"ab\\q\""); } catch (const okayscript::ScriptError& e) { column = e.column; }
+        CHECK_EQ(column, 12);   // the backslash
+    }
+
+    TEST("`ref` parameters are refused, not ignored (a script function gets a copy)");
+    CHECK_EQ(Run("function Bump(ref int n) {\n  n += 1\n}"),
+             std::string("ERROR syntax 1: `ref` parameters are not in script files yet: a script function gets a copy, so the change would not reach the caller; return the new value instead (`n = F(n)`), or compile the program with `okayscript run`"));
+    CHECK_EQ(Run("function F(int a, ref string s) {\n}"),
+             std::string("ERROR syntax 1: `ref` parameters are not in script files yet: a script function gets a copy, so the change would not reach the caller; return the new value instead (`n = F(n)`), or compile the program with `okayscript run`"));
+    CHECK_EQ(Run("function F(ref) {\n  return ref + 1\n}\nprint(F(1))"), std::string("2\n"));   // `ref` alone is a name
+    CHECK_EQ(Run("class C {\n  public int n = 1\n  public function Up(ref this) {\n    n += 1\n  }\n}\nvar c = new C()\nc.Up()\nprint(c.n)"),
+             std::string("2\n"));   // `ref this`: a script's objects are shared already
+
+    TEST("`import name` (a module file's import) is refused, not read as a variable");
+    CHECK_EQ(Run("import util\nprint(util)"),
+             std::string("ERROR syntax 1: `import util` names a module, which `okayscript run` compiles; a script file imports another script by its path: `import \"file.okay\" as name`"));
+    CHECK_EQ(Run("import okay.math\nprint(1)"),
+             std::string("ERROR syntax 1: `import okay.math` names a module, which `okayscript run` compiles; a script file imports another script by its path: `import \"file.okay\" as name`"));
+
+    // The typed number model (Limits::nativeNumbers, on in `okayscript script`; LANGUAGE_COMPLETENESS U-1). Each
+    // expected text is what `okayscript run` prints for the same program (checked by native/tests/both/).
+    auto Typed = [](const std::string& src) {
+        okayscript::Interpreter in;
+        okayscript::InstallStandardLibrary(in);
+        in.GetLimits().nativeNumbers = true;
+        return Run(src, &in);
+    };
+    TEST("typed numbers: integer division, declared types, exact whole numbers");
+    CHECK_EQ(Typed("print(7 / 2)\nprint(-7 / 2)\nprint(-7 % 2)"), std::string("3\n-3\n-1\n"));
+    CHECK_EQ(Typed("long a = 7\nprint(a / 2)"), std::string("3\n"));
+    CHECK_EQ(Typed("int x = 16777217\nprint(x + 1)"), std::string("16777218\n"));
+    CHECK_EQ(Typed("long x = 2147483647 + 1\nprint(x)"), std::string("2147483648\n"));
+    CHECK_EQ(Typed("double d = 7 / 2\nprint(d)"), std::string("3.0\n"));
+    CHECK_EQ(Typed("unsigned long u = 18446744073709551615\nprint(u / 2)"), std::string("9223372036854775807\n"));
+    CHECK_EQ(Typed("long m = -9223372036854775808\nprint(m)"), std::string("-9223372036854775808\n"));
+    CHECK_EQ(Typed("var x = 3000000000"), std::string("ERROR runtime 1: 3000000000 does not fit in int"));
+    CHECK_EQ(Typed("unsigned char b = 256"), std::string("ERROR runtime 1: 256 does not fit in unsigned char"));
+    CHECK_EQ(Typed("print(1 + 2.5)\nprint(typeof(7))"), std::string("3.5\nint\n"));
+    TEST("typed numbers: overflow, division by zero and shifts are panics, as natively; try does not catch them");
+    CHECK_EQ(Typed("int big = 2147483647\nprint(big + 1)"), std::string("ERROR runtime 2: integer overflow in int addition"));
+    CHECK_EQ(Typed("unsigned int u = 0\nprint(u - 1)"), std::string("ERROR runtime 2: integer overflow in unsigned int subtraction"));
+    CHECK_EQ(Typed("signed char c = 127\nc++"), std::string("ERROR runtime 2: integer overflow in signed char addition"));
+    CHECK_EQ(Typed("long m = -9223372036854775808\nprint(-m)"), std::string("ERROR runtime 2: integer overflow in long negation"));
+    CHECK_EQ(Typed("int m = -2147483648\nint d = -1\nprint(m / d)"), std::string("ERROR runtime 3: integer overflow in int division"));
+    CHECK_EQ(Typed("int z = 0\nprint(1 / z)"), std::string("ERROR runtime 2: division by zero"));
+    CHECK_EQ(Typed("int z = 0\nprint(1 % z)"), std::string("ERROR runtime 2: remainder by zero"));
+    CHECK_EQ(Typed("int s = 32\nprint(1 << s)"), std::string("ERROR runtime 2: shift past the width of int (count 32)"));
+    CHECK_EQ(Typed("int z = 0\ntry {\n  print(1 / z)\n} catch (e) {\n  print(\"caught\")\n}"),
+             std::string("ERROR runtime 3: division by zero"));
+    {
+        bool panic = false;
+        okayscript::Interpreter in;
+        in.GetLimits().nativeNumbers = true;
+        try { in.Run("int z = 0\nvar q = 1 / z"); } catch (const okayscript::PanicError&) { panic = true; } catch (...) {}
+        CHECK(panic);
+    }
+    TEST("typed numbers: IEEE doubles and floats, printed as natively (shortest text that reads back)");
+    CHECK_EQ(Typed("print(1.0 / 0.0)\nprint(-1.0 / 0.0)\nprint(0.0 / 0.0)"), std::string("inf\n-inf\nnan\n"));
+    CHECK_EQ(Typed("print(0.1 + 0.2)\nprint(1e3)\nprint(1e20)\nprint(1e-7)\nprint(0.00001)\nprint(-0.0)"),
+             std::string("0.30000000000000004\n1000.0\n1e20\n1e-7\n0.00001\n-0.0\n"));
+    CHECK_EQ(Typed("float f = 0.1\nprint(f)\nprint(f * 3)\ndouble d = f\nprint(d)"),
+             std::string("0.1\n0.3\n0.10000000149011612\n"));
+    CHECK_EQ(Typed("print(5e-324)\nprint(1.7976931348623157e308)\nprint(123456789012345680000.0)"),
+             std::string("5e-324\n1.7976931348623157e308\n1.2345678901234568e20\n"));
+    TEST("typed numbers: chars are code points; `as` converts as natively");
+    CHECK_EQ(Typed("char c = 'a'\nprint(c)\nprint(c as unsigned int)\nprint(955 as char)\nprint('\u00e9' > 'z')"),
+             std::string("a\n97\n\xce\xbb\ntrue\n"));
+    CHECK_EQ(Typed("print(1000 as signed char)\nprint(-1 as unsigned long)\nprint(2.9e10 as int)\nprint(-3.7 as int)"),
+             std::string("-24\n18446744073709551615\n2147483647\n-3\n"));
+    TEST("typed numbers are off by default: the engine's rules are unchanged");
+    CHECK_EQ(Run("print(7 / 2)\nint z = 0\nprint(1 / z)\nprint(1e3)"), std::string("3.5\n0\n1000\n"));
+    CHECK_EQ(Run("print('a')\nprint(16777217)"), std::string("a\n16777216\n"));
+
     TEST_RESULT();
 }

@@ -1,0 +1,2 @@
+long n = 1
+print($"a\{n}")

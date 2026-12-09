@@ -326,7 +326,7 @@ The plan for the `okayscript` command (design note 10):
 | `okayscript debug` (breakpoints, stepping, locals on our DWARF) | **Done** 2026-12-06: builds with `--no-opt` and starts gdb with printers for `string`, `List` and `Map` (Linux), or WinDbg / Visual Studio with the program's PDB (Windows, not yet tried there); `--no-launch` and `--mi` for editors |
 | `okayscript profile` | **Done (simple)** 2026-12-05: a sampling profiler on Linux x86-64 (ptrace, the main thread, 1 ms), the busiest functions and lines |
 | `okayscript pkg` (packages on our own server, signatures with libsodium) | **Planned** |
-| The engine's Script Editor with checker errors for module files | **Planned** (the Script Editor uses the VM's completion) |
+| The engine's Script Editor with checker errors for module files | **Experimental** 2026-12-08 (`claude/script-editor-both`, not merged yet): programs and module files get the compiler's errors, completion and hover from `okayscript lsp`; game scripts keep the VM's; not yet tried in the real editor window |
 
 ## Planned and not started
 

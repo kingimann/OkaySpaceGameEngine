@@ -75,6 +75,9 @@ int main() {
     cfg.idPrefix = "##test_se";
     cfg.quitItem = true;
     cfg.nowMs = [&clock] { return clock; };
+    // the goldens are drawn without the OkayScript language server (an okayscript on PATH would change them); the client and the
+    // compiled kinds have their own test (tests/test_script_ide_compiled.cpp)
+    cfg.languageServer = false;
 
     // ---- the program: the app over the whole window ----
     {
@@ -1382,6 +1385,35 @@ int main() {
             CHECK(app.RecentRuns().front().ok);
             sim.Frames(3, [&] { app.Frame(0, 0, W, H); });
             shot("real-hello");
+
+            // compiled OkayScript beside game scripts: a module file is a Module, its mistakes come from the compiler's language
+            // server (with the OS code), Run checks it, and New OkayScript Program makes a file the compiler takes
+            si::ScriptIdeApp::Config lc = ec2;
+            lc.languageServer = true;
+            si::ScriptIdeApp mapp(lc);
+            mapp.Settings().okayscriptPath = real;
+            const fs::path mods = dir / "Modules";
+            WriteFile(mods / "Assets/Scripts/Tools.okay", "module Tools\n\npublic function Twice(long x) -> long {\n    return x * undefined_name\n}\n");
+            CHECK(mapp.OpenFolder(mods.u8string()));
+            CHECK(mapp.OpenFile((mods / "Assets/Scripts/Tools.okay").u8string()));
+            CHECK(mapp.RunKindFor(mapp.ActiveKey()) == K::Module);
+            bool flagged = false;
+            for (int i = 0; i < 2000 && !flagged; ++i) {
+                sim.Frame([&] { mapp.Frame(0, 0, W, H); });
+                for (const auto& p : mapp.ActiveProblems()) flagged = flagged || (p.line == 4 && p.message.rfind("OS", 0) == 0);
+                if (!flagged) okay::thr::SleepMs(5);
+            }
+            CHECK(flagged);
+            for (const auto& p : mapp.ActiveProblems()) std::cerr << "    lsp " << p.line << ":" << p.col << " " << p.message << "\n";
+            CHECK(mapp.CompiledChecksStatus().find("ready") != std::string::npos);
+            CHECK(mapp.RunActive() && mapp.WaitRun(60000));
+            CHECK(outputHas(mapp, "undefined_name", 2) && mapp.RecentRuns().front().kind == K::Module);
+            std::string made;
+            CHECK(mapp.CreateCompiledFile("Hello There", K::Program, &made));
+            CHECK(mapp.RunKindFor(mapp.ActiveKey()) == K::Program);
+            CHECK(mapp.RunActive() && mapp.WaitRun(60000) && mapp.RecentRuns().front().ok);
+            CHECK(outputHas(mapp, "Hello from HelloThere!", 1));
+            shot("real-module");
         } else {
             std::cerr << "  (OKAY_TEST_OKAYSCRIPT not set: the run through the real compiler was skipped)\n";
         }

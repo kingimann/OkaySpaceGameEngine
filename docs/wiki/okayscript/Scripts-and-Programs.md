@@ -17,6 +17,7 @@ Status: both ways are **Implemented**. Making them one language (one parser, one
 - [What works where](#what-works-where)
 - [Side by side: the same job both ways](#side-by-side-the-same-job-both-ways)
 - [Game scripts in the engine](#game-scripts-in-the-engine)
+- [Both kinds in the Script Editor](#both-kinds-in-the-script-editor)
 - [Engine systems written in OkayScript](#engine-systems-written-in-okayscript)
 - [Moving old scripts forward: okayscript migrate](#moving-old-scripts-forward-okayscript-migrate)
 - [One language later](#one-language-later)
@@ -321,6 +322,26 @@ A script on an object is a game script. The engine calls its hook functions by n
 press **Play**. The orange cube hops one unit to the right every second of game time, and the Console prints
 `[script] landed: hop 1`, `landed: hop 2`, and so on. Pause the game and the hops stop. Its script is
 `examples\okayscript_async\hopper.okay`. The same steps are in `docs/try_it.md` (row async-events).
+
+## Both kinds in the Script Editor
+
+**Experimental** (2026-12-08, not yet tried in the real editor window). The Script Editor (in the editor, and the
+`OkaySpaceScriptEditor` program) tells the kinds of `.okay` file apart by their text, and shows the kind at the top
+right ("Run as"), where it can be changed for one file:
+
+| Kind | How it is recognised | Its errors and completion | Run (F5) | Run > Build |
+|---|---|---|---|---|
+| Game script | hook functions (`on_start`, `on_update`) or `Okay.` | the script VM's checker | a test scene for some frames | - |
+| Program | top-level statements, or a `main` | the compiler, through `okayscript lsp` | `okayscript run` | `okayscript build` |
+| Module | a `module name` line and no `main` | the compiler, through `okayscript lsp` | `okayscript check --emit obj` | `okayscript build --emit obj` |
+
+The compiler is looked for in the Run page's setting, beside the editor, in its `Tools` folder, then on PATH. When it is
+not found, the status line says so once with where it looked; programs then get the script checker's errors and module
+files get none. File > New OkayScript Program and New OkayScript Module make a starter file of each kind.
+
+The language server checks every file as a program, so a correct module gets OS2014 ("nothing to run"); the Script
+Editor leaves that one out for module files. Its hover answers only for a file with no mistakes, and not yet for the
+standard library's functions.
 
 ## Engine systems written in OkayScript
 

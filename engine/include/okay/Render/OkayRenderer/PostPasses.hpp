@@ -56,6 +56,9 @@ struct PostTargets {
     float focalHalf = 1.0f;        ///< 1 / (2 tan(fovY / 2)): world size to picture heights at distance 1
     int slot = 0;                  ///< the view's history (ScreenEffects::kViews)
     std::uint64_t frameNumber = 0; ///< turns the slices from frame to frame
+    // Contact shadows, marched in the same pass (gtao.okayshader MODE 0, its blue channel; lit reads it next frame):
+    Mat4 viewProj;                 ///< the camera without the jitter, OpenGL clip space (where a point on the ray falls)
+    float contact[4] = {0, 0, 0, 0};   ///< xyz unit vector toward the sun, w the ray's length in metres (0: none)
     // ---- camera effects ----
     CameraEffectSwitches camera;
     TextureHandle velocity;        ///< the motion pass's picture (motion blur), w x h; invalid: no motion blur

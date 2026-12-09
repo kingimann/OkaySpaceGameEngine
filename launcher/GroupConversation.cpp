@@ -1,5 +1,6 @@
 // The open group conversation (GroupConversation.hpp): header, members menu, the multi-sender thread and the composer.
 // Moved out of launcher/main.cpp unchanged (docs/engine/modularization_plan.md, Part C section 13, batch L7).
+#include <cstdint>
 #include "LauncherShared.hpp"
 #include "GroupConversation.hpp"
 #include "MemberModerationUI.hpp"
@@ -24,15 +25,15 @@ void DrawGroupConversation(
     okay::Messages& dm,
     const std::vector<okay::Messages::GroupConvo>& groups,
     const std::vector<okay::Messages::GroupMessage>& glog,
-    const std::map<long, std::map<std::string,long>>& greacts,
-    const std::map<long, std::set<std::string>>& gmyreacts,
+    const std::map<std::int64_t, std::map<std::string,std::int64_t>>& greacts,
+    const std::map<std::int64_t, std::set<std::string>>& gmyreacts,
     const std::map<std::string, const okay::Friend*>& fById,
-    char* gInput, long& gEditId, long& gReplyTo,
+    char* gInput, std::int64_t& gEditId, std::int64_t& gReplyTo,
     std::string& gReplyName, std::string& gReplySnippet,
-    std::map<long,long>& gSeenId,
+    std::map<std::int64_t,std::int64_t>& gSeenId,
     const std::string& myName)
 {
-    const long gid = g_chatSelGroup;
+    const std::int64_t gid = g_chatSelGroup;
     const okay::Messages::GroupConvo* gp = nullptr;
     for (const auto& gg : groups) if (gg.id == gid) gp = &gg;
     const std::string title = (gp && !gp->title.empty()) ? gp->title : "Group chat";
@@ -53,22 +54,22 @@ void DrawGroupConversation(
     };
     auto onlineOf = [&](const okay::Messages::GroupMemberInfo& mi) {
         if (auto it = fById.find(mi.uid); it != fById.end()) return it->second->online;
-        return mi.lastSeen > 0 && (long)std::time(nullptr) - mi.lastSeen < 180;
+        return mi.lastSeen > 0 && (std::int64_t)std::time(nullptr) - mi.lastSeen < 180;
     };
 
     // Per-group view state, reset when another group opens.
-    static long sGid = 0;
+    static std::int64_t sGid = 0;
     static bool showSearch = false; static char search[96] = "";
-    static long unreadBaseline = 0;                 // newest id I'd seen before opening (-> "New messages")
+    static std::int64_t unreadBaseline = 0;                 // newest id I'd seen before opening (-> "New messages")
     static bool openStarred = false, openMedia = false, openMembers = false;
-    static long gScrollTo = 0, gFlashId = 0; static std::uint32_t gFlashUntil = 0, gScrollSince = 0; static int gHits = 0;
+    static std::int64_t gScrollTo = 0, gFlashId = 0; static std::uint32_t gFlashUntil = 0, gScrollSince = 0; static int gHits = 0;
     static bool wantBottom = false, gRefocus = false;
     if (sGid != gid) {
         sGid = gid; showSearch = false; search[0] = '\0';
-        unreadBaseline = std::max(gSeenId.count(gid) ? gSeenId[gid] : 0L, gp ? gp->lastRead : 0L);
+        unreadBaseline = std::max<std::int64_t>(gSeenId.count(gid) ? gSeenId[gid] : 0, gp ? gp->lastRead : 0);
         gScrollTo = 0; gRefocus = true;
     }
-    auto jumpTo = [&](long id) { gScrollTo = gFlashId = id; gFlashUntil = now + 1800; gScrollSince = now; gHits = 0; };
+    auto jumpTo = [&](std::int64_t id) { gScrollTo = gFlashId = id; gFlashUntil = now + 1800; gScrollSince = now; gHits = 0; };
     if (g_chatJumpGroup) { jumpTo(g_chatJumpGroup); g_chatJumpGroup = 0; }
     if (gScrollTo && now - gScrollSince > 4000) gScrollTo = 0;
 
@@ -237,7 +238,7 @@ void DrawGroupConversation(
     if (ImGui::BeginPopup("##gstarredpop")) {
         ImGui::TextDisabled("Starred messages");
         ImGui::Separator();
-        long unstar = 0; int shownS = 0;
+        std::int64_t unstar = 0; int shownS = 0;
         for (const auto& kv : g_starred) {
             if (kv.second.uid != gkey) continue;
             ++shownS;
@@ -318,7 +319,7 @@ void DrawGroupConversation(
         for (const auto& gm : glog)
             if (auto pi = g_pinsGroup.find(gm.id); pi != g_pinsGroup.end())
                 pins.push_back({gm.id, pi->second, ChatPreviewSmart(gm.body, 90), gm.mine ? std::string("You") : gm.senderName});
-        long jump = 0;
+        std::int64_t jump = 0;
         DrawPinnedBar(gkey.c_str(), pins, true, jump);
         if (jump) jumpTo(jump);
     }
@@ -358,10 +359,10 @@ void DrawGroupConversation(
     for (const auto& sm : g_scheduled) if (sm.toGroup == gid) { composerH += ImGui::GetTextLineHeightWithSpacing() + 2.0f; break; }
 
     // ---- Thread ---------------------------------------------------------------
-    std::map<long, const okay::Messages::GroupMessage*> byId;
+    std::map<std::int64_t, const okay::Messages::GroupMessage*> byId;
     for (const auto& m : glog) byId[m.id] = &m;
-    long lastMineId = 0; for (const auto& m : glog) if (m.mine) lastMineId = m.id;
-    long firstUnread = 0;
+    std::int64_t lastMineId = 0; for (const auto& m : glog) if (m.mine) lastMineId = m.id;
+    std::int64_t firstUnread = 0;
     if (unreadBaseline > 0) for (const auto& m : glog) if (!m.mine && m.id > unreadBaseline) { firstUnread = m.id; break; }
     std::string filt = search; for (auto& ch : filt) ch = (char)std::tolower((unsigned char)ch);
 
@@ -371,7 +372,7 @@ void DrawGroupConversation(
     const float baseX = ImGui::GetCursorPosX();
     const float avatarW = 28.0f, avatarGap = 6.0f, padX = 14.0f, padY = 8.0f;
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    long prevDay = 0, prevWhen = 0; std::string prevSender; bool first = true;
+    std::int64_t prevDay = 0, prevWhen = 0; std::string prevSender; bool first = true;
     int matches = 0;
     for (const auto& m : glog) {
         const ChatFwd fwd = ParseChatFwd(m.body);
@@ -381,7 +382,7 @@ void DrawGroupConversation(
             if (low.find(filt) == std::string::npos) continue;
             ++matches;
         }
-        const long day = DayKey(m.when);
+        const std::int64_t day = DayKey(m.when);
         if (day != 0 && day != prevDay) { ImGui::SetCursorPosX(baseX); ChatDateSeparator(m.when); prevDay = day; first = true; }
         if (firstUnread != 0 && m.id == firstUnread && filt.empty()) {   // "New messages" divider
             ImGui::SetCursorPosX(baseX); ImGui::Dummy(ImVec2(0, 4));
@@ -417,7 +418,7 @@ void DrawGroupConversation(
         char tbuf[24] = ""; if (m.when > 0) { std::time_t tt = (std::time_t)m.when; std::tm* tm = std::localtime(&tt); if (tm) std::strftime(tbuf, sizeof(tbuf), "%H:%M", tm); }
         std::string meta = tbuf; if (m.edited) meta += " \xC2\xB7 edited";
         const float metaW = ImGui::CalcTextSize(meta.c_str()).x;
-        const long starKey = -m.id;   // group ids are stored negated (DM ids share the map)
+        const std::int64_t starKey = -m.id;   // group ids are stored negated (DM ids share the map)
         const bool starred = g_starred.count(starKey) != 0;
         const bool bareEmoji = emojiOnly && !rep && !fwd.ok;
         std::string mediaUrl; bool isSticker = false;
@@ -662,14 +663,14 @@ void DrawGroupConversation(
         prevSender = m.sender; prevWhen = m.when; first = false;
     }
     ImGui::Dummy(ImVec2(0.0f, 0.0f));
-    const int pendingOut = DrawOutbox(std::string(), gid, avW, baseX, myBubble, [&](const std::string& body, long when) {
+    const int pendingOut = DrawOutbox(std::string(), gid, avW, baseX, myBubble, [&](const std::string& body, std::int64_t when) {
         for (auto it = glog.rbegin(); it != glog.rend(); ++it)
             if (it->mine && it->body == body && it->when >= when - 120) return true;
         return false;
     });
     // "Seen by" under the newest message (from each member's last_read).
     if (!glog.empty() && filt.empty() && pendingOut == 0 && !members.empty()) {
-        const long lastId = glog.back().id;
+        const std::int64_t lastId = glog.back().id;
         std::vector<const okay::Messages::GroupMemberInfo*> seen; int others = 0;
         for (const auto& mi : members) {
             if (isMe(mi) || mi.uid == glog.back().sender) continue;
@@ -706,7 +707,7 @@ void DrawGroupConversation(
     else if (!filt.empty() && matches == 0) ImGui::TextDisabled("No messages match \"%s\".", search);
     // Stay at the newest message on open / a new message (unless you scrolled up).
     const bool scrolledUp = ImGui::GetScrollMaxY() > 1.0f && (ImGui::GetScrollMaxY() - ImGui::GetScrollY()) > 80.0f;
-    static int gStick = 0; static long gLastGid = 0; static size_t gLastN = 0;
+    static int gStick = 0; static std::int64_t gLastGid = 0; static size_t gLastN = 0;
     if (wantBottom) { wantBottom = false; gStick = 4; }
     else if (gid != gLastGid || glog.size() != gLastN) {
         if (filt.empty() && (gid != gLastGid || !scrolledUp)) gStick = 4;

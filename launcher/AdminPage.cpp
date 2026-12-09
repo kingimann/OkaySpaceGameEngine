@@ -1,6 +1,8 @@
 // Reports and the Admin page (AdminPage.hpp): the "Report ..." dialog for players, messages, posts, listings and
 // servers; Admin > Reports; the Admin page itself; and the banner for a banned player. Moved out of launcher/main.cpp
 // unchanged (docs/engine/modularization_plan.md, Part C section 20, batch L5).
+#include <cinttypes>
+#include <cstdint>
 #include "PageLayout.hpp"   // okay::launcherlayout::Flow: the sub-tabs wrap onto a second row
 #include "LauncherShared.hpp"
 #include "NavIcons.hpp"   // SlateCombo, the launcher's dropdown
@@ -17,7 +19,7 @@
 
 namespace okl {
 
-struct AdminJob { int kind = 0; std::string s1, s2, s3; long n1 = 0, n2 = 0; };
+struct AdminJob { int kind = 0; std::string s1, s2, s3; std::int64_t n1 = 0, n2 = 0; };
 // kind: 1 overview, 2 find players(s1), 3 role(uid s1, badge s2, on n1; reload s3),
 //       4 verify(uid s1, on n1; s3), 5 ban(uid s1, reason s2, hours n1; s3), 6 unban(uid s1; s3),
 //       7 market(status s1), 8 market action(id n1, act s1, note s2; status s3),
@@ -29,7 +31,7 @@ struct AdminData {
     std::vector<okay::AdminUser> users;
     std::vector<okay::WorkshopItem> items;
     std::vector<okay::ForumSection> sections; bool sectionsSup = true;
-    std::vector<okay::ForumMember> members; long membersOf = 0;
+    std::vector<okay::ForumMember> members; std::int64_t membersOf = 0;
     std::vector<okay::ForumThread> threads;
     std::vector<okay::AdminBan> bans;
 };
@@ -54,7 +56,7 @@ static int AdminWorker(void* p) {
         case 5: say(ad.Ban(j->s1, j->s2, j->n1), "Player banned", "You can't ban that player"); break;
         case 6: say(ad.Unban(j->s1), "Ban lifted", "Couldn't lift the ban"); break;
         case 8: {
-            const long id = j->n1; const std::string& act = j->s1;
+            const std::int64_t id = j->n1; const std::string& act = j->s1;
             bool ok = false;
             if (act == "approve")        ok = ws.SetStatus(id, "approved", j->s2);
             else if (act == "reject")    ok = ws.SetStatus(id, "rejected", j->s2);
@@ -110,15 +112,15 @@ static int AdminWorker(void* p) {
 
 static AdminData DemoAdminData() {
     AdminData d;
-    const long t0 = (long)std::time(nullptr), h = 3600, day = 86400;
+    const std::int64_t t0 = (std::int64_t)std::time(nullptr), h = 3600, day = 86400;
     d.stats.ok = true; d.stats.players = 1284; d.stats.newWeek = 87; d.stats.onlineNow = 46; d.stats.banned = 3;
     d.stats.staff = 6; d.stats.threadsWeek = 142; d.stats.items = 318; d.stats.pending = 4;
-    auto lg = [&](const char* a, const char* act, const char* t, const char* det, long ago) {
+    auto lg = [&](const char* a, const char* act, const char* t, const char* det, std::int64_t ago) {
         okay::AdminLogEntry e; e.actor = a; e.action = act; e.target = t; e.detail = det; e.when = t0 - ago; d.log.push_back(e); };
     lg("nova", "approve", "maya", "Skyline Sprint", 12 * 60); lg("nova", "ban", "spambot42", "Spamming links (permanent)", 2 * h);
     lg("riley", "role_add", "priya", "moderator", 5 * h); lg("nova", "verify", "pixelforge", "", day);
     lg("riley", "reject", "quickcash", "Asset flip: ripped models", 2 * day); lg("nova", "unban", "leo", "", 3 * day);
-    auto us = [&](const char* id, const char* u, const char* dn, std::vector<std::string> b, bool v, bool on, long seen, long joined, bool banned = false, const char* why = "", long until = 0) {
+    auto us = [&](const char* id, const char* u, const char* dn, std::vector<std::string> b, bool v, bool on, std::int64_t seen, std::int64_t joined, bool banned = false, const char* why = "", std::int64_t until = 0) {
         okay::AdminUser x; x.id = id; x.username = u; x.display = dn; x.badges = b; x.verified = v; x.online = on;
         x.lastSeen = t0 - seen; x.joined = t0 - joined; x.banned = banned; x.banReason = why; x.banUntil = until; d.users.push_back(x); };
     us("u-nova", "nova", "Nova", {"admin"}, true, true, 0, 300 * day);
@@ -128,7 +130,7 @@ static AdminData DemoAdminData() {
     us("u-pixel", "pixelforge", "PixelForge Studio", {"partner"}, true, false, day, 120 * day);
     us("u-spam", "spambot42", "spambot42", {}, false, false, 2 * h, 1 * day, true, "Spamming links", 0);
     us("u-leo", "leo", "Leo Martins", {}, false, false, 5 * day, 90 * day);
-    auto it = [&](long id, const char* t, const char* a, const char* k, const char* desc, const char* st, long ago, const char* note = "") {
+    auto it = [&](std::int64_t id, const char* t, const char* a, const char* k, const char* desc, const char* st, std::int64_t ago, const char* note = "") {
         okay::WorkshopItem w; w.id = id; w.title = t; w.author = a; w.kind = k; w.description = desc; w.status = st; w.created = t0 - ago;
         w.reviewNote = note; w.url = "https://demo.supabase.co/storage/v1/object/public/workshop/u/listing.zip"; d.items.push_back(w); };
     it(201, "Neon Racer Kit", "maya", "template", "A starter project for arcade racers: car controller, lap timer, neon track pieces and a ghost replay.", "pending", 40 * 60);
@@ -140,7 +142,7 @@ static AdminData DemoAdminData() {
     okay::ForumSection s3; s3.id = 3; s3.slug = "help"; s3.name = "Help & Support"; s3.members = 518; s3.threads = 211; s3.color = 7; d.sections.push_back(s3);
     auto mb = [&](const char* uid, const char* n, const char* r) { okay::ForumMember m; m.uid = uid; m.name = n; m.role = r; d.members.push_back(m); };
     mb("u-maya", "maya", "admin"); mb("u-priya", "priya", "moderator"); mb("u-leo", "leo", "moderator"); d.membersOf = 1;
-    auto th = [&](long id, const char* t, const char* a, long sec, long ago, bool locked = false, bool pinned = false) {
+    auto th = [&](std::int64_t id, const char* t, const char* a, std::int64_t sec, std::int64_t ago, bool locked = false, bool pinned = false) {
         okay::ForumThread x; x.id = id; x.title = t; x.author = a; x.sectionId = sec; x.when = t0 - ago; x.locked = locked; x.pinned = pinned; d.threads.push_back(x); };
     th(901, "Weekly jam: theme is \"Tiny worlds\"", "maya", 1, 2 * h, false, true);
     th(902, "Best way to do footstep sounds?", "leo", 3, 4 * h);
@@ -276,7 +278,7 @@ static int RepAdminWorker(void* p) {
         std::sort(ids.begin(), ids.end());
         ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
         for (std::size_t i = 0; i < ids.size(); i += 80) {
-            std::vector<std::string> part(ids.begin() + (long)i, ids.begin() + (long)std::min(ids.size(), i + 80));
+            std::vector<std::string> part(ids.begin() + (std::int64_t)i, ids.begin() + (std::int64_t)std::min(ids.size(), i + 80));
             const auto nr = acb::Send(a, acb::Usernames(part));
             if (nr.ok) acb::ParseUsernames(nr.body, d.names);
         }
@@ -290,10 +292,10 @@ static int RepAdminWorker(void* p) {
 }
 static RepAdminData DemoRepAdminData() {
     RepAdminData d;
-    const long t0 = (long)std::time(nullptr);
+    const std::int64_t t0 = (std::int64_t)std::time(nullptr);
     const std::string uA = "0b5a4c1e-0000-4000-8000-000000000011", uB = "0b5a4c1e-0000-4000-8000-000000000012", uC = "0b5a4c1e-0000-4000-8000-000000000013";
     d.names[uA] = "maya"; d.names[uB] = "tim"; d.names[uC] = "spambot77";
-    auto row = [&](long id, const char* type, const char* tid, const std::string& tu, const char* why, const char* note, const char* snap, const char* st, const std::string& by, long ago) {
+    auto row = [&](std::int64_t id, const char* type, const char* tid, const std::string& tu, const char* why, const char* note, const char* snap, const char* st, const std::string& by, std::int64_t ago) {
         rep::Row r; r.id = id; r.targetType = type; r.targetId = tid; r.targetUser = tu; r.reason = why; r.note = note; r.snapshot = snap;
         r.status = st; r.reporter = by; r.created = t0 - ago; d.rows.push_back(r); };
     row(3, "forum_post", "41", uC, "spam", "Same link in five threads", "FREE ROBUX click here http://totally.legit", "open", uA, 600);
@@ -306,7 +308,7 @@ static void DrawReportsAdmin() {
     static RepAdminData D;
     static bool loaded = false, firstFrame = true;
     static int filter = 0;   // Open, Resolved, Dismissed, All
-    static long selReport = 0;
+    static std::int64_t selReport = 0;
     static char note[300] = "";
     static const char* kStatus[] = {"open", "resolved", "dismissed", ""};
     const ImU32 cText = ImGui::GetColorU32(ImGuiCol_Text), cDim = ImGui::GetColorU32(ImGuiCol_TextDisabled);
@@ -442,8 +444,8 @@ void DrawAdminPage(okay::account::AccountService& account) {
     static char banReason[200] = "";
     static int banDur = 2;
     static int mktView = 0;                 // 0 pending, 1 approved, 2 rejected
-    static long rejectId = 0; static char rejectNote[200] = "";
-    static long selSection = 0;             // 0 = all posts
+    static std::int64_t rejectId = 0; static char rejectNote[200] = "";
+    static std::int64_t selSection = 0;             // 0 = all posts
     const int myRank = g_myRank;
     const ImU32 cText = ImGui::GetColorU32(ImGuiCol_Text), cDim = ImGui::GetColorU32(ImGuiCol_TextDisabled);
     if (!g_adMutex) g_adMutex = okay::thr::CreateMutex();
@@ -511,7 +513,7 @@ void DrawAdminPage(okay::account::AccountService& account) {
         char lbls[10][64];
         std::vector<float> tabW;
         for (int i = 0; i < nSubs; ++i) {
-            if (i == 2 && D.stats.pending > 0) std::snprintf(lbls[i], sizeof(lbls[i]), "%s  %ld", kSubs[i], D.stats.pending);
+            if (i == 2 && D.stats.pending > 0) std::snprintf(lbls[i], sizeof(lbls[i]), "%s  %" PRId64, kSubs[i], D.stats.pending);
             else std::snprintf(lbls[i], sizeof(lbls[i]), "%s", kSubs[i]);
             tabW.push_back(ImGui::CalcTextSize(lbls[i]).x + 24);
         }
@@ -599,7 +601,7 @@ void DrawAdminPage(okay::account::AccountService& account) {
 
     if (sub == 0) {   // ======================= Overview =======================
         const okay::AdminStats& s = D.stats;
-        struct Tile { const char* label; long v; int go; };
+        struct Tile { const char* label; std::int64_t v; int go; };
         const Tile tiles[] = {{"PLAYERS", s.players, 1}, {"NEW THIS WEEK", s.newWeek, 1}, {"ONLINE NOW", s.onlineNow, 1},
                               {"AWAITING REVIEW", s.pending, 2}, {"BANNED", s.banned, 4}, {"TEAM", s.staff, 1},
                               {"POSTS THIS WEEK", s.threadsWeek, 3}, {"LISTINGS", s.items, 2}};
@@ -619,7 +621,7 @@ void DrawAdminPage(okay::account::AccountService& account) {
             const bool alert = (i == 3 && s.pending > 0);
             d->AddRectFilled(p, ImVec2(p.x + tw, p.y + th), ImGui::GetColorU32(okaytheme::kRaised), 12.0f);
             if (h) d->AddRect(p, ImVec2(p.x + tw, p.y + th), okaytheme::Ink(30), 12.0f);
-            char v[32]; if (s.ok || kDemo) std::snprintf(v, sizeof(v), "%ld", tiles[i].v); else std::snprintf(v, sizeof(v), "\xE2\x80\x94");
+            char v[32]; if (s.ok || kDemo) std::snprintf(v, sizeof(v), "%" PRId64, tiles[i].v); else std::snprintf(v, sizeof(v), "\xE2\x80\x94");
             d->AddText(ImGui::GetFont(), ImGui::GetFontSize() * 1.6f, ImVec2(p.x + 16, p.y + 12), alert ? okaytheme::WarningU32() : cText, v);
             d->AddText(ImGui::GetFont(), ImGui::GetFontSize() * 0.78f, ImVec2(p.x + 16, p.y + 48), cDim, tiles[i].label);
         }
@@ -754,7 +756,7 @@ void DrawAdminPage(okay::account::AccountService& account) {
                 ImGui::SetNextItemWidth(160);
                 SlateCombo("##bandur", &banDur, "1 hour\0" "1 day\0" "7 days\0" "30 days\0" "Permanent\0");
                 ImGui::SameLine(0, 8);
-                static const long kHours[] = {1, 24, 24 * 7, 24 * 30, 0};
+                static const std::int64_t kHours[] = {1, 24, 24 * 7, 24 * 30, 0};
                 ImGui::PushStyleColor(ImGuiCol_Button, okaytheme::DangerFill());
                 ImGui::PushStyleColor(ImGuiCol_ButtonHovered, okaytheme::DangerFill());
                 ImGui::BeginDisabled(!banReason[0]);
@@ -776,7 +778,7 @@ void DrawAdminPage(okay::account::AccountService& account) {
             const bool on = mktView == i;
             if (on) ImGui::PushStyleColor(ImGuiCol_Button, okaytheme::WithAlpha(kAccent, 0.85f));
             char lbl[48];
-            if (i == 0 && D.stats.pending > 0) std::snprintf(lbl, sizeof(lbl), "%s (%ld)", kViews[i], D.stats.pending);
+            if (i == 0 && D.stats.pending > 0) std::snprintf(lbl, sizeof(lbl), "%s (%" PRId64 ")", kViews[i], D.stats.pending);
             else std::snprintf(lbl, sizeof(lbl), "%s", kViews[i]);
             if (ImGui::Button(lbl, ImVec2(0, 30)) && !on) {
                 mktView = i;
@@ -792,7 +794,7 @@ void DrawAdminPage(okay::account::AccountService& account) {
         const char* want = mktView == 0 ? "pending" : mktView == 1 ? "approved" : "rejected";
         ImGui::BeginChild("##ad_items", ImVec2(0, bodyH - 44), false);
         int shown = 0;
-        long doId = 0; std::string doAct, doNote;
+        std::int64_t doId = 0; std::string doAct, doNote;
         for (auto& w : D.items) {
             if (w.status != want) continue;
             ++shown;
@@ -888,7 +890,7 @@ void DrawAdminPage(okay::account::AccountService& account) {
         if (sec) {
             card("##ad_sechead", 0, 0);
             ImGui::SetWindowFontScale(1.2f); ImGui::Text("o/%s", sec->slug.c_str()); ImGui::SetWindowFontScale(1.0f);
-            ImGui::TextDisabled("%s  \xC2\xB7  %ld members  \xC2\xB7  %ld posts", sec->name.c_str(), sec->members, sec->threads);
+            ImGui::TextDisabled("%s  \xC2\xB7  %" PRId64 " members  \xC2\xB7  %" PRId64 " posts", sec->name.c_str(), sec->members, sec->threads);
             ImGui::Dummy(ImVec2(0, 6));
             smallCaps("SECTION ADMINS & MODERATORS");
             ImGui::Dummy(ImVec2(0, 2));
@@ -920,7 +922,7 @@ void DrawAdminPage(okay::account::AccountService& account) {
             if (!nStaff) ImGui::TextDisabled(g_adBusy ? "Loading\xE2\x80\xA6" : "No section admins or moderators.");
             if (myRank < 2) ImGui::TextDisabled("Staff and admins can change or remove section admins.");
             ImGui::Dummy(ImVec2(0, 6));
-            static long confirmDel = 0;
+            static std::int64_t confirmDel = 0;
             ImGui::BeginDisabled(myRank < 2);
             if (confirmDel != sec->id) {
                 ImGui::PushStyleColor(ImGuiCol_Text, okaytheme::Current().danger);
@@ -941,7 +943,7 @@ void DrawAdminPage(okay::account::AccountService& account) {
         smallCaps(sec ? "POSTS IN THIS SECTION" : "RECENT POSTS");
         ImGui::Dummy(ImVec2(0, 2));
         int nPosts = 0;
-        long tId = 0; std::string tAct;
+        std::int64_t tId = 0; std::string tAct;
         for (const auto& t : D.threads) {
             if (selSection != 0 && t.sectionId != selSection) continue;
             if (++nPosts > 60) break;

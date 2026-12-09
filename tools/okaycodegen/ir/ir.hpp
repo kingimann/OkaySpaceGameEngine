@@ -59,8 +59,23 @@ struct Inst {
         // registers (a float value's bits move as they are). Made by opt/select.cpp from a small if or if-else; the
         // targets use a conditional move (x86-64 CMOVcc, Intel SDM vol. 2; AArch64 CSEL, Arm ARM C6.2). Pure: b and
         // args[0] are both computed first, so neither may fault.
-        Select
+        Select,
+        // A bit operation or an overflow test on whole numbers (OkayScript design note 116): which one is bitOp(in)
+        // (BitOp below), kept with the width in `extra` (makeBitExtra), so every pass that compares `extra` tells
+        // them apart. All 8 bytes of a (and b), except the rotates of width 4. Pure: it only writes dst.
+        Bit
     } op = Op::Mov;
+    enum class BitOp {
+        Popcnt,  // dst = how many bits of a are 1 (0 to 64)
+        Clz,     // dst = how many 0 bits are above a's highest 1 bit; 64 for 0
+        Ctz,     // dst = how many 0 bits are below a's lowest 1 bit; 64 for 0
+        Bswap,   // dst = a's 8 bytes in the opposite order
+        Rotl,    // dst = a turned left by b bits (b taken mod the width): width 8, or 4 (a's low 32 bits; dst's upper
+        Rotr,    //       half is 0); Rotr the same to the right
+        AddOv,   // dst = 1 when a + b does not fit 64 bits (signed, or unsigned with `uns`), else 0
+        SubOv,   // dst = 1 when a - b does not fit
+        MulOv    // dst = 1 when a * b does not fit
+    };
     int dst = -1;
     int extra = 8;  // byte width for a load, store, or narrowing move
     bool uns = false;  // zero-extend, or unsigned compare
@@ -132,6 +147,79 @@ struct Inst {
     int lane = 0;
     std::vector<int> pick;
 };
+
+// Op::Bit helpers. foldBit: the value for constant operands (the same on every target), for the optimizer's folding.
+inline int makeBitExtra(Inst::BitOp k, int width = 8) { return static_cast<int>(k) * 16 + width; }
+inline Inst::BitOp bitOp(const Inst& in) { return static_cast<Inst::BitOp>(in.extra >> 4); }
+inline int bitWidth(const Inst& in) { return in.extra & 15; }
+inline bool bitUnary(Inst::BitOp k) {
+    return k == Inst::BitOp::Popcnt || k == Inst::BitOp::Clz || k == Inst::BitOp::Ctz || k == Inst::BitOp::Bswap;
+}
+inline const char* bitOpName(Inst::BitOp k) {
+    switch (k) {
+    case Inst::BitOp::Popcnt: return "popcnt";
+    case Inst::BitOp::Clz: return "clz";
+    case Inst::BitOp::Ctz: return "ctz";
+    case Inst::BitOp::Bswap: return "bswap";
+    case Inst::BitOp::Rotl: return "rotl";
+    case Inst::BitOp::Rotr: return "rotr";
+    case Inst::BitOp::AddOv: return "addov";
+    case Inst::BitOp::SubOv: return "subov";
+    case Inst::BitOp::MulOv: return "mulov";
+    }
+    return "?";
+}
+inline std::uint64_t foldBit(const Inst& in, std::uint64_t a, std::uint64_t b) {
+    const std::int64_t sa = static_cast<std::int64_t>(a), sb = static_cast<std::int64_t>(b);
+    switch (bitOp(in)) {
+    case Inst::BitOp::Popcnt: {
+        std::uint64_t n = 0;
+        for (; a != 0; a &= a - 1) ++n;
+        return n;
+    }
+    case Inst::BitOp::Clz: {
+        std::uint64_t n = 0;
+        for (std::uint64_t top = std::uint64_t{1} << 63; n < 64 && !(a & top); a <<= 1) ++n;
+        return n;
+    }
+    case Inst::BitOp::Ctz: {
+        std::uint64_t n = 0;
+        for (; n < 64 && !(a & 1); a >>= 1) ++n;
+        return n;
+    }
+    case Inst::BitOp::Bswap: {
+        std::uint64_t r = 0;
+        for (int i = 0; i < 8; ++i) r = (r << 8) | ((a >> (8 * i)) & 0xff);
+        return r;
+    }
+    case Inst::BitOp::Rotl:
+    case Inst::BitOp::Rotr: {
+        const bool left = bitOp(in) == Inst::BitOp::Rotl;
+        if (bitWidth(in) == 4) {
+            const std::uint32_t x = static_cast<std::uint32_t>(a);
+            const unsigned n = static_cast<unsigned>(b & 31);
+            if (n == 0) return x;
+            return left ? static_cast<std::uint32_t>((x << n) | (x >> (32 - n))) : static_cast<std::uint32_t>((x >> n) | (x << (32 - n)));
+        }
+        const unsigned n = static_cast<unsigned>(b & 63);
+        if (n == 0) return a;
+        return left ? (a << n) | (a >> (64 - n)) : (a >> n) | (a << (64 - n));
+    }
+    case Inst::BitOp::AddOv:
+        if (in.uns) return a + b < a;
+        return ((sa >= 0) == (sb >= 0)) && ((static_cast<std::int64_t>(a + b) >= 0) != (sa >= 0));
+    case Inst::BitOp::SubOv:
+        if (in.uns) return a < b;
+        return ((sa >= 0) != (sb >= 0)) && ((static_cast<std::int64_t>(a - b) >= 0) != (sa >= 0));
+    case Inst::BitOp::MulOv:
+        if (a == 0 || b == 0) return 0;
+        if (in.uns) return (a * b) / a != b;
+        if (sa == -1) return sb == INT64_MIN;
+        if (sb == -1) return sa == INT64_MIN;
+        return static_cast<std::int64_t>(a * b) / sb != sa;
+    }
+    return 0;
+}
 
 // Op::Vec helpers (design note 61). vecResult: the instruction's dst is a vector (not a scalar). forVecOperands: calls
 // fn(Operand&) with each operand that is read as a vector (a scalar operand, such as an address, a lane value or a shift

@@ -49,6 +49,7 @@ const char* opName(Inst::Op op) {
     case Inst::Op::Switch: return "switch";
     case Inst::Op::Vec: return "vec";
     case Inst::Op::Select: return "select";
+    case Inst::Op::Bit: return "bit";
     }
     return "?";
 }
@@ -141,6 +142,19 @@ std::string printModule(const Module& m, bool positions) {
                         s += ", (";
                         for (std::size_t i = 0; i < in.args.size(); ++i) s += (i ? ", " : "") + opnd(in.args[i]);
                         s += ")";
+                    }
+                } else if (in.op == Inst::Op::Bit) {
+                    s += "bit.";
+                    s += bitOpName(bitOp(in));
+                    if (bitWidth(in) != 8) s += "." + std::to_string(bitWidth(in));
+                    if (in.uns) s += ".u";
+                    s += " v";
+                    s += std::to_string(in.dst);
+                    s += ", ";
+                    s += opnd(in.a);
+                    if (!bitUnary(bitOp(in))) {
+                        s += ", ";
+                        s += opnd(in.b);
                     }
                 } else if (in.op == Inst::Op::Select) {
                     s += "select v";

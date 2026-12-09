@@ -18,7 +18,7 @@ bool knownOp(Inst::Op op) {
     case Inst::Op::Br: case Inst::Op::Call: case Inst::Op::Ret: case Inst::Op::Local: case Inst::Op::Lea:
     case Inst::Op::LeaSym: case Inst::Op::LeaFrame: case Inst::Op::Load: case Inst::Op::Store:
     case Inst::Op::GLoad: case Inst::Op::GStore: case Inst::Op::Cvt: case Inst::Op::Sqrt: case Inst::Op::Switch:
-    case Inst::Op::Vec: case Inst::Op::Select:
+    case Inst::Op::Vec: case Inst::Op::Select: case Inst::Op::Bit:
         return true;
     }
     return false;
@@ -106,7 +106,7 @@ bool pureOp(const Inst& in) {
     case Inst::Op::Or: case Inst::Op::Xor: case Inst::Op::Shl: case Inst::Op::Shr: case Inst::Op::Neg:
     case Inst::Op::Not: case Inst::Op::Ceq: case Inst::Op::Cne: case Inst::Op::Clt: case Inst::Op::Cle:
     case Inst::Op::Cgt: case Inst::Op::Cge: case Inst::Op::Lea: case Inst::Op::LeaSym: case Inst::Op::LeaFrame:
-    case Inst::Op::Local: case Inst::Op::Cvt: case Inst::Op::Sqrt: case Inst::Op::Select:
+    case Inst::Op::Local: case Inst::Op::Cvt: case Inst::Op::Sqrt: case Inst::Op::Select: case Inst::Op::Bit:
         return true;
     case Inst::Op::Div: case Inst::Op::Mod:
         // round E6: by a constant that is neither 0 nor (signed) -1, an integer division cannot fault, so it may be

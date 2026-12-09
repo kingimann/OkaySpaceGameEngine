@@ -335,6 +335,9 @@ enum Builtin {
     // okay.math intrinsics (section 21): math.Sqrt and math.Floor of float/double. (Wrapping arithmetic is the
     // operators `+%`, `-%`, `*%` since round E1; math.WrappingAdd/Sub/Mul are refused with OS2109.)
     kMathSqrt = 30, kMathFloor = 31,
+    // okay.math's whole-number intrinsics (design note 116.5): whether a + b, a - b, a * b or a / b has no value in
+    // the operands' type (kids[1], kids[2]), a bool; and MinValue<T>() / MaxValue<T>(), constants.
+    kAddOverflows = 65, kSubOverflows = 66, kMulOverflows = 67, kDivOverflows = 68, kIntLimit = 69,
     // Threads (design note 30): okay.arch.linux_x64's thread intrinsics; Expr::made is the atomic value's type.
     kAtomicLoad = 80, kAtomicStore = 81, kAtomicStoreRelease = 82, kAtomicExchange = 83, kAtomicCas = 84,
     kAtomicAdd = 85, kAtomicFence = 86, kSpinHint = 87, kThreadPointer = 88, kSetThreadPointer = 89,
@@ -358,6 +361,23 @@ enum Builtin {
     kVecOp = 63,        // an operator or method on vectors: Expr::vecOp (VecOpCode) says which
     kVecFromBits = 64   // T.FromBits(v): the same 16 bytes seen as T
 };
+
+// What an okay.math whole-number intrinsic gives for known operands of the integer type with `size` bytes (`isSigned`):
+// the checker's folding and the compile-time evaluator share it, so both agree with the compiled code.
+inline __int128 IntIntrinsicValue(int builtin, int size, bool isSigned, __int128 a, __int128 b) {
+    const int bits = size * 8;
+    const __int128 lo = isSigned ? -(static_cast<__int128>(1) << (bits - 1)) : 0;
+    const __int128 hi = isSigned ? (static_cast<__int128>(1) << (bits - 1)) - 1 : (static_cast<__int128>(1) << bits) - 1;
+    auto outside = [&](__int128 v) { return v < lo || v > hi; };
+    switch (builtin) {
+    case kAddOverflows: return outside(a + b);
+    case kSubOverflows: return outside(a - b);
+    case kMulOverflows: return outside(a * b);
+    case kDivOverflows: return b == 0 || (isSigned && a == lo && b == -1);
+    default: return 0;
+    }
+}
+
 
 // The vector operations of kVecOp (design note 61). Binary operators and methods take the receiver (or left side) and
 // one more vector; Select takes the mask as receiver and two vectors; Shuffle and ShuffleWith their lane numbers in

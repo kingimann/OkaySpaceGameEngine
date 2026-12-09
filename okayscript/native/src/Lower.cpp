@@ -3630,6 +3630,40 @@ private:
         return R(Bin(Op::Shr, a, b, false, !uns));  // >>: arithmetic for signed values, logical for unsigned
     }
 
+    // math.AddOverflows(a, b) and the like (design note 116.5): 1 when the exact result is no value of the operands'
+    // type. Under 8 bytes both operands are exact in 64 bits, so is the result, and it fits when cutting it back to
+    // the type changes nothing. For 8 bytes the code generator reads the flags of the operation itself (Op::Bit:
+    // overflow for signed, carry for unsigned; x86-64 SETO/SETC, AArch64 CSET VS/CS). A division has no result for a
+    // zero divisor and for the smallest signed value by -1.
+    Operand IntOverflows(const Expr& e) {
+        const Type* t = e.kids[1]->ty;
+        Operand a = Value(*e.kids[1]);
+        Operand b = Value(*e.kids[2]);
+        pos_ = SrcPos{F.file, e.line, e.col};
+        const bool uns = !t->isSigned;
+        if (e.builtin == kDivOverflows) {
+            int zero = Bin(Op::Ceq, b, I(0));
+            if (uns) return R(zero);
+            const std::int64_t lowest = t->size == 8 ? INT64_MIN : -(std::int64_t{1} << (t->size * 8 - 1));
+            int both = Bin(Op::And, R(Bin(Op::Ceq, b, I(-1))), R(Bin(Op::Ceq, a, I(lowest))));
+            return R(Bin(Op::Or, R(zero), R(both)));
+        }
+        const Op op = e.builtin == kAddOverflows ? Op::Add : e.builtin == kSubOverflows ? Op::Sub : Op::Mul;
+        if (t->size < 8) {
+            int r = Bin(op, a, b);
+            return R(Bin(Op::Cne, R(Mov(R(r), t->size, uns)), R(r)));
+        }
+        Inst in;
+        in.op = Op::Bit;
+        in.extra = okaycodegen::makeBitExtra(e.builtin == kAddOverflows ? Inst::BitOp::AddOv
+                                             : e.builtin == kSubOverflows ? Inst::BitOp::SubOv : Inst::BitOp::MulOv);
+        in.uns = uns;
+        in.dst = NewReg();
+        in.a = a;
+        in.b = b;
+        return R(Emit(in).dst);
+    }
+
     // + - * with the overflow panic of a debug build.
     Operand Checked(const std::string& op, Operand a, Operand b, const Type* t) {
         Op irop = op == "+" ? Op::Add : op == "-" ? Op::Sub : Op::Mul;
@@ -4627,6 +4661,7 @@ private:
             if (opt_.objectFile) return I(0);  // no trace table in an object (core.okay's PanicSite checks)
             return R(SymAddr(okaycodegen::kTraceGlobal));
         }
+        if (e.builtin >= kAddOverflows && e.builtin <= kDivOverflows) return IntOverflows(e);
         if (e.builtin == kMathSqrt || e.builtin == kMathFloor) {
             Operand v = Value(*e.kids[1]);
             const int w = e.kids[1]->ty->size;

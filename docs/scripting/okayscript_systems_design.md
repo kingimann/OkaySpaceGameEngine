@@ -9691,3 +9691,49 @@ tests keep it so: `bad/float_literal_right_*`.
   assertion as a diagnostic; `okayscript fmt` needs nothing new.
 - **Tests** (seen failing first: OS1002 "expected '='"): `run/const_assert`; nine `bad/const_assert_*`.
 - **Not done.** A message built from values (interpolation); the VM side.
+
+### 116.5 Checked and saturating whole-number arithmetic (tracker rows T-13, T-14, M-22, L-49)
+
+- **Shape chosen.** One shape, an Optional: `math.CheckedAdd(a, b) -> T?` (`CheckedSub`, `CheckedMul`,
+  `CheckedDiv`) is None when the exact result is no value of `T`; it goes with `??`, `match` and `if (x is Has(v))`
+  like every other `T?`. The saturating ones give a `T` (`SaturatingAdd`, `SaturatingSub`, `SaturatingMul`). Under
+  both are four tests that give only the `bool` (`math.AddOverflows(a, b)`, `SubOverflows`, `MulOverflows`,
+  `DivOverflows`) and the limits `math.MinValue<T>()`, `math.MaxValue<T>()`. `math.Narrow<To>(x) -> To?` is the
+  checked conversion between integer types. All for every integer type; none panics or wraps, in any build.
+- **Library** (`okay/math.okay`, one block at the end of the file): the seven generic functions are a test and a
+  wrapping operator (`if (AddOverflows(a, b)) { return None } return a +% b`); saturation picks the end from the
+  signs (a sum can only pass the end `b` points to; a product that does not fit is the largest value when the signs
+  agree). `NarrowFrom<To, From>` is `Narrow`'s body: `x as To` kept when converting back gives `x` and the sign did
+  not change (that pair of tests is right for every pair of widths and signs, tried by hand on each kind of pair and
+  in the test). `math.Narrow<To>(x)` is rewritten by the checker to `NarrowFrom<To, From>(x)` with `From` the
+  argument's type, since a call gives either all type arguments or none.
+- **Compiler** (`MathIntrinsic` in `Check.cpp`): the tests take two whole numbers of one type (a literal takes the
+  other side's type; OS2002 otherwise; OS2124 on a type parameter without `math.Integer`) and fold when both are
+  constants (`IntIntrinsicValue` in `Check.hpp`, exact 128-bit arithmetic, shared with the compile-time evaluator,
+  so `const assert(!math.AddOverflows(LIMIT, 1))` works). `MinValue`/`MaxValue` are constants.
+- **Code** (`IntOverflows` in `Lower.cpp`). Under 8 bytes both operands are exact in a 64-bit register, so the
+  operation is done once in 64 bits and the result fits when cutting it back to the type changes nothing (three
+  instructions, no branch). For 8 bytes the new IR instruction `Op::Bit` with `AddOv`, `SubOv` or `MulOv` reads the
+  flags of the operation itself: x86-64 `add`/`sub` then `seto` (signed) or `setc` (unsigned: a carry out or a
+  borrow), `imul` then `seto`, `mul` then `seto` (the high half is not zero); AArch64 `adds`/`subs` then `cset vs`,
+  `cs` or `cc`, `smulh` compared with the low half's sign, `umulh` compared with 0. `DivOverflows` is two compares.
+  The debug build's own overflow panics (`Checked` in `Lower.cpp`) were left as they are, so no benchmark changes.
+- **`Op::Bit` in OkayCodegen** (`tools/okaycodegen/ir/ir.hpp`): one new IR operation for bit counts, byte order,
+  rotates and the three overflow tests; which one is kept with the width in `extra` (`makeBitExtra`), so the passes
+  that compare instructions by their fields tell them apart with no change. It is pure (`pureOp`), so dead ones go,
+  equal ones are shared and invariant ones leave loops; `foldBit` gives its value for constant operands
+  (`opt/scalar.cpp` and `opt/ctfe.cpp`); `opt/select.cpp` does not count it as cheap. Selection: `emitBit` in
+  `x64/select.cpp`, a case in `arm64/select.cpp`; new encoders `rbit`, `rev`, `clz`, `rorv`, `cnt16b`, `addv16b`;
+  the AArch64 simulator learned RBIT, REV, CLZ and CNT. The bit kinds are used by 116.7.
+- **Tests** (seen failing first: OS2001 "`math.SaturatingAdd` is not in okay.math"): `run/checked_math`, 274 lines:
+  every function at the edges of all eight integer types, then every pair from lists of run-time values (module
+  variables, so nothing folds) for `long`, `unsigned long`, `int` and `unsigned char` through the tests, the checked
+  and the saturating functions, then signed corners, division and 17 conversions. The expected lines were worked out
+  with exact integers by a script outside the repository, not by the compiler. The same output with `--release`
+  and `--no-opt`, on linux-x64, the windows-x64 stand-ins and the linux-arm64 simulator (both build modes each).
+  Six refusal tests.
+- **Written from** the two's complement rules of the language (section 2), the Intel SDM vol. 2 (ADD, SUB, IMUL,
+  MUL, SETcc and their flags) and the Arm ARM C6.2 (ADDS, SUBS, SMULH, UMULH, CSET). Our own code.
+- **Not done.** Checked shift, negate and remainder; a checked float to integer conversion; the debug build's
+  overflow panics through the flags (it would shorten them; kept for a change of its own with the benchmarks); the
+  VM side.

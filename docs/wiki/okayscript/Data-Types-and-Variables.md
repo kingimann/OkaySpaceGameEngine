@@ -154,6 +154,72 @@ print(h *% 3)
 3410065408
 ```
 
+### Checked and saturating arithmetic
+
+Status: **Implemented** in the native compiler, all three targets (design note 116, 2026-12-09); the script VM does
+not have it.
+
+When a result that does not fit is something the program must handle, not a bug to stop on, okay.math has functions
+that neither panic nor wrap, in any build, for every integer type:
+
+- `math.CheckedAdd(a, b)`, `CheckedSub`, `CheckedMul`, `CheckedDiv` give a `T?`: the result, or `None` when it is no
+  value of the type (`CheckedDiv`: a zero divisor, or the smallest signed value divided by -1).
+- `math.SaturatingAdd(a, b)`, `SaturatingSub`, `SaturatingMul` give the result, or the nearest value the type has.
+- `math.AddOverflows(a, b)`, `SubOverflows`, `MulOverflows`, `DivOverflows` give only the `bool`.
+- `math.MinValue<T>()` and `math.MaxValue<T>()` are the type's limits, as constants.
+- `math.Narrow<To>(x)` converts to a smaller or differently signed integer type and gives `None` when `x` is not a
+  value of it (`x as To` keeps the low bits and says nothing).
+
+Both operands have one type (a literal takes the other side's). The tests cost a few instructions and no loop: for
+64-bit operands the compiler reads the CPU's overflow or carry flag after the operation (x86-64 and ARM64); narrower
+types are worked out exactly in 64 bits and compared.
+
+```okayscript run
+import okay.math
+
+function Show(int? v) {
+    match (v) {
+        Has(x) => print(x)
+        None => print("none")
+    }
+}
+
+int big = 2000000000
+Show(math.CheckedAdd(big, big))
+Show(math.CheckedAdd(big, 5))
+Show(math.CheckedDiv(big, 0))
+print(math.SaturatingAdd(big, big))
+print(math.SaturatingSub(-big, big))
+print(math.MulOverflows(big, 2))
+
+unsigned char level = 250
+print(math.SaturatingAdd(level, 10))
+print(math.MaxValue<short>())
+
+int wide = 300
+match (math.Narrow<unsigned char>(wide)) {
+    Has(b) => print(b)
+    None => print("300 is not an unsigned char")
+}
+print(math.Narrow<unsigned char>(200) ?? 0)
+```
+
+```output
+none
+2000000005
+none
+2147483647
+-2147483648
+true
+255
+32767
+300 is not an unsigned char
+200
+```
+
+A float is refused (OS2002, or OS2124 for the generic functions); `math.Narrow` is for whole numbers (a float to a
+whole number is `x as T`, which stops at the type's limits).
+
 ## Mixing integer types
 
 Status: **Implemented**.

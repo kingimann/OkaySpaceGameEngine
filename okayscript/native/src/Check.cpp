@@ -9145,6 +9145,75 @@ private:
                                           ", found " + t->name);
             return CallFunction(e, ScopeOf("okay.math").funcs.at(body), callee, member);
         }
+        if (member == "AddOverflows" || member == "SubOverflows" || member == "MulOverflows" || member == "DivOverflows") {
+            // design note 116.5: whether the exact result of a op b is no value of their (one) integer type. The
+            // code generator reads the CPU's overflow or carry flag for 64-bit operands (Lower.cpp).
+            if (nargs != 2) Fail("OS2005", callee.line, callee.col, "`" + full + "` takes 2 arguments, got " + std::to_string(nargs));
+            Expr& a = *e.kids[1];
+            Expr& b = *e.kids[2];
+            const Type* t = IsAnyLiteral(a) && !IsAnyLiteral(b) ? Check(b, nullptr) : Check(a, nullptr);
+            if (t->kind == Type::Kind::Param) {
+                NeedParam(t, kInteger, "`" + full + "`", callee.line, callee.col);
+            } else if (!t->IsInt()) {
+                FailAt("OS2002", IsAnyLiteral(a) && !IsAnyLiteral(b) ? b : a,
+                       "`" + full + "` takes two whole numbers of one type, found " + t->name);
+            }
+            if (IsAnyLiteral(a) && !IsAnyLiteral(b)) {
+                b.prechecked = true;
+                Require(a, Check(a, t), t);
+            } else {
+                a.prechecked = true;
+                Require(b, Check(b, t), t);
+            }
+            e.builtin = member == "AddOverflows" ? kAddOverflows : member == "SubOverflows" ? kSubOverflows
+                        : member == "MulOverflows" ? kMulOverflows : kDivOverflows;
+            if (t->IsInt() && a.isConst && b.isConst) {
+                e.isConst = true;
+                e.value = IntIntrinsicValue(e.builtin, t->size, t->isSigned, a.value, b.value);
+            }
+            return boolT;
+        }
+        if (member == "MinValue" || member == "MaxValue") {
+            // the smallest and the largest value of an integer type, constants (design note 116.5)
+            if (callee.typeArgs.size() != 1)
+                Fail("OS2056", callee.line, callee.col, "`" + full + "` takes one type argument: " + full + "<T>()");
+            if (nargs != 0) Fail("OS2005", callee.line, callee.col, "`" + full + "<T>()` takes no arguments");
+            const Type* t = Resolve(*callee.typeArgs[0], *mod);
+            if (t->kind == Type::Kind::Param) {
+                NeedParam(t, kInteger, "`" + full + "`", callee.line, callee.col);
+                return t;
+            }
+            if (!t->IsInt())
+                Fail("OS2002", callee.typeArgs[0]->line, callee.typeArgs[0]->col,
+                     "`" + full + "<T>()` is for the whole-number types, found " + t->name);
+            const int bits = t->size * 8;
+            e.builtin = kIntLimit;
+            e.isConst = true;
+            if (member == "MinValue") e.value = t->isSigned ? -(static_cast<i128>(1) << (bits - 1)) : 0;
+            else e.value = (static_cast<i128>(1) << (t->isSigned ? bits - 1 : bits)) - 1;
+            return t;
+        }
+        if (member == "Narrow") {
+            // math.Narrow<To>(x): x as To when To has that value, else None (design note 116.5). The body is
+            // okay.math's NarrowFrom<To, From>, with From the argument's type.
+            if (callee.typeArgs.size() != 1)
+                Fail("OS2056", callee.line, callee.col,
+                     "`" + full + "` takes the type to convert to: " + full + "<unsigned char>(x)");
+            if (nargs != 1) Fail("OS2005", callee.line, callee.col, "`" + full + "` takes 1 argument, got " + std::to_string(nargs));
+            const Type* to = Resolve(*callee.typeArgs[0], *mod);
+            if (to->kind != Type::Kind::Param && !to->IsInt())
+                Fail("OS2002", callee.typeArgs[0]->line, callee.typeArgs[0]->col,
+                     "`" + full + "<To>(x)` converts between whole-number types, and " + to->name + " is not one (a float "
+                     "to a whole number is `x as To`, which stops at the type's limits)");
+            Expr& arg = *e.kids[1];
+            const Type* from = Check(arg, nullptr);
+            arg.prechecked = true;
+            if (from->kind != Type::Kind::Param && !from->IsInt())
+                FailAt("OS2002", arg, "`" + full + "<To>(x)` converts a whole number, found " + from->name);
+            Expr& name = const_cast<Expr&>(callee);
+            name.typeArgs.push_back(TypeRefOf(from, arg.line, arg.col));
+            return CallFunction(e, ScopeOf("okay.math").funcs.at("NarrowFrom"), callee, member);
+        }
         OldMathName(member, callee.line, callee.col);
         if (member == "WrappingAdd" || member == "WrappingSub" || member == "WrappingMul") {
             // round E1 (X23, owner default: one spelling): the wrapping operators replace these calls

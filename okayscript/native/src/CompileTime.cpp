@@ -761,6 +761,11 @@ private:
             if (i < 0 || i >= n) Stop(e, "index out of bounds (index " + Dec(i) + ", length " + Dec(n) + ")");
             return Bytes();
         }
+        case kAddOverflows: case kSubOverflows: case kMulOverflows: case kDivOverflows: {  // design note 116.5
+            const Type* t = Eff(*e.kids[1]);
+            const i128 a = ReadInt(Eval(*e.kids[1]).data(), t), b = ReadInt(Eval(*e.kids[2]).data(), t);
+            return Bool(IntIntrinsicValue(e.builtin, t->size, t->isSigned, a, b) != 0);
+        }
         case kPanic: Stop(e, "it panics: " + (e.kids.size() > 1 ? e.kids[1]->text : std::string()));
         case kCleanupAt: Eval(*e.kids[1]); return Bytes();  // nothing to give back while compiling
         case kStrLength:

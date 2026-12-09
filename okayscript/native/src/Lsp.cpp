@@ -1550,6 +1550,14 @@ private:
                     if (im.path == "okay.math") {  // the compiler's own okay.math calls (Check.cpp, kMathSqrt, kMathFloor)
                         items.push_back({"Sqrt", 3, "function Sqrt(double x) -> double   // also float"});
                         items.push_back({"Floor", 3, "function Floor(double x) -> double   // also float"});
+                        // design note 116.5: the whole-number intrinsics
+                        items.push_back({"AddOverflows", 3, "function AddOverflows<T: Integer>(T a, T b) -> bool   // also Sub, Mul, Div"});
+                        items.push_back({"SubOverflows", 3, "function SubOverflows<T: Integer>(T a, T b) -> bool"});
+                        items.push_back({"MulOverflows", 3, "function MulOverflows<T: Integer>(T a, T b) -> bool"});
+                        items.push_back({"DivOverflows", 3, "function DivOverflows<T: Integer>(T a, T b) -> bool"});
+                        items.push_back({"MinValue", 3, "function MinValue<T: Integer>() -> T"});
+                        items.push_back({"MaxValue", 3, "function MaxValue<T: Integer>() -> T"});
+                        items.push_back({"Narrow", 3, "function Narrow<To: Integer>(x) -> To?   // None when x is not a value of To"});
                     }
                     return ItemsJson(items, prefix);
                 }

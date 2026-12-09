@@ -895,41 +895,70 @@ inline std::string VsSelectionText(const VsEditGraph& g, const std::set<int>& se
     }
     return "# OkayVS clipboard\n" + part.toText();
 }
-// Paste OkayVS text into the graph with fresh ids, its top-left at (wx, wy)
-// (world units). Returns the new node ids.
+/// What VsMergeFragment did: each fragment block's new id, and the variables and record types the graph already had under the
+/// same name (the graph's own is kept) where the fragment's differs, so a caller can tell the person instead of hiding it.
+struct VsMergeResult {
+    std::map<int, int> ids;                    ///< fragment block id -> its id in the graph
+    std::vector<std::string> varClashes;       ///< "name": the graph has a variable of that name that differs from the fragment's
+    std::vector<std::string> structClashes;    ///< "Name": the same for record types
+    int frames = 0;                            ///< comment frames copied
+};
+/// Merge a piece of graph into `g` (OkayBuilder Stage 2; paste is built on it): every block with a fresh id, moved so that the
+/// fragment's point (fromX, fromY) lands on (toX, toY);
+/// the wires whose both ends came along (an end that did not would be a wire to nothing); its variables and record types that
+/// `g` has no variable or type of that name for; its comment frames, moved; with `knots`, the knots on wires that came along.
+/// A variable or type `g` already has keeps `g`'s version and is listed in the result when the fragment's is different.
+inline VsMergeResult VsMergeFragment(VsEditGraph& g, const VsEditGraph& part, float fromX, float fromY, float toX, float toY,
+                                     bool knots = true) {
+    VsMergeResult r;
+    for (auto n : part.nodes) {
+        const int nid = g.nextId++;
+        r.ids[n.id] = nid;
+        n.id = nid; n.x = n.x - fromX + toX; n.y = n.y - fromY + toY;
+        g.nodes.push_back(n);
+    }
+    auto has = [&](int id) { return r.ids.count(id) != 0; };
+    for (const auto& l : part.execLinks)
+        if (has(l.from) && has(l.to)) g.execLinks.push_back({r.ids[l.from], l.pin, r.ids[l.to]});
+    for (const auto& l : part.dataLinks)
+        if (has(l.consumer) && has(l.producer)) g.dataLinks.push_back({r.ids[l.consumer], l.inPin, r.ids[l.producer], l.outPin});
+    for (const auto& v : part.vars) {
+        const VsEditGraph::Exposed* have = nullptr;
+        for (const auto& e : g.vars) if (e.name == v.name) { have = &e; break; }
+        if (!have) { g.vars.push_back(v); continue; }
+        if (have->type != v.type || have->scope != v.scope || have->value != v.value || have->typed != v.typed) r.varClashes.push_back(v.name);
+    }
+    for (const auto& st : part.structs) {
+        const VsEditGraph::StructEd* have = nullptr;
+        for (const auto& e : g.structs) if (e.name == st.name) { have = &e; break; }
+        if (!have) { g.structs.push_back(st); continue; }
+        bool same = have->fields.size() == st.fields.size();
+        for (std::size_t i = 0; same && i < st.fields.size(); ++i)
+            same = have->fields[i].name == st.fields[i].name && have->fields[i].type == st.fields[i].type && have->fields[i].value == st.fields[i].value;
+        if (!same) r.structClashes.push_back(st.name);
+    }
+    if (!part.vars.empty() || !part.structs.empty()) g.declsChanged();
+    for (auto c : part.comments) { c.x = c.x - fromX + toX; c.y = c.y - fromY + toY; g.comments.push_back(c); ++r.frames; }
+    if (knots)
+        for (auto k : part.knots) {
+            if (k.exec ? !(has(k.a) && has(k.c)) : !has(k.a)) continue;
+            if (k.exec) { k.a = r.ids[k.a]; k.c = r.ids[k.c]; } else k.a = r.ids[k.a];
+            k.x = k.x - fromX + toX; k.y = k.y - fromY + toY;
+            if (g.knotWireExists(k)) g.knots.push_back(k);
+        }
+    g.dirty = true;
+    return r;
+}
+
+/// Paste OkayVS text with fresh ids, its top-left block at (wx, wy). Returns the new block ids. Variables and record types the
+/// graph already has keep the graph's version; knots are not pasted (as before VsMergeFragment).
 inline std::set<int> VsPasteText(VsEditGraph& g, const std::string& text, float wx, float wy) {
     VsEditGraph part; part.fromText(text);
     std::set<int> made;
     if (part.nodes.empty()) return made;
     float minX = 1e9f, minY = 1e9f;
     for (const auto& n : part.nodes) { minX = std::min(minX, n.x); minY = std::min(minY, n.y); }
-    std::map<int, int> remap;
-    for (auto n : part.nodes) {
-        int nid = g.nextId++;
-        remap[n.id] = nid;
-        n.id = nid; n.x = n.x - minX + wx; n.y = n.y - minY + wy;
-        g.nodes.push_back(n);
-        made.insert(nid);
-    }
-    // Only wires whose both ends were pasted (an unknown id would become node 0).
-    auto has = [&](int id) { return remap.count(id) != 0; };
-    for (const auto& l : part.execLinks)
-        if (has(l.from) && has(l.to)) g.execLinks.push_back({remap[l.from], l.pin, remap[l.to]});
-    for (const auto& l : part.dataLinks)
-        if (has(l.consumer) && has(l.producer)) g.dataLinks.push_back({remap[l.consumer], l.inPin, remap[l.producer], l.outPin});
-    for (const auto& v : part.vars) {
-        bool have = false;
-        for (const auto& e : g.vars) if (e.name == v.name) have = true;
-        if (!have) g.vars.push_back(v);
-    }
-    for (const auto& st : part.structs) {
-        bool have = false;
-        for (const auto& e : g.structs) if (e.name == st.name) have = true;
-        if (!have) g.structs.push_back(st);
-    }
-    if (!part.vars.empty() || !part.structs.empty()) g.declsChanged();
-    for (auto c : part.comments) { c.x = c.x - minX + wx; c.y = c.y - minY + wy; g.comments.push_back(c); }
-    g.dirty = true;
+    for (const auto& kv : VsMergeFragment(g, part, minX, minY, wx, wy, false).ids) made.insert(kv.second);
     return made;
 }
 

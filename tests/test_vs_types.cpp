@@ -682,5 +682,50 @@ entry OnStart 0
         CHECK(okay::vs::VsExitCount(*g.find(branch.id)) == 2 && okay::vs::VsExitCount(*g.find(add.id)) == 0);
     }
 
+
+    // ---- VsMergeFragment (OkayBuilder Stage 2): fresh ids, the id map, clashes reported instead of hidden, frames and knots ----
+    {
+        okay::vs::VsEditGraph g;
+        const int s1 = g.add("OnStart", 0, 0);
+        std::string err;
+        CHECK(g.declare("hp", "Number", "object", &err));
+        CHECK(g.declare("same", "Number", "object", &err));
+        okay::vs::VsEditGraph part;
+        const int a = part.add("OnUpdate", 100, 50), b = part.add("Print", 300, 50), c = part.add("Add", 300, 150);
+        part.linkExec(a, 0, b);
+        part.linkData(b, 0, c, 0);
+        part.execLinks.push_back({b, 0, 77});                         // a wire to a block that is not in the fragment
+        CHECK(part.declare("hp", "Text", "object", &err));            // clashes: the graph's Number hp stays
+        CHECK(part.declare("same", "Number", "object", &err));        // the same: no clash
+        CHECK(part.declare("speed", "Number", "object", &err));       // new: added
+        part.comments.push_back({90, 40, 400, 200, "Each frame", 2});
+        part.knots.push_back({true, a, 0, b, 200, 60});
+        part.knots.push_back({false, b, 0, 0, 250, 90});
+        const okay::vs::VsMergeResult r = okay::vs::VsMergeFragment(g, part, 100, 50, 1000, 500);
+        CHECK(r.ids.size() == 3 && r.ids.at(a) != a && r.ids.at(a) > s1);
+        CHECK(g.nodes.size() == 4 && g.find(r.ids.at(b)) && g.find(r.ids.at(b))->x == 1200 && g.find(r.ids.at(b))->y == 500);
+        CHECK(g.execLinks.size() == 1 && g.execLinks[0].from == r.ids.at(a) && g.execLinks[0].to == r.ids.at(b));
+        CHECK(g.dataLinks.size() == 1 && g.dataLinks[0].consumer == r.ids.at(b) && g.dataLinks[0].producer == r.ids.at(c));
+        CHECK(r.varClashes == std::vector<std::string>{"hp"});
+        CHECK(r.structClashes.empty());
+        CHECK(g.vars.size() == 3 && g.vars[0].type == "Number" && g.vars[2].name == "speed");
+        CHECK(r.frames == 1 && g.comments.size() == 1 && g.comments[0].x == 990 && g.comments[0].y == 490);
+        CHECK(g.knots.size() == 2 && g.knots[0].a == r.ids.at(a) && g.knots[0].c == r.ids.at(b) && g.knots[0].x == 1100);
+        CHECK(g.knots[1].a == r.ids.at(b) && !g.knots[1].exec);
+        CHECK(g.nextId == 5 && g.dirty);
+        // Record types: the graph's own kept, a different one listed.
+        okay::vs::VsEditGraph g2, p2;
+        CHECK(g2.declareStruct("Hit", &err) && g2.addStructField(0, "amount", "Number", &err));
+        CHECK(p2.declareStruct("Hit", &err) && p2.addStructField(0, "amount", "Text", &err));
+        p2.add("OnStart", 0, 0);
+        const okay::vs::VsMergeResult r2 = okay::vs::VsMergeFragment(g2, p2, 0, 0, 0, 0);
+        CHECK(r2.structClashes == std::vector<std::string>{"Hit"} && g2.structs.size() == 1 && g2.structs[0].fields[0].type == "Number");
+        // Paste is built on it and is unchanged: top-left block lands on the point, no knots, the graph's variable wins silently.
+        okay::vs::VsEditGraph g3;
+        const std::set<int> made = okay::vs::VsPasteText(g3, part.toText(), 10, 20);
+        CHECK(made.size() == 3 && g3.knots.empty() && g3.comments.size() == 1 && g3.comments[0].x == 0 && g3.comments[0].y == 10);
+        CHECK(g3.find(*made.begin())->x == 10 && g3.find(*made.begin())->y == 20);
+    }
+
     TEST_MAIN_RESULT();
 }

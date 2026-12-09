@@ -2240,6 +2240,18 @@ int main() {
             sc.renderSettings.tonemap = false;
             return go;
         };
+        // The mean difference in brightness between two W x H frames over their lower two thirds (the sea close to the
+        // camera in those steps, where the pattern is a few pixels across).
+        auto lowerDiff = [](const std::vector<std::uint8_t>& a, const std::vector<std::uint8_t>& b, int W, int H) {
+            double e = 0.0;
+            int n = 0;
+            for (int y = H / 3; y < H; ++y)
+                for (int x = 0; x < W; ++x) {
+                    const std::size_t i = ((std::size_t)y * W + x) * 4;
+                    e += std::fabs(Luma(a, i) - Luma(b, i)); ++n;
+                }
+            return e / std::max(n, 1);
+        };
 
         TEST_STEP("water: TAA follows the water's own motion (a moving sea leaves no smear; the motion picture holds the surface)");
         {
@@ -2266,15 +2278,7 @@ int main() {
                 motionItems = wsc->LastStats().waterMotion;
                 wsc->Screen().antiAliasing = AntiAliasing::Off;
                 const std::vector<std::uint8_t> ref = rhitest::Bytes(r->RenderScene(sc, vp, eye, W, H, black), W, H);
-                // The sea's lower two thirds (the near water, where the pattern is a few pixels across).
-                double e = 0.0;
-                int n = 0;
-                for (int y = H / 3; y < H; ++y)
-                    for (int x = 0; x < W; ++x) {
-                        const std::size_t i = ((std::size_t)y * W + x) * 4;
-                        e += std::fabs(Luma(taa, i) - Luma(ref, i)); ++n;
-                    }
-                return std::make_pair(e / std::max(n, 1), taa);
+                return std::make_pair(lowerDiff(taa, ref, W, H), taa);
             };
             std::uint32_t mStill = 0, mMove = 0;
             const auto still = run(0.0f, mStill);
@@ -2318,14 +2322,7 @@ int main() {
             const std::vector<std::uint8_t> stillBlur = run(0.0f, true, nullptr), stillPlain = run(0.0f, false, nullptr);
             wsc->Screen() = keepS;
             sc.renderSettings.post.motionBlur = false;
-            auto lower = [&](const std::vector<std::uint8_t>& a, const std::vector<std::uint8_t>& b) {
-                double e = 0.0;
-                int n = 0;
-                for (int y = H / 3; y < H; ++y)
-                    for (int x = 0; x < W; ++x) { const std::size_t i = ((std::size_t)y * W + x) * 4; e += std::fabs(Luma(a, i) - Luma(b, i)); ++n; }
-                return e / std::max(n, 1);
-            };
-            const double dMove = lower(moveBlur, movePlain), dStill = lower(stillBlur, stillPlain);
+            const double dMove = lowerDiff(moveBlur, movePlain, W, H), dStill = lowerDiff(stillBlur, stillPlain, W, H);
             std::printf("  motion blur against the same frame without it: sea moving 0.4 m a frame %.2f, still sea %.2f; blur ran %d;"
                         " water in the motion picture %u\n", dMove, dStill, (int)stMove.motionBlur, stMove.waterMotion);
             CHECK(stMove.motionBlur && stMove.waterMotion == 1);
@@ -2366,21 +2363,9 @@ int main() {
             const Mat4 vp = Mat4::Perspective(45.0f, (float)W / H, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
             auto runSea = [&](int count, float speed, bool pattern, std::uint32_t* patternItems) {
                 Scene sc{"running sea"};
-                GameObject* go = sc.CreateGameObject("Sea");
-                auto* w = go->AddComponent<Water>();
-                w->size = 60.0f; w->resolution = 96;
-                w->realisticLook = true; w->ripples = 0.0f; w->shoreFoamWidth = 0.0f; w->causticStrength = 0.0f;
-                w->style = Water::WaveStyle::Ocean; w->waveHeight = 0.5f; w->waveLength = 4.0f; w->waveSteepness = 0.9f;
+                auto* w = stillSea(sc)->GetComponent<Water>();   // the still sea above, with its waves set running
                 w->waveCount = count; w->waveDirection = 90.0f;   // toward +z: toward the camera, down the picture
                 w->waveSpeed = speed;
-                w->foamAmount = 1.0f; w->foamThreshold = 0.85f;
-                w->shallowColor = Color::FromBytes(10, 40, 70); w->deepColor = Color::FromBytes(5, 20, 40);
-                GameObject* sun = sc.CreateGameObject("Sun");
-                auto* l = sun->AddComponent<Light>();
-                l->intensity = 1.2f; l->ambient = 0.25f; l->castShadows = false;
-                sun->transform->localRotation = Quat::Euler(35.0f, 180.0f, 0.0f);
-                sc.renderSettings.skybox = false;
-                sc.renderSettings.tonemap = false;
                 sc.Start(); sc.Update(0.0f); ApplySceneLight(sc);
                 const SceneRenderer::ScreenSettings keepS = wsc->Screen();
                 const float black[4] = {0, 0, 0, 1};
@@ -2396,14 +2381,7 @@ int main() {
                 wsc->Screen().antiAliasing = AntiAliasing::Off;
                 const std::vector<std::uint8_t> ref = rhitest::Bytes(r->RenderScene(sc, vp, eye, W, H, black), W, H);
                 wsc->Screen() = keepS;
-                double e = 0.0;
-                int n = 0;
-                for (int y = H / 3; y < H; ++y)
-                    for (int x = 0; x < W; ++x) {
-                        const std::size_t i = ((std::size_t)y * W + x) * 4;
-                        e += std::fabs(Luma(taa, i) - Luma(ref, i)); ++n;
-                    }
-                return e / std::max(n, 1);
+                return lowerDiff(taa, ref, W, H);
             };
             std::uint32_t pOn = 0, pOff = 0;
             const double still1 = runSea(1, 0.0f, true, nullptr);

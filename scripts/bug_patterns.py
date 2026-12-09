@@ -18,6 +18,10 @@ line with `lint-allow: <id>` in a comment on it.
   win-macro-name      a variable, parameter or lambda named near, far, small, hyper, interface or ERROR: Windows headers
                  define these as macros, so the code breaks once <windows.h> / <rpcndr.h> is included first (it happened
                  with near in ScriptIde.cpp and VoxelDebris.hpp, and with small in UIScenePass.cpp for MSVC)
+  begin-unchecked     `ImGui::Begin(...);` as a statement in the editor, the launcher or shared UI code: the result is thrown away. A
+                 docked tab that is not the chosen one opens no window (OkayUI), so what the code then draws with the draw list
+                 has no window and no clip (the Inspector behind the Lighting tab drew its parts' glyphs and names in the
+                 editor's top-left corner, 2026-12-09). Write `if (!ImGui::Begin(...)) { ImGui::End(); return; }`.
   own-table-test      ModelImport.cpp own-reader table (kOwnSlots / a {"OKAY_OWN_..."} row) edited with no test in the diff that
                  selects ImportBackend::Own (the option-ON case)
 Written for this repo from the review log; standard library and git only.
@@ -69,6 +73,9 @@ def scan_file(path, lines, only, tests_added=False):
         mw = win_name.search(re.sub(r'"(?:\\.|[^"\\])*"', '""', code))
         if mw:
             add(i, "win-macro-name", f"`{mw.group(1)}` is a macro in the Windows headers; pick another name (e.g. nearest, farthest, smaller)")
+        if path.startswith(("editor/", "launcher/", "shared/")) and re.search(r"^\s*ImGui::Begin\s*\(", code):
+            add(i, "begin-unchecked", "ImGui::Begin's result is not used: a tab that is not shown opens no window, so draw-list calls after it "
+                                      "have no clip; write `if (!ImGui::Begin(...)) { ImGui::End(); return; }`")
         if not is_test:
             if INT_CAST_RE.search(code) and not GUARD_RE.search(code):
                 add(i, "int-cast", "(int) of a strto*/stod result: a big or hostile value overflows; clamp against INT_MAX/limits first")

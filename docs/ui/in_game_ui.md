@@ -35,8 +35,8 @@ what players get.
 sliders, toggles, progress bars, inputs, dropdowns, tabs, tooltips) and HTML-style
 UI documents.
 - **Text font:** screen-space text uses the launcher font unless the scene picks
-  another. The scene's choice lives in **View → Panels → Lighting → UI Font**: a `.ttf` /
-  `.otf` file, or **Classic pixel font**.
+  another. The scene's choice lives in the **UI Theme** window, under **Text in this scene**: a `.ttf` /
+  `.otf` file, or **Pixel font**. (Until 2026-12-09 it was the Lighting window's UI Font section.)
 - **Colours:** new widgets start with the launcher's colours. Saved scenes keep
   the colours they already had. To restyle existing UI in one go, open
   **View → Editors & Tools → UI Theme**, pick **OkaySpace** and click **Apply to All UI**.
@@ -322,14 +322,14 @@ Nothing is drawn small and then stretched.
   their neighbours when scaled. Round pictures (circle, rounded corners) use enough segments for any zoom and a one-pixel
   soft edge.
 - **UI filtering setting:** Smooth is the default. Pixel-art (hard shape edges, nearest-neighbour pictures, the 8x8 bitmap
-  text) is the scene's UI font set to "pixel" (Lighting window, UI Font). Escape hatch if something looks wrong:
+  text) is the scene's UI font set to "pixel" (UI Theme window, Text in this scene, Pixel font). Escape hatch if something looks wrong:
   start with the environment variable `OKAY_UI_FILTER=pixel` (hard edges and nearest pictures again) or
   `OKAY_UI_FILTER=smooth` (smooth even for a pixel-art scene).
 - **Not changed:** the 8x8 bitmap font that overlays draw outside the UI pass (inventory, crafting, F1 panel) and widgets
   turned or scaled by a UI Frame (their rectangles are drawn as geometry without a soft edge).
 
 - **UI Quality (Fast / Good / Best / Old look):** exact edge coverage, snapped borders, text on the pixel grid with
-  kerning, smooth soft shadows and filtered pictures. Lighting window > UI Font > UI Quality, or the environment variables
+  kerning, smooth soft shadows and filtered pictures. UI Theme window > Text in this scene > UI quality, or the environment variables
   `OKAY_UI_QUALITY=fast|good|best|old` and `OKAY_CLASSIC_UI=1`. Full write-up, before/after numbers and what is not done:
   `docs/ui/in_game_ui.md`; example scene `examples/ui_quality/ui_quality.okayscene`.
 
@@ -1043,7 +1043,7 @@ Scene setting `uiQuality` (saved as a `uiquality N` line; a scene without the li
 - **Old look (3)**: the drawing from before this change, for comparison. The golden-image test scenes
   (`tests/golden/ui`) are pinned to it and still match pixel for pixel.
 
-Where to set it: the editor's **Lighting** window, **UI Font** header, **UI Quality** (saved with the scene, so the built
+Where to set it: the editor's **UI Theme** window, **Text in this scene**, **UI quality** (saved with the scene, so the built
 game matches). Without opening anything: the environment variable `OKAY_CLASSIC_UI=1` forces the Old look, and
 `OKAY_UI_QUALITY=fast|good|best|old` forces a level, in the editor, the player and an exported game. The variable wins over
 the scene. A project-wide default in Project Settings or Build Settings is not built (see "Not done").

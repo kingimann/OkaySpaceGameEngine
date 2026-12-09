@@ -86,7 +86,7 @@ In **Environment / Render Settings**, **Ambient Mode** picks how the ambient
 
 ### Shadow quality
 
-**Rendering (Lighting & Post FX)** in the editor (and **Build Settings →
+**Lighting > Quality and speed** in the editor (and **Build Settings →
 Graphics** for the exported game):
 
 - **Shadow softness** — the soft-edge radius in shadow-map texels (0 = hard).
@@ -148,7 +148,7 @@ The full list of what changed, with the "Existing / Gap" table, is in [lighting_
 - **Units**: a Light can use **Real world** units (lux for the sun, lumens for lamps); **Auto brightness** (Lighting window) keeps the
   scene readable like an eye adapting (all renderers).
 - **Glow Light Range** on a Mesh Renderer: a glowing (Emissive) object also lights its surroundings (all renderers).
-- **Classic lighting look** (Lighting window, or `OKAY_CLASSIC_LIGHTING=1`): the software renderer's old shadows and light roll-off, to compare.
+- **Old lighting look** (Lighting window, Quality and speed, "Without a graphics card"; or `OKAY_CLASSIC_LIGHTING=1`): the software renderer's old shadows and light roll-off, to compare.
 
 ## Lighting upgrade (owner request: "improve lighting")
 
@@ -232,7 +232,7 @@ Round 2 results (same machine): `lighting_upgrade` 194 checks, 0 failures (adds 
 
 #### Try it
 
-`docs/try_it/7lit-*.md` has the steps. In short: File > Examples > Lighting presets, then View > Lighting > Lighting Presets; a Light's
+`docs/try_it/7lit-*.md` has the steps. In short: File > Examples > Lighting presets, then View > Lighting > Ready-made lighting; a Light's
 Inspector for Units, Panel Width / Height, Mask and Soft Edges; and the headless tool
 `lighting_shot <out dir> [tag]` (set `OKAY_CLASSIC_LIGHTING=1` for the old look) that writes the test pictures.
 

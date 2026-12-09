@@ -344,7 +344,7 @@ No open pull request touches `Modeling/*`. The animation PR #554 (merged 2026-11
 - **Editor:** none of its own (the commands act on the scene the editor shows; View > Automation Link and the Connect to Claude window run them)
 - **Docs:** none (this entry)
 - **Tests:** `model_commands`, `automation`
-- **Status:** Partial - the mesh-only halves were built and run on their own (model_commands); the commands through the table on the editor's state (one undo step, collider refit, Shape editing, files in a project) are written in test_automation but that program was not built or run here; nothing was run in the Windows editor
+- **Status:** Partial - built and run on Linux: the mesh-only halves on their own (model_commands) and the commands on the editor's state (test_automation: one undo step, collider refit, Shape editing refused, files in a project); nothing was run in the Windows editor or with a real Claude
 - **Open:** not in scripts/okay_api.json (scripts reach it only through automation); the Step by step page does not reload a design that model.template.set changed while that object is selected there; model.apply refuses an object in Shape editing instead of working inside the Shape editing undo steps; an outline with a dent is refused (Mesh::Extrude fills convex outlines only); the boolean is the block-based one (3.13)
 - **Related:** 3.1, 3.11, 3.13, 41.15
 - **Words:** model commands, model.apply, model.shape, model.faces, model.pick, model.check, model.template, steps, one undo step, pick rule, real sizes, claude modeling, automation modeling

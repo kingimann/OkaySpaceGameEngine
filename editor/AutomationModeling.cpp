@@ -905,7 +905,7 @@ bool HasAutoFitCollider(GameObject* g) {
 
 /// A new object for a mesh the commands made, as GameObject > Create makes a shape (the editor's own creator: neutral
 /// colour, a fitted box collider, placed on clear ground, selected), then given the mesh, a name, a parent and a place.
-Result PlaceNew(Call& c, EditorState& ed, Mesh mesh, const std::string& fallbackName, GameObject** made) {
+Result PlaceMadeObject(Call& c, EditorState& ed, Mesh mesh, const std::string& fallbackName, GameObject** made) {
     GameObject* parent = nullptr;
     if (c.Has("parent")) {
         Error e;
@@ -1117,7 +1117,7 @@ void AddModelingCommands(Registry& registry) {
                   GameObject* go = nullptr;
                   std::string name = c.Str("kind", "box");
                   if (!name.empty()) name[0] = (char)std::toupper((unsigned char)name[0]);
-                  const Result placed = PlaceNew(c, ed, std::move(mesh), name, &go);
+                  const Result placed = PlaceMadeObject(c, ed, std::move(mesh), name, &go);
                   if (!placed.ok) return placed;
                   Value out = okay::automation::ObjectSummary(*go);
                   out.Set("kind", Value::Str(c.Str("kind", "box"))).Set("summary", *made.data.Get("summary"));
@@ -1149,7 +1149,7 @@ void AddModelingCommands(Registry& registry) {
                   if (!made.ok) return made;
                   const gd::Template* t = FindTemplate(design.templateId);
                   GameObject* go = nullptr;
-                  const Result placed = PlaceNew(c, ed, std::move(mesh), t ? t->name : design.templateId, &go);
+                  const Result placed = PlaceMadeObject(c, ed, std::move(mesh), t ? t->name : design.templateId, &go);
                   if (!placed.ok) return placed;
                   Value out = okay::automation::ObjectSummary(*go);
                   for (const auto& kv : made.data.object) out.Set(kv.first, kv.second);

@@ -1,4 +1,5 @@
 #include "okay/Net/Matchmaker.hpp"
+#include "okay/Scene/WorldBuild.hpp"   // MakeShape: one maker for a ready-made shape
 #include "okay/Input/InputRuntime.hpp"
 #include "okay/Input/PadRemap.hpp"
 #include "okay/Net/NetworkManager.hpp"
@@ -488,11 +489,16 @@ GameObject* EditorState::CreatePyramid(const std::string& name) {
 
 GameObject* EditorState::CreateMesh(const std::string& meshName) {
     PushUndo();
-    GameObject* go = m_scene.CreateGameObject(meshName);
-    auto* mr = go->AddComponent<MeshRenderer>();
-    mr->mesh = Mesh::FromName(meshName);
-    mr->color = Color::FromBytes(200, 200, 205); // neutral gray
-    AddFittedBoxCollider(go);
+    // The catalogue's shapes are made by the engine's one maker (world.place and scripts use the same); a name outside
+    // the catalogue (Grid, Tube) keeps the direct path.
+    GameObject* go = okay::world::MakeShape(m_scene, meshName, meshName);
+    if (!go) {
+        go = m_scene.CreateGameObject(meshName);
+        auto* mr = go->AddComponent<MeshRenderer>();
+        mr->mesh = Mesh::FromName(meshName);
+        mr->color = Color::FromBytes(200, 200, 205); // neutral gray
+        AddFittedBoxCollider(go);
+    }
     SettleSpawn(go);
     m_selected = go;
     view3D = true;

@@ -110,7 +110,9 @@ bool ReadVec3(const json::Value& v, float out[3]) {
         const json::Value* c = nullptr;
         if (v.IsArray()) { if (v.array.size() != 3) return false; c = &v.array[(std::size_t)i]; }
         else if (v.IsObject()) c = v.Get(keys[i]);
-        if (!c || !c->IsNumber() || !std::isfinite(c->number)) return false;
+        // Finite as a float too: 1e39 is a fine double but becomes infinity in a position, and an object at infinity
+        // breaks every box, ray and camera that meets it.
+        if (!c || !c->IsNumber() || !std::isfinite(c->number) || !std::isfinite((float)c->number)) return false;
         out[i] = (float)c->number;
     }
     return true;
@@ -176,7 +178,7 @@ json::Value ParamSchema(const Param& p) {
 bool Fits(ParamType t, const json::Value& v) {
     switch (t) {
     case ParamType::String: return v.IsString();
-    case ParamType::Number: return v.IsNumber();
+    case ParamType::Number: return v.IsNumber() && std::isfinite((float)v.number);   // the engine keeps numbers as floats
     case ParamType::Integer: return v.IsNumber() && std::isfinite(v.number) && v.number == std::floor(v.number);
     case ParamType::Boolean: return v.IsBool();
     case ParamType::Object: return v.IsObject();
@@ -294,7 +296,9 @@ std::string Registry::Validate(const Command& c, const json::Value& params) {
         }
         if (kv.second.IsNull()) continue;   // null = left out
         if (!Fits(p->type, kv.second))
-            return "'" + p->name + "' must be " + (p->type == ParamType::Vec3 ? std::string("{\"x\":..,\"y\":..,\"z\":..}") : std::string("a ") + ParamTypeName(p->type));
+            return "'" + p->name + "' must be " + (p->type == ParamType::Vec3 ? std::string("{\"x\":..,\"y\":..,\"z\":..} or [x, y, z] with finite numbers")
+                                                    : p->type == ParamType::Number && kv.second.IsNumber() ? std::string("a finite number (it is too large)")
+                                                    : std::string("a ") + ParamTypeName(p->type));
         if (!p->options.empty() && std::find(p->options.begin(), p->options.end(), kv.second.string) == p->options.end()) {
             std::string opts;
             for (const auto& o : p->options) opts += (opts.empty() ? "" : ", ") + o;

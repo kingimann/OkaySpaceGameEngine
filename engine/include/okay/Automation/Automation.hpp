@@ -194,6 +194,12 @@ public:
         (void)eye; (void)target; (void)orthographic; (void)size;
         return false;
     }
+    /// Move the editor's Scene view camera to look from `eye` at `target` (view.set). False when the host has no such
+    /// view or cannot move it.
+    virtual bool SetEditorView(const float eye[3], const float target[3]) {
+        (void)eye; (void)target;
+        return false;
+    }
     /// Whether script.run may run code here. The running editor answers its "Allow scripts from Automation" option
     /// (View > Automation Link); a host an agent started itself (okay mcp --headless) allows it.
     virtual bool ScriptsAllowed() const { return true; }

@@ -4,6 +4,7 @@
 // notifications with a progressToken; notifications/cancelled; resources/list and resources/read with the -32002 "not
 // found" error; prompts/list and prompts/get with arguments). Our own code.
 #include "okay/Automation/Mcp.hpp"
+#include "okay/Automation/EngineRegistry.hpp"   // the units, shapes and build loop told to every client
 
 #include "okay/Automation/Agent.hpp"   // ApprovalGate, Agent::Describe
 
@@ -367,7 +368,7 @@ json::Value McpServer::HandleOne(const json::Value& msg, bool& reply, bool inBat
                           "each (undo_undo / undo_redo). automation_describe gives any command's full description. Long commands "
                           "(build_run, a long play_step, light_bake, nav_bake) report progress and can be cancelled. The resources "
                           "okay://scene/hierarchy, okay://scene/problems, okay://project/files, okay://console/log and okay://commands "
-                          "describe the open project.")
+                          "describe the open project.\n") + EngineRegistrySummary(m_registry)
             : m_opt.instructions));
         return RpcResult(idv, std::move(res));
     }

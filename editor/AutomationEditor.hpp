@@ -31,6 +31,8 @@ public:
     void BeginEdit(const std::string& name) override;
     void EndEdit(bool ok) override;
     bool EditorView(float eye[3], float target[3], bool& orthographic, float& size) const override;
+    /// view.set: the Scene view's orbit camera is put at `eye` looking at `target` (the 3D view is switched on).
+    bool SetEditorView(const float eye[3], const float target[3]) override;
     /// The running editor: View > Automation Link's "Allow scripts from Automation" (ScriptsFlag). A headless host an
     /// agent started itself: allowed.
     bool ScriptsAllowed() const override;

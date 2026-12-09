@@ -10,6 +10,8 @@
 //   log.*         the engine log, kept by LogRing below
 // Our own code, written on those APIs.
 #include "okay/Automation/Automation.hpp"
+#include "okay/Core/Jobs.hpp"          // EngineJobs: a screenshot is encoded on a worker
+#include "okay/Scene/WorldBuild.hpp"   // framing a view (viewport.screenshot view frame)
 
 #include "okay/Components/AnimStateMachine.hpp"
 #include "okay/Components/Animator.hpp"
@@ -33,6 +35,8 @@
 #include "okay/VisualScript/VsTypes.hpp"
 
 #include <algorithm>
+#include <memory>
+#include <atomic>
 #include <cmath>
 #include <deque>
 #include <filesystem>
@@ -908,36 +912,110 @@ void AddAnimation(Registry& r) {
 
 // ---- viewport.* ------------------------------------------------------------------------------------------------------
 
+/// The second half of viewport.screenshot, which needs no scene: PNG, the file, base64. Runs on a worker when the
+/// caller lets the command go on in the background (the editor's frame never waits for it), else right here.
+Result FinishShot(const Image& img, std::string path, bool inlinePicture, std::size_t drawn) {
+    const std::vector<std::uint8_t> png = ImageWrite::EncodePNG(img.Width(), img.Height(), 4, img.Data());
+    if (png.empty()) return Result::Fail(code::Failed, "The picture could not be encoded as PNG.");
+    {
+        std::ofstream f(path, std::ios::binary | std::ios::trunc);
+        f.write((const char*)png.data(), (std::streamsize)png.size());
+        if (!f) return Result::Fail(code::Failed, "The picture could not be written to " + path + ".");
+    }
+    Result res = Result::Ok(Value::Obj().Set("path", Value::Str(path)).Set("width", Value::Num(img.Width())).Set("height", Value::Num(img.Height()))
+                                .Set("bytes", Value::Num((double)png.size())).Set("drawnPixels", Value::Num((double)drawn)));
+    if (inlinePicture) res.attachments.push_back({"image/png", base64::Encode(png)});
+    return res;
+}
+
+class ShotEncodeJob : public Job {
+public:
+    ShotEncodeJob(Image img, std::string path, bool inlinePicture, std::size_t drawn) : m_s(std::make_shared<Shared>()) {
+        auto s = m_s;
+        auto picture = std::make_shared<Image>(std::move(img));
+        okay::EngineJobs().Submit([s, picture, path, inlinePicture, drawn] {
+            s->result = FinishShot(*picture, path, inlinePicture, drawn);
+            s->done.store(true);
+        });
+    }
+    bool Step(Host&, JobInfo& info) override {
+        if (!m_s->done.load()) return false;
+        info.result = std::move(m_s->result);
+        return true;
+    }
+
+private:
+    struct Shared { std::atomic<bool> done{false}; Result result; };
+    std::shared_ptr<Shared> m_s;
+};
+
 void AddViewport(Registry& r) {
-    r.Add(MakeCommand("viewport.screenshot", "Draw the scene with the engine's software renderer (meshes and lights; no sprites, UI or sky) to a PNG: from the main camera, a named camera object, the editor's Scene view, or a given eye and target.",
+    r.Add(MakeCommand("viewport.screenshot", "Draw the scene with the engine's software renderer to a PNG and return the picture (mesh shapes, terrain included, with their colours under the scene's light; it is not the Scene view's own renderer: no sky, sprites, UI, water effects or post effects): from the main camera, a named camera object, the editor's Scene view, a given eye and target, or framing an object or the whole scene from a named side.",
               {ArgDefault("width", ParamType::Integer, "Picture width in pixels (1 to 4096).", Value::Num(480)),
                ArgDefault("height", ParamType::Integer, "Picture height in pixels (1 to 4096).", Value::Num(270)),
                Arg("camera", ParamType::String, "An object with a Camera to draw from (default: the scene's main camera)."),
-               ArgChoice("view", {"camera", "editor", "custom"}, "camera: a scene camera; editor: the editor's Scene view camera; custom: eye and target.", "camera"),
+               ArgChoice("view", {"camera", "editor", "custom", "frame"}, "camera: a scene camera; editor: the editor's Scene view camera; custom: eye and target; frame: fit `frame` in the picture from `side` (chosen for you when frame is given).", "camera"),
                Arg("eye", ParamType::Vec3, "custom: where the view is from."), Arg("target", ParamType::Vec3, "custom: what it looks at."),
-               ArgDefault("fov", ParamType::Number, "custom / editor: vertical field of view in degrees.", Value::Num(60)),
+               Arg("frame", ParamType::String, "frame: the object to fit in the picture (with what is below it), or \"scene\" for everything."),
+               ArgChoice("side", {"corner", "top", "front", "back", "left", "right", "low"}, "frame: from where (corner: from above at 45 degrees; top: straight down, like a map).", "corner"),
+               Arg("yaw", ParamType::Number, "frame: instead of side, degrees around the up axis (0 looks from +Z)."),
+               Arg("pitch", ParamType::Number, "frame: instead of side, degrees above the horizon (-89 to 89)."),
+               ArgDefault("fov", ParamType::Number, "custom / editor / frame: vertical field of view in degrees.", Value::Num(60)),
                ArgDefault("supersample", ParamType::Integer, "Draw this many times larger and average down (1 to 4) for smoother edges.", Value::Num(1)),
                Arg("path", ParamType::String, "Where to write the PNG (default: a file in the system's temporary folder)."),
-               ArgDefault("inline", ParamType::Boolean, "Also return the picture itself (MCP image content).", Value::Boolean(false))},
-              "{path, width, height, bytes, drawnPixels}", 0, [](Call& c) {
+               ArgDefault("inline", ParamType::Boolean, "Return the picture itself (an image for the model; MCP image content). False: only the file.", Value::Boolean(true))},
+              "{path, width, height, bytes, drawnPixels} and the picture", flag::Slow, [](Call& c) {
                   testing::SceneRenderOptions opt;
                   opt.width = (int)c.Int("width", 480);
                   opt.height = (int)c.Int("height", 270);
                   if (opt.width < 1 || opt.width > 4096 || opt.height < 1 || opt.height > 4096) return Result::Fail(code::InvalidParams, "width and height must be 1 to 4096.");
                   opt.supersample = std::max(1, std::min(4, (int)c.Int("supersample", 1)));
-                  const std::string view = c.Str("view", "camera");
+                  // The picture is drawn on this thread at width x height x supersample squared: 4096 x 4096 at 4 was a
+                  // gigabyte of pixels and minutes of a frozen editor. At most about 4 million drawn pixels.
+                  constexpr double kMaxDrawn = 2048.0 * 2048.0;
+                  while (opt.supersample > 1 && (double)opt.width * opt.height * opt.supersample * opt.supersample > kMaxDrawn) --opt.supersample;
+                  if ((double)opt.width * opt.height > kMaxDrawn)
+                      return Result::Fail(code::InvalidParams, "The picture is too large to draw here: width x height may be at most 4,194,304 pixels (2048 x 2048).");
+                  std::string view = c.Str("view", "camera");
+                  if (c.Has("frame") && !c.Has("view")) view = "frame";
+                  const double fov = c.Num("fov", 60);
+                  if (!(fov >= 5 && fov <= 150)) return Result::Fail(code::InvalidParams, "fov must be 5 to 150 degrees.");
                   if (view == "camera" && c.Has("camera")) {
                       Error e;
                       GameObject* g = FindObject(c.scene(), c.Str("camera"), e);
                       if (!g) return Fail(e);
                       opt.camera = g->GetComponent<Camera>();
                       if (!opt.camera) return Result::Fail(code::NotFound, g->name + " has no Camera.");
-                  } else if (view == "editor" || view == "custom") {
+                  } else if (view == "editor" || view == "custom" || view == "frame") {
                       float eye[3], target[3];
                       bool ortho = false;
                       float size = 5.0f;
+                      float farClip = 1000.0f;
                       if (view == "editor") {
-                          if (!c.host().EditorView(eye, target, ortho, size)) return Result::Fail(code::Unavailable, "This host has no editor view; use view camera or custom.");
+                          if (!c.host().EditorView(eye, target, ortho, size)) return Result::Fail(code::Unavailable, "This host has no editor view; use view camera, custom or frame.");
+                      } else if (view == "frame") {
+                          Bounds box;
+                          const std::string what = c.Str("frame", "scene");
+                          if (what == "scene") {
+                              world::ListFilter f;
+                              f.limit = 0;
+                              box = world::ListObjects(c.scene(), f).box;
+                          } else {
+                              Error e;
+                              GameObject* g = FindObject(c.scene(), what, e);
+                              if (!g) return Fail(e);
+                              box = world::ObjectBounds(*g);
+                              if (box.IsEmpty() && g->transform) box = Bounds(g->transform->Position(), Vec3{2, 2, 2});
+                          }
+                          float yaw = 45.0f, pitch = 35.0f;
+                          world::ViewAngles(c.Str("side", "corner"), yaw, pitch);
+                          if (c.Has("yaw")) yaw = (float)c.Num("yaw", yaw);
+                          if (c.Has("pitch")) pitch = (float)c.Num("pitch", pitch);
+                          if (!(pitch >= -89.0f && pitch <= 89.0f)) return Result::Fail(code::InvalidParams, "pitch must be -89 to 89.");
+                          const world::View v = world::FrameBox(box, yaw, pitch, (float)fov, (float)opt.width / (float)opt.height);
+                          eye[0] = v.eye.x; eye[1] = v.eye.y; eye[2] = v.eye.z;
+                          target[0] = v.target.x; target[1] = v.target.y; target[2] = v.target.z;
+                          farClip = std::max(1000.0f, v.distance * 4.0f);   // a big level must not be cut off by the far plane
                       } else {
                           if (!c.Has("eye") || !c.Has("target")) return Result::Fail(code::InvalidParams, "view custom needs eye and target.");
                           c.Vec("eye", eye);
@@ -946,9 +1024,10 @@ void AddViewport(Registry& r) {
                       opt.view.use = true;
                       opt.view.eye = Vec3{eye[0], eye[1], eye[2]};
                       opt.view.target = Vec3{target[0], target[1], target[2]};
-                      opt.view.fovDegrees = (float)c.Num("fov", 60);
+                      opt.view.fovDegrees = (float)fov;
                       opt.view.orthographic = ortho;
                       opt.view.orthographicSize = size;
+                      opt.view.farClip = farClip;
                   }
                   Image img;
                   std::string why;
@@ -959,23 +1038,15 @@ void AddViewport(Registry& r) {
                   std::size_t drawn = 0;
                   for (int i = 0; i < img.Width() * img.Height(); ++i)
                       if (std::abs(px[i * 4] - bg[0]) > 2 || std::abs(px[i * 4 + 1] - bg[1]) > 2 || std::abs(px[i * 4 + 2] - bg[2]) > 2) ++drawn;
-                  const std::vector<std::uint8_t> png = ImageWrite::EncodePNG(img.Width(), img.Height(), 4, img.Data());
-                  if (png.empty()) return Result::Fail(code::Failed, "The picture could not be encoded as PNG.");
                   std::string path = c.Str("path");
                   std::error_code ec;
                   if (path.empty()) {
                       static int shot = 0;
                       path = (std::filesystem::temp_directory_path(ec) / ("okay_automation_shot_" + std::to_string(++shot) + ".png")).string();
                   }
-                  {
-                      std::ofstream f(path, std::ios::binary | std::ios::trunc);
-                      f.write((const char*)png.data(), (std::streamsize)png.size());
-                      if (!f) return Result::Fail(code::Failed, "The picture could not be written to " + path + ".");
-                  }
-                  Result res = Result::Ok(Value::Obj().Set("path", Value::Str(path)).Set("width", Value::Num(img.Width())).Set("height", Value::Num(img.Height()))
-                                              .Set("bytes", Value::Num((double)png.size())).Set("drawnPixels", Value::Num((double)drawn)));
-                  if (c.Bool("inline", false)) res.attachments.push_back({"image/png", base64::Encode(png)});
-                  return res;
+                  const bool inlinePicture = c.Bool("inline", true);
+                  if (c.background()) return c.StartJob(std::make_unique<ShotEncodeJob>(std::move(img), path, inlinePicture, drawn));
+                  return FinishShot(img, path, inlinePicture, drawn);
               }, {code::NotFound, code::Failed}));
 }
 
@@ -1009,10 +1080,14 @@ namespace detail {
 void AddScriptRunCommands(Registry& r);   // ScriptRun.cpp
 
 void RegisterSystemCommands(Registry& r);   // SystemCommands.cpp: job, light, nav, material, terrain, animgraph, timeline
+void RegisterWorldCommands(Registry& r);    // WorldCommands.cpp: world.*, scene.environment, view.* (okay/Scene/WorldBuild.hpp)
+void RegisterRegistryCommands(Registry& r); // EngineRegistry.cpp: registry.get
 
 void RegisterEngineCommands(Registry& r) {
     AddAutomation(r);
     RegisterSystemCommands(r);
+    RegisterWorldCommands(r);
+    RegisterRegistryCommands(r);
     AddScriptRunCommands(r);
     AddApi(r);
     AddScene(r);

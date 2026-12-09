@@ -1,0 +1,569 @@
+// World Building (okay/Scene/WorldBuild.hpp): kinds with measured sizes, the scene read back compactly, ground and box
+// queries, batch placing, the placement check and view framing. Each part calls the engine's own classes (Scene,
+// Physics3D, Terrain, Water, Mesh, FitColliders); nothing here knows about the editor or an AI. Our own code.
+#include "okay/Scene/WorldBuild.hpp"
+
+#include "okay/Components/Camera.hpp"
+#include "okay/Components/Light.hpp"
+#include "okay/Components/MeshRenderer.hpp"
+#include "okay/Components/Terrain.hpp"
+#include "okay/Components/Water.hpp"
+#include "okay/Math/Mathf.hpp"
+#include "okay/Math/Quat.hpp"
+#include "okay/Physics/Collider3D.hpp"
+#include "okay/Physics/ColliderFit.hpp"
+#include "okay/Physics/Physics3D.hpp"
+#include "okay/Render/Mesh.hpp"
+#include "okay/Scene/GameObject.hpp"
+#include "okay/Scene/Scene.hpp"
+#include "okay/Scene/SceneSerializer.hpp"
+#include "okay/Scene/Transform.hpp"
+#include "okay/Scene/WorldKinds.hpp"
+
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <cstdio>
+
+namespace okay::world {
+
+namespace {
+
+std::string Lower(std::string s) {
+    for (char& c : s) c = (char)std::tolower((unsigned char)c);
+    return s;
+}
+bool ContainsNoCase(const std::string& hay, const std::string& needle) {
+    return needle.empty() || Lower(hay).find(Lower(needle)) != std::string::npos;
+}
+bool Finite(const Vec3& v) { return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z); }
+bool EndsWith(const std::string& s, const char* tail) {
+    const std::string t = tail;
+    return s.size() >= t.size() && Lower(s.substr(s.size() - t.size())) == t;
+}
+bool Live(const GameObject* g) { return g && !g->IsDestroyed() && !g->transient; }
+
+Kind MeshKind(const ShapeEntry& e, const char* group, const char* shortId = nullptr) {
+    Kind k;
+    k.id = shortId ? std::string(shortId) : std::string("mesh:") + e.mesh;
+    k.label = e.label;
+    k.group = group;
+    k.mesh = e.mesh;
+    const Mesh m = Mesh::FromName(e.mesh);
+    m.Bounds(k.min, k.max);
+    k.size = k.max - k.min;
+    return k;
+}
+
+std::vector<Kind> BuildKinds() {
+    std::vector<Kind> out;
+    // The five short names object.create has always taken stand for the same meshes as their mesh: ids.
+    static const char* const kShort[][2] = {{"Cube", "cube"}, {"Sphere", "sphere"}, {"Plane", "plane"}, {"Cylinder", "cylinder"}, {"Pyramid", "pyramid"}};
+    for (const ShapeEntry& e : kPrimitives) {
+        const char* shortId = nullptr;
+        for (const auto& s : kShort) if (std::string(s[0]) == e.mesh) shortId = s[1];
+        out.push_back(MeshKind(e, "Shapes", shortId));
+    }
+    for (const ShapeEntry& e : kNature) out.push_back(MeshKind(e, "Nature"));
+    for (const ShapeEntry& e : kProps) out.push_back(MeshKind(e, "Props"));
+    for (const ShapeEntry& e : kStructures) out.push_back(MeshKind(e, "Structures"));
+    auto plain = [&](const char* id, const char* label, const char* group) {
+        Kind k;
+        k.id = id; k.label = label; k.group = group;
+        out.push_back(std::move(k));
+    };
+    plain("light:directional", "Directional Light", "Lights");
+    plain("light:point", "Point Light", "Lights");
+    plain("light:spot", "Spot Light", "Lights");
+    plain("empty", "Empty Object", "Empty");
+    return out;
+}
+
+/// What an object mainly is, for a compact listing.
+std::string KindOf(const GameObject& go) {
+    if (go.GetComponent<Terrain>()) return "Terrain";
+    if (go.GetComponent<Water>()) return "Water";
+    if (const auto* mr = go.GetComponent<MeshRenderer>()) return mr->mesh.name.empty() ? std::string("Mesh") : mr->mesh.name;
+    if (go.GetComponent<Light>()) return "Light";
+    if (go.GetComponent<Camera>()) return "Camera";
+    for (const auto& c : go.Components()) if (c && dynamic_cast<const Collider3D*>(c.get())) return "Collider";
+    if (go.transform) for (Transform* k : go.transform->Children()) if (k && Live(k->gameObject)) return "Group";
+    return "Empty";
+}
+
+void GrowByColliders(const GameObject& go, Bounds& b) {
+    if (!go.active) return;
+    for (const auto& c : go.Components()) {
+        const auto* col = dynamic_cast<const Collider3D*>(c.get());
+        if (!col || col->isTrigger) continue;
+        Vec3 mn, mx;
+        col->WorldAABB(mn, mx);
+        if (Finite(mn) && Finite(mx)) b.Encapsulate(Bounds::FromMinMax(mn, mx));
+    }
+    if (go.transform) for (Transform* k : go.transform->Children()) if (k && Live(k->gameObject)) GrowByColliders(*k->gameObject, b);
+}
+
+/// The top-level drawn thing `go` belongs to: the highest parent that is not just a folder of separate things. A
+/// parent counts as one thing with its children when it draws or collides itself, or came from a prefab.
+bool IsOneThing(const GameObject& go) {
+    if (!go.prefabSource.empty()) return true;
+    if (go.GetComponent<MeshRenderer>() || go.GetComponent<Terrain>() || go.GetComponent<Water>()) return true;
+    for (const auto& c : go.Components()) if (c && dynamic_cast<const Collider3D*>(c.get())) return true;
+    return false;
+}
+
+bool IsUnder(const GameObject& go, const GameObject& root) {
+    for (const Transform* t = go.transform; t; t = t->Parent()) if (t->gameObject == &root) return true;
+    return false;
+}
+
+GameObject* FindRef(Scene& scene, const std::string& ref) {
+    if (ref.empty()) return nullptr;
+    GameObject* byName = nullptr;
+    for (const auto& up : scene.Objects()) {
+        GameObject* g = up.get();
+        if (!Live(g)) continue;
+        if (g->Guid() == ref || g->Path() == ref) return g;
+        if (!byName && g->name == ref) byName = g;
+    }
+    return byName;
+}
+
+/// The things the check looks at: every object that is one thing and has no ancestor that is one.
+std::vector<GameObject*> Things(Scene& scene, const GameObject* under) {
+    std::vector<GameObject*> out;
+    for (const auto& up : scene.Objects()) {
+        GameObject* g = up.get();
+        if (!Live(g) || !g->ActiveInHierarchy() || !IsOneThing(*g)) continue;
+        if (under && !IsUnder(*g, *under)) continue;
+        bool inside = false;
+        if (g->transform)
+            for (const Transform* t = g->transform->Parent(); t && !inside; t = t->Parent())
+                if (t->gameObject && IsOneThing(*t->gameObject)) inside = true;
+        if (!inside) out.push_back(g);
+    }
+    return out;
+}
+
+std::string Num(float v, int places = 2) {
+    char buf[48];
+    std::snprintf(buf, sizeof buf, "%.*f", places, (double)v);
+    std::string s = buf;
+    if (s.find('.') != std::string::npos) {
+        while (!s.empty() && s.back() == '0') s.pop_back();
+        if (!s.empty() && s.back() == '.') s.pop_back();
+    }
+    return s == "-0" ? "0" : s;
+}
+
+}  // namespace
+
+// ---- Kinds ------------------------------------------------------------------------------------------------------------
+
+const std::vector<Kind>& Kinds() {
+    static const std::vector<Kind> kinds = BuildKinds();
+    return kinds;
+}
+
+const Kind* FindKind(const std::string& id) {
+    const std::string want = Lower(id);
+    for (const Kind& k : Kinds()) {
+        if (Lower(k.id) == want) return &k;
+        if (!k.mesh.empty() && (want == "mesh:" + Lower(k.mesh) || want == Lower(k.mesh))) return &k;
+    }
+    return nullptr;
+}
+
+// ---- Reading the scene back -------------------------------------------------------------------------------------------
+
+Bounds ObjectBounds(const GameObject& go) {
+    Bounds b = Scene::WorldBounds(go, true);
+    if (!b.IsEmpty()) return b;
+    GrowByColliders(go, b);
+    if (!b.IsEmpty() || !go.transform) return b;
+    const Vec3 p = go.transform->Position();
+    if (const auto* t = go.GetComponent<Terrain>()) {
+        float lo = 0, hi = 0;
+        t->HeightRange(lo, hi);
+        return Bounds::FromMinMax(Vec3{p.x - t->size * 0.5f, p.y + lo, p.z - t->size * 0.5f}, Vec3{p.x + t->size * 0.5f, p.y + hi, p.z + t->size * 0.5f});
+    }
+    if (const auto* w = go.GetComponent<Water>())
+        return Bounds::FromMinMax(Vec3{p.x - w->size * 0.5f, p.y - std::max(0.0f, w->depth), p.z - w->size * 0.5f}, Vec3{p.x + w->size * 0.5f, p.y, p.z + w->size * 0.5f});
+    return b;
+}
+
+ObjectBrief Describe(GameObject& go) {
+    ObjectBrief o;
+    o.object = &go;
+    o.id = go.Guid();
+    o.name = go.name;
+    o.path = go.Path();
+    o.kind = KindOf(go);
+    if (go.transform) {
+        const Transform& t = *go.transform;
+        o.position = t.Position();
+        o.rotation = t.EulerAngles();
+        o.scale = t.LossyScale();
+        if (t.Parent() && t.Parent()->gameObject) o.parent = t.Parent()->gameObject->name;
+        for (Transform* k : t.Children()) if (k && Live(k->gameObject)) ++o.children;
+    }
+    o.box = ObjectBounds(go);
+    return o;
+}
+
+ListResult ListObjects(Scene& scene, const ListFilter& f) {
+    ListResult out;
+    const GameObject* under = f.under.empty() ? nullptr : FindRef(scene, f.under);
+    if (!f.under.empty() && !under) return out;
+    const std::string wantKind = Lower(f.kind);
+    const Bounds region = f.useBox ? Bounds::FromMinMax(f.boxMin, f.boxMax) : Bounds();
+    for (const auto& up : scene.Objects()) {
+        GameObject* g = up.get();
+        if (!Live(g)) continue;
+        if (under && (g == under || !IsUnder(*g, *under))) continue;
+        if (f.rootsOnly && g->transform && g->transform->Parent() && g->transform->Parent()->gameObject != under) continue;
+        if (!ContainsNoCase(g->name, f.nameContains)) continue;
+        if (!wantKind.empty() && Lower(KindOf(*g)) != wantKind) continue;
+        Bounds box;
+        if (f.useBox) {
+            box = ObjectBounds(*g);
+            const bool touches = box.IsEmpty() ? (g->transform && region.Contains(g->transform->Position())) : region.Intersects(box);
+            if (!touches) continue;
+        }
+        ++out.total;
+        const bool onPage = out.total > f.offset && (f.limit == 0 || out.objects.size() < f.limit);
+        // The box around every match: the real boxes of this page (each one reads its mesh), the positions of the rest.
+        if (onPage && !f.useBox) box = ObjectBounds(*g);
+        if (!box.IsEmpty()) out.box.Encapsulate(box);
+        else if (g->transform) out.box.Encapsulate(g->transform->Position());
+        if (onPage) {
+            ObjectBrief o = Describe(*g);
+            out.objects.push_back(std::move(o));
+        }
+    }
+    return out;
+}
+
+// ---- Spatial queries ---------------------------------------------------------------------------------------------------
+
+GroundHit GroundAt(Scene& scene, float x, float z, GameObject* ignore, float fromY) {
+    GroundHit out;
+    if (!std::isfinite(x) || !std::isfinite(z) || !std::isfinite(fromY)) return out;
+    Physics3D::IgnoreHierarchy own(ignore);
+    const float reach = 2.0f * std::fabs(fromY) + 1.0f;
+    for (const RaycastHit3D& h : scene.physics3D().RaycastAll(scene, Vec3{x, fromY, z}, Vec3{0.0f, -1.0f, 0.0f}, reach, ignore, Physics3D::kAllLayers, false)) {
+        if (!h.hit || !Finite(h.point)) continue;
+        if (ignore && h.gameObject && IsUnder(*h.gameObject, *ignore)) continue;
+        const float ny = h.normal.y;
+        if (ny < 0.2588f) continue;   // steeper than 75 degrees (cos 75): a wall, not ground
+        out.hit = true;
+        out.height = h.point.y;
+        out.normal = h.normal;
+        out.slopeDegrees = std::acos(std::min(1.0f, std::max(-1.0f, ny))) * Mathf::Rad2Deg;
+        out.object = h.gameObject;
+        break;   // nearest first from above: the highest ground
+    }
+    // Water over this spot: the highest Water plane that covers (x, z).
+    for (const auto& up : scene.Objects()) {
+        GameObject* g = up.get();
+        if (!Live(g) || !g->ActiveInHierarchy() || !g->transform) continue;
+        const auto* w = g->GetComponent<Water>();
+        if (!w) continue;
+        const Vec3 p = g->transform->Position();
+        if (std::fabs(x - p.x) > w->size * 0.5f || std::fabs(z - p.z) > w->size * 0.5f) continue;
+        if (out.hit && p.y <= out.height) continue;
+        if (!out.underWater || p.y > out.waterHeight) { out.underWater = true; out.waterHeight = p.y; }
+    }
+    if (!out.hit) out.underWater = false;
+    return out;
+}
+
+float OverlapDepth(const Bounds& a, const Bounds& b) {
+    if (a.IsEmpty() || b.IsEmpty()) return 0.0f;
+    const Vec3 amn = a.Min(), amx = a.Max(), bmn = b.Min(), bmx = b.Max();
+    const float dx = std::min(amx.x, bmx.x) - std::max(amn.x, bmn.x);
+    const float dy = std::min(amx.y, bmx.y) - std::max(amn.y, bmn.y);
+    const float dz = std::min(amx.z, bmx.z) - std::max(amn.z, bmn.z);
+    if (dx <= 0.0f || dy <= 0.0f || dz <= 0.0f) return 0.0f;
+    return std::min(dx, std::min(dy, dz));
+}
+
+float Distance(const GameObject& a, const GameObject& b) {
+    const Bounds ba = ObjectBounds(a), bb = ObjectBounds(b);
+    if (ba.IsEmpty() || bb.IsEmpty()) {
+        if (!a.transform || !b.transform) return 0.0f;
+        // A thing with no size is a point: the gap from it to the other's box (or point).
+        const Vec3 pa = ba.IsEmpty() ? a.transform->Position() : ba.center, pb = bb.IsEmpty() ? b.transform->Position() : bb.center;
+        const Vec3 ea = ba.IsEmpty() ? Vec3{0, 0, 0} : ba.extents, eb = bb.IsEmpty() ? Vec3{0, 0, 0} : bb.extents;
+        const Vec3 gap{std::max(0.0f, std::fabs(pa.x - pb.x) - ea.x - eb.x), std::max(0.0f, std::fabs(pa.y - pb.y) - ea.y - eb.y), std::max(0.0f, std::fabs(pa.z - pb.z) - ea.z - eb.z)};
+        return gap.Magnitude();
+    }
+    const Vec3 d = ba.center - bb.center;
+    const Vec3 gap{std::max(0.0f, std::fabs(d.x) - ba.extents.x - bb.extents.x), std::max(0.0f, std::fabs(d.y) - ba.extents.y - bb.extents.y),
+                   std::max(0.0f, std::fabs(d.z) - ba.extents.z - bb.extents.z)};
+    return gap.Magnitude();
+}
+
+std::vector<GameObject*> ObjectsInBox(Scene& scene, const Vec3& mn, const Vec3& mx) {
+    std::vector<GameObject*> out;
+    if (!Finite(mn) || !Finite(mx)) return out;
+    const Bounds region = Bounds::FromMinMax(mn, mx);
+    for (GameObject* g : Things(scene, nullptr)) {
+        const Bounds b = ObjectBounds(*g);
+        if (!b.IsEmpty() && region.Intersects(b)) out.push_back(g);
+    }
+    return out;
+}
+
+// ---- Placing -----------------------------------------------------------------------------------------------------------
+
+std::string CheckItem(const PlaceItem& it) {
+    if (!Finite(it.position) || !Finite(it.rotation) || !Finite(it.scale)) return "a number is not finite";
+    if (it.position.Magnitude() > 1000000.0f) return "the position is further than 1,000,000 from the origin";
+    for (float s : {it.scale.x, it.scale.y, it.scale.z})
+        if (!(std::fabs(s) >= 0.0001f) || std::fabs(s) > 10000.0f) return "a scale must be between 0.0001 and 10000 (it is " + Num(s, 5) + ")";
+    if (it.hasColor && !(std::isfinite(it.color.r) && std::isfinite(it.color.g) && std::isfinite(it.color.b) && std::isfinite(it.color.a))) return "the colour is not finite";
+    if (EndsWith(it.kind, ".okayprefab")) return std::string();
+    if (FindKind(it.kind)) return std::string();
+    // A near miss gets a hint: the kind whose name contains, or is contained in, what was asked for.
+    std::string want = Lower(it.kind);
+    if (want.rfind("mesh:", 0) == 0) want = want.substr(5);
+    for (const Kind& k : Kinds()) {
+        const std::string l = Lower(k.mesh.empty() ? k.id : k.mesh);
+        if (!want.empty() && (l.find(want) != std::string::npos || want.find(l) != std::string::npos))
+            return "there is no kind '" + it.kind + "' (did you mean " + k.id + "?)";
+    }
+    return "there is no kind '" + it.kind + "'";
+}
+
+GameObject* MakeShape(Scene& scene, const std::string& mesh, const std::string& name, bool collider) {
+    const Kind* k = FindKind(mesh);
+    if (!k || k->mesh.empty()) return nullptr;
+    GameObject* go = scene.CreateGameObject(name.empty() ? k->mesh : name);
+    if (!go) return nullptr;
+    auto* mr = go->AddComponent<MeshRenderer>();
+    mr->mesh = Mesh::FromName(k->mesh);
+    mr->color = Color::FromBytes(200, 200, 205);   // the editor's neutral grey for a new shape
+    if (collider && !go->GetComponent<Collider3D>()) {
+        auto* bc = go->AddComponent<BoxCollider3D>();
+        bc->autoFit = true;
+        FitColliders(go);
+    }
+    return go;
+}
+
+bool SnapToGround(Scene& scene, GameObject& go, float lift) {
+    if (!go.transform || !std::isfinite(lift)) return false;
+    const Bounds b = ObjectBounds(go);
+    const Vec3 p = go.transform->Position();
+    const float cx = b.IsEmpty() ? p.x : b.center.x, cz = b.IsEmpty() ? p.z : b.center.z;
+    const float bottom = b.IsEmpty() ? p.y : b.Min().y;
+    const GroundHit g = GroundAt(scene, cx, cz, &go);
+    if (!g.hit) return false;
+    go.transform->SetPosition(Vec3{p.x, p.y + (g.height + lift - bottom), p.z});
+    return true;
+}
+
+PlaceResult Place(Scene& scene, const std::vector<PlaceItem>& items) {
+    PlaceResult out;
+    out.objects.reserve(items.size());
+    for (std::size_t i = 0; i < items.size(); ++i) {
+        const PlaceItem& it = items[i];
+        auto fail = [&](const std::string& why) {
+            out.objects.push_back(nullptr);
+            out.errors.push_back("item " + std::to_string(i) + ": " + why);
+        };
+        const std::string bad = CheckItem(it);
+        if (!bad.empty()) { fail(bad); continue; }
+        GameObject* go = nullptr;
+        if (EndsWith(it.kind, ".okayprefab")) {
+            std::string why;
+            go = SceneSerializer::InstantiateFromFile(scene, it.kind, &why);
+            if (!go) { fail(why.empty() ? "the prefab could not be read: " + it.kind : why); continue; }
+            if (!it.name.empty()) go->name = it.name;
+        } else {
+            const Kind& k = *FindKind(it.kind);
+            if (!k.mesh.empty()) {
+                go = MakeShape(scene, k.mesh, it.name, it.collider);
+            } else {
+                go = scene.CreateGameObject(it.name.empty() ? k.label : it.name);
+                if (go && k.group == "Lights") {
+                    auto* l = go->AddComponent<Light>();
+                    l->type = k.id == "light:point" ? Light::Type::Point : k.id == "light:spot" ? Light::Type::Spot : Light::Type::Directional;
+                }
+            }
+            if (!go) { fail("the object could not be made"); continue; }
+        }
+        if (Transform* t = go->transform) {
+            if (it.parent && it.parent->transform) t->SetParent(it.parent->transform, false);
+            t->localScale = it.scale;
+            t->SetEulerAngles(it.rotation);
+            t->SetPosition(it.position);
+            if (auto* box = go->GetComponent<BoxCollider3D>(); box && box->autoFit) FitColliders(go);
+            if (it.onGround) {
+                // position.y is the lift above the ground here; with no ground under it the object stays at that height.
+                t->SetPosition(Vec3{it.position.x, 0.0f, it.position.z});
+                if (!SnapToGround(scene, *go, it.position.y)) {
+                    const Bounds b = ObjectBounds(*go);
+                    const float bottom = b.IsEmpty() ? 0.0f : b.Min().y;
+                    t->SetPosition(Vec3{it.position.x, it.position.y - bottom, it.position.z});
+                }
+            }
+        }
+        if (it.hasColor) {
+            if (auto* mr = go->GetComponent<MeshRenderer>()) mr->color = it.color;
+            else if (auto* l = go->GetComponent<Light>()) l->color = it.color;
+        }
+        out.objects.push_back(go);
+    }
+    return out;
+}
+
+// ---- Checking ----------------------------------------------------------------------------------------------------------
+
+const char* ProblemName(Problem p) {
+    switch (p) {
+        case Problem::Floating: return "floating";
+        case Problem::Sunk: return "sunk";
+        case Problem::Overlap: return "overlap";
+        case Problem::SteepSlope: return "steep_slope";
+        case Problem::UnderWater: return "under_water";
+        case Problem::NoGround: return "no_ground";
+        case Problem::FarAway: return "far_away";
+    }
+    return "floating";
+}
+
+CheckReport Check(Scene& scene, const CheckOptions& opt) {
+    CheckReport rep;
+    const GameObject* under = opt.under.empty() ? nullptr : FindRef(scene, opt.under);
+    if (!opt.under.empty() && !under) return rep;
+    struct Thing { GameObject* go; Bounds box; bool ground; bool structure; };
+    std::vector<Thing> things;
+    for (GameObject* g : Things(scene, nullptr)) {
+        Thing t{g, ObjectBounds(*g), false, false};
+        if (t.box.IsEmpty()) continue;
+        const Vec3 size = t.box.Size();
+        // The ground itself: a terrain, water, or anything wide and flat (a floor, a road) is stood on, not checked.
+        t.ground = g->GetComponent<Terrain>() || g->GetComponent<Water>() || (size.y < 0.6f && size.x + size.z > 6.0f) || (size.x > 40.0f && size.z > 40.0f);
+        const std::string kind = KindOf(*g);
+        for (const ShapeEntry& e : kStructures) if (kind == e.mesh) t.structure = true;
+        if (size.x * size.z > 12.0f && size.y > 2.0f) t.structure = true;   // anything house-sized
+        things.push_back(t);
+    }
+    auto add = [&](Issue i) {
+        ++rep.counts[(int)i.problem];
+        if (rep.issues.size() < opt.maxIssues) rep.issues.push_back(std::move(i));
+    };
+    const bool haveGround = std::any_of(things.begin(), things.end(), [](const Thing& t) { return t.ground; });
+    for (const Thing& t : things) {
+        if (t.ground) continue;
+        if (under && !IsUnder(*t.go, *under)) continue;
+        ++rep.checked;
+        const std::string name = "'" + t.go->name + "'";
+        if (!Finite(t.box.center) || t.box.center.Magnitude() > opt.farAway) {
+            add({Problem::FarAway, t.go, nullptr, t.box.center.Magnitude(), false, name + " is " + Num(t.box.center.Magnitude(), 0) + " m from the origin."});
+            continue;
+        }
+        const float bottom = t.box.Min().y, height = t.box.Size().y;
+        const GroundHit g = GroundAt(scene, t.box.center.x, t.box.center.z, t.go);
+        if (!g.hit) {
+            if (haveGround) add({Problem::NoGround, t.go, nullptr, 0.0f, false, name + " has no ground under it (it is past the edge of the terrain or floor)."});
+        } else {
+            const float gap = bottom - g.height;
+            if (gap > opt.floatTolerance) {
+                add({Problem::Floating, t.go, g.object, gap, true, name + " floats " + Num(gap) + " m above the ground."});
+            } else if (-gap > opt.sinkTolerance && -gap > height * 0.25f) {
+                add({Problem::Sunk, t.go, g.object, -gap, true, name + " is sunk " + Num(-gap) + " m into the ground."});
+            }
+            if (t.structure && g.slopeDegrees > opt.maxSlopeDegrees)
+                add({Problem::SteepSlope, t.go, g.object, g.slopeDegrees, false, name + " stands on a " + Num(g.slopeDegrees, 0) + " degree slope: move it to flatter ground or flatten the ground under it."});
+            if (g.underWater && g.waterHeight - bottom > 0.3f)
+                add({Problem::UnderWater, t.go, nullptr, g.waterHeight - bottom, false, name + " stands " + Num(g.waterHeight - bottom) + " m under water: move it to dry ground."});
+        }
+    }
+    // Overlaps: every pair once, sorted along x so far-apart things are never compared.
+    std::vector<const Thing*> solid;
+    for (const Thing& t : things) if (!t.ground) solid.push_back(&t);
+    std::sort(solid.begin(), solid.end(), [](const Thing* a, const Thing* b) { return a->box.Min().x < b->box.Min().x; });
+    for (std::size_t i = 0; i < solid.size(); ++i) {
+        const Thing& a = *solid[i];
+        for (std::size_t k = i + 1; k < solid.size(); ++k) {
+            const Thing& b = *solid[k];
+            if (b.box.Min().x > a.box.Max().x) break;
+            if (under && !IsUnder(*a.go, *under) && !IsUnder(*b.go, *under)) continue;
+            const float depth = OverlapDepth(a.box, b.box);
+            const Vec3 sa = a.box.Size(), sb = b.box.Size();
+            const float smaller = std::min(std::min(sa.x, std::min(sa.y, sa.z)), std::min(sb.x, std::min(sb.y, sb.z)));
+            if (depth <= opt.overlapTolerance || depth < smaller * 0.25f) continue;
+            add({Problem::Overlap, a.go, b.go, depth, false, "'" + a.go->name + "' and '" + b.go->name + "' are " + Num(depth) + " m inside each other: move one of them."});
+        }
+    }
+    return rep;
+}
+
+int Fix(Scene& scene, const CheckReport& report) {
+    int moved = 0;
+    std::vector<GameObject*> done;
+    for (const Issue& i : report.issues) {
+        if (!i.fixable || !Live(i.object) || std::find(done.begin(), done.end(), i.object) != done.end()) continue;
+        done.push_back(i.object);
+        if (SnapToGround(scene, *i.object)) ++moved;
+    }
+    return moved;
+}
+
+// ---- Views -------------------------------------------------------------------------------------------------------------
+
+bool ViewAngles(const std::string& preset, float& yaw, float& pitch) {
+    const std::string p = Lower(preset);
+    if (p == "top") { yaw = 0.0f; pitch = 89.0f; return true; }
+    if (p == "front") { yaw = 0.0f; pitch = 10.0f; return true; }
+    if (p == "back") { yaw = 180.0f; pitch = 10.0f; return true; }
+    if (p == "left") { yaw = -90.0f; pitch = 10.0f; return true; }
+    if (p == "right") { yaw = 90.0f; pitch = 10.0f; return true; }
+    if (p == "corner" || p.empty()) { yaw = 45.0f; pitch = 35.0f; return true; }
+    if (p == "low") { yaw = 30.0f; pitch = 8.0f; return true; }
+    return false;
+}
+
+View FrameBox(const Bounds& box, float yaw, float pitch, float fovDegrees, float aspect) {
+    View v;
+    if (!std::isfinite(yaw)) yaw = 45.0f;
+    if (!std::isfinite(pitch)) pitch = 35.0f;
+    pitch = std::min(89.0f, std::max(-89.0f, pitch));
+    if (!(fovDegrees >= 5.0f && fovDegrees <= 150.0f)) fovDegrees = 60.0f;
+    if (!(aspect > 0.05f && aspect < 20.0f)) aspect = 16.0f / 9.0f;
+    const Vec3 c = box.IsEmpty() || !Finite(box.center) ? Vec3{0, 0, 0} : box.center;
+    float radius = box.IsEmpty() ? 5.0f : box.extents.Magnitude();
+    if (!(radius > 0.25f)) radius = 0.25f;
+    if (!(radius < 1.0e6f)) radius = 1.0e6f;
+    // The sphere around the box must fit the narrower of the two fields of view.
+    const float vHalf = fovDegrees * 0.5f * Mathf::Deg2Rad;
+    const float hHalf = std::atan(std::tan(vHalf) * aspect);
+    const float dist = radius / std::sin(std::min(vHalf, hHalf)) * 1.05f;
+    const float yr = yaw * Mathf::Deg2Rad, pr = pitch * Mathf::Deg2Rad;
+    const Vec3 dir{std::cos(pr) * std::sin(yr), std::sin(pr), std::cos(pr) * std::cos(yr)};   // the Scene view's own orbit convention
+    v.target = c;
+    v.eye = c + dir * dist;
+    v.distance = dist;
+    v.yawDegrees = yaw;
+    v.pitchDegrees = pitch;
+    return v;
+}
+
+View ViewFromEye(const Vec3& eye, const Vec3& target) {
+    View v;
+    v.eye = eye;
+    v.target = target;
+    const Vec3 d = eye - target;
+    const float len = d.Magnitude();
+    v.distance = len;
+    if (len > 1e-5f && std::isfinite(len)) {
+        v.pitchDegrees = std::asin(std::min(1.0f, std::max(-1.0f, d.y / len))) * Mathf::Rad2Deg;
+        v.yawDegrees = std::atan2(d.x, d.z) * Mathf::Rad2Deg;
+    }
+    return v;
+}
+
+}  // namespace okay::world

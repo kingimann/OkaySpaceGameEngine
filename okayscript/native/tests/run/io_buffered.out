@@ -1,0 +1,20 @@
+278913
+[windows] 7
+[] 0
+long line of 70000 bytes, ends with fgh
+[cr only<CR>last] 12
+20004
+188890
+true
+false
+5
+line 
+100000
+178908
+0
+278913
+ReadLine after Close: not an open file
+appended
+out 0 out 1 out 2 (one write)
+OpenReader missing: no such file or folder
+false

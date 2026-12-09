@@ -154,6 +154,8 @@ public:
         bool contactHistory = false;          ///< the contact shadows were blended with last frame's (their own history)
         std::uint32_t distanceDraws = 0;      ///< draws of the distance passes (DrawLinearDepth; instanced groups count once)
         std::uint32_t distanceInstancedDraws = 0;   ///< of those: draws of several copies of one mesh at once
+        std::uint32_t motionDraws = 0;        ///< draws of the motion, surface and reflection-weight passes (DrawMotion; instanced groups count once)
+        std::uint32_t motionInstancedDraws = 0;     ///< of those: draws of several copies of one mesh at once
         bool sky = false;                  ///< the sky pass ran
         bool atmosphere = false;           ///< the physical atmosphere drew the sky (Sky.hpp; the Procedural mode)
         bool clouds = false;               ///< the volumetric clouds were drawn (and cast their shadow)
@@ -593,6 +595,9 @@ private:
     bool m_distanceEarly = false;
     int m_fdw = 0, m_fdh = 0;
     PassProgram m_motionProg[3], m_motionSkinProg[3];   // motion.okayshader MODE 0 / 1 / 2, plain and SKINNED
+    PassProgram m_motionInstProg[3];                    // ... and INSTANCED (Caps::instancing)
+    std::vector<std::uint8_t> m_motionDone;             // DrawMotion, per item: 0 not asked, 1 did not move, 2 moved
+    std::vector<Mat4> m_motionPrev;                     // ... its world now -> world last frame
     PassProgram m_motionDeformProg;                     // MODE 0 with DEFORMED: CPU-deformed meshes' own motion
     bool DrawDeformedMotion(std::uint16_t view, const visibility::Item& it, const Mat4& jitDevice, const Mat4& vp, const Mat4& prevVp,
                             const Vec3& eye, bool water = false);
@@ -630,6 +635,10 @@ private:
     ProgramHandle m_prog, m_shadowProg;
     ProgramHandle m_instProg, m_instShadowProg;   // the INSTANCED variants (Caps::instancing); invalid: one draw per object
     std::vector<float> m_instScratch;
+    /// meshhash::MeshSample of a mesh, once a frame (SampleOf).
+    struct MeshFrameSample { const void* vp = nullptr; std::size_t vn = 0; const void* tp = nullptr; std::size_t tn = 0; std::uint64_t frame = 0, hash = 0; };
+    mutable std::unordered_map<const Mesh*, MeshFrameSample> m_frameSamples;
+    std::uint64_t SampleOf(const Mesh& mesh) const;
     std::vector<const MeshEntry*> m_runEntries;                 // the colour pass's current run, per item
     std::vector<std::pair<const MeshEntry*, std::vector<std::uint32_t>>> m_runGroups;   // ... grouped by mesh
     std::vector<std::uint8_t> m_drawn;                          // items already drawn this frame (instanced)
@@ -813,11 +822,15 @@ private:
     /// `seeThrough`: the see-through items instead of the opaque ones.
     /// `draws`, `instancedDraws`: the counters it adds to (null: Stats::rtDraws, rtInstancedDraws); `byShininess`: copies
     /// with another shininess are another group (the reflection pass's roughness is per draw; the distances need no such split).
+    /// `groupKey` (optional): fills the values `set` gives an item besides its matrix; copies share a draw only when
+    /// theirs are equal, and an item it returns false for draws alone (the motion passes).
+    using PassKey = std::array<float, 8>;
     void DrawOpaqueItems(std::uint16_t view, PassProgram& prog, PassProgram& skinProg,
                          const std::function<bool(const visibility::Item&)>& pick,
                          const std::function<void(PassProgram&, const visibility::Item&)>& set,
                          PassProgram* instProg = nullptr, bool seeThrough = false, std::uint32_t* draws = nullptr,
-                         std::uint32_t* instancedDraws = nullptr, bool byShininess = true);
+                         std::uint32_t* instancedDraws = nullptr, bool byShininess = true,
+                         const std::function<bool(const visibility::Item&, PassKey&)>* groupKey = nullptr);
     /// The reflection atlas's tile of a base-colour picture (u, v, width, height; width 0: none), made on first use.
     void RayAtlasTile(const std::string& name, float tile[4]);
     /// Pick the spot / point lights whose shadows are traced this frame (from the shadow plan's lights with tiles).

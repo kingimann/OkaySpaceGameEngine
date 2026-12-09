@@ -1,0 +1,11 @@
+section: OkayScript
+roadmap: OkayScript native standard library: buffered files, seek, environment changes, a thread pool and more thread tools
+---
+- OkayScript (native compiler, test builds): okay.io reads and writes
+  files and the console through a buffer, a line or a count at a time.
+- Files can be read and written at any position (Seek, ReadAt, WriteAt),
+  a program can change its environment variables, and a started program
+  can run in a folder you choose (RunIn).
+- OkayScript threads: Once, WaitGroup, Condition, read-write locks
+  (RwLock), waits with a time limit (LockFor, WaitFor), and thread.Pool,
+  a fixed set of worker threads for Gather and Each.

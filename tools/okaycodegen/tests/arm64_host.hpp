@@ -193,6 +193,8 @@ inline bool hostCalls(Machine& m, void* context) {
         break;
     }
     case 62: r = result(lseek(static_cast<int>(fd), static_cast<off_t>(a1), static_cast<int>(a2))); break;
+    case 67: r = result(pread(static_cast<int>(fd), mem(m, a1, a2), a2, static_cast<off_t>(a3))); break;
+    case 68: r = result(pwrite(static_cast<int>(fd), mem(m, a1, a2), a2, static_cast<off_t>(a3))); break;
     case 56: r = result(syscall(SYS_openat, dirfd, text(m, a1).c_str(), hostFlags(a2), a3)); break;
     case 57: r = result(close(static_cast<int>(fd))); break;
     case 23: r = result(dup(static_cast<int>(fd))); break;

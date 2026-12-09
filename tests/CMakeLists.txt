@@ -1312,6 +1312,12 @@ if(NOT MSVC)
     target_compile_options(bench_frame PRIVATE -g)   # line numbers for callgrind / perf; no effect on speed
 endif()
 add_test(NAME bench_frame_smoke COMMAND bench_frame --scale 0.05 --frames 3 --warmup 1)
+# OkayRenderer's frame of the island scene (tests/island_scene.hpp): draws per frame and CPU ms, on the Noop device or
+# OpenGL (docs/engine/perf_log.md). NOT a test: run `bench_okr_frame` by hand; the smoke run only shows it still works.
+add_executable(bench_okr_frame bench_okr_frame.cpp)
+target_link_libraries(bench_okr_frame PRIVATE okay::engine)
+add_test(NAME bench_okr_frame_smoke COMMAND bench_okr_frame --trees 30 --frames 2 --warmup 2 --size 160x90)
+set_tests_properties(bench_okr_frame_smoke PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
 # okay-render-bench (tools/render_bench, docs/rendering/benchmarks.md): the same fixed scenes, frames, camera path and size on
 # any renderer (--renderer software | gl | d3d11 | d3d12, and OkayRenderer once its adapter is added); writes results.json
 # (FPS, CPU / GPU frame ms, first frame, shader builds, memory, draw calls, state changes) and a picture per scene.

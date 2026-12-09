@@ -1,0 +1,3 @@
+panic: Pick from an empty slice
+  at okay.random.Rng.Pick<int> (okay/random.okay:115:13)
+  at main (panic/random_pick_empty.okay:7:13)

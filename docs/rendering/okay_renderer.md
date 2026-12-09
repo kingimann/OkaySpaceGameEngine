@@ -1902,6 +1902,98 @@ aperture's straight blades making spikes at right angles to them; interleaved gr
 halo's reads. Our own code and formulation; no other project's code read. The look (a star of six spikes, a row of
 tinted discs) resembles what photographs and many games show; nothing was taken from a particular product.
 
+## Frame cost of a built map (branch `claude/scene-fps`, 2026-12-09)
+
+The owner's report: the editor's Scene view (about 1072 x 473) showed 28 frames a second on a low-poly island of 447
+objects in Edit mode, 60 with 7 objects, and "the fog makes the editor really slow too". Measured with
+`tests/bench_okr_frame.cpp` on the fixed scene `tests/island_scene.hpp` (446 mesh objects: 64 ground tiles, 50 road and
+river pieces, 300 trees of three kinds, 24 rocks, 8 houses, a 300 unit sea, a sun). **Nothing here was measured on
+Windows or on a graphics card.** Two kinds of numbers: the Noop device (every call accepted, nothing drawn: draws per
+frame and the renderer's own CPU time) and OpenGL on Mesa llvmpipe (a CPU rasterizer: its "GPU" times are the shader
+work done on the CPU, a rough guide to what costs most, and they move by 20 % or more from run to run on this shared
+machine).
+
+**What a frame cost before (still camera, no quality level chosen, which is how the editor started):**
+
+| | objects | device draws | of those, distance and motion passes | renderer CPU ms (Noop, 1072 x 473) | frame ms (llvmpipe, 536 x 236) |
+|---|---|---|---|---|---|
+| island without the trees | 146 | 430 | 420 | 0.98 | 98 |
+| island | 446 | 1,210 | 1,191 | 3.99 | 276 |
+| island + sea | 446 | 1,613 | 1,588 | 4.14 | 342 |
+| island + fog | 446 | 1,611 | 1,588 | 4.61 | 293 |
+| island + sea + fog | 446 | 1,617 | 1,588 | 4.61 | 354 |
+
+The causes, largest first (llvmpipe, same run unless said):
+
+1. **Ray tracing was on.** With no level chosen the editor drew every feature (rule 17), ray tracing included: the sun's
+   shadow and the ambient occlusion are rays per pixel through the scene's tree in a fragment program. Island: 276 ms
+   traced against 115 ms with `OKAY_RAYTRACING=0`; without the trees 98 against 51. In a later run the traced view alone
+   was 239 of 363 ms. Its cost grows with the object count (65 ms at 146 objects, 205 to 239 ms at 446). No quality
+   level has it except Ultra.
+2. **The colour pass.** 40 ms without the trees, 90 to 120 ms with them (no ray tracing): every tree pixel that a later
+   draw covers was shaded in full first. Not changed here (below, "not done").
+3. **The sea.** About +28 ms a frame (115 to 143); its two views (the water surface, the copy it refracts) were 37 ms.
+4. **Fog.** +22 ms (115 to 137) at the shipped switches, +24 ms at High, +3 ms at Medium (the froxel fog is off there:
+   lit's own fog formula). Its parts: a full-size distance pass over every object (397 draws), the froxel passes and
+   the apply pass (about 19 ms together). In a traced frame the fog also has the sun's cascades drawn for itself.
+5. **The distance and motion passes drew one object per draw.** TAA, SSR and detailed corner shading each need a pass
+   over every visible object (motion, surface, reflection weight), the water and the fog a distance pass: four passes
+   of 397 draws each beside a colour pass of 16 draws.
+6. **The renderer's own CPU time per object.** A profile (callgrind, Noop): `meshhash::MeshSample` was 43 % of the
+   frame (every mesh's vertices hashed again in every pass and every shadow view), `visibility::Build` 14 % (a third of
+   it reading every vertex for a box), the shadow plan's scene bounds 6 % (the same), GPU caster culling 9 % (run every
+   frame, also when every cascade was kept).
+
+**What changed:**
+
+- `DrawMotion` goes through `DrawOpaqueItems`, which groups copies of one static mesh into one instanced draw (`motion`
+  got INSTANCED variants, in the precompile list). Motion pass: only objects that did not move since the view's last
+  frame (the same matrix, bit for bit) share a draw; surface pass: equal roughness; reflection-weight pass: equal
+  material values (`groupKey`). A moved object draws alone with its own last-frame matrix. A Decal's cut mesh is no
+  longer drawn in these passes (the colour pass never drew it). The distance pass (`DrawLinearDepth`) was instanced the
+  same way by round 7 on main while this branch was open (the same change, made twice; main's is the one kept).
+- `SceneRenderer::SampleOf`: a mesh's sample hash once a frame.
+- `MeshLocalBox` (Culling.hpp, the cache `MeshLocalSphere` already had): `visibility::Build`'s boxes and
+  `ShadowSceneBounds` no longer read every vertex each frame. The cache now also works its bounds out again on every
+  64th lookup, so a vertex moved in place that its three probes miss is right a few frames later (before: never, for
+  the sphere the frustum test uses).
+- GPU caster culling is prepared only when a cascade is drawn.
+- The editor starts at this PC's automatic quality level for the run when no level was chosen (below).
+
+**After (same scene, same machine):**
+
+| | device draws | distance and motion passes | renderer CPU ms (Noop) |
+|---|---|---|---|
+| island without the trees | 22 | 12 | 0.79 |
+| island | 46 | 27 | 1.93 |
+| island + sea | 58 | 33 | 2.06 |
+| island + fog | 56 | 33 | 2.16 |
+| island + sea + fog | 62 | 33 | 2.17 |
+| island + sea + fog, camera moving (cascades drawn) | 78 (before 1,625) | 33 | 2.50 (before 5.15) |
+| island + sea at Medium | 35 (before 817) | 12 | 1.96 (before 3.72) |
+
+Measured again after main's rounds 6 and 7 were merged in (round 7 adds a distance pass for contact shadows): island
+54 draws and 1.92 ms, island + sea 61 and 2.25 ms, island + sea + fog 65 and 2.32 ms, the same with the camera moving
+81 and 2.27 ms, island + sea at Medium 36 and 1.82 ms. (No "before" exists for that merged state.)
+
+The profile's frame went from 25.5 to 13.8 million instructions. On llvmpipe the frame times did not change beyond
+the noise: there the pixels cost, not the draws. What fewer draws save in Direct3D 11's driver is **not measured**.
+
+**The quality level decides most of the frame** (llvmpipe, before the changes, one run): island 276 ms with nothing
+chosen, 133 ms at High, 84 ms at Medium; island + sea + fog 354, 175 and 106 ms. So the editor no longer starts at
+"every feature on": with no level chosen it applies this PC's automatic level for the run (`hwstartup::Resolved()`,
+`DisplaySettings::SetQualityForThisRun`; what a built game picks on its first run), says so in the Console, and Lighting
+> Graphics features shows "(automatic for this PC)". Nothing is saved; a saved or picked level or switch replaces it;
+Ultra is still every feature. This is the owner's to reverse (rule 17 against the frame rate): it is one commit.
+No editor was built here: the two files pass `-fsyntax-only` with g++ and with the MinGW compiler, and the change was
+**never run**.
+
+**Not done:** the colour pass's overdraw (a depth-only pass before it, or drawing the instanced groups nearest first;
+needs a GPU to check that the two programs' depths agree); ray tracing's own speed; the froxel passes and the sea's two
+views; presenting the editor's views without the read-back (`OKAY_RENDERER_DIRECT=1`, a trial); the editor's own panels
+(Hierarchy, Inspector, diagnostics) were read, not measured: the scene fingerprint for the Problems list walks every
+object and component each frame in Edit mode.
+
 ## Next: the plan after stage 3 (item 6)
 
 In this order, each behind a switch that is off until it matches the pictures, then on by default:

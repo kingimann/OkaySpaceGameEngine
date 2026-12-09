@@ -6,6 +6,7 @@
 // (shared/UserReports.hpp: the reports table) and okay::BlockList (the blocks table). Nothing here is a second copy of them:
 // this file only carries their answers across and keeps the people you blocked out of every list. Requests go through the
 // account's transport (okay_account_set_http). Our own code.
+#include <cstdint>
 #include "AccountState.hpp"
 
 #include "ChatSeen.hpp"       // shared/: which messages were read (chat_seen_<account>.cfg)
@@ -171,7 +172,7 @@ bool WriteStars(const okay_account* a, const std::vector<okay::capi::StarRow>& r
 }
 
 /// "d:<id>" / "g:<id>" into its parts; false for anything else.
-bool ParseKey(const char* key, bool& group, std::string& peer, long& groupId) {
+bool ParseKey(const char* key, bool& group, std::string& peer, std::int64_t& groupId) {
     if (!key) return false;
     const std::string k = key;
     if (k.size() < 3 || k[1] != ':') return false;
@@ -179,7 +180,7 @@ bool ParseKey(const char* key, bool& group, std::string& peer, long& groupId) {
     if (k[0] == 'g') {
         group = true;
         char* end = nullptr;
-        groupId = std::strtol(k.c_str() + 2, &end, 10);
+        groupId = std::strtoll(k.c_str() + 2, &end, 10);
         return end && *end == 0 && groupId > 0;
     }
     return false;
@@ -270,9 +271,9 @@ void Decorate(okay_account* a, bool group, const std::string& peer) {
     const std::string me = MyId(a);
     std::map<long long, const MessageRow*> byId;
     for (const MessageRow& r : a->chatMessages) byId[r.id] = &r;
-    std::vector<long> ids;
+    std::vector<std::int64_t> ids;
     for (MessageRow& r : a->chatMessages) {
-        ids.push_back((long)r.id);
+        ids.push_back((std::int64_t)r.id);
         r.replySender.clear(); r.replyBody.clear();
         const auto q = r.replyTo > 0 ? byId.find(r.replyTo) : byId.end();
         if (q != byId.end()) { r.replySender = q->second->mine ? "You" : q->second->sender; r.replyBody = QuoteOf(*q->second); }
@@ -331,7 +332,7 @@ void Decorate(okay_account* a, bool group, const std::string& peer) {
 
 /// One page of the open conversation as rows: up to `limit` messages before `beforeId` (0 = the newest), oldest first, the
 /// people I blocked left out of a group.
-std::vector<MessageRow> ReadPage(okay_account* a, bool group, const std::string& peer, long gid, long beforeId, int limit,
+std::vector<MessageRow> ReadPage(okay_account* a, bool group, const std::string& peer, std::int64_t gid, std::int64_t beforeId, int limit,
                                  bool* hasMore, const std::string& title) {
     okay::Messages m(*a->svc);
     const std::string me = MyId(a);
@@ -369,13 +370,13 @@ std::string OpenTitle(okay_account* a, bool group, const std::string& peer) {
 }
 
 /// Mark the open conversation seen up to `newest`: the launcher's marks file and the server's read mark.
-void MarkSeen(okay_account* a, bool group, const std::string& peer, long gid, long long newest) {
+void MarkSeen(okay_account* a, bool group, const std::string& peer, std::int64_t gid, long long newest) {
     if (newest <= 0) return;
     okaychat::SeenMarks marks;
-    if (group) marks.group[gid] = (long)newest; else marks.dm[peer] = (long)newest;
+    if (group) marks.group[gid] = (std::int64_t)newest; else marks.dm[peer] = (std::int64_t)newest;
     okaychat::WriteSeen(ChatSeenFile(a), marks);   // folds in the file's own marks first (the newer id wins)
     okay::Messages m(*a->svc);
-    if (group) m.MarkGroupRead(gid, (long)newest); else m.MarkRead(peer, (long)newest);
+    if (group) m.MarkGroupRead(gid, (std::int64_t)newest); else m.MarkRead(peer, (std::int64_t)newest);
 }
 
 /// Read the newest page again and fold it into what is held (new messages, edits; a message of that page that is gone was
@@ -388,7 +389,7 @@ std::string Signature(const okay_account* a) {
     return s;
 }
 void Reload(okay_account* a) {
-    bool group = false; std::string peer; long gid = 0;
+    bool group = false; std::string peer; std::int64_t gid = 0;
     if (!ParseKey(a->openChat.c_str(), group, peer, gid)) return;
     bool more = false;
     std::vector<MessageRow> fresh = ReadPage(a, group, peer, gid, 0, 50, &more, OpenTitle(a, group, peer));
@@ -508,7 +509,7 @@ int okay_account_chats_refresh(okay_account* a) {
             r.owner = g.owner;
             r.mine = !me.empty() && g.owner == me ? 1 : 0;
             const auto seen = marks.group.find(g.id);
-            const long mark = std::max(g.lastRead, std::max(marks.floor, seen == marks.group.end() ? 0L : seen->second));
+            const std::int64_t mark = std::max<std::int64_t>(g.lastRead, std::max<std::int64_t>(marks.floor, seen == marks.group.end() ? 0 : seen->second));
             r.unread = g.lastId > mark && who != myName && !BlockedName(a, who) ? 1 : 0;
             a->chats.push_back(r);
         }
@@ -538,7 +539,7 @@ int okay_account_chat_unread(okay_account* a) { return a ? a->chatUnread : 0; }
 int okay_account_chat_set_flag(okay_account* a, const char* key, int flag, int on) {
     return Guard([&] {
         if (!a) return Fail(OKAY_ERR_ARGUMENT, "null account");
-        bool group = false; std::string peer; long gid = 0;
+        bool group = false; std::string peer; std::int64_t gid = 0;
         if (!ParseKey(key, group, peer, gid)) return Fail(OKAY_ERR_ARGUMENT, "not a conversation");
         if (flag != OKAY_CHAT_PINNED && flag != OKAY_CHAT_MUTED && flag != OKAY_CHAT_MARKED_UNREAD && flag != OKAY_CHAT_ARCHIVED)
             return Fail(OKAY_ERR_ARGUMENT, "no such mark");
@@ -562,7 +563,7 @@ int okay_account_chat_set_flag(okay_account* a, const char* key, int flag, int o
 int okay_account_chat_open(okay_account* a, const char* key) {
     return Guard([&] {
         if (!a) return Fail(OKAY_ERR_ARGUMENT, "null account");
-        bool group = false; std::string peer; long gid = 0;
+        bool group = false; std::string peer; std::int64_t gid = 0;
         if (!ParseKey(key, group, peer, gid)) return Fail(OKAY_ERR_ARGUMENT, "not a conversation");
         if (!a->svc->IsLoggedIn()) return a->Say(OKAY_ERR_REFUSED, "Sign in first.");
         ReadBlocks(a);
@@ -615,7 +616,7 @@ int okay_account_chat_pin(okay_account* a, int64_t id, int on) {
         MessageRow* r = HeldMessage(a, id);
         if (!r) return a->Say(OKAY_ERR_NOT_FOUND, "That message is not in this conversation.");
         okay::Messages m(*a->svc);
-        if (!m.Pin(ScopeOf(a), (long)id, on != 0)) {
+        if (!m.Pin(ScopeOf(a), (std::int64_t)id, on != 0)) {
             bool known = true;
             m.Pins(ScopeOf(a), &known);
             return a->Say(OKAY_ERR, known ? "The pin could not be saved. Check the connection and try again."
@@ -668,7 +669,7 @@ int okay_account_chat_edit_history(okay_account* a, int64_t id) {
         if (!a->svc->IsLoggedIn()) return a->Say(OKAY_ERR_REFUSED, "Sign in first.");
         if (!HeldMessage(a, id)) return a->Say(OKAY_ERR_NOT_FOUND, "That message is not in this conversation.");
         bool known = true;
-        const std::vector<okay::Messages::EditVersion> got = okay::Messages(*a->svc).EditHistory(ScopeOf(a), (long)id, &known);
+        const std::vector<okay::Messages::EditVersion> got = okay::Messages(*a->svc).EditHistory(ScopeOf(a), (std::int64_t)id, &known);
         for (const auto& v : got) a->editVersions.push_back({v.body, v.when});
         if (!known) { a->Say(OKAY_OK, "Earlier versions aren't kept on this server yet (docs/sql/chat_extras.sql)."); return 0; }
         a->Say(OKAY_OK, a->editVersions.empty() ? "No earlier versions were kept." : "");
@@ -716,7 +717,7 @@ int okay_account_chat_search_hit(okay_account* a, int index, okay_search_hit_inf
 int okay_account_chat_forward(okay_account* a, int64_t id, const char* to_key) {
     return Guard([&] {
         if (!a) return Fail(OKAY_ERR_ARGUMENT, "null account");
-        bool group = false; std::string peer; long gid = 0;
+        bool group = false; std::string peer; std::int64_t gid = 0;
         if (!ParseKey(to_key, group, peer, gid)) return Fail(OKAY_ERR_ARGUMENT, "not a conversation");
         if (!a->svc->IsLoggedIn()) return a->Say(OKAY_ERR_REFUSED, "Sign in first.");
         const MessageRow* r = HeldMessage(a, id);
@@ -734,7 +735,7 @@ int okay_account_chat_forward(okay_account* a, int64_t id, const char* to_key) {
 int okay_account_chat_older(okay_account* a) {
     return Guard([&] {
         if (!a) return Fail(OKAY_ERR_ARGUMENT, "null account");
-        bool group = false; std::string peer; long gid = 0;
+        bool group = false; std::string peer; std::int64_t gid = 0;
         if (!ParseKey(a->openChat.c_str(), group, peer, gid)) return Fail(OKAY_ERR_ARGUMENT, "no conversation is open");
         if (!a->svc->IsLoggedIn()) return a->Say(OKAY_ERR_REFUSED, "Sign in first.");
         if (!a->chatHasOlder) return (int)OKAY_OK;
@@ -766,7 +767,7 @@ int okay_account_chat_poll(okay_account* a) {
 int okay_account_chat_typing(okay_account* a) {
     return Guard([&] {
         if (!a) return Fail(OKAY_ERR_ARGUMENT, "null account");
-        bool group = false; std::string peer; long gid = 0;
+        bool group = false; std::string peer; std::int64_t gid = 0;
         if (!ParseKey(a->openChat.c_str(), group, peer, gid) || group) return Fail(OKAY_ERR_ARGUMENT, "not a direct chat");
         if (!a->svc->IsLoggedIn()) return a->Say(OKAY_ERR_REFUSED, "Sign in first.");
         return okay::Messages(*a->svc).SetTyping(peer) ? (int)OKAY_OK : (int)OKAY_ERR;
@@ -788,15 +789,15 @@ int okay_account_chat_edit(okay_account* a, int64_t id, const char* body) {
         if (text == r->raw) return a->Say(OKAY_OK, "");
         okay::Messages m(*a->svc);
         const std::string scope = ScopeOf(a);
-        m.RecordEdit(scope, (long)id, r->raw);   // the edit history (chat_extras.sql); a server without it keeps none
-        const bool ok = scope == "group" ? m.EditGroup((long)id, text) : m.Edit((long)id, text);
+        m.RecordEdit(scope, (std::int64_t)id, r->raw);   // the edit history (chat_extras.sql); a server without it keeps none
+        const bool ok = scope == "group" ? m.EditGroup((std::int64_t)id, text) : m.Edit((std::int64_t)id, text);
         if (!ok) {
             if (!okay::textfilter::Default().Allowed(text)) return a->Say(OKAY_ERR_REFUSED, okay::textfilter::RefusalText());
             return a->Say(OKAY_ERR, "The message could not be changed. Check the connection and try again.");
         }
         r->body = text; r->edited = 1;
         Classify(*r);
-        bool group = false; std::string peer; long gid = 0;
+        bool group = false; std::string peer; std::int64_t gid = 0;
         ParseKey(a->openChat.c_str(), group, peer, gid);
         Decorate(a, group, peer);
         return a->Say(OKAY_OK, "Edited.");
@@ -811,12 +812,12 @@ int okay_account_chat_delete(okay_account* a, int64_t id) {
         if (!r) return a->Say(OKAY_ERR_NOT_FOUND, "That message is not in this conversation.");
         if (!r->mine) return a->Say(OKAY_ERR_REFUSED, "Only your own messages can be deleted for everyone.");
         okay::Messages m(*a->svc);
-        const bool ok = ScopeOf(a) == "group" ? m.DeleteGroup((long)id) : m.Delete((long)id);
+        const bool ok = ScopeOf(a) == "group" ? m.DeleteGroup((std::int64_t)id) : m.Delete((std::int64_t)id);
         if (!ok) return a->Say(OKAY_ERR, "The message could not be deleted. Check the connection and try again.");
         a->chatMessages.erase(std::remove_if(a->chatMessages.begin(), a->chatMessages.end(),
                                              [&](const MessageRow& x) { return x.id == id; }),
                               a->chatMessages.end());
-        bool group = false; std::string peer; long gid = 0;
+        bool group = false; std::string peer; std::int64_t gid = 0;
         ParseKey(a->openChat.c_str(), group, peer, gid);
         Decorate(a, group, peer);
         return a->Say(OKAY_OK, "Deleted for everyone.");
@@ -832,9 +833,9 @@ int okay_account_chat_react(okay_account* a, int64_t id, const char* emoji, int 
         if (!a->svc->IsLoggedIn()) return a->Say(OKAY_ERR_REFUSED, "Sign in first.");
         if (!HeldMessage(a, id)) return a->Say(OKAY_ERR_NOT_FOUND, "That message is not in this conversation.");
         okay::Messages m(*a->svc);
-        const bool ok = ScopeOf(a) == "group" ? m.GroupReact((long)id, emoji, on != 0) : m.React((long)id, emoji, on != 0);
+        const bool ok = ScopeOf(a) == "group" ? m.GroupReact((std::int64_t)id, emoji, on != 0) : m.React((std::int64_t)id, emoji, on != 0);
         if (!ok) return a->Say(OKAY_ERR, "The reaction could not be saved. Check the connection and try again.");
-        bool group = false; std::string peer; long gid = 0;
+        bool group = false; std::string peer; std::int64_t gid = 0;
         ParseKey(a->openChat.c_str(), group, peer, gid);
         Decorate(a, group, peer);
         return a->Say(OKAY_OK, "");
@@ -846,14 +847,14 @@ int okay_account_chat_send(okay_account* a, const char* key, const char* body) {
 int okay_account_chat_reply(okay_account* a, const char* key, const char* body, int64_t reply_to) {
     return Guard([&] {
         if (!a) return Fail(OKAY_ERR_ARGUMENT, "null account");
-        bool group = false; std::string peer; long gid = 0;
+        bool group = false; std::string peer; std::int64_t gid = 0;
         if (!ParseKey(key, group, peer, gid)) return Fail(OKAY_ERR_ARGUMENT, "not a conversation");
         std::string text = body ? body : "";
         while (!text.empty() && (text.back() == ' ' || text.back() == '\n')) text.pop_back();
         if (text.empty()) return a->Say(OKAY_ERR_ARGUMENT, "Write a message first.");
         if (!a->svc->IsLoggedIn()) return a->Say(OKAY_ERR_REFUSED, "Sign in first.");
         okay::Messages m(*a->svc);
-        const long reply = reply_to > 0 ? (long)reply_to : 0;
+        const std::int64_t reply = reply_to > 0 ? (std::int64_t)reply_to : 0;
         // a client id makes a resend safe: the server keeps (sender, client id) once (docs/sql/chat_invites.sql)
         const bool ok = group ? m.SendGroup(gid, text, reply, okay::chat::MakeClientId()) : m.Send(peer, text, reply, okay::chat::MakeClientId());
         if (!ok) return a->Say(OKAY_ERR, m.LastSendError().empty() ? "The message could not be sent. Check the connection and try again." : m.LastSendError());
@@ -865,7 +866,7 @@ int okay_account_chat_reply(okay_account* a, const char* key, const char* body, 
 int okay_account_chat_send_file(okay_account* a, const char* key, const char* path) {
     return Guard([&] {
         if (!a) return Fail(OKAY_ERR_ARGUMENT, "null account");
-        bool group = false; std::string peer; long gid = 0;
+        bool group = false; std::string peer; std::int64_t gid = 0;
         if (!ParseKey(key, group, peer, gid)) return Fail(OKAY_ERR_ARGUMENT, "not a conversation");
         const std::string file = path ? path : "";
         std::error_code ec;
@@ -918,7 +919,7 @@ int okay_account_group_create(okay_account* a, const char* title, const int64_t*
                     std::find(uids.begin(), uids.end(), f.id) == uids.end())
                     uids.push_back(f.id);
         if (uids.empty()) return a->Say(OKAY_ERR_ARGUMENT, "Pick at least one friend.");
-        const long id = okay::Messages(*a->svc).CreateGroup(title ? title : "", uids);
+        const std::int64_t id = okay::Messages(*a->svc).CreateGroup(title ? title : "", uids);
         if (id <= 0) return a->Say(OKAY_ERR, "The group could not be made. Check the connection and try again.");
         const std::string key = "g:" + std::to_string(id);
         okay_account_chats_refresh(a);
@@ -932,7 +933,7 @@ int okay_account_group_members_refresh(okay_account* a, const char* key) {
         if (!a) return Fail(OKAY_ERR_ARGUMENT, "null account");
         const std::vector<MemberRow> keptMembers = a->members;
         a->members.clear();
-        bool group = false; std::string peer; long gid = 0;
+        bool group = false; std::string peer; std::int64_t gid = 0;
         if (!ParseKey(key, group, peer, gid) || !group) return Fail(OKAY_ERR_ARGUMENT, "not a group");
         if (!a->svc->IsLoggedIn()) return a->Say(OKAY_ERR_REFUSED, "Sign in first.");
         const okay::capi::ReadWatch watch(a);
@@ -969,7 +970,7 @@ int okay_account_group_member(okay_account* a, int index, okay_member_info* out)
 int okay_account_group_rename(okay_account* a, const char* key, const char* title) {
     return Guard([&] {
         if (!a) return Fail(OKAY_ERR_ARGUMENT, "null account");
-        bool group = false; std::string peer; long gid = 0;
+        bool group = false; std::string peer; std::int64_t gid = 0;
         if (!ParseKey(key, group, peer, gid) || !group) return Fail(OKAY_ERR_ARGUMENT, "not a group");
         std::string t = title ? title : "";
         while (!t.empty() && t.back() == ' ') t.pop_back();
@@ -988,7 +989,7 @@ int okay_account_group_rename(okay_account* a, const char* key, const char* titl
 int okay_account_group_add(okay_account* a, const char* key, int64_t friend_row) {
     return Guard([&] {
         if (!a) return Fail(OKAY_ERR_ARGUMENT, "null account");
-        bool group = false; std::string peer; long gid = 0;
+        bool group = false; std::string peer; std::int64_t gid = 0;
         if (!ParseKey(key, group, peer, gid) || !group) return Fail(OKAY_ERR_ARGUMENT, "not a group");
         if (!a->svc->IsLoggedIn()) return a->Say(OKAY_ERR_REFUSED, "Sign in first.");
         if (a->friends.empty()) a->ReadFriends();
@@ -1010,7 +1011,7 @@ int okay_account_group_add(okay_account* a, const char* key, int64_t friend_row)
 int okay_account_group_remove(okay_account* a, const char* key, const char* member_id) {
     return Guard([&] {
         if (!a || !member_id || !*member_id) return Fail(OKAY_ERR_ARGUMENT, "null account or member");
-        bool group = false; std::string peer; long gid = 0;
+        bool group = false; std::string peer; std::int64_t gid = 0;
         if (!ParseKey(key, group, peer, gid) || !group) return Fail(OKAY_ERR_ARGUMENT, "not a group");
         if (!a->svc->IsLoggedIn()) return a->Say(OKAY_ERR_REFUSED, "Sign in first.");
         if (member_id == MyId(a)) return a->Say(OKAY_ERR_ARGUMENT, "To go, leave the group instead.");
@@ -1026,7 +1027,7 @@ int okay_account_group_remove(okay_account* a, const char* key, const char* memb
 int okay_account_group_leave(okay_account* a, const char* key) {
     return Guard([&] {
         if (!a) return Fail(OKAY_ERR_ARGUMENT, "null account");
-        bool group = false; std::string peer; long gid = 0;
+        bool group = false; std::string peer; std::int64_t gid = 0;
         if (!ParseKey(key, group, peer, gid) || !group) return Fail(OKAY_ERR_ARGUMENT, "not a group");
         if (!a->svc->IsLoggedIn()) return a->Say(OKAY_ERR_REFUSED, "Sign in first.");
         if (!okay::Messages(*a->svc).LeaveGroup(gid)) return a->Say(OKAY_ERR, "You could not leave the group. Check the connection and try again.");

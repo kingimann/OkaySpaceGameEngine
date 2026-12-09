@@ -8,6 +8,7 @@
 // on a device without the download queue (a phone, a browser): it is fetched through the account's own transport into
 // <data>/downloads with the same ".okayasset" note the queue writes, so the editor's Files list reads it the same way.
 // Our own code, written from okay.h and the code it calls.
+#include <cstdint>
 #include "AccountState.hpp"
 
 #include "FileLock.hpp"     // shared/: launcher.cfg is rewritten under the launcher's lock
@@ -38,7 +39,7 @@ namespace okay::capi {
 /// the creators and one listing's reviews.
 struct MarketState {
     std::vector<okay::WorkshopItem> items;
-    std::map<long, std::pair<long, long>> ratings;   // id -> (sum of stars, count)
+    std::map<std::int64_t, std::pair<std::int64_t, std::int64_t>> ratings;   // id -> (sum of stars, count)
     bool loaded = false;
     std::string platform;                            // "" = this device
     std::vector<std::size_t> picked;                 // indexes into items
@@ -102,28 +103,28 @@ std::string GetNote(const okay::WorkshopItem& w, const std::string& platform) {
 }
 
 /// The ids saved for later: launcher.cfg's "wish=<id>" lines (the launcher's g_wishlist).
-std::vector<long> SavedIds(const okay_account* a) {
-    std::vector<long> ids;
+std::vector<std::int64_t> SavedIds(const okay_account* a) {
+    std::vector<std::int64_t> ids;
     std::istringstream in(okayfile::ReadAll(a->dir / "launcher.cfg"));
     std::string line;
     while (std::getline(in, line)) {
         if (line.rfind("wish=", 0) != 0) continue;
-        const long id = std::atol(line.c_str() + 5);
+        const std::int64_t id = std::atoll(line.c_str() + 5);
         if (id > 0 && std::find(ids.begin(), ids.end(), id) == ids.end()) ids.push_back(id);
     }
     return ids;
 }
 
 /// The listing ids already downloaded: the "id=" line of each "<file>.okayasset" note in <data>/downloads.
-std::set<long> GotIds(const okay_account* a) {
-    std::set<long> ids;
+std::set<std::int64_t> GotIds(const okay_account* a) {
+    std::set<std::int64_t> ids;
     std::error_code ec;
     for (fs::directory_iterator it(a->dir / "downloads", ec), end; !ec && it != end; it.increment(ec)) {
         if (it->path().extension() != ".okayasset") continue;
         std::istringstream in(okayfile::ReadAll(it->path()));
         std::string line;
         while (std::getline(in, line))
-            if (line.rfind("id=", 0) == 0 && std::atol(line.c_str() + 3) > 0) ids.insert(std::atol(line.c_str() + 3));
+            if (line.rfind("id=", 0) == 0 && std::atoll(line.c_str() + 3) > 0) ids.insert(std::atoll(line.c_str() + 3));
     }
     return ids;
 }
@@ -133,7 +134,7 @@ bool Mine(const okay_account* a, const okay::WorkshopItem& w) {
     const std::string me = Me(a);
     return (!me.empty() && w.author == me) || (!w.authorId.empty() && w.authorId == a->svc->UserId());
 }
-float Avg(const MarketState& m, long id) {
+float Avg(const MarketState& m, std::int64_t id) {
     auto it = m.ratings.find(id);
     return it != m.ratings.end() && it->second.second > 0 ? (float)it->second.first / (float)it->second.second : 0.0f;
 }
@@ -153,8 +154,8 @@ void Fill(okay_account* a, const okay::WorkshopItem& w, okay_market_item_info* o
     MarketState& m = Market(a);
     m.fileName = w.url.substr(w.url.find_last_of('/') == std::string::npos ? 0 : w.url.find_last_of('/') + 1);
     m.note = GetNote(w, PlatformOf(a));
-    const std::vector<long> saved = SavedIds(a);
-    const std::set<long> got = GotIds(a);
+    const std::vector<std::int64_t> saved = SavedIds(a);
+    const std::set<std::int64_t> got = GotIds(a);
     auto rt = m.ratings.find(w.id);
     *out = okay_market_item_info{};
     out->id = w.id;
@@ -179,7 +180,7 @@ void Fill(okay_account* a, const okay::WorkshopItem& w, okay_market_item_info* o
     out->get_note = m.note.c_str();
 }
 
-const okay::WorkshopItem* Find(okay_account* a, long id) {
+const okay::WorkshopItem* Find(okay_account* a, std::int64_t id) {
     for (const okay::WorkshopItem& w : Market(a).items)
         if (w.id == id && Shown(a, w)) return &w;
     return nullptr;
@@ -243,7 +244,7 @@ int okay_account_market_query(okay_account* a, int view, int kind, float min_rat
         q.kind = kind;
         q.minRating = min_rating;
         q.needle = okay::str::LowerAscii(search ? search : "");
-        const std::vector<long> saved = SavedIds(a);
+        const std::vector<std::int64_t> saved = SavedIds(a);
         m.picked.clear();
         for (std::size_t i = 0; i < m.items.size(); ++i) {
             const okay::WorkshopItem& w = m.items[i];
@@ -305,7 +306,7 @@ int okay_account_market_item(okay_account* a, int index, okay_market_item_info* 
 int okay_account_market_find(okay_account* a, int64_t id, okay_market_item_info* out) {
     return Guard([&] {
         if (!a || !out) return Fail(OKAY_ERR_ARGUMENT, "null account or out");
-        const okay::WorkshopItem* w = Find(a, (long)id);
+        const okay::WorkshopItem* w = Find(a, (std::int64_t)id);
         if (!w) return a->Say(OKAY_ERR_NOT_FOUND, "That listing is not on the Marketplace any more.");
         Fill(a, *w, out);
         return (int)OKAY_OK;
@@ -349,7 +350,7 @@ int okay_account_market_get(okay_account* a, int64_t id) {
     return Guard([&] {
         if (!a) return Fail(OKAY_ERR_ARGUMENT, "null account");
         if (!a->svc->IsLoggedIn()) return a->Say(OKAY_ERR_REFUSED, "Sign in to get things from the Marketplace.");
-        const okay::WorkshopItem* w = Find(a, (long)id);
+        const okay::WorkshopItem* w = Find(a, (std::int64_t)id);
         if (!w) return a->Say(OKAY_ERR_NOT_FOUND, "That listing is not on the Marketplace any more.");
         const std::string why = GetNote(*w, PlatformOf(a));
         if (!why.empty()) return a->Say(OKAY_ERR_REFUSED, why);
@@ -382,9 +383,9 @@ const char* okay_account_market_got_path(okay_account* a) { return a && a->marke
 int okay_account_market_remove(okay_account* a, int64_t id) {
     return Guard([&] {
         if (!a) return Fail(OKAY_ERR_ARGUMENT, "null account");
-        const okay::WorkshopItem* w = Find(a, (long)id);
+        const okay::WorkshopItem* w = Find(a, (std::int64_t)id);
         if (!w || !Mine(a, *w)) return a->Say(OKAY_ERR_REFUSED, "You can only take down your own listings.");
-        if (!okay::Workshop(*a->svc).Remove((long)id)) return a->Say(OKAY_ERR, "Couldn't take it down. Try again.");
+        if (!okay::Workshop(*a->svc).Remove((std::int64_t)id)) return a->Say(OKAY_ERR, "Couldn't take it down. Try again.");
         MarketState& m = Market(a);
         m.items.erase(std::remove_if(m.items.begin(), m.items.end(), [&](const okay::WorkshopItem& x) { return x.id == id; }), m.items.end());
         m.picked.clear();
@@ -479,7 +480,7 @@ int okay_account_market_reviews_refresh(okay_account* a, int64_t id) {
         MarketState& m = Market(a);
         if (!a->svc->IsLoggedIn()) { m.reviews.clear(); return a->Say(OKAY_ERR_REFUSED, "Sign in to read reviews."); }
         const okay::capi::ReadWatch watch(a);
-        std::vector<okay::WorkshopReview> got = okay::Workshop(*a->svc).Reviews((long)id);
+        std::vector<okay::WorkshopReview> got = okay::Workshop(*a->svc).Reviews((std::int64_t)id);
         if (watch.Failed()) return watch.Error();   // the reviews read before stay
         m.reviews.clear();
         for (okay::WorkshopReview& r : got)
@@ -510,7 +511,7 @@ int okay_account_market_review_send(okay_account* a, int64_t id, int stars, cons
         if (!a) return Fail(OKAY_ERR_ARGUMENT, "null account");
         okay::Workshop ws(*a->svc);
         std::string err;
-        if (!ws.SubmitReview((long)id, stars, body ? body : "", &err)) return a->Say(OKAY_ERR, err.empty() ? "Couldn't post your review." : err);
+        if (!ws.SubmitReview((std::int64_t)id, stars, body ? body : "", &err)) return a->Say(OKAY_ERR, err.empty() ? "Couldn't post your review." : err);
         Market(a).ratings = ws.Ratings();
         okay_account_market_reviews_refresh(a, id);
         return a->Say(OKAY_OK, "Review posted");
@@ -521,7 +522,7 @@ int okay_account_market_review_delete(okay_account* a, int64_t id) {
     return Guard([&] {
         if (!a) return Fail(OKAY_ERR_ARGUMENT, "null account");
         okay::Workshop ws(*a->svc);
-        if (!ws.RemoveMyReview((long)id)) return a->Say(OKAY_ERR, "Couldn't delete your review.");
+        if (!ws.RemoveMyReview((std::int64_t)id)) return a->Say(OKAY_ERR, "Couldn't delete your review.");
         Market(a).ratings = ws.Ratings();
         okay_account_market_reviews_refresh(a, id);
         return a->Say(OKAY_OK, "Your review was deleted");

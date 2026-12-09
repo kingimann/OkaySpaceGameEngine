@@ -9,6 +9,7 @@
 #include "okay/VisualScript/NodeGraph.hpp"
 #include "okay/VisualScript/NodeAliases.hpp"    // CanonicalNodeType: renamed blocks load as their current name
 #include "okay/VisualScript/QuickBlocks.hpp"
+#include "okay/VisualScript/VsArrange.hpp"
 #include "okay/VisualScript/VsApi.hpp"
 #include "okay/VisualScript/VsBuiltins.hpp"
 #include "okay/VisualScript/VsCustomNodes.hpp"
@@ -21,6 +22,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <functional>
 #include <fstream>
 #include <limits>
 #include <map>
@@ -382,15 +384,22 @@ public:
         const std::string old = vars[i].name;
         vars[i].name = name; dirty = true; m_declKey.clear();
         // Nodes naming the old variable follow the rename.
-        for (auto& n : nodes) {
-            if (n.arg != old) continue;
-            const std::string& t = n.type;
-            const bool obj = t == "GetVar" || t == "SetVar" || t == "AddVar" || t == "ToggleVar" || t == "HasVar" || t == "OnVarChanged";
-            const bool scn = t == "GetSceneVar" || t == "SetSceneVar" || t == "AddSceneVar" || t == "OnSceneVarChanged";
-            const bool glb = t == "GetGlobalVar" || t == "SetGlobalVar" || t == "AddGlobalVar" || t == "OnGlobalVarChanged";
-            if ((obj && vars[i].scope == "object") || (scn && vars[i].scope == "scene") || (glb && vars[i].scope == "global")) n.arg = name;
-        }
+        for (auto& n : nodes)
+            if (n.arg == old && VarBlockScope(n.type) == vars[i].scope) n.arg = name;
         return true;
+    }
+    /// The scope of the variable a block names in its text field ("object", "scene", "global"), "" for a block that names none.
+    /// A hand-kept list (renameVar follows it); tests/test_vs_types.cpp checks every type in it is a block.
+    static const char* VarBlockScope(const std::string& t) {
+        if (t == "GetVar" || t == "SetVar" || t == "AddVar" || t == "ToggleVar" || t == "HasVar" || t == "OnVarChanged") return "object";
+        if (t == "GetSceneVar" || t == "SetSceneVar" || t == "AddSceneVar" || t == "OnSceneVarChanged") return "scene";
+        if (t == "GetGlobalVar" || t == "SetGlobalVar" || t == "AddGlobalVar" || t == "OnGlobalVarChanged") return "global";
+        return "";
+    }
+    /// Every type VarBlockScope knows (for the test of the list).
+    static std::vector<std::string> VarBlockTypes() {
+        return {"GetVar", "SetVar", "AddVar", "ToggleVar", "HasVar", "OnVarChanged", "GetSceneVar", "SetSceneVar", "AddSceneVar",
+                "OnSceneVarChanged", "GetGlobalVar", "SetGlobalVar", "AddGlobalVar", "OnGlobalVarChanged"};
     }
     void removeVar(std::size_t i) { if (i < vars.size()) { vars.erase(vars.begin() + (long)i); dirty = true; m_declKey.clear(); } }
     bool declareStruct(const std::string& name, std::string* err = nullptr) {
@@ -777,6 +786,44 @@ inline std::vector<int> VsExecTargets(const VsEditGraph& g, int fromNode, int pi
     std::vector<int> out;
     for (const auto& l : g.execLinks) if (l.from == fromNode && l.pin == pin) out.push_back(l.to);
     return out;
+}
+
+// ---- Layout of blocks in a graph, with no drawing (OkayBuilder Stage 2: lifted out of the editor's Arrange command and its
+// "frame the selection") ----
+/// A block's size on the canvas in stored units; the caller measures it (the editor from what it drew).
+struct VsBlockSize { float w = 0, h = 0; };
+using VsBlockSizer = std::function<VsBlockSize(const VsEditNode&)>;
+/// Arrange blocks `ids` of `g` in columns by flow (VsAutoArrange), the wires between them deciding the columns; the group keeps
+/// its top-left corner. Fewer than two blocks: nothing moves. Returns the number of blocks placed.
+inline int VsArrangeBlocks(VsEditGraph& g, const std::set<int>& ids, const VsBlockSizer& size, float gapX = 60.0f, float gapY = 24.0f) {
+    std::vector<int> order; std::vector<float> xs, ys, ws, hs;
+    for (const auto& n : g.nodes) if (ids.count(n.id)) {
+        const VsBlockSize b = size(n);
+        order.push_back(n.id); xs.push_back(n.x); ys.push_back(n.y); ws.push_back(b.w); hs.push_back(b.h);
+    }
+    if (order.size() < 2) return 0;
+    std::vector<VsArrangeEdge> edges;
+    for (const auto& l : g.execLinks) if (ids.count(l.from) && ids.count(l.to)) edges.push_back({l.from, l.to});
+    for (const auto& l : g.dataLinks) if (ids.count(l.producer) && ids.count(l.consumer)) edges.push_back({l.producer, l.consumer});
+    const auto pos = VsAutoArrange(order, xs, ys, ws, hs, edges, gapX, gapY);
+    for (std::size_t i = 0; i < order.size(); ++i) if (VsEditNode* n = g.find(order[i])) { n->x = pos[i].first; n->y = pos[i].second; }
+    g.dirty = true;
+    return (int)order.size();
+}
+/// The comment frame around blocks `ids` with room for its title: each block taken as `blockW` x `blockH` (the editor's
+/// "frame the selection" sizes), 24 units of margin at the sides, 42 above and 22 below. `ok` false when no block is in `ids`.
+inline VsComment VsFrameAround(const VsEditGraph& g, const std::set<int>& ids, bool* ok = nullptr, float blockW = 230.0f, float blockH = 140.0f) {
+    VsComment c;
+    float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
+    bool any = false;
+    for (const auto& n : g.nodes) if (ids.count(n.id)) {
+        any = true;
+        x0 = std::min(x0, n.x); y0 = std::min(y0, n.y);
+        x1 = std::max(x1, n.x + blockW); y1 = std::max(y1, n.y + blockH);
+    }
+    if (ok) *ok = any;
+    if (any) { c.x = x0 - 24.0f; c.y = y0 - 42.0f; c.w = (x1 - x0) + 48.0f; c.h = (y1 - y0) + 64.0f; }
+    return c;
 }
 
 // ---- Checked edits (OkayBuilder Stage 2): the same edits as add / linkExec / linkData, but a call that would make a block or a wire

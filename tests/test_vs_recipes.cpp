@@ -1,6 +1,7 @@
 // One-click recipes: each is small (node and wire budgets), loads clean, uses plain words, and really works when
 // run in a headless scene (the object moves, jumps, scores, opens, follows, speaks, sounds, loses).
 #include "test_framework.hpp"
+#include "vs_test_helpers.hpp"
 #include "VisualScriptRecipes.hpp"
 #include "okay/Scene/SceneSerializer.hpp"
 #include "VisualScriptTemplates.hpp"
@@ -30,16 +31,12 @@ const VsRecipe& R(const char* name) {
     return VsRecipes()[0];
 }
 VisualScriptComponent* Attach(Scene& scene, const VsRecipe& r) {
-    auto* go = scene.CreateGameObject("Thing");
-    go->AddComponent<MeshRenderer>()->mesh = Mesh::Cube();
-    VsAddTemplateComponents(go, r.add);
-    auto* vs = go->AddComponent<VisualScriptComponent>();
-    std::string err;
-    CHECK(vs->LoadFromText(r.graph, &err));
-    if (!err.empty()) std::printf("  %s: %s\n", r.name, err.c_str());
-    return vs;
+    return okaytest::AttachVs(scene, "Thing", r.graph, [&](GameObject* go) {
+        go->AddComponent<MeshRenderer>()->mesh = Mesh::Cube();
+        VsAddTemplateComponents(go, r.add);
+    }, true, r.name);
 }
-void Keys(std::initializer_list<char> down) { Input::FeedKeys(std::vector<char>(down)); }
+using okaytest::Keys;
 } // namespace
 
 int main() {

@@ -6,6 +6,7 @@
 #include "okay/VisualScript/VsTypes.hpp"
 #include "okay/VisualScript/VsApi.hpp"
 #include "okay/VisualScript/VsEditGraph.hpp"   // the editable graph, with no editor code (OkayBuilder Stage 2)
+#include <algorithm>
 #include <cmath>
 #include <set>
 #include <cstdio>
@@ -778,6 +779,62 @@ entry OnStart 0
         // Required inputs come from the block table: Branch's Condition.
         CHECK(codes(br).count("input.required") == 1);
         CHECK(codes(br + "default 2 0 true\n").count("input.required") == 0);
+    }
+
+
+    // ---- Hand-kept lists checked against the block table (OkayBuilder Stage 2) ----
+    {
+        // Every event block in the table gets an entry name (VsEntryName's list), or the game never runs it.
+        std::vector<std::string> noEntry;
+        int events = 0;
+        for (const BlockInfo& b : BlockTable()) {
+            if (b.cat != CAT_EVENT || b.execIn || b.quick) continue;
+            ++events;
+            if (okay::vs::VsEntryName(b.type, "").empty()) noEntry.push_back(b.type);
+        }
+        for (const std::string& t : noEntry) std::printf("  event block %s has no entry name\n", t.c_str());
+        CHECK(events > 60);
+        CHECK(noEntry.empty());
+        // The variable blocks a rename follows: each is a block. Known gap, kept so it can only shrink: "ToggleVar" is no block
+        // (the toggle block is "Toggle", which names a saved value, not a declared variable).
+        std::vector<std::string> notBlocks;
+        for (const std::string& t : okay::vs::VsEditGraph::VarBlockTypes()) {
+            if (!FindBlock(t)) notBlocks.push_back(t);
+            CHECK(std::string(okay::vs::VsEditGraph::VarBlockScope(t)).size() > 0);
+        }
+        CHECK(notBlocks == std::vector<std::string>{"ToggleVar"});
+        CHECK(std::string(okay::vs::VsEditGraph::VarBlockScope("SetSceneVar")) == "scene");
+        CHECK(std::string(okay::vs::VsEditGraph::VarBlockScope("Print")).empty());
+        // A rename follows the blocks in its own scope only.
+        okay::vs::VsEditGraph g;
+        std::string err;
+        CHECK(g.declare("hp", "Number", "object", &err) && g.declare("hp", "Number", "scene", &err));
+        const int get = g.add("GetVar", 0, 0), scn = g.add("GetSceneVar", 0, 0), print = g.add("Print", 0, 0);
+        g.find(get)->arg = "hp"; g.find(scn)->arg = "hp"; g.find(print)->arg = "hp";
+        CHECK(g.renameVar(0, "health", &err));
+        CHECK(g.find(get)->arg == "health" && g.find(scn)->arg == "hp" && g.find(print)->arg == "hp");
+    }
+
+    // ---- Pure layout helpers (OkayBuilder Stage 2): arrange blocks by flow, frame blocks ----
+    {
+        okay::vs::VsEditGraph g;
+        const int a = g.add("OnStart", 500, 300), b = g.add("Print", 100, 100), c = g.add("Const", 400, 900);
+        g.linkExec(a, 0, b);
+        g.linkData(b, 0, c, 0);
+        const okay::vs::VsBlockSizer size = [](const okay::vs::VsEditNode&) { return okay::vs::VsBlockSize{200, 100}; };
+        CHECK(okay::vs::VsArrangeBlocks(g, {a}, size) == 0);                 // one block: nothing to arrange
+        CHECK(g.find(a)->x == 500);
+        CHECK(okay::vs::VsArrangeBlocks(g, {a, b, c}, size) == 3);
+        // The group keeps its top-left corner (100, 100); the event, then the value block before its reader, then the reader.
+        CHECK(g.find(a)->x == 100 && g.find(a)->y == 100);
+        CHECK(g.find(b)->x > g.find(a)->x && g.find(c)->x < g.find(b)->x);
+        bool ok = false;
+        const okay::vs::VsComment f = okay::vs::VsFrameAround(g, {a, b}, &ok);
+        CHECK(ok);
+        CHECK(f.x == std::min(g.find(a)->x, g.find(b)->x) - 24 && f.y == std::min(g.find(a)->y, g.find(b)->y) - 42);
+        CHECK(f.w == std::max(g.find(a)->x, g.find(b)->x) + 230 - std::min(g.find(a)->x, g.find(b)->x) + 48);
+        okay::vs::VsFrameAround(g, {99}, &ok);
+        CHECK(!ok);
     }
 
     TEST_MAIN_RESULT();

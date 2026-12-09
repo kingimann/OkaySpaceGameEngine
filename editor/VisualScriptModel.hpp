@@ -100,6 +100,10 @@ using okay::vs::VsExecTarget;
 using okay::vs::VsExecTargets;
 using okay::vs::VsSelectionText;
 using okay::vs::VsPasteText;
+using okay::vs::VsMergeFragment;
+using okay::vs::VsMergeResult;
+using okay::vs::VsArrangeBlocks;
+using okay::vs::VsFrameAround;
 
 /// A colour as 0xAABBGGRR, the layout both UI toolkits use (Dear ImGui's IM_COL32 and OkayUI::RGBA).
 constexpr unsigned VsRgba(unsigned r, unsigned g, unsigned b, unsigned a = 255u) {
@@ -1577,6 +1581,11 @@ struct VsEditState {
     std::vector<std::string> undo, redo;
     std::string lastText, pendingBase;
     bool   trackInit = false;
+    // A named step open between VsUndoBegin and VsUndoCommit (many edits as one undo step); the names beside undo / redo
+    // ("" = an ordinary edit).
+    std::vector<std::string> undoNames, redoNames;
+    std::string stepName, stepBase;
+    bool   stepOpen = false;
     // Comment frames being dragged / resized / renamed.
     int    dragComment = -1, resizeComment = -1, renameComment = -1;
     std::vector<int> commentNodes;   // nodes carried by the comment being dragged
@@ -1675,9 +1684,16 @@ inline void VsMarkClean(VsEditState& st) {
 
 // ---- Undo and redo: whole-graph snapshots (the graph's text) --------------------
 /// Step back / forward one change. False when there is nothing to undo / redo. The selection is cleared (the blocks may be gone).
+/// Keep the step names as long as the undo / redo lists (code that pushes a snapshot itself leaves a name out: it is "").
+inline void VsAlignUndoNames(VsEditState& st) {
+    st.undoNames.resize(st.undo.size());
+    st.redoNames.resize(st.redo.size());
+}
 inline bool VsUndo(VsEditState& st) {
     if (st.undo.empty()) return false;
+    VsAlignUndoNames(st);
     st.redo.push_back(st.g.toText());
+    st.redoNames.push_back(st.undoNames.back()); st.undoNames.pop_back();
     st.g.fromText(st.undo.back()); st.undo.pop_back();
     st.lastText = st.g.toText(); st.pendingBase.clear();
     VsRefreshDirty(st);
@@ -1686,30 +1702,64 @@ inline bool VsUndo(VsEditState& st) {
 }
 inline bool VsRedo(VsEditState& st) {
     if (st.redo.empty()) return false;
+    VsAlignUndoNames(st);
     st.undo.push_back(st.g.toText());
+    st.undoNames.push_back(st.redoNames.back()); st.redoNames.pop_back();
     st.g.fromText(st.redo.back()); st.redo.pop_back();
     st.lastText = st.g.toText(); st.pendingBase.clear();
     VsRefreshDirty(st);
     st.sel.clear(); st.selected = -1;
     return true;
 }
+/// Push one undo step (the graph as it was before it) with its name; the redo list is dropped; at most 200 steps are kept.
+inline void VsPushUndoStep(VsEditState& st, std::string before, std::string name) {
+    VsAlignUndoNames(st);
+    st.undo.push_back(std::move(before));
+    st.undoNames.push_back(std::move(name));
+    st.redo.clear(); st.redoNames.clear();
+    if (st.undo.size() > 200) { st.undo.erase(st.undo.begin()); st.undoNames.erase(st.undoNames.begin()); }
+}
 /// Once a frame, after the frame's edits: a change is noted, and committed as one undo step once `settled` (the mouse is up and
-/// nothing is being typed), so a drag or a typed value is one step. At most 200 steps are kept.
+/// nothing is being typed), so a drag or a typed value is one step. At most 200 steps are kept. While a named step is open
+/// (VsUndoBegin) nothing is committed here: the step's own commit takes every edit in it.
 inline void VsTrackUndo(VsEditState& st, bool settled) {
+    if (st.stepOpen) return;
     std::string now = st.g.toText();
     if (now != st.lastText) {
         if (st.pendingBase.empty()) st.pendingBase = st.lastText;
         st.lastText = std::move(now);
     }
     if (!st.pendingBase.empty() && settled) {
-        if (st.g.toText() != st.pendingBase) {
-            st.undo.push_back(std::move(st.pendingBase));
-            st.redo.clear();
-            if (st.undo.size() > 200) st.undo.erase(st.undo.begin());
-        }
+        if (st.g.toText() != st.pendingBase) VsPushUndoStep(st, std::move(st.pendingBase), "");
         st.pendingBase.clear();
         VsRefreshDirty(st);
     }
+}
+/// Start one named undo step (OkayBuilder's Apply: many blocks and wires, one Undo). An edit not yet committed by VsTrackUndo
+/// becomes its own step first. False when a step is already open (the open one goes on and takes these edits too).
+inline bool VsUndoBegin(VsEditState& st, const std::string& name) {
+    if (st.stepOpen) return false;
+    const std::string now = st.g.toText();
+    if (!st.pendingBase.empty() && st.pendingBase != now) VsPushUndoStep(st, st.pendingBase, "");
+    st.pendingBase.clear();
+    st.stepBase = now; st.stepName = name; st.stepOpen = true;
+    return true;
+}
+/// Close the named step: one undo step when the graph changed since VsUndoBegin, none when it did not. True when a step was added.
+inline bool VsUndoCommit(VsEditState& st) {
+    if (!st.stepOpen) return false;
+    st.stepOpen = false;
+    std::string now = st.g.toText();
+    const bool changed = now != st.stepBase;
+    if (changed) VsPushUndoStep(st, std::move(st.stepBase), st.stepName);
+    st.stepBase.clear(); st.stepName.clear();
+    st.lastText = std::move(now); st.pendingBase.clear();
+    VsRefreshDirty(st);
+    return changed;
+}
+/// The name of the step Undo would take back ("" for an ordinary edit or when there is none).
+inline std::string VsUndoName(const VsEditState& st) {
+    return !st.undo.empty() && st.undoNames.size() == st.undo.size() ? st.undoNames.back() : std::string();
 }
 
 // ---- Pin types (from the engine's table) -------------------------------------
@@ -1896,7 +1946,7 @@ inline std::string VsStepLine(const VsEditNode& n) {
 
 // Forget selection / undo history (a different graph was loaded).
 inline void ResetEditState(VsEditState& st) {
-    st.selected = -1; st.sel.clear(); st.undo.clear(); st.redo.clear();
+    st.selected = -1; st.sel.clear(); st.undo.clear(); st.redo.clear(); st.undoNames.clear(); st.redoNames.clear(); st.stepOpen = false;
     st.pendingBase.clear(); st.trackInit = false; st.seenExec.clear(); st.flash.clear();
     st.dragging = st.linkPending = st.boxing = false;
     st.dragComment = st.resizeComment = st.renameComment = -1;

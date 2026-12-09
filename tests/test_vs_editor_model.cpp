@@ -1134,6 +1134,40 @@ int main() {
         for (const auto& kv : VsEditGraph::StartArgs()) CHECK(g.find(g.add(kv.first, 0, 0))->arg == kv.second);
     }
 
+
+    // ---- Undo as one named step (OkayBuilder Stage 2): VsUndoBegin / VsUndoCommit around many edits ----
+    {
+        VsEditState st;
+        VsTrackUndo(st, true);
+        const int a = st.g.add("OnStart", 0, 0);
+        VsTrackUndo(st, true);                                  // an ordinary edit: one step, no name
+        CHECK(st.undo.size() == 1 && VsUndoName(st).empty());
+        CHECK(VsUndoBegin(st, "Build: Keep a score"));
+        CHECK(!VsUndoBegin(st, "inner"));                       // one step at a time
+        const int b = st.g.add("Print", 0, 0);
+        VsTrackUndo(st, true);                                  // frames go by: nothing is committed inside the step
+        st.g.linkExec(a, 0, b);
+        const int c = st.g.add("Const", 0, 0);
+        VsTrackUndo(st, true);
+        CHECK(st.undo.size() == 1);
+        CHECK(VsUndoCommit(st));
+        CHECK(st.undo.size() == 2 && VsUndoName(st) == "Build: Keep a score");
+        CHECK(!VsUndoCommit(st));                               // nothing open
+        CHECK(VsUndo(st));                                      // one Undo takes back all three edits
+        CHECK(st.g.find(b) == nullptr && st.g.find(c) == nullptr && st.g.find(a) != nullptr && st.g.execLinks.empty());
+        CHECK(VsRedo(st));
+        CHECK(st.g.find(b) && st.g.find(c) && st.g.execLinks.size() == 1 && VsUndoName(st) == "Build: Keep a score");
+        // A step with no change adds nothing; an edit not yet committed before Begin becomes its own step.
+        CHECK(VsUndoBegin(st, "nothing") && !VsUndoCommit(st) && st.undo.size() == 2);
+        st.g.add("Print", 0, 0);
+        VsTrackUndo(st, false);                                 // noted, not settled
+        CHECK(VsUndoBegin(st, "after a drag"));
+        st.g.add("Print", 0, 0);
+        CHECK(VsUndoCommit(st));
+        CHECK(st.undo.size() == 4 && VsUndoName(st) == "after a drag");
+        CHECK(VsUndo(st) && VsUndoName(st).empty());
+    }
+
     TEST_MAIN_RESULT();
 }
 

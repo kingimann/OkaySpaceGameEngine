@@ -58,21 +58,28 @@ static_assert(ShadowPlan::kMaxLocalTilesAll == 64, "SceneRenderer::m_localKey ho
 // water's traced reflections (its normals, then its mirror rays); 68 the ray-traced results' smoothing (compute, before the
 // view's draws) and the opaque scene's distances drawn before the colour pass, 69 the screen shadows from them (contact
 // shadows; gtao.okayshader MODE 3) and 70 their temporal smoothing (MODE 4); 71..73 the clouds' three passes (Sky.hpp);
-// 74 the colour pass; 75..79 the opaque frame copied for the see-through items; 80 the water's distance picture (when 68
-// did not draw it); 81 the caustics (Water.hpp; the FFT ocean's dispatches go in view 0, before both); 82 the see-through
-// items and the water; 83 the linear depth; 84 on the screen effects and the post chain; 120 the probe captures' face copy
-// (ReflectionProbes.cpp); the occluder, present and read-back views at the end.
+// 74 the colour pass; 75 the post chain's half-size distances; 76..78 the screen effects' motion, surface and reflection
+// weight passes (they read nothing the colour pass writes, so they come before the first view that does; editor speed
+// round 3); 79..83 the opaque frame copied for the see-through items; 84 the water's distance picture (when 68 did not draw
+// it); 85 the caustics (Water.hpp; the FFT ocean's dispatches go in view 0, before both); 86 the see-through items and the
+// water; 87 on the rest of the screen effects and the post chain; 120 the probe captures' face copy (ReflectionProbes.cpp);
+// the occluder, present and read-back views at the end.
 constexpr std::uint16_t kEarlyDistView = kLocalViewBase + ShadowPlan::kMaxLocalTilesAll;   // 68: after up to 64 local tiles
 constexpr std::uint16_t kScreenShadowView = kEarlyDistView + 1;                            // 69
 constexpr std::uint16_t kScreenShadowHistView = kEarlyDistView + 2;                        // 70
 constexpr std::uint16_t kSkyViewBase = kEarlyDistView + 3;   // 71: the clouds' three passes (Sky.hpp)
 constexpr std::uint16_t kColorView = kSkyViewBase + 3;     // 74
-constexpr std::uint16_t kRefractView = kColorView + 1;   // 5 views: the opaque frame copied for the see-through items
-constexpr std::uint16_t kWaterDistView = kColorView + 6;      // the opaque scene's distances for the water (Water.hpp)
-constexpr std::uint16_t kWaterCausticView = kColorView + 7;   // the caustics picture
-constexpr std::uint16_t kTransView = kColorView + 8;     // the see-through items (MeshRenderer::transmission) and the water
-constexpr std::uint16_t kDepthView = kColorView + 9;     // linear depth for the post chain
-constexpr std::uint16_t kPostView = kColorView + 10;     // the post chain's first pass
+// The passes that only draw the opaque meshes (the half-size distances, the motion, surface and reflection-weight pictures)
+// take the views just after the colour pass, before the frame copy for the see-through items: on a device that draws a
+// view while the next ones are being sent (Mesa's llvmpipe), the copy waits for the colour pass to finish, and these
+// passes' own work then no longer waits behind it (editor speed round 3: the island with the sea about 21 ms faster).
+constexpr std::uint16_t kDepthView = kColorView + 1;     // linear depth for the post chain (half size)
+constexpr std::uint16_t kMotionView = kColorView + 2;    // 3 views: DrawMotion's modes 0, 1 and 2
+constexpr std::uint16_t kRefractView = kColorView + 5;   // 5 views: the opaque frame copied for the see-through items
+constexpr std::uint16_t kWaterDistView = kColorView + 10;     // the opaque scene's distances for the water (Water.hpp)
+constexpr std::uint16_t kWaterCausticView = kColorView + 11;  // the caustics picture
+constexpr std::uint16_t kTransView = kColorView + 12;    // the see-through items (MeshRenderer::transmission) and the water
+constexpr std::uint16_t kPostView = kColorView + 13;     // the post chain's first pass
 // Ray-traced global illumination: the probes' rays and their update take the last two local-tile views (a traced frame
 // then draws at most 62 local tiles).
 constexpr std::uint16_t kGIRayView = kEarlyDistView - 2, kGIUpdateView = kEarlyDistView - 1;
@@ -1147,6 +1154,33 @@ std::uint64_t SceneRenderer::ShadowViewKey(const Scene& scene, const GameObject*
     return h | 1u;   // never 0 (0: nothing kept)
 }
 
+// The full-size distance picture's key: what DrawLinearDepth(.., skipWater) would draw there, hashed as ShadowViewKey does.
+// Each item's mesh must be on the device already (its link's entry; a mesh waiting for its upload, or drawn from the CPU
+// every frame, gives 0), and its link's last change frame is in the key, so a mesh refilled in place is drawn again.
+std::uint64_t SceneRenderer::OpaqueDistanceKey(const Mat4& vp, const Vec3& eye, int w, int h) const {
+    std::uint64_t k = meshhash::Bytes(vp.m, sizeof vp.m);
+    const float e[3] = {eye.x, eye.y, eye.z};
+    const std::uint64_t target[3] = {(std::uint64_t)m_fogDepthRt.id, (std::uint64_t)w, (std::uint64_t)h};
+    k = meshhash::Bytes(e, sizeof e, k);
+    k = meshhash::Bytes(target, sizeof target, k);
+    for (const visibility::Item& it : visibility::Current().items) {
+        const GameObject* go = it.go;
+        const MeshRenderer* mr = it.mr;
+        if (!go || !mr || !it.mesh || mr->wireframe || mr->color.a < 0.999f) continue;   // DrawOpaqueItems' own tests
+        if (!it.batched && (go->GetComponent<Decal>() != nullptr || go->GetComponent<Water>() != nullptr)) continue;
+        if (it.mesh->vertices.empty() || it.mesh->triangles.size() < 3) continue;
+        if (go->GetComponent<Character>() != nullptr || go->GetComponent<SkinnedMesh>() != nullptr) return 0;
+        const auto l = m_meshLinks.find(it.mesh);
+        if (l == m_meshLinks.end() || !l->second.entry || !l->second.entry->vertexCount) return 0;
+        const void* ids[3] = {go, it.mesh, l->second.entry};
+        k = meshhash::Bytes(ids, sizeof ids, k);
+        k = meshhash::Bytes(it.model.m, sizeof it.model.m, k);
+        k = meshhash::Bytes(&l->second.changedFrame, sizeof l->second.changedFrame, k);
+        k = meshhash::Fold(k, SampleOf(*it.mesh));
+    }
+    return k | 1u;   // never 0
+}
+
 // Opaque meshes as packed linear distance at half size (the post chain's ambient occlusion and depth of field read it),
 // the OpenGL renderer's DrawLinearDepth: transparent and wireframe materials are left out; the far plane is "no occlusion".
 // The view slot of this frame's camera: the slot of the same size whose last view-projection is close to this one (a
@@ -1428,6 +1462,7 @@ void SceneRenderer::DrawMotion(std::uint16_t view, int mode, const Mat4& jittere
 
 void SceneRenderer::DrawLinearDepth(std::uint16_t view, RenderTargetHandle target, const Mat4& vp, const Vec3& eye, int w, int h,
                                     float minScreen, bool skipWater) {
+    if (target.id == m_fogDepthRt.id) m_earlyDistKey = 0;   // what it held is gone (the early path records its key after this)
     ViewDesc v;
     v.target = target;
     v.width = w; v.height = h;
@@ -1459,6 +1494,7 @@ void SceneRenderer::DrawLinearDepth(std::uint16_t view, RenderTargetHandle targe
 
 bool SceneRenderer::EnsureFullDepthTarget(int w, int h) {
     if (m_fogDepthRt.Valid() && m_fdw == w && m_fdh == h) return true;
+    m_earlyDistKey = 0;
     m_dev.Destroy(m_fogDepthRt);
     RenderTargetDesc d;
     d.width = w; d.height = h; d.color = true; d.depth = true;
@@ -2935,7 +2971,19 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
             }) &&
             ensureSs();
         if (want) {
-            DrawLinearDepth(kEarlyDistView, m_fogDepthRt, vp, eye, w, h, 0.0f, true);
+            // Editor speed round 3: a still camera over an unchanged scene keeps last frame's distances (the same picture;
+            // the view keeps its target without a clear, so ray tracing's resolve may still use it).
+            const std::uint64_t distKey = OpaqueDistanceKey(vp, eye, w, h);
+            if (distKey != 0 && distKey == m_earlyDistKey) {
+                ViewDesc kv;
+                kv.target = m_fogDepthRt;
+                kv.width = w; kv.height = h;
+                m_dev.SetView(kEarlyDistView, kv);
+                m_stats.distanceKept = true;
+            } else {
+                DrawLinearDepth(kEarlyDistView, m_fogDepthRt, vp, eye, w, h, 0.0f, true);
+                m_earlyDistKey = distKey;
+            }
             m_distanceEarly = true;
             ViewDesc sv;
             sv.target = m_ssRt;
@@ -3675,9 +3723,9 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         screenReady() && m_screenFx.EnsureTargets(w, h, needSurface);
     if (screenFx) {
         m_viewSlot = PickViewSlot(vp, outW, outH);
-        DrawMotion(postView++, 0, cvp, vp, eye, w, h);
+        DrawMotion(kMotionView, 0, cvp, vp, eye, w, h);
         m_stats.screenPasses += needSurface ? 2 : 1;
-        if (needSurface) DrawMotion(postView++, 1, cvp, vp, eye, w, h);
+        if (needSurface) DrawMotion(kMotionView + 1, 1, cvp, vp, eye, w, h);
         pt.slot = m_viewSlot;
         if (mbWanted) pt.velocity = m_dev.RenderTargetColor(m_screenFx.Motion());
         // The water's own motion (its waves and its object) into the motion picture: just before motion blur (round 7:
@@ -3695,7 +3743,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
             pt.frameNumber = m_frame;
         }
         if (ssrOn) {
-            DrawMotion(postView++, 2, cvp, vp, eye, w, h);
+            DrawMotion(kMotionView + 2, 2, cvp, vp, eye, w, h);
             // lit's sky gradient (EnvSky) in the frame's light: linear when the frame is (the HDR chain), else as lit adds it.
             auto col = [&](const Vec3& c, float* out) {
                 const float v[3] = {c.x, c.y, c.z};

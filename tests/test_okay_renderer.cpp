@@ -768,8 +768,12 @@ int main() {
                     if (up->name == "Tree") { up->transform->localPosition.x += 0.25f; break; }
                 isl.Update(0.0f);
                 CHECK(r->RenderScene(isl, ivp, info.eye, 160, 90, clear) != nullptr);
-                std::printf("  one tree moved: distance and motion draws %u\n", passDraws());
-                CHECK(passDraws() >= still && passDraws() <= still + 2);
+                std::printf("  one tree moved: distance and motion draws %u (full-size distances kept before: %d, now: %d)\n", passDraws(),
+                            (int)st.distanceKept, (int)sc->LastStats().distanceKept);
+                // Editor speed round 3: a still frame keeps the full-size distances (no draws); the moved tree draws them again.
+                CHECK(sc->LastStats().motionDraws >= st.motionDraws && sc->LastStats().motionDraws <= st.motionDraws + 2);
+                CHECK(!sc->LastStats().distanceKept);
+                CHECK(passDraws() >= still);
                 CHECK(r->RenderScene(isl, ivp, info.eye, 160, 90, clear) != nullptr);   // it stands again
                 CHECK(passDraws() == still);
                 sc->Screen() = saved;

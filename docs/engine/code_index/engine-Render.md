@@ -632,11 +632,11 @@ Back to the [code index](../code_index.md). 82 headers, 794 names.
 
 ## `engine/include/okay/Render/OkayRenderer/Water.hpp`
 
-- `WaterSettings` struct, line 29: Which water pieces this renderer draws (DisplaySettings' water switches; SceneRenderer::ScreenSettings::water).
-- `PackGerstnerWaves` function, line 40: Up to 8 Gerstner waves as lit (u_waterWave) and the caustics pass read them: per wave (dir x, dir z, k, amplitude),
-- `CausticsInput` struct, line 43: The caustics pass's input.
-- `UnderwaterInput` struct, line 56: The underwater pass's input.
-- `WaterPasses` class, line 70
+- `WaterSettings` struct, line 32: Which water pieces this renderer draws (DisplaySettings' water switches; SceneRenderer::ScreenSettings::water).
+- `PackGerstnerWaves` function, line 43: Up to 8 Gerstner waves as lit (u_waterWave) and the caustics pass read them: per wave (dir x, dir z, k, amplitude),
+- `CausticsInput` struct, line 46: The caustics pass's input.
+- `UnderwaterInput` struct, line 59: The underwater pass's input.
+- `WaterPasses` class, line 74
 
 ## `engine/include/okay/Render/OkayShader.hpp`
 

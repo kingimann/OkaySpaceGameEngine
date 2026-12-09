@@ -9867,8 +9867,8 @@ unverified); its reference numbers are used only as test data.
   `commands.sh` standard input that is empty (no line, no bytes; three targets) and closed (`IoError.NotOpen`;
   linux-x64 and the stand-ins: the simulator hands its programs an empty input instead).
 - `run/io_buffered` and `run/text_chars` no longer import a module they never name (the compiler's warning OS3003, section 117).
-- Still open, as 118.3 says: `File.Truncate` and `File.Sync` (two system calls the compiler's table does not have; an
-  `fs.File` writes straight through, so it has nothing of its own to flush: `io.Writer.Flush` is the buffered one).
+- `File.Truncate` and `File.Sync`, still open here as 118.3 said, were added on 2026-12-09 (section 121). (An `fs.File`
+  writes straight through, so it has nothing of its own to flush: `io.Writer.Flush` is the buffered one.)
 
 Written from Microsoft's pages of QueryPerformanceCounter and QueryPerformanceFrequency, the Linux man page
 clock_gettime(2) and the Intel SDM volume 2 (encodings). Our own code. **Possible IP conflicts:** none found.
@@ -10460,3 +10460,26 @@ engine caller (`engine.core.inflate`, `engine.okayguard.server_checks`) imports 
   `okayguard_server_compare`.
 - **Written from** RFC 4648, ISO 3309 / ITU-T V.42 and RFC 1950 section 8.2 (through the ports, which were). **Possible
   IP conflicts:** none found.
+
+## 121. `File.Truncate` and `File.Sync`; regular expressions (okay.regex) (2026-12-09)
+
+**Truncate and Sync (okay.fs).** The two calls 118.3 left open.
+
+- **System calls.** `FTRUNCATE` (x86-64 77, arm64 46) and `FSYNC` (74, 82) in the table
+  (`okayscript/native/src/Target.cpp`), so `okay.arch.linux_x64` has them; okay.os.layer's Linux file calls them
+  (`Truncate`, `Sync`; a signal before the call was done is retried, as `Read` and `Write` do).
+- **Windows.** `SetFileInformationByHandle` with FileEndOfFileInfo (6) rather than `SetFilePointerEx` +
+  `SetEndOfFile` (which 118.3 named): one call that leaves the position alone, as `ftruncate` does, so nothing has to
+  be put back and no other thread can see the moved position. `FlushFileBuffers` for `Sync`. The kernel32 stand-ins
+  model both with `ftruncate` and `fsync` (only class 6 of SetFileInformationByHandle; another class panics).
+- **Meaning.** `File.Truncate(size)` cuts the file or makes it longer with zero bytes; the position does not move.
+  A size above 2^63 - 1 is `InvalidArgument` before any call (Linux takes a signed length). A file not opened to
+  write is `InvalidArgument` on Linux (EINVAL, ftruncate(2)) and `NotAllowed` on Windows (ERROR_ACCESS_DENIED); the
+  two are left as each system says, and the test does not use that case. `File.Sync` is `fsync`, not `fdatasync`:
+  the size and times go to the disk too, which is what a program that cut or grew a file wants.
+- **Tests.** `run/fs_truncate_sync` (shorter with the position past the new end, a write there, longer, to nothing,
+  written again and synced; a size of 2^63; a File that is not open), the same output on linux-x64, linux-arm64 and
+  the stand-ins. The wiki's `OpenReadWrite` example cuts its record with `Truncate` and calls `Sync`.
+- **Written from** the Linux man pages ftruncate(2) and fsync(2), the kernel's system-call tables (syscall_64.tbl and
+  asm-generic/unistd.h) and Microsoft's pages of SetFileInformationByHandle, FILE_END_OF_FILE_INFO and
+  FlushFileBuffers. **Possible IP conflicts:** none found.

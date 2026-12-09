@@ -1378,6 +1378,8 @@ from the current folder.
 | `File.Position` | `function Position(ref this) -> unsigned long throws os.IoError` | where the next `Read`/`Write` starts | `NotOpen` |
 | `File.ReadAt` | `function ReadAt(ref this, ref string out, unsigned long max, unsigned long offset) -> unsigned long throws os.IoError` | appends up to `max` bytes from byte `offset` to `out` without moving the position; how many (0 at or past the end). Linux `pread64`; Windows keeps the position, reads there and puts it back (not one step: another thread moving the same File's position meanwhile is not kept apart). | `NotOpen`, IoError |
 | `File.WriteAt` | `function WriteAt(ref this, string_view data, unsigned long offset) throws os.IoError` | writes all of `data` at byte `offset` (the file grows when needed) without moving the position. Linux `pwrite64` (a File from `OpenAppend` writes at the end there whatever the offset: use `OpenReadWrite`). | `NotOpen`, IoError |
+| `File.Truncate` | `function Truncate(ref this, unsigned long size) throws os.IoError` | makes the file `size` bytes long: cut, or made longer with zero bytes at the end; the position does not move. Linux `ftruncate`; Windows `SetFileInformationByHandle` (FileEndOfFileInfo). | `InvalidArgument` (a size above 2^63 - 1; on Linux also a file not opened to write), `NotAllowed` (Windows: not opened to write), `NotOpen` |
+| `File.Sync` | `function Sync(ref this) throws os.IoError` | waits until the file's changed bytes and its size are on the disk, so they are kept if the machine stops (a `Write` alone leaves them in the operating system's memory for a while). Linux `fsync`; Windows `FlushFileBuffers`. | `NotOpen`, IoError |
 | `SeekFrom` | `enum SeekFrom { Start, Current, End }` | where `Seek` counts from | |
 | `File` constructor | `constructor()` | **internal**: a closed File (`fs.File()`); use `Open`, `Create`, `OpenAppend` | |
 | `Info` | `struct Info { long size; bool isDir; long modifiedNs }` | what a path is: size in bytes, folder or not, last change (ns since 1970 UTC) | |
@@ -1517,6 +1519,8 @@ try {
     string tail = string("")
     try f.Read(ref tail, 10)
     print(tail.AsStr())
+    try f.Truncate(8)
+    try f.Sync()
     try f.Close()
     print(try fs.ReadAll(path.AsStr()))
 } catch (os.IoError e) {
@@ -1529,7 +1533,7 @@ size=10
 0
 14
 10
-name=new;size=10
+name=new
 ```
 
 Copying, temporary folders, path helpers and a walk (design note 118):
@@ -2139,6 +2143,7 @@ use those instead. Each function returns 0 or a count when it works and a negati
 | `SetEnv(name, value)`, `UnsetEnv(name)`, `ValidVar(name, value)` | the program's own copy (a List on the heap, a spin lock) | `SetEnvironmentVariableW` |
 | `StdHandle(which)` | the descriptor 0, 1 or 2 | `GetStdHandle` |
 | `Seek(file, offset, from)`, `ReadAt`, `WriteAt` | `lseek`, `pread64`, `pwrite64` | `SetFilePointerEx` with `ReadFile`/`WriteFile` |
+| `Truncate(file, size)`, `Sync(file)` | `ftruncate`, `fsync` | `SetFileInformationByHandle` (FileEndOfFileInfo), `FlushFileBuffers` |
 | `MonotonicNs()`, `UnixTimeNs()` | `clock_gettime` | `QueryPerformanceCounter`, `GetSystemTimePreciseAsFileTime` |
 | `SleepMs(ms)` | `nanosleep` | `Sleep` |
 | `CpuCount()` | `sched_getaffinity` | `GetSystemInfo` |
@@ -2217,8 +2222,7 @@ Planned or missing; none of these exist today (the design note's section 8 lists
 
 - TLS (encrypted connections; encryption stays with libsodium), time zones and local time (okay.time is UTC only:
   no time-zone database, rule 19a), regular expressions.
-- `File.Truncate`, `File.Sync` (they need the `ftruncate` and `fsync` system calls in the compiler's table, design note
-  115), file permissions, symbolic links, file locks.
+- File permissions, symbolic links, file locks.
 - Formatting with numbered placeholders (`"{0} items"`) at run time: use interpolation, `$"{n} items"`, which is
   worked out while compiling ([Language Reference](Language-Reference#interpolated-strings)).
 - Checked integer operations (`CheckedAdd`) named in design note 3.2; debug builds already panic on overflow, and

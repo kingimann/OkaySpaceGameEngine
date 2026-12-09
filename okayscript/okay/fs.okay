@@ -159,6 +159,26 @@ public struct File {
             done = done + n as unsigned long
         }
     }
+    // Make the file `size` bytes long: cut, or made longer with zero bytes at the end. The position does not move (a
+    // position past the new end is allowed, as with Seek). InvalidArgument for a size above 2^63 - 1, or a file not
+    // opened to write on Linux (NotAllowed on Windows).
+    public function Truncate(ref this, unsigned long size) throws os.IoError {
+        if (handle < 0) {
+            throw os.IoError.NotOpen
+        }
+        if (size > 9223372036854775807) {
+            throw os.IoError.InvalidArgument
+        }
+        try os.Checked(layer.Truncate(handle, size as long))
+    }
+    // Wait until the file's changed bytes and its size are on the disk (Linux fsync, Windows FlushFileBuffers), so they
+    // are kept if the machine stops; Write alone leaves them in the operating system's memory for a while.
+    public function Sync(ref this) throws os.IoError {
+        if (handle < 0) {
+            throw os.IoError.NotOpen
+        }
+        try os.Checked(layer.Sync(handle))
+    }
     // Close it now. Closing a File that is not open does nothing.
     public function Close(ref this) throws os.IoError {
         if (handle < 0) {

@@ -7925,6 +7925,13 @@ int main() {
             }
         return n ? sum / n : 0.0;
     };
+    // One sample a pixel and nothing that moves from frame to frame or draws over the scene: the settings the measuring
+    // steps of rounds 10 and 11 start from.
+    auto plainFrame = [](SceneRenderer* fs) {
+        fs->Screen().antiAliasing = AntiAliasing::Off; fs->Screen().ssr.on = false; fs->Screen().fog.on = false;
+        fs->Screen().sky.atmosphere = false; fs->Screen().sky.clouds = false; fs->Screen().camera.lensFlare = false;
+        fs->Screen().contactShadows = false;
+    };
     // One still puff (or `count` of them on one spot) that lives through the test.
     auto r10Puff = [](Scene& s, const Vec3& at, float size, int count) {
         GameObject* go = s.CreateGameObject("Puff");
@@ -7942,9 +7949,7 @@ int main() {
         const SceneRenderer::ScreenSettings keepP = fs->Screen();
         const bool keepRt = SceneRenderer::RayTracing(), keepGi = SceneRenderer::RayTracedGI(), keepSh = ShadowsEnabled();
         auto plain = [&]() {
-            fs->Screen().antiAliasing = AntiAliasing::Off; fs->Screen().ssr.on = false; fs->Screen().fog.on = false;
-            fs->Screen().sky.atmosphere = false; fs->Screen().sky.clouds = false; fs->Screen().camera.lensFlare = false;
-            fs->Screen().contactShadows = false;
+            plainFrame(fs);
             fs->Screen().particleLighting = true; fs->Screen().softParticles = true;
         };
         plain();
@@ -8369,11 +8374,10 @@ int main() {
     // Anti-aliasing is off in all of them and every picture is compared with another of the same step, so no step depends
     // on how many frames an earlier one drew (TAA's jitter phase, the temporal histories). ----
     // The settings these steps share: one sample, nothing that moves from frame to frame, hard shadow edges.
-    auto r11Plain = [](SceneRenderer* fs) {
+    auto r11Plain = [&](SceneRenderer* fs) {
         fs->FollowSettingsNow();
-        fs->Screen().antiAliasing = AntiAliasing::Off; fs->Screen().ssr.on = false; fs->Screen().fog.on = false;
-        fs->Screen().sky.atmosphere = false; fs->Screen().sky.clouds = false; fs->Screen().camera.lensFlare = false;
-        fs->Screen().contactShadows = false; fs->Screen().softShadows = false; fs->Screen().ao = false;
+        plainFrame(fs);
+        fs->Screen().softShadows = false; fs->Screen().ao = false;
         fs->Screen().seeThroughShadows = true; fs->Screen().relief = true;
     };
     // A thin pane (2 x 0.05 x 2 m) 1.5 m over a light floor, lit from straight above by the sun (`lamp` 0), a spot light

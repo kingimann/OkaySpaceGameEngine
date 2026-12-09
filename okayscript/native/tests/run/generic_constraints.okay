@@ -43,7 +43,7 @@ function Largest<T: Ordered>(T[] xs) -> T {
 function Order<T: Ordered>(T a, T b) -> int { return a.Compare(b) }
 
 // a choice by type: each instance keeps one block (the others are not checked for it)
-function Describe<T: math.Number>(T x) -> long {
+function Describe<T: math.Number>(T _x) -> long {
     when T == float || T == double {
         return 1
     } else when T == long && debug {

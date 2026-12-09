@@ -262,8 +262,19 @@ std::vector<std::string> VisualScriptApp::Impl::compareRows() {
     return rows;
 }
 
+// UI round 13 (audit item 49): `bw` and `bh` are already in pixels (a dialog writes its 100% size through px()); the box's margins,
+// padding and corners follow the UI scale here, once.
 bool VisualScriptApp::Impl::beginDialog(const std::string& id, float X, float Y, float W, float H, float bw, float bh, float& bx, float& by) {
-    return okayuiapp::BeginDialog(id, X, Y, W, H, bw, bh, bx, by);
+    return okayuiapp::BeginDialog(id, X, Y, W, H, bw, bh, bx, by, uiScale);
+}
+
+float VisualScriptApp::Impl::dialogHeight(int fields, float minH, float gapBeforeButtons) const {
+    return okayscriptide::SimpleDialogHeight(UI::GetTextLineHeight(), UI::GetFrameHeight(), UI::GetFrameHeightWithSpacing() - UI::GetFrameHeight(),
+                                             fields, gapBeforeButtons, minH, uiScale);
+}
+
+float VisualScriptApp::Impl::dialogListHeight(float bh, float below, float by, float listY) const {
+    return okayscriptide::DialogListHeight(bh, below, by - px(12.0f), listY, UI::GetFrameHeight(), UI::GetFrameHeightWithSpacing() - UI::GetFrameHeight(), uiScale);
 }
 
 // ---- the menus ------------------------------------------------------------------------------------------------------------
@@ -737,12 +748,13 @@ void VisualScriptApp::Impl::drawStatus(float X, float Y, float W, float h) {
 
 void VisualScriptApp::Impl::drawOpenBox(float X, float Y, float W, float H) {
     float bx = 0, by = 0;
-    const float bw = 620.0f, bh = 360.0f;
+    const float bw = px(620.0f), bh = std::min(px(360.0f), std::max(px(240.0f), H - px(40.0f)));   // every size here: 100% times the UI scale, once
     if (beginDialog(cfg.idPrefix + "_open", X, Y, W, H, bw, bh, bx, by)) {
+        const float iw = std::min(bw, W - px(20.0f)) - px(28.0f);   // the box's inside width (its padding both sides)
         UI::SetCursorScreenPos(UI::Vec2(bx, by));
         UI::TextUnformatted("Open a graph (.okayvs)");
-        UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + 4));
-        UI::SetNextItemWidth(std::min(bw, W - 20.0f) - (cfg.pickFile ? 120.0f : 30.0f));
+        UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + px(4.0f)));
+        UI::SetNextItemWidth(std::min(bw, W - px(20.0f)) - px(cfg.pickFile ? 120.0f : 30.0f));
         if (openFocus) { UI::SetKeyboardFocusHere(); openFocus = false; }
         const bool enter = UI::InputTextWithHint("##vsapp_openpath", "a file, or filter the list", openBuf, (int)sizeof openBuf, UI::InputText_EnterReturnsTrue);
         if (cfg.pickFile) {
@@ -761,8 +773,10 @@ void VisualScriptApp::Impl::drawOpenBox(float X, float Y, float W, float H) {
             for (char& c : low) c = (char)std::tolower((unsigned char)c);
             if (want.empty() || low.find(want) != std::string::npos) shown.push_back(f);
         }
-        UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + 4));
-        if (UI::BeginChild((cfg.idPrefix + "_openlist").c_str(), std::min(bw, W - 20.0f) - 28.0f, bh - 110.0f, true)) {
+        UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + px(4.0f)));
+        // the list takes what is left above the buttons' row and the box's bottom padding
+        const float listH = dialogListHeight(bh, px(110.0f), by, UI::GetCursorScreenPos().y);
+        if (UI::BeginChild((cfg.idPrefix + "_openlist").c_str(), iw, listH, true)) {
             if (folder.empty()) UI::TextDisabled("No folder is open: type the path of a graph file.");
             else if (shown.empty()) UI::TextDisabled("No graph matches.");
             for (std::size_t i = 0; i < shown.size() && i < 300; ++i) {
@@ -772,7 +786,7 @@ void VisualScriptApp::Impl::drawOpenBox(float X, float Y, float W, float H) {
             }
         }
         UI::EndChild();
-        UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + 6));
+        UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + px(6.0f)));
         if ((UI::Button("Open") || enter) && openBuf[0]) {
             std::string p = openBuf;
             if (!fs::is_regular_file(fs::u8path(p)) && shown.size() == 1) p = shown[0];
@@ -786,14 +800,14 @@ void VisualScriptApp::Impl::drawOpenBox(float X, float Y, float W, float H) {
 
 void VisualScriptApp::Impl::drawSaveAsBox(float X, float Y, float W, float H) {
     float bx = 0, by = 0;
-    if (beginDialog(cfg.idPrefix + "_saveas", X, Y, W, H, 620.0f, 120.0f, bx, by)) {
+    if (beginDialog(cfg.idPrefix + "_saveas", X, Y, W, H, px(620.0f), dialogHeight(1, 120.0f), bx, by)) {
         UI::SetCursorScreenPos(UI::Vec2(bx, by));
         UI::TextUnformatted("Save the graph as");
-        UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + 4));
-        UI::SetNextItemWidth(std::min(590.0f, W - 50.0f));
+        UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + px(4.0f)));
+        UI::SetNextItemWidth(std::min(px(590.0f), W - px(50.0f)));
         if (saveAsFocus) { UI::SetKeyboardFocusHere(); saveAsFocus = false; }
         const bool enter = UI::InputText("##vsapp_saveas", saveAsBuf, (int)sizeof saveAsBuf, UI::InputText_EnterReturnsTrue);
-        UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + 6));
+        UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + px(6.0f)));
         if ((UI::Button("Save##vsapp_saveas") || enter) && saveAsBuf[0]) { if (saveTabAs(saveAsTab, saveAsBuf)) saveAsBox = false; }
         UI::SameLine();
         if (UI::Button("Cancel##vsapp_saveas") || UI::IsKeyPressed(UI::KeyId_Escape, false)) saveAsBox = false;
@@ -803,7 +817,7 @@ void VisualScriptApp::Impl::drawSaveAsBox(float X, float Y, float W, float H) {
 
 void VisualScriptApp::Impl::drawPrompt(float X, float Y, float W, float H) {
     float bx = 0, by = 0;
-    if (beginDialog(cfg.idPrefix + "_prompt", X, Y, W, H, 480.0f, 104.0f, bx, by)) {
+    if (beginDialog(cfg.idPrefix + "_prompt", X, Y, W, H, px(480.0f), dialogHeight(0, 104.0f, 10.0f), bx, by)) {
         std::string question;
         vsed::VsSession& ses = vsed::Session();
         if (promptQuit || promptMode >= 2) {
@@ -816,8 +830,8 @@ void VisualScriptApp::Impl::drawPrompt(float X, float Y, float W, float H) {
             question = "Save the changes to " + (ok ? vsed::VsTabTitle(*ses.tabs[(std::size_t)promptTab]) : std::string("the graph")) + " before closing it?";
         }
         UI::SetCursorScreenPos(UI::Vec2(bx, by));
-        UI::TextUnformatted(Fit(question, 450).c_str());
-        UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + 10));
+        UI::TextUnformatted(Fit(question, px(450.0f)).c_str());
+        UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + px(10.0f)));
         int answer = -1;
         if (UI::Button(promptQuit ? "Save All and Quit" : "Save##vsapp_prompt")) answer = 0;
         UI::SameLine();
@@ -833,14 +847,14 @@ void VisualScriptApp::Impl::drawRenameBox(float X, float Y, float W, float H) {
     vsed::VsEditState& s = st();
     if (s.renameComment < 0 || s.renameComment >= (int)s.g.comments.size()) { renameBox = false; return; }
     float bx = 0, by = 0;
-    if (beginDialog(cfg.idPrefix + "_rename", X, Y, W, H, 420.0f, 104.0f, bx, by)) {
+    if (beginDialog(cfg.idPrefix + "_rename", X, Y, W, H, px(420.0f), dialogHeight(1, 104.0f), bx, by)) {
         UI::SetCursorScreenPos(UI::Vec2(bx, by));
         UI::TextUnformatted("Comment");
-        UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + 4));
-        UI::SetNextItemWidth(390.0f);
+        UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + px(4.0f)));
+        UI::SetNextItemWidth(std::min(px(390.0f), W - px(50.0f)));
         UI::SetKeyboardFocusHere();
         const bool enter = UI::InputText("##vsapp_rename", s.renameBuf, (int)sizeof s.renameBuf, UI::InputText_EnterReturnsTrue);
-        UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + 6));
+        UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + px(6.0f)));
         if (UI::Button("OK##vsapp_rename") || enter) {
             s.g.comments[(std::size_t)s.renameComment].text = s.renameBuf; s.g.dirty = true;
             s.renameComment = -1; renameBox = false;
@@ -984,15 +998,28 @@ void VisualScriptApp::Impl::frame(float X, float Y, float W, float H) {
     refreshLive();
     vsed::VsUpdateFlashes(s, live, UI::GetIO().DeltaTime > 0 ? UI::GetIO().DeltaTime : 1.0f / 60.0f);
 
-    const float workH = 28.0f * (float)work().size();
-    const float menuH = 26.0f, tabH = 30.0f, statusH = 24.0f + workH, dbgH = dv.stopped ? 30.0f : 0.0f;
+    // The menu row, the tab strip and the status line grow when their text would be cut (UI round 12, audit item 47; the same rule as
+    // the Script Editor's, ScriptIdeRows.hpp FitFixedRows): in the editor at 150% the menu bar is 48 px, so the 26 px menu row cut its
+    // words in half. The other sizes are written for 100% and follow the host's UI scale (px); at 1 every number is the old one.
+    const okayscriptide::FixedRows fixedRows = okayscriptide::FitFixedRows(UI::GetTextLineHeight(), UI::GetFrameHeight());
+    const float workH = px(28.0f) * (float)work().size();
+    const float menuH = fixedRows.menu, tabH = fixedRows.tabs, stH = fixedRows.status, statusH = stH + workH,
+                dbgH = dv.stopped ? std::max(px(30.0f), std::ceil(UI::GetFrameHeight() + px(6.0f))) : 0.0f;
     // The Details / Blocks pane: roomy by default (the owner: "its to cramped and clamped"), and as wide as its left edge was dragged
     // (kept in the settings), never so wide that the canvas has less than half the window.
-    const float sideDefault = std::min(440.0f, std::max(320.0f, W * 0.32f));
-    const float sideWant = settings.sideWidth > 0 ? (float)settings.sideWidth : sideDefault;
-    const float detailsW = settings.showDetails || palOpen ? std::clamp(sideWant, std::min(260.0f, W * 0.4f), std::max(260.0f, W * 0.5f)) : 0.0f;   // the Blocks tab shows the pane
-    const float outlineW = settings.showOutline ? std::min(260.0f, std::max(170.0f, W * 0.2f)) : 0.0f;
-    const float panelH = settings.panel == 0 ? 0.0f : std::min(260.0f, std::max(130.0f, H * 0.3f));
+    // `p` is px at the UI scale, or the 100% size (UI round 16: Frame All's floor needs the canvas's width with the panes at 100%; a
+    // dragged pane keeps its width)
+    auto paneWidths = [&](auto p, float& detailsOut, float& outlineOut) {
+        const float sideDefault = std::min(p(440.0f), std::max(p(320.0f), W * 0.32f));
+        const float sideWant = settings.sideWidth > 0 ? (float)settings.sideWidth : sideDefault;
+        detailsOut = settings.showDetails || palOpen ? std::clamp(sideWant, std::min(p(260.0f), W * 0.4f), std::max(p(260.0f), W * 0.5f)) : 0.0f;   // the Blocks tab shows the pane
+        outlineOut = settings.showOutline ? std::min(p(260.0f), std::max(p(170.0f), W * 0.2f)) : 0.0f;
+    };
+    float detailsW = 0.0f, outlineW = 0.0f, details100 = 0.0f, outline100 = 0.0f;
+    paneWidths([&](float v) { return px(v); }, detailsW, outlineW);
+    paneWidths([](float v) { return v; }, details100, outline100);
+    canvasMore100 = std::max(0.0f, (detailsW + outlineW) - (details100 + outline100));
+    const float panelH = settings.panel == 0 ? 0.0f : std::min(px(260.0f), std::max(px(130.0f), H * 0.3f));
     const float bodyY = Y + menuH + tabH + dbgH, bodyH = std::max(40.0f, H - menuH - tabH - dbgH - statusH);
     drawMenu(X, Y, W, menuH);
     drawTabs(X, Y + menuH, W, tabH, modal);
@@ -1003,7 +1030,7 @@ void VisualScriptApp::Impl::frame(float X, float Y, float W, float H) {
     if (detailsW > 0) drawSidePane(X + outlineW + cw, bodyY, detailsW, bodyH - panelH, modal);
     if (panelH > 0) drawPanel(X, bodyY + bodyH - panelH, W, panelH, modal);
     if (workH > 0) drawWork(X, Y + H - statusH, W, workH);
-    drawStatus(X, Y + H - 24.0f, W, 24.0f);
+    drawStatus(X, Y + H - stH, W, stH);
     if (!modal) drawHelpCard(modal);
     if (nodeMenu >= 0) drawNodeMenu();
     if (tabMenu >= 0) drawTabMenu();
@@ -1111,6 +1138,30 @@ int VisualScriptApp::AddBlock(const std::string& type, float x, float y) {
     vsed::VsEditState& s = m->st();
     s.paletteWorld = vsed::VsPoint(x, y);
     return vsed::VsAddFromPalette(s, *d);
+}
+bool VisualScriptApp::OpenDialog(const std::string& which) {
+    Impl& i = *m;
+    vsed::VsSession& ses = vsed::Session();
+    if (which == "open") {
+        i.openBox = true; i.openFocus = true; i.openBuf[0] = 0;
+        i.openFiles = i.folder.empty() ? std::vector<std::string>() : vsed::VsProjectGraphFiles(i.folder, 2000);
+    } else if (which == "saveas") {
+        i.saveAsTab = ses.active; i.saveAsBox = true; i.saveAsFocus = true;
+        std::snprintf(i.saveAsBuf, sizeof i.saveAsBuf, "%s", i.st().g.path.empty() ? "Assets/Untitled.okayvs" : i.st().g.path.c_str());
+    } else if (which == "prompt") {
+        i.promptOpen = true; i.promptQuit = false; i.promptTab = ses.active; i.promptMode = 0;
+    } else if (which == "rename") {
+        const UI::Vec2 c = i.toWorld((i.canvas.x0 + i.canvas.x1) * 0.5f, (i.canvas.y0 + i.canvas.y1) * 0.5f);
+        vsed::VsCommentAround(i.st(), c.x, c.y);
+        i.renameBox = true;
+    } else if (which == "recipes") {
+        i.recipeBox = true;
+    } else if (which == "templates") {
+        i.templateBox = true; i.tplBuf[0] = 0;
+    } else {
+        return false;
+    }
+    return true;
 }
 bool VisualScriptApp::RunCommand(const std::string& id) { return vsed::VsRunCommand(m->st(), id, m->root()); }
 bool VisualScriptApp::Undo() { return vsed::VsUndo(m->st()); }
@@ -1224,6 +1275,10 @@ bool VisualScriptApp::ToggleBreakpoint() {
     return okay::vs::VsDebugger::Get().HasBreakpoint(s.g.path, s.selected);
 }
 void VisualScriptApp::Frame(float x, float y, float w, float h) { detail::FollowDesignColours(); m->frame(x, y, w, h); }
+void VisualScriptApp::SetUiScale(float scale) {
+    if (!(scale > 0.0f) || !std::isfinite(scale)) scale = 1.0f;
+    m->uiScale = std::min(scale, 8.0f);
+}
 bool VisualScriptApp::WantsQuit() const { return m->quit; }
 std::string VisualScriptApp::WindowTitle() const {
     const vsed::VsEditState& s = vsed::State();

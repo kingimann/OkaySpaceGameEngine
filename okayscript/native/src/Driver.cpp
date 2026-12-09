@@ -1,6 +1,6 @@
 // The `okayscript` command with the native compiler (design note 6.6, 10, 20 and 65). The command, not the file, says
 // how a file runs:
-//   okayscript build <file.okay> [-o <executable>] [--target <t>] [--map <file>] [--ir] [--asm] [--no-opt] [--release]
+//   okayscript build <file.okay> [-o <executable>] [--target <t>] [--map <file>] [--ir] [--asm] [--no-opt] [-O] [--release]
 //   okayscript run <file.okay> [args...]        compile natively and run
 //   okayscript check <file.okay> [--target <t>] [--emit exe|obj]  find mistakes without building
 //   okayscript script [limits] <file.okay> [args...]  run on the script VM (the engine's scripting mode)
@@ -78,7 +78,8 @@ struct Options {
     bool printIr = false;
     bool printAsm = false;  // --asm: the x86-64 listing (OkayCodegen x64/listing.hpp; linux-x64 only)
     bool optimize = true;
-    bool release = false;  // integer overflow wraps instead of panicking (design note 3.2)
+    bool release = false;  // integer overflow wraps instead of panicking (design note 3.2); optimizes like -O
+    bool fullOpt = false;  // -O, --optimize: level 2 (inlining, loop code motion) with overflow checks kept (note 115)
     bool panicHook = false;  // --panic-hook: panics call the host's okayscript_panic first (design note 58)
     bool emitObj = false;  // --emit obj: a relocatable object for a C or C++ program (ELF sections 21 and 37, COFF section 33)
     // --emit runtime (design note 78): the one standard library object the --shared-runtime objects of a program
@@ -99,9 +100,10 @@ struct Options {
 int Usage(const std::string& why) {
     if (!why.empty()) std::cerr << "okayscript: " << why << "\n";
     std::cerr << "usage: okayscript build <file.okay> [-o <executable>] [--target <t>] [--map <file>] [--ir] [--asm]"
-                 " [--no-opt] [--release]\n"
+                 " [--no-opt] [-O] [--release]\n"
                  "                        [--emit exe|obj|runtime] [--shared-runtime] [--panic-hook]\n"
                  "       okayscript check <file.okay> [--target <t>] [--emit exe|obj]\n"
+                 "                        build, check and run also take --warnings-as-errors and --no-warnings\n"
                  "       okayscript run <file.okay> [args...]\n"
                  "       okayscript script [limits] <file.okay> [args...]   (the script VM; `okayscript <file.okay>` is the same)\n"
                  "       okayscript lsp\n"
@@ -117,7 +119,7 @@ int Usage(const std::string& why) {
 int Help(bool asked) {
     std::ostream& o = asked ? std::cout : std::cerr;
     o << "usage: okayscript <command> <file.okay> ...\n"
-         "  build  <file.okay>   compile to a native executable ([-o <exe>] [--target <t>] [--release] [--ir] [--asm]\n"
+         "  build  <file.okay>   compile to a native executable ([-o <exe>] [--target <t>] [-O] [--release] [--ir] [--asm]\n"
          "                       [--map <file>] [--no-opt] [--emit exe|obj|runtime] [--shared-runtime] [--panic-hook])\n"
          "  run    <file.okay>   compile natively and run it ([args...])\n"
          "  check  <file.okay>   find mistakes without building ([--target <t>] [--emit exe|obj] [--visibility-list])\n"
@@ -128,6 +130,8 @@ int Help(bool asked) {
          "  debug  <file.okay>   build with debug information, no optimization, and open it in a debugger: gdb on Linux,\n"
          "                       WinDbg or Visual Studio on Windows ([--no-launch] [--mi] [--debugger <path>] [args...])\n"
          "  migrate <folder>     upgrade a project's OkayScript to today's syntax (a report; --apply writes, after a backup)\n"
+         "build, check, run, profile and debug print every mistake they find and the warnings (codes OS3xxx):\n"
+         "  --warnings-as-errors makes a warning stop the build (exit code 2), --no-warnings prints none.\n"
          "A program file needs no `main` and no `module`: its top-level statements run in written order.\n"
          "`okayscript <file.okay>` with no command is the same as `okayscript script <file.okay>`.\n"
          "targets: "
@@ -135,9 +139,10 @@ int Help(bool asked) {
     return asked ? 0 : 64;
 }
 
-// "file:line:col: error CODE: message", then the source line and a caret under the column.
-void Report(const std::string& path, const std::string& source, const CompileError& e) {
-    std::cerr << path << ":" << e.line << ":" << e.col << ": error " << e.code << ": " << e.what() << "\n";
+// "file:line:col: error CODE: message", then the source line and a caret under the column; a note (design note 117:
+// "did you mean `count`?") is one more line after those. `word` is "error" or "warning".
+void Report(const std::string& path, const std::string& source, const CompileError& e, const char* word = "error") {
+    std::cerr << path << ":" << e.line << ":" << e.col << ": " << word << " " << e.code << ": " << e.what() << "\n";
     std::istringstream lines(source);
     std::string text;
     for (int i = 1; std::getline(lines, text); ++i) {
@@ -147,23 +152,48 @@ void Report(const std::string& path, const std::string& source, const CompileErr
         std::cerr << "^\n";
         break;
     }
+    if (!e.note.empty()) std::cerr << "    " << e.note << "\n";
+}
+
+// Design note 117: how warnings are treated in this run (the command line's --warnings-as-errors and --no-warnings).
+bool gWarningsAsErrors = false;
+bool gNoWarnings = false;
+
+// Every mistake of a checked program (FrontendResult::errors), then the warnings. Returns the exit code: 2 when there
+// was a mistake, or a warning with --warnings-as-errors; else 0.
+int ReportAll(const FrontendResult& r, bool warnings = true) {
+    auto print = [&](const Diagnostic& d, const char* word) {
+        if (d.file < 0 || static_cast<std::size_t>(d.file) >= r.files.size()) return;
+        const SourceFile& sf = r.files[static_cast<std::size_t>(d.file)];
+        CompileError e(d.code, d.line, d.col, d.message);
+        e.note = d.note;
+        Report(sf.path, sf.source, e, word);
+    };
+    for (const Diagnostic& d : r.errors) print(d, "error");
+    if (r.moreErrors > 0)
+        std::cerr << "... and " << r.moreErrors << " more " << (r.moreErrors == 1 ? "error" : "errors") << " (the first "
+                  << r.errors.size() << " are shown)\n";
+    if (warnings && !gNoWarnings) {
+        for (const Diagnostic& d : r.warnings) print(d, "warning");
+        if (gWarningsAsErrors && r.status == 0 && !r.warnings.empty()) {
+            std::cerr << "okayscript: " << r.warnings.size() << (r.warnings.size() == 1 ? " warning" : " warnings")
+                      << ", and --warnings-as-errors makes a warning stop the build\n";
+            return 2;
+        }
+    }
+    return r.status != 0 ? 2 : 0;
 }
 
 // Read, parse and check one program through the one front end (Frontend.hpp): 0, or the exit code after reporting
 // the mistake. `r` keeps the sources the Program points into.
 int CheckOrReport(const std::string& input, const std::string& source, Target target, bool objectMode, FrontendResult& r,
-                  bool release = false, bool panicHook = false) {
+                  bool release = false, bool panicHook = false, bool warnings = true) {
     r = CheckSource(input, source, target, objectMode, ReadFileFromDisk, release, panicHook);
     if (r.status == 70) {
         std::cerr << "okayscript: " << r.message << "\n";
         return 70;
     }
-    if (r.status != 0) {
-        const SourceFile& sf = r.files[static_cast<std::size_t>(r.errorFile)];
-        Report(sf.path, sf.source, CompileError(r.code, r.line, r.col, r.message));
-        return 2;
-    }
-    return 0;
+    return ReportAll(r, warnings);
 }
 
 // The DLL functions a windows-x64 program imports: the compiler's operating system layer's (WindowsOs.hpp), then the
@@ -190,7 +220,7 @@ std::vector<std::string> Kernel32Imports(const Program& p, std::map<std::string,
 // real .exe never has it. 0, or the exit code after a mistake.
 int AddStandIns(okaycodegen::Module& m) {
     FrontendResult r;
-    int rc = CheckOrReport("kernel32_standins.okay", StandInSource(), Target::LinuxX64, true, r);
+    int rc = CheckOrReport("kernel32_standins.okay", StandInSource(), Target::LinuxX64, true, r, false, false, false);
     if (rc != 0) return rc;
     std::unique_ptr<Program> p = std::move(r.program);
     // The program's threads (okay.async's workers and blocking pool, design note 73.7) call the stand-ins at the same
@@ -278,16 +308,13 @@ int Compile(const Options& o, std::vector<unsigned char>& exe, std::string& modu
             std::cerr << "okayscript: " << r.message << "\n";
             return r.status;
         }
-        if (r.status != 0) {
-            const SourceFile& sf = r.files[static_cast<std::size_t>(r.errorFile)];
-            Report(sf.path, sf.source, CompileError(r.code, r.line, r.col, r.message));
-            return 2;
-        }
+        if (int rc = ReportAll(r)) return rc;
     } else {
         if (!ReadFileFromDisk(o.input, source)) {
             std::cerr << "okayscript: can't read " << o.input << "\n";
             return 66;
         }
+        okaycodegen::PhaseClock t("check");
         int rc = CheckOrReport(o.input, source, o.target, o.emitObj, r, o.release, o.panicHook);
         if (rc != 0) return rc;
     }
@@ -300,17 +327,27 @@ int Compile(const Options& o, std::vector<unsigned char>& exe, std::string& modu
     lower.overflowChecks = !o.release;
     lower.objectFile = o.emitObj;
     lower.target = o.target;
-    okaycodegen::Module m = LowerProgram(*p, map, lower);
+    okaycodegen::Module m;
+    {
+        okaycodegen::PhaseClock t("lower");
+        m = LowerProgram(*p, map, lower);
+    }
     std::set<std::string> systems;  // --emit runtime: the modules of the files named (each has its own object)
     for (std::size_t i = 0; o.emitRuntime && i < r.files.size() && i < p->files.size(); ++i)
         for (const std::string& in : o.inputs)
             if (r.files[i].path == in) systems.insert(p->files[i]->name);
     if (o.emitRuntime) PruneRuntime(*p, m, systems);
-    // A normal build keeps every call, so a panic's stack trace lists every frame (design note 16.2, 19); --release
-    // also inlines small calls and moves loop-invariant code, and an inlined call has no frame of its own (section 25).
-    if (o.optimize) okaycodegen::optimizeModule(m, o.release ? 2 : 1);
-    else
-        for (okaycodegen::Function& f : m.funcs) f.debugKeepVars = true;  // a debugger can read every variable to the end
+    else if (!o.emitObj) PruneExecutable(m);
+    // A normal build keeps every call, so a panic's stack trace lists every frame (design note 16.2, 19); -O and
+    // --release also inline small calls and move loop-invariant code, and an inlined call has no frame of its own
+    // (section 25). -O keeps the overflow checks; --release also turns them off (design note 115).
+    {
+        okaycodegen::PhaseClock t("optimize");
+        if (o.optimize) okaycodegen::optimizeModule(m, o.release || o.fullOpt ? 2 : 1);
+        else
+            for (okaycodegen::Function& f : m.funcs) f.debugKeepVars = true;  // a debugger can read every variable to the end
+    }
+    okaycodegen::PhaseClock writeClock("machine code and file");
     // The shared runtime (design note 78): after optimizing, so what was inlined stays inlined.
     const std::string mark = SharedRuntimeMark(o.target, o.release, o.panicHook);
     if (o.emitRuntime) FinishRuntime(*p, m, systems, mark);
@@ -491,6 +528,8 @@ int NativeMain(int argc, char** argv) {
             o.optimize = false;
         } else if (a == "--release" && o.command != "check") {
             o.release = true;
+        } else if ((a == "-O" || a == "--optimize") && o.command != "check") {
+            o.fullOpt = true;
         } else if (a == "--panic-hook" && o.command == "build") {
             o.panicHook = true;
         } else if (a == "--emit" && o.command != "run") {  // check --emit obj: checked as an object (no main of its own)
@@ -508,6 +547,10 @@ int NativeMain(int argc, char** argv) {
                 return Usage(std::string("unknown target ") + argv[i] + " (the targets are " + TargetNames() + ")");
         } else if (a == "--windows-stand-ins" && o.command == "build") {
             o.standIns = true;
+        } else if (a == "--warnings-as-errors") {  // design note 117: a warning (OS3xxx) stops the build, exit code 2
+            gWarningsAsErrors = true;
+        } else if (a == "--no-warnings") {  // none is printed
+            gNoWarnings = true;
         } else if (a == "--visibility-list" && o.command == "check") {
             // the migration tool (scripts/okayscript_migrate_types.py --visibility, design note 75): each declaration a
             // use needs made visible, "file:line:col: public" (or internal) on standard output, instead of OS2190

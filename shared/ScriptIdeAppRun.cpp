@@ -412,15 +412,15 @@ void ScriptIdeApp::Impl::loadRunBufs() {
 
 // ---- drawing: the toolbar in the menu row, the Output panel, the Run page --------------------------------------------------------
 
-float ScriptIdeApp::Impl::runToolbarWidth() const { return 300.0f; }
+float ScriptIdeApp::Impl::runToolbarWidth() const { return sz.runToolbarW; }   // 300 px at 100% (UI round 11: follows the UI scale)
 
 void ScriptIdeApp::Impl::drawRunToolbar(float X, float Y, float W, float h, bool modal) {
     Doc* d = activeDoc();
     const auto& dl = UI::GetWindowDrawList();
-    const float bh = h - 6, by = Y + 3;
-    float x = X + W - 8;
+    const float bh = h - px(6), by = Y + px(3);
+    float x = X + W - px(8);
     // Stop: a square, red while something runs
-    const float sw = 26;
+    const float sw = sz.stopW;
     x -= sw;
     UI::SetCursorScreenPos(UI::Vec2(x, by));
     UI::BeginDisabled(!proc);
@@ -428,26 +428,26 @@ void ScriptIdeApp::Impl::drawRunToolbar(float X, float Y, float W, float h, bool
     UI::EndDisabled();
     if (UI::IsItemHovered()) UI::SetTooltip("Stop the running program");
     {
-        const float cx = x + sw * 0.5f, cy = by + bh * 0.5f, s = 5.0f;
+        const float cx = x + sw * 0.5f, cy = by + bh * 0.5f, s = 5.0f * sz.iconScale;
         dl->AddRectFilled(UI::Vec2(cx - s, cy - s), UI::Vec2(cx + s, cy + s), proc ? kError : kDim, 1.0f);
     }
     // Run: a triangle and the word, green
-    const float rw = 62;
-    x -= rw + 4;
+    const float rw = sz.runW;
+    x -= rw + px(4);
     UI::SetCursorScreenPos(UI::Vec2(x, by));
     UI::BeginDisabled(!d || proc != nullptr);
     const bool runNow = UI::Button("##runplay", UI::Vec2(rw, bh));
     UI::EndDisabled();
     if (UI::IsItemHovered()) UI::SetTooltip("Run the shown script (F5)");
     {
-        const float cx = x + 14, cy = by + bh * 0.5f;
+        const float k = sz.iconScale, cx = x + px(14), cy = by + bh * 0.5f;
         const UI::Color32 green = (d && !proc) ? kAdd : kDim;
-        dl->AddTriangleFilled(UI::Vec2(cx - 4, cy - 6), UI::Vec2(cx - 4, cy + 6), UI::Vec2(cx + 6, cy), green);
-        dl->AddText(UI::Vec2(cx + 12, cy - UI::GetTextLineHeight() * 0.5f), (d && !proc) ? kText : kDim, "Run");
+        dl->AddTriangleFilled(UI::Vec2(cx - 4 * k, cy - 6 * k), UI::Vec2(cx - 4 * k, cy + 6 * k), UI::Vec2(cx + 6 * k, cy), green);
+        dl->AddText(UI::Vec2(cx + px(12), cy - UI::GetTextLineHeight() * 0.5f), (d && !proc) ? kText : kDim, "Run");
     }
     // Run as: Auto / Game script / Program / Script VM, for the shown file
-    const float cw = 170;
-    x -= cw + 6;
+    const float cw = std::min(sz.runAsW, W - (px(8) + sw + px(4) + rw + px(6)) - px(24));   // 170 px at 100%; less in a narrow row
+    x -= cw + px(6);
     if (d) {
         const RunKind chosen = chosenKind(d->path.empty() ? d->key : d->path);
         const RunKind meant = kindFor(*d);

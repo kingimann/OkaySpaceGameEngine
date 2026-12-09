@@ -241,8 +241,11 @@ void tblDrawHeader(const char* const* labels, bool interactive) {
             else if (hot && g_pressed) { g_active = hid; g_focusClaimed = true; down = true; }
             if (hot || down) quad(cx, rowY, cw, hh, pick(down ? Col_HeaderActive : Col_HeaderHovered, down ? g_theme.bgDown : g_theme.bgHover));
         }
+        // UI round 13: like every other label, a header shows only what comes before "##" ("##x" names a column with no title; it
+        // was drawn as "##x" over its neighbour's title).
         if (labels[i] && labels[i][0] && !(i < g_tbl.nSetup && (g_tbl.sFlags[i] & Col_NoHeaderLabel)))
-            drawText(cx + 4.0f, rowY + (hh - textH()) * 0.5f, labels[i], g_theme.textScale, pick(Col_TextDisabled, g_theme.textDim));
+            if (const VisLabel vis(labels[i]); vis.b[0])
+                drawText(cx + 4.0f, rowY + (hh - textH()) * 0.5f, vis.b, g_theme.textScale, pick(Col_TextDisabled, g_theme.textDim));
         if (sortable) {
             const TblStore& t = *g_tbl.store;
             for (int k = 0; k < t.sortN; ++k) if (t.sortCol[k] == i) {

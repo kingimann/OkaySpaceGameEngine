@@ -1,0 +1,15 @@
+warn/unreachable.okay:9:5: warning OS3004: this code is never reached: the `return` before it always leaves
+        print("never")
+        ^
+warn/unreachable.okay:14:5: warning OS3004: this code is never reached: the `throw` before it always leaves
+        print("never")
+        ^
+warn/unreachable.okay:18:5: warning OS3004: this code is never reached: the `panic` before it always leaves
+        print("never")
+        ^
+warn/unreachable.okay:24:13: warning OS3004: this code is never reached: the `continue` before it always leaves
+                print("never")
+                ^
+warn/unreachable.okay:27:9: warning OS3004: this code is never reached: the `break` before it always leaves
+            print("never")
+            ^

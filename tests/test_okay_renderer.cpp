@@ -712,11 +712,17 @@ int main() {
                 SunAndStart(many);
                 const Vec3 eye{0, 6, 8};
                 const Mat4 vp = TestView(eye);
+                // With the contact shadows' distance pre-pass on (round 7: its copies are instanced too; round 6 had to turn
+                // it off here, as it drew the items one by one).
+                if (sc) sc->Screen().contactShadows = true;
                 CHECK(r->RenderScene(many, vp, eye, 64, 48, clear) != nullptr);
                 if (sc) {
                     const SceneRenderer::Stats& st = sc->LastStats();
-                    std::printf("  items %u: colour draws %u, shadow draws %u, instanced draws %u, copies %u\n",
-                                st.items, st.colorDraws, st.shadowDraws, st.instancedDraws, st.instances);
+                    std::printf("  items %u: colour draws %u, shadow draws %u, instanced draws %u, copies %u; contact shadows %d,"
+                                " distance draws %u (%u instanced)\n", st.items, st.colorDraws, st.shadowDraws, st.instancedDraws,
+                                st.instances, (int)st.screenContactShadows, st.distanceDraws, st.distanceInstancedDraws);
+                    CHECK(st.screenContactShadows);
+                    CHECK(st.distanceDraws == 1 && st.distanceInstancedDraws == 1);   // the 24 copies' distances in one draw
                     CHECK(st.items == 24);
                     CHECK(st.colorDraws == 1);                 // all 24 in one draw
                     CHECK(st.instancedDraws >= 2);             // the colour pass and at least one cascade

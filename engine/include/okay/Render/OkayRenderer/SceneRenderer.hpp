@@ -145,8 +145,14 @@ public:
         std::uint32_t shadowViewsCached = 0;  ///< cascades and local tiles kept from an earlier frame (nothing in them moved)
         std::uint32_t cascadesDrawn = 0;      ///< bit c: cascade c was drawn this frame (not kept)
         std::uint64_t localTilesDrawn = 0;    ///< bit t: local tile t was drawn this frame (not kept)
+        float cascadeSphere[4][4] = {};       ///< the sun cascades' spheres (centre xyz, radius w) lit picked them by
+        float cascadeTexel[4] = {};           ///< the world size of one shadow texel in each cascade
         bool softShadows = false;             ///< lit widened the shadow edges by the gap to the caster (blocker search)
-        bool screenContactShadows = false;    ///< the horizon pass marched the sun's contact shadows (lit reads them next frame)
+        bool screenContactShadows = false;    ///< the screen-shadow pass marched contact shadows before the colour pass
+        std::uint32_t contactLights = 0;      ///< local lights (0-2) given contact shadows this frame, besides the sun
+        bool contactHistory = false;          ///< the contact shadows were blended with last frame's (their own history)
+        std::uint32_t distanceDraws = 0;      ///< draws of the distance passes (DrawLinearDepth; instanced groups count once)
+        std::uint32_t distanceInstancedDraws = 0;   ///< of those: draws of several copies of one mesh at once
         bool sky = false;                  ///< the sky pass ran
         bool atmosphere = false;           ///< the physical atmosphere drew the sky (Sky.hpp; the Procedural mode)
         bool clouds = false;               ///< the volumetric clouds were drawn (and cast their shadow)
@@ -212,6 +218,8 @@ public:
         std::uint32_t rtGpuSkinned = 0;          ///< of the GPU-skinned ones: skinned and refitted on the GPU (rtskin)
         std::uint32_t rtSkinDispatches = 0;      ///< rtskin.okayshader dispatches this frame (one skin, one per tree depth)
         std::uint32_t rtDraws = 0;               ///< draws of the trace passes (instanced groups count once)
+        bool rtWater = false;                    ///< the water's reflections were ray traced (round 7)
+        std::uint32_t rtWaterDraws = 0;          ///< water surfaces drawn with their mirror rays
         std::uint32_t rtInstancedDraws = 0;      ///< of those: draws of several copies at once
         std::uint32_t rtLocalLights = 0;         ///< spot / point lights whose shadows the rays traced (no shadow tiles)
         std::uint32_t rtSeeThrough = 0;          ///< see-through items traced for their sun shadow
@@ -233,6 +241,9 @@ public:
         bool waterGerstner = false;              ///< a water surface summed Gerstner waves per pixel instead
         bool caustics = false;                   ///< the caustics picture was drawn
         bool underwater = false;                 ///< the camera was under a water surface: the underwater pass ran
+        std::uint32_t oceanFfts = 0;             ///< FFT oceans computed this frame (one per distinct spectrum and time)
+        std::uint32_t causticWaters = 0;         ///< Water surfaces whose caustics were drawn this frame (one atlas tile each)
+        std::uint32_t waterMotion = 0;           ///< Water surfaces drawn into the motion picture (their own motion for TAA)
         bool waterReflections = false;           ///< the water marched its screen-space reflections
     };
     /// The environment atlas's bakes so far (a still scene bakes once).
@@ -352,6 +363,9 @@ public:
         bool softShadows = true;
         bool contactShadows = true;
         float contactLength = 0.4f;
+        /// The contact shadows' own temporal smoothing (round 7): how much of last frame's smoothed picture is kept, read
+        /// where each point was then and clamped to this frame's 3 x 3 neighbourhood (0: none; TAA alone smooths them).
+        float contactHistory = 0.8f;
         bool shadowCache = true;
         /// The camera effects this renderer may run (a scene's post settings choose which a frame uses).
         CameraEffectSwitches camera;
@@ -494,6 +508,7 @@ private:
     std::unordered_map<const Mesh*, SkinEntry> m_skinMeshes;
     ProgramHandle m_skinProg, m_skinShadowProg;
     PassProgram m_skinDepthProg, m_skinContactProg;
+    PassProgram m_depthInstProg;   // lineardepth INSTANCED: the distance passes' copies of one mesh in one draw
     std::vector<float> m_jointScratch;
     static constexpr int kMaskRows = 8;   // light masks in the atlas (the OpenGL renderer's limit)
     TextureHandle m_masks;
@@ -511,13 +526,26 @@ private:
     bool m_waterTried = false, m_waterOk = false;
     ProgramHandle m_waterProg;                                  // lit with WATER (and this renderer's CLUSTERED / RAYTRACED)
     std::unordered_map<std::string, std::uint8_t> m_waterStage; // its texture and buffer stages
+    ProgramHandle m_waterNormalProg;                            // lit WATER 2 (ray tracing: the water's normals for its rays)
+    std::unordered_map<std::string, std::uint8_t> m_waterNormalStage;
     std::unordered_map<std::string, UniformHandle> m_waterU;    // its own uniforms (u_water*)
     std::vector<std::size_t> m_waterItems;                      // this frame's water surfaces (indices into the drawn list)
     struct WaterFrame {
-        const void* main = nullptr;    // the Water whose ocean and caustics this frame computed
-        bool fft = false;              // its FFT ocean is in m_water's buffer
-        bool caustics = false;
-        float causticRect[3] = {0, 0, 0};
+        // Per Water surface this frame (up to kMaxWaters; later ones take the Gerstner stand-in and no caustics): its FFT
+        // ocean's slot in m_water (-1: none) and its caustics tile (-1: none) with the tile's square on the water.
+        static constexpr int kMaxWaters = 8;
+        struct PerWater {
+            const void* water = nullptr;
+            int ocean = -1;
+            int causticTile = -1;
+            float causticRect[3] = {0, 0, 0};
+        } waters[kMaxWaters];
+        int count = 0;
+        const PerWater* Find(const void* w) const {
+            for (int i = 0; i < count; ++i) if (waters[i].water == w) return &waters[i];
+            return nullptr;
+        }
+        const void* main = nullptr;    // the Water the camera is under (else the first): the underwater pass's
         bool under = false;            // the camera is under the main water's surface
         float plane[4] = {0, 0, 0, 0}; // its surface at the camera: height, dh/dx, dh/dz, its level
         bool distance = false;         // m_fogDepthRt holds this frame's distances (drawn before the see-through view)
@@ -529,11 +557,31 @@ private:
     VolumetricFog m_volFog;
     bool m_volTried = false, m_volOk = false;
     RenderTargetHandle m_fogDepthRt;   // the fog's full-size distance picture (the linear depth program)
+    // The screen shadows (gtao.okayshader MODE 3; docs "Shadows"): drawn before the colour pass from this frame's distances
+    // (m_fogDepthRt, drawn first): last frame's AO carried to this frame's pixels and the contact shadows toward the sun
+    // and the two strongest local lights. m_distanceEarly: m_fogDepthRt already holds this frame's distances.
+    PassProgram m_screenShadowProg;
+    bool m_ssTried = false, m_ssOk = false;
+    RenderTargetHandle m_ssRt;
+    int m_ssW = 0, m_ssH = 0;
+    TextureFormat m_ssF = TextureFormat::RGBA8;
+    // Their temporal smoothing (gtao.okayshader MODE 4, round 7): two pictures swapped every frame, the newest what lit reads.
+    PassProgram m_ssHistProg;
+    bool m_ssHistTried = false, m_ssHistOk = false;
+    RenderTargetHandle m_ssHist[2];
+    int m_ssHistW[2] = {0, 0}, m_ssHistH[2] = {0, 0};
+    TextureFormat m_ssHistF[2] = {TextureFormat::RGBA8, TextureFormat::RGBA8};
+    int m_ssHistCur = 0;
+    bool m_ssHistValid = false;
+    std::uint64_t m_ssHistFrame = 0;
+    int m_ssHistSize[2] = {0, 0};
+    Mat4 m_ssPrevVp;                   // the view-projection the newest history was made with (OpenGL clip space)
+    bool m_distanceEarly = false;
     int m_fdw = 0, m_fdh = 0;
     PassProgram m_motionProg[3], m_motionSkinProg[3];   // motion.okayshader MODE 0 / 1 / 2, plain and SKINNED
     PassProgram m_motionDeformProg;                     // MODE 0 with DEFORMED: CPU-deformed meshes' own motion
     bool DrawDeformedMotion(std::uint16_t view, const visibility::Item& it, const Mat4& jitDevice, const Mat4& vp, const Mat4& prevVp,
-                            const Vec3& eye);
+                            const Vec3& eye, bool water = false);
     bool m_screenTried = false, m_screenOk = false;
     // Per view (one renderer draws the editor's Scene and Game views in turn): the last camera and object matrices that
     // view drew with, matched by the camera (a slot whose last view-projection is close) and the size.
@@ -745,10 +793,13 @@ private:
     /// (`skinProg` for meshes skinned on the GPU), after `set` gave the item's uniforms. DrawLinearDepth's loop.
     /// `instProg` (optional): copies of one static mesh go in one instanced draw (their matrices as per-instance data).
     /// `seeThrough`: the see-through items instead of the opaque ones.
+    /// `draws`, `instancedDraws`: the counters it adds to (null: Stats::rtDraws, rtInstancedDraws); `byShininess`: copies
+    /// with another shininess are another group (the reflection pass's roughness is per draw; the distances need no such split).
     void DrawOpaqueItems(std::uint16_t view, PassProgram& prog, PassProgram& skinProg,
                          const std::function<bool(const visibility::Item&)>& pick,
                          const std::function<void(PassProgram&, const visibility::Item&)>& set,
-                         PassProgram* instProg = nullptr, bool seeThrough = false);
+                         PassProgram* instProg = nullptr, bool seeThrough = false, std::uint32_t* draws = nullptr,
+                         std::uint32_t* instancedDraws = nullptr, bool byShininess = true);
     /// The reflection atlas's tile of a base-colour picture (u, v, width, height; width 0: none), made on first use.
     void RayAtlasTile(const std::string& name, float tile[4]);
     /// Pick the spot / point lights whose shadows are traced this frame (from the shadow plan's lights with tiles).
@@ -760,7 +811,24 @@ private:
     PassProgram m_rtShadowInst, m_rtReflectInst;                  // INSTANCED
     PassProgram m_rtLocalProg, m_rtLocalSkin, m_rtLocalInst;      // MODE 3: local lights' shadow rays
     ProgramHandle m_rtResolve;
-    int m_rtResolveStage[7] = {0, 1, 2, 3, 4, 5, 6};   // rtShadow, rtReflect, rtLocal, rtClear, rtOut, histIn, histOut
+    int m_rtResolveStage[8] = {0, 1, 2, 3, 4, 5, 6, 7};   // rtShadow, rtReflect, rtLocal, rtClear, rtOut, histIn, histOut, rtWater
+    // The frame's values of every trace draw (RayTracingDraw fills them; RayTraceUniforms sets them for one item).
+    struct RtDrawFrame {
+        Mat4 clipVp;
+        Vec3 eye{0, 0, 0};
+        float scene[4] = {}, sun[4] = {}, sunColor[4] = {}, ambient[4] = {}, lights[4] = {};
+        float localPos[16] = {}, localSize[16] = {}, giInfo[4] = {}, giGrid[4] = {};
+        bool lightsBuf = false;
+        ComputeBufferHandle out;
+        RenderTargetHandle ssrMask;
+    } m_rtDraw;
+    void RayTraceUniforms(PassProgram& p, const visibility::Item& it, bool water);
+    /// The water's mirror rays (round 7): MODE 1 WATER for this frame's water items, along lit WATER 2's normals.
+    void RayTracingWater(const std::vector<visibility::Item>& items, int w, int h);
+    PassProgram m_rtWaterProg;                 // raytrace MODE 1 WATER
+    RenderTargetHandle m_rtWaterRt, m_rtWaterNrmRt;   // the water's mirror rays and its normals (RGBA16F, the frame's size)
+    int m_rtWaterW = 0, m_rtWaterH = 0;
+    bool m_rtWaterFrame = false;               // this traced frame has water in view: its reflections are traced
     // The temporal denoise's history (rtresolve.okayshader): one packed record a pixel, two buffers swapped every frame.
     ComputeBufferHandle m_rtHist[2];
     int m_rtHistLocals = 0;                    // the traced local lights the history was packed for

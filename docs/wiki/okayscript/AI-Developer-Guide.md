@@ -397,8 +397,6 @@ for a message in the compiler: `grep -n '"OS2059"' okayscript/native/src/*.cpp`.
 ## Idioms that work
 
 ```okayscript run
-import okay.math
-
 enum ParseError { Empty, Bad }
 
 // Typed error: parse a whole number.

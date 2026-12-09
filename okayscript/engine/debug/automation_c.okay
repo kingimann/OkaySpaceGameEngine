@@ -2,7 +2,6 @@ module engine.debug.automation_c
 import okay.math
 import okay.mem
 import engine.debug.automation as au
-import engine.debug.debug_util as du
 import engine.core.json as js
 import engine.okayinput.text_bytes as tb
 
@@ -43,7 +42,7 @@ function ParamsOf(unsigned char[] text) -> js.Value {
     js.Value v = js.Null()
     string err = string()
     if (text.length > 0) {
-        bool ok = js.Parse(text, ref v, ref err)
+        bool _ok = js.Parse(text, ref v, ref err)
     }
     return v
 }

@@ -1,5 +1,5 @@
 module interface_default
-import okay.mem
+
 
 // Interface methods with default bodies (design note 2.3): a struct or class that does not write the method gets the
 // default, which sees only the interface's own methods. A struct that writes it keeps its own.

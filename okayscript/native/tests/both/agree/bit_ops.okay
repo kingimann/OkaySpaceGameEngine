@@ -1,0 +1,1 @@
+long a = 5; print(a & 3); print(a | 8); print(a ^ 1); print(~a)

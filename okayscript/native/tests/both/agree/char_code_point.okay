@@ -1,0 +1,1 @@
+char c = 'a'; print(c); print(c as unsigned int); print(955 as char); print('é' as unsigned int)

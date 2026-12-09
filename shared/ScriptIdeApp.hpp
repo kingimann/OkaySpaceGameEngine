@@ -16,6 +16,7 @@
 // look taken from any other editor (rule 19a).
 #include "ScriptIde.hpp"
 #include "ScriptEditorCodeEdit.hpp"
+#include "ScriptIdeRunKinds.hpp"   // the kinds of script files and what the okayscript command does with each
 
 #include <cstddef>
 #include <functional>
@@ -78,29 +79,8 @@ TestRunResult TestRunScript(const std::string& language, const std::string& text
 TestRunResult TestRunScript(const std::string& language, const std::string& text, int frames, std::vector<std::string>* output,
                             const std::function<void(okay::ScriptComponent&)>& prepare = {});
 
-/// How Run (F5, the toolbar's Run button) runs a file.
-///   GameScript  a script for an object (on_start / on_update and the engine's API): in a sandbox scene (TestRunScript);
-///   Program     an OkayScript program (top-level statements or `function main()`): `okayscript run <file>`, the native
-///               compiler builds it and runs it, its output streams into the Output panel;
-///   ScriptVm    the whole file on OkayScript's script VM: `okayscript script <file>`.
-/// Auto picks GameScript or Program from the text (DetectRunKind). The numbers are kept in the settings file.
-enum class RunKind { Auto = 0, GameScript = 1, Program = 2, ScriptVm = 3 };
-const char* RunKindName(RunKind kind);
-/// What Auto means for a text: GameScript for every language but OkayScript, and for an OkayScript file that defines a game
-/// callback (on_start, on_update, start, update and the like) or uses the engine's API (`Okay.`); Program for one with
-/// `function main()` or statements at the top level (a program file: `print("hi")`); GameScript otherwise.
-RunKind DetectRunKind(const std::string& language, const std::string& text);
-/// Where the OkayScript compiler (`okayscript`, `okayscript.exe` on Windows) is: `setting` when it names a file, else next to
-/// the running program (`exeFolder`; the Windows package has it in Tools\ beside the editor and the Script Editor), else in
-/// `exeFolder`/Tools, else on PATH. `looked` lists every place tried, in order, for the message when it is found nowhere.
-struct CompilerLookup { std::string path; std::vector<std::string> looked; };
-CompilerLookup FindOkayScriptCompiler(const std::string& setting, const std::string& exeFolder);
-/// A file and line a line of output points at: the compiler's "path:line:col: error CODE: ..." and a panic's
-/// "  at main (path:line:col)" (a line with no column too). Relative paths are left as they are. False when it names none.
-struct OutputPlace { std::string file; int line = 0, col = 0; };
-bool ParseOutputPlace(const std::string& text, OutputPlace& out);
-/// A program's argument text split as the Run page's field means it: at spaces, "double quotes" keep spaces together.
-std::vector<std::string> SplitRunArguments(const std::string& text);
+// RunKind (Auto, GameScript, Program, ScriptVm, Module), DetectRunKind, FindOkayScriptCompiler, ParseOutputPlace and
+// SplitRunArguments: ScriptIdeRunKinds.hpp.
 
 /// The words the code is coloured with when the host gives none: the language's keywords and the engine's built-in names
 /// ("okayscript", "lua", "javascript"; anything else: C-like words). Made once per language.
@@ -255,6 +235,10 @@ public:
         std::string examplesFolder;
         /// The running program's folder FindOkayScriptCompiler starts from. Empty: okayproc::ExecutableFolder(). Tests set it.
         std::string exeFolder;
+        /// Compiled OkayScript (programs and module files: ScriptIdeRunKinds.hpp) is checked, completed and explained by the compiler's
+        /// language server (`okayscript lsp`, ScriptIdeLanguageServer.hpp), started when the first such file is open. False: never
+        /// started (programs get the script checker, as game scripts do; golden tests that must not depend on an okayscript on PATH).
+        bool languageServer = true;
         /// A clock in milliseconds since 1970 for Local History and for how long a run took (empty: the system clock, and the steady
         /// clock for run times). Tests pin it.
         std::function<std::int64_t()> nowMs;
@@ -298,6 +282,12 @@ public:
     void ShowDocuments(const std::vector<DocumentSpec>& specs);
     /// Open the New Script box (name, language, template, attach).
     void OpenNewScript();
+    /// The same box for compiled OkayScript: File > New OkayScript Program (RunKind::Program) or New OkayScript Module
+    /// (RunKind::Module). GameScript is OpenNewScript().
+    void OpenNewScript(RunKind kind);
+    /// What its Create does for a program or a module: <folder>/Assets/Scripts/<stem>.okay from CompiledStarter (named after the
+    /// file), not overwritten when it exists, opened in a tab. False with the reason in Notice().
+    bool CreateCompiledFile(const std::string& typedName, RunKind kind, std::string* path = nullptr);
     bool NewScriptOpen() const;
     /// What New Script's Create does: <folder>/Assets/Scripts/<stem>.<ext> from the template (`templateIndex` into
     /// TemplatesFor(language); 0 = the starter with the class named after the file), not overwritten when it exists; then
@@ -460,6 +450,10 @@ public:
     /// edits (a document with no file is written to a temporary file) and started without waiting; its output comes in while it
     /// runs (PumpRun, done every frame). False with the reason in Notice() and the Output panel (no compiler found...).
     bool RunActive();
+    /// Run > Build (Ctrl+F5 is not taken: the menu and the Run page): the shown program made into a program file by `okayscript
+    /// build`, a module into an object file (`--emit obj`), the compiler's messages in the Output panel. False for a game script
+    /// (nothing to build), or with the reason in Notice().
+    bool BuildActive();
     /// End the running program (and what it started). Nothing when none runs.
     void StopRun();
     bool RunRunning() const;
@@ -480,6 +474,11 @@ public:
     void SetRunKind(const std::string& key, RunKind kind);
     /// The compiler Run would use now and the places it looked (FindOkayScriptCompiler with the settings and Config::exeFolder).
     CompilerLookup Compiler() const;
+    /// What checks compiled OkayScript (programs and modules) now, in a plain line: "" while no such file is open or
+    /// Config::languageServer is off; else the language server's state (starting, ready, why it stopped) or that no compiler was
+    /// found. PumpLanguageServer reads its answers now (Frame does it every frame); tests wait with it.
+    std::string CompiledChecksStatus() const;
+    void PumpLanguageServer();
 
     // ---- the sidebar (ScriptIdeAppSide.cpp): Files, Outline, Problems, Search, Run, Examples ----
     enum SideTab { Side_Files = 0, Side_Outline, Side_Problems, Side_Search, Side_Run, Side_Examples, Side_Count };

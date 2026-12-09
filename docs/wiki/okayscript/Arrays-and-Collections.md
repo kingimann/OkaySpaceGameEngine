@@ -812,6 +812,8 @@ main.okay:2:14: error OS2165: a query view is walked where it is written: walk i
 | a function that takes "some elements of an array" | a `T[]` parameter |
 | a sequence that grows, or whose length is known only at run time | `List<T>` |
 | look up by a key | `Map<K, V>` |
+| keys kept in order, "the first key at or after x" | `SortedMap<K, V>`, `SortedSet<K>` ([Standard Library Reference](Standard-Library-Reference#okaycollections-prelude)) |
+| always take out the smallest (or the first by your own order) | `PriorityQueue<T>`, `PriorityQueueBy<T>` (same page) |
 | text that is built or changed | `string`; pass it on as `string_view` with `AsStr()` |
 | one value on the heap, or a recursive type | `Box<T>` ([Memory Management](Memory-Management#box)) |
 | objects that several owners share | a `class` and `List<C>` ([Structures and Objects](Structures-and-Objects#classes)) |
@@ -823,6 +825,8 @@ main.okay:2:14: error OS2165: a query view is walked where it is written: walk i
   query (OS2164).
 - A slice in a class object (OS2161).
 - A Map lookup that searches once and gives "the value or nothing" (today: `Has`, then `Get`).
+- `foreach` over a `SortedMap` or `SortedSet` (walk it with positions: `First()`, `Next(p)`, `End()`), and a `List`
+  given where a slice is wanted (write `list.Items()`); design note 113.
 - Arrays over 1 MiB, growable byte buffers other than `List<unsigned char>` (design note 23.2 row 23).
 - `==` on arrays (OS2012).
 - Allocators as a type parameter of the collections (design note 3.3).

@@ -83,7 +83,7 @@ std::string YieldStmt::Dump() const { return std::string(generator ? "(gen-yield
 
 std::string ExprStmt::Dump() const { return e->Dump(); }
 std::string VarDeclStmt::Dump() const {
-    return std::string("(var") + ((kind & 0x0F) ? std::string(" ") + KindName(kind) : "") + ((kind & KConst) ? " const" : "") +
+    return std::string("(var") + ((kind & 0x0F) && !loopInit ? std::string(" ") + KindName(kind) : "") + ((kind & KConst) ? " const" : "") +
            " " + n + " " + Opt(init) + ")";
 }
 std::string ReturnStmt::Dump() const { return "(return " + Opt(e) + ")"; }

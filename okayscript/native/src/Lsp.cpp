@@ -5,6 +5,7 @@
 #include "Lsp.hpp"
 
 #include "Check.hpp"
+#include "DeclText.hpp"
 #include "Format.hpp"
 #include "Frontend.hpp"
 #include "ModuleParser.hpp"
@@ -320,108 +321,18 @@ const ModuleFile* StdTree(const std::string& module) {
     return out;
 }
 
-std::string TypeRefText(const TypeRef* t) {
-    if (!t) return "void";
-    switch (t->kind) {
-    case TypeRef::Kind::Ptr: return "ptr<" + TypeRefText(t->elem.get()) + ">";
-    case TypeRef::Kind::Slice: return TypeRefText(t->elem.get()) + "[]";
-    case TypeRef::Kind::Func: {  // `(T, U) => R`, or a C function pointer `extern "C" (T) => R` (design note 41)
-        std::string s = t->cFunc ? "extern \"C\" (" : "(";
-        for (std::size_t i = 0; i < t->args.size(); ++i) s += (i ? ", " : "") + TypeRefText(t->args[i].get());
-        return s + ") => " + TypeRefText(t->elem.get());
-    }
-    case TypeRef::Kind::Array:
-        return TypeRefText(t->elem.get()) + "[" +
-               (t->size && t->size->kind == ExprKind::Int ? t->size->text : t->size ? t->size->text : std::string()) + "]";
-    default: {
-        std::string s = t->name;
-        if (!t->args.empty()) {
-            s += "<";
-            for (std::size_t i = 0; i < t->args.size(); ++i) s += (i ? ", " : "") + TypeRefText(t->args[i].get());
-            s += ">";
-        }
-        return s;
-    }
-    }
-}
-
-std::string ModeWord(ParamMode m) { return m == ParamMode::Ref ? "ref " : m == ParamMode::Own ? "own " : ""; }
-
-std::string TypeParams(const std::vector<TypeParam>& tps) {
-    if (tps.empty()) return "";
-    std::string s = "<";
-    for (std::size_t i = 0; i < tps.size(); ++i) s += (i ? ", " : "") + tps[i].name;
-    return s + ">";
-}
-
-std::string Signature(const FuncDecl& f, const std::string& owner = "") {
-    std::string s;
-    if (f.isMethod ? f.visWritten : f.isPublic) s += std::string(VisibilityWord(f.isMethod ? f.vis : Visibility::Public)) + " ";
-    if (f.isUnsafe) s += "unsafe ";
-    // `function Name<T>(params) -> R`; a constructor or a destructor without `function` and `this` (2026-12-05)
-    const bool special = f.isMethod && (f.name == "Init" || f.name == "Cleanup");
-    if (!special) s += "function ";
-    s += (owner.empty() ? "" : owner + ".") + (f.isMethod ? MemberWord(f.name) : f.name) + TypeParams(f.typeParams) + "(";
-    bool first = true;
-    if (f.isMethod && !special && f.thisMode != ParamMode::Read) {
-        s += ModeWord(f.thisMode) + "this";
-        first = false;
-    }
-    for (const Param& p : f.params) {
-        if (!first) s += ", ";
-        first = false;
-        s += ModeWord(p.mode) + TypeRefText(p.type.get()) + " " + p.name;
-    }
-    if (f.variadic) s += ", ...";  // a C function's further arguments (design note 40)
-    s += ")";
-    if (f.result) s += std::string(" -> ") + (f.refResult ? "ref " : "") + TypeRefText(f.result.get());
-    if (f.errorType) s += " throws " + TypeRefText(f.errorType.get());  // design note 35
-    return s;
-}
-
-// `public double Area { get set }` (design note 75).
-std::string PropertyText(const PropertyDecl& p) {
-    return std::string(p.visWritten ? std::string(VisibilityWord(p.vis)) + " " : "") + TypeRefText(p.type.get()) + " " + p.name +
-           " {" + (p.hasGet ? " get" : "") + (p.hasSet ? " set" : "") + " }";
-}
-
-// "struct", "class" or "shareable class" (design note 38).
-std::string StructWord(const StructDecl& d) { return d.isShareable ? "shareable class" : d.isClass ? "class" : "struct"; }
-
-std::string StructText(const StructDecl& d) {
-    std::string s = (d.isPublic ? "public " : "") + StructWord(d) + " " + d.name + TypeParams(d.typeParams) + " {";
-    for (const FieldDecl& f : d.fields)
-        s += "\n    " + std::string(f.visWritten ? std::string(VisibilityWord(f.vis)) + " " : "") + (f.isWeak ? "weak " : "") +
-             TypeRefText(f.type.get()) + " " + f.name;
-    for (const PropertyDecl& p : d.props) s += "\n    " + PropertyText(p);  // design note 75
-    return s + (d.fields.empty() && d.props.empty() ? "}" : "\n}");
-}
-
-std::string VariantText(const EnumDecl& e, const VariantDecl& v) {
-    std::string s = e.name + "." + v.name;
-    if (!v.fields.empty()) {
-        s += "(";
-        for (std::size_t i = 0; i < v.fields.size(); ++i)
-            s += (i ? ", " : "") + TypeRefText(v.fields[i].type.get()) + " " + v.fields[i].name;
-        s += ")";
-    }
-    return s;
-}
-
-std::string EnumText(const EnumDecl& e) {
-    std::string s = (e.isPublic ? "public enum " : "enum ") + e.name + TypeParams(e.typeParams) + " {";
-    for (const VariantDecl& v : e.variants) s += "\n    " + VariantText(e, v).substr(e.name.size() + 1);
-    return s + (e.variants.empty() ? "}" : "\n}");
-}
+// The text of a declaration (TypeRefText, Signature, StructText, EnumText...) is DeclText.hpp's, shared with `okayscript doc`.
 
 // ---- Finding what a word of the program file is: walks the checked syntax tree (the checker's annotations).
 
 struct Hit {
-    enum Kind { None, Var, Func, Global, Const, Struct, Enum, Field, Variant, Module, TypeOnly } kind = None;
+    enum Kind { None, Var, Func, Global, Const, Struct, Enum, Field, Variant, Module, TypeOnly, LoopName, Alias } kind = None;
     int func = -1;   // Var: the function
     int index = -1;  // Var: the variable; Func, Global, Const, Struct, Enum: the program's index; Module: the file
     int sub = -1;    // Field: the field (in the struct's fields); Variant: the case
+                     // Alias: index is the alias in the file's `aliases` (design note 116.3)
     const Type* type = nullptr;
+    int line = 0, col = 0;  // LoopName: where the loop is named (`rows: for ..`), 0 when no loop around has the name
 };
 
 int FileOfModule(const Program& p, const std::string& module) {
@@ -464,6 +375,20 @@ public:
             }
             for (const FuncDecl& m : s.methods)
                 if (At(m.line, m.col, m.name)) return FuncNamed(m.name, s.name);
+            if (hit.kind != Hit::None) return hit;
+        }
+        fn_ = -1;
+        for (const AssertDecl& a : file.asserts) {  // `const assert(..)` at module level: the names in its condition
+            if (a.cond) Expression(*a.cond);
+            if (hit.kind != Hit::None) return hit;
+        }
+        for (std::size_t a = 0; a < file.aliases.size(); ++a) {
+            if (At(file.aliases[a].line, file.aliases[a].col, file.aliases[a].name)) {
+                hit.kind = Hit::Alias;
+                hit.index = static_cast<int>(a);
+                return hit;
+            }
+            TypeAt(file.aliases[a].target.get());
             if (hit.kind != Hit::None) return hit;
         }
         for (const EnumDecl& e : file.enums) {
@@ -604,6 +529,12 @@ private:
     void TypeAt(const TypeRef* t) {
         if (!t || hit.kind != Hit::None) return;
         if (t->kind == TypeRef::Kind::Named && At(t->line, t->col, t->name)) {
+            for (std::size_t a = 0; a < P.files[0]->aliases.size(); ++a)  // the file's own `type Name = ..`
+                if (P.files[0]->aliases[a].name == t->name) {
+                    hit.kind = Hit::Alias;
+                    hit.index = static_cast<int>(a);
+                    return;
+                }
             std::string plain;
             std::string module = ModuleOf(t->name, plain);
             if (StructIndex(plain, module) >= 0) StructNamed(plain, module);
@@ -667,8 +598,28 @@ private:
         }
     }
 
+    // The named loops around the statement being walked (design note 116.2), innermost last.
+    std::vector<const Stmt*> loopNames_;
     void Statement(const Stmt& s) {
         if (hit.kind != Hit::None) return;
+        const bool leaves = s.kind == StmtKind::Break || s.kind == StmtKind::Continue;
+        if (!s.label.empty() && At(s.labelLine, s.labelCol, s.label)) {
+            // a loop's name, or the name in `break rows` / `continue rows`: the loop it means
+            hit.kind = Hit::LoopName;
+            const Stmt* loop = leaves ? nullptr : &s;
+            for (std::size_t i = loopNames_.size(); leaves && !loop && i-- > 0;)
+                if (loopNames_[i]->label == s.label) loop = loopNames_[i];
+            if (loop) {
+                hit.line = loop->labelLine;
+                hit.col = loop->labelCol;
+            }
+            return;
+        }
+        if (!s.label.empty() && !leaves) loopNames_.push_back(&s);
+        Inside(s);
+        if (!s.label.empty() && !leaves) loopNames_.pop_back();
+    }
+    void Inside(const Stmt& s) {
         if (s.kind == StmtKind::VarDecl || s.kind == StmtKind::Const || s.kind == StmtKind::TryCatch)
             VarAt(s.nameLine, s.nameCol, s.name, s.var);
         if (s.kind == StmtKind::ForEach) {
@@ -1263,6 +1214,13 @@ private:
         return "{\"contents\":{\"kind\":\"markdown\",\"value\":" + Q("```okayscript\n" + name + "\n```\n" + text) + "}}";
     }
 
+    // `type Many<T> = List<T>`, as hover and the outline show an alias.
+    static std::string AliasText(const AliasDecl& a) {
+        std::string params;
+        for (const TypeParam& tp : a.typeParams) params += (params.empty() ? "<" : ", ") + tp.name;
+        if (!params.empty()) params += ">";
+        return "type " + a.name + params + " = " + TypeRefText(a.target.get());
+    }
     // `alias.Name` at a position, read from the text and the imported module's own file: what hover says when the
     // checker has nothing for the word (the statement it is in has a mistake, or the name is one of okay.math's calls
     // the compiler makes itself, which have no declaration: Sqrt and Floor). "" when it is not that.
@@ -1380,6 +1338,10 @@ private:
             text = "module " + (h.index >= 0 ? P.files[static_cast<std::size_t>(h.index)]->name : word);
             break;
         case Hit::TypeOnly: text = (h.type ? h.type->name : "?") + " " + word; break;
+        case Hit::Alias: text = AliasText(P.files[0]->aliases[static_cast<std::size_t>(h.index)]); break;
+        case Hit::LoopName:
+            text = word + ": loop   // `break " + word + "` leaves this loop, `continue " + word + "` starts its next turn";
+            break;
         default: return "null";
         }
         return "{\"contents\":{\"kind\":\"markdown\",\"value\":" + Q("```okayscript\n" + text + "\n```") + "}}";
@@ -1454,6 +1416,11 @@ private:
             if (h.index < 0) return "null";
             return Location(r, h.index, P.files[static_cast<std::size_t>(h.index)]->line,
                             P.files[static_cast<std::size_t>(h.index)]->col, "module");
+        case Hit::LoopName: return h.line > 0 ? Location(r, 0, h.line, h.col, word) : "null";
+        case Hit::Alias: {
+            const AliasDecl& a = P.files[0]->aliases[static_cast<std::size_t>(h.index)];
+            return Location(r, 0, a.line, a.col, a.name);
+        }
         default: return "null";
         }
     }
@@ -1631,6 +1598,21 @@ private:
                     if (im.path == "okay.math") {  // the compiler's own okay.math calls (Check.cpp, kMathSqrt, kMathFloor)
                         items.push_back({"Sqrt", 3, "function Sqrt(double x) -> double   // also float"});
                         items.push_back({"Floor", 3, "function Floor(double x) -> double   // also float"});
+                        // design note 116.5: the whole-number intrinsics
+                        items.push_back({"AddOverflows", 3, "function AddOverflows<T: Integer>(T a, T b) -> bool   // also Sub, Mul, Div"});
+                        items.push_back({"SubOverflows", 3, "function SubOverflows<T: Integer>(T a, T b) -> bool"});
+                        items.push_back({"MulOverflows", 3, "function MulOverflows<T: Integer>(T a, T b) -> bool"});
+                        items.push_back({"DivOverflows", 3, "function DivOverflows<T: Integer>(T a, T b) -> bool"});
+                        // design note 116.7: the bit functions
+                        items.push_back({"CountOnes", 3, "function CountOnes<T: Integer>(T x) -> int   // how many bits are 1"});
+                        items.push_back({"LeadingZeros", 3, "function LeadingZeros<T: Integer>(T x) -> int   // the width for 0"});
+                        items.push_back({"TrailingZeros", 3, "function TrailingZeros<T: Integer>(T x) -> int   // the width for 0"});
+                        items.push_back({"RotateLeft", 3, "function RotateLeft<T: Integer>(T x, int n) -> T   // n modulo the width"});
+                        items.push_back({"RotateRight", 3, "function RotateRight<T: Integer>(T x, int n) -> T"});
+                        items.push_back({"SwapBytes", 3, "function SwapBytes<T: Integer>(T x) -> T   // the bytes in the opposite order"});
+                        items.push_back({"MinValue", 3, "function MinValue<T: Integer>() -> T"});
+                        items.push_back({"MaxValue", 3, "function MaxValue<T: Integer>() -> T"});
+                        items.push_back({"Narrow", 3, "function Narrow<To: Integer>(x) -> To?   // None when x is not a value of To"});
                     }
                     return ItemsJson(items, prefix);
                 }
@@ -2436,6 +2418,8 @@ private:
                 kids += (kids.empty() ? "" : ",") + Symbol(d.text, v.name, VariantText(e, v), 22, v.line, v.col, "");
             list.push_back(Symbol(d.text, e.name, "enum", 10, e.line, e.col, kids));
         }
+        for (const AliasDecl& a : m->aliases)  // 26: TypeParameter, the nearest kind the protocol has for an alias
+            list.push_back(Symbol(d.text, a.name, AliasText(a), 26, a.line, a.col, ""));
         for (const FuncDecl& f : m->funcs)
             if (!f.generated) list.push_back(Symbol(d.text, f.name, Signature(f), 12, f.line, f.col, ""));
         for (const GlobalDecl& g : m->globals)

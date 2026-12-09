@@ -8,6 +8,10 @@ struct Point{
 	public int y     // aligned comments keep their gap
 }
 
+type   Whole=int
+const   assert( SizeOf<Whole>()==4,"Whole is 4 bytes" )
+public type Pairs<T> =Point[ 2 ]
+
 enum Shape {
 Dot,
   Box(int w,int h)

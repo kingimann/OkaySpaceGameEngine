@@ -1,0 +1,8 @@
+module priority_queue_empty
+
+function main() {
+    PriorityQueue<int> q = PriorityQueue<int>()
+    q.Push(3)
+    print(q.Pop())
+    print(q.Pop())
+}

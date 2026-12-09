@@ -1,0 +1,11 @@
+shapes_test.okay
+  pass  AreaOfABox
+  pass  TextsAreEqual
+  FAIL  AreaIsWrong  shapes_test.okay:32:10: Equal: got 10, want 11
+        | about to check
+  pass  NearEnough
+  FAIL  NotNear  shapes_test.okay:42:10: Near: got 1.5, want 1.25 (within 0.1)
+  FAIL  NotTrue  shapes_test.okay:47:10: True: the condition is false
+  FAIL  Overflows  shapes_test.okay:14:14: panic: integer overflow in int addition
+  pass  StillRunsAfterAPanic
+8 tests: 4 passed, 4 failed

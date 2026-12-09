@@ -24,15 +24,12 @@ static bool Valid(const Mesh& m) {
 }
 static std::vector<int> FacesFacing(const Mesh& m, const Vec3& dir) { return SelectByNormal(m, dir, 5.0f); }
 static bool Has(const std::string& text, const char* part) { return text.find(part) != std::string::npos; }
-// The box around the corners of the given faces.
-static void BoxOf(const Mesh& m, const std::vector<int>& faces, Vec3& lo, Vec3& hi) {
-    lo = Vec3{1e9f, 1e9f, 1e9f}; hi = Vec3{-1e9f, -1e9f, -1e9f};
+// The box around the corners of the given faces (Mesh::Bounds of just those corners).
+static void FaceBox(const Mesh& m, const std::vector<int>& faces, Vec3& lo, Vec3& hi) {
+    Mesh corners;
     for (int f : faces)
-        for (int k = 0; k < 3; ++k) {
-            const Vec3& p = m.vertices[(std::size_t)m.triangles[(std::size_t)f * 3 + k]];
-            lo = Vec3{std::fmin(lo.x, p.x), std::fmin(lo.y, p.y), std::fmin(lo.z, p.z)};
-            hi = Vec3{std::fmax(hi.x, p.x), std::fmax(hi.y, p.y), std::fmax(hi.z, p.z)};
-        }
+        for (int k = 0; k < 3; ++k) corners.vertices.push_back(m.vertices[(std::size_t)m.triangles[(std::size_t)f * 3 + k]]);
+    corners.Bounds(lo, hi);
 }
 static Vec3 MiddleOfCopy(const Mesh& m, std::size_t copy, std::size_t per) {
     Vec3 c{0, 0, 0};
@@ -152,7 +149,7 @@ static void PushOutIsExact() {
         CHECK(m.Size().y == was.y + 2.0f && m.Size().x == was.x && m.Size().z == was.z);
         CHECK(m.Topology().Closed());
         CHECK(r.newFaces.size() == 8);                             // four walls of two triangles
-        Vec3 lo, hi; BoxOf(m, s.faces, lo, hi);                    // the picked numbers are the moved face
+        Vec3 lo, hi; FaceBox(m, s.faces, lo, hi);                    // the picked numbers are the moved face
         CHECK(lo.y == 2.5f && hi.y == 2.5f);
     }
     {   // along +X: the top face slides sideways, so the model grows in X only
@@ -175,7 +172,7 @@ static void PushOutIsExact() {
         Mesh m = Mesh::Cube(1.0f);
         ModelOpSelection s; s.faces = FacesFacing(m, Vec3{0, 1, 0});
         CHECK(RunModelOp(m, "push_out", ModelOpArgs().Set("distance", 1.0).Set("end_scale", 0.5), s).ok);
-        Vec3 lo, hi; BoxOf(m, s.faces, lo, hi);
+        Vec3 lo, hi; FaceBox(m, s.faces, lo, hi);
         CHECK_NEAR(hi.x - lo.x, 0.5f, 1e-6f); CHECK_NEAR(hi.z - lo.z, 0.5f, 1e-6f); CHECK(lo.y == 1.5f && hi.y == 1.5f);
         CHECK(m.Size().x == 1.0f);
     }
@@ -184,7 +181,7 @@ static void PushOutIsExact() {
         const std::vector<int> top = FacesFacing(m, Vec3{0, 1, 0});
         std::string why;
         CHECK(ExtrudeFacesAlong(m, top, Vec3{0, 3, 4}, 5.0f, 1.0f, &why));    // a 3-4-5 direction: 3 up and 4 forward
-        Vec3 lo, hi; BoxOf(m, top, lo, hi);
+        Vec3 lo, hi; FaceBox(m, top, lo, hi);
         CHECK_NEAR(lo.y, 3.5f, 1e-5f); CHECK_NEAR(hi.z, 4.5f, 1e-5f);
         Mesh n = Mesh::Cube(1.0f);
         const Mesh was = n;
@@ -205,14 +202,14 @@ static void InsetIsEvenWidth() {
     Mesh wall = Mesh::Box(4.0f, 1.0f, 0.2f);
     const std::vector<int> front = FacesFacing(wall, Vec3{0, 0, 1});
     CHECK(front.size() == 2);
-    Vec3 lo0, hi0; BoxOf(wall, front, lo0, hi0);
+    Vec3 lo0, hi0; FaceBox(wall, front, lo0, hi0);
     CHECK_NEAR(hi0.x - lo0.x, 4.0f, 1e-6f); CHECK_NEAR(hi0.y - lo0.y, 1.0f, 1e-6f);
     {
         Mesh m = wall;
         ModelOpSelection s; s.faces = front;
         const ModelOpResult r = RunModelOp(m, "inset", ModelOpArgs().Set("width", 0.1), s);
         CHECK(r.ok && r.changed && r.newFaces.size() == 8);
-        Vec3 lo, hi; BoxOf(m, front, lo, hi);
+        Vec3 lo, hi; FaceBox(m, front, lo, hi);
         CHECK_NEAR(lo.x - lo0.x, 0.1f, 1e-5f); CHECK_NEAR(hi0.x - hi.x, 0.1f, 1e-5f);      // left and right
         CHECK_NEAR(lo.y - lo0.y, 0.1f, 1e-5f); CHECK_NEAR(hi0.y - hi.y, 0.1f, 1e-5f);      // bottom and top
         CHECK_NEAR(lo.z, lo0.z, 1e-6f);                                                    // level: no depth asked
@@ -221,14 +218,14 @@ static void InsetIsEvenWidth() {
     {   // the old share inset is NOT even on a long face (which is why the width one exists)
         Mesh m = wall;
         m.InsetFaces(front, 0.2f);
-        Vec3 lo, hi; BoxOf(m, front, lo, hi);
+        Vec3 lo, hi; FaceBox(m, front, lo, hi);
         CHECK(std::fabs((lo.x - lo0.x) - (lo.y - lo0.y)) > 0.2f);
     }
     {   // depth sinks the inner face into the wall
         Mesh m = wall;
         ModelOpSelection s; s.faces = front;
         CHECK(RunModelOp(m, "inset", ModelOpArgs().Set("width", 0.1).Set("depth", 0.05), s).ok);
-        Vec3 lo, hi; BoxOf(m, front, lo, hi);
+        Vec3 lo, hi; FaceBox(m, front, lo, hi);
         CHECK_NEAR(lo.z, lo0.z - 0.05f, 1e-6f); CHECK_NEAR(hi.z, hi0.z - 0.05f, 1e-6f);
         CHECK_NEAR(hi.x - lo.x, 3.8f, 1e-5f);
     }
@@ -237,7 +234,7 @@ static void InsetIsEvenWidth() {
         ModelOpSelection s; s.faces = front;
         const ModelOpResult r = RunModelOp(m, "inset", ModelOpArgs().Set("width", 3.0), s);
         CHECK(r.ok && Has(r.message, "0.49"));
-        Vec3 lo, hi; BoxOf(m, front, lo, hi);
+        Vec3 lo, hi; FaceBox(m, front, lo, hi);
         CHECK(hi.y - lo.y > 0.0f && hi.y - lo.y < 0.05f && hi.x - lo.x > 3.0f);
         float used = 0;
         Mesh n = wall;
@@ -329,7 +326,7 @@ static void RowsOverExistingFunctions() {
     { Mesh m = Mesh::Cube(1.0f); CHECK(RunModelOp(m, "stretch", ModelOpArgs().Set("axis", "x").Set("factor", 3.0)).ok); CHECK_NEAR(m.Size().x, 3.0f, 1e-6f); CHECK_NEAR(m.Size().y, 1.0f, 1e-6f); }
     { Mesh m = Mesh::Cube(1.0f); CHECK(RunModelOp(m, "fit_to_size", ModelOpArgs().Set("size", 4.0)).ok); CHECK_NEAR(m.Size().y, 4.0f, 1e-5f); }
     { Mesh m = Mesh::Cube(1.0f); const int n = m.TriangleCount(); CHECK(RunModelOp(m, "slice", ModelOpArgs().Set("axis", "x").Set("count", 3)).ok); CHECK(m.TriangleCount() > n && m.Topology().Closed()); }
-    { Mesh m = Mesh::Cube(1.0f); CHECK(RunModelOp(m, "taper", ModelOpArgs().Set("end_scale", 0.0)).ok); Vec3 lo, hi; BoxOf(m, FacesFacing(m, Vec3{0, -1, 0}), lo, hi); CHECK_NEAR(hi.x - lo.x, 1.0f, 1e-6f); }
+    { Mesh m = Mesh::Cube(1.0f); CHECK(RunModelOp(m, "taper", ModelOpArgs().Set("end_scale", 0.0)).ok); Vec3 lo, hi; FaceBox(m, FacesFacing(m, Vec3{0, -1, 0}), lo, hi); CHECK_NEAR(hi.x - lo.x, 1.0f, 1e-6f); }
     { Mesh m = Mesh::Cube(1.0f); ModelOpSelection s; s.faces = {0, 1};
       CHECK(RunModelOp(m, "face_colour", ModelOpArgs().Set("red", 0.0).Set("green", 1.0).Set("blue", 0.0), s).ok);
       CHECK(m.HasFaceColors() && m.triColors[0].g == 1 && m.triColors[0].r == 0 && m.triColors[5].r == 1); }

@@ -8140,9 +8140,9 @@ int main() {
         std::printf("  soft batches: hard %u, soft %u, the switch off %u (largest difference from hard %.1f)\n", stHard.particlesSoft,
                     stSoft.particlesSoft, stSw.particlesSoft, swDiff);
         CHECK(worstHard < 3.0 && stHard.particlesSoft == 0);
-        // Margin: one pixel is 0.011 m on the quad here, which moves the gap by about 0.04 m (the view is 17 degrees
-        // above the floor): 0.04 of the fade; the distance picture's 16 bits add under 0.01. 0.12 leaves room for a
-        // device that puts the sample a pixel elsewhere (WARP's top-left rule against Mesa's).
+        // Margin: one pixel is 0.013 m on the quad here, which moves the gap by about 0.05 m (the view is about 15 degrees
+        // above the floor): 0.05 of the fade; the distance picture's 16 bits add under 0.01. Measured 0.004. 0.12 leaves
+        // room for a device that puts the sample a pixel or two elsewhere (WARP's fill rule against Mesa's).
         CHECK(stSoft.particlesSoft == 1 && worstSoft < 0.12);
         CHECK(got[0] < got[1] && got[1] < got[2] && got[0] < 0.5 && got[2] > 0.6);
         CHECK(stContact.particlesSoft == 1 && worstContact < 0.12);

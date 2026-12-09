@@ -57,7 +57,7 @@ Mostly on main and tested. Nothing is open: #574 added the optimization tools (L
   Home: `engine/include/okay/Render/`. Entry: `engine/include/okay/Render/Lighting.hpp`. Also called: lights, shadows, lightmaps, light probes, baked lighting.
 - **What:** Lights (sun, point, spot, area), how every renderer shades with them, cascaded and local shadows, baked per-face lighting, and a 24-hour day/night cycle.
 - **Parts:**
-  - 2.3.1 Light component - `Components/Light` - Directional, Point, Spot, Area; colour or Kelvin temperature, intensity, range, linear or inverse-square falloff, spot angle and softness, flicker, shadow strength and bias; `ApplySceneLight` fills `SceneLights`
+  - 2.3.1 Light component - `Components/Light` - Directional, Point, Spot, Area; colour or Kelvin temperature, intensity, range, linear or inverse-square falloff, spot angle and softness, flicker, shadow strength and bias; `ApplySceneLight` fills `SceneLights`; round 10: `sourceRadius` and `sourceLength` give a Point or Spot light a size (a ball or a tube; OkayRenderer only: 38.13.33)
   - 2.3.2 Shared shading maths - `Render/Lighting` - `SceneLight`, `SceneLights`, `LightSample`, Lambert shade, attenuation, area wrap, hemisphere ambient; the GPU shaders mirror it
   - 2.3.3 Shadow plan - `Render/ShadowSetup` - sun cascades side by side in one atlas, a 4x4 tile atlas for spot (1 tile) and point/area (6 faces), world-space bias, texel snapping; shared by OpenGL and Direct3D 11
   - 2.3.4 Lightmap bake - `Render/Lightmap` - `BakeFaceLighting` writes lighting, shadows and ambient occlusion into a static mesh's per-face colours; editor Bake Lighting button
@@ -160,7 +160,7 @@ Mostly on main and tested. Nothing is open: #574 added the optimization tools (L
   - 2.7.3 Motion modules - `Components/ParticleSystem` - noise, orbit, vortex, inherited velocity, local space
   - 2.7.4 Line renderer - `Components/LineRenderer` - camera-facing or flat ribbons; points from the Inspector, a script or a Spline; stretch or tile texture
   - 2.7.5 Trail renderer - `Components/LineRenderer` - fading ribbon behind a moving object; saved through the component serializer registry
-  - 2.7.6 How they are drawn - built on the CPU each frame and drawn over the 3D image by the player and editor, depth-sorted; hide behind geometry where scene depth is known (software path, or a half-resolution depth pass in the player and the GPU editor view)
+  - 2.7.6 How they are drawn - built on the CPU each frame and drawn over the 3D image by the player and editor, depth-sorted; hide behind geometry where scene depth is known (software path, or a half-resolution depth pass in the player and the GPU editor view); in OkayRenderer they are drawn inside the frame and, since round 10, take the scene's light, the sun's shadow (`lighting`, `receiveShadows`) and a soft edge where they meet a surface (`softness`): 38.13.33
 - **Code:** `Components/ParticleSystem`, `Components/LineRenderer`
 - **API:** `ParticleSystem`, `ParticleSystem::ApplyPreset`, `ParticleGradient`, `ParticleCurve`, `LineRenderer`, `TrailRenderer`, `BuildRibbon`, script `emit`
 - **Editor:** Particle System, Line Renderer and Trail Renderer inspector sections (editor/main.cpp); spline-driven lines in 2.11

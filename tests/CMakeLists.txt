@@ -6300,3 +6300,10 @@ add_test(NAME mesh_safety COMMAND test_mesh_safety)
 add_executable(test_model_ops test_model_ops.cpp)
 target_link_libraries(test_model_ops PRIVATE okay::engine)
 add_test(NAME model_ops COMMAND test_model_ops)
+
+# Reading a model back and checking it (okay/Modeling/MeshDescribe.hpp): faces as polygons a page at a time, faces
+# picked by rule, the summary, the health report (holes, shared edges, no-area faces, inside-out parts, loose parts,
+# budget, damaged vertex numbers) and the angle between two faces or edges.
+add_executable(test_mesh_describe test_mesh_describe.cpp)
+target_link_libraries(test_mesh_describe PRIVATE okay::engine)
+add_test(NAME mesh_describe COMMAND test_mesh_describe)

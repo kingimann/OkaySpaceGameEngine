@@ -140,6 +140,7 @@ file does not exist yet: other agents are merging the copies into it. Until it l
 | The OkaySpace app icon (the ringed planet) at any size, and the phone launch screen | `shared/AppIcon.hpp` (from the repository root) | `okay::AppIconRgba(n, opaque)`, `okay::AppLaunchRgba(w, h)`, `okay::SetAppIcon(window)`; from other languages `okay_ui_write_app_icon_png` | `auto px = okay::AppIconRgba(180, true);` |
 | A modeling operation by id with numbers (push out, inset, bevel, arrays, mirror, slice ...), and the list of them | `Modeling/ModelOps.hpp` | `okay::modeling::ModelOps`, `RunModelOp`, `RunModelSteps`, `FindModelOp`, `DefaultAmountFor`, `ExtrudeFacesAlong`, `InsetFacesByWidth`, `RadialArray`, `GridArray` | `RunModelOp(mesh, "push_out", ModelOpArgs().Set("distance", 2.0).Set("direction", "+x"), picked);` |
 | Put a polygon tool's result back into a mesh (keeps hidden faces and shading) | `Modeling/SelectOps.hpp` | `okay::modeling::ReplaceWithPoly`, `CarryHiddenFaces` | `ReplaceWithPoly(mesh, poly);` |
+| Read a model back: faces as polygons, pick faces by rule, summary, health report | `Modeling/MeshDescribe.hpp` | `okay::modeling::DescribeFaces`, `PickFaces`, `SummariseMesh`, `CheckMesh` | `auto top = PickFaces(mesh, rule); if (!CheckMesh(mesh).ok) ...` |
 
 ## Keeping this list true
 

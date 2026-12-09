@@ -172,7 +172,7 @@ double LowerDiff(const std::vector<std::uint8_t>& a, const std::vector<std::uint
 // swings with the place in the cycle (measured for one running wave: 2.02 to 3.45 over the 8 places), and the place
 // depends on how many frames were drawn before (other steps, pictures saved, a backend that skips steps). Each
 // measurement also starts from SceneRenderer::RestartHistory (the jitter cycle at its start, nothing kept from earlier
-// frames), so the same sea gives the same number wherever a step asks (the still seas: 0.85 and 0.48 in both steps).
+// frames), so the same sea gives the same number in both steps of a plain run (the still seas: 0.85 and 0.48).
 // `pattern`: the motion picture carries the waves' travel (round 8); `subTexel`: TaaSettings::subTexel (round 9).
 // `patternItems`: the last TAA frame's count of pattern-carried waters.
 double RunningSeaTaaError(OkayRenderer& r, SceneRenderer& sr, int count, float speed, float move, bool pattern, float subTexel,
@@ -7762,7 +7762,8 @@ int main() {
         // running 2.55 to 2.60 (before: 4.11 to 4.26); six waves running 2.11 to 2.14 (before: 4.32 to 4.37); the still
         // seas 0.71 to 1.15 and 0.45 to 0.77 (16 frames do not quite settle a still picture's history). Since each
         // measurement restarts the history and the cycle, one place only: still 0.85 and 0.48, moved 2.51 (before: 3.98),
-        // running 2.59 (before: 4.16), six waves running 2.13 (before: 4.33), the same in every run. The checks: a
+        // running 2.59 (before: 4.16), six waves running 2.13 (before: 4.33); with OKAY_TEST_SHOTS they differ by 0.01 to
+        // 0.04 here (0.86, 2.50, 2.58, 2.15; 3.95, 4.13, 4.37: something outside the history still differs). The checks: a
         // running wave within 1.3 x + 0.3 of the rigidly moved sea (the waves' own motion adds little now; before round 9
         // the foam added about 0.4), and the history's weighting takes at least a quarter off the error of each (measured:
         // 36 to 40 % off the moved sea and the running wave, half off the six waves). The moved sea's limit was 0.67,

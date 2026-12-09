@@ -42,6 +42,7 @@
 #include "VisualScriptFriendly.hpp"
 #include "VisualScriptPlain.hpp"
 #include "okay/VisualScript/QuickBlocks.hpp"
+#include "okay/VisualScript/VsEditGraph.hpp"   // the editable graph itself (moved to the engine; the names below are aliases)
 #include "VisualScriptRecipes.hpp"
 #include "VisualScriptAutoConnect.hpp"
 #include "VisualScriptAdvanced.hpp"
@@ -70,6 +71,40 @@
 
 namespace okay::editor::vsed {
 
+// The editable graph and its helpers live in the engine (okay/VisualScript/VsEditGraph.hpp, OkayBuilder Stage 2); the editor
+// keeps using them under its own names.
+using okay::vs::VsEditGraph;
+using okay::vs::VsEditNode;
+using okay::vs::VsExecLink;
+using okay::vs::VsDataLink;
+using okay::vs::VsComment;
+using okay::vs::VsKnot;
+using okay::vs::VsQuickContext;
+using okay::vs::VsIsNumberOrBool;
+using okay::vs::VsQuoted;
+using okay::vs::VsConstField;
+using okay::vs::VsCoord;
+using okay::vs::VsReadCoord;
+using okay::vs::VsLiteral;
+using okay::vs::VsStartsOnItsOwn;
+using okay::vs::VsEntryName;
+using okay::vs::IsSwitchNode;
+using okay::vs::VsEditorSwitchCases;
+using okay::vs::VsMoveSwitchDefault;
+using okay::vs::VsFind;
+using okay::vs::IsFunctionNode;
+using okay::vs::VsSigFor;
+using okay::vs::VsOutPinType;
+using okay::vs::VsInPinType;
+using okay::vs::VsExecTarget;
+using okay::vs::VsExecTargets;
+using okay::vs::VsSelectionText;
+using okay::vs::VsPasteText;
+using okay::vs::VsMergeFragment;
+using okay::vs::VsMergeResult;
+using okay::vs::VsArrangeBlocks;
+using okay::vs::VsFrameAround;
+
 /// A colour as 0xAABBGGRR, the layout both UI toolkits use (Dear ImGui's IM_COL32 and OkayUI::RGBA).
 constexpr unsigned VsRgba(unsigned r, unsigned g, unsigned b, unsigned a = 255u) {
     return (r & 0xffu) | ((g & 0xffu) << 8) | ((b & 0xffu) << 16) | ((a & 0xffu) << 24);
@@ -90,7 +125,11 @@ inline double VsNowSeconds() {
 
 
 // ---- Node registry: describes each node type the editor can place ----------
-enum VsCat { CAT_EVENT, CAT_FLOW, CAT_VAR, CAT_MATH, CAT_LOGIC, CAT_INPUT, CAT_XFORM, CAT_ACTION, CAT_DATA, CAT_NET, CAT_API, CAT_SCRIPT, CAT_COUNT };
+// A block's topic comes from the engine's block table (okay/VisualScript/VsTypes.hpp, OkayBuilder Stage 2).
+using okay::vs::VsCat;
+using okay::vs::CAT_EVENT; using okay::vs::CAT_FLOW; using okay::vs::CAT_VAR; using okay::vs::CAT_MATH; using okay::vs::CAT_LOGIC;
+using okay::vs::CAT_INPUT; using okay::vs::CAT_XFORM; using okay::vs::CAT_ACTION; using okay::vs::CAT_DATA; using okay::vs::CAT_NET;
+using okay::vs::CAT_API; using okay::vs::CAT_SCRIPT; using okay::vs::CAT_COUNT;
 
 inline unsigned CatColor(int cat) {
     // Calm, distinct header colours: readable at a glance, not neon.
@@ -128,23 +167,18 @@ struct VsDef {
     bool        gone = false;
 };
 
-// Node types that act on an object get a last "Target" input (empty = this
-// object). The engine's table decides which types and at which pin, so the
-// editor and the runtime can't disagree.
-inline std::vector<VsDef> VsWithTargetPins(std::vector<VsDef> defs) {
-    for (VsDef& d : defs) {
-        const int tp = okay::vs::TargetPinFor(d.type);
-        if (tp >= 0) {
-            if (tp == (int)d.dataIn.size()) d.dataIn.push_back("Target");
-            else std::fprintf(stderr, "Visual Script: node %s expects its Target at pin %d but has %d inputs\n",
-                              d.type, tp, (int)d.dataIn.size());
-        }
-        // The engine's pin-type table must describe exactly these pins.
-        const okay::vs::NodeSignature* sig = okay::vs::SignatureFor(d.type);
-        if (!sig || sig->execIn != d.execIn || sig->ins.size() != d.dataIn.size() ||
-            (std::string(d.type) != "Const" && sig->outs.size() != d.dataOut.size()))
-            std::fprintf(stderr, "Visual Script: node %s doesn't match the pin-type table\n", d.type);
-    }
+/// The engine's block table as editor rows: every hand-described block, in the table's order, its pins (a "Target" input included
+/// where the block has one) and flow exits exactly as the table gives them. The editor keeps no second list of pins.
+inline VsDef VsDefFromBlock(const okay::vs::BlockInfo& b) {
+    VsDef d{b.type.c_str(), b.title.c_str(), b.cat, b.execIn, {}, {}, {}, b.param, b.paramHint.empty() ? nullptr : b.paramHint.c_str()};
+    for (const std::string& e : b.exits) d.execOut.push_back(e.c_str());
+    for (const okay::vs::BlockPin& p : b.ins) d.dataIn.push_back(p.label.c_str());
+    for (const okay::vs::BlockPin& p : b.outs) d.dataOut.push_back(p.label.c_str());
+    return d;
+}
+inline std::vector<VsDef> VsTableDefs() {
+    std::vector<VsDef> defs;
+    for (const okay::vs::BlockInfo& b : okay::vs::BlockTable()) if (!b.quick) defs.push_back(VsDefFromBlock(b));
     return defs;
 }
 
@@ -171,8 +205,8 @@ inline std::vector<VsDef> VsWithBuiltinDefs(std::vector<VsDef> defs) {
     }
     defs.push_back({"GetProperty", "Get Property", CAT_DATA, true, {""}, {"Path","Target"}, {"Value"}, 1, "Component.property"});
     defs.push_back({"SetProperty", "Set Property", CAT_ACTION, true, {""}, {"Value","Path","Target"}, {}, 1, "Component.property"});
-    defs.push_back({"CallMethod", "Call Method", CAT_ACTION, true, {""}, {"A","B","C","D","Method"}, {"Result"}, 1, "Type.Method"});
-    defs.push_back({"GetComponent", "Get Component", CAT_DATA, true, {""}, {"Target","Type"}, {"Object","Has"}, 1, "component type"});
+    defs.push_back({"CallMethod", "Call Method", CAT_ACTION, true, {""}, {"First","Second","Third","Fourth","Method"}, {"Result"}, 1, "Type.Method"});
+    defs.push_back({"GetComponent", "Get Component", CAT_DATA, true, {""}, {"Target","Type"}, {"Object","Found"}, 1, "component type"});
     defs.push_back({"AddComponent", "Add Component", CAT_ACTION, true, {""}, {"Target","Type"}, {}, 1, "component type"});
     defs.push_back({"FindByTag", "Find By Tag", CAT_DATA, false, {}, {"Tag"}, {"Object"}, 1, "tag"});
     defs.push_back({"SendMessage", "Send Message", CAT_ACTION, true, {""}, {"Message","Target"}, {}, 1, "message name"});
@@ -181,32 +215,21 @@ inline std::vector<VsDef> VsWithBuiltinDefs(std::vector<VsDef> defs) {
     return defs;
 }
 
-// Titles and renamed pins come from VisualScriptNames.hpp. The strings in the
-// list below stay the file token's fallback for nodes that are not renamed yet.
+// Titles come from VisualScriptNames.hpp; the table's title stays the fallback for blocks not renamed yet. Pin labels are the
+// engine block table's own (they were renamed here until OkayBuilder Stage 2 wrote the renamed labels into the table).
 inline std::vector<VsDef> ApplyFriendlyNames(std::vector<VsDef> defs) {
     for (VsDef& d : defs) {
         const VsName* n = FindVsName(d.type);
-        if (!n) continue;
-        if (n->title && n->title[0]) d.title = n->title;
-        auto apply = [](std::vector<const char*>& pins, const char* const* repl, int count) {
-            if (!repl) return;
-            for (int i = 0; i < count && i < (int)pins.size(); ++i)
-                if (repl[i] && repl[i][0]) pins[(std::size_t)i] = repl[i];
-        };
-        apply(d.dataIn, n->inPins, n->inCount);
-        apply(d.dataOut, n->outPins, n->outCount);
-        for (const VsExecLabels& e : kVsExecLabels)
-            if (std::strcmp(e.type, d.type) == 0) apply(d.execOut, e.pins, e.count);
+        if (n && n->title && n->title[0]) d.title = n->title;
     }
     return defs;
 }
 
-// Quick blocks (okay/VisualScript/QuickBlocks.hpp): one node each, the typed fields are its data inputs.
+// Quick blocks (okay/VisualScript/QuickBlocks.hpp): one node each, the typed fields are its data inputs (the block table's rows).
 inline std::vector<VsDef> VsWithQuickBlockDefs(std::vector<VsDef> defs) {
-    for (const okay::vs::QuickBlock& b : okay::vs::QuickBlocks()) {
-        VsDef d{b.type, b.title, CAT_ACTION, b.flowIn, {}, {}, {}, 0, nullptr};
-        if (b.thenOut) d.execOut.push_back("Then do");
-        for (const okay::vs::QbField& f : okay::vs::QbAllFields(b)) d.dataIn.push_back(f.name);
+    for (const okay::vs::BlockInfo& b : okay::vs::BlockTable()) {
+        if (!b.quick) continue;
+        VsDef d = VsDefFromBlock(b);
         d.level = VsLevel::Basic;
         defs.push_back(d);
     }
@@ -284,698 +307,10 @@ inline const std::vector<VsDef>& Registry() {
 }
 inline int VsRegistryRevision() { Registry(); return VsRegistryRevisionRef(); }
 
-// A curated, genuinely-useful set of nodes (all supported by the engine runtime),
-// then the generated engine-API nodes.
+// The engine's block table (every hand-described block), then the generated engine-API nodes, the text-script builtins, the
+// Quick blocks; titles and levels from the editor's own word tables.
 inline std::vector<VsDef> VsBuiltinRegistry() {
-    const std::vector<VsDef> defs = ApplyLevels(ApplyPlainTitles(ApplyFriendlyNames(VsWithQuickBlockDefs(VsWithBuiltinDefs(VsWithApiDefs(VsWithTargetPins({
-        // Events
-        {"OnStart",  "On Start",  CAT_EVENT, false, {""}, {}, {}, 0, nullptr},
-        {"OnUpdate", "On Update", CAT_EVENT, false, {""}, {}, {}, 0, nullptr},
-        // Flow
-        {"Branch",   "Branch",    CAT_FLOW, true, {"True","False"}, {"Cond"}, {}, 0, nullptr},
-        {"Sequence", "Sequence",  CAT_FLOW, true, {"0","1"}, {}, {}, 0, nullptr},
-        {"Once",     "Once",      CAT_FLOW, true, {""}, {"Reset"}, {}, 0, nullptr},
-        {"Timer",    "Every (s)", CAT_FLOW, true, {""}, {}, {}, 1, "seconds"},
-        // Variables
-        {"GetVar",   "Get Var",   CAT_VAR, false, {}, {}, {"Value"}, 1, "name"},
-        {"SetVar",   "Set Var",   CAT_VAR, true, {""}, {"Value"}, {}, 1, "name"},
-        {"AddVar",   "Add Var",   CAT_VAR, true, {""}, {"Amount"}, {}, 1, "name"},
-        {"Const",    "Const",     CAT_DATA, false, {}, {}, {"Value"}, 1, "value"},
-        // Math
-        {"Add", "Add (+)", CAT_MATH, false, {}, {"A","B"}, {"Out"}, 0, nullptr},
-        {"Sub", "Sub (-)", CAT_MATH, false, {}, {"A","B"}, {"Out"}, 0, nullptr},
-        {"Mul", "Mul (x)", CAT_MATH, false, {}, {"A","B"}, {"Out"}, 0, nullptr},
-        {"Div", "Div (/)", CAT_MATH, false, {}, {"A","B"}, {"Out"}, 0, nullptr},
-        {"Min", "Min",     CAT_MATH, false, {}, {"A","B"}, {"Out"}, 0, nullptr},
-        {"Max", "Max",     CAT_MATH, false, {}, {"A","B"}, {"Out"}, 0, nullptr},
-        {"Compare", "Compare", CAT_LOGIC, false, {}, {"A","B"}, {"Bool"}, 2, nullptr},
-        // Logic
-        {"And", "And", CAT_LOGIC, false, {}, {"A","B"}, {"Out"}, 0, nullptr},
-        {"Or",  "Or",  CAT_LOGIC, false, {}, {"A","B"}, {"Out"}, 0, nullptr},
-        {"Not", "Not", CAT_LOGIC, false, {}, {"In"}, {"Out"}, 0, nullptr},
-        // Input
-        {"Key",     "Key Held",  CAT_INPUT, false, {}, {}, {"Down"}, 1, "key"},
-        {"KeyDown", "Key Down",  CAT_INPUT, false, {}, {}, {"Pressed"}, 1, "key"},
-        {"AxisX",   "Axis X",    CAT_INPUT, false, {}, {}, {"X"}, 0, nullptr},
-        {"AxisY",   "Axis Y",    CAT_INPUT, false, {}, {}, {"Y"}, 0, nullptr},
-        {"Time",      "Time",      CAT_INPUT, false, {}, {}, {"t"}, 0, nullptr},
-        {"FrameTime", "Frame Time",CAT_INPUT, false, {}, {}, {"dt"}, 0, nullptr},
-        // Transform
-        {"GetX", "Get X", CAT_XFORM, false, {}, {}, {"X"}, 0, nullptr},
-        {"GetY", "Get Y", CAT_XFORM, false, {}, {}, {"Y"}, 0, nullptr},
-        {"MoveByXYZ",   "Move By X Y Z",   CAT_XFORM, true, {""}, {"X","Y","Z"}, {}, 0, nullptr},
-        {"SetPosition", "Set Position", CAT_XFORM, true, {""}, {"X","Y","Z"}, {}, 0, nullptr},
-        {"Rotate",      "Rotate",      CAT_XFORM, true, {""}, {"Deg"}, {}, 0, nullptr},
-        // Actions
-        {"Print",     "Print",     CAT_ACTION, true, {""}, {"Text", "Value"}, {}, 0, nullptr},
-        {"PlaySound", "Play Sound",CAT_ACTION, true, {""}, {}, {}, 0, nullptr},
-        {"Spawn",     "Spawn",     CAT_ACTION, true, {""}, {"X","Y","Z"}, {"Object"}, 1, "prefab"},
-        {"Destroy",   "Destroy",   CAT_ACTION, true, {""}, {"Target"}, {}, 0, nullptr},
-        // --- More math (data) ---
-        {"Mod",   "Mod (%)",  CAT_MATH, false, {}, {"A","B"}, {"Out"}, 0, nullptr},
-        {"Pow",   "Pow (^)",  CAT_MATH, false, {}, {"A","B"}, {"Out"}, 0, nullptr},
-        {"Abs",   "Abs",      CAT_MATH, false, {}, {"In"}, {"Out"}, 0, nullptr},
-        {"Neg",   "Negate",   CAT_MATH, false, {}, {"In"}, {"Out"}, 0, nullptr},
-        {"Sqrt",  "Sqrt",     CAT_MATH, false, {}, {"In"}, {"Out"}, 0, nullptr},
-        {"Sin",   "Sin",      CAT_MATH, false, {}, {"In"}, {"Out"}, 0, nullptr},
-        {"Cos",   "Cos",      CAT_MATH, false, {}, {"In"}, {"Out"}, 0, nullptr},
-        {"Floor", "Floor",    CAT_MATH, false, {}, {"In"}, {"Out"}, 0, nullptr},
-        {"Round", "Round",    CAT_MATH, false, {}, {"In"}, {"Out"}, 0, nullptr},
-        {"Sign",  "Sign",     CAT_MATH, false, {}, {"In"}, {"Out"}, 0, nullptr},
-        {"Clamp", "Clamp",    CAT_MATH, false, {}, {"Value","Min","Max"}, {"Out"}, 0, nullptr},
-        {"Lerp",  "Lerp",     CAT_MATH, false, {}, {"A","B","T"}, {"Out"}, 0, nullptr},
-        {"Random","Random 0-1", CAT_MATH, false, {}, {}, {"Out"}, 0, nullptr},
-        {"RandomRange","Random Range", CAT_MATH, false, {}, {"Min","Max"}, {"Out"}, 0, nullptr},
-        // --- More logic ---
-        {"Xor",       "Xor",        CAT_LOGIC, false, {}, {"A","B"}, {"Out"}, 0, nullptr},
-        {"Equals",    "Equals",     CAT_LOGIC, false, {}, {"A","B"}, {"Bool"}, 0, nullptr},
-        {"NotEquals", "Not Equals", CAT_LOGIC, false, {}, {"A","B"}, {"Bool"}, 0, nullptr},
-        // --- More input ---
-        {"KeyUp",  "Key Up",  CAT_INPUT, false, {}, {}, {"Released"}, 1, "key"},
-        {"MouseX", "Mouse X", CAT_INPUT, false, {}, {}, {"X"}, 0, nullptr},
-        {"MouseY", "Mouse Y", CAT_INPUT, false, {}, {}, {"Y"}, 0, nullptr},
-        // --- Vectors / transform getters ---
-        {"MakeVec3",    "Make Vec3",    CAT_DATA,  false, {}, {"X","Y","Z"}, {"Vec3"}, 0, nullptr},
-        {"GetPosition", "Get Position", CAT_XFORM, false, {}, {}, {"Pos"}, 0, nullptr},
-        {"GetZ",        "Get Z",        CAT_XFORM, false, {}, {}, {"Z"}, 0, nullptr},
-        // --- More transform (exec) ---
-        {"SetScale",    "Set Scale",    CAT_XFORM, true, {""}, {"X","Y","Z"}, {}, 0, nullptr},
-        {"SetRotation", "Set Rotation", CAT_XFORM, true, {""}, {"Deg"}, {}, 0, nullptr},
-        // --- More flow / actions ---
-        {"Wait",     "Wait (s)",    CAT_FLOW,   true, {""}, {}, {}, 1, "seconds"},
-        {"LogWarn",  "Log Warning", CAT_ACTION, true, {""}, {"Value"}, {}, 0, nullptr},
-        {"LogError", "Log Error",   CAT_ACTION, true, {""}, {"Value"}, {}, 0, nullptr},
-        {"AddForce", "Add Force",   CAT_ACTION, true, {""}, {"X","Y","Z"}, {}, 0, nullptr},
-        {"SetVelocity","Set Velocity",CAT_ACTION, true, {""}, {"X","Y","Z"}, {}, 0, nullptr},
-        {"AddImpulse","Add Impulse", CAT_ACTION, true, {""}, {"X","Y","Z"}, {}, 0, nullptr},
-        // --- Logic / selection ---
-        {"Approx",  "Approx Equal", CAT_LOGIC, false, {}, {"A","B"}, {"Bool"}, 0, nullptr},
-        {"Between", "Between",      CAT_LOGIC, false, {}, {"Value","Min","Max"}, {"Bool"}, 0, nullptr},
-        {"Chance",  "Chance",       CAT_LOGIC, false, {}, {}, {"Bool"}, 1, "0..1"},
-        {"HasVar",  "Has Var",      CAT_LOGIC, false, {}, {}, {"Bool"}, 1, "name"},
-        {"Select",  "Select",       CAT_LOGIC, false, {}, {"Cond","A","B"}, {"Out"}, 0, nullptr},
-        {"Concat",  "Concat (text)",CAT_DATA,  false, {}, {"A","B"}, {"Out"}, 0, nullptr},
-        // --- Vectors ---
-        {"VecX", "Vec X", CAT_MATH, false, {}, {"Vec"}, {"X"}, 0, nullptr},
-        {"VecY", "Vec Y", CAT_MATH, false, {}, {"Vec"}, {"Y"}, 0, nullptr},
-        {"VecZ", "Vec Z", CAT_MATH, false, {}, {"Vec"}, {"Z"}, 0, nullptr},
-        // --- Physics reads + tween ---
-        {"VelX", "Velocity X", CAT_INPUT, false, {}, {}, {"X"}, 0, nullptr},
-        {"VelY", "Velocity Y", CAT_INPUT, false, {}, {}, {"Y"}, 0, nullptr},
-        {"VelZ", "Velocity Z", CAT_INPUT, false, {}, {}, {"Z"}, 0, nullptr},
-        {"EaseIn",    "Ease In",     CAT_MATH, false, {}, {"T"}, {"Out"}, 0, nullptr},
-        {"EaseOut",   "Ease Out",    CAT_MATH, false, {}, {"T"}, {"Out"}, 0, nullptr},
-        {"EaseInOut", "Ease In-Out", CAT_MATH, false, {}, {"T"}, {"Out"}, 0, nullptr},
-        // --- More events ---
-        {"OnCollision", "On Collision", CAT_EVENT, false, {""}, {}, {}, 0, nullptr},
-        {"OnOverlapBegin",   "On Area Entered",   CAT_EVENT, false, {""}, {}, {}, 0, nullptr},
-        {"OnClick",     "On Click",     CAT_EVENT, false, {""}, {}, {}, 0, nullptr},
-        {"OnAnimEvent", "On Anim Event", CAT_EVENT, false, {""}, {}, {}, 1, "event (blank = any)"},
-        {"AnimEventName", "Anim Event Name", CAT_DATA, false, {}, {}, {"Name"}, 0, nullptr},
-        {"OtherName",   "Other Name",   CAT_DATA,  false, {}, {}, {"Name"}, 0, nullptr},
-        {"OtherTag",    "Other Tag",    CAT_DATA,  false, {}, {}, {"Tag"}, 0, nullptr},
-        // --- More math ---
-        {"Tan",        "Tan",         CAT_MATH, false, {}, {"In"}, {"Out"}, 0, nullptr},
-        {"Atan2",      "Atan2",       CAT_MATH, false, {}, {"Y","X"}, {"Rad"}, 0, nullptr},
-        {"Exp",        "Exp",         CAT_MATH, false, {}, {"In"}, {"Out"}, 0, nullptr},
-        {"Log",        "Log (ln)",    CAT_MATH, false, {}, {"In"}, {"Out"}, 0, nullptr},
-        {"InverseLerp","Inverse Lerp",CAT_MATH, false, {}, {"A","B","Value"}, {"T"}, 0, nullptr},
-        {"Remap",      "Remap",       CAT_MATH, false, {}, {"Value","In Min","In Max","Out Min","Out Max"}, {"Out"}, 0, nullptr},
-        {"SmoothStep", "Smooth Step", CAT_MATH, false, {}, {"Edge0","Edge1","X"}, {"Out"}, 0, nullptr},
-        {"PingPong",   "Ping-Pong",   CAT_MATH, false, {}, {"T","Length"}, {"Out"}, 0, nullptr},
-        {"Repeat01",   "Repeat (wrap)",CAT_MATH, false, {}, {"T","Length"}, {"Out"}, 0, nullptr},
-        {"MoveTowardsValue","Move Towards (value)", CAT_MATH, false, {}, {"Current","Target","Max Step"}, {"Out"}, 0, nullptr},
-        {"DeltaAngle", "Delta Angle", CAT_MATH, false, {}, {"From","To"}, {"Deg"}, 0, nullptr},
-        // --- Vectors ---
-        {"Vec3Add",       "Vec3 Add",       CAT_MATH, false, {}, {"A","B"}, {"Vec3"}, 0, nullptr},
-        {"Vec3Sub",       "Vec3 Subtract",  CAT_MATH, false, {}, {"A","B"}, {"Vec3"}, 0, nullptr},
-        {"Vec3Scale",     "Vec3 Scale",     CAT_MATH, false, {}, {"Vec","Scale"}, {"Vec3"}, 0, nullptr},
-        {"Vec3Length",    "Vec3 Length",    CAT_MATH, false, {}, {"Vec"}, {"Length"}, 0, nullptr},
-        {"Vec3Normalize", "Vec3 Normalize", CAT_MATH, false, {}, {"Vec"}, {"Vec3"}, 0, nullptr},
-        {"Vec3Dot",       "Vec3 Dot",       CAT_MATH, false, {}, {"A","B"}, {"Dot"}, 0, nullptr},
-        {"Vec3Distance",  "Vec3 Distance",  CAT_MATH, false, {}, {"A","B"}, {"Dist"}, 0, nullptr},
-        // --- Text ---
-        {"ToString",   "To Text",     CAT_DATA, false, {}, {"Value"}, {"Text"}, 0, nullptr},
-        {"ToFixed",    "Format Number",CAT_DATA, false, {}, {"Value"}, {"Text"}, 1, "decimals"},
-        {"TextLength", "Text Length", CAT_DATA, false, {}, {"Text"}, {"Len"}, 0, nullptr},
-        {"Contains",   "Contains",    CAT_LOGIC, false, {}, {"Text","Part"}, {"Bool"}, 0, nullptr},
-        {"Upper",      "Upper Case",  CAT_DATA, false, {}, {"Text"}, {"Text"}, 0, nullptr},
-        {"Lower",      "Lower Case",  CAT_DATA, false, {}, {"Text"}, {"Text"}, 0, nullptr},
-        // --- Objects ---
-        {"ObjectExists",  "Object Exists",  CAT_XFORM, false, {}, {"Object"}, {"Bool"}, 1, "name"},
-        {"ObjectPosition","Object Position",CAT_XFORM, false, {}, {"Object"}, {"Pos"}, 1, "name / self / other"},
-        {"DistanceTo",    "Distance To",    CAT_XFORM, false, {}, {"Object"}, {"Dist"}, 1, "name / other"},
-        {"SelfName",      "Self Name",      CAT_XFORM, false, {}, {}, {"Name"}, 0, nullptr},
-        {"LookAt",        "Look At",        CAT_XFORM, true, {""}, {"Object"}, {}, 1, "name / other"},
-        {"MoveTowards",   "Move Towards",   CAT_XFORM, true, {""}, {"Speed","Object"}, {}, 1, "name / other"},
-        {"SetOn",     "Switch On Or Off",     CAT_ACTION, true, {""}, {"On","Object"}, {}, 1, "name / self / other"},
-        {"SetText",       "Set Text",       CAT_ACTION, true, {""}, {"Text","Object"}, {}, 1, "text object name"},
-        {"LoadScene",     "Load Scene",     CAT_ACTION, true, {""}, {}, {}, 1, "scene name"},
-        // --- Input / flow ---
-        {"MouseButton",     "Mouse Held",    CAT_INPUT, false, {}, {}, {"Down"}, 1, "0 L / 1 R / 2 M"},
-        {"MouseButtonDown", "Mouse Pressed", CAT_INPUT, false, {}, {}, {"Pressed"}, 1, "0 L / 1 R / 2 M"},
-        {"MouseGround",     "Mouse Ground",  CAT_INPUT, false, {}, {}, {"X", "Y", "Z", "Hit"}, 0, nullptr},
-        {"Cooldown",        "Cooldown (s)",  CAT_FLOW,  true, {""}, {}, {}, 1, "seconds"},
-        // --- Animation & IK ---
-        {"AnimTrigger",  "Anim Trigger",   CAT_ACTION, true, {""}, {}, {}, 1, "parameter"},
-        {"AnimSetFloat", "Anim Set Float", CAT_ACTION, true, {""}, {"Value"}, {}, 1, "parameter"},
-        {"AnimSetBool",  "Anim Set Bool",  CAT_ACTION, true, {""}, {"Value"}, {}, 1, "parameter"},
-        {"AnimState",    "Anim State",     CAT_DATA, false, {}, {}, {"State"}, 0, nullptr},
-        {"IkLook",       "IK Look At",     CAT_ACTION, true, {""}, {"Point","Weight"}, {}, 0, nullptr},
-        {"IkHand",       "IK Hand Reach",  CAT_ACTION, true, {""}, {"Point","Weight"}, {}, 1, "left / right"},
-        // --- Look: weather, fog, post-processing (docs/rendering/rendering.md) ---
-        {"SetWeather",    "Set Weather",     CAT_ACTION, true, {""}, {"Intensity"}, {}, 1, "none / rain / snow / storm"},
-        {"SetFog",        "Set Fog",         CAT_ACTION, true, {""}, {"On","Start","End"}, {}, 0, nullptr},
-        {"SetPostEffect", "Set Post Effect", CAT_ACTION, true, {""}, {"Value"}, {}, 1, "bloom / exposure / saturation / ..."},
-        // --- Navigation (Nav Mesh Agent) ---
-        {"NavMoveTo",    "Nav Move To",    CAT_ACTION, true, {""}, {"Point"}, {}, 0, nullptr},
-        {"NavStop",      "Nav Stop",       CAT_ACTION, true, {""}, {}, {}, 0, nullptr},
-        {"NavArrived",   "Nav Arrived",    CAT_DATA, false, {}, {}, {"Bool"}, 0, nullptr},
-        {"GridMoveTo",   "Walk the Grid",  CAT_ACTION, true, {""}, {"X","Y"}, {}, 0, nullptr},
-        {"GridStop",     "Stop Grid Walk", CAT_ACTION, true, {""}, {}, {}, 0, nullptr},
-        {"GridArrived",  "Grid Arrived",   CAT_DATA, false, {}, {}, {"Arrived"}, 0, nullptr},
-        // --- Behavior trees (Behavior Tree Runner) ---
-        {"BtSet",        "Set Blackboard", CAT_ACTION, true, {""}, {"Value"}, {}, 1, "key"},
-        {"BtGet",        "Get Blackboard", CAT_DATA, false, {}, {}, {"Value"}, 1, "key"},
-        {"BtRun",        "Run Tree",       CAT_ACTION, true, {""}, {}, {}, 1, "tree file"},
-        // --- Splines, lines and trails (the component on this object or the Target) ---
-        {"GetSplinePoint", "Get Point On Spline", CAT_DATA, false, {}, {"T (0-1)"}, {"Point"}, 0, nullptr},
-        {"SplineLength",   "Spline Length",       CAT_DATA, false, {}, {}, {"Length"}, 0, nullptr},
-        {"SetLinePoints",  "Set Line Points",     CAT_ACTION, true, {""}, {"Points"}, {}, 0, nullptr},
-        {"ClearTrail",     "Clear Trail",         CAT_ACTION, true, {""}, {}, {}, 0, nullptr},
-        // --- Music, camera, particles ---
-        {"MusicPlay",      "Play Music",          CAT_ACTION, true, {""}, {}, {}, 1, "track (file or number)"},
-        {"MusicStop",      "Stop Music",          CAT_ACTION, true, {""}, {"Fade (s)"}, {}, 0, nullptr},
-        {"MusicPause",     "Pause Music",         CAT_ACTION, true, {""}, {}, {}, 0, nullptr},
-        {"MusicResume",    "Resume Music",        CAT_ACTION, true, {""}, {}, {}, 0, nullptr},
-        {"MusicNext",      "Next Music Track",    CAT_ACTION, true, {""}, {}, {}, 0, nullptr},
-        {"CameraShake",    "Camera Shake",        CAT_ACTION, true, {""}, {"Strength"}, {}, 0, nullptr},
-        {"SetFov",         "Set Camera FOV",      CAT_ACTION, true, {""}, {"Degrees"}, {}, 0, nullptr},
-        {"CameraFollow",   "Camera Follow",       CAT_ACTION, true, {""}, {"Object name","Smoothing"}, {}, 0, nullptr},
-        {"ParticlePlay",   "Play Particles",      CAT_ACTION, true, {""}, {}, {}, 0, nullptr},
-        {"ParticleStop",   "Stop Particles",      CAT_ACTION, true, {""}, {}, {}, 0, nullptr},
-        {"ParticleBurst",  "Burst Particles",     CAT_ACTION, true, {""}, {"Count"}, {}, 0, nullptr},
-        // High-level gameplay. Ready-made actions; the low-level nodes above stay as they are.
-        {"RotateTowards", "Rotate Towards", CAT_XFORM, true, {""}, {"Speed","Target"}, {}, 0, nullptr},
-        {"OrbitAround", "Orbit Around", CAT_XFORM, true, {""}, {"Centre","Radius","Speed"}, {}, 0, nullptr},
-        {"FollowPath", "Follow Path", CAT_XFORM, true, {"Moving","Done"}, {"Speed","Points"}, {}, 1, "x,y,z; x,y,z"},
-        {"Bob", "Bob", CAT_XFORM, true, {""}, {"Height","Speed"}, {}, 0, nullptr},
-        {"Spin", "Spin", CAT_XFORM, true, {""}, {"Speed"}, {}, 0, nullptr},
-        {"Knockback", "Knockback", CAT_XFORM, true, {""}, {"From","Force"}, {}, 0, nullptr},
-        {"SmoothFollow", "Smooth Follow", CAT_XFORM, true, {""}, {"Target","Smoothing"}, {}, 0, nullptr},
-        {"TweenPosition", "Tween Position", CAT_XFORM, true, {""}, {"To","Seconds"}, {}, 1, "linear, in, out, inout"},
-        {"TweenRotation", "Tween Rotation", CAT_XFORM, true, {""}, {"Yaw","Seconds"}, {}, 1, "linear, in, out, inout"},
-        {"TweenScale", "Tween Scale", CAT_XFORM, true, {""}, {"To","Seconds"}, {}, 1, "linear, in, out, inout"},
-        {"TweenColor", "Tween Color", CAT_XFORM, true, {""}, {"R","G","B","A","Seconds"}, {}, 1, "linear, in, out, inout"},
-        {"CrossfadeClip", "Crossfade Animation", CAT_ACTION, true, {""}, {"Blend"}, {}, 1, "clip name"},
-        {"StopAnimation", "Stop Animation", CAT_ACTION, true, {""}, {}, {}, 0, nullptr},
-        {"WaitAnimEnd", "Wait For Animation End", CAT_FLOW, true, {""}, {}, {}, 0, nullptr},
-        {"OnInteract", "On Interact", CAT_EVENT, false, {""}, {}, {}, 0, nullptr},
-        {"PickUp", "Pick Up", CAT_ACTION, true, {""}, {"Item"}, {}, 0, nullptr},
-        {"Drop", "Drop", CAT_ACTION, true, {""}, {"Item"}, {}, 0, nullptr},
-        {"DoorOpen", "Door Open", CAT_ACTION, true, {""}, {"Degrees","Seconds"}, {}, 0, nullptr},
-        {"DoorClose", "Door Close", CAT_ACTION, true, {""}, {"Seconds"}, {}, 0, nullptr},
-        {"Lever", "Lever", CAT_ACTION, true, {"On","Off"}, {}, {}, 0, nullptr},
-        {"Collect", "Collect", CAT_ACTION, true, {""}, {"Amount"}, {}, 0, nullptr},
-        {"OnTagEnter", "On Tag Enter", CAT_EVENT, false, {""}, {}, {}, 1, "tag"},
-        {"OnTagStay", "On Tag Stay", CAT_EVENT, false, {""}, {}, {}, 1, "tag"},
-        {"OnTagExit", "On Tag Exit", CAT_EVENT, false, {""}, {}, {}, 1, "tag"},
-        {"Proximity", "Proximity", CAT_LOGIC, false, {}, {"Target","Distance"}, {"Near"}, 0, nullptr},
-        {"Damage", "Damage", CAT_ACTION, true, {""}, {"Amount","Target","Type"}, {}, 0, nullptr},
-        {"Heal", "Heal", CAT_ACTION, true, {""}, {"Amount","Target"}, {}, 0, nullptr},
-        {"IsDead", "Is Dead", CAT_LOGIC, false, {}, {"Target"}, {"Dead"}, 0, nullptr},
-        {"OnDeath", "On Death", CAT_EVENT, false, {""}, {}, {}, 0, nullptr},
-        {"OnHealthChanged", "On Health Changed", CAT_EVENT, false, {""}, {}, {}, 0, nullptr},
-        {"OnDamaged", "On Damaged", CAT_EVENT, false, {""}, {}, {"Amount","Type","Source"}, 0, nullptr},
-        {"OnButtonClicked", "On Button Clicked", CAT_EVENT, false, {""}, {}, {}, 1, "button object name"},
-        {"Respawn", "Respawn", CAT_ACTION, true, {""}, {"Target"}, {}, 0, nullptr},
-        {"SpawnProjectile", "Spawn Projectile", CAT_ACTION, true, {""}, {"Speed"}, {"Object"}, 1, "prefab"},
-        {"Shoot", "Shoot", CAT_ACTION, true, {""}, {"Max Dist","Damage"}, {"Hit","Object"}, 0, nullptr},
-        {"Ammo", "Ammo", CAT_ACTION, true, {"Fired","Empty"}, {}, {"Left"}, 1, "shots"},
-        {"Patrol", "Patrol Waypoints", CAT_ACTION, true, {""}, {"Speed","Points"}, {}, 1, "x,y,z; x,y,z"},
-        {"Chase", "Chase Target", CAT_ACTION, true, {""}, {"Target","Speed"}, {}, 0, nullptr},
-        {"Flee", "Flee", CAT_ACTION, true, {""}, {"Threat","Speed"}, {}, 0, nullptr},
-        {"Wander", "Wander", CAT_ACTION, true, {""}, {"Radius","Speed"}, {}, 0, nullptr},
-        {"CanSee", "Can See Target", CAT_LOGIC, false, {}, {"Target","Distance","Cone"}, {"Seen"}, 0, nullptr},
-        {"SpawnEvery", "Spawn Every", CAT_ACTION, true, {""}, {"Seconds"}, {"Object"}, 1, "prefab"},
-        {"DestroyAfter", "Destroy After", CAT_ACTION, true, {""}, {"Seconds","Target"}, {}, 0, nullptr},
-        {"PoolGet", "Pool Get", CAT_ACTION, true, {""}, {}, {"Object"}, 1, "prefab"},
-        {"PoolRelease", "Pool Release", CAT_ACTION, true, {""}, {"Item"}, {}, 1, "pool name"},
-        {"ScoreAdd", "Score Add", CAT_VAR, true, {""}, {"Amount"}, {}, 0, nullptr},
-        {"ScoreSet", "Score Set", CAT_VAR, true, {""}, {"Value"}, {}, 0, nullptr},
-        {"ScoreGet", "Score Get", CAT_VAR, false, {}, {}, {"Score"}, 0, nullptr},
-        {"Countdown", "Countdown", CAT_FLOW, true, {""}, {"Seconds"}, {}, 1, "seconds"},
-        {"Win", "Win", CAT_ACTION, true, {""}, {}, {}, 0, nullptr},
-        {"Lose", "Lose", CAT_ACTION, true, {""}, {}, {}, 0, nullptr},
-        {"RestartScene", "Restart Scene", CAT_ACTION, true, {""}, {}, {}, 0, nullptr},
-        {"CheckpointSave", "Checkpoint Save", CAT_ACTION, true, {""}, {}, {}, 0, nullptr},
-        {"CheckpointLoad", "Checkpoint Load", CAT_ACTION, true, {"Loaded","Missing"}, {}, {}, 0, nullptr},
-        {"SetProgress", "Set Progress Bar", CAT_ACTION, true, {""}, {"Value","Target"}, {}, 0, nullptr},
-        {"ShowFloatingText", "Show Floating Text", CAT_ACTION, true, {""}, {"Text","Target"}, {}, 0, nullptr},
-        {"FadeScreen", "Fade Screen", CAT_ACTION, true, {""}, {"Amount","Panel"}, {}, 0, nullptr},
-        {"SetCameraTarget", "Set Camera Target", CAT_ACTION, true, {""}, {"Target","Smoothing"}, {}, 0, nullptr},
-        {"Zoom", "Zoom", CAT_ACTION, true, {""}, {"Delta"}, {}, 0, nullptr},
-        {"SwitchCamera", "Switch Camera", CAT_ACTION, true, {""}, {}, {}, 1, "camera name"},
-        {"PlaySoundAt", "Play Sound At", CAT_ACTION, true, {""}, {"Source"}, {}, 0, nullptr},
-        {"StopSound", "Stop Sound", CAT_ACTION, true, {""}, {"Source"}, {}, 0, nullptr},
-        {"OnAction", "On Action Pressed", CAT_EVENT, false, {""}, {}, {}, 1, "interact, jump, fire"},
-        {"OnActionUp", "On Action Released", CAT_EVENT, false, {""}, {}, {}, 1, "interact, jump, fire"},
-        {"OnActionHeld", "On Action Held", CAT_EVENT, false, {""}, {}, {}, 1, "interact, jump, fire"},
-        {"OnTap", "On Tap", CAT_EVENT, false, {""}, {}, {}, 0, nullptr},
-        {"OnDoubleTap", "On Double Tap", CAT_EVENT, false, {""}, {}, {}, 0, nullptr},
-        {"OnLongPress", "On Long Press", CAT_EVENT, false, {""}, {}, {}, 0, nullptr},
-        {"OnSwipe", "On Swipe", CAT_EVENT, false, {""}, {}, {}, 1, "up, down, left, right, or blank for any"},
-        {"OnPinch", "On Pinch", CAT_EVENT, false, {""}, {}, {}, 0, nullptr},
-        {"OnRotate", "On Two Finger Rotate", CAT_EVENT, false, {""}, {}, {}, 0, nullptr},
-        {"GestureSwipeDirection", "Get Swipe Direction", CAT_INPUT, false, {}, {}, {"Direction"}, 0, nullptr},
-        {"GesturePinchScale", "Get Pinch Scale", CAT_INPUT, false, {}, {}, {"Scale"}, 0, nullptr},
-        {"GestureTwist", "Get Twist Angle", CAT_INPUT, false, {}, {}, {"Degrees"}, 0, nullptr},
-        {"GetMoveAxis", "Get Move Axis", CAT_INPUT, false, {}, {}, {"Move"}, 0, nullptr},
-        {"RandomPick", "Random Pick", CAT_MATH, false, {}, {"List"}, {"Item"}, 0, nullptr},
-        {"RandomPoint", "Random Point In Area", CAT_MATH, false, {}, {"Center","Size"}, {"Point"}, 0, nullptr},
-        {"ShuffleList", "Shuffle", CAT_MATH, false, {}, {"List"}, {"List"}, 0, nullptr},
-        {"ListMin", "Min Of List", CAT_MATH, false, {}, {"List"}, {"Min"}, 0, nullptr},
-        {"ListMax", "Max Of List", CAT_MATH, false, {}, {"List"}, {"Max"}, 0, nullptr},
-        {"OnCollisionTag", "On Collision With Tag", CAT_EVENT, false, {""}, {}, {}, 1, "tag"},
-        // Logic and flow round. File tokens stay short; titles come from the name table.
-        {"NotAnd", "Not and", CAT_LOGIC, false, {}, {"First","Second"}, {"Result"}, 0, nullptr},
-        {"NotOr", "Not or", CAT_LOGIC, false, {}, {"First","Second"}, {"Result"}, 0, nullptr},
-        {"AllTrue", "All True", CAT_LOGIC, false, {}, {"List"}, {"Result"}, 0, nullptr},
-        {"AnyTrue", "Any True", CAT_LOGIC, false, {}, {"List"}, {"Result"}, 0, nullptr},
-        {"IsEven", "Is Even", CAT_LOGIC, false, {}, {"Value"}, {"Result"}, 0, nullptr},
-        {"IsOdd", "Is Odd", CAT_LOGIC, false, {}, {"Value"}, {"Result"}, 0, nullptr},
-        {"PickByIndex", "Pick by Index", CAT_LOGIC, false, {}, {"Index","List"}, {"Item"}, 0, nullptr},
-        {"FirstValid", "First Valid", CAT_LOGIC, false, {}, {"First","Second","Third","Fourth"}, {"Value"}, 0, nullptr},
-        {"BranchInOrder", "Branch in Order", CAT_FLOW, true, {"First","Second","Third","Otherwise"}, {"First","Second","Third"}, {}, 0, nullptr},
-        {"DoWhile", "Repeat While", CAT_FLOW, true, {"Body","Done"}, {"Condition"}, {}, 0, nullptr},
-        {"ForStep", "Count With Step", CAT_FLOW, true, {"Body","Done"}, {"First","Last","Step"}, {"Index"}, 0, nullptr},
-        {"WaitUntil", "Wait Until", CAT_FLOW, true, {""}, {"Condition"}, {}, 0, nullptr},
-        {"WaitWhile", "Wait While", CAT_FLOW, true, {""}, {"Condition"}, {}, 0, nullptr},
-        {"BecameTrue", "Became True", CAT_FLOW, true, {""}, {"Condition"}, {}, 0, nullptr},
-        {"BecameFalse", "Became False", CAT_FLOW, true, {""}, {"Condition"}, {}, 0, nullptr},
-        {"CountUntil", "Count Until", CAT_FLOW, true, {"Each","Reached"}, {"Target","Reset"}, {"Count"}, 0, nullptr},
-        {"WeightedBranch", "Weighted Branch", CAT_FLOW, true, {"First","Second"}, {"First Weight","Second Weight"}, {}, 0, nullptr},
-        {"WaitSteady", "Wait Until Steady", CAT_FLOW, true, {""}, {"Condition","Seconds"}, {}, 0, nullptr},
-        {"StepThrough", "Step Through", CAT_FLOW, true, {"First","Second","Third"}, {}, {}, 0, nullptr},
-        {"WaitLimit", "Wait With Limit", CAT_FLOW, true, {"Ready","Timed Out"}, {"Condition","Seconds"}, {}, 0, nullptr},
-        {"SetState", "Set State", CAT_FLOW, true, {""}, {"Name"}, {}, 0, nullptr},
-        {"GetState", "Get State", CAT_DATA, false, {}, {}, {"State"}, 0, nullptr},
-        {"IsInState", "Is in State", CAT_LOGIC, false, {}, {"Name"}, {"Result"}, 0, nullptr},
-        {"WhenStateBecomes", "When State Becomes", CAT_FLOW, true, {""}, {"Name"}, {}, 0, nullptr},
-        {"WhenStateLeaves", "When State Leaves", CAT_FLOW, true, {""}, {"Name"}, {}, 0, nullptr},
-        {"HeldLong", "Has Held Long Enough", CAT_LOGIC, false, {}, {"Condition","Seconds"}, {"Result"}, 0, nullptr},
-        {"HappenedNear", "Has Happened Within", CAT_LOGIC, false, {}, {"First","Second","Seconds"}, {"Result"}, 0, nullptr},
-        {"EveryWhile", "Every Few Seconds", CAT_FLOW, true, {""}, {"Condition","Seconds"}, {}, 0, nullptr},
-        {"EaseToward", "Ease Toward", CAT_MATH, false, {}, {"Current","Target","Speed"}, {"Result"}, 0, nullptr},
-        {"BlendTime", "Blend Over Time", CAT_FLOW, true, {""}, {"From","To","Seconds"}, {"Value"}, 0, nullptr},
-        {"Stopwatch", "Run Stopwatch", CAT_FLOW, true, {""}, {"Reset"}, {"Seconds"}, 0, nullptr},
-        {"IsSlightly", "Is Slightly True", CAT_LOGIC, false, {}, {"Value"}, {"Result"}, 0, nullptr},
-        {"IsMostly", "Is Mostly True", CAT_LOGIC, false, {}, {"Value"}, {"Result"}, 0, nullptr},
-        {"IsVery", "Is Very True", CAT_LOGIC, false, {}, {"Value"}, {"Result"}, 0, nullptr},
-        {"PickBest", "Pick Best Score", CAT_LOGIC, false, {}, {"First","Second","Third","Fourth"}, {"Index"}, 0, nullptr},
-        {"ShuffleBag", "Draw Without Repeating", CAT_MATH, false, {}, {"List"}, {"Item"}, 0, nullptr},
-        {"ChanceEachSecond", "Chance This Second", CAT_MATH, false, {}, {"Rate"}, {"Result"}, 0, nullptr},
-        {"TryFirst", "Try First", CAT_FLOW, true, {"First","Second","Third"}, {}, {}, 0, nullptr},
-        {"AllSucceed", "All Must Succeed", CAT_FLOW, true, {"First","Second","Third"}, {}, {}, 0, nullptr},
-        {"FlipOutcome", "Flip Result", CAT_FLOW, true, {"Child"}, {}, {}, 0, nullptr},
-        {"AlwaysSucceed", "Always Succeed", CAT_FLOW, true, {"Child"}, {}, {}, 0, nullptr},
-        {"RepeatUntilFail", "Repeat Until Fail", CAT_FLOW, true, {"Child"}, {}, {}, 0, nullptr},
-        {"WaitBetween", "Wait Between Tries", CAT_FLOW, true, {"Child"}, {"Seconds"}, {}, 0, nullptr},
-        {"SucceedNow", "Succeed Now", CAT_FLOW, true, {}, {}, {}, 0, nullptr},
-        {"FailNow", "Fail Now", CAT_FLOW, true, {}, {}, {}, 0, nullptr},
-        {"CheckOutcome", "Check Condition", CAT_FLOW, true, {"Success","Fail"}, {"Condition"}, {}, 0, nullptr},
-        {"InCone", "Is in Cone", CAT_LOGIC, false, {}, {"Target","Degrees"}, {"Result"}, 0, nullptr},
-        {"LineOfSight", "Has Line of Sight", CAT_LOGIC, false, {}, {"Target"}, {"Result"}, 0, nullptr},
-        {"InsideArea", "Is Inside Area", CAT_LOGIC, false, {}, {"Center","Size"}, {"Result"}, 0, nullptr},
-        {"CountNearby", "Count Nearby", CAT_LOGIC, false, {}, {"Radius","Tag"}, {"Count"}, 0, nullptr},
-        {"NearestObject", "Get Nearest Object", CAT_DATA, false, {}, {"Radius","Tag"}, {"Object"}, 0, nullptr},
-        {"FarthestObject", "Get Farthest Object", CAT_DATA, false, {}, {"Radius","Tag"}, {"Object"}, 0, nullptr},
-        {"SortByDistance", "Sort by Distance", CAT_LOGIC, false, {}, {"List"}, {"Sorted"}, 0, nullptr},
-        {"WhenChanged", "When Value Changes", CAT_FLOW, true, {""}, {"Value"}, {}, 0, nullptr},
-        {"DoUnless", "Run Unless", CAT_FLOW, true, {"Then","Skipped"}, {"Condition","Unless"}, {}, 0, nullptr},
-        {"RememberValue", "Remember Value", CAT_ACTION, true, {""}, {"Name","Value"}, {}, 0, nullptr},
-        {"RecallValue", "Get Remembered Value", CAT_DATA, false, {}, {"Name"}, {"Value"}, 0, nullptr},
-        {"HealthEmpty", "When Health Runs Out", CAT_FLOW, true, {""}, {}, {}, 0, nullptr},
-        {"HealthFull", "When Health is Full", CAT_FLOW, true, {""}, {}, {}, 0, nullptr},
-        {"AddBuff", "Add Timed Buff", CAT_ACTION, true, {""}, {"Base","Add","Multiply","Seconds"}, {"Current"}, 0, nullptr},
-        {"AdvanceObjective", "Advance Objective", CAT_ACTION, true, {"Each","Completed"}, {"Steps","Reset"}, {"Progress"}, 0, nullptr},
-        {"AssertThis", "Assert This", CAT_ACTION, true, {""}, {"Condition","Message"}, {}, 0, nullptr},
-        {"LogOnce", "Log Once", CAT_ACTION, true, {""}, {"Value","Reset"}, {}, 0, nullptr},
-        {"DrawDebugLine", "Draw Debug Line", CAT_ACTION, true, {""}, {"From","To"}, {}, 0, nullptr},
-#include "generated/library_reg.inc"
-#include "generated/gplib_reg.inc"
-        // --- Tweens, springs and eases (the engine's Tween / Spring / Easing code) ---
-        {"EaseCurve",      "Ease With Curve",     CAT_MATH, false, {}, {"Time"}, {"Value"}, 1, "ease (OutBack, cubic-bezier(..), steps(4))"},
-        {"SpringStep",     "Spring Step",         CAT_MATH, true, {""}, {"Target","Stiffness","Damping"}, {"Value","Velocity"}, 1, "start value (blank: first target)"},
-        {"TweenMove",      "Tween Move",          CAT_ACTION, true, {""}, {"X","Y","Z","Seconds","Ease"}, {}, 1, "tag"},
-        {"TweenMoveSpeed", "Tween Move By Speed", CAT_ACTION, true, {""}, {"X","Y","Z","Speed","Ease"}, {}, 1, "tag"},
-        {"TweenKillTag",   "Kill Tweens With Tag",  CAT_ACTION, true, {""}, {"Complete"}, {"Count"}, 1, "tag"},
-        {"TweenPauseTag",  "Pause Tweens With Tag", CAT_ACTION, true, {""}, {}, {"Count"}, 1, "tag"},
-        {"TweenPlayTag",   "Play Tweens With Tag",  CAT_ACTION, true, {""}, {}, {"Count"}, 1, "tag"},
-        // --- Flow: loops, gates, switches ---
-        {"ForLoop",   "For Loop",      CAT_FLOW, true, {"Body","Done"}, {"First","Last"}, {"Index"}, 0, nullptr},
-        {"Repeat",    "Repeat N",      CAT_FLOW, true, {"Body"}, {}, {}, 1, "count"},
-        {"FlipFlop",  "Flip-Flop",     CAT_FLOW, true, {"A","B"}, {}, {}, 0, nullptr},
-        {"Gate",      "Gate",          CAT_FLOW, true, {""}, {"Open"}, {}, 0, nullptr},
-        {"DoN",       "Do N Times",    CAT_FLOW, true, {""}, {"Reset"}, {"Count"}, 1, "N"},
-        {"SwitchInt", "Switch (int)",  CAT_FLOW, true, {"0","1","2","Default"}, {"Value"}, {}, 0, nullptr},
-        {"SwitchString", "Switch (name)", CAT_FLOW, true, {"Case 1","Case 2","Case 3","Case 4","Default"}, {"Value"}, {}, 1, "cases, comma separated"},
-        {"SwitchCases", "Switch (cases)", CAT_FLOW, true, {"Case 1","Case 2","Case 3","Case 4","Default"}, {"Value"}, {}, 1, "numbers, comma separated"},
-        {"LatchGate", "Latch Gate", CAT_FLOW, true, {"Exit"}, {"Open","Close","Toggle"}, {"Is Open"}, 1, "open to start open"},
-        {"Toggle",    "Toggle Var",    CAT_VAR,  true, {""}, {}, {}, 1, "name"},
-        // --- Math ---
-        {"RandomInt", "Random Int",    CAT_MATH, false, {}, {"Min","Max"}, {"Out"}, 0, nullptr},
-        {"Ceil",      "Ceil",          CAT_MATH, false, {}, {"In"}, {"Out"}, 0, nullptr},
-        {"Frac",      "Fraction",      CAT_MATH, false, {}, {"In"}, {"Out"}, 0, nullptr},
-        {"OneMinus",  "One Minus",     CAT_MATH, false, {}, {"In"}, {"Out"}, 0, nullptr},
-        {"Saturate",  "Clamp 0-1",     CAT_MATH, false, {}, {"In"}, {"Out"}, 0, nullptr},
-        {"Asin",      "Asin",          CAT_MATH, false, {}, {"In"}, {"Rad"}, 0, nullptr},
-        {"Acos",      "Acos",          CAT_MATH, false, {}, {"In"}, {"Rad"}, 0, nullptr},
-        {"Deg2Rad",   "Deg to Rad",    CAT_MATH, false, {}, {"Deg"}, {"Rad"}, 0, nullptr},
-        {"Rad2Deg",   "Rad to Deg",    CAT_MATH, false, {}, {"Rad"}, {"Deg"}, 0, nullptr},
-        {"Vec3Cross", "Vec3 Cross",    CAT_MATH, false, {}, {"A","B"}, {"Vec3"}, 0, nullptr},
-        {"Vec3Lerp",  "Vec3 Lerp",     CAT_MATH, false, {}, {"A","B","T"}, {"Vec3"}, 0, nullptr},
-        {"Vec3Negate","Vec3 Negate",   CAT_MATH, false, {}, {"Vec"}, {"Vec3"}, 0, nullptr},
-        // --- Transform (3D) ---
-        {"ForwardVector", "Forward Vector", CAT_XFORM, false, {}, {}, {"Vec3"}, 0, nullptr},
-        {"RightVector",   "Right Vector",   CAT_XFORM, false, {}, {}, {"Vec3"}, 0, nullptr},
-        {"UpVector",      "Up Vector",      CAT_XFORM, false, {}, {}, {"Vec3"}, 0, nullptr},
-        {"GetScale",      "Get Scale",      CAT_XFORM, false, {}, {}, {"Scale"}, 0, nullptr},
-        {"GetRotation",   "Get Rotation",   CAT_XFORM, false, {}, {}, {"Euler"}, 0, nullptr},
-        {"SetPositionVec","Set Position (Vec3)", CAT_XFORM, true, {""}, {"Pos"}, {}, 0, nullptr},
-        {"MoveBy",        "Move By (Vec3)", CAT_XFORM, true, {""}, {"Offset"}, {}, 0, nullptr},
-        {"Rotate3",       "Rotate (3D)",    CAT_XFORM, true, {""}, {"X","Y","Z"}, {}, 0, nullptr},
-        {"SetRotation3",  "Set Rotation (3D)", CAT_XFORM, true, {""}, {"X","Y","Z"}, {}, 0, nullptr},
-        // --- Actions ---
-        {"SetColor",      "Set Color",      CAT_ACTION, true, {""}, {"R","G","B","A"}, {}, 0, nullptr},
-        {"PlayClip",      "Play Clip",      CAT_ACTION, true, {""}, {}, {}, 1, "clip name"},
-        {"PlayAction",    "Play Action",    CAT_ACTION, true, {""}, {"Blend"}, {}, 1, "action"},
-        {"IsInAction",    "Is In Action",   CAT_DATA, false, {}, {}, {"In Action"}, 0, nullptr},
-        {"Die",           "Die",            CAT_ACTION, true, {""}, {}, {}, 1, "forward / back / left / right"},
-        {"Revive",        "Revive",         CAT_ACTION, true, {""}, {}, {}, 0, nullptr},
-        {"Dive",          "Dive",           CAT_ACTION, true, {""}, {}, {}, 0, nullptr},
-        {"Sit",           "Sit",            CAT_ACTION, true, {""}, {}, {}, 1, "seat name, ground, knees, chair"},
-        {"StandUp",       "Stand Up",       CAT_ACTION, true, {""}, {}, {}, 0, nullptr},
-        {"IsSitting",     "Is Sitting",     CAT_DATA, false, {}, {}, {"Sitting"}, 0, nullptr},
-        {"Interact",      "Interact",       CAT_ACTION, true, {""}, {}, {}, 0, nullptr},
-        {"SeatPrompt",    "Seat Prompt",    CAT_DATA, false, {}, {}, {"Prompt"}, 0, nullptr},
-        {"HitReact",      "Hit React",      CAT_ACTION, true, {""}, {"Heavy"}, {}, 1, "forward / back / left / right"},
-        {"Roll",          "Roll",           CAT_ACTION, true, {""}, {}, {}, 1, "forward / back / left / right"},
-        {"Dodge",         "Dodge",          CAT_ACTION, true, {""}, {}, {}, 1, "forward / back / left / right"},
-        {"Vault",         "Vault",          CAT_ACTION, true, {""}, {}, {}, 0, nullptr},
-        {"Mantle",        "Mantle",         CAT_ACTION, true, {""}, {}, {}, 0, nullptr},
-        {"LedgeGrab",     "Ledge Grab",     CAT_ACTION, true, {""}, {}, {}, 0, nullptr},
-        {"ClimbUp",       "Climb Up",       CAT_ACTION, true, {""}, {}, {}, 0, nullptr},
-        {"LetGo",         "Let Go",         CAT_ACTION, true, {""}, {}, {}, 0, nullptr},
-        {"IsHanging",     "Is Hanging",     CAT_DATA, false, {}, {}, {"Hanging"}, 0, nullptr},
-        {"Shimmy",        "Shimmy",         CAT_ACTION, true, {""}, {"Amount"}, {}, 0, nullptr},
-        {"SetTimeScale",  "Set Time Scale", CAT_ACTION, true, {""}, {"Scale"}, {}, 0, nullptr},
-        {"SetBlendShape", "Set Blend Shape",CAT_ACTION, true, {""}, {"Weight"}, {}, 1, "shape name"},
-        {"GetBlendShape", "Blend Shape",    CAT_DATA,  false, {}, {}, {"Weight"}, 1, "shape name"},
-        // --- Input / engine ---
-        {"Raycast",    "Raycast 2D",   CAT_INPUT, false, {}, {"Origin X","Origin Y","Dir X","Dir Y","Max Dist"}, {"Hit"}, 0, nullptr},
-        {"MouseWheel", "Mouse Wheel",  CAT_INPUT, false, {}, {}, {"Delta"}, 0, nullptr},
-        {"TimeScale",  "Time Scale",   CAT_INPUT, false, {}, {}, {"Scale"}, 0, nullptr},
-        {"FrameCount", "Frame Count",  CAT_INPUT, false, {}, {}, {"Frame"}, 0, nullptr},
-        // --- Multiplayer ---
-        {"NetHost",        "Host Game",      CAT_NET, true, {""}, {}, {}, 1, "port (45000)"},
-        {"NetJoin",        "Join Game",      CAT_NET, true, {""}, {}, {}, 1, "host [port]"},
-        {"NetDisconnect",  "Disconnect",     CAT_NET, true, {""}, {}, {}, 0, nullptr},
-        {"NetConnected",   "Is Connected",   CAT_NET, false, {}, {}, {"Bool"}, 0, nullptr},
-        {"NetIsServer",    "Is Host",        CAT_NET, false, {}, {}, {"Bool"}, 0, nullptr},
-        {"NetIsClient",    "Is Client",      CAT_NET, false, {}, {}, {"Bool"}, 0, nullptr},
-        {"NetPeers",       "Peer Count",     CAT_NET, false, {}, {}, {"Count"}, 0, nullptr},
-        {"NetId",          "My Player Id",   CAT_NET, false, {}, {}, {"Id"}, 0, nullptr},
-        {"NetSend",        "Send Message",   CAT_NET, true, {""}, {"Data"}, {}, 1, "channel"},
-        {"NetSetVar",      "Set Net Var",    CAT_NET, true, {""}, {"Value"}, {}, 1, "name"},
-        {"NetGetVar",      "Get Net Var",    CAT_NET, false, {}, {}, {"Value"}, 1, "name"},
-        {"NetChat",        "Send Chat",      CAT_NET, true, {""}, {"Text"}, {}, 0, nullptr},
-        {"NetRpc",         "Call RPC",       CAT_NET, true, {""}, {"Data"}, {}, 1, "rpc name"},
-        {"NetSpawnOwned",  "Net Spawn",      CAT_NET, true, {""}, {}, {}, 1, "prefab"},
-        {"NetDespawn",     "Net Despawn",    CAT_NET, true, {""}, {"Net Id"}, {}, 0, nullptr},
-        {"NetReady",       "Set Ready",      CAT_NET, true, {""}, {"Ready"}, {}, 0, nullptr},
-        {"NetStartMatch",  "Start Match",    CAT_NET, true, {""}, {}, {}, 0, nullptr},
-        {"NetMatchStarted","Match Started",  CAT_NET, false, {}, {}, {"Bool"}, 0, nullptr},
-        {"NetAllReady",    "All Ready",      CAT_NET, false, {}, {}, {"Bool"}, 0, nullptr},
-        {"NetObjRpc",      "Call Object RPC", CAT_NET, true, {""}, {"Data"}, {}, 1, "rpc name"},
-        {"SyncVarSet",     "Set Sync Var",   CAT_NET, true, {""}, {"Value"}, {}, 1, "name"},
-        {"SyncVarGet",     "Get Sync Var",   CAT_NET, false, {}, {}, {"Value"}, 1, "name"},
-        {"OnNetRpc",       "On Object RPC",  CAT_NET, false, {""}, {}, {"Value"}, 1, "rpc name"},
-        // The easy layer: the same on the host and every client.
-        {"NetHostOrJoin",  "Host or Join",   CAT_NET, true, {""}, {}, {}, 1, "port (45000)"},
-        {"OnPlayerJoined", "On Player Joined", CAT_NET, false, {""}, {}, {}, 0, nullptr},
-        {"OnPlayerLeft",   "On Player Left", CAT_NET, false, {""}, {}, {}, 0, nullptr},
-        {"NetSendEvent",   "Send Network Event", CAT_NET, true, {""}, {"Data"}, {}, 1, "event name"},
-        {"NetHostOnline",  "Host Online",    CAT_NET, true, {""}, {"Room"}, {"Room Code"}, 0, nullptr},
-        {"NetJoinCode",    "Join By Code",   CAT_NET, true, {""}, {"Room"}, {}, 0, nullptr},
-        {"OnNetworkEvent", "On Network Event", CAT_NET, false, {""}, {}, {"Data"}, 1, "event name"},
-        {"NetEventSender", "Event Sender",   CAT_NET, false, {}, {}, {"Player Id"}, 0, nullptr},
-        {"NetPlayerCount", "Player Count",   CAT_NET, false, {}, {}, {"Count"}, 0, nullptr},
-        {"NetPlayerIdAt",  "Player Id At",   CAT_NET, false, {}, {"Index"}, {"Id"}, 0, nullptr},
-        {"NetPlayerName",  "Player Name",    CAT_NET, false, {}, {"Player Id"}, {"Name"}, 0, nullptr},
-        {"NetLastError",   "Network Error",  CAT_NET, false, {}, {}, {"Text"}, 0, nullptr},
-        {"NetTime",        "Network Time",   CAT_NET, false, {}, {}, {"Seconds"}, 0, nullptr},
-        {"NetPing",        "Ping",           CAT_NET, false, {}, {}, {"Ms"}, 0, nullptr},
-        {"NetIsMine",      "Is Mine",        CAT_NET, false, {}, {}, {"Bool"}, 0, nullptr},
-        {"NetIsPredicted", "Is Locally Predicted", CAT_NET, false, {}, {}, {"Bool"}, 0, nullptr},
-        {"NetGiveOwnership", "Give Ownership", CAT_NET, true, {""}, {"Player Id"}, {}, 0, nullptr},
-        {"NetRequestOwnership", "Request Ownership", CAT_NET, true, {""}, {}, {}, 0, nullptr},
-        {"NetOwner",       "Owner",          CAT_NET, false, {}, {}, {"Player Id"}, 0, nullptr},
-        {"NetStats",       "Network Stats",  CAT_NET, false, {}, {}, {"Ping ms", "Loss %", "In B/s", "Out B/s"}, 0, nullptr},
-        {"OnOwnershipChanged", "On Ownership Changed", CAT_NET, false, {""}, {}, {}, 0, nullptr},
-        {"NetSimulate",    "Simulate Bad Network", CAT_NET, true, {""}, {"Latency ms", "Jitter ms", "Loss %"}, {}, 0, nullptr},
-        {"NetShowStats",   "Show Network Stats", CAT_NET, true, {""}, {"Show"}, {}, 0, nullptr},
-        {"OnHostMigrated", "On Host Migrated", CAT_NET, false, {""}, {}, {}, 0, nullptr},
-        {"NetMigrating",   "Is Migrating",   CAT_NET, false, {}, {}, {"Bool"}, 0, nullptr},
-        {"SteamName",      "Steam Name",     CAT_NET, false, {}, {}, {"Name"}, 0, nullptr},
-        {"SteamIsUnlocked","Achievement Unlocked", CAT_NET, false, {}, {}, {"Bool"}, 1, "achievement id"},
-        {"SteamUnlock",    "Unlock Achievement",   CAT_NET, true, {""}, {}, {}, 1, "achievement id"},
-        {"SteamGetStat",   "Get Steam Stat", CAT_NET, false, {}, {}, {"Value"}, 1, "stat"},
-        {"SteamSetStat",   "Set Steam Stat", CAT_NET, true, {""}, {"Value"}, {}, 1, "stat"},
-        {"SteamStore",     "Store Stats",    CAT_NET, true, {""}, {}, {}, 0, nullptr},
-        {"SteamLeaderboard","Submit Score",  CAT_NET, true, {""}, {"Score"}, {}, 1, "leaderboard"},
-        // ---- Fourth wave ----
-        // Events: keys, timers, custom events between objects, exits, hover.
-        {"OnKey",           "On Key Pressed",   CAT_EVENT, false, {""}, {}, {}, 1, "key"},
-        {"OnKeyUp",         "On Key Released",  CAT_EVENT, false, {""}, {}, {}, 1, "key"},
-        {"OnTimer",         "On Timer",         CAT_EVENT, false, {""}, {}, {}, 1, "every N seconds"},
-        {"OnEvent",         "On Custom Event",  CAT_EVENT, false, {""}, {}, {"Value"}, 1, "event name"},
-        {"OnCollisionExit", "On Collision Exit", CAT_EVENT, false, {""}, {}, {}, 0, nullptr},
-        {"OnOverlapEnd",   "On Area Left",  CAT_EVENT, false, {""}, {}, {}, 0, nullptr},
-        {"OnMouseEnter",    "On Mouse Enter",   CAT_EVENT, false, {""}, {}, {}, 0, nullptr},
-        {"OnMouseDown",     "On Mouse Down",    CAT_EVENT, false, {""}, {}, {}, 0, nullptr},
-        {"OnMouseUp",       "On Mouse Up",      CAT_EVENT, false, {""}, {}, {}, 0, nullptr},
-        {"OnMouseOver",     "On Mouse Over",    CAT_EVENT, false, {""}, {}, {}, 0, nullptr},
-        {"OnCollisionStay", "On Collision Stay",CAT_EVENT, false, {""}, {}, {}, 0, nullptr},
-        {"OnLateUpdate",    "On Late Update",   CAT_EVENT, false, {""}, {}, {}, 0, nullptr},
-        {"OnFixedUpdate",   "On Fixed Update",  CAT_EVENT, false, {""}, {}, {}, 0, nullptr},
-        {"OnEnable",        "On Enable",        CAT_EVENT, false, {""}, {}, {}, 0, nullptr},
-        {"OnDisable",       "On Disable",       CAT_EVENT, false, {""}, {}, {}, 0, nullptr},
-        {"OnDestroy",       "On Destroy",       CAT_EVENT, false, {""}, {}, {}, 0, nullptr},
-        // The Actions step library as nodes (the arg is the encoded step / steps).
-        {"Action",          "Action",           CAT_ACTION, true, {""}, {}, {}, 3, nullptr},
-        {"Actions",         "Action Steps",     CAT_ACTION, true, {""}, {}, {}, 4, nullptr},
-        {"Condition",       "Check",            CAT_LOGIC,  true, {"True", "False"}, {}, {}, 5, nullptr},
-        {"Delay",           "Delay (s)",        CAT_FLOW,   true, {""}, {}, {}, 1, "seconds"},
-        {"OnMouseExit",     "On Mouse Exit",    CAT_EVENT, false, {""}, {}, {}, 0, nullptr},
-        {"SendEvent",       "Send Event",       CAT_ACTION, true, {""}, {"Target", "Value"}, {}, 1, "event name"},
-        {"BroadcastEvent",  "Broadcast Event",  CAT_ACTION, true, {""}, {"Value"}, {}, 1, "event name"},
-        {"EventValue",      "Event Value",      CAT_DATA, false, {}, {}, {"Value"}, 0, nullptr},
-        {"EventName",       "Event Name",       CAT_DATA, false, {}, {}, {"Name"}, 0, nullptr},
-        // In-game build mode (the player's Build Mode component) and logic links.
-        {"OnObjectPlaced",  "On Object Placed", CAT_EVENT, false, {""}, {}, {}, 0, nullptr},
-        {"OnObjectRemoved", "On Object Removed",CAT_EVENT, false, {""}, {}, {}, 0, nullptr},
-        {"OnLogicSignal",   "On Logic Signal",  CAT_EVENT, false, {""}, {}, {}, 0, nullptr},
-        // Inventory (Event Name = the item / slot / recipe, Event Value = the count / item).
-        {"OnItemAdded", "On Item Added", CAT_EVENT, false, {""}, {}, {}, 0, nullptr},
-        {"OnItemRemoved", "On Item Removed", CAT_EVENT, false, {""}, {}, {}, 0, nullptr},
-        {"OnInventoryFull", "On Inventory Full", CAT_EVENT, false, {""}, {}, {}, 0, nullptr},
-        {"OnItemUsed", "On Item Used", CAT_EVENT, false, {""}, {}, {}, 0, nullptr},
-        {"OnEquip", "On Equip", CAT_EVENT, false, {""}, {}, {}, 0, nullptr},
-        {"OnCraft", "On Craft", CAT_EVENT, false, {""}, {}, {}, 0, nullptr},
-        // Cutscenes (a Sequence Player plays a .okayseq; Event Name = the event).
-        {"OnSequenceEvent", "On Sequence Event", CAT_EVENT, false, {""}, {}, {}, 1, "event (blank = any)"},
-        {"PlaySequence",    "Play Sequence",     CAT_ACTION, true, {""}, {}, {}, 1, "name"},
-        {"StopSequence",    "Stop Sequence",     CAT_ACTION, true, {""}, {}, {}, 0, nullptr},
-        // Dialogue, story variables and quests (Event Name = the event / quest id, Event Value = the objective / count).
-        {"StartDialogue",     "Start Dialogue",     CAT_ACTION, true, {""}, {}, {}, 1, "object / graph name"},
-        {"OnDialogueEvent",   "On Dialogue Event",  CAT_EVENT, false, {""}, {}, {}, 0, nullptr},
-        {"OnDialogueEnd",     "On Dialogue End",    CAT_EVENT, false, {""}, {}, {}, 0, nullptr},
-        {"SetStoryVar",       "Set Story Var",      CAT_VAR, true, {""}, {"Value"}, {}, 1, "variable"},
-        {"GetStoryVar",       "Get Story Var",      CAT_VAR, false, {}, {}, {"Value"}, 1, "variable"},
-        {"StartQuest",        "Start Quest",        CAT_ACTION, true, {""}, {}, {}, 1, "quest id"},
-        {"CompleteObjective", "Complete Objective", CAT_ACTION, true, {""}, {"Index"}, {}, 1, "quest id"},
-        {"QuestState",        "Quest State",        CAT_DATA, false, {}, {}, {"State"}, 1, "quest id"},
-        {"OnQuestStarted",    "On Quest Started",   CAT_EVENT, false, {""}, {}, {}, 0, nullptr},
-        {"OnQuestCompleted",  "On Quest Completed", CAT_EVENT, false, {""}, {}, {}, 0, nullptr},
-        {"OnQuestFailed",     "On Quest Failed",    CAT_EVENT, false, {""}, {}, {}, 0, nullptr},
-        {"OnObjectiveCompleted", "On Objective Completed", CAT_EVENT, false, {""}, {}, {}, 0, nullptr},
-        {"OnQuestEvent",      "On Quest Event",     CAT_EVENT, false, {""}, {}, {}, 0, nullptr},
-        // Anti-cheat (server; needs an Anti-Cheat Config in the scene).
-        {"OnCheatDetected", "On Cheat Detected",CAT_EVENT, false, {""}, {}, {}, 0, nullptr},
-        {"OnValidateRpc",   "On Validate Rpc",  CAT_EVENT, false, {""}, {}, {}, 0, nullptr},
-        {"RejectRpc",       "Reject Rpc",       CAT_ACTION, true, {""}, {}, {}, 0, nullptr},
-        {"OnValidateHit",   "On Validate Hit",  CAT_EVENT, false, {""}, {}, {}, 0, nullptr},
-        {"RejectHit",       "Reject Hit",       CAT_ACTION, true, {""}, {}, {}, 0, nullptr},
-        {"ServerBudget",    "Server Budget",    CAT_ACTION, true, {""}, {"Player", "Add"}, {"Left"}, 1, "rpc name"},
-        {"EnterBuildMode",  "Enter Build Mode", CAT_ACTION, true, {""}, {}, {}, 0, nullptr},
-        {"ExitBuildMode",   "Exit Build Mode",  CAT_ACTION, true, {""}, {}, {}, 0, nullptr},
-        {"InBuildMode",     "In Build Mode?",   CAT_DATA, false, {}, {}, {"Bool"}, 0, nullptr},
-        {"SetBuildPalette", "Set Build Palette",CAT_ACTION, true, {""}, {}, {}, 1, "Name=prefab|icon, ..."},
-        {"SaveCreation",    "Save Creation",    CAT_ACTION, true, {""}, {}, {"Saved"}, 1, "creation name"},
-        {"LoadCreation",    "Load Creation",    CAT_ACTION, true, {""}, {}, {"Loaded"}, 1, "creation name"},
-        {"AddItem",         "Add Item",         CAT_ACTION, true, {""}, {"Count"}, {"Left"}, 1, "item"},
-        {"RemoveItem",      "Remove Item",      CAT_ACTION, true, {""}, {"Count"}, {"Removed"}, 1, "item"},
-        {"HasItem",         "Has Item?",        CAT_DATA, false, {}, {"Count"}, {"Bool"}, 1, "item"},
-        {"ItemCount",       "Item Count",       CAT_DATA, false, {}, {}, {"Count"}, 1, "item"},
-        {"EquipItem",       "Equip",            CAT_ACTION, true, {""}, {"Slot"}, {"Equipped"}, 1, "item"},
-        {"CraftItem",       "Craft",            CAT_ACTION, true, {""}, {"Times"}, {"Crafted"}, 1, "recipe output item"},
-        {"LootRoll",        "Loot Roll",        CAT_ACTION, true, {""}, {}, {"Rolled"}, 1, "loot table"},
-        {"SpawnPickup",     "Spawn Pickup",     CAT_ACTION, true, {""}, {"Count", "X", "Y", "Z"}, {"Name"}, 1, "item"},
-        {"SwingWeapon",     "Swing Weapon",     CAT_ACTION, true, {""}, {}, {"Swung"}, 0, nullptr},
-        {"FireWeapon",      "Fire Weapon",      CAT_ACTION, true, {""}, {}, {"Fired"}, 0, nullptr},
-        {"ReloadWeapon",    "Reload Weapon",    CAT_ACTION, true, {""}, {}, {"Started"}, 0, nullptr},
-        {"WeaponAmmo",      "Get Ammo",         CAT_DATA, false, {}, {}, {"Rounds"}, 0, nullptr},
-        {"SetWeapon",       "Set Weapon",       CAT_ACTION, true, {""}, {}, {"Set"}, 1, "weapon"},
-        // Other objects' variables, save / load.
-        {"SetObjectVar",    "Set Object Var",   CAT_VAR, true, {""}, {"Target", "Value"}, {}, 1, "variable"},
-        {"GetObjectVar",    "Get Object Var",   CAT_VAR, false, {}, {"Target"}, {"Value"}, 1, "variable"},
-        {"SaveValue",       "Save Value",       CAT_VAR, true, {""}, {"Value"}, {}, 1, "key"},
-        {"LoadValue",       "Load Value",       CAT_VAR, false, {}, {"Default"}, {"Value"}, 1, "key"},
-        // Text.
-        {"Format",          "Format Text",      CAT_DATA, false, {}, {"{0}", "{1}", "{2}"}, {"Text"}, 1, "Score: {0}"},
-        {"Substring",       "Substring",        CAT_DATA, false, {}, {"Text", "Start", "Length"}, {"Text"}, 0, nullptr},
-        {"Replace",         "Replace Text",     CAT_DATA, false, {}, {"Text", "Find", "With"}, {"Text"}, 0, nullptr},
-        {"ToNumber",        "To Number",        CAT_DATA, false, {}, {"Text"}, {"Number"}, 0, nullptr},
-        {"StartsWith",      "Starts With",      CAT_DATA, false, {}, {"Text", "Prefix"}, {"Yes"}, 0, nullptr},
-        {"EndsWith",        "Ends With",        CAT_DATA, false, {}, {"Text", "Suffix"}, {"Yes"}, 0, nullptr},
-        {"Trim",            "Trim Spaces",      CAT_DATA, false, {}, {"Text"}, {"Text"}, 0, nullptr},
-        {"IndexOf",         "Index Of",         CAT_DATA, false, {}, {"Text", "Find"}, {"Index"}, 0, nullptr},
-        // Localization (the project's string table; On Language Changed: Event Name = the new language).
-        {"Localize",          "Localize",            CAT_DATA, false, {}, {"{0}", "{1}", "{2}"}, {"Text"}, 1, "key"},
-        {"GetLanguage",       "Get Language",        CAT_DATA, false, {}, {}, {"Code"}, 0, nullptr},
-        {"SetLanguage",       "Set Language",        CAT_ACTION, true, {""}, {"Code"}, {}, 1, "code (fr, de...)"},
-        {"OnLanguageChanged", "On Language Changed", CAT_EVENT, false, {""}, {}, {}, 0, nullptr},
-        // The device: the app's pause, low memory, buttons, permission answers, turns and the safe area (okay/Platform/Mobile.hpp).
-        {"OnApplicationPause", "On App Paused or Resumed", CAT_EVENT, false, {""}, {}, {}, 0, nullptr},
-        {"OnLowMemory", "On Low Memory", CAT_EVENT, false, {""}, {}, {}, 0, nullptr},
-        {"OnDeviceButton", "On Device Button", CAT_EVENT, false, {""}, {}, {}, 0, nullptr},
-        {"OnPermissionResult", "On Permission Answered", CAT_EVENT, false, {""}, {}, {}, 0, nullptr},
-        {"OnOrientationChanged", "On Screen Turned", CAT_EVENT, false, {""}, {}, {}, 0, nullptr},
-        {"OnSafeAreaChanged", "On Safe Area Changed", CAT_EVENT, false, {""}, {}, {}, 0, nullptr},
-        // Math.
-        {"Noise",           "Perlin Noise",     CAT_MATH, false, {}, {"X", "Y"}, {"Value"}, 0, nullptr},
-        {"Snap",            "Snap To Step",     CAT_MATH, false, {}, {"Value", "Step"}, {"Out"}, 0, nullptr},
-        {"Wrap",            "Wrap",             CAT_MATH, false, {}, {"Value", "Min", "Max"}, {"Out"}, 0, nullptr},
-        {"Average",         "Average",          CAT_MATH, false, {}, {"A", "B"}, {"Out"}, 0, nullptr},
-        {"Distance2D",      "Distance 2D",      CAT_MATH, false, {}, {"X1", "Y1", "X2", "Y2"}, {"Distance"}, 0, nullptr},
-        // Finding + moving objects.
-        {"FindWithTag",     "Find With Tag",    CAT_XFORM, false, {}, {}, {"Object"}, 1, "tag"},
-        {"CountWithTag",    "Count With Tag",   CAT_XFORM, false, {}, {}, {"Count"}, 1, "tag"},
-        {"NearestWithTag",  "Nearest With Tag", CAT_XFORM, false, {}, {}, {"Object"}, 1, "tag"},
-        {"Teleport",        "Teleport",         CAT_XFORM, true, {""}, {"X", "Y", "Z", "Object"}, {}, 1, "object (self)"},
-        // Game flow.
-        {"SetVisible",      "Set Visible",      CAT_ACTION, true, {""}, {"Visible"}, {}, 0, nullptr},
-        {"PauseGame",       "Pause Game",       CAT_ACTION, true, {""}, {"Paused"}, {}, 0, nullptr},
-        {"QuitGame",        "Quit Game",        CAT_ACTION, true, {""}, {}, {}, 0, nullptr},
-        {"ShowCursor",      "Show Cursor",      CAT_INPUT,  true, {""}, {"Visible"}, {}, 0, nullptr},
-        {"ChanceBranch",    "Random Branch",    CAT_FLOW,   true, {"True", "False"}, {"Chance"}, {}, 0, nullptr},
-        {"Counter",         "Counter",          CAT_FLOW,   true, {""}, {"Reset"}, {"Count"}, 0, nullptr},
-        {"EveryN",          "Every N Times",    CAT_FLOW,   true, {""}, {"N"}, {}, 0, nullptr},
-        {"ShowUI",          "Show UI",          CAT_ACTION, true, {""}, {}, {}, 1, "UI object (self)"},
-        {"HideUI",          "Hide UI",          CAT_ACTION, true, {""}, {}, {}, 1, "UI object (self)"},
-        // Physics: trigger stay, 3D casts / overlaps (setting = layer list), contact details.
-        {"OnOverlapContinue",   "On Still in Area",  CAT_EVENT, false, {""}, {}, {}, 0, nullptr},
-        {"Raycast3D",       "Raycast 3D",       CAT_INPUT, false, {}, {"Origin", "Direction", "Max Dist", "Ignore Triggers"},
-                                                {"Hit", "Point", "Normal", "Distance", "Object"}, 1, "layers (blank = all)"},
-        {"SphereCast3D",    "Sphere Cast",      CAT_INPUT, false, {}, {"Origin", "Direction", "Radius", "Max Dist"},
-                                                {"Hit", "Point", "Normal", "Distance", "Object"}, 1, "layers (blank = all)"},
-        {"RaycastAll3D",    "Raycast All 3D",   CAT_INPUT, false, {}, {"Origin", "Direction", "Max Dist"},
-                                                {"Count", "Objects", "Nearest"}, 1, "layers (blank = all)"},
-        {"OverlapSphere3D", "Overlap Sphere",   CAT_INPUT, false, {}, {"Center", "Radius"}, {"Count", "Objects"}, 1, "layers (blank = all)"},
-        {"OverlapBox3D",    "Overlap Box",      CAT_INPUT, false, {}, {"Center", "Half Size"}, {"Count", "Objects"}, 1, "layers (blank = all)"},
-        {"BoxCast2D",       "Box Cast",         CAT_INPUT, false, {}, {"Center", "Flat Half", "Heading", "Box Angle", "Reach"},
-                                                {"Hit", "Point", "Normal", "Distance", "Object"}, 1, "layers (blank = all)"},
-        {"CapsuleCast2D",   "Capsule Cast",     CAT_INPUT, false, {}, {"Segment Start", "Segment End", "Capsule Radius", "Heading", "Reach"},
-                                                {"Hit", "Point", "Normal", "Distance", "Object"}, 1, "layers (blank = all)"},
-        {"OverlapBox2D",    "Overlap Rectangle", CAT_INPUT, false, {}, {"Center", "Flat Half", "Box Angle"},
-                                                {"Count", "Objects"}, 1, "layers (blank = all)"},
-        {"OverlapCapsule2D","Overlap Capsule",  CAT_INPUT, false, {}, {"Segment Start", "Segment End", "Capsule Radius"},
-                                                {"Count", "Objects"}, 1, "layers (blank = all)"},
-        {"AddExplosionForce", "Add Explosion Force", CAT_ACTION, true, {""}, {"Blast Point", "Blast Force", "Blast Radius", "Upward Bias"}, {}, 0, nullptr},
-        {"ContactPoint",    "Contact Point",    CAT_DATA,  false, {}, {}, {"Point"}, 0, nullptr},
-        {"ContactNormal",   "Contact Normal",   CAT_DATA,  false, {}, {}, {"Normal"}, 0, nullptr},
-        {"ImpactSpeed",     "Impact Speed",     CAT_DATA,  false, {}, {}, {"Speed"}, 0, nullptr},
-        // Object references: wire these into any Target / Object input.
-        {"Self",            "Self",             CAT_XFORM, false, {}, {}, {"Object"}, 0, nullptr},
-        {"Other",           "Other Object",     CAT_XFORM, false, {}, {}, {"Object"}, 0, nullptr},
-        {"FindObject",      "Find Object",      CAT_XFORM, false, {}, {}, {"Object"}, 1, "object name"},
-        {"GetName",         "Get Name",         CAT_XFORM, false, {}, {}, {"Name"}, 0, nullptr},
-        {"GetTag",          "Get Tag",          CAT_XFORM, false, {}, {}, {"Tag"}, 0, nullptr},
-        // Functions: pins come from the Function node's signature (see VsDefFor).
-        {"FunctionStart",   "Function",         CAT_FLOW,  false, {""}, {}, {}, 1, "Name(a: Number) -> out: Number"},
-        {"Return",          "Return",           CAT_FLOW,  true, {}, {}, {}, 6, nullptr},
-        {"CallFunction",    "Call Function",    CAT_FLOW,  true, {""}, {}, {}, 6, nullptr},
-        {"SetLocal",        "Set Local",        CAT_VAR,   true, {""}, {"Value"}, {}, 1, "name"},
-        {"GetLocal",        "Get Local",        CAT_VAR,   false, {}, {}, {"Value"}, 1, "name"},
-        // Loops (Break / Continue act on the loop whose Body runs them).
-        {"While",           "While",            CAT_FLOW,  true, {"Body","Done"}, {"Cond"}, {}, 0, nullptr},
-        {"ForEach",         "For Each",         CAT_FLOW,  true, {"Body","Done"}, {"List"}, {"Item","Index"}, 0, nullptr},
-        {"ForEachMap",      "For Each Map",     CAT_FLOW,  true, {"Body","Done"}, {"Map"}, {"Key","Value"}, 0, nullptr},
-        {"Break",           "Break",            CAT_FLOW,  true, {}, {}, {}, 0, nullptr},
-        {"Continue",        "Continue",         CAT_FLOW,  true, {}, {}, {}, 0, nullptr},
-        // Lists
-        {"NewList",         "New List",         CAT_DATA,  false, {}, {}, {"List"}, 1, "item type (optional)"},
-        {"NewMap",          "New Map",          CAT_DATA,  false, {}, {}, {"Map"}, 1, "item type (optional)"},
-        {"MapSet",          "Map Set",          CAT_DATA,  true, {""}, {"Map","Key","Value"}, {}, 0, nullptr},
-        {"MapRemove",       "Map Remove",       CAT_DATA,  true, {""}, {"Map","Key"}, {}, 0, nullptr},
-        {"MapGet",          "Map Get",          CAT_DATA,  false, {}, {"Map","Key"}, {"Value","Found"}, 0, nullptr},
-        {"MapHas",          "Map Has",          CAT_DATA,  false, {}, {"Map","Key"}, {"Yes"}, 0, nullptr},
-        {"MapKeys",         "Map Keys",         CAT_DATA,  false, {}, {"Map"}, {"Keys"}, 0, nullptr},
-        {"MapValues",       "Map Values",       CAT_DATA,  false, {}, {"Map"}, {"Values"}, 0, nullptr},
-        {"ListAdd",         "List Add",         CAT_DATA,  true, {""}, {"List","Item"}, {}, 0, nullptr},
-        {"ListRemoveAt",    "List Remove At",   CAT_DATA,  true, {""}, {"List","Index"}, {}, 0, nullptr},
-        {"ListGet",         "List Get",         CAT_DATA,  false, {}, {"List","Index"}, {"Item"}, 0, nullptr},
-        {"ListLength",      "List Length",      CAT_DATA,  false, {}, {"List"}, {"Count"}, 0, nullptr},
-        {"ListContains",    "List Contains",    CAT_DATA,  false, {}, {"List","Item"}, {"Bool"}, 0, nullptr},
-        {"ListInsert",      "List Insert",      CAT_DATA,  true, {""}, {"List","Index","Item"}, {}, 0, nullptr},
-        {"ListSet",         "List Set",         CAT_DATA,  true, {""}, {"List","Index","Item"}, {}, 0, nullptr},
-        {"ListFind",        "List Find",        CAT_DATA,  false, {}, {"List","Item"}, {"Index","Found"}, 0, nullptr},
-        {"ListRemoveItem",  "List Remove Item", CAT_DATA,  true, {""}, {"List","Item"}, {"Removed"}, 0, nullptr},
-        {"ListSort",        "List Sort",        CAT_DATA,  true, {""}, {"List","Descending"}, {}, 0, nullptr},
-        {"ListReverse",     "List Reverse",     CAT_DATA,  true, {""}, {"List"}, {}, 0, nullptr},
-        {"ListClear",       "List Clear",       CAT_DATA,  true, {""}, {"List"}, {}, 0, nullptr},
-        {"ListCopy",        "List Copy",        CAT_DATA,  false, {}, {"List","Deep"}, {"Copy"}, 0, nullptr},
-        {"MapClear",        "Map Clear",        CAT_DATA,  true, {""}, {"Map"}, {}, 0, nullptr},
-        {"MapCount",        "Map Count",        CAT_DATA,  false, {}, {"Map"}, {"Count"}, 0, nullptr},
-        {"MapCopy",         "Map Copy",         CAT_DATA,  false, {}, {"Map","Deep"}, {"Copy"}, 0, nullptr},
-        {"ListAppend",      "List Append",      CAT_DATA,  true, {""}, {"List","Other"}, {}, 0, nullptr},
-        {"ListSlice",       "List Slice",       CAT_DATA,  false, {}, {"List","Start","Count"}, {"Slice"}, 0, nullptr},
-        {"ListPop",         "List Pop",         CAT_DATA,  true, {""}, {"List"}, {"Item","Popped"}, 0, nullptr},
-        {"MapGetOr",        "Map Get Or",       CAT_DATA,  false, {}, {"Map","Key","Default"}, {"Value"}, 0, nullptr},
-        {"MapMerge",        "Map Merge",        CAT_DATA,  true, {""}, {"Into","From"}, {}, 0, nullptr},
-        {"StructNew",       "New Struct",       CAT_DATA,  false, {}, {}, {"Struct"}, 1, "struct name"},
-        {"StructGet",       "Get Field",        CAT_DATA,  false, {}, {"Struct"}, {"Value"}, 1, "field"},
-        {"StructSet",       "Set Field",        CAT_DATA,  true, {""}, {"Struct","Value"}, {}, 1, "field"},
-        {"MakeColor",       "Make Color",       CAT_DATA,  false, {}, {"R","G","B","A"}, {"Color"}, 0, nullptr},
-        {"SplitColor",      "Split Color",      CAT_DATA,  false, {}, {"Color"}, {"R","G","B","A"}, 0, nullptr},
-        {"AllWithTag",      "All With Tag",     CAT_XFORM, false, {}, {}, {"Objects"}, 1, "tag"},
-        // Scene variables (every graph in the scene) and global ones (kept across scene loads).
-        {"GetSceneVar",     "Get Scene Var",    CAT_VAR,   false, {}, {}, {"Value"}, 1, "name"},
-        {"SetSceneVar",     "Set Scene Var",    CAT_VAR,   true, {""}, {"Value"}, {}, 1, "name"},
-        {"AddSceneVar",     "Add Scene Var",    CAT_VAR,   true, {""}, {"Amount"}, {}, 1, "name"},
-        {"GetGlobalVar",    "Get Global Var",   CAT_VAR,   false, {}, {}, {"Value"}, 1, "name"},
-        {"SetGlobalVar",    "Set Global Var",   CAT_VAR,   true, {""}, {"Value"}, {}, 1, "name"},
-        {"AddGlobalVar",    "Add Global Var",   CAT_VAR,   true, {""}, {"Amount"}, {}, 1, "name"},
-        // Variable Changed events: the new Value and the Old one.
-        {"OnVarChanged",       "On Var Changed",        CAT_EVENT, false, {""}, {}, {"Value","Old"}, 1, "variable"},
-        {"OnSceneVarChanged",  "On Scene Var Changed",  CAT_EVENT, false, {""}, {}, {"Value","Old"}, 1, "variable"},
-        {"OnGlobalVarChanged", "On Global Var Changed", CAT_EVENT, false, {""}, {}, {"Value","Old"}, 1, "variable"},
-        {"IsValid",         "Is Valid",         CAT_LOGIC, false, {}, {"Value"}, {"Yes"}, 0, nullptr},
-        {"CallScript",      "Call Script",      CAT_ACTION, true, {""}, {"Argument"}, {"Result"}, 1, "function"},
-        {"RunGraph",        "Run Graph",        CAT_FLOW,  true, {""}, {}, {}, 1, "file.okayvs or file|Event"},
-    })))))));
-    return defs;
+    return ApplyLevels(ApplyPlainTitles(ApplyFriendlyNames(VsWithQuickBlockDefs(VsWithBuiltinDefs(VsWithApiDefs(VsTableDefs()))))));
 }
 
 // ---- Key picker for the Key Held / Key Down / Key Up nodes ------------------
@@ -1001,8 +336,6 @@ inline std::string VsKeyLabel(std::string arg) {
     if (arg.size() == 1) return std::string(1, (char)std::toupper((unsigned char)arg[0]));
     return arg;
 }
-/// What a new Quick block fills itself in from: the last key picked, the selected object, the scene's objects.
-inline okay::vs::QbContext& VsQuickContext() { static okay::vs::QbContext c; return c; }
 
 inline const VsDef* FindDef(const std::string& type) {
     // Asked several times per node per frame by the canvas; the registry has hundreds of entries and never changes after it is
@@ -1019,652 +352,6 @@ inline const VsDef* FindDef(const std::string& type) {
     return it == index.end() ? nullptr : it->second;
 }
 
-// ---- Editable graph model --------------------------------------------------
-struct VsEditNode {
-    int id; std::string type; std::string arg; float x = 0, y = 0;
-    /// Values typed into unconnected data inputs (pin -> text as typed).
-    std::map<int, std::string> pinDefault;
-};
-
-// A typed value as it goes into the file / OkayScript: numbers and true/false
-// as-is, anything else as a "quoted string".
-inline bool VsIsNumberOrBool(const std::string& v) {
-    if (v == "true" || v == "false") return true;
-    if (v.empty()) return false;
-    char* end = nullptr;
-    std::strtod(v.c_str(), &end);
-    return end && *end == '\0';
-}
-// Quoted for the .okayvs file: \" and \\ escapes (the runtime reads the same).
-inline std::string VsQuoted(const std::string& v) { return okay::vs::QuoteText(v); }
-// A Const's text is a literal: a number / bool stays bare, an already-"quoted"
-// string keeps its text (escaped), anything else is quoted if it has to be.
-inline std::string VsConstField(const std::string& a) {
-    if (VsIsNumberOrBool(a)) return a;
-    if (a.size() >= 2 && a.front() == '"' && a.back() == '"') return okay::vs::QuoteText(a.substr(1, a.size() - 2));
-    return okay::vs::QuoteIfNeeded(a);
-}
-// A layout coordinate as an int for the file (NaN / huge values clamp: the cast
-// would be undefined).
-inline long long VsCoord(float v) {
-    if (!(v == v)) return 0;
-    if (v > 1.0e9f) return 1000000000;
-    if (v < -1.0e9f) return -1000000000;
-    return (long long)v;
-}
-// A layout value read from a file: any number text (1e40, nan, inf too) as a
-// float in the same +-1e9 range VsCoord saves (NaN -> 0). False if unreadable.
-inline bool VsReadCoord(std::istream& in, float& out) {
-    std::string t;
-    if (!(in >> t)) return false;
-    char* end = nullptr;
-    const double d = std::strtod(t.c_str(), &end);
-    if (end == t.c_str() || *end) return false;
-    out = d != d ? 0.0f : (float)std::max(-1.0e9, std::min(1.0e9, d));
-    return true;
-}
-inline std::string VsLiteral(const std::string& v) { return VsIsNumberOrBool(v) ? v : VsQuoted(v); }
-struct VsExecLink { int from, pin, to; };
-struct VsDataLink { int consumer, inPin, producer, outPin; };
-
-// A comment frame: a titled, tinted box that groups nodes (moves them with it).
-struct VsComment { float x = 0, y = 0, w = 300, h = 200; std::string text = "Comment"; int color = 0; };
-
-// A knot (reroute point): a dot a wire passes through, so long wires can go around blocks. Only where the wire is drawn
-// changes: the runtime ignores `knot` lines. A flow wire is named by from / pin / to, a value wire by consumer / inPin
-// (an input has one wire). A wire's knots are passed in the order they are listed.
-struct VsKnot { bool exec = true; int a = 0, b = 0, c = 0; float x = 0, y = 0; };
-
-// The runtime entry name an event node registers under ("" = not an event):
-// "OnStart", "OnKey:space", "OnTimer:2", "OnEvent:Hit", "OnAnimEvent:step"...
-// Spaces become '_' so the name stays one token (the runtime does the same).
-/// A quick block that starts on its own event (no flow input) counts as the start of a script.
-inline bool VsStartsOnItsOwn(const std::string& type) {
-    const okay::vs::QuickBlock* b = okay::vs::FindQuickBlock(type);
-    return b && !b->flowIn;
-}
-inline std::string VsEntryName(const std::string& type, const std::string& arg) {
-    auto tok = [](std::string v, const char* d) {
-        if (v.empty()) v = d;
-        for (char& c : v) if (c == ' ' || c == '\t') c = '_';
-        return v;
-    };
-    if (type == "OnStart" || type == "OnUpdate" || type == "OnCollision" || type == "OnOverlapBegin" ||
-        type == "OnClick" || type == "OnCollisionExit" || type == "OnOverlapEnd" ||
-        type == "OnMouseEnter" || type == "OnMouseExit" || type == "OnMouseDown" || type == "OnMouseUp" ||
-        type == "OnMouseOver" || type == "OnCollisionStay" || type == "OnLateUpdate" ||
-        type == "OnOverlapContinue" ||
-        type == "OnFixedUpdate" || type == "OnDestroy" || type == "OnEnable" || type == "OnDisable" ||
-        type == "OnObjectPlaced" || type == "OnObjectRemoved" || type == "OnLogicSignal" ||
-        type == "OnCheatDetected" || type == "OnValidateRpc" || type == "OnValidateHit" ||
-        type == "OnItemAdded" || type == "OnItemRemoved" || type == "OnInventoryFull" ||
-        type == "OnItemUsed" || type == "OnEquip" || type == "OnCraft" ||
-        type == "OnDialogueEvent" || type == "OnDialogueEnd" || type == "OnQuestStarted" || type == "OnQuestCompleted" ||
-        type == "OnQuestFailed" || type == "OnObjectiveCompleted" || type == "OnQuestEvent" ||
-        type == "OnPlayerJoined" || type == "OnPlayerLeft" || type == "OnOwnershipChanged" || type == "OnHostMigrated") return type;
-    if (type == "OnAnimEvent") return arg.empty() ? std::string("OnAnimEvent") : "OnAnimEvent:" + tok(arg, "");
-    if (type == "OnSequenceEvent") return arg.empty() ? std::string("OnSequenceEvent") : "OnSequenceEvent:" + tok(arg, "");
-    if (type == "OnKey")   return "OnKey:" + tok(arg, "space");
-    if (type == "OnKeyUp") return "OnKeyUp:" + tok(arg, "space");
-    if (type == "OnTimer") return "OnTimer:" + tok(arg, "1");
-    if (type == "OnEvent") return "OnEvent:" + tok(arg, "Event");
-    if (type == "OnNetRpc") return "OnNetRpc:" + tok(arg, "rpc");
-    if (type == "OnNetworkEvent") return "OnNetworkEvent:" + tok(arg, "event");
-    if (type == "OnVarChanged" || type == "OnSceneVarChanged" || type == "OnGlobalVarChanged") return type + ":" + tok(arg, "x");
-    if (type == "OnApplicationPause" || type == "OnLowMemory" || type == "OnDeviceButton" || type == "OnPermissionResult" ||
-        type == "OnOrientationChanged" || type == "OnSafeAreaChanged") return type;
-    if (type == "OnLanguageChanged" || type == "OnInteract" || type == "OnDeath" || type == "OnHealthChanged" || type == "OnDamaged") return type;
-    if (type == "OnButtonClicked") return "OnButtonClicked:" + tok(arg, "Button");
-    if (type == "OnTagEnter" || type == "OnTagStay" || type == "OnTagExit" || type == "OnCollisionTag")
-        return type + ":" + tok(arg, "Player");
-    if (type == "OnTap" || type == "OnDoubleTap" || type == "OnLongPress" || type == "OnPinch" || type == "OnRotate")
-        return type;
-    if (type == "OnSwipe") return arg.empty() ? std::string("OnSwipe") : "OnSwipe:" + tok(arg, "");
-    if (type == "OnAction") return "OnAction:" + tok(arg, "interact");
-    if (type == "OnActionUp") return "OnActionUp:" + tok(arg, "interact");
-    if (type == "OnActionHeld") return "OnActionHeld:" + tok(arg, "interact");
-    return {};
-}
-
-inline bool IsSwitchNode(const std::string& t);
-inline std::vector<std::string> VsEditorSwitchCases(const std::string& arg);
-
-struct VsEditGraph {
-    std::vector<VsEditNode> nodes;
-    std::vector<VsExecLink> execLinks;
-    std::vector<VsDataLink> dataLinks;
-    std::vector<VsComment> comments;
-    std::vector<VsKnot> knots;       // reroute points on wires (layout only)
-    // Declared variables: `decl name Type scope literal` lines (typed) and old
-    // `var name value` lines (typed = false: object scope, type from the value).
-    // The defaults are what the Inspector edits. Kept across save.
-    struct Exposed {
-        std::string name;
-        std::string value;               // the default: a literal for typed rows, the old plain text otherwise
-        std::string type = "Number";     // Number, Bool, Text, Vector3, Color, Object, List, List<T>, Map, Map<T>, or a struct
-        std::string scope = "object";    // object (this graph's own), scene, global
-        bool typed = false;
-    };
-    std::vector<Exposed> vars;
-    /// `struct Name field:Type=literal ...` lines: record types a variable can have.
-    struct StructFieldEd { std::string name, type = "Number", value; };
-    struct StructEd { std::string name; std::vector<StructFieldEd> fields; };
-    std::vector<StructEd> structs;
-    int nextId = 1;
-    std::string path;      // .okayvs file (empty = unsaved)
-    bool dirty = false;
-    /// The `nodelib` lines the file had (custom-node scripts). Saved again while a node of a missing type is in the graph;
-    /// the scripts of the custom nodes it has are always saved (nodeLibText).
-    std::vector<std::string> nodeLibs;
-    /// Lines this editor does not maintain: '#' comment lines (OkayBuilder's `#ob ...` records are comments, docs/design/okaybuilder.md
-    /// 6.1; a person's own notes too) and lines of a kind it does not know (a newer editor's, `format` / `section` / `own`). Kept as
-    /// they were read and saved again unchanged after everything else, in file order, so a save does not damage a file from
-    /// another version. Not kept: the editor's own first line and its `#ob ids` line, which it writes itself.
-    std::vector<std::string> keptLines;
-private:
-    mutable std::string m_declKey, m_declError;
-    mutable std::vector<okay::vs::VarDecl> m_decls;
-    mutable std::vector<okay::vs::StructDef> m_structDefs;
-    void refreshDecls() const {
-        if (vars.empty() && structs.empty()) {   // asked for every wire's pin types every frame: no text to build for no declarations
-            if (!m_declKey.empty() || !m_decls.empty() || !m_structDefs.empty() || !m_declError.empty()) {
-                m_declKey.clear(); m_decls.clear(); m_structDefs.clear(); m_declError.clear();
-            }
-            return;
-        }
-        const std::string key = declText();
-        if (key == m_declKey && !key.empty()) return;
-        if (key.empty()) { m_declKey.clear(); m_decls.clear(); m_structDefs.clear(); m_declError.clear(); return; }
-        m_declKey = key; m_decls.clear(); m_structDefs.clear(); m_declError.clear();
-        std::string err;
-        if (auto g = okay::vs::NodeGraph::Parse(key, &err)) { m_decls = g->Decls(); m_structDefs = g->Structs(); }
-        else {
-            m_declError = err;
-            // Struct names alone still let a type be picked while a default is wrong.
-            for (const auto& st : structs) m_structDefs.push_back({st.name, {}});
-        }
-    }
-public:
-
-    VsEditNode* find(int id) { for (auto& n : nodes) if (n.id == id) return &n; return nullptr; }
-    const VsEditNode* find(int id) const { for (const auto& n : nodes) if (n.id == id) return &n; return nullptr; }
-    int add(const std::string& type, float x, float y) {
-        VsEditNode n; n.id = nextId++; n.type = okay::vs::CanonicalNodeType(type); n.x = x; n.y = y;   // a renamed block: its current name
-        const VsDef* d = FindDef(n.type);
-        // Sensible starting values for nodes that need a name / number.
-        static const std::map<std::string, std::string> kArg = {
-            {"Compare", ">"}, {"Timer", "1"}, {"Const", "0"}, {"OnKey", "space"}, {"OnKeyUp", "space"},
-            {"OnTimer", "1"}, {"OnEvent", "Event"}, {"OnNetRpc", "rpc"}, {"SendEvent", "Event"}, {"BroadcastEvent", "Event"},
-            {"NetSendEvent", "event"}, {"OnNetworkEvent", "event"},
-            {"NetObjRpc", "rpc"}, {"SyncVarSet", "var"}, {"SyncVarGet", "var"},
-            {"SetObjectVar", "hp"}, {"GetObjectVar", "hp"}, {"SaveValue", "score"}, {"LoadValue", "score"},
-            {"Format", "Score: {0}"}, {"FindWithTag", "Player"}, {"CountWithTag", "Enemy"}, {"FindObject", "Player"},
-            {"NearestWithTag", "Enemy"}, {"Teleport", "self"},
-            {"ShowUI", "self"}, {"HideUI", "self"}, {"Delay", "1"}, {"Action", "log Hello"},
-            {"FollowPath", "0,0,0; 2,0,0"}, {"Patrol", "0,0,0; 3,0,0; 3,0,3"},
-            {"OnTagEnter", "Player"}, {"OnTagStay", "Player"}, {"OnTagExit", "Player"}, {"OnCollisionTag", "Player"},
-            {"OnAction", "interact"}, {"OnActionUp", "interact"}, {"OnActionHeld", "interact"},
-            {"Countdown", "5"}, {"Ammo", "6"}, {"CrossfadeClip", "Idle"}, {"TweenPosition", "inout"},
-            {"TweenRotation", "inout"}, {"TweenScale", "inout"}, {"TweenColor", "inout"},
-            {"Condition", "always"}, {"Actions", "log Hello"},
-            {"SetBuildPalette", "Block=Assets/block.okayprefab"}, {"SaveCreation", "creation"}, {"LoadCreation", "creation"},
-            {"AddItem", "item"}, {"RemoveItem", "item"}, {"HasItem", "item"}, {"ItemCount", "item"}, {"EquipItem", "item"},
-            {"CraftItem", "item"}, {"LootRoll", "loot"}, {"SpawnPickup", "item"}, {"SetWeapon", "sword"}};
-        if (d) if (auto it = kArg.find(d->type); it != kArg.end()) n.arg = it->second;
-        // A custom node starts with the defaults its script declares (@in Value: Number = 1), shown in its input boxes.
-        if (okay::vs::IsCustomNodeType(type)) {
-            okay::vs::VsNodeInfo info;
-            if (okay::vs::CustomVsNodeInfo(type, info))
-                for (std::size_t i = 0; i < info.ins.size(); ++i)
-                    if (!info.ins[i].def.empty()) n.pinDefault[(int)i] = info.ins[i].def;
-        }
-        // A quick block starts with the values its fields show, so it works the moment it is dropped.
-        if (const okay::vs::QuickBlock* qb = okay::vs::FindQuickBlock(type)) {
-            int pin = 0;
-            for (const okay::vs::QbField& f : okay::vs::QbAllFields(*qb)) n.pinDefault[pin++] = okay::vs::QbSmartDefault(f, VsQuickContext());
-        }
-        nodes.push_back(n); dirty = true; return n.id;
-    }
-    void removeNode(int id) {
-        nodes.erase(std::remove_if(nodes.begin(), nodes.end(),
-                    [&](const VsEditNode& n){ return n.id == id; }), nodes.end());
-        execLinks.erase(std::remove_if(execLinks.begin(), execLinks.end(),
-                    [&](const VsExecLink& l){ return l.from == id || l.to == id; }), execLinks.end());
-        dataLinks.erase(std::remove_if(dataLinks.begin(), dataLinks.end(),
-                    [&](const VsDataLink& l){ return l.consumer == id || l.producer == id; }), dataLinks.end());
-        dirty = true;
-    }
-    /// Remove every wire on one pin (kind 0 exec / 1 data, side 0 in / 1 out). Returns how many.
-    int unlinkPin(int node, int kind, int side, int pin) {
-        std::size_t before = execLinks.size() + dataLinks.size();
-        if (kind == 0)
-            execLinks.erase(std::remove_if(execLinks.begin(), execLinks.end(), [&](const VsExecLink& l) {
-                return side == 1 ? (l.from == node && l.pin == pin) : l.to == node; }), execLinks.end());
-        else
-            dataLinks.erase(std::remove_if(dataLinks.begin(), dataLinks.end(), [&](const VsDataLink& l) {
-                return side == 1 ? (l.producer == node && l.outPin == pin) : (l.consumer == node && l.inPin == pin); }), dataLinks.end());
-        int n = (int)(before - execLinks.size() - dataLinks.size());
-        if (n) dirty = true;
-        return n;
-    }
-    /// Add a flow wire. An exec output may have any number of wires: they run in the
-    /// order they were added (the order of the `exec` lines in the file). The same wire
-    /// twice is one wire.
-    void linkExec(int from, int pin, int to) {
-        for (const auto& l : execLinks) if (l.from == from && l.pin == pin && l.to == to) return;
-        execLinks.push_back({from, pin, to}); dirty = true;
-    }
-    /// Remove one flow wire, leaving the other wires on the same pin. False if there was none.
-    bool unlinkExec(int from, int pin, int to) {
-        const auto it = std::find_if(execLinks.begin(), execLinks.end(),
-                    [&](const VsExecLink& l){ return l.from == from && l.pin == pin && l.to == to; });
-        if (it == execLinks.end()) return false;
-        execLinks.erase(it); dirty = true; return true;
-    }
-    void linkData(int consumer, int inPin, int producer, int outPin) {
-        dataLinks.erase(std::remove_if(dataLinks.begin(), dataLinks.end(),
-                    [&](const VsDataLink& l){ return l.consumer == consumer && l.inPin == inPin; }), dataLinks.end());
-        dataLinks.push_back({consumer, inPin, producer, outPin}); dirty = true;
-    }
-
-    /// The struct and variable lines of the file (what a Parse of just the declarations needs).
-    std::string declText() const {
-        std::ostringstream o;
-        for (const auto& st : structs) {
-            o << "struct " << st.name;
-            for (const auto& f : st.fields) {
-                std::string tok = f.name + ":" + f.type;
-                if (!f.value.empty()) tok += "=" + f.value;
-                o << ' ' << okay::vs::QuoteIfNeeded(tok);
-            }
-            o << "\n";
-        }
-        for (const auto& v : vars) {
-            if (v.typed) {
-                o << "decl " << v.name << ' ' << okay::vs::QuoteIfNeeded(v.type) << ' ' << v.scope;
-                if (!v.value.empty()) o << ' ' << okay::vs::QuoteText(v.value);   // blank = the type's default
-                o << "\n";
-            }
-            else o << "var " << v.name << ' ' << okay::vs::QuoteIfNeeded(v.value) << "\n";
-        }
-        return o.str();
-    }
-    /// The declarations as the runtime reads them. Empty (with `declError()` saying why) when
-    /// the declaration lines don't load.
-    const std::vector<okay::vs::VarDecl>& typedDecls() const { refreshDecls(); return m_decls; }
-    const std::vector<okay::vs::StructDef>& structDefs() const { refreshDecls(); return m_structDefs; }
-    const std::string& declError() const { refreshDecls(); return m_declError; }
-    /// Add a typed variable at its type's default. False (with `err`) for a bad or repeated name or type.
-    bool declare(const std::string& name, const std::string& type, const std::string& scope, std::string* err = nullptr) {
-        auto bad = [&](const std::string& m) { if (err) *err = m; return false; };
-        if (!okay::vs::VsValidIdent(name)) return bad("'" + name + "' isn't a valid variable name (letters, digits and _, not starting with a digit)");
-        okay::vs::VarScope sc;
-        if (!okay::vs::VarScopeFromName(scope, sc)) return bad("the scope must be object, scene or global");
-        for (const auto& v : vars) if (v.name == name && v.scope == scope) return bad("there is already a " + scope + " variable named '" + name + "'");
-        std::string terr;
-        okay::vs::VarType vt;
-        if (!okay::vs::ParseVarType(type, structDefs(), vt, &terr)) return bad(terr);
-        Exposed e; e.name = name; e.type = okay::vs::VarTypeText(vt); e.scope = okay::vs::VarScopeName(sc); e.typed = true;
-        e.value = okay::vs::VsToLiteral(okay::vs::VsDefaultFor(vt, structDefs()));
-        vars.push_back(e); dirty = true; m_declKey.clear();
-        return true;
-    }
-    /// Change a variable's type; the default is converted when it fits, else reset.
-    bool setVarType(std::size_t i, const std::string& type, std::string* err = nullptr) {
-        if (i >= vars.size()) return false;
-        okay::vs::VarType vt;
-        if (!okay::vs::ParseVarType(type, structDefs(), vt, err)) return false;
-        okay::vs::VsValue cur;
-        const bool had = okay::vs::VsParseTyped(vt, vars[i].value, structDefs(), cur);
-        vars[i].type = okay::vs::VarTypeText(vt); vars[i].typed = true;
-        vars[i].value = okay::vs::VsToLiteral(had ? cur : okay::vs::VsDefaultFor(vt, structDefs()));
-        dirty = true; m_declKey.clear();
-        return true;
-    }
-    /// Set a variable's default from literal text. False (with `err`) when it doesn't fit the type.
-    bool setVarDefault(std::size_t i, const std::string& literal, std::string* err = nullptr) {
-        if (i >= vars.size()) return false;
-        okay::vs::VarType vt;
-        if (!okay::vs::ParseVarType(vars[i].type, structDefs(), vt, err)) return false;
-        okay::vs::VsValue v;
-        if (!okay::vs::VsParseTyped(vt, literal, structDefs(), v, err)) return false;
-        vars[i].value = okay::vs::VsToLiteral(v); vars[i].typed = true; dirty = true; m_declKey.clear();
-        return true;
-    }
-    bool setVarScope(std::size_t i, const std::string& scope, std::string* err = nullptr) {
-        if (i >= vars.size()) return false;
-        okay::vs::VarScope sc;
-        if (!okay::vs::VarScopeFromName(scope, sc)) { if (err) *err = "the scope must be object, scene or global"; return false; }
-        const std::string name = okay::vs::VarScopeName(sc);
-        for (std::size_t k = 0; k < vars.size(); ++k)
-            if (k != i && vars[k].name == vars[i].name && vars[k].scope == name) { if (err) *err = "there is already a " + name + " variable named '" + vars[i].name + "'"; return false; }
-        vars[i].scope = name; vars[i].typed = true; dirty = true; m_declKey.clear();
-        return true;
-    }
-    bool renameVar(std::size_t i, const std::string& name, std::string* err = nullptr) {
-        if (i >= vars.size()) return false;
-        if (!okay::vs::VsValidIdent(name)) { if (err) *err = "'" + name + "' isn't a valid variable name"; return false; }
-        for (std::size_t k = 0; k < vars.size(); ++k)
-            if (k != i && vars[k].name == name && vars[k].scope == vars[i].scope) { if (err) *err = "there is already a variable named '" + name + "'"; return false; }
-        const std::string old = vars[i].name;
-        vars[i].name = name; dirty = true; m_declKey.clear();
-        // Nodes naming the old variable follow the rename.
-        for (auto& n : nodes) {
-            if (n.arg != old) continue;
-            const std::string& t = n.type;
-            const bool obj = t == "GetVar" || t == "SetVar" || t == "AddVar" || t == "ToggleVar" || t == "HasVar" || t == "OnVarChanged";
-            const bool scn = t == "GetSceneVar" || t == "SetSceneVar" || t == "AddSceneVar" || t == "OnSceneVarChanged";
-            const bool glb = t == "GetGlobalVar" || t == "SetGlobalVar" || t == "AddGlobalVar" || t == "OnGlobalVarChanged";
-            if ((obj && vars[i].scope == "object") || (scn && vars[i].scope == "scene") || (glb && vars[i].scope == "global")) n.arg = name;
-        }
-        return true;
-    }
-    void removeVar(std::size_t i) { if (i < vars.size()) { vars.erase(vars.begin() + (long)i); dirty = true; m_declKey.clear(); } }
-    bool declareStruct(const std::string& name, std::string* err = nullptr) {
-        if (!okay::vs::VsValidIdent(name)) { if (err) *err = "'" + name + "' isn't a valid struct name"; return false; }
-        for (const auto& st : structs) if (st.name == name) { if (err) *err = "there is already a struct named '" + name + "'"; return false; }
-        structs.push_back({name, {}}); dirty = true; m_declKey.clear(); return true;
-    }
-    bool addStructField(std::size_t si, const std::string& name, const std::string& type, std::string* err = nullptr) {
-        if (si >= structs.size()) return false;
-        if (!okay::vs::VsValidIdent(name)) { if (err) *err = "'" + name + "' isn't a valid field name"; return false; }
-        for (const auto& f : structs[si].fields) if (f.name == name) { if (err) *err = "the struct already has a field '" + name + "'"; return false; }
-        // A field may use only structs listed before this one (a struct can't hold itself).
-        std::vector<okay::vs::StructDef> before;
-        for (std::size_t k = 0; k < si; ++k) before.push_back({structs[k].name, {}});
-        okay::vs::VarType vt;
-        if (!okay::vs::ParseVarType(type, before, vt, err)) return false;
-        structs[si].fields.push_back({name, okay::vs::VarTypeText(vt), ""}); dirty = true; m_declKey.clear();
-        return true;
-    }
-    void removeStructField(std::size_t si, std::size_t fi) {
-        if (si < structs.size() && fi < structs[si].fields.size()) { structs[si].fields.erase(structs[si].fields.begin() + (long)fi); dirty = true; m_declKey.clear(); }
-    }
-    /// Remove a struct; variables of that type go back to Any-typed maps.
-    void removeStruct(std::size_t si) {
-        if (si >= structs.size()) return;
-        const std::string n = structs[si].name;
-        structs.erase(structs.begin() + (long)si);
-        for (auto& v : vars) if (v.type == n) { v.type = "Map"; }
-        dirty = true; m_declKey.clear();
-    }
-    /// Call after editing `vars` / `structs` fields directly.
-    void declsChanged() { m_declKey.clear(); dirty = true; }
-
-    /// The `nodelib` path a graph saved at `graphPath` uses for the script `script`: relative to the deepest folder above the
-    /// graph that holds the script (so a project's Assets/ folder when both are in it), which is where ResolveCustomNodeLib
-    /// looks. The script's path as given when the graph has no file yet.
-    static std::string NodeLibPath(const std::string& script, const std::string& graphPath) {
-        namespace fsys = std::filesystem;
-        if (graphPath.empty() || script.empty()) return script;
-        std::error_code ec;
-        const fsys::path s = fsys::weakly_canonical(fsys::u8path(script), ec);
-        fsys::path dir = fsys::weakly_canonical(fsys::u8path(graphPath), ec).parent_path();
-        for (int up = 0; up < 16 && !dir.empty(); ++up) {
-            const fsys::path rel = s.lexically_relative(dir);
-            const std::string r = rel.generic_u8string();
-            if (!r.empty() && r.rfind("..", 0) != 0 && !rel.is_absolute()) return r;
-            if (dir.parent_path() == dir) break;
-            dir = dir.parent_path();
-        }
-        return script;
-    }
-    /// The `nodelib` lines to save: the script of each custom node in the graph, then (while one of its custom nodes is missing)
-    /// the lines the file had.
-    std::string nodeLibText() const {
-        std::vector<std::string> libs;
-        bool missing = false;
-        for (const auto& n : nodes) {
-            if (!okay::vs::IsCustomNodeType(n.type)) continue;
-            okay::vs::VsNodeInfo info;
-            if (!okay::vs::CustomVsNodeInfo(n.type, info) || info.source.empty()) { missing = true; continue; }
-            const std::string p = NodeLibPath(info.source, path);
-            if (std::find(libs.begin(), libs.end(), p) == libs.end()) libs.push_back(p);
-        }
-        if (missing) for (const auto& l : nodeLibs) if (std::find(libs.begin(), libs.end(), l) == libs.end()) libs.push_back(l);
-        std::string o;
-        for (const auto& l : libs) o += "nodelib " + okay::vs::QuoteText(l) + "\n";
-        return o;
-    }
-    /// The id the next block gets, when it is more than "the highest id + 1" (the highest blocks were deleted): the value of the
-    /// `#ob ids <n>` line that keeps a deleted block's id from being given to a new one after a save and load. 0 = no line is
-    /// needed. The line is a comment on purpose: a game or a player's content check from before it existed skips comments, and
-    /// would warn about or refuse a line kind it does not know.
-    static constexpr const char* kHeaderLine = "# OkayVS graph (edited in the Visual Script editor)";
-    static constexpr const char* kIdsComment = "#ob ids ";
-    int idsLineValue() const {
-        int maxId = 0;
-        for (const auto& n : nodes) maxId = std::max(maxId, n.id);
-        return nextId > maxId + 1 ? nextId : 0;
-    }
-    std::string toText() const {
-        std::ostringstream o;
-        o << kHeaderLine << "\n";
-        if (const int ids = idsLineValue()) o << kIdsComment << ids << "\n";
-        o << nodeLibText();
-        o << declText();
-        for (const auto& n : nodes) {
-            o << "node " << n.id << ' ' << n.type;
-            if (!n.arg.empty()) o << ' ' << (n.type == "Const" ? VsConstField(n.arg) : okay::vs::QuoteIfNeeded(n.arg));
-            o << "\n";
-            for (const auto& kv : n.pinDefault)
-                if (!kv.second.empty()) o << "default " << n.id << ' ' << kv.first << ' ' << VsLiteral(kv.second) << "\n";
-            o << "pos " << n.id << ' ' << VsCoord(n.x) << ' ' << VsCoord(n.y) << "\n";
-            // Event nodes register their entry (an On Anim Event / Key / Timer /
-            // Custom Event carries its name: "OnKey:space", "OnEvent:Hit").
-            std::string en = VsEntryName(n.type, n.arg);
-            if (!en.empty()) o << "entry " << okay::vs::QuoteIfNeeded(en) << ' ' << n.id << "\n";
-        }
-        for (const auto& l : execLinks) o << "exec " << l.from << ' ' << l.pin << ' ' << l.to << "\n";
-        for (const auto& l : dataLinks) o << "data " << l.consumer << ' ' << l.inPin << ' ' << l.producer << ' ' << l.outPin << "\n";
-        for (const auto& c : comments)
-            o << "comment " << VsCoord(c.x) << ' ' << VsCoord(c.y) << ' ' << VsCoord(c.w) << ' ' << VsCoord(c.h) << ' ' << c.color << ' ' << VsQuoted(c.text) << "\n";
-        for (const auto& k : knots)
-            if (knotWireExists(k)) o << "knot " << (k.exec ? 'e' : 'd') << ' ' << k.a << ' ' << k.b << ' ' << k.c << ' ' << VsCoord(k.x) << ' ' << VsCoord(k.y) << "\n";
-        for (const auto& l : keptLines) o << l << "\n";
-        return o.str();
-    }
-    bool save(const std::string& p) {
-        std::ofstream f(p, std::ios::binary);
-        if (!f) return false;
-        f << toText();
-        path = p; dirty = false; return true;
-    }
-    /// True while the wire a knot sits on is still there.
-    bool knotWireExists(const VsKnot& k) const {
-        if (k.exec) { for (const auto& l : execLinks) if (l.from == k.a && l.pin == k.b && l.to == k.c) return true; return false; }
-        for (const auto& l : dataLinks) if (l.consumer == k.a && l.inPin == k.b) return true;
-        return false;
-    }
-    /// Forget knots whose wire is gone.
-    void pruneKnots() {
-        knots.erase(std::remove_if(knots.begin(), knots.end(), [&](const VsKnot& k) { return !knotWireExists(k); }), knots.end());
-    }
-    void clear() { nodes.clear(); execLinks.clear(); dataLinks.clear(); comments.clear(); knots.clear(); vars.clear(); structs.clear(); nodeLibs.clear(); keptLines.clear(); m_declKey.clear(); nextId = 1; path.clear(); dirty = false; }
-    bool load(const std::string& p) {
-        std::ifstream f(p, std::ios::binary);
-        if (!f) return false;
-        std::stringstream ss; ss << f.rdbuf();
-        path = p;   // first: the graph's custom-node scripts are found beside it
-        fromText(ss.str());
-        path = p; dirty = false;
-        return true;
-    }
-    /// Replace the graph with OkayVS text (keeps the path). Used by load, undo and paste. The same three steps the loading bar's
-    /// loader (VsGraphLoadJob, VisualScriptLoad.hpp) spreads over frames: beginText, textLine for each line, endText.
-    void fromText(const std::string& text) {
-        beginText(text);
-        LoadState st;
-        std::istringstream f(text);
-        std::string line;
-        while (std::getline(f, line)) textLine(line, st);
-        endText(st);
-    }
-    /// What a load keeps between lines: the highest id, the `ids` line's value (the id the next block gets, when the file says),
-    /// and each node's index by id (a lookup per line instead of a search).
-    struct LoadState { int maxId = 0; int storedNext = 0; std::unordered_map<int, std::size_t> index; };
-    void beginText(const std::string& text) {
-        std::string keepPath = path;
-        clear(); path = keepPath;
-        // The custom-node scripts it names: loaded (once; again when they changed) so their nodes have pins.
-        if (text.find("nodelib") != std::string::npos) {
-            nodeLibs = okay::vs::CustomNodeLibsInGraphText(text);
-            okay::vs::LoadCustomNodeLibs(text, path);
-        }
-    }
-    /// True when an OkayVS line makes a node ("node <id> <type> ..."): the loader counts these as its "nodes".
-    static bool IsNodeLine(const std::string& line) {
-        const std::size_t a = line.find_first_not_of(" \t");
-        return a != std::string::npos && line.compare(a, 5, "node ") == 0;
-    }
-    void textLine(const std::string& line, LoadState& st) {
-        int& maxId = st.maxId;
-        auto find = [&](int id) -> VsEditNode* {
-            auto it = st.index.find(id);
-            return it == st.index.end() ? nullptr : &nodes[it->second];
-        };
-        {
-            // A '#' starts a comment line; inside quotes it's text (Format "#{0}").
-            if (const std::size_t first = line.find_first_not_of(" \t"); first != std::string::npos && line[first] == '#') {
-                // Our own two comment lines are written again by toText; `#ob ids <n>` is read here (the plain `ids <n>` line
-                // below means the same). Every other comment is kept.
-                std::string c = line.substr(first);
-                while (!c.empty() && (c.back() == '\r' || c.back() == ' ' || c.back() == '\t')) c.pop_back();
-                if (c == kHeaderLine) return;
-                if (c.compare(0, std::strlen(kIdsComment), kIdsComment) == 0) {
-                    std::istringstream is(c.substr(std::strlen(kIdsComment)));
-                    int n = 0; std::string more;
-                    if ((is >> n) && n > 0 && !(is >> more)) { st.storedNext = std::max(st.storedNext, n); return; }
-                }
-                keepLine(line);
-                return;
-            }
-            std::istringstream ls(line); std::string kind; ls >> kind;
-            auto restOf = [&](std::istringstream& is) {   // the rest of the line, unquoted
-                std::string r; std::getline(is, r);
-                std::size_t a = r.find_first_not_of(" \t"); if (a == std::string::npos) return std::string();
-                r = r.substr(a);
-                while (!r.empty() && (r.back() == ' ' || r.back() == '\t' || r.back() == '\r')) r.pop_back();
-                std::string un;
-                if (okay::vs::ParseQuoted(r, un)) return un;   // one "quoted" field: unescape it
-                if (r.size() >= 2 && r.front() == '"' && r.back() == '"') r = r.substr(1, r.size() - 2);
-                return r;
-            };
-            if (kind == "node") {
-                VsEditNode n;
-                if (!(ls >> n.id >> n.type) || n.id < 0 || n.id == std::numeric_limits<int>::max()) return;   // no id to give the next node
-                n.type = okay::vs::CanonicalNodeType(n.type);   // a renamed block ("Translate") loads, and is saved, as its current name
-                n.arg = restOf(ls);
-                st.index.emplace(n.id, nodes.size());   // the first node with an id is the one found, as before
-                nodes.push_back(n); maxId = std::max(maxId, n.id);
-            } else if (kind == "default") {
-                int id = 0, pin = 0; ls >> id >> pin;
-                std::string v = restOf(ls);
-                if (auto* n = find(id)) n->pinDefault[pin] = v;
-            } else if (kind == "pos") {
-                int id = 0; float x = 0, y = 0;
-                if (!(ls >> id) || !VsReadCoord(ls, x) || !VsReadCoord(ls, y)) return;
-                if (auto* n = find(id)) { n->x = x; n->y = y; }
-            } else if (kind == "exec") {
-                VsExecLink l{};
-                if (ls >> l.from >> l.pin >> l.to) execLinks.push_back(l);
-            } else if (kind == "data") {
-                VsDataLink l{};
-                if (ls >> l.consumer >> l.inPin >> l.producer >> l.outPin) dataLinks.push_back(l);
-            } else if (kind == "var") {
-                std::string name;
-                ls >> name;
-                std::string v = restOf(ls);
-                if (!name.empty()) {
-                    Exposed e; e.name = name; e.value = v;
-                    float probe = 0;
-                    e.type = (v == "true" || v == "false") ? "Bool" : okay::vs::VsParseFinite(v, probe) ? "Number" : "Text";
-                    vars.push_back(e);
-                }
-            } else if (kind == "decl" || kind == "struct") {
-                const std::vector<std::string> t = okay::vs::TokenizeLine(line);
-                auto unq = [](std::string x) { if (x.size() >= 2 && x.front() == '"' && x.back() == '"') x = x.substr(1, x.size() - 2); return x; };
-                if (kind == "decl" && t.size() >= 4) {
-                    Exposed e; e.name = unq(t[1]); e.type = unq(t[2]); e.scope = unq(t[3]); e.typed = true;
-                    e.value = t.size() > 4 ? unq(t[4]) : std::string();
-                    if (!e.name.empty()) vars.push_back(e);
-                } else if (kind == "struct" && t.size() >= 2) {
-                    StructEd st; st.name = unq(t[1]);
-                    for (std::size_t k = 2; k < t.size(); ++k) {
-                        const std::string f = unq(t[k]);
-                        const auto colon = f.find(':');
-                        if (colon == std::string::npos) continue;
-                        StructFieldEd sf; sf.name = f.substr(0, colon);
-                        std::string ty = f.substr(colon + 1);
-                        const auto eq = ty.find('=');
-                        if (eq != std::string::npos) { sf.value = ty.substr(eq + 1); ty = ty.substr(0, eq); }
-                        sf.type = ty;
-                        st.fields.push_back(sf);
-                    }
-                    if (!st.name.empty()) structs.push_back(st);
-                }
-            } else if (kind == "comment") {
-                VsComment c;
-                if (!VsReadCoord(ls, c.x) || !VsReadCoord(ls, c.y) || !VsReadCoord(ls, c.w) || !VsReadCoord(ls, c.h)) return;
-                ls >> c.color; ls.clear();
-                c.text = restOf(ls);
-                comments.push_back(c);
-            } else if (kind == "knot") {
-                VsKnot k; std::string what;
-                if (!(ls >> what >> k.a >> k.b >> k.c) || (what != "e" && what != "d") || !VsReadCoord(ls, k.x) || !VsReadCoord(ls, k.y)) return;
-                k.exec = what == "e";
-                knots.push_back(k);
-            } else if (kind == "ids") {
-                // `ids <n>`: the id the next block gets (never one a deleted block had), as a line kind. Read, and saved as the
-                // `#ob ids <n>` comment. Any other shape is not ours: kept as read.
-                int n = 0; std::string more;
-                if ((ls >> n) && n > 0 && !(ls >> more)) st.storedNext = std::max(st.storedNext, n);
-                else keepLine(line);
-            } else if (kind != "entry" && kind != "nodelib" && !kind.empty()) {
-                // (`entry` lines are written again from the event blocks, `nodelib` lines were read in beginText.)
-                keepLine(line);
-            }
-        }
-    }
-    /// Remember a line this editor does not maintain, as it was read (without the line end).
-    void keepLine(std::string line) {
-        while (!line.empty() && (line.back() == '\r' || line.back() == '\n')) line.pop_back();
-        keptLines.push_back(std::move(line));
-    }
-    void endText(LoadState& st) {
-        const int maxId = st.maxId;
-        // Wires to nodes that weren't loaded (skipped ids, or never there) would
-        // make the next save fail to load: drop them.
-        auto has = [&](int id) { return st.index.count(id) != 0; };
-        execLinks.erase(std::remove_if(execLinks.begin(), execLinks.end(),
-                        [&](const VsExecLink& l) { return !has(l.from) || !has(l.to); }), execLinks.end());
-        dataLinks.erase(std::remove_if(dataLinks.begin(), dataLinks.end(),
-                        [&](const VsDataLink& l) { return !has(l.consumer) || !has(l.producer); }), dataLinks.end());
-        pruneKnots();
-        // Switch Default used to be pin 4. With fewer cases it is the pin after the last case.
-        for (const auto& n : nodes) {
-            if (!IsSwitchNode(n.type)) continue;
-            const int ncases = (int)VsEditorSwitchCases(n.arg).size();
-            if (ncases >= 4) continue;
-            bool dest = false;
-            for (const auto& l : execLinks) if (l.from == n.id && l.pin == ncases) dest = true;
-            if (dest) continue;
-            for (auto& l : execLinks) if (l.from == n.id && l.pin == 4) l.pin = ncases;
-        }
-        // Quick blocks saved by an earlier release: bring their typed values up to the current fields.
-        for (auto& n : nodes) if (okay::vs::FindQuickBlock(n.type)) okay::vs::QbUpgradeFields(n.type, n.pinDefault);
-        // Old Show / Hide, Move and Turn nodes with only typed values become the one merged block (nothing wired into them).
-        for (auto& n : nodes) {
-            bool wired = false;
-            for (const auto& l : dataLinks) if (l.consumer == n.id) wired = true;
-            std::string newType; std::map<int, std::string> newPins;
-            if (!wired && okay::vs::QbConvertOldNode(n.type, n.arg, n.pinDefault, newType, newPins)) {
-                n.type = newType; n.arg.clear(); n.pinDefault = newPins;
-            }
-        }
-        nextId = std::max(maxId + 1, st.storedNext);   // an id is never given out twice: the `ids` line wins when it is higher
-    }
-};
 
 /// The names of the saved values a graph already uses (typed on Get / Set / Add Saved Value blocks, or in the Name field
 /// of a Quick block), each once, in the order first used. The Name field offers these, so a typo cannot make a new one.
@@ -1725,65 +412,8 @@ inline void SeedStarterGraph(VsEditGraph& g) {
 // chain from On Start / On Update becomes start()/update(dt) statements. The
 // output is plain OkayScript the engine already runs — people can keep wiring
 // nodes, or drop into text, whichever they prefer.
-inline const VsEditNode* VsFind(const VsEditGraph& g, int id) {
-    // Asked several times per wire per frame (pin types, wire checks): a scan of every node each time made a big graph's frame grow
-    // with nodes x wires. An id -> position index, checked on every use and rebuilt when the nodes changed (added, removed, reloaded).
-    static const VsEditGraph* s_graph = nullptr;
-    static std::unordered_map<int, std::size_t> s_index;
-    if (s_graph == &g) {
-        auto it = s_index.find(id);
-        if (it != s_index.end() && it->second < g.nodes.size() && g.nodes[it->second].id == id) return &g.nodes[it->second];
-        if (it == s_index.end() && s_index.size() == g.nodes.size()) {   // probably an id that is gone: a plain scan, no rebuild
-            bool present = false;
-            for (const auto& n : g.nodes) if (n.id == id) { present = true; break; }
-            if (!present) return nullptr;
-        }
-    }
-    s_graph = &g;
-    s_index.clear();
-    const VsEditNode* hit = nullptr;
-    for (std::size_t i = 0; i < g.nodes.size(); ++i) {
-        s_index[g.nodes[i].id] = i;
-        if (g.nodes[i].id == id) hit = &g.nodes[i];
-    }
-    return hit;
-}
-// ---- Functions: the signature a Function / Call / Return node uses ----------
-inline bool IsFunctionNode(const std::string& t) { return t == "FunctionStart" || t == "CallFunction" || t == "Return"; }
-/// The signature of the function `n` is (Function node) or uses (Call / Return).
-inline bool VsSigFor(const VsEditGraph& g, const VsEditNode& n, okay::vs::FunctionSig& out) {
-    if (n.type == "FunctionStart") return okay::vs::ParseFunctionSignature(n.arg, out);
-    const std::string want = okay::vs::FunctionNameOf(n.arg);
-    if (want.empty()) return false;
-    for (const auto& m : g.nodes)
-        if (m.type == "FunctionStart" && okay::vs::FunctionNameOf(m.arg) == want) return okay::vs::ParseFunctionSignature(m.arg, out);
-    return false;
-}
 /// The node's pins: the registry entry, or for function nodes one built from
 /// the signature (parameters / return values become data pins).
-inline bool IsSwitchNode(const std::string& t) { return t == "SwitchString" || t == "SwitchCases"; }
-/// Cases in a Switch node's text field (comma separated). Empty pieces are dropped.
-inline std::vector<std::string> VsEditorSwitchCases(const std::string& arg) {
-    std::vector<std::string> out;
-    std::string cur;
-    auto flush = [&] {
-        std::size_t b = 0, e = cur.size();
-        while (b < e && std::isspace(static_cast<unsigned char>(cur[b]))) ++b;
-        while (e > b && std::isspace(static_cast<unsigned char>(cur[e - 1]))) --e;
-        if (e > b) out.push_back(cur.substr(b, e - b));
-        cur.clear();
-    };
-    for (char c : arg) { if (c == ',') flush(); else cur.push_back(c); }
-    if (!cur.empty()) flush();
-    if (out.size() > 63) out.resize(63);
-    return out;
-}
-/// Default is the pin after the last case. Moving the list moves that wire with it.
-inline void VsMoveSwitchDefault(VsEditGraph& g, int node, int oldDef, int newDef) {
-    if (oldDef == newDef) return;
-    for (auto& l : g.execLinks)
-        if (l.from == node && l.pin == oldDef) l.pin = newDef;
-}
 inline const VsDef* VsDefFor(const VsEditGraph& g, const VsEditNode& n) {
     const VsDef* base = FindDef(n.type);
     struct Dyn { std::string key; std::vector<std::string> labels; VsDef def; };
@@ -1856,42 +486,7 @@ inline const VsDef* VsDefFor(const VsEditGraph& g, const VsEditNode& n) {
     }
     return &slot->def;
 }
-inline okay::vs::PinType VsOutPinType(const VsEditGraph& g, int nodeId, int pin) {
-    const VsEditNode* n = VsFind(g, nodeId);
-    if (!n) return okay::vs::PinType::Any;
-    if (n->type == "FunctionStart" || n->type == "CallFunction") {
-        okay::vs::FunctionSig sig;
-        if (!VsSigFor(g, *n, sig)) return okay::vs::PinType::Any;
-        const auto& pins = n->type == "FunctionStart" ? sig.params : sig.returns;
-        return pin >= 0 && pin < (int)pins.size() ? pins[(std::size_t)pin].type : okay::vs::PinType::Any;
-    }
-    if (const auto dt = okay::vs::DeclOutType(n->type, n->arg, pin, g.typedDecls()); dt != okay::vs::PinType::Any) return dt;
-    return okay::vs::OutputType(n->type, pin, n->arg);
-}
-inline okay::vs::PinType VsInPinType(const VsEditGraph& g, int nodeId, int pin) {
-    const VsEditNode* n = VsFind(g, nodeId);
-    if (!n) return okay::vs::PinType::Any;
-    if (n->type == "Return" || n->type == "CallFunction") {
-        okay::vs::FunctionSig sig;
-        if (!VsSigFor(g, *n, sig)) return okay::vs::PinType::Any;
-        const auto& pins = n->type == "Return" ? sig.returns : sig.params;
-        return pin >= 0 && pin < (int)pins.size() ? pins[(std::size_t)pin].type : okay::vs::PinType::Any;
-    }
-    if (const auto dt = okay::vs::DeclInType(n->type, n->arg, pin, g.typedDecls()); dt != okay::vs::PinType::Any) return dt;
-    return okay::vs::InputType(n->type, pin);
-}
-inline int VsExecTarget(const VsEditGraph& g, int fromNode, int pin) {
-    for (const auto& l : g.execLinks) if (l.from == fromNode && l.pin == pin) return l.to;
-    return -1;
-}
-/// Every node an exec output leads to, in the order they run.
-inline std::vector<int> VsExecTargets(const VsEditGraph& g, int fromNode, int pin) {
-    std::vector<int> out;
-    for (const auto& l : g.execLinks) if (l.from == fromNode && l.pin == pin) out.push_back(l.to);
-    return out;
-}
 inline std::string VsDataExpr(const VsEditGraph& g, int nodeId, int outPin = 0);
-inline const VsEditNode* VsFind(const VsEditGraph& g, int id);
 inline std::string VsInput(const VsEditGraph& g, int consumer, int inPin, const char* dflt = "0") {
     for (const auto& l : g.dataLinks)
         if (l.consumer == consumer && l.inPin == inPin)
@@ -2989,6 +1584,11 @@ struct VsEditState {
     std::vector<std::string> undo, redo;
     std::string lastText, pendingBase;
     bool   trackInit = false;
+    // A named step open between VsUndoBegin and VsUndoCommit (many edits as one undo step); the names beside undo / redo
+    // ("" = an ordinary edit).
+    std::vector<std::string> undoNames, redoNames;
+    std::string stepName, stepBase;
+    bool   stepOpen = false;
     // Comment frames being dragged / resized / renamed.
     int    dragComment = -1, resizeComment = -1, renameComment = -1;
     std::vector<int> commentNodes;   // nodes carried by the comment being dragged
@@ -3087,9 +1687,16 @@ inline void VsMarkClean(VsEditState& st) {
 
 // ---- Undo and redo: whole-graph snapshots (the graph's text) --------------------
 /// Step back / forward one change. False when there is nothing to undo / redo. The selection is cleared (the blocks may be gone).
+/// Keep the step names as long as the undo / redo lists (code that pushes a snapshot itself leaves a name out: it is "").
+inline void VsAlignUndoNames(VsEditState& st) {
+    st.undoNames.resize(st.undo.size());
+    st.redoNames.resize(st.redo.size());
+}
 inline bool VsUndo(VsEditState& st) {
     if (st.undo.empty()) return false;
+    VsAlignUndoNames(st);
     st.redo.push_back(st.g.toText());
+    st.redoNames.push_back(st.undoNames.back()); st.undoNames.pop_back();
     st.g.fromText(st.undo.back()); st.undo.pop_back();
     st.lastText = st.g.toText(); st.pendingBase.clear();
     VsRefreshDirty(st);
@@ -3098,35 +1705,67 @@ inline bool VsUndo(VsEditState& st) {
 }
 inline bool VsRedo(VsEditState& st) {
     if (st.redo.empty()) return false;
+    VsAlignUndoNames(st);
     st.undo.push_back(st.g.toText());
+    st.undoNames.push_back(st.redoNames.back()); st.redoNames.pop_back();
     st.g.fromText(st.redo.back()); st.redo.pop_back();
     st.lastText = st.g.toText(); st.pendingBase.clear();
     VsRefreshDirty(st);
     st.sel.clear(); st.selected = -1;
     return true;
 }
+/// Push one undo step (the graph as it was before it) with its name; the redo list is dropped; at most 200 steps are kept.
+inline void VsPushUndoStep(VsEditState& st, std::string before, std::string name) {
+    VsAlignUndoNames(st);
+    st.undo.push_back(std::move(before));
+    st.undoNames.push_back(std::move(name));
+    st.redo.clear(); st.redoNames.clear();
+    if (st.undo.size() > 200) { st.undo.erase(st.undo.begin()); st.undoNames.erase(st.undoNames.begin()); }
+}
 /// Once a frame, after the frame's edits: a change is noted, and committed as one undo step once `settled` (the mouse is up and
-/// nothing is being typed), so a drag or a typed value is one step. At most 200 steps are kept.
+/// nothing is being typed), so a drag or a typed value is one step. At most 200 steps are kept. While a named step is open
+/// (VsUndoBegin) nothing is committed here: the step's own commit takes every edit in it.
 inline void VsTrackUndo(VsEditState& st, bool settled) {
+    if (st.stepOpen) return;
     std::string now = st.g.toText();
     if (now != st.lastText) {
         if (st.pendingBase.empty()) st.pendingBase = st.lastText;
         st.lastText = std::move(now);
     }
     if (!st.pendingBase.empty() && settled) {
-        if (st.g.toText() != st.pendingBase) {
-            st.undo.push_back(std::move(st.pendingBase));
-            st.redo.clear();
-            if (st.undo.size() > 200) st.undo.erase(st.undo.begin());
-        }
+        if (st.g.toText() != st.pendingBase) VsPushUndoStep(st, std::move(st.pendingBase), "");
         st.pendingBase.clear();
         VsRefreshDirty(st);
     }
 }
+/// Start one named undo step (OkayBuilder's Apply: many blocks and wires, one Undo). An edit not yet committed by VsTrackUndo
+/// becomes its own step first. False when a step is already open (the open one goes on and takes these edits too).
+inline bool VsUndoBegin(VsEditState& st, const std::string& name) {
+    if (st.stepOpen) return false;
+    const std::string now = st.g.toText();
+    if (!st.pendingBase.empty() && st.pendingBase != now) VsPushUndoStep(st, st.pendingBase, "");
+    st.pendingBase.clear();
+    st.stepBase = now; st.stepName = name; st.stepOpen = true;
+    return true;
+}
+/// Close the named step: one undo step when the graph changed since VsUndoBegin, none when it did not. True when a step was added.
+inline bool VsUndoCommit(VsEditState& st) {
+    if (!st.stepOpen) return false;
+    st.stepOpen = false;
+    std::string now = st.g.toText();
+    const bool changed = now != st.stepBase;
+    if (changed) VsPushUndoStep(st, std::move(st.stepBase), st.stepName);
+    st.stepBase.clear(); st.stepName.clear();
+    st.lastText = std::move(now); st.pendingBase.clear();
+    VsRefreshDirty(st);
+    return changed;
+}
+/// The name of the step Undo would take back ("" for an ordinary edit or when there is none).
+inline std::string VsUndoName(const VsEditState& st) {
+    return !st.undo.empty() && st.undoNames.size() == st.undo.size() ? st.undoNames.back() : std::string();
+}
 
 // ---- Pin types (from the engine's table) -------------------------------------
-inline okay::vs::PinType VsOutPinType(const VsEditGraph& g, int nodeId, int pin);
-inline okay::vs::PinType VsInPinType(const VsEditGraph& g, int nodeId, int pin);
 inline unsigned VsPinColor(okay::vs::PinType t) {
     using okay::vs::PinType;
     switch (t) {
@@ -3310,7 +1949,7 @@ inline std::string VsStepLine(const VsEditNode& n) {
 
 // Forget selection / undo history (a different graph was loaded).
 inline void ResetEditState(VsEditState& st) {
-    st.selected = -1; st.sel.clear(); st.undo.clear(); st.redo.clear();
+    st.selected = -1; st.sel.clear(); st.undo.clear(); st.redo.clear(); st.undoNames.clear(); st.redoNames.clear(); st.stepOpen = false;
     st.pendingBase.clear(); st.trackInit = false; st.seenExec.clear(); st.flash.clear();
     st.dragging = st.linkPending = st.boxing = false;
     st.dragComment = st.resizeComment = st.renameComment = -1;
@@ -3580,28 +2219,6 @@ inline void (*OpenPlayground)(EditorState& ed, const char* demoId) = nullptr;
 // Pin geometry helpers (screen positions computed during draw).
 struct PinKey { int node; int kind; int side; int index; };  // kind:0 exec,1 data; side:0 in,1 out
 
-// The selected nodes (plus the wires between them) as OkayVS text: what Copy puts
-// on the clipboard and Duplicate re-pastes.
-inline std::string VsSelectionText(const VsEditGraph& g, const std::set<int>& sel) {
-    VsEditGraph part;
-    for (const auto& n : g.nodes) if (sel.count(n.id)) part.nodes.push_back(n);
-    for (const auto& l : g.execLinks) if (sel.count(l.from) && sel.count(l.to)) part.execLinks.push_back(l);
-    for (const auto& l : g.dataLinks) if (sel.count(l.consumer) && sel.count(l.producer)) part.dataLinks.push_back(l);
-    // The variables these nodes name (Get Var total, Set Var boss ...) and the record types those variables use go
-    // along, so the pasted nodes still know their variable in another graph.
-    std::set<std::string> names;
-    for (const auto& n : part.nodes) if (!n.arg.empty()) names.insert(n.arg);
-    std::set<std::string> types;
-    for (const auto& v : g.vars) if (names.count(v.name)) { part.vars.push_back(v); types.insert(v.type); }
-    for (const auto& st : g.structs) {
-        bool used = types.count(st.name) > 0;
-        for (const auto& t : types) if (t.find("<" + st.name + ">") != std::string::npos) used = true;
-        if (used) part.structs.push_back(st);
-    }
-    return "# OkayVS clipboard\n" + part.toText();
-}
-// Paste OkayVS text into the graph with fresh ids, its top-left at (wx, wy)
-// (world units). Returns the new node ids.
 /// A node just added from the popup joins the flow: the last node before it when that node still has a free
 /// "then" plug (the new node is placed beside it), else a nearby node with a free plug (VisualScriptAutoConnect.hpp).
 /// Returns the node it was connected after, or -1. The node must have a flow input.
@@ -3650,42 +2267,6 @@ inline bool VsInsertOnWire(VsEditGraph& g, int nodeId, int wireIndex) {
     g.linkExec(wire.from, wire.pin, nodeId);
     g.linkExec(nodeId, 0, wire.to);
     return true;
-}
-
-inline std::set<int> VsPasteText(VsEditGraph& g, const std::string& text, float wx, float wy) {
-    VsEditGraph part; part.fromText(text);
-    std::set<int> made;
-    if (part.nodes.empty()) return made;
-    float minX = 1e9f, minY = 1e9f;
-    for (const auto& n : part.nodes) { minX = std::min(minX, n.x); minY = std::min(minY, n.y); }
-    std::map<int, int> remap;
-    for (auto n : part.nodes) {
-        int nid = g.nextId++;
-        remap[n.id] = nid;
-        n.id = nid; n.x = n.x - minX + wx; n.y = n.y - minY + wy;
-        g.nodes.push_back(n);
-        made.insert(nid);
-    }
-    // Only wires whose both ends were pasted (an unknown id would become node 0).
-    auto has = [&](int id) { return remap.count(id) != 0; };
-    for (const auto& l : part.execLinks)
-        if (has(l.from) && has(l.to)) g.execLinks.push_back({remap[l.from], l.pin, remap[l.to]});
-    for (const auto& l : part.dataLinks)
-        if (has(l.consumer) && has(l.producer)) g.dataLinks.push_back({remap[l.consumer], l.inPin, remap[l.producer], l.outPin});
-    for (const auto& v : part.vars) {
-        bool have = false;
-        for (const auto& e : g.vars) if (e.name == v.name) have = true;
-        if (!have) g.vars.push_back(v);
-    }
-    for (const auto& st : part.structs) {
-        bool have = false;
-        for (const auto& e : g.structs) if (e.name == st.name) have = true;
-        if (!have) g.structs.push_back(st);
-    }
-    if (!part.vars.empty() || !part.structs.empty()) g.declsChanged();
-    for (auto c : part.comments) { c.x = c.x - minX + wx; c.y = c.y - minY + wy; g.comments.push_back(c); }
-    g.dirty = true;
-    return made;
 }
 
 // A component or field dragged out of the Inspector. Payload is

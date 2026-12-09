@@ -1,5 +1,6 @@
 // Every visual-script template loads, and each one changes a real scene.
 #include "test_framework.hpp"
+#include "vs_test_helpers.hpp"
 #include "VisualScriptTemplates.hpp"
 #include "okay/Components/AudioSource.hpp"
 #include "okay/Components/Camera.hpp"
@@ -27,17 +28,13 @@ using namespace okay::editor::vsed;
 namespace {
 
 VisualScriptComponent* Attach(Scene& scene, const char* name, const VsTemplate& t) {
-    auto* go = scene.CreateGameObject(name);
-    go->AddComponent<MeshRenderer>()->mesh = Mesh::Cube();
-    VsAddTemplateComponents(go, t.add);
-    auto* vs = go->AddComponent<VisualScriptComponent>();
-    std::string err;
-    CHECK(vs->LoadFromText(t.graph, &err));
-    if (!err.empty()) std::printf("  %s: %s\n", t.name, err.c_str());
-    return vs;
+    return okaytest::AttachVs(scene, name, t.graph, [&](GameObject* go) {
+        go->AddComponent<MeshRenderer>()->mesh = Mesh::Cube();
+        VsAddTemplateComponents(go, t.add);
+    }, true, t.name);
 }
 
-void Keys(std::initializer_list<char> down) { Input::FeedKeys(std::vector<char>(down)); }
+using okaytest::Keys;
 
 const VsTemplate& T(const char* name) {
     const VsTemplate* t = VsTemplateNamed(name);

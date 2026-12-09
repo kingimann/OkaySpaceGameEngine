@@ -940,7 +940,11 @@ written on purpose before item 5, then one wrong expectation of mine: a number i
 the finished groups, as the title check does); `vs_registry_effect` (1: with `ResetProcessState` between passes the save store no
 longer leaks from one pass into the next, so Quick block Save Number is now proven and leaves the known-gaps list).
 `engine_registry` failed on the branch's starting point for a reason outside this work (12 modeling commands missing from
-`scripts/okay_registry.json`; main had already fixed it); after merging main: RESULTS_MERGED
+`scripts/okay_registry.json`; main had already fixed it); after merging main it passes (38 checks). After the merge these were built and run again: `automation` 1,173 checks, `engine_registry` 38,
+`vs_editor_model` 2,137, `vs_saved_graphs` 7,289, `vs_start` 303, `vs_types` 6,592, `okayui_visual_script_app` 555,
+`okayui_visual_script_work` 67, all 0 failures; `vs_types` first failed once because main's new `Okay.World` bindings were missing
+from `docs/engine_api.md` (main has the same failure); the file was rewritten from the binding table. The other 84 programs were
+not run again after the merge (main's changes do not touch the files this stage changed).
 
 ## 12. Accepted limits
 

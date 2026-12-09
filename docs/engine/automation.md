@@ -180,6 +180,11 @@ Audit, decisions and the plan: `docs/design/claude_integration_audit.md`. In sho
   script API, kinds, environment, asset kinds, materials), `registry.get`, the snapshot `scripts/okay_registry.json`
   (`test_engine_registry --write`; the `engine_registry` test fails on a name the snapshot lacks), and
   `EngineRegistrySummary`: the world part of the assistant's system prompt and of MCP's instructions.
+  The Agent and the MCP server read it through the command table (`Registry::WorldNotes`, set when the engine's
+  commands are added), not by calling it: `Agent.cpp` and `Mcp.cpp` stay free of the scene and the meshes, which is
+  what lets the OkayScript ports (`okayscript/engine/debug/agent.okay`, `mcp.okay`, `automation.okay`) be compared
+  with them alone (`tests/okayscript_compare/interop/debug_*_compare.cpp`). A change to validation, the Agent's
+  tick or the MCP texts is made in the port in the same change, or the interop comparison (CI job clang-order) fails.
 - `viewport.screenshot`: `frame` + `side`, at most 2048 x 2048 drawn pixels, the picture returned unless `inline` is
   false, PNG and base64 on a worker when the command runs in the background.
 - The agent runs a turn's commands a few milliseconds per tick and keeps only the newest pictures in the conversation.

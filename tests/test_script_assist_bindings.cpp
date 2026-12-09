@@ -5,9 +5,11 @@
 #include <Okay.hpp>
 #include "ScriptAssistBindings.hpp"
 #include "okay/Scene/PropertyRegistry.hpp"
+#include "okay/Scripting/OkayApi.hpp"
 #include "okay/Scripting/ScriptBindings.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <string>
 #include <vector>
 
@@ -66,5 +68,43 @@ int main() {
     const auto& docs = BoundDocs();
     CHECK(docs.count("Light") && docs.at("Light").find("Light (component)") == 0);
     CHECK(docs.count("intensity") && docs.at("intensity").find("Light: float intensity") != std::string::npos);
+    {   // The Scripting Reference window's first table (ScriptReferenceHooks): the names the engine calls, from the API table that
+        // scripts/okay_api.json is turned into. It named Awake(), OnEnable(), Start(), Update(), FixedUpdate(), OnDisable(),
+        // OnDestroy() and Time.deltaTime, which are removed names: typed into a script they give an error (rule 19g).
+        const std::vector<ScriptReferenceRow>& rows = ScriptReferenceHooks();
+        std::vector<std::string> names;
+        for (const ScriptReferenceRow& r : rows) { names.push_back(r.name); CHECK(!r.name.empty() && !r.when.empty()); }
+        const std::vector<std::string> want = {"on_create()", "on_switch_on()", "on_start()", "on_update(dt)", "on_step(dt)", "on_switch_off()",
+                                               "on_remove()", "Okay.Time.delta"};
+        CHECK(names == want);                                         // the current names, in the order they happen
+        // the words of a text: runs of letters, digits, '_' and '.'
+        auto wordsOf = [](const std::string& t) {
+            std::vector<std::string> out;
+            std::string w;
+            for (char c : t + " ") {
+                if (std::isalnum((unsigned char)c) || c == '_' || c == '.') w += c;
+                else if (!w.empty()) { while (!w.empty() && w.back() == '.') w.pop_back(); if (!w.empty()) out.push_back(w); w.clear(); }
+            }
+            return out;
+        };
+        // no name in the table is one of the removed names of the API (every one listed in scripts/okay_api.json, in any language)
+        int removedSeen = 0;
+        for (const okay::OkayApiRemoved& gone : okay::OkayApiRemovedNames()) {
+            ++removedSeen;
+            for (const ScriptReferenceRow& r : rows)
+                for (const std::string& w : wordsOf(r.name)) CHECK(w != gone.old);
+        }
+        CHECK(removedSeen > 20);
+        // and neither the names nor the explanations use the names the window had
+        for (const char* old : {"Awake", "OnEnable", "Start", "Update", "FixedUpdate", "OnDisable", "OnDestroy", "Time.deltaTime", "deltaTime"})
+            for (const ScriptReferenceRow& r : rows)
+                for (const std::string& w : wordsOf(r.name + " " + r.when)) CHECK(w != old);
+        // every hook in the table is a hook the engine really calls, and the old names really are removed ones
+        for (const ScriptReferenceRow& r : rows)
+            if (r.name.find("on_") == 0) CHECK(okay::IsOkayApiHook(r.name.substr(0, r.name.find('(')), okay::ApiCase::Snake));
+        CHECK(okay::FindRemovedApiName("Awake", "hook", "okayscript") != nullptr && okay::FindRemovedApiName("FixedUpdate", "hook", "okayscript") != nullptr);
+        CHECK(okay::FindRemovedApiName("Time.deltaTime", "name", "okayscript") != nullptr);
+        CHECK(okay::FindRemovedApiName("on_update", "hook", "okayscript") == nullptr);
+    }
     TEST_MAIN_RESULT();
 }

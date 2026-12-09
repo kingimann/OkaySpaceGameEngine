@@ -1286,5 +1286,559 @@ int main() {
         const LabelledBarRow f = LayoutLabelledBar(std::nanf(""), std::nanf(""), -5.0f, std::nanf(""), std::nanf(""));
         CHECK(f.labelAbove && f.noteBelow && f.barW == 1.0f && f.barX == 0.0f && f.noteX == 0.0f);
     }
+    {   // UI round 19: the tab strip of the Script Editor and the Visual Script editor (shared/ScriptIdeRows.hpp, FitTabStrip)
+        using namespace okayscriptide;
+        const float gap = 2.0f, minW = 96.0f, moreW = 60.0f;
+        auto used = [&](const TabStripFit& f) { float t = 0.0f; for (int i = f.first; i < f.first + f.count; ++i) t += f.width[(std::size_t)i] + gap; return t; };
+        {   // every tab fits whole: nothing changes, no button
+            const std::vector<float> full = {120.0f, 150.0f, 90.0f};
+            const TabStripFit f = FitTabStrip(full, minW, gap, 400.0f, moreW, 1);
+            CHECK(!f.more && f.hidden == 0 && f.first == 0 && f.count == 3);
+            CHECK(f.width[0] == 120.0f && f.width[1] == 150.0f && f.width[2] == 90.0f);   // 90: a short label stays under the minimum
+        }
+        {   // they fit when some are narrower: the open tab keeps its whole label, nothing is hidden, nothing passes the edge
+            const std::vector<float> full = {200.0f, 200.0f, 200.0f, 200.0f};
+            const TabStripFit f = FitTabStrip(full, minW, gap, 600.0f, moreW, 2);
+            CHECK(!f.more && f.hidden == 0 && f.count == 4);
+            CHECK(f.width[2] == 200.0f);
+            CHECK(used(f) <= 600.0f + 1e-3f);
+            for (float w : f.width) CHECK(w >= minW - 1e-3f && w <= 200.0f);
+        }
+        // 12 tabs in a narrow strip (a 600 px Script Editor leaves about 430 px for tabs): whichever is open is drawn, no tab passes
+        // the edge, the count of hidden tabs is right, and the run does not move when a drawn tab is clicked
+        const std::vector<float> many(12, 180.0f);
+        const float room = 430.0f;
+        int first = 0;
+        for (int open = 0; open < 12; ++open) {
+            const TabStripFit f = FitTabStrip(many, minW, gap, room, moreW, open, first);
+            first = f.first;
+            CHECK(f.more && f.count >= 1 && f.hidden == 12 - f.count && f.hidden > 0);
+            CHECK(open >= f.first && open < f.first + f.count);
+            CHECK(used(f) + moreW <= room + 1e-3f);
+            for (int i = 0; i < 12; ++i) CHECK((f.width[(std::size_t)i] > 0.0f) == (i >= f.first && i < f.first + f.count));
+        }
+        CHECK(first == 12 - 3);   // 430 - 60 - 2 = 368 px hold three tabs of 96 + 2; the last run ends at the last tab
+        {
+            const TabStripFit at = FitTabStrip(many, minW, gap, room, moreW, 11, 9);
+            const TabStripFit click = FitTabStrip(many, minW, gap, room, moreW, 10, at.first);   // a click on the tab before it
+            CHECK(click.first == at.first && click.count == at.count);                              // the tabs stay under the pointer
+            const TabStripFit back = FitTabStrip(many, minW, gap, room, moreW, 2, at.first);         // Ctrl+Tab to one left of the run
+            CHECK(back.first == 2 && back.count == 3);
+            const TabStripFit closed = FitTabStrip(std::vector<float>(5, 180.0f), minW, gap, room, moreW, 4, 9);   // tabs were closed
+            CHECK(closed.first + closed.count == 5 && closed.first == 2);                            // no room left unused at the right
+        }
+        {   // a strip narrower than one tab: the open tab is cut to the room, never drawn past it
+            const TabStripFit f = FitTabStrip(many, minW, gap, 120.0f, moreW, 5);
+            CHECK(f.more && f.count == 1 && f.first == 5 && f.hidden == 11);
+            CHECK(f.width[5] + gap <= 120.0f - moreW - gap + 1e-3f && f.width[5] > 0.0f);
+        }
+        {   // nothing open, no tabs, bad numbers
+            CHECK(FitTabStrip({}, minW, gap, room, moreW, 0).count == 0 && !FitTabStrip({}, minW, gap, room, moreW, 0).more);
+            const TabStripFit f = FitTabStrip(many, std::nanf(""), std::nanf(""), std::nanf(""), std::nanf(""), -7, 99);
+            CHECK(f.count >= 1 && f.first >= 0 && f.first + f.count <= 12);
+            for (float w : f.width) CHECK(std::isfinite(w) && w >= 0.0f);
+        }
+    }
+    {   // UI round 19: the Script Editor's Run toolbar in a narrow row (FitRunToolbar)
+        using namespace okayscriptide;
+        const IdeSizes one = FitIdeSizes(1.0f, 15.0f);
+        const float words = 318.0f, prefix = 50.0f, preview = 115.0f, extra = 44.0f;   // "Run as: " + "Auto: Game script" + arrow and padding
+        const RunToolbarFit wide = FitRunToolbar(one, 1.0f, 900.0f, words, preview, prefix, extra);
+        CHECK(wide.show && wide.runAs && wide.prefix);
+        CHECK(wide.runAsW == 209.0f);                                     // its whole text (it was 170 px and cut "Game sc")
+        CHECK(wide.width == 24.0f + 209.0f + 6.0f + 100.0f);
+        CHECK(FitRunToolbar(one, 1.0f, 900.0f, words, 40.0f, prefix, extra).runAsW == 170.0f);   // a short name: the 170 px it always had
+        const RunToolbarFit narrow = FitRunToolbar(one, 1.0f, 600.0f, words, preview, prefix, extra);   // a 600 px docked panel at 100%
+        CHECK(narrow.show);                                               // Run and Stop are there (the whole toolbar used to vanish)
+        CHECK(narrow.runAs && !narrow.prefix);                            // the list lost "Run as: " first
+        CHECK(narrow.runAsW >= 110.0f && narrow.runAsW <= 159.0f);
+        CHECK(narrow.width <= 600.0f - words);
+        const RunToolbarFit tight = FitRunToolbar(one, 1.0f, 500.0f, words, preview, prefix, extra);
+        CHECK(tight.show && !tight.runAs && tight.width == 108.0f);       // then only the list goes; Run and Stop stay
+        CHECK(!FitRunToolbar(one, 1.0f, 420.0f, words, preview, prefix, extra).show);   // no room beside the menu's words at all
+        float last = 0.0f;
+        for (float w = 300.0f; w <= 1200.0f; w += 7.0f) {                 // never over the menu's words, never shrinking as the row grows
+            const RunToolbarFit f = FitRunToolbar(one, 1.0f, w, words, preview, prefix, extra);
+            CHECK(f.width <= std::max(0.0f, w - words) + 1e-3f);
+            CHECK(f.width >= last);
+            last = f.width;
+        }
+        const IdeSizes big = FitIdeSizes(1.5f, 15.0f);                    // the editor at 150%: the same steps at bigger sizes
+        const RunToolbarFit b = FitRunToolbar(big, 1.5f, 900.0f, 470.0f, 172.0f, 75.0f, 66.0f);
+        CHECK(b.show && b.runAs && !b.prefix && b.width <= 430.0f);
+        const RunToolbarFit bad = FitRunToolbar(one, std::nanf(""), std::nanf(""), std::nanf(""), std::nanf(""), std::nanf(""), std::nanf(""));
+        CHECK(!bad.show && bad.width == 0.0f);
+    }
+    {   // UI round 19: a box beside the caret stays inside the app (PlaceCaretPopup): the completion list, quick fixes, signature help
+        using namespace okayscriptide;
+        const float ax = 100.0f, ay = 50.0f, aw = 800.0f, ah = 600.0f, lineH = 20.0f;
+        const CaretPopup mid = PlaceCaretPopup(300.0f, 200.0f, lineH, 220.0f, 180.0f, ax, ay, aw, ah);
+        CHECK(!mid.above && mid.x == 300.0f && mid.y == 200.0f);          // room everywhere: at the caret, under its line, as before
+        const CaretPopup lastLine = PlaceCaretPopup(300.0f, 640.0f, lineH, 220.0f, 180.0f, ax, ay, aw, ah);   // the caret on the last line
+        CHECK(lastLine.above && lastLine.y == 640.0f - lineH - 180.0f);   // above the caret's line, touching it
+        CHECK(lastLine.y + 180.0f <= ay + ah);
+        const CaretPopup right = PlaceCaretPopup(880.0f, 200.0f, lineH, 520.0f, 180.0f, ax, ay, aw, ah);      // the caret at the right edge
+        CHECK(right.x == ax + aw - 520.0f && right.x + 520.0f <= ax + aw && right.y == 200.0f);
+        const CaretPopup wide = PlaceCaretPopup(300.0f, 200.0f, lineH, 2000.0f, 180.0f, ax, ay, aw, ah);      // wider than the app
+        CHECK(wide.x == ax);
+        const CaretPopup sig = PlaceCaretPopup(300.0f, 300.0f, lineH, 260.0f, 30.0f, ax, ay, aw, ah, true, 2.0f);   // signature help
+        CHECK(sig.above && sig.y == 300.0f - lineH - 30.0f - 2.0f);       // above the line, 2 px clear of it, as before
+        const CaretPopup sig1 = PlaceCaretPopup(300.0f, 90.0f, lineH, 260.0f, 30.0f, ax, ay, aw, ah, true, 2.0f);   // on line 1
+        CHECK(!sig1.above && sig1.y == 92.0f);                            // no room above (it covered the tabs): under the line
+        const CaretPopup none = PlaceCaretPopup(300.0f, 300.0f, lineH, 220.0f, 900.0f, ax, ay, aw, ah);       // taller than the app
+        CHECK(none.y >= ay);
+        const CaretPopup bad = PlaceCaretPopup(std::nanf(""), std::nanf(""), std::nanf(""), std::nanf(""), std::nanf(""), std::nanf(""),
+                                               std::nanf(""), std::nanf(""), std::nanf(""));
+        CHECK(std::isfinite(bad.x) && std::isfinite(bad.y));
+
+        // An open list keeps its side of the line while it fits there. Near the bottom a 10-row list (180 px) opens above the
+        // line; typed letters cut it to 2 rows (40 px), which would fit under: it stays above, its bottom still on the line.
+        const CaretPopup tall = PlaceCaretPopup(300.0f, 600.0f, lineH, 220.0f, 180.0f, ax, ay, aw, ah);
+        CHECK(tall.above);
+        const CaretPopup fresh = PlaceCaretPopup(300.0f, 600.0f, lineH, 220.0f, 40.0f, ax, ay, aw, ah);
+        CHECK(!fresh.above);                                              // newly opened, it goes under (there is room)
+        const CaretPopup kept = PlaceCaretPopup(300.0f, 600.0f, lineH, 220.0f, 40.0f, ax, ay, aw, ah, false, 0.0f, CaretSide_Above);
+        CHECK(kept.above && kept.y + 40.0f == 600.0f - lineH);
+        // and the other way: open under the line near the top, it stays under when it grows, while it still fits there
+        const CaretPopup keptUnder = PlaceCaretPopup(300.0f, 120.0f, lineH, 220.0f, 180.0f, ax, ay, aw, ah, false, 0.0f, CaretSide_Under);
+        CHECK(!keptUnder.above && keptUnder.y == 120.0f);
+        // a kept side that no longer fits is given up: the box must stay inside the app
+        const CaretPopup gaveUp = PlaceCaretPopup(300.0f, 640.0f, lineH, 220.0f, 180.0f, ax, ay, aw, ah, false, 0.0f, CaretSide_Under);
+        CHECK(gaveUp.above && gaveUp.y + 180.0f <= ay + ah);
+        const CaretPopup gaveUp2 = PlaceCaretPopup(300.0f, 90.0f, lineH, 220.0f, 180.0f, ax, ay, aw, ah, false, 0.0f, CaretSide_Above);
+        CHECK(!gaveUp2.above && gaveUp2.y >= ay);
+
+        // Signature help with the completion list open at the same caret (PlaceCaretNote): the two never cover each other.
+        auto apart = [](const CaretPopup& note, float noteH, const CaretPopup& list, float listH) {
+            return note.y + noteH <= list.y || note.y >= list.y + listH;
+        };
+        {   // the usual place: the list under the line, the note above it, exactly where each was drawn before
+            const CaretPopup list = PlaceCaretPopup(300.0f, 300.0f, lineH, 220.0f, 180.0f, ax, ay, aw, ah);
+            const CaretPopup note = PlaceCaretNote(300.0f, 300.0f, lineH, 260.0f, 30.0f, ax, ay, aw, ah, 2.0f, list, 180.0f);
+            CHECK(!list.above && note.shown && note.above && note.y == sig.y && apart(note, 30.0f, list, 180.0f));
+        }
+        {   // the last lines: the list went above the line, where the note was; the note goes under the line when it fits there
+            const CaretPopup list = PlaceCaretPopup(300.0f, 600.0f, lineH, 220.0f, 180.0f, ax, ay, aw, ah);
+            const CaretPopup note = PlaceCaretNote(300.0f, 600.0f, lineH, 260.0f, 30.0f, ax, ay, aw, ah, 2.0f, list, 180.0f);
+            CHECK(list.above && note.shown && !note.above && note.y == 602.0f && note.y + 30.0f <= ay + ah);
+            CHECK(apart(note, 30.0f, list, 180.0f));
+        }
+        {   // the very last line: no room under it, so the note sits on top of the list (the list's rows beside the caret stay clear)
+            const CaretPopup list = PlaceCaretPopup(300.0f, 648.0f, lineH, 220.0f, 180.0f, ax, ay, aw, ah);
+            const CaretPopup note = PlaceCaretNote(300.0f, 648.0f, lineH, 260.0f, 30.0f, ax, ay, aw, ah, 2.0f, list, 180.0f);
+            CHECK(list.above && note.shown && note.above && note.y == list.y - 30.0f - 2.0f && apart(note, 30.0f, list, 180.0f));
+        }
+        {   // line 1: the note cannot go above (the tabs), the list is under the line: the note goes under the list
+            const CaretPopup list = PlaceCaretPopup(300.0f, 70.0f, lineH, 220.0f, 180.0f, ax, ay, aw, ah);
+            const CaretPopup note = PlaceCaretNote(300.0f, 70.0f, lineH, 260.0f, 30.0f, ax, ay, aw, ah, 2.0f, list, 180.0f);
+            CHECK(!list.above && note.shown && !note.above && note.y == list.y + 180.0f + 2.0f && apart(note, 30.0f, list, 180.0f));
+        }
+        {   // a short app where the list fills what there is: the note is left out rather than drawn over the list
+            const CaretPopup list = PlaceCaretPopup(300.0f, 70.0f, lineH, 220.0f, 180.0f, ax, ay, aw, 210.0f);
+            const CaretPopup note = PlaceCaretNote(300.0f, 70.0f, lineH, 260.0f, 30.0f, ax, ay, aw, 210.0f, 2.0f, list, 180.0f);
+            CHECK(!note.shown);
+        }
+        for (float by = 60.0f; by <= 660.0f; by += 7.0f)                 // every caret line, three list heights: never one on the other
+            for (float lh2 : {40.0f, 180.0f, 400.0f}) {
+                const CaretPopup list = PlaceCaretPopup(300.0f, by, lineH, 220.0f, lh2, ax, ay, aw, ah);
+                const CaretPopup note = PlaceCaretNote(300.0f, by, lineH, 260.0f, 30.0f, ax, ay, aw, ah, 2.0f, list, lh2);
+                CHECK(!note.shown || (apart(note, 30.0f, list, lh2) && note.y >= ay && note.y + 30.0f <= ay + ah));
+            }
+        const CaretPopup badNote = PlaceCaretNote(std::nanf(""), std::nanf(""), std::nanf(""), std::nanf(""), std::nanf(""), std::nanf(""),
+                                                  std::nanf(""), std::nanf(""), std::nanf(""), std::nanf(""), bad, std::nanf(""));
+        CHECK(std::isfinite(badNote.x) && std::isfinite(badNote.y));
+    }
+    {   // UI round 19: the mark for "more rows than shown" in the completion list and the pickers (FitMoreRowsMark)
+        using namespace okayscriptide;
+        CHECK(FitMoreRowsMark(0, 10, 10, 200.0f, 8.0f).len == 0.0f && FitMoreRowsMark(0, 10, 4, 200.0f, 8.0f).len == 0.0f);   // all shown
+        const MoreRowsMark top = FitMoreRowsMark(0, 10, 40, 200.0f, 8.0f), end = FitMoreRowsMark(30, 10, 40, 200.0f, 8.0f);
+        CHECK(top.y0 == 0.0f && top.len == 50.0f && end.y0 + end.len == 200.0f);
+        const MoreRowsMark tiny = FitMoreRowsMark(500, 10, 5000, 200.0f, 8.0f);
+        CHECK(tiny.len == 8.0f && tiny.y0 > 0.0f && tiny.y0 + tiny.len <= 200.0f);
+        CHECK(FitMoreRowsMark(0, 10, 40, std::nanf(""), 8.0f).len == 0.0f && FitMoreRowsMark(99, 10, 40, 200.0f, 8.0f).y0 == 150.0f);
+    }
+    {   // UI round 20 (group 2): the Script Editor's bars and bottom panel (shared/ScriptIdeRows.hpp). The widths are the ones OkayUI
+        // gives its controls, with 7.5 px a letter and an 18 px text line at 100%: a button is its text and 24 px, a small button its
+        // text and 12, a check box its square (the line and 6), 8 px and its text.
+        using namespace okayscriptide;
+        auto text = [](const char* t, float sc) { return 7.5f * sc * (float)std::string(t).size(); };
+        auto button = [&](const char* t, float sc) { return text(t, sc) + 24.0f; };
+        auto small = [&](const char* t, float sc) { return text(t, sc) + 12.0f; };
+        auto check = [&](const char* t, float sc) { return 18.0f * sc + 6.0f + 8.0f + text(t, sc); };
+        // rows that wrap
+        const FlowFit one = FitFlow({50.0f, 60.0f, 70.0f}, 10.0f, 0.0f, 200.0f);
+        CHECK(one.lines == 1 && one.x[0] == 0.0f && one.x[1] == 60.0f && one.x[2] == 130.0f && one.right == 200.0f);
+        const FlowFit two = FitFlow({50.0f, 60.0f, 70.0f}, 10.0f, 0.0f, 199.0f);
+        CHECK(two.lines == 2 && two.line[2] == 1 && two.x[2] == 0.0f && two.right == 70.0f);
+        const FlowFit after = FitFlow({50.0f, 60.0f}, 10.0f, 170.0f, 200.0f);     // 170 px are taken on the first line: nothing fits after it
+        CHECK(after.lines == 2 && after.line[0] == 1 && after.x[0] == 0.0f && after.line[1] == 1 && after.x[1] == 60.0f);
+        const FlowFit wide = FitFlow({500.0f, 20.0f}, 10.0f, 0.0f, 200.0f);       // wider than a line: a line of its own, at the left
+        CHECK(wide.line[0] == 0 && wide.x[0] == 0.0f && wide.line[1] == 1 && wide.lines == 2);
+        const FlowFit none = FitFlow({}, 10.0f, 0.0f, 200.0f), badFlow = FitFlow({std::nanf(""), 30.0f}, std::nanf(""), std::nanf(""), std::nanf(""));
+        CHECK(none.lines == 1 && none.x.empty() && badFlow.x.size() == 2 && std::isfinite(badFlow.x[1]) && std::isfinite(badFlow.right));
+
+        for (float sc : {1.0f, 1.5f}) {
+            const float pad = 8.0f * sc, gap = 8.0f * sc, frameH = 32.0f * sc, lineH = 18.0f * sc;
+            const float longW[3] = {check("Match case", sc), check("Whole word", sc), check("Pattern", sc)};
+            const float shortW[3] = {check("Case", sc), check("Word", sc), check("Pattern", sc)};
+            const float navW = button("Previous", sc) + gap + button("Next", sc) + gap + text("9999 of 9999", sc);
+            const float toggleW = button("Hide Replace", sc), closeW = button("x", sc);
+            // ---- the find bar: "x" and the Replace toggle are inside the row at every width, and nothing is under them ----
+            for (float W : {1400.0f, 900.0f, 675.0f, 600.0f, 420.0f}) {
+                const FindBarFit f = FitFindBarRow(W, pad, gap, 120.0f * sc, 480.0f * sc, longW, navW, toggleW, closeW);
+                CHECK(f.closeX + closeW <= W - pad + 0.5f);
+                CHECK(f.toggleX + toggleW + gap <= f.closeX + 0.5f && f.toggleX >= pad);
+                CHECK(f.fieldX == pad && f.fieldW > 0.0f && f.fieldW <= 480.0f * sc && f.fieldX + f.fieldW + gap <= f.toggleX + 0.5f);
+                if (W >= 600.0f) CHECK(f.fieldW >= 120.0f * sc);
+                float lastRight[8] = {f.fieldX + f.fieldW, 0, 0, 0, 0, 0, 0, 0};
+                auto placed = [&](float x, float w, int line) {   // after what is on its line, and inside its line's room
+                    CHECK(line >= 0 && line < f.lines && line < 8);
+                    CHECK(x >= pad && (lastRight[line] == 0.0f || x >= lastRight[line] + gap - 0.5f));
+                    CHECK(x + w <= (line == 0 ? f.toggleX - gap : W - pad) + 0.5f);
+                    lastRight[line] = x + w;
+                };
+                for (int i = 0; i < 3; ++i) placed(f.optX[i], longW[i], f.optLine[i]);
+                placed(f.navX, navW, f.navLine);
+                CHECK(f.navLine >= f.optLine[2] && f.lines == f.navLine + 1);
+            }
+            auto linesAt = [&](float W) { return FitFindBarRow(W, pad, gap, 120.0f * sc, 480.0f * sc, longW, navW, toggleW, closeW).lines; };
+            if (sc == 1.0f) {   // 100%: one row at 900 px, Previous / Next / the count on a second row at 675 and 600
+                CHECK(linesAt(1400.0f) == 1 && linesAt(900.0f) == 1 && linesAt(675.0f) == 2 && linesAt(600.0f) == 2);
+                const FindBarFit f = FitFindBarRow(675.0f, pad, gap, 120.0f, 480.0f, longW, navW, toggleW, closeW);
+                CHECK(f.optLine[0] == 0 && f.navLine == 1 && f.navX == pad);   // the options stay beside the field
+            } else {            // 150%: two rows at 900 px; at 600 the options and Previous / Next each get a row
+                CHECK(linesAt(1400.0f) == 1 && linesAt(900.0f) == 2 && linesAt(600.0f) == 3);
+            }
+            // A very narrow bar (review of batch 20): the field's width is never 0, which OkayUI reads as "to the right edge" (the
+            // field was drawn across the pinned buttons under about 183 px at 100%). Beside the pinned buttons it keeps half its
+            // least width; with less, it has the row under them and the options start on the row after.
+            bool sawUnder = false, sawBeside = false;
+            for (float W = 40.0f; W <= 420.0f; W += 10.0f) {
+                const FindBarFit f = FitFindBarRow(W, pad, gap, 120.0f * sc, 480.0f * sc, longW, navW, toggleW, closeW);
+                CHECK(f.fieldW >= 1.0f && f.fieldW <= 480.0f * sc);
+                if (f.fieldLine == 0) { sawBeside = true; CHECK(f.fieldW >= 60.0f * sc - 0.5f && f.fieldX + f.fieldW + gap <= f.toggleX + 0.5f); }
+                else {
+                    sawUnder = true;
+                    CHECK(f.fieldLine == 1 && f.optLine[0] == 2 && f.navLine >= 2 && f.lines == f.navLine + 1);
+                    if (W >= pad * 2.0f + 1.0f) CHECK(f.fieldX + f.fieldW <= W - pad + 0.5f);
+                }
+            }
+            CHECK(sawUnder && sawBeside);
+            CHECK(FitFindBarRow(180.0f, pad, gap, 120.0f * sc, 480.0f * sc, longW, navW, toggleW, closeW).fieldLine == 1);   // the review's case
+            // the Replace row: the field and the two buttons on one row while the field keeps 60 px; else the buttons under it
+            const float replW = button("Replace", sc) + gap + button("Replace All", sc);
+            for (float W = 40.0f; W <= 900.0f; W += 20.0f) {
+                const ReplaceRowFit r = FitReplaceRow(W, pad, gap, 120.0f * sc, 60.0f * sc, replW);
+                CHECK(r.fieldW >= 1.0f && r.fieldW <= 120.0f * sc);
+                if (!r.below) CHECK(r.fieldW >= 60.0f * sc - 0.5f && pad + r.fieldW + gap + replW <= W - pad + 0.5f);
+                else if (W >= pad * 2.0f + 1.0f) CHECK(pad + r.fieldW <= W - pad + 0.5f);
+            }
+            CHECK(!FitReplaceRow(900.0f, pad, gap, 300.0f * sc, 60.0f * sc, replW).below && FitReplaceRow(900.0f, pad, gap, 300.0f * sc, 60.0f * sc, replW).fieldW == 300.0f * sc);
+            CHECK(FitReplaceRow(pad * 2.0f + gap + replW + 20.0f * sc, pad, gap, 120.0f * sc, 60.0f * sc, replW).below);
+            // the bar's height counts those rows; one row with Replace is FitFindBar's "two" exactly, as before
+            const FindBarRows rows = FitFindBar(frameH, sc);
+            CHECK(FindBarHeight(rows, 1, false) == rows.one && FindBarHeight(rows, 1, true) == rows.two);
+            CHECK(FindBarHeight(rows, 2, false) == rows.one + rows.step && FindBarHeight(rows, 3, true) == rows.one + 3.0f * rows.step);
+            CHECK(rows.top + rows.step * 3.0f + frameH <= FindBarHeight(rows, 3, true) - 2.0f);   // the last row's field ends inside the bar
+            CHECK(FindBarHeight(rows, 0, false) == rows.one && FindBarHeight(rows, -5, false) == rows.one);
+
+            // ---- the three options by themselves (the sidebar's Search page) ----
+            const FindOptionsFit sideWide = FitFindOptions(longW, shortW, gap, 0.0f, 600.0f);
+            CHECK(!sideWide.shortWords && sideWide.flow.lines == 1);
+            const FindOptionsFit sideNarrow = FitFindOptions(longW, shortW, gap, 0.0f, longW[1] + 2.0f);   // one whole word a line
+            CHECK(!sideNarrow.shortWords && sideNarrow.flow.lines == 3 && sideNarrow.flow.x[2] == 0.0f);
+            const FindOptionsFit sideTiny = FitFindOptions(longW, shortW, gap, 0.0f, longW[1] - 2.0f);     // a whole word does not fit: the short ones
+            CHECK(sideTiny.shortWords);
+            for (int i = 0; i < 3; ++i) CHECK(sideTiny.flow.x[(std::size_t)i] + shortW[i] <= longW[1] - 2.0f + 0.5f || sideTiny.flow.x[(std::size_t)i] == 0.0f);
+            // the short words also when they save a line: on one line where the whole words need two (the sidebar had them on one)
+            const float shortRow = shortW[0] + gap + shortW[1] + gap + shortW[2];
+            const FindOptionsFit sideShort = FitFindOptions(longW, shortW, gap, 0.0f, shortRow + 1.0f);
+            CHECK(sideShort.shortWords && sideShort.flow.lines == 1 && sideShort.flow.x[2] + shortW[2] <= shortRow + 1.5f);
+            CHECK(!FitFindOptions(longW, shortW, gap, 0.0f, shortRow - 2.0f).shortWords);   // no line saved: the whole words, on two lines
+
+            // ---- Find in Files: Search right after the field and inside the row; the options wrap ----
+            const float labelW = text("Find in Files", sc), searchW = button("Search", sc);
+            for (float W : {1400.0f, 900.0f, 675.0f, 600.0f}) {
+                const float rowW = W - 16.0f * sc;
+                const FindFilesFit ff = FitFindFilesRow(rowW, gap, labelW, 160.0f * sc, 360.0f * sc, searchW, longW, shortW);
+                CHECK(ff.fieldX == labelW + gap && ff.fieldW >= 160.0f * sc && ff.fieldW <= 360.0f * sc);
+                CHECK(ff.searchX == ff.fieldX + ff.fieldW + gap && ff.searchX + searchW <= rowW + 0.5f);
+                CHECK(!ff.opts.shortWords && ff.lines == ff.opts.flow.lines);
+                for (int i = 0; i < 3; ++i) {
+                    const float x = ff.opts.flow.x[(std::size_t)i];
+                    CHECK(x + longW[i] <= rowW + 0.5f);
+                    if (ff.opts.flow.line[(std::size_t)i] == 0) CHECK(x >= ff.searchX + searchW + gap - 0.5f);
+                }
+            }
+            CHECK(FitFindFilesRow(1400.0f, gap, labelW, 160.0f * sc, 360.0f * sc, searchW, longW, shortW).lines == 1);
+            CHECK(FitFindFilesRow(600.0f - 16.0f * sc, gap, labelW, 160.0f * sc, 360.0f * sc, searchW, longW, shortW).lines == 2);
+            // a very narrow panel (review of batch 20): the field's width is never 0; with under half its least width between the
+            // label and Search, the field and Search go under the label
+            bool filesUnder = false;
+            for (float rowW = 40.0f; rowW <= 600.0f; rowW += 10.0f) {
+                const FindFilesFit ff = FitFindFilesRow(rowW, gap, labelW, 160.0f * sc, 360.0f * sc, searchW, longW, shortW);
+                CHECK(ff.fieldW >= 1.0f && ff.searchX == ff.fieldX + ff.fieldW + gap && ff.lines == ff.fieldLine + ff.opts.flow.lines);
+                if (ff.fieldLine == 0) CHECK(ff.fieldX == labelW + gap && ff.fieldW >= 80.0f * sc - 0.5f && ff.searchX + searchW <= rowW + 0.5f);
+                else {
+                    filesUnder = true;
+                    CHECK(ff.fieldLine == 1 && ff.fieldX == 0.0f);
+                    if (rowW >= searchW + gap + 1.0f) CHECK(ff.searchX + searchW <= rowW + 0.5f);
+                }
+            }
+            CHECK(filesUnder);
+
+            // ---- the "changed on disk" bar: as tall as its buttons, the buttons inside it ----
+            const float buttonsW = button("Load External", sc) + gap + button("Keep Mine", sc);
+            const float sentence = text("player_controller.okay changed on disk, and this tab has edits.", sc);
+            for (float W : {1400.0f, 900.0f, 600.0f, 400.0f, 300.0f}) {
+                const NoticeBarFit n = FitNoticeBar(W, frameH, lineH, sentence, buttonsW, sc);
+                CHECK(n.height >= frameH + 2.0f && n.height >= IdePx(34.0f, sc));
+                CHECK(n.buttonsY >= 0.0f && n.buttonsY + frameH <= n.height);                     // the buttons' bottoms are not cut (they were)
+                if (buttonsW <= W - IdePx(20.0f, sc)) CHECK(n.buttonsX >= 0.0f && n.buttonsX + buttonsW <= W - IdePx(10.0f, sc) + 0.5f);   // "Keep Mine" is inside the bar
+                else CHECK(n.below && n.buttonsX == IdePx(10.0f, sc));   // narrower than the two buttons: they start at the left
+                CHECK(n.textW > 0.0f && n.textX + n.textW <= W + 0.5f && n.textY + lineH <= n.height);
+                if (!n.below) CHECK(n.textX + n.textW + IdePx(10.0f, sc) <= n.buttonsX + 0.5f);   // the sentence ends before the buttons
+                else CHECK(n.textY + lineH <= n.buttonsY);                                        // or is above them
+            }
+            CHECK(!FitNoticeBar(1400.0f, frameH, lineH, sentence, buttonsW, sc).below && FitNoticeBar(300.0f, frameH, lineH, sentence, buttonsW, sc).below);
+            CHECK(FitNoticeBar(1400.0f, frameH, lineH, sentence, buttonsW, sc).textW == sentence);   // not cut when there is room
+
+            // ---- a loading bar's row: a field's height and 6 px, Cancel as wide as its text and inside the strip ----
+            const float cancelW = button("Cancel", sc);
+            for (float W : {1400.0f, 900.0f, 600.0f}) {
+                const WorkRowFit r = FitWorkRow(W, frameH, cancelW, sc);
+                CHECK(r.rowH >= frameH + 6.0f * sc - 0.5f && r.itemH >= frameH && r.rowH >= IdePx(28.0f, sc));
+                CHECK(r.cancelX + cancelW <= W - IdePx(10.0f, sc) + 0.5f);
+                CHECK(r.barX == r.labelW && r.labelW <= IdePx(260.0f, sc) && r.barW >= IdePx(40.0f, sc) && r.barX + r.barW < r.cancelX);
+            }
+            CHECK(FitWorkRow(0.0f, frameH, 0.0f, sc).rowH == FitWorkRow(900.0f, frameH, cancelW, sc).rowH);   // the height does not need the width
+            if (sc == 1.0f) CHECK(FitWorkRow(900.0f, 20.0f, 70.0f, 1.0f).rowH == 28.0f && FitWorkRow(900.0f, 20.0f, 70.0f, 1.0f).barW == 900.0f - 80.0f - 14.0f - 260.0f);
+
+            // ---- the Debugger: the step buttons are inside a 600 px panel, the boxes never under their least width ----
+            const std::vector<float> steps = {small("Continue (F8)", sc), small("Step Over (F10)", sc), small("Step Into (F11)", sc), small("Step Out (Shift+F11)", sc)};
+            const float room = 600.0f - 16.0f * sc;
+            const FlowFit stepFit = FitFlow(steps, 6.0f * sc, 0.0f, room);
+            for (std::size_t i = 0; i < steps.size(); ++i) CHECK(stepFit.x[i] >= 0.0f && stepFit.x[i] + steps[i] <= room + 0.5f);
+            CHECK(stepFit.lines == (sc == 1.0f ? 1 : 2));
+            const float minW = 180.0f * sc, minH = 96.0f * sc;
+            for (float W = 200.0f; W <= 1600.0f; W += 25.0f) {
+                const DebugColumnsFit c = FitDebugColumns(W, 150.0f, minW, minH);
+                CHECK(c.colW >= minW && c.perRow >= 1 && c.perRow <= 3 && c.rows * c.perRow >= 3);
+                if (W >= minW + 16.0f) CHECK(c.colW * (float)c.perRow + c.gap * (float)(c.perRow - 1) <= W - 16.0f + 0.5f);   // inside the panel
+                if (c.rows == 1) CHECK(c.colH == 150.0f && !c.scroll && c.colW == (W - 24.0f) / 3.0f);                      // as before
+                else CHECK(c.colH >= minH && c.scroll == (c.colH * (float)c.rows + c.gap * (float)(c.rows - 1) > 150.5f));
+            }
+            CHECK(FitDebugColumns(600.0f, 150.0f, minW, minH).perRow == (sc == 1.0f ? 3 : 2));
+            CHECK(FitDebugColumns(1200.0f, 150.0f, minW, minH).perRow == 3 && FitDebugColumns(300.0f, 150.0f, minW, minH).perRow == 1);
+        }
+        const DebugColumnsFit badCols = FitDebugColumns(std::nanf(""), std::nanf(""), std::nanf(""), std::nanf(""));
+        CHECK(std::isfinite(badCols.colW) && std::isfinite(badCols.colH) && badCols.perRow >= 1);
+        const NoticeBarFit badBar = FitNoticeBar(std::nanf(""), std::nanf(""), std::nanf(""), std::nanf(""), std::nanf(""), -1.0f);
+        CHECK(std::isfinite(badBar.height) && badBar.height >= 34.0f && std::isfinite(badBar.buttonsX));
+        const float nanW[3] = {std::nanf(""), std::nanf(""), std::nanf("")};
+        const FindBarFit badFind = FitFindBarRow(std::nanf(""), std::nanf(""), std::nanf(""), std::nanf(""), std::nanf(""), nanW, std::nanf(""), std::nanf(""), std::nanf(""));
+        CHECK(std::isfinite(badFind.fieldW) && std::isfinite(badFind.closeX) && badFind.lines >= 1);
+
+        // ---- the status line: the left text has the room that is there and no more; the block is left out before the file is cut ----
+        CHECK(StatusLeftRoom(500.0f) == 470.0f && StatusLeftRoom(30.0f) == 0.0f && StatusLeftRoom(12.0f) == 0.0f && StatusLeftRoom(std::nanf("")) == 0.0f);
+        // the right side's words: one is drawn only while the left text keeps its 40 px after it (it always had them, by drawing over)
+        CHECK(StatusRightWordFits(500.0f, 100.0f, 40.0f) && StatusRightWordFits(170.0f, 100.0f, 40.0f) && !StatusRightWordFits(169.0f, 100.0f, 40.0f));
+        CHECK(!StatusRightWordFits(60.0f, 100.0f, 40.0f) && !StatusRightWordFits(std::nanf(""), 10.0f, 40.0f) && !StatusRightWordFits(500.0f, std::nanf(""), 40.0f));
+        CHECK(StatusLeftParts(470.0f, 300.0f) == 2 && StatusLeftParts(470.0f, 471.0f) == 1 && StatusLeftParts(0.0f, 10.0f) == 0);
+
+        // ---- a long text in a tooltip: lines of at most 90 characters, broken at spaces, whole characters ----
+        CHECK(TipLines("short") == "short" && TipLines("") == "");
+        std::string sentenceText;
+        for (int i = 0; i < 40; ++i) sentenceText += "word" + std::to_string(i) + " ";
+        const std::string tip = TipLines(sentenceText, 30);
+        std::size_t longest = 0, lineLen = 0, breaks = 0;
+        for (char ch : tip) { if (ch == '\n') { longest = std::max(longest, lineLen); lineLen = 0; ++breaks; } else ++lineLen; }
+        CHECK(std::max(longest, lineLen) <= 30 && breaks >= 5);
+        std::string unbroken = tip;
+        std::replace(unbroken.begin(), unbroken.end(), '\n', ' ');
+        CHECK(unbroken == sentenceText);                                             // nothing lost, only spaces turned into line ends
+        const std::string kanaLine(std::string("\xE3\x83\x97") + "\xE3\x83\xAC" + "\xE3\x82\xA4" + "\xE3\x83\xA4" + "\xE3\x83\xBC");   // five 3-byte letters
+        CHECK(TipLines(kanaLine, 2) == std::string("\xE3\x83\x97\xE3\x83\xAC") + "\n" + "\xE3\x82\xA4\xE3\x83\xA4" + "\n" + "\xE3\x83\xBC");
+        const std::string huge = TipLines(std::string(5000, 'x'), 90);
+        CHECK(huge.size() <= 910 && huge.compare(huge.size() - 3, 3, "...") == 0);   // a tooltip holds 1 KB
+        CHECK(TipLines("a\nb", 90) == "a\nb");
+    }
+    {   // UI round 19: a shortened label never ends in half a character (okaypanels::HierEllipsize, which the Script Editor's Fit now
+        // uses with "..."; it cut one byte at a time). One pixel a byte here, so the cut is easy to see.
+        auto w1 = [](const std::string& t) { return (float)t.size(); };
+        auto validUtf8 = [](const std::string& t) {
+            for (std::size_t i = 0; i < t.size();) {
+                const unsigned char c = (unsigned char)t[i];
+                const std::size_t n = c < 0x80 ? 1 : (c >> 5) == 6 ? 2 : (c >> 4) == 14 ? 3 : (c >> 3) == 30 ? 4 : 0;
+                if (n == 0 || i + n > t.size()) return false;
+                for (std::size_t k = 1; k < n; ++k) if (((unsigned char)t[i + k] & 0xC0) != 0x80) return false;
+                i += n;
+            }
+            return true;
+        };
+        auto ends = [](const std::string& t) { return t.size() >= 3 && t.compare(t.size() - 3, 3, "...") == 0; };
+        const std::string accented = "Jos\xC3\xA9" "Mu\xC3\xB1oz\xC3\x89t\xC3\xA9.okay";                 // JoséMuñozÉté.okay
+        const std::string kana = "\xE3\x83\x97\xE3\x83\xAC\xE3\x82\xA4\xE3\x83\xA4\xE3\x83\xBC.okay";   // プレイヤー.okay
+        const std::string emoji = "ship\xF0\x9F\x9A\x80\xF0\x9F\x9A\x80\xF0\x9F\x9A\x80.lua";            // four-byte characters
+        for (const std::string& name : {accented, kana, emoji})
+            for (float maxW = 0.0f; maxW <= (float)name.size() + 2.0f; maxW += 1.0f) {
+                const std::string cut = okaypanels::HierEllipsize(name, maxW, w1, "...", -1.0e30f);
+                CHECK(validUtf8(cut));
+                if (maxW >= (float)name.size()) CHECK(cut == name);
+                else { CHECK(ends(cut)); CHECK(w1(cut) <= std::max(maxW, 3.0f)); CHECK(name.compare(0, cut.size() - 3, cut, 0, cut.size() - 3) == 0); }
+            }
+        CHECK(okaypanels::HierEllipsize(accented, 7.0f, w1, "...", -1.0e30f) == "Jos...");                // one byte of room after "Jos": the two-byte letter is left out whole
+        CHECK(okaypanels::HierEllipsize(accented, 8.0f, w1, "...", -1.0e30f) == "Jos\xC3\xA9...");
+        CHECK(okaypanels::HierEllipsize("abcdefghij", 6.0f, w1, "...", -1.0e30f) == "abc...");            // the same cut as before for plain letters
+        CHECK(okaypanels::HierEllipsize("abcdefghij", -5.0f, w1, "...", -1.0e30f) == "...");              // no room at all: the dots alone, as before
+        // the same answers as dropping one character at a time (the old way), with far fewer measurements
+        int measured = 0;
+        auto counted = [&](const std::string& t) { ++measured; return (float)t.size(); };
+        const std::string longName(4000, 'x');
+        CHECK(okaypanels::HierEllipsize(longName, 103.0f, counted, "...", -1.0e30f) == std::string(100, 'x') + "...");
+        CHECK(measured <= 16);
+        CHECK(okaypanels::HierEllipsize("abcdefghijklmnopqrstuvwxyz", 15.0f, w1) == "abcdefghijkl\xE2\x80\xA6");   // the default "…" is unchanged
+        CHECK(okaypanels::HierEllipsize("abcdefghijklmnopqrstuvwxyz", 8.0f, w1).size() == 26);                       // and so is "under 12 px: not cut"
+    }
+    {   // UI round 21 (the owner's "fix the UI for my visual script and script editor", group 3): the Script Editor's sidebar pages and
+        // dialog boxes (shared/ScriptIdeRows.hpp)
+        using namespace okayscriptide;
+        // ---- New Script / New Program / New Module: a field and its label stay inside the box ----
+        // the box is 460 px, or the app's width less 20; its padding is 14 px a side; the widest label ("Language") about 66 px
+        for (float scale : {1.0f, 1.5f})
+            for (float appW : {400.0f, 480.0f, 900.0f, 240.0f, 120.0f}) {
+                const float inner = DialogInnerWidth(appW, IdePx(460.0f, scale), scale);
+                CHECK(inner <= std::max(0.0f, appW - IdePx(20.0f, scale) - IdePx(28.0f, scale)) + 0.01f && inner <= IdePx(460.0f, scale) - IdePx(28.0f, scale) + 0.01f);
+                const float labelW = 66.0f * scale, gap = IdePx(8.0f, scale);
+                const float fieldW = LabelledFieldWidth(inner, labelW, gap, IdePx(300.0f, scale));
+                CHECK(fieldW >= 1.0f && fieldW <= IdePx(300.0f, scale));
+                if (inner >= labelW + gap + 1.0f) CHECK(fieldW + gap + labelW <= inner + 0.01f);   // the label ends inside the box
+            }
+        CHECK(DialogInnerWidth(900.0f, 460.0f, 1.0f) == 432.0f && LabelledFieldWidth(432.0f, 66.0f, 8.0f, 300.0f) == 300.0f);   // a wide app: as before
+        CHECK(DialogInnerWidth(400.0f, 460.0f, 1.0f) == 352.0f && LabelledFieldWidth(352.0f, 66.0f, 8.0f, 300.0f) == 278.0f);   // 400 px: narrower, the label whole
+        CHECK(LabelledFieldWidth(0.0f, 66.0f, 8.0f, 300.0f) == 1.0f && LabelledFieldWidth(std::nanf(""), 66.0f, 8.0f, 300.0f) == 1.0f);   // never 0: OkayUI reads 0 as "to the edge"
+        // ---- New File / Rename / Delete: the field was a fixed 450 px in a box that is 430 px in a 450 px app ----
+        CHECK(DialogInnerWidth(450.0f, 480.0f, 1.0f) == 402.0f);
+        CHECK(std::min(450.0f, DialogInnerWidth(450.0f, 480.0f, 1.0f)) <= 430.0f - 28.0f);
+        CHECK(std::min(450.0f, DialogInnerWidth(900.0f, 480.0f, 1.0f)) == 450.0f);   // a wide app: the old 450 px
+        CHECK(DialogInnerWidth(0.0f, 480.0f, 1.0f) == 0.0f && DialogInnerWidth(std::nanf(""), 480.0f, 1.0f) == 0.0f);
+
+        // ---- the empty code area's hints: one shortcut per line when the pair does not fit (7.5 px a letter here) ----
+        auto w75 = [](const std::string& t) { return 7.5f * (float)t.size(); };
+        const std::string pair = "Go to File: Ctrl+Shift+N    Find in Files: Ctrl+Shift+F", three = "Save: Ctrl+S    Close tab: Ctrl+W    Project tree: Alt+1";
+        CHECK(SplitHintLine(pair, 700.0f, w75) == std::vector<std::string>{pair});                    // it fits: one line, as before
+        const std::vector<std::string> split = SplitHintLine(pair, 430.0f - 32.0f, w75);              // a 430 px code area (a 600 px panel)
+        CHECK(split == (std::vector<std::string>{"Go to File: Ctrl+Shift+N", "Find in Files: Ctrl+Shift+F"}));
+        for (const std::string& part : split) CHECK(w75(part) <= 430.0f - 32.0f);
+        CHECK(SplitHintLine(three, 300.0f, w75) == (std::vector<std::string>{"Save: Ctrl+S", "Close tab: Ctrl+W", "Project tree: Alt+1"}));
+        CHECK(SplitHintLine("Pick a script in the tree", 50.0f, w75) == std::vector<std::string>{"Pick a script in the tree"});   // nothing to split at
+        CHECK(SplitHintLine("", 50.0f, w75) == std::vector<std::string>{""} && SplitHintLine("a    ", 1.0f, w75) == std::vector<std::string>{"a"});
+
+        // ---- one row of the Problems list, Find results and Uses ----
+        const ListRowWords err = MakeProblemRow(0, 12, "expected an expression"), warn = MakeProblemRow(1, 7, "the variable 'speed' is never used");
+        CHECK(err.main == "expected an expression" && err.right == "12" && err.rightShort == "12");   // the message is first; the line is at the right
+        CHECK(err.tip == "Error on line 12:\nexpected an expression" && warn.tip == "Warning on line 7:\nthe variable 'speed' is never used");
+        CHECK(err.mark == ListMark_Error && warn.mark == ListMark_Warning && err.mark != warn.mark);   // an error and a warning: different marks (kError, kWarn)
+        CHECK(MakeProblemRow(2, 3, "a note").mark == ListMark_Warning && MakeProblemRow(2, 3, "a note").tip.find("Warning on line 3") == 0);   // as the status line counts it
+        const ListRowWords other = MakeProblemRow(0, 4, "unknown name 'spped'", "Assets/Scripts/Enemy.lua");
+        CHECK(other.main == "unknown name 'spped'" && other.right == "Enemy.lua:4" && other.rightShort == "4");
+        CHECK(other.tip == "Error in Assets/Scripts/Enemy.lua, line 4:\nunknown name 'spped'");        // the whole path is in the tooltip
+        const std::string longMsg(300, 'm');
+        CHECK(MakeProblemRow(1, 1, longMsg).main == longMsg && MakeProblemRow(1, 1, longMsg).tip.find('\n', 20) != std::string::npos);   // the tooltip's lines are broken
+        const ListRowWords found = MakePlaceRow("Assets/Scripts/Player.okay", 31, "\t    var speed = 6");
+        CHECK(found.main == "var speed = 6" && found.right == "Player.okay:31" && found.rightShort == "31" && found.mark == ListMark_None);
+        CHECK(found.tip == "Assets/Scripts/Player.okay, line 31\nvar speed = 6");
+        CHECK(MakePlaceRow("a.lua", 2, "   ").main.empty() && MakePlaceRow("a.lua", 2, "   ").tip == "a.lua, line 2");
+        CHECK(ListRowFileName("C:\\game\\Assets\\x.okay") == "x.okay" && ListRowFileName("x.okay") == "x.okay" && ListRowFileName("") == "");
+        for (float scale : {1.0f, 1.5f})
+            for (float rowW : {136.0f, 162.0f, 226.0f, 400.0f, 884.0f, 60.0f, 20.0f, 0.0f}) {   // the sidebar at its narrowest and widest, the bottom panel
+                const float lineH = 18.0f * scale, mainW = 260.0f * scale, rightW = 96.0f * scale, shortW = 16.0f * scale;
+                for (bool mark : {false, true}) {
+                    const ListRowFit f = FitListRow(rowW, lineH, mark, mainW, rightW, shortW, scale);
+                    const float shown = f.right == 2 ? rightW : f.right == 1 ? shortW : 0.0f;
+                    CHECK(f.mainW >= 0.0f && f.mainX >= 0.0f);
+                    if (mark) { CHECK(f.markR >= 2.0f && f.markX - f.markR >= 0.0f && f.markX + f.markR <= f.mainX); }   // the mark is before the text
+                    else CHECK(f.markR == 0.0f);
+                    if (f.right) {
+                        CHECK(f.mainX + f.mainW <= f.rightX + 0.01f);                     // the message ends before the place
+                        CHECK(f.rightX + shown <= rowW + 0.01f && f.rightX >= f.mainX);   // the place is inside the row
+                    } else if (rowW > 0.0f) CHECK(f.mainX + f.mainW <= std::max(rowW, f.mainX) + 0.01f);
+                }
+            }
+        {
+            const ListRowFit wide = FitListRow(884.0f, 18.0f, true, 260.0f, 96.0f, 16.0f, 1.0f);
+            CHECK(wide.right == 2 && wide.mainW >= 260.0f);                               // the bottom panel: nothing is cut
+            const ListRowFit side = FitListRow(162.0f, 18.0f, true, 260.0f, 96.0f, 16.0f, 1.0f);
+            CHECK(side.right == 1 && side.mainW >= 100.0f);                               // the sidebar: the message keeps the row, the line number alone at the right
+            const ListRowFit sideOld = FitListRow(162.0f, 18.0f, true, 260.0f, 16.0f, 16.0f, 1.0f);
+            CHECK(sideOld.right == 2 && sideOld.mainW >= 100.0f);                         // a problem of the shown file: its line number
+            // "warning line 12: " took about 110 px of that row before; now the message has all but the mark and the number
+            CHECK(sideOld.mainW > 162.0f - 60.0f);
+            CHECK(FitListRow(30.0f, 18.0f, true, 260.0f, 96.0f, 16.0f, 1.0f).right == 0); // too narrow for a place: the tooltip has it
+            CHECK(FitListRow(std::nanf(""), 18.0f, true, 10.0f, 10.0f, 10.0f, 1.0f).mainW == 0.0f);
+        }
+
+        // ---- a narrow list of places in several files names each file once, above its rows ----
+        CHECK(ListGroupsByFile(136.0f, 1.0f) && ListGroupsByFile(226.0f, 1.0f) && !ListGroupsByFile(320.0f, 1.0f) && !ListGroupsByFile(884.0f, 1.0f));
+        CHECK(ListGroupsByFile(400.0f, 1.5f) && !ListGroupsByFile(480.0f, 1.5f) && !ListGroupsByFile(std::nanf(""), 1.0f));
+        // ---- a Local History row keeps the hour in a narrow list ----
+        CHECK(HistoryRowText("2025-11-24 16:31:02", "saved", 400.0f, w75) == "2025-11-24 16:31:02  saved");
+        CHECK(HistoryRowText("2025-11-24 16:31:02", "saved", 150.0f, w75) == "11-24 16:31  saved");
+        CHECK(HistoryRowText("2025-11-24 16:31:02", "saved", 100.0f, w75) == "11-24 16:31" && HistoryRowText("2025-11-24 16:31:02", "", 100.0f, w75) == "11-24 16:31");
+        CHECK(HistoryRowText("", "saved", 10.0f, w75) == "  saved" && HistoryRowText("16:31", "", 10.0f, w75) == "16:31");   // not a full time: as it is
+
+        // ---- the Outline page's sizes follow the text line ----
+        const OutlineRowFit o100 = FitOutlineRow(18.0f), o150 = FitOutlineRow(27.0f);
+        CHECK(o100.box == 14.0f && o100.pad == 4.0f && o100.memberIndent == 14.0f && o100.nameX == 20.0f && o100.numberPad == 8.0f);   // the old numbers
+        CHECK(FitOutlineRow(19.0f).box == 14.0f && FitOutlineRow(0.0f).box == 14.0f && FitOutlineRow(std::nanf("")).box == 14.0f);
+        CHECK(o150.box >= 20.0f && o150.box <= 27.0f && o150.nameX > o150.box + 4.0f && o150.memberIndent == o150.box);   // 150%: a box the letter fits in, the name clear of it
+        CHECK(OutlineNameRoom(o100, 162.0f, 24.0f, 8.0f) == 162.0f - 24.0f - 8.0f - 16.0f);   // the name ends 8 px before the number
+        CHECK(OutlineNameRoom(o100, 20.0f, 24.0f, 8.0f) == 0.0f);
+
+        // ---- a name in the Files tree is fitted to its row ----
+        // a row 82 px wide in a sidebar at its narrowest: the name starts 6 + 24 px in; while the list does not scroll it may run
+        // 15 px past the row (the room kept for the scroll bar), so "Enemy.lua" (64 px) shows whole as it did; while it scrolls,
+        // 4 px, and the name is cut
+        CHECK(TreeNameRoom(82.0f, 24.0f, 6.0f, 15.0f) == 67.0f && TreeNameRoom(82.0f, 24.0f, 6.0f, 4.0f) == 56.0f);
+        CHECK(TreeNameRoom(10.0f, 24.0f, 6.0f, 4.0f) == 0.0f && TreeNameRoom(std::nanf(""), 24.0f, 6.0f, 4.0f) == 0.0f && TreeNameRoom(82.0f, 24.0f, 6.0f, -9.0f) == 52.0f);
+        CHECK(TidyCutName("Enemy....") == "Enemy..." && TidyCutName("Player.o...") == "Player.o..." && TidyCutName("...") == "..." && TidyCutName("") == "");
+
+        // ---- "is that file there?" is asked from the disk when the name changes, not on every frame ----
+        AskOnce once;
+        int asked = 0;
+        auto ask = [&](const std::string& k) { ++asked; return k == "Assets/Scripts/Player.okay"; };
+        for (int frame = 0; frame < 120; ++frame) CHECK(!once.Get("Assets/Scripts/NewScript.okay", ask));
+        CHECK(asked == 1);                                           // 120 frames with the box open: one look at the disk (it was 240)
+        CHECK(once.Get("Assets/Scripts/Player.okay", ask) && once.Get("Assets/Scripts/Player.okay", ask) && asked == 2);   // the name changed
+        CHECK(!once.Get("Assets/Scripts/Player.lua", ask) && asked == 3);                                                  // the language changed
+        once.Forget();                                               // the box was opened again
+        CHECK(!once.Get("Assets/Scripts/Player.lua", ask) && asked == 4);
+    }
+    {   // Two fixes after the group 3 pictures: the Output panel wraps long lines (it cut them at its edge, "...or put oka"), and the
+        // status line after Check All Scripts says one of each in the singular (it said "1 warnings").
+        using namespace okayscriptide;
+        auto w = [](const std::string& t) { return 10.0f * (float)t.size(); };   // 10 px a letter
+        auto joined = [](const std::vector<std::string>& v) { std::string o; for (const auto& p : v) o += p; return o; };
+        CHECK(BreakOutputLine("hello", 100.0f, w) == std::vector<std::string>{"hello"});            // it fits: one row, as before
+        CHECK(BreakOutputLine("", 100.0f, w) == std::vector<std::string>{""});                      // an empty line keeps its row
+        const std::string msg = "error: no compiler found, install it or put okayscript on the PATH";
+        const std::vector<std::string> rows = BreakOutputLine(msg, 200.0f, w);
+        CHECK(rows.size() > 1);
+        bool fit = true; for (const auto& r : rows) fit = fit && w(r) <= 200.0f;
+        CHECK(fit);                                                                                   // no row runs past the list
+        CHECK(rows.front() == "error: no compiler" && rows.back() == "the PATH");                   // broken at spaces
+        std::string back; for (std::size_t i = 0; i < rows.size(); ++i) back += (i ? " " : "") + rows[i];
+        CHECK(back == msg);                                                                           // every character kept (the break spaces go)
+        CHECK(BreakOutputLine("    indented line", 120.0f, w) == (std::vector<std::string>{"    indented", "line"}));   // the indent stays
+        const std::vector<std::string> path = BreakOutputLine("/home/user/Assets/Scripts/Player.okay:12", 100.0f, w);  // no space in it
+        CHECK(path.size() == 4 && joined(path) == "/home/user/Assets/Scripts/Player.okay:12" && path[0].size() == 10);
+        const std::vector<std::string> utf = BreakOutputLine("\xc3\xa9\xc3\xa9\xc3\xa9", 25.0f, w);   // "eee" with accents: 2 bytes a letter
+        CHECK(utf.size() == 3 && utf[0] == "\xc3\xa9");                                                   // a letter is never cut in half
+        CHECK(BreakOutputLine("abc", 0.0f, w).size() == 3 && BreakOutputLine("abc", std::nanf(""), w).size() == 3);   // no room: one letter a row, and it ends
+
+        CHECK(CheckAllNotice(3, 2, 1, 2) == "Checked 3 scripts: 2 errors, 1 warning in 2 files");
+        CHECK(CheckAllNotice(1, 1, 0, 1) == "Checked 1 script: 1 error, 0 warnings in 1 file");
+        CHECK(CheckAllNotice(0, 0, 0, 0) == "Checked 0 scripts: 0 errors, 0 warnings in 0 files");
+    }
     TEST_MAIN_RESULT();
 }

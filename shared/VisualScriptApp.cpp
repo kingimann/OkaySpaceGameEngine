@@ -476,14 +476,22 @@ void VisualScriptApp::Impl::drawTabs(float X, float Y, float W, float h, bool mo
         vsed::State();   // there is always one tab
         std::vector<std::string> labels;
         for (const auto& t : ses.tabs) labels.push_back((t->g.dirty ? "* " : "") + vsed::VsTabTitle(*t));
-        const okayuiapp::TabStripResult r = okayuiapp::DrawTabStrip(X, Y, W, h, labels, ses.active, modal, Fit, 60.0f);
+        std::vector<std::string> tips;   // under the pointer: the graph file's whole path (a title cut short, two files of one name)
+        for (const auto& t : ses.tabs) tips.push_back(t->g.path);
+        static int s_firstShown = 0;     // where the run of drawn tabs starts when they do not all fit (one tab list: vsed::Session)
+        const float plusW = px(26.0f);   // the "+" after the tabs
+        okayuiapp::TabStripMore more;
+        more.tips = &tips; more.firstShown = &s_firstShown; more.scale = uiScale;
+        const okayuiapp::TabStripResult r = okayuiapp::DrawTabStrip(X, Y, W, h, labels, ses.active, modal, Fit, plusW + px(4.0f), more);
         if (r.clicked >= 0) ses.active = r.clicked;
         if (r.menu >= 0) { tabMenu = r.menu; const UI::Vec2 mp = UI::GetMousePos(); popX = mp.x; popY = mp.y; }
         const UI::Vec2 m = UI::GetMousePos();
         const float lh = UI::GetTextLineHeight(), x = r.endX;
         // "+": a new graph
-        const bool overPlus = m.x >= x && m.x < x + 26 && m.y >= Y && m.y < Y + h;
-        dl->AddText(UI::Vec2(x + 8, Y + (h - lh) * 0.5f + 1), overPlus ? kText : kDim, "+");
+        const bool overPlus = m.x >= x && m.x < x + plusW && m.y >= Y && m.y < Y + h;
+        if (overPlus) dl->AddRectFilled(UI::Vec2(x, Y + 3), UI::Vec2(x + plusW, Y + h), kHover, 4.0f);   // it is a button: show it
+        dl->AddText(UI::Vec2(x + px(8.0f), Y + (h - lh) * 0.5f + 1), overPlus ? kText : kDim, "+");
+        if (overPlus && !modal) UI::SetTooltip("New graph (Ctrl+N)");
         if (overPlus && !modal && UI::IsMouseClicked(0)) vsed::NewGraph(true);
         if (r.close >= 0) requestClose(r.close);
     }

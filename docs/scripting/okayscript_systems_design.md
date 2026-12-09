@@ -9927,6 +9927,13 @@ tests keep it so: `bad/float_literal_right_*`.
   and again at run time, a hash step. The same output with `--release` and `--no-opt` on linux-x64 and with
   `--release` in the simulator and the stand-ins. Five refusal tests. The run test was written before the code but
   first run after it (one build for 116.6 and 116.7, the build queue being long), so it was not seen failing.
+- **A second run test, added when the work was checked (2026-12-09):** `run/bit_functions_mixed`, the paths the
+  first one leaves out: rotates by a count written in the program on run-time values (the x86-64 `rol`/`ror`
+  immediate forms, 31 of them over all eight types), the overflow tests with one side written in the program (the
+  `imul` immediate form, powers of two), eight values alive across each bit function, a loop with invariant and
+  changing operands, the functions on `T: math.Integer`, and the bit assignments of 116.1 with them. 95 lines
+  against exact integers from a script outside the repository. It passed when first run (it found no bug), in the
+  debug build, `--release` and `--no-opt`, on linux-x64, the simulator and the stand-ins.
 - **Written from** the definitions of the operations, the Intel SDM vol. 2 and the Arm ARM instruction pages named
   above, and the parallel bit count as a general method (Warren, "Hacker's Delight", chapter 5; no code taken).
 - **Possible IP conflicts for 116 as a whole:** none found. No data tables, no other project's code or names.

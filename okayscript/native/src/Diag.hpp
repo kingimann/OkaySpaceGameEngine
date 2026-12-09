@@ -1,9 +1,13 @@
 #pragma once
 // Compile errors of the native compiler (design note section 4.3): a code, a line, a column and a short plain message.
-// The first error stops the compile; the driver prints it as "file:line:col: error CODE: message" with the source line
-// and a caret under the column. Our own code.
+// The driver prints each as "file:line:col: error CODE: message" with the source line and a caret under the column.
+// Since design note 117 one run reports every independent mistake it can (the parser goes on at the next top-level
+// declaration, the checker at the next statement or function), up to kMaxErrorsShown, and the warnings (Warn.hpp,
+// OS3xxx). Inside the parser and the checker a mistake is still a thrown CompileError; the places that go on catch it.
+// Our own code.
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace okayscript {
 namespace native {
@@ -69,6 +73,13 @@ struct CompileError : std::runtime_error {
     int line = 0;
     int col = 0;
     int file = -1;  // index into Program::files when the checker knows it; -1: the file being parsed
+    // Design note 117. `silent`: not a mistake of its own, only the end of work on something that depends on an
+    // earlier, reported mistake (a variable whose declaration failed): never printed. `note`: a second line for the
+    // report ("did you mean `count`?"); `fix`: the word that would replace the word `fixOf` on that line.
+    bool silent = false;
+    std::string note;
+    std::string fix;
+    std::string fixOf;
     CompileError(std::string c, int ln, int cl, const std::string& msg)
         : std::runtime_error(msg), code(std::move(c)), line(ln), col(cl) {}
 };
@@ -76,6 +87,40 @@ struct CompileError : std::runtime_error {
 [[noreturn]] inline void Fail(const char* code, int line, int col, const std::string& msg) {
     throw CompileError(code, line, col, msg);
 }
+
+// One reported mistake or warning of a run (design note 117), in the form the driver and the language server print.
+struct Diagnostic {
+    std::string code;
+    int file = 0;  // index into FrontendResult::files
+    int line = 0;
+    int col = 0;
+    std::string message;
+    bool warning = false;
+    std::string note;  // a second line ("did you mean `count`?"), or empty
+    std::string fix;   // the word that would replace the word `fixOf` on that line (the one nearest the column), or empty
+    std::string fixOf;
+};
+inline Diagnostic ToDiagnostic(const CompileError& e, int file) {
+    Diagnostic d;
+    d.code = e.code;
+    d.file = e.file >= 0 ? e.file : file;
+    d.line = e.line;
+    d.col = e.col;
+    d.message = e.what();
+    d.note = e.note;
+    d.fix = e.fix;
+    d.fixOf = e.fixOf;
+    return d;
+}
+// The most mistakes one run prints; the rest are counted ("... and N more").
+constexpr int kMaxErrorsShown = 20;
+// The most the parser and the checker collect before they stop looking.
+constexpr int kMaxErrorsKept = 100;
+
+// "Did you mean" (design note 117): the one name of `names` that is clearly the closest to `word`, or "". Close: an
+// edit distance (letters added, removed, changed, or two neighbours swapped) of at most 1 for a word of up to 4
+// letters, 2 up to 8, else 3; or the same word in other capitals. Clearly: no second name as close.
+std::string ClosestName(const std::string& word, const std::vector<std::string>& names);
 
 }  // namespace native
 }  // namespace okayscript

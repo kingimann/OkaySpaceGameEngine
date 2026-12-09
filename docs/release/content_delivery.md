@@ -146,7 +146,8 @@ visible (`shared/GameContentValidators.hpp`, used by the player):
 
 * `.okayvs`: first a shape check (the graph loader quietly ignores lines it does not know, so garbage would parse as an empty
   graph): every line must be blank, a `#` comment, or start with a directive the loader knows (`node exec data entry default var
-  struct decl pos comment`), and there must be at least one `node`. Then `okay::vs::ValidateGraphText`, the checker the editor and
+  struct decl`, and the lines only an editor reads: `pos comment knot format ids section own`; the list is the parser's own,
+  `okay::vs::IsGraphLineKind`), and there must be at least one `node`. A `nodelib` line (a custom-node script) is refused. Then `okay::vs::ValidateGraphText`, the checker the editor and
   Project diagnostics use. Any error (severity 0: unknown node type, a wire to a missing node, parse failures) refuses the file
   and the **whole update**; warnings are allowed.
 * `.okayscript`: `okay::OkayScriptVM::Validate` (parse and syntax check; nothing runs).

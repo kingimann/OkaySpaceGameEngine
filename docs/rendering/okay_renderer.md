@@ -232,8 +232,38 @@ API (a software fallback fails), a scene has an error, or a picture is not "same
 and Direct3D 12 (continue-on-error until it has been seen green). It runs with the full suite (nightly, on main, any
 manual run) and alone on a branch: a manual run of CI with `pr_check_only` and `okayrenderer_warp` runs only the
 cross-compile and this job, so a renderer branch is checked on Direct3D before it merges. Not on pull requests (they run
-the cross-compile only, CLAUDE.md rule 6). **The job has never run** (no Windows here): everything Direct3D is unverified
-until it does.
+the cross-compile only, CLAUDE.md rule 6). The job has run (Direct3D 11: every check passes since run 47703580759).
+
+**Direct3D 12 on WARP.** The Direct3D 12 steps ("not required yet": `continue-on-error`, so a failure leaves the job
+green; they also write a warning, the failed checks into the run's summary page, and upload the test's log with the bench
+pictures) first ran in run 48188614179 (2026-12-09, branch `claude/okayrenderer-r6`). bgfx's Direct3D 12 renderer is in
+the MinGW build (`BGFX_CONFIG_RENDERER_DIRECT3D12=1`, the headers from `bgfx/3rdparty/directx-headers`) and started on
+WARP (`renderer Direct3D 12, pci 1414:008c (WARP), depth 0..1, origin top-left`). Result: `test_okay_renderer_gl`
+567 checks, **13 failures**; the bench **6 of 9 pictures DIFFERENT** (simple, shadows, terrain, water, particles, post;
+many_objects, many_lights and sky_fog close). What failed looks like one kind: light missing where a shadow map is read
+outside its first tile (a red point lamp lit nothing; a point lamp's soft shadow had no edge; no lamp glow in the fog;
+the sun's shadow in the second cascade and beyond covered everything, so sunlit floors came out at the ambient level;
+the probes baked on the GPU and the ray-traced picture compared against those shadow maps differed).
+
+The cause found by reading bgfx (not yet confirmed by a run): the shadow atlases are drawn by views that each cover the
+whole atlas with a scissor on their tile, and the first view clears the atlas once (`ViewDesc`: "the clear still covers
+the whole view rectangle"). bgfx's Direct3D 11, OpenGL and Metal renderers clear the view's rectangle; its Direct3D 12
+and Vulkan renderers clear the rectangle cut by the view's scissor (`renderer_d3d12.cpp` / `renderer_vk.cpp`:
+`clearRect.setIntersect(clippedRect, viewScissorRect)`). So on Direct3D 12 only the first tile was ever cleared; the
+other tiles kept the depth a new texture starts with (the log fits 0: nothing passes the depth test, everything
+reads as in shadow). The fix is in our backend, not the fork (`BgfxDevice::SetView`): a view that both clears and has a scissor
+gets no view scissor, and each of its draws carries the rectangle instead (`bgfx::setScissor`, one entry of bgfx's
+per-frame rectangle table per view), the same way on every backend. **Unverified**: not compiled or run here (two other
+builds were using the machine); OpenGL and Direct3D 11 take the same new path, so their required tests check the
+mechanism, and the next WARP run shows what is left on Direct3D 12. Vulkan had the same fault and has never run.
+
+Read for other Direct3D 12 differences, nothing changed: the tests and the bench pick the backend from
+`OKAY_RENDERER_TEST_BACKEND` / `OKAY_RENDERER` and `check_backend.py --expect "Direct3D 12"` matches the device name the
+run printed; the shader container already carries what bgfx's Direct3D 12 reads (the raw-buffer masks, the samplers'
+dimensions); read-back, the origin and the depth range come from bgfx's caps and were right in the log. One thing to
+watch if failures remain: bgfx's Direct3D 12 moves a buffer between "written by compute" and "read by a draw" only the
+first time a set of bindings is used in a frame (its bindings are shared between draws with the same set), so a buffer
+written by compute again later in the frame and read through the same set would be read in the wrong state.
 
 **Part 2: the shadow compare sampler.** The sun's cascades and the local shadow tiles were read four depths per tap
 (12 Poisson taps and the 6-tap blocker ring), compared in the program and blended: the GL renderer's filtered depth
@@ -1808,7 +1838,7 @@ In this order, each behind a switch that is off until it matches the pictures, t
 | Item | Old path that has it | State |
 |---|---|---|
 | Presenting without a CPU read-back in the editor and player | GL (shared context), D3D11 (shared texture) | **partly.** Window swap chains work (bench, Linux / GL). The Direct3D 11 painter path is written and MinGW-compiled but a **trial behind `OKAY_RENDERER_DIRECT=1`, never run**. On Linux the editor and player still read back (EGL vs GLX, above) |
-| Direct3D 11 / 12, Vulkan, Metal | - | compiled (D3D with MinGW), never run here |
+| Direct3D 11 / 12, Vulkan, Metal | - | Direct3D 11: passes on WARP in CI. Direct3D 12: first WARP run failed 13 of 567 pixel checks and 6 of 9 bench pictures (shadow atlas tiles never cleared; a fix is written, not yet run: "Direct3D 12 on WARP"). Vulkan, Metal: compiled or written only, never run |
 | Speed | - | on Mesa llvmpipe (a CPU rasterizer): against the stored baseline at least the old GL renderer on 7 of 9 scenes, in a paired run on 3 of 9 (the machine's noise is larger than the difference; table below). Parity not shown; not measured on a GPU. Stage 4 part 2 made the shadow filter one hardware compare per tap (1.1-1.3x fps on the shadowed scenes here); part 3 (depth without stencil, one clear per shadow atlas, animated meshes): on par or ahead on 6 of 9 scenes in paired runs, behind on water (about 20 %), particles (about 10 %), sky_fog (about 7 %) |
 | Known, for later: clustered lighting's speed | - | on by default (owner, 2026-12-06: features first, speed after). On llvmpipe, paired bench runs (load 7-10, noisy): simple about 15 against 19 fps, shadows about 9 against 12.5 fps (the cluster pass costs about 20 % here: 3,456 invocations on the CPU); many_lights 10.5 against 16 fps while shading all 65 lights instead of 16. `OKAY_RENDERER_CLUSTERS=0` gives the fixed list to compare. Not measured on a GPU (stage 6, piece 2) |
 | Known, for later: ray tracing's speed | - | on by default (owner: features first, speed after). On llvmpipe: 31.9 against 42.3 ms at 160 x 120 (no cascades to draw), about 200-270 against 70-95 ms at 960 x 540 (rays per pixel in a fragment program); the bench scenes 0.5-1.2x the fps (the trace passes draw every item one by one, no instancing yet). `OKAY_RAYTRACING=0` gives the shadow maps. Not measured on a GPU ("Ray tracing") |
@@ -1903,7 +1933,7 @@ programs; both a present path instead of read-back.
 | Physical sky (atmosphere, clouds) | `okay_renderer`: transmittance against the hand-worked closed form (ground and 50 km), the tables' mapping both ways, the sun redder near the horizon, the single-scattering sunset; the weather map covers exactly the asked fraction, the shape volume tiles. `okay_renderer_gl`: the GPU transmittance table against the closed form and the CPU integral (largest difference 0.004), multiple scattering, a redder sunset horizon, cloud cover 0.3 / 0.6 -> 0.296 / 0.593 of the ground shaded, the floor darker under clouds (203.5 -> 162.6), aerial perspective in the fog, the switch back. `math_geometry`: NoiseField's period | headless; Linux with Xvfb |
 | Screen effects (part 6) | `okay_renderer` (Noop): Halton values, the jitter cycle and its mean, `JitterMatrix`, `ParseAntiAliasing`, TAA and SSR passes counted, one sample with TAA. `okay_renderer_gl`: a still box with TAA against a 16-sample reference (edge pixels 67.9 -> 23.2 mean error), a box moving 1.5 pixels a frame leaves no background pixel brighter than 24 behind it, a mirror floor shows the red cube (200 redness), half-rough fainter (50), rough none (0). `okr_shaders*`: motion, taa, ssr in every target | headless; Linux with Xvfb |
 | Shadows: soft by distance, contact, stable, cached | `okay_renderer_gl`: the sun's and a point light's edge width against the penumbra formula at two or three gaps, a contact shadow behind a cube the cascades leave out, a one-pixel camera move giving the same picture moved, the cache drawing 0 views when still and only the moved box's views (the +X face, not the -X) with the same picture as all drawn. `okay_renderer`: the soft-shadow maths (`ShadowMath.hpp`). `display_settings`: the three switches. `okr_shaders*`: lit and gtao in every target | Linux with Xvfb; headless |
-| OkayRenderer on Windows (WARP), CI | `test_okay_renderer`, `test_okay_renderer_gl` and `check_backend.py` on Direct3D 11 (required) and 12 (not yet) with WARP | Windows runner; never run yet |
+| OkayRenderer on Windows (WARP), CI | `test_okay_renderer`, `test_okay_renderer_gl` and `check_backend.py` on Direct3D 11 (required) and 12 (not required yet) with WARP | Windows runner; Direct3D 11 green; Direct3D 12 ran once (48188614179): 13 of 567 checks and 6 of 9 pictures failed, fix not yet run |
 
 ## Benchmark against the old OpenGL renderer (2026-12-05, stage 3, this machine)
 

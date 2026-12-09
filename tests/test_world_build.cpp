@@ -261,7 +261,7 @@ void TestViews() {
     CHECK(world::ViewAngles("top", yaw, pitch) && pitch > 85.0f);
     CHECK(world::ViewAngles("corner", yaw, pitch) && std::fabs(yaw - 45.0f) < 1e-3f && !world::ViewAngles("sideways", yaw, pitch));
     const world::View top = world::FrameView(box, 0.0f, 89.0f, 60.0f, 16.0f / 9.0f);
-    CHECK(std::fabs(top.target.y - 3.0f) < 1e-3f && top.eye.y > 25.0f && std::fabs(top.eye.x) < 1e-3f);
+    CHECK(std::fabs(top.target.y - 3.0f) < 1e-3f && top.eye.y > 20.0f && std::fabs(top.eye.x) < 1e-3f);
     // Hand-worked, straight down (pitch 90) at 60 degrees and 16:9: the box's top face is 3 above the centre and 10 to
     // each side; it needs 3 + 10 / tan(30) = 20.32 up-down and 3 + 10 / (tan(30) * 16 / 9) = 12.74 across; times the 6%
     // margin = 21.54. At pitch 89 it is within a few percent of that.

@@ -90,6 +90,11 @@ std::string KindOf(const GameObject& go) {
     return "Empty";
 }
 
+/// Lights, cameras and empty objects: a place, no size.
+bool KindHasNoSize(const GameObject& go) {
+    return !go.GetComponent<MeshRenderer>() && !go.GetComponent<Terrain>() && !go.GetComponent<Water>() && !go.GetComponent<Foliage>();
+}
+
 void GrowByColliders(const GameObject& go, Bounds& b) {
     if (!go.active) return;
     for (const auto& c : go.Components()) {
@@ -144,14 +149,16 @@ std::vector<GameObject*> Things(Scene& scene, const GameObject* under) {
     return out;
 }
 
-/// The ground an object with this box rests on (or should): the first surface below its top; when there is none (it
-/// is buried: every surface is above it), the highest surface over it. Looking only from high above would take a roof
+/// The ground an object with this box rests on (or should): the first surface below its middle; when there is none
+/// (it is buried: every surface is above that), the highest surface over it. Looking only from high above would take a roof
 /// for the ground of the chair under it.
 GroundHit GroundFor(Scene& scene, GameObject& go, const Bounds& box) {
     const Vec3 p = go.transform ? go.transform->Position() : Vec3{0, 0, 0};
     const float x = box.IsEmpty() ? p.x : box.center.x, z = box.IsEmpty() ? p.z : box.center.z;
-    const float top = box.IsEmpty() ? p.y : box.Max().y;
-    GroundHit g = GroundAt(scene, x, z, &go, top + 0.05f);
+    // From its middle, not its top: a thing standing inside another one (two barrels in one place) would take the
+    // other's top for its ground and be "fixed" onto it.
+    const float mid = box.IsEmpty() ? p.y : box.center.y;
+    GroundHit g = GroundAt(scene, x, z, &go, mid);
     if (!g.hit) g = GroundAt(scene, x, z, &go);
     return g;
 }
@@ -228,6 +235,7 @@ ListResult ListObjects(Scene& scene, const ListFilter& f) {
     if (!f.under.empty() && !under) return out;
     const std::string wantKind = str::LowerAscii(f.kind);
     const Bounds region = f.useBox ? Bounds::FromMinMax(f.boxMin, f.boxMax) : Bounds();
+    Bounds points;
     for (const auto& up : scene.Objects()) {
         GameObject* g = up.get();
         if (!Live(g)) continue;
@@ -245,13 +253,17 @@ ListResult ListObjects(Scene& scene, const ListFilter& f) {
         const bool onPage = out.total > f.offset && (f.limit == 0 || out.objects.size() < f.limit);
         // The box around every match: the real boxes of this page (each one reads its mesh), the positions of the rest.
         if (onPage && !f.useBox) box = ObjectBounds(*g);
+        // Things with a size make the box; a light high above or an empty object far away must not stretch it. Only a
+        // scene with nothing sized is framed by its objects' positions.
         if (!box.IsEmpty()) out.box.Encapsulate(box);
-        else if (g->transform) out.box.Encapsulate(g->transform->Position());
+        else if (g->transform && KindHasNoSize(*g)) points.Encapsulate(g->transform->Position());
+        else if (g->transform) out.box.Encapsulate(g->transform->Position());   // a sized thing off this page: its place stands for it
         if (onPage) {
             ObjectBrief o = Describe(*g);
             out.objects.push_back(std::move(o));
         }
     }
+    if (out.box.IsEmpty()) out.box = points;
     return out;
 }
 

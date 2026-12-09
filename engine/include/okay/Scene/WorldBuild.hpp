@@ -78,7 +78,7 @@ struct ListFilter {
 struct ListResult {
     std::vector<ObjectBrief> objects;
     std::size_t total = 0;      ///< how many matched before paging
-    Bounds box;                 ///< the box around every match (not only this page)
+    Bounds box;                 ///< the box around every match with a size (their positions when none has one)
 };
 /// The scene's objects (not destroyed, not transient), in scene order.
 ListResult ListObjects(Scene& scene, const ListFilter& filter = {});
@@ -138,7 +138,7 @@ PlaceResult Place(Scene& scene, const std::vector<PlaceItem>& items);
 /// fitted box collider, at the origin. Null when Mesh::FromName does not know `mesh`.
 GameObject* MakeShape(Scene& scene, const std::string& mesh, const std::string& name, bool collider = true);
 /// Move `go` straight up or down so the lowest point of its box rests on the ground under its centre (plus `lift`): the
-/// first surface below its top (a chair under a roof stays on the floor), or the surface above it when it is buried.
+/// first surface below its middle (a chair under a roof stays on the floor), or the surface above it when it is buried.
 /// False when there is no ground there or it has no transform.
 bool SnapToGround(Scene& scene, GameObject& go, float lift = 0.0f);
 

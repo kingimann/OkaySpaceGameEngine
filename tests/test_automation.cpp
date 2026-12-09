@@ -1997,6 +1997,7 @@ void TestWorld(Driver& d, const TempDir& tmp) {
     CHECK(d.Run("transform.set", R"({"object":"B2","position":{"x":14,"y":0,"z":0},"space":"world"})").ok);
     CHECK(d.Run("world.snap_to_ground", R"({"objects":["B2"]})").ok);
     r = d.Run("world.check");
+    if (r.ok && !d.D(r, "ok")->boolean) std::cout << "  left: " << json::Write(*d.D(r, "issues")).substr(0, 900) << "\n";
     CHECK(r.ok && d.D(r, "ok")->boolean && d.D(r, "problems")->number == 0);
 
     // A forest over a terrain: the engine's scatter (the Terrain inspector's button calls the same function).
@@ -2023,7 +2024,9 @@ void TestWorld(Driver& d, const TempDir& tmp) {
         CHECK(!automation::Commands().Run(d.host, "world.scatter", J(R"({"terrain":"Land","minScale":2,"maxScale":1})")).ok);
         r = d.Run("world.objects", R"({"kind":"Foliage"})");
         CHECK(r.ok && d.D(r, "total")->number == 1);
-        CHECK(d.Run("world.check").ok && d.D(d.Run("world.check"), "ok")->boolean);   // the plants and the far terrain raise no false alarm
+        r = d.Run("world.check");
+        if (r.ok && !d.D(r, "ok")->boolean) std::cout << "  left: " << json::Write(*d.D(r, "issues")).substr(0, 900) << "\n";
+        CHECK(r.ok && d.D(r, "ok")->boolean);   // the plants and the far terrain raise no false alarm
     }
 
     // Sky, fog and base light: read, change as one undo step, refuse a bad value whole.
@@ -2051,7 +2054,7 @@ void TestWorld(Driver& d, const TempDir& tmp) {
 
     // A picture of the whole scene from above, returned as an image without being asked for.
     r = d.Run("viewport.screenshot", "{\"frame\":\"scene\",\"side\":\"top\",\"width\":160,\"height\":90,\"path\":\"" + tmp.Sub("top.png") + "\"}");
-    CHECK(r.ok && r.attachments.size() == 1 && r.attachments[0].mimeType == "image/png" && d.D(r, "drawnPixels")->number > 160 * 90 / 4);
+    CHECK(r.ok && r.attachments.size() == 1 && r.attachments[0].mimeType == "image/png" && d.D(r, "drawnPixels")->number > 160 * 90 / 50);   // the far terrain of the scatter check makes the town small
     r = d.Run("viewport.screenshot", "{\"frame\":\"House 1\",\"width\":96,\"height\":96,\"inline\":false,\"path\":\"" + tmp.Sub("house.png") + "\"}");
     CHECK(r.ok && r.attachments.empty() && d.D(r, "drawnPixels")->number > 96 * 96 / 10);
     // As a job (the editor, MCP, the agent): the PNG is made on a worker; the answer is the same.

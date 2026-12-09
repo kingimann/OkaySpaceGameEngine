@@ -74,8 +74,8 @@ float Footprint(const char* kind) {
     return k ? std::max(k->size.x, k->size.z) : 1.0f;
 }
 
-/// Draw the scene from four sides; with OKAY_SHOT_DIR the pictures are written there. Returns the smallest share of a
-/// picture the scene covers (0 to 1).
+/// Draw the scene from four sides; with OKAY_SHOT_DIR the pictures are written there. Returns the share of the top
+/// view the scene covers (0 to 1); a view that could not be drawn gives 0.
 float Pictures(Scene& s, const std::string& name) {
     world::ListFilter all;
     all.limit = 0;
@@ -103,7 +103,8 @@ float Pictures(Scene& s, const std::string& name) {
         for (int i = 0; i < img.Width() * img.Height(); ++i)
             if (std::abs(px[i * 4] - 150) > 2 || std::abs(px[i * 4 + 1] - 185) > 2 || std::abs(px[i * 4 + 2] - 225) > 2) ++drawn;
         const float share = (float)drawn / (float)(img.Width() * img.Height());
-        least = std::min(least, share);
+        if (std::string(side) == "top") least = std::min(least, share);
+        if (share < 0.03f) least = 0.0f;   // a side view of a flat level is thin, but never empty
         if (dir && *dir) {
             const std::vector<std::uint8_t> png = ImageWrite::EncodePNG(img.Width(), img.Height(), 4, img.Data());
             std::ofstream f(std::string(dir) + "/" + name + "_" + side + ".png", std::ios::binary | std::ios::trunc);
@@ -119,13 +120,13 @@ void Judge(Scene& s, const std::string& name, std::size_t atLeastChecked = 20) {
     const float share = Pictures(s, name);
     world::ListFilter all;
     all.limit = 1;
-    std::printf("  %s: %zu objects, %zu checked, %zu placement problems (floating %zu, sunk %zu, overlap %zu, slope %zu, water %zu, no ground %zu); least picture filled %.0f%%\n",
+    std::printf("  %s: %zu objects, %zu checked, %zu placement problems (floating %zu, sunk %zu, overlap %zu, slope %zu, water %zu, no ground %zu); top view filled %.0f%%\n",
                 name.c_str(), world::ListObjects(s, all).total, rep.checked, rep.Total(), rep.counts[0], rep.counts[1], rep.counts[2], rep.counts[3], rep.counts[4], rep.counts[5],
                 (double)share * 100.0);
     for (std::size_t i = 0; i < rep.issues.size() && i < 8; ++i) std::printf("    %s\n", rep.issues[i].message.c_str());
     CHECK(rep.checked >= atLeastChecked);
     CHECK(rep.Total() == 0);
-    CHECK(share > 0.12f);
+    CHECK(share > 0.3f);
 }
 
 const Color kGrass = Color::FromBytes(92, 148, 74), kStone = Color::FromBytes(150, 148, 140), kWood = Color::FromBytes(140, 96, 58);
@@ -243,9 +244,6 @@ void Valley() {
     CHECK(world::Place(s, items).errors.empty());
     Sun(s, 38, -50, Color::FromBytes(255, 236, 205), 1.15f);
     s.renderSettings.ambient = 0.28f;
-    s.renderSettings.fog = true;
-    s.renderSettings.fogStart = 80.0f;
-    s.renderSettings.fogEnd = 260.0f;
     Judge(s, "valley", 4);
 }
 

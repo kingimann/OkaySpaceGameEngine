@@ -101,7 +101,7 @@ struct GroundHit {
 };
 /// The highest solid ground at (x, z): a ray straight down from `fromY` through the colliders and terrains, skipping
 /// `ignore` and what is below it. Surfaces steeper than 75 degrees (walls) are not ground.
-GroundHit GroundAt(Scene& scene, float x, float z, GameObject* ignore = nullptr, float fromY = 10000.0f);
+GroundHit GroundAt(Scene& scene, float x, float z, GameObject* ignore = nullptr, float fromY = 5000.0f);
 
 /// The gap between two objects' boxes in metres (0 when they touch or overlap; centre to centre when one has no size).
 float Distance(const GameObject& a, const GameObject& b);
@@ -137,7 +137,8 @@ PlaceResult Place(Scene& scene, const std::vector<PlaceItem>& items);
 /// One shape the way the editor's create menu makes it: an object named `name` with the mesh, the neutral grey and a
 /// fitted box collider, at the origin. Null when Mesh::FromName does not know `mesh`.
 GameObject* MakeShape(Scene& scene, const std::string& mesh, const std::string& name, bool collider = true);
-/// Move `go` straight up or down so the lowest point of its box rests on the ground under its centre (plus `lift`).
+/// Move `go` straight up or down so the lowest point of its box rests on the ground under its centre (plus `lift`): the
+/// first surface below its top (a chair under a roof stays on the floor), or the surface above it when it is buried.
 /// False when there is no ground there or it has no transform.
 bool SnapToGround(Scene& scene, GameObject& go, float lift = 0.0f);
 
@@ -179,7 +180,7 @@ struct Issue {
 };
 struct CheckOptions {
     float floatTolerance = 0.15f;   ///< higher above the ground than this is floating
-    float sinkTolerance = 0.25f;    ///< deeper than this (and more than a quarter of its height) is sunk
+    float sinkTolerance = 0.25f;    ///< deeper than this (and more than a quarter of its height, or a metre) is sunk
     float overlapTolerance = 0.20f; ///< boxes deeper inside each other than this (and a quarter of the smaller one) overlap
     float maxSlopeDegrees = 30.0f;  ///< structures on steeper ground are reported
     float farAway = 100000.0f;      ///< further from the origin than this is a mistake

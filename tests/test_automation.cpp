@@ -1943,8 +1943,8 @@ void TestWorld(Driver& d, const TempDir& tmp) {
     // A floor and a small town: 43 objects, ONE undo step (one at a time this was 43 steps and 43 scene comparisons).
     std::string items = R"({"kind":"cube","name":"Floor","position":[0,-0.5,0],"scale":[60,1,60],"color":"#4c8a3f"})";
     for (int i = 0; i < 40; ++i)
-        items += ",{\"kind\":\"mesh:" + std::string(i % 2 ? "Tree" : "Pine") + "\",\"name\":\"Tree " + std::to_string(i) + "\",\"position\":[" + std::to_string(-20 + i) +
-                 ",0,12],\"rotation\":[0," + std::to_string(i * 20) + ",0],\"scale\":1.2,\"color\":[0.2,0.5,0.2],\"onGround\":true}";
+        items += ",{\"kind\":\"mesh:" + std::string(i % 2 ? "Tree" : "Pine") + "\",\"name\":\"Tree " + std::to_string(i) + "\",\"position\":[" + std::to_string(-24 + i % 20 * 2.5) +
+                 ",0," + std::to_string(12 + i / 20 * 5) + "],\"rotation\":[0," + std::to_string(i * 20) + ",0],\"scale\":1.2,\"color\":[0.2,0.5,0.2],\"onGround\":true}";
     items += R"(,{"kind":"mesh:House","name":"House 1","position":[0,0,-8],"onGround":true,"color":"#b5651d"})";
     items += R"(,{"kind":"mesh:Nope","name":"Bad"})";
     Result r = d.Run("world.place", "{\"items\":[" + items + "],\"parent\":\"Town\"}");
@@ -1970,7 +1970,7 @@ void TestWorld(Driver& d, const TempDir& tmp) {
     CHECK(r.ok && d.D(r, "total")->number == 42 && d.D(r, "count")->number == 20 && d.D(r, "more")->boolean && d.D(r, "columns")->array.size() == 6);
     if (r.ok) {
         const Value& row = d.D(r, "rows")->array[1];
-        CHECK(row.array[0].string == "Town/Tree 0" && row.array[1].string == "Pine" && row.array[2].array[0].number == -20 && row.array[4].array[1].number > 1.0);
+        CHECK(row.array[0].string == "Town/Tree 0" && row.array[1].string == "Pine" && row.array[2].array[0].number == -24 && row.array[4].array[1].number > 1.0);
     }
     const std::size_t compact = json::Write(d.Run("world.objects", R"({"limit":500})").data).size();
     const std::size_t tree = json::Write(d.Run("scene.hierarchy", R"({"deep":true})").data).size();
@@ -2057,7 +2057,7 @@ void TestWorld(Driver& d, const TempDir& tmp) {
     // As a job (the editor, MCP, the agent): the PNG is made on a worker; the answer is the same.
     automation::RunOptions bg;
     bg.background = true;
-    r = automation::Commands().Run(d.host, "viewport.screenshot", J("{\"frame\":\"scene\",\"width\":64,\"height\":64,\"path\":\"" + tmp.Sub("job.png") + "\"}"), bg);
+    r = automation::Commands().Run(d.host, "viewport.screenshot", J("{\"frame\":\"scene\",\"width\":400,\"height\":300,\"path\":\"" + tmp.Sub("job.png") + "\"}"), bg);
     CHECK(r.ok && !r.job.empty());
     if (!r.job.empty()) {
         const Result done = d.host.jobs().RunToEnd(d.host, r.job);

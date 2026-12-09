@@ -1047,7 +1047,9 @@ void AddViewport(Registry& r) {
                       path = (std::filesystem::temp_directory_path(ec) / ("okay_automation_shot_" + std::to_string(shot++ % 32 + 1) + ".png")).string();
                   }
                   const bool inlinePicture = c.Bool("inline", true);
-                  if (c.background()) return c.StartJob(std::make_unique<ShotEncodeJob>(std::move(img), path, inlinePicture, drawn));
+                  // A small picture is encoded in well under a millisecond: only a bigger one is worth a job.
+                  if (c.background() && (std::size_t)img.Width() * (std::size_t)img.Height() > 100000)
+                      return c.StartJob(std::make_unique<ShotEncodeJob>(std::move(img), path, inlinePicture, drawn));
                   return FinishShot(img, path, inlinePicture, drawn);
               }, {code::NotFound, code::Failed}));
 }

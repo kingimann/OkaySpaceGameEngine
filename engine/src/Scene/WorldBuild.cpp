@@ -109,7 +109,7 @@ void GrowByColliders(const GameObject& go, Bounds& b) {
 /// parent counts as one thing with its children when it draws or collides itself, or came from a prefab.
 bool IsOneThing(const GameObject& go) {
     if (!go.prefabSource.empty()) return true;
-    if (go.GetComponent<MeshRenderer>() || go.GetComponent<Terrain>() || go.GetComponent<Water>()) return true;
+    if (go.GetComponent<MeshRenderer>() || go.GetComponent<Terrain>() || go.GetComponent<Water>() || go.GetComponent<Foliage>()) return true;
     for (const auto& c : go.Components()) if (c && dynamic_cast<const Collider3D*>(c.get())) return true;
     return false;
 }
@@ -145,6 +145,18 @@ std::vector<GameObject*> Things(Scene& scene, const GameObject* under) {
         if (!inside) out.push_back(g);
     }
     return out;
+}
+
+/// The ground an object with this box rests on (or should): the first surface below its top; when there is none (it
+/// is buried: every surface is above it), the highest surface over it. Looking only from high above would take a roof
+/// for the ground of the chair under it.
+GroundHit GroundFor(Scene& scene, GameObject& go, const Bounds& box) {
+    const Vec3 p = go.transform ? go.transform->Position() : Vec3{0, 0, 0};
+    const float x = box.IsEmpty() ? p.x : box.center.x, z = box.IsEmpty() ? p.z : box.center.z;
+    const float top = box.IsEmpty() ? p.y : box.Max().y;
+    GroundHit g = GroundAt(scene, x, z, &go, top + 0.05f);
+    if (!g.hit) g = GroundAt(scene, x, z, &go);
+    return g;
 }
 
 std::string Num(float v, int places = 2) {
@@ -252,7 +264,7 @@ GroundHit GroundAt(Scene& scene, float x, float z, GameObject* ignore, float fro
     GroundHit out;
     if (!std::isfinite(x) || !std::isfinite(z) || !std::isfinite(fromY)) return out;
     Physics3D::IgnoreHierarchy own(ignore);
-    const float reach = 2.0f * std::fabs(fromY) + 1.0f;
+    const float reach = std::fabs(fromY) + 5000.0f;
     for (const RaycastHit3D& h : scene.physics3D().RaycastAll(scene, Vec3{x, fromY, z}, Vec3{0.0f, -1.0f, 0.0f}, reach, ignore, Physics3D::kAllLayers, false)) {
         if (!h.hit || !Finite(h.point)) continue;
         if (ignore && h.gameObject && IsUnder(*h.gameObject, *ignore)) continue;
@@ -360,7 +372,8 @@ bool SnapToGround(Scene& scene, GameObject& go, float lift) {
     const Vec3 p = go.transform->Position();
     const float cx = b.IsEmpty() ? p.x : b.center.x, cz = b.IsEmpty() ? p.z : b.center.z;
     const float bottom = b.IsEmpty() ? p.y : b.Min().y;
-    const GroundHit g = GroundAt(scene, cx, cz, &go);
+    (void)cx; (void)cz;
+    const GroundHit g = GroundFor(scene, go, b);
     if (!g.hit) return false;
     go.transform->SetPosition(Vec3{p.x, p.y + (g.height + lift - bottom), p.z});
     return true;
@@ -479,16 +492,20 @@ CheckReport Check(Scene& scene, const CheckOptions& opt) {
     CheckReport rep;
     const GameObject* under = opt.under.empty() ? nullptr : FindRef(scene, opt.under);
     if (!opt.under.empty() && !under) return rep;
-    struct Thing { GameObject* go; Bounds box; bool ground; bool structure; };
+    struct Thing { GameObject* go; Bounds box; Bounds core; bool ground; bool structure; };
     std::vector<Thing> things;
     for (GameObject* g : Things(scene, nullptr)) {
-        Thing t{g, ObjectBounds(*g), false, false};
+        Thing t{g, ObjectBounds(*g), Bounds(), false, false};
         if (t.box.IsEmpty()) continue;
+        t.core = t.box;
         const Vec3 size = t.box.Size();
         // The ground itself: a terrain, water, or anything wide and flat (a floor, a road) is stood on, not checked.
-        t.ground = g->GetComponent<Terrain>() || g->GetComponent<Water>() || (size.y < 0.6f && size.x + size.z > 6.0f) || (size.x > 40.0f && size.z > 40.0f);
+        t.ground = g->GetComponent<Terrain>() || g->GetComponent<Water>() || g->GetComponent<Foliage>() || (size.y < 0.6f && size.x + size.z > 6.0f) || (size.x > 40.0f && size.z > 40.0f);
         const std::string kind = KindOf(*g);
         for (const ShapeEntry& e : kStructures) if (kind == e.mesh) t.structure = true;
+        // A plant's box is its crown; crowns of neighbours may touch. What must not share a place is the trunk: the
+        // middle third of the box.
+        for (const ShapeEntry& e : kNature) if (kind == e.mesh) { t.core.extents.x *= 0.35f; t.core.extents.z *= 0.35f; }
         if (size.x * size.z > 12.0f && size.y > 2.0f) t.structure = true;   // anything house-sized
         things.push_back(t);
     }
@@ -507,14 +524,14 @@ CheckReport Check(Scene& scene, const CheckOptions& opt) {
             continue;
         }
         const float bottom = t.box.Min().y, height = t.box.Size().y;
-        const GroundHit g = GroundAt(scene, t.box.center.x, t.box.center.z, t.go);
+        const GroundHit g = GroundFor(scene, *t.go, t.box);
         if (!g.hit) {
             if (haveGround) add({Problem::NoGround, t.go, nullptr, 0.0f, false, name + " has no ground under it (it is past the edge of the terrain or floor)."});
         } else {
             const float gap = bottom - g.height;
             if (gap > opt.floatTolerance) {
                 add({Problem::Floating, t.go, g.object, gap, true, name + " floats " + Num(gap) + " m above the ground."});
-            } else if (-gap > opt.sinkTolerance && -gap > height * 0.25f) {
+            } else if (-gap > opt.sinkTolerance && -gap > std::min(height * 0.25f, 1.0f)) {
                 add({Problem::Sunk, t.go, g.object, -gap, true, name + " is sunk " + Num(-gap) + " m into the ground."});
             }
             if (t.structure && g.slopeDegrees > opt.maxSlopeDegrees)
@@ -533,8 +550,8 @@ CheckReport Check(Scene& scene, const CheckOptions& opt) {
             const Thing& b = *solid[k];
             if (b.box.Min().x > a.box.Max().x) break;
             if (under && !IsUnder(*a.go, *under) && !IsUnder(*b.go, *under)) continue;
-            const float depth = OverlapDepth(a.box, b.box);
-            const Vec3 sa = a.box.Size(), sb = b.box.Size();
+            const float depth = OverlapDepth(a.core, b.core);
+            const Vec3 sa = a.core.Size(), sb = b.core.Size();
             const float smaller = std::min(std::min(sa.x, std::min(sa.y, sa.z)), std::min(sb.x, std::min(sb.y, sb.z)));
             if (depth <= opt.overlapTolerance || depth < smaller * 0.25f) continue;
             add({Problem::Overlap, a.go, b.go, depth, false, "'" + a.go->name + "' and '" + b.go->name + "' are " + Num(depth) + " m inside each other: move one of them."});

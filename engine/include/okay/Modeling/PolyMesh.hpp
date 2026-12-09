@@ -76,7 +76,9 @@ public:
         bool Closed() const { return boundaryEdges == 0 && nonManifoldEdges == 0; }
         bool Valid() const { return degenerateFaces == 0 && badIndices == 0; }
     };
-    Report Check() const;
+    /// `edges`, if given, receives the edges it walked (empty when a face names a missing vertex), so a caller
+    /// that also wants to know where the open edges are does not walk them a second time.
+    Report Check(std::vector<Edge>* edges = nullptr) const;
     /// V - E + F (2 for anything shaped like a sphere, 0 for a torus).
     int EulerCharacteristic() const;
     int CountFaces(int corners) const;   ///< faces with exactly this many corners

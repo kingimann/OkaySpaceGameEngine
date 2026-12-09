@@ -12,6 +12,8 @@
 
 namespace okay::modeling {
 
+class PolyMesh;
+
 /// The selection plus every triangle that shares a corner (a position, so welded or not) with it.
 std::vector<int> GrowFaces(const Mesh& m, const std::vector<int>& tris);
 /// The selection without its rim: triangles that touch no unselected triangle are kept.
@@ -42,6 +44,13 @@ bool BakeTransform(Mesh& m, const Vec3& scale, const Quat& rotation);
 /// Cut a window in the selected faces: inset them by `border` (0..1), then delete the inner faces so there is
 /// an opening with a frame. Returns false with the reason in `error` if nothing is selected.
 bool MakeWindowHole(Mesh& m, const std::vector<int>& tris, float border, std::string* error = nullptr);
+/// Copy the hidden faces (Hide / Isolate in mesh edit mode) of `from` onto `to`, for an operation that builds a
+/// whole new mesh and must not lose them.
+void CarryHiddenFaces(Mesh& to, const Mesh& from);
+/// Put the result of a polygon tool back into `m`: `pm` is tidied (unused vertices dropped) and triangulated, and
+/// the mesh keeps its hidden faces and its shading (smooth, smooth by angle, or flat). The one way back from a
+/// PolyMesh for RoundEdges and the table of modeling operations (Modeling/ModelOps.hpp).
+void ReplaceWithPoly(Mesh& m, PolyMesh& pm);
 /// Round the given edges (vertex pairs) with a bevel `width` wide and `segments` steps. Returns how many edges
 /// were rounded, or 0 with the reason in `error`.
 int RoundEdges(Mesh& m, const std::vector<std::pair<int, int>>& edges, float width, int segments, std::string* error = nullptr);

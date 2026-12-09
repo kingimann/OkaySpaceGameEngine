@@ -30,7 +30,7 @@ int main() {
         "node 21 SetVar to\n" "node 22 DistanceTo Target\n" "data 21 0 22 0\n"
         "node 23 SetVar sm\n" "node 24 SmoothStep\n" "node 25 Const 0.5\n" "node 26 Const 1\n"
         "data 24 0 5 0\n" "data 24 1 26 0\n" "data 24 2 25 0\n" "data 23 0 24 0\n"
-        "node 27 SetActive Target\n" "node 28 Const false\n" "data 27 0 28 0\n"
+        "node 27 SetOn Target\n" "node 28 Const false\n" "data 27 0 28 0\n"
         "exec 1 0 2\n" "exec 2 0 8\n" "exec 8 0 12\n" "exec 12 0 18\n" "exec 18 0 21\n" "exec 21 0 23\n" "exec 23 0 27\n"
         "entry OnStart 1\n"
         // Collision event: remember who we hit and their tag.
@@ -59,7 +59,7 @@ int main() {
                           "Vec3Add", "Vec3Sub", "Vec3Scale", "Vec3Length", "Vec3Normalize", "Vec3Dot", "ToString",
                           "TextLength", "Contains", "Upper", "Lower", "ObjectExists", "ObjectPosition", "SelfName",
                           "MouseButton", "MouseButtonDown", "LookAt", "MoveTowards", "SetText", "LoadScene", "Cooldown",
-                          "AnimTrigger", "AnimSetFloat", "AnimSetBool", "AnimState", "IkLook", "IkHand", "OnTrigger", "OnClick",
+                          "AnimTrigger", "AnimSetFloat", "AnimSetBool", "AnimState", "IkLook", "IkHand", "OnOverlapBegin", "OnClick",
                           "NavMoveTo", "NavStop", "NavArrived", "BtSet", "BtGet", "BtRun"}) {
         std::string e;
         auto n = vs::MakeNode(t, {"x"}, &e);

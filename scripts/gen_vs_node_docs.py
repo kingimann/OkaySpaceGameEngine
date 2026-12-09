@@ -149,7 +149,7 @@ FALLBACK = {
     ("SmoothStep", "Edge1"): "1",
     ("Vec3Scale", "Scale"): "1 (unchanged length)",
     ("MoveTowards", "Speed"): "2 units per second",
-    ("SetActive", "On"): "true (turned on)",
+    ("SetOn", "On"): "true (turned on)",
     ("SetWeather", "Intensity"): "leave the scene's current intensity",
     ("SetFog", "On"): "true (fog on)",
     ("SetFog", "Start"): "leave the scene's fog start",
@@ -289,7 +289,12 @@ KEYS = {
     "OnKey": "keyboard, press, input",
     "Key": "keyboard, held, input",
     "Print": "log, debug, console",
-    "Translate": "move, motion, position",
+    "MoveByXYZ": "move, motion, position, translate",
+    "SetOn": "show, hide, active, enable, disable",
+    "FrameTime": "delta time, dt, seconds",
+    "OnOverlapBegin": "trigger, enter, area, overlap",
+    "OnOverlapContinue": "trigger, stay, area, overlap",
+    "OnOverlapEnd": "trigger, exit, area, overlap",
     "Raycast3D": "trace, hit, linecast, physics",
     "Raycast": "trace, hit, linecast, 2d",
     "BoxCast2D": "sweep, boxcast, 2d, physics",
@@ -312,12 +317,12 @@ KEYS = {
 
 RELATED = {
     "OnStart": "On Enable, On Update, Print",
-    "OnUpdate": "On Late Update, On Fixed Update, Delta Time",
+    "OnUpdate": "On Late Update, On Fixed Update, Frame Time",
     "Branch": "Compare, Check, Gate, Select",
     "GetVar": "Set Var, Has Var, On Var Changed",
     "SetVar": "Get Var, Add Var, Toggle Var",
     "Add": "Sub, Mul, Add Var",
-    "Translate": "Move By, Set Position, Axis X",
+    "MoveByXYZ": "Move By, Set Position, Axis X",
     "Raycast3D": "Sphere Cast, Raycast All 3D, Overlap Sphere",
     "BoxCast2D": "Capsule Cast, Overlap Rectangle",
     "AddExplosionForce": "Add Force, Add Impulse",
@@ -559,7 +564,7 @@ def example(node):
     if node["type"] in ("OnStart",):
         return "Wire On Start into Print, and type a sentence into Print, to log it when the scene loads."
     if node["type"] == "OnUpdate":
-        return "Wire On Update into Translate, and Axis X times Delta Time into Translate's X, to slide left and right."
+        return "Wire On Update into Move By X Y Z, and Axis X times Frame Time into its X, to slide left and right."
     if node["type"] == "Branch":
         return "Wire a Key Held into Cond. Wire the True pin into the step that should run while the key is down."
     if node["execIn"] and node["dataIn"]:

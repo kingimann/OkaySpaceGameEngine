@@ -73,7 +73,7 @@ int main() {
         CHECK(ConstType("\"hi\"") == PinType::Text);
         CHECK(ConstType("hello") == PinType::Text);
         CHECK(OutputType("GetPosition", 0) == PinType::Vec3);
-        CHECK(InputType("Translate", 3) == PinType::Object);         // its Target
+        CHECK(InputType("MoveByXYZ", 3) == PinType::Object);         // its Target
         CHECK(OutputType("Raycast3D", 4) == PinType::Object);
     }
 
@@ -84,9 +84,9 @@ node 0 OnUpdate
 node 1 AxisX
 node 2 Const 5
 node 3 Mul
-node 4 DeltaTime
+node 4 FrameTime
 node 5 Mul
-node 6 Translate
+node 6 MoveByXYZ
 data 3 0 1 0
 data 3 1 2 0
 data 5 0 3 0

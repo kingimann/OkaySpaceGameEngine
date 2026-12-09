@@ -4,7 +4,7 @@
 //   prefab.instantiate          SceneSerializer::InstantiateFromFile (the Project panel's drop)
 //   undo.*                      EditorState::Undo / Redo and its history (okay::UndoStack under SceneDeltaCommand)
 //   play.*                      EditorState::Play / Stop / PlayFrame (the editor's Play loop), input fed as PlayTest feeds it
-//   model.*                     the Modeling window's tools: oked::easymodel::RunMeshTool and okay::modeling::ApplyShapeOp
+//   model.*                     AutomationModeling.cpp
 //   ui.*                        the UI widget components, GetUIRect / GetUIScreenRect (the editor's UI selection code)
 // The link (View > Automation Link) runs okay::automation::McpServer on the editor's own state, between frames.
 // Our own code, written on those APIs.
@@ -14,8 +14,6 @@
 #include "ToolbarModel.hpp"          // editor.tools: the toolbar and Scene view tools' state
 #include "SceneAddMenu.hpp"          // object.kinds: the Scene view's add catalogue (the shapes, lights, camera, sprites)
 #include "EditorTabs.hpp"          // okay::edtabs::UserFile: the editor's per-user folder
-#include "ModelingEasy.hpp"
-#include "ModelingEasyOps.hpp"
 #include "okay/Scene/WorldBuild.hpp"       // view.set (ViewFromEye), object.kinds (each shape's size)
 #include "okay/Scene/SceneTemplates.hpp"   // okay::Templates::AddThirdPersonPlayer (object.create's player:controller)
 #include "okay/Automation/Link.hpp"
@@ -28,8 +26,6 @@
 #include "okay/Core/Time.hpp"
 #include "okay/Input/Input.hpp"
 #include "okay/Input/InputActions.hpp"
-#include "okay/Modeling/ModelOpUndo.hpp"   // SameMesh
-#include "okay/Modeling/ShapeOps.hpp"
 #include "okay/Scene/PropertyRegistry.hpp"
 #include "okay/Scene/SceneSerializer.hpp"
 #include "okay/Scene/EnsureCamera.hpp"   // SceneLooks2D: object.kinds offers sprites in a 2D scene
@@ -567,109 +563,6 @@ void AddPlayCommands(Registry& r) {
               }));
 }
 
-// ---- model.* -----------------------------------------------------------------------------------------------------------
-
-okay::MeshRenderer* MeshOf(Call& c, EditorState& ed, Error& e, GameObject** out = nullptr) {
-    GameObject* g = Find(c, ed, "object", e);
-    if (!g) return nullptr;
-    if (out) *out = g;
-    auto* mr = g->GetComponent<okay::MeshRenderer>();
-    if (!mr) e = {code::NotFound, g->name + " has no Mesh Renderer.", {}};
-    return mr;
-}
-
-Value MeshJson(const okay::Mesh& m) {
-    const auto topo = m.Topology();
-    return Value::Obj().Set("vertices", Value::Num((double)m.vertices.size())).Set("triangles", Value::Num(m.TriangleCount()))
-        .Set("openEdges", Value::Num((double)topo.boundaryEdges)).Set("name", Value::Str(m.name));
-}
-
-std::vector<int> IntList(Call& c, const char* name) {
-    std::vector<int> v;
-    if (const Value* a = c.Get(name)) for (const Value& x : a->array) if (x.IsNumber()) v.push_back((int)x.number);
-    return v;
-}
-
-void AddModelCommands(Registry& r) {
-    r.Add(EditorCommand("model.ops", "List the modeling operations model.apply runs: the Modeling window's tools and its detail / pivot buttons.",
-              {}, "{ops: [{id, label, needs, about}]}", 0, [](Call&, EditorState&) {
-                  Value ops = Value::Arr();
-                  okay::Mesh probe = okay::Mesh::FromName("Cube");
-                  for (const auto& t : oked::easymodel::Tools()) {
-                      okay::Mesh m = probe;
-                      oked::easymodel::ToolArgs a;
-                      a.faces = {0};
-                      a.corners = {0};
-                      if (!oked::easymodel::RunMeshTool(m, t.id, a).handled) continue;   // tools the window runs itself (shapes, gizmos, save)
-                      const char* needs = t.needs == oked::easymodel::Needs::Faces ? "faces" : t.needs == oked::easymodel::Needs::Corners ? "corners" : "model";
-                      ops.Push(Value::Obj().Set("id", Value::Str(t.id)).Set("label", Value::Str(t.name)).Set("needs", Value::Str(needs)).Set("about", Value::Str(t.tip)));
-                  }
-                  for (int i = 0; i < (int)okay::modeling::ShapeOp::Count; ++i) {
-                      const auto op = (okay::modeling::ShapeOp)i;
-                      std::string id = okay::modeling::ShapeOpLabel(op);
-                      for (char& ch : id) ch = ch == ' ' ? '_' : (char)std::tolower((unsigned char)ch);
-                      ops.Push(Value::Obj().Set("id", Value::Str("shape." + id)).Set("label", Value::Str(okay::modeling::ShapeOpLabel(op)))
-                                   .Set("needs", Value::Str("model")).Set("about", Value::Str(okay::modeling::ShapeOpTip(op))));
-                  }
-                  return Result::Ok(Value::Obj().Set("ops", std::move(ops)));
-              }));
-    r.Add(EditorCommand("model.apply", "Run a modeling operation on an object's mesh (model.ops lists them: smooth, push.out, round.it, shape.subdivide ...), as one undo step.",
-              {kObject, Arg("op", ParamType::String, "The operation's id.", true),
-               ArgDefault("faces", ParamType::Array, "Triangle numbers for the face tools.", Value::Arr()),
-               ArgDefault("corners", ParamType::Array, "Vertex numbers for the corner tools.", Value::Arr()),
-               ArgDefault("strength", ParamType::Number, "0.1 to 1, for smooth and round.", Value::Num(0.5)),
-               Arg("color", ParamType::Object, "{r,g,b} for the paint tools.")},
-              "{op, changed, message, mesh: {vertices, triangles, openEdges}}", flag::Undoable, [](Call& c, EditorState& ed) {
-                  Error e;
-                  okay::MeshRenderer* mr = MeshOf(c, ed, e);
-                  if (!mr) return Fail(e);
-                  const std::string op = c.Str("op");
-                  const okay::Mesh before = mr->mesh;
-                  std::string message;
-                  if (op.rfind("shape.", 0) == 0) {
-                      bool found = false;
-                      for (int i = 0; i < (int)okay::modeling::ShapeOp::Count && !found; ++i) {
-                          std::string id = okay::modeling::ShapeOpLabel((okay::modeling::ShapeOp)i);
-                          for (char& ch : id) ch = ch == ' ' ? '_' : (char)std::tolower((unsigned char)ch);
-                          if ("shape." + id != op) continue;
-                          found = true;
-                          message = okay::modeling::ApplyShapeOp(mr->mesh, (okay::modeling::ShapeOp)i, IntList(c, "faces"));
-                      }
-                      if (!found) return Result::Fail(code::NotFound, "There is no operation '" + op + "' (model.ops lists them).");
-                  } else {
-                      oked::easymodel::ToolArgs a;
-                      a.faces = IntList(c, "faces");
-                      a.corners = IntList(c, "corners");
-                      a.strength = (float)c.Num("strength", 0.5);
-                      if (const Value* col = c.Get("color")) {
-                          if (const Value* v = col->Get("r")) if (v->IsNumber()) a.r = (float)v->number;
-                          if (const Value* v = col->Get("g")) if (v->IsNumber()) a.g = (float)v->number;
-                          if (const Value* v = col->Get("b")) if (v->IsNumber()) a.b = (float)v->number;
-                      }
-                      const oked::easymodel::ToolResult tr = oked::easymodel::RunMeshTool(mr->mesh, op, a);
-                      if (!tr.handled) return Result::Fail(code::NotFound, "There is no operation '" + op + "' (model.ops lists them).");
-                      if (!tr.ok) { mr->mesh = before; return Result::Fail(code::Failed, tr.message.empty() ? "The operation did not work on this mesh." : tr.message); }
-                      message = tr.message;
-                  }
-                  mr->modifiedMesh.reset();   // the drawn mesh is rebuilt from the edited one
-                  const bool changed = !okay::modeling::SameMesh(before, mr->mesh);
-                  return Result::Ok(Value::Obj().Set("op", Value::Str(op)).Set("changed", Value::Boolean(changed)).Set("message", Value::Str(message))
-                                        .Set("mesh", MeshJson(mr->mesh)));
-              }, {code::NotFound, code::Failed}));
-    r.Add(EditorCommand("model.info", "An object's mesh: vertices, triangles, open edges, bounds and colours.", {kObject},
-              "{vertices, triangles, openEdges, name, boundsMin, boundsMax, faceColors}", 0, [](Call& c, EditorState& ed) {
-                  Error e;
-                  okay::MeshRenderer* mr = MeshOf(c, ed, e);
-                  if (!mr) return Fail(e);
-                  Value v = MeshJson(mr->mesh);
-                  okay::Vec3 lo, hi;
-                  mr->mesh.Bounds(lo, hi);
-                  v.Set("boundsMin", okay::automation::Vec3Json(lo.x, lo.y, lo.z)).Set("boundsMax", okay::automation::Vec3Json(hi.x, hi.y, hi.z));
-                  v.Set("faceColors", Value::Boolean(mr->mesh.HasFaceColors()));
-                  return Result::Ok(std::move(v));
-              }, {code::NotFound}));
-}
-
 // ---- ui.* --------------------------------------------------------------------------------------------------------------
 
 void AddUiCommands(Registry& r) {
@@ -824,11 +717,11 @@ void AddEditorCommands(Registry& r) {
     AddObjectCommands(r);
     AddUndoCommands(r);
     AddPlayCommands(r);
-    AddModelCommands(r);
     AddUiCommands(r);
     AddPrefabModeCommands(r);
     AddSceneToolCommands(r);
     AddVsCommands(r);
+    AddModelingCommands(r);   // model.* (AutomationModeling.cpp)
     AddOpCommands(r);   // last: some ops are aliases of the commands above
 }
 

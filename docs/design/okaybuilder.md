@@ -4,8 +4,8 @@ Internal record. Owner request 2026-12-09: "a system called OkayBuilder that aut
 user selections. This is NOT an AI system. It must be entirely deterministic, rule-based, offline and require no external services."
 The audit of what exists is in [okaybuilder_audit.md](okaybuilder_audit.md). Feature map: 14.10.
 
-**State.** This is a design. Stage 0 (measure) and the file-safety half of Stage 1 were built and run on 2026-12-09; section 11.1
-says exactly what, with the numbers. Nothing generates a script yet. Other claims about existing code come from reading it; line
+**State.** This is a design. Stage 0 (measure) and Stage 1 (names and marks) were built and run on Linux on 2026-12-09; sections
+11.1 and 11.2 say exactly what, with the numbers. Stage 2 is not started. Nothing generates a script yet. Other claims about existing code come from reading it; line
 numbers are from branch `claude/okaybuilder` before that work. The design was reviewed three times for flaws; section 14 lists
 each flaw and where it is answered.
 
@@ -790,10 +790,88 @@ Built on Linux, Release, and run there. Not run on Windows; the editor program i
 **What the owner's request does not get until when.** A page to click: Stage 6. Functions made automatically: Stage 3.
 "Thousands of graphs": Stage 5. General-purpose logic and the larger areas: Stage 8. Developer-made rules: Stage 9.
 
+### 11.2 The rest of Stages 0 and 1 as built (2026-12-09, second pass)
+
+Built on Linux, Release, and run there. Not run on Windows; the editor program was not built or opened. Earlier sections are left
+as written; where this pass did something they do not say, it is here.
+
+**Stage 0: one score or two. Answer: two, recorded as a known gap.** The test was written first expecting one shared score, and
+failed in both directions (`vs_builder`):
+
+- A visual script's score blocks (Add To Score, Set Score, Get Score; `GpScoreAdd`, `NodesGameplay.hpp`) keep the **scene
+  variable** `score`.
+- The ready-made Collectible (`NoCode.hpp`) and the HUD text `Score: {score}` (`UITextBind`) use the **Action List variable**
+  `score`.
+- So a script's score does not show on the ready-made HUD text, and a ready-made pickup's points are not seen by a script's "Win
+  when score reaches". The test now keeps "two scores" true (`kOneScore = false`), so the change that joins them must flip it.
+- **Not fixed here.** The design asked only for the test, which store should win is a decision, and OkayBuilder's own rules do not
+  depend on it (their score is a scene-variable slot, 3.3). Decision to take: join the two (suggested: the score blocks and the HUD
+  read one store), or document them as two.
+
+**Stage 1: block names (owner decision 2; default taken: rename, with aliases).** Six blocks, the ones the first three rules use
+whose names copy another engine's script API, plus the two other area events so the family reads alike. The new words are the
+OkayEngine API's own (`docs/scripting/okay_api.md`, `scripts/okay_api.json` removed-name table):
+
+| Old block (still loads) | New block | Title now | From the API word |
+|---|---|---|---|
+| `OnTrigger` | `OnOverlapBegin` | On Area Entered | `on_overlap_begin` |
+| `OnTriggerStay` | `OnOverlapContinue` | On Still in Area | `on_overlap_continue` |
+| `OnTriggerExit` | `OnOverlapEnd` | On Area Left | `on_overlap_end` |
+| `SetActive` | `SetOn` | Switch On Or Off | `Okay.Objects.set_on` |
+| `Translate` | `MoveByXYZ` | Move By X Y Z | `Okay.Transform.move_by` (`MoveBy` is already the one-vector block) |
+| `DeltaTime` | `FrameTime` | Frame Time | its own plain title, "Get Frame Time" |
+
+- **One alias table** (`CanonicalNodeType`, `engine/src/VisualScript/VsBuiltins.cpp`). The game builds the old names; an old
+  file's `entry OnTrigger 3` runs under the new event name (`NodeGraph::Parse`); the checker and the pin table read an old name as
+  the new one (`ValidateGraphText`, `SignatureFor`); the editor turns an old name into the new one when it adds or loads a block,
+  so the next save writes the new name (a load-time upgrade, as 6.1 expects). A saved Move Turn Or Resize block that chose
+  "Translate" now shows "MoveByXYZ" (`QbUpgradeFields`). The old titles stay as search words.
+- **Left as they are, on purpose:** the repository's example graphs and scenes (they load through the aliases, which tests them,
+  and are converted when someone saves them in the editor); the engine-API blocks such as `Transform.Translate/3` (made from our
+  own C++ `Transform::Translate` by the bindings); C++ class names; Action List step names.
+- **Not renamed yet** (the rest of the family named in decision 2): `SetTimeScale`, `LoadScene`, the collision events
+  (`OnCollision...`), the mouse events, `OnLateUpdate`, `OnFixedUpdate`, `OnDestroy`, `OnEnable`, `OnDisable`, `SendMessage`.
+  `OnUpdate` and `OnStart` are already the API's own words (`on_update`, `on_start`). Each is renamed the same way with the rule
+  that first uses it (Stage 5), before a rule file holds it.
+- **What it costs:** a graph saved by this editor uses the new names, which a game built before this change does not know. That is
+  true of every new block: an exported game ships its own matching player; Live Updates content that uses a newer block needs
+  `--min-app` set to this release (`docs/design/live_updates.md`). Opening and saving an old graph is enough to make it use the
+  new names.
+
+**Stage 1: `#ob` records stripped on export.** `vs::IsEditorRecordLine` / `vs::StripEditorRecords` (`VsTypes.hpp`) remove every
+`#ob` line and keep every other byte. `buildpipe::ShipFile` (`BuildPipeline.hpp`) copies a file into a game being built: a `.okayvs`
+without its records, anything else byte for byte; both copy loops of Build Game use it (the desktop build and the data-only exports).
+
+- **Publish (Live Updates)** sends a folder's files exactly as they are, because the manifest signs each file's SHA-256. The folder
+  is normally an exported game's data, which has no records. A hand-made folder is published as it is; its records are comment
+  lines every reader skips (11.1). Changing the files under a signed manifest was not done.
+- **Not stripped:** a graph embedded in a scene file (the scene's `visualscript` field) keeps its records in the exported scene, as
+  comments the game skips. Today the only record any code writes is `#ob ids <n>`.
+
+**Tests** (all in `vs_builder`): the score check above; for each of the six names, old and new resolve the same way in the alias
+table, the pin table, the game's node maker and the editor (add, load, save writes only the new name, no editor entry left under
+the old name); an old-name graph with a trigger event, Translate, SetActive and DeltaTime checks with the same number of problems
+as its renamed copy, loads, and runs (the frame time adds up, the event fires under the new name, the object moves by 2 and
+switches off); the Quick block field upgrade; the record line rule; strip keeps every other line byte for byte, with Windows line
+ends too; `ShipFile` strips a graph, copies another file byte for byte, over an existing file, and fails on a missing one; the
+content check passes the marked and the shipped graph.
+
+**Results.** First run of `vs_builder` with the one-score expectation: 120 checks, 2 failures (exactly the two score directions;
+every name and strip check passed). After recording the gap: 120 checks, 0 failures. 68 test programs that use the graph model,
+the score blocks, the node table, export or the content check were built and run (every `vs_*` program, `content_validators`,
+`build_pipeline`, `physics_queries_ext` (it loads the old `OnTriggerStay` name), `action_graph`, `visualscript`, the OkayUI
+Visual Script app tests, `examples_work`, `okay_api`, `automation` and others): all pass, after one fix. `vs_names` failed first on
+the title "On Still In Area" (its rule: small words stay lowercase); the title is now "On Still in Area" and `vs_names` passes.
+Syntax-checked with g++ and MinGW: the changed engine, editor and shared files. Not built: the editor, launcher and player
+programs; nothing run on Windows; Build Game itself was not run (`ShipFile` is tested directly).
+
+**Stage 2 not started.** It is a large, separate change (the model's move to the engine, one block table for about 1,100 block
+types, checked calls, the merge function, undo begin / commit, the shared test helpers). It was not begun, so no stage is half built.
+
 ## 12. Accepted limits
 
-1. Only Stage 0 and the file-safety half of Stage 1 were built and run (11.1). Still unverified: Action List score vs scene
-   score, open claims on #422, most pin labels beyond the worked example.
+1. Only Stages 0 and 1 were built and run, on Linux (11.1, 11.2). Still unverified: open claims on #422, most pin labels beyond the
+   worked example, anything on Windows. Action List score and scene score are two scores (11.2), not joined.
 2. A lot of groundwork lands before the owner can try anything. Stages 1 and 2 touch a 3,910-line header used by about 30 files
    and 60 tests. The page arrives at Stage 6.
 3. A test build from before Stage 1 strips the marks when it saves a generated graph. The result is safe (everything becomes
@@ -889,5 +967,6 @@ No outside code, names or testing library.
 
 ## Possible IP conflicts
 
-One item, flagged, not new code: the block names listed in owner decision 2 may copy another engine's script API (rule 19g). They
-are settled in Stage 1, before any rule uses them. Otherwise none found.
+One item, flagged, not new code: the block names listed in owner decision 2 may copy another engine's script API (rule 19g). The
+six the first three rules use were renamed in Stage 1 to the OkayEngine API's own words (11.2); the rest are renamed with the rules
+that first use them, before a rule file holds them. Otherwise none found.

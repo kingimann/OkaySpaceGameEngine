@@ -4057,6 +4057,26 @@ int main() {
             for (int f = 0; f < 4; ++f) vol = rhitest::Bytes(r->RenderScene(s, vp, eye, FW, FH, sky), FW, FH);
             msVol = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / 4.0;
             CHECK(sc->LastStats().volumetricFog);
+            // A still frame keeps last frame's cells (no froxel passes: "Frame cost of a built map", round 2); they are the
+            // cells the passes make again for the same view: the atlas the same byte for byte.
+            {
+                std::vector<std::uint8_t> keptAtlas, madeAtlas;
+                const bool kept = sc->LastStats().volumetricFogKept;
+                const bool readKept = sc->VolumetricFogPasses().DebugReadAtlas(keptAtlas);
+                const Vec3 eye2{0.5f, 2, 6};
+                const Mat4 vp2 = Mat4::Perspective(50.0f, (float)FW / (float)FH, 0.1f, 200.0f) * Mat4::LookAt(eye2, Vec3{0, 2, -10}, Vec3{0, 1, 0});
+                r->RenderScene(s, vp2, eye2, FW, FH, sky);
+                const bool movedKept = sc->LastStats().volumetricFogKept;
+                r->RenderScene(s, vp, eye, FW, FH, sky);   // back: made again (the last frame's cells were for eye2)
+                const bool backKept = sc->LastStats().volumetricFogKept;
+                const bool readMade = sc->VolumetricFogPasses().DebugReadAtlas(madeAtlas);
+                std::printf("  still frame kept the fog's cells: %s (moved: %s, back: %s); atlas read %s / %s, %s\n", kept ? "yes" : "no",
+                            movedKept ? "yes" : "no", backKept ? "yes" : "no", readKept ? "yes" : "no", readMade ? "yes" : "no",
+                            keptAtlas == madeAtlas ? "the same" : "DIFFERENT");
+                CHECK(kept && !movedKept && !backKept);
+                CHECK(readKept && readMade && !keptAtlas.empty() && keptAtlas == madeAtlas);
+                for (int f = 0; f < 2; ++f) vol = rhitest::Bytes(r->RenderScene(s, vp, eye, FW, FH, sky), FW, FH);   // settled again
+            }
             sc->Screen().fog.on = false;
             t0 = std::chrono::steady_clock::now();
             for (int f = 0; f < 4; ++f) ana = rhitest::Bytes(r->RenderScene(s, vp, eye, FW, FH, sky), FW, FH);

@@ -25,6 +25,16 @@ inline bool IsGraphLineKind(std::string_view kind) {
     for (const char* k : {"node", "exec", "data", "entry", "default", "var", "decl", "struct", "nodelib"}) if (kind == k) return true;
     return IsLayoutLineKind(kind);
 }
+/// OkayBuilder's records are comment lines that start `#ob` (docs/design/okaybuilder.md 6.1): every reader skips them, and
+/// they are editor records only. True for such a line (leading spaces allowed).
+inline bool IsEditorRecordLine(std::string_view line) {
+    std::size_t i = 0;
+    while (i < line.size() && (line[i] == ' ' || line[i] == '\t')) ++i;
+    if (line.compare(i, 3, "#ob") != 0) return false;
+    return i + 3 == line.size() || line[i + 3] == ' ' || line[i + 3] == '\t' || line[i + 3] == '\r';
+}
+/// The text a game ships: every `#ob` record line removed, every other byte kept (line ends included). Export uses it.
+std::string StripEditorRecords(const std::string& text);
 
 
 /// A node type's pins: whether it has an exec input, then one PinType letter per

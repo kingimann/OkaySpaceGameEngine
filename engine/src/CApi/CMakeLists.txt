@@ -36,6 +36,7 @@ add_library(okay_c STATIC
     ${CMAKE_SOURCE_DIR}/editor/EditorState.cpp
     ${CMAKE_SOURCE_DIR}/editor/AutomationEditor.cpp
     ${CMAKE_SOURCE_DIR}/editor/AutomationVs.cpp
+    ${CMAKE_SOURCE_DIR}/editor/AutomationModeling.cpp
     ${CMAKE_SOURCE_DIR}/editor/AutomationOps.cpp
     ${CMAKE_SOURCE_DIR}/editor/MenuActions.cpp
     ${CMAKE_SOURCE_DIR}/editor/InspectorModel.cpp

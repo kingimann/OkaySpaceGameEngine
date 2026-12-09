@@ -1,17 +1,33 @@
-// OkayBuilder (docs/design/okaybuilder.md), Stage 0: the numbers every later count rests on. Nothing here generates anything yet.
+// OkayBuilder (docs/design/okaybuilder.md), Stages 0 and 1: the numbers every later count rests on, and the file safety and names
+// the first rules need. Nothing here generates anything yet.
 //  - One case costs: build a graph's text with the editor's model, check it (ValidateGraphText), attach it to an object and run 60
 //    frames headless (PlayTest), take the scene's fingerprint (DigestScene). The times are printed for the report; the bounds are loose.
 //  - The same case run twice gives the same fingerprint and the same variables, so a difference between two runs is a real difference.
+//  - The score a visual script keeps and the score the ready-made parts and the HUD use: one score or two (Stage 0, 11.2).
+//  - Six blocks renamed to our own words (owner decision 2): an old file still loads, runs and checks; the editor saves the new name.
+//  - A shipped graph has no `#ob` editor records (export), and the records never make a graph fail the content check.
 #include "test_framework.hpp"
 #include "VisualScriptModel.hpp"
 #include "okay/Components/VisualScriptComponent.hpp"
 #include "okay/Testing/PlayTest.hpp"
 #include "okay/Testing/Regression.hpp"
 #include "okay/VisualScript/VsTypes.hpp"
+#include "okay/VisualScript/VsVariables.hpp"
+#include "okay/VisualScript/NodeAliases.hpp"
+#include "okay/VisualScript/Nodes.hpp"
+#include "okay/VisualScript/QuickBlocks.hpp"
+#include "okay/Components/ActionList.hpp"
+#include "okay/Components/NoCode.hpp"
+#include "okay/Components/UITextBind.hpp"
+#include "okay/Core/BuildPipeline.hpp"
+#include "GameContentValidators.hpp"
 #include <Okay.hpp>
 
 #include <chrono>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -34,7 +50,7 @@ std::string BuildText(int parts) {
         g.linkExec(start, 0, zero);
         const int tick = g.add("OnUpdate", 40, y + 120), add = g.add("AddVar", 280, y + 120), br = g.add("Branch", 520, y + 120);
         const int get = g.add("GetVar", 280, y + 220), k = g.add("Const", 280, y + 280), cmp = g.add("Compare", 400, y + 220);
-        const int move = g.add("Translate", 760, y + 120);
+        const int move = g.add("MoveByXYZ", 760, y + 120);
         g.find(add)->arg = var; g.find(add)->pinDefault[0] = "1";
         g.find(get)->arg = var; g.find(k)->arg = "30"; g.find(cmp)->arg = ">";
         g.find(move)->pinDefault[0] = "0.01";
@@ -110,6 +126,149 @@ int main() {
         std::printf("  one case, %d blocks, 60 frames: %.3f ms (build %.3f, check %.3f, attach %.3f, run %.3f, fingerprint %.3f); %d cases in %.0f ms\n",
                     parts * 9, per, t.build / rounds, t.check / rounds, t.load / rounds, t.run / rounds, t.digest / rounds, rounds, t.Total());
         CHECK(per < 250.0);   // loose: this is a measurement, the bound only catches a case that became a different order of size
+    }
+
+    // ---- Stage 0: is the score a visual script keeps the score the ready-made parts and the HUD use? ----
+    // A visual script's score blocks (Add To Score, Get Score) keep the scene variable "score". The ready-made Collectible
+    // (NoCode.hpp) and the HUD text `Score: {score}` (UITextBind) use the Action List variable "score". Written first expecting one
+    // shared score; it failed (both directions), so the answer is "two scores" and it is recorded here as a known gap that this
+    // check keeps true until someone joins them (design note 11.2). OkayBuilder's own rules keep their score in a scene variable.
+    {
+        constexpr bool kOneScore = false;   // known gap, docs/design/okaybuilder.md 11.2: flip it in the change that joins them
+        ActionList::ResetVars();
+        testing::PlayTest play;
+        GameObject* keeper = play.scene().CreateGameObject("Keeper");
+        auto* vsc = keeper->AddComponent<VisualScriptComponent>();
+        std::string err;
+        CHECK(vsc->LoadFromText("node 1 OnStart\nentry OnStart 1\nnode 2 ScoreAdd\ndefault 2 0 3\nexec 1 0 2\n", &err));
+        play.RunFrames(2);
+        const float sceneScore = vs::SceneVariables(&play.scene())["score"].AsFloat();
+        CHECK(sceneScore == 3.0f);                                           // the script's score moved
+        const bool hudSeesScript = UITextBind::Resolve("{score|0}") == "3";  // what `Score: {score}` would show
+        GameObject* coin = play.scene().CreateGameObject("Coin");
+        GameObject* player = play.scene().CreateGameObject("Player");
+        auto* pick = coin->AddComponent<Collectible>();
+        pick->points = 5.0f;
+        pick->Collect(player);
+        const bool scriptSeesPickup = vs::SceneVariables(&play.scene())["score"].AsFloat() == 8.0f;
+        CHECK(ActionList::Vars()["score"] == 5.0f);                          // the pickup's score moved
+        CHECK(hudSeesScript == kOneScore);
+        CHECK(scriptSeesPickup == kOneScore);
+        std::printf("  one score for scripts, pickups and the HUD: %s (HUD shows the script's score: %s; script sees the pickup's: %s)\n",
+                    kOneScore ? "yes" : "no, known gap", hudSeesScript ? "yes" : "no", scriptSeesPickup ? "yes" : "no");
+        ActionList::ResetVars();
+    }
+
+    // ---- Stage 1: six blocks renamed to our own words (rule 19g, owner decision 2) ----
+    {
+        const std::pair<const char*, const char*> kRenamed[] = {
+            {"OnTrigger", "OnOverlapBegin"}, {"OnTriggerStay", "OnOverlapContinue"}, {"OnTriggerExit", "OnOverlapEnd"},
+            {"SetActive", "SetOn"}, {"Translate", "MoveByXYZ"}, {"DeltaTime", "FrameTime"}};
+        for (const auto& r : kRenamed) {
+            CHECK(vs::CanonicalNodeType(r.first) == r.second);
+            CHECK(vs::CanonicalNodeType(r.second) == r.second);
+            CHECK(FindDef(r.second) != nullptr);                  // the editor knows the new name
+            CHECK(FindDef(r.first) == nullptr);                   // and has no second entry under the old one
+            CHECK(vs::SignatureFor(r.second) != nullptr);         // the pin table knows the new name
+            CHECK(vs::SignatureFor(r.first) == vs::SignatureFor(r.second));   // the old name reads the same pins
+            std::string e;
+            CHECK(vs::MakeNode(r.first, {}, &e) != nullptr);      // the game still builds the old name
+            CHECK(vs::MakeNode(r.second, {}, &e) != nullptr);
+            // The editor: adding or loading the old name gives the new one, and saving writes only the new one.
+            VsEditGraph g;
+            const int id = g.add(r.first, 0, 0);
+            CHECK(g.find(id) && g.find(id)->type == r.second);
+            VsEditGraph h;
+            h.fromText(std::string("node 1 ") + r.first + "\npos 1 0 0\n");
+            CHECK(!h.nodes.empty() && h.nodes[0].type == r.second);
+            const std::string saved = h.toText();
+            CHECK(saved.find(std::string(" ") + r.second) != std::string::npos);
+            CHECK(saved.find(std::string(" ") + r.first + "\n") == std::string::npos);
+        }
+        // An old file: an object with a trigger area that hides itself and moves when something enters, and counts frames by
+        // the frame time. It loads, runs under the new event name, and the checker says nothing new about the old names.
+        const std::string oldText =
+            "node 1 OnTrigger\nentry OnTrigger 1\nnode 2 Translate\ndefault 2 0 2\nnode 3 SetActive self\ndefault 3 0 false\n"
+            "exec 1 0 2\nexec 2 0 3\nnode 4 OnUpdate\nentry OnUpdate 4\nnode 5 AddVar t\nnode 6 DeltaTime\nexec 4 0 5\ndata 5 0 6 0\n";
+        const std::string newText = vs::StripEditorRecords(oldText);   // unchanged: no records in it
+        CHECK(newText == oldText);
+        int oldIssues = 0, newIssues = 0;
+        for (const auto& is : vs::ValidateGraphText(oldText)) { ++oldIssues; std::printf("  old-name graph: %s\n", is.message.c_str()); }
+        std::string renamed = oldText;
+        for (const auto& r : kRenamed) {
+            for (std::size_t at = 0; (at = renamed.find(std::string(" ") + r.first, at)) != std::string::npos; at += 1) {
+                const std::size_t end = at + 1 + std::string(r.first).size();
+                if (end < renamed.size() && (renamed[end] == ' ' || renamed[end] == '\n')) renamed.replace(at + 1, end - at - 1, r.second);
+            }
+        }
+        CHECK(renamed.find("OnTrigger") == std::string::npos && renamed.find("MoveByXYZ") != std::string::npos);
+        for (const auto& is : vs::ValidateGraphText(renamed)) { (void)is; ++newIssues; }
+        CHECK(oldIssues == newIssues);
+        testing::PlayTest play;
+        GameObject* door = play.scene().CreateGameObject("Door");
+        auto* vsc = door->AddComponent<VisualScriptComponent>();
+        std::string err;
+        CHECK(vsc->LoadFromText(oldText, &err));
+        play.RunFrames(3);
+        CHECK(vsc->GetVariable("t").AsFloat() > 0.0f);   // Delta Time, now Frame Time, still gives the frame's seconds
+        vsc->Send("OnOverlapBegin");                     // the old `entry OnTrigger` runs under the new event name
+        CHECK(door->transform->Position().x == 2.0f);    // Translate, now Move By X Y Z
+        CHECK(!door->active);                            // Set Active, now Switch On Or Off
+        // A saved Move Turn Or Resize block that chose "Translate" shows the current choice.
+        std::map<int, std::string> fields = {{0, "Translate"}, {1, "0,1,0"}};
+        CHECK(vs::QbUpgradeFields("QbMoveTurnResize", fields) && fields[0] == "MoveByXYZ");
+    }
+
+    // ---- Stage 1: a shipped graph has no editor records, and the records never fail the content check ----
+    {
+        VsEditGraph g;
+        const int a = g.add("OnStart", 0, 0), b = g.add("Print", 200, 0), c = g.add("Print", 400, 0);
+        g.find(b)->arg = "hello";
+        g.linkExec(a, 0, b);
+        g.removeNode(c);                       // the highest id is gone, so the editor writes its `#ob ids` record
+        g.keptLines.push_back("#ob section s1 okay.core/score.keep 1 \"start=0\"");   // a record a later stage writes
+        g.keptLines.push_back("# a person's note");
+        const std::string marked = g.toText();
+        CHECK(marked.find("#ob ids ") != std::string::npos);
+        CHECK(marked.find("#ob section") != std::string::npos);
+        const std::string shipped = vs::StripEditorRecords(marked);
+        CHECK(shipped.find("#ob") == std::string::npos);
+        CHECK(shipped.find("# a person's note") != std::string::npos);   // other comments stay
+        CHECK(shipped.size() < marked.size());
+        CHECK(vs::StripEditorRecords(shipped) == shipped);
+        // Every other line is kept byte for byte, in order.
+        std::string expect;
+        for (std::size_t at = 0; at < marked.size();) {
+            std::size_t e = marked.find('\n', at); e = e == std::string::npos ? marked.size() : e + 1;
+            const std::string line = marked.substr(at, e - at);
+            if (line.rfind("#ob ", 0) != 0) expect += line;
+            at = e;
+        }
+        CHECK(shipped == expect);
+        CHECK(vs::IsEditorRecordLine("#ob ids 7") && vs::IsEditorRecordLine("  #ob") && vs::IsEditorRecordLine("#ob\r"));
+        CHECK(!vs::IsEditorRecordLine("#obvious") && !vs::IsEditorRecordLine("# ob") && !vs::IsEditorRecordLine("node 1 OnStart"));
+        CHECK(vs::StripEditorRecords("node 1 OnStart\r\n#ob ids 3\r\nentry OnStart 1") == "node 1 OnStart\r\nentry OnStart 1");
+        // Export: ShipFile writes the graph without records and copies anything else byte for byte, over an existing file too.
+        namespace fs = std::filesystem;
+        const fs::path dir = fs::temp_directory_path() / "okay_vs_builder_ship";
+        std::error_code ec;
+        fs::remove_all(dir, ec);
+        fs::create_directories(dir / "out", ec);
+        auto write = [](const fs::path& p, const std::string& t) { std::ofstream o(p, std::ios::binary); o << t; };
+        auto read = [](const fs::path& p) { std::ifstream i(p, std::ios::binary); return std::string((std::istreambuf_iterator<char>(i)), std::istreambuf_iterator<char>()); };
+        write(dir / "door.okayvs", marked);
+        write(dir / "notes.txt", marked);
+        write(dir / "out" / "door.okayvs", "old build");
+        CHECK(buildpipe::ShipFile(dir / "door.okayvs", dir / "out" / "door.okayvs", ec) && !ec);
+        CHECK(read(dir / "out" / "door.okayvs") == shipped);
+        CHECK(buildpipe::ShipFile(dir / "notes.txt", dir / "out" / "notes.txt", ec) && !ec);
+        CHECK(read(dir / "out" / "notes.txt") == marked);
+        CHECK(!buildpipe::ShipFile(dir / "missing.okayvs", dir / "out" / "missing.okayvs", ec) && ec);
+        // The content check that players and Live Updates use passes the marked graph and the shipped one alike.
+        okaycontent::Entry en; en.path = "door.okayvs";
+        CHECK(okaycontent::ValidateContentFile(en, (dir / "door.okayvs").string()).empty());
+        CHECK(okaycontent::ValidateContentFile(en, (dir / "out" / "door.okayvs").string()).empty());
+        fs::remove_all(dir, ec);
     }
 
     TEST_MAIN_RESULT();

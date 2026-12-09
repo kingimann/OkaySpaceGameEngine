@@ -187,7 +187,8 @@ namespace okay {
         return (crossings & 1) != 0;
     }
 
-    Mesh Mesh::Boolean(const Mesh& a, const Mesh& b, BoolOp op, float voxel, int maxDim) {
+    Mesh Mesh::Boolean(const Mesh& a, const Mesh& b, BoolOp op, float voxel, int maxDim, float* usedVoxel) {
+        if (usedVoxel) *usedVoxel = 0.0f;
         if (a.vertices.empty() || b.vertices.empty() || voxel <= 1e-5f) return Mesh{};
         Vec3 alo, ahi, blo, bhi; a.Bounds(alo, ahi); b.Bounds(blo, bhi);
         // Union of both AABBs (covers every cell either solid could occupy), padded.
@@ -197,6 +198,7 @@ namespace okay {
         hi = hi + Vec3{voxel, voxel, voxel};
         int nx, ny, nz; float v;
         GridDims(lo, hi, voxel, maxDim, nx, ny, nz, v);
+        if (usedVoxel) *usedVoxel = v;
         const std::size_t n = (std::size_t)nx * ny * nz;
         std::vector<unsigned char> oa(n, 0), ob(n, 0);
         SampleInto(a, oa, nx, ny, nz, lo, v);

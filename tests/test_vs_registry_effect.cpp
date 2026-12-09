@@ -607,9 +607,9 @@ static std::vector<Ev> BuildEvents() {
     e.push_back({"OnCollision", "", "engine", "Me", [](Scene& s, GameObject*, VC* vc) { Collision3D c; c.gameObject = s.Find("Other"); vc->OnCollisionEnter3D(c); }});
     e.push_back({"OnCollisionStay", "", "engine", "Me", [](Scene& s, GameObject*, VC* vc) { Collision3D c; c.gameObject = s.Find("Other"); vc->OnCollisionStay3D(c); }});
     e.push_back({"OnCollisionExit", "", "engine", "Me", [](Scene& s, GameObject*, VC* vc) { Collision3D c; c.gameObject = s.Find("Other"); vc->OnCollisionExit3D(c); }});
-    e.push_back({"OnTrigger", "", "engine", "Me", [](Scene& s, GameObject*, VC* vc) { vc->OnTriggerEnter3D(s.Find("Other")->GetComponent<Collider3D>()); }});
-    e.push_back({"OnTriggerStay", "", "engine", "Me", [](Scene& s, GameObject*, VC* vc) { vc->OnTriggerStay3D(s.Find("Other")->GetComponent<Collider3D>()); }});
-    e.push_back({"OnTriggerExit", "", "engine", "Me", [](Scene& s, GameObject*, VC* vc) { vc->OnTriggerExit3D(s.Find("Other")->GetComponent<Collider3D>()); }});
+    e.push_back({"OnOverlapBegin", "", "engine", "Me", [](Scene& s, GameObject*, VC* vc) { vc->OnTriggerEnter3D(s.Find("Other")->GetComponent<Collider3D>()); }});
+    e.push_back({"OnOverlapContinue", "", "engine", "Me", [](Scene& s, GameObject*, VC* vc) { vc->OnTriggerStay3D(s.Find("Other")->GetComponent<Collider3D>()); }});
+    e.push_back({"OnOverlapEnd", "", "engine", "Me", [](Scene& s, GameObject*, VC* vc) { vc->OnTriggerExit3D(s.Find("Other")->GetComponent<Collider3D>()); }});
     e.push_back({"OnClick", "", "engine", "Me", [](Scene&, GameObject*, VC* vc) { vc->OnMouseDown(); }});
     e.push_back({"OnMouseDown", "", "engine", "Me", [](Scene&, GameObject*, VC* vc) { vc->OnMouseDown(); }});
     e.push_back({"OnMouseUp", "", "engine", "Me", [](Scene&, GameObject*, VC* vc) { vc->OnMouseUp(); }});

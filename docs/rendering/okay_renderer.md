@@ -1994,6 +1994,62 @@ views; presenting the editor's views without the read-back (`OKAY_RENDERER_DIREC
 (Hierarchy, Inspector, diagnostics) were read, not measured: the scene fingerprint for the Problems list walks every
 object and component each frame in Edit mode.
 
+### Round 2 (branch `claude/editor-speed-2`, 2026-12-09)
+
+Same scene and machine. Every change was measured with the old and new code run in turns in one sitting (an
+environment switch in a local build, removed before the commit), because this shared machine's times move by 20 % and
+more between sittings. llvmpipe numbers: `bench_okr_frame --backend gl --profile --size 536x236 --quality 2` (High,
+what most PCs get as their automatic level), median of the runs with the range. **Nothing here was run on Windows or on
+a graphics card.**
+
+| Change | Scene | Device draws | Renderer CPU ms (Noop) | llvmpipe frame ms before | after | Kept |
+|---|---|---|---|---|---|---|
+| 1. The Problems list's scene hash at most 4 times a second | the editor, 448 objects | - | 0.29 ms per hash (Release); 17.5 ms of every second at 60 frames a second, now at most 1.2 | - | - | yes |
+| 2. Opaque instanced groups drawn nearest first | island | 69 / 69 | 1.8-2.5 both (noise) | 152.5 (148-157) | 162.2 (157-167) | no |
+| 3. Froxel fog keeps last frame's cells when nothing changed | island + fog | 84 / 83 | 1.9-2.7 before, 2.4-2.6 after (noise) | 187.3 (170-218) | 162.6 (153-177) | yes |
+| 3. same | island + sea + fog | 91 / 90 | 2.2-3.2 before, 2.3-2.9 after (noise) | 211.7 (203-259) | 203.0 (194-232) | yes |
+
+1. **The Problems list.** `ProjectDiagRunner::SceneHash` (moved out of `ProblemsPanel.cpp`) walked every object and
+   component in every Edit-mode frame to see whether the scene's checks must run again. The runner now works it out
+   only on the first tick and then at most every `sceneThrottle` (0.25 s), the time the checks already waited; a change
+   is still seen within that time. `test_project_diag_runner` checks that the hash notices every kind of change the checks
+   read (a rename, active, mesh, sprite, script path and text, visual script path, follow target, main camera, state
+   count, nav mesh, objects and components added and removed), that it runs at most 5 times in a second of 60 frames,
+   and that an unannounced rename is picked up within 16 frames. Its cost on the island is printed by the test. The
+   Hierarchy already rebuilds its rows only when the scene's structure changes; the Inspector draws only the selection;
+   neither was changed.
+2. **The colour pass's hidden pixels: measured, not kept.** The colour pass is about 100 of the 150 ms of a High frame
+   on llvmpipe (view 74; the next largest are the post chain and the full-size distance pass of the contact shadows,
+   9 to 13 ms). Drawing the instanced groups nearest first (so the near trees come before the ground behind them) gave no
+   gain on llvmpipe (two interleaved runs each: colour 100-107 ms before, 106-109 after), so it was taken out again. A
+   depth-only pre-pass was not built: with no gain from fewer hidden pixels here, it would only add its own pass on this
+   machine, and what either does on a graphics card (where early depth rejection is much stronger) cannot be measured
+   here. Also learned: the bench's llvmpipe pictures are not the same byte for byte from run to run (two runs of the same
+   build: 0.6 % of the island's pixels differ, up to 35 levels; 7 to 8 % with the sea), so "the same picture bit for bit"
+   can only be checked by the renderer's own tests, which compare within their tolerances. (The final build against the
+first: no_trees the same byte for byte, the others 1.4 to 8.6 % of pixels differing, the same spread as two runs of
+one build.)
+3. **The froxel fog keeps its cells.** `VolumetricFog::Apply` hashes every value its two compute programs read (camera,
+   fog, sun, lights, cascade and local matrices, the atmosphere's values) and the handles of the pictures they sample. When
+   the hash equals last frame's and the shadow cache kept every shadow view (`VolumetricFogInput::shadowsKept`: no cascade
+   and no local tile drawn again this frame), the scatter and integrate passes and the atlas draw are skipped and the
+   atlas from last frame is applied. With ray-traced GI probes or the clouds' shadow (both change on their own) the cells
+   are made every frame as before. A still camera in the editor therefore runs no froxel passes: about 10 ms less of
+   "post" on llvmpipe (40-54 to 29-33 ms on island + fog), and the fog's cost over the plain island went from about 32 to
+   about 13 ms (medians). `test_okay_renderer_gl` (volumetric fog step) checks that a still frame keeps the cells, a moved
+   camera makes them again, and that the kept atlas equals the one made again for the same view byte for byte. On by
+   default; no switch (rule 17).
+4. **What else the profile shows** (High, llvmpipe, per view): the water surface (view 82) about 20 ms, and the post
+   chain about 50 ms more with the sea (its reflections and smoothing read more); the full-size distance pass for the
+   contact shadows 9 to 13 ms; the half-size distance pass for the post chain 2.5 to 3.4 ms. The distance pass is already
+   drawn once and shared by the contact shadows, the water and the fog. Not changed.
+
+**Not done (round 2):** a depth-only pre-pass and the nearest-first order on a real graphics card (they may well help
+there; unmeasured); the sea's surface and its post-chain cost; making the half-size distance picture from the full-size
+one instead of drawing it again (its pixels would differ slightly: AO and depth of field read it); presenting without the
+read-back on Windows (`OKAY_RENDERER_DIRECT=1`, still a trial), which on a real graphics card may matter more than any of
+the above.
+
 ## Next: the plan after stage 3 (item 6)
 
 In this order, each behind a switch that is off until it matches the pictures, then on by default:

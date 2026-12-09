@@ -2,7 +2,7 @@
 
 # Code index: engine-VisualScript
 
-Back to the [code index](../code_index.md). 33 headers, 661 names.
+Back to the [code index](../code_index.md). 33 headers, 663 names.
 
 ## `engine/include/okay/VisualScript/ActionGraph.hpp`
 
@@ -601,7 +601,7 @@ Back to the [code index](../code_index.md). 33 headers, 661 names.
 - `QbAlias` struct, line 727: An old node that a Quick block now covers: which block, which field holds the choice, and its value.
 - `QuickBlockForOldNode` function, line 728
 - `QbUpgradeFields` function, line 740: Graphs saved by release 2.885.0 hold the first fields these blocks had. This turns such a set of typed values (pin ->
-- `ExpandQuickBlocks` function, line 808: Turns every quick block in a saved graph into the low-level nodes and wires it stands for. Graphs without a
+- `ExpandQuickBlocks` function, line 811: Turns every quick block in a saved graph into the low-level nodes and wires it stands for. Graphs without a
 
 ## `engine/include/okay/VisualScript/VsApi.hpp`
 
@@ -721,25 +721,27 @@ Back to the [code index](../code_index.md). 33 headers, 661 names.
 
 - `IsLayoutLineKind` function, line 19: ---- The kinds of line a .okayvs file has (its first word). One list, read by the game's parser, the checker's key in the
 - `IsGraphLineKind` function, line 24: Every kind of line the game's parser (NodeGraph::Parse) reads without a warning.
-- `NodeSignature` struct, line 32: A node type's pins: whether it has an exec input, then one PinType letter per
-- `SignatureFor` function, line 37: nullptr for an unknown type.
-- `AllNodeTypes` function, line 39: Every node type in the table (the editor's palette, by type name).
-- `ConstType` function, line 41: The type a Const node's typed value has ("3" number, "true" bool, else text).
-- `OutputType` function, line 43: The output type of 'type''s pin 'pin' given the node's text field (Const).
-- `InputType` function, line 44
-- `PinTypeFromName` function, line 47: A pin type from its name as a function signature or a custom node writes it ("Number", "float", "Text", "Vector3",
-- `DeclOutType` function, line 52: Pin types that come from declared variables: Get Var / Get Scene Var / Get Global Var
-- `DeclInType` function, line 53
-- `PinCompatible` function, line 58: Can a value of type 'from' feed an input of type 'to' and mean something?
-- `PinTypeName` function, line 59
-- `ConversionHint` function, line 61: What to use instead when 'from' can't feed 'to' ("" when there's no tip).
-- `FunctionSig` struct, line 67: A visual-script function's signature, written in its Function node's text
-- `ParseFunctionSignature` function, line 73: False (with 'error' saying what's wrong) when 'text' isn't a valid signature.
-- `FunctionNameOf` function, line 75: The function name a signature text starts with (whatever is before '('), trimmed.
-- `VsIssue` struct, line 81: One problem found in a graph. 'node' is the node's id in the file/editor
-- `ValidateGraphText` function, line 96: Check a graph (OkayVS text): wires between pins that don't fit, nodes no
-- `SceneGraphIssue` struct, line 100: Every visual script in a scene, checked. 'object' names the GameObject, 'graph'
-- `ValidateSceneGraphs` function, line 106
+- `IsEditorRecordLine` function, line 30: OkayBuilder's records are comment lines that start '#ob' (docs/design/okaybuilder.md 6.1): every reader skips them, and
+- `StripEditorRecords` function, line 37: The text a game ships: every '#ob' record line removed, every other byte kept (line ends included). Export uses it.
+- `NodeSignature` struct, line 42: A node type's pins: whether it has an exec input, then one PinType letter per
+- `SignatureFor` function, line 47: nullptr for an unknown type.
+- `AllNodeTypes` function, line 49: Every node type in the table (the editor's palette, by type name).
+- `ConstType` function, line 51: The type a Const node's typed value has ("3" number, "true" bool, else text).
+- `OutputType` function, line 53: The output type of 'type''s pin 'pin' given the node's text field (Const).
+- `InputType` function, line 54
+- `PinTypeFromName` function, line 57: A pin type from its name as a function signature or a custom node writes it ("Number", "float", "Text", "Vector3",
+- `DeclOutType` function, line 62: Pin types that come from declared variables: Get Var / Get Scene Var / Get Global Var
+- `DeclInType` function, line 63
+- `PinCompatible` function, line 68: Can a value of type 'from' feed an input of type 'to' and mean something?
+- `PinTypeName` function, line 69
+- `ConversionHint` function, line 71: What to use instead when 'from' can't feed 'to' ("" when there's no tip).
+- `FunctionSig` struct, line 77: A visual-script function's signature, written in its Function node's text
+- `ParseFunctionSignature` function, line 83: False (with 'error' saying what's wrong) when 'text' isn't a valid signature.
+- `FunctionNameOf` function, line 85: The function name a signature text starts with (whatever is before '('), trimmed.
+- `VsIssue` struct, line 91: One problem found in a graph. 'node' is the node's id in the file/editor
+- `ValidateGraphText` function, line 106: Check a graph (OkayVS text): wires between pins that don't fit, nodes no
+- `SceneGraphIssue` struct, line 110: Every visual script in a scene, checked. 'object' names the GameObject, 'graph'
+- `ValidateSceneGraphs` function, line 116
 
 ## `engine/include/okay/VisualScript/VsValue.hpp`
 

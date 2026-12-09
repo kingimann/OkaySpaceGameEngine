@@ -194,6 +194,7 @@ public:
         bool ssr = false;                      ///< screen-space reflections drawn this frame
         std::uint32_t screenPasses = 0;        ///< the motion / surface passes, SSR, TAA and the volumetric fog's passes
         bool volumetricFog = false;            ///< the froxel fog replaced lit's analytic fog this frame
+        bool volumetricFogKept = false;        ///< ... with last frame's cells (nothing they are made from changed)
         bool aoHorizon = false;                ///< the ambient occlusion was the horizon-based one this frame
         std::uint32_t smallCastersSkipped = 0;   ///< casters left out of a cascade for being smaller than SmallCasterTexels()
         std::uint32_t occluders = 0;             ///< items drawn into this frame's occluder depth (OcclusionCulling)

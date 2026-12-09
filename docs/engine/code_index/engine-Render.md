@@ -634,7 +634,7 @@ Back to the [code index](../code_index.md). 82 headers, 800 names.
 
 - `VolumetricFogSettings` struct, line 25
 - `VolumetricFogInput` struct, line 36: What one frame's fog needs from the scene renderer (the frame's light: linear when the frame is).
-- `VolumetricFog` class, line 78
+- `VolumetricFog` class, line 82
 
 ## `engine/include/okay/Render/OkayRenderer/Water.hpp`
 

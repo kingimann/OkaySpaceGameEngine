@@ -115,6 +115,25 @@ int main() {
         CHECK(ApplyModifier(cube, arr, ctx, out, &err));
         MeshBounds(out, lo, hi);
         CHECK_NEAR(hi.z - lo.z, 5.0f, 1e-4f);
+        {   // Array and Curve Array are on the shared triangle budget (Mesh::CopiesFit): 100,352 triangles
+            // times 1000 copies is refused with a reason and the mesh comes back as it was.
+            const Mesh big = Mesh::Grid(100.0f, 100.0f, 224, 224);
+            MeshModifier many = MeshModifier::Make(MeshModifier::Type::Array);
+            many.count = 1000; many.relative = false; many.offset = {0, 0, 2.0f};
+            Mesh bigOut; std::string why;
+            CHECK(!ApplyModifier(big, many, ctx, bigOut, &why));
+            CHECK(why.find("Too many triangles") != std::string::npos);
+            CHECK_EQ(bigOut.TriangleCount(), big.TriangleCount());
+            many.count = 14; why.clear();                              // 1,404,928: inside the budget
+            CHECK(ApplyModifier(big, many, ctx, bigOut, &why));
+            CHECK_EQ(bigOut.TriangleCount(), 14 * big.TriangleCount());
+            MeshModifier along = MeshModifier::Make(MeshModifier::Type::CurveArray);
+            along.count = 1000; along.path = {Vec3{0, 0, 0}, Vec3{50, 0, 0}};
+            why.clear();
+            CHECK(!ApplyModifier(big, along, ctx, bigOut, &why));
+            CHECK(why.find("Too many triangles") != std::string::npos);
+            CHECK_EQ(bigOut.TriangleCount(), big.TriangleCount());
+        }
         // Subdivision: quads, smooth normals, rounder.
         MeshModifier sub = MeshModifier::Make(MeshModifier::Type::Subdivision);
         sub.levels = 2;

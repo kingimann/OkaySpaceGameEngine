@@ -23,8 +23,8 @@ inline void VsAddHandDocs(std::unordered_map<std::string, VsNodeDoc>& m) {
         d.description = "Runs every frame. Put movement and checks that must happen all the time here.";
         d.requirements = "No component is required. It runs in Play mode when its event happens on this object.";
         d.component = "";
-        d.example = "Wire On Update into Translate, and Axis X times Delta Time into Translate's X, to slide left and right.";
-        d.related = "On Late Update, On Fixed Update, Delta Time";
+        d.example = "Wire On Update into Move By X Y Z, and Axis X times Frame Time into its X, to slide left and right.";
+        d.related = "On Late Update, On Fixed Update, Frame Time";
         d.keywords = "on every frame, tick, frame, every frame";
         d.setting = "";
         d.settingDefault = "";
@@ -409,14 +409,14 @@ inline void VsAddHandDocs(std::unordered_map<std::string, VsNodeDoc>& m) {
     }
     {
         VsNodeDoc d;
-        d.type = "DeltaTime";
-        d.title = "Delta Time";
+        d.type = "FrameTime";
+        d.title = "Frame Time";
         d.description = "Seconds since the last frame. Multiply speeds by it so movement is the same on every computer.";
         d.requirements = "No component is required. It reads the player or the clock while the game is playing.";
         d.component = "";
-        d.example = "Wire Delta Time's dt output into another node's input. It has no flow of its own.";
+        d.example = "Wire Frame Time's dt output into another node's input. It has no flow of its own.";
         d.related = "";
-        d.keywords = "delta time";
+        d.keywords = "frame time, delta time, dt, seconds";
         d.setting = "";
         d.settingDefault = "";
         d.pins.push_back({false, false, "dt", "Number", "Seconds since the last frame. It is a Number. Wire it into an input that expects a Number.", ""});
@@ -456,18 +456,18 @@ inline void VsAddHandDocs(std::unordered_map<std::string, VsNodeDoc>& m) {
     }
     {
         VsNodeDoc d;
-        d.type = "Translate";
-        d.title = "Translate";
+        d.type = "MoveByXYZ";
+        d.title = "Move By X Y Z";
         d.description = "Moves this object by X, Y, Z from where it is now.";
         d.requirements = "No extra component is required. It moves this object's Transform (or Target). It runs in Play mode.";
         d.component = "";
-        d.example = "Put Translate after an event such as On Start or On Update, and wire a value into X.";
+        d.example = "Put Move By X Y Z after an event such as On Start or On Update, and wire a value into X.";
         d.related = "Move By, Set Position, Axis X";
-        d.keywords = "translate, move, motion, position";
+        d.keywords = "move by x y z, move, motion, position, translate";
         d.setting = "";
         d.settingDefault = "";
-        d.pins.push_back({true, true, "", "Flow", "The flow arrives here. Translate runs when a wire reaches this pin.", ""});
-        d.pins.push_back({false, true, "", "Flow", "After Translate finishes, the flow continues from here to the next step.", ""});
+        d.pins.push_back({true, true, "", "Flow", "The flow arrives here. Move By X Y Z runs when a wire reaches this pin.", ""});
+        d.pins.push_back({false, true, "", "Flow", "After Move By X Y Z finishes, the flow continues from here to the next step.", ""});
         d.pins.push_back({true, false, "X", "Number", "The X part, in world units. It is a Number. Unwired, this is 0.", "0"});
         d.pins.push_back({true, false, "Y", "Number", "The Y part, in world units. It is a Number. Unwired, this is 0.", "0"});
         d.pins.push_back({true, false, "Z", "Number", "The Z part, in world units. It is a Number. Unwired, this is 0.", "0"});
@@ -1369,17 +1369,17 @@ inline void VsAddHandDocs(std::unordered_map<std::string, VsNodeDoc>& m) {
     }
     {
         VsNodeDoc d;
-        d.type = "OnTrigger";
-        d.title = "On Trigger Enter";
-        d.description = "On Trigger Enter. Runs when something enters this object's trigger area (a collider set to Trigger).";
+        d.type = "OnOverlapBegin";
+        d.title = "On Area Entered";
+        d.description = "On Area Entered. Runs when something enters this object's trigger area (a collider set to Trigger).";
         d.requirements = "No component is required. It runs in Play mode when its event happens on this object.";
         d.component = "";
-        d.example = "Drop On Trigger Enter into the graph and wire it the way its pins describe.";
+        d.example = "Drop On Area Entered into the graph and wire it the way its pins describe.";
         d.related = "";
-        d.keywords = "on trigger enter";
+        d.keywords = "on area entered, trigger, enter, area, overlap";
         d.setting = "";
         d.settingDefault = "";
-        d.pins.push_back({false, true, "", "Flow", "After On Trigger Enter finishes, the flow continues from here to the next step.", ""});
+        d.pins.push_back({false, true, "", "Flow", "After On Area Entered finishes, the flow continues from here to the next step.", ""});
         add(std::move(d));
     }
     {
@@ -1961,18 +1961,18 @@ inline void VsAddHandDocs(std::unordered_map<std::string, VsNodeDoc>& m) {
     }
     {
         VsNodeDoc d;
-        d.type = "SetActive";
-        d.title = "Set Active";
+        d.type = "SetOn";
+        d.title = "Switch On Or Off";
         d.description = "Turns an object on or off. A turned-off object is hidden and its scripts stop.";
         d.requirements = "No single component is required beyond this object's Visual Script, unless the description names one. It runs in Play mode.";
         d.component = "";
-        d.example = "Put Set Active after an event such as On Start or On Update, and wire a value into On.";
+        d.example = "Put Switch On Or Off after an event such as On Start or On Update, and wire a value into On.";
         d.related = "";
-        d.keywords = "set active";
+        d.keywords = "switch on or off, show, hide, active, enable, disable";
         d.setting = "name / self / other. The value typed into the node.";
         d.settingDefault = "";
-        d.pins.push_back({true, true, "", "Flow", "The flow arrives here. Set Active runs when a wire reaches this pin.", ""});
-        d.pins.push_back({false, true, "", "Flow", "After Set Active finishes, the flow continues from here to the next step.", ""});
+        d.pins.push_back({true, true, "", "Flow", "The flow arrives here. Switch On Or Off runs when a wire reaches this pin.", ""});
+        d.pins.push_back({false, true, "", "Flow", "After Switch On Or Off finishes, the flow continues from here to the next step.", ""});
         d.pins.push_back({true, false, "On", "Bool", "True turns it on, false turns it off. It is a Bool. Unwired, this is true (turned on).", "true (turned on)"});
         d.pins.push_back({true, false, "Object", "Object", "An object reference, or its name. It is an Object. Unwired, this is no object.", "no object"});
         add(std::move(d));
@@ -15814,17 +15814,17 @@ inline void VsAddHandDocs(std::unordered_map<std::string, VsNodeDoc>& m) {
     }
     {
         VsNodeDoc d;
-        d.type = "OnTriggerExit";
-        d.title = "On Trigger Exit";
-        d.description = "On Trigger Exit. Runs once when something leaves this object's trigger area.";
+        d.type = "OnOverlapEnd";
+        d.title = "On Area Left";
+        d.description = "On Area Left. Runs once when something leaves this object's trigger area.";
         d.requirements = "No component is required. It runs in Play mode when its event happens on this object.";
         d.component = "";
-        d.example = "Drop On Trigger Exit into the graph and wire it the way its pins describe.";
+        d.example = "Drop On Area Left into the graph and wire it the way its pins describe.";
         d.related = "";
-        d.keywords = "on trigger exit";
+        d.keywords = "on area left, trigger, exit, area, overlap";
         d.setting = "";
         d.settingDefault = "";
-        d.pins.push_back({false, true, "", "Flow", "After On Trigger Exit finishes, the flow continues from here to the next step.", ""});
+        d.pins.push_back({false, true, "", "Flow", "After On Area Left finishes, the flow continues from here to the next step.", ""});
         add(std::move(d));
     }
     {
@@ -17589,17 +17589,17 @@ inline void VsAddHandDocs(std::unordered_map<std::string, VsNodeDoc>& m) {
     }
     {
         VsNodeDoc d;
-        d.type = "OnTriggerStay";
-        d.title = "On Trigger Stay";
-        d.description = "On Trigger Stay. Runs every frame while something stays inside this object's trigger area (a healing zone, lava).";
+        d.type = "OnOverlapContinue";
+        d.title = "On Still in Area";
+        d.description = "On Still in Area. Runs every frame while something stays inside this object's trigger area (a healing zone, lava).";
         d.requirements = "No component is required. It runs in Play mode when its event happens on this object.";
         d.component = "";
-        d.example = "Drop On Trigger Stay into the graph and wire it the way its pins describe.";
+        d.example = "Drop On Still in Area into the graph and wire it the way its pins describe.";
         d.related = "";
-        d.keywords = "on trigger stay";
+        d.keywords = "on still in area, trigger, stay, area, overlap";
         d.setting = "";
         d.settingDefault = "";
-        d.pins.push_back({false, true, "", "Flow", "After On Trigger Stay finishes, the flow continues from here to the next step.", ""});
+        d.pins.push_back({false, true, "", "Flow", "After On Still in Area finishes, the flow continues from here to the next step.", ""});
         add(std::move(d));
     }
     {

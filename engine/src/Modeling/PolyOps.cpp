@@ -296,13 +296,24 @@ std::vector<EdgeChain> OrderChains(const EdgeList& edges) {
     return out;
 }
 
+// How many triangles the mesh is when drawn: a face with n sides is n - 2 triangles.
+static long long TriangleCountOf(const PolyMesh& pm) {
+    long long n = 0;
+    for (const PolyFace& f : pm.faces) if (f.verts.size() >= 3) n += (long long)f.verts.size() - 2;
+    return n;
+}
+
 // ---------------------------------------------------------------------------
-EdgeList LoopCut(PolyMesh& pm, int a, int b, int cuts, float position) {
-    if (!std::isfinite(position)) return {};
-    if (cuts < 1) cuts = 1;
+EdgeList LoopCut(PolyMesh& pm, int a, int b, int cuts, float position, std::string* error) {
+    auto fail = [&](const char* why) { if (error) *error = why; return EdgeList{}; };
+    if (!std::isfinite(position)) return fail("The cut position is not a number.");
+    cuts = std::clamp(cuts, 1, kMaxLoopCuts);
     PolyTopology T(pm);
     const Ring r = RingWalk(pm, T, a, b);
-    if (r.edges.empty() || r.quads.empty()) return {};
+    if (r.edges.empty() || r.quads.empty()) return fail("No ring of four-sided faces runs through that edge.");
+    // Each cut adds one four-sided face (two triangles) per quad of the ring: refuse (mesh unchanged) above
+    // the shared budget, counted in triangles like every other tool.
+    if (Mesh::WouldExceedBudget(TriangleCountOf(pm) + 2LL * (long long)r.quads.size() * cuts)) return fail(Mesh::BudgetText());
     const int n = (int)r.edges.size();
     const float pos = std::clamp(position, 0.01f, 0.99f);
     auto frac = [&](int k) { return cuts == 1 ? pos : (float)k / (float)(cuts + 1); };
@@ -677,6 +688,7 @@ int BridgeFaces(PolyMesh& pm, const std::vector<int>& faces, std::string* error)
 // ---------------------------------------------------------------------------
 int SplitEdge(PolyMesh& pm, int a, int b, float t) {
     if (!std::isfinite(t)) return -1;
+    t = std::clamp(t, 0.0f, 1.0f);                      // outside 0..1 the new vertex would leave the edge
     bool any = false;
     for (const PolyFace& f : pm.faces) if (Runs(f, a, b) || Runs(f, b, a)) any = true;
     if (!any) return -1;
@@ -1380,8 +1392,22 @@ PolyMesh CatmullClarkOnce(const PolyMesh& pm) {
 }
 } // namespace
 
+bool CatmullClarkFits(const PolyMesh& pm, int levels, long long* resultFaces) {
+    // The first round makes one four-sided face per CORNER (a face with n sides becomes n of them); every
+    // later round makes 4 from each. A four-sided face is 2 triangles, and the budget is in triangles.
+    // Stop counting once over the budget so a huge level number cannot overflow the sum.
+    long long faces = (long long)pm.faces.size();
+    if (levels <= 0) { if (resultFaces) *resultFaces = faces; return true; }   // nothing is made
+    faces = 0;
+    for (const PolyFace& f : pm.faces) faces += (long long)f.verts.size();
+    for (int i = 1; i < levels && !Mesh::WouldExceedBudget(faces * 2); ++i) faces *= 4;
+    if (resultFaces) *resultFaces = faces;
+    return !Mesh::WouldExceedBudget(faces * 2);
+}
+
 PolyMesh CatmullClark(const PolyMesh& pm, int levels) {
     PolyMesh cur = pm;
+    if (!CatmullClarkFits(pm, levels)) return cur;      // refused: the mesh comes back as it was
     for (int i = 0; i < levels; ++i) cur = CatmullClarkOnce(cur);
     return cur;
 }

@@ -571,5 +571,65 @@ entry OnStart 0
         CHECK(!made.count(start) && !made.count(print));
     }
 
+
+    // ---- One block table (OkayBuilder Stage 2): pins, labels, flow exits and required flags in one row per block ----
+    {
+        const auto& table = BlockTable();
+        CHECK(table.size() > 1100);
+        int bad = 0, targets = 0;
+        for (const BlockInfo& b : table) {
+            const NodeSignature* sig = SignatureFor(b.type);
+            // The pin-type answers and the table are the same rows (the editor's startup warning used to say when they were not).
+            if (!sig || sig->execIn != b.execIn || sig->ins.size() != b.ins.size() || sig->outs.size() != b.outs.size()) {
+                ++bad;
+                std::printf("  %s: the block table and SignatureFor disagree\n", b.type.c_str());
+            }
+            for (const BlockPin& p : b.ins) if (std::string("ANBTVOLMC").find((char)p.type) == std::string::npos) ++bad;
+            for (const BlockPin& p : b.outs) if (std::string("ANBTVOLMC").find((char)p.type) == std::string::npos) ++bad;
+            // A block that acts on an object has its Target input last (it was a warning on stderr; now it fails here).
+            const int tp = TargetPinFor(b.type);
+            if (tp >= 0) {
+                ++targets;
+                if (tp != (int)b.ins.size() - 1 || b.ins.back().label != "Target" || b.ins.back().type != PinType::Object) {
+                    ++bad;
+                    std::printf("  %s: Target expected at pin %d, the block has %d inputs\n", b.type.c_str(), tp, (int)b.ins.size());
+                }
+            }
+            CHECK(FindBlock(b.type) == &b);
+        }
+        CHECK(bad == 0);
+        CHECK(targets > 20);
+        std::printf("  block table: %d blocks, %d with a Target input\n", (int)table.size(), targets);
+        // Lookups by label.
+        CHECK(PinIndex("Branch", PinSide::Input, "Condition") == 0);
+        CHECK(PinIndex("Branch", PinSide::Exit, "True") == 0);
+        CHECK(PinIndex("Branch", PinSide::Exit, "False") == 1);
+        CHECK(PinIndex("Branch", PinSide::Input, "Cond") == -1);          // the old word is not a label any more
+        CHECK(PinIndex("Branch", PinSide::Output, "Condition") == -1);
+        CHECK(PinIndex("NoSuchBlock", PinSide::Input, "Condition") == -1);
+        CHECK(PinIndex("OnVarChanged", PinSide::Output, "Previous") == 1);
+        CHECK(PinIndex("Translate", PinSide::Input, "Target") == PinIndex("MoveByXYZ", PinSide::Input, "Target"));   // old name
+        CHECK(PinIndex("MoveByXYZ", PinSide::Input, "Target") == 3);
+        CHECK(FindBlock("Translate") == FindBlock("MoveByXYZ") && FindBlock("MoveByXYZ") != nullptr);
+        const BlockInfo* seq = FindBlock("Sequence");
+        CHECK(seq && seq->exits.size() == 2 && seq->exits[0] == "First");
+        const BlockInfo* start = FindBlock("OnStart");
+        CHECK(start && !start->execIn && start->exits.size() == 1 && start->exits[0].empty() && start->cat == CAT_EVENT);
+        const BlockInfo* fmt = FindBlock("Format");   // labels may hold braces
+        CHECK(fmt && fmt->ins.size() == 3 && fmt->ins[0].label == "{0}" && fmt->param == 1 && fmt->paramHint == "Score: {0}");
+        // Quick blocks are in the table: their fields are their inputs.
+        int quick = 0;
+        for (const BlockInfo& b : table) if (b.quick) { ++quick; CHECK(SignatureFor(b.type) && SignatureFor(b.type)->ins.size() == b.ins.size()); }
+        CHECK(quick > 50);
+        // Required flags: exactly what the checker's required-input warnings cover today.
+        std::set<std::string> reqPins, reqArgs;
+        for (const BlockInfo& b : table) {
+            for (std::size_t i = 0; i < b.ins.size(); ++i) if (b.ins[i].required) reqPins.insert(b.type + "/" + std::to_string(i));
+            if (b.argRequired) reqArgs.insert(b.type);
+        }
+        CHECK(reqPins == (std::set<std::string>{"Branch/0", "MoveTowards/1"}));
+        CHECK(reqArgs == (std::set<std::string>{"GetVar", "LoadScene", "MoveTowards", "PlayClip", "SetVar"}));
+    }
+
     TEST_MAIN_RESULT();
 }

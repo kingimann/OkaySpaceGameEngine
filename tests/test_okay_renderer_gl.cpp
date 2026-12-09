@@ -8055,12 +8055,6 @@ int main() {
         DisplaySettings::ClearRendererChoices();
         fs->FollowSettingsNow();
         CHECK(!swOff && fs->Screen().particleLighting);
-        if (shots) {
-            rhitest::SaveUpright(std::string(shots) + "/okr_r10_particles_unlit.png", rhitest::FlipRows(self.data(), LW, LH), LW, LH);
-            rhitest::SaveUpright(std::string(shots) + "/okr_r10_particles_lit.png", rhitest::FlipRows(lit.data(), LW, LH), LW, LH);
-            rhitest::SaveUpright(std::string(shots) + "/okr_r10_particles_lamp.png", rhitest::FlipRows(lamp.data(), LW, LH), LW, LH);
-            rhitest::SaveUpright(std::string(shots) + "/okr_r10_particles_shadow.png", rhitest::FlipRows(shadow.data(), LW, LH), LW, LH);
-        }
         r->SetDrawParticles(false);
         SceneRenderer::RayTracing() = keepRt; SceneRenderer::RayTracedGI() = keepGi; ShadowsEnabled() = keepSh;
         fs->Screen() = keepP;
@@ -8153,10 +8147,6 @@ int main() {
         DisplaySettings::ClearRendererChoices();
         fs->FollowSettingsNow();
         CHECK(!swOff && fs->Screen().softParticles);
-        if (shots) {
-            rhitest::SaveUpright(std::string(shots) + "/okr_r10_particles_hard_edge.png", rhitest::FlipRows(hard.data(), SW2, SH2), SW2, SH2);
-            rhitest::SaveUpright(std::string(shots) + "/okr_r10_particles_soft_edge.png", rhitest::FlipRows(soft.data(), SW2, SH2), SW2, SH2);
-        }
         r->SetDrawParticles(false);
         SceneRenderer::RayTracing() = keepRt; SceneRenderer::RayTracedGI() = keepGi;
         fs->Screen() = keepP;
@@ -8252,12 +8242,6 @@ int main() {
         const double tubeMid = pool(tubeTop, Vec3{0, 0, 0}), tubeOut = pool(tubeTop, Vec3{2.5f, 0, 0}), tubeSide = pool(tubeTop, Vec3{0, 0, 2.5f});
         std::printf("  the light on a rough floor (under the lamp, 2.5 m along the tube, 2.5 m across it): a pinpoint %.1f / %.1f / %.1f;"
                     " the tube %.1f / %.1f / %.1f\n", pinMid, pinOut, pinSide, tubeMid, tubeOut, tubeSide);
-        if (shots) {
-            rhitest::SaveUpright(std::string(shots) + "/okr_r10_lamp_pinpoint.png", rhitest::FlipRows(pinPx.data(), TW, TH), TW, TH);
-            rhitest::SaveUpright(std::string(shots) + "/okr_r10_lamp_ball.png", rhitest::FlipRows(ballPx.data(), TW, TH), TW, TH);
-            rhitest::SaveUpright(std::string(shots) + "/okr_r10_lamp_tube.png", rhitest::FlipRows(tubePx.data(), TW, TH), TW, TH);
-            rhitest::SaveUpright(std::string(shots) + "/okr_r10_lamp_tube_floor.png", rhitest::FlipRows(tubeTop.data(), TW, TH), TW, TH);
-        }
         // Measured on llvmpipe (above half of the peak, columns x rows): a pinpoint 10 x 21, the ball 26 x 32, the tube across
         // 140 x 22, the tube along the view 8 x 28; above a quarter: 16 x 32, 34 x 55, 148 x 34, 12 x 53. Peak per unit of
         // intensity: 1040 / 428 / 268 / 536; sum per unit: 786,000 / 856,000 / 1,143,000 / 542,000. The margins below

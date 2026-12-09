@@ -101,7 +101,8 @@ vertex {
                     float d = length(toL);
                     L = toL / max(d, 0.0001);
                     float rng = max(ld.w, 0.0001);
-                    if (lc.w > 0.5) {   // inverse-square with a window that reaches 0 at the range (lit's)
+                    // dup-allow: .okayshader has no shared functions; lit.okayshader's falloff and spot cone, so a particle and a surface at one place get the same light
+                    if (lc.w > 0.5) {   // inverse-square with a window that reaches 0 at the range
                         float dr = d / rng;
                         float win = max(1.0 - dr * dr * dr * dr, 0.0);
                         at = win * win / (1.0 + 8.0 * d * d / (rng * rng));
@@ -147,6 +148,7 @@ fragment {
     if (u_particle.z > 0.0) {
         float sh = 1.0;
         if (u_pShadow.x > 0.5) {   // the sun through the cascade this pixel's point lies in (volfog's rule)
+            // dup-allow: .okayshader has no shared functions; volfog.okayshader's cascade pick and read, with this program's names
             float pick = -1.0;
             for k in 0..4 {
                 vec4 sph = u_pCascadeSphere[k];

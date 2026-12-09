@@ -1446,6 +1446,8 @@ fragment {
                     vec3 sL = L;
                     float sAt = at;
                     float sA = galpha;
+                    float sFrom = -1.0;   // above 0: the highlight comes from a point this far away (its own falloff, below)
+                    float sMul = 1.0;
                     if (lp.w > 2.5 && lrc.x > 0.0 && lrc.y > 0.0) {
                         // A rectangle panel: the panel point nearest the reflected ray (clamped to the panel), with the
                         // falloff and the panel's cosine there; the lobe widened by the panel's size seen from here, its
@@ -1456,16 +1458,9 @@ fragment {
                         vec3 toP = lp.xyz + lright.xyz * qu + lup.xyz * qv - v_world;
                         float qd = max(length(toP), 0.0001);
                         sL = toP / qd;
-                        float qr = qd / max(ld.w, 0.0001);
-                        if (lc.w > 0.5) {
-                            float qw = max(1.0 - qr * qr * qr * qr, 0.0);
-                            sAt = qw * qw / (1.0 + 8.0 * qr * qr);
-                        } else {
-                            sAt = max(1.0 - qr, 0.0) * max(1.0 - qr, 0.0);
-                        }
-                        sAt *= max(dot(normalize(ld.xyz), -sL), 0.0);
+                        sFrom = qd;
                         sA = min(1.0, galpha + sqrt(lrc.x * lrc.y) / (2.0 * qd));
-                        sAt *= (galpha / sA) * (galpha / sA);
+                        sMul = max(dot(normalize(ld.xyz), -sL), 0.0) * (galpha / sA) * (galpha / sA);
                     } else if (lp.w > 0.5 && lp.w < 2.5 && (lrc.x > 0.0 || lrc.y > 0.0)) {
                         // A ball or tube lamp's highlight (Pbr.hpp SphereLightPoint, TubeLightPoint, LampAlpha): the
                         // point of the lamp nearest the mirror ray lights the lobe, so the highlight takes the lamp's
@@ -1490,20 +1485,24 @@ fragment {
                             float od = length(off);
                             if (od > 0.000001) pt += off * min(1.0, lrc.y / od);
                         }
-                        float qd = max(length(pt), 0.0001);
-                        sL = pt / qd;
-                        if (lampTube) {   // the falloff where the highlight comes from on the tube
-                            float qr = qd / max(ld.w, 0.0001);
-                            if (lc.w > 0.5) {
-                                float qw = max(1.0 - qr * qr * qr * qr, 0.0);
-                                sAt = qw * qw / (1.0 + 8.0 * qr * qr);
-                            } else {
-                                sAt = max(1.0 - qr, 0.0) * max(1.0 - qr, 0.0);
-                            }
-                            sAt *= coneF * lampWin;
+                        float ptd = max(length(pt), 0.0001);
+                        sL = pt / ptd;
+                        sMul = lampK;
+                        if (lampTube) {   // the falloff where the highlight comes from on the tube (a ball keeps its centre's)
+                            sFrom = ptd;
+                            sMul = lampK * coneF * lampWin;
                         }
-                        sAt *= lampK;
                     }
+                    if (sFrom > 0.0) {   // the light's falloff at that point instead of at its centre
+                        float qr = sFrom / max(ld.w, 0.0001);
+                        if (lc.w > 0.5) {
+                            float qw = max(1.0 - qr * qr * qr * qr, 0.0);
+                            sAt = qw * qw / (1.0 + 8.0 * qr * qr);
+                        } else {
+                            sAt = max(1.0 - qr, 0.0) * max(1.0 - qr, 0.0);
+                        }
+                    }
+                    sAt *= sMul;
                     vec3 H = normalize(sL + V);
                     float nl = max(dot(N, sL), 0.0);
                     float nh = max(dot(N, H), 0.0);

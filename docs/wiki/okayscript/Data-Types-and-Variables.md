@@ -989,6 +989,79 @@ const int[] kTable = [1, 2, 3]
 kTable[0] = 9
 ```
 
+### Checks while compiling: const assert
+
+Status: **Implemented** in the native compiler (design note 116, 2026-12-09); the script VM does not have it.
+
+`const assert(condition, "message")` is checked while the program is compiled. When the condition is false the
+compile stops with OS2262 and the message; when it is true nothing of it is left in the program. The condition is a
+`bool` known while compiling: constants, `SizeOf<T>()`, and calls of functions the compiler can run itself (the same
+ones a constant's value may call). The message is a text in quotes and may be left out.
+
+It may stand in the module (beside the constants and types it checks), in a function, and in a generic function or a
+method of a generic struct, where it is checked for every type the generic is used with.
+
+```okayscript run
+struct Header {
+    public unsigned int magic
+    public unsigned short version
+    public unsigned short flags
+}
+
+const int LIMIT = 64
+
+const assert(SizeOf<Header>() == 8, "Header is 8 bytes in the file format")
+const assert(IsPowerOfTwo(LIMIT), "LIMIT must be a power of two")
+
+function IsPowerOfTwo(int n) -> bool {
+    return n > 0 && (n & (n - 1)) == 0
+}
+
+// any type of at most one machine word
+function Small<T>(T v) -> T {
+    const assert(SizeOf<T>() <= 8, "Small takes values of at most 8 bytes")
+    return v
+}
+
+print(Small(5))
+print(Small(2.5))
+```
+
+```output
+5
+2.5
+```
+
+```okayscript error=OS2262
+module sizes
+
+struct Big {
+    public long a
+    public long b
+}
+
+function Small<T>(T v) -> T {
+    const assert(SizeOf<T>() <= 8, "Small takes values of at most 8 bytes")
+    return v
+}
+
+function main() {
+    Big b = Big { a = 1, b = 2 }
+    Big c = Small(b)
+    print(c.a)
+}
+```
+
+```text
+sizes.okay:9:18: error OS2262: const assert failed: Small takes values of at most 8 bytes (in Small<Big>)
+        const assert(SizeOf<T>() <= 8, "Small takes values of at most 8 bytes")
+                     ^
+```
+
+A condition that reads a variable is OS2262 too ("`n` is a variable"): for a check when the program runs, write
+`if` and `panic`. A condition that is not a `bool` is OS2012. In a generic function with constraints, the body is
+also checked once without real types; a `const assert` is only worked out for real ones.
+
 ## Module variables
 
 Status: **Implemented**.

@@ -471,8 +471,15 @@ def main():
     names = {x["name"]: x for x in (r or {}).get("result") or []}
     check("symbols: type aliases", names.get("Id", {}).get("detail") == "type Id = unsigned long"
           and names.get("Many", {}).get("kind") == 26, names)
-    wrong = news.replace("break rows", "break cols")
+    h = hover_text(s.request("textDocument/hover", {"textDocument": {"uri": nu}, "position": pos(news, "WIDTH % 4")}))
+    check("hover: a constant inside `const assert`", "WIDTH" in h, h)
+    wrong = news.replace("WIDTH = 8", "WIDTH = 6")
     s.notify("textDocument/didChange", {"textDocument": {"uri": nu, "version": 2}, "contentChanges": [{"text": wrong}]})
+    d = s.diagnostics(nu)
+    check("a `const assert` that fails: diagnostic", d and len(d) == 1
+          and d[0]["message"] == "const assert failed: WIDTH is a multiple of 4", d)
+    wrong = news.replace("break rows", "break cols")
+    s.notify("textDocument/didChange", {"textDocument": {"uri": nu, "version": 3}, "contentChanges": [{"text": wrong}]})
     d = s.diagnostics(nu)
     check("a `break` of an unknown loop name: diagnostic", d and len(d) == 1 and "named `cols`" in d[0]["message"]
           and d[0]["range"]["start"] == pos(wrong, "cols"), d)

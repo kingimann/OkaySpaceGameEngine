@@ -9667,3 +9667,27 @@ tests keep it so: `bad/float_literal_right_*`.
   type, `is` and `as` with aliases, a program file.
 - **Not done.** An alias inside a function; an alias that makes a new distinct type; the VM side. A generic alias
   cannot be used without its arguments (`Many()` does not work out `T`).
+
+### 116.4 Checks while compiling: `const assert(condition, "message")` (tracker row C-7)
+
+- **Syntax chosen.** `const assert(LIMIT % 8 == 0, "LIMIT must be a multiple of 8")`. `const` is the language's word
+  for "known while compiling", and a constant is `const [Type] name = value`, so `const assert (` starts nothing
+  else and no word is reserved (`assert` stays a usable name). The message is a plain text literal and may be left
+  out.
+- **Where.** In a module (`AssertDecl`, `ModuleFile::asserts`; checked once all declarations are known, before the
+  bodies), in a function (`StmtKind::ConstAssert`), and in generics.
+- **How it is worked out** (`ConstAssert` in `Check.cpp`). The condition is checked as a `bool` (OS2012 otherwise).
+  If the checker has not folded it already (literals, constants, `SizeOf<T>()`, operators on those), the existing
+  compile-time evaluator runs it (`ConstFromCall`, the path a constant's value takes; it now gets any expression,
+  not only a call at the top, so `Later() == 7` works here). A panic or something the evaluator does not do is its
+  OS2020 at that place. A condition that reads a local or module variable is refused before the evaluator sees it
+  (OS2262, naming the variable). False is OS2262 "const assert failed: message", with " (in Small<Big>)" in a
+  generic instance. The statement then becomes an empty block: no code, no data.
+- **Generics.** Bodies are checked per instance on their own copy, so the condition is worked out with the real
+  types. The one check of a constrained generic against its constraints (type arguments that are the parameters
+  themselves, where `SizeOf<T>()` has no meaning) type-checks the condition and stops there. Inside
+  `when T == double { } else { }` only the chosen block's assertion is reached.
+- **Tools.** The language server walks module-level conditions (hover on a constant in one) and shows a failing
+  assertion as a diagnostic; `okayscript fmt` needs nothing new.
+- **Tests** (seen failing first: OS1002 "expected '='"): `run/const_assert`; nine `bad/const_assert_*`.
+- **Not done.** A message built from values (interpolation); the VM side.

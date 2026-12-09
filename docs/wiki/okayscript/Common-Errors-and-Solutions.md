@@ -214,6 +214,7 @@ program. Codes not in this list are not used.
 | OS2250 | a constructor reads a field that has no value yet, uses `this` before then, or does not set it on every path | `` `file` is used before the constructor sets it: it cannot start as zeros ... `` |
 | OS2260 | a loop name that is wrong: no loop of that name around a `break name` / `continue name`, two nested loops with one name, or a name before something that is not a loop | ``no loop around this `break` is named `cols` (a loop is named with `cols: for ..` before it)``; ``a loop around this one is already named `rows`: give this loop another name``; `` `block:` names a loop: `for`, `foreach`, `while`, `do` or `repeat` comes after it, found 'if'`` |
 | OS2261 | a type alias that cannot be: it names itself, has the name of a type of the language, is written inside a function, or gives its parameter a constraint | ``the type alias `A` names itself (A -> B -> A): an alias is another name for a type that exists without it``; `` `int` is a type of the language: give the alias another name``; `a type alias is declared in the module, outside functions` |
+| OS2262 | a `const assert` that is false, or whose condition is not known while compiling | `const assert failed: LIMIT must be a multiple of 8`; `const assert failed: Small takes values of at most 8 bytes (in Small<Big>)`; `` `const assert` is checked while compiling, and `n` is a variable: its value is only known when the program runs (use constants, or `if` and `panic`)`` |
 
 ## Common mistakes and fixes
 

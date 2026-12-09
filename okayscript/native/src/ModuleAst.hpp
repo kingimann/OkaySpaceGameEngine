@@ -228,6 +228,9 @@ enum class StmtKind {
     // one copy of `loop` per field (or per case, meta.Cases<E>(); per value of a case, c.Fields()), in place of the
     // statement. name is the loop's name, expr what it walks.
     FieldLoop,
+    // `const assert(condition, "message")` (design note 116.4): expr = the condition, name = the message (may be
+    // empty). Checked while compiling; the checker leaves an empty Block in its place.
+    ConstAssert,
     // `defer statement` (round E8, X25): body[0] runs at every way out of the block the `defer` is written in (its end,
     // `return`, `break`, `continue`, an error leaving), the latest `defer` first. Only directly in a block.
     Defer,
@@ -551,6 +554,14 @@ struct AliasDecl {
     std::unique_ptr<TypeRef> target;
 };
 
+// `const assert(condition, "message")` at module level (design note 116.4).
+struct AssertDecl {
+    std::unique_ptr<Expr> cond;
+    std::string message;
+    int line = 0;
+    int col = 0;
+};
+
 struct ModuleFile {
     std::string path;  // the file, for messages
     std::string name;  // `module a.b`
@@ -565,6 +576,7 @@ struct ModuleFile {
     std::vector<GlobalDecl> globals;
     std::vector<AttributeDecl> attributes;  // round E3
     std::vector<AliasDecl> aliases;         // design note 116.3
+    std::vector<AssertDecl> asserts;        // design note 116.4
     std::vector<ExportList> exportLists;   // round E8
     bool usesDynamic = false;  // the word `dynamic` is written in the file: the program needs okay.dynamic (design note 62)
     // A program file (design note 65): the file given to build/run/check without a `module` line. Its top-level

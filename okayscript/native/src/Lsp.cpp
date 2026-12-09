@@ -457,6 +457,11 @@ public:
                 if (At(m.line, m.col, m.name)) return FuncNamed(m.name, s.name);
             if (hit.kind != Hit::None) return hit;
         }
+        fn_ = -1;
+        for (const AssertDecl& a : file.asserts) {  // `const assert(..)` at module level: the names in its condition
+            if (a.cond) Expression(*a.cond);
+            if (hit.kind != Hit::None) return hit;
+        }
         for (std::size_t a = 0; a < file.aliases.size(); ++a) {
             if (At(file.aliases[a].line, file.aliases[a].col, file.aliases[a].name)) {
                 hit.kind = Hit::Alias;

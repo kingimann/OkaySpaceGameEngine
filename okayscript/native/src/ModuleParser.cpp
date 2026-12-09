@@ -357,6 +357,29 @@ public:
         if ((IsWord("extern") || IsWord("export")) && Peek(1).type == Tok::String) return true;
         return false;
     }
+    // `const assert(condition, "message")` (design note 116.4): `const`, `assert` and `(` on one line. A constant is
+    // `const [Type] name = value`, so nothing else starts this way.
+    bool AtConstAssert() const {
+        return IsWord("const") && IsWord("assert", 1) && Peek(1).line == Peek().line && Peek(2).type == Tok::LParen &&
+               Peek(2).line == Peek().line;
+    }
+    ExprP ConstAssertParts(std::string& message) {
+        Next();  // const
+        Next();  // assert
+        Expect(Tok::LParen);
+        ++depth_;
+        ExprP cond = Expression();
+        if (Is(Tok::Comma)) {
+            Next();
+            if (!Is(Tok::String))
+                Expected("the message of `const assert`, a text in quotes (`const assert(SIZE == 8, \"SIZE must be 8\")`)");
+            message = Next().text;
+        }
+        --depth_;
+        Expect(Tok::RParen);
+        EndOfStatement();
+        return cond;
+    }
     // `type Name = ..` and `type Name<T> = ..` (design note 116.3): `type`, a name and `=` or `<` on one line (so
     // `type` stays a usable name: `type = 1`, `kind type`).
     bool AtTypeAlias() const {
@@ -1156,6 +1179,17 @@ private:
             }
             EndOfStatement();
             m.attributes.push_back(std::move(d));
+            return;
+        }
+        if (AtConstAssert()) {
+            NoAttributes(pending_, "`const assert`");
+            if (visWritten)
+                Fail("OS2262", visAt.line, visAt.column, "`" + visAt.text + "` does not go with `const assert`: it is a check, not a name");
+            AssertDecl a;
+            a.line = Peek().line;
+            a.col = Peek().column;
+            a.cond = ConstAssertParts(a.message);
+            m.asserts.push_back(std::move(a));
             return;
         }
         if (AtTypeAlias()) {
@@ -2037,6 +2071,11 @@ private:
         if (Is(Tok::For)) return ForStatement(at);
         if (IsWord("foreach")) return ForEachStatement(at);
         if (IsWord("switch") && Peek(1).type == Tok::LParen) return SwitchStatement(at);
+        if (AtConstAssert()) {
+            StmtP s = NewStmt(StmtKind::ConstAssert, at);
+            s->expr = ConstAssertParts(s->name);
+            return s;
+        }
         if (IsWord("const") && Peek(1).type == Tok::Ident) return ConstStatement(at);
         if (IsWord("match") && Peek(1).type == Tok::LParen) return MatchStatement(at);
         if (Is(Tok::Break) || Is(Tok::Continue)) {

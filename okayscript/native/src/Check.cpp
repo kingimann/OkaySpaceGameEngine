@@ -551,6 +551,19 @@ public:
             P.preludeFn["OsMap"] = it->second;
             P.funcs[static_cast<std::size_t>(it->second)].used = true;
         }
+        // `const assert(..)` at module level (design note 116.4), once every declaration is known
+        for (std::size_t i = 0; i < P.files.size(); ++i)
+            for (const AssertDecl& a : P.files[i]->asserts) {
+                Context saved = SaveContext();
+                try {
+                    EnterModule(mods[i].name);
+                    InFile(static_cast<int>(i), [&] { ConstAssert(*const_cast<AssertDecl&>(a).cond, a.message); });
+                } catch (...) {
+                    RestoreContext(saved);
+                    throw;
+                }
+                RestoreContext(saved);
+            }
         // Instances of generics made while checking a body are added at the end, and checked when the loop gets there.
         // Methods of instances wait until a checked body calls them, so this goes round until nothing new is used.
         for (bool again = true; again;) {
@@ -3163,6 +3176,38 @@ private:
         c.fvalue = init.fvalue;
         c.isFloat = c.type->IsFloat();
     }
+    // ---- `const assert(condition, "message")` (design note 116.4): the condition is worked out while compiling, as a
+    // constant's value is (constants, SizeOf, and code run by the compile-time evaluator); false is OS2262 with the
+    // message. In a generic checked against its constraints only (type arguments that are the parameters themselves)
+    // the condition is type-checked and not worked out: each instance works out its own.
+    const Expr* NotKnownEarly(const Expr& e) const {
+        if (e.kind == ExprKind::Name && !e.isConst && (e.var >= 0 || e.global >= 0)) return &e;
+        for (const auto& k : e.kids)
+            if (k)
+                if (const Expr* bad = NotKnownEarly(*k)) return bad;
+        return nullptr;
+    }
+    void ConstAssert(Expr& cond, const std::string& message) {
+        const Type* t = Check(cond, boolT);
+        if (t != boolT) FailAt("OS2012", cond, "`const assert` needs a bool condition, found " + t->name);
+        if (bind)
+            for (const auto& b : *bind)
+                if (b.second->kind == Type::Kind::Param) return;
+        if (!cond.isConst) {
+            if (const Expr* v = NotKnownEarly(cond))
+                FailAt("OS2262", *v, "`const assert` is checked while compiling, and `" + v->text + "` is a variable: its "
+                                     "value is only known when the program runs (use constants, or `if` and `panic`)");
+            ConstInfo c;
+            c.name = "the condition of `const assert`";
+            c.file = fn ? fn->file : mod->file;
+            ConstFromCall(c, cond);
+        }
+        if (cond.value == 0) {
+            std::string where;
+            if (fn && bind && !bind->empty()) where = " (in " + fn->display + ")";
+            FailAt("OS2262", cond, "const assert failed" + (message.empty() ? std::string() : ": " + message) + where);
+        }
+    }
     // A constant whose value is a call of the program's functions: the call runs while compiling (CompileTime.cpp, the
     // interpreter of module variables' starting values, design note 57); the functions it reaches are checked first
     // (the loop over bodies may not have got to them).
@@ -4903,6 +4948,11 @@ private:
             if (frozen >= 0) fn->vars[static_cast<std::size_t>(frozen)].frozenAt = 0;
             return;
         }
+        case StmtKind::ConstAssert:
+            ConstAssert(*s.expr, s.name);
+            s.kind = StmtKind::Block;  // nothing is left of it in the program
+            s.expr.reset();
+            return;
         case StmtKind::Break:
         case StmtKind::Continue: {
             bool isBreak = s.kind == StmtKind::Break;

@@ -433,3 +433,90 @@ public function IsActiveForFrameRate(bool inputFocus, bool mouseFocus, bool othe
 }
 public function NeedsAttentionFlash(bool minimized, bool inputFocus) -> bool { return minimized || !inputFocus }
 public function IsBackgroundWindow(bool visible, bool minimized) -> bool { return !visible || minimized }
+
+// ---- the window procedure's decisions (Win32Messages.hpp; design note 110)
+
+// ClickCounter: the click count of a button press (1 single, 2 double, ...): the same button again within `maxGapMs`
+// (0 or past 5 s: 500) inside a boxW x boxH box centred on the last press. Times are GetMessageTime's, wrapping at 2^32.
+// Positions are window coordinates (the C++'s int differences: kept to what a window gives).
+public struct ClickCounter {
+    public int lastButton
+    public int lastX
+    public int lastY
+    public int count
+    public unsigned int lastTime
+}
+public function NewClickCounter() -> ClickCounter { return ClickCounter { lastButton = -1, lastX = 0, lastY = 0, count = 0, lastTime = 0 } }
+function Abs(int v) -> int { return if (v < 0) -v else v }
+public function ClickDown(ref ClickCounter c, int button, int x, int y, unsigned int timeMs, unsigned int maxGapMs, int boxW, int boxH) -> int {
+    unsigned int gapMax = if (maxGapMs == 0 || maxGapMs > 5000) 500 else maxGapMs
+    unsigned int gap = timeMs -% c.lastTime
+    bool withinBox = Abs(x - c.lastX) * 2 <= boxW && Abs(y - c.lastY) * 2 <= boxH
+    c.count = if (c.count > 0 && button == c.lastButton && gap <= gapMax && withinBox) c.count + 1 else 1
+    c.lastButton = button
+    c.lastX = x
+    c.lastY = y
+    c.lastTime = timeMs
+    return c.count
+}
+public function ClickUp(ClickCounter c, int button) -> int { return if (button == c.lastButton && c.count > 0) c.count else 1 }
+// WM_SYSCOMMAND with SC_KEYMENU (0xF100; the low four bits are the system's) is swallowed, but for Alt+Space.
+public function SwallowSysCommand(unsigned long wParam, long lParam) -> bool { return (wParam & 65520) == 61696 && lParam != 32 }
+// WM_MENUCHAR's answer: MNC_CLOSE in the high word.
+public function MenuCharReply() -> long { return 65536 }
+
+// ---- BMP files (BmpWriter.hpp; design note 110): a 14-byte file header, a 40-byte BITMAPINFOHEADER, 32 bits per pixel,
+// rows bottom-up, bytes B G R A.
+
+function Put32(ref List<unsigned char> out, unsigned long at, unsigned int v) {
+    for (unsigned long i = 0; i < 4; i++) { out.At(at + i) = ((v >> ((8 * i) as unsigned int)) & 255) as unsigned char }
+}
+function BmpHeader(ref List<unsigned char> out, int w, int h, unsigned int imageSize) {
+    out.Clear()
+    for (unsigned long i = 0; i < 54 + imageSize as unsigned long; i++) { out.Push(0) }
+    out.At(0) = 66
+    out.At(1) = 77
+    Put32(ref out, 2, 54 +% imageSize)
+    Put32(ref out, 10, 54)
+    Put32(ref out, 14, 40)
+    Put32(ref out, 18, w as unsigned int)
+    Put32(ref out, 22, h as unsigned int)
+    out.At(26) = 1
+    out.At(28) = 32
+    Put32(ref out, 34, imageSize)
+}
+// EncodeBmp32: RGBA bytes, top row first, to a whole .bmp file; false (and `out` empty) for no pixels or a size not in
+// 1..32768.
+public function EncodeBmp32(unsigned char[] rgba, int w, int h, ref List<unsigned char> out) -> bool {
+    out.Clear()
+    if (rgba.length == 0 || w <= 0 || h <= 0 || w > 32768 || h > 32768) { return false }
+    unsigned int imageSize = (w as unsigned int) *% (h as unsigned int) *% 4
+    BmpHeader(ref out, w, h, imageSize)
+    unsigned long dst = 54
+    int y = h - 1
+    while (y >= 0) {
+        unsigned long s = (y as unsigned long) * (w as unsigned long) * 4
+        for (unsigned long x = 0; x < w as unsigned long; x++) {
+            out.At(dst) = rgba[s + x * 4 + 2]
+            out.At(dst + 1) = rgba[s + x * 4 + 1]
+            out.At(dst + 2) = rgba[s + x * 4]
+            out.At(dst + 3) = rgba[s + x * 4 + 3]
+            dst += 4
+        }
+        y--
+    }
+    return true
+}
+// EncodeBmp32Bgra: rows of 0xAARRGGBB words (B, G, R, A in memory) `pitchBytes` apart; false for no pixels, a size not
+// above 0 or a pitch under width * 4 (`out` is then left as it was).
+public function EncodeBmp32Bgra(unsigned char[] pixels, int width, int height, int pitchBytes, ref List<unsigned char> out) -> bool {
+    if (pixels.length == 0 || width <= 0 || height <= 0 || (pitchBytes as long) < (width as long) * 4) { return false }
+    unsigned int dataSize = (width as unsigned int) *% 4 *% (height as unsigned int)
+    BmpHeader(ref out, width, height, dataSize)
+    for (int y = 0; y < height; y++) {
+        unsigned long row = ((height - 1 - y) as unsigned long) * (pitchBytes as unsigned long)
+        unsigned long dst = 54 + (y as unsigned long) * (width as unsigned long) * 4
+        for (unsigned long x = 0; x < (width as unsigned long) * 4; x++) { out.At(dst + x) = pixels[row + x] }
+    }
+    return true
+}

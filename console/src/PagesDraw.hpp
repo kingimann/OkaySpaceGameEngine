@@ -2,6 +2,7 @@
 // OkayConsole's Friends, Messages and Store pages, the on-screen keyboard and the toasts, drawn (PagesDraw.cpp) over their
 // models (Pages.hpp, shared/OnScreenKeyboard.hpp). Called from the home screen's drawing (HomeDraw.hpp Host::drawPage) and,
 // for the keyboard and the toasts, after it in windows of their own above it. A click returns what A would have done.
+#include <cstdint>
 #include "HomeDraw.hpp"
 #include "Pages.hpp"
 #include "OnScreenKeyboard.hpp"   // shared/: the controller's keyboard
@@ -14,7 +15,7 @@ namespace okay::console {
 /// What the pages need from the program: the accent, the clock (unix seconds) and the button pictures' family.
 struct PageStyle {
     ImVec4 accent;
-    long now = 0;
+    std::int64_t now = 0;
     bool padActive = false;
     okay::GlyphStyle padStyle = okay::GlyphStyle::Generic;
 };
@@ -40,6 +41,6 @@ void DrawGameStart(const Layout& lo, const Tile& game, const std::string& words,
                    const std::function<void(ImDrawList*, const Tile&, ImVec2, ImVec2, float, bool)>& drawArt);
 
 /// "just now", "5 minutes ago", "2 hours ago", "3 days ago".
-std::string AgoText(long when, long now);
+std::string AgoText(std::int64_t when, std::int64_t now);
 
 }  // namespace okay::console

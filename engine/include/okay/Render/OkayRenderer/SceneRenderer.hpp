@@ -570,8 +570,8 @@ private:
     ProgramHandle m_instProg, m_instShadowProg;   // the INSTANCED variants (Caps::instancing); invalid: one draw per object
     std::vector<float> m_instScratch;
     /// meshhash::MeshSample of a mesh, once a frame (SampleOf).
-    struct FrameSample { const void* vp = nullptr; std::size_t vn = 0; const void* tp = nullptr; std::size_t tn = 0; std::uint64_t frame = 0, hash = 0; };
-    mutable std::unordered_map<const Mesh*, FrameSample> m_frameSamples;
+    struct MeshFrameSample { const void* vp = nullptr; std::size_t vn = 0; const void* tp = nullptr; std::size_t tn = 0; std::uint64_t frame = 0, hash = 0; };
+    mutable std::unordered_map<const Mesh*, MeshFrameSample> m_frameSamples;
     std::uint64_t SampleOf(const Mesh& mesh) const;
     std::vector<const MeshEntry*> m_runEntries;                 // the colour pass's current run, per item
     std::vector<std::pair<const MeshEntry*, std::vector<std::uint32_t>>> m_runGroups;   // ... grouped by mesh

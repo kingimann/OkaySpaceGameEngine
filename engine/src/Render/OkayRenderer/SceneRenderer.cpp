@@ -1955,7 +1955,7 @@ bool SceneRenderer::EnsureShadowAtlas(int w, int h) {
 // view of the frame (MeshFor, ShadowViewKey), and nothing changes a mesh between a frame's passes. On the island scene
 // the repeated samples were two fifths of the renderer's CPU time.
 std::uint64_t SceneRenderer::SampleOf(const Mesh& mesh) const {
-    FrameSample& fs = m_frameSamples[&mesh];
+    MeshFrameSample& fs = m_frameSamples[&mesh];
     if (fs.frame != m_frame || fs.vp != mesh.vertices.data() || fs.vn != mesh.vertices.size() ||
         fs.tp != mesh.triangles.data() || fs.tn != mesh.triangles.size()) {
         fs.frame = m_frame;

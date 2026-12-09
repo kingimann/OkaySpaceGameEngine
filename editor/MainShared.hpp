@@ -12,7 +12,7 @@
 #include "CrashContext.hpp"           // okaycrash::ctx::Breadcrumb (OKAY_BREADCRUMB)
 #include "EditorLayoutMath.hpp"       // okay::edlayout::ViewPrefs (g_view)
 #include "EditorWidgets.hpp"          // EmptyState_Fill (kEmptyPanel)
-#include "ToolbarModel.hpp"           // oked::toolbar::Tool (g_tool)
+#include "ToolbarState.hpp"           // oked::toolbar::Tool (g_tool); not ToolbarModel.hpp, whose Play controls need the real EditorState
 #include "okay/Math/Vec3.hpp"         // g_curvePts
 #include "okay/Render/Mesh.hpp"       // okay::Mesh (the mesh edit mode)
 #include "okay/Modeling/EditTransform.hpp"   // EditTransformSession (g_meModal)
@@ -91,7 +91,7 @@ bool AttachScriptAsset(okay::editor::EditorState& ed, okay::GameObject* go, cons
 
 // Scene-view snapping (Snap toggle, or Ctrl held) and gizmo axes; the spline point
 // gizmo follows them like the move gizmo does.
-extern bool&  g_snap;        // references into oked::toolbar::Current() (ToolbarModel.hpp)
+extern bool&  g_snap;        // references into oked::toolbar::Current() (ToolbarState.hpp)
 extern float& g_snapSize;
 extern bool&  g_gizmoLocal;
 // An image file (or "proc:" texture) as a cached painter texture, null when it can't load.

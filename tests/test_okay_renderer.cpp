@@ -521,6 +521,7 @@ int main() {
                             (int)on.autoExposure, (int)compute, (int)on.physicalBloom, (int)on.colorLut, sc->LutSize(), (int)on.bokeh,
                             (int)on.motionBlur, (int)on.filmGrain, on.postPasses);
                 CHECK(on.postChain && on.physicalBloom && on.colorLut && sc->LutSize() == 4 && on.bokeh && on.motionBlur && on.filmGrain);
+                CHECK(on.lensFlare);   // round 9: on by default, inside every chain
                 // Every camera-effect draw had all its textures bound for itself (bgfx forgets them with each submit; on
                 // Direct3D 11 a slot left over from an earlier pass reads nothing: the depth of field once lost its depth).
                 std::printf("  camera-effect draws with a texture slot left unbound: %u\n", sc->CameraEffectsUnboundDraws());
@@ -530,11 +531,12 @@ int main() {
                 if (compute) CHECK(on.autoExposure);
                 // Every switch off: the old glow and depth of field, no exposure, table, motion blur or grain.
                 SceneRenderer::ScreenSettings offS = sc->Screen();
-                offS.camera = CameraEffectSwitches{false, false, false, false, false, false};
+                offS.camera = CameraEffectSwitches{false, false, false, false, false, false, false};
                 sc->Screen() = offS;
                 CHECK(r->RenderScene(b.s, b.vp, b.eye, b.W, b.H, clear) != nullptr);
                 const SceneRenderer::Stats off = sc->LastStats();
                 CHECK(off.postChain && !off.autoExposure && !off.physicalBloom && !off.colorLut && !off.bokeh && !off.motionBlur && !off.filmGrain);
+                CHECK(!off.lensFlare);
                 std::printf("  with the switches off: post passes %u (the old glow and depth of field)\n", off.postPasses);
                 sc->Screen() = keep;
                 rs = keepRs;
@@ -836,14 +838,17 @@ int main() {
                         const CameraEffectSwitches& cam = sc->Screen().camera;
                         const UpscaleSettings& up = sc->Screen().upscale;
                         CHECK(cam.physicalBloom && cam.lut && cam.bokeh && cam.motionBlur && cam.filmGrain && cam.autoExposure == compute);
+                        CHECK(cam.lensFlare);
                         CHECK(up.renderScale == 1.0f && up.sharpen == UpscaleSettings().sharpen && !up.dynamic);
-                        for (RS c : {RS::AutoExposure, RS::Bloom, RS::ColourGrading, RS::DepthOfField, RS::MotionBlur, RS::FilmGrain, RS::Sharpening})
+                        for (RS c : {RS::AutoExposure, RS::Bloom, RS::ColourGrading, RS::DepthOfField, RS::MotionBlur, RS::FilmGrain, RS::Sharpening,
+                                     RS::LensFlare})
                             CHECK(DisplaySettings::SetRendererSwitch(c, 0));
                         CHECK(DisplaySettings::SetRendererSwitch(RS::RenderScale, 3) && DisplaySettings::SetRendererSwitch(RS::DynamicResolution, 2));
                         frame();
                         CHECK(!cam.autoExposure && !cam.physicalBloom && !cam.lut && !cam.bokeh && !cam.motionBlur && !cam.filmGrain);
+                        CHECK(!cam.lensFlare);
                         CHECK(up.renderScale == 0.5f && up.sharpen == 0.0f && up.dynamic && std::fabs(up.targetMs - 1000.0f / 60.0f) < 0.01f);
-                        for (RS c : {RS::Bloom, RS::ColourGrading, RS::DepthOfField, RS::MotionBlur, RS::FilmGrain, RS::Sharpening})
+                        for (RS c : {RS::Bloom, RS::ColourGrading, RS::DepthOfField, RS::MotionBlur, RS::FilmGrain, RS::Sharpening, RS::LensFlare})
                             CHECK(DisplaySettings::SetRendererSwitch(c, 1));
                         std::string noCompute;   // refused with the reason where the device has no compute
                         CHECK(DisplaySettings::SetRendererSwitch(RS::AutoExposure, 1, &noCompute) == compute);
@@ -851,6 +856,7 @@ int main() {
                         CHECK(DisplaySettings::SetRendererSwitch(RS::RenderScale, 1) && DisplaySettings::SetRendererSwitch(RS::DynamicResolution, 0));
                         frame();
                         CHECK(cam.physicalBloom && cam.lut && cam.bokeh && cam.motionBlur && cam.filmGrain && cam.autoExposure == compute);
+                        CHECK(cam.lensFlare);
                         CHECK(up.renderScale == 0.85f && up.sharpen == UpscaleSettings().sharpen && !up.dynamic);
                     }
                     // The water's switches (Water.hpp): followed the same way; the FFT ocean needs compute.
@@ -1625,6 +1631,7 @@ int main() {
         p.autoExposure = true; p.exposureCompensation = -0.5f; p.adaptationSpeed = 3.0f; p.gradingLut = "looks/warm film.cube";
         p.lutStrength = 0.75f; p.dofFStop = 2.8f; p.dofFocalLength = 85.0f; p.dofSensorHeight = 15.6f; p.motionBlur = true;
         p.motionBlurShutter = 0.25f; p.filmGrain = 0.2f; p.grainSize = 2.0f;
+        p.lensFlare = false; p.lensFlareStrength = 2.5f;   // round 9 (on, 1.0 by default)
         const std::string text = SceneSerializer::Serialize(s);
         Scene b2{"back"};
         CHECK(text.find("postcam") != std::string::npos && SceneSerializer::Deserialize(b2, text));
@@ -1632,7 +1639,21 @@ int main() {
         CHECK(q2.autoExposure && q2.exposureCompensation == -0.5f && q2.adaptationSpeed == 3.0f && q2.gradingLut == "looks/warm film.cube");
         CHECK(q2.lutStrength == 0.75f && q2.dofFStop == 2.8f && q2.dofFocalLength == 85.0f && q2.dofSensorHeight == 15.6f);
         CHECK(q2.motionBlur && q2.motionBlurShutter == 0.25f && q2.filmGrain == 0.2f && q2.grainSize == 2.0f);
+        CHECK(!q2.lensFlare && q2.lensFlareStrength == 2.5f);
         CHECK(SceneSerializer::Serialize(b2) == text);
+        {   // a file from before round 9 (its postcam record without the flare keys) loads with the flare on at 1.0; a
+            // hostile strength is clamped
+            const std::size_t at = text.find("postcam");
+            const std::size_t end = text.find('\n', at);
+            CHECK(at != std::string::npos && end != std::string::npos);
+            const std::string before = text.substr(0, at) + "postcam mblur=1" + text.substr(end);
+            const std::string hostile = text.substr(0, at) + "postcam flareStr=1e30 flare=0" + text.substr(end);
+            Scene old{"old"}, bad{"bad"};
+            CHECK(SceneSerializer::Deserialize(old, before) && old.renderSettings.post.lensFlare &&
+                  old.renderSettings.post.lensFlareStrength == 1.0f && old.renderSettings.post.motionBlur);
+            CHECK(SceneSerializer::Deserialize(bad, hostile) && !bad.renderSettings.post.lensFlare &&
+                  bad.renderSettings.post.lensFlareStrength == 4.0f);
+        }
     }
 
     TEST_STEP("soft shadows' maths (ShadowMath.hpp): the light's size, the penumbra by similar triangles, a round light's edge");

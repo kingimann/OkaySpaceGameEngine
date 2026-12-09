@@ -1159,7 +1159,7 @@ void RegisterWater() {
      .AddInt("waveCount", &Water::waveCount).Range(1, 8, 1).Tooltip("How many waves are added together (Ocean)")
      .AddInt("waveSeed", &Water::waveSeed).Range(0, 1000000, 1).Tooltip("The same number always makes the same sea")
      .AddVec2("current", &Water::current).Range(-kBig, kBig, 0.1).Tooltip("A steady stream in the water, metres per second along X and Z")
-     .AddInt("spectrumKind", &Water::spectrumKind).Range(0, 1, 1).Tooltip("Ocean spectrum: 0 Phillips, 1 JONSWAP (a sea still growing with the distance the wind has blown)")
+     .AddEnum("spectrumKind", &Water::spectrumKind, {"Phillips", "JONSWAP"}).Tooltip("Ocean spectrum: which formula turns the wind into waves. JONSWAP is a sea still growing with the distance the wind has blown")
      .AddFloat("windSpeed", &Water::windSpeed).Range(0.5, 60, 0.1).Tooltip("Ocean spectrum: wind speed in metres per second (it makes the waves). Direction is the way it blows")
      .AddFloat("fetch", &Water::fetch).Range(0.1, 10000, 1).Tooltip("Ocean spectrum: km of open water the wind has blown over (JONSWAP)")
      .AddFloat("patchSize", &Water::patchSize).Range(4, 4000, 1).Tooltip("Ocean spectrum: metres before the big swell repeats")

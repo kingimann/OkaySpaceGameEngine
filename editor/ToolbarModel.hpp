@@ -9,28 +9,12 @@
 // Written for this engine from the toolbar code that was in main.cpp; no code from another project.
 #include "EditorState.hpp"
 #include "MenuBarModel.hpp"
+#include "ToolbarState.hpp"   // Tool, State, Current(), Flag(): the part with no EditorState in it
 
 #include <string>
 #include <vector>
 
 namespace oked::toolbar {
-
-enum class Tool { Move, Rotate, Scale };
-
-struct State {
-    Tool tool = Tool::Move;
-    bool snap = false;          ///< snap moves, turns and scales (also while Ctrl is held)
-    float snapSize = 1.0f;      ///< the grid step snapping uses
-    bool gizmoLocal = false;    ///< the gizmo's axes follow the object's rotation (off: the world's axes)
-};
-
-/// The one copy main.cpp draws and the ops change.
-inline State& Current() {
-    static State s;
-    return s;
-}
-
-inline const char* ToolName(Tool t) { return t == Tool::Move ? "Move" : t == Tool::Rotate ? "Rotate" : "Scale"; }
 
 /// The toolbar and the Scene view tools as menu entries (ids "toolbar.*" and "tools.*"), greyed out with the reason the
 /// buttons are. With `all`, every entry enabled (the state that shows the most: what becomes an op).
@@ -57,13 +41,6 @@ inline std::vector<menubar::Entry> Entries(const okay::editor::EditorState& ed, 
     tools.push_back(Toggle("tools.local", "Gizmo in object's axes", "The gizmo follows the object's own rotation (local axes); off, it uses the world's axes."));
     if (!all && playing) for (auto& e : tools) { e.enabled = false; e.reason = "Stop the game first: the scene tools edit the scene."; }
     return {menubar::Sub("toolbar", "Toolbar", std::move(play)), menubar::Sub("scenetools", "Scene view tools", std::move(tools))};
-}
-
-/// A toggle's live flag (null for an id that is not a toggle here). Pause is not a flag: Run handles it.
-inline bool* Flag(const std::string& id) {
-    if (id == "tools.snap") return &Current().snap;
-    if (id == "tools.local") return &Current().gizmoLocal;
-    return nullptr;
 }
 
 /// Do what clicking the entry does. False for an id this model does not run itself (Play, Stop and Build are aliases

@@ -36,7 +36,8 @@ struct WaterSettings {
     bool foam = true;          ///< crest and shore foam
     bool caustics = true;      ///< light patterns on the bottom
     bool underwater = true;    ///< absorption and colour when the camera is below the surface
-    bool patternMotion = true; ///< the motion picture carries the waves' pattern (waves::PatternFlow), not only the mesh's heave
+    bool patternMotion = true; ///< the motion picture carries the waves' pattern (waves::PatternFlow), not only the mesh's heave;
+                               ///< round 9: the foam's break-up pattern rides it too (OKAY_WATER_PATTERN_MOTION=0: neither)
 };
 
 /// Up to 8 Gerstner waves as lit (u_waterWave) and the caustics pass read them: per wave (dir x, dir z, k, amplitude),

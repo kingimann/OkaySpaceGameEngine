@@ -5,11 +5,26 @@
 #include "okay/VisualScript/VsPinType.hpp"
 #include "okay/VisualScript/VsDecl.hpp"
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace okay { class Scene; }
 
 namespace okay::vs {
+
+// ---- The kinds of line a .okayvs file has (its first word). One list, read by the game's parser, the checker's key in the
+// editor, the editor's loader and the content check (shared/GameContentValidators.hpp), so they cannot drift apart. ----
+/// Lines only an editor reads; the game skips them and no check depends on them: where things sit (`pos`, `comment`, `knot`)
+/// and the records OkayBuilder keeps (`format`, `ids`, `section`, `own`; docs/design/okaybuilder.md 6.1).
+inline bool IsLayoutLineKind(std::string_view kind) {
+    for (const char* k : {"pos", "comment", "knot", "format", "ids", "section", "own"}) if (kind == k) return true;
+    return false;
+}
+/// Every kind of line the game's parser (NodeGraph::Parse) reads without a warning.
+inline bool IsGraphLineKind(std::string_view kind) {
+    for (const char* k : {"node", "exec", "data", "entry", "default", "var", "decl", "struct", "nodelib"}) if (kind == k) return true;
+    return IsLayoutLineKind(kind);
+}
 
 
 /// A node type's pins: whether it has an exec input, then one PinType letter per
@@ -69,11 +84,15 @@ struct VsIssue {
     std::string message;
     int pin = -1;
     int pinDir = 0;
+    /// A short name for the kind of problem that never changes, for tools and tests that must not depend on the wording
+    /// (`wire.input.missing`, `wire.output.missing`, `flow.exit.missing`). Empty for the checks that have no code yet.
+    std::string code = {};   // (the initialiser keeps "{severity, node, message}" lists free of a compiler warning)
 };
 /// Check a graph (OkayVS text): wires between pins that don't fit, nodes no
 /// event ever reaches, events that do nothing, variables read but never set,
 /// unknown key names, prefab files that don't exist (relative to `baseDir`
-/// when given). Parse errors come back as an error too.
+/// when given), wires to a pin the block does not have (warnings with the codes
+/// wire.input.missing, wire.output.missing, flow.exit.missing). Parse errors come back as an error too.
 std::vector<VsIssue> ValidateGraphText(const std::string& text, const std::string& baseDir = "");
 
 /// Every visual script in a scene, checked. `object` names the GameObject, `graph`

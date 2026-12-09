@@ -4,6 +4,8 @@
 #include "okay/VisualScript/VsApi.hpp"
 #include "okay/VisualScript/VsBuiltins.hpp"
 #include "okay/VisualScript/VsNodeRegistry.hpp"
+#include "okay/VisualScript/VsCustomNodes.hpp"
+#include "okay/VisualScript/NodesLogic.hpp"   // kLegacySwitchDefault
 #include "okay/Input/Input.hpp"
 #include "okay/Components/VisualScriptComponent.hpp"
 #include "okay/Scene/Scene.hpp"
@@ -1066,6 +1068,47 @@ std::vector<VsIssue> ValidateGraphText(const std::string& text, const std::strin
             if (f.empty()) issues.push_back({0, kv.first, "no function is picked"});
             else if (!fns.count(f)) issues.push_back({0, kv.first, "there's no function named '" + f + "' in this graph"});
         }
+
+    // 1a) Wires to a pin the block does not have. Warnings, each with a code that never changes. Value pins are counted from the
+    // pin-type table; flow exits from the node the game itself built for the block (its own count, so there is no second list).
+    // Not judged: function blocks (their pins come from the signature text and are checked above), Quick blocks (they run as
+    // other blocks) and custom blocks (their pins come from a script that may not be loaded).
+    {
+        auto fixedPins = [&](const N& n) -> const NodeSignature* {
+            if (n.type == "FunctionStart" || n.type == "CallFunction" || n.type == "Return") return nullptr;
+            if (FindQuickBlock(n.type) || IsCustomNodeType(n.type)) return nullptr;
+            return SignatureFor(n.type);
+        };
+        auto has = [](std::size_t n, const char* one, const char* many) {
+            return n == 0 ? std::string("has no ") + many : "only has " + std::to_string(n) + " " + (n == 1 ? one : many);
+        };
+        for (const Data& d : datas) {
+            auto c = nodes.find(d.consumer), p = nodes.find(d.producer);
+            if (c == nodes.end() || p == nodes.end()) continue;
+            if (const NodeSignature* sig = fixedPins(c->second); sig && (d.inPin < 0 || d.inPin >= (int)sig->ins.size()))
+                issues.push_back({1, d.consumer, "a wire goes into input #" + std::to_string(d.inPin + 1) + " of " + title(d.consumer) + ", which " +
+                                                 has(sig->ins.size(), "input", "inputs") + ", so the value goes nowhere", d.inPin, 0, "wire.input.missing"});
+            if (const NodeSignature* sig = fixedPins(p->second); sig && (d.outPin < 0 || d.outPin >= (int)sig->outs.size()))
+                issues.push_back({1, d.producer, "a wire comes from output #" + std::to_string(d.outPin + 1) + " of " + title(d.producer) + ", which " +
+                                                 has(sig->outs.size(), "output", "outputs") + ", so it carries nothing", d.outPin, 1, "wire.output.missing"});
+        }
+        std::map<int, const VsNode*> built;   // file id -> the node the game made
+        for (int i = 0; i < parsedGraph->NodeCount(); ++i)
+            if (const VsNode* n = parsedGraph->Node(i); n && !n->internal && n->fileId >= 0) built.emplace(n->fileId, n);
+        std::set<std::pair<int, int>> told;
+        for (const Exec& e : execList) {
+            auto from = nodes.find(e.from);
+            auto b = built.find(e.from);
+            if (from == nodes.end() || b == built.end() || b->second->type != from->second.type || !fixedPins(from->second)) continue;
+            const int exits = b->second->ExecOutCount();
+            if (e.pin >= 0 && e.pin < exits) continue;
+            // An old Switch file keeps Default on exit 4 whatever the number of cases; the loader moves it (NodeGraph::Parse).
+            if (e.pin == kLegacySwitchDefault && (from->second.type == "SwitchString" || from->second.type == "SwitchCases")) continue;
+            if (!told.insert({e.from, e.pin}).second) continue;
+            issues.push_back({1, e.from, "a flow wire leaves exit #" + std::to_string(e.pin + 1) + " of " + title(e.from) + ", which " +
+                                         has((std::size_t)exits, "exit", "exits") + ", so what it leads to never runs from there", -1, 0, "flow.exit.missing"});
+        }
+    }
 
     // 1) Wires whose value can't mean what the input expects.
     for (const Data& d : datas) {

@@ -22,6 +22,11 @@ static bool Has(const std::vector<VsIssue>& v, int sev, int node, const std::str
     return false;
 }
 static int Errors(const std::vector<VsIssue>& v) { int n = 0; for (const auto& i : v) n += i.severity == 0; return n; }
+static int WithCode(const std::vector<VsIssue>& v, const std::string& code, int node = -1) {
+    int n = 0;
+    for (const auto& i : v) n += i.code == code && (node < 0 || i.node == node);
+    return n;
+}
 
 int main() {
     RUN_SUITE("vs_types");
@@ -506,6 +511,35 @@ entry OnStart 0
         CHECK(has(run(""), "") && run("") != "<none>");   // nothing typed prints an empty line, as before
         // Typed value in the Value box.
         CHECK(has(run("default 3 1 \"only\"\n"), "only"));
+    }
+
+    // ---- Wires to pins a block does not have (OkayBuilder Stage 0, docs/design/okaybuilder_audit.md 1.5) -------------------
+    // Each problem has a code that never changes; the wording may.
+    {
+        const std::string base = "node 1 OnStart\nentry OnStart 1\nnode 2 Print\nexec 1 0 2\nnode 3 Const 5\n";
+        // A good graph has none of them.
+        const auto good = ValidateGraphText(base + "data 2 1 3 0\n");
+        CHECK(WithCode(good, "wire.input.missing") == 0 && WithCode(good, "wire.output.missing") == 0 && WithCode(good, "flow.exit.missing") == 0);
+        // Print has two inputs (Text, Value): a wire into input 7 goes nowhere.
+        const auto in7 = ValidateGraphText(base + "data 2 7 3 0\n");
+        CHECK(WithCode(in7, "wire.input.missing", 2) == 1);
+        for (const auto& i : in7) if (i.code == "wire.input.missing") { CHECK(i.pin == 7 && i.pinDir == 0); }
+        // A Const has one output: a wire from output 4 carries nothing.
+        const auto out4 = ValidateGraphText(base + "data 2 1 3 4\n");
+        CHECK(WithCode(out4, "wire.output.missing", 3) == 1);
+        for (const auto& i : out4) if (i.code == "wire.output.missing") { CHECK(i.pin == 4 && i.pinDir == 1); }
+        // On Start has one flow exit: a flow wire from exit 5 is never followed, so Print never runs.
+        const auto exit5 = ValidateGraphText("node 1 OnStart\nentry OnStart 1\nnode 2 Print\nexec 1 5 2\n");
+        CHECK(WithCode(exit5, "flow.exit.missing", 1) == 1);
+        // The blocks whose pins come from their own text are not blamed: a function's parameters, a Sequence's exits, a Switch's
+        // cases (and the old Default exit, 4, of a Switch with fewer cases).
+        const auto dyn = ValidateGraphText(
+            "node 1 OnStart\nentry OnStart 1\nnode 2 Sequence 5\nexec 1 0 2\nnode 3 Print\nexec 2 4 3\n"
+            "node 4 SwitchString a,b\nexec 2 0 4\nnode 5 Print\nexec 4 4 5\nnode 6 Print\nexec 4 1 6\n");
+        CHECK(WithCode(dyn, "flow.exit.missing") == 0);
+        if (WithCode(dyn, "flow.exit.missing")) for (const auto& i : dyn) std::printf("  %d #%d %s\n", i.severity, i.node, i.message.c_str());
+        const auto seq = ValidateGraphText("node 1 OnStart\nentry OnStart 1\nnode 2 Sequence 2\nexec 1 0 2\nnode 3 Print\nexec 2 2 3\n");
+        CHECK(WithCode(seq, "flow.exit.missing", 2) == 1);   // a Sequence of 2 has exits 0 and 1
     }
 
     TEST_MAIN_RESULT();

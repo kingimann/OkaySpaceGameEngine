@@ -47,6 +47,8 @@ enum class RendererSwitch : int {
     WaterFoam,            ///< foam on wave crests and along the shore (OKAY_WATER_FOAM)
     Caustics,             ///< light patterns on the bottom under the waves (OKAY_CAUSTICS)
     Underwater,           ///< the view from under the surface: absorption and the water's colour (OKAY_UNDERWATER)
+    // Round 9: a camera effect added at the end (the keys and their order stay).
+    LensFlare,            ///< lens flare: ghosts and a halo of the brightest light, the sun's star (OKAY_LENS_FLARE)
     Count
 };
 constexpr int kRendererSwitches = (int)RendererSwitch::Count;

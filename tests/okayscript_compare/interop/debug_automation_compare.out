@@ -1,4 +1,6 @@
 registries: 97682 compared, 0 differ
-commands added: 3180, runs that would go on: 1438, refused: 1231
+commands added: 3180, runs that would go on: 1435, refused: 1230
+large numbers: 912 compared, 0 differ
+parameters that fit: 126, refused as not finite: 100
 jobs: 900 compared, 0 differ
 identical

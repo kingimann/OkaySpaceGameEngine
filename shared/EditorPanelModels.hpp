@@ -679,6 +679,8 @@ struct PostValues {
     bool motionBlur = false;
     float motionBlurShutter = 0.5f;
     float filmGrain = 0.0f, grainSize = 1.0f;
+    bool lensFlare = true;
+    float lensFlareStrength = 1.0f;
 };
 
 struct PostProcessModel {

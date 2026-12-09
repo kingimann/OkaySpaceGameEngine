@@ -24,7 +24,7 @@ static int CollapsedTriangles(const Mesh& m) {
         if (m.triangles[t * 3] == m.triangles[t * 3 + 1] && m.triangles[t * 3 + 1] == m.triangles[t * 3 + 2]) ++n;
     return n;
 }
-static bool SameGeometry(const Mesh& a, const Mesh& b) {
+static bool SameGeometry(const Mesh& a, const Mesh& b) {   // dup-allow: five-line exact compare; each test program builds on its own and they share no mesh helper header
     if (a.triangles != b.triangles || a.vertices.size() != b.vertices.size()) return false;
     for (std::size_t i = 0; i < a.vertices.size(); ++i)
         if (a.vertices[i].x != b.vertices[i].x || a.vertices[i].y != b.vertices[i].y || a.vertices[i].z != b.vertices[i].z) return false;

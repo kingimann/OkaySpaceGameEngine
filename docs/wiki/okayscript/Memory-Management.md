@@ -705,6 +705,9 @@ needs an `unsafe { ... }` block or an `unsafe` function; using it elsewhere is r
 | `*p` | the T at p (read or write) |
 | `p[i]` | the i-th T after p (no bounds check) |
 | `p + n`, `p - n` | n T's further or back (the address moves by `n * SizeOf<T>()`) |
+| `q - p` | two pointers of one type: how many T's `q` is after `p`, a `long` (negative when `q` is first). Both must point into one array (design note 116) |
+| `p == q`, `!=`, `<`, `<=`, `>`, `>=` | two pointers of one type compared by address (no `unsafe` needed: nothing is read) |
+| `ptr<void>` | a pointer to memory of no known type, as C's `void*`: kept, passed, compared and cast (`p as ptr<void>`, `v as ptr<T>`), but not read through, indexed or moved (OS2263) (design note 116) |
 | `p as unsigned long`, `n as ptr<T>`, `p as ptr<U>` | casts between pointers and whole numbers, and between pointer types |
 | calling an `unsafe` function | `unsafe function Poke(ptr<int> p) { ... }` |
 | calling an `extern "C"` function or a C function pointer | see [Native Library Interoperability](Native-Library-Interoperability) |
@@ -768,6 +771,67 @@ function main() {
 main.okay:5:18: error OS2009: `&` needs an `unsafe` block
         ptr<int> p = &x
                      ^
+```
+
+**Untyped pointers and distances** (design note 116, 2026-12-09, native compiler). A `ptr<void>` holds an address
+without saying what is there: a C library's `void* user`, a block before its type is known. There is no conversion by
+itself in either direction: `p as ptr<void>` and `v as ptr<T>` are written out, in `unsafe`. `q - p` counts
+elements, not bytes; for bytes, cast both to `ptr<unsigned char>` first.
+
+```okayscript run
+struct Handle {
+    public ptr<void> data
+    public long count
+}
+
+function SumInts(ptr<void> raw, long n) -> long {
+    long total = 0
+    unsafe {
+        ptr<int> p = raw as ptr<int>
+        for i in 0..n { total += p[i] }
+    }
+    return total
+}
+
+int[5] xs = [10, 20, 30, 40, 50]
+unsafe {
+    ptr<int> first = &xs[0]
+    ptr<int> last = &xs[4]
+    print(last - first)
+    print(first - last)
+    print((last as ptr<unsigned char>) - (first as ptr<unsigned char>))
+    print(first < last)
+    Handle h = Handle { data = first as ptr<void>, count = 5 }
+    print(SumInts(h.data, h.count))
+    print(h.data == (first as ptr<void>))
+}
+```
+
+```output
+4
+-4
+16
+true
+150
+true
+```
+
+```okayscript error=OS2263
+module untyped
+
+function main() {
+    int x = 5
+    unsafe {
+        ptr<void> v = &x as ptr<void>
+        print(*v)
+    }
+}
+```
+
+```text
+untyped.okay:7:15: error OS2263: reading or writing through it (`*p`) needs to know what the pointer points at, and a `ptr<void>` does not say: convert it first (`p as ptr<T>`)
+            print(*v)
+                  ^
 ```
 
 **What `unsafe` does not change.** Inside `unsafe` the rest of the language is still checked: types, moves, `ref`

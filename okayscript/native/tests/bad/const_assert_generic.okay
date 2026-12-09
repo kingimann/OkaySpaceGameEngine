@@ -1,0 +1,18 @@
+module bad
+
+struct Big {
+    public long a
+    public long b
+}
+
+function Small<T>(T v) -> T {
+    const assert(SizeOf<T>() <= 8, "Small takes values of at most 8 bytes")
+    return v
+}
+
+function main() {
+    print(Small(5))
+    Big b = Big { a = 1, b = 2 }
+    Big c = Small(b)
+    print(c.a)
+}

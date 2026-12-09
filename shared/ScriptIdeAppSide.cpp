@@ -436,7 +436,7 @@ void ScriptIdeApp::Impl::drawExamplesPage(float X, float Y, float W, float H, bo
             if (dir != lastDir) { UI::TextDisabled(dir.c_str()); lastDir = dir; }
             UI::Indent(10.0f);
             const std::string label = rel.substr(slash == std::string::npos ? 0 : slash + 1) +
-                                      (cache[i].second == RunKind::Program ? "   program" : "   game script") + "##ex" + std::to_string(i);
+                                      (cache[i].second == RunKind::Program ? "   program" : cache[i].second == RunKind::Module ? "   module" : "   game script") + "##ex" + std::to_string(i);
             if (UI::Selectable(label.c_str(), activeDoc() && activeDoc()->path == f) && !modal) pick = (int)i;
             UI::Unindent(10.0f);
         }

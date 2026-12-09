@@ -1,0 +1,1 @@
+bad/const_assert_message.okay:5:26: error OS1002: expected the message of `const assert`, a text in quotes (`const assert(SIZE == 8, "SIZE must be 8")`), found 'LIMIT'

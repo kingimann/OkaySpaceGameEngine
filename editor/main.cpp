@@ -458,6 +458,7 @@ int main(int argc, char** argv) {
 #include "AppIcon.hpp"
 #include "OkayTheme.hpp"   // the design's palette for Dear ImGui (launcher + editor)
 #include "AppearanceUI.hpp"   // Edit > Appearance: the design picker and options (shared with the launcher)
+#include "LightingPanelModel.hpp"   // the Lighting window: which renderer's caveat shows (oked::lighting)
 #include "ControllersPageUI.hpp"   // Project Settings > Input > Controllers (OkayInput stage 2, shared with the launcher)
 #include "imgui.h"
 #include "AnimatorPreview.hpp"          // inspector / graph live preview (not the Animation window's)
@@ -750,6 +751,10 @@ static bool OkayRendererDirectWanted() {
     return on;
 }
 
+// The renderer OkayRendererForViews made, for panels that only describe it (the Lighting window's notes): null until a view
+// has asked for it, and it is never started from here.
+static okay::okr::OkayRenderer*& OkayRendererStarted() { static okay::okr::OkayRenderer* started = nullptr; return started; }
+
 // OkayRenderer for the 3D views when OKAY_RENDERER is set (docs/rendering/okay_renderer.md), made on first use on this thread;
 // null otherwise. Its choice (backend, and why others were refused) goes to the console once.
 static okay::okr::OkayRenderer* OkayRendererForViews() {
@@ -775,6 +780,7 @@ static okay::okr::OkayRenderer* OkayRendererForViews() {
             }
 #endif
             r = okay::okr::FromEnvironment(host);
+            OkayRendererStarted() = r;
             glb->RestoreGL(prevGL);
             if (r) ConsoleLog(r->GetChoice().Summary(), r->ActiveBackend() == okay::okr::Backend::Software ? 1 : 0);
         }
@@ -5786,7 +5792,11 @@ static bool AssetSlot(const char* id, std::string& field, const char* kind,
     std::string name = field;
     if (auto sl = name.find_last_of("/\\"); sl != std::string::npos) name = name.substr(sl + 1);
     std::string label = (field.empty() ? (std::string("None (") + kind + ")") : name) + "##" + id;
-    ImGui::Button(label.c_str(), ImVec2(-28, 0));
+    // The file button takes the row less the room of the "x" after it (OkayUI's SmallButton: its text and 12 px, then the gap).
+    // It was ImVec2(-28, 0), but OkayUI's Button reads every negative width as "the rest of the row", so the "x" was pushed past
+    // the panel's right edge (seen in the Lighting tab's Thunder sound row, UI round 18).
+    const float clearRoom = ImGui::CalcTextSize("x").x + 12.0f + ImGui::GetStyle().ItemSpacing.x;
+    ImGui::Button(label.c_str(), ImVec2(std::max(40.0f, ImGui::GetContentRegionAvail().x - clearRoom), 0));
     bool hovered = ImGui::IsItemHovered();
     if (ImGui::BeginDragDropTarget()) {
         if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload("ASSET_PATH")) {
@@ -6347,8 +6357,14 @@ static void ApplyLookPresetToScene(EditorState& ed, const std::string& name) {
     ed.dirty = true;
 }
 
-// The scene's look, saved with it: sky mode, fog, post-processing and weather.
-// Every edit previews live in the Scene and Game views.
+// ---- The Lighting window ------------------------------------------------------------------------------------------------
+// The scene's look (saved with it: sky, ambient and baked light, fog, weather, wind, post-processing), then how this editor
+// draws its views (not saved with the scene). Every edit previews live in the Scene and Game views.
+// UI round 18 (owner, 2026-12-09: "lighting tabs UI needs to be fixed"): the window is laid out as the Inspector is. Rows are
+// oked::PushInspectorForm's (the label in a column on the left, the control after it), sections are the Inspector's quiet
+// headers (PushCalmHeaderColors: no filled bar) with a hairline above, names are plain with the exact term in the tooltip, and a
+// renderer's caveat shows only while that renderer draws the views. The settings, their values and where they are saved are
+// unchanged; the scene's UI font and UI quality moved to the UI Theme window (editor/UIRuntimeTools.cpp).
 
 // Grey wrapped line under a switch that some renderers ignore. Quiet when every
 // renderer draws it. The words come from RendererFeatures.hpp.
@@ -6360,12 +6376,340 @@ static void DrawRendererNote(okay::RenderFeature feature) {
     ImGui::PopTextWrapPos();
 }
 
-static void DrawLookSections(EditorState& ed) {
+// What draws the 3D views now (editor/LightingPanelModel.hpp), without starting a renderer: OkayRenderer on a graphics card,
+// the software renderer (OkayRenderer's fallback, or the old one with the GPU view switched off), or one of the old GPU
+// renderers (OKAY_RENDERER=legacy).
+static oked::lighting::ViewsBy LightingViewsBy() {
+    const okay::okr::OkayRenderer* started = OkayRendererStarted();
+    return oked::lighting::ViewsDrawnBy(okay::okr::RendererWanted(), started != nullptr,
+                                        started && started->ActiveBackend() == okay::okr::Backend::Software, g_gpuRender);
+}
+// A renderer's caveat for a Lighting row, only while it applies (oked::lighting::NoteFor): nothing on a graphics card with
+// OkayRenderer, `softwareLine` (plain words) while the software renderer draws and does not draw this, and the old
+// renderers' own note (DrawRendererNote) with OKAY_RENDERER=legacy.
+static void LightingRendererNote(okay::RenderFeature feature, const char* softwareLine) {
+    switch (oked::lighting::NoteFor(LightingViewsBy(), feature)) {
+        case oked::lighting::Note::None: break;
+        case oked::lighting::Note::Software:
+            if (!softwareLine || !softwareLine[0]) break;
+            ImGui::PushTextWrapPos(0.0f);
+            ImGui::TextDisabled("%s", softwareLine);
+            ImGui::PopTextWrapPos();
+            break;
+        case oked::lighting::Note::OldRenderers: DrawRendererNote(feature); break;
+    }
+}
+// A grey line of help that wraps to the window.
+static void LightingHint(const char* text) {
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextDisabled("%s", text);
+    ImGui::PopTextWrapPos();
+}
+// One section of the Lighting window: the Inspector's header for a part (a quiet row, no filled bar) under a hairline.
+static bool LightSection(const char* label, bool openAtFirst, const char* tooltip) {
+    ImGui::Separator();
+    PushCalmHeaderColors();
+    const bool open = ImGui::CollapsingHeader(label, openAtFirst ? ImGuiTreeNodeFlags_DefaultOpen : 0);
+    PopCalmHeaderColors();
+    if (tooltip && ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) ImGui::SetTooltip("%s", tooltip);
+    return open;
+}
+static void LightTip(const char* t) { if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", t); }
+
+// Ready-made lighting: one click sets the sky, ambient, fog, post look and the lights (sun / moon, lamps, panel, lantern).
+static void LightingReadyMade(EditorState& ed) {
+    if (!LightSection("Ready-made lighting", true,
+                      "One click sets the sky, the ambient light, the fog and the lights.\n"
+                      "Lights it adds are named \"Lighting: ...\": select and change them like any light. Picking another one replaces them."))
+        return;
+    LightingHint("Pick one to light the whole scene. Ctrl+Z undoes it.");
+    int np = 0; const okay::LightingPresetInfo* presets = okay::LightingPresetList(np);
+    for (int pi = 0; pi < np; ++pi) {
+        if (pi) oked::SameLineIfFits(oked::ButtonWidth(presets[pi].name));   // as many on a row as fit (three a row, whatever the width, before)
+        if (ImGui::Button(presets[pi].name)) {
+            ed.PushUndo();
+            okay::ApplyLightingPreset(ed.scene(), presets[pi].name);
+            ed.dirty = true;
+        }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", presets[pi].blurb);
+    }
+    auto& prs = ed.scene().renderSettings;
+    if (ImGui::Checkbox("Auto brightness", &prs.autoBrightness)) ed.dirty = true;
+    LightTip("For lights set to Real world units (lux, lumens): scale everything so the scene's brightest light\n"
+             "shows as fully lit, like an eye adapting. Off = a fixed level (a bright overcast day).");
+    LightingRendererNote(okay::RenderFeature::LightShapes, "");
+}
+
+// The sky: its type, the colours of the plain sky, and what the sky that follows the sun adds.
+static void LightingSky(EditorState& ed) {
+    if (!LightSection("Sky", true, "What is drawn behind everything: plain colours you pick, or a sky that follows the sun.")) return;
+    auto& rs = ed.scene().renderSettings;
+    {
+        const char* modes[] = {"Colours you pick", "Follows the sun"};
+        if (ImGui::Combo("Sky type", &rs.skyMode, modes, 2)) ed.dirty = true;
+        LightTip("Colours you pick: the sky colours below, as a gradient.\n"
+                 "Follows the sun (a procedural sky): drawn from the height of the scene's sun (its Directional light;\n"
+                 "a Day/Night Cycle moves it): blue by day, orange at dusk, stars at night.");
+    }
+    ImGui::SeparatorText("Sky colours");
+    if (ImGui::Checkbox("Show the sky", &rs.skybox)) ed.dirty = true;
+    LightTip("Fill the background with the sky (the skybox). Off: a plain background.");
+    // Sky presets: one click sets the three gradient colors (and matching fog)
+    // to a ready-made look, so you don't have to hand-pick colors.
+    struct SkyPreset { const char* name; float top[3], hz[3], bot[3]; };
+    static const SkyPreset kSky[] = {
+        {"Clear Day",  {0.27f,0.47f,0.78f}, {0.59f,0.73f,0.88f}, {0.47f,0.47f,0.51f}},
+        {"Sunset",     {0.20f,0.18f,0.42f}, {0.95f,0.50f,0.25f}, {0.30f,0.18f,0.20f}},
+        {"Dawn",       {0.32f,0.40f,0.66f}, {0.96f,0.72f,0.62f}, {0.40f,0.38f,0.42f}},
+        {"Night",      {0.02f,0.03f,0.10f}, {0.06f,0.08f,0.18f}, {0.03f,0.03f,0.06f}},
+        {"Overcast",   {0.60f,0.62f,0.66f}, {0.74f,0.76f,0.79f}, {0.50f,0.50f,0.52f}},
+        {"Stormy",     {0.22f,0.24f,0.28f}, {0.38f,0.40f,0.44f}, {0.18f,0.19f,0.22f}},
+        {"Dusk",       {0.12f,0.10f,0.28f}, {0.55f,0.30f,0.45f}, {0.16f,0.12f,0.20f}},
+        {"Space",      {0.01f,0.01f,0.03f}, {0.03f,0.02f,0.08f}, {0.00f,0.00f,0.02f}},
+        {"Alien",      {0.10f,0.30f,0.18f}, {0.45f,0.85f,0.35f}, {0.12f,0.22f,0.14f}},
+        {"Mars",       {0.45f,0.26f,0.18f}, {0.85f,0.55f,0.38f}, {0.40f,0.22f,0.15f}},
+    };
+    // The combo remembers the last-applied preset (and shows a color swatch
+    // per row) — hand-editing a color below reverts the label to "Custom".
+    static int s_skyPick = -1;
+    static void* s_skyScene = nullptr;
+    if (s_skyScene != (void*)&ed.scene()) { s_skyScene = (void*)&ed.scene(); s_skyPick = -1; }
+    if (s_skyPick >= 0) {   // detect manual edits since the pick
+        const SkyPreset& p = kSky[s_skyPick];
+        if (std::fabs(rs.skyTop.r - p.top[0]) > 1e-3f || std::fabs(rs.skyTop.g - p.top[1]) > 1e-3f ||
+            std::fabs(rs.skyHorizon.r - p.hz[0]) > 1e-3f || std::fabs(rs.skyBottom.r - p.bot[0]) > 1e-3f)
+            s_skyPick = -1;
+    }
+    if (ImGui::BeginCombo("Ready-made sky", s_skyPick >= 0 ? kSky[s_skyPick].name : "Custom")) {
+        for (int pi = 0; pi < (int)(sizeof(kSky) / sizeof(kSky[0])); ++pi) {
+            const SkyPreset& p = kSky[pi];
+            // Tiny three-band swatch so presets read at a glance.
+            ImVec2 sp2 = ImGui::GetCursorScreenPos();
+            ImDrawList* sdl2 = ImGui::GetWindowDrawList();
+            float sw = UiPx(26.0f), sh = ImGui::GetTextLineHeight();
+            sdl2->AddRectFilled(sp2, ImVec2(sp2.x + sw, sp2.y + sh * 0.4f),
+                                IM_COL32((int)(p.top[0]*255), (int)(p.top[1]*255), (int)(p.top[2]*255), 255));
+            sdl2->AddRectFilled(ImVec2(sp2.x, sp2.y + sh * 0.4f), ImVec2(sp2.x + sw, sp2.y + sh * 0.7f),
+                                IM_COL32((int)(p.hz[0]*255), (int)(p.hz[1]*255), (int)(p.hz[2]*255), 255));
+            sdl2->AddRectFilled(ImVec2(sp2.x, sp2.y + sh * 0.7f), ImVec2(sp2.x + sw, sp2.y + sh),
+                                IM_COL32((int)(p.bot[0]*255), (int)(p.bot[1]*255), (int)(p.bot[2]*255), 255));
+            ImGui::Dummy(ImVec2(sw + UiPx(6.0f), sh));
+            ImGui::SameLine();
+            if (ImGui::Selectable(p.name, s_skyPick == pi)) {
+                rs.skybox   = true;
+                rs.skyTop     = {p.top[0], p.top[1], p.top[2], 1};
+                rs.skyHorizon = {p.hz[0],  p.hz[1],  p.hz[2],  1};
+                rs.skyBottom  = {p.bot[0], p.bot[1], p.bot[2], 1};
+                s_skyPick = pi;
+                ed.dirty = true;
+            }
+        }
+        ImGui::EndCombo();
+    }
+    float t[3] = {rs.skyTop.r, rs.skyTop.g, rs.skyTop.b};
+    if (ImGui::ColorEdit3("Top colour", t)) { rs.skyTop = {t[0], t[1], t[2], 1}; ed.dirty = true; }
+    float hz[3] = {rs.skyHorizon.r, rs.skyHorizon.g, rs.skyHorizon.b};
+    if (ImGui::ColorEdit3("Horizon colour", hz)) { rs.skyHorizon = {hz[0], hz[1], hz[2], 1}; ed.dirty = true; }
+    float bo[3] = {rs.skyBottom.r, rs.skyBottom.g, rs.skyBottom.b};
+    if (ImGui::ColorEdit3("Bottom colour", bo)) { rs.skyBottom = {bo[0], bo[1], bo[2], 1}; ed.dirty = true; }
+    if (ImGui::SliderFloat("Horizon height", &rs.skyHorizonPos, 0.05f, 0.95f, "%.2f")) ed.dirty = true;
+    LightTip("Where the horizon band sits (lower = a high horizon, more sky).");
+    if (ImGui::Checkbox("Painted sun", &rs.skySun)) ed.dirty = true;
+    LightTip("A sun painted onto the plain sky, where you put it.");
+    if (rs.skySun) {
+        if (ImGui::SliderFloat2("Sun position", &rs.skySunX, 0.0f, 1.0f, "%.2f")) ed.dirty = true;
+        LightTip("Where the painted sun sits: across and up, each as a share of the view.");
+        if (ImGui::SliderFloat("Sun size", &rs.skySunSize, 0.01f, 0.25f, "%.3f")) ed.dirty = true;
+        float sun[3] = {rs.skySunColor.r, rs.skySunColor.g, rs.skySunColor.b};
+        if (ImGui::ColorEdit3("Sun colour", sun)) { rs.skySunColor = {sun[0], sun[1], sun[2], 1}; ed.dirty = true; }
+    }
+    if (ImGui::Checkbox("Stars", &rs.skyStars)) ed.dirty = true;
+    LightTip("A star field in the upper sky, for night and space skies.");
+    if (rs.skyStars) {
+        if (ImGui::SliderFloat("Star density", &rs.skyStarDensity, 0.0f, 1.0f, "%.2f")) ed.dirty = true;
+        if (ImGui::SliderFloat("Star brightness", &rs.skyStarBright, 0.0f, 1.0f, "%.2f")) ed.dirty = true;
+    }
+    if (rs.skyMode == Scene::RenderSettings::SkyProcedural) {
+        ImGui::SeparatorText("Sun, clouds and stars");
+        const okay::SkyPalette pal = okay::SkyPaletteFor(okay::SunDirection().y);
+        ImGui::TextDisabled("The sun is at %s now (height %.2f).",
+                            pal.night > 0.5f ? "night" : okay::SunDirection().y < 0.25f ? "dusk or dawn" : "day", okay::SunDirection().y);
+        if (ImGui::SliderFloat("Sun disc size", &rs.skySunDisc, 0.5f, 10.0f, "%.1f deg")) ed.dirty = true;
+        if (ImGui::SliderFloat("Sun halo", &rs.skySunHalo, 0.0f, 1.0f, "%.2f")) ed.dirty = true;
+        LightTip("The glow around the sun.");
+        if (ImGui::SliderFloat("Horizon haze", &rs.skyHaze, 0.0f, 1.0f, "%.2f")) ed.dirty = true;
+        if (ImGui::Checkbox("Realistic sky", &rs.skyAtmosphere)) ed.dirty = true;
+        LightTip("A physically based atmosphere: the sky's colours come from how air scatters sunlight (Rayleigh and Mie\n"
+                 "scattering, with an ozone layer), so it is blue by day and red at sunset, and the clouds are 3D (volumetric)\n"
+                 "and cast shadows. Off: the colour gradient of the sun's height.");
+        if (rs.skyAtmosphere) {
+            if (ImGui::SliderFloat("Sun strength", &rs.skySunStrength, 1.0f, 64.0f, "%.1f")) ed.dirty = true;
+            LightTip("How bright the sun is above the air (its illuminance): sets how bright the sky and the clouds are.");
+            float ga[3] = {rs.skyGroundAlbedo.r, rs.skyGroundAlbedo.g, rs.skyGroundAlbedo.b};
+            if (ImGui::ColorEdit3("Ground colour", ga)) { rs.skyGroundAlbedo = {ga[0], ga[1], ga[2], 1}; ed.dirty = true; }
+            LightTip("The colour of the planet's ground as the air sees it (its albedo): the light it reflects back up\n"
+                     "brightens the sky near the horizon.");
+        }
+        if (ImGui::SliderFloat("Cloud cover", &rs.cloudCover, 0.0f, 1.0f, "%.2f")) ed.dirty = true;
+        LightTip("How much of the sky the clouds cover: 0 clear, 1 overcast.");
+        if (rs.cloudCover > 0.0f) {
+            if (ImGui::SliderFloat("Cloud density", &rs.cloudDensity, 0.0f, 1.0f, "%.2f")) ed.dirty = true;
+            LightTip("How thick the clouds are: thin and see-through towards 0, dark and solid towards 1 (their optical density).");
+            if (ImGui::SliderFloat("Cloud speed", &rs.cloudSpeed, 0.0f, 5.0f, "%.2f")) ed.dirty = true;
+            LightTip("How fast the clouds drift. The scene's wind (Weather) moves them too.");
+            if (ImGui::SliderFloat("Cloud size", &rs.cloudScale, 0.25f, 4.0f, "%.2f")) ed.dirty = true;
+            LightTip("How big the clouds are (the scale of their noise): bigger values make larger clouds.");
+        }
+        if (ImGui::SliderFloat("Star density##proc", &rs.skyStarDensity, 0.0f, 1.0f, "%.2f")) ed.dirty = true;
+        if (ImGui::SliderFloat("Star brightness##proc", &rs.skyStarBright, 0.0f, 1.0f, "%.2f")) ed.dirty = true;
+        LightTip("Stars show once the sun has set.");
+        LightingRendererNote(okay::RenderFeature::ProceduralSkyDetail,
+                             "Without a graphics card the sun, clouds and stars are not drawn: the sky shows the sun's colours only.");
+    }
+}
+
+// Ambient light (saved with the scene so the built game has the same base light), light probes (ambient light that changes
+// from place to place, baked here and saved with the scene) and lighting baked onto the models.
+static void LightingAmbientAndBaked(EditorState& ed) {
+    if (!LightSection("Ambient and baked light", true,
+                      "Ambient light is the soft light that reaches everything, even in shadow.\n"
+                      "Baking works light out ahead of time, so the game has less to do while it runs."))
+        return;
+    auto& rs = ed.scene().renderSettings;
+    if (ImGui::SliderFloat("Ambient light", &rs.ambient, 0.0f, 1.0f)) ed.dirty = true;
+    LightTip("How bright the ambient light is when the scene has no Light object\n(otherwise the sun's Ambient is used, or the first Light's when there is no Directional light).");
+    {
+        const char* modes[] = {"Same everywhere", "Brighter from above", "From the sky colours"};
+        int am = rs.ambientMode;
+        if (ImGui::Combo("Ambient mode", &am, modes, 3)) { rs.ambientMode = am; ed.dirty = true; }
+        LightTip("How the ambient (indirect) light changes with the way a surface faces:\n"
+                 "Same everywhere (flat).\n"
+                 "Brighter from above (hemisphere): brighter on top, darker underneath. The default.\n"
+                 "From the sky colours: tops take the sky's colours, undersides the Bottom colour.");
+        if (rs.ambientMode == Scene::RenderSettings::AmbientSky) {
+            if (ImGui::SliderFloat("Sky tint", &rs.ambientSkyTint, 0.0f, 1.5f, "%.2f")) ed.dirty = true;
+            LightTip("How strongly the sky's colours tint the ambient light.");
+        }
+    }
+
+    ImGui::SeparatorText("Light probes");
+    {
+        auto& pg = rs.probes;
+        static float probeSpacing = 2.0f;
+        LightingHint("Light samples placed through the scene and worked out ahead of time: a room under a roof is darker than open "
+                     "ground, and a red wall tints the floor beside it.");
+        ImGui::SliderFloat("Probe spacing##probes", &probeSpacing, 0.5f, 8.0f, "%.1f m");
+        LightTip("Distance between probes. Smaller = more detail, slower bake (the grid is at most 12 x 6 x 12).");
+        if (ImGui::Button("Bake probes")) {
+            ed.PushUndo();
+            const okay::LightProbeBakeResult br = okay::BakeLightProbes(ed.scene(), pg, probeSpacing);
+            ConsoleLog(br.message, br.ok ? 0 : 2);
+            if (br.ok) ed.dirty = true;
+        }
+        LightTip("Bakes the scene's lights, sky and walls into the probes. Bake again after you move things or change the lights.");
+        if (pg.Baked()) {
+            ImGui::SameLine();
+            if (ImGui::Button("Clear probes")) { ed.PushUndo(); pg.Clear(); ed.dirty = true; }
+            if (ImGui::Checkbox("Use probes##probes", &pg.enabled)) ed.dirty = true;
+            if (ImGui::Checkbox("Keep up to date##probes", &pg.realtime)) ed.dirty = true;
+            LightTip("Update the probes on the graphics card while the game runs: when objects, lights or the sky change,\n"
+                     "the scene is drawn again from a few probes each frame. Nothing is redrawn while the scene is still.");
+            char count[96]; std::snprintf(count, sizeof(count), "%d probes (%d x %d x %d), every %.1f m.", pg.Count(), pg.nx, pg.ny, pg.nz, pg.spacing);
+            LightingHint(count);
+        } else {
+            LightingHint("No probes baked yet: the ambient light above is used.");
+        }
+        if (LightingViewsBy() == oked::lighting::ViewsBy::OldRenderers)
+            LightingHint("The old OpenGL and Direct3D 11 renderers do not use light probes.");
+    }
+
+    ImGui::SeparatorText("Baked lighting");
+    // Bake the scene's lighting + cast shadows + AO into every mesh's per-face
+    // colors, then render them unlit for near-zero runtime cost.
+    if (ImGui::Button("Bake lighting")) {
+        // One copy of the bake (okay/Render/SceneLightBake.hpp), shared with the light.bake automation command.
+        ed.PushUndo();
+        okay::SceneLightBake bake;
+        bake.Begin(ed.scene());
+        while (!bake.Step(64)) {}
+        const int baked = bake.Apply(ed.scene());
+        ed.dirty = true;
+        ConsoleLog("Baked lighting + shadows into " + std::to_string(baked) + " meshes");
+    }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Works out the light, the shadows and the shade in corners once and paints them onto every model,\nso the game no longer has to light them (much faster). Bake again after you move a light.");
+    oked::SameLineIfFits(oked::ButtonWidth("Clear baked lighting"));
+    if (ImGui::Button("Clear baked lighting")) {
+        ed.PushUndo();
+        const int cleared = okay::ClearSceneLightBake(ed.scene());
+        ed.dirty = true;
+        ConsoleLog("Cleared baked lighting on " + std::to_string(cleared) + " meshes");
+    }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Takes the painted light off again: the models are lit while the game runs, as before.");
+}
+
+static void LightingFog(EditorState& ed) {
+    if (!LightSection("Fog", true, nullptr)) return;
+    auto& rs = ed.scene().renderSettings;
+    if (ImGui::Checkbox("Fog##on", &rs.fog)) ed.dirty = true;   // (##on: not the section header's id)
+    if (!rs.fog) return;
+    const char* modes[] = {"Between two distances", "Thicker with distance", "Low layer (mist)"};
+    if (ImGui::Combo("Fog type", &rs.fogMode, modes, 3)) ed.dirty = true;
+    LightTip("Between two distances (linear): fades in from Fog start to Fog end.\n"
+             "Thicker with distance (exponential): thickens with distance by Fog density.\n"
+             "Low layer (height fog): a layer that thins above Fog height, like mist in a valley.");
+    if (ImGui::Checkbox("Match the sky", &rs.fogMatchSky)) ed.dirty = true;
+    LightTip("Use the sky's horizon colour, so far-away things fade into the sky.");
+    if (!rs.fogMatchSky) {
+        float fc[3] = {rs.fogColor.r, rs.fogColor.g, rs.fogColor.b};
+        if (ImGui::ColorEdit3("Fog colour", fc)) { rs.fogColor = {fc[0], fc[1], fc[2], 1}; ed.dirty = true; }
+    }
+    if (rs.fogMode == Scene::RenderSettings::FogLinear) {
+        if (ImGui::DragFloat("Fog start", &rs.fogStart, 0.5f, 0.0f, 4000.0f)) ed.dirty = true;
+        LightTip("How far from the camera the fog begins.");
+        if (ImGui::DragFloat("Fog end", &rs.fogEnd, 0.5f, 0.0f, 8000.0f)) ed.dirty = true;
+        LightTip("How far from the camera the fog hides everything.");
+    } else {
+        if (ImGui::SliderFloat("Fog density", &rs.fogDensity, 0.0f, 0.2f, "%.3f")) ed.dirty = true;
+        LightTip("How thick the fog is.");
+    }
+    if (rs.fogMode == Scene::RenderSettings::FogHeight) {
+        if (ImGui::DragFloat("Fog height", &rs.fogHeight, 0.1f, -1000.0f, 1000.0f, "%.1f")) ed.dirty = true;
+        LightTip("The height in the world the fog layer sits at; above it the fog thins out.");
+        if (ImGui::SliderFloat("Fog falloff", &rs.fogFalloff, 0.01f, 2.0f, "%.2f")) ed.dirty = true;
+        LightTip("How quickly the fog thins above its height (its falloff).");
+    }
+}
+
+static void LightingWeather(EditorState& ed) {
+    if (!LightSection("Weather", true, "Rain, snow and storms that follow the camera.")) return;
+    auto& w = ed.scene().renderSettings.weather;
+    const char* presets[] = {"None", "Rain", "Snow", "Storm"};
+    if (ImGui::Combo("Weather##kind", &w.preset, presets, 4)) ed.dirty = true;   // (##kind: not the section header's id)
+    LightTip("Rain or snow that follows the active camera. Storm adds gusts and lightning.\n"
+             "A change fades in over the Fade time. Scripts can change it too (weather_set).");
+    if (ImGui::SliderFloat("Intensity##weather", &w.intensity, 0.0f, 1.0f, "%.2f")) ed.dirty = true;
+    LightTip("How heavy the rain or snow is.");
+    if (ImGui::SliderFloat("Fade time", &w.fade, 0.0f, 10.0f, "%.1f s")) ed.dirty = true;
+    LightTip("Seconds a change of weather takes to fade in.");
+    if (ImGui::DragFloat3("Weather wind", &w.wind.x, 0.1f, -50.0f, 50.0f, "%.1f")) ed.dirty = true;
+    LightTip("How the wind pushes the rain and snow: world units a second along x, y and z.\nParticle systems drift with it and Water's waves follow it.");
+    {   // a file field that draws its own label: in the label column when there is one (oked::LeadLabel), before the field otherwise
+        const char* thunderTip = "Played a moment after each lightning strike in a storm (drag a sound from the Project panel).";
+        const bool led = oked::LeadLabel("Thunder sound", thunderTip);
+        if (!led) { ImGui::AlignTextToFramePadding(); ImGui::TextUnformatted("Thunder sound"); ImGui::SameLine(); }
+        if (AssetSlot("thundersound", w.thunderSound, "Clip", {".wav", ".ogg", ".mp3"})) ed.dirty = true;
+        LightTip(thunderTip);
+        if (led) ImGui::PopItemWidth();
+    }
+}
+
+// Post-processing. Drawn by OkayUI's own screen (okayuiscreens::DrawPostProcess). Its fields are OkayUI's own widgets, so inside the
+// caller's form their labels go in the label column like every other row of the window (its test pictures are drawn without a
+// form and are unchanged).
+static void LightingPost(EditorState& ed) {
     auto& rs = ed.scene().renderSettings;
     auto& post = rs.post;
-    auto tip = [](const char* t) { if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", t); };
-
-    if (ImGui::CollapsingHeader("Post-processing", ImGuiTreeNodeFlags_DefaultOpen)) {
+    if (LightSection("Post-processing", true, "Effects added to the finished picture: brightness, glow, colour and blur.")) {
         // Drawn by OkayUI only (okayuiscreens::DrawPostProcess, editor/OkayPanels.cpp); the scene's values go in and come back here.
         // Look presets fill sky / fog / post / weather in one go; Reset puts them back.
         okaypanels::PostValues v;
@@ -6388,7 +6732,14 @@ static void DrawLookSections(EditorState& ed) {
         const char* const* presets = okay::LookPresetNames(presetCount);
         for (int i = 0; i < presetCount; ++i) pm.presets.push_back(presets[i]);
         pm.chainActive = okay::PostActive(rs);
-        const auto gap = [](okay::RenderFeature f) { const char* n = okay::FeatureGapNote(f); return std::string(n ? n : ""); };
+        // a renderer's caveat only while that renderer draws the views (oked::lighting::NoteFor)
+        const oked::lighting::ViewsBy viewsBy = LightingViewsBy();
+        const auto gap = [viewsBy](okay::RenderFeature f) {
+            if (oked::lighting::NoteFor(viewsBy, f) == oked::lighting::Note::None) return std::string();
+            const char* n = okay::FeatureGapNote(f);
+            return std::string(n ? n : "");
+        };
+        pm.rendererNote = viewsBy != oked::lighting::ViewsBy::GraphicsCard;
         pm.vignetteNote = gap(okay::RenderFeature::VignetteSmoothness);
         pm.ssaoNote = gap(okay::RenderFeature::SceneSsao);
         pm.dofNote = gap(okay::RenderFeature::DepthOfField);
@@ -6414,403 +6765,170 @@ static void DrawLookSections(EditorState& ed) {
         if (pin.preset >= 0 && pin.preset < presetCount) ApplyLookPresetToScene(ed, presets[pin.preset]);
         if (pin.reset) { ed.PushUndo(); okay::ResetLook(rs); ed.dirty = true; }
     }
-
-    if (ImGui::CollapsingHeader("Sky", ImGuiTreeNodeFlags_DefaultOpen)) {
-        const char* modes[] = {"Colour (gradient)", "Procedural (sun-driven)"};
-        if (ImGui::Combo("Sky Mode", &rs.skyMode, modes, 2)) ed.dirty = true;
-        tip("Colour = the gradient in Environment above.\nProcedural = a sky drawn behind everything from the sun's height (the scene's\ndirectional light; a Day/Night Cycle moves it): day blue, dusk orange, night with stars.");
-        if (rs.skyMode == Scene::RenderSettings::SkyProcedural) {
-            const okay::SkyPalette pal = okay::SkyPaletteFor(okay::SunDirection().y);
-            ImGui::TextDisabled("Sun height %.2f  (%s)", okay::SunDirection().y,
-                                pal.night > 0.5f ? "night" : okay::SunDirection().y < 0.25f ? "dusk / dawn" : "day");
-            if (ImGui::SliderFloat("Sun Disc", &rs.skySunDisc, 0.5f, 10.0f, "%.1f deg")) ed.dirty = true;
-            if (ImGui::SliderFloat("Sun Halo", &rs.skySunHalo, 0.0f, 1.0f, "%.2f")) ed.dirty = true;
-            if (ImGui::SliderFloat("Horizon Haze", &rs.skyHaze, 0.0f, 1.0f, "%.2f")) ed.dirty = true;
-            if (ImGui::Checkbox("Realistic Sky", &rs.skyAtmosphere)) ed.dirty = true;
-            tip("A physically based atmosphere: the sky's colours come from how air scatters sunlight (Rayleigh and Mie\n"
-                "scattering, with an ozone layer), so it is blue by day and red at sunset, and the clouds are 3D (volumetric)\n"
-                "and cast shadows. Off: the colour gradient of the sun's height. Drawn by OkayRenderer.");
-            if (rs.skyAtmosphere) {
-                if (ImGui::SliderFloat("Sun Strength", &rs.skySunStrength, 1.0f, 64.0f, "%.1f")) ed.dirty = true;
-                tip("How bright the sun is above the air (its illuminance): sets how bright the sky and the clouds are.");
-                float ga[3] = {rs.skyGroundAlbedo.r, rs.skyGroundAlbedo.g, rs.skyGroundAlbedo.b};
-                if (ImGui::ColorEdit3("Ground Colour", ga)) { rs.skyGroundAlbedo = {ga[0], ga[1], ga[2], 1}; ed.dirty = true; }
-                tip("The colour of the planet's ground as the air sees it (its albedo): the light it reflects back up\n"
-                    "brightens the sky near the horizon.");
-            }
-            if (ImGui::SliderFloat("Cloud Cover", &rs.cloudCover, 0.0f, 1.0f, "%.2f")) ed.dirty = true;
-            tip("How much of the sky the clouds cover: 0 clear, 1 overcast.");
-            if (rs.cloudCover > 0.0f) {
-                if (ImGui::SliderFloat("Cloud Density", &rs.cloudDensity, 0.0f, 1.0f, "%.2f")) ed.dirty = true;
-                tip("How thick the clouds are: thin and see-through towards 0, dark and solid towards 1 (their optical density).");
-                if (ImGui::SliderFloat("Cloud Speed", &rs.cloudSpeed, 0.0f, 5.0f, "%.2f")) ed.dirty = true;
-                tip("How fast the clouds drift. The scene's wind (Weather) moves them too.");
-                if (ImGui::SliderFloat("Cloud Size", &rs.cloudScale, 0.25f, 4.0f, "%.2f")) ed.dirty = true;
-                tip("How big the clouds are (the scale of their noise): bigger values make larger clouds.");
-            }
-            if (ImGui::SliderFloat("Star Density##proc", &rs.skyStarDensity, 0.0f, 1.0f, "%.2f")) ed.dirty = true;
-            if (ImGui::SliderFloat("Star Brightness##proc", &rs.skyStarBright, 0.0f, 1.0f, "%.2f")) ed.dirty = true;
-            tip("Stars show once the sun has set.");
-            DrawRendererNote(okay::RenderFeature::ProceduralSkyDetail);
-        }
-    }
-
-    if (ImGui::CollapsingHeader("Fog", ImGuiTreeNodeFlags_DefaultOpen)) {
-        if (ImGui::Checkbox("Enable Fog", &rs.fog)) ed.dirty = true;
-        if (rs.fog) {
-            const char* modes[] = {"Linear", "Exponential", "Height"};
-            if (ImGui::Combo("Fog Mode", &rs.fogMode, modes, 3)) ed.dirty = true;
-            tip("Linear fades between Start and End. Exponential thickens with distance by Density.\nHeight is a layer that thins above Height by Falloff (valley mist).");
-            if (ImGui::Checkbox("Match Sky Colour", &rs.fogMatchSky)) ed.dirty = true;
-            tip("Use the sky's horizon colour, so distant geometry dissolves into the sky.");
-            if (!rs.fogMatchSky) {
-                float fc[3] = {rs.fogColor.r, rs.fogColor.g, rs.fogColor.b};
-                if (ImGui::ColorEdit3("Fog Color", fc)) { rs.fogColor = {fc[0], fc[1], fc[2], 1}; ed.dirty = true; }
-            }
-            if (rs.fogMode == Scene::RenderSettings::FogLinear) {
-                if (ImGui::DragFloat("Fog Start", &rs.fogStart, 0.5f, 0.0f, 4000.0f)) ed.dirty = true;
-                if (ImGui::DragFloat("Fog End", &rs.fogEnd, 0.5f, 0.0f, 8000.0f)) ed.dirty = true;
-            } else {
-                if (ImGui::SliderFloat("Density", &rs.fogDensity, 0.0f, 0.2f, "%.3f")) ed.dirty = true;
-            }
-            if (rs.fogMode == Scene::RenderSettings::FogHeight) {
-                if (ImGui::DragFloat("Height", &rs.fogHeight, 0.1f, -1000.0f, 1000.0f, "%.1f")) ed.dirty = true;
-                tip("World height the fog layer sits at; above it the fog thins out.");
-                if (ImGui::SliderFloat("Falloff", &rs.fogFalloff, 0.01f, 2.0f, "%.2f")) ed.dirty = true;
-            }
-        }
-    }
-
-    if (ImGui::CollapsingHeader("Weather", ImGuiTreeNodeFlags_DefaultOpen)) {
-        auto& w = rs.weather;
-        const char* presets[] = {"None", "Rain", "Snow", "Storm"};
-        if (ImGui::Combo("Weather Preset", &w.preset, presets, 4)) ed.dirty = true;
-        tip("Particles that follow the active camera. Storm adds gusts and lightning.\nChanges cross-fade over the Fade time (scripts: weather_set / Weather.Set).");
-        if (ImGui::SliderFloat("Intensity##weather", &w.intensity, 0.0f, 1.0f, "%.2f")) ed.dirty = true;
-        if (ImGui::SliderFloat("Fade (s)", &w.fade, 0.0f, 10.0f, "%.1f")) ed.dirty = true;
-        if (ImGui::DragFloat3("Wind", &w.wind.x, 0.1f, -50.0f, 50.0f, "%.1f")) ed.dirty = true;
-        tip("World units per second. Particle systems drift with it and Water's waves follow it.");
-        ImGui::AlignTextToFramePadding(); ImGui::TextUnformatted("Thunder Sound"); ImGui::SameLine();
-        if (AssetSlot("thundersound", w.thunderSound, "Clip", {".wav", ".ogg", ".mp3"})) ed.dirty = true;
-        tip("Played a moment after each lightning strike in a storm (drag a clip from the Project panel).");
-    }
-    oked::DrawWindSettingsSection(ed);   // Wind: the scene's wind object, with a live arrow
 }
 
-// Lighting: the scene's look (UI font, sky, fog, lightmaps) plus the global
-// render pipeline switches and Scene-view debug overlays. Split out of Stats so
-// Stats stays a clean read-out.
+// How this editor draws the Scene and Game views: process-wide switches, not saved with the scene (the render scale is kept in
+// the editor's settings). They let you turn the lighting and post features on and off live.
+static void LightingEditorQuality() {
+    if (!LightSection("Quality and speed", true,
+                      "How sharp and how fast this editor draws the Scene and Game views.\n"
+                      "Not saved with the scene: an exported game takes its own from Build Settings."))
+        return;
+    if (ImGui::SliderFloat("Render scale", &g_renderScale, 0.25f, 1.0f, "%.2fx")) SaveSettings();
+    LightTip("Draws the 3D views at this share of their size and stretches the picture to fit.\nLower is much faster and a little softer.");
+
+    ImGui::Checkbox("Shadows", &ShadowsEnabled());
+    if (ShadowsEnabled()) {
+        ImGui::SliderFloat("Shadow softness", &ShadowSoftness(), 0.0f, 6.0f, "%.1f");
+        LightTip("How blurred the edges of shadows are, in shadow-map pixels (texels). 0 = hard edges.");
+        // Cascaded ("virtual") shadow maps: sharp near, cheap far over big maps.
+        ImGui::SliderFloat("Shadow distance", &ShadowDistance(), 0.0f, 400.0f, "%.0f m");
+        LightTip("How far in front of the camera shadows are drawn.\n0 = one shadow map fitted to the whole scene (blurrier in big scenes).");
+        if (ShadowDistance() > 0.0f) {
+            ImGui::SliderInt("Shadow cascades", &ShadowCascades(), 1, ShadowMap::kMaxCascades);
+            LightTip("Shadows are drawn in this many distance bands (cascades).\nMore = sharper shadows far away, a little slower.");
+            LightingRendererNote(okay::RenderFeature::SunShadowCascades, "");
+        }
+        int res = ShadowMapResolution();
+        const char* resLabels[] = {"512", "1024", "2048", "4096"};
+        const int   resVals[]   = {512, 1024, 2048, 4096};
+        int resIdx = 1; for (int i = 0; i < 4; ++i) if (resVals[i] == res) resIdx = i;
+        if (ImGui::Combo("Shadow detail", &resIdx, resLabels, 4)) ShadowMapResolution() = resVals[resIdx];
+        LightTip("The size of each shadow map in pixels (its resolution). Higher = crisper shadows, more memory and time.");
+    }
+
+    ImGui::Checkbox("Ambient occlusion", &SSAOEnabled());
+    LightTip("Ambient occlusion (SSAO): soft shade where surfaces meet, in corners and under things.");
+    LightingRendererNote(okay::RenderFeature::BuildSsao, "");
+    if (SSAOEnabled()) {
+        ImGui::SliderFloat("Shade size", &SSAORadius(), 0.05f, 2.0f, "%.2f");
+        LightTip("How far from a corner the shade reaches (the ambient occlusion radius).");
+        ImGui::SliderFloat("Shade strength", &SSAOStrength(), 0.0f, 2.0f, "%.2f");
+        LightTip("How dark the shade is.");
+    }
+
+    ImGui::Checkbox("Glow (bloom)", &BloomEnabled());
+    LightTip("Bloom: very bright parts of the picture glow.");
+    LightingRendererNote(okay::RenderFeature::BuildBloom, "");
+    if (BloomEnabled()) {
+        ImGui::SliderFloat("Glow starts at", &BloomThreshold(), 0.0f, 1.0f, "%.2f");
+        LightTip("How bright a part must be before it glows (the bloom threshold).");
+        ImGui::SliderFloat("Glow strength", &BloomIntensity(), 0.0f, 2.0f, "%.2f");
+    }
+
+    // The switches only the software renderer reads (RendererFeatures.hpp). It also draws the small preview pictures.
+    ImGui::SeparatorText("Without a graphics card");
+    if (LightingViewsBy() != oked::lighting::ViewsBy::Software)
+        LightingHint("These only change pictures drawn without the graphics card: the small preview pictures, and the views on a "
+                     "PC whose graphics card cannot be used.");
+    ImGui::Checkbox("Per-pixel light", &PerPixelLighting());
+    LightTip("Per-pixel lighting (Phong): light is worked out for every pixel instead of every corner of a shape.\nSmoother highlights, slower.");
+
+    ImGui::Checkbox("Rim light", &RimLightEnabled());
+    LightTip("A soft bright edge on shapes seen from the side (a Fresnel rim).");
+    if (RimLightEnabled()) {
+        ImGui::SliderFloat("Rim strength", &RimStrength(), 0.0f, 1.0f, "%.2f");
+        ImGui::SliderFloat("Rim sharpness", &RimPower(), 0.5f, 8.0f, "%.1f");
+        LightTip("Higher = a thinner rim (the rim's power).");
+    }
+
+    ImGui::Checkbox("Tone mapping", &ToneMapEnabled());
+    LightTip("Fits very bright light into what a screen can show, for a punchy, film-like picture (filmic tone mapping).");
+    if (ToneMapEnabled()) {
+        ImGui::SliderFloat("Exposure", &Exposure(), 0.1f, 4.0f, "%.2f");
+        LightTip("How bright the picture is before tone mapping.");
+    }
+
+    ImGui::Checkbox("Smooth edges", &FXAAEnabled());
+    LightTip("Anti-aliasing: smooths jagged edges on the finished picture.");
+
+    ImGui::Checkbox("Colour grading", &ColorGradeEnabled());
+    LightTip("Change the colours of the finished picture: brightness, contrast, saturation, dark corners and gamma.");
+    if (ColorGradeEnabled()) {
+        ImGui::SliderFloat("Brightness##cg", &Brightness(), 0.2f, 2.0f, "%.2f");
+        ImGui::SliderFloat("Contrast##cg",   &Contrast(),   0.5f, 2.0f, "%.2f");
+        ImGui::SliderFloat("Saturation##cg", &Saturation(), 0.0f, 2.0f, "%.2f");
+        LightTip("How strong the colours are: 0 = grey, 1 = unchanged.");
+        ImGui::SliderFloat("Vignette##cg",   &Vignette(),   0.0f, 1.0f, "%.2f");
+        LightTip("Darkens the corners of the picture (a vignette).");
+        ImGui::SliderFloat("Gamma##cg",      &Gamma(),      0.5f, 2.4f, "%.2f");
+        LightTip("Brightens or darkens the middle tones.");
+    }
+
+    bool oldLook = okay::ClassicLighting();
+    if (ImGui::Checkbox("Old lighting look", &oldLook)) okay::ClassicLighting() = oldLook;
+    LightTip("Goes back to the lighting before the 2026-11 upgrade (hard light clamp, straight spot ramp, fixed shadow blur,\n"
+             "no stable cascades) so you can compare. Not saved. The environment variable OKAY_CLASSIC_LIGHTING=1 does the same.");
+}
+
+// Scene-view helpers: overlays and camera settings for looking at the scene yourself. Editor-only (the Scene view; they never
+// change a build), kept between sessions.
+static void LightingSceneViewHelpers() {
+    if (!LightSection("Scene view helpers", false, "Extra drawings and camera settings for the Scene view. They never change the game.")) return;
+    oked::PushInspectorForm();
+    if (ImGui::SliderFloat("Field of view", &g_editorFov, 20.0f, 110.0f, "%.0f deg")) SaveSettings();
+    LightTip("How wide the Scene view's camera sees (its vertical field of view).\nLower = flatter and more zoomed in; higher = wider, stretched at the edges.");
+    if (ImGui::SliderFloat("Near distance", &g_editorNear, 0.05f, 20.0f, "%.2f")) SaveSettings();
+    LightTip("The nearest the Scene view's camera can see (its near clip plane). Higher stops far surfaces\nflickering as you move, but nothing closer than this is drawn. Default 5.");
+    oked::PopInspectorForm();
+    // a list of switches: check boxes with their names after them (rows of their own, as Navigation's Scene View list)
+    ImGui::TextDisabled("Show in the Scene view");
+    if (ImGui::Checkbox("Ground grid", &g_showGrid)) SaveSettings();
+    if (ImGui::Checkbox("Sky background", &g_sceneSkybox)) SaveSettings();
+    LightTip("Turn off to see the models against a flat background\n(shows what is a model and what is the sky behind it).");
+    if (ImGui::Checkbox("Collision shapes (colliders)", &g_showColliders)) SaveSettings();
+    if (ImGui::Checkbox("Physics shapes while playing (Game view too)", &g_physDebug)) { ApplyPhysicsDebug(); SaveSettings(); }
+    LightTip("Colliders, triggers, contact points and query rays while the game runs (physics debug).");
+    if (g_physDebug) {
+        ImGui::Indent();
+        if (ImGui::Checkbox("Rays that scripts cast too", &g_physDebugRays)) { ApplyPhysicsDebug(); SaveSettings(); }
+        ImGui::Unindent();
+    }
+    if (ImGui::Checkbox("Handles and icons (gizmos)", &g_showGizmos)) SaveSettings();
+    LightTip("The move handles of the selection and the camera and light icons.");
+    if (ImGui::Checkbox("Wireframe on every model", &g_wireframeAll)) SaveSettings();
+    if (ImGui::Checkbox("World axes at the centre", &g_showWorldAxes)) SaveSettings();
+    if (ImGui::Checkbox("Camera numbers (zoom, angle, position)", &g_view.camHud)) SaveSettings();
+    ImGui::Spacing();
+    if (ImGui::Button("Save the Scene view as a picture") && g_lastSceneW > 0)
+        g_captureScene = true;
+    LightTip("Writes the exact pixels the engine draws for the Scene view to scene_capture.png (not a screenshot of\nthe monitor). Use it when something looks wrong, then send the picture.");
+}
+
 void DrawSceneSettings(EditorState& ed) {
     if (ImGuiWindow* insp = ImGui::FindWindowByName("Inspector"))
         if (insp->DockId) ImGui::SetNextWindowDockID(insp->DockId, ImGuiCond_FirstUseEver);
     if (!ImGui::Begin("Lighting", &g_showSceneSettings, ImGuiWindowFlags_NoFocusOnAppearing)) { ImGui::End(); return; }
-    // Default UI font for this scene: every button/label/widget without its own
-    // font uses it (saved with the scene, so the built game matches). Drag a .ttf
-    // from the Project panel onto the field.
-    if (ImGui::CollapsingHeader("UI Font")) {
-        std::string& uf = ed.scene().uiFont;
-        ImGui::AlignTextToFramePadding(); ImGui::TextUnformatted("Default UI Font"); ImGui::SameLine();
-        if (AssetSlot("scenefont", uf, "Font", {".ttf", ".otf"})) ed.dirty = true;
-        bool pixel = uf == "pixel";
-        if (ImGui::Checkbox("Classic pixel font", &pixel)) { uf = pixel ? "pixel" : ""; ed.dirty = true; }
-        if (uf.empty())             ImGui::TextDisabled("The OkaySpace launcher font (Roboto), built in.");
-        else if (pixel)             ImGui::TextDisabled("Built-in 8x8 bitmap font.");
-        else if (okay::GetFont(uf)) ImGui::TextColored(ImVec4(0.5f,0.85f,0.5f,1.0f), "TTF font loaded.");
-        else                        ImGui::TextColored(ImVec4(0.9f,0.5f,0.4f,1.0f), "Font not found / failed to load.");
-        static const char* kQ[] = {"Fast", "Good (default)", "Best", "Old look (for comparison)"};
-        ImGui::AlignTextToFramePadding(); ImGui::TextUnformatted("UI Quality"); ImGui::SameLine();
-        if (ImGui::Combo("##uiquality", &ed.scene().uiQuality, kQ, 4)) ed.dirty = true;
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("How carefully the in-game UI is drawn: sharper text, smooth shadows and filtered pictures. Saved with the scene; the built game matches.");
-    }
 
-    // Lighting presets: one click sets the sky, ambient, fog, post look and the lights (sun / moon, lamps, panel, lantern).
-    if (ImGui::CollapsingHeader("Lighting Presets", ImGuiTreeNodeFlags_DefaultOpen)) {
-        ImGui::TextWrapped("One click sets the sky, ambient light, fog and the lights. Lights it adds are named \"Lighting: ...\" "
-                           "(select and edit them like any light); a preset replaces them. Ctrl+Z undoes it.");
-        int np = 0; const okay::LightingPresetInfo* presets = okay::LightingPresetList(np);
-        for (int pi = 0; pi < np; ++pi) {
-            if (pi) ImGui::SameLine(0, 6);
-            if (pi == 3) ImGui::NewLine();
-            if (ImGui::Button(presets[pi].name)) {
-                ed.PushUndo();
-                okay::ApplyLightingPreset(ed.scene(), presets[pi].name);
-                ed.dirty = true;
-            }
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", presets[pi].blurb);
-        }
-        auto& prs = ed.scene().renderSettings;
-        if (ImGui::Checkbox("Auto brightness", &prs.autoBrightness)) ed.dirty = true;
-        if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("For lights set to Real world units (lux, lumens): scale everything so the scene's brightest light\n"
-                              "shows as fully lit, like an eye adapting. Off = a fixed level (a bright overcast day).");
-        bool classicLook = okay::ClassicLighting();
-        if (ImGui::Checkbox("Classic lighting look", &classicLook)) okay::ClassicLighting() = classicLook;
-        if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("Goes back to the lighting before the 2026-11 upgrade (hard light clamp, straight spot ramp, fixed shadow blur,\n"
-                              "no stable cascades) so you can compare. Software renderer only. Not saved. Env var OKAY_CLASSIC_LIGHTING=1 does the same.");
-        DrawRendererNote(okay::RenderFeature::LightShapes);
-    }
+    // ---- This scene: saved with it, so the exported game looks the same ----
+    SectionHeader("This scene");
+    LightingHint("Saved with the scene. The exported game looks the same.");
+    oked::PushInspectorForm();   // the Inspector's rows: the label in a column on the left, the control after it
+    LightingReadyMade(ed);
+    LightingSky(ed);
+    LightingAmbientAndBaked(ed);
+    LightingFog(ed);
+    LightingWeather(ed);
+    ImGui::Separator();
+    PushCalmHeaderColors();
+    oked::DrawWindSettingsSection(ed);   // Wind: the scene's wind object, with a live arrow
+    PopCalmHeaderColors();
+    LightingPost(ed);   // (inside the form: OkayUI's own screen puts its labels in the column too)
+    oked::PopInspectorForm();
 
-    // Light probes: ambient light that changes from place to place, baked here and saved with the scene.
-    if (ImGui::CollapsingHeader("Light Probes")) {
-        auto& pg = ed.scene().renderSettings.probes;
-        static float probeSpacing = 2.0f;
-        ImGui::TextWrapped("A grid of baked light samples. Surfaces get their ambient light from the probes around them, so a room under a roof "
-                           "is darker than open ground and a red wall tints the floor beside it.");
-        ImGui::SliderFloat("Probe spacing##probes", &probeSpacing, 0.5f, 8.0f, "%.1f m");
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Distance between probes. Smaller = more detail, slower bake (the grid is at most 12 x 6 x 12).");
-        if (ImGui::Button("Bake probes")) {
-            ed.PushUndo();
-            const okay::LightProbeBakeResult br = okay::BakeLightProbes(ed.scene(), pg, probeSpacing);
-            ConsoleLog(br.message, br.ok ? 0 : 2);
-            if (br.ok) ed.dirty = true;
-        }
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Bakes the scene's lights, sky and walls into the probes. Bake again after you move things or change the lights.");
-        if (pg.Baked()) {
-            ImGui::SameLine();
-            if (ImGui::Button("Clear probes")) { ed.PushUndo(); pg.Clear(); ed.dirty = true; }
-            if (ImGui::Checkbox("Use probes##probes", &pg.enabled)) ed.dirty = true;
-            if (ImGui::Checkbox("Update on the graphics card##probes", &pg.realtime)) ed.dirty = true;
-            if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("OkayRenderer keeps these probes up to date while the game runs: when objects, lights or the sky change,\n"
-                                  "it draws the scene from a few probes each frame. Nothing is redrawn while the scene is still.");
-            ImGui::TextDisabled("%d probes (%d x %d x %d), every %.1f m.", pg.Count(), pg.nx, pg.ny, pg.nz, pg.spacing);
-        } else {
-            ImGui::TextDisabled("No probes baked: the flat / hemisphere ambient is used.");
-        }
-        ImGui::TextDisabled("Used by the software renderer and OkayRenderer (the old OpenGL and Direct3D 11 renderers keep the normal ambient).");
-    }
-
-    // Environment: the scene's skybox + ambient, saved with the scene so the
-    // built game renders the same sky and base light.
-    if (ImGui::CollapsingHeader("Environment (Sky & Light)", ImGuiTreeNodeFlags_DefaultOpen)) {
-        auto& rs = ed.scene().renderSettings;
-        if (ImGui::Checkbox("Skybox", &rs.skybox)) ed.dirty = true;
-        // Sky presets: one click sets the three gradient colors (and matching fog)
-        // to a ready-made look, so you don't have to hand-pick colors.
-        struct SkyPreset { const char* name; float top[3], hz[3], bot[3]; };
-        static const SkyPreset kSky[] = {
-            {"Clear Day",  {0.27f,0.47f,0.78f}, {0.59f,0.73f,0.88f}, {0.47f,0.47f,0.51f}},
-            {"Sunset",     {0.20f,0.18f,0.42f}, {0.95f,0.50f,0.25f}, {0.30f,0.18f,0.20f}},
-            {"Dawn",       {0.32f,0.40f,0.66f}, {0.96f,0.72f,0.62f}, {0.40f,0.38f,0.42f}},
-            {"Night",      {0.02f,0.03f,0.10f}, {0.06f,0.08f,0.18f}, {0.03f,0.03f,0.06f}},
-            {"Overcast",   {0.60f,0.62f,0.66f}, {0.74f,0.76f,0.79f}, {0.50f,0.50f,0.52f}},
-            {"Stormy",     {0.22f,0.24f,0.28f}, {0.38f,0.40f,0.44f}, {0.18f,0.19f,0.22f}},
-            {"Dusk",       {0.12f,0.10f,0.28f}, {0.55f,0.30f,0.45f}, {0.16f,0.12f,0.20f}},
-            {"Space",      {0.01f,0.01f,0.03f}, {0.03f,0.02f,0.08f}, {0.00f,0.00f,0.02f}},
-            {"Alien",      {0.10f,0.30f,0.18f}, {0.45f,0.85f,0.35f}, {0.12f,0.22f,0.14f}},
-            {"Mars",       {0.45f,0.26f,0.18f}, {0.85f,0.55f,0.38f}, {0.40f,0.22f,0.15f}},
-        };
-        // The combo remembers the last-applied preset (and shows a color swatch
-        // per row) — hand-editing a color below reverts the label to "Custom".
-        static int s_skyPick = -1;
-        static void* s_skyScene = nullptr;
-        if (s_skyScene != (void*)&ed.scene()) { s_skyScene = (void*)&ed.scene(); s_skyPick = -1; }
-        if (s_skyPick >= 0) {   // detect manual edits since the pick
-            const SkyPreset& p = kSky[s_skyPick];
-            if (std::fabs(rs.skyTop.r - p.top[0]) > 1e-3f || std::fabs(rs.skyTop.g - p.top[1]) > 1e-3f ||
-                std::fabs(rs.skyHorizon.r - p.hz[0]) > 1e-3f || std::fabs(rs.skyBottom.r - p.bot[0]) > 1e-3f)
-                s_skyPick = -1;
-        }
-        if (ImGui::BeginCombo("Sky Preset", s_skyPick >= 0 ? kSky[s_skyPick].name : "Custom")) {
-            for (int pi = 0; pi < (int)(sizeof(kSky) / sizeof(kSky[0])); ++pi) {
-                const SkyPreset& p = kSky[pi];
-                // Tiny three-band swatch so presets read at a glance.
-                ImVec2 sp2 = ImGui::GetCursorScreenPos();
-                ImDrawList* sdl2 = ImGui::GetWindowDrawList();
-                float sw = UiPx(26.0f), sh = ImGui::GetTextLineHeight();
-                sdl2->AddRectFilled(sp2, ImVec2(sp2.x + sw, sp2.y + sh * 0.4f),
-                                    IM_COL32((int)(p.top[0]*255), (int)(p.top[1]*255), (int)(p.top[2]*255), 255));
-                sdl2->AddRectFilled(ImVec2(sp2.x, sp2.y + sh * 0.4f), ImVec2(sp2.x + sw, sp2.y + sh * 0.7f),
-                                    IM_COL32((int)(p.hz[0]*255), (int)(p.hz[1]*255), (int)(p.hz[2]*255), 255));
-                sdl2->AddRectFilled(ImVec2(sp2.x, sp2.y + sh * 0.7f), ImVec2(sp2.x + sw, sp2.y + sh),
-                                    IM_COL32((int)(p.bot[0]*255), (int)(p.bot[1]*255), (int)(p.bot[2]*255), 255));
-                ImGui::Dummy(ImVec2(sw + UiPx(6.0f), sh));
-                ImGui::SameLine();
-                if (ImGui::Selectable(p.name, s_skyPick == pi)) {
-                    rs.skybox   = true;
-                    rs.skyTop     = {p.top[0], p.top[1], p.top[2], 1};
-                    rs.skyHorizon = {p.hz[0],  p.hz[1],  p.hz[2],  1};
-                    rs.skyBottom  = {p.bot[0], p.bot[1], p.bot[2], 1};
-                    s_skyPick = pi;
-                    ed.dirty = true;
-                }
-            }
-            ImGui::EndCombo();
-        }
-        float t[3] = {rs.skyTop.r, rs.skyTop.g, rs.skyTop.b};
-        if (ImGui::ColorEdit3("Sky Top", t)) { rs.skyTop = {t[0], t[1], t[2], 1}; ed.dirty = true; }
-        float hz[3] = {rs.skyHorizon.r, rs.skyHorizon.g, rs.skyHorizon.b};
-        if (ImGui::ColorEdit3("Horizon", hz)) { rs.skyHorizon = {hz[0], hz[1], hz[2], 1}; ed.dirty = true; }
-        float bo[3] = {rs.skyBottom.r, rs.skyBottom.g, rs.skyBottom.b};
-        if (ImGui::ColorEdit3("Sky Bottom", bo)) { rs.skyBottom = {bo[0], bo[1], bo[2], 1}; ed.dirty = true; }
-        if (ImGui::SliderFloat("Horizon", &rs.skyHorizonPos, 0.05f, 0.95f, "%.2f")) ed.dirty = true;
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Where the horizon band sits (lower = high horizon / more sky).");
-        if (ImGui::Checkbox("Sun", &rs.skySun)) ed.dirty = true;
-        if (rs.skySun) {
-            if (ImGui::SliderFloat2("Sun Pos", &rs.skySunX, 0.0f, 1.0f, "%.2f")) ed.dirty = true;
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Sun position across the sky (x, y as a fraction of the view).");
-            if (ImGui::SliderFloat("Sun Size", &rs.skySunSize, 0.01f, 0.25f, "%.3f")) ed.dirty = true;
-            float sun[3] = {rs.skySunColor.r, rs.skySunColor.g, rs.skySunColor.b};
-            if (ImGui::ColorEdit3("Sun Color", sun)) { rs.skySunColor = {sun[0], sun[1], sun[2], 1}; ed.dirty = true; }
-        }
-        if (ImGui::Checkbox("Stars", &rs.skyStars)) ed.dirty = true;
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("A star field in the upper sky — great for night / space skies.");
-        if (rs.skyStars) {
-            if (ImGui::SliderFloat("Star Density",   &rs.skyStarDensity, 0.0f, 1.0f, "%.2f")) ed.dirty = true;
-            if (ImGui::SliderFloat("Star Brightness", &rs.skyStarBright,  0.0f, 1.0f, "%.2f")) ed.dirty = true;
-        }
-        if (ImGui::SliderFloat("Ambient", &rs.ambient, 0.0f, 1.0f)) ed.dirty = true;
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Ambient level when the scene has no Light object\n(otherwise the sun's Ambient is used, or the first Light's when there is no Directional light).");
-        {
-            const char* modes[] = {"Flat", "Hemisphere", "Sky colors"};
-            int am = rs.ambientMode;
-            if (ImGui::Combo("Ambient Mode", &am, modes, 3)) { rs.ambientMode = am; ed.dirty = true; }
-            if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("How ambient (indirect) light varies with surface direction:\n"
-                                  "Flat = same everywhere.\n"
-                                  "Hemisphere = brighter on top, darker underneath (default).\n"
-                                  "Sky colors = tops take the sky colours, undersides the Sky Bottom colour.");
-            if (rs.ambientMode == Scene::RenderSettings::AmbientSky)
-                if (ImGui::SliderFloat("Sky Tint", &rs.ambientSkyTint, 0.0f, 1.5f, "%.2f")) ed.dirty = true;
-        }
-        ImGui::TextDisabled("Fog, the procedural sky, post-processing and weather have their own sections below.");
-
-        ImGui::Spacing();
-        ImGui::SeparatorText("Lightmap Baking");
-        // Bake the scene's lighting + cast shadows + AO into every mesh's per-face
-        // colors, then render them unlit for near-zero runtime cost.
-        if (ImGui::Button("Bake Lighting")) {
-            // One copy of the bake (okay/Render/SceneLightBake.hpp), shared with the light.bake automation command.
-            ed.PushUndo();
-            okay::SceneLightBake bake;
-            bake.Begin(ed.scene());
-            while (!bake.Step(64)) {}
-            const int baked = bake.Apply(ed.scene());
-            ed.dirty = true;
-            ConsoleLog("Baked lighting + shadows into " + std::to_string(baked) + " meshes");
-        }
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Pre-compute lighting, cast shadows and ambient occlusion into every mesh's\nface colors, then render them unlit (near-zero cost). Re-bake after moving lights.");
-        ImGui::SameLine();
-        if (ImGui::Button("Clear Bake")) {
-            ed.PushUndo();
-            const int cleared = okay::ClearSceneLightBake(ed.scene());
-            ed.dirty = true;
-            ConsoleLog("Cleared baked lighting on " + std::to_string(cleared) + " meshes");
-        }
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Remove baked face colors and return meshes to real-time lighting.");
-    }
-
-    DrawLookSections(ed);
-
-    // Global renderer pipeline switches (process-wide, not per-scene). These let
-    // you toggle/tune the 3D post-processing & lighting features live.
-    if (ImGui::CollapsingHeader("Rendering (Lighting & Post FX)", ImGuiTreeNodeFlags_DefaultOpen)) {
-        ImGui::TextDisabled("Process-wide editor switches. The scene's own look (saved with it) is in the sections above.");
-        ImGui::TextDisabled("Performance");
-        if (ImGui::SliderFloat("Render scale", &g_renderScale, 0.25f, 1.0f, "%.2fx")) SaveSettings();
-        if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("Renders the 3D view at this fraction of resolution and\nupscales. Lower = much faster (softer image). The biggest\nFPS lever for the software renderer.");
-        SectionHeader("Effects");
-        ImGui::Checkbox("Per-pixel lighting (Phong)", &PerPixelLighting());
-        DrawRendererNote(okay::RenderFeature::PerPixelLighting);
-
-        ImGui::Checkbox("Shadows", &ShadowsEnabled());
-        if (ShadowsEnabled()) {
-            ImGui::SliderFloat("Shadow softness", &ShadowSoftness(), 0.0f, 6.0f, "%.1f tx");
-            // Cascaded ("virtual") shadow maps: sharp near, cheap far over big maps.
-            ImGui::SliderFloat("Shadow distance", &ShadowDistance(), 0.0f, 400.0f, "%.0f m");
-            if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("How far cascaded shadows reach in front of the camera.\n0 = legacy single map fit to the whole scene (blurrier on big maps).");
-            if (ShadowDistance() > 0.0f) {
-                ImGui::SliderInt("Shadow cascades", &ShadowCascades(), 1, ShadowMap::kMaxCascades);
-                if (ImGui::IsItemHovered())
-                    ImGui::SetTooltip("More cascades = sharper shadows across distance, at the cost of extra depth passes.");
-                DrawRendererNote(okay::RenderFeature::SunShadowCascades);
-            }
-            int res = ShadowMapResolution();
-            const char* resLabels[] = {"512", "1024", "2048", "4096"};
-            const int   resVals[]   = {512, 1024, 2048, 4096};
-            int resIdx = 1; for (int i = 0; i < 4; ++i) if (resVals[i] == res) resIdx = i;
-            if (ImGui::Combo("Shadow resolution", &resIdx, resLabels, 4)) ShadowMapResolution() = resVals[resIdx];
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Texels per cascade. Higher = crisper, more memory/time.");
-        }
-
-        ImGui::Checkbox("Ambient occlusion (SSAO)", &SSAOEnabled());
-        DrawRendererNote(okay::RenderFeature::BuildSsao);
-        if (SSAOEnabled()) {
-            ImGui::SliderFloat("AO radius", &SSAORadius(), 0.05f, 2.0f, "%.2f");
-            ImGui::SliderFloat("AO strength", &SSAOStrength(), 0.0f, 2.0f, "%.2f");
-        }
-
-        ImGui::Checkbox("Rim light (Fresnel)", &RimLightEnabled());
-        if (RimLightEnabled()) {
-            ImGui::SliderFloat("Rim strength", &RimStrength(), 0.0f, 1.0f, "%.2f");
-            ImGui::SliderFloat("Rim power", &RimPower(), 0.5f, 8.0f, "%.1f");
-        }
-
-        ImGui::Checkbox("Bloom", &BloomEnabled());
-        DrawRendererNote(okay::RenderFeature::BuildBloom);
-        if (BloomEnabled()) {
-            ImGui::SliderFloat("Bloom threshold", &BloomThreshold(), 0.0f, 1.0f, "%.2f");
-            ImGui::SliderFloat("Bloom intensity", &BloomIntensity(), 0.0f, 2.0f, "%.2f");
-        }
-
-        ImGui::Checkbox("Tone mapping (punchy filmic)", &ToneMapEnabled());
-        DrawRendererNote(okay::RenderFeature::SoftwareToneMap);
-        if (ToneMapEnabled())
-            ImGui::SliderFloat("Exposure", &Exposure(), 0.1f, 4.0f, "%.2f");
-
-        ImGui::Checkbox("Anti-aliasing (edge smoothing)", &FXAAEnabled());
-        DrawRendererNote(okay::RenderFeature::BuildFxaa);
-
-        ImGui::Checkbox("Color grading", &ColorGradeEnabled());
-        DrawRendererNote(okay::RenderFeature::SoftwareColorGrade);
-        if (ColorGradeEnabled()) {
-            ImGui::SliderFloat("Brightness", &Brightness(), 0.2f, 2.0f, "%.2f");
-            ImGui::SliderFloat("Contrast",   &Contrast(),   0.5f, 2.0f, "%.2f");
-            ImGui::SliderFloat("Saturation", &Saturation(), 0.0f, 2.0f, "%.2f");
-            ImGui::SliderFloat("Vignette",   &Vignette(),   0.0f, 1.0f, "%.2f");
-            ImGui::SliderFloat("Gamma",      &Gamma(),      0.5f, 2.4f, "%.2f");
-        }
-
-        // Debug View: Scene-view overlays and camera knobs to inspect 3D geometry
-        // yourself. These are editor-only (Scene view) and never affect the Game
-        // view or a build. All persist across sessions.
-    }
+    // ---- This editor only: how the views are drawn here ----
+    SectionHeader("This editor only");
+    LightingHint("How the Scene and Game views are drawn here. Not saved with the scene.");
+    oked::PushInspectorForm();
+    LightingEditorQuality();
     // OkayRenderer's switches (okay/Core/DisplaySettings.hpp): the Scene and Game views follow on their next frame; a game's
-    // options menu offers the same ones to its players.
-    if (ImGui::CollapsingHeader("Graphics features", ImGuiTreeNodeFlags_DefaultOpen)) {
+    // options menu offers the same ones to its players. In the form its lists put their names in the label column; its tick boxes
+    // keep their names after them (RendererSettingsPanel.cpp).
+    if (LightSection("Graphics features", true, "What the 3D renderer draws. A game's Settings screen offers the same switches to its players.")) {
         if (oked::DrawRendererSwitches()) SaveSettings();
     }
-    if (ImGui::CollapsingHeader("Debug View (Scene only)")) {
-        if (ImGui::Checkbox("Ground grid", &g_showGrid)) SaveSettings();
-        if (ImGui::Checkbox("Sky gradient", &g_sceneSkybox)) SaveSettings();
-        if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("Turn off to see meshes against a flat background\n(isolates what's geometry vs. the sky behind it).");
-        if (ImGui::Checkbox("Colliders", &g_showColliders)) SaveSettings();
-        if (ImGui::Checkbox("Physics debug (also Game view)", &g_physDebug)) { ApplyPhysicsDebug(); SaveSettings(); }
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Colliders, triggers, contact points and query rays while playing.");
-        if (g_physDebug) {
-            ImGui::SameLine();
-            if (ImGui::Checkbox("+ script rays", &g_physDebugRays)) { ApplyPhysicsDebug(); SaveSettings(); }
-        }
-        if (ImGui::Checkbox("Gizmos (selection / camera / lights)", &g_showGizmos)) SaveSettings();
-        if (ImGui::Checkbox("Wireframe (all meshes)", &g_wireframeAll)) SaveSettings();
-        if (ImGui::Checkbox("World axes (origin)", &g_showWorldAxes)) SaveSettings();
-        if (ImGui::Checkbox("Camera overlay (zoom / angle / pos)", &g_view.camHud)) SaveSettings();
-        if (ImGui::SliderFloat("Scene camera FOV", &g_editorFov, 20.0f, 110.0f, "%.0f deg")) SaveSettings();
-        if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("Vertical field of view for the editor Scene camera.\nLower = flatter / more zoomed (less perspective\ndistortion); higher = wider / more stretched at edges.");
-        if (ImGui::SliderFloat("Scene near clip", &g_editorNear, 0.05f, 20.0f, "%.2f")) SaveSettings();
-        if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("Near clip plane for the Scene camera. Higher = better depth\nprecision (stops surfaces z-fighting/flickering as you move),\nbut you can't view things closer than this. Default 5.");
-        ImGui::Spacing();
-        if (ImGui::Button("Save Scene view -> PNG (debug)") && g_lastSceneW > 0)
-            g_captureScene = true;
-        if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("Writes the EXACT pixels the engine renders for the current\nScene view to scene_capture.png — bypasses the screen/monitor.\nUse it when a glitch is visible, then share the PNG.");
-    }
+    oked::PopInspectorForm();
+    LightingSceneViewHelpers();
 
     // Handle a requested capture: re-render the stored Scene-view frame at full
     // resolution and write the raw engine pixels to a PNG (true engine output).
@@ -10787,7 +10905,12 @@ static void ColliderLayerField(const char* label, int& layer) {
 }
 
 void DrawInspector(EditorState& ed) {
-    ImGui::Begin("Inspector", &g_showInspector);
+    // Not shown (another tab of its group is chosen: Lighting, Stats, or a panel docked beside it): draw nothing. This Begin was the
+    // one docked window whose result nobody checked. The toolkit opens no window for a tab that is not chosen, so the parts' glyphs,
+    // names and lines, which are drawn straight onto the draw list, had no window and no clip and landed in the editor's top-left
+    // corner, over the File menu (owner, 2026-12-09: "when I go into modeling tab it glitches my editor"). The drop target at the
+    // end took another window's rectangle the same way.
+    if (!ImGui::Begin("Inspector", &g_showInspector)) { ImGui::End(); return; }
     // Row spacing, field height and the label / value split come from the editor's one spacing scale and the panel's width
     // (EditorLayoutMath.hpp ComputeInspectorMetrics): 34 px rows with 10 px between them at 100%, one label column. Until UI round 5
     // the Inspector always drew with the old Compact numbers (rows the text + 8 px): a setting meant to say Comfortable said 0.

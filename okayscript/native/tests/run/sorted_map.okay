@@ -1,0 +1,170 @@
+module sorted_map
+
+// design note 113: okay.collections' SortedMap<K, V> and SortedSet<K> (an AA tree, Andersson 1993): Set, Get, At, Has,
+// Remove, in-order walks both ways (First/Next, Last/Prev), range queries (AtOrAfter, After, AtOrBefore, Before), an
+// empty map, string keys (values that need cleanup), and 10,000 pseudo-random inserts and removes checked against a
+// plain sorted List after every 2,000 steps (the order, the count and the AA tree's level rules); then LiveBlocks() is 0.
+
+unsigned long state = 88172645463325252
+
+function Rand() -> unsigned long {
+    state = state ^ (state << 13)
+    state = state ^ (state >> 7)
+    state = state ^ (state << 17)
+    return state
+}
+
+function Small() {
+    SortedMap<long, long> m = SortedMap<long, long>()
+    print(m.Length())
+    print(m.First() == m.End())
+    print(m.AtOrAfter(5) == m.End())
+    print(m.Remove(3))
+    foreach (k in [50, 20, 80, 10, 30, 70, 90, 60, 40]) {
+        m.Set(k as long, (k * 10) as long)
+    }
+    m.Set(30, 333)   // replaces
+    print(m.Length())
+    print(m.Get(30))
+    m.At(20) += 1
+    print(m.Get(20))
+    print(m.Has(60))
+    print(m.Has(65))
+    string line = string()
+    for (unsigned long p = m.First(); p != m.End(); p = m.Next(p)) {
+        line.AppendI64(m.KeyAt(p))
+        line.Append(" ")
+    }
+    print(line)
+    line.Clear()
+    for (unsigned long p = m.Last(); p != m.End(); p = m.Prev(p)) {
+        line.AppendI64(m.KeyAt(p))
+        line.Append(" ")
+    }
+    print(line)
+    print(m.KeyAt(m.AtOrAfter(35)))
+    print(m.KeyAt(m.AtOrAfter(40)))
+    print(m.KeyAt(m.After(40)))
+    print(m.KeyAt(m.AtOrBefore(45)))
+    print(m.KeyAt(m.Before(40)))
+    print(m.AtOrAfter(91) == m.End())
+    print(m.Before(10) == m.End())
+    print(m.ValueAt(m.First()))
+    m.ValueAt(m.Last()) = 7
+    print(m.Get(90))
+    print(m.Remove(50))
+    print(m.Remove(50))
+    print(m.Length())
+    print(m)
+    m.Clear()
+    print(m.Length())
+    print(m)
+}
+
+function Strings() {
+    SortedMap<string, string> m = SortedMap<string, string>()
+    m.Set(string("pear"), string("green"))
+    m.Set(string("apple"), string("red"))
+    m.Set(string("fig"), string("purple"))
+    m.Set(string("apple"), string("yellow"))
+    print(m)
+    print(m.Get(string("apple")))
+    print(m.KeyAt(m.AtOrAfter(string("b"))))
+    print(m.Remove(string("fig")))
+    SortedMap<string, string> c = m.Copy()
+    print(c == m)
+    c.Set(string("kiwi"), string("brown"))
+    print(c == m)
+    print(c)
+
+    SortedSet<string_view> s = SortedSet<string_view>()
+    print(s.Add("b"))
+    print(s.Add("a"))
+    print(s.Add("b"))
+    print(s.Add("c"))
+    print(s.Length())
+    print(s.Has("a"))
+    print(s)
+    print(s.KeyAt(s.AtOrAfter("bb")))
+    print(s.Remove("a"))
+    print(s.Remove("a"))
+    print(s)
+}
+
+function Check(ref SortedMap<long, long> m, List<long> want) -> bool {
+    if (m.Length() != want.Length()) {
+        return false
+    }
+    unsigned long i = 0
+    for (unsigned long p = m.First(); p != m.End(); p = m.Next(p)) {
+        if (m.KeyAt(p) != want[i] || m.ValueAt(p) != want[i] * 3) {
+            return false
+        }
+        i++
+    }
+    return i == want.Length() && m.CheckShape()
+}
+
+// The first index of the sorted list whose item is at least `key` (a binary search), or its length.
+function FirstAtOrAfter(List<long> l, long key) -> unsigned long {
+    unsigned long lo = 0
+    unsigned long hi = l.Length()
+    while (lo < hi) {
+        unsigned long mid = lo + (hi - lo) / 2
+        if (l[mid] < key) {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    return lo
+}
+
+function Random() {
+    SortedMap<long, long> m = SortedMap<long, long>()
+    List<long> want = List<long>()   // the keys, kept sorted by hand
+    bool ok = true
+    for (unsigned long step = 0; step < 10000; step++) {
+        long key = (Rand() % 2000) as long
+        unsigned long at = FirstAtOrAfter(want, key)
+        bool has = at < want.Length() && want[at] == key
+        if (Rand() % 3 == 0) {
+            if (m.Remove(key) != has) {
+                ok = false
+            }
+            if (has) {
+                want.RemoveAt(at)
+            }
+        } else {
+            m.Set(key, key * 3)
+            if (!has) {
+                want.Insert(at, key)
+            }
+        }
+        if (step % 2000 == 0 && !Check(ref m, want)) {
+            ok = false
+        }
+        // a range query against the list
+        unsigned long p = m.AtOrAfter(key + 1)
+        unsigned long j = FirstAtOrAfter(want, key + 1)
+        if ((p == m.End()) != (j == want.Length())) {
+            ok = false
+        } else if (p != m.End() && m.KeyAt(p) != want[j]) {
+            ok = false
+        }
+    }
+    print(ok && Check(ref m, want))
+    print(m.Length() == want.Length())
+    while (m.Length() > 0) {
+        m.Remove(m.KeyAt(m.First()))
+    }
+    print(m.CheckShape())
+}
+
+function main() -> int {
+    Small()
+    Strings()
+    Random()
+    print(LiveBlocks())
+    return 0
+}

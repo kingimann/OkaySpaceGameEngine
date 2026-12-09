@@ -1,0 +1,1 @@
+bad/type_alias_not_new.okay:13:11: error OS2002: expected int, found double

@@ -541,6 +541,15 @@ void Collect(const std::string& dir, std::vector<std::string>& out) {
 
 }  // namespace
 
+std::vector<std::string> OkayFilesOf(const std::vector<std::string>& inputs) {
+    std::vector<std::string> files;
+    for (const std::string& in : inputs) {
+        if (IsFolder(in)) Collect(in, files);
+        else files.push_back(in);
+    }
+    return files;
+}
+
 int FormatCommand(int argc, char** argv) {
     bool check = false;
     std::vector<std::string> inputs;
@@ -561,11 +570,7 @@ int FormatCommand(int argc, char** argv) {
         std::cerr << "okayscript: fmt needs a file or a folder (okayscript fmt --help)\n";
         return 64;
     }
-    std::vector<std::string> files;
-    for (const std::string& in : inputs) {
-        if (IsFolder(in)) Collect(in, files);
-        else files.push_back(in);
-    }
+    std::vector<std::string> files = OkayFilesOf(inputs);
     int rc = 0, changed = 0, refused = 0;
     for (const std::string& f : files) {
         std::string text;

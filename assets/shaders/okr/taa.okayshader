@@ -72,6 +72,11 @@ fragment {
         vec4 m = sampleLevel(motion, fl + q * one, 0.0);
         if (m.a > 0.5 && m.b < nearest) { nearest = m.b; vel = m.rg; }
     }
+    // No surface in the 3 x 3: the sky's own motion (alpha 0.25, the camera's turning; round 8), else none.
+    if (nearest > 999999.0) {
+        vec4 ms = sampleLevel(motion, fl + base * one, 0.0);
+        if (ms.a > 0.1) vel = ms.rg;
+    }
     vec3 sharp = max(c.rgb + (c.rgb - sum4 * 0.25) * u_taa2.x, vec3(0.0));
     vec2 prev = uv - vel;
     float w = u_taa.z;

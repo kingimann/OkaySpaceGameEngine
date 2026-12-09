@@ -4,8 +4,10 @@
 // runtime's own number rules (32-bit floats, x / 0 and x % 0 give 0). A function's locals get frame slots, worked
 // out from its declarations before its code is made.
 #include "okayscript/Bytecode.hpp"
+#include "okayscript/detail/TypedNumbers.hpp"   // TypedNumbersOn: the typed number model compiles literals with types
 #include <cstdint>
 #include <cmath>
+#include <cstring>
 #include <sstream>
 #include <unordered_map>
 #include <unordered_set>
@@ -24,6 +26,10 @@ struct LoopTargets {
 class Compiler {
 public:
     Chunk c;
+    /// The typed number model (Limits::nativeNumbers): literals keep their exact values and types (PushInt with a
+    /// type, PushReal), nothing is folded in 32-bit floats, and declarations keep their exact number types. Off: the
+    /// engine's code, unchanged.
+    const bool typed = detail::TypedNumbersOn();
 
     void Body(const StmtList& list) {
         List(list);
@@ -111,7 +117,8 @@ private:
     }
 
     /// `line` at the start of a statement: its line (a) and column (b).
-    void EmitLine(const Stmt& st) { c.code[Emit(Op::Line, st.line)].b = st.column; }
+    void EmitLine(const Stmt& st) { c.code[Emit(Op::Line, st.line)].b = st.column; lineNow = st.line; }
+    int lineNow = 0;   ///< the line of the statement being compiled (EmitLine)
     std::size_t Emit(Op op, int a = 0, int k = -1, Tok tok = Tok::End) {
         Instr in;
         in.op = op; in.a = a; in.k = k; in.tok = tok;
@@ -227,8 +234,55 @@ private:
     }
 
     // ---- Expressions: leave exactly one value on the stack ----
+    /// A declaration's kind as the code keeps it: exact (typed model), or the engine's (CoarseKind) as before.
+    unsigned char KindFor(unsigned char kind) const { return typed ? kind : CoarseKindWithFlags(kind); }
+    /// A literal of the typed number model: a whole number with no type yet (a char, or past 2^63 an unsigned long),
+    /// or a float literal. `negate`: the literal under a unary minus (`-9223372036854775808` is a long).
+    void TypedLiteral(const Expr& ex, bool negate) {
+        if (ex.kind == ExprKind::String) {   // a character literal: a char (a code point)
+            Emit(Op::PushInt, (int)IntKind::Char, Int((std::int64_t)static_cast<const StringExpr&>(ex).codePoint));
+            Push();
+            return;
+        }
+        auto& n = static_cast<const NumberExpr&>(ex);
+        if (n.isInt) {   // 123L: a long
+            Emit(Op::PushInt, (int)IntKind::I64, Int(negate ? (std::int64_t)(0 - (std::uint64_t)n.iv) : n.iv));
+            Push();
+            return;
+        }
+        if (n.isWhole) {
+            const std::uint64_t w = n.whole;
+            if (!n.wholeFits || (negate && w > (std::uint64_t)1 << 63))
+                throw ScriptError(std::string(negate ? "-" : "") + "the number does not fit in " +
+                                  (negate ? "long" : "unsigned long"), n.line);
+            IntKind kind = IntKind::Lit;
+            std::int64_t v = (std::int64_t)w;
+            if (negate) v = (std::int64_t)(0 - w);
+            else if (w > (std::uint64_t)INT64_MAX) kind = IntKind::U64;   // only an unsigned long holds it
+            Emit(Op::PushInt, (int)kind, Int(v));
+            Push();
+            return;
+        }
+        double d = negate ? -n.v : n.v;
+        std::int64_t bits = 0;
+        std::memcpy(&bits, &d, sizeof bits);
+        Emit(Op::PushReal, (int)RealKind::Lit, Int(bits));
+        Push();
+    }
+    static bool IsCharLiteral(const Expr& e) {
+        return e.kind == ExprKind::String && static_cast<const StringExpr&>(e).isChar;
+    }
+
     void Expression(const Expr& ex) {
-        const Const k = Fold(ex);
+        if (typed) {   // literals with their exact values; no folding in 32-bit floats
+            if (ex.kind == ExprKind::Number || IsCharLiteral(ex)) { TypedLiteral(ex, false); return; }
+            if (ex.kind == ExprKind::Unary && static_cast<const UnaryExpr&>(ex).op == Tok::Minus &&
+                static_cast<const UnaryExpr&>(ex).e->kind == ExprKind::Number) {
+                TypedLiteral(*static_cast<const UnaryExpr&>(ex).e, true);
+                return;
+            }
+        }
+        const Const k = typed ? (ex.kind == ExprKind::Bool ? Fold(ex) : Const{}) : Fold(ex);
         if (k.k == K::Num) { c.code[Emit(Op::PushNum)].f = k.n; Push(); return; }
         if (k.k == K::Bool) { Emit(Op::PushBool, k.b ? 1 : 0); Push(); return; }
         switch (ex.kind) {
@@ -237,7 +291,10 @@ private:
                 auto& e = static_cast<const VarExpr&>(ex);
                 if (e.dotted || e.thisPrefix) { Emit(Op::LoadQualified, 0, Str(e.n)); Push(); return; }
                 const int slot = SlotOf(e.n);
-                c.code[Emit(slot >= 0 ? Op::LoadSlot : Op::Load, slot, Str(e.n))].b = NewCache();
+                Instr& load = c.code[Emit(slot >= 0 ? Op::LoadSlot : Op::Load, slot, Str(e.n))];
+                load.b = NewCache();
+                if (e.line == lineNow) load.d = e.column;   // where the name is, for the error when nothing declared it
+                if (e.emitTarget) load.c = 1;               // emit's event: a function's name gets emit's error
                 Push();
                 return;
             }
@@ -258,7 +315,7 @@ private:
             case ExprKind::Binary: {
                 auto& e = static_cast<const BinaryExpr&>(ex);
                 Expression(*e.l);
-                const Const k = Fold(*e.r);
+                const Const k = typed ? Const{} : Fold(*e.r);
                 if (k.k == K::Num) {   // x op number: no push for the constant
                     c.code[Emit(Op::BinaryK, 0, -1, e.op)].f = k.n;
                     return;
@@ -522,14 +579,15 @@ private:
                 if (s.kind & KStatic) {   // set once, by the first run of the source; later runs skip the initializer
                     const std::size_t skip = Emit(Op::StaticSetJump, 0, Str(s.n));
                     StartValue(s);
-                    c.code[Emit(Op::DefineStatic, 0, Str(s.n))].b = (unsigned char)(s.kind & ~KStatic);
+                    c.code[Emit(Op::DefineStatic, 0, Str(s.n))].b = KindFor((unsigned char)(s.kind & ~KStatic));
                     Drop();
                     PatchTo(skip, Here());
                     return;
                 }
                 StartValue(s);
                 const int slot = SlotOf(s.n);
-                if (s.kind != KAny) c.code[Emit(Op::DefineTyped, slot, Str(s.n))].b = s.kind;
+                const unsigned char kind = (s.loopInit && !typed) ? (unsigned char)KAny : s.kind;
+                if (kind != KAny) c.code[Emit(Op::DefineTyped, slot, Str(s.n))].b = KindFor(kind);
                 else if (slot >= 0) Emit(Op::DefineSlot, slot, Str(s.n));
                 else Emit(Op::Define, 0, Str(s.n));
                 Drop();
@@ -766,7 +824,7 @@ private:
     /// The value a declaration starts with: its initializer, or its kind's starting value.
     void StartValue(const VarDeclStmt& s) {
         if (s.init) Expression(*s.init);
-        else { Emit(Op::PushDefault, s.kind); Push(); }
+        else { Emit(Op::PushDefault, KindFor((s.loopInit && !typed) ? (unsigned char)KAny : s.kind)); Push(); }
     }
     void OpenLoop() {
         loops.emplace_back();
@@ -785,6 +843,7 @@ private:
 const char* OpName(Op op) {
     switch (op) {
         case Op::Line: return "line"; case Op::PushNum: return "push_num"; case Op::PushInt: return "push_int"; case Op::PushBool: return "push_bool";
+        case Op::PushReal: return "push_real";
         case Op::PushStr: return "push_str"; case Op::PushNull: return "push_null"; case Op::PushDefault: return "push_default";
         case Op::Pop: return "pop"; case Op::Load: return "load"; case Op::Store: return "store";
         case Op::StorePop: return "store_pop"; case Op::LoadSlot: return "load_slot"; case Op::StoreSlot: return "store_slot";
@@ -879,6 +938,14 @@ std::string Disassemble(const Chunk& c) {
             case Op::PushNum: o << ' ' << in.f; break;
             case Op::PushInt:
                 if (in.k >= 0 && in.k < (int)c.ints.size()) o << ' ' << c.ints[(std::size_t)in.k];
+                if (in.a != 0) o << " type " << in.a;
+                break;
+            case Op::PushReal:
+                if (in.k >= 0 && in.k < (int)c.ints.size()) {
+                    double d = 0.0;
+                    std::memcpy(&d, &c.ints[(std::size_t)in.k], sizeof d);
+                    o << ' ' << d << " type " << in.a;
+                }
                 break;
             case Op::PushBool: o << ' ' << (in.a ? "true" : "false"); break;
             case Op::PushStr: case Op::Load: case Op::Store: case Op::StorePop: case Op::Define: case Op::GetName:

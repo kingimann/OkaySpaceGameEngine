@@ -1,0 +1,5 @@
+function Add(long a, long b) -> long {
+    return a + b
+}
+var f = Add
+print(f(2, 3))

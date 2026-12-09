@@ -5,6 +5,7 @@
 #include "okayscript/Environment.hpp"
 #include "okayscript/Parser.hpp"
 #include "okayscript/Verify.hpp"
+#include "okayscript/detail/TypedNumbers.hpp"   // TypedNumbersOn: a file of the typed number model
 #include <algorithm>
 #include <cstring>
 #include <map>
@@ -109,7 +110,7 @@ public:
         file.U16(kBytecodeFormatMajor);
         file.U16(kBytecodeFormatMinor);
         file.U16(kBytecodeLanguageVersion);
-        file.U8(m_usesInts ? 1 : 0);
+        file.U8(detail::TypedNumbersOn() ? 2 : m_usesInts ? 1 : 0);
         file.U8(0);
         file.U32(0);    // flags: none defined
         file.U32(7);    // sections
@@ -161,19 +162,22 @@ private:
         m_lambdas.push_back(std::move(r));
         return (std::uint32_t)m_lambdas.size() - 1;
     }
+    /// A declared kind as the file keeps it: exact with the typed number model (value kind 2), else the engine's kind
+    /// as files always had (CoarseKind), so a file made with the model off is byte for byte what it was.
+    static unsigned char Kind(unsigned char k) { return detail::TypedNumbersOn() ? k : CoarseKindWithFlags(k); }
     void Function(Out& o, const FunctionDecl& fn) {
         o.U32(S(fn.name));
         o.U32((std::uint32_t)fn.params.size());
         for (const std::string& p : fn.params) o.U32(S(p));
         o.U32((std::uint32_t)fn.paramKinds.size());
-        for (unsigned char k : fn.paramKinds) o.U8(k);
+        for (unsigned char k : fn.paramKinds) o.U8(Kind(k));
         const std::size_t nd = std::max(fn.defaults.size(), fn.defaultCode.size());
         o.U32((std::uint32_t)nd);
         for (std::size_t i = 0; i < nd; ++i) {
             if (fn.HasDefault(i) && i < fn.defaultCode.size() && fn.defaultCode[i]) o.I32((int)AddChunk(fn.defaultCode[i]));
             else o.I32(-1);
         }
-        o.U8(fn.returnKind);
+        o.U8(Kind(fn.returnKind));
         o.I32(fn.line);
         o.U32(AddChunk(fn.code));
     }
@@ -184,7 +188,7 @@ private:
         o.U32((std::uint32_t)fields.size());
         for (const FieldDef& f : fields) {
             o.U32(S(f.name));
-            o.U8(f.kind);
+            o.U8(Kind(f.kind));
             o.U8(Vis(f));
             o.I32(f.initCode ? (int)AddChunk(f.initCode) : -1);
         }
@@ -323,7 +327,7 @@ public:
         if (lang != kBytecodeLanguageVersion)
             throw BytecodeError("compiled for OkayScript language version " + std::to_string(lang) + ", this program runs version " +
                                 std::to_string(kBytecodeLanguageVersion) + ": compile the script again from its source");
-        if (valueKind > 1 || reserved != 0) throw BytecodeError("header: unknown value kind");
+        if (valueKind > 2 || reserved != 0) throw BytecodeError("header: unknown value kind");
         if (flags != 0) throw BytecodeError("header: unknown flags " + std::to_string(flags));
         if ((std::size_t)length != n - kBytecodeHeaderSize)
             throw BytecodeError("the file is " + std::to_string(n) + " bytes, its header says " +

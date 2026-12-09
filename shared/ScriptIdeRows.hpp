@@ -606,7 +606,7 @@ inline float LabelledFieldWidth(float inner, float labelW, float gap, float want
 /// A line of hints written as pairs four spaces apart ("Go to File: Ctrl+Shift+N    Find in Files: Ctrl+Shift+F"), for a room
 /// `room` wide: the line itself while it fits, otherwise one pair per line. `measure(text)` gives a text's width.
 template <class Measure>
-std::vector<std::string> SplitHintLine(const std::string& line, float room, Measure&& measure) {
+std::vector<std::string> SplitHintLine(const std::string& line, float room, Measure&& measure) {   // dup-allow: a layout rule (break only when the line does not fit, at four-space gaps); okay::str splits on one character
     std::vector<std::string> out;
     if (!(measure(line) > room)) { out.push_back(line); return out; }
     std::size_t from = 0;

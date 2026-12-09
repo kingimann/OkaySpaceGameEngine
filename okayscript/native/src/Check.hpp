@@ -7,8 +7,10 @@
 // Design note 6.6 puts the checker in okayscript/src/Check*.cpp inside okayscript_lang (built by CMake, used by the
 // editor too). It lives here until PR #1517 merges, because the checker reads the syntax tree that #1517 changes;
 // then it moves there unchanged in behaviour (only its includes change).
+#include "Diag.hpp"
 #include "ModuleAst.hpp"
 #include "Target.hpp"
+#include "Warn.hpp"
 
 #include <deque>
 #include <map>
@@ -176,6 +178,9 @@ struct VarInfo {
     bool lentPathKnown = false;
     bool threadShared = false;      // design note 71: a name a lambda on other threads (thread.Gather ..) uses: read only
     bool ctorField = false;         // hidden: a constructor's field that cannot start as zeros holds a value (Stmt::fieldSetVar)
+    // UH-3 (design note 30.6): an okay.sync Guard kept here holds the lock of a Mutex inside these local variables;
+    // while it lives they cannot be replaced, moved or lent with `ref` (its Cleanup unlocks the Mutex it came from).
+    std::vector<int> guardOf;
 };
 constexpr int kRootTemp = -10;    // a new string that ends with its statement
 constexpr int kRootShared = -11;  // a string inside a class object (any holder of the object can change it)
@@ -407,14 +412,27 @@ struct Program {
 // modules it imports. The trees are moved into the returned Program.
 // `files` is the program (file 0), the prelude (file 1), then every module they import, directly or not.
 // `target`: on linux-arm64 and windows-x64 each system call must be one the target has (Target.hpp, error OS2031).
+// `report` (design note 117): with one, the checker goes on after a mistake where that is safe (the next item of a
+// declaration pass, the next statement, the next function) and never throws CompileError: every mistake is in
+// report->errors, in the order found (the first is the one a run without a report throws). The Program is then for
+// reading only (hover, completion), and only when report->bodiesOnly says the declarations were all right.
+struct CheckReport {
+    std::vector<CompileError> errors;
+    std::vector<Diagnostic> warnings;        // the checker's own warnings (OS3006)
+    std::vector<WarnList>* warn = nullptr;   // per file: Warn.cpp's variables; the checker marks the ones it met
+    bool bodiesOnly = false;                 // every mistake is inside a function body, a constant or a variable
+};
 std::unique_ptr<Program> CheckProgram(std::vector<std::unique_ptr<ModuleFile>> files,
-                                      Target target = Target::LinuxX64, bool objectMode = false);
+                                      Target target = Target::LinuxX64, bool objectMode = false,
+                                      CheckReport* report = nullptr);
 // objectMode: the files become an object file for a C or C++ program (`--emit obj`, section 21), not an executable.
 
 // Whether a value of type `t` needs cleanup (design note 3.1 rule 1): its type has a Cleanup method or holds a value
 // that does. For a checked program (all its types are laid out).
 bool TypeNeedsCleanup(const Program& p, const Type* t);
 bool TypeHoldsLock(const Program& p, const Type* t);  // design note 22.1: never copied (okay.sync state)
+// A call's arguments as its callee takes them: the receiver first for a method call (`x.M(a)`: x, a), then the rest.
+std::vector<const Expr*> CallArgsWithReceiver(const Expr& call);
 // The name a method is shown by in messages and traces: "constructor" and "destructor" for the methods Init and Cleanup.
 std::string MemberWord(const std::string& name);
 // Visibility (owner point 3, design note 75). A struct, or the template a generic struct's instance was made from (the

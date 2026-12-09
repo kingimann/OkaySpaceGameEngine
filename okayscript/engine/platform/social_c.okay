@@ -1,0 +1,402 @@
+module engine.platform.social_c
+import engine.net.join_link as jl
+import engine.platform.account_text as at
+import engine.platform.c_fields as cf
+import engine.platform.chat_delivery as cd
+import engine.platform.privacy as pv
+import engine.platform.social as so
+import engine.platform.social_rows as sr
+import engine.okayinput.text_bytes as tb
+
+// The C interface of account_text.okay, social_rows.okay, privacy.okay, social.okay and engine/net/join_link.okay (an
+// `export "C"` list), in its own file as the other ports' `*_c.okay`. They are many functions of short texts, so the
+// interface is one call by number: okay_platform_social_call(op, in, out) -> the answer's whole length, `in` and the
+// answer being fields framed by engine.platform.c_fields ("<length>:<bytes>"). The ops and their fields are listed at
+// Call below; platform_social_compare.cpp writes the C++ results the same way. A struct goes as a list of its fields
+// in the order of its C++ members. Our own code.
+
+function InviteIn(string_view t) -> so.GameInvite {
+    List<string> f = cf.Split(t)
+    so.GameInvite g = so.NewInvite()
+    g.id = cf.ArgI(f, 0)
+    g.senderId = string(cf.Arg(f, 1))
+    g.recipientId = string(cf.Arg(f, 2))
+    g.senderName = string(cf.Arg(f, 3))
+    g.kind = string(cf.Arg(f, 4))
+    g.title = string(cf.Arg(f, 5))
+    g.link = string(cf.Arg(f, 6))
+    g.gameVersion = string(cf.Arg(f, 7))
+    g.target = string(cf.Arg(f, 8))
+    g.status = string(cf.Arg(f, 9))
+    g.created = cf.ArgI(f, 10)
+    g.expires = cf.ArgI(f, 11)
+    return g
+}
+function InvitesIn(string_view t) -> List<so.GameInvite> {
+    List<so.GameInvite> out = List<so.GameInvite>()
+    List<string> items = cf.Split(t)
+    for (unsigned long i = 0; i < items.Length(); i++) { out.Push(InviteIn(items[i])) }
+    return out
+}
+function InviteOut(ref string out, so.GameInvite g) {
+    string s = string()
+    cf.PutI(ref s, g.id)
+    cf.Put(ref s, g.senderId)
+    cf.Put(ref s, g.recipientId)
+    cf.Put(ref s, g.senderName)
+    cf.Put(ref s, g.kind)
+    cf.Put(ref s, g.title)
+    cf.Put(ref s, g.link)
+    cf.Put(ref s, g.gameVersion)
+    cf.Put(ref s, g.target)
+    cf.Put(ref s, g.status)
+    cf.PutI(ref s, g.created)
+    cf.PutI(ref s, g.expires)
+    cf.Put(ref out, s)
+}
+function ViewOut(ref string out, so.InviteView v) {
+    cf.PutI(ref out, v.state as long)
+    cf.PutB(ref out, v.canAccept)
+    cf.Put(ref out, v.text)
+    cf.Put(ref out, v.sub)
+}
+function EventsOut(ref string out, List<cd.Event> evs) {
+    string all = string()
+    for (unsigned long i = 0; i < evs.Length(); i++) {
+        ref var e = evs.Get(i)
+        string s = string()
+        cf.PutI(ref s, e.kind as long)
+        cf.Put(ref s, e.fromUid)
+        cf.Put(ref s, e.fromName)
+        cf.Put(ref s, e.text)
+        cf.Put(ref s, e.peerUid)
+        cf.PutI(ref s, e.groupId)
+        cf.PutI(ref s, e.messageId)
+        cf.PutI(ref s, e.inviteId)
+        cf.Put(ref all, s)
+    }
+    cf.Put(ref out, all)
+}
+function LinkOut(ref string out, jl.JoinLink l) {
+    cf.Put(ref out, l.game)
+    cf.Put(ref out, l.addr)
+    cf.Put(ref out, l.relay)
+    cf.Put(ref out, l.code)
+    cf.Put(ref out, l.room)
+    cf.Put(ref out, l.name)
+    cf.Put(ref out, l.password)
+    cf.PutB(ref out, l.needsPassword)
+    cf.Put(ref out, l.host)
+    cf.Put(ref out, l.version)
+    cf.Put(ref out, l.engine)
+    cf.Put(ref out, l.target)
+    cf.PutI(ref out, l.players as long)
+    cf.PutI(ref out, l.maxPlayers as long)
+    cf.PutI(ref out, l.inviteId)
+}
+function LinkIn(List<string> f, unsigned long a) -> jl.JoinLink {
+    jl.JoinLink l = jl.Empty()
+    l.game = string(cf.Arg(f, a))
+    l.addr = string(cf.Arg(f, a + 1))
+    l.relay = string(cf.Arg(f, a + 2))
+    l.code = string(cf.Arg(f, a + 3))
+    l.room = string(cf.Arg(f, a + 4))
+    l.name = string(cf.Arg(f, a + 5))
+    l.password = string(cf.Arg(f, a + 6))
+    l.needsPassword = cf.ArgB(f, a + 7)
+    l.host = string(cf.Arg(f, a + 8))
+    l.version = string(cf.Arg(f, a + 9))
+    l.engine = string(cf.Arg(f, a + 10))
+    l.target = string(cf.Arg(f, a + 11))
+    l.players = cf.ArgI(f, a + 12) as int
+    l.maxPlayers = cf.ArgI(f, a + 13) as int
+    l.inviteId = cf.ArgI(f, a + 14)
+    return l
+}
+function NumList(List<long> v) -> List<string> {
+    List<string> o = List<string>()
+    for (unsigned long i = 0; i < v.Length(); i++) {
+        string s = string()
+        s.AppendI64(v[i])
+        o.Push(s)
+    }
+    return o
+}
+
+// The ops (fields in, fields out):
+//   account_text: 1 PublicName(name, id) 2 JsonEscape(s) 3 JsonReadString(json, q) -> end, text 4 JsonField(json, key)
+//     5 JsonStringArray(json, key) -> list 6 JsonFieldValues -> list 7 JsonNumberValues -> list 8 ParseIsoUtc(t)
+//     9 PercentEncode(s) 10 PlainNetReason(raw) 11 NotReachedMessage(base, raw) 12 ChooseServerUrl(cfg, builtIn)
+//   social_rows: 20 SplitObjects(json, kind) -> list 21 Field(obj, key, kind) 22 JStr(s, kind) 23 Url(s)
+//     24 RawField(obj, key) 25 FlatObject(o) -> list of (key, value) 26 Array(obj, key) -> list 27 Trim(s) 28 Upper(s)
+//   privacy: 30 IsMissingTable(status, body) 31 ParseRule(text) 32 RuleText(r) 33 IsRuleText(text)
+//     34 FailureText(reached, body, fallback) 35 ReachWord(v) 36 ReachFromWord(w, def) 37 SettingsJson(5 numbers)
+//     38 SettingsFromBody(body) -> ok, 5 numbers 39 QueueOp steps then ApplyPending(server list, step list (uid, name,
+//     block)) -> ops encoded list, the set 40 DecodeOp(s) -> ok, uid, name, block 41 ClassifyLocalList(marker, user)
+//   join_link: 50 Parse(text) -> ok, the 15 fields, Format, Full, Relayed, Valid, Where 51 Format(15 fields)
+//     52 SameSession(a, b) (both parsed) 53 Count(v, cap) 54 Enc(s) 55 Dec(s)
+//   social: 60 GroupFeed(event list (actor, actorId, kind, detail, when), myId, myName, now) -> list of (event, count,
+//     week) 61 RankOf(list) 62 RankName(r) 63 InviteBody(id, from) 64 ParseInvite(body) -> ok, id, from
+//     65 ClientIdField(id) 66 ClientIdColumnMissing(status, body) 67 MessagesMissingTable(status, body)
+//     68 DmFromRow(obj, friend) 69 GroupFromRow(obj, mine) 70 HumanSize(b) 71 FileMessageBody(name, b, url)
+//     72 MimeFor(name) 73 RunsOn(kind, platforms, packageKind, url, platform) 74 PlatformFields(platforms, kind, url)
+//     -> text, why 75 IsServerPublicObjectUrl(server, bucket, url) 76 ParseItems(body, server, review) -> items
+//     80 ViewInvite(invite, now, seen, link) 81 ViewLegacyInvite(name, title, sent, now) 82 ViewSentInvite(invite, now,
+//     name) 83 CardForInvite(title, mine, sender, recipient, hasRec, rec, sent, now, seen, link)
+//     84 AnsweredInviteEvents(invites, known (id, status) list, names (uid, name) list) 85 InviteAnswerOk/Text(a)
+//     86 InviteEventsSince(invites, seenId, now) 87 CheckJoinFriend(id, username, display, status, online, code,
+//     blocked) 88 ValidKind(k) 89 SendBody(uid, invite) 90 FromRow(obj) 91 RpcAnswer(body)
+function Call(int op, unsigned char[] input, unsigned char[] outBuf) -> unsigned long {
+    string inText = tb.FromC(input)
+    List<string> f = cf.Split(inText)
+    string o = string()
+    switch (op) {
+        case 1: cf.Put(ref o, at.PublicName(cf.Arg(f, 0), cf.Arg(f, 1)))
+        case 2: cf.Put(ref o, at.JsonEscape(cf.Arg(f, 0)))
+        case 3: {
+            string t = string()
+            unsigned long e = at.JsonReadString(cf.Arg(f, 0), cf.ArgU(f, 1), ref t)
+            cf.PutU(ref o, e)
+            cf.Put(ref o, t)
+        }
+        case 4: cf.Put(ref o, at.JsonField(cf.Arg(f, 0), cf.Arg(f, 1)))
+        case 5: cf.PutList(ref o, at.JsonStringArray(cf.Arg(f, 0), cf.Arg(f, 1)))
+        case 6: cf.PutList(ref o, at.JsonFieldValues(cf.Arg(f, 0), cf.Arg(f, 1)))
+        case 7: cf.PutList(ref o, NumList(at.JsonNumberValues(cf.Arg(f, 0), cf.Arg(f, 1))))
+        case 8: cf.PutI(ref o, at.ParseIsoUtc(cf.Arg(f, 0)))
+        case 9: cf.Put(ref o, at.PercentEncode(cf.Arg(f, 0)))
+        case 10: cf.Put(ref o, at.PlainNetReason(cf.Arg(f, 0)))
+        case 11: cf.Put(ref o, at.NotReachedMessage(cf.Arg(f, 0), cf.Arg(f, 1)))
+        case 12: cf.Put(ref o, at.ChooseServerUrl(cf.Arg(f, 0), cf.Arg(f, 1)))
+        case 20: cf.PutList(ref o, sr.SplitObjects(cf.Arg(f, 0), cf.ArgI(f, 1) as int))
+        case 21: cf.Put(ref o, sr.Field(cf.Arg(f, 0), cf.Arg(f, 1), cf.ArgI(f, 2) as int))
+        case 22: cf.Put(ref o, sr.JStr(cf.Arg(f, 0), cf.ArgI(f, 1) as int))
+        case 23: cf.Put(ref o, sr.Url(cf.Arg(f, 0)))
+        case 24: cf.Put(ref o, sr.RawField(cf.Arg(f, 0), cf.Arg(f, 1)))
+        case 25: {
+            List<sr.Pair> ps = sr.FlatObject(cf.Arg(f, 0))
+            string all = string()
+            for (unsigned long i = 0; i < ps.Length(); i++) {
+                cf.Put(ref all, ps[i].key)
+                cf.Put(ref all, ps[i].value)
+            }
+            cf.Put(ref o, all)
+        }
+        case 26: cf.PutList(ref o, sr.Array(cf.Arg(f, 0), cf.Arg(f, 1)))
+        case 27: cf.Put(ref o, sr.Trim(cf.Arg(f, 0)))
+        case 28: cf.Put(ref o, sr.Upper(cf.Arg(f, 0)))
+        case 30: cf.PutB(ref o, pv.IsMissingTable(cf.ArgI(f, 0), cf.Arg(f, 1)))
+        case 31: cf.PutI(ref o, pv.ParseRule(cf.Arg(f, 0)) as long)
+        case 32: cf.Put(ref o, pv.RuleText(cf.ArgI(f, 0) as int))
+        case 33: cf.PutB(ref o, pv.IsRuleText(cf.Arg(f, 0)))
+        case 34: cf.Put(ref o, pv.FailureText(cf.ArgB(f, 0), cf.Arg(f, 1), cf.Arg(f, 2)))
+        case 35: cf.Put(ref o, pv.ReachWord(cf.ArgI(f, 0) as int))
+        case 36: cf.PutI(ref o, pv.ReachFromWord(cf.Arg(f, 0), cf.ArgI(f, 1) as int) as long)
+        case 37: {
+            pv.Settings s = pv.Settings { dmFrom = cf.ArgI(f, 0) as int, profileVis = cf.ArgI(f, 1) as int, onlineVis = cf.ArgI(f, 2) as int,
+                                          friendRequests = cf.ArgI(f, 3) as int, callsFrom = cf.ArgI(f, 4) as int }
+            cf.Put(ref o, pv.SettingsJson(s))
+        }
+        case 38: {
+            pv.Settings s = pv.DefaultSettings()
+            s.dmFrom = 9
+            bool ok = pv.SettingsFromBody(cf.Arg(f, 0), ref s)
+            cf.PutB(ref o, ok)
+            cf.PutI(ref o, s.dmFrom as long)
+            cf.PutI(ref o, s.profileVis as long)
+            cf.PutI(ref o, s.onlineVis as long)
+            cf.PutI(ref o, s.friendRequests as long)
+            cf.PutI(ref o, s.callsFrom as long)
+        }
+        case 39: {
+            List<pv.PendingOp> ops = List<pv.PendingOp>()
+            List<string> steps = cf.ArgList(f, 1)
+            for (unsigned long i = 0; i < steps.Length(); i++) {
+                List<string> s = cf.Split(steps[i])
+                pv.QueueOp(ref ops, cf.Arg(s, 0), cf.Arg(s, 1), cf.ArgB(s, 2))
+            }
+            List<string> enc = List<string>()
+            for (unsigned long i = 0; i < ops.Length(); i++) { enc.Push(pv.EncodeOp(ops[i])) }
+            cf.PutList(ref o, enc)
+            cf.PutList(ref o, pv.ApplyPending(cf.ArgList(f, 0), ops))
+        }
+        case 40: {
+            pv.PendingOp p = pv.PendingOp { uid = string("?"), name = string("?"), block = false }
+            bool ok = pv.DecodeOp(cf.Arg(f, 0), ref p)
+            cf.PutB(ref o, ok)
+            cf.Put(ref o, p.uid)
+            cf.Put(ref o, p.name)
+            cf.PutB(ref o, p.block)
+        }
+        case 41: cf.PutI(ref o, pv.ClassifyLocalList(cf.Arg(f, 0), cf.Arg(f, 1)) as long)
+        case 50: {
+            jl.JoinLink l = jl.Empty()
+            bool ok = jl.Parse(cf.Arg(f, 0), ref l)
+            cf.PutB(ref o, ok)
+            LinkOut(ref o, l)
+            cf.Put(ref o, jl.Format(l))
+            cf.PutB(ref o, jl.Full(l))
+            cf.PutB(ref o, jl.Relayed(l))
+            cf.PutB(ref o, jl.Valid(l))
+            cf.Put(ref o, jl.Where(l))
+        }
+        case 51: cf.Put(ref o, jl.Format(LinkIn(f, 0)))
+        case 52: {
+            jl.JoinLink a = jl.Empty()
+            jl.JoinLink b = jl.Empty()
+            jl.Parse(cf.Arg(f, 0), ref a)
+            jl.Parse(cf.Arg(f, 1), ref b)
+            cf.PutB(ref o, jl.SameSession(a, b))
+        }
+        case 53: cf.PutI(ref o, jl.Count(cf.Arg(f, 0), cf.ArgI(f, 1)))
+        case 54: cf.Put(ref o, jl.Enc(cf.Arg(f, 0)))
+        case 55: cf.Put(ref o, jl.Dec(cf.Arg(f, 0)))
+        case 60: {
+            List<so.FriendEvent> evs = List<so.FriendEvent>()
+            List<string> items = cf.ArgList(f, 0)
+            for (unsigned long i = 0; i < items.Length(); i++) {
+                List<string> e = cf.Split(items[i])
+                evs.Push(so.FriendEvent { actor = string(cf.Arg(e, 0)), actorId = string(cf.Arg(e, 1)), kind = string(cf.Arg(e, 2)),
+                                          detail = string(cf.Arg(e, 3)), when = cf.ArgI(e, 4) })
+            }
+            List<so.FeedLine> lines = so.GroupFeed(evs, cf.Arg(f, 1), cf.Arg(f, 2), cf.ArgI(f, 3))
+            string all = string()
+            for (unsigned long i = 0; i < lines.Length(); i++) {
+                ref var l = lines.Get(i)
+                string s = string()
+                cf.Put(ref s, l.latest.actor)
+                cf.Put(ref s, l.latest.actorId)
+                cf.Put(ref s, l.latest.kind)
+                cf.Put(ref s, l.latest.detail)
+                cf.PutI(ref s, l.latest.when)
+                cf.PutI(ref s, l.count as long)
+                cf.PutI(ref s, l.thisWeek as long)
+                cf.Put(ref all, s)
+            }
+            cf.Put(ref o, all)
+        }
+        case 61: cf.PutI(ref o, so.RankOf(cf.ArgList(f, 0)) as long)
+        case 62: cf.Put(ref o, so.RankName(cf.ArgI(f, 0) as int))
+        case 63: cf.Put(ref o, so.InviteBody(cf.Arg(f, 0), cf.Arg(f, 1)))
+        case 64: {
+            string id = string("?")
+            string from = string("?")
+            bool ok = so.ParseInvite(cf.Arg(f, 0), ref id, ref from)
+            cf.PutB(ref o, ok)
+            cf.Put(ref o, id)
+            cf.Put(ref o, from)
+        }
+        case 65: cf.Put(ref o, so.ClientIdField(cf.Arg(f, 0)))
+        case 66: cf.PutB(ref o, so.ClientIdColumnMissing(cf.ArgI(f, 0), cf.Arg(f, 1)))
+        case 67: cf.PutB(ref o, so.MessagesMissingTable(cf.ArgI(f, 0), cf.Arg(f, 1)))
+        case 68: {
+            so.DirectMessage m = so.DmFromRow(cf.Arg(f, 0), cf.Arg(f, 1))
+            cf.PutI(ref o, m.id)
+            cf.Put(ref o, m.body)
+            cf.PutI(ref o, m.when)
+            cf.PutB(ref o, m.mine)
+            cf.PutB(ref o, m.edited)
+            cf.PutI(ref o, m.replyTo)
+        }
+        case 69: {
+            so.GroupMessage m = so.GroupFromRow(cf.Arg(f, 0), cf.Arg(f, 1))
+            cf.PutI(ref o, m.id)
+            cf.Put(ref o, m.body)
+            cf.Put(ref o, m.sender)
+            cf.Put(ref o, m.senderName)
+            cf.PutI(ref o, m.when)
+            cf.PutB(ref o, m.mine)
+            cf.PutB(ref o, m.edited)
+            cf.PutI(ref o, m.replyTo)
+        }
+        case 70: cf.Put(ref o, so.HumanSize(cf.ArgU(f, 0)))
+        case 71: cf.Put(ref o, so.FileMessageBody(cf.Arg(f, 0), cf.ArgU(f, 1), cf.Arg(f, 2)))
+        case 72: cf.Put(ref o, so.MimeFor(cf.Arg(f, 0)))
+        case 73: cf.PutB(ref o, so.RunsOn(cf.Arg(f, 0), cf.ArgList(f, 1), cf.Arg(f, 2), cf.Arg(f, 3), cf.Arg(f, 4)))
+        case 74: {
+            string why = string()
+            string t = so.PlatformFields(cf.ArgList(f, 0), cf.Arg(f, 1), cf.Arg(f, 2), ref why)
+            cf.Put(ref o, t)
+            cf.Put(ref o, why)
+        }
+        case 75: cf.PutB(ref o, so.IsServerPublicObjectUrl(cf.Arg(f, 0), cf.Arg(f, 1), cf.Arg(f, 2)))
+        case 76: {
+            List<so.WorkshopItem> items = so.ParseItems(cf.Arg(f, 0), cf.Arg(f, 1), cf.ArgB(f, 2))
+            string all = string()
+            for (unsigned long i = 0; i < items.Length(); i++) {
+                ref var w = items.Get(i)
+                string s = string()
+                cf.PutI(ref s, w.id)
+                cf.Put(ref s, w.title)
+                cf.Put(ref s, w.author)
+                cf.Put(ref s, w.description)
+                cf.Put(ref s, w.kind)
+                cf.Put(ref s, w.url)
+                cf.PutI(ref s, w.downloads)
+                cf.Put(ref s, w.status)
+                cf.Put(ref s, w.reviewNote)
+                cf.Put(ref s, w.authorId)
+                cf.PutB(ref s, w.reviewsLocked)
+                cf.PutB(ref s, w.featured)
+                cf.PutI(ref s, w.created)
+                cf.PutList(ref s, w.platforms)
+                cf.Put(ref s, w.packageKind)
+                cf.Put(ref all, s)
+            }
+            cf.Put(ref o, all)
+        }
+        case 80: ViewOut(ref o, so.ViewInvite(InviteIn(cf.Arg(f, 0)), cf.ArgI(f, 1), cf.ArgB(f, 2), cf.Arg(f, 3)))
+        case 81: ViewOut(ref o, so.ViewLegacyInvite(cf.Arg(f, 0), cf.Arg(f, 1), cf.ArgI(f, 2), cf.ArgI(f, 3)))
+        case 82: ViewOut(ref o, so.ViewSentInvite(InviteIn(cf.Arg(f, 0)), cf.ArgI(f, 1), cf.Arg(f, 2)))
+        case 83: {
+            so.InviteCard c = so.CardForInvite(cf.Arg(f, 0), cf.ArgB(f, 1), cf.Arg(f, 2), cf.Arg(f, 3), cf.ArgB(f, 4), InviteIn(cf.Arg(f, 5)),
+                                               cf.ArgI(f, 6), cf.ArgI(f, 7), cf.ArgB(f, 8), cf.Arg(f, 9))
+            ViewOut(ref o, c.view)
+            cf.PutB(ref o, c.fromRecord)
+            cf.PutB(ref o, c.accept)
+            cf.PutB(ref o, c.decline)
+            cf.PutB(ref o, c.withdraw)
+            cf.PutB(ref o, c.join)
+            cf.Put(ref o, c.joinLabel)
+        }
+        case 84: {
+            List<so.IdText> known = List<so.IdText>()
+            List<string> k = cf.ArgList(f, 1)
+            for (unsigned long i = 0; i < k.Length(); i++) {
+                List<string> p = cf.Split(k[i])
+                known.Push(so.IdText { id = cf.ArgI(p, 0), text = string(cf.Arg(p, 1)) })
+            }
+            List<so.KeyText> names = List<so.KeyText>()
+            List<string> n = cf.ArgList(f, 2)
+            for (unsigned long i = 0; i < n.Length(); i++) {
+                List<string> p = cf.Split(n[i])
+                names.Push(so.KeyText { key = string(cf.Arg(p, 0)), text = string(cf.Arg(p, 1)) })
+            }
+            EventsOut(ref o, so.AnsweredInviteEvents(InvitesIn(cf.Arg(f, 0)), known, names))
+        }
+        case 85: {
+            cf.PutB(ref o, so.InviteAnswerOk(cf.Arg(f, 0)))
+            cf.Put(ref o, so.InviteAnswerText(cf.Arg(f, 0)))
+        }
+        case 86: EventsOut(ref o, so.InviteEventsSince(InvitesIn(cf.Arg(f, 0)), cf.ArgI(f, 1), cf.ArgI(f, 2)))
+        case 87: {
+            so.FriendView fv = so.FriendView { id = string(cf.Arg(f, 0)), username = string(cf.Arg(f, 1)), display = string(cf.Arg(f, 2)),
+                                               status = string(cf.Arg(f, 3)), online = cf.ArgB(f, 4), sessionCode = string(cf.Arg(f, 5)) }
+            so.JoinCheck c = so.CheckJoinFriend(fv, cf.ArgB(f, 6))
+            cf.PutB(ref o, c.ok)
+            LinkOut(ref o, c.link)
+            cf.Put(ref o, c.text)
+            cf.Put(ref o, c.bareCode)
+        }
+        case 88: cf.PutB(ref o, so.ValidKind(cf.Arg(f, 0)))
+        case 89: cf.Put(ref o, so.SendBody(cf.Arg(f, 0), InviteIn(cf.Arg(f, 1))))
+        case 90: InviteOut(ref o, so.FromRow(cf.Arg(f, 0)))
+        case 91: cf.Put(ref o, so.RpcAnswer(cf.Arg(f, 0)))
+        default: {}
+    }
+    return tb.ToC(o, outBuf)
+}
+
+export "C" "okay_platform_social_" {
+    call = Call
+}

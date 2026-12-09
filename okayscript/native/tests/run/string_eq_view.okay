@@ -1,5 +1,5 @@
 module string_eq_view
-import okay.text
+
 import okay.collections
 
 // Design note 101 (a report from the OkayInput port, note 97.2): `string == string_view` was OS2002 ("expected string,

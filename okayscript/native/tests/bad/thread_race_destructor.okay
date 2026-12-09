@@ -1,0 +1,24 @@
+module thread_race_destructor
+
+// UH-5 (design note 30.6): the race walk follows the destructors a thread's values run when they end: D's destructor
+// changes the module variable `counter`, and Work's `d` ends on two threads at once.
+import okay.thread
+
+long counter
+
+struct D {
+    public long k
+    destructor() { counter++ }
+}
+
+function Work(long n) {
+    for (long i = 0; i < n; i++) { D d = D{k = i} }
+}
+
+function main() {
+    var a = spawn Work(1000)
+    var c = spawn Work(1000)
+    a.Join()
+    c.Join()
+    print(counter)
+}

@@ -217,7 +217,7 @@ OkayUI is the one own UI toolkit that is meant to replace Dear ImGui over time (
 - **Parts:**
   - 40.10.1 Shared rules - `shared/InspectorPanelModel.hpp` - `CompHeaderTitle`, `InspFitText`, `ColorByte`, `kColorMarker` (round 6 deleted the field-row models, `shared/InspectorFieldsModel.hpp`, and the library's own Inspector views with their test `okayui_inspector`: no caller since round 5)
   - 40.10.2 Label column - `okayui/src/OkayUI.cpp` (`StyleVar_LabelColumn`, `LabelColumnWidth`), `editor/main.cpp` (`DrawInspector` pushes it, `DragVec3Axis`) - the labels in one column on the left, every field's box at the same x
-  - 40.10.4 Editor - `editor/main.cpp` (`DrawInspector`, `CompHeader`), `editor/InspectorPanel.cpp` (generic card), `editor/NavigationWindow.cpp`, `editor/BehaviorTreeWindow.cpp`, `editor/FpHandsWindow.cpp`, `editor/LevelTools.cpp`
+  - 40.10.4 Editor - `editor/main.cpp` (`DrawInspector`), `editor/ActionsEditor.cpp` (`CompHeader`), `editor/InspectorPanel.cpp` (generic card), `editor/NavigationWindow.cpp`, `editor/BehaviorTreeWindow.cpp`, `editor/FpHandsWindow.cpp`, `editor/LevelTools.cpp`
   - 40.10.6 Toolkit pieces it needs - `okayui/src/OkayUI.cpp` - framed widgets (`StyleVar_FramedWidgets`, framed number fields through `FramedNumbersOn`), text rows (`StyleVar_TextRowHeight`), popup padding and width, combo list placement, 32 popup slots, Dear ImGui wrapping, `SearchField`, middle button, reorderable tabs, hideable table columns, `BeginChild(id, size, flags)` with padding and outline
 - **Code:** `editor/main.cpp`, `editor/InspectorPanel.cpp`, `shared/InspectorPanelModel.hpp`
 - **API:** `okaypanels::CompHeaderTitle`, `OkayUI::StyleVar_LabelColumn`, `OkayUI::LabelColumnWidth`

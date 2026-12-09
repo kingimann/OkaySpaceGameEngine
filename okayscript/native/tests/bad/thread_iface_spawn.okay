@@ -1,0 +1,21 @@
+module thread_iface_spawn
+
+// CRASH-1 (design note 30.6): an interface value given to a thread. D implements I and is a class whose reference
+// count is not atomic, so an I may not go to another thread (before the fix, `okayscript check` crashed here).
+import okay.thread
+
+interface I { function V(this) -> long }
+
+class D : I {
+    public long v
+    public constructor() { v = 1 }
+    public function V(this) -> long { return v }
+}
+
+function W(own I x) -> long { return x.V() }
+
+function main() {
+    var d = D()
+    var h = spawn W(d)
+    print(h.Join())
+}

@@ -153,7 +153,7 @@ literal    = 123 | 0xFF | 0b1010 | 1.5 | 1e3 | 'c' | '\n' | '\u{1F600}' | "text"
 
 Lexical facts: statements end at a newline or `;`; an expression continues over a line break inside brackets or when
 the next line starts with a binary operator (not `*`); comments are `//` and `/* */`; no `_` in number literals;
-string escapes `\n \t \" \\ \u{...}`.
+string escapes `\n \t \r \0 \" \' \\ \u{...} \xHH` (`\xHH` is one byte; above `\x7F` only in strings).
 
 ## Semantics you must know
 
@@ -397,8 +397,6 @@ for a message in the compiler: `grep -n '"OS2059"' okayscript/native/src/*.cpp`.
 ## Idioms that work
 
 ```okayscript run
-import okay.math
-
 enum ParseError { Empty, Bad }
 
 // Typed error: parse a whole number.

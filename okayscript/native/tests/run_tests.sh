@@ -23,6 +23,9 @@
 #                  file means nothing printed).
 # bad/NAME.okay    must be refused with exit code 2, and the first line of standard error must equal bad/NAME.err
 #                  (file:line:column: error CODE: message). bad/NAME.flags, if there, holds extra options (a target).
+#                  bad/NAME.errs, if there, is the whole report (every mistake of the run with its source line, caret
+#                  and note, design note 117), which standard error must equal exactly.
+# warn/NAME.okay   is accepted by `okayscript check`, and what it prints must equal warn/NAME.warn (see below).
 # zero_cost/NAME.okay and zero_cost/explicit/NAME.okay: a program file and the same program with module + main, which
 #                  must compile to the same IR and (linux-x64) the same machine code (design note 65).
 # same_code/NAME.okay and same_code/NAME.ref.okay: one program written two ways (an `if` value and a return on each
@@ -201,10 +204,42 @@ for base in $(programs bad); do
   elif [[ -e "$exe" ]]; then
     echo "FAIL bad/$name: an executable was written"
     fail=$((fail + 1)); failed+=("bad/$name")
+  elif [[ -f "$base.errs" ]] && ! cmp -s "$exe.err" "$base.errs"; then
+    echo "FAIL bad/$name: the whole report differs from $base.errs: $(diff "$exe.err" "$base.errs" | head -n 6 | tr '\n' '|')"
+    fail=$((fail + 1)); failed+=("bad/$name")
   else
     pass=$((pass + 1))
   fi
 done
+bad_pass=$pass
+bad_fail=$fail
+# Warnings (design note 117): warn/NAME.okay is checked with `okayscript check`; it must be accepted (exit code 0, or
+# the one in warn/NAME.code: 2 with --warnings-as-errors) and everything it prints must equal warn/NAME.warn (an empty
+# file: no warning at all). warn/NAME.flags holds extra options.
+pass=0
+fail=0
+for base in $(programs warn); do
+  name="${base#warn/}"
+  wflags=()
+  [[ -f "$base.flags" ]] && read -r -a wflags < "$base.flags"
+  wantcode=0
+  [[ -f "$base.code" ]] && wantcode="$(cat "$base.code")"
+  "$OK" check "$base.okay" --target "$TARGET" "${wflags[@]}" > "$OUT/warn.out" 2>&1
+  code=$?
+  if [[ "$code" != "$wantcode" ]]; then
+    echo "FAIL warn/$name: exit code $code, expected $wantcode ($(head -n 1 "$OUT/warn.out"))"
+    fail=$((fail + 1)); failed+=("warn/$name")
+  elif ! cmp -s "$OUT/warn.out" "$base.warn"; then
+    echo "FAIL warn/$name: the report differs from $base.warn: $(diff "$OUT/warn.out" "$base.warn" | head -n 6 | tr '\n' '|')"
+    fail=$((fail + 1)); failed+=("warn/$name")
+  else
+    pass=$((pass + 1))
+  fi
+done
+warn_pass=$pass
+warn_fail=$fail
+pass=$bad_pass
+fail=$bad_fail
 # Zero cost of top-level statements (design note 65): zero_cost/NAME.okay (a program file) and zero_cost/explicit/
 # NAME.okay (the same program as `module NAME` + `function main()`) must give the same `--release --ir`, apart from the
 # source positions after each instruction; on linux-x64 also the same `--release --asm` listing of .text (the machine code).
@@ -283,10 +318,11 @@ done
 echo "native programs ($TARGET): $run_pass passed, $run_fail failed"
 echo "panic programs ($TARGET): $panic_pass passed, $panic_fail failed"
 echo "bad programs ($TARGET): $pass passed, $fail failed"
+echo "warnings (warn/) ($TARGET): $warn_pass passed, $warn_fail failed"
 echo "zero cost, top-level code against module + main ($TARGET): $zc_pass the same, $zc_fail different"
 echo "same code, one program written two ways (an if value, interpolation, queries, export lists, safe forms, named arguments, properties; same_code/) ($TARGET): $sc_pass the same, $sc_fail different"
 (( skipped > 0 )) && echo "skipped on $TARGET (their .targets files name other targets): $skipped"
-if (( run_fail + panic_fail + fail + zc_fail + sc_fail > 0 )); then
+if (( run_fail + panic_fail + fail + warn_fail + zc_fail + sc_fail > 0 )); then
   exit 1
 fi
 exit 0

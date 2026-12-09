@@ -29,6 +29,13 @@ function main() {
     int x = m
         + 10
     print( if (x < 0) -1 else 1 )
+    repeat 2{
+  m+=1
+    }
+    repeat (m) { m -= 1 }
+    repeat {
+        m+=3
+    }   until (m > 40)
     print(digits)
     print(Grade(95))
 }

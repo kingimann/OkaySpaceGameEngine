@@ -37,7 +37,7 @@ const char* LaterStage(const std::string& word) {
 }
 
 std::vector<Token> Lex(const std::string& source);
-std::string ReadEscape(const std::string& s, std::size_t& i, std::uint32_t& cp, const char* what);
+std::string ReadEscape(const std::string& s, std::size_t& i, std::uint32_t& cp, const char* what, bool* rawByte = nullptr);
 std::string EncodeUtf8(std::uint32_t cp);
 
 class Parser {
@@ -98,14 +98,58 @@ public:
             m.imports.push_back(std::move(im));
         }
         if (!m.isProgram) {
-            while (Peek().type != Tok::End) TopItem(m);
+            while (Peek().type != Tok::End) Recovering([&] { TopItem(m); }, false);
+            ThrowFirst();
             return m;
         }
         m.name = ProgramName(path, m.imports);
         std::vector<StmtP> body;
-        while (Peek().type != Tok::End) TopLevel(m, body);
+        while (Peek().type != Tok::End) Recovering([&] { TopLevel(m, body); }, true);
+        ThrowFirst();
         GeneratedMain(m, body);
         return m;
+    }
+
+    // ---- Several mistakes per run (design note 117). With a list to fill (SetErrors), a mistake in one top-level
+    // declaration (or top-level statement of a program file) is kept, and reading goes on at the next one: the next
+    // token in the first column that starts a declaration (in a program file: any token there that does not close
+    // something). The file's first mistake is still thrown at the end, with the later ones in the list.
+    void SetErrors(std::vector<CompileError>* errors) { errors_ = errors; }
+    template <class Fn>
+    void Recovering(Fn read, bool program) {
+        if (!errors_) {
+            read();
+            return;
+        }
+        const std::size_t start = pos_;
+        try {
+            read();
+            return;
+        } catch (const CompileError& e) {
+            if (!first_) first_ = std::make_unique<CompileError>(e);
+            else if (static_cast<int>(errors_->size()) < kMaxErrorsKept) errors_->push_back(e);
+        }
+        depth_ = 0;
+        noStructAt_ = -1;
+        refusedLit_ = false;
+        nest_ = 0;
+        pending_.clear();
+        typeScope_.clear();
+        inArm_ = doBody_ = awaitOperand_ = noLambda_ = false;
+        if (pos_ <= start) pos_ = start + 1;
+        if (pos_ > t_.size() - 1) pos_ = t_.size() - 1;
+        while (Peek().type != Tok::End) {
+            if (Peek().column == 1) {
+                if (AtDeclaration() || AtWhen()) break;
+                if (program && !Is(Tok::RBrace) && !Is(Tok::RParen) && !Is(Tok::RBracket) && !Is(Tok::Else) &&
+                    !IsWord("catch") && !IsWord("case") && !IsWord("default"))
+                    break;
+            }
+            ++pos_;
+        }
+    }
+    void ThrowFirst() {
+        if (first_) throw *first_;
     }
 
     // ---- `when` (design note 23.4, 48): a choice made while compiling, from the build constants. Every branch is
@@ -482,6 +526,8 @@ public:
 private:
     const std::vector<Token>& t_;
     BuildConstants build_;
+    std::vector<CompileError>* errors_ = nullptr;  // design note 117: the mistakes after the first (Recovering)
+    std::unique_ptr<CompileError> first_;
     const std::string* src_ = nullptr;
     std::vector<std::size_t> lineStart_;
     std::size_t pos_ = 0;
@@ -1902,6 +1948,7 @@ private:
             });
             return kept;
         }
+        if (AtRepeat()) return RepeatStatement(at);
         // `defer statement` (round E8, X25): `defer` alone at the start, then a statement on the same line (so `defer`
         // stays a usable name: `defer = 1`, `defer(x)`)
         if (AtDefer()) {
@@ -2146,6 +2193,88 @@ private:
     }
 
     // match (value) { pattern [if guard] => statement ... }: arms end at a new line, a ';' or a ','.
+    // `repeat` starts a loop (design note 112) only at the start of a statement and followed, on the same line, by `{`
+    // (`repeat { } until (c)`) or by the start of a count: a number, a name, `-`, `~`, or a `(` when a `{` outside
+    // brackets comes later on that line before any `=` (`repeat (n) {`, `repeat (P { n = 1 }).n {`). So `repeat`
+    // stays a usable name: `repeat = 1`, `repeat += 2`, `repeat++`, `repeat(x)`, `bool repeat`.
+    bool AtRepeat() const {
+        if (!IsWord("repeat")) return false;
+        const Token& n = Peek(1);
+        const int line = Peek().line;
+        if (n.line != line) return false;
+        if (n.type == Tok::LBrace || n.type == Tok::Number || n.type == Tok::Minus || n.type == Tok::BitNot) return true;
+        if (n.type == Tok::Ident) return !IsWord("in", 1);
+        if (n.type != Tok::LParen) return false;
+        int depth = 0;
+        for (int o = 1; Peek(o).type != Tok::End && Peek(o).line == line; ++o) {
+            const Tok k = Peek(o).type;
+            if (k == Tok::LParen || k == Tok::LBracket) ++depth;
+            else if (k == Tok::RParen || k == Tok::RBracket) --depth;
+            else if (depth == 0 && k == Tok::LBrace) return true;
+            else if (depth == 0 && (k == Tok::Assign || k == Tok::PlusEq || k == Tok::MinusEq || k == Tok::StarEq ||
+                                    k == Tok::SlashEq || k == Tok::PercentEq))
+                return false;
+        }
+        return false;
+    }
+
+    // `repeat N { body }` and `repeat { body } until (condition)` (owner point 6, design note 112). Both are made into
+    // loops the checker already has, so they cost what those cost:
+    //   repeat N { B }                  is   for $repeatK in 0..N { B }   (N read once; zero or less runs it no time)
+    //   repeat { B } until (C)          is   do { B } while (!(C))        (B runs at least once)
+    // The count is read with the rule of the `for i in a..b` head: a `{` after it starts the body, not a struct literal.
+    StmtP RepeatStatement(const Token& at) {
+        Next();  // repeat
+        if (Is(Tok::LBrace)) {
+            StmtP s = NewStmt(StmtKind::DoWhile, at);
+            s->loop = Block();
+            if (!IsWord("until"))
+                Expected("`until (condition)` after the body of `repeat { }` (or a count before the body: `repeat 3 { }`)");
+            const Token& u = Next();
+            Expect(Tok::LParen);
+            ++depth_;
+            ExprP cond = Expression();
+            --depth_;
+            Expect(Tok::RParen);
+            ExprP neg = NewExpr(ExprKind::Unary, u.line, u.column);
+            neg->op = "!";
+            neg->text = "until";  // the checker names `until` in its message about a condition that is not a bool
+            neg->kids.push_back(std::move(cond));
+            s->expr = std::move(neg);
+            EndOfStatement();
+            return s;
+        }
+        StmtP s = NewStmt(StmtKind::ForEach, at);
+        s->name = "$repeat" + std::to_string(++hidden_);
+        s->nameLine = at.line;
+        s->nameCol = at.column;
+        const Token& countAt = Peek();
+        ++depth_;
+        int savedNoStruct = noStructAt_;
+        noStructAt_ = depth_;
+        refusedLit_ = false;
+        ExprP count = Expression();
+        noStructAt_ = savedNoStruct;
+        bool refused = refusedLit_;
+        Token refusedAt = refusedAt_;
+        refusedLit_ = false;
+        --depth_;
+        if (!Is(Tok::LBrace)) Expected("'{' after the count of `repeat` (`repeat 3 { }`)");
+        ExprP range = NewExpr(ExprKind::Range, countAt.line, countAt.column);
+        range->text = "repeat";  // the checker names `repeat` in its messages about the count
+        ExprP zero = NewExpr(ExprKind::Int, countAt.line, countAt.column);
+        zero->text = "0";
+        range->kids.push_back(std::move(zero));
+        range->kids.push_back(std::move(count));
+        s->expr = std::move(range);
+        s->loop = Block();
+        if (refused && pos_ > 0 && (Is(Tok::Dot) || Is(Tok::LBrace)) && Peek().line == t_[pos_ - 1].line)
+            Fail("OS1002", refusedAt.line, refusedAt.column,
+                 "in the count of `repeat`, the `{` after `" + refusedAt.text + "` starts the loop's body; "
+                 "a struct literal there goes in parentheses: `(" + refusedAt.text + " { ... })`");
+        return s;
+    }
+
     StmtP MatchStatement(const Token& at) {
         StmtP s = NewStmt(StmtKind::Match, at);
         s->expr = MatchArms(*s, [&](MatchArm& arm) { arm.body = Statement(); });
@@ -3007,14 +3136,15 @@ private:
                     }
                     std::uint32_t cp = 0;
                     std::size_t start = i;
-                    std::string err = ReadEscape(piece.text, i, cp, "string");
+                    bool raw = false;
+                    std::string err = ReadEscape(piece.text, i, cp, "string", &raw);
                     if (!err.empty()) {
                         auto p = where(piece.at + start);
                         if (piece.text.compare(start, 2, "\\{") == 0 || piece.text.compare(start, 2, "\\}") == 0)
                             err = "write `{{` or `}}` for a brace in an interpolated string, not a backslash";
                         Fail("OS1001", p.first, p.second, err);
                     }
-                    text += EncodeUtf8(cp);
+                    text += raw ? std::string(1, static_cast<char>(cp)) : EncodeUtf8(cp);
                 }
                 continue;
             }
@@ -3178,6 +3308,11 @@ std::vector<Token> SplitRanges(std::vector<Token> in) {
             out.push_back(number(tk.text.substr(1), tk, tk.column + 1));
             continue;
         }
+        // The lexer reads digits and dots as one number: `1.2.3` was the number 1.2 without a word (design note 112).
+        // A text that starts with '.' follows a value (`t.0.1`, a tuple's items) and is the parser's.
+        if (tk.type == Tok::Number && !tk.text.empty() && tk.text[0] != '.' &&
+            std::count(tk.text.begin(), tk.text.end(), '.') > 1)
+            Fail("OS1001", tk.line, tk.column, "'" + tk.text + "' is not a number (more than one '.')");
         out.push_back(tk);
     }
     return out;
@@ -3231,8 +3366,12 @@ bool DecodeUtf8At(const std::string& s, std::size_t& i, std::uint32_t& cp) {
 }
 
 // The escape that starts at s[i] (a backslash): its code point, with i moved past it. Returns "" or the message.
-std::string ReadEscape(const std::string& s, std::size_t& i, std::uint32_t& cp, const char* what) {
+// `\xHH` (design note 112) is one byte: \x00 to \x7F the ASCII character; \x80 to \xFF, where rawByte is given (a
+// string), set *rawByte and are put in the text as that one byte, not as a UTF-8 sequence; where it is not (a
+// character literal, which holds a Unicode character) they are refused.
+std::string ReadEscape(const std::string& s, std::size_t& i, std::uint32_t& cp, const char* what, bool* rawByte) {
     std::size_t start = i;
+    if (rawByte) *rawByte = false;
     ++i;
     if (i >= s.size()) return std::string("unterminated ") + what;
     char c = s[i++];
@@ -3244,6 +3383,23 @@ std::string ReadEscape(const std::string& s, std::size_t& i, std::uint32_t& cp, 
     case '\\': cp = '\\'; return "";
     case '"': cp = '"'; return "";
     case '\'': cp = '\''; return "";
+    case 'x': {
+        auto hex = [](char d) { return d <= '9' ? d - '0' : (d | 0x20) - 'a' + 10; };
+        if (i + 1 >= s.size() || !std::isxdigit(static_cast<unsigned char>(s[i])) ||
+            !std::isxdigit(static_cast<unsigned char>(s[i + 1])))
+            return "`\\x` needs two hex digits, as in \\x41";
+        cp = static_cast<std::uint32_t>(hex(s[i]) * 16 + hex(s[i + 1]));
+        i += 2;
+        if (cp < 0x80) return "";
+        if (!rawByte) {
+            static const char kDigits[] = "0123456789ABCDEF";
+            const std::string u{kDigits[cp >> 4], kDigits[cp & 15]};
+            return "`" + s.substr(start, i - start) + "` is above \\x7F: a " + what + " holds one Unicode character, which is "
+                   "written \\u{" + u + "}";
+        }
+        *rawByte = true;
+        return "";
+    }
     case 'u': break;
     default: return std::string("unknown escape `\\") + c + "` in a " + what;
     }
@@ -3343,9 +3499,10 @@ std::vector<Token> FixLiterals(std::vector<Token> in, const std::string& src) {
                 while (j < src.size() && src[j] != '"') {
                     if (src[j] == '\\') {
                         std::uint32_t cp = 0;
-                        std::string err = ReadEscape(src, j, cp, "string");
+                        bool raw = false;
+                        std::string err = ReadEscape(src, j, cp, "string", &raw);
                         if (!err.empty()) Fail("OS1001", tk.line, tk.column, err);
-                        bytes += EncodeUtf8(cp);
+                        bytes += raw ? std::string(1, static_cast<char>(cp)) : EncodeUtf8(cp);
                     } else {
                         bytes += src[j++];
                     }
@@ -3400,11 +3557,12 @@ void MergeTypeWords(std::vector<Token>& toks) {
 }
 
 ModuleFile ParseModule(const std::string& source, const std::string& path, const BuildConstants& build, FileRole role,
-                       const std::string& importedAs) {
+                       const std::string& importedAs, std::vector<CompileError>* more) {
     std::vector<Token> toks = Lex(source);
     MergeTypeWords(toks);
     Parser p(toks, build);
     p.SetSource(&source);
+    p.SetErrors(more);
     return p.File(path, role, importedAs);
 }
 

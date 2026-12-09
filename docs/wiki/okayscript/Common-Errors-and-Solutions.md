@@ -1,9 +1,9 @@
 # Common Errors and Solutions
 
-When the OkayScript compiler refuses a program, it prints one error with a code, and when a compiled program finds a
-bug while it runs, it *panics*. This page explains how to read both, lists every error code with its real message
-pattern, shows the most common mistakes with the exact compiler output and a fixed program, and lists every runtime
-panic message. Every refused example below is compiled by the real compiler and must give the code shown; every fixed
+When the OkayScript compiler refuses a program, it prints each mistake with a code, and when a compiled program finds
+a bug while it runs, it *panics*. This page explains how to read both, lists every error code with its real message
+pattern, shows the most common mistakes with the exact compiler output and a fixed program, lists the warnings, and
+lists every runtime panic message. Every refused example below is compiled by the real compiler and must give the code shown; every fixed
 example is built and run.
 
 Contents
@@ -11,6 +11,7 @@ Contents
 - [Reading a compile error](#reading-a-compile-error)
 - [Exit codes of the okayscript command](#exit-codes-of-the-okayscript-command)
 - [All error codes](#all-error-codes)
+- [Warnings](#warnings)
 - [Common mistakes and fixes](#common-mistakes-and-fixes)
 - [Runtime panics](#runtime-panics)
 - [Other messages](#other-messages)
@@ -23,20 +24,27 @@ file.okay:LINE:COLUMN: error CODE: message
     ^ (a caret under the column)
 ```
 
-- The compile stops at the **first** error. Fix it and compile again; there may be more.
+- One run reports **every independent mistake** it finds (since 2026-12-09), each in this form, the first one found
+  first and the others in file order; at most 20, then a line that says how many more. A mistake that only follows
+  from an earlier one is not reported: a variable whose declaration failed is not "unknown" where it is used. While
+  the file does not parse, only its syntax mistakes are listed. So fix what is listed and compile again; there may be
+  more behind a mistake in a declaration.
+- A line `did you mean \`name\`?` under the caret is the compiler's guess for an unknown name, type, field, method,
+  enum case, named argument or module: the one known name that is close to what was written. It is only a guess.
+- A line with `warning` instead of `error` (codes `OS3xxx`) does not stop the build: see [Warnings](#warnings).
 - `LINE` and `COLUMN` start at 1. The column points at the token the error is about (an operator, a name, the start
   of a value).
 - The file is the one with the mistake, which can be an imported module, not the file you built.
 - The **code** is stable; the message text may get clearer over time. `OS1xxx` codes come from reading the text
-  (lexer and parser), `OS2xxx` codes from the checker (names, types, rules).
-- `okayscript lsp` reports the same errors to an editor while you type.
+  (lexer and parser), `OS2xxx` codes from the checker (names, types, rules), `OS3xxx` codes are warnings.
+- `okayscript lsp` reports the same errors and warnings to an editor while you type.
 
 ## Exit codes of the okayscript command
 
 | Code | Meaning |
 |---|---|
-| 0 | done (`check`: the program is correct; `build`: the file was written) |
-| 2 | the source has a mistake (one error printed) |
+| 0 | done (`check`: the program is correct, with or without warnings; `build`: the file was written) |
+| 2 | the source has a mistake (every mistake found is printed), or it has a warning and `--warnings-as-errors` was given |
 | 64 | usage mistake: unknown option, no file, a bad `--target` |
 | 66 | the source file cannot be read (`okayscript: can't read FILE`) |
 | 70 | an internal failure of the compiler (please report it with the program) |
@@ -52,7 +60,7 @@ program. Codes not in this list are not used.
 
 | Code | Kind of mistake | Typical messages |
 |---|---|---|
-| OS1001 | the lexer refused a character, number or literal | `unexpected character '@'`; `number out of range`; `0x12G4 is not a number: 'G' is not a base-16 digit`; `an empty character literal`; `a character literal holds exactly one character`; `unknown escape \q in a character literal`; `\u{D800} is not a valid character` |
+| OS1001 | the lexer refused a character, number or literal | `unexpected character '@'`; `number out of range`; `0x12G4 is not a number: 'G' is not a base-16 digit`; `an empty character literal`; `a character literal holds exactly one character`; `unknown escape \q in a character literal`; `` `\x` needs two hex digits ``; `\u{D800} is not a valid character` |
 | OS1002 | syntax | `expected ')', found '}'`; `expected the end of the statement, found '='`; `expected an expression, found '~'`; `expected \`while (condition)\` after the body of \`do\`, found 'print'`; `nested too deeply: more than 512 levels of brackets, blocks or operators in one place` |
 | OS1003 | an imported file without a `module` line | `an imported file starts with \`module <name>\` (this file is imported as \`util\`); a file without \`module\` is a program and cannot be imported` |
 | OS2001 | unknown name or type | `unknown name \`y\``; `unknown type \`goto\`` |
@@ -116,9 +124,9 @@ program. Codes not in this list are not used.
 | OS2083 | not Shareable | `Shared<Holder>: several threads read what it holds at once, and a Holder cannot be shared` |
 | OS2084 | data race on a module variable | `\`counter\` is a module variable that every thread shares, and \`Bump\` runs on the thread ... (a data race)` |
 | OS2085 | `threadlocal` misused | `\`threadlocal\` goes with a module variable, not a constant`; `a threadlocal variable cannot hold a string` |
-| OS2086 | `Atomic` of a wrong type | `Atomic<Pair>: an Atomic holds a whole number, bool, char, plain enum or raw pointer of 1, 2, 4 or 8 bytes` |
+| OS2086 | `Atomic` of a wrong type, or an order its Load or Store cannot take | `Atomic<Pair>: an Atomic holds a whole number, bool, char, plain enum or raw pointer of 1, 2, 4 or 8 bytes`; `an Atomic load cannot take Order.Release (a load only acquires)` |
 | OS2087 | setting the thread pointer (or, on Linux, starting or ending a thread by hand) in `--emit obj` | `` `sys.SetThreadPointer` is not for an object for a C or C++ program (--emit obj): the C library owns the thread pointer and the threads there `` |
-| OS2088 | a `Guard` kept outside its function | `List<Guard<long>> cannot hold a Guard<long>: a Guard points into its Mutex` |
+| OS2088 | a `Guard` kept outside its function, or that would outlive its Mutex | `List<Guard<long>> cannot hold a Guard<long>: a Guard points into its Mutex`; `` `Lock()` on a temporary Mutex ``; `` `m` is replaced, moved or lent with `ref` while the Guard `g` (line 6) holds the lock of a Mutex inside it `` |
 | OS2089 | `try`/`catch` not on a call | `\`try\` goes before a call of a function that can fail: try F(x)`; `a call has \`try\` or \`catch\`, not both` |
 | OS2090 | an error ignored | `\`Get\` can fail with E, and the error cannot be ignored: write \`try Get(..)\` ... or \`Get(..) catch value\` ...` |
 | OS2091 | `try` or `throw` where nothing takes the error | `\`Get\` gives an error E, but nothing here takes it: write \`throws E\` after the parameters of \`Twice\`, or handle it with \`catch\``; `... this lambda does not throw (it throws only where a function type \`(..) => R throws E\` is wanted) ...` |
@@ -210,7 +218,136 @@ program. Codes not in this list are not used.
 | OS2222 | `ref`, `own` or `borrow` on an event's parameter or on an emit's argument | `` an event's parameters are read only: its handlers get the values lent ... `` |
 | OS2223 | an event with a result | `` an event gives no result: its handlers return nothing ... `` |
 | OS2224 | an event reached other than through a name or fields of one | `` `emit` raises an event named by a name or a field (`emit player.Died(5)`) `` |
+| OS2225 to OS2229 | not used: kept free for events (the compiler's source names the range OS2220 to OS2229 for them, and only OS2220 to OS2224 exist) | none |
+| OS2240 | a generic function that calls itself with a type nested one level deeper each time (it would be made for ever more types; design note 112) | `` `Deep` would be made for a type nested more than 32 levels deep (Deep<int> -> Deep<W<int>> -> ...) `` |
 | OS2250 | a constructor reads a field that has no value yet, uses `this` before then, or does not set it on every path | `` `file` is used before the constructor sets it: it cannot start as zeros ... `` |
+
+## Warnings
+
+**Status: Implemented** (2026-12-09; `okayscript/native/tests/warn/`).
+
+A warning is printed like an error, with the word `warning`, after the errors of the same run. It does not stop the
+build and does not change the exit code. `--warnings-as-errors` makes a warning stop the build (exit code 2);
+`--no-warnings` prints none ([Compiler Commands and Options](Compiler-Commands-and-Options#warnings---warnings-as-errors---no-warnings)).
+
+| Code | Warns about | Message |
+|---|---|---|
+| OS3001 | a local variable that is never used | ``the variable `x` is never used (remove it, or name it `_x`)`` |
+| OS3002 | a parameter that is never used | ``the parameter `x` is never used (name it `_x` if that is meant)`` |
+| OS3003 | an import whose name is never written | ``` `import okay.fs` is never used: nothing in this file is written `fs.name` ``` |
+| OS3004 | code that is never reached | ``this code is never reached: the `return` before it always leaves`` (also `break`, `continue`, `throw`, `panic`) |
+| OS3005 | a local variable that is given values and never read | ``` `x` is given a value that is never read ``` |
+| OS3006 | a comparison that is always true or always false | `this comparison is always true: an unsigned int is never below 0` |
+
+Two ways to say "this is meant": start the name with `_` (variables and parameters), or put the comment
+`// allow(OS3002)` on the line the warning points at (any code; several as `// allow(OS3001, OS3005)`).
+
+### OS3001 and OS3005: a variable that is not used
+
+```okayscript warning=OS3001
+function Work(int a) -> int {
+    var never = a * 2
+    return a + 1
+}
+
+print(Work(1))
+```
+
+```text
+main.okay:2:9: warning OS3001: the variable `never` is never used (remove it, or name it `_never`)
+        var never = a * 2
+            ^
+```
+
+OS3005 is the same for a variable that is only ever set (`var last = 0`, then `last = a`, and nothing reads `last`).
+Not reported: a variable whose type has cleanup. A `string`, a `List`, a file or a lock's guard does something when
+it ends, so holding one is a use.
+
+```okayscript warning=OS3005
+function Work(int a) -> int {
+    var last = 0
+    last = a
+    return a + 1
+}
+
+print(Work(1))
+```
+
+Fixed: remove the variable, or use it.
+
+```okayscript run
+function Work(int a) -> int {
+    var twice = a * 2
+    return twice + 1
+}
+
+print(Work(1))
+```
+
+```output
+3
+```
+
+### OS3002: a parameter that is not used
+
+```okayscript warning=OS3002
+function Scale(int value, int factor) -> int {
+    return value * 2
+}
+
+print(Scale(2, 3))
+```
+
+Fix it by using the parameter, removing it (and the argument at every call), or naming it `_factor` when the function
+must keep its shape (it is given to something that calls it with those arguments). Not reported: a `ref` parameter
+that is only set (setting it is its use); a method of a type that lists an interface and an interface's own methods;
+`export "C"` and `extern "C"` functions; property accessors; a lambda's parameters; a parameter whose type is a
+generic function's own type parameter (`Kind<T>(T x)`: it may be there only to say the type).
+
+### OS3003: an import that is not used
+
+```okayscript warning=OS3003
+import okay.math
+import okay.fs
+
+print(math.Abs(-2))
+```
+
+Remove the line. Not reported: `import okay.thread` and `import okay.async` (`spawn` and `async` need them and never
+write their names), an import of a module that adds `extend` methods, attributes or C functions (importing it is
+using it), and the imports of the standard library's own files.
+
+### OS3004: code that is never reached
+
+```okayscript warning=OS3004
+function Sign(int v) -> int {
+    if (v < 0) {
+        return -1
+        print("negative")
+    }
+    return 1
+}
+
+print(Sign(-5))
+```
+
+Reported once per block, at the first statement after a `return`, `break`, `continue`, `throw` or `panic(..)` in the
+same block. Code that cannot be reached for another reason (after an `if` whose both sides return, after an endless
+loop) is not reported.
+
+### OS3006: a comparison that is always true or always false
+
+```okayscript warning=OS3006
+unsigned int count = 3
+if (count >= 0) {
+    print("always")
+}
+```
+
+An unsigned value is never below 0, so `u < 0` and `0 > u` are always false, and `u >= 0` and `0 <= u` always true.
+Usually the variable was meant to be signed, or the test was meant to be `> 0`. Only a literal `0` beside a value
+that is not a constant is reported, and not inside a generic function (where the same line is right for signed
+types).
 
 ## Common mistakes and fixes
 

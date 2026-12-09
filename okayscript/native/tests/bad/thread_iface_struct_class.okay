@@ -1,0 +1,24 @@
+module thread_iface_struct_class
+
+// CRASH-1: S implements I and holds a class reference, so an I cannot go to another thread.
+import okay.thread
+
+class C {
+    public long v
+    public constructor() { v = 1 }
+}
+
+interface I { function V(this) -> long }
+
+struct S : I {
+    public C c
+    public function V(this) -> long { return c.v }
+}
+
+function W(own I x) -> long { return x.V() }
+
+function main() {
+    S s = S{c = C()}
+    var h = spawn W(s)
+    print(h.Join())
+}

@@ -63,15 +63,25 @@ public:
     ///   Classic - the original crossing sine waves (kept so old scenes look the same).
     ///   Ocean   - a few travelling waves with sharp crests and long swells (Environment/WaterWaves.hpp).
     ///   Calm    - the same waves, low and gentle: a lake.
-    /// Ocean and Calm have an exact height, slope and flow at every point (SurfaceAt) that the boat and the
+    ///   Spectrum - the open sea from a wind-wave spectrum (Phillips or JONSWAP), summed by an FFT (Environment/WaterWaves.hpp
+    ///             Ocean, Tessendorf 2001): the big swell moves the mesh and floats things; OkayRenderer adds the short waves
+    ///             per pixel (docs/rendering/okay_renderer.md, "Water").
+    /// Ocean, Calm and Spectrum have an exact height, slope and flow at every point (SurfaceAt) that the boat and the
     /// floating objects use, and the drawn mesh is built from the very same formula.
-    enum class WaveStyle { Classic, Ocean, Calm };
+    enum class WaveStyle { Classic, Ocean, Calm, Spectrum };
     WaveStyle style = WaveStyle::Classic;
     float waveDirection = 0.0f;   ///< degrees from +X towards +Z: which way the main swell runs (Ocean and Calm)
     float waveSteepness = 0.5f;   ///< 0 round, smooth .. 1 sharp crests (Ocean; Calm uses a third of it)
     int   waveCount = 4;          ///< how many waves are added together, 1 to 8 (Ocean; Calm uses at most 2)
     int   waveSeed = 7;           ///< the same seed always gives the same sea
     Vec2  current{0.0f, 0.0f};    ///< a steady stream in the water, metres per second along the object's X and Z
+    // ---- Spectrum style (the wind decides the waves; waveDirection is the way the wind blows, waveSeed the sea) ----
+    int   spectrumKind = 1;       ///< 0 Phillips, 1 JONSWAP (a sea still growing with the fetch)
+    float windSpeed = 10.0f;      ///< metres per second, 10 m above the water
+    float fetch = 200.0f;         ///< km of open water the wind has blown over (JONSWAP)
+    float patchSize = 120.0f;     ///< metres before the big swell repeats (the short waves repeat at about a fifth, offset)
+    float choppiness = 1.0f;      ///< 0 round waves .. 1 sharp crests (above 1 they fold over)
+    float spectrumScale = 1.0f;   ///< multiplies the wave heights the wind gives
 
     // ---- How it LOOKS (docs/rendering/terrain_water.md). Each is off or neutral in an old scene, so old scenes look the same. ----
     /// Sea state shortcut: 0 Custom (your own wave numbers), 1 Calm, 2 Light, 3 Rough, 4 Storm. SetSeaState() writes the
@@ -94,6 +104,11 @@ public:
     bool  interactive  = false;   ///< things that fall in or move through make rings and splashes
     bool  underwaterEffect = false; ///< blue-green fog when the camera is below the surface
     bool  bubbles      = false;   ///< bubbles rise around the camera under the surface
+    // ---- How OkayRenderer draws it (docs/rendering/okay_renderer.md, "Water"; the old renderers keep the per-vertex look) ----
+    float foamThreshold = 0.45f;  ///< crest foam where the surface's sideways squeeze (Jacobian) is below this (1 = flat)
+    float causticStrength = 0.8f; ///< light patterns on the bottom (0 none)
+    float causticDepth = 3.0f;    ///< metres below the surface where the caustics are sharpest
+    float refractionStrength = 1.0f; ///< how far the surface bends what is under it (1 = water's refractive index)
 
     /// Everything about the surface above or below one world point.
     struct Surface {
@@ -270,6 +285,9 @@ public:
         for (const watershade::Ring& r : m_rings) h += watershade::RingHeight(r, l.x, l.z, m_time);
         return h;
     }
+    /// Set by a renderer that draws the view under the water itself (OkayRenderer's underwater pass): the camera going under
+    /// then leaves the scene's fog alone (the older renderers get the blue-green fog through the scene's fog instead).
+    static bool& RendererDrawsUnderwater() { static bool on = false; return on; }
     /// Is the camera below the surface right now (only meaningful inside the plane)?
     bool CameraIsUnder() const { return m_underwater; }
     /// Vertices and triangles of the last mesh built (for the benchmark and the tests).
@@ -338,6 +356,8 @@ private:
     float m_time = 0.0f;
     mutable waves::Field m_field;
     mutable bool m_fieldOk = false;
+    mutable waves::Ocean m_ocean;
+    mutable bool m_oceanOk = false;
     float m_windStrength = 0.0f;   ///< horizontal wind speed last Update
     Vec2  m_windDir{1.0f, 0.0f};
 
@@ -355,6 +375,39 @@ private:
             for (int x = 0; x < m_dim; ++x)
                 m_base.push_back({x * cell - half, 0.0f, z * cell - half});
     }
+
+    // Spectrum: the FFT ocean (Environment/WaterWaves.hpp Ocean).
+public:
+    waves::SpectrumParams SpectrumNow() const {
+        waves::SpectrumParams p;
+        p.kind = spectrumKind == 0 ? waves::SpectrumKind::Phillips : waves::SpectrumKind::Jonswap;
+        p.windSpeed = std::max(0.5f, std::isfinite(windSpeed) ? windSpeed : 10.0f);
+        p.windDirDeg = waveDirection;
+        p.fetchKm = std::max(0.1f, std::isfinite(fetch) ? fetch : 200.0f);
+        p.patch = std::max(4.0f, std::isfinite(patchSize) ? patchSize : 120.0f);
+        p.detailPatch = p.patch * 0.1891f;   // not a whole fraction: the two repeats never line up
+        p.scale = std::max(0.0f, std::isfinite(spectrumScale) ? spectrumScale : 1.0f);
+        p.choppiness = std::max(0.0f, std::isfinite(choppiness) ? choppiness : 1.0f);
+        p.seed = (std::uint32_t)waveSeed;
+        return p;
+    }
+    /// The spectrum ocean, built for the current settings (the renderer reads its cascades; Spectrum style only).
+    const waves::Ocean& OceanNow() const {
+        const waves::SpectrumParams p = SpectrumNow();
+        if (!m_oceanOk || p != m_ocean.params()) { m_ocean.Build(p); m_oceanOk = true; }
+        return m_ocean;
+    }
+    /// The travelling waves the Ocean and Calm styles add (the renderer sums the same waves per pixel).
+    const waves::Field& WavesNow() const { return FieldNow(); }
+private:
+    void DisplaceNow(float x0, float z0, float& x, float& y, float& z) const {
+        if (style == WaveStyle::Spectrum) OceanNow().Displace(x0, z0, m_time, x, y, z);
+        else FieldNow().Displace(x0, z0, m_time, x, y, z);
+    }
+    waves::Sample AtNow(float x, float z) const {
+        return style == WaveStyle::Spectrum ? OceanNow().At(x, z, m_time) : FieldNow().At(x, z, m_time);
+    }
+    float MaxAmplitudeNow() const { return style == WaveStyle::Spectrum ? OceanNow().MaxAmplitude() : FieldNow().MaxAmplitude(); }
 
     // Ocean and Calm use the travelling-wave field; Classic keeps the original sines below.
     waves::Params FieldParams() const {
@@ -385,11 +438,11 @@ private:
             s.nx = -dx / l; s.ny = 1.0f / l; s.nz = -dz / l;
             return s;
         }
-        return FieldNow().At(x, z, m_time);
+        return AtNow(x, z);
     }
 
     float WaveAt(float x, float z) const {
-        if (style != WaveStyle::Classic) return FieldNow().Height(x, z, m_time);
+        if (style != WaveStyle::Classic) return AtNow(x, z).height;
         float k = 6.2831853f / (waveLength > 0.01f ? waveLength : 0.01f);
         // Crossing swells at angles + a finer, faster ripple on top give a natural,
         // non-repeating, lively surface rather than one rolling sine.
@@ -420,7 +473,7 @@ private:
             for (int x = 0; x < dim; ++x) {
                 const Vec3& b = m_base[(std::size_t)z * dim + x];
                 if (style == WaveStyle::Classic) m.vertices.push_back({b.x, WaveAt(b.x, b.z), b.z});
-                else { float px, py, pz; FieldNow().Displace(b.x, b.z, m_time, px, py, pz); m.vertices.push_back({px, py, pz}); }
+                else { float px, py, pz; DisplaceNow(b.x, b.z, px, py, pz); m.vertices.push_back({px, py, pz}); }
                 m.uvs.push_back({(float)x / (dim - 1), (float)z / (dim - 1)});
             }
         m.triangles.reserve((std::size_t)resolution * resolution * 6);
@@ -540,7 +593,7 @@ private:
         }
         m_underwater = under;
         auto& rs = sc->renderSettings;
-        if (under && underwaterEffect) {
+        if (under && underwaterEffect && !RendererDrawsUnderwater()) {
             if (!m_fogApplied) {
                 m_savedFog = rs.fog; m_savedFogMode = rs.fogMode; m_savedFogColor = rs.fogColor; m_savedFogDensity = rs.fogDensity;
                 m_fogApplied = true;
@@ -638,7 +691,7 @@ private:
         Vec3 camW{0, 100, 0};
         if (sc && sc->mainCamera && sc->mainCamera->transform) camW = sc->mainCamera->transform->Position();
         const float maxAmp = style == WaveStyle::Classic ? std::max(0.01f, waveHeight * 1.2f)
-                                                         : std::max(0.01f, FieldNow().MaxAmplitude());
+                                                         : std::max(0.01f, MaxAmplitudeNow());
         const float tile = RippleTile();
         const RGB shallow = ToRGB(shallowColor), deep = ToRGB(deepColor), foamRGB = ToRGB(foamColor);
         const Mat4 toWorld = transform ? transform->LocalToWorldMatrix() : Mat4::Identity();
@@ -653,7 +706,7 @@ private:
             float px = bx, py = 0.0f, pz = bz;
             waves::Sample w;
             if (style == WaveStyle::Classic) { w = SampleLocal(bx, bz); py = w.height; }
-            else { FieldNow().Displace(bx, bz, m_time, px, py, pz); w = FieldNow().At(px, pz, m_time); }
+            else { DisplaceNow(bx, bz, px, py, pz); w = AtNow(px, pz); }
             const float waveY = py;
             // ripples: tiny height change, and (more important) a slope that bends the normal
             float rsx = 0.0f, rsz = 0.0f;

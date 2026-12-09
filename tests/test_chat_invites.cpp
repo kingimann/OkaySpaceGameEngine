@@ -8,6 +8,7 @@
 //   shared/JoinPlan.hpp                            which program to start for a join (player, editor or a pick)
 //   engine/include/okay/Platform/Privacy.hpp       the new server rule names
 //   engine/include/okay/Platform/Messages.hpp      the send request with a client id
+#include <cstdint>
 #include "test_framework.hpp"
 #include "okay/Platform/ChatDelivery.hpp"
 #include "okay/Platform/Invites.hpp"
@@ -93,7 +94,7 @@ static void TestOfflineQueue() {
     CHECK(!chat::ShouldGiveUp(q[0], 1700000000 + 3600));
 }
 
-struct Row { long id; std::string body; };
+struct Row { std::int64_t id; std::string body; };
 static void TestMergeAndPaging() {
     RUN_SUITE("history merge and paging");
     std::vector<Row> log = {{10, "a"}, {11, "b"}, {12, "c"}};
@@ -121,7 +122,7 @@ static void TestUnread() {
         {16, "bob", me}, {15, "bob", me},
         {14, "cy", me},
     };
-    std::map<std::string, long> seen = {{"ann", 18}, {"bob", 0}};
+    std::map<std::string, std::int64_t> seen = {{"ann", 18}, {"bob", 0}};
     std::set<std::string> blocked = {"cy"};
     const chat::UnreadSummary u = chat::CountUnread(rows, me, seen, blocked);
     CHECK(u.perPeer.at("ann") == 2);                                  // 19, 20 (17 is before what I saw)
@@ -174,10 +175,10 @@ static void TestLimits() {
     std::string accents; for (int i = 0; i < 4000; ++i) accents += "\xC3\xA9";
     CHECK(chat::CheckOutgoing(accents, {}, 1000).empty());
     CHECK(okay::utf8::Length(accents) == 4000);
-    std::vector<long> recent(30, 990);
+    std::vector<std::int64_t> recent(30, 990);
     CHECK(chat::CheckOutgoing("x", recent, 1000).find("too fast") != std::string::npos);
     CHECK(chat::CheckOutgoing("x", recent, 1051).empty());            // a minute later
-    std::vector<long> fewer(29, 990);
+    std::vector<std::int64_t> fewer(29, 990);
     CHECK(chat::CheckOutgoing("x", fewer, 1000).empty());
     CHECK(chat::kMaxBodyChars == 4000 && chat::kMaxPerMinute == 30);   // the same numbers as docs/sql/chat_invites.sql
 }
@@ -219,7 +220,7 @@ static void TestJoinLinkFields() {
 
 static void TestInviteView() {
     RUN_SUITE("invite card");
-    const long now = 1700000000;
+    const std::int64_t now = 1700000000;
     GameInvite inv;
     inv.id = 5; inv.kind = "game"; inv.title = "Star Arena"; inv.status = "pending";
     inv.senderName = "maya"; inv.created = now - 60; inv.expires = now + 80 * 60;
@@ -271,7 +272,7 @@ static void TestInviteView() {
 
 static void TestInviteEvents() {
     RUN_SUITE("notification events for new invites");
-    const long now = 1700000000;
+    const std::int64_t now = 1700000000;
     std::vector<GameInvite> v(3);   // newest first, as Invites::Incoming returns them
     v[0].id = 9; v[0].senderId = "u1"; v[0].senderName = "maya"; v[0].title = "Star Arena"; v[0].expires = now + 600;
     v[1].id = 8; v[1].senderId = "u2"; v[1].senderName = "bo@example.com"; v[1].kind = "party"; v[1].expires = now + 600;
@@ -395,7 +396,7 @@ static void TestSendRequest() {
 
 static void TestInviteCards() {
     RUN_SUITE("invite cards in chat");
-    const long now = 1700000000;
+    const std::int64_t now = 1700000000;
     GameInvite rec;
     rec.id = 9; rec.kind = "game"; rec.title = "Star Arena"; rec.status = "pending"; rec.senderId = "u-maya"; rec.recipientId = "u-me";
     rec.created = now - 60; rec.expires = now + 30 * 60;
@@ -455,7 +456,7 @@ static void TestInviteCards() {
     GameInvite a3 = rec; a3.id = 22; a3.status = "accepted"; a3.recipientId = "u-jon";   // first look: no event
     GameInvite a4 = rec; a4.id = 23; a4.status = "pending";
     sent = {a4, a3, a2, a1};   // newest first, as Sent() returns them
-    std::map<long, std::string> known = {{20, "pending"}, {21, "pending"}, {23, "pending"}};
+    std::map<std::int64_t, std::string> known = {{20, "pending"}, {21, "pending"}, {23, "pending"}};
     std::map<std::string, std::string> names = {{"u-jon", "Jonas"}};
     auto ev = AnsweredInviteEvents(sent, known, names);
     CHECK(ev.size() == 2);
@@ -487,7 +488,7 @@ static void TestUnreadFloor() {
     RUN_SUITE("unread counts with the old mark as a floor");
     std::vector<chat::UnreadRow> rows = {{50, "u-maya", "me"}, {51, "u-maya", "me"}, {60, "u-maya", "me"}, {58, "u-jon", "me"},
                                          {61, "me", "u-jon"}, {62, "u-sam", "me"}};
-    std::map<std::string, long> seen = {{"u-maya", 50}, {"u-sam", 70}};
+    std::map<std::string, std::int64_t> seen = {{"u-maya", 50}, {"u-sam", 70}};
     const auto adj = chat::SeenWithFloor(seen, rows, 55);
     CHECK(adj.at("u-maya") == 55 && adj.at("u-jon") == 55 && adj.at("u-sam") == 70 && adj.at("me") == 55);
     const chat::UnreadSummary u = chat::CountUnread(rows, "me", adj, {});
@@ -503,7 +504,7 @@ static void TestGroupEvents() {
     gs[0].id = 7; gs[0].title = "Jam"; gs[0].lastId = 90; gs[0].lastSender = "Maya"; gs[0].lastBody = "build is up";
     gs[1].id = 8; gs[1].lastId = 40; gs[1].lastSender = "kingimann";
     gs[2].id = 9; gs[2].lastId = 12; gs[2].lastSender = "Jonas";
-    std::map<long, long> seen;
+    std::map<std::int64_t, std::int64_t> seen;
     CHECK(GroupMessageEvents(gs, seen, "kingimann").empty());   // first look: marks only
     CHECK(seen[7] == 90 && seen[8] == 40);
     gs[0].lastId = 91; gs[0].lastBody = "3 hours left"; gs[1].lastId = 41; gs[2].lastId = 13; gs[2].lastRead = 13;
@@ -522,7 +523,7 @@ static void TestGroupEvents() {
 
 static void TestResumeQueue() {
     RUN_SUITE("the offline queue after a restart");
-    const long now = 1700000000;
+    const std::int64_t now = 1700000000;
     std::vector<chat::QueuedMessage> q(4);
     q[0].clientId = chat::MakeClientId(); q[0].toUid = "u-maya"; q[0].body = "still there?"; q[0].created = now - 600; q[0].attempts = 8;
     q[1] = q[0];                                                                  // the same message twice: once

@@ -238,7 +238,9 @@ def check_mingw(root, base, head, rev=None, workers=4):
                    f[len("okayinput/include/"):] if f.startswith("okayinput/include/") else os.path.abspath(src))
             src = os.path.join(tmp, re.sub(r"\W", "_", f) + ".cpp")
             open(src, "w").write(f'#include "{rel}"\n')
-        p = subprocess.run([cxx, "-std=c++17", "-fsyntax-only", "-w", "-DNOMINMAX", *inc, src], cwd=root, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace", timeout=120)
+        # windows.h defines near and far as empty macros; a variable or member named so compiles here but not in the
+        # Windows build (PR #1671: Water.hpp's `float far`). Define them the same way so the check fails here too.
+        p = subprocess.run([cxx, "-std=c++17", "-fsyntax-only", "-w", "-DNOMINMAX", "-Dnear=", "-Dfar=", *inc, src], cwd=root, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace", timeout=120)
         return f, p.returncode, p.stderr
     findings = []
     with ThreadPoolExecutor(workers) as ex:

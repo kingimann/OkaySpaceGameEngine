@@ -1,0 +1,6 @@
+warn/with_error.okay:5:16: error OS2001: unknown name `missing`
+        return a + missing
+                   ^
+warn/with_error.okay:4:26: warning OS3002: the parameter `spare` is never used (name it `_spare` if that is meant)
+    function Work(int a, int spare) -> int {
+                             ^

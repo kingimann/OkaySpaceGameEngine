@@ -1,0 +1,529 @@
+module engine.platform.chat_delivery
+import engine.core.utf8 as u8
+import engine.platform.privacy as pv
+import engine.okayinput.text_bytes as tb
+
+// The chat delivery rules in OkayScript (design note 110 of docs/scripting/okayscript_systems_design.md), a comparative
+// port of our own C++ engine/include/okay/Platform/ChatDelivery.hpp (okay::chat): client ids, what is worth sending again
+// and when, the offline queue file ("okaychatq1"), merging history pages, unread counts, picture and file messages, the
+// badge text, links (which are safe to open, the host to show, lookalikes, the confirm text, what a click does), the
+// length and rate limits, and the notification event. Not ported: MakeClientId (random bytes from the C++ generator; a
+// port takes an id as input). The answer of a call is given as its parts (ok, reached, status, body).
+// tests/okayscript_compare/interop/platform_chat_compare.cpp checks it against the C++. Written from our own C++, itself
+// written from RFC 4122 (version 4 ids), RFC 3986 (URL parts), RFC 3629 (UTF-8) and our SQL rules
+// (docs/sql/chat_invites.sql); our own code.
+
+public const int MAX_BODY_CHARS = 4000
+public const int MAX_PER_MINUTE = 30
+public const long GIVE_UP_SECONDS = 604800
+
+// 8-4-4-4-12 hex digits, any case.
+public function IsClientId(string_view s) -> bool {
+    if (s.length != 36) { return false }
+    for (unsigned long i = 0; i < 36; i++) {
+        unsigned char c = s[i]
+        if (i == 8 || i == 13 || i == 18 || i == 23) {
+            if (c != 45) { return false }
+            continue
+        }
+        if (!((c >= 48 && c <= 57) || (c >= 97 && c <= 102) || (c >= 65 && c <= 70))) { return false }
+    }
+    return true
+}
+
+// Worth sending again later? A server rule is final, but the rate limit.
+public function IsRetryable(bool ok, bool reached, long status, string_view body) -> bool {
+    if (ok) { return false }
+    if (!reached) { return true }
+    int rule = pv.ParseRule(body)
+    if (rule == pv.RULE_RATE_LIMITED) { return true }
+    if (rule != pv.RULE_NONE) { return false }
+    return status == 401 || status == 408 || status == 425 || status == 429 || status >= 500
+}
+// Seconds before attempt `attempts` + 1: 2, 4, 8, ... at most 60.
+public function RetryDelaySeconds(int attempts) -> int {
+    int a = if (attempts < 0) 0 else attempts
+    if (a >= 5) { return 60 }
+    int d = 2 << a
+    return if (d < 60) d else 60
+}
+
+// ---- the offline queue file
+
+public struct QueuedMessage {
+    public string clientId
+    public string toUid
+    public long toGroup
+    public long toChannel
+    public string body
+    public long replyTo
+    public long created
+    public int attempts
+}
+public function NewQueued() -> QueuedMessage {
+    return QueuedMessage { clientId = string(), toUid = string(), toGroup = 0, toChannel = 0, body = string(), replyTo = 0,
+                           created = 0, attempts = 0 }
+}
+function CopyQueued(QueuedMessage m) -> QueuedMessage {
+    return QueuedMessage { clientId = m.clientId.Copy(), toUid = m.toUid.Copy(), toGroup = m.toGroup, toChannel = m.toChannel,
+                           body = m.body.Copy(), replyTo = m.replyTo, created = m.created, attempts = m.attempts }
+}
+
+public function Esc(string_view s) -> string {
+    string o = string()
+    for (unsigned long i = 0; i < s.length; i++) {
+        unsigned char c = s[i]
+        if (c == 92) {
+            o.Append("\\\\")
+        } else if (c == 9) {
+            o.Append("\\t")
+        } else if (c == 10) {
+            o.Append("\\n")
+        } else if (c == 13) {
+            o.Append("\\r")
+        } else {
+            o.PushByte(c)
+        }
+    }
+    return o
+}
+public function Unesc(string_view s) -> string {
+    string o = string()
+    unsigned long i = 0
+    while (i < s.length) {
+        if (s[i] != 92 || i + 1 >= s.length) {
+            o.PushByte(s[i])
+            i++
+            continue
+        }
+        i++
+        unsigned char e = s[i]
+        o.PushByte(if (e == 116) 9 else if (e == 110) 10 else if (e == 114) 13 else e)
+        i++
+    }
+    return o
+}
+function TabFields(string_view line) -> List<string> {
+    List<string> f = List<string>()
+    unsigned long a = 0
+    while (true) {
+        long b = tb.FindByte(line, 9, a)
+        if (b < 0) {
+            f.Push(string(line.ByteRange(a, line.length)))
+            break
+        }
+        f.Push(string(line.ByteRange(a, b as unsigned long)))
+        a = b as unsigned long + 1
+    }
+    return f
+}
+// strtol's whole-field rule (up to a zero byte): the number when the field is all number, else 0.
+public function ToLong(string_view s) -> long {
+    string_view t = tb.CStr(s)
+    unsigned long end = 0
+    long v = tb.Strtol(t, 0, ref end)
+    return if (end == t.length) v else 0
+}
+
+public function EncodeQueue(List<QueuedMessage> q) -> string {
+    string out = string("okaychatq1\n")
+    for (unsigned long i = 0; i < q.Length(); i++) {
+        ref var m = q.Get(i)
+        if (m.body.Length() == 0) { continue }
+        out.Append(Esc(m.clientId))
+        out.PushByte(9)
+        out.Append(Esc(m.toUid))
+        out.PushByte(9)
+        out.AppendI64(m.toGroup)
+        out.PushByte(9)
+        out.AppendI64(m.toChannel)
+        out.PushByte(9)
+        out.AppendI64(m.replyTo)
+        out.PushByte(9)
+        out.AppendI64(m.created)
+        out.PushByte(9)
+        out.AppendI64(m.attempts as long)
+        out.PushByte(9)
+        out.Append(Esc(m.body))
+        out.PushByte(10)
+    }
+    return out
+}
+public function DecodeQueue(string_view text) -> List<QueuedMessage> {
+    List<QueuedMessage> out = List<QueuedMessage>()
+    string_view head = "okaychatq1\n"
+    if (text.length < 11 || !(text.ByteRange(0, 11) == head)) { return out }
+    unsigned long p = 11
+    while (p < text.length) {
+        long nlAt = tb.FindByte(text, 10, p)
+        unsigned long nl = if (nlAt < 0) text.length else nlAt as unsigned long
+        List<string> f = TabFields(text.ByteRange(p, nl))
+        p = nl + 1
+        if (f.Length() != 8) { continue }
+        QueuedMessage m = NewQueued()
+        m.clientId = Unesc(f[0])
+        m.toUid = Unesc(f[1])
+        m.toGroup = ToLong(f[2])
+        m.toChannel = ToLong(f[3])
+        m.replyTo = ToLong(f[4])
+        m.created = ToLong(f[5])
+        m.attempts = ToLong(f[6]) as int
+        m.body = Unesc(f[7])
+        if (!IsClientId(m.clientId) || m.body.Length() == 0) { continue }
+        if (m.toUid.Length() == 0 && m.toGroup <= 0 && m.toChannel <= 0) { continue }
+        out.Push(m)
+    }
+    return out
+}
+public function ShouldGiveUp(QueuedMessage m, long now) -> bool { return m.created > 0 && now - m.created > GIVE_UP_SECONDS }
+// After a restart: what is not too old, once per client id, with its tries counted from 0 again.
+public function ResumeQueue(List<QueuedMessage> q, long now) -> List<QueuedMessage> {
+    List<QueuedMessage> out = List<QueuedMessage>()
+    List<string> ids = List<string>()
+    for (unsigned long i = 0; i < q.Length(); i++) {
+        ref var m = q.Get(i)
+        if (ShouldGiveUp(m, now) || pv.SetHas(ids, m.clientId)) { continue }
+        pv.SetInsert(ref ids, m.clientId)
+        QueuedMessage c = CopyQueued(m)
+        c.attempts = 0
+        out.Push(c)
+    }
+    return out
+}
+
+// ---- history (MergeById and OldestId for a row with an id and its text)
+
+public struct Row {
+    public long id
+    public string text
+}
+// One row per id, the incoming copy wins, smallest id first.
+public function MergeById(ref List<Row> log, List<Row> incoming) {
+    List<Row> byId = List<Row>()
+    for (unsigned long pass = 0; pass < 2; pass++) {
+        unsigned long n = if (pass == 0) log.Length() else incoming.Length()
+        for (unsigned long i = 0; i < n; i++) {
+            long id = if (pass == 0) log[i].id else incoming[i].id
+            string t = if (pass == 0) log[i].text.Copy() else incoming[i].text.Copy()
+            unsigned long lo = 0
+            unsigned long hi = byId.Length()
+            while (lo < hi) {
+                unsigned long mid = (lo + hi) / 2
+                if (byId[mid].id < id) { lo = mid + 1 } else { hi = mid }
+            }
+            if (lo < byId.Length() && byId[lo].id == id) {
+                byId.At(lo) = Row { id = id, text = t }
+            } else {
+                byId.Push(Row { id = id, text = t })
+                unsigned long k = byId.Length() - 1
+                while (k > lo) {
+                    Row tmp = Row { id = byId[k - 1].id, text = byId[k - 1].text.Copy() }
+                    byId.At(k - 1) = Row { id = byId[k].id, text = byId[k].text.Copy() }
+                    byId.At(k) = tmp
+                    k--
+                }
+            }
+        }
+    }
+    log = byId
+}
+public function OldestId(List<Row> log) -> long {
+    long m = 0
+    for (unsigned long i = 0; i < log.Length(); i++) {
+        long id = log[i].id
+        if (m == 0 || id < m) { m = id }
+    }
+    return m
+}
+public function KeepScrollAfterPrepend(float oldScroll, float oldMax, float newMax) -> float {
+    float y = oldScroll + (newMax - oldMax)
+    if (y < 0.0) { y = 0.0 }
+    if (y > newMax) { y = newMax }
+    return y
+}
+
+// ---- unread counts
+
+public struct UnreadRow {
+    public long id
+    public string sender
+    public string recipient
+}
+// One person's number (the C++'s std::map<std::string, ...> as a list sorted by the person's id).
+public struct PeerCount {
+    public string peer
+    public long n
+}
+public struct UnreadSummary {
+    public List<PeerCount> perPeer
+    public int total
+    public int conversations
+}
+function PeerPlace(List<PeerCount> m, string_view peer, ref bool found) -> unsigned long {
+    unsigned long lo = 0
+    unsigned long hi = m.Length()
+    while (lo < hi) {
+        unsigned long mid = (lo + hi) / 2
+        if (pv.Less(m[mid].peer, peer)) { lo = mid + 1 } else { hi = mid }
+    }
+    found = false
+    if (lo < m.Length()) {
+        string_view at = m[lo].peer
+        found = at == peer
+    }
+    return lo
+}
+// The number kept for `peer` (0 when there is none).
+public function PeerValue(List<PeerCount> m, string_view peer) -> long {
+    bool found = false
+    unsigned long at = PeerPlace(m, peer, ref found)
+    return if (found) m[at].n else 0
+}
+// map[peer] = n (made when missing, in order).
+public function PeerSet(ref List<PeerCount> m, string_view peer, long n) {
+    bool found = false
+    unsigned long at = PeerPlace(m, peer, ref found)
+    if (found) {
+        m.At(at).n = n
+        return
+    }
+    m.Push(PeerCount { peer = string(peer), n = n })
+    unsigned long k = m.Length() - 1
+    while (k > at) {
+        PeerCount tmp = PeerCount { peer = m[k - 1].peer.Copy(), n = m[k - 1].n }
+        m.At(k - 1) = PeerCount { peer = m[k].peer.Copy(), n = m[k].n }
+        m.At(k) = tmp
+        k--
+    }
+}
+// Messages to me above what I have seen from that person; blocked people never count.
+public function CountUnread(List<UnreadRow> rows, string_view myId, List<PeerCount> seen, List<string> blocked) -> UnreadSummary {
+    UnreadSummary u = UnreadSummary { perPeer = List<PeerCount>(), total = 0, conversations = 0 }
+    for (unsigned long i = 0; i < rows.Length(); i++) {
+        ref var r = rows.Get(i)
+        string_view rec = r.recipient
+        string_view snd = r.sender
+        if (!(rec == myId) || snd == myId || snd.length == 0 || pv.SetHas(blocked, snd)) { continue }
+        if (r.id <= PeerValue(seen, snd)) { continue }
+        PeerSet(ref u.perPeer, snd, PeerValue(u.perPeer, snd) + 1)
+        u.total++
+    }
+    u.conversations = u.perPeer.Length() as int
+    return u
+}
+// `seen` with nothing at or below `floor` counted as unread; only people in `rows` get an entry.
+public function SeenWithFloor(List<PeerCount> seen, List<UnreadRow> rows, long floor) -> List<PeerCount> {
+    List<PeerCount> out = List<PeerCount>()
+    for (unsigned long i = 0; i < seen.Length(); i++) { PeerSet(ref out, seen[i].peer, seen[i].n) }
+    if (floor <= 0) { return out }
+    for (unsigned long i = 0; i < rows.Length(); i++) {
+        string_view s = rows[i].sender
+        if (PeerValue(out, s) < floor) { PeerSet(ref out, s, floor) }
+    }
+    return out
+}
+
+// ---- pictures and files in messages
+
+function Lower(string_view s) -> string {
+    string o = string()
+    for (unsigned long i = 0; i < s.length; i++) {
+        unsigned char c = s[i]
+        o.PushByte(if (c >= 65 && c <= 90) c + 32 else c)
+    }
+    return o
+}
+function Starts(string_view s, string_view p) -> bool { return s.length >= p.length && s.ByteRange(0, p.length) == p }
+function Ends(string_view s, string_view p) -> bool { return s.length >= p.length && s.ByteRange(s.length - p.length, s.length) == p }
+
+// The first http(s) word that ends in a picture's ending (.png .jpg .jpeg .bmp .gif .webp, before any "?"), or "".
+public function FirstImageUrl(string_view body) -> string {
+    unsigned long i = 0
+    unsigned long n = body.length
+    while (i < n) {
+        while (i < n && (body[i] == 32 || body[i] == 10)) { i++ }
+        unsigned long j = i
+        while (j < n && body[j] != 32 && body[j] != 10) { j++ }
+        string_view tok = body.ByteRange(i, j)
+        i = j
+        if (Starts(tok, "http://") || Starts(tok, "https://")) {
+            string low = Lower(tok)
+            long q = tb.FindByte(low, 63, 0)
+            string_view l = if (q < 0) low.AsStr() else low.AsStr().ByteRange(0, q as unsigned long)
+            if (Ends(l, ".png") || Ends(l, ".jpg") || Ends(l, ".jpeg") || Ends(l, ".bmp") || Ends(l, ".gif") || Ends(l, ".webp")) {
+                return string(tok)
+            }
+        }
+    }
+    return string()
+}
+
+public struct FileMessage {
+    public string name
+    public string size
+    public string url
+}
+// "[File] <name> (<size>) <url>": its parts. False for anything else (the fields read so far are kept, as in the C++).
+public function ParseFileMessage(string_view body, ref FileMessage out) -> bool {
+    if (!Starts(body, "[File] ")) { return false }
+    long us = tb.FindLastByte(body, 32)
+    if (us < 7) { return false }
+    out.url = string(body.ByteRange(us as unsigned long + 1, body.length))
+    if (!Starts(out.url, "http")) { return false }
+    string_view mid = body.ByteRange(7, us as unsigned long)
+    long lp = -1
+    if (mid.length >= 2) {
+        unsigned long k = mid.length - 1
+        while (true) {
+            if (mid[k - 1] == 32 && mid[k] == 40) {
+                lp = (k - 1) as long
+                break
+            }
+            if (k == 1) { break }
+            k--
+        }
+    }
+    if (lp >= 0 && mid.length > 0 && mid[mid.length - 1] == 41) {
+        out.name = string(mid.ByteRange(0, lp as unsigned long))
+        out.size = string(mid.ByteRange(lp as unsigned long + 2, mid.length - 1))
+    } else {
+        out.name = string(mid)
+        out.size = string()
+    }
+    return out.name.Length() > 0
+}
+public function BadgeText(int n) -> string {
+    if (n <= 0) { return string() }
+    if (n > 99) { return string("99+") }
+    string s = string()
+    s.AppendI64(n as long)
+    return s
+}
+
+// ---- links: 0 Web, 1 Join, 2 Unsafe
+
+public const int LINK_WEB = 0
+public const int LINK_JOIN = 1
+public const int LINK_UNSAFE = 2
+
+function FindAnyOf(string_view s, string_view set, unsigned long from) -> long {
+    for (unsigned long i = from; i < s.length; i++) {
+        for (unsigned long k = 0; k < set.length; k++) {
+            if (s[i] == set[k]) { return i as long }
+        }
+    }
+    return -1
+}
+function Upto(string_view s, unsigned long a, long e) -> string_view { return if (e < 0) s.ByteRange(a, s.length) else s.ByteRange(a, e as unsigned long) }
+
+// The host of an http(s) URL, lower case, without user info or port; a [v6] host keeps its brackets.
+public function LinkHost(string_view url) -> string {
+    long s = tb.FindText(url, "://", 0)
+    if (s < 0) { return string() }
+    unsigned long a = s as unsigned long + 3
+    string_view auth = Upto(url, a, FindAnyOf(url, "/?#", a))
+    long at = tb.FindLastByte(auth, 64)
+    if (at >= 0) { auth = auth.ByteRange(at as unsigned long + 1, auth.length) }
+    if (auth.length > 0 && auth[0] == 91) {
+        long rb = tb.FindByte(auth, 93, 0)
+        return Lower(if (rb < 0) auth else auth.ByteRange(0, rb as unsigned long + 1))
+    }
+    long colon = tb.FindByte(auth, 58, 0)
+    if (colon >= 0) { auth = auth.ByteRange(0, colon as unsigned long) }
+    return Lower(auth)
+}
+// Spaces and tabs off the front; spaces, tabs, LF and CR off the end.
+function TrimLink(string_view raw) -> string_view {
+    unsigned long b = 0
+    unsigned long e = raw.length
+    while (b < e && (raw[b] == 32 || raw[b] == 9)) { b++ }
+    while (e > b && (raw[e - 1] == 32 || raw[e - 1] == 9 || raw[e - 1] == 10 || raw[e - 1] == 13)) { e-- }
+    return raw.ByteRange(b, e)
+}
+public function ClassifyLink(string_view raw) -> int {
+    string_view u = TrimLink(raw)
+    string low = Lower(u)
+    if (Starts(low, "okay://join?")) { return LINK_JOIN }
+    if (!Starts(low, "http://") && !Starts(low, "https://")) { return LINK_UNSAFE }
+    if (u.length > 4096) { return LINK_UNSAFE }
+    string_view ok = "-._~:/?#[]@!*+,;=&()%"
+    for (unsigned long i = 0; i < u.length; i++) {
+        unsigned char c = u[i]
+        bool alnum = (c >= 48 && c <= 57) || (c >= 97 && c <= 122) || (c >= 65 && c <= 90)
+        // strchr finds a zero byte too (the list's own end), so the C++ lets one through.
+        if (!alnum && c != 0 && tb.FindByte(ok, c, 0) < 0) { return LINK_UNSAFE }
+    }
+    return if (LinkHost(u).Length() == 0) LINK_UNSAFE else LINK_WEB
+}
+// A punycode host, or a "name@" before the host.
+public function LooksDeceptive(string_view url) -> bool {
+    string h = LinkHost(url)
+    if (Starts(h, "xn--") || tb.FindText(h, ".xn--", 0) >= 0) { return true }
+    long s = tb.FindText(url, "://", 0)
+    if (s < 0) { return false }
+    unsigned long a = s as unsigned long + 3
+    return tb.FindByte(Upto(url, a, FindAnyOf(url, "/?#", a)), 64, 0) >= 0
+}
+public function ConfirmText(string_view url) -> string {
+    int k = ClassifyLink(url)
+    if (k == LINK_UNSAFE) { return string("This link can't be opened safely, so it was not opened.") }
+    if (k == LINK_JOIN) { return string("This is a join link. Join the game?") }
+    string t = string("This link opens ")
+    t.Append(LinkHost(url))
+    t.Append(" in your browser. Open it?")
+    if (LooksDeceptive(url)) { t.Append(" Careful: this link may not be the site it looks like.") }
+    return t
+}
+
+// What a click does: 0 Confirm (ask with `text`), 1 Join, 2 Refuse (show `text`).
+public struct LinkClick {
+    public int action
+    public string url
+    public string text
+}
+public function ClickLink(string_view raw) -> LinkClick {
+    string_view u = TrimLink(raw)
+    int k = ClassifyLink(u)
+    int action = if (k == LINK_WEB) 0 else if (k == LINK_JOIN) 1 else 2
+    return LinkClick { action = action, url = string(u), text = ConfirmText(u) }
+}
+
+// "" when `body` may be sent now, else the sentence: empty, longer than 4000 characters, or 30 sends in the last minute.
+public function CheckOutgoing(string_view body, List<long> recentSends, long now) -> string {
+    bool blank = true
+    for (unsigned long i = 0; i < body.length; i++) {
+        unsigned char c = body[i]
+        if (c != 32 && c != 9 && c != 13 && c != 10) {
+            blank = false
+            break
+        }
+    }
+    if (blank) { return string("Write a message first.") }
+    unsigned long chars = 0
+    unsafe { chars = u8.Length(body.Data()[0..body.length]) }
+    if (chars > MAX_BODY_CHARS as unsigned long) { return string(pv.RuleText(pv.RULE_TOO_LONG)) }
+    int n = 0
+    for (unsigned long i = 0; i < recentSends.Length(); i++) {
+        if (now - recentSends[i] < 60) { n++ }
+    }
+    if (n >= MAX_PER_MINUTE) { return string(pv.RuleText(pv.RULE_RATE_LIMITED)) }
+    return string()
+}
+
+// ---- the notification event (okay::chat::Event): kind 0 Message, 1 GroupMessage, 2 Invite, 3 InviteAnswered,
+// 4 JoinRequest
+
+public struct Event {
+    public int kind
+    public string fromUid
+    public string fromName
+    public string text
+    public string peerUid
+    public long groupId
+    public long messageId
+    public long inviteId
+}
+public function NewEvent(int kind) -> Event {
+    return Event { kind = kind, fromUid = string(), fromName = string(), text = string(), peerUid = string(), groupId = 0,
+                   messageId = 0, inviteId = 0 }
+}

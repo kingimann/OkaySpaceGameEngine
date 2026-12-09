@@ -1,0 +1,6 @@
+module bad
+
+function main() {
+    int n = 1
+    print($"{n}\x7")
+}

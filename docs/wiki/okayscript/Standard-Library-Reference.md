@@ -22,6 +22,8 @@ library. The list was made from the source files (every line that starts with `p
 - [okay.collections (prelude)](#okaycollections-prelude)
 - [okay.text (prelude)](#okaytext-prelude)
 - [okay.hash](#okayhash)
+- [okay.checksum](#okaychecksum)
+- [okay.base64](#okaybase64)
 - [okay.dynamic](#okaydynamic)
 - [okay.json](#okayjson)
 - [okay.binary](#okaybinary)
@@ -628,6 +630,72 @@ print($"{hash.Fnv1a(""):x} {hash.Mix(0):x}")
 ```output
 9625390261332436968
 cbf29ce484222325 e220a8397b1dcdaf
+```
+
+## okay.checksum
+
+File: `okayscript/okay/checksum.okay`; `import okay.checksum`. **Implemented** (design note 120) on all three targets.
+CRC-32 and Adler-32, moved here from `engine.core.checksum` (the port of the engine's C++ ones; that module keeps
+only its C interface and the FLAC CRCs on top of this one, and `checksum_compare` still checks both against the C++).
+A module of its own rather than okay.hash, which is in every program: the CRC table would add 1 KB to each. **Not for
+secrets**: anyone can make two inputs with the same checksum.
+
+| Name | Signature | What it does |
+|---|---|---|
+| `Crc32` | `function Crc32(unsigned char[] bytes, unsigned int crc = 0) -> unsigned int` | CRC-32 of ISO 3309 / ITU-T V.42 (reflected polynomial `0xEDB88320`, bits flipped at the start and end: what PNG, gzip and ZIP carry); `crc` is an earlier result to go on from |
+| `Crc32Str` | `function Crc32Str(string_view s, unsigned int crc = 0) -> unsigned int` | the same over a text's bytes |
+| `Adler32` | `function Adler32(unsigned char[] bytes, unsigned int adler = 1) -> unsigned int` | Adler-32 of RFC 1950 section 8.2 (zlib's); `adler` an earlier result (1 to start) |
+| `Adler32Str` | `function Adler32Str(string_view s, unsigned int adler = 1) -> unsigned int` | the same over a text's bytes |
+
+```okayscript run
+import okay.checksum
+print($"{checksum.Crc32Str("123456789"):x}")
+print($"{checksum.Crc32Str("6789", checksum.Crc32Str("12345")):x}")
+print($"{checksum.Adler32Str("Wikipedia"):x}")
+```
+
+```output
+cbf43926
+cbf43926
+11e60398
+```
+
+## okay.base64
+
+File: `okayscript/okay/base64.okay`; `import okay.base64`. **Implemented** (design note 120) on all three targets.
+Base64 of RFC 4648: the standard alphabet with `=` padding (section 4), the URL and file name alphabet (`-` and `_`,
+section 5) and text without padding (section 3.2). Moved here from `engine.core.base64` (the port of the engine's
+`okay::base64`; that module keeps only its C interface, and `base64_compare` still checks every function against the
+C++). `EncodeText` and `DecodeText` work on whole texts; the slice functions write into a buffer the caller gives.
+
+| Name | Signature | What it does | Panics |
+|---|---|---|---|
+| `STANDARD`, `URL` | `public const int` | the two alphabets (0 and 1) | |
+| `EncodeText` | `function EncodeText(string_view bytes, int alphabet = STANDARD, bool pad = true) -> string` | the Base64 text of the bytes | |
+| `DecodeText` | `function DecodeText(string_view text, ref string out, int alphabet = STANDARD, bool pad = true) -> bool` | the bytes back, strictly (`DecodePadded`'s or `DecodeUnpadded`'s rules; no spaces or line breaks); `false` and `out` unchanged on broken text | |
+| `EncodedLength` | `function EncodedLength(unsigned long n, bool pad) -> unsigned long` | how many characters `n` bytes make | |
+| `Encode` | `function Encode(unsigned char[] bytes, unsigned char[] out, int alphabet = STANDARD, bool pad = true) -> unsigned long` | writes the text into `out`; the count | `out` too small |
+| `DecodedLimit` | `function DecodedLimit(unsigned long n) -> unsigned long` | the most bytes a decoder writes for `n` characters | |
+| `DecodeLenient` | `function DecodeLenient(unsigned char[] text, unsigned char[] out, int alphabet = STANDARD) -> unsigned long` | decodes, skipping every character outside the alphabet; the count | `out` smaller than `DecodedLimit` |
+| `DecodePadded` | `function DecodePadded(unsigned char[] text, unsigned char[] out, ref unsigned long written, int alphabet = STANDARD) -> bool` | strict: alphabet characters, at most two `=` at the end, a length that is a multiple of 4 | as above |
+| `DecodeUnpadded` | `function DecodeUnpadded(unsigned char[] text, unsigned char[] out, ref unsigned long written, int alphabet = URL) -> bool` | strict without `=`: a length not 1 more than a multiple of 4, the last character's unused bits zero | `out` too small |
+| `Value`, `Chars` | `function Value(unsigned char c, int alphabet) -> int` | a character's value 0 to 63 (or -1); the 64 characters of an alphabet | |
+
+```okayscript run
+import okay.base64
+string text = base64.EncodeText("foobar!")
+print(text.AsStr())
+print(base64.EncodeText("foobar!", base64.URL, false).AsStr())
+string back = string()
+print($"{base64.DecodeText(text.AsStr(), ref back)} {back.AsStr()}")
+print(base64.DecodeText("Zm9v YmFy", ref back))
+```
+
+```output
+Zm9vYmFyIQ==
+Zm9vYmFyIQ
+true foobar!
+false
 ```
 
 ## okay.dynamic
@@ -2185,7 +2253,7 @@ now the name without `F32`, and `PI_F32`, `TAU_F32`, `E_F32`, `INF_F32`, `NAN_F3
 ## Sources
 
 - `okayscript/okay/core.okay`, `mem.okay`, `collections.okay`, `text.okay`, `dynamic.okay`, `json.okay`, `binary.okay`,
-  `math.okay`, `meta.okay`, `time.okay`, `os.okay`, `fs.okay`, `io.okay`,
+  `math.okay`, `meta.okay`, `time.okay`, `checksum.okay`, `base64.okay`, `os.okay`, `fs.okay`, `io.okay`,
   `sync.okay`, `thread.okay`, `os/cmdline.okay`, `os/linux.okay`, `os/windows.okay`: every public name, its comment
   and its code.
 - `okayscript/native/src/Check.cpp`: `print`, `panic`, `SizeOf`, `NeedsCleanup`, `Hash`, `Equal`, `CheckIndex`,

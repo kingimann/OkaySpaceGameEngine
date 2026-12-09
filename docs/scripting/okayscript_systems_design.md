@@ -10438,3 +10438,25 @@ nanosecond), `FromUnix`, `FromUnixNs`, `FromDays`, `UnixSeconds`, `UnixNs`, `Wee
 - **Written from** the Gregorian calendar's rules (Pope Gregory XIII's reform: leap years every 4 years, not every
   100, but every 400), ISO 8601 and RFC 3339's descriptions of the text, and our own engine port. **Possible IP
   conflicts:** none found.
+
+**Base64 and CRC-32 (okay.base64, okay.checksum).** The engine ports already had both, our own and checked against
+the C++ (`engine.core.base64`, `engine.core.checksum`, design notes 23.3, 58, 59). Rules 19c and 19d: the code moved
+into the library, as okay.random did from engine.core.rng (design note 118), and the engine modules keep only their C
+interfaces (one-line functions calling the library's, since an export list names functions of its own module); every
+engine caller (`engine.core.inflate`, `engine.okayguard.server_checks`) imports the library module.
+
+- **okay.base64**: everything engine.core.base64 had (`Encode`, `EncodedLength`, `DecodeLenient`, `DecodePadded`,
+  `DecodeUnpadded`, `DecodedLimit`, `Value`, `Chars`, the two alphabets), and for programs `EncodeText` (a string) and
+  `DecodeText` (strict: the padded or unpadded decoder's rules; `out` unchanged on broken text), which write straight
+  into the string's block (the library is one module for `internal`).
+- **okay.checksum**: CRC-32 (`Crc32`, `Crc32Str`) and Adler-32 (`Adler32`, `Adler32Str`). Not okay.hash: the prelude
+  loads okay.hash into every program, and the CRC table made a one-line program 1,264 bytes bigger (90,592 to 91,856;
+  `--release` 47,376 to 48,520). In a module of its own it costs only the programs that import it (90,592 again). The
+  FLAC CRC-8 and CRC-16 stay in engine.core.checksum (only the FLAC decoder uses them).
+- **Tests.** `run/base64_crc32` (RFC 4648 section 10's vectors padded and unpadded, the URL alphabet, eight broken
+  texts refused; CRC-32's check value CBF43926 of "123456789", a running CRC, the empty input, 414FA339; Adler-32 of
+  "Wikipedia" 11E60398, worked out by hand); the interop comparisons with the C++ that use the moved code:
+  `base64_compare`, `checksum_compare`, `inflate_compare`, `flac_compare`, `okayguard_backend_compare`,
+  `okayguard_server_compare`.
+- **Written from** RFC 4648, ISO 3309 / ITU-T V.42 and RFC 1950 section 8.2 (through the ports, which were). **Possible
+  IP conflicts:** none found.

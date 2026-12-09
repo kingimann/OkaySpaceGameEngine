@@ -65,6 +65,66 @@ inline float FrameAllZoomFloor(float uiScale) {
     if (!(uiScale > 0.0f) || !std::isfinite(uiScale)) uiScale = 1.0f;
     return std::clamp(0.65f / uiScale, 0.28f, 1.2f);
 }
+/// UI round 23 (audit item VS-06): the widths of the Outline (left), the canvas and the Details / Blocks pane (right) in a window `W` px
+/// wide at UI scale `scale`. The panes keep their old sizes (the pane: 440 px at most, 320 px or a third of the window, or the width its
+/// edge was dragged to, `sideWidth`; the Outline 170 to 260 px), and while the canvas keeps at least 240 px times the scale nothing
+/// changes. When it would get less, the Outline gives way first (hidden when it would be under its 170 px), then the pane shrinks to
+/// its least (260 px), then the pane is hidden, unless the Blocks list is open (`blocksOpen`): the list then keeps up to 60% of the
+/// window. The three never add up to more than the window. Before, a 600 px window at 150% gave the canvas under 100 px.
+struct VsPaneWidths { float outline = 0.0f, canvas = 0.0f, side = 0.0f; };
+inline VsPaneWidths LayVsPanes(float W, float scale, bool showDetails, bool showOutline, bool blocksOpen, float sideWidth) {
+    if (!(scale > 0.0f) || !std::isfinite(scale)) scale = 1.0f;
+    if (!std::isfinite(W) || W < 0.0f) W = 0.0f;
+    auto p = [scale](float v) { return v * scale; };
+    VsPaneWidths r;
+    const float sideDefault = std::min(p(440.0f), std::max(p(320.0f), W * 0.32f));
+    const float sideWant = sideWidth > 0.0f && std::isfinite(sideWidth) ? sideWidth : sideDefault;
+    const float sideMin = std::min(p(260.0f), W * 0.4f);
+    float side = showDetails || blocksOpen ? std::clamp(sideWant, sideMin, std::max(p(260.0f), W * 0.5f)) : 0.0f;
+    float outline = showOutline ? std::min(p(260.0f), std::max(p(170.0f), W * 0.2f)) : 0.0f;
+    const float canvasMin = p(240.0f);
+    if (outline > 0.0f && W - side - outline < canvasMin) {   // the Outline gives way first
+        outline = W - side - canvasMin;
+        if (outline < p(170.0f)) outline = 0.0f;
+    }
+    if (side > 0.0f && W - side - outline < canvasMin) {      // then the pane, down to its least, then hidden
+        const float least = p(260.0f);
+        const float room = W - outline - canvasMin;
+        if (room >= least) side = std::min(side, room);
+        else if (blocksOpen) side = std::min(side, std::max(std::min(least, W * 0.6f), room));
+        else side = 0.0f;
+    }
+    r.outline = outline;
+    r.side = side;
+    r.canvas = std::max(0.0f, W - side - outline);
+    return r;
+}
+/// The paused game's bar (audit item VS-08): its buttons on the right of the "Paused at ..." line, by their measured widths. When they
+/// do not fit beside at least `textMin` of the line, the key names are left out of the labels (`shortW`); when that is still too
+/// wide, the line has the bar's first row and the buttons wrap onto the rows under it, and the bar grows by those rows.
+/// `x[i]` is button i's left from the bar's left, `row[i]` its row (0 the first).
+struct PausedBarFit { bool shortLabels = false, ownRow = false; int rows = 1; std::vector<float> x; std::vector<int> row; float textRoom = 0.0f; };
+inline PausedBarFit FitPausedBar(const std::vector<float>& longW, const std::vector<float>& shortW, float gap, float W, float pad, float textMin) {
+    PausedBarFit f;
+    auto total = [gap](const std::vector<float>& w) { float t = 0.0f; for (float v : w) t += v; return t + gap * (float)(w.empty() ? 0 : w.size() - 1); };
+    auto oneRow = [&](const std::vector<float>& w) {
+        const float t = total(w);
+        float x = W - pad - t;
+        f.x.clear(); f.row.assign(w.size(), 0);
+        for (float v : w) { f.x.push_back(x); x += v + gap; }
+        f.textRoom = std::max(0.0f, W - pad - t - gap - pad);
+    };
+    if (total(longW) <= W - 2.0f * pad - textMin - gap) { oneRow(longW); return f; }
+    f.shortLabels = true;
+    if (total(shortW) <= W - 2.0f * pad - textMin - gap) { oneRow(shortW); return f; }
+    f.ownRow = true;
+    const okayscriptide::FlowFit flow = okayscriptide::FitFlow(shortW, gap, 0.0f, std::max(1.0f, W - 2.0f * pad));
+    f.x.clear(); f.row.clear();
+    for (std::size_t i = 0; i < shortW.size(); ++i) { f.x.push_back(pad + flow.x[i]); f.row.push_back(1 + flow.line[i]); }
+    f.rows = 1 + flow.lines;
+    f.textRoom = std::max(0.0f, W - 2.0f * pad);
+    return f;
+}
 /// The file name of a path ("Untitled" for none).
 inline std::string FileName(const std::string& path) {
     return path.empty() ? std::string("Untitled") : fs::u8path(path).filename().u8string();
@@ -157,7 +217,12 @@ struct VisualScriptApp::Impl {
     int commentDrag = -1;
     int nodeMenu = -1;                            // the block whose right-click menu is open
     float menuX = 0, menuY = 0;
-    bool canvasFocused = false;
+    bool canvasFocused = true;                    // the canvas has the keys (UI round 23: from the start, VS-19)
+    int focusTab = -1;                            // the tab the focus rule saw last (a new or opened graph gives the canvas the keys)
+    bool wasModal = false, menuOpenNow = false, menuOpenLast = false, menuClosed = false;   // a dialog or a menu closing does too
+    float workRowH() const { return std::max(px(28.0f), std::ceil(UI::GetFrameHeight() + px(8.0f))); }   // one loading bar's row
+    PausedBarFit pausedBarFit(float W) const;     // the paused bar's buttons in a bar W wide (drawDebugBar, frame)
+    std::vector<Rect> debugButtons;               // the paused bar's buttons as drawn (tests)
     int refit = 0;                                // Frame All asked: fit again in this many next frames (negative: the selection)
     // Frame All's last fit: the tab, the stored-unit box it fitted, the canvas size it fitted to and the view it gave. While the tab's
     // view is still exactly that one, a canvas that changes size (a loading bar comes or goes, a panel or the window is resized) is

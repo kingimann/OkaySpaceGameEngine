@@ -1084,6 +1084,89 @@ int main() {
         CHECK(sn::RevealRow(20, 25, 50, 10) == 20);
     }
 
+    // ---- UI round 23 (group 5): the window's layout, the paused bar, the panel under the canvas, the counts ----
+    // VS-06: the Outline, canvas and Details / Blocks pane never add up past the window; the canvas keeps 240 px times the scale unless
+    // the panes are hidden; at 1600 px every width is what it was before.
+    {
+        auto oldWidths = [](float W, float sc, bool det, bool out, float& d, float& o) {   // the layout before round 23 (frame())
+            auto p = [sc](float v) { return v * sc; };
+            const float sideDefault = std::min(p(440.0f), std::max(p(320.0f), W * 0.32f));
+            d = det ? std::clamp(sideDefault, std::min(p(260.0f), W * 0.4f), std::max(p(260.0f), W * 0.5f)) : 0.0f;
+            o = out ? std::min(p(260.0f), std::max(p(170.0f), W * 0.2f)) : 0.0f;
+        };
+        const float widths[] = {600.0f, 700.0f, 1000.0f, 1600.0f}, scs[] = {1.0f, 1.5f};
+        for (float W : widths)
+            for (float sc : scs)
+                for (int out = 0; out < 2; ++out)
+                    for (int blocks = 0; blocks < 2; ++blocks) {
+                        const vsapp::detail::VsPaneWidths r = vsapp::detail::LayVsPanes(W, sc, true, out == 1, blocks == 1, 0.0f);
+                        CHECK(r.outline + r.canvas + r.side <= W + 0.01f);
+                        CHECK(r.side > 0.0f || blocks == 0);   // the open Blocks list is never hidden
+                        if (!blocks) CHECK(r.canvas >= 240.0f * sc - 0.01f || (r.side == 0.0f && r.outline == 0.0f));
+                        float d = 0, o = 0;
+                        oldWidths(W, sc, true, out == 1, d, o);
+                        if (W - d - o >= 240.0f * sc) CHECK(r.side == d && r.outline == o);   // nothing moves where everything fitted
+                        if (W == 1600.0f) CHECK(r.side == d && r.outline == o && r.canvas == W - d - o);
+                    }
+        // 600 px at 150%: the canvas had 600 - 390 - 255 = under 0; now the Outline and then the pane give way
+        const vsapp::detail::VsPaneWidths n = vsapp::detail::LayVsPanes(600.0f, 1.5f, true, true, false, 0.0f);
+        CHECK(n.outline == 0.0f && n.canvas >= 360.0f);
+    }
+    // VS-08: the paused bar's buttons stay inside it in a 600 px window (on the line's right, or wrapped onto a second row, the bar
+    // growing to hold them); in a wide one they sit on the right of the line, with their keys
+    {
+        const std::vector<float> lw = {110, 100, 84, 112, 70, 74}, sw = {110, 70, 46, 76, 70, 74};
+        const vsapp::detail::PausedBarFit wide = vsapp::detail::FitPausedBar(lw, sw, 6.0f, 1400.0f, 10.0f, 160.0f);
+        CHECK(!wide.shortLabels && wide.rows == 1 && wide.x.back() + lw.back() <= 1400.0f - 10.0f + 0.01f && wide.x.front() > 160.0f);
+        for (float W : {600.0f, 400.0f, 250.0f}) {
+            const vsapp::detail::PausedBarFit f = vsapp::detail::FitPausedBar(lw, sw, 6.0f, W, 10.0f, 160.0f);
+            CHECK(f.shortLabels && f.rows >= 1 && f.rows <= 4);
+            for (std::size_t i = 0; i < f.x.size(); ++i) {
+                const float w = f.shortLabels ? sw[i] : lw[i];
+                CHECK(f.x[i] >= 10.0f - 0.01f && f.x[i] + w <= W - 10.0f + 0.01f);
+                CHECK(f.row[i] < f.rows);
+            }
+        }
+        // drawn: the app paused in a 600 px window at 150%; every button inside the window, the bar between the tabs and the canvas
+        for (float sc : {1.0f, 1.5f}) {
+            vsed::Session() = vsed::VsSession{};
+            const float W = 600, H = 560;
+            Sim sim(W, H);
+            vsapp::VisualScriptApp::Config c = cfg;
+            c.settingsPath.clear();
+            c.idPrefix = "##test_vs_paused";
+            c.stopPlay = [] {};
+            vsapp::VisualScriptApp app(c);
+            app.SetUiScale(sc);
+            auto ui = [&] { app.Frame(0, 0, W, H); };
+            CHECK(app.OpenFile(enemy));
+            app.FinishWork();
+            vsed::VsDebugView& dv = vsed::DebugView();
+            dv.stopped = true; dv.key = enemy; dv.node = app.Active().g.nodes.front().id; dv.nodeType = "OnStart";
+            dv.object = "A ship with a rather long name"; dv.event = "On Start"; dv.focusPending = false;
+            sim.Move(5, H - 5);
+            sim.Frames(3, ui);
+            int shown = 0;
+            float x0 = 0, y0 = 0, x1 = 0, y1 = 0, lowest = 0;
+            for (int i = 0; i < 8; ++i)
+                if (app.PausedButtonOnScreen(i, x0, y0, x1, y1)) {
+                    ++shown;
+                    CHECK(x0 >= 0.0f && x1 <= W);
+                    lowest = std::max(lowest, y1);
+                }
+            CHECK(shown == 5);   // Continue, Step, Step Into, Step Out, Stop Play (the graph shown is the one it stopped in)
+            CHECK(lowest <= H * 0.5f);   // the bar sits at the top, under the tabs (one or two rows)
+            if (std::getenv("OKAY_SHOT_DIR"))
+                WritePng(std::string(std::getenv("OKAY_SHOT_DIR")) + "/vs_paused_600_" + std::to_string((int)(sc * 100)) + ".png", Picture(sim, 24, 26, 31));
+            dv = vsed::VsDebugView{};
+            sim.Frames(1, ui);
+        }
+    }
+    // VS-18: a count of one is said in the singular (the status line, the Details pane, Compare, Copied)
+    CHECK(okayscriptide::CountOf(0, "wire", "wires") == "0 wires");
+    CHECK(okayscriptide::CountOf(1, "wire", "wires") == "1 wire");
+    CHECK(okayscriptide::CountOf(2, "wire", "wires") == "2 wires");
+
     // ---- closing the tab on screen with a click inside the frame (crash 9189c5556c2cf192) ----
     // The tab's x (or a middle click) closes it while the app draws the tabs; the end of that same frame then tracked undo on the
     // tab the frame started with, which was gone: freed memory read as a graph (the report: memcmp reading 0xFFFFFFFFFFFFFFFF in

@@ -255,6 +255,9 @@ public:
     /// list or text), "pin<block>_<input>" (an unwired input's slot or text), "qk<block>_<field>" / "q<block>_<field>" (a Quick
     /// block's key / other field), "addstep<block>", "case<block>", "newvar" and "addvar" (the saved values panel).
     bool FieldOnScreen(const std::string& id, float& x0, float& y0, float& x1, float& y1) const;
+    /// Where the paused game's bar drew its button `i` last frame (Open Its Graph when shown, Continue, Step, Step Into, Step Out, Stop
+    /// Play when the host has it). False when not drawn.
+    bool PausedButtonOnScreen(int i, float& x0, float& y0, float& x1, float& y1) const;
 
     // ---- loading bars ----
     /// The work running now, one bar each: loading a large graph ("n of N nodes", then its wires), checking a large graph ("n of N

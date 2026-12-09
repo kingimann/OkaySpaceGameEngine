@@ -73,6 +73,10 @@ struct VolumetricFogInput {
     float cloudRect[3] = {0, 0, 1};
     float cloudUv[4] = {0, 0, 1, 1};
     const SkySettings* sky = nullptr;
+    /// The shadow pictures the fog reads hold what they held last frame (SceneRenderer: no cascade and no local tile drawn
+    /// again). With this, the same camera, lights and settings, and no GI probes or cloud shadow (they change on their own),
+    /// Apply keeps last frame's cells and only applies them: a still camera in the editor runs no froxel passes.
+    bool shadowsKept = false;
 };
 
 class VolumetricFog {
@@ -103,6 +107,8 @@ public:
     RenderTargetHandle Apply(std::uint16_t& view, const VolumetricFogSettings& s, const VolumetricFogInput& in, TextureHandle frame,
                              TextureHandle depth, int w, int h, TextureFormat format);
     int LastPasses() const { return m_passes; }
+    /// The last Apply kept the frame before's cells (no froxel passes ran: VolumetricFogInput::shadowsKept).
+    bool LastReused() const { return m_reused; }
     /// The atlas of the last frame (L rgb, T per cell; slices in tiles): for tests.
     RenderTargetHandle Atlas() const { return m_atlas; }
     int AtlasWidth() const { return m_aw; }
@@ -126,6 +132,9 @@ private:
     int m_aw = 0, m_ah = 0, m_ow = 0, m_oh = 0, m_tiles = 1;
     TextureFormat m_of = TextureFormat::RGBA8;
     int m_passes = 0;
+    std::uint64_t m_key = 0;      // what the atlas holds (0: nothing that can be kept)
+    std::uint64_t m_made = 0;     // counts EnsureResources' new buffers and atlases (part of the key)
+    bool m_reused = false;
     std::string m_error;
 };
 

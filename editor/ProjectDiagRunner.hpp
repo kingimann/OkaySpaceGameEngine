@@ -10,6 +10,7 @@
 #include "okay/Debug/ProjectDiagnostics.hpp"
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -30,6 +31,13 @@ public:
     /// Every frame (edit mode). `sceneHash` changes when the scene does; `root` is the project folder ("" = none); `now` seconds
     /// on a steady clock. True when Items() changed (the caller hands them to EditorDiagnostics).
     bool Tick(const okay::Scene& scene, std::uint64_t sceneHash, const std::string& root, double now);
+    /// The same, with the hash worked out by `sceneHash` only when it can matter: on the first tick and then at most every
+    /// `sceneThrottle` seconds (SceneHash walks every object and component: about 450 objects each frame on a built map).
+    bool Tick(const okay::Scene& scene, const std::function<std::uint64_t()>& sceneHash, const std::string& root, double now);
+    /// What the scene's checks depend on: every object's id, name, active flag and component kinds, and the paths and
+    /// sources the checks read (sprite texture, mesh, scripts, follow target, main camera, state count, nav mesh).
+    static std::uint64_t SceneHash(const okay::Scene& scene);
+    int SceneHashesWorkedOut() const { return m_hashes; }
     const std::vector<okay::Diagnostic>& Items() const { return m_items; }
     /// Files changed on disk (a save, an import): the project-wide check runs again soon.
     void InvalidateFiles() { m_filesDirty = true; }
@@ -44,9 +52,9 @@ private:
     std::vector<okay::Diagnostic> m_sceneItems, m_assetItems, m_items;
     std::string m_root, m_assetRoot;          // the project now; the one m_assetItems is for
     std::uint64_t m_sceneHash = 0;
-    double m_lastScene = -1e9, m_lastAsset = -1e9;
+    double m_lastScene = -1e9, m_lastAsset = -1e9, m_lastHash = -1e9;
     bool m_haveScene = false, m_filesDirty = true;
-    int m_passes = 0;
+    int m_passes = 0, m_hashes = 0;
 
     void StartAssetPass(double now);
     bool CollectAssetPass();                 // a finished pass taken in: true when it changed the items

@@ -12,7 +12,9 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <string>
+#include <system_error>
 #include <vector>
 
 namespace okay {
@@ -113,6 +115,11 @@ WalkResult WalkAssets(const std::vector<AssetRef>& roots, const WalkSettings& s)
 /// The visual-script files (.okayvs) a scene's text points at (visualscriptpath lines). A scene saved from the
 /// editor embeds those graphs, so they need not ship; a scene copied as a file still needs them.
 std::vector<std::string> ScriptRefsInSceneText(const std::string& sceneText);
+
+/// Copy one file into a game being built, over a file that may exist. A visual script (.okayvs) ships without
+/// OkayBuilder's `#ob` editor records (vs::StripEditorRecords, docs/design/okaybuilder.md 6.1); every other file, and a
+/// script that has none, is copied byte for byte (CopyFileOver). False with `ec` set when it could not be written.
+bool ShipFile(const std::filesystem::path& src, const std::filesystem::path& dst, std::error_code& ec);
 
 struct ProjectAsset { std::string rel; std::string src; std::uintmax_t bytes = 0; bool editorOnly = false; bool scene = false; };
 /// Every file under <project>/Assets (not hidden folders, not .okaymeta sidecars), sorted by path.

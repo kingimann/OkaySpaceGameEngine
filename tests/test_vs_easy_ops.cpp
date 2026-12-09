@@ -80,7 +80,7 @@ int main() {
     // Values: a value block feeds the step beside it, and a step takes a value from the block before it.
     {
         VsEditGraph g;
-        const int tr = g.add("Translate", 300, 40);
+        const int tr = g.add("MoveByXYZ", 300, 40);
         const int k = g.add("Const", 0, 0);
         const VsWireMade m = VsAutoWire(g, tr, k);
         CHECK(m.data && !m.exec);
@@ -126,7 +126,7 @@ int main() {
     // A block dropped on a value wire splits it when the types fit; refuses when they do not.
     {
         VsEditGraph g;
-        const int add = g.add("Add", 40, 40), tr = g.add("Translate", 400, 40);
+        const int add = g.add("Add", 40, 40), tr = g.add("MoveByXYZ", 400, 40);
         g.linkData(tr, 0, add, 0);
         const int mul = g.add("Mul", 200, 200);
         CHECK(VsInsertOnDataWire(g, 0, mul));
@@ -197,7 +197,7 @@ int main() {
     // A value block in the middle hands its producer on to its readers.
     {
         VsEditGraph g;
-        const int add = g.add("Add", 0, 0), mul = g.add("Mul", 0, 0), tr = g.add("Translate", 0, 0);
+        const int add = g.add("Add", 0, 0), mul = g.add("Mul", 0, 0), tr = g.add("MoveByXYZ", 0, 0);
         g.linkData(mul, 0, add, 0);
         g.linkData(tr, 0, mul, 0);
         CHECK(VsDeleteBlock(g, mul, false));

@@ -429,7 +429,7 @@ int main() {
         const std::string text =
             "node 1 OnStart\nentry OnStart 1\n"
             "node 2 SetVar s\ndefault 2 0 \"a\"\n"
-            "node 3 Translate\ndefault 3 3 \"nobody_here\"\n"   // its Target object does not exist: reported and skipped
+            "node 3 MoveByXYZ\ndefault 3 3 \"nobody_here\"\n"   // its Target object does not exist: reported and skipped
             "node 4 SetVar t\ndefault 4 0 \"c\"\n"
             "exec 1 0 2\nexec 1 0 3\nexec 1 0 4\n";
         CHECK(RunVar(text, "s").s == "a");

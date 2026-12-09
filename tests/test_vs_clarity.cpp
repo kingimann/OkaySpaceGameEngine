@@ -38,11 +38,11 @@ int main() {
 
     // ---- the everyday nodes read as real sentences, not the generic builtin text ----
     const char* core[] = {
-        "OnStart", "OnUpdate", "OnKey", "OnCollision", "OnTrigger", "OnClick", "Branch", "Sequence", "Once", "Timer",
+        "OnStart", "OnUpdate", "OnKey", "OnCollision", "OnOverlapBegin", "OnClick", "Branch", "Sequence", "Once", "Timer",
         "Delay", "GetVar", "SetVar", "AddVar", "Const", "Add", "Sub", "Mul", "Div", "Min", "Max", "Clamp",
-        "Compare", "And", "Or", "Not", "Equals", "KeyDown", "Key", "AxisX", "Time", "DeltaTime", "GetX",
-        "Translate", "SetPosition", "Rotate", "Print", "PlaySound", "Spawn", "Destroy", "SetText", "SetColor",
-        "SetActive", "Self", "FindObject", "ScoreAdd", "RandomRange", "ToString", "IsDead", "LoadScene",
+        "Compare", "And", "Or", "Not", "Equals", "KeyDown", "Key", "AxisX", "Time", "FrameTime", "GetX",
+        "MoveByXYZ", "SetPosition", "Rotate", "Print", "PlaySound", "Spawn", "Destroy", "SetText", "SetColor",
+        "SetOn", "Self", "FindObject", "ScoreAdd", "RandomRange", "ToString", "IsDead", "LoadScene",
     };
     int coreCount = 0;
     for (const char* t : core) {
@@ -59,7 +59,7 @@ int main() {
     CHECK(coreCount >= 40);
 
     {   // specific content, read off the node table
-        const VsNodeBrief tr = VsNodeBriefFor(*Find("Translate"));
+        const VsNodeBrief tr = VsNodeBriefFor(*Find("MoveByXYZ"));
         CHECK(Has(tr.needs, "a flow wire"));
         CHECK(Has(tr.needs, "X (Number)"));
         CHECK(Has(tr.needs, "Target (optional: empty means this object)"));

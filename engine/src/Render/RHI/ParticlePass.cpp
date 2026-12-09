@@ -389,6 +389,10 @@ void ParticlePass::AddScene(const Scene& scene, const std::function<TextureHandl
         Batch b;
         b.first = (std::uint32_t)m_instances.size(); b.count = (std::uint32_t)m_order.size(); b.picture = pic;
         b.blend = ParticleBlend::Alpha; b.depth = (float)(sum / (double)m_order.size());
+        // (hostile values held: a NaN gives 0)
+        b.lighting = !(ps->lighting > 0.0f) ? 0.0f : (ps->lighting > 1.0f ? 1.0f : ps->lighting);
+        b.softness = !(ps->softness > 0.0f) ? 0.0f : (ps->softness > 100.0f ? 100.0f : ps->softness);
+        b.shadows = ps->receiveShadows;
         m_instances.resize(b.first + m_order.size());
         ParticleInstance* out = m_instances.data() + b.first;
         for (const std::uint64_t key : m_order) {

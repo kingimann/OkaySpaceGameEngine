@@ -47,6 +47,11 @@ public:
     float shadowSoftness = 0.5f;    // soft edges: 0 = even edge, 1 = shadows soften fast with distance from the object
     // Area light panel: size in metres. 0 x 0 = the classic soft glow. A size makes it a real rectangle that faces +Z.
     float areaWidth = 0.0f, areaHeight = 0.0f;
+    // The lamp's own size, for Point and Spot lights (OkayRenderer, round 10). `sourceRadius`: the bulb's radius in metres;
+    // 0 = a pinpoint, as before. A larger bulb gives a larger, rounder highlight on shiny things and softer shadow edges.
+    // `sourceLength`: above 0 the lamp is a tube this many metres long along the light's red (right) arrow, like a
+    // fluorescent tube: its highlight is a streak and its light spreads along the tube. Range is measured from the middle.
+    float sourceRadius = 0.0f, sourceLength = 0.0f;
     // Light mask (cookie): "" = none, "builtin:window" ... or an image path. Spot: fits the cone. Directional: repeats
     // every `cookieScale` metres across the world.
     std::string cookie;
@@ -175,6 +180,11 @@ inline void ApplySceneLight(const Scene& scene) {
         s.right = go->transform->Right(); s.up = go->transform->Up();
         if (l->type == Light::Type::Area && l->areaWidth > 0.0f && l->areaHeight > 0.0f) {
             s.halfW = 0.5f * l->areaWidth; s.halfH = 0.5f * l->areaHeight;
+        }
+        if (l->type == Light::Type::Point || l->type == Light::Type::Spot) {   // the lamp's own size (hostile values held)
+            auto held = [](float v, float hi) { return !(v > 0.0f) ? 0.0f : (v > hi ? hi : v); };   // a NaN gives 0
+            s.sourceRadius = held(l->sourceRadius, 100.0f);
+            s.sourceHalfLength = 0.5f * held(l->sourceLength, 1000.0f);
         }
         s.cookie = LightCookies::Find(l->cookie);
         s.cookieScale = l->cookieScale;

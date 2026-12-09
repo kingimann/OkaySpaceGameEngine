@@ -13,6 +13,8 @@
 #include "okay/Render/OkayRenderer/Sky.hpp"
 #include "okay/Render/Atmosphere.hpp"
 #include "okay/Render/RHI/ParticlePass.hpp"
+#include "okay/Components/ParticleSystem.hpp"
+#include "okay/Scene/GameObject.hpp"
 #include "okay/Scene/Scene.hpp"
 
 #include <algorithm>
@@ -453,9 +455,20 @@ void ParticleFramePass::Destroy() {
     m_white = TextureHandle{};
 }
 
+bool ParticleFramePass::WantsSoftEdges(const Scene& scene) {
+    for (const auto& up : scene.Objects()) {
+        const GameObject* go = up.get();
+        if (!go || !go->ActiveInHierarchy()) continue;
+        const ParticleSystem* ps = go->GetComponent<ParticleSystem>();
+        if (ps && ps->enabled && ps->softness > 0.0f && ps->AliveCount() > 0) return true;
+    }
+    return false;
+}
+
 std::size_t ParticleFramePass::Draw(std::uint16_t view, const Scene& scene, const Mat4& vp, const Vec3& eye, bool linearOut,
-                                    const GameObject* ignore, TextureHandle (*textureFor)(void*, const std::string&), void* user) {
-    m_lastBatches = 0;
+                                    const GameObject* ignore, TextureHandle (*textureFor)(void*, const std::string&), void* user,
+                                    const ParticleFrameLight& light) {
+    m_lastBatches = m_lastLit = m_lastShadowed = m_lastSoft = 0;
     if (!m_dev || !m_prog.Valid()) return 0;
     Impl& I = *m_impl;
     const rhi::ParticleView pv = rhi::ParticleView::FromCamera(vp, eye, linearOut);
@@ -477,6 +490,15 @@ std::size_t ParticleFramePass::Draw(std::uint16_t view, const Scene& scene, cons
     I.order.resize(batches.size());
     for (std::size_t i = 0; i < batches.size(); ++i) I.order[i] = i;
     std::stable_sort(I.order.begin(), I.order.end(), [&](std::size_t a, std::size_t b) { return batches[a].depth > batches[b].depth; });
+    // The frame's light (round 10), the same for every batch: the lights' arrays (zeros without them), the sun's cascades
+    // and the distance picture. Each batch then says how much of it its system takes (u_particle z and w).
+    static const float kZero[16 * 4] = {};
+    static const float kNoCascades[16 * 4] = {};
+    const bool lightsOk = light.lighting && light.pos && light.dir && light.color && light.cone;
+    const int lightCount = lightsOk ? std::min(std::max(light.lights, 0), 16) : 0;
+    const bool cascadesOk = lightsOk && light.cascades > 0 && light.cascadeMatrices && light.cascadeSpheres && light.shadowMap.Valid() &&
+                            light.sun >= 0 && light.sun < lightCount;
+    const bool distOk = light.soft && light.distance.Valid();
     std::size_t drawn = 0;
     for (std::size_t bi : I.order) {
         const rhi::ParticlePass::Batch& b = batches[bi];
@@ -500,9 +522,30 @@ std::size_t ParticleFramePass::Draw(std::uint16_t view, const Scene& scene, cons
         m_prog.Uniform4("u_eye", pv.eye.x, pv.eye.y, pv.eye.z, 0.0f);
         m_prog.Uniform4("u_cameraRight", pv.right.x, pv.right.y, pv.right.z, 0.0f);
         m_prog.Uniform4("u_cameraUp", pv.up.x, pv.up.y, pv.up.z, 0.0f);
-        m_prog.Uniform4("u_particle", linearOut ? 1.0f : 0.0f, pic.Valid() ? 0.0f : 1.0f, 0.0f, 0.0f);
+        const float lighting = light.lighting ? b.lighting : 0.0f;
+        const float softness = distOk ? b.softness : 0.0f;
+        const bool shadowed = lighting > 0.0f && cascadesOk && b.shadows;
+        m_prog.Uniform4("u_particle", linearOut ? 1.0f : 0.0f, pic.Valid() ? 0.0f : 1.0f, lighting, softness);
+        m_prog.Uniform4("u_pAmbientSky", light.ambientSky[0], light.ambientSky[1], light.ambientSky[2], 0.0f);
+        m_prog.Uniform4("u_pAmbientGround", light.ambientGround[0], light.ambientGround[1], light.ambientGround[2], 0.0f);
+        m_prog.Uniform4("u_pLights", (float)lightCount, cascadesOk ? (float)light.sun : -1.0f, 0.0f, 0.0f);
+        m_prog.Uniform("u_pLightPos", lightsOk ? light.pos : kZero, 16);
+        m_prog.Uniform("u_pLightDir", lightsOk ? light.dir : kZero, 16);
+        m_prog.Uniform("u_pLightColor", lightsOk ? light.color : kZero, 16);
+        m_prog.Uniform("u_pLightCone", lightsOk ? light.cone : kZero, 16);
+        m_prog.Uniform4("u_pShadow", shadowed ? 1.0f : 0.0f, (float)std::max(std::min(light.cascades, 4), 1),
+                        std::min(std::max(light.shadowStrength, 0.0f), 1.0f), 0.0f);
+        m_prog.Uniform("u_pCascade", cascadesOk ? light.cascadeMatrices : kNoCascades, 4);
+        m_prog.Uniform("u_pCascadeSphere", cascadesOk ? light.cascadeSpheres : kZero, 4);
+        m_prog.Uniform4("u_pScreen", distOk ? 1.0f : 0.0f, light.distanceFar, m_dev->GetCaps().originBottomLeft ? 0.0f : 1.0f, 0.0f);
+        // Every slot right before the submit (bgfx forgets a draw's textures after each submit; Direct3D 11 then reads
+        // nothing): the shadow slot needs a depth texture even when unused, the renderer's stand-in.
         SamplerDesc lin; lin.clamp = true;
         m_prog.Texture("picture", pic.Valid() ? pic : m_white, lin);
+        SamplerDesc cmp; cmp.clamp = true; cmp.compareLessEqual = true;
+        if (light.shadowMap.Valid()) m_prog.Texture("shadowMap", light.shadowMap, cmp);
+        SamplerDesc nearest; nearest.linear = false; nearest.clamp = true;
+        m_prog.Texture("sceneDist", distOk ? light.distance : m_white, nearest);
         m_dev->SetVertexBuffer(m_corners);
         m_dev->SetIndexBuffer(m_indices);
         RenderState st;
@@ -513,6 +556,9 @@ std::size_t ParticleFramePass::Draw(std::uint16_t view, const Scene& scene, cons
         m_prog.Submit(view, st);
         drawn += b.count;
         ++m_lastBatches;
+        if (lighting > 0.0f) ++m_lastLit;
+        if (shadowed) ++m_lastShadowed;
+        if (softness > 0.0f) ++m_lastSoft;
     }
     return drawn;
 }

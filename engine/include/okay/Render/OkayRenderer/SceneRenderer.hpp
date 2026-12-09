@@ -168,6 +168,8 @@ public:
         std::uint32_t samples = 1;         ///< MSAA samples asked for the colour pass
         std::uint32_t particles = 0;       ///< particles drawn inside the frame
         std::uint32_t particleBatches = 0;
+        // Round 10: of those batches, the ones drawn with the scene's light, with the sun's shadow and with soft edges.
+        std::uint32_t particlesLit = 0, particlesShadowed = 0, particlesSoft = 0;
         std::uint32_t contactShadows = 0;  ///< flat ground shadows drawn (shadow maps off)
         std::uint32_t shaderReloads = 0;   ///< programs rebuilt from OKAY_SHADER_DIR this frame
         std::uint32_t colorDraws = 0;      ///< draws in the colour pass for the items (instanced groups count once)
@@ -382,6 +384,11 @@ public:
         bool skyMotion = true;
         /// The water pieces (DisplaySettings' water switches).
         WaterSettings water;
+        /// Round 10, the particles: the scene's light and the sun's shadow on systems that ask for it
+        /// (ParticleSystem::lighting; OKAY_PARTICLE_LIGHTING=0: every system shines by itself, as before), and soft edges
+        /// where a particle meets a surface (ParticleSystem::softness; OKAY_SOFT_PARTICLES=0: the hard line).
+        bool particleLighting = true;
+        bool softParticles = true;
         /// From DisplaySettings' renderer switches (the quality level, the player's own choices, the environment
         /// variables); a renderer then follows the switches whenever DisplaySettings::Generation() moves.
         ScreenSettings();

@@ -18,6 +18,10 @@
 //     from the same notes.
 //   * Cube maps: the face selection rule of the OpenGL 4.6 specification (section 8.13, table 8.19); the solid angle of a
 //     texel (the plane at distance 1: dOmega = dA / |p|^3) is our own short derivation.
+//   * Lamps with a size (a ball or a tube; round 10): the "representative point" idea of B. Karis, "Real Shading in
+//     Unreal Engine 4", SIGGRAPH 2013 course notes (the highlight is taken from the point of the lamp nearest the
+//     mirror ray, and the lobe is widened by the lamp's size seen from the surface so the energy stays about right).
+//     The closest-point formulas below are worked out here from the geometry (a point and a line; two lines).
 //   * Hammersley points: the base-2 radical inverse (van der Corput) as a sum of halves, written with floats so the
 //     shader can do the same without integer bit operations.
 // All in our own words and structure; no code from another project.
@@ -284,6 +288,37 @@ inline Vec3 TransmissionExit(const Vec3& p, const Vec3& toEye, const Vec3& n, fl
 inline float VolumeTransmittance(float attenuationColor, float attenuationDistance, float path) {
     if (attenuationDistance <= 0.0f) return 1.0f;
     return std::pow(std::max(attenuationColor, 0.0001f), path / attenuationDistance);
+}
+
+// ---- lamps with a size (lit.okayshader's point and spot lights with Light::sourceRadius / sourceLength; round 10) ----
+/// A ball lamp's highlight: the point of the ball nearest the mirror ray. `toCentre`: from the surface point to the
+/// ball's centre; `r`: the mirror direction (unit). The ray's point nearest the centre is r (toCentre . r); the ball's
+/// point nearest the ray lies from the centre toward it, at most `radius` away (the ray passes through the ball: the
+/// ray's own point). Returns it relative to the surface point; its direction is the light direction for the highlight.
+inline Vec3 SphereLightPoint(const Vec3& toCentre, const Vec3& r, float radius) {
+    const Vec3 off = r * Vec3::Dot(toCentre, r) - toCentre;
+    const float d = off.Magnitude();
+    if (d <= 1e-6f) return toCentre;
+    return toCentre + off * std::min(1.0f, std::max(radius, 0.0f) / d);
+}
+/// A tube lamp's highlight: the point of the segment a..b (its ends relative to the surface point) nearest the mirror
+/// ray's line. With e = b - a, the squared distance of a + t e from the line through the origin along r is
+/// |a + t e|^2 - ((a + t e) . r)^2; its derivative is zero at t = ((a . r)(e . r) - a . e) / (e . e - (e . r)^2), held to
+/// 0..1 (a tube along the ray: its middle).
+inline Vec3 TubeLightPoint(const Vec3& a, const Vec3& b, const Vec3& r) {
+    const Vec3 e = b - a;
+    const float er = Vec3::Dot(e, r);
+    const float den = Vec3::Dot(e, e) - er * er;
+    float t = 0.5f;
+    if (den > 1e-8f) t = (Vec3::Dot(a, r) * er - Vec3::Dot(a, e)) / den;
+    t = std::min(std::max(t, 0.0f), 1.0f);
+    return a + e * t;
+}
+/// The GGX alpha a lamp of `size` metres (a ball's radius, a tube's half length) at `dist` metres is shaded with: the lobe
+/// widened by half the angle the lamp covers, at most 1. The highlight's peak is then lowered by (alpha / this)^2 for a
+/// ball and by alpha / this for a tube's length (GGX's peak is 1 / (pi alpha^2): the same light spread over the wider lobe).
+inline float LampAlpha(float alpha, float size, float dist) {
+    return std::min(1.0f, alpha + std::max(size, 0.0f) / (2.0f * std::max(dist, 1e-4f)));
 }
 
 } // namespace pbr

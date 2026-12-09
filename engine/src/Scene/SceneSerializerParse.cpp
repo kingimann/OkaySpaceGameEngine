@@ -1516,6 +1516,14 @@ bool ParseStep(Scene& scene, ParseSession& S, bool clear,
                         in >> std::ws;
                         if (in.peek() == '"') li->cookie = ReadQuoted(in);
                     }
+                } else if (field == "lightsize") {
+                    if (auto* li = LastOf(go->GetComponents<Light>())) {
+                        float r = 0.0f, len = 0.0f;
+                        in >> r >> len;
+                        // (a hand-edited file: no negative, endless or not-a-number size)
+                        li->sourceRadius = std::isfinite(r) ? std::min(std::max(r, 0.0f), 100.0f) : 0.0f;
+                        li->sourceLength = std::isfinite(len) ? std::min(std::max(len, 0.0f), 1000.0f) : 0.0f;
+                    }
                 } else if (field == "groundshadow") {
                     if (auto* mr = LastOf(go->GetComponents<MeshRenderer>())) {
                         int gs = 1; in >> gs >> mr->groundShadowY >> mr->groundShadowStrength;
@@ -5179,6 +5187,14 @@ bool ParseStep(Scene& scene, ParseSession& S, bool clear,
                     if (!ps) ps = go->AddComponent<ParticleSystem>();
                     int on = 0; in >> on;
                     ps->collideTerrain = (on != 0);
+                } else if (field == "particleslight") {
+                    auto* ps = LastOf(go->GetComponents<ParticleSystem>());   // the one the `particles` record above made
+                    if (!ps) ps = go->AddComponent<ParticleSystem>();
+                    float lit = 1.0f, soft = 0.3f; int sh = 1;
+                    in >> lit >> sh >> soft;
+                    ps->lighting = std::isfinite(lit) ? std::min(std::max(lit, 0.0f), 1.0f) : 1.0f;
+                    ps->receiveShadows = (sh != 0);
+                    ps->softness = std::isfinite(soft) ? std::min(std::max(soft, 0.0f), 100.0f) : 0.3f;
                 } else if (field == "particleswind") {
                     auto* ps = LastOf(go->GetComponents<ParticleSystem>());   // the one the `particles` record above made
                     if (!ps) ps = go->AddComponent<ParticleSystem>();

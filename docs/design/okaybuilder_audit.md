@@ -41,8 +41,9 @@ Facts that shape the design:
 - A line with an **unknown first word** is treated three different ways. The game skips it with a warning (`NodeGraph.cpp:1139-1143`).
   The editor silently drops it (`VisualScriptModel.hpp:1521-1584`, no else branch). The content check **refuses the whole file**
   (`shared/GameContentValidators.hpp:32, 45-46`). Released players therefore refuse a graph with any new line kind.
-- The content check's list has no `nodelib` (`:32`), so a graph that uses custom nodes is refused by it today. This is a bug outside
-  this work. It goes to issue #888.
+- The content check's list has no `nodelib` (`:32`), so a graph that uses custom nodes is refused by it today. Confirmed
+  2026-12-09 and left refused on purpose, with a test: allowing it lets a downloaded graph make the loader read a Lua or C# node
+  script that the content check never sees. It is a security decision, not a format fix (design note, 11.1).
 - Block ids are kept across save and load. A new id is `nextId++` (`:1186`). After a load `nextId` is the highest id plus one
   (`:1618`), so an id can be used again after the highest block is deleted.
 
@@ -209,8 +210,9 @@ owner's name and the on-screen label is a separate choice (design note, owner de
 
 ## 5. Still unverified
 
-- That the checker passes a pin number the block does not have (from reading `VsTypes.cpp:718-729`).
-- The cost of one generate, check and play run.
+- ~~That the checker passes a pin number the block does not have.~~ Confirmed by a failing test on 2026-12-09 (value inputs, value
+  outputs and flow exits: zero problems reported for each); fixed with three coded warnings. See the design note, 11.1.
+- ~~The cost of one generate, check and play run.~~ Measured: about 0.3 ms for 9 blocks and 0.7 ms for 72 blocks over 60 frames (11.1).
 - Whether Action List score and scene-variable score are bridged.
 - Open claims on these files on issue #422.
 - `AddNodeRequirement`, named in the feature map (14.2), was not found by grep.

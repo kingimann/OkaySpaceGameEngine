@@ -143,12 +143,12 @@ struct ScriptIdeApp::Impl {
     okayscriptide::IdeSizes sz;
     okayscriptide::FindBarRows fbRows;
     float px(float v) const { return okayscriptide::IdePx(v, uiScale); }
-    // UI round 18: the app's rectangle this frame (the boxes beside the caret stay inside it), where the run of drawn tabs starts
+    // UI round 19: the app's rectangle this frame (the boxes beside the caret stay inside it), where the run of drawn tabs starts
     // when they do not all fit, and what the Run toolbar shows in this row.
     float appX = 0.0f, appY = 0.0f, appW = 0.0f, appH = 0.0f;
     int tabFirst = 0;
     okayscriptide::RunToolbarFit runFit;
-    // UI round 19: the rows of the bars and the bottom panel are laid out from measured widths (ScriptIdeRows.hpp: FitFindBarRow,
+    // UI round 20: the rows of the bars and the bottom panel are laid out from measured widths (ScriptIdeRows.hpp: FitFindBarRow,
     // FitFindFilesRow, FitNoticeBar, FitWorkRow, FitDebugColumns). The widths OkayUI gives its controls: a button is its text and
     // 12 px on each side, a small button 6 px, a check box its square, 8 px and its text. The square's size is learned from the
     // last check box drawn (a text line and 6 px until then, which is its size unless a host changes the frame padding).
@@ -171,7 +171,7 @@ struct ScriptIdeApp::Impl {
         UI::GetWindowDrawList()->AddText(UI::Vec2(x, y), col, shown.c_str());
         if (shown != text && hoverRect(x, y, maxW, UI::GetTextLineHeight())) UI::SetTooltip("%s", TipLines(text).c_str());
     }
-    /// UI round 20: a line of text in the layout, cut to `maxW` with "..."; over a cut line the tooltip is the whole text, and
+    /// UI round 21: a line of text in the layout, cut to `maxW` with "..."; over a cut line the tooltip is the whole text, and
     /// `tip` (when given) is shown under the pointer either way (after the whole text when the line was cut).
     void fittedLine(const std::string& text, float maxW, const std::string& tip = std::string(), bool dim = false) const {
         const std::string shown = Fit(text, std::max(0.0f, maxW));
@@ -232,7 +232,7 @@ struct ScriptIdeApp::Impl {
     char newName[96] = "NewScript";
     int newLang = 0, newTpl = 0;
     okayscriptide::AskOnce newExists;   // "is the file this box would make there already?", asked from the disk when the name changes
-    bool newFileExists(const std::string& language);                                           // ScriptIdeAppScene.cpp, UI round 20
+    bool newFileExists(const std::string& language);                                           // ScriptIdeAppScene.cpp, UI round 21
     float newFieldWidth(float inner, std::initializer_list<const char*> labels) const;
     void newPathLine(const std::string& path, bool exists, float inner, float bx);
     bool newCreateButton(const char* label);

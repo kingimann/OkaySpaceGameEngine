@@ -2,7 +2,7 @@
 
 # Code index: shared
 
-Back to the [code index](../code_index.md). 92 headers, 1196 names.
+Back to the [code index](../code_index.md). 96 headers, 1233 names.
 
 ## `shared/AccountSetup.hpp`
 
@@ -48,14 +48,26 @@ Back to the [code index](../code_index.md). 92 headers, 1196 names.
 - `StartHelper` function, line 771: Starts the helper and returns. The caller must exit so the wait can finish.
 - `DispatchHelper` function, line 790: Run as the first thing in main. Returns -1 when this is a normal launch.
 
+## `shared/AppearanceLayout.hpp`
+
+- `CardLayout` struct, line 18: The design cards: how many in a row, each card's size and the strip at its bottom that holds the design's name.
+- `FitDesignCards` function, line 19
+- `OptionColumns` struct, line 37: The options under the cards: a label column, then the control. The label column is 170 px (times 'scale') or 36% of 'width',
+- `FitOptionColumns` function, line 38
+- `CardsHeight` function, line 55: The height of 'count' cards laid out as 'c', with 'rowGap' between their rows.
+- `FitDesignCardsToHeight` function, line 66: The cards in 'width', as FitDesignCards, but when they are taller than 'maxH' (above 0) more go on a row, so they are smaller and
+- `AppearanceNeedsSections` function, line 88: Whether the list shows as two sections, one open at a time: when the label, the cards (at FitDesignCards' size) and the options
+
 ## `shared/AppearanceUI.hpp`
 
-- `Commit` function, line 22: Make 'o' the live choice and save it (when the program follows the per-user file).
-- `DrawPreview` function, line 26: A small picture of a design at 'p' (w x h): its page, header rail, side list, a card with text lines, an accent button,
-- `DesignPicker` function, line 74: The design cards. Returns true when the person picked another design (already applied and saved).
-- `AccentChoice` struct, line 106: The accents offered besides the design's own (our own picks; one row of swatches).
-- `AccentChoices` function, line 107
-- `Customization` function, line 119: The person's options. 'showScale': the UI scale slider (the launcher; the editor sizes itself to the screen and multiplies).
+- `Commit` function, line 23: Make 'o' the live choice and save it (when the program follows the per-user file).
+- `DrawPreview` function, line 27: A small picture of a design at 'p' (w x h): its page, header rail, side list, a card with text lines, an accent button,
+- `WidestDesignName` function, line 75: The widest design name, as drawn.
+- `DesignPickerHeight` function, line 82: The cards' height at a width and scale, as DesignPicker draws them (FitDesignCardsToHeight with 'maxH'; 0: no limit).
+- `DesignPicker` function, line 92: The design cards. Returns true when the person picked another design (already applied and saved). 'scale' is the UI scale the
+- `AccentChoice` struct, line 126: The accents offered besides the design's own (our own picks; one row of swatches).
+- `AccentChoices` function, line 127
+- `Customization` function, line 140: The person's options. 'showScale': the UI scale slider (the launcher; the editor sizes itself to the screen and multiplies).
 
 ## `shared/BrowserApp.hpp`
 
@@ -89,14 +101,14 @@ Back to the [code index](../code_index.md). 92 headers, 1196 names.
 
 ## `shared/ChatSeen.hpp`
 
-- `SeenMarks` struct, line 16
-- `SafeUserFileName` function, line 24: An account name as part of a file name (letters, digits, _ - . kept; anything else becomes _).
-- `SeenFile` function, line 26: chat_seen_<account>.cfg in 'dir'.
-- `ReadSeen` function, line 28: The marks in a file (empty when there is none).
-- `SeenFromText` function, line 29
-- `WriteSeen` function, line 32: Write the marks under the file's lock (shared/FileLock.hpp), the file's own marks folded in first (MergeSeen: the newer id
-- `SeenChecksum` function, line 34: A cheap checksum (changed marks give another number).
-- `MergeSeen` function, line 36: Fold 'other' into 'mine': per conversation the newer id, and the higher floor. True when 'mine' changed.
+- `SeenMarks` struct, line 18
+- `SafeUserFileName` function, line 26: An account name as part of a file name (letters, digits, _ - . kept; anything else becomes _).
+- `SeenFile` function, line 28: chat_seen_<account>.cfg in 'dir'.
+- `ReadSeen` function, line 30: The marks in a file (empty when there is none).
+- `SeenFromText` function, line 31
+- `WriteSeen` function, line 34: Write the marks under the file's lock (shared/FileLock.hpp), the file's own marks folded in first (MergeSeen: the newer id
+- `SeenChecksum` function, line 36: A cheap checksum (changed marks give another number).
+- `MergeSeen` function, line 38: Fold 'other' into 'mine': per conversation the newer id, and the higher floor. True when 'mine' changed.
 
 ## `shared/ChildProcess.hpp`
 
@@ -492,81 +504,81 @@ Back to the [code index](../code_index.md). 92 headers, 1196 names.
 - `FitsOnLine` function, line 640: Buttons laid out in rows that wrap: true when an item 'w' wide still fits after the one ending at 'lastRight' (with 'spacing'
 - `ImportSame` function, line 642: The same settings as far as the panel shows them (the fields of the asset's kind).
 - `PostValues` struct, line 659: The open scene's post-processing values (scene render settings), copied in and back by the host.
-- `PostProcessModel` struct, line 684
-- `PostProcessIntent` struct, line 691
-- `PostChainText` function, line 712
-- `PlayerSettingsModel` struct, line 720
-- `PlayerSettingsIntent` struct, line 729
-- `RenderingSettingsModel` struct, line 731
-- `RenderingSettingsIntent` struct, line 736
-- `LoadingScreenModel` struct, line 745
-- `LoadingScreenIntent` struct, line 755
-- `ShortcutRow` struct, line 767
-- `ShortcutSection` struct, line 768
-- `KeyboardShortcuts` function, line 771: The editor's bindings, in the order the window lists them.
-- `FilterShortcuts` function, line 849: The sections and rows whose keys or description contain 'filter' (any case); a section with no match is left out. Empty: all.
-- `ShortcutsState` struct, line 862
-- `NetTrafficRow` struct, line 868
-- `NetSimModel` struct, line 870
-- `NetSimIntent` struct, line 880
-- `ClampNetSim` function, line 883: The ranges the simulator accepts: no negative delay, loss and duplicate between 0 and 1. A NaN becomes the lower bound.
-- `NetWireText` function, line 888
-- `FindHit` struct, line 900
-- `FindInFilesModel` struct, line 904
-- `FindInFilesState` struct, line 911
-- `FindInFilesIntent` struct, line 917
-- `FindInFilesCanReplace` function, line 924: Replace in All Files is offered only once a search with a term has found something.
-- `FindInFilesStatus` function, line 927: The line under the field: a hint before the first search, else how many hits (and whether the cap was reached).
-- `FindHitLabel` function, line 937: A hit's label: the file's name (no folders) and the line, "Player.okay:12".
-- `FindHitPreview` function, line 942: A hit's preview, at most 120 bytes (the line as it was found, leading blanks dropped by the search).
-- `DataAssetModel` struct, line 948
-- `DataAssetIntent` struct, line 953
-- `PluginRow` struct, line 967
-- `PluginManagerModel` struct, line 975
-- `PluginManagerIntent` struct, line 977
-- `PluginScopeText` function, line 987
-- `BoneMapModel` struct, line 999
-- `BoneMapIntent` struct, line 1011
-- `BonePickText` function, line 1019: What a slot's list shows closed: "Auto (<found>)", "None", or the bone picked.
-- `BoneMapStatus` function, line 1023
-- `SaveKeyRow` struct, line 1031
-- `SaveTypeName` function, line 1036
-- `SaveRawValue` function, line 1041: A stored value: the type's letter, a colon, the payload.
-- `SaveKeyRows` function, line 1044: The file's keys as rows, sorted by key (an empty value is a string; a value shorter than "t:" has no payload).
-- `SaveKeyMatches` function, line 1052: The key filter: any case, part of the key. Empty: every key.
-- `SaveManagerModel` struct, line 1060
-- `SaveManagerState` struct, line 1067
-- `SaveManagerIntent` struct, line 1074
-- `MaterialModel` struct, line 1094
-- `MaterialIntent` struct, line 1105
-- `MaterialPreviewColor` function, line 1112: The preview ball's colour: the albedo brightened by the emissive (at 60%), each channel at most 1.
-- `MaterialBall` struct, line 1117: Where a material ball goes in a rectangle: the ball, the soft light spot at its upper left, and the specular glint (the Project
-- `MaterialBallIn` function, line 1118
-- `PerfSection` struct, line 1133
-- `PerfOverlayModel` struct, line 1135
-- `PerfOverlayIntent` struct, line 1148
-- `PerfFpsColor` function, line 1151: The FPS colour: green from 100, amber from 60, red below.
-- `PerfTimesText` function, line 1156
-- `PerfSleepText` function, line 1162: "Without the limiter's sleep ..." when the limiter slept a noticeable part of the frame; empty otherwise.
-- `PerfPlotTop` function, line 1169: The graph's top (at least a 60 FPS frame, else 10% over the worst) and its caption.
-- `PerfPlotCaption` function, line 1170
-- `PerfSectionBar` function, line 1175
-- `PerfViewText` function, line 1180
-- `PerfSections` function, line 1187: The sections biggest first, the ones under 0.005 ms left out (except 'keep', the Scene view, which is always listed); each
-- `InputResponse` struct, line 1204
-- `InputPanelModel` struct, line 1206
-- `InputPanelState` struct, line 1221
-- `InputPanelIntent` struct, line 1225
-- `TextLines` function, line 1243: The text split into its lines (a trailing newline makes no empty last line; "\r" before a newline is dropped).
-- `InputActionRow` struct, line 1264
-- `InputActionMapRow` struct, line 1265
-- `InputBindingRow` struct, line 1271
-- `InputActionsModel` struct, line 1273
-- `InputActionsState` struct, line 1290
-- `InputActionsIntent` struct, line 1302
-- `InputMapTitle` function, line 1322: A map's title line: "Gameplay  (priority 0, consumes, off)".
-- `InputActionLabel` function, line 1326: An action's row in the list: "    Jump  [button]".
-- `InputPartOffsets` function, line 1328: The first part field of each binding in InputActionsState::partBufs (the parts of every binding one after the other).
+- `PostProcessModel` struct, line 686
+- `PostProcessIntent` struct, line 694
+- `PostChainText` function, line 715
+- `PlayerSettingsModel` struct, line 723
+- `PlayerSettingsIntent` struct, line 732
+- `RenderingSettingsModel` struct, line 734
+- `RenderingSettingsIntent` struct, line 739
+- `LoadingScreenModel` struct, line 748
+- `LoadingScreenIntent` struct, line 758
+- `ShortcutRow` struct, line 770
+- `ShortcutSection` struct, line 771
+- `KeyboardShortcuts` function, line 774: The editor's bindings, in the order the window lists them.
+- `FilterShortcuts` function, line 852: The sections and rows whose keys or description contain 'filter' (any case); a section with no match is left out. Empty: all.
+- `ShortcutsState` struct, line 865
+- `NetTrafficRow` struct, line 871
+- `NetSimModel` struct, line 873
+- `NetSimIntent` struct, line 883
+- `ClampNetSim` function, line 886: The ranges the simulator accepts: no negative delay, loss and duplicate between 0 and 1. A NaN becomes the lower bound.
+- `NetWireText` function, line 891
+- `FindHit` struct, line 903
+- `FindInFilesModel` struct, line 907
+- `FindInFilesState` struct, line 914
+- `FindInFilesIntent` struct, line 920
+- `FindInFilesCanReplace` function, line 927: Replace in All Files is offered only once a search with a term has found something.
+- `FindInFilesStatus` function, line 930: The line under the field: a hint before the first search, else how many hits (and whether the cap was reached).
+- `FindHitLabel` function, line 940: A hit's label: the file's name (no folders) and the line, "Player.okay:12".
+- `FindHitPreview` function, line 945: A hit's preview, at most 120 bytes (the line as it was found, leading blanks dropped by the search).
+- `DataAssetModel` struct, line 951
+- `DataAssetIntent` struct, line 956
+- `PluginRow` struct, line 970
+- `PluginManagerModel` struct, line 978
+- `PluginManagerIntent` struct, line 980
+- `PluginScopeText` function, line 990
+- `BoneMapModel` struct, line 1002
+- `BoneMapIntent` struct, line 1014
+- `BonePickText` function, line 1022: What a slot's list shows closed: "Auto (<found>)", "None", or the bone picked.
+- `BoneMapStatus` function, line 1026
+- `SaveKeyRow` struct, line 1034
+- `SaveTypeName` function, line 1039
+- `SaveRawValue` function, line 1044: A stored value: the type's letter, a colon, the payload.
+- `SaveKeyRows` function, line 1047: The file's keys as rows, sorted by key (an empty value is a string; a value shorter than "t:" has no payload).
+- `SaveKeyMatches` function, line 1055: The key filter: any case, part of the key. Empty: every key.
+- `SaveManagerModel` struct, line 1063
+- `SaveManagerState` struct, line 1070
+- `SaveManagerIntent` struct, line 1077
+- `MaterialModel` struct, line 1097
+- `MaterialIntent` struct, line 1108
+- `MaterialPreviewColor` function, line 1115: The preview ball's colour: the albedo brightened by the emissive (at 60%), each channel at most 1.
+- `MaterialBall` struct, line 1120: Where a material ball goes in a rectangle: the ball, the soft light spot at its upper left, and the specular glint (the Project
+- `MaterialBallIn` function, line 1121
+- `PerfSection` struct, line 1136
+- `PerfOverlayModel` struct, line 1138
+- `PerfOverlayIntent` struct, line 1151
+- `PerfFpsColor` function, line 1154: The FPS colour: green from 100, amber from 60, red below.
+- `PerfTimesText` function, line 1159
+- `PerfSleepText` function, line 1165: "Without the limiter's sleep ..." when the limiter slept a noticeable part of the frame; empty otherwise.
+- `PerfPlotTop` function, line 1172: The graph's top (at least a 60 FPS frame, else 10% over the worst) and its caption.
+- `PerfPlotCaption` function, line 1173
+- `PerfSectionBar` function, line 1178
+- `PerfViewText` function, line 1183
+- `PerfSections` function, line 1190: The sections biggest first, the ones under 0.005 ms left out (except 'keep', the Scene view, which is always listed); each
+- `InputResponse` struct, line 1207
+- `InputPanelModel` struct, line 1209
+- `InputPanelState` struct, line 1224
+- `InputPanelIntent` struct, line 1228
+- `TextLines` function, line 1246: The text split into its lines (a trailing newline makes no empty last line; "\r" before a newline is dropped).
+- `InputActionRow` struct, line 1267
+- `InputActionMapRow` struct, line 1268
+- `InputBindingRow` struct, line 1274
+- `InputActionsModel` struct, line 1276
+- `InputActionsState` struct, line 1293
+- `InputActionsIntent` struct, line 1305
+- `InputMapTitle` function, line 1325: A map's title line: "Gameplay  (priority 0, consumes, off)".
+- `InputActionLabel` function, line 1329: An action's row in the list: "    Jump  [button]".
+- `InputPartOffsets` function, line 1331: The first part field of each binding in InputActionsState::partBufs (the parts of every binding one after the other).
 
 ## `shared/FileDialog.hpp`
 
@@ -685,29 +697,29 @@ Back to the [code index](../code_index.md). 92 headers, 1196 names.
 - `HierMenuKind` enum, line 109: Which menu is open.
 - `HierOptionsMenu` function, line 112: The options button's popup (Expand all, Collapse all, Sort A-Z): the same in both versions, so it is data here.
 - `HierarchyModel` struct, line 121
-- `HierarchyState` struct, line 145: What the panel keeps between frames (owned by the host, one per panel).
-- `HierarchyIntent` struct, line 159
-- `HierTail` function, line 185: After the name: the child count of a parent and an "(off)" marker.
-- `HierHeaderLabel` function, line 192: A combined scene's group title: the main scene's name with " (main)" (or "Main Scene"), else the source scene's name.
-- `HierSceneTitle` function, line 198: The strip above the list: the scene's name and the unsaved marker.
-- `HierSearchFooter` function, line 203: The line under the search results.
-- `HierWrapWords` function, line 217: 'text' broken into lines no wider than 'maxW' at the spaces (a word longer than that keeps its own line), measured by
-- `HierEyeTip` function, line 234
-- `HierLockTip` function, line 237
-- `HierDragLabel` function, line 243: The text that follows the pointer while rows are dragged.
-- `HierEllipsize` function, line 251: 'text' cut to fit in 'maxW' pixels with an ellipsis (UTF-8 safe), measured by 'width(const std::string&)'. Nothing is cut when
-- `HierRange` function, line 265: Shift+click: the objects listed from 'anchor' to 'clicked', both included, top to bottom. Empty when either is not listed
-- `HierClipRange` struct, line 280: Which rows of a list of 'rowCount' rows 'rowHeight' tall show when it is scrolled by 'scrollY' in a view 'viewHeight' tall:
-- `HierVisibleRange` function, line 284
-- `HierRevealScroll` function, line 300: The scroll position that shows row 'row': unchanged when it is already in view, else the row 'anchor' of the way down.
-- `HierDrawAppIcon` function, line 319: The app icons (HierIconHome and after) in an 'sz' square whose centre is (cx, cy), stroked and filled in 'ic'. Our own drawings:
-- `HierDrawIcon` function, line 559: The type icon in an 'sz' square whose top-left is (x, y). Written from the editor's HierKindIcon (the same shapes and colours).
-- `HierDrawPrefabMark` function, line 700: The prefab mark on the icon's corner (icon square at (x, y), 'sz' wide). Blue square: an instance's root; violet: a variant's;
-- `HierRowMetrics` struct, line 721: The sizes of a row's right-hand marks (component letters, the problems marker, the padlock and the eye) at a UI scale. At 100%
-- `HierMetrics` function, line 730
-- `HierDrawEye` function, line 772: The eye (open when active, struck through when off) at the right edge of the row (x1 = its right end).
-- `HierDrawLock` function, line 783: The padlock left of the eye: amber when locked, a faint hint while the row is hovered, nothing otherwise.
-- `HierDrawDiag` function, line 795: The problems marker (editor/ProblemsPanel.cpp DrawMarker): an amber or red dot with a dark rim and a "!" centred at (cx, cy).
+- `HierarchyState` struct, line 148: What the panel keeps between frames (owned by the host, one per panel).
+- `HierarchyIntent` struct, line 162
+- `HierTail` function, line 188: After the name: the child count of a parent and an "(off)" marker.
+- `HierHeaderLabel` function, line 195: A combined scene's group title: the main scene's name with " (main)" (or "Main Scene"), else the source scene's name.
+- `HierSceneTitle` function, line 201: The strip above the list: the scene's name and the unsaved marker.
+- `HierSearchFooter` function, line 206: The line under the search results.
+- `HierWrapWords` function, line 220: 'text' broken into lines no wider than 'maxW' at the spaces (a word longer than that keeps its own line), measured by
+- `HierEyeTip` function, line 237
+- `HierLockTip` function, line 240
+- `HierDragLabel` function, line 246: The text that follows the pointer while rows are dragged.
+- `HierEllipsize` function, line 254: 'text' cut to fit in 'maxW' pixels with an ellipsis (UTF-8 safe), measured by 'width(const std::string&)'. Nothing is cut when
+- `HierRange` function, line 268: Shift+click: the objects listed from 'anchor' to 'clicked', both included, top to bottom. Empty when either is not listed
+- `HierClipRange` struct, line 283: Which rows of a list of 'rowCount' rows 'rowHeight' tall show when it is scrolled by 'scrollY' in a view 'viewHeight' tall:
+- `HierVisibleRange` function, line 287
+- `HierRevealScroll` function, line 303: The scroll position that shows row 'row': unchanged when it is already in view, else the row 'anchor' of the way down.
+- `HierDrawAppIcon` function, line 322: The app icons (HierIconHome and after) in an 'sz' square whose centre is (cx, cy), stroked and filled in 'ic'. Our own drawings:
+- `HierDrawIcon` function, line 562: The type icon in an 'sz' square whose top-left is (x, y). Written from the editor's HierKindIcon (the same shapes and colours).
+- `HierDrawPrefabMark` function, line 703: The prefab mark on the icon's corner (icon square at (x, y), 'sz' wide). Blue square: an instance's root; violet: a variant's;
+- `HierRowMetrics` struct, line 724: The sizes of a row's right-hand marks (component letters, the problems marker, the padlock and the eye) at a UI scale. At 100%
+- `HierMetrics` function, line 733
+- `HierDrawEye` function, line 775: The eye (open when active, struck through when off) at the right edge of the row (x1 = its right end).
+- `HierDrawLock` function, line 786: The padlock left of the eye: amber when locked, a faint hint while the row is hovered, nothing otherwise.
+- `HierDrawDiag` function, line 798: The problems marker (editor/ProblemsPanel.cpp DrawMarker): an amber or red dot with a dark rim and a "!" centred at (cx, cy).
 
 ## `shared/ImGuiDropdown.hpp`
 
@@ -903,12 +915,11 @@ Back to the [code index](../code_index.md). 92 headers, 1196 names.
 
 ## `shared/OkayUIAppKit.hpp`
 
-- `Rgb` function, line 19
-- `FollowDesignColours` function, line 26
-- `BeginFilled` function, line 37: A bare OkayUI window over (X, Y, W, H) filled with 'fill', with a line along its top edge when 'topLine'. Call UI::End() after,
-- `BeginDialog` function, line 48: A dialog box of about bw x bh over the app's rectangle (X, Y, W, H), which is dimmed; (bx, by) is where its content starts.
-- `TabStripResult` struct, line 62: What a click on a tab strip did: the tab clicked (-1 none), the tab to close (its x or a middle click; -1 none), the tab
-- `ParseProgramArgs` function, line 97: A window program's command line: words that do not start with '-' are paths, "--frames N" ends the program after N frames
+- `Rgb` function, line 20
+- `FollowDesignColours` function, line 27
+- `BeginFilled` function, line 38: A bare OkayUI window over (X, Y, W, H) filled with 'fill', with a line along its top edge when 'topLine'. Call UI::End() after,
+- `TabStripResult` struct, line 65: What a click on a tab strip did: the tab clicked (-1 none), the tab to close (its x or a middle click; -1 none), the tab
+- `ParseProgramArgs` function, line 100: A window program's command line: words that do not start with '-' are paths, "--frames N" ends the program after N frames
 
 ## `shared/OkayUIFrame.hpp`
 
@@ -1263,39 +1274,77 @@ Back to the [code index](../code_index.md). 92 headers, 1196 names.
 
 ## `shared/ScriptIdeApp.hpp`
 
-- `AppSettings` struct, line 33: What the Script Editor keeps between runs (one small JSON file, read with the engine's okay::json). Shared by the program and the
-- `CheckScript` function, line 67: The checks the Script Editor runs without the editor: the engine's own checker for the language (ValidateAll; Lua and
-- `TestRunResult` struct, line 73: Run > Run without a scene: the script on a throwaway object in a scene of its own (no physics), Start and three Update frames
-- `RunKind` enum, line 87: How Run (F5, the toolbar's Run button) runs a file.
-- `RunKindName` function, line 88
-- `DetectRunKind` function, line 92: What Auto means for a text: GameScript for every language but OkayScript, and for an OkayScript file that defines a game
-- `CompilerLookup` struct, line 96: Where the OkayScript compiler ('okayscript', 'okayscript.exe' on Windows) is: 'setting' when it names a file, else next to
-- `FindOkayScriptCompiler` function, line 97
-- `OutputPlace` struct, line 100: A file and line a line of output points at: the compiler's "path:line:col: error CODE: ..." and a panic's
-- `ParseOutputPlace` function, line 101
-- `SplitRunArguments` function, line 103: A program's argument text split as the Run page's field means it: at spaces, "double quotes" keep spaces together.
-- `DefaultWordsFor` function, line 107: The words the code is coloured with when the host gives none: the language's keywords and the engine's built-in names
-- `CompletionItem` struct, line 110: One suggestion of the completion list: what the list shows, what replaces the word before the caret, a short line beside it.
-- `DocumentSpec` struct, line 123: A document a host opens that is not simply a file on disk, or whose saving the host does: the editor's Script components
-- `DebugVar` struct, line 135: What the Debugger panel shows while a script is stopped (the host's debugger fills it: the editor from
-- `DebugFrameRow` struct, line 136
-- `DebugView` struct, line 137
-- `ApiEntry` struct, line 148: One function of the scripting API for Insert > API Command: its name, signature ("move(x, y)") and what it does.
-- `AppCommand` struct, line 151: A command of the command list (Ctrl+Shift+P) and Search Everywhere: its title, its keys as text ("" = none), what it does.
-- `RunOutputLine` struct, line 155: One line of the Output panel: 0 a line of ours ("Running ..."), 1 the program's standard output, 2 its standard error, 3 a
-- `RunRecord` struct, line 157: One finished (or running) Run: the Run page lists the recent ones, a click shows its output again.
-- `SceneScript` struct, line 167: One script of the host's scene (the editor: a Script component), listed in the tree's "Scene scripts" section.
-- `ScriptIdeApp` class, line 174
+- `AppSettings` struct, line 34: What the Script Editor keeps between runs (one small JSON file, read with the engine's okay::json). Shared by the program and the
+- `CheckScript` function, line 68: The checks the Script Editor runs without the editor: the engine's own checker for the language (ValidateAll; Lua and
+- `TestRunResult` struct, line 74: Run > Run without a scene: the script on a throwaway object in a scene of its own (no physics), Start and three Update frames
+- `DefaultWordsFor` function, line 87: The words the code is coloured with when the host gives none: the language's keywords and the engine's built-in names
+- `CompletionItem` struct, line 90: One suggestion of the completion list: what the list shows, what replaces the word before the caret, a short line beside it.
+- `DocumentSpec` struct, line 103: A document a host opens that is not simply a file on disk, or whose saving the host does: the editor's Script components
+- `DebugVar` struct, line 115: What the Debugger panel shows while a script is stopped (the host's debugger fills it: the editor from
+- `DebugFrameRow` struct, line 116
+- `DebugView` struct, line 117
+- `ApiEntry` struct, line 128: One function of the scripting API for Insert > API Command: its name, signature ("move(x, y)") and what it does.
+- `AppCommand` struct, line 131: A command of the command list (Ctrl+Shift+P) and Search Everywhere: its title, its keys as text ("" = none), what it does.
+- `RunOutputLine` struct, line 135: One line of the Output panel: 0 a line of ours ("Running ..."), 1 the program's standard output, 2 its standard error, 3 a
+- `RunRecord` struct, line 137: One finished (or running) Run: the Run page lists the recent ones, a click shows its output again.
+- `SceneScript` struct, line 147: One script of the host's scene (the editor: a Script component), listed in the tree's "Scene scripts" section.
+- `ScriptIdeApp` class, line 154
 
 ## `shared/ScriptIdeAppImpl.hpp`
 
-- `EngineLanguageOf` function, line 33
-- `FileText` function, line 43
-- `WriteText` function, line 58
-- `Fit` function, line 72
-- `TimeText` function, line 79
-- `Normal` function, line 86
-- `ScriptIdeApp` struct, line 97
+- `EngineLanguageOf` function, line 35
+- `FileText` function, line 45
+- `WriteText` function, line 60
+- `Fit` function, line 74
+- `TimeText` function, line 81
+- `Normal` function, line 88
+- `ScriptIdeApp` struct, line 99
+
+## `shared/ScriptIdeLanguageServer.hpp`
+
+- `Frame` function, line 28: One message as it goes over the pipe: "Content-Length: <bytes>\r\n\r\n" and the JSON.
+- `FrameReader` class, line 30: Cuts the bytes a server writes into whole messages (its headers read, the JSON of each message handed out in order).
+- `FileUri` function, line 42: A file's URI: file:///abs/path with every byte but letters, digits and "/-._~:" written as %XX ("C:\a b" -> file:///C:/a%20b).
+- `LineOf` function, line 44: Line 'line0' (0-based) of a text, without its line end ("" past the end).
+- `Utf16Units` function, line 46: UTF-16 code units of the first 'bytes' bytes of a UTF-8 line (the protocol's columns), and the bytes of the first 'units'.
+- `BytesOfUtf16` function, line 47
+- `DiagnosticsFrom` function, line 52: The diagnostics of a publishDiagnostics notification's params, for the text they were made for: 1-based lines, 1-based
+- `Completion` struct, line 55: One entry of a completion answer: its label, the short line beside it and what the list marks it as ('f' function, 'm'
+- `CompletionsFrom` function, line 56
+- `HoverTextFrom` function, line 58: A hover answer's text as plain lines (Markdown code fences taken off); "" for none.
+- `LanguageServerClient` class, line 62: The connection to one 'okayscript lsp'. Made and used on the window's thread; its worker thread does the waiting.
+
+## `shared/ScriptIdeRows.hpp`
+
+- `FixedRows` struct, line 13
+- `FitFixedRows` function, line 18: 'lineH': the text line's height; 'barH': the menu bar's height (a frame's height), whose text is centred in it.
+- `IdePx` function, line 34: A size written for 100%, at the UI scale 'scale', in whole pixels. At 1 (or a bad scale) it is 'px' itself, unrounded.
+- `IdeSizes` struct, line 41: The Script Editor's fixed sizes at a UI scale. Every default is the size at 100%.
+- `FitIdeSizes` function, line 59: 'codeFontSetting' is View > Larger / Smaller Code Text (10 to 32 px, kept at 100% in the settings file both hosts share).
+- `FindBarRows` struct, line 84: The find bar's rows (Edit > Find / Replace), for fields 'frameH' tall. At 100% in the standalone Script Editor: the fields 5 px down,
+- `FitFindBar` function, line 85
+- `DialogBox` struct, line 100: ---- UI round 12: the Script Editor's dialogs (New Script, Rename, Go to File, the file dialogs, the C# Quick Reference) -----------
+- `FitDialogBox` function, line 101
+- `NewScriptDialogHeight` function, line 119: The New Script dialog's height: 300 px at 100% (340 with the "Also attach it to" box), or what its rows need when they are taller:
+- `SimpleDialogHeight` function, line 135: UI round 13 (audit item 49): a plain dialog's height (the Visual Script editor's Save As, Comment name, "Save changes?"): a line of
+- `DialogListHeight` function, line 148: UI round 13 (audit item 49): how tall a dialog's list may be. It was the box's height 'bh' less 'below' (the room for the rows
+
+## `shared/ScriptIdeRunKinds.hpp`
+
+- `RunKind` enum, line 27: How Run (F5, the toolbar's Run button) runs a file, and so what kind of file it is.
+- `RunKindName` function, line 29
+- `RunKindHelp` function, line 31: One plain sentence on what a kind means, for the tooltips of the kind lists.
+- `DetectRunKind` function, line 37: What Auto means for a text: GameScript for every language but OkayScript. For OkayScript: a file whose first line of code is
+- `IsCompiledKind` function, line 39: The kinds the 'okayscript' compiler checks and builds (Program, Module): their errors come from its language server.
+- `ModuleNameOf` function, line 41: The module name of a file's 'module <name>' line ("" when it has none).
+- `CompiledStarter` function, line 44: The starter text of a new file: a game script is the language's own starter (not made here: TemplatesFor); a Program and a
+- `CompilerAction` enum, line 47: What the toolbar's Run button and Run > Build ask of the compiler for a file of a kind.
+- `RunVerb` function, line 54: What Run does to a file of this kind, in a word for the Run button: "Check" for a Module, "Run" otherwise.
+- `CompilerLookup` struct, line 59: Where the OkayScript compiler ('okayscript', 'okayscript.exe' on Windows) is: 'setting' when it names a file, else next to
+- `FindOkayScriptCompiler` function, line 60
+- `OutputPlace` struct, line 63: A file and line a line of output points at: the compiler's "path:line:col: error CODE: ..." and a panic's
+- `ParseOutputPlace` function, line 64
+- `SplitRunArguments` function, line 66: A program's argument text split as the Run page's field means it: at spaces, "double quotes" keep spaces together.
 
 ## `shared/SelfUpdate.hpp`
 
@@ -1441,25 +1490,25 @@ Back to the [code index](../code_index.md). 92 headers, 1196 names.
 
 ## `shared/UserReports.hpp`
 
-- `Target` enum, line 17
-- `TargetKey` function, line 19
-- `TargetLabel` function, line 32: What the person sees ("Report this ...").
-- `Reason` struct, line 43
-- `Reasons` function, line 45: The fixed list (the same keys as reports_reason_check in the SQL).
-- `ValidReason` function, line 53
-- `ValidStatus` function, line 60
-- `ValidTargetId` function, line 63: A target id: a uuid for a player, a positive number for everything else.
-- `Outcome` enum, line 89
-- `Classify` function, line 92: Classify the server's answer to a Build()'d insert (201 / 204 = accepted).
-- `Accepted` function, line 109
-- `Message` function, line 112: The sentence for a toast / the dialog. "Report sent" is only ever the Sent text.
-- `MessageFor` function, line 128: A Classify()'d answer in one step.
-- `AdminError` function, line 132: ---- Moderator side ---------------------------------------------------------
-- `Row` struct, line 142
-- `List` function, line 149: status "" = all. Most recent first.
-- `SetStatus` function, line 158
-- `ParseRows` function, line 171
-- `ReasonLabel` function, line 191: The reason key as words ("harassment" -> "Harassment or bullying").
+- `Target` enum, line 18
+- `TargetKey` function, line 20
+- `TargetLabel` function, line 33: What the person sees ("Report this ...").
+- `Reason` struct, line 44
+- `Reasons` function, line 46: The fixed list (the same keys as reports_reason_check in the SQL).
+- `ValidReason` function, line 54
+- `ValidStatus` function, line 61
+- `ValidTargetId` function, line 64: A target id: a uuid for a player, a positive number for everything else.
+- `Outcome` enum, line 90
+- `Classify` function, line 93: Classify the server's answer to a Build()'d insert (201 / 204 = accepted).
+- `Accepted` function, line 110
+- `Message` function, line 113: The sentence for a toast / the dialog. "Report sent" is only ever the Sent text.
+- `MessageFor` function, line 129: A Classify()'d answer in one step.
+- `AdminError` function, line 133: ---- Moderator side ---------------------------------------------------------
+- `Row` struct, line 143
+- `List` function, line 150: status "" = all. Most recent first.
+- `SetStatus` function, line 159
+- `ParseRows` function, line 172
+- `ReasonLabel` function, line 192: The reason key as words ("harassment" -> "Harassment or bullying").
 
 ## `shared/VisualScriptApp.hpp`
 

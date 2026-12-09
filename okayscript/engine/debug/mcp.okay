@@ -183,7 +183,7 @@ function RpcResult(js.Value id, own js.Value result) -> js.Value {
 function Parsed(string_view text) -> js.Value {
     js.Value v = js.Null()
     string err = string()
-    unsafe { bool ok = js.Parse(text.Data()[0..text.length], ref v, ref err) }
+    unsafe { bool _ok = js.Parse(text.Data()[0..text.length], ref v, ref err) }
     return v
 }
 // The value under `key` (a copy), or null when there is none.
@@ -344,10 +344,11 @@ function Prompts() -> List<PromptDef> {
     a.Push(Arg("description", "What the level should be: its layout, mood, gameplay.", true))
     a.Push(Arg("style", "A look to aim for (low poly, cartoon, realistic ...).", false))
     string t = string("Build a level in the open OkaySpace scene: {description}{style}\n\n")
-    t.Append("First read the scene (scene_hierarchy, or the okay://scene/hierarchy resource) and write a short numbered plan. Then build it with ")
-    t.Append("object_create, transform_set, component_add / component_set, material_create / material_assign, terrain_stroke and prefab_instantiate. ")
-    t.Append("Every edit is one undo step. Check your work with viewport_screenshot and scene_validate, fix what is wrong, and finish with a short ")
-    t.Append("summary of what you made.")
+    t.Append("First read the scene (world_objects) and write a short numbered plan with sizes in metres. Then build it in few calls: ")
+    t.Append("world_place for many things at once (kind, position, rotation, scale, color, onGround), terrain_stroke and world_scatter for land and ")
+    t.Append("plants, scene_environment for sky, fog and light, component_set for details. Every call is one undo step. Then check and look: ")
+    t.Append("world_check (world_fix settles floating and sunk things), viewport_screenshot with frame scene from side top and side corner. Fix what ")
+    t.Append("is wrong and look again until the check is clean and the pictures look right. Finish with a short summary of what you made.")
     v.Push(PromptDef { name = string("build_level"), title = string("Build a level from a description"),
         description = string("Plan and build a level in the open scene from a description, one undoable step at a time."), args = a, text = t })
     t = string("Run scene_validate on the open OkaySpace scene (or read okay://scene/problems). For each problem, find its cause with scene_find, ")
@@ -543,7 +544,7 @@ function PromptsGet(js.Value params, ref string rpcError, ref int rpcCode) -> js
         string value = string()
         if (gk >= 0) {
             ref var given = params.object.Get(gk as unsigned long).value
-            if (given.type == js.OBJECT) { bool got = js.GetText(given, a.name, ref value) }
+            if (given.type == js.OBJECT) { bool _got = js.GetText(given, a.name, ref value) }
         }
         if (a.required && value.Length() == 0) {
             rpcCode = INVALID_PARAMS
@@ -589,7 +590,7 @@ function DefaultInstructions() -> string {
 
 function Initialize(ref Server s, js.Value params) -> js.Value {
     string want = string()
-    bool got = js.GetText(params, "protocolVersion", ref want)
+    bool _got = js.GetText(params, "protocolVersion", ref want)
     s.version = string(Version(1))   // the version most clients speak today, for one we do not know
     for (unsigned long i = 0; i < VERSION_COUNT; i++) {
         if (want.AsStr() == Version(i)) { s.version = want.Copy() }
@@ -615,6 +616,12 @@ function Initialize(ref Server s, js.Value params) -> js.Value {
     js.Set(ref res, "capabilities", caps)
     js.Set(ref res, "serverInfo", info)
     string ins = if (s.opt.instructions.Length() == 0) DefaultInstructions() else s.opt.instructions.Copy()
+    // The units, shapes and build loop told to every client (the command table's world notes; none for a table that
+    // was given none).
+    if (s.opt.instructions.Length() == 0 && s.registry.worldNotes.Length() > 0) {
+        ins.Append("\n")
+        ins.Append(s.registry.worldNotes)
+    }
     js.Set(ref res, "instructions", js.Str(ins))
     return res
 }

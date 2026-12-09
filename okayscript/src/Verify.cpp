@@ -3,6 +3,7 @@
 // height, open try handlers, which stack slots are known to hold text). A state only ever loses text facts when paths
 // merge, so the work ends.
 #include "okayscript/Verify.hpp"
+#include "okayscript/Value.hpp"   // IntKind, RealKind
 #include "okayscript/Environment.hpp"
 #include <algorithm>
 #include <sstream>
@@ -163,7 +164,10 @@ private:
                 if (!Effect(pc, s, 0, 1, (in.a & 0x0F) == KString)) return false;
                 break;
             case Op::PushInt:
+            case Op::PushReal:
                 if (in.k < 0 || (std::size_t)in.k >= m_c.ints.size()) return FailAt(pc, Range("whole number", in.k, m_c.ints.size()));
+                if (in.op == Op::PushInt && (in.a < 0 || in.a > (int)IntKind::Lit)) return FailAt(pc, "the whole number's type is out of range");
+                if (in.op == Op::PushReal && (in.a < 0 || in.a > (int)RealKind::Lit)) return FailAt(pc, "the float's type is out of range");
                 if (!Effect(pc, s, 0, 1)) return false;
                 break;
             case Op::PushStr:

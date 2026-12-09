@@ -12,7 +12,7 @@ import okay.net
 function RoundTrip(net.Address here, net.Address there) -> bool throws net.NetError {
     net.UdpSocket a = try net.BindUdp(here)
     net.UdpSocket b = try net.BindUdp(there)
-    net.Address aAt = try a.LocalAddress()
+    net.Address _aAt = try a.LocalAddress()
     net.Address bAt = try b.LocalAddress()
     try a.SendTo("ping", bAt)
     string got = string("")

@@ -143,6 +143,16 @@ the next frame after `Generation()` moves).
 | `render_scale` | Render scale: 100 % / 85 % / 67 % / 50 % of the width and height, brought to full size by TAA | 67 % | 85 % | 100 % | 100 % |
 | `sharpening` | Sharpening after the upscale (adaptive; only below 100 %) | on | on | on | on |
 | `dynamic_resolution` | Hold the frame rate: Off / 30 / 60 / 120 fps (the render scale follows the frame time, 50-100 %) | Off | Off | Off | Off |
+| `soft_shadows` | Shadows soften with distance (PCSS: the edge widens with the gap to the caster and the light's size) | off | on | on | on |
+| `contact_shadows` | Small contact shadows (the sun's, screen-space; with Shading in corners: Detailed) | off | off | on | on |
+| `shadow_cache` | Reuse still shadows (a cascade or lamp face drawn again only when something in it moved) | on | on | on | on |
+| `ocean_waves` | Ocean waves on the graphics card (the FFT ocean in compute; off: its eight strongest short waves as Gerstner waves per pixel) | off | off | on | on |
+| `water_refraction` | Water bends what is under it (Snell's law; the Beer-Lambert fading stays either way) | on | on | on | on |
+| `water_reflections` | Reflections on water (screen-space, then the sky or a probe) | off | on | on | on |
+| `water_foam` | Foam on waves and shores | on | on | on | on |
+| `caustics` | Light patterns under water | off | off | on | on |
+| `underwater` | Underwater view (fading and colour under the surface, a clean waterline) | on | on | on | on |
+| `lens_flare` | Lens flare (ghosts and a halo of the brightest light, the sun's star while it shows; round 9, where the scene keeps it on: on in a new scene) | on | on | on | on |
 
 The camera effects' switches allow what the scene's post settings ask for: a scene with no motion blur or film grain
 (the default for a new scene; grain is an artistic choice) draws none at any level. Low smooths edges over time (TAA)
@@ -184,7 +194,7 @@ refuses any value but off with that reason, and `EffectiveRendererSwitch` gives 
 **Environment variables still win**, for tests and comparisons: `OKAY_ANTIALIAS`, `OKAY_SSR`, `OKAY_VOLUMETRIC_FOG`,
 `OKAY_AO`, `OKAY_RENDERER_CLUSTERS`, `OKAY_GPU_CULLING`, `OKAY_SHADOW_QUALITY`, `OKAY_RAYTRACING`, `OKAY_RAYTRACED_GI`,
 `OKAY_ATMOSPHERE`, `OKAY_CLOUDS`, `OKAY_AUTO_EXPOSURE`, `OKAY_PHYSICAL_BLOOM`, `OKAY_LUT`, `OKAY_BOKEH`,
-`OKAY_MOTION_BLUR`, `OKAY_FILM_GRAIN`, `OKAY_RENDER_SCALE`, `OKAY_SHARPEN`, `OKAY_DYNAMIC_RESOLUTION` (`EnvOverride` reads
+`OKAY_MOTION_BLUR`, `OKAY_FILM_GRAIN`, `OKAY_LENS_FLARE`, `OKAY_RENDER_SCALE`, `OKAY_SHARPEN`, `OKAY_DYNAMIC_RESOLUTION` (`EnvOverride` reads
 their text; `OKAY_TEXTURE_STREAM_MB` keeps its exact size, and the render scale's three keep their exact numbers: 0.6,
 a strength, a target in milliseconds, with the nearest choice shown). The
 editor shows "(set for this run)" on a switch one of them sets.

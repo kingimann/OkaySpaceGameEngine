@@ -1286,7 +1286,7 @@ int main() {
         const LabelledBarRow f = LayoutLabelledBar(std::nanf(""), std::nanf(""), -5.0f, std::nanf(""), std::nanf(""));
         CHECK(f.labelAbove && f.noteBelow && f.barW == 1.0f && f.barX == 0.0f && f.noteX == 0.0f);
     }
-    {   // UI round 18: the tab strip of the Script Editor and the Visual Script editor (shared/ScriptIdeRows.hpp, FitTabStrip)
+    {   // UI round 19: the tab strip of the Script Editor and the Visual Script editor (shared/ScriptIdeRows.hpp, FitTabStrip)
         using namespace okayscriptide;
         const float gap = 2.0f, minW = 96.0f, moreW = 60.0f;
         auto used = [&](const TabStripFit& f) { float t = 0.0f; for (int i = f.first; i < f.first + f.count; ++i) t += f.width[(std::size_t)i] + gap; return t; };
@@ -1339,7 +1339,7 @@ int main() {
             for (float w : f.width) CHECK(std::isfinite(w) && w >= 0.0f);
         }
     }
-    {   // UI round 18: the Script Editor's Run toolbar in a narrow row (FitRunToolbar)
+    {   // UI round 19: the Script Editor's Run toolbar in a narrow row (FitRunToolbar)
         using namespace okayscriptide;
         const IdeSizes one = FitIdeSizes(1.0f, 15.0f);
         const float words = 318.0f, prefix = 50.0f, preview = 115.0f, extra = 44.0f;   // "Run as: " + "Auto: Game script" + arrow and padding
@@ -1369,7 +1369,7 @@ int main() {
         const RunToolbarFit bad = FitRunToolbar(one, std::nanf(""), std::nanf(""), std::nanf(""), std::nanf(""), std::nanf(""), std::nanf(""));
         CHECK(!bad.show && bad.width == 0.0f);
     }
-    {   // UI round 18: a box beside the caret stays inside the app (PlaceCaretPopup): the completion list, quick fixes, signature help
+    {   // UI round 19: a box beside the caret stays inside the app (PlaceCaretPopup): the completion list, quick fixes, signature help
         using namespace okayscriptide;
         const float ax = 100.0f, ay = 50.0f, aw = 800.0f, ah = 600.0f, lineH = 20.0f;
         const CaretPopup mid = PlaceCaretPopup(300.0f, 200.0f, lineH, 220.0f, 180.0f, ax, ay, aw, ah);
@@ -1448,7 +1448,7 @@ int main() {
                                                   std::nanf(""), std::nanf(""), std::nanf(""), std::nanf(""), bad, std::nanf(""));
         CHECK(std::isfinite(badNote.x) && std::isfinite(badNote.y));
     }
-    {   // UI round 18: the mark for "more rows than shown" in the completion list and the pickers (FitMoreRowsMark)
+    {   // UI round 19: the mark for "more rows than shown" in the completion list and the pickers (FitMoreRowsMark)
         using namespace okayscriptide;
         CHECK(FitMoreRowsMark(0, 10, 10, 200.0f, 8.0f).len == 0.0f && FitMoreRowsMark(0, 10, 4, 200.0f, 8.0f).len == 0.0f);   // all shown
         const MoreRowsMark top = FitMoreRowsMark(0, 10, 40, 200.0f, 8.0f), end = FitMoreRowsMark(30, 10, 40, 200.0f, 8.0f);
@@ -1457,7 +1457,7 @@ int main() {
         CHECK(tiny.len == 8.0f && tiny.y0 > 0.0f && tiny.y0 + tiny.len <= 200.0f);
         CHECK(FitMoreRowsMark(0, 10, 40, std::nanf(""), 8.0f).len == 0.0f && FitMoreRowsMark(99, 10, 40, 200.0f, 8.0f).y0 == 150.0f);
     }
-    {   // UI round 19 (group 2): the Script Editor's bars and bottom panel (shared/ScriptIdeRows.hpp). The widths are the ones OkayUI
+    {   // UI round 20 (group 2): the Script Editor's bars and bottom panel (shared/ScriptIdeRows.hpp). The widths are the ones OkayUI
         // gives its controls, with 7.5 px a letter and an 18 px text line at 100%: a button is its text and 24 px, a small button its
         // text and 12, a check box its square (the line and 6), 8 px and its text.
         using namespace okayscriptide;
@@ -1509,7 +1509,7 @@ int main() {
             } else {            // 150%: two rows at 900 px; at 600 the options and Previous / Next each get a row
                 CHECK(linesAt(1400.0f) == 1 && linesAt(900.0f) == 2 && linesAt(600.0f) == 3);
             }
-            // A very narrow bar (review of batch 19): the field's width is never 0, which OkayUI reads as "to the right edge" (the
+            // A very narrow bar (review of batch 20): the field's width is never 0, which OkayUI reads as "to the right edge" (the
             // field was drawn across the pinned buttons under about 183 px at 100%). Beside the pinned buttons it keeps half its
             // least width; with less, it has the row under them and the options start on the row after.
             bool sawUnder = false, sawBeside = false;
@@ -1572,7 +1572,7 @@ int main() {
             }
             CHECK(FitFindFilesRow(1400.0f, gap, labelW, 160.0f * sc, 360.0f * sc, searchW, longW, shortW).lines == 1);
             CHECK(FitFindFilesRow(600.0f - 16.0f * sc, gap, labelW, 160.0f * sc, 360.0f * sc, searchW, longW, shortW).lines == 2);
-            // a very narrow panel (review of batch 19): the field's width is never 0; with under half its least width between the
+            // a very narrow panel (review of batch 20): the field's width is never 0; with under half its least width between the
             // label and Search, the field and Search go under the label
             bool filesUnder = false;
             for (float rowW = 40.0f; rowW <= 600.0f; rowW += 10.0f) {
@@ -1663,7 +1663,7 @@ int main() {
         CHECK(huge.size() <= 910 && huge.compare(huge.size() - 3, 3, "...") == 0);   // a tooltip holds 1 KB
         CHECK(TipLines("a\nb", 90) == "a\nb");
     }
-    {   // UI round 18: a shortened label never ends in half a character (okaypanels::HierEllipsize, which the Script Editor's Fit now
+    {   // UI round 19: a shortened label never ends in half a character (okaypanels::HierEllipsize, which the Script Editor's Fit now
         // uses with "..."; it cut one byte at a time). One pixel a byte here, so the cut is easy to see.
         auto w1 = [](const std::string& t) { return (float)t.size(); };
         auto validUtf8 = [](const std::string& t) {
@@ -1700,7 +1700,7 @@ int main() {
         CHECK(okaypanels::HierEllipsize("abcdefghijklmnopqrstuvwxyz", 15.0f, w1) == "abcdefghijkl\xE2\x80\xA6");   // the default "…" is unchanged
         CHECK(okaypanels::HierEllipsize("abcdefghijklmnopqrstuvwxyz", 8.0f, w1).size() == 26);                       // and so is "under 12 px: not cut"
     }
-    {   // UI round 20 (the owner's "fix the UI for my visual script and script editor", group 3): the Script Editor's sidebar pages and
+    {   // UI round 21 (the owner's "fix the UI for my visual script and script editor", group 3): the Script Editor's sidebar pages and
         // dialog boxes (shared/ScriptIdeRows.hpp)
         using namespace okayscriptide;
         // ---- New Script / New Program / New Module: a field and its label stay inside the box ----

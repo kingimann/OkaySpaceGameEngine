@@ -474,7 +474,7 @@ public:
     void SetRunKind(const std::string& key, RunKind kind);
     /// The compiler Run would use now and the places it looked (FindOkayScriptCompiler with the settings and Config::exeFolder).
     CompilerLookup Compiler() const;
-    /// The sidebar's Run page is one area that scrolls (UI round 20): how far it could be scrolled when it was last drawn, in
+    /// The sidebar's Run page is one area that scrolls (UI round 21): how far it could be scrolled when it was last drawn, in
     /// pixels (0 when all of it showed, or it has not been drawn). For tests: its last rows can be reached in a short window.
     float RunPageScrollMax() const;
     /// What checks compiled OkayScript (programs and modules) now, in a plain line: "" while no such file is open or

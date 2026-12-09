@@ -4,6 +4,7 @@
 // is the launcher's own code: okay::Forums (forum_sections, forum_threads, forum_posts, forum_votes, forum_section_members;
 // docs/sql/social.sql, forum_sections.sql, forum_edits.sql). Moved out of Social.cpp (the forums part) and extended; this file only carries their
 // answers across and keeps the people you blocked out of every list. Our own code.
+#include <cstdint>
 #include "AccountState.hpp"
 
 #include <algorithm>
@@ -46,7 +47,7 @@ bool Mine(okay_account* a, const std::string& authorId, const std::string& autho
 
 okay::ForumThread* ThreadById(okay_account* a, long long id) {
     for (okay::ForumThread& t : a->forumThreads)
-        if (t.id == (long)id) return &t;
+        if (t.id == (std::int64_t)id) return &t;
     return nullptr;
 }
 
@@ -79,11 +80,11 @@ int okay_account_forums_refresh(okay_account* a) {
         const okay::capi::ReadWatch watch(a);
         std::vector<okay::ForumThread> threads = f.Threads();
         if (watch.Failed()) return watch.Error();   // the sections and threads read before stay
-        std::map<long, long> latest;
-        const std::map<long, int> replies = f.CommentCounts(&latest);
-        const std::map<long, long> scores = f.Scores("thread");
-        const std::map<long, int> mine = f.MyVotes("thread");
-        const std::set<long> edited = f.Edited();
+        std::map<std::int64_t, std::int64_t> latest;
+        const std::map<std::int64_t, int> replies = f.CommentCounts(&latest);
+        const std::map<std::int64_t, std::int64_t> scores = f.Scores("thread");
+        const std::map<std::int64_t, int> mine = f.MyVotes("thread");
+        const std::set<std::int64_t> edited = f.Edited();
         const bool staff = a->svc->IsLoggedIn() && f.AmStaff();
         a->forumStaff = staff;
         a->forumThreads.clear();
@@ -142,7 +143,7 @@ int okay_account_forum_threads_in(okay_account* a, int64_t section) {
     if (!a) return 0;
     a->threadView.clear();
     for (const auto& t : a->forumThreads)
-        if (section == OKAY_FORUM_ALL_SECTIONS || t.sectionId == (long)section) a->threadView.push_back(t);
+        if (section == OKAY_FORUM_ALL_SECTIONS || t.sectionId == (std::int64_t)section) a->threadView.push_back(t);
     // pinned first, then the newest
     std::stable_sort(a->threadView.begin(), a->threadView.end(), [](const okay::ForumThread& x, const okay::ForumThread& y) {
         if (x.pinned != y.pinned) return x.pinned;
@@ -171,13 +172,13 @@ int okay_account_forum_posts_refresh(okay_account* a, int64_t thread) {
         ReadBlocks(a);
         okay::Forums f(*a->svc);
         const okay::capi::ReadWatch watch(a);
-        const std::vector<okay::ForumPost> posts = f.Posts((long)thread);
+        const std::vector<okay::ForumPost> posts = f.Posts((std::int64_t)thread);
         if (watch.Failed()) return watch.Error();   // the posts read before stay
         a->openThread = thread;
         a->forumPosts.clear();
-        const std::map<long, long> scores = posts.empty() ? std::map<long, long>{} : f.Scores("post");
-        const std::map<long, int> mine = posts.empty() ? std::map<long, int>{} : f.MyVotes("post");
-        const std::set<long> edited = posts.empty() ? std::set<long>{} : f.Edited((long)thread);
+        const std::map<std::int64_t, std::int64_t> scores = posts.empty() ? std::map<std::int64_t, std::int64_t>{} : f.Scores("post");
+        const std::map<std::int64_t, int> mine = posts.empty() ? std::map<std::int64_t, int>{} : f.MyVotes("post");
+        const std::set<std::int64_t> edited = posts.empty() ? std::set<std::int64_t>{} : f.Edited((std::int64_t)thread);
         for (okay::ForumPost p : posts) {
             if (BlockedName(a, p.author) || (!p.authorId.empty() && a->blocked.count(p.authorId))) continue;
             const auto sc = scores.find(p.id);
@@ -206,7 +207,7 @@ int okay_account_forum_start_thread(okay_account* a, int64_t section, const char
     return Guard([&] {
         if (!a) return Fail(OKAY_ERR_ARGUMENT, "null account");
         std::string err;
-        if (!okay::Forums(*a->svc).StartThread(title ? title : "", body ? body : "", "", &err, (long)section))
+        if (!okay::Forums(*a->svc).StartThread(title ? title : "", body ? body : "", "", &err, (std::int64_t)section))
             return a->Say(a->svc->IsLoggedIn() ? OKAY_ERR : OKAY_ERR_REFUSED, err.empty() ? "The post could not be made." : err);
         okay_account_forums_refresh(a);
         return a->Say(OKAY_OK, "Posted.");
@@ -217,7 +218,7 @@ int okay_account_forum_reply(okay_account* a, int64_t thread, const char* body) 
     return Guard([&] {
         if (!a) return Fail(OKAY_ERR_ARGUMENT, "null account");
         std::string err;
-        if (!okay::Forums(*a->svc).Reply((long)thread, body ? body : "", &err))
+        if (!okay::Forums(*a->svc).Reply((std::int64_t)thread, body ? body : "", &err))
             return a->Say(a->svc->IsLoggedIn() ? OKAY_ERR : OKAY_ERR_REFUSED, err.empty() ? "The reply could not be posted." : err);
         okay_account_forum_posts_refresh(a, thread);
         if (okay::ForumThread* t = ThreadById(a, thread)) {
@@ -234,10 +235,10 @@ int okay_account_forum_vote(okay_account* a, int64_t thread, int64_t post, int v
         if (!a->svc->IsLoggedIn()) return a->Say(OKAY_ERR_REFUSED, "Sign in to vote.");
         value = value > 0 ? 1 : value < 0 ? -1 : 0;
         const bool onPost = post > 0;
-        const long id = (long)(onPost ? post : thread);
+        const std::int64_t id = (std::int64_t)(onPost ? post : thread);
         if (!okay::Forums(*a->svc).Vote(onPost ? "post" : "thread", id, value))
             return a->Say(OKAY_ERR, "The vote did not go through. Check the connection and try again.");
-        auto apply = [&](long& score, int& mine) { score += value - mine; mine = value; };
+        auto apply = [&](std::int64_t& score, int& mine) { score += value - mine; mine = value; };
         if (onPost) {
             for (okay::ForumPost& p : a->forumPosts)
                 if (p.id == id) apply(p.score, p.myVote);
@@ -256,7 +257,7 @@ int okay_account_forum_join(okay_account* a, int64_t section, int join) {
         if (!a->svc->IsLoggedIn()) return a->Say(OKAY_ERR_REFUSED, "Sign in to join a section.");
         if (section <= 0) return a->Say(OKAY_ERR_ARGUMENT, "Everyone is in General.");
         okay::Forums f(*a->svc);
-        if (!(join ? f.Join((long)section) : f.Leave((long)section)))
+        if (!(join ? f.Join((std::int64_t)section) : f.Leave((std::int64_t)section)))
             return a->Say(OKAY_ERR, join ? "You could not join it (the moderators may have stopped you posting there)."
                                          : "You could not leave it. Check the connection and try again.");
         for (SectionRow& s : a->sections)
@@ -277,7 +278,7 @@ int okay_account_forum_edit_thread(okay_account* a, int64_t thread, const char* 
         if (!a->svc->IsLoggedIn()) return a->Say(OKAY_ERR_REFUSED, "Sign in first.");
         std::string err;
         const std::string t = title ? title : "", b = body ? body : "";
-        const okay::Forums::Change c = okay::Forums(*a->svc).EditThread((long)thread, t, b, &err);
+        const okay::Forums::Change c = okay::Forums(*a->svc).EditThread((std::int64_t)thread, t, b, &err);
         if (!err.empty()) return a->Say(OKAY_ERR_ARGUMENT, err);
         const int r = SayChange(a, c, "Saved.", "The server did not let you change it (only your own posts can be edited, "
                                                 "and the server needs its forum update for that).");
@@ -293,13 +294,13 @@ int okay_account_forum_edit_post(okay_account* a, int64_t post, const char* body
         if (!a->svc->IsLoggedIn()) return a->Say(OKAY_ERR_REFUSED, "Sign in first.");
         std::string err;
         const std::string b = body ? body : "";
-        const okay::Forums::Change c = okay::Forums(*a->svc).EditPost((long)post, b, &err);
+        const okay::Forums::Change c = okay::Forums(*a->svc).EditPost((std::int64_t)post, b, &err);
         if (!err.empty()) return a->Say(OKAY_ERR_ARGUMENT, err);
         const int r = SayChange(a, c, "Saved.", "The server did not let you change it (only your own replies can be edited, "
                                                 "and the server needs its forum update for that).");
         if (r == OKAY_OK)
             for (okay::ForumPost& p : a->forumPosts)
-                if (p.id == (long)post) { p.body = b; p.edited = true; }
+                if (p.id == (std::int64_t)post) { p.body = b; p.edited = true; }
         return r;
     });
 }
@@ -308,16 +309,16 @@ int okay_account_forum_remove_thread(okay_account* a, int64_t thread) {
     return Guard([&] {
         if (!a) return Fail(OKAY_ERR_ARGUMENT, "null account");
         if (!a->svc->IsLoggedIn()) return a->Say(OKAY_ERR_REFUSED, "Sign in first.");
-        const int r = SayChange(a, okay::Forums(*a->svc).RemoveThread((long)thread), "Post removed.",
+        const int r = SayChange(a, okay::Forums(*a->svc).RemoveThread((std::int64_t)thread), "Post removed.",
                                 "The server did not remove it (only its author and the section's moderators can).");
         if (r == OKAY_OK) {
             const okay::ForumThread* t = ThreadById(a, thread);
             const long long sec = t ? t->sectionId : -2;
             a->forumThreads.erase(std::remove_if(a->forumThreads.begin(), a->forumThreads.end(),
-                                                 [&](const okay::ForumThread& x) { return x.id == (long)thread; }),
+                                                 [&](const okay::ForumThread& x) { return x.id == (std::int64_t)thread; }),
                                   a->forumThreads.end());
             a->threadView.erase(std::remove_if(a->threadView.begin(), a->threadView.end(),
-                                               [&](const okay::ForumThread& x) { return x.id == (long)thread; }),
+                                               [&](const okay::ForumThread& x) { return x.id == (std::int64_t)thread; }),
                                 a->threadView.end());
             for (SectionRow& s : a->sections)
                 if (s.id == sec && s.threads > 0) --s.threads;
@@ -330,11 +331,11 @@ int okay_account_forum_remove_post(okay_account* a, int64_t post) {
     return Guard([&] {
         if (!a) return Fail(OKAY_ERR_ARGUMENT, "null account");
         if (!a->svc->IsLoggedIn()) return a->Say(OKAY_ERR_REFUSED, "Sign in first.");
-        const int r = SayChange(a, okay::Forums(*a->svc).RemovePost((long)post), "Reply removed.",
+        const int r = SayChange(a, okay::Forums(*a->svc).RemovePost((std::int64_t)post), "Reply removed.",
                                 "The server did not remove it (only its author and the section's moderators can).");
         if (r == OKAY_OK) {
             a->forumPosts.erase(std::remove_if(a->forumPosts.begin(), a->forumPosts.end(),
-                                               [&](const okay::ForumPost& p) { return p.id == (long)post; }),
+                                               [&](const okay::ForumPost& p) { return p.id == (std::int64_t)post; }),
                                 a->forumPosts.end());
             if (okay::ForumThread* t = ThreadById(a, a->openThread)) t->comments = (int)a->forumPosts.size();
         }
@@ -348,13 +349,13 @@ static int SetFlag(okay_account* a, int64_t thread, const char* flag, int on) {
         if (!a->svc->IsLoggedIn()) return a->Say(OKAY_ERR_REFUSED, "Sign in first.");
         const bool pin = std::string(flag) == "pinned";
         const std::string done = pin ? (on ? "Pinned." : "Unpinned.") : (on ? "Locked: no new replies." : "Unlocked.");
-        const int r = SayChange(a, okay::Forums(*a->svc).SetThreadFlag((long)thread, flag, on != 0), done,
+        const int r = SayChange(a, okay::Forums(*a->svc).SetThreadFlag((std::int64_t)thread, flag, on != 0), done,
                                 "Only the section's moderators can do that.");
         if (r == OKAY_OK) {
             auto set = [&](okay::ForumThread& t) { (pin ? t.pinned : t.locked) = on != 0; };
             if (okay::ForumThread* t = ThreadById(a, thread)) set(*t);
             for (okay::ForumThread& t : a->threadView)
-                if (t.id == (long)thread) set(t);
+                if (t.id == (std::int64_t)thread) set(t);
         }
         return r;
     });

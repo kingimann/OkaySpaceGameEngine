@@ -363,7 +363,7 @@ void ScriptIdeApp::Impl::drawOutputPanel(float X, float Y, float W, float H, boo
         else if (r->stopped) head += "  stopped";
         else if (r->kind != RunKind::GameScript) head += "  exit code " + std::to_string(r->exitCode);
     }
-    // UI round 19: the head line has the room its three buttons leave (measured; it kept a fixed 260 px for them whatever the scale).
+    // UI round 20: the head line has the room its three buttons leave (measured; it kept a fixed 260 px for them whatever the scale).
     const float gap = px(8.0f), buttonsW = smallButtonW("Run (F5)") + smallButtonW("Stop") + smallButtonW("Clear") + gap * 3.0f;
     const std::string headShown = Fit(head, std::max(px(60.0f), W - px(16.0f) - buttonsW));
     UI::TextUnformatted(headShown.c_str());
@@ -386,7 +386,7 @@ void ScriptIdeApp::Impl::drawOutputPanel(float X, float Y, float W, float H, boo
         if (!r) UI::TextDisabled("Nothing has run yet. Press Run (F5) or the Run button at the top right.");
         int pick = -1;
         if (r) {
-            // UI round 19: the lines are a log, each a text line and 2 px (they took a field's height and the full item spacing,
+            // UI round 20: the lines are a log, each a text line and 2 px (they took a field's height and the full item spacing,
             // about 39 px, so the panel showed three lines of a program's output). A line longer than the list is cut at its edge
             // and shows whole in a tooltip.
             const auto& dl = UI::GetWindowDrawList();
@@ -427,7 +427,7 @@ void ScriptIdeApp::Impl::drawOutputPanel(float X, float Y, float W, float H, boo
     UI::EndChild();
 }
 
-// UI round 20: the sidebar's Run page. It was drawn straight into the sidebar: with its four fields the compiler's "Found" line and
+// UI round 21: the sidebar's Run page. It was drawn straight into the sidebar: with its four fields the compiler's "Found" line and
 // the whole Recent runs list were under the bottom of a 560 px window and could not be reached; Build was drawn after Run and Stop
 // on one line and fell outside the page; "Game script: frames to ru" and "Auto (Program he" were cut with no tooltip. Now the page
 // is one area that scrolls; the buttons wrap (okayscriptide::FitFlow); the labels are short, with the explanation under the

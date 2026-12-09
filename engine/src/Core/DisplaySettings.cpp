@@ -54,11 +54,15 @@ const DisplayResolution kStandard[] = {
 // stays off unless the scene sets it); depth of field and motion blur from Medium; Low draws at 67 % with sharpening,
 // Medium at 85 %; dynamic resolution only when the player turns it on. Low smooths edges over time (TAA): TAA is what
 // brings its 67 % picture back to full size (with the quick edge smoothing the render scale would do nothing).
+// Shadows: soft shadows (widening with the gap to the caster) from Medium, contact shadows from High (they need the detailed
+// corner shading, which starts there), the shadow cache at every level (the same picture, less drawing).
+// The water: the FFT ocean and the caustics from High (Gerstner waves per pixel below), its screen-space reflections from
+// Medium, refraction, foam and the underwater view at every level. The lens flare (round 9) at every level.
 const QualityPreset kPresets[DisplaySettings::kQualityLevels] = {
-    {"Low",    false, false, false, false, false, 1024,  40.0f, 1, 1.0f, {3, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 1, 1, 0, 0, 1, 2, 1, 0}},
-    {"Medium", true,  false, false, false, true,  2048,  80.0f, 3, 2.5f, {3, 0, 0, 1, 1, 1, 2, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0}},
-    {"High",   true,  true,  true,  true,  true,  4096, 120.0f, 4, 3.0f, {3, 1, 1, 2, 1, 1, 3, 1, 0, 0, 0, 1, 1, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0}},
-    {"Ultra",  true,  true,  true,  true,  true,  4096, 200.0f, 4, 3.0f, {3, 1, 1, 2, 1, 1, 4, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0}},
+    {"Low",    false, false, false, false, false, 1024,  40.0f, 1, 1.0f, {3, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 1, 1, 0, 0, 1, 2, 1, 0, 0, 0, 1, 0, 1, 0, 1, 0, 1, 1}},
+    {"Medium", true,  false, false, false, true,  2048,  80.0f, 3, 2.5f, {3, 0, 0, 1, 1, 1, 2, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 1, 0, 1, 1, 1, 0, 1, 1}},
+    {"High",   true,  true,  true,  true,  true,  4096, 120.0f, 4, 3.0f, {3, 1, 1, 2, 1, 1, 3, 1, 0, 0, 0, 1, 1, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1}},
+    {"Ultra",  true,  true,  true,  true,  true,  4096, 200.0f, 4, 3.0f, {3, 1, 1, 2, 1, 1, 4, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1}},
 };
 
 // OkayRenderer's switches: their keys, labels (what they do, in plain words) and the accurate names for the tooltips.
@@ -144,6 +148,42 @@ const RendererSwitchInfo kSwitches[kRendererSwitches] = {
     {"dynamic_resolution", 4, "Hold the frame rate",
      "Dynamic resolution: the render scale follows the frame time, between 50 % and 100 %, to keep this frame rate. "
      "Replaces the Render scale while on. Only with Smooth edges: Over time.", kDynamicChoices, "OKAY_DYNAMIC_RESOLUTION"},
+    {"soft_shadows", 2, "Shadows soften with distance",
+     "Percentage-closer soft shadows (PCSS): a blocker search in the shadow map finds how far the caster is, and the edge "
+     "widens with that gap and the light's size (the sun's disc, a lamp's radius, both from its Soft Edges). Off: the same "
+     "soft edge everywhere.", nullptr, "OKAY_SOFT_SHADOWS"},
+    {"contact_shadows", 2, "Small contact shadows",
+     "Screen-space contact shadows: a short ray toward the sun through the depth picture darkens small gaps and contacts "
+     "the shadow map is too coarse for. Works with Shading in corners: Detailed (it rides on that pass).", nullptr,
+     "OKAY_CONTACT_SHADOWS"},
+    {"shadow_cache", 2, "Reuse still shadows",
+     "Shadow caching: a sun cascade or a lamp's shadow face is drawn again only when something in it moved or the cascade "
+     "itself moved; otherwise last frame's shadow map is kept. The picture is the same either way.", nullptr,
+     "OKAY_SHADOW_CACHE"},
+    {"ocean_waves", 2, "Ocean waves on the graphics card",
+     "How the short waves of an ocean from a wind spectrum are drawn. On: thousands of waves summed by a fast "
+     "Fourier transform (FFT) on the graphics card every frame (needs compute shaders). Off: its eight strongest "
+     "short waves added per pixel (Gerstner waves). The big swell and floating things are the same either way.",
+     nullptr, "OKAY_OCEAN_FFT"},
+    {"water_refraction", 2, "Water bends what is under it",
+     "Refraction: the picture under the water is bent by its waves (Snell's law). Off: seen straight through. The light "
+     "fading with depth (Beer-Lambert absorption) stays either way.", nullptr, "OKAY_WATER_REFRACTION"},
+    {"water_reflections", 2, "Reflections on water",
+     "Screen-space reflections on the water: it mirrors what is on the screen, then the sky or a reflection probe. Off: the "
+     "sky or the probe only.", nullptr, "OKAY_WATER_SSR"},
+    {"water_foam", 2, "Foam on waves and shores",
+     "White foam where waves bunch up and break (where the surface's Jacobian drops) and where the water is shallow at "
+     "the shore.", nullptr, "OKAY_WATER_FOAM"},
+    {"caustics", 2, "Light patterns under water",
+     "Caustics: the moving net of bright sunlight on the bottom under waves, worked out from the waves' normals.",
+     nullptr, "OKAY_CAUSTICS"},
+    {"underwater", 2, "Underwater view",
+     "Under the surface: the light fades with distance through the water and takes its colour, with a clean line where "
+     "the camera crosses the surface. Used where the water turns its underwater look on.", nullptr, "OKAY_UNDERWATER"},
+    {"lens_flare", 2, "Lens flare",
+     "Lens flare: faint coloured copies and a ring of the brightest light, reflected inside the camera's lens, and a star of "
+     "rays around the sun while it is in view and not hidden. Used where the scene keeps it on (on in a new scene).",
+     nullptr, "OKAY_LENS_FLARE"},
 };
 
 int  g_switch[kRendererSwitches] = {};
@@ -165,7 +205,7 @@ int ClampSwitch(int i, int v) { return std::clamp(v, 0, kSwitches[i].values - 1)
 
 // The renderer as it ships, while nobody chose a level: every feature on (rule 17), the shadows and textures at High,
 // each camera effect as the scene sets it, full render scale, no dynamic resolution.
-const int kShipped[kRendererSwitches] = {3, 1, 1, 2, 1, 1, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0};
+const int kShipped[kRendererSwitches] = {3, 1, 1, 2, 1, 1, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1};
 
 // Shadow quality levels: off, then texels per cascade, reach, cascades and softness.
 struct ShadowLevel { int resolution; float distance; int cascades; float softness; };

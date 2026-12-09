@@ -1,0 +1,2 @@
+long class = 1
+print(class)

@@ -15,6 +15,7 @@
 #include "okay/Scene/GameObject.hpp"
 #include "okay/Scene/Scene.hpp"
 #include "okay/Scene/Transform.hpp"
+#include "okay/Scene/WorldBuild.hpp"   // Scatter: the engine's one scatter (also world.scatter)
 #include "imgui.h"
 #include "EditorWidgets.hpp"   // oked::UiPx
 #include <algorithm>
@@ -545,25 +546,19 @@ void AddTerrainLayer(EditorState& ed, Terrain& t) {
     t.AddLayer(n); s_layer = (int)t.layers.size() - 1; t.Apply(); ed.dirty = true;
 }
 void SetLayerPaint(EditorState& ed) { if (s_layerPaint) { s_foliage = false; s_measure = false; TerrainSculptRef() = false; ed.view3D = true; } }
-Foliage* ScatterLayerFor(EditorState& ed, Terrain& t, bool create) {   // the Foliage layer of this prop under the terrain, made when missing
-    const std::string nm = std::string("Scatter ") + kProps[s_scatterProp];
-    for (Transform* ch : t.transform->Children())
-        if (ch && ch->gameObject && ch->gameObject->name == nm) if (auto* f = ch->gameObject->GetComponent<Foliage>()) return f;
-    if (!create) return nullptr;
-    GameObject* g = ed.scene().CreateGameObject(nm);
-    g->transform->SetParent(t.transform, false);
-    auto* f = g->AddComponent<Foliage>();
-    f->mesh = kProps[s_scatterProp];
-    return f;
-}
 void ScatterProps(EditorState& ed, Terrain& t) {
+    if (!t.gameObject) return;
     ed.PushUndo("Scatter Props");
-    Foliage* f = ScatterLayerFor(ed, t, true);
-    f->minScale = s_scatterMinScale; f->maxScale = s_scatterMaxScale; f->maxSlope = s_scatterSlope;
-    f->minHeight = s_scatterMinH; f->maxHeight = s_scatterMaxH;
-    const int n = f->ScatterOnTerrain(t, s_scatterCount, (unsigned)(ImGui::GetTime() * 1000.0) + 7u);
-    f->EnsureBuilt();
-    ConsoleLog("Scattered " + std::to_string(n) + " " + kProps[s_scatterProp] + "(s) into the layer '" + f->gameObject->name + "' (paint more with its brush)");
+    // The engine's own scatter (okay/Scene/WorldBuild.hpp): the same call world.scatter and a script make.
+    okay::world::ScatterOptions o;
+    o.mesh = kProps[s_scatterProp];
+    o.count = s_scatterCount;
+    o.minScale = s_scatterMinScale; o.maxScale = s_scatterMaxScale; o.maxSlope = s_scatterSlope;
+    o.minHeight = s_scatterMinH; o.maxHeight = s_scatterMaxH;
+    o.seed = (unsigned)(ImGui::GetTime() * 1000.0) + 7u;
+    const okay::world::ScatterResult res = okay::world::Scatter(ed.scene(), *t.gameObject, o);
+    if (!res.layer) { ConsoleLog("Scatter: " + res.error); return; }
+    ConsoleLog("Scattered " + std::to_string(res.planted) + " " + kProps[s_scatterProp] + "(s) into the layer '" + res.layer->name + "' (paint more with its brush)");
     ed.dirty = true;
 }
 void ClearScattered(EditorState& ed) {

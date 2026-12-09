@@ -1,7 +1,7 @@
 # Compiler Commands and Options
 
 This page lists every command and option of the `okayscript` program: the native compiler's `build`, `check`, `run`,
-`fmt`, `profile`, `debug` and `lsp`, the script VM's `script` and its options (`--compile`, the limits). It gives the exit codes, the
+`fmt`, `test`, `doc`, `profile`, `debug` and `lsp`, the script VM's `script` and its options (`--compile`, the limits). It gives the exit codes, the
 one environment variable, the default output names, and how the VS Code extension calls the compiler. Every option
 below was run with the compiler built from this repository on 2026-12-04; outputs shown are copied from those runs.
 
@@ -14,15 +14,18 @@ below was run with the compiler built from this repository on 2026-12-04; output
 - [okayscript run](#okayscript-run)
 - [Program files and module files](#program-files-and-module-files)
 - [Targets: --target](#targets---target)
-- [Debug and release builds: --release, --no-opt](#debug-and-release-builds---release---no-opt)
+- [Debug and release builds: --release, -O, --no-opt](#debug-and-release-builds---release--o---no-opt)
 - [Looking inside: --ir, --asm, --map](#looking-inside---ir---asm---map)
 - [Objects for C and C++: --emit obj](#objects-for-c-and-c---emit-obj)
 - [Test-only option: --windows-stand-ins](#test-only-option---windows-stand-ins)
 - [How mistakes are reported](#how-mistakes-are-reported)
+- [Warnings: --warnings-as-errors, --no-warnings](#warnings---warnings-as-errors---no-warnings)
 - [Exit codes](#exit-codes)
 - [Imports and where files are found](#imports-and-where-files-are-found)
 - [Environment variables](#environment-variables)
 - [okayscript fmt](#okayscript-fmt)
+- [okayscript test](#okayscript-test)
+- [okayscript doc](#okayscript-doc)
 - [Debugging with gdb](#debugging-with-gdb)
 - [Debugging on Windows: the PDB](#debugging-on-windows-the-pdb)
 - [okayscript debug](#okayscript-debug)
@@ -107,8 +110,9 @@ is the benchmark check's instruction counter ([Performance and Benchmarks](Perfo
 ## okayscript build
 
 ```text
-okayscript build <file.okay> [-o <executable>] [--target <t>] [--map <file>] [--ir] [--asm] [--no-opt] [--release]
+okayscript build <file.okay> [-o <executable>] [--target <t>] [--map <file>] [--ir] [--asm] [--no-opt] [-O] [--release]
                              [--emit exe|obj|runtime] [--shared-runtime] [--panic-hook]
+                             [--warnings-as-errors] [--no-warnings]
 ```
 
 Compiles one module file and everything it imports into one executable. The program file names only itself; the
@@ -119,7 +123,8 @@ other files are found through `import` ("one source file at a time" is a usage e
 | `-o <file>` | the output file | the input name without `.okay`; `.exe` added for windows-x64; `.o` for `--emit obj` |
 | `--target <t>` | `linux-x64`, `linux-arm64` or `windows-x64` | the machine the compiler runs on (`windows-x64` for `okayscript.exe`, `linux-x64` everywhere else, also on ARM64 Linux) |
 | `--release` | integer overflow wraps (two's complement) instead of panicking; the optimizer also inlines and moves loop-invariant code | off (a debug build) |
-| `--no-opt` | skip the optimizer (every pass) | off |
+| `-O` (also `--optimize`) | the full optimizer (inlining, loop-invariant code motion), as `--release`, but integer overflow still panics: a debug build's checks with release speed elsewhere | off |
+| `--no-opt` | skip the optimizer (every pass); wins over `-O` and `--release`'s optimizing | off |
 | `--ir` | print the program's IR (after optimization) on standard output | off |
 | `--asm` | print the x86-64 code as a listing on standard output (linux-x64 only; prints nothing for other targets) | off |
 | `--map <file>` | write a link map: every function and data symbol and the module it came from | none |
@@ -154,11 +159,12 @@ Hello, world!
 ## okayscript check
 
 ```text
-okayscript check <file.okay> [--target <t>] [--emit exe|obj] [--visibility-list]
+okayscript check <file.okay> [--target <t>] [--emit exe|obj] [--visibility-list] [--warnings-as-errors] [--no-warnings]
 ```
 
-Reads, parses and checks the program and its imports, and writes nothing. Exit code 0 when it is correct, 2 with the
-first mistake. `--target` matters: some programs are correct for one target only (a raw system call that Windows does
+Reads, parses and checks the program and its imports, and writes nothing. Exit code 0 when it is correct (also when
+it only has [warnings](#warnings---warnings-as-errors---no-warnings)), 2 when it has a mistake; every mistake it finds
+is printed ([How mistakes are reported](#how-mistakes-are-reported)). `--target` matters: some programs are correct for one target only (a raw system call that Windows does
 not have, `extern "C"` outside an object, a `when os == windows` branch). `--emit obj` checks it as an object for C
 or C++ (no `main` of its own: top-level statements are refused, OS2113). `check` always reads the program as a debug
 build (`when debug` is true): `okayscript check x.okay --release` is a usage error (exit 64).
@@ -176,12 +182,12 @@ print("Hello, world!")
 ## okayscript run
 
 ```text
-okayscript run [--target <t>] [--release] [--no-opt] <file.okay> [args...]
+okayscript run [--target <t>] [--release] [-O] [--no-opt] <file.okay> [args...]
 ```
 
 Builds the program into a private temporary file, runs it, deletes it, and ends with the program's own exit code.
 Everything after the file name goes to the program, **options included**: `okayscript run prog.okay --release`
-passes `--release` to the program. Put `--release` and `--no-opt` before the file. `run` only runs programs for the
+passes `--release` to the program. Put `--release`, `-O` and `--no-opt` before the file. `run` only runs programs for the
 machine it is on: `--target linux-arm64` on Linux x86-64 is a usage error that tells you to `build` instead.
 
 ```okayscript run exit=3
@@ -255,17 +261,24 @@ The same program checks cleanly for linux-x64.
 test, so a program can choose code per target without any option of its own
 ([when](Functions-and-Control-Flow#when-choices-made-while-compiling)).
 
-## Debug and release builds: --release, --no-opt
+## Debug and release builds: --release, -O, --no-opt
 
-**Status: Implemented** on all three targets.
+**Status: Implemented** on all three targets (`-O` since 2026-12-08, design note 115).
 
-| | Debug (default) | `--release` |
-|---|---|---|
-| `+ - *` and unary `-` on integers | panic when the result does not fit the type | wrap (two's complement) |
-| Array and slice bounds, division by zero, `MIN / -1`, shifts past the width | panic | panic (the same) |
-| Optimizer | level 1: folding, propagation, redundancy and dead code removal, loop rotation; every call kept, so a panic's stack trace lists every frame | level 2: also inlining and loop-invariant code motion (an inlined call has no frame in a trace) |
-| Leak report for class objects | on (each object 8 bytes bigger) | off |
-| Build constants for `when` | `debug` true, `release` false | `release` true, `debug` false |
+| | Debug (default) | `-O` | `--release` |
+|---|---|---|---|
+| `+ - *` and unary `-` on integers | panic when the result does not fit the type | panic (as debug) | wrap (two's complement) |
+| Array and slice bounds, division by zero, `MIN / -1`, shifts past the width | panic | panic | panic (the same) |
+| Optimizer | level 1: folding, propagation, redundancy and dead code removal, loop rotation; every call kept, so a panic's stack trace lists every frame | level 2: also inlining and loop-invariant code motion (an inlined call has no frame in a trace) | level 2, as `-O` |
+| Leak report for class objects | on (each object 8 bytes bigger) | on | off |
+| Build constants for `when` | `debug` true, `release` false | as debug | `release` true, `debug` false |
+
+`-O` changes only how much the optimizer does, never what a program means: the same output and the same panics as a
+debug build (only a panic's stack trace can have fewer frames). `--release` is `-O` plus wrapping overflow and no leak
+report. Every executable leaves out the functions `main` cannot reach before it is optimized (most of the standard
+library in a small program), and the optimizer's inlining has a total budget for the whole program, so neither option
+makes a build slow or large: a one-line program builds in about 0.15 s with `--release`, and a 2,000-function call chain
+in about 0.5 s ([Performance and Benchmarks](Performance-and-Benchmarks#compile-time)).
 
 `--no-opt` turns the optimizer off in either build. Output must be the same with and without it; the test suite checks
 that.
@@ -283,6 +296,22 @@ print(Grow(big))
 panic: integer overflow in int multiplication
   at program.Grow (main.okay:2:14)
   at main (main.okay:6:7)
+```
+
+With `-O` it still panics (the same message; `Grow` may be inlined, so the trace can be shorter):
+
+```okayscript panic flags=-O
+function Grow(int x) -> int {
+    return x * 2
+}
+
+int big = 2000000000
+print(Grow(big))
+```
+
+```text
+panic: integer overflow in int multiplication
+  at main (main.okay:2:14)
 ```
 
 The same program with `--release` wraps:
@@ -520,9 +549,12 @@ shipped and must not be mistaken for a Windows build.
 
 ## How mistakes are reported
 
-The checker stops at the **first** mistake. It prints one line in the form `file:line:col: error CODE: message`,
-then the source line and a caret under the column, on standard error, and exits with 2. Codes are `OS1xxx` for
-the lexer and parser and `OS2xxx` for the checker. As run:
+**Status: Implemented** (several mistakes per run and "did you mean" since 2026-12-09; tested by
+`okayscript/native/tests/bad/multi_*` and `bad/meant_*`, whose whole report is compared).
+
+Each mistake is one line in the form `file:line:col: error CODE: message`, then the source line and a caret under the
+column, on standard error; the exit code is 2. Codes are `OS1xxx` for the lexer and parser, `OS2xxx` for the checker
+and `OS3xxx` for warnings. As run:
 
 ```okayscript error=OS2002
 module bad
@@ -542,12 +574,140 @@ bad.okay:4:13: error OS2002: expected int, found string_view
 A mistake in an imported file is reported in that file. The list of codes with fixes is on [Common Errors and
 Solutions](Common-Errors-and-Solutions).
 
+**Several mistakes in one run.** The compiler does not stop at the first mistake. The parser goes on at the next
+top-level declaration; the checker goes on at the next statement and the next function. Each independent mistake is
+reported once, and nothing that only follows from an earlier one: a variable whose declaration failed is not
+"unknown" on the lines that use it. As run (`total` is never reported again, `Twice` has its own mistake):
+
+```okayscript error=OS2001
+module several
+
+function Sum(int a, int b) -> int {
+    var total = a + missing
+    total = total + b
+    return total
+}
+
+function Twice(int x) -> int {
+    bool wrong = x
+    return x * 2
+}
+
+function main() {
+    print(Sum(1, 2) + Twice(3))
+}
+```
+
+```text
+several.okay:4:21: error OS2001: unknown name `missing`
+        var total = a + missing
+                        ^
+several.okay:10:18: error OS2002: expected bool, found int
+        bool wrong = x
+                     ^
+```
+
+The rules, so the report can be trusted:
+
+- The first mistake printed is the first one found, the same one earlier versions stopped at. The others follow in
+  file order (file, line, column).
+- At most 20 are printed; then one line says how many more there are (`... and 5 more errors (the first 20 are
+  shown)`).
+- While a file does not parse, only its syntax mistakes are reported (one per broken top-level declaration): checking
+  a half-read file would only give mistakes that follow from them.
+- A mistake in a declaration (a struct's fields, a function's parameter types, two things with one name) is reported
+  with the other mistakes of the same kind, and the function bodies are then not checked. Mistakes inside function
+  bodies, constants and module variables are all reported together.
+- A mistake in a generic function is reported once, not once per type it is used with.
+
+**"Did you mean".** When a name, a type, a field, a method, an enum case, a named argument, a name of an imported
+module or a module is not known and exactly one known name is close to it (one or two letters added, removed, changed
+or swapped, or the same word in other capitals), a second line under the caret suggests it. The first line does not
+change. As run:
+
+```okayscript error=OS2001
+module meant
+
+function Total(int count) -> int {
+    return coutn + 1
+}
+
+function main() {
+    print(Total(3))
+}
+```
+
+```text
+meant.okay:4:12: error OS2001: unknown name `coutn`
+        return coutn + 1
+               ^
+    did you mean `count`?
+```
+
+Nothing is suggested when two names are equally close, or none is close. Not done: `--explain CODE` (a longer text
+per code) and a machine-readable (JSON) report.
+
+## Warnings: --warnings-as-errors, --no-warnings
+
+**Status: Implemented** (2026-12-09; tested by `okayscript/native/tests/warn/`, where everything printed is compared).
+
+A warning is about code that is allowed but is probably a mistake. It is printed like a mistake, with the word
+`warning` and a code `OS3xxx`, after the mistakes of the same run. A warning does not stop a build and does not change
+the exit code: `okayscript check` of a program that only has warnings exits with 0. `build`, `check`, `run`, `profile`
+and `debug` all print them.
+
+| Code | Warns about |
+|---|---|
+| OS3001 | a local variable that is never used |
+| OS3002 | a parameter that is never used |
+| OS3003 | an `import` whose name is never written |
+| OS3004 | code right after `return`, `break`, `continue`, `throw` or `panic(..)` in the same block |
+| OS3005 | a local variable that is given values and never read |
+| OS3006 | a comparison of an unsigned value with a literal 0 that is always true or always false |
+
+```okayscript warning=OS3001
+function Area(int width, int height) -> int {
+    var unused = width + 1
+    return width * height
+}
+
+print(Area(2, 3))
+```
+
+```text
+warn.okay:2:9: warning OS3001: the variable `unused` is never used (remove it, or name it `_unused`)
+        var unused = width + 1
+            ^
+```
+
+Options (before the file name):
+
+- `--warnings-as-errors`: a warning stops the build. The warnings are printed as usual, then one line says why, and
+  the exit code is 2. For a build that must stay clean (CI).
+- `--no-warnings`: no warning is printed.
+
+Silencing one warning in the code:
+
+- A variable or parameter whose name starts with `_` is never reported unused (`_unused`, `_event`).
+- A comment `// allow(OS3002)` on the line the warning points at silences that code there
+  (`// allow(OS3001, OS3005)` for several). Text after it in the comment is free: say why.
+
+What is never reported, on purpose: a variable whose type has cleanup (a `string`, a `List`, a file, a lock's guard:
+holding it is its use); a `ref` parameter that is only set; a parameter of a method of a type that lists an interface,
+of an interface's own method, of a C function (`export "C"`, `extern "C"`) or of a lambda (their shape is fixed by
+something else), and a parameter whose type is a generic function's own type parameter (`Kind<T>(T x)`: it may be
+there only to say the type); an import of `okay.thread` or `okay.async` (`spawn` and `async` need them without naming them) and of
+a module that adds `extend` methods, attributes or C functions; OS3006 inside a generic function's copy. The details
+per code are on [Common Errors and Solutions](Common-Errors-and-Solutions#warnings).
+
+The standard library and every test program and example in the repository compile without a warning.
+
 ## Exit codes
 
 | Code | `build` / `check` | `run` |
 |---|---|---|
 | 0 | done | the program's own code (0..255) |
-| 2 | the source has a mistake | the same, before anything ran |
+| 2 | the source has a mistake (or, with `--warnings-as-errors`, a warning) | the same, before anything ran |
 | 64 | usage: unknown option, no file, two files, unknown target, `run` for another target | the same |
 | 66 | the source file cannot be read | the same |
 | 70 | the compiler could not finish (OkayCodegen could not write the output, the built-in standard library is missing) | also: a program that panicked (panics always exit 70), or a program that could not be started |
@@ -593,8 +753,9 @@ function main() {
 | `TEMP` | `okayscript run` on Windows | where the temporary `.exe` is written (else the current folder) |
 | `OKAYSCRIPT_DEBUGGER` | `okayscript debug` | the debugger to start (a full path; `--debugger` wins over it). Without it: gdb on `PATH` (Linux); WinDbg, Visual Studio, then the Windows SDK's windbg and cdb (Windows) |
 | `PATH`, `LOCALAPPDATA`, `ProgramFiles(x86)` | `okayscript debug` | where it looks for gdb (Linux), and for WinDbg, `vswhere` and the Windows SDK debuggers (Windows) |
+| `OKAYCODEGEN_TIME` | `okayscript build`, `run` | set (to anything): print each compile phase's time and the peak memory so far on standard error (`time: check 0.046 s (peak 37 MB)`, ...), and the inlining budget (`inline: module 7274 instructions, budget 40000, used 15233`). For finding where a slow build goes; design note 115 |
 
-The compiler reads no other variables (`debug` reads the three above to find a debugger). A compiled program reads only what its own code asks for (`os.Env`). The test
+The compiler reads no other variables (`debug` reads the three above to find a debugger; `OKAYCODEGEN_TIME` only adds the report). A compiled program reads only what its own code asks for (`os.Env`). The test
 scripts use their own: `OKAY_TEST_DIR` (an empty folder per test program), `TARGETS`/`OKAYSCRIPT_TARGET` (which
 targets the suite runs), `OKAY_ARM64_STEPS=1` (the simulator prints its step count), `OKAYSCRIPT` (the compiler
 `scripts/wiki_examples.py` uses).
@@ -657,6 +818,157 @@ function main() {
 | 66 / 73 | a file cannot be read / written |
 
 The language server does the same for **Format Document** (`textDocument/formatting`, below).
+
+## okayscript test
+
+**Status: Implemented** 2026-12-08 (native compiler; tested on Linux x86-64 by `tests/testcmd/run_testcmd.sh`: passing
+tests, failing `Equal`, `True` and `Near` checks, a panic, `--release`, `--filter`, an import alias, refused files. Not
+yet run on Windows, where it starts each test with `_spawnv`: unverified).
+
+```text
+okayscript test [file.okay | folder]... [--filter text] [--release]
+```
+
+Runs the tests of module files. A test is a function marked `@test` (an attribute of
+[okay.test](Standard-Library-Reference#okaytest)) with no parameters and no result, in a module file that imports
+`okay.test`; its checks are `test.Equal(got, want)`, `test.True(condition)` and `test.Near(got, want, within)`. A
+folder means every `.okay` file under it; with no file, the current folder. Files that do not import `okay.test` are
+skipped.
+
+```okayscript obj
+module shapes_test
+import okay.test
+
+function Grow(int x) -> int {
+    return x + 1
+}
+
+@test
+function GrowsByOne() {
+    test.Equal(Grow(2), 3)
+}
+
+@test
+function NearEnough() {
+    test.Near(0.1 + 0.2, 0.3, 0.000001)
+}
+```
+
+How it runs: each test file is compiled once for this machine, with a `main` added after its last line (so every line
+and column stays the file's own) that runs the test named by the program's first argument. The program is then started
+once per test, with its output kept: exit code 0 is a pass. A failed check writes `check failed: ...` and panics; a
+panic of any kind ends only that test's process, so the other tests still run. The report gives the message and the
+line and column in the test file (the first frame of the panic's stack trace that is in the file); what a failed test
+printed is shown under it. `--filter text` runs only the tests whose name contains the text. `--release` builds the
+tests as `okayscript build --release` does (integer overflow wraps there instead of panicking).
+
+Example, as run (`tests/testcmd/shapes_test.okay` of the repository, 8 tests):
+
+```text
+$ okayscript test shapes_test.okay
+shapes_test.okay
+  pass  AreaOfABox
+  pass  TextsAreEqual
+  FAIL  AreaIsWrong  shapes_test.okay:32:10: Equal: got 10, want 11
+        | about to check
+  pass  NearEnough
+  FAIL  NotNear  shapes_test.okay:42:10: Near: got 1.5, want 1.25 (within 0.1)
+  FAIL  NotTrue  shapes_test.okay:47:10: True: the condition is false
+  FAIL  Overflows  shapes_test.okay:14:14: panic: integer overflow in int addition
+  pass  StillRunsAfterAPanic
+8 tests: 4 passed, 4 failed
+```
+
+A test file may not have a `main` of its own, and must be a module file; a `@test` function with parameters or a result
+is refused. Not done yet: a time limit for a test that never ends; tests of other targets (`--target`); running tests
+at the same time.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | every test passed (or none was found: it says `no tests found`) |
+| 1 | a test failed |
+| 2 | a test file has a mistake (the other files still run) |
+| 64 | usage: an unknown option, `--filter` with no text |
+| 66 / 73 | a file cannot be read / the test program cannot be written |
+
+## okayscript doc
+
+**Status: Implemented** 2026-12-08 (native compiler; tested on Linux x86-64 by `tests/testcmd/run_testcmd.sh`, the
+page compared with `tests/doc/geometry.expected.md`). The pages are for our own use (CLAUDE.md rule 5): plain Markdown,
+no website.
+
+```text
+okayscript doc <file.okay | folder>... [-o <folder>]
+```
+
+Writes one reference page per module file from the `///` comments on its public declarations. A doc comment is the run
+of `///` lines right above a declaration (attribute lines may stand between); `//` comments are not doc comments. The
+`///` lines above the `module` line describe the module. Each file is checked first, as `okayscript check --emit obj`
+checks it, so a page is only made for code that compiles; program files (no `module` line) are left out.
+
+A page lists the public types (structs and classes with their public fields, properties and methods; enums with their
+cases; interfaces with their methods), the public constants and module variables, and the public functions, in written
+order within each group. Each entry shows its declaration as the compiler sees it (the same text as the language
+server's hover; a constant's value and a variable's type are the checker's) and then its doc comment; a public
+declaration with no doc comment is listed too. With `-o` the pages go to that folder as `<module name>.md` (the folder
+is made if missing); without it, to standard output.
+
+```okayscript obj
+/// Shapes on a flat plane.
+module geometry_doc
+
+/// A point on the plane.
+public struct Point {
+    /// Across, from the left.
+    public double x
+    public double y
+}
+
+/// The largest side a shape may have.
+public const int kMaxSide = 1000
+```
+
+Part of its page, as run:
+
+```text
+$ okayscript doc geometry_doc.okay
+# Module `geometry_doc`
+
+`geometry_doc.okay`, made by `okayscript doc` from its `///` comments.
+
+Shapes on a flat plane.
+
+## Types
+
+### `Point`
+
+    public struct Point
+
+A point on the plane.
+
+Fields:
+
+- `public double x`: Across, from the left.
+- `public double y`
+
+## Constants and module variables
+
+### `kMaxSide`
+
+    public const int kMaxSide = 1000
+
+The largest side a shape may have.
+```
+
+(On the real page each declaration is in a fenced `okayscript` block; it is indented here so it reads inside this
+example.) Not done yet: the methods an `extend` block adds, links between pages.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | done |
+| 2 | a file has a mistake (the other files are still done) |
+| 64 | usage: no file, an unknown option |
+| 66 / 73 | a file cannot be read / a page cannot be written |
 
 ## Debugging with gdb
 
@@ -823,38 +1135,61 @@ lines:
 
 ## okayscript lsp (the language server)
 
-**Status: Experimental** (tested by `tests/lsp/test_lsp.py`: 88 checks passed on 2026-12-06; not yet tried in a real editor
+**Status: Experimental** (tested by `tests/lsp/test_lsp.py`: 123 checks passed on 2026-12-09; not yet tried in a real editor
 session).
 
 `okayscript lsp` (with no other argument) speaks the Language Server Protocol 3.17 on standard input and output:
 `Content-Length` headers and JSON-RPC 2.0. It offers:
 
-- **Diagnostics** on open and on every change (full text): the one first mistake, with its code and the range of the
-  word it points at. A mistake in an imported file is shown there and at the `import` line. A file without a `module`
-  line is a program file and gets the native checks too, unless it is an engine script: a `project.okayproj` in its
-  folder or a folder above, or the client's `initializationOptions` `{"fileKind": "script"}` (`"program"` makes every
-  such file a program), gives it the script language's checks instead.
+- **Diagnostics** on open and on every change: every mistake of the run (as `okayscript check` prints them, at most
+  20) with severity 1, and the [warnings](#warnings---warnings-as-errors---no-warnings) with severity 2, each with its
+  code and the range of the word it points at. A "did you mean" is the second line of the message. A mistake in an
+  imported file is shown there and at the `import` line. A file with a `module` line and no `main` is checked as a
+  module (as `okayscript check --emit obj` does), so "nothing to run" is not reported for it. A file without a
+  `module` line is a program file and gets the native checks too, unless it is an engine script: a `project.okayproj`
+  in its folder or a folder above, or the client's `initializationOptions` `{"fileKind": "script"}` (`"program"` makes
+  every such file a program), gives it the script language's checks instead.
+- **Changes** (`textDocument/didChange`) may be incremental (a range and its new text; several in one message, applied
+  in order) or the whole text.
 - **Hover** (type, owner, signature, struct size, field offset, constant value), **go to definition** (also into
   imported files and the standard library), **completion** (after `alias.`, `Enum.`, `value.`, `import`, and plain
   names), **document symbols** (the outline; the `main` made from a program file's top-level statements is not
-  listed). Hover over a top-level variable says `top-level variable (local of the program's main)`.
+  listed). Hover over a top-level variable says `top-level variable (local of the program's main)`. These work in a
+  file that has mistakes inside function bodies (the checker goes on after them); while a file does not parse, or a
+  declaration is wrong, they answer from the last version that had neither. Hover also answers for the standard
+  library's functions (`math.Abs`, `text.Trim`, a `string`'s methods) and for `math.Sqrt` and `math.Floor`, which
+  the compiler makes itself.
+- **Find references** (`textDocument/references`, with or without the declaration) and **highlights**
+  (`textDocument/documentHighlight`): the places that mean the same declaration, as rename finds them: a variable or
+  parameter in its function; other names in every native `.okay` file of the document's folder and the folders under
+  it that checks cleanly. Highlights are for the open document only.
+- **Signature help** (`textDocument/signatureHelp`, after `(` and `,`): the function whose call the cursor is in
+  (this file's, `alias.Name` of an imported module, the prelude's, a constructor, a method) and which parameter the
+  cursor is at. Found from the text, so it works while the call is still being typed.
+- **Workspace symbols** (`workspace/symbol`): the top-level names (and methods) of the open documents and of the
+  native `.okay` files in their folders that contain the query, whatever the capitals; at most 500.
+- **Quick fix** (`textDocument/codeAction`, kind `quickfix`): for a mistake with a "did you mean", an edit that
+  changes the misspelt word to the suggested name.
 - **Rename** (`textDocument/prepareRename`, `textDocument/rename`; 2026-12-05): a variable or parameter in its
   function; a function, method, struct, class, enum, case, field, constant or module variable in every native `.okay`
   file of the document's folder and the folders under it (open documents as the editor has them). Only places that
   mean the same declaration change (not comments, strings, or other names spelled the same). Refused, with the reason:
   standard library names, `main`, constructors and destructors, keywords and type names, a name already declared in
-  the same place, and any rename after which some file of the project would no longer check.
+  the same place, a file that has a mistake, and any rename after which some file of the project would no longer check.
 - **Formatting** (`textDocument/formatting`; 2026-12-05): the whole document in the layout of
   [okayscript fmt](#okayscript-fmt), as one edit (none when nothing changes).
-- Not done: find references, signature help, incremental sync, more than one diagnostic at a time.
+- Not done: semantic tokens, inlay hints, code lenses; quick fixes other than "did you mean"; references in a file
+  that has a mistake.
 
 Its answer to `initialize`, as run:
 
 ```text
 {"jsonrpc":"2.0","id":1,"result":{"capabilities":{"positionEncoding":"utf-16","textDocumentSync":{"openClose":true,
-"change":1,"save":{"includeText":false}},"hoverProvider":true,"definitionProvider":true,"completionProvider":
+"change":2,"save":{"includeText":false}},"hoverProvider":true,"definitionProvider":true,"completionProvider":
 {"triggerCharacters":["."]},"documentSymbolProvider":true,"documentFormattingProvider":true,"renameProvider":
-{"prepareProvider":true}},"serverInfo":{"name":"okayscript"}}}
+{"prepareProvider":true},"referencesProvider":true,"documentHighlightProvider":true,"signatureHelpProvider":
+{"triggerCharacters":["(",","]},"workspaceSymbolProvider":true,"codeActionProvider":{"codeActionKinds":["quickfix"]}},
+"serverInfo":{"name":"okayscript"}}}
 ```
 
 (One line in reality; wrapped here.) After opening the `bad.okay` above it published the diagnostic
@@ -870,7 +1205,11 @@ script). Source: `tools/okayscript-vscode/` (`package.json`, `extension.js`, the
 - Language `okayscript` for `.okay` files, comments `//` and `/* */`, bracket pairs, colours.
 - Commands **OkayScript: Build** (Ctrl+Shift+B in a `.okay` file), **OkayScript: Run** (Ctrl+F5), **OkayScript:
   Check**, **OkayScript: Run as Script (VM)** (`okayscript script`), **OkayScript: Restart the language server**.
-  They run `okayscript` as a VS Code task; a problem matcher reads `file:line:col: error CODE: message`.
+  They run `okayscript` as a VS Code task; a problem matcher reads `file:line:col: error CODE: message` and the
+  `warning` lines.
+- From the language server, besides hover, definition, completion, outline, formatting and rename: Find All
+  References, the highlights of the name under the cursor, parameter hints inside a call, Go to Symbol in Workspace
+  and the quick fix of a "did you mean" (added 2026-12-09, unverified in VS Code like the rest).
 - Settings: `okayscript.path` (empty: `%LOCALAPPDATA%\OkaySpace\Tools\okayscript.exe`, else `okayscript` on PATH),
   `okayscript.target` (empty: this computer), `okayscript.languageServer` (default true: start `okayscript lsp`),
   `okayscript.fileKind` (how a file without a `module` line is checked: `auto`, the default, checks it as a native
@@ -984,7 +1323,10 @@ front of the file too, and refuses `build`, `run`, `check` and `lsp` with "this 
 - Commands, options, exit codes, output names: `okayscript/native/src/Driver.cpp` (the usage text and `NativeMain`).
 - Targets and system calls: `okayscript/native/src/Target.hpp`, `Target.cpp`; Windows layer `WindowsOs.cpp`.
 - Import search: `okayscript/native/src/Frontend.cpp` (`FindModule`, `LoadImports`).
-- Optimizer levels: `tools/okaycodegen/opt/opt.cpp` (`run`), chosen in `Driver.cpp` (`optimizeModule(m, release ? 2 : 1)`).
+- Optimizer levels: `tools/okaycodegen/opt/opt.cpp` (`run`), chosen in `Driver.cpp` (`optimizeModule(m, release || fullOpt ? 2 : 1)`;
+  `fullOpt` is `-O`). Unreachable functions left out: `PruneExecutable` in `okayscript/native/src/SharedRuntime.cpp`.
+  The inlining budget: `InlineBudget` in `tools/okaycodegen/opt/opt.hpp`, `opt/inline.cpp`. Compile-time tests:
+  `okayscript/native/tests/compile_time/`.
 - Language server: `okayscript/native/src/Lsp.cpp`, tests `okayscript/native/tests/lsp/test_lsp.py`; design note section 31.
 - `okayscript fmt`: `okayscript/native/src/Format.cpp`, tests `okayscript/native/tests/fmt/`; `okayscript profile`:
   `Profile.cpp`; debug information: `DebugTypes.cpp`, `tools/okaycodegen/obj/debug_info.cpp`, `x64/select.cpp`

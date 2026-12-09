@@ -189,6 +189,7 @@ add_library(okay_engine
     src/Render/OkayRenderer/Textures.cpp
     src/Render/OkayRenderer/ScreenEffects.cpp
     src/Render/OkayRenderer/VolumetricFog.cpp
+    src/Render/OkayRenderer/Water.cpp
     src/Render/OkayRenderer/Sky.cpp
     src/Render/D3D11Renderer.cpp
     src/Render/D3D11Draw2D.cpp
@@ -197,6 +198,7 @@ add_library(okay_engine
     src/Scene/GameObject.cpp
     src/Scene/Transform.cpp
     src/Scene/Scene.cpp
+    src/Scene/WorldBuild.cpp           # World Building: kinds with sizes, the scene read back, ground and box queries, batch placing, the placement check
     src/Scene/SceneTemplatesBuilders.cpp
     src/Scene/SceneManager.cpp
     src/Scene/ObjectPool.cpp
@@ -585,6 +587,8 @@ add_library(okay_engine
     src/Automation/Mcp.cpp             # the table served over MCP (JSON-RPC 2.0); okay mcp and the editor's link use it
     src/Automation/SystemCommands.cpp  # job.*, light.*, nav.*, material.*, terrain.*, animgraph.*, timeline.* (each on its own system)
     src/Automation/ScriptRun.cpp       # script.run: OkayScript, Lua or JavaScript run inside the host, with automation_call
+    src/Automation/WorldCommands.cpp   # world.*, scene.environment, view.*: World Building as commands (okay/Scene/WorldBuild.hpp)
+    src/Automation/EngineRegistry.cpp  # the engine registry: commands, components, script API, kinds, settings as one document (registry.get)
     src/Automation/Chat.cpp            # the AI chat's model: SSE parser, stream assembly, chats, Markdown, settings (no UI)
     src/Automation/Agent.cpp           # the AI agent: a Messages API tool-use loop over the command table (AI Agent panel, okay agent)
     src/Automation/Link.cpp            # the editor's automation link: 127.0.0.1 only, a per-session token (okay mcp's bridge)

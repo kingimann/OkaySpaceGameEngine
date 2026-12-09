@@ -426,8 +426,9 @@ what to write instead.
 
 ## Rules worth knowing
 
-- A name nobody set reads as 0 (the engine has always worked this way; the debugger's watches say when a name does
-  not exist).
+- In the engine a name nobody set reads as 0 (the engine has always worked this way; the debugger's watches say when a
+  name does not exist). The `okayscript` command line (`Limits::unknownNamesAreErrors`, since 2026-12-08) makes it an
+  error with its line and column instead, as the native compiler does.
 - Scoping is dynamic for plain functions: a function also sees the locals of the functions that called it. Lambdas and
   local functions keep the variables of the code they were made in.
 - An index outside a list reads as 0; `"text"[9]` is `""`.

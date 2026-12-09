@@ -208,7 +208,7 @@ void ScriptIdeApp::Impl::drawFileOp(float X, float Y, float W, float H) {
     const float opLine = UI::GetTextLineHeight() + (UI::GetFrameHeightWithSpacing() - UI::GetFrameHeight());
     const float opRows = opLine + (del ? px(2.0f) + opLine : px(6.0f) + UI::GetFrameHeightWithSpacing()) + px(6.0f) + UI::GetFrameHeight();
     if (beginDialog(cfg.idPrefix + "_fileop", X, Y, W, H, px(480.0f), std::max(px(del ? 104.0f : 118.0f), std::ceil(px(12.0f) + opRows + px(4.0f))), bx, by)) {
-        // UI round 20: the field and the texts are as wide as the box's inside (they were a fixed 450 px, in a box that gets
+        // UI round 21: the field and the texts are as wide as the box's inside (they were a fixed 450 px, in a box that gets
         // narrower with the app: under about 500 px the field ran out of the box)
         const float inner = okayscriptide::DialogInnerWidth(W, px(480.0f), uiScale);
         auto fitted = [&](const std::string& text, bool dim) { fittedLine(text, inner, std::string(), dim); };
@@ -278,7 +278,7 @@ void ScriptIdeApp::Impl::drawOutlinePage(float X, float Y, float W, float H, boo
         int here = -1;   // the row the caret is in: the last one at or above it
         for (std::size_t i = 0; i < lines.size(); ++i) if (lines[i] <= caretLine) here = (int)i;
         const auto& dl = UI::GetWindowDrawList();
-        // UI round 20: the kind's box and the row's offsets follow the text line's height (okayscriptide::FitOutlineRow; they were
+        // UI round 21: the kind's box and the row's offsets follow the text line's height (okayscriptide::FitOutlineRow; they were
         // 14 / 14 / 20 / 60 px at every size, so at 150% the letter was bigger than its box and touched the name)
         const float lineH = UI::GetTextLineHeight();
         const okayscriptide::OutlineRowFit of = okayscriptide::FitOutlineRow(lineH);
@@ -310,7 +310,7 @@ void ScriptIdeApp::Impl::drawOutlinePage(float X, float Y, float W, float H, boo
 
 // ---- Problems and Search: the panels' lists, drawn in the sidebar too --------------------------------------------------------------
 
-// UI round 20: one row for the Problems list, Find results and Uses (okayscriptide::FitListRow). The rows were one long line,
+// UI round 21: one row for the Problems list, Find results and Uses (okayscriptide::FitListRow). The rows were one long line,
 // "warning line 12: message" or "path:line   code": in the sidebar the first words took the room and the message, the part that
 // matters, was cut with no tooltip, and errors and warnings looked the same. Now: a mark in the error or warning colour, the
 // message (or the line of code) first and fitted, where it is dim at the right, and all of it in a tooltip.
@@ -411,7 +411,7 @@ void ScriptIdeApp::Impl::drawSearchPage(float X, float Y, float W, float H, bool
         for (int i = 0; i < 3; ++i)
             drawFindOption(i, "sf", findOpt, fit.shortWords, X + 8 + fit.flow.x[(std::size_t)i], top + lineStep * (float)fit.flow.line[(std::size_t)i]);
     }
-    {   // UI round 20: Search, Replace... and the count wrap (in the sidebar at its narrowest "Replace..." was cut at the page's
+    {   // UI round 21: Search, Replace... and the count wrap (in the sidebar at its narrowest "Replace..." was cut at the page's
         // edge and the count was not shown). While they fit on one line they are drawn as before; when they do not, the count
         // stays beside Search and Replace... goes under them (okayscriptide::FitFlow).
         const std::string count = std::to_string(findResults.size()) + " found";

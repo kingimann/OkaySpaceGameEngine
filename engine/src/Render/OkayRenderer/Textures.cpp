@@ -33,6 +33,7 @@ std::uint32_t TextureLevelBytes(TextureFormat f, int w, int h) {
     switch (f) {
         case TextureFormat::RGBA8:   bytes = texels * 4u; break;
         case TextureFormat::RGBA16F: bytes = texels * 8u; break;
+        case TextureFormat::RGBA32F: bytes = texels * 16u; break;
         case TextureFormat::BC1: case TextureFormat::BC4:
         case TextureFormat::BC2: case TextureFormat::BC3: case TextureFormat::BC5:
         case TextureFormat::BC6H: case TextureFormat::BC7: {

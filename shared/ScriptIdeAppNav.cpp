@@ -210,7 +210,7 @@ std::size_t ScriptIdeApp::Impl::replaceInFiles(const std::string& needle, const 
     return total;
 }
 
-// ---- the find options and the find bar's rows (UI round 19) -----------------------------------------------------------------
+// ---- the find options and the find bar's rows (UI round 20) -----------------------------------------------------------------
 
 namespace {
 // One set of words for the three options wherever they are drawn (they were "Aa / Word / .*", "Case / Word / Regex" and
@@ -262,7 +262,7 @@ void ScriptIdeApp::Impl::drawFindBar(float X, float Y, float W, float h, bool mo
         dl->AddRectFilled(UI::Vec2(X, Y), UI::Vec2(X + W, Y + h), kPanel);
         dl->AddLine(UI::Vec2(X, Y + h - 2), UI::Vec2(X + W, Y + h - 2), kLine);   // the window's last pixel is outside its clip (OkayUI keeps a 1-px border out of a window's clip), so the line goes one in
         // The rows follow the fields' height and the host's UI scale (UI round 11, audit item 42, FitFindBar): 5 px down, and each
-        // row 30 px under the one before while a field and 4 px fit in that. UI round 19 (FitFindBarRow, worked out in frame() for
+        // row 30 px under the one before while a field and 4 px fit in that. UI round 20 (FitFindBarRow, worked out in frame() for
         // this width): the row is laid out from the right, so the close button and the Replace toggle are never cut; the field
         // takes what is left; Previous, Next and the count, and then the options, move to a row of their own when they do not fit.
         // The field's width is never 0 (OkayUI reads 0 as "to the right edge"): in a bar too narrow for it beside the pinned

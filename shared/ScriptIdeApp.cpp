@@ -414,7 +414,7 @@ void ScriptIdeApp::Impl::drawMenu(float X, float Y, float W, float h) {
             UI::EndMenuBar();
         }
         // Run as, Run and Stop at the right. A narrow row gives the toolbar what the menu's words leave: the Run as list loses its
-        // "Run as: " and gets narrower before it is left out, and Run and Stop stay (okayscriptide::FitRunToolbar; UI round 18: at
+        // "Run as: " and gets narrower before it is left out, and Run and Stop stay (okayscriptide::FitRunToolbar; UI round 19: at
         // 100% the whole toolbar used to vanish at 680 px and under, and the list cut its own text at every width).
         const float words = UI::CalcTextWidth("FileEditGoViewRunInsertHelp") + 8.0f * px(16.0f);
         const float boxExtra = UI::GetFrameHeight() + px(20.0f);   // the list's arrow and the padding on both sides of its text
@@ -491,7 +491,7 @@ void ScriptIdeApp::Impl::drawTree(float X, float Y, float W, float H, bool modal
                     UI::Indent((float)r.depth * sz.treeIndent);
                     // Room for a chevron before the name; folders get the design's chevron (down when open) and every row
                     // faint indent guides under its parents' chevrons.
-                    // UI round 20: the name is fitted (a long name ran past the row's highlight and was cut at the page's edge
+                    // UI round 21: the name is fitted (a long name ran past the row's highlight and was cut at the page's edge
                     // with no "..."), and the row's tooltip is the file's or folder's path in the project. While the list does
                     // not scroll, the name may use the room the list keeps for its scroll bar, up to 2 px before the list's
                     // edge, so a name that showed whole still does; while it scrolls, it ends with the row (and its 6 px inset).
@@ -555,7 +555,7 @@ void ScriptIdeApp::Impl::drawCode(float X, float Y, float W, float H, bool modal
         dl->AddRectFilled(UI::Vec2(X, Y), UI::Vec2(X + W, Y + H), kBack);
         Doc* d = activeDoc();
         if (!d) {
-            // UI round 20: a line of two or three shortcuts that does not fit the code area is drawn one shortcut per line
+            // UI round 21: a line of two or three shortcuts that does not fit the code area is drawn one shortcut per line
             // (okayscriptide::SplitHintLine; the longest line is about 420 px at 100% and 630 at 150%, and was cut at the right in
             // a narrow panel), and a single one that still does not fit is cut with "...".
             float y = Y + std::max(30.0f, H * 0.3f);
@@ -660,7 +660,7 @@ void ScriptIdeApp::Impl::drawPanel(float X, float Y, float W, float H, bool moda
     if (okayuiapp::BeginFilled(pre + "_panel", X, Y, W, H, kPanel, true)) {
         UI::SetCursorScreenPos(UI::Vec2(X + 8, Y + 6));
         if (panel == P_Find) {
-            // UI round 19 (okayscriptide::FitFindFilesRow): Search comes right after the field (it was last, and cut off in a
+            // UI round 20 (okayscriptide::FitFindFilesRow): Search comes right after the field (it was last, and cut off in a
             // 900 px window); the field takes the room left; the options wrap to the next line when they do not fit. In a panel
             // too narrow for a field between the label and Search, the field and Search go under the label (ff.fieldLine).
             const float left = X + px(8.0f), top = Y + px(6.0f), gap = px(8.0f), lineStep = UI::GetFrameHeight() + px(4.0f);
@@ -717,7 +717,7 @@ void ScriptIdeApp::Impl::drawPanel(float X, float Y, float W, float H, bool moda
             drawProblemsList(pre + "_problist", X, W, Y + H, modal);
         } else if (panel == P_History) {
             const Doc* d = activeDoc();
-            // UI round 20: a short heading that is fitted (the explanation that stood in it is its tooltip), the list's width at
+            // UI round 21: a short heading that is fitted (the explanation that stood in it is its tooltip), the list's width at
             // the UI scale, and the hint under "Restore this copy" on a line of its own, fitted too.
             fittedLine(d ? "Local History of " + d->label : std::string("Local History"), W - px(16.0f),
                        "A copy is kept on every save and every 5 minutes of edits. Pick one to compare it or put it back.");
@@ -978,7 +978,7 @@ void ScriptIdeApp::Impl::frame(float X, float Y, float W, float H) {
     if (treeW > 0) drawSide(X, bodyY, treeW, bodyH, modal);
     const float cx = X + treeW, cw = std::max(40.0f, W - treeW);
     drawTabs(cx, bodyY, cw, tabH, modal);
-    if (barOpen) fbFit = fitFindBar(cw);   // the find bar's rows at this width (UI round 19): its height follows them
+    if (barOpen) fbFit = fitFindBar(cw);   // the find bar's rows at this width (UI round 20): its height follows them
     const float fbH = activeDoc() ? findBarHeight() : 0.0f, cfH = conflictHeight(cw);
     drawCode(cx, bodyY + tabH + fbH + cfH, cw, std::max(20.0f, bodyH - tabH - panelH - fbH - cfH), modal);
     if (fbH > 0) drawFindBar(cx, bodyY + tabH, cw, fbH, modal);   // after the code, so its field can take the keyboard from it

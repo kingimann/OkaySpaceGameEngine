@@ -160,7 +160,7 @@ inline float DialogListHeight(float bh, float below, float top, float listY, flo
     return std::max(frameH * 2.0f, std::min(bh - below, room));
 }
 
-// ---- UI round 18 (the owner's "fix the UI for my visual script and script editor", group 1) --------------------------------------
+// ---- UI round 19 (the owner's "fix the UI for my visual script and script editor", group 1) --------------------------------------
 // The document tabs of the Script Editor and the Visual Script editor (okayuiapp::DrawTabStrip, shared/OkayUIAppKit.hpp), the Script
 // Editor's Run toolbar in a narrow row, and where a box beside the caret goes (the completion list, quick fixes, signature help).
 
@@ -308,7 +308,7 @@ inline MoreRowsMark FitMoreRowsMark(int first, int shown, int total, float track
     return m;
 }
 
-// ---- UI round 19 (the owner's "fix the UI for my visual script and script editor", group 2) --------------------------------------
+// ---- UI round 20 (the owner's "fix the UI for my visual script and script editor", group 2) --------------------------------------
 // The Script Editor's bars and its bottom panel: the find bar, Find in Files, the "changed on disk" bar, the loading bars, the
 // Debugger and the status line. Every row is laid out here from measured widths, so that nothing is cut or pushed off the edge in a
 // narrow panel or at 150%, and the tests can ask where each thing went (tests/test_editor_layout.cpp).
@@ -584,7 +584,7 @@ inline std::string TipLines(const std::string& text, std::size_t perLine = 90) {
     return out;
 }
 
-// ---- UI round 20 (the owner's "fix the UI for my visual script and script editor", group 3) --------------------------------------
+// ---- UI round 21 (the owner's "fix the UI for my visual script and script editor", group 3) --------------------------------------
 // The Script Editor's sidebar pages and dialog boxes: the rows of the Problems, Find results and Uses lists, the Outline's sizes,
 // the fields of New Script / New Program / New Module and the file boxes, and the hints of the empty code area.
 

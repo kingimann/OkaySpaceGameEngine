@@ -10,4 +10,5 @@ try { import "modules/cycle_a.okay" } catch (e) { print(e) }
 try { import "modules/missing.okay" } catch (e) { print(e) }
 try { import "modules/broken.okay" } catch (e) { print(e) }
 function inner() { import "modules/shapes/unit.okay" as u; return u.scale() + 1; }
-print(inner(), calls)
+print(inner())
+try { print(calls) } catch (e) { print(e) }   // the module's globals stay its own: not a name here

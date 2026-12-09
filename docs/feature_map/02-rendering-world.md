@@ -113,11 +113,11 @@ Mostly on main and tested. Nothing is open: #574 added the optimization tools (L
   - 2.5.4 Quality presets - `Core/DisplaySettings` - Low/Medium/High flips shadows, bloom, SSAO, FXAA and per-pixel lighting, and sets shadow map resolution, cascade count and shadow distance (Low 512/1/40 m, Medium 1024/2/60 m, High 2048/3/80 m)
 - **Code:** `Render/Atmosphere`, `Render/SoftwareRenderer`, `Scene/Scene`, `Core/DisplaySettings`
 - **API:** `Scene::RenderSettings::PostSettings`, `PostActive`, `TonemapACES`, `ExposureScale`, `BloomEnabled()`, `SSAOEnabled()`, script `post_set`
-- **Editor:** View > Lighting panel: Post-processing section and Look Preset; "Rendering (Lighting & Post FX)" holds the editor's own process-wide switches
+- **Editor:** View > Lighting panel: Post-processing section and Look Preset; "Quality and speed" (under "This editor only") holds the editor's own process-wide switches
 - **Docs:** `docs/rendering/rendering.md`
 - **Tests:** `post_sky`, `dof_math`, `post_quality_math`, `ssao_math`, `software_scene_post`, `gl_post_alpha`
 - **Status:** Works - read `Atmosphere.hpp`, the post fields of `Scene.hpp` and the effect counts in the backends; settings round-trip per `post_sky`
-- **Open:** SSAO and depth of field on Direct3D 11 have never run on a GPU; Direct3D 12 has no post chain, and software skips depth of field with an orthographic camera and ignores Bloom Softness; the Lighting window, Build Settings and the Light Inspector name the switches a renderer ignores (`docs/rendering/rendering.md`); FXAA and per-pixel lighting switches only affect software; no motion blur, lens flare or colour LUT
+- **Open:** SSAO and depth of field on Direct3D 11 have never run on a GPU; Direct3D 12 has no post chain, and software skips depth of field with an orthographic camera and ignores Bloom Softness; the Lighting window, Build Settings and the Light Inspector name the switches a renderer ignores (`docs/rendering/rendering.md`); FXAA and per-pixel lighting switches only affect software; motion blur, lens flare (round 9, on by default) and the colour LUT are OkayRenderer's only (38.13.29), the old renderers have none
 - **Related:** 2.4, 1.15, 38.2, 38.3, 38.5, 26
 - **Words:** post-processing, post FX, bloom, tonemap, ACES, exposure, colour grading, vignette, FXAA, SSAO, ambient occlusion, depth of field, DoF, HDR, look preset
 - **Seen as:** bloom or occlusion missing on one renderer; the frame looks washed out or too contrasty; vignette drawn twice; effects change between editor and player
@@ -133,7 +133,7 @@ Mostly on main and tested. Nothing is open: #574 added the optimization tools (L
   - 2.6.3 Voxel terrain - `Components/VoxelTerrain` - 3D density field meshed with marching cubes: caves, tunnels, overhangs; Dig, Add, Smooth, DigBox, RemoveFloaters
   - 2.6.4 Voxel digging - `Components/VoxelDigger`, `Components/VoxelAim` - left mouse / RT digs, right mouse / LT adds, aim through the crosshair in first and third person (reach from the character, no digging inside the body or through a wall), marker with dig progress, rebindable Dig / Place / PickBlock / Hotbar actions, number-key and wheel hotbar; skips rebuilds when nothing changed
   - 2.6.5 Water - `Components/Water` - animated wave mesh, reflective semi-transparent material that follows the wind, buoyancy (`fluidDensity`, `linearDrag`) for rigidbodies
-  - 2.6.8 Water surface and waves - `Components/Water`, `Environment/WaterWaves` - Style (Classic, Ocean, Calm lake), a seeded Gerstner wave sum (direction, steepness, count, seed), a current, and `SurfaceAt` (height, slope, flow) that the picture and the physics share
+  - 2.6.8 Water surface and waves - `Components/Water`, `Environment/WaterWaves` - Style (Classic, Ocean, Calm lake, Ocean spectrum: a Phillips or JONSWAP spectrum summed by an FFT, two cascades, OkayRenderer 38.13.32), a seeded Gerstner wave sum (direction, steepness, count, seed), a current, and `SurfaceAt` (height, slope, flow) that the picture and the physics share
   - 2.6.10 Water look - `Components/Water`, `Environment/WaterShading` - sea states and 8 presets, depth colour, crest and shore foam, crest glow, never-still ripples (`proc:water_normal`), rings of squares that follow the camera, splash rings and spray, wake hook (`AddWake`), underwater fog and bubbles
   - 2.6.9 Buoyancy - `Components/Buoyancy` - sample points across the hull, Archimedes push per point, drag per hull direction against the moving water, angular damping, splash events, runs in FixedUpdate; crates float at the right draft, heavy things sink
   - 2.6.6 World streaming - `Components/WorldStreamer` - cell prefabs `<prefix>_<x>_<z>.okayprefab` loaded within a radius and unloaded past a larger one (hysteresis)
@@ -207,7 +207,7 @@ Mostly on main and tested. Nothing is open: #574 added the optimization tools (L
   - 2.9.5 Text component - `Components/TextRenderer` - world or screen-space text, pixel size, alignment, wrap, auto size, shadow, outline, gradient, typewriter reveal, localized text
 - **Code:** `Graphics/Font`, `Graphics/TtfFont`, `Graphics/TtfRaster`, `Graphics/EmbeddedFont`, `Graphics/Image`, `Core/ImageDecode`, `Components/TextRenderer`
 - **API:** `Font8x8`, `TtfFont`, `ttf::Face`, `ttf::BakeGlyph`, `Image::Load`, `Image::Save`, `DecodeImage`, `DecodeGifFrames`, `GetImageInfo`, `Inflate`, `TextRenderer`, `TextRenderer::text`, `TextRenderer::screenSpace`
-- **Editor:** Text Renderer inspector section; Lighting panel "UI Font" (editor/main.cpp); thumbnails in the Project panel
+- **Editor:** Text Renderer inspector section; UI Theme window "Text in this scene" (the scene's font, editor/UIRuntimeTools.cpp); thumbnails in the Project panel
 - **Docs:** `docs/engine/localization.md` (Fonts section)
 - **Tests:** `text`, `ttf`, `ttf_rasterizer`, `image`, `image_decoder`, `loaders_robust`, `image_hostile`, `image_webp`, `image_svg`
 - **Status:** Works - read the headers; the `ttf` test skips its assertions when no system font exists, so CI proves less than a dev box; `ttf_rasterizer` needs no system font (synthetic fonts, DejaVu from assets/fonts, fuzzed files)
@@ -304,3 +304,27 @@ Mostly on main and tested. Nothing is open: #574 added the optimization tools (L
 - **Seen as:** far away textures shimmer or look dark; cut-out leaves vanish in the distance; I need one picture from many sprites; textures use too much memory
 - **Ask me like:** "Pack these icons into one atlas"; "Make mipmaps and compress this picture"; "Which mip does this texture need at 100 pixels?"
 
+
+### 2.14 World building (placing, ground queries, placement check)
+- **System:** World Building - The engine's own functions for building and checking a level with no window and no AI: what can be placed and how big it is, the scene read back compactly, the ground under a point, many objects placed at once, plants scattered on a terrain, and a check for floating, sunk and overlapping things.
+  Home: `engine/include/okay/Scene/WorldBuild.hpp`, `engine/src/Scene/WorldBuild.cpp`. Entry: `engine/include/okay/Scene/WorldBuild.hpp`. Doc: `docs/design/claude_integration_audit.md`. Also called: okay::world, world.place, world.check, world commands, map building, level building, placement check, WorldKinds.
+- **What:** One set of functions three callers share: the automation commands (`world.*`, `view.*`: the AI assistant and MCP clients), scripts (through `automation_call` today), and a future rule-based map generator. Units: 1 unit = 1 metre, +Y up, Euler degrees.
+- **Parts:**
+  - 2.14.1 Kinds - `Scene/WorldKinds.hpp`, `Scene/WorldBuild` (`Kinds`, `FindKind`) - the ready-made shapes (primitives, nature, props, structures: the tables the editor's add menus read, moved here from `editor/SceneAddMenu.hpp`), lights and the empty object, each with its size and lowest point measured from its mesh
+  - 2.14.2 Reading the scene back - `ListObjects`, `Describe`, `ObjectBounds` - path, kind, world position, rotation, world box, parent, children; filters (name, kind, below an object, a box, top level) and paging
+  - 2.14.3 Spatial queries - `GroundAt` (a ray down through colliders and terrains: height, slope, what it is, water above it), `Distance`, `OverlapDepth`, `ObjectsInBox`
+  - 2.14.4 Placing - `Place` (many items: a kind or a prefab file, position, rotation, scale, colour, parent, rest on the ground; a bad item is skipped and reported), `MakeShape` (the one maker for a ready-made shape; `EditorState::CreateMesh` calls it), `SnapToGround`, `CheckItem`
+  - 2.14.5 Vegetation - `Scatter`, `ScatterLayer` - a nature shape planted over a terrain into its Foliage layer (`Foliage::ScatterOnTerrain`); the Terrain inspector's Scatter button calls it
+  - 2.14.6 Placement check - `Check`, `Fix` - floating, sunk, overlapping solid things, a building on a steep slope, under water, no ground, far away; `Fix` settles the floating and sunk ones
+  - 2.14.7 Views - `ViewAngles`, `FrameView`, `ViewFromEye` - where a camera stands to fit a box from a named side (top, front, back, left, right, corner, low)
+- **Code:** `Scene/WorldBuild`, `Scene/WorldKinds.hpp`, `engine/src/Automation/WorldCommands.cpp` (the commands), `editor/SceneAddMenu.hpp` (aliases the tables), `editor/LevelTools.cpp` (Scatter button), `editor/EditorState.cpp` (`CreateMesh`)
+- **API:** `okay::world::Kinds`, `FindKind`, `ListObjects`, `ObjectBounds`, `GroundAt`, `Distance`, `Place`, `MakeShape`, `SnapToGround`, `Scatter`, `Check`, `Fix`, `FrameView`; commands `world.objects`, `world.bounds`, `world.ground`, `world.distance`, `world.place`, `world.snap_to_ground`, `world.scatter`, `world.check`, `world.fix`
+- **Editor:** no window of its own: the Scene view's add menus and the Terrain inspector's Scatter button use it; the AI chat (View > Automation Link) calls the commands
+- **Docs:** `docs/design/claude_integration_audit.md`
+- **Tests:** `world_build` (`tests/test_world_build.cpp`: sizes, placing and reading back, the ground on a floor and a terrain, water, the check and its fix, a steep ramp, view framing), `automation` (the commands on the editor's state with undo counts), `scene_add_menu` (the menus on the moved tables)
+- **Status:** Partial - stage 1 of the owner's 2026-12-09 request; built and tested headless on Linux, the Windows build syntax-checked with MinGW only; nothing run in the editor window
+- **Open:** terrain and water creation and whole-terrain generation as functions here; roads along a path; buildings from parts; keep-out areas for scatter; the Okay API `World` area for scripts; project asset sizes; boxes are axis-aligned (a turned long object has a bigger box than its shape); the plan is in `docs/design/claude_integration_audit.md` part D
+- **Related:** 2.6, 2.11, 41.15, 15.3
+- **Words:** world building, level building, map generator, place objects, batch place, ground height, snap to ground, bounds, overlap, floating objects, scatter trees, placement check, frame view
+- **Seen as:** objects float above the terrain or sink into it; trees inside houses; the AI builds a grey, messy map; I want to place hundreds of things from a script
+- **Ask me like:** "Place 200 trees on the terrain but not in the water"; "Which objects are floating?"; "How tall is the Tower shape?"

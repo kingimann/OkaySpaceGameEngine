@@ -568,7 +568,8 @@ public:
             bool  dof = false;
             float dofFocus = 10.0f, dofRange = 8.0f;
             // ---- Camera effects (OkayRenderer; docs/rendering/okay_renderer.md "Camera effects"). Saved as `postcam`
-            // when not the defaults; all off / neutral by default, so no existing scene changes. ----
+            // when not the defaults; off / neutral by default (the lens flare below is on), so no existing scene changes
+            // beyond the flare. ----
             bool  autoExposure = false;          // exposure measured from the frame each frame, the eye adapting over time
             float exposureCompensation = 0.0f;   // EV added to the measured exposure (+1 twice as bright)
             float adaptationSpeed = 1.5f;        // how fast the eye adapts (per second; darkening at half this)
@@ -581,6 +582,10 @@ public:
             float motionBlurShutter = 0.5f;      // share of the frame time the shutter is open (0.5: 180 degrees)
             float filmGrain = 0.0f;              // 0 none .. 1 strong
             float grainSize = 1.0f;              // pixels per grain
+            // Lens flare (OkayRenderer, round 9): dim copies and a ring of the brightest light, and the sun's star while
+            // it is in view and not hidden. On by default (rule 17); saved in `postcam` only when changed.
+            bool  lensFlare = true;
+            float lensFlareStrength = 1.0f;      // 0 none .. 1 normal .. 4 strong
         };
         PostSettings post;
 

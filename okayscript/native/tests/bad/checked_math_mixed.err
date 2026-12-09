@@ -1,0 +1,1 @@
+bad/checked_math_mixed.okay:8:32: error OS2002: expected int, found long

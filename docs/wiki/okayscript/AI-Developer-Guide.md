@@ -79,7 +79,9 @@ file       = program | module
 program    = { import } { item | stmt }                          // no `module` line: the stmts are main's body
 module     = "module" path NEWLINE { import } { item }           // declarations only
 import     = "import" path [ "as" ident ]                       // okay.math, geo, okay.arch.linux_x64 as sys
-item       = [ vis ] ( func | struct | class | enum | interface | const | global )
+item       = [ vis ] ( func | struct | class | enum | interface | const | global | alias | assert )
+assert     = "const" "assert" "(" expr [ "," string ] ")"       // checked while compiling (OS2262); also a stmt
+alias      = "type" ident [ "<" ident { "," ident } ">" ] "=" type   // another name for a type, not a new type
 vis        = "public" | "internal" | "private"                  // members: private by default; top level: the module
            | extend | when
            | "extern" "\"C\"" "{" { signature } "}"             // only with --emit obj
@@ -119,7 +121,7 @@ prim       = "signed" "char" | "short" | "int" | "long"                  // 1, 2
            | "float" | "double" | "bool" | "char" | "string_view" | "string"  // char: 4 bytes, one Unicode scalar
                                     // anything else (i32, u8, f64, str, String, signed, long long...) is OS2100
 stmt       = ( type | "var" ) ident [ "=" expr ]
-           | place ( "=" | "+=" | "-=" | "*=" | "/=" | "%=" ) expr  // no &= |= ^= <<= >>=: write x = x & m
+           | place ( "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>=" ) expr
            | place "++" | place "--"
            | "if" "(" expr ")" stmt [ "else" stmt ]
            | "if" "(" expr "is" ident ident ")" stmt             // look inside an interface value
@@ -135,7 +137,8 @@ stmt       = ( type | "var" ) ident [ "=" expr ]
            | "var" "(" ident { "," ident } ")" "=" expr            // round E6: take a tuple apart
            | "switch" "(" expr ")" "{" { "case" expr ":" { stmt } } [ "default" ":" { stmt } ] "}"
            | "match" "(" expr ")" "{" { pattern [ "if" expr ] "=>" ( stmt | block ) } "}"
-           | "break" | "continue" | "return" [ expr ] | "throw" expr
+           | "break" [ ident ] | "continue" [ ident ] | "return" [ expr ] | "throw" expr
+           | ident ":" stmt                     // a loop's name: `rows: for ..`, then `break rows` / `continue rows`
            | "try" block "catch" "(" type ident ")" block
            | "unsafe" block | block | call
 pattern    = literal | "_" | [ Enum "." ] Case [ "(" ident|"_" { "," ident|"_" } ")" ] | "Has" "(" ident ")" | "None"
@@ -397,8 +400,6 @@ for a message in the compiler: `grep -n '"OS2059"' okayscript/native/src/*.cpp`.
 ## Idioms that work
 
 ```okayscript run
-import okay.math
-
 enum ParseError { Empty, Bad }
 
 // Typed error: parse a whole number.

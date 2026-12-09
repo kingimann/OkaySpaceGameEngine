@@ -85,7 +85,8 @@ int main() {
         CHECK_EQ(prog.functions.at("add").params.size(), (std::size_t)2);
         CHECK_EQ(DumpList(prog.functions.at("add").body), std::string("(block (return (+ a b)))"));
         CHECK_EQ(prog.functions.at("sq").line, 2);
-        CHECK_EQ((int)prog.functions.at("Half").returnKind, (int)KInt);
+        CHECK_EQ((int)prog.functions.at("Half").returnKind, (int)KI32);   // int: its exact kind (2026-12-08)
+        CHECK_EQ((int)CoarseKind(prog.functions.at("Half").returnKind), (int)KInt);   // the engine's rule: an int
         CHECK((bool)prog.functions.at("Half").defaults[1]);
         CHECK_EQ(prog.functions.at("Half").line, 3);
     }
@@ -142,9 +143,7 @@ int main() {
                          "(`for i in range(0, 3)`)"));
     CHECK_EQ(Err("print(0..3)").substr(0, 11), std::string("1: ranges ("));
     CHECK_EQ(Err("print(1.2.3)"), std::string("1: '1.2.3' is not a number (more than one '.')"));
-    CHECK_EQ(Err("var x = 1e5"), std::string("1: '1e5' is not a number script files can read (no exponents, hex or '_' in "
-                                             "numbers yet): write the plain digits"));
-    CHECK_EQ(Err("var x = 0x10").substr(0, 10), std::string("1: '0x10' "));
+    CHECK_EQ(Err("var x = 1e5\nvar y = 0x10\nvar z = 0b11"), std::string("no error"));   // read by the shared lexer (U-2)
     CHECK_EQ(Err("var x = 1_000").substr(0, 11), std::string("1: '1_000' "));
     CHECK_EQ(Err("var x = 5f\nvar y = 2L\nvar z = 3 * x"), std::string("no error"));   // suffixes stay as they were
     TEST("function Name(params) -> type, constructor and destructor (2026-12-05); the old forms are OS2101");

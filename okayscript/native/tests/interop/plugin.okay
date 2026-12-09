@@ -92,7 +92,7 @@ export "C" function okay_plugin_error(ptr<unsigned char> path, long n, int which
     string p = Text(path, n)
     try {
         if (which == 5) {
-            dylib.Library none = try dylib.Open("lib\0name.so")
+            dylib.Library _none = try dylib.Open("lib\0name.so")
             return 0
         }
         dylib.Library lib = try dylib.Open(p.AsStr())
@@ -101,16 +101,16 @@ export "C" function okay_plugin_error(ptr<unsigned char> path, long n, int which
             return 0
         }
         if (which == 1) {
-            ptr<unsigned char> none = try lib.Symbol("plugin_has_no_such_name")
+            ptr<unsigned char> _none = try lib.Symbol("plugin_has_no_such_name")
             return 0
         }
         if (which == 2) {
-            ptr<unsigned char> none = try lib.Symbol("plugin_add\0")
+            ptr<unsigned char> _none = try lib.Symbol("plugin_add\0")
             return 0
         }
         try lib.Close()
         if (which == 3) {
-            ptr<unsigned char> none = try lib.Symbol("plugin_add")
+            ptr<unsigned char> _none = try lib.Symbol("plugin_add")
             return 0
         }
         try lib.Close()

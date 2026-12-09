@@ -187,7 +187,7 @@ int main() {
         CHECK(app.ProjectProblems().empty());
     }
 
-    // ---- F11 and Shift+F11: the debugger's step keys while a script is paused, the bookmark keys otherwise (UI round 18) ----
+    // ---- F11 and Shift+F11: the debugger's step keys while a script is paused, the bookmark keys otherwise (UI round 19) ----
     // The Run menu and the Debugger panel have always said "Step Into (F11)" and "Step Out (Shift+F11)", but the bookmark keys were
     // looked at first, so while paused F11 put a mark on the line and Shift+F11 opened the Bookmarks list; neither stepped.
     {

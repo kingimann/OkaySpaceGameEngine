@@ -1,0 +1,150 @@
+module engine.platform.mobile_c
+import okay.mem
+import engine.platform.mobile as mo
+import engine.okayinput.text_bytes as tb
+
+// The C interface of mobile.okay (an `export "C"` list), in its own file as the other ports' `*_c.okay`.
+//   okay_platform_mobile_decide_power(batteryLevel, charging, lowPowerMode, thermal, secondsSinceInput, keepDrawing,
+//   baseQuality, fpsCap, lowerOnBattery, lowBatteryLevel, lowerWhenHot, pauseWhenIdle, idleSeconds, out) -> the text
+//   "fpsCap quality idle reason"; lifecycle_new() -> uint64_t, lifecycle_free(h), lifecycle_step(h, op, a, b, c, out):
+//   op 0 Launched, 1 Activated(a), 2 VisibilityChanged(a), 3 Resized(a, b as floats' bits, c), 4 WillSuspend,
+//   5 Suspending(a, b), 6 SaveDone, 7 Resuming, 8 LowMemory, 9 BackRequested, 10 WindowClosed, 11 Take (then the
+//   pending flags and their events), 12 nothing; the answer is the state after it: "phase visible focused render logic
+//   w h dpiBits ready overdue(c) any", and for Take "| flags | events"; run_new() -> uint64_t, run_free(h),
+//   run_event(h, type) -> "save free pauseChanged reset paused render background". Our own code.
+
+function B(ref string s, bool v) { s.Append(if (v) "1 " else "0 ") }
+function I(ref string s, long v) {
+    s.AppendI64(v)
+    s.PushByte(32)
+}
+
+function DecidePower(float level, bool charging, bool lowPower, int thermal, float since, bool keep, int baseQ, int fpsCap, bool onBattery,
+                     float lowLevel, bool hot, bool idle, float idleSeconds, unsigned char[] out) -> unsigned long {
+    mo.PowerInputs i = mo.PowerInputs { batteryLevel = level, charging = charging, lowPowerMode = lowPower, thermal = thermal,
+                                        secondsSinceInput = since, keepDrawing = keep, baseQuality = baseQ }
+    mo.PowerSettings s = mo.PowerSettings { fpsCap = fpsCap, lowerQualityOnBattery = onBattery, lowBatteryLevel = lowLevel,
+                                            lowerQualityWhenHot = hot, pauseRenderingWhenIdle = idle, idleSeconds = idleSeconds }
+    mo.PowerDecision d = mo.DecidePower(i, s)
+    string t = string()
+    I(ref t, d.fpsCap as long)
+    I(ref t, d.quality as long)
+    B(ref t, d.idle)
+    t.Append(d.reason)
+    return tb.ToC(t, out)
+}
+
+struct LifeHandle {
+    internal mo.Lifecycle l
+}
+function LifeNew() -> unsigned long {
+    unsafe {
+        ptr<LifeHandle> p = mem.Alloc(SizeOf<LifeHandle>()) as ptr<LifeHandle>
+        *p = LifeHandle { l = mo.NewLifecycle() }
+        return p as unsigned long
+    }
+}
+function LifeFree(unsigned long h) {
+    if (h == 0) { return }
+    unsafe { mem.Free(h as ptr<unsigned char>, SizeOf<LifeHandle>()) }
+}
+unsafe function L(unsigned long h) -> ptr<LifeHandle> { return h as ptr<LifeHandle> }
+function Bits(unsigned long v) -> float {
+    unsigned int b = v as unsigned int
+    unsafe { return *(&b as ptr<float>) }
+}
+function FloatBits(float f) -> unsigned long {
+    float x = f
+    unsigned int b = 0
+    unsafe { b = *(&x as ptr<unsigned int>) }
+    return b as unsigned long
+}
+function LifeStep(unsigned long h, int op, unsigned long a, unsigned long b, unsigned long c, unsigned char[] out) -> unsigned long {
+    string t = string()
+    unsafe {
+        ref var l = (*L(h)).l
+        mo.Pending taken = mo.NoPending()
+        switch (op) {
+            case 0: mo.Launched(ref l)
+            case 1: mo.Activated(ref l, a != 0)
+            case 2: mo.VisibilityChanged(ref l, a != 0)
+            case 3: mo.Resized(ref l, Bits(a), Bits(b), Bits(c))
+            case 4: mo.WillSuspend(ref l)
+            case 5: mo.Suspending(ref l, a, b)
+            case 6: mo.SaveDone(ref l)
+            case 7: mo.Resuming(ref l)
+            case 8: mo.LowMemory(ref l)
+            case 9: mo.BackRequested(ref l)
+            case 10: mo.WindowClosed(ref l)
+            case 11: taken = mo.Take(ref l)
+            default: {}
+        }
+        I(ref t, l.phase as long)
+        B(ref t, l.visible)
+        B(ref t, l.focused)
+        B(ref t, mo.ShouldRender(l))
+        B(ref t, mo.ShouldRunLogic(l))
+        I(ref t, l.width as long)
+        I(ref t, l.height as long)
+        I(ref t, FloatBits(l.dpi) as long)
+        B(ref t, mo.SuspendReady(l))
+        B(ref t, mo.SuspendOverdue(l, c))
+        B(ref t, mo.Any(l.p))
+        if (op == 11) {
+            t.Append("| ")
+            B(ref t, taken.willSuspend)
+            B(ref t, taken.saveState)
+            B(ref t, taken.trimGpu)
+            B(ref t, taken.resumed)
+            B(ref t, taken.lowMemory)
+            B(ref t, taken.exitRequested)
+            B(ref t, taken.back)
+            B(ref t, taken.resized)
+            t.Append("| ")
+            List<int> evs = List<int>()
+            mo.LifecycleEvents(taken, ref evs)
+            for (unsigned long i = 0; i < evs.Length(); i++) { I(ref t, evs[i] as long) }
+        }
+    }
+    return tb.ToC(t, out)
+}
+
+struct RunHandle {
+    internal mo.RunState s
+}
+function RunNew() -> unsigned long {
+    unsafe {
+        ptr<RunHandle> p = mem.Alloc(SizeOf<RunHandle>()) as ptr<RunHandle>
+        *p = RunHandle { s = mo.RunState { covered = false, background = false } }
+        return p as unsigned long
+    }
+}
+function RunFree(unsigned long h) {
+    if (h == 0) { return }
+    unsafe { mem.Free(h as ptr<unsigned char>, SizeOf<RunHandle>()) }
+}
+function RunEvent(unsigned long h, int type, unsigned char[] out) -> unsigned long {
+    string t = string()
+    unsafe {
+        ptr<RunHandle> p = h as ptr<RunHandle>
+        mo.Actions a = mo.OnEvent(ref (*p).s, type)
+        B(ref t, a.saveNow)
+        B(ref t, a.freeMemory)
+        B(ref t, a.pauseChanged)
+        B(ref t, a.resetFrameClock)
+        B(ref t, mo.Paused((*p).s))
+        B(ref t, !(*p).s.background)
+        B(ref t, (*p).s.background)
+    }
+    return tb.ToC(t, out)
+}
+
+export "C" "okay_platform_mobile_" {
+    decide_power = DecidePower
+    lifecycle_new = LifeNew
+    lifecycle_free = LifeFree
+    lifecycle_step = LifeStep
+    run_new = RunNew
+    run_free = RunFree
+    run_event = RunEvent
+}

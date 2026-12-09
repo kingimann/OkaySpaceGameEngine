@@ -200,10 +200,11 @@ const std::vector<PromptDef>& Prompts() {
         {"build_level", "Build a level from a description", "Plan and build a level in the open scene from a description, one undoable step at a time.",
          {{"description", "What the level should be: its layout, mood, gameplay.", true}, {"style", "A look to aim for (low poly, cartoon, realistic ...).", false}},
          "Build a level in the open OkaySpace scene: {description}{style}\n\n"
-         "First read the scene (scene_hierarchy, or the okay://scene/hierarchy resource) and write a short numbered plan. Then build it with "
-         "object_create, transform_set, component_add / component_set, material_create / material_assign, terrain_stroke and prefab_instantiate. "
-         "Every edit is one undo step. Check your work with viewport_screenshot and scene_validate, fix what is wrong, and finish with a short "
-         "summary of what you made."},
+         "First read the scene (world_objects) and write a short numbered plan with sizes in metres. Then build it in few calls: "
+         "world_place for many things at once (kind, position, rotation, scale, color, onGround), terrain_stroke and world_scatter for land and "
+         "plants, scene_environment for sky, fog and light, component_set for details. Every call is one undo step. Then check and look: "
+         "world_check (world_fix settles floating and sunk things), viewport_screenshot with frame scene from side top and side corner. Fix what "
+         "is wrong and look again until the check is clean and the pictures look right. Finish with a short summary of what you made."},
         {"fix_validation", "Fix the scene's problems", "Find what the Problems panel reports for the open scene and fix each one.", {},
          "Run scene_validate on the open OkaySpace scene (or read okay://scene/problems). For each problem, find its cause with scene_find, "
          "object_inspect and component_get, fix it with the smallest change (component_set, object_delete, vs_* for graph problems), and run "
@@ -361,13 +362,16 @@ json::Value McpServer::HandleOne(const json::Value& msg, bool& reply, bool inBat
         res.Set("protocolVersion", json::Value::Str(m_version));
         res.Set("capabilities", std::move(caps));
         res.Set("serverInfo", std::move(info));
+        // The units, shapes and build loop told to every client (the command table's world notes; none for a table
+        // that was given none).
+        const std::string notes = m_registry.WorldNotes();
         res.Set("instructions", json::Value::Str(m_opt.instructions.empty()
             ? std::string("Every engine and editor command of OkayEngine is a tool. Objects are named by their id (a GUID "
                           "from scene_hierarchy), a path such as Parent/Child, or a unique name. Edits are one undo step "
                           "each (undo_undo / undo_redo). automation_describe gives any command's full description. Long commands "
                           "(build_run, a long play_step, light_bake, nav_bake) report progress and can be cancelled. The resources "
                           "okay://scene/hierarchy, okay://scene/problems, okay://project/files, okay://console/log and okay://commands "
-                          "describe the open project.")
+                          "describe the open project.") + (notes.empty() ? std::string() : "\n" + notes)
             : m_opt.instructions));
         return RpcResult(idv, std::move(res));
     }

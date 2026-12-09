@@ -4,13 +4,33 @@
 // horizon on both sides found by stepping through the distance picture, and the share of the cosine-weighted hemisphere
 // above the surface's normal (projected into the slice) that the horizons leave open, integrated in closed form. Our own
 // code, written from the paper's description of the slice integral.
-//   MODE 0: the occlusion of this frame (r, 1 = open) and the pixel's distance (g).
+//   MODE 0: the occlusion of this frame (r, 1 = open) and the pixel's distance (g); b 1.
 //   MODE 1: blended with the history read where the pixel was last frame (the motion pass's motion), clamped to this
 //           frame's 3 x 3 neighbourhood; the history is dropped where it comes from outside the picture or from another
 //           surface (its distance differs by more than 10 %): no halo around moving objects.
 //   MODE 2: a 3 x 3 blur that keeps to one surface (weighted by distance), then strength and power; drawn with the
 //           multiply blend onto the frame.
-// Inputs: the motion pass's motion and distance (motion.okayshader MODE 0) and normals (MODE 1).
+//   MODE 3 (the screen shadows, before the colour pass, from this frame's distance picture `dist`, lineardepth.okayshader's
+//           packing): r last frame's resolved occlusion (`hist`) read where the point was then (u_aoPrevVP; 1 with
+//           u_ssInfo.x 0), so lit reads one picture at its own pixel; b the contact shadow (1 = lit) toward the sun
+//           (u_ssRay[0]: the direction), g and a those toward up to six local lights (u_ssRay[1..6]: their positions), w
+//           each ray's length (0: none). Round 8: with u_ssInfo.w 1 the picture is RGBA32F and g holds lamps 1-3, a lamps
+//           4-6, each 8 bits of one whole number (q1 65536 + q2 256 + q3, q = round(255 lit)); u_ssInfo.w 0 (RGBA8, a
+//           device that cannot draw into RGBA32F): g and a lamps 1 and 2 as before. A short ray from the point toward the light, 16 steps through the distance picture; where a step
+//           falls behind a nearer surface (by less than a thickness, so a far wall in front does not count) the point is in
+//           a small shadow the shadow map may be too coarse for; near steps count fully, the far end and the picture's
+//           border fade. The normal from the neighbouring distances (the side that stays on the surface). The same idea as
+//           screen-space ray marching for reflections (M. McGuire and M. Mara, "Efficient GPU Screen-Space Ray Tracing",
+//           JCGT 3(4), 2014), here with a fixed step count along a short world-space ray.
+//   MODE 4 (round 7: the screen shadows' own temporal smoothing, right after MODE 3): `ao` is MODE 3's picture of this
+//           frame, `hist` last frame's MODE 4 picture. The point under the pixel (from `dist`) is carried into last frame's
+//           picture with last frame's view-projection (u_aoPrevVP); the contact shadows there (g, b, a) are clamped to the
+//           smallest and largest of this frame's 3 x 3 pixels around (so a shadow that moved away is let go at once, B.
+//           Karis, "High Quality Temporal Supersampling", SIGGRAPH 2014, the neighbourhood clamp) and u_ssInfo.z of them
+//           kept, less where the clamped history differs from the 3 x 3 mean by 0.3 to 0.6 and none past that (a shadow
+//           that arrived or left is taken at once; the mean moves less with the rays' frame-to-frame noise). Red (the carried AO) is this frame's. u_ssInfo.x 0, a point outside last frame's picture, or no surface:
+//           this frame's alone.
+// Inputs: the motion pass's motion and distance (motion.okayshader MODE 0) and normals (MODE 1); MODE 3 the distances.
 shader "Okay/GTAO";
 program;
 define MODE = 0;
@@ -22,6 +42,13 @@ uniform mat4 u_aoInvViewProj;   // the camera's inverse view-projection, OpenGL 
 uniform vec4 u_aoEye;           // xyz the camera, w aspect (width / height)
 uniform vec4 u_aoParams;        // x radius (world units), y 1 / (2 tan(fovY / 2)), z this frame's turn (0..1), w history weight
 uniform vec4 u_aoTexel;         // xy one texel, z strength, w power
+uniform mat4 u_aoViewProj;      // MODE 3: the camera's view-projection, OpenGL clip space, no jitter (the contact rays)
+uniform mat4 u_aoPrevVP;        // MODE 3: last frame's view-projection, OpenGL clip space (where the point was in `hist`)
+uniform vec4 u_ssInfo;          // MODE 3: x 1 `hist` holds last frame's occlusion, y the far distance (the packing's 1.0);
+                                // MODE 4: x 1 `hist` holds last frame's smoothed screen shadows, y as MODE 3, z the share kept;
+                                // MODE 3 and 4: w 1 the packed RGBA32F layout (six lamps; round 8)
+uniform vec4 u_ssRay[7];        // MODE 3: the contact rays: [0] xyz toward the sun, [1..6] xyz the lights' positions; w length
+texture dist;                   // MODE 3: this frame's distances (lineardepth.okayshader: r + g / 255 of the far distance)
 texture motion;
 texture surface;
 texture ao;                     // MODE 1: this frame's occlusion; MODE 2: the resolved one
@@ -36,9 +63,10 @@ fragment {
     vec2 one = vec2(1.0, 1.0 - 2.0 * u_uvFlip.x);
     vec2 uv = v_uv;
     vec2 t = u_aoTexel.xy;
-    vec4 mo = sampleLevel(motion, fl + uv * one, 0.0);
+    vec4 mo = vec4(0.0);
+    if (MODE < 2.5) mo = sampleLevel(motion, fl + uv * one, 0.0);
     if (MODE < 0.5) {
-        color = vec4(1.0, mo.b, 0.0, 1.0);
+        color = vec4(1.0, mo.b, 1.0, 1.0);
         if (mo.a > 0.5) {
             vec2 ndc = uv * 2.0 - 1.0;
             vec4 a = u_aoInvViewProj * vec4(ndc, -1.0, 1.0);
@@ -105,18 +133,22 @@ fragment {
                 float a1 = -cos(2.0 * h1 - n) + cn0 + 2.0 * h1 * sn0;
                 vis = vis + npl * 0.25 * (a0 + a1);
             }
-            color = vec4(clamp(vis * 0.5, 0.0, 1.0), mo.b, 0.0, 1.0);
+            color = vec4(clamp(vis * 0.5, 0.0, 1.0), mo.b, 1.0, 1.0);
         }
     } else if (MODE < 1.5) {
         vec4 cur = sampleLevel(ao, fl + uv * one, 0.0);
         float mn = 1.0;
         float mx = 0.0;
+        float mnc = 1.0;
+        float mxc = 0.0;
         for i in 0..9 {
             float fi = i;
             vec2 o = vec2(mod(fi, 3.0) - 1.0, floor(fi / 3.0) - 1.0);
-            float v = sampleLevel(ao, fl + (uv + o * t) * one, 0.0).r;
-            mn = min(mn, v);
-            mx = max(mx, v);
+            vec4 v4 = sampleLevel(ao, fl + (uv + o * t) * one, 0.0);
+            mn = min(mn, v4.r);
+            mx = max(mx, v4.r);
+            mnc = min(mnc, v4.b);
+            mxc = max(mxc, v4.b);
         }
         vec2 prev = uv - mo.rg;
         float w = u_aoParams.w;
@@ -124,8 +156,9 @@ fragment {
         vec4 h = sampleLevel(hist, fl + prev * one, 0.0);
         if (abs(h.g - cur.g) > 0.1 * max(cur.g, 0.001)) w = 0.0;   // another surface was there: start again
         float hv = clamp(h.r, mn, mx);
-        color = vec4(mix(cur.r, hv, w), cur.g, 0.0, 1.0);
-    } else {
+        float hc = clamp(h.b, mnc, mxc);
+        color = vec4(mix(cur.r, hv, w), cur.g, mix(cur.b, hc, w), 1.0);
+    } else if (MODE < 2.5) {
         vec4 c0 = sampleLevel(ao, fl + uv * one, 0.0);
         float sum = 0.0;
         float wsum = 0.0;
@@ -140,5 +173,195 @@ fragment {
         float a = sum / max(wsum, 0.0001);
         float k = 1.0 - clamp(u_aoTexel.z, 0.0, 1.0) * (1.0 - pow(clamp(a, 0.0, 1.0), u_aoTexel.w));
         color = vec4(k, k, k, 1.0);
+    } else if (MODE < 3.5) {
+        vec4 dd = sampleLevel(dist, fl + uv * one, 0.0);
+        color = vec4(1.0);
+        if (dd.r < 0.999) {   // a surface (the picture is cleared to 1)
+            float D = (dd.r + dd.g / 255.0) * u_ssInfo.y;
+            vec2 ndc = uv * 2.0 - 1.0;
+            vec4 a = u_aoInvViewProj * vec4(ndc, -1.0, 1.0);
+            vec4 b = u_aoInvViewProj * vec4(ndc, 1.0, 1.0);
+            vec3 dir = normalize(b.xyz / b.w - a.xyz / a.w);
+            vec3 P = u_aoEye.xyz + dir * D;
+            // The normal from the four neighbours' points: on each axis the side whose distance is closer to this one's.
+            vec3 qpx = P;
+            vec3 qmx = P;
+            vec3 qpy = P;
+            vec3 qmy = P;
+            for k in 0..4 {
+                vec2 o = k < 0.5 ? vec2(t.x, 0.0) : k < 1.5 ? vec2(-t.x, 0.0) : k < 2.5 ? vec2(0.0, t.y) : vec2(0.0, -t.y);
+                vec4 nd = sampleLevel(dist, fl + (uv + o) * one, 0.0);
+                vec2 nn = (uv + o) * 2.0 - 1.0;
+                vec4 na = u_aoInvViewProj * vec4(nn, -1.0, 1.0);
+                vec4 nb = u_aoInvViewProj * vec4(nn, 1.0, 1.0);
+                float dn = nd.r < 0.999 ? (nd.r + nd.g / 255.0) * u_ssInfo.y : D * 100.0;
+                vec3 Q = u_aoEye.xyz + normalize(nb.xyz / nb.w - na.xyz / na.w) * dn;
+                if (k < 0.5) qpx = Q; else if (k < 1.5) qmx = Q; else if (k < 2.5) qpy = Q; else qmy = Q;
+            }
+            vec3 dx = length(qpx - P) < length(qmx - P) ? qpx - P : P - qmx;
+            vec3 dy = length(qpy - P) < length(qmy - P) ? qpy - P : P - qmy;
+            vec3 N = normalize(cross(dx, dy) + vec3(0.0000001));
+            if (dot(N, dir) > 0.0) N = -N;   // toward the camera
+            // Last frame's occlusion where the point was.
+            float aoR = 1.0;
+            if (u_ssInfo.x > 0.5) {
+                vec4 pc = u_aoPrevVP * vec4(P, 1.0);
+                if (pc.w > 0.00001) {
+                    vec2 pu = pc.xy / pc.w * 0.5 + 0.5;
+                    if (pu.x >= 0.0 && pu.x <= 1.0 && pu.y >= 0.0 && pu.y <= 1.0) aoR = sampleLevel(hist, fl + pu * one, 0.0).r;
+                }
+            }
+            float ign = fract(fract(dot(fragcoord.xy, vec2(0.06711056, 0.00583715))) * 52.9829189 + u_aoParams.z);
+            float jitter = fract(ign * 7.31 + 0.5);
+            float csSun = 1.0;
+            vec3 csA = vec3(1.0);   // lamps 1-3 (u_ssRay[1..3])
+            vec3 csB = vec3(1.0);   // lamps 4-6 (u_ssRay[4..6])
+            for r in 0..7 {
+                vec4 ray = u_ssRay[r];
+                vec3 L = r < 0.5 ? ray.xyz : normalize(ray.xyz - P);
+                float len = r < 0.5 ? ray.w : min(ray.w, 0.9 * length(ray.xyz - P));
+                if (ray.w > 0.0 && dot(N, L) > 0.0 && len > 0.001) {
+                    float thick = max(0.25 * len, 0.05);
+                    vec3 start = P + N * (0.002 * D + 0.01 * len);
+                    float occ = 0.0;
+                    for k in 0..16 {
+                        float tt = len * (k + jitter) / 16.0;
+                        vec3 q = start + L * tt;
+                        vec4 qc = u_aoViewProj * vec4(q, 1.0);
+                        if (qc.w > 0.0001) {
+                            vec2 qu = qc.xy / qc.w * 0.5 + 0.5;
+                            if (qu.x > 0.0 && qu.x < 1.0 && qu.y > 0.0 && qu.y < 1.0) {
+                                vec4 qd = sampleLevel(dist, fl + qu * one, 0.0);
+                                float dq = length(q - u_aoEye.xyz);
+                                float behind = dq - (qd.r + qd.g / 255.0) * u_ssInfo.y;
+                                if (qd.r < 0.999 && behind > 0.004 * dq && behind < thick) {
+                                    vec2 edge = min(qu, vec2(1.0) - qu);
+                                    float border = clamp(min(edge.x, edge.y) * 20.0, 0.0, 1.0);
+                                    occ = max(occ, (1.0 - (k / 16.0) * (k / 16.0)) * border);
+                                }
+                            }
+                        }
+                    }
+                    float lit1 = 1.0 - occ;
+                    if (r < 0.5) csSun = lit1;
+                    else if (r < 1.5) csA.x = lit1; else if (r < 2.5) csA.y = lit1; else if (r < 3.5) csA.z = lit1;
+                    else if (r < 4.5) csB.x = lit1; else if (r < 5.5) csB.y = lit1; else csB.z = lit1;
+                }
+            }
+            if (u_ssInfo.w > 0.5) {
+                // RGBA32F (round 8): three lamps a channel, 8 bits each, as one whole number (exact in a 32-bit float).
+                vec3 qa = floor(clamp(csA, vec3(0.0), vec3(1.0)) * 255.0 + 0.5);
+                vec3 qb = floor(clamp(csB, vec3(0.0), vec3(1.0)) * 255.0 + 0.5);
+                color = vec4(aoR, qa.x * 65536.0 + qa.y * 256.0 + qa.z, csSun, qb.x * 65536.0 + qb.y * 256.0 + qb.z);
+            } else {
+                color = vec4(aoR, csA.x, csSun, csA.y);   // RGBA8: two lamps
+            }
+        }
+    } else {
+        vec4 raw = sampleLevel(ao, fl + uv * one, 0.0);
+        color = raw;
+        vec4 dd = sampleLevel(dist, fl + uv * one, 0.0);
+        if (dd.r < 0.999 && u_ssInfo.x > 0.5) {
+            float D = (dd.r + dd.g / 255.0) * u_ssInfo.y;
+            vec2 ndc = uv * 2.0 - 1.0;
+            vec4 a = u_aoInvViewProj * vec4(ndc, -1.0, 1.0);
+            vec4 b = u_aoInvViewProj * vec4(ndc, 1.0, 1.0);
+            vec3 P = u_aoEye.xyz + normalize(b.xyz / b.w - a.xyz / a.w) * D;
+            vec4 pc = u_aoPrevVP * vec4(P, 1.0);
+            if (pc.w > 0.00001) {
+                vec2 pu = pc.xy / pc.w * 0.5 + 0.5;
+                if (pu.x >= 0.0 && pu.x <= 1.0 && pu.y >= 0.0 && pu.y <= 1.0 && u_ssInfo.w > 0.5) {
+                    // The packed RGBA32F layout (round 8; MODE 3): the sun (b) and six lamps (g, a: three 8-bit numbers
+                    // each), each taken apart before it is clamped, blended and put back. `hist` is read texel by texel
+                    // (a filtered read would mix the packed numbers) and blended bilinearly here.
+                    float ra1 = floor((raw.g + 0.5) / 65536.0);
+                    float rar = raw.g - ra1 * 65536.0;
+                    float ra2 = floor((rar + 0.5) / 256.0);
+                    vec3 rA = vec3(ra1, ra2, rar - ra2 * 256.0) / 255.0;
+                    float rb1 = floor((raw.a + 0.5) / 65536.0);
+                    float rbr = raw.a - rb1 * 65536.0;
+                    float rb2 = floor((rbr + 0.5) / 256.0);
+                    vec3 rB = vec3(rb1, rb2, rbr - rb2 * 256.0) / 255.0;
+                    float sLo = raw.b;
+                    float sHi = raw.b;
+                    float sMean = 0.0;
+                    vec3 aLo = rA;
+                    vec3 aHi = rA;
+                    vec3 aMean = vec3(0.0);
+                    vec3 bLo = rB;
+                    vec3 bHi = rB;
+                    vec3 bMean = vec3(0.0);
+                    for k in 0..9 {
+                        vec2 o = vec2(mod(k, 3.0) - 1.0, floor(k / 3.0) - 1.0) * t;
+                        vec4 nb = sampleLevel(ao, fl + (uv + o) * one, 0.0);
+                        float na1 = floor((nb.g + 0.5) / 65536.0);
+                        float nar = nb.g - na1 * 65536.0;
+                        float na2 = floor((nar + 0.5) / 256.0);
+                        vec3 nA = vec3(na1, na2, nar - na2 * 256.0) / 255.0;
+                        float nb1 = floor((nb.a + 0.5) / 65536.0);
+                        float nbr = nb.a - nb1 * 65536.0;
+                        float nb2 = floor((nbr + 0.5) / 256.0);
+                        vec3 nB = vec3(nb1, nb2, nbr - nb2 * 256.0) / 255.0;
+                        sLo = min(sLo, nb.b);
+                        sHi = max(sHi, nb.b);
+                        sMean += nb.b / 9.0;
+                        aLo = min(aLo, nA);
+                        aHi = max(aHi, nA);
+                        aMean += nA / 9.0;
+                        bLo = min(bLo, nB);
+                        bHi = max(bHi, nB);
+                        bMean += nB / 9.0;
+                    }
+                    vec2 hp = pu / t - 0.5;
+                    vec2 hb = floor(hp);
+                    vec2 hf = hp - hb;
+                    float hS = 0.0;
+                    vec3 hA = vec3(0.0);
+                    vec3 hB = vec3(0.0);
+                    for k in 0..4 {
+                        vec2 o = vec2(mod(k, 2.0), floor(k / 2.0));
+                        vec2 wv = mix(vec2(1.0) - hf, hf, o);
+                        float wk = wv.x * wv.y;
+                        vec2 su = clamp((hb + o + 0.5) * t, t * 0.5, vec2(1.0) - t * 0.5);
+                        vec4 hv = sampleLevel(hist, fl + su * one, 0.0);
+                        float ha1 = floor((hv.g + 0.5) / 65536.0);
+                        float har = hv.g - ha1 * 65536.0;
+                        float ha2 = floor((har + 0.5) / 256.0);
+                        float hb1 = floor((hv.a + 0.5) / 65536.0);
+                        float hbr = hv.a - hb1 * 65536.0;
+                        float hb2 = floor((hbr + 0.5) / 256.0);
+                        hS += hv.b * wk;
+                        hA += vec3(ha1, ha2, har - ha2 * 256.0) / 255.0 * wk;
+                        hB += vec3(hb1, hb2, hbr - hb2 * 256.0) / 255.0 * wk;
+                    }
+                    hS = clamp(hS, sLo, sHi);
+                    hA = clamp(hA, aLo, aHi);
+                    hB = clamp(hB, bLo, bHi);
+                    float kS = u_ssInfo.z * (1.0 - smoothstep(0.3, 0.6, abs(hS - sMean)));
+                    vec3 kA = vec3(u_ssInfo.z) * (vec3(1.0) - smoothstep(vec3(0.3), vec3(0.6), abs(hA - aMean)));
+                    vec3 kB = vec3(u_ssInfo.z) * (vec3(1.0) - smoothstep(vec3(0.3), vec3(0.6), abs(hB - bMean)));
+                    vec3 qa = floor(clamp(mix(rA, hA, kA), vec3(0.0), vec3(1.0)) * 255.0 + 0.5);
+                    vec3 qb = floor(clamp(mix(rB, hB, kB), vec3(0.0), vec3(1.0)) * 255.0 + 0.5);
+                    color = vec4(raw.r, qa.x * 65536.0 + qa.y * 256.0 + qa.z, mix(raw.b, hS, kS), qb.x * 65536.0 + qb.y * 256.0 + qb.z);
+                } else if (pu.x >= 0.0 && pu.x <= 1.0 && pu.y >= 0.0 && pu.y <= 1.0) {
+                    vec3 lo = raw.gba;
+                    vec3 hi = raw.gba;
+                    vec3 mean = vec3(0.0);
+                    for k in 0..9 {
+                        vec2 o = vec2(mod(k, 3.0) - 1.0, floor(k / 3.0) - 1.0) * t;
+                        vec3 nb = sampleLevel(ao, fl + (uv + o) * one, 0.0).gba;
+                        lo = min(lo, nb);
+                        hi = max(hi, nb);
+                        mean += nb / 9.0;
+                    }
+                    vec3 h = clamp(sampleLevel(hist, fl + pu * one, 0.0).gba, lo, hi);
+                    // A large change of the neighbourhood's mean (a shadow that arrived or left) is this frame's at once:
+                    // the rays' noise spans lit and dark within a shadow, so the clamp alone would let it lag; the mean of
+                    // nine pixels moves much less with the noise than one pixel does.
+                    vec3 keep = vec3(u_ssInfo.z) * (vec3(1.0) - smoothstep(vec3(0.3), vec3(0.6), abs(h - mean)));
+                    color = vec4(raw.r, mix(raw.gba, h, keep));
+                }
+            }
+        }
     }
 }

@@ -1,0 +1,2 @@
+long n = 2
+print($"n\t{n}\u{263A}")

@@ -150,7 +150,7 @@ bool ScriptIdeApp::Impl::createScript(const std::string& typed, const std::strin
     return shown;
 }
 
-// UI round 20, shared by New Script and New Program / New Module (ScriptIdeAppCompiled.cpp).
+// UI round 21, shared by New Script and New Program / New Module (ScriptIdeAppCompiled.cpp).
 // Whether the file the box would make is there already. The disk was asked twice on every frame the box was open; now it is asked
 // when the name, the language or the folder changes, and when the box opens (okayscriptide::AskOnce).
 bool ScriptIdeApp::Impl::newFileExists(const std::string& language) {
@@ -200,7 +200,7 @@ void ScriptIdeApp::Impl::drawNewScript(float X, float Y, float W, float H) {
     const float bh = okayscriptide::NewScriptDialogHeight(UI::GetTextLineHeight(), UI::GetFrameHeight(), (UI::GetFrameHeightWithSpacing() - UI::GetFrameHeight()),
                                                           !target.empty(), newFileExists(lang), uiScale);
     if (beginDialog(cfg.idPrefix + "_newscript", X, Y, W, H, px(460.0f), bh, bx, by)) {
-        // UI round 20: the fields are 300 px while their labels fit after them, and narrower in a narrow Script Editor (the box
+        // UI round 21: the fields are 300 px while their labels fit after them, and narrower in a narrow Script Editor (the box
         // gets narrower with the app but the fields did not, so "Language" and "Template" were cut); every line of text is
         // fitted to the box, with the whole text under the pointer.
         const float inner = okayscriptide::DialogInnerWidth(W, px(460.0f), uiScale);
@@ -294,7 +294,7 @@ void ScriptIdeApp::Impl::drawSceneScripts(float X, float W, bool modal) {
         if (sc.path.empty()) label += "  (in the scene only)";
         UI::SetCursorScreenPos(UI::Vec2(X + 6, UI::GetCursorScreenPos().y));
         if (UI::Selectable((Fit(label, W - 24) + "##scene" + std::to_string(i)).c_str(), sc.key == activeKey) && !modal) pick = sc.key;
-        if (UI::IsItemHovered()) {   // UI round 20: the whole row, and where the script's file is (a cut row could not be read)
+        if (UI::IsItemHovered()) {   // UI round 21: the whole row, and where the script's file is (a cut row could not be read)
             const std::string where = sc.path.empty() ? "Kept in the scene: it has no file" : relative(sc.path);
             UI::SetTooltip("%s", TipLines(label + "\n" + where).c_str());
         }

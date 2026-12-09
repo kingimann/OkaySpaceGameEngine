@@ -18,6 +18,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cctype>
+#include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <initializer_list>
@@ -278,11 +279,13 @@ const char* Agent::StateName(State s) {
 Agent::Agent(const Registry& registry, Host& host, AgentSettings settings, std::unique_ptr<AgentTransport> transport, std::string apiKey)
     : m_registry(registry), m_host(host), m_settings(std::move(settings)), m_transport(std::move(transport)), m_key(std::move(apiKey)) {
     m_settings.backend = AgentBackend::Api;
+    if (m_settings.worldNotes.empty()) m_settings.worldNotes = registry.WorldNotes();
 }
 
 Agent::Agent(const Registry& registry, Host& host, AgentSettings settings, std::unique_ptr<AgentProcess> process, ApprovalGate* gate)
     : m_registry(registry), m_host(host), m_settings(std::move(settings)), m_process(std::move(process)), m_gate(gate) {
     m_settings.backend = AgentBackend::ClaudeCode;
+    if (m_settings.worldNotes.empty()) m_settings.worldNotes = registry.WorldNotes();
 }
 
 // ---- ApprovalGate --------------------------------------------------------------------------------------------------
@@ -352,7 +355,7 @@ std::vector<std::string> Agent::ClaudeCodeArgs(const AgentSettings& s, const std
     // Chat only: no MCP server, so Claude Code is sent no tool list at all (the cheapest way to ask a question).
     const std::string mcp = chatOnly ? std::string("{\"mcpServers\":{}}")
                                      : json::Write(json::Value::Obj().Set("mcpServers", json::Value::Obj().Set("okayspace", std::move(server))));
-    const std::string system = std::string(kSystemPrompt) + (s.chat.PromptAddendum().empty() ? std::string() : "\n" + s.chat.PromptAddendum());
+    const std::string system = SystemPrompt(s);
     std::vector<std::string> a = s.claudeProgram;
     if (a.empty()) a.push_back("claude");
     for (const char* x : {"-p", task.c_str()}) a.push_back(x);
@@ -637,13 +640,50 @@ bool Agent::TrimOldResults(json::Value& messages, long long overTokens, int keep
     return changed;
 }
 
+std::string Agent::SystemPrompt(const AgentSettings& s) {
+    std::string p = kSystemPrompt;
+    // The world notes only matter when Claude can act: a chat with no tools keeps the short prompt.
+    if (s.chat.toolMode != chat::ToolMode::ChatOnly && !s.worldNotes.empty()) p += "\n" + s.worldNotes;
+    const std::string add = s.chat.PromptAddendum();
+    if (!add.empty()) p += "\n" + add;
+    return p;
+}
+
+int Agent::DropOldImages(json::Value& messages, int keep) {
+    if (keep <= 0 || !messages.IsArray()) return 0;
+    // Every picture, oldest first: (message, tool_result block, block inside its content).
+    struct At { std::size_t m, b, k; };
+    std::vector<At> found;
+    for (std::size_t m = 0; m < messages.array.size(); ++m) {
+        const json::Value* content = messages.array[m].Get("content");
+        if (!content || !content->IsArray()) continue;
+        for (std::size_t b = 0; b < content->array.size(); ++b) {
+            const json::Value* inner = content->array[b].Get("content");
+            if (!inner || !inner->IsArray()) continue;
+            for (std::size_t k = 0; k < inner->array.size(); ++k) {
+                const json::Value* t = inner->array[k].Get("type");
+                if (t && t->IsString() && t->string == "image") found.push_back({m, b, k});
+            }
+        }
+    }
+    if ((int)found.size() <= keep * 2) return 0;
+    auto field = [](json::Value& v, const char* key) -> json::Value* { for (auto& kv : v.object) if (kv.first == key) return &kv.second; return nullptr; };
+    const std::size_t drop = found.size() - (std::size_t)keep;
+    for (std::size_t i = 0; i < drop; ++i) {
+        json::Value* content = field(messages.array[found[i].m], "content");
+        json::Value* inner = content ? field(content->array[found[i].b], "content") : nullptr;
+        if (!inner) continue;
+        inner->array[found[i].k] = json::Value::Obj().Set("type", json::Value::Str("text")).Set("text", json::Value::Str(kRemovedImage));
+    }
+    return (int)drop;
+}
+
 json::Value Agent::RequestBody() const {
     const chat::ChatSettings& cs = m_settings.chat;
     json::Value body = json::Value::Obj();
     body.Set("model", json::Value::Str(m_settings.model));
     body.Set("max_tokens", json::Value::Num(m_settings.maxOutputTokens));
-    const std::string add = cs.PromptAddendum();
-    body.Set("system", json::Value::Str(add.empty() ? std::string(kSystemPrompt) : std::string(kSystemPrompt) + "\n" + add));
+    body.Set("system", json::Value::Str(SystemPrompt(m_settings)));
     // Only the tools the chat's settings offer: none in "chat only", the read-only ones in "look only", and only the
     // chosen groups. The whole table is the biggest part of each request, so this is where the tokens are saved.
     // With tool search (the default), every allowed tool is sent with "defer_loading": true after the one tool that is
@@ -857,8 +897,9 @@ void Agent::Tick() {
         return;
     }
     if (m_state == State::Running && !m_queue.empty()) {
+        // The turn's commands run here, a few milliseconds' worth per tick (never the whole turn in one frame).
+        if (m_steps[m_queue.front()].job.empty()) { RunNextTool(); return; }
         AgentStep& s = m_steps[m_queue.front()];
-        if (s.job.empty()) return;
         if (m_host.jobs().Running() > 0) m_host.jobs().Pump(m_host, 8.0);
         const JobInfo* j = m_host.jobs().Find(s.job);
         if (!j) { FinishTool(s, Result::Fail(code::Internal, "The job was lost.")); return; }
@@ -1015,7 +1056,14 @@ const AgentStep* Agent::WaitingStep() const {
 }
 
 void Agent::RunNextTool() {
+    // Commands run until the tick's time is used up; what is left of the turn waits for the next tick (Tick calls this
+    // again). Running a whole turn here, one command calling the next, held the editor's frame for as long as all of
+    // them took together: dozens of commands, each closing an undo step (the scene written out to compare).
+    const auto began = std::chrono::steady_clock::now();
+    bool first = true;
     while (!m_queue.empty() && m_state == State::Running) {
+        if (!first && std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - began).count() >= m_settings.tickBudgetMs) return;
+        first = false;
         AgentStep& s = m_steps[m_queue.front()];
         std::string why;
         if (OverLimit(why)) { Finish(State::Stopped, why); return; }
@@ -1039,8 +1087,7 @@ void Agent::RunNextTool() {
             Note("Step " + std::to_string(s.index) + ": " + s.plain + " (running...)");
             return;   // Tick finishes it
         }
-        FinishTool(s, std::move(r));
-        return;   // FinishTool goes on to the next one
+        FinishTool(s, std::move(r));   // the last one of the turn sends the results (the state is then Thinking)
     }
 }
 
@@ -1063,13 +1110,16 @@ void Agent::FinishTool(AgentStep& s, Result r) {
     if (!r.ok) tr.Set("is_error", json::Value::Boolean(true));
     m_pendingResults.Push(std::move(tr));
     s.result = std::move(r);
+    s.result.attachments.clear();   // the picture is in the conversation now; a second copy per step only grows memory
     if (!m_queue.empty()) m_queue.erase(m_queue.begin());
     if (m_state != State::Running && m_state != State::WaitingApproval) return;   // stopped meanwhile
     m_state = State::Running;
-    if (!m_queue.empty()) { RunNextTool(); return; }
+    if (!m_queue.empty()) return;   // RunNextTool (this tick, or the next one) runs the rest of the turn
     // Every tool_use of the turn has its result: all of them go back in one user message.
     m_messages.Push(json::Value::Obj().Set("role", json::Value::Str("user")).Set("content", m_pendingResults));
     m_pendingResults = json::Value::Arr();
+    if (const int dropped = DropOldImages(m_messages, m_settings.keepImages))
+        Note("Old pictures (" + std::to_string(dropped) + ") were taken out of the conversation to save tokens.");
     SendRequest();
 }
 
@@ -1088,6 +1138,7 @@ void Agent::Approve(bool yes, bool always) {
         s.undoSteps = m_host.UndoCount();
         FinishTool(s, Result::Fail(code::Refused, "The person did not allow this step."));
         if (s.state == AgentStep::State::Failed) s.state = AgentStep::State::Skipped;
+        if (m_state == State::Running && !m_queue.empty()) RunNextTool();   // the next step asks (or runs) at once
         return;
     }
     if (always) m_askAlways = false;
@@ -1099,6 +1150,7 @@ void Agent::Approve(bool yes, bool always) {
     (void)c;
     if (!r.job.empty()) { s.job = r.job; s.state = AgentStep::State::Running; Note("Step " + std::to_string(s.index) + ": " + s.plain + " (running...)"); return; }
     FinishTool(s, std::move(r));
+    if (m_state == State::Running && !m_queue.empty()) RunNextTool();   // the next step asks (or runs) at once
 }
 
 void Agent::Stop() {

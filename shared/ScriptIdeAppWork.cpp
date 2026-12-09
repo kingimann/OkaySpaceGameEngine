@@ -179,7 +179,7 @@ void ScriptIdeApp::Impl::drawWork(float X, float Y, float W, float H) {
         dl->AddLine(UI::Vec2(X, Y), UI::Vec2(X + W, Y), kLine);
         const std::vector<WorkProgress> list = work();
         std::string cancel;
-        // UI round 19 (okayscriptide::FitWorkRow): a row is a field's height and 6 px, the bar and the button a field's height, and
+        // UI round 20 (okayscriptide::FitWorkRow): a row is a field's height and 6 px, the bar and the button a field's height, and
         // Cancel as wide as its text (they were 28, 20 and 70 px whatever the scale: at 150% the title touched the next row and
         // "Cancel" did not fit its button).
         const okayscriptide::WorkRowFit row = okayscriptide::FitWorkRow(W, UI::GetFrameHeight(), buttonW("Cancel"), uiScale);
@@ -205,7 +205,7 @@ void ScriptIdeApp::Impl::drawDebugPanel(float X, float Y, float W, float H, bool
     const std::string pre = cfg.idPrefix;
     if (!cfg.debugView || !cfg.debug) { UI::TextDisabled("No debugger here: the editor's Script Editor debugs scripts during Play"); return; }
     const DebugView v = cfg.debugView();
-    // UI round 19: the buttons come first, at the left, where they stay whatever the message's length (the message was first and a
+    // UI round 20: the buttons come first, at the left, where they stay whatever the message's length (the message was first and a
     // long one, or a narrow panel, pushed Continue and the step buttons off the edge just when they were needed). The buttons wrap
     // (FitFlow); the message follows them when it fits whole, or gets a line of its own, and shows whole in a tooltip when cut.
     struct HeadButton { const char* label; const char* cmd; const char* tip; };

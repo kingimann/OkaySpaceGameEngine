@@ -1,0 +1,6 @@
+long total = 0
+for (long i = 0; i < 3; i++) {
+    var add = (long k) => k + i
+    total += add(1)
+}
+print(total)

@@ -264,7 +264,7 @@ void ScriptIdeApp::Impl::drawNewCompiled(float X, float Y, float W, float H) {
     const float bh = okayscriptide::NewScriptDialogHeight(UI::GetTextLineHeight(), UI::GetFrameHeight(), (UI::GetFrameHeightWithSpacing() - UI::GetFrameHeight()),
                                                           false, exists, uiScale);
     if (beginDialog(cfg.idPrefix + "_newcompiled", X, Y, W, H, px(460.0f), bh, bx, by)) {
-        // UI round 20: the field and the lines of text fit the box at every width (see drawNewScript)
+        // UI round 21: the field and the lines of text fit the box at every width (see drawNewScript)
         const float inner = okayscriptide::DialogInnerWidth(W, px(460.0f), uiScale);
         UI::SetCursorScreenPos(UI::Vec2(bx, by));
         fittedLine(kind == RunKind::Module ? "New OkayScript Module: code that programs import"

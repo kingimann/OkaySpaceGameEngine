@@ -89,6 +89,7 @@ def build_report(root, claims_comments=None, prs=None, base="origin/main", behin
     cache = L.DiffCache(root, base, use_disk_cache)
     all_files = set(L.git(root, "ls-tree", "-r", "--name-only", base).splitlines())
     claims, events = L.parse_claims(claims_comments or [], lanes)
+    agreements = L.agreements(claims_comments or [], lanes)
     pr_branches = {p["head"]["ref"]: p for p in (prs or []) if p.get("head")}
     brs = L.branches(root)
     # An archived branch (its tip is a parent of a commit on a `<lane>/archive` branch, CLAUDE.md rule 10) is parked, not live
@@ -204,7 +205,8 @@ def build_report(root, claims_comments=None, prs=None, base="origin/main", behin
             if hit:
                 other_lane = c.get("lane") or L.lane_of_branch(br, lanes)
                 cross = bool(i["lane"] and other_lane and i["lane"] != other_lane)
-                if mine and L.agreed_by(mine, other_lane): cross = False
+                # an Agree counts for a branch with no claim of its own too (a PR taken over, or one whose claim expired)
+                if (mine and L.agreed_by(mine, other_lane)) or L.agreed_by(agreements.get(n, {}), other_lane): cross = False
                 rep["claim_conflicts"].append({"branch": n, "claim": br, "files": hit[:8], "count": len(hit), "cross_lane": cross, "url": c.get("url")})
     for n in names:
         i = info[n]

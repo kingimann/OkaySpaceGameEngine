@@ -1,0 +1,6 @@
+function Bump(ref long n) {
+    n += 1
+}
+long a = 1
+Bump(ref a)
+print(a)

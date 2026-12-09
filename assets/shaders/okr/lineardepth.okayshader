@@ -3,13 +3,20 @@
 // u_ldEye.w (the chain's far distance, ssao::kFar) is packed in two 8-bit channels: r the coarse value, g the
 // remainder times 255, so the passes read r + g / 255 with 16 bits of precision from an RGBA8 picture.
 // Defines: SKINNED (1: skinned on the GPU, the world position blended from four of bgfx's u_model matrices).
+//          INSTANCED (1: many copies of one mesh in one draw, each copy's model matrix as per-instance data in
+//          i_data0..i_data3, column by column, as lit's INSTANCED; u_ldModel is not used).
 shader "Okay/LinearDepth";
 program;
 define SKINNED = 0;
+define INSTANCED = 0;
 
 attribute vec3 a_position;
 attribute vec4 a_indices;
 attribute vec4 a_weight;
+attribute vec4 i_data0;
+attribute vec4 i_data1;
+attribute vec4 i_data2;
+attribute vec4 i_data3;
 varying vec3 v_world;
 
 uniform mat4 u_ldViewProj;   // the camera's view-projection in the device's clip space
@@ -19,6 +26,7 @@ uniform vec4 u_ldEye;        // xyz camera position, w the far distance depth 1.
 vertex {
     vec4 p = vec4(a_position, 1.0);
     vec4 world = u_ldModel * p;
+    if (INSTANCED > 0.5) world = i_data0 * p.x + i_data1 * p.y + i_data2 * p.z + i_data3;
     if (SKINNED > 0.5) {
         world = (u_model[a_indices.x] * p) * a_weight.x + (u_model[a_indices.y] * p) * a_weight.y
               + (u_model[a_indices.z] * p) * a_weight.z + (u_model[a_indices.w] * p) * a_weight.w;

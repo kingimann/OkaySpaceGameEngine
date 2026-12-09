@@ -60,7 +60,7 @@ void ScriptIdeApp::Impl::checkDisk() {
     }
 }
 
-// The "changed on disk" bar (UI round 19, okayscriptide::FitNoticeBar): as tall as its buttons need (it was a fixed 34 px, which cut
+// The "changed on disk" bar (UI round 20, okayscriptide::FitNoticeBar): as tall as its buttons need (it was a fixed 34 px, which cut
 // the editor's 32 px buttons, and 48 px ones at 150%); the buttons are pinned at the right and the sentence is fitted to the room left
 // of them, or the buttons go under the sentence in a narrow panel, so "Keep Mine" is never off the edge.
 namespace { const char* const kLoadExternal = "Load External##conflict"; const char* const kKeepMine = "Keep Mine##conflict"; }

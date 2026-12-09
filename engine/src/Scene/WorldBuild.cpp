@@ -497,7 +497,8 @@ CheckReport Check(Scene& scene, const CheckOptions& opt) {
         t.core = t.box;
         const Vec3 size = t.box.Size();
         // The ground itself: a terrain, water, or anything wide and flat (a floor, a road) is stood on, not checked.
-        t.ground = g->GetComponent<Terrain>() || g->GetComponent<Water>() || g->GetComponent<Foliage>() || (size.y < 0.6f && size.x + size.z > 6.0f) || (size.x > 40.0f && size.z > 40.0f);
+        t.ground = g->GetComponent<Terrain>() || g->GetComponent<Water>() || g->GetComponent<Foliage>() || (size.y < 0.6f && size.x + size.z > 6.0f) || (size.x > 40.0f && size.z > 40.0f) ||
+                   (std::min(size.x, size.z) >= 15.0f && size.y <= std::min(size.x, size.z) * 0.25f);   // a wide flat slab
         const std::string kind = KindOf(*g);
         for (const ShapeEntry& e : kStructures) if (kind == e.mesh) t.structure = true;
         // A plant's box is its crown; crowns of neighbours may touch. What must not share a place is the trunk: the
@@ -590,15 +591,27 @@ View FrameView(const Bounds& box, float yaw, float pitch, float fovDegrees, floa
     if (!(fovDegrees >= 5.0f && fovDegrees <= 150.0f)) fovDegrees = 60.0f;
     if (!(aspect > 0.05f && aspect < 20.0f)) aspect = 16.0f / 9.0f;
     const Vec3 c = box.IsEmpty() || !Finite(box.center) ? Vec3{0, 0, 0} : box.center;
-    float radius = box.IsEmpty() ? 5.0f : box.extents.Magnitude();
-    if (!(radius > 0.25f)) radius = 0.25f;
-    if (!(radius < 1.0e6f)) radius = 1.0e6f;
-    // The sphere around the box must fit the narrower of the two fields of view.
+    Vec3 half = box.IsEmpty() || !Finite(box.extents) ? Vec3{5, 5, 5} : box.extents;
+    for (float* h : {&half.x, &half.y, &half.z}) *h = std::min(1.0e6f, std::max(0.15f, *h));
     const float vHalf = fovDegrees * 0.5f * Mathf::Deg2Rad;
-    const float hHalf = std::atan(std::tan(vHalf) * aspect);
-    const float dist = radius / std::sin(std::min(vHalf, hHalf)) * 1.05f;
+    const float tanV = std::tan(vHalf), tanH = tanV * aspect;
     const float yr = yaw * Mathf::Deg2Rad, pr = pitch * Mathf::Deg2Rad;
-    const Vec3 dir{std::cos(pr) * std::sin(yr), std::sin(pr), std::cos(pr) * std::cos(yr)};   // the Scene view's own orbit convention
+    const Vec3 dir{std::cos(pr) * std::sin(yr), std::sin(pr), std::cos(pr) * std::cos(yr)};   // from the target to the eye: the Scene view's own orbit convention
+    // The camera's right and up for this direction, then the distance at which each of the box's eight corners is
+    // inside both fields of view: a corner `along` towards the eye and `side` / `rise` off the axis needs
+    // along + side / tan(half the horizontal view) (and the same with rise). A flat level seen from above then fills
+    // the picture, where its bounding sphere would leave it small in the middle.
+    Vec3 right = Vec3{dir.z, 0.0f, -dir.x};
+    const float rl = right.Magnitude();
+    right = rl > 1e-4f ? right * (1.0f / rl) : Vec3{1, 0, 0};
+    const Vec3 up{right.y * dir.z - right.z * dir.y, right.z * dir.x - right.x * dir.z, right.x * dir.y - right.y * dir.x};
+    float dist = 0.3f;
+    for (int i = 0; i < 8; ++i) {
+        const Vec3 p{(i & 1) ? half.x : -half.x, (i & 2) ? half.y : -half.y, (i & 4) ? half.z : -half.z};
+        const float along = Vec3::Dot(p, dir), side = std::fabs(Vec3::Dot(p, right)), rise = std::fabs(Vec3::Dot(p, up));
+        dist = std::max(dist, along + std::max(side / tanH, rise / tanV));
+    }
+    dist *= 1.06f;
     v.target = c;
     v.eye = c + dir * dist;
     v.distance = dist;

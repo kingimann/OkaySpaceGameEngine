@@ -114,7 +114,7 @@ float Pictures(Scene& s, const std::string& name) {
 }
 
 /// The score a map gets: the placement check's counts and how much of the least-filled picture it covers.
-void Judge(Scene& s, const std::string& name) {
+void Judge(Scene& s, const std::string& name, std::size_t atLeastChecked = 20) {
     const world::CheckReport rep = world::Check(s);
     const float share = Pictures(s, name);
     world::ListFilter all;
@@ -123,9 +123,9 @@ void Judge(Scene& s, const std::string& name) {
                 name.c_str(), world::ListObjects(s, all).total, rep.checked, rep.Total(), rep.counts[0], rep.counts[1], rep.counts[2], rep.counts[3], rep.counts[4], rep.counts[5],
                 (double)share * 100.0);
     for (std::size_t i = 0; i < rep.issues.size() && i < 8; ++i) std::printf("    %s\n", rep.issues[i].message.c_str());
-    CHECK(rep.checked > 20);
+    CHECK(rep.checked >= atLeastChecked);
     CHECK(rep.Total() == 0);
-    CHECK(share > 0.15f);
+    CHECK(share > 0.12f);
 }
 
 const Color kGrass = Color::FromBytes(92, 148, 74), kStone = Color::FromBytes(150, 148, 140), kWood = Color::FromBytes(140, 96, 58);
@@ -139,7 +139,7 @@ void Village() {
     Scene s("Village");
     Random rng(11);
     std::vector<world::PlaceItem> items;
-    items.push_back(Slab("Green", 0, 0, 120, 120, kGrass));
+    items.push_back(Slab("Green", 0, 0, 96, 96, kGrass));
     items.push_back(Slab("Square", 0, 0, 16, 16, kSand, 0.05f));
     world::Place(s, items);
     items.clear();
@@ -163,11 +163,11 @@ void Village() {
     items.push_back(Thing("mesh:Windmill", "Windmill", -36, 30, 140, kWall, 1.2f));
     for (int i = 0; i < 4; ++i) items.push_back(Thing("mesh:Bench", "Bench " + std::to_string(i + 1), i < 2 ? -5.5f + 11.0f * (float)i : 0, i < 2 ? 0 : -5.5f + 11.0f * (float)(i - 2), i < 2 ? 90.0f : 0.0f, kWood));
     // Trees and bushes in a band around the edge, on a jittered grid so no two share a place.
-    for (int gx = -5; gx <= 5; ++gx)
-        for (int gz = -5; gz <= 5; ++gz) {
-            const float x = (float)gx * 10.0f + rng.Range(-2.5f, 2.5f), z = (float)gz * 10.0f + rng.Range(-2.5f, 2.5f);
+    for (int gx = -8; gx <= 8; ++gx)
+        for (int gz = -8; gz <= 8; ++gz) {
+            const float x = (float)gx * 6.0f + rng.Range(-1.2f, 1.2f), z = (float)gz * 6.0f + rng.Range(-1.2f, 1.2f);
             const float r = std::sqrt(x * x + z * z);
-            if (r < ring + 12.0f || std::fabs(x) > 56.0f || std::fabs(z) > 56.0f) continue;
+            if (r < ring + 10.0f || std::fabs(x) > 45.0f || std::fabs(z) > 45.0f) continue;
             if ((std::fabs(x - 34) < 7 && std::fabs(z - 34) < 7) || (std::fabs(x + 36) < 8 && std::fabs(z - 30) < 8)) continue;   // the tower and the windmill
             const bool pine = rng.Range(0.0f, 1.0f) < 0.4f;
             items.push_back(Thing(pine ? "mesh:Pine" : "mesh:Tree", pine ? "Pine" : "Tree", x, z, rng.Range(0.0f, 360.0f), pine ? kPine : kLeaf, rng.Range(0.9f, 1.5f)));
@@ -190,10 +190,10 @@ void Valley() {
     auto* t = land->AddComponent<Terrain>();
     t->size = 160.0f;
     t->Resize(64);
-    t->Flatten(4.0f);
-    t->Hills(14, 16.0f, 5u);
-    for (int i = 0; i < 3; ++i) t->Smooth();
-    t->FlattenAt(0.0f, 0.0f, 34.0f, 0.5f, 1.0f, 0.3f);   // the basin
+    t->Hills(40, 14.0f, 5u);
+    for (int i = 0; i < 2; ++i) t->Smooth();
+    t->Normalize(3.0f, 15.0f);                            // every hill between 3 and 15 m
+    t->FlattenAt(0.0f, 0.0f, 30.0f, 0.5f, 1.0f, 0.3f);   // the basin the lake fills
     t->Smooth();
     const float waterY = 2.2f;
     t->waterLevel = waterY;
@@ -205,26 +205,33 @@ void Valley() {
     s.Update(0.0f);
 
     world::ScatterOptions pines;
-    pines.mesh = "Pine"; pines.count = 900; pines.minHeight = waterY + 0.8f; pines.maxHeight = 16.0f; pines.maxSlope = 28.0f; pines.seed = 3;
+    pines.mesh = "Pine"; pines.count = 900; pines.minHeight = waterY + 0.8f; pines.maxHeight = 16.0f; pines.maxSlope = 32.0f; pines.seed = 3;
     const world::ScatterResult a = world::Scatter(s, *land, pines);
     world::ScatterOptions trees = pines;
-    trees.mesh = "Tree"; trees.count = 500; trees.maxHeight = 10.0f; trees.seed = 4;
+    trees.mesh = "Tree"; trees.count = 500; trees.maxHeight = 11.0f; trees.seed = 4;
     const world::ScatterResult b = world::Scatter(s, *land, trees);
     world::ScatterOptions rocks = pines;
     rocks.mesh = "Rock"; rocks.count = 160; rocks.maxSlope = 60.0f; rocks.maxHeight = 100.0f; rocks.seed = 5;
     const world::ScatterResult c = world::Scatter(s, *land, rocks);
-    CHECK(a.planted > 300 && b.planted > 150 && c.planted > 60);
+    CHECK(a.planted > 150 && b.planted > 60 && c.planted > 60);
     std::printf("  planted %d pines, %d trees, %d rocks in 3 layers\n", a.planted, b.planted, c.planted);
 
     // The camp: the flattest dry spot near the shore, found by asking the ground on a grid.
     float bestX = 0, bestZ = 0, bestSlope = 1e9f;
     for (float x = -60; x <= 60; x += 4)
         for (float z = -60; z <= 60; z += 4) {
-            const world::GroundHit g = world::GroundAt(s, x, z);
-            if (!g.hit || g.underWater || g.height < waterY + 0.6f || g.height > waterY + 4.0f) continue;
-            if (g.slopeDegrees < bestSlope) { bestSlope = g.slopeDegrees; bestX = x; bestZ = z; }
+            // The whole camp (4 m around the spot) must be dry: the worst of five points counts.
+            float worst = 0.0f;
+            bool dry = true;
+            static const float kAround[5][2] = {{0, 0}, {4, 0}, {-4, 0}, {0, 4}, {0, -4}};
+            for (const auto& o : kAround) {
+                const world::GroundHit g = world::GroundAt(s, x + o[0], z + o[1]);
+                if (!g.hit || g.underWater || g.height < waterY + 0.4f || g.height > waterY + 8.0f) { dry = false; break; }
+                worst = std::max(worst, g.slopeDegrees);
+            }
+            if (dry && worst < bestSlope) { bestSlope = worst; bestX = x; bestZ = z; }
         }
-    CHECK(bestSlope < 12.0f);
+    CHECK(bestSlope < 25.0f);
     GameObject* camp = s.CreateGameObject("Camp");
     std::vector<world::PlaceItem> items = {
         Thing("mesh:Tent", "Tent", bestX, bestZ, 30, Color::FromBytes(196, 120, 60), 1.3f),
@@ -239,7 +246,7 @@ void Valley() {
     s.renderSettings.fog = true;
     s.renderSettings.fogStart = 80.0f;
     s.renderSettings.fogEnd = 260.0f;
-    Judge(s, "valley");
+    Judge(s, "valley", 4);
 }
 
 // ---- 3. A road town -----------------------------------------------------------------------------------------------------

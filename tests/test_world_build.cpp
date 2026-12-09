@@ -11,6 +11,7 @@
 #include "okay/Components/Water.hpp"
 #include "okay/Core/Game.hpp"
 #include "okay/Core/Log.hpp"
+#include "okay/Math/Mathf.hpp"
 #include "okay/Scene/GameObject.hpp"
 #include "okay/Scene/Scene.hpp"
 #include "okay/Scene/Transform.hpp"
@@ -211,7 +212,7 @@ void TestCheckAndFix() {
     const world::PlaceResult bad = world::Place(s, {Item("mesh:Crate", "High Crate", Vec3{-8, 5, 0}),          // floats 5 m up
                                                     Item("mesh:Tower", "Deep Tower", Vec3{-8, -3, -8}),        // sunk 3 m
                                                     Item("mesh:Barrel", "Barrel 1", Vec3{6, 0, -6}, true),
-                                                    Item("mesh:Barrel", "Barrel 2", Vec3{6.1f, 0, -6}, true),  // inside Barrel 1
+                                                    Item("mesh:Barrel", "Barrel 2", Vec3{6.1f, 0, -6}),        // inside Barrel 1 (onGround would set it on top)
                                                     Item("mesh:Rock", "Lost Rock", Vec3{300, 2, 0})});         // past the floor's edge
     CHECK(bad.errors.empty());
     rep = world::Check(s);
@@ -261,9 +262,17 @@ void TestViews() {
     CHECK(world::ViewAngles("corner", yaw, pitch) && std::fabs(yaw - 45.0f) < 1e-3f && !world::ViewAngles("sideways", yaw, pitch));
     const world::View top = world::FrameView(box, 0.0f, 89.0f, 60.0f, 16.0f / 9.0f);
     CHECK(std::fabs(top.target.y - 3.0f) < 1e-3f && top.eye.y > 25.0f && std::fabs(top.eye.x) < 1e-3f);
-    // The sphere around the box (radius = half the diagonal) fits a 60 degree view: distance >= radius / sin(30) = 2 * radius.
-    const float radius = box.extents.Magnitude();
-    CHECK(top.distance >= 2.0f * radius && top.distance < 2.2f * radius);
+    // Hand-worked, straight down (pitch 90) at 60 degrees and 16:9: the box's top face is 3 above the centre and 10 to
+    // each side; it needs 3 + 10 / tan(30) = 20.32 up-down and 3 + 10 / (tan(30) * 16 / 9) = 12.74 across; times the 6%
+    // margin = 21.54. At pitch 89 it is within a few percent of that.
+    CHECK(top.distance > 21.0f && top.distance < 23.0f);
+    // Every corner is inside the picture: its angle off the axis is below half the field of view.
+    for (int i = 0; i < 8; ++i) {
+        const Vec3 corner{(i & 1) ? 10.0f : -10.0f, (i & 2) ? 6.0f : 0.0f, (i & 4) ? 10.0f : -10.0f};
+        const Vec3 toCorner = corner - top.eye, axis = (top.target - top.eye) * (1.0f / top.distance);
+        const float along = Vec3::Dot(toCorner, axis);
+        CHECK(along > 0.0f && std::sqrt(std::max(0.0f, Vec3::Dot(toCorner, toCorner) - along * along)) / along < std::tan(30.0f * Mathf::Deg2Rad) * 16.0f / 9.0f + 0.01f);
+    }
     const world::View corner = world::FrameView(box, 45.0f, 35.0f);
     CHECK(corner.eye.x > 0 && corner.eye.z > 0 && corner.eye.y > corner.target.y);
     const world::View back = world::ViewFromEye(corner.eye, corner.target);

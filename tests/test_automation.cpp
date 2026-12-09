@@ -1986,7 +1986,7 @@ void TestWorld(Driver& d, const TempDir& tmp) {
     r = d.Run("world.bounds", R"({"object":"House 1"})");
     CHECK(r.ok && std::fabs(d.D(r, "ground")->Get("gap")->number) < 0.02 && d.D(r, "size")->array[1].number > 1.5);
     // Two more things placed badly, found by the check, settled by the fix as one undo step.
-    CHECK(d.Run("world.place", R"({"items":[{"kind":"mesh:Crate","name":"Sky Crate","position":[8,6,0]},{"kind":"mesh:Barrel","name":"B1","position":[12,0,0],"onGround":true},{"kind":"mesh:Barrel","name":"B2","position":[12.1,0,0],"onGround":true}]})").ok);
+    CHECK(d.Run("world.place", R"({"items":[{"kind":"mesh:Crate","name":"Sky Crate","position":[8,6,0]},{"kind":"mesh:Barrel","name":"B1","position":[12,0,0],"onGround":true},{"kind":"mesh:Barrel","name":"B2","position":[12.1,0,0]}]})").ok);   // B2 stands inside B1 (with onGround it would be set on top of it)
     r = d.Run("world.check");
     CHECK(r.ok && !d.D(r, "ok")->boolean && d.D(r, "counts")->Get("floating")->number == 1 && d.D(r, "counts")->Get("overlap")->number == 1 && d.D(r, "checked")->number == 44);
     r = d.Run("world.distance", R"({"a":"B1","b":"B2"})");

@@ -47,6 +47,11 @@ namespace okay::automation {
 
 using json::Value;
 
+namespace detail {
+/// The view a command asks to frame (WorldCommands.cpp; view.set and viewport.screenshot share it).
+bool FrameRequest(Call& c, const std::string& what, float fovDegrees, float aspect, world::View& out, std::string& framed, Result& fail);
+}
+
 // ---- The log ring (log.read) ---------------------------------------------------------------------------------------
 
 namespace {
@@ -911,10 +916,6 @@ void AddAnimation(Registry& r) {
 }
 
 // ---- viewport.* ------------------------------------------------------------------------------------------------------
-
-namespace detail {
-bool FrameRequest(Call& c, const std::string& what, float fovDegrees, float aspect, world::View& out, std::string& framed, Result& fail);   // WorldCommands.cpp
-}
 
 /// The second half of viewport.screenshot, which needs no scene: PNG, the file, base64. Runs on a worker when the
 /// caller lets the command go on in the background (the editor's frame never waits for it), else right here.

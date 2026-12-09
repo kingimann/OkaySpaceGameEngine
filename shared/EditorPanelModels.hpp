@@ -686,6 +686,7 @@ struct PostProcessModel {
     std::vector<std::string> presets;    // the look presets ("Sunset", "Night", ...)
     bool chainActive = false;            // the GPU post chain runs (okay::PostActive)
     std::string vignetteNote, ssaoNote, dofNote;   // what the current renderer does not draw ("" = nothing to say)
+    bool rendererNote = true;            // the closing note about the old renderers (kPostRendererNote); the host turns it off while the renderer in use draws all of this
 };
 
 struct PostProcessIntent {

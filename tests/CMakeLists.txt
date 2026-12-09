@@ -5733,6 +5733,13 @@ target_include_directories(test_modeling_tool_index PRIVATE ${CMAKE_SOURCE_DIR}/
 target_compile_definitions(test_modeling_tool_index PRIVATE OKAY_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 add_test(NAME modeling_tool_index COMMAND test_modeling_tool_index)
 
+# The Lighting window (editor/LightingPanelModel.hpp): a renderer's caveat only while that renderer draws the views. Also reads
+# editor/main.cpp (OKAY_SOURCE_DIR): the window keeps the Inspector's rows and headers, and every setting it had.
+add_executable(test_lighting_panel_model test_lighting_panel_model.cpp)
+target_include_directories(test_lighting_panel_model PRIVATE ${CMAKE_SOURCE_DIR}/editor ${CMAKE_SOURCE_DIR}/engine/include)
+target_compile_definitions(test_lighting_panel_model PRIVATE OKAY_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+add_test(NAME lighting_panel_model COMMAND test_lighting_panel_model)
+
 # Fold state and width maths of the Modeling window's page list (editor/ModelingSidebar.hpp), its settings key and strip labels.
 add_executable(test_modeling_sidebar test_modeling_sidebar.cpp)
 target_include_directories(test_modeling_sidebar PRIVATE ${CMAKE_SOURCE_DIR}/editor)

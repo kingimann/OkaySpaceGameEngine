@@ -329,7 +329,7 @@ Redesign plan (2026-11-29, owner: simpler, plain words, our own look, nothing ta
 - **System:** Editor
 - **What:** Windows that configure the scene and project, show services status, and explain the editor: Lighting (scene settings), Project Settings, Services, Keyboard Shortcuts, About, update and quit prompts.
 - **Parts:**
-  - 15.14.1 Lighting window - `editor/main.cpp` (`DrawSceneSettings` ~10495-10800, look sections ~10359) - Environment (sky and light), Rendering (lighting and post FX), Debug View, Lightmap Baking and the scene UI font; the sky, fog, weather and post-processing sections; Post-processing is drawn by OkayUI only (`okayui/screens/OkayUIEditorPanels.cpp`, `DrawPostProcess`)
+  - 15.14.1 Lighting window - `editor/main.cpp` (`DrawSceneSettings` and the `Lighting...` section functions before it), `editor/LightingPanelModel.hpp` - two groups: "This scene" (saved with it: Ready-made lighting, Sky, Ambient and baked light with light probes, Fog, Weather, Wind, Post-processing) and "This editor only" (Quality and speed, Graphics features, Scene view helpers); rows are the Inspector's form (labels in a column on the left), sections its quiet headers; a renderer's caveat shows only while that renderer draws the views; Post-processing is drawn by OkayUI only (`okayui/screens/OkayUIEditorPanels.cpp`, `DrawPostProcess`); the scene's UI font and UI quality are in the UI Theme window (12.7.5)
   - 15.14.2 Project Settings - `editor/main.cpp` (`DrawProjectSettings`), `okayui/screens/OkayUIEditorPanels.cpp` (the Player, Physics, Rendering, Tags and Layers and Loading screen sections, drawn by OkayUI only; Modules still Dear ImGui) - project-wide defaults saved to `project.okayproj` (company, version, default size)
   - 15.14.3 Services window - `editor/ProjectWindows.cpp` (`DrawServices`) - status of the online services that ship in the engine: Steam and Multiplayer
   - 15.14.4 Keyboard Shortcuts - `editor/main.cpp` (`DrawShortcutsWindow`), `shared/EditorPanelModels.hpp` (the list), `okayui/screens/OkayUIEditorPanels.cpp` (drawn by OkayUI only) - list of editor shortcuts
@@ -340,7 +340,7 @@ Redesign plan (2026-11-29, owner: simpler, plain words, our own look, nothing ta
 - **Docs:** `docs/editor/editor.md`, `docs/rendering/lighting.md`, `docs/rendering/rendering.md`
 - **Tests:** none
 - **Status:** Works - implemented; no tests
-- **Open:** a full project settings window with migration and package management is planned (area 25); the Lighting window mixes sky, fog and UI font settings under one name
+- **Open:** a full project settings window with migration and package management is planned (area 25); the Lighting window's Graphics features list keeps its own row layout (check boxes with their names after them)
 - **Related:** 2.3, 2.4, 2.5, 17.10, 25
 - **Words:** Lighting window, scene settings, Project Settings, Services, Keyboard Shortcuts, About, quit prompt
 - **Seen as:** a lighting setting does not save; defaults in Project Settings are ignored by a new build; the shortcuts list is out of date

@@ -113,7 +113,7 @@ Mostly on main and tested. Nothing is open: #574 added the optimization tools (L
   - 2.5.4 Quality presets - `Core/DisplaySettings` - Low/Medium/High flips shadows, bloom, SSAO, FXAA and per-pixel lighting, and sets shadow map resolution, cascade count and shadow distance (Low 512/1/40 m, Medium 1024/2/60 m, High 2048/3/80 m)
 - **Code:** `Render/Atmosphere`, `Render/SoftwareRenderer`, `Scene/Scene`, `Core/DisplaySettings`
 - **API:** `Scene::RenderSettings::PostSettings`, `PostActive`, `TonemapACES`, `ExposureScale`, `BloomEnabled()`, `SSAOEnabled()`, script `post_set`
-- **Editor:** View > Lighting panel: Post-processing section and Look Preset; "Rendering (Lighting & Post FX)" holds the editor's own process-wide switches
+- **Editor:** View > Lighting panel: Post-processing section and Look Preset; "Quality and speed" (under "This editor only") holds the editor's own process-wide switches
 - **Docs:** `docs/rendering/rendering.md`
 - **Tests:** `post_sky`, `dof_math`, `post_quality_math`, `ssao_math`, `software_scene_post`, `gl_post_alpha`
 - **Status:** Works - read `Atmosphere.hpp`, the post fields of `Scene.hpp` and the effect counts in the backends; settings round-trip per `post_sky`
@@ -207,7 +207,7 @@ Mostly on main and tested. Nothing is open: #574 added the optimization tools (L
   - 2.9.5 Text component - `Components/TextRenderer` - world or screen-space text, pixel size, alignment, wrap, auto size, shadow, outline, gradient, typewriter reveal, localized text
 - **Code:** `Graphics/Font`, `Graphics/TtfFont`, `Graphics/TtfRaster`, `Graphics/EmbeddedFont`, `Graphics/Image`, `Core/ImageDecode`, `Components/TextRenderer`
 - **API:** `Font8x8`, `TtfFont`, `ttf::Face`, `ttf::BakeGlyph`, `Image::Load`, `Image::Save`, `DecodeImage`, `DecodeGifFrames`, `GetImageInfo`, `Inflate`, `TextRenderer`, `TextRenderer::text`, `TextRenderer::screenSpace`
-- **Editor:** Text Renderer inspector section; Lighting panel "UI Font" (editor/main.cpp); thumbnails in the Project panel
+- **Editor:** Text Renderer inspector section; UI Theme window "Text in this scene" (the scene's font, editor/UIRuntimeTools.cpp); thumbnails in the Project panel
 - **Docs:** `docs/engine/localization.md` (Fonts section)
 - **Tests:** `text`, `ttf`, `ttf_rasterizer`, `image`, `image_decoder`, `loaders_robust`, `image_hostile`, `image_webp`, `image_svg`
 - **Status:** Works - read the headers; the `ttf` test skips its assertions when no system font exists, so CI proves less than a dev box; `ttf_rasterizer` needs no system font (synthetic fonts, DejaVu from assets/fonts, fuzzed files)

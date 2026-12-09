@@ -379,7 +379,7 @@ examples/ example scenes to try: in the editor use File > Open and pick
                         examples\ui_text\ui_text.okayscene (a nameplate over each of
                         two characters and a sign with rich text; keys 1 2 3 H), or
                         examples\ui_quality\ui_quality.okayscene (the same UI card at 1x, 1.5x
-                        and 2x; Lighting > UI Font > UI Quality switches the old look back on).
+                        and 2x; UI Theme > Text in this scene > UI quality switches the old look back on).
                         examples\wind\wind.okayscene (trees, grass, a flag and leaves in the
                         wind, a box the gusts push, and a wind sound).
                         examples\active_ragdoll\active_ragdoll.okayscene (a character that

@@ -1158,11 +1158,13 @@ PostProcessResult DrawPostProcess(PostProcessModel& m, float x, float y, float w
         slider("Film Grain", &p.filmGrain, 0.0f, 1.0f, "%.2f");
         tip("Fine moving noise like film's grain, strongest in the mid-tones. 0 is off.");
         if (p.filmGrain > 0.0f) slider("Grain Size", &p.grainSize, 0.5f, 4.0f, "%.1f");
-        UI::Spacing(0.0f);
-        UI::PushTextWrapPos(0.0f);
-        UI::TextDisabled(kPostRendererNote);
-        UI::PopTextWrapPos();
-        res.note = UI::GetItemRect();
+        if (m.rendererNote) {   // only while it applies (the editor: not with OkayRenderer on a graphics card, which draws all of this)
+            UI::Spacing(0.0f);
+            UI::PushTextWrapPos(0.0f);
+            UI::TextDisabled(kPostRendererNote);
+            UI::PopTextWrapPos();
+            res.note = UI::GetItemRect();
+        }
         res.contentHeight = ContentHeight(top);
         UI::PopStyleVar();
     }

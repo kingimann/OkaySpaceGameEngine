@@ -444,6 +444,30 @@ def main():
     r = rename("doubled = n", "2x")
     check("rename: not a name is refused", r and "not a name" in r.get("error", {}).get("message", ""), r)
 
+    # Syntax of design note 116: a loop's name (hover, and definition from `break name` / `continue name`), the bit
+    # assignments.
+    news = text_of("newsyntax.okay")
+    nu = uri_of("newsyntax.okay")
+    s.notify("textDocument/didOpen", {"textDocument": {"uri": nu, "languageId": "okayscript", "version": 1, "text": news}})
+    d = s.diagnostics(nu)
+    check("new syntax file: no diagnostics", d == [], d)
+    h = hover_text(s.request("textDocument/hover", {"textDocument": {"uri": nu}, "position": pos(news, "rows", 2)}))
+    check("hover: a loop's name in `break`", "rows: loop" in h, h)
+    for nth, what in ((1, "continue"), (2, "break")):
+        r = s.request("textDocument/definition", {"textDocument": {"uri": nu}, "position": pos(news, "rows", nth)})
+        loc = (r or {}).get("result") or {}
+        check("definition: `%s rows` goes to the loop's name" % what,
+              loc.get("range", {}).get("start") == pos(news, "rows"), r)
+    h = hover_text(s.request("textDocument/hover", {"textDocument": {"uri": nu}, "position": pos(news, "at <<=")}))
+    check("hover: the place of a bit assignment", "int at" in h, h)
+    wrong = news.replace("break rows", "break cols")
+    s.notify("textDocument/didChange", {"textDocument": {"uri": nu, "version": 2}, "contentChanges": [{"text": wrong}]})
+    d = s.diagnostics(nu)
+    check("a `break` of an unknown loop name: diagnostic", d and len(d) == 1 and "named `cols`" in d[0]["message"]
+          and d[0]["range"]["start"] == pos(wrong, "cols"), d)
+    s.notify("textDocument/didClose", {"textDocument": {"uri": nu}})
+    s.diagnostics(nu)
+
     r = s.request("shutdown", None)
     check("shutdown", r is not None and "result" in r and r["result"] is None, r)
     s.notify("exit", None)

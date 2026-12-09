@@ -269,6 +269,9 @@ struct Stmt {
     std::unique_ptr<Stmt> thenS;   // If
     std::unique_ptr<Stmt> elseS;   // If (may be null)
     std::unique_ptr<Stmt> loop;    // While, DoWhile, For, ForEach body
+    // A loop's name (`rows: for ..`), or the loop a Break or Continue names (`break rows`); design note 116.2
+    std::string label;
+    int labelLine = 0, labelCol = 0;
     std::unique_ptr<Stmt> init;    // For
     std::unique_ptr<Stmt> step;    // For
     int opLine = 0, opCol = 0;     // Assign, IncDec: where the operator is (panic messages point there)

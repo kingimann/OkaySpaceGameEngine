@@ -297,6 +297,9 @@ std::unique_ptr<Stmt> CloneStmt(const Stmt* s) {
     c->names = s->names;  // round E6
     c->rangeVar = s->rangeVar;
     c->byRef = s->byRef;
+    c->label = s->label;  // design note 116.2
+    c->labelLine = s->labelLine;
+    c->labelCol = s->labelCol;
     return c;
 }
 FuncDecl CloneFunc(const FuncDecl& f) {
@@ -626,10 +629,28 @@ private:
     // What `break` and `continue` leave: the flows at each of them, merged where the loop or switch ends.
     struct LoopCtx {
         bool isSwitch = false;
+        std::string label;  // the loop's name (`rows: for ..`), or empty (design note 116.2)
         std::vector<Flow> breaks;
         std::vector<Flow> continues;
     };
     std::vector<LoopCtx> loops;
+    // The loop just pushed on `loops` takes its statement's name; a loop around it with that name is OS2260 (the
+    // inner one would hide it from `break name`).
+    // A loop the checker makes in place of the written one (`for i in a..b`, a walk with Next(), a query's loop)
+    // keeps its name.
+    static void NameFrom(Stmt& made, const Stmt& written) {
+        made.label = written.label;
+        made.labelLine = written.labelLine;
+        made.labelCol = written.labelCol;
+    }
+    void NameLoop(const Stmt& s) {
+        if (s.label.empty()) return;
+        for (std::size_t i = 0; i + 1 < loops.size(); ++i)
+            if (loops[i].label == s.label)
+                Fail("OS2260", s.labelLine, s.labelCol,
+                     "a loop around this one is already named `" + s.label + "`: give this loop another name");
+        loops.back().label = s.label;
+    }
     // The `try { } catch (E e)` blocks around the statement being checked (design note 35), innermost last: the error
     // type their `try` calls and `throw`s must give, and the flow at each of those (merged where the catch starts).
     struct TryCtx {
@@ -4584,6 +4605,7 @@ private:
             }
             Flow before = flow;
             loops.emplace_back();
+            NameLoop(s);
             Scoped(*s.loop);
             if (binds) scopes.pop_back();
             LoopCtx ctx = std::move(loops.back());
@@ -4603,6 +4625,7 @@ private:
             Flow before = flow;
             std::size_t outer = fn->vars.size();
             loops.emplace_back();
+            NameLoop(s);
             Scoped(*s.loop);
             LoopCtx ctx = std::move(loops.back());
             loops.pop_back();
@@ -4627,6 +4650,7 @@ private:
             Flow before = flow;
             std::size_t outer = fn->vars.size();
             loops.emplace_back();
+            NameLoop(s);
             Scoped(*s.loop);
             LoopCtx ctx = std::move(loops.back());
             loops.pop_back();
@@ -4736,6 +4760,7 @@ private:
             MarkSet(s.var);
             Flow before = flow;
             loops.emplace_back();
+            NameLoop(s);
             Scoped(*s.loop);
             LoopCtx ctx = std::move(loops.back());
             loops.pop_back();
@@ -4753,10 +4778,19 @@ private:
             bool isBreak = s.kind == StmtKind::Break;
             int at = -1;
             for (std::size_t i = loops.size(); i-- > 0;) {
-                if (isBreak || !loops[i].isSwitch) {
+                if (!s.label.empty() ? loops[i].label == s.label : (isBreak || !loops[i].isSwitch)) {
                     at = static_cast<int>(i);
                     break;
                 }
+            }
+            if (at < 0 && !s.label.empty()) {
+                // design note 116.2: the name must be of a loop this statement is in (a loop outside a lambda or a
+                // `defer` around the statement does not count: the code cannot leave those that way)
+                const std::string word = isBreak ? "break" : "continue";
+                if (deferDepth_ > 0) LeaveDefer(s.line, s.col, "`" + word + " " + s.label + "` would leave the `defer`");
+                Fail("OS2260", s.labelLine, s.labelCol,
+                     "no loop around this `" + word + "` is named `" + s.label + "` (a loop is named with `" + s.label +
+                         ": for ..` before it)");
             }
             if (at < 0 && deferDepth_ > 0) LeaveDefer(s.line, s.col, isBreak ? "`break` would leave the `defer`" : "`continue` would leave the `defer`");
             if (at < 0)
@@ -11116,6 +11150,7 @@ private:
         loop->step->opCol = col;
         loop->step->target = NameNode(s.name, line, col);
         loop->loop = std::move(s.loop);
+        NameFrom(*loop, s);
         block->body.push_back(std::move(loop));
         s = std::move(*block);
         Statement(s);
@@ -12023,6 +12058,7 @@ private:
         };
         std::vector<std::unique_ptr<Stmt>> all;
         auto loop = QLoop(q, src, sink, reversed, reversed ? 1 : 0);
+        NameFrom(*loop, s);
         for (auto& p : q.pre) all.push_back(std::move(p));
         all.push_back(std::move(loop));
         auto block = QBlock(std::move(all), at);
@@ -12401,6 +12437,8 @@ private:
         pat->subs.push_back(std::move(item));
         loop->expr->pattern = pat;
         loop->loop = std::move(s.loop);
+        NameFrom(*loop, s);
+        s.label.clear();
         s.kind = StmtKind::Block;
         s.body.clear();
         s.body.push_back(std::move(decl));

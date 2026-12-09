@@ -1,6 +1,7 @@
 module loop_labels
 
 import okay.collections as c
+import okay.text as text
 
 // design note 116: a loop may have a name, written `name:` before it; `break name` leaves that loop and `continue name`
 // starts its next turn, from any loop or switch inside it. Everything the loops in between own is cleaned up and
@@ -86,8 +87,8 @@ function Lists() -> long {
     c.List<c.List<int>> grid = c.List<c.List<int>>()
     for y in 0..3 {
         c.List<int> row = c.List<int>()
-        for x in 0..3 { row.Add(y * 3 + x) }
-        grid.Add(row)
+        for x in 0..3 { row.Push(y * 3 + x) }
+        grid.Push(row)
     }
     long total = 0
     all: foreach (row in grid) {
@@ -105,10 +106,10 @@ function Repeats() -> int {
     tries: repeat 5 {
         repeat {
             k += 1
-            if (k == 3) continue tries
-            if (k >= 6) break tries
+            if (k == 5) continue tries
+            if (k >= 9) break tries
         } until (k % 2 == 0)
-        k += 10
+        k += 2
     }
     return k
 }
@@ -144,7 +145,49 @@ function Half(int v) -> int throws Odd {
     return v / 2
 }
 
-const int AT_COMPILE = FindPair(6) + SkipRows()
+// The loops the checker makes from the written one keep the name: a walk with Next() (text.Split), a string's
+// characters, a query, a C-style `for` with no condition; and a value moved just before `break name` is fine.
+function Take(own c.List<int> l) -> long {
+    return l.Length() as long
+}
+
+function Made() -> long {
+    long n = 0
+    words: foreach (w in text.Split("ab,cd,ef", ",")) {
+        foreach (ch in w) {
+            if (ch == 'd') continue words
+            if (ch == 'f') break words
+            n += 1
+        }
+        n += 10
+    }
+    c.List<int> xs = c.List<int>()
+    for i in 0..10 { xs.Push(i) }
+    evens: foreach (v in xs.Keep((x) => x % 2 == 0)) {
+        for (;;) {
+            if (v == 4) continue evens
+            if (v == 8) break evens
+            n += 100
+            break
+        }
+    }
+    gone: for y in 0..3 {
+        for x in 0..3 {
+            if (x == 1) {
+                n += Take(xs) * 1000
+                break gone
+            }
+        }
+    }
+    return n
+}
+
+// while compiling too (the compile-time evaluator follows the names)
+function Both() -> int {
+    return FindPair(6) + SkipRows() + InSwitch(4)
+}
+
+const int AT_COMPILE = Both()
 
 function main() {
     print(FindPair(6))      // 2*3: 23
@@ -155,9 +198,10 @@ function main() {
     print(InSwitch(9))      // 1 + 3 + 4 + 5
     Cleanups()
     print(Lists())          // 12
-    print(Repeats())
-    print(Twice())          // 3, then 20
+    print(Repeats())        // 1, 2 | 4: 5 continue | 6 | 8: 9 break
+    print(Twice())          // 3, then 20 more
     print(CatchLeave([2, 4, 5, 6]))    // 1 + 2 each of two rows: 6
     print(CatchLeave([2, 44, 6]))      // 1, then 22 > 20 and Half(1) fails: 1
-    print(AT_COMPILE)       // 133
+    print(Made())           // 2 + 10 + 1 + 1 = 14; 0, 2, 6: 300; 10 items: 10000
+    print(AT_COMPILE)       // 23 + 110 + 4
 }

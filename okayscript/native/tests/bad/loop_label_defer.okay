@@ -1,0 +1,12 @@
+module bad
+
+function main() {
+    rows: for y in 0..3 {
+        defer {
+            for x in 0..2 {
+                if (x == 1) break rows
+            }
+        }
+        print(y)
+    }
+}

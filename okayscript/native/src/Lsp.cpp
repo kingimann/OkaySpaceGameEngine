@@ -406,11 +406,12 @@ std::string EnumText(const EnumDecl& e) {
 // ---- Finding what a word of the program file is: walks the checked syntax tree (the checker's annotations).
 
 struct Hit {
-    enum Kind { None, Var, Func, Global, Const, Struct, Enum, Field, Variant, Module, TypeOnly } kind = None;
+    enum Kind { None, Var, Func, Global, Const, Struct, Enum, Field, Variant, Module, TypeOnly, LoopName } kind = None;
     int func = -1;   // Var: the function
     int index = -1;  // Var: the variable; Func, Global, Const, Struct, Enum: the program's index; Module: the file
     int sub = -1;    // Field: the field (in the struct's fields); Variant: the case
     const Type* type = nullptr;
+    int line = 0, col = 0;  // LoopName: where the loop is named (`rows: for ..`), 0 when no loop around has the name
 };
 
 int FileOfModule(const Program& p, const std::string& module) {
@@ -656,8 +657,28 @@ private:
         }
     }
 
+    // The named loops around the statement being walked (design note 116.2), innermost last.
+    std::vector<const Stmt*> loopNames_;
     void Statement(const Stmt& s) {
         if (hit.kind != Hit::None) return;
+        const bool leaves = s.kind == StmtKind::Break || s.kind == StmtKind::Continue;
+        if (!s.label.empty() && At(s.labelLine, s.labelCol, s.label)) {
+            // a loop's name, or the name in `break rows` / `continue rows`: the loop it means
+            hit.kind = Hit::LoopName;
+            const Stmt* loop = leaves ? nullptr : &s;
+            for (std::size_t i = loopNames_.size(); leaves && !loop && i-- > 0;)
+                if (loopNames_[i]->label == s.label) loop = loopNames_[i];
+            if (loop) {
+                hit.line = loop->labelLine;
+                hit.col = loop->labelCol;
+            }
+            return;
+        }
+        if (!s.label.empty() && !leaves) loopNames_.push_back(&s);
+        Inside(s);
+        if (!s.label.empty() && !leaves) loopNames_.pop_back();
+    }
+    void Inside(const Stmt& s) {
         if (s.kind == StmtKind::VarDecl || s.kind == StmtKind::Const || s.kind == StmtKind::TryCatch)
             VarAt(s.nameLine, s.nameCol, s.name, s.var);
         if (s.kind == StmtKind::ForEach) {
@@ -1243,6 +1264,9 @@ private:
             text = "module " + (h.index >= 0 ? P.files[static_cast<std::size_t>(h.index)]->name : word);
             break;
         case Hit::TypeOnly: text = (h.type ? h.type->name : "?") + " " + word; break;
+        case Hit::LoopName:
+            text = word + ": loop   // `break " + word + "` leaves this loop, `continue " + word + "` starts its next turn";
+            break;
         default: return "null";
         }
         return "{\"contents\":{\"kind\":\"markdown\",\"value\":" + Q("```okayscript\n" + text + "\n```") + "}}";
@@ -1315,6 +1339,7 @@ private:
             if (h.index < 0) return "null";
             return Location(r, h.index, P.files[static_cast<std::size_t>(h.index)]->line,
                             P.files[static_cast<std::size_t>(h.index)]->col, "module");
+        case Hit::LoopName: return h.line > 0 ? Location(r, 0, h.line, h.col, word) : "null";
         default: return "null";
         }
     }

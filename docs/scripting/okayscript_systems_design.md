@@ -9589,3 +9589,47 @@ say "native only"). Each part has its tests on linux-x64, the windows-x64 stand-
 - **Tests.** `run/bit_assign`; `bad/bit_assign_float`, `_shift_wide`, `_shift_float`, `_const`, `_width`, `_spaced`;
   `panic/bit_assign_shift`; `tests/fmt/cases/statements`. The first build of this branch already had the change, so
   the run test was not seen failing first; before, the tracker's audit recorded the parse error.
+
+### 116.2 Named loops: `name: loop`, `break name`, `continue name` (tracker row S-61)
+
+- **Syntax chosen.** `rows: for y in 0..4 { .. }`: a plain name and a `:` on one line, then the loop (on that line
+  or the next); `break rows` and `continue rows` with the name on the keyword's line. Other forms were weighed: a
+  word after the loop head (`for .. named rows {`: more to type, and `x in list as rows` already means a
+  conversion), a count (`break 2`: breaks silently when a loop is added in between), and the loop variable as the
+  name (`break y`: `while` and `repeat` have none). A name and a colon is the least to learn and is the common shape
+  of labels in many languages, not one language's; there is no `goto` and a name goes only on a loop.
+- **Reading.** `AtLoopName` (a name, then `:` on its line, at the start of a statement; `case` and `default` are
+  left to the switch) reads the name, checks that a loop follows (OS2260 otherwise) and puts it on the loop's
+  statement (`Stmt::label`). `LeaveName` reads the name after `break`/`continue`, also in `F(x) catch break rows`.
+  `repeat` loops are made into `for`/`do` loops by the parser and keep the name.
+- **Checking.** `LoopCtx` has the name. A loop whose name an enclosing loop has is OS2260. `break name` finds the
+  innermost loop of that name on the checker's loop stack and adds its flow to that loop's breaks (or continues), so
+  the move, view and "set on every path" rules see the jump as they see a plain one (`bad/loop_label_moved`: a value
+  moved before `continue rows` is OS2059, the plain rule). The stack is emptied for a lambda and for a `defer`'s
+  statement, so a name outside them is not found (OS2260; OS2184 in a `defer`, the plain rule's words). The loops
+  the checker makes in place of the written one (`for i in a..b`, a walk with `Next()`, a query's loop) take the
+  name over (`NameFrom`).
+- **Code.** `LoopLabels` in `Lower.cpp` has the name. `break`/`continue` picks the loop by name, runs `CleanTo` down
+  to that loop's mark and jumps to its label. `owned_` already holds, in order, every value and `defer` of the blocks
+  in between, so they end innermost first with no new mechanism. No new IR: the same code as leaving through flags
+  and `if`s, less the flags.
+- **Compile time.** The evaluator keeps the name of a `break`/`continue` on its way out (`leave_`); a loop passes it
+  on unless it is its own (`Passes`), and a `switch` ends on a plain `break` only.
+- **Tools.** `okayscript fmt` writes `name: loop` (no space before the `:`, one after) and now checks that the pairs
+  of 116.1 stay side by side. The language server: hover on a loop's name, and definition from the name in `break` /
+  `continue` to the loop (`Hit::LoopName`); `tests/lsp/newsyntax.okay`.
+- **Tests** (seen failing first with OS1002 at the `:`): `run/loop_labels` (C-style `for`, ranges, `while`, `do`,
+  `foreach` over an array literal, a List of Lists, `text.Split`, a string, a query; `repeat` both ways; a `switch`
+  inside; `catch break name`; destructors and `defer`s on two levels with the order worked out by hand; a name used
+  twice in a row; a value moved before `break name`; a constant made at compile time), also with `--release` and
+  `--no-opt` by hand; eight `bad/loop_label_*`.
+- **Not done.** `break` with a value and a `loop` keyword (the other halves of row S-61): not planned, `while (true)`
+  with a variable does the same. The VM side.
+
+### 116.2a A check asked for by the coordinator: a float literal right of a whole-number variable
+
+`var x = 5; print(x / 2.0)` (printed 0 on main) and `int i = 3; print(i * 1.5)` (an overflow panic on main) were
+tried on this branch, with every arithmetic and comparison operator and the compound assignments: all are refused
+(OS2012 "mixes int and double: convert one side with `as`", "compares int and double"; OS2002 "expected int, found
+double" for `i *= 1.5`), since note 112's fix handles the literal on either side. No code change. Twelve refusal
+tests keep it so: `bad/float_literal_right_*`.

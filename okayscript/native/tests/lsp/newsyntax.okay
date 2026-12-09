@@ -1,0 +1,21 @@
+module newsyntax
+
+function Find(int want) -> int {
+    int at = -1
+    rows: for y in 0..4 {
+        for x in 0..4 {
+            if (x > y) continue rows
+            if (y * x == want) {
+                at = y * 10 + x
+                break rows
+            }
+        }
+    }
+    at <<= 1
+    at |= 1
+    return at
+}
+
+function main() {
+    print(Find(6))
+}

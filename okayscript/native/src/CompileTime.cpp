@@ -896,6 +896,16 @@ private:
     }
 
     // ---- statements
+    // The loop a `break name` or `continue name` on its way out is for (design note 116.2); empty for the plain ones.
+    std::string leave_;
+    // Whether the flow f of loop s's body goes on to a loop further out (a named `break` or `continue` of another
+    // loop). One that names this loop becomes a plain one here.
+    bool Passes(const Stmt& s, Flow f) {
+        if ((f != Flow::Break && f != Flow::Continue) || leave_.empty()) return false;
+        if (leave_ != s.label) return true;
+        leave_.clear();
+        return false;
+    }
     Flow Exec(const Stmt& s) {
         Step(s.line, s.col);
         switch (s.kind) {
@@ -969,6 +979,7 @@ private:
             while (Eval(*s.expr)[0]) {
                 Step(s.line, s.col);
                 Flow f = Exec(*s.loop);
+                if (Passes(s, f)) return f;  // a `break` or `continue` of a loop further out
                 if (f == Flow::Break) break;
                 if (f == Flow::Return) return f;
             }
@@ -977,6 +988,7 @@ private:
             do {
                 Step(s.line, s.col);
                 Flow f = Exec(*s.loop);
+                if (Passes(s, f)) return f;  // a `break` or `continue` of a loop further out
                 if (f == Flow::Break) break;
                 if (f == Flow::Return) return f;
             } while (Eval(*s.expr)[0]);
@@ -986,6 +998,7 @@ private:
             while (!s.expr || Eval(*s.expr)[0]) {
                 Step(s.line, s.col);
                 Flow f = Exec(*s.loop);
+                if (Passes(s, f)) return f;  // a `break` or `continue` of a loop further out
                 if (f == Flow::Break) break;
                 if (f == Flow::Return) return f;
                 if (s.step) Exec(*s.step);
@@ -1009,6 +1022,7 @@ private:
                         WriteInt(ix.own.data(), 8, i);
                     }
                     Flow f = Exec(*s.loop);
+                    if (Passes(s, f)) return f;  // a `break` or `continue` of a loop further out
                     if (f == Flow::Break) break;
                     if (f == Flow::Return) return f;
                 }
@@ -1056,7 +1070,7 @@ private:
                 if (s.caseValues[c].empty()) chosen = static_cast<int>(c);
             if (chosen < 0) return Flow::Next;
             Flow f = Exec(*s.body[static_cast<std::size_t>(chosen)]);
-            return f == Flow::Break ? Flow::Next : f;
+            return f == Flow::Break && leave_.empty() ? Flow::Next : f;  // `break name` goes on to its loop
         }
         case StmtKind::Match: {  // round E3: the first arm that fits
             Flow f = Flow::Next;
@@ -1075,8 +1089,10 @@ private:
             }
             return Flow::Return;
         case StmtKind::Break:
+            leave_ = s.label;
             return Flow::Break;
         case StmtKind::Continue:
+            leave_ = s.label;
             return Flow::Continue;
         case StmtKind::Throw:
             Stop(s.line, s.col, "it throws (errors are not run while compiling yet)");

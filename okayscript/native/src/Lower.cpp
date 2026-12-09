@@ -412,6 +412,7 @@ struct LoopLabels {
     std::string breakTo;
     std::string continueTo;  // empty for a switch: `continue` goes on to the loop around it
     std::size_t owned = 0;   // the owned values from before the loop: `break` and `continue` clean up the rest
+    std::string name;        // the loop's name (`rows: for ..`, design note 116.2), or empty
 };
 
 // A value the function owns and must clean up (design note 3.1 rule 1): a variable that needs cleanup, an `own`
@@ -1361,8 +1362,8 @@ private:
     std::vector<LoopLabels> loops_;
     std::vector<Owned> owned_;
     std::vector<int> flagOf_;  // per variable: its drop flag (a Local), or -1
-    void PushLoop(const std::string& breakTo, const std::string& continueTo) {
-        loops_.push_back(LoopLabels{breakTo, continueTo, owned_.size()});
+    void PushLoop(const std::string& breakTo, const std::string& continueTo, const std::string& name = std::string()) {
+        loops_.push_back(LoopLabels{breakTo, continueTo, owned_.size(), name});
     }
 
     // ---- emitting
@@ -1761,8 +1762,8 @@ private:
         return R(Load(addr, Width(t), Unsigned(t)));
     }
     // The body of a loop whose `break` goes to `end` and `continue` to `step`; ends by starting the `step` block.
-    void LoopBody(const Stmt& body, const std::string& end, const std::string& step) {
-        PushLoop(end, step);
+    void LoopBody(const Stmt& body, const std::string& end, const std::string& step, const std::string& name) {
+        PushLoop(end, step, name);
         Statement(body);
         loops_.pop_back();
         Jump(step);
@@ -3037,7 +3038,7 @@ private:
             SetVar(static_cast<std::size_t>(s.var), LoadOrAddress(R(Bin(Op::Add, base, Scaled(R(idx), item->size))), item));
         }
         if (s.idxVar >= 0) SetVar(static_cast<std::size_t>(s.idxVar), R(idx));
-        LoopBody(*s.loop, end, step);
+        LoopBody(*s.loop, end, step, s.label);
         MovTo(idx, R(Bin(Op::Add, R(idx), I(1))));
         Jump(cond);
         StartBlock(end);
@@ -3225,7 +3226,7 @@ private:
                 bool first = true;
                 CondBranch(*s.expr, body, exit, first);
                 StartBlock(body);
-                PushLoop(exit, step);
+                PushLoop(exit, step, s.label);
                 Statement(*s.loop);
                 loops_.pop_back();
                 Jump(step);
@@ -3244,7 +3245,7 @@ private:
             CleanTo(mark, true);
             Branch(c, body, end);
             StartBlock(body);
-            PushLoop(end, cond);
+            PushLoop(end, cond, s.label);
             Statement(*s.loop);
             loops_.pop_back();
             Jump(cond);
@@ -3255,7 +3256,7 @@ private:
             std::string body = NewLabel(), cond = NewLabel(), end = NewLabel();
             Jump(body);
             StartBlock(body);
-            PushLoop(end, cond);
+            PushLoop(end, cond, s.label);
             Statement(*s.loop);
             loops_.pop_back();
             Jump(cond);
@@ -3282,7 +3283,7 @@ private:
                 Jump(body);
             }
             StartBlock(body);
-            PushLoop(end, step);
+            PushLoop(end, step, s.label);
             Statement(*s.loop);
             loops_.pop_back();
             Jump(step);
@@ -3338,7 +3339,7 @@ private:
                 } else {
                     SetVar(static_cast<std::size_t>(s.var), LoadOrAddress(at, si.targs[1]));
                 }
-                LoopBody(*s.loop, end, step);
+                LoopBody(*s.loop, end, step, s.label);
                 MovTo(idx, R(Bin(Op::Add, R(idx), I(1))));
                 Jump(cond);
                 StartBlock(end);
@@ -3367,7 +3368,7 @@ private:
                 MovTo(adv, R(Emit(call).dst));
                 SetVar(item, R(Load(R(slot), 4, true)));
                 if (s.idxVar >= 0) SetVar(static_cast<std::size_t>(s.idxVar), R(idx));
-                LoopBody(*s.loop, end, step);
+                LoopBody(*s.loop, end, step, s.label);
                 MovTo(idx, R(Bin(Op::Add, R(idx), R(adv))));
                 Jump(cond);
                 StartBlock(end);
@@ -3378,23 +3379,19 @@ private:
         }
         case StmtKind::Break:
         case StmtKind::Continue: {
-            std::string to;
+            // The loop (or, for a plain `break`, the switch) this leaves: the innermost, or the one of that name
+            // (design note 116.2; the checker made sure there is one). A named one may be several loops out: all that
+            // the loops in between own, and their `defer`s, end here too, the innermost first (owned_ is in that order).
+            std::size_t at = loops_.size();
             for (std::size_t i = loops_.size(); i-- > 0;) {
-                if (s.kind == StmtKind::Break) {
-                    to = loops_[i].breakTo;
-                    break;
-                }
-                if (!loops_[i].continueTo.empty()) {
-                    to = loops_[i].continueTo;
+                if (!s.label.empty() ? loops_[i].name == s.label
+                                     : (s.kind == StmtKind::Break || !loops_[i].continueTo.empty())) {
+                    at = i;
                     break;
                 }
             }
-            for (std::size_t i = loops_.size(); i-- > 0;) {
-                if (s.kind == StmtKind::Break || !loops_[i].continueTo.empty()) {
-                    CleanTo(loops_[i].owned, false);  // what the body owns ends here; the loop's own values stay
-                    break;
-                }
-            }
+            const std::string to = s.kind == StmtKind::Break ? loops_[at].breakTo : loops_[at].continueTo;
+            CleanTo(loops_[at].owned, false);  // what the body owns ends here; the loop's own values stay
             Jump(to);
             StartBlock(NewLabel());  // anything after it is never run
             return;

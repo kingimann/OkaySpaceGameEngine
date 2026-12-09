@@ -1914,6 +1914,23 @@ private:
             });
             return kept;
         }
+        if (AtLoopName()) {
+            // `rows: for ..` (design note 116.2): the loop's name, for `break rows` and `continue rows` inside it
+            const Token name = Next();
+            Next();  // :
+            const Token& loopAt = Peek();
+            const bool loop = Is(Tok::For) || Is(Tok::While) || IsWord("foreach") || AtRepeat() ||
+                              (IsWord("do") && (Peek(1).type == Tok::LBrace || Peek(1).type == Tok::Ident));
+            if (!loop)
+                Fail("OS2260", name.line, name.column,
+                     "`" + name.text + ":` names a loop: `for`, `foreach`, `while`, `do` or `repeat` comes after it, found " +
+                         Describe(loopAt));
+            StmtP s = Statement();
+            s->label = name.text;
+            s->labelLine = name.line;
+            s->labelCol = name.column;
+            return s;
+        }
         if (AtRepeat()) return RepeatStatement(at);
         // `defer statement` (round E8, X25): `defer` alone at the start, then a statement on the same line (so `defer`
         // stays a usable name: `defer = 1`, `defer(x)`)
@@ -1983,6 +2000,7 @@ private:
         if (Is(Tok::Break) || Is(Tok::Continue)) {
             StmtP s = NewStmt(Is(Tok::Break) ? StmtKind::Break : StmtKind::Continue, at);
             Next();
+            LeaveName(*s, at.line);
             EndOfStatement();
             return s;
         }
@@ -2159,6 +2177,19 @@ private:
     }
 
     // match (value) { pattern [if guard] => statement ... }: arms end at a new line, a ';' or a ','.
+    // A loop's name (design note 116.2): a plain name and a `:` on one line at the start of a statement. Nothing else
+    // starts that way (`case X:` and `default:` are read by the switch, a named argument is inside a call).
+    bool AtLoopName() const {
+        return Is(Tok::Ident) && Peek(1).type == Tok::Colon && Peek(1).line == Peek().line && !IsWord("default") &&
+               !IsWord("case");
+    }
+    // `break rows`, `continue rows`: the name of the loop to leave or go on with, on the line of the keyword.
+    void LeaveName(Stmt& s, int line) {
+        if (!Is(Tok::Ident) || Peek().line != line || IsWord("until")) return;
+        s.labelLine = Peek().line;
+        s.labelCol = Peek().column;
+        s.label = Next().text;
+    }
     // `repeat` starts a loop (design note 112) only at the start of a statement and followed, on the same line, by `{`
     // (`repeat { } until (c)`) or by the start of a count: a number, a name, `-`, `~`, or a `(` when a `{` outside
     // brackets comes later on that line before any `=` (`repeat (n) {`, `repeat (P { n = 1 }).n {`). So `repeat`
@@ -2780,6 +2811,7 @@ private:
                     st->kind = w.type == Tok::Return ? StmtKind::Return : w.type == Tok::Break ? StmtKind::Break : StmtKind::Continue;
                     st->line = w.line;
                     st->col = w.column;
+                    if (w.type != Tok::Return) LeaveName(*st, w.line);
                     if (w.type == Tok::Return && Peek().line == w.line && !Is(Tok::RParen) && !Is(Tok::RBrace) &&
                         !Is(Tok::Comma) && !Is(Tok::Semicolon) && !Is(Tok::End))
                         st->expr = Expression();

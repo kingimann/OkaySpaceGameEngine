@@ -729,7 +729,7 @@ Status: **Implemented**.
 
 `break` leaves the innermost loop or `switch`. `continue` goes to the next round of the innermost loop (in a `for`, it
 runs the step first). Outside a loop (or, for `continue`, inside a `switch` that is not in a loop) they are OS2024.
-There are no labels: to leave two loops, use a `bool` or a function with `return`.
+To leave or go on with a loop further out, give that loop a name (next section).
 
 ```okayscript run
 int k = 0
@@ -749,6 +749,96 @@ while (true) {
 10
 30
 40
+```
+
+## Named loops
+
+Status: **Implemented** in the native compiler (design note 116, 2026-12-09); the script VM does not have it.
+
+A loop gets a name with `name:` before it (`for`, `foreach`, `while`, `do` and `repeat`; the name and the `:` on one
+line, the loop after them or on the next line). Inside it, also inside inner loops and `switch`es, `break name` leaves
+that loop and `continue name` starts its next turn (after the step of a `for`). The name is written on the line of the
+`break` or `continue`, and also works after `catch` (`F(x) catch continue rows`).
+
+```okayscript run
+int found = -1
+rows: for y in 0..4 {
+    for x in 0..4 {
+        if (x > y) continue rows       // the rest of this row is skipped
+        if (y * x == 6) {
+            found = y * 10 + x
+            break rows                 // both loops end here
+        }
+    }
+}
+print(found)
+```
+
+```output
+32
+```
+
+Everything the loops in between own is cleaned up on the way out, and their `defer`s run, the innermost first, the
+same as when each loop is left on its own:
+
+```okayscript run
+struct Noisy {
+    public int id
+    destructor() {
+        print($"cleanup {id}")
+    }
+}
+
+walk: for y in 0..3 {
+    Noisy row = Noisy { id = y }
+    defer print($"row {y} left")
+    for x in 0..3 {
+        defer print($"cell {y}{x} left")
+        if (y == 1) break walk
+    }
+}
+print("done")
+```
+
+```output
+cell 00 left
+cell 01 left
+cell 02 left
+row 0 left
+cleanup 0
+cell 10 left
+row 1 left
+cleanup 1
+done
+```
+
+The rules:
+
+- A loop's name is only seen by `break` and `continue` inside that loop. It is not a variable: a variable may have the
+  same name, and a later loop may use the name again.
+- Two loops, one inside the other, cannot have the same name (OS2260).
+- `break name` or `continue name` with no loop of that name around it is OS2260. A loop outside a lambda or a `defer`
+  does not count: code cannot leave a lambda that way, and a `defer` cannot leave its own block (OS2184).
+- A name before anything but a loop (`check: if (..)`) is OS2260. There is no `goto`.
+- A plain `break` inside a `switch` leaves the `switch`; `break name` leaves the named loop around it.
+- It works while compiling too (a constant made by a function with named loops).
+
+```okayscript error=OS2260
+module names
+
+function main() {
+    rows: for y in 0..3 {
+        for x in 0..3 {
+            if (x == y) break cols
+        }
+    }
+}
+```
+
+```text
+names.okay:6:31: error OS2260: no loop around this `break` is named `cols` (a loop is named with `cols: for ..` before it)
+                if (x == y) break cols
+                                  ^
 ```
 
 ## switch

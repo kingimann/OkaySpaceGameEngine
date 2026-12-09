@@ -135,7 +135,8 @@ stmt       = ( type | "var" ) ident [ "=" expr ]
            | "var" "(" ident { "," ident } ")" "=" expr            // round E6: take a tuple apart
            | "switch" "(" expr ")" "{" { "case" expr ":" { stmt } } [ "default" ":" { stmt } ] "}"
            | "match" "(" expr ")" "{" { pattern [ "if" expr ] "=>" ( stmt | block ) } "}"
-           | "break" | "continue" | "return" [ expr ] | "throw" expr
+           | "break" [ ident ] | "continue" [ ident ] | "return" [ expr ] | "throw" expr
+           | ident ":" stmt                     // a loop's name: `rows: for ..`, then `break rows` / `continue rows`
            | "try" block "catch" "(" type ident ")" block
            | "unsafe" block | block | call
 pattern    = literal | "_" | [ Enum "." ] Case [ "(" ident|"_" { "," ident|"_" } ")" ] | "Has" "(" ident ")" | "None"

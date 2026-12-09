@@ -36,6 +36,14 @@ function main() {
     repeat {
         m+=3
     }   until (m > 40)
+    rows :for (int r = 0; r < 3; r++) {
+        cols:
+        for (int c = 0; c < 3; c++) {
+            if (c == r) continue   rows
+            if (c > r) { break rows }
+            m += 1
+        }
+    }
     m<<=2
     m >>=1
     m&=0xFF

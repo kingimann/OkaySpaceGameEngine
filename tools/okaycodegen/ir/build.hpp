@@ -41,6 +41,13 @@ inline Inst sw(Operand index, const std::string& other, std::vector<std::string>
     i.labels = std::move(labels);
     return i;
 }
+// dst = a bit operation or overflow test of a (and b) (Inst::Op::Bit); width 4 only for the rotates.
+inline Inst bit(Inst::BitOp k, int dst, Operand a, Operand b = Operand::none(), bool uns = false, int width = 8) {
+    Inst i = op(Inst::Op::Bit, dst, a, b);
+    i.extra = makeBitExtra(k, width);
+    i.uns = uns;
+    return i;
+}
 // dst = c != 0 ? yes : no (Inst::Op::Select).
 inline Inst select(int dst, Operand c, Operand yes, Operand no) {
     Inst i = op(Inst::Op::Select, dst, c, yes);

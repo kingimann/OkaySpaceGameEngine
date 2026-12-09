@@ -522,9 +522,9 @@ Back to the [code index](../code_index.md). 82 headers, 794 names.
 
 ## `engine/include/okay/Render/OkayRenderer/PostPasses.hpp`
 
-- `CameraEffectSwitches` struct, line 29: OkayRenderer's camera effects (docs/rendering/okay_renderer.md "Camera effects"; CameraEffects.hpp): which of them
-- `PostTargets` struct, line 40: The textures one frame of the chain reads and writes. 'frame' is a render target (AO is multiplied into it, the
-- `PostPasses` class, line 65
+- `CameraEffectSwitches` struct, line 30: OkayRenderer's camera effects (docs/rendering/okay_renderer.md "Camera effects"; CameraEffects.hpp): which of them
+- `PostTargets` struct, line 41: The textures one frame of the chain reads and writes. 'frame' is a render target (AO is multiplied into it, the
+- `PostPasses` class, line 69
 
 ## `engine/include/okay/Render/OkayRenderer/RayTracing.hpp`
 

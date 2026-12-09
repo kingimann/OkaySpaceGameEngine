@@ -513,9 +513,15 @@ void SyncCodeBuffers(scriptide::ScriptIdeApp& app) {
 
 void ApplyScriptDockRequest() {
     if (g_scriptDockReq == 1) {   // float: a large window in the middle of the editor
+        // UI round 12: in two steps. Taking the window out of its dock (dock id 0) gives it OkayUI's 320 x 240 floating rectangle
+        // (DockBuilderApplyNext), whatever size is asked for in the same frame, so the Script Editor and its dialogs (New Script,
+        // Rename, Go to File) came up cut at every UI scale. The size and the place are asked for on the next frame (3).
         ImGui::SetNextWindowDockID(0, ImGuiCond_Always);
+        g_scriptDockReq = 3;
+    } else if (g_scriptDockReq == 3) {
         const ImVec2 screen = ImGui::GetIO().DisplaySize;
-        ImGui::SetNextWindowSize(ImVec2(std::max(760.0f, screen.x * 0.62f), std::max(560.0f, screen.y * 0.78f)), ImGuiCond_Always);
+        const ImVec2 size(std::max(760.0f, screen.x * 0.62f), std::max(560.0f, screen.y * 0.78f));
+        SetNextPanelWindowSize(size.x, size.y);   // (a SetNextWindowSize here would be replaced by the window's first-use size)
         ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
         g_scriptDockReq = 0;
     } else if (g_scriptDockReq == 2 && g_dockspaceId) {   // dock: a tab of the main area
@@ -570,6 +576,9 @@ void DrawScriptEditorApp(okay::editor::EditorState& ed) {
         seenDensity = oked::scriptui::g_scriptDensity;
         if (app.Settings().density != seenDensity) { app.Settings().density = seenDensity; app.ApplySettings(); }
     }
+    // UI round 11 (audit item 42): the app's fixed sizes (the page rail, the sidebar, the run toolbar, the find bar, the bottom
+    // panel) and its code text follow the editor's UI scale. The standalone Script Editor never calls this, so it stays at 100%.
+    app.SetUiScale(g_uiScaleAll);
     // the window keeps the old one's title and flag, so saved layouts and the "Scripting" layout still place it
     DrawAppWindowOkayUI("Script Editor", &g_showScriptEditor, "##okayui_script_editor_app",
                         [&app](float x, float y, float w, float h) { app.Frame(x, y, w, h); }, 980.0f, 640.0f,
@@ -683,6 +692,7 @@ void ScriptEditorDemo(const std::string& what) {
     else if (what == "search") app.OpenPicker(5);
     else if (what == "rename") app.OpenRename("Fire");
     else if (what == "quickfix") app.OpenQuickFixes();
+    else if (what == "quickref") app.ShowQuickReference();   // Help > C# Quick Reference (UI round 12 screenshots)
 }
 
 } // namespace oked

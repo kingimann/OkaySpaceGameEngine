@@ -98,10 +98,10 @@ void MergeSource(okay::ConsoleSource& src, const okay::ConsoleSource& extra) {
     if (extra.column) src.column = extra.column;
 }
 
-std::string RowLabel(const okay::ConsoleRow& row) {
+std::string RowLabel(const okay::ConsoleRow& row, int lead = 5) {
     const okay::ConsoleEntry& e = row.entry;
-    // A merged row shows the time of the NEWEST message and an "x37" count badge.
-    std::string label = "     " + ClockText(row.repeat > 1 ? row.lastTimeSec : e.timeSec) + "  ";
+    // A merged row shows the time of the NEWEST message and an "x37" count badge. `lead` spaces leave room for the level dot.
+    std::string label = std::string((std::size_t)std::max(0, lead), ' ') + ClockText(row.repeat > 1 ? row.lastTimeSec : e.timeSec) + "  ";
     if (row.repeat > 1) label += "x" + std::to_string(row.repeat) + "  ";
     if (!e.category.empty()) label += "[" + e.category + "] ";
     label += e.message;
@@ -373,6 +373,10 @@ void DrawConsole() {
         ImGuiListClipper clipper;
         clipper.Begin((int)rows.size());
         const okay::ConsoleRow* selected = nullptr;
+        // The level dot in front of each row and the room before the time (UI round 9: at 150% the dot touched the time, and it sat above
+        // the row's middle). The time starts at least 6 px (times the UI scale) after the dot; at 100% it is where it was.
+        const float rowDotR = ImGui::GetFontSize() * 0.22f;
+        const int rowLead = okay::edlayout::LeadSpaces(UiPx(7.0f) + 2.0f * rowDotR + UiPx(6.0f), ImGui::CalcTextSize(" ").x, 5);
         while (clipper.Step())
         for (int vi = clipper.DisplayStart; vi < clipper.DisplayEnd; ++vi) {
             const okay::ConsoleRow& row = rows[(std::size_t)vi];
@@ -380,18 +384,17 @@ void DrawConsole() {
             const int lvl = FromLevel(e.level);
             ImVec2 rp = ImGui::GetCursorScreenPos();
             ImGui::PushStyleColor(ImGuiCol_Text, levelCol[lvl]);
-            std::string label = RowLabel(row) + "##c" + std::to_string(e.seq);
+            std::string label = RowLabel(row, rowLead) + "##c" + std::to_string(e.seq);
             const bool isSel = selectedSeq == e.seq;
             if (ImGui::Selectable(label.c_str(), isSel, 0, ImVec2(0, ImGui::GetTextLineHeight() + UiPx(10.0f)))) {   // the row's air grows with the UI scale
                 selectedSeq = e.seq;
                 if (e.source.Valid()) ActivateBoundConsoleSource(e.source);
             }
             if (selectedSeq == e.seq) selected = &row;
-            {
-                float dr = ImGui::GetFontSize() * 0.22f;
-                ImGui::GetWindowDrawList()->AddCircleFilled(
-                    ImVec2(rp.x + dr + UiPx(7.0f), rp.y + ImGui::GetTextLineHeight() * 0.55f),
-                    dr, ImGui::GetColorU32(levelCol[lvl]));
+            {   // centred on the row as drawn (its box), level with the text
+                const float dr = rowDotR;
+                const float rowMidY = (ImGui::GetItemRectMin().y + ImGui::GetItemRectMax().y) * 0.5f;
+                ImGui::GetWindowDrawList()->AddCircleFilled(ImVec2(rp.x + dr + UiPx(7.0f), rowMidY), dr, ImGui::GetColorU32(levelCol[lvl]));
             }
             if (ImGui::BeginPopupContextItem()) {
                 selectedSeq = e.seq;

@@ -22,7 +22,10 @@ std::vector<std::string> ScriptIdeApp::Impl::languages() const {
 }
 
 bool ScriptIdeApp::Impl::beginDialog(const std::string& id, float X, float Y, float W, float H, float bw, float bh, float& bx, float& by) {
-    return okayuiapp::BeginDialog(id, X, Y, W, H, bw, bh, bx, by);
+    // `bw` and `bh` are pixels at the host's UI scale: the callers write px(...) themselves (UI round 12: Rename, the pickers and the
+    // C# Quick Reference passed px(...) already and were scaled twice, so at 150% their box was far wider and taller than its content).
+    // The box's margins and padding follow the scale too.
+    return okayuiapp::BeginDialog(id, X, Y, W, H, bw, bh, bx, by, uiScale);
 }
 
 // ---- closing, quitting, reopening ---------------------------------------------------------------------------------------------
@@ -150,14 +153,21 @@ bool ScriptIdeApp::Impl::createScript(const std::string& typed, const std::strin
 void ScriptIdeApp::Impl::drawNewScript(float X, float Y, float W, float H) {
     float bx = 0, by = 0;
     const std::string target = cfg.attachTarget ? cfg.attachTarget() : std::string();
-    if (beginDialog(cfg.idPrefix + "_newscript", X, Y, W, H, 460.0f, target.empty() ? 300.0f : 340.0f, bx, by)) {
-        const std::vector<std::string> langs = languages();
-        if (newLang < 0 || newLang >= (int)langs.size()) newLang = 0;
-        const std::string lang = langs[(std::size_t)newLang];
+    const std::vector<std::string> langs = languages();
+    if (newLang < 0 || newLang >= (int)langs.size()) newLang = 0;
+    const std::string lang = langs[(std::size_t)newLang];
+    const std::string stem0 = ScriptStem(newName);
+    std::error_code ec0;
+    const std::string path0 = folder.empty() ? std::string() : DefaultScriptPath(folder, stem0, lang);
+    const bool exists0 = !path0.empty() && fs::exists(fs::u8path(path0), ec0);
+    // 460 x 300 (340 with the attach box) at 100%; taller when its rows at this UI scale need more (UI round 12)
+    const float bh = okayscriptide::NewScriptDialogHeight(UI::GetTextLineHeight(), UI::GetFrameHeight(), (UI::GetFrameHeightWithSpacing() - UI::GetFrameHeight()),
+                                                          !target.empty(), exists0, uiScale);
+    if (beginDialog(cfg.idPrefix + "_newscript", X, Y, W, H, px(460.0f), bh, bx, by)) {
         UI::SetCursorScreenPos(UI::Vec2(bx, by));
         UI::TextUnformatted("New Script: a script file you can attach to any object");
-        UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + 6));
-        UI::SetNextItemWidth(300);
+        UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + px(6.0f)));
+        UI::SetNextItemWidth(px(300.0f));
         if (newFocus) { UI::SetKeyboardFocusHere(); newFocus = false; }
         const bool enter = UI::InputText("Name##newscript", newName, (int)sizeof newName, UI::InputText_EnterReturnsTrue);
         std::vector<std::string> titles;
@@ -165,7 +175,7 @@ void ScriptIdeApp::Impl::drawNewScript(float X, float Y, float W, float H) {
         std::vector<const char*> items;
         for (const std::string& t : titles) items.push_back(t.c_str());
         UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y));
-        UI::SetNextItemWidth(300);
+        UI::SetNextItemWidth(px(300.0f));
         if (UI::Combo("Language##newscript", items.data(), (int)items.size(), &newLang)) newTpl = 0;
         const std::vector<ScriptTemplate> tpls = TemplatesFor(langs[(std::size_t)std::min(newLang, (int)langs.size() - 1)]);
         std::vector<const char*> tplTitles;
@@ -173,7 +183,7 @@ void ScriptIdeApp::Impl::drawNewScript(float X, float Y, float W, float H) {
         if (newTpl < 0 || newTpl >= (int)tpls.size()) newTpl = 0;
         if (!tplTitles.empty()) {
             UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y));
-            UI::SetNextItemWidth(300);
+            UI::SetNextItemWidth(px(300.0f));
             UI::Combo("Template##newscript", tplTitles.data(), (int)tplTitles.size(), &newTpl);
         }
         const std::string stem = ScriptStem(newName);
@@ -187,7 +197,7 @@ void ScriptIdeApp::Impl::drawNewScript(float X, float Y, float W, float H) {
             UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y));
             UI::Checkbox(("Also attach it to " + target).c_str(), &newAttach);
         }
-        UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + 6));
+        UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + px(6.0f)));
         const bool create = UI::Button(exists ? "Open" : "Create") || enter;
         UI::SameLine();
         if (UI::Button("Cancel##newscript") || UI::IsKeyPressed(UI::KeyId_Escape, false)) newOpen = false;
@@ -203,7 +213,7 @@ void ScriptIdeApp::Impl::drawNewScript(float X, float Y, float W, float H) {
 
 void ScriptIdeApp::Impl::drawClosePrompt(float X, float Y, float W, float H) {
     float bx = 0, by = 0;
-    if (beginDialog(cfg.idPrefix + "_closeprompt", X, Y, W, H, 460.0f, 104.0f, bx, by)) {
+    if (beginDialog(cfg.idPrefix + "_closeprompt", X, Y, W, H, px(460.0f), std::max(px(104.0f), std::ceil(px(24.0f) + px(10.0f) + UI::GetTextLineHeight() + (UI::GetFrameHeightWithSpacing() - UI::GetFrameHeight()) + UI::GetFrameHeight())), bx, by)) {
         std::string question;
         if (promptQuit) {
             int n = 0;
@@ -214,8 +224,8 @@ void ScriptIdeApp::Impl::drawClosePrompt(float X, float Y, float W, float H) {
             question = "Save the changes to " + (d ? d->label : promptKey) + " before closing it?";
         }
         UI::SetCursorScreenPos(UI::Vec2(bx, by));
-        UI::TextUnformatted(Fit(question, 430).c_str());
-        UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + 10));
+        UI::TextUnformatted(Fit(question, px(430.0f)).c_str());
+        UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + px(10.0f)));
         int answer = -1;
         if (UI::Button(promptQuit ? "Save All and Quit" : "Save")) answer = 0;
         UI::SameLine();

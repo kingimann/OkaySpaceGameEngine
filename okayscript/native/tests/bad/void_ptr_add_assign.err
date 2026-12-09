@@ -1,0 +1,1 @@
+bad/void_ptr_add_assign.okay:10:11: error OS2263: pointer arithmetic needs to know what the pointer points at, and a `ptr<void>` does not say: convert it first (`p as ptr<T>`)

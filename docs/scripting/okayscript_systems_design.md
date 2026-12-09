@@ -9776,6 +9776,250 @@ limit (any optimizing compiler textbook's size-limited inlining; Aho, Lam, Sethi
 calls), reachability is a plain graph walk. No other compiler's code or tool was read or run. Our own code.
 **Possible IP conflicts:** none found.
 
+## 116. Language and systems gaps, part 4: bit assignments, loop names, type aliases, static checks, checked arithmetic, opaque pointers, bit functions (2026-12-09)
+
+Owner, 2026-12-09: "keep going full force on expanding okayscript". Work order steps 11 and 12 of
+`okayscript/LANGUAGE_COMPLETENESS.md`, native compiler only (the script VM has none of these yet, so the tracker rows
+say "native only"). Each part has its tests on linux-x64, the windows-x64 stand-ins and the linux-arm64 simulator.
+
+### 116.1 Bit assignments `<<= >>= &= |= ^=` (tracker row S-39)
+
+- **What.** `a <<= n` is `a = a << n` with the place `a` worked out once (`arr[Index()] |= 1` calls `Index` once), and
+  the same for `>>=`, `&=`, `|=`, `^=`. Locals, fields, elements, class fields, places behind pointers; in generics
+  (`T: math.Integer`) and while compiling.
+- **Reading.** The shared lexer has no tokens for them and is not changed (another branch is moving literal reading
+  there). The parser reads the pairs the lexer already gives, side by side with nothing between: `<` `<=`, `>` `>=`,
+  and `&`, `|` or `^` then `=` (`BitAssign` in `ModuleParser.cpp`, the way `+%=` is read). No expression has those
+  pairs, so the binary operator loops stop before them. `a & = b` (a space inside) stays OS1002.
+- **Checking.** The place must be a whole number (OS2012 on a float). `&= |= ^=` take a value of the place's type
+  (OS2002 otherwise, as `+=`). The shifts take a count of any integer type; a constant count below zero or not below
+  the width is OS2015, the words of `<<`. A constant place is OS2022.
+- **Code.** Nothing new: the statement reaches `Arith` in `Lower.cpp` with the operator without its `=`, which already
+  had the shift panic ("shift past the width of long (count 64)"), the cut to the place's width after `<<` and the
+  arithmetic `>>` of signed values. The compile-time evaluator's `Arith` is shared the same way.
+- **Formatter.** `okayscript fmt` knows the five operators (one piece each, a space either side).
+- **Tests.** `run/bit_assign`; `bad/bit_assign_float`, `_shift_wide`, `_shift_float`, `_const`, `_width`, `_spaced`;
+  `panic/bit_assign_shift`; `tests/fmt/cases/statements`. The first build of this branch already had the change, so
+  the run test was not seen failing first; before, the tracker's audit recorded the parse error.
+
+### 116.2 Named loops: `name: loop`, `break name`, `continue name` (tracker row S-61)
+
+- **Syntax chosen.** `rows: for y in 0..4 { .. }`: a plain name and a `:` on one line, then the loop (on that line
+  or the next); `break rows` and `continue rows` with the name on the keyword's line. Other forms were weighed: a
+  word after the loop head (`for .. named rows {`: more to type, and `x in list as rows` already means a
+  conversion), a count (`break 2`: breaks silently when a loop is added in between), and the loop variable as the
+  name (`break y`: `while` and `repeat` have none). A name and a colon is the least to learn and is the common shape
+  of labels in many languages, not one language's; there is no `goto` and a name goes only on a loop.
+- **Reading.** `AtLoopName` (a name, then `:` on its line, at the start of a statement; `case` and `default` are
+  left to the switch) reads the name, checks that a loop follows (OS2260 otherwise) and puts it on the loop's
+  statement (`Stmt::label`). `LeaveName` reads the name after `break`/`continue`, also in `F(x) catch break rows`.
+  `repeat` loops are made into `for`/`do` loops by the parser and keep the name.
+- **Checking.** `LoopCtx` has the name. A loop whose name an enclosing loop has is OS2260. `break name` finds the
+  innermost loop of that name on the checker's loop stack and adds its flow to that loop's breaks (or continues), so
+  the move, view and "set on every path" rules see the jump as they see a plain one (`bad/loop_label_moved`: a value
+  moved before `continue rows` is OS2059, the plain rule). The stack is emptied for a lambda and for a `defer`'s
+  statement, so a name outside them is not found (OS2260; OS2184 in a `defer`, the plain rule's words). The loops
+  the checker makes in place of the written one (`for i in a..b`, a walk with `Next()`, a query's loop) take the
+  name over (`NameFrom`).
+- **Code.** `LoopLabels` in `Lower.cpp` has the name. `break`/`continue` picks the loop by name, runs `CleanTo` down
+  to that loop's mark and jumps to its label. `owned_` already holds, in order, every value and `defer` of the blocks
+  in between, so they end innermost first with no new mechanism. No new IR: the same code as leaving through flags
+  and `if`s, less the flags.
+- **Compile time.** The evaluator keeps the name of a `break`/`continue` on its way out (`leave_`); a loop passes it
+  on unless it is its own (`Passes`), and a `switch` ends on a plain `break` only.
+- **Tools.** `okayscript fmt` writes `name: loop` (no space before the `:`, one after) and now checks that the pairs
+  of 116.1 stay side by side. The language server: hover on a loop's name, and definition from the name in `break` /
+  `continue` to the loop (`Hit::LoopName`); `tests/lsp/newsyntax.okay`.
+- **Tests** (seen failing first with OS1002 at the `:`): `run/loop_labels` (C-style `for`, ranges, `while`, `do`,
+  `foreach` over an array literal, a List of Lists, `text.Split`, a string, a query; `repeat` both ways; a `switch`
+  inside; `catch break name`; destructors and `defer`s on two levels with the order worked out by hand; a name used
+  twice in a row; a value moved before `break name`; a constant made at compile time), also with `--release` and
+  `--no-opt` by hand; eight `bad/loop_label_*`.
+- **Not done.** `break` with a value and a `loop` keyword (the other halves of row S-61): not planned, `while (true)`
+  with a variable does the same. The VM side.
+
+### 116.2a A check asked for by the coordinator: a float literal right of a whole-number variable
+
+`var x = 5; print(x / 2.0)` (printed 0 on main) and `int i = 3; print(i * 1.5)` (an overflow panic on main) were
+tried on this branch, with every arithmetic and comparison operator and the compound assignments: all are refused
+(OS2012 "mixes int and double: convert one side with `as`", "compares int and double"; OS2002 "expected int, found
+double" for `i *= 1.5`), since note 112's fix handles the literal on either side. No code change. Twelve refusal
+tests keep it so: `bad/float_literal_right_*`.
+
+### 116.3 Type aliases: `type Name = Existing` (tracker row T-55)
+
+- **What.** `type Id = unsigned long`, `public type Words = c.List<int>`, `type Handler = (int) => int`,
+  `type Row = int[3]`, and with parameters `type Many<T> = c.List<T>`. Module level only. A pure alias: `Resolve`
+  returns the very `Type` object the target resolves to, so nothing else in the checker, the lowering or the debug
+  information knows an alias was written (messages and debuggers show the type's own name).
+- **Reading.** `type` is not reserved: it starts an alias only when a name and then `=` or `<` follow on its line
+  (`AtTypeAlias`), so `type = 1` and a field named `type` stay. The parser's first pass over the tokens (the one that
+  collects struct names, so `Name {` can be read as a struct literal and `Name<` as a type) also takes alias names.
+  `AliasDecl` in `ModuleAst.hpp`; `ModuleFile::aliases`.
+- **Checking.** `DeclareAliases` registers each alias in its module's scope after structs, enums and interfaces (a
+  second declaration of a name is OS2004; the name of a type of the language is OS2261). `Resolve` asks `FindAlias`
+  after type parameters and the built-in types and before interfaces, structs and enums: the module's own alias, a
+  public one of an imported module (`names.Meters`; a private one is OS2030), a public one of the prelude.
+  `AliasOf` resolves the target in the alias's own module scope and file (`InFile`), once for an alias without
+  parameters (`state` 0, 1, 2), each time with the arguments bound for a generic one (`bind`, as a generic struct's
+  fields are resolved). Aliases without parameters are all resolved once after the declarations, so a wrong target
+  is an error where the alias is written even when nothing uses it.
+- **Cycles.** An alias met again while it is being resolved is OS2261 with the chain (`A -> B -> C -> A`), also
+  through a type argument (`type Nest = c.List<Nest>`). A generic alias that names a bigger instance of itself each
+  time (`type Wrap<T> = Wrap<ptr<T>>`) is stopped when 32 aliases are being resolved at once, the same message. A
+  struct whose field names an alias of a type that holds the struct by value is the existing OS2018.
+- **Names used as values.** `FindNamed` (what `Point { .. }`, `Scores()`, `Shade.Green`, `x is Pet`, `extend Pet`
+  and constraints `T: Speaker` look names up with) asks `AliasNamed` first: an alias without parameters whose type is
+  a struct, enum or interface stands for that one. `TypeCallee` knows alias names, so `Many<int>()` and
+  `names.Words()` make the value. Programs with no alias anywhere skip the lookups (`aliasInfos_.empty()`).
+- **Tools.** The language server: hover (`type Many<T> = c.List<T>`) and definition on an alias of the file, and
+  aliases in the outline. `okayscript fmt`: nothing new needed (`tests/fmt/cases/layout`).
+- **Tests** (seen failing first with OS2001 "unknown type `type`"): `run/type_alias` (two modules), eleven
+  `bad/type_alias_*`. By hand: `extend` through an alias, an alias of an interface as a constraint and as a value's
+  type, `is` and `as` with aliases, a program file.
+- **Not done.** An alias inside a function; an alias that makes a new distinct type; the VM side. A generic alias
+  cannot be used without its arguments (`Many()` does not work out `T`).
+
+### 116.4 Checks while compiling: `const assert(condition, "message")` (tracker row C-7)
+
+- **Syntax chosen.** `const assert(LIMIT % 8 == 0, "LIMIT must be a multiple of 8")`. `const` is the language's word
+  for "known while compiling", and a constant is `const [Type] name = value`, so `const assert (` starts nothing
+  else and no word is reserved (`assert` stays a usable name). The message is a plain text literal and may be left
+  out.
+- **Where.** In a module (`AssertDecl`, `ModuleFile::asserts`; checked once all declarations are known, before the
+  bodies), in a function (`StmtKind::ConstAssert`), and in generics.
+- **How it is worked out** (`ConstAssert` in `Check.cpp`). The condition is checked as a `bool` (OS2012 otherwise).
+  If the checker has not folded it already (literals, constants, `SizeOf<T>()`, operators on those), the existing
+  compile-time evaluator runs it (`ConstFromCall`, the path a constant's value takes; it now gets any expression,
+  not only a call at the top, so `Later() == 7` works here). A panic or something the evaluator does not do is its
+  OS2020 at that place. A condition that reads a local or module variable is refused before the evaluator sees it
+  (OS2262, naming the variable). False is OS2262 "const assert failed: message", with " (in Small<Big>)" in a
+  generic instance. The statement then becomes an empty block: no code, no data.
+- **Generics.** Bodies are checked per instance on their own copy, so the condition is worked out with the real
+  types. The one check of a constrained generic against its constraints (type arguments that are the parameters
+  themselves, where `SizeOf<T>()` has no meaning) type-checks the condition and stops there. Inside
+  `when T == double { } else { }` only the chosen block's assertion is reached.
+- **Tools.** The language server walks module-level conditions (hover on a constant in one) and shows a failing
+  assertion as a diagnostic; `okayscript fmt` needs nothing new.
+- **Tests** (seen failing first: OS1002 "expected '='"): `run/const_assert`; nine `bad/const_assert_*`.
+- **Not done.** A message built from values (interpolation); the VM side.
+
+- **With note 117 (several mistakes per run), after the merge of 2026-12-09:** each module-level `const assert` is
+  one item of the report, so every one that fails is listed in one run (`bad/const_assert_two`, the whole report);
+  the alias pass of 116.3 is an item pass too.
+
+### 116.5 Checked and saturating whole-number arithmetic (tracker rows T-13, T-14, M-22, L-49)
+
+- **Shape chosen.** One shape, an Optional: `math.CheckedAdd(a, b) -> T?` (`CheckedSub`, `CheckedMul`,
+  `CheckedDiv`) is None when the exact result is no value of `T`; it goes with `??`, `match` and `if (x is Has(v))`
+  like every other `T?`. The saturating ones give a `T` (`SaturatingAdd`, `SaturatingSub`, `SaturatingMul`). Under
+  both are four tests that give only the `bool` (`math.AddOverflows(a, b)`, `SubOverflows`, `MulOverflows`,
+  `DivOverflows`) and the limits `math.MinValue<T>()`, `math.MaxValue<T>()`. `math.Narrow<To>(x) -> To?` is the
+  checked conversion between integer types. All for every integer type; none panics or wraps, in any build.
+- **Library** (`okay/math.okay`, one block at the end of the file): the seven generic functions are a test and a
+  wrapping operator (`if (AddOverflows(a, b)) { return None } return a +% b`); saturation picks the end from the
+  signs (a sum can only pass the end `b` points to; a product that does not fit is the largest value when the signs
+  agree). `NarrowFrom<To, From>` is `Narrow`'s body: `x as To` kept when converting back gives `x` and the sign did
+  not change (that pair of tests is right for every pair of widths and signs, tried by hand on each kind of pair and
+  in the test). `math.Narrow<To>(x)` is rewritten by the checker to `NarrowFrom<To, From>(x)` with `From` the
+  argument's type, since a call gives either all type arguments or none.
+- **Compiler** (`MathIntrinsic` in `Check.cpp`): the tests take two whole numbers of one type (a literal takes the
+  other side's type; OS2002 otherwise; OS2124 on a type parameter without `math.Integer`) and fold when both are
+  constants (`IntIntrinsicValue` in `Check.hpp`, exact 128-bit arithmetic, shared with the compile-time evaluator,
+  so `const assert(!math.AddOverflows(LIMIT, 1))` works). `MinValue`/`MaxValue` are constants.
+- **Code** (`IntOverflows` in `Lower.cpp`). Under 8 bytes both operands are exact in a 64-bit register, so the
+  operation is done once in 64 bits and the result fits when cutting it back to the type changes nothing (three
+  instructions, no branch). For 8 bytes the new IR instruction `Op::Bit` with `AddOv`, `SubOv` or `MulOv` reads the
+  flags of the operation itself: x86-64 `add`/`sub` then `seto` (signed) or `setc` (unsigned: a carry out or a
+  borrow), `imul` then `seto`, `mul` then `seto` (the high half is not zero); AArch64 `adds`/`subs` then `cset vs`,
+  `cs` or `cc`, `smulh` compared with the low half's sign, `umulh` compared with 0. `DivOverflows` is two compares.
+  The debug build's own overflow panics (`Checked` in `Lower.cpp`) were left as they are, so no benchmark changes.
+- **`Op::Bit` in OkayCodegen** (`tools/okaycodegen/ir/ir.hpp`): one new IR operation for bit counts, byte order,
+  rotates and the three overflow tests; which one is kept with the width in `extra` (`makeBitExtra`), so the passes
+  that compare instructions by their fields tell them apart with no change. It is pure (`pureOp`), so dead ones go,
+  equal ones are shared and invariant ones leave loops; `foldBit` gives its value for constant operands
+  (`opt/scalar.cpp` and `opt/ctfe.cpp`); `opt/select.cpp` does not count it as cheap. Selection: `emitBit` in
+  `x64/select.cpp`, a case in `arm64/select.cpp`; new encoders `rbit`, `rev`, `clz`, `rorv`, `cnt16b`, `addv16b`;
+  the AArch64 simulator learned RBIT, REV, CLZ and CNT. The bit kinds are used by 116.7.
+- **Tests** (seen failing first: OS2001 "`math.SaturatingAdd` is not in okay.math"): `run/checked_math`, 274 lines:
+  every function at the edges of all eight integer types, then every pair from lists of run-time values (module
+  variables, so nothing folds) for `long`, `unsigned long`, `int` and `unsigned char` through the tests, the checked
+  and the saturating functions, then signed corners, division and 17 conversions. The expected lines were worked out
+  with exact integers by a script outside the repository, not by the compiler. The same output with `--release`
+  and `--no-opt`, on linux-x64, the windows-x64 stand-ins and the linux-arm64 simulator (both build modes each).
+  Six refusal tests.
+- **Written from** the two's complement rules of the language (section 2), the Intel SDM vol. 2 (ADD, SUB, IMUL,
+  MUL, SETcc and their flags) and the Arm ARM C6.2 (ADDS, SUBS, SMULH, UMULH, CSET). Our own code.
+- **Not done.** Checked shift, negate and remainder; a checked float to integer conversion; the debug build's
+  overflow panics through the flags (it would shorten them; kept for a change of its own with the benchmarks); the
+  VM side.
+
+### 116.6 Pointer gaps: `ptr<void>`, pointer minus pointer, comparisons (tracker rows Y-2, Y-3)
+
+- **`ptr<void>`.** A pointer to memory of no known type, C's `void*`: `Resolve` makes it `PtrTo(voidT)` (`void`
+  stays no type of value anywhere else). It is held, passed, returned, kept in fields, compared, and cast to and
+  from `ptr<T>` and whole numbers with `as` in `unsafe` (the existing pointer casts). No conversion happens by
+  itself in either direction (`ptr<void> w = p` is OS2002): the cast is the place the reader sees the type change.
+  What needs the pointed-at type is OS2263 through `NotThroughVoid`: `*p`, `p[i]`, `p[a..b]`, `p + n`, `p += n`,
+  `q - p`. Nothing changes in the lowering (a pointer is 8 bytes whatever it points at) or in the debug
+  information checks (`check_dwarf`, `check_pdb` pass on the test program).
+- **`q - p`.** Two pointers of one type, in `unsafe` (it is pointer arithmetic): how many elements `q` is after `p`,
+  a `long`, negative when `q` is first. `kPtrDiff` on the Binary; `Lower.cpp` subtracts the addresses and divides
+  by the element's size (signed; the optimizer makes it a shift for a power of two; no division for one byte).
+  Two pointer types are OS2002, two pointers added OS2012, an element type of no bytes OS2012. That both point into
+  one array is the unsafe code's promise, as for every pointer use. Not run by the compile-time evaluator.
+- **Comparisons.** `== != < <= > >=` on two pointers of one type were already accepted (the audit's row said not);
+  they compare addresses as unsigned numbers and need no `unsafe` (nothing is read). Now tested; two pointer types
+  are OS2012.
+- **Tests** (the `ptr<void>` ones seen failing first with OS2011 "not in the language yet"): `run/pointer_gaps`
+  (distances in `int`, `long`, 3-byte struct and byte elements; every comparison; `ptr<void>` as a parameter, a
+  field, a result of casts, through the allocator; `ptr<ptr<void>>`), fifteen refusal tests. By hand: an object with
+  `ptr<void>` in `extern "C"` and `export "C"` signatures compiles.
+- **Not done.** A `null` word; comparing a pointer with a literal 0; the library's raw-memory functions still take
+  `ptr<unsigned char>`.
+
+### 116.7 Bit functions: `math.CountOnes`, `LeadingZeros`, `TrailingZeros`, `RotateLeft`, `RotateRight`, `SwapBytes` (tracker row Y-8)
+
+- **Names.** Plain words for what each gives: the count of 1 bits, the zeros above and below, the bits turned
+  round, the bytes swapped. For every integer type, in the value's own width. The counts give an `int`; the others
+  the operand's type. `LeadingZeros` and `TrailingZeros` of 0 are the width; a rotate's count is any whole number,
+  taken modulo the width (so a negative one turns the other way, and no count panics).
+- **Compiler.** `MathIntrinsic` (OS2002 for a float or `bool`; OS2124 on a type parameter without `math.Integer`);
+  constants fold in the checker and the compile-time evaluator runs them, both through `IntIntrinsicValue`.
+- **Code** (`BitFunction` in `Lower.cpp`, `Op::Bit` of 116.5). `Op::Bit` counts and swaps 64 bits and rotates 64 or
+  32; a narrower value is zero-extended first and the answer corrected: leading zeros less the `64 - w` gained,
+  trailing zeros of the value with bit `w` set (so 0 gives `w`), the 64-bit byte swap moved down from the top, 8 and
+  16 bit rotates as two shifts and an OR.
+  - AArch64 (base instruction set, Arm ARM C6.2 and C7.2): `clz`; `rbit` + `clz`; `rev`; `rorv` (left is right by
+    the negated count); the count of ones is `fmov` to a vector register, `cnt` per byte, `addv`, `fmov` back.
+  - x86-64 (Intel SDM vol. 2): `bswap`, `rol`/`ror` by `cl` or a constant (the 32-bit forms for `int`); `bsr`/`bsf`
+    with `cmovz` for the 0 case (their result is undefined for 0) and `xor 63` to turn an index into a count. The
+    target baseline decides the rest: `popcnt`, `lzcnt` and `tzcnt` are CPUID feature bits that the first x86-64
+    processors lack, the compiler has no CPU feature switch, and every other instruction it emits is in the
+    baseline (SSE2 at most, note 61), so the count of ones is the in-word parallel sum: pairs, fours, bytes, then
+    one multiply adds the bytes (20 instructions, no branch, no table). A `popcnt` path behind a feature switch
+    is listed as not done.
+  - The optimizer folds constant operands (`foldBit`), shares equal ones and moves invariant ones out of loops.
+- **Tests.** `run/bit_functions`: every function on 11 to 14 values of each of the eight integer types (edges, bit
+  patterns), each value rotated both ways by 14 counts (0, in range, the width, past it, negative): 3,207 lines
+  against exact integers from a script outside the repository; the values come from module variables so the
+  instructions run. Then constants (`const`, seven `const assert`s), a function run by the compile-time evaluator
+  and again at run time, a hash step. The same output with `--release` and `--no-opt` on linux-x64 and with
+  `--release` in the simulator and the stand-ins. Five refusal tests. The run test was written before the code but
+  first run after it (one build for 116.6 and 116.7, the build queue being long), so it was not seen failing.
+- **A second run test, added when the work was checked (2026-12-09):** `run/bit_functions_mixed`, the paths the
+  first one leaves out: rotates by a count written in the program on run-time values (the x86-64 `rol`/`ror`
+  immediate forms, 31 of them over all eight types), the overflow tests with one side written in the program (the
+  `imul` immediate form, powers of two), eight values alive across each bit function, a loop with invariant and
+  changing operands, the functions on `T: math.Integer`, and the bit assignments of 116.1 with them. 95 lines
+  against exact integers from a script outside the repository. It passed when first run (it found no bug), in the
+  debug build, `--release` and `--no-opt`, on linux-x64, the simulator and the stand-ins.
+- **Written from** the definitions of the operations, the Intel SDM vol. 2 and the Arm ARM instruction pages named
+  above, and the parallel bit count as a general method (Warren, "Hacker's Delight", chapter 5; no code taken).
+- **Possible IP conflicts for 116 as a whole:** none found. No data tables, no other project's code or names.
+- **Not done.** `popcnt`/`lzcnt`/`tzcnt` behind a CPU feature switch; a bit reverse; one-instruction 8 and 16 bit
+  rotates; runs on real Windows and ARM64 hardware (the simulator and the stand-ins only); the VM side.
+
 ## 117. Compiler reports: several mistakes per run, warnings, "did you mean", and the language server's missing requests (2026-12-09)
 
 Work order step 13 of `okayscript/LANGUAGE_COMPLETENESS.md` (rows D-9, D-12, D-16, D-17, D-18, D-19). Before: the

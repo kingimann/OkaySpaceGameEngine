@@ -1,0 +1,1 @@
+bad/loop_label_twice.okay:5:9: error OS2260: a loop around this one is already named `rows`: give this loop another name

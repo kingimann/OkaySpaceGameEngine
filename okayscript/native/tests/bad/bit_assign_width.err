@@ -1,0 +1,1 @@
+bad/bit_assign_width.okay:6:10: error OS2002: expected unsigned char, found int

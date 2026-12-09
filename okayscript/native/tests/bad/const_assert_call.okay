@@ -1,0 +1,10 @@
+module bad
+
+function Sorted(int a, int b, int c) -> bool {
+    return a <= b && b <= c
+}
+
+const assert(Sorted(1, 3, 2), "the three levels go up")
+
+function main() {
+}

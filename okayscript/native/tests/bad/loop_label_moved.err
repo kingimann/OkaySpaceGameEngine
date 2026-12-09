@@ -1,0 +1,1 @@
+bad/loop_label_moved.okay:13:22: error OS2059: `items` moves out here inside a loop, so the next round would use it moved (set it again before the round ends, or `break` after the move)

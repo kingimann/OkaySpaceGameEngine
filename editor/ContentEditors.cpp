@@ -7,6 +7,8 @@
 #include "ContentEditors.hpp"
 #include "ConsolePanel.hpp"
 #include "EditorWidgets.hpp"
+#include "EditorLayoutMath.hpp"   // FixedColumnsFit (UI round 13), LayoutLabelledBar (round 17)
+#include "InspectorPanelModel.hpp"  // okaypanels::InspFitText: a name cut to the label column (round 17)
 #include "MainShared.hpp"
 #include "imgui.h"
 #include "okay/Inventory/ItemDatabase.hpp"
@@ -111,7 +113,8 @@ std::string Canon(const std::string& path) {
     return ec ? path : c.string();
 }
 std::string Root(const EditorState& ed) {
-    if (std::getenv("OKAY_UI_CONTENT"))
+    // OKAY_UI_ITEMS=1 (UI round 16) opens the window at its first-use size with that folder too (OKAY_UI_CONTENT sizes it for screenshots)
+    if (std::getenv("OKAY_UI_CONTENT") || std::getenv("OKAY_UI_ITEMS"))
         if (const char* d = std::getenv("OKAY_UI_CONTENT_DIR"); d && d[0]) return Canon(d);
     return ed.projectDir();
 }
@@ -361,9 +364,10 @@ bool TouchString(const char* label, std::string& v, const char* tip) {
     AfterItem();
     return ch;
 }
-bool TouchFloat(const char* label, float& v, float speed, float mn, float mx, const char* fmt) {
+// `width`: the field and its label together (OkayUI's item width), 160 px at 100% unless given.
+bool TouchFloat(const char* label, float& v, float speed, float mn, float mx, const char* fmt, float width = -1.0f) {
     float n = v;
-    ImGui::SetNextItemWidth(oked::UiPx(160.0f));
+    ImGui::SetNextItemWidth(width > 0.0f ? width : oked::UiPx(160.0f));
     const bool ch = ImGui::DragFloat(label, &n, speed, mn, mx, fmt);
     if (ch && n != v) { NoteEdit(); v = n; }
     AfterItem();
@@ -487,6 +491,9 @@ void DrawItemTab(EditorState& ed) {
     ItemDefinition* d = db.FindMutable(s_itemSel);
     if (!d) ImGui::TextDisabled("Select an item, or add one.");
     else {
+        // UI round 17 (audit item 66): the Inspector's look, labels in a column on the left and every box starting at the same x
+        // (before, each label came after its field, right of a wide box or beside a short one). Number fields keep their own widths.
+        const float formCol = oked::PushInspectorForm();
         char idb[128];
         std::snprintf(idb, sizeof(idb), "%s", d->id.c_str());
         if (ImGui::InputText("Id", idb, sizeof(idb))) {
@@ -502,7 +509,11 @@ void DrawItemTab(EditorState& ed) {
         TouchString("Name", d->name, "What players see. Rename this freely.");
         TouchString("Description", d->description, nullptr);
         TouchString("Icon", d->icon, "Image path. Blank uses the icon folder plus the id.");
-        if (okay::ui2d::Tex t = Icon(d->id)) ImGui::Image((ImTextureID)t, ImVec2(56, 56));
+        if (okay::ui2d::Tex t = Icon(d->id)) {   // the picture under its field, in the value column
+            if (formCol > 0.0f) ImGui::Indent(formCol);
+            ImGui::Image((ImTextureID)t, ImVec2(oked::UiPx(56.0f), oked::UiPx(56.0f)));
+            if (formCol > 0.0f) ImGui::Unindent(formCol);
+        }
         TouchInt("Stack Size", d->maxStack, 0.2f, 0, 100000);
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Most in one stack. 0 uses only the container's own limit.");
         TouchFloat("Weight", d->weight, 0.05f, 0.0f, 10000.0f, "%.2f");
@@ -589,6 +600,7 @@ void DrawItemTab(EditorState& ed) {
                 CommitTab(ed, 0, before);
             }
         }
+        oked::PopInspectorForm();
     }
     ImGui::EndChild();
 }
@@ -723,15 +735,24 @@ void DrawLootTab(EditorState& ed) {
         ImGui::SameLine();
         ImGui::TextDisabled("how many times the table is picked");
 
-        const float previewH = 340.0f;
+        // UI round 13 (audit item 52): the roll preview grows with the UI scale while the panel has room for it (half the panel at
+        // most), and is never shorter than its old 340 px; at 100% it is always 340 px.
+        // UI round 16: above 100% the entry list keeps room for its header, three rows and "+ Entry" (in a 1280 x 800 editor at 150%
+        // only one row showed); the preview then scrolls (LootPreviewHeight).
+        const float previewH = okay::edlayout::LootPreviewHeight(ImGui::GetContentRegionAvail().y, g_uiScaleAll, ImGui::GetFrameHeightWithSpacing());
         ImGui::BeginChild("##lootentries", ImVec2(0, -previewH), false);
+        // the number columns follow the UI scale but give way (down to half) so the Item column keeps at least 160 px at 100% (at 150%
+        // it was squeezed to its arrow); where the table is wide enough nothing changes
+        const float lootK = okay::edlayout::FixedColumnsFit(ImGui::GetContentRegionAvail().x, oked::UiPx(90.0f + 80.0f + 80.0f + 110.0f),
+                                                            oked::UiPx(150.0f), oked::UiPx(160.0f));
+        auto lootW = [&](float w100) { return std::round(oked::UiPx(w100) * lootK); };
         if (ImGui::BeginTable("lootrows", 6, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) {
             ImGui::TableSetupColumn("Item", ImGuiTableColumnFlags_WidthStretch, 2.4f);
-            ImGui::TableSetupColumn("Weight", ImGuiTableColumnFlags_WidthFixed, 90.0f);
-            ImGui::TableSetupColumn("From", ImGuiTableColumnFlags_WidthFixed, 80.0f);
-            ImGui::TableSetupColumn("To", ImGuiTableColumnFlags_WidthFixed, 80.0f);
-            ImGui::TableSetupColumn("Chance", ImGuiTableColumnFlags_WidthFixed, 110.0f);
-            ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed, 150.0f);
+            ImGui::TableSetupColumn("Weight", ImGuiTableColumnFlags_WidthFixed, lootW(90.0f));
+            ImGui::TableSetupColumn("From", ImGuiTableColumnFlags_WidthFixed, lootW(80.0f));
+            ImGui::TableSetupColumn("To", ImGuiTableColumnFlags_WidthFixed, lootW(80.0f));
+            ImGui::TableSetupColumn("Chance", ImGuiTableColumnFlags_WidthFixed, lootW(110.0f));
+            ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed, oked::UiPx(150.0f));   // Copy / Remove keep their room
             ImGui::TableHeadersRow();
             for (int i = 0; i < (int)s_loot.entries.size(); ++i) {
                 LootTable::Entry& e = s_loot.entries[i];
@@ -792,8 +813,18 @@ void DrawLootTab(EditorState& ed) {
             s_loot.entries.push_back(e);
             CommitTab(ed, 1, before);
         }
-        ImGui::SameLine();
-        ImGui::TextDisabled("Weight picks the row. Chance is the odds it then drops. From and To are the count.");
+        {   // UI round 13 (audit item 52): next to "+ Entry" when it fits (as before), else on its own lines, wrapped at the panel's edge
+            const char* hint = "Weight picks the row. Chance is the odds it then drops. From and To are the count.";
+            ImGui::SameLine();
+            if (ImGui::GetContentRegionAvail().x + 0.5f >= ImGui::CalcTextSize(hint).x) {
+                ImGui::TextDisabled("%s", hint);
+            } else {
+                ImGui::NewLine();
+                ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+                ImGui::TextWrapped("%s", hint);
+                ImGui::PopStyleColor();
+            }
+        }
         ImGui::EndChild();
 
         ImGui::BeginChild("##lootpreview", ImVec2(0, 0), true);
@@ -823,14 +854,41 @@ void DrawLootTab(EditorState& ed) {
             std::vector<std::string> names;
             for (const auto& e : s_loot.entries) if (std::find(names.begin(), names.end(), e.item) == names.end()) names.push_back(e.item);
             for (const auto& kv : s_sampleQty) if (std::find(names.begin(), names.end(), kv.first) == names.end()) names.push_back(kv.first);
+            // the Inspector's label column for this width (0 when too narrow: each name then gets a line of its own)
+            const auto barM = okay::edlayout::ComputeInspectorMetrics(g_uiScaleAll, ImGui::GetTextLineHeight(), ImGui::GetContentRegionAvail().x);
+            const float barCol = barM.stacked ? 0.0f : barM.labelWidth + barM.innerSpacing.x;
             for (const auto& name : names) {
                 if (name.empty()) continue;
                 const int got = s_sampleQty.count(name) ? s_sampleQty[name] : 0;
                 const float per = s_sampleRolls > 0 ? (float)got / (float)s_sampleRolls : 0.0f;
                 const float exp = expect.count(name) ? expect[name] : 0.0f;
-                char line[160];
-                std::snprintf(line, sizeof(line), "%s   sample %.2f / roll    expected about %.2f", ItemLabel(name).c_str(), per, exp);
-                ImGui::ProgressBar(peak > 0 ? (float)got / (float)peak : 0.0f, ImVec2(-1.0f, 0.0f), line);
+                // UI round 17 (audit item 66): the name in the Inspector's label column, then the bar, then the numbers; never over the
+                // bar (they were drawn across it, hard to read on the filled part). Narrow: the numbers under the bar, or the name above.
+                char note[96];
+                std::snprintf(note, sizeof(note), "sample %.2f / roll    expected about %.2f", per, exp);
+                const std::string label = ItemLabel(name);
+                const ImVec2 start = ImGui::GetCursorScreenPos();
+                const float gap = ImGui::GetStyle().ItemSpacing.x;
+                const auto row = okay::edlayout::LayoutLabelledBar(ImGui::GetContentRegionAvail().x, barCol, ImGui::CalcTextSize(note).x, gap,
+                                                                   oked::UiPx(60.0f));
+                const std::string shown = row.labelAbove ? label
+                    : okaypanels::InspFitText(label.c_str(), row.barX - gap, [](const char* t) { return ImGui::CalcTextSize(t).x; });
+                ImGui::AlignTextToFramePadding();
+                ImGui::TextUnformatted(shown.c_str());
+                if (shown != label && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", label.c_str());
+                if (!row.labelAbove) {
+                    ImGui::SameLine();
+                    ImGui::SetCursorScreenPos(ImVec2(start.x + row.barX, ImGui::GetCursorScreenPos().y));
+                }
+                ImGui::ProgressBar(peak > 0 ? (float)got / (float)peak : 0.0f, ImVec2(row.barW, 0.0f), "");
+                if (!row.noteBelow) {
+                    ImGui::SameLine();
+                    ImGui::SetCursorScreenPos(ImVec2(start.x + row.noteX, ImGui::GetCursorScreenPos().y));
+                    ImGui::AlignTextToFramePadding();
+                } else if (row.noteX > 0.0f) {
+                    ImGui::SetCursorScreenPos(ImVec2(start.x + row.noteX, ImGui::GetCursorScreenPos().y));
+                }
+                ImGui::TextDisabled("%s", note);
             }
         }
         ImGui::EndChild();
@@ -962,14 +1020,22 @@ void DrawRecipeTab(EditorState& ed) {
         ImGui::TextDisabled("%s%s", ShortPath(ed, s_bookPath).c_str(), s_dirty && s_tab == 2 ? "    unsaved" : "");
         if (!s_bookErr.empty()) ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.35f, 1.0f), "%s", s_bookErr.c_str());
         DrawIssues(s_book.Issues(ItemDatabase::Get()));
-        ImGui::TextUnformatted("Makes");
-        ItemDropdown("##out", r.output);
-        ImGui::SetNextItemWidth(oked::UiPx(120.0f));
+        // UI round 17 (audit item 66): the recipe's own fields in the Inspector's look (labels in a column on the left, as the Items
+        // tab); the ingredient lists under them stay rows of their own
+        const float formCol = oked::PushInspectorForm();
+        if (formCol > 0.0f) ItemDropdown("Makes##out", r.output);
+        else { ImGui::TextUnformatted("Makes"); ItemDropdown("##out", r.output); }
         TouchInt("Count", r.outputCount, 0.1f, 1, 9999);
-        TouchFloat("Crafting Time (seconds)", r.craftTime, 0.05f, 0.0f, 3600.0f, "%.1f");
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("How long the craft takes. 0 finishes at once.");
+        // UI round 13 (audit item 52): the field keeps 90 px (times the UI scale) beside its long label; the 160 px it had held the label
+        // too, so "1.5" was cut at 150% and squeezed at 100%. In the label column (round 17) the width is the box's alone.
+        // The label column holds about 16 characters at its narrowest, so the unit moved into the box ("1.5 s"): "Crafting Time
+        // (seconds)" was cut to "Crafting Time (s..." at 150% in a 1280 x 800 editor.
+        TouchFloat(formCol > 0.0f ? "Crafting Time" : "Crafting Time (seconds)", r.craftTime, 0.05f, 0.0f, 3600.0f, formCol > 0.0f ? "%.1f s" : "%.1f",
+                   formCol > 0.0f ? -1.0f : oked::UiPx(90.0f) + ImGui::GetStyle().ItemInnerSpacing.x + ImGui::CalcTextSize("Crafting Time (seconds)").x);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("How long the craft takes, in seconds. 0 finishes at once.");
         TouchString("Bench", r.station, "Only at an open crafting station with this tag. Blank means anywhere.");
         TouchString("Unlock", r.unlockFlag, "Hidden until this game variable is not zero. Blank means it is always known.");
+        oked::PopInspectorForm();
         ImGui::Spacing();
         ImGui::Separator();
         ImGui::TextUnformatted("Ingredients");
@@ -1108,7 +1174,7 @@ void DrawContentEditors(EditorState& ed) {
         ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + 12.0f, vp->WorkPos.y + 36.0f), ImGuiCond_Always);
         ImGui::SetNextWindowSize(ImVec2(std::max(640.0f, vp->WorkSize.x - 24.0f), std::max(480.0f, vp->WorkSize.y - 48.0f)), ImGuiCond_Always);
     } else {
-        ImGui::SetNextWindowSize(ImVec2(1180, 740), ImGuiCond_FirstUseEver);
+        oked::SetFirstUseToolWindowSize(1180.0f, 740.0f);   // UI round 15: grows with the UI scale, as the graph windows (item 57)
     }
     if (!ImGui::Begin("Items, Loot & Recipes", &g_showItemDatabase)) {
         s_focused = false;
@@ -1116,8 +1182,10 @@ void DrawContentEditors(EditorState& ed) {
         ImGui::End();
         return;
     }
-    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(10, 8));
-    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(8, 5));
+    // UI round 13 (audit item 52): the window's roomier spacing and padding follow the UI scale (at 150% the fields were 1.5x text in
+    // 100% padding). At 100% the same 10 x 8 and 8 x 5.
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(oked::UiPx(10.0f), oked::UiPx(8.0f)));
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(oked::UiPx(8.0f), oked::UiPx(5.0f)));
     if (shot) ImGui::GetIO().MousePos = ImVec2(-10000.0f, -10000.0f); // a parked cursor, so a tooltip doesn't cover the shot
     if (s_forceTab >= 0 && s_forceTab <= 2) { s_selectTab = s_forceTab; s_tab = s_forceTab; s_forceTab = -1; }
     if (ImGui::BeginTabBar("##contenttabs")) {

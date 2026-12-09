@@ -761,6 +761,22 @@ private:
             if (i < 0 || i >= n) Stop(e, "index out of bounds (index " + Dec(i) + ", length " + Dec(n) + ")");
             return Bytes();
         }
+        case kAddOverflows: case kSubOverflows: case kMulOverflows: case kDivOverflows: {  // design note 116.5
+            const Type* t = Eff(*e.kids[1]);
+            const i128 a = ReadInt(Eval(*e.kids[1]).data(), t), b = ReadInt(Eval(*e.kids[2]).data(), t);
+            return Bool(IntIntrinsicValue(e.builtin, t->size, t->isSigned, a, b) != 0);
+        }
+        case kCountOnes: case kLeadingZeros: case kTrailingZeros: case kSwapBytes: case kRotateLeft:
+        case kRotateRight: {  // design note 116.7
+            const Type* t = Eff(*e.kids[1]);
+            const i128 x = ReadInt(Eval(*e.kids[1]).data(), t);
+            const bool rotate = e.builtin == kRotateLeft || e.builtin == kRotateRight;
+            const i128 n = rotate ? ReadInt(Eval(*e.kids[2]).data(), Eff(*e.kids[2])) : 0;
+            const Type* rt = e.ty;
+            Bytes out(static_cast<std::size_t>(rt->size), 0);
+            WriteInt(out.data(), rt->size, IntIntrinsicValue(e.builtin, t->size, t->isSigned, x, n));
+            return out;
+        }
         case kPanic: Stop(e, "it panics: " + (e.kids.size() > 1 ? e.kids[1]->text : std::string()));
         case kCleanupAt: Eval(*e.kids[1]); return Bytes();  // nothing to give back while compiling
         case kStrLength:
@@ -896,6 +912,16 @@ private:
     }
 
     // ---- statements
+    // The loop a `break name` or `continue name` on its way out is for (design note 116.2); empty for the plain ones.
+    std::string leave_;
+    // Whether the flow f of loop s's body goes on to a loop further out (a named `break` or `continue` of another
+    // loop). One that names this loop becomes a plain one here.
+    bool Passes(const Stmt& s, Flow f) {
+        if ((f != Flow::Break && f != Flow::Continue) || leave_.empty()) return false;
+        if (leave_ != s.label) return true;
+        leave_.clear();
+        return false;
+    }
     Flow Exec(const Stmt& s) {
         Step(s.line, s.col);
         switch (s.kind) {
@@ -969,6 +995,7 @@ private:
             while (Eval(*s.expr)[0]) {
                 Step(s.line, s.col);
                 Flow f = Exec(*s.loop);
+                if (Passes(s, f)) return f;  // a `break` or `continue` of a loop further out
                 if (f == Flow::Break) break;
                 if (f == Flow::Return) return f;
             }
@@ -977,6 +1004,7 @@ private:
             do {
                 Step(s.line, s.col);
                 Flow f = Exec(*s.loop);
+                if (Passes(s, f)) return f;  // a `break` or `continue` of a loop further out
                 if (f == Flow::Break) break;
                 if (f == Flow::Return) return f;
             } while (Eval(*s.expr)[0]);
@@ -986,6 +1014,7 @@ private:
             while (!s.expr || Eval(*s.expr)[0]) {
                 Step(s.line, s.col);
                 Flow f = Exec(*s.loop);
+                if (Passes(s, f)) return f;  // a `break` or `continue` of a loop further out
                 if (f == Flow::Break) break;
                 if (f == Flow::Return) return f;
                 if (s.step) Exec(*s.step);
@@ -1009,6 +1038,7 @@ private:
                         WriteInt(ix.own.data(), 8, i);
                     }
                     Flow f = Exec(*s.loop);
+                    if (Passes(s, f)) return f;  // a `break` or `continue` of a loop further out
                     if (f == Flow::Break) break;
                     if (f == Flow::Return) return f;
                 }
@@ -1056,7 +1086,7 @@ private:
                 if (s.caseValues[c].empty()) chosen = static_cast<int>(c);
             if (chosen < 0) return Flow::Next;
             Flow f = Exec(*s.body[static_cast<std::size_t>(chosen)]);
-            return f == Flow::Break ? Flow::Next : f;
+            return f == Flow::Break && leave_.empty() ? Flow::Next : f;  // `break name` goes on to its loop
         }
         case StmtKind::Match: {  // round E3: the first arm that fits
             Flow f = Flow::Next;
@@ -1075,8 +1105,10 @@ private:
             }
             return Flow::Return;
         case StmtKind::Break:
+            leave_ = s.label;
             return Flow::Break;
         case StmtKind::Continue:
+            leave_ = s.label;
             return Flow::Continue;
         case StmtKind::Throw:
             Stop(s.line, s.col, "it throws (errors are not run while compiling yet)");

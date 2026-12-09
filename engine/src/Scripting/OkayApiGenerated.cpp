@@ -348,6 +348,22 @@ V BehaviorSetValue(GameObject* self, Args& a);
 V BehaviorValue(GameObject* self, Args& a);
 V BehaviorRun(GameObject* self, Args& a);
 V BehaviorStop(GameObject* self, Args& a);
+V WorldGroundHeight(GameObject* self, Args& a);
+V WorldGroundSlope(GameObject* self, Args& a);
+V WorldHasGround(GameObject* self, Args& a);
+V WorldSizeOf(GameObject* self, Args& a);
+V WorldCenterOf(GameObject* self, Args& a);
+V WorldGapBetween(GameObject* self, Args& a);
+V WorldPlace(GameObject* self, Args& a);
+V WorldRestOnGround(GameObject* self, Args& a);
+V WorldScatter(GameObject* self, Args& a);
+V WorldMakeTerrain(GameObject* self, Args& a);
+V WorldMakeWater(GameObject* self, Args& a);
+V WorldMakeRoad(GameObject* self, Args& a);
+V WorldMakeBuilding(GameObject* self, Args& a);
+V WorldOnRoad(GameObject* self, Args& a);
+V WorldProblemCount(GameObject* self, Args& a);
+V WorldProblems(GameObject* self, Args& a);
 V MathRandom(GameObject* self, Args& a);
 V MathRandomWhole(GameObject* self, Args& a);
 V MathLerp(GameObject* self, Args& a);
@@ -1384,6 +1400,54 @@ void RegisterOkayApi(std::vector<ScriptApiEntry>& out) {
     out.push_back(Entry("Behavior", "stop", {Opt("target", T::Object, DefaultTarget())}, T::Bool, static_cast<ScriptApiFnPtr>(&BehaviorStop), false,
         "Stop the object's behavior tree.",
         "BehaviorTreeRunner::Stop"));
+    out.push_back(Entry("World", "ground_height", {P("x", T::Float), P("z", T::Float)}, T::Float, static_cast<ScriptApiFnPtr>(&WorldGroundHeight), true,
+        "The height of the ground at x, z: the highest terrain, floor or other solid surface there (0 when there is none).",
+        "world::GroundAt"));
+    out.push_back(Entry("World", "ground_slope", {P("x", T::Float), P("z", T::Float)}, T::Float, static_cast<ScriptApiFnPtr>(&WorldGroundSlope), true,
+        "How steep the ground is at x, z in degrees (0 flat, 90 a wall; 0 when there is no ground).",
+        "world::GroundAt"));
+    out.push_back(Entry("World", "has_ground", {P("x", T::Float), P("z", T::Float)}, T::Bool, static_cast<ScriptApiFnPtr>(&WorldHasGround), true,
+        "True when there is ground under x, z (not past the edge of the terrain or floor).",
+        "world::GroundAt"));
+    out.push_back(Entry("World", "size_of", {Opt("target", T::Object, DefaultTarget())}, T::Vector3, static_cast<ScriptApiFnPtr>(&WorldSizeOf), true,
+        "The size of the object's box in metres (width, height, depth), with what is below it; zero for a light or an empty object.",
+        "world::ObjectBounds"));
+    out.push_back(Entry("World", "center_of", {Opt("target", T::Object, DefaultTarget())}, T::Vector3, static_cast<ScriptApiFnPtr>(&WorldCenterOf), true,
+        "The middle of the object's box in the world (its position when it has no size).",
+        "world::ObjectBounds"));
+    out.push_back(Entry("World", "gap_between", {P("other", T::Object), Opt("target", T::Object, DefaultTarget())}, T::Float, static_cast<ScriptApiFnPtr>(&WorldGapBetween), true,
+        "The gap in metres between two objects' boxes (0 when they touch or overlap).",
+        "world::Distance"));
+    out.push_back(Entry("World", "place", {P("kind", T::String), P("position", T::Vector3), Opt("on_ground", T::Bool, V(true))}, T::Object, static_cast<ScriptApiFnPtr>(&WorldPlace), false,
+        "Make a ready-made shape, light or empty object (a kind such as \"mesh:Tree\" or \"cube\"); with on_ground it rests on the ground under the position.",
+        "world::Place"));
+    out.push_back(Entry("World", "rest_on_ground", {Opt("target", T::Object, DefaultTarget())}, T::Bool, static_cast<ScriptApiFnPtr>(&WorldRestOnGround), false,
+        "Move the object straight up or down so it rests on the ground under it. False when there is no ground there.",
+        "world::SnapToGround"));
+    out.push_back(Entry("World", "scatter", {P("kind", T::String), Opt("count", T::Int, V(80.0f)), Opt("seed", T::Int, V(1.0f)), Opt("target", T::Object, DefaultTarget())}, T::Int, static_cast<ScriptApiFnPtr>(&WorldScatter), false,
+        "Plant copies of a nature shape (Tree, Pine, Bush, Rock ...) over this terrain, kept off roads, buildings and water. How many were planted.",
+        "world::Scatter"));
+    out.push_back(Entry("World", "make_terrain", {Opt("position", T::Vector3, V(Vec3::Zero)), Opt("size", T::Float, V(200.0f)), Opt("shape", T::String, V(std::string("hills"))), Opt("height", T::Float, V(20.0f)), Opt("seed", T::Int, V(1.0f))}, T::Object, static_cast<ScriptApiFnPtr>(&WorldMakeTerrain), false,
+        "Make a terrain: hills, mountains, plains, plateau, islands, ridges, canyons or flat, size metres across and about height metres tall.",
+        "world::MakeTerrain"));
+    out.push_back(Entry("World", "make_water", {P("position", T::Vector3), Opt("size", T::Float, V(100.0f)), Opt("look", T::String, V(std::string("lake")))}, T::Object, static_cast<ScriptApiFnPtr>(&WorldMakeWater), false,
+        "Make a water surface whose level is the position's height: lake, pond, ocean, stormy, river, swamp, tropical, icy or plain.",
+        "world::MakeWater"));
+    out.push_back(Entry("World", "make_road", {P("points", T::List), Opt("width", T::Float, V(4.0f))}, T::Object, static_cast<ScriptApiFnPtr>(&WorldMakeRoad), false,
+        "Lay a road along a list of points (vectors; only x and z count) so it lies on the ground, levelling a terrain under it.",
+        "world::MakeRoad"));
+    out.push_back(Entry("World", "make_building", {P("position", T::Vector3), Opt("width", T::Float, V(8.0f)), Opt("depth", T::Float, V(6.0f)), Opt("floors", T::Int, V(1.0f)), Opt("door", T::String, V(std::string("north")))}, T::Object, static_cast<ScriptApiFnPtr>(&WorldMakeBuilding), false,
+        "Make a building from parts (walls, door, windows, roof) standing on the ground, its door facing north, south, east or west.",
+        "world::MakeBuilding"));
+    out.push_back(Entry("World", "on_road", {P("x", T::Float), P("z", T::Float)}, T::Bool, static_cast<ScriptApiFnPtr>(&WorldOnRoad), true,
+        "True when x, z is on a road or path.",
+        "world::OnRoad"));
+    out.push_back(Entry("World", "problem_count", {}, T::Int, static_cast<ScriptApiFnPtr>(&WorldProblemCount), true,
+        "How many placement problems the level has now: floating, sunk, overlapping, on a steep slope, under water, on a road.",
+        "world::Check"));
+    out.push_back(Entry("World", "problems", {Opt("most", T::Int, V(20.0f))}, T::List, static_cast<ScriptApiFnPtr>(&WorldProblems), true,
+        "The placement problems as sentences, at most this many.",
+        "world::Check"));
     out.push_back(Entry("Math", "random", {Opt("low", T::Float, V(0.0f)), Opt("high", T::Float, V(1.0f))}, T::Float, static_cast<ScriptApiFnPtr>(&MathRandom), false,
         "A random number from low up to high.",
         "Random::Range"));

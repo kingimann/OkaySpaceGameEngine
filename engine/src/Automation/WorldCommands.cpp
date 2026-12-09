@@ -8,20 +8,30 @@
 //   world.place          many objects in one call and one undo step
 //   world.snap_to_ground rest objects on the ground
 //   world.scatter        plant a nature shape over a terrain (the Terrain inspector's Scatter)
-//   world.check / fix    floating, sunk, overlapping, on a steep slope, under water; fix settles what can be settled
+//   world.check / fix    floating, sunk, overlapping, on a steep slope, under water, on a road; fix settles what can be settled
+//   world.terrain        make a terrain, or reshape a whole one (generate, erode, terrace, smooth, fit a height range)
+//   world.water          make a water surface from a preset
+//   world.road           a road or path along points that lies on the ground
+//   world.building       a building from parts (walls, door, windows, roof) as one object
+//   world.street         buildings along a road, every door facing it
+//   world.lighting       the sun, the base light and how dark or blown out the picture is, with advice
+//   world.build          several building commands in one call and one undo step
 //   scene.environment    read or set the sky, fog and base light
 //   view.get / view.set  the Scene view's camera: an eye and a target, or an object / box framed from a named side
 // Results are kept small on purpose (numbers to two decimals, rows instead of one object per field, paging): the
 // caller is often a language model with a limited context. Our own code.
 #include "okay/Automation/Automation.hpp"
 
+#include "okay/Components/Terrain.hpp"
 #include "okay/Scene/GameObject.hpp"
 #include "okay/Scene/Scene.hpp"
 #include "okay/Scene/Transform.hpp"
 #include "okay/Scene/WorldBuild.hpp"
+#include "okay/Testing/Regression.hpp"   // world.lighting looks at a small picture
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -97,11 +107,82 @@ bool ReadObjects(Call& c, const char* name, std::vector<GameObject*>& out, Resul
     return true;
 }
 
+/// A box: {"min":[x,y,z],"max":[x,y,z]} (corners in any order).
+bool ReadBox(const Value& v, Bounds& out) {
+    if (!v.IsObject() || !v.Get("min") || !v.Get("max")) return false;
+    Vec3 a, b;
+    if (!ReadVec(*v.Get("min"), a) || !ReadVec(*v.Get("max"), b)) return false;
+    out = Bounds::FromMinMax(Vec3{std::min(a.x, b.x), std::min(a.y, b.y), std::min(a.z, b.z)}, Vec3{std::max(a.x, b.x), std::max(a.y, b.y), std::max(a.z, b.z)});
+    return true;
+}
+
+/// Points on the ground plane: [[x, z], [x, y, z], {"x":..,"z":..}, ...]. False with `why` for a bad one.
+bool ReadPoints(const Value& list, std::vector<Vec3>& out, std::string& why) {
+    for (std::size_t i = 0; i < list.array.size(); ++i) {
+        const Value& p = list.array[i];
+        const Value* x = nullptr; const Value* y = nullptr; const Value* z = nullptr;
+        if (p.IsArray() && (p.array.size() == 2 || p.array.size() == 3)) { x = &p.array[0]; z = &p.array[p.array.size() - 1]; if (p.array.size() == 3) y = &p.array[1]; }
+        else if (p.IsObject()) { x = p.Get("x"); y = p.Get("y"); z = p.Get("z"); }
+        auto ok = [](const Value* v) { return v && v->IsNumber() && std::isfinite((float)v->number); };
+        if (!ok(x) || !ok(z) || (y && !ok(y))) { why = "Point " + std::to_string(i) + " is not [x, z], [x, y, z] or {\"x\":..,\"z\":..} with finite numbers."; return false; }
+        out.push_back(Vec3{(float)x->number, y ? (float)y->number : 0.0f, (float)z->number});
+    }
+    return true;
+}
+
+/// An optional colour parameter: false with `fail` set when it is given and is not a colour.
+bool ColorParam(Call& c, const char* name, bool& has, Color& out, Result& fail) {
+    const Value* v = c.Get(name);
+    if (!v || v->IsNull()) return true;
+    if (!ReadColor(*v, out)) { fail = Result::Fail(code::InvalidParams, std::string(name) + " is \"#rrggbb\" or [r, g, b] with parts from 0 to 1."); return false; }
+    has = true;
+    return true;
+}
+
+/// An optional parent object: an existing one, or a new empty object with that name.
+GameObject* ParentParam(Call& c, Result& fail, bool& failed) {
+    failed = false;
+    if (!c.Has("parent")) return nullptr;
+    Error e;
+    GameObject* p = FindObject(c.scene(), c.Str("parent"), e);
+    if (!p && e.code == code::Ambiguous) { fail = Fail(e); failed = true; return nullptr; }
+    return p ? p : c.scene().CreateGameObject(c.Str("parent"));
+}
+
+Value BuildingJson(const world::BuildingResult& b) {
+    return Value::Obj().Set("path", Value::Str(b.building ? b.building->Path() : std::string())).Set("parts", Value::Num(b.parts)).Set("box", BoxJson(b.box))
+        .Set("door", Arr3(b.door)).Set("doorFacing", Arr3(b.doorFacing));
+}
+
+/// A building's options from a command's parameters (world.building and world.street share them).
+bool BuildingParams(Call& c, world::BuildingOptions& o, Result& fail) {
+    if (c.Has("name")) o.name = c.Str("name");
+    o.width = (float)c.Num("width", o.width);
+    o.depth = (float)c.Num("depth", o.depth);
+    o.floors = (int)std::max<long long>(-1, std::min<long long>(1000, c.Int("floors", o.floors)));
+    o.floorHeight = (float)c.Num("floorHeight", o.floorHeight);
+    o.roof = c.Str("roof", o.roof);
+    o.windows = c.Bool("windows", o.windows);
+    if (!ColorParam(c, "wallColor", o.hasWallColor, o.wallColor, fail) || !ColorParam(c, "roofColor", o.hasRoofColor, o.roofColor, fail)) return false;
+    return true;
+}
+
+std::vector<Param> BuildingArgs() {
+    return {ArgDefault("width", ParamType::Number, "Along the door's wall, metres (3 to 100).", Value::Num(8)),
+            ArgDefault("depth", ParamType::Number, "From the door's wall to the back, metres (3 to 100).", Value::Num(6)),
+            ArgDefault("floors", ParamType::Integer, "1 to 30.", Value::Num(1)),
+            ArgDefault("floorHeight", ParamType::Number, "Metres per floor (2.4 to 8).", Value::Num(3)),
+            ArgChoice("roof", {"gable", "hip", "flat"}, "gable: two slopes; hip: four slopes; flat.", "gable"),
+            ArgDefault("windows", ParamType::Boolean, "A row of windows on every wall of every floor.", Value::Boolean(true)),
+            Arg("wallColor", ParamType::Any, "\"#rrggbb\" (default: a light plaster)."),
+            Arg("roofColor", ParamType::Any, "\"#rrggbb\" (default: a tile red).")};
+}
+
 Value IssueJson(const world::Issue& i) {
     Value j = Value::Obj();
     j.Set("problem", Value::Str(world::ProblemName(i.problem)));
     j.Set("object", Value::Str(i.object ? i.object->Path() : std::string()));
-    if (i.other && i.problem == world::Problem::Overlap) j.Set("other", Value::Str(i.other->Path()));
+    if (i.other && (i.problem == world::Problem::Overlap || i.problem == world::Problem::OnRoad)) j.Set("other", Value::Str(i.other->Path()));
     j.Set("amount", Value::Num(R2(i.amount)));
     if (i.fixable) j.Set("fixable", Value::Boolean(true));
     j.Set("message", Value::Str(i.message));
@@ -120,7 +201,7 @@ world::CheckOptions CheckOptionsOf(Call& c) {
 }
 Value ReportJson(const world::CheckReport& rep) {
     Value counts = Value::Obj();
-    for (int p = 0; p < 7; ++p) if (rep.counts[p]) counts.Set(world::ProblemName((world::Problem)p), Value::Num((double)rep.counts[p]));
+    for (int p = 0; p < world::kProblemCount; ++p) if (rep.counts[p]) counts.Set(world::ProblemName((world::Problem)p), Value::Num((double)rep.counts[p]));
     Value issues = Value::Arr();
     for (const world::Issue& i : rep.issues) issues.Push(IssueJson(i));
     return Value::Obj().Set("ok", Value::Boolean(rep.Total() == 0)).Set("checked", Value::Num((double)rep.checked)).Set("problems", Value::Num((double)rep.Total()))
@@ -334,8 +415,12 @@ void AddWorld(Registry& r) {
                ArgDefault("maxSlope", ParamType::Number, "Skip ground steeper than this (degrees).", Value::Num(35)),
                Arg("minHeight", ParamType::Number, "Only plant above this world height (for example just above the water)."),
                Arg("maxHeight", ParamType::Number, "Only plant below this world height (for example below the snow)."),
-               ArgDefault("seed", ParamType::Integer, "The same seed plants the same places.", Value::Num(1))},
-              "{planted, total, layer}", flag::Undoable, [](Call& c) {
+               ArgDefault("seed", ParamType::Integer, "The same seed plants the same places.", Value::Num(1)),
+               Arg("keepOut", ParamType::Array, "Areas left bare: [{\"min\":[x,y,z],\"max\":[x,y,z]}, ...] (only x and z count; at most 100)."),
+               ArgDefault("avoidRoads", ParamType::Boolean, "Nothing on a road or path, nor within a metre of it.", Value::Boolean(true)),
+               ArgDefault("avoidBuildings", ParamType::Boolean, "Nothing in or right beside a building or structure.", Value::Boolean(true)),
+               ArgDefault("avoidWater", ParamType::Boolean, "Nothing where water covers the ground.", Value::Boolean(true))},
+              "{planted, keptOut, total, layer}", flag::Undoable, [](Call& c) {
                   Error e;
                   GameObject* g = FindObject(c.scene(), c.Str("terrain"), e);
                   if (!g) return Fail(e);
@@ -348,9 +433,20 @@ void AddWorld(Registry& r) {
                   o.minHeight = (float)c.Num("minHeight", -10000);
                   o.maxHeight = (float)c.Num("maxHeight", 10000);
                   o.seed = (unsigned)(c.Int("seed", 1) & 0x7fffffff);
+                  o.avoidRoads = c.Bool("avoidRoads", true);
+                  o.avoidBuildings = c.Bool("avoidBuildings", true);
+                  o.avoidWater = c.Bool("avoidWater", true);
+                  if (const Value* ko = c.Get("keepOut")) {
+                      if (ko->array.size() > 100) return Result::Fail(code::InvalidParams, "Give at most 100 keepOut areas.");
+                      for (const Value& b : ko->array) {
+                          Bounds box;
+                          if (!ReadBox(b, box)) return Result::Fail(code::InvalidParams, "A keepOut area is {\"min\":[x,y,z],\"max\":[x,y,z]} with finite numbers.");
+                          o.keepOut.push_back(box);
+                      }
+                  }
                   const world::ScatterResult res = world::Scatter(c.scene(), *g, o);
                   if (!res.layer) return Result::Fail(res.error.find("no Terrain") != std::string::npos ? code::NotFound : code::InvalidParams, res.error + ".");
-                  return Result::Ok(Value::Obj().Set("planted", Value::Num(res.planted)).Set("total", Value::Num(res.total)).Set("layer", Value::Str(res.layer->Path())));
+                  return Result::Ok(Value::Obj().Set("planted", Value::Num(res.planted)).Set("keptOut", Value::Num(res.keptOut)).Set("total", Value::Num(res.total)).Set("layer", Value::Str(res.layer->Path())));
               }, {code::NotFound, code::Ambiguous, code::InvalidParams}));
 
     r.Add(MakeCommand("world.check", "Check how things are placed: floating above the ground, sunk into it, solid things inside each other, buildings on steep slopes, things under water or past the edge of the ground. Run it after building and before saying a level is finished; world.fix settles the floating and sunk ones.",
@@ -370,6 +466,289 @@ void AddWorld(Registry& r) {
                   o.maxIssues = show;
                   return Result::Ok(Value::Obj().Set("fixed", Value::Num(fixed)).Set("left", ReportJson(world::Check(c.scene(), o))));
               }, {code::NotFound, code::Ambiguous}));
+}
+
+// ---- Land, roads, buildings, light ---------------------------------------------------------------------------------------
+
+void AddLand(Registry& r) {
+    r.Add(MakeCommand("world.terrain", "Make a terrain (land you can sculpt, with hills, erosion and colour bands), or with `object` reshape the whole of an existing one: generate a shape from a seed, erode it, smooth it, cut it into terraces and fit it into a height range, as one undo step. Then world.ground gives heights on it.",
+              {Arg("object", ParamType::String, "Reshape this existing terrain instead of making one."),
+               Arg("name", ParamType::String, "A new terrain's name (default Terrain)."),
+               Arg("center", ParamType::Vec3, "A new terrain's middle; heights are measured from its y (default [0, 0, 0])."),
+               ArgDefault("size", ParamType::Number, "A new terrain's width and depth in metres (4 to 8000).", Value::Num(200)),
+               ArgDefault("resolution", ParamType::Integer, "A new terrain's cells per side (8 to 512): detail is size / resolution metres.", Value::Num(128)),
+               ArgChoice("shape", {"hills", "mountains", "plains", "plateau", "islands", "ridges", "canyons", "flat"}, "What to generate (for an existing terrain: leave out to keep its heights).", "hills"),
+               ArgDefault("height", ParamType::Number, "How tall the generated land is, metres (0 to 2000); for flat the ground's height.", Value::Num(20)),
+               ArgDefault("frequency", ParamType::Number, "How many hills across the map (0.2 to 64).", Value::Num(3)),
+               ArgDefault("octaves", ParamType::Integer, "Layers of detail (1 to 10).", Value::Num(5)),
+               ArgDefault("seed", ParamType::Integer, "The same seed makes the same land.", Value::Num(1)),
+               ArgDefault("erosion", ParamType::Integer, "Rain drops of erosion that carve valleys (0 to 300000; 20000 is a good start).", Value::Num(0)),
+               ArgDefault("erosionStrength", ParamType::Number, "0 to 1.", Value::Num(0.3)),
+               ArgDefault("thermal", ParamType::Integer, "Passes of slumping that soften cliffs into scree (0 to 200).", Value::Num(0)),
+               ArgDefault("smooth", ParamType::Integer, "Smoothing passes over the whole map (0 to 50).", Value::Num(0)),
+               ArgDefault("terrace", ParamType::Integer, "Cut into this many flat bands (0 = none, else 2 to 64).", Value::Num(0)),
+               Arg("low", ParamType::Number, "With high: fit the heights so the lowest point is low and the highest high (metres above center)."),
+               Arg("high", ParamType::Number, "See low."),
+               Arg("parent", ParamType::String, "Put a new terrain under this object.")},
+              "{path, size, resolution, low, high}", flag::Undoable, [](Call& c) {
+                  world::TerrainShape shape;
+                  shape.generate = c.Has("shape") || !c.Has("object") ? c.Str("shape", "hills") : std::string();
+                  shape.height = (float)c.Num("height", 20);
+                  shape.frequency = (float)c.Num("frequency", 3);
+                  shape.octaves = (int)std::max<long long>(-1, std::min<long long>(1000, c.Int("octaves", 5)));
+                  shape.seed = (unsigned)(c.Int("seed", 1) & 0x7fffffff);
+                  shape.erosion = (int)std::max<long long>(-1, std::min<long long>(100000000, c.Int("erosion", 0)));
+                  shape.erosionStrength = (float)c.Num("erosionStrength", 0.3);
+                  shape.thermal = (int)std::max<long long>(-1, std::min<long long>(100000, c.Int("thermal", 0)));
+                  shape.smooth = (int)std::max<long long>(-1, std::min<long long>(100000, c.Int("smooth", 0)));
+                  shape.terrace = (int)std::max<long long>(-1, std::min<long long>(100000, c.Int("terrace", 0)));
+                  if (c.Has("low") != c.Has("high")) return Result::Fail(code::InvalidParams, "Give both low and high.");
+                  shape.fit = c.Has("low");
+                  shape.low = (float)c.Num("low", 0);
+                  shape.high = (float)c.Num("high", 20);
+                  GameObject* g = nullptr;
+                  if (c.Has("object")) {
+                      Error e;
+                      g = FindObject(c.scene(), c.Str("object"), e);
+                      if (!g) return Fail(e);
+                      const std::string bad = world::ShapeTerrain(*g, shape);
+                      if (!bad.empty()) return Result::Fail(bad.find("no Terrain") != std::string::npos ? code::NotFound : code::InvalidParams, bad + ".");
+                  } else {
+                      world::TerrainOptions o;
+                      o.name = c.Str("name", "Terrain");
+                      if (c.Has("center")) { float f[3]; c.Vec("center", f); o.center = Vec3{f[0], f[1], f[2]}; }
+                      o.size = (float)c.Num("size", 200);
+                      o.resolution = (int)std::max<long long>(-1, std::min<long long>(100000, c.Int("resolution", 128)));
+                      o.shape = shape;
+                      Result fail;
+                      bool failed = false;
+                      o.parent = ParentParam(c, fail, failed);
+                      if (failed) return fail;
+                      std::string why;
+                      g = world::MakeTerrain(c.scene(), o, &why);
+                      if (!g) return Result::Fail(code::InvalidParams, why + ".");
+                  }
+                  const auto* t = g->GetComponent<Terrain>();
+                  float lo = 0, hi = 0;
+                  t->HeightRange(lo, hi);
+                  return Result::Ok(Value::Obj().Set("path", Value::Str(g->Path())).Set("size", Value::Num(R2(t->size))).Set("resolution", Value::Num(t->resolution))
+                                        .Set("low", Value::Num(R2(lo))).Set("high", Value::Num(R2(hi))));
+              }, {code::InvalidParams, code::NotFound, code::Ambiguous}));
+
+    r.Add(MakeCommand("world.water", "Make a water surface (a lake, pond, sea or river look) at a height, as one undo step. Things below its level are under water (world.check reports them); keep plants out with world.scatter's avoidWater.",
+              {Arg("center", ParamType::Vec3, "The middle of the surface; its y is the water level.", true),
+               ArgDefault("size", ParamType::Number, "Width and depth in metres (1 to 20000).", Value::Num(100)),
+               ArgDefault("depth", ParamType::Number, "How deep things sink and swim, metres (0 to 1000).", Value::Num(4)),
+               ArgChoice("preset", {"lake", "pond", "ocean", "stormy", "river", "swamp", "tropical", "icy", "plain"}, "The look and the waves.", "lake"),
+               Arg("name", ParamType::String, "Its name (default: the preset's)."),
+               Arg("parent", ParamType::String, "Put it under this object.")},
+              "{path, level, size}", flag::Undoable, [](Call& c) {
+                  world::WaterOptions o;
+                  float f[3];
+                  c.Vec("center", f);
+                  o.center = Vec3{f[0], f[1], f[2]};
+                  o.size = (float)c.Num("size", 100);
+                  o.depth = (float)c.Num("depth", 4);
+                  o.preset = c.Str("preset", "lake");
+                  o.name = c.Str("name");
+                  Result fail;
+                  bool failed = false;
+                  o.parent = ParentParam(c, fail, failed);
+                  if (failed) return fail;
+                  std::string why;
+                  GameObject* g = world::MakeWater(c.scene(), o, &why);
+                  if (!g) return Result::Fail(code::InvalidParams, why + ".");
+                  return Result::Ok(Value::Obj().Set("path", Value::Str(g->Path())).Set("level", Value::Num(R2(o.center.y))).Set("size", Value::Num(R2(o.size))));
+              }, {code::InvalidParams, code::Ambiguous}));
+
+    r.Add(MakeCommand("world.road", "Lay a road or a path along points so it lies on the ground: a terrain under it is levelled across its width and smoothed along it, then one object sweeps the road's shape along a curve through the points. It is ground for world.check, which reports trees and buildings standing on it.",
+              {Arg("points", ParamType::Array, "Where it goes, in order: [[x, z], ...] (y is ignored; 2 to 256 points).", true),
+               ArgDefault("width", ParamType::Number, "Metres across (0.5 to 40; a street 6 to 8, a lane 4, a path 1.5 to 2).", Value::Num(4)),
+               ArgChoice("style", {"road", "path"}, "road: a slab with sides; path: a thin strip.", "road"),
+               ArgDefault("flatten", ParamType::Boolean, "Level a terrain under it.", Value::Boolean(true)),
+               Arg("color", ParamType::Any, "\"#rrggbb\" (default: asphalt grey, or earth brown for a path)."),
+               Arg("name", ParamType::String, "Its name (default Road or Path)."),
+               Arg("parent", ParamType::String, "Put it under this object.")},
+              "{path, length, samples, worstGap}", flag::Undoable, [](Call& c) {
+                  world::RoadOptions o;
+                  std::string why;
+                  if (!ReadPoints(*c.Get("points"), o.points, why)) return Result::Fail(code::InvalidParams, why);
+                  o.width = (float)c.Num("width", 4);
+                  o.style = c.Str("style", "road");
+                  o.flatten = c.Bool("flatten", true);
+                  o.name = c.Str("name");
+                  Result fail;
+                  if (!ColorParam(c, "color", o.hasColor, o.color, fail)) return fail;
+                  bool failed = false;
+                  o.parent = ParentParam(c, fail, failed);
+                  if (failed) return fail;
+                  const world::RoadResult res = world::MakeRoad(c.scene(), o);
+                  if (!res.road) return Result::Fail(code::InvalidParams, res.error + ".");
+                  return Result::Ok(Value::Obj().Set("path", Value::Str(res.road->Path())).Set("length", Value::Num(R2(res.length))).Set("samples", Value::Num(res.samples))
+                                        .Set("worstGap", Value::Num(R2(res.worstGap))));
+              }, {code::InvalidParams, code::Ambiguous}));
+
+    std::vector<Param> bp = {Arg("position", ParamType::Vec3, "The middle of its footprint (with onGround, y is a lift above the ground).", true),
+                             Arg("name", ParamType::String, "Its name (default Building).")};
+    for (Param& p : BuildingArgs()) bp.push_back(std::move(p));
+    bp.push_back(ArgDefault("yaw", ParamType::Number, "Degrees around the up axis; 0 puts the door on the +Z side.", Value::Num(0)));
+    bp.push_back(Arg("door", ParamType::String, "Instead of yaw: the door faces north (+Z), south (-Z), east (+X) or west (-X)."));
+    bp.push_back(Arg("toward", ParamType::Vec3, "Instead of both: turn the door towards this point (a road, a square)."));
+    bp.push_back(ArgDefault("onGround", ParamType::Boolean, "Stand it on the ground (a terrain under it is levelled).", Value::Boolean(true)));
+    bp.push_back(Arg("parent", ParamType::String, "Put it under this object."));
+    r.Add(MakeCommand("world.building", "Make a building from parts as one object and one undo step: walls with a doorway and a door, windows on every floor, a ceiling and a roof, standing on the ground (a terrain under it is levelled). Turn its door to a side or towards a point such as a road. For a row of them along a road use world.street.",
+              std::move(bp), "{path, parts, box: {min, max, size}, door, doorFacing}", flag::Undoable, [](Call& c) {
+                  world::BuildingOptions o;
+                  Result fail;
+                  if (!BuildingParams(c, o, fail)) return fail;
+                  float f[3];
+                  c.Vec("position", f);
+                  o.position = Vec3{f[0], f[1], f[2]};
+                  o.yaw = (float)c.Num("yaw", 0);
+                  o.door = c.Str("door");
+                  if (c.Has("toward")) { c.Vec("toward", f); o.faceToward = true; o.toward = Vec3{f[0], f[1], f[2]}; }
+                  o.onGround = c.Bool("onGround", true);
+                  const std::string bad = world::CheckBuilding(o);
+                  if (!bad.empty()) return Result::Fail(code::InvalidParams, bad + ".");
+                  bool failed = false;
+                  o.parent = ParentParam(c, fail, failed);
+                  if (failed) return fail;
+                  const world::BuildingResult res = world::MakeBuilding(c.scene(), o);
+                  if (!res.building) return Result::Fail(code::Failed, res.error + ".");
+                  return Result::Ok(BuildingJson(res));
+              }, {code::InvalidParams, code::Ambiguous, code::Failed}));
+
+    std::vector<Param> sp = {Arg("road", ParamType::String, "The road to line (a world.road object).", true),
+                             ArgDefault("name", ParamType::String, "The buildings are called this and a number.", Value::Str("House"))};
+    for (Param& p : BuildingArgs()) sp.push_back(std::move(p));
+    sp.push_back(ArgDefault("spacing", ParamType::Number, "Gap between neighbours along the road, metres (0 to 100).", Value::Num(3)));
+    sp.push_back(ArgDefault("setback", ParamType::Number, "Gap between the road's edge and the door wall, metres (0 to 100).", Value::Num(2)));
+    sp.push_back(ArgChoice("sides", {"both", "left", "right"}, "Which sides of the road.", "both"));
+    sp.push_back(ArgDefault("max", ParamType::Integer, "At most this many buildings (1 to 200).", Value::Num(20)));
+    sp.push_back(ArgDefault("vary", ParamType::Boolean, "Vary the colours and floors a little from house to house.", Value::Boolean(true)));
+    sp.push_back(ArgDefault("seed", ParamType::Integer, "The same seed gives the same variation.", Value::Num(1)));
+    sp.push_back(Arg("parent", ParamType::String, "Put them under this object (made when missing)."));
+    r.Add(MakeCommand("world.street", "Line a road with buildings, as one undo step: lots at a regular spacing on one or both sides, every door facing the road, set back from its edge. A lot where something already stands, the ground is steeper than 20 degrees or under water, or there is no ground, is left empty (skipped).",
+              std::move(sp), "{built, skipped, buildings: [{path, door, doorFacing}]}", flag::Undoable, [](Call& c) {
+                  world::StreetOptions o;
+                  Error e;
+                  o.road = FindObject(c.scene(), c.Str("road"), e);
+                  if (!o.road) return Fail(e);
+                  o.building.name = c.Str("name", "House");
+                  Result fail;
+                  if (!BuildingParams(c, o.building, fail)) return fail;
+                  o.spacing = (float)c.Num("spacing", 3);
+                  o.setback = (float)c.Num("setback", 2);
+                  o.sides = c.Str("sides", "both");
+                  o.maxCount = (int)std::max<long long>(-1, std::min<long long>(100000, c.Int("max", 20)));
+                  o.vary = c.Bool("vary", true);
+                  o.seed = (unsigned)(c.Int("seed", 1) & 0x7fffffff);
+                  bool failed = false;
+                  GameObject* parent = ParentParam(c, fail, failed);
+                  if (failed) return fail;
+                  o.building.parent = parent;
+                  const world::StreetResult res = world::MakeStreet(c.scene(), o);
+                  if (!res.error.empty()) return Result::Fail(code::InvalidParams, res.error + ".");
+                  Value list = Value::Arr();
+                  for (const world::BuildingResult& b : res.buildings)
+                      list.Push(Value::Obj().Set("path", Value::Str(b.building->Path())).Set("door", Arr3(b.door)).Set("doorFacing", Arr3(b.doorFacing)));
+                  return Result::Ok(Value::Obj().Set("built", Value::Num((double)res.buildings.size())).Set("skipped", Value::Num(res.skipped)).Set("buildings", std::move(list)));
+              }, {code::InvalidParams, code::NotFound, code::Ambiguous}));
+
+    r.Add(MakeCommand("world.lighting", "How the scene is lit, with plain advice: the sun (the brightest directional light: how high it stands, where it comes from, its strength, shadows), the other lights, the base light, fog and sky, and from a small picture of the whole scene how much is nearly black or blown out to white.",
+              {ArgDefault("look", ParamType::Boolean, "Draw a small picture of the scene (software renderer, from a corner) and measure it.", Value::Boolean(true))},
+              "{sun: {path, elevation, heading, intensity, shadows} or null, otherLights, ambient, fog, sky, picture: {dark, bright, mean} or null, advice: [text]}", 0, [](Call& c) {
+                  std::vector<unsigned char> drawn;
+                  if (c.Bool("look", true)) {
+                      testing::SceneRenderOptions opt;
+                      opt.width = 192;
+                      opt.height = 108;
+                      opt.background = Color::FromBytes(255, 0, 255);   // a colour no lit scene has: left out of the measure
+                      world::ListFilter all;
+                      all.limit = 0;
+                      const world::View v = world::FrameView(world::ListObjects(c.scene(), all).box, 45.0f, 35.0f, 60.0f, 16.0f / 9.0f);
+                      opt.view.use = true;
+                      opt.view.eye = v.eye;
+                      opt.view.target = v.target;
+                      opt.view.farClip = std::max(1000.0f, v.distance * 4.0f);
+                      Image img;
+                      if (testing::RenderSceneToImage(c.scene(), img, opt)) {
+                          const std::uint8_t* px = img.Data();
+                          for (int i = 0; i < img.Width() * img.Height(); ++i)
+                              if (!(px[i * 4] == 255 && px[i * 4 + 1] == 0 && px[i * 4 + 2] == 255)) drawn.insert(drawn.end(), px + i * 4, px + i * 4 + 4);
+                      }
+                  }
+                  const world::LightingReport rep = world::Lighting(c.scene(), drawn.empty() ? nullptr : drawn.data(), (int)(drawn.size() / 4), drawn.empty() ? 0 : 1);
+                  Value sun;
+                  if (rep.sun)
+                      sun = Value::Obj().Set("path", Value::Str(rep.sun->Path())).Set("elevation", Value::Num(R2(rep.sunElevation))).Set("heading", Value::Num(R2(rep.sunHeading)))
+                                .Set("intensity", Value::Num(R2(rep.sunIntensity))).Set("shadows", Value::Boolean(rep.sunShadows));
+                  Value pic;
+                  if (rep.hasPicture) pic = Value::Obj().Set("dark", Value::Num(R2(rep.darkShare))).Set("bright", Value::Num(R2(rep.brightShare))).Set("mean", Value::Num(R2(rep.meanLuma)));
+                  Value advice = Value::Arr();
+                  for (const std::string& a : rep.advice) advice.Push(Value::Str(a));
+                  return Result::Ok(Value::Obj().Set("sun", std::move(sun)).Set("otherLights", Value::Num(rep.otherLights)).Set("ambient", Value::Num(R2(rep.ambient)))
+                                        .Set("fog", Value::Boolean(rep.fog)).Set("sky", Value::Boolean(rep.sky)).Set("picture", std::move(pic)).Set("advice", std::move(advice)));
+              }));
+
+    r.Add(MakeCommand("world.build", "Run several building commands in one call and ONE undo step: a whole plan (terrain, water, roads, buildings, streets, placing, scattering, sky) at once, so a level takes a few calls instead of dozens. Each step is {\"command\":\"world.road\", \"params\":{...}}; allowed: world.*, scene.environment, terrain.*, object.*, transform.*, component.*, material.*, model.*, prefab.instantiate. Steps run in order; it stops at the first failure unless keepGoing.",
+              {Arg("steps", ParamType::Array, "The commands to run, in order (1 to 40): [{\"command\":\"world.terrain\",\"params\":{...}}, ...].", true),
+               ArgDefault("keepGoing", ParamType::Boolean, "Run the remaining steps after one fails.", Value::Boolean(false))},
+              "{ran, failed, steps: [{command, ok, result or error}]}", flag::Undoable, [](Call& c) {
+                  const Value& steps = *c.Get("steps");
+                  if (steps.array.empty() || steps.array.size() > 40) return Result::Fail(code::InvalidParams, "Give 1 to 40 steps.");
+                  static const char* const kAllowed[] = {"world.", "scene.environment", "terrain.", "object.", "transform.", "component.", "material.", "model.", "prefab.instantiate"};
+                  // Check every step before running any: a typo in step 9 must not leave steps 1 to 8 done.
+                  for (std::size_t i = 0; i < steps.array.size(); ++i) {
+                      const Value& st = steps.array[i];
+                      const Value* cmd = st.IsObject() ? st.Get("command") : nullptr;
+                      const Value* params = st.IsObject() ? st.Get("params") : nullptr;
+                      if (!cmd || !cmd->IsString() || (params && !params->IsNull() && !params->IsObject()))
+                          return Result::Fail(code::InvalidParams, "Step " + std::to_string(i) + " is {\"command\": name, \"params\": {...}}.");
+                      std::string name = cmd->string;
+                      for (char& ch : name) if (ch == '_') ch = '.';
+                      bool allowed = name != "world.build";
+                      bool prefix = false;
+                      for (const char* a : kAllowed) prefix |= name.rfind(a, 0) == 0;
+                      if (!allowed || !prefix) return Result::Fail(code::InvalidParams, "Step " + std::to_string(i) + ": " + cmd->string + " cannot run inside world.build.");
+                      const Command* known = Commands().Find(name);
+                      if (!known) return Result::Fail(code::InvalidParams, "Step " + std::to_string(i) + ": there is no command " + cmd->string + ".");
+                      const std::string bad = Registry::Validate(*known, params ? *params : Value());
+                      if (!bad.empty()) return Result::Fail(code::InvalidParams, "Step " + std::to_string(i) + " (" + name + "): " + bad + ".");
+                  }
+                  const bool keepGoing = c.Bool("keepGoing", false);
+                  // The budget: a build that runs for more than 20 seconds stops at the next step (the editor is frozen while it runs).
+                  const auto start = std::chrono::steady_clock::now();
+                  Value out = Value::Arr();
+                  int ran = 0, failed = 0;
+                  for (std::size_t i = 0; i < steps.array.size(); ++i) {
+                      const Value& st = steps.array[i];
+                      std::string name = st.Get("command")->string;
+                      for (char& ch : name) if (ch == '_') ch = '.';
+                      if (std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count() > 20.0) {
+                          out.Push(Value::Obj().Set("command", Value::Str(name)).Set("ok", Value::Boolean(false)).Set("error", Value::Str("not run: the 20 second budget of one world.build was used")));
+                          ++failed;
+                          continue;
+                      }
+                      const Value* params = st.Get("params");
+                      const Result r = Commands().Run(c.host(), name, params ? *params : Value());
+                      ++ran;
+                      Value row = Value::Obj().Set("command", Value::Str(name)).Set("ok", Value::Boolean(r.ok));
+                      if (r.ok) {
+                          // Each step's answer as it would come alone, cut when long (a big world.place lists its paths).
+                          const std::string text = json::Write(r.data);
+                          row.Set("result", text.size() <= 1500 ? r.data : Value::Str(text.substr(0, 1500) + " ..."));
+                      } else {
+                          row.Set("error", Value::Str(r.error.code + ": " + r.error.message));
+                          ++failed;
+                      }
+                      out.Push(std::move(row));
+                      if (!r.ok && !keepGoing) break;
+                  }
+                  Value v = Value::Obj().Set("ran", Value::Num(ran)).Set("failed", Value::Num(failed)).Set("steps", std::move(out));
+                  if (failed && ran == failed) return Result::Fail(code::Failed, "No step of the build worked.", std::move(v));
+                  return Result::Ok(std::move(v));
+              }, {code::InvalidParams, code::Failed}));
 }
 
 // ---- scene.environment ---------------------------------------------------------------------------------------------------
@@ -542,6 +921,7 @@ void AddView(Registry& r) {
 namespace detail {
 void RegisterWorldCommands(Registry& r) {
     AddWorld(r);
+    AddLand(r);
     AddEnvironment(r);
     AddView(r);
 }

@@ -22,6 +22,7 @@
 #include "okay/Components/MeshRenderer.hpp"
 #include "okay/Components/NavMeshSurface.hpp"
 #include "okay/Components/Terrain.hpp"
+#include "okay/Components/Water.hpp"
 #include "okay/Scene/PrefabTools.hpp"
 #include "okay/Core/Game.hpp"
 #include "okay/Core/Json.hpp"
@@ -2061,6 +2062,13 @@ void TestClaudeConnect(const TempDir& tmp) {
 
 // ---- World Building through the commands, the registry, and the agent's stability ------------------------------------
 
+/// world.check finds nothing; what it found is printed when it does.
+bool CheckIsClean(Driver& d, const char* params = "{}") {
+    const Result r = d.Run("world.check", params);
+    if (r.ok && !d.D(r, "ok")->boolean) std::cout << "  left: " << json::Write(*d.D(r, "issues")).substr(0, 900) << "\n";
+    return r.ok && d.D(r, "ok")->boolean;
+}
+
 void TestWorld(Driver& d, const TempDir& tmp) {
     RUN_SUITE("World Building commands: place a level in one undo step, read it back, the ground, the check and its fix, sky and fog, the Scene view camera");
     CHECK(d.Run("scene.new", R"({"template":"empty","discard":true})").ok);
@@ -2149,9 +2157,75 @@ void TestWorld(Driver& d, const TempDir& tmp) {
         CHECK(!automation::Commands().Run(d.host, "world.scatter", J(R"({"terrain":"Land","minScale":2,"maxScale":1})")).ok);
         r = d.Run("world.objects", R"({"kind":"Foliage"})");
         CHECK(r.ok && d.D(r, "total")->number == 1);
+        CHECK(CheckIsClean(d));   // the plants and the far terrain raise no false alarm
+    }
+
+    // Stage 2: land, water, roads, buildings and streets as commands, each one undo step; a whole plan in one world.build.
+    {
+        r = d.Run("object.create", R"({"kind":"terrain","name":"Menu Land"})");
+        CHECK(r.ok && d.ed.scene().Find("Menu Land") && d.ed.scene().Find("Menu Land")->GetComponent<Terrain>());
+        r = d.Run("object.create", R"({"kind":"water"})");
+        CHECK(r.ok && d.ed.scene().Find("Calm Lake") && d.ed.scene().Find("Calm Lake")->GetComponent<Water>());
+        CHECK(d.Run("object.delete", R"({"objects":["Menu Land","Calm Lake"]})").ok);
+        int before = d.ed.UndoDepth();
+        r = d.Run("world.terrain", R"({"name":"Valley","center":[-400,0,0],"size":160,"resolution":96,"shape":"hills","height":14,"seed":2,"low":0,"high":12})");
+        CHECK(r.ok && d.D(r, "path")->string == "Valley" && std::fabs(d.D(r, "low")->number) < 0.01 && std::fabs(d.D(r, "high")->number - 12) < 0.01);
+        CHECK(d.ed.UndoDepth() == before + 1);
+        r = d.Run("world.terrain", R"({"object":"Valley","smooth":2,"low":0,"high":10})");   // reshape: keeps the shape, new range
+        CHECK(r.ok && std::fabs(d.D(r, "high")->number - 10) < 0.01);
+        CHECK(!automation::Commands().Run(d.host, "world.terrain", J(R"({"shape":"lumpy"})")).ok);
+        r = automation::Commands().Run(d.host, "world.terrain", J(R"({"size":1e39})"));
+        CHECK(!r.ok && r.error.code == std::string(automation::code::InvalidParams));
+        CHECK(!automation::Commands().Run(d.host, "world.terrain", J(R"({"object":"House 1","smooth":1})")).ok);   // not a terrain
+        r = d.Run("world.road", R"({"name":"Main Street","points":[[-470,-10],[-400,0],[-330,10]],"width":6})");
+        CHECK(r.ok && d.D(r, "worstGap")->number < 0.15 && d.D(r, "length")->number > 130);
+        CHECK(!automation::Commands().Run(d.host, "world.road", J(R"({"points":[[0,0]]})")).ok);
+        CHECK(!automation::Commands().Run(d.host, "world.road", J(R"({"points":[[0,0],["a",1]]})")).ok);
+        before = d.ed.UndoDepth();
+        r = d.Run("world.street", R"({"road":"Main Street","name":"Shop","width":8,"depth":6,"max":12,"seed":3})");
+        CHECK(r.ok && d.D(r, "built")->number >= 8 && d.ed.UndoDepth() == before + 1);
+        CHECK(CheckIsClean(d, R"({"max":5})"));
+        r = d.Run("world.building", R"({"name":"Hall","position":[-22,0,-22],"width":10,"depth":8,"floors":2,"door":"east","roof":"hip","wallColor":"#d8c8a8"})");
+        if (r.ok) std::cout << "  world.building: " << json::Write(r.data).substr(0, 400) << "\n";
+        CHECK(r.ok && d.D(r, "doorFacing")->array[0].number == 1 && d.D(r, "parts")->number > 10 && std::fabs(d.D(r, "box")->Get("min")->array[1].number) < 0.02);
+        CHECK(!automation::Commands().Run(d.host, "world.building", J(R"({"position":[0,0,0],"floors":99})")).ok);
+        r = d.Run("world.water", R"({"center":[-400,1,60],"size":40,"preset":"pond"})");
+        CHECK(r.ok && d.D(r, "path")->string == "Pond");
+        r = d.Run("world.scatter", R"({"terrain":"Valley","kind":"Tree","count":800,"seed":5,"keepOut":[{"min":[-420,-5,-40],"max":[-380,30,-20]}]})");
+        CHECK(r.ok && d.D(r, "keptOut")->number > 0 && d.D(r, "planted")->number > 50);
+        CHECK(!automation::Commands().Run(d.host, "world.scatter", J(R"({"terrain":"Valley","keepOut":[{"min":[0,0,0]}]})")).ok);
+        // A tree placed on the road is found.
+        CHECK(d.Run("world.place", R"({"items":[{"kind":"mesh:Tree","name":"Road Oak","position":[-400,0,0],"onGround":true}]})").ok);
         r = d.Run("world.check");
-        if (r.ok && !d.D(r, "ok")->boolean) std::cout << "  left: " << json::Write(*d.D(r, "issues")).substr(0, 900) << "\n";
-        CHECK(r.ok && d.D(r, "ok")->boolean);   // the plants and the far terrain raise no false alarm
+        CHECK(r.ok && d.D(r, "counts")->Get("on_road") && d.D(r, "counts")->Get("on_road")->number == 1);
+        CHECK(d.Run("object.delete", R"({"objects":["Road Oak"]})").ok);
+        r = d.Run("world.lighting");
+        CHECK(r.ok && d.D(r, "advice") && d.D(r, "picture") && d.D(r, "picture")->Get("mean")->number > 0.0);
+
+        // A whole plan in ONE call and ONE undo step; a bad step anywhere is refused before anything runs.
+        before = d.ed.UndoDepth();
+        const std::size_t objects = d.ed.scene().Objects().size();
+        r = automation::Commands().Run(d.host, "world.build", J(R"({"steps":[{"command":"world.water","params":{"center":[0,0,300]}},{"command":"world.nope"}]})"));
+        CHECK(!r.ok && r.error.message.find("Step 1") == 0 && d.ed.scene().Objects().size() == objects && d.ed.UndoDepth() == before);
+        CHECK(!automation::Commands().Run(d.host, "world.build", J(R"({"steps":[{"command":"scene.new","params":{}}]})")).ok);   // not a building command
+        CHECK(!automation::Commands().Run(d.host, "world.build", J(R"({"steps":[{"command":"world.road","params":{"width":3}}]})")).ok);   // points missing
+        const std::string liveBefore = SceneSerializer::Serialize(d.ed.scene());
+        r = d.Run("world.build", R"({"steps":[
+            {"command":"world.terrain","params":{"name":"Isle","center":[0,0,400],"size":120,"resolution":64,"shape":"islands","height":10,"seed":4}},
+            {"command":"world_water","params":{"center":[0,1.5,400],"size":160,"preset":"ocean"}},
+            {"command":"world.building","params":{"name":"Hut","position":[0,0,400],"width":5,"depth":4}},
+            {"command":"scene.environment","params":{"skySun":true}}]})");
+        CHECK(r.ok && d.D(r, "ran")->number == 4 && d.D(r, "failed")->number == 0 && d.ed.UndoDepth() == before + 1);
+        CHECK(d.ed.scene().Find("Isle") && d.ed.scene().Find("Ocean") && d.ed.scene().Find("Hut"));
+        CHECK(d.Run("undo.undo").ok && !d.ed.scene().Find("Isle") && !d.ed.scene().Find("Hut"));   // the whole plan goes in one Undo
+        {
+            // The scene before the plan reads back as the same text (the plant layers' chunks once shifted the numbers,
+            // and Redo was refused).
+            Scene back("Back");
+            CHECK(SceneSerializer::Deserialize(back, liveBefore) && SceneSerializer::Serialize(back) == liveBefore);
+        }
+        CHECK(d.Run("undo.redo").ok && d.ed.scene().Find("Hut"));
+        house = d.ed.scene().Find("House 1");   // undo and redo read the scene back: every object is a new one
     }
 
     // Sky, fog and base light: read, change as one undo step, refuse a bad value whole.
@@ -2233,7 +2307,7 @@ void TestWorld(Driver& d, const TempDir& tmp) {
     r = d.Run("registry.get", R"({"section":"commands"})");
     CHECK(r.ok && d.D(r, "names") && d.D(r, "names")->array.size() == (std::size_t)d.D(r, "count")->number && json::Write(r.data).size() < 6000);
     r = d.Run("registry.get", R"({"section":"commands","filter":"world."})");
-    CHECK(r.ok && d.D(r, "entries") && d.D(r, "count")->number == 9 && d.D(r, "entries")->array[0].Get("about"));
+    CHECK(r.ok && d.D(r, "entries") && d.D(r, "count")->number == 16 && d.D(r, "entries")->array[0].Get("about"));
     r = d.Run("registry.get", R"({"section":"components","name":"Light"})");
     bool range = false;
     if (r.ok) for (const Value& p : d.D(r, "entry")->Get("properties")->array) range |= p.Get("min") != nullptr && p.Get("max") != nullptr;

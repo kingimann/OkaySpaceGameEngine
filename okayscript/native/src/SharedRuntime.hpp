@@ -41,6 +41,10 @@ void PartitionSystemObject(const Program& p, okaycodegen::Module& m, const std::
 // function of every module they import).
 void PruneRuntime(const Program& p, okaycodegen::Module& m, const std::set<std::string>& systems);
 
+// An executable, before optimizing: drop the functions main cannot reach (most of the standard library in a small
+// program), so they are not optimized and written for nothing (design note 115).
+void PruneExecutable(okaycodegen::Module& m);
+
 // --emit runtime, after optimizing: take out the systems' own code and data (each is in its own object), make the rest
 // global and hidden (the standard library, and an engine module a system imports that is not one of the systems named,
 // such as engine.core.checksum when its own system is switched off), drop private copies nothing uses, and define the

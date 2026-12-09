@@ -200,6 +200,9 @@ if [[ "${1:-}" == "--test" ]]; then
   # tests/bench/baseline.txt; more than the allowed rise fails.
   python3 -I tests/bench/bench_check.py --okayscript "$BP/okayscript" --arm64-run "$BP/arm64_run" \
     --count-insns "$BP/count_insns" || status=1
+  # Compile time and memory on a 2,000-function call chain and a wide fan-out (design note 115): under 30 s, 300 MB, and
+  # an optimized program at most 3 times the --no-opt one.
+  python3 -I tests/compile_time/run_compile_time.py "$BP/okayscript" || status=1
   # okay.math against g++'s <cmath> (section 24), the short run: 20,000 records per function (5,000 in the simulator).
   # The full run (1,000,000 each, and timings): bash tests/math/run_math.sh --bench
   for t in ${TARGETS:-linux-x64 linux-arm64 windows-x64}; do

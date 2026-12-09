@@ -306,6 +306,7 @@ page shows them as working code. Each moves into the tables above when it merges
 | `claude2/okayscript-vectorize-2` | a loop vectorizer and `--cpu` levels |
 | `claude2/okayscript-pgo-lto` | profile-guided builds, whole-program removal of unused code, code alignment |
 | `claude/handover-syntax-w3` | the `public` step of `okayscript migrate` |
+| `claude/okayscript-compile-speed` | faster and smaller builds: a total budget for inlining, the functions `main` cannot reach left out before optimizing (a one-line `--release` build 0.94 s -> 0.09 s), `-O` (full optimizer, overflow checks kept), `OKAYCODEGEN_TIME`; design note 115 |
 
 ## Tools
 

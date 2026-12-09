@@ -3,10 +3,17 @@
 #include "opt/opt.hpp"
 
 #include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
 #include <cstdint>
 #include <map>
 #include <string>
 #include <vector>
+
+#ifndef _WIN32
+#include <sys/resource.h>
+#endif
 
 namespace okaycodegen {
 namespace {
@@ -282,6 +289,31 @@ std::string printModule(const Module& m, bool positions) {
 void optimizeModule(Module& m) { opt::run(m, opt::kLevelDefault); }
 
 void optimizeModule(Module& m, int level) { opt::run(m, level); }
+
+bool phaseTimesOn() {
+    static const bool on = std::getenv("OKAYCODEGEN_TIME") != nullptr;
+    return on;
+}
+
+namespace {
+long long nowNs() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+}  // namespace
+
+PhaseClock::PhaseClock(const char* name) : name_(name) {
+    if (phaseTimesOn()) start_ = nowNs();
+}
+
+PhaseClock::~PhaseClock() {
+    if (!phaseTimesOn()) return;
+    long peakMb = -1;  // the process's peak memory so far, where the system says it
+#ifndef _WIN32
+    struct rusage ru;
+    if (getrusage(RUSAGE_SELF, &ru) == 0) peakMb = ru.ru_maxrss / 1024;
+#endif
+    std::fprintf(stderr, "time: %s %.3f s (peak %ld MB)\n", name_, static_cast<double>(nowNs() - start_) / 1e9, peakMb);
+}
 
 namespace {
 

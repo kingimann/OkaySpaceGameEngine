@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdio>
 #include <set>
 
 namespace okaycodegen {
@@ -146,9 +147,13 @@ std::vector<char> addressTaken(const Function& f) {
 
 void run(Module& m, int level) {
     if (level <= 0) return;
-    for (Function& f : m.funcs)
-        if (understood(f)) scalarRounds(f);
+    {
+        PhaseClock t("opt scalar");
+        for (Function& f : m.funcs)
+            if (understood(f)) scalarRounds(f);
+    }
     if (level >= 2) optimizeMore(m);
+    PhaseClock t("opt loops and layout");
     for (Function& f : m.funcs) {
         rotateLoops(f);
         if (level >= 2) copyInvariantsIntoLoops(f);
@@ -157,11 +162,20 @@ void run(Module& m, int level) {
 }
 
 static void optimizeMore(Module& m) {
+    InlineBudget budget;
     for (int round = 0; round < 2; ++round) {
-        inlineCalls(m);
+        {
+            PhaseClock t("opt inline");
+            inlineCalls(m, budget);
+        }
+        PhaseClock t("opt scalar after inlining");
         for (Function& f : m.funcs)
             if (understood(f)) scalarRounds(f);
     }
+    if (phaseTimesOn())
+        std::fprintf(stderr, "inline: module %lld instructions, budget %lld, used %lld\n", budget.base, budget.total,
+                     budget.total - budget.left);
+    PhaseClock t("opt select, code motion, versioning");
     for (Function& f : m.funcs) {
         if (!understood(f)) continue;
         // if-conversion first: a loop whose body was an if is then one block, which the passes below see whole

@@ -539,6 +539,9 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | CI red on one test | [19.2](19-docs-tests-health.md#192-test-suite) Test suite |
 | CI red with "AddressSanitizer" or "runtime error | [19.7](19-docs-tests-health.md#197-compiler-warnings-and-sanitizers) Compiler warnings and sanitizers |
 | CJK text shows boxes | [15.6](15-editor.md#156-navigation-behavior-tree-dialogue-localization-modeling-windows) Navigation, Behavior Tree, Dialogue, Localization, Modeling windows |
+| Claude cannot give a distance | [3.13](03-modeling-import.md#313-table-of-modeling-operations-one-list-real-numbers) Table of modeling operations (one list, real numbers) |
+| Claude cannot give a distance | [3.14](03-modeling-import.md#314-modeling-commands-for-automation-model) Modeling commands for automation (model.*) |
+| Claude guesses face numbers | [3.14](03-modeling-import.md#314-modeling-commands-for-automation-model) Modeling commands for automation (model.*) |
 | click-to-move walks through walls | [4.4](04-characters-cameras.md#44-shooter-and-top-down) Shooter and top-down |
 | clicking a menu button also swings the weapon or digs | [8.5](08-input.md#85-gameplay-input-blocking) Gameplay input blocking |
 | clicks go through to ImGui | [40.3](40-okayui-library.md#403-backends-and-frame-loop) Backends and frame loop |
@@ -614,6 +617,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | events at time 0 never fire | [5.11](05-animation-ik.md#511-animation-script-control) Animation script control |
 | events come in the wrong order | [16.15](16-networking.md#1615-the-easy-layer-one-call-or-one-node-per-action) The easy layer: one call or one node per action |
 | events fire twice or never | [5.2](05-animation-ik.md#52-clips-and-curves) Clips and curves |
+| every model step is its own undo | [3.14](03-modeling-import.md#314-modeling-commands-for-automation-model) Modeling commands for automation (model.*) |
 | every object using the shared file changes at once | [3.5](03-modeling-import.md#35-mesh-assets-and-primitives) Mesh assets and primitives |
 | every tree in the forest looks the same | [3.10](03-modeling-import.md#310-add-library-and-procedural-props) Add library and procedural props |
 | everything the same volume | [7.1](07-audio.md#71-mixer-and-audio-mixer) Mixer and Audio Mixer |
@@ -734,6 +738,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | imported model walks but elbows or knees look torn | [30.2](20-35-planned.md#302-rig-generation) Rig generation |
 | in-world text is mirrored or too big far away | [12.6](12-ingame-ui.md#126-world-space-ui) World-space UI |
 | indoor levels slow | [27.2](20-35-planned.md#272-occlusion-culling) Occlusion culling |
+| inset border is uneven on a long wall | [3.13](03-modeling-import.md#313-table-of-modeling-operations-one-list-real-numbers) Table of modeling operations (one list, real numbers) |
 | instanced trees float above terrain | [2.11](02-rendering-world.md#211-splines-and-spline-tools) Splines and spline tools |
 | invite pop-up missing | [17.15](17-launcher-platform.md#1715-multiplayer-page-and-game-link) Multiplayer page and game link |
 | invites do not reach the running game | [37.6](37-platform-windowing.md#376-native-http-and-the-game-to-launcher-link) Native HTTP and the game-to-launcher link |
@@ -883,6 +888,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | OkaySpace crashed" box | [22.3](20-35-planned.md#223-crash-recovery) Crash recovery |
 | OkaySpace missing from Apps & features | [18.14](18-build-export-release.md#1814-okayinstaller-windows-backend-stage-2) OkayInstaller: Windows backend (stage 2) |
 | OkayUI draws under ImGui or the game | [40.3](40-okayui-library.md#403-backends-and-frame-loop) Backends and frame loop |
+| old id shape.subdiv_+_smooth | [3.13](03-modeling-import.md#313-table-of-modeling-operations-one-list-real-numbers) Table of modeling operations (one list, real numbers) |
 | old project opens with missing pieces | [25.3](20-35-planned.md#253-migration) Migration |
 | old save will not load after an update | [35.4](20-35-planned.md#354-versioned-save-data) Versioned save data |
 | on_level_up never fires | [11.9](11-gameplay-systems.md#119-rpg-stats-and-xp) RPG stats and XP |
@@ -938,6 +944,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | published item not showing (needs review) | [17.6](17-launcher-platform.md#176-marketplace-and-workshop) Marketplace and Workshop |
 | publishing is refused" before the SQL is run | [17.14](17-launcher-platform.md#1714-official-game-install-update-publish) Official game: install, update, publish |
 | pull leaves a broken scene | [28.1](20-35-planned.md#281-git-integration) Git integration |
+| push out is always 0.3 | [3.13](03-modeling-import.md#313-table-of-modeling-operations-one-list-real-numbers) Table of modeling operations (one list, real numbers) |
 | rain does not make the player wet or cold | [53.2](43-proposals.md#532-weather-gameplay-effects) Weather gameplay effects |
 | rain follows the camera in the editor preview | [2.4](02-rendering-world.md#24-sky-fog-and-weather) Sky, fog and weather |
 | ran out of its instruction budget | [13.8](13-scripting.md#138-standalone-okayscript-language-and-cli) Standalone OkayScript language and CLI |
@@ -1073,6 +1080,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | the About popup lists the stack | [41.11](41-build-tools-infra.md#4111-own-stack-dogfood-switch-and-startup-line) Own-stack dogfood switch and startup line |
 | the AI builds a grey, messy map | [2.14](02-rendering-world.md#214-world-building-placing-ground-queries-placement-check) World building (placing, ground queries, placement check) |
 | the Animation tab loses a key | [15.5](15-editor.md#155-animator-animation-tab-timeline) Animator, Animation tab, Timeline |
+| the answer was cut off in the middle | [3.14](03-modeling-import.md#314-modeling-commands-for-automation-model) Modeling commands for automation (model.*) |
 | the API page diverges from the engine | [19.1](19-docs-tests-health.md#191-readme-and-docs) README and docs |
 | the app and the editor's window disagree about a graph | [14.9](14-visual-scripting.md#149-visual-script-app-and-program) Visual Script app and program |
 | the bag empties when the scene changes | [11.1](11-gameplay-systems.md#111-inventory-bag-grid-chests-equipment) Inventory: bag, grid, chests, equipment |
@@ -1113,6 +1121,7 @@ Find the window, page or symptom, then say the number. Back to the [overview](..
 | the chest dips when reaching just past the hand | [5.7](05-animation-ik.md#57-look-at-aim-and-full-body-ik) Look-at, aim and full-body IK |
 | the chest shows items to players who are not near | [11.8](11-gameplay-systems.md#118-server-authoritative-inventory) Server-authoritative inventory |
 | the clip plays too fast or does not loop | [5.2](05-animation-ik.md#52-clips-and-curves) Clips and curves |
+| the collider does not match after Claude changed the model | [3.14](03-modeling-import.md#314-modeling-commands-for-automation-model) Modeling commands for automation (model.*) |
 | the collider ignores the modified mesh | [3.3](03-modeling-import.md#33-modifiers) Modifiers |
 | the Console is flooded by one repeated line | [15.11](15-editor.md#1511-console-and-diagnostics-panels) Console and diagnostics panels |
 | the Console lists Visual Script errors when Play starts | [14.2](14-visual-scripting.md#142-typed-pins-variables-and-scopes-object-references) Typed pins, variables and scopes, object references |

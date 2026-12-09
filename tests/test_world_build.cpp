@@ -6,20 +6,29 @@
 #include "test_framework.hpp"
 
 #include "okay/Components/Light.hpp"
+#include "okay/Components/Foliage.hpp"
 #include "okay/Components/MeshRenderer.hpp"
+#include "okay/Components/Spline.hpp"
+#include "okay/Components/SplineMesh.hpp"
 #include "okay/Components/Terrain.hpp"
 #include "okay/Components/Water.hpp"
 #include "okay/Core/Game.hpp"
+#include "okay/Core/ImageWrite.hpp"
 #include "okay/Core/Log.hpp"
 #include "okay/Math/Mathf.hpp"
 #include "okay/Scene/GameObject.hpp"
 #include "okay/Scene/Scene.hpp"
+#include "okay/Scene/SceneSerializer.hpp"
 #include "okay/Scene/Transform.hpp"
 #include "okay/Scene/WorldBuild.hpp"
 #include "okay/Scene/WorldKinds.hpp"
+#include "okay/Testing/Regression.hpp"
 
+#include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <limits>
+#include <set>
 
 using namespace okay;
 
@@ -282,6 +291,495 @@ void TestViews() {
     CHECK(std::isfinite(odd.eye.x) && std::isfinite(odd.eye.y) && std::isfinite(odd.eye.z) && odd.distance > 0.0f);
 }
 
+void TestLand() {
+    RUN_SUITE("Land and water: a terrain made and shaped as a whole (flat, generated, terraced, fitted to a height range), water made from a preset");
+    Scene s("Land");
+    world::TerrainOptions flat;
+    flat.name = "Flat";
+    flat.center = Vec3{0, 2, 0};
+    flat.size = 60.0f;
+    flat.resolution = 30;
+    flat.shape.generate = "flat";
+    flat.shape.height = 5.0f;
+    std::string why;
+    GameObject* f = world::MakeTerrain(s, flat, &why);
+    CHECK(f && why.empty());
+    if (f) {
+        auto* t = f->GetComponent<Terrain>();
+        CHECK(t && t->resolution == 30 && std::fabs(t->size - 60.0f) < 1e-4f);
+        float lo = 0, hi = 0;
+        t->HeightRange(lo, hi);
+        CHECK(std::fabs(lo - 5.0f) < 1e-4f && std::fabs(hi - 5.0f) < 1e-4f);   // hand-worked: flat at 5 everywhere
+        float h = 0;
+        CHECK(world::LandHeight(s, 10.0f, -12.0f, h) && std::fabs(h - 7.0f) < 1e-3f);   // 5 above the terrain's own height 2
+        const world::GroundHit g = world::GroundAt(s, 10.0f, -12.0f);
+        CHECK(g.hit && std::fabs(g.height - 7.0f) < 0.05f && g.object == f);         // the physics ground agrees
+        CHECK(!world::LandHeight(s, 100.0f, 0.0f, h));                                // past its edge
+    }
+    // Generated, terraced into 4 bands, fitted to 0 .. 30: the lowest is 0, the highest 30, and only 4 heights remain.
+    world::TerrainOptions hills;
+    hills.name = "Hills";
+    hills.center = Vec3{200, 0, 0};
+    hills.size = 100.0f;
+    hills.resolution = 64;
+    hills.shape.generate = "hills";
+    hills.shape.height = 25.0f;
+    hills.shape.seed = 3;
+    hills.shape.terrace = 4;
+    hills.shape.fit = true;
+    hills.shape.low = 0.0f;
+    hills.shape.high = 30.0f;
+    GameObject* hg = world::MakeTerrain(s, hills);
+    CHECK(hg != nullptr);
+    if (hg) {
+        auto* t = hg->GetComponent<Terrain>();
+        float lo = 0, hi = 0;
+        t->HeightRange(lo, hi);
+        CHECK(std::fabs(lo) < 1e-3f && std::fabs(hi - 30.0f) < 1e-3f);
+        std::set<int> levels;
+        for (float v : t->heights) levels.insert((int)std::lround(v * 1000.0f));
+        CHECK(levels.size() <= 4 && levels.size() >= 2);
+        // The same seed makes the same land; another seed another.
+        GameObject* again = world::MakeTerrain(s, hills);
+        world::TerrainOptions other = hills;
+        other.shape.seed = 4;
+        GameObject* differ = world::MakeTerrain(s, other);
+        CHECK(again && again->GetComponent<Terrain>()->heights == t->heights);
+        CHECK(differ && differ->GetComponent<Terrain>()->heights != t->heights);
+        // Reshape the whole of an existing terrain: smoothing and a new range.
+        world::TerrainShape reshape;
+        reshape.smooth = 3;
+        reshape.fit = true;
+        reshape.low = -2.0f;
+        reshape.high = 8.0f;
+        CHECK(world::ShapeTerrain(*hg, reshape).empty());
+        t->HeightRange(lo, hi);
+        CHECK(std::fabs(lo + 2.0f) < 1e-3f && std::fabs(hi - 8.0f) < 1e-3f);
+    }
+    // Every bad number is refused, and nothing is made.
+    const std::size_t objects = s.Objects().size();
+    world::TerrainOptions bad = flat;
+    bad.shape.generate = "lumpy";
+    CHECK(!world::MakeTerrain(s, bad, &why) && why.find("lumpy") != std::string::npos);
+    bad = flat; bad.size = 2.0f;
+    CHECK(!world::MakeTerrain(s, bad, &why));
+    bad = flat; bad.resolution = 1000;
+    CHECK(!world::MakeTerrain(s, bad, &why));
+    bad = flat; bad.shape.height = std::numeric_limits<float>::quiet_NaN();
+    CHECK(!world::MakeTerrain(s, bad, &why));
+    bad = flat; bad.shape.terrace = 1;
+    CHECK(!world::MakeTerrain(s, bad, &why));
+    CHECK(s.Objects().size() == objects);
+    CHECK(!world::ShapeTerrain(*s.CreateGameObject("Not Land"), world::TerrainShape()).empty());
+
+    // Water: a lake at y = 6 over the flat terrain (ground 7 there is dry; dig a hole and it is wet).
+    world::WaterOptions w;
+    w.center = Vec3{0, 8, 0};
+    w.size = 40.0f;
+    w.depth = 3.0f;
+    w.preset = "ocean";
+    GameObject* sea = world::MakeWater(s, w, &why);
+    CHECK(sea && sea->name == "Ocean" && sea->GetComponent<Water>() && std::fabs(sea->GetComponent<Water>()->size - 40.0f) < 1e-4f);
+    const world::GroundHit wet = world::GroundAt(s, 0.0f, 0.0f);
+    CHECK(wet.hit && wet.underWater && std::fabs(wet.waterHeight - 8.0f) < 1e-3f);
+    world::WaterOptions badWater = w;
+    badWater.preset = "lava";
+    CHECK(!world::MakeWater(s, badWater, &why) && why.find("lava") != std::string::npos);
+    badWater = w; badWater.size = 0.0f;
+    CHECK(!world::MakeWater(s, badWater, &why));
+}
+
+/// The road's middle line against the land every half metre: the largest difference, after the road's own lift.
+float RoadGap(Scene& s, GameObject* road, float lift = 0.0f) {
+    const Spline* sp = road->GetComponent<Spline>();
+    float worst = 0.0f;
+    for (float d = 0.0f; d <= sp->Length(); d += 0.5f) {
+        const Vec3 p = sp->PositionAtDistance(d);
+        float h = 0.0f;
+        if (world::LandHeight(s, p.x, p.z, h)) worst = std::max(worst, std::fabs(p.y - lift - h));
+    }
+    return worst;
+}
+
+void TestRoads() {
+    RUN_SUITE("Roads and paths: they lie on the ground (a floor, a hilly terrain levelled under them), and the check finds a tree or a house on a road");
+    Scene s("Roads");
+    Floor(s);
+    world::RoadOptions ro;
+    ro.points = {Vec3{-15, 3, 0}, Vec3{15, -2, 0}};   // y is ignored
+    ro.width = 4.0f;
+    world::RoadResult r = world::MakeRoad(s, ro);
+    CHECK(r.road && r.error.empty() && std::fabs(r.length - 30.0f) < 0.2f && r.samples >= 15);
+    CHECK(r.worstGap < 0.01f && RoadGap(s, r.road) < 0.01f);
+    CHECK(r.road && r.road->GetComponent<SplineMesh>() && r.road->GetComponent<MeshRenderer>() && !r.road->GetComponent<MeshRenderer>()->mesh.vertices.empty());
+    GameObject* hit = nullptr;
+    CHECK(world::OnRoad(s, 3.0f, 1.5f, 0.0f, &hit) && hit == r.road);
+    CHECK(!world::OnRoad(s, 3.0f, 2.5f) && world::OnRoad(s, 3.0f, 2.5f, 1.0f));
+    // A second road from the first one's end: they meet (both cover the joint, at the same height).
+    world::RoadOptions branch = ro;
+    branch.name = "Branch";
+    branch.points = {Vec3{15, 0, 0}, Vec3{15, 0, 15}};
+    const world::RoadResult br = world::MakeRoad(s, branch);
+    GameObject* atJoint = nullptr;
+    CHECK(br.road && world::OnRoad(s, 15.0f, 0.5f, 0.0f, &atJoint));
+    CHECK(br.road && std::fabs(br.road->GetComponent<Spline>()->PositionAtDistance(0.0f).y - r.road->GetComponent<Spline>()->PositionAtDistance(r.length).y) < 0.01f);
+    // A tree in the middle of the road and a house on its edge are reported; a tree beside it and the road itself are not.
+    world::Place(s, {Item("mesh:Tree", "Road Tree", Vec3{5, 0, 0.3f}, true), Item("mesh:House", "Road House", Vec3{-8, 0, 2.5f}, true),
+                     Item("mesh:Tree", "Side Tree", Vec3{5, 0, 5}, true), Item("mesh:Cart", "Cart", Vec3{10, 0, 0}, true)});
+    world::CheckReport rep = world::Check(s);
+    CHECK(Count(rep, world::Problem::OnRoad) == 2 && Count(rep, world::Problem::Floating) == 0 && rep.checked == 4);
+    for (const world::Issue& i : rep.issues)
+        if (i.problem == world::Problem::OnRoad) CHECK(i.other == r.road && (i.object->name == "Road Tree" || i.object->name == "Road House") && i.message.find("road") != std::string::npos);
+    // Bad input.
+    world::RoadOptions bad = ro;
+    bad.points = {Vec3{0, 0, 0}};
+    CHECK(!world::MakeRoad(s, bad).road);
+    bad = ro; bad.width = 0.0f;
+    CHECK(!world::MakeRoad(s, bad).road);
+    bad = ro; bad.points = {Vec3{500, 0, 500}, Vec3{600, 0, 500}};   // no ground
+    CHECK(!world::MakeRoad(s, bad).error.empty());
+    bad = ro; bad.points = {Vec3{0, 0, 0}, Vec3{std::numeric_limits<float>::infinity(), 0, 0}};
+    CHECK(!world::MakeRoad(s, bad).road);
+
+    // Over hills: the terrain is levelled across the road, and the road rests on it within a few centimetres all along.
+    Scene h("Hill Roads");
+    world::TerrainOptions to;
+    to.size = 200.0f;
+    to.resolution = 128;
+    to.shape.generate = "hills";
+    to.shape.height = 18.0f;
+    to.shape.seed = 5;
+    GameObject* land = world::MakeTerrain(h, to);
+    CHECK(land != nullptr);
+    world::RoadOptions hr;
+    hr.points = {Vec3{-80, 0, -60}, Vec3{-10, 0, 0}, Vec3{30, 0, 10}, Vec3{75, 0, 55}};
+    hr.width = 6.0f;
+    world::RoadResult hill = world::MakeRoad(h, hr);
+    CHECK(hill.road && hill.samples > 60);
+    const float gap = hill.road ? RoadGap(h, hill.road) : 99.0f;
+    std::printf("  road over hills: %d samples, %.1f m long, worst gap to the ground %.3f m (measured again: %.3f)\n", hill.samples, (double)hill.length, (double)hill.worstGap, (double)gap);
+    CHECK(hill.worstGap < 0.15f && gap < 0.15f);
+    // Across its width the ground is level with it too (the terrain was levelled), not only along the middle.
+    if (hill.road) {
+        const Spline* sp = hill.road->GetComponent<Spline>();
+        float across = 0.0f;
+        for (float d = 2.0f; d < sp->Length() - 2.0f; d += 3.0f) {
+            const SplineSample smp = sp->SampleAtDistance(d);
+            for (float side : {-2.4f, 2.4f}) {
+                const Vec3 p = smp.position + smp.right * side;
+                float g = 0.0f;
+                if (world::LandHeight(h, p.x, p.z, g)) across = std::max(across, std::fabs(g - smp.position.y));
+            }
+        }
+        std::printf("  road over hills: worst ground step across its width %.3f m\n", (double)across);
+        CHECK(across < 0.3f);
+    }
+    // A path is a thin strip of its own colour.
+    world::RoadOptions po = hr;
+    po.style = "path";
+    po.width = 2.0f;
+    po.points = {Vec3{-60, 0, 60}, Vec3{-20, 0, 70}};
+    world::RoadResult path = world::MakeRoad(h, po);
+    CHECK(path.road && path.road->name == "Path" && path.worstGap < 0.15f && path.road->GetComponent<MeshRenderer>()->color.r > path.road->GetComponent<MeshRenderer>()->color.b);
+    const world::CheckReport clean = world::Check(h);
+    CHECK(clean.Total() == 0);   // roads are ground: nothing to report
+}
+
+/// Every pair of parts of a building that overlap by more than a millimetre (world boxes; for a building that is not turned).
+int OverlappingParts(GameObject* building) {
+    std::vector<Bounds> boxes;
+    for (Transform* k : building->transform->Children()) boxes.push_back(world::ObjectBounds(*k->gameObject));
+    int n = 0;
+    for (std::size_t i = 0; i < boxes.size(); ++i)
+        for (std::size_t j = i + 1; j < boxes.size(); ++j) if (world::OverlapDepth(boxes[i], boxes[j]) > 1e-3f) ++n;
+    return n;
+}
+
+void TestBuildings() {
+    RUN_SUITE("Buildings from parts: the asked footprint and height, the door on the asked side, no part inside another, on the ground");
+    Scene s("Buildings");
+    Floor(s);
+    world::BuildingOptions bo;
+    bo.name = "Inn";
+    bo.width = 8.0f;
+    bo.depth = 6.0f;
+    bo.floors = 2;
+    bo.floorHeight = 3.0f;
+    bo.door = "north";
+    world::BuildingResult b = world::MakeBuilding(s, bo);
+    CHECK(b.building && b.error.empty() && b.parts > 10);
+    if (b.building) {
+        // Hand-worked: walls 2 x 3 = 6 m, a 0.2 m ceiling, a gable 6 x 0.35 = 2.1 m high: 8.3 m in all. The footprint is
+        // 8 x 6; windows lie 5 cm proud of the walls.
+        const Vec3 size = b.box.Size();
+        CHECK(std::fabs(size.x - 8.0f) <= 0.11f && std::fabs(size.z - 6.0f) <= 0.11f && std::fabs(size.y - 8.3f) < 0.02f);
+        CHECK(std::fabs(b.box.Min().y) < 0.01f);   // on the floor's top
+        CHECK(std::fabs(b.doorFacing.z - 1.0f) < 1e-3f && std::fabs(b.door.z - 3.0f) < 0.01f && std::fabs(b.door.x) < 0.01f);
+        GameObject* door = nullptr;
+        for (Transform* k : b.building->transform->Children()) if (k->gameObject->name == "Door") door = k->gameObject;
+        CHECK(door && world::ObjectBounds(*door).center.z > 2.7f && std::fabs(world::ObjectBounds(*door).center.x) < 0.01f && world::ObjectBounds(*door).Min().y < 0.01f);
+        CHECK(OverlappingParts(b.building) == 0);
+        const world::CheckReport rep = world::Check(s);
+        CHECK(rep.checked == 1 && rep.Total() == 0);   // one thing, resting on the ground
+        world::ListFilter mine;
+        mine.under = "Inn";
+        CHECK(world::ListObjects(s, mine).total == (std::size_t)b.parts);
+    }
+    // The door on another side, and turned towards a point.
+    bo.name = "East";
+    bo.door = "east";
+    bo.position = Vec3{-12, 0, -12};
+    bo.roof = "hip";
+    world::BuildingResult e = world::MakeBuilding(s, bo);
+    CHECK(e.building && std::fabs(e.doorFacing.x - 1.0f) < 1e-3f && e.door.x > -12.0f + 2.9f);
+    bo.name = "Facing";
+    bo.door.clear();
+    bo.faceToward = true;
+    bo.toward = Vec3{12, 0, -5};
+    bo.position = Vec3{12, 0, -14};
+    bo.roof = "flat";
+    bo.floors = 1;
+    world::BuildingResult fb = world::MakeBuilding(s, bo);
+    CHECK(fb.building && std::fabs(fb.doorFacing.z - 1.0f) < 1e-3f && std::fabs(fb.box.Size().y - 3.5f) < 0.02f);   // flat roof: 3 + 0.2 + 0.3
+    CHECK(world::Check(s).Total() == 0);
+    // Bad input.
+    world::BuildingOptions bad = bo;
+    bad.floors = 0;
+    CHECK(!world::MakeBuilding(s, bad).building);
+    bad = bo; bad.roof = "dome";
+    CHECK(!world::CheckBuilding(bad).empty() && !world::MakeBuilding(s, bad).building);
+    bad = bo; bad.width = 1000.0f;
+    CHECK(!world::MakeBuilding(s, bad).building);
+    bad = bo; bad.door = "up";
+    CHECK(!world::MakeBuilding(s, bad).building);
+
+    // On a hillside terrain: the ground under it is levelled, so it neither floats nor sinks.
+    Scene h("Hill House");
+    world::TerrainOptions to;
+    to.size = 120.0f;
+    to.resolution = 96;
+    to.shape.generate = "hills";
+    to.shape.height = 14.0f;
+    to.shape.seed = 9;
+    world::MakeTerrain(h, to);
+    world::BuildingOptions hb;
+    hb.position = Vec3{10, 0, -8};
+    hb.width = 10.0f;
+    hb.depth = 7.0f;
+    world::BuildingResult on = world::MakeBuilding(h, hb);
+    CHECK(on.building != nullptr);
+    const world::CheckReport hr = world::Check(h);
+    if (hr.Total()) for (const world::Issue& i : hr.issues) std::printf("  hill house: %s\n", i.message.c_str());
+    CHECK(hr.checked == 1 && hr.Total() == 0);
+}
+
+void TestStreet() {
+    RUN_SUITE("A street: buildings on both sides of a road at a spacing, every door facing it, none on it or inside another; full lots are skipped");
+    Scene s("Street");
+    world::TerrainOptions to;
+    to.size = 160.0f;
+    to.resolution = 80;
+    to.shape.generate = "flat";
+    to.shape.height = 0.0f;
+    world::MakeTerrain(s, to);
+    world::RoadOptions ro;
+    ro.points = {Vec3{-60, 0, 0}, Vec3{60, 0, 0}};
+    ro.width = 6.0f;
+    world::RoadResult road = world::MakeRoad(s, ro);
+    CHECK(road.road != nullptr);
+    world::StreetOptions so;
+    so.road = road.road;
+    so.building.width = 8.0f;
+    so.building.depth = 6.0f;
+    so.spacing = 3.0f;
+    so.setback = 2.0f;
+    so.maxCount = 40;
+    so.building.name = "House";
+    const world::StreetResult st = world::MakeStreet(s, so);
+    // Hand-worked: 120 m of road, lots of 8 + 3 = 11 m, the first in the middle of the first lot: 10 lots a side.
+    CHECK(st.error.empty() && st.buildings.size() == 20 && st.skipped == 0);
+    int facing = 0;
+    for (const world::BuildingResult& b : st.buildings) {
+        const Vec3 c = b.box.center;
+        const Vec3 toRoad = Vec3{0, 0, -c.z} * (1.0f / std::max(1e-3f, std::fabs(c.z)));
+        if (b.doorFacing.x * toRoad.x + b.doorFacing.z * toRoad.z > 0.99f) ++facing;
+        // Door wall 3 + 2 = 5 m from the middle line, the back 6 m further.
+        CHECK(std::fabs(std::fabs(b.door.z) - 5.0f) < 0.05f);
+    }
+    CHECK(facing == 20);
+    const world::CheckReport rep = world::Check(s);
+    if (rep.Total()) for (const world::Issue& i : rep.issues) std::printf("  street: %s\n", i.message.c_str());
+    CHECK(rep.checked == 20 && rep.Total() == 0);
+    // The same street again: every lot is taken now.
+    const world::StreetResult again = world::MakeStreet(s, so);
+    CHECK(again.buildings.empty() && again.skipped == 20);
+    world::StreetOptions bad = so;
+    bad.sides = "middle";
+    CHECK(!world::MakeStreet(s, bad).error.empty());
+    bad = so; bad.road = s.Find("House 1");
+    CHECK(!world::MakeStreet(s, bad).error.empty());
+
+    // A forest planted around it keeps off the road, out of the houses and out of the given square.
+    GameObject* land = nullptr;
+    for (const auto& up : s.Objects()) if (up->GetComponent<Terrain>()) land = up.get();
+    world::ScatterOptions so2;
+    so2.mesh = "Tree";
+    so2.count = 3000;
+    so2.seed = 4;
+    so2.keepOut = {Bounds::FromMinMax(Vec3{-70, -10, 20}, Vec3{-40, 10, 50})};
+    const world::ScatterResult sc = world::Scatter(s, *land, so2);
+    CHECK(sc.layer && sc.planted > 300 && sc.keptOut > 40);
+    int bad2 = 0;
+    if (sc.layer) {
+        const auto* f = sc.layer->GetComponent<Foliage>();
+        CHECK((int)f->instances.size() == sc.total);
+        for (const FoliageInstance& i : f->instances) {
+            const Vec3 p = sc.layer->transform->TransformPoint(i.position);
+            if (std::fabs(p.z) < 4.0f && std::fabs(p.x) <= 60.0f) ++bad2;                       // on the road or its edge
+            if (p.x > -70 && p.x < -40 && p.z > 20 && p.z < 50) ++bad2;                           // in the square
+            for (const world::BuildingResult& b : st.buildings) if (b.box.Contains(Vec3{p.x, b.box.center.y, p.z})) ++bad2;
+        }
+    }
+    std::printf("  forest around the street: %d planted, %d kept out, %d in a place they must not be\n", sc.planted, sc.keptOut, bad2);
+    CHECK(bad2 == 0);
+
+    // Saved and loaded, the street is the same: the scene's text reads back to the same text (the editor's undo and
+    // redo replay the scene as text, so a world that does not read back the same could not be redone), and it checks clean.
+    const std::string text = SceneSerializer::Serialize(s);
+    Scene back("Street Again");
+    std::string err;
+    CHECK(SceneSerializer::Deserialize(back, text, &err));
+    const std::string again2 = SceneSerializer::Serialize(back);
+    if (again2 != text) {
+        std::size_t at = 0;
+        while (at < text.size() && at < again2.size() && text[at] == again2[at]) ++at;
+        const std::size_t from = text.rfind('\n', at) == std::string::npos ? 0 : text.rfind('\n', at) + 1;
+        std::printf("  round trip differs at %zu:\n    saved:  %s\n    loaded: %s\n", at, text.substr(from, 160).c_str(), again2.substr(from, 160).c_str());
+    }
+    CHECK(again2 == text);
+    CHECK(world::Check(back).Total() == 0);
+}
+
+void TestLighting() {
+    RUN_SUITE("The lighting report: no sun, a noon sun, a low sun; how much of a picture is black or blown out");
+    Scene s("Light");
+    world::LightingReport r = world::Lighting(s);
+    CHECK(!r.sun && !r.advice.empty() && r.advice[0].find("no sun") != std::string::npos);
+    GameObject* sun = world::Place(s, {Item("light:directional", "Sun", Vec3{0, 10, 0})}).objects[0];
+    sun->transform->SetEulerAngles(Vec3{90, 0, 0});   // pointing straight down
+    r = world::Lighting(s);
+    CHECK(r.sun == sun && std::fabs(r.sunElevation - 90.0f) < 0.5f && r.sunShadows);
+    bool flat = false;
+    for (const std::string& a : r.advice) flat |= a.find("overhead") != std::string::npos;
+    CHECK(flat);
+    sun->transform->SetEulerAngles(Vec3{6, 30, 0});   // just above the horizon, shining towards +Z turned 30 degrees
+    r = world::Lighting(s);
+    CHECK(std::fabs(r.sunElevation - 6.0f) < 0.5f && std::fabs(r.sunHeading - (-150.0f)) < 1.0f);
+    bool low = false;
+    for (const std::string& a : r.advice) low |= a.find("very low") != std::string::npos;
+    CHECK(low);
+    sun->transform->SetEulerAngles(Vec3{45, 30, 0});
+    s.renderSettings.ambient = 0.25f;
+    r = world::Lighting(s);
+    CHECK(r.advice.empty());   // a good daylight setup: nothing to say
+    // A picture: a quarter black, a quarter white, half grey.
+    std::vector<unsigned char> px(16 * 4, 128);
+    for (int i = 0; i < 4; ++i) for (int c = 0; c < 3; ++c) { px[i * 4 + c] = 0; px[(15 - i) * 4 + c] = 255; }
+    r = world::Lighting(s, px.data(), 4, 4);
+    CHECK(r.hasPicture && std::fabs(r.darkShare - 0.25f) < 1e-4f && std::fabs(r.brightShare - 0.25f) < 1e-4f && r.meanLuma > 0.4f && r.meanLuma < 0.6f);
+    bool blown = false;
+    for (const std::string& a : r.advice) blown |= a.find("blown out") != std::string::npos;
+    CHECK(blown);
+}
+
+void TestVillage() {
+    RUN_SUITE("A small village built only with the engine functions: land, a lake, two roads, a street of houses, a forest kept off them, a sun; the check is clean");
+    Scene s("Village");
+    world::TerrainOptions to;
+    to.size = 240.0f;
+    to.resolution = 160;
+    to.shape.generate = "hills";
+    to.shape.height = 16.0f;
+    to.shape.seed = 11;
+    to.shape.erosion = 20000;
+    to.shape.smooth = 2;
+    to.shape.fit = true;
+    to.shape.low = 0.0f;
+    to.shape.high = 14.0f;
+    GameObject* land = world::MakeTerrain(s, to);
+    world::WaterOptions wo;
+    wo.center = Vec3{0, 2.0f, 0};
+    wo.size = 240.0f;
+    wo.preset = "lake";
+    world::MakeWater(s, wo);
+    world::RoadOptions main;
+    main.name = "High Street";
+    main.points = {Vec3{-90, 0, -20}, Vec3{-30, 0, -5}, Vec3{30, 0, 5}, Vec3{90, 0, 25}};
+    main.width = 7.0f;
+    const world::RoadResult high = world::MakeRoad(s, main);
+    world::RoadOptions lane;
+    lane.name = "Mill Lane";
+    lane.points = {Vec3{0, 0, 0}, Vec3{10, 0, 40}, Vec3{0, 0, 80}};
+    lane.width = 4.0f;
+    const world::RoadResult mill = world::MakeRoad(s, lane);
+    CHECK(land && high.road && mill.road && high.worstGap < 0.15f && mill.worstGap < 0.15f);
+    world::StreetOptions so;
+    so.road = high.road;
+    so.building.name = "Cottage";
+    so.building.width = 9.0f;
+    so.building.depth = 7.0f;
+    so.spacing = 5.0f;
+    so.setback = 3.0f;
+    so.maxCount = 24;
+    so.seed = 2;
+    const world::StreetResult st = world::MakeStreet(s, so);
+    CHECK(st.buildings.size() >= 8);
+    for (const auto& up : s.Objects()) if (up->GetComponent<Terrain>()) land = up.get();
+    world::ScatterOptions trees;
+    trees.mesh = "Pine";
+    trees.count = 4000;
+    trees.seed = 3;
+    trees.maxSlope = 30.0f;
+    world::Scatter(s, *land, trees);
+    trees.mesh = "Tree";
+    trees.seed = 5;
+    trees.count = 2000;
+    world::Scatter(s, *land, trees);
+    GameObject* sun = world::Place(s, {Item("light:directional", "Sun", Vec3{0, 50, 0})}).objects[0];
+    sun->transform->SetEulerAngles(Vec3{48, -35, 0});
+    s.renderSettings.ambient = 0.3f;
+    const world::CheckReport rep = world::Check(s);
+    for (const world::Issue& i : rep.issues) std::printf("  village: %s\n", i.message.c_str());
+    std::printf("  village: %zu houses (%d lots skipped), %zu things checked, %zu problems\n", st.buildings.size(), st.skipped, rep.checked, rep.Total());
+    CHECK(rep.Total() == 0);
+    CHECK(world::Lighting(s).advice.empty());
+    // Pictures for a person to judge, only when asked for, and never into the repository.
+    if (const char* dir = std::getenv("OKAY_SHOT_DIR")) {
+        world::ListFilter all;
+        all.limit = 0;
+        const Bounds box = world::ListObjects(s, all).box;
+        struct Shot { const char* name; float yaw, pitch; Bounds frame; };
+        const Bounds street = Bounds::FromMinMax(Vec3{-60, 0, -40}, Vec3{40, 15, 40});
+        for (const Shot& shot : {Shot{"village_top", 0.0f, 89.0f, box}, Shot{"village_corner", 45.0f, 35.0f, box}, Shot{"village_street_low", 200.0f, 12.0f, street}}) {
+            const world::View v = world::FrameView(shot.frame, shot.yaw, shot.pitch, 60.0f, 16.0f / 9.0f);
+            testing::SceneRenderOptions opt;
+            opt.width = 960;
+            opt.height = 540;
+            opt.supersample = 2;
+            opt.view.use = true;
+            opt.view.eye = v.eye;
+            opt.view.target = v.target;
+            opt.view.farClip = std::max(1000.0f, v.distance * 4.0f);
+            Image img;
+            std::string err;
+            if (!testing::RenderSceneToImage(s, img, opt, &err)) { std::printf("  picture: %s\n", err.c_str()); continue; }
+            const std::string path = std::string(dir) + "/" + shot.name + ".png";
+            CHECK(ImageWrite::WritePNG(path, img.Width(), img.Height(), 4, img.Data()));
+            std::printf("  picture: %s\n", path.c_str());
+        }
+    }
+}
+
 } // namespace
 
 int main() {
@@ -292,5 +790,11 @@ int main() {
     TestGround();
     TestCheckAndFix();
     TestViews();
+    TestLand();
+    TestRoads();
+    TestBuildings();
+    TestStreet();
+    TestLighting();
+    TestVillage();
     TEST_MAIN_RESULT();
 }

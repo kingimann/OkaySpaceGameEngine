@@ -199,6 +199,8 @@ add_library(okay_engine
     src/Scene/Transform.cpp
     src/Scene/Scene.cpp
     src/Scene/WorldBuild.cpp           # World Building: kinds with sizes, the scene read back, ground and box queries, batch placing, the placement check
+    src/Scene/WorldBuildLand.cpp       # World Building: terrain, water, the land's height, roads and paths on the ground
+    src/Scene/WorldBuildStructures.cpp # World Building: buildings from parts, streets along a road, the lighting report
     src/Scene/SceneTemplatesBuilders.cpp
     src/Scene/SceneManager.cpp
     src/Scene/ObjectPool.cpp

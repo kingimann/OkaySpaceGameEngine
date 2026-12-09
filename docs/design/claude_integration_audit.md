@@ -3,7 +3,8 @@
 Internal record. Owner's request of 2026-12-09: find out why Claude builds better maps in Roblox than in OkayEngine,
 improve the existing integration (no second one), give Claude a machine-readable registry of what the engine can do,
 keep every world-building function usable without Claude, and stop the lag and crashes while it works.
-This note has four parts: what exists (A), the registry (B), what stage 1 added (C), and the plan for the rest (D).
+This note has five parts: what exists (A), the registry (B), what stage 1 added (C), what stage 2 added (C2), and the
+plan for the rest (D).
 The system itself is described in `docs/engine/automation.md`; feature map 41.15 (Automation Commands) and 2.14
 (World Building).
 
@@ -45,12 +46,12 @@ transform_set, component_add ..." one step at a time.
 |---|---|---|---|
 | Know all engine and editor functions | Partial: command list and schemas at run time, components and the script API through four separate commands; nothing in one place, nothing checked in | The engine registry: one document, `registry.get`, a checked-in snapshot, and a test that fails when code has something the snapshot lacks | - |
 | Find models, textures, materials, assets | Partial: `object.kinds` gave shape names with no sizes; `asset.list` gives the okay command line's text; no sizes of prefabs or models | Shapes with measured sizes in `object.kinds`, the registry and the system prompt | Prefab, model and texture sizes of the open project; a ready-made material set (the engine ships none) |
-| Terrain, buildings, roads, vegetation | Partial: `terrain.stroke` only (and it cannot create a terrain: `object.create` does not offer terrain or water); a building is a ready-made House / Tower or shapes placed one by one; roads and vegetation only through `component.add` and guessing properties | `world.place` (many things, one step), `world.scatter` (forests on a terrain); the editor's Scatter button calls the same engine function | Create terrain and water; whole-terrain generation (hills, erosion) as commands; roads along a path (Spline + SplineMesh exist); buildings from parts |
+| Terrain, buildings, roads, vegetation | Partial: `terrain.stroke` only (and it cannot create a terrain: `object.create` does not offer terrain or water); a building is a ready-made House / Tower or shapes placed one by one; roads and vegetation only through `component.add` and guessing properties | `world.place` (many things, one step), `world.scatter` (forests on a terrain); the editor's Scatter button calls the same engine function. Stage 2: `world.terrain`, `world.water`, `world.road`, `world.building`, `world.street`, scatter keep-out, `world.build` (a whole plan, one step) | Density maps for plants; the project's own prefab and model sizes (`asset.sizes`) |
 | Sizes, positions, spatial relations | Missing: positions only through `scene.hierarchy deep` (too long), no bounds, no ground height | `world.objects`, `world.bounds`, `world.ground`, `world.distance` | - |
 | See the viewport | Partial: a picture only when asked with `inline: true`, drawn by the test renderer (meshes and light; no sky, water effects, post effects), only from a scene camera, the Scene view or a hand-given eye | The picture comes back by default; `frame` + `side` fit an object or the scene from the top, a corner, the front ... | The Scene view's own renderer as the source (needs the running editor's renderer: Windows, unverified here) |
 | Move the editor camera | Missing | `view.get`, `view.set` | - |
-| Lighting, shadows, environment | Partial: lights are objects (`component.set`), `light.bake`; no access to sky, fog or base light | `scene.environment` (sky colours, fog, base light, sun disc) | A lighting report (is there a sun, how high, how bright, shadows on, how much of the picture is too dark or blown out) |
-| Floating, overlapping, unnatural placement | Missing (`scene.validate` checks links and assets, not placement) | `world.check` and `world.fix`: floating, sunk, overlap, building on a steep slope, under water, no ground, far away | Trees on roads; spacing rules; things blocking doors and paths |
+| Lighting, shadows, environment | Partial: lights are objects (`component.set`), `light.bake`; no access to sky, fog or base light | `scene.environment` (sky colours, fog, base light, sun disc). Stage 2: `world.lighting` (the sun's height, direction, strength and shadows, the base light, how much of a picture is black or blown out, advice) | The report measures the software renderer's picture, not the Scene view's (stage 3) |
+| Floating, overlapping, unnatural placement | Missing (`scene.validate` checks links and assets, not placement) | `world.check` and `world.fix`: floating, sunk, overlap, building on a steep slope, under water, no ground, far away. Stage 2: a tree or building on a road (`on_road`) | Spacing rules; things blocking doors |
 | Improve without a person | Partial: the loop exists, but stops at 40 commands / 200,000 tokens / $1 and asks before every change unless "Auto" is ticked | The prompt tells the build - check - look - fix loop; batch commands make 40 steps go much further | The limits are the owner's cost choice and were left as they are (see A5) |
 
 ### A3. Why the maps come out worse than in Roblox
@@ -81,12 +82,14 @@ units and axes are well known to the model. Ours, ranked by how much each one hu
    built from the registry (`EngineRegistrySummary`) and sent to the assistant and to MCP clients.
 7. **Terrain, roads and vegetation were out of reach in practice.** The engine has them (Terrain with brushes,
    generators and erosion; Spline and SplineMesh for roads and fences; Foliage with scatter) but only `terrain.stroke`
-   was a command, and a terrain could not even be created. Part fixed (`world.scatter`); the rest is stage 2.
+   was a command, and a terrain could not even be created. Fixed: `world.scatter` (stage 1); `world.terrain`,
+   `world.water`, `world.road`, `world.building`, `world.street` (stage 2).
 8. **No sky, fog or base light control.** Fixed: `scene.environment`.
 9. **Scripts exist but are awkward for building.** `script.run` runs OkayScript, Lua or JavaScript with loops and
    maths and reaches every command through `automation_call`, but it asks the person every time unless "Allow scripts
-   without asking" is ticked, and the Okay API has no world-building area (no ground height, bounds or placing).
-   Stage 2 adds the `World` area to `scripts/okay_api.json`.
+   without asking" is ticked, and the Okay API had no world-building area (no ground height, bounds or placing).
+   Fixed in stage 2: the Okay API's `World` area (16 calls).
+   Stage 2 added the `World` area to `scripts/okay_api.json`.
 10. **The limits end a build early.** 40 commands, 200,000 tokens, $1 (lowered by the owner on purpose). Not changed.
 
 ### A4. Lag and crashes
@@ -175,37 +178,60 @@ Engine (no editor, no AI): `okay/Scene/WorldBuild.hpp`, namespace `okay::world`.
 | `ViewAngles`, `FrameView`, `ViewFromEye` | `view.get`, `view.set`; `viewport.screenshot` `frame` / `side` | Where a camera stands to fit a box from a named side; the Scene view camera (`Host::SetEditorView`) |
 | - (`Scene::RenderSettings`) | `scene.environment` | Sky colours, fog, base light, sun disc |
 
-Scripts reach all of them today through `automation_call` inside `script.run`; the Okay API `World` area is stage 2.
+Scripts reach all of them through `automation_call` inside `script.run`, and since stage 2 through the Okay API's `World` area.
 
 Tests: `world_build` (`tests/test_world_build.cpp`: the engine functions on real scenes), `automation`
 (`tests/test_automation.cpp`: the commands on the editor's state with undo counts, the regressions, the agent with a
 fake API), `engine_registry` (the snapshot).
 
+## C2. Stage 2: world-building operations
+
+Engine first again (`okay/Scene/WorldBuild.hpp`; the code is in `WorldBuild.cpp`, `WorldBuildLand.cpp`,
+`WorldBuildStructures.cpp`), then one thin command each (`WorldCommands.cpp`) and one script call each
+(`OkayApi_World.cpp`). Every command checks its numbers (finite, in a stated range, counts capped) and is one undo
+step; `registry.get` lists them all.
+
+| Engine function | Command | Script (`Okay.World.`) | What it does |
+|---|---|---|---|
+| `MakeTerrain`, `ShapeTerrain`, `CheckTerrainShape` | `world.terrain` (make, or reshape with `object`); `object.create` kind `terrain` | `make_terrain` | A terrain of a size and detail, generated from a seed (hills, mountains, plains, plateau, islands, ridges, canyons, flat), then erosion, slumping, smoothing, terraces and a height range; the Terrain class's own whole-map operations |
+| `MakeWater` | `world.water`; `object.create` kind `water` | `make_water` | A water surface from one of Water's presets at a level, size and depth |
+| `LandHeight` | (inside the others) | `ground_height`, `ground_slope`, `has_ground` (GroundAt) | The land's height for building: the highest terrain at the point, else the physics ground |
+| `MakeRoad`, `OnRoad` | `world.road` | `make_road`, `on_road` | A road or path along points: sampled every few metres, the terrain levelled across its width (every grid point near the middle line pulled to the line's height, full across the road, a smoothstep shoulder outside), smoothed along it, a Catmull-Rom Spline through the samples and a SplineMesh sweeping the road profile. One object; ground for the check |
+| `MakeBuilding`, `CheckBuilding` | `world.building` | `make_building` | Walls with a doorway and a door set into it, windows on every floor, a ceiling and a gable, hip or flat roof, under one parent turned so the door faces a side or a point; the terrain under it levelled (on a floor: a plinth down to the lowest corner). The parts touch and never overlap; the parent's trigger box makes it one thing for the check |
+| `MakeStreet` | `world.street` | - | Lots along a road on a regular spacing, both sides or one, every door facing the road, set back from its edge; a lot that is taken, steeper than 20 degrees, off the ground or on a road is skipped |
+| `Scatter` (keep-out added) | `world.scatter` `keepOut`, `avoidRoads`, `avoidBuildings`, `avoidWater` | `scatter` | Plants are taken out again where they landed on a road (plus a metre), in or beside a structure (a metre and a half), under water, or in a given area |
+| `Check` (`on_road` added) | `world.check` | `problem_count`, `problems` | A plant or a building whose trunk or footprint is inside a road's width at the road's height |
+| `Lighting` | `world.lighting` | - | The brightest directional light's height above the horizon, the way it comes from, strength and shadows; other lights; base light, fog, sky; from a 192 x 108 software picture of the scene the share of nearly black (luma below 0.08) and blown-out (above 0.96) pixels; plain advice |
+| - | `world.build` | - | Up to 40 building commands in one call and ONE undo step (world.*, scene.environment, terrain.*, object.*, transform.*, component.*, material.*, model.*, prefab.instantiate); every step is checked before any runs; a 20 second budget |
+| - | - | `size_of`, `center_of`, `gap_between`, `place`, `rest_on_ground` | Stage 1's functions for scripts |
+
+Also: the system prompt and MCP instructions (`EngineRegistrySummary`) name the new commands; a road made by
+`world.road` reads back from a saved scene as the same text and draws at once (`SceneSerializerParse.cpp` builds a
+SplineMesh whose curve is on its own object when it is read; before, the saved placeholder was a cube until the next
+rebuild, and the editor could not redo an undo step over a scene with a road).
+
+Tests: `world_build` (land heights against hand-worked values, the same seed gives the same land; roads on a floor
+and over hills, measured against the ground every half metre and across their width; two roads meeting; the check's
+`on_road`; buildings: footprint and height against hand-worked sizes, door side, no part inside another, on a
+hillside; a street of 20 with every door facing the road and a clean check; a forest kept off the street; the street
+saved and loaded reads back the same; the lighting report for no sun, a noon sun, a low sun and a test picture),
+`automation` (the commands with undo counts, bad input refused, a whole plan in one `world.build` undone and redone
+in one step), `okay_api` (the World area from an OkayScript script; every entry bound in OkayScript, the typed
+language and visual scripts), `engine_registry` (the snapshot).
+
+What stage 2 did not do (left in the plan): density maps for plants; `asset.sizes` (the project's prefab and model
+sizes); the Scene view's own picture (stage 3: `viewport.screenshot` and `world.lighting` still draw with the software
+renderer); the MCP `build_level` prompt still names the stage 1 commands (it has an OkayScript port that would have to
+change with it; the instructions sent with every MCP session do name the new ones).
+
 ## D. Plan
 
 In dependency order. Each stage: what exists, the gap, how it is tested.
 
-**Stage 2 - world-building operations.**
-- *Scripts.* Exists: the Okay API (`scripts/okay_api.json`, 348 entries, no world area). Gap: a `World` area
-  (ground height, slope, box size, gap between two objects, place, rest on ground, scatter, problems) calling
-  `okay::world`. Test: `okay_api` (every entry bound in OkayScript, the typed language and visual scripts), the
-  visual script coverage graph, the wiki page.
-- *Terrain.* Exists: `Terrain` (Generate, Hills, Erode, ThermalErode, Terrace, Normalize, brushes, paint layers),
-  `terrain.stroke`. Gap: `world.terrain` to create one (size, resolution) and run the whole-map operations with a
-  seed; water creation; `object.create` offering terrain and water. Test: heights before and after against
-  hand-worked values; undo; `world.ground` on the result.
-- *Roads and paths.* Exists: `Spline`, `SplineMesh` (sweeps a road profile), `SplineInstancer` (fences, lamps at a
-  spacing), the editor's snap-to-ground for spline points (`editor/SplineTools.cpp`). Gap: an engine function
-  "road along these points" (make the spline, lay it on the ground, flatten the terrain under it, add the mesh), with
-  the editor's snap moved onto `world::GroundAt`; the check learning "a tree stands on a road". Test: the road's mesh
-  follows the ground within a tolerance; no tree within the road's width after `world.check`.
-- *Buildings.* Exists: House, Tower, Windmill, Bridge shapes; primitives; prefabs. Gap: a building from parts
-  (footprint, floors, roof kind, door side, colours) as one engine function that returns one parent object. Test:
-  bounds equal the asked footprint and height; door faces the asked side; nothing overlaps inside the parent.
-- *Vegetation.* Exists: `world.scatter` (stage 1). Gap: keep-out areas (roads, buildings, water) and density maps.
-  Test: no plant inside a keep-out box.
-- *Project assets.* Gap: `asset.sizes` (prefab and model boxes, texture pixels) read once and cached. Test: a prefab
-  of known size.
+**Stage 2 - world-building operations.** Built (C2). Left: density maps for plants (exists: `Foliage` brushes and
+`world.scatter` with keep-out; gap: a painted or generated map that sets how dense each place is; test: plant counts per
+area follow the map); `asset.sizes` (gap: the project's prefab and model boxes and texture pixels, read once and cached;
+test: a prefab of known size); the MCP `build_level` prompt and its OkayScript port naming the stage 2 commands.
 
 **Stage 3 - seeing the real picture.** Exists: `viewport.screenshot` on the software test renderer; the editor's
 renderers can read a frame back (`RenderToPixels` in `editor/main.cpp`). Gap: `Host::CaptureView` implemented by the
@@ -213,10 +239,8 @@ running editor with the Scene view's own renderer (OkayRenderer), at a small siz
 picture stays as the headless fallback. Test: headless, a golden picture of a fixed scene; in the editor on the
 owner's PC (unverified here).
 
-**Stage 4 - lighting evaluation.** Exists: lights as components, `scene.environment`, `light.bake`. Gap:
-`world.lighting`: is there a sun, its height and direction, brightness, shadows on, the base light, and from a
-picture the share of pixels that are too dark or blown out, with plain advice. Test: scenes with no sun, a noon sun
-and a low sun give the expected report.
+**Stage 4 - lighting evaluation.** Built early, with stage 2 (`world.lighting`, C2). Left: measure the Scene view's
+own picture once stage 3 gives one (sky, water and post effects change what is too dark or bright).
 
 **Stage 5 - the loop without a person.** Exists: the agent loop, limits, approval, undo of a run. Gap: a build mode
 that runs build - check - look - fix until `world.check` is clean and a picture budget is used, without asking at

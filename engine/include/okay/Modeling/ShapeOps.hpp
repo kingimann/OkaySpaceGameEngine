@@ -26,6 +26,22 @@ inline const char* ShapeOpLabel(ShapeOp op) {
     }
 }
 
+/// The stable id of each operation: lower case, letters and '_' only. It is the id of the operation's row in the
+/// table of modeling operations (Modeling/ModelOps.hpp), and never changes when a button is renamed. The ids
+/// that were once made from the labels ("shape.subdiv_+_smooth", "shape.fit_1u" ...) still resolve there.
+inline const char* ShapeOpId(ShapeOp op) {
+    switch (op) {
+        case ShapeOp::Subdivide:    return "subdivide";
+        case ShapeOp::SubdivSmooth: return "subdivide_smooth";
+        case ShapeOp::SmoothRound:  return "make_round";
+        case ShapeOp::Weld:         return "weld";
+        case ShapeOp::Recenter:     return "recenter";
+        case ShapeOp::Ground:       return "ground";
+        case ShapeOp::Fit1u:        return "fit_to_size";
+        default:                    return "";
+    }
+}
+
 /// The tooltip of each operation.
 inline const char* ShapeOpTip(ShapeOp op) {
     switch (op) {

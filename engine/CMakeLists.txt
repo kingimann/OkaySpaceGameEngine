@@ -536,6 +536,7 @@ add_library(okay_engine
     src/Modeling/EditTransform.cpp
     src/Modeling/Measure.cpp
     src/Modeling/SelectOps.cpp
+    src/Modeling/ModelOps.cpp
     src/Modeling/ScreenSelect.cpp
     src/Modeling/MeshLibrary.cpp
     src/Modeling/Curve.cpp

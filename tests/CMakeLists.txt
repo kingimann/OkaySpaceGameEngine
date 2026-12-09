@@ -6293,3 +6293,10 @@ endif()
 add_executable(test_mesh_safety test_mesh_safety.cpp)
 target_link_libraries(test_mesh_safety PRIVATE okay::engine)
 add_test(NAME mesh_safety COMMAND test_mesh_safety)
+
+# The one table of modeling operations (okay/Modeling/ModelOps.hpp): every row well formed and run on a cube, exact
+# sizes for push out along a direction, the even-width inset, the circle and grid of copies, hostile input refused
+# with the setting named and the mesh untouched, step lists all or nothing.
+add_executable(test_model_ops test_model_ops.cpp)
+target_link_libraries(test_model_ops PRIVATE okay::engine)
+add_test(NAME model_ops COMMAND test_model_ops)

@@ -213,15 +213,23 @@ int RoundEdges(Mesh& m, const std::vector<std::pair<int, int>>& edges, float wid
     std::string err;
     const int n = BevelEdges(pm, edges, width, &err, std::clamp(segments, 1, 16), 0.5f);
     if (n <= 0) { if (error) *error = err; return 0; }
+    ReplaceWithPoly(m, pm);
+    return n;
+}
+
+void CarryHiddenFaces(Mesh& to, const Mesh& from) {
+    to.hiddenPos = from.hiddenPos; to.hiddenUV = from.hiddenUV; to.hiddenSlot = from.hiddenSlot; to.hiddenPoly = from.hiddenPoly; to.hiddenColor = from.hiddenColor;
+}
+
+void ReplaceWithPoly(Mesh& m, PolyMesh& pm) {
     CompactVerts(pm);
     const bool smooth = m.HasNormals();
     const float ang = m.autoSmoothAngle;
     Mesh out = pm.ToMesh();
     out.name = "";
-    out.hiddenPos = m.hiddenPos; out.hiddenUV = m.hiddenUV; out.hiddenSlot = m.hiddenSlot; out.hiddenPoly = m.hiddenPoly; out.hiddenColor = m.hiddenColor;
+    CarryHiddenFaces(out, m);
     if (smooth) { if (ang > 0) out.ComputeAutoSmoothNormals(ang); else out.ComputeSmoothNormals(); }
     m = std::move(out);
-    return n;
 }
 
 Mesh MakeTable(float width, float depth, float height, float legSize, float topThickness) {

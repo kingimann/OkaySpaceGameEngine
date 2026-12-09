@@ -2,7 +2,7 @@
 
 # Code index: engine-Environment
 
-Back to the [code index](../code_index.md). 5 headers, 51 names.
+Back to the [code index](../code_index.md). 5 headers, 67 names.
 
 ## `engine/include/okay/Environment/WaterShading.hpp`
 
@@ -17,29 +17,45 @@ Back to the [code index](../code_index.md). 5 headers, 51 names.
 - `RippleHeight` function, line 70: ---- small ripples (always there, even on a calm lake) -------------------------------------------------------------
 - `RippleSlope` function, line 81: Slope (dh/dx, dh/dz) of the ripples (central differences of RippleHeight).
 - `Fresnel` function, line 90: ---- light ------------------------------------------------------------------------------------------------------
-- `Transmit` function, line 97: Fraction of the light that survives going 'depth' metres down (Beer-Lambert). 'clarity' is the depth in metres where
-- `DepthColor` function, line 103: Body colour of the water by depth: shallow colour at the shore, deep colour once the light is gone.
-- `Scatter` function, line 110: Light that comes through a thin crest from behind. 'backlight' = dot(view direction, sun direction) (1 = looking
-- `FoamPattern` function, line 117: ---- foam -------------------------------------------------------------------------------------------------------
-- `CrestFoam` function, line 124: Foam from the wave itself: white caps on the high crests and where the surface is steep. 'crest' is height divided
-- `ShoreFoam` function, line 131: Foam where the water meets the ground or an object: a band 'width' metres wide that surges in and out with time.
-- `Ring` struct, line 139: ---- rings from splashes --------------------------------------------------------------------------------------------
-- `RingHeight` function, line 147: How far up (metres) a ring lifts the surface at x/z at water time t. Zero before it starts and after it fades.
-- `RingAlive` function, line 159
-- `UnderwaterFog` struct, line 163: ---- under the surface ------------------------------------------------------------------------------------------
-- `UnderwaterFogFor` function, line 167
-- `Caustics` function, line 175: Light patterns on the bottom: bright thin ridges where two drifting noise fields cross. 0..1 (about 0.2 average).
-- `SeaState` enum, line 184: ---- sea states ---------------------------------------------------------------------------------------------------
-- `SeaParams` struct, line 185
-- `SeaParamsFor` function, line 193
-- `RingGrid` struct, line 207: ---- clipmap grid -------------------------------------------------------------------------------------------------
-- `BuildRingGrid` function, line 217: 'n' cells across each level (rounded up to a multiple of 4, at least 8), 'levels' rings (1..8), finest cell 'c0'.
+- `Absorption` function, line 97: Absorption coefficients per metre (red, green, blue) for a water of 'clarity' metres: green 1 / clarity, red 4 times,
+- `Transmit` function, line 103: Fraction of the light that survives going 'depth' metres down (Beer-Lambert). 'clarity' is the depth in metres where
+- `DepthColor` function, line 109: Body colour of the water by depth: shallow colour at the shore, deep colour once the light is gone.
+- `Scatter` function, line 116: Light that comes through a thin crest from behind. 'backlight' = dot(view direction, sun direction) (1 = looking
+- `FoamPattern` function, line 123: ---- foam -------------------------------------------------------------------------------------------------------
+- `CrestFoam` function, line 130: Foam from the wave itself: white caps on the high crests and where the surface is steep. 'crest' is height divided
+- `ShoreFoam` function, line 137: Foam where the water meets the ground or an object: a band 'width' metres wide that surges in and out with time.
+- `Ring` struct, line 145: ---- rings from splashes --------------------------------------------------------------------------------------------
+- `RingHeight` function, line 153: How far up (metres) a ring lifts the surface at x/z at water time t. Zero before it starts and after it fades.
+- `RingAlive` function, line 165
+- `UnderwaterFog` struct, line 169: ---- under the surface ------------------------------------------------------------------------------------------
+- `UnderwaterFogFor` function, line 173
+- `Caustics` function, line 181: Light patterns on the bottom: bright thin ridges where two drifting noise fields cross. 0..1 (about 0.2 average).
+- `RefractDir` function, line 193: ---- caustics from the wave normals (OkayRenderer's caustics.okayshader runs the same sums) -------------------------
+- `CausticOffset` function, line 203: Where a sun ray through the surface point (x, z) with normal n lands on a flat bottom 'depth' metres down, as an
+- `CausticIntensity` function, line 218: Caustic brightness on a flat bottom 'depth' metres under the point (x, z): sunlight bent by the surface lands spread
+- `SeaState` enum, line 253: ---- sea states ---------------------------------------------------------------------------------------------------
+- `SeaParams` struct, line 254
+- `SeaParamsFor` function, line 262
+- `RingGrid` struct, line 276: ---- clipmap grid -------------------------------------------------------------------------------------------------
+- `BuildRingGrid` function, line 286: 'n' cells across each level (rounded up to a multiple of 4, at least 8), 'levels' rings (1..8), finest cell 'c0'.
 
 ## `engine/include/okay/Environment/WaterWaves.hpp`
 
-- `Params` struct, line 32: The few numbers a person sets. Everything else follows from them and the seed.
-- `Sample` struct, line 49: What the surface does at one place and time.
-- `Field` class, line 55
+- `Params` struct, line 35: The few numbers a person sets. Everything else follows from them and the seed.
+- `Sample` struct, line 52: What the surface does at one place and time.
+- `Field` class, line 58
+- `SpectrumKind` enum, line 202: ---- The ocean from a wave spectrum (the "FFT ocean") -------------------------------------------------------------------
+- `SpectrumParams` struct, line 204
+- `PhillipsSpectrum` function, line 232: Phillips spectrum (variance density, m^4) at wave vector (kx, kz): A exp(-1 / (k L)^2) / k^4 cos^2(angle to the
+- `JonswapAlpha` function, line 242: JONSWAP's alpha and peak angular frequency from the wind and the fetch (Hasselmann et al. 1973's fit).
+- `JonswapPeak` function, line 246
+- `JonswapOmega` function, line 252: JONSWAP frequency spectrum S(w) (m^2 s): alpha g^2 / w^5 exp(-5/4 (wp / w)^4) gamma^r, r = exp(-(w - wp)^2 / (2 s^2
+- `JonswapSpectrum` function, line 262: JONSWAP over the wave-vector plane: S(w) (dw/dk) / k times the spreading D(theta) = (2 / pi) cos^2(theta) downwind
+- `SpectrumAt` function, line 271
+- `Fft` function, line 278: In-place radix-2 FFT of n (a power of two) complex values: sum_j x_j e^(sign 2 pi i j k / n), no scaling.
+- `OceanField` enum, line 298: The fields a cascade gives at each point of its grid (water-local metres, per metre or per second).
+- `OceanCascade` class, line 300
+- `Ocean` class, line 478: The whole sea from a spectrum: cascade 0 on the CPU's grid moves the mesh and floats things (the same Displace / At
 
 ## `engine/include/okay/Environment/Weather.hpp`
 

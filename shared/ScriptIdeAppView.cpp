@@ -272,7 +272,7 @@ void ScriptIdeApp::Impl::drawInsertMenu(Doc* d) {
 void ScriptIdeApp::Impl::drawHelpMenu() {
     if (!UI::BeginMenu("Help")) return;
     if (UI::MenuItem("C# Quick Reference")) refOpen = true;
-    if (cfg.showDocs && UI::MenuItem("Scripting Docs")) cfg.showDocs();
+    if (cfg.showDocs && UI::MenuItem("Scripting Reference")) cfg.showDocs();   // the window's own name (it was "Scripting Docs" here only)
     if (UI::MenuItem("Commands...", "Ctrl+Shift+P")) openPicker(K_Commands);
     UI::EndMenu();
 }

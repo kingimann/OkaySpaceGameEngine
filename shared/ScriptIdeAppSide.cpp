@@ -208,20 +208,24 @@ void ScriptIdeApp::Impl::drawFileOp(float X, float Y, float W, float H) {
     const float opLine = UI::GetTextLineHeight() + (UI::GetFrameHeightWithSpacing() - UI::GetFrameHeight());
     const float opRows = opLine + (del ? px(2.0f) + opLine : px(6.0f) + UI::GetFrameHeightWithSpacing()) + px(6.0f) + UI::GetFrameHeight();
     if (beginDialog(cfg.idPrefix + "_fileop", X, Y, W, H, px(480.0f), std::max(px(del ? 104.0f : 118.0f), std::ceil(px(12.0f) + opRows + px(4.0f))), bx, by)) {
+        // UI round 20: the field and the texts are as wide as the box's inside (they were a fixed 450 px, in a box that gets
+        // narrower with the app: under about 500 px the field ran out of the box)
+        const float inner = okayscriptide::DialogInnerWidth(W, px(480.0f), uiScale);
+        auto fitted = [&](const std::string& text, bool dim) { fittedLine(text, inner, std::string(), dim); };
         UI::SetCursorScreenPos(UI::Vec2(bx, by));
         int done = 0;   // 1 do it, 2 cancel
         if (del) {
             std::error_code ec;
             const bool dir = fs::is_directory(fs::u8path(fileOpPath), ec);
-            UI::TextUnformatted(Fit("Delete " + relativeIn(fileOpPath) + (dir ? " and everything in it?" : "?"), px(450.0f)).c_str());
+            fitted("Delete " + relativeIn(fileOpPath) + (dir ? " and everything in it?" : "?"), false);
             UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + px(2.0f)));
-            UI::TextDisabled("Scripts keep a copy in Local History.");
+            fitted("Scripts keep a copy in Local History.", true);
             UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + px(6.0f)));
             if (UI::Button("Delete##fileop")) done = 1;
         } else {
-            UI::TextUnformatted(kTitle[fileOp]);
+            fitted(kTitle[fileOp], false);
             UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + px(6.0f)));
-            UI::SetNextItemWidth(px(450.0f));
+            UI::SetNextItemWidth(std::max(1.0f, std::min(px(450.0f), inner)));
             if (fileOpFocus) { UI::SetKeyboardFocusHere(); fileOpFocus = false; }
             const bool enter = UI::InputText("##fileopname", fileOpBuf, (int)sizeof fileOpBuf, UI::InputText_EnterReturnsTrue);
             UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + px(6.0f)));
@@ -274,6 +278,10 @@ void ScriptIdeApp::Impl::drawOutlinePage(float X, float Y, float W, float H, boo
         int here = -1;   // the row the caret is in: the last one at or above it
         for (std::size_t i = 0; i < lines.size(); ++i) if (lines[i] <= caretLine) here = (int)i;
         const auto& dl = UI::GetWindowDrawList();
+        // UI round 20: the kind's box and the row's offsets follow the text line's height (okayscriptide::FitOutlineRow; they were
+        // 14 / 14 / 20 / 60 px at every size, so at 150% the letter was bigger than its box and touched the name)
+        const float lineH = UI::GetTextLineHeight();
+        const okayscriptide::OutlineRowFit of = okayscriptide::FitOutlineRow(lineH);
         int pick = -1;
         for (std::size_t i = 0; i < rows.size(); ++i) {
             const std::string& row = rows[i];
@@ -282,15 +290,18 @@ void ScriptIdeApp::Impl::drawOutlinePage(float X, float Y, float W, float H, boo
             const std::string name = row.substr(member ? 4 : 2, row.rfind("  :") - (member ? 4 : 2));
             if (UI::Selectable(("##outl" + std::to_string(i)).c_str(), (int)i == here) && !modal) pick = (int)i;
             const UI::Rect ir = UI::GetItemRect();
-            const float x0 = ir.x + 4 + (member ? 14.0f : 0.0f), cy = ir.y + ir.h * 0.5f;
+            const float x0 = ir.x + of.pad + (member ? of.memberIndent : 0.0f), cy = ir.y + ir.h * 0.5f, half = of.box * 0.5f;
             // the kind: a small coloured letter in a box (f function, C class or table, E enum, v field or variable)
             const UI::Color32 kc = kind == 'f' ? Rgb(220, 180, 100) : kind == 'C' ? Rgb(120, 180, 230) : kind == 'E' ? Rgb(180, 150, 230) : Rgb(130, 200, 150);
-            dl->AddRect(UI::Vec2(x0, cy - 7), UI::Vec2(x0 + 14, cy + 7), kc, 3.0f, 1.0f);
+            dl->AddRect(UI::Vec2(x0, cy - half), UI::Vec2(x0 + of.box, cy + half), kc, std::round(of.box * 3.0f / 14.0f), 1.0f);
             const char kt[2] = {kind == 'C' ? 'C' : kind == 'E' ? 'E' : kind == 'f' ? 'f' : 'v', 0};
-            dl->AddText(UI::Vec2(x0 + 7 - UI::CalcTextWidth(kt) * 0.5f, cy - UI::GetTextLineHeight() * 0.5f), kc, kt);
-            dl->AddText(UI::Vec2(x0 + 20, cy - UI::GetTextLineHeight() * 0.5f), kText, Fit(name, ir.w - (x0 - ir.x) - 60).c_str());
+            dl->AddText(UI::Vec2(x0 + half - UI::CalcTextWidth(kt) * 0.5f, cy - lineH * 0.5f), kc, kt);
             const std::string ln = std::to_string(lines[i]);
-            dl->AddText(UI::Vec2(ir.x + ir.w - 8 - UI::CalcTextWidth(ln.c_str()), cy - UI::GetTextLineHeight() * 0.5f), kDim, ln.c_str());
+            const float lnW = UI::CalcTextWidth(ln.c_str());
+            const std::string shown = Fit(name, okayscriptide::OutlineNameRoom(of, ir.w, x0 + of.nameX - ir.x, lnW));
+            dl->AddText(UI::Vec2(x0 + of.nameX, cy - lineH * 0.5f), kText, shown.c_str());
+            dl->AddText(UI::Vec2(ir.x + ir.w - of.numberPad - lnW, cy - lineH * 0.5f), kDim, ln.c_str());
+            if (shown != name && UI::IsItemHovered()) UI::SetTooltip("%s, line %d", TipLines(name).c_str(), lines[i]);
         }
         if (pick >= 0 && d) { notePlace(); d->gotoLine = lines[(std::size_t)pick]; outlineSel = pick; }
     }
@@ -298,6 +309,35 @@ void ScriptIdeApp::Impl::drawOutlinePage(float X, float Y, float W, float H, boo
 }
 
 // ---- Problems and Search: the panels' lists, drawn in the sidebar too --------------------------------------------------------------
+
+// UI round 20: one row for the Problems list, Find results and Uses (okayscriptide::FitListRow). The rows were one long line,
+// "warning line 12: message" or "path:line   code": in the sidebar the first words took the room and the message, the part that
+// matters, was cut with no tooltip, and errors and warnings looked the same. Now: a mark in the error or warning colour, the
+// message (or the line of code) first and fitted, where it is dim at the right, and all of it in a tooltip.
+bool ScriptIdeApp::Impl::drawListRow(const std::string& id, const okayscriptide::ListRowWords& w, bool selected) {
+    const bool clicked = UI::Selectable(id.c_str(), selected);
+    const UI::Rect ir = UI::GetItemRect();
+    const auto& dl = UI::GetWindowDrawList();
+    const float lineH = UI::GetTextLineHeight(), ty = ir.y + (ir.h - lineH) * 0.5f;
+    const okayscriptide::ListRowFit f = okayscriptide::FitListRow(ir.w, lineH, w.mark != okayscriptide::ListMark_None, UI::CalcTextWidth(w.main.c_str()),
+                                                                 UI::CalcTextWidth(w.right.c_str()), UI::CalcTextWidth(w.rightShort.c_str()), uiScale);
+    if (f.markR > 0.0f)
+        dl->AddCircleFilled(UI::Vec2(ir.x + f.markX, ir.y + ir.h * 0.5f), f.markR,
+                            w.mark == okayscriptide::ListMark_Error ? kError : kWarn);
+    dl->AddText(UI::Vec2(ir.x + f.mainX, ty), kText, Fit(w.main, f.mainW).c_str());
+    if (f.right) dl->AddText(UI::Vec2(ir.x + f.rightX, ty), kDim, (f.right == 2 ? w.right : w.rightShort).c_str());
+    if (!w.tip.empty() && UI::IsItemHovered()) UI::SetTooltip("%s", w.tip.c_str());
+    return clicked;
+}
+// In a narrow list (the sidebar) a row has no room for "Player.okay:12" beside its text, and a line number alone does not say
+// which file: the file's name stands once, dim, above its rows (okayscriptide::ListGroupsByFile); its path is its tooltip.
+void ScriptIdeApp::Impl::drawListFile(const std::string& file, std::string& last) {
+    if (file == last) return;
+    last = file;
+    const UI::Vec2 at = UI::GetCursorScreenPos();
+    UI::SetCursorScreenPos(UI::Vec2(at.x + px(6.0f), at.y));
+    fittedLine(okayscriptide::ListRowFileName(file), UI::GetContentRegionAvail().x - px(8.0f), file, true);
+}
 
 void ScriptIdeApp::Impl::drawProblemsList(const std::string& id, float X, float W, float bottom, bool modal) {
     const Doc* d = activeDoc();
@@ -308,20 +348,22 @@ void ScriptIdeApp::Impl::drawProblemsList(const std::string& id, float X, float 
         if (d)
             for (std::size_t i = 0; i < d->problems.size(); ++i) {
                 const Diagnostic& p = d->problems[i];
-                const std::string label = std::string(p.severity == 0 ? "error   " : "warning ") + "line " + std::to_string(p.line) + ": " +
-                                          p.message + "##pr" + std::to_string(i);
-                if (UI::Selectable(label.c_str(), false) && !modal) go = std::max(1, p.line);
+                if (drawListRow("##pr" + std::to_string(i), okayscriptide::MakeProblemRow(p.severity, p.line, p.message)) && !modal) go = std::max(1, p.line);
             }
         if (go > 0 && activeDoc()) activeDoc()->gotoLine = go;
         // Check All Scripts: every other file's problems below the shown one's
-        std::string goFile;
+        std::string goFile, lastFile;
         int goLine = 0, row = 0;
+        const bool byFile = okayscriptide::ListGroupsByFile(UI::GetContentRegionAvail().x, uiScale);   // the sidebar
         for (const auto& kv : projectProblems) {
             if (d && (kv.first == d->path || kv.first == d->key)) continue;
             for (const Diagnostic& p : kv.second) {
-                const std::string label = relative(kv.first) + ":" + std::to_string(p.line) + "  " +
-                                          (p.severity == 0 ? "error: " : "warning: ") + p.message + "##pp" + std::to_string(row++);
-                if (UI::Selectable(label.c_str(), false) && !modal) { goFile = kv.first; goLine = std::max(1, p.line); }
+                okayscriptide::ListRowWords words = okayscriptide::MakeProblemRow(p.severity, p.line, p.message, relative(kv.first));
+                if (byFile) { drawListFile(relative(kv.first), lastFile); words.right = words.rightShort; }
+                if (drawListRow("##pp" + std::to_string(row++), words) && !modal) {
+                    goFile = kv.first;
+                    goLine = std::max(1, p.line);
+                }
             }
         }
         if (!goFile.empty()) jumpTo(goFile, goLine);
@@ -332,14 +374,18 @@ void ScriptIdeApp::Impl::drawProblemsList(const std::string& id, float X, float 
 void ScriptIdeApp::Impl::drawFindResults(const std::string& id, float X, float W, float bottom, bool modal) {
     UI::SetCursorScreenPos(UI::Vec2(X + 4, UI::GetCursorScreenPos().y + 2));
     if (UI::BeginChild(id.c_str(), W - 8, std::max(20.0f, bottom - UI::GetCursorScreenPos().y - 4), false)) {
-        if (!findError.empty()) UI::TextColored(232, 102, 92, ("Bad pattern: " + findError).c_str());
+        if (!findError.empty()) {
+            const std::string bad = "Bad pattern: " + findError, shown = Fit(bad, UI::GetContentRegionAvail().x);
+            UI::TextColored(232, 102, 92, shown.c_str());
+            if (shown != bad && UI::IsItemHovered()) UI::SetTooltip("%s", TipLines(bad).c_str());
+        }
+        const bool byFile = okayscriptide::ListGroupsByFile(UI::GetContentRegionAvail().x, uiScale);   // the sidebar's Search page
+        std::string lastFile;
         for (std::size_t i = 0; i < findResults.size(); ++i) {
             const FileMatch& r = findResults[i];
-            std::string lineText = r.lineText;
-            const std::size_t a = lineText.find_first_not_of(" \t");
-            lineText = a == std::string::npos ? std::string() : lineText.substr(a);
-            const std::string label = relative(r.file) + ":" + std::to_string(r.match.line) + "   " + lineText + "##fr" + std::to_string(i);
-            if (UI::Selectable(label.c_str(), false) && !modal) {
+            okayscriptide::ListRowWords words = okayscriptide::MakePlaceRow(relative(r.file), r.match.line, r.lineText);
+            if (byFile) { drawListFile(relative(r.file), lastFile); words.right = words.rightShort; }
+            if (drawListRow("##fr" + std::to_string(i), words) && !modal) {
                 const std::string f = r.file;
                 const int ln = r.match.line;
                 openFile(f, ln);
@@ -365,12 +411,31 @@ void ScriptIdeApp::Impl::drawSearchPage(float X, float Y, float W, float H, bool
         for (int i = 0; i < 3; ++i)
             drawFindOption(i, "sf", findOpt, fit.shortWords, X + 8 + fit.flow.x[(std::size_t)i], top + lineStep * (float)fit.flow.line[(std::size_t)i]);
     }
-    UI::SetCursorScreenPos(UI::Vec2(X + 8, UI::GetCursorScreenPos().y + 2));
-    if ((UI::SmallButton("Search##sf") || enter) && !modal) findInFiles(findBuf, findOpt);
-    UI::SameLine();
-    if (UI::SmallButton("Replace...##sf") && !modal) { panel = P_Find; }
-    UI::SameLine();
-    UI::TextDisabled((std::to_string(findResults.size()) + " found").c_str());
+    {   // UI round 20: Search, Replace... and the count wrap (in the sidebar at its narrowest "Replace..." was cut at the page's
+        // edge and the count was not shown). While they fit on one line they are drawn as before; when they do not, the count
+        // stays beside Search and Replace... goes under them (okayscriptide::FitFlow).
+        const std::string count = std::to_string(findResults.size()) + " found";
+        const float wSearch = smallButtonW("Search##sf"), wReplace = smallButtonW("Replace...##sf"), wCount = UI::CalcTextWidth(count.c_str());
+        const float room = W - 16, gap = px(8.0f), top = UI::GetCursorScreenPos().y + 2;
+        const char* replaceTip = "Open Find in Files at the bottom,\nwhere the found text can be replaced in every file";
+        UI::SetCursorScreenPos(UI::Vec2(X + 8, top));
+        if ((UI::SmallButton("Search##sf") || enter) && !modal) findInFiles(findBuf, findOpt);
+        if (wSearch + gap + wReplace + gap + wCount <= room + 0.5f) {
+            UI::SameLine();
+            if (UI::SmallButton("Replace...##sf") && !modal) { panel = P_Find; }
+            if (UI::IsItemHovered()) UI::SetTooltip("%s", replaceTip);
+            UI::SameLine();
+            UI::TextDisabled(count.c_str());
+        } else {
+            const float buttonH = UI::GetItemRect().h, step = buttonH + px(4.0f);
+            const okayscriptide::FlowFit flow = okayscriptide::FitFlow({wSearch, wCount, wReplace}, gap, 0.0f, room);
+            UI::SetCursorScreenPos(UI::Vec2(X + 8 + flow.x[1], top + step * (float)flow.line[1] + std::floor((buttonH - UI::GetTextLineHeight()) * 0.5f)));
+            UI::TextDisabled(count.c_str());
+            UI::SetCursorScreenPos(UI::Vec2(X + 8 + flow.x[2], top + step * (float)flow.line[2]));
+            if (UI::SmallButton("Replace...##sf") && !modal) { panel = P_Find; }
+            if (UI::IsItemHovered()) UI::SetTooltip("%s", replaceTip);
+        }
+    }
     drawFindResults(cfg.idPrefix + "_sidefind", X, W, Y + H, modal);
 }
 

@@ -153,11 +153,28 @@ void DrawScriptDocs() {
     ImGui::TextWrapped("OkaySpace scripts are written in OkayScript. Attach a Script component, "
         "then edit it in the Script Editor. A script's fields and functions ARE the component: "
         "no class or base type is needed. The engine calls these by name:");
+    // UI round 20 (audit item 93): the names come from the engine's API table (ScriptReferenceHooks), as a table of two columns
+    // with wrapped text. The lines here named Awake(), Update(), FixedUpdate() and Time.deltaTime, which are not part of the API
+    // and give an error when typed, and were lined up with spaces, which does not line up in this font.
     ImGui::Indent();
-    ImGui::TextDisabled("Awake() / OnEnable() / Start()   once, in that order, when the scene starts");
-    ImGui::TextDisabled("Update()                         every frame (Time.deltaTime = seconds since the last)");
-    ImGui::TextDisabled("FixedUpdate()                    50 times a second, however fast the game draws");
-    ImGui::TextDisabled("OnDisable() / OnDestroy()        when the object is destroyed");
+    if (ImGui::BeginTable("##scripthooks", 2, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_NoSavedSettings)) {
+        float nameW = 0.0f;
+        for (const ScriptReferenceRow& r : ScriptReferenceHooks()) nameW = std::max(nameW, ImGui::CalcTextSize(r.name.c_str()).x);
+        ImGui::TableSetupColumn("name", ImGuiTableColumnFlags_WidthFixed, nameW + UiPx(16.0f));
+        ImGui::TableSetupColumn("when", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+        for (const ScriptReferenceRow& r : ScriptReferenceHooks()) {
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.80f, 0.90f, 0.74f, 1.0f));   // the colour of a signature below
+            ImGui::TextUnformatted(r.name.c_str());
+            ImGui::PopStyleColor();
+            ImGui::TableNextColumn();
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.66f, 0.69f, 0.75f, 1.0f));   // and of its description
+            ImGui::TextWrapped("%s", r.when.c_str());
+            ImGui::PopStyleColor();
+        }
+        ImGui::EndTable();
+    }
     ImGui::Unindent();
 
     // Live filter so a long, complete reference stays searchable.

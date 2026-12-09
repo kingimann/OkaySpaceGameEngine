@@ -584,4 +584,183 @@ inline std::string TipLines(const std::string& text, std::size_t perLine = 90) {
     return out;
 }
 
+// ---- UI round 20 (the owner's "fix the UI for my visual script and script editor", group 3) --------------------------------------
+// The Script Editor's sidebar pages and dialog boxes: the rows of the Problems, Find results and Uses lists, the Outline's sizes,
+// the fields of New Script / New Program / New Module and the file boxes, and the hints of the empty code area.
+
+/// The room a dialog box's rows have: the box okayuiapp::BeginDialog draws for a wanted width `bw` in an app `W` wide
+/// (FitDialogBox: never wider than the app less 20 px), less its padding on both sides.
+inline float DialogInnerWidth(float W, float bw, float scale) {
+    const DialogBox b = FitDialogBox(0.0f, 0.0f, W, 0.0f, bw, 0.0f, scale);
+    return std::max(0.0f, b.w - b.padX * 2.0f);
+}
+/// A field's width in a row `inner` wide when its label stands after it (`labelW`: the widest label of the box's fields, so they
+/// line up; `gap`: the room between a field and its label): the `want` it always had while the label still fits after it, narrower
+/// in a narrow box, and never under 1 (OkayUI reads a width of 0 as "to the right edge").
+inline float LabelledFieldWidth(float inner, float labelW, float gap, float want) {
+    auto ok = [](float v) { return std::isfinite(v) && v > 0.0f ? v : 0.0f; };
+    inner = ok(inner); labelW = ok(labelW); gap = ok(gap); want = ok(want);
+    return std::max(1.0f, std::min(want, inner - gap - labelW));
+}
+
+/// A line of hints written as pairs four spaces apart ("Go to File: Ctrl+Shift+N    Find in Files: Ctrl+Shift+F"), for a room
+/// `room` wide: the line itself while it fits, otherwise one pair per line. `measure(text)` gives a text's width.
+template <class Measure>
+std::vector<std::string> SplitHintLine(const std::string& line, float room, Measure&& measure) {
+    std::vector<std::string> out;
+    if (!(measure(line) > room)) { out.push_back(line); return out; }
+    std::size_t from = 0;
+    while (from <= line.size()) {
+        const std::size_t cut = line.find("    ", from);
+        const std::string part = line.substr(from, cut == std::string::npos ? std::string::npos : cut - from);
+        if (!part.empty()) out.push_back(part);
+        if (cut == std::string::npos) break;
+        from = line.find_first_not_of(' ', cut);
+        if (from == std::string::npos) break;
+    }
+    if (out.empty()) out.push_back(line);
+    return out;
+}
+
+/// One row of a list that names a place (the Problems list, Find results, Uses): a small mark at the left (`mark`: the row has
+/// one), then the main text, which is what the person reads (the message, the line of code), and at the right, dim, where it is
+/// (`rightW`: "Player.okay:12"; `shortW`: the line number alone, "12"). `rowW` and `lineH` are the row's width and the text
+/// line's height. The main text gets the room that is left and is cut there; the place is shown whole while the main text keeps
+/// at least 60% of the row or fits beside it; otherwise only the line number is shown; in a row too narrow even for that, nothing
+/// (the tooltip has all of it). Every x is from the row's left.
+struct ListRowFit {
+    float markX = 0.0f, markR = 0.0f;   // the mark's middle and its radius (0: no mark)
+    float mainX = 0.0f, mainW = 0.0f;   // where the main text starts and the room it has
+    float rightX = 0.0f;                // where the place starts
+    int right = 0;                      // 2: the whole place, 1: the line number alone, 0: none
+};
+inline ListRowFit FitListRow(float rowW, float lineH, bool mark, float mainTextW, float rightW, float shortW, float scale) {
+    if (!(scale > 0.0f) || !std::isfinite(scale)) scale = 1.0f;
+    auto ok = [](float v) { return std::isfinite(v) && v > 0.0f ? v : 0.0f; };
+    rowW = ok(rowW); lineH = ok(lineH); mainTextW = ok(mainTextW); rightW = ok(rightW); shortW = std::min(ok(shortW), rightW);
+    const float pad = IdePx(6.0f, scale), gap = IdePx(10.0f, scale), endPad = IdePx(8.0f, scale);
+    ListRowFit r;
+    r.mainX = pad;
+    if (mark) {
+        r.markR = std::max(2.0f, std::round(lineH * 0.2f));
+        r.markX = pad + r.markR;
+        r.mainX = pad + r.markR * 2.0f + IdePx(6.0f, scale);
+    }
+    const float room = std::max(0.0f, rowW - r.mainX - endPad);   // for the main text, the gap and the place
+    auto leftFor = [&](float w) { return room - gap - w; };
+    if (rightW > 0.0f && (leftFor(rightW) + 0.5f >= mainTextW || leftFor(rightW) >= rowW * 0.6f)) r.right = 2;
+    else if (shortW > 0.0f && (leftFor(shortW) + 0.5f >= mainTextW || leftFor(shortW) >= rowW * 0.4f)) r.right = 1;
+    const float shown = r.right == 2 ? rightW : r.right == 1 ? shortW : 0.0f;
+    r.mainW = r.right ? std::max(0.0f, leftFor(shown)) : room;
+    r.rightX = rowW - endPad - shown;
+    return r;
+}
+
+/// The words of one row of those lists (FitListRow draws them). `main` comes first, `right` is the place in full and `rightShort`
+/// its line number alone; `tip` is all of it for the tooltip (TipLines: a tooltip does not wrap by itself); `mark` is ListMark_*.
+enum ListMark { ListMark_None = 0, ListMark_Error = 1, ListMark_Warning = 2 };
+struct ListRowWords { std::string main, right, rightShort, tip; int mark = ListMark_None; };
+/// The file's name without its folders ("Assets/Scripts/Player.okay" gives "Player.okay").
+inline std::string ListRowFileName(const std::string& file) {
+    const std::size_t slash = file.find_last_of("/\\");
+    return slash == std::string::npos ? file : file.substr(slash + 1);
+}
+/// A problem: `severity` 0 is an error and anything else a warning (the list always called a note a warning, and the status line
+/// counts it as one); `line` 1-based; `file` is the file's path in the project when the problem is
+/// in another file than the shown one ("" for the shown file). The message comes first; "error" and "warning" are the mark's
+/// colour and the tooltip's first word instead of words that took the row's room.
+inline ListRowWords MakeProblemRow(int severity, int line, const std::string& message, const std::string& file = std::string()) {
+    ListRowWords w;
+    w.mark = severity == 0 ? ListMark_Error : ListMark_Warning;
+    w.main = message;
+    w.rightShort = std::to_string(line);
+    w.right = file.empty() ? w.rightShort : ListRowFileName(file) + ":" + w.rightShort;
+    const char* word = w.mark == ListMark_Error ? "Error" : "Warning";
+    w.tip = TipLines(std::string(word) + (file.empty() ? " on line " + w.rightShort : " in " + file + ", line " + w.rightShort) + ":\n" + message);
+    return w;
+}
+/// A place found by Find in Files or Uses: the line's text without the spaces it starts with comes first, the file and line after.
+inline ListRowWords MakePlaceRow(const std::string& file, int line, const std::string& lineText) {
+    ListRowWords w;
+    const std::size_t a = lineText.find_first_not_of(" \t");
+    w.main = a == std::string::npos ? std::string() : lineText.substr(a);
+    w.rightShort = std::to_string(line);
+    w.right = ListRowFileName(file) + ":" + w.rightShort;
+    w.tip = TipLines(file + ", line " + w.rightShort + (w.main.empty() ? std::string() : "\n" + w.main));
+    return w;
+}
+
+/// Whether a list of places in several files (Find results, Uses, other files' problems) names each file once, on a dim line
+/// above its rows, instead of at the right of every row: when the list is too narrow for "Player.okay:12" beside the row's text
+/// (under 320 px at 100%: the sidebar). Its rows then show their line number alone.
+inline bool ListGroupsByFile(float listW, float scale) {
+    if (!(scale > 0.0f) || !std::isfinite(scale)) scale = 1.0f;
+    return std::isfinite(listW) && listW < IdePx(320.0f, scale);
+}
+
+/// A Local History row in a list `room` wide: `time` is "2025-11-24 16:31:02" and `label` what the copy is ("saved"). All of it
+/// while it fits; else without the year and the seconds ("11-24 16:31  saved"); else that time alone. `measure(text)` gives a
+/// text's width. (The row was cut from the right, so in a narrow list the hour was the part that was lost.)
+template <class Measure>
+std::string HistoryRowText(const std::string& time, const std::string& label, float room, Measure&& measure) {
+    const std::string whole = label.empty() ? time : time + "  " + label;
+    if (!(measure(whole) > room) || time.size() < 16) return whole;
+    const std::string brief = time.substr(5, 11);   // "11-24 16:31"
+    const std::string both = label.empty() ? brief : brief + "  " + label;
+    return !(measure(both) > room) ? both : brief;
+}
+
+/// The Outline page's row sizes from the text line's height `lineH` (they were 14 / 14 / 20 / 8 px at every size, so at 150% the
+/// kind's letter was bigger than its box and touched the name). At a line of 18 to 19 px they are those numbers exactly.
+struct OutlineRowFit {
+    float box = 14.0f;         // the kind letter's box (a square)
+    float pad = 4.0f;          // before the box
+    float memberIndent = 14.0f;   // a member is this far in
+    float nameX = 20.0f;       // the name, from the box's left
+    float numberPad = 8.0f;    // after the line number, and at least this much between the name and it
+};
+inline OutlineRowFit FitOutlineRow(float lineH) {
+    OutlineRowFit r;
+    if (!std::isfinite(lineH) || lineH <= 0.0f) return r;
+    r.box = std::max(14.0f, std::round(lineH * 0.75f));
+    r.pad = std::round(r.box * 2.0f / 7.0f);
+    r.memberIndent = r.box;
+    r.nameX = r.box + std::round(r.box * 3.0f / 7.0f);
+    r.numberPad = std::round(r.box * 4.0f / 7.0f);
+    return r;
+}
+/// The room an Outline row's name has: from where it starts (`startX` from the row's left: the pad, a member's indent and
+/// OutlineRowFit::nameX) to the line number (`numberW` wide) at the row's right, with the number's pad on both sides of it.
+inline float OutlineNameRoom(const OutlineRowFit& f, float rowW, float startX, float numberW) {
+    auto ok = [](float v) { return std::isfinite(v) && v > 0.0f ? v : 0.0f; };
+    return std::max(0.0f, ok(rowW) - ok(startX) - ok(numberW) - f.numberPad * 2.0f);
+}
+
+/// The room a name has in a row of the Files tree: the row's width less its own inset (`inset`) and what stands before the name
+/// (`leadW`: the room kept for the chevron), and `after`: how far past the row's end the name may still be drawn (the list keeps
+/// room there for its scroll bar; while it does not scroll that room is free, and a name that fits in it is not cut).
+inline float TreeNameRoom(float rowW, float leadW, float inset, float after) {
+    auto ok = [](float v) { return std::isfinite(v) && v > 0.0f ? v : 0.0f; };
+    return std::max(0.0f, ok(rowW) - ok(leadW) - ok(inset) + ok(after));
+}
+/// A file name cut right after its dot ("Enemy." and "...") reads as four dots: the name's own dot is left out there.
+inline std::string TidyCutName(std::string cut) {
+    if (cut.size() >= 4 && cut.compare(cut.size() - 4, 4, "....") == 0) cut.erase(cut.size() - 1);
+    return cut;
+}
+
+/// An answer that costs a look at the disk ("is there a file with this name?"), asked again only when the question changes (a
+/// dialog asked it twice on every frame it was open). `ask(key)` is called when `key` is not the one answered last; Forget() makes
+/// the next Get ask again (the dialog opened again, or a file was just made).
+struct AskOnce {
+    std::string key;
+    bool known = false, answer = false;
+    template <class Ask>
+    bool Get(const std::string& k, Ask&& ask) {
+        if (!known || k != key) { key = k; answer = ask(k); known = true; }
+        return answer;
+    }
+    void Forget() { known = false; }
+};
+
 } // namespace okayscriptide

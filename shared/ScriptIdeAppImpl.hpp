@@ -24,6 +24,7 @@
 #include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <initializer_list>
 #include <map>
 #include <set>
 #include <sstream>
@@ -76,7 +77,8 @@ inline bool WriteText(const std::string& path, const std::string& text) {
 /// `text` cut to `maxW` pixels of the UI font, with "..." (the shared helper: whole characters only, so a name with an accented or
 /// non-Latin letter never ends in a broken one; a binary search, not one measurement per byte dropped).
 inline std::string Fit(const std::string& text, float maxW) {
-    return okaypanels::HierEllipsize(text, maxW, [](const std::string& t) { return UI::CalcTextWidth(t.c_str()); }, "...", -1.0e30f);
+    // a name cut right after its dot ("Enemy." and "...") would read as four dots: the name's own dot is left out there
+    return okayscriptide::TidyCutName(okaypanels::HierEllipsize(text, maxW, [](const std::string& t) { return UI::CalcTextWidth(t.c_str()); }, "...", -1.0e30f));
 }
 
 using okayscriptide::TipLines;   // a long text broken into lines for a tooltip (ScriptIdeRows.hpp)
@@ -169,6 +171,15 @@ struct ScriptIdeApp::Impl {
         UI::GetWindowDrawList()->AddText(UI::Vec2(x, y), col, shown.c_str());
         if (shown != text && hoverRect(x, y, maxW, UI::GetTextLineHeight())) UI::SetTooltip("%s", TipLines(text).c_str());
     }
+    /// UI round 20: a line of text in the layout, cut to `maxW` with "..."; over a cut line the tooltip is the whole text, and
+    /// `tip` (when given) is shown under the pointer either way (after the whole text when the line was cut).
+    void fittedLine(const std::string& text, float maxW, const std::string& tip = std::string(), bool dim = false) const {
+        const std::string shown = Fit(text, std::max(0.0f, maxW));
+        if (dim) UI::TextDisabled(shown.c_str()); else UI::TextUnformatted(shown.c_str());
+        if (!UI::IsItemHovered() || (shown == text && tip.empty())) return;
+        const std::string all = shown == text ? tip : tip.empty() ? text : text + "\n" + tip;
+        UI::SetTooltip("%s", TipLines(all, 60).c_str());   // lines of 60 letters: it stays inside a narrow window at 150% too
+    }
     // The three find options, drawn by one helper in the find bar, the sidebar's Search page and Find in Files (ScriptIdeAppNav.cpp).
     void findOptionWidths(float longW[3], float shortW[3]) const;
     void drawFindOption(int which, const char* idTail, FindOptions& opt, bool shortWords, float x, float y);
@@ -220,6 +231,11 @@ struct ScriptIdeApp::Impl {
     bool newOpen = false, newFocus = false, newAttach = false;
     char newName[96] = "NewScript";
     int newLang = 0, newTpl = 0;
+    okayscriptide::AskOnce newExists;   // "is the file this box would make there already?", asked from the disk when the name changes
+    bool newFileExists(const std::string& language);                                           // ScriptIdeAppScene.cpp, UI round 20
+    float newFieldWidth(float inner, std::initializer_list<const char*> labels) const;
+    void newPathLine(const std::string& path, bool exists, float inner, float bx);
+    bool newCreateButton(const char* label);
     // "Save changes?" (closing a changed tab, or quitting with changed tabs)
     bool promptOpen = false, promptQuit = false;
     std::string promptKey;
@@ -332,6 +348,7 @@ struct ScriptIdeApp::Impl {
     void drawRunToolbar(float X, float Y, float W, float h, bool modal);
     std::string runAsPreview(const Doc& d) const;
     void drawRunPage(float X, float Y, float W, float H, bool modal);
+    float runPageScrollMax = 0.0f;   // how far the Run page could be scrolled when it was last drawn (0: all of it showed)
     void loadRunBufs();
 
     // ---- compiled OkayScript: the language server (ScriptIdeAppCompiled.cpp) ----
@@ -382,6 +399,11 @@ struct ScriptIdeApp::Impl {
     void drawFindResults(const std::string& id, float X, float W, float bottom, bool modal);
     void drawExamplesPage(float X, float Y, float W, float H, bool modal);
     void drawFileOp(float X, float Y, float W, float H);
+    /// One row of the Problems list, Find results or Uses (ScriptIdeAppSide.cpp): true when it was clicked.
+    bool drawListRow(const std::string& id, const okayscriptide::ListRowWords& w, bool selected = false);
+    /// In a narrow list of places in several files: `file` (its path in the project) on a dim line of its own when it is not the
+    /// file of the row before (`last`); the rows under it show their line number alone.
+    void drawListFile(const std::string& file, std::string& last);
     void treeRowMenu(const TreeRow& r);
     void openFileOp(int op, const std::string& path);
     std::vector<std::string> outlineRows(std::vector<int>* lines);

@@ -482,6 +482,8 @@ void ScriptIdeApp::Impl::drawTree(float X, float Y, float W, float H, bool modal
                 const std::vector<TreeRow> rows = BuildFileTree(listed, folder, treeFilter);
                 const std::string activePath = activeDoc() ? activeDoc()->path : std::string();
                 int hiddenBelow = -1;   // rows deeper than this are inside a closed folder
+                const float treeLeadW = UI::CalcTextWidth("      ");   // the room a row keeps for its chevron before the name
+                const float listRight = X + 4 + (W - 8);                   // the list's right edge (the child begun above)
                 for (const TreeRow& r : rows) {
                     if (hiddenBelow >= 0 && r.depth > hiddenBelow) continue;
                     hiddenBelow = -1;
@@ -489,7 +491,14 @@ void ScriptIdeApp::Impl::drawTree(float X, float Y, float W, float H, bool modal
                     UI::Indent((float)r.depth * sz.treeIndent);
                     // Room for a chevron before the name; folders get the design's chevron (down when open) and every row
                     // faint indent guides under its parents' chevrons.
-                    const std::string label = "      " + r.name + "##" + r.path;
+                    // UI round 20: the name is fitted (a long name ran past the row's highlight and was cut at the page's edge
+                    // with no "..."), and the row's tooltip is the file's or folder's path in the project. While the list does
+                    // not scroll, the name may use the room the list keeps for its scroll bar, up to 2 px before the list's
+                    // edge, so a name that showed whole still does; while it scrolls, it ends with the row (and its 6 px inset).
+                    const float rowW = UI::GetContentRegionAvail().x, rowRight = UI::GetCursorScreenPos().x + rowW;
+                    const float afterRow = UI::GetScrollMaxY() > 0.0f ? 4.0f : listRight - 2.0f - rowRight;
+                    const std::string shownName = Fit(r.name, okayscriptide::TreeNameRoom(rowW, treeLeadW, 6.0f, afterRow));
+                    const std::string label = "      " + shownName + "##" + r.path;
                     const bool placeholder = !r.folder && r.name == "(empty)";
                     UI::BeginDisabled(placeholder);
                     if (UI::Selectable(label.c_str(), (!r.folder && r.path == activePath) || (r.folder && r.path == treeSel)) && !modal) {
@@ -498,6 +507,7 @@ void ScriptIdeApp::Impl::drawTree(float X, float Y, float W, float H, bool modal
                         else openFile(r.path, 0);
                     }
                     UI::EndDisabled();
+                    if (!placeholder && UI::IsItemHovered()) UI::SetTooltip("%s", TipLines(relative(r.path)).c_str());
                     if (!placeholder && !modal) treeRowMenu(r);
                     {
                         const UI::Rect ir = UI::GetItemRect();
@@ -545,10 +555,17 @@ void ScriptIdeApp::Impl::drawCode(float X, float Y, float W, float H, bool modal
         dl->AddRectFilled(UI::Vec2(X, Y), UI::Vec2(X + W, Y + H), kBack);
         Doc* d = activeDoc();
         if (!d) {
+            // UI round 20: a line of two or three shortcuts that does not fit the code area is drawn one shortcut per line
+            // (okayscriptide::SplitHintLine; the longest line is about 420 px at 100% and 630 at 150%, and was cut at the right in
+            // a narrow panel), and a single one that still does not fit is cut with "...".
             float y = Y + std::max(30.0f, H * 0.3f);
+            const float room = std::max(0.0f, W - px(32.0f));
             auto line = [&](const char* t, UI::Color32 c) {
-                dl->AddText(UI::Vec2(X + std::max(16.0f, (W - UI::CalcTextWidth(t)) * 0.5f), y), c, t);
-                y += UI::GetTextLineHeight() + 8;
+                for (const std::string& part : okayscriptide::SplitHintLine(t, room, [](const std::string& x) { return UI::CalcTextWidth(x.c_str()); })) {
+                    const std::string shown = Fit(part, room);
+                    dl->AddText(UI::Vec2(X + std::max(px(16.0f), std::floor((W - UI::CalcTextWidth(shown.c_str())) * 0.5f)), y), c, shown.c_str());
+                    y += UI::GetTextLineHeight() + 8;
+                }
             };
             line(folder.empty() ? "Open a folder: File > Open Folder (Ctrl+O)" : "Pick a script in the tree", kText);
             line("Go to File: Ctrl+Shift+N    Find in Files: Ctrl+Shift+F", kDim);
@@ -673,18 +690,19 @@ void ScriptIdeApp::Impl::drawPanel(float X, float Y, float W, float H, bool moda
             if (UI::Button("Replace in All Files") && !modal) replaceInFiles(findBuf, fifWith, findOpt);
             drawFindResults(pre + "_fiflist", X, W, Y + H, modal);
         } else if (panel == P_Refs) {
-            UI::TextUnformatted(("Uses of " + refsWord + " (" + std::to_string(refs.size()) + ")").c_str());
+            fittedLine("Uses of " + refsWord + " (" + std::to_string(refs.size()) + ")", W - px(16.0f));
             UI::SetCursorScreenPos(UI::Vec2(X + 4, UI::GetCursorScreenPos().y + 2));
             if (UI::BeginChild((pre + "_refslist").c_str(), W - 8, std::max(20.0f, Y + H - UI::GetCursorScreenPos().y - 4), false)) {
                 int pick = -1;
+                const bool byFile = okayscriptide::ListGroupsByFile(UI::GetContentRegionAvail().x, uiScale);   // a narrow panel
+                std::string lastFile;
                 for (std::size_t i = 0; i < refs.size(); ++i) {
                     const FileMatch& r = refs[i];
                     const Doc* t = byKey(r.file);
-                    std::string lineText = r.lineText;
-                    const std::size_t a = lineText.find_first_not_of(" \t");
-                    lineText = a == std::string::npos ? std::string() : lineText.substr(a);
                     const std::string where = t && t->path.empty() ? t->label : relative(r.file);
-                    if (UI::Selectable((where + ":" + std::to_string(r.match.line) + "   " + lineText + "##rf" + std::to_string(i)).c_str(), false) && !modal) pick = (int)i;
+                    okayscriptide::ListRowWords words = okayscriptide::MakePlaceRow(where, r.match.line, r.lineText);
+                    if (byFile) { drawListFile(where, lastFile); words.right = words.rightShort; }
+                    if (drawListRow("##rf" + std::to_string(i), words) && !modal) pick = (int)i;
                 }
                 if (pick >= 0) { const FileMatch r = refs[(std::size_t)pick]; jumpTo(r.file, r.match.line); }
             }
@@ -695,20 +713,27 @@ void ScriptIdeApp::Impl::drawPanel(float X, float Y, float W, float H, bool moda
             drawOutputPanel(X, Y, W, H, modal);
         } else if (panel == P_Problems) {
             const Doc* d = activeDoc();
-            UI::TextUnformatted(d ? ("Problems in " + d->label).c_str() : "Problems");
+            fittedLine(d ? "Problems in " + d->label : std::string("Problems"), W - px(16.0f));
             drawProblemsList(pre + "_problist", X, W, Y + H, modal);
         } else if (panel == P_History) {
             const Doc* d = activeDoc();
-            UI::TextUnformatted(d ? ("Local History of " + d->label + " (a copy on every save and every 5 minutes of edits)").c_str() : "Local History");
+            // UI round 20: a short heading that is fitted (the explanation that stood in it is its tooltip), the list's width at
+            // the UI scale, and the hint under "Restore this copy" on a line of its own, fitted too.
+            fittedLine(d ? "Local History of " + d->label : std::string("Local History"), W - px(16.0f),
+                       "A copy is kept on every save and every 5 minutes of edits. Pick one to compare it or put it back.");
             const float top = UI::GetCursorScreenPos().y + 2;
-            const float listW = std::min(260.0f, W * 0.35f);
+            const float listW = std::min(px(260.0f), W * 0.35f);
             UI::SetCursorScreenPos(UI::Vec2(X + 4, top));
             if (UI::BeginChild((pre + "_histlist").c_str(), listW, std::max(20.0f, Y + H - top - 4), false)) {
                 if (versions.empty()) UI::TextDisabled(folder.empty() ? "Open a folder to keep copies" : "No copies yet: save the file");
                 int pick = -1;
                 for (std::size_t i = 0; i < versions.size(); ++i) {
-                    const std::string label = TimeText(versions[i].time) + "  " + versions[i].label + "##hv" + std::to_string(i);
-                    if (UI::Selectable(label.c_str(), (int)i == versionSel) && !modal) pick = (int)i;
+                    // the hour stays in a narrow list: without the year and the seconds, then without the label (HistoryRowText)
+                    const std::string time = TimeText(versions[i].time), whole = time + "  " + versions[i].label;
+                    const float rowRoom = UI::GetContentRegionAvail().x - px(16.0f);
+                    const std::string shown = Fit(okayscriptide::HistoryRowText(time, versions[i].label, rowRoom, [](const std::string& t) { return UI::CalcTextWidth(t.c_str()); }), rowRoom);
+                    if (UI::Selectable((shown + "##hv" + std::to_string(i)).c_str(), (int)i == versionSel) && !modal) pick = (int)i;
+                    if (shown != whole && UI::IsItemHovered()) UI::SetTooltip("%s", TipLines(whole).c_str());
                 }
                 if (pick >= 0) showVersion(pick);
             }
@@ -717,8 +742,8 @@ void ScriptIdeApp::Impl::drawPanel(float X, float Y, float W, float H, bool moda
             if (UI::BeginChild((pre + "_histdiff").c_str(), W - listW - 20, std::max(20.0f, Y + H - top - 4), false)) {
                 if (versionSel >= 0 && versionSel < (int)versions.size()) {
                     if (UI::Button("Restore this copy") && !modal) restore(versions[(std::size_t)versionSel]);
-                    UI::SameLine();
-                    UI::TextDisabled("lines with - are only in the copy, + only in the tab");
+                    if (UI::IsItemHovered()) UI::SetTooltip("Put this copy's text into the tab.\nCtrl+Z takes it back; the file changes only when you save.");
+                    fittedLine("Lines with - are only in the copy, lines with + only in the tab", UI::GetContentRegionAvail().x, std::string(), true);
                     for (const DiffLine& l : diff) {
                         const std::string t = std::string(1, l.op) + " " + l.text;
                         if (l.op == '-') UI::TextColored(232, 102, 92, t.c_str());

@@ -1700,5 +1700,119 @@ int main() {
         CHECK(okaypanels::HierEllipsize("abcdefghijklmnopqrstuvwxyz", 15.0f, w1) == "abcdefghijkl\xE2\x80\xA6");   // the default "…" is unchanged
         CHECK(okaypanels::HierEllipsize("abcdefghijklmnopqrstuvwxyz", 8.0f, w1).size() == 26);                       // and so is "under 12 px: not cut"
     }
+    {   // UI round 20 (the owner's "fix the UI for my visual script and script editor", group 3): the Script Editor's sidebar pages and
+        // dialog boxes (shared/ScriptIdeRows.hpp)
+        using namespace okayscriptide;
+        // ---- New Script / New Program / New Module: a field and its label stay inside the box ----
+        // the box is 460 px, or the app's width less 20; its padding is 14 px a side; the widest label ("Language") about 66 px
+        for (float scale : {1.0f, 1.5f})
+            for (float appW : {400.0f, 480.0f, 900.0f, 240.0f, 120.0f}) {
+                const float inner = DialogInnerWidth(appW, IdePx(460.0f, scale), scale);
+                CHECK(inner <= std::max(0.0f, appW - IdePx(20.0f, scale) - IdePx(28.0f, scale)) + 0.01f && inner <= IdePx(460.0f, scale) - IdePx(28.0f, scale) + 0.01f);
+                const float labelW = 66.0f * scale, gap = IdePx(8.0f, scale);
+                const float fieldW = LabelledFieldWidth(inner, labelW, gap, IdePx(300.0f, scale));
+                CHECK(fieldW >= 1.0f && fieldW <= IdePx(300.0f, scale));
+                if (inner >= labelW + gap + 1.0f) CHECK(fieldW + gap + labelW <= inner + 0.01f);   // the label ends inside the box
+            }
+        CHECK(DialogInnerWidth(900.0f, 460.0f, 1.0f) == 432.0f && LabelledFieldWidth(432.0f, 66.0f, 8.0f, 300.0f) == 300.0f);   // a wide app: as before
+        CHECK(DialogInnerWidth(400.0f, 460.0f, 1.0f) == 352.0f && LabelledFieldWidth(352.0f, 66.0f, 8.0f, 300.0f) == 278.0f);   // 400 px: narrower, the label whole
+        CHECK(LabelledFieldWidth(0.0f, 66.0f, 8.0f, 300.0f) == 1.0f && LabelledFieldWidth(std::nanf(""), 66.0f, 8.0f, 300.0f) == 1.0f);   // never 0: OkayUI reads 0 as "to the edge"
+        // ---- New File / Rename / Delete: the field was a fixed 450 px in a box that is 430 px in a 450 px app ----
+        CHECK(DialogInnerWidth(450.0f, 480.0f, 1.0f) == 402.0f);
+        CHECK(std::min(450.0f, DialogInnerWidth(450.0f, 480.0f, 1.0f)) <= 430.0f - 28.0f);
+        CHECK(std::min(450.0f, DialogInnerWidth(900.0f, 480.0f, 1.0f)) == 450.0f);   // a wide app: the old 450 px
+        CHECK(DialogInnerWidth(0.0f, 480.0f, 1.0f) == 0.0f && DialogInnerWidth(std::nanf(""), 480.0f, 1.0f) == 0.0f);
+
+        // ---- the empty code area's hints: one shortcut per line when the pair does not fit (7.5 px a letter here) ----
+        auto w75 = [](const std::string& t) { return 7.5f * (float)t.size(); };
+        const std::string pair = "Go to File: Ctrl+Shift+N    Find in Files: Ctrl+Shift+F", three = "Save: Ctrl+S    Close tab: Ctrl+W    Project tree: Alt+1";
+        CHECK(SplitHintLine(pair, 700.0f, w75) == std::vector<std::string>{pair});                    // it fits: one line, as before
+        const std::vector<std::string> split = SplitHintLine(pair, 430.0f - 32.0f, w75);              // a 430 px code area (a 600 px panel)
+        CHECK(split == (std::vector<std::string>{"Go to File: Ctrl+Shift+N", "Find in Files: Ctrl+Shift+F"}));
+        for (const std::string& part : split) CHECK(w75(part) <= 430.0f - 32.0f);
+        CHECK(SplitHintLine(three, 300.0f, w75) == (std::vector<std::string>{"Save: Ctrl+S", "Close tab: Ctrl+W", "Project tree: Alt+1"}));
+        CHECK(SplitHintLine("Pick a script in the tree", 50.0f, w75) == std::vector<std::string>{"Pick a script in the tree"});   // nothing to split at
+        CHECK(SplitHintLine("", 50.0f, w75) == std::vector<std::string>{""} && SplitHintLine("a    ", 1.0f, w75) == std::vector<std::string>{"a"});
+
+        // ---- one row of the Problems list, Find results and Uses ----
+        const ListRowWords err = MakeProblemRow(0, 12, "expected an expression"), warn = MakeProblemRow(1, 7, "the variable 'speed' is never used");
+        CHECK(err.main == "expected an expression" && err.right == "12" && err.rightShort == "12");   // the message is first; the line is at the right
+        CHECK(err.tip == "Error on line 12:\nexpected an expression" && warn.tip == "Warning on line 7:\nthe variable 'speed' is never used");
+        CHECK(err.mark == ListMark_Error && warn.mark == ListMark_Warning && err.mark != warn.mark);   // an error and a warning: different marks (kError, kWarn)
+        CHECK(MakeProblemRow(2, 3, "a note").mark == ListMark_Warning && MakeProblemRow(2, 3, "a note").tip.find("Warning on line 3") == 0);   // as the status line counts it
+        const ListRowWords other = MakeProblemRow(0, 4, "unknown name 'spped'", "Assets/Scripts/Enemy.lua");
+        CHECK(other.main == "unknown name 'spped'" && other.right == "Enemy.lua:4" && other.rightShort == "4");
+        CHECK(other.tip == "Error in Assets/Scripts/Enemy.lua, line 4:\nunknown name 'spped'");        // the whole path is in the tooltip
+        const std::string longMsg(300, 'm');
+        CHECK(MakeProblemRow(1, 1, longMsg).main == longMsg && MakeProblemRow(1, 1, longMsg).tip.find('\n', 20) != std::string::npos);   // the tooltip's lines are broken
+        const ListRowWords found = MakePlaceRow("Assets/Scripts/Player.okay", 31, "\t    var speed = 6");
+        CHECK(found.main == "var speed = 6" && found.right == "Player.okay:31" && found.rightShort == "31" && found.mark == ListMark_None);
+        CHECK(found.tip == "Assets/Scripts/Player.okay, line 31\nvar speed = 6");
+        CHECK(MakePlaceRow("a.lua", 2, "   ").main.empty() && MakePlaceRow("a.lua", 2, "   ").tip == "a.lua, line 2");
+        CHECK(ListRowFileName("C:\\game\\Assets\\x.okay") == "x.okay" && ListRowFileName("x.okay") == "x.okay" && ListRowFileName("") == "");
+        for (float scale : {1.0f, 1.5f})
+            for (float rowW : {136.0f, 162.0f, 226.0f, 400.0f, 884.0f, 60.0f, 20.0f, 0.0f}) {   // the sidebar at its narrowest and widest, the bottom panel
+                const float lineH = 18.0f * scale, mainW = 260.0f * scale, rightW = 96.0f * scale, shortW = 16.0f * scale;
+                for (bool mark : {false, true}) {
+                    const ListRowFit f = FitListRow(rowW, lineH, mark, mainW, rightW, shortW, scale);
+                    const float shown = f.right == 2 ? rightW : f.right == 1 ? shortW : 0.0f;
+                    CHECK(f.mainW >= 0.0f && f.mainX >= 0.0f);
+                    if (mark) { CHECK(f.markR >= 2.0f && f.markX - f.markR >= 0.0f && f.markX + f.markR <= f.mainX); }   // the mark is before the text
+                    else CHECK(f.markR == 0.0f);
+                    if (f.right) {
+                        CHECK(f.mainX + f.mainW <= f.rightX + 0.01f);                     // the message ends before the place
+                        CHECK(f.rightX + shown <= rowW + 0.01f && f.rightX >= f.mainX);   // the place is inside the row
+                    } else if (rowW > 0.0f) CHECK(f.mainX + f.mainW <= std::max(rowW, f.mainX) + 0.01f);
+                }
+            }
+        {
+            const ListRowFit wide = FitListRow(884.0f, 18.0f, true, 260.0f, 96.0f, 16.0f, 1.0f);
+            CHECK(wide.right == 2 && wide.mainW >= 260.0f);                               // the bottom panel: nothing is cut
+            const ListRowFit side = FitListRow(162.0f, 18.0f, true, 260.0f, 96.0f, 16.0f, 1.0f);
+            CHECK(side.right == 1 && side.mainW >= 100.0f);                               // the sidebar: the message keeps the row, the line number alone at the right
+            const ListRowFit sideOld = FitListRow(162.0f, 18.0f, true, 260.0f, 16.0f, 16.0f, 1.0f);
+            CHECK(sideOld.right == 2 && sideOld.mainW >= 100.0f);                         // a problem of the shown file: its line number
+            // "warning line 12: " took about 110 px of that row before; now the message has all but the mark and the number
+            CHECK(sideOld.mainW > 162.0f - 60.0f);
+            CHECK(FitListRow(30.0f, 18.0f, true, 260.0f, 96.0f, 16.0f, 1.0f).right == 0); // too narrow for a place: the tooltip has it
+            CHECK(FitListRow(std::nanf(""), 18.0f, true, 10.0f, 10.0f, 10.0f, 1.0f).mainW == 0.0f);
+        }
+
+        // ---- a narrow list of places in several files names each file once, above its rows ----
+        CHECK(ListGroupsByFile(136.0f, 1.0f) && ListGroupsByFile(226.0f, 1.0f) && !ListGroupsByFile(320.0f, 1.0f) && !ListGroupsByFile(884.0f, 1.0f));
+        CHECK(ListGroupsByFile(400.0f, 1.5f) && !ListGroupsByFile(480.0f, 1.5f) && !ListGroupsByFile(std::nanf(""), 1.0f));
+        // ---- a Local History row keeps the hour in a narrow list ----
+        CHECK(HistoryRowText("2025-11-24 16:31:02", "saved", 400.0f, w75) == "2025-11-24 16:31:02  saved");
+        CHECK(HistoryRowText("2025-11-24 16:31:02", "saved", 150.0f, w75) == "11-24 16:31  saved");
+        CHECK(HistoryRowText("2025-11-24 16:31:02", "saved", 100.0f, w75) == "11-24 16:31" && HistoryRowText("2025-11-24 16:31:02", "", 100.0f, w75) == "11-24 16:31");
+        CHECK(HistoryRowText("", "saved", 10.0f, w75) == "  saved" && HistoryRowText("16:31", "", 10.0f, w75) == "16:31");   // not a full time: as it is
+
+        // ---- the Outline page's sizes follow the text line ----
+        const OutlineRowFit o100 = FitOutlineRow(18.0f), o150 = FitOutlineRow(27.0f);
+        CHECK(o100.box == 14.0f && o100.pad == 4.0f && o100.memberIndent == 14.0f && o100.nameX == 20.0f && o100.numberPad == 8.0f);   // the old numbers
+        CHECK(FitOutlineRow(19.0f).box == 14.0f && FitOutlineRow(0.0f).box == 14.0f && FitOutlineRow(std::nanf("")).box == 14.0f);
+        CHECK(o150.box >= 20.0f && o150.box <= 27.0f && o150.nameX > o150.box + 4.0f && o150.memberIndent == o150.box);   // 150%: a box the letter fits in, the name clear of it
+        CHECK(OutlineNameRoom(o100, 162.0f, 24.0f, 8.0f) == 162.0f - 24.0f - 8.0f - 16.0f);   // the name ends 8 px before the number
+        CHECK(OutlineNameRoom(o100, 20.0f, 24.0f, 8.0f) == 0.0f);
+
+        // ---- a name in the Files tree is fitted to its row ----
+        // a row 82 px wide in a sidebar at its narrowest: the name starts 6 + 24 px in; while the list does not scroll it may run
+        // 15 px past the row (the room kept for the scroll bar), so "Enemy.lua" (64 px) shows whole as it did; while it scrolls,
+        // 4 px, and the name is cut
+        CHECK(TreeNameRoom(82.0f, 24.0f, 6.0f, 15.0f) == 67.0f && TreeNameRoom(82.0f, 24.0f, 6.0f, 4.0f) == 56.0f);
+        CHECK(TreeNameRoom(10.0f, 24.0f, 6.0f, 4.0f) == 0.0f && TreeNameRoom(std::nanf(""), 24.0f, 6.0f, 4.0f) == 0.0f && TreeNameRoom(82.0f, 24.0f, 6.0f, -9.0f) == 52.0f);
+        CHECK(TidyCutName("Enemy....") == "Enemy..." && TidyCutName("Player.o...") == "Player.o..." && TidyCutName("...") == "..." && TidyCutName("") == "");
+
+        // ---- "is that file there?" is asked from the disk when the name changes, not on every frame ----
+        AskOnce once;
+        int asked = 0;
+        auto ask = [&](const std::string& k) { ++asked; return k == "Assets/Scripts/Player.okay"; };
+        for (int frame = 0; frame < 120; ++frame) CHECK(!once.Get("Assets/Scripts/NewScript.okay", ask));
+        CHECK(asked == 1);                                           // 120 frames with the box open: one look at the disk (it was 240)
+        CHECK(once.Get("Assets/Scripts/Player.okay", ask) && once.Get("Assets/Scripts/Player.okay", ask) && asked == 2);   // the name changed
+        CHECK(!once.Get("Assets/Scripts/Player.lua", ask) && asked == 3);                                                  // the language changed
+        once.Forget();                                               // the box was opened again
+        CHECK(!once.Get("Assets/Scripts/Player.lua", ask) && asked == 4);
+    }
     TEST_MAIN_RESULT();
 }

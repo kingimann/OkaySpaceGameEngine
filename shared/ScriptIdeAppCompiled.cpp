@@ -260,27 +260,26 @@ void ScriptIdeApp::Impl::drawNewCompiled(float X, float Y, float W, float H) {
     const RunKind kind = (RunKind)newKind;
     float bx = 0, by = 0;
     const std::string stem = ScriptStem(newName);
-    const std::string path = folder.empty() ? std::string() : DefaultScriptPath(folder, stem, "okayscript");
-    std::error_code ec;
-    const bool exists = !path.empty() && fs::exists(fs::u8path(path), ec);
+    const bool exists = newFileExists("okayscript");   // asked from the disk when the name changes, not on every frame
     const float bh = okayscriptide::NewScriptDialogHeight(UI::GetTextLineHeight(), UI::GetFrameHeight(), (UI::GetFrameHeightWithSpacing() - UI::GetFrameHeight()),
                                                           false, exists, uiScale);
     if (beginDialog(cfg.idPrefix + "_newcompiled", X, Y, W, H, px(460.0f), bh, bx, by)) {
+        // UI round 20: the field and the lines of text fit the box at every width (see drawNewScript)
+        const float inner = okayscriptide::DialogInnerWidth(W, px(460.0f), uiScale);
         UI::SetCursorScreenPos(UI::Vec2(bx, by));
-        UI::TextUnformatted(kind == RunKind::Module ? "New OkayScript Module: code that programs import"
-                                                    : "New OkayScript Program: compiled and run by okayscript");
+        fittedLine(kind == RunKind::Module ? "New OkayScript Module: code that programs import"
+                                           : "New OkayScript Program: compiled and run by okayscript", inner);
         UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + px(6.0f)));
-        UI::SetNextItemWidth(px(300.0f));
+        UI::SetNextItemWidth(newFieldWidth(inner, {"Name"}));
         if (newFocus) { UI::SetKeyboardFocusHere(); newFocus = false; }
         const bool enter = UI::InputText("Name##newcompiled", newName, (int)sizeof newName, UI::InputText_EnterReturnsTrue);
         UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y));
-        UI::TextDisabled(Fit(kind == RunKind::Module ? "No main: Run checks it, Run > Build makes its object file"
-                                                     : "Run (F5) builds it and runs it; Run > Build makes the program file", px(430.0f)).c_str());
+        fittedLine(kind == RunKind::Module ? "No main: Run checks it, Run > Build makes its object file"
+                                           : "Run (F5) builds it and runs it; Run > Build makes the program file", inner, std::string(), true);
         UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y));
-        UI::TextDisabled(folder.empty() ? "Open a folder first" : ("Assets/Scripts/" + stem + ".okay").c_str());
-        if (exists) { UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y)); UI::TextColored(226, 182, 76, "That file exists: it will be opened."); }
+        newPathLine("Assets/Scripts/" + stem + ".okay", exists, inner, bx);
         UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + px(6.0f)));
-        const bool create = UI::Button(exists ? "Open##newcompiled" : "Create##newcompiled") || enter;
+        const bool create = newCreateButton(exists ? "Open##newcompiled" : "Create##newcompiled") || enter;
         UI::SameLine();
         if (UI::Button("Cancel##newcompiled") || UI::IsKeyPressed(UI::KeyId_Escape, false)) newOpen = false;
         else if (create && !folder.empty()) {

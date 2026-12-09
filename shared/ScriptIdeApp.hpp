@@ -218,7 +218,7 @@ public:
         std::function<std::vector<Snippet>(const std::string& language)> snippets;
         /// Insert > API Command's list for a language. Empty: the engine's bound names and their docs (Lua, JavaScript).
         std::function<std::vector<ApiEntry>(const std::string& language)> api;
-        /// Help > Scripting Docs (the editor: its Scripting Reference window). Empty: no such item.
+        /// Help > Scripting Reference (the editor: its Scripting Reference window). Empty: no such item.
         std::function<void()> showDocs;
         /// File > Open in External Editor (a text editor of the system). Empty: no such item.
         std::function<void(const std::string& path)> openExternal;
@@ -474,6 +474,9 @@ public:
     void SetRunKind(const std::string& key, RunKind kind);
     /// The compiler Run would use now and the places it looked (FindOkayScriptCompiler with the settings and Config::exeFolder).
     CompilerLookup Compiler() const;
+    /// The sidebar's Run page is one area that scrolls (UI round 20): how far it could be scrolled when it was last drawn, in
+    /// pixels (0 when all of it showed, or it has not been drawn). For tests: its last rows can be reached in a short window.
+    float RunPageScrollMax() const;
     /// What checks compiled OkayScript (programs and modules) now, in a plain line: "" while no such file is open or
     /// Config::languageServer is off; else the language server's state (starting, ready, why it stopped) or that no compiler was
     /// found. PumpLanguageServer reads its answers now (Frame does it every frame); tests wait with it.

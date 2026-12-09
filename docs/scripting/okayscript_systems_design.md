@@ -10415,3 +10415,26 @@ with a time limit or none, and a "default" branch (a limit of 0 only looks once)
   simulator seeds on linux-arm64 by hand. Benchmarks: no count more than 2% above its baseline (the benchmarks use no
   Channel).
 - **Written from** the futex(2) manual page and our own okay.sync code. **Possible IP conflicts:** none found.
+
+**Dates (okay.time).** UTC calendar dates and times: `time.DateTime` (year, month, day, hour, minute, second,
+nanosecond), `FromUnix`, `FromUnixNs`, `FromDays`, `UnixSeconds`, `UnixNs`, `Weekday` (ISO: 1 Monday), `DayOfYear`,
+`Valid`, `IsLeapYear`, `DaysInMonth`, `DaysFromCivil`, `Iso()` and `ParseIso`.
+
+- **UTC only.** No time-zone database (rule 19a forbids adding one): a parsed offset (`+01:00`) is turned into UTC; a
+  date and time with neither `Z` nor an offset is refused instead of guessed. A date alone is midnight UTC.
+- **Calendar.** The proleptic Gregorian calendar counted in 400-year cycles of 146097 days, each year started on
+  1 March so the leap day is the year's last day. engine.okayguard.backend had the same day counting (a port of the
+  engine's AntiCheatBackend.hpp); it moved here and the backend calls it (one copy; `okayguard_backend_compare`
+  still gives the C++'s answers, 1 of 1 on linux-x64). Years are ISO 8601's (year 0 is 1 BC); outside 0000 to 9999
+  `Iso()` writes ISO's expanded form with a sign (`+10000`, `-0001`); `ParseIso` reads a sign and 4 to 12 digits.
+- **Text.** `Iso()` writes `YYYY-MM-DDTHH:MM:SSZ`, and a fraction of 3, 6 or 9 digits when the nanoseconds are not 0.
+  `ParseIso` takes RFC 3339's profile: `T`, `t` or a space; `Z` or `z`; `+HH:MM`/`-HH:MM`; a fraction of any length
+  (9 digits kept). Second 60 is refused (Unix time has no leap seconds); hour 24 too.
+- **Why not in okay.os:** okay.time imports nothing, so a C object of it carries no operating system layer (as
+  okay.random); the time now is `time.FromUnixNs(os.UnixTimeNs())`.
+- **Tests.** `run/time_dates` (hand-worked values: 1970, 1969, 2000-02-29, 2023, 9999-12-31, +10000, 0001, -0001,
+  -0002; nanoseconds; leap years; 25 texts read, 11 of them refused; every day of 4,000 years turned into a date and
+  back, and each the next day of the one before).
+- **Written from** the Gregorian calendar's rules (Pope Gregory XIII's reform: leap years every 4 years, not every
+  100, but every 400), ISO 8601 and RFC 3339's descriptions of the text, and our own engine port. **Possible IP
+  conflicts:** none found.

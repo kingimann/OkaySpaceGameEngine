@@ -28,6 +28,7 @@ library. The list was made from the source files (every line that starts with `p
 - [okay.math](#okaymath)
 - [okay.meta](#okaymeta)
 - [okay.random](#okayrandom)
+- [okay.time](#okaytime)
 - [okay.test](#okaytest)
 - [okay.os](#okayos)
 - [okay.fs](#okayfs)
@@ -1106,6 +1107,54 @@ true
 [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
 ```
 
+## okay.time
+
+File: `okayscript/okay/time.okay`; `import okay.time`. **Implemented** (design note 120) on all three targets. Calendar
+dates and times in **UTC only**: a Unix time to a date and back, the weekday, the day of the year, and ISO 8601 text
+both ways. There are no time zones (the project adds no time-zone database, CLAUDE.md rule 19a): a parsed offset such
+as `+01:00` is turned into UTC, and a time with neither `Z` nor an offset is refused. The calendar is the Gregorian
+one carried back before 1582 (proleptic); years are numbered as ISO 8601 does (year 0 is 1 BC, `-0001` is 2 BC). Unix
+time has no leap seconds, so a second of 60 is refused. For the time now: `time.FromUnixNs(os.UnixTimeNs())` (okay.time
+does not import okay.os). The calendar part is the one engine.okayguard.backend uses (moved here; one copy).
+
+| Name | Signature | What it does |
+|---|---|---|
+| `DateTime` | `public struct DateTime : Equality, Copying` | `year` (long), `month` 1 to 12, `day`, `hour`, `minute`, `second`, `nanosecond` (int); the default is 1970-01-01T00:00:00Z; fields may be set directly (`time.DateTime { year = 2024, month = 2, day = 29 }`) |
+| `UnixSeconds` | `function UnixSeconds(this) -> long` | seconds since 1970-01-01T00:00:00Z (negative before), without the nanoseconds |
+| `UnixNs` | `function UnixNs(this) -> long` | nanoseconds since then; a `long` holds the years 1678 to 2262 |
+| `Weekday` | `function Weekday(this) -> int` | ISO 8601's: 1 Monday to 7 Sunday |
+| `DayOfYear` | `function DayOfYear(this) -> int` | 1 for 1 January, up to 366 |
+| `Valid` | `function Valid(this) -> bool` | every field in range, the day inside its month |
+| `Iso` | `function Iso(this) -> string` | `2023-11-14T22:13:20Z`; with nanoseconds a fraction of 3, 6 or 9 digits; a year outside 0000 to 9999 with a sign (`+10000`, `-0001`) |
+| `FromUnix` | `function FromUnix(long seconds, long nanosecond = 0) -> DateTime` | the date and time `seconds` after 1970-01-01T00:00:00Z |
+| `FromUnixNs` | `function FromUnixNs(long ns) -> DateTime` | the same from nanoseconds |
+| `FromDays` | `function FromDays(long days) -> DateTime` | the date `days` days after 1970-01-01, at midnight |
+| `DaysFromCivil` | `function DaysFromCivil(long year, int month, int day) -> long` | days from 1970-01-01 to a date (not checked: day 32 counts on into the next month) |
+| `IsLeapYear` | `function IsLeapYear(long year) -> bool` | every 4th year, not every 100th, but every 400th |
+| `DaysInMonth` | `function DaysInMonth(long year, int month) -> int` | 28 to 31; 0 for a month outside 1 to 12 |
+| `ParseIso` | `function ParseIso(string_view s, ref DateTime out) -> bool` | reads `2023-11-14` (midnight) or `2023-11-14T22:13:20Z` with an optional fraction (up to 9 digits kept), `t` or a space for `T`, `z`, or an offset `+HH:MM` / `-HH:MM`; `false` (and `out` unchanged) for anything else |
+| `NS_PER_SECOND`, `SECONDS_PER_DAY` | `public const long` | 1000000000 and 86400 |
+
+```okayscript run
+import okay.time
+
+time.DateTime t = time.FromUnix(1700000000)
+print($"{t.Iso()} weekday {t.Weekday()} day {t.DayOfYear()}")
+time.DateTime p = time.DateTime()
+if (time.ParseIso("2024-02-29T08:30:00.25+02:00", ref p)) {
+    print($"{p.Iso()} = {p.UnixSeconds()} s, {p.nanosecond} ns")
+}
+print(time.ParseIso("2023-02-29", ref p))
+print(time.FromUnixNs(-1).Iso())
+```
+
+```output
+2023-11-14T22:13:20Z weekday 2 day 318
+2024-02-29T06:30:00.250Z = 1709188200 s, 250000000 ns
+false
+1969-12-31T23:59:59.999999999Z
+```
+
 ## okay.test
 
 File: `okayscript/okay/test.okay` (design note 114, **Implemented** 2026-12-08, run by `okayscript test` on Linux
@@ -2098,8 +2147,8 @@ written by a system call
 
 Planned or missing; none of these exist today (the design note's section 8 lists the planned modules):
 
-- TLS (encrypted connections; encryption stays with libsodium), `okay.time` (dates, calendars and time zones),
-  regular expressions.
+- TLS (encrypted connections; encryption stays with libsodium), time zones and local time (okay.time is UTC only:
+  no time-zone database, rule 19a), regular expressions.
 - `File.Truncate`, `File.Sync` (they need the `ftruncate` and `fsync` system calls in the compiler's table, design note
   115), file permissions, symbolic links, file locks.
 - Formatting with numbered placeholders (`"{0} items"`) at run time: use interpolation, `$"{n} items"`, which is
@@ -2136,7 +2185,7 @@ now the name without `F32`, and `PI_F32`, `TAU_F32`, `E_F32`, `INF_F32`, `NAN_F3
 ## Sources
 
 - `okayscript/okay/core.okay`, `mem.okay`, `collections.okay`, `text.okay`, `dynamic.okay`, `json.okay`, `binary.okay`,
-  `math.okay`, `meta.okay`, `os.okay`, `fs.okay`, `io.okay`,
+  `math.okay`, `meta.okay`, `time.okay`, `os.okay`, `fs.okay`, `io.okay`,
   `sync.okay`, `thread.okay`, `os/cmdline.okay`, `os/linux.okay`, `os/windows.okay`: every public name, its comment
   and its code.
 - `okayscript/native/src/Check.cpp`: `print`, `panic`, `SizeOf`, `NeedsCleanup`, `Hash`, `Equal`, `CheckIndex`,

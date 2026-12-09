@@ -1,6 +1,6 @@
 module random_basic
 
-// okay.random (design note 115): PCG32 against the published reference output (M. E. O'Neill's pcg32 demo, seed 42 on
+// okay.random (design note 118): PCG32 against the published reference output (M. E. O'Neill's pcg32 demo, seed 42 on
 // stream 54: a15c02b7 7b47f409 ba1d3330 83d2f293 bfa4784b cbed606e), ranges without modulo bias (every value of a small
 // range about equally often, the ends of the 64-bit range), Between, doubles in range, Shuffle of slices and Lists
 // (a permutation, the same for the same seed; strings cleaned up), Pick, Fork, the saved state, a seed from the clock.

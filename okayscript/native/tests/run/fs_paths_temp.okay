@@ -2,7 +2,7 @@ module fs_paths_temp
 import okay.os
 import okay.fs
 
-// okay.fs (design note 115): Copy, TempDir, MakeTempDir, CreateTemp, IsAbsolute, Normalize, Absolute, Relative and
+// okay.fs (design note 118): Copy, TempDir, MakeTempDir, CreateTemp, IsAbsolute, Normalize, Absolute, Relative and
 // Walk, the same output on every target (Windows-only forms are checked under an `if` that prints the same line).
 // Expected values worked out by hand from POSIX path resolution and Microsoft's "File path formats" page.
 

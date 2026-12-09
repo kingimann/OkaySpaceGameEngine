@@ -336,7 +336,7 @@ public function Stderr() -> Writer {
     return w
 }
 
-// Print a value's text and a line end on standard error, as `print` does on standard output (design note 115): for
+// Print a value's text and a line end on standard error, as `print` does on standard output (design note 118): for
 // messages that must not mix with a program's output. Written at once (no buffer). Any value with okay.core's Text
 // (numbers, bool, text, and structs, which get it by default).
 public function PrintError<T>(T value) {

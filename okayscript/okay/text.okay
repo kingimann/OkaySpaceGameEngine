@@ -1631,7 +1631,7 @@ public function ParseHex(string_view s) -> unsigned long throws ParseError {
     return v
 }
 
-// ---- characters (2026-12-08, design note 115). A character is a Unicode code point as `foreach (c in s)` reads it, with
+// ---- characters (2026-12-08, design note 118). A character is a Unicode code point as `foreach (c in s)` reads it, with
 // okay.core's one UTF-8 decoder (Utf8Decode): a broken sequence is one U+FFFD each, the bytes that were right so far
 // taken with it. Written from RFC 3629 (UTF-8) and the Unicode Standard's chapter 3 (U+FFFD substitution).
 

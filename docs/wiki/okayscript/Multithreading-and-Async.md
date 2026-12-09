@@ -398,7 +398,7 @@ print(c.Join())
 692
 ```
 
-**Without waiting, or waiting a limited time** (design note 115, **Implemented** on all three targets; on linux-arm64 in
+**Without waiting, or waiting a limited time** (design note 118, **Implemented** on all three targets; on linux-arm64 in
 the project's simulator, on windows-x64 through the stand-ins):
 
 - `TrySend(value)` sends only if there is room now; `SendFor(value, ms)` waits at most `ms` milliseconds for room. Both

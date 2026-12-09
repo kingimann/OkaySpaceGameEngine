@@ -374,7 +374,7 @@ public function Extension(string_view path) -> string_view {
     return name[0..0]
 }
 
-// ---- design note 115: copying, temporary files and folders, more path helpers, a walk through a folder tree.
+// ---- design note 118: copying, temporary files and folders, more path helpers, a walk through a folder tree.
 
 // Copy the file `from` to `to` (made if missing, emptied if there), 64 KiB at a time. A folder is not copied
 // (IsAFolder). The copy gets the bytes only, not the permissions or times.

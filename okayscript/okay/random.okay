@@ -3,7 +3,7 @@ import okay.math
 import okay.hash
 import okay.text as chars
 
-// Random numbers (design note 115): okay.random.Rng, the engine's deterministic generator (engine/include/okay/Core/Rng.hpp,
+// Random numbers (design note 118): okay.random.Rng, the engine's deterministic generator (engine/include/okay/Core/Rng.hpp,
 // okay::Rng), moved here from engine.core.rng so the library and the engine have one copy; engine.core.rng keeps only
 // its C interface on top of this one. The generator is PCG32 (M. E. O'Neill, "PCG: A Family of Simple Fast
 // Space-Efficient Statistically Good Algorithms for Random Number Generation", 2014: a 64-bit linear congruential step,

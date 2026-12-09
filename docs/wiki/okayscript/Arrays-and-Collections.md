@@ -529,7 +529,7 @@ cy
 ann
 ```
 
-**Stable sort and binary search** (design note 115, **Implemented** on all three targets). `StableSort()` and
+**Stable sort and binary search** (design note 118, **Implemented** on all three targets). `StableSort()` and
 `StableSortBy(before)` keep items that compare equal in the order they had (a merge sort with a buffer of n items, O(n log
 n) for every input; items are moved, never copied). On a slice sorted ascending by `<`, `LowerBound(a, v)` is the first
 index whose item is not below `v`, `UpperBound(a, v)` the first above it, and `BinarySearch(a, v)` the first index of an
@@ -567,7 +567,7 @@ gold 3
 
 ## Set and Deque
 
-**Status: Implemented** (design note 115) on all three targets; in the prelude.
+**Status: Implemented** (design note 118) on all three targets; in the prelude.
 
 `Set<T>` holds each value at most once and finds it by its hash (a `Map<T, bool>` underneath, so the same keys work:
 numbers, text, and structs with `Hash` and `==`). `Add(value)` gives `true` when the value is new. It has no order;

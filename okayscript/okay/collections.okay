@@ -1375,7 +1375,7 @@ unsafe function HeapDown<T, O>(ptr<T> a, unsigned long n, O order) {
     }
 }
 
-// ---- design note 115: Set<T>, Deque<T>, binary search on a sorted slice, SwapItems and a stable sort. Our own code,
+// ---- design note 118: Set<T>, Deque<T>, binary search on a sorted slice, SwapItems and a stable sort. Our own code,
 // from general algorithm knowledge (hash sets, ring buffers, binary search, merge sort: D. E. Knuth, The Art of Computer
 // Programming, volume 3, sections 5.2.4 and 6.2.1).
 

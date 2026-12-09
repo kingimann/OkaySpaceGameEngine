@@ -131,7 +131,7 @@ if [[ "$rc" == 64 ]]; then pass=$((pass + 1)); else echo "FAIL commands: no argu
 printf 'module stdin_lines\nimport okay.io\nfunction main() {\n    io.Reader r = io.Stdin()\n    string line = string("")\n    long n = 0\n    while (r.ReadLine(ref line) catch false) {\n        n++\n        print($"{n}: [{line.AsStr()}]")\n    }\n}\n' > "$W/stdin_lines.okay"
 ARM64RUN="$(dirname "$OK")/arm64_run"
 lines=$'1: [first]\n2: []\n3: [third line]\n4: [last]'
-# io.Stdin().ReadAll and io.PrintError (design note 115): all of standard input at once, and a line on standard error
+# io.Stdin().ReadAll and io.PrintError (design note 118): all of standard input at once, and a line on standard error
 # only (the second expect keeps standard error alone).
 cat > "$W/stdin_all.okay" <<'OKAY'
 module stdin_all

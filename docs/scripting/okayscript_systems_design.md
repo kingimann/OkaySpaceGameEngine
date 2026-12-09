@@ -9713,7 +9713,7 @@ conflicts:** none found.
   and a writer-preferring read-write lock, in our own words and structure. No code from any other project.
   Unverified on a real Windows machine and a real ARM64 machine.
 
-## 115. Standard library gaps, part 3: characters, random numbers, Set, Deque, stable sort, temp files, paths, channel time limits (2026-12-08)
+## 118. Standard library gaps, part 3: characters, random numbers, Set, Deque, stable sort, temp files, paths, channel time limits (2026-12-08)
 
 Work order step 10 of `okayscript/LANGUAGE_COMPLETENESS.md` (the L rows), on top of section 113 and of Claude 2's
 unmerged branch `claude2/okayscript-stdlib-gaps` (section 114), which this work merged first: its buffered `okay.io`,
@@ -9721,7 +9721,7 @@ unmerged branch `claude2/okayscript-stdlib-gaps` (section 114), which this work 
 `RwLock`, timed and try locks and `thread.Pool` cover rows L-3, L-20 (seek), L-21, L-73 and L-76, so none of them was
 written again (rule 19d). Main's visibility rule (section 75) needed `internal` on four of its fields.
 
-### 115.1 What was added
+### 118.1 What was added
 
 - **okay.text, characters**: `CharCount`, `IsValidUtf8`, `Chars` (all through okay.core's one decoder, `Utf8Decode`,
   so a broken piece is one U+FFFD as `foreach` reads it); ASCII classes `IsDigit`, `IsLetter`, `IsLetterOrDigit`,
@@ -9752,7 +9752,7 @@ written again (rule 19d). Main's visibility rule (section 75) needed `internal` 
   back).
 - **okay.io**: `PrintError<T>(value)`: the value's text and a line end on standard error, written at once.
 
-### 115.2 Tests
+### 118.2 Tests
 
 Each `run/` program failed to compile before its code was written. New: `run/text_chars`, `run/random_basic` (O'Neill's
 published pcg32 output for seed 42 on stream 54; bias checks that a remainder would fail), `run/set_deque_search` (the
@@ -9762,7 +9762,7 @@ stable sort against a stable insertion sort of 2,000 records), `run/fs_paths_tem
 the engine's C++) passes on linux-x64, the stand-ins and as a shared library after the move. `panic/priority_queue_empty`,
 `sorted_map_position` and `map_missing_key` name collections.okay lines, which moved by 6.
 
-### 115.3 Gaps found (compiler, not library)
+### 118.3 Gaps found (compiler, not library)
 
 - An `export "C"` list cannot name a method of a type from another module (`random.Rng.Seed`: OS2180), hence
   `engine.core.rng`'s one-line functions.
@@ -9773,7 +9773,7 @@ the engine's C++) passes on linux-x64, the stand-ins and as a shared library aft
 - A parameter named like a module alias hides the module (`text` in `SetState(unsigned char[] text)` hid okay.text):
   okay.random imports okay.text as `chars`.
 
-### 115.4 Limits
+### 118.4 Limits
 
 Path functions are text only (no symbolic links resolved); Windows `C:a` is joined to the current folder as written.
 `Walk` and `RemoveAll` follow symbolic links (Stat follows them); Walk stops past 64 levels. `Relative` compares names
@@ -9789,7 +9789,7 @@ futex(2); Microsoft's pages "File path formats on Windows systems", GetTempPath2
 code; no other project's code. **Possible IP conflicts:** none found. PCG32 is a published algorithm (we know of no patent on it;
 unverified); its reference numbers are used only as test data.
 
-### 115.5 Follow-up after the merges of main (2026-12-09)
+### 118.5 Follow-up after the merges of main (2026-12-09)
 
 - **Threaded stand-in objects link again.** Section 114.2's timed waits made `__okay_os_clock_gettime` (which calls
   `QueryPerformanceCounter` and `QueryPerformanceFrequency`) a part of every Windows object with threads. A stand-in
@@ -9803,8 +9803,8 @@ unverified); its reference numbers are used only as test data.
 - **Negative tests added**: `bad/set_of_struct_without_hash` (a Set's value needs `Hash`, as a Map's key does), and in
   `commands.sh` standard input that is empty (no line, no bytes; three targets) and closed (`IoError.NotOpen`;
   linux-x64 and the stand-ins: the simulator hands its programs an empty input instead).
-- `run/io_buffered` and `run/text_chars` no longer import a module they never name (the compiler's coming OS3003).
-- Still open, as 115.3 says: `File.Truncate` and `File.Sync` (two system calls the compiler's table does not have; an
+- `run/io_buffered` and `run/text_chars` no longer import a module they never name (the compiler's warning OS3003, section 117).
+- Still open, as 118.3 says: `File.Truncate` and `File.Sync` (two system calls the compiler's table does not have; an
   `fs.File` writes straight through, so it has nothing of its own to flush: `io.Writer.Flush` is the buffered one).
 
 Written from Microsoft's pages of QueryPerformanceCounter and QueryPerformanceFrequency, the Linux man page

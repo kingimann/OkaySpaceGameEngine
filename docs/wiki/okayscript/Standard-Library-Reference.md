@@ -299,7 +299,7 @@ of an empty one are all zero, so it can be a field of a struct that starts as ze
 | `PriorityQueue<T>` | `public struct PriorityQueue<T>` | a binary heap: `Push(own T)` and `Pop() -> T` in O(log n), `Peek() -> ref T` (the item Pop would give), `Length`, `Clear`; the **smallest** item by `<` comes out first; equal items in no promised order. Empty is all zeros | `Pop on an empty PriorityQueue`, `Peek on an empty PriorityQueue` |
 | `PriorityQueueBy<T>` | `public struct PriorityQueueBy<T>` with `constructor(own (T, T) => bool order)` | the same, in the order a function value gives: `order(a, b)` is true when `a` must come out before `b` (`(a, b) => a > b`: the largest first). Made by its constructor (a lambda that keeps nothing, a named function or an `own` lambda), so a struct field of this type is given one where the struct is made (OS2054 otherwise) | as PriorityQueue |
 
-**More collections** (design note 115, **Implemented** on all three targets; in the prelude, no import):
+**More collections** (design note 118, **Implemented** on all three targets; in the prelude, no import):
 
 | Name | Signature | What it does | Panics |
 |---|---|---|---|
@@ -496,12 +496,12 @@ cuts at any byte (design note 101).
 | `ParseHex` | `function ParseHex(string_view s) -> unsigned long throws ParseError` | hex digits `0-9 a-f A-F` (no `0x`); `OutOfRange` past 64 bits |
 | `ParseError` | `public enum ParseError { NotANumber, OutOfRange }` | why a Parse function failed |
 | `List<T>.Join` | in [okay.collections](#okaycollections-prelude) | the items with a separator between them |
-| `CharCount` | `function CharCount(string_view s) -> unsigned long` | design note 115, **Implemented**: how many characters (what `foreach (c in s)` visits), not bytes; a broken UTF-8 piece counts as one U+FFFD |
-| `IsValidUtf8` | `function IsValidUtf8(string_view s) -> bool` | design note 115, **Implemented**: is `s` whole UTF-8 (RFC 3629: no overlong forms, no surrogates, nothing above U+10FFFF, nothing cut short). Text the compiler made always is; text from a file or the system may not be |
-| `Chars` | `function Chars(string_view s) -> List<char>` | design note 115, **Implemented**: the characters in a List, as `foreach` reads them (U+FFFD for a broken piece) |
-| `IsDigit`, `IsLetter`, `IsLetterOrDigit`, `IsUpper`, `IsLower`, `IsHexDigit`, `IsSpace`, `IsControl`, `IsPunctuation`, `IsAscii` | `function IsDigit(char c) -> bool` | design note 115, **Implemented**: ASCII character classes, the sets of C's `<ctype.h>` in the "C" locale (10 digits, 52 letters, 22 hex digits, 6 spaces, 33 control characters, 32 punctuation marks); a character above 127 is in none of them (Unicode's tables are left out, CLAUDE.md rule 19a). They take a `char`: a byte `b` is `b as unsigned int as char` |
-| `UpperChar`, `LowerChar` | `function UpperChar(char c) -> char` | design note 115, **Implemented**: an ASCII letter in the other case; any other character as it is |
-| `DigitOf`, `HexDigitOf` | `function DigitOf(char c) -> int` | design note 115, **Implemented**: the value of a decimal (hex: `0-9 a-f A-F`) digit, or -1 |
+| `CharCount` | `function CharCount(string_view s) -> unsigned long` | design note 118, **Implemented**: how many characters (what `foreach (c in s)` visits), not bytes; a broken UTF-8 piece counts as one U+FFFD |
+| `IsValidUtf8` | `function IsValidUtf8(string_view s) -> bool` | design note 118, **Implemented**: is `s` whole UTF-8 (RFC 3629: no overlong forms, no surrogates, nothing above U+10FFFF, nothing cut short). Text the compiler made always is; text from a file or the system may not be |
+| `Chars` | `function Chars(string_view s) -> List<char>` | design note 118, **Implemented**: the characters in a List, as `foreach` reads them (U+FFFD for a broken piece) |
+| `IsDigit`, `IsLetter`, `IsLetterOrDigit`, `IsUpper`, `IsLower`, `IsHexDigit`, `IsSpace`, `IsControl`, `IsPunctuation`, `IsAscii` | `function IsDigit(char c) -> bool` | design note 118, **Implemented**: ASCII character classes, the sets of C's `<ctype.h>` in the "C" locale (10 digits, 52 letters, 22 hex digits, 6 spaces, 33 control characters, 32 punctuation marks); a character above 127 is in none of them (Unicode's tables are left out, CLAUDE.md rule 19a). They take a `char`: a byte `b` is `b as unsigned int as char` |
+| `UpperChar`, `LowerChar` | `function UpperChar(char c) -> char` | design note 118, **Implemented**: an ASCII letter in the other case; any other character as it is |
+| `DigitOf`, `HexDigitOf` | `function DigitOf(char c) -> int` | design note 118, **Implemented**: the value of a decimal (hex: `0-9 a-f A-F`) digit, or -1 |
 
 ```okayscript run
 import okay.collections
@@ -569,7 +569,7 @@ inf
 false
 ```
 
-Characters (design note 115):
+Characters (design note 118):
 
 ```okayscript run
 import okay.text
@@ -1037,7 +1037,7 @@ id
 
 ## okay.random
 
-File: `okayscript/okay/random.okay`; `import okay.random`. **Implemented** (design note 115) on all three targets.
+File: `okayscript/okay/random.okay`; `import okay.random`. **Implemented** (design note 118) on all three targets.
 `random.Rng` is the engine's deterministic generator (`okay::Rng` in `engine/include/okay/Core/Rng.hpp`), moved here
 from `engine.core.rng` so there is one copy (the engine module keeps only its C interface on top of it). PCG32 (M. E.
 O'Neill, 2014): the same sequence on every platform for the same seed and stream; `Rng(42, 54)` gives O'Neill's published
@@ -1226,15 +1226,15 @@ from the current folder.
 | `FileName` | `function FileName(string_view path) -> string_view` | the last name: `"c.txt"` of `"a/b/c.txt"`, `"b"` of `"a/b/"` | |
 | `Parent` | `function Parent(string_view path) -> string_view` | the folder part: `"a/b"` of `"a/b/c.txt"`, `""` of `"c.txt"`, `"/"` of `"/c"` | |
 | `Extension` | `function Extension(string_view path) -> string_view` | the last name's extension with its dot: `".gz"` of `"a.tar.gz"`, `""` of `".profile"` | |
-| `Copy` | `function Copy(string_view from, string_view to) throws os.IoError` | design note 115, **Implemented**: the file's bytes into `to` (made if missing, emptied if there), 64 KiB at a time; not its permissions or times | `IsAFolder` for a folder, `NotFound`, IoError |
-| `TempDir` | `function TempDir() -> string` | design note 115, **Implemented**: the folder for temporary files: Linux `$TMPDIR`, else `/tmp`; Windows `TMP`, `TEMP`, `USERPROFILE`, else the Windows folder (GetTempPath2W's order) | |
-| `MakeTempDir` | `function MakeTempDir(string_view prefix, string_view folder = "") -> string throws os.IoError` | design note 115, **Implemented**: makes a new empty folder `prefix` + 12 random letters and digits in `folder` (`TempDir()` when empty) and gives its path; only this call made it. Removing it is yours (`RemoveAll`) | IoError; `AlreadyExists` after 100 names taken |
-| `CreateTemp` | `function CreateTemp(string_view prefix, ref string path, string_view folder = "") -> File throws os.IoError` | design note 115, **Implemented**: makes a new empty file the same way (opened "a new file only": Linux `O_EXCL`, Windows `CREATE_NEW`), open to read and write; its path into `path` | as MakeTempDir |
-| `IsAbsolute` | `function IsAbsolute(string_view path) -> bool` | design note 115, **Implemented**: does the path not depend on the current folder: `/a`; on Windows `C:\a` and `\\server\share\a` (not `\a` or `C:a`) | |
-| `Normalize` | `function Normalize(string_view path) -> string` | design note 115, **Implemented**, text only: `.` and empty names left out, each `..` takes the name before it away (at the root it is dropped; at the start of a relative path it stays); names joined with `/` on every target, a root kept as written; `.` when nothing is left. A `..` after a symbolic link is taken as written | |
-| `Absolute` | `function Absolute(string_view path) -> string throws os.IoError` | design note 115, **Implemented**: the path from the current folder (`os.CurrentDir`), normalized; on Windows `\a` takes the current drive, `C:a` is joined to the current folder as written | IoError of `CurrentDir` |
-| `Relative` | `function Relative(string_view base, string_view target) -> string` | design note 115, **Implemented**, text only: the path from folder `base` to `target` (both normalized): `../c` from `a/b` to `a/c`, `.` for the same. Different roots (absolute and relative, or two drives), or a base that climbs with `..` past where the target starts, give the normalized `target` back. Windows compares names without ASCII case | |
-| `Walk` | `function Walk(string_view root) -> List<WalkEntry> throws os.IoError` | design note 115, **Implemented**: everything below the folder `root`, depth first, each folder's names in `ListDir` order, a folder before what is in it. Symbolic links are followed (as `Stat`); deeper than 64 folders stops | `NotAFolder`; `InvalidArgument` past 64 levels |
+| `Copy` | `function Copy(string_view from, string_view to) throws os.IoError` | design note 118, **Implemented**: the file's bytes into `to` (made if missing, emptied if there), 64 KiB at a time; not its permissions or times | `IsAFolder` for a folder, `NotFound`, IoError |
+| `TempDir` | `function TempDir() -> string` | design note 118, **Implemented**: the folder for temporary files: Linux `$TMPDIR`, else `/tmp`; Windows `TMP`, `TEMP`, `USERPROFILE`, else the Windows folder (GetTempPath2W's order) | |
+| `MakeTempDir` | `function MakeTempDir(string_view prefix, string_view folder = "") -> string throws os.IoError` | design note 118, **Implemented**: makes a new empty folder `prefix` + 12 random letters and digits in `folder` (`TempDir()` when empty) and gives its path; only this call made it. Removing it is yours (`RemoveAll`) | IoError; `AlreadyExists` after 100 names taken |
+| `CreateTemp` | `function CreateTemp(string_view prefix, ref string path, string_view folder = "") -> File throws os.IoError` | design note 118, **Implemented**: makes a new empty file the same way (opened "a new file only": Linux `O_EXCL`, Windows `CREATE_NEW`), open to read and write; its path into `path` | as MakeTempDir |
+| `IsAbsolute` | `function IsAbsolute(string_view path) -> bool` | design note 118, **Implemented**: does the path not depend on the current folder: `/a`; on Windows `C:\a` and `\\server\share\a` (not `\a` or `C:a`) | |
+| `Normalize` | `function Normalize(string_view path) -> string` | design note 118, **Implemented**, text only: `.` and empty names left out, each `..` takes the name before it away (at the root it is dropped; at the start of a relative path it stays); names joined with `/` on every target, a root kept as written; `.` when nothing is left. A `..` after a symbolic link is taken as written | |
+| `Absolute` | `function Absolute(string_view path) -> string throws os.IoError` | design note 118, **Implemented**: the path from the current folder (`os.CurrentDir`), normalized; on Windows `\a` takes the current drive, `C:a` is joined to the current folder as written | IoError of `CurrentDir` |
+| `Relative` | `function Relative(string_view base, string_view target) -> string` | design note 118, **Implemented**, text only: the path from folder `base` to `target` (both normalized): `../c` from `a/b` to `a/c`, `.` for the same. Different roots (absolute and relative, or two drives), or a base that climbs with `..` past where the target starts, give the normalized `target` back. Windows compares names without ASCII case | |
+| `Walk` | `function Walk(string_view root) -> List<WalkEntry> throws os.IoError` | design note 118, **Implemented**: everything below the folder `root`, depth first, each folder's names in `ListDir` order, a folder before what is in it. Symbolic links are followed (as `Stat`); deeper than 64 folders stops | `NotAFolder`; `InvalidArgument` past 64 levels |
 | `WalkEntry` | `struct WalkEntry { string path; bool isDir; unsigned long depth }` | one thing a Walk found: `root` joined with the names below it, whether it is a folder, its depth (1 for the root's own entries) | |
 
 `Join`, `FileName`, `Parent` and `Extension` only look at the text; they do not touch the disk.
@@ -1363,7 +1363,7 @@ size=10
 name=new;size=10
 ```
 
-Copying, temporary folders, path helpers and a walk (design note 115):
+Copying, temporary folders, path helpers and a walk (design note 118):
 
 ```okayscript run
 import okay.os
@@ -1411,7 +1411,7 @@ a time; a `Writer` gathers small writes and gives them to the system in large on
 | `OpenReader` | `function OpenReader(string_view path) -> Reader throws os.IoError` | a Reader of the file at `path` | `NotFound`, as `fs.Open` |
 | `ReaderOf` | `function ReaderOf(own fs.File f) -> Reader` | a Reader of an open File (the Reader closes it) | |
 | `Stdin` | `function Stdin() -> Reader` | a Reader of standard input (left open) | |
-| `PrintError` | `function PrintError<T>(T value)` | design note 115, **Implemented**: the value's text (its `AppendText`, as `print` shows it) and a line end on standard error, written at once; for messages that must not mix with a program's output. All of standard input at once: `io.Stdin().ReadAll(ref text)` | |
+| `PrintError` | `function PrintError<T>(T value)` | design note 118, **Implemented**: the value's text (its `AppendText`, as `print` shows it) and a line end on standard error, written at once; for messages that must not mix with a program's output. All of standard input at once: `io.Stdin().ReadAll(ref text)` | |
 | `Reader.ReadLine` | `function ReadLine(ref this, ref string line) -> bool throws os.IoError` | the next line into `line` (cleared first), without its `\n` and without a `\r` just before it; `false` at the end when nothing was left. A last line without `\n` is a line. | `NotOpen` after `Close`, IoError |
 | `Reader.ReadBytes` | `function ReadBytes(ref this, ref string out, unsigned long n) -> unsigned long throws os.IoError` | appends up to `n` bytes to `out`: `n`, fewer only at the end. Large reads go straight into `out`. | same |
 | `Reader.ReadAll` | `function ReadAll(ref this, ref string out) -> unsigned long throws os.IoError` | appends everything left; how many bytes | same |
@@ -1548,11 +1548,11 @@ wait with `futex` on Linux, with SRW locks and condition variables on Windows). 
 | `Send` | `function Send(this, own T value) -> bool` | waits while full; `false` (and the value cleaned up) after `Close` | |
 | `Receive` | `function Receive(this, ref T out) -> bool` | waits while empty; the next item into `out`; `false` once closed and empty | |
 | `Close` | `function Close(this)` | no more sends; receivers get the items left, then `false` | |
-| `TrySend` | `function TrySend(this, own T value) -> bool` | design note 115, **Implemented**: sends only if there is room now; `false` when full or closed (the value is cleaned up then) | |
-| `SendFor` | `function SendFor(this, own T value, long ms) -> bool` | design note 115, **Implemented**: waits at most `ms` milliseconds for room; `false` when the time ran out or the channel is closed (the value cleaned up) | |
-| `TryReceive` | `function TryReceive(this, ref T out) -> bool` | design note 115, **Implemented**: the next item only if one is there now; `false` when empty (open or closed: `Closed()` says which) | |
-| `ReceiveFor` | `function ReceiveFor(this, ref T out, long ms) -> bool` | design note 115, **Implemented**: waits at most `ms` milliseconds for an item; `false` when the time ran out, or closed and empty | |
-| `Closed`, `Length` | `function Closed(this) -> bool` | design note 115, **Implemented**: whether `Close` was called; how many items wait now (for reports: other threads change it at once) | |
+| `TrySend` | `function TrySend(this, own T value) -> bool` | design note 118, **Implemented**: sends only if there is room now; `false` when full or closed (the value is cleaned up then) | |
+| `SendFor` | `function SendFor(this, own T value, long ms) -> bool` | design note 118, **Implemented**: waits at most `ms` milliseconds for room; `false` when the time ran out or the channel is closed (the value cleaned up) | |
+| `TryReceive` | `function TryReceive(this, ref T out) -> bool` | design note 118, **Implemented**: the next item only if one is there now; `false` when empty (open or closed: `Closed()` says which) | |
+| `ReceiveFor` | `function ReceiveFor(this, ref T out, long ms) -> bool` | design note 118, **Implemented**: waits at most `ms` milliseconds for an item; `false` when the time ran out, or closed and empty | |
+| `Closed`, `Length` | `function Closed(this) -> bool` | design note 118, **Implemented**: whether `Close` was called; how many items wait now (for reports: other threads change it at once) | |
 | `Shared<T>` | `public shareable class Shared<T>` | one T on the heap read by many threads; ends with its last owner | |
 | `Shared<T>(v)` | `constructor(own T v)` | | |
 | `Clone` | `function Clone(this) -> Shared<T>` | another owner (an atomic count) | |

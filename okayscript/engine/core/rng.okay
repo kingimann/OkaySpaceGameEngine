@@ -2,7 +2,7 @@ module engine.core.rng
 import okay.random
 
 // The engine's deterministic random numbers (engine/include/okay/Core/Rng.hpp, okay::Rng) for C and C++: the C
-// interface of okay.random.Rng, the one OkayScript copy of the generator (design note 115 moved it into the library;
+// interface of okay.random.Rng, the one OkayScript copy of the generator (design note 118 moved it into the library;
 // the comparative port of sections 23.3 and 58 began here). tests/okayscript_compare/interop/rng_compare.cpp checks
 // every function against the C++. The C++ header stays the engine's code until the owner decides to switch.
 
@@ -21,7 +21,7 @@ function Bench(ref random.Rng r, int n) -> unsigned int {
 // ---- the C interface (section 21; round E8: an `export "C"` list): an Rng is four unsigned long (32 bytes) the C++
 // side keeps; a function that changes it takes a pointer to it (`ref`), one that only reads it takes it by value; a slice
 // is a pointer and a count (GetState's `out` too: its room). An export list cannot name a method of a type from another
-// module yet (OS2180, design note 115's compiler gaps), so each is a one-line function calling okay.random's method.
+// module yet (OS2180, design note 118's compiler gaps), so each is a one-line function calling okay.random's method.
 function Seed(ref random.Rng r, unsigned long seed, unsigned long stream) { r.Seed(seed, stream) }
 function NextUInt32(ref random.Rng r) -> unsigned int { return r.NextUInt32() }
 function NextUInt64(ref random.Rng r) -> unsigned long { return r.NextUInt64() }

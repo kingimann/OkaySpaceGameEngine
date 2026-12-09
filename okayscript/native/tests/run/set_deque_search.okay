@@ -1,6 +1,6 @@
 module set_deque_search
 
-// okay.collections (design note 115): Set<T> (a hash set on Map), Deque<T> (a ring buffer), binary search on a sorted
+// okay.collections (design note 118): Set<T> (a hash set on Map), Deque<T> (a ring buffer), binary search on a sorted
 // slice (LowerBound, UpperBound, BinarySearch), SwapItems, and the stable sort (StableSort, StableSortBy) checked
 // against a stable insertion sort of 2,000 pseudo-random records with many equal keys. Strings (items that need cleanup)
 // in each; then LiveBlocks() is 0. Expected values worked out by hand.

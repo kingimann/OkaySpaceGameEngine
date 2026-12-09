@@ -2,7 +2,7 @@ module thread_channel_try
 import okay.thread
 import okay.sync
 
-// Channel without waiting and with time limits (design note 115): TrySend, TryReceive, SendFor, ReceiveFor, Closed
+// Channel without waiting and with time limits (design note 118): TrySend, TryReceive, SendFor, ReceiveFor, Closed
 // and Length, first on one thread (a full channel, an empty one, time limits that run out, a closed channel), then a
 // producer that sends 1..5000 with SendFor and a consumer that takes them with TryReceive and ReceiveFor (the sum is
 // 12502500). A wait that must succeed has 60 seconds, so a slow machine does not fail it. Expected values worked out

@@ -1834,11 +1834,112 @@ drawn afresh without the shadow cache (0.000). `import_settings_real`: an import
 falling thresholds. `display_settings`: the switch's key, values and levels. The nine bench scenes have no LOD Group
 and stay close (`check_backend.py --expect OpenGL`: 9 compared, 0 different).
 
-**Not done, honestly.** The remembered level is one per LOD Group, not per camera (table below). An object with no LOD
-Group still appears late under a spent cap. Levels are whole meshes: there is no finer-grained streaming of one mesh.
-Cross-fading between levels (the selector can report a fade) is not drawn by OkayRenderer: a level change is a switch.
-The picture limits leave room for Direct3D 11 on WARP but were only measured on OpenGL; Direct3D, Vulkan and Metal are
-unverified. Speed was not measured (owner: features first).
+**Not done, honestly.** Levels are whole meshes: there is no finer-grained streaming of one mesh. The picture limits
+leave room for Direct3D 11 on WARP but were only measured on OpenGL; Direct3D, Vulkan and Metal are unverified. Speed was
+not measured (owner: features first). The per-camera level and the cross-fade, listed here before, are done: next section.
+
+## LOD: a level per camera, the cross-fade, one settings table (branch `local/okayrenderer-lod2`, 2026-12-09)
+
+Built on the section above; nothing new beside what existed (`Render/Visibility`, the LOD Group component, lit, the
+`DisplaySettings` switches).
+
+**1. Each camera keeps its own remembered level.** The level an LOD Group remembered (the hysteresis) was one number
+on the component, so two cameras on one scene took turns overwriting it: a camera trembling at a switch distance was
+judged from the other camera's level and flipped every frame. `visibility::Build` now takes a view id
+(`visibility::ViewId`) and `LODGroup::viewLevels` keeps one memory per id (at most 8, the least recently used is
+dropped). The hosts say which camera draws: `visibility::RenderViewId()`, set with `ViewIdScope` the way
+`RenderViewFovY` is set. Who passes what:
+
+| Caller | View id |
+|---|---|
+| The five renderers (`SceneRenderer`, `GLRenderer`, `D3D11Renderer`, `D3D12Renderer`, the software renderer) | `RenderViewId()`, whatever the host set (0, `kViewMain`, when it set none) |
+| `SceneRenderer` while it bakes a reflection or light probe (six pictures from one place) | `kViewCapture` (no cross-fade) |
+| The editor: `Render3DTexture` and the camera-stack path | `kViewEditor` + the view's slot (Scene view 0, Game view 1, camera preview 2, animation preview 3) |
+| `CompositeCameraStack` (the player's and the editor's camera stacks, split screen) | `kViewStack` + 16 x the host's id + the camera's place in the stack |
+| The player's single camera, the bench, the tests | `kViewMain` |
+
+Shadow views do not choose levels of their own: they take the camera's level one step coarser (`ShadowLodBias`), so
+they follow their camera's memory. `LODGroup::activeLevel` is still the last camera's choice (the editor's "Active
+level" line); `ActiveLevelFor(view)` gives one camera's. `lodState` is gone (`ForgetLevels()` clears the memories).
+
+**2. A change of level is cross-faded** ("Smooth detail changes", `RendererSwitch::LodCrossFade`, key
+`lod_cross_fade`, on at every level and as shipped; `OKAY_LOD_CROSS_FADE=0` for comparisons). When a camera's level
+changes, `visibility::Build` keeps the old level for 8 frames (`visibility::LodFadeFrames`): the new level's item has
+`Item::fade` = step / 9, the old one is in `Frame::leaving` with `-fade`. OkayRenderer's colour pass draws both with
+lit (`u_lodFade`): each pixel has a fixed dither value (a 4 x 4 ordered dither, Bayer 1973, `visibility::LodDither`),
+the new level draws the pixels whose value is below the fade and the old level the others. Every pixel is drawn by
+exactly one of the two, opaque: no blending, so depth is written as always and nothing sorts differently.
+
+- *Everything else sees one mesh.* Only the colour pass reads `Frame::leaving`. The shadow passes, the motion and
+  depth pictures, the occlusion test and the ray tracing read `Frame::items` and so draw the new level whole from the
+  first frame: a shadow never has holes, and motion vectors (the two levels share one model matrix) stay right.
+- *What does not fade.* A forced level, an object the camera did not draw last frame (first sight, or back in view:
+  it takes its level at once), a see-through or refracting material, a custom surface's own program, skinned meshes
+  (they have no LOD), a probe's capture. A fading object is left out of instancing and static batches for those
+  frames (its two draws carry their own fade value).
+- *The older renderers* (OpenGL, Direct3D, software) ignore the fade and switch in one frame, as before.
+- *The pattern does not move from frame to frame* (the decision for TAA). A pattern that changes every frame would
+  flicker for the 8 frames without TAA, and with TAA it would feed the history a new noise each frame. With the fixed
+  pattern a pixel changes owner exactly once in the fade (the threshold only rises), and under TAA's sub-pixel jitter
+  the two levels, whose colours are close, simply mix in the history. Measured below: 16 frames after a fade under TAA
+  the picture is 0.029 from the one a hard switch gives, 0 pixels off by more than 40.
+- *lit.okayshader* carries two marked blocks ("LOD cross-fade: begin / end"): the uniform just above `fragment {`, and
+  nine lines at the top of the fragment stage that discard the other level's pixels. The uniform is zero outside the
+  two draws of a fading object (set to zero with the frame's uniforms, and again after those draws).
+
+**3. An object with no LOD Group under a spent upload cap: the choice.** It is not drawn until its own mesh is on the
+device. The other choices were worse: a stand-in shape (a box, another mesh) is a wrong object that pops into the
+right one; holding the frame until every mesh is up is a stall, which the cap exists to prevent. So the cap stays, the
+first new mesh of every frame always goes (everything arrives, a frame takes many meshes at the default 32 MB), and
+the object appears a few frames late, complete, and never goes away again. The shadow passes and the colour pass ask
+one mesh cache with one cap, the shadow passes first, so an object and its shadow appear in the same frame (tested
+now per object: next paragraph). To have no delay at all: an LOD Group (imports of 2,000 triangles or more get one),
+a streamed cell (its meshes are uploaded ahead), or a larger cap (`OKAY_MESH_STREAM_UPLOAD_MB`).
+
+**4. Mesh memory is a setting** ("Mesh memory", `RendererSwitch::MeshMemory`, key `mesh_memory`: 256 MB / 512 MB /
+1 GB / 2 GB, the texture memory's sizes and levels; `SceneRenderer::MeshBudgetBytes`; `OKAY_MESH_STREAM_MB` still sets
+an exact size). The editor's Graphics features window and the game's Settings screen now draw every switch from one
+table (`DisplaySettings::SwitchRow`): docs/engine/display_settings.md.
+
+**5. `SceneRenderer::RestartHistory`.** Forgets every view's history (TAA, ambient occlusion, contact shadows, the
+ray tracing's denoise, the ray-traced probes' light, the adapted exposure) and starts the frame-by-frame sequences
+again (the TAA jitter cycle, the noise's turns: `SequenceFrame()`, the frames since the start or the last restart;
+`m_frame` itself now only ages the caches). For a cut to another scene or camera, and for tests. Found through the
+`okay_renderer_gl` step "ray tracing, round 3: a mesh of many triangles skinned for the rays on the GPU": its three
+frames (two on the GPU path, one on the CPU path) were drawn at whatever the renderer's frame count was, so the
+trace's noise turn and the jitter place differed with the number of frames earlier steps had drawn (with
+`OKAY_TEST_SHOTS` they draw more). With 0 to 7 other frames drawn before the step, the channels off by more than 24
+between the GPU and CPU paths were 15, 69, 36, 81, 96, 99, 117, 105 against 75, 69, 51, 66, 24, 42, 72, 69 between two
+GPU frames: one of the eight over the limit (twice the noise + 40), the limit itself was fine. Restarting only the
+sequences made all eight the same; forgetting only the histories did not (30 to 96 against 27 to 75), so the cause
+was the frame number, not a history. The step now calls `RestartHistory` first: 78 against 90 in all eight runs; the
+test keeps three of them (0, 3 and 6 frames before) and checks that they agree.
+
+**Checked.** `visibility_lod`: two cameras on one group, the trembling one changes level 0 times in 40 frames with
+its own memory (39 with one shared id, how it was); the fade's 8 steps, the leaving item, one view's fade not seen by
+another, no fade for a see-through object, a forced level, a capture, a first sight or with the switch off; the dither
+has 16 different values in every 4 x 4 block. `okay_renderer` (Noop): the same two-camera count through the renderer
+with `ViewIdScope` (0 against 39); a level change draws both levels for 8 frames (two colour draws for the one item),
+then one; the renderer follows the two new switches. `okay_renderer_gl` (OpenGL on llvmpipe), a rock close up going
+from its full mesh to level 3 with the camera still: without anti-aliasing the pictures of the two levels are 1.869
+apart (1,123 pixels by more than 40); frames 1, 4, 8 of the fade are 0.371, 0.900, 1.654 from the old level's picture
+and 1.549, 1.002, 0.223 from the new one's; 0 pixels are unlike both (no holes); afterwards 0.000 from a hard switch.
+With TAA: 0.158, 0.412, 1.019 and 1.664, 1.469, 0.671; at most 240 pixels unlike both (the history's mix at the
+outline; the limit is half the pixels in which the two levels differ, plus 40); afterwards 0.029, 0 pixels. With the
+leaving level's side of the dither broken on purpose (both levels drawing the same pixels; lit edited through
+`OKAY_SHADER_DIR`, not committed) the same step fails: 28,784 pixels unlike both levels without anti-aliasing, 32,558 with TAA. The streaming step now watches each ball
+with no LOD Group and its shadow: 33 of 60 balls (22 of 48 with rocks) have a shadow pixel the camera sees; ball and
+shadow settle in different frames: 0. `ui_input_guard`, `display_settings`: the settings table (see
+display_settings.md).
+
+**Not done, honestly.** The fade's length is in frames (8), not seconds: at 30 frames a second it lasts twice as long
+as at 60. Only OkayRenderer draws the fade. A fading object is two draws and leaves its instanced group for 8 frames;
+many objects changing level in one frame (a fast camera) cost that many extra draws for those frames; not measured.
+The dither shows as a fine dot pattern for those frames without anti-aliasing (it is what replaces the pop). Under
+MSAA the discard is per pixel, not per sample. The level memory is per view id, and the ids come from the host: a host
+that draws two cameras without setting `RenderViewId` (none here does) shares one memory as before. The editor's
+"Active level" line shows the last camera's level, not a chosen view's. Direct3D, Vulkan and Metal are unverified
+(the dither reads `fragcoord`, whose rows run the other way there: the pattern is mirrored, still complementary).
 
 ## Next: the plan after stage 3 (item 6)
 
@@ -1854,6 +1955,7 @@ In this order, each behind a switch that is off until it matches the pictures, t
    levels are the LOD Group component's (the import makes 100 / 50 / 25 / 10 % meshes with our own edge-collapse
    simplifier, from Garland and Heckbert 1997), chosen per object by its screen size with hysteresis; shadows use one
    step coarser. Instancing groups per level. There is no separate `MeshLOD` list: the LOD Group already was that list.
+   Each camera keeps its own level and a change is cross-faded ("LOD: a level per camera, the cross-fade").
 3. **A render graph.** Passes declare what they read and write (shadow atlas, colour, depth, post pictures); the graph
    orders them, gives each its view id, reuses targets whose lifetimes do not overlap, and skips passes nobody reads. This
    replaces today's fixed view numbers (0-3, 4-67, 68-70, 71, 72-76, 77-79, 80, 81+) and makes per-pass timing and new passes cheap to add.
@@ -1880,8 +1982,7 @@ In this order, each behind a switch that is off until it matches the pictures, t
 | Known, for later: ray tracing's speed | - | on by default (owner: features first, speed after). On llvmpipe: 31.9 against 42.3 ms at 160 x 120 (no cascades to draw), about 200-270 against 70-95 ms at 960 x 540 (rays per pixel in a fragment program); the bench scenes 0.5-1.2x the fps (the trace passes draw every item one by one, no instancing yet). `OKAY_RAYTRACING=0` gives the shadow maps. Not measured on a GPU ("Ray tracing") |
 | Known, for later: GPU shadow caster culling's speed | - | on by default (owner, 2026-12-06: features first, speed after; rule 17). On llvmpipe the pebble scene was 73.4 ms on the GPU path against 62.4 ms on the CPU path (the "GPU" is the CPU there); not measured on a GPU (stage 5, piece 4) |
 | One shared corner expansion | - | `ExpandMesh` is a fourth copy of the renderers' mesh-to-corners loop (its uv and tangent rules now match theirs, with a test); it switches to `expanded::ExpandCorners` (`ExpandedVerts.hpp`) once `claude2/dedup-script-render` is merged |
-| Geometry streaming through the renderer (mesh upload cap, prefetch of loaded cells, memory budget) | - | **done** (stage 6 piece 1; "LOD and geometry streaming: the gaps closed"). Left: an object with no LOD Group is not drawn until its mesh arrives (it appears a few frames late under a spent cap, it never flickers); a mesh outside a loaded cell is still forgotten after 300 frames unseen; no setting in the Graphics features window for the mesh budget (512 MB, `OKAY_MESH_STREAM_MB`) |
-| LOD: one remembered level per LOD Group, not per camera | - | with two cameras drawing the same scene (the editor's Scene and Game views, split screen) each camera's hysteresis starts from the other's last level: the choice is still steady while both stand still, but a camera moving through a switch band gets no hysteresis. Needs a camera id in `visibility::Build` |
+| Geometry streaming through the renderer (mesh upload cap, prefetch of loaded cells, memory budget) | - | **done** (stage 6 piece 1; "LOD and geometry streaming: the gaps closed"; the budget is the "Mesh memory" setting). By design an object with no LOD Group is not drawn until its mesh arrives (a few frames late under a spent cap, with its shadow, never flickering: "LOD: a level per camera", item 3). Left: a mesh outside a loaded cell is still forgotten after 300 frames unseen |
 | BC6H / BC7 decoded on the CPU (software renderer, decode fallback) | - | waits on the owner's approval of the BPTC tables (rule 19a); GPUs that sample them draw them |
 | Unused RHI SPIR-V pass code (`SpirvStage.cpp`, SurfaceShader's SPIR-V part) | - | to delete once this branch no longer changes `ParticlePass` (it still does) |
 

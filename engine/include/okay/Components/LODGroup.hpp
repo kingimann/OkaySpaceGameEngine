@@ -37,9 +37,26 @@ public:
     std::vector<Level> levels;          ///< best first; level 0 is the MeshRenderer
     std::vector<Mesh> lodMeshes;        ///< lodMeshes[i] is the mesh for level i+1
 
-    /// Last choice, fed back into SelectLod so a boundary does not flicker.
-    int lodState = -1;
+    /// What one camera (visibility::ViewId) last chose: the selector's state, fed back into SelectLod so a boundary
+    /// does not flicker, and the cross-fade from the level it left. One per camera: two views of one scene each keep
+    /// their own (the least recently used is dropped past kMaxViews).
+    struct ViewLevel {
+        int view = 0;
+        int state = -1;         ///< SelectLod's `previousLevel` (-1: no memory)
+        int level = -1;         ///< the level drawn at the last choice (-1: culled or none)
+        int fadeFrom = -1;      ///< the level being left while a cross-fade runs (-1: none)
+        int fadeStep = 0;       ///< 1 .. visibility::LodFadeFrames() while it runs
+        unsigned stamp = 0;     ///< that view's Build count at the last choice
+        unsigned used = 0;      ///< LevelFor's call count at the last use (the oldest is dropped)
+    };
+    static constexpr int kMaxViews = 8;
+    std::vector<ViewLevel> viewLevels;
+    /// The level the last camera to draw chose (-1: culled). ActiveLevelFor gives one camera's.
     int activeLevel = 0;
+    ViewLevel& LevelFor(int view);   ///< that camera's entry, made when it has none
+    int ActiveLevelFor(int view) const;
+    /// Forget every camera's remembered level and fade (after the levels or the mesh changed, or in a test).
+    void ForgetLevels() { viewLevels.clear(); }
 
     /// Build four levels (100/50/25/10 percent) from `src` and distances from the chain.
     void Generate(const Mesh& src);

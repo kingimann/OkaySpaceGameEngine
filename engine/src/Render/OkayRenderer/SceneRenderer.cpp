@@ -1138,6 +1138,22 @@ std::uint64_t SceneRenderer::ShadowViewKey(const Scene& scene, const GameObject*
     return h | 1u;   // never 0 (0: nothing kept)
 }
 
+// Start afresh in time (SceneRenderer.hpp): every view's history forgotten, the frame-by-frame sequences from their start.
+void SceneRenderer::RestartHistory() {
+    for (int i = 0; i < ScreenEffects::kViews; ++i) {
+        m_views[i] = ViewState{};
+        m_screenFx.ResetHistory(i);
+        m_post.ResetAoHistory(i);
+        m_post.ResetExposure(i);
+    }
+    m_ssHistValid = false;    // the contact shadows' history
+    m_rtHistValid = false;    // the ray tracing's temporal denoise
+    m_giReset = true;         // the ray-traced probes: every probe "never updated"
+    m_giNext = 0;
+    m_giTurn = 0;
+    m_sequenceStart = m_frame;   // the jitter cycle and the noise's turns from their start (SequenceFrame)
+}
+
 // Opaque meshes as packed linear distance at half size (the post chain's ambient occlusion and depth of field read it),
 // the OpenGL renderer's DrawLinearDepth: transparent and wireframe materials are left out; the far plane is "no occlusion".
 // The view slot of this frame's camera: the slot of the same size whose last view-projection is close to this one (a
@@ -1812,6 +1828,9 @@ void SceneRenderer::FollowSettings(bool force) {
     // editor view) does not undo what the process set them to.
     bool chosen = DisplaySettings::QualityChosen();
     for (int i = 0; i < kRendererSwitches && !chosen; ++i) chosen = DisplaySettings::RendererSwitchChosen((RS)i);
+    // The LOD cross-fade's variable works without a chosen level too (comparisons: OKAY_LOD_CROSS_FADE=0).
+    if (std::getenv(DisplaySettings::SwitchInfo(RS::LodCrossFade).env))
+        visibility::LodFadeFrames() = DisplaySettings::EffectiveRendererSwitch(RS::LodCrossFade) != 0 ? visibility::kLodFadeFrames : 0;
     if (force && !chosen) return;
     GpuShadowCulling() = DisplaySettings::EffectiveRendererSwitch(RS::GpuCulling) != 0;
     RayTracedOcclusion() = DisplaySettings::EffectiveRendererSwitch(RS::RayTracedOcclusion) != 0 ? 1.0f : 0.0f;
@@ -1822,6 +1841,9 @@ void SceneRenderer::FollowSettings(bool force) {
     if (!force) SetRayTraced(DisplaySettings::EffectiveRendererSwitch(RS::RayTracing) != 0);   // Init builds it itself
     if (!force) SetClustered(m_clusterAllowed && DisplaySettings::EffectiveRendererSwitch(RS::ManyLights) != 0);   // Init builds lit itself
     visibility::LodBias() = DisplaySettings::LodBiasOf(DisplaySettings::EffectiveRendererSwitch(RS::ObjectDetail));
+    visibility::LodFadeFrames() = DisplaySettings::EffectiveRendererSwitch(RS::LodCrossFade) != 0 ? visibility::kLodFadeFrames : 0;
+    if (!std::getenv("OKAY_MESH_STREAM_MB"))   // the variable sets an exact size (tests, comparisons), as the pictures' does
+        MeshBudgetBytes() = (std::uint64_t)DisplaySettings::MeshBudgetBytes(DisplaySettings::EffectiveRendererSwitch(RS::MeshMemory));
     if (!std::getenv("OKAY_TEXTURE_STREAM_MB"))   // the variable sets an exact size (tests, comparisons)
         m_streamer->GetSettings().plan.budgetBytes = DisplaySettings::TextureBudgetBytes(DisplaySettings::EffectiveRendererSwitch(RS::TextureMemory));
 }
@@ -2495,7 +2517,9 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         }
     }
 
-    visibility::Build(scene, vp, eye, w, h, visibility::RenderViewFovY(), ignore);
+    // Each camera keeps its own remembered LOD levels (the host's view id); a probe's six pictures share one.
+    visibility::Build(scene, vp, eye, w, h, visibility::RenderViewFovY(), ignore,
+                      m_bakingProbe ? (int)visibility::kViewCapture : visibility::RenderViewId());
     const visibility::Frame& vis = visibility::Current();
     // Custom surfaces' programs are built (or rebuilt after an edit) before anything of this frame is submitted: making a
     // program runs a device frame to surface driver errors, which must not cut this frame in two.
@@ -2741,7 +2765,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     Mat4 cvp = vp;
     float jx = 0.0f, jy = 0.0f;   // in drawn pixels
     if (taaOn) {
-        TaaJitter(m_frame, JitterFramesFor(m_screenSettings.taa.jitterFrames, scale), &jx, &jy);
+        TaaJitter(SequenceFrame(), JitterFramesFor(m_screenSettings.taa.jitterFrames, scale), &jx, &jy);
         cvp = JitterMatrix(2.0f * jx / (float)w, 2.0f * jy / (float)h) * vp;
     }
     // The volumetric clouds (Sky.hpp), in the views before the colour view: a quarter of the pixels, steadied over frames
@@ -2751,7 +2775,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         cf.vp = vp;
         cf.eye = eye;
         cf.width = w; cf.height = h;
-        cf.frame = m_frame;
+        cf.frame = SequenceFrame();
         const int slot = FindViewSlot(vp, outW, outH);
         cf.slot = slot >= 0 ? slot : 0;
         cf.prevVp = slot >= 0 ? m_views[slot].vp : vp;
@@ -2919,7 +2943,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
             m_dev.SetView(kScreenShadowView, sv);
             PassProgram& p = m_screenShadowProg;
             const Mat4 inv = vp.Inverse();
-            const double g = (double)(m_frame % 1024u) * 0.6180339887;
+            const double g = (double)(SequenceFrame() % 1024u) * 0.6180339887;
             p.Uniform4("u_uvFlip", caps.originBottomLeft ? 0.0f : 1.0f);
             p.Uniform("u_aoInvViewProj", inv.m);
             p.Uniform4("u_aoEye", eye.x, eye.y, eye.z, (float)w / (float)h);
@@ -3092,6 +3116,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     // these names between the items (the sky draws before, the particles after). Per draw only the object's matrix and its
     // material go up (they were about 4 KB per draw before).
     bool frameUniformsSet = false;
+    static const float kNoLodFade[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     auto setFrameUniforms = [&]() {
         if (frameUniformsSet) return;
         frameUniformsSet = true;
@@ -3101,6 +3126,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         Uniform("u_time", timeU);
         Uniform("u_frame", frameU);
         Uniform("u_mipBias", mipBiasU);   // the render scale's mip bias (0 at full scale)
+        Uniform("u_lodFade", kNoLodFade);   // no LOD cross-fade: drawItem sets it around the two draws of a fading object
         Uniform("u_ambientSky", ambSkyU);
         Uniform("u_ambientGround", ambGroundU);
         Uniform("u_skyTop", skyTop);
@@ -3316,6 +3342,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         if (mr->shader == MeshRenderer::Shader::Custom || mr->color.a < 0.999f) return false;
         if (it.mesh->vertices.empty() || it.mesh->triangles.size() < 3) return false;
         if (leftOut(it) || transmissive(it) || waterOf(it)) return false;
+        if (it.fade != 0.0f) return false;   // an LOD cross-fade: its own dither value per draw
         if (it.go->GetComponent<Character>() != nullptr || it.go->GetComponent<SkinnedMesh>() != nullptr) return false;
         const MeshEntry* e = MeshFor(*it.mesh, false);
         if (!e) return false;
@@ -3351,6 +3378,11 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         const bool custBad = mr->shader == MeshRenderer::Shader::Custom && !cust;
         const bool water = !cust && !gpuSkin && waterOf(it) != nullptr;   // lit WATER (Water.hpp)
         if (waterNormalPass && !water) return;
+        // An LOD cross-fade (visibility::Item::fade): the arriving level draws the pixels whose dither value is below
+        // the fade, the leaving one (vis.leaving, fade < 0) the others; lit discards the rest. Only the Standard
+        // program dithers, so any other draws the arriving level whole and the leaving one not at all.
+        const bool fades = it.fade != 0.0f && !cust && !water && !gpuSkin && !transmissive(it);
+        if (it.fade < 0.0f && !fades) return;
         const ProgramHandle waterProg = waterNormalPass ? m_waterNormalProg : m_waterProg;
         const std::unordered_map<std::string, std::uint8_t>& waterStage = waterNormalPass ? m_waterNormalStage : m_waterStage;
         Material mat;
@@ -3362,6 +3394,10 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         setFrameUniforms();
         Uniform("u_object", model.m);
         setMaterial(mat);
+        if (fades) {
+            const float fadeU[4] = {std::fabs(it.fade), it.fade < 0.0f ? 1.0f : 0.0f, 0.0f, 0.0f};
+            Uniform("u_lodFade", fadeU);
+        }
         if (water) SetWaterUniforms(it);
         // Every binding of one draw (bgfx forgets them after each submit): the material's pictures, the shadow atlases, the
         // masks, a custom surface's own, then the state and the submit. Called once, or once per material slot.
@@ -3426,7 +3462,9 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         } else {
             drawWith(tex);
         }
+        if (fades) Uniform("u_lodFade", kNoLodFade);   // uniforms keep their value between draws
         if (waterNormalPass) return;
+        if (it.fade < 0.0f) { ++m_stats.lodFades; return; }   // the leaving level: not an item of its own, no ground shadow
         ++m_stats.items;
 
         // Ground contact shadow (only without working shadow maps): the same mesh flattened onto the ground plane along
@@ -3506,6 +3544,9 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         if (transmissive(it)) { m_transItems.push_back(i - 1); continue; }   // after the copy of the frame (below)
         drawItem(it, kColorView);
     }
+    // The LOD levels being left (a cross-fade): after the opaque items, with the pixels their new levels left out.
+    for (const visibility::Item& old : vis.leaving)
+        if (!leftOut(old)) drawItem(old, kColorView);
     // The volumetric clouds inside the frame: in front of meshes farther than the clouds' base, behind nearer ones.
     if (m_stats.clouds) m_stats.cloudsInFrame = m_sky.DrawCloudsInFrame(kColorView, toDevice * cvp, hdr);
     {
@@ -3603,7 +3644,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     PostTargets pt;
     pt.frame = m_colorTarget; pt.w = w; pt.h = h; pt.hdr = hdr; pt.out = m_out;
     pt.camera = m_screenSettings.camera;
-    pt.frameNumber = m_frame;
+    pt.frameNumber = SequenceFrame();
     {
         const float fixed = ExposureFrameSeconds();
         const float dt = fixed >= 0.0f ? fixed : Time::DeltaTime();
@@ -3668,7 +3709,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
             pt.eye = eye;
             pt.focalHalf = 0.5f * std::sqrt(vp.m[1] * vp.m[1] + vp.m[5] * vp.m[5] + vp.m[9] * vp.m[9]);   // P[1][1] / 2
             pt.slot = m_viewSlot;
-            pt.frameNumber = m_frame;
+            pt.frameNumber = SequenceFrame();
         }
         if (ssrOn) {
             DrawMotion(postView++, 2, cvp, vp, eye, w, h);
@@ -3679,7 +3720,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
             };
             float top[3], hor[3], bot[3];
             col(sky.top, top); col(sky.horizon, hor); col(sky.bottom, bot);
-            const float start = taaOn ? Halton((std::uint32_t)(m_frame % 8u) + 1u, 5) : 0.5f;
+            const float start = taaOn ? Halton((std::uint32_t)(SequenceFrame() % 8u) + 1u, 5) : 0.5f;
             m_screenFx.WantSsrMask(m_rtFrame);   // ray tracing: its reflection pass reads where SSR hit, next frame
             const RenderTargetHandle o = m_screenFx.ApplySsr(postView, m_dev.RenderTargetColor(m_colorTarget), w, h,
                                                              hdr ? TextureFormat::RGBA16F : TextureFormat::RGBA8, vp, eye,
@@ -4537,7 +4578,7 @@ void SceneRenderer::RayTraceUniforms(PassProgram& p, const visibility::Item& it,
     const float rough = water ? 0.05f
                               : imr ? std::min(std::max(std::pow(2.0f / (std::max(imr->shininess, 0.0f) + 2.0f), 0.25f), 0.045f), 1.0f) : 1.0f;
     const bool mask = !water && F.ssrMask.Valid();
-    const float frameU[4] = {(float)std::fmod((double)m_frame * 0.6180339887, 1.0), rough, mask ? 1.0f : 0.0f,
+    const float frameU[4] = {(float)std::fmod((double)SequenceFrame() * 0.6180339887, 1.0), rough, mask ? 1.0f : 0.0f,
                              m_dev.GetCaps().originBottomLeft ? 1.0f : 0.0f};
     p.Uniform("u_rtFrame", frameU);
     p.Uniform("u_rtPrevVP", m_rtPrevVp.m);

@@ -242,7 +242,7 @@ int main() {
         CHECK((int)RS::AutoExposure == 17 && (int)RS::DynamicResolution == 25);
         // The shadow switches, appended after the render scale: soft shadows by distance from Medium, contact shadows from
         // High (with the detailed corner shading they ride on, also from High), the shadow cache at every level.
-        CHECK((int)RS::SoftShadows == 26 && (int)RS::ContactShadows == 27 && (int)RS::ShadowCache == 28 && kRendererSwitches == 36);
+        CHECK((int)RS::SoftShadows == 26 && (int)RS::ContactShadows == 27 && (int)RS::ShadowCache == 28 && kRendererSwitches == 38);
         {
             const RS sh[] = {RS::SoftShadows, RS::ContactShadows, RS::ShadowCache};
             const char* keys[] = {"soft_shadows", "contact_shadows", "shadow_cache"};
@@ -260,7 +260,7 @@ int main() {
             CHECK(DisplaySettings::EnvOverride(RS::SoftShadows, "0") == 0 && DisplaySettings::EnvOverride(RS::ContactShadows, "on") == 1);
         }
         // The water's switches: appended after the shadow switches, with their keys and variables.
-        CHECK((int)RS::OceanWaves == 29 && (int)RS::Underwater == 34 && kRendererSwitches == 36);
+        CHECK((int)RS::OceanWaves == 29 && (int)RS::Underwater == 34 && kRendererSwitches == 38);
         // Detail of far objects (LOD), appended after the water: Low keeps each level half as far, Ultra twice as far.
         CHECK((int)RS::ObjectDetail == 35 && std::string(DisplaySettings::SwitchInfo(RS::ObjectDetail).key) == "object_detail" &&
               DisplaySettings::SwitchInfo(RS::ObjectDetail).values == 4);
@@ -268,6 +268,74 @@ int main() {
         CHECK(DisplaySettings::RendererSwitchValue(RS::ObjectDetail) == 2);   // nobody chose: the groups' own thresholds
         CHECK(DisplaySettings::LodBiasOf(0) == 0.5f && DisplaySettings::LodBiasOf(1) == 0.75f && DisplaySettings::LodBiasOf(2) == 1.0f &&
               DisplaySettings::LodBiasOf(3) == 2.0f && DisplaySettings::LodBiasOf(-4) == 0.5f && DisplaySettings::LodBiasOf(9) == 2.0f);
+        // Smooth detail changes (the LOD cross-fade) and Mesh memory, appended after it: the fade on at every level
+        // and as shipped, the mesh budget as the texture budget (256 MB at Low, 512 MB, 1 GB at Ultra).
+        CHECK((int)RS::LodCrossFade == 36 && (int)RS::MeshMemory == 37 &&
+              std::string(DisplaySettings::SwitchInfo(RS::LodCrossFade).key) == "lod_cross_fade" &&
+              std::string(DisplaySettings::SwitchInfo(RS::LodCrossFade).env) == "OKAY_LOD_CROSS_FADE" &&
+              std::string(DisplaySettings::SwitchInfo(RS::MeshMemory).key) == "mesh_memory" &&
+              DisplaySettings::SwitchInfo(RS::MeshMemory).values == 4);
+        for (int q = 0; q < DisplaySettings::kQualityLevels; ++q) {
+            const int* f = DisplaySettings::Preset(q).features;
+            CHECK(f[(int)RS::LodCrossFade] == 1 && f[(int)RS::MeshMemory] == f[(int)RS::TextureMemory]);
+        }
+        CHECK(DisplaySettings::RendererSwitchValue(RS::LodCrossFade) == 1 && DisplaySettings::RendererSwitchValue(RS::MeshMemory) == 1);
+        CHECK(DisplaySettings::MeshBudgetBytes(1) == 512.0f * 1024.0f * 1024.0f && DisplaySettings::MeshBudgetBytes(3) == 2048.0f * 1024.0f * 1024.0f);
+        CHECK(DisplaySettings::EnvOverride(RS::LodCrossFade, "0") == 0 && DisplaySettings::EnvOverride(RS::LodCrossFade, "on") == 1);
+        // The settings lists' table (the editor's Graphics features window and the game's Settings screen both draw
+        // from it): every switch has exactly one row, the groups come in order with a heading each, a row's label is
+        // there, and the switch a row works with is a real one with a value it can have. A switch added to the enum
+        // without a row (or a row listed twice) fails here.
+        {
+            int rowsOf[kRendererSwitches] = {};
+            int group = 0;
+            bool ordered = true, parents = true, labels = true;
+            for (int i = 0; i < kRendererSwitches; ++i) {
+                const RendererSwitchRow& row = DisplaySettings::SwitchRow(i);
+                const int s = (int)row.s;
+                if (s < 0 || s >= kRendererSwitches) { ordered = false; continue; }
+                ++rowsOf[s];
+                ordered = ordered && row.group >= group && row.group <= group + 1 && row.group < kRendererSwitchGroups;
+                group = row.group;
+                const RendererSwitchInfo& info = DisplaySettings::SwitchInfo(row.s);
+                labels = labels && info.label && *info.label && info.key && *info.key;
+                if (row.parent != RS::Count) {
+                    const int p = (int)row.parent;
+                    parents = parents && p >= 0 && p < kRendererSwitches && p != s &&
+                              row.parentNeeds < DisplaySettings::SwitchInfo(row.parent).values;
+                } else {
+                    parents = parents && row.parentNeeds == -1;
+                }
+            }
+            int missing = 0, twice = 0;
+            for (int i = 0; i < kRendererSwitches; ++i) { missing += rowsOf[i] == 0; twice += rowsOf[i] > 1; }
+            if (missing || twice)
+                for (int i = 0; i < kRendererSwitches; ++i)
+                    if (rowsOf[i] != 1) std::printf("  switch %d has %d settings rows\n", i, rowsOf[i]);
+            CHECK(missing == 0 && twice == 0);
+            CHECK(ordered && group == kRendererSwitchGroups - 1 && parents && labels);
+            for (int g = 0; g < kRendererSwitchGroups; ++g) {
+                const char* name = DisplaySettings::SwitchGroupName(g);
+                CHECK(name && *name);
+            }
+            // A row that works with another switch is usable only while that one allows it, and says why not.
+            const RendererSwitchRow* soft = nullptr;
+            const RendererSwitchRow* scale = nullptr;
+            for (int i = 0; i < kRendererSwitches; ++i) {
+                if (DisplaySettings::SwitchRow(i).s == RS::SoftShadows) soft = &DisplaySettings::SwitchRow(i);
+                if (DisplaySettings::SwitchRow(i).s == RS::RenderScale) scale = &DisplaySettings::SwitchRow(i);
+            }
+            CHECK(soft && scale && soft->parent == RS::ShadowQuality && scale->parent == RS::AntiAliasing && scale->parentNeeds == 3);
+            if (soft && scale) {
+                std::string why;
+                CHECK(DisplaySettings::SwitchRowUsable(*soft) && DisplaySettings::SwitchRowUsable(*scale));
+                DisplaySettings::SetRendererSwitch(RS::ShadowQuality, 0);
+                DisplaySettings::SetRendererSwitch(RS::AntiAliasing, 1);
+                CHECK(!DisplaySettings::SwitchRowUsable(*soft, &why) && why == "it works with \"Shadow quality\" on.");
+                CHECK(!DisplaySettings::SwitchRowUsable(*scale, &why) && why == "it works with \"Smooth edges\" at \"Over time\".");
+                DisplaySettings::ClearRendererChoices();
+            }
+        }
         {
             const RS water[] = {RS::OceanWaves, RS::WaterRefraction, RS::WaterReflections, RS::WaterFoam, RS::Caustics, RS::Underwater};
             const char* keys[] = {"ocean_waves", "water_refraction", "water_reflections", "water_foam", "caustics", "underwater"};

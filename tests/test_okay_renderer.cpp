@@ -718,7 +718,7 @@ int main() {
                 // that the renderer follows it): Low makes the near row coarser, Ultra the far row finer.
                 auto rowsAt = [&](int detail, int& nearLv, int& farLv) {
                     visibility::LodBias() = DisplaySettings::LodBiasOf(detail);
-                    for (LODGroup* g : groups) g->lodState = -1;           // no memory of the other setting's level
+                    for (LODGroup* g : groups) g->ForgetLevels();           // no memory of the other setting's level
                     r->RenderScene(ls, vp, eye, 640, 480, clear);
                     nearLv = groups[5]->activeLevel; farLv = groups[17]->activeLevel;
                 };
@@ -747,7 +747,7 @@ int main() {
                     return og->activeLevel;
                 };
                 auto walk = [&](float& out, float& back) {
-                    og->lodState = -1; out = back = 0.0f;
+                    og->ForgetLevels(); out = back = 0.0f;
                     float z = 1.5f;
                     for (; z < 300.0f && levelAt(z) == 0; z *= 1.01f) {}
                     out = z;
@@ -773,6 +773,57 @@ int main() {
                 CHECK(outZ < 300.0f && backZ < outZ * 0.95f);
                 CHECK(steady == 0);
                 CHECK(jumpy >= 20);
+
+                // Two cameras on the one ball (the editor's Scene and Game views, a split screen): each has its own view
+                // id (visibility::ViewIdScope, as the hosts set it), so each keeps its own remembered level. B stands far
+                // out; A trembles just inside the distance where level 0 comes back, having come from close by. With its
+                // own memory A stays at level 0; under one shared id B's level is what A is judged from and A flips.
+                const int fade0 = visibility::LodFadeFrames();
+                visibility::LodFadeFrames() = 0;
+                auto twoCameras = [&](int idA, int idB) {
+                    og->ForgetLevels();
+                    auto drawAs = [&](int id, float z) { const visibility::ViewIdScope view(id); return levelAt(z); };
+                    int a = drawAs(idA, backZ * 0.5f), changes = 0;
+                    drawAs(idB, outZ * 1.5f);
+                    for (int f = 0; f < 40; ++f) {
+                        const int na = drawAs(idA, backZ * ((f & 1) ? 1.03f : 0.97f));
+                        changes += na != a;
+                        a = na;
+                        if (drawAs(idB, outZ * 1.5f) == 0) changes += 100;   // B must stay on its coarser level
+                    }
+                    return changes;
+                };
+                const int ownMemory = twoCameras(visibility::kViewEditor, visibility::kViewEditor + 1);
+                CHECK(og->ActiveLevelFor(visibility::kViewEditor) == 0 && og->ActiveLevelFor(visibility::kViewEditor + 1) > 0);
+                const int sharedMemory = twoCameras(visibility::kViewMain, visibility::kViewMain);
+                std::printf("  two cameras on one LOD Group: the trembling one changes level %d times in 40 frames with its own"
+                            " memory, %d with one shared\n", ownMemory, sharedMemory);
+                CHECK(ownMemory == 0);
+                CHECK(sharedMemory >= 20);
+                CHECK(visibility::RenderViewId() == visibility::kViewMain);   // the scopes put the id back
+
+                // The cross-fade: a change of level draws both levels for 8 frames (the leaving one a second, dithered
+                // draw; neither in an instanced group), then the new level alone. Off: one draw from the first frame.
+                visibility::LodFadeFrames() = visibility::kLodFadeFrames;
+                og->ForgetLevels();
+                levelAt(backZ * 0.5f);
+                const std::uint32_t drawsBefore = sc->LastStats().colorDraws;
+                int fadeFrames = 0, twoDraws = 0;
+                for (int f = 0; f < 12; ++f) {
+                    levelAt(outZ * 1.5f);
+                    fadeFrames += sc->LastStats().lodFades == 1;
+                    twoDraws += sc->LastStats().colorDraws == drawsBefore + 1 && sc->LastStats().items == 1;
+                }
+                const std::uint32_t drawsAfter = sc->LastStats().colorDraws;
+                visibility::LodFadeFrames() = 0;
+                og->ForgetLevels();
+                levelAt(backZ * 0.5f);
+                levelAt(outZ * 1.5f);
+                std::printf("  cross-fade: both levels drawn for %d frames (%d with two colour draws for the one item), then %u"
+                            " draw; switched off: %u fades\n", fadeFrames, twoDraws, drawsAfter, sc->LastStats().lodFades);
+                CHECK(fadeFrames == visibility::kLodFadeFrames && twoDraws == visibility::kLodFadeFrames && drawsAfter == drawsBefore);
+                CHECK(sc->LastStats().lodFades == 0 && og->activeLevel > 0);
+                visibility::LodFadeFrames() = fade0;
             }
 
             TEST_STEP("geometry streaming: a level change while the cap is spent keeps the mesh on the device; loaded cells are not forgotten by age");
@@ -1053,9 +1104,16 @@ int main() {
                     CHECK(DisplaySettings::SetRendererSwitch(RS::ObjectDetail, 3));
                     frame();
                     CHECK(visibility::LodBias() == 2.0f);
+                    // Smooth detail changes (the LOD cross-fade) and the mesh memory follow their switches.
+                    CHECK(DisplaySettings::SetRendererSwitch(RS::LodCrossFade, 0) && DisplaySettings::SetRendererSwitch(RS::MeshMemory, 3));
+                    frame();
+                    CHECK(visibility::LodFadeFrames() == 0);
+                    CHECK(std::getenv("OKAY_MESH_STREAM_MB") || SceneRenderer::MeshBudgetBytes() == 2048ull * 1024ull * 1024ull);
                     DisplaySettings::SetQuality(2);   // a level: every switch back to High's (the Generation moves)
                     frame();
                     CHECK(visibility::LodBias() == 1.0f);
+                    CHECK(visibility::LodFadeFrames() == visibility::kLodFadeFrames);
+                    CHECK(std::getenv("OKAY_MESH_STREAM_MB") || SceneRenderer::MeshBudgetBytes() == 512ull * 1024ull * 1024ull);
                     CHECK(!sc->Screen().fog.on && sc->Screen().ssr.on && sc->Screen().antiAliasing == AntiAliasing::Temporal);
                     CHECK(SceneRenderer::GpuShadowCulling() && sc->Screen().ao && sc->Screen().aoHorizon);
                     CHECK(sc->Screen().camera.bokeh && sc->Screen().camera.motionBlur && sc->Screen().upscale.renderScale == 1.0f);

@@ -200,6 +200,7 @@ public:
         std::uint64_t meshUploadBytes = 0;       ///< mesh bytes sent to the device this frame
         std::uint32_t meshDeferred = 0;          ///< mesh uploads put off to a later frame by MeshUploadCapBytes()
         std::uint32_t lodFallbacks = 0;          ///< objects drawn with a coarser, already uploaded LOD level meanwhile
+        std::uint32_t lodFades = 0;              ///< LOD levels drawn a second time this frame while they fade out (dithered)
         std::uint32_t meshEvicted = 0;           ///< mesh entries dropped this frame to keep under MeshBudgetBytes()
         std::uint32_t meshPrefetched = 0;        ///< meshes of loaded streaming cells uploaded before they were seen
         std::uint64_t meshResidentBytes = 0;     ///< mesh bytes on the device after this frame
@@ -393,6 +394,12 @@ public:
     /// The seconds eye adaptation (automatic exposure) counts per frame: -1 (the default) Time::DeltaTime(), clamped to
     /// 0..0.25 (1/60 while it is 0); a value >= 0 is used as it is (tests, recordings at a fixed rate).
     static float& ExposureFrameSeconds() { static float s = -1.0f; return s; }
+    /// Start afresh in time: forget what every view keeps from earlier frames (the histories of the temporal
+    /// anti-aliasing, the ambient occlusion, the contact shadows and the ray tracing's denoise, the ray-traced probes'
+    /// light, the adapted exposure) and begin the frame-by-frame sequences again (the TAA jitter cycle, the noise's
+    /// turns: SequenceFrame). The next frames then come out as on a renderer that has drawn nothing yet. For a cut to
+    /// another scene or camera, and for tests whose numbers must not depend on the frames drawn before them.
+    void RestartHistory();
     /// Forget the adapted exposure of every view (the next frame measures afresh).
     void ResetExposure() { for (int i = 0; i < 4; ++i) m_post.ResetExposure(i); }
     /// The post chain's look-up table (its size, 0 when none loaded, and why).
@@ -917,6 +924,10 @@ private:
     // ---- end of the ray tracing block ----
     std::vector<float> m_scratch;
     std::uint64_t m_frame = 0;
+    std::uint64_t m_sequenceStart = 0;   // m_frame at the last RestartHistory
+    /// The frame's number in the frame-by-frame sequences (the jitter cycle, the noise's turns): frames since the
+    /// renderer started or since RestartHistory. m_frame itself only ages the caches.
+    std::uint64_t SequenceFrame() const { return m_frame - m_sequenceStart; }
     Stats m_stats;
 };
 

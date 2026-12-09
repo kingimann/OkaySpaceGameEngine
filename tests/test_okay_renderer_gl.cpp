@@ -131,6 +131,13 @@ float Luma(const std::vector<std::uint8_t>& px, std::size_t at) {
     return at + 2 < px.size() ? 0.2126f * px[at] + 0.7152f * px[at + 1] + 0.0722f * px[at + 2] : -1.0f;
 }
 
+// Where the world point `p` lands in a picture of W x H drawn with `vp` (rows from the top): the byte offset of its pixel.
+std::size_t ScenePixel(const Mat4& vp, int W, int H, Vec3 p) {
+    const Vec4 c = vp * Vec4{p, 1.0f};
+    const int x = (int)((c.x / c.w * 0.5f + 0.5f) * W), y = (int)((0.5f - c.y / c.w * 0.5f) * H);
+    return ((std::size_t)std::min(std::max(y, 0), H - 1) * W + (std::size_t)std::min(std::max(x, 0), W - 1)) * 4;
+}
+
 // Draw one full-screen pass of `program` (an .okayshader program text with `attribute vec2 a_position;` and a texture
 // slot `tex`) into a w x 1 RGBA8 target and read it back: the device-level probe of the texture checks (cube faces and
 // levels, compressed formats). `lod` goes to the program's u_lod.x. Empty when anything fails (printed).
@@ -4847,7 +4854,7 @@ int main() {
         visibility::LodBias() = 1.0f;
         auto shot = [&](const Vec3& eye, int force, int& level) {
             const Mat4 vp = Mat4::Perspective(45.0f, (float)LW / (float)LH, 0.1f, 200.0f) * Mat4::LookAt(eye, Vec3{0, 1, 0}, Vec3{0, 1, 0});
-            g->forceLevel = force; g->lodState = -1;
+            g->forceLevel = force; g->ForgetLevels();
             std::vector<std::uint8_t> px;
             for (int f = 0; f < 3; ++f) px = rhitest::Bytes(r->RenderScene(s, vp, eye, LW, LH, clear), LW, LH);
             level = g->activeLevel;
@@ -4883,6 +4890,79 @@ int main() {
             rhitest::SaveUpright(std::string(shots) + "/okr_lod_near_full.png", rhitest::FlipRows(nearFull.data(), LW, LH), LW, LH);
             rhitest::SaveUpright(std::string(shots) + "/okr_lod_near_coarse.png", rhitest::FlipRows(nearCoarse.data(), LW, LH), LW, LH);
         }
+
+        // The cross-fade. The camera stands close and still; the detail setting's bias takes the rock from its full
+        // mesh to a coarse level, where the change shows. For 8 frames both levels draw, each the pixels the other
+        // leaves out (a fixed 4 x 4 dither, no blending). Checked without anti-aliasing and with TAA (whose history
+        // must not keep a trace of the pattern): the picture moves from the old level's to the new one's, no pixel
+        // shows what is behind the rock (a hole: unlike both levels' pictures), and when it is over the picture is the
+        // one a hard switch gives.
+        SceneRenderer* fsc = r->Scene3D();
+        const int fadeFrames0 = visibility::LodFadeFrames();
+        visibility::LodFadeFrames() = visibility::kLodFadeFrames;
+        g->forceLevel = -1;
+        for (int pass = 0; pass < 2 && fsc; ++pass) {
+            const AntiAliasing aa0 = fsc->Screen().antiAliasing;
+            fsc->Screen().antiAliasing = pass == 0 ? AntiAliasing::Off : AntiAliasing::Temporal;
+            const Mat4 vp = Mat4::Perspective(45.0f, (float)LW / (float)LH, 0.1f, 200.0f) * Mat4::LookAt(nearEye, Vec3{0, 1, 0}, Vec3{0, 1, 0});
+            auto frame = [&]() { return rhitest::Bytes(r->RenderScene(s, vp, nearEye, LW, LH, clear), LW, LH); };
+            auto settle = [&](float bias, int& level) {
+                visibility::LodBias() = bias;
+                std::vector<std::uint8_t> px;
+                // TAA: two turns of its eight-frame jitter, so every settled picture is drawn at the same sub-pixel place.
+                for (int f = 0; f < (pass == 0 ? 3 : 16); ++f) px = frame();
+                level = g->activeLevel;
+                return px;
+            };
+            g->ForgetLevels();
+            int levelA = -1, levelB = -1, levelFresh = -1;
+            const std::vector<std::uint8_t> a = settle(20.0f, levelA);
+            visibility::LodBias() = 0.05f;
+            std::vector<std::vector<std::uint8_t>> fade;
+            int fading = 0;
+            for (int f = 0; f < visibility::kLodFadeFrames; ++f) { fade.push_back(frame()); fading += fsc->LastStats().lodFades == 1; }
+            const std::vector<std::uint8_t> b = settle(0.05f, levelB);
+            const bool over = fsc->LastStats().lodFades == 0;
+            g->ForgetLevels();   // a hard switch: no memory, so no fade
+            const std::vector<std::uint8_t> fresh = settle(0.05f, levelFresh);
+            int bigAB = 0, bigFresh = 0, worstHoles = 0;
+            const double dAB = MeanAbs(a, b, &bigAB), dFresh = MeanAbs(b, fresh, &bigFresh);
+            double toA[visibility::kLodFadeFrames] = {}, toB[visibility::kLodFadeFrames] = {};
+            for (int f = 0; f < (int)fade.size(); ++f) {
+                toA[f] = MeanAbs(fade[(std::size_t)f], a, nullptr);
+                toB[f] = MeanAbs(fade[(std::size_t)f], b, nullptr);
+                int holes = 0;
+                for (std::size_t i = 0; i + 3 < a.size(); i += 4) {
+                    int da = 0, db = 0;
+                    for (int k = 0; k < 3; ++k) {
+                        da = std::max(da, std::abs((int)fade[(std::size_t)f][i + k] - (int)a[i + k]));
+                        db = std::max(db, std::abs((int)fade[(std::size_t)f][i + k] - (int)b[i + k]));
+                    }
+                    holes += da > 40 && db > 40;
+                }
+                worstHoles = std::max(worstHoles, holes);
+            }
+            const int last = visibility::kLodFadeFrames - 1;
+            std::printf("  cross-fade, %s: level %d to %d (pictures %.3f apart, %d pixels by more than 40); frames 1, 4, 8 of the fade are"
+                        " %.3f, %.3f, %.3f from the old level and %.3f, %.3f, %.3f from the new; at most %d pixels unlike both;"
+                        " afterwards %.3f from a hard switch (%d pixels)\n", pass == 0 ? "no anti-aliasing" : "TAA", levelA, levelB,
+                        dAB, bigAB, toA[0], toA[3], toA[last], toB[0], toB[3], toB[last], worstHoles, dFresh, bigFresh);
+            CHECK(levelA == 0 && levelB >= 1 && levelFresh == levelB);
+            CHECK(fading == visibility::kLodFadeFrames && over);        // both levels for 8 frames, then one
+            CHECK(dAB > 0.3);                                           // the two levels differ enough here to tell
+            CHECK(toA[0] < toA[last] && toB[last] < toB[0]);            // from the old picture toward the new one
+            CHECK(toB[last] < 0.6 * dAB && toA[0] < 0.6 * dAB);
+            CHECK(worstHoles <= bigAB / 2 + 40);                        // nothing shows through between the two levels
+            CHECK(dFresh < 0.1 && bigFresh <= 20);                      // no trace of the fade left (TAA's history too)
+            if (shots) {
+                const std::string tag = pass == 0 ? "" : "_taa";
+                rhitest::SaveUpright(std::string(shots) + "/okr_lod_fade" + tag + "_0_old.png", rhitest::FlipRows(a.data(), LW, LH), LW, LH);
+                rhitest::SaveUpright(std::string(shots) + "/okr_lod_fade" + tag + "_1_mid.png", rhitest::FlipRows(fade[3].data(), LW, LH), LW, LH);
+                rhitest::SaveUpright(std::string(shots) + "/okr_lod_fade" + tag + "_2_new.png", rhitest::FlipRows(b.data(), LW, LH), LW, LH);
+            }
+            fsc->Screen().antiAliasing = aa0;
+        }
+        visibility::LodFadeFrames() = fadeFrames0;
         visibility::LodBias() = bias0;
         ShadowsEnabled() = wasOn;
     }
@@ -4900,6 +4980,7 @@ int main() {
         ShadowsEnabled() = true;
         const std::uint64_t cap0 = SceneRenderer::MeshUploadCapBytes();
         struct CapRun { int settled = -1, first = 0, mid = 0, went = 0, rose = 0, worstRise = 0, bigFresh = 0; double meanFresh = 0;
+                        int pairs = 0, pairsApart = 0, latest = 0;   // balls whose own pixel and shadow pixel were watched
                         std::uint32_t drawnFirst = 0, drawnLast = 0, maxCoarser = 0; bool neverFewer = true; };
         auto capRun = [&](bool rocks, float salt, const char* shotName) {
             CapRun out;
@@ -4961,6 +5042,40 @@ int main() {
                 prev = now;
             }
             out.drawnFirst = drawn.front(); out.drawnLast = drawn.back();
+            // An object with no LOD Group and its shadow arrive in the same frame: for every ball, a pixel on the ball
+            // and a pixel in its shadow (beside the ball, on the side the camera sees). Balls whose two pixels both start
+            // unlike the settled picture are watched; each pixel's first settled frame must be the same frame.
+            {
+                const Vec3 travel = sun->transform->Forward();   // the way the light goes
+                const Vec3 onGround = Vec3{travel.x, 0.0f, travel.z}.Normalized();
+                const Vec3 side{onGround.z, 0.0f, -onGround.x};
+                auto settledAt = [&](std::size_t at) {
+                    int f = (int)frames.size() - 1;
+                    for (; f > 0; --f) {
+                        int m = 0;
+                        for (int k = 0; k < 3; ++k) m = std::max(m, std::abs((int)frames[(std::size_t)f - 1][at + k] - (int)last[at + k]));
+                        if (m > 24) break;
+                    }
+                    return f;   // the first frame from which the pixel keeps its settled colour
+                };
+                for (const auto& up : s.Objects()) {
+                    if (!up || up->name != "Ball") continue;
+                    const Vec3 c = up->transform->Position();
+                    const float reach = c.y / std::max(-travel.y, 0.05f) * std::sqrt(travel.x * travel.x + travel.z * travel.z);
+                    const Vec3 shadowAt = Vec3{c.x, 0.0f, c.z} + onGround * reach + side * 0.3f;   // in the shadow, clear of the ball
+                    const std::size_t shadowPx = ScenePixel(vp, LW, LH, shadowAt);
+                    const int ballFrame = settledAt(ScenePixel(vp, LW, LH, c + Vec3{0, 0.25f, 0.3f}));
+                    const int shadowFrame = settledAt(shadowPx);
+                    if (ballFrame == 0 || shadowFrame == 0) continue;   // settled from the first frame: nothing to watch
+                    // The shadow's pixel must end as shaded floor: grey and darker than the lit floor it started as (from
+                    // this camera a ball of the next row stands in front of some of these places).
+                    const bool grey = std::abs((int)last[shadowPx] - (int)last[shadowPx + 2]) < 16;
+                    if (!grey || Luma(last, shadowPx) > Luma(frames[0], shadowPx) - 24.0f) continue;
+                    ++out.pairs;
+                    out.pairsApart += ballFrame != shadowFrame;
+                    out.latest = std::max(out.latest, ballFrame);
+                }
+            }
             // The settled picture is the picture without the cap's history: the same view with the shadow cache off (a
             // cascade kept from a frame in which a caster was still waiting would show here as a missing shadow).
             const bool cacheWas = r->Scene3D() ? r->Scene3D()->Screen().shadowCache : false;
@@ -4994,6 +5109,11 @@ int main() {
             CHECK(c->rose == 0);                               // the picture only ever gets nearer the settled one
             // The shadows are the settled ones: a cascade drawn while a caster waited is not kept by the shadow cache.
             CHECK(c->meanFresh < 0.1 && c->bigFresh <= LW * LH / 2000);
+            // A ball (no LOD Group) arrives late under the spent cap, but never without its shadow or after it.
+            std::printf("  %s: %d balls watched with their shadows, the last arriving in frame %d; ball and shadow in different frames: %d\n",
+                        c == &balls ? "60 balls" : "48 balls and 12 rocks", c->pairs, c->latest + 1, c->pairsApart);
+            CHECK(c->pairs >= 15 && c->latest > 3);
+            CHECK(c->pairsApart == 0);
         }
         // Measured on OpenGL / llvmpipe: 0 pixels with balls only, 45 with rocks. A few are allowed for Direct3D 11 on
         // WARP (a shadow edge filtered differently as casters arrive; unverified there).
@@ -5270,11 +5390,7 @@ int main() {
     std::printf("  ray tracing on by default: %s; programs built: %s\n", rtDefault ? "yes" : "no", rtReady ? "yes" : "no");
     CHECK(rtDefault);
     // A top-down view of a floor and what stands on it, for the shadow steps.
-    auto rtScenePixel = [](const Mat4& vp, int W, int H, Vec3 p) {
-        const Vec4 c = vp * Vec4{p, 1.0f};
-        const int x = (int)((c.x / c.w * 0.5f + 0.5f) * W), y = (int)((0.5f - c.y / c.w * 0.5f) * H);
-        return ((std::size_t)std::min(std::max(y, 0), H - 1) * W + (std::size_t)std::min(std::max(x, 0), W - 1)) * 4;
-    };
+    const auto rtScenePixel = &ScenePixel;
     auto rtSun = [](Scene& s, float pitch, float yaw, float soft) {
         GameObject* sun = s.CreateGameObject("Sun");
         Light* l = sun->AddComponent<Light>();
@@ -6286,77 +6402,119 @@ int main() {
     {
         // A ball of 768 triangles (a tree several levels deep), its top half on a second joint moved 2.5 m along x: the
         // GPU's skinning and level-by-level refit give the same picture as the CPU copy they replace.
-        Scene s{"rt gpu skin"};
-        AddLightFloor(s, 16.0f);
-        GameObject* rig = s.CreateGameObject("Rig");
-        GameObject* hip = s.CreateGameObject("Hip");
-        GameObject* top = s.CreateGameObject("Top");
-        hip->transform->SetParent(rig->transform);
-        top->transform->SetParent(rig->transform);
-        auto* mr = rig->AddComponent<MeshRenderer>();
-        Mesh ball = Mesh::Sphere(0.7f, 16, 24);
-        for (Vec3& v : ball.vertices) v.y += 1.5f;
-        mr->mesh = ball;
-        auto* sk = rig->AddComponent<SkinnedMesh>();
-        sk->bind = ball;
-        sk->jointIdx.assign(ball.vertices.size(), {0, 1, 0, 0});
-        sk->jointWt.assign(ball.vertices.size(), {1.0f, 0.0f, 0.0f, 0.0f});
-        for (std::size_t v = 0; v < ball.vertices.size(); ++v) {
-            const float t = std::min(std::max((ball.vertices[v].y - 1.4f) / 0.2f, 0.0f), 1.0f);   // blended across the middle
-            sk->jointWt[v] = {1.0f - t, t, 0.0f, 0.0f};
-        }
-        sk->joints = {hip->transform, top->transform};
-        sk->inverseBind = {Mat4::Identity(), Mat4::Identity()};
-        GameObject* sun = rtSun(s, 90.0f, 0.0f, 0.1f);
-        if (sun->transform->Forward().y > 0.0f) sun->transform->localRotation = Quat::Euler(-90.0f, 0, 0);
-        s.renderSettings.skybox = false;
-        const bool gpuSkin = SkinnedMesh::GpuSkinning();
-        SkinnedMesh::GpuSkinning() = r->SupportsGpuSkinning();
+        // The step is run three times, with 0, 3 and 6 other frames drawn before it (what earlier steps do: with
+        // OKAY_TEST_SHOTS set they draw a different number). Its numbers must not depend on that. (Measured with 0 to 7
+        // frames before the fix: 15 to 117 channels against 24 to 75; after it 78 against 90 every time.)
+        struct SkinRun { SceneRenderer::Stats sg, sc; double noise = 0, diff = 0; int bigNoise = 0, big = 0; float under = 0, open = 0;
+                         std::vector<std::uint8_t> gpu; };
         const int W = 160, H = 120;
-        const Vec3 eye{0, 9, 6};
-        const Mat4 vp = Mat4::Perspective(50.0f, (float)W / H, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
-        s.Start();
-        top->transform->localPosition = Vec3{2.5f, 0, 0};
-        s.Update(0.0f);
-        sk->Skin();
-        ApplySceneLight(s);
-        const bool wasOn = ShadowsEnabled();
-        ShadowsEnabled() = true;
-        const float keep = SceneRenderer::RayTracedHistory();
-        SceneRenderer::RayTracedHistory() = 0.0f;   // each picture on its own (no history from the other path)
-        // Two GPU frames first: the trace's noise turns every frame, so their difference is what noise alone gives.
-        std::vector<std::uint8_t> gpu0 = rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, clear), W, H);
-        std::vector<std::uint8_t> gpu = rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, clear), W, H);
-        const SceneRenderer::Stats sg = r->Scene3D() ? r->Scene3D()->LastStats() : SceneRenderer::Stats{};
-        SceneRenderer::RayTracedGpuSkinning() = false;
-        std::vector<std::uint8_t> cpu = rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, clear), W, H);
-        const SceneRenderer::Stats sc = r->Scene3D() ? r->Scene3D()->LastStats() : SceneRenderer::Stats{};
-        SceneRenderer::RayTracedGpuSkinning() = true;
-        SceneRenderer::RayTracedHistory() = keep;
-        ShadowsEnabled() = wasOn;
-        SkinnedMesh::GpuSkinning() = gpuSkin;
-        const auto compare = [](const std::vector<std::uint8_t>& x, const std::vector<std::uint8_t>& y, int& big) {
-            double sum = 0.0;
-            big = 0;
-            for (std::size_t i = 0; i < x.size() && i < y.size(); ++i) {
-                const int dd = std::abs((int)x[i] - (int)y[i]);
-                sum += dd;
-                big += dd > 24 ? 1 : 0;
+        auto skinRun = [&](int framesBefore) {
+            SkinRun out;
+            {
+                Scene other{"rt other frames"};
+                AddLightFloor(other, 8.0f);
+                rtSun(other, 60.0f, 20.0f, 0.1f);
+                other.Start(); other.Update(0.0f);
+                ApplySceneLight(other);
+                const Vec3 oe{0, 4, 5};
+                const Mat4 ovp = Mat4::Perspective(50.0f, (float)W / H, 0.1f, 100.0f) * Mat4::LookAt(oe, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+                for (int f = 0; f < framesBefore; ++f) r->RenderScene(other, ovp, oe, W, H, clear);
             }
-            return sum / (double)std::max<std::size_t>(x.size(), 1);
+            // The step starts from a known state: no history of the frames before, the sequences at their start
+            // (SceneRenderer::RestartHistory). Without it the trace's noise and the TAA jitter of the three frames below
+            // are wherever the renderer's frame count stood, and the numbers moved with it (15 to 117 against 24 to 75).
+            if (r->Scene3D()) r->Scene3D()->RestartHistory();
+            Scene s{"rt gpu skin"};
+            AddLightFloor(s, 16.0f);
+            GameObject* rig = s.CreateGameObject("Rig");
+            GameObject* hip = s.CreateGameObject("Hip");
+            GameObject* top = s.CreateGameObject("Top");
+            hip->transform->SetParent(rig->transform);
+            top->transform->SetParent(rig->transform);
+            auto* mr = rig->AddComponent<MeshRenderer>();
+            Mesh ball = Mesh::Sphere(0.7f, 16, 24);
+            for (Vec3& v : ball.vertices) v.y += 1.5f;
+            mr->mesh = ball;
+            auto* sk = rig->AddComponent<SkinnedMesh>();
+            sk->bind = ball;
+            sk->jointIdx.assign(ball.vertices.size(), {0, 1, 0, 0});
+            sk->jointWt.assign(ball.vertices.size(), {1.0f, 0.0f, 0.0f, 0.0f});
+            for (std::size_t v = 0; v < ball.vertices.size(); ++v) {
+                const float t = std::min(std::max((ball.vertices[v].y - 1.4f) / 0.2f, 0.0f), 1.0f);   // blended across the middle
+                sk->jointWt[v] = {1.0f - t, t, 0.0f, 0.0f};
+            }
+            sk->joints = {hip->transform, top->transform};
+            sk->inverseBind = {Mat4::Identity(), Mat4::Identity()};
+            GameObject* sun = rtSun(s, 90.0f, 0.0f, 0.1f);
+            if (sun->transform->Forward().y > 0.0f) sun->transform->localRotation = Quat::Euler(-90.0f, 0, 0);
+            s.renderSettings.skybox = false;
+            const bool gpuSkin = SkinnedMesh::GpuSkinning();
+            SkinnedMesh::GpuSkinning() = r->SupportsGpuSkinning();
+            const Vec3 eye{0, 9, 6};
+            const Mat4 vp = Mat4::Perspective(50.0f, (float)W / H, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+            s.Start();
+            top->transform->localPosition = Vec3{2.5f, 0, 0};
+            s.Update(0.0f);
+            sk->Skin();
+            ApplySceneLight(s);
+            const bool wasOn = ShadowsEnabled();
+            ShadowsEnabled() = true;
+            const float keep = SceneRenderer::RayTracedHistory();
+            SceneRenderer::RayTracedHistory() = 0.0f;   // each picture on its own (no history from the other path)
+            // Two GPU frames first: the trace's noise turns every frame, so their difference is what noise alone gives.
+            std::vector<std::uint8_t> gpu0 = rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, clear), W, H);
+            out.gpu = rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, clear), W, H);
+            out.sg = r->Scene3D() ? r->Scene3D()->LastStats() : SceneRenderer::Stats{};
+            SceneRenderer::RayTracedGpuSkinning() = false;
+            std::vector<std::uint8_t> cpu = rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, clear), W, H);
+            out.sc = r->Scene3D() ? r->Scene3D()->LastStats() : SceneRenderer::Stats{};
+            SceneRenderer::RayTracedGpuSkinning() = true;
+            SceneRenderer::RayTracedHistory() = keep;
+            ShadowsEnabled() = wasOn;
+            SkinnedMesh::GpuSkinning() = gpuSkin;
+            const auto compare = [](const std::vector<std::uint8_t>& x, const std::vector<std::uint8_t>& y, int& big) {
+                double sum = 0.0;
+                big = 0;
+                for (std::size_t i = 0; i < x.size() && i < y.size(); ++i) {
+                    const int dd = std::abs((int)x[i] - (int)y[i]);
+                    sum += dd;
+                    big += dd > 24 ? 1 : 0;
+                }
+                return sum / (double)std::max<std::size_t>(x.size(), 1);
+            };
+            out.noise = compare(gpu0, out.gpu, out.bigNoise);
+            out.diff = compare(out.gpu, cpu, out.big);
+            out.under = Luma(out.gpu, rtScenePixel(vp, W, H, Vec3{2.5f, 0, -0.35f}));
+            out.open = Luma(out.gpu, rtScenePixel(vp, W, H, Vec3{2.5f, 0, 2.5f}));
+            return out;
         };
-        int bigNoise = 0, big = 0;
-        const double noise = compare(gpu0, gpu, bigNoise), diff = compare(gpu, cpu, big);
-        const float under = Luma(gpu, rtScenePixel(vp, W, H, Vec3{2.5f, 0, -0.35f}));
-        const float open = Luma(gpu, rtScenePixel(vp, W, H, Vec3{2.5f, 0, 2.5f}));
+        const SkinRun first = skinRun(0);
+        const SceneRenderer::Stats& sg = first.sg;
+        const SceneRenderer::Stats& sc = first.sc;
         std::printf("  GPU path: %u mesh(es), %u dispatches, %u deforming; CPU path: %u on the GPU; mean difference %.2f,"
                     " channels off by more than 24: %d (two GPU frames: %.2f, %d); floor under the moved top %.1f, open floor %.1f\n",
-                    sg.rtGpuSkinned, sg.rtSkinDispatches, sg.rtDeforming, sc.rtGpuSkinned, diff, big, noise, bigNoise, under, open);
+                    sg.rtGpuSkinned, sg.rtSkinDispatches, sg.rtDeforming, sc.rtGpuSkinned, first.diff, first.big, first.noise,
+                    first.bigNoise, first.under, first.open);
         CHECK(sg.rayTraced && sc.rayTraced);
         CHECK(sg.rtGpuSkinned == 1 && sg.rtSkinDispatches >= 4 && sc.rtGpuSkinned == 0);
-        CHECK(diff < 1.0 && big <= bigNoise * 2 + 40);   // no more than the frames' own noise
-        CHECK(under < open - 25.0f);
-        if (shots) rhitest::SaveUpright(std::string(shots) + "/okr_gl_rt_gpu_skin.png", rhitest::FlipRows(gpu.data(), W, H), W, H);
+        CHECK(first.diff < 1.0 && first.big <= first.bigNoise * 2 + 40);   // no more than the frames' own noise
+        CHECK(first.under < first.open - 25.0f);
+        int bigMin = first.big, bigMax = first.big, noiseMin = first.bigNoise, noiseMax = first.bigNoise, over = 0;
+        std::printf("  with 0, 3, 6 other frames drawn before: GPU against CPU / two GPU frames, channels off by more than 24: %d / %d",
+                    first.big, first.bigNoise);
+        for (int before = 3; before <= 6; before += 3) {
+            const SkinRun again = skinRun(before);
+            std::printf(", %d / %d", again.big, again.bigNoise);
+            bigMin = std::min(bigMin, again.big); bigMax = std::max(bigMax, again.big);
+            noiseMin = std::min(noiseMin, again.bigNoise); noiseMax = std::max(noiseMax, again.bigNoise);
+            over += !(again.diff < 1.0 && again.big <= again.bigNoise * 2 + 40);
+        }
+        std::printf("\n  spread: %d to %d against %d to %d; runs over the limit: %d\n", bigMin, bigMax, noiseMin, noiseMax, over);
+        CHECK(over == 0);
+        // From the same start the three runs draw the same frames (a few channels are allowed for a driver that is not
+        // exact from run to run; llvmpipe gives the same numbers every time).
+        CHECK(bigMax - bigMin <= 6 && noiseMax - noiseMin <= 6);
+        if (shots) rhitest::SaveUpright(std::string(shots) + "/okr_gl_rt_gpu_skin.png", rhitest::FlipRows(first.gpu.data(), W, H), W, H);
     }
 
     TEST_STEP("ray tracing, round 2: a non-caster shows in the mirror; a see-through surface gets the sun's traced shadow");

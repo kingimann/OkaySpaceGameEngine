@@ -25,7 +25,7 @@ void RenderMeshes(Raster& r, const Scene& scene, const Mat4& vp, const Vec3& eye
     // (OKAY_PROFILE scopes: free while the profiler is off; with it on they split a frame into the editor's Profiler rows
     // and tests/bench_frame.cpp's phase table.)
     const visibility::Frame* visPtr = nullptr;
-    { OKAY_PROFILE("Render.Visibility"); visPtr = &visibility::Build(scene, vp, eye, r.width, r.height, visibility::RenderViewFovY(), ignore); }
+    { OKAY_PROFILE("Render.Visibility"); visPtr = &visibility::Build(scene, vp, eye, r.width, r.height, visibility::RenderViewFovY(), ignore, visibility::RenderViewId()); }
     const visibility::Frame& vis = *visPtr;
     {
         OKAY_PROFILE("Render.ShadowMaps");

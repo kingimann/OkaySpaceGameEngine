@@ -89,14 +89,14 @@ Back to the [code index](../code_index.md). 92 headers, 1196 names.
 
 ## `shared/ChatSeen.hpp`
 
-- `SeenMarks` struct, line 16
-- `SafeUserFileName` function, line 24: An account name as part of a file name (letters, digits, _ - . kept; anything else becomes _).
-- `SeenFile` function, line 26: chat_seen_<account>.cfg in 'dir'.
-- `ReadSeen` function, line 28: The marks in a file (empty when there is none).
-- `SeenFromText` function, line 29
-- `WriteSeen` function, line 32: Write the marks under the file's lock (shared/FileLock.hpp), the file's own marks folded in first (MergeSeen: the newer id
-- `SeenChecksum` function, line 34: A cheap checksum (changed marks give another number).
-- `MergeSeen` function, line 36: Fold 'other' into 'mine': per conversation the newer id, and the higher floor. True when 'mine' changed.
+- `SeenMarks` struct, line 18
+- `SafeUserFileName` function, line 26: An account name as part of a file name (letters, digits, _ - . kept; anything else becomes _).
+- `SeenFile` function, line 28: chat_seen_<account>.cfg in 'dir'.
+- `ReadSeen` function, line 30: The marks in a file (empty when there is none).
+- `SeenFromText` function, line 31
+- `WriteSeen` function, line 34: Write the marks under the file's lock (shared/FileLock.hpp), the file's own marks folded in first (MergeSeen: the newer id
+- `SeenChecksum` function, line 36: A cheap checksum (changed marks give another number).
+- `MergeSeen` function, line 38: Fold 'other' into 'mine': per conversation the newer id, and the higher floor. True when 'mine' changed.
 
 ## `shared/ChildProcess.hpp`
 
@@ -1441,25 +1441,25 @@ Back to the [code index](../code_index.md). 92 headers, 1196 names.
 
 ## `shared/UserReports.hpp`
 
-- `Target` enum, line 17
-- `TargetKey` function, line 19
-- `TargetLabel` function, line 32: What the person sees ("Report this ...").
-- `Reason` struct, line 43
-- `Reasons` function, line 45: The fixed list (the same keys as reports_reason_check in the SQL).
-- `ValidReason` function, line 53
-- `ValidStatus` function, line 60
-- `ValidTargetId` function, line 63: A target id: a uuid for a player, a positive number for everything else.
-- `Outcome` enum, line 89
-- `Classify` function, line 92: Classify the server's answer to a Build()'d insert (201 / 204 = accepted).
-- `Accepted` function, line 109
-- `Message` function, line 112: The sentence for a toast / the dialog. "Report sent" is only ever the Sent text.
-- `MessageFor` function, line 128: A Classify()'d answer in one step.
-- `AdminError` function, line 132: ---- Moderator side ---------------------------------------------------------
-- `Row` struct, line 142
-- `List` function, line 149: status "" = all. Most recent first.
-- `SetStatus` function, line 158
-- `ParseRows` function, line 171
-- `ReasonLabel` function, line 191: The reason key as words ("harassment" -> "Harassment or bullying").
+- `Target` enum, line 18
+- `TargetKey` function, line 20
+- `TargetLabel` function, line 33: What the person sees ("Report this ...").
+- `Reason` struct, line 44
+- `Reasons` function, line 46: The fixed list (the same keys as reports_reason_check in the SQL).
+- `ValidReason` function, line 54
+- `ValidStatus` function, line 61
+- `ValidTargetId` function, line 64: A target id: a uuid for a player, a positive number for everything else.
+- `Outcome` enum, line 90
+- `Classify` function, line 93: Classify the server's answer to a Build()'d insert (201 / 204 = accepted).
+- `Accepted` function, line 110
+- `Message` function, line 113: The sentence for a toast / the dialog. "Report sent" is only ever the Sent text.
+- `MessageFor` function, line 129: A Classify()'d answer in one step.
+- `AdminError` function, line 133: ---- Moderator side ---------------------------------------------------------
+- `Row` struct, line 143
+- `List` function, line 150: status "" = all. Most recent first.
+- `SetStatus` function, line 159
+- `ParseRows` function, line 172
+- `ReasonLabel` function, line 192: The reason key as words ("harassment" -> "Harassment or bullying").
 
 ## `shared/VisualScriptApp.hpp`
 

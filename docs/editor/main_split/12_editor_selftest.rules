@@ -1,0 +1,38 @@
+# Move 12 of the editor/main.cpp split (docs/engine/modularization_plan.md Part B): section 1's headless self-test
+# (RunSelfTest, RunEditorPlayKeyTest, RunStaleGraphTest) -> editor/EditorSelfTest.hpp/.cpp. The script lint, the script
+# buffers, the Play pointer decisions and the headless main() it calls stay in main.cpp.
+# Check it with (the parent of the move 12 commit):
+#   python3 scripts/check_pure_move.py --base <move 12 commit>~1 --head <move 12 commit> --source editor/main.cpp \
+#       --dest editor/EditorSelfTest.hpp --dest editor/EditorSelfTest.cpp --dest editor/MainShared.hpp \
+#       --rules docs/editor/main_split/12_editor_selftest.rules
+# The moved code is in the global namespace, as it was in main.cpp. struct ScriptLint and struct PlayPointerFrame
+# (both files use them) moved into MainShared.hpp whole, at global scope; main.cpp now includes MainShared.hpp before
+# section 1 so they are declared where main.cpp defines the functions that use them.
+
+# RunSelfTest: main() calls it, so `static` is dropped and EditorSelfTest.hpp declares it.
+change: static int RunSelfTest() { ==> int RunSelfTest() {
+add: ^int RunSelfTest\(\);$
+
+# What the self-test checks in main.cpp: `static` dropped there (DecidePlayPointer's default arguments move to its
+# declaration), declared in MainShared.hpp.
+drop: ^static std::vector<ScriptLint> AnalyzeScriptWarnings\($
+add: ^std::vector<ScriptLint> AnalyzeScriptWarnings\($
+drop: ^static void CompileOpenScriptBuffers\(okay::Scene& scene\) \{$
+add: ^void CompileOpenScriptBuffers\(okay::Scene& scene\) \{$
+drop: ^static bool ReleasePlayCursor\(bool playing, bool wantText, bool escapeDown, bool& released\) \{$
+add: ^bool ReleasePlayCursor\(bool playing, bool wantText, bool escapeDown, bool& released\) \{$
+drop: ^static PlayPointerFrame DecidePlayPointer\(bool playing, bool wantText, bool escapeEdge,$
+add: ^PlayPointerFrame DecidePlayPointer\(bool playing, bool wantText, bool escapeEdge,$
+drop: ^ +bool gameClicked = false, bool playStarted = false\) \{$
+add: ^ +bool gameClicked, bool playStarted\) \{$
+drop: ^static bool PlayStopShortcut\(bool ctrl, bool keyPressed\) \{ return ctrl && keyPressed; \}$
+add: ^bool PlayStopShortcut\(bool ctrl, bool keyPressed\) \{ return ctrl && keyPressed; \}$
+add: ^ +const std::string& src,$
+add: ^ +const std::unordered_set<std::string>& known,$
+add: ^ +const std::unordered_map<std::string, int>& maxArgs\);$
+add: ^void SetCodeBuffer\(void\* key, const std::string& text\);$
+add: ^void CompileOpenScriptBuffers\(okay::Scene& scene\);$
+add: ^bool ReleasePlayCursor\(bool playing, bool wantText, bool escapeDown, bool& released\);$
+add: ^ +bool escapeHeld, bool wasReleased, bool grabbed,$
+add: ^ +bool gameClicked = false, bool playStarted = false\);$
+add: ^bool PlayStopShortcut\(bool ctrl, bool keyPressed\);$

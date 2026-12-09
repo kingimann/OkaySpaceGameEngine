@@ -52,7 +52,7 @@ program. Codes not in this list are not used.
 
 | Code | Kind of mistake | Typical messages |
 |---|---|---|
-| OS1001 | the lexer refused a character, number or literal | `unexpected character '@'`; `number out of range`; `0x12G4 is not a number: 'G' is not a base-16 digit`; `an empty character literal`; `a character literal holds exactly one character`; `unknown escape \q in a character literal`; `\u{D800} is not a valid character` |
+| OS1001 | the lexer refused a character, number or literal | `unexpected character '@'`; `number out of range`; `0x12G4 is not a number: 'G' is not a base-16 digit`; `an empty character literal`; `a character literal holds exactly one character`; `unknown escape \q in a character literal`; `` `\x` needs two hex digits ``; `\u{D800} is not a valid character` |
 | OS1002 | syntax | `expected ')', found '}'`; `expected the end of the statement, found '='`; `expected an expression, found '~'`; `expected \`while (condition)\` after the body of \`do\`, found 'print'`; `nested too deeply: more than 512 levels of brackets, blocks or operators in one place` |
 | OS1003 | an imported file without a `module` line | `an imported file starts with \`module <name>\` (this file is imported as \`util\`); a file without \`module\` is a program and cannot be imported` |
 | OS2001 | unknown name or type | `unknown name \`y\``; `unknown type \`goto\`` |
@@ -116,9 +116,9 @@ program. Codes not in this list are not used.
 | OS2083 | not Shareable | `Shared<Holder>: several threads read what it holds at once, and a Holder cannot be shared` |
 | OS2084 | data race on a module variable | `\`counter\` is a module variable that every thread shares, and \`Bump\` runs on the thread ... (a data race)` |
 | OS2085 | `threadlocal` misused | `\`threadlocal\` goes with a module variable, not a constant`; `a threadlocal variable cannot hold a string` |
-| OS2086 | `Atomic` of a wrong type | `Atomic<Pair>: an Atomic holds a whole number, bool, char, plain enum or raw pointer of 1, 2, 4 or 8 bytes` |
+| OS2086 | `Atomic` of a wrong type, or an order its Load or Store cannot take | `Atomic<Pair>: an Atomic holds a whole number, bool, char, plain enum or raw pointer of 1, 2, 4 or 8 bytes`; `an Atomic load cannot take Order.Release (a load only acquires)` |
 | OS2087 | setting the thread pointer (or, on Linux, starting or ending a thread by hand) in `--emit obj` | `` `sys.SetThreadPointer` is not for an object for a C or C++ program (--emit obj): the C library owns the thread pointer and the threads there `` |
-| OS2088 | a `Guard` kept outside its function | `List<Guard<long>> cannot hold a Guard<long>: a Guard points into its Mutex` |
+| OS2088 | a `Guard` kept outside its function, or that would outlive its Mutex | `List<Guard<long>> cannot hold a Guard<long>: a Guard points into its Mutex`; `` `Lock()` on a temporary Mutex ``; `` `m` is replaced, moved or lent with `ref` while the Guard `g` (line 6) holds the lock of a Mutex inside it `` |
 | OS2089 | `try`/`catch` not on a call | `\`try\` goes before a call of a function that can fail: try F(x)`; `a call has \`try\` or \`catch\`, not both` |
 | OS2090 | an error ignored | `\`Get\` can fail with E, and the error cannot be ignored: write \`try Get(..)\` ... or \`Get(..) catch value\` ...` |
 | OS2091 | `try` or `throw` where nothing takes the error | `\`Get\` gives an error E, but nothing here takes it: write \`throws E\` after the parameters of \`Twice\`, or handle it with \`catch\``; `... this lambda does not throw (it throws only where a function type \`(..) => R throws E\` is wanted) ...` |
@@ -210,6 +210,7 @@ program. Codes not in this list are not used.
 | OS2222 | `ref`, `own` or `borrow` on an event's parameter or on an emit's argument | `` an event's parameters are read only: its handlers get the values lent ... `` |
 | OS2223 | an event with a result | `` an event gives no result: its handlers return nothing ... `` |
 | OS2224 | an event reached other than through a name or fields of one | `` `emit` raises an event named by a name or a field (`emit player.Died(5)`) `` |
+| OS2240 | a generic function that calls itself with a type nested one level deeper each time (it would be made for ever more types; design note 112) | `` `Deep` would be made for a type nested more than 32 levels deep (Deep<int> -> Deep<W<int>> -> ...) `` |
 | OS2250 | a constructor reads a field that has no value yet, uses `this` before then, or does not set it on every path | `` `file` is used before the constructor sets it: it cannot start as zeros ... `` |
 
 ## Common mistakes and fixes

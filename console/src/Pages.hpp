@@ -13,6 +13,7 @@
 //             newest at the bottom, and "Write a message" (the on-screen keyboard). Up / down on the right scroll.
 //   Store     Browse (a grid of the Marketplace's games; A opens one: details and Get) and Downloads (the install queue:
 //             queued, downloading, paused, failed, done, with progress and time left; Pause / Resume / Cancel / Retry).
+#include <cstdint>
 #include "Home.hpp"
 #include "FriendsList.hpp"   // launcher/: okayfriends::Person, GroupFriends, StatusLine, FriendMenu, ConfirmText
 
@@ -148,14 +149,14 @@ struct Conversation {
     std::string key;     ///< "d:<friend uid>" or "g:<group id>"
     std::string title;   ///< the friend's name, or the group's title
     std::string preview; ///< the last message, one line ("You: ..." for your own)
-    long when = 0;       ///< the last message's time (unix seconds)
-    long lastId = 0;     ///< the last message's id (marked read when opened)
+    std::int64_t when = 0;       ///< the last message's time (unix seconds)
+    std::int64_t lastId = 0;     ///< the last message's id (marked read when opened)
     int unread = 0;      ///< messages not read yet
     bool group = false, online = false;
     int members = 0;     ///< a group's member count
 };
 /// One message of the open conversation.
-struct ChatLine { long id = 0; bool mine = false; std::string sender, body; long when = 0; };
+struct ChatLine { std::int64_t id = 0; bool mine = false; std::string sender, body; std::int64_t when = 0; };
 
 class MessagesPage {
 public:
@@ -247,9 +248,9 @@ inline bool ItemStatePressable(ItemState s) { return s == ItemState::Get || s ==
 
 /// One Marketplace item in the Store (okay::WorkshopItem's fields the page shows, and its state here).
 struct StoreItem {
-    long id = 0;
+    std::int64_t id = 0;
     std::string title, author, kind, description;
-    long downloads = 0;
+    std::int64_t downloads = 0;
     bool featured = false;
     ItemState state = ItemState::Get;
     float progress = -1.0f;   ///< 0..1 while downloading
@@ -302,7 +303,7 @@ class StorePage {
 public:
     enum View { Browse = 0, Downloads = 1 };
     void SetItems(std::vector<StoreItem> items) {
-        const long keep = item_ >= 0 && item_ < (int)items_.size() ? items_[(std::size_t)item_].id : 0;
+        const std::int64_t keep = item_ >= 0 && item_ < (int)items_.size() ? items_[(std::size_t)item_].id : 0;
         items_ = std::move(items);
         for (std::size_t i = 0; i < items_.size(); ++i) if (items_[i].id == keep) item_ = (int)i;
         item_ = items_.empty() ? 0 : std::clamp(item_, 0, (int)items_.size() - 1);

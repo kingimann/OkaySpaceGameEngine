@@ -130,15 +130,19 @@ has run here (no Vulkan driver, no Mac): unverified.
 
 | Views | What | Program |
 |---|---|---|
-| 0-3 | the sun's cascades in one depth atlas (`PlanShadows`); in a ray-traced frame instead the trace passes: 0 see-through items' sun share, 1 sun shadow and occlusion, 2 mirror rays, 3 traced local lights | `shadow.okayshader` (`SKINNED` variant for GPU-skinned casters); `raytrace` |
-| 4-67 | spot / point / area light tiles, one view per tile, 4 x 4 atlas (8 x 8 with the light clusters when more than 16 tiles are wanted; one tile per spot, six cube faces per point / area light); in a ray-traced frame view 4 is the traces' smoothing, 62-65 the sun's cascades for the volumetric fog only, and 66-67 the GI probes' rays and update (`kGIRayView`, `kGIUpdateView`) | `shadow`; `rtresolve`, `raytrace` MODE 4, `ddgi` |
+| 0-3 | the sun's cascades in one depth atlas (`PlanShadows`; a cascade nothing in which moved is kept from the last frame and not drawn: the shadow cache, "Shadows: soft by distance, contact shadows, stable cascades, the cache"); in a ray-traced frame instead the trace passes: 0 see-through items' sun share, 1 sun shadow and occlusion, 2 mirror rays, 3 traced local lights | `shadow.okayshader` (`SKINNED` variant for GPU-skinned casters); `raytrace` |
+| 4-67 | spot / point / area light tiles, one view per tile (kept like the cascades when nothing in them moved), 4 x 4 atlas (8 x 8 with the light clusters when more than 16 tiles are wanted; one tile per spot, six cube faces per point / area light); in a ray-traced frame view 4 is the traces' smoothing, 62-65 the sun's cascades for the volumetric fog only, and 66-67 the GI probes' rays and update (`kGIRayView`, `kGIUpdateView`) | `shadow`; `rtresolve`, `raytrace` MODE 4, `ddgi` |
 | 68-70 | the volumetric clouds: shadow map, march, resolve (`Sky.hpp`, `PassOfView` "clouds") | `clouds` |
 | 71 | the colour pass: the sky first (procedural, or the Colour gradient while the post chain runs), every visible item, ground contact shadows when shadow maps are off, then particles inside the frame | `sky`, `lit` (+ `SKINNED`, + a custom surface spliced in), `contactshadow`, `particles` |
 | 72-76 | the opaque frame copied (and blurred) for the see-through items (`kRefractView`) | `post` copy surfaces |
-| 77 | the see-through items (`MeshRenderer::transmission`, `kTransView`) | `lit` |
-| 78 | the opaque meshes' linear distance at half size, when ambient occlusion or depth of field runs | `lineardepth` |
-| 79+ | the motion / SSR / fog / GTAO passes, then the post chain, one view per pass, into an RGBA8 picture | `post` with each `rhi::PostSources()` surface |
-| 79+ (in the chain) | the camera effects (section "Camera effects"): automatic exposure (three compute dispatches, then a multiply onto the frame), motion blur, the bloom's five halvings, four build-ups and its composite, the bokeh gather and composite, the look-up table and grain; each only when on | `exposure` (compute), `exposure_apply`, `motionblur`, `bloom`, `bokeh`, `finish` |
+| 0 (dispatches) | the FFT ocean of the main Water (section "Water"): 16 compute dispatches before the view's draws | `ocean` MODE 0, 1, 2 (compute) |
+| 77 | the opaque scene's full-size distances for the water (`kWaterDistView`; the volumetric fog reuses them that frame) | `lineardepth` |
+| 78 | the caustics picture (`kWaterCausticView`, 256 x 256 on the water around the camera) | `caustics` MODE 0 / 1 |
+| 79 | the water surfaces (lit `WATER`), then the see-through items (`MeshRenderer::transmission`, `kTransView`) | `lit` (+ `WATER`) |
+| 80 | the opaque meshes' linear distance at half size, when ambient occlusion or depth of field runs | `lineardepth` |
+| 81+ | the motion / SSR passes, the underwater pass (camera under a Water), the fog / GTAO passes, then the post chain, one view per pass, into an RGBA8 picture | `post` with each `rhi::PostSources()` surface, `underwater` |
+| 81+ (GTAO's first pass) | the sun's contact shadows: a 0.4 m ray from each pixel toward the sun through the motion pass's distances, in the AO picture's blue; smoothed with the AO's history; lit reads them next frame | `gtao` MODE 0 / 1 |
+| 81+ (in the chain) | the camera effects (section "Camera effects"): automatic exposure (three compute dispatches, then a multiply onto the frame), motion blur, the bloom's five halvings, four build-ups and its composite, the bokeh gather and composite, the look-up table and grain; each only when on | `exposure` (compute), `exposure_apply`, `motionblur`, `bloom`, `bokeh`, `finish` |
 | (after the post chain) | TAA into the output's size (the history is the output's size; below full scale it upscales the drawn frame), then below full scale the adaptive sharpening, one view each ("Render scale and dynamic resolution") | `taa`, `sharpen` |
 | 120 | a reflection or light probe capture's face copy, in the capture's own frames (`ReflectionProbes.cpp`) | envlight picture pass |
 | last - 2 | the occluders' small depth (`OcclusionCull`) | `lineardepth` |
@@ -436,7 +440,7 @@ fought).
   post chain the sky term is replaced in the encoded colour, not in linear light. Since physically based light, `MODE 2` is
   lit's own environment weight (the split sum with multiple scattering) and the subtracted term is the environment cube's
   prefiltered level for the surface's roughness, read as lit reads it ("Physically based light").
-- Views: the motion, surface and weight passes, SSR, then the post chain, then TAA, all from view 79 on (`kPostView`; the views table under "The scene").
+- Views: the motion, surface and weight passes, SSR, then the post chain, then TAA, all from view 81 on (`kPostView`; the views table under "The scene").
 - **Pictures:** `tests/render_bench/baseline/gl` is the old OpenGL renderer's pictures, which has neither TAA nor SSR, so
   it is not replaced: `check_backend.py` compares like for like (`OKAY_ANTIALIAS=host`, `OKAY_SSR=0` unless the caller
   sets them; 9 of 9 close). With the real defaults every bench scene moves, from TAA alone (mean 0.4-5.5 against the
@@ -1263,7 +1267,7 @@ sky mode is unchanged. The old renderers do not have it, so `check_backend.py` s
   profile (not the shape noise), so it is a little larger than the clouds' eroded edges. NoiseField gained a period (Perlin2/3,
   Worley3) so the noise textures tile.
 
-Views: the clouds' three passes (shadow, march, resolve) run in views 68-70 (`PassOfView` "clouds"), before the colour view (now 71); the see-through items' copy and draw follow it (72-77), the depth is 78 and the post passes start at 79 (the table under "The scene").
+Views: the clouds' three passes (shadow, march, resolve) run in views 68-70 (`PassOfView` "clouds"), before the colour view (now 71); the see-through items' copy and draw follow it (72-76, then the water's distances 77 and caustics 78, the draw 79), the depth is 80 and the post passes start at 81 (the table under "The scene").
 
 Measured (Mesa llvmpipe under Xvfb, `okay_renderer_gl`, "the physical sky"; `okay_renderer` for the CPU maths):
 the CPU's transmittance straight up from the ground equals the hand-worked closed form (0.9359, 0.8635, 0.7587) to 2e-4
@@ -1470,6 +1474,129 @@ clamp (L. Yang, D. Nehab, P. Sander, P. Sitthi-amorn, J. Lawrence, H. Hoppe, "Am
 2009; B. Karis, "High quality temporal supersampling", SIGGRAPH 2014 course), the Halton sequence, the unsharp mask and
 Michelson contrast, and a moving-average feedback controller with a dead band. Our own code; no other project's code read.
 
+## Shadows: soft by distance, contact shadows, stable cascades, the cache (branch `local/okr-shadows`, 2026-12-08)
+
+**What existed.** The sun's cascades (`PlanShadows`, one depth atlas) and the spot / point / area tiles, both read with the
+hardware depth compare; the sun's filter: a ring of six taps, then a 12-tap Poisson disk whose radius widens by the sun's
+Soft Edges times the share of the ring that was shadowed (not by the distance to the caster); the local tiles: the same
+disk at a fixed radius. Cascades already tied to the world's texel grid (`shadowmath::CascadeSnapShift`, used by
+`FitCascade`) with radii rounded to 9 % steps, and the outer 18 % of each cascade blended into the next (the last fades
+out). The ray-traced shadows (above) soften with distance, but only where rays run. The flat "ground contact shadows" are
+the planar fallback when shadow maps are off, not screen-space. Nothing kept a shadow map from one frame to the next.
+`shadowmath` already had `PenumbraTexels` and `DiscTap` for the software renderer. Found with `grep` (as before,
+`find_existing.py` was not used: it hung for others).
+
+**What was added** (each a `RendererSwitch` at the end of the table, `SceneRenderer::ScreenSettings`, the editor's
+Graphics features window under "Light and shadow"):
+
+- **Soft shadows by distance** (`soft_shadows`, `OKAY_SOFT_SHADOWS`; from Medium). In the manner of percentage-closer soft
+  shadows (Fernando 2005): a blocker search, then one filter whose radius is half the penumbra the blockers give by similar
+  triangles. The sun's size is `shadowmath::SunHalfAngle(Soft Edges)` (0.27 to 2.6 degrees), a lamp's radius
+  `shadowmath::LightSourceRadius(Soft Edges)` (2 to 32 cm, in `u_lightRect.w`), the same numbers the ray-traced shadows now
+  take from there. lit has no room for a second, plain-depth sampler (16 are used), so the search reads only the compare
+  samplers: 17 taps (the centre and a golden-angle spiral out to 60 texels), each compared at the receiver's depth and at
+  six depths moved toward the light, the gaps whose penumbras would be 1, 3, 8, 20, 50 and 120 texels (for a lamp the
+  points moved along the ray to it, so they stay on the same texel). The share of the blocked taps still blocked at each
+  depth is the blockers' spread of penumbras; its integral is their mean penumbra (the mean of a quantity from its
+  survival function). The filter: 32 taps of Vogel's disc, turned per pixel; each tap compares against the receiver's
+  plane there (two tangents projected into the map; slope capped at 6, as `shadowmath::SlopeTan`), so a wide filter on
+  sloped ground does not shadow itself. At least the old radius (ShadowSoftness texels). Off: the old filter, unchanged.
+- **Contact shadows** (`contact_shadows`, `OKAY_CONTACT_SHADOWS`; from High, where corner shading is Detailed). The
+  horizon AO pass (`gtao.okayshader` MODE 0) also marches, per pixel, 16 steps of a 0.4 m ray toward the sun
+  (`ScreenSettings::contactLength`) through the motion pass's distances; a step behind a nearer surface by less than a
+  quarter of the ray is blocked (near steps count fully, the far end and the picture's border fade). The result goes in
+  the AO picture's blue, through the AO's temporal history (clamped to the 3 x 3 neighbourhood), and lit takes the
+  minimum of it and the sun's shadow, last frame's, read where the point was then (as the AO itself). The sun only; not
+  in a frame whose sun shadow is traced.
+- **Cascade stability**: nothing new was needed (snapping and blending existed); a pixel test now checks it.
+- **The shadow cache** (`shadow_cache`, `OKAY_SHADOW_CACHE`; every level). Per cascade tile and per local tile a key:
+  the light's matrices, the atlas, and every caster the view would draw (the same tests as `DrawCasters`: object, mesh,
+  its arrays, `meshhash::MeshSample`, model matrix), `SceneRenderer::ShadowViewKey`. A view whose key equals the one last
+  drawn into its tile is kept: no draws, no clear. When every view is drawn, one clear as before; when only some are,
+  each is drawn in a view the size of its tile (bgfx clears a view's whole rectangle), with the tile's own projection.
+  A view with a skinned or Character caster is never kept. `Stats::shadowViewsDrawn`, `shadowViewsCached`,
+  `cascadesDrawn`, `localTilesDrawn`.
+
+**Checked** (Linux, OpenGL on llvmpipe; `okay_renderer_gl`, `okay_renderer`, `okr_shaders*`, `display_settings`):
+- Sun, Soft Edges 1, a 3 m wall 5 m tall, the sun 40 degrees up: the edge's 10-90 % width 0.8, 2 and 4 m from the wall's
+  foot 0.060 / 0.160 / 0.310 m against the formula's 0.064 / 0.160 / 0.321 m (0.687 x 2 tan(half angle) x gap); without
+  soft shadows 0.060 m all along. The picture shows a small step in the edge's width about halfway along the shadow (where
+  the cascade changes, most likely; not looked into).
+- Point light (Soft Edges 1, a 0.32 m ball) 8-9 m away: 0.110 m at a 1.15 m gap (formula 0.073: the filter's floor of
+  ShadowSoftness texels is wider there), 0.260 m at a 4.24 m gap (formula 0.366, 0.71 of it); without, 0.110 m at both.
+- Contact shadows: a 6 cm cube the cascades leave out (2 casters left out): the floor just behind it 208 without, 168.3
+  with; open floor 208 both.
+- Stable cascades: an orthographic camera moved by 1/64 m (one pixel; the cascade's texel 0.0241 m): the picture moved
+  back by that pixel matches the first exactly (mean 0.000, worst 0); unmoved it differs (mean 1.28).
+- Shadow cache (3 cascades and a point lamp's 6 faces): frame 1 draws 9 views; a still frame draws 0 (0 shadow draws) and
+  is the same picture (mean 0.000); one box moved beside the lamp: 3 views drawn (cascades 1 and 2, the +X face only), 6
+  kept, the picture the same as with every view drawn (mean 0.000).
+- Time on llvmpipe (one frame each, noisy): the soft-shadow scene 172 ms with them, 48 ms without; the cache scene 16 ms
+  a still frame kept, 64 ms every view drawn.
+- Two older steps counted the shadow views' triangles / casters on later frames of a still scene; with the cache those
+  views are kept, so those two steps (LOD shadow casters, small casters) now turn the cache off while they count.
+
+**Not done / unverified:** contact shadows only from the sun, only with Detailed corner shading, one frame late; the
+blocker search is 119 compares a shadowed pixel plus 32 for the filter (llvmpipe numbers above; not measured on a GPU);
+the cache's keys walk every caster of every shadow view every frame (CPU), and a lone-vertex edit that
+`meshhash::MeshSample` does not sample is missed (as `MeshFor`); Direct3D, Vulkan, Metal unverified.
+
+Written from: R. Fernando, "Percentage-Closer Soft Shadows" (SIGGRAPH 2005 sketch) for the blocker search and the
+similar-triangles penumbra; the mean of a non-negative quantity as the integral of its survival function (our own way of
+getting the blockers' mean from compare samples only); H. Vogel, "A better way to construct the sunflower head" (1979)
+for the golden-angle taps; receiver-plane depth from the receiver's tangents (as `shadowmath::ReceiverPlaneShift`
+describes); screen-space ray marching through a depth picture (M. McGuire, M. Mara, "Efficient GPU Screen-Space Ray
+Tracing", JCGT 2014) for the contact ray; the disc's covered share (circle-segment area) for the 10-90 % width. Our own
+code; no other project's code or shader read.
+
+## Water (branch `local/okr-water`, 2026-12-08)
+
+**What existed** (`find_existing.py` ran out of time; searched with `grep` for water, ocean, wave, caustics, refraction,
+foam): the `Water` component (`Components/Water.hpp`: a CPU mesh animated every frame; the Classic sines, the Ocean and Calm
+Gerstner waves of `Environment/WaterWaves.hpp` that the boat and floating things also read; a per-vertex "realistic look"
+from `Environment/WaterShading.hpp`: depth colour, crest and shore foam, glow, ripples, rings, a noise look-alike of caustics,
+an underwater fog that rewrites the scene's fog); `assets/shaders/okr/water.okayshader` (a custom surface with drifting ripple
+noise, unchanged); OkayRenderer drew the Water's mesh as any alpha-blended item; the glass feature's copy of the opaque frame
+(`ScreenEffects::RefractionCopies`); SSR as a post pass over opaque surfaces only. **Extended in place**: the component, its
+two maths headers and lit; no second water.
+
+| Piece | What it does | Switch (`ScreenSettings::water`; quality levels) | Component settings (saved) | Written from |
+|---|---|---|---|---|
+| Ocean waves | new `Water::WaveStyle::Spectrum`: a wind-wave spectrum (Phillips or JONSWAP with its fetch laws) on two cascades (`patchSize` and 0.1891 of it, split at \|k\| = 2 pi 24 / patch so no wave counts twice); the CPU's 64 x 64 FFT of cascade 0 moves the mesh and floats things (`waves::Ocean`, the same Displace / At / Height as the Gerstner field); on the GPU both cascades at 128 x 128 by an inverse FFT in compute every frame (`ocean.okayshader`: spectra at time t, 7 + 7 radix-2 rounds, the records), read per pixel by lit WATER: slopes and the Jacobian of the sideways shift, the normal of the shifted surface. Without compute, or the switch off: the 8 strongest short waves as Gerstner waves summed per pixel on the mesh's normal. The Ocean and Calm styles now sum their own Gerstner waves per pixel too | `OceanWaves` (on from High, Gerstner waves below; `OKAY_OCEAN_FFT`) | `style`, `spectrumKind`, `windSpeed`, `fetch`, `patchSize`, `choppiness`, `spectrumScale` (`waveDirection` is the wind's way, `waveSeed` the sea) | J. Tessendorf, "Simulating Ocean Water" (SIGGRAPH 2001 course notes); O. M. Phillips 1958 (in Tessendorf's form); K. Hasselmann et al. 1973 (JONSWAP); the Cooley-Tukey radix-2 FFT |
+| Refraction and depth colour | the view ray bent by Snell's law (1.333) at the per-pixel normal, down to the scene as deep as it is straight below (the opaque scene's full-size distances, drawn before the water's view, `lineardepth`), the frame copy read there (the glass feature's copy; something in front of the water: straight through); Beer-Lambert absorption per channel along the bent path (`watershade::Absorption`: red 4 / clarity, green 1 / clarity, blue 0.5 / clarity) and the shallow-to-deep colour scattered in, lit like a surface | `WaterRefraction` (every level; off: straight through, the absorption stays; `OKAY_WATER_REFRACTION`) | `clarity`, `shallowColor`, `deepColor`, `refractionStrength` | Snell's law; the Beer-Lambert law |
+| Reflections | water's own Fresnel (F0 2 %, Schlick); a screen-space march of the reflected ray through the same distances (32 steps growing by 1.2), what it hits from the copy, faded at the picture's edges; where it misses the environment cube or a reflection probe (lit's own) | `WaterReflections` (from Medium; `OKAY_WATER_SSR`) | (`reflectivity` is the older renderers' only) | screen-space ray marching as generally described; Schlick 1994 |
+| Foam | on crests where the Jacobian is below `foamThreshold` (smoothstep over 0.35) and where the water is shallower than `shoreFoamWidth`, broken up by two drifting noise layers; foam is a rough white diffuse layer over the see-through water | `WaterFoam` (every level; `OKAY_WATER_FOAM`) | `foamAmount`, `foamThreshold`, `shoreFoamWidth`, `foamColor` | Tessendorf 2001 (the Jacobian of the choppy waves) |
+| Caustics | a 256 x 256 picture on the water around the camera (40 m, snapped to its texels): sunlight refracted at the waves' normals onto a bottom `causticDepth` down, brightness = 1 / \|det dQ/dP\| of the landing points (gathered, central differences); lit WATER multiplies the bottom seen through the surface by it, the underwater pass the bottom seen from below; faded by depth | `Caustics` (from High; `OKAY_CAUSTICS`) | `causticStrength`, `causticDepth` | the area ratio of a refracted beam (M. Watt 1990, "Light-water interaction using backward beam tracing"); Snell's law |
+| Underwater view | a full-screen pass after SSR when the camera is under a Water with `underwaterEffect`: per pixel the view ray from the near plane, its first stretch under the surface (the waves' tangent plane at the camera) up to the surface or the scene, absorbed by Beer-Lambert with the water's colour scattered in; the near plane cut by the surface splits at the exact line (a clean waterline); the water in front also makes the frame opaque there (the sky is drawn with the clear colour's alpha, 0 when the host shows its own backdrop, which showed through as a white band under the horizon until this was added); the surface seen from below shows the air through it, and past the critical angle mirrors the water (total internal reflection). The Water then leaves the scene's fog alone (`Water::RendererDrawsUnderwater`) | `Underwater` (every level; `OKAY_UNDERWATER`) | `underwaterEffect`, `clarity`, colours | the Beer-Lambert law; Snell's law |
+
+**How it is drawn.** A visible Water's mesh is no longer an alpha-blended item: it draws with lit's `WATER` variant (built
+with the renderer's CLUSTERED / RAYTRACED like lit) in the see-through view, after the frame copy, before the glass, with no
+blending (it draws what is behind it). **Samplers:** lit WATER reuses the material slots water does not use (as the glass
+reuses the AO slot): `mrMap` holds the distances, `emissiveMap` the caustics, `screenAo` the copy; the FFT ocean is a buffer
+(`ocean`), so lit WATER CLUSTERED uses 13 textures + 3 buffers = 16. `SceneRenderer::WaterSurfaces()` (`OKAY_WATER=0`) draws
+the Water as before. The FFT ocean and the caustics are computed for one Water a frame (the first visible); other Spectrum
+waters sum their short waves per pixel. CPU forms: `WaterWaves.hpp` (`OceanCascade`, `Ocean`, the spectra, `Fft`),
+`WaterShading.hpp` (`Absorption`, `CausticIntensity`, `UnderwaterLength`). The editor's Water inspector has the settings
+(Waves: Ocean spectrum; Look: crest foam point, caustics, refraction) and the Graphics features window a "Water" group.
+
+**Checked** (`water_visuals`, CPU; `okay_renderer_gl` on llvmpipe, numbers in the test output): JONSWAP's energy against its
+closed form (gamma 1: alpha g^2 / (5 wp^4)), its peak at wp, the same energy over the wave-vector plane; Phillips' against
+A pi L^2 / 2; the random amplitudes' mean square against E(k) dk^2 / 2 over 400 seas; Parseval for one sea; every field of
+both cascades' FFT against the direct sum of the waves (16 x 16); the choppy shift bunching the highest crest (J < 1);
+Beer-Lambert per channel; caustics 1 on flat water, mean near 1 and focused lines under a wave; the underwater length
+switching at the surface (1 mm either side) and splitting a near plane at the tangent plane. On the GPU: a white bottom
+seen through 0.5, 1, 2 and 3 m of water against Beer-Lambert per channel; a bottom edge moved to the column Snell's law
+predicts (and not moved with refraction off); foam at the pixels whose Jacobian (CPU) is below the threshold and none on flat
+water, for the Gerstner waves and for the GPU's FFT ocean against the CPU's FFT of the same waves; caustics raising the
+bottom's variance and keeping its mean; a red block mirrored in the water by the screen-space march; under the surface a
+white wall fogged as Beer-Lambert predicts, unfogged 6 cm above, and the fog starting at the row where the surface cuts the
+near plane. **Not done:** ray-traced reflections on the water (the trace passes record one reflection per pixel, for the
+opaque surface behind the water; the water uses SSR, then the environment or a probe); the caustics' picture is from cascade 0 only (the short waves are finer than its texels) and for one
+depth and one Water a frame; the waves' horizontal shift is left out of the caustics; the underwater pass uses the tangent
+plane at the camera (far waves seen from below are their mean level); the water's own motion is not in the motion picture
+(TAA reprojects it by what is behind); no wave-to-wave reflections between waters. Direct3D, Vulkan, Metal: unverified.
+Not measured for speed (owner: speed later).
+
 ## Next: the plan after stage 3 (item 6)
 
 In this order, each behind a switch that is off until it matches the pictures, then on by default:
@@ -1485,7 +1612,7 @@ In this order, each behind a switch that is off until it matches the pictures, t
    Instancing groups per LOD.
 3. **A render graph.** Passes declare what they read and write (shadow atlas, colour, depth, post pictures); the graph
    orders them, gives each its view id, reuses targets whose lifetimes do not overlap, and skips passes nobody reads. This
-   replaces today's fixed view numbers (0-3, 4-67, 68-70, 71, 72-77, 78, 79+) and makes per-pass timing and new passes cheap to add.
+   replaces today's fixed view numbers (0-3, 4-67, 68-70, 71, 72-76, 77-79, 80, 81+) and makes per-pass timing and new passes cheap to add.
 4. **Screen-space reflections** (a first version is built: stage 4 part 6, off by default). From the linear depth and a normal / roughness picture written by the colour pass (a
    second render target): a ray march in screen space with a hierarchical depth step, fading at the screen edges and with
    roughness, mixed with the sky reflection the material already has. Off on the software renderer.
@@ -1597,6 +1724,7 @@ programs; both a present path instead of read-back.
 | Volumetric fog | `okr_shaders`: both compute passes (a compare texture in a compute program) in every target, SPIR-V and MSL checked. `okay_renderer_gl`: the grid without light scattering against lit's analytic fog (mean 0.06), the sun's shafts under a roof (46.9 vs 160.2), a point light's glow | headless; Linux with Xvfb |
 | Physical sky (atmosphere, clouds) | `okay_renderer`: transmittance against the hand-worked closed form (ground and 50 km), the tables' mapping both ways, the sun redder near the horizon, the single-scattering sunset; the weather map covers exactly the asked fraction, the shape volume tiles. `okay_renderer_gl`: the GPU transmittance table against the closed form and the CPU integral (largest difference 0.004), multiple scattering, a redder sunset horizon, cloud cover 0.3 / 0.6 -> 0.296 / 0.593 of the ground shaded, the floor darker under clouds (203.5 -> 162.6), aerial perspective in the fog, the switch back. `math_geometry`: NoiseField's period | headless; Linux with Xvfb |
 | Screen effects (part 6) | `okay_renderer` (Noop): Halton values, the jitter cycle and its mean, `JitterMatrix`, `ParseAntiAliasing`, TAA and SSR passes counted, one sample with TAA. `okay_renderer_gl`: a still box with TAA against a 16-sample reference (edge pixels 67.9 -> 23.2 mean error), a box moving 1.5 pixels a frame leaves no background pixel brighter than 24 behind it, a mirror floor shows the red cube (200 redness), half-rough fainter (50), rough none (0). `okr_shaders*`: motion, taa, ssr in every target | headless; Linux with Xvfb |
+| Shadows: soft by distance, contact, stable, cached | `okay_renderer_gl`: the sun's and a point light's edge width against the penumbra formula at two or three gaps, a contact shadow behind a cube the cascades leave out, a one-pixel camera move giving the same picture moved, the cache drawing 0 views when still and only the moved box's views (the +X face, not the -X) with the same picture as all drawn. `okay_renderer`: the soft-shadow maths (`ShadowMath.hpp`). `display_settings`: the three switches. `okr_shaders*`: lit and gtao in every target | Linux with Xvfb; headless |
 | OkayRenderer on Windows (WARP), CI | `test_okay_renderer`, `test_okay_renderer_gl` and `check_backend.py` on Direct3D 11 (required) and 12 (not yet) with WARP | Windows runner; never run yet |
 
 ## Benchmark against the old OpenGL renderer (2026-12-05, stage 3, this machine)
@@ -1606,6 +1734,12 @@ turns off the camera effects that replace an old pass (`OKAY_PHYSICAL_BLOOM=0`, 
 scene (bloom and depth of field) was DIFFERENT on Linux OpenGL (bad 7.55 %) as on Direct3D 11 WARP (8.37 %); with bloom
 alone off 6.40 %, with bokeh alone off 2.52 %, with both off "close" (0.86 %). Their own pictures are measured by
 `okay_renderer_gl` ("Camera effects").
+Round 5 (shadows and water, 2026-12-08, Linux OpenGL): soft shadows by distance made `many_objects` DIFFERENT (bad 3.68 %,
+"close" with them off), so the check also sets `OKAY_SOFT_SHADOWS=0`. The new water made `water` DIFFERENT (mean 13.19, bad
+26.4 %; still DIFFERENT with all six water switches off, mean 18.96, because the surface now always draws with lit
+`WATER`): a change on purpose (refraction, depth colour, shore foam), so **its stored picture was replaced** with the new
+one; a second run was "close" to it (mean 0.02). Its baseline is OkayRenderer's own picture since stage 4, not the old
+renderer's.
 
 `OKAY_RENDERER=gl okay-render-bench --renderer okayrenderer --samples 4 --size 320x180 --warmup 5 --frames 60` under Xvfb
 (Mesa llvmpipe, a CPU rasterizer, on a machine shared with other builds: times move by 2x between runs), compared with

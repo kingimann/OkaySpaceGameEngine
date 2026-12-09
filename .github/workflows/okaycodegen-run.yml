@@ -102,6 +102,23 @@ jobs:
           name: okaycodegen-programs
           path: out/
 
+  # The C interop programs with their C++ sides built by clang: clang takes the operands of `+` and a call's arguments in
+  # another order than g++ on x86-64 (as g++ on AArch64 does), so a comparison program that draws two random numbers in
+  # one expression gets other inputs and fails against its .out here, before the ARM64 job finds it (PRs #1667, #1671).
+  # Its own job, beside build, so the path to the other jobs is not longer. run_interop.sh, CXX=clang++;
+  # interop/NAME.noclang leaves a program out, with its reason.
+  clang-order:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build OkayScript's native compiler
+        run: bash okayscript/native/build.sh --compiler-only
+      - name: Run the OkayScript interop programs with clang (random draws in one order)
+        run: |
+          clang++ --version | head -n 1
+          CXX=clang++ bash okayscript/native/tests/run_interop.sh "$PWD/okayscript/native/build/okayscript"
+
   windows:
     needs: build
     runs-on: windows-latest

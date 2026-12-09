@@ -337,6 +337,9 @@ then this file gets updated. Keep this file short and true.
     - C++ callers keep their exact APIs. A system is switched over only when its tests match the C++ version.
     - Rendering (`engine/src/Render/**`, OkayRenderer, rule 19h) stays C++ on bgfx and is moved last, if at all.
     - Owner's priority since 2026-12-05: "I want okayscript and renderer to be done everything else can wait."
+    - **Porting is paused; expand the language first** (owner, 2026-12-08: "Just focus on expanding okayscript we will
+      port once it's done"). Work goes to the compiler, the standard library and the `okayscript` tools; no new engine
+      system is ported until the owner says the language is done. Port PRs already open finish and merge.
 
 20. **Disk is tight.** Run `df -h /` before big builds, stop at under 5 GB free, build with `ninja -j2` and only
     the targets you need, and delete build trees you made when you are done. Only delete things you created and

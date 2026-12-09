@@ -1,0 +1,1 @@
+bad/repeat_count_struct_literal.okay:8:12: error OS1002: in the count of `repeat`, the `{` after `P` starts the loop's body; a struct literal there goes in parentheses: `(P { ... })`

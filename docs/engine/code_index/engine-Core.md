@@ -2,7 +2,7 @@
 
 # Code index: engine-Core
 
-Back to the [code index](../code_index.md). 88 headers, 596 names.
+Back to the [code index](../code_index.md). 88 headers, 598 names.
 
 ## `engine/include/okay/Core/AccessibilitySettings.hpp`
 
@@ -238,9 +238,9 @@ Back to the [code index](../code_index.md). 88 headers, 596 names.
 ## `engine/include/okay/Core/DisplaySettings.hpp`
 
 - `RendererSwitch` enum, line 10: OkayRenderer's feature switches, part of the quality level (docs/engine/display_settings.md, "Renderer features").
-- `RendererSwitchInfo` struct, line 46: One switch's fixed facts: its saved key, how many values it has, the label people see (rule 19f: what it does, in
-- `QualityPreset` struct, line 58: What a quality level sets in the renderer's shared switches (declared in
-- `DisplaySettings` struct, line 85: The values the Settings screen drives: window mode, resolution, vsync and the
+- `RendererSwitchInfo` struct, line 57: One switch's fixed facts: its saved key, how many values it has, the label people see (rule 19f: what it does, in
+- `QualityPreset` struct, line 69: What a quality level sets in the renderer's shared switches (declared in
+- `DisplaySettings` struct, line 96: The values the Settings screen drives: window mode, resolution, vsync and the
 
 ## `engine/include/okay/Core/DrivingSettings.hpp`
 
@@ -524,15 +524,16 @@ Back to the [code index](../code_index.md). 88 headers, 596 names.
 
 ## `engine/include/okay/Core/NumberParse.hpp`
 
-- `ReadDouble` function, line 269: C's strtod on the start of 's': white space, then the longest number there (decimal, hexadecimal "0x...p...",
-- `ReadFloat` function, line 276: C's strtof: as ReadDouble, rounded once to a float (not through a double).
-- `Atof` function, line 284: C's atof: ReadDouble's value (0 when there is none).
-- `ReadLong` function, line 292: C's strtol(s, &end, 10) with a 64-bit long: white space, a sign, decimal digits; out of range saturates ('range').
-- `ReadULong` function, line 315: C's strtoull(s, &end, 10): white space, a sign, decimal digits; too large is the largest value ('range'), a minus
-- `Atoi` function, line 334: C's atoi as glibc does it: ReadLong's value with only its low 32 bits kept (0 when there is no number).
-- `GText` function, line 344: printf's "%g" of 'v', with NaN and infinity written the same on every C runtime: "nan" or "-nan" by the sign bit and
-- `FixedText` function, line 355: printf's "%.*f" of 'v' ('decimals' digits after the point), with NaN and infinity written as GText writes them (a
-- `StreamReader` struct, line 371: 'std::istringstream in(text); in >> x' in the "C" locale, as libstdc++ does it, but by our own code, so a text reads
+- `ReadDouble` function, line 270: C's strtod on the start of 's': white space, then the longest number there (decimal, hexadecimal "0x...p...",
+- `ReadFloat` function, line 277: C's strtof: as ReadDouble, rounded once to a float (not through a double).
+- `Atof` function, line 285: C's atof: ReadDouble's value (0 when there is none).
+- `ReadLong` function, line 293: C's strtol(s, &end, 10) with a 64-bit long: white space, a sign, decimal digits; out of range saturates ('range').
+- `ReadULong` function, line 316: C's strtoull(s, &end, 10): white space, a sign, decimal digits; too large is the largest value ('range'), a minus
+- `Atoi` function, line 335: C's atoi as glibc does it: ReadLong's value with only its low 32 bits kept (0 when there is no number).
+- `Atol` function, line 344: C's atol read into 64 bits on every platform: ReadLong's value (held to the 64-bit range, as strtoll), 0 when there is
+- `GText` function, line 353: printf's "%g" of 'v', with NaN and infinity written the same on every C runtime: "nan" or "-nan" by the sign bit and
+- `FixedText` function, line 364: printf's "%.*f" of 'v' ('decimals' digits after the point), with NaN and infinity written as GText writes them (a
+- `StreamReader` struct, line 380: 'std::istringstream in(text); in >> x' in the "C" locale, as libstdc++ does it, but by our own code, so a text reads
 
 ## `engine/include/okay/Core/PathSafety.hpp`
 
@@ -714,17 +715,18 @@ Back to the [code index](../code_index.md). 88 headers, 596 names.
 
 ## `engine/include/okay/Core/StringUtil.hpp`
 
-- `LowerAscii` function, line 13: ASCII-only lowercase: bytes 'A'..'Z' become 'a'..'z', every other byte (UTF-8 included) is left as it is.
-- `UpperAscii` function, line 20: ASCII-only uppercase: bytes 'a'..'z' become 'A'..'Z', every other byte is left as it is (the DOM's tagName).
-- `XmlEscape` function, line 30: Text for an XML attribute or element: & < > " ' as entities, the control characters XML 1.0 does not allow (everything
-- `LowerAsciiChar` function, line 49: One byte of LowerAscii (for readers that fold as they scan).
-- `EqualsNoCaseAscii` function, line 52: ASCII-only case-blind compare: "Jump" equals "jUMP" (no copy, no allocation).
-- `Trim` function, line 64: 's' without the spaces, tabs, carriage returns and newlines at its two ends (ASCII whitespace only).
-- `SkipSpacesTabs` function, line 73: 's' without the spaces and tabs at its start (a view into 's', no copy): Markdown and other indented text.
-- `ForEachKeyValueLine` function, line 81: Calls 'fn(key, value)' for each 'key=value' line of 'text' (split at the first '='; a line ending "\r\n" loses its
-- `SplitTrimmed` function, line 95: 's' cut at every 'sep', each piece trimmed (Trim), the empty pieces left out: "a, b,,c " -> {"a", "b", "c"}.
-- `SplitExact` function, line 110: 's' cut at every 'sep', every piece kept as it is (empty ones too): "a\t\tb" -> {"a", "", "b"}; "" -> {""}. For lines of
-- `HexDigitValue` function, line 119: The value of one hexadecimal digit (0-9, a-f, A-F), or -1 for any other character.
+- `NameExtension` function, line 17: ASCII-only lowercase: bytes 'A'..'Z' become 'a'..'z', every other byte (UTF-8 included) is left as it is.
+- `LowerAscii` function, line 28
+- `UpperAscii` function, line 35: ASCII-only uppercase: bytes 'a'..'z' become 'A'..'Z', every other byte is left as it is (the DOM's tagName).
+- `XmlEscape` function, line 45: Text for an XML attribute or element: & < > " ' as entities, the control characters XML 1.0 does not allow (everything
+- `LowerAsciiChar` function, line 64: One byte of LowerAscii (for readers that fold as they scan).
+- `EqualsNoCaseAscii` function, line 67: ASCII-only case-blind compare: "Jump" equals "jUMP" (no copy, no allocation).
+- `Trim` function, line 79: 's' without the spaces, tabs, carriage returns and newlines at its two ends (ASCII whitespace only).
+- `SkipSpacesTabs` function, line 88: 's' without the spaces and tabs at its start (a view into 's', no copy): Markdown and other indented text.
+- `ForEachKeyValueLine` function, line 96: Calls 'fn(key, value)' for each 'key=value' line of 'text' (split at the first '='; a line ending "\r\n" loses its
+- `SplitTrimmed` function, line 110: 's' cut at every 'sep', each piece trimmed (Trim), the empty pieces left out: "a, b,,c " -> {"a", "b", "c"}.
+- `SplitExact` function, line 125: 's' cut at every 'sep', every piece kept as it is (empty ones too): "a\t\tb" -> {"a", "", "b"}; "" -> {""}. For lines of
+- `HexDigitValue` function, line 134: The value of one hexadecimal digit (0-9, a-f, A-F), or -1 for any other character.
 
 ## `engine/include/okay/Core/Subtitles.hpp`
 

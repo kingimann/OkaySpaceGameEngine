@@ -315,7 +315,10 @@ std::vector<PrecompileItem> ScenePrecompileItems(const std::vector<std::string>&
         list.push_back({n, "", none, n, ""});
         list.push_back({n, "", skinned, std::string(n) + " (SKINNED)", ""});
     }
+    list.push_back({"lineardepth", "", instanced, "lineardepth (INSTANCED)", ""});
     list.push_back({"motion", "", {{"MODE", 0.0f}, {"DEFORMED", 1.0f}}, "motion (MODE 0, DEFORMED)", ""});
+    for (float mode : {0.0f, 1.0f, 2.0f})
+        list.push_back({"motion", "", {{"MODE", mode}, {"INSTANCED", 1.0f}}, "motion (MODE " + std::to_string((int)mode) + ", INSTANCED)", ""});
     auto modes = [&](const char* name, const char* define, int count, bool alsoSkinned) {
         for (int m = 0; m < count; ++m) {
             const std::string label = std::string(name) + " (" + define + " " + std::to_string(m);
@@ -658,12 +661,19 @@ void SceneRenderer::BuildVariants() {
     }
 }
 
+// lineardepth INSTANCED (copies of one mesh in one draw), where the device draws instances. Without it every object is
+// its own draw in the distance passes, as before.
+void SceneRenderer::BuildDepthInstanced() {
+    m_depthInstProg.Destroy();
+    if (m_dev.GetCaps().instancing) m_depthInstProg.Build(m_dev, "lineardepth", std::string(), {{"INSTANCED", 1.0f}});
+}
+
 // The frame passes, built now: making a program runs a device frame (to surface driver errors), which must never happen in
 // the middle of a scene's submission. One that cannot be built is reported once and left out (the frame is complete
 // without it), as the old renderers do with their RHI passes. Also run again when a pass's file in OKAY_SHADER_DIR changes.
 void SceneRenderer::BuildPasses() {
     m_env.Destroy();
-    m_sky.Destroy(); m_post.Destroy(); m_particles.Destroy(); m_depthProg.Destroy(); m_contactProg.Destroy();
+    m_sky.Destroy(); m_post.Destroy(); m_particles.Destroy(); m_depthProg.Destroy(); m_depthInstProg.Destroy(); m_contactProg.Destroy();
     m_presentProg.Destroy();
     auto pass = [&](bool& tried, bool& ok, const char* what, bool built, const std::string& why) {
         tried = true;
@@ -675,12 +685,13 @@ void SceneRenderer::BuildPasses() {
     pass(m_postTried, m_postOk, "post chain", quad && m_post.Init(m_dev), m_post.Error());
     pass(m_particlesTried, m_particlesOk, "particle pass", m_particles.Init(m_dev), m_particles.Error());
     pass(m_depthTried, m_depthOk, "linear depth pass", m_depthProg.Build(m_dev, "lineardepth"), m_depthProg.Error());
+    if (m_depthOk) BuildDepthInstanced();
     pass(m_contactTried, m_contactOk, "contact shadows", m_contactProg.Build(m_dev, "contactshadow"), m_contactProg.Error());
     m_env.MakeBlackCube(m_dev);   // bound to every cube sampler that has nothing (also when the rest cannot be made)
     pass(m_envTried, m_envOk, "environment light", quad && m_skyOk && m_env.Init(m_dev), m_env.Error());
     // The screen effects are made again on their next use (they are off unless asked for).
     m_screenFx.Destroy();
-    for (int i = 0; i < 3; ++i) { m_motionProg[i].Destroy(); m_motionSkinProg[i].Destroy(); }
+    for (int i = 0; i < 3; ++i) { m_motionProg[i].Destroy(); m_motionSkinProg[i].Destroy(); m_motionInstProg[i].Destroy(); }
     m_motionDeformProg.Destroy();
     m_screenTried = m_screenOk = false;
     m_volFog.Destroy();
@@ -1100,7 +1111,7 @@ std::uint64_t SceneRenderer::ShadowViewKey(const Scene& scene, const GameObject*
         const void* ids[4] = {go, mesh, mesh->vertices.data(), mesh->triangles.data()};
         h = meshhash::Bytes(ids, sizeof ids, h);
         h = meshhash::Bytes(model.m, sizeof model.m, h);
-        h = meshhash::Fold(h, meshhash::MeshSample(*mesh));
+        h = meshhash::Fold(h, SampleOf(*mesh));
     }
     return h | 1u;   // never 0 (0: nothing kept)
 }
@@ -1221,58 +1232,89 @@ void SceneRenderer::DrawMotion(std::uint16_t view, int mode, const Mat4& jittere
     const Mat4 jit = DeviceClip(jitteredVp, caps);
     ViewState& vs = m_views[m_viewSlot];
     const Mat4 prevVp = vs.lastFrame ? vs.vp : vp;
-    for (const visibility::Item& it : visibility::Current().items) {
-        if (mode == 0 && DrawDeformedMotion(view, it, jit, vp, prevVp, eye)) continue;
-        PassProgram* pp = BindOpaqueItem(it, m_motionProg[mode], m_motionSkinProg[mode]);
-        if (!pp) continue;
-        PassProgram& prog = *pp;
-        GameObject* go = it.go;
-        MeshRenderer* mr = it.mr;
-        Mat4 prevFromCur;   // identity: did not move (or first seen)
+    const std::vector<visibility::Item>& items = visibility::Current().items;
+    // Each item's own motion (mode 0), found once: world now -> world last frame, from the model matrix this view drew
+    // it with last frame. The identity for an object that did not move (the same matrix, bit for bit: no inverse is
+    // worked out for it, and copies of its mesh can share an instanced draw), is first seen, or is a batch.
+    m_motionDone.assign(items.size(), 0);   // 0: not asked yet, 1: did not move, 2: moved
+    m_motionPrev.resize(items.size());
+    auto motionOf = [&](const visibility::Item& it) -> const Mat4& {
+        const std::size_t k = (std::size_t)(&it - items.data());
+        if (m_motionDone[k]) return m_motionPrev[k];
+        m_motionDone[k] = 1;
+        m_motionPrev[k] = Mat4();
         if (mode == 0 && !it.batched) {
-            auto pm = vs.models.find(go);
-            if (pm != vs.models.end() && pm->second.frame == vs.lastFrame) prevFromCur = pm->second.model * it.model.Inverse();
-            vs.models[go] = PrevModel{it.model, m_frame};
+            auto pm = vs.models.find(it.go);
+            if (pm == vs.models.end()) {
+                vs.models.emplace(it.go, PrevModel{it.model, m_frame});
+            } else {
+                if (pm->second.frame == vs.lastFrame && std::memcmp(pm->second.model.m, it.model.m, sizeof it.model.m) != 0) {
+                    m_motionPrev[k] = pm->second.model * it.model.Inverse();
+                    m_motionDone[k] = 2;
+                }
+                pm->second = PrevModel{it.model, m_frame};
+            }
         }
-        if (pp == &m_motionSkinProg[mode]) {
-            // GPU skinned: BindSkinned left this frame's joint matrices (object -> world) in m_jointScratch; last frame's
-            // come from this view's record (none or another rig: this frame's, so the skin has no motion of its own).
-            const std::size_t n = std::min<std::size_t>(m_jointScratch.size() / 16, 32);
-            const ViewState::PrevJoints* pj = nullptr;
-            auto f = vs.joints.find(go);
-            if (f != vs.joints.end() && f->second.frame == vs.lastFrame && f->second.m.size() == m_jointScratch.size()) pj = &f->second;
-            prog.Uniform("u_mPrevJoints", pj ? pj->m.data() : m_jointScratch.data(), (std::uint16_t)n);
-            if (mode == 0) { ViewState::PrevJoints& rec = vs.joints[go]; rec.m = m_jointScratch; rec.frame = m_frame; }
-        }
-        prog.Uniform("u_mJitViewProj", jit.m);
-        prog.Uniform("u_mViewProj", vp.m);
-        prog.Uniform("u_mPrevViewProj", prevVp.m);
-        prog.Uniform("u_mModel", it.model.m);
-        prog.Uniform("u_mPrevFromCur", prevFromCur.m);
-        prog.Uniform4("u_mEye", eye.x, eye.y, eye.z, 0.0f);
-        // Mode 1's roughness and mode 2's reflected share, by lit's rules (Pbr.hpp): the material's roughness, else from the
-        // shininess; the non-metal F0 from specular and reflectivity; none when unlit or a custom surface.
+        return m_motionPrev[k];
+    };
+    // Mode 1's roughness and mode 2's reflected share, by lit's rules (Pbr.hpp): the material's roughness, else from the
+    // shininess; the non-metal F0 from specular and reflectivity; none when unlit or a custom surface.
+    auto lin = [&](float c) { return m_tHdr ? std::pow(std::max(c, 0.0f), 2.2f) : c; };
+    auto materialOf = [&](const MeshRenderer* mr, float mat[4], float base[4]) {
         const bool unlit = mr->unlit || mr->shader == MeshRenderer::Shader::Unlit || mr->shader == MeshRenderer::Shader::Custom;
         const float rough = mr->roughness >= 0.0f ? std::max(pbr::kMinRoughness, std::min(mr->roughness, 1.0f))
                                                   : pbr::RoughnessFromShininess(mr->shininess);
         const float metal = std::min(std::max(mr->metallic, 0.0f), 1.0f);
         const float f0d = unlit ? 0.0f : pbr::DielectricF0(mr->specular, mr->reflectivity);
         // The fade: a rough surface's reflection is blurred by SSR (ssr.okayshader), so only the roughest fade out.
-        prog.Uniform4("u_mMat", f0d, 1.0f - 0.7f * rough * rough, unlit ? 0.0f : metal, rough);
+        mat[0] = f0d; mat[1] = 1.0f - 0.7f * rough * rough; mat[2] = unlit ? 0.0f : metal; mat[3] = rough;
+        base[0] = lin(mr->color.r); base[1] = lin(mr->color.g); base[2] = lin(mr->color.b); base[3] = 1.0f;
+    };
+    float lt[4] = {0, 0, 0, 0}, lm[4], lp[4];
+    if (mode == 2) m_lightData.Rects(lt, lm, lp);
+    const auto pick = [&](const visibility::Item& it) {
+        return !(mode == 0 && DrawDeformedMotion(view, it, jit, vp, prevVp, eye));   // a CPU-deformed mesh: its own draw
+    };
+    const auto set = [&](PassProgram& prog, const visibility::Item& it) {
+        if (&prog == &m_motionSkinProg[mode]) {
+            // GPU skinned: BindSkinned left this frame's joint matrices (object -> world) in m_jointScratch; last frame's
+            // come from this view's record (none or another rig: this frame's, so the skin has no motion of its own).
+            const std::size_t n = std::min<std::size_t>(m_jointScratch.size() / 16, 32);
+            const ViewState::PrevJoints* pj = nullptr;
+            auto f = vs.joints.find(it.go);
+            if (f != vs.joints.end() && f->second.frame == vs.lastFrame && f->second.m.size() == m_jointScratch.size()) pj = &f->second;
+            prog.Uniform("u_mPrevJoints", pj ? pj->m.data() : m_jointScratch.data(), (std::uint16_t)n);
+            if (mode == 0) { ViewState::PrevJoints& rec = vs.joints[it.go]; rec.m = m_jointScratch; rec.frame = m_frame; }
+        }
+        prog.Uniform("u_mJitViewProj", jit.m);
+        prog.Uniform("u_mViewProj", vp.m);
+        prog.Uniform("u_mPrevViewProj", prevVp.m);
+        prog.Uniform("u_mModel", it.model.m);
+        prog.Uniform("u_mPrevFromCur", motionOf(it).m);
+        prog.Uniform4("u_mEye", eye.x, eye.y, eye.z, 0.0f);
+        float mat[4], base[4];
+        materialOf(it.mr, mat, base);
+        prog.Uniform("u_mMat", mat);
         if (mode == 2) {
-            float lt[4], lm[4], lp[4];
-            m_lightData.Rects(lt, lm, lp);
             prog.Uniform("u_ldTable", lt);
             SamplerDesc ls; ls.clamp = true; ls.linear = true;
             prog.Texture("lightData", m_lightData.Texture().Valid() ? m_lightData.Texture() : m_white, ls);
         }
-        auto lin = [&](float c) { return m_tHdr ? std::pow(std::max(c, 0.0f), 2.2f) : c; };
-        prog.Uniform4("u_mBase", lin(mr->color.r), lin(mr->color.g), lin(mr->color.b), 1.0f);
-        RenderState st;
-        st.depth = RenderState::Depth::LessEqual;
-        st.cull = RenderState::Cull::None;
-        prog.Submit(view, st);
-    }
+        prog.Uniform("u_mBase", base);
+    };
+    // Copies of one static mesh share an instanced draw when the values `set` gives besides the matrix are equal: the
+    // motion pass's copies must not have moved (one u_mPrevFromCur, the identity), the surface pass reads the roughness,
+    // the reflection-weight pass the whole material.
+    const std::function<bool(const visibility::Item&, PassKey&)> key = [&](const visibility::Item& it, PassKey& k) {
+        if (mode == 0) { motionOf(it); return m_motionDone[(std::size_t)(&it - items.data())] == 1; }
+        float mat[4], base[4];
+        materialOf(it.mr, mat, base);
+        if (mode == 1) { k[0] = mat[3]; return true; }
+        for (int i = 0; i < 4; ++i) { k[(std::size_t)i] = mat[i]; k[(std::size_t)i + 4] = base[i]; }
+        return true;
+    };
+    DrawOpaqueItems(view, m_motionProg[mode], m_motionSkinProg[mode], pick, set, &m_motionInstProg[mode], false, &key, false,
+                    &m_stats.passDraws);
 }
 
 void SceneRenderer::DrawLinearDepth(std::uint16_t view, RenderTargetHandle target, const Mat4& vp, const Vec3& eye, int w, int h,
@@ -1285,28 +1327,25 @@ void SceneRenderer::DrawLinearDepth(std::uint16_t view, RenderTargetHandle targe
     m_dev.SetView(view, v);
     const Caps& caps = m_dev.GetCaps();
     const float tanHalf = std::tan(0.5f * visibility::RenderViewFovY() * 3.14159265f / 180.0f);
-    for (const visibility::Item& it : visibility::Current().items) {
+    const Mat4 clipVp = DeviceClip(vp, caps);
+    const auto pick = [&](const visibility::Item& it) {
         if (minScreen > 0.0f) {   // occluders only: the bounding sphere covers at least minScreen of the view height
-            const MeshRenderer* mr = it.mr;
-            if (!it.go || !mr || !it.mesh || mr->wireframe || mr->color.a < 0.999f || it.box.IsEmpty()) continue;
+            if (it.box.IsEmpty()) return false;
             const float r = it.box.extents.Magnitude();
             const float d = (it.box.center - eye).Magnitude();
-            if (d > r && r < minScreen * d * tanHalf) continue;
+            if (d > r && r < minScreen * d * tanHalf) return false;
             ++m_stats.occluders;
         }
-        if (skipWater && it.go && !it.batched && it.go->GetComponent<Water>() != nullptr) continue;   // the water's own picture
-        PassProgram* pp = BindOpaqueItem(it, m_depthProg, m_skinDepthProg);
-        if (!pp) continue;
-        PassProgram& prog = *pp;
-        const Mat4 clipVp = DeviceClip(vp, caps);
+        return !(skipWater && !it.batched && it.go->GetComponent<Water>() != nullptr);   // the water's own picture
+    };
+    const auto set = [&](PassProgram& prog, const visibility::Item& it) {
         prog.Uniform("u_ldViewProj", clipVp.m);
         prog.Uniform("u_ldModel", it.model.m);
         prog.Uniform4("u_ldEye", eye.x, eye.y, eye.z, ssao::kFar);
-        RenderState st;
-        st.depth = RenderState::Depth::LessEqual;
-        st.cull = RenderState::Cull::None;
-        prog.Submit(view, st);
-    }
+    };
+    // Nothing but the matrix differs between two items here: every copy of a static mesh shares one instanced draw.
+    const std::function<bool(const visibility::Item&, PassKey&)> key = [](const visibility::Item&, PassKey&) { return true; };
+    DrawOpaqueItems(view, m_depthProg, m_skinDepthProg, pick, set, &m_depthInstProg, false, &key, false, &m_stats.passDraws);
 }
 
 bool SceneRenderer::EnsureFullDepthTarget(int w, int h) {
@@ -1474,33 +1513,44 @@ void SceneRenderer::SetWaterUniforms(const visibility::Item& it) {
 void SceneRenderer::DrawOpaqueItems(std::uint16_t view, PassProgram& prog, PassProgram& skinProg,
                                     const std::function<bool(const visibility::Item&)>& pick,
                                     const std::function<void(PassProgram&, const visibility::Item&)>& set,
-                                    PassProgram* instProg, bool seeThrough) {
+                                    PassProgram* instProg, bool seeThrough,
+                                    const std::function<bool(const visibility::Item&, PassKey&)>* groupKey, bool skipDecals,
+                                    std::uint32_t* draws) {
     RenderState st;
     st.depth = RenderState::Depth::LessEqual;
     st.cull = RenderState::Cull::None;
     const auto& items = visibility::Current().items;
+    std::uint32_t& drawn = draws ? *draws : m_stats.rtDraws;
     // Copies of one static mesh (the colour pass's rule: no skinning, no deforming, not batched) are grouped by their
     // mesh entry and drawn as one instanced draw each (instProg); the rest one by one.
-    // Copies that share the draw's per-item uniforms only: the reflection pass's roughness comes from the shininess, so
-    // copies with another shininess are another group (one roughness for a whole group gave the wrong blur to all but one).
-    std::vector<std::pair<const MeshEntry*, std::vector<std::size_t>>> groups;
-    std::map<std::pair<const MeshEntry*, float>, std::size_t> groupOf;
+    // Copies that share the draw's per-item uniforms only (`groupKey`; without one the shininess: the reflection pass's
+    // roughness comes from it, and one roughness for a whole group gave the wrong blur to all but one).
+    std::size_t groupsUsed = 0;
+    m_passGroupOf.clear();
     for (std::size_t k = 0; k < items.size(); ++k) {
         const visibility::Item& it = items[k];
         GameObject* go = it.go;
         MeshRenderer* mr = it.mr;
         if (!go || !mr || !it.mesh || mr->wireframe || (mr->color.a < 0.999f) != seeThrough) continue;
-        if (!it.batched && go->GetComponent<Decal>() != nullptr) continue;   // a Decal's cut mesh: lit projects the decal
+        if (skipDecals && !it.batched && go->GetComponent<Decal>() != nullptr) continue;   // a Decal's cut mesh: lit projects the decal
         if (!pick(it)) continue;
         const Mesh& mesh = *it.mesh;
         if (mesh.vertices.empty() || mesh.triangles.size() < 3) continue;
         if (instProg && instProg->Valid() && !it.batched && go->GetComponent<Character>() == nullptr &&
             go->GetComponent<SkinnedMesh>() == nullptr) {
-            if (const MeshEntry* e = MeshFor(mesh, false)) {
-                const std::pair<const MeshEntry*, float> key{e, mr->shininess};
-                auto g = groupOf.find(key);
-                if (g == groupOf.end()) { groupOf.emplace(key, groups.size()); groups.push_back({e, {k}}); }
-                else groups[g->second].second.push_back(k);
+            PassKey key{};
+            const bool together = groupKey ? (*groupKey)(it, key) : (key[0] = mr->shininess, true);
+            const MeshEntry* e = together ? MeshFor(mesh, false) : nullptr;
+            if (e) {
+                auto g = m_passGroupOf.find({e, key});
+                if (g == m_passGroupOf.end()) {
+                    if (groupsUsed == m_passGroups.size()) m_passGroups.emplace_back();
+                    m_passGroups[groupsUsed].first = e;
+                    m_passGroups[groupsUsed].second.assign(1, k);
+                    m_passGroupOf.emplace(std::make_pair(e, key), groupsUsed++);
+                } else {
+                    m_passGroups[g->second].second.push_back(k);
+                }
                 continue;
             }
         }
@@ -1508,9 +1558,10 @@ void SceneRenderer::DrawOpaqueItems(std::uint16_t view, PassProgram& prog, PassP
         if (!p) continue;
         set(*p, it);
         p->Submit(view, st);
-        ++m_stats.rtDraws;
+        ++drawn;
     }
-    for (const auto& g : groups) {
+    for (std::size_t gi = 0; gi < groupsUsed; ++gi) {
+        const auto& g = m_passGroups[gi];
         bool together = g.second.size() >= 2;
         if (together) {
             m_instScratch.clear();
@@ -1520,8 +1571,9 @@ void SceneRenderer::DrawOpaqueItems(std::uint16_t view, PassProgram& prog, PassP
             if (together) {
                 set(*instProg, items[g.second.front()]);
                 instProg->Submit(view, st);
-                ++m_stats.rtDraws;
-                ++m_stats.rtInstancedDraws;
+                ++drawn;
+                if (draws) { ++m_stats.instancedDraws; m_stats.instances += (std::uint32_t)g.second.size(); }
+                else ++m_stats.rtInstancedDraws;
                 continue;
             }
         }
@@ -1529,7 +1581,7 @@ void SceneRenderer::DrawOpaqueItems(std::uint16_t view, PassProgram& prog, PassP
             BindEntry(*g.first);
             set(prog, items[k]);
             prog.Submit(view, st);
-            ++m_stats.rtDraws;
+            ++drawn;
         }
     }
 }
@@ -1899,6 +1951,21 @@ bool SceneRenderer::EnsureShadowAtlas(int w, int h) {
     return m_shadow.Valid();
 }
 
+// meshhash::MeshSample of `mesh`, worked out once a frame: the same mesh is asked about in every pass and every shadow
+// view of the frame (MeshFor, ShadowViewKey), and nothing changes a mesh between a frame's passes. On the island scene
+// the repeated samples were two fifths of the renderer's CPU time.
+std::uint64_t SceneRenderer::SampleOf(const Mesh& mesh) const {
+    FrameSample& fs = m_frameSamples[&mesh];
+    if (fs.frame != m_frame || fs.vp != mesh.vertices.data() || fs.vn != mesh.vertices.size() ||
+        fs.tp != mesh.triangles.data() || fs.tn != mesh.triangles.size()) {
+        fs.frame = m_frame;
+        fs.vp = mesh.vertices.data();  fs.vn = mesh.vertices.size();
+        fs.tp = mesh.triangles.data(); fs.tn = mesh.triangles.size();
+        fs.hash = meshhash::MeshSample(mesh);
+    }
+    return fs.hash;
+}
+
 const SceneRenderer::MeshEntry* SceneRenderer::MeshFor(const Mesh& mesh, bool dynamic) {
     if (dynamic) return nullptr;
     MeshLink& l = m_meshLinks[&mesh];
@@ -1909,7 +1976,7 @@ const SceneRenderer::MeshEntry* SceneRenderer::MeshFor(const Mesh& mesh, bool dy
         l.np == mesh.normals.data() && l.nn == mesh.normals.size() &&
         l.up == mesh.uvs.data() && l.un == mesh.uvs.size();
     std::uint64_t sample = 0;
-    if (same) { sample = meshhash::MeshSample(mesh); same = sample == l.sampleHash; }
+    if (same) { sample = SampleOf(mesh); same = sample == l.sampleHash; }
     if (same) {
         if (l.entry) l.entry->lastUse = m_frame;
         return l.entry && l.entry->vertexCount ? l.entry : nullptr;
@@ -1953,7 +2020,7 @@ const SceneRenderer::MeshEntry* SceneRenderer::MeshFor(const Mesh& mesh, bool dy
     l.tp = mesh.triangles.data(); l.tn = mesh.triangles.size();
     l.np = mesh.normals.data();   l.nn = mesh.normals.size();
     l.up = mesh.uvs.data();       l.un = mesh.uvs.size();
-    l.sampleHash = sample ? sample : meshhash::MeshSample(mesh);
+    l.sampleHash = sample ? sample : SampleOf(mesh);
     if (animated) {
         // The link's own key: the top bit set (content keys never have it), from the link's address (stable: a map node).
         const std::uint64_t own = (std::uint64_t{1} << 63) | ((std::uint64_t)(std::uintptr_t)&l << 1) | 1u;
@@ -2228,6 +2295,8 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
                 if (!k) { why = m_motionProg[mode].Error(); break; }
                 // The SKINNED variant only where the lit program has one (GPU skinning on this device).
                 if (m_skinProg.Valid()) m_motionSkinProg[mode].Build(m_dev, "motion", std::string(), {{"MODE", (float)mode}, {"SKINNED", 1.0f}});
+                // The INSTANCED variant where the device draws instances (without it: one draw per object, as before).
+                if (caps.instancing) m_motionInstProg[mode].Build(m_dev, "motion", std::string(), {{"MODE", (float)mode}, {"INSTANCED", 1.0f}});
             }
             if (k) m_motionDeformProg.Build(m_dev, "motion", std::string(), {{"MODE", 0.0f}, {"DEFORMED", 1.0f}});
             return k;
@@ -2235,8 +2304,12 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     };
     // The linear depth program (the post chain's depth and the occluders' picture).
     auto linearDepthReady = [&]() {
-        return ensure(m_depthTried, m_depthOk, "linear depth pass",
-                      [&](std::string& why) { const bool k = m_depthProg.Build(m_dev, "lineardepth"); if (!k) why = m_depthProg.Error(); return k; });
+        return ensure(m_depthTried, m_depthOk, "linear depth pass", [&](std::string& why) {
+            const bool k = m_depthProg.Build(m_dev, "lineardepth");
+            if (!k) why = m_depthProg.Error();
+            else BuildDepthInstanced();
+            return k;
+        });
     };
     if (OcclusionCulling()) linearDepthReady();   // built now: building runs a device frame, never inside this frame's passes
     // The post chain (bloom, grading, exposure, ...) wants linear colour out of the mesh shader into a float target when
@@ -2291,6 +2364,10 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         }
         for (auto it = m_skinMeshes.begin(); it != m_skinMeshes.end();) {
             if (m_frame - it->second.lastUse > 300u) { m_dev.Destroy(it->second.vb); it = m_skinMeshes.erase(it); }
+            else ++it;
+        }
+        for (auto it = m_frameSamples.begin(); it != m_frameSamples.end();) {
+            if (m_frame - it->second.frame > 300u) it = m_frameSamples.erase(it);
             else ++it;
         }
     }
@@ -2415,7 +2492,6 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
             shadowOn = !m_rtFrame;
             fogCascades = m_rtFrame;
             const std::uint16_t view0 = m_rtFrame ? kFogCascadeView : 0;
-            m_cullActive = GpuShadowCulling() && GpuCastersPrepare(scene, ignore, plan);
             // The shadow cache: a cascade whose key (its matrices and every caster in it) equals the one last drawn in its
             // tile keeps its depths. When all are drawn, one clear for the atlas as before; when only some are, each of
             // those is drawn in a view the size of its tile, cleared alone (bgfx clears a view's whole rectangle).
@@ -2431,6 +2507,9 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
                 keep[c] = key[c] != 0 && key[c] == m_cascadeKey[c];   // (a traced frame's fog cascades are the same depths)
                 kept += keep[c] ? 1 : 0;
             }
+            // The casters culled on the GPU (compute, indirect draws), only when a cascade is drawn: with every cascade
+            // kept the pass had nothing to draw for, yet uploaded every caster and ran its two dispatches each frame.
+            m_cullActive = kept < plan.cascades && GpuShadowCulling() && GpuCastersPrepare(scene, ignore, plan);
             for (int c = 0; c < plan.cascades; ++c) {
                 const std::uint16_t cv0 = (std::uint16_t)(view0 + c);
                 const Mat4 cascadeToDevice = AtlasTileClip(c, 0, plan.cascades, 1) * toDevice;

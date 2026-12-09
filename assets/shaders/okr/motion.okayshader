@@ -17,7 +17,9 @@
 // Defines: SKINNED (1: skinned on the GPU, the world position and normal blended from four of bgfx's u_model matrices;
 // its last-frame position from the same four of last frame's joint matrices, u_mPrevJoints, so an animated arm has its
 // own motion and TAA does not smear it). DEFORMED (1: a mesh deformed on the CPU, a CPU-skinned rig: each vertex also
-// carries its world position of last frame, a_texcoord1, which the renderer kept).
+// carries its world position of last frame, a_texcoord1, which the renderer kept). INSTANCED (1: many copies of one mesh
+// in one draw, each copy's model matrix in i_data0..i_data3 as shadow.okayshader's INSTANCED; the renderer groups only
+// copies that did not move since the last frame and share u_mMat and u_mBase, so u_mPrevFromCur is the identity for all).
 // Written from the usual definition of screen-space motion vectors (the clip position under this and the last frame's
 // matrices, divided by w), our own code.
 shader "Okay/Motion";
@@ -25,12 +27,17 @@ program;
 define MODE = 0;
 define SKINNED = 0;
 define DEFORMED = 0;
+define INSTANCED = 0;
 
 attribute vec3 a_position;
 attribute vec3 a_normal;
 attribute vec4 a_indices;
 attribute vec4 a_weight;
 attribute vec3 a_texcoord1;    // DEFORMED: the vertex's world position last frame
+attribute vec4 i_data0;        // INSTANCED: the copy's model matrix, column by column
+attribute vec4 i_data1;
+attribute vec4 i_data2;
+attribute vec4 i_data3;
 varying vec4 v_cur;
 varying vec4 v_prev;
 varying vec3 v_world;
@@ -52,6 +59,10 @@ vertex {
     vec4 p = vec4(a_position, 1.0);
     vec4 world = u_mModel * p;
     vec4 n = u_mModel * vec4(a_normal, 0.0);
+    if (INSTANCED > 0.5) {
+        world = i_data0 * p.x + i_data1 * p.y + i_data2 * p.z + i_data3;
+        n = i_data0 * a_normal.x + i_data1 * a_normal.y + i_data2 * a_normal.z;
+    }
     if (SKINNED > 0.5) {
         world = (u_model[a_indices.x] * p) * a_weight.x + (u_model[a_indices.y] * p) * a_weight.y
               + (u_model[a_indices.z] * p) * a_weight.z + (u_model[a_indices.w] * p) * a_weight.w;

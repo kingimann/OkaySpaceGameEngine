@@ -42,6 +42,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <functional>
+#include <map>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -162,9 +163,10 @@ public:
         std::uint32_t contactShadows = 0;  ///< flat ground shadows drawn (shadow maps off)
         std::uint32_t shaderReloads = 0;   ///< programs rebuilt from OKAY_SHADER_DIR this frame
         std::uint32_t colorDraws = 0;      ///< draws in the colour pass for the items (instanced groups count once)
-        std::uint32_t instancedDraws = 0;  ///< of all draws: those that drew several copies at once (colour and shadow)
+        std::uint32_t instancedDraws = 0;  ///< of all draws: those that drew several copies at once (colour, shadow, distance and motion)
         std::uint32_t instances = 0;       ///< copies drawn by those
         std::uint32_t shadowDraws = 0;     ///< draws in the shadow views (instanced groups count once)
+        std::uint32_t passDraws = 0;       ///< draws in the distance, motion and surface passes (instanced groups count once)
         bool environment = false;          ///< the environment cube lit the frame (image-based light)
         bool environmentBaked = false;     ///< it was baked again before this frame (the environment changed)
         bool probes = false;               ///< the scene's baked light probes lit the frame's diffuse ambient
@@ -531,6 +533,9 @@ private:
     RenderTargetHandle m_fogDepthRt;   // the fog's full-size distance picture (the linear depth program)
     int m_fdw = 0, m_fdh = 0;
     PassProgram m_motionProg[3], m_motionSkinProg[3];   // motion.okayshader MODE 0 / 1 / 2, plain and SKINNED
+    PassProgram m_motionInstProg[3];                    // ... and INSTANCED (Caps::instancing)
+    std::vector<std::uint8_t> m_motionDone;             // DrawMotion, per item: 0 not asked, 1 did not move, 2 moved
+    std::vector<Mat4> m_motionPrev;                     // ... its world now -> world last frame
     PassProgram m_motionDeformProg;                     // MODE 0 with DEFORMED: CPU-deformed meshes' own motion
     bool DrawDeformedMotion(std::uint16_t view, const visibility::Item& it, const Mat4& jitDevice, const Mat4& vp, const Mat4& prevVp,
                             const Vec3& eye);
@@ -564,6 +569,10 @@ private:
     ProgramHandle m_prog, m_shadowProg;
     ProgramHandle m_instProg, m_instShadowProg;   // the INSTANCED variants (Caps::instancing); invalid: one draw per object
     std::vector<float> m_instScratch;
+    /// meshhash::MeshSample of a mesh, once a frame (SampleOf).
+    struct FrameSample { const void* vp = nullptr; std::size_t vn = 0; const void* tp = nullptr; std::size_t tn = 0; std::uint64_t frame = 0, hash = 0; };
+    mutable std::unordered_map<const Mesh*, FrameSample> m_frameSamples;
+    std::uint64_t SampleOf(const Mesh& mesh) const;
     std::vector<const MeshEntry*> m_runEntries;                 // the colour pass's current run, per item
     std::vector<std::pair<const MeshEntry*, std::vector<std::uint32_t>>> m_runGroups;   // ... grouped by mesh
     std::vector<std::uint8_t> m_drawn;                          // items already drawn this frame (instanced)
@@ -725,6 +734,8 @@ private:
     PostPasses m_post;
     ParticleFramePass m_particles;
     PassProgram m_depthProg;
+    PassProgram m_depthInstProg;   // lineardepth INSTANCED (Caps::instancing)
+    void BuildDepthInstanced();
     PassProgram m_contactProg;
     bool m_contactTried = false, m_contactOk = false;
     bool m_skyTried = false, m_postTried = false, m_particlesTried = false, m_depthTried = false;
@@ -742,13 +753,22 @@ private:
     void RayTracingDraw(const Mat4& vp, const Vec3& eye, int w, int h, const LightSample* sun, bool sunShadows,
                         const Vec3& ambient, const Vec3& ambSky, const Vec3& ambGround);
     /// Draw the visible opaque items (not wireframe, not see-through) for which `pick` says yes into `view` with `prog`
-    /// (`skinProg` for meshes skinned on the GPU), after `set` gave the item's uniforms. DrawLinearDepth's loop.
+    /// (`skinProg` for meshes skinned on the GPU), after `set` gave the item's uniforms. The loop of the traced passes
+    /// and of DrawLinearDepth and DrawMotion.
     /// `instProg` (optional): copies of one static mesh go in one instanced draw (their matrices as per-instance data).
     /// `seeThrough`: the see-through items instead of the opaque ones.
+    /// `groupKey` (optional): fills the values `set` gives an item besides its matrix; copies share a draw only when
+    /// theirs are equal, and an item it returns false for draws alone. Without it: the item's shininess.
+    /// `skipDecals`: a Decal's cut mesh is left out. `draws`: where the draws are counted (null: Stats::rtDraws).
+    using PassKey = std::array<float, 8>;
     void DrawOpaqueItems(std::uint16_t view, PassProgram& prog, PassProgram& skinProg,
                          const std::function<bool(const visibility::Item&)>& pick,
                          const std::function<void(PassProgram&, const visibility::Item&)>& set,
-                         PassProgram* instProg = nullptr, bool seeThrough = false);
+                         PassProgram* instProg = nullptr, bool seeThrough = false,
+                         const std::function<bool(const visibility::Item&, PassKey&)>* groupKey = nullptr, bool skipDecals = true,
+                         std::uint32_t* draws = nullptr);
+    std::vector<std::pair<const MeshEntry*, std::vector<std::size_t>>> m_passGroups;   // DrawOpaqueItems' groups (kept: no allocation per pass)
+    std::map<std::pair<const MeshEntry*, PassKey>, std::size_t> m_passGroupOf;
     /// The reflection atlas's tile of a base-colour picture (u, v, width, height; width 0: none), made on first use.
     void RayAtlasTile(const std::string& name, float tile[4]);
     /// Pick the spot / point lights whose shadows are traced this frame (from the shadow plan's lights with tiles).

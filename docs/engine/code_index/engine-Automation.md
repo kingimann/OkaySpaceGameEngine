@@ -2,25 +2,25 @@
 
 # Code index: engine-Automation
 
-Back to the [code index](../code_index.md). 6 headers, 95 names.
+Back to the [code index](../code_index.md). 7 headers, 102 names.
 
 ## `engine/include/okay/Automation/Agent.hpp`
 
 - `AgentBackend` enum, line 44: Which way the agent reaches Claude.
 - `DefaultAgentEndpoint` function, line 51: The Messages API address: ANTHROPIC_BASE_URL + "/v1/messages" when that variable is set (a company gateway, as the
 - `AgentSettings` struct, line 53
-- `AgentHttpRequest` struct, line 78: One HTTP request and its answer, for AgentTransport.
-- `AgentHttpResponse` struct, line 84
-- `AgentTransport` class, line 92: How the agent sends a request. Start sends one (only one at a time); Poll is true once the answer is there.
-- `MakeHttpAgentTransport` function, line 104: The real transport: okay::http::Send on a worker of okay::EngineJobs().
-- `AgentApiKey` function, line 107: The API key and where it came from (OKAY_AI_API_KEY, then ANTHROPIC_API_KEY, "saved for this user"); "" when there is none.
-- `AgentKeyFile` function, line 109: The per-user file the key is saved in (protected by the operating system), and saving it ("" removes it).
-- `SaveAgentKey` function, line 110
-- `AgentPrices` function, line 113: The estimated price of 'model' in US dollars per million input and output tokens (list prices; 0 when unknown).
-- `ApprovalGate` class, line 118: Steps that wait for the person before they run, for the Claude Code backend: Claude Code calls the editor's commands
-- `AgentProcess` class, line 152: A program the agent runs and reads (the Claude Code backend's 'claude -p'): Start never waits, Poll appends what it
-- `AgentStep` struct, line 162
-- `Agent` class, line 177
+- `AgentHttpRequest` struct, line 88: One HTTP request and its answer, for AgentTransport.
+- `AgentHttpResponse` struct, line 94
+- `AgentTransport` class, line 102: How the agent sends a request. Start sends one (only one at a time); Poll is true once the answer is there.
+- `MakeHttpAgentTransport` function, line 114: The real transport: okay::http::Send on a worker of okay::EngineJobs().
+- `AgentApiKey` function, line 117: The API key and where it came from (OKAY_AI_API_KEY, then ANTHROPIC_API_KEY, "saved for this user"); "" when there is none.
+- `AgentKeyFile` function, line 119: The per-user file the key is saved in (protected by the operating system), and saving it ("" removes it).
+- `SaveAgentKey` function, line 120
+- `AgentPrices` function, line 123: The estimated price of 'model' in US dollars per million input and output tokens (list prices; 0 when unknown).
+- `ApprovalGate` class, line 128: Steps that wait for the person before they run, for the Claude Code backend: Claude Code calls the editor's commands
+- `AgentProcess` class, line 162: A program the agent runs and reads (the Claude Code backend's 'claude -p'): Start never waits, Poll appends what it
+- `AgentStep` struct, line 172
+- `Agent` class, line 187
 
 ## `engine/include/okay/Automation/Automation.hpp`
 
@@ -36,29 +36,30 @@ Back to the [code index](../code_index.md). 6 headers, 95 names.
 - `JobTable` class, line 141: The long commands of one host. Commands start jobs through Call::StartJob; whoever runs commands pumps the table
 - `RunOptions` struct, line 169: How Registry::Run may run a command.
 - `Host` class, line 176: Where commands act. EditorHost (editor/AutomationEditor.hpp) is the real one; tests make small ones.
-- `Call` class, line 218: What a handler gets: the host and the checked parameters, with readers that fill in the schema's defaults.
-- `Command` struct, line 250
-- `Registry` class, line 262
-- `AddProvider` function, line 294: A system hands over the function that adds its commands. Called once, the first time Commands() is used after it;
-- `Commands` function, line 296: The process's command table: the engine's providers (Automation.cpp) and every AddProvider so far.
-- `Arg` function, line 300: ---- Helpers the command files share (EngineCommands.cpp, editor/Automation*.cpp, tools/okay-cli/AutomationCli.cpp) ---
-- `ArgChoice` function, line 301
-- `ArgDefault` function, line 302
-- `Fail` function, line 306: The failure an Error describes (from FindObject and the like).
-- `WriteAssetText` function, line 309: Write an asset text file for an Undoable command: its old text (if any) and the new one are handed to
-- `ReadAssetText` function, line 311: A whole text file (UTF-8 path). False when it cannot be read.
-- `ProjectPath` function, line 315: A file a command names, inside the project when it is not found as given: as given when it exists (or there is no
-- `FindObject` function, line 319: The object a parameter names: its GUID, else a hierarchy path ("Level/Door"), else a unique name. Null with 'error'
-- `ObjectSummary` function, line 321: {id (GUID), name, path, active, components: [type names]}; with 'deep' also transform and children ids.
-- `Vec3Json` function, line 322
-- `ScriptValueToJson` function, line 326: Script values <-> JSON (EngineCommands.cpp): numbers, true/false, text, {x,y,z} (Vec3), {r,g,b,a} (Color),
-- `JsonToScriptValue` function, line 327
-- `PropertyToJson` function, line 330: A property value as JSON (vectors as {x,y,z(,w)}, colours as {r,g,b,a}, an enum as its option name), and a JSON value
-- `JsonToPropertyText` function, line 331
-- `LogLine` struct, line 335: The engine log's last lines, kept for log.read: InstallLogRing chains onto Log::sink (the sink that was there still
-- `InstallLogRing` function, line 336
-- `LogRingInstalled` function, line 337
-- `LogSince` function, line 338
+- `Call` class, line 224: What a handler gets: the host and the checked parameters, with readers that fill in the schema's defaults.
+- `Command` struct, line 256
+- `Registry` class, line 268
+- `AddProvider` function, line 311: A system hands over the function that adds its commands. Called once, the first time Commands() is used after it;
+- `Commands` function, line 313: The process's command table: the engine's providers (Automation.cpp) and every AddProvider so far.
+- `Arg` function, line 317: ---- Helpers the command files share (EngineCommands.cpp, editor/Automation*.cpp, tools/okay-cli/AutomationCli.cpp) ---
+- `ArgChoice` function, line 318
+- `ArgDefault` function, line 319
+- `Fail` function, line 323: The failure an Error describes (from FindObject and the like).
+- `WriteAssetText` function, line 326: Write an asset text file for an Undoable command: its old text (if any) and the new one are handed to
+- `ReadAssetText` function, line 328: A whole text file (UTF-8 path). False when it cannot be read.
+- `ProjectPath` function, line 332: A file a command names, inside the project when it is not found as given: as given when it exists (or there is no
+- `FindObject` function, line 336: The object a parameter names: its GUID, else a hierarchy path ("Level/Door"), else a unique name. Null with 'error'
+- `ObjectSummary` function, line 338: {id (GUID), name, path, active, components: [type names]}; with 'deep' also transform and children ids.
+- `Vec3Json` function, line 339
+- `JsonToVec3` function, line 341: Read {x, y, z} or [x, y, z]: false unless all three are numbers that are finite as floats.
+- `ScriptValueToJson` function, line 345: Script values <-> JSON (EngineCommands.cpp): numbers, true/false, text, {x,y,z} (Vec3), {r,g,b,a} (Color),
+- `JsonToScriptValue` function, line 346
+- `PropertyToJson` function, line 349: A property value as JSON (vectors as {x,y,z(,w)}, colours as {r,g,b,a}, an enum as its option name), and a JSON value
+- `JsonToPropertyText` function, line 350
+- `LogLine` struct, line 354: The engine log's last lines, kept for log.read: InstallLogRing chains onto Log::sink (the sink that was there still
+- `InstallLogRing` function, line 355
+- `LogRingInstalled` function, line 356
+- `LogSince` function, line 357
 
 ## `engine/include/okay/Automation/Chat.hpp`
 
@@ -100,6 +101,15 @@ Back to the [code index](../code_index.md). 6 headers, 95 names.
 - `CharStart` function, line 63: Step back to the first byte of a UTF-8 character (never below floor + 1).
 - `Fit` function, line 68: The longest piece s[b, cut) with cut <= e that fits in 'room', at least one whole character.
 - `LayoutMarkdown` function, line 84: Lay out 'text' (Markdown) at 'width'.
+
+## `engine/include/okay/Automation/EngineRegistry.hpp`
+
+- `EngineRegistrySections` function, line 30: The section names, in document order.
+- `EngineRegistrySection` function, line 32: One section ("" when there is no such section: a Null value).
+- `EngineRegistryJson` function, line 34: The whole document: {registry: 1, sections: [...], about: {...}, commands: [...], ...}.
+- `EngineRegistryNames` function, line 37: What the registry lists by name, per section: {"commands": ["anim.list", ...], "components": [...], ...}. The test
+- `EngineRegistryMissing` function, line 40: Names that are in 'live' but not in 'stored' (both documents), as "section: name" lines. Empty = the stored
+- `EngineRegistrySummary` function, line 44: A short text for a language model: the units and axes, the kinds with their sizes, the building commands and the
 
 ## `engine/include/okay/Automation/Link.hpp`
 

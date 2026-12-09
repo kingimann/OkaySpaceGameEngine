@@ -3852,6 +3852,34 @@ if(WIN32)
 endif()
 add_test(NAME automation COMMAND test_automation)
 set_tests_properties(automation PROPERTIES TIMEOUT 300)
+
+# World Building (okay/Scene/WorldBuild.hpp): the engine functions scripts, the automation commands (world.*) and a rule-based map
+# generator share: kinds with measured sizes, the scene read back, the ground under a point, batch placing, the placement check and fix.
+add_executable(test_world_build test_world_build.cpp)
+target_link_libraries(test_world_build PRIVATE okay::engine)
+add_test(NAME world_build COMMAND test_world_build)
+set_tests_properties(world_build PROPERTIES TIMEOUT 120)
+# Three maps built by rules from those functions (a village, a forest valley with a lake, a road town): each must pass the placement
+# check and fill its pictures; OKAY_SHOT_DIR=<folder> writes the pictures for a person to judge (never into the repository).
+add_executable(test_world_maps test_world_maps.cpp)
+target_link_libraries(test_world_maps PRIVATE okay::engine)
+add_test(NAME world_maps COMMAND test_world_maps)
+set_tests_properties(world_maps PROPERTIES TIMEOUT 300)
+
+# The engine registry (okay/Automation/EngineRegistry.hpp) against its checked-in snapshot scripts/okay_registry.json: a command, a
+# component, a script API entry or a shape that exists in code but not in the snapshot fails (run the program with --write to refresh
+# it). Built with the same command table okay mcp serves: the engine's, the editor's and the okay command line's.
+if(TARGET okay_cli_lib)
+    add_executable(test_engine_registry test_engine_registry.cpp)
+    target_include_directories(test_engine_registry PRIVATE ${PROJECT_SOURCE_DIR}/editor ${PROJECT_SOURCE_DIR}/shared ${PROJECT_SOURCE_DIR}/tools/okay-cli)
+    target_compile_definitions(test_engine_registry PRIVATE OKAY_REGISTRY_FILE="${PROJECT_SOURCE_DIR}/scripts/okay_registry.json")
+    target_link_libraries(test_engine_registry PRIVATE okay_cli_lib okay_editor_core okay::engine)
+    if(WIN32)
+        target_link_libraries(test_engine_registry PRIVATE comdlg32 ole32 shell32 user32)
+    endif()
+    add_test(NAME engine_registry COMMAND test_engine_registry)
+    set_tests_properties(engine_registry PROPERTIES TIMEOUT 120)
+endif()
 if(TARGET okay_cli AND OKAY_PYTHON AND NOT CMAKE_CROSSCOMPILING)
     add_test(NAME automation_mcp COMMAND ${OKAY_PYTHON} -I ${PROJECT_SOURCE_DIR}/tests/scripts/test_automation_mcp.py $<TARGET_FILE:okay_cli>)
     set_tests_properties(automation_mcp PROPERTIES TIMEOUT 300)
@@ -5591,7 +5619,7 @@ add_test(NAME hierarchy_row_model COMMAND test_hierarchy_row_model)
 # The Scene view's right-click "add here" menu as data (editor/SceneAddMenu.hpp): click versus drag, where the new object goes
 # (surface, ground, in front of the camera, 2D, snapping), the menu groups and the search box.
 add_executable(test_scene_add_menu test_scene_add_menu.cpp)
-target_include_directories(test_scene_add_menu PRIVATE ${CMAKE_SOURCE_DIR}/editor)
+target_include_directories(test_scene_add_menu PRIVATE ${CMAKE_SOURCE_DIR}/editor ${CMAKE_SOURCE_DIR}/engine/include)   # the shape tables (okay/Scene/WorldKinds.hpp)
 add_test(NAME scene_add_menu COMMAND test_scene_add_menu)
 
 # Walking must look like walking and running like running (docs/gameplay/walk_vs_run.md). The second entry runs the same program with

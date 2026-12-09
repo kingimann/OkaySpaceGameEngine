@@ -504,81 +504,81 @@ Back to the [code index](../code_index.md). 96 headers, 1233 names.
 - `FitsOnLine` function, line 640: Buttons laid out in rows that wrap: true when an item 'w' wide still fits after the one ending at 'lastRight' (with 'spacing'
 - `ImportSame` function, line 642: The same settings as far as the panel shows them (the fields of the asset's kind).
 - `PostValues` struct, line 659: The open scene's post-processing values (scene render settings), copied in and back by the host.
-- `PostProcessModel` struct, line 684
-- `PostProcessIntent` struct, line 692
-- `PostChainText` function, line 713
-- `PlayerSettingsModel` struct, line 721
-- `PlayerSettingsIntent` struct, line 730
-- `RenderingSettingsModel` struct, line 732
-- `RenderingSettingsIntent` struct, line 737
-- `LoadingScreenModel` struct, line 746
-- `LoadingScreenIntent` struct, line 756
-- `ShortcutRow` struct, line 768
-- `ShortcutSection` struct, line 769
-- `KeyboardShortcuts` function, line 772: The editor's bindings, in the order the window lists them.
-- `FilterShortcuts` function, line 850: The sections and rows whose keys or description contain 'filter' (any case); a section with no match is left out. Empty: all.
-- `ShortcutsState` struct, line 863
-- `NetTrafficRow` struct, line 869
-- `NetSimModel` struct, line 871
-- `NetSimIntent` struct, line 881
-- `ClampNetSim` function, line 884: The ranges the simulator accepts: no negative delay, loss and duplicate between 0 and 1. A NaN becomes the lower bound.
-- `NetWireText` function, line 889
-- `FindHit` struct, line 901
-- `FindInFilesModel` struct, line 905
-- `FindInFilesState` struct, line 912
-- `FindInFilesIntent` struct, line 918
-- `FindInFilesCanReplace` function, line 925: Replace in All Files is offered only once a search with a term has found something.
-- `FindInFilesStatus` function, line 928: The line under the field: a hint before the first search, else how many hits (and whether the cap was reached).
-- `FindHitLabel` function, line 938: A hit's label: the file's name (no folders) and the line, "Player.okay:12".
-- `FindHitPreview` function, line 943: A hit's preview, at most 120 bytes (the line as it was found, leading blanks dropped by the search).
-- `DataAssetModel` struct, line 949
-- `DataAssetIntent` struct, line 954
-- `PluginRow` struct, line 968
-- `PluginManagerModel` struct, line 976
-- `PluginManagerIntent` struct, line 978
-- `PluginScopeText` function, line 988
-- `BoneMapModel` struct, line 1000
-- `BoneMapIntent` struct, line 1012
-- `BonePickText` function, line 1020: What a slot's list shows closed: "Auto (<found>)", "None", or the bone picked.
-- `BoneMapStatus` function, line 1024
-- `SaveKeyRow` struct, line 1032
-- `SaveTypeName` function, line 1037
-- `SaveRawValue` function, line 1042: A stored value: the type's letter, a colon, the payload.
-- `SaveKeyRows` function, line 1045: The file's keys as rows, sorted by key (an empty value is a string; a value shorter than "t:" has no payload).
-- `SaveKeyMatches` function, line 1053: The key filter: any case, part of the key. Empty: every key.
-- `SaveManagerModel` struct, line 1061
-- `SaveManagerState` struct, line 1068
-- `SaveManagerIntent` struct, line 1075
-- `MaterialModel` struct, line 1095
-- `MaterialIntent` struct, line 1106
-- `MaterialPreviewColor` function, line 1113: The preview ball's colour: the albedo brightened by the emissive (at 60%), each channel at most 1.
-- `MaterialBall` struct, line 1118: Where a material ball goes in a rectangle: the ball, the soft light spot at its upper left, and the specular glint (the Project
-- `MaterialBallIn` function, line 1119
-- `PerfSection` struct, line 1134
-- `PerfOverlayModel` struct, line 1136
-- `PerfOverlayIntent` struct, line 1149
-- `PerfFpsColor` function, line 1152: The FPS colour: green from 100, amber from 60, red below.
-- `PerfTimesText` function, line 1157
-- `PerfSleepText` function, line 1163: "Without the limiter's sleep ..." when the limiter slept a noticeable part of the frame; empty otherwise.
-- `PerfPlotTop` function, line 1170: The graph's top (at least a 60 FPS frame, else 10% over the worst) and its caption.
-- `PerfPlotCaption` function, line 1171
-- `PerfSectionBar` function, line 1176
-- `PerfViewText` function, line 1181
-- `PerfSections` function, line 1188: The sections biggest first, the ones under 0.005 ms left out (except 'keep', the Scene view, which is always listed); each
-- `InputResponse` struct, line 1205
-- `InputPanelModel` struct, line 1207
-- `InputPanelState` struct, line 1222
-- `InputPanelIntent` struct, line 1226
-- `TextLines` function, line 1244: The text split into its lines (a trailing newline makes no empty last line; "\r" before a newline is dropped).
-- `InputActionRow` struct, line 1265
-- `InputActionMapRow` struct, line 1266
-- `InputBindingRow` struct, line 1272
-- `InputActionsModel` struct, line 1274
-- `InputActionsState` struct, line 1291
-- `InputActionsIntent` struct, line 1303
-- `InputMapTitle` function, line 1323: A map's title line: "Gameplay  (priority 0, consumes, off)".
-- `InputActionLabel` function, line 1327: An action's row in the list: "    Jump  [button]".
-- `InputPartOffsets` function, line 1329: The first part field of each binding in InputActionsState::partBufs (the parts of every binding one after the other).
+- `PostProcessModel` struct, line 686
+- `PostProcessIntent` struct, line 694
+- `PostChainText` function, line 715
+- `PlayerSettingsModel` struct, line 723
+- `PlayerSettingsIntent` struct, line 732
+- `RenderingSettingsModel` struct, line 734
+- `RenderingSettingsIntent` struct, line 739
+- `LoadingScreenModel` struct, line 748
+- `LoadingScreenIntent` struct, line 758
+- `ShortcutRow` struct, line 770
+- `ShortcutSection` struct, line 771
+- `KeyboardShortcuts` function, line 774: The editor's bindings, in the order the window lists them.
+- `FilterShortcuts` function, line 852: The sections and rows whose keys or description contain 'filter' (any case); a section with no match is left out. Empty: all.
+- `ShortcutsState` struct, line 865
+- `NetTrafficRow` struct, line 871
+- `NetSimModel` struct, line 873
+- `NetSimIntent` struct, line 883
+- `ClampNetSim` function, line 886: The ranges the simulator accepts: no negative delay, loss and duplicate between 0 and 1. A NaN becomes the lower bound.
+- `NetWireText` function, line 891
+- `FindHit` struct, line 903
+- `FindInFilesModel` struct, line 907
+- `FindInFilesState` struct, line 914
+- `FindInFilesIntent` struct, line 920
+- `FindInFilesCanReplace` function, line 927: Replace in All Files is offered only once a search with a term has found something.
+- `FindInFilesStatus` function, line 930: The line under the field: a hint before the first search, else how many hits (and whether the cap was reached).
+- `FindHitLabel` function, line 940: A hit's label: the file's name (no folders) and the line, "Player.okay:12".
+- `FindHitPreview` function, line 945: A hit's preview, at most 120 bytes (the line as it was found, leading blanks dropped by the search).
+- `DataAssetModel` struct, line 951
+- `DataAssetIntent` struct, line 956
+- `PluginRow` struct, line 970
+- `PluginManagerModel` struct, line 978
+- `PluginManagerIntent` struct, line 980
+- `PluginScopeText` function, line 990
+- `BoneMapModel` struct, line 1002
+- `BoneMapIntent` struct, line 1014
+- `BonePickText` function, line 1022: What a slot's list shows closed: "Auto (<found>)", "None", or the bone picked.
+- `BoneMapStatus` function, line 1026
+- `SaveKeyRow` struct, line 1034
+- `SaveTypeName` function, line 1039
+- `SaveRawValue` function, line 1044: A stored value: the type's letter, a colon, the payload.
+- `SaveKeyRows` function, line 1047: The file's keys as rows, sorted by key (an empty value is a string; a value shorter than "t:" has no payload).
+- `SaveKeyMatches` function, line 1055: The key filter: any case, part of the key. Empty: every key.
+- `SaveManagerModel` struct, line 1063
+- `SaveManagerState` struct, line 1070
+- `SaveManagerIntent` struct, line 1077
+- `MaterialModel` struct, line 1097
+- `MaterialIntent` struct, line 1108
+- `MaterialPreviewColor` function, line 1115: The preview ball's colour: the albedo brightened by the emissive (at 60%), each channel at most 1.
+- `MaterialBall` struct, line 1120: Where a material ball goes in a rectangle: the ball, the soft light spot at its upper left, and the specular glint (the Project
+- `MaterialBallIn` function, line 1121
+- `PerfSection` struct, line 1136
+- `PerfOverlayModel` struct, line 1138
+- `PerfOverlayIntent` struct, line 1151
+- `PerfFpsColor` function, line 1154: The FPS colour: green from 100, amber from 60, red below.
+- `PerfTimesText` function, line 1159
+- `PerfSleepText` function, line 1165: "Without the limiter's sleep ..." when the limiter slept a noticeable part of the frame; empty otherwise.
+- `PerfPlotTop` function, line 1172: The graph's top (at least a 60 FPS frame, else 10% over the worst) and its caption.
+- `PerfPlotCaption` function, line 1173
+- `PerfSectionBar` function, line 1178
+- `PerfViewText` function, line 1183
+- `PerfSections` function, line 1190: The sections biggest first, the ones under 0.005 ms left out (except 'keep', the Scene view, which is always listed); each
+- `InputResponse` struct, line 1207
+- `InputPanelModel` struct, line 1209
+- `InputPanelState` struct, line 1224
+- `InputPanelIntent` struct, line 1228
+- `TextLines` function, line 1246: The text split into its lines (a trailing newline makes no empty last line; "\r" before a newline is dropped).
+- `InputActionRow` struct, line 1267
+- `InputActionMapRow` struct, line 1268
+- `InputBindingRow` struct, line 1274
+- `InputActionsModel` struct, line 1276
+- `InputActionsState` struct, line 1293
+- `InputActionsIntent` struct, line 1305
+- `InputMapTitle` function, line 1325: A map's title line: "Gameplay  (priority 0, consumes, off)".
+- `InputActionLabel` function, line 1329: An action's row in the list: "    Jump  [button]".
+- `InputPartOffsets` function, line 1331: The first part field of each binding in InputActionsState::partBufs (the parts of every binding one after the other).
 
 ## `shared/FileDialog.hpp`
 

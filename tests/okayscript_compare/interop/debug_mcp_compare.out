@@ -1,4 +1,4 @@
-sessions: 43923 compared, 0 differ
-tools/call messages: 4421, deferred answers: 158, progress notifications: 30, decisions: 54, error answers: 8609
+sessions: 42064 compared, 0 differ
+tools/call messages: 4145, deferred answers: 142, progress notifications: 25, decisions: 45, error answers: 8288
 transport: 806 compared, 0 differ
 identical

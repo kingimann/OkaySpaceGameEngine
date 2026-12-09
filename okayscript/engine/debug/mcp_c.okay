@@ -14,7 +14,7 @@ import engine.okayinput.text_bytes as tb
 // (the budget's bits); 9 cancel (id). An answer is ok ("1"/"0"), job, Result JSON, then the images (each ended by 0x1d:
 // base64 0x1c MIME type). handle, pump and serve keep their text in the handle and take(h, out) gives it (cleared once it
 // fits), so a C caller can ask for the length first.
-//   okay_debug_mcp_new(name, version, instructions) -> uint64_t, free(h), add(h, command) -> bool,
+//   okay_debug_mcp_new(name, version, instructions) -> uint64_t, free(h), world_notes(h, text), add(h, command) -> bool,
 //   alias(h, alias, target) -> bool, handle(h, fn, user, message), pump(h, fn, user, budget), serve(h, fn, user, input),
 //   take(h, out), state(h, out) (initialized, version, session tag, busy), tool_name(command, out), reference(h, out)
 // Our own code.
@@ -73,6 +73,8 @@ function New(unsigned char[] name, unsigned char[] version, unsigned char[] inst
         return h as unsigned long
     }
 }
+// The command table's world notes (Registry::WorldNotes: the C++ engine registry writes them).
+function WorldNotes(unsigned long h, unsigned char[] text) { unsafe { (*P(h)).s.registry.worldNotes = tb.FromC(text) } }
 function Free(unsigned long h) {
     if (h == 0) { return }
     unsafe {
@@ -141,6 +143,7 @@ function Reference(unsigned long h, unsigned char[] out) -> unsigned long {
 export "C" "okay_debug_mcp_" {
     new = New
     free = Free
+    world_notes = WorldNotes
     add = Add
     alias = Alias
     handle = HandleC

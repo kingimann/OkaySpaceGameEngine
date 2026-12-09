@@ -605,6 +605,22 @@ void TestVisualScripts(Driver& d, const TempDir& tmp) {
     CHECK(r.ok && r.data.Get("count")->number >= 1);
     r = d.Run("vs.add_node", "{\"graph\":\"" + g + "\",\"type\":\"NoSuchNode\"}");
     CHECK(!r.ok && r.error.code == automation::code::NotFound);
+
+    // vs.build (OkayBuilder, docs/design/okaybuilder.md): a setup becomes framed parts below the graph's blocks, one undo step; a
+    // setup with a problem changes nothing.
+    const std::string before = [&] { std::ifstream f(g); return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>()); }();
+    r = d.Run("vs.build", "{\"graph\":\"" + g + "\",\"setup\":\"okaybuilder 1 setup\\nuse coin okay.core/pickup.score\\nset coin points 4\\n\"}");
+    CHECK(r.ok && r.data.Get("sections") && r.data.Get("sections")->array.size() == 2 && r.data.Get("errors")->number == 0);
+    CHECK(r.ok && r.data.Get("parts")->array.size() == 2 && r.data.Get("needs")->array.size() == 2);   // Audio and Trigger
+    const std::string built = [&] { std::ifstream f(g); return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>()); }();
+    CHECK(built.find("#ob section s2 okay.core/pickup.score 1") != std::string::npos && built.find("AddSceneVar score") != std::string::npos);
+    r = d.Run("vs.build", "{\"graph\":\"" + g + "\",\"setup\":\"okaybuilder 1 setup\\nuse a okay.core/move.keys\\nuse b okay.core/move.keys\\n\"}");
+    CHECK(!r.ok && r.error.code == automation::code::Refused && r.error.message.find("already used by") != std::string::npos);
+    const std::string still = [&] { std::ifstream f(g); return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>()); }();
+    CHECK(still == built);
+    CHECK(d.Run("undo.undo").ok);
+    const std::string undone = [&] { std::ifstream f(g); return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>()); }();
+    CHECK(undone == before);
 }
 
 void TestMcp(Driver& d, const TempDir& tmp) {

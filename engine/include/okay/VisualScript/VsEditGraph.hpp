@@ -183,6 +183,9 @@ struct VsEditGraph {
     struct StructEd { std::string name; std::vector<StructFieldEd> fields; };
     std::vector<StructEd> structs;
     int nextId = 1;
+    /// The number the next OkayBuilder section gets (s1, s2 ...; never given twice, docs/design/okaybuilder.md 6.1). 1 = no
+    /// section was ever made: the file then has no section mark.
+    int nextSection = 1;
     std::string path;      // .okayvs file (empty = unsaved)
     bool dirty = false;
     /// The `nodelib` lines the file had (custom-node scripts). Saved again while a node of a missing type is in the graph;
@@ -474,6 +477,9 @@ public:
     /// would warn about or refuse a line kind it does not know.
     static constexpr const char* kHeaderLine = "# OkayVS graph (edited in the Visual Script editor)";
     static constexpr const char* kIdsComment = "#ob ids ";
+    /// Once OkayBuilder has written a section, the first record carries the format, the next block id and the next section
+    /// number: `#ob 1 ids <n> s <k>` (docs/design/okaybuilder.md 6.1).
+    static constexpr const char* kMarksComment = "#ob 1 ids ";
     int idsLineValue() const {
         int maxId = 0;
         for (const auto& n : nodes) maxId = std::max(maxId, n.id);
@@ -488,7 +494,8 @@ public:
     std::string toText() const {
         std::ostringstream o;
         o << kHeaderLine << "\n";
-        if (const int ids = idsLineValue()) o << kIdsComment << ids << "\n";
+        if (nextSection > 1) o << kMarksComment << std::max(nextId, 1) << " s " << nextSection << "\n";   // OkayBuilder wrote sections
+        else if (const int ids = idsLineValue()) o << kIdsComment << ids << "\n";
         o << nodeLibText();
         o << declText();
         for (const auto& n : nodes) {
@@ -526,7 +533,7 @@ public:
     void pruneKnots() {
         knots.erase(std::remove_if(knots.begin(), knots.end(), [&](const VsKnot& k) { return !knotWireExists(k); }), knots.end());
     }
-    void clear() { nodes.clear(); execLinks.clear(); dataLinks.clear(); comments.clear(); knots.clear(); vars.clear(); structs.clear(); nodeLibs.clear(); keptLines.clear(); m_declKey.clear(); nextId = 1; path.clear(); dirty = false; }
+    void clear() { nodes.clear(); execLinks.clear(); dataLinks.clear(); comments.clear(); knots.clear(); vars.clear(); structs.clear(); nodeLibs.clear(); keptLines.clear(); m_declKey.clear(); nextId = 1; nextSection = 1; path.clear(); dirty = false; }
     bool load(const std::string& p) {
         std::ifstream f(p, std::ios::binary);
         if (!f) return false;
@@ -581,6 +588,15 @@ public:
                     std::istringstream is(c.substr(std::strlen(kIdsComment)));
                     int n = 0; std::string more;
                     if ((is >> n) && n > 0 && !(is >> more)) { st.storedNext = std::max(st.storedNext, n); return; }
+                }
+                if (c.compare(0, std::strlen(kMarksComment), kMarksComment) == 0) {   // `#ob 1 ids <n> s <k>`
+                    std::istringstream is(c.substr(std::strlen(kMarksComment)));
+                    int n = 0, k = 0; std::string sw, more;
+                    if ((is >> n >> sw >> k) && n > 0 && sw == "s" && k > 0 && !(is >> more)) {
+                        st.storedNext = std::max(st.storedNext, n);
+                        nextSection = std::max(nextSection, k);
+                        return;
+                    }
                 }
                 keepLine(line);
                 return;
@@ -700,7 +716,13 @@ public:
         // Quick blocks saved by an earlier release: bring their typed values up to the current fields.
         for (auto& n : nodes) if (okay::vs::FindQuickBlock(n.type)) okay::vs::QbUpgradeFields(n.type, n.pinDefault);
         // Old Show / Hide, Move and Turn nodes with only typed values become the one merged block (nothing wired into them).
+        // Not a block OkayBuilder made (a `#ob node <id> ...` record names it): its rule made exactly that block, and rules
+        // never hold Quick blocks (docs/design/okaybuilder.md 2, 6.1).
+        std::set<int> made;
+        for (const std::string& l : keptLines)
+            if (l.compare(0, 8, "#ob node") == 0) { std::istringstream is(l.substr(8)); int id = 0; if (is >> id) made.insert(id); }
         for (auto& n : nodes) {
+            if (made.count(n.id)) continue;
             bool wired = false;
             for (const auto& l : dataLinks) if (l.consumer == n.id) wired = true;
             std::string newType; std::map<int, std::string> newPins;
@@ -736,6 +758,16 @@ inline const VsEditNode* VsFind(const VsEditGraph& g, int id) {
     return hit;
 }
 inline bool IsFunctionNode(const std::string& t) { return t == "FunctionStart" || t == "CallFunction" || t == "Return"; }
+/// A function name no Function block in `g` has yet: `base`, else base2, base3 ... (Collapse to Function and OkayBuilder's FN use it).
+inline std::string VsUniqueFunctionName(const VsEditGraph& g, const std::string& base = "NewFunction") {
+    auto used = [&](const std::string& n) {
+        for (const auto& x : g.nodes) if (x.type == "FunctionStart" && okay::vs::FunctionNameOf(x.arg) == n) return true;
+        return false;
+    };
+    if (!used(base)) return base;
+    for (int i = 2; i < 10000; ++i) if (!used(base + std::to_string(i))) return base + std::to_string(i);
+    return base + "_";
+}
 /// The signature of the function `n` is (Function node) or uses (Call / Return).
 inline bool VsSigFor(const VsEditGraph& g, const VsEditNode& n, okay::vs::FunctionSig& out) {
     if (n.type == "FunctionStart") return okay::vs::ParseFunctionSignature(n.arg, out);

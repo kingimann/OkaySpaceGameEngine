@@ -5749,11 +5749,13 @@ target_link_libraries(test_vs_saved_graphs PRIVATE okay::engine)
 target_compile_definitions(test_vs_saved_graphs PRIVATE OKAY_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 add_test(NAME vs_saved_graphs COMMAND test_vs_saved_graphs)
 
-# OkayBuilder (docs/design/okaybuilder.md), Stage 0: what one "build the text, check, attach, run 60 frames, fingerprint" case costs,
-# and that the same case twice gives the same fingerprint. Nothing is generated yet.
+# OkayBuilder (docs/design/okaybuilder.md): Stage 0's cost of one case and same-case-twice; Stage 1's names and records; Stage 3's
+# rules, body language, setups, resolver, writer, gate and the generated graphs (goldens in tests/builder/golden/, test rules in
+# tests/builder/).
 add_executable(test_vs_builder test_vs_builder.cpp)
 target_include_directories(test_vs_builder PRIVATE ${CMAKE_SOURCE_DIR}/editor ${PROJECT_SOURCE_DIR}/shared ${OKAY_UI_COMPAT_INCLUDE})
 target_link_libraries(test_vs_builder PRIVATE okay::engine)
+target_compile_definitions(test_vs_builder PRIVATE OKAY_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 add_test(NAME vs_builder COMMAND test_vs_builder)
 
 add_executable(test_vs_search_connect test_vs_search_connect.cpp)

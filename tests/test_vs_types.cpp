@@ -727,5 +727,58 @@ entry OnStart 0
         CHECK(g3.find(*made.begin())->x == 10 && g3.find(*made.begin())->y == 20);
     }
 
+
+    // ---- Checker additions (OkayBuilder Stage 2): every problem has a code that never changes; typed values that do not fit
+    // their pin; value wires in a loop; required inputs from the block table ----
+    {
+        auto codes = [](const std::string& text) {
+            std::multiset<std::string> out;
+            for (const VsIssue& i : ValidateGraphText(text)) out.insert(i.code);
+            return out;
+        };
+        // Every check gives a code: graphs that trip most of them.
+        const char* kBad[] = {
+            "node 1 OnStart\nnode 2 Print\n",                                                               // event.empty, block.unreached
+            "node 1 OnStart\nentry OnStart 1\nnode 2 Branch\nexec 1 0 2\nnode 3 Time\ndata 2 0 3 0\n",     // wire type
+            "node 1 OnStart\nentry OnStart 1\nnode 2 GetVar\nnode 3 Print\nexec 1 0 3\ndata 3 0 2 0\n",    // field.required
+            "node 1 OnStart\nentry OnStart 1\nnode 2 GetVar hp\nnode 3 Print\nexec 1 0 3\ndata 3 0 2 0\n", // variable.unset
+            "node 1 OnStart\nentry OnStart 1\nnode 2 Return\nexec 1 0 2\n",
+            "node 1 FunctionStart \"Hurt(a: Number)\"\nnode 2 CallFunction Nope\n",
+            "node 1 OnStart\nentry OnStart 1\nnode 2 Spawn\nexec 1 0 2\n",
+            "node 1 OnStart\nentry OnStart 1\nnode 2 Break\nexec 1 0 2\nnode 3 While\nexec 2 0 3\n",
+            "node 1 OnStart\nentry OnStart 1\nnode 2 KeyDown spacebar\nnode 3 Branch\nexec 1 0 3\ndata 3 0 2 0\n",
+            "this is not a graph line at all\nnode x\n",
+        };
+        int uncoded = 0, total = 0;
+        for (const char* t : kBad)
+            for (const VsIssue& i : ValidateGraphText(t, ".")) {
+                ++total;
+                if (i.code.empty()) { ++uncoded; std::printf("  no code: %s\n", i.message.c_str()); }
+            }
+        CHECK(total >= 10);
+        CHECK(uncoded == 0);
+        CHECK(codes(kBad[0]).count("event.empty") == 1);
+        CHECK(codes(kBad[1]).count("wire.type.mismatch") == 1);
+        CHECK(codes(kBad[2]).count("field.required") == 1);
+        CHECK(codes(kBad[3]).count("variable.unset") == 1);
+        // A typed value that does not fit its pin: a word in a number input, a word in a true-or-false input.
+        const std::string base = "node 1 OnStart\nentry OnStart 1\nnode 2 MoveByXYZ\nexec 1 0 2\n";
+        CHECK(codes(base + "default 2 0 \"fast\"\n").count("value.type.mismatch") == 1);
+        CHECK(codes(base + "default 2 0 3.5\ndefault 2 1 -2\ndefault 2 2 1e3\n").count("value.type.mismatch") == 0);
+        const std::string br = "node 1 OnStart\nentry OnStart 1\nnode 2 Branch\nexec 1 0 2\n";
+        CHECK(codes(br + "default 2 0 maybe\n").count("value.type.mismatch") == 1);
+        CHECK(codes(br + "default 2 0 true\n").count("value.type.mismatch") == 0);
+        CHECK(codes(br + "default 2 0 0\n").count("value.type.mismatch") == 0);   // a number counts as true or false
+        // Value wires in a loop: the game would read them forever.
+        const std::string loop = "node 1 OnStart\nentry OnStart 1\nnode 2 Print\nexec 1 0 2\nnode 3 Add\nnode 4 Add\n"
+                                 "data 2 0 3 0\ndata 3 0 4 0\ndata 4 0 3 0\n";
+        CHECK(codes(loop).count("wire.loop") == 1);
+        CHECK(codes("node 1 OnStart\nentry OnStart 1\nnode 2 Print\nexec 1 0 2\nnode 3 Add\ndata 2 0 3 0\ndata 3 1 3 0\n").count("wire.loop") == 1);
+        CHECK(codes("node 1 OnStart\nentry OnStart 1\nnode 2 Print\nexec 1 0 2\nnode 3 Add\nnode 4 Add\ndata 2 0 3 0\ndata 3 0 4 0\ndata 3 1 4 0\n").count("wire.loop") == 0);
+        // Required inputs come from the block table: Branch's Condition.
+        CHECK(codes(br).count("input.required") == 1);
+        CHECK(codes(br + "default 2 0 true\n").count("input.required") == 0);
+    }
+
     TEST_MAIN_RESULT();
 }

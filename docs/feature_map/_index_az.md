@@ -527,6 +527,7 @@ Word, then the number(s) to say. Back to the [overview](../FEATURE_MAP.md).
 - Block destruction (52.4.1)
 - Block fracture (6.6.1)
 - Block masks (8.5.1)
+- Block names for the first rules (14.10.9)
 - BlockBuilder (44.1, 44.2, 44.3)
 - blockout (44.1, 44.2, 44.3)
 - Blockout and grid placement (44.1)

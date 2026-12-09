@@ -18,7 +18,7 @@ file to use per job. Methods are not listed: open the class. Plain rules: [no_du
 | engine-Browser | 15 | 206 | [code_index/engine-Browser.md](code_index/engine-Browser.md) |
 | engine-Combat | 2 | 31 | [code_index/engine-Combat.md](code_index/engine-Combat.md) |
 | engine-Components | 262 | 762 | [code_index/engine-Components.md](code_index/engine-Components.md) |
-| engine-Core | 88 | 598 | [code_index/engine-Core.md](code_index/engine-Core.md) |
+| engine-Core | 88 | 599 | [code_index/engine-Core.md](code_index/engine-Core.md) |
 | engine-Crypto | 2 | 21 | [code_index/engine-Crypto.md](code_index/engine-Crypto.md) |
 | engine-Debug | 11 | 89 | [code_index/engine-Debug.md](code_index/engine-Debug.md) |
 | engine-Environment | 5 | 69 | [code_index/engine-Environment.md](code_index/engine-Environment.md) |
@@ -42,6 +42,6 @@ file to use per job. Methods are not listed: open the class. Plain rules: [no_du
 | engine-Testing | 5 | 43 | [code_index/engine-Testing.md](code_index/engine-Testing.md) |
 | engine-Texture | 8 | 76 | [code_index/engine-Texture.md](code_index/engine-Texture.md) |
 | engine-UI | 15 | 74 | [code_index/engine-UI.md](code_index/engine-UI.md) |
-| engine-VisualScript | 33 | 661 | [code_index/engine-VisualScript.md](code_index/engine-VisualScript.md) |
+| engine-VisualScript | 33 | 663 | [code_index/engine-VisualScript.md](code_index/engine-VisualScript.md) |
 | okayui | 16 | 739 | [code_index/okayui.md](code_index/okayui.md) |
 | shared | 96 | 1283 | [code_index/shared.md](code_index/shared.md) |

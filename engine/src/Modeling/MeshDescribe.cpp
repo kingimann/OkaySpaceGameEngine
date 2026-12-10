@@ -424,7 +424,8 @@ struct UvStretch {
     std::vector<int> stretched;
 };
 // Per triangle: picture area / surface area against the whole model's ratio; a triangle more than `limit` times
-// off, flat in the picture, or turned over against most of the others counts. The angle error is the mean absolute
+// off, flat in the picture, or turned over against most of its neighbours in the picture (the triangles that share
+// one of its edges with the same picture places: a fold) counts. A whole piece laid mirrored is fine (box wraps do it). The angle error is the mean absolute
 // difference between each corner's angle on the surface and in the picture.
 UvStretch MeasureUvStretch(const Mesh& m, float limit) {
     UvStretch r;
@@ -470,13 +471,36 @@ UvStretch MeasureUvStretch(const Mesh& m, float limit) {
     r.angleError = angleCount ? (float)(angleSum / angleCount) : 0.0f;
     if (!(sum3 > 0)) return r;
     const double density = sumUv / sum3;
-    const bool mostPositive = positive >= negative;
+    (void)positive; (void)negative;
+    // Neighbours in the picture: an edge keyed by its two picture places (rounded to 1e-6), either way round.
+    std::map<std::array<std::int64_t, 4>, std::vector<int>> uvEdges;
+    auto uvKey = [](const Vec2& a, const Vec2& b) {
+        std::array<std::int64_t, 4> k{std::llround((double)a.x * 1e6), std::llround((double)a.y * 1e6), std::llround((double)b.x * 1e6), std::llround((double)b.y * 1e6)};
+        if (std::tie(k[2], k[3]) < std::tie(k[0], k[1])) { std::swap(k[0], k[2]); std::swap(k[1], k[3]); }
+        return k;
+    };
+    for (int t = 0; t < nt; ++t) {
+        if (!m.TriangleUsable(t) || areaUv[(std::size_t)t] == 0.0) continue;
+        for (int k = 0; k < 3; ++k) uvEdges[uvKey(uvOf(t, k), uvOf(t, (k + 1) % 3))].push_back(t);
+    }
+    auto turnedAgainstNeighbours = [&](int t) {
+        int same = 0, other = 0;
+        for (int k = 0; k < 3; ++k) {
+            const auto it = uvEdges.find(uvKey(uvOf(t, k), uvOf(t, (k + 1) % 3)));
+            if (it == uvEdges.end()) continue;
+            for (int u : it->second) {
+                if (u == t) continue;
+                ((areaUv[(std::size_t)u] > 0) == (areaUv[(std::size_t)t] > 0) ? same : other) += 1;
+            }
+        }
+        return other > same;
+    };
     for (int t = 0; t < nt; ++t) {
         if (!(area3[(std::size_t)t] > sum3 * 1e-9)) continue;   // a face with no area is the zero_area row's
         const double uv = areaUv[(std::size_t)t];
         const double ratio = density > 0 ? std::fabs(uv) / area3[(std::size_t)t] / density : 0.0;
         const bool flatInPicture = std::fabs(uv) <= sumUv * 1e-9;
-        const bool turned = (uv < 0 && mostPositive) || (uv > 0 && !mostPositive);
+        const bool turned = uv != 0.0 && turnedAgainstNeighbours(t);
         if (flatInPicture || turned || ratio > limit || ratio < 1.0 / limit) r.stretched.push_back(t);
     }
     return r;

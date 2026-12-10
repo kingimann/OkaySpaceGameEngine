@@ -72,6 +72,15 @@ std::pair<int, int> EdgeAt(const Mesh& m, const Vec3& a, const Vec3& b) {
         }
     return {-1, -1};
 }
+// A 1-cube spoiled three ways: a bottom triangle doubled, a +x triangle turned over, the top deleted (a hole).
+void Spoil(Mesh& m) {
+    const std::vector<int> bottom = SelectByNormal(m, Vec3{0, -1, 0}, 5.0f), side = SelectByNormal(m, Vec3{1, 0, 0}, 5.0f);
+    CHECK(!bottom.empty() && !side.empty());
+    if (bottom.empty() || side.empty()) return;
+    m.DuplicateFaces({bottom[0]});
+    m.FlipFaces({side[0]});
+    m.DeleteFaces(SelectByNormal(m, Vec3{0, 1, 0}, 5.0f));
+}
 const char* ShotDir() { const char* d = std::getenv("OKAY_SHOT_DIR"); return d && *d ? d : nullptr; }
 
 // The editor with no window, and the one command table every caller uses. A refusal is printed, so a failing check
@@ -275,9 +284,7 @@ void CheckAndRepair() {
     }
     {   // Repair: a box with a hole, a doubled face and a flipped face comes out sound.
         Mesh m = Mesh::Cube(1.0f);
-        m.DuplicateFaces({2});
-        m.FlipFaces({4});
-        m.DeleteFaces(SelectByNormal(m, Vec3{0, 1, 0}, 5.0f));
+        Spoil(m);
         const MeshRepairReport rep = RepairMesh(m);
         CHECK(!rep.before.ok && rep.after.ok && rep.left.empty() && !rep.done.empty());
         CHECK(rep.removedOverlaps == 1 && rep.filledHoles >= 1 && Closed(m));
@@ -316,7 +323,9 @@ void Baking() {
             p.y += d < 0.25f ? 0.05f * (0.5f + 0.5f * std::cos(d / 0.25f * 3.14159265f)) : 0.0f;
         }
         high.ComputeSmoothNormals();
-        const BakeResult r = BakeTextures(low, &high, BakeNormal | BakeDisplacement, opt);
+        BakeOptions far = opt;
+        far.cage = 0.1f;   // the rays must start above the bump's top (0.05)
+        const BakeResult r = BakeTextures(low, &high, BakeNormal | BakeDisplacement, far);
         CHECK(r.ok && r.texelsMissed == 0);
         CHECK_NEAR(r.displacementRange, 0.05f, 0.005f);
         const float mid = r.displacement.GetPixel(16, 16).r, edge = r.displacement.GetPixel(1, 1).r;
@@ -336,9 +345,14 @@ void Baking() {
         CHECK(cube.HasVertexColors() && mean < 1.0f && mean > 0.3f);
         float foot = 0, top = 0;
         int nf = 0, nt = 0;
-        for (std::size_t i = 0; i < cube.vertices.size(); ++i) {
-            if (cube.normals.size() == cube.vertices.size() && std::fabs(cube.normals[i].y) > 0.5f) continue;   // the side faces only
-            if (cube.vertices[i].y < 0) { foot += cube.vertexColors[i].r; ++nf; } else { top += cube.vertexColors[i].r; ++nt; }
+        for (int t = 0; t < cube.TriangleCount(); ++t) {   // the corners of the side faces only
+            const int* v = &cube.triangles[(std::size_t)t * 3];
+            const Vec3 n = Vec3::Cross(cube.vertices[(std::size_t)v[1]] - cube.vertices[(std::size_t)v[0]], cube.vertices[(std::size_t)v[2]] - cube.vertices[(std::size_t)v[0]]);
+            if (std::fabs(n.y) > 0.5f * n.Magnitude()) continue;
+            for (int k = 0; k < 3; ++k) {
+                const std::size_t i = (std::size_t)v[k];
+                if (cube.vertices[i].y < 0) { foot += cube.vertexColors[i].r; ++nf; } else { top += cube.vertexColors[i].r; ++nt; }
+            }
         }
         CHECK(nf > 0 && nt > 0 && foot / nf < top / nt - 0.05f);
     }
@@ -459,9 +473,7 @@ void Commands(Driver& d, const std::string& scratch) {
     Mesh* crate = d.MeshOf("Crate");
     CHECK(crate != nullptr);
     if (!crate) return;
-    crate->DuplicateFaces({2});
-    crate->FlipFaces({4});
-    crate->DeleteFaces(SelectByNormal(*crate, Vec3{0, 1, 0}, 5.0f));
+    Spoil(*crate);
     Result r = d.Run("model.check", R"({"object":"Crate"})");
     CHECK(r.ok && !r.data.Get("ok")->boolean && r.data.Get("checks")->array.size() == 12);
     const int depth = d.ed.UndoDepth();
@@ -493,6 +505,7 @@ void Commands(Driver& d, const std::string& scratch) {
         CHECK(f.Get("text")->string.find('@') != std::string::npos);
         CHECK(std::fabs(r.data.Get("views")->array[1].Get("across")->number - 0.5) < 1e-3);
     }
+    fs::create_directories(fs::u8path(scratch + "/views"));
     r = d.Run("model.views", "{\"object\":\"Bench\",\"sides\":[\"corner\"],\"folder\":\"" + scratch + "/views\"}");
     CHECK(r.ok && r.data.Get("files") && r.data.Get("files")->array.size() == 1 && fs::exists(fs::u8path(r.data.Get("files")->array[0].string)));
     CHECK(!d.Run("model.views", R"({"object":"Bench","sides":["under"]})").ok);
@@ -549,7 +562,9 @@ void Commands(Driver& d, const std::string& scratch) {
     for (const char* k : kinds) {
         r = d.Run("model.collision", std::string("{\"object\":\"Ball\",\"kind\":\"") + k + "\"}");
         CHECK(r.ok && r.data.Get("colliders")->number == 1);
-        if (r.ok && std::string(k) != "mesh") CHECK(r.data.Get("fit")->number >= 0.95 && r.data.Get("fit")->number < 2.2);
+        // A wrap kept to 64 corners sits a little inside the ball; every other shape holds the whole ball.
+        const double lowest = std::string(k) == "convex" ? 0.85 : 0.95;
+        if (r.ok && std::string(k) != "mesh") CHECK(r.data.Get("fit")->number >= lowest && r.data.Get("fit")->number < 2.2);
     }
     GameObject* ball = d.ed.scene().Find("Ball");
     CHECK(ball && ball->GetComponent<CompoundCollider3D>() && ball->GetComponents<Collider3D>().size() == 1);

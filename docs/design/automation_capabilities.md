@@ -89,46 +89,48 @@ what exists (Tested / Implemented / Incomplete) and what is missing, then builds
 
 ## M. Modeling (part 1)
 
-Audit of 2026-12-10 (Modeling lane). The engine side is `okay::modeling` (`engine/*/Modeling/`) on the one mesh type
-`okay::Mesh` (`Render/Mesh.hpp`) and its polygon form `PolyMesh`; the commands are `model.*` in
+Audit of 2026-12-10 (Modeling lane), then built the same day. The engine side is `okay::modeling` (`engine/*/Modeling/`)
+on the one mesh type `okay::Mesh` (`Render/Mesh.hpp`) and its polygon form `PolyMesh`; the commands are `model.*` in
 `editor/AutomationModeling.cpp`. Every operation of `model.apply` is a row of the one table `ModelOps()`
-(`Modeling/ModelOps.hpp`), which the Modeling window reads too, so a row added there reaches every caller.
-"Engine only" means the engine function exists and has a unit test, but no command reaches it.
+(`Modeling/ModelOps.hpp`), so a row added there reaches every caller. "Audit:" says what the row was before this work.
+Every status below is headless on Linux; none of it was seen in the editor window on Windows or driven by a real AI
+client (Unverified (editor window, Windows, real client) for all rows). The test for every new row is
+`automation_modeling` (`tests/test_automation_modeling.cpp`).
 
 | ID | Capability | Command(s) | Status | Test |
 |---|---|---|---|---|
-| M-1 | Vertex editing: move, merge, smooth picked corners | `model.apply` op `move_corners`, `merge_corners`; `bevel_corners` | Missing (audit: engine only, `Mesh::MoveVertices`, `PolyOps::MergeVerts`) | |
-| M-2 | Edge editing: split, collapse, bevel, loop cut | `model.apply` ops `bevel_edges`, `loop_cut`; `split_edges`, `collapse_edges` | Incomplete (audit: bevel and loop cut only) | `model_commands`, `model_ops` |
-| M-3 | Face editing: push out (extrude), inset, poke, delete, flip, hole | `model.apply` ops `push_out`, `inset`, `make_hole`, `delete_faces`, `flip`; `poke` | Incomplete (audit: no poke) | `model_commands`, `automation` |
-| M-4 | Subdivide (flat and smooth, Catmull-Clark) | ops `subdivide`, `subdiv_smooth`; `subdivide_surface` | Incomplete (audit: no Catmull-Clark row; engine only `PolyOps::CatmullClark`) | `model_ops` |
-| M-5 | Booleans (join, cut, overlap) | op `boolean` (voxel rebuild, `Mesh::Boolean`) | Implemented (audit: no command test of volume or closedness; exact booleans that keep UVs are Missing) | `modeling` (engine) |
-| M-6 | Sculpt and smooth | op `smooth`; `sculpt` | Incomplete (audit: whole-model smooth only; engine only `Mesh::SculptBrush`) | `sculpt_paint` (engine) |
-| M-7 | Procedural and parametric shapes | `model.shape`, `model.template.*` (guided templates: furniture, container, door, window, stairs, fence, tree, rock, streetlamp, car, building ...) | Tested (sizes and seeds); recipes not checked against real-world sizes | `model_commands`, `automation` |
-| M-8 | Symmetry and mirroring | op `mirror` (`Mesh::Mirror` with weld) | Implemented | `model_ops` |
-| M-9 | Merge and separate | op `weld`; `model.separate` | Incomplete (audit: no separate command; engine only `Mesh::SeparateFaces`, `LooseParts`) | |
-| M-10 | Retopology and mesh optimizing | `simplify`, `quad_remesh`, `voxel_remesh` | Missing (audit: engine only `optimize::SimplifyMesh`, `QuadRemesh`, `Mesh::Remesh`) | |
-| M-11 | UV unwrap and pack, with a stretch measure | ops `unwrap`, `project_wrap`; `pack_uvs`; stretch in `model.check` | Incomplete (audit: unwrap only; engine only `PackUVIslands`, `UVAngleDistortion`) | `uv` (engine) |
-| M-12 | Materials and textures | op `assign_slot`, `face_colour`; `model.material` | Incomplete (audit: slots and colours only; textures through `component.set`) | |
-| M-13 | Baking: normal, displacement and AO | `model.bake` | Missing | |
-| M-14 | Automatic LODs | `model.lod` | Missing (audit: engine only `LODGroup::Generate`, `GenerateLodChain`) | `optimize_simplify` (engine) |
-| M-15 | Collision meshes | `model.collision` | Incomplete (audit: `model.shape` and `model.apply` refit a box collider; convex hull and simplified mesh colliders engine only) | `automation` (box refit) |
-| M-16 | Skeletons, rigging and skin weights | `model.rig` | Missing (audit: engine only for the guided human, `BuildRiggedHuman`, `SkinVertices`) | `guided_animation` (engine) |
-| M-17 | Reusable modifiers and procedural steps | `model.apply` `steps` (a list of operations, one undo); the Modifiers component | Incomplete (audit: steps are reusable as JSON; the modifier stack has no command) | `model_commands` |
+| M-1 | Vertex editing: move, merge picked corners | `model.apply` ops `move_corners` (every copy of a corner, optional soft radius), `merge_corners`, `bevel_corners` | Tested (audit: Missing, engine only) | `automation_modeling`, `model_ops` |
+| M-2 | Edge editing: split, collapse, bevel, loop cut | ops `split_edges`, `collapse_edges`, `bevel_edges`, `loop_cut` | Tested (audit: bevel and loop cut only) | `automation_modeling`, `model_ops`, `model_commands` |
+| M-3 | Face editing: push out (extrude), inset, poke, delete, flip, hole | ops `push_out`, `inset`, `poke`, `make_hole`, `delete_faces`, `flip` | Tested (audit: no poke) | `automation_modeling`, `model_commands`, `automation` |
+| M-4 | Subdivide (flat, smooth, Catmull-Clark) | ops `subdivide`, `subdivide_smooth`, `subdivide_surface` | Tested (audit: no Catmull-Clark row) | `automation_modeling`, `model_ops` |
+| M-5 | Booleans (join, cut, overlap) | op `boolean` (block rebuild, `Mesh::Boolean`) | Tested: a 1-cube cut by a half-overlapping 1-cube is closed with volume 0.5 (within 0.03); exact booleans that keep the picture wrap are Missing | `automation_modeling` |
+| M-6 | Sculpt and smooth | ops `sculpt` (grab, inflate, smooth, flatten, pinch, mirror), `smooth` | Tested (audit: whole-model smooth only) | `automation_modeling` |
+| M-7 | Procedural and parametric shapes, prop recipes | `model.shape`, `model.template.*`: chair and table (furniture), crate and barrel (container), door, window, stairs, fence, tree, rock, street lamp, car, wall, building | Tested: each recipe's default is built and its height checked against real-world sizes and the health check (see the list printed by the test); procedural surface noise op `displace` | `automation_modeling`, `model_commands`, `automation` |
+| M-8 | Symmetry and mirroring | op `mirror`; `sculpt` with mirror; `model.compare` symmetric | Tested | `model_ops`, `automation_modeling` |
+| M-9 | Merge and separate | op `weld`, `merge_corners`; `model.separate` (picked faces or every loose part into objects of their own) | Tested (audit: no separate) | `automation_modeling` |
+| M-10 | Retopology and mesh optimizing | ops `simplify` (alias `decimate`), `quad_remesh`, `voxel_remesh`, `bisect` | Tested: a sphere simplified to a quarter keeps its volume within 3% and stays closed (audit: Missing, engine only) | `automation_modeling` |
+| M-11 | UV unwrap and pack, with a stretch measure | ops `unwrap`, `project_wrap`, `pack_uvs` (even texel density); `model.check` row `uv_stretch` | Tested (audit: unwrap only) | `automation_modeling`, `uv` |
+| M-12 | Materials and textures | `model.material` (colour, built-in made-in-code textures, picture files, metallic, roughness, a wrap laid on when missing); ops `assign_slot`, `face_colour` | Tested; painting a texture by hand is not a command | `automation_modeling` |
+| M-13 | Baking: normal, displacement and AO | `model.bake` (maps from a detailed model into Assets, set on the Mesh Renderer; AO into vertex colours) | Tested: a model baked from itself is flat, a bump shows in both maps with its real height, a box on a floor is darker at its foot | `automation_modeling` |
+| M-14 | Automatic LODs | `model.lod` (an LOD Group from the caller's ratios, each level checked) | Tested (audit: engine only) | `automation_modeling` |
+| M-15 | Collision meshes | `model.collision`: box, sphere, capsule, convex, mesh, parts (one box per loose part), with how tight it is | Tested (audit: box refit only) | `automation_modeling` |
+| M-16 | Skeletons, rigging and skin weights | `model.rig`: a chain, the humanoid fitted to the model, or custom bones; weights checked | Tested (audit: guided human only); weights are by distance to the bones (no heat or geodesic weights) | `automation_modeling` |
+| M-17 | Reusable modifiers and procedural steps | `model.apply` `steps` (a list of operations, one undo step, all or nothing) | Incomplete: step lists are reusable as JSON; the Modifiers component's stack has no command | `model_commands` |
 
 ## MV. Modeling intelligence (part 2)
 
 | ID | Capability | Command(s) | Status | Test |
 |---|---|---|---|---|
-| MV-1 | Inspect from several sides | `model.views` | Missing (audit: only `viewport.screenshot` of the whole scene) | |
+| MV-1 | Inspect from several sides | `model.views` (front, back, right, left, top, bottom, corner as text outlines with sizes; PNG pictures with `folder`) | Tested | `automation_modeling` |
 | MV-2 | Topology, sizes, vertex, edge and face counts | `model.info`, `model.faces`, `model.pick` | Tested | `model_commands`, `automation` |
 | MV-3 | Holes (open edges) and non-manifold edges | `model.check` rows `open_edges`, `shared_edges` | Tested | `mesh_describe`, `model_commands` |
-| MV-4 | Overlapping faces | `model.check` row `overlapping_faces` | Missing | |
-| MV-5 | Bad normals (inside-out parts, neighbours wound against each other) | `model.check` rows `inside_out`; `flipped_neighbours` | Incomplete (audit: inside-out closed parts only) | `mesh_describe` |
-| MV-6 | Distorted UVs and texture problems | `model.check` row `uv_stretch` | Missing (audit: engine only `UVAngleDistortion`) | |
-| MV-7 | Polygon counts against budgets | `model.check` row `triangle_budget` (`limits.maxTriangles`) | Tested | `mesh_describe`, `model_commands` |
-| MV-8 | Compare with reference pictures through measurable constraints | `model.compare` | Missing | |
-| MV-9 | Repair what can be repaired | op `repair`; `model.repair` with a before and after report | Incomplete (audit: weld, orient, fill holes as one op, no report of what is left) | `modeling` (engine) |
-| MV-10 | Refine step by step without rebuilding | `model.apply` on the existing model, `model.template.set` keeps hand edits | Tested | `model_commands`, `automation` |
+| MV-4 | Overlapping faces | `model.check` row `overlapping_faces` (same plane, same facing; back-to-back parts are fine) | Tested (audit: Missing) | `automation_modeling` |
+| MV-5 | Bad normals | `model.check` rows `inside_out`, `flipped_neighbours`; op `face_out` | Tested (audit: inside-out closed parts only) | `automation_modeling`, `mesh_describe` |
+| MV-6 | Distorted UVs and texture problems | `model.check` row `uv_stretch` (density against the model's average, flat or folded triangles, mean angle error) | Tested (audit: Missing); a texture's own problems (missing file, wrong size) are not checked | `automation_modeling` |
+| MV-7 | Polygon counts against budgets | `model.check` row `triangle_budget`, `model.compare` maxTriangles | Tested | `mesh_describe`, `automation_modeling` |
+| MV-8 | Compare with reference pictures through measurable constraints | `model.compare`: sizes, proportions, budget, symmetry, outlines from a picture or text rows (overlap and aspect ratio) | Tested; colours and textures of a reference are not compared | `automation_modeling` |
+| MV-9 | Repair what can be repaired | `model.repair` (before and after report, what is left); op `repair` | Tested (audit: one op, no report) | `automation_modeling` |
+| MV-10 | Refine step by step without rebuilding | `model.apply` on the existing model, `model.template.set` keeps hand edits, `model.compare` after each step | Tested | `model_commands`, `automation` |
 
 ## S. Scripting (part 3)
 
@@ -147,3 +149,8 @@ and accessibility checks, spatial questions: distances, sizes, relations, inters
 
 Procedural generators, modeling recipes, gameplay templates and fixed rule workflows that work with no AI. Each lane
 lists its own here as it builds them; OkayBuilder (`docs/design/okaybuilder.md`) is the guided front end for them.
+
+Modeling (no AI needed): the guided templates are the prop recipes (`model.template.make`: furniture, container, door,
+window, stairs, fence, tree, rock, street lamp, car, wall, building, with seeds for repeatable variation); a fixed check
+loop for any model is `model.check` then `model.repair` then `model.compare` with the goals' sizes; `model.lod` and
+`model.collision` finish a prop for a game.

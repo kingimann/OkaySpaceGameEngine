@@ -12,8 +12,8 @@ namespace okay::modeling::guided {
 
 namespace {
 
-// Bone objects under `root` (in the order of `joints`), a SkinnedMesh on `body` bound to `mesh`, weights by distance.
-void AttachSkeleton(Scene& scene, GameObject* root, GameObject* body, const Mesh& mesh, const std::vector<RigJoint>& joints) {
+// Bone objects under `root`, in the order of `joints` (each under its parent bone).
+std::vector<GameObject*> MakeBones(Scene& scene, GameObject* root, const std::vector<RigJoint>& joints) {
     std::vector<GameObject*> bones(joints.size(), nullptr);
     for (size_t i = 0; i < joints.size(); ++i) {
         GameObject* b = scene.CreateGameObject(joints[i].name);
@@ -22,6 +22,11 @@ void AttachSkeleton(Scene& scene, GameObject* root, GameObject* body, const Mesh
         b->transform->localPosition = p < 0 ? joints[i].pos : joints[i].pos - joints[(size_t)p].pos;
         bones[i] = b;
     }
+    return bones;
+}
+
+// A SkinnedMesh on `body` bound to `mesh` and `bones`, weights by distance to the bones.
+void BindSkin(GameObject* body, const Mesh& mesh, const std::vector<GameObject*>& bones, const std::vector<RigJoint>& joints) {
     auto* sm = body->GetComponent<SkinnedMesh>();
     if (!sm) sm = body->AddComponent<SkinnedMesh>();
     sm->bind = mesh;
@@ -48,12 +53,13 @@ GameObject* BuildRiggedHuman(Scene& scene, const Recipe& recipe, const std::stri
     if (DetailOf(recipe) >= 0.9f && (int)recipe.Param("style", 0) != 1) mesh.ComputeAutoSmoothNormals(40.0f);   // the same shading the editor gives a human
 
     GameObject* root = scene.CreateGameObject(name);
+    const std::vector<GameObject*> bones = MakeBones(scene, root, joints);
     GameObject* body = scene.CreateGameObject("Body");
     body->transform->SetParent(root->transform, false);
     auto* mr = body->AddComponent<MeshRenderer>();
     mr->mesh = mesh;
     mr->color = Color{1, 1, 1, 1};   // faces carry their own colours
-    AttachSkeleton(scene, root, body, mesh, joints);
+    BindSkin(body, mesh, bones, joints);
     return root;
 }
 
@@ -156,7 +162,7 @@ bool RigObject(Scene& scene, GameObject* object, const std::vector<RigJoint>& jo
         }
         old->joints.clear();
     }
-    AttachSkeleton(scene, object, object, mr->mesh, joints);
+    BindSkin(object, mr->mesh, MakeBones(scene, object, joints), joints);
     return true;
 }
 

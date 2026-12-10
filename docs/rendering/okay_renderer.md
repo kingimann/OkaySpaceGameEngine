@@ -2709,9 +2709,9 @@ lobes and their azimuthal terms.
 - Not run: `okay-render-bench` (none of its scenes has stacked see-through things, glass with panes or a cliff; the
   `terrain` scene was not timed with the new switch).
 
-**Checked:** `okay_renderer_gl` round 14 alone CHECKS14 checks; the whole program GLCHECKS, 0 failures;
+**Checked:** `okay_renderer_gl` round 14 alone 33 checks; the whole program 810 checks, 0 failures (777 in round 13);
 `okay_renderer` (Noop) 5090; `okr_shaders` 68753; `okr_shaders_bgfx` 1899; `okr_shaders_gl` 122; `terrain` 158 (the normal
-picture saved only when set and read back); `display_settings` DSCHECKS; `property_registry` 95009; `display_names` 8087;
+picture saved only when set and read back); `display_settings` 731; `property_registry` 95009; `display_names` 8087;
 `save_coverage` 229. **Fail before:** against round 13's shaders (`OKAY_SHADER_DIR`) 8 of round 14's checks fail ((a) at
 all three lights, the puff behind the pane, the strands' noise, the light through hair, the ridges, the cliff); the glass
 checks (3) fail with the glass kept out of the sums (a build with that line reverted); the hair's facet check measured 4.65

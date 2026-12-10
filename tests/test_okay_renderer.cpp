@@ -478,9 +478,15 @@ int main() {
                 SceneRenderer::ScreenSettings keep = sc->Screen();
                 sc->Screen().antiAliasing = AntiAliasing::Temporal;
                 sc->Screen().ssr.on = true;
+                sc->Screen().screenGi.on = false;   // (round 13's bounced light adds three passes; counted below)
                 for (int f = 0; f < 2; ++f) CHECK(r->RenderScene(b.s, b.vp, b.eye, b.W, b.H, clear) != nullptr);
                 std::printf("  taa %d, ssr %d, screen passes %u\n", (int)sc->LastStats().taa, (int)sc->LastStats().ssr, sc->LastStats().screenPasses);
                 CHECK(sc->LastStats().taa && sc->LastStats().ssr && sc->LastStats().screenPasses == 7);   // motion, surface, weight, two blurs, SSR, TAA
+                sc->Screen().screenGi.on = true;   // round 13: + the diffuse colour, the gather and the apply; round 14: the history
+                for (int f = 0; f < 2; ++f) CHECK(r->RenderScene(b.s, b.vp, b.eye, b.W, b.H, clear) != nullptr);
+                std::printf("  with the bounced light: %d, screen passes %u\n", (int)sc->LastStats().screenGi, sc->LastStats().screenPasses);
+                CHECK(sc->LastStats().screenGi && sc->LastStats().screenPasses == 11);
+                sc->Screen().screenGi.on = false;
                 CHECK(sc->LastStats().samples == 1);   // MSAA off with TAA
                 // Volumetric fog: with the scene's fog on and compute on the device it replaces the analytic fog.
                 b.s.renderSettings.fog = true;
@@ -579,7 +585,9 @@ int main() {
             TEST_STEP("geometry streaming: an upload cap per frame, coarse LOD levels meanwhile, a memory budget, loaded cells first");
             {
                 const std::uint64_t cap0 = SceneRenderer::MeshUploadCapBytes(), budget0 = SceneRenderer::MeshBudgetBytes();
-                auto distinct = [](int i) { Mesh m = Mesh::Sphere(0.4f, 24); for (Vec3& v : m.vertices) v.y += 0.001f * (float)i; return m; };
+                // (No uvs: round 14's smooth tangents would share more corners and make the upload smaller than MeshFor's
+                // estimate, which this step's cap is counted in.)
+                auto distinct = [](int i) { Mesh m = Mesh::Sphere(0.4f, 24); m.uvs.clear(); for (Vec3& v : m.vertices) v.y += 0.001f * (float)i; return m; };
                 const std::uint64_t one = (std::uint64_t)distinct(0).triangles.size() * 64u;   // MeshFor's estimate of one
                 // 1. The cap: 30 different meshes, room for about 4 a frame.
                 Scene cs{"cap"};
@@ -605,6 +613,7 @@ int main() {
                     GameObject* go = ls.CreateGameObject("Rock");
                     auto* mr = go->AddComponent<MeshRenderer>();
                     mr->mesh = Mesh::Sphere(0.5f + 0.1f * (float)i, 48);
+                    mr->mesh.uvs.clear();   // (as above)
                     go->AddComponent<LODGroup>()->Generate(mr->mesh);
                     go->transform->localPosition = Vec3{(float)i * 2.0f - 1.0f, 0.0f, 0.0f};
                 }
@@ -671,6 +680,8 @@ int main() {
                 for (const auto& up : b.s.Objects()) if (up->name == "Box") boxMr = up->GetComponent<MeshRenderer>();
                 CHECK(boxMr != nullptr);
                 if (boxMr && sc) {
+                    const bool keepGi = sc->Screen().screenGi.on;
+                    sc->Screen().screenGi.on = false;   // (round 13: its motion pass draws a deformed mesh on its own path)
                     CHECK(r->RenderScene(b.s, b.vp, b.eye, b.W, b.H, clear) != nullptr);   // the box scene's own draw count
                     const std::uint32_t draws0 = dev->LastFrame().draws;
                     for (int f = 0; f < 6; ++f) {   // a wave: every vertex moves each frame
@@ -685,6 +696,7 @@ int main() {
                         CHECK(sc->LastStats().meshUploads == 0);
                     }
                     for (Vec3& v : boxMr->mesh.vertices) v.y -= 0.06f;   // as it was
+                    sc->Screen().screenGi.on = keepGi;
                     CHECK(r->RenderScene(b.s, b.vp, b.eye, b.W, b.H, clear) != nullptr);
                     // A new mesh object at the same address each frame (what a freed mesh's address reused by a new scene
                     // looks like): new arrays every time, so it is not animation; the in-place change above is.
@@ -1833,6 +1845,78 @@ int main() {
             if (go->name == "Wall") CHECK(go->GetComponent<MeshRenderer>()->heightScale == 0.5f && go->GetComponent<MeshRenderer>()->heightMap == "h.png");
         for (const auto& go : nan.Objects())
             if (go->name == "Wall") { const float v = go->GetComponent<MeshRenderer>()->heightScale; CHECK(v >= 0.0f && v <= 0.5f); }
+        // Round 13: Light Spread (MeshRenderer::subsurfaceRadius) in the "matx" record, only when it differs from 0.01;
+        // held to 0..0.5 m, a NaN back to 0.01.
+        {
+            Scene k{"skin"};
+            auto* sk = k.CreateGameObject("Skin")->AddComponent<MeshRenderer>();
+            sk->subsurface = 1.0f; sk->subsurfaceRadius = 0.025f;
+            k.CreateGameObject("Plain")->AddComponent<MeshRenderer>();
+            const std::string kt = SceneSerializer::Serialize(k);
+            CHECK(kt.find(" sssRad=0.025") != std::string::npos && kt.find("sssRad") == kt.rfind("sssRad"));
+            Scene kb{"skin back"};
+            CHECK(SceneSerializer::Deserialize(kb, kt) && SceneSerializer::Serialize(kb) == kt);
+            for (const auto& go : kb.Objects()) {
+                if (go->name == "Skin") CHECK(go->GetComponent<MeshRenderer>()->subsurfaceRadius == 0.025f);
+                if (go->name == "Plain") CHECK(go->GetComponent<MeshRenderer>()->subsurfaceRadius == 0.01f);
+            }
+            auto swapped = [](std::string txt, const char* from, const char* to) { const std::size_t at = txt.find(from);
+                return at == std::string::npos ? txt : txt.substr(0, at) + to + txt.substr(at + std::strlen(from)); };
+            Scene kh{"skin hostile"}, kn{"skin nan"};
+            CHECK(SceneSerializer::Deserialize(kh, swapped(kt, "sssRad=0.025", "sssRad=1e30")));
+            CHECK(SceneSerializer::Deserialize(kn, swapped(kt, "sssRad=0.025", "sssRad=nan")));
+            for (const auto& go : kh.Objects()) if (go->name == "Skin") CHECK(go->GetComponent<MeshRenderer>()->subsurfaceRadius == 0.5f);
+            for (const auto& go : kn.Objects()) if (go->name == "Skin") CHECK(go->GetComponent<MeshRenderer>()->subsurfaceRadius == 0.01f);
+        }
+        // Round 12: a cut-out material ("cutout" record, only when set) and a particle system that casts no shadow
+        // ("particlesshadow 0", only when off); old files load with no cut-out and casting particles; hostile levels held.
+        {
+            Scene c{"cutouts"};
+            GameObject* fence = c.CreateGameObject("Fence");
+            auto* fm = fence->AddComponent<MeshRenderer>();
+            fm->texture = "fence.png"; fm->alphaCutoff = 0.4f; fm->color.a = 0.5f;
+            c.CreateGameObject("Plain")->AddComponent<MeshRenderer>();
+            auto* smoke = c.CreateGameObject("Smoke")->AddComponent<ParticleSystem>();
+            auto* fire = c.CreateGameObject("Fire")->AddComponent<ParticleSystem>();
+            fire->castShadows = false;
+            CHECK(smoke->castShadows && !fm->Blended() && fm->CutOut());   // a cut-out with alpha 0.5 is still solid where not cut
+            const std::string ct = SceneSerializer::Serialize(c);
+            CHECK(ct.find("  cutout level=0.4") != std::string::npos && ct.find("  cutout") == ct.rfind("  cutout"));
+            CHECK(ct.find("  particlesshadow 0") != std::string::npos && ct.find("particlesshadow") == ct.rfind("particlesshadow"));
+            Scene cb{"cutouts back"};
+            CHECK(SceneSerializer::Deserialize(cb, ct));
+            CHECK(SceneSerializer::Serialize(cb) == ct);
+            for (const auto& go : cb.Objects()) {
+                if (go->name == "Fence") CHECK(go->GetComponent<MeshRenderer>()->alphaCutoff == 0.4f);
+                if (go->name == "Plain") CHECK(go->GetComponent<MeshRenderer>()->alphaCutoff == 0.0f && !go->GetComponent<MeshRenderer>()->CutOut());
+                if (go->name == "Smoke") CHECK(go->GetComponent<ParticleSystem>()->castShadows);
+                if (go->name == "Fire") CHECK(!go->GetComponent<ParticleSystem>()->castShadows);
+            }
+            auto without = [](std::string txt, const char* key) {
+                for (std::size_t at; (at = txt.find(key)) != std::string::npos;) txt.erase(txt.rfind('\n', at), txt.find('\n', at) - txt.rfind('\n', at));
+                return txt;
+            };
+            Scene old{"old"}, hostile{"hostile"};
+            CHECK(SceneSerializer::Deserialize(old, without(without(ct, "  cutout"), "  particlesshadow")));
+            for (const auto& go : old.Objects()) {
+                if (go->name == "Fence") CHECK(go->GetComponent<MeshRenderer>()->alphaCutoff == 0.0f);
+                if (go->name == "Fire") CHECK(go->GetComponent<ParticleSystem>()->castShadows);
+            }
+            CHECK(SceneSerializer::Deserialize(hostile, replaced(ct, "  cutout", "  cutout level=1e30")));
+            for (const auto& go : hostile.Objects())
+                if (go->name == "Fence") CHECK(go->GetComponent<MeshRenderer>()->alphaCutoff == 1.0f);
+            Scene hn{"hostile nan"};
+            CHECK(SceneSerializer::Deserialize(hn, replaced(ct, "  cutout", "  cutout level=nan")));
+            for (const auto& go : hn.Objects())
+                if (go->name == "Fence") CHECK(go->GetComponent<MeshRenderer>()->alphaCutoff == 0.0f);
+            // The presets: what glows (fire, sparks, magic, the explosion's fireball) and thin rain cast none; smoke, snow, dust do.
+            ParticleSystem pp;
+            const std::pair<ParticleSystem::Preset, bool> want[] = {
+                {ParticleSystem::Preset::Fire, false}, {ParticleSystem::Preset::Smoke, true}, {ParticleSystem::Preset::Sparks, false},
+                {ParticleSystem::Preset::Explosion, false}, {ParticleSystem::Preset::Rain, false}, {ParticleSystem::Preset::Snow, true},
+                {ParticleSystem::Preset::Magic, false}, {ParticleSystem::Preset::Dust, true}};
+            for (const auto& w : want) { pp.ApplyPreset(w.first); CHECK(pp.castShadows == w.second); }
+        }
         // Which way v grows across a face, in the vertex colour's alpha (ExpandMesh; lit's parallax march reads it): 1 where
         // it is along normal x tangent, 0 where the uvs are mirrored. A panel facing up with u along +x: v along -z is the
         // first kind, v along +z the second.

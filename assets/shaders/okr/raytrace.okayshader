@@ -36,6 +36,8 @@
 //         the sky's hemisphere colour. Out: (radiance, distance; negative where the ray hit a back face).
 //         ddgi.okayshader blends the rays into the probes.
 // INSTANCED: many copies of one mesh in one draw (the copy's model matrix in i_data0..3, as lit's INSTANCED).
+// CUTOUT (round 12, MODE 0, 1 and 3): a cut-out material's pixels where it is cut are discarded (lineardepth.okayshader's
+// CUTOUT, the same uniforms), so what is seen through the holes keeps its own traced light.
 // WATER (round 7, with MODE 1): a Water's surface. Its normal is not the mesh's but the one lit WATER shades the pixel with
 // (the waves per pixel and the ripples): lit WATER 2 drew it into `waterNormal` just before, read here at this pixel
 // (u_rtWaterPx: one over the picture's size), so the mirror ray leaves along the same normal the water is lit with.
@@ -46,8 +48,10 @@ define INSTANCED = 0;
 define MODE = 0;
 define SUN_RAYS = 3;
 define WATER = 0;
+define CUTOUT = 0;
 
 attribute vec3 a_position;
+attribute vec2 a_texcoord0;   // CUTOUT
 attribute vec3 a_normal;
 attribute vec4 a_indices;
 attribute vec4 a_weight;
@@ -57,6 +61,7 @@ attribute vec4 i_data2;
 attribute vec4 i_data3;
 varying vec3 v_world;
 varying vec3 v_normal;
+varying vec2 v_uv;            // CUTOUT: where the colour picture is read
 
 uniform mat4 u_rtViewProj;     // the camera's view-projection in the device's clip space
 uniform mat4 u_rtModel;        // object -> world (not used when SKINNED or INSTANCED)
@@ -85,6 +90,9 @@ texture rtAtlas;               // MODE 1: the scene's base-colour pictures, one 
 texture ssrMask;               // MODE 1: last frame's screen-space reflection hits (r > 0.5), ScreenEffects::SsrMask
 texture waterNormal;           // MODE 1 with WATER: the water's per-pixel normal (xyz; w 1 where drawn), lit WATER 2
 uniform vec4 u_rtWaterPx;      // WATER: xy one over the picture's width and height (this pixel in waterNormal)
+uniform vec4 u_cut;            // CUTOUT: x the cut-out level, y the material's opacity
+uniform vec4 u_cutUv;          // CUTOUT: xy the picture's tiling, zw its offset
+texture cutMap;                // CUTOUT: the colour picture (white without one)
 
 vertex {
     vec4 p = vec4(a_position, 1.0);
@@ -103,6 +111,8 @@ vertex {
     }
     v_world = world.xyz;
     v_normal = wn;
+    v_uv = vec2(0.0);
+    if (CUTOUT > 0.5) v_uv = a_texcoord0 * u_cutUv.xy + u_cutUv.zw;
     clip = u_rtViewProj * world;
     if ((MODE > 1.5 && MODE < 2.5) || MODE > 3.5) {   // a full-screen quad: a_position.xy is the clip position
         v_world = vec3(a_position.xy, 0.0);
@@ -112,6 +122,9 @@ vertex {
 }
 
 fragment {
+    if (CUTOUT > 0.5) {
+        if (u_cut.y * sample(cutMap, v_uv).a < u_cut.x) discard;
+    }
     vec3 P = v_world;
     vec3 N = vec3(0.0, 1.0, 0.0);
     if (length(v_normal) > 0.000001) N = normalize(v_normal);

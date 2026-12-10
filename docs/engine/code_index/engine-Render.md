@@ -2,7 +2,7 @@
 
 # Code index: engine-Render
 
-Back to the [code index](../code_index.md). 82 headers, 804 names.
+Back to the [code index](../code_index.md). 82 headers, 805 names.
 
 ## `engine/include/okay/Render/AmfReader.hpp`
 
@@ -166,7 +166,7 @@ Back to the [code index](../code_index.md). 82 headers, 804 names.
 
 ## `engine/include/okay/Render/Gltf.hpp`
 
-- `LoadGLTF` function, line 686: Load a glTF/GLB file into one merged Mesh. 'ok' (optional) reports success;
+- `LoadGLTF` function, line 695: Load a glTF/GLB file into one merged Mesh. 'ok' (optional) reports success;
 
 ## `engine/include/okay/Render/GpuTexture.hpp`
 
@@ -440,25 +440,25 @@ Back to the [code index](../code_index.md). 82 headers, 804 names.
 - `SamplerDesc` struct, line 125: Sampling of a texture stage.
 - `TextureDesc` struct, line 134
 - `RenderTargetDesc` struct, line 149: An off-screen target: a colour picture and/or a depth buffer. A sampled depth target is a shadow map.
-- `UniformType` enum, line 164: Sampler: a 2D picture; ShadowSampler: a depth texture read with a hardware depth compare (a shadow map).
-- `UniformDecl` struct, line 166
-- `ProgramBinary` struct, line 175: Both stages built as bgfx shader containers for one language: what OkayRenderer's shader pipeline makes from an
-- `ProgramDesc` struct, line 180
-- `ViewDesc` struct, line 187: A view: a numbered pass drawn in order (view 0 first) into a target (none = the device's own back buffer).
-- `RenderState` struct, line 207: Fixed-function state of one draw.
-- `ViewTiming` struct, line 227: The time one view took in a frame (Device::SetProfiling): CPU time to submit it, GPU time from the API's timer queries.
-- `FrameStats` struct, line 234: Counts of the last finished frame, kept by the device itself (they do not depend on the API reporting them).
-- `DeviceOptions` struct, line 257: How a device starts (CreateBgfxDevice). Everything off by default: headless, its own API device.
-- `ComputeBufferHandle` struct, line 280: ---- Compute and indirect draws (GPU-driven rendering, docs/rendering/okay_renderer.md "Stage 5") -------------------
-- `IndirectBufferHandle` struct, line 281
-- `BufferAccess` enum, line 282
-- `ComputeCaps` struct, line 284: What the device can do here (bgfx's BGFX_CAPS_COMPUTE, BGFX_CAPS_DRAW_INDIRECT).
-- `ComputeBinary` struct, line 289: One compute stage in one language: a bgfx compute container (ShaderBinary.hpp, kind 'C').
-- `ComputeProgramDesc` struct, line 293
-- `Device` class, line 302: The device. One per process: the bgfx device is a process-wide singleton (CreateDevice refuses a second one).
-- `BackendName` function, line 425
-- `ParseBackend` function, line 427: "d3d11", "d3d12", "vulkan", "gl" / "opengl", "metal", "software" / "cpu", "noop", "auto" (any case). False for anything else.
-- `ShaderLanguageName` function, line 428
+- `UniformType` enum, line 167: Sampler: a 2D picture; ShadowSampler: a depth texture read with a hardware depth compare (a shadow map).
+- `UniformDecl` struct, line 169
+- `ProgramBinary` struct, line 178: Both stages built as bgfx shader containers for one language: what OkayRenderer's shader pipeline makes from an
+- `ProgramDesc` struct, line 183
+- `ViewDesc` struct, line 190: A view: a numbered pass drawn in order (view 0 first) into a target (none = the device's own back buffer).
+- `RenderState` struct, line 210: Fixed-function state of one draw.
+- `ViewTiming` struct, line 231: The time one view took in a frame (Device::SetProfiling): CPU time to submit it, GPU time from the API's timer queries.
+- `FrameStats` struct, line 238: Counts of the last finished frame, kept by the device itself (they do not depend on the API reporting them).
+- `DeviceOptions` struct, line 261: How a device starts (CreateBgfxDevice). Everything off by default: headless, its own API device.
+- `ComputeBufferHandle` struct, line 284: ---- Compute and indirect draws (GPU-driven rendering, docs/rendering/okay_renderer.md "Stage 5") -------------------
+- `IndirectBufferHandle` struct, line 285
+- `BufferAccess` enum, line 286
+- `ComputeCaps` struct, line 288: What the device can do here (bgfx's BGFX_CAPS_COMPUTE, BGFX_CAPS_DRAW_INDIRECT).
+- `ComputeBinary` struct, line 293: One compute stage in one language: a bgfx compute container (ShaderBinary.hpp, kind 'C').
+- `ComputeProgramDesc` struct, line 297
+- `Device` class, line 306: The device. One per process: the bgfx device is a process-wide singleton (CreateDevice refuses a second one).
+- `BackendName` function, line 430
+- `ParseBackend` function, line 432: "d3d11", "d3d12", "vulkan", "gl" / "opengl", "metal", "software" / "cpu", "noop", "auto" (any case). False for anything else.
+- `ShaderLanguageName` function, line 433
 
 ## `engine/include/okay/Render/OkayRenderer/EngineShaders.hpp`
 
@@ -473,12 +473,12 @@ Back to the [code index](../code_index.md). 82 headers, 804 names.
 
 ## `engine/include/okay/Render/OkayRenderer/FramePasses.hpp`
 
-- `DeviceClip` function, line 29: 'm' (OpenGL clip space, z from -w to w) as the device's clip space: unchanged where the depth runs -w..w, z' = (z+w)/2
-- `PassProgram` class, line 34: One program of the engine's own (an embedded .okayshader, optionally with a surface spliced in), built for the device.
-- `ScreenQuad` class, line 86: The two triangles of a full-screen pass: a static vertex buffer of six clip-space corners (a_position, vec2).
-- `SkyPass` class, line 104
-- `ParticleFrameLight` struct, line 178: The frame's light for the particles (round 10; particles.okayshader). A system with ParticleSystem::lighting takes the
-- `ParticleFramePass` class, line 201: Particle Systems inside the frame (particles.okayshader): every live particle as one instance of a camera-facing
+- `DeviceClip` function, line 30: 'm' (OpenGL clip space, z from -w to w) as the device's clip space: unchanged where the depth runs -w..w, z' = (z+w)/2
+- `PassProgram` class, line 35: One program of the engine's own (an embedded .okayshader, optionally with a surface spliced in), built for the device.
+- `ScreenQuad` class, line 98: The two triangles of a full-screen pass: a static vertex buffer of six clip-space corners (a_position, vec2).
+- `SkyPass` class, line 116
+- `ParticleFrameLight` struct, line 192: The frame's light for the particles (round 10; particles.okayshader). A system with ParticleSystem::lighting takes the
+- `ParticleFramePass` class, line 220: Particle Systems inside the frame (particles.okayshader): every live particle as one instance of a camera-facing
 
 ## `engine/include/okay/Render/OkayRenderer/OkayRenderer.hpp`
 
@@ -567,7 +567,8 @@ Back to the [code index](../code_index.md). 82 headers, 804 names.
 - `JitterFramesFor` function, line 75: The jitter cycle for a render scale: TaaSettings::jitterFrames at full scale, more below it (an output pixel needs
 - `RenderScaleController` class, line 83: Dynamic resolution: the render scale that keeps the frame time near a target. Its own design, from the general method
 - `SsrSettings` struct, line 99
-- `ScreenEffects` class, line 108: The screen effects' programs and targets.
+- `ScreenGiSettings` struct, line 108: Round 13: light bounced off nearby surfaces found on the screen (ssgi.okayshader).
+- `ScreenEffects` class, line 120: The screen effects' programs and targets.
 
 ## `engine/include/okay/Render/OkayRenderer/ShaderBinary.hpp`
 
@@ -623,7 +624,7 @@ Back to the [code index](../code_index.md). 82 headers, 804 names.
 - `AtmosphereLuts` class, line 126: The atmosphere's three lookup tables (atmosphere.okayshader MODE 0, 1, 2), RGBA16F render targets.
 - `CloudFrame` struct, line 176: What the clouds need from the frame.
 - `CloudLayer` class, line 197: The volumetric cloud layer (clouds.okayshader MODE 0 march, 1 temporal resolve, 2 shadow map, 3 a cube face of the
-- `SkyPhysical` struct, line 258: SkyPass's physical parts (FramePasses.hpp SkyPass::Parts).
+- `SkyPhysical` struct, line 267: SkyPass's physical parts (FramePasses.hpp SkyPass::Parts).
 
 ## `engine/include/okay/Render/OkayRenderer/Textures.hpp`
 

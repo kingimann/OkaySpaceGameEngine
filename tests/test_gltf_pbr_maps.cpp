@@ -1,6 +1,8 @@
 #include "test_framework.hpp"
 #include <Okay.hpp>
+#include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <fstream>
 #include <string>
@@ -28,7 +30,8 @@ static void putU16(std::vector<std::uint8_t>& b, std::uint16_t v) {
 
 // A one-triangle glTF whose material points at external images, including the
 // packed metallic-roughness and emissive textures.
-static void WriteGltf(const std::string& path) {
+// `alpha`: material members put first (round 12: alphaMode / alphaCutoff).
+static void WriteGltf(const std::string& path, const std::string& alpha = std::string()) {
     std::vector<std::uint8_t> buf;
     putF(buf, 0); putF(buf, 0); putF(buf, 0);
     putF(buf, 1); putF(buf, 0); putF(buf, 0);
@@ -48,6 +51,7 @@ static void WriteGltf(const std::string& path) {
           "{\"source\":0},{\"source\":1},{\"source\":2},{\"source\":3},{\"source\":4}"
         "],"
         "\"materials\":[{"
+          + alpha +
           "\"name\":\"Brass\","
           "\"pbrMetallicRoughness\":{"
             "\"baseColorFactor\":[0.8,0.6,0.2,1],"
@@ -122,6 +126,40 @@ int main() {
         CHECK(back->aoMap.find("ao.png") != std::string::npos);
         CHECK_NEAR(back->metallic, 0.9f, 1e-3f);
         CHECK_NEAR(back->emissive.r, mr->emissive.r, 1e-3f);
+        CHECK(mr->alphaCutoff == 0.0f && back->alphaCutoff == 0.0f);   // no alphaMode: OPAQUE, no cut-out
+    }
+    // Round 12: glTF 2.0's alphaMode MASK (3.9.4) is a cut-out material at alphaCutoff (0.5 when not given); BLEND and
+    // OPAQUE are not. The level survives a save and load.
+    RUN_SUITE("gltf alphaMode MASK: a cut-out material");
+    {
+        struct Case { const char* alpha; float want; };
+        const Case cases[] = {{"\"alphaMode\":\"MASK\",\"alphaCutoff\":0.3,", 0.3f}, {"\"alphaMode\":\"MASK\",", 0.5f},
+                              {"\"alphaMode\":\"BLEND\",\"alphaCutoff\":0.3,", 0.0f}, {"\"alphaMode\":\"OPAQUE\",", 0.0f},
+                              {"\"alphaMode\":\"MASK\",\"alphaCutoff\":0,", 1e-6f}};
+        for (const Case& c : cases) {
+            const std::string p = "/tmp/okay_pbr_mask.gltf";
+            WriteGltf(p, c.alpha);
+            Scene s;
+            bool okc = false;
+            ImportModelScene(s, p, &okc);
+            CHECK(okc);
+            MeshRenderer* mr = nullptr;
+            for (const auto& up : s.Objects())
+                if (auto* m = up->GetComponent<MeshRenderer>(); m && !m->mesh.vertices.empty()) mr = m;
+            CHECK(mr != nullptr);
+            if (!mr) continue;
+            std::printf("  %s -> cut-out level %g\n", c.alpha, mr->alphaCutoff);
+            CHECK(std::fabs(mr->alphaCutoff - c.want) < 1e-7f);
+            CHECK(mr->CutOut() == (c.want > 0.0f));
+            Scene loaded;
+            std::string err;
+            CHECK(SceneSerializer::Deserialize(loaded, SceneSerializer::Serialize(s), &err));
+            MeshRenderer* back = nullptr;
+            for (const auto& up : loaded.Objects())
+                if (auto* m = up->GetComponent<MeshRenderer>(); m && !m->mesh.vertices.empty()) back = m;
+            CHECK(back != nullptr && std::fabs(back->alphaCutoff - mr->alphaCutoff) < 1e-7f);
+            std::remove(p.c_str());
+        }
     }
     TEST_MAIN_RESULT();
 }

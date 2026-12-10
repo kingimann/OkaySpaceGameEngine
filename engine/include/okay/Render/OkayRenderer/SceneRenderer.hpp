@@ -176,6 +176,14 @@ public:
         // and their draws into the sun's and the local lights' tint maps (shadow_tint.okayshader).
         std::uint32_t tintCasters = 0, sunTintDraws = 0, localTintDraws = 0;
         std::uint32_t reliefDraws = 0;     ///< colour-pass draws with a height picture (parallax occlusion mapping)
+        // Round 12, cut-out materials (MeshRenderer::alphaCutoff): their draws into the depth atlases (shadow_cutout) and
+        // into the other depth-like passes (the distances, the motion pictures, the traced passes: their CUTOUT variants),
+        // and the cut-out casters a traced frame draws into the tint maps instead of the shadow rays.
+        std::uint32_t cutoutShadowDraws = 0, cutoutPassDraws = 0, cutoutTintCasters = 0;
+        // Round 12, particle shadows: the batches drawn into the sun's and the local lights' tint maps.
+        std::uint32_t particleShadowBatches = 0;
+        std::uint32_t particleMotionBatches = 0;   ///< round 12: particle batches drawn into the motion picture
+        std::uint32_t terrainLayerDraws = 0;       ///< round 13: colour-pass draws of a terrain's layers blended per pixel
         std::uint32_t contactShadows = 0;  ///< flat ground shadows drawn (shadow maps off)
         std::uint32_t shaderReloads = 0;   ///< programs rebuilt from OKAY_SHADER_DIR this frame
         std::uint32_t colorDraws = 0;      ///< draws in the colour pass for the items (instanced groups count once)
@@ -198,6 +206,13 @@ public:
         bool upscaled = false;                 ///< TAA brought a smaller frame to the output's size
         bool sharpened = false;                ///< the adaptive sharpening ran after the upscale
         bool ssr = false;                      ///< screen-space reflections drawn this frame
+        bool subsurfaceBlur = false;           ///< round 13: the light under subsurface materials spread (sss.okayshader)
+        bool screenGi = false;                 ///< round 13: the light bounced on the screen (ssgi.okayshader)
+        std::uint32_t oitItems = 0;            ///< round 13: see-through items mixed in any order (oit.okayshader)
+        std::uint32_t oitGlass = 0;            ///< round 14: of them, glass with transmission (the sums after the frame copy)
+        std::uint32_t oitParticleBatches = 0;  ///< round 14: alpha-blended particle systems drawn into the sums
+        std::uint32_t hairDraws = 0;           ///< round 13: colour-pass draws with the Hair shader
+        bool cloudMotion = false;              ///< round 13: the clouds' own motion drawn into the motion picture
         std::uint32_t screenPasses = 0;        ///< the motion / surface passes, SSR, TAA and the volumetric fog's passes
         bool volumetricFog = false;            ///< the froxel fog replaced lit's analytic fog this frame
         bool volumetricFogKept = false;        ///< ... with last frame's cells (nothing they are made from changed)
@@ -403,6 +418,29 @@ public:
         /// OKAY_RELIEF=0: flat).
         bool seeThroughShadows = true;
         bool relief = true;
+        /// Round 12: particle systems with ParticleSystem::castShadows draw their puffs into the shadow tint maps
+        /// (OKAY_PARTICLE_SHADOWS=0: particles cast no shadow, as before).
+        bool particleShadows = true;
+        /// Round 12: moving particles write their own motion into the motion picture (TAA and motion blur follow them
+        /// instead of what is behind them). No player switch: it is part of TAA being right; off only for comparisons.
+        bool particleMotion = true;
+        /// Round 13: a Terrain's painted layers are blended per pixel from its weights and the layer pictures (Terrain::
+        /// BlendLayers, lit.okayshader matLayers; OKAY_TERRAIN_LAYERS=0: the baked ground picture, as before).
+        bool terrainLayers = true;
+        /// Round 14: with terrainLayers, cliffs read the layers along the world's axes too (triplanar; OKAY_TERRAIN_CLIFFS=0:
+        /// along the terrain's flat map only, as round 13).
+        bool terrainCliffs = true;
+        /// Round 13: the diffuse light of Subsurface materials is spread across their surface in screen space by their
+        /// Light Spread (sss.okayshader; OKAY_SUBSURFACE_BLUR=0: lit's wrapped light only, as before).
+        bool subsurfaceBlur = true;
+        /// Round 13: light bounced off nearby surfaces found on the screen (ssgi.okayshader; OKAY_SCREEN_GI=0: none).
+        ScreenGiSettings screenGi;
+        /// Round 13: see-through (alpha-blended) surfaces mixed by weighted blended order-independent transparency
+        /// (OKAY_BLENDED_TRANSPARENCY=0: sorted back to front by their centres, as before).
+        bool blendedTransparency = true;
+        /// Round 13: the clouds' own motion (their drift) written into the motion picture over the sky's, so TAA and motion
+        /// blur follow them. No player switch: part of TAA being right; off only for comparisons.
+        bool cloudMotion = true;
         /// From DisplaySettings' renderer switches (the quality level, the player's own choices, the environment
         /// variables); a renderer then follows the switches whenever DisplaySettings::Generation() moves.
         ScreenSettings();
@@ -620,8 +658,10 @@ private:
     bool m_distanceEarly = false;
     std::uint64_t m_earlyDistKey = 0;  // OpaqueDistanceKey of what m_fogDepthRt holds (0: nothing known; any other draw into it)
     int m_fdw = 0, m_fdh = 0;
-    PassProgram m_motionProg[3], m_motionSkinProg[3];   // motion.okayshader MODE 0 / 1 / 2, plain and SKINNED
-    PassProgram m_motionInstProg[3];                    // ... and INSTANCED (Caps::instancing)
+    // motion.okayshader MODE 0 / 1 / 2 (and round 13's MODE 3, the subsurface widths), plain and SKINNED
+    static constexpr int kMotionModes = 5;   // 4: round 13's diffuse colour (the bounced light)
+    PassProgram m_motionProg[kMotionModes], m_motionSkinProg[kMotionModes];
+    PassProgram m_motionInstProg[kMotionModes];         // ... and INSTANCED (Caps::instancing)
     std::vector<std::uint8_t> m_motionDone;             // DrawMotion, per item: 0 not asked, 1 did not move, 2 moved
     std::vector<Mat4> m_motionPrev;                     // ... its world now -> world last frame
     PassProgram m_motionDeformProg;                     // MODE 0 with DEFORMED: CPU-deformed meshes' own motion
@@ -629,6 +669,19 @@ private:
                             const Vec3& eye, bool water = false);
     void DrawSkyMotion(std::uint16_t view, const Mat4& jitDevice, const Mat4& vp, const Mat4& prevVp, const Vec3& eye, const Vec3& prevEye);
     bool m_screenTried = false, m_screenOk = false;
+    bool m_sssTried = false, m_sssOk = false;   // round 13: the subsurface blur's programs (motion MODE 3, sss.okayshader)
+    bool m_sssFrame = false;                    // ... drawn this frame (lit writes the diffuse share into alpha: u_frame.w)
+    bool m_ssgiTried = false, m_ssgiOk = false; // round 13: the bounced light's programs (motion MODE 4, ssgi.okayshader)
+    // Round 13: weighted blended see-through surfaces (oit.okayshader): the sums and the share left, drawn against the
+    // colour pass's depth, and the composite.
+    bool m_oitTried = false, m_oitOk = false;
+    PassProgram m_oitProg;
+    RenderTargetHandle m_oitAccum, m_oitReveal, m_oitDepthOf;
+    int m_oitW = 0, m_oitH = 0;
+    std::vector<std::size_t> m_oitItems;
+    std::vector<std::size_t> m_oitGlass;   // round 14: glass with transmission mixed in too (the sums after the frame copy)
+    bool EnsureOitTargets(int w, int h);
+    void DestroyOitTargets();
     // Per view (one renderer draws the editor's Scene and Game views in turn): the last camera and object matrices that
     // view drew with, matched by the camera (a slot whose last view-projection is close) and the size.
     struct PrevModel { Mat4 model; std::uint64_t frame = 0; };
@@ -830,13 +883,30 @@ private:
     PostPasses m_post;
     // ---- round 11: shadows from see-through things (shadow_tint.okayshader; LightDataTarget regions 5 and 6) ----
     /// A see-through shadow caster of the frame: its mesh for the shadow passes and its bounding sphere (radius 0: none known).
-    struct TintCaster { GameObject* go; const Mesh* mesh; const MeshRenderer* mr; Vec3 centre; float radius; };
+    /// `cutout` (round 12): a cut-out caster of a frame the rays may trace (black where solid, the sun's map only).
+    struct TintCaster { GameObject* go; const Mesh* mesh; const MeshRenderer* mr; Vec3 centre; float radius; bool cutout; };
     std::vector<TintCaster> m_tintCasters;
     bool m_tintFrame = false;        // this frame's see-through casters go into the tint maps (not the depth atlases)
     PassProgram m_tintProg, m_tintSkinProg;
     bool m_tintTried = false, m_tintOk = false;
+    bool m_tintParticles = false;
+    const Scene* m_frameScene = nullptr;        // round 12: the scene and the hidden object of the Draw under way
+    const GameObject* m_frameIgnore = nullptr;    // round 12: this frame's particle systems that cast shadows go into the tint maps
+    // ---- round 12: cut-out materials (MeshRenderer::alphaCutoff) ----
+    PassProgram m_cutShadowProg, m_cutShadowSkinProg;   // shadow_cutout.okayshader (plain, SKINNED), built on first use
+    bool m_cutShadowTried = false;
+    /// The CUTOUT variants of the opaque meshes' pass programs (lineardepth, motion, raytrace), built on first use for
+    /// each base program; rebuilt when the base was rebuilt (its handle changed). Null: that program has none.
+    struct CutVariant { std::uint32_t baseGeneration = 0; std::unique_ptr<PassProgram> prog; bool failed = false; };
+    std::unordered_map<const PassProgram*, CutVariant> m_cutVariants;
+    PassProgram* CutVariantOf(PassProgram& base);
+    /// Bind a cut-out material's picture and level to `p` (a CUTOUT program) for its next draw.
+    void BindCutout(PassProgram& p, const MeshRenderer& mr);
+    void PrepareCutouts(const Scene& scene);
     /// The frame's see-through casters (m_tintCasters), when the switch is on and the tint programs were built.
-    void GatherTintCasters(const Scene& scene, const GameObject* ignore);
+    /// `cutouts` (round 12): also the cut-out casters, when the frame may be traced (TintCaster::cutout).
+    void GatherTintCasters(const Scene& scene, const GameObject* ignore, bool cutouts);
+    void DropTintCutouts();
     /// Whether a see-through caster lies within a local light's reach (its tile is then drawn, never traced).
     bool TintCasterInRange(const LightSample& light) const;
     /// One light view's see-through casters into the tint map in `view`: `lightVp` the light's view-projection,

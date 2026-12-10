@@ -19,6 +19,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstring>
 
 namespace okay {
@@ -55,16 +56,32 @@ bool PassProgram::Build(Device& dev, const char* builtin, const std::string& sur
     const ProgramBinaries b = BuildProgram(text, opt, target, path.empty() ? std::string("assets/shaders/okr/") + builtin + ".okayshader" : path);
     if (!b.ok) { m_error = b.error; return false; }
     m_info = b.info;
+    m_builtin = builtin;
+    m_surface = surface;
+    m_defines = defines;
     m_name = builtin;
     for (const auto& d : defines) m_name += " " + d.first + "=" + std::to_string((int)d.second);
     m_prog = dev.CreateProgram(ToProgramDesc(b));
     if (!m_prog.Valid()) { m_error = std::string(builtin) + ": " + dev.LastError(); return false; }
+    static std::uint32_t s_builds = 0;
+    m_generation = ++s_builds;
     return true;
+}
+
+bool PassProgram::BuildVariant(Device& dev, const PassProgram& base, const char* define, float value) {
+    if (base.m_builtin.empty() || !define) { Destroy(); m_error = "no program to make a variant of"; return false; }
+    std::vector<std::pair<std::string, float>> d = base.m_defines;
+    bool found = false;
+    for (auto& kv : d) if (kv.first == define) { kv.second = value; found = true; }
+    if (!found) d.push_back({define, value});
+    const std::string builtin = base.m_builtin, surface = base.m_surface;   // (base may be this program)
+    return Build(dev, builtin.c_str(), surface, d);
 }
 
 void PassProgram::Destroy() {
     if (m_dev && m_prog.Valid()) m_dev->Destroy(m_prog);
     m_prog = ProgramHandle{};
+    m_generation = 0;
     m_u.clear();
     m_presentKnown = false;
 }
@@ -251,6 +268,12 @@ bool SkyPass::CloudsInEnvironment() const {
     return m_physOn && m_phys && m_phys->settings.clouds && m_phys->settings.cloudsInEnvironment;
 }
 
+bool SkyPass::DrawCloudsMotion(std::uint16_t view, const Mat4& jitDevice, const Mat4& vp, const Mat4& prevVp) {
+    if (!m_cloudsOn || !m_phys) return false;
+    SkyPhysical& ph = *m_phys;
+    return ph.clouds.DrawMotion(view, jitDevice, vp, prevVp, ph.settings, ph.luts);
+}
+
 bool SkyPass::DrawCloudsInFrame(std::uint16_t view, const Mat4& deviceVp, bool linearOut) {
     if (!m_cloudsInFrame || !m_phys) return false;
     SkyPhysical& ph = *m_phys;
@@ -419,6 +442,19 @@ struct ParticleFramePass::Impl {
     std::vector<TextureHandle> pictures;       // rhi handle id - 1 -> our texture (this frame)
     std::vector<float> records;                // 16 floats per particle (i_data0..3)
     std::vector<std::size_t> order;
+    rhi::ParticleView view;                    // the last Gather's camera
+    /// One batch's instances as particles.okayshader's records (i_data0..3) in `records`.
+    void Records(const std::vector<rhi::ParticleInstance>& inst, const rhi::ParticlePass::Batch& b) {
+        records.resize((std::size_t)b.count * 16u);
+        for (std::uint32_t k = 0; k < b.count; ++k) {
+            const rhi::ParticleInstance& q = inst[b.first + k];
+            float* r = &records[(std::size_t)k * 16u];
+            std::memcpy(r, q.pos, sizeof(float) * 3); r[3] = q.halfSize;
+            std::memcpy(r + 4, q.stretch, sizeof(float) * 3); r[7] = q.rotation;
+            std::memcpy(r + 8, q.uv, sizeof(float) * 4);
+            for (int c = 0; c < 4; ++c) r[12 + c] = (float)q.color[c] * (1.0f / 255.0f);
+        }
+    }
 };
 
 ParticleFramePass::ParticleFramePass() : m_impl(new Impl()) {}
@@ -430,6 +466,10 @@ bool ParticleFramePass::Init(Device& dev) {
     m_error.clear();
     if (!dev.GetCaps().instancing) { m_error = "the device has no instancing"; return false; }
     if (!m_prog.Build(dev, "particles")) { m_error = m_prog.Error(); return false; }
+    if (!m_tintProg.Build(dev, "particles", std::string(), {{"TINT", 1.0f}}))   // round 12: without it particles cast no shadow
+        Log::Warning("[OkayRenderer] particle shadows: ", m_tintProg.Error(), " (particles cast no shadow)");
+    if (!m_motionProg.Build(dev, "particles", std::string(), {{"MOTION", 1.0f}}))   // round 12: without it TAA smears them
+        Log::Warning("[OkayRenderer] particles in the motion picture: ", m_motionProg.Error(), " (left out)");
     static const float kCorners[8] = {-1, -1, 1, -1, 1, 1, -1, 1};
     static const std::uint32_t kIdx[6] = {0, 1, 2, 0, 2, 3};
     VertexLayout L;
@@ -445,6 +485,8 @@ bool ParticleFramePass::Init(Device& dev) {
 
 void ParticleFramePass::Destroy() {
     m_prog.Destroy();
+    m_tintProg.Destroy();
+    m_motionProg.Destroy();
     if (m_dev) {
         if (m_corners.Valid()) m_dev->Destroy(m_corners);
         if (m_indices.Valid()) m_dev->Destroy(m_indices);
@@ -465,14 +507,11 @@ bool ParticleFramePass::WantsSoftEdges(const Scene& scene) {
     return false;
 }
 
-std::size_t ParticleFramePass::Draw(std::uint16_t view, const Scene& scene, const Mat4& vp, const Vec3& eye, bool linearOut,
-                                    const GameObject* ignore, TextureHandle (*textureFor)(void*, const std::string&), void* user,
-                                    const ParticleFrameLight& light) {
-    m_lastBatches = m_lastLit = m_lastShadowed = m_lastSoft = 0;
-    if (!m_dev || !m_prog.Valid()) return 0;
+void ParticleFramePass::Gather(const Scene& scene, const Mat4& vp, const Vec3& eye, bool linearOut, const GameObject* ignore,
+                               TextureHandle (*textureFor)(void*, const std::string&), void* user) {
     Impl& I = *m_impl;
-    const rhi::ParticleView pv = rhi::ParticleView::FromCamera(vp, eye, linearOut);
-    I.gather.Begin(pv);
+    I.view = rhi::ParticleView::FromCamera(vp, eye, linearOut);
+    I.gather.Begin(I.view);
     I.pictures.clear();
     I.gather.AddScene(scene, [&](const std::string& name) {
         const TextureHandle t = textureFor ? textureFor(user, name) : TextureHandle{};
@@ -483,6 +522,123 @@ std::size_t ParticleFramePass::Draw(std::uint16_t view, const Scene& scene, cons
         rhi::TextureHandle h; h.id = (std::uint32_t)I.pictures.size();
         return h;
     }, ignore);
+}
+
+// Round 12: the particles in the motion picture (particles.okayshader MOTION; the header). One instanced draw per batch,
+// each instance's record (i_data0..3) followed by its last step's move (i_data4).
+std::size_t ParticleFramePass::DrawMotion(std::uint16_t view, const Scene& scene, const Mat4& jitDevice, const Mat4& vp,
+                                          const Mat4& prevVp, const Vec3& eye, const GameObject* ignore,
+                                          TextureHandle (*textureFor)(void*, const std::string&), void* user) {
+    if (!m_dev || !m_motionProg.Valid()) return 0;
+    Impl& I = *m_impl;
+    Gather(scene, vp, eye, false, ignore, textureFor, user);
+    const rhi::ParticleView& pv = I.view;
+    const std::vector<rhi::ParticleInstance>& inst = I.gather.InstanceData();
+    const std::vector<float>& moves = I.gather.MoveData();
+    const std::vector<rhi::ParticlePass::Batch>& batches = I.gather.BatchData();
+    std::size_t drawn = 0;
+    std::vector<float> rec;
+    for (const rhi::ParticlePass::Batch& b : batches) {
+        if (b.count == 0) continue;
+        I.Records(inst, b);
+        rec.resize((std::size_t)b.count * 20u);
+        for (std::uint32_t k = 0; k < b.count; ++k) {
+            std::memcpy(&rec[(std::size_t)k * 20u], &I.records[(std::size_t)k * 16u], sizeof(float) * 16);
+            const std::size_t m = ((std::size_t)b.first + k) * 3;
+            for (int c = 0; c < 3; ++c) rec[(std::size_t)k * 20u + 16 + (std::size_t)c] = m + 2 < moves.size() ? moves[m + (std::size_t)c] : 0.0f;
+            rec[(std::size_t)k * 20u + 19] = 0.0f;
+        }
+        if (!m_dev->SetTransientInstances(rec.data(), b.count, 80)) { m_error = "the frame's instance space ran out"; break; }
+        const TextureHandle pic = b.picture ? I.pictures[b.picture.id - 1] : TextureHandle{};
+        m_motionProg.Uniform("u_viewProjection", jitDevice.m);
+        m_motionProg.Uniform("u_mViewProj", vp.m);
+        m_motionProg.Uniform("u_mPrevViewProj", prevVp.m);
+        m_motionProg.Uniform4("u_eye", pv.eye.x, pv.eye.y, pv.eye.z, 0.0f);
+        m_motionProg.Uniform4("u_cameraRight", pv.right.x, pv.right.y, pv.right.z, 0.0f);
+        m_motionProg.Uniform4("u_cameraUp", pv.up.x, pv.up.y, pv.up.z, 0.0f);
+        m_motionProg.Uniform4("u_particle", 0.0f, pic.Valid() ? 0.0f : 1.0f, 0.0f, 0.0f);
+        SamplerDesc lin; lin.clamp = true;
+        m_motionProg.Texture("picture", pic.Valid() ? pic : m_white, lin);
+        m_dev->SetVertexBuffer(m_corners);
+        m_dev->SetIndexBuffer(m_indices);
+        RenderState st;
+        st.depth = RenderState::Depth::LessEqual;   // behind an opaque mesh: that mesh's motion stays
+        st.depthWrite = false;
+        st.cull = RenderState::Cull::None;
+        m_motionProg.Submit(view, st);
+        ++drawn;
+    }
+    return drawn;
+}
+
+bool ParticleFramePass::WantsShadows(const Scene& scene) {
+    for (const auto& up : scene.Objects()) {
+        const GameObject* go = up.get();
+        if (!go || !go->ActiveInHierarchy()) continue;
+        const ParticleSystem* ps = go->GetComponent<ParticleSystem>();
+        if (ps && ps->enabled && ps->castShadows && ps->AliveCount() > 0) return true;
+    }
+    return false;
+}
+
+// Round 12: the particles' shadow (particles.okayshader TINT; the header). The gathering is Draw's, from the light's view:
+// rhi::ParticleView takes its axes from the rows of any view-projection, so the quads face the light (a lamp's cube face
+// looks along its own axis). Batches of systems that do not cast shadows are skipped.
+std::size_t ParticleFramePass::DrawShadowTint(std::uint16_t view, const Scene& scene, const Mat4& lightVp, const Mat4& tileToDevice,
+                                              const Mat4& toMap, const float atlas[4], float halfTexel, TextureHandle depth,
+                                              const LightSample* range, const GameObject* ignore,
+                                              TextureHandle (*textureFor)(void*, const std::string&), void* user) {
+    (void)range;   // (the gathering keeps what the light's frustum holds; a lamp's reach is its frustum's far plane)
+    if (!m_dev || !m_tintProg.Valid() || !depth.Valid()) return 0;
+    Impl& I = *m_impl;
+    // The light's "eye": the middle of its near plane (an orthographic sun's or a lamp's position), the stretch's facing.
+    const Mat4 inv = lightVp.Inverse();
+    const Vec4 e = inv * Vec4{0.0f, 0.0f, -1.0f, 1.0f};
+    const Vec3 eye = std::fabs(e.w) > 1e-8f ? Vec3{e.x / e.w, e.y / e.w, e.z / e.w} : Vec3{0, 0, 0};
+    Gather(scene, lightVp, eye, false, ignore, textureFor, user);
+    const rhi::ParticleView& pv = I.view;
+    const std::vector<rhi::ParticleInstance>& inst = I.gather.InstanceData();
+    const std::vector<rhi::ParticlePass::Batch>& batches = I.gather.BatchData();
+    std::size_t drawn = 0;
+    const Mat4 clip = tileToDevice * lightVp;
+    for (const rhi::ParticlePass::Batch& b : batches) {
+        if (b.count == 0 || !b.castShadows || b.blend == rhi::ParticleBlend::Additive) continue;   // added light casts none
+        I.Records(inst, b);
+        if (!m_dev->SetTransientInstances(I.records.data(), b.count, 64)) { m_error = "the frame's instance space ran out"; break; }
+        const TextureHandle pic = b.picture ? I.pictures[b.picture.id - 1] : TextureHandle{};
+        m_tintProg.Uniform("u_viewProjection", clip.m);
+        m_tintProg.Uniform4("u_eye", pv.eye.x, pv.eye.y, pv.eye.z, 0.0f);
+        m_tintProg.Uniform4("u_cameraRight", pv.right.x, pv.right.y, pv.right.z, 0.0f);
+        m_tintProg.Uniform4("u_cameraUp", pv.up.x, pv.up.y, pv.up.z, 0.0f);
+        m_tintProg.Uniform4("u_particle", 0.0f, pic.Valid() ? 0.0f : 1.0f, 0.0f, 0.0f);
+        m_tintProg.Uniform("u_stMap", toMap.m);
+        m_tintProg.Uniform("u_stAtlas", atlas);
+        m_tintProg.Uniform4("u_stInfo", 0.0005f, halfTexel, 1.0f, 0.0f);   // shadow_tint's bias
+        SamplerDesc lin; lin.clamp = true;
+        m_tintProg.Texture("picture", pic.Valid() ? pic : m_white, lin);
+        SamplerDesc cmp; cmp.clamp = true; cmp.linear = true; cmp.compareLessEqual = true;
+        m_tintProg.Texture("shadowMap", depth, cmp);
+        m_dev->SetVertexBuffer(m_corners);
+        m_dev->SetIndexBuffer(m_indices);
+        RenderState st;
+        st.depth = RenderState::Depth::Off;
+        st.depthWrite = false;
+        st.cull = RenderState::Cull::None;
+        st.blend = RenderState::Blend::MultiplyMax;   // the map times what this puff lets through; alpha its nearest 1 - depth
+        m_tintProg.Submit(view, st);
+        drawn += 1;
+    }
+    return drawn;
+}
+
+std::size_t ParticleFramePass::Draw(std::uint16_t view, const Scene& scene, const Mat4& vp, const Vec3& eye, bool linearOut,
+                                    const GameObject* ignore, TextureHandle (*textureFor)(void*, const std::string&), void* user,
+                                    const ParticleFrameLight& light) {
+    m_lastBatches = m_lastLit = m_lastShadowed = m_lastSoft = 0;
+    if (!m_dev || !m_prog.Valid()) return 0;
+    Impl& I = *m_impl;
+    if (light.oit < 2) Gather(scene, vp, eye, linearOut, ignore, textureFor, user);   // (2, 3: the gathering of the call before)
+    const rhi::ParticleView& pv = I.view;
     const std::vector<rhi::ParticleInstance>& inst = I.gather.InstanceData();
     const std::vector<rhi::ParticlePass::Batch>& batches = I.gather.BatchData();
     if (inst.empty() || batches.empty()) return 0;
@@ -503,15 +659,10 @@ std::size_t ParticleFramePass::Draw(std::uint16_t view, const Scene& scene, cons
     for (std::size_t bi : I.order) {
         const rhi::ParticlePass::Batch& b = batches[bi];
         if (b.count == 0) continue;
-        I.records.resize((std::size_t)b.count * 16u);
-        for (std::uint32_t k = 0; k < b.count; ++k) {
-            const rhi::ParticleInstance& q = inst[b.first + k];
-            float* r = &I.records[(std::size_t)k * 16u];
-            std::memcpy(r, q.pos, sizeof(float) * 3); r[3] = q.halfSize;
-            std::memcpy(r + 4, q.stretch, sizeof(float) * 3); r[7] = q.rotation;
-            std::memcpy(r + 8, q.uv, sizeof(float) * 4);
-            for (int c = 0; c < 4; ++c) r[12 + c] = (float)q.color[c] * (1.0f / 255.0f);
-        }
+        const bool added = b.blend == rhi::ParticleBlend::Additive;
+        if ((light.oit == 1 || light.oit == 2) && added) continue;   // (round 14: added light after the composite)
+        if (light.oit == 3 && !added) continue;
+        I.Records(inst, b);
         if (!m_dev->SetTransientInstances(I.records.data(), b.count, 64)) {
             m_error = "the frame's instance space ran out";
             break;
@@ -537,7 +688,8 @@ std::size_t ParticleFramePass::Draw(std::uint16_t view, const Scene& scene, cons
                         std::min(std::max(light.shadowStrength, 0.0f), 1.0f), 0.0f);
         m_prog.Uniform("u_pCascade", cascadesOk ? light.cascadeMatrices : kNoCascades, 4);
         m_prog.Uniform("u_pCascadeSphere", cascadesOk ? light.cascadeSpheres : kZero, 4);
-        m_prog.Uniform4("u_pScreen", distOk ? 1.0f : 0.0f, light.distanceFar, m_dev->GetCaps().originBottomLeft ? 0.0f : 1.0f, 0.0f);
+        m_prog.Uniform4("u_pScreen", distOk ? 1.0f : 0.0f, light.distanceFar, m_dev->GetCaps().originBottomLeft ? 0.0f : 1.0f,
+                        light.oit == 1 || light.oit == 2 ? (float)light.oit : 0.0f);
         // Every slot right before the submit (bgfx forgets a draw's textures after each submit; Direct3D 11 then reads
         // nothing): the shadow slot needs a depth texture even when unused, the renderer's stand-in.
         SamplerDesc lin; lin.clamp = true;
@@ -552,7 +704,9 @@ std::size_t ParticleFramePass::Draw(std::uint16_t view, const Scene& scene, cons
         st.depth = RenderState::Depth::LessEqual;
         st.depthWrite = false;
         st.cull = RenderState::Cull::None;
-        st.blend = b.blend == rhi::ParticleBlend::Additive ? RenderState::Blend::Add : RenderState::Blend::Over;
+        st.blend = added ? RenderState::Blend::Add : RenderState::Blend::Over;
+        if (light.oit == 1) st.blend = RenderState::Blend::Sum;        // round 14: the weighted sums
+        if (light.oit == 2) st.blend = RenderState::Blend::Multiply;   // and the share let through
         m_prog.Submit(view, st);
         drawn += b.count;
         ++m_lastBatches;

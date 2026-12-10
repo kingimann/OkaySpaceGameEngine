@@ -46,7 +46,9 @@ public:
     /// Custom = the surface comes from an .okayshader file (`customShader`), our own shader language
     /// (okay/Render/OkayShader.hpp): every renderer lights it like Standard. A file that does not compile
     /// draws magenta and logs the error.
-    enum class Shader { Standard, Unlit, Toon, Gradient, Fresnel, Iridescent, Hologram, Posterize, Velvet, Custom };
+    /// Hair (round 13; after Custom, so saved values keep their meaning): strands along the Brushed Highlights direction
+    /// (anisotropyRotation from the texture's u), lit by the Kajiya-Kay model with two shifted highlights.
+    enum class Shader { Standard, Unlit, Toon, Gradient, Fresnel, Iridescent, Hologram, Posterize, Velvet, Custom, Hair };
     Shader shader = Shader::Standard;
     /// Custom shader: the .okayshader file, and the material's values for its properties and textures
     /// as text ("speed=0.5;hot=1,0.5,0.1;tex:detail=rock.png", see oshader::ResolveProperties).
@@ -181,6 +183,10 @@ public:
     float subsurface = 0.0f;
     /// The colour the light takes inside (skin: red).
     Color subsurfaceColor = Color{1.0f, 0.35f, 0.25f, 1.0f};
+    /// How far light spreads under the surface before it comes out again, in metres (round 13; skin about 1 cm): OkayRenderer
+    /// blurs the light of a Subsurface material across its surface by this times Subsurface, per colour by the Subsurface
+    /// Colour (red light spreads furthest in skin). 0: no blur.
+    float subsurfaceRadius = 0.01f;
     /// How thick the object is where light passes through it, in metres (thin parts glow when lit from behind).
     float thickness = 0.1f;
     /// Anisotropy: highlights stretched along one direction (brushed metal, hair, satin). -1 .. 1 (0 none).
@@ -221,6 +227,16 @@ public:
     /// edge of a mesh whose texture covers it exactly once (a plane, a wall panel). Leave off where the texture wraps
     /// around the mesh (a ball, a pipe): the seam would open.
     bool heightClipEdges = false;
+
+    // ---- Cut-out (alpha-tested) surfaces (OkayRenderer; docs/rendering/okay_renderer.md "Round 12") ----
+    /// Leaves, fences, grass cards: where the colour picture's opacity times `color`'s alpha is under this level the
+    /// surface is cut away (not drawn, casts no shadow, hides nothing); everywhere else it is solid, whatever its alpha.
+    /// 0 = off (the alpha blends, as before). glTF's alphaMode MASK sets it from alphaCutoff (0.5 when not given).
+    float alphaCutoff = 0.0f;
+    /// A cut-out material (alphaCutoff above 0): solid where it is not cut, so it is drawn with the opaque meshes.
+    bool CutOut() const { return alphaCutoff > 0.0f; }
+    /// Drawn blended over what is behind it: alpha under 1 and not a cut-out material.
+    bool Blended() const { return color.a < 0.999f && !CutOut(); }
 
     /// Optional matcap (lit-sphere) image, sampled by the camera-space normal.
     /// This is the technique MakeHuman uses for soft, skin-like shading: it bakes

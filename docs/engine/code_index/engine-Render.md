@@ -478,7 +478,7 @@ Back to the [code index](../code_index.md). 82 headers, 805 names.
 - `ScreenQuad` class, line 98: The two triangles of a full-screen pass: a static vertex buffer of six clip-space corners (a_position, vec2).
 - `SkyPass` class, line 116
 - `ParticleFrameLight` struct, line 192: The frame's light for the particles (round 10; particles.okayshader). A system with ParticleSystem::lighting takes the
-- `ParticleFramePass` class, line 220: Particle Systems inside the frame (particles.okayshader): every live particle as one instance of a camera-facing
+- `ParticleFramePass` class, line 227: Particle Systems inside the frame (particles.okayshader): every live particle as one instance of a camera-facing
 
 ## `engine/include/okay/Render/OkayRenderer/OkayRenderer.hpp`
 

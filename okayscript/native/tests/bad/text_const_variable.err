@@ -1,0 +1,1 @@
+bad/text_const_variable.okay:5:26: error OS2020: a text constant is a literal "..." or another text constant, known while compiling (a variable or a call is not)

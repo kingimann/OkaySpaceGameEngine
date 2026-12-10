@@ -1,0 +1,7 @@
+// SizeOf and AlignOf (design note 150) measure a type's memory, which the script VM does not lay out.
+struct V3 {
+    public float x
+    public float y
+    public float z
+}
+print(AlignOf<V3>())

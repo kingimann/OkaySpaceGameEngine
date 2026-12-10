@@ -1,0 +1,6 @@
+// Design note 151: the place of the result tells only the type parameters the result names; B stays unknown. OS2053.
+function First<A, B>() -> A {
+    return A()
+}
+long x = First()
+print(x)

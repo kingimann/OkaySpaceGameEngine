@@ -118,8 +118,9 @@ explains it.
 | `~x` (bitwise not) | yes | yes | [Language Reference](Language-Reference#operators-and-precedence) |
 | Constant arrays `const int[] K = [..]` | yes | no | [Data Types and Variables](Data-Types-and-Variables#constant-arrays) |
 | `a ? b : c` | no (use `if` as a value) | yes | [Functions and Control Flow](Functions-and-Control-Flow#if-and-match-as-values) |
-| `??`, `?.` | yes (on `T?`) | yes (on `null`) | |
-| `match`, enums with data | yes | no | [Functions and Control Flow](Functions-and-Control-Flow) |
+| `T?`, `None`, `??`, `?.`, `is Has(v)` | yes | `okayscript script`: yes since 2026-12-10 (design note 138); in the engine `None` is `null` | [Data Types and Variables](Data-Types-and-Variables#shorter-optionals) |
+| `match` (statement and value) | yes | yes since 2026-12-10, the same patterns and checks (OS2050, OS2051) | [Functions and Control Flow](Functions-and-Control-Flow#match) |
+| Enums with data | yes | no | |
 | Escapes `\n \t \r \0 \\ \" \'`, `\u{263A}` and `\xHH` (one byte) in text | yes | yes (since 2026-12-08; before, `\r`, `\0`, `\'` and `\u{..}` lost their backslash) | any other escape (`\q`) and a `\x` without two hex digits are an error on both sides (OS1001); one reader of escapes for both |
 | Number literals: `42`, `2.5`, `.5`, `1e3`, `1.5e-7`, `0xFF`, `0b1010` | yes | yes (since 2026-12-08; before, a script refused exponents, hex and binary) | the same lexer reads them for both, and refuses `1.2.3`, `12abc`, `1_000`, `0x12G4` and `1e999` the same way; a script's number model still differs (below) |
 | Character literals `'a'`, `'é'`, `'\u{1F600}'` | yes, a `char` (a code point) | yes, read the same (exactly one character, the same errors); `okayscript script`: a `char` (a code point) since 2026-12-08; in the engine, text of that one character | `'ab'`, `''`, `'\q'` and `'\u{D800}'` are errors on both sides |

@@ -220,6 +220,27 @@ int main() {
         const std::string got = oktest::Run(typedBytes, &in);
         CHECK(got.find("2147483648\nERROR runtime 9: error OS2006: `p` is a parameter") == 0);
     }
+    TEST("a `T?` parameter's and field's byte survive a bytecode file (format 1.5, design note 138)");
+    {
+        const char* src = "struct S {\n    public long? best\n}\nfunction Show(long? v) {\n    print(v)\n}\n"
+                          "Show(4)\nShow(None)\nS s = S { best = 3 }\nprint(s.best)\nShow(\"a\")\n";
+        std::string typedBytes;
+        {
+            okayscript::detail::TypedNumbersScope on(true);
+            okayscript::Program p;
+            okayscript::ParseSource(src, p);
+            typedBytes = okayscript::WriteBytecode(p, "opt.okay");
+        }
+        okayscript::Program p;
+        okayscript::ReadBytecode(typedBytes, p);
+        CHECK_EQ((int)p.functions.at("Show").paramItems.at(0), (int)(okayscript::kOptionalItems | okayscript::KI64));
+        CHECK_EQ((int)p.classes.at("S").fields.at(0).items, (int)(okayscript::kOptionalItems | okayscript::KI64));
+        okayscript::Interpreter in;
+        okayscript::InstallStandardLibrary(in);
+        in.GetLimits().nativeNumbers = true;
+        const std::string got = oktest::Run(typedBytes, &in);
+        CHECK(got.find("Has(4)\nNone\nHas(3)\nERROR runtime 11: expected long?, found text") == 0);
+    }
     TEST("loaded chunks hold the same instructions as compiled ones");
     {
         okayscript::Program src;

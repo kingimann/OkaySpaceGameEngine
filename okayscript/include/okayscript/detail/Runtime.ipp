@@ -834,8 +834,9 @@ template <class V> bool BasicRuntime<V>::IsType(const V& v, const std::string& t
         return type == "object";
     }
     if (type == "null") return IsNullish(v) && !v.IsBool();
-    if (type == "None" && detail::TypedNumbersOn()) return OptionalState(v) == 1 || (IsNullish(v) && !v.IsBool());   // design note 135
-    if (type == "Has" && detail::TypedNumbersOn()) return OptionalState(v) == 2;
+    // `T?` (design notes 135, 138); under the engine's rules, which have no `T?`, None is its null and Has anything else
+    if (type == "None") return OptionalState(v) == 1 || (IsNullish(v) && !v.IsBool());
+    if (type == "Has") return detail::TypedNumbersOn() ? OptionalState(v) == 2 : !(IsNullish(v) && !v.IsBool());
     if (type == "number" || type == "float" || type == "double") return v.IsNumber();
     if (type == "int" || type == "long" || type == "short" || type == "signed char" || type == "unsigned char" ||
         type == "unsigned short" || type == "unsigned int" || type == "unsigned long") {

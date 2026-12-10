@@ -1071,7 +1071,8 @@ down
 
 ## match
 
-Status: **Implemented**.
+Status: **Implemented** (the script VM since 2026-12-10, design note 138, with every pattern below except an enum
+case with values, which script files do not have).
 
 ```text
 match (value) {
@@ -1164,7 +1165,8 @@ missing.okay:7:5: error OS2050: this `match` does not cover Color.Blue
 ## if and match as values
 
 Status: **Implemented** in the native compiler (linux-x64, linux-arm64, windows-x64), expressiveness round E1
-(2026-12-05). The script VM does not have them.
+(2026-12-05). The script VM has `match` as a value since 2026-12-10 (design note 138), not `if` as a value (it has
+`a ? b : c`).
 
 `if (condition) a else b` gives a value wherever one is wanted; `else` is required (OS2103) and `else if` chains are
 allowed. `match (value) { pattern => value ... }` gives the value of the arm that fits, with the same coverage (OS2050)

@@ -11,6 +11,7 @@
 #include <cctype>
 #include <cerrno>
 #include <cstdlib>
+#include <functional>
 #include <set>
 #include <sstream>
 #include <unordered_map>
@@ -284,7 +285,8 @@ public:
         // parsed as a statement, not a function named "foreach".
         // switch / try / catch / throw too (the engine parser read a top-level `switch (x) { }` as a function
         // named switch; fixed here, test_parser "top-level statement words").
-        static const std::set<std::string> kStatementWords = {"foreach", "do", "switch", "try", "catch", "throw", "finally"};
+        static const std::set<std::string> kStatementWords = {"foreach", "do", "switch", "try", "catch", "throw", "finally",
+                                                              "match"};   // `match (x) { }` (design note 138)
         if (kStatementWords.count(m_toks[i].text)) return false;
         if (m_toks[i + 1].type != Tok::LParen) return false;
         int depth = 0;
@@ -395,7 +397,13 @@ private:
         m_pos += n ? n : 1;
         const std::size_t after = SkipTypeSuffix(m_pos);
         const bool suffix = after != m_pos;          // List<int>, int[]: kept as they come
+        const bool optional = suffix && m_toks[after - 1].type == Tok::Question;   // `-> long?` (design note 138)
+        const bool onlyOptional = optional && after == m_pos + 1;
         m_pos = after;
+        if (optional) {
+            m_nextResult = (unsigned char)(kOptionalItems | (onlyOptional ? TypeKind(word) & 0x0F : KAny));
+            return KAny;   // each `return` makes its value the `T?` (ParseStatementInner)
+        }
         return suffix ? (unsigned char)KAny : (unsigned char)(TypeKind(word) & 0x0F);
     }
     // The source text of tokens [from, to), for messages: `unsigned int`, `List<int>`, `int[]`.
@@ -464,7 +472,37 @@ private:
             if (m_toks[j].type != Tok::RBracket) break;
             i = j + 1;
         }
+        // `long? x`, `-> P? {`: a `T?` (design note 138). The '?' touches the type and a name or '{' follows on its line,
+        // so `a ? b : c` stays a choice.
+        if (m_toks[i].type == Tok::Question && i > 0 && TouchesPrevious(i) &&
+            (m_toks[i + 1].type == Tok::Ident || m_toks[i + 1].type == Tok::LBrace) && m_toks[i + 1].line == m_toks[i].line)
+            ++i;
         return i;
+    }
+    // Token i starts where token i - 1 ends, on its line (a name's length is its text's; '>' and ']' are one character).
+    bool TouchesPrevious(std::size_t i) const {
+        const Token& a = m_toks[i - 1];
+        const std::size_t len = a.type == Tok::Ident ? a.text.size() : 1;
+        return a.line == m_toks[i].line && (std::size_t)a.column + len == (std::size_t)m_toks[i].column;
+    }
+    // `long? x`, `P? best`, `unsigned int? n` at m_pos (a declaration or a parameter): its `T?` byte (kOptionalItems
+    // plus the kind of T: KAny for a class, a struct or a list), or 0 when the type is no `T?` (design note 138).
+    unsigned char OptionalKindAhead() const {
+        std::vector<std::size_t> starts, ends;
+        for (std::size_t i = m_pos; m_toks[i].type == Tok::Ident && m_toks[i].line == m_toks[m_pos].line;) {
+            const std::size_t next = SkipTypeSuffix(i + 1);
+            starts.push_back(i);
+            ends.push_back(next);
+            i = next;
+        }
+        if (starts.size() < 2) return 0;
+        const std::size_t t = starts.size() - 2;
+        if (m_toks[ends[t] - 1].type != Tok::Question) return 0;
+        if (ends[t] - 1 != starts[t] + 1) return kOptionalItems;   // `List<int>? xs`: no item kind kept
+        std::string w = m_toks[starts[t]].text;
+        if (t > 0 && ends[t - 1] == starts[t] && (m_toks[starts[t - 1]].text == "signed" || m_toks[starts[t - 1]].text == "unsigned"))
+            w = m_toks[starts[t - 1]].text + " " + w;
+        return (unsigned char)(kOptionalItems | (TypeKind(w) & 0x0F));
     }
     // A run of identifiers (modifiers, a possibly generic / array type, a name).
     // The words stay on one line: the engine parser also ran on into the next line, so `var c` followed by a line
@@ -553,7 +591,8 @@ private:
         if (!Check(Tok::RParen)) {
             do {
                 // `dt`, `float dt`, `List<int> xs`, `ref int n` — the last identifier is the name.
-                const unsigned char pk = (unsigned char)(DeclKindAhead() & 0x0F);
+                const unsigned char opt = OptionalKindAhead();   // `long? n`: its argument becomes a `T?` (design note 138)
+                const unsigned char pk = opt ? (unsigned char)0 : (unsigned char)(DeclKindAhead() & 0x0F);
                 const auto item = ItemKindAhead();   // `List<int> xs`: its argument's items (design note 131)
                 RefuseRefParameter();
                 std::string p = ConsumeIdentRun("parameter");
@@ -565,7 +604,7 @@ private:
                     if (prev == p) throw ScriptError("parameter '" + p + "' is already in this function", Peek().line);
                 decl.params.push_back(p);
                 decl.paramKinds.push_back(pk);
-                if (const unsigned char items = CollectionItems(item.first, item.second)) {
+                if (const unsigned char items = opt ? opt : CollectionItems(item.first, item.second)) {
                     decl.paramItems.resize(decl.params.size() - 1);
                     decl.paramItems.push_back(items);
                 }
@@ -581,6 +620,9 @@ private:
             decl.returnKind = ParseResultType(arrow);
         }
         {   // the body: `await` is for an async function's body (or the top level), not a plain function's
+            struct KeepResult { unsigned char& r; unsigned char v; ~KeepResult() { r = v; } } keepResult{m_resultOptional, m_resultOptional};
+            m_resultOptional = m_nextResult;   // `-> long?`: each `return` in this body makes a `T?` (design note 138)
+            m_nextResult = 0;
             const int savedKind = m_fnKind;
             m_fnKind = m_asyncNext ? 2 : 1;
             decl.isAsync = m_asyncNext;
@@ -589,7 +631,7 @@ private:
             ItemScope items(m_itemVars);
             for (std::size_t i = 0; i < decl.params.size(); ++i) {   // a parameter hides an outer variable's type
                 const unsigned char pi = i < decl.paramItems.size() ? decl.paramItems[i] : 0;
-                m_itemVars.back()[decl.params[i]] = {(unsigned char)(pi & 0x0F), (pi & 0x20) != 0};
+                m_itemVars.back()[decl.params[i]] = {(unsigned char)((pi & kOptionalItems) ? pi : pi & 0x0F), (pi & 0x20) != 0};
             }
             decl.body = ParseBlock();
         }
@@ -728,6 +770,13 @@ private:
     // `value` for a declaration of `List<T>` or `Map<K, V>` (ItemKindAhead): __typed_items(value, kind, isMap).
     static ExprPtr TypedItemsInit(ExprPtr init, std::pair<unsigned char, bool> item) {
         if (!init || (item.first == KAny && !item.second)) return init;
+        if (item.first & kOptionalItems) {   // a `T?` variable (design note 138): __optional(value, kind of T)
+            auto call = std::make_unique<CallExpr>("__optional");
+            call->line = init->line;
+            call->args.push_back(std::move(init));
+            call->args.push_back(std::make_unique<NumberExpr>((double)(item.first & 0x0F)));
+            return call;
+        }
         auto call = std::make_unique<CallExpr>("__typed_items");
         call->line = init->line;
         call->args.push_back(std::move(init));
@@ -1006,9 +1055,10 @@ private:
             }
             if (Check(Tok::Var) || IsTypedVarDeclAhead()) {
                 const bool isVarWord = Match(Tok::Var);
-                const unsigned char kind = Check(Tok::Ident) ? flags : KAny;
+                const unsigned char opt = isVarWord ? (unsigned char)0 : OptionalKindAhead();   // `public long? best` (note 138)
+                const unsigned char kind = !Check(Tok::Ident) ? (unsigned char)KAny : opt ? (unsigned char)(flags & 0xF0) : flags;
                 const auto item = isVarWord ? std::make_pair((unsigned char)KAny, false) : ItemKindAhead();
-                const unsigned char items = CollectionItems(item.first, item.second);   // design notes 131, 135 (static too)
+                const unsigned char items = opt ? opt : CollectionItems(item.first, item.second);   // design notes 131, 135 (static too)
                 const int declLine = Peek().line;
                 std::string fname = ConsumeIdentRun("field name");
                 SkipAutoPropertyBody();
@@ -1097,9 +1147,26 @@ private:
     StmtPtr ParseStatement() {
         StmtNestGuard guard(m_stmtNesting, *this);
         const int line = Peek().line, column = Peek().column;
+        // what the statement's patterns and `match` values need first (design note 138); dropped if it fails
+        const std::size_t hoistsAt = m_hoists.size(), bindsAt = m_binds.size();
+        struct Drop {
+            ParserImpl& p; std::size_t h, b; bool done = false;
+            ~Drop() { if (!done) { p.m_hoists.resize(h); p.m_binds.resize(b); } }
+        } drop{*this, hoistsAt, bindsAt};
         StmtPtr s = ParseStatementInner();
+        if (m_binds.size() > bindsAt) RefuseBind(m_binds[bindsAt]);   // a pattern's name outside a condition
+        drop.done = true;
         if (s && s->line == 0) s->line = line;
         if (s && s->column == 0 && s->line == line) s->column = column;
+        if (m_hoists.size() > hoistsAt) {
+            auto multi = std::make_unique<MultiStmt>();
+            multi->line = line;
+            multi->column = column;
+            for (std::size_t i = hoistsAt; i < m_hoists.size(); ++i) multi->list.push_back(std::move(m_hoists[i]));
+            m_hoists.resize(hoistsAt);
+            multi->list.push_back(std::move(s));
+            return multi;
+        }
         return s;
     }
     StmtPtr ParseStatementInner() {
@@ -1304,14 +1371,26 @@ private:
         if (isVar || IsTypedVarDeclAhead()) {
             // `int x`, `const float y`, `public string name`: the type and const-ness
             // are kept (they're enforced at runtime); the name is the last identifier.
-            const unsigned char kind = isVar ? KAny : DeclKindAhead();
-            const auto item = isVar ? std::make_pair((unsigned char)KAny, false) : ItemKindAhead();
+            // `long? x = 5` (design note 138): no number type of its own; its values become a `T?` (__optional)
+            const unsigned char opt = isVar ? (unsigned char)0 : OptionalKindAhead();
+            const unsigned char kind = isVar ? KAny : opt ? (unsigned char)(DeclKindAhead() & 0xF0) : DeclKindAhead();
+            const auto item = isVar ? std::make_pair((unsigned char)KAny, false)
+                                    : opt ? std::make_pair(opt, false) : ItemKindAhead();
             const int declLine = Peek().line;
             std::string name = ConsumeIdentRun("variable name");
             SkipAutoPropertyBody();   // public int Lives { get; set; } = 3;
             ExprPtr init;
             int initCol = Peek().column;
-            if (Match(Tok::Assign)) { initCol = Peek().column; init = TypedItemsInit(ParseInitializer(isVar), item); }
+            if (Match(Tok::Assign)) {
+                initCol = Peek().column;
+                const Token& at = Peek();
+                init = TypedItemsInit(ParseInitializer(isVar), item);
+                if (isVar && IsCallOf(init.get(), "__none"))   // natively OS2053: nothing says which `T?`
+                    throw ScriptError("error OS2053: `None` alone needs a `T?` where it goes, to say which one: write "
+                                      "`T? x = None`, or Optional<T>.None", at.line, at.column);
+            } else if (opt) {
+                init = std::make_unique<CallExpr>("__none");   // `long? x` starts as None
+            }
             CheckLiteralInit(kind, name, init.get(), declLine, initCol);
             NoteItems(name, item, init.get());
             if (!Check(Tok::Comma)) { EndStatement(); return std::make_unique<VarDeclStmt>(name, std::move(init), kind); }
@@ -1329,23 +1408,31 @@ private:
             Match(Tok::Semicolon);
             return multi;
         }
+        if (MatchAhead()) return ParseMatchStatement();   // design note 138
         if (Match(Tok::If)) {
             Expect(Tok::LParen, "'('");
+            // `if (x is Has(v) && v > 1)`: v is seen by the condition and the `if` body (design note 138)
+            const std::size_t bindsAt = m_binds.size(), renamesAt = m_renames.size();
             auto cond = ParseExpression();
+            TakeBinds(bindsAt, cond.get());
             Expect(Tok::RParen, "')'");
             auto st = std::make_unique<IfStmt>();
             st->cond = std::move(cond);
             st->thenB = ParseBlockOrStmt();
+            m_renames.resize(renamesAt);
             if (Match(Tok::Else)) st->elseB = Check(Tok::If) ? SingleStmt() : ParseBlockOrStmt();
             return st;
         }
         if (Match(Tok::While)) {
             Expect(Tok::LParen, "'('");
+            const std::size_t bindsAt = m_binds.size(), renamesAt = m_renames.size();
             auto cond = ParseExpression();
+            TakeBinds(bindsAt, cond.get());
             Expect(Tok::RParen, "')'");
             auto st = std::make_unique<WhileStmt>();
             st->cond = std::move(cond);
             st->body = ParseBlockOrStmt();
+            m_renames.resize(renamesAt);
             return st;
         }
         if (Match(Tok::For)) {
@@ -1394,6 +1481,7 @@ private:
         if (Match(Tok::Return)) {
             ExprPtr e;
             if (!Check(Tok::Semicolon) && !Check(Tok::RBrace)) e = ParseExpression();
+            if (m_resultOptional) e = TypedItemsInit(std::move(e), {m_resultOptional, false});   // `-> long?` (note 138)
             Match(Tok::Semicolon);
             return std::make_unique<ReturnStmt>(std::move(e));
         }
@@ -1656,6 +1744,8 @@ private:
         StmtNestGuard guard(m_stmtNesting, *this);
         struct Plain { int& k; int v; ~Plain() { k = v; } } plain{m_fnKind, m_fnKind};
         m_fnKind = 1;   // a lambda is a plain function: no `await` in it (design note 73)
+        struct PlainResult { unsigned char& r; unsigned char v; ~PlainResult() { r = v; } } plainResult{m_resultOptional, m_resultOptional};
+        m_resultOptional = 0;   // a lambda's `return` is its own (design note 138)
         auto lam = std::make_unique<LambdaExpr>();
         lam->id = g_nextLambda++;
         if (Check(Tok::Ident)) lam->params.push_back(m_toks[m_pos++].text);
@@ -1664,11 +1754,12 @@ private:
             bool sawDefault = false;
             while (!Check(Tok::RParen)) {
                 // `(long n)`, `(List<int> xs)`: kept and checked as a function's parameters are (design note 135)
-                const unsigned char pk = (unsigned char)(DeclKindAhead() & 0x0F);
+                const unsigned char opt = OptionalKindAhead();   // `(long? n) =>` (design note 138)
+                const unsigned char pk = opt ? (unsigned char)0 : (unsigned char)(DeclKindAhead() & 0x0F);
                 const auto item = ItemKindAhead();
                 std::string p = ConsumeIdentRun("parameter");
                 if (pk) { lam->paramKinds.resize(lam->params.size()); lam->paramKinds.push_back(pk); }
-                if (const unsigned char items = CollectionItems(item.first, item.second)) {
+                if (const unsigned char items = opt ? opt : CollectionItems(item.first, item.second)) {
                     lam->paramItems.resize(lam->params.size());
                     lam->paramItems.push_back(items);
                 }
@@ -1686,7 +1777,13 @@ private:
         ItemScope items(m_itemVars);
         for (const std::string& p : lam->params) m_itemVars.back()[p] = {(unsigned char)KAny, false};
         if (Check(Tok::LBrace)) lam->body = ParseBlock();
-        else lam->body.push_back(std::make_unique<ReturnStmt>(ParseExpression()));
+        else {
+            const std::size_t hoistsAt = m_hoists.size();   // a `match` value's hidden locals are the lambda's own
+            ExprPtr e = ParseExpression();
+            for (std::size_t i = hoistsAt; i < m_hoists.size(); ++i) lam->body.push_back(std::move(m_hoists[i]));
+            m_hoists.resize(hoistsAt);
+            lam->body.push_back(std::make_unique<ReturnStmt>(std::move(e)));
+        }
         return lam;
     }
     // `<<= >>= &= |= ^=` (design note 137, as natively): the lexer makes two touching tokens of each (`<` `<=`, `>`
@@ -1855,7 +1952,14 @@ private:
             if (Check(Tok::Ident) && Peek().text == "is" && m_toks[m_pos + 1].type == Tok::Ident &&
                 m_toks[m_pos + 1].line == Peek().line) {
                 const int line = Peek().line;
+                const Token isTok = Peek();
                 m_pos += 1;
+                if (m_toks[m_pos].text == "Has" && m_toks[m_pos + 1].type == Tok::LParen) {   // `x is Has(v)` (note 138)
+                    ++m_pos;
+                    CountOperator();
+                    l = IsHasPattern(std::move(l), isTok);
+                    continue;
+                }
                 std::string type = m_toks[m_pos].text, builtin;
                 const std::size_t typeAt = m_pos;
                 const int words = BuiltinTypeAt(m_pos, builtin);   // `is unsigned int`; `is i32` is an error
@@ -2137,6 +2241,402 @@ private:
         } while (Match(Tok::Comma));
     }
 
+    // ---- `T?` patterns and `match` (design note 138), as natively: lowered to the VM's own nodes, so the bytecode
+    // format of the instructions is unchanged. A pattern's name becomes a hidden local (m_renames) seen only where
+    // natively it is; a `match` keeps its value in a hidden local and is an `if` chain (a statement) or a `?:` chain
+    // (a value). The checks the native compiler makes while compiling are made here while parsing, where the patterns
+    // alone decide them (OS2050 coverage, OS2051 an arm never reached, OS2104 a name outside a condition).
+    static bool IsCallOf(const Expr* e, const char* name) {
+        auto* c = dynamic_cast<const CallExpr*>(e);
+        return c && c->name == name;
+    }
+    static ExprPtr CallOf(const char* name, int line, ExprPtr arg = nullptr) {
+        auto c = std::make_unique<CallExpr>(name);
+        c->line = line;
+        if (arg) c->args.push_back(std::move(arg));
+        return c;
+    }
+    static ExprPtr VarOf(const std::string& n, int line) {
+        auto v = std::make_unique<VarExpr>(n);
+        v->line = line;
+        return v;
+    }
+    static ExprPtr AndOf(ExprPtr a, ExprPtr b) {
+        if (!a) return b;
+        if (!b) return a;
+        return std::make_unique<LogicalExpr>(Tok::And, std::move(a), std::move(b));
+    }
+    static ExprPtr IsOf(ExprPtr v, const char* type) {
+        return std::make_unique<BinaryExpr>(Tok::Is, std::move(v), std::make_unique<StringExpr>(type));
+    }
+    /// __bound(name = value): true, after setting the hidden local `name`.
+    static ExprPtr BindOf(const std::string& name, ExprPtr value, int line) {
+        return CallOf("__bound", line, std::make_unique<AssignExpr>(name, std::move(value)));
+    }
+    std::string HiddenName(const std::string& base) { return base + "$" + std::to_string(m_hidden++); }
+    /// `var name` before the statement being read (ParseStatement puts it there).
+    void Hoist(const std::string& name, int line) {
+        auto d = std::make_unique<VarDeclStmt>(name, nullptr);
+        d->line = line;
+        m_hoists.push_back(std::move(d));
+    }
+    /// A name a pattern gave: its hidden local while the pattern's scope is read.
+    std::string Renamed(const std::string& name) const {
+        if (m_renames.empty()) return name;
+        const std::size_t dot = name.find('.');
+        const std::string root = dot == std::string::npos ? name : name.substr(0, dot);
+        for (auto it = m_renames.rbegin(); it != m_renames.rend(); ++it)
+            if (it->first == root) return it->second + (dot == std::string::npos ? "" : name.substr(dot));
+        return name;
+    }
+    /// The names `x is Has(v)` gave in the condition `cond` of an `if` or `while` (from m_binds[from]): each must be
+    /// a test of the condition alone or joined with `&&`, as natively (OS2104).
+    void TakeBinds(std::size_t from, const Expr* cond) {
+        if (m_binds.size() <= from) return;
+        std::set<const Expr*> tests;
+        std::vector<const Expr*> todo{cond};
+        while (!todo.empty()) {
+            const Expr* e = todo.back();
+            todo.pop_back();
+            tests.insert(e);
+            if (auto* l = dynamic_cast<const LogicalExpr*>(e); l && l->op == Tok::And) {
+                todo.push_back(l->l.get());
+                todo.push_back(l->r.get());
+            }
+        }
+        for (std::size_t i = from; i < m_binds.size(); ++i)
+            if (!tests.count(m_binds[i].node)) RefuseBind(m_binds[i]);
+        m_binds.resize(from);
+    }
+    struct PendingBind { const Expr* node; int line, column; };
+    [[noreturn]] static void RefuseBind(const PendingBind& b) {
+        throw ScriptError("error OS2104: a pattern after `is` names a value only in the condition of `if` or `while` "
+                          "(alone or joined with `&&`): write the test there, or use `_` instead of the name",
+                          b.line, b.column);
+    }
+
+    struct Pat {
+        enum class K { Any, Bind, Literal, Range, None, Has, Case } k = K::Any;
+        std::string name;        ///< Bind: the name; Case: `Enum.Case`
+        ExprPtr lo, hi;          ///< Literal: lo; Range: lo and hi
+        bool inclusive = false;  ///< `..=`
+        std::unique_ptr<Pat> sub;   ///< Has(sub)
+        std::string key;         ///< the pattern as written (an arm with the same one is never reached)
+        int line = 0, column = 0;
+    };
+    /// One pattern: `_`, a name, a literal (`0`, `-1`, `'a'`, `"yes"`, `true`), a range (`0..10`, `'a'..='z'`), `None`,
+    /// `Has(p)`, or an enum's case (`Red`, `Color.Red`). An enum case with values is refused: script files have no
+    /// enums with values yet (S-96).
+    std::unique_ptr<Pat> ParsePattern(bool inner = false) {
+        auto p = std::make_unique<Pat>();
+        const Token& at = Peek();
+        p->line = at.line;
+        p->column = at.column;
+        const std::size_t from = m_pos;
+        if (Check(Tok::Ident) && !(at.text == "true" || at.text == "false")) {
+            const std::string w = m_toks[m_pos++].text;
+            if (w == "_") p->k = Pat::K::Any;
+            else if (w == "None" && !Check(Tok::LParen)) p->k = Pat::K::None;
+            else if (w == "Has" && Check(Tok::LParen)) {
+                if (inner) throw ScriptError("parse error: a `Has(..)` inside a pattern is not in script files yet", at.line, at.column);
+                ++m_pos;
+                p->k = Pat::K::Has;
+                p->sub = ParsePattern(true);
+                Expect(Tok::RParen, "')'");
+            } else if (Check(Tok::LParen)) {
+                throw ScriptError("parse error: `" + w + "(..)` takes apart an enum case with values, which script files do "
+                                  "not have yet (run it with `okayscript run`)", at.line, at.column);
+            } else if (auto it = m_enumValues.find(w); it != m_enumValues.end()) {
+                p->k = Pat::K::Case;
+                p->name = w;
+                p->lo = std::make_unique<NumberExpr>(it->second);
+            } else if (w.find('.') == std::string::npos && EnumCaseNamed(w, p->name)) {
+                p->k = Pat::K::Case;
+                p->lo = std::make_unique<NumberExpr>(m_enumValues[p->name]);
+            } else if (w.find('.') != std::string::npos) {
+                throw ScriptError("error OS2052: `" + w + "` is not a case of an enum of this file", at.line, at.column);
+            } else {
+                p->k = Pat::K::Bind;
+                p->name = w;
+            }
+        } else {
+            const bool saved = m_rangeHead;
+            m_rangeHead = true;
+            struct Restore { bool& b; bool v; ~Restore() { b = v; } } restore{m_rangeHead, saved};
+            p->k = Pat::K::Literal;
+            p->lo = ParseUnary();
+            if (IsRangeAhead()) {
+                m_pos += 2;
+                p->k = Pat::K::Range;
+                p->inclusive = Match(Tok::Assign);
+                p->hi = ParseUnary();
+            }
+        }
+        for (std::size_t i = from; i < m_pos; ++i) {   // the pattern as written: its tokens' kinds and texts
+            p->key += std::to_string((int)m_toks[i].type) + ":" + m_toks[i].text + " ";
+        }
+        return p;
+    }
+    /// The bare case name `w` of an enum of this file (the first enum that has it): `qualified` is `Enum.w`.
+    bool EnumCaseNamed(const std::string& w, std::string& qualified) const {
+        for (const std::string& en : m_enums)
+            if (m_enumValues.count(en + "." + w)) { qualified = en + "." + w; return true; }
+        return false;
+    }
+    /// The test of pattern p against the value `subject()` gives (null: always true); its names become hidden locals
+    /// (declared through `declare`, set in the test) and are renamed in `renames`.
+    using Subject = std::function<ExprPtr()>;
+    using Declare = std::function<void(const std::string&)>;
+    ExprPtr PatternTest(const Pat& p, const Subject& subject, const Declare& declare, int line) {
+        switch (p.k) {
+            case Pat::K::Any: return nullptr;
+            case Pat::K::Bind: {
+                const std::string h = HiddenName(p.name);
+                declare(h);
+                m_renames.push_back({p.name, h});
+                return BindOf(h, subject(), line);
+            }
+            case Pat::K::Literal:
+                return std::make_unique<BinaryExpr>(Tok::Eq, subject(), CloneLiteral(*p.lo));
+            case Pat::K::Case:
+                return std::make_unique<BinaryExpr>(Tok::Eq, subject(), CloneLiteral(*p.lo));
+            case Pat::K::Range:
+                return AndOf(std::make_unique<BinaryExpr>(Tok::Ge, subject(), CloneLiteral(*p.lo)),
+                             std::make_unique<BinaryExpr>(p.inclusive ? Tok::Le : Tok::Lt, subject(), CloneLiteral(*p.hi)));
+            case Pat::K::None: return IsOf(subject(), "None");
+            case Pat::K::Has: {
+                Subject item = [&]() { return CallOf("__item", line, subject()); };
+                return AndOf(IsOf(subject(), "Has"), PatternTest(*p.sub, item, declare, line));
+            }
+        }
+        return nullptr;
+    }
+    /// A literal pattern's value again (a number, text, a char, a bool, or `-` before a number).
+    static ExprPtr CloneLiteral(const Expr& e) {
+        if (auto* n = dynamic_cast<const NumberExpr*>(&e)) return std::make_unique<NumberExpr>(*n);
+        if (auto* s = dynamic_cast<const StringExpr*>(&e)) return std::make_unique<StringExpr>(*s);
+        if (auto* b = dynamic_cast<const BoolExpr*>(&e)) return std::make_unique<BoolExpr>(b->v);
+        if (auto* u = dynamic_cast<const UnaryExpr*>(&e); u && u->op == Tok::Minus && u->e)
+            return std::make_unique<UnaryExpr>(Tok::Minus, CloneLiteral(*u->e));
+        throw ScriptError("error OS2052: a pattern's value is a literal (a number, a char, text or true/false)", e.line, 0);
+    }
+    static bool Irrefutable(const Pat& p) { return p.k == Pat::K::Any || p.k == Pat::K::Bind; }
+
+    /// `match (x) {` at m_pos: the word, then '(' .. ')' and '{' on the line of the ')'.
+    bool MatchAhead() const {
+        if (!Check(Tok::Ident) || Peek().text != "match" || m_toks[m_pos + 1].type != Tok::LParen) return false;
+        int depth = 0;
+        for (std::size_t i = m_pos + 1; m_toks[i].type != Tok::End; ++i) {
+            if (m_toks[i].type == Tok::LParen) ++depth;
+            else if (m_toks[i].type == Tok::RParen && --depth == 0)
+                return m_toks[i + 1].type == Tok::LBrace && m_toks[i + 1].line == m_toks[i].line;
+        }
+        return false;
+    }
+    /// An arm that is not a `{ }` block ends at a line break, a ',' or a ';' (natively the same): a ';' is put where
+    /// the next line starts, so `0 => "zero"` then `-1 => ..` on the next line is not read as "zero" - 1.
+    void EndArmAtLineBreak() {
+        if (Check(Tok::LBrace)) return;
+        const int line = Peek().line;
+        int depth = 0;
+        for (std::size_t i = m_pos; m_toks[i].type != Tok::End; ++i) {
+            const Tok t = m_toks[i].type;
+            if (depth == 0 && i > m_pos && m_toks[i].line != line && m_toks[i - 1].line != m_toks[i].line) {
+                if (t == Tok::RBrace || t == Tok::Comma || t == Tok::Semicolon) return;
+                Token semi = m_toks[i];
+                semi.type = Tok::Semicolon;
+                semi.text.clear();
+                m_toks.insert(m_toks.begin() + (std::ptrdiff_t)i, semi);
+                return;
+            }
+            if (t == Tok::LParen || t == Tok::LBracket || t == Tok::LBrace) ++depth;
+            else if (t == Tok::RParen || t == Tok::RBracket || t == Tok::RBrace) {
+                if (depth == 0) return;   // the match's own '}'
+                --depth;
+            }
+        }
+    }
+    struct Arm { std::unique_ptr<Pat> pat; bool guarded = false; StmtList body; ExprPtr value; };
+    /// The arms of a `match` (m_pos after its '{'), to its '}'. `value`: each arm gives a value, else a statement.
+    /// `declare` makes a hidden local for a pattern's name; each arm's test is in `tests` (null: always true).
+    std::vector<Arm> ParseArms(const Token& at, bool value, const Subject& subject, const Declare& declare,
+                               std::vector<ExprPtr>& tests) {
+        std::vector<Arm> arms;
+        bool all = false;
+        std::set<std::string> literals, covered;   // literal arms; cases (and None, Has) an arm without `if` takes
+        auto never = [](const Pat& p, const std::string& why) {
+            throw ScriptError("error OS2051: this arm is never reached: " + why, p.line, p.column);
+        };
+        while (!Check(Tok::RBrace) && !Check(Tok::End)) {
+            if (Match(Tok::Comma) || Match(Tok::Semicolon)) continue;
+            Arm arm;
+            arm.pat = ParsePattern();
+            const Pat& p = *arm.pat;
+            if (all) never(p, "an arm above already takes every value");
+            if ((p.k == Pat::K::Literal || p.k == Pat::K::Range) && !literals.insert(p.key).second)
+                never(p, "an arm above has the same value");
+            const std::string caseKey = p.k == Pat::K::Case ? p.name : p.k == Pat::K::None ? "None"
+                                      : p.k == Pat::K::Has && Irrefutable(*p.sub) ? "Has" : "";
+            if (!caseKey.empty() && covered.count(caseKey)) never(p, "an arm above already takes every " + caseKey);
+            const std::size_t renamesAt = m_renames.size();
+            ExprPtr test = PatternTest(p, subject, declare, p.line);
+            ExprPtr guard;
+            if (Check(Tok::If)) {
+                ++m_pos;
+                guard = ParseExpression();
+                arm.guarded = true;
+            }
+            Expect(Tok::Arrow, "'=>' after the pattern");
+            EndArmAtLineBreak();
+            if (value) arm.value = ParseExpression();
+            else arm.body = ParseBlockOrStmt();
+            m_renames.resize(renamesAt);
+            Match(Tok::Comma);
+            Match(Tok::Semicolon);
+            if (!arm.guarded) {
+                if (Irrefutable(p)) all = true;
+                if (!caseKey.empty()) covered.insert(caseKey);
+            }
+            tests.push_back(AndOf(std::move(test), std::move(guard)));
+            arms.push_back(std::move(arm));
+        }
+        Expect(Tok::RBrace, "'}'");
+        if (!all) {
+            const std::string missing = Uncovered(arms);
+            if (!missing.empty()) throw ScriptError("error OS2050: this `match` does not cover " + missing, at.line, at.column);
+        }
+        return arms;
+    }
+    /// What the arms (none of them taking every value) leave out, from their patterns alone: "" when they cover the
+    /// value (true and false; None and Has(_); every case of an enum).
+    std::string Uncovered(const std::vector<Arm>& arms) const {
+        bool sawTrue = false, sawFalse = false, sawNone = false, sawHas = false, optional = false;
+        std::set<std::string> cases;
+        std::string en;
+        for (const Arm& a : arms) {
+            const bool guarded = a.guarded;
+            const Pat& p = *a.pat;
+            if (p.k == Pat::K::None || p.k == Pat::K::Has) optional = true;
+            if (guarded) continue;
+            if (p.k == Pat::K::None) sawNone = true;
+            if (p.k == Pat::K::Has && Irrefutable(*p.sub)) sawHas = true;
+            if (p.k == Pat::K::Literal)
+                if (auto* b = dynamic_cast<const BoolExpr*>(p.lo.get())) (b->v ? sawTrue : sawFalse) = true;
+            if (p.k == Pat::K::Case) {
+                cases.insert(p.name);
+                if (en.empty()) en = p.name.substr(0, p.name.find('.'));
+            }
+        }
+        if (optional) return sawNone && sawHas ? "" : sawNone ? "Has(..)" : "None";
+        if (sawTrue || sawFalse) return sawTrue && sawFalse ? "" : sawTrue ? "false" : "true";
+        if (!en.empty()) {
+            std::string missing;
+            std::vector<std::pair<double, std::string>> all;
+            for (const auto& kv : m_enumValues)
+                if (kv.first.rfind(en + ".", 0) == 0) all.push_back({kv.second, kv.first});
+            std::sort(all.begin(), all.end());
+            for (const auto& c : all)
+                if (!cases.count(c.second)) missing += (missing.empty() ? "" : ", ") + c.second;
+            return missing;
+        }
+        return "every other value (add `_ =>`)";
+    }
+    /// `match (x) { arms }` as a statement: `var $m = x`, then `if (test) { body } else if ..`; when no arm takes
+    /// every value, a last `else` stops with an error (natively impossible: the arms cover the value's type).
+    StmtPtr ParseMatchStatement() {
+        const Token at = Peek();
+        m_pos += 2;   // match (
+        auto subjectExpr = ParseExpression();
+        Expect(Tok::RParen, "')'");
+        Expect(Tok::LBrace, "'{'");
+        auto out = std::make_unique<MultiStmt>();
+        out->line = at.line;
+        out->column = at.column;
+        const std::string m = HiddenName("$match");
+        auto decl = std::make_unique<VarDeclStmt>(m, std::move(subjectExpr));
+        decl->line = at.line;
+        out->list.push_back(std::move(decl));
+        auto subject = [&]() { return VarOf(m, at.line); };
+        auto declare = [&](const std::string& h) {
+            auto d = std::make_unique<VarDeclStmt>(h, nullptr);
+            d->line = at.line;
+            out->list.push_back(std::move(d));
+        };
+        std::vector<ExprPtr> tests;
+        std::vector<Arm> arms = ParseArms(at, false, subject, declare, tests);
+        StmtList chain;
+        if (arms.empty() || tests.back()) {
+            auto none = std::make_unique<ExprStmt>(CallOf("__no_arm", at.line));
+            none->line = at.line;
+            chain.push_back(std::move(none));
+        }
+        for (std::size_t i = arms.size(); i-- > 0;) {
+            const int line = arms[i].pat->line;
+            if (!tests[i]) {   // takes every value: the arms below it are never reached (refused above)
+                auto b = std::make_unique<BlockStmt>();
+                b->line = line;
+                b->body = std::move(arms[i].body);
+                chain.clear();
+                chain.push_back(std::move(b));
+                continue;
+            }
+            auto st = std::make_unique<IfStmt>();
+            st->line = line;
+            st->cond = std::move(tests[i]);
+            st->thenB = std::move(arms[i].body);
+            st->elseB = std::move(chain);
+            chain.clear();
+            chain.push_back(std::move(st));
+        }
+        for (auto& s : chain) out->list.push_back(std::move(s));
+        return out;
+    }
+    /// `match (x) { pattern => value .. }` as a value: `(__bound($m = x) && test) ? value : test ? value : ..`, its
+    /// hidden locals declared before the statement it is in.
+    ExprPtr ParseMatchValue() {
+        const Token at = Peek();
+        m_pos += 2;   // match (
+        auto subjectExpr = ParseExpression();
+        Expect(Tok::RParen, "')'");
+        Expect(Tok::LBrace, "'{'");
+        const std::string m = HiddenName("$match");
+        Hoist(m, at.line);
+        auto subject = [&]() { return VarOf(m, at.line); };
+        auto declare = [&](const std::string& h) { Hoist(h, at.line); };
+        std::vector<ExprPtr> tests;
+        std::vector<Arm> arms = ParseArms(at, true, subject, declare, tests);
+        ExprPtr chain = CallOf("__no_arm", at.line);
+        for (std::size_t i = arms.size(); i-- > 0;) {
+            if (!tests[i]) { chain = std::move(arms[i].value); continue; }
+            auto t = std::make_unique<TernaryExpr>(std::move(tests[i]), std::move(arms[i].value), std::move(chain));
+            t->line = arms[i].pat->line;
+            chain = std::move(t);
+        }
+        // the value is worked out first, where the `match` stands
+        ExprPtr set = BindOf(m, std::move(subjectExpr), at.line);
+        if (auto* t = dynamic_cast<TernaryExpr*>(chain.get())) t->cond = AndOf(std::move(set), std::move(t->cond));
+        else chain = std::make_unique<TernaryExpr>(std::move(set), std::move(chain), CallOf("__no_arm", at.line));
+        chain->line = at.line;
+        return chain;
+    }
+    /// `x is Has(p)` (m_pos at the '('): `__bound($is = x) && $is is Has && <p's test of the item>`. A name in p is a
+    /// hidden local, seen by the rest of the condition and what it guards (m_binds: only an `if` or `while` condition
+    /// may have one, OS2104).
+    ExprPtr IsHasPattern(ExprPtr subjectExpr, const Token& isTok) {
+        ++m_pos;   // (
+        auto sub = ParsePattern(true);
+        Expect(Tok::RParen, "')'");
+        if (sub->k == Pat::K::Any) return IsOf(std::move(subjectExpr), "Has");
+        const std::string t = HiddenName("$is");
+        Hoist(t, isTok.line);
+        auto subject = [&]() { return CallOf("__item", isTok.line, VarOf(t, isTok.line)); };
+        auto declare = [&](const std::string& h) { Hoist(h, isTok.line); };
+        ExprPtr test = AndOf(BindOf(t, std::move(subjectExpr), isTok.line), IsOf(VarOf(t, isTok.line), "Has"));
+        test = AndOf(std::move(test), PatternTest(*sub, subject, declare, isTok.line));
+        test->line = isTok.line;
+        if (sub->k == Pat::K::Bind) m_binds.push_back({test.get(), isTok.line, isTok.column});
+        return test;
+    }
     ExprPtr ParsePrimary() {
         if (Match(Tok::Number)) {
             // The shared lexer read the number (decimal, exponent, hex, binary) and refused a malformed one. `0..3` is
@@ -2210,11 +2710,32 @@ private:
             Expect(Tok::RBracket, "']'");
             return arr;
         }
+        if (MatchAhead()) return ParseMatchValue();   // `match (x) { p => value }` (design note 138)
         if (Check(Tok::Ident)) {
             const int nameLine = Peek().line, nameCol = Peek().column;
-            std::string name = m_toks[m_pos++].text;
+            std::string name = Renamed(m_toks[m_pos++].text);   // a pattern's name: its hidden local (note 138)
             // C#-style `new Vector3(...)`, `new List<int>()`, `new int[] { 1, 2 }`.
             if (name == "new") return ParseNew();
+            if (name == "None" && !Check(Tok::LParen)) return CallOf("__none", nameLine);   // a `T?` with nothing
+            // `Optional<long>.None`, `Optional<long>.Has(x)`: the cases of okay.core's Optional<T>, as natively
+            if (name == "Optional" && Check(Tok::Lt)) {
+                const std::size_t after = SkipTypeSuffix(m_pos);
+                if (after != m_pos && m_toks[after].type == Tok::Dot && m_toks[after + 1].type == Tok::Ident &&
+                    (m_toks[after + 1].text == "None" || m_toks[after + 1].text == "Has")) {
+                    CheckTypeWords(m_pos, after);
+                    std::string word;
+                    const int n = BuiltinTypeAt(m_pos + 1, word);
+                    const bool one = n && m_pos + 1 + (std::size_t)n + 1 == after;   // Optional<long>: its kind is kept
+                    const unsigned char kind = one ? (unsigned char)(TypeKind(word) & 0x0F) : (unsigned char)KAny;
+                    const bool has = m_toks[after + 1].text == "Has";
+                    m_pos = after + 2;
+                    if (!has) return CallOf("__none", nameLine);
+                    Expect(Tok::LParen, "'('");
+                    ExprPtr item = ParseExpression();
+                    Expect(Tok::RParen, "')'");
+                    return TypedItemsInit(std::move(item), {(unsigned char)(kOptionalItems | kind), false});
+                }
+            }
             // `List<int>()`, `Map<string, int>()`: a new empty list or map without `new`, as natively (design note 126)
             if ((name == "List" || name == "Map") && Check(Tok::Lt)) {
                 const std::size_t after = SkipTypeSuffix(m_pos);
@@ -2295,6 +2816,13 @@ private:
     int m_nesting = 0;                                      // ParseUnary recursion depth
     int m_fnKind = 0;          // the body being read: 0 the top level, 1 a function or lambda, 2 an async function
     bool m_asyncNext = false;  // the next ParseParamsAndBody reads an async function's body
+    // ---- `T?` and `match` (design note 138) ----
+    unsigned char m_resultOptional = 0;   // the body being read gives a `T?`: its byte (kOptionalItems | kind), else 0
+    unsigned char m_nextResult = 0;       // ParseResultType's `T?` byte for the body ParseParamsAndBody reads next
+    std::vector<StmtPtr> m_hoists;        // declarations the statement being read needs first (ParseStatement)
+    std::vector<std::pair<std::string, std::string>> m_renames;   // a pattern's name -> its hidden local, innermost last
+    int m_hidden = 0;                     // hidden locals made for patterns and `match`
+    std::vector<PendingBind> m_binds;     // `x is Has(v)` names not yet taken by an `if` or `while` condition
     // design note 135: the list or map item type each variable was declared with (`List<int> xs = ..`, `var xs =
     // List<int>()`), innermost function last, so `xs = value` later converts and checks the new value too. A name
     // declared without one is kept with {KAny, false} to hide an outer one.

@@ -1,0 +1,4 @@
+// A pattern that names a value may stand only in an `if` or `while` condition (OS2104, design note 138).
+long? x = 5
+var b = x is Has(v)
+print(b)

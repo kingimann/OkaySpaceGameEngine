@@ -11380,3 +11380,51 @@ unchanged.
 **Written from, and IP.** Written from our native compiler's rules (`ModuleParser.cpp` BitAssign and AtLoopName,
 `Check.cpp` NameLoop, their OS2260 messages) and the VM's parser and compiler, in our own words. **Possible IP
 conflicts:** none found.
+
+## 138. One syntax for native and VM: `T?` declarations, `is Has(v)` and `match` in the script VM (2026-12-10)
+
+Unification step 8 (`LANGUAGE_COMPLETENESS.md` S-64, S-65, S-98, U-14): design note 135 gave the VM's `Find` a `T?`;
+the rest of the native optional forms and `match` (round E1) now read and run the same in `okayscript script`.
+
+- **`T?` types.** The VM parser reads `long? x`, `P? best`, `unsigned int? n` (a '?' touching the type, a name or `{`
+  after it on its line, so `a ? b : c` stays a choice; `SkipTypeSuffix`, `OptionalKindAhead`). Its byte is
+  `kOptionalItems` (0x80) plus the kind of T (Environment.hpp), in the place a `List<T>`'s item byte goes, so
+  `detail::TypedCollection` makes the value a `T?` wherever that byte is already used: a parameter, a lambda parameter,
+  a field. A declaration and a later assignment of the variable wrap the value in `__optional(value, kind)` (as
+  `__typed_items` for lists, design note 135); a function written `-> T?` wraps each `return`. `OptionalValue`
+  (Support.hpp) keeps a `T?` (its item converted), makes the VM's nothing None, and makes anything else `Has(it)`,
+  converted to T (text where a `long?` is wanted is an error at that line, natively OS2002). `None` alone is
+  `__none()`, `Optional<long>.None` and `Optional<long>.Has(x)` are read too, and `var z = None` is OS2053 as
+  natively. A `long? x` with no value starts as None (natively OS2007 when read before it is set).
+- **`x is Has(v)`** (also `Has(3)`, `Has(_)`): `__bound($is = x) && $is is Has && __bound(v$n = __item($is))`, with the
+  hidden locals declared before the statement (`ParseStatement` puts `m_hoists` there). The name is renamed to its
+  hidden local (`m_renames`) for the rest of the condition and the guarded body only, so after the `if` it is an unknown
+  name and an outer variable of that name is not changed. It is refused (OS2104, the native message) outside an `if`
+  or `while` condition or joined other than with `&&` (`TakeBinds`).
+- **`match`** as a statement and as a value, with the native arms: `_`, a name, a literal, a range (`0..10`,
+  `'a'..='z'`), `None`, `Has(p)`, an enum's case (`Red`, `Color.Red`), `if` guards; an arm ends at a line break, `,`
+  or `;`. A statement is `var $match = x` and an `if`/`else if` chain; a value is a `?:` chain whose first test sets
+  the hidden local. While parsing, from the patterns alone, as the native checker: OS2050 when the arms do not cover
+  the value (no `_` or name; true and false; None and `Has(_)`; every case of the enum), OS2051 for an arm after one
+  that takes every value, a literal twice or a case taken twice. A case with values (`Rect(w, h)`) is refused: script
+  files have no enums with values (S-96).
+- No new instruction: the lowering uses the VM's nodes and five builtins (`__optional`, `__none`, `__item`,
+  `__bound`, and `__no_arm` for a value no arm takes, which natively cannot happen). They are registered once, by
+  `detail::InstallSyntaxBuiltins` (Support.hpp), for the standalone interpreter and the engine (`OkayScriptVM_Alias.cpp`
+  calls it instead of its own four lines). Bytecode format 1.5: a parameter's or field's item byte may be a `T?` byte.
+- **The engine's rules:** `__optional` gives the value as it is and `__none()` is null; `is None` is the engine's null
+  and `is Has` anything else, so a `match` on None and `Has(x)` runs there too.
+- **Still different:** the VM finds a wrong type (a `T?` given where a `long` is wanted) while running; a pattern's name
+  can be assigned in the VM (natively OS2006).
+
+**Tests.** `tests/both/agree/optional_declarations`, `optional_is_has`, `match_values`; `tests/both/refuse/
+match_not_covered_none`, `match_not_covered_number`, `match_not_covered_case`, `match_arm_after_wildcard`,
+`match_same_literal`, `is_has_outside_condition`, `is_has_with_or`, `is_has_name_after_if`, `none_alone`,
+`optional_as_number`, `optional_wrong_item`, `optional_param_wrong_item`; `tests/both/panic/match_bound_overflow`;
+`okayscript/tests/test_bytecode.cpp` "a `T?` parameter's and field's byte survive a bytecode file". `run_both.sh`: 462
+passed, 0 failed; the VM's own tests pass (parser 107, interpreter 105, errors 133, classes 42, vm 571, bytecode 149,
+fuzz 232 checks). Not run: the engine's VM build and Windows.
+
+**Written from, and IP.** Written from our native compiler's rules (`Check.cpp` MatchCore, IsPattern, NoneValue and
+their OS2050, OS2051, OS2053, OS2104 messages; the wiki's Data Types and Variables and Functions and Control Flow
+pages) and the VM's parser, in our own words. **Possible IP conflicts:** none found.

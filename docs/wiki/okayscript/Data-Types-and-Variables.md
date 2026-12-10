@@ -572,7 +572,9 @@ not found
 ### Shorter optionals
 
 Status: **Implemented** in the native compiler (linux-x64, linux-arm64, windows-x64), expressiveness round E1
-(2026-12-05). The script VM does not have these forms.
+(2026-12-05), and in the script VM (`okayscript script`) since 2026-12-10: `T?` variables, parameters, fields and
+results, `None`, `Optional<T>.None` and `.Has(x)`, `??`, `?.`, `is None` and `is Has(v)`, and `match` (design note 138).
+The VM finds a `T?` used where its item is wanted while running; the engine's game scripts read `None` as `null`.
 
 - A `T` where a `T?` is wanted becomes `Has(it)`: `return i`, `T? x = v`, an argument, a field. A value that needs
   cleanup moves in, as it would into `Optional<T>.Has(v)`.
@@ -628,6 +630,33 @@ function main() {
 3
 12
 -1
+true
+```
+
+The same forms in a script file, run by the script VM:
+
+```okayscript vm
+function Half(long n) -> long? {
+    if (n % 2 == 0) {
+        return n / 2
+    }
+    return None
+}
+
+long? best = Half(10)
+print(best)
+print(Half(3) ?? -1)
+if (best is Has(b) && b > 2) {
+    print(b)
+}
+best = None
+print(best is None)
+```
+
+```output
+Has(5)
+-1
+5
 true
 ```
 

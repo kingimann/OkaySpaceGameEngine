@@ -150,7 +150,7 @@ All numbers little-endian. A fixed 32-byte header, then tagged sections (4-lette
 | Bytes | Field |
 |---|---|
 | 0-7 | magic `89 4F 4B 42 43 0D 0A 1A` (`\x89OKBC\r\n\x1A`: not text, and a text-mode copy damages it visibly) |
-| 8-9, 10-11 | format version major, minor (now 1.4; 1.4, 2026-12-10: `place_guard`; 1.3, 2026-12-10: `copy_value` and a class's struct byte; 1.2, 2026-12-10: `range_start`; 1.1, 2026-12-08: value kind 2, `push_real`, `push_int`'s type, the exact number kinds 5-15 of declarations, parameters, results and fields): another major is refused; a newer minor loads if it has no section this reader must know |
+| 8-9, 10-11 | format version major, minor (now 1.5; 1.5, 2026-12-10: a `T?` parameter's or field's item byte, 0x80 plus the kind of T (design note 138); 1.4, 2026-12-10: `place_guard`; 1.3, 2026-12-10: `copy_value` and a class's struct byte; 1.2, 2026-12-10: `range_start`; 1.1, 2026-12-08: value kind 2, `push_real`, `push_int`'s type, the exact number kinds 5-15 of declarations, parameters, results and fields): another major is refused; a newer minor loads if it has no section this reader must know |
 | 12-13 | language version (now 3; 2026-11-30: `line` carries the column, the tokens `~ << >> is` in `binary` / `unary`; 2026-12-05: a member's visibility byte is 0 private, 1 public or 2 internal, and `new` names its arguments with a name list in `c`): another is refused ("compile the script again from its source") |
 | 14 | value kind: 0 = the same on any value type, 1 = has 64-bit whole numbers (`123L`; the engine runs them as floats, as it runs the source), 2 = compiled for the typed number model (`okayscript --compile`; Limits::nativeNumbers) |
 | 15 | reserved, 0 |

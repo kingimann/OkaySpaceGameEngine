@@ -216,6 +216,8 @@ public:
         std::uint32_t oitGlass = 0;            ///< round 14: of them, glass with transmission (the sums after the frame copy)
         std::uint32_t oitParticleBatches = 0;  ///< round 14: alpha-blended particle systems drawn into the sums
         bool waterSplit = false;               ///< round 15: see-through things split at the water's level (ScreenSettings::waterSplit)
+        std::uint32_t waterSplitWaters = 0;    ///< round 16: the waters the split used (at most 4)
+        std::uint32_t waterSplitPanes = 0;     ///< round 16: alpha-blended items drawn split without "See-through in any order"
         std::uint32_t hairDraws = 0;           ///< round 13: colour-pass draws with the Hair shader
         bool cloudMotion = false;              ///< round 13: the clouds' own motion drawn into the motion picture
         std::uint32_t screenPasses = 0;        ///< the motion / surface passes, SSR, TAA and the volumetric fog's passes
@@ -451,7 +453,8 @@ public:
         /// Round 15: in a frame with water, the see-through items, glass and particles are split at the water's level: the
         /// far side of it is mixed and composited before the water's frame copy (so the water refracts it), the near side
         /// after the water (so it shows in front of it). No player switch: part of "See-through in any order" being right
-        /// (particles are split also when that switch is off); off only for comparisons (round 14's order).
+        /// (particles are split also when that switch is off); off only for comparisons (round 14's order). Round 16: by up
+        /// to four waters at once, and with that switch off the alpha-blended items are split too (drawn sorted, each side).
         bool waterSplit = true;
         /// Round 13: the clouds' own motion (their drift) written into the motion picture over the sky's, so TAA and motion
         /// blur follow them. No player switch: part of TAA being right; off only for comparisons.

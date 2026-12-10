@@ -216,9 +216,12 @@ struct ParticleFrameLight {
     /// added-light systems only (after the composite: adding light does not depend on the order). 2 and 3 draw what the
     /// call before them gathered.
     int oit = 0;
-    /// Round 15: only the part of each puff on one side of the water's level (lit.okayshader's u_refract.w: 0 all; else
-    /// |value| - 10000 the level, > 0 the part below it, < 0 the part above).
+    /// Round 15: only the part of each puff on one side of the waters (lit.okayshader's u_refract.w: 0 all; > 0 the part
+    /// behind a water seen from the eye, < 0 the rest; round 16: the waters in `waterCut`).
     float waterSide = 0.0f;
+    /// Round 16: the waters of the split (lit's u_waterCut: four times (centre x, z, level, used), (x axis x, z, half sizes));
+    /// null: none.
+    const float* waterCut = nullptr;
     /// Round 16: the lamps' shadow tiles on the particles (lit's): per light of the 16 its (first tile, strength, bias,
     /// texel size at 1 m) (null: none), the first 16 tiles' world -> tile matrices, the atlas (on, texels per tile, rows from
     /// the bottom, tiles a side) and its depth picture.

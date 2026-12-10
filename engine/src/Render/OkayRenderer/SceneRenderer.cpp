@@ -4028,12 +4028,18 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     m_waterItems.clear();
     m_oitItems.clear();
     m_oitGlass.clear();
+    // Round 16 (d): without "See-through in any order", in a frame with water the alpha-blended items are kept (in their
+    // back-to-front order) and drawn split by the waters: the far side in the colour pass, the near side over the water.
+    std::vector<std::size_t> lateBlend;
+    bool splitPanes = false;
     // A Water component's surface: drawn with lit WATER after the frame copy (Water.hpp), when that program was built.
     auto waterOf = [&](const visibility::Item& it) -> const Water* {
         if (!WaterSurfaces() || !m_waterProg.Valid() || !it.go || it.batched || !it.mr || it.mr->shader == MeshRenderer::Shader::Custom) return nullptr;
         const Water* wt = it.go->GetComponent<Water>();
         return (wt && wt->enabled) ? wt : nullptr;
     };
+    if (!oitReady && m_screenSettings.waterSplit && !m_bakingProbe)
+        for (const visibility::Item& it : items) if (waterOf(it)) { splitPanes = true; break; }
     // Whether an item may share an instanced draw: a static mesh (not deformed, not skinned), opaque, the Standard
     // material without per-slot pictures, and no ground contact shadow drawn after it.
     auto instanceable = [&](const visibility::Item& it, const MeshEntry** entry) -> bool {
@@ -4064,6 +4070,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     bool waterNormalPass = false;
     int oitPass = 0;   // round 13: 1 the see-through items' weighted sums, 2 what they let through (oit.okayshader)
     float oitCut = 0.0f;   // round 15: the side of the water's level the sums drawn now take (u_refract.w; 0 both)
+    float paneCut = 0.0f;  // round 16: the side of the waters a sorted alpha-blended item drawn now takes (no sums)
     auto drawItem = [&](const visibility::Item& it, std::uint16_t colorView) {
         GameObject* go = it.go;
         MeshRenderer* mr = it.mr;
@@ -4090,8 +4097,8 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         setFrameUniforms();
         Uniform("u_object", model.m);
         setMaterial(mat);
-        if (oitPass) {   // (round 14: glass in the sums reads the frame copy, m_refractBound)
-            const float rf[4] = {m_refractBound ? 1.0f : 0.0f, (float)oitPass, caps.originBottomLeft ? 0.0f : 1.0f, oitCut};
+        if (oitPass || paneCut != 0.0f) {   // (round 14: glass in the sums reads the frame copy, m_refractBound)
+            const float rf[4] = {m_refractBound ? 1.0f : 0.0f, (float)oitPass, caps.originBottomLeft ? 0.0f : 1.0f, oitPass ? oitCut : paneCut};
             Uniform("u_refract", rf);
         }
         if (water) SetWaterUniforms(it);
@@ -4243,6 +4250,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         if (waterOf(it)) { m_waterItems.push_back(i - 1); continue; }        // after the copy of the frame (below)
         if (transmissive(it)) { (oitReady ? m_oitGlass : m_transItems).push_back(i - 1); continue; }   // after the frame copy
         if (oitReady && it.mr && it.mr->Blended()) { m_oitItems.push_back(i - 1); continue; }   // round 13: after the meshes
+        if (splitPanes && it.mr && it.mr->Blended()) { lateBlend.push_back(i - 1); continue; }  // round 16: split by the waters
         drawItem(it, kColorView);
     }
     // ---- round 13: the alpha-blended items mixed in any order (weighted blended OIT, oit.okayshader): their sums against
@@ -4261,28 +4269,57 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
             m_oitGlass.clear();
         }
     }
-    // Round 15 (a): in a frame with water, the see-through things are split at the water's level (lit's u_refract.w,
-    // particles' u_pLights.z): the far side of it from the camera first (mixed, composited, then in the copy the water
-    // refracts), the near side after the water (over it). The level is that of the water the camera is over (or under),
-    // else the nearest visible one's; one level a frame.
-    float waterCutFar = 0.0f;   // the far side's code (0: no split)
+    // Round 15 (a): in a frame with water, the see-through things are split by the water (lit's u_refract.w, particles'
+    // u_pLights.z): the far side of it from the camera first (mixed, composited, then in the copy the water refracts), the
+    // near side after the water (over it). Round 16 (d): by up to four waters at once (u_waterCut: each a square at its
+    // level; a point is on the far side when the line from the eye to it crosses one of them), the ones the camera is over
+    // or under first, then the nearest.
+    float waterCutFar = 0.0f;   // the far side's code (0: no split; 1 the far side, -1 the near side)
+    float waterCutU[32] = {};
     if (m_screenSettings.waterSplit && !m_waterItems.empty() && !m_bakingProbe) {
-        const Water* pick = nullptr;
-        float best = 1e30f;
+        std::vector<std::pair<float, const Water*>> near;
         for (std::size_t idx : m_waterItems) {
             const Water* wt = waterOf(items[idx]);
-            if (!wt || !wt->transform) continue;
+            if (!wt || !wt->transform || !(wt->size > 0.0f)) continue;
+            bool seen = false;
+            for (const auto& q : near) seen = seen || q.second == wt;
+            if (seen) continue;
             Water::Surface su;
-            if (wt->SurfaceAt(eye, su, 0.0f)) { pick = wt; break; }
             const Vec3 p = wt->transform->Position();
-            const float d = (p.x - eye.x) * (p.x - eye.x) + (p.z - eye.z) * (p.z - eye.z);
-            if (d < best) { best = d; pick = wt; }
+            const float d = wt->SurfaceAt(eye, su, 0.0f) ? -1.0f : (p.x - eye.x) * (p.x - eye.x) + (p.z - eye.z) * (p.z - eye.z);
+            near.push_back({d, wt});
         }
-        if (pick) {
-            const float level = std::min(std::max(pick->transform->Position().y, -9000.0f), 9000.0f);
-            waterCutFar = eye.y >= level ? level + 10000.0f : -(level + 10000.0f);   // above it: keep what is below
+        std::stable_sort(near.begin(), near.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+        int n = 0;
+        for (const auto& q : near) {
+            if (n == 4) break;
+            const Transform* t = q.second->transform;
+            const Vec3 p = t->Position();
+            const Vec3 sc = t->LossyScale();
+            Vec3 ax = t->TransformDirection(Vec3{1.0f, 0.0f, 0.0f});
+            const float al = std::sqrt(ax.x * ax.x + ax.z * ax.z);
+            ax = al > 1e-6f ? Vec3{ax.x / al, 0.0f, ax.z / al} : Vec3{1.0f, 0.0f, 0.0f};
+            float* u = &waterCutU[n * 8];
+            u[0] = p.x; u[1] = p.z; u[2] = std::min(std::max(p.y, -9000.0f), 9000.0f); u[3] = 1.0f;
+            u[4] = ax.x; u[5] = ax.z; u[6] = q.second->size * 0.5f * std::fabs(sc.x); u[7] = q.second->size * 0.5f * std::fabs(sc.z);
+            ++n;
+        }
+        if (n > 0) {
+            waterCutFar = 1.0f;
             m_stats.waterSplit = true;
+            m_stats.waterSplitWaters = (std::uint32_t)n;
+            Uniform("u_waterCut", waterCutU, 8);
         }
+    }
+    // Round 16 (d): the alpha-blended items kept aside (no sums): their far side now, in the colour pass, in their order.
+    if (!lateBlend.empty()) {
+        paneCut = waterCutFar;
+        for (std::size_t idx : lateBlend) drawItem(items[idx], kColorView);
+        paneCut = 0.0f;
+        const float noCut[4] = {0.0f, 0.0f, caps.originBottomLeft ? 0.0f : 1.0f, 0.0f};
+        Uniform("u_refract", noCut);
+        if (waterCutFar == 0.0f) lateBlend.clear();   // (no water to split by after all: drawn whole)
+        else m_stats.waterSplitPanes = (std::uint32_t)lateBlend.size();
     }
     // The sums (views accumV, revealV) of the items, the glass and the particles (drawParticlesOit: with pass 1 or 2), then
     // the composite (view composeV).
@@ -4390,6 +4427,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     auto particlesDraw = [&](std::uint16_t view, int oit) {
         particleLight.oit = oit;
         particleLight.waterSide = oitCut;
+        particleLight.waterCut = waterCutFar != 0.0f ? waterCutU : nullptr;
         const std::size_t n = m_particles.Draw(view, scene, cvp, eye, hdr, ignore, &SceneRenderer::TextureForCb, this, particleLight);
         if (waterCutFar != 0.0f && oitCut == -waterCutFar) return;   // (the near side's: counted with the far side's)
         if (oit == 2) { m_stats.oitParticleBatches += (std::uint32_t)m_particles.LastBatches(); return; }   // (pass 1 counted the particles)
@@ -4482,6 +4520,10 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         // copied once more (with the water), then the sums and their composite; without the sums the particles alone.
         if (waterCutFar != 0.0f && !m_waterItems.empty()) {
             oitCut = -waterCutFar;
+            // Round 16 (d): the alpha-blended items without the sums: their near side over the water, in their order.
+            paneCut = -waterCutFar;
+            for (std::size_t idx : lateBlend) drawItem(items[idx], kTransView);
+            paneCut = 0.0f;
             // The near side's particles fade against the water's surface too (soft edges): its distances, own picture.
             if (particlesReady && particleLight.soft && particleLight.distance.Valid()) {
                 if (!(m_waterSoftRt.Valid() && m_wsw == w && m_wsh == h)) {

@@ -80,7 +80,7 @@ uniform vec4 u_particle;   // x linear colour (the HDR chain: raise to 2.2), y s
 uniform vec4 u_pAmbientSky;      // rgb the ambient light from above
 uniform vec4 u_pAmbientGround;   // rgb the ambient light from below
 uniform vec4 u_pLights;          // x lights (at most 16), y the shadowed sun's place among them (-1: none)
-                                 // z (round 15) the see-through sums' side of the water: lit's u_refract.w (0: both)
+                                 // z (round 15, 16) which side of the waters: lit's u_refract.w (0: all)
 uniform vec4 u_pLightPos[16];    // xyz position, w type (0 directional, 1 point, 2 spot, 3 area)
 uniform vec4 u_pLightDir[16];    // xyz direction, w range
 uniform vec4 u_pLightColor[16];  // rgb colour x intensity, w falloff (1: inverse square)
@@ -101,6 +101,7 @@ uniform vec4 u_pLocalShadow[16]; // round 16, per light (lit's u_localShadow): x
                                  // scale, w a tile texel's size at 1 m
 uniform mat4 u_pLocalMatrix[16]; // round 16: world -> a lamp's shadow tile's (u, v, depth) (lit's u_localMatrix; tiles 0..15)
 uniform vec4 u_pLocalAtlas;      // round 16 (lit's u_localAtlas): x on, y texels per tile, z rows from the bottom, w tiles a side
+uniform vec4 u_waterCut[8];      // round 16: the waters for u_pLights.z (lit.okayshader's u_waterCut)
 uniform vec4 u_pClouds;          // round 16: x 1 with the clouds' shadow on the sun, y the sun's place among the lights
 uniform vec4 u_pCloudRect;       // round 16 (lit's u_cloudRect): the clouds' shadow square on the ground: corner x, z, side
 uniform vec4 u_pCloudRegion;     // round 16 (lit's u_ldClouds): its region in `lightData`
@@ -174,10 +175,20 @@ fragment {
         c *= sample(picture, v_uv);
     }
     if (MOTION + TINT < 0.5) {
-    if (abs(u_pLights.z) > 0.5) {   // round 15: one side of the water's level (lit.okayshader's u_refract.w)
-        float wl = abs(u_pLights.z) - 10000.0;
-        float below = v_world.y < wl ? 1.0 : 0.0;
-        if ((u_pLights.z > 0.0 ? below : 1.0 - below) < 0.5) discard;
+    if (abs(u_pLights.z) > 0.5) {   // round 15 / 16: one side of the waters (lit.okayshader's u_refract.w and u_waterCut)
+        // dup-allow: .okayshader has no shared functions; lit.okayshader's same test of the line from the eye
+        float behind = 0.0;
+        for wk in 0..4 {
+            vec4 wa = u_waterCut[wk * 2.0];
+            vec4 wb = u_waterCut[wk * 2.0 + 1.0];
+            float wdy = v_world.y - u_eye.y;
+            if (wa.w > 0.5 && abs(wdy) > 0.00001) {
+                float wt = (wa.z - u_eye.y) / wdy;
+                vec2 wq = u_eye.xz + (v_world.xz - u_eye.xz) * wt - wa.xy;
+                if (wt > 0.0 && wt < 1.0 && abs(dot(wq, wb.xy)) <= wb.z && abs(dot(wq, vec2(-wb.y, wb.x))) <= wb.w) behind = 1.0;
+            }
+        }
+        if ((u_pLights.z > 0.0 ? behind : 1.0 - behind) < 0.5) discard;
     }
     if (u_particle.z > 0.0) {
         float sh = 1.0;

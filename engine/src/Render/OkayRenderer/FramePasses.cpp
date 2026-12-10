@@ -689,7 +689,7 @@ std::size_t ParticleFramePass::Draw(std::uint16_t view, const Scene& scene, cons
         m_prog.Uniform4("u_particle", linearOut ? 1.0f : 0.0f, pic.Valid() ? 0.0f : 1.0f, lighting, softness);
         m_prog.Uniform4("u_pAmbientSky", light.ambientSky[0], light.ambientSky[1], light.ambientSky[2], 0.0f);
         m_prog.Uniform4("u_pAmbientGround", light.ambientGround[0], light.ambientGround[1], light.ambientGround[2], 0.0f);
-        m_prog.Uniform4("u_pLights", (float)lightCount, cascadesOk ? (float)light.sun : -1.0f, light.waterSide, 0.0f);
+        m_prog.Uniform4("u_pLights", (float)lightCount, cascadesOk ? (float)light.sun : -1.0f, light.waterCut ? light.waterSide : 0.0f, 0.0f);
         m_prog.Uniform("u_pLightPos", lightsOk ? light.pos : kZero, 16);
         m_prog.Uniform("u_pLightDir", lightsOk ? light.dir : kZero, 16);
         m_prog.Uniform("u_pLightColor", lightsOk ? light.color : kZero, 16);
@@ -703,6 +703,7 @@ std::size_t ParticleFramePass::Draw(std::uint16_t view, const Scene& scene, cons
         m_prog.Uniform("u_pLocalShadow", lampsHere ? light.localShadow : kNoShadow, 16);
         m_prog.Uniform("u_pLocalMatrix", lampsHere ? light.localMatrices : kNoTiles, 16);
         m_prog.Uniform4("u_pLocalAtlas", lampsHere ? 1.0f : 0.0f, light.localAtlas[1], light.localAtlas[2], light.localAtlas[3]);
+        m_prog.Uniform("u_waterCut", light.waterCut ? light.waterCut : kNoTiles, 8);   // (round 16; zeros: no water)
         m_prog.Uniform4("u_pClouds", cloudsHere ? 1.0f : 0.0f, cloudsHere ? (float)light.cloudSun : -1.0f, 0.0f, 0.0f);
         m_prog.Uniform4("u_pCloudRect", light.cloudRect[0], light.cloudRect[1], std::max(light.cloudRect[2], 1e-3f), 0.0f);
         m_prog.Uniform4("u_pCloudRegion", light.cloudRegion[0], light.cloudRegion[1], light.cloudRegion[2], light.cloudRegion[3]);

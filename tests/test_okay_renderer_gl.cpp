@@ -2242,23 +2242,29 @@ void Round14(OkayRenderer& r, const char* shots) {
 // ---- Round 15 (docs/rendering/okay_renderer.md "Round 15"). As round 14's: each part sets what it needs and puts it
 // back; with OKAY_TEST_ROUND15_ONLY set main runs only these, right after starting the renderer. ----
 
-// A calm, clear water square at y = 0 over a white floor 1 m down, lit by a sun from above (round 15's water scenes).
-Water* R15Lake(Scene& s) {
-    s.renderSettings.skybox = false; s.renderSettings.tonemap = false;
-    R13Sun(s, 70.0f, 20.0f, 0.5f);
+// A calm, clear water square of side `size` centred on `at`, over a white floor 1 m under it (round 16: several in a scene).
+Water* R15Water(Scene& s, const Vec3& at, float size) {
     GameObject* bed = s.CreateGameObject("Bed");
     auto* bm = bed->AddComponent<MeshRenderer>();
     bm->mesh = Mesh::Cube(1.0f); bm->unlit = true; bm->color = Color(0.9f, 0.9f, 0.9f, 1.0f);
-    bed->transform->localScale = Vec3{30.0f, 0.2f, 30.0f};
-    bed->transform->localPosition = Vec3{0.0f, -1.1f, 0.0f};
+    bed->transform->localScale = Vec3{size, 0.2f, size};
+    bed->transform->localPosition = Vec3{at.x, at.y - 1.1f, at.z};
     GameObject* go = s.CreateGameObject("Lake");
+    go->transform->localPosition = at;
     auto* w = go->AddComponent<Water>();
-    w->size = 30.0f; w->resolution = 32; w->realisticLook = true; w->ripples = 0.0f;
+    w->size = size; w->resolution = 32; w->realisticLook = true; w->ripples = 0.0f;
     w->style = Water::WaveStyle::Calm; w->waveHeight = 0.0f;
     w->shallowColor = Color(0.05f, 0.2f, 0.25f, 1.0f); w->deepColor = Color(0.02f, 0.08f, 0.15f, 1.0f);
     w->clarity = 8.0f; w->foamAmount = 0.0f; w->shoreFoamWidth = 0.0f; w->causticStrength = 0.0f;
     w->underwaterEffect = false; w->interactive = false;
     return w;
+}
+
+// A calm, clear water square at y = 0 over a white floor 1 m down, lit by a sun from above (round 15's water scenes).
+Water* R15Lake(Scene& s) {
+    s.renderSettings.skybox = false; s.renderSettings.tonemap = false;
+    R13Sun(s, 70.0f, 20.0f, 0.5f);
+    return R15Water(s, Vec3{0.0f, 0.0f, 0.0f}, 30.0f);
 }
 
 // An unlit see-through box (a pane when thin).
@@ -3027,10 +3033,74 @@ void Round16Hair(OkayRenderer& r, const char* shots) {
     (void)shots;
 }
 
+// (d) Two waters at different levels in one frame, and the panes split by them also without "See-through in any order".
+void Round16Waters(OkayRenderer& r, const char* shots) {
+    SceneRenderer* fs = r.Scene3D();
+    if (!fs) return;
+    TEST_STEP("round 16: see-through things split by two waters at different levels, also with \"See-through in any order\" off");
+    R11Keep keep(fs);
+    fs->FollowSettingsNow();
+    MeasuringFrame(fs);
+    fs->Screen().ao = false;
+    ShadowsEnabled() = false;
+    const bool waterKeep = SceneRenderer::WaterSurfaces();
+    SceneRenderer::WaterSurfaces() = true;
+    const int W = 200, H = 120;
+    const Vec3 eye{0.5f, 6.0f, 6.0f};   // (nearer the right water: round 15's one level would be its)
+    const Mat4 vp = Mat4::Perspective(50.0f, (float)W / H, 0.1f, 60.0f) * Mat4::LookAt(eye, Vec3{0, 0.5f, 0}, Vec3{0, 1, 0});
+    const float black[4] = {0, 0, 0, 1};
+    // A low pond on the left (level 0) with a red pane 0.5 m above it; a high pond on the right (level 1.5) with a red pane
+    // 0.5 m under its surface.
+    const Vec3 aboveLow{-3.0f, 0.5f, 0.0f}, underHigh{3.0f, 1.0f, 0.0f};
+    auto build = [&](Scene& s) {
+        s.renderSettings.skybox = false; s.renderSettings.tonemap = false;
+        R13Sun(s, 70.0f, 20.0f, 0.5f);
+        R15Water(s, Vec3{-3.0f, 0.0f, 0.0f}, 4.0f);
+        R15Water(s, Vec3{3.0f, 1.5f, 0.0f}, 4.0f);
+        R15Box(s, Color(1.0f, 0.0f, 0.0f, 0.6f), aboveLow, Vec3{1.5f, 0.02f, 1.5f}, 0.0f);
+        R15Box(s, Color(1.0f, 0.0f, 0.0f, 0.6f), underHigh, Vec3{1.5f, 0.02f, 1.5f}, 0.0f);
+        s.Start(); s.Update(0.01f); ApplySceneLight(s);
+    };
+    auto rg = [&](const std::vector<std::uint8_t>& px, const Vec3& p) { return MeanAt(px, W, H, vp, p, 0, 2) - MeanAt(px, W, H, vp, p, 1, 2); };
+    for (int anyOrder = 1; anyOrder >= 0; --anyOrder) {
+        fs->Screen().blendedTransparency = anyOrder != 0;
+        double above[2], under[2];
+        SceneRenderer::Stats st{};
+        for (int split = 0; split < 2; ++split) {
+            fs->Screen().waterSplit = split != 0;
+            Scene s{"two ponds"};
+            build(s);
+            const std::vector<std::uint8_t> px = TwoFrames(r, s, vp, eye, W, H, black);
+            if (split) st = fs->LastStats();
+            above[split] = rg(px, aboveLow); under[split] = rg(px, underHigh);
+        }
+        std::printf("  %s: red minus green on the pane above the low pond %.1f split, %.1f not; under the high pond's surface %.1f / %.1f"
+                    " (waters in the split %u, panes split without the sums %u)\n", anyOrder ? "in any order" : "sorted", above[1],
+                    above[0], under[1], under[0], st.waterSplitWaters, st.waterSplitPanes);
+        CHECK(st.waterSplit && st.waterSplitWaters == 2 && st.waterItems == 2);
+        CHECK(st.waterSplitPanes == (anyOrder ? 0u : 2u));
+        CHECK(above[1] > 60.0 && above[1] > above[0] + 30.0);   // over its water, not under it
+        CHECK(under[1] < above[1] - 30.0);                       // under its water's surface: seen through it
+    }
+    if (shots) {
+        const int PW = 640, PH = 400;
+        const Mat4 pvp = Mat4::Perspective(50.0f, (float)PW / PH, 0.1f, 60.0f) * Mat4::LookAt(eye, Vec3{0, 0.5f, 0}, Vec3{0, 1, 0});
+        fs->Screen().blendedTransparency = false;
+        for (int split = 0; split < 2; ++split) {
+            fs->Screen().waterSplit = split != 0;
+            Scene s{"two ponds"};
+            build(s);
+            PictureShot(r, s, pvp, eye, PW, PH, black, 2, shots, split ? "okr_r16_ponds_after.png" : "okr_r16_ponds_before.png");
+        }
+    }
+    SceneRenderer::WaterSurfaces() = waterKeep;
+}
+
 void Round16(OkayRenderer& r, const char* shots) {
     Round16TerrainRays(r, shots);
     Round16Particles(r, shots);
     Round16Hair(r, shots);
+    Round16Waters(r, shots);
 }
 
 } // namespace

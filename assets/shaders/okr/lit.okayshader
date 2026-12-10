@@ -229,8 +229,12 @@ uniform vec4 u_ldDecals;          // the data picture's picture tiles (8 x 4 til
 uniform vec4 u_refract;           // transmission: x 1 the scene behind is in screenAo (the copy), z 1 where texture rows start at the top;
                                   // y (round 13, oit.okayshader): 1 the see-through surfaces' weighted sum (colour x alpha x
                                   // weight, alpha x weight), 2 what they let through (1 - alpha, multiplied);
-                                  // w (round 15) in a frame with water, the sums' side of the water's level: 0 both; else
-                                  // |w| - 10000 the level (world y), w > 0 only the part below it, w < 0 only the part above
+                                  // w (round 15; round 16: any number of waters, also the colour pass's panes) in a frame
+                                  // with water, which side of the waters: 0 all; w > 0 only what lies behind a water seen
+                                  // from the eye (the line from the eye to the point crosses one of u_waterCut's squares),
+                                  // w < 0 only the rest
+uniform vec4 u_waterCut[8];       // round 16: up to four waters, two vectors each: (centre x, z, level, 1 when used), (the
+                                  // square's x axis in the ground plane x, z, its half sizes along that axis and across it)
 uniform vec4 u_refractRect[3];    // the copy's full, half and quarter size copies: xy origin, zw size (texture coordinates)
 uniform mat4 u_refractVP;         // the colour pass's view-projection (OpenGL clip space): where the refracted ray leaves
 uniform vec4 u_ldTable;
@@ -376,10 +380,20 @@ vertex {
 }
 
 fragment {
-    if (u_refract.y > 0.5 && abs(u_refract.w) > 0.5) {   // round 15: the sums of one side of the water (SceneRenderer, "Round 15" (a))
-        float wl = abs(u_refract.w) - 10000.0;
-        float below = v_world.y < wl ? 1.0 : 0.0;
-        if ((u_refract.w > 0.0 ? below : 1.0 - below) < 0.5) discard;
+    if (abs(u_refract.w) > 0.5) {   // round 15 / 16: one side of the waters (SceneRenderer, "Round 15" (a), "Round 16" (d))
+        // dup-allow: .okayshader has no shared functions; particles.okayshader's same test of the line from the eye
+        float behind = 0.0;
+        for wk in 0..4 {
+            vec4 wa = u_waterCut[wk * 2.0];
+            vec4 wb = u_waterCut[wk * 2.0 + 1.0];
+            float wdy = v_world.y - u_eye.y;
+            if (wa.w > 0.5 && abs(wdy) > 0.00001) {
+                float wt = (wa.z - u_eye.y) / wdy;
+                vec2 wq = u_eye.xz + (v_world.xz - u_eye.xz) * wt - wa.xy;
+                if (wt > 0.0 && wt < 1.0 && abs(dot(wq, wb.xy)) <= wb.z && abs(dot(wq, vec2(-wb.y, wb.x))) <= wb.w) behind = 1.0;
+            }
+        }
+        if ((u_refract.w > 0.0 ? behind : 1.0 - behind) < 0.5) discard;
     }
     float mClearCoat = matCoat.x;
     float mClearCoatRough = matCoat.y;

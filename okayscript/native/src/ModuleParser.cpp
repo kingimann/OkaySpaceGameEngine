@@ -3306,7 +3306,12 @@ private:
                 bool lit = ok && Is(Tok::LBrace) && Peek().line == at.line && dot == std::string::npos && structs_.count(head) &&
                            StructLitHere(at);
                 bool member = ok && Is(Tok::Dot) && Peek(1).type == Tok::Ident && types_.count(head);  // `Maybe<long>.Nothing`
-                if (!ok || !(Is(Tok::LParen) || lit || member)) {
+                // `Twice<long>` as a value (design note 151): what follows the `>` ends the expression (`a < b > )`
+                // means nothing as two comparisons)
+                bool value = ok && !types_.count(head) && !targs.empty() &&
+                             (Is(Tok::RParen) || Is(Tok::Comma) || Is(Tok::RBracket) || Is(Tok::Semicolon) ||
+                              Is(Tok::RBrace) || Is(Tok::End) || Is(Tok::Eq) || Is(Tok::Ne) || Peek().line != at.line);
+                if (!ok || !(Is(Tok::LParen) || lit || member || value)) {
                     pos_ = savePos;
                     depth_ = saveDepth;
                     targs.clear();

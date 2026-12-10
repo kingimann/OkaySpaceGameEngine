@@ -1,0 +1,37 @@
+module main
+
+import words
+
+// Design note 150: a text constant, `const string_view NAME = "text"` (or `const NAME = "text"`), is known while
+// compiling: each use reads as the literal itself. It may be public, local to a function, named from another text
+// constant, and used where a literal is (a module variable's starting value, a call run while compiling).
+const string_view TITLE = "Okay Quest"
+const GREETING = "hello, world"
+const string_view ALSO = TITLE
+const string_view FULL = words.PREFIX
+
+function Rank() -> string_view {
+    const string_view R = "Captain"
+    return R
+}
+
+function TitleLength() -> unsigned long {
+    return TITLE.Length()
+}
+
+const unsigned long LEN = TitleLength()
+string_view saved = GREETING
+
+function main() {
+    print(TITLE)                 // Okay Quest
+    print(GREETING)              // hello, world
+    print(ALSO)                  // Okay Quest
+    print(FULL)                  // item:
+    print(words.PREFIX)          // item:
+    print(Rank())                // Captain
+    print(LEN)                   // 10
+    print(saved == "hello, world")  // true
+    string_view s = TITLE
+    print(s.Length())            // 10
+    print(words.Label(3))        // item: 3
+}

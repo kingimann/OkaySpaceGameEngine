@@ -1,0 +1,9 @@
+// Design note 151: the type arguments of a generic function value meet its constraints. OS2062.
+struct Point {
+    public int x
+}
+function Largest<T: Ordered>(T a, T b) -> T {
+    return if (a > b) a else b
+}
+var f = Largest<Point>
+print(f(Point { x = 1 }, Point { x = 2 }).x)

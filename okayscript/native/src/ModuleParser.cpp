@@ -3239,6 +3239,22 @@ private:
             Expect(Tok::RBracket);
             return e;
         }
+        case Tok::LBrace: {  // `{k: v, ..}`: a map literal (design note 126), an ArrayLit with op ":" of key, value, ..
+            ExprP e = NewExpr(ExprKind::ArrayLit, at.line, at.column);
+            e->op = ":";
+            Next();
+            ++depth_;
+            while (!Is(Tok::RBrace)) {
+                e->kids.push_back(Expression());
+                Expect(Tok::Colon);
+                e->kids.push_back(Expression());
+                if (!Is(Tok::Comma)) break;
+                Next();
+            }
+            --depth_;
+            Expect(Tok::RBrace);
+            return e;
+        }
         case Tok::LParen: {
             if (!noLambda_ && ArrowAfterParens()) return Lambda(at, false);
             Next();

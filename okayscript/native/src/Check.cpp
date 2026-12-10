@@ -7339,6 +7339,7 @@ private:
             return bt == strT ? strT : SliceOf(bt->elem);
         }
         case ExprKind::ArrayLit: {
+            if (e.op == ":" || CollectionKind(want) == 1) return CollectionLiteral(e, want);  // design note 126
             const Type* elemWant = want && (want->kind == Type::Kind::Array || want->kind == Type::Kind::Slice) ? want->elem : nullptr;
             if (e.kids.empty()) Fail("OS2002", e.line, e.col, "an array needs at least one value");
             const Type* et = elemWant;
@@ -12561,13 +12562,18 @@ private:
         return n == "Keep" || n == "Convert" || n == "Indexed" || n == "First" || n == "After" || n == "Reversed" ||
                n == "Paired";
     }
+    // Design note 126: `Count` and `Find`, the names the script VM and the roadmap use, are CountOf and FindFirst.
+    static std::string QueryOpName(const std::string& n) {
+        return n == "Count" ? "CountOf" : n == "Find" ? "FindFirst" : n;
+    }
     static bool QueryResultOp(const std::string& n) {
-        return n == "Total" || n == "Combine" || n == "CountOf" || n == "Any" || n == "All" || n == "FindFirst" ||
+        return n == "Count" || n == "Find" || n == "Total" || n == "Combine" || n == "CountOf" || n == "Any" || n == "All" || n == "FindFirst" ||
                n == "IndexOf" || n == "Smallest" || n == "Largest" || n == "SmallestBy" || n == "LargestBy" ||
                n == "ToList" || n == "Sorted" || n == "SortedBy" || n == "Unique" || n == "Grouped" || n == "Joined";
     }
     struct QStep {
-        std::string op;
+        std::string op;       // the step (QueryOpName: CountOf for `Count`)
+        std::string written;  // the name as written
         Expr* call = nullptr;
         std::size_t args() const { return call->kids.size() - 1; }
         Expr& arg(std::size_t i) const { return *call->kids[i + 1]; }
@@ -12602,7 +12608,8 @@ private:
                (QueryViewOp(cur->kids[0]->text) || QueryResultOp(cur->kids[0]->text)) && !cur->tryKind && !cur->spawn &&
                cur->kids[0]->typeArgs.empty() && !NamesNoValue(*cur->kids[0]->kids[0])) {
             QStep st;
-            st.op = cur->kids[0]->text;
+            st.written = cur->kids[0]->text;
+            st.op = QueryOpName(st.written);
             st.call = cur;
             steps.insert(steps.begin(), st);
             cur = cur->kids[0]->kids[0].get();
@@ -13256,7 +13263,7 @@ private:
         for (const QStep& st : q.steps)
             if (!QueryViewOp(st.op)) return false;  // a result (`xs.Keep(..).ToList()`) is a value: walked as one
         QSource src;
-        if (!QuerySourceOf(*srcE, q.steps[0].op, src)) return false;
+        if (!QuerySourceOf(*srcE, q.steps[0].written, src)) return false;
         src.slot = &q.steps[0].call->kids[0]->kids[0];
         if (s.byRef)
             Fail("OS2161", s.nameLine, s.nameCol, "a query's items are read: `foreach (ref ..)` changes the items of a "
@@ -13324,8 +13331,15 @@ private:
         for (std::size_t k = 0; k + 1 < q.steps.size(); ++k)
             if (!QueryViewOp(q.steps[k].op)) return nullptr;
         QSource src;
-        if (!QuerySourceOf(*srcE, q.steps[0].op, src)) return nullptr;
+        if (!QuerySourceOf(*srcE, q.steps[0].written, src)) return nullptr;
         src.slot = &q.steps[0].call->kids[0]->kids[0];
+        if (q.steps.size() == 1 && q.steps[0].op == "CountOf" && q.steps[0].args() == 0 &&
+            (src.kind == kQList || src.kind == kQMap)) {  // `xs.Count()` of a List or Map is its Length() (design note 126)
+            auto len = QCall(std::move(*src.slot), "Length", {}, *q.steps[0].call->kids[0]);
+            Expr made = std::move(*len);
+            e = std::move(made);
+            return Check(e, nullptr);
+        }
         const QStep last = q.steps.back();
         const Expr& at = *last.call->kids[0];
         if (QueryViewOp(last.op))
@@ -13612,6 +13626,75 @@ private:
     }
     const Type* CollectionArg(const Type* t, std::size_t i) const {
         return P.structs[static_cast<std::size_t>(t->structId)].targs[i];
+    }
+    // Design note 126 (one language with the script VM, roadmap point 5): `[a, b]` where a List<T> is wanted, and the
+    // map literal `{k: v, ..}` (a Map<K, V> where one is wanted; anywhere else K and V are the first entry's types).
+    // Written out as the code a person writes: a new List (room for every item, once) with each item pushed in order,
+    // or a new Map with each entry set in order (a key written twice keeps its last value, as Set does), in a hidden
+    // variable that is the value (a Query node, as a query's result is). Each item is checked against T (or K and V)
+    // where it is pushed, so a wrong one is named at its own line and column.
+    const Type* CollectionLiteral(Expr& e, const Type* want) {
+        const bool isMap = e.op == ":";
+        if (isMap) {
+            for (std::size_t i = 0; i < e.kids.size(); i += 2) {
+                const Expr& k = *e.kids[i];
+                if (k.kind == ExprKind::Name && !k.parens && k.qual.empty())
+                    FailAt("OS2002", k, "a map key that is a bare name is text in the script VM and a variable here: write "
+                                        "it in quotes (\"" + k.text + "\"), or in parentheses (`(" + k.text + ")`) for the "
+                                        "variable's value");
+            }
+            if (CollectionKind(want) != 2) {
+                if (want) FailAt("OS2002", e, "expected " + want->name + ", found a map literal");
+                if (e.kids.empty())
+                    FailAt("OS2002", e, "an empty map literal needs its type: `Map<string_view, int> m = {}`");
+                const Type* kt = Check(*e.kids[0], nullptr);
+                const Type* vt = Check(*e.kids[1], nullptr);
+                if (kt == voidT) FailAt("OS2002", *e.kids[0], "expected a value, found void");
+                if (vt == voidT) FailAt("OS2002", *e.kids[1], "expected a value, found void");
+                e.kids[0]->prechecked = e.kids[1]->prechecked = true;
+                e.kids[0]->ty = kt;
+                e.kids[1]->ty = vt;
+                want = CollectionOf("Map", {kt, vt}, e.line, e.col);
+            }
+        }
+        if (!fn)
+            FailAt("OS2165", e, std::string("a ") + (isMap ? "map" : "List") + " literal is made while the program runs: it "
+                                "cannot be the value of a module variable or a constant");
+        const Expr at = MakeNode(ExprKind::Name, e.line, e.col);
+        scopes.emplace_back();
+        const std::string lv = "$literal" + std::to_string(++queryCount_);
+        const int v = NewVar(lv, want, e.line, false, e.col);
+        MarkSet(v);  // a List or Map of all zeros is an empty one
+        std::vector<std::unique_ptr<Stmt>> all;
+        if (!isMap && !e.kids.empty()) {
+            std::vector<std::unique_ptr<Expr>> n;
+            n.push_back(MetaLiteral(ExprKind::Int, at, std::to_string(e.kids.size())));
+            all.push_back(QExprStmt(QCall(QName(lv, at), "Reserve", std::move(n), at), at));
+        }
+        // text written in quotes where the items are `string`s is made one (`string("a")`), as the script VM's text is
+        auto item = [&](std::unique_ptr<Expr> x, const Type* t) {
+            if (x->kind != ExprKind::Str || !IsTextString(t)) return x;
+            auto c = std::make_unique<Expr>(MakeNode(ExprKind::Call, x->line, x->col));
+            c->kids.push_back(QName("string", *x));
+            c->kids.push_back(std::move(x));
+            return c;
+        };
+        for (std::size_t i = 0; i < e.kids.size(); i += isMap ? 2 : 1) {
+            std::vector<std::unique_ptr<Expr>> a;
+            a.push_back(item(std::move(e.kids[i]), CollectionArg(want, 0)));
+            if (isMap) a.push_back(item(std::move(e.kids[i + 1]), CollectionArg(want, 1)));
+            const Expr item = MakeNode(ExprKind::Name, a[0]->line, a[0]->col);
+            all.push_back(QExprStmt(QCall(QName(lv, item), isMap ? "Set" : "Push", std::move(a), item), item));
+        }
+        auto block = QBlock(std::move(all), at);
+        Statement(*block);
+        scopes.pop_back();
+        e.kind = ExprKind::Query;
+        e.op.clear();
+        e.stmt = std::shared_ptr<Stmt>(std::move(block));
+        e.var = v;
+        e.kids.clear();
+        return want;
     }
     // `foreach (x in walk)` where walk is a struct with `Next(ref this) -> T?` (round E5: okay.text's Pieces, what Split
     // and Lines give): `{ var $walk = walk  while ($walk.Next() is Has(x)) body }`.

@@ -170,8 +170,11 @@ for key in m print(key, m[key])
 Lists and maps are shared: `var b = a` gives two names for one list. A list's places are numbers: writing
 `xs["name"]` is an error that tells you to use a map. A typed `int[] xs = {}` (with a type) is an empty list.
 
-Useful methods: lists `Add Insert Remove RemoveAt Contains IndexOf Clear Sort Reverse Count map filter reduce find
-any all for_each slice join`; maps `keys values items has get set ContainsKey Remove Count`.
+Useful methods: lists `Add Insert Remove RemoveAt RemoveLast Contains IndexOf Clear Sort Reverse Count Length Find map
+filter reduce find any all for_each slice join`; maps `Add Set Get Has Contains keys values items has get set ContainsKey
+Remove Clear Count Length`. The names Add, Remove, RemoveAt, RemoveLast, Clear, Count, Contains and Find mean the same as
+in compiled OkayScript (design note 126 of `okayscript_systems_design.md`); with a declared type (`List<int> xs = [1,
+2]`, `Map<string, long> m = {}`) `okayscript script` converts and checks what goes in, as compiled code does.
 
 ## Text
 

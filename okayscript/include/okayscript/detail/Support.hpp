@@ -222,6 +222,97 @@ template <class V> V DefaultForKind(unsigned char kind) {
 }
 
 namespace detail {
+// ---- Lists and maps with a type for their items (design note 126, one language with the native compiler): the typed
+// number model of `okayscript script` keeps the item type of `List<int> xs = ..` (or the value type of `Map<string,
+// long> m = ..`) with the list (ValueList::itemKind, ValueMap::valueKind), so what is put in later is converted and
+// checked as natively, where a List<T> holds only T. The engine's value has no such field: there all of this does
+// nothing, and its rules are unchanged.
+
+/// The type a list's items (or a map's values) must have: KAny when any value may go in.
+template <class V> unsigned char ItemKindOf(const V& c) {
+    if constexpr (HasInt<V>::value) {
+        if (auto a = c.AsArray()) return a->itemKind;
+        if (auto m = c.AsMap()) return m->valueKind;
+    }
+    (void)c;
+    return KAny;
+}
+/// v as an item of a list (or a value of a map) whose items are `kind`: a number converted to that type (range-checked),
+/// anything else only when it is of that kind. A RuntimeError (line 0: the statement fills it in) otherwise.
+template <class V> V AsItem(unsigned char kind, const V& v, bool ofMap = false) {
+    if constexpr (HasInt<V>::value) {
+        const unsigned char k = (unsigned char)(kind & 0x0F);
+        if (k == KAny || !TypedNumbersOn()) return v;
+        auto refuse = [&]() -> V {
+            throw RuntimeError(std::string(ofMap ? "a value of this map is " : "an item of this list is ") + KindName(k, true) +
+                                   ", so it can't be " +
+                                   (v.RealPtr() ? std::string("a float") : std::string(ValueKindName(v))), 0);
+        };
+        if (IsExactNumberKind(k)) {
+            if (!v.IsNumber()) return refuse();
+            if (k != KF32 && k != KF64) {   // a whole-number type takes no float (natively OS2002)
+                if (v.RealPtr()) return refuse();
+                if (const auto* f = v.NumberPtr(); f && *f != std::floor(*f)) return refuse();
+            }
+            V out;
+            if (TypedCoerce(k, v, out)) return out;
+            return refuse();
+        }
+        if (k == KString) return v.IsString() ? v : refuse();
+        if (k == KBool) return v.IsBool() ? v : refuse();
+    }
+    (void)kind;
+    return v;
+}
+/// v put into the list or map c (Add, Insert, `c[i] = v`): as AsItem for c's item type.
+template <class V> V ItemFor(const V& c, const V& v) {
+    const unsigned char k = ItemKindOf(c);
+    return k == KAny ? v : AsItem(k, v, c.IsMap());
+}
+/// `List<int> xs = value` / `Map<string, int> m = value` (the parser wraps the value in a call of __typed_items with
+/// the item kind, and 1 for a map): every item (value) converted and checked, and the kind kept with the list (map).
+/// An empty list where a map is declared (`{}` is one) becomes an empty map. Anything else is returned as it is.
+template <class V> V TypedItems(std::vector<V>& a) {
+    if (a.empty()) return V{};
+    V v = a[0];
+    if constexpr (HasInt<V>::value) {
+        if (!TypedNumbersOn() || a.size() < 3) return v;
+        const unsigned char k = (unsigned char)SafeInt(a[1].AsFloat());
+        const bool isMap = a[2].AsBool();
+        if (isMap && v.IsArray() && v.AsArray() && v.AsArray()->empty()) v = V::MakeMap();
+        if (auto arr = v.AsArray()) {
+            for (V& x : *arr) x = AsItem(k, x);
+            arr->itemKind = k;
+        } else if (auto m = v.AsMap()) {
+            if (!IsClassInstance(v) && !IsCallableValue(v)) {
+                for (auto& kv : *m) kv.second = AsItem(k, kv.second, true);
+                m->valueKind = k;
+            }
+        }
+    }
+    return v;
+}
+/// The items of a list literal `[1, 2.5]` in the typed number model: a whole-number literal that fits an int becomes
+/// an int and a float literal a double, as natively (an array's items have the type of its first); one that does not
+/// fit stays as it is, for the declared type to convert (`List<long> xs = [3000000000]`).
+template <class V> void SettleItem(V& v) {
+    if constexpr (HasInt<V>::value) {
+        if (!TypedNumbersOn()) return;
+        if (const Int64* x = v.IntValuePtr()) {
+            if (x->kind == IntKind::Lit && x->v >= INT32_MIN && x->v <= INT32_MAX) v = V::Int(x->v, IntKind::I32);
+        } else if (const Real* r = v.RealPtr()) {
+            if (r->kind == RealKind::Lit) v = V::MakeReal(r->v, RealKind::F64);
+        }
+    }
+    (void)v;
+}
+/// The panics of the typed number model for lists and maps, worded as the native library's (okay.collections).
+template <class V> [[noreturn]] void IndexPanic(const V& index, std::size_t n) {
+    const std::int64_t* w = IntOf(index);
+    const long long i = w ? (long long)*w : SafeInt64(index.AsFloat());
+    throw PanicError("index out of bounds (index " + std::to_string(i) + ", length " + std::to_string(n) + ")", 0);
+}
+
 // What `new List<T>()`, `new Dictionary<K, V>()` and `new T[n]` turn into (the parser lowers them to calls of
 // __new_list / __new_map / __new_array); the standalone interpreter and the engine both register these.
 template <class V> V NewList(std::vector<V>& a) {

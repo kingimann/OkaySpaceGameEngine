@@ -2308,7 +2308,7 @@ innermost first. Panics cannot be caught.
 | `shift past the width of T (count N)` | `<<` or `>>` by the width or more, or a negative count | yes |
 | `integer overflow in T addition` (`subtraction`, `multiplication`, `negation`) | `+ - *`, unary `-`, `++`, `--`, `+= -= *=` overflow | no: wraps |
 | `invalid character value (value N)` | `unsigned int as char` with a surrogate or a value above `0x10FFFF` | yes |
-| `Pop on an empty List` | `List.Pop()` with no items | yes |
+| `Pop on an empty List`, `RemoveLast on an empty List` | `List.Pop()` or `List.RemoveLast()` with no items | yes |
 | `the Map has no such key` | `Map.Get(key)` or `map[key]` for a missing key | yes |
 | `this slot of the Map is empty` | `KeyAt`/`ValueAt` on an empty slot | yes |
 | `out of memory` | the heap could not get memory from the operating system | yes |

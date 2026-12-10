@@ -683,6 +683,41 @@ private:
         }
         return (unsigned char)(kind | flags);
     }
+    // The item type of a typed declaration of a list or map starting at m_pos (`List<int> xs`, `Map<string, long> m`):
+    // its kind (KI32, KString, ...; KAny for any other item type), and whether it is a map. Design note 126: the value
+    // given is wrapped in __typed_items, which converts and checks the items, as natively a List<int> holds ints.
+    std::pair<unsigned char, bool> ItemKindAhead() const {
+        std::size_t typeTok = 0, last = 0;
+        int n = 0;
+        for (std::size_t i = m_pos; m_toks[i].type == Tok::Ident && m_toks[i].line == m_toks[m_pos].line; i = SkipTypeSuffix(i + 1)) {
+            typeTok = last;
+            last = i;
+            ++n;
+        }
+        if (n < 2) return {KAny, false};
+        const std::string& w = m_toks[typeTok].text;
+        if ((w != "List" && w != "Map") || m_toks[typeTok + 1].type != Tok::Lt) return {KAny, false};
+        std::size_t i = typeTok + 2;
+        if (w == "Map") {   // the key: one word (or two: `unsigned int`), then ','
+            while (m_toks[i].type == Tok::Ident) ++i;
+            if (m_toks[i].type != Tok::Comma) return {KAny, true};
+            ++i;
+        }
+        std::string item;
+        for (; m_toks[i].type == Tok::Ident; ++i) item += (item.empty() ? "" : " ") + m_toks[i].text;
+        if (m_toks[i].type != Tok::Gt) return {KAny, w == "Map"};
+        return {(unsigned char)(TypeKind(item) & 0x0F), w == "Map"};
+    }
+    // `value` for a declaration of `List<T>` or `Map<K, V>` (ItemKindAhead): __typed_items(value, kind, isMap).
+    static ExprPtr TypedItemsInit(ExprPtr init, std::pair<unsigned char, bool> item) {
+        if (!init || (item.first == KAny && !item.second)) return init;
+        auto call = std::make_unique<CallExpr>("__typed_items");
+        call->line = init->line;
+        call->args.push_back(std::move(init));
+        call->args.push_back(std::make_unique<NumberExpr>((double)item.first));
+        call->args.push_back(std::make_unique<BoolExpr>(item.second));
+        return call;
+    }
     // Catch the obvious mistakes while typing: `int lives = "three";`,
     // `string name = 5;`, `int half = 0.5;` (becomes 0).
     void CheckLiteralInit(unsigned char kind, const std::string& name, Expr* init, int line, int column) {
@@ -1208,12 +1243,13 @@ private:
             // `int x`, `const float y`, `public string name`: the type and const-ness
             // are kept (they're enforced at runtime); the name is the last identifier.
             const unsigned char kind = isVar ? KAny : DeclKindAhead();
+            const auto item = isVar ? std::make_pair((unsigned char)KAny, false) : ItemKindAhead();
             const int declLine = Peek().line;
             std::string name = ConsumeIdentRun("variable name");
             SkipAutoPropertyBody();   // public int Lives { get; set; } = 3;
             ExprPtr init;
             int initCol = Peek().column;
-            if (Match(Tok::Assign)) { initCol = Peek().column; init = ParseInitializer(isVar); }
+            if (Match(Tok::Assign)) { initCol = Peek().column; init = TypedItemsInit(ParseInitializer(isVar), item); }
             CheckLiteralInit(kind, name, init.get(), declLine, initCol);
             if (!Check(Tok::Comma)) { EndStatement(); return std::make_unique<VarDeclStmt>(name, std::move(init), kind); }
             auto multi = std::make_unique<MultiStmt>();   // int a = 1, b = 2;
@@ -1222,7 +1258,7 @@ private:
                 std::string n2 = Expect(Tok::Ident, "variable name").text;
                 ExprPtr i2;
                 int col2 = Peek().column;
-                if (Match(Tok::Assign)) { col2 = Peek().column; i2 = ParseExpression(); }
+                if (Match(Tok::Assign)) { col2 = Peek().column; i2 = TypedItemsInit(ParseExpression(), item); }
                 CheckLiteralInit(kind, n2, i2.get(), declLine, col2);
                 multi->list.push_back(std::make_unique<VarDeclStmt>(n2, std::move(i2), kind));
             }
@@ -2046,6 +2082,17 @@ private:
             std::string name = m_toks[m_pos++].text;
             // C#-style `new Vector3(...)`, `new List<int>()`, `new int[] { 1, 2 }`.
             if (name == "new") return ParseNew();
+            // `List<int>()`, `Map<string, int>()`: a new empty list or map without `new`, as natively (design note 126)
+            if ((name == "List" || name == "Map") && Check(Tok::Lt)) {
+                const std::size_t after = SkipTypeSuffix(m_pos);
+                if (after != m_pos && m_toks[after].type == Tok::LParen && m_toks[after + 1].type == Tok::RParen) {
+                    CheckTypeWords(m_pos - 1, after);
+                    m_pos = after + 2;
+                    auto call = std::make_unique<CallExpr>(name == "Map" ? "__new_map" : "__new_list");
+                    call->line = nameLine;
+                    return call;
+                }
+            }
             // Generic call `GetComponent<Type>(args)` — pass the type name as the
             // first argument so builtins can dispatch on it. (Bounds-checked: the
             // token stream has a single End sentinel, so peeking +3 can run off.)

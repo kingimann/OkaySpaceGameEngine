@@ -18,6 +18,7 @@ template <class V> BasicInterpreter<V>::BasicInterpreter() {
     m_rt.builtins["__new_list"] = detail::NewList<V>;
     m_rt.builtins["__new_array"] = detail::NewArray<V>;
     m_rt.builtins["__new_map"] = detail::NewMap<V>;
+    m_rt.builtins["__typed_items"] = detail::TypedItems<V>;   // `List<int> xs = ..` (design note 126)
 }
 
 template <class V> void BasicInterpreter<V>::Define(const std::string& name, BasicNativeFn<V> fn, Arity arity) {

@@ -400,7 +400,10 @@ Flow BasicRuntime<V>::RunChunkLoop(const Chunk& c, V* const slots, unsigned char
                         V v = V::MakeArray();
                         auto arr = v.AsArray();
                         arr->reserve((std::size_t)in.a);
-                        for (int k = sp - in.a; k < sp; ++k) arr->push_back(std::move(bp[k]));
+                        for (int k = sp - in.a; k < sp; ++k) {
+                            detail::SettleItem<V>(bp[k]);   // the typed number model: 1 is an int item (design note 126)
+                            arr->push_back(std::move(bp[k]));
+                        }
                         sp -= in.a;
                         bp[sp++] = std::move(v);
                         break;

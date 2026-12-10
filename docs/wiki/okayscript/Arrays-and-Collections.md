@@ -385,8 +385,12 @@ cleaned up.
 |---|---|---|
 | `List<T>()` | an empty list | |
 | `function Length(this) -> unsigned long` | the number of items | |
-| `function Push(ref this, own T value)` | adds at the end (the value moves in) | |
-| `function Pop(ref this) -> T` | takes the last item out | `Pop on an empty List` |
+| `function Add(ref this, own T value)`, `function Push(ref this, own T value)` | adds at the end (the value moves in); the same | |
+| `function RemoveLast(ref this) -> T`, `function Pop(ref this) -> T` | takes the last item out | `RemoveLast on an empty List`, `Pop on an empty List` |
+| `function Remove(ref this, T value) -> bool` | takes out the first item equal to `value` (it is cleaned up); `false` if there is none | |
+| `function Contains(this, T value) -> bool` | is an item equal to `value`? | |
+| `Count()`, `Count(f)` | how many items (for which `f(x)` is true), an `unsigned long`: `Count()` is `Length()`, `Count(f)` the query `CountOf(f)` | |
+| `Find(f)` | the first item for which `f(x)` is true, or None (`T?`): the query `FindFirst(f)` | |
 | `function Get(this, unsigned long i) -> ref T` | item i, to read | `index out of bounds (index i, length n)` |
 | `function At(ref this, unsigned long i) -> ref T` | item i, to change in place | same |
 | `list[i]`, `list[i] = v`, `list[i] += v` | `Get` / `At` through the index operator | same |
@@ -483,6 +487,111 @@ panic: Pop on an empty List
   at okay.collections.List<string>.Pop (okay/collections.okay:75:13)
   at main (main.okay:2:14)
 ```
+
+### List and Map literals
+
+**Status: Implemented** (2026-12-10, design note 126), in module files and in the script VM (`okayscript script`),
+with the same meaning.
+
+`[a, b, c]` where a `List<T>` is wanted (a declaration, an argument, a result) makes a new List with those items, in
+order; `[]` an empty one. `{k: v, ..}` makes a new Map with those entries, in order (a key written twice keeps its last
+value); where no Map type is wanted, K and V are the first entry's types (`var m = {"a": 1}` is a
+`Map<string_view, int>`), and `{}` needs its type (`Map<string_view, int> m = {}`). Each item is checked against T,
+K and V (OS2002 at the item that does not fit); text in quotes is made a `string` where the items are `string`s. A
+key that is a bare name is OS2002 (the script VM reads `{a: 1}` as the text "a"): write `"a"`, or `(a)` for the
+variable's value. `[a, b]` where no List is wanted is still a [fixed array](#fixed-arrays-tn).
+
+```okayscript run
+List<long> xs = [3, 1, 4, 1, 5]
+xs.Add(9)
+print(xs.Count())
+print(xs.Contains(4))
+print(xs.Remove(1))
+print(xs.RemoveLast())
+print(xs.Count((x) => x > 2))
+print(xs.Find((x) => x > 3) ?? -1)
+print(xs)
+List<string> names = ["ann", "bob"]
+print(names.Length())
+Map<string_view, int> stock = {"apple": 3, "fig": 12}
+print(stock.Add("apple", 7))
+print(stock.Add("pear", 1))
+print(stock["apple"] + stock["pear"])
+print(stock.Contains("fig"))
+stock.Clear()
+print(stock.Count())
+```
+
+```output
+6
+true
+true
+9
+3
+4
+[3, 4, 1, 5]
+2
+false
+true
+4
+true
+0
+```
+
+```okayscript error=OS2002
+List<int> xs = [1, 2]
+xs.Add("three")
+```
+
+```text
+main.okay:2:8: error OS2002: expected int, found string_view
+    xs.Add("three")
+           ^
+```
+
+The script VM (`okayscript script`) prints the same:
+
+```okayscript vm
+List<long> xs = [3, 1, 4, 1, 5]
+xs.Add(9)
+print(xs.Count())
+print(xs.Contains(4))
+print(xs.Remove(1))
+print(xs.RemoveLast())
+print(xs.Count((x) => x > 2))
+print(xs.Find((x) => x > 3) ?? -1)
+print(xs)
+List<string> names = ["ann", "bob"]
+print(names.Length())
+Map<string_view, int> stock = {"apple": 3, "fig": 12}
+print(stock.Add("apple", 7))
+print(stock.Add("pear", 1))
+print(stock["apple"] + stock["pear"])
+print(stock.Contains("fig"))
+stock.Clear()
+print(stock.Count())
+```
+
+```output
+6
+true
+true
+9
+3
+4
+[3, 4, 1, 5]
+2
+false
+true
+4
+true
+0
+```
+
+Its `List<int> xs = ..` keeps the item type with the list, so `xs.Add("three")` is an error at that line there too,
+while it runs. Still different there (design note 126.3):
+`var xs = [1, 2]` is a growable list in the VM and a fixed array natively; `m[k] = v` adds a missing key in the VM
+and panics natively; `Map<string, V>` natively wants `string` keys (write `Map<string_view, V>`).
 
 ## Sorting
 
@@ -618,7 +727,11 @@ slots are in use. A Map owns its keys and values.
 | `function Get(this, K key) -> ref V` | the value, to read | `the Map has no such key` |
 | `function At(ref this, K key) -> ref V` | the value, to change in place | same |
 | `map[key]`, `map[key] = v`, `map[key] += v` | `Get` / `At` through the index operator: **the key must already be there** | same |
+| `function Add(ref this, own K key, own V value) -> bool` | sets the key only when it is missing: `true` when added; otherwise nothing changes (the key and value passed are cleaned up) | |
+| `function Contains(this, K key) -> bool` | the same as `Has` | |
+| `Count()` | the number of keys (the same as `Length()`) | |
 | `function Remove(ref this, K key) -> bool` | removes the key and cleans up its key and value; `false` if it was not there | |
+| `function Clear(ref this)` | removes every key and value (they are cleaned up); the room stays | |
 | `function Slots(this) -> unsigned long`, `function Filled(this, unsigned long s) -> bool` | to walk every entry: slots 0 to Slots()-1, the filled ones hold an entry | `index out of bounds` |
 | `function KeyAt(this, unsigned long s) -> ref K`, `function ValueAt(ref this, unsigned long s) -> ref V` | the key and value in a filled slot | `this slot of the Map is empty` |
 

@@ -10941,3 +10941,94 @@ links the engine) and Windows.
 Written from our own native compiler's rules (`okayscript/native/src/ModuleParser.cpp` and `Check.cpp`) and the
 VM's existing code, in our own words. No other project's code was read or followed. **Possible IP conflicts:** none
 found.
+
+## 126. One syntax for native and VM: list and map literals and one set of List and Map methods (2026-12-10)
+
+Unification step 6 goes on with the owner's point 5 (`okayscript/LANGUAGE_COMPLETENESS.md` S-114, roadmap tracker
+row 5): the literals `[1, 2]` and `{"a": 1}` and the methods Add, Remove, RemoveAt, RemoveLast, Clear, Count, Contains
+and Find now mean the same through `okayscript run` (native) and `okayscript script` (the VM). Each counts only with a
+program in `okayscript/native/tests/both/`.
+
+### 126.1 One set of names
+
+The native `List<T>` and `Map<K, V>` (okay.collections) are the source of truth; their names stay (frozen, rule 19e)
+and the roadmap's names are added beside them on both sides, so no old name is replaced and nothing needs an error for
+a removed name:
+
+| Name | List | Map | Native | Script VM |
+|---|---|---|---|---|
+| `Add(x)` / `Add(k, v)` | adds at the end (`Push` is the same) | adds the key only when it is missing; true when added | new methods | had them |
+| `Remove(x)` / `Remove(k)` | takes out the first equal item; true when there was one | removes the key; true when there was one | List: new | had them |
+| `RemoveAt(i)` | takes item i out and gives it | - | had it | now gives the item |
+| `RemoveLast()` | takes the last item out and gives it (`Pop` is the same) | - | new | new |
+| `Clear()` | empties it | empties it | Map: new | had them |
+| `Count()`, `Count(f)` | how many items (for which f is true), an `unsigned long` | how many keys | `Count` is the query step CountOf; `xs.Count()` of a List or Map is its `Length()` | had them; now an `unsigned long` |
+| `Length()` | the same as `Count()` | the same | had it | new |
+| `Contains(x)` / `Contains(k)` | whether an item is equal | whether the key is there (`Has` is the same) | new methods | List: had it; Map: new |
+| `Find(f)` | the first item for which f is true (natively a `T?`; use `?? other`) | - | `Find` is the query step FindFirst | had it |
+| `Set(k, v)`, `Get(k)`, `Has(k)` | - | set, read, ask | had them | new |
+
+`Count` and `Find` are written as the query steps CountOf and FindFirst (Check.cpp, QueryOpName), not as second
+methods, so `Count(f)` on an array, a slice or text works too; a `Count()` with no function on a List or Map is made
+into its `Length()` call, so it costs what Length costs.
+
+### 126.2 Literals
+
+- **Native.** `[a, b]` where a `List<T>` is wanted (a typed declaration, an argument, a result) and `{k: v, ..}` (a
+  `Map<K, V>` where one is wanted; anywhere else K and V are the types of its first entry, so `var m = {"a": 1}` is a
+  `Map<string_view, int>`) are written out as the code a person writes (Check.cpp, CollectionLiteral): a hidden List
+  with room for every item made once (`Reserve`) and each item pushed in order, or a hidden Map with each entry `Set`
+  in order, as a Query node whose value is that variable. Each item is checked against T where it is pushed, so a
+  wrong one is named at its own line and column; text in quotes where the items are `string`s is made a `string`
+  (`string("a")`). The parser reads `{` at the start of an expression as a map literal (an ArrayLit with op ":"). A
+  map key that is a bare name is refused (OS2002): the VM reads `{a: 1}` as the text "a", so natively the key is
+  written in quotes, or in parentheses for a variable's value. `[a, b]` with no List wanted stays a fixed array.
+  Nothing changes in code that has no literal of a List or Map, so the benchmarks do not move.
+- **Script VM.** `List<int>()` and `Map<string, int>()` without `new` make a new empty list or map. A declaration
+  `List<T> xs = ..` or `Map<K, V> m = ..` wraps its value in `__typed_items(value, kind, isMap)` (Parser.cpp,
+  ItemKindAhead and TypedItemsInit): with the typed number model on (`okayscript script`), every item (map value) is
+  converted to T as a typed variable is (`List<long> xs = [1]` holds a long) and the type is kept with the list
+  (`ValueList::itemKind`, `ValueMap::valueKind`, Value.hpp), so `Add`, `Insert`, `Set`, `xs[i] = v` and `xs[i] += v`
+  convert and check what goes in: text, a bool or a float in a list of a whole-number type is an error at that line
+  (natively OS2002 while compiling). `Map<K, V> m = {}` is an empty map. The items of `[1, 2]` written without a type
+  are ints (a literal that does not fit one stays as written, for a declared type to convert), as natively an array
+  literal's items are. The engine registers `__typed_items` too and keeps its rules: there it gives the value back
+  unchanged.
+- **Panics, as the native library's** (typed number model only): `xs[i]` or `xs[i] = v` outside the list, `RemoveAt`
+  and `Insert` outside it ("index out of bounds (index i, length n)"), `RemoveLast` or `Pop` on an empty list ("..
+  on an empty List"), and reading `m[k]` or `Get(k)` for a key the map does not have ("the Map has no such key").
+
+### 126.3 Still different
+
+- `var xs = [1, 2]` is a fixed array `int[2]` natively and a growable list in the VM: `xs.Add(3)` runs only in the VM.
+  Write `List<int> xs = [1, 2]` for a list on both sides.
+- `m[k] = v` and `m[k] += v` for a key the map does not have: the VM adds it (from 0 for `+=`); natively a panic
+  (`Set` adds a key). Kept: the VM's word-count idiom (`tests/okayscript_cli/algorithms`) relies on it.
+- `Map<string, V>` natively takes `string` keys only (`m["a"]` with text in quotes is OS2002; S-107); write
+  `Map<string_view, V>`, which the VM reads the same. The VM's map keys are text (`{1: 2}` is not read) and its maps
+  walk in key order, natively in hash order.
+- `Find` natively gives a `T?`, the VM the item or nothing (0): `xs.Find(f) ?? other` agrees unless the item found is
+  0, which the VM reads as nothing.
+- The VM checks a list's item type only from the declaration that made it (`List<int> xs = ..`); a list passed to a
+  parameter written `List<int> xs`, or a list assigned again later, keeps the type it had.
+
+### 126.4 Tests
+
+`tests/both/agree/list_literal_methods`, `map_literal_methods`; `tests/both/refuse/list_add_wrong_type`,
+`list_literal_wrong_type`, `list_add_float`, `map_set_wrong_type`; `tests/both/panic/list_index_out_of_bounds`,
+`list_remove_last_empty`, `map_missing_key`, `list_int_overflow` (`run_both.sh`: 352 passed, 0 failed: 113 programs
+agree, 39 are refused at the same line, 20 panic the same way, 4 are native only). The script VM's own tests pass
+unchanged (`okayscript/tests`: parser 104, lexer 98, interpreter 105, native 41, errors 116, classes 40, vm 571,
+bytecode 99, language 81, migrate 128, fuzz 232 checks; `tests/okayscript_cli`: every case, also from bytecode files,
+apart from the two that need the VM-only `okayscript` of the CMake build, `usage_no_args` and `vm_only_build`, which
+were run with the native build's). The engine's `OkayScriptVM.cpp` and `OkayScriptVM_Alias.cpp` were compiled
+(syntax and templates, `-fsyntax-only`) against the changed core; the engine itself was not built or run, nor
+Windows. The wiki example runs both ways (`okayscript run` and `okayscript vm` blocks). The benchmark check: no count
+above its baseline.
+
+### 126.5 Written from, and IP
+
+Written from our own native library (`okayscript/okay/collections.okay`), our compiler's query and literal code
+(`Check.cpp`) and the VM's existing list and map methods, in our own words. The method names are the owner's
+(roadmap point 5) and the library's own. No other project's code was read or followed. **Possible IP conflicts:** none
+found.

@@ -762,12 +762,13 @@ std::vector<ModelOpDef> BuildTable() {
             if (!hadWrap) {   // nothing to pack yet: flatten first, then pack as asked
                 UnwrapOptions opt;
                 opt.pack = false;
+                MarkSeamsByAngle(pm, 60.0f);   // cut at the hard edges first, so a box opens into flat sides, not one bent piece
                 if (!Unwrap(pm, {}, opt)) { msg = "There was nothing to flatten."; return false; }
             }
             PackUVIslands(pm, {}, c.F("margin"), c.Int("even") == 0);
             const std::size_t pieces = UVIslands(pm).size();
             ReplaceWithPoly(m, pm);
-            msg = (hadWrap ? "Packed " : "The model had no picture wrap, so it was unwrapped first. Packed ") + std::to_string(pieces) + " pieces.";
+            msg = (hadWrap ? "Packed " : "The model had no picture wrap, so it was unwrapped first (cut at edges sharper than 60 degrees). Packed ") + std::to_string(pieces) + " pieces.";
             return true;
         }));
     t.push_back(Row("assign_slot", "Put faces in a slot", "Give the picked faces to a material slot, so they take that slot's colour.", N::Faces,

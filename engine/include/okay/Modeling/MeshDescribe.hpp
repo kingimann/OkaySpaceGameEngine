@@ -148,7 +148,7 @@ struct MeshCheckLimits {
     float minFaceArea = 1e-10f;                 ///< a triangle at or below this area has no area
     int   maxSamples = 8;                       ///< how many sample triangle numbers a row carries (0..64)
     /// A triangle's picture wrap is stretched when its share of the picture, against its share of the surface, is more
-    /// than this many times the model's average (or less than one over it), or it is flat or turned over in the picture.
+    /// than this many times its piece's average (or less than one over it), or it is flat or turned over in the picture.
     float maxUvStretch = 4.0f;
 };
 struct MeshCheckRow {
@@ -188,7 +188,11 @@ struct MeshCheckReport {
 ///     bucket, at most 4 million pairs.
 ///   flipped_neighbours: an edge (corners joined by place) that two triangles both run in the same direction, which
 ///     happens only when one of them is turned over against its neighbour.
-///   uv_stretch: per triangle, picture area over surface area against the whole model's ratio (the texel density).
+///   uv_stretch: per triangle, picture area over surface area against the ratio of its piece of the wrap (the
+///     triangles joined to it in the picture), so one piece stretched unevenly is found while pieces laid at different
+///     scales on purpose are not; a triangle stretched more one way than the other (the ratio of the singular values of
+///     its map into the picture, Sander et al. 2001) by more than maxUvStretch; triangles flat in the picture or folded
+///     against their picture neighbours.
 MeshCheckReport CheckMesh(const Mesh& mesh, const MeshCheckLimits& limits = MeshCheckLimits());
 
 /// What RepairMesh did and what is left.

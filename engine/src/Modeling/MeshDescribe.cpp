@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstdio>
 #include <array>
+#include <functional>
 #include <map>
 #include <tuple>
 #include <unordered_map>
@@ -336,13 +337,14 @@ std::vector<int> OverlappingTriangles(const Mesh& m) {
     m.Bounds(lo, hi);
     const float size = std::max(1e-6f, std::max(hi.x - lo.x, std::max(hi.y - lo.y, hi.z - lo.z)));
     const float eps = size * 1e-4f;
+    const Vec3 mid = (lo + hi) * 0.5f;
     struct Key { std::int64_t a, b, c, d; bool operator<(const Key& o) const { return std::tie(a, b, c, d) < std::tie(o.a, o.b, o.c, o.d); } };
     std::map<Key, std::vector<int>> buckets;
     std::vector<Vec3> normal((std::size_t)nt);
     for (int t = 0; t < nt; ++t) {
         if (!m.TriangleUsable(t)) continue;
-        const Vec3 a = Corner(m, t, 0);
-        Vec3 n = Vec3::Cross(Corner(m, t, 1) - a, Corner(m, t, 2) - a);
+        const Vec3 a = Corner(m, t, 0) - mid;
+        Vec3 n = Vec3::Cross(Corner(m, t, 1) - Corner(m, t, 0), Corner(m, t, 2) - Corner(m, t, 0));
         const float len = n.Magnitude();
         if (!(len > 1e-12f)) continue;
         n = n * (1.0f / len);
@@ -366,7 +368,8 @@ std::vector<int> OverlappingTriangles(const Mesh& m) {
                 axis = axis * (1.0f / len);
                 float a0 = 1e30f, a1 = -1e30f, b0 = 1e30f, b1 = -1e30f;
                 for (int c = 0; c < 3; ++c) {
-                    const float pa = Vec3::Dot(Corner(m, s, c), axis), pb = Vec3::Dot(Corner(m, t, c), axis);
+                    // Measured from the model's middle, so a model far from 0,0,0 keeps its small differences.
+                    const float pa = Vec3::Dot(Corner(m, s, c) - mid, axis), pb = Vec3::Dot(Corner(m, t, c) - mid, axis);
                     a0 = std::min(a0, pa); a1 = std::max(a1, pa); b0 = std::min(b0, pb); b1 = std::max(b1, pb);
                 }
                 if (std::min(a1, b1) - std::max(a0, b0) <= eps) return true;   // apart, or only touching
@@ -423,7 +426,7 @@ struct UvStretch {
     float angleError = 0.0f;
     std::vector<int> stretched;
 };
-// Per triangle: picture area / surface area against the whole model's ratio; a triangle more than `limit` times
+// Per triangle: picture area / surface area against its piece's ratio (see below); a triangle more than `limit` times
 // off, flat in the picture, or turned over against most of its neighbours in the picture (the triangles that share
 // one of its edges with the same picture places: a fold) counts. A whole piece laid mirrored is fine (box wraps do it). The angle error is the mean absolute
 // difference between each corner's angle on the surface and in the picture.
@@ -435,7 +438,7 @@ UvStretch MeasureUvStretch(const Mesh& m, float limit) {
     if (!(limit > 1.0f) || !std::isfinite(limit)) limit = 4.0f;
     const int nt = m.TriangleCount();
     auto uvOf = [&](int t, int k) { return corner ? m.cornerUVs[(std::size_t)t * 3 + k] : m.uvs[(std::size_t)m.triangles[(std::size_t)t * 3 + k]]; };
-    std::vector<double> area3((std::size_t)nt, 0.0), areaUv((std::size_t)nt, 0.0);
+    std::vector<double> area3((std::size_t)nt, 0.0), areaUv((std::size_t)nt, 0.0), aniso((std::size_t)nt, 1.0);
     double sum3 = 0, sumUv = 0, angleSum = 0;
     int angleCount = 0, positive = 0, negative = 0;
     auto angleAt = [](double ax, double ay, double bx, double by) {
@@ -454,6 +457,24 @@ UvStretch MeasureUvStretch(const Mesh& m, float limit) {
         sum3 += area3[(std::size_t)t];
         sumUv += std::fabs(signedUv);
         if (area3[(std::size_t)t] <= 0) continue;
+        {   // How unevenly the wrap stretches this triangle: the ratio of the two singular values of the map from the
+            // triangle's own flat frame to the picture (1 = the same stretch every way; texture stretch as in Sander,
+            // Snyder, Gortler and Hoppe, "Texture Mapping Progressive Meshes", 2001).
+            const Vec3 e1 = b - a, e2 = c - a;
+            const double l1 = e1.Magnitude();
+            const Vec3 x = e1 * (float)(1.0 / l1);
+            const double px2 = Vec3::Dot(e2, x), py2 = (e2 - x * (float)px2).Magnitude();
+            if (l1 > 0 && py2 > 0) {
+                // J * [[l1, px2], [0, py2]] = [[q1x, q2x], [q1y, q2y]]
+                const double q1x = ub.x - ua.x, q1y = ub.y - ua.y, q2x = uc.x - ua.x, q2y = uc.y - ua.y;
+                const double j00 = q1x / l1, j10 = q1y / l1;
+                const double j01 = (q2x - j00 * px2) / py2, j11 = (q2y - j10 * px2) / py2;
+                const double E = j00 * j00 + j10 * j10, F = j00 * j01 + j10 * j11, G = j01 * j01 + j11 * j11;
+                const double root = std::sqrt((E - G) * (E - G) + 4.0 * F * F);
+                const double big = std::sqrt(std::max(0.0, (E + G + root) * 0.5)), small = std::sqrt(std::max(0.0, (E + G - root) * 0.5));
+                aniso[(std::size_t)t] = small > 0 ? big / small : 1e30;
+            }
+        }
         // Corner angles: on the surface (3D) and in the picture (2D).
         const Vec3 p[3] = {a, b, c};
         const Vec2 q[3] = {ua, ub, uc};
@@ -472,21 +493,31 @@ UvStretch MeasureUvStretch(const Mesh& m, float limit) {
     if (!(sum3 > 0)) return r;
     const double density = sumUv / sum3;
     (void)positive; (void)negative;
-    // Neighbours in the picture: an edge keyed by its two picture places (rounded to 1e-6), either way round.
-    std::map<std::array<std::int64_t, 4>, std::vector<int>> uvEdges;
-    auto uvKey = [](const Vec2& a, const Vec2& b) {
-        std::array<std::int64_t, 4> k{std::llround((double)a.x * 1e6), std::llround((double)a.y * 1e6), std::llround((double)b.x * 1e6), std::llround((double)b.y * 1e6)};
-        if (std::tie(k[2], k[3]) < std::tie(k[0], k[1])) { std::swap(k[0], k[2]); std::swap(k[1], k[3]); }
-        return k;
+    // Neighbours in the picture: triangles that share an edge on the model (its two places, rounded to the model's
+    // size) with the same two picture places (rounded to 1e-6), either way round. Faces of a tiling wrap that only
+    // happen to use the same picture places elsewhere on the model are not neighbours.
+    Vec3 lo, hi;
+    m.Bounds(lo, hi);
+    const double steps = 1e5 / (double)std::max(1e-6f, std::max(hi.x - lo.x, std::max(hi.y - lo.y, hi.z - lo.z)));
+    using EdgeKey = std::array<std::int64_t, 10>;
+    auto uvKey = [&](int t, int k) {
+        const int k2 = (k + 1) % 3;
+        const Vec2 a = uvOf(t, k), b = uvOf(t, k2);
+        const PositionKey pa = KeyOfPosition(Corner(m, t, k), steps), pb = KeyOfPosition(Corner(m, t, k2), steps);
+        EdgeKey e{std::llround((double)a.x * 1e6), std::llround((double)a.y * 1e6), pa.x, pa.y, pa.z,
+                  std::llround((double)b.x * 1e6), std::llround((double)b.y * 1e6), pb.x, pb.y, pb.z};
+        if (std::lexicographical_compare(e.begin() + 5, e.end(), e.begin(), e.begin() + 5)) std::rotate(e.begin(), e.begin() + 5, e.end());
+        return e;
     };
+    std::map<EdgeKey, std::vector<int>> uvEdges;
     for (int t = 0; t < nt; ++t) {
         if (!m.TriangleUsable(t) || areaUv[(std::size_t)t] == 0.0) continue;
-        for (int k = 0; k < 3; ++k) uvEdges[uvKey(uvOf(t, k), uvOf(t, (k + 1) % 3))].push_back(t);
+        for (int k = 0; k < 3; ++k) uvEdges[uvKey(t, k)].push_back(t);
     }
     auto turnedAgainstNeighbours = [&](int t) {
         int same = 0, other = 0;
         for (int k = 0; k < 3; ++k) {
-            const auto it = uvEdges.find(uvKey(uvOf(t, k), uvOf(t, (k + 1) % 3)));
+            const auto it = uvEdges.find(uvKey(t, k));
             if (it == uvEdges.end()) continue;
             for (int u : it->second) {
                 if (u == t) continue;
@@ -495,13 +526,24 @@ UvStretch MeasureUvStretch(const Mesh& m, float limit) {
         }
         return other > same;
     };
+    // Pieces of the picture wrap (triangles joined by an edge with the same picture places): each piece is judged
+    // against its own density, so pieces laid at different scales on purpose (a tiling wrap per part) are fine.
+    std::vector<int> piece((std::size_t)nt);
+    for (int t = 0; t < nt; ++t) piece[(std::size_t)t] = t;
+    std::function<int(int)> root = [&](int t) { while (piece[(std::size_t)t] != t) t = piece[(std::size_t)t] = piece[(std::size_t)piece[(std::size_t)t]]; return t; };
+    for (const auto& kv : uvEdges)
+        for (std::size_t i = 1; i < kv.second.size(); ++i) piece[(std::size_t)root(kv.second[i])] = root(kv.second[0]);
+    std::vector<double> piece3((std::size_t)nt, 0.0), pieceUv((std::size_t)nt, 0.0);
+    for (int t = 0; t < nt; ++t) { piece3[(std::size_t)root(t)] += area3[(std::size_t)t]; pieceUv[(std::size_t)root(t)] += std::fabs(areaUv[(std::size_t)t]); }
     for (int t = 0; t < nt; ++t) {
         if (!(area3[(std::size_t)t] > sum3 * 1e-9)) continue;   // a face with no area is the zero_area row's
         const double uv = areaUv[(std::size_t)t];
-        const double ratio = density > 0 ? std::fabs(uv) / area3[(std::size_t)t] / density : 0.0;
+        const int p = root(t);
+        const double pieceDensity = piece3[(std::size_t)p] > 0 ? pieceUv[(std::size_t)p] / piece3[(std::size_t)p] : density;
+        const double ratio = pieceDensity > 0 ? std::fabs(uv) / area3[(std::size_t)t] / pieceDensity : 0.0;
         const bool flatInPicture = std::fabs(uv) <= sumUv * 1e-9;
         const bool turned = uv != 0.0 && turnedAgainstNeighbours(t);
-        if (flatInPicture || turned || ratio > limit || ratio < 1.0 / limit) r.stretched.push_back(t);
+        if (flatInPicture || turned || ratio > limit || ratio < 1.0 / limit || aniso[(std::size_t)t] > limit) r.stretched.push_back(t);
     }
     return r;
 }

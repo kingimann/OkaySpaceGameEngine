@@ -29,7 +29,9 @@
 
 namespace okay {
 struct Color;
+class Image;
 class Scene;
+namespace testing { struct SceneRenderOptions; }
 class GameObject;
 class PropertyValue;
 namespace vs { class VsValue; }
@@ -199,6 +201,15 @@ public:
     /// view or cannot move it.
     virtual bool SetEditorView(const float eye[3], const float target[3]) {
         (void)eye; (void)target;
+        return false;
+    }
+    /// viewport.screenshot's picture drawn by the host's own renderer (the running editor: OkayRenderer, what the Scene
+    /// view shows: sky, water, post effects), `options.width` x `options.height`, the view in `options` (an eye and a
+    /// target, or a camera). `renderer` names what drew it. False when the host has none or it failed (`why`): the
+    /// command then draws with the software renderer. Runs between frames, never inside the frame's own drawing.
+    virtual bool CaptureView(const testing::SceneRenderOptions& options, Image& out, std::string& renderer, std::string& why) {
+        (void)options; (void)out; (void)renderer;
+        why = "this host has no renderer of its own";
         return false;
     }
     /// Whether script.run may run code here. The running editor answers its "Allow scripts from Automation" option

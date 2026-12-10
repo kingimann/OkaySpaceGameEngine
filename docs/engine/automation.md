@@ -233,6 +233,13 @@ parts recipe; `model.template.list` lists the words), and `viewport.screenshot` 
 picture). The prompt teaches block out - measure - look - refine. Geometry the modeling system lacks is listed in the
 audit's C4 for the modeling system's own work.
 
+## The real picture (round 6)
+
+`viewport.screenshot` asks `Host::CaptureView` first: the running editor draws with OkayRenderer
+(`ViewCaptureHook()`, set in `editor/main.cpp`; at most 1280 x 720 a view; between frames), with the same view maths as
+the software picture (`testing::SceneViewFor`). Headless hosts, bigger pictures and failures use the software renderer;
+the answer names the renderer (`renderer` asks for one). Audit part C5.
+
 ## Where the commands live (each calls the system that already does the work)
 
 | Group | File | Calls |

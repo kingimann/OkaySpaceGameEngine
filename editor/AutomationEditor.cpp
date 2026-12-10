@@ -120,6 +120,11 @@ void EditorHost::NoteScriptRun(const std::string& language, int lines) {
 
 int EditorHost::UndoCount() const { return m_ed.UndoDepth(); }   // an open step not yet closed counts too (it is one Edit > Undo away)
 
+bool EditorHost::CaptureView(const okay::testing::SceneRenderOptions& options, okay::Image& out, std::string& renderer, std::string& why) {
+    if (!ViewCaptureHook()) { why = "this editor host has no renderer of its own (headless)"; return false; }
+    return ViewCaptureHook()(m_ed.scene(), options, out, renderer, why);
+}
+
 void EditorHost::RecordFileEdit(const std::string& path, bool hadBefore, const std::string& before, const std::string& after) {
     EditorState::FileEdit fe;
     fe.path = path;

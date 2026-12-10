@@ -295,6 +295,23 @@ Geometry the modeling system does not have yet (for the modeling agent; nothing 
 - an exact boolean (the `boolean` operation rebuilds the surface from blocks, so cut holes are blocky and colours go);
 - bevel the edges of a whole part without picking them (`bevel_edges` needs edges picked).
 
+## C5. Stage 3: the real picture (2026-12-10)
+
+`viewport.screenshot` now asks the host first (`Host::CaptureView`). The running editor answers through
+`oked::automation::ViewCaptureHook()`, which `editor/main.cpp` sets to `CaptureViewForAutomation`: OkayRenderer (the
+renderer the Scene view uses: sky, water, post effects) draws the asked view at the asked size, at most 1280 x 720 a
+view, with the same view maths as the software picture (`testing::SceneViewFor`, split out of `RenderSceneToImage` so
+both use one copy). It runs when the command runs (between frames: the link, MCP and the AI agent run commands there),
+not inside the views' own drawing; the GL contexts are released and restored as the camera-stack pass does. The software
+renderer stays the fallback: headless hosts, a bigger picture, or a failure (the answer then has a note). The answer
+names the renderer; `renderer: "software"` or `"editor"` asks for one.
+
+Tests (`test_automation`, "viewport.screenshot through the host's renderer ..."): headless with no hook (software;
+`editor` refused), a hook that draws with OkayRenderer's own software backend (the same call the editor makes; one view
+and four sides), a picture too big for it (software), a hook that fails (software with a note; `editor` refused).
+Unverified: the editor's own hook on a graphics card (main.cpp was only compiled for syntax here, not built or run;
+Windows not run). `world.lighting` still measures the software picture (stage 4's rest).
+
 ## D. Plan
 
 In dependency order. Each stage: what exists, the gap, how it is tested.
@@ -304,11 +321,8 @@ In dependency order. Each stage: what exists, the gap, how it is tested.
 area follow the map); `asset.sizes` (gap: the project's prefab and model boxes and texture pixels, read once and cached;
 test: a prefab of known size); the MCP `build_level` prompt and its OkayScript port naming the stage 2 commands.
 
-**Stage 3 - seeing the real picture.** Exists: `viewport.screenshot` on the software test renderer; the editor's
-renderers can read a frame back (`RenderToPixels` in `editor/main.cpp`). Gap: `Host::CaptureView` implemented by the
-running editor with the Scene view's own renderer (OkayRenderer), at a small size, off the frame path; the software
-picture stays as the headless fallback. Test: headless, a golden picture of a fixed scene; in the editor on the
-owner's PC (unverified here).
+**Stage 3 - seeing the real picture.** Built (C5): `Host::CaptureView`, the editor's OkayRenderer hook, the software
+fallback. Left: run it in the editor on the owner's PC (unverified here); `world.lighting` on the captured picture.
 
 **Stage 4 - lighting evaluation.** Built early, with stage 2 (`world.lighting`, C2). Left: measure the Scene view's
 own picture once stage 3 gives one (sky, water and post effects change what is too dark or bright).

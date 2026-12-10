@@ -42,6 +42,8 @@ public:
     void NoteScriptRun(const std::string& language, int lines) override;
     /// Steps in the editor's undo history (the AI agent's "Undo this run" counts with it).
     int UndoCount() const override;
+    /// viewport.screenshot through ViewCaptureHook() (the editor program's OkayRenderer); false when none is set.
+    bool CaptureView(const okay::testing::SceneRenderOptions& options, okay::Image& out, std::string& renderer, std::string& why) override;
     /// An asset file a command wrote rides on the command's undo step (EditorState::AttachUndoFiles).
     void RecordFileEdit(const std::string& path, bool hadBefore, const std::string& before, const std::string& after) override;
 
@@ -52,6 +54,13 @@ private:
     int m_depth = 0;
     bool m_group = false;
 };
+
+/// How the editor program draws a picture for viewport.screenshot with its own renderer (OkayRenderer, editor/main.cpp sets
+/// it): the scene, the view and size in `options`, the picture into `out` (RGBA, opaque, rows top-down), `renderer` named.
+/// False with `why` when it cannot. Null (the default: okay mcp --headless, the tests unless they set one): the software
+/// renderer draws.
+using ViewCaptureFn = bool (*)(okay::Scene& scene, const okay::testing::SceneRenderOptions& options, okay::Image& out, std::string& renderer, std::string& why);
+inline ViewCaptureFn& ViewCaptureHook() { static ViewCaptureFn fn = nullptr; return fn; }
 
 /// Hand the editor's commands to the automation table (once; later calls do nothing). The hosts call it before they
 /// first use okay::automation::Commands().

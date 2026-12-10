@@ -34,6 +34,8 @@
 #include "okay/Modeling/Guided.hpp"
 #include "okay/Platform/Account/AccountDetail.hpp"   // NapMs
 #include "okay/Scene/PropertyRegistry.hpp"
+#include "okay/Render/OkayRenderer/OkayRenderer.hpp"   // the capture hook in the test, on OkayRenderer's software backend
+#include "okay/Testing/Regression.hpp"
 #include "okay/Scene/SceneSerializer.hpp"
 #include "okay/Scene/WorldBuild.hpp"
 #include "okay/Automation/EngineRegistry.hpp"
@@ -2733,6 +2735,73 @@ void TestModelingProps(Driver& d, const TempDir& tmp) {
     CHECK(r.ok && !r.data.Get("ok")->boolean && r.data.Get("real")->Get("checks")->array[0].Get("text")->string.find("too small") != std::string::npos);
 }
 
+// ---- Stage 3: viewport.screenshot through the host's own renderer (the editor's OkayRenderer), software as the fallback --
+
+bool OkrCapture(Scene& scene, const testing::SceneRenderOptions& o, Image& out, std::string& renderer, std::string& why) {
+    // What editor/main.cpp's hook does, with OkayRenderer's own software backend (no graphics card here).
+    static std::unique_ptr<okr::OkayRenderer> r = [] {
+        okr::Config cfg;
+        cfg.backend = okr::Backend::Software;
+        cfg.readEnvironment = false;
+        return okr::OkayRenderer::Create(cfg);
+    }();
+    Mat4 vp;
+    Vec3 eye;
+    const GameObject* ignore = nullptr;
+    if (!testing::SceneViewFor(scene, o, o.width, o.height, vp, eye, ignore, &why)) return false;
+    const float clear[4] = {o.background.r, o.background.g, o.background.b, 1.0f};
+    const std::uint32_t* px = r->RenderScene(scene, vp, eye, o.width, o.height, clear, ignore, 1);
+    if (!px) { why = "nothing drawn"; return false; }
+    out = Image(o.width, o.height);
+    for (int i = 0; i < o.width * o.height; ++i) {
+        out.Data()[i * 4] = (std::uint8_t)(px[i] & 255u);
+        out.Data()[i * 4 + 1] = (std::uint8_t)((px[i] >> 8) & 255u);
+        out.Data()[i * 4 + 2] = (std::uint8_t)((px[i] >> 16) & 255u);
+        out.Data()[i * 4 + 3] = 255;
+    }
+    renderer = r->FrameLabel();
+    return true;
+}
+bool FailingCapture(Scene&, const testing::SceneRenderOptions&, Image&, std::string&, std::string& why) { why = "the test said no"; return false; }
+
+void TestHostCapture(Driver& d, const TempDir& tmp) {
+    RUN_SUITE("viewport.screenshot through the host's renderer (OkayRenderer's hook, as the editor sets it), the software renderer as the fallback");
+    CHECK(d.Run("scene.new", R"({"template":"3d","discard":true})").ok);
+    auto shot = [&](const std::string& extra) {
+        Value p = J(R"({"frame":"Cube","side":"corner","width":320,"height":180,"inline":false})");
+        for (auto& kv : J(extra).object) p.Set(kv.first, kv.second);
+        p.Set("path", Value::Str(tmp.Sub("capture.png")));
+        return automation::Commands().Run(d.host, "viewport.screenshot", p);
+    };
+    // Headless with no hook: software; asking for the editor's renderer is refused.
+    oked::automation::ViewCaptureHook() = nullptr;
+    Result soft = shot("{}");
+    CHECK(soft.ok && soft.data.Get("renderer")->string.rfind("software", 0) == 0);
+    CHECK(shot(R"({"renderer":"editor"})").error.code == "unavailable");
+    // The hook: OkayRenderer draws it.
+    oked::automation::ViewCaptureHook() = &OkrCapture;
+    Result okr = shot("{}");
+    CHECK(okr.ok && okr.data.Get("renderer")->string.find("OkayRenderer") != std::string::npos && !okr.data.Get("note"));
+    if (okr.ok && soft.ok) {
+        std::cout << "  OkayRenderer: " << okr.data.Get("renderer")->string << ", " << okr.data.Get("drawnPixels")->number << " pixels drawn; software "
+                  << soft.data.Get("drawnPixels")->number << "\n";
+        const double a = okr.data.Get("drawnPixels")->number, b = soft.data.Get("drawnPixels")->number;
+        CHECK(a > 500 && b > 500);   // both see the scene (the ground and the cube fill the framed view)
+    }
+    // Several sides go through it too; a picture too big for it is drawn in software; software can be asked for.
+    Result four = shot(R"({"sides":["front","top","right","corner"]})");
+    CHECK(four.ok && four.data.Get("renderer")->string.find("OkayRenderer") != std::string::npos);
+    Result big = automation::Commands().Run(d.host, "viewport.screenshot", J(R"({"frame":"Cube","width":1600,"height":900,"inline":false})"));
+    CHECK(big.ok && big.data.Get("renderer")->string.rfind("software", 0) == 0);
+    CHECK(shot(R"({"renderer":"software"})").data.Get("renderer")->string.rfind("software", 0) == 0);
+    // A hook that fails: auto falls back with a note; editor-only is refused.
+    oked::automation::ViewCaptureHook() = &FailingCapture;
+    Result fb = shot("{}");
+    CHECK(fb.ok && fb.data.Get("renderer")->string.rfind("software", 0) == 0 && fb.data.Get("note")->string.find("the test said no") != std::string::npos);
+    CHECK(shot(R"({"renderer":"editor"})").error.code == "unavailable");
+    oked::automation::ViewCaptureHook() = nullptr;
+}
+
 int main() {
     RUN_SUITE("automation");
     Log::console = false;
@@ -2764,6 +2833,7 @@ int main() {
         TestScriptCoding(d, tmp);
         TestAgentCodingLoop(d, tmp);
         TestModelingProps(d, tmp);
+        TestHostCapture(d, tmp);
 #if !defined(_WIN32) && defined(OKAY_TEST_PYTHON)
         TestClaudeCodeBackend(d, tmp);
 #endif

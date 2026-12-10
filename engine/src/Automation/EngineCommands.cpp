@@ -978,12 +978,13 @@ Result FinishShot(const Image& img, std::string path, bool inlinePicture, std::s
 
 class ShotEncodeJob : public Job {
 public:
-    ShotEncodeJob(Image img, std::string path, bool inlinePicture, std::size_t drawn, Value sides) : m_s(std::make_shared<Shared>()) {
+    ShotEncodeJob(Image img, std::string path, bool inlinePicture, std::size_t drawn, Value sides, std::string renderer) : m_s(std::make_shared<Shared>()) {
         auto s = m_s;
         auto picture = std::make_shared<Image>(std::move(img));
         auto shown = std::make_shared<Value>(std::move(sides));
-        okay::EngineJobs().Submit([s, picture, path, inlinePicture, drawn, shown] {
+        okay::EngineJobs().Submit([s, picture, path, inlinePicture, drawn, shown, renderer] {
             s->result = FinishShot(*picture, path, inlinePicture, drawn, *shown);
+            if (s->result.ok) s->result.data.Set("renderer", Value::Str(renderer));
             s->done.store(true);
         });
     }
@@ -999,7 +1000,7 @@ private:
 };
 
 void AddViewport(Registry& r) {
-    r.Add(MakeCommand("viewport.screenshot", "Draw the scene with the engine's software renderer to a PNG and return the picture (mesh shapes, terrain included, with their colours under the scene's light; it is not the Scene view's own renderer: no sky, sprites, UI, water effects or post effects): from the main camera, a named camera object, the editor's Scene view, a given eye and target, or framing an object or the whole scene from a named side.",
+    r.Add(MakeCommand("viewport.screenshot", "Take a picture of the scene and return it: in the running editor drawn by its own renderer (OkayRenderer, as the Scene view shows it), else by the engine's software renderer (meshes and terrain with their colours under the scene's light; no sky, sprites, UI, water effects or post effects); from the main camera, a named camera object, the editor's Scene view, a given eye and target, or framing an object or the whole scene from one or several named sides in one picture.",
               {ArgDefault("width", ParamType::Integer, "Picture width in pixels (1 to 4096).", Value::Num(480)),
                ArgDefault("height", ParamType::Integer, "Picture height in pixels (1 to 4096).", Value::Num(270)),
                Arg("camera", ParamType::String, "An object with a Camera to draw from (default: the scene's main camera)."),
@@ -1007,6 +1008,7 @@ void AddViewport(Registry& r) {
                Arg("eye", ParamType::Vec3, "custom: where the view is from."), Arg("target", ParamType::Vec3, "custom: what it looks at."),
                Arg("frame", ParamType::String, "frame: the object to fit in the picture (with what is below it), or \"scene\" for everything."),
                ArgChoice("side", {"corner", "top", "front", "back", "left", "right", "low"}, "frame: from where (corner: from above at 45 degrees; top: straight down, like a map).", "corner"),
+               ArgChoice("renderer", {"auto", "editor", "software"}, "Who draws: auto (the running editor's own renderer, OkayRenderer, as the Scene view shows it, when there is one and the picture is at most 1280 x 720 per view; else the software renderer), editor (only the editor's renderer), software (the engine's test renderer: meshes and light only).", "auto"),
                Arg("sides", ParamType::Array, "frame: several views in one picture, such as [\"front\", \"right\", \"top\", \"corner\"] (1 to 6; laid out left to right, then top to bottom): a model from every side in one look."),
                Arg("yaw", ParamType::Number, "frame: instead of side, degrees around the up axis (0 looks from +Z)."),
                Arg("pitch", ParamType::Number, "frame: instead of side, degrees above the horizon (-89 to 89)."),
@@ -1014,7 +1016,7 @@ void AddViewport(Registry& r) {
                ArgDefault("supersample", ParamType::Integer, "Draw this many times larger and average down (1 to 4) for smoother edges.", Value::Num(1)),
                Arg("path", ParamType::String, "Where to write the PNG (default: a file in the system's temporary folder)."),
                ArgDefault("inline", ParamType::Boolean, "Return the picture itself (an image for the model; MCP image content). False: only the file.", Value::Boolean(true))},
-              "{path, width, height, bytes, drawnPixels} and the picture", flag::Slow, [](Call& c) {
+              "{path, width, height, bytes, drawnPixels, renderer, sides} and the picture", flag::Slow, [](Call& c) {
                   testing::SceneRenderOptions opt;
                   opt.width = (int)c.Int("width", 480);
                   opt.height = (int)c.Int("height", 270);
@@ -1042,6 +1044,9 @@ void AddViewport(Registry& r) {
                       if (view != "frame" && c.Has("view")) return Result::Fail(code::InvalidParams, "sides goes with view frame.");
                       view = "frame";
                   }
+                  const std::string rendererWanted = c.Str("renderer", "auto");
+                  constexpr std::size_t kHostCapturePixels = 1280 * 720;
+                  std::string rendererUsed, hostWhy;
                   const int cells = sides.empty() ? 1 : (int)sides.size();
                   const int cols = cells <= 2 ? cells : cells <= 4 ? 2 : 3, rows = (cells + cols - 1) / cols;
                   const int cellW = std::max(1, opt.width / cols), cellH = std::max(1, opt.height / rows);
@@ -1056,8 +1061,22 @@ void AddViewport(Registry& r) {
                       Result fail;
                       if (!detail::ScreenshotView(sub, view, fov, o, fail)) return fail;
                       Image cell;
-                      std::string why;
-                      if (!testing::RenderSceneToImage(c.scene(), cell, o, &why)) return Result::Fail(code::Failed, why);
+                      std::string why, label;
+                      // The host's own renderer first (the editor's OkayRenderer: what the person sees), at a small size;
+                      // the software renderer when there is none, it fails, or the picture is big.
+                      bool drawnByHost = false;
+                      if (rendererWanted != "software" && (std::size_t)o.width * (std::size_t)o.height <= kHostCapturePixels) {
+                          drawnByHost = c.host().CaptureView(o, cell, label, why) && cell.Valid() && cell.Width() == o.width && cell.Height() == o.height;
+                          if (!drawnByHost && rendererWanted == "editor") return Result::Fail(code::Unavailable, "The host's own renderer could not draw it: " + why + ".");
+                          if (!drawnByHost) hostWhy = why;
+                      } else if (rendererWanted == "editor") {
+                          return Result::Fail(code::InvalidParams, "The editor's renderer draws at most 1280 x 720 pixels per view here; ask for a smaller picture.");
+                      }
+                      if (!drawnByHost) {
+                          if (!testing::RenderSceneToImage(c.scene(), cell, o, &why)) return Result::Fail(code::Failed, why);
+                          label = "software (the engine's test renderer: meshes and light, no sky, water effects or post effects)";
+                      }
+                      rendererUsed = label;
                       if (cells == 1) { img = std::move(cell); break; }
                       const int x0 = (k % cols) * cellW, y0 = (k / cols) * cellH;
                       for (int y = 0; y < cell.Height() && y0 + y < img.Height(); ++y)
@@ -1088,9 +1107,14 @@ void AddViewport(Registry& r) {
                   Value sidesShown = Value::Arr();
                   for (const std::string& sd : sides) sidesShown.Push(Value::Str(sd));
                   if (c.background() && (std::size_t)img.Width() * (std::size_t)img.Height() > 100000)
-                      return c.StartJob(std::make_unique<ShotEncodeJob>(std::move(img), path, inlinePicture, drawn, std::move(sidesShown)));
-                  return FinishShot(img, path, inlinePicture, drawn, sidesShown);
-              }, {code::NotFound, code::Failed}));
+                      return c.StartJob(std::make_unique<ShotEncodeJob>(std::move(img), path, inlinePicture, drawn, std::move(sidesShown), rendererUsed));
+                  Result done = FinishShot(img, path, inlinePicture, drawn, sidesShown);
+                  if (done.ok) {
+                      done.data.Set("renderer", Value::Str(rendererUsed));
+                      if (!hostWhy.empty() && rendererWanted == "auto") done.data.Set("note", Value::Str("Drawn by the software renderer: the host's own could not (" + hostWhy + ")."));
+                  }
+                  return done;
+              }, {code::NotFound, code::Failed, code::Unavailable}));
 }
 
 // ---- log.* ----------------------------------------------------------------------------------------------------------

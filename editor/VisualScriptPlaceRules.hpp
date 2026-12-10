@@ -607,6 +607,7 @@ inline const VsRule kBuiltinRules[] = {
     {"Okay.Net.*", "Multiplayer", ""}, {"Okay.Timer.*", "Waiting & Timers", ""}, {"Okay.Events.*", "Messages & Signals", ""},
     {"Okay.Store.*", "Variables", ""}, {"Okay.Scripts.*", "Functions & Calls", ""}, {"Okay.Scenes.*", "Scenes & Levels", ""},
     {"Okay.Save.*", "Saving & Loading", ""}, {"Okay.Inventory.*", "Inventory & Items", ""}, {"Okay.Math.*", "Numbers", ""},
+    {"Okay.World.*", "Scenes & Levels", "Ground, Roads & Buildings"},
     {"int", "Numbers", ""}, {"float", "Numbers", ""}, {"start_routine", "Waiting & Timers", "Delayed Calls"}, {"stop_routine", "Waiting & Timers", "Delayed Calls"},
     {"stop_all_routines", "Waiting & Timers", "Delayed Calls"},
     // ---- Debug
@@ -1212,6 +1213,7 @@ inline const VsRule kApiRules[] = {
     {"Okay.Net.*", "Multiplayer", ""}, {"Okay.Events.*", "Messages & Signals", ""},
     {"Okay.Store.*", "Variables", ""}, {"Okay.Scripts.*", "Functions & Calls", ""}, {"Okay.Scenes.*", "Scenes & Levels", ""},
     {"Okay.Save.*", "Saving & Loading", ""}, {"Okay.Inventory.*", "Inventory & Items", ""}, {"Okay.Math.*", "Numbers", ""},
+    {"Okay.World.*", "Scenes & Levels", "Ground, Roads & Buildings"},
     // The phone's calls (Device.*: the shared script table, okay/Platform/Mobile.hpp), above the wide Device.* row further down.
     {"Device.Vibrat*", "Window & Display", "Vibration & Permissions"}, {"Device.CancelVibration", "Window & Display", "Vibration & Permissions"},
     {"Device.PermissionStatus*", "Window & Display", "Vibration & Permissions"},

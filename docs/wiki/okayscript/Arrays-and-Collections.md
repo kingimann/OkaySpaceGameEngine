@@ -192,7 +192,7 @@ main.okay:3:13: error OS2157: this returns a view of `a`, which ends with this f
 
 ## Ranges
 
-**Status: Implemented.**
+**Status: Implemented** (in the script VM too since 2026-12-10, design note 125; queries on a range are native only).
 
 `for i in a..b` walks the whole numbers from `a` up to, not including, `b` (round E6). `b` is worked out once, before
 the loop; `i` is read only in the body; its type is the ends' (int when both are literals). `foreach (i in a..b)` is the

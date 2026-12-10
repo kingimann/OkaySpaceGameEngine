@@ -139,6 +139,7 @@ format version goes up.
 | 74 | `await` | a = line | keep 1 | the task on top replaced by its result (design note 73) |
 | 75 | `emit` | a = arguments, b = line | pop a + 1, push 1 | call the event's handlers in order |
 | 76 | `push_real` | k → ints (the double's 64 bits), a = type | push 1 | a float of the typed number model (`RealKind`: 0 double, 1 float, 2 a literal with no type yet; a float on the engine's value), 2026-12-08 |
+| 77 | `range_start` | a = 1 for `repeat` | pop 2, push 2 | the end (under) and the start (top) of `for i in a..b` or `repeat n`: both must be whole numbers; in the typed number model they get one type (two literals: `int` when both fit, else `long`; a literal takes the other end's type; two different types are an error, as natively), 2026-12-10 (design note 125) |
 
 ## The `.okbc` file
 
@@ -147,7 +148,7 @@ All numbers little-endian. A fixed 32-byte header, then tagged sections (4-lette
 | Bytes | Field |
 |---|---|
 | 0-7 | magic `89 4F 4B 42 43 0D 0A 1A` (`\x89OKBC\r\n\x1A`: not text, and a text-mode copy damages it visibly) |
-| 8-9, 10-11 | format version major, minor (now 1.1; 1.1, 2026-12-08: value kind 2, `push_real`, `push_int`'s type, the exact number kinds 5-15 of declarations, parameters, results and fields): another major is refused; a newer minor loads if it has no section this reader must know |
+| 8-9, 10-11 | format version major, minor (now 1.2; 1.2, 2026-12-10: `range_start`; 1.1, 2026-12-08: value kind 2, `push_real`, `push_int`'s type, the exact number kinds 5-15 of declarations, parameters, results and fields): another major is refused; a newer minor loads if it has no section this reader must know |
 | 12-13 | language version (now 3; 2026-11-30: `line` carries the column, the tokens `~ << >> is` in `binary` / `unary`; 2026-12-05: a member's visibility byte is 0 private, 1 public or 2 internal, and `new` names its arguments with a name list in `c`): another is refused ("compile the script again from its source") |
 | 14 | value kind: 0 = the same on any value type, 1 = has 64-bit whole numbers (`123L`; the engine runs them as floats, as it runs the source), 2 = compiled for the typed number model (`okayscript --compile`; Limits::nativeNumbers) |
 | 15 | reserved, 0 |

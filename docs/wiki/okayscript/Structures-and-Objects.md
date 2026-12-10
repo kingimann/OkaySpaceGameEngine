@@ -284,8 +284,10 @@ Ann
 
 ### Made from the fields, and `with`
 
-**Status: Implemented** in the native compiler (all three targets), expressiveness round E1 (2026-12-05). Not in the
-script VM.
+**Status: Implemented** in the native compiler (all three targets), expressiveness round E1 (2026-12-05). In the
+script VM since 2026-12-10 (design note 125): `P(..)` from the fields (in order, then by name), with or without `new`,
+for a class with no constructor and no base, checked while running; struct literals `P { x = 1 }` and `with` are not in
+the VM.
 
 - A struct or class **without** a constructor is made from its fields in the order they are written: `Vec3(1.0, 2.0,
   3.0)` is `Vec3 { x = 1.0, y = 2.0, z = 3.0 }` (the same code). Fields with a starting value may be left off the end;

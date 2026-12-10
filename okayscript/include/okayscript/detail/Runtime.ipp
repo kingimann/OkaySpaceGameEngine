@@ -571,11 +571,50 @@ template <class V> V BasicRuntime<V>::MakeInstance(const std::string& type, std:
         FunctionDecl& decl = const_cast<MethodDef&>(ct->second).decl;
         if (decl.name.empty()) decl.name = withCtors->name;
         Invoke(decl, args, names);
+    } else if (!args.empty() && withCtors->ctors.empty() && c.base.empty()) {
+        FromFields(c, inst, args, names);   // `P(1, 2)`, `P(y: 2)`: no constructor, made from its fields (as natively)
     } else if (!args.empty() || !withCtors->ctors.empty()) {
         throw RuntimeError(type + " has no constructor that takes " + std::to_string(args.size()) +
                            (args.size() == 1 ? " value" : " values"), 0);
     }
     return inst;
+}
+// A class with no constructor (and no base) made from values for its fields, as the native compiler makes a struct or
+// class with none (owner point 4, design note 125; okayscript/native/src/Check.cpp): the values in the fields' order,
+// then by name (`P(1, y: 2)`); a field left out keeps its starting value, and one with none must be given; the code
+// making it must be allowed to see each field it sets (point 3).
+template <class V> void BasicRuntime<V>::FromFields(const UserClass& c, V& inst, std::vector<V>& args,
+                                                   const std::vector<std::string>* names) {
+    std::vector<bool> given(c.fields.size(), false);
+    auto put = [&](std::size_t i, const V& v) {
+        const FieldDef& f = c.fields[i];
+        if (given[i]) throw RuntimeError("the field `" + f.name + "` of " + c.name + " is given twice", 0);
+        if (!MaySee(f.isPublic, f.isInternal, &c)) Private(f.name, c);
+        given[i] = true;
+        WriteField(inst, f, v);
+    };
+    std::size_t next = 0;
+    for (std::size_t a = 0; a < args.size(); ++a) {
+        const std::string name = names && a < names->size() ? (*names)[a] : std::string();
+        if (name.empty()) {
+            if (next >= c.fields.size()) {
+                std::string list;
+                for (const FieldDef& f : c.fields) list += (list.empty() ? "" : ", ") + f.name;
+                throw RuntimeError("`" + c.name + "(..)` is made from its fields in order (" + list + "): it takes at most " +
+                                   std::to_string(c.fields.size()) + (c.fields.size() == 1 ? " argument" : " arguments") +
+                                   ", got " + std::to_string(args.size()), 0);
+            }
+            put(next++, args[a]);
+            continue;
+        }
+        std::size_t i = 0;
+        while (i < c.fields.size() && c.fields[i].name != name) ++i;
+        if (i == c.fields.size()) throw RuntimeError(c.name + " has no field `" + name + "`", 0);
+        put(i, args[a]);
+    }
+    for (std::size_t i = 0; i < c.fields.size(); ++i)
+        if (!given[i] && !c.fields[i].HasInit())
+            throw RuntimeError("field `" + c.fields[i].name + "` of " + c.name + " is not set (and has no starting value)", 0);
 }
 template <class V> bool BasicRuntime<V>::HasDestructor(const UserClass* c) const {
     for (int guard = 0; c && guard < 64; c = BaseOf(*c), ++guard)

@@ -302,8 +302,39 @@ inline bool TypedCast(const std::string& type, const Value& v, Value& out) {
     return true;
 }
 
+/// The name of a typed number's type, for messages ("long", "double").
+inline std::string TypedName(const Num& n) {
+    if (!n.real) return InfoOf(n.ik == IntKind::Lit ? IntKind::I32 : n.ik).name;
+    return n.rk == RealKind::F32 ? "float" : "double";
+}
+/// The two ends of `for i in lo..hi` or `repeat hi` (lo 0) in the typed model, given one type as the native compiler
+/// gives them (okayscript/native/src/Check.cpp, RangeType): the type of the end that is not a literal; two literals are
+/// an int when both fit, else a long; two different types, a float or a char are refused with its messages. False when
+/// neither is a number of the model (the engine's rule then checks them).
+inline bool TypedRange(Value& lo, Value& hi, bool repeat) {
+    Num a, b;
+    const bool na = ToNum(lo, a), nb = ToNum(hi, b);
+    if (!na && !nb) return false;
+    const char* what = repeat ? "`repeat` needs a whole number of times, found " : "a range walks whole numbers, found ";
+    for (const Num* n : {&a, &b}) {
+        if ((n == &a && !na) || (n == &b && !nb)) throw RuntimeError(std::string(what) + "something that is no number", 0);
+        if (n->real || n->ik == IntKind::Char) throw RuntimeError(what + (n->real ? TypedName(*n) : std::string("char")), 0);
+    }
+    IntKind k = a.ik == IntKind::Lit ? b.ik : a.ik;
+    if (a.ik == IntKind::Lit && b.ik == IntKind::Lit) k = Fits(a.i, IntKind::I32) && Fits(b.i, IntKind::I32) ? IntKind::I32 : IntKind::I64;
+    else if (a.ik != IntKind::Lit && b.ik != IntKind::Lit && a.ik != b.ik)
+        throw RuntimeError("the two ends of a range have different types (" + TypedName(a) + " and " + TypedName(b) +
+                           "): convert one with `as`", 0);
+    if (!Fits(a.i, k)) DoesNotFit(a.i, k);
+    if (!Fits(b.i, k)) DoesNotFit(b.i, k);
+    lo = MakeTypedInt(a.i, k);
+    hi = MakeTypedInt(b.i, k);
+    return true;
+}
+
 #else   // no 128-bit integers (MSVC): the typed number model is not available, the engine's rules run instead
 inline bool TypedBinary(Tok, const Value&, const Value&, Value&) { return false; }
+inline bool TypedRange(Value&, Value&, bool) { return false; }
 inline bool TypedUnary(Tok, Value&) { return false; }
 inline bool TypedCoerce(unsigned char, const Value&, Value&) { return false; }
 inline void SettleLiteral(Value&) {}

@@ -371,6 +371,8 @@ public:
     void SetMember(const V& inst, const std::string& name, const V& v, bool external);
     V CallMethod(const V& inst, const std::string& method, std::vector<V>& args, bool external);
     V MakeInstance(const std::string& type, std::vector<V>& args, const std::vector<std::string>* names = nullptr);
+    /// `P(1, y: 2)` for a class with no constructor: the values go to its fields (design note 125).
+    void FromFields(const UserClass& c, V& inst, std::vector<V>& args, const std::vector<std::string>* names);
 
     // ---- Destructors: `destructor() { ... }` in a class (2026-12-05), kept as the method named "~" ----
     /// The objects whose last reference has gone, each waiting for its destructor (its fields, "__class" among them).

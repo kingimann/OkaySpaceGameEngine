@@ -10887,3 +10887,57 @@ Written from RFC 9112 (HTTP/1.1), RFC 9110 (HTTP semantics, sections 4.2, 5, 6, 
 section 5 and RFC 3986 section 3, in our own words and structure; the reason phrases are the RFCs' own names for the
 status codes. No other project's code was read or followed. **Possible IP conflicts:** none found (the protocol texts
 are open IETF standards; no patent applies).
+
+## 125. One syntax for native and VM: ranges, `repeat` and objects without `new` in the script VM (2026-12-10)
+
+Unification step 6 of `okayscript/LANGUAGE_COMPLETENESS.md` started: three of the owner's syntax points that the native
+compiler had and the script VM refused now read and run the same on both sides (tracker points 4 and 6 move to
+Implemented; point 13 goes on). Each counts only with programs in `okayscript/native/tests/both/` that print the same
+through `okayscript run` and `okayscript script`, or are refused at the same line by both.
+
+### 125.1 `for i in a..b` and `repeat`
+
+- The VM parser reads the native forms: `for i in a..b`, `foreach (i in a..b)` (also `foreach (var i in ..)`),
+  `repeat N { }` and `repeat { } until (c)`, with the native rule for when `repeat` starts a loop (at the start of a
+  statement, followed on its line by `{`, a number, a name other than `in`, `-`, `~`, or a `(` with a `{` after it
+  before any `=`), so `repeat` stays a usable name. A range anywhere else is refused with its line and column (before,
+  every range was refused).
+- A range loop is a `ForEachStmt` with `rangeEnd` set (no new statement kind; the walkers of `Ast.cpp` see the end and
+  the two hidden locals). The compiler makes it as the native checker does (`Check.cpp`, RangeLoop): the end first and
+  once, then the start; a new instruction `range_start` (op 77, bytecode format 1.2) checks that both are whole numbers
+  and gives them one type in the typed number model: the type of the end that is not a literal, an int when both are
+  literals that fit (else a long), and two different types are an error with the native message. The engine's rules
+  (32-bit floats) only check that both have no fraction. The loop counts with a hidden local and declares `i` as a
+  `const` for each turn, so the body can read it and not change it (natively OS2006 while compiling; here an error at
+  the same line while running). `continue` goes to the step; the loop counter limit is the `for` loop's.
+- `repeat N` is the range loop from 0 with no name; `repeat { B } until (C)` is `do { B } while (!(C))`, as natively.
+- The native parser had one gap: `repeat Count() { }` at the top of a program file read as the old form of a function
+  `Count` with result `repeat` (OS2101). The old-form check now skips a `repeat` loop (`ModuleParser.cpp`, TopLevel).
+
+### 125.2 Objects without `new`
+
+- `P(3)` where `P` is a class or struct of the script file (the parser's existing prepass of class names) is the same
+  node as `new P(3)`: the constructor for that many values. `new P(..)` is still read, for old scripts; `okayscript
+  migrate` is to rewrite it when step 6 makes one spelling.
+- A class with no constructor (and no base) is made from its fields, as natively: values in the order the fields are
+  written, then by name (`P(1, y: 2)`); a field left out keeps its starting value, one with none must be given; more
+  values than fields, a name twice or an unknown name, and a field the calling code may not see (point 3) are errors
+  (`BasicRuntime::FromFields`). `P()` keeps every starting value, as before.
+- Still different: struct values are copied natively and shared in the VM (S-81); `P { x = 1 }` and `with` are native
+  only; the VM finds these mistakes while running, not before.
+
+### 125.3 Tests
+
+`tests/both/agree/for_range`, `repeat_loops`, `class_without_new`; `tests/both/refuse/range_var_assign`,
+`range_types_differ`, `range_float_end`, `repeat_no_until`, `fields_too_many`, `fields_not_set`, `fields_private`
+(`run_both.sh`: 332 passed, 0 failed); `tests/okayscript_cli/range_loop` and `repeat_loop` (were refusals; also from
+bytecode files, and recorded for the engine's rules in `okayscript/tests/vm_expected.txt`); `okayscript/tests`
+`test_parser.cpp` (the refusals replaced by these forms) and `test_classes.cpp` (construction from fields, 7 checks).
+The wiki's `repeat` example runs both ways. Not run: the engine's own VM build (`test_okayscript_engine_value`, which
+links the engine) and Windows.
+
+### 125.4 Written from, and IP
+
+Written from our own native compiler's rules (`okayscript/native/src/ModuleParser.cpp` and `Check.cpp`) and the
+VM's existing code, in our own words. No other project's code was read or followed. **Possible IP conflicts:** none
+found.

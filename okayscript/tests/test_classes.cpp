@@ -20,7 +20,20 @@ int main() {
                          "or `internal` for the whole script)"));
     CHECK_EQ(Run("class S { public int n; }\nvar s = new S()\ns.n = \"x\""),
              std::string("ERROR runtime 3: 'n' is an int, so it can't hold text (use int.Parse(text))"));
-    CHECK_EQ(Run("class S { public int n; }\nvar s = new S(1)"), std::string("ERROR runtime 2: S has no constructor that takes 1 value"));
+    // no constructor: made from its fields, in order or by name, with or without `new` (owner point 4, design note 125)
+    CHECK_EQ(Run("class S { public int n; public int m = 4; }\nvar s = new S(1)\nprint(s.n, s.m)"), std::string("1 4\n"));
+    CHECK_EQ(Run("class S { public int n; public int m = 4; }\nvar s = S(m: 2, n: 3)\nprint(s.n * s.m)"), std::string("6\n"));
+    CHECK_EQ(Run("class S { public int n; }\nvar s = S(1, 2)"),
+             std::string("ERROR runtime 2: `S(..)` is made from its fields in order (n): it takes at most 1 argument, got 2"));
+    CHECK_EQ(Run("class S { public int n; public int m; }\nvar s = S(m: 1)"),
+             std::string("ERROR runtime 2: field `n` of S is not set (and has no starting value)"));
+    CHECK_EQ(Run("class S { int n; }\nvar s = S(1)"),
+             std::string("ERROR runtime 2: 'n' is private to S: only S's own code may use it (write `public` before it, or "
+                         "`internal` for the whole script)"));
+    CHECK_EQ(Run("class S { public int n; }\nvar s = S(k: 1)"), std::string("ERROR runtime 2: S has no field `k`"));
+    CHECK_EQ(Run("class S { public int n\n  public constructor(int a, int b) { n = a + b } }\nvar s = S(1)"),
+             std::string("ERROR runtime 3: S has no constructor that takes 1 value"));
+    CHECK_EQ(Run("class S { public int n\n  public constructor(int a) { n = a * 2 } }\nprint(S(4).n)"), std::string("8\n"));
     CHECK_EQ(Run("class A { public int v = 1; }\nprint(new A() == new A())"), std::string("false\n"));   // objects compare by identity
 
     TEST("visibility (owner point 3, design note 75): private to the class's code, internal, constructors, accessors");

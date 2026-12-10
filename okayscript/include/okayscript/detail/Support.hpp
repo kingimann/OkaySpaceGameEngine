@@ -5,6 +5,7 @@
 #include "okayscript/Environment.hpp"
 #include "okayscript/Error.hpp"
 #include "okayscript/detail/TypedNumbers.hpp"   // the typed number model (standalone value only)
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -41,6 +42,20 @@ template <class V> inline bool TypedNum(const V& v) {
 template <class V> inline void Settle(V& v) {
     if constexpr (HasInt<V>::value) { if (v.IsTypedNumber()) SettleLiteral(v); }
     else (void)v;
+}
+
+/// The two ends of `for i in lo..hi` and `repeat hi` (Op::RangeStart, design note 125): whole numbers, of one type in
+/// the typed number model (TypedRange); under the engine's rules, numbers with no fraction.
+template <class V> inline void RangeEnds(V& lo, V& hi, bool repeat) {
+    if constexpr (HasInt<V>::value) {
+        if (TypedNumbersOn() && TypedRange(lo, hi, repeat)) return;
+    }
+    for (const V* v : {&lo, &hi}) {
+        if (IntOf(*v)) continue;
+        const double d = v->IsNumber() ? (double)v->AsFloat() : 0.5;
+        if (d != std::floor(d))
+            throw RuntimeError(repeat ? "`repeat` needs a whole number of times" : "a range walks whole numbers", 0);
+    }
 }
 
 // Number -> integer without undefined behaviour: NaN is 0, out-of-range values clamp.

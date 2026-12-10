@@ -375,6 +375,13 @@ struct ForStmt : StmtOf<StmtKind::For> { StmtPtr init; ExprPtr cond; ExprPtr ste
 /// for x in list / foreach (var x in list): a list's items, or a map's keys (or {Key, Value} pairs).
 struct ForEachStmt : StmtOf<StmtKind::ForEach> {
     std::string var; ExprPtr iterable; StmtList body; bool pairs = false;
+    /// `for i in lo..hi` and `repeat n` (owner point 6, design note 125), as the native compiler has them: when set,
+    /// `iterable` is lo and this is hi (b not included). hi is worked out first and once, then lo; both must be whole
+    /// numbers and get one type (Op::RangeStart); `var` (empty for `repeat`) is read only in the body. The two hidden
+    /// locals hold the next number and the end.
+    ExprPtr rangeEnd;
+    std::string counterVar, endVar;
+    bool repeatCount = false;   ///< `repeat n`: the errors name `repeat`
     std::string Dump() const override;
 };
 /// int a = 1, b = 2;

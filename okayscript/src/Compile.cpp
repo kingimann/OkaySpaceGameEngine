@@ -783,6 +783,7 @@ private:
                 // (items added while looping are not visited), a map's keys copied first. No iteration limit.
                 auto& s = static_cast<const ForEachStmt&>(st);
                 EmitLine(st);
+                if (s.rangeEnd) { RangeLoop(s); return; }
                 Expression(*s.iterable);
                 const int it = c.iterators++;
                 const int slot = SlotOf(s.var);
@@ -819,6 +820,48 @@ private:
                 return;
             }
         }
+    }
+
+    /// `for i in lo..hi body` and `repeat hi body` (lo 0), as the native compiler makes them (design note 125):
+    ///   $end = hi; $next = lo   (hi first, once; RangeStart checks both and gives them one type)
+    ///   while ($next < $end) { const i = $next; body; $next = $next + 1 }   (continue goes to the step)
+    /// i is declared const for each turn, so the body can read it and not change it (natively a compile error).
+    void RangeLoop(const ForEachStmt& s) {
+        Expression(*s.rangeEnd);
+        Expression(*s.iterable);
+        Emit(Op::RangeStart, s.repeatCount ? 1 : 0);
+        DeclareFromTop(s.counterVar, true);
+        DeclareFromTop(s.endVar, true);
+        const VarExpr next(s.counterVar), end(s.endVar);
+        const int counter = c.loops++;
+        Emit(Op::LoopInit, counter);
+        const int top = Here();
+        Expression(next);
+        Expression(end);
+        Emit(Op::Binary, 0, -1, Tok::Lt);
+        Drop();
+        const std::size_t jf = JumpIfFalse();
+        if (!s.var.empty()) {
+            Expression(next);
+            c.code[Emit(Op::DefineTyped, SlotOf(s.var), Str(s.var))].b = KindFor(KConst);
+            Drop();
+        }
+        OpenLoop();
+        List(s.body);
+        const int step = Here();
+        Expression(next);
+        const NumberExpr one(1.0);
+        if (typed) TypedLiteral(one, false);
+        else { c.code[Emit(Op::PushNum)].f = 1.0f; Push(); }
+        Emit(Op::Binary, 0, -1, Tok::Plus);
+        Drop();
+        const int slot = SlotOf(s.counterVar);
+        c.code[Emit(slot >= 0 ? Op::StoreSlotPop : Op::StorePop, slot, Str(s.counterVar))].b = NewCache();
+        Drop();
+        Emit(Op::LoopCount, counter, Str(s.repeatCount ? "repeat loop" : "range loop"));
+        Emit(Op::Jump, top);
+        EndLoop(Here(), step);
+        PatchTo(jf, Here());
     }
 
     /// The value a declaration starts with: its initializer, or its kind's starting value.
@@ -878,6 +921,7 @@ const char* OpName(Op op) {
         case Op::EndFlow: return "end_flow"; case Op::LoopInit: return "loop_init"; case Op::LoopCount: return "loop_count";
         case Op::End: return "end";
         case Op::Await: return "await"; case Op::Emit: return "emit";
+        case Op::RangeStart: return "range_start";
         case Op::Count: break;
     }
     return "?";
@@ -967,7 +1011,7 @@ std::string Disassemble(const Chunk& c) {
             case Op::JumpIfTrueKeep: case Op::EndFlow: case Op::LoopInit: case Op::PushDefault:
             case Op::JumpIfNullishNull: case Op::JumpUnlessNullishKeep: case Op::SwitchCase: case Op::TryPop:
             case Op::MakeList: case Op::MakeMap: case Op::Throw: case Op::Yield: case Op::GenYield:
-            case Op::Await: case Op::Emit:
+            case Op::Await: case Op::Emit: case Op::RangeStart:
                 o << ' ' << in.a; break;
             case Op::LoopCount: o << ' ' << in.a << ' ' << str(in.k); break;
             case Op::MakeLambda: o << ' ' << in.k; break;

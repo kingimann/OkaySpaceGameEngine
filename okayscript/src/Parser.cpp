@@ -225,7 +225,7 @@ public:
             return;
         }
         if (IsEnumAhead()) { SkipEnumDecl(); return; }
-        RefuseRepeat();
+        if (AtRepeat()) { top.push_back(ParseStatement()); return; }   // before `repeat until (..)` reads as a function
         {   // C# words OkayScript has no meaning for: say so plainly instead of a confusing parse error
             std::size_t i = m_pos;
             while (m_toks[i].type == Tok::Ident && (m_toks[i].text == "public" || m_toks[i].text == "private" ||
@@ -1035,6 +1035,7 @@ private:
         return s;
     }
     StmtPtr ParseStatementInner() {
+        if (AtRepeat()) return ParseRepeat();   // owner point 6, design note 125
         if (EmitAhead()) return ParseEmit();   // design note 73
         // yield return <expr>; / yield break;  (coroutines)
         if (Check(Tok::Ident) && Peek().text == "yield" && m_toks[m_pos + 1].line == Peek().line &&
@@ -1140,7 +1141,7 @@ private:
             Expect(Tok::In, "'in'");
             auto fe = std::make_unique<ForEachStmt>();
             fe->var = var;
-            fe->iterable = ParseExpression();
+            ParseLoopSource(*fe);   // a collection, or a range `a..b`
             Expect(Tok::RParen, "')'");
             // Over a dictionary, items are {Key, Value} pairs when the loop says so
             // (KeyValuePair<K, V> kv, or kv.Key / kv.Value in the body); otherwise
@@ -1257,7 +1258,7 @@ private:
                 if (Match(Tok::In)) {
                     auto fe = std::make_unique<ForEachStmt>();
                     fe->var = var;
-                    fe->iterable = ParseExpression();
+                    ParseLoopSource(*fe);   // a collection, or a range `a..b` (round E6, as natively)
                     fe->body = ParseBlockOrStmt();
                     return fe;
                 }
@@ -1298,31 +1299,103 @@ private:
         }
         if (Match(Tok::Break))    { Match(Tok::Semicolon); return std::make_unique<BreakStmt>(); }
         if (Match(Tok::Continue)) { Match(Tok::Semicolon); return std::make_unique<ContinueStmt>(); }
-        RefuseRepeat();
         auto e = ParseExpression();
         EndStatement();
         return std::make_unique<ExprStmt>(std::move(e));
     }
 
-    // `repeat 3 { }`, `repeat until (done) { }`: planned (docs/wiki/okayscript/Language-Development-Roadmap.md), not
-    // here yet. Without this the words were read as separate statements (the block ran once), or at the top of a file
-    // `repeat until (..) { }` as a function `until` with the result type `repeat`. `repeat` stays a plain name.
-    // `repeat (n) { }` too (else, at the top of a file, a function named `repeat`: the block never ran).
-    void RefuseRepeat() const {
-        const Token& next = m_toks[m_pos + 1];
-        if (!Check(Tok::Ident) || Peek().text != "repeat" || next.line != Peek().line) return;
-        bool loop = next.type == Tok::Number || next.type == Tok::Ident || next.type == Tok::LBrace;
-        if (next.type == Tok::LParen) {
-            std::size_t i = m_pos + 1;
-            for (int depth = 0; m_toks[i].type != Tok::End; ++i) {
-                if (m_toks[i].type == Tok::LParen) ++depth;
-                else if (m_toks[i].type == Tok::RParen && --depth == 0) break;
-            }
-            loop = m_toks[i].type == Tok::RParen && m_toks[i + 1].type == Tok::LBrace && m_toks[i + 1].line == m_toks[i].line;
+    // `repeat N { }` and `repeat { } until (c)` (owner point 6), as the native compiler reads them (ModuleParser.cpp,
+    // AtRepeat; design notes 112 and 125). `repeat` starts a loop only at the start of a statement and followed, on the
+    // same line, by `{` or the start of a count: a number, a name (not `in`), `-`, `~`, or a `(` when a `{` outside
+    // brackets comes later on that line before any `=`. So `repeat` stays a usable name: `repeat = 1`, `repeat(x)`.
+    bool AtRepeat() const {
+        if (!Check(Tok::Ident) || Peek().text != "repeat") return false;
+        const Token& n = m_toks[m_pos + 1];
+        const int line = Peek().line;
+        if (n.line != line) return false;
+        if (n.type == Tok::LBrace || n.type == Tok::Number || n.type == Tok::Minus || n.type == Tok::BitNot) return true;
+        if (n.type == Tok::Ident) return n.text != "in";
+        if (n.type != Tok::LParen) return false;
+        int depth = 0;
+        for (std::size_t i = m_pos + 1; m_toks[i].type != Tok::End && m_toks[i].line == line; ++i) {
+            const Tok k = m_toks[i].type;
+            if (k == Tok::LParen || k == Tok::LBracket) ++depth;
+            else if (k == Tok::RParen || k == Tok::RBracket) --depth;
+            else if (depth == 0 && k == Tok::LBrace) return true;
+            else if (depth == 0 && (k == Tok::Assign || k == Tok::PlusEq || k == Tok::MinusEq || k == Tok::StarEq ||
+                                    k == Tok::SlashEq || k == Tok::PercentEq))
+                return false;
         }
-        if (loop)
-            throw ScriptError("`repeat` loops are not in OkayScript yet: write `for (var i = 0; i < n; i++) { ... }` "
-                              "or `while (...) { ... }`", Peek().line, Peek().column);
+        return false;
+    }
+    // The two forms become loops the VM has, as natively:
+    //   repeat N { B }            is   for $hidden in 0..N { B }   (N worked out once; zero or less runs it no time)
+    //   repeat { B } until (C)    is   do { B } while (!(C))       (B runs at least once)
+    StmtPtr ParseRepeat() {
+        const Token at = m_toks[m_pos++];   // repeat
+        if (Check(Tok::LBrace)) {
+            auto st = std::make_unique<DoWhileStmt>();
+            st->body = ParseBlock();
+            if (!Check(Tok::Ident) || Peek().text != "until")
+                throw ScriptError("parse error: expected `until (condition)` after the body of `repeat { }` (or a count before "
+                                  "the body: `repeat 3 { }`), got " + GotText(), Peek().line, Peek().column);
+            ++m_pos;
+            Expect(Tok::LParen, "'(' after `until`");
+            ExprPtr cond = ParseExpression();
+            Expect(Tok::RParen, "')'");
+            st->cond = std::make_unique<UnaryExpr>(Tok::Not, std::move(cond));
+            EndStatement();
+            return st;
+        }
+        auto fe = std::make_unique<ForEachStmt>();
+        fe->repeatCount = true;
+        fe->iterable = std::make_unique<NumberExpr>(0.0);
+        fe->rangeEnd = ParseExpression();
+        NameRangeLocals(*fe);
+        if (!Check(Tok::LBrace))
+            throw ScriptError("parse error: expected '{' after the count of `repeat` (`repeat 3 { }`), got " + GotText(),
+                              Peek().line, Peek().column);
+        fe->body = ParseBlock();
+        fe->line = at.line;
+        fe->column = at.column;
+        return fe;
+    }
+    // What `for x in ...` and `foreach (x in ...)` walk: a collection, or the whole numbers of `a..b` (b not included;
+    // round E6 natively). `..` is two '.' tokens side by side; only here may a range be written.
+    void ParseLoopSource(ForEachStmt& fe) {
+        const bool saved = m_rangeHead;
+        m_rangeHead = true;
+        ExprPtr lo;
+        try {
+            lo = ParseExpression();
+        } catch (...) {
+            m_rangeHead = saved;
+            throw;
+        }
+        m_rangeHead = saved;
+        fe.iterable = std::move(lo);
+        if (!IsRangeAhead()) return;
+        m_pos += 2;
+        if (Check(Tok::Assign))
+            throw ScriptError("`..=` is for `match` patterns; a range to walk is written `a..b` (b not included): write "
+                              "`a..b + 1`", Peek().line, Peek().column);
+        fe.rangeEnd = ParseExpression();
+        NameRangeLocals(fe);
+    }
+    // The hidden locals of a range loop: its next number and its end (names no script can write).
+    void NameRangeLocals(ForEachStmt& fe) {
+        const std::string n = std::to_string(m_rangeLoops++);
+        fe.counterVar = "$next" + n;
+        fe.endVar = "$end" + n;
+    }
+    // `..` at m_pos: two '.' side by side on one line.
+    bool IsRangeAhead() const {
+        return Check(Tok::Dot) && m_toks[m_pos + 1].type == Tok::Dot && m_toks[m_pos + 1].line == Peek().line &&
+               m_toks[m_pos + 1].column == Peek().column + 1;
+    }
+    [[noreturn]] void RefuseRange(int line, int column) const {
+        throw ScriptError("a range (`a..b`) is written only after `in` in a loop: `for i in a..b { }` (or use "
+                          "range(from, to))", line, column);
     }
 
     // The end of an expression statement or a declaration. Scripts may put statements side by side without a ';'
@@ -1780,6 +1853,9 @@ private:
             } else if (Match(Tok::QuestionDot)) {
                 safe = true;
                 e = ParseMemberStep(std::move(e), true);
+            } else if (IsRangeAhead()) {   // `a..b`: the loop that reads it takes it from here (ParseLoopSource)
+                if (!m_rangeHead) RefuseRange(Peek().line, Peek().column);
+                break;
             } else if (Match(Tok::Dot)) {
                 e = ParseMemberStep(std::move(e), safe);
             } else break;
@@ -1916,15 +1992,7 @@ private:
             // The shared lexer read the number (decimal, exponent, hex, binary) and refused a malformed one. `0..3` is
             // the number 0 and two dots: a range, which script files do not have yet.
             const Token& num = Prev();
-            if (Check(Tok::Dot) && m_toks[m_pos + 1].type == Tok::Dot && Peek().line == num.line &&
-                m_toks[m_pos + 1].column == Peek().column + 1)
-            {
-                const Token& end = m_toks[m_pos + 2];
-                const bool endNumber = end.type == Tok::Number && end.line == num.line && end.column == Peek().column + 2;
-                throw ScriptError("ranges (`" + num.text + ".." + (endNumber ? end.text : std::string()) + "`) are not in "
-                                  "OkayScript script files yet: use range(from, to) (`for i in range(0, 3)`)",
-                                  num.line, num.column);
-            }
+            if (IsRangeAhead() && !m_rangeHead) RefuseRange(num.line, num.column);
             auto n = std::make_unique<NumberExpr>(Prev().number);
             n->isWhole = false;
             if (!num.isFloat && !num.suffix) {   // a whole number: its text is decimal digits (the lexer's rule)
@@ -2013,6 +2081,14 @@ private:
                 Expect(Tok::RParen, "')'");
                 return call;
             }
+            // `P(3)`, `P(y: 4)`: a class of this file made without `new`, as natively (owner point 4, design note 125)
+            if (Check(Tok::LParen) && m_userClasses.count(name)) {
+                ++m_pos;
+                auto made = std::make_unique<NewExpr>(name);
+                ParseCallArguments(made->args, made->argNames);
+                Expect(Tok::RParen, "')'");
+                return made;
+            }
             if (Match(Tok::LParen)) {
                 auto call = std::make_unique<CallExpr>(name); call->line = Peek().line;
                 ParseCallArguments(call->args, call->argNames);
@@ -2049,6 +2125,8 @@ private:
     bool m_asyncNext = false;  // the next ParseParamsAndBody reads an async function's body
     int m_stmtNesting = 0;                                  // statement / block / lambda recursion depth
     int m_unpackLoops = 0;                                  // hidden variables of `for [a, b] in xs` loops
+    int m_rangeLoops = 0;                                   // hidden variables of `for i in a..b` and `repeat n`
+    bool m_rangeHead = false;                               // reading what a loop walks: `a..b` may follow
     int m_operators = 0;                                    // binary operators in this expression
     std::set<std::string> m_enums;                          // enum type names
     std::set<std::string> m_userClasses;                    // plain classes (no base), from the prepass

@@ -115,7 +115,11 @@ std::string SwitchStmt::Dump() const {
 std::string ForStmt::Dump() const {
     return "(for " + (init ? init->Dump() : std::string("nil")) + " " + Opt(cond) + " " + Opt(step) + " " + DumpList(body) + ")";
 }
-std::string ForEachStmt::Dump() const { return "(foreach " + var + " " + iterable->Dump() + " " + DumpList(body) + ")"; }
+std::string ForEachStmt::Dump() const {
+    if (rangeEnd) return std::string(repeatCount ? "(repeat " : "(for-range " + var + " ") + iterable->Dump() + " " +
+                         rangeEnd->Dump() + " " + DumpList(body) + ")";
+    return "(foreach " + var + " " + iterable->Dump() + " " + DumpList(body) + ")";
+}
 std::string MultiStmt::Dump() const {
     std::string s = "(multi";
     for (auto& st : list) s += " " + st->Dump();
@@ -153,7 +157,13 @@ template <class FE, class FL, class FS> void StmtChildren(const Stmt& st, FE exp
             list(s.body);
             break;
         }
-        case StmtKind::ForEach: { auto& s = static_cast<const ForEachStmt&>(st); expr(*s.iterable); list(s.body); break; }
+        case StmtKind::ForEach: {
+            auto& s = static_cast<const ForEachStmt&>(st);
+            if (s.rangeEnd) expr(*s.rangeEnd);   // a range's end is worked out first
+            expr(*s.iterable);
+            list(s.body);
+            break;
+        }
         case StmtKind::Multi: list(static_cast<const MultiStmt&>(st).list); break;
         case StmtKind::Destructure: expr(*static_cast<const DestructureStmt&>(st).init); break;
         case StmtKind::Import: case StmtKind::Break: case StmtKind::Continue: break;
@@ -215,7 +225,12 @@ struct LocalNameWalker {
                     break;
                 }
                 case StmtKind::Try: { auto& s = static_cast<const TryStmt&>(st); if (!s.catchVar.empty()) Add(s.catchVar); break; }
-                case StmtKind::ForEach: Add(static_cast<const ForEachStmt&>(st).var); break;
+                case StmtKind::ForEach: {
+                    auto& s = static_cast<const ForEachStmt&>(st);
+                    if (!s.var.empty()) Add(s.var);
+                    if (s.rangeEnd) { Add(s.counterVar); Add(s.endVar); }
+                    break;
+                }
                 case StmtKind::Destructure: {
                     auto& s = static_cast<const DestructureStmt&>(st);
                     if (s.declare) for (auto& n : s.names) if (!n.empty()) Add(n);
@@ -285,7 +300,12 @@ struct UseWalker {
         switch (st.kind) {   // the names a statement writes
             case StmtKind::VarDecl: Use(static_cast<const VarDeclStmt&>(st).n); break;
             case StmtKind::Try: { auto& s = static_cast<const TryStmt&>(st); if (!s.catchVar.empty()) Use(s.catchVar); break; }
-            case StmtKind::ForEach: Use(static_cast<const ForEachStmt&>(st).var); break;
+            case StmtKind::ForEach: {
+                auto& s = static_cast<const ForEachStmt&>(st);
+                if (!s.var.empty()) Use(s.var);
+                if (s.rangeEnd) { Use(s.counterVar); Use(s.endVar); }
+                break;
+            }
             case StmtKind::Destructure:
                 for (auto& n : static_cast<const DestructureStmt&>(st).names) if (!n.empty()) Use(n);
                 break;

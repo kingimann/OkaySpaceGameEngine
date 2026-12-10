@@ -518,8 +518,9 @@ public:
             Item(m);
             return;
         }
-        // The old declaration form (`int Add(int a) { .. }`, `void Run()`) gets OS2101, not a call statement.
-        if (StartsDeclaration() && !AtDefer()) {
+        // The old declaration form (`int Add(int a) { .. }`, `void Run()`) gets OS2101, not a call statement; `repeat
+        // Count() { }` is a loop (design note 125: it read as the old form of a function `Count` with result `repeat`).
+        if (StartsDeclaration() && !AtDefer() && !AtRepeat()) {
             const std::size_t start = pos_;
             if (IsWord("ref") && Peek(1).type == Tok::Ident) Next();
             if (IsWord("void")) Next();

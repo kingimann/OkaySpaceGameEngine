@@ -873,6 +873,25 @@ void R13Sun(Scene& s, float elevation, float yaw, float intensity) {
     if (sun->transform->Forward().y > 0.0f) sun->transform->localRotation = Quat::Euler(-elevation, yaw, 0.0f);
 }
 
+// Round 13's bounce scene (round 14's and 15's bounced-light parts): a white floor, a wall of colour `wall` along z at
+// x = 0 lit from +x by a low sun.
+void R13BounceScene(Scene& s, const Color& wall) {
+    s.renderSettings.skybox = false; s.renderSettings.tonemap = false;
+    GameObject* sun = s.CreateGameObject("Sun");
+    Light* sl = sun->AddComponent<Light>();
+    sl->intensity = 1.0f; sl->ambient = 0.1f;
+    sun->transform->LookAt(Vec3{-1.0f, -0.35f, 0.0f});
+    GameObject* fl = s.CreateGameObject("Floor");
+    auto* fm = fl->AddComponent<MeshRenderer>();
+    fm->mesh = Mesh::Cube(1.0f); fm->color = Color(0.9f, 0.9f, 0.9f, 1.0f);
+    fl->transform->localPosition = Vec3{2.0f, -0.05f, 0.0f}; fl->transform->localScale = Vec3{6.0f, 0.1f, 6.0f};
+    GameObject* wl = s.CreateGameObject("Wall");
+    auto* wm = wl->AddComponent<MeshRenderer>();
+    wm->mesh = Mesh::Cube(1.0f); wm->color = wall;
+    wl->transform->localPosition = Vec3{-0.1f, 1.0f, 0.0f}; wl->transform->localScale = Vec3{0.2f, 2.0f, 4.0f};
+    s.Start(); s.Update(0.0f); ApplySceneLight(s);
+}
+
 // (b) A terrain's painted layers per pixel (Terrain::layers, lit.okayshader matLayers).
 void Round13Terrain(OkayRenderer& r, const char* shots) {
     SceneRenderer* fs = r.Scene3D();
@@ -1207,20 +1226,7 @@ void Round13ScreenGi(OkayRenderer& r, const char* shots) {
     auto shot = [&](bool gi, SceneRenderer::Stats* st) {
         fs->Screen().screenGi.on = gi;
         Scene s{"bounce"};
-        s.renderSettings.skybox = false; s.renderSettings.tonemap = false;
-        GameObject* sun = s.CreateGameObject("Sun");
-        Light* sl = sun->AddComponent<Light>();
-        sl->intensity = 1.0f; sl->ambient = 0.1f;
-        sun->transform->LookAt(Vec3{-1.0f, -0.35f, 0.0f});
-        GameObject* fl = s.CreateGameObject("Floor");
-        auto* fm = fl->AddComponent<MeshRenderer>();
-        fm->mesh = Mesh::Cube(1.0f); fm->color = Color(0.9f, 0.9f, 0.9f, 1.0f);
-        fl->transform->localPosition = Vec3{2.0f, -0.05f, 0.0f}; fl->transform->localScale = Vec3{6.0f, 0.1f, 6.0f};
-        GameObject* wl = s.CreateGameObject("Wall");
-        auto* wm = wl->AddComponent<MeshRenderer>();
-        wm->mesh = Mesh::Cube(1.0f); wm->color = Color(0.9f, 0.1f, 0.1f, 1.0f);
-        wl->transform->localPosition = Vec3{-0.1f, 1.0f, 0.0f}; wl->transform->localScale = Vec3{0.2f, 2.0f, 4.0f};
-        s.Start(); s.Update(0.0f); ApplySceneLight(s);
+        R13BounceScene(s, Color(0.9f, 0.1f, 0.1f, 1.0f));
         const float black[4] = {0, 0, 0, 1};
         std::vector<std::uint8_t> px = TwoFrames(r, s, vp, eye, W, H, black);
         if (st) *st = fs->LastStats();
@@ -1810,20 +1816,7 @@ void Round14ScreenGi(OkayRenderer& r, const char* shots) {
         fs->Screen().screenGi.halfSize = cheap;
         fs->Screen().screenGi.history = cheap ? 0.85f : 0.0f;
         Scene s{"bounce"};
-        s.renderSettings.skybox = false; s.renderSettings.tonemap = false;
-        GameObject* sun = s.CreateGameObject("Sun");
-        Light* sl = sun->AddComponent<Light>();
-        sl->intensity = 1.0f; sl->ambient = 0.1f;
-        sun->transform->LookAt(Vec3{-1.0f, -0.35f, 0.0f});
-        GameObject* fl = s.CreateGameObject("Floor");
-        auto* fm = fl->AddComponent<MeshRenderer>();
-        fm->mesh = Mesh::Cube(1.0f); fm->color = Color(0.9f, 0.9f, 0.9f, 1.0f);
-        fl->transform->localPosition = Vec3{2.0f, -0.05f, 0.0f}; fl->transform->localScale = Vec3{6.0f, 0.1f, 6.0f};
-        GameObject* wl = s.CreateGameObject("Wall");
-        auto* wm = wl->AddComponent<MeshRenderer>();
-        wm->mesh = Mesh::Cube(1.0f); wm->color = Color(0.9f, 0.1f, 0.1f, 1.0f);
-        wl->transform->localPosition = Vec3{-0.1f, 1.0f, 0.0f}; wl->transform->localScale = Vec3{0.2f, 2.0f, 4.0f};
-        s.Start(); s.Update(0.0f); ApplySceneLight(s);
+        R13BounceScene(s, Color(0.9f, 0.1f, 0.1f, 1.0f));
         const float black[4] = {0, 0, 0, 1};
         std::vector<std::uint8_t> px;
         for (int k = 0; k < frames; ++k) {
@@ -2729,11 +2722,56 @@ void Round15Cliff(OkayRenderer& r, const char* shots) {
     (void)shots;
 }
 
+// (e) The bounced light's history restarts when it was not drawn in the view's last frame.
+void Round15GiHistory(OkayRenderer& r, const char* shots) {
+    (void)shots;
+    SceneRenderer* fs = r.Scene3D();
+    if (!fs) return;
+    TEST_STEP("round 15: the bounced light's history restarts after frames without it (no old scene's bounce comes back)");
+    R11Keep keep(fs);
+    fs->FollowSettingsNow();
+    MeasuringFrame(fs);
+    fs->Screen().ao = false;
+    ShadowsEnabled() = false;
+    SceneRenderer::RayTracing() = false; SceneRenderer::RayTracedGI() = false;
+    fs->Screen().screenGi.halfSize = true; fs->Screen().screenGi.history = 0.85f;
+    const int W = 200, H = 120;
+    const Vec3 eye{2.5f, 1.6f, 3.5f};
+    const Mat4 vp = Mat4::Perspective(50.0f, (float)W / H, 0.05f, 60.0f) * Mat4::LookAt(eye, Vec3{0.6f, 0.2f, 0.0f}, Vec3{0, 1, 0});
+    const float black[4] = {0, 0, 0, 1};
+    Scene red{"red bounce"}, green{"green bounce"};
+    R13BounceScene(red, Color(0.9f, 0.1f, 0.1f, 1.0f));
+    R13BounceScene(green, Color(0.1f, 0.9f, 0.1f, 1.0f));
+    // `redFirst`: 12 frames of the red wall with the bounce; then 2 of the green wall without it, then 1 with it.
+    auto run = [&](bool redFirst, SceneRenderer::Stats* st) {
+        fs->RestartHistory();
+        for (int k = 0; k < 12; ++k) { fs->Screen().screenGi.on = redFirst; r.RenderScene(redFirst ? red : green, vp, eye, W, H, black); }
+        fs->Screen().screenGi.on = false;
+        for (int k = 0; k < 2; ++k) r.RenderScene(green, vp, eye, W, H, black);
+        fs->Screen().screenGi.on = true;
+        std::vector<std::uint8_t> px = rhitest::Bytes(r.RenderScene(green, vp, eye, W, H, black), W, H);
+        if (st) *st = fs->LastStats();
+        return px;
+    };
+    SceneRenderer::Stats st{};
+    const std::vector<std::uint8_t> after = run(true, &st), fresh = run(false, nullptr);
+    const Vec3 nearPt{0.25f, 0.0f, 0.6f};
+    auto rg = [&](const std::vector<std::uint8_t>& px) { return MeanAt(px, W, H, vp, nearPt, 0, 2) - MeanAt(px, W, H, vp, nearPt, 1, 2); };
+    std::printf("  the floor by the green wall, red minus green: after a red wall's bounce and two frames without it %.1f,"
+                " never red %.1f; history restarted %d\n", rg(after), rg(fresh), (int)st.screenGiRestart);
+    CHECK(st.screenGiRestart);
+    CHECK(std::fabs(rg(after) - rg(fresh)) < 1.0);   // (the neighbourhood clamp keeps most of an old bounce out anyway)
+    r.RenderScene(green, vp, eye, W, H, black);   // the next frame with it: the history kept
+    std::printf("    the next frame: history restarted %d\n", (int)fs->LastStats().screenGiRestart);
+    CHECK(!fs->LastStats().screenGiRestart && fs->LastStats().screenGi);
+}
+
 void Round15(OkayRenderer& r, const char* shots) {
     Round15WaterSplit(r, shots);
     Round15Particles(r, shots);
     Round15Hair(r, shots);
     Round15Cliff(r, shots);
+    Round15GiHistory(r, shots);
 }
 
 } // namespace

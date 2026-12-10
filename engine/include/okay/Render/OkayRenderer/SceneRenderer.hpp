@@ -208,6 +208,7 @@ public:
         bool ssr = false;                      ///< screen-space reflections drawn this frame
         bool subsurfaceBlur = false;           ///< round 13: the light under subsurface materials spread (sss.okayshader)
         bool screenGi = false;                 ///< round 13: the light bounced on the screen (ssgi.okayshader)
+        bool screenGiRestart = false;          ///< round 15: ... with its history started afresh (not drawn in this view's last frame)
         std::uint32_t oitItems = 0;            ///< round 13: see-through items mixed in any order (oit.okayshader)
         std::uint32_t oitGlass = 0;            ///< round 14: of them, glass with transmission (the sums after the frame copy)
         std::uint32_t oitParticleBatches = 0;  ///< round 14: alpha-blended particle systems drawn into the sums
@@ -699,6 +700,7 @@ private:
         Vec3 eye{0, 0, 0};             // the camera's place last frame (the sky's motion: round 8)
         int w = 0, h = 0;
         std::uint64_t lastFrame = 0;   // 0: free
+        std::uint64_t giFrame = 0;     // round 15: the frame the bounced light was last drawn in for this view (0: none)
         std::unordered_map<const GameObject*, PrevModel> models;
         struct PrevJoints { std::vector<float> m; std::uint64_t frame = 0; };   // a GPU-skinned object's joint matrices
         std::unordered_map<const GameObject*, PrevJoints> joints;

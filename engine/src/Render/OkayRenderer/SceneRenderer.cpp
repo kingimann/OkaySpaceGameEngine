@@ -4530,6 +4530,10 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
             pt.frameNumber = SequenceFrame();
         }
         if (giOn) {   // round 13: the bounced light, before SSR (what a mirror shows is bounced-lit too)
+            // Round 15: its history only if it was drawn in this view's last frame (else it may hold a scene long gone).
+            ViewState& gv = m_views[m_viewSlot];
+            if (gv.giFrame == 0 || gv.giFrame != gv.lastFrame) { m_screenFx.ResetGiHistory(m_viewSlot); m_stats.screenGiRestart = true; }
+            gv.giFrame = m_frame;
             DrawMotion(postView++, 4, cvp, vp, eye, w, h);
             const float turn = Halton((std::uint32_t)(SequenceFrame() % 16u) + 1u, 3);
             const RenderTargetHandle o = m_screenFx.ApplyScreenGi(postView, m_dev.RenderTargetColor(readFrom), w, h,
@@ -4741,6 +4745,10 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
             m_error = "the render scale needs TAA or the sharpening pass to reach the output's size";
             return false;
         }
+    }
+    if (!screenFx && !m_bakingProbe) {   // round 15: a frame of this view without the screen passes: no bounced light in it
+        const int seen = FindViewSlot(vp, outW, outH);
+        if (seen >= 0) m_views[seen].giFrame = 0;
     }
     if (screenFx) {
         ViewState& vs = m_views[m_viewSlot];

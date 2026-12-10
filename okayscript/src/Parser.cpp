@@ -527,23 +527,7 @@ public:
             throw ScriptError("error OS2005: `" + en + "." + cs + "` carries no values: leave the ( ) out", line, col);
         e = EnumCaseValue(en, cs, c->value, line);
         if (tail.empty()) return e;
-        std::vector<std::string> parts;   // `Color.Green.Name()`: the members after the case
-        for (std::size_t a = 0, b; a <= tail.size(); a = b + 1) {
-            b = tail.find('.', a);
-            if (b == std::string::npos) b = tail.size();
-            parts.push_back(tail.substr(a, b - a));
-        }
-        for (std::size_t k = 0; k + 1 < parts.size(); ++k) e = std::make_unique<MemberExpr>(std::move(e), parts[k], false);
-        if (Match(Tok::LParen)) {
-            auto call = std::make_unique<MethodCallExpr>(std::move(e), parts.back(), false);
-            call->line = line;
-            if (!Check(Tok::RParen)) {
-                do { call->args.push_back(ParseExpression()); } while (Match(Tok::Comma));
-            }
-            Expect(Tok::RParen, "')'");
-            return call;
-        }
-        return std::make_unique<MemberExpr>(std::move(e), parts.back(), false);
+        return MemberPath(std::move(e), tail, false);   // `Color.Green.Name()`: the members after the case
     }
     // `T x = v` (v converted to the type T stands for: __tp_as) or `T x` / `T()` (its zero: __tp_zero).
     static ExprPtr TypeParamValue(ExprPtr init, const std::string& tp, int line) {
@@ -3148,7 +3132,11 @@ private:
     // Postfix indexing: base[i][j]...
     // One `.name` or `.name(args)` step. `safe` skips the step when the receiver is null.
     ExprPtr ParseMemberStep(ExprPtr e, bool safe) {
-        std::string path = Expect(Tok::Ident, "member name").text;
+        return MemberPath(std::move(e), Expect(Tok::Ident, "member name").text, safe);
+    }
+    // `e.a.b` / `e.a.b(args)` for the dotted text `path` ("a.b"), the arguments read here (design note 154: also the
+    // members after an enum case, `Color.Green.Name()`).
+    ExprPtr MemberPath(ExprPtr e, const std::string& path, bool safe) {
         std::vector<std::string> parts;
         for (std::size_t a = 0, b; a <= path.size(); a = b + 1) {
             b = path.find('.', a); if (b == std::string::npos) b = path.size();

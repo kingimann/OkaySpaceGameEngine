@@ -1,0 +1,1 @@
+bad/const_generic_zero.okay:4:14: error OS2021: an array needs at least 1 element, not 0

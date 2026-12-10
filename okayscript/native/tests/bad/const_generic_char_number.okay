@@ -1,0 +1,9 @@
+module b
+
+function Mark<const char C>() {
+    print(C)
+}
+
+function main() {
+    Mark<65>()
+}

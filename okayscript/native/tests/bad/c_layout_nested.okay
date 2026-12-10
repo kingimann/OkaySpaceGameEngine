@@ -1,0 +1,13 @@
+module b
+
+struct Inner {
+    int x
+}
+
+@c_layout
+struct Outer {
+    Inner inner
+}
+
+function main() {
+}

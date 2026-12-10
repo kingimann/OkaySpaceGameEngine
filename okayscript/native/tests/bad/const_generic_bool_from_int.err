@@ -1,0 +1,1 @@
+bad/const_generic_bool_from_int.okay:4:16: error OS2020: `B` is a bool (a `const bool` type parameter), not a whole number: an array size is a whole number

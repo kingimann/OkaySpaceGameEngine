@@ -1,0 +1,6 @@
+module b
+
+function Start() {
+    var items = List<long>()
+    items.Push(4)
+}

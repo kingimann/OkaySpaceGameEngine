@@ -1,0 +1,8 @@
+module b
+
+function F<const int N: Ordered>() -> int {
+    return N
+}
+
+function main() {
+}

@@ -1,0 +1,9 @@
+module b
+
+struct Grid<T, const int W, const int H = W> {
+    public T[W * H] cells
+}
+
+function main() {
+    var g = Grid<int>()
+}

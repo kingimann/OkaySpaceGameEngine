@@ -109,9 +109,9 @@ void layoutData(Image& im, const Module& m) {
 }
 
 bool beginStart(Image& im, std::string& error, std::size_t& entry, std::vector<std::string>& inits,
-                std::vector<std::string>& finis) {
-    if (!im.labels.count("main")) {
-        error = "missing main";
+                std::vector<std::string>& finis, const std::string& mainName) {
+    if (!im.labels.count(mainName)) {
+        error = "missing " + mainName;
         return false;
     }
     entry = im.bytes.size();

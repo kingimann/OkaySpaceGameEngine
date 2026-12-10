@@ -67,6 +67,9 @@ public:
     void* hookContext = nullptr;
     // The process number getpid and gettid answer; kill and tgkill to it are signals to the program itself.
     long pid = 1;
+    // deviceBytes > 0: plain memory at deviceBase, as a bare-metal program's device registers would be (a
+    // --freestanding program, which has no system calls, writes its results there); bytes() reads it after run.
+    std::uint64_t deviceBase = 0, deviceBytes = 0;
     std::uint64_t& reg(unsigned r) { return x_[r]; }
     // The host address of `n` bytes of the program's memory at `addr` (all in one region), or a stop.
     unsigned char* bytes(std::uint64_t addr, std::uint64_t n) { return n == 0 ? nullptr : at(addr, static_cast<int>(n)); }
@@ -1268,6 +1271,12 @@ inline Result Machine::run(const std::vector<unsigned char>& elf, std::uint64_t 
         heap.base = kHeapBase;
         heap_ = regions_.size();
         regions_.push_back(heap);
+        if (deviceBytes > 0) {
+            Region device;
+            device.base = deviceBase;
+            device.data.assign(static_cast<std::size_t>(deviceBytes), 0);
+            regions_.push_back(device);
+        }
         mmapNext_ = 0x40000000ULL;
         std::uint64_t top = stack.base + stack.data.size();
         std::vector<std::string> argv = args.empty() ? std::vector<std::string>{"prog"} : args;

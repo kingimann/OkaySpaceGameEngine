@@ -1,0 +1,9 @@
+module b
+
+@c_layout
+struct V {
+    f32x4 lanes
+}
+
+function main() {
+}

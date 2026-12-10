@@ -703,6 +703,11 @@ private:
             // not a parameter: the arguments are the ones after it (before design note 139 `this` took the first)
             if (m_toks[m_pos + 2].type == Tok::Comma) m_pos += 3;
             else if (m_toks[m_pos + 2].type == Tok::RParen) m_pos += 2;
+        } else if (!m_classNames.empty() && Check(Tok::Ident) && Peek().text == "this" &&
+                   (m_toks[m_pos + 1].type == Tok::Comma || m_toks[m_pos + 1].type == Tok::RParen)) {
+            // `function Plus(this, V o)`: the native spelling of a method's object, read only (design note 191); not a
+            // parameter (it took the first argument, so `o` got nothing)
+            m_pos += m_toks[m_pos + 1].type == Tok::Comma ? 2 : 1;
         }
         if (!Check(Tok::RParen)) {
             do {
@@ -1865,7 +1870,9 @@ private:
         if (Match(Tok::Return)) {
             ExprPtr e;
             const Token valueAt = Peek();
-            if (!Check(Tok::Semicolon) && !Check(Tok::RBrace)) e = ParseExpression();
+            // the value is on the `return`'s line, as natively (a bare `return` ends the line; design note 191)
+            if (!Check(Tok::Semicolon) && !Check(Tok::RBrace) && !Check(Tok::End) && (!m_scoped || Peek().line == Prev().line))
+                e = ParseExpression();
             CheckValue(m_returnKind, e.get(), valueAt.line, valueAt.column);   // `-> long` (design note 190)
             if (m_resultOptional) e = TypedItemsInit(std::move(e), {m_resultOptional, false});   // `-> long?` (note 138)
             Match(Tok::Semicolon);

@@ -582,8 +582,8 @@ count.okay:8:11: error OS2005: `Add` takes 2 arguments, got 3
               ^
 ```
 
-Fix: pass exactly the parameters (or give the last ones default values). `print` takes one value; print several
-values with several calls or build a `string`.
+Fix: pass exactly the parameters (or give the last ones default values). `print` takes any number of values and
+writes them with a space between them (`print("hp", hp)`).
 
 ### OS2006: changing a parameter
 

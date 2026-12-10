@@ -1336,6 +1336,10 @@ A struct (or class) gets an operator by having a method with a fixed name. There
 (`function Times(this, float s) -> V2` gives `v * 2.0`). An operator a struct does not have is OS2012, which lists the names.
 `List` and `Map` have `Get` and `At`, so `list[i]` and `map[key] = v` work.
 
+In the script VM (`okayscript script`) the same methods are the operators since 2026-12-10 (design note 191), except
+`Get` and `At` (not yet; a script's `x[i]` on an object reads a map entry), and the OS2065 shape checks: a missing
+method is OS2012 when the line runs. Before, `a + b` on two structs gave a wrong answer without a word.
+
 ```okayscript run
 struct V2 {
     public float x

@@ -17,7 +17,7 @@
 // The extra arguments are the global list `args` (and main's first parameter, when it has one).
 // Exit codes: 0 success, 1 runtime error (also out of memory and a limit), 2 syntax error or a bytecode file that
 // can't be read, 64 usage error, 66 unreadable file, 73 the output file can't be written; exit(n) in a script ends
-// with n (0..255). Errors go to stderr as "file:line: message"; for a bytecode file, the file is the source it was
+// with n (0..255), `return n` at the top level with its low eight bits (as natively, design note 191). Errors go to stderr as "file:line: message"; for a bytecode file, the file is the source it was
 // compiled from.
 #include "okayscript/OkayScript.hpp"
 #include "okayscript/Bytecode.hpp"
@@ -94,7 +94,7 @@ void Usage(std::ostream& o) {
          "Limits: --max-instructions N, --max-memory N[K|M|G], --max-depth N.\n"
          "--debug: stop at the first statement and take debugger commands from stdin (help lists them).\n"
          "Exit codes: 0 ok, 1 runtime error, 2 syntax error or unreadable bytecode, 64 usage error, 66 unreadable file;\n"
-         "exit(n) in a script ends with n.\n";
+         "exit(n) or `return n` at the top level ends with n.\n";
 }
 
 bool ReadFile(const std::string& path, std::string& out) {
@@ -221,6 +221,11 @@ int RunProgram(const std::string& source, const std::string& file, const std::st
     }
     try {
         in.Run(source, file);
+        int code = 0;
+        if (in.TopReturned(code)) {   // `return n` at the top level is the exit code, as natively (design note 191)
+            std::cout.flush();
+            return code;
+        }
         if (in.HasFunction("main")) {
             std::vector<okayscript::Value> mainArgs;
             if (!in.FunctionParams("main").empty()) mainArgs.push_back(args);

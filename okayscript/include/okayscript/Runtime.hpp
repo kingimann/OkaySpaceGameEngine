@@ -353,6 +353,8 @@ public:
     bool CallStatic(const std::string& cls, const std::string& method, std::vector<V>& args, V& out);
     /// `a op b` with a class object on either side that defines `operator op`: true with out set.
     bool ClassOperator(Tok op, const V& a, const V& b, V& out);
+    /// `-v` for a class object with a `Negate` method (design note 191): true with v replaced by its result.
+    bool NegateObject(V& v);
     /// A binary operator off the number fast path: class operators, then the language's rules (detail::Arith).
     V BinarySlow(Tok op, const V& a, const V& b);
     /// `v is type`: a class v's class is or extends, or a kind of value (number, int, string, bool, list, map,

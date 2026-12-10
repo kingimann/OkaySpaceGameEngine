@@ -629,6 +629,8 @@ Status: **Implemented**. For a loop whose body runs at least once, see [do-while
 - `for (init; condition; step) statement`. Each of the three parts may be left out; `for (;;)` loops until `break`.
   `init` may declare a variable (it lives only inside the loop) or be a statement; `step` is an assignment, `++`,
   `--` or a call.
+- `for x in xs statement` (since 2026-12-10, design note 191; both sides): the items of a collection, the same loop as
+  `foreach (x in xs)`; `x` is read only. A head with `..` is the range loop below.
 - `while (true)` and `for (;;)` without `break` never end, and the compiler knows it (code after them is not "missing
   a return").
 - `for i in a..b statement` (round E6; in the script VM too since 2026-12-10, design note 125): `i` takes the whole numbers from `a` up to, not including, `b`, which is worked

@@ -113,6 +113,7 @@ explains it.
 | Named arguments `F(1, b: 5)` | yes | yes | |
 | `if`, `while`, `for`, `do`-`while`, `switch`, `break`, `continue` | yes | yes | |
 | `foreach` | yes | yes | |
+| `for x in xs` (the items of a collection) | yes since 2026-12-10 (design note 191; before, OS1002) | yes | the same loop as `foreach (x in xs)`: the name is read only |
 | `for i in a..b`, `foreach (i in a..b)` | yes | yes (since 2026-12-10; before, refused) | the same rules: `b` worked out once and first, `i` read only, the ends' type (a script finds a wrong type or a float end while running) |
 | `repeat N { }`, `repeat { } until (c)` | yes | yes (since 2026-12-10; before, refused) | [Functions and Control Flow](Functions-and-Control-Flow#repeat) |
 | `~x` (bitwise not) | yes | yes | [Language Reference](Language-Reference#operators-and-precedence) |
@@ -121,6 +122,9 @@ explains it.
 | `T?`, `None`, `??`, `?.`, `is Has(v)` | yes | `okayscript script`: yes since 2026-12-10 (design note 138), and a `T?` variable used as its item is refused before the script runs (design note 146); in the engine `None` is `null` | [Data Types and Variables](Data-Types-and-Variables#shorter-optionals) |
 | `match` (statement and value) | yes | yes since 2026-12-10, the same patterns and checks (OS2050, OS2051) | [Functions and Control Flow](Functions-and-Control-Flow#match) |
 | Plain enums (`enum Color { Red, Green }`) | yes; a case prints its name | yes; `okayscript script` prints the name since 2026-12-10 (design note 142), the engine prints the number | [Structures and Objects](Structures-and-Objects#enums) |
+| Operators on structs: methods `Plus`, `Minus`, `Times`, `Divide`, `Remainder`, `Negate`, `Equals`, `Compare` | yes | yes since 2026-12-10 (design note 191; before, `a + b` gave a wrong answer without a word), also `function Plus(this, V o)`; the older `static V operator +(V a, V b)` still works in scripts | [Structures and Objects](Structures-and-Objects); `+` on a struct with no `Plus` is OS2012 on both sides |
+| `print(a, b, c)` | yes since 2026-12-10 (design note 191; before, OS2005): the values with a space between them | yes | |
+| `return n` at the top level: the exit code | yes | `okayscript script`: yes since 2026-12-10 (design note 191; before, the script ended with 0); `exit(n)` too | |
 | Wrapping operators `+% -% *%` (and `+%=` ..) | yes | `okayscript script`: yes since 2026-12-10, the same results; in the engine plain `+ - *` | [Data Types and Variables](Data-Types-and-Variables) |
 | Enums with data | yes | no | |
 | Escapes `\n \t \r \0 \\ \" \'`, `\u{263A}` and `\xHH` (one byte) in text | yes | yes (since 2026-12-08; before, `\r`, `\0`, `\'` and `\u{..}` lost their backslash) | any other escape (`\q`) and a `\x` without two hex digits are an error on both sides (OS1001); one reader of escapes for both |

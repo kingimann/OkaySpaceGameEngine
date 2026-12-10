@@ -78,8 +78,8 @@ Hello, world!
 ```
 
 There is no `main` to write: the program's top-level statements run in order, and `return n` there gives the exit
-code (an explicit `function main()` returning nothing or `int` also works). `print` takes one value (an integer, float, `bool`,
-`char` or `string_view`) and adds a newline; it is always there, no import.
+code (an explicit `function main()` returning nothing or `int` also works). `print` takes a value (an integer, float, `bool`,
+`char` or `string_view`; several are written with a space between them) and adds a newline; it is always there, no import.
 
 ## Variables, numbers and casts
 

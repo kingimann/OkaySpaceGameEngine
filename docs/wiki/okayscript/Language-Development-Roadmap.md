@@ -309,6 +309,7 @@ page shows them as working code. Each moves into the tables above when it merges
 | `claude2/okayscript-vectorize-2` | a loop vectorizer and `--cpu` levels |
 | `claude2/okayscript-pgo-lto` | profile-guided builds, whole-program removal of unused code, code alignment |
 | `claude/handover-syntax-w3` | the `public` step of `okayscript migrate` |
+| `claude/okayscript-lang-10` | **Planned** (not merged): `okayscript script` knows the type of a call, a field and a `var`'s value before the script runs and refuses what the native compiler refuses (design note 190); `print(a, b)` writes both values, `for x in xs` walks a collection, `return n` at the top level is the exit code, and operators on structs are the native `Plus`, `Minus`, `Times`, `Divide`, `Remainder`, `Negate`, `Equals` and `Compare` methods, on both sides (design note 191) |
 | `claude/okayscript-compile-speed` | faster and smaller builds: a total budget for inlining, the functions `main` cannot reach left out before optimizing (a one-line `--release` build 0.94 s -> 0.09 s), `-O` (full optimizer, overflow checks kept), `OKAYCODEGEN_TIME`; design note 115 |
 | `claude/okayscript-http` | `okay.http`: an HTTP/1.1 client (`Get`, `Post`, `Send`) and server (`Serve`, `ServeConnection`) on `okay.net`, and `Connection` for both sides by hand (Content-Length, chunked and to-the-end bodies, 1xx and `100 Continue`, persistent connections, the malformed messages request smuggling uses refused, limits); `time.DateTime.HttpDate`; no https (no TLS); design note 124 |
 

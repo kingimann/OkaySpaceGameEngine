@@ -832,7 +832,41 @@ template <class V> bool BasicRuntime<V>::ClassOperator(Tok op, const V& a, const
             return true;
         }
     }
-    return false;
+    // The native spelling (design note 191, as natively Check.cpp OperatorCall): a method of the left side with a fixed
+    // name. `a + b` is a.Plus(b) (Minus, Times, Divide, Remainder), `a == b` a.Equals(b) (`!=` its opposite), and
+    // `a < b` a.Compare(b) < 0 (`<= > >=` the same way).
+    if (!detail::IsClassInstance(a)) return false;
+    const char* method = nullptr;
+    switch (op) {
+        case Tok::Plus: method = "Plus"; break; case Tok::Minus: method = "Minus"; break;
+        case Tok::Star: method = "Times"; break; case Tok::Slash: method = "Divide"; break;
+        case Tok::Percent: method = "Remainder"; break; case Tok::Eq: case Tok::Ne: method = "Equals"; break;
+        case Tok::Lt: case Tok::Gt: case Tok::Le: case Tok::Ge: method = "Compare"; break;
+        default: return false;
+    }
+    if (!FindMethod(ClassOf(a), method)) {
+        // natively OS2012 while compiling; the engine's rules keep their old answer
+        if (detail::TypedNumbersOn() && op != Tok::Eq && op != Tok::Ne && !b.IsString())
+            throw RuntimeError(std::string("error OS2012: `") + (sym + 8) + "` on " + ClassOf(a)->name +
+                               " needs a method `" + method + "` (operators on structs are methods with fixed names: Plus, "
+                               "Minus, Times, Divide, Remainder, Negate, Equals and Compare)", 0);
+        return false;
+    }
+    std::vector<V> args{b};
+    V r = CallMethod(a, method, args, true);
+    if (op == Tok::Eq) out = V{r.AsBool()};
+    else if (op == Tok::Ne) out = V{!r.AsBool()};
+    else if (op == Tok::Lt || op == Tok::Gt || op == Tok::Le || op == Tok::Ge) {
+        const double n = r.AsFloat();
+        out = V{op == Tok::Lt ? n < 0 : op == Tok::Gt ? n > 0 : op == Tok::Le ? n <= 0 : n >= 0};
+    } else out = std::move(r);
+    return true;
+}
+template <class V> bool BasicRuntime<V>::NegateObject(V& v) {
+    if (classes.empty() || !detail::IsClassInstance(v) || !FindMethod(ClassOf(v), "Negate")) return false;
+    std::vector<V> none;   // `-a` is a.Negate() (design note 191, as natively)
+    v = CallMethod(v, "Negate", none, true);
+    return true;
 }
 template <class V> bool BasicRuntime<V>::IsType(const V& v, const std::string& type) {
     if (detail::IsClassInstance(v)) {

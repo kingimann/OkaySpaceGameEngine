@@ -11822,3 +11822,53 @@ passed, 0 failed.
 **Written from, and IP.** Written from our native compiler's rules (`Check.cpp` Unify, Require, FloatLiteralSide and
 the comparison rules, their OS2002 and OS2012 messages) and the VM's parser, in our own words. **Possible IP
 conflicts:** none found.
+
+## 191. One syntax for native and VM: `print(a, b)`, `for x in xs`, operator methods and the exit code (2026-12-10)
+
+The rows design note 147 left, taken in the order a game script meets them (`LANGUAGE_COMPLETENESS.md` S-112, S-59,
+S-93, S-106; S-79 and S-97 below). For each, the side that refused something the other ran was given the other's
+meaning where that was safe, so no working script or program changes.
+
+- **`print(a, b, c)`** (S-112; 36 uses in tracked scripts, CLI cases and scenes). The VM wrote the values with a space
+  between them; natively it was OS2005. The native checker (`Check.cpp`, the `print` call) now makes it
+  `print($"{a} {b} {c}")`: one interpolated string whose holes are the values, so each is written as interpolation
+  writes it, which is the text `print` writes and the VM's (the same digits for floats, `true`, characters).
+- **`for x in xs`** (S-59). The VM walked a collection; natively the head needed `..`. The module parser
+  (`ModuleParser.cpp` ForStatement) now takes a head without `..` as the collection of a `foreach`, the same node, so
+  everything `foreach (x in xs)` does applies (the name is read only, OS2006 on both sides).
+- **Operator methods** (S-93, U-13; a silent wrong answer). Natively `a + b` on a struct is `a.Plus(b)` (Minus, Times,
+  Divide, Remainder, Negate, Equals, Compare). The VM knew only `static T operator +(T a, T b)`, and on a struct with
+  `Plus` it added the two objects' maps: `a + a` printed 4 where natively 2. `BasicRuntime::ClassOperator`
+  (`Runtime.ipp`) now calls the left side's method of the native name after the older `operator` form: `==` is
+  `Equals`, `!=` its opposite, `<`, `<=`, `>`, `>=` compare `Compare`'s result with 0; `-a` calls `Negate`
+  (`NegateObject`, from the `unary` instruction when the value is no number). In `okayscript script` a struct with no
+  such method is the native OS2012 message when the line runs (before the script runs natively; the same line).
+  **A second wrong answer found on the way:** the native spelling `function Plus(this, V o)` gave the VM a parameter
+  named `this`, so the first argument went to it and `o` got nothing (`(a + a).x` printed 1). The VM parser
+  (`ParseParamsAndBody`) now reads a first `this` in a class's method as the object, as `ref this` was already read.
+- **The exit code** (S-106). Natively `return n` at the top level is the exit code; the VM stopped there and ended
+  with 0. The interpreter now keeps whether the top level ended with `return` (`Interpreter::TopReturned`, the value's
+  low eight bits as a process's exit status, 0 for a bare `return`), and the command line ends with it. In
+  `okayscript script` a `return`'s value is on its line, as natively (a bare `return` at the end of a file was "unexpected
+  end of file"). `exit(n)` stays in scripts (the script library's, U-16).
+- **Not changed, with the reason.** S-79 (a function reads the top level's variables): every game script's functions
+  do (the engine's `on_update` reads the script's variables), natively a program file's top-level variables are its
+  `main`'s locals (OS2112). Either the native compiler gives program files module variables, or `okayscript script`
+  refuses them; that is the owner's decision, so both stay as they are (the safe default: nothing that runs stops
+  running). Only the part both sides already agree on is done, in design note 192: a variable of a top-level block
+  that has ended. S-97 (tuples): the VM has no tuple value; it needs a value kind with printing, `==`, order and
+  hashing of its own, larger than this batch, and is left for a later round (`var [a, b]` stays the VM's spelling).
+- Under the engine's rules: `print`, `for x in xs` and `return` read as before; the operator methods apply there too
+  (they gave a wrong answer before), and nothing else changes. Speed: the `unary` instruction looks at a value that is
+  no number only; numbers take the path they took.
+- **Compiled before and after:** every tracked `.okay` file and the 68 scene and prefab scripts: nothing that compiled
+  before is refused; `tests/run/toplevel_return.okay`, which the VM refused (a bare `return` at the end), now compiles.
+
+**Tests.** `tests/both/agree/print_several`, `for_in_collection`, `operator_methods`, `method_this_parameter`;
+`tests/both/refuse/for_in_name_assign`, `operator_no_method`; `tests/commands.sh` (`return 3` and a bare `return`, run
+and script); the CLI cases' usage text (`tests/okayscript_cli/*.err`). `run_both.sh`: 718 passed, 0 failed; the native
+suite (linux-x64) and the VM's own tests pass.
+
+**Written from, and IP.** Written from our native compiler's rules (`Check.cpp` OperatorCall, the `print` call and its
+interpolation; the wiki's Structures and Objects "Operators" and Functions and Control Flow pages) and the VM's
+runtime, in our own words. **Possible IP conflicts:** none found.

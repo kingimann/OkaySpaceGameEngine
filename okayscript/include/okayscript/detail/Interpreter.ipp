@@ -60,7 +60,9 @@ template <class V> void BasicInterpreter<V>::Run(const std::string& source, cons
     const Program& prog = Parse(source);
     LimitScope limits(m_rt.limits);
     try {
-        m_rt.RunBody(prog.top, prog.topCode);   // `return` (or a stray break) at the top level ends the program
+        // `return` (or a stray break) at the top level ends the program; `return n` gives its exit code (design note 191)
+        m_topReturned = m_rt.RunBody(prog.top, prog.topCode) == Flow::Return;
+        if (m_topReturned) m_topValue = m_rt.retVal;
         m_rt.RunTasks(false);                   // the tasks it started, as far as they can go now (design note 73)
         m_rt.RunDestructors();                  // objects the top-level code let go of
     } catch (RuntimeError& e) {
@@ -74,6 +76,14 @@ template <class V> void BasicInterpreter<V>::Run(const std::string& source, cons
         m_rt.BumpVars();
         throw RuntimeError(e);
     }
+}
+
+template <class V> bool BasicInterpreter<V>::TopReturned(int& code) const {
+    if (!m_topReturned) return false;
+    const std::int64_t* i = detail::IntOf(m_topValue);
+    const std::int64_t n = i ? *i : m_topValue.IsNumber() ? (std::int64_t)m_topValue.AsFloat() : 0;
+    code = (int)(n & 255);
+    return true;
 }
 
 template <class V> void BasicInterpreter<V>::RunTasks(bool waitForDelays) {

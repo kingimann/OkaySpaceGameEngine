@@ -7847,8 +7847,20 @@ private:
             if (ThisField(name) && ToThisField(callee)) return Call(e);  // a field holding a function value: this.f(..)
             if (mod->globals.count(name) && !mod->funcs.count(name)) return CallVariable(e);  // a module variable
             if (name == "print" && !mod->funcs.count(name)) {
-                if (nargs > 1)
-                    Fail("OS2005", callee.line, callee.col, "`print` takes 1 argument, got " + std::to_string(nargs));
+                if (nargs > 1) {
+                    // `print(a, b, c)` writes the values with a space between them, as the script VM does (design note
+                    // 191): it is `print($"{a} {b} {c}")`, so each value is written as a hole of an interpolated string
+                    auto text = std::make_unique<Expr>(MakeNode(ExprKind::Interp, e.kids[1]->line, e.kids[1]->col));
+                    for (std::size_t i = 1; i < e.kids.size(); ++i) {
+                        text->fieldNames.push_back(i == 1 ? "" : " ");
+                        text->kids.push_back(std::move(e.kids[i]));
+                        text->marks.push_back(FormatMarks{});
+                    }
+                    text->fieldNames.push_back("");
+                    e.kids.resize(1);
+                    e.kids.push_back(std::move(text));
+                    nargs = 1;
+                }
                 if (nargs == 0) {
                     e.callee = printFn["PrintNewline"];
                     return voidT;

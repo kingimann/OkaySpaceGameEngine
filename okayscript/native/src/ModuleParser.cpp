@@ -2322,7 +2322,8 @@ private:
     // inside the loop only).
     StmtP ForStatement(const Token& at) {
         if (Peek(1).type == Tok::Ident && Peek(2).type == Tok::In) {
-            // `for i in a..b body` (round E6, syntax plan point 6): the whole numbers from a up to, not including, b
+            // `for i in a..b body` (round E6, syntax plan point 6): the whole numbers from a up to, not including, b;
+            // `for x in xs body` (design note 191): the items of a collection, the same loop as `foreach (x in xs)`
             StmtP s = NewStmt(StmtKind::ForEach, at);
             Next();
             s->nameLine = Peek().line;
@@ -2334,8 +2335,7 @@ private:
             noStructAt_ = depth_;
             refusedLit_ = false;
             ExprP lo = Expression();
-            if (!IsRange()) Expected("`..` (`for i in a..b`; a collection is walked with `foreach (x in xs)`)");
-            s->expr = RangeRest(std::move(lo));
+            s->expr = IsRange() ? RangeRest(std::move(lo)) : std::move(lo);
             noStructAt_ = savedNoStruct;
             bool refused = refusedLit_;
             Token refusedAt = refusedAt_;

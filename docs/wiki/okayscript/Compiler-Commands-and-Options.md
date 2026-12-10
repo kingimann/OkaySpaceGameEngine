@@ -1343,7 +1343,7 @@ Runs the program's top level, then main() if it is defined.
 Limits: --max-instructions N, --max-memory N[K|M|G], --max-depth N.
 --debug: stop at the first statement and take debugger commands from stdin (help lists them).
 Exit codes: 0 ok, 1 runtime error, 2 syntax error or unreadable bytecode, 64 usage error, 66 unreadable file;
-exit(n) in a script ends with n.
+exit(n) or `return n` at the top level ends with n.
 ```
 
 - `--compile` writes checked bytecode (`.okbc`); `--verify` reads and checks one without running it; `--disasm` lists

@@ -214,6 +214,21 @@ public:
     /// smoke and dust cast soft, partial shadows. Off for what glows (fire, sparks, magic) and thin streaks (rain).
     bool  castShadows = true;
 
+    // ---- Flipbook (round 15; docs/rendering/okay_renderer.md "Round 15" (b)) ----
+    /// The picture is a grid of frames, sheetColumns across and sheetRows down, read left to right and top to bottom
+    /// (fire, smoke or explosion sheets). Each particle plays the frames over its life, sheetCycles times. 1 x 1: the
+    /// whole picture, as before.
+    int   sheetColumns = 1;
+    int   sheetRows = 1;
+    float sheetCycles = 1.0f;
+    /// Mix each frame into the next as the particle ages, so the animation runs smoothly instead of stepping (OkayRenderer;
+    /// the old renderers step).
+    bool  sheetBlend = true;
+    /// The frame grid held to 1..64 a side; whether the picture is a flipbook (more than one frame).
+    int SheetColumns() const { return sheetColumns < 1 ? 1 : (sheetColumns > 64 ? 64 : sheetColumns); }
+    int SheetRows() const { return sheetRows < 1 ? 1 : (sheetRows > 64 ? 64 : sheetRows); }
+    bool Flipbook() const { return SheetColumns() * SheetRows() > 1; }
+
     // ---- Over-lifetime ----
     Color endColor = Color::White;
     bool  colorOverLife = false;        // lerp startColor -> endColor over life

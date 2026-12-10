@@ -204,14 +204,21 @@ struct ParticleFrameLight {
     const float* cascadeSpheres = nullptr;    ///< 4 x (centre, radius)
     TextureHandle shadowMap;            ///< the cascades' depth atlas (side by side); always a depth texture when valid
     float shadowStrength = 1.0f;
-    bool soft = false;                  ///< the renderer's switch (ScreenSettings::softParticles) and a distance picture
+    bool soft = false;                  ///< the renderer's switch (ScreenSettings::softParticles): soft edges (against the
+                                        ///< distance picture where there is one, and near the camera always; round 15)
     TextureHandle distance;             ///< the opaque scene's distances at the frame's size (invalid: hard edges)
     float distanceFar = 1.0f;           ///< the distance its value 1 stands for
+    /// Round 15: the water surfaces' distances (the same packing and far distance; invalid: none), for the puffs drawn
+    /// after the water: they fade against its surface too.
+    TextureHandle waterDistance;
     /// Round 14, see-through in any order (oit.okayshader): 0 every system drawn over the frame, back to front; 1 and 2
     /// the alpha-blended systems only, into the weighted sums (added up) and the share let through (multiplied); 3 the
     /// added-light systems only (after the composite: adding light does not depend on the order). 2 and 3 draw what the
     /// call before them gathered.
     int oit = 0;
+    /// Round 15: only the part of each puff on one side of the water's level (lit.okayshader's u_refract.w: 0 all; else
+    /// |value| - 10000 the level, > 0 the part below it, < 0 the part above).
+    float waterSide = 0.0f;
 };
 
 /// Particle Systems inside the frame (particles.okayshader): every live particle as one instance of a camera-facing

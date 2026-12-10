@@ -324,6 +324,7 @@ void ParticlePass::Begin(const ParticleView& view) {
     m_view = view;
     m_instances.clear();
     m_moves.clear();
+    m_sheet.clear();
     m_batches.clear();
 }
 
@@ -357,6 +358,7 @@ void ParticlePass::AddBatch(const ParticleInstance* p, std::size_t n, TextureHan
     b.count = (std::uint32_t)n;
     b.depth = (float)(sum / (double)n);
     m_moves.resize(m_instances.size() * 3, 0.0f);
+    m_sheet.resize(m_instances.size() * 3, 0.0f);
     m_batches.push_back(b);
 }
 
@@ -396,8 +398,14 @@ void ParticlePass::AddScene(const Scene& scene, const std::function<TextureHandl
         b.softness = !(ps->softness > 0.0f) ? 0.0f : (ps->softness > 100.0f ? 100.0f : ps->softness);
         b.shadows = ps->receiveShadows;
         b.castShadows = ps->castShadows;
+        // Round 15: a flipbook's frame grid (ParticleSystem::sheetColumns x sheetRows), played sheetCycles times a life.
+        const int sheetC = ps->SheetColumns(), sheetR = ps->SheetRows(), frames = sheetC * sheetR;
+        const float cycles = std::isfinite(ps->sheetCycles) && ps->sheetCycles > 0.0f ? std::min(ps->sheetCycles, 1000.0f) : 1.0f;
+        b.sheetBlend = frames > 1 && ps->sheetBlend;
         m_instances.resize(b.first + m_order.size());
         m_moves.resize(m_instances.size() * 3, 0.0f);
+        m_sheet.resize(m_instances.size() * 3, 0.0f);
+        float* sh = m_sheet.data() + (std::size_t)b.first * 3;
         ParticleInstance* out = m_instances.data() + b.first;
         float* mv = m_moves.data() + (std::size_t)b.first * 3;
         const float step = ps->LastStep();
@@ -417,6 +425,18 @@ void ParticlePass::AddScene(const Scene& scene, const std::function<TextureHandl
                 q.stretch[0] = p.velocity.x * k; q.stretch[1] = p.velocity.y * k; q.stretch[2] = p.velocity.z * k;
             }
             q.uv[0] = 0.0f; q.uv[1] = 0.0f; q.uv[2] = 1.0f; q.uv[3] = 1.0f;
+            if (frames > 1) {   // round 15: this frame's cell, and the next one's offset and share for the mix
+                const float age = p.maxLife > 0.0f ? std::min(std::max(1.0f - p.life / p.maxLife, 0.0f), 1.0f) : 0.0f;
+                const float fpos = std::isfinite(age) ? age * cycles * (float)frames : 0.0f;
+                const float fl = std::floor(fpos);
+                const int f0 = (int)std::fmod(fl, (float)frames), f1 = (f0 + 1) % frames;
+                const float cw = 1.0f / (float)sheetC, ch = 1.0f / (float)sheetR;
+                q.uv[0] = (float)(f0 % sheetC) * cw; q.uv[1] = (float)(f0 / sheetC) * ch;
+                q.uv[2] = q.uv[0] + cw; q.uv[3] = q.uv[1] + ch;
+                sh[0] = (float)(f1 % sheetC) * cw - q.uv[0]; sh[1] = (float)(f1 / sheetC) * ch - q.uv[1];
+                sh[2] = b.sheetBlend ? fpos - fl : 0.0f;
+            }
+            sh += 3;
             q.color[0] = ToByte(p.color.r); q.color[1] = ToByte(p.color.g); q.color[2] = ToByte(p.color.b); q.color[3] = ToByte(p.color.a);
         }
         m_batches.push_back(b);

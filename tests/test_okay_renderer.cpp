@@ -482,10 +482,10 @@ int main() {
                 for (int f = 0; f < 2; ++f) CHECK(r->RenderScene(b.s, b.vp, b.eye, b.W, b.H, clear) != nullptr);
                 std::printf("  taa %d, ssr %d, screen passes %u\n", (int)sc->LastStats().taa, (int)sc->LastStats().ssr, sc->LastStats().screenPasses);
                 CHECK(sc->LastStats().taa && sc->LastStats().ssr && sc->LastStats().screenPasses == 7);   // motion, surface, weight, two blurs, SSR, TAA
-                sc->Screen().screenGi.on = true;   // round 13: + the diffuse colour, the gather and the apply
+                sc->Screen().screenGi.on = true;   // round 13: + the diffuse colour, the gather and the apply; round 14: the history
                 for (int f = 0; f < 2; ++f) CHECK(r->RenderScene(b.s, b.vp, b.eye, b.W, b.H, clear) != nullptr);
                 std::printf("  with the bounced light: %d, screen passes %u\n", (int)sc->LastStats().screenGi, sc->LastStats().screenPasses);
-                CHECK(sc->LastStats().screenGi && sc->LastStats().screenPasses == 10);
+                CHECK(sc->LastStats().screenGi && sc->LastStats().screenPasses == 11);
                 sc->Screen().screenGi.on = false;
                 CHECK(sc->LastStats().samples == 1);   // MSAA off with TAA
                 // Volumetric fog: with the scene's fog on and compute on the device it replaces the analytic fog.

@@ -112,6 +112,8 @@ struct ScreenGiSettings {
     float thickness = 0.5f;       ///< how far behind a surface a ray point still counts as a hit (metres)
     int rays = 6;                 ///< rays a pixel (at most 8)
     int steps = 12;               ///< steps a ray (at most 16)
+    bool halfSize = true;         ///< round 14: gather at half the frame's size (false: every pixel, as round 13)
+    float history = 0.85f;        ///< round 14: the share of last frame's result kept where it saw the same surface (0: none)
 };
 
 /// The screen effects' programs and targets.
@@ -161,8 +163,9 @@ public:
     bool InitScreenGi();
     bool EnsureAlbedoTarget(int w, int h);
     RenderTargetHandle Albedo() const { return m_albedo; }
+    /// Round 14: the gather at half size (ScreenGiSettings::halfSize) and mixed with the slot's history (its own 3rd view).
     RenderTargetHandle ApplyScreenGi(std::uint16_t& view, TextureHandle frame, int w, int h, TextureFormat format, const Mat4& vp,
-                                     const Vec3& eye, const ScreenGiSettings& s, float turn);
+                                     const Vec3& eye, const ScreenGiSettings& s, float turn, int slot = 0);
     /// Views one renderer draws in turn (the editor's Scene and Game views share it) each keep their own history: `slot`
     /// 0 .. kViews - 1 (SceneRenderer picks it by the camera).
     static constexpr int kViews = 4;
@@ -175,8 +178,8 @@ public:
     /// Adaptive sharpening (sharpen.okayshader) of `frame` (`w` x `h`) into an `outW` x `outH` RGBA8 target that can be read
     /// back; a smaller frame is upscaled bilinearly on the way. Returns it (invalid on failure).
     RenderTargetHandle ApplySharpen(std::uint16_t& view, TextureHandle frame, int w, int h, int outW, int outH, float strength);
-    void ResetHistory(int slot) { if (slot >= 0 && slot < kViews) m_hist[slot].valid = false; }
-    void ResetHistory() { for (auto& h : m_hist) h.valid = false; }
+    void ResetHistory(int slot) { if (slot >= 0 && slot < kViews) m_hist[slot].valid = m_giHist[slot].valid = false; }
+    void ResetHistory() { for (auto& h : m_hist) h.valid = false; for (auto& h : m_giHist) h.valid = false; }
     int LastPasses() const { return m_passes; }
     /// Also draw where SSR hit (ssr.okayshader MASK) after each ApplySsr: ray tracing's reflections trace only the misses.
     void WantSsrMask(bool on) { m_maskWanted = on; }
@@ -190,7 +193,7 @@ private:
     bool BlurChain(std::uint16_t& view, TextureHandle frame, int w, int h, TextureFormat format, RenderTargetHandle atlas, int atlasCopies);
     Device* m_dev = nullptr;
     PassProgram m_taa, m_ssr, m_ssrBlur;
-    PassProgram m_ssgi[2];               // round 13: ssgi.okayshader MODE 0 (gather) and 1 (smooth and add)
+    PassProgram m_ssgi[3];               // round 13: ssgi.okayshader MODE 0 (gather) and 1 (smooth and add); round 14: 2 (history)
     RenderTargetHandle m_albedo, m_giGather, m_giOut;
     int m_albW = 0, m_albH = 0, m_ggW = 0, m_ggH = 0, m_goW = 0, m_goH = 0;
     TextureFormat m_ggF = TextureFormat::RGBA16F, m_goF = TextureFormat::RGBA8;
@@ -218,6 +221,7 @@ private:
     TextureFormat m_sf = TextureFormat::RGBA8;
     struct History { RenderTargetHandle t[2]; int w = 0, h = 0, cur = 0; bool valid = false; };
     History m_hist[kViews];
+    History m_giHist[kViews];   // round 14: the bounced light's history per view (half size, RGBA16F)
     int m_passes = 0;
     std::string m_error;
 };

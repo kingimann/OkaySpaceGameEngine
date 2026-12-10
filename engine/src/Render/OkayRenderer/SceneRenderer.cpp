@@ -396,7 +396,7 @@ std::vector<PrecompileItem> ScenePrecompileItems(const std::vector<std::string>&
     modes("gtao", "MODE", 5, false);   // 0-2 the AO, 3 the screen shadows, 4 their temporal smoothing
     modes("motion", "MODE", 5, true);   // 3, 4: round 13's subsurface widths and diffuse colour
     modes("sss", "MODE", 2, false);     // round 13: the subsurface blur's two passes
-    modes("ssgi", "MODE", 2, false);    // round 13: the bounced light's gather and apply
+    modes("ssgi", "MODE", 3, false);    // round 13: the bounced light's gather and apply; round 14: its history
     modes("volfog", "MODE", 2, false);   // compute
     modes("atmosphere", "MODE", 3, false);
     modes("clouds", "MODE", 6, false);   // 5: round 13's cloud motion
@@ -4409,8 +4409,8 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
             const float turn = Halton((std::uint32_t)(SequenceFrame() % 16u) + 1u, 3);
             const RenderTargetHandle o = m_screenFx.ApplyScreenGi(postView, m_dev.RenderTargetColor(readFrom), w, h,
                                                                   hdr ? TextureFormat::RGBA16F : TextureFormat::RGBA8, vp, eye,
-                                                                  m_screenSettings.screenGi, turn);
-            if (o.Valid()) { pt.frame = o; readFrom = o; m_stats.screenGi = true; m_stats.screenPasses += 3; }
+                                                                  m_screenSettings.screenGi, turn, m_viewSlot);
+            if (o.Valid()) { pt.frame = o; readFrom = o; m_stats.screenGi = true; m_stats.screenPasses += 4; }
             else Log::Error("[OkayRenderer] bounced light on screen: ", m_screenFx.Error());
         }
         if (ssrOn) {

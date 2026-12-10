@@ -1782,9 +1782,125 @@ void Round14BlendedMore(OkayRenderer& r, const char* shots) {
     }
 }
 
+// (c) The bounced light at half size with a history (ScreenGiSettings::halfSize, history): about as much bounce, less
+// flicker from frame to frame, cheaper.
+void Round14ScreenGi(OkayRenderer& r, const char* shots) {
+    SceneRenderer* fs = r.Scene3D();
+    if (!fs) return;
+    TEST_STEP("round 14: the bounced light at half size with a history: the same bounce near the wall, steadier, cheaper");
+    R11Keep keep(fs);
+    fs->FollowSettingsNow();
+    MeasuringFrame(fs);
+    fs->Screen().ao = false;
+    ShadowsEnabled() = false;
+    SceneRenderer::RayTracing() = false; SceneRenderer::RayTracedGI() = false;
+    const int W = 200, H = 120;
+    const Vec3 eye{2.5f, 1.6f, 3.5f};
+    const Mat4 vp = Mat4::Perspective(50.0f, (float)W / H, 0.05f, 60.0f) * Mat4::LookAt(eye, Vec3{0.6f, 0.2f, 0.0f}, Vec3{0, 1, 0});
+    // Round 13's scene: a white floor, a red wall along z at x = 0 lit from +x by a low sun. `frames` frames; the last two
+    // returned.
+    auto run = [&](bool gi, bool cheap, int frames, std::vector<std::uint8_t>* before) {
+        fs->Screen().screenGi.on = gi;
+        fs->Screen().screenGi.halfSize = cheap;
+        fs->Screen().screenGi.history = cheap ? 0.85f : 0.0f;
+        Scene s{"bounce"};
+        s.renderSettings.skybox = false; s.renderSettings.tonemap = false;
+        GameObject* sun = s.CreateGameObject("Sun");
+        Light* sl = sun->AddComponent<Light>();
+        sl->intensity = 1.0f; sl->ambient = 0.1f;
+        sun->transform->LookAt(Vec3{-1.0f, -0.35f, 0.0f});
+        GameObject* fl = s.CreateGameObject("Floor");
+        auto* fm = fl->AddComponent<MeshRenderer>();
+        fm->mesh = Mesh::Cube(1.0f); fm->color = Color(0.9f, 0.9f, 0.9f, 1.0f);
+        fl->transform->localPosition = Vec3{2.0f, -0.05f, 0.0f}; fl->transform->localScale = Vec3{6.0f, 0.1f, 6.0f};
+        GameObject* wl = s.CreateGameObject("Wall");
+        auto* wm = wl->AddComponent<MeshRenderer>();
+        wm->mesh = Mesh::Cube(1.0f); wm->color = Color(0.9f, 0.1f, 0.1f, 1.0f);
+        wl->transform->localPosition = Vec3{-0.1f, 1.0f, 0.0f}; wl->transform->localScale = Vec3{0.2f, 2.0f, 4.0f};
+        s.Start(); s.Update(0.0f); ApplySceneLight(s);
+        const float black[4] = {0, 0, 0, 1};
+        std::vector<std::uint8_t> px;
+        for (int k = 0; k < frames; ++k) {
+            if (before) *before = px;
+            px = rhitest::Bytes(r.RenderScene(s, vp, eye, W, H, black), W, H);
+        }
+        return px;
+    };
+    const Vec3 near{0.25f, 0.0f, 0.6f}, far{3.5f, 0.0f, 0.6f};
+    auto redness = [&](const std::vector<std::uint8_t>& px, const Vec3& p) { return MeanAt(px, W, H, vp, p, 0, 2) - MeanAt(px, W, H, vp, p, 1, 2); };
+    // The flicker: the mean change of the red channel between two frames over the floor near the wall (the rays turn every frame).
+    auto flicker = [&](const std::vector<std::uint8_t>& a, const std::vector<std::uint8_t>& b) {
+        int cx = 0, cy = 0;
+        PixelAt(vp, near, W, H, cx, cy);
+        double sum = 0.0;
+        int n = 0;
+        for (int y = cy - 6; y <= cy + 6; ++y)
+            for (int x = cx - 10; x <= cx + 10; ++x) {
+                if (x < 0 || y < 0 || x >= W || y >= H) continue;
+                const std::size_t i = ((std::size_t)y * (std::size_t)W + (std::size_t)x) * 4;
+                sum += std::fabs((double)a[i] - (double)b[i]);
+                ++n;
+            }
+        return n ? sum / n : 0.0;
+    };
+    std::vector<std::uint8_t> fullPrev, cheapPrev;
+    const std::vector<std::uint8_t> off = run(false, true, 2, nullptr);
+    const std::vector<std::uint8_t> full = run(true, false, 12, &fullPrev), cheap = run(true, true, 12, &cheapPrev);
+    const double fNear = redness(full, near) - redness(off, near), cNear = redness(cheap, near) - redness(off, near);
+    const double fFar = redness(full, far) - redness(off, far), cFar = redness(cheap, far) - redness(off, far);
+    std::printf("  the bounce's red near the wall: every pixel %.1f, half size with history %.1f; 3.5 m away %.1f / %.1f;"
+                " flicker frame to frame %.2f / %.2f\n", fNear, cNear, fFar, cFar, flicker(full, fullPrev), flicker(cheap, cheapPrev));
+    CHECK(cNear > 8.0 && cNear > 0.7 * fNear && cNear < 1.3 * fNear + 3.0);
+    CHECK(cNear > 2.0 * cFar);
+    CHECK(flicker(cheap, cheapPrev) <= flicker(full, fullPrev) + 0.05);
+    // The cost at 640 x 400 (round 13's picture scene), each way.
+    {
+        const int PW = 640, PH = 400;
+        auto cost = [&](bool gi, bool cheapGi, const char* name) {
+            fs->Screen().screenGi.on = gi;
+            fs->Screen().screenGi.halfSize = cheapGi;
+            fs->Screen().screenGi.history = cheapGi ? 0.85f : 0.0f;
+            Scene s{"bounce picture"};
+            s.renderSettings.skybox = false; s.renderSettings.tonemap = true;
+            GameObject* sun = s.CreateGameObject("Sun");
+            Light* sl = sun->AddComponent<Light>();
+            sl->intensity = 1.6f; sl->ambient = 0.08f;
+            sun->transform->LookAt(Vec3{-0.6f, -0.5f, -0.4f});
+            ShadowsEnabled() = true;
+            auto put = [&](const Vec3& at, const Vec3& scl, const Color& c) {
+                GameObject* g = s.CreateGameObject("Box");
+                auto* m = g->AddComponent<MeshRenderer>();
+                m->mesh = Mesh::Cube(1.0f); m->color = c;
+                g->transform->localPosition = at; g->transform->localScale = scl;
+            };
+            put(Vec3{0, -0.05f, 0}, Vec3{6, 0.1f, 6}, Color(0.85f, 0.85f, 0.85f, 1));
+            put(Vec3{-1.5f, 1.0f, 0}, Vec3{0.1f, 2.0f, 4.0f}, Color(0.9f, 0.12f, 0.1f, 1));
+            put(Vec3{0, 1.0f, -1.5f}, Vec3{3.0f, 2.0f, 0.1f}, Color(0.1f, 0.7f, 0.2f, 1));
+            put(Vec3{-0.4f, 0.4f, -0.5f}, Vec3{0.8f, 0.8f, 0.8f}, Color(0.9f, 0.9f, 0.9f, 1));
+            s.Start(); s.Update(0.0f); ApplySceneLight(s);
+            const Vec3 pe{2.2f, 1.6f, 2.8f};
+            const Mat4 pvp = Mat4::Perspective(55.0f, (float)PW / PH, 0.05f, 60.0f) * Mat4::LookAt(pe, Vec3{-0.6f, 0.5f, -0.6f}, Vec3{0, 1, 0});
+            const double ms = FrameMs(r, s, pvp, pe, PW, PH, 6);
+            if (shots && name) {
+                const float bg[4] = {0.02f, 0.02f, 0.03f, 1};
+                std::vector<std::uint8_t> px;
+                for (int k = 0; k < 8; ++k) px = rhitest::Bytes(r.RenderScene(s, pvp, pe, PW, PH, bg), PW, PH);
+                SaveRound13Shot(shots, name, px, PW, PH);
+            }
+            return ms;
+        };
+        const double without = cost(false, true, nullptr), every = cost(true, false, "okr_r14_bounce_every_pixel.png");
+        const double halfHist = cost(true, true, "okr_r14_bounce_half_history.png");
+        std::printf("  the bounce's cost at 640 x 400: %.1f ms a frame without, %.1f every pixel (round 13), %.1f half size with history\n",
+                    without, every, halfHist);
+        CHECK(halfHist < every);
+    }
+}
+
 void Round14(OkayRenderer& r, const char* shots) {
     Round14SeeThroughReceiver(r, shots);
     Round14BlendedMore(r, shots);
+    Round14ScreenGi(r, shots);
 }
 
 } // namespace

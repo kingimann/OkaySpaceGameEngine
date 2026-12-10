@@ -11576,3 +11576,52 @@ script VM either refused it or, worse, gave a different answer without a word:
 **Written from, and IP.** Written from our native compiler's rules (the wiki's Functions and Control Flow and Memory
 Management pages, `Check.cpp`'s OS2103, OS2184, OS2002 and OS2016 messages) and the VM's existing `?:` and `finally`
 code, in our own words. **Possible IP conflicts:** none found.
+
+## 144. One syntax for native and VM: blocks are scopes, and no name hides another, in the script VM (2026-12-10)
+
+`LANGUAGE_COMPLETENESS.md` S-23: natively a block (`{ }`) is a scope, its names end with it, and a new name may never
+hide one the code already sees (OS2004, "There is no shadowing"); the script VM let a second `long x` set `x` again, an
+inner block's `long x` change the outer `x`, and a block's names stay after it (a function's locals have one slot each
+for the whole body; the top level's names are globals).
+
+- With the typed number model on (`okayscript script`, `okayscript --compile`, and an embedding host whose
+  `Limits::nativeNumbers` is set: `Interpreter::Parse` now reads under it), the VM parser keeps the names of the scopes
+  around the code it reads (Parser.cpp, `NameScopes`, `BlockScope`, `BodyScope`): one set per block, also for a loop's
+  head (`for (var i ..)`, `foreach`, `for i in a..b`), a `catch (e)`, each `switch` case, a body without braces and a
+  `repeat` body, and one list of sets per function, method, constructor, property accessor and lambda.
+- **OS2004** while reading, with the native messages, at the name's line and column (`CheckNewName`): a name one of the
+  scopes around it already has; a parameter twice ("parameter `a` is already defined"); a parameter or local named like
+  a top-level `const`, from a function ("... at the top of the module" for a parameter); a lambda's parameter or local
+  named like a variable of the code around it (natively OuterVar); a method's, constructor's or accessor's parameter or
+  local named like a field of its class ("`x` is already a field of P (line 2)", checked when the class ends, as a
+  field may come after the method; a static method and an operator are left out: they have no fields); a pattern's
+  name (`n =>` in a `match`, `is Has(v)`).
+- **OS2001** for a name read after the only blocks that declared it have ended (`NoteRead`, "unknown name `y`"), unless
+  the name is a function, a class or an enum of the file. A function does not see the top level's variables natively,
+  so it may reuse their names (and is not checked against them); a block's name may be declared again once the block
+  has ended, as natively.
+- Nothing changes at run time: the compiler still gives a function's locals one slot per name, which is right now that
+  no two live names can be the same; a name declared again in a later block starts again from its declaration
+  (`DefineTyped`).
+- **Under the engine's rules nothing changes:** the parser checks only when the typed model is on, so the engine's game
+  scripts keep their old behaviour. **What relied on the old behaviour:** nothing found. Every tracked `.okay` file
+  outside the native compiler's own test folders (534, of which 255 are script files the VM compiles) and the 68
+  OkayScript scripts in the tracked `.okayscene` and `.okayprefab` files were compiled with `okayscript --compile`
+  before and after this change: none that compiled before is refused now. The editor's templates (`ScriptAssist.cpp`,
+  `VisualScriptModel.hpp`, `SceneTemplatesBuilders.cpp`) make engine scripts, which are not checked.
+- **Still different:** a function can still read a top-level variable in the VM (natively a function sees only module
+  variables, S-79), including one declared in a top-level block that has ended; a constructor's parameter named like a
+  field (`constructor(long x) { this.x = x }`) is now OS2004 in `okayscript script` as natively, where before it ran.
+
+**Tests.** `tests/both/agree/block_scopes`; `tests/both/refuse/redeclare_same_block`, `redeclare_inner_block`,
+`redeclare_parameter`, `redeclare_loop_name`, `redeclare_range_loop_name`, `redeclare_foreach_name`,
+`redeclare_in_foreach_body`, `redeclare_in_repeat_body`, `lambda_parameter_hides`, `lambda_local_hides`,
+`parameter_twice`, `top_const_parameter`, `top_const_local`, `local_hides_field`, `parameter_hides_field`,
+`constructor_parameter_hides_field`, `block_name_after_block`, `block_name_after_block_in_function`,
+`loop_name_after_loop`, `switch_case_name_after`, `match_name_hides`, `is_has_name_hides` (each refused by both at the
+same line, and the VM at the native column); `okayscript/tests/test_errors.cpp` "blocks are scopes in the typed model"
+(and the engine's rules unchanged). `run_both.sh`: 570 passed, 0 failed; the VM's own tests and the 78 CLI cases pass.
+
+**Written from, and IP.** Written from our native compiler's rules (`Check.cpp` CheckNewName, Lookup, OuterVar,
+ThisField and their OS2004 and OS2001 messages; the wiki's Data Types and Variables page) and the VM's parser, in our
+own words. **Possible IP conflicts:** none found.

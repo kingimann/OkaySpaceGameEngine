@@ -199,6 +199,19 @@ int main() {
         in.GetLimits().nativeNumbers = true;
         return Run(src, &in);
     };
+    TEST("blocks are scopes in the typed model: no name hides another, a block's names end with it (design note 144)");
+    CHECK_EQ(Typed("long x = 1\nif (x == 1) {\n  long x = 2\n}"),
+             std::string("ERROR syntax 3: error OS2004: `x` is already defined (line 1)"));
+    CHECK_EQ(Typed("if (true) {\n  long y = 2\n}\nprint(y)"), std::string("ERROR syntax 4: error OS2001: unknown name `y`"));
+    CHECK_EQ(Typed("function F(long a) -> long {\n  long a = 2\n  return a\n}"),
+             std::string("ERROR syntax 2: error OS2004: `a` is already defined (line 1)"));
+    CHECK_EQ(Typed("struct P {\n  public long x = 0\n  public function Get(long x) -> long { return x }\n}"),
+             std::string("ERROR syntax 3: error OS2004: `x` is already a field of P"));
+    CHECK_EQ(Typed("if (true) {\n  long y = 2\n  print(y)\n}\nif (true) {\n  long y = 3\n  print(y)\n}\nlong g = 1\n"
+                   "function F() -> long {\n  long g = 5\n  return g\n}\nprint(F())"), std::string("2\n3\n5\n"));
+    // the engine's rules: as before (a second declaration sets the name again; a block's names stay)
+    CHECK_EQ(Run("var x = 1\nvar x = 2\nif (true) { var y = 3 }\nprint(x + y)"), std::string("5\n"));
+
     TEST("an enum's case prints its name and `+%` wraps in the typed model; the engine's rules keep numbers (design note 142)");
     CHECK_EQ(Typed("enum C { A, B = 4 }\nvar c = C.B\nprint(c)\nprint(c as int)\nprint(c == C.B)\nint x = 2147483647\nprint(x +% 1)"),
              std::string("B\n4\ntrue\n-2147483648\n"));

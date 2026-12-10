@@ -6,6 +6,7 @@
 #include "okayscript/Environment.hpp"
 #include "okayscript/Error.hpp"
 #include "okayscript/Lexer.hpp"
+#include "okayscript/detail/TypedNumbers.hpp"   // TypedNumbersOn: block scopes and names are checked in the typed model
 #include <algorithm>
 #include <atomic>
 #include <cctype>
@@ -31,6 +32,9 @@ public:
         if (m_toks.empty() || m_toks.back().type != Tok::End) m_toks.push_back(Token{Tok::End, "", 0, 0});
         for (int i = 0; i < 4; ++i) m_toks.push_back(m_toks.back());   // look-ahead padding past End
         ScanEnums(); ScanUserClasses();
+        m_scoped = detail::TypedNumbersOn();   // design note 144
+        for (std::size_t i = 0; i + 1 < m_toks.size(); ++i)
+            if (m_toks[i].type == Tok::Function && m_toks[i + 1].type == Tok::Ident) m_fnNames.insert(m_toks[i + 1].text);
     }
     bool AtEnd() const { return Check(Tok::End); }
 
@@ -599,6 +603,8 @@ private:
     }
     FunctionDecl ParseParamsAndBody(bool result = false, bool refs = false) {
         FunctionDecl decl;
+        BodyScope names(*this, m_nextBodyLambda);   // its parameters and locals (design note 144)
+        m_nextBodyLambda = false;
         Expect(Tok::LParen, "'('");
         if (Check(Tok::Ident) && Peek().text == "ref" && m_toks[m_pos + 1].type == Tok::Ident &&
             m_toks[m_pos + 1].text == "this") {
@@ -615,6 +621,7 @@ private:
                 const unsigned char pk = opt ? (unsigned char)0 : (unsigned char)(DeclKindAhead() & 0x0F);
                 const auto item = ItemKindAhead();   // `List<int> xs`: its argument's items (design note 131)
                 std::string p = ConsumeIdentRun("parameter");
+                const Token pAt = Prev();
                 if (isRef) {
                     decl.paramRef.resize(decl.params.size());
                     decl.paramRef.push_back(1);
@@ -624,7 +631,11 @@ private:
                 else if (!decl.defaults.empty() && decl.defaults.back())
                     throw ScriptError("parameter '" + p + "' needs a default too (ones with defaults come last)", Peek().line);
                 for (const std::string& prev : decl.params)
-                    if (prev == p) throw ScriptError("parameter '" + p + "' is already in this function", Peek().line);
+                    if (prev == p) {
+                        if (m_scoped) throw ScriptError("error OS2004: parameter `" + p + "` is already defined", pAt.line, pAt.column);
+                        throw ScriptError("parameter '" + p + "' is already in this function", Peek().line);
+                    }
+                DeclareName(p, pAt.line, pAt.column, true);
                 decl.params.push_back(p);
                 decl.paramKinds.push_back(pk);
                 if (const unsigned char items = opt ? opt : CollectionItems(item.first, item.second)) {
@@ -724,6 +735,7 @@ private:
 
     std::vector<StmtPtr> ParseBlock() {
         Expect(Tok::LBrace, "'{'");
+        BlockScope scope(*this);   // its names end with it (design note 144)
         std::vector<StmtPtr> stmts = ParseBlockRest();
         Expect(Tok::RBrace, "'}'");
         return stmts;
@@ -988,8 +1000,14 @@ private:
             if (cls.base == name) throw ScriptError(name + " can't extend itself", line);
         }
         Expect(Tok::LBrace, "'{'");
+        // design note 144: the names its methods declare may not be its fields' (checked once every field is known)
+        std::vector<ClassDecl> decls;
+        std::unordered_map<std::string, int> fieldLines;
+        struct KeepDecls { std::vector<ClassDecl>*& p; std::vector<ClassDecl>* v; ~KeepDecls() { p = v; } } keepDecls{m_classDecls, m_classDecls};
+        m_classDecls = &decls;
         auto addField = [&](std::string fname, unsigned char kind, int vis, ExprPtr init, bool isStatic,
-                            unsigned char items = 0) {
+                            unsigned char items = 0, int fieldLine = 0) {
+            if (!isStatic) fieldLines.emplace(fname, fieldLine);
             auto& list = isStatic ? cls.staticFields : cls.fields;
             for (auto& f : list)
                 if (f.name == fname) throw ScriptError(name + " already has a field named '" + fname + "'", Peek().line);
@@ -1023,7 +1041,7 @@ private:
                 ev->values.push_back(std::make_unique<StringExpr>(name + "." + ename));
                 ev->keys.push_back("__subs");
                 ev->values.push_back(std::make_unique<ArrayExpr>());
-                addField(ename, KAny, pub, std::move(ev), false);
+                addField(ename, KAny, pub, std::move(ev), false, 0, Prev().line);
                 continue;
             }
             const int vis = MemberVisibility();  // design note 75
@@ -1055,7 +1073,9 @@ private:
                 ++m_pos;
                 std::string opName = std::string("operator") + OperatorText(opTok);
                 MethodDef md;
+                m_classDecls = nullptr;   // a static method has no fields of its own
                 md.decl = ParseParamsAndBody();
+                m_classDecls = &decls;
                 md.decl.name = name + "." + opName;
                 md.isPublic = true;
                 if (md.decl.params.size() != 2) throw ScriptError(opName + " takes two values", Peek().line);
@@ -1086,6 +1106,8 @@ private:
                     MethodDef md;
                     SetVisibility(md, accVis);
                     if (acc == "set") md.decl.params.push_back("value"), md.decl.paramKinds.push_back(0), md.decl.defaults.emplace_back();
+                    BodyScope names(*this, false);   // design note 144
+                    if (acc == "set") AddName("value", Prev().line);
                     if (Match(Tok::Arrow)) {
                         ExprPtr e = ParseExpression();
                         if (acc == "get") md.decl.body.push_back(std::make_unique<ReturnStmt>(std::move(e)));
@@ -1146,7 +1168,9 @@ private:
                                       nameTok.line, nameTok.column);
                 std::string mname;
                 m_asyncNext = isAsync;
+                if (isStatic) m_classDecls = nullptr;   // a static method has no fields of its own
                 FunctionDecl decl = ParseFunction(mname);
+                m_classDecls = &decls;
                 MethodDef md;
                 md.decl = std::move(decl);
                 SetVisibility(md, vis);
@@ -1176,14 +1200,14 @@ private:
                 int initCol = Peek().column;
                 if (Match(Tok::Assign)) { initCol = Peek().column; init = ParseInitializer(isVarWord); }
                 CheckLiteralInit(kind, fname, init.get(), declLine, initCol);
-                addField(std::move(fname), kind, vis, std::move(init), isStatic, items);
+                addField(std::move(fname), kind, vis, std::move(init), isStatic, items, declLine);
                 while (Match(Tok::Comma)) {
                     std::string n2 = Expect(Tok::Ident, "field name").text;
                     ExprPtr i2;
                     int col2 = Peek().column;
                     if (Match(Tok::Assign)) { col2 = Peek().column; i2 = ParseExpression(); }
                     CheckLiteralInit(kind, n2, i2.get(), declLine, col2);
-                    addField(std::move(n2), kind, vis, std::move(i2), isStatic, items);
+                    addField(std::move(n2), kind, vis, std::move(i2), isStatic, items, declLine);
                 }
                 Match(Tok::Semicolon);
                 continue;
@@ -1197,6 +1221,12 @@ private:
         }
         Expect(Tok::RBrace, "'}'");
         Match(Tok::Semicolon);
+        for (const ClassDecl& d : decls) {   // design note 144, the native messages
+            auto f = fieldLines.find(d.name);
+            if (f == fieldLines.end()) continue;
+            throw ScriptError("error OS2004: `" + d.name + "` is already a field of " + name +
+                              (d.param ? std::string() : " (line " + std::to_string(f->second) + ")"), d.line, d.column);
+        }
         if (cls.isStruct) {   // design note 134: a method without `ref this` reads the struct and may not change it
             std::vector<std::string> fieldNames, refMethods;
             for (const FieldDef& f : cls.fields) fieldNames.push_back(f.name);
@@ -1348,11 +1378,13 @@ private:
             if (Check(Tok::Ident) && Peek().text == "catch") {
                 ++m_pos;
                 st->hasCatch = true;
+                BlockScope scope(*this);   // the name of `catch (e)` is seen in its block only
                 if (Match(Tok::LParen)) {            // optional `(e)` binding
                     Match(Tok::Var);
                     if (Check(Tok::Ident)) {
                         st->catchVar = m_toks[m_pos++].text;
                         if (Check(Tok::Ident)) { st->catchVar = m_toks[m_pos++].text; st->typedCatch = true; }   // typed
+                        DeclareName(st->catchVar, Prev().line, Prev().column);
                     }
                     Expect(Tok::RParen, "')'");
                 }
@@ -1413,10 +1445,14 @@ private:
             if ((Check(Tok::LBracket) || Check(Tok::LBrace)) && IsUnpackLoopAhead()) return ParseUnpackLoop(true);
             const bool kvType = Check(Tok::Ident) && Peek().text == "KeyValuePair";
             std::string var = ConsumeIdentRun("loop variable");   // `var x`, `int x`, `KeyValuePair<K, V> kv`
+            const Token varAt = Prev();
             Expect(Tok::In, "'in'");
             auto fe = std::make_unique<ForEachStmt>();
             fe->var = var;
+            BlockScope scope(*this);   // the loop's name is seen in its body only (design note 144)
+            CheckNewName(var, varAt.line, varAt.column);
             ParseLoopSource(*fe);   // a collection, or a range `a..b`
+            AddName(var, varAt.line);
             Expect(Tok::RParen, "')'");
             // Over a dictionary, items are {Key, Value} pairs when the loop says so
             // (KeyValuePair<K, V> kv, or kv.Key / kv.Value in the body); otherwise
@@ -1466,6 +1502,7 @@ private:
                 } else {
                     throw ScriptError("parse error: expected 'case' or 'default' in switch", Peek().line, Peek().column);
                 }
+                BlockScope scope(*this);   // each case is a scope, as natively (design note 144)
                 while (!Check(Tok::RBrace) && !Check(Tok::End) &&
                        !(Check(Tok::Ident) && (Peek().text == "case" || Peek().text == "default")))
                     c.body.push_back(ParseStatement());
@@ -1481,6 +1518,7 @@ private:
             std::string name = m_toks[m_pos++].text;
             if (name.find('.') != std::string::npos)
                 throw ScriptError("a local function needs a plain name, not '" + name + "'", Prev().line, Prev().column);
+            DeclareName(name, Prev().line, Prev().column);   // its body may call it (design note 144)
             return std::make_unique<VarDeclStmt>(name, LambdaFromFunction());
         }
         if (IsEventDeclAhead()) return ParseEventDecl();
@@ -1495,6 +1533,8 @@ private:
                                     : opt ? std::make_pair(opt, false) : ItemKindAhead();
             const int declLine = Peek().line;
             std::string name = ConsumeIdentRun("variable name");
+            const Token nameAt = Prev();
+            CheckNewName(name, nameAt.line, nameAt.column);   // design note 144 (seen after its value)
             SkipAutoPropertyBody();   // public int Lives { get; set; } = 3;
             ExprPtr init;
             int initCol = Peek().column;
@@ -1510,16 +1550,20 @@ private:
             }
             CheckLiteralInit(kind, name, init.get(), declLine, initCol);
             NoteItems(name, item, init.get());
+            AddName(name, nameAt.line, (kind & KConst) != 0);
             if (!Check(Tok::Comma)) { EndStatement(); return std::make_unique<VarDeclStmt>(name, std::move(init), kind); }
             auto multi = std::make_unique<MultiStmt>();   // int a = 1, b = 2;
             multi->list.push_back(std::make_unique<VarDeclStmt>(name, std::move(init), kind));
             while (Match(Tok::Comma)) {
                 std::string n2 = Expect(Tok::Ident, "variable name").text;
+                const Token n2At = Prev();
+                CheckNewName(n2, n2At.line, n2At.column);
                 ExprPtr i2;
                 int col2 = Peek().column;
                 if (Match(Tok::Assign)) { col2 = Peek().column; i2 = TypedItemsInit(ParseExpression(), item); }
                 CheckLiteralInit(kind, n2, i2.get(), declLine, col2);
                 NoteItems(n2, item, i2.get());
+                AddName(n2, n2At.line, (kind & KConst) != 0);
                 multi->list.push_back(std::make_unique<VarDeclStmt>(n2, std::move(i2), kind));
             }
             Match(Tok::Semicolon);
@@ -1558,11 +1602,15 @@ private:
             // foreach form: for x in <array> { ... }
             if (Check(Tok::Ident)) {
                 std::size_t save = m_pos;
+                const Token varAt = m_toks[m_pos];
                 std::string var = m_toks[m_pos++].text;
                 if (Match(Tok::In)) {
                     auto fe = std::make_unique<ForEachStmt>();
                     fe->var = var;
+                    BlockScope scope(*this);   // design note 144
+                    CheckNewName(var, varAt.line, varAt.column);
                     ParseLoopSource(*fe);   // a collection, or a range `a..b` (round E6, as natively)
+                    AddName(var, varAt.line);
                     fe->body = ParseBlockOrStmt();
                     return fe;
                 }
@@ -1570,14 +1618,18 @@ private:
             }
             Expect(Tok::LParen, "'('");
             auto st = std::make_unique<ForStmt>();
+            BlockScope scope(*this);   // the head's name is seen in the loop only (design note 144)
             // init: a var declaration (var or typed), an expression, or empty.
             if (!Match(Tok::Semicolon)) {
                 const bool isVar = Match(Tok::Var);
                 if (isVar || IsTypedVarDeclAhead()) {
                     const unsigned char kind = isVar ? (unsigned char)KAny : DeclKindAhead();
                     std::string name = ConsumeIdentRun("variable name");
+                    const Token nameAt = Prev();
+                    CheckNewName(name, nameAt.line, nameAt.column);
                     ExprPtr in;
                     if (Match(Tok::Assign)) in = ParseExpression();
+                    AddName(name, nameAt.line);
                     auto decl = std::make_unique<VarDeclStmt>(name, std::move(in), kind);
                     decl->loopInit = true;
                     st->init = std::move(decl);
@@ -1728,6 +1780,7 @@ private:
             if (!st.isMap && name == "_") name.clear();
             for (auto& prev : st.names)
                 if (!name.empty() && prev == name) throw ScriptError("'" + name + "' is unpacked twice", Prev().line, Prev().column);
+            if (st.declare) DeclareName(name, Prev().line, Prev().column);   // design note 144
             st.names.push_back(name);
             if (st.isMap) st.keys.push_back(key);
             if (!Match(Tok::Comma)) break;
@@ -1738,6 +1791,7 @@ private:
     // The rest of `for [a, b] in xs body` (or `foreach (var [a, b] in xs) body` when `paren`): a loop over a hidden
     // variable whose body starts by unpacking it (`var [a, b] = item`).
     StmtPtr ParseUnpackLoop(bool paren) {
+        BlockScope scope(*this);   // the names are seen in the loop only (design note 144)
         auto un = std::make_unique<DestructureStmt>();
         un->declare = true;
         un->line = Peek().line;
@@ -1775,6 +1829,7 @@ private:
     }
 
     std::vector<StmtPtr> SingleStmt() {
+        BlockScope scope(*this);   // a body without braces is a scope too, as natively
         std::vector<StmtPtr> v;
         v.push_back(ParseStatement());
         return v;
@@ -1797,6 +1852,7 @@ private:
     // The parameters and body of `function name(...) { }` or `function (...) { }` (m_pos at the '('), as a lambda.
     ExprPtr LambdaFromFunction() {
         StmtNestGuard guard(m_stmtNesting, *this);
+        m_nextBodyLambda = true;   // it sees the names around it (design note 144)
         FunctionDecl d = ParseParamsAndBody();
         auto lam = std::make_unique<LambdaExpr>();
         lam->id = g_nextLambda++;
@@ -1824,6 +1880,7 @@ private:
         const std::string name = ConsumeIdentRun("event name");
         if (name.find('.') != std::string::npos)
             throw ScriptError("an event needs a plain name, not '" + name + "'", line, Prev().column);
+        DeclareName(name, line, Prev().column);   // design note 144
         Match(Tok::Semicolon);
         auto ev = std::make_unique<MapExpr>();
         ev->keys.push_back("__event");
@@ -1872,8 +1929,11 @@ private:
         struct KeepLoops { std::vector<std::string>& a; std::vector<std::string>& b; ~KeepLoops() { a.swap(b); } } keepLoops{m_loopNames, outerLoops};
         auto lam = std::make_unique<LambdaExpr>();
         lam->id = g_nextLambda++;
-        if (Check(Tok::Ident)) lam->params.push_back(m_toks[m_pos++].text);
-        else {
+        BodyScope names(*this, true);   // a lambda's names hide none around it (design note 144)
+        if (Check(Tok::Ident)) {
+            DeclareName(Peek().text, Peek().line, Peek().column, true);
+            lam->params.push_back(m_toks[m_pos++].text);
+        } else {
             Expect(Tok::LParen, "'('");
             bool sawDefault = false;
             while (!Check(Tok::RParen)) {
@@ -1882,6 +1942,11 @@ private:
                 const unsigned char pk = opt ? (unsigned char)0 : (unsigned char)(DeclKindAhead() & 0x0F);
                 const auto item = ItemKindAhead();
                 std::string p = ConsumeIdentRun("parameter");
+                const Token pAt = Prev();
+                for (const std::string& prev : lam->params)
+                    if (m_scoped && prev == p)
+                        throw ScriptError("error OS2004: parameter `" + p + "` is already defined", pAt.line, pAt.column);
+                DeclareName(p, pAt.line, pAt.column, true);
                 if (pk) { lam->paramKinds.resize(lam->params.size()); lam->paramKinds.push_back(pk); }
                 if (const unsigned char items = opt ? opt : CollectionItems(item.first, item.second)) {
                     lam->paramItems.resize(lam->params.size());
@@ -2634,6 +2699,7 @@ private:
         switch (p.k) {
             case Pat::K::Any: return nullptr;
             case Pat::K::Bind: {
+                CheckNewName(p.name, p.line, p.column);   // a pattern's name hides none either (design note 144)
                 const std::string h = HiddenName(p.name);
                 declare(h);
                 m_renames.push_back({p.name, h});
@@ -3077,12 +3143,103 @@ private:
                 e->args.push_back(std::make_unique<NumberExpr>(it->second));
                 return e;
             }
+            NoteRead(name, nameLine, nameCol);   // a name of a block that has ended (design note 144)
             auto var = std::make_unique<VarExpr>(name);
             var->line = nameLine;
             var->column = nameCol;
             return var;
         }
         throw ScriptError("parse error: unexpected " + GotText(), Peek().line, Peek().column);
+    }
+
+    // ---- Names and their scopes (design note 144, as natively: `Check.cpp` CheckNewName, Lookup, OuterVar,
+    // ThisField). With the typed number model on (`okayscript script`, `okayscript --compile`) a block is a scope:
+    // a name it declares is gone after it (OS2001 where it is read later), and a new name may not hide one the code
+    // already sees (OS2004): a local of an enclosing block of the same function, a parameter, a top-level `const`
+    // (from a function), a variable of the code around a lambda, a field (in a method). A name in a block that has
+    // ended may be declared again. A function does not see the top level's variables, so it may reuse their names.
+    // Under the engine's rules nothing is checked (its game scripts keep their old behaviour).
+    struct NameScopes {   // one function's, method's, lambda's or the top level's
+        std::vector<std::unordered_map<std::string, int>> blocks{1};   // name -> the line it was declared on
+        std::unordered_map<std::string, int> left;   // names of blocks already ended
+        bool lambda = false;   // sees the names of the code around it
+    };
+    struct ClassDecl { std::string name; int line, column; bool param; };
+    bool m_scoped = false;                   // the typed number model was on when the parser was made
+    std::vector<NameScopes> m_names{1};      // [0] the top level; innermost body last
+    std::unordered_map<std::string, int> m_topConsts;   // the top level's `const`s: seen from functions too
+    std::set<std::string> m_fnNames;         // every `function Name` of the file (a name read after a block)
+    std::vector<ClassDecl>* m_classDecls = nullptr;   // the names a class's methods declare, checked against its fields
+    bool m_nextBodyLambda = false;           // the next ParseParamsAndBody reads a local function's body
+    static bool IsHiddenName(const std::string& n) {
+        return n.empty() || n == "_" || n[0] == '$' || n.compare(0, 2, "__") == 0 || n.find('$') != std::string::npos;
+    }
+    /// The line `name` was declared on in a scope the code being read sees, or 0; `top` is set when it is a top-level
+    /// `const` seen from a function.
+    int SeenLine(const std::string& name, bool* top = nullptr) const {
+        for (std::size_t b = m_names.size(); b-- > 0;) {
+            const NameScopes& s = m_names[b];
+            for (auto it = s.blocks.rbegin(); it != s.blocks.rend(); ++it) {
+                auto f = it->find(name);
+                if (f != it->end()) return f->second;
+            }
+            if (s.lambda) continue;
+            if (b > 0) {
+                auto c = m_topConsts.find(name);
+                if (c != m_topConsts.end()) { if (top) *top = true; return c->second; }
+            }
+            return 0;
+        }
+        return 0;
+    }
+    /// A new name (a variable, a loop's or `catch`'s name, a pattern's): OS2004 when it would hide one already seen.
+    void CheckNewName(const std::string& name, int line, int column, bool param = false) {
+        if (!m_scoped || IsHiddenName(name) || name.find('.') != std::string::npos) return;
+        bool top = false;
+        if (const int prev = SeenLine(name, &top)) {
+            if (param && top)
+                throw ScriptError("error OS2004: `" + name + "` is already defined at the top of the module", line, column);
+            throw ScriptError("error OS2004: `" + name + "` is already defined (line " + std::to_string(prev) + ")", line, column);
+        }
+        if (m_classDecls) m_classDecls->push_back({name, line, column, param});
+    }
+    void AddName(const std::string& name, int line, bool isConst = false) {
+        if (!m_scoped || IsHiddenName(name) || name.find('.') != std::string::npos) return;
+        m_names.back().blocks.back()[name] = line;
+        if (isConst && m_names.size() == 1 && m_names.back().blocks.size() == 1) m_topConsts[name] = line;
+    }
+    void DeclareName(const std::string& name, int line, int column, bool param = false) {
+        CheckNewName(name, line, column, param);
+        AddName(name, line);
+    }
+    /// A block's scope while it is read (also a loop's head, a `catch` and a `switch` case).
+    struct BlockScope {
+        ParserImpl& p;
+        explicit BlockScope(ParserImpl& q) : p(q) { p.m_names.back().blocks.emplace_back(); }
+        ~BlockScope() {
+            NameScopes& s = p.m_names.back();
+            for (const auto& kv : s.blocks.back()) s.left[kv.first] = kv.second;
+            s.blocks.pop_back();
+        }
+    };
+    /// A function's, method's or lambda's names while its parameters and body are read.
+    struct BodyScope {
+        ParserImpl& p;
+        BodyScope(ParserImpl& q, bool lambda) : p(q) { p.m_names.emplace_back(); p.m_names.back().lambda = lambda; }
+        ~BodyScope() { p.m_names.pop_back(); }
+    };
+    /// A name read: OS2001 when it was declared only in blocks that have ended (natively the name is unknown there).
+    void NoteRead(const std::string& written, int line, int column) const {
+        if (!m_scoped || written.compare(0, 5, "this.") == 0) return;
+        const std::size_t dot = written.find('.');
+        const std::string name = dot == std::string::npos ? written : written.substr(0, dot);
+        if (IsHiddenName(name) || name == "this" || SeenLine(name)) return;
+        if (m_fnNames.count(name) || m_userClasses.count(name) || m_enums.count(name)) return;
+        for (std::size_t b = m_names.size(); b-- > 0;) {
+            if (m_names[b].left.count(name))
+                throw ScriptError("error OS2001: unknown name `" + name + "`", line, column);
+            if (!m_names[b].lambda) break;
+        }
     }
 
     std::vector<Token> m_toks;

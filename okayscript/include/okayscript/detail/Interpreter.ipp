@@ -41,7 +41,10 @@ template <class V> bool BasicInterpreter<V>::HasGlobal(const std::string& name) 
 
 template <class V> const Program& BasicInterpreter<V>::Parse(const std::string& source) {
     auto prog = std::make_unique<Program>();
-    LoadProgram(source, *prog);   // source or a bytecode file; SyntaxError on failure: nothing is added
+    {   // read under the typed number model when this run has it: its scope rules are checked while reading (note 144)
+        detail::TypedNumbersScope typed(detail::TypedNumbersOn() || m_rt.limits.nativeNumbers);
+        LoadProgram(source, *prog);   // source or a bytecode file; SyntaxError on failure: nothing is added
+    }
     m_rt.AddProgram(*prog, source);
     m_programs.push_back(std::move(prog));
     return *m_programs.back();

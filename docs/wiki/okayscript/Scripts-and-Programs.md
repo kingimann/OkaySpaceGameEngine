@@ -130,6 +130,7 @@ explains it.
 | `x as T` (numbers, `char`, `bool`, `string`) | yes | yes (since 2026-12-08), the same conversions in `okayscript script` | `(int)x` and `int(x)` are the script's older spellings |
 | `$"..{x}.."` interpolation | yes | yes | the format marks differ: `{v:x16}` in programs, `{hp:.1f}` in scripts |
 | Typed variables `int`, `long`, `string` ... | yes, required | yes, optional | [Data Types and Variables](Data-Types-and-Variables) |
+| A block is a scope; no name hides another (OS2004) | yes | `okayscript script`: yes since 2026-12-10 (design note 144), the same messages, before the script runs; in the engine a second `var x` sets `x` again and a block's names stay after it | [Data Types and Variables](Data-Types-and-Variables#variables); a function may reuse the top level's names on both sides |
 | `var`, `let`, `const` | `var` (type worked out), `const` | `var`, `let`, `const` | `let` is not a word in programs (OS2001) |
 | `struct` (values) | yes | `okayscript script`: a value since 2026-12-10, copied where it is assigned, passed, returned or stored (its struct fields too), as natively; in the engine, shared like a class | [Structures and Objects](Structures-and-Objects); natively a parameter or a `foreach` name cannot change a struct (OS2006), a script may |
 | `class`, `constructor`, `destructor` | yes (`P(3)`) | yes: `P(3)` since 2026-12-10, and still `new P(3)` | with no constructor, `P(1, 2)` and `P(y: 2)` fill the fields on both sides (a field with no starting value must be given) |

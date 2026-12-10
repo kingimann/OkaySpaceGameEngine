@@ -1015,7 +1015,7 @@ var name = value    a variable whose type is the value's type
   ...) are cleaned up there, newest first ([Memory Management](Memory-Management)).
 - A variable's type never changes: `var x = 1` then `x = "s"` is OS2002.
 - A name can be declared only once in a function: an inner block cannot declare a name the outer one already has
-  (OS2004). There is no shadowing.
+  (OS2004). There is no shadowing. `okayscript script` checks the same since 2026-12-10, before the script runs.
 - A variable declared in a `for` loop's first part lives only inside the loop; using it after the loop is OS2001.
 - Parameters are read-only unless they are `ref` (OS2006 when assigned); `foreach` names are read-only too.
 

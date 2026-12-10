@@ -544,9 +544,10 @@ private:
     bool BindDrawGeometry(GameObject* go, const Mesh& mesh, bool batched, const MeshEntry** entry = nullptr);
     /// Opaque items' distance from `eye` into `target` (w x h) in `view`; `minScreen` > 0 keeps only the items covering at
     /// least that fraction of the view height (the occluders).
-    /// `skipWater`: leave the Water surfaces out (the water's own picture of what is behind it).
+    /// `skipWater`: leave the Water surfaces out (the water's own picture of what is behind it). `onlyWater` (round 15):
+    /// the Water surfaces alone (the particles drawn after the water fade against them).
     void DrawLinearDepth(std::uint16_t view, RenderTargetHandle target, const Mat4& vp, const Vec3& eye, int w, int h, float minScreen,
-                         bool skipWater = false);
+                         bool skipWater = false, bool onlyWater = false);
     /// m_fogDepthRt at w x h (the frame's full-size distance picture: the volumetric fog's and the water's).
     bool EnsureFullDepthTarget(int w, int h);
     /// Occlusion culling: the occluder depth that has arrived becomes m_occ; the items it hides are left out of m_occItems;
@@ -664,6 +665,8 @@ private:
     bool m_distanceEarly = false;
     std::uint64_t m_earlyDistKey = 0;  // OpaqueDistanceKey of what m_fogDepthRt holds (0: nothing known; any other draw into it)
     int m_fdw = 0, m_fdh = 0;
+    RenderTargetHandle m_waterSoftRt;   // round 15: the water surfaces' distances (the near side's particles fade against them)
+    int m_wsw = 0, m_wsh = 0;
     // motion.okayshader MODE 0 / 1 / 2 (and round 13's MODE 3, the subsurface widths), plain and SKINNED
     static constexpr int kMotionModes = 5;   // 4: round 13's diffuse colour (the bounced light)
     PassProgram m_motionProg[kMotionModes], m_motionSkinProg[kMotionModes];

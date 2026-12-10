@@ -610,6 +610,7 @@ SceneRenderer::~SceneRenderer() {
     m_dev.Destroy(m_waterProg);
     m_dev.Destroy(m_waterNormalProg);
     m_dev.Destroy(m_fogDepthRt);
+    m_dev.Destroy(m_waterSoftRt);
     m_sky.Destroy();
     m_post.Destroy();
     m_particles.Destroy();
@@ -851,6 +852,9 @@ void SceneRenderer::BuildPasses() {
     m_dev.Destroy(m_fogDepthRt);
     m_fogDepthRt = RenderTargetHandle{};
     m_fdw = m_fdh = 0;
+    m_dev.Destroy(m_waterSoftRt);
+    m_waterSoftRt = RenderTargetHandle{};
+    m_wsw = m_wsh = 0;
 }
 
 namespace {
@@ -1840,7 +1844,7 @@ void SceneRenderer::DrawMotion(std::uint16_t view, int mode, const Mat4& jittere
 }
 
 void SceneRenderer::DrawLinearDepth(std::uint16_t view, RenderTargetHandle target, const Mat4& vp, const Vec3& eye, int w, int h,
-                                    float minScreen, bool skipWater) {
+                                    float minScreen, bool skipWater, bool onlyWater) {
     if (target.id == m_fogDepthRt.id) m_earlyDistKey = 0;   // what it held is gone (the early path records its key after this)
     ViewDesc v;
     v.target = target;
@@ -1859,7 +1863,8 @@ void SceneRenderer::DrawLinearDepth(std::uint16_t view, RenderTargetHandle targe
             if (d > r && r < minScreen * d * tanHalf) return false;
             ++m_stats.occluders;
         }
-        return !(skipWater && it.go && !it.batched && it.go->GetComponent<Water>() != nullptr);   // the water's own picture
+        const bool isWater = it.go && !it.batched && it.go->GetComponent<Water>() != nullptr;
+        return onlyWater ? isWater : !(skipWater && isWater);   // (skipWater: the water's own picture)
     };
     auto set = [&](PassProgram& prog, const visibility::Item& it) {
         prog.Uniform("u_ldViewProj", clipVp.m);
@@ -1869,6 +1874,9 @@ void SceneRenderer::DrawLinearDepth(std::uint16_t view, RenderTargetHandle targe
     // Copies of one static mesh in one draw each (round 7: the contact shadows' pre-pass drew them one by one).
     DrawOpaqueItems(view, m_depthProg, m_skinDepthProg, pick, set, &m_depthInstProg, false, &m_stats.distanceDraws,
                     &m_stats.distanceInstancedDraws, false);
+    if (onlyWater)   // (a Water's own MeshRenderer may be see-through: its colour's alpha)
+        DrawOpaqueItems(view, m_depthProg, m_skinDepthProg, pick, set, &m_depthInstProg, true, &m_stats.distanceDraws,
+                        &m_stats.distanceInstancedDraws, false);
 }
 
 bool SceneRenderer::EnsureFullDepthTarget(int w, int h) {
@@ -4285,13 +4293,13 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
                 pl.shadowMap = shadowOn ? shadowTex : m_dev.RenderTargetDepth(m_shadow);
                 pl.shadowStrength = sun->shadowStrength;
             }
+            pl.soft = m_screenSettings.softParticles;   // (round 15: near the camera even without the distance picture)
             if (softParticlesWanted) {
                 if (!m_distanceEarly && linearDepthReady() && EnsureFullDepthTarget(w, h)) {
                     DrawLinearDepth(kEarlyDistView, m_fogDepthRt, vp, eye, w, h, 0.0f, true);
                     m_distanceEarly = true;
                 }
                 if (m_distanceEarly) {
-                    pl.soft = true;
                     pl.distance = m_dev.RenderTargetColor(m_fogDepthRt);
                     pl.distanceFar = ssao::kFar;
                 }
@@ -4396,6 +4404,20 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         // copied once more (with the water), then the sums and their composite; without the sums the particles alone.
         if (waterCutFar != 0.0f && !m_waterItems.empty()) {
             oitCut = -waterCutFar;
+            // The near side's particles fade against the water's surface too (soft edges): its distances, own picture.
+            if (particlesReady && particleLight.soft && particleLight.distance.Valid()) {
+                if (!(m_waterSoftRt.Valid() && m_wsw == w && m_wsh == h)) {
+                    m_dev.Destroy(m_waterSoftRt);
+                    RenderTargetDesc d;
+                    d.width = w; d.height = h; d.color = true; d.depth = true;
+                    m_waterSoftRt = m_dev.CreateRenderTarget(d);
+                    m_wsw = w; m_wsh = h;
+                }
+                if (m_waterSoftRt.Valid()) {
+                    DrawLinearDepth(kWaterSoftView, m_waterSoftRt, vp, eye, w, h, 0.0f, false, true);
+                    particleLight.waterDistance = m_dev.RenderTargetColor(m_waterSoftRt);
+                }
+            }
             if (oitTargets) {
                 if (copied && !m_oitGlass.empty()) {
                     std::uint16_t ov = kOverCopyView;
@@ -4408,6 +4430,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
                 m_dev.SetView(kOitOverCompositeView, tv);
                 particlesDraw(kOitOverCompositeView, 0);   // (after the water's distances: a view of their own)
             }
+            particleLight.waterDistance = TextureHandle{};
             oitCut = 0.0f;
         }
         m_refractBound = false;

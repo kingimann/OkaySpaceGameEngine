@@ -134,6 +134,9 @@ struct MethodDef {
 struct UserClass {
     std::string name;
     std::string base;                           ///< `class Dog : Animal`: the plain class it extends ("" = none)
+    /// Written `struct`: a value, copied where it is assigned, passed, returned or put in a list or field, as natively
+    /// (Op::CopyValue, design note 129); a `class` is shared.
+    bool isStruct = false;
     std::vector<FieldDef> fields;
     std::unordered_map<std::string, MethodDef> methods;   ///< also properties: get_Name / set_Name (parameter `value`)
     std::unordered_map<int, MethodDef> ctors;   ///< one constructor per number of arguments

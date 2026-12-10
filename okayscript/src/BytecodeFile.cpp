@@ -204,6 +204,7 @@ private:
         o.U32(S(name));
         o.U32(S(c.name));
         o.U32(S(c.base));
+        o.U8(c.isStruct ? 1 : 0);   // format 1.3: 1 = written `struct` (design note 129)
         Fields(o, c.fields);
         Methods(o, c.methods);
         std::vector<const std::pair<const int, MethodDef>*> ct;
@@ -337,6 +338,7 @@ public:
         std::uint32_t got = Crc32(reinterpret_cast<const unsigned char*>(copy.data()), copy.size());
         got = Crc32Continue(got, data + kBytecodeHeaderSize, n - kBytecodeHeaderSize);
         if (got != crc) throw BytecodeError("the checksum does not match: the file is damaged");
+        m_minor = minor;
         if (m_info) {
             m_info->formatMajor = (std::uint16_t)major;
             m_info->formatMinor = (std::uint16_t)minor;
@@ -380,6 +382,7 @@ private:
     const std::string& m_bytes;
     Program& m_out;
     BytecodeInfo* m_info;
+    unsigned m_minor = 0;   // the file's format minor (1.3 adds a class's struct byte)
     std::vector<std::string> m_strings;
     std::vector<RawChunk> m_chunks;
     std::vector<RawLambda> m_lambdas;
@@ -601,6 +604,11 @@ private:
             UserClass& c = m_out.classes[key];
             c.name = Str(in);
             c.base = Str(in);
+            if (m_minor >= 3) {
+                const unsigned kind = in.U8();
+                if (kind > 1) in.Bad("class '" + key + "': unknown kind " + std::to_string(kind));
+                c.isStruct = kind == 1;
+            }
             Fields(in, c.fields);
             Methods(in, c.methods);
             const std::size_t nc = in.Count(25);

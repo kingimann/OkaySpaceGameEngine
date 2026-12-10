@@ -225,7 +225,7 @@ private:
             case Op::RangeStart:   // the two ends stay on the stack (as numbers: no text facts)
                 if (!Flag(pc, in.a, "the repeat flag") || !Effect(pc, s, 2, 2)) return false;
                 break;
-            case Op::BinaryK: case Op::Unary: case Op::ToBool:
+            case Op::BinaryK: case Op::Unary: case Op::ToBool: case Op::CopyValue:
                 if (!Effect(pc, s, 1, 1)) return false;
                 break;
             case Op::CompareJump:

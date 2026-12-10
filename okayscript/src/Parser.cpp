@@ -796,7 +796,7 @@ private:
     void ParseUserClass() {
         StmtNestGuard guard(m_stmtNesting, *this);
         while (Check(Tok::Ident) && Peek().text != "class" && Peek().text != "struct") ++m_pos;
-        Expect(Tok::Ident, "'class'");
+        const bool isStruct = Expect(Tok::Ident, "'class'").text == "struct";
         const int line = Peek().line;
         const std::string name = Expect(Tok::Ident, "class name").text;
         m_pos = SkipTypeSuffix(m_pos);
@@ -804,6 +804,7 @@ private:
             throw ScriptError("there's already a class named '" + name + "'", line);
         UserClass cls;
         cls.name = name;
+        cls.isStruct = isStruct;
         if (Match(Tok::Colon)) {   // class Dog : Animal (a plain class it extends)
             cls.base = Expect(Tok::Ident, "base class").text;
             m_pos = SkipTypeSuffix(m_pos);

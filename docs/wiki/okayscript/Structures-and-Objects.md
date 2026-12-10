@@ -287,8 +287,10 @@ Ann
 **Status: Implemented** in the native compiler (all three targets), expressiveness round E1 (2026-12-05). In the
 script VM since 2026-12-10 (design note 125): `P(..)` from the fields (in order, then by name), with or without `new`,
 for a class with no constructor and no base, checked while running; and since 2026-12-10 (design note 127) struct
-literals `P { x = 1 }` (no constructor run) and `v with { y = 0 }`, checked while running. A VM object is shared, not
-copied as a struct value is natively, so `with` there copies any object (natively a class is OS2107).
+literals `P { x = 1 }` (no constructor run) and `v with { y = 0 }`, checked while running. Since 2026-12-10 (design
+note 129) a struct is a value in `okayscript script` too: assigning, passing, returning or storing one copies it (its
+struct fields too) and a class stays shared, as natively; the engine's game scripts still share every object. `with`
+there copies any object (natively a class is OS2107).
 
 - A struct or class **without** a constructor is made from its fields in the order they are written: `Vec3(1.0, 2.0,
   3.0)` is `Vec3 { x = 1.0, y = 2.0, z = 3.0 }` (the same code). Fields with a starting value may be left off the end;
@@ -1571,6 +1573,58 @@ What is different:
 
 `C(args)` makes an object and runs its constructor; `C { field = value }` makes one without it (a field left out takes its
 starting value; a `weak` field left out starts empty).
+
+The script VM (`okayscript script`) copies a struct and shares a class the same way since 2026-12-10 (design note
+129): assigning, passing, returning or storing a struct copies it, its struct fields too. A game script in the engine
+still shares every object.
+
+```okayscript run
+struct Spot {
+    public long x
+}
+class Marker {
+    public Spot at
+}
+var a = Spot { x = 1 }
+var b = a
+b.x = 2
+Marker m = Marker { at = a }
+Marker n = m
+n.at.x = 3
+print(a.x)
+print(b.x)
+print(m.at.x)
+```
+
+```output
+1
+2
+3
+```
+
+```okayscript vm
+struct Spot {
+    public long x
+}
+class Marker {
+    public Spot at
+}
+var a = Spot { x = 1 }
+var b = a
+b.x = 2
+Marker m = Marker { at = a }
+Marker n = m
+n.at.x = 3
+print(a.x)
+print(b.x)
+print(m.at.x)
+```
+
+```output
+1
+2
+3
+```
 
 ```okayscript run
 interface Describes {

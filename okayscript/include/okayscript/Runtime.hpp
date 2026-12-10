@@ -375,6 +375,10 @@ public:
     void FromFields(const UserClass& c, V& inst, std::vector<V>& args, const std::vector<std::string>* names);
     /// `v with { y = 0 }`: a copy of the object v with those fields changed (design note 127).
     V WithFields(const V& v, std::vector<V>& vals);
+    /// v itself, or a copy when it is an object of a `struct` (design note 129): a new object with the same fields,
+    /// those that are struct objects copied too (natively a struct holds its struct fields in place); a field that
+    /// holds a class object or a list still shares it, as natively.
+    V CopyStruct(const V& v);
 
     // ---- Destructors: `destructor() { ... }` in a class (2026-12-05), kept as the method named "~" ----
     /// The objects whose last reference has gone, each waiting for its destructor (its fields, "__class" among them).

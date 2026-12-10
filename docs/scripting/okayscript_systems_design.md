@@ -11088,3 +11088,39 @@ the engine's rules), and so do the CLI cases.
 
 **Written from, and IP.** Written from our native compiler's switch rules (`Check.cpp`, the wiki's Functions and
 Control Flow page) and the VM's compiler, in our own words. **Possible IP conflicts:** none found.
+
+## 129. One syntax for native and VM: struct values are copied in `okayscript script` (2026-12-10)
+
+Unification step 6, `LANGUAGE_COMPLETENESS.md` S-81 and U-11: natively a `struct` is a value (assigning, passing,
+returning or storing one copies it) and a `class` a reference to one shared object; in the script VM every object was
+shared, so `var b = a; b.x = 10` changed `a` too.
+
+- The VM parser keeps which word made a type (`UserClass::isStruct`, Parser.cpp ParseUserClass).
+- With the typed number model on (`okayscript script`, `okayscript --compile`), the VM's compiler (Compile.cpp,
+  Kept) puts a new instruction `copy_value` (op 78, bytecode format 1.3) after a value read from a place (a name, a
+  field, an item, a method's result, `?:`, `??`, a cast) where the value is kept: an assignment (`=`, `p.f =`,
+  `xs[i] =`, `??=`), a declaration, an argument (functions, methods, `P(..)`, `P { .. }`, `with`), a `return`, and
+  the items of a list or map literal. It copies only an object of a struct (`BasicRuntime::CopyStruct`): a new object
+  with the same fields, its struct fields copied too, as natively a struct holds its struct fields in place; a class
+  object, a list or a map inside it stays shared, as natively. A new object (`P(..)`, `P { .. }`) and a function's
+  result (its `return` copied it) need no copy. A method call on a place (`a.Bump()`, `ps[0].x = 3`) still works on
+  the object itself, as natively (`ref this`, an item in place).
+- `with` on a struct copies its struct fields too (it shared them).
+- A bytecode file stores the word in one byte per class (format 1.3); a 1.2 file reads as before (every type a
+  class, no copies).
+- Under the engine's rules (the engine's VM, and `okayscript` without the typed model) nothing changes: no copy is
+  compiled, so engine game scripts keep sharing (not run here: the engine was not built).
+- Still different: natively a parameter, a `foreach` name and a method without `ref this` cannot change a struct
+  (OS2006); the VM lets them change their own copy (a parameter) or the item itself (a `foreach` name, a method).
+  A copy of a struct that has a destructor runs no destructor (natively such a value moves).
+- Cost: one instruction per kept place in `okayscript script`, a type test for anything but a map. The engine's VM and
+  the native compiler compile no copies, so `okayscript_bench` and the native benchmarks do not change.
+
+**Tests.** `tests/both/agree/struct_value_copies` (assignment, nested struct fields, a function's copy, a list item
+read out and changed, `ps[0].x = 3` in place, a class field shared, a class that holds a struct, a method returning
+`this`, `with`, a map value, a variable set from an `if`); `okayscript/tests/test_bytecode.cpp` "a struct stays a
+value from a bytecode file" (the struct byte, the copies, the engine's rules compile none). The VM's own tests and
+CLI cases pass unchanged.
+
+**Written from, and IP.** Written from our native compiler's value rules (the wiki's Structures and Objects and
+Memory Management pages) and the VM's existing object code, in our own words. **Possible IP conflicts:** none found.

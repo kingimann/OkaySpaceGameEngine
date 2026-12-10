@@ -636,6 +636,8 @@ template <class V> V BasicRuntime<V>::WithFields(const V& v, std::vector<V>& val
     if (!c) throw RuntimeError("`with`: this object's class is not known", 0);
     V copy = V::MakeMap();
     *copy.AsMap() = *v.AsMap();
+    if (c->isStruct)   // a struct's struct fields are copied too (design note 129)
+        for (auto& kv : *copy.AsMap()) kv.second = CopyStruct(kv.second);
     std::vector<std::string> seen;
     for (std::size_t i = 0; i + 1 < vals.size(); i += 2) {
         const std::string name = vals[i].AsString();
@@ -650,6 +652,21 @@ template <class V> V BasicRuntime<V>::WithFields(const V& v, std::vector<V>& val
         if (!MaySee(f->isPublic, f->isInternal, owner)) Private(name, *owner);
         WriteField(copy, *f, vals[i + 1]);
     }
+    return copy;
+}
+template <class V> V BasicRuntime<V>::CopyStruct(const V& v) {
+    auto m = v.AsMap();
+    if (!m) return v;
+    auto tag = m->find("__class");
+    if (tag == m->end() || !tag->second.IsString()) return v;
+    const UserClass* c = FindClass(tag->second.AsString());
+    if (!c || !c->isStruct) return v;
+    detail::CallDepthGuard guard(CallDepth(), limits.maxCallDepth, [&] { return "a copy of " + c->name; });
+    V copy = V::MakeMap();
+    auto& into = *copy.AsMap();
+    into = *m;
+    for (auto& kv : into)
+        if (kv.second.IsMap()) kv.second = CopyStruct(kv.second);
     return copy;
 }
 template <class V> bool BasicRuntime<V>::HasDestructor(const UserClass* c) const {

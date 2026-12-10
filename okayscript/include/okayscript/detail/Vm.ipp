@@ -386,6 +386,7 @@ Flow BasicRuntime<V>::RunChunkLoop(const Chunk& c, V* const slots, unsigned char
                     }
                     case Op::Cast: bp[sp - 1] = CastValue(strs[in.k], bp[sp - 1]); break;
                     case Op::RangeStart: detail::RangeEnds<V>(bp[sp - 1], bp[sp - 2], in.a == 1); break;
+                    case Op::CopyValue: if (bp[sp - 1].IsMap()) bp[sp - 1] = CopyStruct(bp[sp - 1]); break;
                     case Op::MethodCall: {
                         const int argc = in.a;
                         std::vector<V> vals;

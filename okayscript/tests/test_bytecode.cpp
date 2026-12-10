@@ -141,6 +141,39 @@ int main() {
         }
         CHECK_EQ(kinds, 1);
     }
+    TEST("a struct stays a value from a bytecode file (format 1.3: the class's struct byte and copy_value)");
+    {
+        const char* src = "struct P {\n    public long x\n}\nclass C {\n    public long x\n}\n"
+                          "var a = P { x = 1 }\nvar b = a\nb.x = 2\nprint(a.x)\n"
+                          "var c = C { x = 1 }\nvar d = c\nd.x = 2\nprint(c.x)\n";
+        std::string typedBytes;
+        {
+            okayscript::detail::TypedNumbersScope on(true);
+            okayscript::Program p;
+            okayscript::ParseSource(src, p);
+            CHECK(p.classes.at("P").isStruct);
+            CHECK(!p.classes.at("C").isStruct);
+            typedBytes = okayscript::WriteBytecode(p, "structs.okay");
+        }
+        okayscript::Program p;
+        okayscript::BytecodeInfo info;
+        okayscript::ReadBytecode(typedBytes, p, &info);
+        CHECK_EQ((int)info.formatMinor, (int)okayscript::kBytecodeFormatMinor);
+        CHECK(p.classes.at("P").isStruct);
+        CHECK(!p.classes.at("C").isStruct);
+        int copies = 0;
+        for (const okayscript::Instr& i : p.topCode->code) if (i.op == okayscript::Op::CopyValue) ++copies;
+        // `var b = a`, `var d = c` and the two arguments `a.x`, `c.x` (only a struct object is copied when it runs)
+        CHECK_EQ(copies, 4);
+        okayscript::Interpreter in;
+        okayscript::InstallStandardLibrary(in);
+        in.GetLimits().nativeNumbers = true;
+        CHECK_EQ(oktest::Run(typedBytes, &in), std::string("1\n2\n"));
+        // the engine's rules compile no copies
+        okayscript::Program q;
+        okayscript::ReadBytecode(Compile(src), q, &info);
+        for (const okayscript::Instr& i : q.topCode->code) CHECK(i.op != okayscript::Op::CopyValue);
+    }
     TEST("loaded chunks hold the same instructions as compiled ones");
     {
         okayscript::Program src;

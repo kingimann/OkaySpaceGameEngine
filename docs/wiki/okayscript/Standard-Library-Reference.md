@@ -540,6 +540,8 @@ cuts at any byte (design note 101).
 | `IsDigit`, `IsLetter`, `IsLetterOrDigit`, `IsUpper`, `IsLower`, `IsHexDigit`, `IsSpace`, `IsControl`, `IsPunctuation`, `IsAscii` | `function IsDigit(char c) -> bool` | design note 118, **Implemented**: ASCII character classes, the sets of C's `<ctype.h>` in the "C" locale (10 digits, 52 letters, 22 hex digits, 6 spaces, 33 control characters, 32 punctuation marks); a character above 127 is in none of them (Unicode's tables are left out, CLAUDE.md rule 19a). They take a `char`: a byte `b` is `b as unsigned int as char` |
 | `UpperChar`, `LowerChar` | `function UpperChar(char c) -> char` | design note 118, **Implemented**: an ASCII letter in the other case; any other character as it is |
 | `DigitOf`, `HexDigitOf` | `function DigitOf(char c) -> int` | design note 118, **Implemented**: the value of a decimal (hex: `0-9 a-f A-F`) digit, or -1 |
+| `HexEncode`, `HexDecode` | `function HexEncode(string_view bytes, bool upper = false) -> string`, `function HexDecode(string_view text, ref string out) -> bool` | design note 176, **Implemented**: each byte as two hex digits (RFC 4648 section 8); back from either case, false (and `out` unchanged) for an odd length or a non-digit |
+| `PercentEncode`, `PercentDecode` | `function PercentEncode(string_view bytes, bool spaceAsPlus = false) -> string`, `function PercentDecode(string_view text, ref string out, bool plusIsSpace = false) -> bool` | design note 176, **Implemented**: RFC 3986 percent-encoding, every byte but `A-Z a-z 0-9 - . _ ~` as `%XX` (upper-case digits); decoding is strict (a `%` without two hex digits gives false and leaves `out` unchanged); `+` for a space only when asked (HTML forms) |
 
 ```okayscript run
 import okay.collections
@@ -623,6 +625,9 @@ print($"{digits} digits, {letters} ASCII letters")
 print($"{text.UpperChar('q')} {text.HexDigitOf('f')} {text.DigitOf('x')}")
 List<char> cs = s.Chars()
 print(cs[2] as unsigned int)
+print($"{text.HexEncode("Ok!")} {text.PercentEncode("a b/ü")}")
+string back = string("")
+print($"{text.PercentDecode("a%20b%2F%C3%BC", ref back)} {back} {text.PercentDecode("100%", ref back)}")
 ```
 
 ```output
@@ -630,6 +635,8 @@ print(cs[2] as unsigned int)
 2 digits, 4 ASCII letters
 Q 15 -1
 239
+4f6b21 a%20b%2F%C3%BC
+true a b/ü false
 ```
 
 ## okay.hash

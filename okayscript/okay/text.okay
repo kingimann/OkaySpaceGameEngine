@@ -1739,3 +1739,88 @@ public function HexDigitOf(char c) -> int {
     }
     return HexValue(v as unsigned char)
 }
+
+// ---- hex and percent-encoding of bytes (design note 176; tracker row L-93). Hex: two digits a byte (RFC 4648 section
+// 8's base 16, lower case unless asked). Percent-encoding: RFC 3986 section 2.1 and 2.3, every byte except the
+// unreserved ones (A-Z a-z 0-9 - . _ ~) as %XX with upper-case digits; decoding is strict: a '%' not followed by two hex
+// digits is refused, and '+' becomes a space only when asked (HTML forms, application/x-www-form-urlencoded).
+
+// Each byte of `bytes` as two hex digits.
+public function HexEncode(string_view bytes, bool upper = false) -> string {
+    string_view digits = if (upper) "0123456789ABCDEF" else "0123456789abcdef"
+    string out = string("")
+    out.Reserve(bytes.length * 2)
+    for (unsigned long i = 0; i < bytes.length; i++) {
+        unsigned char b = bytes[i]
+        out.PushByte(digits[(b >> 4) as unsigned long])
+        out.PushByte(digits[(b & 15) as unsigned long])
+    }
+    return out
+}
+
+// The bytes of hex text (either case) added to `out`; false, and `out` as it was, when the text has an odd length or
+// a character that is not a hex digit.
+public function HexDecode(string_view text, ref string out) -> bool {
+    if (text.length % 2 != 0) {
+        return false
+    }
+    for (unsigned long i = 0; i < text.length; i++) {
+        if (HexValue(text[i]) < 0) {
+            return false
+        }
+    }
+    for (unsigned long i = 0; i < text.length; i = i + 2) {
+        out.PushByte((HexValue(text[i]) * 16 + HexValue(text[i + 1])) as unsigned char)
+    }
+    return true
+}
+
+function Unreserved(unsigned char c) -> bool {
+    return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 45 || c == 46 || c == 95 || c == 126
+}
+
+// `bytes` with every byte but the unreserved ones as %XX (a space too: %20; `spaceAsPlus` writes '+' for it, as forms do).
+public function PercentEncode(string_view bytes, bool spaceAsPlus = false) -> string {
+    string_view digits = "0123456789ABCDEF"
+    string out = string("")
+    for (unsigned long i = 0; i < bytes.length; i++) {
+        unsigned char b = bytes[i]
+        if (Unreserved(b)) {
+            out.PushByte(b)
+        } else if (b == 32 && spaceAsPlus) {
+            out.PushByte(43)
+        } else {
+            out.PushByte(37)
+            out.PushByte(digits[(b >> 4) as unsigned long])
+            out.PushByte(digits[(b & 15) as unsigned long])
+        }
+    }
+    return out
+}
+
+// The bytes of percent-encoded text added to `out` (%XX in either case; with `plusIsSpace` a '+' is a space); false, and
+// `out` as it was, when a '%' is not followed by two hex digits.
+public function PercentDecode(string_view text, ref string out, bool plusIsSpace = false) -> bool {
+    string got = string("")
+    unsigned long i = 0
+    while (i < text.length) {
+        unsigned char c = text[i]
+        if (c == 37) {
+            if (i + 2 >= text.length) {
+                return false
+            }
+            int hi = HexValue(text[i + 1])
+            int lo = HexValue(text[i + 2])
+            if (hi < 0 || lo < 0) {
+                return false
+            }
+            got.PushByte((hi * 16 + lo) as unsigned char)
+            i = i + 3
+            continue
+        }
+        got.PushByte(if (c == 43 && plusIsSpace) 32 as unsigned char else c)
+        i++
+    }
+    out.Append(got.AsStr())
+    return true
+}

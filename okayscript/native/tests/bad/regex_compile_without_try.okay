@@ -1,0 +1,8 @@
+module regex_compile_without_try
+import okay.regex
+
+// Compile can fail with a PatternError (an unclosed group), so it needs try or catch (OS2090)
+function main() {
+    var r = regex.Compile("(a|b")
+    print(r.Match("a"))
+}

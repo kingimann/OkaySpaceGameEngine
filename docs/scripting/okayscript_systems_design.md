@@ -11381,3 +11381,38 @@ definitions; the searches against a linear scan on 200 random sorted lists; thre
 `bad/set_union_other_type`, `bad/search_by_order_one_argument` (OS2002).
 
 **Possible IP conflicts:** none found.
+
+## 176. Hex and percent-encoding in okay.text; library rows brought up to date (2026-12-10)
+
+Tracker row L-93 (Base64, hex and URL encoding were in the script VM's library only; `okay.base64` came with design
+note 120). `okay.text` (the prelude) gains `HexEncode(bytes, upper = false)` and `HexDecode(text, ref out) -> bool`
+(RFC 4648 section 8, base 16), `PercentEncode(bytes, spaceAsPlus = false)` and `PercentDecode(text, ref out,
+plusIsSpace = false) -> bool` (RFC 3986 sections 2.1 and 2.3: every byte but the unreserved `A-Z a-z 0-9 - . _ ~` as
+`%XX`, upper-case digits as section 2.1 recommends). The decoders are strict: broken text gives false and leaves `out`
+as it was (the VM's `url_decode` keeps a broken `%` as written; the names and that rule are the VM-side differences
+the row keeps as Inconsistent, for the library unification of U-16). The new functions are appended at the end of
+`text.okay`, so no line number that a panic trace names moves.
+
+One copy (rule 19c/19d): `engine.platform.account_text.PercentEncode` was the same function (RFC 3986, upper-case
+hex); it now calls `text.PercentEncode`, and its comparison with the C++ (`platform_social_compare`) still passes.
+`engine.platform.desktop.PercentDecode` stays: it follows the engine's C++ `UriList.hpp`, which keeps a broken `%`
+and refuses `%00`, a different rule on purpose.
+
+Rows checked against main and corrected (no code changed for them; each was run again on the three targets with
+`run/` tests, and a compile-time negative test was added where the row had none):
+
+- L-11 dates: native has `okay.time` (UTC, design note 120), the VM only `date_text`; Incomplete (VM only) becomes
+  Inconsistent. Added `bad/time_parse_iso_without_ref`.
+- L-84 HTTP: `okay.http` merged as #1717; Missing becomes Complete (native, http only; https waits on L-85). Added
+  `bad/http_get_without_try`.
+- L-95 regular expressions: merged as #1710 (the row said not merged); it had no negative test: added
+  `bad/regex_compile_without_try` (the refused patterns are checked inside `run/regex_basic`).
+- L-97 checksums: `okay.checksum` (CRC-32, Adler-32) is in the library; Experimental (engine only) becomes Complete
+  (native). Added `bad/crc32_of_text_slice`.
+- L-110: the reference page's "Not in the library" list said checked integer operations were missing (they came with
+  design note 116); corrected, and the new modules of notes 170 to 176 added.
+
+Tests: `run/text_hex_percent` (values worked out by hand, every refusal, 1,000 random byte strings both ways; three
+targets); `bad/text_hex_decode_without_ref` (OS2048).
+
+**Possible IP conflicts:** none found.

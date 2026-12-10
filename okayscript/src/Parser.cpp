@@ -632,6 +632,9 @@ private:
         }
         {   // the body: `await` is for an async function's body (or the top level), not a plain function's
             struct KeepResult { unsigned char& r; unsigned char v; ~KeepResult() { r = v; } } keepResult{m_resultOptional, m_resultOptional};
+            std::vector<std::string> outerLoops;   // a body's `break name` sees only its own loops (design note 141)
+            outerLoops.swap(m_loopNames);
+            struct KeepLoops { std::vector<std::string>& a; std::vector<std::string>& b; ~KeepLoops() { a.swap(b); } } keepLoops{m_loopNames, outerLoops};
             m_resultOptional = m_nextResult;   // `-> long?`: each `return` in this body makes a `T?` (design note 138)
             m_nextResult = 0;
             const int savedKind = m_fnKind;
@@ -1193,6 +1196,13 @@ private:
                 throw ScriptError("error OS2260: `" + name.text + ":` names a loop: `for`, `foreach`, `while`, `do` or "
                                   "`repeat` comes after it, found '" + (next.text.empty() ? std::string(TokName(next.type)) : next.text) + "'",
                                   name.line, name.column);
+            // the names of the loops around, so `break name` is checked while reading (design note 141, as natively)
+            for (const std::string& l : m_loopNames)
+                if (l == name.text)
+                    throw ScriptError("error OS2260: a loop around this one is already named `" + name.text +
+                                      "`: give this loop another name", name.line, name.column);
+            m_loopNames.push_back(name.text);
+            struct PopName { std::vector<std::string>& v; ~PopName() { v.pop_back(); } } popName{m_loopNames};
             StmtPtr s = ParseStatementInner();
             if (auto* w = dynamic_cast<WhileStmt*>(s.get())) w->label = name.text;
             else if (auto* d = dynamic_cast<DoWhileStmt*>(s.get())) d->label = name.text;
@@ -1500,6 +1510,10 @@ private:
             const Token& w = m_toks[m_pos++];
             std::string label;
             if (Check(Tok::Ident) && Peek().line == w.line) label = m_toks[m_pos++].text;
+            if (!label.empty() && std::find(m_loopNames.begin(), m_loopNames.end(), label) == m_loopNames.end())
+                throw ScriptError("error OS2260: no loop around this `" + std::string(w.type == Tok::Break ? "break" : "continue") +
+                                  "` is named `" + label + "` (a loop is named with `" + label + ": for ..` before it)",
+                                  w.line, w.column);
             Match(Tok::Semicolon);
             if (w.type == Tok::Break) { auto b = std::make_unique<BreakStmt>(); b->label = std::move(label); return b; }
             auto c = std::make_unique<ContinueStmt>();
@@ -1757,6 +1771,9 @@ private:
         m_fnKind = 1;   // a lambda is a plain function: no `await` in it (design note 73)
         struct PlainResult { unsigned char& r; unsigned char v; ~PlainResult() { r = v; } } plainResult{m_resultOptional, m_resultOptional};
         m_resultOptional = 0;   // a lambda's `return` is its own (design note 138)
+        std::vector<std::string> outerLoops;   // and its loop names (design note 141)
+        outerLoops.swap(m_loopNames);
+        struct KeepLoops { std::vector<std::string>& a; std::vector<std::string>& b; ~KeepLoops() { a.swap(b); } } keepLoops{m_loopNames, outerLoops};
         auto lam = std::make_unique<LambdaExpr>();
         lam->id = g_nextLambda++;
         if (Check(Tok::Ident)) lam->params.push_back(m_toks[m_pos++].text);
@@ -2902,6 +2919,7 @@ private:
     std::vector<StmtPtr> m_hoists;        // declarations the statement being read needs first (ParseStatement)
     std::vector<std::pair<std::string, std::string>> m_renames;   // a pattern's name -> its hidden local, innermost last
     int m_hidden = 0;                     // hidden locals made for patterns and `match`
+    std::vector<std::string> m_loopNames;   // the named loops around the statement being read (design note 141)
     std::vector<PendingBind> m_binds;     // `x is Has(v)` names not yet taken by an `if` or `while` condition
     // design note 135: the list or map item type each variable was declared with (`List<int> xs = ..`, `var xs =
     // List<int>()`), innermost function last, so `xs = value` later converts and checks the new value too. A name

@@ -11496,3 +11496,23 @@ Natively a program's own name is the only one.
 
 **Written from, and IP.** Written from the native compiler's name rules and the VM's call path, in our own words.
 **Possible IP conflicts:** none found.
+
+## 141. One syntax for native and VM: an unknown loop name is found before the script runs (2026-12-10)
+
+Design note 137's "still different": the VM's compiler found `break rows` with no loop named `rows` around it when the
+function was first compiled, which is when it first ran, so a function that never ran (or ran late) hid the mistake;
+natively it is OS2260 before the program runs.
+
+- The VM parser keeps the names of the loops around the statement it reads (`m_loopNames`): a named loop pushes its
+  name while its body is read, a function's and a lambda's body start with none (a lambda's `break` cannot leave a loop
+  outside it). `break name` and `continue name` with no loop of that name around them, and a loop named like one around
+  it, are OS2260 while reading, with the native messages, at the word's line. The compiler's own checks stay (a
+  bytecode file is checked when it is made).
+- Nothing else changes: the jumps are made as before (design note 137).
+
+**Tests.** `tests/both/refuse/break_unknown_label_unrun`, `continue_label_in_lambda`, `label_twice_unrun` (each in a
+function that never runs, or a lambda: both sides refuse before running); `okayscript/tests/test_parser.cpp` (an
+unknown name in a function and in a lambda). `run_both.sh`: 496 passed, 0 failed.
+
+**Written from, and IP.** Written from our native compiler's rule (`Check.cpp` NameLoop, its OS2260 messages) and
+design note 137, in our own words. **Possible IP conflicts:** none found.

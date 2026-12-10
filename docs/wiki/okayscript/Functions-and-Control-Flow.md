@@ -1017,6 +1017,8 @@ The rules:
 - A name before anything but a loop (`check: if (..)`) is OS2260. There is no `goto`.
 - A plain `break` inside a `switch` leaves the `switch`; `break name` leaves the named loop around it.
 - It works while compiling too (a constant made by a function with named loops).
+- The script VM (since 2026-12-10, design notes 137 and 141) has the same names, messages and checks, made while it
+  reads the script, so a mistake in a function that never runs is still refused.
 
 ```okayscript error=OS2260
 module names

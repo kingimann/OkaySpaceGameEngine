@@ -78,6 +78,9 @@ int main() {
     CHECK_EQ(P("int a = 1, b = 2"), std::string("(block (multi (var an int a 1) (var an int b 2)))"));
     // design note 137: `break name` / `continue name`; `<<= >>= &= |= ^=` are `x = x op n`
     CHECK_EQ(P("rows: while (a) { break rows }"), std::string("(block (while a (block (break rows))))"));
+    // an unknown loop name is found while reading, not when the function first runs (design note 141)
+    CHECK(Err("function F() {\n  while (a) { break rows }\n}").find("OS2260: no loop around this `break` is named `rows`") != std::string::npos);
+    CHECK(Err("rows: while (a) {\n  var f = () => { while (b) { continue rows } }\n}").find("OS2260") != std::string::npos);
     CHECK_EQ(P("x <<= 2"), std::string("(block (= x (<< x 2)))"));
     CHECK_EQ(P("x |= 1"), std::string("(block (= x (| x 1)))"));
     TEST("functions are hoisted out of the top level, in all three spellings");

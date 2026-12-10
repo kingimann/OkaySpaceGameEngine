@@ -55,6 +55,13 @@ static void Golden(const Sim& sim, const char* name) {
     CHECK(same);
     if (const char* dir = std::getenv("OKAY_SHOT_DIR")) WritePng(std::string(dir) + "/" + name + ".png", Picture(sim, 24, 26, 31));
 }
+// How many of the shown graph's blocks were drawn on screen last frame.
+static int ShownBlocks(vsapp::VisualScriptApp& app) {
+    int shown = 0;
+    float x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+    for (const auto& n : app.Active().g.nodes) if (app.BlockOnScreen(n.id, x0, y0, x1, y1)) ++shown;
+    return shown;
+}
 static int CountType(const vsed::VsEditGraph& g, const char* type) {
     int n = 0;
     for (const auto& b : g.nodes) if (b.type == type) ++n;
@@ -1341,10 +1348,7 @@ int main() {
         sim.Frames(2, ui);
         app.FrameAll();
         sim.Frames(3, ui);
-        int shown = 0;
-        float x0 = 0, y0 = 0, x1 = 0, y1 = 0;
-        for (const auto& n : app.Active().g.nodes) if (app.BlockOnScreen(n.id, x0, y0, x1, y1)) ++shown;
-        CHECK(shown == (int)app.Active().g.nodes.size());
+        CHECK(ShownBlocks(app) == (int)app.Active().g.nodes.size());
         CHECK(!app.Active().g.dirty);   // opening it changed nothing
         if (const char* shots = std::getenv("OKAY_SHOT_DIR")) WritePng(std::string(shots) + "/" + name + ".png", Picture(sim, 24, 26, 31));
     };
@@ -1518,10 +1522,7 @@ int main() {
             app.CloseBuilder();
             app.FrameAll();
             sim.Frames(4, ui);
-            int shown = 0;
-            float x0 = 0, y0 = 0, x1 = 0, y1 = 0;
-            for (const auto& n : app.Active().g.nodes) if (app.BlockOnScreen(n.id, x0, y0, x1, y1)) ++shown;
-            CHECK(shown == (int)app.Active().g.nodes.size());
+            CHECK(ShownBlocks(app) == (int)app.Active().g.nodes.size());
             shot("5_built_script");
             // Undo takes back the graph and the parts together; Redo gives both again
             CHECK(app.Undo());

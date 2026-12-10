@@ -241,6 +241,40 @@ int main() {
              std::string("a\n97\n\xce\xbb\ntrue\n"));
     CHECK_EQ(Typed("print(1000 as signed char)\nprint(-1 as unsigned long)\nprint(2.9e10 as int)\nprint(-3.7 as int)"),
              std::string("-24\n18446744073709551615\n2147483647\n-3\n"));
+    TEST("typed numbers: a parameter, a `foreach` name and a read `this` cannot change a struct (OS2006, design note 134)");
+    {
+        const std::string src = "struct P {\n    public long x\n}\nfunction Change(P p) {\n    p.x = 5\n}\n"
+                                "var a = P { x = 1 }\nChange(a)\nprint(a.x)";
+        const std::string got = Typed(src);
+        CHECK(got.find("ERROR runtime 5: error OS2006: `p` is a parameter") == 0);
+        CHECK_EQ(Run(src), std::string("5\n"));   // the engine's rules: objects are shared, nothing is checked
+        CHECK(Typed("function F(long n) {\n    n = 2\n}\nF(1)").find("OS2006: `n` is a parameter") != std::string::npos);
+        CHECK_EQ(Run("function F(n) {\n    n = 2\n    print(n)\n}\nF(1)"), std::string("2\n"));
+        CHECK(Typed("List<long> xs = [1]\nforeach (x in xs) {\n    x = 3\n}").find("`x` is a `foreach` name") != std::string::npos);
+        CHECK(Typed("struct P {\n    public long x\n    public function R() { x = 0 }\n}\nvar a = P { x = 1 }\na.R()")
+                  .find("borrows `this` to read") != std::string::npos);
+        // a class object's fields can change through a parameter; a struct's through `ref this`
+        CHECK_EQ(Typed("class C {\n    public long v\n}\nfunction F(C c) {\n    c.v = 4\n}\nvar c = C()\nF(c)\nprint(c.v)\n"
+                       "struct P {\n    public long x\n    public function B(ref this) { x = x + 1 }\n}\n"
+                       "var p = P { x = 1 }\np.B()\nprint(p.x)"),
+                 std::string("4\n2\n"));
+    }
+    TEST("typed numbers: `Find` gives a `T?` that prints Has(x) or None; `== null` only for None (design note 135)");
+    CHECK_EQ(Typed("List<long> xs = [0, 3]\nprint(xs.Find((x) => x == 0))\nprint(xs.Find((x) => x > 5))\n"
+                   "print(xs.Find((x) => x == 0) == null)\nprint(xs.Find((x) => x > 5) == null)\n"
+                   "print(xs.Find((x) => x > 5) is None)\nprint(xs.Find((x) => x == 3) is Has)"),
+             std::string("Has(0)\nNone\nfalse\ntrue\ntrue\ntrue\n"));
+    CHECK_EQ(Run("var xs = [0, 3]\nprint(xs.Find((x) => x == 3))"), std::string("3\n"));   // the engine's rules: the item
+    TEST("typed numbers: a static field and a lambda parameter keep their item types; a reassigned list too (design note 135)");
+    CHECK(Typed("class R {\n    public static List<long> ids = List<long>()\n}\nList<int> s = [1]\nR.ids = s")
+              .find("ERROR runtime 5: expected List<long>, found List<int>") == 0);
+    CHECK_EQ(Typed("class R {\n    public static List<long> ids = List<long>()\n}\nR.ids = [2147483647]\nprint(R.ids[0] + 1)"),
+             std::string("2147483648\n"));
+    CHECK(Typed("var f = (List<long> ys) => ys.Length()\nList<int> s = [1]\nprint(f(s))").find("found List<int>") != std::string::npos);
+    CHECK(Typed("List<long> xs = [1]\nxs = [\"a\"]").find("ERROR runtime 2: an item of this list is a long") == 0);
+    CHECK_EQ(Typed("function F(List<long> xs) -> long {\n    return xs[0] + xs[1]\n}\nvar ys = [2147483647, 1]\n"
+                   "print(F(ys))\nys.Add(2)\nprint(ys[2])"),
+             std::string("2147483648\n2\n"));   // the caller's own list keeps no new type (the parameter has a copy)
     TEST("typed numbers are off by default: the engine's rules are unchanged");
     CHECK_EQ(Run("print(7 / 2)\nint z = 0\nprint(1 / z)\nprint(1e3)"), std::string("3.5\n0\n1000\n"));
     CHECK_EQ(Run("print('a')\nprint(16777217)"), std::string("a\n16777216\n"));

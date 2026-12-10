@@ -1,0 +1,5 @@
+// A shift by the width or more panics, also through `<<=` (design note 137).
+int x = 1
+int n = 40
+x <<= n
+print(x)

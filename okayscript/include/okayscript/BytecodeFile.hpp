@@ -23,7 +23,7 @@ constexpr unsigned char kBytecodeMagic[8] = {0x89, 'O', 'K', 'B', 'C', 0x0D, 0x0
 /// The file layout. A different major is refused; a newer minor is read as long as it has no section this reader
 /// must understand but does not.
 constexpr std::uint16_t kBytecodeFormatMajor = 1;
-constexpr std::uint16_t kBytecodeFormatMinor = 3;   // 1 (2026-12-08): value kind 2, PushReal, PushInt's type, exact kinds; 2 (2026-12-10): RangeStart; 3 (2026-12-10): CopyValue and a class's struct byte
+constexpr std::uint16_t kBytecodeFormatMinor = 4;   // 1 (2026-12-08): value kind 2, PushReal, PushInt's type, exact kinds; 2 (2026-12-10): RangeStart; 3 (2026-12-10): CopyValue and a class's struct byte; 4 (2026-12-10): PlaceGuard
 /// The language the chunks were compiled for (instruction meanings, operand rules). A different one is refused: the
 /// file must be compiled again from its source.
 constexpr std::uint16_t kBytecodeLanguageVersion = 3;   // 2: ~ << >> and `is` (2026-11-30); 3: a member's visibility byte may be 2 (internal) and `new` may name its arguments (2026-12-05, design note 75)

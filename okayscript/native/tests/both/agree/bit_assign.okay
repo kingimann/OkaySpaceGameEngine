@@ -1,0 +1,26 @@
+// `<<= >>= &= |= ^=` on both sides (design note 137): the place is read once and set to the result, as `x = x op n`.
+long x = 6
+x <<= 2
+print(x)
+x |= 1
+print(x)
+x ^= 3
+print(x)
+x &= 13
+print(x)
+x >>= 1
+print(x)
+unsigned char b = 255
+b >>= 4
+print(b)
+List<int> flags = [1, 2]
+flags[0] <<= 3
+flags[1] |= 4
+print(flags[0])
+print(flags[1])
+int mask = 0
+for i in 0..4 {
+    mask |= 1 << i
+}
+print(mask)
+print(x < 3)

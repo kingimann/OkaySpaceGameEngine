@@ -87,8 +87,8 @@ std::string VarDeclStmt::Dump() const {
            " " + n + " " + Opt(init) + ")";
 }
 std::string ReturnStmt::Dump() const { return "(return " + Opt(e) + ")"; }
-std::string BreakStmt::Dump() const { return "(break)"; }
-std::string ContinueStmt::Dump() const { return "(continue)"; }
+std::string BreakStmt::Dump() const { return label.empty() ? "(break)" : "(break " + label + ")"; }
+std::string ContinueStmt::Dump() const { return label.empty() ? "(continue)" : "(continue " + label + ")"; }
 std::string ThrowStmt::Dump() const { return "(throw " + Opt(e) + ")"; }
 std::string TryStmt::Dump() const {
     return "(try " + DumpList(body) + (hasCatch ? " (catch " + (catchVar.empty() ? std::string("_") : catchVar) + " " + DumpList(catchB) + ")" : "") +

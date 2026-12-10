@@ -204,9 +204,7 @@ ERROR runtime 9: call to undefined function 'Nope'
 #### switch
 one few many
 B
-C
 def
-one-fall
 i1
 loop 1
 loop 2

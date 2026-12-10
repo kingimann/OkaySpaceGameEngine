@@ -1701,25 +1701,28 @@ private:
         if (b.type == Tok::Assign && (a.type == Tok::BitAnd || a.type == Tok::BitOr || a.type == Tok::BitXor)) return a.type;
         return Tok::End;
     }
+    // `left op= value`: a name is `left = left op value`; a list or map item is read and set once
+    // (IndexCompoundAssign). Shared by `+= -= *= /= %=` and the bit assignments (design note 137).
+    ExprPtr CompoundAssign(ExprPtr left, Tok bin, ExprPtr value) {
+        if (auto* var = dynamic_cast<VarExpr*>(left.get())) {
+            const std::string name = var->n;
+            auto combined = std::make_unique<BinaryExpr>(bin, std::make_unique<VarExpr>(name), std::move(value));
+            return std::make_unique<AssignExpr>(name, std::move(combined));
+        }
+        if (dynamic_cast<IndexExpr*>(left.get())) {
+            auto* ix = static_cast<IndexExpr*>(left.release());
+            auto out = std::make_unique<IndexCompoundAssignExpr>(std::move(ix->arr), std::move(ix->index), bin, std::move(value));
+            delete ix;
+            return out;
+        }
+        throw ScriptError("invalid assignment target", Peek().line, Peek().column);
+    }
     ExprPtr ParseAssignment() {
         if (IsLambdaAhead()) return ParseLambda();
         ExprPtr left = ParseTernary();
         if (const Tok bop = BitAssignAhead(); bop != Tok::End) {   // x <<= n is x = x << n (design note 137)
-            const Token at = Peek();
             m_pos += 2;
-            ExprPtr value = ParseAssignment();
-            if (auto* var = dynamic_cast<VarExpr*>(left.get())) {
-                const std::string name = var->n;
-                auto combined = std::make_unique<BinaryExpr>(bop, std::make_unique<VarExpr>(name), std::move(value));
-                return std::make_unique<AssignExpr>(name, std::move(combined));
-            }
-            if (dynamic_cast<IndexExpr*>(left.get())) {
-                auto* ix = static_cast<IndexExpr*>(left.release());
-                auto out = std::make_unique<IndexCompoundAssignExpr>(std::move(ix->arr), std::move(ix->index), bop, std::move(value));
-                delete ix;
-                return out;
-            }
-            throw ScriptError("invalid assignment target", at.line, at.column);
+            return CompoundAssign(std::move(left), bop, ParseAssignment());
         }
         if (Match(Tok::QuestionQuestionEq)) {
             if (auto* var = dynamic_cast<VarExpr*>(left.get()))
@@ -1763,18 +1766,8 @@ private:
                 if (t == Tok::PlusEq || t == Tok::MinusEq)
                     return std::make_unique<EventOrCompoundExpr>(
                         name, std::move(value), t == Tok::MinusEq, bin);
-                auto combined = std::make_unique<BinaryExpr>(
-                    bin, std::make_unique<VarExpr>(name), std::move(value));
-                return std::make_unique<AssignExpr>(name, std::move(combined));
             }
-            if (dynamic_cast<IndexExpr*>(left.get())) {
-                auto* ix = static_cast<IndexExpr*>(left.release());
-                auto out = std::make_unique<IndexCompoundAssignExpr>(
-                    std::move(ix->arr), std::move(ix->index), bin, std::move(value));
-                delete ix;
-                return out;
-            }
-            throw ScriptError("invalid assignment target", Peek().line, Peek().column);
+            return CompoundAssign(std::move(left), bin, std::move(value));
         }
         // Postfix increment/decrement: x++  ->  x = x + 1  (also x--). Works on an
         // element target too: arr[i]++ / map["k"]--.

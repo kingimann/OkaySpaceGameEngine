@@ -1,0 +1,4 @@
+// Design note 150: SizeOf<T>() is an array size, but a variable is not. OS2020.
+long n = 3
+long[SizeOf<int>() * n] slots
+print(slots[0])

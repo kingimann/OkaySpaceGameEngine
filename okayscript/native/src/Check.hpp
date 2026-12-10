@@ -295,6 +295,8 @@ struct ConstInfo {
     double fvalue = 0;
     __int128 value = 0;     // a float's bits
     int state = 0;  // 0 not worked out, 1 in progress, 2 done
+    bool isText = false;  // `const string_view NAME = "text"` (design note 150): each use reads as the literal `text`
+    std::string text;
 };
 
 // One piece of a variable's starting value: a whole number of `size` bytes at `offset`, or a str's text (16 bytes).

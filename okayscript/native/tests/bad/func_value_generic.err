@@ -1,1 +1,1 @@
-bad/func_value_generic.okay:7:22: error OS2011: `Id` cannot be used as a value: it is generic (a value names one function; wrap a call in a lambda)
+bad/func_value_generic.okay:7:22: error OS2011: `Id` cannot be used as a value: it is generic, and a value names one copy of it: write its type arguments (`Id<T>`), or wrap a call in a lambda

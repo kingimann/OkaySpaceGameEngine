@@ -1,0 +1,7 @@
+module words
+
+public const string_view PREFIX = "item:"
+
+public function Label(int n) -> string {
+    return $"{PREFIX} {n}"
+}

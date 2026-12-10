@@ -1,0 +1,1 @@
+bad/text_const_number.okay:2:26: error OS2002: expected string_view, found int

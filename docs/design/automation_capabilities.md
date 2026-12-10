@@ -98,10 +98,30 @@ without starting over).
 
 ## S. Scripting (part 3)
 
-To be filled by the Scripting lane's audit (project structure, API discovery with signatures, reading scripts and
-graphs, writing whole gameplay systems, changing code safely, dependencies and references, syntax and type checks,
-compiling and running in a controlled place, runtime failures, profiling, generated tests, reusable modules, visual
-script graphs with connections, layout and checks; a call to an API that does not exist is always caught).
+Audit of 2026-12-10 (Scripting lane, branch `claude/automation-scripting`). What exists is named with its command and
+test; "Core lane" marks what `claude/claude-integration-4` adds (script.write / edit / read / check / attach / detach,
+play.test), which this lane does not write twice. The order of the build is the order of the rows marked Missing or
+Incomplete below, most useful first.
+
+| ID | Capability | Command(s) | Status | Test |
+|---|---|---|---|---|
+| S-1 | Understand the project's structure (scripts, graphs, which objects run them, what each defines and calls) | project.info, scene.list, asset.list, vs.list, registry.get (files and tables only) | Incomplete: nothing reads what a script or graph defines and calls | |
+| S-2 | Discover engine APIs with their full signatures, in every script language's spelling | api.functions (names, parameter names and types, no defaults, OkayScript spelling only), api.classes (counts only), registry.get | Incomplete | `automation` (api.functions listed) |
+| S-3 | Read existing scripts and graphs | vs.inspect (graphs, with the checker's problems); scripts: Core lane's script.read | Graphs Tested (`automation`); scripts Core lane | |
+| S-4 | Write whole gameplay systems | script.run (an automation script), vs.add_node / connect / build / add_recipe; script files: Core lane's script.write | Incomplete: no whole graph in one call, no tested building blocks | |
+| S-5 | Change existing code without breaking unrelated systems | Core lane's script.edit; what else uses a name: nothing | Missing (impact before a change) | |
+| S-6 | Dependencies and references | asset.used_by / asset.uses (files only) | Incomplete: no API, event, store-key, function or graph-node references | |
+| S-7 | Syntax and type checks | script.check (okay script check: OkayScript syntax and another engine's names), vs.check, vs.inspect | Incomplete: no argument counts, Lua / JavaScript only through the editor | |
+| S-8 | A call to an engine API that does not exist is always caught | Lua and JavaScript lint (a warning, editor only); OkayScript: only when the line runs | Incomplete | |
+| S-9 | Compile and run scripts in a controlled place | script.run (an automation script in the host's scene, step budget, one undo step) | Tested for automation scripts (`automation`); a game script on an object for N frames in a sandbox: Missing | |
+| S-10 | Debug runtime failures | script.run's error with its line | Incomplete: no call stack, no variables, no frame | |
+| S-11 | Profile scripts (time per function or node) | | Missing | |
+| S-12 | Generate and run automated tests | (PlayTest is C++ only; `okayscript test` is for module files compiled natively) | Missing for game scripts | |
+| S-13 | Reusable gameplay modules (health, inventory, doors, pickups, patrol, checkpoints, score, dialogue trigger) | vs.recipes / vs.add_recipe (graph recipes), vs.build (OkayBuilder rules), the Script Editor's templates (behaviour, trigger, mover, timer) | Incomplete: no tested script modules, no one list | |
+| S-14 | Generate visual script graphs with proper connections | vs.add_node / vs.connect one at a time (types checked), vs.build | Incomplete: no whole graph in one checked call | `automation` |
+| S-15 | Lay out a graph | (the editor's Arrange, VsArrange.hpp) | Missing as a command | |
+| S-16 | Check a graph | vs.inspect, vs.check (the Problems button's checker) | Tested | `automation` |
+| S-17 | Graph to script and script to graph | (CompileToOkayScript in the editor's model) | Missing as a command | |
 
 ## W. World and scene generation (part 4)
 

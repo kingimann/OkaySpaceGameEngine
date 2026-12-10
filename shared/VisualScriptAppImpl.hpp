@@ -9,10 +9,12 @@
 #include "OkayUIAppKit.hpp"         // the colours, the dialog box, the tab strip
 #include "HierarchyPanelModel.hpp"   // okaypanels::HierEllipsize: text cut to a width with an ellipsis
 #include "okay/UI/OkayUI.hpp"
+#include "okay/VisualScript/Builder/OkayBuilder.hpp"   // "Build it for me" (VisualScriptAppBuilder.cpp)
 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <filesystem>
 #include <initializer_list>
 #include <map>
@@ -139,6 +141,15 @@ inline MenuBoxFit FitMenuBox(float px, float py, float w, float contentH, float 
     f.x = std::clamp(px, ax0 + margin, ax0 + margin + roomW - f.w);
     f.y = std::clamp(py, ay0 + margin, ay0 + margin + roomH - f.h);
     return f;
+}
+/// A comment frame's colour (its `color` number, any value): the fill, or its edge.
+inline UI::Color32 FrameTint(int color, bool edge) {
+    static const UI::Color32 tints[] = {Rgb(90, 110, 140, 60), Rgb(90, 150, 100, 60), Rgb(170, 130, 70, 60),
+                                        Rgb(160, 80, 90, 60), Rgb(120, 90, 160, 60), Rgb(110, 110, 110, 60)};
+    static const UI::Color32 edges[] = {Rgb(90, 110, 140, 200), Rgb(80, 130, 90, 200), Rgb(150, 110, 60, 200),
+                                        Rgb(140, 70, 80, 200), Rgb(110, 80, 150, 200), Rgb(100, 100, 106, 200)};
+    const std::size_t col = (std::size_t)(((color % 6) + 6) % 6);
+    return edge ? edges[col] : tints[col];
 }
 /// OkayUI's SmallButton width for `label`: its text and 6 px a side (okayui/src/OkayUI.cpp SmallButton).
 inline float SmallButtonWidth(const char* label) { return UI::CalcTextWidth(label) + 12.0f; }
@@ -335,6 +346,50 @@ struct VisualScriptApp::Impl {
     bool AddNextStepAt(std::size_t index);
     bool TryBlock();
     void restoreVersion(const std::string& text);
+    std::vector<std::string> problemLines();      // the checker's problems as sentences ("Error: ...")
+
+    // ---- "Build it for me": OkayBuilder's page (VisualScriptAppBuilder.cpp, docs/design/okaybuilder.md 7) ----
+    // The logic is the engine's (okay::vs::builder::Session, Analyze, Regenerate ...); the page draws it and makes each Apply one undo
+    // step, with the parts it adds to the object paired to that step.
+    bool builderBox = false;
+    int builderStep = 0;                          // 0 what it should do, 1 the questions, 2 look before you build, 3 in this script
+    okay::vs::builder::Session builder;           // the picks and answers (new parts)
+    std::string builderSection;                   // a section whose answers are being changed ("" = new parts)
+    std::map<std::string, std::string> changeAnswers;   // its answers while they are changed
+    okay::vs::builder::SessionPreview preview;    // the last preview, and what it was made for
+    okay::vs::builder::RegenResult regenPreview;
+    std::string previewFor;
+    std::string builderMsg;                       // what the last action did, or why it did nothing
+    int builderMsgLevel = 0;
+    std::vector<std::string> builderRows;         // the rows of the last change made from the page (Rebuild, Remove ...)
+    std::vector<std::string> builderChecks;       // the checker's problems after Check
+    char setupName[64] = "";
+    struct PartStep {                             // the parts an Apply added to an object, paired with the graph's undo step
+        int tab = -1;
+        std::size_t depth = 0;                    // the tab's undo list size right after the step
+        std::uint64_t object = 0;                 // GameObject::InstanceId
+        std::vector<std::string> parts;
+        std::vector<okay::Component*> added;      // the components that step added (removed by its Undo, added again by Redo)
+        bool undone = false;
+    };
+    std::vector<PartStep> partSteps;
+    void drawBuilderBox(float X, float Y, float W, float H);
+    void drawBuilderPick(float w, float h);
+    void drawBuilderQuestions(float w, float h);
+    void drawBuilderPreview(float w, float h);
+    void drawBuilderScript(float w, float h);
+    void drawGraphSketch(const std::string& text, const std::set<int>& lit, float x, float y, float w, float h);
+    bool questionField(const std::string& id, const okay::vs::builder::Question& q, std::string& value, float width);
+    std::set<std::string> objectParts() const;    // the parts the selected object has (the editor), else none
+    void openBuilder(int step);
+    void refreshPreview();
+    bool builderApply();
+    bool builderSectionAction(const std::string& section, const std::string& action);
+    bool builderChange(const std::string& name, const std::function<bool(vsed::VsEditGraph&)>& change);
+    void pairParts(const std::vector<std::string>& parts);
+    bool builderPlay();
+    void undo();
+    void redo();
 
     explicit Impl(Config c);
     // tabs and files (VisualScriptApp.cpp)
@@ -347,7 +402,7 @@ struct VisualScriptApp::Impl {
     void requestClose(int index);
     void answerPrompt(int answer);
     void requestQuit();
-    bool modalOpen() const { return openBox || saveAsBox || promptOpen || renameBox || recipeBox || templateBox; }
+    bool modalOpen() const { return openBox || saveAsBox || promptOpen || renameBox || recipeBox || templateBox || builderBox; }
     void note(const std::string& line, int level = 0);
     void saveSettings();
     void frame(float X, float Y, float W, float H);

@@ -1903,6 +1903,157 @@ aperture's straight blades making spikes at right angles to them; interleaved gr
 halo's reads. Our own code and formulation; no other project's code read. The look (a star of six spikes, a row of
 tinted discs) resembles what photographs and many games show; nothing was taken from a particular product.
 
+## Round 10: what a modern renderer shows that was missing; lit, shadowed and soft particles; lamps with a size (branch `local/okayrenderer-r10`, 2026-12-09)
+
+**The audit.** Each item was checked against the code before it was called missing (`rg` over `engine/`,
+`assets/shaders/okr/` and the feature map; `find_existing.py` was not run: it takes over 20 minutes here).
+
+| What a modern game renderer shows | State before this round | Where the code shows it |
+|---|---|---|
+| Transparent objects drawn back to front | **has** | `Render/Visibility.cpp` (`optimize::DrawOrder`: transparent items after the opaque ones, far to near) |
+| Glass that bends what is behind it | **has** | lit's transmission (`Pbr.hpp` `RefractInto`, `ScreenEffects::RefractionCopies`) |
+| Shadows from see-through things | **missing** | `Visibility.cpp` `OpaqueAnyView`: an object with alpha under 1 casts no shadow at all; glass (`transmission`) casts a full black one. No tinted or partial shadow in the maps or the rays |
+| Blending that does not depend on the order (OIT) | **missing** | no weighted or per-pixel list anywhere; see-through items do not see each other (the transmission notes above) |
+| Particles lit by the scene's lights | **missing** (done here) | `particles.okayshader` multiplied the picture by the particle's colour only |
+| Particles soft against the scene | **missing** (done here) | the depth test alone: a hard line where a puff meets the ground |
+| Particles in the sun's shadow | **missing** (done here) | no shadow read in the particle pass |
+| Particles in the motion picture (TAA, motion blur) | **missing** | `motion.okayshader` draws the opaque meshes and the water only; moving particles are smoothed with the motion of what is behind them |
+| Particles casting shadows | **missing** | the shadow passes draw meshes only |
+| Rectangle area lights with a proper highlight | **has** | lit: 3 x 3 points for the diffuse, the panel's point nearest the mirror ray for the highlight |
+| Ball and tube lamps (a highlight in the lamp's shape) | **partly** (done here) | every point / spot light was a pinpoint in the highlight; only the soft shadows knew a size (`shadowmath::LightSourceRadius`, from Shadow Softness) |
+| Skin (light spreading under the surface) | **partly** | `subsurface`: wrapped diffuse and light through thin parts; no blur of the light across the skin in screen space |
+| Hair | **missing** | no hair shading model (the brushed-metal anisotropy is the nearest thing) |
+| Cloth sheen, clear coat, brushed metal | **has** | "Decals and richer material models" above |
+| Glowing surfaces lighting the scene without ray tracing | **partly** | `Light.hpp` `ApplySceneLight`: an object with `glowLightRange` becomes a small lamp of its colour (no shape, no shadow); with ray tracing the probes' rays see emission |
+| Bounced light without ray tracing | **partly** | baked first-order probes (`LightProbeBake`, the GPU cube bake); no screen-space bounce (SSGI) |
+| Reflection probes with parallax correction | **has** | lit: the box projection of `ReflectionProbe` (`ReflectionProbes.cpp`) |
+| Terrain: layers blended by a painted map, by height | **partly** | `terrain.okayshader`: three pictures by slope and height only; no painted weights in OkayRenderer, no blending of objects into the ground |
+| Depth in flat surfaces (parallax occlusion, displacement) | **missing** | lit has normal maps only |
+| The clouds' own drift in the sky's motion | **missing** | round 9's gap, unchanged |
+
+**Chosen:** the particles (their light, the sun's shadow on them, soft edges) and lamps with a size. Why: smoke, dust, rain
+and snow are in most scenes and looked pasted on (full bright at night, a hard line at the ground); every lamp's
+highlight was a pinpoint however big the lamp. Neither is speed work, and neither touches mesh selection or mesh upload
+(another agent's work this round). **Not chosen**, although it would show: shadows from see-through things. It changes which
+meshes the shadow passes take (`Visibility.cpp`'s caster rules), which is where the level-of-detail work is being done
+this round; left for the next.
+
+**What existed** (searched with `rg` for soft particle, depth fade, particle light, sphere light, tube, area light,
+source radius): the particle pass (`ParticleFramePass`, the RHI pass's gathering), the opaque scene's distance picture
+(`DrawLinearDepth`, drawn early for the contact shadows), the sun's cascades as the volumetric fog reads them, lit's
+fixed light list and its rectangle panel code, the soft shadows' light radius. All extended in place; no second copy.
+
+**1. Particles take the scene's light** (`particles.okayshader`, `ParticleFramePass::Draw`, `ParticleFrameLight` in
+`FramePasses.hpp`). A particle system has a new **Lit by Lights** value (`ParticleSystem::lighting`, 0 to 1, 1 by default):
+1 is lit like smoke, dust, rain or snow; 0 shines by itself as every particle did before (fire, sparks, magic); between
+is a mix.
+- **What lights them:** the ambient light (from above and below, as lit's hemisphere) and the frame's first 16 lights (the
+  lit program's fixed list: the sun, point and spot lights with lit's own falloff and cone; an area light counts as a
+  point). The light is worked out at the four corners of each particle's quad and blended across it.
+- **A side that faces the light:** a puff has no surface, so each corner gets a made-up facing: toward the camera,
+  leaning outward toward its own corner (1.5 x the corner's offset), like a ball seen from the front. A light counts
+  0.25 + 0.75 max(N . L, 0): in full where the corner faces it, a quarter where it faces away (smoke lets light through).
+  So a puff is brighter on the side its light comes from.
+- **The sun's shadow** (`receiveShadows`, on): the light whose shadow the cascades hold is kept apart and, per pixel, goes
+  through the cascade the pixel's world point lies in (one hardware compare, the tap's 2 x 2 blend; the fog's cascade
+  rule). In a frame whose shadows the rays trace, the cascades are now also drawn when a lit particle system wants them
+  (they were drawn there only for the volumetric fog).
+- Without the HDR chain the sum rolls off above 1, as lit's does.
+- **Presets:** Fire, Sparks, Explosion and Magic set it to 0; Smoke, Rain, Snow and Dust keep 1.
+
+**2. Soft particle edges** (`ParticleSystem::softness`, metres, 0.3 by default; 0 the hard line). A pixel's alpha is
+multiplied by clamp((scene distance - pixel distance) / softness, 0, 1): the particle fades out as it comes near what is
+behind it. The scene's distance is the opaque scene's distance picture (`DrawLinearDepth` into the early distance view,
+at the frame's size): the one the contact shadows already draw before the colour pass, drawn for the particles when the
+contact shadows did not. Past its far distance the picture knows nothing: no fade. The depth test still hides what is
+behind a surface. Sparks and Rain presets set 0 (too thin for it).
+
+**Settings (both):** per system in the Inspector (Particle System > Appearance: "Lit by Lights", "In Sun's Shadow",
+"Soft Edge") and the property registry; saved as one `particleslight` record only when not the defaults (a file from
+before loads lit, with shadows and 0.3 m); the player's switches "Light and shadow on particles"
+(`RendererSwitch::ParticleLighting`, key `particle_lighting`, `OKAY_PARTICLE_LIGHTING=0`) and "Soft particle edges"
+(`RendererSwitch::SoftParticles`, `soft_particles`, `OKAY_SOFT_PARTICLES=0`), on at every level, shown under "Particles"
+in the editor's Graphics features window; `ScreenSettings::particleLighting` / `softParticles`;
+`Stats::particlesLit` / `particlesShadowed` / `particlesSoft` (batches). The old renderers have neither:
+`okay_renderer_gl` turns both off for its comparisons with them and `check_backend.py` sets both variables to 0.
+**Samplers:** the particle program has three (its picture, the cascades, the distance picture), all bound right before
+each submit; lit is unchanged.
+
+**Something to know (decided here, the owner may want it otherwise):** Lit by Lights is on by default, also for a
+scene saved before this round. A fire or spark effect built by hand in an older scene (not through the presets after
+this round) is now lit by the scene: in daylight it looks about the same, at night it goes dark until its Lit by Lights
+is set to 0. Rule 17 (nothing off by default) and round 9's lens flare (on in old files) were followed.
+
+**3. Lamps with a size** (lit's light loop; CPU forms `pbr::SphereLightPoint`, `TubeLightPoint`, `LampAlpha` in
+`Pbr.hpp`). A Point or Spot light has two new values: **Bulb Radius** (`Light::sourceRadius`, metres; 0 a pinpoint, as
+before) and **Tube Length** (`sourceLength`; above 0 the lamp is a tube along the light's red, right, arrow).
+- **The highlight** takes the lamp's shape: instead of the lamp's centre, the point of the lamp nearest the mirror ray
+  lights the GGX lobe (for a tube: the point of its axis nearest the ray, then the bulb's radius around that point). Its
+  peak is lowered by the lobe the lamp's size would widen it to (alpha / alpha' along a tube, squared for a ball,
+  alpha' = alpha + size / (2 x distance)), so a larger lamp of the same power is not brighter in all.
+- **A tube's diffuse light:** five points along it (the middles of five equal pieces), each with its own cosine and
+  falloff, as the rectangle panel's 3 x 3. Range is measured from the tube's middle (a window by the distance to the
+  middle keeps the light inside the sphere the light clusters and the culling use).
+- **Soft shadows** use the lamp's size when it has one (the radius plus half a tube's half length; before: only the
+  radius Shadow Softness stands for), for the shadow tiles and the traced local shadows.
+- No new uniform or sampler: a point / spot light's size travels in the two places of its record a rectangle panel uses
+  (`u_lightRect` x, y; lit tells them apart by the light's type), in the fixed list and in the clusters' buffer alike.
+- **Settings:** the Light Inspector ("Bulb Radius", "Tube Length" under Point / Spot) and the property registry; saved as
+  a `lightsize` record only when set; off until set, like the material models (so no switch: a scene without sized
+  lamps is unchanged, and the bench check needs nothing).
+- Not in: the ray-traced reflections' and the GI probes' shading of a hit, the volumetric fog and the particles still take
+  the lamp as a point (its middle).
+
+**Measured** (`okay_renderer_gl`, OpenGL on Mesa llvmpipe; the plain path, no tone curve):
+- *Lit particles* (160 x 120; a white puff, the sun from the left at 1.0, ambient 0.2): shining by itself 255 in the middle,
+  the same left and right; lit: the sun adds 124.0 grey levels in the middle (the corner formula gives 124.9) and the left
+  side is 29.4 brighter than the right (formula 30.6); the ambient light alone 43.4; a red lamp on the right makes the
+  right side's red 10.5 higher than the left's, red 62 over green. Behind a wall: 43.2 (the ambient light's 43.4, so
+  none of the sun), not taking shadows 167.4 (the open value); in a ray-traced frame 43.2 with three cascades drawn for
+  it. The switch off: no pixel differs from shining by itself.
+- *Soft edges* (320 x 240; a white puff half in a floor, seen about 15 degrees above it, softness 1 m): at 0.07 / 0.144 / 0.25 m
+  over the floor the puff keeps 0.25 / 0.56 / 1.00 of itself; the gap behind those points gives 0.26 / 0.57 / 1.00 (worst
+  0.004 apart; the same through the contact shadows' distance picture). The hard edge: white at all three. The switch
+  off: the hard picture exactly.
+- *Lamps* (240 x 180; a lamp 1 m over a glossy floor of roughness 0.3, its mirror image seen from its own height; the
+  highlight is the lamp on less the lamp off; columns x rows above half of the peak): a pinpoint 10 x 21; a ball of
+  0.4 m 26 x 32 with 0.41 of the pinpoint's peak per unit of intensity and 1.09 of its sum; a 3 m tube across the
+  picture 140 x 22 (sum 1.45); the same tube turned along the view 8 x 28 (12 x 53 above a quarter of the peak; sum
+  0.69). On a rough floor from above (under the lamp / 2.5 m along the tube / 2.5 m across it): a pinpoint
+  199.4 / 53.8 / 54.0, the tube 153.0 / 61.0 / 49.8.
+
+**Checked** (Linux, OpenGL on Mesa llvmpipe under Xvfb): `okay_renderer_gl` 678 checks, 0 failures (648 before; 213 s);
+`okay_renderer` (Noop) 4997 checks: the lamp points against a brute-force search, the light sample's size for point and
+spot lights only, save and load of `lightsize` and `particleslight`, an old file and hostile values, the presets, the
+switches; `display_settings` 632: the two switches' keys, labels, variables and levels; `particles_serialize` 57;
+`okr_shaders` 64759, `okr_shaders_gl` 122, `okr_shaders_bgfx` 1865; `water_visuals` 248; `PassProgram::AllUnboundDraws()`
+0; `check_backend.py --expect OpenGL` 9 of 9 scenes "close" or "same" (with the two new variables at 0). **The new checks fail before:** the three new steps run against round 9's shaders (`OKAY_SHADER_DIR`) fail 15 of
+their 31 checks (the puff stays 255 whatever the light, the soft edge keeps 1.00 at every height, every lamp's highlight
+is the pinpoint's 10 x 22). The editor's two changed files (`editor/main.cpp`, `RendererSettingsPanel.cpp`) were
+compiled (syntax only); the editor was not built or run. Pictures (outside the repository): before / after pairs at
+640 x 400 of a smoke column at dusk behind a wall and of three lamps over a glossy floor.
+
+**Not done / unverified:** particles cast no shadow and take no lamp's shadow or cloud shadow (the sun's cascades only,
+one tap: a hard edge across a puff); they are lit at their quads' corners (a lamp inside a large puff lights its corners,
+not its middle) by the frame's first 16 lights (with the light clusters, lights after the 16th do not reach them);
+particles are not in the motion picture; the soft edge needs the distance picture, so it is off in reflection probe
+captures; water is not in that picture (a puff does not fade into a water surface). A sized lamp is still a point for
+the ray-traced hits, the GI probes, the fog and the particles; a tube's soft shadow is round, not wider along the tube;
+a tube's ends are not rounded in its diffuse light (five points); the highlight's energy is kept only roughly (a ball
+1.09, a tube 0.69 to 1.45 of a pinpoint's sum here, by the view); a spot light's cone is taken from its middle. The
+rest of the audit's "missing" rows. With `OKAY_TEST_SHOTS` set, round 9's wave step fails (the extra picture frames
+before it move TAA's jitter; seen here, not looked into). Direct3D, Vulkan, Metal: unverified (the margins for WARP are
+reasoned, not run); not measured for speed (owner: speed later; the lit particle program loops over 16 lights per corner,
+and a frame with lit particles draws the sun's cascades even when the rays trace the shadows).
+
+Written from: Lambert's cosine law softened for a thin medium (a constant plus a cosine term; our own choice of 0.25
+and 0.75) and lit's own falloff and cone; the soft edge as a linear ramp of the gap behind the particle (the common
+"soft particles" idea, our own code); the cascade lookup as the volumetric fog's. Lamps: the representative point idea
+of B. Karis, "Real Shading in Unreal Engine 4" (SIGGRAPH 2013 course notes) for ball and tube lights and its widened
+roughness; the closest-point formulas were worked out here (a point and a line; two lines) and checked against a
+brute-force search; the five-point diffuse is our own, after the rectangle panel's 3 x 3. Our own code; no other
+project's code read. Possible IP conflicts: none found (a published shading idea, no data tables, no names taken).
+
 ## Frame cost of a built map (branch `claude/scene-fps`, 2026-12-09)
 
 The owner's report: the editor's Scene view (about 1072 x 473) showed 28 frames a second on a low-poly island of 447

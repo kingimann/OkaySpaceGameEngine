@@ -900,7 +900,9 @@ if(NOT EMSCRIPTEN)
     target_link_libraries(test_okay_renderer_gl PRIVATE okay::engine okay::platform)
     if(NOT WIN32)
         add_test(NAME okay_renderer_gl COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/run_under_xvfb.sh $<TARGET_FILE:test_okay_renderer_gl>)
-        set_tests_properties(okay_renderer_gl PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+        # 900 s: the program draws every step on llvmpipe in one process. Measured here on 4 busy cores (2026-12-09): 203 s
+        # with round 10, 310 s with round 11, more with the LOD steps; 300 s was no longer enough.
+        set_tests_properties(okay_renderer_gl PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 900)
     endif()
 endif()
 # The shader pipeline's programs through bgfx itself: every program and target on the Noop renderer (bgfx's own reader and

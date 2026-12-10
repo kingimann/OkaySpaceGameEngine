@@ -273,6 +273,69 @@ std::vector<std::string> SectionIds(const VsEditGraph& g);
 /// The width and height OkayBuilder's layout gives a block (the estimate every generated layout and regeneration uses).
 std::pair<float, float> EstimatedBlockSize(const VsEditGraph& g, int id);
 
+// ---- The page's session (7.2, 7.3, 7.5): what the person picked and answered, and what it would make. All the page's logic is
+// here; the Visual Script app's "Build it for me" page (shared/VisualScriptAppBuilder.cpp) only draws it, so the same steps run
+// headless and in tests. Nothing here keeps a copy of a rule or a graph: cards come from Resolve, the preview from BuildSetup on a
+// scratch copy, Apply from BuildSetup on the graph.
+/// One rule the person picked, as the page shows it.
+struct SessionCard {
+    std::string label;                          ///< its setup label
+    const Rule* rule = nullptr;
+    std::vector<const Question*> shown;         ///< the questions shown now, in the rule's order (a question whose condition is false is hidden)
+    std::map<std::string, std::string> answers; ///< every question's answer now: given, else from its provider, else its default (normalised)
+    std::vector<Problem> problems;              ///< the resolver's problems about this card, in its own sentences
+    std::vector<std::string> alsoAdds;          ///< titles of the rules added because this card needs them ("Keep a score")
+};
+/// What Apply would do, made on a scratch copy of the graph (7.3): the person's graph is never touched by a preview.
+struct SessionPreview {
+    bool ok = false;
+    std::vector<Problem> problems;              ///< why Apply would change nothing
+    std::vector<BuiltSection> sections;         ///< the sections it makes (ids as they would be)
+    std::vector<std::string> rows;              ///< what changes, in plain words
+    std::vector<std::string> parts, needs;      ///< the parts the script needs; those the object lacks
+    std::string text;                           ///< the graph's text after (drawn read-only by the page)
+};
+class Session {
+public:
+    std::vector<SetupUse> uses;                 ///< the picked rules, in the order they were picked (the plan's order does not depend on it)
+    /// Pick a rule: its new label ("" when there is no such rule or the setup is full).
+    std::string Add(const std::string& ruleId);
+    bool Remove(const std::string& label);
+    /// The label of the first pick of `ruleId` ("" when it is not picked).
+    std::string LabelOf(const std::string& ruleId) const;
+    /// Answer one question. False when there is no such label or question; a value of the wrong kind is kept and shown as a problem.
+    bool Set(const std::string& label, const std::string& question, const std::string& value);
+    /// The setup text of the picks (7.5: the saved setup and the test case are this text).
+    std::string Text() const;
+    /// Read a saved setup in place of the picks. False with `problems` when it is not one (the picks are then unchanged).
+    bool Load(const std::string& text, std::vector<Problem>& problems);
+    /// One card per pick, in pick order; `g` (optional) is the graph the picks go into, whose sections take part (a score it already
+    /// keeps is not added again).
+    std::vector<SessionCard> Cards(const VsEditGraph* g = nullptr, const std::set<std::string>& objectParts = {}) const;
+    /// What Apply would make in `g`, on a scratch copy.
+    SessionPreview Preview(const VsEditGraph& g, const std::set<std::string>& objectParts = {}) const;
+    /// Build the picks into `g` (BuildSetup): one change, or none and the problems.
+    BuildResult Apply(VsEditGraph& g, const std::set<std::string>& objectParts = {}) const;
+};
+/// The rules a page lists, in topic order then `order` then title: every registered rule but test rules (owner "test").
+std::vector<const Rule*> PageRules();
+/// A rule's answers in plain words for a section row: each answer given, a choice by its label ("All four ways, Arrow keys, 5").
+std::string AnswerWords(const Rule& r, const std::map<std::string, std::string>& answers);
+/// A Choice question's options as (label, value) pairs, from `choices "Label~value|..."`.
+std::vector<std::pair<std::string, std::string>> ChoiceOptions(const Question& q);
+
+// ---- Saved setups (7.5): `okaybuilder 1 setup` text in <project>/Assets/Builder/setups/ (and a per-user folder)
+/// The folder a project's setups are kept in.
+std::string SetupFolder(const std::string& projectDir);
+/// The setups in a folder, by name (the file name without `.okayrule`), sorted. Only files whose first line says `okaybuilder 1 setup`.
+std::vector<std::string> SavedSetups(const std::string& folder);
+/// Write `text` as setup `name` (a plain name: letters, digits, spaces, - and _; at most 60). False with `why`.
+bool SaveSetup(const std::string& folder, const std::string& name, const std::string& text, std::string& why);
+/// Read setup `name`. False with `why` when it is not there or too large.
+bool ReadSetup(const std::string& folder, const std::string& name, std::string& text, std::string& why);
+/// The graph's own sections as a setup (the answers they were built with), for "Save this script's setup".
+std::string GraphSetupText(const VsEditGraph& g);
+
 // ---- Parts (7.4): one typed table (replaces the word matching the recipes and templates used)
 /// The parts OkayBuilder knows, in the order they are added (Rigidbody, Trigger, Text, Solid, Bar, Health, Audio, Particles).
 const std::vector<std::string>& PartNames();

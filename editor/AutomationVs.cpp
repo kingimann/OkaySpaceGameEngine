@@ -339,7 +339,7 @@ void AddVsCommands(Registry& reg) {
                       }
                       return Result::Ok();
                   });
-              }, {code::NotFound, code::Refused}));
+              }, {code::NotFound}));
     r.Add(EditorCommand("vs.set_node", "Change a node's text field, a typed value on one of its unwired inputs, or where it sits.",
               {kGraph, okay::automation::Arg("node", ParamType::Integer, "The node.", true), okay::automation::Arg("arg", ParamType::String, "Its new text field."),
                okay::automation::Arg("input", ParamType::Integer, "The input pin whose typed value `value` sets."), okay::automation::Arg("value", ParamType::String, "That value, as typed in the editor."),
@@ -510,8 +510,12 @@ void AddVsCommands(Registry& reg) {
                   }
                   Result r = EditGraph(c, ed, false, [&](VsEditGraph& g) {
                       Value ids = Value::Arr();
-                      const std::set<int> made = c.Has("x") && c.Has("y") ? vsed::VsPasteText(g, rc->graph, (float)c.Num("x", 40.0), (float)c.Num("y", 40.0))
-                                                                         : vsed::VsInsertRecipe(g, rc->graph);
+                      std::string why;
+                      // a recipe an OkayBuilder rule covers is built there (below what is there; x and y are not used)
+                      const std::set<int> made = rc->setup[0] ? vsed::VsPlaceRecipe(g, *rc, &why)
+                                                 : c.Has("x") && c.Has("y") ? vsed::VsPasteText(g, rc->graph, (float)c.Num("x", 40.0), (float)c.Num("y", 40.0))
+                                                                            : vsed::VsInsertRecipe(g, rc->graph);
+                      if (made.empty() && !why.empty()) return Result::Fail(code::Refused, "The recipe could not be built here: " + why);
                       for (int id : made) ids.Push(Value::Num(id));
                       return Result::Ok(Value::Obj().Set("nodes", std::move(ids)));
                   });
@@ -544,7 +548,7 @@ void AddVsCommands(Registry& reg) {
                   });
                   if (r.ok) r.data.Set("added", AddMissingParts(go, built.parts, has));
                   return r;
-              }, {code::NotFound, code::Refused}));
+              }, {code::NotFound}));
     r.Add(EditorCommand("vs.build_section", "OkayBuilder: change one part a setup made (vs.build), keeping what the person changed by hand: `change` rebuilds it with new answers (the rest keep theirs) or a newer rule; `rebuild` with the same answers; `preview` says what either would do and changes nothing; `remove` takes the part out (blocks the person edited or wired stay, as theirs); `mine` makes the whole part the person's; `release` makes some blocks the person's; `list` says what each part is and what was changed by hand. A both-changed value keeps the person's unless `choices` says new. With an object, parts the change needs are added in the same undo step. One undo step.",
               {kGraph, okay::automation::Arg("action", ParamType::String, "list, preview, change, rebuild, remove, mine or release.", true),
                okay::automation::Arg("section", ParamType::String, "The part: s1, s2 ... (list gives them)."),
@@ -633,7 +637,7 @@ void AddVsCommands(Registry& reg) {
                   });
                   if (r.ok) r.data.Set("added", AddMissingParts(preview ? nullptr : go, res.parts, has));
                   return r;
-              }, {code::NotFound, code::Refused}));
+              }, {code::NotFound}));
 }
 
 } // namespace oked::automation

@@ -3,6 +3,21 @@
 // each particle is one instance:
 //   i_data0 xyz centre, w half size     i_data1 xyz stretch (Stretch mode), w rotation (radians)
 //   i_data2 picture rectangle u0 v0 u1 v1 (v0 = the picture's top edge)     i_data3 colour rgba (0..1)
+//
+// Round 10 (docs/rendering/okay_renderer.md "Round 10"; FramePasses.hpp ParticleFrameLight):
+//  * The scene's light (u_particle.z, ParticleSystem::lighting): per corner, the ambient light by the corner's facing
+//    (from below .. from above, as lit's hemisphere) plus each of the frame's first 16 lights with lit's own falloff and
+//    spot cone. A puff has no surface, so each corner gets a made-up facing: toward the camera, leaning outward toward
+//    its own corner (a ball seen from the front); a light counts in full where the corner faces it and a quarter where
+//    it faces away (smoke lets light through: 0.25 + 0.75 max(N . L, 0)), so a puff is brighter on the side its light comes from. The corners'
+//    values are blended across the quad. The light whose shadow the cascades hold (the sun) is kept apart and, per
+//    pixel, goes through the cascade the pixel's world point lies in (one hardware compare: the tap's 2 x 2 blend).
+//    Without the HDR chain the sum rolls off above 1 as lit's does.
+//  * Soft edges (u_particle.w, ParticleSystem::softness in metres): the pixel's alpha times
+//    clamp((scene distance - pixel distance) / softness, 0, 1), the scene's distance from the frame's distance picture
+//    (lineardepth.okayshader: distance / far in r + g / 255). Past the far distance the picture knows nothing: no fade.
+// Our own code and formulation: Lambert's cosine law softened for a thin medium (a constant plus a cosine term), the
+// lights' falloff as lit has it, the fade a linear ramp of the gap behind the particle.
 shader "Okay/Particles";
 program;
 
@@ -14,13 +29,31 @@ attribute vec4 i_data3;
 varying vec2 v_uv;
 varying vec2 v_corner;
 varying vec4 v_color;
+varying vec3 v_world;    // the pixel's world point on the quad
+varying vec4 v_screen;   // its clip position (the distance picture is read at xy / w)
+varying vec3 v_light;    // the scene's light without the shadowed sun
+varying vec3 v_sun;      // the shadowed sun's light (before its shadow)
 
 uniform mat4 u_viewProjection;
 uniform vec4 u_eye;
 uniform vec4 u_cameraRight;
 uniform vec4 u_cameraUp;
-uniform vec4 u_particle;   // x linear colour (the HDR chain: raise to 2.2), y soft round shape instead of the picture
+uniform vec4 u_particle;   // x linear colour (the HDR chain: raise to 2.2), y soft round shape instead of the picture,
+                           // z how much the scene's light counts (0: the particle shines by itself), w soft edge in metres (0: hard)
+uniform vec4 u_pAmbientSky;      // rgb the ambient light from above
+uniform vec4 u_pAmbientGround;   // rgb the ambient light from below
+uniform vec4 u_pLights;          // x lights (at most 16), y the shadowed sun's place among them (-1: none)
+uniform vec4 u_pLightPos[16];    // xyz position, w type (0 directional, 1 point, 2 spot, 3 area)
+uniform vec4 u_pLightDir[16];    // xyz direction, w range
+uniform vec4 u_pLightColor[16];  // rgb colour x intensity, w falloff (1: inverse square)
+uniform vec4 u_pLightCone[16];   // x cos of the outer angle, y of the inner
+uniform vec4 u_pShadow;          // x 1 with the sun's cascades, y cascades, z the shadow's strength
+uniform mat4 u_pCascade[4];      // world -> a cascade's (u, v, depth)
+uniform vec4 u_pCascadeSphere[4];   // xyz centre, w radius
+uniform vec4 u_pScreen;          // x 1 with the distance picture, y the distance its 1 stands for, z 1: its rows start at the top
 texture picture;
+texture shadowMap compare;       // the sun's cascades side by side (a stand-in when u_pShadow.x is 0)
+texture sceneDist;               // the opaque scene's distances (a stand-in when u_pScreen.x is 0)
 
 vertex {
     float c = cos(i_data1.w);
@@ -42,7 +75,60 @@ vertex {
         }
     }
     vec3 wp = i_data0.xyz + (ax * (k.x * lx) + ay * k.y) * i_data0.w;
-    clip = u_viewProjection * vec4(wp, 1.0);
+    vec4 cp = u_viewProjection * vec4(wp, 1.0);
+    clip = cp;
+    v_world = wp;
+    v_screen = cp;
+    vec3 light = vec3(1.0);
+    vec3 sunLight = vec3(0.0);
+    if (u_particle.z > 0.0) {
+        vec3 toEye = u_eye.xyz - i_data0.xyz;
+        float el = length(toEye);
+        toEye = el > 0.000001 ? toEye / el : vec3(0.0, 0.0, 1.0);
+        vec3 N = normalize(toEye + (ax * k.x + ay * k.y) * 1.5);   // the corner's made-up facing (the header)
+        light = mix(u_pAmbientGround.rgb, u_pAmbientSky.rgb, N.y * 0.5 + 0.5);
+        for i in 0..16 {
+            if (i < u_pLights.x) {
+                vec4 lp = u_pLightPos[i];
+                vec4 ld = u_pLightDir[i];
+                vec4 lc = u_pLightColor[i];
+                vec3 L = vec3(0.0, 1.0, 0.0);
+                float at = 1.0;
+                if (lp.w < 0.5) {
+                    L = normalize(-ld.xyz);
+                } else {
+                    vec3 toL = lp.xyz - wp;
+                    float d = length(toL);
+                    L = toL / max(d, 0.0001);
+                    float rng = max(ld.w, 0.0001);
+                    // dup-allow: .okayshader has no shared functions; lit.okayshader's falloff and spot cone, so a particle and a surface at one place get the same light
+                    if (lc.w > 0.5) {   // inverse-square with a window that reaches 0 at the range
+                        float dr = d / rng;
+                        float win = max(1.0 - dr * dr * dr * dr, 0.0);
+                        at = win * win / (1.0 + 8.0 * d * d / (rng * rng));
+                    } else {
+                        at = max(1.0 - d / rng, 0.0);
+                        at = at * at;
+                    }
+                    if (lp.w > 1.5 && lp.w < 2.5) {   // spot: a smooth cone
+                        vec4 cone = u_pLightCone[i];
+                        float cs = dot(normalize(ld.xyz), -L);
+                        float dn = cone.y - cone.x;
+                        float sp = dn > 0.0001 ? clamp((cs - cone.x) / dn, 0.0, 1.0) : (cs >= cone.x ? 1.0 : 0.0);
+                        at *= sp * sp * (3.0 - 2.0 * sp);
+                    }
+                }
+                vec3 add = lc.rgb * (at * (0.25 + 0.75 * max(dot(N, L), 0.0)));
+                if (abs(i - u_pLights.y) < 0.5) {
+                    sunLight += add;
+                } else {
+                    light += add;
+                }
+            }
+        }
+    }
+    v_light = light;
+    v_sun = sunLight;
     vec2 t = a_position * 0.5 + 0.5;
     v_uv = vec2(mix(i_data2.x, i_data2.z, t.x), mix(i_data2.w, i_data2.y, t.y));   // the top edge (corner y = 1) reads v0
     v_corner = a_position;
@@ -58,6 +144,37 @@ fragment {
         c.a *= max(core, halo);
     } else {
         c *= sample(picture, v_uv);
+    }
+    if (u_particle.z > 0.0) {
+        float sh = 1.0;
+        if (u_pShadow.x > 0.5) {   // the sun through the cascade this pixel's point lies in (volfog's rule)
+            // dup-allow: .okayshader has no shared functions; volfog.okayshader's cascade pick and read, with this program's names
+            float pick = -1.0;
+            for k in 0..4 {
+                vec4 sph = u_pCascadeSphere[k];
+                if (pick < 0.0 && k < u_pShadow.y && distance(v_world, sph.xyz) < sph.w) pick = k;
+            }
+            for k in 0..4 {
+                if (k == pick) {
+                    vec3 q = (u_pCascade[k] * vec4(v_world, 1.0)).xyz;
+                    if (q.z < 1.0 && q.x > 0.0 && q.x < 1.0 && q.y > 0.0 && q.y < 1.0)
+                        sh = 1.0 - u_pShadow.z * (1.0 - sampleCompare(shadowMap, vec2((k + q.x) / u_pShadow.y, q.y), q.z));
+                }
+            }
+        }
+        vec3 l = v_light + v_sun * sh;
+        if (u_particle.x < 0.5) {   // display values: roll off above 1 (lit's rule without the HDR chain)
+            vec3 over = max(l - 1.0, vec3(0.0));
+            l = clamp(l, 0.0, 1.0) + 0.3 * (1.0 - exp(-over / 0.3));
+        }
+        c.rgb *= mix(vec3(1.0), l, clamp(u_particle.z, 0.0, 1.0));
+    }
+    if (u_particle.w > 0.0 && u_pScreen.x > 0.5 && v_screen.w > 0.00001) {
+        vec2 suv = v_screen.xy / v_screen.w * 0.5 + 0.5;
+        if (u_pScreen.z > 0.5) suv.y = 1.0 - suv.y;
+        vec4 dp = sampleLevel(sceneDist, clamp(suv, vec2(0.0), vec2(1.0)), 0.0);
+        float dn = dp.r + dp.g / 255.0;
+        if (dn < 0.999) c.a *= clamp((dn * u_pScreen.y - length(u_eye.xyz - v_world)) / u_particle.w, 0.0, 1.0);
     }
     color = c;
 }

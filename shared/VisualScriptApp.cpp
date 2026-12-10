@@ -338,8 +338,8 @@ void VisualScriptApp::Impl::drawMenu(float X, float Y, float W, float h) {
                 UI::EndMenu();
             }
             if (UI::BeginMenu("Edit")) { menuOpenNow = true;
-                if (UI::MenuItem("Undo", "Ctrl+Z", false, !s.undo.empty())) vsed::VsUndo(s);
-                if (UI::MenuItem("Redo", "Ctrl+Y", false, !s.redo.empty())) vsed::VsRedo(s);
+                if (UI::MenuItem("Undo", "Ctrl+Z", false, !s.undo.empty())) undo();
+                if (UI::MenuItem("Redo", "Ctrl+Y", false, !s.redo.empty())) redo();
                 UI::MenuSeparator();
                 if (UI::MenuItem("Cut", "Ctrl+X", false, any)) { UI::SetClipboardText(vsed::VsSelectionText(s.g, s.sel).c_str()); vsed::VsDeleteBlocks(s.g, s.sel, true); s.sel.clear(); s.selected = -1; }
                 if (UI::MenuItem("Copy", "Ctrl+C", false, any)) UI::SetClipboardText(vsed::VsSelectionText(s.g, s.sel).c_str());
@@ -371,6 +371,8 @@ void VisualScriptApp::Impl::drawMenu(float X, float Y, float W, float h) {
                     const UI::Vec2 w = toWorld(cx - 100.0f, cy - 40.0f);
                     openPalette(cx - 160.0f, cy - 140.0f, w.x, w.y);
                 }
+                if (UI::MenuItem("Build it for me...")) openBuilder(0);
+                if (UI::IsItemHovered()) UI::SetTooltip("Answer a few questions and get a visual script you can edit.");
                 if (UI::MenuItem("Pick a Recipe...")) recipeBox = true;
                 if (UI::MenuItem("Templates...")) { templateBox = true; tplBuf[0] = 0; }
                 if (okay::editor::EditorState* e = ed()) {   // the editor: the graph runs on the selected object
@@ -508,7 +510,8 @@ void VisualScriptApp::Impl::drawDetails(float X, float Y, float W, float H, bool
         dl->AddLine(UI::Vec2(X, Y), UI::Vec2(X, Y + H), kLine);
         vsed::VsEditState& s = st();
         vsed::VsEditGraph& g = s.g;
-        fieldRects.clear();
+        for (auto it = fieldRects.begin(); it != fieldRects.end();)   // the Details pane's fields are drawn again; "Build it for me"'s keep theirs
+            it = it->first.rfind("okb.", 0) == 0 ? std::next(it) : fieldRects.erase(it);
         UI::SetCursorScreenPos(UI::Vec2(X + 16, Y + 12));   // room around the fields (the owner: "its to cramped and clamped")
         if (UI::BeginChild((cfg.idPrefix + "_detailslist").c_str(), W - 24, H - 20, false)) {
             UI::PushTextWrapPos(W - 40);
@@ -956,8 +959,8 @@ void VisualScriptApp::Impl::shortcuts(bool modal) {
     }
     if (UI::WantsTextInput() || !keyWait.empty()) return;   // (the Blocks tab's search field has the keyboard while it is typed in)   // a field has the keyboard (or a key field waits for a key)
     if (!canvasFocused) return;
-    if (ctrl && !shift && key(UI::KeyId_Z)) { vsed::VsUndo(s); return; }
-    if ((ctrl && key(UI::KeyId_Y)) || (ctrl && shift && key(UI::KeyId_Z))) { vsed::VsRedo(s); return; }
+    if (ctrl && !shift && key(UI::KeyId_Z)) { undo(); return; }
+    if ((ctrl && key(UI::KeyId_Y)) || (ctrl && shift && key(UI::KeyId_Z))) { redo(); return; }
     if (ctrl && key(UI::KeyId_A)) { s.sel.clear(); for (const auto& n : s.g.nodes) s.sel.insert(n.id); return; }
     const bool any = !s.sel.empty();
     if (ctrl && key(UI::KeyId_C) && any) { UI::SetClipboardText(vsed::VsSelectionText(s.g, s.sel).c_str()); note("Copied " + okayscriptide::CountOf((int)s.sel.size(), "block", "blocks")); return; }
@@ -1108,6 +1111,7 @@ void VisualScriptApp::Impl::frame(float X, float Y, float W, float H) {
     if (connectNode >= 0) drawConnectMenu();
     if (recipeBox) drawRecipeBox(X, Y, W, H);
     if (templateBox) drawTemplateBox(X, Y, W, H);
+    if (builderBox) drawBuilderBox(X, Y, W, H);
     if (openBox) drawOpenBox(X, Y, W, H);
     if (saveAsBox) drawSaveAsBox(X, Y, W, H);
     if (renameBox) drawRenameBox(X, Y, W, H);
@@ -1247,14 +1251,16 @@ bool VisualScriptApp::OpenDialog(const std::string& which) {
         i.recipeBox = true;
     } else if (which == "templates") {
         i.templateBox = true; i.tplBuf[0] = 0;
+    } else if (which == "builder") {
+        i.openBuilder(0);
     } else {
         return false;
     }
     return true;
 }
 bool VisualScriptApp::RunCommand(const std::string& id) { return vsed::VsRunCommand(m->st(), id, m->root()); }
-bool VisualScriptApp::Undo() { return vsed::VsUndo(m->st()); }
-bool VisualScriptApp::Redo() { return vsed::VsRedo(m->st()); }
+bool VisualScriptApp::Undo() { const std::size_t n = m->st().undo.size(); m->undo(); return m->st().undo.size() != n; }
+bool VisualScriptApp::Redo() { const std::size_t n = m->st().redo.size(); m->redo(); return m->st().redo.size() != n; }
 void VisualScriptApp::SelectAll() { vsed::VsEditState& s = m->st(); s.sel.clear(); for (const auto& n : s.g.nodes) s.sel.insert(n.id); }
 bool VisualScriptApp::CopySelection() {
     vsed::VsEditState& s = m->st();
@@ -1325,12 +1331,13 @@ bool VisualScriptApp::BlockOnScreen(int node, float& x0, float& y0, float& x1, f
     return true;
 }
 std::size_t VisualScriptApp::CheckNow() { m->checkNow(); return m->st().issues.size(); }
-std::vector<std::string> VisualScriptApp::ProblemLines() {
-    m->checkNow();
+std::vector<std::string> VisualScriptApp::Impl::problemLines() {
+    checkNow();
     std::vector<std::string> out;
-    for (const auto& is : m->st().issues) out.push_back(std::string(is.severity == 0 ? "Error: " : "Warning: ") + vsed::VsPlainIssue(is.message));
+    for (const auto& is : st().issues) out.push_back(std::string(is.severity == 0 ? "Error: " : "Warning: ") + vsed::VsPlainIssue(is.message));
     return out;
 }
+std::vector<std::string> VisualScriptApp::ProblemLines() { return m->problemLines(); }
 bool VisualScriptApp::FixProblem(std::size_t index) {
     m->checkNow();
     vsed::VsEditState& s = m->st();

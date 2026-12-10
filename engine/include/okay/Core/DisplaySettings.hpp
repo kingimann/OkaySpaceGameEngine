@@ -49,6 +49,9 @@ enum class RendererSwitch : int {
     Underwater,           ///< the view from under the surface: absorption and the water's colour (OKAY_UNDERWATER)
     // Round 9: a camera effect added at the end (the keys and their order stay).
     LensFlare,            ///< lens flare: ghosts and a halo of the brightest light, the sun's star (OKAY_LENS_FLARE)
+    // Round 10: the particles (ParticleSystem::lighting / softness choose per system; these allow it).
+    ParticleLighting,     ///< particles take the scene's light and the sun's shadow (OKAY_PARTICLE_LIGHTING)
+    SoftParticles,        ///< particles fade where they meet a surface instead of a hard line (OKAY_SOFT_PARTICLES)
     Count
 };
 constexpr int kRendererSwitches = (int)RendererSwitch::Count;

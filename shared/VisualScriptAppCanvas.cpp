@@ -197,17 +197,12 @@ void VisualScriptApp::Impl::drawCanvas(float X, float Y, float W, float H, bool 
         for (int ci = 0; ci < (int)g.comments.size(); ++ci) {
             const vsed::VsComment& c = g.comments[(std::size_t)ci];
             const UI::Vec2 a = toScreen(c.x, c.y), b = toScreen(c.x + c.w, c.y + c.h);
-            static const UI::Color32 tints[] = {Rgb(90, 110, 140, 60), Rgb(90, 150, 100, 60), Rgb(170, 130, 70, 60),
-                                                Rgb(160, 80, 90, 60), Rgb(120, 90, 160, 60), Rgb(110, 110, 110, 60)};
-            static const UI::Color32 edges[] = {Rgb(90, 110, 140, 200), Rgb(80, 130, 90, 200), Rgb(150, 110, 60, 200),
-                                                Rgb(140, 70, 80, 200), Rgb(110, 80, 150, 200), Rgb(100, 100, 106, 200)};
-            const std::size_t col = (std::size_t)(((c.color % 6) + 6) % 6);
-            dl->AddRectFilled(a, b, tints[col], 6.0f);
-            dl->AddRect(a, b, edges[col], 6.0f, 1.0f);
+            dl->AddRectFilled(a, b, FrameTint(c.color, false), 6.0f);
+            dl->AddRect(a, b, FrameTint(c.color, true), 6.0f, 1.0f);
             const float gs = std::max(8.0f, 14.0f * z);
             // UI round 22 (VS-26): the frame's title cut to the frame at the size it is drawn (it ran past a narrow frame's edge)
             dl->AddText(UI::GetFont(), fs, UI::Vec2(a.x + 8, a.y + 4), kText, FitAt(c.text, (b.x - a.x) - 16.0f, fs).c_str());
-            dl->AddTriangleFilled(UI::Vec2(b.x - gs, b.y - 2), UI::Vec2(b.x - 2, b.y - gs), UI::Vec2(b.x - 2, b.y - 2), edges[col]);
+            dl->AddTriangleFilled(UI::Vec2(b.x - gs, b.y - 2), UI::Vec2(b.x - 2, b.y - gs), UI::Vec2(b.x - 2, b.y - 2), FrameTint(c.color, true));
             grips.push_back({ci, UI::Vec2(b.x - gs * 0.4f, b.y - gs * 0.4f)});
             commentRects.push_back({a.x, a.y, b.x, b.y});
             if (m.x >= b.x - gs && m.x < b.x && m.y >= b.y - gs && m.y < b.y) gripHit = ci;

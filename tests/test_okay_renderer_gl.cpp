@@ -170,7 +170,9 @@ double LowerDiff(const std::vector<std::uint8_t>& a, const std::vector<std::uint
 // whole jitter cycle (the 8 frames after 16 to fill the history). One frame is not enough: a moving picture leans toward
 // the newest frame, which is drawn up to half a pixel off (the jitter), so its error against the frame without jitter
 // swings with the place in the cycle (measured for one running wave: 2.02 to 3.45 over the 8 places), and the place
-// depends on how many frames were drawn before (other steps, pictures saved, a backend that skips steps).
+// depends on how many frames were drawn before (other steps, pictures saved, a backend that skips steps). Each
+// measurement also starts from SceneRenderer::RestartHistory (the jitter cycle at its start, nothing kept from earlier
+// frames), so the same sea gives the same number in both steps of a plain run (the still seas: 0.85 and 0.48).
 // `pattern`: the motion picture carries the waves' travel (round 8); `subTexel`: TaaSettings::subTexel (round 9).
 // `patternItems`: the last TAA frame's count of pattern-carried waters.
 double RunningSeaTaaError(OkayRenderer& r, SceneRenderer& sr, int count, float speed, float move, bool pattern, float subTexel,
@@ -186,6 +188,7 @@ double RunningSeaTaaError(OkayRenderer& r, SceneRenderer& sr, int count, float s
     sc.Start(); sc.Update(0.0f); ApplySceneLight(sc);
     const SceneRenderer::ScreenSettings keepS = sr.Screen();
     const float black[4] = {0, 0, 0, 1};
+    sr.RestartHistory();   // the jitter cycle from its start, no history of the frames before: the same numbers wherever a step calls this
     sr.Screen().water.patternMotion = pattern;
     sr.Screen().taa.subTexel = subTexel;
     const int fill = 16, cycle = std::max(sr.Screen().taa.jitterFrames, 1);
@@ -812,6 +815,10 @@ int main() {
         sc0->Screen().contactShadows = false;
         // ... nor a lens flare (round 9; its own step at the end turns it on and measures it).
         sc0->Screen().camera.lensFlare = false;
+        // ... nor particles that take the scene's light or fade where they meet a surface (round 10; their own steps at
+        // the end turn them on and measure them).
+        sc0->Screen().particleLighting = false;
+        sc0->Screen().softParticles = false;
     }
 
     TEST_STEP("the box scene: OkayRenderer (OpenGL) against the software renderer");
@@ -2429,8 +2436,8 @@ int main() {
             // 1.02 / 6.63 / 4.45) is not explained yet (see okay_renderer.md, round 8). Margins: half and 0.6 of the heave's
             // error (llvmpipe gives 0.36 and 0.39), so WARP's slightly different rasterizing of the crests does not tip it.
             // Round 9 (the history's loss between its texels, the foam riding the waves; its own step below), and each
-            // number now the mean over a whole jitter cycle (RunningSeaTaaError): one wave 0.97 / 7.89 / 2.59, six waves
-            // 0.59 / 7.53 / 2.11 (carried: 0.33 and 0.28 of the heave's error).
+            // number now the mean over a whole jitter cycle from a restarted history (RunningSeaTaaError): one wave
+            // 0.85 / 7.90 / 2.59, six waves 0.48 / 7.53 / 2.13 (carried: 0.33 and 0.28 of the heave's error).
             CHECK(carried1 < heave1 * 0.5);
             CHECK(carried6 < heave6 * 0.6);
         }
@@ -6144,77 +6151,119 @@ int main() {
     {
         // A ball of 768 triangles (a tree several levels deep), its top half on a second joint moved 2.5 m along x: the
         // GPU's skinning and level-by-level refit give the same picture as the CPU copy they replace.
-        Scene s{"rt gpu skin"};
-        AddLightFloor(s, 16.0f);
-        GameObject* rig = s.CreateGameObject("Rig");
-        GameObject* hip = s.CreateGameObject("Hip");
-        GameObject* top = s.CreateGameObject("Top");
-        hip->transform->SetParent(rig->transform);
-        top->transform->SetParent(rig->transform);
-        auto* mr = rig->AddComponent<MeshRenderer>();
-        Mesh ball = Mesh::Sphere(0.7f, 16, 24);
-        for (Vec3& v : ball.vertices) v.y += 1.5f;
-        mr->mesh = ball;
-        auto* sk = rig->AddComponent<SkinnedMesh>();
-        sk->bind = ball;
-        sk->jointIdx.assign(ball.vertices.size(), {0, 1, 0, 0});
-        sk->jointWt.assign(ball.vertices.size(), {1.0f, 0.0f, 0.0f, 0.0f});
-        for (std::size_t v = 0; v < ball.vertices.size(); ++v) {
-            const float t = std::min(std::max((ball.vertices[v].y - 1.4f) / 0.2f, 0.0f), 1.0f);   // blended across the middle
-            sk->jointWt[v] = {1.0f - t, t, 0.0f, 0.0f};
-        }
-        sk->joints = {hip->transform, top->transform};
-        sk->inverseBind = {Mat4::Identity(), Mat4::Identity()};
-        GameObject* sun = rtSun(s, 90.0f, 0.0f, 0.1f);
-        if (sun->transform->Forward().y > 0.0f) sun->transform->localRotation = Quat::Euler(-90.0f, 0, 0);
-        s.renderSettings.skybox = false;
-        const bool gpuSkin = SkinnedMesh::GpuSkinning();
-        SkinnedMesh::GpuSkinning() = r->SupportsGpuSkinning();
+        // The step is run three times, with 0, 3 and 6 other frames drawn before it (what earlier steps do: with
+        // OKAY_TEST_SHOTS set they draw a different number). Its numbers must not depend on that. (Measured with 0 to 7
+        // frames before the fix: 15 to 117 channels against 24 to 75; after it 78 against 90 every time.)
+        struct SkinRun { SceneRenderer::Stats sg, sc; double noise = 0, diff = 0; int bigNoise = 0, big = 0; float under = 0, open = 0;
+                         std::vector<std::uint8_t> gpu; };
         const int W = 160, H = 120;
-        const Vec3 eye{0, 9, 6};
-        const Mat4 vp = Mat4::Perspective(50.0f, (float)W / H, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
-        s.Start();
-        top->transform->localPosition = Vec3{2.5f, 0, 0};
-        s.Update(0.0f);
-        sk->Skin();
-        ApplySceneLight(s);
-        const bool wasOn = ShadowsEnabled();
-        ShadowsEnabled() = true;
-        const float keep = SceneRenderer::RayTracedHistory();
-        SceneRenderer::RayTracedHistory() = 0.0f;   // each picture on its own (no history from the other path)
-        // Two GPU frames first: the trace's noise turns every frame, so their difference is what noise alone gives.
-        std::vector<std::uint8_t> gpu0 = rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, clear), W, H);
-        std::vector<std::uint8_t> gpu = rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, clear), W, H);
-        const SceneRenderer::Stats sg = r->Scene3D() ? r->Scene3D()->LastStats() : SceneRenderer::Stats{};
-        SceneRenderer::RayTracedGpuSkinning() = false;
-        std::vector<std::uint8_t> cpu = rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, clear), W, H);
-        const SceneRenderer::Stats sc = r->Scene3D() ? r->Scene3D()->LastStats() : SceneRenderer::Stats{};
-        SceneRenderer::RayTracedGpuSkinning() = true;
-        SceneRenderer::RayTracedHistory() = keep;
-        ShadowsEnabled() = wasOn;
-        SkinnedMesh::GpuSkinning() = gpuSkin;
-        const auto compare = [](const std::vector<std::uint8_t>& x, const std::vector<std::uint8_t>& y, int& big) {
-            double sum = 0.0;
-            big = 0;
-            for (std::size_t i = 0; i < x.size() && i < y.size(); ++i) {
-                const int dd = std::abs((int)x[i] - (int)y[i]);
-                sum += dd;
-                big += dd > 24 ? 1 : 0;
+        auto skinRun = [&](int framesBefore) {
+            SkinRun out;
+            {
+                Scene other{"rt other frames"};
+                AddLightFloor(other, 8.0f);
+                rtSun(other, 60.0f, 20.0f, 0.1f);
+                other.Start(); other.Update(0.0f);
+                ApplySceneLight(other);
+                const Vec3 oe{0, 4, 5};
+                const Mat4 ovp = Mat4::Perspective(50.0f, (float)W / H, 0.1f, 100.0f) * Mat4::LookAt(oe, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+                for (int f = 0; f < framesBefore; ++f) r->RenderScene(other, ovp, oe, W, H, clear);
             }
-            return sum / (double)std::max<std::size_t>(x.size(), 1);
+            // The step starts from a known state: no history of the frames before, the sequences at their start
+            // (SceneRenderer::RestartHistory). Without it the trace's noise and the TAA jitter of the three frames below
+            // are wherever the renderer's frame count stood, and the numbers moved with it (15 to 117 against 24 to 75).
+            if (r->Scene3D()) r->Scene3D()->RestartHistory();
+            Scene s{"rt gpu skin"};
+            AddLightFloor(s, 16.0f);
+            GameObject* rig = s.CreateGameObject("Rig");
+            GameObject* hip = s.CreateGameObject("Hip");
+            GameObject* top = s.CreateGameObject("Top");
+            hip->transform->SetParent(rig->transform);
+            top->transform->SetParent(rig->transform);
+            auto* mr = rig->AddComponent<MeshRenderer>();
+            Mesh ball = Mesh::Sphere(0.7f, 16, 24);
+            for (Vec3& v : ball.vertices) v.y += 1.5f;
+            mr->mesh = ball;
+            auto* sk = rig->AddComponent<SkinnedMesh>();
+            sk->bind = ball;
+            sk->jointIdx.assign(ball.vertices.size(), {0, 1, 0, 0});
+            sk->jointWt.assign(ball.vertices.size(), {1.0f, 0.0f, 0.0f, 0.0f});
+            for (std::size_t v = 0; v < ball.vertices.size(); ++v) {
+                const float t = std::min(std::max((ball.vertices[v].y - 1.4f) / 0.2f, 0.0f), 1.0f);   // blended across the middle
+                sk->jointWt[v] = {1.0f - t, t, 0.0f, 0.0f};
+            }
+            sk->joints = {hip->transform, top->transform};
+            sk->inverseBind = {Mat4::Identity(), Mat4::Identity()};
+            GameObject* sun = rtSun(s, 90.0f, 0.0f, 0.1f);
+            if (sun->transform->Forward().y > 0.0f) sun->transform->localRotation = Quat::Euler(-90.0f, 0, 0);
+            s.renderSettings.skybox = false;
+            const bool gpuSkin = SkinnedMesh::GpuSkinning();
+            SkinnedMesh::GpuSkinning() = r->SupportsGpuSkinning();
+            const Vec3 eye{0, 9, 6};
+            const Mat4 vp = Mat4::Perspective(50.0f, (float)W / H, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+            s.Start();
+            top->transform->localPosition = Vec3{2.5f, 0, 0};
+            s.Update(0.0f);
+            sk->Skin();
+            ApplySceneLight(s);
+            const bool wasOn = ShadowsEnabled();
+            ShadowsEnabled() = true;
+            const float keep = SceneRenderer::RayTracedHistory();
+            SceneRenderer::RayTracedHistory() = 0.0f;   // each picture on its own (no history from the other path)
+            // Two GPU frames first: the trace's noise turns every frame, so their difference is what noise alone gives.
+            std::vector<std::uint8_t> gpu0 = rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, clear), W, H);
+            out.gpu = rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, clear), W, H);
+            out.sg = r->Scene3D() ? r->Scene3D()->LastStats() : SceneRenderer::Stats{};
+            SceneRenderer::RayTracedGpuSkinning() = false;
+            std::vector<std::uint8_t> cpu = rhitest::Bytes(r->RenderScene(s, vp, eye, W, H, clear), W, H);
+            out.sc = r->Scene3D() ? r->Scene3D()->LastStats() : SceneRenderer::Stats{};
+            SceneRenderer::RayTracedGpuSkinning() = true;
+            SceneRenderer::RayTracedHistory() = keep;
+            ShadowsEnabled() = wasOn;
+            SkinnedMesh::GpuSkinning() = gpuSkin;
+            const auto compare = [](const std::vector<std::uint8_t>& x, const std::vector<std::uint8_t>& y, int& big) {
+                double sum = 0.0;
+                big = 0;
+                for (std::size_t i = 0; i < x.size() && i < y.size(); ++i) {
+                    const int dd = std::abs((int)x[i] - (int)y[i]);
+                    sum += dd;
+                    big += dd > 24 ? 1 : 0;
+                }
+                return sum / (double)std::max<std::size_t>(x.size(), 1);
+            };
+            out.noise = compare(gpu0, out.gpu, out.bigNoise);
+            out.diff = compare(out.gpu, cpu, out.big);
+            out.under = Luma(out.gpu, rtScenePixel(vp, W, H, Vec3{2.5f, 0, -0.35f}));
+            out.open = Luma(out.gpu, rtScenePixel(vp, W, H, Vec3{2.5f, 0, 2.5f}));
+            return out;
         };
-        int bigNoise = 0, big = 0;
-        const double noise = compare(gpu0, gpu, bigNoise), diff = compare(gpu, cpu, big);
-        const float under = Luma(gpu, rtScenePixel(vp, W, H, Vec3{2.5f, 0, -0.35f}));
-        const float open = Luma(gpu, rtScenePixel(vp, W, H, Vec3{2.5f, 0, 2.5f}));
+        const SkinRun first = skinRun(0);
+        const SceneRenderer::Stats& sg = first.sg;
+        const SceneRenderer::Stats& sc = first.sc;
         std::printf("  GPU path: %u mesh(es), %u dispatches, %u deforming; CPU path: %u on the GPU; mean difference %.2f,"
                     " channels off by more than 24: %d (two GPU frames: %.2f, %d); floor under the moved top %.1f, open floor %.1f\n",
-                    sg.rtGpuSkinned, sg.rtSkinDispatches, sg.rtDeforming, sc.rtGpuSkinned, diff, big, noise, bigNoise, under, open);
+                    sg.rtGpuSkinned, sg.rtSkinDispatches, sg.rtDeforming, sc.rtGpuSkinned, first.diff, first.big, first.noise,
+                    first.bigNoise, first.under, first.open);
         CHECK(sg.rayTraced && sc.rayTraced);
         CHECK(sg.rtGpuSkinned == 1 && sg.rtSkinDispatches >= 4 && sc.rtGpuSkinned == 0);
-        CHECK(diff < 1.0 && big <= bigNoise * 2 + 40);   // no more than the frames' own noise
-        CHECK(under < open - 25.0f);
-        if (shots) rhitest::SaveUpright(std::string(shots) + "/okr_gl_rt_gpu_skin.png", rhitest::FlipRows(gpu.data(), W, H), W, H);
+        CHECK(first.diff < 1.0 && first.big <= first.bigNoise * 2 + 40);   // no more than the frames' own noise
+        CHECK(first.under < first.open - 25.0f);
+        int bigMin = first.big, bigMax = first.big, noiseMin = first.bigNoise, noiseMax = first.bigNoise, over = 0;
+        std::printf("  with 0, 3, 6 other frames drawn before: GPU against CPU / two GPU frames, channels off by more than 24: %d / %d",
+                    first.big, first.bigNoise);
+        for (int before = 3; before <= 6; before += 3) {
+            const SkinRun again = skinRun(before);
+            std::printf(", %d / %d", again.big, again.bigNoise);
+            bigMin = std::min(bigMin, again.big); bigMax = std::max(bigMax, again.big);
+            noiseMin = std::min(noiseMin, again.bigNoise); noiseMax = std::max(noiseMax, again.bigNoise);
+            over += !(again.diff < 1.0 && again.big <= again.bigNoise * 2 + 40);
+        }
+        std::printf("\n  spread: %d to %d against %d to %d; runs over the limit: %d\n", bigMin, bigMax, noiseMin, noiseMax, over);
+        CHECK(over == 0);
+        // From the same start the three runs draw the same frames (a few channels are allowed for a driver that is not
+        // exact from run to run; llvmpipe gives the same numbers every time).
+        CHECK(bigMax - bigMin <= 6 && noiseMax - noiseMin <= 6);
+        if (shots) rhitest::SaveUpright(std::string(shots) + "/okr_gl_rt_gpu_skin.png", rhitest::FlipRows(first.gpu.data(), W, H), W, H);
     }
 
     TEST_STEP("ray tracing, round 2: a non-caster shows in the mirror; a see-through surface gets the sun's traced shadow");
@@ -7746,7 +7795,10 @@ int main() {
         // and with OKAY_TEST_SHOTS, which draw a different number of frames before this step. Measured on llvmpipe with
         // 0 to 7 frames drawn before the step (the 8 places to start in): moved 2.46 to 2.53 (before: 3.94 to 4.10),
         // running 2.55 to 2.60 (before: 4.11 to 4.26); six waves running 2.11 to 2.14 (before: 4.32 to 4.37); the still
-        // seas 0.71 to 1.15 and 0.45 to 0.77 (16 frames do not quite settle a still picture's history). The checks: a
+        // seas 0.71 to 1.15 and 0.45 to 0.77 (16 frames do not quite settle a still picture's history). Since each
+        // measurement restarts the history and the cycle, one place only: still 0.85 and 0.48, moved 2.51 (before: 3.98),
+        // running 2.59 (before: 4.16), six waves running 2.13 (before: 4.33); with OKAY_TEST_SHOTS they differ by 0.01 to
+        // 0.04 here (0.86, 2.50, 2.58, 2.15; 3.95, 4.13, 4.37: something outside the history still differs). The checks: a
         // running wave within 1.3 x + 0.3 of the rigidly moved sea (the waves' own motion adds little now; before round 9
         // the foam added about 0.4), and the history's weighting takes at least a quarter off the error of each (measured:
         // 36 to 40 % off the moved sea and the running wave, half off the six waves). The moved sea's limit was 0.67,
@@ -7902,6 +7954,463 @@ int main() {
             rhitest::SaveUpright(std::string(shots) + "/okr_flare_wall.png", rhitest::FlipRows(wallOn.data(), FW, FH), FW, FH);
         }
         fs->Screen() = keepF;
+    }
+
+    // ---- Round 10 (docs/rendering/okay_renderer.md "Round 10"). Each step sets the settings it needs and puts them back;
+    // they come after every earlier step, so no earlier step's frame count or history moves. ----
+    // Mean of channel `ch` (3: the luma) over the (2 half + 1)^2 pixels around world point `p` (rows top-down, as Bytes gives them).
+    auto r10Mean = [](const std::vector<std::uint8_t>& px, int W, int H, const Mat4& vp, const Vec3& p, int ch, int half) {
+        const Vec4 c = vp * Vec4{p, 1.0f};
+        const int cx = (int)((c.x / c.w * 0.5f + 0.5f) * (float)W), cy = (int)((0.5f - c.y / c.w * 0.5f) * (float)H);
+        double sum = 0.0;
+        int n = 0;
+        for (int y = cy - half; y <= cy + half; ++y)
+            for (int x = cx - half; x <= cx + half; ++x) {
+                if (x < 0 || y < 0 || x >= W || y >= H) continue;
+                const std::size_t i = ((std::size_t)y * (std::size_t)W + (std::size_t)x) * 4;
+                sum += ch == 3 ? 0.2126 * px[i] + 0.7152 * px[i + 1] + 0.0722 * px[i + 2] : (double)px[i + (std::size_t)ch];
+                ++n;
+            }
+        return n ? sum / n : 0.0;
+    };
+    // One still puff (or `count` of them on one spot) that lives through the test.
+    auto r10Puff = [](Scene& s, const Vec3& at, float size, int count) {
+        GameObject* go = s.CreateGameObject("Puff");
+        go->transform->localPosition = at;
+        auto* ps = go->AddComponent<ParticleSystem>();
+        ps->emissionRate = 0.0f; ps->burstCount = count; ps->startLifetime = 100.0f;
+        ps->startVelocity = Vec3{0, 0, 0}; ps->velocityRandom = 0.0f; ps->gravityModifier = 0.0f; ps->windInfluence = 0.0f;
+        ps->fadeOverLife = false; ps->startSize = size; ps->startColor = Color(1.0f, 1.0f, 1.0f, 1.0f);
+        return ps;
+    };
+
+    TEST_STEP("round 10: particles take the scene's light and the sun's shadow (ParticleSystem::lighting; the switch turns it off)");
+    if (SceneRenderer* fs = r->Scene3D()) {
+        fs->FollowSettingsNow();   // (nothing of an earlier step's switches still waiting)
+        const SceneRenderer::ScreenSettings keepP = fs->Screen();
+        const bool keepRt = SceneRenderer::RayTracing(), keepGi = SceneRenderer::RayTracedGI(), keepSh = ShadowsEnabled();
+        auto plain = [&]() {
+            fs->Screen().antiAliasing = AntiAliasing::Off; fs->Screen().ssr.on = false; fs->Screen().fog.on = false;
+            fs->Screen().sky.atmosphere = false; fs->Screen().sky.clouds = false; fs->Screen().camera.lensFlare = false;
+            fs->Screen().contactShadows = false;
+            fs->Screen().particleLighting = true; fs->Screen().softParticles = true;
+        };
+        plain();
+        SceneRenderer::RayTracing() = false; SceneRenderer::RayTracedGI() = false; ShadowsEnabled() = true;
+        r->SetDrawParticles(true);
+        const int LW = 160, LH = 120;
+        const float black[4] = {0, 0, 0, 1};
+        const Vec3 eyeL{0, 0, 5};
+        const Mat4 vpL = Mat4::Perspective(40.0f, (float)LW / LH, 0.1f, 100.0f) * Mat4::LookAt(eyeL, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+        struct Shot { float sun = 1.0f; float lighting = 1.0f; bool lamp = false; bool wall = false; bool shadows = true; };
+        auto shootL = [&](const Shot& o, SceneRenderer::Stats* st) {
+            Scene s{"lit particles"};
+            s.renderSettings.skybox = false;
+            s.renderSettings.tonemap = false;   // the plain path: colours in and out
+            GameObject* sun = s.CreateGameObject("Sun");
+            Light* sl = sun->AddComponent<Light>();
+            sl->intensity = o.sun; sl->ambient = 0.2f;
+            sun->transform->localRotation = Quat::Euler(0.0f, 90.0f, 0.0f);   // its light travels along +x: it comes from the left
+            if (sun->transform->Forward().x < 0.9f) sun->transform->localRotation = Quat::Euler(0.0f, -90.0f, 0.0f);
+            if (o.lamp) {   // a red lamp to the right of the puff
+                GameObject* lg = s.CreateGameObject("Lamp");
+                Light* ll = lg->AddComponent<Light>();
+                ll->type = Light::Type::Point; ll->color = Color(1.0f, 0.1f, 0.1f, 1.0f); ll->intensity = 2.0f; ll->range = 8.0f;
+                ll->castShadows = false;
+                lg->transform->localPosition = Vec3{2.0f, 0.0f, 0.0f};
+            }
+            if (o.wall) {   // a wall to the left, outside the picture, between the sun and the puff
+                GameObject* wg = s.CreateGameObject("Wall");
+                wg->AddComponent<MeshRenderer>()->mesh = Mesh::Cube(1.0f);
+                wg->transform->localScale = Vec3{0.3f, 5.0f, 5.0f};
+                wg->transform->localPosition = Vec3{-3.2f, 0.0f, 0.0f};
+            }
+            ParticleSystem* ps = r10Puff(s, Vec3{0, 0, 0}, 1.5f, 3);
+            ps->lighting = o.lighting; ps->receiveShadows = o.shadows; ps->softness = 0.0f;
+            s.Start(); s.Update(0.01f); ApplySceneLight(s);
+            const std::vector<std::uint8_t> px = rhitest::Bytes(r->RenderScene(s, vpL, eyeL, LW, LH, black), LW, LH);
+            if (st) *st = fs->LastStats();
+            return px;
+        };
+        // The puff's solid core is 0.6 m in radius (0.4 of its size); the samples: its middle, 0.3 m left and right.
+        const Vec3 mid{0, 0, 0}, left{-0.3f, 0, 0}, right{0.3f, 0, 0};
+        auto grey = [&](const std::vector<std::uint8_t>& px, const Vec3& p) { return r10Mean(px, LW, LH, vpL, p, 3, 2); };
+        SceneRenderer::Stats stLit{}, stSelf{}, stShadow{}, stNoRecv{}, stRt{};
+        Shot o;
+        o.lighting = 0.0f;
+        const std::vector<std::uint8_t> self = shootL(o, &stSelf);       // it shines by itself: white whatever the light
+        o.lighting = 1.0f;
+        const std::vector<std::uint8_t> lit = shootL(o, &stLit);         // the sun from the left, the ambient light
+        o.sun = 0.0005f;
+        const std::vector<std::uint8_t> ambient = shootL(o, nullptr);    // the ambient light alone
+        o.lamp = true;
+        const std::vector<std::uint8_t> lamp = shootL(o, nullptr);       // ... and a red lamp on the right
+        o = Shot(); o.wall = true;
+        const std::vector<std::uint8_t> shadow = shootL(o, &stShadow);   // a wall between the sun and the puff
+        o.shadows = false;
+        const std::vector<std::uint8_t> noRecv = shootL(o, &stNoRecv);   // ... which this system does not take
+        o.shadows = true;
+        SceneRenderer::RayTracing() = true;                              // a frame whose shadows the rays trace: the
+        const std::vector<std::uint8_t> shadowRt = shootL(o, &stRt);     // cascades are drawn for the particles alone
+        SceneRenderer::RayTracing() = false;
+        fs->Screen().particleLighting = false;                           // the renderer's switch off: as lighting 0
+        o = Shot();
+        SceneRenderer::Stats stOffSw{};
+        const std::vector<std::uint8_t> switched = shootL(o, &stOffSw);
+        fs->Screen().particleLighting = true;
+        const double selfMid = grey(self, mid), selfDiff = grey(self, left) - grey(self, right);
+        const double litMid = grey(lit, mid), litLeft = grey(lit, left), litRight = grey(lit, right);
+        const double ambMid = grey(ambient, mid);
+        const double lampRL = r10Mean(lamp, LW, LH, vpL, right, 0, 2) - r10Mean(lamp, LW, LH, vpL, left, 0, 2);
+        const double lampRedOverGreen = r10Mean(lamp, LW, LH, vpL, right, 0, 2) - r10Mean(lamp, LW, LH, vpL, right, 1, 2);
+        const double shMid = grey(shadow, mid), noRecvMid = grey(noRecv, mid), rtMid = grey(shadowRt, mid);
+        double swDiff = 0.0;
+        for (std::size_t i = 0; i < self.size(); ++i) swDiff = std::max(swDiff, std::fabs((double)self[i] - (double)switched[i]));
+        // The CPU form of particles.okayshader's corner light: the corner's made-up facing is the direction to the camera
+        // plus 1.5 x the corner's own offset; a light counts 0.25 + 0.75 max(N . L, 0). The sun here comes from -x, the
+        // camera looks along -z: the two left corners get 0.25 + 0.75 x 1.5 / sqrt(1.5^2 + 1.5^2 + 1), the right ones 0.25;
+        // across the quad (half size 0.8 x the particle's size = 1.2 m) the value is linear.
+        const double cornerL = 0.25 + 0.75 * 1.5 / std::sqrt(1.5 * 1.5 * 2.0 + 1.0), cornerR = 0.25;
+        auto sunAt = [&](double x) { const double k = x / 1.2; return 0.5 * (cornerL + cornerR) + 0.5 * (cornerR - cornerL) * k; };
+        const double wantMid = 255.0 * sunAt(0.0), wantSide = 255.0 * (sunAt(-0.3) - sunAt(0.3));
+        std::printf("  shining by itself: middle %.1f, left - right %.1f; lit: middle %.1f (ambient alone %.1f; the sun adds %.1f, the"
+                    " formula %.1f), left - right %.1f (formula %.1f)\n", selfMid, selfDiff, litMid, ambMid, litMid - ambMid, wantMid,
+                    litLeft - litRight, wantSide);
+        std::printf("  a red lamp on the right: red right - left %.1f, red - green on the right %.1f\n", lampRL, lampRedOverGreen);
+        std::printf("  behind a wall: %.1f (ambient %.1f, open %.1f); not taking shadows %.1f; in a ray-traced frame %.1f (cascades for"
+                    " it: %u); batches lit %u / shadowed %u (no wall %u, not taking %u, traced frame %u)\n", shMid, ambMid, litMid,
+                    noRecvMid, rtMid, stRt.fogCascades, stShadow.particlesLit, stShadow.particlesShadowed, stLit.particlesShadowed,
+                    stNoRecv.particlesShadowed, stRt.particlesShadowed);
+        std::printf("  the switch off: largest difference from shining by itself %.1f, lit batches %u\n", swDiff, stOffSw.particlesLit);
+        CHECK(selfMid > 250.0 && std::fabs(selfDiff) < 2.0 && stSelf.particlesLit == 0);
+        // Margins: the formula within 10 grey levels of 255 in the middle and 6 of the side difference (the puff's three
+        // overlapping quads are opaque in the core, so no blending is in the numbers; 8-bit steps and the pixel grid's
+        // half-pixel offset of the samples are; Direct3D's WARP rasterizes the same quad a pixel differently at most).
+        CHECK(stLit.particlesLit == 1 && stLit.particles == 3);
+        CHECK(std::fabs((litMid - ambMid) - wantMid) < 10.0);
+        CHECK(std::fabs((litLeft - litRight) - wantSide) < 6.0 && litLeft - litRight > 12.0);
+        CHECK(ambMid > 20.0 && ambMid < 0.5 * litMid);
+        CHECK(lampRL > 10.0 && lampRedOverGreen > 30.0);
+        // The wall's shadow takes the sun's share (at most a fifth of it left: the cascade's filtered edge is far from the
+        // puff, the rest is rounding); a system that does not take shadows keeps it all.
+        // (With nothing that casts a shadow the frame has no cascades: the open frame's batch is lit, not shadowed.)
+        CHECK(stShadow.particlesShadowed == 1 && stLit.particlesShadowed == 0 && stNoRecv.particlesShadowed == 0);
+        CHECK(shMid - ambMid < 0.2 * (litMid - ambMid));
+        CHECK(std::fabs(noRecvMid - litMid) < 4.0);
+        CHECK(stRt.particlesShadowed == 1 && stRt.fogCascades > 0 && rtMid - ambMid < 0.2 * (litMid - ambMid));
+        CHECK(swDiff < 1.5 && stOffSw.particlesLit == 0);
+        // The player's switch (DisplaySettings, OKAY_PARTICLE_LIGHTING) reaches the renderer.
+        CHECK(DisplaySettings::SetRendererSwitch(RendererSwitch::ParticleLighting, 0));
+        fs->FollowSettingsNow();
+        const bool swOff = fs->Screen().particleLighting;
+        DisplaySettings::ClearRendererChoices();
+        fs->FollowSettingsNow();
+        CHECK(!swOff && fs->Screen().particleLighting);
+        r->SetDrawParticles(false);
+        SceneRenderer::RayTracing() = keepRt; SceneRenderer::RayTracedGI() = keepGi; ShadowsEnabled() = keepSh;
+        fs->Screen() = keepP;
+    }
+
+    TEST_STEP("round 10: soft particle edges (the fade by the gap to the scene behind; ParticleSystem::softness; the switch)");
+    if (SceneRenderer* fs = r->Scene3D()) {
+        fs->FollowSettingsNow();
+        const SceneRenderer::ScreenSettings keepP = fs->Screen();
+        const bool keepRt = SceneRenderer::RayTracing(), keepGi = SceneRenderer::RayTracedGI();
+        fs->Screen().antiAliasing = AntiAliasing::Off; fs->Screen().ssr.on = false; fs->Screen().fog.on = false;
+        fs->Screen().sky.atmosphere = false; fs->Screen().sky.clouds = false; fs->Screen().camera.lensFlare = false;
+        fs->Screen().particleLighting = true; fs->Screen().softParticles = true;
+        SceneRenderer::RayTracing() = false; SceneRenderer::RayTracedGI() = false;
+        const int SW2 = 320, SH2 = 240;
+        const float black[4] = {0, 0, 0, 1};
+        const Vec3 eyeS{0, 1.2f, 4.0f}, centre{0, 0.1f, 0};
+        const Mat4 vpS = Mat4::Perspective(40.0f, (float)SW2 / SH2, 0.1f, 100.0f) * Mat4::LookAt(eyeS, Vec3{0, 0.1f, 0}, Vec3{0, 1, 0});
+        // The camera's up axis (the quad's): square to its forward and its right.
+        const Vec3 fwdS = (Vec3{0, 0.1f, 0} - eyeS).Normalized();
+        const Vec3 rightS = Vec3::Cross(fwdS, Vec3{0, 1, 0}).Normalized();
+        const Vec3 camUp = Vec3::Cross(rightS, fwdS).Normalized();
+        auto shootS = [&](float softness, bool particles, bool contact, SceneRenderer::Stats* st) {
+            Scene s{"soft particles"};
+            s.renderSettings.skybox = false;
+            s.renderSettings.tonemap = false;
+            GameObject* fl = s.CreateGameObject("Floor");
+            auto* fm = fl->AddComponent<MeshRenderer>();
+            fm->mesh = Mesh::Cube(1.0f); fm->color = Color::FromBytes(70, 70, 70);
+            fl->transform->localScale = Vec3{12.0f, 0.2f, 12.0f};
+            fl->transform->localPosition = Vec3{0, -0.1f, 0};   // its top at height 0
+            GameObject* sun = s.CreateGameObject("Sun");
+            sun->AddComponent<Light>()->castShadows = false;
+            sun->transform->localRotation = Quat::Euler(60.0f, 20.0f, 0.0f);
+            ParticleSystem* ps = r10Puff(s, centre, 1.6f, 1);   // half in the floor: its core reaches 0.64 m around the centre
+            ps->lighting = 0.0f; ps->softness = softness;
+            s.Start(); s.Update(0.01f); ApplySceneLight(s);
+            r->SetDrawParticles(particles);
+            fs->Screen().contactShadows = contact;
+            const std::vector<std::uint8_t> px = rhitest::Bytes(r->RenderScene(s, vpS, eyeS, SW2, SH2, black), SW2, SH2);
+            if (st) *st = fs->LastStats();
+            return px;
+        };
+        SceneRenderer::Stats stHard{}, stSoft{}, stSw{}, stContact{};
+        const std::vector<std::uint8_t> base = shootS(0.0f, false, false, nullptr);
+        const std::vector<std::uint8_t> hard = shootS(0.0f, true, false, &stHard);
+        const std::vector<std::uint8_t> soft = shootS(1.0f, true, false, &stSoft);
+        // With the contact shadows on, their distance picture (drawn before the colour pass) is the one the particles read.
+        const std::vector<std::uint8_t> softContact = shootS(1.0f, true, true, &stContact);
+        fs->Screen().softParticles = false;
+        const std::vector<std::uint8_t> switched = shootS(1.0f, true, false, &stSw);
+        fs->Screen().softParticles = true;
+        // Points on the quad (through the puff's centre, facing the camera) at three heights over the floor; the gap behind
+        // each: where the eye's ray through it meets the floor (height 0), less the point's own distance.
+        const float heights[3] = {0.07f, 0.144f, 0.25f};
+        double worstHard = 0.0, worstSoft = 0.0, worstContact = 0.0, got[3] = {}, want[3] = {};
+        for (int k = 0; k < 3; ++k) {
+            const Vec3 p = centre + camUp * ((heights[k] - centre.y) / camUp.y);
+            const float mine = (p - eyeS).Magnitude();
+            const float tFloor = eyeS.y / (eyeS.y - p.y);   // the ray eye + t (p - eye) reaches height 0
+            const double fade = std::min(std::max((double)(tFloor * mine - mine) / 1.0, 0.0), 1.0);
+            const double g = r10Mean(base, SW2, SH2, vpS, p, 3, 0);
+            const double h = r10Mean(hard, SW2, SH2, vpS, p, 3, 0), sf = r10Mean(soft, SW2, SH2, vpS, p, 3, 0);
+            const double sc = r10Mean(softContact, SW2, SH2, vpS, p, 3, 0), gc = g;   // (the sun casts no shadow here)
+            got[k] = (sf - g) / std::max(h - g, 1.0);
+            want[k] = fade;
+            worstHard = std::max(worstHard, 255.0 - h);
+            worstSoft = std::max(worstSoft, std::fabs(got[k] - want[k]));
+            worstContact = std::max(worstContact, std::fabs((sc - gc) / std::max(h - g, 1.0) - want[k]));
+        }
+        double swDiff = 0.0;
+        for (std::size_t i = 0; i < hard.size(); ++i) swDiff = std::max(swDiff, std::fabs((double)hard[i] - (double)switched[i]));
+        std::printf("  the hard edge: at most %.1f under white at the three heights; the soft edge (1 m) keeps %.2f / %.2f / %.2f of the"
+                    " puff at %.2f / %.3f / %.2f m over the floor (the gap behind gives %.2f / %.2f / %.2f); worst %.3f apart, %.3f with"
+                    " the contact shadows' distance picture\n", worstHard, got[0], got[1], got[2], heights[0], heights[1], heights[2],
+                    want[0], want[1], want[2], worstSoft, worstContact);
+        std::printf("  soft batches: hard %u, soft %u, the switch off %u (largest difference from hard %.1f)\n", stHard.particlesSoft,
+                    stSoft.particlesSoft, stSw.particlesSoft, swDiff);
+        CHECK(worstHard < 3.0 && stHard.particlesSoft == 0);
+        // Margin: one pixel is 0.013 m on the quad here, which moves the gap by about 0.05 m (the view is about 15 degrees
+        // above the floor): 0.05 of the fade; the distance picture's 16 bits add under 0.01. Measured 0.004. 0.12 leaves
+        // room for a device that puts the sample a pixel or two elsewhere (WARP's fill rule against Mesa's).
+        CHECK(stSoft.particlesSoft == 1 && worstSoft < 0.12);
+        CHECK(got[0] < got[1] && got[1] < got[2] && got[0] < 0.5 && got[2] > 0.6);
+        CHECK(stContact.particlesSoft == 1 && worstContact < 0.12);
+        CHECK(stSw.particlesSoft == 0 && swDiff < 1.5);
+        CHECK(DisplaySettings::SetRendererSwitch(RendererSwitch::SoftParticles, 0));
+        fs->FollowSettingsNow();
+        const bool swOff = fs->Screen().softParticles;
+        DisplaySettings::ClearRendererChoices();
+        fs->FollowSettingsNow();
+        CHECK(!swOff && fs->Screen().softParticles);
+        r->SetDrawParticles(false);
+        SceneRenderer::RayTracing() = keepRt; SceneRenderer::RayTracedGI() = keepGi;
+        fs->Screen() = keepP;
+    }
+
+    TEST_STEP("round 10: lamps with a size: a ball lamp's round highlight, a tube lamp's streak and its light along the tube");
+    if (SceneRenderer* fs = r->Scene3D()) {
+        fs->FollowSettingsNow();
+        const SceneRenderer::ScreenSettings keepP = fs->Screen();
+        const bool keepRt = SceneRenderer::RayTracing(), keepGi = SceneRenderer::RayTracedGI();
+        fs->Screen().antiAliasing = AntiAliasing::Off; fs->Screen().ssr.on = false; fs->Screen().fog.on = false;
+        fs->Screen().sky.atmosphere = false; fs->Screen().sky.clouds = false; fs->Screen().camera.lensFlare = false;
+        fs->Screen().contactShadows = false;
+        SceneRenderer::RayTracing() = false; SceneRenderer::RayTracedGI() = false;
+        const int TW = 240, TH = 180;
+        const float black[4] = {0, 0, 0, 1};
+        // The lamp 1 m over a floor; `glossy`: the camera at the lamp's height looks at the floor half way to it (where
+        // the lamp's mirror image shows); else it looks down on a rough floor from above (the diffuse pool).
+        struct Lamp { float intensity = 0.25f; float radius = 0.0f; float length = 0.0f; float yaw = 0.0f; };
+        auto shootT = [&](const Lamp& o, bool glossy, Mat4* vpOut) {
+            Scene s{"lamps"};
+            s.renderSettings.skybox = false;
+            s.renderSettings.tonemap = false;
+            GameObject* fl = s.CreateGameObject("Floor");
+            auto* fm = fl->AddComponent<MeshRenderer>();
+            fm->mesh = Mesh::Cube(1.0f);
+            fm->color = glossy ? Color::FromBytes(30, 30, 30) : Color::FromBytes(200, 200, 200);
+            fm->specular = glossy ? 0.5f : 0.0f;
+            fm->roughness = glossy ? 0.3f : 1.0f;
+            fl->transform->localScale = Vec3{16.0f, 0.2f, 16.0f};
+            fl->transform->localPosition = Vec3{0, -0.1f, 0};
+            GameObject* sun = s.CreateGameObject("Sun");   // only the ambient floor
+            Light* sl = sun->AddComponent<Light>();
+            sl->intensity = 0.0005f; sl->ambient = 0.05f; sl->castShadows = false;
+            GameObject* lg = s.CreateGameObject("Lamp");
+            Light* l = lg->AddComponent<Light>();
+            l->type = Light::Type::Point; l->intensity = o.intensity; l->range = 12.0f; l->castShadows = false;
+            l->sourceRadius = o.radius; l->sourceLength = o.length;
+            lg->transform->localPosition = Vec3{0, 1.0f, 0};
+            lg->transform->localRotation = Quat::Euler(0.0f, o.yaw, 0.0f);
+            s.Start(); s.Update(0.0f); ApplySceneLight(s);
+            const Vec3 eye = glossy ? Vec3{0, 1.0f, 4.0f} : Vec3{0, 7.0f, 0.01f};
+            const Vec3 look = glossy ? Vec3{0, 0, 2.0f} : Vec3{0, 0, 0};
+            const Mat4 vp = Mat4::Perspective(50.0f, (float)TW / TH, 0.1f, 100.0f) * Mat4::LookAt(eye, look, Vec3{0, 1, 0});
+            if (vpOut) *vpOut = vp;
+            return rhitest::Bytes(r->RenderScene(s, vp, eye, TW, TH, black), TW, TH);
+        };
+        // The highlight: the lamp on less the lamp (nearly) off; its peak, how many columns of the peak's row and rows of
+        // the peak's column are above half of it, and its sum over the picture.
+        struct Spot { double peak = 0.0, sum = 0.0; int wide = 0, tall = 0, wideQ = 0, tallQ = 0; };
+        Lamp offL; offL.intensity = 0.0005f;
+        const std::vector<std::uint8_t> dark = shootT(offL, true, nullptr);
+        auto highlight = [&](const std::vector<std::uint8_t>& on) {
+            Spot sp;
+            std::vector<double> d((std::size_t)TW * TH, 0.0);
+            int px = 0, py = 0;
+            for (int y = 0; y < TH; ++y)
+                for (int x = 0; x < TW; ++x) {
+                    const std::size_t i = (std::size_t)y * TW + x;
+                    d[i] = Luma(on, i * 4) - Luma(dark, i * 4);
+                    sp.sum += std::max(d[i], 0.0);
+                    if (d[i] > sp.peak) { sp.peak = d[i]; px = x; py = y; }
+                }
+            for (int x = 0; x < TW; ++x) sp.wide += d[(std::size_t)py * TW + x] > 0.5 * sp.peak;
+            for (int y = 0; y < TH; ++y) sp.tall += d[(std::size_t)y * TW + px] > 0.5 * sp.peak;
+            for (int x = 0; x < TW; ++x) sp.wideQ += d[(std::size_t)py * TW + x] > 0.25 * sp.peak;
+            for (int y = 0; y < TH; ++y) sp.tallQ += d[(std::size_t)y * TW + px] > 0.25 * sp.peak;
+            return sp;
+        };
+        Lamp pin, ball, tube, tubeAway;
+        pin.intensity = 0.05f;   // (a pinpoint's highlight is so sharp that 0.25 runs past white; the sums are compared per intensity)
+        ball.radius = 0.4f;
+        tube.length = 3.0f;                              // along the light's right axis: across the picture
+        tubeAway.length = 3.0f; tubeAway.yaw = 90.0f;    // turned: along the view
+        const std::vector<std::uint8_t> pinPx = shootT(pin, true, nullptr), ballPx = shootT(ball, true, nullptr);
+        const std::vector<std::uint8_t> tubePx = shootT(tube, true, nullptr), tubeAwayPx = shootT(tubeAway, true, nullptr);
+        const Spot hp = highlight(pinPx), hb = highlight(ballPx), ht = highlight(tubePx), ha = highlight(tubeAwayPx);
+        std::printf("  the highlight on a glossy floor (peak, columns x rows above half of it, sum): a pinpoint %.1f, %d x %d, %.0f; a ball"
+                    " of 0.4 m %.1f, %d x %d, %.0f; a 3 m tube across %.1f, %d x %d, %.0f; the tube turned along the view %.1f, %d x %d, %.0f\n",
+                    hp.peak, hp.wide, hp.tall, hp.sum, hb.peak, hb.wide, hb.tall, hb.sum, ht.peak, ht.wide, ht.tall, ht.sum,
+                    ha.peak, ha.wide, ha.tall, ha.sum);
+        std::printf("  above a quarter of the peak: %d x %d, %d x %d, %d x %d, %d x %d\n", hp.wideQ, hp.tallQ, hb.wideQ, hb.tallQ,
+                    ht.wideQ, ht.tallQ, ha.wideQ, ha.tallQ);
+        // The diffuse pool on a rough floor from above: the floor 2.5 m along the tube against the floor under the lamp.
+        Mat4 vpTop;
+        const std::vector<std::uint8_t> darkTop = shootT(offL, false, &vpTop);
+        pin.intensity = tube.intensity = 1.2f;
+        const std::vector<std::uint8_t> pinTop = shootT(pin, false, nullptr), tubeTop = shootT(tube, false, nullptr);
+        auto pool = [&](const std::vector<std::uint8_t>& on, const Vec3& p) {
+            return r10Mean(on, TW, TH, vpTop, p, 3, 2) - r10Mean(darkTop, TW, TH, vpTop, p, 3, 2);
+        };
+        const double pinMid = pool(pinTop, Vec3{0, 0, 0}), pinOut = pool(pinTop, Vec3{2.5f, 0, 0}), pinSide = pool(pinTop, Vec3{0, 0, 2.5f});
+        const double tubeMid = pool(tubeTop, Vec3{0, 0, 0}), tubeOut = pool(tubeTop, Vec3{2.5f, 0, 0}), tubeSide = pool(tubeTop, Vec3{0, 0, 2.5f});
+        std::printf("  the light on a rough floor (under the lamp, 2.5 m along the tube, 2.5 m across it): a pinpoint %.1f / %.1f / %.1f;"
+                    " the tube %.1f / %.1f / %.1f\n", pinMid, pinOut, pinSide, tubeMid, tubeOut, tubeSide);
+        // Measured on llvmpipe (above half of the peak, columns x rows): a pinpoint 10 x 21, the ball 26 x 32, the tube across
+        // 140 x 22, the tube along the view 8 x 28; above a quarter: 16 x 32, 34 x 55, 148 x 34, 12 x 53. Peak per unit of
+        // intensity: 1040 / 428 / 268 / 536; sum per unit: 786,000 / 856,000 / 1,143,000 / 542,000. The margins below
+        // are ratios with 15 to 40 % of room: the shading is worked out per pixel from the same formulas on every device,
+        // so another rasterizer (WARP) can move a count by a pixel or two, not by a fifth.
+        const double perPin = 1.0 / 0.05, perBig = 1.0 / 0.25;   // the glossy frames' intensities (the pinpoint's, the others')
+        // A ball: wider and taller than a pinpoint's, with a lower peak; about the same light in all.
+        CHECK(hb.wide >= 2 * hp.wide && hb.tallQ * 10 >= hp.tallQ * 14);
+        CHECK(hb.peak * perBig < 0.6 * hp.peak * perPin && hp.peak < 200.0);   // (the pinpoint's peak not past white)
+        CHECK(hb.sum * perBig > 0.6 * hp.sum * perPin && hb.sum * perBig < 1.6 * hp.sum * perPin);
+        // A tube across the picture: a streak many times wider, no taller.
+        CHECK(ht.wide >= 8 * hp.wide && ht.tall * 10 <= hp.tall * 13);
+        // The same tube turned along the view: longer up the picture, no wider.
+        CHECK(ha.tallQ * 10 >= hp.tallQ * 14 && ha.wide * 10 <= hp.wide * 13);
+        CHECK(ht.sum * perBig > 0.4 * hp.sum * perPin && ht.sum * perBig < 2.5 * hp.sum * perPin);
+        CHECK(ha.sum * perBig > 0.4 * hp.sum * perPin && ha.sum * perBig < 2.5 * hp.sum * perPin);
+        // The rough floor (measured: a pinpoint 199.4 / 53.8 / 54.0, the tube 153.0 / 61.0 / 49.8): a pinpoint lights the
+        // floor the same along and across; the tube spreads its light along itself: less under its middle, more out
+        // along it than across it.
+        CHECK(std::fabs(pinOut - pinSide) < 3.0 && pinMid < 250.0);
+        CHECK(tubeMid < pinMid - 15.0 && tubeOut > tubeSide * 1.1);
+        CHECK(tubeOut / std::max(tubeMid, 1.0) > 1.25 * pinOut / std::max(pinMid, 1.0));
+        SceneRenderer::RayTracing() = keepRt; SceneRenderer::RayTracedGI() = keepGi;
+        fs->Screen() = keepP;
+    }
+
+    TEST_STEP("round 10: large pictures for people to look at (only with OKAY_TEST_SHOTS)");
+    if (SceneRenderer* fs = shots ? r->Scene3D() : nullptr) {
+        fs->FollowSettingsNow();
+        const SceneRenderer::ScreenSettings keepP = fs->Screen();
+        const bool keepRt = SceneRenderer::RayTracing(), keepGi = SceneRenderer::RayTracedGI(), keepSh = ShadowsEnabled();
+        fs->Screen().antiAliasing = AntiAliasing::Off; fs->Screen().ssr.on = false; fs->Screen().fog.on = false;
+        fs->Screen().sky.atmosphere = false; fs->Screen().sky.clouds = false; fs->Screen().camera.lensFlare = false;
+        SceneRenderer::RayTracing() = false; SceneRenderer::RayTracedGI() = false; ShadowsEnabled() = true;
+        const int BW = 640, BH = 400;
+        const float skyBlue[4] = {0.16f, 0.20f, 0.30f, 1.0f};   // dusk
+        // A smoke column behind a low wall: the sun comes from the left over the wall, so the column's foot is in the
+        // wall's shadow and its top in the sun; a red lamp stands to its right; the smoke meets the ground at its foot.
+        {
+            Scene s{"round 10 smoke"};
+            s.renderSettings.skybox = false;
+            s.renderSettings.tonemap = false;
+            auto box = [&](const char* name, Vec3 at, Vec3 scale, Color c) {
+                GameObject* g = s.CreateGameObject(name);
+                auto* m = g->AddComponent<MeshRenderer>();
+                m->mesh = Mesh::Cube(1.0f); m->color = c;
+                g->transform->localPosition = at; g->transform->localScale = scale;
+            };
+            box("Ground", Vec3{0, -0.1f, 0}, Vec3{30.0f, 0.2f, 30.0f}, Color::FromBytes(120, 125, 110));
+            box("Wall", Vec3{-2.2f, 1.2f, 0}, Vec3{0.3f, 2.4f, 5.0f}, Color::FromBytes(170, 150, 130));
+            GameObject* sun = s.CreateGameObject("Sun");
+            Light* sl = sun->AddComponent<Light>();
+            sl->intensity = 0.8f; sl->ambient = 0.12f; sl->color = Color(1.0f, 0.85f, 0.7f, 1.0f);
+            sun->transform->localRotation = Quat::Euler(40.0f, 90.0f, 0.0f);
+            if (sun->transform->Forward().x < 0.5f) sun->transform->localRotation = Quat::Euler(40.0f, -90.0f, 0.0f);
+            GameObject* lg = s.CreateGameObject("Lamp");
+            Light* ll = lg->AddComponent<Light>();
+            ll->type = Light::Type::Point; ll->color = Color(1.0f, 0.3f, 0.1f, 1.0f); ll->intensity = 1.6f; ll->range = 4.0f;
+            ll->castShadows = false;
+            lg->transform->localPosition = Vec3{1.5f, 0.6f, 0.8f};
+            GameObject* sg = s.CreateGameObject("Smoke");
+            ParticleSystem* ps = sg->AddComponent<ParticleSystem>();
+            ps->ApplyPreset(ParticleSystem::Preset::Smoke);
+            ps->windInfluence = 0.0f; ps->emissionRate = 40.0f; ps->maxParticles = 600; ps->startSize = 0.55f;
+            ps->noiseStrength = 0.3f;
+            for (int k = 0; k < ps->colorGradient.count; ++k) {   // pale smoke: the light on it shows
+                Color& c = ps->colorGradient.stops[k].color;
+                c.r = c.g = c.b = 0.9f;
+            }
+            s.Start();
+            for (int k = 0; k < 150; ++k) s.Update(1.0f / 30.0f);
+            ApplySceneLight(s);
+            const Vec3 eye{1.0f, 1.8f, 9.0f};
+            const Mat4 vp = Mat4::Perspective(45.0f, (float)BW / BH, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{-0.3f, 1.7f, 0}, Vec3{0, 1, 0});
+            r->SetDrawParticles(true);
+            fs->Screen().particleLighting = false; fs->Screen().softParticles = false;
+            const std::vector<std::uint8_t> before = rhitest::Bytes(r->RenderScene(s, vp, eye, BW, BH, skyBlue), BW, BH);
+            fs->Screen().particleLighting = true; fs->Screen().softParticles = true;
+            const std::vector<std::uint8_t> after = rhitest::Bytes(r->RenderScene(s, vp, eye, BW, BH, skyBlue), BW, BH);
+            const SceneRenderer::Stats st = fs->LastStats();
+            std::printf("  smoke: %u particles, lit batches %u, shadowed %u, soft %u\n", st.particles, st.particlesLit, st.particlesShadowed, st.particlesSoft);
+            rhitest::SaveUpright(std::string(shots) + "/okr_r10_smoke_before.png", rhitest::FlipRows(before.data(), BW, BH), BW, BH);
+            rhitest::SaveUpright(std::string(shots) + "/okr_r10_smoke_after.png", rhitest::FlipRows(after.data(), BW, BH), BW, BH);
+            r->SetDrawParticles(false);
+        }
+        // Three lamps over a glossy floor: as pinpoints (before), then a small bulb, a large ball and a tube (after).
+        for (int pass = 0; pass < 2; ++pass) {
+            Scene s{"round 10 lamps"};
+            s.renderSettings.skybox = false;
+            s.renderSettings.tonemap = false;
+            GameObject* fl = s.CreateGameObject("Floor");
+            auto* fm = fl->AddComponent<MeshRenderer>();
+            fm->mesh = Mesh::Cube(1.0f); fm->color = Color::FromBytes(45, 45, 50); fm->specular = 0.6f; fm->roughness = 0.28f;
+            fl->transform->localScale = Vec3{30.0f, 0.2f, 30.0f};
+            fl->transform->localPosition = Vec3{0, -0.1f, 0};
+            GameObject* sun = s.CreateGameObject("Sun");
+            Light* sl = sun->AddComponent<Light>();
+            sl->intensity = 0.0005f; sl->ambient = 0.08f; sl->castShadows = false;
+            const float xs[3] = {-3.2f, 0.0f, 3.2f};
+            const float radius[3] = {0.05f, 0.45f, 0.06f}, length[3] = {0.0f, 0.0f, 2.4f};
+            const Color cols[3] = {Color(1.0f, 0.85f, 0.6f, 1.0f), Color(0.7f, 0.85f, 1.0f, 1.0f), Color(0.8f, 1.0f, 0.8f, 1.0f)};
+            for (int k = 0; k < 3; ++k) {
+                GameObject* lg = s.CreateGameObject("Lamp");
+                Light* l = lg->AddComponent<Light>();
+                l->type = Light::Type::Point; l->color = cols[k]; l->intensity = 0.6f; l->range = 10.0f; l->castShadows = false;
+                if (pass == 1) { l->sourceRadius = radius[k]; l->sourceLength = length[k]; }
+                lg->transform->localPosition = Vec3{xs[k], 1.1f, 0};
+            }
+            s.Start(); s.Update(0.0f); ApplySceneLight(s);
+            const Vec3 eye{0, 1.3f, 6.0f};
+            const Mat4 vp = Mat4::Perspective(55.0f, (float)BW / BH, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0, 2.2f}, Vec3{0, 1, 0});
+            const float night[4] = {0.02f, 0.02f, 0.03f, 1.0f};
+            const std::vector<std::uint8_t> px = rhitest::Bytes(r->RenderScene(s, vp, eye, BW, BH, night), BW, BH);
+            rhitest::SaveUpright(std::string(shots) + (pass ? "/okr_r10_lamps_after.png" : "/okr_r10_lamps_before.png"),
+                                 rhitest::FlipRows(px.data(), BW, BH), BW, BH);
+        }
+        SceneRenderer::RayTracing() = keepRt; SceneRenderer::RayTracedGI() = keepGi; ShadowsEnabled() = keepSh;
+        fs->Screen() = keepP;
     }
 
     TEST_STEP("every pass program bound every texture it samples, for each of its draws (Direct3D reads nothing otherwise)");

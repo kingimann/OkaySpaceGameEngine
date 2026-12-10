@@ -2,7 +2,7 @@
 
 # Code index: engine-Render
 
-Back to the [code index](../code_index.md). 82 headers, 800 names.
+Back to the [code index](../code_index.md). 82 headers, 804 names.
 
 ## `engine/include/okay/Render/AmfReader.hpp`
 
@@ -209,21 +209,21 @@ Back to the [code index](../code_index.md). 82 headers, 800 names.
 - `DefaultLightDir` function, line 32: The engine's default key light direction (points down-forward-left).
 - `SceneLight` struct, line 38: The active directional light for 3D shading — a single global the player and
 - `LightSample` struct, line 52: One light gathered for a frame: directional, point, or spot. 'dir' points
-- `LightAttenuation` function, line 78: Distance attenuation for a positional light, shared by every shading path so
-- `AreaWrap` function, line 89: Wrap-diffuse for Area lights: softens N·L so a broad panel fills shadows.
-- `SpotCone` function, line 94: Smooth spot cone: 1 inside the soft inner angle, 0 outside the outer angle, smoothstep between (no visible ring where
-- `SoftClipLight` function, line 107: Brightness roll-off for the summed light: exactly as before up to 1.0 (so ordinary lighting does not change), and above 1.0 a
-- `LuxFromLumens` function, line 117
-- `SimpleIntensityFromLux` function, line 123
-- `SimpleEmissionFromNits` function, line 128: A glowing surface's luminance in nits (candela per square metre) in the same scale: a white matte surface lit by E lux
-- `AutoReferenceLux` function, line 133: Auto brightness: the reference illuminance for a scene is that of its brightest light as seen from 2 m (a sun counts
-- `LightCookie` struct, line 139: A mask a light shines through (a window, blinds, leaves). 0 = blocked, 1 = open. Small grayscale grids, built in code
-- `LightCookies` struct, line 158
-- `CookieAt` function, line 229: How much of the light's mask is open at world point 'p' (1 when the light has no mask). Spot: the mask fits the cone.
-- `RectLightTerm` function, line 248: Area light as a real rectangle: the panel is sampled on a 3x3 grid; each sample lights the point like a small
-- `LightDiffuseTerm` function, line 267: One light's diffuse factor at point 'p' with unit normal 'nn': N.L (or the panel's average), distance falloff, spot cone and
-- `LightSpecularSetup` function, line 290: Direction to the light ('ld') and its strength at 'p' for the Blinn-Phong highlight; false when no light arrives.
-- `SceneLights` struct, line 310: Multi-light shading: the player/editor fill this list from the scene's Light
+- `LightAttenuation` function, line 82: Distance attenuation for a positional light, shared by every shading path so
+- `AreaWrap` function, line 93: Wrap-diffuse for Area lights: softens N·L so a broad panel fills shadows.
+- `SpotCone` function, line 98: Smooth spot cone: 1 inside the soft inner angle, 0 outside the outer angle, smoothstep between (no visible ring where
+- `SoftClipLight` function, line 111: Brightness roll-off for the summed light: exactly as before up to 1.0 (so ordinary lighting does not change), and above 1.0 a
+- `LuxFromLumens` function, line 121
+- `SimpleIntensityFromLux` function, line 127
+- `SimpleEmissionFromNits` function, line 132: A glowing surface's luminance in nits (candela per square metre) in the same scale: a white matte surface lit by E lux
+- `AutoReferenceLux` function, line 137: Auto brightness: the reference illuminance for a scene is that of its brightest light as seen from 2 m (a sun counts
+- `LightCookie` struct, line 143: A mask a light shines through (a window, blinds, leaves). 0 = blocked, 1 = open. Small grayscale grids, built in code
+- `LightCookies` struct, line 162
+- `CookieAt` function, line 233: How much of the light's mask is open at world point 'p' (1 when the light has no mask). Spot: the mask fits the cone.
+- `RectLightTerm` function, line 252: Area light as a real rectangle: the panel is sampled on a 3x3 grid; each sample lights the point like a small
+- `LightDiffuseTerm` function, line 271: One light's diffuse factor at point 'p' with unit normal 'nn': N.L (or the panel's average), distance falloff, spot cone and
+- `LightSpecularSetup` function, line 294: Direction to the light ('ld') and its strength at 'p' for the Blinn-Phong highlight; false when no light arrives.
+- `SceneLights` struct, line 314: Multi-light shading: the player/editor fill this list from the scene's Light
 
 ## `engine/include/okay/Render/LightingPresets.hpp`
 
@@ -477,7 +477,8 @@ Back to the [code index](../code_index.md). 82 headers, 800 names.
 - `PassProgram` class, line 34: One program of the engine's own (an embedded .okayshader, optionally with a surface spliced in), built for the device.
 - `ScreenQuad` class, line 86: The two triangles of a full-screen pass: a static vertex buffer of six clip-space corners (a_position, vec2).
 - `SkyPass` class, line 104
-- `ParticleFramePass` class, line 175: Particle Systems inside the frame (particles.okayshader): every live particle as one instance of a camera-facing
+- `ParticleFrameLight` struct, line 178: The frame's light for the particles (round 10; particles.okayshader). A system with ParticleSystem::lighting takes the
+- `ParticleFramePass` class, line 201: Particle Systems inside the frame (particles.okayshader): every live particle as one instance of a camera-facing
 
 ## `engine/include/okay/Render/OkayRenderer/OkayRenderer.hpp`
 
@@ -501,30 +502,33 @@ Back to the [code index](../code_index.md). 82 headers, 800 names.
 
 ## `engine/include/okay/Render/OkayRenderer/Pbr.hpp`
 
-- `RoughnessFromShininess` function, line 45: The perceptual roughness (0 mirror .. 1 fully rough) of a material that only has a Blinn-Phong exponent
-- `RoughnessFromImportedShininess` function, line 54: The roughness factor of a material with a glTF metal-roughness map: the importer (ModelImport.cpp) stores glTF's
-- `DielectricF0` function, line 60: The reflectance at normal incidence of a non-metal: Burley's 0.08 x specular (MeshRenderer::specular 0.5 -> 0.04, the
-- `GgxD` function, line 66: GGX's distribution of microfacet normals, D(h), for alpha = roughness^2.
-- `SmithVisibility` function, line 73: Height-correlated Smith visibility V = G2 / (4 n.l n.v) for GGX (Heitz 2014).
-- `FresnelSchlick` function, line 82: Schlick's Fresnel for one channel.
-- `SpecularTerm` function, line 91: One light's specular reflection toward the eye, per unit of the light's colour x n.l, as the lit program computes it:
-- `SheenD` function, line 107: The "Charlie" sheen distribution for cloth: D(h) = (2 + 1/a) sin(theta_h)^(1/a) / (2 pi), a = sheen roughness^2
-- `SheenV` function, line 114: The cloth visibility 1 / (4 (n.l + n.v - n.l n.v)) (D. Neubelt, M. Pettineo, "Crafting a Next-Gen Material Pipeline
-- `GgxAnisoD` function, line 120: GGX anisotropic distribution for alphas along the tangent 'at' and bitangent 'ab' (Burley 2012; Walter et al. 2007's
-- `SmithAnisoVisibility` function, line 125: The matching height-correlated Smith visibility (Heitz 2014, eq. 99 with the anisotropic Lambda).
-- `AnisotropicAlphas` function, line 132: The alphas of an anisotropic surface as the glTF KHR_materials_anisotropy specification defines them: along the
-- `RadicalInverse2` function, line 141: Base-2 radical inverse of i (van der Corput), with floats as the shader does it (exact for i < 2^24).
-- `SampleGgxHalf` function, line 152: A GGX-distributed half vector around +Z for the Hammersley point (u1, u2) (Walter et al. eq. 35-36).
-- `EnvironmentBrdf` function, line 161: The split-sum table entry for (n.v, roughness): the environment's specular reflection is prefiltered x (F0 A + B)
-- `CubePoint` function, line 188: The direction through texel coordinates (s, t) (each 0..1) of cube face 'face' (0..5: +X, -X, +Y, -Y, +Z, -Z), by the
-- `CubeDirection` function, line 199
-- `CubeFaceOf` function, line 202: The face and texel coordinates of direction 'd' (the inverse of CubeDirection).
-- `CubeTexelSolidAngle` function, line 214: The solid angle of the texel centred at (s, t) of a size x size face: the face is the plane at distance 1, so a texel
-- `BrdfTable` function, line 226: The split-sum table computed on the CPU (128 samples an entry): the reference the GPU's table (envlight mode 7) is
-- `ProbeGridPicture` function, line 245: A LightProbeGrid as raw floats for the lit program's data picture (LightDataTarget's probe region): per probe and
-- `RefractInto` function, line 268: ---- transmission (lit.okayshader "transmission"; glTF KHR_materials_transmission, _volume, _ior) ----
-- `TransmissionExit` function, line 276: Where that ray leaves a slab 'thickness' thick (measured along -n): the path is thickness / cos(tt); 'path' gets it.
-- `VolumeTransmittance` function, line 284: Beer-Lambert absorption as KHR_materials_volume defines it: white light has 'attenuationColor' after
+- `RoughnessFromShininess` function, line 49: The perceptual roughness (0 mirror .. 1 fully rough) of a material that only has a Blinn-Phong exponent
+- `RoughnessFromImportedShininess` function, line 58: The roughness factor of a material with a glTF metal-roughness map: the importer (ModelImport.cpp) stores glTF's
+- `DielectricF0` function, line 64: The reflectance at normal incidence of a non-metal: Burley's 0.08 x specular (MeshRenderer::specular 0.5 -> 0.04, the
+- `GgxD` function, line 70: GGX's distribution of microfacet normals, D(h), for alpha = roughness^2.
+- `SmithVisibility` function, line 77: Height-correlated Smith visibility V = G2 / (4 n.l n.v) for GGX (Heitz 2014).
+- `FresnelSchlick` function, line 86: Schlick's Fresnel for one channel.
+- `SpecularTerm` function, line 95: One light's specular reflection toward the eye, per unit of the light's colour x n.l, as the lit program computes it:
+- `SheenD` function, line 111: The "Charlie" sheen distribution for cloth: D(h) = (2 + 1/a) sin(theta_h)^(1/a) / (2 pi), a = sheen roughness^2
+- `SheenV` function, line 118: The cloth visibility 1 / (4 (n.l + n.v - n.l n.v)) (D. Neubelt, M. Pettineo, "Crafting a Next-Gen Material Pipeline
+- `GgxAnisoD` function, line 124: GGX anisotropic distribution for alphas along the tangent 'at' and bitangent 'ab' (Burley 2012; Walter et al. 2007's
+- `SmithAnisoVisibility` function, line 129: The matching height-correlated Smith visibility (Heitz 2014, eq. 99 with the anisotropic Lambda).
+- `AnisotropicAlphas` function, line 136: The alphas of an anisotropic surface as the glTF KHR_materials_anisotropy specification defines them: along the
+- `RadicalInverse2` function, line 145: Base-2 radical inverse of i (van der Corput), with floats as the shader does it (exact for i < 2^24).
+- `SampleGgxHalf` function, line 156: A GGX-distributed half vector around +Z for the Hammersley point (u1, u2) (Walter et al. eq. 35-36).
+- `EnvironmentBrdf` function, line 165: The split-sum table entry for (n.v, roughness): the environment's specular reflection is prefiltered x (F0 A + B)
+- `CubePoint` function, line 192: The direction through texel coordinates (s, t) (each 0..1) of cube face 'face' (0..5: +X, -X, +Y, -Y, +Z, -Z), by the
+- `CubeDirection` function, line 203
+- `CubeFaceOf` function, line 206: The face and texel coordinates of direction 'd' (the inverse of CubeDirection).
+- `CubeTexelSolidAngle` function, line 218: The solid angle of the texel centred at (s, t) of a size x size face: the face is the plane at distance 1, so a texel
+- `BrdfTable` function, line 230: The split-sum table computed on the CPU (128 samples an entry): the reference the GPU's table (envlight mode 7) is
+- `ProbeGridPicture` function, line 249: A LightProbeGrid as raw floats for the lit program's data picture (LightDataTarget's probe region): per probe and
+- `RefractInto` function, line 272: ---- transmission (lit.okayshader "transmission"; glTF KHR_materials_transmission, _volume, _ior) ----
+- `TransmissionExit` function, line 280: Where that ray leaves a slab 'thickness' thick (measured along -n): the path is thickness / cos(tt); 'path' gets it.
+- `VolumeTransmittance` function, line 288: Beer-Lambert absorption as KHR_materials_volume defines it: white light has 'attenuationColor' after
+- `SphereLightPoint` function, line 298: ---- lamps with a size (lit.okayshader's point and spot lights with Light::sourceRadius / sourceLength; round 10) ----
+- `TubeLightPoint` function, line 308: A tube lamp's highlight: the point of the segment a..b (its ends relative to the surface point) nearest the mirror
+- `LampAlpha` function, line 320: The GGX alpha a lamp of 'size' metres (a ball's radius, a tube's half length) at 'dist' metres is shaded with: the lobe
 
 ## `engine/include/okay/Render/OkayRenderer/PostPasses.hpp`
 

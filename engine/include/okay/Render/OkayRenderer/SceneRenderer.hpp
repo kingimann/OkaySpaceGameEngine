@@ -170,6 +170,8 @@ public:
         std::uint32_t samples = 1;         ///< MSAA samples asked for the colour pass
         std::uint32_t particles = 0;       ///< particles drawn inside the frame
         std::uint32_t particleBatches = 0;
+        // Round 10: of those batches, the ones drawn with the scene's light, with the sun's shadow and with soft edges.
+        std::uint32_t particlesLit = 0, particlesShadowed = 0, particlesSoft = 0;
         std::uint32_t contactShadows = 0;  ///< flat ground shadows drawn (shadow maps off)
         std::uint32_t shaderReloads = 0;   ///< programs rebuilt from OKAY_SHADER_DIR this frame
         std::uint32_t colorDraws = 0;      ///< draws in the colour pass for the items (instanced groups count once)
@@ -386,6 +388,11 @@ public:
         bool skyMotion = true;
         /// The water pieces (DisplaySettings' water switches).
         WaterSettings water;
+        /// Round 10, the particles: the scene's light and the sun's shadow on systems that ask for it
+        /// (ParticleSystem::lighting; OKAY_PARTICLE_LIGHTING=0: every system shines by itself, as before), and soft edges
+        /// where a particle meets a surface (ParticleSystem::softness; OKAY_SOFT_PARTICLES=0: the hard line).
+        bool particleLighting = true;
+        bool softParticles = true;
         /// From DisplaySettings' renderer switches (the quality level, the player's own choices, the environment
         /// variables); a renderer then follows the switches whenever DisplaySettings::Generation() moves.
         ScreenSettings();
@@ -397,6 +404,12 @@ public:
     /// The seconds eye adaptation (automatic exposure) counts per frame: -1 (the default) Time::DeltaTime(), clamped to
     /// 0..0.25 (1/60 while it is 0); a value >= 0 is used as it is (tests, recordings at a fixed rate).
     static float& ExposureFrameSeconds() { static float s = -1.0f; return s; }
+    /// Start afresh in time: forget what every view keeps from earlier frames (the histories of the temporal
+    /// anti-aliasing, the ambient occlusion, the contact shadows and the ray tracing's denoise, the ray-traced probes'
+    /// light, the adapted exposure) and begin the frame-by-frame sequences again (the TAA jitter cycle, the noise's
+    /// turns: SequenceFrame). The next frames then come out as on a renderer that has drawn nothing yet. For a cut to
+    /// another scene or camera, and for tests whose numbers must not depend on the frames drawn before them.
+    void RestartHistory();
     /// Forget the adapted exposure of every view (the next frame measures afresh).
     void ResetExposure() { for (int i = 0; i < 4; ++i) m_post.ResetExposure(i); }
     /// The post chain's look-up table (its size, 0 when none loaded, and why).
@@ -929,6 +942,10 @@ private:
     // ---- end of the ray tracing block ----
     std::vector<float> m_scratch;
     std::uint64_t m_frame = 0;
+    std::uint64_t m_sequenceStart = 0;   // m_frame at the last RestartHistory
+    /// The frame's number in the frame-by-frame sequences (the jitter cycle, the noise's turns): frames since the
+    /// renderer started or since RestartHistory. m_frame itself only ages the caches.
+    std::uint64_t SequenceFrame() const { return m_frame - m_sequenceStart; }
     Stats m_stats;
 };
 

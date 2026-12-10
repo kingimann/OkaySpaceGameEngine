@@ -11686,6 +11686,15 @@ void DrawInspector(EditorState& ed) {
                 if (ImGui::DragFloat("Stretch##ps", &ps->stretchScale, 0.01f, 0.0f, 10.0f)) ed.dirty = true;
                 oked::FieldTip("Stretch##ps");
             }
+            // The scene's light on the particles and their soft edges (OkayRenderer, round 10).
+            if (ImGui::SliderFloat("Lit by Lights##ps", &ps->lighting, 0.0f, 1.0f, "%.2f")) ed.dirty = true;
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("How much the scene's light colours the particles.\n1 = lit like smoke, dust, rain or snow: the sun, the lamps near them and the ambient light.\n0 = they shine by themselves (fire, sparks, magic).");
+            if (ps->lighting > 0.0f) {
+                if (ImGui::Checkbox("In Sun's Shadow##ps", &ps->receiveShadows)) ed.dirty = true;
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Lit particles go dark where something stands between them and the sun.");
+            }
+            if (ImGui::DragFloat("Soft Edge##ps", &ps->softness, 0.01f, 0.0f, 10.0f, "%.2f m")) ed.dirty = true;
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("The particles fade out over this distance where they meet the ground or an object,\ninstead of being cut off along a hard line. 0 = the hard line.");
             char ptex[260];
             std::strncpy(ptex, ps->texture.c_str(), sizeof(ptex) - 1);
             ptex[sizeof(ptex) - 1] = '\0';
@@ -14185,6 +14194,12 @@ void DrawInspector(EditorState& ed) {
                 int fo = (int)li->falloff;
                 if (ImGui::Combo("Falloff##light", &fo, falls, 2)) { li->falloff = (Light::Falloff)fo; ed.dirty = true; }
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("Linear = predictable (1-d/range)^2 rolloff.\nInverse Square = physically-based 1/d^2, brighter near the source.");
+            }
+            if (li->type == Light::Type::Point || li->type == Light::Type::Spot) {   // the lamp's own size (round 10)
+                if (ImGui::DragFloat("Bulb Radius##light", &li->sourceRadius, 0.005f, 0.0f, 100.0f, "%.3f m")) ed.dirty = true;
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("How big the lamp itself is. A larger bulb makes a larger, rounder highlight on shiny things\nand softer shadow edges. 0 = a pinpoint.");
+                if (ImGui::DragFloat("Tube Length##light", &li->sourceLength, 0.02f, 0.0f, 1000.0f, "%.2f m")) ed.dirty = true;
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Above 0 the lamp is a tube this long, lying along the light's red (right) arrow, like a fluorescent tube:\nits highlight is a streak and its light spreads along the tube. 0 = a round bulb.\nRange is measured from the tube's middle.");
             }
             if (li->type == Light::Type::Area) {
                 if (ImGui::DragFloat("Panel Width##light", &li->areaWidth, 0.05f, 0.0f, 100.0f, "%.2f m")) ed.dirty = true;

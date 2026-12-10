@@ -50,6 +50,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <cctype>
 #include <cstring>
 #include <fstream>
 #include <iostream>
@@ -76,6 +77,7 @@ namespace {
 
 struct Options {
     std::string command;
+    std::map<std::string, std::string> flags;   // `-D NAME=VALUE` (design note 157)
     std::string input;
     std::string output;
     std::string mapPath;
@@ -113,7 +115,8 @@ int Usage(const std::string& why) {
                  "                        [--emit exe|obj|runtime] [--shared-runtime] [--panic-hook]\n"
                  "                        [--freestanding [--entry <function>]]\n"
                  "       okayscript check <file.okay> [--target <t>] [--emit exe|obj] [--freestanding [--entry <function>]]\n"
-                 "                        build, check and run also take --warnings-as-errors and --no-warnings\n"
+                 "                        build, check and run also take --warnings-as-errors, --no-warnings and\n"
+                 "                        -D NAME=VALUE (sets the program's top-level `const NAME`)\n"
                  "       okayscript run <file.okay> [args...]\n"
                  "       okayscript script [limits] <file.okay> [args...]   (the script VM; `okayscript <file.okay>` is the same)\n"
                  "       okayscript lsp\n"
@@ -611,6 +614,18 @@ int NativeMain(int argc, char** argv) {
         } else if (a == "--entry" && (o.command == "build" || o.command == "check")) {
             if (i + 1 >= argc) return Usage("--entry needs the name of a function");
             o.entry = argv[++i];
+        } else if ((a == "-D" || (a.size() > 2 && a.compare(0, 2, "-D") == 0)) && o.command != "script") {
+            // `-D NAME=VALUE` / `-D NAME` (= true): the program file's top-level `const NAME` (design note 157)
+            std::string d = a == "-D" ? (i + 1 < argc ? argv[++i] : std::string()) : a.substr(2);
+            const std::size_t eq = d.find('=');
+            const std::string name = d.substr(0, eq), value = eq == std::string::npos ? "true" : d.substr(eq + 1);
+            bool plain = !name.empty() && !std::isdigit(static_cast<unsigned char>(name[0]));
+            for (char ch : name) plain = plain && (std::isalnum(static_cast<unsigned char>(ch)) || ch == '_');
+            if (!plain) return Usage("-D needs a constant's name: -D NAME=VALUE");
+            static const char* const builtin[] = {"os", "arch", "release", "debug", "panic_hook", "object", "freestanding"};
+            for (const char* b : builtin)
+                if (name == b) return Usage("-D " + name + ": `" + name + "` is a build constant the compiler sets");
+            o.flags[name] = value;
         } else if (a == "--warnings-as-errors") {  // design note 117: a warning (OS3xxx) stops the build, exit code 2
             gWarningsAsErrors = true;
         } else if (a == "--no-warnings") {  // none is printed
@@ -626,6 +641,7 @@ int NativeMain(int argc, char** argv) {
             o.inputs.push_back(a);  // --emit runtime: every system of the program
         }
     }
+    SetBuildFlags(o.flags);   // design note 157
     if (o.input.empty() && !o.emitRuntime) return Usage("no source file");  // a runtime for no systems: only its mark
     if (o.inputs.size() > 1 && !o.emitRuntime)
         return Usage("one source file at a time (the others are found through `import`)");

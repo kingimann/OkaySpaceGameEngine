@@ -582,6 +582,111 @@ public:
         return m_toks[i].type == Tok::Colon && m_toks[i + 1].type == Tok::Ident &&
                (m_userClasses.count(m_toks[i + 1].text) || m_interfaces.count(m_toks[i + 1].text));
     }
+    // ---- `when` and the build values (design note 157; C-8, C-18): a choice made before the script runs, from what it
+    // runs on (`os`, `arch`; the VM is never a release build) and the file's top-level `const bool` flags. Only the
+    // chosen block is read; the others are skipped, as natively they are not checked.
+    static const char* HostOs() {
+#ifdef _WIN32
+        return "windows";
+#else
+        return "linux";
+#endif
+    }
+    static const char* HostArch() {
+#if defined(__aarch64__) || defined(_M_ARM64)
+        return "arm64";
+#else
+        return "x64";
+#endif
+    }
+    bool AtWhen() const {
+        return Check(Tok::Ident) && Peek().text == "when" && m_toks[m_pos + 1].line == Peek().line &&
+               (m_toks[m_pos + 1].type == Tok::Ident || m_toks[m_pos + 1].type == Tok::Not || m_toks[m_pos + 1].type == Tok::LParen);
+    }
+    // The file's top-level `const bool NAME = true|false` (a build flag `when` may test).
+    bool BoolFlag(const std::string& name, bool& value) const {
+        for (std::size_t i = 0; i + 4 < m_toks.size(); ++i) {
+            if (m_toks[i].type != Tok::Ident || m_toks[i].text != "const" || (i > 0 && m_toks[i - 1].line == m_toks[i].line &&
+                                                                              m_toks[i - 1].text != "public"))
+                continue;
+            std::size_t n = i + 1;
+            if (m_toks[n].type == Tok::Ident && m_toks[n].text == "bool") ++n;
+            if (m_toks[n].type != Tok::Ident || m_toks[n].text != name || m_toks[n + 1].type != Tok::Assign) continue;
+            const Tok v = m_toks[n + 2].type;
+            if (v != Tok::True && v != Tok::False) continue;
+            value = v == Tok::True;
+            return true;
+        }
+        return false;
+    }
+    bool WhenOr() {
+        bool v = WhenAnd();
+        while (Match(Tok::Or)) { const bool r = WhenAnd(); v = v || r; }
+        return v;
+    }
+    bool WhenAnd() {
+        bool v = WhenNot();
+        while (Match(Tok::And)) { const bool r = WhenNot(); v = v && r; }
+        return v;
+    }
+    bool WhenNot() {
+        if (Match(Tok::Not)) return !WhenNot();
+        if (Match(Tok::LParen)) {
+            const bool v = WhenOr();
+            Expect(Tok::RParen, "')'");
+            return v;
+        }
+        const Token name = Expect(Tok::Ident, "a build constant");
+        if (name.text == "release" || name.text == "panic_hook" || name.text == "object" || name.text == "freestanding") return false;
+        if (name.text == "debug") return true;
+        bool flag = false;
+        if (BoolFlag(name.text, flag)) return flag;
+        const bool isOs = name.text == "os";
+        if (!isOs && name.text != "arch")
+            throw ScriptError("error OS2099: `" + name.text + "` is not a build constant: `when` tests `os`, `arch`, `release`, "
+                              "`debug`, `panic_hook`, `object`, `freestanding` or a top-level `const bool` of the program file "
+                              "(a build flag, set with `-D NAME=true`)", name.line, name.column);
+        if (!Check(Tok::Eq) && !Check(Tok::Ne))
+            throw ScriptError("parse error: expected `==` or `!=` after `" + name.text + "`, got " + GotText(), Peek().line, Peek().column);
+        const bool eq = Check(Tok::Eq);
+        ++m_pos;
+        const Token value = Expect(Tok::Ident, "a value");
+        const bool known = isOs ? (value.text == "linux" || value.text == "windows") : (value.text == "x64" || value.text == "arm64");
+        if (!known)
+            throw ScriptError("error OS2099: `" + value.text + "` is not a value of `" + name.text + "` (" +
+                              (isOs ? "linux or windows" : "x64 or arm64") + ")", value.line, value.column);
+        const bool same = value.text == (isOs ? HostOs() : HostArch());
+        return eq ? same : !same;
+    }
+    // `when c { } else when d { } else { }` at m_pos: `chosen(true)` reads the block taken (m_pos after its '{', it
+    // reads to the '}'), every other block is skipped. Each condition is still checked.
+    template <class Read> void WhenChain(Read read) {
+        bool taken = false;
+        for (;;) {
+            bool cond = true;
+            if (Check(Tok::Ident) && Peek().text == "when") {
+                ++m_pos;
+                cond = WhenOr();
+            }
+            Expect(Tok::LBrace, "'{' after the condition of `when`");
+            if (cond && !taken) {
+                taken = true;
+                read();
+                Expect(Tok::RBrace, "'}'");
+            } else {
+                int depth = 1;
+                while (depth > 0 && !Check(Tok::End)) {
+                    if (Check(Tok::LBrace)) ++depth;
+                    else if (Check(Tok::RBrace)) --depth;
+                    ++m_pos;
+                }
+            }
+            if (!Check(Tok::Else)) return;
+            ++m_pos;
+            if (!(Check(Tok::Ident) && Peek().text == "when") && !Check(Tok::LBrace))
+                throw ScriptError("parse error: expected `when` or '{' after `else`, got " + GotText(), Peek().line, Peek().column);
+        }
+    }
     // ---- interfaces (design note 156; LANGUAGE_COMPLETENESS T-38 to T-42, T-57) ----
     // `interface Name [<T>] [: Base, ..] { function M(this) -> R  function D(this) { default body } }`: the names, read
     // before the file is parsed (a struct may name one before it is declared).
@@ -901,6 +1006,10 @@ public:
         }
         if (IsEnumAhead()) { SkipEnumDecl(); return; }
         if (InterfaceAhead()) { ParseInterface(); return; }   // design note 156
+        if (AtWhen()) {   // design note 157: the chosen block's members are the file's
+            WhenChain([&] { while (!Check(Tok::RBrace) && !Check(Tok::End)) ParseMember(top, funcs); });
+            return;
+        }
         if (AtRepeat() || ConstAssertAhead()) { top.push_back(ParseStatement()); return; }   // not read as a function
         {   // C# words OkayScript has no meaning for: say so plainly instead of a confusing parse error
             std::size_t i = m_pos;
@@ -2080,6 +2189,11 @@ private:
         }
         if (AtRepeat()) return ParseRepeat();   // owner point 6, design note 125
         if (ConstAssertAhead()) return ParseConstAssert();   // design note 155
+        if (AtWhen()) {   // design note 157
+            auto block = std::make_unique<BlockStmt>();
+            WhenChain([&] { while (!Check(Tok::RBrace) && !Check(Tok::End)) block->body.push_back(ParseStatement()); });
+            return block;
+        }
         if (EmitAhead()) return ParseEmit();   // design note 73
         // yield return <expr>; / yield break;  (coroutines)
         if (Check(Tok::Ident) && Peek().text == "yield" && m_toks[m_pos + 1].line == Peek().line &&
@@ -3879,6 +3993,8 @@ private:
             // C#-style `new Vector3(...)`, `new List<int>()`, `new int[] { 1, 2 }`.
             if (name == "new") return ParseNew();
             if (name == "None" && !Check(Tok::LParen)) return CallOf("__none", nameLine);   // a `T?` with nothing
+            if ((name == "os" || name == "arch") && !Check(Tok::LParen) && NameIsConst(name) < 0)   // design note 157
+                return std::make_unique<StringExpr>(name == "os" ? HostOs() : HostArch());
             // `Optional<long>.None`, `Optional<long>.Has(x)`: the cases of okay.core's Optional<T>, as natively
             if (name == "Optional" && Check(Tok::Lt)) {
                 const std::size_t after = SkipTypeSuffix(m_pos);

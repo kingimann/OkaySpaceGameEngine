@@ -7233,6 +7233,13 @@ private:
                 int fi = FindNamed(e.text, *mod, kFindFunc, e.line, e.col);
                 if (fi >= 0) return FuncName(e, fi, want);
                 if (e.text == "None") return NoneValue(e, want);  // round E1 (X13)
+                if (e.text == "os" || e.text == "arch") {  // design note 157 (C-18): the build values as text
+                    e.kind = ExprKind::Str;
+                    e.text = e.text == "os" ? (target == Target::WindowsX64 ? "windows" : "linux")
+                                            : (target == Target::LinuxArm64 ? "arm64" : "x64");
+                    e.qual.clear();
+                    return strT;
+                }
                 if (mod->imports.count(e.text))
                     Fail("OS2001", e.line, e.col, "`" + e.text + "` is a module, not a value");
                 DefaultUnseenField(e.text, e.line, e.col);

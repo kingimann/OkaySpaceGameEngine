@@ -11993,3 +11993,61 @@ Rows T-38 to T-42, T-57 (the VM), T-30 (native). Unification step 8, its interfa
 Written from our own design notes (2.3, 47, 151) and the native compiler's messages; the general ideas of interfaces
 with default methods and of type inference by unification. No other project's code. **Possible IP conflicts:** none
 found.
+
+## 157. Build values as values, `-D` build flags, and `when` in the script VM (2026-12-10)
+
+Rows C-8, C-18 (section C).
+
+### 157.1 Existing code (rules 19c, 19d)
+
+- Natively `when` (design note 48: `WhenOr`/`WhenAnd`/`WhenNot`, `BuildConstants`, OS2099) chose code from `os`,
+  `arch`, `release`, `debug`, `panic_hook`, `object`, `freestanding`; `os` as a value was "unknown name" (OS2001), and
+  there were no build flags. The VM refused `when` as a parse error.
+- Module-level constants (`ConstDeclRest`, design note 155), the driver's options (`NativeMain`), `CheckFiles`.
+
+### 157.2 What changed
+
+- **`-D NAME=VALUE`** (`-DNAME=VALUE`, `-D NAME` meaning `true`) on `build`, `check` and `run`: the driver keeps them
+  (`SetBuildFlags`), `CheckFiles` puts them in `BuildConstants::flags`, and the program file's top-level `const NAME`
+  takes VALUE as its value (`ApplyBuildFlag`: `true`/`false`, a whole number, a number with a fraction, or text). A name
+  with no top-level constant is OS2099 at 1:1 (so a misspelled flag is never ignored); a value that does not suit the
+  constant's type is the usual OS2002; the compiler's own constants cannot be set (exit 64).
+- **Build flags in `when`**: a top-level `const bool NAME = true|false` of the file (`ScanBuildFlags`, after `-D`) may be
+  tested by `when` like `release`. Typo safety stays: a flag must be declared.
+- **`os` and `arch` as values** (C-18): where a name is no local, constant, global or function, `os` and `arch` are the
+  target's text (`linux`/`windows`, `x64`/`arm64`), so `print(os)` and `if (os == "windows")` work.
+- **The VM**: `when` at the top level and in functions (`WhenChain`, the same condition grammar and refusals), from
+  what the VM runs on (`debug` true, the others false) and the file's `const bool` flags; the blocks not chosen are
+  skipped. `os` and `arch` are values there too.
+
+### 157.3 Not done
+
+- `-D` for `okayscript script`; `release`/`debug` as values; numbers and text in `when` (`when LEVEL > 2`); the VM does
+  not parse a block it skips (natively every branch is parsed).
+
+### 157.4 Tests
+
+- Native: `run/build_flags` (with its `.flags`: a bool flag in `when`, a long, a text and a negative double set),
+  `run/build_values` (outputs per target); `bad/build_flag_unknown`, `build_flag_wrong_type` (with `.flags`),
+  `when_flag_not_bool`; `bad/when_unknown_constant`'s message names the flags now.
+- Both sides: `both/agree/when_build_values`; `both/refuse/when_unknown_constant`, `when_unknown_value`,
+  `when_flag_not_bool`.
+- The wiki's examples in [Functions and Control Flow](../wiki/okayscript/Functions-and-Control-Flow.md#when-choices-made-while-compiling)
+  and [Compiler Commands and Options](../wiki/okayscript/Compiler-Commands-and-Options.md#build-flags--d).
+
+### 157.5 Written from, and IP
+
+Written from our own design note 48 and the general idea of command-line defines (as compilers offer them). No other
+project's code. **Possible IP conflicts:** none found.
+
+## 158. Tracker rows brought up to date (2026-12-10)
+
+Batch 6 of the types branch, chosen because the T/C section still described the VM as it was on 2026-12-08: rows
+T-12 (wrapping operators: in the VM since design note 142, Complete), T-27 (`T?`, `None`, `??`, `?.`, `is Has`: in the
+VM since design notes 135 and 138, Complete) and T-33 (`ref` parameters in the VM since design note 139; still
+Incomplete: no `ref` locals or results there) now name the `tests/both/` programs that show it, and the section's
+introduction and work-order step 8 say what notes 153 to 157 added. No code changed; the tests named were run with
+`run_both.sh` on this branch. Not taken up, with the reason: methods as values (natively no method is a value yet, so
+it is a language decision first), `SizeOf`/`AlignOf` in the VM (the VM has no memory layout), the VM's dynamic scope
+found in design note 156 (the unification lane's), `T[N]` copies in the VM (needs a fixed-array mark on the VM's list
+value, which the engine's value type shares).

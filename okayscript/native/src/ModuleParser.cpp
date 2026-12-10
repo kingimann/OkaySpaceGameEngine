@@ -69,6 +69,8 @@ public:
     ModuleFile File(const std::string& path, FileRole role, const std::string& importedAs) {
         ModuleFile m;
         file_ = &m;
+        role_ = role;
+        ScanBuildFlags();
         m.path = path;
         m.usesDynamic = usesDynamic_;
         const Token& first = Peek();
@@ -108,12 +110,14 @@ public:
         if (!m.isProgram) {
             while (Peek().type != Tok::End) Recovering([&] { TopItem(m); }, false);
             ThrowFirst();
+            if (role == FileRole::Program) UnusedBuildFlags();
             return m;
         }
         m.name = ProgramName(path, m.imports);
         std::vector<StmtP> body;
         while (Peek().type != Tok::End) Recovering([&] { TopLevel(m, body); }, true);
         ThrowFirst();
+        UnusedBuildFlags();
         GeneratedMain(m, body);
         return m;
     }
@@ -205,6 +209,7 @@ public:
         if (name.text == "panic_hook") return build_.panicHook;
         if (name.text == "object") return build_.object;
         if (name.text == "freestanding") return build_.freestanding;  // design note 123
+        if (auto f = boolFlags_.find(name.text); f != boolFlags_.end()) return f->second;   // design note 157
         const bool isOs = name.text == "os";
         if (!isOs && name.text != "arch" && (Is(Tok::Eq) || Is(Tok::Ne)) && Peek(1).type == Tok::Ident) {
             static const std::set<std::string> builtin = {"float", "double", "int", "long", "short", "char", "bool",
@@ -217,8 +222,8 @@ public:
         }
         if (!isOs && name.text != "arch")
             Fail("OS2099", name.line, name.column,
-                 "`" + name.text + "` is not a build constant: `when` tests `os`, `arch`, `release`, `debug`, `panic_hook`, `object` or "
-                 "`freestanding`");
+                 "`" + name.text + "` is not a build constant: `when` tests `os`, `arch`, `release`, `debug`, `panic_hook`, `object`, "
+                 "`freestanding` or a top-level `const bool` of the program file (a build flag, set with `-D NAME=true`)");
         if (!Is(Tok::Eq) && !Is(Tok::Ne)) Expected("`==` or `!=` after `" + name.text + "`");
         const bool eq = Is(Tok::Eq);
         Next();
@@ -675,6 +680,73 @@ private:
     std::vector<std::string> typeScope_;  // the type parameters of the generics whose body is being read (TypeScope)
     std::vector<std::string> constScope_;  // their `const` type parameters (`when N == 4`, design note 123)
     ModuleFile* file_ = nullptr;  // the file being read (a constant array inside a function is its data, design note 155)
+    FileRole role_ = FileRole::Module;
+    // design note 157: the program file's top-level `const bool NAME = true|false` (after `-D`), which `when` may test
+    std::map<std::string, bool> boolFlags_;
+    std::set<std::string> flagsUsed_;   // the `-D` names a constant of the file took
+    // A top-level constant written at the start of a line (`const bool LOG = false`, `public const ..`) whose value is
+    // `true` or `false`: a build flag. In the program file a `-D NAME=VALUE` takes its place.
+    void ScanBuildFlags() {
+        for (std::size_t i = 0; i + 4 < t_.size(); ++i) {
+            const Token& c = t_[i];
+            if (c.type != Tok::Ident || c.text != "const") continue;
+            const bool lineStart = i == 0 || t_[i - 1].line != c.line ||
+                                   (t_[i - 1].text == "public" && (i == 1 || t_[i - 2].line != c.line));
+            if (!lineStart) continue;
+            std::size_t n = i + 1;
+            if (t_[n].type == Tok::Ident && t_[n].text == "bool" && t_[n + 1].type == Tok::Ident) ++n;
+            if (t_[n].type != Tok::Ident || t_[n + 1].type != Tok::Assign) continue;
+            const Token& v = t_[n + 2];
+            if ((v.type != Tok::True && v.type != Tok::False) || (t_[n + 3].line == v.line &&
+                                                                                      t_[n + 3].type != Tok::Semicolon && t_[n + 3].type != Tok::End))
+                continue;
+            bool value = v.type == Tok::True;
+            if (role_ == FileRole::Program)
+                if (auto f = build_.flags.find(t_[n].text); f != build_.flags.end()) value = f->second == "true" || f->second == "1";
+            boolFlags_[t_[n].text] = value;
+        }
+    }
+    void UnusedBuildFlags() const {   // design note 157: a `-D` name with no constant to set is a mistake
+        for (const auto& f : build_.flags)
+            if (!flagsUsed_.count(f.first))
+                Fail("OS2099", 1, 1, "`-D " + f.first + "`: the program has no top-level `const " + f.first + "` to set");
+    }
+    // `-D NAME=VALUE` in place of a top-level constant's value in the program file (design note 157): `true`/`false`, a
+    // whole number, a number with a fraction, or else text.
+    void ApplyBuildFlag(GlobalDecl& g) {
+        if (role_ != FileRole::Program || !g.init) return;
+        auto f = build_.flags.find(g.name);
+        if (f == build_.flags.end()) return;
+        flagsUsed_.insert(g.name);
+        const std::string& v = f->second;
+        const int line = g.init->line, col = g.init->col;
+        bool whole = !v.empty(), real = !v.empty();
+        bool dot = false;
+        for (std::size_t k = 0; k < v.size(); ++k) {
+            const char ch = v[k];
+            if (ch == '-' && k == 0 && v.size() > 1) continue;
+            if (ch == '.' && !dot) { dot = true; whole = false; continue; }
+            if (!std::isdigit(static_cast<unsigned char>(ch))) whole = real = false;
+        }
+        if (v == "true" || v == "false") {
+            g.init = NewExpr(ExprKind::Bool, line, col);
+            g.init->boolValue = v == "true";
+        } else if (whole || real) {
+            const bool neg = v[0] == '-';
+            ExprP num = NewExpr(whole ? ExprKind::Int : ExprKind::Float, line, col);
+            num->text = neg ? v.substr(1) : v;
+            if (neg) {
+                g.init = NewExpr(ExprKind::Unary, line, col);
+                g.init->op = "-";
+                g.init->kids.push_back(std::move(num));
+            } else {
+                g.init = std::move(num);
+            }
+        } else {
+            g.init = NewExpr(ExprKind::Str, line, col);
+            g.init->text = v;
+        }
+    }
     std::vector<std::map<std::string, std::string>> localConstArrays_;  // per open block: its constant arrays' names
     int localConsts_ = 0;
     bool inArm_ = false;  // the body of a `match` arm: a ',' ends it too
@@ -1451,6 +1523,7 @@ private:
             g.isPublic = isPublic;
             ConstDeclRest(g);
             EndOfStatement();
+            ApplyBuildFlag(g);   // `-D NAME=VALUE` (design note 157)
             m.globals.push_back(std::move(g));
             return;
         }

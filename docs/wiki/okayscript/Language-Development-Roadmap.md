@@ -35,10 +35,9 @@ script VM too, the same refusals at the same line ([Data Types](Data-Types-and-V
 constants, `const string_view NAME = "text"` ([Data Types](Data-Types-and-Variables#constants)); a generic function
 with its type arguments as a function value (`Twice<long>`), a public function of another module as a value
 (`lib.F`), and type arguments worked out from where the result goes (`long x = Make()`)
-([Functions and Control Flow](Functions-and-Control-Flow#generic-functions)). **Planned**, not started: build values
-(`os`, `arch`) as values and `-D` build flags; methods as values; the VM side of `AlignOf` (constant arrays inside
-functions and a generic as a value worked out from the function type it goes to came on 2026-12-10, design notes 155
-and 156).
+([Functions and Control Flow](Functions-and-Control-Flow#generic-functions)). **Planned**, not started: methods
+as values; the VM side of `AlignOf` (constant arrays inside functions, a generic as a value worked out from the
+function type it goes to, build values as values and `-D` came on 2026-12-10, design notes 155 to 157).
 
 **Types and compile time in the script VM (2026-12-10, design notes 153 to 158)**, `okayscript script`, checked by
 running the same programs through both sides (`tests/both/`): generic functions, generic structs and classes, methods
@@ -49,8 +48,9 @@ taken apart by `match`, and `E.Count`, `E.Cases()`, `E.FromValue(n)` and `T[E]` 
 that hold only values known while compiling, and constant arrays inside functions on both sides (design note 155;
 [Data Types](Data-Types-and-Variables#constant-arrays)); interfaces in the VM, and natively a generic function given
 where a function type is wanted takes its type arguments from it (design note 156;
-[Structures and Objects](Structures-and-Objects#interfaces)). **Planned** (started, not merged): `os`/`arch` as values
-and `-D` build flags.
+[Structures and Objects](Structures-and-Objects#interfaces)); `os` and `arch` as values, `-D NAME=VALUE` build flags
+and `when` on a file's `const bool` flags, and `when` in the VM (design note 157;
+[when](Functions-and-Control-Flow#when-choices-made-while-compiling)).
 
 **Contents**
 
@@ -334,6 +334,7 @@ page shows them as working code. Each moves into the tables above when it merges
 | `claude2/okayscript-pgo-lto` | profile-guided builds, whole-program removal of unused code, code alignment |
 | `claude/handover-syntax-w3` | the `public` step of `okayscript migrate` |
 | `claude/okayscript-compile-speed` | faster and smaller builds: a total budget for inlining, the functions `main` cannot reach left out before optimizing (a one-line `--release` build 0.94 s -> 0.09 s), `-O` (full optimizer, overflow checks kept), `OKAYCODEGEN_TIME`; design note 115 |
+| `claude/okayscript-types-2` | types and compile time, design notes 153 to 157: in the script VM generics (functions, structs, classes, methods, constraints), enums whose cases carry values with `match`, `E.Count`/`Cases()`/`FromValue`/`T[E]`, `const assert`, constants refused as natively, interfaces, `when`; natively constant arrays inside functions, a generic function value from the function type it goes to, `os`/`arch` as values, `-D NAME=VALUE` build flags |
 | `claude/okayscript-http` | `okay.http`: an HTTP/1.1 client (`Get`, `Post`, `Send`) and server (`Serve`, `ServeConnection`) on `okay.net`, and `Connection` for both sides by hand (Content-Length, chunked and to-the-end bodies, 1xx and `100 Continue`, persistent connections, the malformed messages request smuggling uses refused, limits); `time.DateTime.HttpDate`; no https (no TLS); design note 124 |
 
 ## Tools

@@ -5925,6 +5925,7 @@ Word, then the number(s) to say. Back to the [overview](../FEATURE_MAP.md).
 - Shadow plan (2.3.3, 38.8.5)
 - shadow restrict (39.12)
 - shadows (2.3, 38.2.3, 38.3.3, 38.5.3, 43.4)
+- Shadows from see-through things; depth in flat surfaces (38.13.34)
 - Shadows: soft by distance, contact, stable, cached (38.13.31)
 - shake (1.2, 4.10)
 - Shake and zoom (4.10.2)

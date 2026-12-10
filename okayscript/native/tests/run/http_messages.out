@@ -1,0 +1,77 @@
+url http://example.test/a/b?x=1#frag: host example.test port 80 authority example.test target /a/b?x=1
+url HTTP://127.0.0.1:8080: host 127.0.0.1 port 8080 authority 127.0.0.1:8080 target /
+url http://[::1]:81?q: host ::1 port 81 authority [::1]:81 target /?q
+url http://host:/p: host host port 80 authority host: target /p
+url https://example.test/: not supported: https (okay.http has no TLS)
+url ftp://example.test/: bad URL: only http URLs
+url example.test/: bad URL: no scheme (http://...)
+url http://user@example.test/: bad URL: user information is not allowed in an http URL
+url http://example.test:65536/: bad URL: a bad port
+url http://example.test/a b: bad URL: a space, control character or byte over 127 (percent-encode it)
+url http:///path: bad URL: no host
+url http://::1/: bad URL: a ':' in the host (an IPv6 address goes in [ ])
+url http://[::1/: bad URL: an IPv6 address without its ']'
+get any case: text/plain; missing: none
+all: keep-alive, Upgrade, TE; tokens: true true false
+after Set: 2 lines, close; removed 1, left 1
+tokens: true false false true
+reasons: OK / Not Found / Content Too Large / Request Header Fields Too Large / []
+Sun, 06 Nov 1994 08:49:37 GMT
+Tue, 29 Feb 2000 00:00:00 GMT
+two pipelined: GET /a ? b=c v11 keep true [Host=x] body ""
+two pipelined: POST /up ?  v11 keep false [Host=x] [Content-Length=5] [Connection=close] body "hello"
+two pipelined: end after 2
+chunked: POST /c ?  v11 keep true [Host=x] [Transfer-Encoding=chunked] body "Wikipedia in the middle."
+chunked: end after 1
+empty lines and LF: GET / ?  v11 keep true [Host=x] [X-Value=spaced out] body ""
+empty lines and LF: end after 1
+HTTP/1.0: GET /old ?  v10 keep false body ""
+HTTP/1.0: GET /kept ?  v10 keep true [Connection=keep-alive] body ""
+HTTP/1.0: end after 2
+expect: PUT /e ?  v11 keep true [Host=x] [Expect=100-continue] [Content-Length=2] body "ok"
+expect: end after 1
+expect: server sent HTTP/1.1 100 Continue\r\n\r\n
+same lengths: POST / ?  v11 keep true [Host=x] [Content-Length=3, 3] [Content-Length=3] body "abc"
+same lengths: end after 1
+space before colon: bad message: white space before a field's ':' -> 400
+folding: bad message: a line that starts with white space (obsolete line folding) -> 400
+both framings: bad message: both Transfer-Encoding and Content-Length -> 400
+lengths differ: bad message: Content-Length values that differ -> 400
+length not a number: bad message: a bad Content-Length -> 400
+gzip: not supported: a transfer coding other than chunked -> 501
+chunked twice: bad message: Transfer-Encoding must be chunked, once -> 400
+coding on 1.0: bad message: Transfer-Encoding in an HTTP/1.0 message -> 400
+no host: bad message: an HTTP/1.1 request needs one Host field -> 400
+two hosts: bad message: an HTTP/1.1 request needs one Host field -> 400
+HTTP/2.0: the HTTP version is not 1.x -> 505
+lower-case version: bad message: a bad HTTP version -> 400
+two spaces: bad message: a bad request line -> 400
+bare CR: bad message: a CR without LF -> 400
+control in value: bad message: a control character in a field value -> 400
+body too large: the body is too large -> 413
+chunk too large: the body is too large -> 413
+huge chunk size: the body is too large -> 413
+chunk without CRLF: bad message: a chunk that does not end with CRLF -> 400
+chunk size missing: bad message: a chunk without its size -> 400
+closed in the head: bad message: the connection closed in the middle of a message -> 400
+closed in the body: bad message: the connection closed in the middle of a body -> 400
+line too long: the head is too large -> 431
+too many fields: the head is too large -> 431
+1xx skipped: 200 "OK" v11 [Content-Length=3] body "abc"
+chunked: 200 "OK" v11 [Transfer-Encoding=chunked] body "abc"
+to the end: 200 "Fine" v10 [Server=test] [Connection=close] body "all of this"
+HEAD: 200 "OK" v11 [Content-Length=1000] body ""
+204: 204 "No Content" v11 [Content-Length=5] body ""
+no reason: 404 "" v11 [Content-Length=0] body ""
+folding joined: 200 "OK" v11 [X-A=one two] [Content-Length=0] body ""
+both framings: 200 "OK" v11 [Transfer-Encoding=chunked] [Connection=close] body "hi"
+bad status: bad message: a bad status code
+status 600: bad message: a status code outside 100 to 599
+HTTP/3.0: the HTTP version is not 1.x
+closed early: bad message: the connection closed in the middle of a body
+POST /form?a=1 HTTP/1.1\r\nHost: example.test\r\nContent-Length: 3\r\n\r\nx=1GET / HTTP/1.1\r\nHost: example.test\r\n\r\nHTTP/1.1 201 Created\r\nContent-Type: text/plain; charset=utf-8\r\nDate: Sun, 06 Nov 1994 08:49:37 GMT\r\nContent-Length: 4\r\n\r\nmadeHTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nDate: Sun, 06 Nov 1994 08:49:37 GMT\r\nContent-Length: 6\r\n\r\nHTTP/1.1 204 Nothing Here\r\nDate: Sun, 06 Nov 1994 08:49:37 GMT\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 0\r\n
+last Date has 29 characters, ends with GMT: GMT; then \r\n\r\n
+write a bad target: bad message: a bad request target
+write a CRLF in a value: bad message: a control character in a field value
+Get https: not supported: https (okay.http has no TLS)
+Get a closed port: network: connection refused -> 0

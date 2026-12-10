@@ -1,0 +1,1191 @@
+module okay.http
+import okay.net
+import okay.os
+import okay.time
+
+// okay.http (design note 124): HTTP/1.1 over okay.net's TCP, for programs that talk to a web service or answer one.
+//
+//   http.Response r = try http.Get("http://127.0.0.1:8080/status", 5000)     a client call; r.status, r.body
+//   http.Response r = try http.Post(url, "application/json", "{}", 5000)
+//   try http.Serve(listener, (http.Request q) => http.NewResponse(200, "hi"), 0, 10000)   a server
+//   http.Connection c = http.Over(stream)       the same messages on a TCP connection made by hand: WriteRequest and
+//                                               ReadResponse (a client that keeps its connection), ReadRequest and
+//                                               WriteResponse (a server of its own design, one thread per connection)
+//
+// What it does (RFC 9112, HTTP/1.1's message syntax, and RFC 9110, HTTP's meaning): start lines and field lines with
+// their syntax checked; bodies framed by Content-Length, by the chunked transfer coding (its extensions skipped, its
+// trailer fields read and dropped), or by the end of the connection (a response only); the rules that say which
+// messages have no body (a response to HEAD, 1xx, 204, 304); interim 1xx responses skipped by the client; "Expect:
+// 100-continue" answered by the server; persistent connections (HTTP/1.1 keeps the connection unless "Connection:
+// close"; HTTP/1.0 closes unless "Connection: keep-alive"); Host required on HTTP/1.1 requests; a Date field on the
+// server's responses (RFC 9110 6.6.1, IMF-fixdate from okay.time). The messages a request-smuggling attack depends on
+// are refused rather than guessed at: white space before a field's colon, a request with both Transfer-Encoding and
+// Content-Length, Content-Length values that differ, a transfer coding on HTTP/1.0, a CR without LF, a NUL, CR or LF in
+// a field value, line folding (obs-fold) in a request. Limits keep a hostile peer from taking memory: kMaxLine bytes a
+// line, kMaxHead bytes a head, kMaxFields fields, and Connection.maxBody bytes a body (kDefaultMaxBody to start).
+//
+// Not there: TLS (no https: cryptography is never written by us, and no TLS library is linked), HTTP/2 and HTTP/3,
+// transfer codings other than chunked (gzip and deflate bodies are refused with Unsupported), following redirects (a
+// 3xx is returned as it is), cookies, proxies, a request body sent in chunks (bodies are sent whole, with
+// Content-Length), a client that reuses connections by itself (Connection does that by hand), and a server that serves
+// several connections at once (Serve takes them in turn; ServeConnection on threads does more).
+//
+// Our own code, written from RFC 9112 (sections 2 to 9), RFC 9110 (sections 4.2 http URIs, 5 fields, 6.4.1 and 6.6.1,
+// 7.2 Host, 8.6, 9.3.2 HEAD, 10.1.1 Expect, 15 status codes and their reason phrases), RFC 6585 section 5 (431) and
+// RFC 3986 section 3 (URI parts). No other project's code was read or followed.
+
+public const unsigned long kMaxLine = 8192        // bytes in a start line, a field line or a chunk-size line
+public const unsigned long kMaxHead = 65536       // bytes in a message's start line and fields together
+public const unsigned long kMaxFields = 100       // field lines in a head (and in a chunked trailer)
+public const unsigned long kDefaultMaxBody = 16777216  // 16 MiB
+
+// ---- errors
+
+// What went wrong. A server answers a request it could not read with StatusFor(e) and closes the connection.
+public enum HttpError {
+    Net(net.NetError e)            // the connection failed (refused, reset, timed out, ...)
+    BadUrl(string_view why)        // ParseUrl refused the URL
+    BadMessage(string_view why)    // not HTTP/1.1 as RFC 9112 writes it (or closed in the middle of a message)
+    HeadTooLarge                   // a line over kMaxLine, a head over kMaxHead, or more than kMaxFields fields
+    BodyTooLarge                   // a body over the connection's maxBody
+    BadVersion                     // an HTTP version whose major number is not 1 (HTTP/2.0, HTTP/3.0)
+    Unsupported(string_view what)  // https, a transfer coding other than chunked
+}
+
+// An HttpError in words.
+public function ErrorText(HttpError e) -> string {
+    string o = string("")
+    match (e) {
+        Net(n) => {
+            o.Append("network: ")
+            o.Append(net.ErrorText(n))
+        }
+        BadUrl(why) => {
+            o.Append("bad URL: ")
+            o.Append(why)
+        }
+        BadMessage(why) => {
+            o.Append("bad message: ")
+            o.Append(why)
+        }
+        HeadTooLarge => o.Append("the head is too large")
+        BodyTooLarge => o.Append("the body is too large")
+        BadVersion => o.Append("the HTTP version is not 1.x")
+        Unsupported(what) => {
+            o.Append("not supported: ")
+            o.Append(what)
+        }
+    }
+    return o
+}
+
+// The status a server answers with when reading a request threw `e` (RFC 9110 15.5, 15.6; RFC 6585 5): 400 for a bad
+// message, 431 for a head too large, 413 for a body too large, 505 for another major version, 501 for a transfer coding
+// it does not know (RFC 9112 6.1), 408 for a read that timed out, and 0 when nothing should be sent (the connection
+// failed).
+public function StatusFor(HttpError e) -> int {
+    match (e) {
+        Net(n) => return if (n == net.NetError.TimedOut) 408 else 0
+        BadUrl(why) => return 400
+        BadMessage(why) => return 400
+        HeadTooLarge => return 431
+        BodyTooLarge => return 413
+        BadVersion => return 505
+        Unsupported(what) => return 501
+    }
+    return 400
+}
+
+// The reason phrase RFC 9110 section 15 (and RFC 6585 for 428, 429, 431) gives `status`, or "" for one it does not name.
+public function ReasonFor(int status) -> string_view {
+    switch (status) {
+    case 100: return "Continue"
+    case 101: return "Switching Protocols"
+    case 200: return "OK"
+    case 201: return "Created"
+    case 202: return "Accepted"
+    case 203: return "Non-Authoritative Information"
+    case 204: return "No Content"
+    case 205: return "Reset Content"
+    case 206: return "Partial Content"
+    case 300: return "Multiple Choices"
+    case 301: return "Moved Permanently"
+    case 302: return "Found"
+    case 303: return "See Other"
+    case 304: return "Not Modified"
+    case 305: return "Use Proxy"
+    case 307: return "Temporary Redirect"
+    case 308: return "Permanent Redirect"
+    case 400: return "Bad Request"
+    case 401: return "Unauthorized"
+    case 402: return "Payment Required"
+    case 403: return "Forbidden"
+    case 404: return "Not Found"
+    case 405: return "Method Not Allowed"
+    case 406: return "Not Acceptable"
+    case 407: return "Proxy Authentication Required"
+    case 408: return "Request Timeout"
+    case 409: return "Conflict"
+    case 410: return "Gone"
+    case 411: return "Length Required"
+    case 412: return "Precondition Failed"
+    case 413: return "Content Too Large"
+    case 414: return "URI Too Long"
+    case 415: return "Unsupported Media Type"
+    case 416: return "Range Not Satisfiable"
+    case 417: return "Expectation Failed"
+    case 421: return "Misdirected Request"
+    case 422: return "Unprocessable Content"
+    case 426: return "Upgrade Required"
+    case 428: return "Precondition Required"
+    case 429: return "Too Many Requests"
+    case 431: return "Request Header Fields Too Large"
+    case 500: return "Internal Server Error"
+    case 501: return "Not Implemented"
+    case 502: return "Bad Gateway"
+    case 503: return "Service Unavailable"
+    case 504: return "Gateway Timeout"
+    case 505: return "HTTP Version Not Supported"
+    default: return ""
+    }
+}
+
+// ---- small text rules
+
+// RFC 9110 5.6.2's tchar: letters, digits and !#$%&'*+-.^_`|~
+public function IsTokenChar(unsigned char c) -> bool {
+    if ((c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122)) {
+        return true
+    }
+    switch (c) {
+    case 33, 35, 36, 37, 38, 39, 42, 43, 45, 46, 94, 95, 96, 124, 126: return true
+    default: return false
+    }
+}
+
+// A token: one or more tchars.
+public function IsToken(string_view s) -> bool {
+    if (s.length == 0) {
+        return false
+    }
+    for (unsigned long i = 0; i < s.length; i++) {
+        if (!IsTokenChar(s[i])) {
+            return false
+        }
+    }
+    return true
+}
+
+// `s` without the spaces and tabs at its two ends (RFC 9110 5.6.3's OWS; nothing else counts as white space here).
+function TrimOws(string_view s) -> string_view {
+    unsigned long b = 0
+    unsigned long e = s.length
+    while (b < e && (s[b] == 32 || s[b] == 9)) {
+        b++
+    }
+    while (e > b && (s[e - 1] == 32 || s[e - 1] == 9)) {
+        e--
+    }
+    return s[b..e]
+}
+
+// ASCII letters in either case alike.
+public function SameNoCase(string_view a, string_view b) -> bool {
+    if (a.length != b.length) {
+        return false
+    }
+    for (unsigned long i = 0; i < a.length; i++) {
+        unsigned char x = a[i]
+        unsigned char y = b[i]
+        if (x >= 65 && x <= 90) {
+            x = x + 32
+        }
+        if (y >= 65 && y <= 90) {
+            y = y + 32
+        }
+        if (x != y) {
+            return false
+        }
+    }
+    return true
+}
+
+// Does the comma-separated list `value` (RFC 9110 5.6.1) hold `token`, in any case? Empty elements are skipped.
+public function ListHas(string_view value, string_view token) -> bool {
+    unsigned long start = 0
+    for (unsigned long i = 0; i <= value.length; i++) {
+        if (i == value.length || value[i] == 44) {
+            if (SameNoCase(TrimOws(value[start..i]), token)) {
+                return true
+            }
+            start = i + 1
+        }
+    }
+    return false
+}
+
+// A field value's bytes are allowed (RFC 9110 5.5): no control characters but the tab; obs-text (128 and up) is kept.
+function GoodValue(string_view v) -> bool {
+    for (unsigned long i = 0; i < v.length; i++) {
+        unsigned char c = v[i]
+        if ((c < 32 && c != 9) || c == 127) {
+            return false
+        }
+    }
+    return true
+}
+
+// ---- fields
+
+// A message's fields in the order they came (RFC 9110 5.3: the order of lines with the same name matters). Names are
+// compared without regard to case and kept as they were written.
+public struct Headers {
+    internal List<string> names
+    internal List<string> values
+
+    public constructor() {
+        names = List<string>()
+        values = List<string>()
+    }
+    // How many field lines.
+    public function Count(this) -> unsigned long {
+        return names.Length()
+    }
+    // The name and value of line i (0 to Count() - 1).
+    public function Name(this, unsigned long i) -> string_view {
+        return names[i].AsStr()
+    }
+    public function Value(this, unsigned long i) -> string_view {
+        return values[i].AsStr()
+    }
+    // One more line (an existing one of the same name stays: Set replaces).
+    public function Add(ref this, string_view name, string_view value) {
+        names.Push(string(name))
+        values.Push(string(value))
+    }
+    // The lines named `name` replaced by one line.
+    public function Set(ref this, string_view name, string_view value) {
+        Remove(name)
+        Add(name, value)
+    }
+    // Every line named `name` taken out; how many.
+    public function Remove(ref this, string_view name) -> unsigned long {
+        unsigned long gone = 0
+        unsigned long i = 0
+        while (i < names.Length()) {
+            if (SameNoCase(names[i].AsStr(), name)) {
+                names.RemoveAt(i)
+                values.RemoveAt(i)
+                gone++
+            } else {
+                i++
+            }
+        }
+        return gone
+    }
+    public function Has(this, string_view name) -> bool {
+        return CountOf(name) > 0
+    }
+    // How many lines are named `name`.
+    public function CountOf(this, string_view name) -> unsigned long {
+        unsigned long n = 0
+        for (unsigned long i = 0; i < names.Length(); i++) {
+            if (SameNoCase(names[i].AsStr(), name)) {
+                n++
+            }
+        }
+        return n
+    }
+    // The first line named `name`, or none.
+    public function Get(this, string_view name) -> string_view? {
+        for (unsigned long i = 0; i < names.Length(); i++) {
+            if (SameNoCase(names[i].AsStr(), name)) {
+                return values[i].AsStr()
+            }
+        }
+        return None
+    }
+    // Every line named `name`, joined with ", " (RFC 9110 5.3: how a list-based field's lines combine); "" for none.
+    public function GetAll(this, string_view name) -> string {
+        string o = string("")
+        bool first = true
+        for (unsigned long i = 0; i < names.Length(); i++) {
+            if (SameNoCase(names[i].AsStr(), name)) {
+                if (!first) {
+                    o.Append(", ")
+                }
+                o.Append(values[i].AsStr())
+                first = false
+            }
+        }
+        return o
+    }
+    // Does the list-based field `name` (all its lines) hold `token`: Has("Connection", "close").
+    public function HasToken(this, string_view name, string_view token) -> bool {
+        for (unsigned long i = 0; i < names.Length(); i++) {
+            if (SameNoCase(names[i].AsStr(), name) && ListHas(values[i].AsStr(), token)) {
+                return true
+            }
+        }
+        return false
+    }
+}
+
+// ---- messages
+
+// A request. `version` is 10 for HTTP/1.0 and 11 for HTTP/1.1 (a later 1.x is read as 11, RFC 9110 6.2).
+public struct Request {
+    public string method
+    public string target     // as on the request line: "/path?query", "*", or a whole URL (to a proxy)
+    public int version
+    public Headers headers
+    public string body
+
+    public constructor() {
+        method = string("GET")
+        target = string("/")
+        version = 11
+        headers = Headers()
+        body = string("")
+    }
+    // The target's path: up to the first '?'.
+    public function Path(this) -> string_view {
+        string_view t = target.AsStr()
+        long q = t.Find("?")
+        return if (q < 0) t else t[0..(q as unsigned long)]
+    }
+    // The target's query: after the first '?', or "".
+    public function Query(this) -> string_view {
+        string_view t = target.AsStr()
+        long q = t.Find("?")
+        return if (q < 0) t[t.length..t.length] else t[((q as unsigned long) + 1)..t.length]
+    }
+    // Does the client want the connection kept after this request (RFC 9112 9.3)?
+    public function KeepAlive(this) -> bool {
+        return KeepsConnection(version, headers)
+    }
+}
+
+// A request for `method` and `target` (HTTP/1.1, no fields, no body).
+public function NewRequest(string_view method, string_view target) -> Request {
+    Request r = Request()
+    r.method = string(method)
+    r.target = string(target)
+    return r
+}
+
+// A response. `reason` "" is written as ReasonFor(status).
+public struct Response {
+    public int status
+    public string reason
+    public int version
+    public Headers headers
+    public string body
+
+    public constructor() {
+        status = 200
+        reason = string("")
+        version = 11
+        headers = Headers()
+        body = string("")
+    }
+}
+
+// A response with `status`, `body` and, when the body is not empty, a Content-Type of `contentType`.
+public function NewResponse(int status, string_view body, string_view contentType = "text/plain; charset=utf-8") -> Response {
+    Response r = Response()
+    r.status = status
+    r.body = string(body)
+    if (body.length > 0) {
+        r.headers.Add("Content-Type", contentType)
+    }
+    return r
+}
+
+// RFC 9112 9.3: HTTP/1.1 keeps the connection unless "close" is in Connection; HTTP/1.0 only with "keep-alive".
+function KeepsConnection(int version, Headers h) -> bool {
+    if (h.HasToken("Connection", "close")) {
+        return false
+    }
+    return version >= 11 || h.HasToken("Connection", "keep-alive")
+}
+
+// "HTTP/1.1" -> 11, "HTTP/1.0" -> 10 (RFC 9112 2.3: "HTTP" in capitals, one digit, ".", one digit); -1 when it is not a
+// version, -2 when its major number is not 1.
+function ParseVersion(string_view v) -> int {
+    if (v.length != 8 || v[0..5] != "HTTP/" || v[6] != 46 || v[5] < 48 || v[5] > 57 || v[7] < 48 || v[7] > 57) {
+        return -1
+    }
+    if (v[5] != 49) {
+        return -2
+    }
+    return if (v[7] == 48) 10 else 11
+}
+
+// ---- URLs
+
+// The parts of an http URL a client needs (RFC 9110 4.2.1; RFC 3986 3).
+public struct Url {
+    public string host        // a name or an address, without the brackets of an IPv6 one
+    public unsigned short port
+    public string authority   // host and port as the URL wrote them: the Host field's value (RFC 9110 7.2)
+    public string target      // path and query, "/" when the URL has no path; the fragment is left out
+
+    public constructor() {
+        host = string("")
+        port = 80
+        authority = string("")
+        target = string("/")
+    }
+}
+
+function UrlChar(unsigned char c) -> bool {
+    return c > 32 && c < 127   // RFC 3986 allows no space, control character or byte over 127 (percent-encode them)
+}
+
+// "http://host[:port][/path][?query][#fragment]". A name, an IPv4 address or "[IPv6]" as the host. Refused: another
+// scheme (https: Unsupported, there is no TLS), no host, user information ("user@host", RFC 9110 4.2.4), a port over
+// 65535, and spaces, control characters or bytes over 127 anywhere.
+public function ParseUrl(string_view text) -> Url throws HttpError {
+    long colon = text.Find("://")
+    if (colon < 0) {
+        throw HttpError.BadUrl("no scheme (http://...)")
+    }
+    string_view scheme = text[0..(colon as unsigned long)]
+    if (SameNoCase(scheme, "https")) {
+        throw HttpError.Unsupported("https (okay.http has no TLS)")
+    }
+    if (!SameNoCase(scheme, "http")) {
+        throw HttpError.BadUrl("only http URLs")
+    }
+    for (unsigned long i = 0; i < text.length; i++) {
+        if (!UrlChar(text[i])) {
+            throw HttpError.BadUrl("a space, control character or byte over 127 (percent-encode it)")
+        }
+    }
+    unsigned long start = (colon as unsigned long) + 3
+    unsigned long end = start
+    while (end < text.length && text[end] != 47 && text[end] != 63 && text[end] != 35) {
+        end++
+    }
+    string_view auth = text[start..end]
+    if (auth.Find("@") >= 0) {
+        throw HttpError.BadUrl("user information is not allowed in an http URL")
+    }
+    Url u = Url()
+    u.authority = string(auth)
+    string_view portText = auth[auth.length..auth.length]
+    if (auth.length > 0 && auth[0] == 91) {  // "[v6]"
+        long close = auth.Find("]")
+        if (close < 0) {
+            throw HttpError.BadUrl("an IPv6 address without its ']'")
+        }
+        unsigned long c = close as unsigned long
+        u.host = string(auth[1..c])
+        if (c + 1 < auth.length) {
+            if (auth[c + 1] != 58) {
+                throw HttpError.BadUrl("text after an IPv6 address's ']'")
+            }
+            portText = auth[(c + 2)..auth.length]
+        }
+    } else {
+        long pc = auth.FindLast(":")
+        if (pc >= 0) {
+            u.host = string(auth[0..(pc as unsigned long)])
+            portText = auth[((pc as unsigned long) + 1)..auth.length]
+        } else {
+            u.host = string(auth)
+        }
+        if (u.host.AsStr().Find(":") >= 0) {
+            throw HttpError.BadUrl("a ':' in the host (an IPv6 address goes in [ ])")
+        }
+    }
+    if (u.host.Length() == 0) {
+        throw HttpError.BadUrl("no host")
+    }
+    if (portText.length > 0) {
+        unsigned long p = 0
+        for (unsigned long i = 0; i < portText.length; i++) {
+            unsigned char d = portText[i]
+            if (d < 48 || d > 57 || i >= 5) {
+                throw HttpError.BadUrl("a bad port")
+            }
+            p = p * 10 + (d - 48) as unsigned long
+        }
+        if (p > 65535) {
+            throw HttpError.BadUrl("a bad port")
+        }
+        u.port = p as unsigned short
+    }
+    unsigned long fragment = end
+    while (fragment < text.length && text[fragment] != 35) {
+        fragment++
+    }
+    string_view rest = text[end..fragment]
+    if (rest.length == 0) {
+        u.target = string("/")
+    } else if (rest[0] == 63) {
+        string t = string("/")
+        t.Append(rest)
+        u.target = t
+    } else {
+        u.target = string(rest)
+    }
+    return u
+}
+
+// ---- a connection
+
+// One TCP connection carrying HTTP/1.1 messages, with the bytes read and not used yet (the next message may have come
+// with this one). Made from a TcpStream by Over. Reads wait as long as the stream's timeout allows (SetTimeout).
+public struct Connection {
+    internal net.TcpStream stream
+    internal string buf          // bytes read from the stream
+    internal unsigned long at    // buf[at..] is not used yet
+    internal bool ended          // the stream gave its end
+    // The largest body ReadRequest and ReadResponse take (BodyTooLarge above it).
+    public unsigned long maxBody
+
+    public constructor() {
+        stream = net.TcpStream()
+        buf = string("")
+        at = 0
+        ended = false
+        maxBody = kDefaultMaxBody
+    }
+    public function IsOpen(this) -> bool {
+        return stream.IsOpen()
+    }
+    // How long each read and write may wait (ms; less than 0: no limit). A read that runs out throws Net(TimedOut).
+    public function SetTimeout(ref this, long ms) {
+        stream.SetTimeout(ms)
+    }
+    public function Close(ref this) {
+        try {
+            try stream.Close()
+        } catch (net.NetError e) {
+        }
+    }
+
+    // ---- reading
+
+    // More bytes into buf; false at the stream's end.
+    internal function Fill(ref this) -> bool throws HttpError {
+        if (ended) {
+            return false
+        }
+        if (at > 0 && at == buf.Length()) {
+            buf.Clear()
+            at = 0
+        } else if (at > 65536 && at * 2 > buf.Length()) {
+            string rest = string(buf.AsStr()[at..buf.Length()])
+            buf = rest
+            at = 0
+        }
+        unsigned long n = 0
+        try {
+            n = try stream.Read(ref buf, 16384)
+        } catch (net.NetError e) {
+            throw HttpError.Net(e)
+        }
+        if (n == 0) {
+            ended = true
+            return false
+        }
+        return true
+    }
+    // The next line, without its CRLF (a bare LF ends a line too, RFC 9112 2.2), into `line`; false when the stream
+    // ended before any byte of it and `endOk`. A line over `max` bytes is HeadTooLarge; a CR not before the LF is
+    // BadMessage.
+    internal function ReadLine(ref this, ref string line, unsigned long max, bool endOk) -> bool throws HttpError {
+        unsigned long from = at
+        while (true) {
+            string_view b = buf.AsStr()
+            long lf = -1
+            for (unsigned long i = from; i < b.length; i++) {
+                if (b[i] == 10) {
+                    lf = i as long
+                    break
+                }
+            }
+            if (lf >= 0) {
+                unsigned long e = lf as unsigned long
+                unsigned long stop = e
+                if (stop > at && b[stop - 1] == 13) {
+                    stop--
+                }
+                if (stop - at > max) {
+                    throw HttpError.HeadTooLarge
+                }
+                for (unsigned long i = at; i < stop; i++) {
+                    if (b[i] == 13) {
+                        throw HttpError.BadMessage("a CR without LF")
+                    }
+                }
+                line.Clear()
+                line.Append(b[at..stop])
+                at = e + 1
+                return true
+            }
+            if (b.length - at > max + 1) {
+                throw HttpError.HeadTooLarge
+            }
+            from = b.length
+            unsigned long before = at
+            if (!try Fill()) {
+                if (endOk && buf.Length() == at) {
+                    return false
+                }
+                throw HttpError.BadMessage("the connection closed in the middle of a message")
+            }
+            from = from - before + at  // Fill may have moved the unread bytes to the front
+        }
+        return false
+    }
+    // Exactly `n` bytes appended to `out`.
+    internal function Take(ref this, ref string out, unsigned long n) throws HttpError {
+        unsigned long left = n
+        while (left > 0) {
+            if (at == buf.Length()) {
+                if (!try Fill()) {
+                    throw HttpError.BadMessage("the connection closed in the middle of a body")
+                }
+            }
+            unsigned long have = buf.Length() - at
+            unsigned long k = if (have < left) have else left
+            out.Append(buf.AsStr()[at..(at + k)])
+            at = at + k
+            left = left - k
+        }
+    }
+    // Field lines up to the empty line into `h` (RFC 9112 5). `used` counts the head's bytes so far. Line folding (a line
+    // starting with a space or tab) is refused in a request and joined with one space in a response (RFC 9112 5.2).
+    internal function ReadFields(ref this, ref Headers h, ref unsigned long used, bool request) throws HttpError {
+        string line = string("")
+        while (true) {
+            try ReadLine(ref line, kMaxLine, false)
+            used = used + line.Length() + 2
+            if (used > kMaxHead) {
+                throw HttpError.HeadTooLarge
+            }
+            string_view l = line.AsStr()
+            if (l.length == 0) {
+                return
+            }
+            if (l[0] == 32 || l[0] == 9) {
+                if (request || h.Count() == 0) {
+                    throw HttpError.BadMessage("a line that starts with white space (obsolete line folding)")
+                }
+                string_view more = TrimOws(l)
+                if (!GoodValue(more)) {
+                    throw HttpError.BadMessage("a control character in a field value")
+                }
+                unsigned long last = h.Count() - 1
+                ref string v = h.values.At(last)
+                if (v.Length() > 0 && more.length > 0) {
+                    v.Append(" ")
+                }
+                v.Append(more)
+                continue
+            }
+            long colon = l.Find(":")
+            if (colon <= 0) {
+                throw HttpError.BadMessage("a field line without a name and ':'")
+            }
+            string_view name = l[0..(colon as unsigned long)]
+            if (!IsToken(name)) {
+                if (name[name.length - 1] == 32 || name[name.length - 1] == 9) {
+                    throw HttpError.BadMessage("white space before a field's ':'")
+                }
+                throw HttpError.BadMessage("a field name that is not a token")
+            }
+            string_view value = TrimOws(l[((colon as unsigned long) + 1)..l.length])
+            if (!GoodValue(value)) {
+                throw HttpError.BadMessage("a control character in a field value")
+            }
+            if (h.Count() >= kMaxFields) {
+                throw HttpError.HeadTooLarge
+            }
+            h.Add(name, value)
+        }
+    }
+    // The body of a message whose head is `h` (RFC 9112 6.3), into `body`; true when it ran to the connection's end (a
+    // response with neither Content-Length nor chunked: the connection cannot be used again).
+    internal function ReadBody(ref this, ref Headers h, int version, bool request, ref string body) -> bool throws HttpError {
+        bool hasTe = h.Has("Transfer-Encoding")
+        bool hasLength = h.Has("Content-Length")
+        if (hasTe) {
+            if (version < 11) {
+                throw HttpError.BadMessage("Transfer-Encoding in an HTTP/1.0 message")
+            }
+            if (request && hasLength) {
+                throw HttpError.BadMessage("both Transfer-Encoding and Content-Length")
+            }
+            string te = h.GetAll("Transfer-Encoding")
+            unsigned long codings = 0
+            bool chunked = false
+            unsigned long start = 0
+            string_view t = te.AsStr()
+            for (unsigned long i = 0; i <= t.length; i++) {
+                if (i == t.length || t[i] == 44) {
+                    string_view c = TrimOws(t[start..i])
+                    if (c.length > 0) {
+                        codings++
+                        chunked = SameNoCase(c, "chunked")
+                        if (!chunked) {
+                            throw HttpError.Unsupported("a transfer coding other than chunked")
+                        }
+                    }
+                    start = i + 1
+                }
+            }
+            if (codings != 1 || !chunked) {
+                throw HttpError.BadMessage("Transfer-Encoding must be chunked, once")
+            }
+            try ReadChunked(ref body)
+            return false
+        }
+        if (hasLength) {
+            string all = h.GetAll("Content-Length")
+            long length = -1
+            unsigned long start = 0
+            string_view t = all.AsStr()
+            for (unsigned long i = 0; i <= t.length; i++) {
+                if (i == t.length || t[i] == 44) {
+                    string_view c = TrimOws(t[start..i])
+                    if (c.length == 0 || c.length > 18) {
+                        throw HttpError.BadMessage("a bad Content-Length")
+                    }
+                    long v = 0
+                    for (unsigned long k = 0; k < c.length; k++) {
+                        if (c[k] < 48 || c[k] > 57) {
+                            throw HttpError.BadMessage("a bad Content-Length")
+                        }
+                        v = v * 10 + (c[k] - 48) as long
+                    }
+                    if (length >= 0 && v != length) {
+                        throw HttpError.BadMessage("Content-Length values that differ")
+                    }
+                    length = v
+                    start = i + 1
+                }
+            }
+            if ((length as unsigned long) > maxBody) {
+                throw HttpError.BodyTooLarge
+            }
+            try Take(ref body, length as unsigned long)
+            return false
+        }
+        if (request) {
+            return false  // RFC 9112 6.3 point 6: no body
+        }
+        while (true) {  // point 8: up to the end of the connection
+            if (buf.Length() - at > maxBody - body.Length()) {
+                throw HttpError.BodyTooLarge
+            }
+            body.Append(buf.AsStr()[at..buf.Length()])
+            at = buf.Length()
+            if (!try Fill()) {
+                return true
+            }
+        }
+        return true
+    }
+    // A chunked body (RFC 9112 7.1): "size[;extensions]" in hex, the bytes, CRLF; a size of 0, then trailer fields
+    // (read with the head's limits and dropped), then an empty line.
+    internal function ReadChunked(ref this, ref string body) throws HttpError {
+        string line = string("")
+        while (true) {
+            try ReadLine(ref line, kMaxLine, false)
+            string_view l = line.AsStr()
+            unsigned long size = 0
+            unsigned long i = 0
+            while (i < l.length) {
+                unsigned char c = l[i]
+                long d = -1
+                if (c >= 48 && c <= 57) {
+                    d = (c - 48) as long
+                } else if (c >= 97 && c <= 102) {
+                    d = (c - 87) as long
+                } else if (c >= 65 && c <= 70) {
+                    d = (c - 55) as long
+                }
+                if (d < 0) {
+                    break
+                }
+                if (i >= 15) {
+                    throw HttpError.BodyTooLarge
+                }
+                size = size * 16 + d as unsigned long
+                i++
+            }
+            if (i == 0) {
+                throw HttpError.BadMessage("a chunk without its size")
+            }
+            string_view after = TrimOws(l[i..l.length])
+            if (after.length > 0 && after[0] != 59) {
+                throw HttpError.BadMessage("text after a chunk's size")
+            }
+            if (size == 0) {
+                Headers trailer = Headers()
+                unsigned long used = 0
+                try ReadFields(ref trailer, ref used, true)
+                return
+            }
+            if (size > maxBody - body.Length()) {
+                throw HttpError.BodyTooLarge
+            }
+            try Take(ref body, size)
+            try ReadLine(ref line, kMaxLine, false)
+            if (line.Length() != 0) {
+                throw HttpError.BadMessage("a chunk that does not end with CRLF")
+            }
+        }
+    }
+
+    // The next request, or none when the client closed the connection before sending one. Empty lines before the
+    // request line are skipped (RFC 9112 2.2). An HTTP/1.1 request needs exactly one Host field (RFC 9112 3.2). When
+    // the request has "Expect: 100-continue" and a body, "100 Continue" is sent before the body is read.
+    public function ReadRequest(ref this) -> Request? throws HttpError {
+        string line = string("")
+        unsigned long used = 0
+        while (true) {
+            if (!try ReadLine(ref line, kMaxLine, true)) {
+                return None
+            }
+            used = used + line.Length() + 2
+            if (used > kMaxHead) {
+                throw HttpError.HeadTooLarge
+            }
+            if (line.Length() > 0) {
+                break
+            }
+        }
+        string_view l = line.AsStr()
+        long sp1 = l.Find(" ")
+        if (sp1 <= 0) {
+            throw HttpError.BadMessage("a bad request line")
+        }
+        string_view method = l[0..(sp1 as unsigned long)]
+        string_view rest = l[((sp1 as unsigned long) + 1)..l.length]
+        long sp2 = rest.Find(" ")
+        if (sp2 <= 0) {
+            throw HttpError.BadMessage("a bad request line")
+        }
+        string_view target = rest[0..(sp2 as unsigned long)]
+        string_view versionText = rest[((sp2 as unsigned long) + 1)..rest.length]
+        if (!IsToken(method)) {
+            throw HttpError.BadMessage("a method that is not a token")
+        }
+        for (unsigned long i = 0; i < target.length; i++) {
+            if (!UrlChar(target[i])) {
+                throw HttpError.BadMessage("a bad request target")
+            }
+        }
+        int version = ParseVersion(versionText)
+        if (version == -2) {
+            throw HttpError.BadVersion
+        }
+        if (version < 0) {
+            throw HttpError.BadMessage("a bad HTTP version")
+        }
+        Request r = Request()
+        r.method = string(method)
+        r.target = string(target)
+        r.version = version
+        try ReadFields(ref r.headers, ref used, true)
+        unsigned long hosts = r.headers.CountOf("Host")
+        if (hosts > 1 || (hosts == 0 && version >= 11)) {
+            throw HttpError.BadMessage("an HTTP/1.1 request needs one Host field")
+        }
+        if (version >= 11 && r.headers.HasToken("Expect", "100-continue") &&
+            (r.headers.Has("Content-Length") || r.headers.Has("Transfer-Encoding"))) {
+            try WriteRaw("HTTP/1.1 100 Continue\r\n\r\n")
+        }
+        try ReadBody(ref r.headers, version, true, ref r.body)
+        return r
+    }
+
+    // The response to a request for `method` (HEAD: no body). Interim 1xx responses are read and passed over (RFC
+    // 9110 15.2), but 101 Switching Protocols is returned (the connection is then the new protocol's). When the body
+    // ran to the connection's end, the response gets "Connection: close" added if it did not say so.
+    public function ReadResponse(ref this, string_view method) -> Response throws HttpError {
+        string line = string("")
+        while (true) {
+            unsigned long used = 0
+            try ReadLine(ref line, kMaxLine, false)
+            used = line.Length() + 2
+            string_view l = line.AsStr()
+            if (l.length < 12 || l[8] != 32) {
+                throw HttpError.BadMessage("a bad status line")
+            }
+            int version = ParseVersion(l[0..8])
+            if (version == -2) {
+                throw HttpError.BadVersion
+            }
+            if (version < 0) {
+                throw HttpError.BadMessage("a bad HTTP version")
+            }
+            int status = 0
+            for (unsigned long i = 9; i < 12; i++) {
+                if (l[i] < 48 || l[i] > 57) {
+                    throw HttpError.BadMessage("a bad status code")
+                }
+                status = status * 10 + (l[i] - 48) as int
+            }
+            if (status < 100 || status > 599) {
+                throw HttpError.BadMessage("a status code outside 100 to 599")
+            }
+            if (l.length > 12 && l[12] != 32) {
+                throw HttpError.BadMessage("a bad status line")
+            }
+            string_view reason = if (l.length > 13) l[13..l.length] else l[l.length..l.length]
+            if (!GoodValue(reason)) {
+                throw HttpError.BadMessage("a control character in the reason phrase")
+            }
+            Response r = Response()
+            r.status = status
+            r.version = version
+            r.reason = string(reason)
+            try ReadFields(ref r.headers, ref used, false)
+            if (status >= 100 && status < 200 && status != 101) {
+                continue
+            }
+            if (SameNoCase(method, "HEAD") || status < 200 || status == 204 || status == 304) {
+                return r
+            }
+            if (r.headers.Has("Transfer-Encoding") && r.headers.Has("Content-Length")) {
+                r.headers.Remove("Content-Length")   // RFC 9112 6.3 point 3: the coding wins; the connection is not kept
+                r.headers.Set("Connection", "close")
+            }
+            if (try ReadBody(ref r.headers, version, false, ref r.body)) {
+                if (!r.headers.HasToken("Connection", "close")) {
+                    r.headers.Add("Connection", "close")
+                }
+            }
+            return r
+        }
+        return Response()
+    }
+
+    // ---- writing
+
+    internal function WriteRaw(ref this, string_view data) throws HttpError {
+        try {
+            try stream.Write(data)
+        } catch (net.NetError e) {
+            throw HttpError.Net(e)
+        }
+    }
+
+    // `r` sent: "METHOD target HTTP/1.x", its fields, and a Content-Length set from its body (when the body is not empty
+    // or the method is POST, PUT or PATCH, RFC 9110 8.6), then the body. A Transfer-Encoding of its own is taken out
+    // (bodies go whole). Host is not added (Send adds it). Refused (BadMessage) when the method is not a token, the
+    // target has a space or control character, or a field name or value is not allowed.
+    public function WriteRequest(ref this, ref Request r) throws HttpError {
+        if (!IsToken(r.method.AsStr())) {
+            throw HttpError.BadMessage("a method that is not a token")
+        }
+        string target = string(r.target.AsStr())
+        if (target.Length() == 0) {
+            throw HttpError.BadMessage("an empty request target")
+        }
+        for (unsigned long i = 0; i < target.Length(); i++) {
+            if (!UrlChar(target.AsStr()[i])) {
+                throw HttpError.BadMessage("a bad request target")
+            }
+        }
+        r.headers.Remove("Transfer-Encoding")
+        string method = string(r.method.AsStr())
+        string_view m = method.AsStr()
+        if (r.body.Length() > 0 || m == "POST" || m == "PUT" || m == "PATCH") {
+            string n = string("")
+            n.AppendU64(r.body.Length())
+            r.headers.Set("Content-Length", n.AsStr())
+        } else {
+            r.headers.Remove("Content-Length")
+        }
+        string out = string("")
+        out.Append(m)
+        out.Append(" ")
+        out.Append(target.AsStr())
+        out.Append(if (r.version == 10) " HTTP/1.0\r\n" else " HTTP/1.1\r\n")
+        try AppendFields(ref out, ref r.headers)
+        out.Append(r.body.AsStr())
+        try WriteRaw(out.AsStr())
+    }
+
+    // `r` sent as the answer to a request for `method`: "HTTP/1.1 status reason", its fields, a Date when it has none
+    // (RFC 9110 6.6.1), a Content-Length from its body (none for 1xx and 204, RFC 9110 8.6; 304 keeps any it has), then
+    // the body; for HEAD, 1xx, 204 and 304 no body is sent (HEAD's Content-Length is the body's all the same, RFC 9110
+    // 9.3.2). A Transfer-Encoding of its own is taken out.
+    public function WriteResponse(ref this, ref Response r, string_view method) throws HttpError {
+        if (r.status < 100 || r.status > 999) {
+            throw HttpError.BadMessage("a status code that is not three digits")
+        }
+        r.headers.Remove("Transfer-Encoding")
+        bool noBody = r.status < 200 || r.status == 204 || r.status == 304
+        if (r.status < 200 || r.status == 204) {
+            r.headers.Remove("Content-Length")
+        } else if (r.status != 304) {
+            string n = string("")
+            n.AppendU64(r.body.Length())
+            r.headers.Set("Content-Length", n.AsStr())
+        }
+        if (!r.headers.Has("Date")) {
+            r.headers.Add("Date", time.FromUnixNs(os.UnixTimeNs()).HttpDate().AsStr())
+        }
+        string_view reason = if (r.reason.Length() > 0) r.reason.AsStr() else ReasonFor(r.status)
+        if (!GoodValue(reason)) {
+            throw HttpError.BadMessage("a control character in the reason phrase")
+        }
+        string out = string("HTTP/1.1 ")
+        out.AppendU64(r.status as unsigned long)
+        out.Append(" ")
+        out.Append(reason)
+        out.Append("\r\n")
+        try AppendFields(ref out, ref r.headers)
+        if (!noBody && !SameNoCase(method, "HEAD")) {
+            out.Append(r.body.AsStr())
+        }
+        try WriteRaw(out.AsStr())
+    }
+}
+
+// "Name: value\r\n" for each field, then the empty line.
+function AppendFields(ref string out, ref Headers h) throws HttpError {
+    for (unsigned long i = 0; i < h.Count(); i++) {
+        if (!IsToken(h.Name(i))) {
+            throw HttpError.BadMessage("a field name that is not a token")
+        }
+        if (!GoodValue(h.Value(i))) {
+            throw HttpError.BadMessage("a control character in a field value")
+        }
+        out.Append(h.Name(i))
+        out.Append(": ")
+        out.Append(h.Value(i))
+        out.Append("\r\n")
+    }
+    out.Append("\r\n")
+}
+
+// A Connection over `stream` (which it now owns).
+public function Over(own net.TcpStream stream) -> Connection {
+    Connection c = Connection()
+    c.stream = stream
+    return c
+}
+
+// ---- client
+
+// `r` sent to `url` on a new connection, and the response. The URL gives the target (r.target is replaced) and the
+// Host field (added when `r` has none); "Connection: close" is added, so the server closes after answering. Each wait
+// (connecting to each address of the host, each read and write) gives up after `ms` milliseconds (less than 0: no
+// limit). Redirects are not followed.
+public function Send(string_view url, own Request r, long ms = 10000) -> Response throws HttpError {
+    Url u = try ParseUrl(url)
+    r.target = string(u.target.AsStr())
+    if (!r.headers.Has("Host")) {
+        r.headers.Add("Host", u.authority.AsStr())
+    }
+    r.headers.Set("Connection", "close")
+    Connection c = Connection()
+    try {
+        c = Over(try net.ConnectHost(u.host.AsStr(), u.port, ms))
+    } catch (net.NetError e) {
+        throw HttpError.Net(e)
+    }
+    c.SetTimeout(ms)
+    try c.WriteRequest(ref r)
+    Response resp = try c.ReadResponse(r.method.AsStr())
+    c.Close()
+    return resp
+}
+
+// GET `url`.
+public function Get(string_view url, long ms = 10000) -> Response throws HttpError {
+    return try Send(url, NewRequest("GET", "/"), ms)
+}
+
+// POST `body` (of type `contentType`) to `url`.
+public function Post(string_view url, string_view contentType, string_view body, long ms = 10000) -> Response throws HttpError {
+    Request r = NewRequest("POST", "/")
+    r.headers.Add("Content-Type", contentType)
+    r.body = string(body)
+    return try Send(url, r, ms)
+}
+
+// ---- server
+
+// Requests on `c` answered by `handler` until the connection ends: the client closes it, a request or response says
+// "Connection: close" (or is HTTP/1.0 without keep-alive), a read waits longer than the connection's timeout, or a
+// request cannot be read (then StatusFor's status is sent, with "Connection: close"). How many requests it answered.
+// The handler's response gets "Connection: close" added when the connection is to end.
+public function ServeConnection<F: (Request) => Response>(ref Connection c, F handler) -> unsigned long {
+    unsigned long served = 0
+    while (true) {
+        Request? next = None
+        try {
+            next = try c.ReadRequest()
+        } catch (HttpError e) {
+            int status = StatusFor(e)
+            if (status != 0) {
+                Response bad = NewResponse(status, ErrorText(e).AsStr())
+                bad.headers.Add("Connection", "close")
+                try {
+                    try c.WriteResponse(ref bad, "GET")
+                } catch (HttpError w) {
+                }
+            }
+            break
+        }
+        if (next is None) {
+            break
+        }
+        Request q = next ?? Request()
+        string method = string(q.method.AsStr())
+        bool keep = q.KeepAlive()
+        Response r = handler(q)
+        if (r.headers.HasToken("Connection", "close")) {
+            keep = false
+        }
+        if (!keep && !r.headers.HasToken("Connection", "close")) {
+            r.headers.Add("Connection", "close")
+        } else if (keep && q.version == 10) {
+            r.headers.Set("Connection", "keep-alive")
+        }
+        bool ok = true
+        try {
+            try c.WriteResponse(ref r, method.AsStr())
+        } catch (HttpError e) {
+            ok = false
+        }
+        served++
+        if (!ok || !keep) {
+            break
+        }
+    }
+    c.Close()
+    return served
+}
+
+// Connections accepted from `listener` and served in turn by ServeConnection, each with a timeout of `ms` milliseconds
+// per read and write; it returns after `connections` of them (0: it never returns but for an error of the listener). The
+// number of requests answered.
+public function Serve<F: (Request) => Response>(net.TcpListener listener, F handler, unsigned long connections,
+                                                long ms = 10000) -> unsigned long throws HttpError {
+    unsigned long done = 0
+    unsigned long served = 0
+    while (connections == 0 || done < connections) {
+        Connection c = Connection()
+        try {
+            c = Over(try listener.Accept())
+        } catch (net.NetError e) {
+            throw HttpError.Net(e)
+        }
+        c.SetTimeout(ms)
+        served = served + ServeConnection(ref c, handler)
+        done++
+    }
+    return served
+}

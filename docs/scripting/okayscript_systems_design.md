@@ -11203,3 +11203,31 @@ CLI cases pass unchanged.
 
 **Written from, and IP.** Written from our native compiler's `with` rule (`Check.cpp` WithValue, its OS2107 message)
 and the VM's WithFields, in our own words. **Possible IP conflicts:** none found.
+
+## 133. The engine's VM `switch` fall-through: what relies on it, and why it stays for now (2026-12-10)
+
+Unification step 6, after design note 128: `okayscript script` has no fall-through; the engine's rules (the
+engine's VM, and `okayscript` without the typed number model) still fall through from one case into the next until
+a `break`. The question was whether the engine's rule can follow, which needs a showing that nothing shipped relies
+on fall-through. Searched on this branch (`git grep` for `switch (` in `.okay`, `.okayscene`, `.okayprefab` files and
+in script text inside C++ sources, outside the native compiler's own module files):
+
+- **Shipped engine scripts and examples: none rely on it.** `assets/` has no script with a `switch`; the only
+  example with one is `examples/csharp/csharp_scripts.okayscene` (C#, `Pulser.cs`, every case ends in `break`). The
+  files under `okayscript/engine/` are module files that the native compiler builds (no fall-through there).
+- **Templates and generated code: none rely on it.** The editor's snippet (`editor/ScriptAssist.cpp`) ends each case
+  with `break`; the visual-script code generator (`editor/VisualScriptModel.hpp`, SwitchInt) writes `break` after
+  every case it emits. The engine's C#-style tests (`tests/test_csharp_style_script.cpp`,
+  `tests/test_okayscript_csharp.cpp`, `tests/test_csharp_script.cpp`) end every case in `break`, `return` or
+  `continue`.
+- **Tests that rely on it on purpose:** `okayscript/tests/test_interpreter.cpp` "switch with fall-through and
+  default" (`case 1: print("one"); case 2: print("two"); break;` prints one, two) and `okayscript/tests/test_vm.cpp`
+  "switch", whose recorded output in `okayscript/tests/vm_expected.txt` has `A B C`-style fall-through and a
+  `default:` that falls into `case 1:`.
+
+Decision: the engine's rule is left as it is. Changing it means rewriting the two tests above, which pin the
+engine's behaviour on purpose, and the engine (whose script tests would show any game-script change) was not built
+or run here. When the engine's rules move to the typed number model or the owner decides, the change is one line in
+`Compile.cpp` (Switch: end a case with a jump whatever `typed` is) plus those two tests.
+
+No code changed for this note. **Possible IP conflicts:** none found.

@@ -309,6 +309,7 @@ Everything in this list is on main and **Implemented** unless the line says othe
 
 | PR | What | Where to read |
 |---|---|---|
+| #1724 | OkayScript library: okay.math: `Expm1`, `Log1p`, hyperbolic functions, `Cbrt`, `Ldexp`, `Frexp`, `NextAfter`, `Fma`, `Erf`, `Erfc`, `Gamma`, `LogGamma`, a faster `Asin`/`Acos`; `os.SetCurrentDir`; `okay.os.cmdline`; `okay.csv`, `okay.ini`, `okay.toml`; `okay.log` with rotation; set algebra; hex and percent encoding; `import okay.math`/`text`/`random`/`time`/`json`/`log` in game scripts; design notes 170–181 | [Standard Library Reference](Standard-Library-Reference) |
 | #1725 | Types: type aliases in game scripts, `AlignOf<T>()`, text constants, `math.Sqrt`/`Floor` while compiling, generic functions as values (`Twice<long>`), type arguments worked out from where the result goes | [Data Types](Data-Types-and-Variables), [Functions and Control Flow](Functions-and-Control-Flow#generic-functions), [Language Reference](Language-Reference) |
 | #1723 | Game scripts: read-only parameters and `foreach` names, `Find` gives a `T?`, `switch` never falls through (engine scripts too), bit assignments, named loops | [Scripts and Programs](Scripts-and-Programs), [Functions and Control Flow](Functions-and-Control-Flow) |
 | #1721 | Game scripts and programs agree on lists and maps (`[1, 2]`, `{k: v}`, `Add`, `RemoveLast`, `Contains`, `Count`, `Find`), `P { x = 1 }`, `with`, struct copies, typed list items | [Arrays and Collections](Arrays-and-Collections), [Structures and Objects](Structures-and-Objects) |

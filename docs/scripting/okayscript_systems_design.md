@@ -12218,6 +12218,7 @@ introduction and work-order step 8 say what notes 153 to 157 added. No code chan
 it is a language decision first), `SizeOf`/`AlignOf` in the VM (the VM has no memory layout), the VM's dynamic scope
 found in design note 156 (the unification lane's), `T[N]` copies in the VM (needs a fixed-array mark on the VM's list
 value, which the engine's value type shares).
+
 ## 170. okay.math: Expm1, Log1p, the hyperbolic functions and their inverses, Cbrt, Ldexp, Frexp, NextAfter (2026-12-10)
 
 Tracker row L-47 (functions C's `<math.h>` has and okay.math lacked). Added, each generic over `Floating` like the
@@ -13004,3 +13005,4 @@ operator_compare_shape`, `operator_equals_shape`, `operator_get_shape` (OS2065 o
 
 **Written from, and IP.** Written from our native compiler's `OperatorCall` and index rules, in our own words.
 **Possible IP conflicts:** none found.
+

@@ -10634,8 +10634,11 @@ for the interface constraint, OS2130 "unknown attribute" for `@c_layout`).
   names the compiler's four attributes now.
 - The `okayscript fmt` case `const_generics`; the language server's hover of a `const` generic's local and declaration
   (`tests/lsp`, 137 checks).
-- Results: see the PR's precheck section (the run, panic and bad sets on linux-x64, linux-arm64 and the windows-x64
-  stand-ins, `run_fmt.sh`, the interop test, the wiki examples, the benchmark check).
+- Results (2026-12-10): run / panic / bad / warn programs 375 / 82 / 805 / 9 on linux-x64, 373 / 78 / 805 / 9 in the
+  ARM64 simulator, 376 / 78 / 805 / 9 on the windows-x64 stand-ins, all passed; `run_fmt.sh` (430 files); the interop
+  programs (108 linux-x64, 105 through the stand-ins); commands, `test`/`doc`, run-and-script, shipped examples,
+  compile time, selfhost; the language server's 137 checks; the wiki's 474 examples; the benchmark check (no count
+  above its baseline: every one +0.00% or lower).
 
 ### 122.6 Written from, and IP
 

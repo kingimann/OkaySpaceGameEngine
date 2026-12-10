@@ -175,7 +175,7 @@ void IniSet(const Value::MapRef& ini, const std::string& section, const std::str
     (*s)["values"].AsArray()->push_back(V{value});
 }
 bool Blank(char c) { return c == ' ' || c == '\t'; }
-std::string Trim(const std::string& s) {
+std::string Trim(const std::string& s) {   // dup-allow: okay.ini's own rule (spaces and tabs only); okayscript_lang may not use the engine's okay::str
     std::size_t a = 0, b = s.size();
     while (a < b && Blank(s[a])) ++a;
     while (b > a && Blank(s[b - 1])) --b;
@@ -793,10 +793,115 @@ V TomlRead(const std::string& text) {
     return root;
 }
 
+// toml.Write (design note 185, toml.okay's rules): plain keys first, then [tables] and [[arrays of tables]]; a
+// script's map gives its keys sorted, so the text has them in that order.
+const std::vector<std::string> kWriteError = {"NotATable", "HasNull"};
+bool BareKey(const std::string& k) {
+    if (k.empty()) return false;
+    for (char c : k) if (!Toml::Bare((unsigned char)c)) return false;
+    return true;
+}
+void Basic(std::string& out, const std::string& s) {
+    static const char* hex = "0123456789ABCDEF";
+    out += '"';
+    for (unsigned char c : s) {
+        if (c == '"') out += "\\\"";
+        else if (c == '\\') out += "\\\\";
+        else if (c == 8) out += "\\b";
+        else if (c == 9) out += "\\t";
+        else if (c == 10) out += "\\n";
+        else if (c == 12) out += "\\f";
+        else if (c == 13) out += "\\r";
+        else if (c < 32 || c == 127) { out += "\\u00"; out += hex[c >> 4]; out += hex[c & 15]; }
+        else out += (char)c;
+    }
+    out += '"';
+}
+void Key(std::string& out, const std::string& k) { if (BareKey(k)) out += k; else Basic(out, k); }
+bool TableArray(const V& v) {
+    auto xs = v.AsArray();
+    if (!xs || xs->empty()) return false;
+    for (const V& x : *xs) if (!x.IsMap()) return false;
+    return true;
+}
+void InlineValue(std::string& out, const V& v, Args& a) {
+    if (v.IsBool()) { out += v.AsBool() ? "true" : "false"; return; }
+    if (const okayscript::Real* r = v.RealPtr()) {
+        if (r->v != r->v) out += "nan";
+        else if (std::isinf(r->v)) out += r->v > 0 ? "inf" : "-inf";
+        else out += a.Rt().Text(v);
+        return;
+    }
+    if (v.IsNumber()) { out += a.Rt().Text(v); return; }
+    if (v.IsString()) { Basic(out, v.AsString()); return; }
+    if (auto xs = v.AsArray()) {
+        out += '[';
+        for (std::size_t i = 0; i < xs->size(); ++i) { if (i) out += ", "; InlineValue(out, (*xs)[i], a); }
+        out += ']';
+        return;
+    }
+    if (auto m = v.AsMap()) {
+        if (m->empty()) { out += "{}"; return; }
+        out += "{ ";
+        bool first = true;
+        for (auto& kv : *m) {
+            if (!first) out += ", ";
+            first = false;
+            Key(out, kv.first);
+            out += " = ";
+            InlineValue(out, kv.second, a);
+        }
+        out += " }";
+        return;
+    }
+    ThrowCase("WriteError", kWriteError, 1);
+}
+void Header(std::string& out, const std::vector<std::string>& path, bool array) {
+    if (!out.empty()) out += "\n";
+    out += array ? "[[" : "[";
+    for (std::size_t k = 0; k < path.size(); ++k) { if (k) out += '.'; Key(out, path[k]); }
+    out += array ? "]]\n" : "]\n";
+}
+void Table(std::string& out, const V& t, std::vector<std::string>& path, Args& a) {
+    auto m = t.AsMap();
+    for (auto& kv : *m) {
+        if (kv.second.IsMap() || TableArray(kv.second)) continue;
+        Key(out, kv.first);
+        out += " = ";
+        InlineValue(out, kv.second, a);
+        out += "\n";
+    }
+    for (auto& kv : *m) {
+        if (kv.second.IsMap()) {
+            path.push_back(kv.first);
+            Header(out, path, false);
+            Table(out, kv.second, path, a);
+            path.pop_back();
+        } else if (TableArray(kv.second)) {
+            path.push_back(kv.first);
+            for (const V& x : *kv.second.AsArray()) { Header(out, path, true); Table(out, x, path, a); }
+            path.pop_back();
+        }
+    }
+}
+
 void InstallToml(Interpreter& in) {
     ModuleBuilder m{in, "toml"};
+    m.Const("WriteError", EnumConst("WriteError", kWriteError));
     m.Fn("Read", [](Args& a) { return TomlRead(a.String(0)); }, Arity::Exactly(1));
     m.Fn("Describe", Describe, Arity::Exactly(1));
+    m.Fn("Write", [](Args& a) {
+        if (!a[0].IsMap()) ThrowCase("WriteError", kWriteError, 0);
+        std::string out;
+        std::vector<std::string> path;
+        Table(out, a[0], path, a);
+        return V{out};
+    }, Arity::Exactly(1));
+    m.Fn("DescribeWriteError", [](Args& a) {
+        auto e = a[0].AsMap();
+        const bool notTable = e && (*e)["name"].AsString() == "NotATable";
+        return V{std::string(notTable ? "a TOML document is a table: give Write a map" : "TOML has no null: a value in the map is null")};
+    }, Arity::Exactly(1));
 }
 
 } // namespace

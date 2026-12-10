@@ -12187,8 +12187,10 @@ line and column worked out by hand), `bad/xml_read_without_try` (OS2090), `panic
 arrays of tables, keys that need quotes and text that needs escapes: all read back equal), `bad/toml_write_without_try`
 (OS2090). Three targets for the run tests.
 
-Not done: an XML writer; namespaces (a prefixed name is kept as written); other encodings; okay.xml and toml.Write in
-the script VM.
+`toml.Write` and `DescribeWriteError` are in the script VM too (StdlibData.cpp, the same rules; a script's map gives
+its keys sorted, so the text has them in that order; `tests/both/agree/lib_toml_write`).
+
+Not done: an XML writer; namespaces (a prefixed name is kept as written); other encodings; okay.xml in the script VM.
 
 **Written from, and IP.** XML 1.0 (Fifth Edition) and TOML 1.0.0 are published specifications; the name-character
 ranges are the specification's own grammar productions [4] and [4a], written from its text like every other

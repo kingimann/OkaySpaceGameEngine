@@ -640,7 +640,7 @@ struct Cmd {
             const std::string a = args[i].AsString();
             if (only || a.size() < 2 || a[0] != '-') { pos.push_back(V{a}); continue; }
             if (a == "--") { only = true; continue; }
-            if (a[1] == '-') {
+            if (a[1] == '-') {   // dup-allow: okay.os.cmdline's rules, as the engine's okay::CommandLine has them; okayscript_lang may not include the engine
                 std::string name = a.substr(2), val;
                 bool hasInline = false;
                 const std::size_t eq = name.find('=');

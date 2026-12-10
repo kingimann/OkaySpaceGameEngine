@@ -126,30 +126,6 @@ public struct List<T> {
             SortItems(items, count, SortDepth(count), OrderByFunction<T, F> { before = &before })
         }
     }
-    // The `n` smallest items by `<` first, in ascending order; the rest after them in no promised order (design note
-    // 184: the top ten of a leaderboard without sorting it all). O(count log n): a heap of the first n, each later item
-    // smaller than its largest swapped in, then the heap sorted. n at or above Length() sorts everything.
-    public function PartialSort(ref this, unsigned long n) {
-        unsafe {
-            PartialSortItems(items, count, n, NaturalOrder<T> { unused = 0 })
-        }
-    }
-    // PartialSort with `before` as the order (as SortBy).
-    public function PartialSortBy<F: (T, T) => bool>(ref this, unsigned long n, F before) {
-        unsafe {
-            PartialSortItems(items, count, n, OrderByFunction<T, F> { before = &before })
-        }
-    }
-    // The items in the opposite order, in place (design note 184).
-    public function Reverse(ref this) {
-        unsigned long i = 0
-        unsigned long j = count
-        while (i + 1 < j) {
-            j--
-            Swap(i, j)
-            i++
-        }
-    }
     // ---- what okay.core's Equality, Hashing, Ordered, Copying and Text give (round E3): item by item, in order, with
     // the items' own `==`, Hash, Compare, Copy and AppendText (each checked only when used: List<T> has them when T does).
     public function Equals(this, List<T> other) -> bool {
@@ -359,36 +335,6 @@ unsafe function HeapSortItems<T, O>(ptr<T> a, unsigned long n, O order) {
         SiftDownItems(a, start, n, order)
     }
     unsigned long end = n
-    while (end > 1) {
-        end--
-        SwapAt(a, a + end)
-        SiftDownItems(a, 0 as unsigned long, end, order)
-    }
-}
-
-// The k first of n items in order (PartialSort): a heap of the first k with the largest on top, then each later item
-// that goes before the top swapped in and sifted down, then the heap sorted as HeapSortItems does.
-unsafe function PartialSortItems<T, O>(ptr<T> a, unsigned long n, unsigned long k0, O order) {
-    if (k0 >= n) {
-        SortItems(a, n, SortDepth(n), order)
-        return
-    }
-    unsigned long k = k0
-    if (k == 0) {
-        return
-    }
-    unsigned long start = k / 2
-    while (start > 0) {
-        start--
-        SiftDownItems(a, start, k, order)
-    }
-    for i in k..n {
-        if (order.Before(a[i], a[0])) {
-            SwapAt(a, a + i)
-            SiftDownItems(a, 0 as unsigned long, k, order)
-        }
-    }
-    unsigned long end = k
     while (end > 1) {
         end--
         SwapAt(a, a + end)
@@ -1915,4 +1861,63 @@ public function BinarySearchBy<T, F: (T, T) => bool>(T[] a, T value, F before) -
         return at as long
     }
     return -1
+}
+
+// ---- design note 184: the n first in order, and Reverse (at the end of the file, so the lines above keep their
+// numbers in the tests' expected messages).
+extend List<T> {
+    // The `n` smallest items by `<` first, in ascending order; the rest after them in no promised order (design note
+    // 184: the top ten of a leaderboard without sorting it all). O(count log n): a heap of the first n, each later item
+    // smaller than its largest swapped in, then the heap sorted. n at or above Length() sorts everything.
+    public function PartialSort(ref this, unsigned long n) {
+        unsafe {
+            PartialSortItems(items, count, n, NaturalOrder<T> { unused = 0 })
+        }
+    }
+    // PartialSort with `before` as the order (as SortBy).
+    public function PartialSortBy<F: (T, T) => bool>(ref this, unsigned long n, F before) {
+        unsafe {
+            PartialSortItems(items, count, n, OrderByFunction<T, F> { before = &before })
+        }
+    }
+    // The items in the opposite order, in place (design note 184).
+    public function Reverse(ref this) {
+        unsigned long i = 0
+        unsigned long j = count
+        while (i + 1 < j) {
+            j--
+            Swap(i, j)
+            i++
+        }
+    }
+}
+
+// The k first of n items in order (PartialSort): a heap of the first k with the largest on top, then each later item
+// that goes before the top swapped in and sifted down, then the heap sorted as HeapSortItems does.
+unsafe function PartialSortItems<T, O>(ptr<T> a, unsigned long n, unsigned long k0, O order) {
+    if (k0 >= n) {
+        SortItems(a, n, SortDepth(n), order)
+        return
+    }
+    unsigned long k = k0
+    if (k == 0) {
+        return
+    }
+    unsigned long start = k / 2
+    while (start > 0) {
+        start--
+        SiftDownItems(a, start, k, order)
+    }
+    for i in k..n {
+        if (order.Before(a[i], a[0])) {
+            SwapAt(a, a + i)
+            SiftDownItems(a, 0 as unsigned long, k, order)
+        }
+    }
+    unsigned long end = k
+    while (end > 1) {
+        end--
+        SwapAt(a, a + end)
+        SiftDownItems(a, 0 as unsigned long, end, order)
+    }
 }

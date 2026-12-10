@@ -506,6 +506,7 @@ int main(int argc, char** argv) {
 #include "HierarchyPanelModel.hpp" // okaypanels::HierDraw*: the Hierarchy row marks (one copy with the OkayUI screen), sized by HierMetrics
 #include "OkayUIPen.hpp"           // the shared marks drawn on the editor's (OkayUI) draw list
 #include "okay/Graphics/Image.hpp"
+#include "okay/Testing/Regression.hpp"   // SceneRenderOptions, SceneViewFor: viewport.screenshot through OkayRenderer
 #include "SceneManagerPanel.hpp"   // Scene Manager window + build-list bridge
 #include "NetSimPanel.hpp"         // net simulator + per-object traffic
 #include "DeviceEmulator.hpp"      // the Game view's device emulator (phones and tablets)
@@ -1022,6 +1023,40 @@ okay::ui2d::Tex Render3DTexture(const Scene& scene, const Mat4& vp, const Vec3& 
     EnsureViewStreamTexture(slot, rw, rh);
     { OKAY_PROFILE("Render3D.Upload"); okay::pb::UpdateTexture(g_sdlRenderer, g_view3DTex[slot], nullptr, px, rw * 4); }
     return g_view3DTex[slot];
+}
+
+// viewport.screenshot in the running editor (Automation, docs/design/claude_integration_audit.md C5): OkayRenderer draws the
+// asked view at the asked size (at most 1280 x 720 a view; the command keeps bigger ones on the software renderer), with the
+// same view maths as the software picture (testing::SceneViewFor). It runs when the command runs, between frames (the link
+// and the AI agent run commands there), never inside Render3DTexture; the GL contexts are handled as the camera-stack pass
+// handles them. The software renderer stays the headless fallback (okay mcp --headless, a failure here).
+static bool CaptureViewForAutomation(Scene& scene, const okay::testing::SceneRenderOptions& o, okay::Image& out, std::string& renderer, std::string& why) {
+    okay::okr::OkayRenderer* okr = OkayRendererForViews();
+    if (!okr || !okr->Draws()) { why = "OkayRenderer is not drawing the views here (OKAY_RENDERER=legacy, or it could not start)"; return false; }
+    const int w = o.width, h = o.height;
+    okay::Mat4 vp;
+    okay::Vec3 eye;
+    const okay::GameObject* ignore = nullptr;
+    if (!okay::testing::SceneViewFor(scene, o, w, h, vp, eye, ignore, &why)) return false;
+    const float clear[4] = {o.background.r, o.background.g, o.background.b, 1.0f};
+    okay::platform::Backend* glb = okay::platform::Default();
+    const okay::platform::GLCurrent prevGL = glb->CurrentGL();
+    glb->ReleaseCurrent();   // bgfx's OpenGL context and the painter's are never current together
+    okr->SetDrawParticles(true);
+    const std::uint32_t* px = okr->RenderScene(scene, vp, eye, w, h, clear, ignore, 4);
+    glb->RestoreGL(prevGL);
+    if (!px) { why = "OkayRenderer drew nothing"; return false; }
+    out = okay::Image(w, h);
+    std::uint8_t* d = out.Data();
+    for (int i = 0; i < w * h; ++i) {
+        const std::uint32_t p = px[i];
+        d[i * 4 + 0] = (std::uint8_t)(p & 255u);
+        d[i * 4 + 1] = (std::uint8_t)((p >> 8) & 255u);
+        d[i * 4 + 2] = (std::uint8_t)((p >> 16) & 255u);
+        d[i * 4 + 3] = 255;
+    }
+    renderer = okr->FrameLabel();
+    return true;
 }
 
 // One camera pass, read back as ABGR. Mirrors Render3DTexture's backend choice
@@ -26625,7 +26660,8 @@ int main(int argc, char** argv) {
     okay::editor::EditorState::onObjectsRebuilt = &okay::filedialog::CancelBuiltin;   // a scene rebuild drops queued built-in dialogs (#732)
 #if defined(OKAY_HAVE_CLI_PANEL)
     oked::automation::MoreEditorCommands() = &okaycli::AddAutomationCommands;   // okay's own commands join the editor's
-    oked::automation::ShapeEditedObject() = []() -> okay::GameObject* { return g_meshEdit ? g_meshEditObj : nullptr; };   // model.* leaves a shape that is being edited alone
+    oked::automation::ShapeEditedObject() = []() -> okay::GameObject* { return g_meshEdit ? g_meshEditObj : nullptr; };
+    oked::automation::ViewCaptureHook() = &CaptureViewForAutomation;   // viewport.screenshot draws with OkayRenderer here   // model.* leaves a shape that is being edited alone
 #endif
     okay::StartupMark("[startup] editor", "main() entered");   // OKAY_STARTUP_REPORT: the start-up milestones (okay/Core/Memory.hpp)
     okay::editor::ExamplesExeDir() = OkayExeDir();   // File > Examples finds the shipped "examples" folder beside the program

@@ -40,23 +40,7 @@ namespace okay::automation {
 
 using json::Value;
 
-namespace {
-
-double R2(float v) { return std::isfinite(v) ? std::round((double)v * 100.0) / 100.0 : 0.0; }
-Value Arr3(const Vec3& v) { Value a = Value::Arr(); a.Push(Value::Num(R2(v.x))); a.Push(Value::Num(R2(v.y))); a.Push(Value::Num(R2(v.z))); return a; }
-Value BoxJson(const Bounds& b) {
-    if (b.IsEmpty()) return Value();
-    return Value::Obj().Set("min", Arr3(b.Min())).Set("max", Arr3(b.Max())).Set("size", Arr3(b.Size()));
-}
-
-bool ReadVec(const Value& v, Vec3& out) {
-    float f[3];
-    if (!JsonToVec3(v, f)) return false;
-    out = Vec3{f[0], f[1], f[2]};
-    return true;
-}
-
-/// A colour: "#rrggbb" / "#rrggbbaa", [r, g, b(, a)] or {r, g, b(, a)} with parts from 0 to 1.
+/// A colour: "#rrggbb" / "#rrggbbaa", [r, g, b(, a)] or {r, g, b(, a)} with parts from 0 to 1 (Automation.hpp).
 bool ReadColor(const Value& v, Color& out) {
     if (v.IsString()) {
         std::string s = v.string;
@@ -84,11 +68,28 @@ bool ReadColor(const Value& v, Color& out) {
     out = Color{f[0], f[1], f[2], f[3]};
     return true;
 }
+/// "#rrggbb" (Automation.hpp).
 Value ColorJson(const Color& c) {
     char buf[16];
     auto b = [](float v) { return (int)std::lround(std::min(1.0f, std::max(0.0f, v)) * 255.0f); };
     std::snprintf(buf, sizeof buf, "#%02x%02x%02x", b(c.r), b(c.g), b(c.b));
     return Value::Str(buf);
+}
+
+namespace {
+
+double R2(float v) { return std::isfinite(v) ? std::round((double)v * 100.0) / 100.0 : 0.0; }
+Value Arr3(const Vec3& v) { Value a = Value::Arr(); a.Push(Value::Num(R2(v.x))); a.Push(Value::Num(R2(v.y))); a.Push(Value::Num(R2(v.z))); return a; }
+Value BoxJson(const Bounds& b) {
+    if (b.IsEmpty()) return Value();
+    return Value::Obj().Set("min", Arr3(b.Min())).Set("max", Arr3(b.Max())).Set("size", Arr3(b.Size()));
+}
+
+bool ReadVec(const Value& v, Vec3& out) {
+    float f[3];
+    if (!JsonToVec3(v, f)) return false;
+    out = Vec3{f[0], f[1], f[2]};
+    return true;
 }
 
 const Param kObject = Arg("object", ParamType::String, "The object: its id (GUID), a path such as Parent/Child, or a unique name.", true);

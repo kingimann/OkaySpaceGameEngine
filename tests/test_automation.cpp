@@ -2431,7 +2431,8 @@ void TestAgentStability(Driver& d) {
         // The world's facts are in the system prompt, built from the registry.
         const std::string system = J(f->sent[0].body).Get("system")->string;
         CHECK(system.find("1 unit = 1 metre") != std::string::npos && system.find("mesh:House") != std::string::npos && system.find("world_place") != std::string::npos);
-        CHECK(system.find("world_check") != std::string::npos && system.find("registry_get") != std::string::npos && system.size() < 6000);
+        CHECK(system.find("world_check") != std::string::npos && system.find("registry_get") != std::string::npos && system.size() < 9500);   // about 2,500 tokens: the world facts plus the script and model commands
+        if (system.size() >= 9500) std::cout << "  system prompt is " << system.size() << " characters\n";
     }
     {
         // A chat with no tools keeps the short prompt.
@@ -2551,7 +2552,7 @@ void TestScriptCoding(Driver& d, const TempDir& tmp) {
     if (r.ok) for (const Value& q : r.data.Get("files")->array[0].Get("problems")->array) hook |= q.Get("severity")->string == "warning" && q.Get("message")->string.find("'on_click'") != std::string::npos;
     CHECK(r.ok && r.data.Get("ok")->boolean && hook);
     r = d.Run("script.check", R"({"source":"function on_update(dt) {\n    Okay.Physics.add_forse(vec3(0, 1, 0))\n    Okay.Bogus.x()\n}\n"})");
-    CHECK(r.ok && r.data.Get("errors")->number >= 2 && r.data.Get("text")->string.find("add_force") != std::string::npos);
+    CHECK(r.ok && r.data.Get("errors")->number >= 2 && r.data.Get("text")->string.find("'Okay.Physics.add_forse' is not part") != std::string::npos && r.data.Get("text")->string.find("push") != std::string::npos);
     std::cout << "  " << r.data.Get("text")->string;
     r = automation::Commands().Run(d.host, "script.check", Value::Obj().Set("files", Value::Arr().Push(Value::Str(file))));
     CHECK(r.ok && r.data.Get("ok")->boolean && r.data.Get("errors")->number == 0);

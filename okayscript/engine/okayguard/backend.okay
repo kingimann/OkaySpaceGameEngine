@@ -1,5 +1,6 @@
 module engine.okayguard.backend
 import okay.math
+import okay.time
 import okay.text as tx
 import engine.core.json as js
 import engine.okayguard.ban_match as bm
@@ -19,7 +20,7 @@ import engine.okayinput.text_bytes as tb
 // tests/okayscript_compare/interop/okayguard_backend_compare.cpp checks both give the same answers. Written from our own
 // C++, RFC 8259 (JSON), RFC 3986 (percent-encoding), the C standard's descriptions of sscanf's "%Nd" and "%c", strtol,
 // printf's "%04ld" and "%02u", isalpha, isalnum and isxdigit in the C locale, and the proleptic Gregorian calendar
-// (days from a civil date and back, counted in 400-year eras); our own code.
+// (days from a civil date and back, okay.time's); our own code.
 
 // ---- values
 
@@ -120,16 +121,10 @@ public function UrlEncodePath(string_view rel) -> string {
     return o
 }
 
-// ---- time: days since 1970-01-01 of a civil date and back (the proleptic Gregorian calendar in 400-year eras)
+// ---- time: days since 1970-01-01 of a civil date and back (okay.time's proleptic Gregorian calendar, one copy)
 
 public function DaysFromCivil(long yIn, unsigned int m, unsigned int d) -> long {
-    long y = if (m <= 2) yIn - 1 else yIn
-    long era = (if (y >= 0) y else y - 399) / 400
-    unsigned int yoe = (y - era * 400) as unsigned int
-    unsigned int mm = if (m > 2) m - 3 else m + 9
-    unsigned int doy = (153 *% mm + 2) / 5 +% d - 1
-    unsigned int doe = yoe * 365 + yoe / 4 - yoe / 100 +% doy
-    return era * 146097 + (doe as long) - 719468
+    return time.DaysFromCivil(yIn, m as int, d as int)
 }
 // printf("%0Nld"): at least `width` characters, zeros after the sign.
 function PadLong(ref string o, long v, unsigned long width) {
@@ -148,22 +143,16 @@ function PadLong(ref string o, long v, unsigned long width) {
 public function IsoTime(long t) -> string {
     long days = if (t >= 0) t / 86400 else (t - 86399) / 86400
     long secs = t - days * 86400
-    days = days + 719468
-    long era = (if (days >= 0) days else days - 146096) / 146097
-    unsigned int doe = (days - era * 146097) as unsigned int
-    unsigned int yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
-    long y = (yoe as long) + era * 400
-    unsigned int doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
-    unsigned int mp = (5 * doy + 2) / 153
-    unsigned int d = doy - (153 * mp + 2) / 5 + 1
-    unsigned int m = if (mp < 10) mp + 3 else mp - 9
-    if (m <= 2) { y = y + 1 }
+    time.DateTime c = time.FromDays(days)
+    long y = c.year
+    long m = c.month as long
+    long d = c.day as long
     string o = string()
     PadLong(ref o, y, 4)
     o.Append("-")
-    PadLong(ref o, m as long, 2)
+    PadLong(ref o, m, 2)
     o.Append("-")
-    PadLong(ref o, d as long, 2)
+    PadLong(ref o, d, 2)
     o.Append("T")
     PadLong(ref o, secs / 3600, 2)
     o.Append(":")

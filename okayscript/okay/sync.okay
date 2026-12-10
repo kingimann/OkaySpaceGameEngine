@@ -4,7 +4,8 @@ import okay.mem
 import okay.math
 
 // Synchronization between threads (design note 5 and 30): Atomic<T>, Mutex<T> with its Guard<T>, Channel<T> and
-// Shared<T>. Our own code, written from the design note, the Linux futex(2) manual page (wait while a 32-bit word holds
+// Shared<T>; since 2026-12-05 also Once, WaitGroup, Condition, RwLock<T> with its ReadGuard<T>, and timed waits
+// (Mutex.LockFor and TryLock, Condition.WaitFor, WaitGroup.WaitFor, RwLock.ReadFor and WriteFor). Our own code, written from the design note, the Linux futex(2) manual page (wait while a 32-bit word holds
 // a value; wake waiters), the memory-model chapters of the Intel SDM (vol. 3, 9.2) and the Arm ARM (B2), and the
 // C11/C++11 memory model's orders for their meaning. The CPU work is the compiler's: the Atomic* intrinsics of
 // okay.arch.linux_x64 are lock-prefixed instructions on x86-64 and load-acquire/store-release and exclusive pairs on
@@ -126,6 +127,36 @@ unsafe function WakeWord(ptr<unsigned int> w, long count) {
     sys.Syscall6(sys.FUTEX, w as long, 129, count, 0, 0, 0)  // FUTEX_WAKE_PRIVATE
 }
 
+// ---- timed waits (2026-12-05). The time is measured on the monotonic clock (clock_gettime(CLOCK_MONOTONIC); on
+// Windows the OS layer answers it with QueryPerformanceCounter). A wait gives up at its deadline; a wait that is woken
+// early with time left waits again for the rest.
+
+// Nanoseconds on the monotonic clock.
+unsafe function NowNs() -> long {
+    long[2] ts
+    sys.Syscall2(sys.CLOCK_GETTIME, 1, &ts[0] as long)
+    return ts[0] * 1000000000 + ts[1]
+}
+
+// The deadline `ms` milliseconds from now (a negative ms is now).
+unsafe function DeadlineIn(long ms) -> long {
+    return NowNs() + (if (ms > 0) ms else 0) * 1000000
+}
+
+// Sleep while *w == value, until the deadline at most: false when it has passed (futex(2) said ETIMEDOUT, or the clock
+// is past it), true when woken or the word changed (callers check again).
+unsafe function WaitWordUntil(ptr<unsigned int> w, unsigned int value, long deadline) -> bool {
+    long left = deadline - NowNs()
+    if (left <= 0) {
+        return false
+    }
+    long[2] ts
+    ts[0] = left / 1000000000
+    ts[1] = left % 1000000000
+    long r = sys.Syscall6(sys.FUTEX, w as long, 128, value as long, &ts[0] as long, 0, 0)  // FUTEX_WAIT_PRIVATE
+    return r != -110  // ETIMEDOUT
+}
+
 // A lock word: 0 free, 1 held, 2 held and someone may be waiting. Taking it: 0 to 1 when free; else mark it 2 and
 // sleep while it stays 2. Giving it back: set 0, and wake one sleeper if it was 2.
 unsafe function LockWord(ptr<unsigned int> w) {
@@ -135,6 +166,19 @@ unsafe function LockWord(ptr<unsigned int> w) {
     while (sys.AtomicExchange(w, 2) != 0) {
         WaitWord(w, 2)
     }
+}
+// LockWord with a deadline: true when the lock is held, false when the deadline passed first.
+unsafe function LockWordUntil(ptr<unsigned int> w, long deadline) -> bool {
+    if (sys.AtomicCompareExchange(w, 0, 1) == 0) {
+        return true
+    }
+    while (sys.AtomicExchange(w, 2) != 0) {
+        if (!WaitWordUntil(w, 2, deadline)) {
+            // one last try: the holder may have let go just now (2, as a waiter takes it: others may still wait)
+            return sys.AtomicCompareExchange(w, 0, 2) == 0
+        }
+    }
+    return true
 }
 unsafe function UnlockWord(ptr<unsigned int> w) {
     if (sys.AtomicExchange(w, 0) == 2) {
@@ -169,10 +213,315 @@ public struct Mutex<T> {
             return Guard<T>(&data, &state)
         }
     }
+    // Wait at most `ms` milliseconds for the lock: a Guard that holds it, or, when the time ran out first, a Guard that
+    // does not (its Held() is false; At and Get panic). `LockFor(0)` only tries.
+    public function LockFor(this, long ms) -> Guard<T> {
+        unsafe {
+            if (LockWordUntil(&state, DeadlineIn(ms))) {
+                return Guard<T>(&data, &state)
+            }
+            return Guard<T>(0 as ptr<T>, 0 as ptr<unsigned int>)
+        }
+    }
+    // Take the lock only if it is free now (LockFor(0)).
+    public function TryLock(this) -> Guard<T> {
+        unsafe {
+            if (sys.AtomicCompareExchange(&state, 0, 1) == 0) {
+                return Guard<T>(&data, &state)
+            }
+            return Guard<T>(0 as ptr<T>, 0 as ptr<unsigned int>)
+        }
+    }
 }
 
 // Access to a Mutex's data while its lock is held; the lock is let go when the Guard ends (its Cleanup).
 public struct Guard<T> {
+    ptr<T> data
+    internal ptr<unsigned int> lock
+
+    public constructor(ptr<T> d, ptr<unsigned int> l) {
+        data = d
+        lock = l
+    }
+    // The data, to change (`g.At() += 5`, `g.At().Push(x)`) or to read (`g.Get()`), inside one statement. A panic for a
+    // Guard of LockFor or TryLock that did not get the lock.
+    public function At(ref this) -> ref T {
+        unsafe {
+            if (data as unsigned long == 0) {
+                NotHeld()
+            }
+            return *data
+        }
+    }
+    public function Get(this) -> ref T {
+        unsafe {
+            if (data as unsigned long == 0) {
+                NotHeld()
+            }
+            return *data
+        }
+    }
+    // Does this Guard hold its lock? (Always for Lock; false for LockFor or TryLock when the lock was not got.)
+    public function Held(this) -> bool {
+        unsafe {
+            return lock as unsigned long != 0
+        }
+    }
+    destructor() {
+        unsafe {
+            if (lock as unsigned long != 0) {
+                UnlockWord(lock)
+                lock = 0 as ptr<unsigned int>
+            }
+        }
+    }
+}
+
+function NotHeld() {
+    panic("this Guard does not hold its lock (LockFor or TryLock did not get it): check Held() first")
+}
+
+// ---- Condition: threads wait for a change to the data of a Mutex (2026-12-05). A waiter holds the Mutex's Guard,
+// checks the data, and calls Wait(ref guard), which lets the lock go and sleeps in one step (no Notify between them is
+// missed), then holds the lock again before it returns. Notify after changing the data (with or without the lock).
+// Waits may also end without a Notify; check the data again in a loop: `while (!g.Get()) { ready.Wait(ref g) }`.
+// A counter of notices, as the Channel's (Notify, AwaitNotice). Our own code, from the futex(2) page.
+public struct Condition {
+    unsigned int notices
+
+    // Let the lock of `g` go, wait for a Notify, hold the lock again.
+    public function Wait<T>(this, ref Guard<T> g) {
+        unsafe {
+            if (g.lock as unsigned long == 0) {
+                NotHeld()
+            }
+            AwaitNotice(&notices, g.lock)
+        }
+    }
+    // Wait for at most `ms` milliseconds: false when the time ran out without a Notify (the lock is held again either
+    // way).
+    public function WaitFor<T>(this, ref Guard<T> g, long ms) -> bool {
+        unsafe {
+            if (g.lock as unsigned long == 0) {
+                NotHeld()
+            }
+            long deadline = DeadlineIn(ms)
+            unsigned int seen = sys.AtomicLoad(&notices)
+            UnlockWord(g.lock)
+            bool woken = true
+            while (sys.AtomicLoad(&notices) == seen) {
+                if (!WaitWordUntil(&notices, seen, deadline)) {
+                    woken = sys.AtomicLoad(&notices) != seen
+                    break
+                }
+            }
+            LockWord(g.lock)
+            return woken
+        }
+    }
+    // Wake every thread waiting on this Condition.
+    public function NotifyAll(this) {
+        unsafe {
+            Notify(&notices)
+        }
+    }
+    // Wake one waiting thread (at least one: a thread may wake without a Notify anyway).
+    public function NotifyOne(this) {
+        unsafe {
+            sys.AtomicAdd(&notices, 1)
+            WakeWord(&notices, 1)
+        }
+    }
+}
+
+// ---- Once: a piece of work done once, whichever thread asks first (2026-12-05). The word: 0 not run, 1 running,
+// 2 running and others wait, 3 done. The first Do runs its lambda; the others wait until it has ended. A panic in the
+// lambda ends the program as any panic does.
+public struct Once {
+    unsigned int state
+
+    // Run f() if no Do ran before; return once it has run (here or on another thread).
+    public function Do<F: () => void>(this, F f) {
+        unsafe {
+            if (sys.AtomicLoad(&state) == 3) {
+                return
+            }
+            if (sys.AtomicCompareExchange(&state, 0, 1) == 0) {
+                f()
+                if (sys.AtomicExchange(&state, 3) == 2) {
+                    WakeWord(&state, 2147483647)
+                }
+                return
+            }
+            while (true) {
+                unsigned int s = sys.AtomicLoad(&state)
+                if (s == 3) {
+                    return
+                }
+                if (s == 1) {
+                    sys.AtomicCompareExchange(&state, 1, 2)
+                } else {
+                    WaitWord(&state, 2)
+                }
+            }
+        }
+    }
+    // Has the work been done?
+    public function Done(this) -> bool {
+        unsafe {
+            return sys.AtomicLoad(&state) == 3
+        }
+    }
+}
+
+// ---- WaitGroup: wait until a count of pieces of work is done (2026-12-05). Add(n) before the work starts, Done()
+// when each piece ends, Wait() until the count is 0 again. Done more often than Add is a panic.
+public struct WaitGroup {
+    unsigned int count
+
+    // n more pieces of work.
+    public function Add(this, unsigned int n) {
+        unsafe {
+            sys.AtomicAdd(&count, n)
+        }
+    }
+    // One piece is done; the waiters wake when it was the last.
+    public function Done(this) {
+        unsafe {
+            unsigned int before = sys.AtomicAdd(&count, 4294967295 as unsigned int)  // - 1
+            if (before == 0) {
+                panic("WaitGroup.Done called more often than Add")
+            }
+            if (before == 1) {
+                WakeWord(&count, 2147483647)
+            }
+        }
+    }
+    // Wait until the count is 0.
+    public function Wait(this) {
+        unsafe {
+            while (true) {
+                unsigned int c = sys.AtomicLoad(&count)
+                if (c == 0) {
+                    return
+                }
+                WaitWord(&count, c)
+            }
+        }
+    }
+    // Wait at most `ms` milliseconds: true when the count reached 0, false when the time ran out first.
+    public function WaitFor(this, long ms) -> bool {
+        unsafe {
+            long deadline = DeadlineIn(ms)
+            while (true) {
+                unsigned int c = sys.AtomicLoad(&count)
+                if (c == 0) {
+                    return true
+                }
+                if (!WaitWordUntil(&count, c, deadline)) {
+                    return sys.AtomicLoad(&count) == 0
+                }
+            }
+        }
+        return false
+    }
+    // The work not done yet.
+    public function Count(this) -> unsigned int {
+        unsafe {
+            return sys.AtomicLoad(&count)
+        }
+    }
+}
+
+// ---- RwLock<T>: many readers at once, or one writer (2026-12-05). Read() gives a ReadGuard (the data to read only);
+// Write() gives a Guard, as a Mutex's Lock does. A writer that waits keeps new readers out, so readers cannot starve it.
+// The words: `lock`, a lock word (a writer holds it while it writes; a reader holds it only while it counts itself
+// in); `readers`, the readers inside; `waiting`, 1 while a writer waits for the readers to leave; `left`, a notice the
+// last reader gives that writer. The writer's "waiting, then read the count" and the reader's "count down, then read
+// waiting" are both sequentially consistent atomic operations, so at least one of them sees the other.
+public struct RwLock<T> {
+    unsigned int lock
+    unsigned int readers
+    unsigned int waiting
+    unsigned int left
+    T data
+
+    public constructor(own T value) {
+        data = value
+    }
+    // Wait until no writer holds or waits for the lock, then read until the ReadGuard ends (other readers too).
+    public function Read(this) -> ReadGuard<T> {
+        unsafe {
+            LockWord(&lock)
+            sys.AtomicAdd(&readers, 1)
+            UnlockWord(&lock)
+            return ReadGuard<T>(&data, &lock)
+        }
+    }
+    // Wait until no reader or writer is inside, then hold the lock until the Guard ends.
+    public function Write(this) -> Guard<T> {
+        unsafe {
+            LockWord(&lock)
+            WaitReaders(&lock, 0)
+            return Guard<T>(&data, &lock)
+        }
+    }
+    // Read with at most `ms` milliseconds of waiting: a ReadGuard whose Held() is false when the time ran out.
+    public function ReadFor(this, long ms) -> ReadGuard<T> {
+        unsafe {
+            if (!LockWordUntil(&lock, DeadlineIn(ms))) {
+                return ReadGuard<T>(0 as ptr<T>, 0 as ptr<unsigned int>)
+            }
+            sys.AtomicAdd(&readers, 1)
+            UnlockWord(&lock)
+            return ReadGuard<T>(&data, &lock)
+        }
+    }
+    // Write with at most `ms` milliseconds of waiting (for the lock and for the readers to leave): a Guard whose
+    // Held() is false when the time ran out.
+    public function WriteFor(this, long ms) -> Guard<T> {
+        unsafe {
+            long deadline = DeadlineIn(ms)
+            if (LockWordUntil(&lock, deadline)) {
+                if (WaitReaders(&lock, deadline)) {
+                    return Guard<T>(&data, &lock)
+                }
+                UnlockWord(&lock)
+            }
+            return Guard<T>(0 as ptr<T>, 0 as ptr<unsigned int>)
+        }
+    }
+}
+
+// With the lock word of an RwLock held (its words are lock, readers, waiting, left), wait until no reader is inside;
+// deadline 0 waits as long as it takes. False when the deadline passed first.
+unsafe function WaitReaders(ptr<unsigned int> lock, long deadline) -> bool {
+    ptr<unsigned int> readers = lock + 1
+    ptr<unsigned int> waiting = lock + 2
+    ptr<unsigned int> left = lock + 3
+    if (sys.AtomicLoad(readers) == 0) {
+        return true
+    }
+    sys.AtomicStore(waiting, 1)
+    while (true) {
+        unsigned int seen = sys.AtomicLoad(left)
+        if (sys.AtomicLoad(readers) == 0) {
+            sys.AtomicStore(waiting, 0)
+            return true
+        }
+        if (deadline == 0) {
+            WaitWord(left, seen)
+        } else if (!WaitWordUntil(left, seen, deadline)) {
+            bool none = sys.AtomicLoad(readers) == 0
+            sys.AtomicStore(waiting, 0)
+            return none
+        }
+    }
+    return true
+}
+
+// Read access to an RwLock's data while its readers count this one in; it counts itself out when it ends.
+public struct ReadGuard<T> {
     ptr<T> data
     ptr<unsigned int> lock
 
@@ -180,21 +529,28 @@ public struct Guard<T> {
         data = d
         lock = l
     }
-    // The data, to change (`g.At() += 5`, `g.At().Push(x)`) or to read (`g.Get()`), inside one statement.
-    public function At(ref this) -> ref T {
+    // The data, to read, inside one statement (a panic when ReadFor did not get it).
+    public function Get(this) -> ref T {
         unsafe {
+            if (data as unsigned long == 0) {
+                NotHeld()
+            }
             return *data
         }
     }
-    public function Get(this) -> ref T {
+    // Does this ReadGuard count as a reader? (False for ReadFor when the time ran out.)
+    public function Held(this) -> bool {
         unsafe {
-            return *data
+            return lock as unsigned long != 0
         }
     }
     destructor() {
         unsafe {
             if (lock as unsigned long != 0) {
-                UnlockWord(lock)
+                ptr<unsigned int> readers = lock + 1
+                if (sys.AtomicAdd(readers, 4294967295 as unsigned int) == 1 && sys.AtomicLoad(lock + 2) != 0) {
+                    Notify(lock + 3)  // the last reader out, and a writer waits
+                }
                 lock = 0 as ptr<unsigned int>
             }
         }
@@ -228,18 +584,57 @@ public struct Channel<T> {
             while (count == room && closed == 0) {
                 AwaitNotice(&notFull, &lock)
             }
-            if (closed != 0) {
+            return PutLocked(value)
+        }
+    }
+    // Send only if there is room now: false when the channel is full or closed (the value is cleaned up then; keep a
+    // copy to send it again).
+    public function TrySend(this, own T value) -> bool {
+        unsafe {
+            LockWord(&lock)
+            if (count == room) {
                 UnlockWord(&lock)
                 return false
             }
-            unsigned long at = (head + count) % room
-            items[at] = value
-            ptr<unsigned long> c = &count  // changed under the lock: a Channel is shared by its threads (read-borrowed)
-            *c = count + 1
-            Notify(&notEmpty)
-            UnlockWord(&lock)
-            return true
+            return PutLocked(value)
         }
+    }
+    // Send, waiting at most `ms` milliseconds for room: false when the time ran out or the channel is closed (the value
+    // is cleaned up then).
+    public function SendFor(this, own T value, long ms) -> bool {
+        unsafe {
+            long deadline = DeadlineIn(ms)
+            LockWord(&lock)
+            while (count == room && closed == 0) {
+                unsigned int seen = sys.AtomicLoad(&notFull)
+                UnlockWord(&lock)
+                bool more = WaitWordUntil(&notFull, seen, deadline)
+                LockWord(&lock)
+                if (!more) {
+                    break
+                }
+            }
+            if (count == room) {
+                UnlockWord(&lock)
+                return false
+            }
+            return PutLocked(value)
+        }
+    }
+    // With the lock held and room for one: the value in (true), or false when closed; the lock is let go.
+    unsafe function PutLocked(this, own T value) -> bool {
+        if (closed != 0) {
+            UnlockWord(&lock)
+            return false
+        }
+        unsigned long at = (head + count) % room
+        items[at] = value
+        ptr<unsigned long> c = &count  // changed under the lock: a Channel is shared by its threads (read-borrowed)
+        *c = count + 1
+        Notify(&notEmpty)
+        UnlockWord(&lock)
+        NotifySelects()
+        return true
     }
     // The next item into `out` (its old value is cleaned up), or false once the channel is closed and empty.
     public function Receive(this, ref T out) -> bool {
@@ -248,18 +643,63 @@ public struct Channel<T> {
             while (count == 0 && closed == 0) {
                 AwaitNotice(&notEmpty, &lock)
             }
-            if (count == 0) {
+            return TakeLocked(ref out)
+        }
+    }
+    // The next item into `out` only if one is there now: false when the channel is empty (open or closed; Closed()
+    // tells which).
+    public function TryReceive(this, ref T out) -> bool {
+        unsafe {
+            LockWord(&lock)
+            return TakeLocked(ref out)
+        }
+    }
+    // Receive, waiting at most `ms` milliseconds for an item: false when the time ran out, or the channel is closed and
+    // empty.
+    public function ReceiveFor(this, ref T out, long ms) -> bool {
+        unsafe {
+            long deadline = DeadlineIn(ms)
+            LockWord(&lock)
+            while (count == 0 && closed == 0) {
+                unsigned int seen = sys.AtomicLoad(&notEmpty)
                 UnlockWord(&lock)
-                return false
+                bool more = WaitWordUntil(&notEmpty, seen, deadline)
+                LockWord(&lock)
+                if (!more) {
+                    break
+                }
             }
-            out = items[head]
-            ptr<unsigned long> h = &head  // changed under the lock: a Channel is shared by its threads (read-borrowed)
-            ptr<unsigned long> c = &count
-            *h = (head + 1) % room
-            *c = count - 1
-            Notify(&notFull)
+            return TakeLocked(ref out)
+        }
+    }
+    // With the lock held: the front item into `out` (true), or false when there is none; the lock is let go.
+    unsafe function TakeLocked(this, ref T out) -> bool {
+        if (count == 0) {
             UnlockWord(&lock)
-            return true
+            return false
+        }
+        out = items[head]
+        ptr<unsigned long> h = &head  // changed under the lock: a Channel is shared by its threads (read-borrowed)
+        ptr<unsigned long> c = &count
+        *h = (head + 1) % room
+        *c = count - 1
+        Notify(&notFull)
+        UnlockWord(&lock)
+        return true
+    }
+    // Has Close been called? (Items sent before it may still be waiting to be received.)
+    public function Closed(this) -> bool {
+        unsafe {
+            return sys.AtomicLoad(&closed) != 0
+        }
+    }
+    // How many items are waiting now (others may change it at once: for reports, not decisions).
+    public function Length(this) -> unsigned long {
+        unsafe {
+            LockWord(&lock)
+            unsigned long n = count
+            UnlockWord(&lock)
+            return n
         }
     }
     public function Close(this) {
@@ -270,6 +710,7 @@ public struct Channel<T> {
             Notify(&notEmpty)
             Notify(&notFull)
             UnlockWord(&lock)
+            NotifySelects()
         }
     }
     destructor() {
@@ -282,6 +723,138 @@ public struct Channel<T> {
                 }
                 mem.Free(items as ptr<unsigned char>, room * SizeOf<T>())
                 items = 0 as ptr<T>
+            }
+        }
+    }
+}
+
+// ---- Select: wait on several channels at once (2026-12-09, design note 120). A library type, not syntax: a case is a
+// call, `sel.Receive(channel, ref out)`, inside a `while (sel.Next())` loop, so every Channel<T> can be a case with no
+// new grammar and the thread checker sees ordinary method calls. Each round tries the cases in the order written; the
+// first channel with an item gives it to its `out` and ends the select (Which() names the case). When no case had
+// one, Next waits until any channel changes, then tries them again; it ends without one when the time limit runs out
+// (TimedOut) or every case's channel is closed and empty (AllClosed). A time limit of 0 only looks once (the "default"
+// branch: what follows the loop when Which() is -1); a negative one waits as long as it takes.
+//
+// The waiting: one notice word for the whole program, selectNotice, that a Channel bumps after an item goes in or it
+// closes, only while some Select is waiting (selectWaiting > 0), so a Send with no Select waiting pays one load. A
+// waiting Select counts itself in, reads the notice, tries its cases, and sleeps while the notice is unchanged; a
+// Channel's "item in, then read selectWaiting" and the Select's "count in, then read the notice, then look" are
+// sequentially consistent atomic operations (the lock word's exchange; the count's add), so either the Channel sees
+// the waiter and bumps the notice, or the Select finds the item. Other channels' changes wake it too; it looks again.
+// Our own code, from the futex(2) manual page and the design note.
+unsigned int selectNotice = 0
+unsigned int selectWaiting = 0  // Selects counted in (they may be asleep on selectNotice)
+
+// After a Channel changed (an item in, or Close): wake the Selects that wait, if any.
+unsafe function NotifySelects() {
+    if (sys.AtomicLoad(&selectWaiting) != 0) {
+        sys.AtomicAdd(&selectNotice, 1)
+        WakeWord(&selectNotice, 2147483647)
+    }
+}
+
+public struct Select {
+    long limit       // the time limit in milliseconds (negative: none)
+    long deadline    // on the monotonic clock, once a wait starts
+    unsigned int seen  // selectNotice when this round began
+    long fired       // the case that received, or -1
+    long cases       // cases tried in this round
+    long open        // of those, the ones whose channel was open
+    int state        // 0 before the first round, 1 in a round, 2 ended
+    bool waiting     // counted in selectWaiting
+    bool timedOut
+    bool allClosed
+
+    // A Select that waits at most `ms` milliseconds (0: only looks once; negative, the default: no limit).
+    public constructor(long ms = -1) {
+        limit = ms
+        fired = -1
+    }
+    // Start the next round of cases: true while the select goes on. The first round starts at once; a later one waits
+    // until a channel changes. False once a case received, the time ran out, or every channel is closed and empty.
+    public function Next(ref this) -> bool {
+        unsafe {
+            if (state == 0) {
+                state = 1
+                if (limit > 0) {
+                    deadline = DeadlineIn(limit)
+                }
+                return true
+            }
+            if (state == 2) {
+                return false
+            }
+            if (fired >= 0) {
+                return End()
+            }
+            if (open == 0) {
+                allClosed = true
+                return End()
+            }
+            if (limit == 0) {
+                timedOut = true
+                return End()
+            }
+            if (!waiting) {
+                // count in, then read the notice and look once more before the first sleep
+                waiting = true
+                sys.AtomicAdd(&selectWaiting, 1)
+            } else if (limit < 0) {
+                WaitWord(&selectNotice, seen)
+            } else if (!WaitWordUntil(&selectNotice, seen, deadline)) {
+                timedOut = true
+                return End()
+            }
+            seen = sys.AtomicLoad(&selectNotice)
+            cases = 0
+            open = 0
+            return true
+        }
+    }
+    // One case: the next item of `c` into `out` if it has one now and no earlier case of this round received (true:
+    // this case is the one; `out`'s old value is cleaned up). A channel that was closed before it was looked at, and
+    // is empty, takes no further part.
+    public function Receive<T>(ref this, Channel<T> c, ref T out) -> bool {
+        long index = cases
+        cases = index + 1
+        if (fired >= 0 || state != 1) {
+            return false
+        }
+        bool wasClosed = c.Closed()
+        if (c.TryReceive(ref out)) {
+            fired = index
+            return true
+        }
+        if (!wasClosed) {
+            open = open + 1
+        }
+        return false
+    }
+    // The case that received (0 for the first written), or -1 when none did.
+    public function Which(this) -> long {
+        return fired
+    }
+    // Did the select end because its time limit ran out (or, with a limit of 0, because no channel had an item)?
+    public function TimedOut(this) -> bool {
+        return timedOut
+    }
+    // Did it end because every case's channel was closed and empty?
+    public function AllClosed(this) -> bool {
+        return allClosed
+    }
+    unsafe function End(ref this) -> bool {
+        state = 2
+        if (waiting) {
+            waiting = false
+            sys.AtomicAdd(&selectWaiting, 4294967295 as unsigned int)  // - 1
+        }
+        return false
+    }
+    destructor() {
+        unsafe {
+            if (waiting) {
+                sys.AtomicAdd(&selectWaiting, 4294967295 as unsigned int)  // - 1
             }
         }
     }

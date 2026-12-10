@@ -238,15 +238,19 @@ std::string EngineRegistrySummary(const Registry& r) {
     if (has("world.place")) {
         s += "Building a level: place many things per call with " + tool("world.place") + " (items with kind, name, position, rotation, scale, color; onGround rests them on the ground; group them under a parent). "
              "Do not create objects one at a time and do not leave shapes grey: give each a colour that fits it.";
-        if (has("terrain.stroke")) s += " Shape the land with " + tool("terrain.stroke") + ";";
-        if (has("world.scatter")) s += " plant forests with " + tool("world.scatter") + " (thousands of plants in one layer);";
+        if (has("world.terrain")) s += " Make the land with " + tool("world.terrain") + " (hills, mountains, islands ... from a seed, with erosion and terraces) and water with " + tool("world.water") + ";";
+        if (has("terrain.stroke")) s += " sculpt details with " + tool("terrain.stroke") + ";";
+        if (has("world.road")) s += " lay roads and paths with " + tool("world.road") + " (they follow the ground), line them with houses using " + tool("world.street") + " (doors face the road) or make one building with " + tool("world.building") + ";";
+        if (has("world.scatter")) s += " plant forests with " + tool("world.scatter") + " (thousands of plants in one layer, kept off roads, buildings and water);";
         if (has("world.ground")) s += " ask " + tool("world.ground") + " for heights before placing on a terrain.";
         if (has("scene.environment")) s += " Set the sky, fog and base light with " + tool("scene.environment") + "; the sun is a directional Light (turn it to move shadows).";
+        if (has("world.build")) s += " Put a whole plan into one " + tool("world.build") + " call (up to 40 steps, one undo step).";
         s += "\n";
     }
     if (has("world.check")) {
         s += "Always check your work: " + tool("world.objects") + " reads the scene back as rows (use it, not " + tool("scene.hierarchy") + ", on a big scene); " + tool("world.check")
-             + " finds floating, sunk and overlapping things, buildings on slopes and things under water; " + tool("world.fix") + " settles the floating and sunk ones.";
+             + " finds floating, sunk and overlapping things, buildings on slopes, things under water and trees or houses on roads; " + tool("world.fix") + " settles the floating and sunk ones.";
+        if (has("world.lighting")) s += " " + tool("world.lighting") + " says how the scene is lit and what to change.";
         if (has("view.set") && has("viewport.screenshot"))
             s += " Then look: " + tool("view.set") + " frames the scene or one object (side corner, top, front ...), and " + tool("viewport.screenshot")
                  + " with frame and side returns the picture to you. Look from the top and from a corner, fix what looks wrong (gaps, clutter, things that are too big or small, dull light), and look again. Stop when the check is clean and the pictures look right.";

@@ -28,6 +28,9 @@ bool DecodeMeshFile(const std::string& file, MeshFile& out, std::string* error =
 
 /// Save `mesh` as a .okaymesh file (quads recovered from triangle pairs).
 bool SaveMeshAsset(const std::string& path, const Mesh& mesh, std::string* error = nullptr);
+/// The text SaveMeshAsset writes, without writing it: for a caller that writes files its own way (an automation
+/// command whose file rides on its undo step). False with `error` for an empty mesh.
+bool MeshAssetText(const Mesh& mesh, std::string& out, std::string* error = nullptr);
 
 /// A fingerprint of the geometry (positions, triangles, UVs, face colours), to
 /// tell whether a mesh still matches the file it was loaded from.

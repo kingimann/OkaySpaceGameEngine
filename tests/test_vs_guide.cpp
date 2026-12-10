@@ -68,7 +68,7 @@ int main() {
     CHECK(VsPinExample(PinType::Bool, "") == "true");
     CHECK(VsPinExample(PinType::Object, "Object") == "Player");
     const VsDef* branch = Find("Branch");
-    const VsDef* translate = Find("Translate");
+    const VsDef* translate = Find("MoveByXYZ");
     const VsDef* onStart = Find("OnStart");
     const VsDef* addNode = Find("Add");
     const VsDef* printNode = Find("Print");
@@ -108,7 +108,7 @@ int main() {
         if (!steps.empty() && d.execOut.empty() && d.execIn == false) ++valueNodesWithSteps;
     }
     std::printf("  nodes with next-step chips: %d of %d (value nodes: %d)\n", withSteps, shown, valueNodesWithSteps);
-    for (const char* t : {"OnStart", "OnKey", "OnUpdate", "Branch", "Delay", "Print", "Add", "Const", "GetVar", "Compare", "Key", "DeltaTime"})
+    for (const char* t : {"OnStart", "OnKey", "OnUpdate", "Branch", "Delay", "Print", "Add", "Const", "GetVar", "Compare", "Key", "FrameTime"})
         CHECK(!VsNextSteps(*Find(t), all, 4).empty());
     {   // an event is followed by actions, never by another event or a value
         for (const VsNextStep& s : VsNextSteps(*onStart, all, 4)) CHECK(Find(s.type.c_str())->execIn);

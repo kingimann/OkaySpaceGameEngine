@@ -296,6 +296,12 @@ unsafe function SortItems<T, O>(ptr<T> first0, unsigned long n0, unsigned long d
             n = left
         }
     }
+    InsertionSortItems(first, n, order)
+}
+
+// Insertion sort of n items, stable: an item moves left only past items it goes strictly before (SortItems' small
+// ranges, and StableSort's runs).
+unsafe function InsertionSortItems<T, O>(ptr<T> first, unsigned long n, O order) {
     if (n < 2) {
         return
     }
@@ -1366,5 +1372,318 @@ unsafe function HeapDown<T, O>(ptr<T> a, unsigned long n, O order) {
         }
         SwapAt(a + i, a + child)
         i = child
+    }
+}
+
+// ---- design note 118: Set<T>, Deque<T>, binary search on a sorted slice, SwapItems and a stable sort. Our own code,
+// from general algorithm knowledge (hash sets, ring buffers, binary search, merge sort: D. E. Knuth, The Art of Computer
+// Programming, volume 3, sections 5.2.4 and 6.2.1).
+
+// Set<T>: each value at most once, found by its hash (a Map<T, bool> underneath: the same hashing, `==` and growth).
+// No order: walk it by slot as a Map (Slots, Filled, KeyAt). A SortedSet<K> keeps its keys in order instead.
+public struct Set<T> {
+    Map<T, bool> map
+
+    public function Length(this) -> unsigned long {
+        return map.Length()
+    }
+    public function IsEmpty(this) -> bool {
+        return map.Length() == 0
+    }
+    // Add `value`; true when it was not there already (otherwise the value passed is cleaned up).
+    public function Add(ref this, own T value) -> bool {
+        if (map.Has(value)) {
+            return false
+        }
+        map.Set(value, true)
+        return true
+    }
+    public function Has(this, T value) -> bool {
+        return map.Has(value)
+    }
+    // Remove `value` (it is cleaned up); false when the Set did not have it.
+    public function Remove(ref this, T value) -> bool {
+        return map.Remove(value)
+    }
+    public function Clear(ref this) {
+        map = Map<T, bool>()
+    }
+    public function Slots(this) -> unsigned long {
+        return map.Slots()
+    }
+    public function Filled(this, unsigned long slot) -> bool {
+        return map.Filled(slot)
+    }
+    public function KeyAt(this, unsigned long slot) -> ref T {
+        return map.KeyAt(slot)
+    }
+    public function Equals(this, Set<T> other) -> bool {
+        return map.Equals(other.map)
+    }
+    public function Copy(this) -> Set<T> {
+        return Set<T> { map = map.Copy() }
+    }
+    // `{a, b, c}`, in the order of the slots
+    public function AppendText(this, ref string out) {
+        out.Append("{")
+        bool first = true
+        for (unsigned long s = 0; s < map.Slots(); s++) {
+            if (map.Filled(s)) {
+                if (!first) {
+                    out.Append(", ")
+                }
+                first = false
+                map.KeyAt(s).AppendText(ref out)
+            }
+        }
+        out.Append("}")
+    }
+}
+
+// Deque<T>: a queue open at both ends (a ring buffer). PushFront/PushBack and PopFront/PopBack take constant time
+// (growing doubles the room); At(i) counts from the front. A Pop, Front or Back of an empty Deque, or At past the end,
+// is a panic.
+public struct Deque<T> {
+    ptr<T> items
+    unsigned long room   // 0, or a power of two
+    unsigned long head   // where the front item is
+    unsigned long count
+
+    public function Length(this) -> unsigned long {
+        return count
+    }
+    public function IsEmpty(this) -> bool {
+        return count == 0
+    }
+    function Grow(ref this) {
+        unsigned long next = if (room == 0) 8 else room * 2
+        unsafe {
+            ptr<T> fresh = Alloc(next * SizeOf<T>()) as ptr<T>
+            for i in 0..count {
+                fresh[i] = items[(head + i) & (room - 1)]  // moved: the old block is freed without cleanup
+            }
+            if (room != 0) {
+                Free(items as ptr<unsigned char>, room * SizeOf<T>())
+            }
+            items = fresh
+        }
+        room = next
+        head = 0
+    }
+    public function PushBack(ref this, own T value) {
+        if (count == room) {
+            Grow()
+        }
+        unsafe {
+            items[(head + count) & (room - 1)] = value
+        }
+        count++
+    }
+    public function PushFront(ref this, own T value) {
+        if (count == room) {
+            Grow()
+        }
+        head = (head + room - 1) & (room - 1)
+        unsafe {
+            items[head] = value
+        }
+        count++
+    }
+    public function PopFront(ref this) -> T {
+        if (count == 0) {
+            panic("PopFront on an empty Deque")
+        }
+        unsafe {
+            T out = items[head]
+            head = (head + 1) & (room - 1)
+            count--
+            return out
+        }
+    }
+    public function PopBack(ref this) -> T {
+        if (count == 0) {
+            panic("PopBack on an empty Deque")
+        }
+        count--
+        unsafe {
+            T out = items[(head + count) & (room - 1)]
+            return out
+        }
+    }
+    // The item `i` places from the front, to read or to change.
+    public function At(ref this, unsigned long i) -> ref T {
+        CheckIndex(i, count)
+        unsafe {
+            return items[(head + i) & (room - 1)]
+        }
+    }
+    public function Get(this, unsigned long i) -> ref T {
+        CheckIndex(i, count)
+        unsafe {
+            return items[(head + i) & (room - 1)]
+        }
+    }
+    public function Front(this) -> ref T {
+        if (count == 0) {
+            panic("Front of an empty Deque")
+        }
+        unsafe {
+            return items[head]
+        }
+    }
+    public function Back(this) -> ref T {
+        if (count == 0) {
+            panic("Back of an empty Deque")
+        }
+        unsafe {
+            return items[(head + count - 1) & (room - 1)]
+        }
+    }
+    public function Clear(ref this) {
+        if (NeedsCleanup<T>()) {
+            for i in 0..count {
+                unsafe {
+                    CleanupAt(items + ((head + i) & (room - 1)))
+                }
+            }
+        }
+        count = 0
+        head = 0
+    }
+    destructor() {
+        Clear()
+        if (room != 0) {
+            unsafe {
+                Free(items as ptr<unsigned char>, room * SizeOf<T>())
+                items = 0 as ptr<T>
+            }
+            room = 0
+        }
+    }
+}
+
+// Swap items i and j of a slice (each checked against its length).
+public function SwapItems<T>(T[] a, unsigned long i, unsigned long j) {
+    CheckIndex(i, a.length)
+    CheckIndex(j, a.length)
+    unsafe {
+        SwapAt(a.Data() + i, a.Data() + j)
+    }
+}
+
+// Binary search on a slice sorted ascending by `<` (numbers, chars, strings, structs with Compare). LowerBound: the
+// first index whose item is not below `value` (a.length when every item is); UpperBound: the first whose item is above
+// it. BinarySearch: the first index of an item equal to `value`, or -1. An unsorted slice gives some index, not a panic.
+public function LowerBound<T>(T[] a, T value) -> unsigned long {
+    unsigned long lo = 0
+    unsigned long hi = a.length
+    while (lo < hi) {
+        unsigned long mid = lo + (hi - lo) / 2
+        if (a[mid] < value) {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    return lo
+}
+public function UpperBound<T>(T[] a, T value) -> unsigned long {
+    unsigned long lo = 0
+    unsigned long hi = a.length
+    while (lo < hi) {
+        unsigned long mid = lo + (hi - lo) / 2
+        if (value < a[mid]) {
+            hi = mid
+        } else {
+            lo = mid + 1
+        }
+    }
+    return lo
+}
+public function BinarySearch<T>(T[] a, T value) -> long {
+    unsigned long at = LowerBound(a, value)
+    if (at < a.length && !(value < a[at])) {
+        return at as long
+    }
+    return -1
+}
+
+// The stable sort: items that are equal by the order keep the order they had. A merge sort (Knuth 5.2.4): runs of 16
+// sorted by insertion, then merged pairwise through a buffer of n items, back and forth, so O(n log n) comparisons and
+// moves for every input and n items of extra room. Items are moved, never copied.
+extend List<T> {
+    public function StableSort(ref this) {
+        unsafe {
+            StableSortItems(items, count, NaturalOrder<T> { unused = 0 })
+        }
+    }
+    // Sort so that no item comes after one it goes `before`, keeping equal items in order (`before(a, b)` true when a
+    // must come first, as `<` is for StableSort).
+    public function StableSortBy<F: (T, T) => bool>(ref this, F before) {
+        unsafe {
+            StableSortItems(items, count, OrderByFunction<T, F> { before = &before })
+        }
+    }
+}
+
+unsafe function StableSortItems<T, O>(ptr<T> a, unsigned long n, O order) {
+    if (n < 2) {
+        return
+    }
+    unsigned long run = 16
+    for (unsigned long s = 0; s < n; s = s + run) {
+        unsigned long e = if (s + run < n) s + run else n
+        InsertionSortItems(a + s, e - s, order)
+    }
+    if (n <= run) {
+        return
+    }
+    ptr<T> buf = Alloc(n * SizeOf<T>()) as ptr<T>
+    ptr<T> from = a
+    ptr<T> to = buf
+    unsigned long width = run
+    while (width < n) {
+        for (unsigned long s = 0; s < n; s = s + 2 * width) {
+            unsigned long mid = if (s + width < n) s + width else n
+            unsigned long e = if (s + 2 * width < n) s + 2 * width else n
+            MergeRuns(from, to, s, mid, e, order)
+        }
+        ptr<T> t = from
+        from = to
+        to = t
+        width = width * 2
+    }
+    if (from != a) {
+        for i in 0..n {
+            a[i] = from[i]  // moved back: the buffer is freed without cleanup
+        }
+    }
+    Free(buf as ptr<unsigned char>, n * SizeOf<T>())
+}
+
+// from[s..mid] and from[mid..e], each sorted, moved into to[s..e] in order; on a tie the left run's item goes first.
+unsafe function MergeRuns<T, O>(ptr<T> from, ptr<T> to, unsigned long s, unsigned long mid, unsigned long e, O order) {
+    unsigned long i = s
+    unsigned long j = mid
+    unsigned long k = s
+    while (i < mid && j < e) {
+        if (order.Before(from[j], from[i])) {
+            to[k] = from[j]
+            j++
+        } else {
+            to[k] = from[i]
+            i++
+        }
+        k++
+    }
+    while (i < mid) {
+        to[k] = from[i]
+        i++
+        k++
+    }
+    while (j < e) {
+        to[k] = from[j]
+        j++
+        k++
     }
 }

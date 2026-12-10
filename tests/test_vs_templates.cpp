@@ -1,5 +1,6 @@
 // Every visual-script template loads, and each one changes a real scene.
 #include "test_framework.hpp"
+#include "vs_test_helpers.hpp"
 #include "VisualScriptTemplates.hpp"
 #include "okay/Components/AudioSource.hpp"
 #include "okay/Components/Camera.hpp"
@@ -27,17 +28,13 @@ using namespace okay::editor::vsed;
 namespace {
 
 VisualScriptComponent* Attach(Scene& scene, const char* name, const VsTemplate& t) {
-    auto* go = scene.CreateGameObject(name);
-    go->AddComponent<MeshRenderer>()->mesh = Mesh::Cube();
-    VsAddTemplateComponents(go, t.add);
-    auto* vs = go->AddComponent<VisualScriptComponent>();
-    std::string err;
-    CHECK(vs->LoadFromText(t.graph, &err));
-    if (!err.empty()) std::printf("  %s: %s\n", t.name, err.c_str());
-    return vs;
+    return okaytest::AttachVs(scene, name, t.graph, [&](GameObject* go) {
+        go->AddComponent<MeshRenderer>()->mesh = Mesh::Cube();
+        VsAddTemplateComponents(go, t.add);
+    }, true, t.name);
 }
 
-void Keys(std::initializer_list<char> down) { Input::FeedKeys(std::vector<char>(down)); }
+using okaytest::Keys;
 
 const VsTemplate& T(const char* name) {
     const VsTemplate* t = VsTemplateNamed(name);
@@ -71,10 +68,10 @@ void EnsureExamplePrefabs() {
         go->transform->localScale = {0.35f, 0.35f, 0.35f};
         go->AddComponent<VisualScriptComponent>()->LoadFromText(
             "node 1 OnUpdate\n"
-            "node 2 DeltaTime\n"
+            "node 2 FrameTime\n"
             "node 3 Const 6\n"
             "node 4 Mul\n"
-            "node 5 Translate\n"
+            "node 5 MoveByXYZ\n"
             "data 4 0 3 0\n"
             "data 4 1 2 0\n"
             "data 5 0 4 0\n"
@@ -108,7 +105,7 @@ void EnsureExamplePrefabs() {
         "data 7 1 6 0\n"
         "node 8 Branch\n"
         "data 8 0 7 0\n"
-        "node 9 Translate\n"
+        "node 9 MoveByXYZ\n"
         "default 9 0 0.4\n"
         "default 9 1 0\n"
         "default 9 2 0\n"

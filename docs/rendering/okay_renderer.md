@@ -132,19 +132,20 @@ has run here (no Vulkan driver, no Mac): unverified.
 |---|---|---|
 | 0-3 | the sun's cascades in one depth atlas (`PlanShadows`; a cascade nothing in which moved is kept from the last frame and not drawn: the shadow cache, "Shadows: soft by distance, contact shadows, stable cascades, the cache"); in a ray-traced frame instead the trace passes: 0 see-through items' sun share, 1 sun shadow and occlusion, 2 mirror rays, 3 traced local lights | `shadow.okayshader` (`SKINNED` variant for GPU-skinned casters); `raytrace` |
 | 4-67 | spot / point / area light tiles, one view per tile (kept like the cascades when nothing in them moved), 4 x 4 atlas (8 x 8 with the light clusters when more than 16 tiles are wanted; one tile per spot, six cube faces per point / area light); in a ray-traced frame (at most 56 tiles then) 60-61 the water's normals and mirror rays (round 7, `kRtWaterNormalView`, `kRtWaterView`), 62-65 the sun's cascades for the volumetric fog only, and 66-67 the GI probes' rays and update (`kGIRayView`, `kGIUpdateView`) | `shadow`; `lit` `WATER` 2, `raytrace` MODE 1 `WATER`, MODE 4, `ddgi` |
-| 68 | in a ray-traced frame first the traces' smoothing (compute, `kRtResolveView`; view 4 until round 6); the opaque scene's full-size distances drawn before the colour pass, when contact shadows run (`kEarlyDistView`; the water and the volumetric fog reuse them that frame; copies of one mesh in one draw since round 7) | `rtresolve`; `lineardepth` (+ `INSTANCED`) |
+| 68 | in a ray-traced frame first the traces' smoothing (compute, `kRtResolveView`; view 4 until round 6); the opaque scene's full-size distances drawn before the colour pass, when contact shadows run (`kEarlyDistView`; the water and the volumetric fog reuse them that frame; copies of one mesh in one draw since round 7; kept from last frame when the camera and every opaque item are unchanged, editor speed round 3) | `rtresolve`; `lineardepth` (+ `INSTANCED`) |
 | 69 | the screen shadows (`kScreenShadowView`, round 6): per pixel the contact shadows toward the sun and the six strongest shadowed local lights (round 8: an RGBA32F picture, three lamps a channel; two lamps in RGBA8 where RGBA32F cannot be drawn), with last frame's AO carried to this frame's pixels, into the picture lit reads in its screenAo slot (this frame's: no lag) | `gtao` MODE 3 |
 | 70 | the screen shadows' temporal smoothing (`kScreenShadowHistView`, round 7): last frame's smoothed picture read where each point was, clamped to this frame's 3 x 3 neighbourhood, blended in; lit reads this one | `gtao` MODE 4 |
 | 71-73 | the volumetric clouds: shadow map, march, resolve (`Sky.hpp`, `PassOfView` "clouds") | `clouds` |
 | 74 | the colour pass: the sky first (procedural, or the Colour gradient while the post chain runs), every visible item, ground contact shadows when shadow maps are off, then particles inside the frame | `sky`, `lit` (+ `SKINNED`, + a custom surface spliced in), `contactshadow`, `particles` |
-| 75-79 | the opaque frame copied (and blurred) for the see-through items (`kRefractView`) | `post` copy surfaces |
+| 75 | the opaque meshes' linear distance at half size, when ambient occlusion or depth of field runs (`kDepthView`; before the copy since editor speed round 3) | `lineardepth` |
+| 76-78 | the motion, surface and reflection-weight passes (`kMotionView`; round 8: the motion pass ends with the sky's motion, the camera's turning, where it drew nothing). Before the copy since editor speed round 3: they read nothing the colour pass writes | `motion` MODE 0, 1, 2 |
+| 79-83 | the opaque frame copied (and blurred) for the see-through items (`kRefractView`) | `post` copy surfaces |
 | 0 (dispatches) | the FFT oceans of the visible Waters (section "Water"; one per distinct spectrum and time, up to 4): 16 compute dispatches each before the view's draws | `ocean` MODE 0, 1, 2 (compute) |
-| 80 | the opaque scene's full-size distances for the water when view 68 did not draw them (`kWaterDistView`; the volumetric fog reuses them that frame) | `lineardepth` |
-| 81 | the caustics atlas (`kWaterCausticView`, 2 x 2 tiles of 256 x 256, one per Water, each on its water around the camera) | `caustics` MODE 0 / 1 |
-| 82 | the water surfaces (lit `WATER`), then the see-through items (`MeshRenderer::transmission`, `kTransView`) | `lit` (+ `WATER`) |
-| 83 | the opaque meshes' linear distance at half size, when ambient occlusion or depth of field runs | `lineardepth` |
-| 84+ | the motion / SSR passes (round 8: the motion pass ends with the sky's motion, the camera's turning, where it drew nothing), the underwater pass (camera under a Water), the fog / GTAO passes, then the post chain, one view per pass, into an RGBA8 picture | `post` with each `rhi::PostSources()` surface, `underwater` |
-| 84+ (in the chain) | the camera effects (section "Camera effects"): automatic exposure (three compute dispatches, then a multiply onto the frame), the Water surfaces' own motion into the motion picture just before motion blur (round 7), motion blur, the bloom's five halvings, four build-ups and its composite, the bokeh gather and composite, the look-up table and grain; each only when on | `exposure` (compute), `exposure_apply`, `motionblur`, `bloom`, `bokeh`, `finish` |
+| 84 | the opaque scene's full-size distances for the water when view 68 did not draw them (`kWaterDistView`; the volumetric fog reuses them that frame) | `lineardepth` |
+| 85 | the caustics atlas (`kWaterCausticView`, 2 x 2 tiles of 256 x 256, one per Water, each on its water around the camera) | `caustics` MODE 0 / 1 |
+| 86 | the water surfaces (lit `WATER`), then the see-through items (`MeshRenderer::transmission`, `kTransView`) | `lit` (+ `WATER`) |
+| 87+ | the SSR passes, the underwater pass (camera under a Water), the fog / GTAO passes, then the post chain, one view per pass, into an RGBA8 picture | `post` with each `rhi::PostSources()` surface, `underwater` |
+| 87+ (in the chain) | the camera effects (section "Camera effects"): automatic exposure (three compute dispatches, then a multiply onto the frame), the Water surfaces' own motion into the motion picture just before motion blur (round 7), motion blur, the bloom's five halvings, four build-ups and its composite, the bokeh gather and composite, the look-up table and grain; each only when on | `exposure` (compute), `exposure_apply`, `motionblur`, `bloom`, `bokeh`, `finish` |
 | (after the post chain) | the Water surfaces' own motion into the motion picture (round 6; its depth kept, so what is in front hides them), when TAA runs and motion blur did not draw it already | `motion` (`DEFORMED`) |
 | (after the post chain) | TAA into the output's size (the history is the output's size; below full scale it upscales the drawn frame), then below full scale the adaptive sharpening, one view each ("Render scale and dynamic resolution") | `taa`, `sharpen` |
 | 120 | a reflection or light probe capture's face copy, in the capture's own frames (`ReflectionProbes.cpp`) | envlight picture pass |
@@ -2052,6 +2053,209 @@ of B. Karis, "Real Shading in Unreal Engine 4" (SIGGRAPH 2013 course notes) for 
 roughness; the closest-point formulas were worked out here (a point and a line; two lines) and checked against a
 brute-force search; the five-point diffuse is our own, after the rectangle panel's 3 x 3. Our own code; no other
 project's code read. Possible IP conflicts: none found (a published shading idea, no data tables, no names taken).
+
+## Frame cost of a built map (branch `claude/scene-fps`, 2026-12-09)
+
+The owner's report: the editor's Scene view (about 1072 x 473) showed 28 frames a second on a low-poly island of 447
+objects in Edit mode, 60 with 7 objects, and "the fog makes the editor really slow too". Measured with
+`tests/bench_okr_frame.cpp` on the fixed scene `tests/island_scene.hpp` (446 mesh objects: 64 ground tiles, 50 road and
+river pieces, 300 trees of three kinds, 24 rocks, 8 houses, a 300 unit sea, a sun). **Nothing here was measured on
+Windows or on a graphics card.** Two kinds of numbers: the Noop device (every call accepted, nothing drawn: draws per
+frame and the renderer's own CPU time) and OpenGL on Mesa llvmpipe (a CPU rasterizer: its "GPU" times are the shader
+work done on the CPU, a rough guide to what costs most, and they move by 20 % or more from run to run on this shared
+machine).
+
+**What a frame cost before (still camera, no quality level chosen, which is how the editor started):**
+
+| | objects | device draws | of those, distance and motion passes | renderer CPU ms (Noop, 1072 x 473) | frame ms (llvmpipe, 536 x 236) |
+|---|---|---|---|---|---|
+| island without the trees | 146 | 430 | 420 | 0.98 | 98 |
+| island | 446 | 1,210 | 1,191 | 3.99 | 276 |
+| island + sea | 446 | 1,613 | 1,588 | 4.14 | 342 |
+| island + fog | 446 | 1,611 | 1,588 | 4.61 | 293 |
+| island + sea + fog | 446 | 1,617 | 1,588 | 4.61 | 354 |
+
+The causes, largest first (llvmpipe, same run unless said):
+
+1. **Ray tracing was on.** With no level chosen the editor drew every feature (rule 17), ray tracing included: the sun's
+   shadow and the ambient occlusion are rays per pixel through the scene's tree in a fragment program. Island: 276 ms
+   traced against 115 ms with `OKAY_RAYTRACING=0`; without the trees 98 against 51. In a later run the traced view alone
+   was 239 of 363 ms. Its cost grows with the object count (65 ms at 146 objects, 205 to 239 ms at 446). No quality
+   level has it except Ultra.
+2. **The colour pass.** 40 ms without the trees, 90 to 120 ms with them (no ray tracing): every tree pixel that a later
+   draw covers was shaded in full first. Not changed here (below, "not done").
+3. **The sea.** About +28 ms a frame (115 to 143); its two views (the water surface, the copy it refracts) were 37 ms.
+4. **Fog.** +22 ms (115 to 137) at the shipped switches, +24 ms at High, +3 ms at Medium (the froxel fog is off there:
+   lit's own fog formula). Its parts: a full-size distance pass over every object (397 draws), the froxel passes and
+   the apply pass (about 19 ms together). In a traced frame the fog also has the sun's cascades drawn for itself.
+5. **The distance and motion passes drew one object per draw.** TAA, SSR and detailed corner shading each need a pass
+   over every visible object (motion, surface, reflection weight), the water and the fog a distance pass: four passes
+   of 397 draws each beside a colour pass of 16 draws.
+6. **The renderer's own CPU time per object.** A profile (callgrind, Noop): `meshhash::MeshSample` was 43 % of the
+   frame (every mesh's vertices hashed again in every pass and every shadow view), `visibility::Build` 14 % (a third of
+   it reading every vertex for a box), the shadow plan's scene bounds 6 % (the same), GPU caster culling 9 % (run every
+   frame, also when every cascade was kept).
+
+**What changed:**
+
+- `DrawMotion` goes through `DrawOpaqueItems`, which groups copies of one static mesh into one instanced draw (`motion`
+  got INSTANCED variants, in the precompile list). Motion pass: only objects that did not move since the view's last
+  frame (the same matrix, bit for bit) share a draw; surface pass: equal roughness; reflection-weight pass: equal
+  material values (`groupKey`). A moved object draws alone with its own last-frame matrix. A Decal's cut mesh is no
+  longer drawn in these passes (the colour pass never drew it). The distance pass (`DrawLinearDepth`) was instanced the
+  same way by round 7 on main while this branch was open (the same change, made twice; main's is the one kept).
+- `SceneRenderer::SampleOf`: a mesh's sample hash once a frame.
+- `MeshLocalBox` (Culling.hpp, the cache `MeshLocalSphere` already had): `visibility::Build`'s boxes and
+  `ShadowSceneBounds` no longer read every vertex each frame. The cache now also works its bounds out again on every
+  64th lookup, so a vertex moved in place that its three probes miss is right a few frames later (before: never, for
+  the sphere the frustum test uses).
+- GPU caster culling is prepared only when a cascade is drawn.
+- The editor starts at this PC's automatic quality level for the run when no level was chosen (below).
+
+**After (same scene, same machine):**
+
+| | device draws | distance and motion passes | renderer CPU ms (Noop) |
+|---|---|---|---|
+| island without the trees | 22 | 12 | 0.79 |
+| island | 46 | 27 | 1.93 |
+| island + sea | 58 | 33 | 2.06 |
+| island + fog | 56 | 33 | 2.16 |
+| island + sea + fog | 62 | 33 | 2.17 |
+| island + sea + fog, camera moving (cascades drawn) | 78 (before 1,625) | 33 | 2.50 (before 5.15) |
+| island + sea at Medium | 35 (before 817) | 12 | 1.96 (before 3.72) |
+
+Measured again after main's rounds 6 and 7 were merged in (round 7 adds a distance pass for contact shadows): island
+54 draws and 1.92 ms, island + sea 61 and 2.25 ms, island + sea + fog 65 and 2.32 ms, the same with the camera moving
+81 and 2.27 ms, island + sea at Medium 36 and 1.82 ms. (No "before" exists for that merged state.)
+
+The profile's frame went from 25.5 to 13.8 million instructions. On llvmpipe the frame times did not change beyond
+the noise: there the pixels cost, not the draws. What fewer draws save in Direct3D 11's driver is **not measured**.
+
+**The quality level decides most of the frame** (llvmpipe, before the changes, one run): island 276 ms with nothing
+chosen, 133 ms at High, 84 ms at Medium; island + sea + fog 354, 175 and 106 ms. So the editor no longer starts at
+"every feature on": with no level chosen it applies this PC's automatic level for the run (`hwstartup::Resolved()`,
+`DisplaySettings::SetQualityForThisRun`; what a built game picks on its first run), says so in the Console, and Lighting
+> Graphics features shows "(automatic for this PC)". Nothing is saved; a saved or picked level or switch replaces it;
+Ultra is still every feature. This is the owner's to reverse (rule 17 against the frame rate): it is one commit.
+No editor was built here: the two files pass `-fsyntax-only` with g++ and with the MinGW compiler, and the change was
+**never run**.
+
+**Not done:** the colour pass's overdraw (a depth-only pass before it, or drawing the instanced groups nearest first;
+needs a GPU to check that the two programs' depths agree); ray tracing's own speed; the froxel passes and the sea's two
+views; presenting the editor's views without the read-back (`OKAY_RENDERER_DIRECT=1`, a trial); the editor's own panels
+(Hierarchy, Inspector, diagnostics) were read, not measured: the scene fingerprint for the Problems list walks every
+object and component each frame in Edit mode.
+
+### Round 2 (branch `claude/editor-speed-2`, 2026-12-09)
+
+Same scene and machine. Every change was measured with the old and new code run in turns in one sitting (an
+environment switch in a local build, removed before the commit), because this shared machine's times move by 20 % and
+more between sittings. llvmpipe numbers: `bench_okr_frame --backend gl --profile --size 536x236 --quality 2` (High,
+what most PCs get as their automatic level), median of the runs with the range. **Nothing here was run on Windows or on
+a graphics card.**
+
+| Change | Scene | Device draws | Renderer CPU ms (Noop) | llvmpipe frame ms before | after | Kept |
+|---|---|---|---|---|---|---|
+| 1. The Problems list's scene hash at most 4 times a second | the editor, 448 objects | - | 0.29 ms per hash (Release); 17.5 ms of every second at 60 frames a second, now at most 1.2 | - | - | yes |
+| 2. Opaque instanced groups drawn nearest first | island | 69 / 69 | 1.8-2.5 both (noise) | 152.5 (148-157) | 162.2 (157-167) | no |
+| 3. Froxel fog keeps last frame's cells when nothing changed | island + fog | 84 / 83 | 1.9-2.7 before, 2.4-2.6 after (noise) | 187.3 (170-218) | 162.6 (153-177) | yes |
+| 3. same | island + sea + fog | 91 / 90 | 2.2-3.2 before, 2.3-2.9 after (noise) | 211.7 (203-259) | 203.0 (194-232) | yes |
+
+1. **The Problems list.** `ProjectDiagRunner::SceneHash` (moved out of `ProblemsPanel.cpp`) walked every object and
+   component in every Edit-mode frame to see whether the scene's checks must run again. The runner now works it out
+   only on the first tick and then at most every `sceneThrottle` (0.25 s), the time the checks already waited; a change
+   is still seen within that time. `test_project_diag_runner` checks that the hash notices every kind of change the checks
+   read (a rename, active, mesh, sprite, script path and text, visual script path, follow target, main camera, state
+   count, nav mesh, objects and components added and removed), that it runs at most 5 times in a second of 60 frames,
+   and that an unannounced rename is picked up within 16 frames. Its cost on the island is printed by the test. The
+   Hierarchy already rebuilds its rows only when the scene's structure changes; the Inspector draws only the selection;
+   neither was changed.
+2. **The colour pass's hidden pixels: measured, not kept.** The colour pass is about 100 of the 150 ms of a High frame
+   on llvmpipe (view 74; the next largest are the post chain and the full-size distance pass of the contact shadows,
+   9 to 13 ms). Drawing the instanced groups nearest first (so the near trees come before the ground behind them) gave no
+   gain on llvmpipe (two interleaved runs each: colour 100-107 ms before, 106-109 after), so it was taken out again. A
+   depth-only pre-pass was not built: with no gain from fewer hidden pixels here, it would only add its own pass on this
+   machine, and what either does on a graphics card (where early depth rejection is much stronger) cannot be measured
+   here. Also learned: the bench's llvmpipe pictures are not the same byte for byte from run to run (two runs of the same
+   build: 0.6 % of the island's pixels differ, up to 35 levels; 7 to 8 % with the sea), so "the same picture bit for bit"
+   can only be checked by the renderer's own tests, which compare within their tolerances. (The final build against the
+first: no_trees the same byte for byte, the others 1.4 to 8.6 % of pixels differing, the same spread as two runs of
+one build.)
+3. **The froxel fog keeps its cells.** `VolumetricFog::Apply` hashes every value its two compute programs read (camera,
+   fog, sun, lights, cascade and local matrices, the atmosphere's values) and the handles of the pictures they sample. When
+   the hash equals last frame's and the shadow cache kept every shadow view (`VolumetricFogInput::shadowsKept`: no cascade
+   and no local tile drawn again this frame), the scatter and integrate passes and the atlas draw are skipped and the
+   atlas from last frame is applied. With ray-traced GI probes or the clouds' shadow (both change on their own) the cells
+   are made every frame as before. A still camera in the editor therefore runs no froxel passes: about 10 ms less of
+   "post" on llvmpipe (40-54 to 29-33 ms on island + fog), and the fog's cost over the plain island went from about 32 to
+   about 13 ms (medians). `test_okay_renderer_gl` (volumetric fog step) checks that a still frame keeps the cells, a moved
+   camera makes them again, and that the kept atlas equals the one made again for the same view byte for byte. On by
+   default; no switch (rule 17).
+4. **What else the profile shows** (High, llvmpipe, per view): the water surface (view 82) about 20 ms, and the post
+   chain about 50 ms more with the sea (its reflections and smoothing read more); the full-size distance pass for the
+   contact shadows 9 to 13 ms; the half-size distance pass for the post chain 2.5 to 3.4 ms. The distance pass is already
+   drawn once and shared by the contact shadows, the water and the fog. Not changed.
+
+**Not done (round 2):** a depth-only pre-pass and the nearest-first order on a real graphics card (they may well help
+there; unmeasured); the sea's surface and its post-chain cost; making the half-size distance picture from the full-size
+one instead of drawing it again (its pixels would differ slightly: AO and depth of field read it); presenting without the
+read-back on Windows (`OKAY_RENDERER_DIRECT=1`, still a trial), which on a real graphics card may matter more than any of
+the above.
+
+### Round 3 (branch `claude/editor-speed-3`, 2026-12-09)
+
+Same scene, machine and way of measuring as round 2 (old and new builds run in turns in one sitting, five runs each,
+`bench_okr_frame --backend gl --profile --size 536x236 --quality 2`, both reading the same shader files through
+`OKAY_SHADER_DIR`; median and range). **Nothing here was run on Windows or on a graphics card.**
+
+| Change | Scene | Device draws | llvmpipe frame ms before (main) | after | Kept |
+|---|---|---|---|---|---|
+| 1 + 2 together | no trees | 39 / 36 | 65.5 (59.9-68.0) | 61.7 (57.8-67.1) | yes |
+| 1 + 2 together | island | 69 / 63 | 154.2 (153.4-161.1) | 143.7 (137.5-145.4) | yes |
+| 1 + 2 together | island + fog | 83 / 77 | 165.3 (153.9-170.0) | 155.6 (151.0-161.9) | yes |
+| 1 + 2 together | island + sea | 76 / 70 | 204.2 (192.7-208.9) | 163.7 (159.3-172.4) | yes |
+| 1 + 2 together | island + sea + fog | 90 / 84 | 196.2 (187.0-201.4) | 172.8 (169.4-185.3) | yes |
+| 1 alone (four runs) | island + sea | 76 / 76 | 193.8 (188.9-198.3) | 172.6 (170.5-182.7) | yes |
+| 2 alone (four runs, over 1) | island | 69 / 63 | 156.1 (151.8-160.3) | 146.4 (141.0-154.1) | yes |
+| 2 alone (four runs, over 1) | island + sea + fog | 90 / 84 | 188.0 (183.5-193.2) | 172.5 (171.4-177.4) | yes |
+| 3. Water's reflection march without a matrix product per step | island + sea | - | - | no change measured | no |
+| 4. The half-size distances made from the full-size ones | island + sea | - | - | at most 2 to 5 ms (upper bound) | not built |
+
+1. **Where the sea's cost really was.** Its surface program is not it: the same bench with the water's whole reflection
+   march taken out, and with the water drawn plain red, gave the same frame times. Taking the frame copy for the
+   see-through items away (a diagnostic build) gave back about 35 ms. The copy reads the colour pass's picture, so on a
+   device that draws a view while the next ones are being sent (Mesa's llvmpipe) the CPU waits there for the whole colour
+   pass; the motion, surface and reflection-weight passes and the half-size distances, which only draw the opaque meshes
+   and read nothing the colour pass writes, came after that wait. They now have the views just after the colour pass,
+   before the copy (views 75 to 78; the copy, water and post chain moved up by three: okay_renderer "Views" in
+   `SceneRenderer.cpp`); the same work in the same order for every picture they make. Without the sea nothing changes
+   (SSR, their first reader, already came after them).
+2. **A still camera keeps the full-size distance picture.** `SceneRenderer::OpaqueDistanceKey` hashes the camera, the
+   size and every opaque item the contact shadows' distance pass draws (object, model matrix, mesh, its device copy and
+   that copy's last change, the mesh's sample hash), as the shadow cache's `ShadowViewKey` does. When it equals last
+   frame's, view 68 keeps last frame's picture (no clear, no draws; ray tracing's resolve in the same view still runs),
+   and `Stats::distanceKept` says so (the bench prints "[distances kept]"). A skinned or Character mesh, a mesh not on the
+   device yet (streaming) or drawn from the CPU gives no key (drawn every frame); any other draw into that picture (the
+   water's or the fog's own pass, a probe capture, a new size) forgets it. The contact shadows, their smoothing and
+   everything after still run every frame (they change with each frame's noise). `test_okay_renderer_gl` (contact shadows
+   step): a still frame keeps it, a moved cube and a moved camera draw it again, and the contact shadows' checks pass with
+   it on. Noop (no drawing): the renderer's CPU time moved by 0.1 to 0.3 ms, inside the noise; the key costs a little on a
+   moving camera, where it never matches. With the Scene and the Game view both open, the two cameras share the picture,
+   so it is drawn every frame as before.
+3. **Measured, not kept:** the water's screen-space reflection march works out each step's place on the copy with a
+   matrix product; the place is linear along the ray, so one product before the loop would do. Taking the whole march out
+   changed nothing measurable on llvmpipe, so the smaller change was taken out again. On a graphics card it may matter
+   (unmeasured).
+4. **Not built:** making the half-size distances from the full-size ones. Leaving the half-size pass out entirely (a
+   diagnostic, wrong pictures) saved at most 2 to 5 ms after change 1, less than the noise with the sea, and a copy would
+   cost part of that and change the pixels AO and depth of field read.
+
+Pictures: the bench's pictures of main and of this branch differ as much as two runs of one build do (island 0.7 %,
+island + sea 12 to 13 % of pixels, at most 46 levels; no trees the same byte for byte), the same spread round 2 found.
+
+**Not done (round 3):** the colour pass itself (about 100 ms of the island's frame here); the frame copy's wait for it
+(needed by the see-through items); keeping the distances with two editor views open (one picture per view slot would do
+it, at the memory of one more full-size picture each); the post chain's own cost; everything on a graphics card.
 
 ## Next: the plan after stage 3 (item 6)
 

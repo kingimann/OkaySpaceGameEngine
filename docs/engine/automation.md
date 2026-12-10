@@ -175,7 +175,8 @@ The AI Agent tab became a chat (owner, 2026-12: "the chat like a real ai chat", 
 Audit, decisions and the plan: `docs/design/claude_integration_audit.md`. In short:
 - `okay/Scene/WorldBuild.hpp` (`okay::world`, feature map 2.14) holds the functions with no editor and no AI in them;
   `WorldCommands.cpp` wraps them: world.objects / bounds / ground / distance / place / snap_to_ground / scatter / check /
-  fix, plus scene.environment and view.get / view.set (`Host::SetEditorView`).
+  fix / terrain / water / road / building / street / lighting / build, plus scene.environment and view.get / view.set
+  (`Host::SetEditorView`).
 - `okay/Automation/EngineRegistry.hpp`: one document from the live tables (commands, editor actions, components,
   script API, kinds, environment, asset kinds, materials), `registry.get`, the snapshot `scripts/okay_registry.json`
   (`test_engine_registry --write`; the `engine_registry` test fails on a name the snapshot lacks), and
@@ -190,12 +191,23 @@ Audit, decisions and the plan: `docs/design/claude_integration_audit.md`. In sho
 - The agent runs a turn's commands a few milliseconds per tick and keeps only the newest pictures in the conversation.
 - Numbers that are not finite as a float are refused for every command (`ReadVec3`, `Fits`).
 
+Stage 2 (world-building operations, same day; C2 in the audit): world.terrain (make or reshape the whole map),
+world.water, world.road (follows the ground, levels a terrain under it), world.building (parts under one object, door
+facing a side or a point), world.street (a row along a road, doors facing it), world.scatter's keep-out (roads,
+buildings, water, given areas), world.check's `on_road`, world.lighting (the sun, base light and a picture's dark and
+blown-out share, with advice) and world.build (up to 40 of these in one call and one undo step; every step checked
+first; a 20 second budget). `object.create` makes `terrain` and `water` with the same engine makers. Scripts have the
+same functions as the Okay API's `World` area. A road's SplineMesh is rebuilt when a scene is read, and objects are
+numbered over the written ones only (a plant layer's chunks left gaps), so undo and redo (which replay the scene as
+text) work over a scene with roads and forests.
+
 ## Where the commands live (each calls the system that already does the work)
 
 | Group | File | Calls |
 |---|---|---|
 | automation, api, script, scene (info, hierarchy, find, validate), object.inspect, component, transform, physics, anim, viewport, log | `engine/src/Automation/EngineCommands.cpp` | ScriptApiRegistry, ScriptBindings (generated classes), PropertyRegistry, Scene, Physics3D/2D, Animator, AnimStateMachine, `testing::RenderSceneToImage` + `ImageWrite` |
-| scene (new, open, save, state), object, editor.select, prefab, undo, play, model, ui | `editor/AutomationEditor.cpp` | EditorState, SceneSerializer, `easymodel::RunMeshTool`, `modeling::ApplyShapeOp`, `GetUIScreenRect`, PlayTest's input order |
+| scene (new, open, save, state), object, editor.select, prefab, undo, play, ui | `editor/AutomationEditor.cpp` | EditorState, SceneSerializer, `GetUIScreenRect`, PlayTest's input order |
+| model (guide, ops, apply, info, faces, pick, check, shape, template.list / make / set / randomise / check, save, parts) | `editor/AutomationModeling.cpp` | the table of modeling operations (`modeling::RunModelOp`), read-back (`DescribeFaces`, `PickFaces`, `SummariseMesh`, `CheckMesh`), the Mesh shapes, Guided creation (`guided::Create`, `Regenerate`, `Validate`), Model Files, `FitColliders`; the mesh-only half of each is `oked::automation::modelcmd` (feature map 3.14) |
 | vs (node_types, inspect, create, add_node, connect, set_node, remove_node) | `editor/AutomationVs.cpp` | the Visual Script editor's model (`VsEditGraph`, pin types), `vs::ValidateGraphText` |
 | project, scene.list/check, script.check, vs.list/check, asset, build, cli.run | `tools/okay-cli/AutomationCli.cpp` | `okaycli::Main` with `--json` (the okay command line's own code) |
 | op.list, op.run, op.<menu item id> | `editor/AutomationOps.cpp` | the menu models, main.cpp's menu functions (`Hooks()`), `editor/MenuActions.cpp`, the toolbar model (`ToolbarModel.hpp`) |

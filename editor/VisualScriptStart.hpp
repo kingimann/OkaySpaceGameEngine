@@ -42,21 +42,27 @@ struct VsStartRect { float x = 0, y = 0, w = 0, h = 0; };
 
 /// Positions for `count` cards in a canvas `w` x `h` wide (with a header of `headerH` above and `footerH` below
 /// for the title and the buttons). Cards in rows of up to `perRow`, each with the same size, centred.
+/// UI round 24 (audit item VS-12): `scale` is the UI scale (every size here is written for 100% and grows with it), and the
+/// columns follow the width: `perRow` (4) while a card can be at least 180 px times the scale, else 2, else 1. In a wide
+/// canvas at 100% the cards are where they were.
 inline std::vector<VsStartRect> VsStartLayout(int count, float w, float h, float headerH = 110.0f, float footerH = 70.0f,
-                                              int perRow = 4, float gap = 14.0f) {
+                                              int perRow = 4, float gap = 14.0f, float scale = 1.0f) {
     std::vector<VsStartRect> r;
     if (count <= 0) return r;
-    const int cols = std::max(1, std::min(perRow, count));
+    if (!(scale > 0.0f) || !(scale < 100.0f)) scale = 1.0f;
+    const float g = gap * scale, side = 48.0f * scale, minCard = 180.0f * scale;
+    int cols = std::max(1, std::min(perRow, count));
+    while (cols > 1 && (w - side - g * (float)(cols - 1)) / (float)cols < minCard) cols = cols > 2 ? std::max(2, cols / 2) : 1;
     const int rows = (count + cols - 1) / cols;
-    float cw = std::min(250.0f, (w - 48.0f - gap * (cols - 1)) / (float)cols);
-    float ch = std::min(150.0f, (h - headerH - footerH - gap * (rows - 1)) / (float)rows);
-    cw = std::max(cw, 60.0f); ch = std::max(ch, 50.0f);
-    const float totalW = cw * cols + gap * (cols - 1), totalH = ch * rows + gap * (rows - 1);
+    float cw = std::min(250.0f * scale, (w - side - g * (cols - 1)) / (float)cols);
+    float ch = std::min(150.0f * scale, (h - (headerH + footerH) * scale - g * (rows - 1)) / (float)rows);
+    cw = std::max(cw, 60.0f * scale); ch = std::max(ch, 50.0f * scale);
+    const float totalW = cw * cols + g * (cols - 1), totalH = ch * rows + g * (rows - 1);
     const float x0 = (w - totalW) * 0.5f;
-    const float y0 = std::max(headerH, (h - totalH) * 0.5f - 10.0f);
+    const float y0 = std::max(headerH * scale, (h - totalH) * 0.5f - 10.0f * scale);
     for (int i = 0; i < count; ++i) {
         const int c = i % cols, row = i / cols;
-        r.push_back({x0 + c * (cw + gap), y0 + row * (ch + gap), cw, ch});
+        r.push_back({x0 + c * (cw + g), y0 + row * (ch + g), cw, ch});
     }
     return r;
 }

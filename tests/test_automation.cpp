@@ -22,17 +22,22 @@
 #include "okay/Components/MeshRenderer.hpp"
 #include "okay/Components/NavMeshSurface.hpp"
 #include "okay/Components/Terrain.hpp"
+#include "okay/Components/Water.hpp"
 #include "okay/Scene/PrefabTools.hpp"
 #include "okay/Core/Game.hpp"
 #include "okay/Core/Json.hpp"
 #include "okay/Core/Log.hpp"
 #include "okay/Core/Time.hpp"
+#include "okay/Physics/Collider3D.hpp"
 #include "okay/Physics/Rigidbody3D.hpp"
+#include "okay/Modeling/Guided.hpp"
 #include "okay/Platform/Account/AccountDetail.hpp"   // NapMs
 #include "okay/Scene/PropertyRegistry.hpp"
 #include "okay/Scene/SceneSerializer.hpp"
 #include "okay/Scene/WorldBuild.hpp"
 #include "okay/Automation/EngineRegistry.hpp"
+#include "okay/VisualScript/Builder/OkayBuilder.hpp"   // PartsOn: the parts OkayBuilder adds
+#include "okay/VisualScript/VsEditGraph.hpp"
 #include "okay/Physics/Collider3D.hpp"
 #include "okayscript/Runtime.hpp"   // okayscript::StepBudget
 
@@ -212,6 +217,14 @@ void TestRegistry() {
                              "play.step", "viewport.screenshot", "model.apply", "vs.connect", "ui.create", "physics.raycast",
                              "anim.sample", "log.read", "prefab.instantiate", "api.functions"})
         if (!all.Find(need)) { std::cout << "  missing: " << need << "\n"; CHECK(false); }
+    // The modeling commands (editor/AutomationModeling.cpp): every name is in the table, and the table refused none
+    // (a taken or malformed name would otherwise simply not exist).
+    CHECK(oked::automation::ModelingCommandsRefused() == 0);
+    for (const char* need : {"model.guide", "model.ops", "model.apply", "model.info", "model.faces", "model.pick", "model.check", "model.shape",
+                             "model.template.list", "model.template.make", "model.template.set", "model.template.randomise",
+                             "model.template.check", "model.save", "model.parts"})
+        if (!all.Find(need)) { std::cout << "  missing: " << need << "\n"; CHECK(false); }
+    CHECK(all.List("model.").size() == 15);
 }
 
 /// Run a command on the editor host, report a failure in the test output.
@@ -412,6 +425,121 @@ void TestAnimationModelUi(Driver& d) {
     CHECK(!r.ok);
 }
 
+/// The modeling commands through the table on the editor's state: what the mesh-only halves (tests/test_model_commands.cpp)
+/// cannot show: the object, one undo step for a whole list, the collider refit, Shape editing, files in a project.
+void TestModeling(Driver& d, const TempDir& tmp) {
+    RUN_SUITE("Modeling commands: real sizes, read-back, steps as one undo step, collider refit, templates, Model Files");
+    CHECK(d.Run("scene.new", R"({"template":"empty","discard":true})").ok);
+    auto meshOf = [&](const char* name) -> Mesh* {
+        GameObject* g = d.ed.scene().Find(name);
+        auto* mr = g ? g->GetComponent<MeshRenderer>() : nullptr;
+        return mr ? &mr->mesh : nullptr;
+    };
+    auto topOf = [&](const char* name) { Vec3 lo{0, 0, 0}, hi{0, 0, 0}; if (Mesh* m = meshOf(name)) m->Bounds(lo, hi); return hi.y; };
+    auto collider = [&](const char* name) { GameObject* g = d.ed.scene().Find(name); return g ? g->GetComponent<BoxCollider3D>() : nullptr; };
+
+    Result r = d.Run("model.shape", R"({"kind":"box","width":2,"height":3,"depth":4,"name":"House","position":{"x":0,"y":1.5,"z":0}})");
+    CHECK(r.ok && meshOf("House") && meshOf("House")->TriangleCount() == 12 && d.ed.selected() == d.ed.scene().Find("House"));
+    CHECK(d.ed.scene().Find("House") && d.ed.scene().Find("House")->transform->localPosition.y == 1.5f);
+    CHECK(collider("House") && std::fabs(collider("House")->size.x - 2.0f) < 1e-4f && std::fabs(collider("House")->size.y - 3.0f) < 1e-4f && std::fabs(collider("House")->size.z - 4.0f) < 1e-4f);
+    int depth = d.ed.UndoDepth();
+
+    r = d.Run("model.faces", R"({"object":"House"})");
+    CHECK(r.ok && r.data.Get("totalFaces")->number == 6 && r.data.Get("faces")->array.size() == 6);
+    r = d.Run("model.pick", R"({"object":"House","rule":{"side":"+y"}})");
+    CHECK(r.ok && r.data.Get("triangles")->array.size() == 2);
+    CHECK(d.ed.UndoDepth() == depth);   // reading changes nothing
+
+    r = d.Run("model.apply", R"({"object":"House","op":"push_out","pick":{"side":"+y"},"args":{"distance":1.5}})");
+    CHECK(r.ok && r.data.Get("changed")->boolean && r.data.Get("colliderRefitted")->boolean && r.data.Get("problems")->array.empty());
+    CHECK(std::fabs(topOf("House") - 3.0f) < 1e-4f && d.ed.UndoDepth() == depth + 1);
+    CHECK(collider("House") && std::fabs(collider("House")->size.y - 4.5f) < 1e-4f);   // the collider follows the new bounds
+    CHECK(d.Run("undo.undo").ok);
+    CHECK(std::fabs(topOf("House") - 1.5f) < 1e-4f && meshOf("House") && meshOf("House")->TriangleCount() == 12);
+
+    // Four steps are ONE undo step; one Undo takes all four back.
+    depth = d.ed.UndoDepth();
+    r = d.Run("model.apply", R"({"object":"House","steps":[
+        {"op":"push_out","pick":{"side":"+y"},"args":{"distance":1}},
+        {"op":"inset","pick":{"side":"+z"},"args":{"width":0.4}},
+        {"op":"stretch","args":{"axis":"x","factor":2}},
+        {"op":"ground"}]})");
+    CHECK(r.ok && r.data.Get("steps")->array.size() == 4 && d.ed.UndoDepth() == depth + 1);
+    CHECK(meshOf("House") && meshOf("House")->TriangleCount() > 12);
+    CHECK(d.Run("undo.undo").ok);
+    CHECK(meshOf("House") && meshOf("House")->TriangleCount() == 12 && std::fabs(topOf("House") - 1.5f) < 1e-4f);
+
+    // A refused step keeps none of the steps; hostile input fails with a reason and changes nothing.
+    const std::string before = SceneSerializer::Serialize(d.ed.scene());
+    r = d.Run("model.apply", R"({"object":"House","steps":[{"op":"push_out","pick":{"side":"+y"}},{"op":"grid_array","args":{"count_x":100,"count_y":100,"count_z":100}}]})");
+    CHECK(!r.ok && r.error.code == automation::code::Failed);
+    r = d.Run("model.apply", R"({"object":"House","op":"push_out","faces":[1e300]})");
+    CHECK(!r.ok && r.error.code == automation::code::Failed);
+    r = d.Run("model.apply", R"({"object":"House","op":"no_such_thing"})");
+    CHECK(!r.ok && r.error.code == automation::code::InvalidParams);
+    r = d.Run("model.apply", R"({"object":"Nobody","op":"ground"})");
+    CHECK(!r.ok && r.error.code == automation::code::NotFound);
+    CHECK(SceneSerializer::Serialize(d.ed.scene()) == before);
+
+    // An object in Shape editing is left alone (the editor program says which one that is).
+    static GameObject* s_editing = nullptr;
+    s_editing = d.ed.scene().Find("House");
+    oked::automation::ShapeEditedObject() = []() -> GameObject* { return s_editing; };
+    r = d.Run("model.apply", R"({"object":"House","op":"ground"})");
+    CHECK(!r.ok && r.error.code == automation::code::Refused && r.error.message.find("Shape editing") != std::string::npos);
+    oked::automation::ShapeEditedObject() = nullptr;
+    s_editing = nullptr;
+
+    // The older ids, the report and the guide.
+    CHECK(d.Run("model.apply", R"({"object":"House","op":"push.out","faces":[0]})").ok);
+    CHECK(d.Run("model.apply", R"({"object":"House","op":"shape.subdiv_+_smooth"})").ok);
+    r = d.Run("model.check", R"({"object":"House"})");
+    CHECK(r.ok && r.data.Get("checks")->array.size() == 9);
+    r = d.Run("model.info", R"({"object":"House"})");
+    CHECK(r.ok && r.data.Get("faces")->number > 6 && r.data.Get("text")->string.size() > 5);
+    r = d.Run("model.guide");
+    CHECK(r.ok && r.data.Get("text")->string.find("+y is up") != std::string::npos);
+    r = d.Run("model.ops", R"({"op":"push_out"})");
+    CHECK(r.ok && r.data.Get("op")->Get("settings")->array.size() == 3);
+
+    // Guided templates. With no project the model is made but its design is not kept with it.
+    r = d.Run("model.template.list");
+    CHECK(r.ok && r.data.Get("templates")->array.size() >= 3);
+    r = d.Run("model.template.make", R"({"template":"fence","seed":7,"name":"FenceA"})");
+    CHECK(r.ok && !r.data.Get("followsTemplate")->boolean);
+    Result again = d.Run("model.template.make", R"({"template":"fence","seed":7,"name":"FenceB"})");
+    CHECK(r.ok && again.ok && r.data.Get("vertices")->number == again.data.Get("vertices")->number && r.data.Get("vertices")->number > 8);
+    r = d.Run("model.template.check", R"({"template":"fence","seed":7})");
+    CHECK(r.ok && r.data.Get("ok")->boolean);
+    r = d.Run("model.template.set", R"({"object":"FenceA","setting":"detail","value":0})");
+    CHECK(!r.ok && r.error.code == automation::code::Refused);   // it follows no template
+
+    // In a project the Model File and the design are saved, and the design can be changed and varied afterwards.
+    const std::string project = tmp.Sub("model_project");
+    fs::create_directories(project + "/Assets");
+    d.ed.setProjectDir(project);
+    r = d.Run("model.template.make", R"({"template":"fence","name":"FenceC","values":{"detail":1}})");
+    CHECK(r.ok && r.data.Get("followsTemplate")->boolean);
+    const std::string file = r.ok && r.data.Get("file") ? r.data.Get("file")->string : std::string();
+    CHECK(!file.empty() && fs::exists(file) && fs::exists(modeling::guided::SidecarPath(file)));
+    r = d.Run("model.template.check", R"({"object":"FenceC"})");
+    CHECK(r.ok && r.data.Get("ok")->boolean);
+    const std::size_t fenceVerts = meshOf("FenceC") ? meshOf("FenceC")->vertices.size() : 0;
+    depth = d.ed.UndoDepth();
+    r = d.Run("model.template.set", R"({"object":"FenceC","setting":"length","value":12})");
+    CHECK(r.ok && d.ed.UndoDepth() == depth + 1 && meshOf("FenceC") && meshOf("FenceC")->vertices.size() > fenceVerts);   // a longer fence has more posts
+    r = d.Run("model.template.set", R"({"object":"FenceC","setting":"no_such_setting","value":1})");
+    CHECK(!r.ok && r.error.code == automation::code::InvalidParams);
+    CHECK(d.Run("model.template.randomise", R"({"object":"FenceC","seed":3})").ok);
+    r = d.Run("model.save", R"({"object":"House","name":"house part"})");
+    CHECK(r.ok && fs::exists(r.data.Get("file")->string));
+    r = d.Run("model.parts");
+    CHECK(r.ok && r.data.Get("total")->number >= 2);
+    r = d.Run("model.parts", R"({"filter":"house"})");
+    CHECK(r.ok && r.data.Get("parts")->array.size() == 1);
+    d.ed.setProjectDir("");
+}
+
 void TestScreenshotLogValidate(Driver& d, const TempDir& tmp) {
     RUN_SUITE("Screenshot from the software renderer, the log ring, the Problems checks");
     CHECK(d.Run("scene.new", R"({"template":"3d","discard":true})").ok);
@@ -479,6 +607,75 @@ void TestVisualScripts(Driver& d, const TempDir& tmp) {
     CHECK(r.ok && r.data.Get("count")->number >= 1);
     r = d.Run("vs.add_node", "{\"graph\":\"" + g + "\",\"type\":\"NoSuchNode\"}");
     CHECK(!r.ok && r.error.code == automation::code::NotFound);
+
+    // vs.build (OkayBuilder, docs/design/okaybuilder.md): a setup becomes framed parts below the graph's blocks, one undo step; a
+    // setup with a problem changes nothing.
+    const std::string before = [&] { std::ifstream f(g); return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>()); }();
+    r = d.Run("vs.build", "{\"graph\":\"" + g + "\",\"setup\":\"okaybuilder 1 setup\\nuse coin okay.core/pickup.score\\nset coin points 4\\n\"}");
+    CHECK(r.ok && r.data.Get("sections") && r.data.Get("sections")->array.size() == 2 && r.data.Get("errors")->number == 0);
+    CHECK(r.ok && r.data.Get("parts")->array.size() == 2 && r.data.Get("needs")->array.size() == 2);   // Audio and Trigger
+    const std::string built = [&] { std::ifstream f(g); return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>()); }();
+    CHECK(built.find("#ob section s2 okay.core/pickup.score 1") != std::string::npos && built.find("AddSceneVar score") != std::string::npos);
+    r = d.Run("vs.build", "{\"graph\":\"" + g + "\",\"setup\":\"okaybuilder 1 setup\\nuse a okay.core/move.keys\\nuse b okay.core/move.keys\\n\"}");
+    CHECK(!r.ok && r.error.code == automation::code::Refused && r.error.message.find("already used by") != std::string::npos);
+    const std::string still = [&] { std::ifstream f(g); return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>()); }();
+    CHECK(still == built);
+    CHECK(d.Run("undo.undo").ok);
+    const std::string undone = [&] { std::ifstream f(g); return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>()); }();
+    CHECK(undone == before);
+
+    // OkayBuilder Stage 4 (design note 7.4, 11.5): with an object, the parts a setup needs go on it in the same undo step as the
+    // graph (Undo takes both back: the object is as it was); vs.build_section changes one part and keeps a hand edit, its preview
+    // changes nothing, and the change is one undo step.
+    auto readAll = [](const std::string& p) { std::ifstream f(p, std::ios::binary); return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>()); };
+    r = d.Run("object.create", R"({"kind":"empty","name":"Coin"})");
+    CHECK(r.ok);
+    const std::string coinId = r.ok ? r.data.Get("id")->string : std::string();
+    const std::string g2 = tmp.Sub("Coin.okayvs");
+    CHECK(d.Run("vs.create", "{\"graph\":\"" + g2 + "\"}").ok);
+    const std::string blank = readAll(g2);
+    const std::string coinBefore = d.ed.scene().FindByGuid(coinId) ? SceneSerializer::SerializeObject(*d.ed.scene().FindByGuid(coinId)) : std::string();
+    const std::string coinSetup = "{\"graph\":\"" + g2 + "\",\"object\":\"Coin\",\"setup\":\"okaybuilder 1 setup\\nuse coin okay.core/pickup.score\\n\"}";
+    r = d.Run("vs.build", coinSetup);
+    CHECK(r.ok && r.data.Get("added") && r.data.Get("added")->array.size() == 2);
+    GameObject* coinGo = d.ed.scene().FindByGuid(coinId);
+    CHECK(coinGo && okay::vs::builder::PartsOn(*coinGo) == (std::set<std::string>{"Audio", "Trigger"}));
+    CHECK(d.Run("undo.undo").ok);
+    coinGo = d.ed.scene().FindByGuid(coinId);
+    CHECK(coinGo && SceneSerializer::SerializeObject(*coinGo) == coinBefore && readAll(g2) == blank);
+    CHECK(d.Run("undo.redo").ok);
+    coinGo = d.ed.scene().FindByGuid(coinId);
+    CHECK(coinGo && okay::vs::builder::PartsOn(*coinGo).size() == 2 && readAll(g2) != blank);
+    {   // a hand edit: the points block gives 7
+        vs::VsEditGraph hg;
+        CHECK(hg.load(g2));
+        for (auto& n : hg.nodes) if (n.type == "AddSceneVar") n.pinDefault[0] = "7";
+        CHECK(hg.save(g2));
+    }
+    const std::string handEdited = readAll(g2);
+    r = d.Run("vs.build_section", "{\"graph\":\"" + g2 + "\",\"action\":\"list\"}");
+    CHECK(r.ok && r.data.Get("sections") && r.data.Get("sections")->array.size() == 2);
+    bool sawEdit = false;
+    if (r.ok) for (const Value& s : r.data.Get("sections")->array) for (const Value& e : s.Get("edits")->array) if (e.Get("key")->string == "add.pin.Amount") sawEdit = true;
+    CHECK(sawEdit);
+    const std::string change = "{\"graph\":\"" + g2 + "\",\"section\":\"s2\",\"answers\":{\"points\":3,\"sound\":\"no\"},\"action\":";
+    r = d.Run("vs.build_section", change + "\"preview\"}");
+    bool asked = false;
+    if (r.ok) for (const Value& row : r.data.Get("rows")->array) if (row.Get("kind")->string == "ask" && row.Get("key")->string == "add.pin.Amount") asked = true;
+    CHECK(r.ok && asked && readAll(g2) == handEdited);
+    r = d.Run("vs.build_section", change + "\"change\"}");
+    const std::string changed = readAll(g2);
+    CHECK(r.ok && changed.find("PlaySound") == std::string::npos && changed.find("set coin") == std::string::npos);
+    CHECK(changed.find("\"points=3;sound=no;who=anything\"") != std::string::npos && changed.find("default ") != std::string::npos);
+    {
+        vs::VsEditGraph cg; cg.fromText(changed);
+        int amount7 = 0;
+        for (const auto& n : cg.nodes) if (n.type == "AddSceneVar" && n.pinDefault.count(0) && n.pinDefault.at(0) == "7") ++amount7;
+        CHECK(amount7 == 1);
+    }
+    CHECK(d.Run("undo.undo").ok && readAll(g2) == handEdited);
+    r = d.Run("vs.build_section", "{\"graph\":\"" + g2 + "\",\"section\":\"s9\",\"action\":\"rebuild\"}");
+    CHECK(!r.ok && r.error.code == automation::code::Refused && readAll(g2) == handEdited);
 }
 
 void TestMcp(Driver& d, const TempDir& tmp) {
@@ -1936,6 +2133,13 @@ void TestClaudeConnect(const TempDir& tmp) {
 
 // ---- World Building through the commands, the registry, and the agent's stability ------------------------------------
 
+/// world.check finds nothing; what it found is printed when it does.
+bool CheckIsClean(Driver& d, const char* params = "{}") {
+    const Result r = d.Run("world.check", params);
+    if (r.ok && !d.D(r, "ok")->boolean) std::cout << "  left: " << json::Write(*d.D(r, "issues")).substr(0, 900) << "\n";
+    return r.ok && d.D(r, "ok")->boolean;
+}
+
 void TestWorld(Driver& d, const TempDir& tmp) {
     RUN_SUITE("World Building commands: place a level in one undo step, read it back, the ground, the check and its fix, sky and fog, the Scene view camera");
     CHECK(d.Run("scene.new", R"({"template":"empty","discard":true})").ok);
@@ -2024,9 +2228,75 @@ void TestWorld(Driver& d, const TempDir& tmp) {
         CHECK(!automation::Commands().Run(d.host, "world.scatter", J(R"({"terrain":"Land","minScale":2,"maxScale":1})")).ok);
         r = d.Run("world.objects", R"({"kind":"Foliage"})");
         CHECK(r.ok && d.D(r, "total")->number == 1);
+        CHECK(CheckIsClean(d));   // the plants and the far terrain raise no false alarm
+    }
+
+    // Stage 2: land, water, roads, buildings and streets as commands, each one undo step; a whole plan in one world.build.
+    {
+        r = d.Run("object.create", R"({"kind":"terrain","name":"Menu Land"})");
+        CHECK(r.ok && d.ed.scene().Find("Menu Land") && d.ed.scene().Find("Menu Land")->GetComponent<Terrain>());
+        r = d.Run("object.create", R"({"kind":"water"})");
+        CHECK(r.ok && d.ed.scene().Find("Calm Lake") && d.ed.scene().Find("Calm Lake")->GetComponent<Water>());
+        CHECK(d.Run("object.delete", R"({"objects":["Menu Land","Calm Lake"]})").ok);
+        int before = d.ed.UndoDepth();
+        r = d.Run("world.terrain", R"({"name":"Valley","center":[-400,0,0],"size":160,"resolution":96,"shape":"hills","height":14,"seed":2,"low":0,"high":12})");
+        CHECK(r.ok && d.D(r, "path")->string == "Valley" && std::fabs(d.D(r, "low")->number) < 0.01 && std::fabs(d.D(r, "high")->number - 12) < 0.01);
+        CHECK(d.ed.UndoDepth() == before + 1);
+        r = d.Run("world.terrain", R"({"object":"Valley","smooth":2,"low":0,"high":10})");   // reshape: keeps the shape, new range
+        CHECK(r.ok && std::fabs(d.D(r, "high")->number - 10) < 0.01);
+        CHECK(!automation::Commands().Run(d.host, "world.terrain", J(R"({"shape":"lumpy"})")).ok);
+        r = automation::Commands().Run(d.host, "world.terrain", J(R"({"size":1e39})"));
+        CHECK(!r.ok && r.error.code == std::string(automation::code::InvalidParams));
+        CHECK(!automation::Commands().Run(d.host, "world.terrain", J(R"({"object":"House 1","smooth":1})")).ok);   // not a terrain
+        r = d.Run("world.road", R"({"name":"Main Street","points":[[-470,-10],[-400,0],[-330,10]],"width":6})");
+        CHECK(r.ok && d.D(r, "worstGap")->number < 0.15 && d.D(r, "length")->number > 130);
+        CHECK(!automation::Commands().Run(d.host, "world.road", J(R"({"points":[[0,0]]})")).ok);
+        CHECK(!automation::Commands().Run(d.host, "world.road", J(R"({"points":[[0,0],["a",1]]})")).ok);
+        before = d.ed.UndoDepth();
+        r = d.Run("world.street", R"({"road":"Main Street","name":"Shop","width":8,"depth":6,"max":12,"seed":3})");
+        CHECK(r.ok && d.D(r, "built")->number >= 8 && d.ed.UndoDepth() == before + 1);
+        CHECK(CheckIsClean(d, R"({"max":5})"));
+        r = d.Run("world.building", R"({"name":"Hall","position":[-22,0,-22],"width":10,"depth":8,"floors":2,"door":"east","roof":"hip","wallColor":"#d8c8a8"})");
+        if (r.ok) std::cout << "  world.building: " << json::Write(r.data).substr(0, 400) << "\n";
+        CHECK(r.ok && d.D(r, "doorFacing")->array[0].number == 1 && d.D(r, "parts")->number > 10 && std::fabs(d.D(r, "box")->Get("min")->array[1].number) < 0.02);
+        CHECK(!automation::Commands().Run(d.host, "world.building", J(R"({"position":[0,0,0],"floors":99})")).ok);
+        r = d.Run("world.water", R"({"center":[-400,1,60],"size":40,"preset":"pond"})");
+        CHECK(r.ok && d.D(r, "path")->string == "Pond");
+        r = d.Run("world.scatter", R"({"terrain":"Valley","kind":"Tree","count":800,"seed":5,"keepOut":[{"min":[-420,-5,-40],"max":[-380,30,-20]}]})");
+        CHECK(r.ok && d.D(r, "keptOut")->number > 0 && d.D(r, "planted")->number > 50);
+        CHECK(!automation::Commands().Run(d.host, "world.scatter", J(R"({"terrain":"Valley","keepOut":[{"min":[0,0,0]}]})")).ok);
+        // A tree placed on the road is found.
+        CHECK(d.Run("world.place", R"({"items":[{"kind":"mesh:Tree","name":"Road Oak","position":[-400,0,0],"onGround":true}]})").ok);
         r = d.Run("world.check");
-        if (r.ok && !d.D(r, "ok")->boolean) std::cout << "  left: " << json::Write(*d.D(r, "issues")).substr(0, 900) << "\n";
-        CHECK(r.ok && d.D(r, "ok")->boolean);   // the plants and the far terrain raise no false alarm
+        CHECK(r.ok && d.D(r, "counts")->Get("on_road") && d.D(r, "counts")->Get("on_road")->number == 1);
+        CHECK(d.Run("object.delete", R"({"objects":["Road Oak"]})").ok);
+        r = d.Run("world.lighting");
+        CHECK(r.ok && d.D(r, "advice") && d.D(r, "picture") && d.D(r, "picture")->Get("mean")->number > 0.0);
+
+        // A whole plan in ONE call and ONE undo step; a bad step anywhere is refused before anything runs.
+        before = d.ed.UndoDepth();
+        const std::size_t objects = d.ed.scene().Objects().size();
+        r = automation::Commands().Run(d.host, "world.build", J(R"({"steps":[{"command":"world.water","params":{"center":[0,0,300]}},{"command":"world.nope"}]})"));
+        CHECK(!r.ok && r.error.message.find("Step 1") == 0 && d.ed.scene().Objects().size() == objects && d.ed.UndoDepth() == before);
+        CHECK(!automation::Commands().Run(d.host, "world.build", J(R"({"steps":[{"command":"scene.new","params":{}}]})")).ok);   // not a building command
+        CHECK(!automation::Commands().Run(d.host, "world.build", J(R"({"steps":[{"command":"world.road","params":{"width":3}}]})")).ok);   // points missing
+        const std::string liveBefore = SceneSerializer::Serialize(d.ed.scene());
+        r = d.Run("world.build", R"({"steps":[
+            {"command":"world.terrain","params":{"name":"Isle","center":[0,0,400],"size":120,"resolution":64,"shape":"islands","height":10,"seed":4}},
+            {"command":"world_water","params":{"center":[0,1.5,400],"size":160,"preset":"ocean"}},
+            {"command":"world.building","params":{"name":"Hut","position":[0,0,400],"width":5,"depth":4}},
+            {"command":"scene.environment","params":{"skySun":true}}]})");
+        CHECK(r.ok && d.D(r, "ran")->number == 4 && d.D(r, "failed")->number == 0 && d.ed.UndoDepth() == before + 1);
+        CHECK(d.ed.scene().Find("Isle") && d.ed.scene().Find("Ocean") && d.ed.scene().Find("Hut"));
+        CHECK(d.Run("undo.undo").ok && !d.ed.scene().Find("Isle") && !d.ed.scene().Find("Hut"));   // the whole plan goes in one Undo
+        {
+            // The scene before the plan reads back as the same text (the plant layers' chunks once shifted the numbers,
+            // and Redo was refused).
+            Scene back("Back");
+            CHECK(SceneSerializer::Deserialize(back, liveBefore) && SceneSerializer::Serialize(back) == liveBefore);
+        }
+        CHECK(d.Run("undo.redo").ok && d.ed.scene().Find("Hut"));
+        house = d.ed.scene().Find("House 1");   // undo and redo read the scene back: every object is a new one
     }
 
     // Sky, fog and base light: read, change as one undo step, refuse a bad value whole.
@@ -2108,7 +2378,7 @@ void TestWorld(Driver& d, const TempDir& tmp) {
     r = d.Run("registry.get", R"({"section":"commands"})");
     CHECK(r.ok && d.D(r, "names") && d.D(r, "names")->array.size() == (std::size_t)d.D(r, "count")->number && json::Write(r.data).size() < 6000);
     r = d.Run("registry.get", R"({"section":"commands","filter":"world."})");
-    CHECK(r.ok && d.D(r, "entries") && d.D(r, "count")->number == 9 && d.D(r, "entries")->array[0].Get("about"));
+    CHECK(r.ok && d.D(r, "entries") && d.D(r, "count")->number == 16 && d.D(r, "entries")->array[0].Get("about"));
     r = d.Run("registry.get", R"({"section":"components","name":"Light"})");
     bool range = false;
     if (r.ok) for (const Value& p : d.D(r, "entry")->Get("properties")->array) range |= p.Get("min") != nullptr && p.Get("max") != nullptr;
@@ -2216,6 +2486,7 @@ int main() {
         TestScriptsAndReflection(d);
         TestPhysicsAndPlay(d);
         TestAnimationModelUi(d);
+        TestModeling(d, tmp);
         TestScreenshotLogValidate(d, tmp);
         TestVisualScripts(d, tmp);
         TestMcp(d, tmp);

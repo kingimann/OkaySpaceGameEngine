@@ -1,0 +1,15 @@
+okaybuilder 1 rule
+id okay.core/score.keep
+version 1
+title "Keep a score"
+says "Remembers a score for the whole scene."
+topic "Score and health"
+order 10
+ask start Number 0 "What does the score start at?" min -1000000 max 1000000
+provides score.total
+slot score.total = var scene Number score default {v:start}
+scenario starts_at
+frames 2
+expect var {slot:score.total} == answer:start
+holds alone
+end

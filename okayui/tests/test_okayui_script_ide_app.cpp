@@ -1208,6 +1208,9 @@ int main() {
                 if (!same) std::cerr << "  golden script_ide_app_output: " << why << "\n";
                 CHECK(same);
             }
+            // UI round 21: the Run page is one area that scrolls. Its rows are taller than the page in this 560 px window (the
+            // compiler's "Found" line and Recent runs were under the bottom and could not be reached), so it can be scrolled.
+            CHECK(H <= 560 && app.RunPageScrollMax() > 0.0f);
             shot("output-error");
             // a click on the red line in the Output panel opens its place too: the panel is at the bottom, its lines under its head
             CHECK(app.OpenFile((runs / "hello.okay").u8string()));

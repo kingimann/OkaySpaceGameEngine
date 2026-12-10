@@ -75,7 +75,8 @@ int main(int argc, char** argv) {
     CHECK(summary.size() > 800 && summary.size() < 4500);
     CHECK(summary.find("1 unit = 1 metre") != std::string::npos && summary.find("mesh:Tree") != std::string::npos && summary.find("world_place") != std::string::npos);
     for (const char* tool : {"world_place", "world_objects", "world_check", "world_fix", "world_ground", "view_set", "viewport_screenshot", "registry_get",
-                             "scene_environment", "terrain_stroke", "object_kinds", "script_run", "scene_hierarchy"}) {
+                             "scene_environment", "terrain_stroke", "object_kinds", "script_run", "scene_hierarchy", "world_terrain", "world_water", "world_road",
+                             "world_street", "world_building", "world_build", "world_lighting"}) {
         if (summary.find(tool) == std::string::npos) continue;
         std::string name = tool;
         name[name.find('_')] = '.';

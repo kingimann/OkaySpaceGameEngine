@@ -343,8 +343,12 @@ function main() {
 ```
 
 Locks are a 32-bit word with three states (free, held, held with waiters); a thread that waits sleeps in the
-operating system (`futex` on Linux; an SRW lock and condition variable on Windows). There are no timed waits, no
-read-write locks and no recursive locking: locking a Mutex twice on one thread waits forever.
+operating system (`futex` on Linux; an SRW lock and condition variable on Windows). There is no recursive locking:
+locking a Mutex twice on one thread waits forever. Since 2026-12-06 `okay.sync` also has timed waits
+(`Mutex.LockFor(ms)`, `TryLock()`; check the Guard's `Held()`), `Condition` (`Wait`, `WaitFor`, `NotifyAll`,
+`NotifyOne`), `Once`, `WaitGroup` and `RwLock<T>` (many readers or one writer), and `okay.thread` has `Pool` (fixed
+worker threads with `pool.Gather` and `pool.Each`, the same lambda rules as `thread.Gather` and `thread.Each`). See
+[Standard Library Reference](Standard-Library-Reference#okaysync).
 
 ## Channel
 
@@ -392,6 +396,100 @@ print(c.Join())
 
 ```output
 692
+```
+
+**Without waiting, or waiting a limited time** (design note 118, **Implemented** on all three targets; on linux-arm64 in
+the project's simulator, on windows-x64 through the stand-ins):
+
+- `TrySend(value)` sends only if there is room now; `SendFor(value, ms)` waits at most `ms` milliseconds for room. Both
+  give `false` when they did not send (full, or closed), and the value is cleaned up then, as `Send` does after
+  `Close`: keep a copy if it must be sent again.
+- `TryReceive(ref out)` takes an item only if one is there now; `ReceiveFor(ref out, ms)` waits at most `ms`
+  milliseconds. Both give `false` when nothing came (`Closed()` tells an empty open channel from a closed one).
+- `Length()` is how many items wait now (others change it at once: for reports, not decisions).
+
+```okayscript run
+import okay.sync
+
+sync.Channel<long> c = sync.Channel<long>(1)
+print($"{c.TrySend(1)} {c.TrySend(2)} {c.SendFor(3, 10)}")
+long v = 0
+print($"{c.TryReceive(ref v)} {v} {c.ReceiveFor(ref v, 10)} {c.Closed()}")
+c.Close()
+print($"{c.ReceiveFor(ref v, 60000)} {c.Closed()}")
+```
+
+```output
+true false false
+true 1 false false
+false true
+```
+
+**Waiting on several channels at once: `sync.Select`** (design note 120, **Implemented** on all three targets; on
+linux-arm64 in the project's simulator, on windows-x64 through the stand-ins). A select receives from whichever channel
+has an item first. Each case is a call, `sel.Receive(channel, ref out)`, inside a `while (sel.Next())` loop:
+
+- Each round tries the cases in the order they are written; the first channel that has an item moves it into its `out`
+  and ends the select. A case's `Receive` gives `true` for that one case (write the cases as `if` / `else if`).
+- When no case had an item, `Next()` sleeps until any channel gets an item or is closed, then the loop tries the cases
+  again. Cases are not taken in turn: when several channels have items, the first written wins.
+- `sync.Select()` waits as long as it takes; `sync.Select(ms)` waits at most `ms` milliseconds; `sync.Select(0)` only
+  looks once (the "default" branch: no channel had an item).
+- After the loop: `Which()` is the case that received (0 for the first written) or -1; `TimedOut()` says the time ran
+  out (or, with 0, that nothing was there); `AllClosed()` says every case's channel was closed and empty.
+- Channels of different item types can be cases of one select. A `Send` pays one extra load while no select waits.
+
+It is a library type, not new syntax: a case is an ordinary method call on an ordinary `Channel<T>`, so no grammar was
+needed and the thread checker treats it as it treats `TryReceive`.
+
+```okayscript run
+import okay.thread
+import okay.sync
+
+function Numbers(own sync.Shared<sync.Channel<long>> ch) {
+    for (long i = 1; i <= 100; i++) {
+        ch.Get().Send(i)
+    }
+    ch.Get().Close()
+}
+
+var nums = sync.Shared<sync.Channel<long>>(sync.Channel<long>(4))
+sync.Channel<string> words = sync.Channel<string>(4)
+words.Send(string("hi"))
+words.Close()
+var p = spawn Numbers(nums.Clone())
+long sum = 0
+long n = 0
+string w = string("")
+while (true) {
+    sync.Select sel = sync.Select(60000)
+    while (sel.Next()) {
+        if (sel.Receive(nums.Get(), ref n)) {
+            sum += n
+        } else if (sel.Receive(words, ref w)) {
+            print($"word: {w.AsStr()}")
+        }
+    }
+    if (sel.AllClosed() || sel.TimedOut()) {
+        break
+    }
+}
+p.Join()
+print(sum)
+
+sync.Select look = sync.Select(0)
+while (look.Next()) {
+    if (look.Receive(words, ref w)) {
+        print("not reached")
+    }
+}
+print($"{look.Which()} {look.TimedOut()} {look.AllClosed()}")
+```
+
+```output
+word: hi
+5050
+-1 false true
 ```
 
 ## Shared
@@ -1259,13 +1357,16 @@ engine test `test_scripting_examples` plays the shipped scene.)
 - `async` tasks reusing the `Scope` shape (owner default 11 of the expressiveness plan); async methods; `await` inside
   a larger expression in compiled code; I/O completion ports and io_uring (async files and programs use a blocking
   pool), timeouts and UDP for the async socket calls.
-- Starting a structured task costs a new OS thread each time (a stack from `mmap`); a pool of reusable threads is not
-  done.
-- `sync.Once`, `sync.WaitGroup`, read-write locks, timed waits, thread pools (a jobs system).
+- Starting a structured task costs a new OS thread each time (a stack from `mmap`); `thread.Pool` reuses its workers,
+  but `Scope` does not use a pool.
+- A `Mutex` or `RwLock` passed to a function as a plain parameter is copied (the function locks its own copy): use a
+  module variable, a `Shared`, or the lock from a lambda of `Gather`, `Each`, `Scope` or a Pool.
 - Thread-local variables that need cleanup.
 - In objects: stopping okay.async's threads (they run until the process ends); a shared library loaded with `dlopen`
   that uses `threadlocal` relies on the C library's spare static TLS room (initial-exec model, design note 96); real
   ARM64 and Windows runs of the object tests.
+- `sync.Select` sending cases (a case that sends when there is room) and taking ready cases in turn (today the first
+  written wins).
 - A message when a thread runs off its stack.
 - A heap lock that sleeps (it spins; with more threads than cores a waiting thread waits out the holder's time slice).
 - A Guard and a Mutex in a struct field: the checker ties a Guard to the variable its Mutex is in, so replacing another

@@ -290,7 +290,7 @@ void VisualScriptApp::Impl::drawMenu(float X, float Y, float W, float h) {
             if (UI::MenuItem(title, keys, false, enabled) && !vsed::VsRunCommand(s, id, root())) note(std::string(title) + ": nothing to do here", 1);
         };
         if (UI::BeginMenuBar()) {
-            if (UI::BeginMenu("File")) {
+            if (UI::BeginMenu("File")) { menuOpenNow = true;
                 if (UI::MenuItem("New Graph", "Ctrl+N")) vsed::NewGraph(true);
                 if (UI::MenuItem("New Empty Graph")) vsed::NewGraph(false);
                 if (UI::MenuItem("Open...", "Ctrl+O")) { openBox = true; openFocus = true; openBuf[0] = 0; openFiles = folder.empty() ? std::vector<std::string>() : vsed::VsProjectGraphFiles(folder, 2000); }
@@ -337,7 +337,7 @@ void VisualScriptApp::Impl::drawMenu(float X, float Y, float W, float h) {
                 if (cfg.quitItem) { UI::MenuSeparator(); if (UI::MenuItem("Quit", "Ctrl+Q")) requestQuit(); }
                 UI::EndMenu();
             }
-            if (UI::BeginMenu("Edit")) {
+            if (UI::BeginMenu("Edit")) { menuOpenNow = true;
                 if (UI::MenuItem("Undo", "Ctrl+Z", false, !s.undo.empty())) vsed::VsUndo(s);
                 if (UI::MenuItem("Redo", "Ctrl+Y", false, !s.redo.empty())) vsed::VsRedo(s);
                 UI::MenuSeparator();
@@ -365,7 +365,7 @@ void VisualScriptApp::Impl::drawMenu(float X, float Y, float W, float h) {
                 if (UI::MenuItem("Snap to Grid", nullptr, settings.snapGrid)) { settings.snapGrid = !settings.snapGrid; saveSettings(); }
                 UI::EndMenu();
             }
-            if (UI::BeginMenu("Graph")) {
+            if (UI::BeginMenu("Graph")) { menuOpenNow = true;
                 if (UI::MenuItem("Add Block...", "Space")) {
                     const float cx = (canvas.x0 + canvas.x1) * 0.5f, cy = (canvas.y0 + canvas.y1) * 0.5f;
                     const UI::Vec2 w = toWorld(cx - 100.0f, cy - 40.0f);
@@ -407,7 +407,7 @@ void VisualScriptApp::Impl::drawMenu(float X, float Y, float W, float h) {
                 cmd("Fix Every Problem", "vs.fixAll", nullptr, !s.issues.empty());
                 UI::EndMenu();
             }
-            if (UI::BeginMenu("Debug")) {
+            if (UI::BeginMenu("Debug")) { menuOpenNow = true;
                 if (UI::MenuItem("Toggle Breakpoint", "F9", false, any)) {
                     vsed::VsDebugView& dv = vsed::DebugView();
                     (void)dv;
@@ -425,7 +425,7 @@ void VisualScriptApp::Impl::drawMenu(float X, float Y, float W, float h) {
                 if (cfg.stopPlay && UI::MenuItem("Stop Play", nullptr, false, stopped)) cfg.stopPlay();
                 UI::EndMenu();
             }
-            if (UI::BeginMenu("View")) {
+            if (UI::BeginMenu("View")) { menuOpenNow = true;
                 bool changed = false;
                 if (UI::MenuItem("Details", nullptr, settings.showDetails)) { settings.showDetails = !settings.showDetails; changed = true; }
                 if (UI::MenuItem("Minimap", nullptr, settings.showMinimap)) { settings.showMinimap = !settings.showMinimap; changed = true; }
@@ -476,14 +476,22 @@ void VisualScriptApp::Impl::drawTabs(float X, float Y, float W, float h, bool mo
         vsed::State();   // there is always one tab
         std::vector<std::string> labels;
         for (const auto& t : ses.tabs) labels.push_back((t->g.dirty ? "* " : "") + vsed::VsTabTitle(*t));
-        const okayuiapp::TabStripResult r = okayuiapp::DrawTabStrip(X, Y, W, h, labels, ses.active, modal, Fit, 60.0f);
+        std::vector<std::string> tips;   // under the pointer: the graph file's whole path (a title cut short, two files of one name)
+        for (const auto& t : ses.tabs) tips.push_back(t->g.path);
+        static int s_firstShown = 0;     // where the run of drawn tabs starts when they do not all fit (one tab list: vsed::Session)
+        const float plusW = px(26.0f);   // the "+" after the tabs
+        okayuiapp::TabStripMore more;
+        more.tips = &tips; more.firstShown = &s_firstShown; more.scale = uiScale;
+        const okayuiapp::TabStripResult r = okayuiapp::DrawTabStrip(X, Y, W, h, labels, ses.active, modal, Fit, plusW + px(4.0f), more);
         if (r.clicked >= 0) ses.active = r.clicked;
         if (r.menu >= 0) { tabMenu = r.menu; const UI::Vec2 mp = UI::GetMousePos(); popX = mp.x; popY = mp.y; }
         const UI::Vec2 m = UI::GetMousePos();
         const float lh = UI::GetTextLineHeight(), x = r.endX;
         // "+": a new graph
-        const bool overPlus = m.x >= x && m.x < x + 26 && m.y >= Y && m.y < Y + h;
-        dl->AddText(UI::Vec2(x + 8, Y + (h - lh) * 0.5f + 1), overPlus ? kText : kDim, "+");
+        const bool overPlus = m.x >= x && m.x < x + plusW && m.y >= Y && m.y < Y + h;
+        if (overPlus) dl->AddRectFilled(UI::Vec2(x, Y + 3), UI::Vec2(x + plusW, Y + h), kHover, 4.0f);   // it is a button: show it
+        dl->AddText(UI::Vec2(x + px(8.0f), Y + (h - lh) * 0.5f + 1), overPlus ? kText : kDim, "+");
+        if (overPlus && !modal) UI::SetTooltip("New graph (Ctrl+N)");
         if (overPlus && !modal && UI::IsMouseClicked(0)) vsed::NewGraph(true);
         if (r.close >= 0) requestClose(r.close);
     }
@@ -509,7 +517,8 @@ void VisualScriptApp::Impl::drawDetails(float X, float Y, float W, float H, bool
             const vsed::VsDef* d = n ? vsed::VsDefFor(g, *n) : nullptr;
             if (!n || !d) {
                 UI::TextUnformatted("Graph");
-                UI::TextDisabled((std::to_string(g.nodes.size()) + " blocks, " + std::to_string(g.execLinks.size() + g.dataLinks.size()) + " wires").c_str());
+                UI::TextDisabled((okayscriptide::CountOf((int)g.nodes.size(), "block", "blocks") + ", " +
+                                  okayscriptide::CountOf((int)(g.execLinks.size() + g.dataLinks.size()), "wire", "wires")).c_str());
                 drawSavedValues(W - 40, modal);   // the saved values with their types, scopes and start values; bundles
                 UI::Spacing(6);
                 UI::TextDisabled("Select a block to see what it does and set its values. Right-click the canvas, or press Space, to add one.");
@@ -607,8 +616,12 @@ void VisualScriptApp::Impl::drawPanel(float X, float Y, float W, float H, bool m
             if (!modal && UI::IsMouseClicked(0) && m.x >= x && m.x < x + tw && m.y >= Y && m.y < Y + th) { settings.panel = i; saveSettings(); }
             x += tw + 4;
         }
-        const bool overX = m.x >= X + W - 24 && m.x < X + W - 6 && m.y >= Y && m.y < Y + th;
-        dl->AddText(UI::Vec2(X + W - 20, Y + 6), overX ? kText : kDim, "x");
+        // the close mark: a square as tall as the tab row, with a tooltip (UI round 23, VS-17; it was an 18 px zone at every scale)
+        const float xz = th, xw = UI::CalcTextWidth("x");
+        const bool overX = m.x >= X + W - px(6.0f) - xz && m.x < X + W - px(6.0f) && m.y >= Y && m.y < Y + th;
+        if (overX) dl->AddRectFilled(UI::Vec2(X + W - px(6.0f) - xz, Y + 2), UI::Vec2(X + W - px(6.0f), Y + th), kHover, 4.0f);
+        dl->AddText(UI::Vec2(X + W - px(6.0f) - (xz + xw) * 0.5f, Y + (th - UI::GetTextLineHeight()) * 0.5f), overX ? kText : kDim, "x");
+        if (overX) UI::SetTooltip("Close this panel (View > Panel opens it again)");
         if (!modal && overX && UI::IsMouseClicked(0)) { settings.panel = 0; saveSettings(); }
         UI::SetCursorScreenPos(UI::Vec2(X + 10, Y + th + 6));
         if (UI::BeginChild((cfg.idPrefix + "_panellist").c_str(), W - 20, std::max(20.0f, H - th - 12), false)) {
@@ -618,11 +631,16 @@ void VisualScriptApp::Impl::drawPanel(float X, float Y, float W, float H, bool m
                     const okay::vs::VsIssue& is = s.issues[i];
                     const std::string row = std::string(is.severity == 0 ? "Error: " : "Warning: ") + vsed::VsPlainIssue(is.message);
                     const bool canFix = vsed::VsFixAvailable(g, is.message, is.node, is.pin, is.pinDir);
-                    if (UI::Selectable((Fit(row, W - (canFix ? 150.0f : 50.0f)) + "##vsapp_issue" + std::to_string(i)).c_str(), false) && !modal && is.node >= 0) {
+                    // UI round 23 (VS-17): Fix it sits at the row's right by its measured width, the sentence is cut before it and
+                    // shows whole in a tooltip (it was cut 150 px short of the panel's edge with Fix it at a fixed 130 px from it)
+                    const float listW = W - 20.0f, fixW = UI::CalcTextWidth(vsed::VsPlainFixIt()) + 12.0f;
+                    const std::string shown = Fit(row, listW - (canFix ? fixW + px(16.0f) : px(12.0f)));
+                    if (UI::Selectable((shown + "##vsapp_issue" + std::to_string(i)).c_str(), false) && !modal && is.node >= 0) {
                         s.sel = {is.node}; s.selected = is.node; s.focusNode = is.node;
                     }
+                    if (shown != row && UI::IsItemHovered()) UI::SetTooltip("%s", row.c_str());
                     if (canFix) {
-                        UI::SameLine(W - 130.0f);
+                        UI::SameLine(std::max(0.0f, listW - fixW - px(4.0f)));
                         if (UI::SmallButton((std::string(vsed::VsPlainFixIt()) + "##vsapp_fixit" + std::to_string(i)).c_str()) && !modal) {
                             vsed::VsFixIssue(g, is.message, is.node, is.pin, is.pinDir);
                             break;   // the list is made again next frame
@@ -635,14 +653,15 @@ void VisualScriptApp::Impl::drawPanel(float X, float Y, float W, float H, bool m
                 if (nav.text[0] && !navBuf[0]) std::snprintf(navBuf, sizeof navBuf, "%s", nav.text);
                 UI::InputTextWithHint("##vsapp_navq", "a block type, variable, event or function", navBuf, (int)sizeof navBuf);
                 const char* kinds[] = {"Block type", "Variable", "Event", "Function"};
-                for (int k = 0; k < 4; ++k) {
-                    UI::SameLine();
+                const float listRight = X + W - 10.0f, gap = px(8.0f);
+                for (int k = 0; k < 4; ++k) {   // the buttons wrap to the next line when the panel is narrow (UI round 23, VS-17)
+                    if (okaypanels::FitsOnLine(UI::GetItemRectMax().x, gap, UI::CalcTextWidth(kinds[k]) + 24.0f, listRight)) UI::SameLine(0.0f, gap);
                     if (UI::Button((std::string(kinds[k]) + "##vsapp_navk").c_str()) && !modal && navBuf[0]) {
                         vsed::VsRefQuery q; q.kind = (vsed::VsFindWhat)k; q.name = navBuf;
                         vsed::VsNavigatorSearch(q, root());
                     }
                 }
-                if (!nav.searched.empty()) UI::TextDisabled((std::to_string(nav.hits.size()) + " places use " + nav.searched).c_str());
+                if (!nav.searched.empty()) UI::TextDisabled(((nav.hits.size() == 1 ? std::string("1 place uses ") : std::to_string(nav.hits.size()) + " places use ") + nav.searched).c_str());
                 for (std::size_t i = 0; i < nav.hits.size() && i < 400; ++i) {
                     const vsed::VsRefHit& h = nav.hits[i];
                     const std::string row = FileName(h.path) + ": " + h.type + (h.arg.empty() ? std::string() : " " + h.arg) + " (" + h.role + ")";
@@ -683,7 +702,7 @@ void VisualScriptApp::Impl::drawPanel(float X, float Y, float W, float H, bool m
                 if (!v.open || v.path != g.path) UI::TextDisabled("File > Compare with Saved File shows what changed since the graph was last saved.");
                 else {
                     const std::vector<std::string> rows = compareRows();
-                    UI::TextDisabled(("Against " + v.label + ": " + (rows.empty() ? std::string("no changes") : std::to_string(rows.size()) + " changes")).c_str());
+                    UI::TextDisabled(("Against " + v.label + ": " + (rows.empty() ? std::string("no changes") : okayscriptide::CountOf((int)rows.size(), "change", "changes"))).c_str());
                     for (const std::string& r : rows) UI::TextUnformatted(r.c_str());
                 }
             }
@@ -695,29 +714,70 @@ void VisualScriptApp::Impl::drawPanel(float X, float Y, float W, float H, bool m
 
 // ---- the debugger's bar while the game is paused -----------------------------------------------------------------------------
 
+// UI round 23 (audit item VS-08): the buttons by their measured widths, on the right of the line; the key names leave the labels
+// first, then the buttons wrap under the line and the bar grows (FitPausedBar). The line is cut with its whole text in a tooltip.
+// Before, the buttons started at 47% of the bar and ran off its right edge in a narrow window.
+namespace {
+struct PausedButton { const char* label; const char* brief; const char* tip; };
+std::vector<PausedButton> PausedButtons(bool openIts, bool stopPlay) {
+    std::vector<PausedButton> b;
+    if (openIts) b.push_back({"Open Its Graph", "Open Its Graph", "Open the graph the game stopped in"});
+    b.push_back({"Continue (F5)", "Continue", "Run on to the next breakpoint (F5)"});
+    b.push_back({"Step (F10)", "Step", "Run this step and stop at the next one (F10)"});
+    b.push_back({"Step Into (F11)", "Step Into", "Go into a function call (F11)"});
+    b.push_back({"Step Out", "Step Out", "Run to the end of this function (Shift+F11)"});
+    if (stopPlay) b.push_back({"Stop Play", "Stop Play", "Stop the game"});
+    return b;
+}
+}  // namespace
+
+PausedBarFit VisualScriptApp::Impl::pausedBarFit(float W) const {
+    const vsed::VsDebugView& dv = vsed::DebugView();
+    std::vector<float> longW, shortW;
+    for (const PausedButton& b : PausedButtons(dv.key != vsed::State().g.path, (bool)cfg.stopPlay)) {
+        longW.push_back(SmallButtonWidth(b.label));
+        shortW.push_back(SmallButtonWidth(b.brief));
+    }
+    return FitPausedBar(longW, shortW, px(6.0f), W, px(10.0f), px(160.0f));
+}
+
 void VisualScriptApp::Impl::drawDebugBar(float X, float Y, float W, float h) {
     vsed::VsDebugView& dv = vsed::DebugView();
     UI::BareNextWindow();
     if (UI::Begin((cfg.idPrefix + "_debug").c_str(), X, Y, W, h)) {
         const auto& dl = UI::GetWindowDrawList();
         dl->AddRectFilled(UI::Vec2(X, Y), UI::Vec2(X + W, Y + h), Rgb(77, 61, 20));
+        const PausedBarFit fit = pausedBarFit(W);
+        const float rowH = h / (float)std::max(1, fit.rows);
         const vsed::VsDef* sd = vsed::FindDef(dv.nodeType);
         const std::string where = "Paused at " + std::string(sd ? sd->title : dv.nodeType.c_str()) + " (#" + std::to_string(dv.node) +
                                   ") on '" + dv.object + "', " + (dv.event.empty() ? std::string("?") : dv.event);
-        dl->AddText(UI::Vec2(X + 10, Y + (h - UI::GetTextLineHeight()) * 0.5f), Rgb(255, 210, 76), Fit(where, W * 0.45f).c_str());
-        UI::SetCursorScreenPos(UI::Vec2(X + W * 0.47f, Y + 3));
+        const std::string shown = Fit(where, fit.textRoom);
+        const UI::Vec2 tp(X + px(10.0f), Y + (rowH - UI::GetTextLineHeight()) * 0.5f);
+        dl->AddText(tp, Rgb(255, 210, 76), shown.c_str());
+        if (shown != where && UI::IsMouseHoveringRect(tp, UI::Vec2(tp.x + fit.textRoom, tp.y + UI::GetTextLineHeight()))) UI::SetTooltip("%s", where.c_str());
         using S = okay::vs::VsDebugger::Step;
         auto go = [&](S step) { okay::vs::VsDebugger::Get().RequestStep(step); dv.resume = true; };
-        if (dv.key != st().g.path && UI::SmallButton("Open Its Graph")) { vsed::OpenFile(dv.key); dv.focusPending = true; }
-        UI::SameLine();
-        if (UI::SmallButton("Continue (F5)")) go(S::None);
-        UI::SameLine();
-        if (UI::SmallButton("Step (F10)")) go(S::Over);
-        UI::SameLine();
-        if (UI::SmallButton("Step Into (F11)")) go(S::Into);
-        UI::SameLine();
-        if (UI::SmallButton("Step Out")) go(S::Out);
-        if (cfg.stopPlay) { UI::SameLine(); if (UI::SmallButton("Stop Play")) cfg.stopPlay(); }
+        const std::vector<PausedButton> buttons = PausedButtons(dv.key != st().g.path, (bool)cfg.stopPlay);
+        const float bh = UI::GetTextLineHeight() + 6.0f;
+        debugButtons.clear();
+        for (std::size_t i = 0; i < buttons.size() && i < fit.x.size(); ++i) {
+            const PausedButton& b = buttons[i];
+            const float bx = X + fit.x[i], by = Y + rowH * (float)fit.row[i] + (rowH - bh) * 0.5f;
+            UI::SetCursorScreenPos(UI::Vec2(bx, by));
+            const std::string label = std::string(fit.shortLabels ? b.brief : b.label) + "##vsapp_dbg" + std::to_string(i);
+            const bool hit = UI::SmallButton(label.c_str());
+            debugButtons.push_back(Rect{bx, by, bx + SmallButtonWidth(fit.shortLabels ? b.brief : b.label), by + bh});
+            if (UI::IsItemHovered()) UI::SetTooltip("%s", b.tip);
+            if (!hit) continue;
+            const std::string what = b.label;
+            if (what == "Open Its Graph") { vsed::OpenFile(dv.key); dv.focusPending = true; }
+            else if (what == "Continue (F5)") go(S::None);
+            else if (what == "Step (F10)") go(S::Over);
+            else if (what == "Step Into (F11)") go(S::Into);
+            else if (what == "Step Out") go(S::Out);
+            else if (what == "Stop Play" && cfg.stopPlay) cfg.stopPlay();
+        }
     }
     UI::End();
 }
@@ -732,8 +792,11 @@ void VisualScriptApp::Impl::drawStatus(float X, float Y, float W, float h) {
         const vsed::VsEditState& s = st();
         int errors = 0, warnings = 0;
         for (const auto& is : s.issues) (is.severity == 0 ? errors : warnings)++;
-        char right[160];
-        std::snprintf(right, sizeof right, "%d blocks   %d errors, %d warnings   %d%%", (int)s.g.nodes.size(), errors, warnings, (int)(s.zoom * 100.0f + 0.5f));
+        // UI round 23 (VS-18): a count of one in the singular ("1 block", "1 warning"), with the Script Editor's CountOf
+        using okayscriptide::CountOf;
+        const std::string rightText = CountOf((int)s.g.nodes.size(), "block", "blocks") + "   " + CountOf(errors, "error", "errors") + ", " +
+                                      CountOf(warnings, "warning", "warnings") + "   Zoom " + std::to_string((int)(s.zoom * 100.0f + 0.5f)) + "%";
+        const char* right = rightText.c_str();
         const float rw = UI::CalcTextWidth(right);
         const float ty = Y + (h - UI::GetTextLineHeight()) * 0.5f;
         dl->AddText(UI::Vec2(X + W - rw - 10, ty), errors ? kError : kDim, right);
@@ -897,7 +960,7 @@ void VisualScriptApp::Impl::shortcuts(bool modal) {
     if ((ctrl && key(UI::KeyId_Y)) || (ctrl && shift && key(UI::KeyId_Z))) { vsed::VsRedo(s); return; }
     if (ctrl && key(UI::KeyId_A)) { s.sel.clear(); for (const auto& n : s.g.nodes) s.sel.insert(n.id); return; }
     const bool any = !s.sel.empty();
-    if (ctrl && key(UI::KeyId_C) && any) { UI::SetClipboardText(vsed::VsSelectionText(s.g, s.sel).c_str()); note("Copied " + std::to_string(s.sel.size()) + " blocks"); return; }
+    if (ctrl && key(UI::KeyId_C) && any) { UI::SetClipboardText(vsed::VsSelectionText(s.g, s.sel).c_str()); note("Copied " + okayscriptide::CountOf((int)s.sel.size(), "block", "blocks")); return; }
     if (ctrl && key(UI::KeyId_X) && any) { UI::SetClipboardText(vsed::VsSelectionText(s.g, s.sel).c_str()); vsed::VsDeleteBlocks(s.g, s.sel, true); s.sel.clear(); s.selected = -1; return; }
     if (ctrl && key(UI::KeyId_V)) {
         const UI::Vec2 m = UI::GetMousePos();
@@ -983,8 +1046,20 @@ void VisualScriptApp::Impl::followCustomNodes(bool rescan) {
 
 void VisualScriptApp::Impl::frame(float X, float Y, float W, float H) {
     struct InFrame { bool& b; explicit InFrame(bool& x) : b(x) { b = true; } ~InFrame() { b = false; } } inFrameScope(inFrame);
+    app = Rect{X, Y, X + W, Y + H};
+    lastMenu = Rect{};      // what a test reads back of this frame: set again when drawn
+    pickRows.clear();
     pumpWork(cfg.workBudgetMs);   // the loading bars' work: a slice of it every frame
     const bool modal = modalOpen();
+    // UI round 23 (VS-19): the canvas has the keys from the start, and takes them back when a graph is opened or made, a dialog
+    // closes or a menu command ran, while no text field has the keyboard. Before, Space and Delete did nothing until the canvas was
+    // clicked once.
+    if (!UI::WantsTextInput() && keyWait.empty()) {
+        if (st().tabId != focusTab || (wasModal && !modal) || menuClosed) canvasFocused = true;
+    }
+    focusTab = st().tabId;
+    wasModal = modal;
+    menuClosed = false;
     shortcuts(modal);
     followCustomNodes(false);
     vsed::VsEditState& s = st();   // only until the panels are drawn: they can close this tab (see VsTrackUndo below)
@@ -1002,29 +1077,24 @@ void VisualScriptApp::Impl::frame(float X, float Y, float W, float H) {
     // the Script Editor's, ScriptIdeRows.hpp FitFixedRows): in the editor at 150% the menu bar is 48 px, so the 26 px menu row cut its
     // words in half. The other sizes are written for 100% and follow the host's UI scale (px); at 1 every number is the old one.
     const okayscriptide::FixedRows fixedRows = okayscriptide::FitFixedRows(UI::GetTextLineHeight(), UI::GetFrameHeight());
-    const float workH = px(28.0f) * (float)work().size();
+    const float workH = workRowH() * (float)work().size();
+    // the paused bar: one row, or more when its buttons wrap in a narrow window (UI round 23, VS-08)
+    const float dbgRow = std::max(px(30.0f), std::ceil(UI::GetFrameHeight() + px(6.0f)));
     const float menuH = fixedRows.menu, tabH = fixedRows.tabs, stH = fixedRows.status, statusH = stH + workH,
-                dbgH = dv.stopped ? std::max(px(30.0f), std::ceil(UI::GetFrameHeight() + px(6.0f))) : 0.0f;
+                dbgH = dv.stopped ? dbgRow * (float)pausedBarFit(W).rows : 0.0f;
     // The Details / Blocks pane: roomy by default (the owner: "its to cramped and clamped"), and as wide as its left edge was dragged
-    // (kept in the settings), never so wide that the canvas has less than half the window.
-    // `p` is px at the UI scale, or the 100% size (UI round 16: Frame All's floor needs the canvas's width with the panes at 100%; a
-    // dragged pane keeps its width)
-    auto paneWidths = [&](auto p, float& detailsOut, float& outlineOut) {
-        const float sideDefault = std::min(p(440.0f), std::max(p(320.0f), W * 0.32f));
-        const float sideWant = settings.sideWidth > 0 ? (float)settings.sideWidth : sideDefault;
-        detailsOut = settings.showDetails || palOpen ? std::clamp(sideWant, std::min(p(260.0f), W * 0.4f), std::max(p(260.0f), W * 0.5f)) : 0.0f;   // the Blocks tab shows the pane
-        outlineOut = settings.showOutline ? std::min(p(260.0f), std::max(p(170.0f), W * 0.2f)) : 0.0f;
-    };
-    float detailsW = 0.0f, outlineW = 0.0f, details100 = 0.0f, outline100 = 0.0f;
-    paneWidths([&](float v) { return px(v); }, detailsW, outlineW);
-    paneWidths([](float v) { return v; }, details100, outline100);
-    canvasMore100 = std::max(0.0f, (detailsW + outlineW) - (details100 + outline100));
+    // (kept in the settings). UI round 23 (VS-06): the canvas keeps at least 240 px times the scale (LayVsPanes). The 100% widths too
+    // (UI round 16: Frame All's floor needs the canvas's width with the panes at 100%; a dragged pane keeps its width).
+    const VsPaneWidths panes = LayVsPanes(W, uiScale, settings.showDetails, settings.showOutline, palOpen, (float)settings.sideWidth);
+    const VsPaneWidths panes100 = LayVsPanes(W, 1.0f, settings.showDetails, settings.showOutline, palOpen, (float)settings.sideWidth);
+    const float detailsW = panes.side, outlineW = panes.outline;
+    canvasMore100 = std::max(0.0f, (panes.side + panes.outline) - (panes100.side + panes100.outline));
     const float panelH = settings.panel == 0 ? 0.0f : std::min(px(260.0f), std::max(px(130.0f), H * 0.3f));
     const float bodyY = Y + menuH + tabH + dbgH, bodyH = std::max(40.0f, H - menuH - tabH - dbgH - statusH);
     drawMenu(X, Y, W, menuH);
     drawTabs(X, Y + menuH, W, tabH, modal);
     if (dbgH > 0) drawDebugBar(X, Y + menuH + tabH, W, dbgH);
-    const float cw = std::max(60.0f, W - detailsW - outlineW);
+    const float cw = std::max(1.0f, panes.canvas);
     if (outlineW > 0) drawOutline(X, bodyY, outlineW, bodyH - panelH, modal);
     drawCanvas(X + outlineW, bodyY, cw, std::max(30.0f, bodyH - panelH), modal);
     if (detailsW > 0) drawSidePane(X + outlineW + cw, bodyY, detailsW, bodyH - panelH, modal);
@@ -1046,6 +1116,9 @@ void VisualScriptApp::Impl::frame(float X, float Y, float W, float H) {
     // with (its x, a middle click, Don't Save), and `s` then points at freed memory (crash 9189c5556c2cf192, v2.904.0.781).
     vsed::VsTrackUndo(st(), !UI::IsMouseDown(0) && !UI::IsAnyItemActive());
     wantsKeys = canvasFocused || UI::WantsTextInput() || modalOpen() || !keyWait.empty();
+    menuClosed = menuOpenLast && !menuOpenNow;
+    menuOpenLast = menuOpenNow;
+    menuOpenNow = false;
 }
 
 // ---- VisualScriptApp ------------------------------------------------------------------------------------------------------------
@@ -1100,6 +1173,22 @@ void VisualScriptApp::OpenPalette(float worldX, float worldY) {
     m->openPalette(p.x, p.y, worldX, worldY);
 }
 bool VisualScriptApp::PaletteOpen() const { return m->palOpen; }
+int VisualScriptApp::PaletteFirstShown() const { return m->palFirst; }
+bool VisualScriptApp::MenuOnScreen(float& x0, float& y0, float& x1, float& y1, bool& scrolls) const {
+    const Impl::Rect& r = m->lastMenu;
+    if (r.x1 <= r.x0) return false;
+    x0 = r.x0; y0 = r.y0; x1 = r.x1; y1 = r.y1; scrolls = m->lastMenuScrolls;
+    return true;
+}
+std::vector<std::string> VisualScriptApp::PickerRows() const { return m->pickRows; }
+std::string VisualScriptApp::PickerQuery() const { return m->pickQ; }
+bool VisualScriptApp::PausedButtonOnScreen(int i, float& x0, float& y0, float& x1, float& y1) const {
+    if (i < 0 || i >= (int)m->debugButtons.size() || !vsed::DebugView().stopped) return false;
+    const Impl::Rect& r = m->debugButtons[(std::size_t)i];
+    x0 = r.x0; y0 = r.y0; x1 = r.x1; y1 = r.y1;
+    return true;
+}
+int VisualScriptApp::PaletteHighlight() const { return m->palSel; }
 int VisualScriptApp::SideTab() const { return m->palOpen ? 1 : 0; }
 void VisualScriptApp::ShowSideTab(int tab) {
     if (tab == 1 && !m->palOpen) m->openPalette(0, 0, 0, 0), m->palPlaced = false;

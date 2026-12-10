@@ -2586,10 +2586,10 @@ GetExitCodeProcess.
   programs there (the stand-ins and the simulator are models; the stand-ins could share a wrong idea of a Windows
   function with the layer). Windows: console code pages, paths over 260 characters (no `\\?\` prefix), handles that are
   not inheritable in the caller's console.
-- Not done: environment changes (SetEnv) and a child environment of one's own; a working folder for Run; Run without
-  waiting (a process handle), standard input to a child, timeouts; reading a file part by part at an offset (seek);
-  file times other than the last write, permissions, symbolic links (Stat follows them; ListDir lists them as names);
-  `okay.io` buffered readers and writers; a monotonic clock that counts sleep on Linux (CLOCK_BOOTTIME).
+- Not done: Run without waiting (a process handle), standard input to a child, timeouts; file times other than the
+  last write, permissions, symbolic links (Stat follows them; ListDir lists them as names); a monotonic clock that
+  counts sleep on Linux (CLOCK_BOOTTIME). (Environment changes, a working folder for Run, seek and reads at an offset,
+  and buffered `okay.io` were done on 2026-12-06: section 75.)
 - `extern "C"` in a program's own module on windows-x64 stays refused; only the standard library imports kernel32.
 
 ### 28.6 Written from, and IP
@@ -2872,9 +2872,9 @@ code sets no thread pointer in a program without threads; `exit_group` instead o
 
 - Not done: spawning methods and function values kept in variables (lambdas written at the spawn and the structured
   calls are done: section 71; the race walk follows function values, interface calls and destructors since 2026-12-08);
-  `Once`, `WaitGroup`, read-write locks, timed waits, thread pools (Jobs); a trace for a thread that runs off its stack;
+  a trace for a thread that runs off its stack;
   thread-local variables that need cleanup; a heap lock that sleeps (it spins with PAUSE/YIELD, so a thread waits
-  out the holder's time slice when there are more threads than cores); threads in `--emit obj`. (User `class` types: only a `shareable class`
+  out the holder's time slice when there are more threads than cores); threads in `--emit obj`. (`Once`, `WaitGroup`, `Condition`, read-write locks, timed waits and a thread pool: section 119.2.) (User `class` types: only a `shareable class`
   is Transferable or Shareable, section 38.)
 - Unverified: real Windows (CreateThread, SRW locks, TLS slots, the real kernel32; the stand-ins model them with Linux
   threads) and real ARM64 hardware (the simulator interleaves but does not reorder memory, so the barriers of the
@@ -9710,6 +9710,168 @@ no benchmark uses the new types, and `ReadF64Prefix` (moved behind `ReadFloatPre
 (binary32 and binary64 formats, rounding to nearest with ties to even), and the C standard's descriptions of strtod,
 strtof, strtol and strtoull (C23 7.24.1.5 to 7.24.1.7). Our own code; no other project's code. **Possible IP
 conflicts:** none found.
+## 119. Standard library gaps of stages 7 and 10 (2026-12-06)
+
+### 119.1 Stage 7: buffered `okay.io`, seek, environment changes, a working folder
+
+- `okay.io` (new, `okayscript/okay/io.okay`): `Reader` (`ReadLine`, `ReadBytes`, `ReadAll`, `Close`) and `Writer`
+  (`Write`, `WriteLine`, `Flush`, `Close`) with a 64 KiB buffer, over a file (`OpenReader`, `CreateWriter`,
+  `AppendWriter`, `ReaderOf`, `WriterOf`) or standard input, output and error (`Stdin`, `Stdout`, `Stderr`, which are
+  left open). `ReadLine` drops "\n" and a "\r" just before it; a last line without "\n" is a line. A Writer flushes at
+  `Flush`, when full, at `Close` and when it ends (errors in the destructor are lost). Errors are `os.IoError`.
+- `okay.fs`: `OpenReadWrite`, `File.Seek(offset, SeekFrom)`, `Position`, `ReadAt` and `WriteAt` (at an offset, the
+  position unchanged). Linux: lseek, pread64, pwrite64 (new rows in the system call table: x86-64 8, 17, 18; arm64 62,
+  67, 68). Windows: SetFilePointerEx; ReadAt/WriteAt seek, read or write, and seek back, so they are not atomic
+  against another thread using the same File (Linux's are).
+- `okay.os`: `SetEnv`, `UnsetEnv` (`Env` and `Environment` see them; started programs get them), `RunIn` and
+  `RunCaptureIn` (a working folder for the started program; NotFound or NotAFolder before starting). Linux keeps its
+  own copy of the environment once it is changed (behind a small lock) and builds `envp` from it; the child does
+  chdir (x86-64 80, arm64 49) before execve and reports a failure through the existing pipe. Windows:
+  SetEnvironmentVariableW and CreateProcessW's lpCurrentDirectory.
+- Test stand-ins (`kernel32_standins.okay`): SetEnvironmentVariableW, SetFilePointerEx, GetStdHandle (the hand-coded
+  one mishandled a zero-extended DWORD, so `io.Stdout()` failed on the stand-ins) and CreateProcessW's folder.
+- Found on the way, not fixed (compiler): a struct field of a type with a destructor starts as zero bytes and is
+  cleaned when first assigned, so an `fs.File` field would close handle 0 (standard input on Linux). `okay.io` keeps
+  the handle as a number for this reason.
+- Tests: `run/io_buffered`, `run/fs_seek`, `run/os_env_change` (same output on linux-x64, linux-arm64 in the simulator
+  and windows-x64 on the stand-ins) and a standard-input reader in `commands.sh`.
+- Written from: the man pages of read, write, lseek, pread64, pwrite64, chdir, execve and environ(7); Microsoft
+  Learn's pages of SetEnvironmentVariableW, SetFilePointerEx, GetStdHandle, ReadFile, WriteFile and CreateProcessW.
+  Our own code; no code from any C library or other project. Unverified on a real Windows machine and a real ARM64
+  machine.
+
+### 119.2 Stage 10: Once, WaitGroup, Condition, RwLock, timed waits, a thread pool
+
+- `okay.sync`: `Mutex.LockFor(ms)` and `TryLock()` give a Guard whose `Held()` says whether the lock was got (`At` and
+  `Get` panic when not); `Condition` (`Wait`, `WaitFor(ms)`, `NotifyAll`, `NotifyOne`; a counter of notices, as the
+  Channel's waits); `Once` (one word: not run, running, running with waiters, done); `WaitGroup` (`Add`, `Done`,
+  `Wait`, `WaitFor(ms)`, `Count`; `Done` past zero panics); `RwLock<T>` with `Read`/`ReadFor` (a `ReadGuard<T>`) and
+  `Write`/`WriteFor` (a Guard). A writer takes the lock word, so new readers wait behind it, then waits for the readers
+  inside to leave (the last one notifies it); readers cannot starve a writer.
+- Timed waits measure a deadline on the monotonic clock: clock_gettime(CLOCK_MONOTONIC) on Linux; on windows-x64 a new
+  `__okay_os_clock_gettime` in the thread part of the OS layer answers it from QueryPerformanceCounter and
+  QueryPerformanceFrequency (CLOCK_MONOTONIC only). futex(FUTEX_WAIT) gets the time left as a relative timespec and
+  answers ETIMEDOUT (-110); the Windows layer's futex now honours that timeout through SleepConditionVariableSRW's
+  milliseconds (rounded up) and returns -110 when it fails with the time out.
+- `okay.thread.Pool(count)`: `count` worker threads (at least 1) that take jobs from a `sync.Channel`. `pool.Gather`
+  and `pool.Each` (and their `..Throwing` twins: every job ends, then the first error in job order) send one job per
+  index or range and wait on a `WaitGroup`; the checker treats them as `thread.Gather` and `thread.Each` (the same
+  lambda rules), because it knows these names in `okay.thread`. A worker knows no types: a job carries the code of a
+  capture-free lambda that calls the generic job function for the call's types. When the Pool ends its queue closes
+  and its workers are joined.
+- Checker: `RwLock<T>` needs T Transferable (OS2082) and Shareable (OS2083); a `ReadGuard` cannot leave the function
+  that took it (OS2088, as a Guard); `RwLock`, `Once`, `WaitGroup` and `Condition` module variables are synchronized
+  (no OS2084).
+- Test stand-ins: SleepConditionVariableSRW with a timeout (futex with a timespec; ERROR_TIMEOUT 1460); every
+  stand-in program with threads gets the OkayScript stand-ins (Driver.cpp). The AArch64 simulator's futex takes a
+  timeout: a timed wait ends with ETIMEDOUT when every thread is waiting (the simulator has no real clock between
+  threads; the earliest deadline expires first), so timed waits are tested there for their result, not their length.
+- Found on the way, not fixed (compiler): a Mutex or RwLock passed as a plain parameter is copied, so the callee locks
+  its own copy. The tests and the wiki use module variables, `Shared`, or lambdas of Gather, Each, Scope and Pool.
+- Tests: `run/thread_once_waitgroup`, `run/thread_rwlock`, `run/thread_timed_waits`, `run/thread_pool` (same output
+  on linux-x64, linux-arm64 in the simulator and windows-x64 on the stand-ins; also in `thread_stress.sh`), and
+  `bad/thread_readguard_return`, `bad/thread_rwlock_pointer`, `bad/thread_rwlock_class`.
+- Written from: the futex(2), clock_gettime(2) man pages; Microsoft Learn's SleepConditionVariableSRW,
+  QueryPerformanceCounter and QueryPerformanceFrequency pages; the general ideas of a once flag, a counting wait group
+  and a writer-preferring read-write lock, in our own words and structure. No code from any other project.
+  Unverified on a real Windows machine and a real ARM64 machine.
+
+## 118. Standard library gaps, part 3: characters, random numbers, Set, Deque, stable sort, temp files, paths, channel time limits (2026-12-08)
+
+Work order step 10 of `okayscript/LANGUAGE_COMPLETENESS.md` (the L rows), on top of section 113 and of Claude 2's
+unmerged branch `claude2/okayscript-stdlib-gaps` (section 119), which this work merged first: its buffered `okay.io`,
+`File.Seek`/`Position`/`ReadAt`/`WriteAt`, `os.SetEnv`/`UnsetEnv`, `os.RunIn`, `sync.Once`, `WaitGroup`, `Condition`,
+`RwLock`, timed and try locks and `thread.Pool` cover rows L-3, L-20 (seek), L-21, L-73 and L-76, so none of them was
+written again (rule 19d). Main's visibility rule (section 75) needed `internal` on four of its fields.
+
+### 118.1 What was added
+
+- **okay.text, characters**: `CharCount`, `IsValidUtf8`, `Chars` (all through okay.core's one decoder, `Utf8Decode`,
+  so a broken piece is one U+FFFD as `foreach` reads it); ASCII classes `IsDigit`, `IsLetter`, `IsLetterOrDigit`,
+  `IsUpper`, `IsLower`, `IsHexDigit`, `IsSpace`, `IsControl`, `IsPunctuation`, `IsAscii`, and `UpperChar`, `LowerChar`,
+  `DigitOf`, `HexDigitOf`. The classes are the "C" locale's `<ctype.h>` sets (C23 7.4.1); nothing above 127 is in any
+  of them (Unicode tables stay out, rule 19a). Trim's private byte test was renamed `SpaceByte` so the public `IsSpace`
+  takes a `char`.
+- **okay.random** (new module): `engine.core.rng`'s PCG32 `Rng` moved into the library as the one copy (rule 19c);
+  `engine.core.rng` keeps the C interface as one-line functions over it. Added: `Below64`, `RangeI64`, `Between`
+  (inclusive, the whole 64-bit range), `RangeF64`, a generic `Shuffle<T>` and `ShuffleList<T>` (the old `ShuffleI32`
+  is `Shuffle`, the same draws), `Pick<T>`. Ranges reject the low `2^k mod n` values and draw again (no modulo bias).
+  okay.random does not import okay.os: a module's C object carries every function of what it imports, and the
+  Windows OS layer in `rng_compare`'s object made it fail to link on the stand-ins; seeding from a clock is
+  `random.Rng(os.UnixTimeNs() as unsigned long)` at the caller.
+- **okay.collections**: `Set<T>` (on `Map<T, bool>`), `Deque<T>` (a ring buffer of a power-of-two room), `SwapItems`,
+  `LowerBound`, `UpperBound`, `BinarySearch` on sorted slices, and `List.StableSort`/`StableSortBy` (runs of 16 by
+  insertion, then bottom-up merges through one buffer of n items, back and forth). The introsort's insertion pass
+  became `InsertionSortItems`, which both sorts use (one copy).
+- **okay.fs**: `Copy` (64 KiB steps), `TempDir`, `MakeTempDir`, `CreateTemp` (a new layer open mode 4: `O_RDWR |
+  O_CREAT | O_EXCL` on Linux, `CREATE_NEW` on Windows), `IsAbsolute`, `Normalize`, `Absolute`, `Relative`, and `Walk`
+  with `WalkEntry`. Temporary names are a prefix and 12 letters and digits from okay.random, seeded from both clocks and
+  the caller's stack address; a name that is taken is drawn again (100 times). The layers gained `TempFolder`: Linux
+  `$TMPDIR` then `/tmp`; Windows `TMP`, `TEMP`, `USERPROFILE`, `SystemRoot`, then `C:\Windows` (GetTempPath2W's order,
+  read with the existing `GetEnvironmentVariableW`, so no new kernel32 import and no new stand-in).
+- **okay.sync**: `Channel.TrySend`, `SendFor`, `TryReceive`, `ReceiveFor`, `Closed`, `Length`; the time limits use the
+  timed futex wait of section 119.2 (`WaitWordUntil`); `Send` and `Receive` share `PutLocked` and `TakeLocked` with
+  them. A send that fails cleans its value up, as `Send` after `Close` always did (an `own` parameter cannot be handed
+  back).
+- **okay.io**: `PrintError<T>(value)`: the value's text and a line end on standard error, written at once.
+
+### 118.2 Tests
+
+Each `run/` program failed to compile before its code was written. New: `run/text_chars`, `run/random_basic` (O'Neill's
+published pcg32 output for seed 42 on stream 54; bias checks that a remainder would fail), `run/set_deque_search` (the
+stable sort against a stable insertion sort of 2,000 records), `run/fs_paths_temp`, `run/thread_channel_try`;
+`panic/deque_empty`, `panic/random_pick_empty`; `bad/text_class_of_byte`, `bad/fs_walk_without_try`; in `commands.sh`,
+`io.Stdin().ReadAll` and `io.PrintError` on each target. `interop/rng_compare` (every C function of the generator against
+the engine's C++) passes on linux-x64, the stand-ins and as a shared library after the move. `panic/priority_queue_empty`,
+`sorted_map_position` and `map_missing_key` name collections.okay lines, which moved by 6.
+
+### 118.3 Gaps found (compiler, not library)
+
+- An `export "C"` list cannot name a method of a type from another module (`random.Rng.Seed`: OS2180), hence
+  `engine.core.rng`'s one-line functions.
+- `File.Truncate` and `File.Sync` need `ftruncate` (77 / 46) and `fsync` (74 / 82) in the system-call table
+  (`okayscript/native/src/Target.cpp`) and `SetEndOfFile` / `FlushFileBuffers` stand-ins; left for the compiler's owner.
+- A `List` where a slice is wanted gives the unhelpful OS2053 ("cannot tell what T is") for a generic function
+  (`r.Pick(list)`); write `list.Items()`.
+- A parameter named like a module alias hides the module (`text` in `SetState(unsigned char[] text)` hid okay.text):
+  okay.random imports okay.text as `chars`.
+
+### 118.4 Limits
+
+Path functions are text only (no symbolic links resolved); Windows `C:a` is joined to the current folder as written.
+`Walk` and `RemoveAll` follow symbolic links (Stat follows them); Walk stops past 64 levels. `Relative` compares names
+without ASCII case on Windows only. Timed channel waits are not timed in the ARM64 simulator (its time passes only while
+every thread waits), so the test checks only their results. Nothing here was run on real Windows or real ARM64.
+
+**Written from** RFC 3629 (UTF-8) and the Unicode Standard's chapter 3 (U+FFFD substitution); C23 7.4.1 (character
+classes); M. E. O'Neill, "PCG: A Family of Simple Fast Space-Efficient Statistically Good Algorithms for Random Number
+Generation" (2014), and its published reference output as test data; D. E. Knuth, The Art of Computer Programming,
+volume 2, 3.4.2 (Fisher-Yates) and volume 3, 5.2.4 and 6.2.1 (merge sort, binary search); POSIX XBD 4.13 (path
+resolution) and 8.3 (TMPDIR); the Filesystem Hierarchy Standard 3.0 (/tmp); Linux man pages open(2) (O_EXCL) and
+futex(2); Microsoft's pages "File path formats on Windows systems", GetTempPath2W and CreateFileW (CREATE_NEW). Our own
+code; no other project's code. **Possible IP conflicts:** none found. PCG32 is a published algorithm (we know of no patent on it;
+unverified); its reference numbers are used only as test data.
+
+### 118.5 Follow-up after the merges of main (2026-12-09)
+
+- **Threaded stand-in objects link again.** Section 119.2's timed waits made `__okay_os_clock_gettime` (which calls
+  `QueryPerformanceCounter` and `QueryPerformanceFrequency`) a part of every Windows object with threads. A stand-in
+  *program* gets the OkayScript stand-ins of both (`kernel32_standins.okay`); a stand-in *object* has only OkayCodegen's
+  machine-code ones (`x64/windows_pe.cpp`, `standIn`), which had neither, so `interop/threads_obj` and
+  `interop/panic_thread_obj` did not link on `windows-stand-ins` (undefined `__okay_win_QueryPerformanceCounter`).
+  Both now have a machine-code stand-in: the counter is `clock_gettime(CLOCK_MONOTONIC)` in nanoseconds with the
+  timespec in the shadow space, the frequency is 10^9. Test code only: a real COFF object imports both from kernel32.
+  Limit: in a stand-in object `SleepConditionVariableSRW`'s machine-code stand-in still waits without a time limit, so
+  a timed wait there ends only when it is woken; the stand-in programs (the `run/` tests) time out as Windows does.
+- **Negative tests added**: `bad/set_of_struct_without_hash` (a Set's value needs `Hash`, as a Map's key does), and in
+  `commands.sh` standard input that is empty (no line, no bytes; three targets) and closed (`IoError.NotOpen`;
+  linux-x64 and the stand-ins: the simulator hands its programs an empty input instead).
+- `run/io_buffered` and `run/text_chars` no longer import a module they never name (the compiler's warning OS3003, section 117).
+- `File.Truncate` and `File.Sync`, still open here as 118.3 said, were added on 2026-12-09 (section 121). (An `fs.File`
+  writes straight through, so it has nothing of its own to flush: `io.Writer.Flush` is the buffered one.)
+
+Written from Microsoft's pages of QueryPerformanceCounter and QueryPerformanceFrequency, the Linux man page
+clock_gettime(2) and the Intel SDM volume 2 (encodings). Our own code. **Possible IP conflicts:** none found.
 
 ## 112. Language gaps from the ports, part 3: `~` on vectors, `\xHH`, `repeat`, views of a sibling field, float literals, `1.2.3`, polymorphic recursion (2026-12-08)
 
@@ -10220,3 +10382,160 @@ server sent one diagnostic and refused references, highlights, signature help, w
 - **Written from** our own compiler code; the textbook dynamic-programming definition of edit distance (with
   neighbour swaps); the Language Server Protocol 3.17 specification for the message shapes. Our own code; no other
   compiler's or language server's code. **Possible IP conflicts:** none found.
+
+## 120. Select over channels, UTC dates, Base64 and CRC-32 in the standard library (2026-12-09)
+
+**Select (okay.sync, `sync.Select`).** Waiting on several channels at once, receiving from whichever has an item first,
+with a time limit or none, and a "default" branch (a limit of 0 only looks once).
+
+- **A library type, not syntax.** A case is a call, `sel.Receive(channel, ref out)`, inside `while (sel.Next())`; the
+  first case of a round that receives ends the select (`Which()`), and the `if` / `else if` chain the user writes is the
+  case list. Why a library call: `Channel<T>` is a library type, every case only needs its `TryReceive` and `Closed`,
+  and a generic method takes channels of any item type, so a select needs no grammar, checker or lowering work, runs on
+  every target the library runs on, and the thread checker sees ordinary method calls (it already knows a Channel is
+  Shareable). Syntax (`select { case x = <-a: .. }` in other languages) would have needed a new statement in the
+  parser, the checker, the lowering, the formatter and the language server for the same behaviour.
+- **Waiting.** A futex waits on one word, so all channels share one notice word, `selectNotice`. A Channel bumps it
+  (and wakes its sleepers) after an item goes in or it closes, only while a select is counted in `selectWaiting`; a
+  Send with no select waiting pays one atomic load. A select that found nothing counts itself in, reads the notice,
+  tries its cases again, and only then sleeps while the notice is unchanged. The Channel's lock release (an exchange)
+  comes before its load of `selectWaiting`, and the select's add to `selectWaiting` before its load of the notice and
+  its look at the channels (each a lock exchange), all sequentially consistent: either the Channel sees the waiter and
+  bumps the notice (the sleep returns at once or is woken), or the select's look finds the item. Changes on channels
+  the select does not watch wake it too; it looks again and sleeps again. On Windows the futex calls go through the OS
+  layer's emulation (WindowsOs.cpp) as every okay.sync wait does.
+- **Closed channels.** A case reads `Closed()` before `TryReceive`; a channel closed before the look and still empty
+  after it can never get another item, so it does not count as open. When no case of a full round is open, the select
+  ends with `AllClosed()`.
+- **Order.** The cases are tried in the order written: when several have items, the first wins (no rotation; the
+  safe, predictable default, written down in the wiki). Sending cases are not done.
+- **Tests.** `run/thread_channel_select` (a ready case, two ready cases, the default branch, a 30 ms limit, closed
+  channels with an item left, and a consumer that selects over two producers' channels until both close: 1..3000 and
+  1,000 words), run by `run_tests.sh` on the three targets and by `thread_stress.sh`; 300 runs on linux-x64 and three
+  simulator seeds on linux-arm64 by hand. Benchmarks: no count more than 2% above its baseline (the benchmarks use no
+  Channel).
+- **Written from** the futex(2) manual page and our own okay.sync code. **Possible IP conflicts:** none found.
+
+**Dates (okay.time).** UTC calendar dates and times: `time.DateTime` (year, month, day, hour, minute, second,
+nanosecond), `FromUnix`, `FromUnixNs`, `FromDays`, `UnixSeconds`, `UnixNs`, `Weekday` (ISO: 1 Monday), `DayOfYear`,
+`Valid`, `IsLeapYear`, `DaysInMonth`, `DaysFromCivil`, `Iso()` and `ParseIso`.
+
+- **UTC only.** No time-zone database (rule 19a forbids adding one): a parsed offset (`+01:00`) is turned into UTC; a
+  date and time with neither `Z` nor an offset is refused instead of guessed. A date alone is midnight UTC.
+- **Calendar.** The proleptic Gregorian calendar counted in 400-year cycles of 146097 days, each year started on
+  1 March so the leap day is the year's last day. engine.okayguard.backend had the same day counting (a port of the
+  engine's AntiCheatBackend.hpp); it moved here and the backend calls it (one copy; `okayguard_backend_compare`
+  still gives the C++'s answers, 1 of 1 on linux-x64). Years are ISO 8601's (year 0 is 1 BC); outside 0000 to 9999
+  `Iso()` writes ISO's expanded form with a sign (`+10000`, `-0001`); `ParseIso` reads a sign and 4 to 12 digits.
+- **Text.** `Iso()` writes `YYYY-MM-DDTHH:MM:SSZ`, and a fraction of 3, 6 or 9 digits when the nanoseconds are not 0.
+  `ParseIso` takes RFC 3339's profile: `T`, `t` or a space; `Z` or `z`; `+HH:MM`/`-HH:MM`; a fraction of any length
+  (9 digits kept). Second 60 is refused (Unix time has no leap seconds); hour 24 too.
+- **Why not in okay.os:** okay.time imports nothing, so a C object of it carries no operating system layer (as
+  okay.random); the time now is `time.FromUnixNs(os.UnixTimeNs())`.
+- **Tests.** `run/time_dates` (hand-worked values: 1970, 1969, 2000-02-29, 2023, 9999-12-31, +10000, 0001, -0001,
+  -0002; nanoseconds; leap years; 25 texts read, 11 of them refused; every day of 4,000 years turned into a date and
+  back, and each the next day of the one before).
+- **Written from** the Gregorian calendar's rules (Pope Gregory XIII's reform: leap years every 4 years, not every
+  100, but every 400), ISO 8601 and RFC 3339's descriptions of the text, and our own engine port. **Possible IP
+  conflicts:** none found.
+
+**Base64 and CRC-32 (okay.base64, okay.checksum).** The engine ports already had both, our own and checked against
+the C++ (`engine.core.base64`, `engine.core.checksum`, design notes 23.3, 58, 59). Rules 19c and 19d: the code moved
+into the library, as okay.random did from engine.core.rng (design note 118), and the engine modules keep only their C
+interfaces (one-line functions calling the library's, since an export list names functions of its own module); every
+engine caller (`engine.core.inflate`, `engine.okayguard.server_checks`) imports the library module.
+
+- **okay.base64**: everything engine.core.base64 had (`Encode`, `EncodedLength`, `DecodeLenient`, `DecodePadded`,
+  `DecodeUnpadded`, `DecodedLimit`, `Value`, `Chars`, the two alphabets), and for programs `EncodeText` (a string) and
+  `DecodeText` (strict: the padded or unpadded decoder's rules; `out` unchanged on broken text), which write straight
+  into the string's block (the library is one module for `internal`).
+- **okay.checksum**: CRC-32 (`Crc32`, `Crc32Str`) and Adler-32 (`Adler32`, `Adler32Str`). Not okay.hash: the prelude
+  loads okay.hash into every program, and the CRC table made a one-line program 1,264 bytes bigger (90,592 to 91,856;
+  `--release` 47,376 to 48,520). In a module of its own it costs only the programs that import it (90,592 again). The
+  FLAC CRC-8 and CRC-16 stay in engine.core.checksum (only the FLAC decoder uses them).
+- **Tests.** `run/base64_crc32` (RFC 4648 section 10's vectors padded and unpadded, the URL alphabet, eight broken
+  texts refused; CRC-32's check value CBF43926 of "123456789", a running CRC, the empty input, 414FA339; Adler-32 of
+  "Wikipedia" 11E60398, worked out by hand); the interop comparisons with the C++ that use the moved code:
+  `base64_compare`, `checksum_compare`, `inflate_compare`, `flac_compare`, `okayguard_backend_compare`,
+  `okayguard_server_compare`.
+- **Written from** RFC 4648, ISO 3309 / ITU-T V.42 and RFC 1950 section 8.2 (through the ports, which were). **Possible
+  IP conflicts:** none found.
+
+## 121. `File.Truncate` and `File.Sync`; regular expressions (okay.regex) (2026-12-09)
+
+**Truncate and Sync (okay.fs).** The two calls 118.3 left open.
+
+- **System calls.** `FTRUNCATE` (x86-64 77, arm64 46) and `FSYNC` (74, 82) in the table
+  (`okayscript/native/src/Target.cpp`), so `okay.arch.linux_x64` has them; okay.os.layer's Linux file calls them
+  (`Truncate`, `Sync`; a signal before the call was done is retried, as `Read` and `Write` do).
+- **Windows.** `SetFileInformationByHandle` with FileEndOfFileInfo (6) rather than `SetFilePointerEx` +
+  `SetEndOfFile` (which 118.3 named): one call that leaves the position alone, as `ftruncate` does, so nothing has to
+  be put back and no other thread can see the moved position. `FlushFileBuffers` for `Sync`. The kernel32 stand-ins
+  model both with `ftruncate` and `fsync` (only class 6 of SetFileInformationByHandle; another class panics).
+- **Meaning.** `File.Truncate(size)` cuts the file or makes it longer with zero bytes; the position does not move.
+  A size above 2^63 - 1 is `InvalidArgument` before any call (Linux takes a signed length). A file not opened to
+  write is `InvalidArgument` on Linux (EINVAL, ftruncate(2)) and `NotAllowed` on Windows (ERROR_ACCESS_DENIED); the
+  two are left as each system says, and the test does not use that case. `File.Sync` is `fsync`, not `fdatasync`:
+  the size and times go to the disk too, which is what a program that cut or grew a file wants.
+- **Tests.** `run/fs_truncate_sync` (shorter with the position past the new end, a write there, longer, to nothing,
+  written again and synced; a size of 2^63; a File that is not open), the same output on linux-x64, linux-arm64 and
+  the stand-ins. The wiki's `OpenReadWrite` example cuts its record with `Truncate` and calls `Sync`.
+- **Written from** the Linux man pages ftruncate(2) and fsync(2), the kernel's system-call tables (syscall_64.tbl and
+  asm-generic/unistd.h) and Microsoft's pages of SetFileInformationByHandle, FILE_END_OF_FILE_INFO and
+  FlushFileBuffers. **Possible IP conflicts:** none found.
+
+**Regular expressions (okay.regex).** `regex.Compile(pattern) -> Regex throws PatternError`; `Match` (the whole text),
+`MatchCaptures`, `Contains`, `Find`, `FindFrom`, `FindAll`, `Replace`, `ReplaceFirst`; `Captures` (`Count`, `Found`,
+`Start`, `End`, `Text`). The wiki's Standard Library Reference has the syntax.
+
+- **Existing code (rules 19c, 19d).** The engine has `engine/src/JavaScript/JsRegExp.cpp` (ECMA-262 regular
+  expressions for the JavaScript runtime: a backtracking machine with a step budget, back-references and
+  look-arounds) and the Script IDE's find with regex (`editor/ScriptIde.hpp`). Neither can be called from an OkayScript
+  program (no C++ in the library), and both have JavaScript's backtracking meaning, which this module does not want:
+  okay.regex is the library's one regular expression module, and a later port of the JavaScript runtime's could sit on
+  it only for patterns without back-references or look-arounds.
+- **Linear time, as the brief asked.** Thompson's construction (CACM 11(6), 1968: a regular expression made into an
+  automaton whose states are run all at once, one character at a time), with each thread carrying its group positions:
+  the pattern is parsed into a tree, then written out as a small program of steps (a character, any character, a
+  class, a two-way split whose first way is preferred, a jump, a group mark, `^`, `$`, `\b`, `\B`, the end). The run
+  keeps the live threads in order of preference; following splits and jumps from a thread adds the steps that take a
+  character, and a step already reached at this character is not added again (the earlier, preferred thread keeps
+  it). That one rule bounds the threads by the program's size, so a run is text length times program size, and it
+  also ends empty loops (`(a*)*`): a loop that comes back to its split without taking a character finds the split
+  already reached. A thread that reaches the end records its marks and drops every less preferred thread after it, so
+  the answer is the one a backtracking matcher would give first (leftmost-first), without its exponential time.
+  Unanchored search adds a new thread at each character after the others, until a match is found.
+- **Checked against a backtracking reference.** In a scratch program (not kept: it needs the module's internal
+  program), a backtracking matcher over the same program that tries every (step, byte) once was compared with the
+  threads on 223,435 random patterns (characters, `.`, classes, groups, `|`, anchors, `\b`, all six quantifiers, counts)
+  and texts: the same answer, group positions included, every time. A backtracker that never tries a (step, byte)
+  twice prunes exactly the paths the thread rule drops, so they must agree; the comparison checks the run, and the
+  hand-worked cases of `run/regex_basic` check the parser and the program.
+- **Characters.** A run steps one character at a time, not one byte, so `.` and a negated class take a whole UTF-8
+  character and a match never ends inside one (`Captures.Text` cuts the text, which must fall on a character
+  boundary). A character is its UTF-8 bytes as one number; a byte that does not start a whole character is a character
+  of its own. Classes and `\w` are ASCII only: no Unicode tables (rule 19a). `$` is the end of the text only (there is
+  no multi-line flag), `.` does not take `\n`.
+- **Refused patterns.** A mistake throws `PatternError.Invalid(at, reason)`, the byte (from 0) where it is: a quantifier
+  with nothing before it or after another one, an anchor repeated, an open `(` or `[` with no close, a stray `)`, a
+  range whose end is below its start, a class with a character outside ASCII, a bad count (`{`, `{2`, `{,2}`, m below n,
+  above 1000), back-references, `(?` other than `(?:`, unknown escapes, `\x` without two hex digits or above 7F, a `\`
+  at the end. Limits: 16,384 bytes of pattern, counts up to 1,000, groups nested 256 deep, 1,000 groups, and 20,000
+  program steps once counts are written out: the size of each repeat is worked out before anything is written, and the
+  first repeat that goes over is named (`(a{1000}){1000}` at its outer `{`).
+- **FindAll and Replace.** Matches do not overlap; an empty match right where the one before ended is passed over and
+  the search goes one character on (`a*` in "baaac": 0..0, 1..4, 5..5; Replace with "-" on "baac" gives "-b-c-").
+  Templates: `$0`..`$9`, `${n}`, `$$`; a group that took no part or does not exist gives nothing, any other `$` is
+  itself (no error: Replace cannot fail).
+- **Speed.** One pass whatever the pattern: `(a*)*b`, `(a|aa)+b` and `(?:a?){30}a{30}b` on 250,000 to 1,000,000 a's took
+  19 to 91 ms, 44 to 189 ms and 311 to 1,269 ms with `--release` (each twice the time for twice the text). A plain
+  literal is about 29 ns a character: no literal-prefix scan or one-pass fast path yet (not done; a later step).
+- **Prelude.** A module of its own, imported only by programs that use it (as okay.checksum, section 120): a one-line
+  program's size is unchanged.
+- **Tests.** `run/regex_basic` (49 finds, 6 whole matches, 4 FindAll, 5 Replace/ReplaceFirst with hand-worked answers;
+  `(a*)*b`, `(a|aa)+$`, `(a+)+b` on 20,000 a's and `(?:a?){30}a{30}` on 30, which take a backtracking matcher exponential time when they fail or nearly fail; 25 refused
+  patterns with their byte and reason), the same output on linux-x64, linux-arm64 and the stand-ins.
+- **Written from** the general theory of regular languages and finite automata (Thompson 1968; the leftmost-first
+  preference of backtracking matchers, as described in general terms in textbooks) in our own words and structure; no
+  other project's code was read or followed. **Possible IP conflicts:** none found (Thompson's construction is a
+  published algorithm from 1968; no patent applies).

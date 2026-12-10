@@ -147,17 +147,17 @@ inline const VsLevel* VsLogicLevel(const char* type) {
 
 // The everyday nodes. A first script is built from these.
 inline const char* kBasicTypes[] = {
-    "OnStart", "OnUpdate", "OnKey", "OnKeyUp", "OnClick", "OnCollision", "OnTrigger",
+    "OnStart", "OnUpdate", "OnKey", "OnKeyUp", "OnClick", "OnCollision", "OnOverlapBegin",
     "Branch", "Sequence", "Once", "Delay", "Timer", "Gate",
     "GetVar", "SetVar", "AddVar", "Toggle", "Const",
     "Add", "Sub", "Mul", "Div", "Min", "Max", "Abs", "Clamp", "Random", "RandomRange", "RandomInt",
     "Compare", "Equals", "And", "Or", "Not",
     "Concat", "ToString",
-    "Print", "Spawn", "Destroy", "SetActive", "SetVisible", "PlaySound",
-    "GetX", "GetY", "GetZ", "GetPosition", "SetPosition", "Translate", "Rotate", "LookAt", "MoveTowards",
+    "Print", "Spawn", "Destroy", "SetOn", "SetVisible", "PlaySound",
+    "GetX", "GetY", "GetZ", "GetPosition", "SetPosition", "MoveByXYZ", "Rotate", "LookAt", "MoveTowards",
     "Key", "KeyDown", "AxisX", "AxisY", "MouseButton",
     "SetText", "ShowUI", "HideUI",
-    "Time", "DeltaTime",
+    "Time", "FrameTime",
     "LoadScene", "PauseGame", "ScoreAdd",
     "Self", "GetName", "GetTag",
 };
@@ -168,10 +168,10 @@ inline const char* kStarterNodes[] = {
     "Branch", "Sequence", "Delay",
     "GetVar", "SetVar", "AddVar", "Const",
     "Add", "Compare", "RandomRange",
-    "Print", "Spawn", "Destroy", "SetActive",
-    "GetPosition", "SetPosition", "Translate",
+    "Print", "Spawn", "Destroy", "SetOn",
+    "GetPosition", "SetPosition", "MoveByXYZ",
     "Key", "PlaySound", "SetText", "ShowUI",
-    "DeltaTime", "PauseGame",
+    "FrameTime", "PauseGame",
     "Rotate", "LoadScene", "ScoreAdd",
 };
 
@@ -297,7 +297,7 @@ inline const char* VsNodeExample(const char* type) {
         {"Print", "Print health, to check the script is running."},
         {"Spawn", "Create a coin at this object's position."},
         {"Destroy", "Remove the coin after it is picked up."},
-        {"SetActive", "Hide the door until the key is found."},
+        {"SetOn", "Hide the door until the key is found."},
         {"GetPosition", "Read where the player is, then aim at that point."},
         {"LbApproach", "Ease a health bar from where it is toward the new value."},
         {"LbIsPositive", "True once the score climbs above zero."},
@@ -308,12 +308,12 @@ inline const char* VsNodeExample(const char* type) {
         {"LbRunAndCheck", "Open the door, and only then play the sound, if the door opened."},
         {"LbTimeLeft", "How many seconds are left on a ten second fuse."},
         {"SetPosition", "Put the player back at the start."},
-        {"Translate", "Nudge the platform 1 unit to the right."},
+        {"MoveByXYZ", "Nudge the platform 1 unit to the right."},
         {"Key", "True while W is held, so the player keeps walking."},
         {"PlaySound", "Play the click when a button is pressed."},
         {"SetText", "Show \"Score: 10\" on the text object."},
         {"ShowUI", "Show the pause menu."},
-        {"DeltaTime", "Multiply speed by this so movement stays even."},
+        {"FrameTime", "Multiply speed by this so movement stays even."},
         {"PauseGame", "Freeze the game when Escape is pressed."},
     };
     for (const Ex& e : k) if (std::strcmp(e.type, type) == 0) return e.text;

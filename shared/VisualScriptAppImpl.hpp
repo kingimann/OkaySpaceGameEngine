@@ -10,8 +10,11 @@
 #include "HierarchyPanelModel.hpp"   // okaypanels::HierEllipsize: text cut to a width with an ellipsis
 #include "okay/UI/OkayUI.hpp"
 
+#include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <filesystem>
+#include <initializer_list>
 #include <map>
 #include <memory>
 #include <set>
@@ -47,6 +50,106 @@ inline void FollowDesignColours() {
 inline std::string Fit(const std::string& text, float maxW) {
     return okaypanels::HierEllipsize(text, maxW, [](const std::string& s) { return UI::CalcTextWidth(s.c_str()); });
 }
+/// `t`'s width drawn at `size` pixels: the UI font's own measure scaled (Font::CalcTextSizeA is a fixed-width estimate, too wide for
+/// the proportional UI font, which made blocks wider than their text).
+inline float TextW(float size, const char* t) { const float base = UI::GetFontSize(); return base > 0.0f ? UI::CalcTextWidth(t) * size / base : 0.0f; }
+/// UI round 22 (audit item VS-02): `text` cut to `maxW` pixels of the UI font drawn at `size` pixels (the canvas draws its words at the
+/// zoom's size). Fit measures at the UI font's own size, so on a zoomed-out canvas it cut titles that fitted, and on a zoomed-in one
+/// it let them run under the badge.
+inline std::string FitAt(const std::string& text, float maxW, float size) {
+    return okaypanels::HierEllipsize(text, std::max(0.0f, maxW), [size](const std::string& s) { return TextW(size, s.c_str()); }, "\xE2\x80\xA6", 0.0f);
+}
+/// UI round 22 (audit item VS-04): the smallest zoom Frame All gives (the person's zoom, the one shown), so a block's words are drawn
+/// at least 0.65 of the UI font's size on screen at any UI scale. A graph too big for the canvas at that size keeps its leftmost block
+/// (where the flow starts) in view and the person pans to the rest. Before, the starter graph opened at 43%, too small to read.
+inline float FrameAllZoomFloor(float uiScale) {
+    if (!(uiScale > 0.0f) || !std::isfinite(uiScale)) uiScale = 1.0f;
+    return std::clamp(0.65f / uiScale, 0.28f, 1.2f);
+}
+/// UI round 23 (audit item VS-06): the widths of the Outline (left), the canvas and the Details / Blocks pane (right) in a window `W` px
+/// wide at UI scale `scale`. The panes keep their old sizes (the pane: 440 px at most, 320 px or a third of the window, or the width its
+/// edge was dragged to, `sideWidth`; the Outline 170 to 260 px), and while the canvas keeps at least 240 px times the scale nothing
+/// changes. When it would get less, the Outline gives way first (hidden when it would be under its 170 px), then the pane shrinks to
+/// its least (260 px), then the pane is hidden, unless the Blocks list is open (`blocksOpen`): the list then keeps up to 60% of the
+/// window. The three never add up to more than the window. Before, a 600 px window at 150% gave the canvas under 100 px.
+struct VsPaneWidths { float outline = 0.0f, canvas = 0.0f, side = 0.0f; };
+inline VsPaneWidths LayVsPanes(float W, float scale, bool showDetails, bool showOutline, bool blocksOpen, float sideWidth) {
+    if (!(scale > 0.0f) || !std::isfinite(scale)) scale = 1.0f;
+    if (!std::isfinite(W) || W < 0.0f) W = 0.0f;
+    auto p = [scale](float v) { return v * scale; };
+    VsPaneWidths r;
+    const float sideDefault = std::min(p(440.0f), std::max(p(320.0f), W * 0.32f));
+    const float sideWant = sideWidth > 0.0f && std::isfinite(sideWidth) ? sideWidth : sideDefault;
+    const float sideMin = std::min(p(260.0f), W * 0.4f);
+    float side = showDetails || blocksOpen ? std::clamp(sideWant, sideMin, std::max(p(260.0f), W * 0.5f)) : 0.0f;
+    float outline = showOutline ? std::min(p(260.0f), std::max(p(170.0f), W * 0.2f)) : 0.0f;
+    const float canvasMin = p(240.0f);
+    if (outline > 0.0f && W - side - outline < canvasMin) {   // the Outline gives way first
+        outline = W - side - canvasMin;
+        if (outline < p(170.0f)) outline = 0.0f;
+    }
+    if (side > 0.0f && W - side - outline < canvasMin) {      // then the pane, down to its least, then hidden
+        const float least = p(260.0f);
+        const float room = W - outline - canvasMin;
+        if (room >= least) side = std::min(side, room);
+        else if (blocksOpen) side = std::min(side, std::max(std::min(least, W * 0.6f), room));
+        else side = 0.0f;
+    }
+    r.outline = outline;
+    r.side = side;
+    r.canvas = std::max(0.0f, W - side - outline);
+    return r;
+}
+/// The paused game's bar (audit item VS-08): its buttons on the right of the "Paused at ..." line, by their measured widths. When they
+/// do not fit beside at least `textMin` of the line, the key names are left out of the labels (`shortW`); when that is still too
+/// wide, the line has the bar's first row and the buttons wrap onto the rows under it, and the bar grows by those rows.
+/// `x[i]` is button i's left from the bar's left, `row[i]` its row (0 the first).
+struct PausedBarFit { bool shortLabels = false, ownRow = false; int rows = 1; std::vector<float> x; std::vector<int> row; float textRoom = 0.0f; };
+inline PausedBarFit FitPausedBar(const std::vector<float>& longW, const std::vector<float>& shortW, float gap, float W, float pad, float textMin) {
+    PausedBarFit f;
+    auto total = [gap](const std::vector<float>& w) { float t = 0.0f; for (float v : w) t += v; return t + gap * (float)(w.empty() ? 0 : w.size() - 1); };
+    auto oneRow = [&](const std::vector<float>& w) {
+        const float t = total(w);
+        float x = W - pad - t;
+        f.x.clear(); f.row.assign(w.size(), 0);
+        for (float v : w) { f.x.push_back(x); x += v + gap; }
+        f.textRoom = std::max(0.0f, W - pad - t - gap - pad);
+    };
+    if (total(longW) <= W - 2.0f * pad - textMin - gap) { oneRow(longW); return f; }
+    f.shortLabels = true;
+    if (total(shortW) <= W - 2.0f * pad - textMin - gap) { oneRow(shortW); return f; }
+    f.ownRow = true;
+    const okayscriptide::FlowFit flow = okayscriptide::FitFlow(shortW, gap, 0.0f, std::max(1.0f, W - 2.0f * pad));
+    f.x.clear(); f.row.clear();
+    for (std::size_t i = 0; i < shortW.size(); ++i) { f.x.push_back(pad + flow.x[i]); f.row.push_back(1 + flow.line[i]); }
+    f.rows = 1 + flow.lines;
+    f.textRoom = std::max(0.0f, W - 2.0f * pad);
+    return f;
+}
+/// UI round 24 (audit items VS-09, VS-16): a right-click menu's box. Its rows are `contentH` tall and it is `w` wide; asked for at
+/// (px, py), it is kept inside the area (ax0, ay0)-(ax1, ay1) less `margin`: moved left or up, and when the rows are taller than the
+/// area, cut to the area's height (`scrolls`: its rows then scroll).
+struct MenuBoxFit { float x = 0.0f, y = 0.0f, w = 0.0f, h = 0.0f; bool scrolls = false; };
+inline MenuBoxFit FitMenuBox(float px, float py, float w, float contentH, float ax0, float ay0, float ax1, float ay1, float margin) {
+    MenuBoxFit f;
+    const float roomW = std::max(1.0f, ax1 - ax0 - 2.0f * margin), roomH = std::max(1.0f, ay1 - ay0 - 2.0f * margin);
+    f.w = std::min(w, roomW);
+    f.h = std::min(contentH, roomH);
+    f.scrolls = contentH > f.h + 0.5f;
+    f.x = std::clamp(px, ax0 + margin, ax0 + margin + roomW - f.w);
+    f.y = std::clamp(py, ay0 + margin, ay0 + margin + roomH - f.h);
+    return f;
+}
+/// OkayUI's SmallButton width for `label`: its text and 6 px a side (okayui/src/OkayUI.cpp SmallButton).
+inline float SmallButtonWidth(const char* label) { return UI::CalcTextWidth(label) + 12.0f; }
+/// UI round 24 (audit item VS-22): what a row `width` wide leaves for a field after `buttons` (their widths), with `gap` before each.
+inline float RestOfRow(float width, std::initializer_list<float> buttons, float gap) {
+    float rest = width;
+    for (float b : buttons) rest -= b + gap;
+    return std::max(40.0f, rest);
+}
+/// A menu row that starts with this is a heading: drawn dim, never picked (menuBox).
+constexpr const char* kMenuHeading = "\x02";
 /// The file name of a path ("Untitled" for none).
 inline std::string FileName(const std::string& path) {
     return path.empty() ? std::string("Untitled") : fs::u8path(path).filename().u8string();
@@ -118,6 +221,11 @@ struct VisualScriptApp::Impl {
     std::map<int, Rect> blockRects;
     std::vector<Plug> plugs;
     Rect canvas;                                  // the canvas's rectangle on screen
+    float eventBannerH = 0.0f;                    // the "Nothing runs yet" banner's bottom below the canvas's top (0: not shown)
+    Rect refuseBox, fixButton;                    // the refused-wire box and its Fix it button as drawn (empty: not shown)
+    int palFirst = 0;                             // the Blocks list's first row shown (its scroll, in rows)
+    std::string palFirstFor;                      // the rows palFirst was kept for (palBuiltFor)
+    int palHover = -1;                            // the Blocks list's row under the pointer (its description shows), -1 none
     float drawnScale = 1.4f;                      // screen pixels per stored unit as drawn (kLayout x zoom x the UI scale)
     float uiScale = 1.0f;                         // the host's UI scale (SetUiScale; 1 in the standalone program)
     float px(float v) const { return okayscriptide::IdePx(v, uiScale); }   // a size written for 100%, at the UI scale
@@ -135,7 +243,12 @@ struct VisualScriptApp::Impl {
     int commentDrag = -1;
     int nodeMenu = -1;                            // the block whose right-click menu is open
     float menuX = 0, menuY = 0;
-    bool canvasFocused = false;
+    bool canvasFocused = true;                    // the canvas has the keys (UI round 23: from the start, VS-19)
+    int focusTab = -1;                            // the tab the focus rule saw last (a new or opened graph gives the canvas the keys)
+    bool wasModal = false, menuOpenNow = false, menuOpenLast = false, menuClosed = false;   // a dialog or a menu closing does too
+    float workRowH() const { return std::max(px(28.0f), std::ceil(UI::GetFrameHeight() + px(8.0f))); }   // one loading bar's row
+    PausedBarFit pausedBarFit(float W) const;     // the paused bar's buttons in a bar W wide (drawDebugBar, frame)
+    std::vector<Rect> debugButtons;               // the paused bar's buttons as drawn (tests)
     int refit = 0;                                // Frame All asked: fit again in this many next frames (negative: the selection)
     // Frame All's last fit: the tab, the stored-unit box it fitted, the canvas size it fitted to and the view it gave. While the tab's
     // view is still exactly that one, a canvas that changes size (a loading bar comes or goes, a panel or the window is resized) is
@@ -211,6 +324,13 @@ struct VisualScriptApp::Impl {
     bool attachSelected();
     void toggleBreakpointOn(int id);   // a breakpoint on a step (said in words when it cannot go there)
     int menuBox(const std::string& id, float px, float py, const std::vector<std::string>& rows, bool& close);
+    Rect app;                                     // the app's rectangle this frame (menus are kept inside it)
+    std::map<std::string, float> menuScroll;      // each menu's scroll (pixels)
+    Rect lastMenu;                                // the last menu drawn (tests)
+    bool lastMenuScrolls = false;
+    char pickQ[64] = "";                          // the object / file picker's search (emptied each time a picker opens)
+    bool pickFocus = false;                       // the picker's search field takes the keyboard once it opens
+    std::vector<std::string> pickRows;            // the picker's rows as last drawn (tests)
     bool connectFrom(int node, std::size_t row);
     bool AddNextStepAt(std::size_t index);
     bool TryBlock();

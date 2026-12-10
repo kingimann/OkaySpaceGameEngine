@@ -5,6 +5,21 @@
 
 namespace okay {
 
+    namespace {
+        // Segment counts for the round shapes. A count of 0 would divide by zero and a huge one would ask for
+        // more memory than the machine has, so every shape pulls its counts into a range first: at least what
+        // makes a real solid (3 sides around, 2 rows top to bottom) and at most 512 around / 256 rows, which
+        // keeps the biggest shape (512 x 256 x 2 = 262,144 triangles) well under Mesh::kMaxTriangles.
+        constexpr int kMinSectors = 3, kMaxSectors = 512;
+        constexpr int kMinRings = 2, kMaxRings = 256;
+        int ClampCount(int v, int lo, int hi) { return v < lo ? lo : (v > hi ? hi : v); }
+        int Sectors(int v) { return ClampCount(v, kMinSectors, kMaxSectors); }
+        // Grid: at most 866 squares each way, because 866 x 866 x 2 = 1,499,912 triangles is the largest
+        // square grid inside Mesh::kMaxTriangles (867 x 867 x 2 is over).
+        constexpr int kMaxGridSide = 866;
+        static_assert(2LL * kMaxGridSide * kMaxGridSide <= Mesh::kMaxTriangles, "the largest Grid fits the triangle budget");
+    }
+
     Mesh Mesh::Quad(float size) {
         float h = size * 0.5f;
         Mesh m;
@@ -14,13 +29,13 @@ namespace okay {
         return m;
     }
 
-    Mesh Mesh::Cube(float size) {
-        float h = size * 0.5f;
+    Mesh Mesh::Box(float width, float height, float depth) {
+        auto half = [](float v) { return std::isfinite(v) ? std::fabs(v) * 0.5f : 0.0f; };
+        const float x = half(width), y = half(height), z = half(depth);
         Mesh m;
-        m.name = "Cube";
         m.vertices = {
-            {-h, -h, -h}, { h, -h, -h}, { h, h, -h}, {-h, h, -h}, // back
-            {-h, -h,  h}, { h, -h,  h}, { h, h,  h}, {-h, h,  h}, // front
+            {-x, -y, -z}, { x, -y, -z}, { x, y, -z}, {-x, y, -z}, // back
+            {-x, -y,  z}, { x, -y,  z}, { x, y,  z}, {-x, y,  z}, // front
         };
         // Counter-clockwise winding (when viewed from outside) so each face's
         // normal = cross(e1, e2) points OUTWARD — required for backface culling
@@ -33,6 +48,12 @@ namespace okay {
             4,3,0, 4,7,3,   // left   (-x)
             1,6,5, 1,2,6,   // right  (+x)
         };
+        return m;
+    }
+
+    Mesh Mesh::Cube(float size) {
+        Mesh m = Box(size, size, size);
+        m.name = "Cube";
         return m;
     }
 
@@ -73,8 +94,10 @@ namespace okay {
     Mesh Mesh::Grid(float width, float depth, int cols, int rows) {
         Mesh m;
         m.name = "Grid";
-        if (cols < 1) cols = 1;
-        if (rows < 1) rows = 1;
+        cols = ClampCount(cols, 1, kMaxGridSide);   // 0 would divide by zero; a huge count would ask for all the memory
+        rows = ClampCount(rows, 1, kMaxGridSide);
+        m.vertices.reserve((std::size_t)(cols + 1) * (std::size_t)(rows + 1));
+        m.triangles.reserve((std::size_t)cols * (std::size_t)rows * 6);
         for (int z = 0; z <= rows; ++z)
             for (int x = 0; x <= cols; ++x)
                 m.vertices.push_back({-width * 0.5f + width * (float)x / cols, 0.0f,
@@ -100,6 +123,7 @@ namespace okay {
     Mesh Mesh::Sphere(float radius, int rings, int sectors) {
         Mesh m;
         m.name = "Sphere";
+        rings = ClampCount(rings, kMinRings, kMaxRings); sectors = Sectors(sectors);
         const float kPi = 3.14159265358979323846f;
         for (int r = 0; r <= rings; ++r) {
             float phi = kPi * (float)r / rings;            // 0..pi (top to bottom)
@@ -124,6 +148,7 @@ namespace okay {
 
     Mesh Mesh::RoundedBox(float size, float roundness, int rings, int sectors) {
         Mesh m; m.name = "RoundedBox";
+        rings = ClampCount(rings, kMinRings, kMaxRings); sectors = Sectors(sectors);
         const float kPi = 3.14159265358979323846f;
         float e = roundness < 0.05f ? 0.05f : (roundness > 1.0f ? 1.0f : roundness);
         float h = size * 0.5f;
@@ -153,6 +178,7 @@ namespace okay {
     Mesh Mesh::Cylinder(float radius, float height, int sectors) {
         Mesh m;
         m.name = "Cylinder";
+        sectors = Sectors(sectors);
         const float kPi = 3.14159265358979323846f;
         float h = height * 0.5f;
         for (int s = 0; s <= sectors; ++s) {            // interleaved top/bottom ring
@@ -179,6 +205,7 @@ namespace okay {
     Mesh Mesh::Cone(float radius, float height, int sectors) {
         Mesh m;
         m.name = "Cone";
+        sectors = Sectors(sectors);
         const float kPi = 3.14159265358979323846f;
         float h = height * 0.5f;
         for (int s = 0; s < sectors; ++s) {            // base ring
@@ -199,6 +226,7 @@ namespace okay {
     Mesh Mesh::Torus(float radius, float tube, int rings, int sides) {
         Mesh m;
         m.name = "Torus";
+        rings = Sectors(rings); sides = ClampCount(sides, kMinSectors, kMaxRings);   // both go all the way round
         const float kPi = 3.14159265358979323846f;
         for (int r = 0; r < rings; ++r) {
             float u = 2.0f * kPi * (float)r / rings;
@@ -223,7 +251,7 @@ namespace okay {
     Mesh Mesh::TorusKnot(int p, int q, float scale, float tube, int rings, int sides) {
         Mesh m;
         m.name = "TorusKnot";
-        if (p < 1) p = 1; if (q < 1) q = 1; if (rings < 8) rings = 8; if (sides < 3) sides = 3;
+        if (p < 1) p = 1; if (q < 1) q = 1; rings = ClampCount(rings, 8, 1024); sides = ClampCount(sides, kMinSectors, kMaxRings);
         const float kPi = 3.14159265358979323846f;
         auto curve = [&](float t) {
             float r = std::cos(q * t) + 2.0f;
@@ -273,6 +301,7 @@ namespace okay {
     Mesh Mesh::Tube(float outer, float inner, float height, int sectors) {
         Mesh m;
         m.name = "Tube";
+        sectors = Sectors(sectors);
         if (inner < 0.0f) inner = 0.0f;
         if (inner > outer) inner = outer;
         const float kPi = 3.14159265358979323846f;
@@ -311,7 +340,7 @@ namespace okay {
 
     Mesh Mesh::Hemisphere(float radius, int rings, int sectors) {
         Mesh m; m.name = "Hemisphere";
-        if (rings < 1) rings = 1; if (sectors < 3) sectors = 3;
+        rings = ClampCount(rings, 1, kMaxRings); sectors = Sectors(sectors);
         const float kPi = 3.14159265358979323846f;
         const int stride = sectors + 1;
         for (int r = 0; r <= rings; ++r) {
@@ -337,7 +366,7 @@ namespace okay {
 
     Mesh Mesh::Stairs(int steps, float width, float totalHeight, float totalDepth) {
         Mesh m; m.name = "Stairs";
-        if (steps < 1) steps = 1;
+        steps = ClampCount(steps, 1, kMaxSectors);
         float sh = totalHeight / steps, sd = totalDepth / steps, hw = width * 0.5f;
         for (int i = 0; i < steps; ++i)
             AppendBox(m, {-hw, 0.0f, i * sd}, {hw, (i + 1) * sh, totalDepth});
@@ -346,7 +375,7 @@ namespace okay {
 
     Mesh Mesh::Gear(int teeth, float radius, float toothDepth, float thickness) {
         Mesh m; m.name = "Gear";
-        if (teeth < 3) teeth = 3;
+        teeth = Sectors(teeth);
         const float kPi = 3.14159265358979323846f;
         const int seg = teeth * 4;                             // 4 rim segments per tooth
         float h = thickness * 0.5f;
@@ -372,7 +401,7 @@ namespace okay {
 
     Mesh Mesh::Prism(int sides, float radius, float height) {
         Mesh m; m.name = "Prism";
-        if (sides < 3) sides = 3;
+        sides = Sectors(sides);
         const float kPi = 3.14159265358979323846f;
         float h = height * 0.5f;
         for (int s = 0; s < sides; ++s) {
@@ -395,7 +424,7 @@ namespace okay {
 
     Mesh Mesh::Disc(float radius, int sectors) {
         Mesh m; m.name = "Disc";
-        if (sectors < 3) sectors = 3;
+        sectors = Sectors(sectors);
         const float kPi = 3.14159265358979323846f;
         m.vertices.push_back({0, 0, 0}); m.uvs.push_back({0.5f, 0.5f});   // center
         for (int s = 0; s <= sectors; ++s) {
@@ -428,7 +457,7 @@ namespace okay {
 
     Mesh Mesh::Bipyramid(int sides, float radius, float height) {
         Mesh m; m.name = "Bipyramid";
-        if (sides < 3) sides = 3;
+        sides = Sectors(sides);
         const float kPi = 3.14159265358979323846f;
         float h = height * 0.5f;
         for (int s = 0; s < sides; ++s) {
@@ -460,7 +489,10 @@ namespace okay {
             3,9,4, 3,4,2, 3,2,6, 3,6,8, 3,8,9,
             4,9,5, 2,4,11, 6,2,10, 8,6,7, 9,8,1,
         };
-        for (int i = 0; i < subdivisions; ++i) m.Subdivide();
+        // Each round is 4 times the triangles: 6 rounds is 81,920, plenty for a ball; Subdivide also refuses
+        // anything over Mesh::kMaxTriangles, so no count can run away.
+        subdivisions = ClampCount(subdivisions, 0, kMaxIcosphereSubdivisions);
+        for (int i = 0; i < subdivisions; ++i) if (!m.Subdivide()) break;
         m.ProjectToSphere(radius);
         m.name = "Icosphere";                     // Subdivide clears the name
         m.ComputeSmoothNormals();                 // round the surface (no facets)
@@ -1092,6 +1124,7 @@ namespace okay {
     Mesh Mesh::Capsule(float radius, float height, int sectors, int rings) {
         Mesh m;
         m.name = "Capsule";
+        sectors = Sectors(sectors); rings = ClampCount(rings, 1, kMaxRings / 2);   // rings is per rounded end
         const float kPi = 3.14159265358979323846f;
         float cyl = std::fmax(0.0f, height - 2.0f * radius) * 0.5f; // half cylinder length
         // Build latitude rings: top hemisphere, then bottom hemisphere, offset in Y.

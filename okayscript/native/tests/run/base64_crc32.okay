@@ -1,0 +1,64 @@
+module base64_crc32
+import okay.base64
+import okay.checksum
+
+// okay.base64 and okay.checksum's CRC-32 (design note 120). Base64: the test vectors of RFC 4648 section 10 ("", "f",
+// "fo", "foo", "foob", "fooba", "foobar"), without padding (section 3.2), the URL alphabet of section 5 (bytes FB FF:
+// 111110 111111 1111(00) -> values 62, 63, 60 -> "+/8" or "-_8"), and the strict decoders refusing broken text. CRC-32:
+// the check value of the ISO 3309 / ITU-T V.42 CRC ("123456789" -> CBF43926), the empty input (0), a well-known
+// sentence (414FA339), and going on from an earlier result over the rest of the bytes. Adler-32 (RFC 1950 section 8.2):
+// "Wikipedia" is 11E60398 (a = 1 + the byte sum 919 = 920 = 0x398; b, the sum of a after each byte, 0x11E6), the
+// empty input 1.
+
+function Show(string_view s) {
+    string padded = base64.EncodeText(s)
+    string bare = base64.EncodeText(s, base64.STANDARD, false)
+    string back = string("?")
+    bool ok = base64.DecodeText(padded.AsStr(), ref back)
+    string back2 = string("?")
+    bool ok2 = base64.DecodeText(bare.AsStr(), ref back2, base64.STANDARD, false)
+    print($"\"{s}\" -> \"{padded.AsStr()}\" \"{bare.AsStr()}\" back {ok} \"{back.AsStr()}\" {ok2} \"{back2.AsStr()}\"")
+}
+
+function Decode(string_view text, bool pad) {
+    string out = string("unchanged")
+    bool ok = base64.DecodeText(text, ref out, base64.STANDARD, pad)
+    print($"decode \"{text}\" pad {pad}: {ok} \"{out.AsStr()}\"")
+}
+
+function main() {
+    Show("")
+    Show("f")
+    Show("fo")
+    Show("foo")
+    Show("foob")
+    Show("fooba")
+    Show("foobar")
+
+    string raw = string()
+    raw.PushByte(0xFB)
+    raw.PushByte(0xFF)
+    print($"{base64.EncodeText(raw.AsStr()).AsStr()} {base64.EncodeText(raw.AsStr(), base64.URL).AsStr()} {base64.EncodeText(raw.AsStr(), base64.URL, false).AsStr()}")
+    string got = string()
+    print($"{base64.DecodeText("-_8", ref got, base64.URL, false)} {got.Length()} {(got.AsStr()[0] as int)} {(got.AsStr()[1] as int)}")
+    print($"{base64.DecodeText("-_8=", ref got)} (a URL character in standard text)")
+
+    Decode("Zm9vYg==", true)
+    Decode("Zm9vYg=", true)
+    Decode("Zm9v Yg==", true)
+    Decode("Zm9vYg===", true)
+    Decode("Zm=9", true)
+    Decode("Zg", false)
+    Decode("Zh", false)
+    Decode("Z", false)
+    Decode("Zg==", false)
+
+    print($"{checksum.Crc32Str("123456789"):x} {checksum.Crc32Str("")} {checksum.Crc32Str("The quick brown fox jumps over the lazy dog"):x}")
+    unsigned int first = checksum.Crc32Str("12345")
+    print($"{checksum.Crc32Str("6789", first):x}")
+    string digits = string("123456789")
+    unsafe {
+        print($"{checksum.Crc32(digits.AsStr().Data()[0..9]):x}")
+    }
+    print($"{checksum.Adler32Str("Wikipedia"):x} {checksum.Adler32Str("")} {checksum.Adler32Str("pedia", checksum.Adler32Str("Wiki")):x}")
+}

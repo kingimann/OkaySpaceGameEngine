@@ -3581,24 +3581,43 @@ private:
     }
     // A function named as a value (section 29): {its code, no env}. Only a plain function of this program's own
     // convention, with read parameters, can be called through a value.
-    const Type* FuncName(Expr& e, int fi) {
+    const Type* FuncName(Expr& e, int fi, const Type* want = nullptr) {
         auto refuse = [&](const std::string& why) { FailAt("OS2011", e, "`" + e.text + "` cannot be used as a value: " + why); };
         if (P.funcs[static_cast<std::size_t>(fi)].isGeneric) {
             // design note 151: `Twice<long>` names one copy of a generic function, which is a value like any function
             const FuncInfo& tp = P.funcs[static_cast<std::size_t>(fi)];
             const std::vector<TypeParam>& tps = tp.decl->typeParams;
-            if (e.typeArgs.empty())
-                refuse("it is generic, and a value names one copy of it: write its type arguments (`" + e.text + "<" +
-                       ParamList(tps) + ">`), or wrap a call in a lambda");
-            if (!ArityFits(tps, e.typeArgs.size()))
-                FailAt("OS2056", e, "`" + tp.name + "` takes " + ArityText(tps) + " (" + tp.name + "<" + ParamList(tps) +
-                                        ">), got " + std::to_string(e.typeArgs.size()));
             for (const TypeParam& p : tps)
                 for (const auto& c : p.constraints)
                     if (c && c->kind == TypeRef::Kind::Func)  // `F: (T) => R`: a copy per lambda (round E6, X12)
                         refuse("its type parameter `" + p.name + "` is a function type, made from the lambda a call gives "
                                "it; call it instead");
-            const std::vector<const Type*> targs = TypeArgList(tps, e.typeArgs, *mod, ScopeOf(tp.module), tp.name);
+            std::vector<const Type*> targs;
+            if (e.typeArgs.empty()) {
+                // design note 156: `(long) => long f = Twice`, a parameter or a field of a function type: the type
+                // arguments are worked out from that function type, its parameters and its result
+                const bool fromWant = want && want->kind == Type::Kind::Func && want->fparams.size() == tp.decl->params.size();
+                std::map<std::string, const Type*> got;
+                if (fromWant) {
+                    const ModScope& gms = ScopeOf(tp.module);
+                    for (std::size_t i = 0; i < want->fparams.size(); ++i)
+                        if (tp.decl->params[i].type) Unify(*tp.decl->params[i].type, want->fparams[i], tps, gms, got);
+                    if (tp.decl->result && want->fresult && want->fresult != voidT) Unify(*tp.decl->result, want->fresult, tps, gms, got);
+                }
+                for (const TypeParam& p : tps) {
+                    auto it = got.find(p.name);
+                    if (it == got.end() || p.isConst)
+                        refuse(std::string(fromWant ? "the function type it goes to does not say what `" + p.name + "` is"
+                                                    : "it is generic, and a value names one copy of it") +
+                               ": write its type arguments (`" + e.text + "<" + ParamList(tps) + ">`), or wrap a call in a lambda");
+                    targs.push_back(it->second);
+                }
+            } else {
+                if (!ArityFits(tps, e.typeArgs.size()))
+                    FailAt("OS2056", e, "`" + tp.name + "` takes " + ArityText(tps) + " (" + tp.name + "<" + ParamList(tps) +
+                                            ">), got " + std::to_string(e.typeArgs.size()));
+                targs = TypeArgList(tps, e.typeArgs, *mod, ScopeOf(tp.module), tp.name);
+            }
             InstanceDepthCheck(e, fi, targs);
             fi = InstFunc(fi, targs, Where(e));
         }
@@ -7212,7 +7231,7 @@ private:
             }
             if (v < 0) {
                 int fi = FindNamed(e.text, *mod, kFindFunc, e.line, e.col);
-                if (fi >= 0) return FuncName(e, fi);
+                if (fi >= 0) return FuncName(e, fi, want);
                 if (e.text == "None") return NoneValue(e, want);  // round E1 (X13)
                 if (mod->imports.count(e.text))
                     Fail("OS2001", e.line, e.col, "`" + e.text + "` is a module, not a value");

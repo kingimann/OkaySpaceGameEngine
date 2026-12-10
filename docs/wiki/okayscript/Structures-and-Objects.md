@@ -779,6 +779,40 @@ were added on 2026-12-03 (design note section 47).
 An interface lists methods, usually without bodies (a body is a [default](#default-method-bodies)). A struct (or class) says which interfaces it implements after a colon, and
 must have each method with the same `this` mode, parameters and result (OS2063).
 
+The script VM (`okayscript script`) has them too since 2026-12-10 (design note 156): interfaces with methods and
+default bodies, an interface that extends others, `struct S : I, J`, interface values in variables, parameters and
+lists, constraints `T: Shape` and `T: Shape + Named`, `x is S`, `if (x is S name)` and `x as S`. A missing method is
+OS2063 while the file is read, and a value that does not implement the interface OS2062 where it is declared or passed,
+as natively. Not checked there: what a default body may use (natively only the interface's own methods), a generic
+interface's type arguments, an interface value returned or put in a list.
+
+```okayscript vm
+interface Shape {
+    function Area(this) -> double
+    function Name(this) -> string_view {
+        return "shape"
+    }
+}
+
+struct Square : Shape {
+    public double side
+    public function Area(this) -> double { return side * side }
+}
+
+function Show(Shape s) {
+    print($"{s.Name()} {s.Area()}")
+}
+
+Shape one = Square { side = 3.0 }
+Show(one)
+print(one is Square)
+```
+
+```output
+shape 9.0
+true
+```
+
 A variable whose type is an interface holds **any** struct that implements it, and its method calls go through a table
 of functions chosen while the program runs ("dynamic dispatch"). The interface value **owns** its struct in a heap
 block of its own (so the struct's destructor runs when the interface value ends). Given to a read parameter, a struct is

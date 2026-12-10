@@ -346,6 +346,7 @@ public:
         return c && FindMethod(c, name);
     }
     bool ClassImplements(const std::string& type, const std::string& iface) const;
+    V IfaceValue(const V& v, const std::string& iface);
     /// The method `name` of class c or a class it extends; `owner` is the class that has it.
     const MethodDef* FindMethod(const UserClass* c, const std::string& name, const UserClass** owner = nullptr) const;
     const FieldDef* FindField(const UserClass* c, const std::string& name, const UserClass** owner = nullptr) const;

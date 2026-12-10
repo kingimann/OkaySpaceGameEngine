@@ -11931,3 +11931,65 @@ Rows C-1, C-2, C-7 (section C).
 
 Written from our own design notes 82 and 116.4 and the native compiler's messages. No other project's code.
 **Possible IP conflicts:** none found.
+
+## 156. Interfaces in the script VM; a generic function value worked out from the function type it goes to (2026-12-10)
+
+Rows T-38 to T-42, T-57 (the VM), T-30 (native). Unification step 8, its interfaces part.
+
+### 156.1 Existing code (rules 19c, 19d)
+
+- The VM parser refused `interface` ("isn't part of OkayScript: use a class"); a class `: Base` had to extend a plain
+  class of the file (anything else made it the engine's component script). Its calls already dispatch on the object
+  (`BasicRuntime::CallMethod`, `FindMethod`), and `x is P` walked a class and its bases (`IsType`).
+- Design note 153 left `ClassImplements` and `UserClass::interfaces` ready for constraints, and its bytecode format 1.6.
+- Natively: interfaces (design notes 2.3, 47; OS2063, OS2062, OS2004), `FuncName` (design note 151: a generic needs
+  its written type arguments to be a value), `Unify` and `TypeArgsOf`.
+
+### 156.2 What changed
+
+- **VM interfaces** (`ScanInterfaces`, `ParseInterface`): an interface is kept as a `UserClass` marked `isInterface`,
+  its default bodies its methods; the methods without a body are what an implementing struct needs. `struct S : I, J`
+  and `class C : Base, I` read the interfaces after the colon. After the file is read, `CheckInterfaces` refuses a
+  missing method (OS2063, with its bases') and an interface that extends itself (OS2004).
+- **Defaults and dispatch**: `FindMethod` falls back to the default bodies of the interfaces a class names (then
+  theirs). `ClassImplements` and `IsType` follow interfaces and what they extend, so `x is Shape`, the constraints
+  `T: Shape` and `T: Shape + Named` (`CheckGenericConstraint` takes each part) see them.
+- **Interface values**: `Shape s = v` and a parameter `Shape s` (`FunctionDecl::paramIface`, checked in `InvokeCall`
+  where the call is) go through `IfaceValue`: an object that does not implement it is OS2062, another value OS2002,
+  with the native words.
+- **`if (x is S name)`** binds `name` as a pattern's name (hidden local, only in an `if`/`while` condition), and
+  **`x as S`** is `S?`: `Has(x)` when `x is S`, else None.
+- **Bytecode** format 1.6 (not yet released, so not bumped again): each parameter's interface, and a class's interface
+  byte.
+- **Native: a generic function value from the wanted function type.** `FuncName` takes the `want` type: given a
+  function type with as many parameters, `Unify` works the type arguments out from its parameters and result, then the
+  copy is made as for `Twice<long>` (constraints, depth limit). `(long) => long f = Twice`, `Apply(xs, Twice)`,
+  `Holder { op = Twice }`. Without a function type, or when it does not name a type parameter: OS2011 as before.
+
+### 156.3 Not done
+
+- **Methods as values** (also generic ones, the task's "generic methods as values"): natively no method is a value
+  (`b.Plus` is "has no field `Plus`", OS2010), so a bound method value would come first; not started.
+- The VM: what a default body may use is not checked (natively OS2063 for a field or a method only the struct has); a
+  generic interface's type arguments are erased; an interface value returned or kept in a list is not checked; an `is`
+  that can never hold is not refused.
+- **Found, not fixed (U section, the VM's dynamic scope):** in a method, a field read finds a caller's local of the same
+  name first (`AreaOf(Cube s)` calling `s.Area()`, whose body reads the field `s`, gave 24 instead of 6). The tests use
+  other names; one scoping rule for the VM is the unification lane's.
+
+### 156.4 Tests
+
+- Native: `run/generic_value_infer` (a declared variable, a parameter, a field, two type parameters);
+  `bad/func_value_generic` (now `var f = Id`: nothing tells T), `generic_value_infer_unknown` (OS2011),
+  `generic_value_infer_mismatch` (OS2002), `generic_value_infer_constraint` (OS2062).
+- Both sides: `both/agree/interfaces` (two interfaces, extending, defaults, a struct and a class, values in a List,
+  a parameter and a result, both constraints, `is`, `is .. name`, `as`); `both/refuse/interface_method_missing`,
+  `interface_base_needed` (OS2063), `interface_not_implemented`, `interface_param_not_implemented`,
+  `interface_constraint_unmet` (OS2062), `interface_extends_cycle` (OS2004).
+- The wiki's VM example in [Structures and Objects](../wiki/okayscript/Structures-and-Objects.md#interfaces).
+
+### 156.5 Written from, and IP
+
+Written from our own design notes (2.3, 47, 151) and the native compiler's messages; the general ideas of interfaces
+with default methods and of type inference by unification. No other project's code. **Possible IP conflicts:** none
+found.

@@ -167,8 +167,8 @@ Sections (each must appear once; a tag starting with a lower-case letter is opti
 | `STRS` | the file's string table; everything else names strings by index |
 | `CHNK` | the chunks: sizes, cache counts, generator flag, slot and box names, parameter slots, pools, instructions (22 bytes each: op, tok, a, b, c, d, k, f) |
 | `LAMB` | lambdas: id, parameters, default chunks, body chunk |
-| `FUNC` | functions: name, parameters, parameter kinds, default chunks, return kind, line, body chunk; (1.3) item types; (1.4) `ref this`; (1.5) `ref` parameters; (1.6) type parameters and each parameter's and the result's (0xFF none, 0x40 its items) |
-| `CLAS` | classes: name, base, (format 1.3) one byte, 1 when written `struct`, fields (kind, public, starting-value chunk), methods, constructors (by argument count), static methods, static fields; (1.6) each field's type parameter (0xFF none), the type parameters, the interfaces |
+| `FUNC` | functions: name, parameters, parameter kinds, default chunks, return kind, line, body chunk; (1.3) item types; (1.4) `ref this`; (1.5) `ref` parameters; (1.6) type parameters and each parameter's and the result's (0xFF none, 0x40 its items), each parameter's interface |
+| `CLAS` | classes: name, base, (format 1.3) one byte, 1 when written `struct`, fields (kind, public, starting-value chunk), methods, constructors (by argument count), static methods, static fields; (1.6) each field's type parameter (0xFF none), the type parameters, the interfaces, 1 for an `interface` |
 | `LOCL` | the names that can be locals (the lookup shortcut) |
 
 Rules the reader enforces besides the verifier: every count fits in the bytes left; every index is in its table; each

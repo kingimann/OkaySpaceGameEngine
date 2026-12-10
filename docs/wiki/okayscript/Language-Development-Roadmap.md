@@ -36,8 +36,9 @@ constants, `const string_view NAME = "text"` ([Data Types](Data-Types-and-Variab
 with its type arguments as a function value (`Twice<long>`), a public function of another module as a value
 (`lib.F`), and type arguments worked out from where the result goes (`long x = Make()`)
 ([Functions and Control Flow](Functions-and-Control-Flow#generic-functions)). **Planned**, not started: build values
-(`os`, `arch`) as values and `-D` build flags; a generic as a value worked out from the function type it goes to; the
-VM side of `AlignOf` (constant arrays inside functions came on 2026-12-10, design note 155).
+(`os`, `arch`) as values and `-D` build flags; methods as values; the VM side of `AlignOf` (constant arrays inside
+functions and a generic as a value worked out from the function type it goes to came on 2026-12-10, design notes 155
+and 156).
 
 **Types and compile time in the script VM (2026-12-10, design notes 153 to 158)**, `okayscript script`, checked by
 running the same programs through both sides (`tests/both/`): generic functions, generic structs and classes, methods
@@ -46,8 +47,10 @@ with their own type parameters and the built-in constraints, with the native ref
 taken apart by `match`, and `E.Count`, `E.Cases()`, `E.FromValue(n)` and `T[E]` arrays (design note 154;
 [Structures and Objects](Structures-and-Objects#enums-with-data)); `const assert`, constant arrays and constants
 that hold only values known while compiling, and constant arrays inside functions on both sides (design note 155;
-[Data Types](Data-Types-and-Variables#constant-arrays)). **Planned** (started, not merged): interfaces in the VM;
-`os`/`arch` as values and `-D` build flags.
+[Data Types](Data-Types-and-Variables#constant-arrays)); interfaces in the VM, and natively a generic function given
+where a function type is wanted takes its type arguments from it (design note 156;
+[Structures and Objects](Structures-and-Objects#interfaces)). **Planned** (started, not merged): `os`/`arch` as values
+and `-D` build flags.
 
 **Contents**
 

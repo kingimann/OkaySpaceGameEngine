@@ -575,6 +575,11 @@ template <class HasMethod, class Implements>
 void CheckGenericConstraint(const std::string& tname, const std::string& constraint, int line, int column,
                             const std::string& type, const std::string& fname, HasMethod hasMethod, Implements implements) {
     if (constraint.empty() || type.empty() || constraint[0] == '(') return;
+    if (const std::size_t plus = constraint.find('+'); plus != std::string::npos) {   // `T: Shape + Named` (note 156)
+        CheckGenericConstraint(tname, constraint.substr(0, plus), line, column, type, fname, hasMethod, implements);
+        CheckGenericConstraint(tname, constraint.substr(plus + 1), line, column, type, fname, hasMethod, implements);
+        return;
+    }
     const std::string t = GenericBase(type);
     const unsigned char k = (unsigned char)(TypeKind(t) & 0x0F);
     const bool isInt = k >= KI8 && k <= KU64, isFloat = k == KF32 || k == KF64;

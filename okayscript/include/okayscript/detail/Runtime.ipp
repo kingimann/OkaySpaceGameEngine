@@ -395,9 +395,15 @@ template <class V> const UserClass* BasicRuntime<V>::FindClass(const std::string
     return it == classes.end() ? nullptr : it->second;
 }
 template <class V> bool BasicRuntime<V>::ClassImplements(const std::string& type, const std::string& iface) const {
-    for (const UserClass* c = FindClass(type); c; c = BaseOf(*c))
-        for (const std::string& i : c->interfaces)
+    std::vector<const UserClass*> todo;   // its classes, then the interfaces they name and those extend (design note 156)
+    for (const UserClass* c = FindClass(type); c && todo.size() < 64; c = BaseOf(*c)) todo.push_back(c);
+    for (std::size_t n = 0; n < todo.size() && n < 256; ++n) {
+        if (todo[n]->isInterface && todo[n]->name == iface) return true;
+        for (const std::string& i : todo[n]->interfaces) {
             if (i == iface) return true;
+            if (const UserClass* ic = FindClass(i)) todo.push_back(ic);
+        }
+    }
     return false;
 }
 template <class V> const UserClass* BasicRuntime<V>::BaseOf(const UserClass& c) const {
@@ -405,9 +411,21 @@ template <class V> const UserClass* BasicRuntime<V>::BaseOf(const UserClass& c) 
 }
 template <class V>
 const MethodDef* BasicRuntime<V>::FindMethod(const UserClass* c, const std::string& name, const UserClass** owner) const {
+    const UserClass* first = c;
     for (int guard = 0; c && guard < 64; c = BaseOf(*c), ++guard) {
         auto it = c->methods.find(name);
         if (it != c->methods.end()) { if (owner) *owner = c; return &it->second; }
+    }
+    // a default body of an interface it implements (design note 156), the nearest first: its own, then their bases
+    std::vector<const UserClass*> todo;
+    for (const UserClass* k = first; k && todo.size() < 64; k = BaseOf(*k))
+        for (const std::string& i : k->interfaces)
+            if (const UserClass* ic = FindClass(i)) todo.push_back(ic);
+    for (std::size_t n = 0; n < todo.size() && n < 256; ++n) {
+        auto it = todo[n]->methods.find(name);
+        if (it != todo[n]->methods.end()) { if (owner) *owner = todo[n]; return &it->second; }
+        for (const std::string& b : todo[n]->interfaces)
+            if (const UserClass* ic = FindClass(b)) todo.push_back(ic);
     }
     return nullptr;
 }
@@ -878,6 +896,7 @@ template <class V> bool BasicRuntime<V>::ClassOperator(Tok op, const V& a, const
 template <class V> bool BasicRuntime<V>::IsType(const V& v, const std::string& type) {
     if (detail::IsClassInstance(v)) {
         for (const UserClass* c = ClassOf(v); c; c = BaseOf(*c)) if (c->name == type) return true;
+        if (const UserClass* c = ClassOf(v); c && ClassImplements(c->name, type)) return true;   // an interface (note 156)
         return type == "object";
     }
     if (type == "null") return IsNullish(v) && !v.IsBool();
@@ -1157,6 +1176,12 @@ V BasicRuntime<V>::InvokeCall(const FunctionDecl& fn, const V* args, std::size_t
             [this](const std::string& t, const char* m) { return ClassHasMethod(t, m); },
             [this](const std::string& t, const std::string& i) { return ClassImplements(t, i); });
     }
+    if (!fn.paramIface.empty())   // `Shape s` (design note 156): checked where the call is
+        for (std::size_t i = 0, next = 0; i < argc; ++i) {
+            const std::string nm = names && i < names->size() ? (*names)[i] : std::string();
+            const std::size_t p = nm.empty() ? next++ : (std::size_t)(std::find(fn.params.begin(), fn.params.end(), nm) - fn.params.begin());
+            if (p < fn.paramIface.size() && !fn.paramIface[p].empty()) IfaceValue(args[i], fn.paramIface[p]);
+        }
     if (!names && fn.typeParams.empty()) {
         // Positional arguments (nearly every call): bind them straight, no slot lists.
         for (std::size_t i = 0; i < np; ++i) {
@@ -1342,8 +1367,23 @@ V BasicRuntime<V>::Call(const std::string& name, std::vector<V>& args, const std
         V out;
         if (hooks && hooks->CallUnknown(*this, name, args, out)) return out;
         if (name == "delay") return Delay(args, line);   // a task that ends after this many milliseconds (design note 73)
+        if (name == "__iface_value" && args.size() == 2) return IfaceValue(args[0], args[1].AsString());
         throw RuntimeError("call to undefined function '" + name + "'", line);
     }
+}
+// `Shape s = v` and a parameter `Shape s` (design note 156): v must be an object that implements the interface (or
+// nothing); natively OS2062 / OS2002.
+template <class V> V BasicRuntime<V>::IfaceValue(const V& v, const std::string& iface) {
+    const UserClass* c = detail::IsClassInstance(v) ? ClassOf(v) : nullptr;
+    if (c && !IsType(v, iface))
+        throw RuntimeError("error OS2062: expected " + iface + ", found " + c->name + ", which does not implement it (write `" +
+                           (c->isStruct ? "struct " : "class ") + c->name + " : " + iface + "`)", 0);
+    if (!detail::IsClassInstance(v) && !IsNullish(v) && !(v.AsMap() && v.AsMap()->count("__optional"))) {
+        bool lit = false;
+        const std::string t = detail::GenericTypeOf(v, lit);
+        throw RuntimeError("error OS2002: expected " + iface + ", found " + (t.empty() ? std::string(detail::ValueKindName(v)) : t), 0);
+    }
+    return v;
 }
 
 template <class V> V BasicRuntime<V>::CallLambda(const V& f, std::vector<V>& args, const std::vector<std::string>* names) {

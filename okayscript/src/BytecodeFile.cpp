@@ -202,6 +202,8 @@ private:
         o.U32((std::uint32_t)fn.paramTypeParam.size());
         for (signed char t : fn.paramTypeParam) o.U8((unsigned char)t);
         o.U8((unsigned char)fn.resultTypeParam);
+        o.U32((std::uint32_t)fn.paramIface.size());   // the interface each parameter must implement (design note 156)
+        for (const std::string& i : fn.paramIface) o.U32(S(i));
     }
     // A member's visibility as one byte: 0 private, 1 public, 2 internal (design note 75; files written before it hold
     // only 0 and 1, which mean the same).
@@ -243,6 +245,7 @@ private:
         for (const std::string& t : c.typeParams) o.U32(S(t));
         o.U32((std::uint32_t)c.interfaces.size());
         for (const std::string& i : c.interfaces) o.U32(S(i));
+        o.U8(c.isInterface ? 1 : 0);
     }
     void ChunkRecord(Out& o, const Chunk& c, const std::vector<std::uint32_t>& lams) {
         o.I32(c.maxStack);
@@ -634,6 +637,9 @@ private:
             for (std::size_t i = 0; i < np; ++i) fn.paramTypeParam.push_back(typeParam(in.U8()));
             fn.resultTypeParam = typeParam(in.U8());
             if (fn.resultTypeParam > 0 && (fn.resultTypeParam & 0x40)) in.Bad("a result's type parameter mark has the items bit");
+            const std::size_t ni = in.Count(4);
+            if (ni > fn.params.size()) in.Bad("a function has more interface marks than parameters");
+            for (std::size_t i = 0; i < ni; ++i) fn.paramIface.push_back(Str(in));
         }
         m_pending.push_back(std::move(p));
     }
@@ -721,6 +727,9 @@ private:
                     if (f.typeParam >= 0 && (std::size_t)f.typeParam >= nt) in.Bad("a field's type parameter is not the class's");
                 const std::size_t ni = in.Count(4);
                 for (std::size_t k = 0; k < ni; ++k) c.interfaces.push_back(Str(in));
+                const unsigned isInterface = in.U8();
+                if (isInterface > 1) in.Bad("class '" + key + "': unknown interface byte " + std::to_string(isInterface));
+                c.isInterface = isInterface == 1;
             }
         }
         if (!in.Done()) in.Bad("extra bytes");

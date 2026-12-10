@@ -36,7 +36,7 @@ public:
         } catch (const ScriptError& e) {   // thrown where the program is parsed, as any other mistake
             m_aliasError = std::make_unique<ScriptError>(e);
         }
-        ScanEnums(); ScanUserClasses(); ScanGenerics();
+        ScanEnums(); ScanInterfaces(); ScanUserClasses(); ScanGenerics();
     }
 
     // ---- type aliases (design note 150; LANGUAGE_COMPLETENESS T-55): `type Name = Existing` and `type Many<T> =
@@ -283,6 +283,8 @@ public:
             if (m_toks[i + 1].type != Tok::Ident) continue;
             const std::size_t j = SkipTypeSuffix(i + 2);
             if (m_toks[j].type == Tok::LBrace) m_userClasses.insert(m_toks[i + 1].text);
+            else if (m_toks[j].type == Tok::Colon && m_toks[j + 1].type == Tok::Ident && m_interfaces.count(m_toks[j + 1].text))
+                m_userClasses.insert(m_toks[i + 1].text);   // `struct Circle : Shape` (design note 156)
             else if (m_toks[j].type == Tok::Colon && m_toks[j + 1].type == Tok::Ident && m_toks[SkipTypeSuffix(j + 2)].type == Tok::LBrace)
                 withBase.push_back({m_toks[i + 1].text, m_toks[j + 1].text});
         }
@@ -380,6 +382,11 @@ public:
             return;
         }
         if (m_interfaces.count(c)) return;
+        if (const std::size_t plus = c.find('+'); plus != std::string::npos) {   // `T: Shape + Named` (design note 156)
+            CheckConstraint(c.substr(0, plus), at);
+            CheckConstraint(c.substr(plus + 1), at);
+            return;
+        }
         throw ScriptError("error OS2001: unknown type `" + c + "`", at.line, at.column);
     }
     // The type parameter a parameter starting at token i is written as: `T a` (its index), `T[] a` or `List<T> a`
@@ -572,7 +579,165 @@ public:
         while (m_toks[i].type == Tok::Ident && m_toks[i].text != "class" && m_toks[i].text != "struct") ++i;
         if (m_toks[i].type != Tok::Ident || m_toks[i + 1].type != Tok::Ident) return false;
         i = SkipTypeSuffix(i + 2);
-        return m_toks[i].type == Tok::Colon && m_toks[i + 1].type == Tok::Ident && m_userClasses.count(m_toks[i + 1].text);
+        return m_toks[i].type == Tok::Colon && m_toks[i + 1].type == Tok::Ident &&
+               (m_userClasses.count(m_toks[i + 1].text) || m_interfaces.count(m_toks[i + 1].text));
+    }
+    // ---- interfaces (design note 156; LANGUAGE_COMPLETENESS T-38 to T-42, T-57) ----
+    // `interface Name [<T>] [: Base, ..] { function M(this) -> R  function D(this) { default body } }`: the names, read
+    // before the file is parsed (a struct may name one before it is declared).
+    void ScanInterfaces() {
+        for (std::size_t i = 0; i + 2 < m_toks.size(); ++i)
+            if (m_toks[i].type == Tok::Ident && m_toks[i].text == "interface" && m_toks[i + 1].type == Tok::Ident &&
+                (i == 0 || m_toks[i - 1].line != m_toks[i].line || m_toks[i - 1].text == "public"))
+                m_interfaces.insert(m_toks[i + 1].text);
+    }
+    bool InterfaceAhead() const {
+        std::size_t i = m_pos;
+        while (m_toks[i].type == Tok::Ident && (m_toks[i].text == "public" || m_toks[i].text == "internal")) ++i;
+        return m_toks[i].type == Tok::Ident && m_toks[i].text == "interface" && m_toks[i + 1].type == Tok::Ident &&
+               m_interfaces.count(m_toks[i + 1].text);
+    }
+    struct InterfaceInfo { std::vector<std::string> bases, required; int line = 0, column = 0; };
+    std::map<std::string, InterfaceInfo> m_ifaceInfo;
+    // An interface: kept as a UserClass marked `isInterface`, its default bodies its methods (a struct that does not
+    // write one gets it, BasicRuntime::FindMethod); the methods without a body are what a struct must have.
+    void ParseInterface() {
+        while (Check(Tok::Ident) && Peek().text != "interface") ++m_pos;
+        ++m_pos;
+        const Token nameTok = Peek();
+        const std::string name = Expect(Tok::Ident, "interface name").text;
+        m_pos = SkipTypeSuffix(m_pos);   // `interface Ranked<T>`: its type parameters are erased
+        UserClass cls;
+        cls.name = name;
+        cls.isInterface = true;
+        InterfaceInfo info;
+        info.line = nameTok.line;
+        info.column = nameTok.column;
+        if (Match(Tok::Colon)) {
+            do {
+                const Token& b = Peek();
+                const std::string base = Expect(Tok::Ident, "an interface").text;
+                m_pos = SkipTypeSuffix(m_pos);
+                if (!m_interfaces.count(base))
+                    throw ScriptError("error OS2001: `" + base + "` is not an interface of this file", b.line, b.column);
+                cls.interfaces.push_back(base);
+            } while (Match(Tok::Comma));
+        }
+        info.bases = cls.interfaces;
+        Expect(Tok::LBrace, "'{'");
+        while (!Check(Tok::RBrace) && !Check(Tok::End)) {
+            if (Match(Tok::Semicolon)) continue;
+            SkipModifiers();
+            const Token& at = Peek();
+            if (!Check(Tok::Function) || m_toks[m_pos + 1].type != Tok::Ident)
+                throw ScriptError("parse error: an interface holds methods (`function Name(this) -> Type`), found " + GotText(),
+                                  at.line, at.column);
+            const std::string mname = m_toks[m_pos + 1].text;
+            // a body when a '{' follows the parameters (and the result) on the line where they end
+            std::size_t i = m_pos + 2;
+            int depth = 0;
+            for (; m_toks[i].type != Tok::End; ++i) {
+                if (m_toks[i].type == Tok::LParen) ++depth;
+                else if (m_toks[i].type == Tok::RParen && --depth == 0) break;
+            }
+            std::size_t j = i + 1;
+            while (m_toks[j].type != Tok::End && m_toks[j].type != Tok::LBrace && m_toks[j].line == m_toks[i].line) ++j;
+            if (m_toks[j].type == Tok::LBrace && m_toks[j].line == m_toks[j - 1].line) {
+                std::string ignored;
+                MethodDef md;
+                md.decl = ParseFunction(ignored);
+                md.decl.name = name + "." + mname;
+                md.isPublic = true;
+                cls.methods[mname] = std::move(md);
+            } else {
+                info.required.push_back(mname);
+                m_pos = j;
+            }
+        }
+        Expect(Tok::RBrace, "'}'");
+        if (m_classes.count(name)) throw ScriptError("there's already a type named '" + name + "'", nameTok.line, nameTok.column);
+        m_ifaceInfo[name] = std::move(info);
+        m_classes.emplace(name, std::move(cls));
+    }
+    // Every method an interface needs (its own without a body and its bases'), with the interface that asks for it.
+    void RequiredMethods(const std::string& iface, std::vector<std::pair<std::string, std::string>>& out,
+                         std::set<std::string>& seen) const {
+        if (!seen.insert(iface).second) return;
+        auto it = m_ifaceInfo.find(iface);
+        if (it == m_ifaceInfo.end()) return;
+        for (const std::string& m : it->second.required) out.push_back({m, iface});
+        for (const std::string& b : it->second.bases) RequiredMethods(b, out, seen);
+    }
+    bool HasDefault(const std::string& iface, const std::string& method, std::set<std::string>& seen) const {
+        if (!seen.insert(iface).second) return false;
+        auto c = m_classes.find(iface);
+        if (c != m_classes.end() && c->second.methods.count(method)) return true;
+        auto it = m_ifaceInfo.find(iface);
+        if (it != m_ifaceInfo.end())
+            for (const std::string& b : it->second.bases) if (HasDefault(b, method, seen)) return true;
+        return false;
+    }
+    // After the file is read: an interface that extends itself (OS2004), and a struct or class without a method one of
+    // its interfaces needs (OS2063, at the struct's name), as natively.
+    void CheckInterfaces() const {
+        for (const auto& kv : m_ifaceInfo) {
+            std::vector<std::string> todo = kv.second.bases;
+            std::set<std::string> seen;
+            while (!todo.empty()) {
+                const std::string b = todo.back();
+                todo.pop_back();
+                if (b == kv.first)
+                    throw ScriptError("error OS2004: " + kv.first + " extends itself (through the interfaces it extends)",
+                                      kv.second.line, kv.second.column);
+                if (!seen.insert(b).second) continue;
+                auto it = m_ifaceInfo.find(b);
+                if (it != m_ifaceInfo.end()) todo.insert(todo.end(), it->second.bases.begin(), it->second.bases.end());
+            }
+        }
+        for (const auto& kv : m_classes) {
+            const UserClass& c = kv.second;
+            if (c.isInterface) continue;
+            for (const std::string& iface : c.interfaces) {
+                std::vector<std::pair<std::string, std::string>> need;
+                std::set<std::string> seen;
+                RequiredMethods(iface, need, seen);
+                for (const auto& m : need) {
+                    bool has = false;
+                    for (const UserClass* k = &c; k && !has;) {
+                        has = k->methods.count(m.first) != 0;
+                        auto b = k->base.empty() ? m_classes.end() : m_classes.find(k->base);
+                        k = b == m_classes.end() ? nullptr : &b->second;
+                    }
+                    std::set<std::string> seenDefault;
+                    if (!has && !HasDefault(iface, m.first, seenDefault)) {
+                        auto pos = m_classPos.find(c.name);
+                        throw ScriptError("error OS2063: " + c.name + " does not have `" + m.first + "`, which " + iface + " needs",
+                                          pos == m_classPos.end() ? 0 : pos->second.first,
+                                          pos == m_classPos.end() ? 0 : pos->second.second);
+                    }
+                }
+            }
+        }
+    }
+    std::map<std::string, std::pair<int, int>> m_classPos;   // where each struct's or class's name is written
+    // `Shape s = v`, a parameter `Shape s`: v as a value of the interface (__iface_value, design note 156): a struct or
+    // class object that does not implement it is OS2062, as natively.
+    static ExprPtr InterfaceValue(ExprPtr v, const std::string& iface, int line) {
+        auto call = std::make_unique<CallExpr>("__iface_value");
+        call->line = line;
+        call->args.push_back(std::move(v));
+        call->args.push_back(std::make_unique<StringExpr>(iface));
+        return call;
+    }
+    // The interface named by the type of the declaration or parameter at m_pos (`Shape s`, `public Shape s`), or "".
+    std::string InterfaceTypeAhead() const {
+        std::vector<std::size_t> starts;
+        for (std::size_t i = m_pos; m_toks[i].type == Tok::Ident && m_toks[i].line == m_toks[m_pos].line; i = SkipTypeSuffix(i + 1))
+            starts.push_back(i);
+        if (starts.size() < 2) return "";
+        const std::size_t t = starts[starts.size() - 2];
+        if (t + 1 != starts.back() || !m_interfaces.count(m_toks[t].text)) return "";
+        return m_toks[t].text;
     }
     // Skip `[modifiers] enum Name [: type] { ... }` (already collected by ScanEnums).
     bool SkipEnumDecl() {
@@ -605,6 +770,7 @@ public:
         if (m_aliasError) throw *m_aliasError;
         std::vector<StmtPtr> top;
         ParseMembers(top, funcs);
+        CheckInterfaces();   // design note 156
         if (m_constAsserts.empty()) return top;
         // `const assert` (design note 155): the top-level constants first, then the checks, then the rest
         std::vector<StmtPtr> out;
@@ -734,6 +900,7 @@ public:
             return;
         }
         if (IsEnumAhead()) { SkipEnumDecl(); return; }
+        if (InterfaceAhead()) { ParseInterface(); return; }   // design note 156
         if (AtRepeat() || ConstAssertAhead()) { top.push_back(ParseStatement()); return; }   // not read as a function
         {   // C# words OkayScript has no meaning for: say so plainly instead of a confusing parse error
             std::size_t i = m_pos;
@@ -1131,7 +1298,12 @@ private:
                     decl.paramTypeParam.resize(decl.params.size(), -1);
                     decl.paramTypeParam.push_back(ParamTypeParamAt(m_pos, m_classTypeParams));
                 }
+                const std::string iface = InterfaceTypeAhead();   // `Shape s` (design note 156)
                 std::string p = ConsumeIdentRun("parameter");
+                if (!iface.empty()) {
+                    decl.paramIface.resize(decl.params.size());
+                    decl.paramIface.push_back(iface);
+                }
                 if (isRef) {
                     decl.paramRef.resize(decl.params.size());
                     decl.paramRef.push_back(1);
@@ -1536,6 +1708,7 @@ private:
         while (Check(Tok::Ident) && Peek().text != "class" && Peek().text != "struct") ++m_pos;
         const bool isStruct = Expect(Tok::Ident, "'class'").text == "struct";
         const int line = Peek().line;
+        m_classPos[Peek().text] = {Peek().line, Peek().column};   // design note 156
         const std::string name = Expect(Tok::Ident, "class name").text;
         if (Check(Tok::Lt))   // `struct Fixed<T, const long N>` (design note 153): not in the VM yet
             for (std::size_t i = m_pos; i < SkipTypeSuffix(m_pos); ++i)
@@ -1554,11 +1727,17 @@ private:
         classTypeParams.swap(m_classTypeParams);
         struct KeepClassParams { std::vector<FunctionDecl::TypeParam>& a; std::vector<FunctionDecl::TypeParam>& b; ~KeepClassParams() { a.swap(b); } }
             keepClassParams{m_classTypeParams, classTypeParams};
-        if (Match(Tok::Colon)) {   // class Dog : Animal (a plain class it extends)
-            cls.base = Expect(Tok::Ident, "base class").text;
-            m_pos = SkipTypeSuffix(m_pos);
-            if (!m_userClasses.count(cls.base)) throw ScriptError(name + " can't extend '" + cls.base + "': it is not a class in this file", line);
-            if (cls.base == name) throw ScriptError(name + " can't extend itself", line);
+        if (Match(Tok::Colon)) {   // class Dog : Animal (a plain class it extends); `struct Circle : Shape, Named` (note 156)
+            do {
+                const std::string b = Expect(Tok::Ident, "base class").text;
+                m_pos = SkipTypeSuffix(m_pos);
+                if (m_interfaces.count(b)) { cls.interfaces.push_back(b); continue; }
+                if (!cls.base.empty() || !cls.interfaces.empty())
+                    throw ScriptError(name + " can extend one class, written first: '" + b + "' is not an interface", line);
+                cls.base = b;
+                if (!m_userClasses.count(cls.base)) throw ScriptError(name + " can't extend '" + cls.base + "': it is not a class in this file", line);
+                if (cls.base == name) throw ScriptError(name + " can't extend itself", line);
+            } while (Match(Tok::Comma));
         }
         Expect(Tok::LBrace, "'{'");
         auto addField = [&](std::string fname, unsigned char kind, int vis, ExprPtr init, bool isStatic,
@@ -2088,6 +2267,7 @@ private:
                                     : opt ? std::make_pair(opt, false) : ItemKindAhead();
             const int declLine = Peek().line;
             const std::size_t declStart = m_pos;   // `long[3] cells` (design note 154)
+            const std::string declIface = isVar ? std::string() : InterfaceTypeAhead();   // `Shape s = v` (note 156)
             // `T x = v` / `T x` in a generic function: v converted to the type T stands for; T's zero (design note 153)
             const bool ofTypeParam = !isVar && IsFnTypeParam(Peek()) && m_toks[m_pos + 1].type == Tok::Ident &&
                                      m_toks[m_pos + 1].line == Peek().line;
@@ -2107,6 +2287,7 @@ private:
                 init = std::make_unique<CallExpr>("__none");   // `long? x` starts as None
             }
             if (ofTypeParam) init = TypeParamValue(std::move(init), typeParam, declLine);
+            if (!declIface.empty() && init) init = InterfaceValue(std::move(init), declIface, declLine);
             if (auto* from = dynamic_cast<VarExpr*>(init.get()); from && !from->dotted && IsConstArray(from->n)) {
                 auto copy = std::make_unique<CallExpr>("__new_list");   // `var t = K`: a copy to change (design note 155)
                 copy->line = declLine;
@@ -2735,6 +2916,27 @@ private:
                 m_pos = SkipTypeSuffix(m_pos);   // `is List<int>`
                 CheckTypeWords(typeAt, m_pos);
                 CountOperator();
+                if (Check(Tok::Ident) && Peek().line == line && (m_userClasses.count(type) || m_interfaces.count(type))) {
+                    // `if (s is Square q)` (design note 156, as natively): q is s as a Square, in the condition and what
+                    // it guards (a hidden local, as a pattern's name)
+                    const Token nameTok = m_toks[m_pos++];
+                    const std::string t = HiddenName("$is");
+                    Hoist(t, line);
+                    ExprPtr test = AndOf(BindOf(t, std::move(l), line),
+                                         std::make_unique<BinaryExpr>(Tok::Is, VarOf(t, line), std::make_unique<StringExpr>(type)));
+                    Pat bind;
+                    bind.k = Pat::K::Bind;
+                    bind.name = nameTok.text;
+                    bind.line = nameTok.line;
+                    bind.column = nameTok.column;
+                    auto subject = [&]() { return VarOf(t, line); };
+                    auto declare = [&](const std::string& h) { Hoist(h, line); };
+                    test = AndOf(std::move(test), PatternTest(bind, subject, declare, line));
+                    test->line = line;
+                    m_binds.push_back({test.get(), isTok.line, isTok.column});
+                    l = std::move(test);
+                    continue;
+                }
                 l = std::make_unique<BinaryExpr>(Tok::Is, std::move(l), std::make_unique<StringExpr>(type));
                 l->line = line;
                 continue;
@@ -2877,6 +3079,21 @@ private:
                 call->args.push_back(VarOf("__tp_" + m_toks[m_pos + 1].text, Peek().line));
                 m_pos += 2;
                 e = std::move(call);
+                continue;
+            }
+            if (const Token& w = m_toks[m_pos + 1];
+                w.type == Tok::Ident && (m_userClasses.count(w.text) || m_interfaces.count(w.text))) {
+                // `s as Circle` (design note 156, as natively): a `Circle?`, Has(s) when s is one, else None
+                const int line = Peek().line;
+                const std::string t = HiddenName("$as");
+                Hoist(t, line);
+                m_pos += 2;
+                ExprPtr test = AndOf(BindOf(t, std::move(e), line),
+                                     std::make_unique<BinaryExpr>(Tok::Is, VarOf(t, line), std::make_unique<StringExpr>(w.text)));
+                auto t2 = std::make_unique<TernaryExpr>(std::move(test), CallOf("__optional", line, VarOf(t, line)),
+                                                        CallOf("__none", line));
+                t2->line = line;
+                e = std::move(t2);
                 continue;
             }
             std::string type;

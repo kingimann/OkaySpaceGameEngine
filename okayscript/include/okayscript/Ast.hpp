@@ -128,6 +128,8 @@ struct FunctionDecl {
     /// `T[] xs` (its items); -1 for any other parameter. Empty when the function has no type parameters.
     std::vector<signed char> paramTypeParam;
     signed char resultTypeParam = -1;   ///< `-> T`: what it returns is converted to the type T stands for
+    /// `Shape s` (design note 156): per parameter, the interface its argument must implement ("" none; empty: none).
+    std::vector<std::string> paramIface;
     /// `body` as bytecode, compiled the first time it runs; set when loaded from a bytecode file (body then empty).
     mutable ChunkPtr code;
     /// The defaults as bytecode (null: none), compiled the first time they are used, or loaded with the program.
@@ -170,8 +172,10 @@ struct UserClass {
     /// `struct Box<T>` (design note 153): its type parameters. `Box<long> { v = 5 }` and `Box<long>(5)` pass the types
     /// as arguments named "__tp_<name>"; each field written as a type parameter is converted to its type.
     std::vector<std::string> typeParams;
-    /// `struct P : Shape` (design note 156): the interfaces it implements, as written.
+    /// `struct P : Shape` (design note 156): the interfaces it implements, as written (an interface: those it extends).
     std::vector<std::string> interfaces;
+    /// An `interface` (design note 156): its default bodies are its methods; no object is made of it.
+    bool isInterface = false;
 };
 
 /// A parsed source file: its top-level statements, its functions (hoisted: callable before their definition) and

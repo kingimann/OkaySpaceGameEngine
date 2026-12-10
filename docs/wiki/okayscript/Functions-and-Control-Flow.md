@@ -359,9 +359,12 @@ it is used with (monomorphization), so a generic call costs the same as a normal
 - `const` type parameters (`<const unsigned long N>`) take a whole number known while compiling instead of a type; see
   [const type parameters](#const-type-parameters) below.
 - A generic function with its type arguments written, `Twice<long>`, names one copy of it, and that copy is a function
-  value like any other (2026-12-10, design note 151; [below](#function-values-and-lambdas)). Without them it is OS2011
-  (a value is one function), and so is a generic with a function-type parameter (`F: (T) => R`), whose copies are made
-  from the lambda a call gives it.
+  value like any other (2026-12-10, design note 151; [below](#function-values-and-lambdas)). Given where a function type
+  is wanted (a declared variable, a parameter, a field), the type arguments may be left out: that type's parameters and
+  result tell them (`(long) => long f = Twice` is `Twice<long>`; 2026-12-10, design note 156). Where nothing tells them
+  (`var f = Twice`, or a type parameter the function type does not name) it is OS2011 (a value is one function), and so
+  is a generic with a function-type parameter (`F: (T) => R`), whose copies are made from the lambda a call gives it.
+  A method is not a value (generic or not).
 - A generic function that calls itself with a type one level bigger each time (`Deep<T>` calling `Deep(W<T> { .. })`)
   would need a copy for every depth, without end. A copy for a type nested more than 32 levels deep is OS2240, which
   names the function and the first copies made (design note 112); before 2026-12-08 the compiler ran until it was
@@ -385,7 +388,7 @@ function Apply(long[] xs, (long) => long f) -> long {
 var f = Twice<double>              // one copy of Twice, as a function value
 print(f(1.25))
 long[3] xs = [1, 2, 3]
-print(Apply(xs[..], Twice<long>))
+print(Apply(xs[..], Twice))        // Twice<long>: from Apply's parameter type
 long zero = Make()                 // T is long: from where the result goes
 print(zero)
 ```

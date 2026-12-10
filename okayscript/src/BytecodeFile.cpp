@@ -90,6 +90,11 @@ public:
             lamb.U32((std::uint32_t)l.defaults.size());
             for (int d : l.defaults) lamb.I32(d);
             lamb.U32(l.body);
+            // format 1.4: the parameters' kinds and list or map item types (design note 135)
+            lamb.U32((std::uint32_t)l.kinds.size());
+            for (unsigned char k : l.kinds) lamb.U8(k);
+            lamb.U32((std::uint32_t)l.items.size());
+            for (unsigned char k : l.items) lamb.U8(k);
         }
         Out strs;
         strs.U32((std::uint32_t)m_strings.size());
@@ -123,7 +128,10 @@ public:
     }
 
 private:
-    struct LambdaRecord { int id; std::vector<std::uint32_t> params; std::vector<int> defaults; std::uint32_t body; };
+    struct LambdaRecord {
+        int id; std::vector<std::uint32_t> params; std::vector<int> defaults; std::uint32_t body;
+        std::vector<unsigned char> kinds, items;
+    };
     const Program& m_prog;
     std::vector<std::string> m_strings;
     std::unordered_map<std::string, std::uint32_t> m_stringIndex;
@@ -159,6 +167,8 @@ private:
         for (const std::string& p : l.params) r.params.push_back(S(p));
         for (const ChunkPtr& d : l.defaults) r.defaults.push_back(d ? (int)AddChunk(d) : -1);
         r.body = AddChunk(l.body);
+        for (unsigned char k : l.paramKinds) r.kinds.push_back(Kind(k));
+        r.items = l.paramItems;
         m_lambdas.push_back(std::move(r));
         return (std::uint32_t)m_lambdas.size() - 1;
     }
@@ -183,6 +193,7 @@ private:
         // format 1.3: the parameters' list and map item types (design note 131)
         o.U32((std::uint32_t)fn.paramItems.size());
         for (unsigned char k : fn.paramItems) o.U8(k);
+        o.U8(fn.refThis ? 1 : 0);   // format 1.4: written `ref this` (design note 134)
     }
     // A member's visibility as one byte: 0 private, 1 public, 2 internal (design note 75; files written before it hold
     // only 0 and 1, which mean the same).
@@ -305,6 +316,7 @@ struct RawChunk {
 struct RawLambda {
     int id = 0;
     std::vector<std::string> params;
+    std::vector<unsigned char> kinds, items;   // format 1.4 (design note 135)
     std::vector<int> defaults;
     std::uint32_t body = 0;
     int refs = 0;
@@ -513,6 +525,14 @@ private:
             if (nd > l.params.size()) in.Bad("a lambda has more defaults than parameters");
             for (std::size_t i = 0; i < nd; ++i) l.defaults.push_back(in.I32());
             l.body = in.U32();
+            if (m_minor >= 4) {
+                const std::size_t nk = in.Count(1);
+                if (nk > l.params.size()) in.Bad("a lambda has more kinds than parameters");
+                for (std::size_t i = 0; i < nk; ++i) l.kinds.push_back((unsigned char)in.U8());
+                const std::size_t ni = in.Count(1);
+                if (ni > l.params.size()) in.Bad("a lambda has more item types than parameters");
+                for (std::size_t i = 0; i < ni; ++i) l.items.push_back(Items(in));
+            }
         }
         if (!in.Done()) in.Bad("extra bytes");
         // Each chunk's lambdas: in range, used once, and their chunks numbered after the chunk (so no chunk can reach
@@ -564,6 +584,11 @@ private:
             const std::size_t ni = in.Count(1);
             if (ni > fn.params.size()) in.Bad("a function has more item types than parameters");
             for (std::size_t i = 0; i < ni; ++i) fn.paramItems.push_back(Items(in));
+        }
+        if (m_minor >= 4) {
+            const unsigned flags = in.U8();
+            if (flags > 1) in.Bad("a function's flags are not known");
+            fn.refThis = flags == 1;
         }
         m_pending.push_back(std::move(p));
     }
@@ -674,6 +699,8 @@ private:
                 auto p = std::make_shared<LambdaProto>();
                 p->id = base + (int)((long long)l.id - lo);
                 p->params = l.params;
+                p->paramKinds = l.kinds;
+                p->paramItems = l.items;
                 for (int d : l.defaults) p->defaults.push_back(d < 0 ? nullptr : m_built[(std::size_t)d]);
                 p->body = m_built[l.body];
                 m_builtLambdas[li] = p;

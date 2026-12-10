@@ -11275,3 +11275,46 @@ numbers: a parameter, a `foreach` name and a read `this` cannot change a struct"
 
 **Written from, and IP.** Written from our native compiler's rules (`Check.cpp` Changeable and ReadOnlyCheck, their
 OS2006 messages) and the VM's compiler, in our own words. **Possible IP conflicts:** none found.
+
+## 135. One syntax for native and VM: `Find` gives a `T?`; item types of reassigned lists, lambda parameters and static fields (2026-12-10)
+
+Unification step 6, the rest of design notes 130 and 131's "still different" (`LANGUAGE_COMPLETENESS.md` S-98, U-14,
+S-88).
+
+- **`Find` is a `T?` in `okayscript script`.** Natively `xs.Find(f)` is an `Optional<T>`: printed `Has(3)` or
+  `None`, tested with `is None` / `is Has`, taken apart with `??`. With the typed number model on, the VM's `Find`
+  now gives a map `{"__optional": has, "value": item}` (Support.hpp MakeOptional, OptionalState, OptionalItem):
+  `Value::AsString` prints it as natively; `IsNullish` is true for None only; `??` (JumpUnlessNullishKeep) and `?.`
+  (JumpIfNullishNull) give the item of a Has; `is None` and `is Has` test it (IsType); `==` is true between two
+  Nones, None and null, and two Has with equal items, so `xs.Find(f) == null` is no longer true for a found 0;
+  `copy_value` copies a struct inside a Has. Under the engine's rules `Find` gives the item as before.
+- **A variable given a new list later.** The VM parser keeps, per function, the item type each variable was declared
+  with (`List<long> xs = ..`, `var xs = List<long>()`; Parser.cpp NoteItems, ItemsOfVar), and wraps the value of a
+  later `xs = value` in `__typed_items` as the declaration's was, so `xs = ["a"]` and `xs = ys` with a `List<int>`
+  are refused at that line (natively OS2002). A parameter or a name declared without an item type hides an outer one.
+- **Lambda parameters.** `(long n, List<long> ys) =>` now keeps each parameter's kind and item type
+  (`LambdaExpr::paramKinds`, `paramItems`, copied to `LambdaProto`); with the typed model on, a call converts and
+  checks the arguments as a function's are (CallLambda). Under the engine's rules nothing changes.
+- **Static fields.** `static List<long> ids` keeps its item type (the parser dropped it for statics), and with the
+  typed model on a static field's starting value and every later write (`R.ids = ..`, a bare name inside the class)
+  convert to its declared type and check its items (Runtime.ipp StaticValue). Natively there are no static members
+  (S-88), so these are checked by the VM's own tests only.
+- **A list with no item type given to a `List<long>` parameter** (a literal kept in `var xs = [1, 2]`, a list a
+  library method made) is no longer typed in place, which changed the caller's own list; the parameter gets a typed
+  copy (TypedCollection's `ownCopy`). Natively the caller's list always had its type, and a parameter only reads it
+  (design note 134).
+- **Bytecode format 1.4** (with design note 134's `place_guard`): a function's `ref this` byte after its item types,
+  and a lambda's parameter kinds and item types after its body.
+- **Still different:** only `Find` makes a `T?` in the VM (no `T? x = ..`, `None` alone, `is Has(v)` naming the item,
+  or `match`); a variable named like a VM library function (`sum`) is not called in its place (natively the user's
+  name wins).
+
+**Tests.** `tests/both/agree/find_optional`, `typed_items_reassign`; `tests/both/refuse/list_reassign_wrong_type`,
+`list_reassign_other_list`, `lambda_list_param_wrong_items`; `okayscript/tests/test_errors.cpp` "`Find` gives a
+`T?`..." and "a static field and a lambda parameter keep their item types..." (and the engine's rules give the
+item); `test_bytecode.cpp` "`ref this`, a lambda's parameter types and place_guard survive a bytecode file". The new
+both-programs also run from bytecode files with the same output. `run_both.sh`: 418 passed, 0 failed.
+
+**Written from, and IP.** Written from our native compiler's optional rules (`okay.core` Optional, the wiki's Data
+Types and Variables page) and typing of List and Map (`Check.cpp`), and the VM's existing code, in our own words.
+**Possible IP conflicts:** none found.

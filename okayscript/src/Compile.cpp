@@ -255,6 +255,8 @@ private:
         auto proto = std::make_shared<LambdaProto>();
         proto->id = e.id;
         proto->params = e.params;
+        proto->paramKinds = e.paramKinds;
+        proto->paramItems = e.paramItems;
         proto->defaults.resize(e.defaults.size());
         for (std::size_t i = 0; i < e.defaults.size(); ++i)
             if (e.defaults[i]) proto->defaults[i] = CompileExpr(*e.defaults[i]);

@@ -274,7 +274,7 @@ template <class V> void BasicRuntime<V>::Assign(const std::string& n, const V& v
     if (statics && detail::AssignIn(*statics, n, v)) return;
     if (auto* f = SelfField(n)) { WriteField(self, *f, v); return; }
     if (SelfProperty(n)) { SetMember(self, n, v, false); return; }   // design note 75: `Hp = 4` in a method runs its `set`
-    if (methodClass) if (V* sf = StaticField(methodClass, n)) { *sf = v; return; }   // a static field of the class
+    if (methodClass) if (V* sf = StaticField(methodClass, n)) { *sf = StaticValue(methodClass, n, v); return; }   // a static field of the class
     Global().vars[n] = v;   // a new name becomes a global
 }
 namespace detail {
@@ -314,7 +314,7 @@ template <class V> void BasicRuntime<V>::AssignCached(const std::string& n, cons
     if (statics && detail::AssignIn(*statics, n, v)) return;
     if (auto* f = SelfField(n)) { WriteField(self, *f, v); return; }
     if (SelfProperty(n)) { SetMember(self, n, v, false); return; }   // design note 75
-    if (methodClass) if (V* sf = StaticField(methodClass, n)) { *sf = v; return; }
+    if (methodClass) if (V* sf = StaticField(methodClass, n)) { *sf = StaticValue(methodClass, n, v); return; }
     auto& slot = Global().vars[n];   // a new name becomes a global
     slot = v;
     detail::FillCache(&cache, Global(), n, &slot, GlobalEpochFor(n));
@@ -661,6 +661,11 @@ template <class V> V BasicRuntime<V>::WithFields(const V& v, std::vector<V>& val
 template <class V> V BasicRuntime<V>::CopyStruct(const V& v) {
     auto m = v.AsMap();
     if (!m) return v;
+    if (OptionalState(v) == 2) {   // a `T?` holds its own copy of a struct (design note 135)
+        const V item = OptionalItem(v);
+        const V copied = CopyStruct(item);
+        return copied.AsMap() == item.AsMap() ? v : MakeOptional(&copied);
+    }
     auto tag = m->find("__class");
     if (tag == m->end() || !tag->second.IsString()) return v;
     const UserClass* c = FindClass(tag->second.AsString());
@@ -771,12 +776,23 @@ template <class V> V* BasicRuntime<V>::StaticField(const UserClass* c, const std
             for (auto& sf : c->staticFields) {
                 V v = sf.HasInit() ? EvalCode(sf.init.get(), sf.initCode) : DefaultForKind<V>(sf.kind);
                 if (sf.kind & 0x0F) v = CoerceToKind<V>(sf.kind, v, sf.name);
+                if (sf.items) v = detail::TypedCollection<V>(std::move(v), sf.items);   // design note 135
                 (*box.AsMap())[sf.name] = std::move(v);
             }
         }
         return &(*box.AsMap())[name];
     }
     return nullptr;
+}
+template <class V> V BasicRuntime<V>::StaticValue(const UserClass* c, const std::string& name, const V& v) {
+    if (!detail::TypedNumbersOn()) return v;   // the engine's rules: stored as given, as before
+    for (int guard = 0; c && guard < 64; c = BaseOf(*c), ++guard)
+        for (const FieldDef& sf : c->staticFields)
+            if (sf.name == name) {   // design note 135: the declared type converts, a List<T> checks its items
+                V out = (sf.kind & 0x0F) ? CoerceToKind<V>(sf.kind, v, sf.name) : v;
+                return sf.items ? detail::TypedCollection<V>(std::move(out), sf.items) : out;
+            }
+    return v;
 }
 template <class V> bool BasicRuntime<V>::CallStatic(const std::string& cls, const std::string& method, std::vector<V>& args, V& out) {
     for (const UserClass* c = FindClass(cls); c; c = BaseOf(*c)) {
@@ -818,6 +834,8 @@ template <class V> bool BasicRuntime<V>::IsType(const V& v, const std::string& t
         return type == "object";
     }
     if (type == "null") return IsNullish(v) && !v.IsBool();
+    if (type == "None" && detail::TypedNumbersOn()) return OptionalState(v) == 1 || (IsNullish(v) && !v.IsBool());   // design note 135
+    if (type == "Has" && detail::TypedNumbersOn()) return OptionalState(v) == 2;
     if (type == "number" || type == "float" || type == "double") return v.IsNumber();
     if (type == "int" || type == "long" || type == "short" || type == "signed char" || type == "unsigned char" ||
         type == "unsigned short" || type == "unsigned int" || type == "unsigned long") {
@@ -1011,7 +1029,7 @@ template <class V> bool BasicRuntime<V>::SetDotted(const std::string& name, cons
     if (base.find('.') == std::string::npos) {
         if (base == "this" && detail::IsClassInstance(self)) { SetMember(self, field, v, false); return true; }
         if (!classes.empty() && !Has(base))
-            if (const UserClass* c = FindClass(base)) if (V* sf = StaticField(c, field)) { *sf = v; return true; }
+            if (const UserClass* c = FindClass(base)) if (V* sf = StaticField(c, field)) { *sf = StaticValue(c, field, v); return true; }
         if (Has(base) && detail::IsClassInstance(Get(base))) { SetMember(Get(base), field, v, true); return true; }
     }
     if (hooks && hooks->WriteName(*this, name, v)) return true;
@@ -1089,7 +1107,7 @@ V BasicRuntime<V>::InvokeCall(const FunctionDecl& fn, const V* args, std::size_t
             if (i < argc) v = args[i];
             else if (fn.HasDefault(i)) v = detail::DefaultArg(*this, fn, i);
             else if (k) v = DefaultForKind<V>(k);
-            if (i < fn.paramItems.size() && fn.paramItems[i]) v = detail::TypedCollection<V>(std::move(v), fn.paramItems[i]);
+            if (i < fn.paramItems.size() && fn.paramItems[i]) v = detail::TypedCollection<V>(std::move(v), fn.paramItems[i], true);
             detail::BindParam(*this, code, frame, i, std::move(v), k, fn.params[i]);
         }
     } else {
@@ -1102,7 +1120,7 @@ V BasicRuntime<V>::InvokeCall(const FunctionDecl& fn, const V* args, std::size_t
             if (present[i]) v = slot[i];
             else if (fn.HasDefault(i)) v = detail::DefaultArg(*this, fn, i);
             else v = k ? DefaultForKind<V>(k) : V{};
-            if (i < fn.paramItems.size() && fn.paramItems[i]) v = detail::TypedCollection<V>(std::move(v), fn.paramItems[i]);
+            if (i < fn.paramItems.size() && fn.paramItems[i]) v = detail::TypedCollection<V>(std::move(v), fn.paramItems[i], true);
             detail::BindParam(*this, code, frame, i, std::move(v), k, fn.params[i]);
         }
     }
@@ -1269,6 +1287,10 @@ template <class V> V BasicRuntime<V>::CallLambdaBody(const V& f, std::vector<V>&
         V v;
         if (present[i]) v = slot[i];
         else if (i < proto->defaults.size() && proto->defaults[i]) { RunChunk(*proto->defaults[i]); v = std::move(retVal); }
+        if (detail::TypedNumbersOn()) {   // `(long n, List<int> xs) =>` (design note 135; the engine's rules: as before)
+            if (i < proto->paramKinds.size() && proto->paramKinds[i]) v = CoerceToKind<V>(proto->paramKinds[i], v, ps[i]);
+            if (i < proto->paramItems.size() && proto->paramItems[i]) v = detail::TypedCollection<V>(std::move(v), proto->paramItems[i], true);
+        }
         Define(ps[i], v);
     }
     if (code.generator) {

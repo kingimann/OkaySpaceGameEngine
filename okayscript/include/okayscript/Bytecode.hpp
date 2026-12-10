@@ -183,6 +183,7 @@ struct Chunk {
 struct LambdaProto {
     int id = 0;
     std::vector<std::string> params;
+    std::vector<unsigned char> paramKinds, paramItems;   ///< as LambdaExpr's (design note 135)
     std::vector<ChunkPtr> defaults;
     ChunkPtr body;
 };

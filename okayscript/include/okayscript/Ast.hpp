@@ -330,6 +330,9 @@ struct IndexCompoundAssignExpr : ExprOf<ExprKind::IndexCompoundAssign> {
 struct LambdaExpr : ExprOf<ExprKind::Lambda> {
     int id = 0;
     std::vector<std::string> params;
+    /// `(long n, List<int> xs) =>`: each parameter's declared kind and list or map item type (CollectionItems), as a
+    /// function's (design note 135); empty when none is written.
+    std::vector<unsigned char> paramKinds, paramItems;
     std::vector<ExprPtr> defaults;
     StmtList body;   ///< compiled with the code that makes the lambda (LambdaProto in Bytecode.hpp)
     std::string Dump() const override;

@@ -586,6 +586,11 @@ private:
             decl.isAsync = m_asyncNext;
             m_asyncNext = false;
             struct Restore { int& k; int v; ~Restore() { k = v; } } restore{m_fnKind, savedKind};
+            ItemScope items(m_itemVars);
+            for (std::size_t i = 0; i < decl.params.size(); ++i) {   // a parameter hides an outer variable's type
+                const unsigned char pi = i < decl.paramItems.size() ? decl.paramItems[i] : 0;
+                m_itemVars.back()[decl.params[i]] = {(unsigned char)(pi & 0x0F), (pi & 0x20) != 0};
+            }
             decl.body = ParseBlock();
         }
         return decl;
@@ -1003,7 +1008,7 @@ private:
                 const bool isVarWord = Match(Tok::Var);
                 const unsigned char kind = Check(Tok::Ident) ? flags : KAny;
                 const auto item = isVarWord ? std::make_pair((unsigned char)KAny, false) : ItemKindAhead();
-                const unsigned char items = isStatic ? 0 : CollectionItems(item.first, item.second);   // design note 131
+                const unsigned char items = CollectionItems(item.first, item.second);   // design notes 131, 135 (static too)
                 const int declLine = Peek().line;
                 std::string fname = ConsumeIdentRun("field name");
                 SkipAutoPropertyBody();
@@ -1285,6 +1290,7 @@ private:
             int initCol = Peek().column;
             if (Match(Tok::Assign)) { initCol = Peek().column; init = TypedItemsInit(ParseInitializer(isVar), item); }
             CheckLiteralInit(kind, name, init.get(), declLine, initCol);
+            NoteItems(name, item, init.get());
             if (!Check(Tok::Comma)) { EndStatement(); return std::make_unique<VarDeclStmt>(name, std::move(init), kind); }
             auto multi = std::make_unique<MultiStmt>();   // int a = 1, b = 2;
             multi->list.push_back(std::make_unique<VarDeclStmt>(name, std::move(init), kind));
@@ -1294,6 +1300,7 @@ private:
                 int col2 = Peek().column;
                 if (Match(Tok::Assign)) { col2 = Peek().column; i2 = TypedItemsInit(ParseExpression(), item); }
                 CheckLiteralInit(kind, n2, i2.get(), declLine, col2);
+                NoteItems(n2, item, i2.get());
                 multi->list.push_back(std::make_unique<VarDeclStmt>(n2, std::move(i2), kind));
             }
             Match(Tok::Semicolon);
@@ -1625,7 +1632,15 @@ private:
             Expect(Tok::LParen, "'('");
             bool sawDefault = false;
             while (!Check(Tok::RParen)) {
+                // `(long n)`, `(List<int> xs)`: kept and checked as a function's parameters are (design note 135)
+                const unsigned char pk = (unsigned char)(DeclKindAhead() & 0x0F);
+                const auto item = ItemKindAhead();
                 std::string p = ConsumeIdentRun("parameter");
+                if (pk) { lam->paramKinds.resize(lam->params.size()); lam->paramKinds.push_back(pk); }
+                if (const unsigned char items = CollectionItems(item.first, item.second)) {
+                    lam->paramItems.resize(lam->params.size());
+                    lam->paramItems.push_back(items);
+                }
                 ExprPtr def;
                 if (Match(Tok::Assign)) { def = ParseExpression(); sawDefault = true; }
                 else if (sawDefault)
@@ -1637,6 +1652,8 @@ private:
             Expect(Tok::RParen, "')'");
         }
         Expect(Tok::Arrow, "'=>'");
+        ItemScope items(m_itemVars);
+        for (const std::string& p : lam->params) m_itemVars.back()[p] = {(unsigned char)KAny, false};
         if (Check(Tok::LBrace)) lam->body = ParseBlock();
         else lam->body.push_back(std::make_unique<ReturnStmt>(ParseExpression()));
         return lam;
@@ -1651,8 +1668,10 @@ private:
         }
         if (Match(Tok::Assign)) {
             ExprPtr value = ParseAssignment();
-            if (auto* var = dynamic_cast<VarExpr*>(left.get()))
+            if (auto* var = dynamic_cast<VarExpr*>(left.get())) {
+                if (!var->dotted) value = TypedItemsInit(std::move(value), ItemsOfVar(var->n));   // design note 135
                 return std::make_unique<AssignExpr>(var->n, std::move(value));
+            }
             // Assigning a member of an expression: GetComponent<SpriteRenderer>().color = c.
             if (dynamic_cast<MemberExpr*>(left.get())) {
                 auto* me = static_cast<MemberExpr*>(left.release());
@@ -2223,6 +2242,29 @@ private:
     int m_nesting = 0;                                      // ParseUnary recursion depth
     int m_fnKind = 0;          // the body being read: 0 the top level, 1 a function or lambda, 2 an async function
     bool m_asyncNext = false;  // the next ParseParamsAndBody reads an async function's body
+    // design note 135: the list or map item type each variable was declared with (`List<int> xs = ..`, `var xs =
+    // List<int>()`), innermost function last, so `xs = value` later converts and checks the new value too. A name
+    // declared without one is kept with {KAny, false} to hide an outer one.
+    std::vector<std::unordered_map<std::string, std::pair<unsigned char, bool>>> m_itemVars{1};
+    void NoteItems(const std::string& name, std::pair<unsigned char, bool> item, const Expr* init) {
+        if (item.first == KAny && !item.second && init)
+            if (auto* call = dynamic_cast<const CallExpr*>(init); call && call->name == "__typed_items" && call->args.size() == 3)
+                if (auto* k = dynamic_cast<const NumberExpr*>(call->args[1].get()))
+                    if (auto* m = dynamic_cast<const BoolExpr*>(call->args[2].get())) item = {(unsigned char)k->v, m->v};
+        m_itemVars.back()[name] = item;
+    }
+    std::pair<unsigned char, bool> ItemsOfVar(const std::string& name) const {
+        for (auto it = m_itemVars.rbegin(); it != m_itemVars.rend(); ++it) {
+            auto f = it->find(name);
+            if (f != it->end()) return f->second;
+        }
+        return {(unsigned char)KAny, false};
+    }
+    struct ItemScope {
+        std::vector<std::unordered_map<std::string, std::pair<unsigned char, bool>>>& s;
+        explicit ItemScope(std::vector<std::unordered_map<std::string, std::pair<unsigned char, bool>>>& v) : s(v) { s.emplace_back(); }
+        ~ItemScope() { s.pop_back(); }
+    };
     int m_stmtNesting = 0;                                  // statement / block / lambda recursion depth
     int m_unpackLoops = 0;                                  // hidden variables of `for [a, b] in xs` loops
     int m_rangeLoops = 0;                                   // hidden variables of `for i in a..b` and `repeat n`

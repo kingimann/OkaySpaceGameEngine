@@ -347,6 +347,8 @@ public:
     bool MaySee(bool isPublic, bool isInternal, const UserClass* owner) const;
     /// The static field `name` of class c or a base: its value's place (made on first use), or nullptr.
     V* StaticField(const UserClass* c, const std::string& name);
+    /// v as the static field `name` of c (or a base) keeps it: its declared type and item type, typed model only.
+    V StaticValue(const UserClass* c, const std::string& name, const V& v);
     /// ClassName.Method(args): a static method. False when `cls` is no class or has no such static method.
     bool CallStatic(const std::string& cls, const std::string& method, std::vector<V>& args, V& out);
     /// `a op b` with a class object on either side that defines `operator op`: true with out set.

@@ -296,8 +296,15 @@ Flow BasicRuntime<V>::RunChunkLoop(const Chunk& c, V* const slots, unsigned char
                     case Op::JumpIfTrue: --sp; if (bp[sp].AsBool()) pc = in.a; break;
                     case Op::JumpIfFalseKeep: if (!bp[sp - 1].AsBool()) pc = in.a; else --sp; break;
                     case Op::JumpIfTrueKeep: if (bp[sp - 1].AsBool()) pc = in.a; else --sp; break;
-                    case Op::JumpIfNullishNull: if (IsNullish(bp[sp - 1])) { bp[sp - 1] = V{}; pc = in.a; } break;
-                    case Op::JumpUnlessNullishKeep: if (!IsNullish(bp[sp - 1])) pc = in.a; else --sp; break;
+                    case Op::JumpIfNullishNull:
+                        if (IsNullish(bp[sp - 1])) { bp[sp - 1] = V{}; pc = in.a; }
+                        else if (OptionalState(bp[sp - 1]) == 2) bp[sp - 1] = OptionalItem(bp[sp - 1]);   // design note 135
+                        break;
+                    case Op::JumpUnlessNullishKeep:
+                        if (IsNullish(bp[sp - 1])) { --sp; break; }
+                        if (OptionalState(bp[sp - 1]) == 2) bp[sp - 1] = OptionalItem(bp[sp - 1]);   // `Has(x) ?? y` is x
+                        pc = in.a;
+                        break;
                     case Op::SkipUnlessIndexable: {
                         const V& a = bp[sp - in.b];
                         if (a.AsArray() || a.AsMap()) break;

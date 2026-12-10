@@ -196,6 +196,30 @@ int main() {
         in.GetLimits().nativeNumbers = true;
         CHECK_EQ(oktest::Run(typedBytes, &in), std::string("2147483648\n2147483649\n"));
     }
+    TEST("`ref this`, a lambda's parameter types and place_guard survive a bytecode file (format 1.4, design notes 134-135)");
+    {
+        const char* src = "struct P {\n    public long x\n    public function Bump(ref this) { x = x + 1 }\n}\n"
+                          "var f = (long n, List<long> ys) => n + ys[0]\nList<long> big = [2147483647]\n"
+                          "print(f(1, big))\nfunction Change(P p) {\n    p.Bump()\n}\nChange(P { x = 1 })\n";
+        std::string typedBytes;
+        {
+            okayscript::detail::TypedNumbersScope on(true);
+            okayscript::Program p;
+            okayscript::ParseSource(src, p);
+            typedBytes = okayscript::WriteBytecode(p, "guard.okay");
+        }
+        okayscript::Program p;
+        okayscript::ReadBytecode(typedBytes, p);
+        CHECK(p.classes.at("P").methods.at("Bump").decl.refThis);
+        bool guard = false;
+        for (const okayscript::Instr& i : p.functions.at("Change").code->code) guard = guard || i.op == okayscript::Op::PlaceGuard;
+        CHECK(guard);
+        okayscript::Interpreter in;
+        okayscript::InstallStandardLibrary(in);
+        in.GetLimits().nativeNumbers = true;
+        const std::string got = oktest::Run(typedBytes, &in);
+        CHECK(got.find("2147483648\nERROR runtime 9: error OS2006: `p` is a parameter") == 0);
+    }
     TEST("loaded chunks hold the same instructions as compiled ones");
     {
         okayscript::Program src;

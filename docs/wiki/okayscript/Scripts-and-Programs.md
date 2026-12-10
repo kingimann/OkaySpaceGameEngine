@@ -119,8 +119,11 @@ explains it.
 | `~x` (bitwise not) | yes | yes | [Language Reference](Language-Reference#operators-and-precedence) |
 | Constant arrays `const int[] K = [..]` | yes | no | [Data Types and Variables](Data-Types-and-Variables#constant-arrays) |
 | `a ? b : c` | no (use `if` as a value) | yes | [Functions and Control Flow](Functions-and-Control-Flow#if-and-match-as-values) |
-| `??`, `?.` | yes (on `T?`) | yes (on `null`) | |
-| `match`, enums with data | yes | no | [Functions and Control Flow](Functions-and-Control-Flow) |
+| `T?`, `None`, `??`, `?.`, `is Has(v)` | yes | `okayscript script`: yes since 2026-12-10 (design note 138); in the engine `None` is `null` | [Data Types and Variables](Data-Types-and-Variables#shorter-optionals) |
+| `match` (statement and value) | yes | yes since 2026-12-10, the same patterns and checks (OS2050, OS2051) | [Functions and Control Flow](Functions-and-Control-Flow#match) |
+| Plain enums (`enum Color { Red, Green }`) | yes; a case prints its name | yes; `okayscript script` prints the name since 2026-12-10 (design note 142), the engine prints the number | [Structures and Objects](Structures-and-Objects#enums) |
+| Wrapping operators `+% -% *%` (and `+%=` ..) | yes | `okayscript script`: yes since 2026-12-10, the same results; in the engine plain `+ - *` | [Data Types and Variables](Data-Types-and-Variables) |
+| Enums with data | yes | no | |
 | Escapes `\n \t \r \0 \\ \" \'`, `\u{263A}` and `\xHH` (one byte) in text | yes | yes (since 2026-12-08; before, `\r`, `\0`, `\'` and `\u{..}` lost their backslash) | any other escape (`\q`) and a `\x` without two hex digits are an error on both sides (OS1001); one reader of escapes for both |
 | Number literals: `42`, `2.5`, `.5`, `1e3`, `1.5e-7`, `0xFF`, `0b1010` | yes | yes (since 2026-12-08; before, a script refused exponents, hex and binary) | the same lexer reads them for both, and refuses `1.2.3`, `12abc`, `1_000`, `0x12G4` and `1e999` the same way; a script's number model still differs (below) |
 | Character literals `'a'`, `'é'`, `'\u{1F600}'` | yes, a `char` (a code point) | yes, read the same (exactly one character, the same errors); `okayscript script`: a `char` (a code point) since 2026-12-08; in the engine, text of that one character | `'ab'`, `''`, `'\q'` and `'\u{D800}'` are errors on both sides |
@@ -134,11 +137,13 @@ explains it.
 | `public` / `private` on members | enforced while compiling (OS2190) | enforced while running | |
 | Properties `get` / `set` | yes | yes | [Structures and Objects](Structures-and-Objects#properties-get-and-set) |
 | `interface`, generics `<T>`, `extend` | yes | no | |
-| `ref` parameters, `F(ref x)` | yes | refused (an error since 2026-12-08; before, the word was ignored and the caller's variable never changed) | in a script, return the new value: `n = F(n)` |
+| `ref` parameters, `F(ref x)` | yes | yes since 2026-12-10 on named functions and methods: the place gets the parameter's last value when the call ends (design note 139); a List or Map parameter without `ref` is read only in `okayscript script`, as natively | before 2026-12-10 refused, and before 2026-12-08 the word was ignored |
 | A function's name as a value, `var f = Add` | yes | refused (an error since 2026-12-08; before, it read as `0`) | in a script, wrap the call in a lambda: `(a, b) => Add(a, b)` |
 | Lambdas and closures | yes | yes | a script's closures see later changes; a program's copy or borrow, checked |
+| A program's own function or variable named like a library function (`var sum = ..`) | the program's | the program's since 2026-12-10 (design note 140; before, a variable lost to the script library's `sum`, `min`, `abs` ...); a native the host defines comes first | |
 | Typed errors `throws` / `try` / `catch` | yes (errors are enums) | `try`/`catch`/`finally`, throw any value | the `try F(..)` expression is refused in a script (before 2026-12-08 `return try F(..)` returned `0` without calling F) |
-| `defer` | yes | no | [Memory Management](Memory-Management) |
+| `defer` | yes | yes since 2026-12-10 (design note 143) | [Memory Management](Memory-Management) |
+| `if (c) a else b` as a value, `panic("..")` | yes | yes since 2026-12-10 (design note 143) | |
 | `yield` generators | no | yes | |
 | `async function`, `await` | yes (worker threads) | yes (one thread, its own scheduler) | [Multithreading and Async](Multithreading-and-Async#async-and-await) |
 | Events `event`, `emit`, `+=`, `-=` | yes | yes | [Structures and Objects](Structures-and-Objects) |

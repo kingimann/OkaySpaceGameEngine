@@ -194,6 +194,8 @@ private:
         o.U32((std::uint32_t)fn.paramItems.size());
         for (unsigned char k : fn.paramItems) o.U8(k);
         o.U8(fn.refThis ? 1 : 0);   // format 1.4: written `ref this` (design note 134)
+        o.U32((std::uint32_t)fn.paramRef.size());   // format 1.5: the `ref` parameters (design note 139)
+        for (unsigned char r : fn.paramRef) o.U8(r);
     }
     // A member's visibility as one byte: 0 private, 1 public, 2 internal (design note 75; files written before it hold
     // only 0 and 1, which mean the same).
@@ -590,6 +592,15 @@ private:
             if (flags > 1) in.Bad("a function's flags are not known");
             fn.refThis = flags == 1;
         }
+        if (m_minor >= 5) {
+            const std::size_t nr = in.Count(1);
+            if (nr > fn.params.size()) in.Bad("a function has more `ref` marks than parameters");
+            for (std::size_t i = 0; i < nr; ++i) {
+                const unsigned r = in.U8();
+                if (r > 1) in.Bad("a `ref` mark is " + std::to_string(r));
+                fn.paramRef.push_back((unsigned char)r);
+            }
+        }
         m_pending.push_back(std::move(p));
     }
     void ReadFunctions(std::pair<const unsigned char*, std::size_t> s) {
@@ -609,10 +620,12 @@ private:
         d.isPublic = v == 1;
         d.isInternal = v == 2;
     }
-    // A list or map's item type byte (CollectionItems): 0, or 0x40 with 0x20 for a map and a kind below 16.
-    static unsigned char Items(In& in) {
+    // A list or map's item type byte (CollectionItems): 0, or 0x40 with 0x20 for a map and a kind below 16; from format
+    // 1.5 also a `T?` (kOptionalItems and a kind below 16, design note 138).
+    unsigned char Items(In& in) const {
         const unsigned v = in.U8();
-        if (v != 0 && (v & 0x80 || !(v & 0x40))) in.Bad("an item type is " + std::to_string(v));
+        const bool optional = m_minor >= 5 && (v & 0xF0) == kOptionalItems;
+        if (v != 0 && !optional && (v & 0x80 || !(v & 0x40))) in.Bad("an item type is " + std::to_string(v));
         return (unsigned char)v;
     }
     void Fields(In& in, std::vector<FieldDef>& fields) {

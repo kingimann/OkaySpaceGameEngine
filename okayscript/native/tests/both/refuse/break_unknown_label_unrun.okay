@@ -1,0 +1,8 @@
+// An unknown loop name in a function that never runs is refused before the program runs, on both sides (design note
+// 141: the VM found it only when the function first ran).
+function Never() {
+    for i in 0..3 {
+        break rows
+    }
+}
+print("ran")

@@ -15,10 +15,7 @@ template <class V> BasicInterpreter<V>::BasicInterpreter() {
     m_rt.out = &std::cout;
     m_rt.in = &std::cin;
     m_rt.scriptFunctionsFirst = true;   // a program's own functions are not hidden by the library's
-    m_rt.builtins["__new_list"] = detail::NewList<V>;
-    m_rt.builtins["__new_array"] = detail::NewArray<V>;
-    m_rt.builtins["__new_map"] = detail::NewMap<V>;
-    m_rt.builtins["__typed_items"] = detail::TypedItems<V>;   // `List<int> xs = ..` (design note 126)
+    detail::InstallSyntaxBuiltins<V>(m_rt.builtins);   // what the parser's lowerings call (Support.hpp)
 }
 
 template <class V> void BasicInterpreter<V>::Define(const std::string& name, BasicNativeFn<V> fn, Arity arity) {

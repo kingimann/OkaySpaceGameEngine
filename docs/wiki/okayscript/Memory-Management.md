@@ -902,7 +902,8 @@ them with any pointer.
 ## defer: code that runs when a block is left
 
 **Status: Implemented** (round E8, 2026-12-05; native compiler, linux-x64, linux-arm64, windows-x64; also while
-compiling; not in the script VM).
+compiling; the script VM since 2026-12-10, design note 143: the same ways out and order, OS2184; it does not check
+OS2183, OS2185 and OS2186).
 
 `defer statement` runs the statement at every way out of the block it is written in: its end, `return`, `break`,
 `continue` and an error that leaves it, the latest `defer` first, mixed in that order with the cleanup of the block's

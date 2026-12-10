@@ -205,6 +205,7 @@ template <class V> const char* ValueKindName(const V& v) {
     if (v.IsNumber()) return "a number";
     if (v.IsVec3()) return "a vector";
     if (v.IsArray()) return "a list";
+    if (auto m = v.AsMap(); m && m->count("__optional")) return "a `T?` (take its value out with `??` or `match`)";
     if (v.IsMap()) return "a map";
     return "that value";
 }
@@ -312,9 +313,11 @@ template <class V> V ItemFor(const V& c, const V& v) {
 /// else is returned as it is. `ownCopy` (a parameter, design note 135): a list or map with no item type yet is not
 /// typed in place, which would change the caller's own one; the parameter gets a typed copy (natively the caller's
 /// list had its type already, and a parameter only reads it).
+template <class V> V OptionalValue(V v, unsigned char kind);
 template <class V> V TypedCollection(V v, unsigned char items, bool ownCopy = false) {
     if constexpr (HasInt<V>::value) {
         if (!items || !TypedNumbersOn()) return v;
+        if (items & kOptionalItems) return OptionalValue(std::move(v), (unsigned char)(items & 0x0F));   // design note 138
         const unsigned char k = (unsigned char)(items & 0x0F);
         const bool isMap = (items & 0x20) != 0;
         auto word = [](unsigned char kind) {
@@ -368,6 +371,38 @@ template <class V> V TypedItems(std::vector<V>& a) {
     if (a.size() < 3) return a[0];
     return TypedCollection(a[0], CollectionItems((unsigned char)SafeInt(a[1].AsFloat()), a[2].AsBool()));
 }
+/// v where a `T?` of `kind` is wanted (design note 138: `long? x = 5`, a `T?` parameter, field or result), with the
+/// typed number model on, as natively: a `T?` stays one (its item converted to T), the VM's nothing (`None`, `null`, a
+/// function that gave nothing) is None, and any other value becomes `Has(value)`, converted to T (a number to its
+/// exact type; text where a number is wanted is refused, natively OS2002). The engine's rules: v as it is.
+template <class V> V OptionalValue(V v, unsigned char kind) {
+    if constexpr (HasInt<V>::value) {
+        if (!TypedNumbersOn()) return v;
+        auto item = [&](const V& x) -> V {
+            if (kind == KAny) return x;
+            const bool ok = IsExactNumberKind(kind) ? x.IsNumber() && !((kind != KF32 && kind != KF64) && x.RealPtr())
+                                                    : kind == KString ? x.IsString() : kind == KBool ? x.IsBool() : true;
+            V out;
+            if (ok && !IsExactNumberKind(kind)) return x;
+            if (ok && TypedCoerce(kind, x, out)) return out;
+            std::string want = KindName(kind, true);
+            want = want.substr(want.find(' ') + 1);
+            throw RuntimeError("expected " + want + "?, found " + (x.RealPtr() ? std::string("a float") : std::string(ValueKindName(x))), 0);
+        };
+        const int st = OptionalState(v);
+        if (st == 1) return v;
+        if (st == 2) {
+            const V had = OptionalItem(v);
+            const V conv = item(had);
+            return MakeOptional(&conv);
+        }
+        if (IsNullish(v)) return MakeOptional<V>(nullptr);
+        const V conv = item(v);
+        return MakeOptional(&conv);
+    }
+    (void)kind;
+    return v;
+}
 /// The items of a list literal `[1, 2.5]` in the typed number model: a whole-number literal that fits an int becomes
 /// an int and a float literal a double, as natively (an array's items have the type of its first); one that does not
 /// fit stays as it is, for the declared type to convert (`List<long> xs = [3000000000]`).
@@ -410,6 +445,134 @@ template <class V> V NewMap(std::vector<V>& a) {
         for (auto& pr : *pairs)
             if (auto kv = pr.AsArray(); kv && kv->size() >= 2) (*v.AsMap())[(*kv)[0].AsString()] = (*kv)[1];
     return v;
+}
+// ---- `ref` arguments (design note 139): `F(ref x)` passes x marked ({"__ref": x}); a function with `ref` parameters
+// gives back {"__refcall": result, "__out": [last value of each `ref` argument, by argument]}, and the call's code
+// writes each into its place (Parser.cpp, WithRefWrites).
+template <class V> bool IsRefMark(const V& v) {
+    auto m = v.AsMap();
+    return m && m->count("__ref");
+}
+/// A List or Map value itself (not a class or struct object, a function value, an event or a `T?`).
+template <class V> bool IsPlainCollection(const V& v) {
+    if (v.IsArray()) return true;
+    auto m = v.AsMap();
+    return m && !IsClassInstance(v) && !IsCallableValue(v) && !m->count("__optional") && !m->count("__ref");
+}
+/// A List or Map method that changes it (natively one that takes `ref this`).
+inline bool ChangesCollection(const std::string& m) {
+    static const char* const kChanging[] = {"Add", "AddRange", "Clear", "Dequeue", "Enqueue", "Insert", "Pop", "Push",
+        "Remove", "RemoveAll", "RemoveAt", "RemoveLast", "Reverse", "Set", "Sort", "TryAdd", "clear", "insert", "pop",
+        "push", "remove", "remove_at", "reverse", "set", "sort"};
+    for (const char* c : kChanging) if (m == c) return true;
+    return false;
+}
+/// Argument i of a call of fn: unmarked for a `ref` parameter (one not written `ref` at the call is OS2048, as is
+/// `ref` before an argument of another parameter); in the typed number model a `ref` argument has exactly the
+/// parameter's number type (OS2002).
+template <class V, class Fn> V RefArgument(const Fn& fn, std::size_t i, const V& v, unsigned char kind) {
+    const std::string name = fn.name.substr(fn.name.rfind('.') + 1);
+    const bool marked = IsRefMark(v);
+    if (!fn.IsRefParam(i)) {
+        if (marked) throw RuntimeError("error OS2048: this parameter of `" + name + "` is not `ref`: leave `ref` out", 0);
+        return v;
+    }
+    if (!marked) throw RuntimeError("error OS2048: `" + name + "` changes this argument: write `ref` before it", 0);
+    V item = v.AsMap()->at("__ref");
+    if constexpr (HasInt<V>::value) {
+        std::string had;
+        if (TypedNumbersOn() && IsExactNumberKind(kind) && TypedTypeName(item, had)) {
+            std::string want = KindName(kind, true);
+            want = want.substr(want.find(' ') + 1);
+            if (had != want)
+                throw RuntimeError("error OS2002: expected " + want + ", found " + had +
+                                   " (a `ref` argument has exactly the parameter's type)", 0);
+        }
+    }
+    return item;
+}
+template <class V> V RefResult(V ret, V outs) {
+    V m = V::MakeMap();
+    (*m.AsMap())["__refcall"] = std::move(ret);
+    (*m.AsMap())["__out"] = std::move(outs);
+    return m;
+}
+/// The builtins the parser's lowerings call (the standalone interpreter and the engine register the same set):
+/// `new List<T>()` and friends (__new_list, __new_array, __new_map), `List<int> xs = ..` (__typed_items, design note
+/// 126), and `T?` and `match` (design note 138): __optional(v, kind) is OptionalValue, __none() is None (the engine's
+/// rules: null), __item(o) the item of a Has (anything else as it is), __bound(x) true (an assignment inside a
+/// condition: a pattern's name or `match`'s value), __no_arm() the error when no arm took the value.
+template <class V, class Map> void InstallSyntaxBuiltins(Map& b) {
+    b["__new_list"] = NewList<V>;
+    b["__new_array"] = NewArray<V>;
+    b["__new_map"] = NewMap<V>;
+    b["__typed_items"] = TypedItems<V>;
+    b["__optional"] = [](std::vector<V>& a) {
+        if (a.empty()) return V{};
+        return OptionalValue<V>(a[0], a.size() > 1 ? (unsigned char)(SafeInt(a[1].AsFloat()) & 0x0F) : (unsigned char)KAny);
+    };
+    b["__none"] = [](std::vector<V>&) {
+        if constexpr (HasInt<V>::value) { if (TypedNumbersOn()) return MakeOptional<V>(nullptr); }
+        return V{};
+    };
+    b["__item"] = [](std::vector<V>& a) { return a.empty() ? V{} : OptionalState(a[0]) == 2 ? OptionalItem(a[0]) : a[0]; };
+    b["__bound"] = [](std::vector<V>&) { return V{true}; };
+    b["__no_arm"] = [](std::vector<V>&) -> V { throw RuntimeError("no arm of this `match` takes the value", 0); };
+    // `Color.Green` (design note 142): in the typed number model a case that prints its name, {"__enum": "Color",
+    // "name": "Green", "value": 5} (its number for `as int`, `==`, `match` and `switch`); the engine's rules: 5
+    b["__enum"] = [](std::vector<V>& a) -> V {
+        if (a.size() < 3) return V{};
+        if constexpr (HasInt<V>::value) {
+            if (TypedNumbersOn()) {
+                V m = V::MakeMap();
+                auto& mp = *m.AsMap();
+                mp["__enum"] = a[0];
+                mp["name"] = a[1];
+                mp["value"] = V::Int((std::int64_t)SafeInt64(a[2].AsNumber()), IntKind::I32);
+                return m;
+            }
+        }
+        return V{a[2].AsFloat()};
+    };
+    // a +% b, a -% b, a *% b (design note 142): the typed model wraps at the type's width; the engine's rules add
+    auto wrapping = [](Tok op) {
+        return [op](std::vector<V>& a) -> V {
+            if (a.size() < 2) return V{};
+            if constexpr (HasInt<V>::value) {
+                V out;
+                if (TypedNumbersOn() && TypedWrapping(op, a[0], a[1], out)) return out;
+            }
+            const float x = a[0].AsFloat(), y = a[1].AsFloat();
+            return V{op == Tok::Plus ? x + y : op == Tok::Minus ? x - y : x * y};
+        };
+    };
+    b["__wrap_add"] = wrapping(Tok::Plus);
+    b["__wrap_sub"] = wrapping(Tok::Minus);
+    b["__wrap_mul"] = wrapping(Tok::Star);
+    // `panic("message")` (design note 143, as natively): stops the program with exit code 70 and the message; a
+    // script's `try` does not catch it
+    b["panic"] = [](std::vector<V>& a) -> V { throw PanicError(a.empty() ? std::string() : a[0].AsString(), 0); };
+    b["__ref_mark"] = [](std::vector<V>& a) {   // `ref x` at a call (design note 139)
+        V m = V::MakeMap();
+        (*m.AsMap())["__ref"] = a.empty() ? V{} : a[0];
+        return m;
+    };
+    b["__ref_out"] = [](std::vector<V>& a) -> V {   // (result, argument, function): that `ref` argument's last value
+        auto m = a.size() >= 3 ? a[0].AsMap() : decltype(a[0].AsMap()){};
+        if (!m || !m->count("__out"))
+            throw RuntimeError("error OS2048: this parameter of `" + (a.size() >= 3 ? a[2].AsString() : std::string()) +
+                                   "` is not `ref`: leave `ref` out", 0);
+        auto list = m->at("__out").AsArray();
+        const std::size_t i = (std::size_t)SafeInt(a[1].AsFloat());
+        return list && i < list->size() ? (*list)[i] : V{};
+    };
+    b["__ref_result"] = [](std::vector<V>& a) -> V {
+        if (a.empty()) return V{};
+        auto m = a[0].AsMap();
+        if (!m) return a[0];
+        auto r = m->find("__refcall");
+        return r == m->end() ? a[0] : r->second;
+    };
 }
 } // namespace detail
 

@@ -11381,6 +11381,202 @@ unchanged.
 `Check.cpp` NameLoop, their OS2260 messages) and the VM's parser and compiler, in our own words. **Possible IP
 conflicts:** none found.
 
+## 138. One syntax for native and VM: `T?` declarations, `is Has(v)` and `match` in the script VM (2026-12-10)
+
+Unification step 8 (`LANGUAGE_COMPLETENESS.md` S-64, S-65, S-98, U-14): design note 135 gave the VM's `Find` a `T?`;
+the rest of the native optional forms and `match` (round E1) now read and run the same in `okayscript script`.
+
+- **`T?` types.** The VM parser reads `long? x`, `P? best`, `unsigned int? n` (a '?' touching the type, a name or `{`
+  after it on its line, so `a ? b : c` stays a choice; `SkipTypeSuffix`, `OptionalKindAhead`). Its byte is
+  `kOptionalItems` (0x80) plus the kind of T (Environment.hpp), in the place a `List<T>`'s item byte goes, so
+  `detail::TypedCollection` makes the value a `T?` wherever that byte is already used: a parameter, a lambda parameter,
+  a field. A declaration and a later assignment of the variable wrap the value in `__optional(value, kind)` (as
+  `__typed_items` for lists, design note 135); a function written `-> T?` wraps each `return`. `OptionalValue`
+  (Support.hpp) keeps a `T?` (its item converted), makes the VM's nothing None, and makes anything else `Has(it)`,
+  converted to T (text where a `long?` is wanted is an error at that line, natively OS2002). `None` alone is
+  `__none()`, `Optional<long>.None` and `Optional<long>.Has(x)` are read too, and `var z = None` is OS2053 as
+  natively. A `long? x` with no value starts as None (natively OS2007 when read before it is set).
+- **`x is Has(v)`** (also `Has(3)`, `Has(_)`): `__bound($is = x) && $is is Has && __bound(v$n = __item($is))`, with the
+  hidden locals declared before the statement (`ParseStatement` puts `m_hoists` there). The name is renamed to its
+  hidden local (`m_renames`) for the rest of the condition and the guarded body only, so after the `if` it is an unknown
+  name and an outer variable of that name is not changed. It is refused (OS2104, the native message) outside an `if`
+  or `while` condition or joined other than with `&&` (`TakeBinds`).
+- **`match`** as a statement and as a value, with the native arms: `_`, a name, a literal, a range (`0..10`,
+  `'a'..='z'`), `None`, `Has(p)`, an enum's case (`Red`, `Color.Red`), `if` guards; an arm ends at a line break, `,`
+  or `;`. A statement is `var $match = x` and an `if`/`else if` chain; a value is a `?:` chain whose first test sets
+  the hidden local. While parsing, from the patterns alone, as the native checker: OS2050 when the arms do not cover
+  the value (no `_` or name; true and false; None and `Has(_)`; every case of the enum), OS2051 for an arm after one
+  that takes every value, a literal twice or a case taken twice. A case with values (`Rect(w, h)`) is refused: script
+  files have no enums with values (S-96).
+- No new instruction: the lowering uses the VM's nodes and five builtins (`__optional`, `__none`, `__item`,
+  `__bound`, and `__no_arm` for a value no arm takes, which natively cannot happen). They are registered once, by
+  `detail::InstallSyntaxBuiltins` (Support.hpp), for the standalone interpreter and the engine (`OkayScriptVM_Alias.cpp`
+  calls it instead of its own four lines). Bytecode format 1.5: a parameter's or field's item byte may be a `T?` byte.
+- **The engine's rules:** `__optional` gives the value as it is and `__none()` is null; `is None` is the engine's null
+  and `is Has` anything else, so a `match` on None and `Has(x)` runs there too.
+- **Still different:** the VM finds a wrong type (a `T?` given where a `long` is wanted) while running; a pattern's name
+  can be assigned in the VM (natively OS2006).
+
+**Tests.** `tests/both/agree/optional_declarations`, `optional_is_has`, `match_values`; `tests/both/refuse/
+match_not_covered_none`, `match_not_covered_number`, `match_not_covered_case`, `match_arm_after_wildcard`,
+`match_same_literal`, `is_has_outside_condition`, `is_has_with_or`, `is_has_name_after_if`, `none_alone`,
+`optional_as_number`, `optional_wrong_item`, `optional_param_wrong_item`; `tests/both/panic/match_bound_overflow`;
+`okayscript/tests/test_bytecode.cpp` "a `T?` parameter's and field's byte survive a bytecode file". `run_both.sh`: 462
+passed, 0 failed; the VM's own tests pass (parser 107, interpreter 105, errors 133, classes 42, vm 571, bytecode 149,
+fuzz 232 checks). Not run: the engine's VM build and Windows.
+
+**Written from, and IP.** Written from our native compiler's rules (`Check.cpp` MatchCore, IsPattern, NoneValue and
+their OS2050, OS2051, OS2053, OS2104 messages; the wiki's Data Types and Variables and Functions and Control Flow
+pages) and the VM's parser, in our own words. **Possible IP conflicts:** none found.
+
+## 139. One syntax for native and VM: `ref` parameters, and List and Map parameters read only, in the script VM (2026-12-10)
+
+`LANGUAGE_COMPLETENESS.md` S-80 and U-10: the VM refused `ref` on a parameter since 2026-12-08 (it had been ignored),
+and a List or Map parameter without `ref` could be changed there (natively OS2006, design note 134).
+
+- **`ref T n`** on a named function's or method's parameter (`FunctionDecl::paramRef`; bytecode format 1.5 keeps the
+  marks after a function's flags byte). A local function, a function value, a constructor and an operator still refuse
+  it with a message. A `ref` parameter is not read only (Compile.cpp, Function).
+- **`F(ref x)`**: the VM passes the place's value marked (`__ref_mark`); the called function checks each argument
+  against its parameter, as the native checker does: a `ref` parameter without `ref` at the call and `ref` before
+  another parameter's argument are OS2048, and in the typed number model a `ref` argument has exactly the parameter's
+  number type (OS2002, `TypedTypeName`). When the body ends, the `ref` parameters' last values go back with the result
+  (`RefResult`), one per argument of the call (named arguments too), and the call's code, made by the parser
+  (`WithRefWrites`), writes each into its place: `__ref_result($r = F(..), x = __ref_out($r, 0, "F"))`. The place may
+  be a variable, a field (`q.x`) or a list item (`ys[i]`, its index worked out once); anything else is OS2019, and the
+  same variable twice in one call OS2049, as natively. So the caller's place ends with what the function left in the
+  parameter: the native result for every program the native checker accepts (it refuses two `ref`s to one value).
+- **Read-only Lists and Maps.** With the typed number model on, a List or Map that a parameter or a `foreach` name
+  holds directly (not inside a struct) is read only, as natively: `xs[i] = v` and a changing method (`Add`, `Insert`,
+  `Remove`, `RemoveAt`, `RemoveLast`, `Clear`, `Set`, `Sort`, `Reverse`, `Push`, `Pop`, and the lower-case forms) are
+  OS2006 while running, at the statement's line (`GuardWalk`, `GuardEnd`, `IsPlainCollection`, `ChangesCollection`).
+  Reading them (`Count`, `Contains`, `xs[i]`, `foreach`) is unchanged. The OS2006 message for a parameter is now the
+  native one ("`ref` lends it to be changed").
+- **A bug found on the way:** a method written `(ref this, long by)` took `this` as its first parameter, so `c.Add(2)`
+  gave 2 to `this` and nothing to `by` (it added nothing). `ref this` is no parameter now; the arguments are the ones
+  after it.
+- **The engine's rules:** `ref` parameters work there too (they are not part of the number model); the read-only check
+  of Lists and Maps is compiled only with the typed number model, so engine game scripts keep changing them.
+- **Still different:** two `ref` arguments to items of one list with the same index are not refused while running
+  (natively a panic); the place is written when the call ends, not while it runs (a function that also reads the
+  caller's variable by another way, natively refused, would see the old value).
+
+**Tests.** `tests/both/agree/ref_parameter` (was `vm_refuses/`), `ref_parameters`, `method_ref_this_args`;
+`tests/both/refuse/ref_missing_at_call`, `ref_not_a_ref_parameter`, `ref_not_a_place`, `ref_lent_twice`,
+`ref_wrong_type`, `list_param_add`, `list_param_set_item`, `map_param_set`, `foreach_list_add`; `tests/both/panic/
+ref_param_overflow`; `okayscript/tests/test_errors.cpp` (`ref` under the engine's rules, OS2048 both ways, a function
+value refused) and `test_bytecode.cpp` "`ref` parameters survive a bytecode file". The new agree programs also run
+from bytecode files. `run_both.sh`: 486 passed, 0 failed.
+
+**Written from, and IP.** Written from our native compiler's parameter rules (`Check.cpp`, its OS2048, OS2049, OS2019,
+OS2002 and OS2006 messages; the wiki's Functions and Control Flow page) and the VM's existing place guard, in our own
+words. Passing a value in and writing it back when the call ends is a general technique (call by value-result).
+**Possible IP conflicts:** none found.
+
+## 140. One syntax for native and VM: a program's own name wins over the script VM's library (2026-12-10)
+
+Design note 135's "still different": the VM's library has free functions the native compiler does not (`sum`, `min`,
+`max`, `abs`, `clamp` ... the builtins), and a call by name found the library's first unless the program had a
+function of that name, so `var sum = (long a) => a + 1` then `sum(1)` called the library's `sum` (it printed 0).
+Natively a program's own name is the only one.
+
+- `BasicRuntime::Call`, with `scriptFunctionsFirst` (the standalone interpreter, `okayscript script`): after the
+  program's methods and functions, a variable (local or global) of the called name that the library also has is
+  called (a lambda, a function value, an event); a variable holding anything else is an error at the call ("'abs' is
+  a number, not a function, so it can't be called"; natively OS2002 at the same line) instead of the library's
+  function running. The lookup is made only when the name is a library builtin, so calls of the program's functions and
+  of names the library does not have cost what they did.
+- Kept as before: a native the host defined (`Interpreter::Define`, such as the command line's `print`, `input`,
+  `write`) is still found first, the embedding API's rule (`okayscript/tests/test_native.cpp` "natives are found before
+  script functions"); and the engine (`scriptFunctionsFirst` off) keeps its builtins first.
+
+**Tests.** `tests/both/agree/user_names_win`; `tests/both/refuse/call_value_named_like_library`;
+`okayscript/tests/test_errors.cpp` "a program's variable named like a library builtin is the one called".
+`run_both.sh`: 490 passed, 0 failed.
+
+**Written from, and IP.** Written from the native compiler's name rules and the VM's call path, in our own words.
+**Possible IP conflicts:** none found.
+
+## 141. One syntax for native and VM: an unknown loop name is found before the script runs (2026-12-10)
+
+Design note 137's "still different": the VM's compiler found `break rows` with no loop named `rows` around it when the
+function was first compiled, which is when it first ran, so a function that never ran (or ran late) hid the mistake;
+natively it is OS2260 before the program runs.
+
+- The VM parser keeps the names of the loops around the statement it reads (`m_loopNames`): a named loop pushes its
+  name while its body is read, a function's and a lambda's body start with none (a lambda's `break` cannot leave a loop
+  outside it). `break name` and `continue name` with no loop of that name around them, and a loop named like one around
+  it, are OS2260 while reading, with the native messages, at the word's line. The compiler's own checks stay (a
+  bytecode file is checked when it is made).
+- Nothing else changes: the jumps are made as before (design note 137).
+
+**Tests.** `tests/both/refuse/break_unknown_label_unrun`, `continue_label_in_lambda`, `label_twice_unrun` (each in a
+function that never runs, or a lambda: both sides refuse before running); `okayscript/tests/test_parser.cpp` (an
+unknown name in a function and in a lambda). `run_both.sh`: 496 passed, 0 failed.
+
+**Written from, and IP.** Written from our native compiler's rule (`Check.cpp` NameLoop, its OS2260 messages) and
+design note 137, in our own words. **Possible IP conflicts:** none found.
+
+## 142. One syntax for native and VM: enum cases print their names, and `+% -% *%` in the script VM (2026-12-10)
+
+`LANGUAGE_COMPLETENESS.md` S-95 (natively `print(Color.Green)` writes `Green`; the VM wrote `5`) and S-34 (the round
+E1 wrapping operators, a parse error in the VM).
+
+- **Enum cases.** The VM parser makes `Color.Green` the call `__enum("Color", "Green", 5)` (it was the number 5). In the
+  typed number model (`okayscript script`) that is a value `{"__enum": "Color", "name": "Green", "value": 5}`:
+  `Value::AsString` writes its name (`print`, `$".."`, a List's printing), `Value::AsFloat` and the typed model's
+  `ToNum` give its number, so `==`, `!=`, `as int`, `switch` (`SwitchCase` compares numbers) and `match` (design note
+  138) work as before, and `c.Name()` gives the name. Under the engine's rules `__enum` gives the number, as before.
+  No bytecode change (a call).
+- **`a +% b`, `a -% b`, `a *% b`** and `x +%= n` (also `-%=`, `*%=`; a name, a dotted field or a list item, its index
+  worked out once): the parser reads '+', '-' or '*' with a '%' touching it (`%=` for the assignment) at the precedence
+  of `+` and `*`, as the native parser, and makes the calls `__wrap_add`, `__wrap_sub`, `__wrap_mul`. In the typed
+  model `TypedWrapping` (TypedNumbers.hpp) takes whole numbers of one type (a literal takes the other side's; two
+  literals an int when both fit, else a long), works in 128 bits and wraps the result to the type's width; a float is an
+  error (natively OS2012, while compiling). Under the engine's rules they are `+`, `-` and `*`.
+- **Still different:** `E.Count`, `E.Cases()`, `E.FromValue(n)` and `T[E]` (round E3) are native only; the VM lets an
+  enum's case take part in arithmetic and compare with a number (natively refused).
+
+**Tests.** `tests/both/agree/enum_names`, `enum_cases_values`, `wrapping_operators`; `tests/both/refuse/
+wrapping_float`; `tests/both/panic/wrapping_then_plain` (`+%` wraps where `+` still panics); `okayscript/tests/
+test_errors.cpp` (the typed model and the engine's rules), `test_parser.cpp` (the `__enum` call). The agree programs also
+run from bytecode files. `run_both.sh`: 506 passed, 0 failed.
+
+**Written from, and IP.** Written from our native compiler's rules (the wiki's Data Types and Variables and Structures
+and Objects pages, `Check.cpp`'s wrapping operators) and the VM's existing number code, in our own words. Two's
+complement wrapping is general arithmetic. **Possible IP conflicts:** none found.
+
+## 143. One syntax for native and VM: `if` as a value, `defer`, `panic` and `as` from text in the script VM (2026-12-10)
+
+Chosen from the open S rows by what a game maker hits most often in code written for the native compiler, where the
+script VM either refused it or, worse, gave a different answer without a word:
+
+- **`if (c) a else b` as a value** (S-56, round E1). Natively there is no `a ? b : c` (S-42), so native-style code
+  writes `return if (v < 0) -1 else 1`, which the VM refused. The VM parser reads it where a value starts
+  (ParsePrimary) as its `?:` node, so only the taken branch is worked out; `else if` chains; no `else` is OS2103 with
+  the native message.
+- **`defer stmt` and `defer { .. }`** (S-104, round E8; cleanup at every way out of a block is everyday game code: a
+  counter put back, a state popped). The VM parser makes the rest of the block `try { rest } finally { stmt }`
+  (`ParseBlockRest`, `DeferStart`; at the top level the rest of the program, `ParseMembers`), so the code runs at the
+  block's end, on `return`, `break`, `continue` and a thrown error, the latest `defer` first, through the VM's existing
+  `finally` (no new instruction). A `return`, or a `break` or `continue` that is not inside a loop of the `defer`'s own,
+  is OS2184 with the native message. A panic runs no `defer` on either side.
+- **`panic("message")`** (S-105): the VM had no `panic` ("call to undefined function"). It is a builtin of the shared
+  set (`InstallSyntaxBuiltins`) that stops with the message and exit code 70, as natively; a message that is not a
+  literal is OS2002 while reading.
+- **`text as int`** (S-50): the VM read a number from the text and gave 0 for `"abc" as int` without a word; natively
+  `as` from text is OS2016. In the typed number model it is now that error (`TypedCast`); `parse_int(text)` and
+  `num(text)` read numbers from text. The engine's rules keep their conversion.
+
+**Tests.** `tests/both/agree/if_value`, `defer_blocks`; `tests/both/refuse/if_value_no_else`, `defer_break_leaves`,
+`defer_return`, `panic_not_literal`, `as_text_to_number`; `tests/both/panic/defer_not_on_panic`, `panic_call`;
+`okayscript/tests/test_parser.cpp` (the `?:` node, OS2103, OS2184). The agree programs also run from bytecode files.
+`run_both.sh`: 524 passed, 0 failed.
+
+**Written from, and IP.** Written from our native compiler's rules (the wiki's Functions and Control Flow and Memory
+Management pages, `Check.cpp`'s OS2103, OS2184, OS2002 and OS2016 messages) and the VM's existing `?:` and `finally`
+code, in our own words. **Possible IP conflicts:** none found.
+
 ## 170. okay.math: Expm1, Log1p, the hyperbolic functions and their inverses, Cbrt, Ldexp, Frexp, NextAfter (2026-12-10)
 
 Tracker row L-47 (functions C's `<math.h>` has and okay.math lacked). Added, each generic over `Floating` like the

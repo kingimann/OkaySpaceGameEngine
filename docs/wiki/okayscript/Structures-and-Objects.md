@@ -445,6 +445,9 @@ OS2003.
 - Round E3: `T[E]` is an array with one element per case of E, indexed by E's values (`stats[Stat.Mana]`); E's cases
   must be numbered 0, 1, 2 ... in order (OS2134), an index that is a number is OS2135, and an array literal for it gives
   every case. The index is still checked while running (a value made with `as` from a number could be out of range).
+- The script VM (since 2026-12-10, design note 142): in `okayscript script` a case prints its name (`print(c)`,
+  `$"{c}"`, a List of cases) and has `c.Name()`; `==`, `!=`, `as int`, `switch` and `match` work on it as natively.
+  `E.Count`, `E.Cases()`, `E.FromValue(n)` and `T[E]` are native only. In the engine's game scripts a case is its number.
 
 ```okayscript run
 enum Color { Red, Green = 5, Blue }

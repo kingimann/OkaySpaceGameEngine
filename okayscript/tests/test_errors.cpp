@@ -167,14 +167,23 @@ int main() {
         CHECK_EQ(column, 12);   // the backslash
     }
 
-    TEST("`ref` parameters are refused, not ignored (a script function gets a copy)");
-    CHECK_EQ(Run("function Bump(ref int n) {\n  n += 1\n}"),
-             std::string("ERROR syntax 1: `ref` parameters are not in script files yet: a script function gets a copy, so the change would not reach the caller; return the new value instead (`n = F(n)`), or compile the program with `okayscript run`"));
-    CHECK_EQ(Run("function F(int a, ref string s) {\n}"),
-             std::string("ERROR syntax 1: `ref` parameters are not in script files yet: a script function gets a copy, so the change would not reach the caller; return the new value instead (`n = F(n)`), or compile the program with `okayscript run`"));
+    TEST("`ref` parameters: the caller's place gets the parameter's last value (design note 139)");
+    CHECK_EQ(Run("function Bump(ref int n) {\n  n += 1\n}\nvar a = 1\nBump(ref a)\nprint(a)"), std::string("2\n"));
+    CHECK_EQ(Run("function Bump(ref int n) {\n  n += 1\n}\nvar a = 1\nBump(a)"),
+             std::string("ERROR runtime 5: error OS2048: `Bump` changes this argument: write `ref` before it"));
+    CHECK_EQ(Run("function F(int n) {\n}\nvar a = 1\nF(ref a)"),
+             std::string("ERROR runtime 4: error OS2048: this parameter of `F` is not `ref`: leave `ref` out"));
+    CHECK_EQ(Run("var f = function (int a, ref string s) {\n}"),
+             std::string("ERROR syntax 1: `ref` parameters are for named functions and methods (`function F(ref long n)`): a local function, a function value, a constructor or an operator gets a copy; return the new value instead (`n = F(n)`)"));
     CHECK_EQ(Run("function F(ref) {\n  return ref + 1\n}\nprint(F(1))"), std::string("2\n"));   // `ref` alone is a name
     CHECK_EQ(Run("class C {\n  public int n = 1\n  public function Up(ref this) {\n    n += 1\n  }\n}\nvar c = new C()\nc.Up()\nprint(c.n)"),
              std::string("2\n"));   // `ref this`: a script's objects are shared already
+
+    TEST("a program's variable named like a library builtin is the one called (design note 140)");
+    CHECK_EQ(Run("var sum = (a) => a + 1\nprint(sum(1))"), std::string("2\n"));
+    CHECK_EQ(Run("function F() {\n  var min = (a, b) => a * b\n  return min(3, 4)\n}\nprint(F())"), std::string("12\n"));
+    CHECK_EQ(Run("var abs = 7\nprint(abs(3))"),
+             std::string("ERROR runtime 2: 'abs' is a number, not a function, so it can't be called"));
 
     TEST("`import name` (a module file's import) is refused, not read as a variable");
     CHECK_EQ(Run("import util\nprint(util)"),
@@ -190,6 +199,11 @@ int main() {
         in.GetLimits().nativeNumbers = true;
         return Run(src, &in);
     };
+    TEST("an enum's case prints its name and `+%` wraps in the typed model; the engine's rules keep numbers (design note 142)");
+    CHECK_EQ(Typed("enum C { A, B = 4 }\nvar c = C.B\nprint(c)\nprint(c as int)\nprint(c == C.B)\nint x = 2147483647\nprint(x +% 1)"),
+             std::string("B\n4\ntrue\n-2147483648\n"));
+    CHECK_EQ(Run("enum C { A, B = 4 }\nvar c = C.B\nprint(c)\nprint(c == C.B)\nprint(3 +% 4)"), std::string("4\ntrue\n7\n"));
+
     TEST("typed numbers: integer division, declared types, exact whole numbers");
     CHECK_EQ(Typed("print(7 / 2)\nprint(-7 / 2)\nprint(-7 % 2)"), std::string("3\n-3\n-1\n"));
     CHECK_EQ(Typed("long a = 7\nprint(a / 2)"), std::string("3\n"));

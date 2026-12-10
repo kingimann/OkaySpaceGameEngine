@@ -78,6 +78,13 @@ int main() {
     CHECK_EQ(P("int a = 1, b = 2"), std::string("(block (multi (var an int a 1) (var an int b 2)))"));
     // design note 137: `break name` / `continue name`; `<<= >>= &= |= ^=` are `x = x op n`
     CHECK_EQ(P("rows: while (a) { break rows }"), std::string("(block (while a (block (break rows))))"));
+    // `if` as a value is the `?:` node; `defer` makes the rest of its block a try with that finally (design note 143)
+    CHECK_EQ(P("var m = if (a) 1 else 2"), std::string("(block (var m (? a 1 2)))"));
+    CHECK(Err("var m = if (a) 1\nprint(m)").find("OS2103") != std::string::npos);
+    CHECK(Err("function F() {\n  defer {\n    return\n  }\n}").find("OS2184") != std::string::npos);
+    // an unknown loop name is found while reading, not when the function first runs (design note 141)
+    CHECK(Err("function F() {\n  while (a) { break rows }\n}").find("OS2260: no loop around this `break` is named `rows`") != std::string::npos);
+    CHECK(Err("rows: while (a) {\n  var f = () => { while (b) { continue rows } }\n}").find("OS2260") != std::string::npos);
     CHECK_EQ(P("x <<= 2"), std::string("(block (= x (<< x 2)))"));
     CHECK_EQ(P("x |= 1"), std::string("(block (= x (| x 1)))"));
     TEST("functions are hoisted out of the top level, in all three spellings");
@@ -94,8 +101,8 @@ int main() {
         CHECK((bool)prog.functions.at("Half").defaults[1]);
         CHECK_EQ(prog.functions.at("Half").line, 3);
     }
-    TEST("enums become numbers");
-    CHECK_EQ(P("enum State { Idle, Run = 5, Jump }\nprint(State.Jump)"), std::string("(block (call print 6))"));
+    TEST("an enum's case is its number, with its names (design note 142: printed by name in the typed number model)");
+    CHECK_EQ(P("enum State { Idle, Run = 5, Jump }\nprint(State.Jump)"), std::string("(block (call print (call __enum \"State\" \"Jump\" 6)))"));
     TEST("statements and expressions remember their line");
     {
         Program prog;

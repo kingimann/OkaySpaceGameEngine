@@ -1,0 +1,21 @@
+// A program's own function or variable named like a library function of the script VM (`sum`, `min`, `abs`, `max`)
+// is the one called, as natively (design note 140).
+function max(long a, long b) -> long {
+    return a - b
+}
+function Around() -> long {
+    var abs = (long a) => a + 100
+    return abs(1)
+}
+print(max(10, 3))
+var clamp = (long a) => a * 3
+print(clamp(2))
+print(Around())
+var min = (long a, long b) => a * b
+print(min(3, 4))
+var sum = (long a) => a + 1
+long total = 0
+for i in 0..3 {
+    total += sum(i)
+}
+print(total)

@@ -1,0 +1,4 @@
+// Text where a `long?` is wanted (OS2002, design note 138).
+long? x = 5
+x = "a"
+print(x)

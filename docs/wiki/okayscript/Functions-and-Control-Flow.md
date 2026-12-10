@@ -93,7 +93,9 @@ true
 
 ## Parameters: read, ref and own
 
-Status: **Implemented**.
+Status: **Implemented**. The script VM has `ref` parameters on named functions and methods since 2026-12-10 (design
+note 139; the caller's place gets the parameter's last value when the call ends) and the read rule for List and Map
+parameters in `okayscript script`; it has no `own`.
 
 How a parameter receives its argument is written on the parameter, and for `ref` again at the call:
 
@@ -141,6 +143,31 @@ Keep(own s)
 6
 4
 moved away
+```
+
+The same in a script file, run by the script VM:
+
+```okayscript vm
+function Bump(ref long n) {
+    n += 1
+}
+function Fill(ref List<long> xs, long count) {
+    for i in 0..count {
+        xs.Add(i)
+    }
+}
+long x = 5
+Bump(ref x)
+print(x)
+List<long> ys = []
+Fill(ref ys, 3)
+Bump(ref ys[2])
+print(ys)
+```
+
+```output
+6
+[0, 1, 3]
 ```
 
 Forgetting `ref`:
@@ -1025,6 +1052,8 @@ The rules:
 - A name before anything but a loop (`check: if (..)`) is OS2260. There is no `goto`.
 - A plain `break` inside a `switch` leaves the `switch`; `break name` leaves the named loop around it.
 - It works while compiling too (a constant made by a function with named loops).
+- The script VM (since 2026-12-10, design notes 137 and 141) has the same names, messages and checks, made while it
+  reads the script, so a mistake in a function that never runs is still refused.
 
 ```okayscript error=OS2260
 module names
@@ -1106,7 +1135,8 @@ down
 
 ## match
 
-Status: **Implemented**.
+Status: **Implemented** (the script VM since 2026-12-10, design note 138, with every pattern below except an enum
+case with values, which script files do not have).
 
 ```text
 match (value) {
@@ -1199,7 +1229,8 @@ missing.okay:7:5: error OS2050: this `match` does not cover Color.Blue
 ## if and match as values
 
 Status: **Implemented** in the native compiler (linux-x64, linux-arm64, windows-x64), expressiveness round E1
-(2026-12-05). The script VM does not have them.
+(2026-12-05). The script VM has `match` as a value (design note 138) and `if` as a value (design note 143) since
+2026-12-10; it also has `a ? b : c`.
 
 `if (condition) a else b` gives a value wherever one is wanted; `else` is required (OS2103) and `else if` chains are
 allowed. `match (value) { pattern => value ... }` gives the value of the arm that fits, with the same coverage (OS2050)
@@ -1683,7 +1714,8 @@ error: `main` ended with the error LoadError.TooBig
 
 ## Panics
 
-Status: **Implemented**.
+Status: **Implemented** (`okayscript script` too: the same panics and messages, exit code 70, and `panic("..")` since
+2026-12-10, design note 143).
 
 A panic is a bug found while the program runs. The program writes `panic: <message>` and a stack trace (one
 `  at function (file:line:col)` line per call, innermost first (functions are named with their module,

@@ -56,7 +56,13 @@ float Value::AsFloat() const {
     if (auto* v = std::get_if<Vec3>(&m_data)) return v->Magnitude();
     if (auto* c = std::get_if<Color4>(&m_data)) return c->a;
     if (auto* a = std::get_if<ArrayRef>(&m_data)) return *a ? (float)(*a)->size() : 0.0f;
-    if (auto* m = std::get_if<MapRef>(&m_data)) return *m ? (float)(*m)->size() : 0.0f;
+    if (auto* m = std::get_if<MapRef>(&m_data)) {
+        if (*m) {   // an enum's case (design note 142): its number
+            auto e = (*m)->find("__enum");
+            if (e != (*m)->end()) { auto n = (*m)->find("value"); return n != (*m)->end() ? n->second.AsFloat() : 0.0f; }
+        }
+        return *m ? (float)(*m)->size() : 0.0f;
+    }
     if (auto* s = std::get_if<std::string>(&m_data)) {
         float n = 0.0f;
         if (ParseFinite(*s, n)) return n;
@@ -144,6 +150,10 @@ std::string Value::AsString() const {
         if (auto o = (*m)->find("__optional"); o != (*m)->end()) {   // a `T?` (design note 135), printed as natively
             auto item = (*m)->find("value");
             return o->second.AsBool() && item != (*m)->end() ? "Has(" + item->second.AsString() + ")" : "None";
+        }
+        if (auto e = (*m)->find("__enum"); e != (*m)->end()) {   // an enum's case prints its name (design note 142)
+            auto name = (*m)->find("name");
+            return name != (*m)->end() ? name->second.AsString() : std::string();
         }
         Printing guard(m->get());
         if (guard.cycle) return "{...}";

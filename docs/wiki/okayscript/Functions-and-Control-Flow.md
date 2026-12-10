@@ -317,8 +317,10 @@ Status: **Implemented**.
 `function Name<T, U>(..) -> R` declares type parameters. The compiler makes one copy of the function per list of type arguments
 it is used with (monomorphization), so a generic call costs the same as a normal one.
 
-- Type arguments are worked out from the arguments and from where the result goes (`Biggest(3, 9)` is
-  `Biggest<int>`), or written out: `Biggest<double>(2.5, 1.0)`. When they cannot be worked out: OS2053.
+- Type arguments are worked out from the arguments (`Biggest(3, 9)` is `Biggest<int>`), then, for what the arguments
+  leave open, from the type of the place the result goes (2026-12-10, design note 151): a declared variable, a
+  parameter, a field, a `return` (`long x = Make()` is `Make<long>()`). Where an argument tells a type parameter, it
+  decides, except a bare literal (`long big = Id(3000000000)` is `Id<long>`). They can also be written out: `Biggest<double>(2.5, 1.0)`. When they cannot be worked out: OS2053.
 - A body is checked for each copy; an operation the type does not support is an error at that use
   (`>` on `bool` in `Max<bool>`: OS2012).
 - **Constraints** `T: Shape` or `T: Shape + Named` say which interfaces a type argument must implement; then the body
@@ -328,12 +330,44 @@ it is used with (monomorphization), so a generic call costs the same as a normal
   Reference](Language-Reference#function-type-parameters-and-lambda-copies)). A lambda's parameter types may be left out
   where the generic says them (`Fold(xs, 0 as long, (acc, x) => acc + x)`).
 - `const` type parameters (`<const unsigned long N>`) take a whole number known while compiling instead of a type; see
-  [const type parameters](#const-type-parameters) below. A generic function cannot be used as a function value (wrap a
-  call in a lambda).
+  [const type parameters](#const-type-parameters) below.
+- A generic function with its type arguments written, `Twice<long>`, names one copy of it, and that copy is a function
+  value like any other (2026-12-10, design note 151; [below](#function-values-and-lambdas)). Without them it is OS2011
+  (a value is one function), and so is a generic with a function-type parameter (`F: (T) => R`), whose copies are made
+  from the lambda a call gives it.
 - A generic function that calls itself with a type one level bigger each time (`Deep<T>` calling `Deep(W<T> { .. })`)
   would need a copy for every depth, without end. A copy for a type nested more than 32 levels deep is OS2240, which
   names the function and the first copies made (design note 112); before 2026-12-08 the compiler ran until it was
   stopped.
+
+```okayscript run
+function Twice<T>(T x) -> T {
+    return x + x
+}
+
+function Make<T>() -> T {
+    return T()
+}
+
+function Apply(long[] xs, (long) => long f) -> long {
+    long total = 0
+    foreach (x in xs) total += f(x)
+    return total
+}
+
+var f = Twice<double>              // one copy of Twice, as a function value
+print(f(1.25))
+long[3] xs = [1, 2, 3]
+print(Apply(xs[..], Twice<long>))
+long zero = Make()                 // T is long: from where the result goes
+print(zero)
+```
+
+```output
+2.5
+12
+0
+```
 
 ```okayscript run
 function Biggest<T>(T a, T b) -> T {
@@ -499,8 +533,9 @@ even
 Status: **Implemented**.
 
 - `(T, U) => R` is the type of a function value; `() => void` takes nothing and returns nothing.
-- A function named on its own is a value: `Apply(Double, 4)`. Generic, `unsafe`, C-convention functions and
-  functions with `ref` or `own` parameters cannot be values (OS2011).
+- A function named on its own is a value: `Apply(Double, 4)`, also one of another module (`lib.Double`, when it is
+  `public`; 2026-12-10). A generic one is a value with its type arguments written (`Twice<long>`, design note 151).
+  `unsafe`, C-convention functions and functions with `ref` or `own` parameters cannot be values (OS2011).
 - A **lambda** is written `(T a) => expression`, `(a, b) => a < b` (the types come from the function type it goes
   to), or `() => { statements }`. A lambda's parameters are read-only (no `ref` or `own`: OS2048).
 - A lambda **borrows** the local names it uses, and can change them. Such a lambda can only be passed to a parameter or

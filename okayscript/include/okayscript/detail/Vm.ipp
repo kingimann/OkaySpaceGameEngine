@@ -82,6 +82,7 @@ Flow BasicRuntime<V>::RunChunkLoop(const Chunk& c, V* const slots, unsigned char
     const std::string* const strs = c.strings.data();
     int sp = 0;
     int pc = 0;
+    bool guardOn = false;   // Op::PlaceGuard: the place being walked belongs to a struct that can only be read
     if (gen && gen->started) {   // a generator going on after its `yield`: everything it had in flight
         pc = gen->pc;
         sp = gen->sp;
@@ -295,8 +296,15 @@ Flow BasicRuntime<V>::RunChunkLoop(const Chunk& c, V* const slots, unsigned char
                     case Op::JumpIfTrue: --sp; if (bp[sp].AsBool()) pc = in.a; break;
                     case Op::JumpIfFalseKeep: if (!bp[sp - 1].AsBool()) pc = in.a; else --sp; break;
                     case Op::JumpIfTrueKeep: if (bp[sp - 1].AsBool()) pc = in.a; else --sp; break;
-                    case Op::JumpIfNullishNull: if (IsNullish(bp[sp - 1])) { bp[sp - 1] = V{}; pc = in.a; } break;
-                    case Op::JumpUnlessNullishKeep: if (!IsNullish(bp[sp - 1])) pc = in.a; else --sp; break;
+                    case Op::JumpIfNullishNull:
+                        if (IsNullish(bp[sp - 1])) { bp[sp - 1] = V{}; pc = in.a; }
+                        else if (OptionalState(bp[sp - 1]) == 2) bp[sp - 1] = OptionalItem(bp[sp - 1]);   // design note 135
+                        break;
+                    case Op::JumpUnlessNullishKeep:
+                        if (IsNullish(bp[sp - 1])) { --sp; break; }
+                        if (OptionalState(bp[sp - 1]) == 2) bp[sp - 1] = OptionalItem(bp[sp - 1]);   // `Has(x) ?? y` is x
+                        pc = in.a;
+                        break;
                     case Op::SkipUnlessIndexable: {
                         const V& a = bp[sp - in.b];
                         if (a.AsArray() || a.AsMap()) break;
@@ -387,6 +395,22 @@ Flow BasicRuntime<V>::RunChunkLoop(const Chunk& c, V* const slots, unsigned char
                     case Op::Cast: bp[sp - 1] = CastValue(strs[in.k], bp[sp - 1]); break;
                     case Op::RangeStart: detail::RangeEnds<V>(bp[sp - 1], bp[sp - 2], in.a == 1); break;
                     case Op::CopyValue: if (bp[sp - 1].IsMap()) bp[sp - 1] = CopyStruct(bp[sp - 1]); break;
+                    case Op::PlaceGuard: {   // design note 134
+                        if (in.a & 1) {
+                            V walked;
+                            guardOn = GuardWalk(strs[in.k], in.b, walked);
+                            if (in.a & 4) GuardEnd(guardOn, walked, strs[in.k], in.b, nullptr, in.d);
+                            if (in.a & 8) GuardEnd(guardOn, walked, strs[in.k], in.b, &strs[in.c], in.d);
+                            break;
+                        }
+                        if ((in.a & 2) && guardOn) {
+                            const UserClass* k = ClassOf(bp[sp - 1]);
+                            if (k && !k->isStruct) guardOn = false;
+                        }
+                        if (in.a & 4) GuardEnd(guardOn, bp[sp - 1], strs[in.k], in.b, nullptr, in.d);
+                        if (in.a & 8) GuardEnd(guardOn, bp[sp - 1], strs[in.k], in.b, &strs[in.c], in.d);
+                        break;
+                    }
                     case Op::MethodCall: {
                         const int argc = in.a;
                         std::vector<V> vals;

@@ -399,7 +399,7 @@ void TableHeadersRow() {
         const int pid = g_tbl.id ^ 0x7a01;
         if (g_rPressed && !g_in.blocked && hit(g_tbl.x0, rowY, g_tbl.fullW, hh)) {
             PopupSlot* ps = popupSlot(pid, true);
-            if (ps) { ps->open = true; ps->x = g_in.mouseX; ps->y = g_in.mouseY; ps->w = 0.0f; g_openPopupThisFrame = pid; }
+            if (ps) openPopupAtPointer(*ps);
         }
         const TableState keep = g_tbl;   // the menu's widgets use the layout, not the table; the table state is restored after
         if (beginPopupBody(pid)) {

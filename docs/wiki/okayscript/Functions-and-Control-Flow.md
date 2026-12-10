@@ -920,7 +920,8 @@ while (true) {
 
 ## Named loops
 
-Status: **Implemented** in the native compiler (design note 116, 2026-12-09); the script VM does not have it.
+Status: **Implemented** in the native compiler (design note 116, 2026-12-09) and, since 2026-12-10 (design note
+137), in the script VM with the same rules and OS2260 messages (cleanup is the VM's own: it has no `defer`).
 
 A loop gets a name with `name:` before it (`for`, `foreach`, `while`, `do` and `repeat`; the name and the `:` on one
 line, the loop after them or on the next line). Inside it, also inside inner loops and `switch`es, `break name` leaves
@@ -1030,7 +1031,7 @@ switch (value) {
 - `break` inside a `switch` leaves the `switch`.
 - The script VM (`okayscript script`) does the same since 2026-12-10 (design note 128): no fall-through, `case 1, 2:`
   shares a body; it also takes `case 1: case 2:` (a case with no statements shares the next one's). The engine's
-  scripts still fall through from one case into the next until a `break`.
+  game scripts do the same since 2026-12-10 (design note 136): no script runs on into the next case any more.
 
 ```okayscript run
 enum Dir : unsigned char { North, East, South, West }

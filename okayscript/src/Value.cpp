@@ -141,6 +141,10 @@ std::string Value::AsString() const {
     }
     if (auto* m = std::get_if<MapRef>(&m_data)) {
         if (!*m) return "{}";
+        if (auto o = (*m)->find("__optional"); o != (*m)->end()) {   // a `T?` (design note 135), printed as natively
+            auto item = (*m)->find("value");
+            return o->second.AsBool() && item != (*m)->end() ? "Has(" + item->second.AsString() + ")" : "None";
+        }
         Printing guard(m->get());
         if (guard.cycle) return "{...}";
         std::string s = "{";

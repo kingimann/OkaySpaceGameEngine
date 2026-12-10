@@ -989,7 +989,7 @@ Back to the [code index](../code_index.md). 262 headers, 762 names.
 ## `engine/include/okay/Components/Terrain.hpp`
 
 - `TerrainLayer` struct, line 14: One paintable ground layer of a Terrain (grass, dirt, rock...): a picture tiled across
-- `Terrain` class, line 26: A heightmap terrain like Terrain: a square grid of height samples you
+- `Terrain` class, line 27: A heightmap terrain like Terrain: a square grid of height samples you
 
 ## `engine/include/okay/Components/TerrainDigger.hpp`
 

@@ -130,6 +130,7 @@ field sheenColor: Sheen | The soft bright edge of cloth and velvet. Black is non
 field sheenRoughness: Sheen Spread | How widely the sheen spreads over the surface.
 field subsurface: Subsurface | Light that soaks into skin, wax or leaves and comes out further on.
 field subsurfaceColor: Subsurface Colour | The colour light takes inside the material.
+field subsurfaceRadius: Light Spread | How far light travels under the surface before it comes out again, in metres (skin: about 0.01). The light is softened across the surface by this much.
 field thickness: Thickness | How thick the object is in metres where light passes through it.
 field anisotropy: Brushed Highlights | Stretches highlights along one direction, as on brushed metal or hair.
 field anisotropyRotation: Brushed Direction | The direction of the stretch, in degrees from the texture's u.
@@ -147,6 +148,7 @@ field heightMap: Height Picture | A grey picture of the surface's height: white 
 field heightScale: Depth | How deep the black parts of the Height Picture lie, as a share of one repeat of the texture. 0.05 is a twentieth of its width.
 field heightShadows: Depth Shadows | The high parts of the Height Picture shade the low parts from the sun.
 field heightClipEdges: Cut Off At Edges | Cuts the surface off where the depth runs past the texture's edge, so the edge of a panel shows its real outline. Leave off where the texture wraps around the object.
+field alphaCutoff: Cut-Out Level | Parts of the colour picture less opaque than this are cut away: they are not drawn, cast no shadow and hide nothing (leaves, fences, grass). The rest is solid. 0 leaves it off, and the picture's see-through parts blend as before.
 field emissiveNits: Glow Brightness (nits) | The glow in real-world units: nits are candela per square metre (a phone screen is about 500), on the same scale as lights in lux and lumens. 0 leaves it off.
 field roughness: Roughness | 0 is a mirror, 1 is fully rough (no sharp reflection). -1 takes it from the highlight size (shininess).
 field normalMap: Bump Picture | A special picture that makes a flat surface look bumpy (a normal map).
@@ -176,6 +178,7 @@ field startSize: Size | How big each particle starts.
 field startColor: Colour | The colour each particle starts with.
 field startVelocity: Speed and Direction | Which way and how fast the particles fly out.
 field loop: Keep Going | Start again when finished, so the effect never stops.
+field castShadows: Casts Shadows | The particles block part of the sun's and the lamps' light, so smoke and dust cast a soft, partial shadow (a puff lets through what it does not cover).
 
 part LODGroup = Detail by Distance
 in: Tools & Advanced

@@ -131,6 +131,16 @@ bool ScreenEffects::Init(Device& dev) {
 void ScreenEffects::Destroy() {
     m_ssrMask.Destroy();
     m_sharpen.Destroy();
+    m_sss[0].Destroy(); m_sss[1].Destroy();
+    m_ssgi[0].Destroy(); m_ssgi[1].Destroy(); m_ssgi[2].Destroy();
+    if (m_dev) for (History& H : m_giHist) for (RenderTargetHandle& t : H.t) if (t.Valid()) { m_dev->Destroy(t); t = RenderTargetHandle{}; }
+    for (History& H : m_giHist) { H.w = H.h = 0; H.valid = false; }
+    if (m_dev) for (RenderTargetHandle* t : {&m_albedo, &m_giGather, &m_giOut}) if (t->Valid()) m_dev->Destroy(*t);
+    m_albedo = m_giGather = m_giOut = RenderTargetHandle{};
+    m_albW = m_albH = m_ggW = m_ggH = m_goW = m_goH = 0;
+    if (m_dev) for (RenderTargetHandle* t : {&m_sssWidths, &m_sssTmp, &m_sssOut}) if (t->Valid()) m_dev->Destroy(*t);
+    m_sssWidths = m_sssTmp = m_sssOut = RenderTargetHandle{};
+    m_sssWw = m_sssWh = m_sssW = m_sssH = 0;
     if (m_dev && m_sharpOut.Valid()) m_dev->Destroy(m_sharpOut);
     m_sharpOut = RenderTargetHandle{};
     m_shw = m_shh = 0;
@@ -169,6 +179,142 @@ bool ScreenEffects::EnsureTargets(int w, int h, bool surface) {
     if (surface && !m_weight.Valid()) m_weight = m_dev->CreateRenderTarget(d);
     if (!m_motion.Valid() || (surface && (!m_surface.Valid() || !m_weight.Valid()))) { m_error = "motion targets: " + m_dev->LastError(); return false; }
     return true;
+}
+
+// ---- round 13: light bounced on the screen (ssgi.okayshader) ----
+bool ScreenEffects::InitScreenGi() {
+    if (!m_dev) { m_error = "screen effects not started"; return false; }
+    for (int m = 0; m < 3; ++m)
+        if (!m_ssgi[m].Valid() && !m_ssgi[m].Build(*m_dev, "ssgi", std::string(), {{"MODE", (float)m}})) {
+            m_error = "ssgi: " + m_ssgi[m].Error();
+            return false;
+        }
+    return true;
+}
+
+bool ScreenEffects::EnsureAlbedoTarget(int w, int h) {
+    if (!m_dev || w <= 0 || h <= 0) return false;
+    if ((m_albW != w || m_albH != h) && m_albedo.Valid()) { m_dev->Destroy(m_albedo); m_albedo = RenderTargetHandle{}; }
+    m_albW = w; m_albH = h;
+    if (!m_albedo.Valid()) {
+        RenderTargetDesc d;
+        d.width = w; d.height = h;
+        d.color = true; d.colorFormat = TextureFormat::RGBA8;
+        d.depth = true;
+        m_albedo = m_dev->CreateRenderTarget(d);
+        if (!m_albedo.Valid()) { m_error = "diffuse colour target: " + m_dev->LastError(); return false; }
+    }
+    return true;
+}
+
+RenderTargetHandle ScreenEffects::ApplyScreenGi(std::uint16_t& view, TextureHandle frame, int w, int h, TextureFormat format,
+                                                const Mat4& vp, const Vec3& eye, const ScreenGiSettings& s, float turn, int slot) {
+    if (!m_dev || !m_ssgi[0].Valid() || !m_ssgi[1].Valid() || !m_ssgi[2].Valid() || !m_albedo.Valid() || !m_motion.Valid() ||
+        !m_surface.Valid() || slot < 0 || slot >= kViews) {
+        m_error = "bounced light not ready";
+        return RenderTargetHandle{};
+    }
+    // Round 14: the gather and its history at half size (a quarter of the rays), or at the frame's own.
+    const int gw = s.halfSize ? std::max(w / 2, 1) : w, gh = s.halfSize ? std::max(h / 2, 1) : h;
+    if (!EnsureFrameTarget(*m_dev, m_giGather, m_ggW, m_ggH, m_ggF, gw, gh, TextureFormat::RGBA16F) ||
+        !EnsureFrameTarget(*m_dev, m_giOut, m_goW, m_goH, m_goF, w, h, format)) {
+        m_error = "bounced light targets: " + m_dev->LastError();
+        return RenderTargetHandle{};
+    }
+    History& H = m_giHist[slot];
+    if (!H.t[0].Valid() || H.w != gw || H.h != gh) {
+        for (RenderTargetHandle& t : H.t) if (t.Valid()) { m_dev->Destroy(t); t = RenderTargetHandle{}; }
+        TextureFormat hf = TextureFormat::RGBA16F;
+        int hw = 0, hh = 0;
+        for (RenderTargetHandle& t : H.t)
+            if (!EnsureFrameTarget(*m_dev, t, hw, hh, hf, gw, gh, TextureFormat::RGBA16F)) {
+                m_error = "bounced light history: " + m_dev->LastError();
+                return RenderTargetHandle{};
+            }
+        H.w = gw; H.h = gh;
+        H.valid = false;
+    }
+    const int prev = H.cur;
+    H.cur ^= 1;
+    const float keep = H.valid ? std::min(std::max(s.history, 0.0f), 0.98f) : 0.0f;
+    SamplerDesc pt;
+    pt.clamp = true; pt.linear = false;
+    const Mat4 inv = vp.Inverse();
+    for (int m : {0, 2, 1}) {   // gather, history, apply
+        PassProgram& p = m_ssgi[m];
+        p.Uniform("u_giViewProj", vp.m);
+        p.Uniform("u_giInvViewProj", inv.m);
+        p.Uniform4("u_giEye", eye.x, eye.y, eye.z, std::max(s.reach, 0.1f));
+        p.Uniform4("u_giParams", std::max(s.thickness, 0.01f), std::max(s.strength, 0.0f), turn, (float)std::min(std::max(s.steps, 1), 16));
+        p.Uniform4("u_giTexel", 1.0f / (float)w, 1.0f / (float)h, (float)std::min(std::max(s.rays, 1), 8), keep);
+        p.Texture("frame", m == 2 ? m_dev->RenderTargetColor(H.t[prev]) : frame, pt);
+        p.Texture("motion", m_dev->RenderTargetColor(m_motion), pt);
+        p.Texture("surface", m_dev->RenderTargetColor(m_surface), pt);
+        p.Texture("gather", m == 0 ? m_dev->RenderTargetColor(m_albedo)
+                          : m_dev->RenderTargetColor(m == 2 ? m_giGather : H.t[H.cur]), pt);
+        p.Texture("albedo", m_dev->RenderTargetColor(m_albedo), pt);
+        if (m == 1) Pass(view++, m_giOut, w, h, p);
+        else Pass(view++, m == 0 ? m_giGather : H.t[H.cur], gw, gh, p);
+    }
+    H.valid = true;
+    return m_giOut;
+}
+
+// ---- round 13: light spread under the surface (sss.okayshader) ----
+bool ScreenEffects::InitSubsurface() {
+    if (!m_dev) { m_error = "screen effects not started"; return false; }
+    for (int m = 0; m < 2; ++m)
+        if (!m_sss[m].Valid() && !m_sss[m].Build(*m_dev, "sss", std::string(), {{"MODE", (float)m}})) {
+            m_error = "sss: " + m_sss[m].Error();
+            return false;
+        }
+    return true;
+}
+
+bool ScreenEffects::EnsureSubsurfaceTarget(int w, int h) {
+    if (!m_dev || w <= 0 || h <= 0) return false;
+    if (m_sssWw != w || m_sssWh != h) {
+        if (m_sssWidths.Valid()) { m_dev->Destroy(m_sssWidths); m_sssWidths = RenderTargetHandle{}; }
+        m_sssWw = w; m_sssWh = h;
+    }
+    if (!m_sssWidths.Valid()) {
+        RenderTargetDesc d;
+        d.width = w; d.height = h;
+        d.color = true; d.colorFormat = TextureFormat::RGBA16F;
+        d.depth = true;
+        m_sssWidths = m_dev->CreateRenderTarget(d);
+        if (!m_sssWidths.Valid()) { m_error = "subsurface widths target: " + m_dev->LastError(); return false; }
+    }
+    return true;
+}
+
+RenderTargetHandle ScreenEffects::ApplySubsurface(std::uint16_t& view, TextureHandle frame, int w, int h, TextureFormat format, float focalPx) {
+    if (!m_dev || !m_sss[0].Valid() || !m_sss[1].Valid() || !m_sssWidths.Valid() || w <= 0 || h <= 0) {
+        m_error = "subsurface blur not ready";
+        return RenderTargetHandle{};
+    }
+    // (The output may be the picture that is read back: EnsureFrameTarget makes it readable where it is RGBA8.)
+    int tw = m_sssW, th = m_sssH, ow = m_sssW, oh = m_sssH;
+    TextureFormat tf = m_sssF, of = m_sssF;
+    if (!EnsureFrameTarget(*m_dev, m_sssTmp, tw, th, tf, w, h, format) || !EnsureFrameTarget(*m_dev, m_sssOut, ow, oh, of, w, h, format)) {
+        m_error = "subsurface targets: " + m_dev->LastError();
+        return RenderTargetHandle{};
+    }
+    m_sssW = w; m_sssH = h; m_sssF = format;
+    SamplerDesc lin;
+    lin.clamp = true; lin.linear = true;
+    SamplerDesc pt;
+    pt.clamp = true; pt.linear = false;
+    const TextureHandle widths = m_dev->RenderTargetColor(m_sssWidths);
+    for (int m = 0; m < 2; ++m) {
+        PassProgram& p = m_sss[m];
+        p.Uniform4("u_sssInfo", focalPx, 1.0f / (float)w, 1.0f / (float)h, 48.0f);
+        p.Texture("src", m == 0 ? frame : m_dev->RenderTargetColor(m_sssTmp), lin);
+        p.Texture("frame", frame, pt);
+        p.Texture("widths", widths, pt);
+        Pass(view++, m == 0 ? m_sssTmp : m_sssOut, w, h, p);
+    }
+    return m_sssOut;
 }
 
 void ScreenEffects::Pass(std::uint16_t view, RenderTargetHandle dst, int w, int h, PassProgram& p, int x, int y) {

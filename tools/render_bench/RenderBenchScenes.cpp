@@ -119,7 +119,8 @@ BenchScene Shadows() {
 }
 
 BenchScene TerrainScene() {
-    BenchScene b = Start("terrain", "a 160 x 160 cell heightmap terrain with mountains, snow and rock colours, and 120 rocks");
+    BenchScene b = Start("terrain", "a 160 x 160 cell heightmap terrain with mountains, three painted ground layers (grass, sand, "
+                                    "stone; round 13) and 120 rocks");
     Scene& s = *b.scene;
     Sun(s);
     GameObject* go = s.CreateGameObject("Terrain");
@@ -128,7 +129,16 @@ BenchScene TerrainScene() {
     t->size = 200.0f;
     t->Resize(160);
     t->Generate(0, 30.0f, 4.0f, 5, 9u);   // mountains: sharp peaks over valleys
-    t->snowLevel = 16.0f;   // the peaks white, the slopes rock, the valleys grass
+    t->snowLevel = 16.0f;   // (the auto colours; the layers below take their place)
+    // Round 13: three painted ground layers with height blending (OkayRenderer blends them per pixel, OKAY_TERRAIN_LAYERS=0
+    // the baked ground picture the other renderers draw).
+    TerrainLayer grass; grass.texture = "proc:grass"; grass.tiling = 60.0f;
+    TerrainLayer sand; sand.texture = "proc:sand"; sand.tiling = 50.0f;
+    TerrainLayer stone; stone.texture = "proc:stone"; stone.tiling = 40.0f;
+    t->AddLayer(grass); t->AddLayer(sand); t->AddLayer(stone);
+    t->layerHeightBlend = 0.5f;
+    Rng lr(77);
+    for (int i = 0; i < 12; ++i) t->PaintLayerAt(1 + i % 2, lr.In(-90, 90), lr.In(-90, 90), lr.In(10, 30), 1.0f, 0.3f);
     Rng r(303);
     for (int i = 0; i < 120; ++i)
         Put(s, "Rock", Mesh::Sphere(1.0f, 6, 8), {r.In(-90, 90), r.In(2, 10), r.In(-90, 90)}, Color(0.45f, 0.43f, 0.4f),

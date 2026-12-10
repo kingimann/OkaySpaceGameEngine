@@ -104,6 +104,18 @@ struct SsrSettings {
     int steps = 40;               ///< march steps (at most 48)
 };
 
+/// Round 13: light bounced off nearby surfaces found on the screen (ssgi.okayshader).
+struct ScreenGiSettings {
+    bool on = true;               ///< OKAY_SCREEN_GI=0 turns it off
+    float strength = 1.0f;        ///< times the bounce (1: the diffuse rule)
+    float reach = 3.0f;           ///< how far a ray goes (metres)
+    float thickness = 0.5f;       ///< how far behind a surface a ray point still counts as a hit (metres)
+    int rays = 6;                 ///< rays a pixel (at most 8)
+    int steps = 12;               ///< steps a ray (at most 16)
+    bool halfSize = true;         ///< round 14: gather at half the frame's size (false: every pixel, as round 13)
+    float history = 0.85f;        ///< round 14: the share of last frame's result kept where it saw the same surface (0: none)
+};
+
 /// The screen effects' programs and targets.
 class ScreenEffects {
 public:
@@ -135,6 +147,25 @@ public:
     /// full size at the top, the half-size blurred copy under it on the left and the quarter-size one beside that; the
     /// blurred copies are SSR's own (BlurChain), so this is SSR's blur chain with three copies into the atlas. 5 views.
     bool RefractionCopies(std::uint16_t& view, TextureHandle frame, int w, int h, TextureFormat format, RenderTargetHandle atlas);
+    /// Round 13, light spread under the surface (sss.okayshader): its two programs, built before a frame (building runs a
+    /// device frame). False with Error().
+    bool InitSubsurface();
+    /// The subsurface widths picture (motion.okayshader MODE 3: RGBA16F with depth), w x h. False when it cannot be made.
+    bool EnsureSubsurfaceTarget(int w, int h);
+    RenderTargetHandle SubsurfaceWidths() const { return m_sssWidths; }
+    /// The subsurface blur of `frame` (w x h; its alpha the diffuse share on subsurface pixels, lit's u_frame.w) by the
+    /// widths picture drawn this frame, into a target of the same size and format; returns it (invalid on failure).
+    /// `focalPx`: the camera's focal length in pixels (a metre at 1 m spans this many). 2 views.
+    RenderTargetHandle ApplySubsurface(std::uint16_t& view, TextureHandle frame, int w, int h, TextureFormat format, float focalPx);
+    /// Round 13, the bounced light: its two programs (built before a frame), the diffuse-colour picture (motion.okayshader
+    /// MODE 4: RGBA8 with depth) and the pass: gather into a picture of its own, then smooth it and add it times the
+    /// diffuse colour to `frame`. Needs this frame's motion and surface pictures. 2 views.
+    bool InitScreenGi();
+    bool EnsureAlbedoTarget(int w, int h);
+    RenderTargetHandle Albedo() const { return m_albedo; }
+    /// Round 14: the gather at half size (ScreenGiSettings::halfSize) and mixed with the slot's history (its own 3rd view).
+    RenderTargetHandle ApplyScreenGi(std::uint16_t& view, TextureHandle frame, int w, int h, TextureFormat format, const Mat4& vp,
+                                     const Vec3& eye, const ScreenGiSettings& s, float turn, int slot = 0);
     /// Views one renderer draws in turn (the editor's Scene and Game views share it) each keep their own history: `slot`
     /// 0 .. kViews - 1 (SceneRenderer picks it by the camera).
     static constexpr int kViews = 4;
@@ -147,8 +178,8 @@ public:
     /// Adaptive sharpening (sharpen.okayshader) of `frame` (`w` x `h`) into an `outW` x `outH` RGBA8 target that can be read
     /// back; a smaller frame is upscaled bilinearly on the way. Returns it (invalid on failure).
     RenderTargetHandle ApplySharpen(std::uint16_t& view, TextureHandle frame, int w, int h, int outW, int outH, float strength);
-    void ResetHistory(int slot) { if (slot >= 0 && slot < kViews) m_hist[slot].valid = false; }
-    void ResetHistory() { for (auto& h : m_hist) h.valid = false; }
+    void ResetHistory(int slot) { if (slot >= 0 && slot < kViews) m_hist[slot].valid = m_giHist[slot].valid = false; }
+    void ResetHistory() { for (auto& h : m_hist) h.valid = false; for (auto& h : m_giHist) h.valid = false; }
     int LastPasses() const { return m_passes; }
     /// Also draw where SSR hit (ssr.okayshader MASK) after each ApplySsr: ray tracing's reflections trace only the misses.
     void WantSsrMask(bool on) { m_maskWanted = on; }
@@ -162,6 +193,14 @@ private:
     bool BlurChain(std::uint16_t& view, TextureHandle frame, int w, int h, TextureFormat format, RenderTargetHandle atlas, int atlasCopies);
     Device* m_dev = nullptr;
     PassProgram m_taa, m_ssr, m_ssrBlur;
+    PassProgram m_ssgi[3];               // round 13: ssgi.okayshader MODE 0 (gather) and 1 (smooth and add); round 14: 2 (history)
+    RenderTargetHandle m_albedo, m_giGather, m_giOut;
+    int m_albW = 0, m_albH = 0, m_ggW = 0, m_ggH = 0, m_goW = 0, m_goH = 0;
+    TextureFormat m_ggF = TextureFormat::RGBA16F, m_goF = TextureFormat::RGBA8;
+    PassProgram m_sss[2];                // round 13: sss.okayshader MODE 0 (along x) and 1 (along y and the highlights back)
+    RenderTargetHandle m_sssWidths, m_sssTmp, m_sssOut;
+    int m_sssWw = 0, m_sssWh = 0, m_sssW = 0, m_sssH = 0;
+    TextureFormat m_sssF = TextureFormat::RGBA8;
     PassProgram m_sharpen;               // sharpen.okayshader (optional: without it the upscale is not sharpened)
     RenderTargetHandle m_sharpOut;
     int m_shw = 0, m_shh = 0;
@@ -182,6 +221,7 @@ private:
     TextureFormat m_sf = TextureFormat::RGBA8;
     struct History { RenderTargetHandle t[2]; int w = 0, h = 0, cur = 0; bool valid = false; };
     History m_hist[kViews];
+    History m_giHist[kViews];   // round 14: the bounced light's history per view (half size, RGBA16F)
     int m_passes = 0;
     std::string m_error;
 };

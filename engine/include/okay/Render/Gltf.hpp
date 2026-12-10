@@ -540,6 +540,11 @@ struct GltfMat {
     std::string clearcoatTex, clearcoatRoughnessTex, sheenColorTex, sheenRoughnessTex, anisotropyTex;
     bool  hasTransmission = false, hasIor = false;
     bool  hasClearcoat = false, hasSheen = false, hasAnisotropy = false, hasDiffuseTransmission = false, hasVolume = false;
+    // glTF 2.0 core (section 3.9.4 "Alpha Coverage"): alphaMode OPAQUE (the default), MASK (cut where alpha is under
+    // alphaCutoff, 0.5 when not given) or BLEND.
+    enum class AlphaMode { Opaque, Mask, Blend };
+    AlphaMode alphaMode = AlphaMode::Opaque;
+    float alphaCutoff = 0.5f;
 };
 
 // The material index a mesh uses (its first primitive with a material), or -1.
@@ -585,6 +590,10 @@ inline GltfMat ResolveMaterial(const GltfDoc& doc, int matI, const std::string& 
         for (int i = 0; i < 3 && i < (int)ef->arr.size(); ++i) out.emissive[i] = (float)ef->arr[i].Number(0.0);
         out.hasEmissiveFactor = true;
     }
+    if (const JVal* am = mat.Find("alphaMode"); am && am->type == JVal::Str) {
+        out.alphaMode = am->str == "MASK" ? GltfMat::AlphaMode::Mask : am->str == "BLEND" ? GltfMat::AlphaMode::Blend : GltfMat::AlphaMode::Opaque;
+    }
+    if (const JVal* ac = mat.Find("alphaCutoff")) out.alphaCutoff = (float)ac->Number(0.5);
     // Material extensions: their factors, as each Khronos specification names them and gives their defaults.
     if (const JVal* ext = mat.Find("extensions"); ext && ext->type == JVal::Obj) {
         auto num = [](const JVal* o, const char* k, float def) { const JVal* v = o ? o->Find(k) : nullptr; return v ? (float)v->Number(def) : def; };

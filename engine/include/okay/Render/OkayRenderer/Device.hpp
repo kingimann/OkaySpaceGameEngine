@@ -158,6 +158,9 @@ struct RenderTargetDesc {
     /// read back; a multisampled depth buffer cannot be sampled (depthSampled is ignored). A count the device cannot do
     /// is lowered to the nearest one it can (Caps::maxSamples).
     std::uint8_t samples = 1;
+    /// Round 13: draw against another target's depth buffer instead of a new one (`depth` is then ignored): the same size
+    /// and samples. The see-through surfaces' weighted sums are drawn against the colour pass's depth this way.
+    RenderTargetHandle depthOf;
 };
 
 /// Sampler: a 2D picture; ShadowSampler: a depth texture read with a hardware depth compare (a shadow map).
@@ -218,7 +221,8 @@ struct RenderState {
     ///   Add       colour src*a + dst, alpha kept
     ///   Sum       colour and alpha: src + dst
     ///   Multiply  colour and alpha: src * dst (a picture multiplied onto the target)
-    enum class Blend : std::uint8_t { None, Alpha, Over, Add, Sum, Multiply };
+    ///   MultiplyMax  colour src * dst, alpha max(src, dst) (round 14: the shadow tint maps keep the nearest caster's depth)
+    enum class Blend : std::uint8_t { None, Alpha, Over, Add, Sum, Multiply, MultiplyMax };
     Blend blend = Blend::None;
     Cull cull = Cull::Back;
 };
@@ -354,7 +358,8 @@ public:
     /// Vertices for this draw only (copied now; gone after the frame). False when the frame's space ran out.
     virtual bool SetTransientVertices(const VertexLayout& layout, const void* data, std::uint32_t vertexCount) = 0;
     /// Per-instance data for this draw only (instancing, Caps::instancing): `count` records of `stride` bytes (a
-    /// multiple of 16, at most 64), read by the vertex stage as i_data0, i_data1, ... (one vec4 per 16 bytes). The
+    /// multiple of 16, at most 80: i_data0 .. i_data4, the five a bgfx shader declares), read by the vertex stage as i_data0,
+    /// i_data1, ... (one vec4 per 16 bytes). The
     /// draw is repeated once per record. False when the frame's space ran out or instancing is missing.
     virtual bool SetTransientInstances(const void* data, std::uint32_t count, std::uint16_t stride) = 0;
     /// The object's matrix (column-major) for programs that read bgfx's u_model / u_modelViewProj; `count` > 1 fills

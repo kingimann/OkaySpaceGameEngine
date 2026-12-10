@@ -323,6 +323,7 @@ void ParticlePass::Shutdown() {
 void ParticlePass::Begin(const ParticleView& view) {
     m_view = view;
     m_instances.clear();
+    m_moves.clear();
     m_batches.clear();
 }
 
@@ -355,6 +356,7 @@ void ParticlePass::AddBatch(const ParticleInstance* p, std::size_t n, TextureHan
     }
     b.count = (std::uint32_t)n;
     b.depth = (float)(sum / (double)n);
+    m_moves.resize(m_instances.size() * 3, 0.0f);
     m_batches.push_back(b);
 }
 
@@ -393,11 +395,17 @@ void ParticlePass::AddScene(const Scene& scene, const std::function<TextureHandl
         b.lighting = !(ps->lighting > 0.0f) ? 0.0f : (ps->lighting > 1.0f ? 1.0f : ps->lighting);
         b.softness = !(ps->softness > 0.0f) ? 0.0f : (ps->softness > 100.0f ? 100.0f : ps->softness);
         b.shadows = ps->receiveShadows;
+        b.castShadows = ps->castShadows;
         m_instances.resize(b.first + m_order.size());
+        m_moves.resize(m_instances.size() * 3, 0.0f);
         ParticleInstance* out = m_instances.data() + b.first;
+        float* mv = m_moves.data() + (std::size_t)b.first * 3;
+        const float step = ps->LastStep();
         for (const std::uint64_t key : m_order) {
             const ParticleSystem::Particle& p = parts[(std::uint32_t)key];
             ParticleInstance& q = *out++;
+            const bool fin = std::isfinite(p.velocity.x) && std::isfinite(p.velocity.y) && std::isfinite(p.velocity.z);
+            *mv++ = fin ? p.velocity.x * step : 0.0f; *mv++ = fin ? p.velocity.y * step : 0.0f; *mv++ = fin ? p.velocity.z * step : 0.0f;
             q.pos[0] = p.position.x; q.pos[1] = p.position.y; q.pos[2] = p.position.z;
             q.halfSize = p.size * sizeScale;
             q.rotation = -p.rotation * 0.017453292f;   // degrees clockwise on screen (the 2D painter's) -> radians counter-clockwise

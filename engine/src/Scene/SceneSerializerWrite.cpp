@@ -455,6 +455,7 @@ void WriteComponentRecords(std::ostream& out, GameObject* go, const ObjectNumber
             auto SameColor = [](const Color& a, const Color& b) { return a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a; };
             if (mr->clearCoat != d.clearCoat || mr->clearCoatRoughness != d.clearCoatRoughness || !SameColor(mr->sheenColor, d.sheenColor) ||
                 mr->sheenRoughness != d.sheenRoughness || mr->subsurface != d.subsurface || !SameColor(mr->subsurfaceColor, d.subsurfaceColor) ||
+                mr->subsurfaceRadius != d.subsurfaceRadius ||
                 mr->thickness != d.thickness || mr->anisotropy != d.anisotropy || mr->anisotropyRotation != d.anisotropyRotation ||
                 mr->emissiveStrength != d.emissiveStrength || mr->emissiveNits != d.emissiveNits ||
                 mr->transmission != d.transmission || mr->ior != d.ior || !SameColor(mr->attenuationColor, d.attenuationColor) ||
@@ -466,6 +467,7 @@ void WriteComponentRecords(std::ostream& out, GameObject* go, const ObjectNumber
                     ("thick", mr->thickness)("aniso", mr->anisotropy)("anisoRot", mr->anisotropyRotation)("emisStr", mr->emissiveStrength)("nits", mr->emissiveNits)
                     ("trans", mr->transmission)("ior", mr->ior).col("attCol", mr->attenuationColor)("attDist", mr->attenuationDistance);
                 KvOut k{out};
+                if (mr->subsurfaceRadius != d.subsurfaceRadius) k("sssRad", mr->subsurfaceRadius);   // round 13
                 if (!mr->clearCoatMap.empty()) k.str("coatMap", mr->clearCoatMap);
                 if (!mr->clearCoatRoughnessMap.empty()) k.str("coatRoughMap", mr->clearCoatRoughnessMap);
                 if (!mr->sheenColorMap.empty()) k.str("sheenMap", mr->sheenColorMap);
@@ -485,6 +487,13 @@ void WriteComponentRecords(std::ostream& out, GameObject* go, const ObjectNumber
                 k("scale", mr->heightScale).b("shadows", mr->heightShadows).b("clip", mr->heightClipEdges);
                 out << "\n";
             }
+        }
+        // Round 12, a cut-out material (leaves, fences): its own record, only when set.
+        if (mr->alphaCutoff != 0.0f) {
+            out << "  cutout";
+            KvOut k{out};
+            k("level", mr->alphaCutoff);
+            out << "\n";
         }
         // Specular/gloss map (separate record so older scenes still load).
         if (!mr->specularMap.empty())
@@ -3202,6 +3211,8 @@ void WriteComponentRecords(std::ostream& out, GameObject* go, const ObjectNumber
         // a file from before loads lit, with the sun's shadow and a 0.3 m soft edge).
         if (ps->lighting != 1.0f || !ps->receiveShadows || ps->softness != 0.3f)
             out << "  particleslight " << ps->lighting << " " << (ps->receiveShadows ? 1 : 0) << " " << ps->softness << "\n";
+        // Round 12: no shadow from the particles (own record, only when off: a file from before loads casting).
+        if (!ps->castShadows) out << "  particlesshadow 0\n";
     }
     // Sequence player (cutscenes). key=value record; the playback state is not saved.
     for (auto* sp : go->GetComponents<SequencePlayer>()) {   // every instance

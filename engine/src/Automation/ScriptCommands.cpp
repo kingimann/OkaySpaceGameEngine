@@ -91,7 +91,7 @@ bool SamePath(const std::string& a, const std::string& b) {
 }
 
 /// The text's lines (a "\r" before a line end dropped; no empty last line for text that ends with a line end).
-std::vector<std::string> SplitLines(const std::string& text) {
+std::vector<std::string> LinesOf(const std::string& text) {
     std::vector<std::string> out = str::SplitExact(text, '\n');
     if (!out.empty() && out.back().empty()) out.pop_back();
     for (std::string& l : out) if (!l.empty() && l.back() == '\r') l.pop_back();
@@ -113,7 +113,7 @@ struct DiffResult {
 
 /// The change from `before` to `after` as hunks ("@@ line N", then " ", "-" and "+" lines), at most `maxChars`.
 DiffResult LineDiff(const std::string& before, const std::string& after, std::size_t maxChars = 6000) {
-    const std::vector<std::string> a = SplitLines(before), b = SplitLines(after);
+    const std::vector<std::string> a = LinesOf(before), b = LinesOf(after);
     // The common lines at both ends are kept out of the table, so a small edit of a long file stays cheap.
     std::size_t head = 0;
     while (head < a.size() && head < b.size() && a[head] == b[head]) ++head;
@@ -286,7 +286,7 @@ std::vector<Problem> CheckSource(const std::string& src, const std::string& lang
 
 /// {problems: [{line, column, severity, message, code}], errors, warnings} for one text.
 Value ProblemsJson(const std::string& src, const std::vector<Problem>& problems, int& errors, int& warnings) {
-    const std::vector<std::string> lines = SplitLines(src);
+    const std::vector<std::string> lines = LinesOf(src);
     Value arr = Value::Arr();
     for (const Problem& p : problems) {
         (p.error ? errors : warnings)++;
@@ -345,7 +345,7 @@ Result WriteScript(Call& c, const std::string& file, const std::string& language
     if (!WriteAssetText(c, file, text, &why)) return Result::Fail(code::Failed, why);
     const DiffResult d = LineDiff(before, text);
     Value out = Value::Obj().Set("file", Value::Str(Shown(c, file))).Set("path", Value::Str(file)).Set("language", Value::Str(language))
-                    .Set("created", Value::Boolean(!existed)).Set("lines", Value::Num((double)SplitLines(text).size()))
+                    .Set("created", Value::Boolean(!existed)).Set("lines", Value::Num((double)LinesOf(text).size()))
                     .Set("added", Value::Num(d.added)).Set("removed", Value::Num(d.removed))
                     .Set("diff", Value::Str(d.text.empty() ? std::string("(no change)") : d.text));
     AddCheck(out, text, language);
@@ -377,7 +377,7 @@ std::string ApplyEdits(const Value& edits, std::string& text) {
                 std::string first = find->string.substr(0, find->string.find('\n'));
                 first.erase(0, first.find_first_not_of(" \t"));
                 while (!first.empty() && (first.back() == ' ' || first.back() == '\t' || first.back() == '\r')) first.pop_back();
-                const std::vector<std::string> lines = SplitLines(text);
+                const std::vector<std::string> lines = LinesOf(text);
                 for (std::size_t i = 0; !first.empty() && i < lines.size(); ++i)
                     if (lines[i].find(first) != std::string::npos)
                         return which + "the text to find is not in the file exactly as given (line " + std::to_string(i + 1) + " starts the same: \"" + Clip(lines[i], 120) + "\"). Copy it exactly, spaces included (script.read shows the lines).";
@@ -397,14 +397,14 @@ std::string ApplyEdits(const Value& edits, std::string& text) {
         const Value* line = e.Get("line");
         const Value* body = e.Get("text");
         if (line && line->IsNumber() && body && body->IsString()) {
-            std::vector<std::string> lines = SplitLines(text);
+            std::vector<std::string> lines = LinesOf(text);
             const Value* endV = e.Get("endLine");
             const long long first = (long long)line->number;
             const long long last = endV && endV->IsNumber() ? (long long)endV->number : first;
             const long long count = (long long)lines.size();
             if (first < 1 || first > count + 1) return which + "line must be 1 to " + std::to_string(count + 1) + " (one past the end adds lines).";
             if (last < first - 1 || last > count) return which + "endLine must be from line - 1 (insert before line) to " + std::to_string(count) + ".";
-            std::vector<std::string> put = SplitLines(body->string);
+            std::vector<std::string> put = LinesOf(body->string);
             if (body->string.empty()) put.clear();
             lines.erase(lines.begin() + (first - 1), lines.begin() + last);
             lines.insert(lines.begin() + (first - 1), put.begin(), put.end());
@@ -448,7 +448,7 @@ void AddScriptFileCommands(Registry& r) {
                   if (file.empty()) return fail;
                   std::string text;
                   if (!ReadAssetText(file, text)) return Result::Fail(code::Failed, "The script file " + Shown(c, file) + " cannot be read.");
-                  const std::vector<std::string> lines = SplitLines(text);
+                  const std::vector<std::string> lines = LinesOf(text);
                   const long long first = std::max(1LL, c.Int("first", 1)), count = std::max(1LL, std::min(400LL, c.Int("count", 200)));
                   std::string shown;
                   long long last = first - 1;

@@ -462,7 +462,7 @@ template <class V> bool BasicRuntime<V>::Resume(Generator<V>& g, V& out) {
     detail::CallDepthGuard depthGuard(CallDepth(), limits.maxCallDepth, [] { return std::string("a generator"); });
     const int callerLine = curLine, callerCol = curCol;
     scopes.push_back(Env{});
-    { static const std::string kGen("generator"); scopes.back().fnName = &kGen; }
+    scopes.back().fnName = &detail::GeneratorScopeName();
     scopes.back().callerLine = callerLine; scopes.back().callerCol = callerCol;
     Env& e = scopes.back();
     if (!g.slots.empty()) { e.chunk = g.code.get(); e.slots = g.slots.data(); e.slotState = g.state.data(); }

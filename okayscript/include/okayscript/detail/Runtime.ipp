@@ -268,12 +268,12 @@ template <class V> bool AssignIn(BasicEnvironment<V>& e, const std::string& n, c
 } // namespace detail
 // Every scope on the stack is searched, innermost first, then the globals (dynamic scoping, as in the engine): a
 // function also sees the locals of the functions that called it, and a lambda the locals of whoever calls it. Under
-// the typed number model a named function's call is a boundary (Env::callBoundary, design note 194): after it come
+// the typed number model a named function's call is a boundary (CallBoundary, design note 194): after it come
 // the globals only, as natively. Then the shared statics, then (inside a method) the fields of the object it runs on.
 template <class V> void BasicRuntime<V>::Assign(const std::string& n, const V& v) {
     for (auto it = scopes.rbegin(); it != scopes.rend(); ++it) {
         if (detail::AssignIn(*it, n, v)) return;
-        if (it->callBoundary) it = std::prev(scopes.rend(), 2);   // next: the globals
+        if (CallBoundary(*it)) it = std::prev(scopes.rend(), 2);   // next: the globals
     }
     if (statics && detail::AssignIn(*statics, n, v)) return;
     if (auto* f = SelfField(n)) { WriteField(self, *f, v); return; }
@@ -304,7 +304,7 @@ template <class V> int DeclaredSlot(const BasicEnvironment<V>& e, const std::str
 template <class V> void BasicRuntime<V>::AssignCached(const std::string& n, const V& v, NameCache& cache) {
     for (auto it = scopes.rbegin(); it != scopes.rend(); ++it) {
         if (!detail::AssignIn(*it, n, v)) {
-            if (it->callBoundary) it = std::prev(scopes.rend(), 2);   // next: the globals (design note 194)
+            if (CallBoundary(*it)) it = std::prev(scopes.rend(), 2);   // next: the globals (design note 194)
             continue;
         }
         const int i = it->chunk ? detail::DeclaredSlot(*it, n) : -1;
@@ -350,7 +350,7 @@ template <class V> const V* BasicRuntime<V>::Lookup(const std::string& n, NameCa
             unsigned char kind = 0;
             if (V* b = detail::BoxFind(it->env, n, &kind)) { detail::FillCache(cache, b, kind == 0, varEpoch); return b; }
         }
-        if (it->callBoundary) it = std::prev(scopes.rend(), 2);   // next: the globals (design note 194)
+        if (CallBoundary(*it)) it = std::prev(scopes.rend(), 2);   // next: the globals (design note 194)
     }
     if (statics && !statics->vars.empty()) { auto f = statics->vars.find(n); if (f != statics->vars.end()) return &f->second; }
     return nullptr;
@@ -1226,19 +1226,24 @@ V BasicRuntime<V>::InvokeCall(const FunctionDecl& fn, const V* args, std::size_t
     const int callerLine = curLine, callerCol = curCol;
     scopes.push_back(Env{});
     scopes.back().fnName = &fn.name; scopes.back().callerLine = callerLine; scopes.back().callerCol = callerCol;
-    scopes.back().callBoundary = limits.nativeNumbers;   // design note 194
     frame.Attach(scopes.back(), code);
     if (!code.boxNames.empty()) { scopes.back().env = V::MakeMap(); scopes.back().boxed = &code.boxNames; }
     BumpVars();
     detail::PopScope<V> pop{*this};
     const std::size_t np = fn.params.size();
-    std::string resultType;   // `-> T` of a generic function: the type T stands for in this call (design note 153)
-    std::vector<char> genericPresent;
-    std::vector<V> genericSlot;
+    // A generic function's call (design note 153): its arguments in their places and the type `-> T` stands for. Kept
+    // apart so a plain call builds none of it (design note 197: three empty containers per call were 1% of a call loop).
+    struct GenericCall {
+        std::string resultType;
+        std::vector<char> present;
+        std::vector<V> slot;
+    };
+    std::unique_ptr<GenericCall> generic;
     if (!fn.typeParams.empty()) {
+        generic = std::make_unique<GenericCall>();
         std::vector<V> given(args, args + argc);
-        detail::PlaceArgs<V>(fn.params, given, names, genericPresent, genericSlot, what());
-        resultType = detail::BindTypeParams<V>(fn, genericSlot, genericPresent, argc,
+        detail::PlaceArgs<V>(fn.params, given, names, generic->present, generic->slot, what());
+        generic->resultType = detail::BindTypeParams<V>(fn, generic->slot, generic->present, argc,
             [this](const std::string& t, const char* m) { return ClassHasMethod(t, m); },
             [this](const std::string& t, const std::string& i) { return ClassImplements(t, i); });
     }
@@ -1248,7 +1253,7 @@ V BasicRuntime<V>::InvokeCall(const FunctionDecl& fn, const V* args, std::size_t
             const std::size_t p = nm.empty() ? next++ : (std::size_t)(std::find(fn.params.begin(), fn.params.end(), nm) - fn.params.begin());
             if (p < fn.paramIface.size() && !fn.paramIface[p].empty()) IfaceValue(args[i], fn.paramIface[p]);
         }
-    if (!names && fn.typeParams.empty()) {
+    if (!names && !generic) {
         // Positional arguments (nearly every call): bind them straight, no slot lists.
         for (std::size_t i = 0; i < np; ++i) {
             const unsigned char k = i < fn.paramKinds.size() ? fn.paramKinds[i] : 0;
@@ -1263,9 +1268,9 @@ V BasicRuntime<V>::InvokeCall(const FunctionDecl& fn, const V* args, std::size_t
     } else {
         std::vector<char> present;
         std::vector<V> slot;
-        if (!fn.typeParams.empty()) {
-            present.swap(genericPresent);
-            slot.swap(genericSlot);
+        if (generic) {
+            present.swap(generic->present);
+            slot.swap(generic->slot);
         } else {
             std::vector<V> given(args, args + argc);
             detail::PlaceArgs<V>(fn.params, given, names, present, slot, what());
@@ -1295,7 +1300,7 @@ V BasicRuntime<V>::InvokeCall(const FunctionDecl& fn, const V* args, std::size_t
     if (RunChunk(code, frame.slots, frame.state) == Flow::Return) ret = std::move(retVal);
     curLine = callerLine; curCol = callerCol;
     if (fn.returnKind & 0x0F) ret = CoerceToKind<V>(fn.returnKind, ret, what());
-    if (!resultType.empty()) ret = detail::GenericArg<V>(resultType, ret);
+    if (generic && !generic->resultType.empty()) ret = detail::GenericArg<V>(generic->resultType, ret);
     if (fn.paramRef.empty()) return ret;
     // `ref` parameters (design note 139): their last values go back with the result, one per argument of the call,
     // for the caller's code to write into its places (__ref_result, __ref_out)
@@ -1481,7 +1486,7 @@ template <class V> V BasicRuntime<V>::CallLambdaBody(const V& f, std::vector<V>&
     detail::Frame<V> frame(code);
     V closure = ClosureOf(f);   // the box of the code it was made in (closures)
     scopes.push_back(Env{});
-    { static const std::string kLambda("lambda"); scopes.back().fnName = &kLambda; }
+    scopes.back().fnName = &detail::LambdaScopeName();
     scopes.back().callerLine = callerLine; scopes.back().callerCol = callerCol;
     frame.Attach(scopes.back(), code);
     if (!code.boxNames.empty()) {

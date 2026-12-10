@@ -12880,7 +12880,7 @@ that. So `AreaOf(Cube s)` calling `s.Area()`, whose body reads the field `s`, re
 merged reader then stopped with "`*` on Cube needs a method `Times`", and `c.Area() + s` with a local `long s = 3` gave
 12 instead of 7. Batches 9 and 10's block scopes are the reader's, not the machine's, so they had not fixed it. Now,
 under the typed number model (`okayscript script`), a named function's or method's call is a boundary
-(`Env::callBoundary`): after its own scopes the lookup and the two assignments go to the globals, then the statics and
+(`BasicRuntime::CallBoundary`, from the scope's function name, so a call costs nothing more): after its own scopes the lookup and the two assignments go to the globals, then the statics and
 the object's fields, as natively. A lambda's call is no boundary (its captures are boxes, but nothing else was
 checked); the engine's rules keep dynamic scoping. Top-level variables read from a function (S-79) are globals and are
 unchanged.
@@ -12990,6 +12990,12 @@ the native rules are `Check.cpp` `OperatorCall` and the `Index` case.
   without `public` (`public long x` then `function Twice(this) ..`) was dropped: the member reader took the field's
   words for the modifiers of the next line's `function`, so the struct had no fields (`P(1)` was "made from its fields
   in order ()"). The words are modifiers only on the line of `function` or `var` now.
+
+- **Speed (rule 2b).** Measured with callgrind on five script loops (arithmetic, calls, a read 50 calls deep, a list,
+  text), against this branch's start (bf19dcfbb): the merged generic-call setup (design note 153) built an empty text
+  and two empty lists on every call (+1% on the call loop); it is now made only for a generic function's call
+  (`InvokeCall`'s `GenericCall`). Result: arithmetic -1.0%, calls +0.35%, the deep read -63% (design note 194's
+  lookup stops at the call), the list -0.2%, text +0.04%.
 
 **Tests.** `tests/both/agree/operator_get_shape` (`g[0]`, `g[i]`, `==`, `!=`, `<`), `field_before_private_method`;
 `test_bytecode` (format 1.8); `tests/both/refuse/

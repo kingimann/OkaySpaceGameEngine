@@ -40,6 +40,12 @@ constexpr unsigned char kDeclared = 0x80;
 
 /// One scope. A function's or lambda's locals are slots in its frame (`slots`, named by `chunk`->slotNames); names
 /// declared any other way (top-level code, a host) are in `vars`.
+namespace detail {
+/// The names a lambda's and a generator's call scopes carry (Env::fnName); a named function's is its own name. Only a
+/// named function's call is a boundary of the name lookup under the typed number model (design note 194).
+inline const std::string& LambdaScopeName() { static const std::string k("lambda"); return k; }
+inline const std::string& GeneratorScopeName() { static const std::string k("generator"); return k; }
+} // namespace detail
 template <class V> struct BasicEnvironment {
     std::unordered_map<std::string, V> vars;
     std::unordered_map<std::string, unsigned char> kinds;   ///< typed / const variables only
@@ -54,10 +60,6 @@ template <class V> struct BasicEnvironment {
     /// not a call), and the line and column of the statement that called it.
     const std::string* fnName = nullptr;
     int callerLine = 0, callerCol = 0;
-    /// A named function's or method's call under the typed number model (`okayscript script`): a name not found here
-    /// is looked for in the globals next, not in its callers' scopes (design note 194: a method's field read found a
-    /// caller's local of the same name). The engine's rules keep dynamic scoping.
-    bool callBoundary = false;
     /// The slot named n, or -1.
     int SlotOf(const std::string& n) const {
         if (!chunk) return -1;
@@ -462,6 +464,13 @@ public:
     /// The variable `n` in the scopes or the statics (one search), or nullptr. Not a class field. When it is found in
     /// a scope and `cache` is given, the cache is filled in (bytecode Load and Store).
     const V* Lookup(const std::string& n, NameCache* cache = nullptr) const;
+    /// A named function's or method's call scope under the typed number model (`okayscript script`): a name not found
+    /// in it is looked for in the globals next, not in its callers' scopes (design note 194: a method's field read found
+    /// a caller's local of the same name). Lambdas and generators, and the engine's rules, keep dynamic scoping.
+    bool CallBoundary(const Env& e) const {
+        return limits.nativeNumbers && e.fnName && e.fnName != &detail::LambdaScopeName() &&
+               e.fnName != &detail::GeneratorScopeName();
+    }
     /// Assign, and fill `cache` in when the value landed in a scope with no type or const rule on it.
     void AssignCached(const std::string& n, const V& v, NameCache& cache);
     /// Changes whenever a scope opens or closes or a variable is declared: cached variable places are then stale.

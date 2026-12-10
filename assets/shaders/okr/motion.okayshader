@@ -21,6 +21,7 @@
 // motion from the camera's turning, round 8, written with alpha 0.25). INSTANCED (1: many copies of one mesh
 // in one draw, each copy's model matrix in i_data0..i_data3 as shadow.okayshader's INSTANCED; the renderer groups only
 // copies that did not move since the last frame and share u_mMat and u_mBase, so u_mPrevFromCur is the identity for all).
+// CUTOUT (1, round 12: a cut-out material, MeshRenderer::alphaCutoff: lineardepth.okayshader's CUTOUT, the same uniforms).
 // Written from the usual definition of screen-space motion vectors (the clip position under this and the last frame's
 // matrices, divided by w), our own code.
 shader "Okay/Motion";
@@ -29,9 +30,11 @@ define MODE = 0;
 define SKINNED = 0;
 define DEFORMED = 0;
 define INSTANCED = 0;
+define CUTOUT = 0;
 
 attribute vec3 a_position;
 attribute vec3 a_normal;
+attribute vec2 a_texcoord0;    // CUTOUT
 attribute vec4 a_indices;
 attribute vec4 a_weight;
 attribute vec3 a_texcoord1;    // DEFORMED: the vertex's world position last frame
@@ -43,6 +46,7 @@ varying vec4 v_cur;
 varying vec4 v_prev;
 varying vec3 v_world;
 varying vec3 v_normal;
+varying vec2 v_uv;             // CUTOUT: where the colour picture is read
 
 uniform mat4 u_mJitViewProj;   // this frame's jittered view-projection, device clip space (what rasterizes)
 uniform mat4 u_mViewProj;      // this frame's view-projection without the jitter, OpenGL clip space
@@ -55,6 +59,9 @@ uniform vec4 u_ldTable;        // MODE 2: the split-sum table's rectangle in the
 texture lightData;             // MODE 2: lit's data picture (the split-sum table)
 uniform vec4 u_mBase;          // MODE 2: rgb the material colour in the frame's light (linear when lit works linearly)
 uniform mat4 u_mPrevJoints[32]; // SKINNED: last frame's joint matrices (object -> world), as u_model's this frame
+uniform vec4 u_cut;            // CUTOUT: x the cut-out level, y the material's opacity
+uniform vec4 u_cutUv;          // CUTOUT: xy the picture's tiling, zw its offset
+texture cutMap;                // CUTOUT: the colour picture (white without one)
 
 vertex {
     vec4 p = vec4(a_position, 1.0);
@@ -81,9 +88,14 @@ vertex {
         v_prev = u_mPrevViewProj * pw;
     }
     if (DEFORMED > 0.5) v_prev = u_mPrevViewProj * vec4(a_texcoord1, 1.0);
+    v_uv = vec2(0.0);
+    if (CUTOUT > 0.5) v_uv = a_texcoord0 * u_cutUv.xy + u_cutUv.zw;
     clip = u_mJitViewProj * world;
 }
 fragment {
+    if (CUTOUT > 0.5) {
+        if (u_cut.y * sample(cutMap, v_uv).a < u_cut.x) discard;
+    }
     if (MODE < 0.5) {
         vec2 cur = v_cur.xy / v_cur.w;
         vec2 prev = v_prev.xy / v_prev.w;

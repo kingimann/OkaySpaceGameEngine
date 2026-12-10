@@ -72,7 +72,8 @@ fragment {
         m2 = m2 + y * y;
         if (abs(o.x) + abs(o.y) > 0.5 && abs(o.x) + abs(o.y) < 1.5) sum4 = sum4 + s;
         vec4 m = sampleLevel(motion, fl + q * one, 0.0);
-        if (m.a > 0.5 && m.b < nearest) { nearest = m.b; vel = m.rg; }
+        // (a surface, alpha 1, or a moving particle, alpha 0.4 (round 12): the nearest of them moves this pixel)
+        if (m.a > 0.3 && m.b < nearest) { nearest = m.b; vel = m.rg; }
     }
     // No surface in the 3 x 3: the sky's own motion (alpha 0.25, the camera's turning; round 8), else none.
     if (nearest > 999999.0) {

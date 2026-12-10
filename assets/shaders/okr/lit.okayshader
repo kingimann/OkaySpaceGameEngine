@@ -304,7 +304,8 @@ property vec4 matTiles2 = (-1, -1, -1, -1);    // x anisotropy (RG direction, B 
                                                // y the height picture (R: 1 the top, 0 the deepest; round 11)
 property vec4 matRelief = (0, 1, 0, 0);        // parallax occlusion mapping (MeshRenderer::heightMap; round 11): x Depth
                                                // (a share of one repeat of the texture; 0: flat), y 1: Depth Shadows,
-                                               // z 1: Cut Off At Edges
+                                               // z 1: Cut Off At Edges; w the cut-out level (round 12,
+                                               // MeshRenderer::alphaCutoff; 0: none)
 
 texture albedoMap;
 texture normalMap;
@@ -457,8 +458,13 @@ fragment {
             if (length(pn) > 0.00001) N = normalize(pn);
         }
     }
+    // ---- round 12: a cut-out material (MeshRenderer::alphaCutoff, matRelief.w): cut away where the opacity times the
+    // colour picture's alpha is under the level; solid everywhere else (its alpha below is 1) ----
+    vec4 albedoTexel = vec4(1.0);
+    if (useAlbedoMap > 0.5) albedoTexel = sampleBias(albedoMap, puv, u_mipBias.x);
+    if (WATER < 0.5 && matRelief.w > 0.0 && opacity * albedoTexel.a < matRelief.w) discard;
     vec3 base = baseColor * v_color.rgb;
-    if (useAlbedoMap > 0.5) base *= sampleBias(albedoMap, puv, u_mipBias.x).rgb;
+    if (useAlbedoMap > 0.5) base *= albedoTexel.rgb;
     vec3 emis = emissiveColor;
     if (useEmissiveMap > 0.5) emis *= sampleBias(emissiveMap, puv, u_mipBias.x).rgb;
     float shiny = glossExponent;
@@ -497,7 +503,7 @@ fragment {
     float time = u_time.x;
     vec3 albedo = base;
     vec3 emission = emis;
-    float alpha = opacity;
+    float alpha = matRelief.w > 0.0 ? 1.0 : opacity;
     vec3 normal = N;
     float metallic = metalK;
     float specular = specK;

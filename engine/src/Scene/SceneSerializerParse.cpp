@@ -1414,6 +1414,12 @@ bool ParseStep(Scene& scene, ParseSession& S, bool clear,
                         mr->heightShadows = !(shadows == 0.0f);
                         mr->heightClipEdges = clip > 0.5f;
                     }
+                } else if (field == "cutout") {   // round 12: a cut-out material (MeshRenderer::alphaCutoff)
+                    if (auto* mr = LastOf(go->GetComponents<MeshRenderer>())) {
+                        KvIn k(in);
+                        k.f("level", mr->alphaCutoff);
+                        mr->alphaCutoff = std::isfinite(mr->alphaCutoff) ? std::min(1.0f, std::max(0.0f, mr->alphaCutoff)) : 0.0f;
+                    }
                 } else if (field == "specmap") {
                     if (auto* mr = LastOf(go->GetComponents<MeshRenderer>())) {
                         in >> std::ws;
@@ -5205,6 +5211,11 @@ bool ParseStep(Scene& scene, ParseSession& S, bool clear,
                     ps->lighting = std::isfinite(lit) ? std::min(std::max(lit, 0.0f), 1.0f) : 1.0f;
                     ps->receiveShadows = (sh != 0);
                     ps->softness = std::isfinite(soft) ? std::min(std::max(soft, 0.0f), 100.0f) : 0.3f;
+                } else if (field == "particlesshadow") {   // round 12: ParticleSystem::castShadows
+                    auto* ps = LastOf(go->GetComponents<ParticleSystem>());   // the one the `particles` record above made
+                    if (!ps) ps = go->AddComponent<ParticleSystem>();
+                    int on = 1; in >> on;
+                    ps->castShadows = (on != 0);
                 } else if (field == "particleswind") {
                     auto* ps = LastOf(go->GetComponents<ParticleSystem>());   // the one the `particles` record above made
                     if (!ps) ps = go->AddComponent<ParticleSystem>();

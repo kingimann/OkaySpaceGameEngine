@@ -176,6 +176,13 @@ public:
         // and their draws into the sun's and the local lights' tint maps (shadow_tint.okayshader).
         std::uint32_t tintCasters = 0, sunTintDraws = 0, localTintDraws = 0;
         std::uint32_t reliefDraws = 0;     ///< colour-pass draws with a height picture (parallax occlusion mapping)
+        // Round 12, cut-out materials (MeshRenderer::alphaCutoff): their draws into the depth atlases (shadow_cutout) and
+        // into the other depth-like passes (the distances, the motion pictures, the traced passes: their CUTOUT variants),
+        // and the cut-out casters a traced frame draws into the tint maps instead of the shadow rays.
+        std::uint32_t cutoutShadowDraws = 0, cutoutPassDraws = 0, cutoutTintCasters = 0;
+        // Round 12, particle shadows: the batches drawn into the sun's and the local lights' tint maps.
+        std::uint32_t particleShadowBatches = 0;
+        std::uint32_t particleMotionBatches = 0;   ///< round 12: particle batches drawn into the motion picture
         std::uint32_t contactShadows = 0;  ///< flat ground shadows drawn (shadow maps off)
         std::uint32_t shaderReloads = 0;   ///< programs rebuilt from OKAY_SHADER_DIR this frame
         std::uint32_t colorDraws = 0;      ///< draws in the colour pass for the items (instanced groups count once)
@@ -403,6 +410,12 @@ public:
         /// OKAY_RELIEF=0: flat).
         bool seeThroughShadows = true;
         bool relief = true;
+        /// Round 12: particle systems with ParticleSystem::castShadows draw their puffs into the shadow tint maps
+        /// (OKAY_PARTICLE_SHADOWS=0: particles cast no shadow, as before).
+        bool particleShadows = true;
+        /// Round 12: moving particles write their own motion into the motion picture (TAA and motion blur follow them
+        /// instead of what is behind them). No player switch: it is part of TAA being right; off only for comparisons.
+        bool particleMotion = true;
         /// From DisplaySettings' renderer switches (the quality level, the player's own choices, the environment
         /// variables); a renderer then follows the switches whenever DisplaySettings::Generation() moves.
         ScreenSettings();
@@ -830,13 +843,30 @@ private:
     PostPasses m_post;
     // ---- round 11: shadows from see-through things (shadow_tint.okayshader; LightDataTarget regions 5 and 6) ----
     /// A see-through shadow caster of the frame: its mesh for the shadow passes and its bounding sphere (radius 0: none known).
-    struct TintCaster { GameObject* go; const Mesh* mesh; const MeshRenderer* mr; Vec3 centre; float radius; };
+    /// `cutout` (round 12): a cut-out caster of a frame the rays may trace (black where solid, the sun's map only).
+    struct TintCaster { GameObject* go; const Mesh* mesh; const MeshRenderer* mr; Vec3 centre; float radius; bool cutout; };
     std::vector<TintCaster> m_tintCasters;
     bool m_tintFrame = false;        // this frame's see-through casters go into the tint maps (not the depth atlases)
     PassProgram m_tintProg, m_tintSkinProg;
     bool m_tintTried = false, m_tintOk = false;
+    bool m_tintParticles = false;
+    const Scene* m_frameScene = nullptr;        // round 12: the scene and the hidden object of the Draw under way
+    const GameObject* m_frameIgnore = nullptr;    // round 12: this frame's particle systems that cast shadows go into the tint maps
+    // ---- round 12: cut-out materials (MeshRenderer::alphaCutoff) ----
+    PassProgram m_cutShadowProg, m_cutShadowSkinProg;   // shadow_cutout.okayshader (plain, SKINNED), built on first use
+    bool m_cutShadowTried = false;
+    /// The CUTOUT variants of the opaque meshes' pass programs (lineardepth, motion, raytrace), built on first use for
+    /// each base program; rebuilt when the base was rebuilt (its handle changed). Null: that program has none.
+    struct CutVariant { std::uint32_t baseGeneration = 0; std::unique_ptr<PassProgram> prog; bool failed = false; };
+    std::unordered_map<const PassProgram*, CutVariant> m_cutVariants;
+    PassProgram* CutVariantOf(PassProgram& base);
+    /// Bind a cut-out material's picture and level to `p` (a CUTOUT program) for its next draw.
+    void BindCutout(PassProgram& p, const MeshRenderer& mr);
+    void PrepareCutouts(const Scene& scene);
     /// The frame's see-through casters (m_tintCasters), when the switch is on and the tint programs were built.
-    void GatherTintCasters(const Scene& scene, const GameObject* ignore);
+    /// `cutouts` (round 12): also the cut-out casters, when the frame may be traced (TintCaster::cutout).
+    void GatherTintCasters(const Scene& scene, const GameObject* ignore, bool cutouts);
+    void DropTintCutouts();
     /// Whether a see-through caster lies within a local light's reach (its tile is then drawn, never traced).
     bool TintCasterInRange(const LightSample& light) const;
     /// One light view's see-through casters into the tint map in `view`: `lightVp` the light's view-projection,

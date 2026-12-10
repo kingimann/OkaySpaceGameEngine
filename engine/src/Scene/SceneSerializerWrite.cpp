@@ -486,6 +486,13 @@ void WriteComponentRecords(std::ostream& out, GameObject* go, const ObjectNumber
                 out << "\n";
             }
         }
+        // Round 12, a cut-out material (leaves, fences): its own record, only when set.
+        if (mr->alphaCutoff != 0.0f) {
+            out << "  cutout";
+            KvOut k{out};
+            k("level", mr->alphaCutoff);
+            out << "\n";
+        }
         // Specular/gloss map (separate record so older scenes still load).
         if (!mr->specularMap.empty())
             out << "  specmap " << Quote(mr->specularMap) << "\n";
@@ -3202,6 +3209,8 @@ void WriteComponentRecords(std::ostream& out, GameObject* go, const ObjectNumber
         // a file from before loads lit, with the sun's shadow and a 0.3 m soft edge).
         if (ps->lighting != 1.0f || !ps->receiveShadows || ps->softness != 0.3f)
             out << "  particleslight " << ps->lighting << " " << (ps->receiveShadows ? 1 : 0) << " " << ps->softness << "\n";
+        // Round 12: no shadow from the particles (own record, only when off: a file from before loads casting).
+        if (!ps->castShadows) out << "  particlesshadow 0\n";
     }
     // Sequence player (cutscenes). key=value record; the playback state is not saved.
     for (auto* sp : go->GetComponents<SequencePlayer>()) {   // every instance

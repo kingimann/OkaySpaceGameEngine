@@ -139,6 +139,7 @@ bool DrawRendererSwitches() {
     ImGui::TextDisabled("Particles");
     changed |= DrawSwitch(RendererSwitch::ParticleLighting);
     changed |= DrawSwitch(RendererSwitch::SoftParticles);
+    changed |= DrawSwitch(RendererSwitch::ParticleShadows);
     ImGui::TextDisabled("Resolution");
     const int overTime = 3;   // Smooth edges: "Over time" (TAA brings the smaller picture to full size)
     changed |= DrawSwitch(RendererSwitch::RenderScale, RendererSwitch::AntiAliasing, overTime);

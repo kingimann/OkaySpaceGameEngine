@@ -1833,6 +1833,55 @@ int main() {
             if (go->name == "Wall") CHECK(go->GetComponent<MeshRenderer>()->heightScale == 0.5f && go->GetComponent<MeshRenderer>()->heightMap == "h.png");
         for (const auto& go : nan.Objects())
             if (go->name == "Wall") { const float v = go->GetComponent<MeshRenderer>()->heightScale; CHECK(v >= 0.0f && v <= 0.5f); }
+        // Round 12: a cut-out material ("cutout" record, only when set) and a particle system that casts no shadow
+        // ("particlesshadow 0", only when off); old files load with no cut-out and casting particles; hostile levels held.
+        {
+            Scene c{"cutouts"};
+            GameObject* fence = c.CreateGameObject("Fence");
+            auto* fm = fence->AddComponent<MeshRenderer>();
+            fm->texture = "fence.png"; fm->alphaCutoff = 0.4f; fm->color.a = 0.5f;
+            c.CreateGameObject("Plain")->AddComponent<MeshRenderer>();
+            auto* smoke = c.CreateGameObject("Smoke")->AddComponent<ParticleSystem>();
+            auto* fire = c.CreateGameObject("Fire")->AddComponent<ParticleSystem>();
+            fire->castShadows = false;
+            CHECK(smoke->castShadows && !fm->Blended() && fm->CutOut());   // a cut-out with alpha 0.5 is still solid where not cut
+            const std::string ct = SceneSerializer::Serialize(c);
+            CHECK(ct.find("  cutout level=0.4") != std::string::npos && ct.find("  cutout") == ct.rfind("  cutout"));
+            CHECK(ct.find("  particlesshadow 0") != std::string::npos && ct.find("particlesshadow") == ct.rfind("particlesshadow"));
+            Scene cb{"cutouts back"};
+            CHECK(SceneSerializer::Deserialize(cb, ct));
+            CHECK(SceneSerializer::Serialize(cb) == ct);
+            for (const auto& go : cb.Objects()) {
+                if (go->name == "Fence") CHECK(go->GetComponent<MeshRenderer>()->alphaCutoff == 0.4f);
+                if (go->name == "Plain") CHECK(go->GetComponent<MeshRenderer>()->alphaCutoff == 0.0f && !go->GetComponent<MeshRenderer>()->CutOut());
+                if (go->name == "Smoke") CHECK(go->GetComponent<ParticleSystem>()->castShadows);
+                if (go->name == "Fire") CHECK(!go->GetComponent<ParticleSystem>()->castShadows);
+            }
+            auto without = [](std::string txt, const char* key) {
+                for (std::size_t at; (at = txt.find(key)) != std::string::npos;) txt.erase(txt.rfind('\n', at), txt.find('\n', at) - txt.rfind('\n', at));
+                return txt;
+            };
+            Scene old{"old"}, hostile{"hostile"};
+            CHECK(SceneSerializer::Deserialize(old, without(without(ct, "  cutout"), "  particlesshadow")));
+            for (const auto& go : old.Objects()) {
+                if (go->name == "Fence") CHECK(go->GetComponent<MeshRenderer>()->alphaCutoff == 0.0f);
+                if (go->name == "Fire") CHECK(go->GetComponent<ParticleSystem>()->castShadows);
+            }
+            CHECK(SceneSerializer::Deserialize(hostile, replaced(ct, "  cutout", "  cutout level=1e30")));
+            for (const auto& go : hostile.Objects())
+                if (go->name == "Fence") CHECK(go->GetComponent<MeshRenderer>()->alphaCutoff == 1.0f);
+            Scene hn{"hostile nan"};
+            CHECK(SceneSerializer::Deserialize(hn, replaced(ct, "  cutout", "  cutout level=nan")));
+            for (const auto& go : hn.Objects())
+                if (go->name == "Fence") CHECK(go->GetComponent<MeshRenderer>()->alphaCutoff == 0.0f);
+            // The presets: what glows (fire, sparks, magic, the explosion's fireball) and thin rain cast none; smoke, snow, dust do.
+            ParticleSystem pp;
+            const std::pair<ParticleSystem::Preset, bool> want[] = {
+                {ParticleSystem::Preset::Fire, false}, {ParticleSystem::Preset::Smoke, true}, {ParticleSystem::Preset::Sparks, false},
+                {ParticleSystem::Preset::Explosion, false}, {ParticleSystem::Preset::Rain, false}, {ParticleSystem::Preset::Snow, true},
+                {ParticleSystem::Preset::Magic, false}, {ParticleSystem::Preset::Dust, true}};
+            for (const auto& w : want) { pp.ApplyPreset(w.first); CHECK(pp.castShadows == w.second); }
+        }
         // Which way v grows across a face, in the vertex colour's alpha (ExpandMesh; lit's parallax march reads it): 1 where
         // it is along normal x tangent, 0 where the uvs are mirrored. A panel facing up with u along +x: v along -z is the
         // first kind, v along +z the second.

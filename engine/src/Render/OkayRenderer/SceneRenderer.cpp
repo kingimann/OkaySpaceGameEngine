@@ -345,6 +345,15 @@ std::vector<PrecompileItem> ScenePrecompileItems(const std::vector<std::string>&
         list.push_back({n, "", none, n, ""});
         list.push_back({n, "", skinned, std::string(n) + " (SKINNED)", ""});
     }
+    // Round 12: cut-out materials (shadow_cutout's SKINNED, the passes' CUTOUT variants) and the particles' shadow (TINT).
+    list.push_back({"shadow_cutout", "", skinned, "shadow_cutout (SKINNED)", ""});
+    list.push_back({"lineardepth", "", {{"CUTOUT", 1.0f}}, "lineardepth (CUTOUT)", ""});
+    for (float mode : {0.0f, 1.0f, 2.0f})
+        list.push_back({"motion", "", {{"MODE", mode}, {"CUTOUT", 1.0f}}, "motion (MODE " + std::to_string((int)mode) + ", CUTOUT)", ""});
+    for (float mode : {0.0f, 1.0f, 3.0f})
+        list.push_back({"raytrace", "", {{"MODE", mode}, {"CUTOUT", 1.0f}}, "raytrace (MODE " + std::to_string((int)mode) + ", CUTOUT)", ""});
+    list.push_back({"particles", "", {{"TINT", 1.0f}}, "particles (TINT)", ""});
+    list.push_back({"particles", "", {{"MOTION", 1.0f}}, "particles (MOTION)", ""});
     list.push_back({"lineardepth", "", instanced, "lineardepth (INSTANCED)", ""});   // the distance passes' copies
     list.push_back({"motion", "", {{"MODE", 0.0f}, {"DEFORMED", 1.0f}}, "motion (MODE 0, DEFORMED)", ""});
     for (float mode : {0.0f, 1.0f, 2.0f})
@@ -481,6 +490,7 @@ void ScreenFromSettings(SceneRenderer::ScreenSettings& s) {
     s.softParticles = DisplaySettings::EffectiveRendererSwitch(RS::SoftParticles) != 0;
     s.seeThroughShadows = DisplaySettings::EffectiveRendererSwitch(RS::SeeThroughShadows) != 0;
     s.relief = DisplaySettings::EffectiveRendererSwitch(RS::Relief) != 0;
+    s.particleShadows = DisplaySettings::EffectiveRendererSwitch(RS::ParticleShadows) != 0;
     // The water pieces (Water.hpp).
     WaterSettings& wat = s.water;
     wat.fftWaves = DisplaySettings::EffectiveRendererSwitch(RS::OceanWaves) != 0;
@@ -564,6 +574,9 @@ SceneRenderer::~SceneRenderer() {
     m_dev.Destroy(m_shadowProg);
     m_dev.Destroy(m_instProg);
     m_dev.Destroy(m_instShadowProg);
+    m_cutVariants.clear();   // (each variant destroys its program)
+    m_cutShadowProg.Destroy(); m_cutShadowSkinProg.Destroy();
+    m_cutShadowTried = false;
 }
 
 // Make (or replace) one of the two programs on the device from built containers. The old program stays when the new
@@ -746,6 +759,9 @@ void SceneRenderer::BuildPasses() {
     pass(m_depthTried, m_depthOk, "linear depth pass", m_depthProg.Build(m_dev, "lineardepth"), m_depthProg.Error());
     pass(m_contactTried, m_contactOk, "contact shadows", m_contactProg.Build(m_dev, "contactshadow"), m_contactProg.Error());
     m_tintProg.Destroy(); m_tintSkinProg.Destroy();
+    m_cutVariants.clear();   // round 12: the CUTOUT variants and the cut-out shadow programs, made again on their next use
+    m_cutShadowProg.Destroy(); m_cutShadowSkinProg.Destroy();
+    m_cutShadowTried = false;
     pass(m_tintTried, m_tintOk, "shadows from see-through objects", m_tintProg.Build(m_dev, "shadow_tint"), m_tintProg.Error());
     if (m_tintOk && !m_tintSkinProg.Build(m_dev, "shadow_tint", std::string(), {{"SKINNED", 1.0f}}))
         Log::Warning("[OkayRenderer] skinned shadow tint program: ", m_tintSkinProg.Error(), " (skinned see-through casters cast no tint)");
@@ -778,7 +794,7 @@ bool FileStamp(const std::string& path, std::uint64_t& stamp) {
 // shadow, so an edit shows on the next frame.
 void SceneRenderer::WatchEngineFiles() {
     m_watch.clear();
-    for (const char* n : {"sky", "post", "particles", "lineardepth", "contactshadow", "shadow_tint", "motion", "taa", "sharpen", "ssr", "ssrblur", "volfog", "volfog_atlas", "volfog_apply", "gtao", "envlight", "cluster"}) {
+    for (const char* n : {"sky", "post", "particles", "lineardepth", "contactshadow", "shadow_tint", "shadow_cutout", "motion", "taa", "sharpen", "ssr", "ssrblur", "volfog", "volfog_atlas", "volfog_apply", "gtao", "envlight", "cluster"}) {
         std::string src, path;
         if (!EngineShaderSource(n, src, &path) || path.empty()) continue;
         WatchedFile w;
@@ -1060,7 +1076,7 @@ namespace {
 // tint maps it is drawn into those (what it lets through) and left out of the depth atlases and of the shadow rays.
 bool SeeThroughCaster(const MeshRenderer& mr) {
     const bool unlit = mr.unlit || mr.shader == MeshRenderer::Shader::Unlit;
-    return mr.color.a < 0.999f || (mr.transmission > 0.0f && !unlit);
+    return mr.Blended() || (mr.transmission > 0.0f && !unlit);
 }
 const Mesh* ViewCaster(const visibility::Frame& vis, GameObject* go, const GameObject* ignore, const Frustum& lightFr,
                        const LightSample* range, float minDiameter, bool* tooSmall, bool tintFrame) {
@@ -1101,6 +1117,26 @@ void SceneRenderer::DrawCasters(std::uint16_t view, const Scene& scene, const Ga
         m_dev.Submit(view, skin ? m_skinShadowProg : m_shadowProg);
         ++m_stats.shadowDraws;
     };
+    // Round 12: a cut-out caster (MeshRenderer::alphaCutoff) through shadow_cutout.okayshader: its picture's holes cast no
+    // shadow. One draw each (no instancing). False: no cut-out program here (it casts its whole mesh, as before).
+    auto drawCut = [&](GameObject* go, const Mesh& mesh, const Mat4& casterModel, const MeshRenderer& mr) -> bool {
+        const SkinnedMesh* skin = GpuSkin(go, mesh, false);
+        PassProgram& p = skin ? m_cutShadowSkinProg : m_cutShadowProg;
+        if (!p.Valid()) return false;
+        if (skin ? !BindSkinned(*skin, mesh, &casterModel) : !BindDrawGeometry(go, mesh, false)) return true;
+        const Mat4 dmvp = skin ? toDevice * lightVp : toDevice * (lightVp * casterModel);
+        p.Uniform("u_shadowMvp", dmvp.m);
+        p.Prop("cutoff", std::min(mr.alphaCutoff, 1.0f));
+        p.Prop("opacity", mr.color.a);
+        p.Prop("tiling", mr.tiling.x, mr.tiling.y);
+        p.Prop("texOffset", mr.texOffset.x, mr.texOffset.y);
+        const TextureHandle pic = TextureFor(mr.texture);
+        p.Texture("albedoMap", pic.Valid() ? pic : m_white, SamplerFor(pic, mr.texFilter == MeshRenderer::TexFilter::Pixel));
+        p.Submit(view, st);
+        ++m_stats.shadowDraws;
+        ++m_stats.cutoutShadowDraws;
+        return true;
+    };
     for (const auto& up : scene.Objects()) {
         GameObject* go = up.get();
         if (m_cullActive && range == nullptr && m_cullOnGpu.count(go)) continue;   // the GPU culls and draws it (GpuCastersDraw)
@@ -1109,6 +1145,8 @@ void SceneRenderer::DrawCasters(std::uint16_t view, const Scene& scene, const Ga
         if (!mesh) { if (tooSmall) ++m_stats.smallCastersSkipped; continue; }
         ++m_stats.shadowCasters;
         const Mat4 casterModel = go->transform->LocalToWorldMatrix();
+        const MeshRenderer* cmr = go->GetComponent<MeshRenderer>();
+        if (cmr && cmr->CutOut() && drawCut(go, *mesh, casterModel, *cmr)) continue;
         const bool dynamic = go->GetComponent<Character>() != nullptr || go->GetComponent<SkinnedMesh>() != nullptr;
         const MeshEntry* e = (instancing && !dynamic) ? MeshFor(*mesh, false) : nullptr;
         if (!e) { drawOne(go, *mesh, casterModel); continue; }
@@ -1181,12 +1219,18 @@ std::uint64_t SceneRenderer::ShadowViewKey(const Scene& scene, const GameObject*
         h = meshhash::Bytes(ids, sizeof ids, h);
         h = meshhash::Bytes(model.m, sizeof model.m, h);
         h = meshhash::Fold(h, SampleOf(*mesh));
+        // Round 12: a cut-out caster's holes come from its picture and level (a change draws the view again).
+        if (const MeshRenderer* cmr = go->GetComponent<MeshRenderer>(); cmr && cmr->CutOut()) {
+            const float cut[6] = {cmr->alphaCutoff, cmr->color.a, cmr->tiling.x, cmr->tiling.y, cmr->texOffset.x, cmr->texOffset.y};
+            h = meshhash::Bytes(cut, sizeof cut, h);
+            h = meshhash::Fold(h, std::hash<std::string>{}(cmr->texture));
+        }
     }
     return h | 1u;   // never 0 (0: nothing kept)
 }
 
 // ---- round 11: shadows from see-through things (shadow_tint.okayshader; docs/rendering/okay_renderer.md "Round 11") ----
-void SceneRenderer::GatherTintCasters(const Scene& scene, const GameObject* ignore) {
+void SceneRenderer::GatherTintCasters(const Scene& scene, const GameObject* ignore, bool cutouts) {
     m_tintCasters.clear();
     if (!m_tintFrame) return;
     const visibility::Frame& vis = visibility::Current();
@@ -1194,14 +1238,28 @@ void SceneRenderer::GatherTintCasters(const Scene& scene, const GameObject* igno
         GameObject* go = up.get();
         const MeshRenderer* mr = nullptr;
         const Mesh* mesh = vis.SolidAnyView(go, ignore, &mr);
-        if (!mesh || !mr->castShadows || !SeeThroughCaster(*mr)) continue;
+        if (!mesh || !mr->castShadows) continue;
+        // Round 12: in a frame the rays may trace, a cut-out caster (leaves, a fence) is drawn here too, black where it is
+        // solid: the shadow rays cannot read its picture, so they pass it (RayTracingPrepare) and the tint map holds its holes.
+        const bool cut = cutouts && !SeeThroughCaster(*mr) && mr->CutOut();
+        if (!SeeThroughCaster(*mr) && !cut) continue;
         // A Water's surface is not a caster here (lit WATER shades what is under it itself); a Decal's cut mesh is no surface.
         if (go->GetComponent<Water>() != nullptr || go->GetComponent<Decal>() != nullptr) continue;
-        TintCaster c{go, mesh, mr, Vec3{0, 0, 0}, 0.0f};
+        TintCaster c{go, mesh, mr, Vec3{0, 0, 0}, 0.0f, cut};
         if (!ObjectWorldSphere(go, mr, c.centre, c.radius)) c.radius = 0.0f;
         m_tintCasters.push_back(c);
+        if (cut) ++m_stats.cutoutTintCasters;
     }
     m_stats.tintCasters = (std::uint32_t)m_tintCasters.size();
+}
+
+// The cut-out casters' entries out of the frame's tint casters (a frame that did not trace after all: the depth atlases
+// hold their holes).
+void SceneRenderer::DropTintCutouts() {
+    m_tintCasters.erase(std::remove_if(m_tintCasters.begin(), m_tintCasters.end(), [](const TintCaster& c) { return c.cutout; }),
+                        m_tintCasters.end());
+    m_stats.tintCasters = (std::uint32_t)m_tintCasters.size();
+    m_stats.cutoutTintCasters = 0;
 }
 
 bool SceneRenderer::TintCasterInRange(const LightSample& light) const {
@@ -1223,6 +1281,9 @@ std::uint32_t SceneRenderer::DrawShadowTint(std::uint16_t view, const Mat4& ligh
     depthCompare.clamp = true; depthCompare.linear = true; depthCompare.compareLessEqual = true;
     std::uint32_t draws = 0;
     for (const TintCaster& c : m_tintCasters) {
+        // Round 12: a cut-out caster is in a lamp's depth tile with its holes (DrawCasters' shadow_cutout draw); only the
+        // traced sun needs it here.
+        if (c.cutout && range) continue;
         if (c.radius > 0.0f) {
             if (range && !CasterInLightRange(*range, c.centre, c.radius)) continue;
             if (!lightFr.SphereVisible(c.centre, c.radius * 1.01f + 1e-3f)) continue;
@@ -1238,9 +1299,15 @@ std::uint32_t SceneRenderer::DrawShadowTint(std::uint16_t view, const Mat4& ligh
         const float rgb[3] = {mr.color.r, mr.color.g, mr.color.b};
         const float att[3] = {mr.attenuationColor.r, mr.attenuationColor.g, mr.attenuationColor.b};
         float add[4] = {0, 0, 0, 0}, mul[4] = {0, 0, 0, 0};
-        pbr::ShadowTransmittance(rgb, mr.color.a, unlit ? 0.0f : mr.transmission, mr.ior, att, mr.attenuationDistance, mr.thickness, add, mul);
-        const TextureHandle pic = mr.shader == MeshRenderer::Shader::Custom ? TextureHandle{} : TextureFor(mr.texture);
+        if (!c.cutout)   // (a cut-out caster lets nothing through where it is solid)
+            pbr::ShadowTransmittance(rgb, mr.color.a, unlit ? 0.0f : mr.transmission, mr.ior, att, mr.attenuationDistance, mr.thickness, add, mul);
+        const TextureHandle pic = (mr.shader == MeshRenderer::Shader::Custom && !c.cutout) ? TextureHandle{} : TextureFor(mr.texture);
         add[3] = pic.Valid() ? 1.0f : 0.0f;
+        // Round 12: a see-through caster that is not glass, with a picture: the picture's alpha counts too (leaves on a
+        // blended card cast their shape); u_stMul then carries its colour.
+        const bool byPicture = !c.cutout && pic.Valid() && !(mr.transmission > 0.0f && !unlit);
+        if (byPicture) { mul[0] = rgb[0]; mul[1] = rgb[1]; mul[2] = rgb[2]; }
+        prog.Uniform4("u_stCut", c.cutout ? std::min(mr.alphaCutoff, 1.0f) : 0.0f, mr.color.a, byPicture ? 1.0f : 0.0f);
         prog.Uniform("u_stModel", model.m);
         prog.Uniform("u_stClip", clip.m);
         prog.Uniform("u_stMap", toMap.m);
@@ -1288,7 +1355,7 @@ std::uint64_t SceneRenderer::OpaqueDistanceKey(const Mat4& vp, const Vec3& eye, 
     for (const visibility::Item& it : visibility::Current().items) {
         const GameObject* go = it.go;
         const MeshRenderer* mr = it.mr;
-        if (!go || !mr || !it.mesh || mr->wireframe || mr->color.a < 0.999f) continue;   // DrawOpaqueItems' own tests
+        if (!go || !mr || !it.mesh || mr->wireframe || mr->Blended()) continue;   // DrawOpaqueItems' own tests
         if (!it.batched && (go->GetComponent<Decal>() != nullptr || go->GetComponent<Water>() != nullptr)) continue;
         if (it.mesh->vertices.empty() || it.mesh->triangles.size() < 3) continue;
         if (go->GetComponent<Character>() != nullptr || go->GetComponent<SkinnedMesh>() != nullptr) return 0;
@@ -1299,6 +1366,11 @@ std::uint64_t SceneRenderer::OpaqueDistanceKey(const Mat4& vp, const Vec3& eye, 
         k = meshhash::Bytes(it.model.m, sizeof it.model.m, k);
         k = meshhash::Bytes(&l->second.changedFrame, sizeof l->second.changedFrame, k);
         k = meshhash::Fold(k, SampleOf(*it.mesh));
+        if (mr->CutOut()) {   // round 12: its holes come from its picture and level
+            const float cut[6] = {mr->alphaCutoff, mr->color.a, mr->tiling.x, mr->tiling.y, mr->texOffset.x, mr->texOffset.y};
+            k = meshhash::Bytes(cut, sizeof cut, k);
+            k = meshhash::Fold(k, std::hash<std::string>{}(mr->texture));
+        }
     }
     return k | 1u;   // never 0
 }
@@ -1342,7 +1414,7 @@ int SceneRenderer::PickViewSlot(const Mat4& vp, int w, int h) {
 PassProgram* SceneRenderer::BindOpaqueItem(const visibility::Item& it, PassProgram& plain, PassProgram& skinned, bool seeThrough) {
     GameObject* go = it.go;
     MeshRenderer* mr = it.mr;
-    if (!go || !mr || !it.mesh || mr->wireframe || (mr->color.a < 0.999f) != seeThrough) return nullptr;
+    if (!go || !mr || !it.mesh || mr->wireframe || mr->Blended() != seeThrough) return nullptr;
     const Mesh& mesh = *it.mesh;
     if (mesh.vertices.empty() || mesh.triangles.size() < 3) return nullptr;
     const SkinnedMesh* skin = GpuSkin(go, mesh, it.batched);
@@ -1350,6 +1422,52 @@ PassProgram* SceneRenderer::BindOpaqueItem(const visibility::Item& it, PassProgr
     if (!prog.Valid()) return nullptr;
     if (skin ? !BindSkinned(*skin, mesh, &it.model) : !BindDrawGeometry(go, mesh, it.batched)) return nullptr;
     return &prog;
+}
+
+// ---- round 12: cut-out materials (MeshRenderer::alphaCutoff; docs/rendering/okay_renderer.md "Round 12") ----
+// The CUTOUT variant of an opaque meshes' pass program (lineardepth, motion, raytrace: their CUTOUT define), made from it on
+// first use and again whenever it was rebuilt. Null where the program has no such variant or it could not be built.
+PassProgram* SceneRenderer::CutVariantOf(PassProgram& base) {
+    if (!base.Valid()) return nullptr;
+    const std::string& name = base.Builtin();
+    if (name != "lineardepth" && name != "motion" && name != "raytrace") return nullptr;
+    CutVariant& v = m_cutVariants[&base];
+    if (v.baseGeneration != base.Generation()) {
+        v.baseGeneration = base.Generation();
+        if (!v.prog) v.prog = std::make_unique<PassProgram>();
+        v.failed = !v.prog->BuildVariant(m_dev, base, "CUTOUT", 1.0f);
+        if (v.failed) Log::Warning("[OkayRenderer] cut-out variant of ", name, ": ", v.prog->Error(), " (cut-out materials drawn whole there)");
+    }
+    return v.failed ? nullptr : v.prog.get();
+}
+
+void SceneRenderer::BindCutout(PassProgram& p, const MeshRenderer& mr) {
+    const TextureHandle pic = TextureFor(mr.texture);
+    p.Uniform4("u_cut", std::min(mr.alphaCutoff, 1.0f), mr.color.a);
+    p.Uniform4("u_cutUv", mr.tiling.x, mr.tiling.y, mr.texOffset.x, mr.texOffset.y);
+    p.Texture("cutMap", pic.Valid() ? pic : m_white, SamplerFor(pic, mr.texFilter == MeshRenderer::TexFilter::Pixel));
+}
+
+// Before anything of the frame is submitted (making a program runs a device frame): the cut-out shadow programs and the
+// CUTOUT variants of the pass programs made so far, when the scene has a cut-out material.
+void SceneRenderer::PrepareCutouts(const Scene& scene) {
+    bool any = false;
+    for (const auto& up : scene.Objects()) {
+        const GameObject* go = up.get();
+        const MeshRenderer* mr = go && go->ActiveInHierarchy() ? go->GetComponent<MeshRenderer>() : nullptr;
+        if (mr && mr->enabled && mr->CutOut()) { any = true; break; }
+    }
+    if (!any) return;
+    if (!m_cutShadowTried) {
+        m_cutShadowTried = true;
+        if (!m_cutShadowProg.Build(m_dev, "shadow_cutout"))
+            Log::Warning("[OkayRenderer] cut-out shadows: ", m_cutShadowProg.Error(), " (cut-out materials cast their whole shape)");
+        else if (m_skinShadowProg.Valid() && !m_cutShadowSkinProg.Build(m_dev, "shadow_cutout", std::string(), {{"SKINNED", 1.0f}}))
+            Log::Warning("[OkayRenderer] skinned cut-out shadows: ", m_cutShadowSkinProg.Error());
+    }
+    for (PassProgram* p : {&m_depthProg, &m_motionProg[0], &m_motionProg[1], &m_motionProg[2], &m_rtShadowProg, &m_rtReflectProg,
+                           &m_rtLocalProg})
+        CutVariantOf(*p);
 }
 
 // A mesh deformed on the CPU (a CPU-skinned rig: dual quaternion, or more joints than the GPU path takes; a Character) in
@@ -1361,7 +1479,7 @@ bool SceneRenderer::DrawDeformedMotion(std::uint16_t view, const visibility::Ite
                                        const Mat4& prevVp, const Vec3& eye, bool water) {
     GameObject* go = it.go;
     MeshRenderer* mr = it.mr;
-    if (!m_motionDeformProg.Valid() || it.batched || !go || !mr || !it.mesh || mr->wireframe || (!water && mr->color.a < 0.999f)) return false;
+    if (!m_motionDeformProg.Valid() || it.batched || !go || !mr || !it.mesh || mr->wireframe || (!water && mr->Blended())) return false;
     if (!water && go->GetComponent<Character>() == nullptr && go->GetComponent<SkinnedMesh>() == nullptr) return false;
     const Mesh& mesh = *it.mesh;
     if (mesh.vertices.empty() || mesh.triangles.size() < 3 || GpuSkin(go, mesh, it.batched) != nullptr) return false;
@@ -1579,6 +1697,10 @@ void SceneRenderer::DrawMotion(std::uint16_t view, int mode, const Mat4& jittere
     };
     DrawOpaqueItems(view, m_motionProg[mode], m_motionSkinProg[mode], pick, set, &m_motionInstProg[mode], false, &m_stats.motionDraws,
                     &m_stats.motionInstancedDraws, false, &key);
+    // Round 12: the moving particles' own motion (particles.okayshader MOTION), over the meshes'.
+    if (mode == 0 && m_frameScene && m_drawParticles && m_particlesOk && m_screenSettings.particleMotion && !m_bakingProbe)
+        m_stats.particleMotionBatches = (std::uint32_t)m_particles.DrawMotion(view, *m_frameScene, jit, vp, prevVp, eye, m_frameIgnore,
+                                                                              &SceneRenderer::TextureForCb, this);
     if (mode == 0 && vs.lastFrame && m_screenSettings.skyMotion) DrawSkyMotion(view, jit, vp, prevVp, eye, vs.eye);
 }
 
@@ -1829,12 +1951,14 @@ void SceneRenderer::DrawOpaqueItems(std::uint16_t view, PassProgram& prog, PassP
         const visibility::Item& it = items[k];
         GameObject* go = it.go;
         MeshRenderer* mr = it.mr;
-        if (!go || !mr || !it.mesh || mr->wireframe || (mr->color.a < 0.999f) != seeThrough) continue;
+        if (!go || !mr || !it.mesh || mr->wireframe || mr->Blended() != seeThrough) continue;
         if (!it.batched && go->GetComponent<Decal>() != nullptr) continue;   // a Decal's cut mesh: lit projects the decal
         if (!pick(it)) continue;
         const Mesh& mesh = *it.mesh;
         if (mesh.vertices.empty() || mesh.triangles.size() < 3) continue;
-        if (instProg && instProg->Valid() && !it.batched && go->GetComponent<Character>() == nullptr &&
+        // Round 12: a cut-out material draws alone through the program's CUTOUT variant (its picture cuts the holes).
+        PassProgram* cutProg = mr->CutOut() ? CutVariantOf(prog) : nullptr;
+        if (!cutProg && instProg && instProg->Valid() && !it.batched && go->GetComponent<Character>() == nullptr &&
             go->GetComponent<SkinnedMesh>() == nullptr) {
             PassKey values{};
             values[0] = byShininess ? mr->shininess : 0.0f;
@@ -1849,6 +1973,14 @@ void SceneRenderer::DrawOpaqueItems(std::uint16_t view, PassProgram& prog, PassP
         }
         PassProgram* p = BindOpaqueItem(it, prog, skinProg, seeThrough);
         if (!p) continue;
+        if (cutProg && p == &prog) {   // (skinned: the plain program, uncut)
+            set(*cutProg, it);
+            BindCutout(*cutProg, *mr);
+            cutProg->Submit(view, st);
+            ++nDraws;
+            ++m_stats.cutoutPassDraws;
+            continue;
+        }
         set(*p, it);
         p->Submit(view, st);
         ++nDraws;
@@ -2139,6 +2271,7 @@ bool SceneRenderer::GpuCastersPrepare(const Scene& scene, const GameObject* igno
         const MeshRenderer* cmr = nullptr;
         const Mesh* mesh = vis.ShadowCasterAnyView(go, ignore, &cmr);
         if (!mesh || (m_tintFrame && SeeThroughCaster(*cmr))) continue;
+        if (cmr->CutOut()) continue;   // round 12: a cut-out caster needs its picture (DrawCasters' shadow_cutout draw)
         if (go->GetComponent<Character>() != nullptr || go->GetComponent<SkinnedMesh>() != nullptr) continue;
         const MeshEntry* e = MeshFor(*mesh, false);
         if (!e || !e->ib.Valid()) continue;
@@ -2527,6 +2660,12 @@ bool SceneRenderer::RenderTo(const Scene& scene, const Mat4& vp, const Vec3& eye
 
 bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, int outW, int outH, const float clear[4],
                          const GameObject* ignore, int samples, RenderTargetHandle& picture) {
+    // (a probe's frames inside this one set their own and put these back: Draw runs nested for them)
+    const Scene* const outerScene = m_frameScene;
+    const GameObject* const outerIgnore = m_frameIgnore;
+    struct PutBack { SceneRenderer* r; const Scene* s; const GameObject* i; ~PutBack() { r->m_frameScene = s; r->m_frameIgnore = i; } } putBack{this, outerScene, outerIgnore};
+    m_frameScene = &scene;
+    m_frameIgnore = ignore;
     // `outW` x `outH`: the picture asked for. `w` x `h` (set below): the size drawn, smaller at a render scale below 1.
     int w = outW, h = outH;
     // Reflection probes first: a probe that changed is drawn again in frames of its own (this function, once per face),
@@ -2683,9 +2822,15 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     visibility::Build(scene, vp, eye, w, h, visibility::RenderViewFovY(), ignore);
     const visibility::Frame& vis = visibility::Current();
     // Round 11: the frame's see-through shadow casters go into the tint maps (drawn after the depth atlases, below).
-    m_tintFrame = m_screenSettings.seeThroughShadows && ShadowsEnabled() && m_tintOk && caps.backend != Backend::Noop;
-    GatherTintCasters(scene, ignore);
+    const bool tintMapsOk = ShadowsEnabled() && m_tintOk && caps.backend != Backend::Noop;
+    m_tintFrame = m_screenSettings.seeThroughShadows && tintMapsOk;
+    // (round 12: with ray tracing on, the cut-out casters too: the shadow rays cannot read their pictures)
+    GatherTintCasters(scene, ignore, m_rtOn && m_rtWanted && RayTracing());
     if (m_tintCasters.empty()) m_tintFrame = false;   // (nothing see-through casts: every caster rule is as before)
+    PrepareCutouts(scene);   // round 12
+    // Round 12: particle systems that cast shadows draw their puffs into the tint maps (ParticleFramePass::DrawShadowTint).
+    m_tintParticles = tintMapsOk && m_screenSettings.particleShadows && m_drawParticles && m_particlesOk && !m_bakingProbe &&
+                      ParticleFramePass::WantsShadows(scene);
     // Custom surfaces' programs are built (or rebuilt after an edit) before anything of this frame is submitted: making a
     // program runs a device frame to surface driver errors, which must not cut this frame in two.
     for (const visibility::Item& it : vis.items)
@@ -2799,6 +2944,11 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
 
     // ---- ray tracing: the frame's scene for the rays (RayTracing()); when it traces, the rays replace the sun's cascades ----
     m_rtFrame = RayTracingPrepare(scene, ignore, w, h);
+    if (!m_rtFrame && m_stats.cutoutTintCasters > 0) {   // (not traced after all: the depth atlases hold the cut-outs' holes)
+        DropTintCutouts();
+        if (m_tintCasters.empty()) m_tintFrame = false;
+    }
+    const bool tintMaps = m_tintFrame || m_tintParticles;   // the tint maps are drawn this frame (meshes, particles or both)
 
     // ---- the sun's cascades -------------------------------------------------------------------------------------------
     ShadowPlan plan;
@@ -2814,7 +2964,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         if (m_rtFrame) RayTracingPickLocal(plan, lights);   // spot / point lights whose shadows the rays trace (no tiles)
         const int S = plan.cascadeSize;
         // (the fog's, the lit particles', and round 11: the depths the sun's shadow tint is compared with)
-        const bool forFog = m_rtFrame && (volOn || particleSunShadow || m_tintFrame) && plan.cascades <= 4;
+        const bool forFog = m_rtFrame && (volOn || particleSunShadow || tintMaps) && plan.cascades <= 4;
         if (plan.cascades > 0 && S > 0 && (!m_rtFrame || forFog) && EnsureShadowAtlas(S * plan.cascades, S)) {
             shadowOn = !m_rtFrame;
             fogCascades = m_rtFrame;
@@ -2867,7 +3017,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         // Round 11: what the see-through casters let through of the sun, in the tint map's sun region: one view over the
         // region (cleared to white: all the light), the cascades side by side as in the depth atlas, each face compared
         // with the cascade's depths (this frame's or kept ones; a traced frame draws the cascades for it, above).
-        if (m_tintFrame && (shadowOn || fogCascades) && m_lightData.Valid()) {
+        if (tintMaps && (shadowOn || fogCascades) && m_lightData.Valid()) {
             int rx, ry, rw, rh;
             m_lightData.Region(5, rx, ry, rw, rh);
             ViewDesc tv;
@@ -2882,6 +3032,10 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
                 const float atlas[4] = {(float)c / (float)plan.cascades, 0.0f, 1.0f / (float)plan.cascades, 1.0f};
                 m_stats.sunTintDraws += DrawShadowTint(kSunTintView, plan.cascade[c].vp, AtlasTileClip(c, 0, plan.cascades, 1) * toDevice,
                                                        toMapBase * plan.cascade[c].vp, atlas, 0.5f / (float)S, sunDepth, nullptr);
+                if (m_tintParticles)   // round 12: the puffs facing the sun
+                    m_stats.particleShadowBatches += (std::uint32_t)m_particles.DrawShadowTint(
+                        kSunTintView, scene, plan.cascade[c].vp, AtlasTileClip(c, 0, plan.cascades, 1) * toDevice,
+                        toMapBase * plan.cascade[c].vp, atlas, 0.5f / (float)S, sunDepth, nullptr, ignore, &SceneRenderer::TextureForCb, this);
             }
             sunTintCascades = plan.cascades;
         }
@@ -2956,7 +3110,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
             }
             // Round 11: what the see-through casters let through of each lamp, in the tint map's local region: one view over
             // the region (cleared to white: all the light), each tile at its depth tile's own place.
-            if (m_tintFrame && m_lightData.Valid()) {
+            if (tintMaps && m_lightData.Valid()) {
                 int rx, ry, rw, rh;
                 m_lightData.Region(6, rx, ry, rw, rh);
                 ViewDesc tv;
@@ -2978,6 +3132,10 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
                                                 1.0f / (float)G, 1.0f / (float)G};
                         m_stats.localTintDraws += DrawShadowTint(kLocalTintView, ls.vp[f], AtlasTileClip(col, row, G, G) * toDevice,
                                                                  toMapBase * ls.vp[f], atlas, 0.5f / (float)T, localDepth, &L[ls.light]);
+                        if (m_tintParticles)   // round 12: the puffs facing the lamp
+                            m_stats.particleShadowBatches += (std::uint32_t)m_particles.DrawShadowTint(
+                                kLocalTintView, scene, ls.vp[f], AtlasTileClip(col, row, G, G) * toDevice, toMapBase * ls.vp[f], atlas,
+                                0.5f / (float)T, localDepth, &L[ls.light], ignore, &SceneRenderer::TextureForCb, this);
                     }
                 }
                 localTint = true;
@@ -3506,7 +3664,9 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         // Round 11: the height picture's tile and its values (Depth 0 without a tile, with the switch off, or unlit: flat).
         const int reliefTile = m_screenSettings.relief && !unlit && mr->heightScale > 0.0f ? PictureTile(mr->heightMap) : -1;
         set(32, (float)PictureTile(mr->anisotropyMap), (float)reliefTile, -1.0f, -1.0f);
-        set(33, reliefTile >= 0 ? std::min(mr->heightScale, 0.5f) : 0.0f, mr->heightShadows ? 1.0f : 0.0f, mr->heightClipEdges ? 1.0f : 0.0f);
+        // Round 12: w the cut-out level (MeshRenderer::alphaCutoff; lit cuts where opacity x the picture's alpha is under it).
+        set(33, reliefTile >= 0 ? std::min(mr->heightScale, 0.5f) : 0.0f, mr->heightShadows ? 1.0f : 0.0f, mr->heightClipEdges ? 1.0f : 0.0f,
+            mr->CutOut() ? std::min(mr->alphaCutoff, 1.0f) : 0.0f);
         const TextureHandle t6[6] = {tex, nTex, gTex, aoTex, mrTex, eTex};
         for (int k = 0; k < 6; ++k) m.tex[k] = t6[k].id;
         m.pixel = mr->texFilter == MeshRenderer::TexFilter::Pixel ? 1 : 0;
@@ -3594,7 +3754,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     auto instanceable = [&](const visibility::Item& it, const MeshEntry** entry) -> bool {
         if (!it.go || !it.mr || !it.mesh) return false;
         const MeshRenderer* mr = it.mr;
-        if (mr->shader == MeshRenderer::Shader::Custom || mr->color.a < 0.999f) return false;
+        if (mr->shader == MeshRenderer::Shader::Custom || mr->Blended()) return false;
         if (it.mesh->vertices.empty() || it.mesh->triangles.size() < 3) return false;
         if (leftOut(it) || transmissive(it) || waterOf(it)) return false;
         if (it.go->GetComponent<Character>() != nullptr || it.go->GetComponent<SkinnedMesh>() != nullptr) return false;
@@ -3637,7 +3797,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         Material mat;
         material(it, custBad, mat);
         const TextureHandle tex{mat.tex[0]};
-        const float alpha = mr->color.a;
+        const float alpha = mr->Blended() ? mr->color.a : 1.0f;   // a cut-out material is solid where it is not cut
         m_bindStage = cust ? &cust->stage : water ? &waterStage : nullptr;
         m_bindProg = cust ? cust->prog : water ? waterProg : ProgramHandle{};
         setFrameUniforms();
@@ -4397,7 +4557,8 @@ bool SceneRenderer::RayTracingPrepare(const Scene& scene, const GameObject* igno
         mat.offset[0] = mr->texOffset.x; mat.offset[1] = mr->texOffset.y;
         mat.emission = Vec3{mr->emissive.r, mr->emissive.g, mr->emissive.b};
         // (round 11: glass is in the shadow tint maps, so the shadow rays pass it; reflection rays still see it)
-        const bool raysShadow = mr->castShadows && !(m_tintFrame && SeeThroughCaster(*mr));
+        // (round 12: a cut-out caster in the tint maps too: the rays cannot read its picture)
+        const bool raysShadow = mr->castShadows && !(m_tintFrame && (SeeThroughCaster(*mr) || (mr->CutOut() && m_stats.cutoutTintCasters > 0)));
         const std::uint32_t flags = kRayReflects | (raysShadow ? (std::uint32_t)kRayCastsShadow : 0u);
         const Mat4 model = go->transform->LocalToWorldMatrix();
         if (const SkinnedMesh* skin = GpuSkin(go, *mesh, false)) {

@@ -16,16 +16,31 @@
 //  * Soft edges (u_particle.w, ParticleSystem::softness in metres): the pixel's alpha times
 //    clamp((scene distance - pixel distance) / softness, 0, 1), the scene's distance from the frame's distance picture
 //    (lineardepth.okayshader: distance / far in r + g / 255). Past the far distance the picture knows nothing: no fade.
+// Round 12, TINT (1): the particles' shadow (ParticleFramePass::DrawShadowTint). The same quads, facing the light (its
+// view-projection and axes in u_viewProjection, u_cameraRight / Up), drawn into a shadow tint map (shadow_tint.okayshader's
+// maps, Multiply blending): each pixel of a puff lets through 1 - its alpha (its colour's alpha times the picture's or
+// the round shape's, times u_stInfo.z, the system's share), in grey. A pixel behind the nearest opaque caster of the
+// depth tile (shadow_tint's compare, through `shadowMap`) or outside its own tile changes nothing.
+// Round 12, MOTION (1): the particles in the motion picture (motion.okayshader MODE 0's layout), so TAA and motion blur
+// follow a moving puff instead of what is behind it. Each instance also carries i_data4.xyz, how far it moved in its
+// system's last step; its quad's points last frame are this frame's moved back by that (its spin and growth left out).
+// Rasterized with the jittered u_viewProjection; rg the screen motion from u_mViewProj and u_mPrevViewProj (no jitter),
+// b the distance, a 0.4: TAA takes the nearest motion with alpha above 0.3 in a pixel's 3 x 3 (a surface's 1 or a puff's
+// 0.4; the sky's 0.25 only where there is neither), while AO, SSR and the contact shadows, which test 0.5, skip it.
+// Only the puff's solid part (alpha 0.5 and up) writes; the rest keeps what is behind it.
 // Our own code and formulation: Lambert's cosine law softened for a thin medium (a constant plus a cosine term), the
 // lights' falloff as lit has it, the fade a linear ramp of the gap behind the particle.
 shader "Okay/Particles";
 program;
+define TINT = 0;
+define MOTION = 0;
 
 attribute vec2 a_position;
 attribute vec4 i_data0;
 attribute vec4 i_data1;
 attribute vec4 i_data2;
 attribute vec4 i_data3;
+attribute vec4 i_data4;   // MOTION: xyz the particle's move in its last step
 varying vec2 v_uv;
 varying vec2 v_corner;
 varying vec4 v_color;
@@ -33,6 +48,8 @@ varying vec3 v_world;    // the pixel's world point on the quad
 varying vec4 v_screen;   // its clip position (the distance picture is read at xy / w)
 varying vec3 v_light;    // the scene's light without the shadowed sun
 varying vec3 v_sun;      // the shadowed sun's light (before its shadow)
+varying vec4 v_cur;      // MOTION: this frame's clip position without the jitter
+varying vec4 v_prev;     // MOTION: last frame's
 
 uniform mat4 u_viewProjection;
 uniform vec4 u_eye;
@@ -51,6 +68,11 @@ uniform vec4 u_pShadow;          // x 1 with the sun's cascades, y cascades, z t
 uniform mat4 u_pCascade[4];      // world -> a cascade's (u, v, depth)
 uniform vec4 u_pCascadeSphere[4];   // xyz centre, w radius
 uniform vec4 u_pScreen;          // x 1 with the distance picture, y the distance its 1 stands for, z 1: its rows start at the top
+uniform mat4 u_mViewProj;        // MOTION: this frame's view-projection without the jitter (OpenGL clip space)
+uniform mat4 u_mPrevViewProj;    // MOTION: last frame's
+uniform mat4 u_stMap;            // TINT: world -> the depth tile's (u, v, depth), each 0..1 (shadow_tint.okayshader's)
+uniform vec4 u_stAtlas;          // TINT: the tile in the depth atlas: xy its corner, zw its size
+uniform vec4 u_stInfo;           // TINT: x the depth bias toward the light, y half a depth texel of the tile, z the share
 texture picture;
 texture shadowMap compare;       // the sun's cascades side by side (a stand-in when u_pShadow.x is 0)
 texture sceneDist;               // the opaque scene's distances (a stand-in when u_pScreen.x is 0)
@@ -79,6 +101,12 @@ vertex {
     clip = cp;
     v_world = wp;
     v_screen = cp;
+    v_cur = vec4(0.0);
+    v_prev = vec4(0.0);
+    if (MOTION > 0.5) {
+        v_cur = u_mViewProj * vec4(wp, 1.0);
+        v_prev = u_mPrevViewProj * vec4(wp - i_data4.xyz, 1.0);
+    }
     vec3 light = vec3(1.0);
     vec3 sunLight = vec3(0.0);
     if (u_particle.z > 0.0) {
@@ -145,6 +173,7 @@ fragment {
     } else {
         c *= sample(picture, v_uv);
     }
+    if (MOTION + TINT < 0.5) {
     if (u_particle.z > 0.0) {
         float sh = 1.0;
         if (u_pShadow.x > 0.5) {   // the sun through the cascade this pixel's point lies in (volfog's rule)
@@ -169,12 +198,27 @@ fragment {
         }
         c.rgb *= mix(vec3(1.0), l, clamp(u_particle.z, 0.0, 1.0));
     }
-    if (u_particle.w > 0.0 && u_pScreen.x > 0.5 && v_screen.w > 0.00001) {
-        vec2 suv = v_screen.xy / v_screen.w * 0.5 + 0.5;
-        if (u_pScreen.z > 0.5) suv.y = 1.0 - suv.y;
-        vec4 dp = sampleLevel(sceneDist, clamp(suv, vec2(0.0), vec2(1.0)), 0.0);
-        float dn = dp.r + dp.g / 255.0;
-        if (dn < 0.999) c.a *= clamp((dn * u_pScreen.y - length(u_eye.xyz - v_world)) / u_particle.w, 0.0, 1.0);
     }
-    color = c;
+    if (MOTION > 0.5) {   // round 12: the motion picture (the header)
+        if (c.a < 0.5 || v_cur.w < 0.00001 || v_prev.w < 0.00001) discard;
+        color = vec4((v_cur.xy / v_cur.w - v_prev.xy / v_prev.w) * 0.5, length(v_world - u_eye.xyz), 0.4);
+    } else if (TINT > 0.5) {   // round 12: the shadow (the header); u_particle.z is 0 here (no light, no soft edge)
+        vec4 m = u_stMap * vec4(v_world, 1.0);
+        if (m.w < 0.00001) discard;
+        vec3 q = m.xyz / m.w;
+        if (q.x < 0.0 || q.x > 1.0 || q.y < 0.0 || q.y > 1.0) discard;
+        vec2 at = clamp(q.xy, vec2(u_stInfo.y), vec2(1.0 - u_stInfo.y));
+        float front = sampleCompare(shadowMap, u_stAtlas.xy + at * u_stAtlas.zw, clamp(q.z - u_stInfo.x, 0.0, 1.0));
+        float through = 1.0 - clamp(c.a * u_stInfo.z, 0.0, 1.0);
+        color = vec4(vec3(mix(1.0, through, front)), 1.0);
+    } else {
+        if (u_particle.w > 0.0 && u_pScreen.x > 0.5 && v_screen.w > 0.00001) {
+            vec2 suv = v_screen.xy / v_screen.w * 0.5 + 0.5;
+            if (u_pScreen.z > 0.5) suv.y = 1.0 - suv.y;
+            vec4 dp = sampleLevel(sceneDist, clamp(suv, vec2(0.0), vec2(1.0)), 0.0);
+            float dn = dp.r + dp.g / 255.0;
+            if (dn < 0.999) c.a *= clamp((dn * u_pScreen.y - length(u_eye.xyz - v_world)) / u_particle.w, 0.0, 1.0);
+        }
+        color = c;
+    }
 }

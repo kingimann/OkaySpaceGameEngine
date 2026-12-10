@@ -1,20 +1,36 @@
-// OkayRenderer: the shadow-map pass for alpha-tested casters (leaves, fences): texels under the cutoff cast no shadow.
+// OkayRenderer: the shadow-map pass for cut-out (alpha-tested) casters: leaves, fences, grass cards (round 12,
+// docs/rendering/okay_renderer.md "Round 12"; MeshRenderer::alphaCutoff). Drawn instead of shadow.okayshader for such a
+// caster (SceneRenderer::DrawCasters): only depth is written, and a texel where the opacity times the colour picture's alpha
+// is under the cut-out level is discarded, so the shadow has the picture's holes, as lit cuts the surface itself.
+// Defines: SKINNED (1: the caster is skinned on the GPU: its world position is the blend of four of bgfx's u_model
+// matrices, each the object's model matrix times a joint's skin matrix, and u_shadowMvp is then the light's view-projection
+// alone).
 shader "Okay/ShadowDepthCutout";
 program;
+define SKINNED = 0;
 
 attribute vec3 a_position;
 attribute vec2 a_texcoord0;
+attribute vec4 a_indices;
+attribute vec4 a_weight;
 uniform mat4 u_shadowMvp;
 varying vec2 v_uv;
 property float cutoff = 0.5 range(0, 1);
+property float opacity = 1 range(0, 1);   // MeshRenderer::color's alpha (it multiplies the picture's)
 property vec2 tiling = (1, 1);
 property vec2 texOffset = (0, 0);
 texture albedoMap;
 
 vertex {
+    vec4 p = vec4(a_position, 1.0);
+    if (SKINNED > 0.5) {
+        // dup-allow: .okayshader has no shared functions; the same four-joint blend as shadow.okayshader
+        p = (u_model[a_indices.x] * p) * a_weight.x + (u_model[a_indices.y] * p) * a_weight.y
+          + (u_model[a_indices.z] * p) * a_weight.z + (u_model[a_indices.w] * p) * a_weight.w;
+    }
     v_uv = a_texcoord0 * tiling + texOffset;
-    clip = u_shadowMvp * vec4(a_position, 1.0);
+    clip = u_shadowMvp * p;
 }
 fragment {
-    if (sample(albedoMap, v_uv).a < cutoff) discard;
+    if (opacity * sample(albedoMap, v_uv).a < cutoff) discard;
 }

@@ -354,7 +354,8 @@ public:
     /// Vertices for this draw only (copied now; gone after the frame). False when the frame's space ran out.
     virtual bool SetTransientVertices(const VertexLayout& layout, const void* data, std::uint32_t vertexCount) = 0;
     /// Per-instance data for this draw only (instancing, Caps::instancing): `count` records of `stride` bytes (a
-    /// multiple of 16, at most 64), read by the vertex stage as i_data0, i_data1, ... (one vec4 per 16 bytes). The
+    /// multiple of 16, at most 80: i_data0 .. i_data4, the five a bgfx shader declares), read by the vertex stage as i_data0,
+    /// i_data1, ... (one vec4 per 16 bytes). The
     /// draw is repeated once per record. False when the frame's space ran out or instancing is missing.
     virtual bool SetTransientInstances(const void* data, std::uint32_t count, std::uint16_t stride) = 0;
     /// The object's matrix (column-major) for programs that read bgfx's u_model / u_modelViewProj; `count` > 1 fills

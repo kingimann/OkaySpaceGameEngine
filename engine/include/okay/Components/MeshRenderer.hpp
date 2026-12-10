@@ -222,6 +222,16 @@ public:
     /// around the mesh (a ball, a pipe): the seam would open.
     bool heightClipEdges = false;
 
+    // ---- Cut-out (alpha-tested) surfaces (OkayRenderer; docs/rendering/okay_renderer.md "Round 12") ----
+    /// Leaves, fences, grass cards: where the colour picture's opacity times `color`'s alpha is under this level the
+    /// surface is cut away (not drawn, casts no shadow, hides nothing); everywhere else it is solid, whatever its alpha.
+    /// 0 = off (the alpha blends, as before). glTF's alphaMode MASK sets it from alphaCutoff (0.5 when not given).
+    float alphaCutoff = 0.0f;
+    /// A cut-out material (alphaCutoff above 0): solid where it is not cut, so it is drawn with the opaque meshes.
+    bool CutOut() const { return alphaCutoff > 0.0f; }
+    /// Drawn blended over what is behind it: alpha under 1 and not a cut-out material.
+    bool Blended() const { return color.a < 0.999f && !CutOut(); }
+
     /// Optional matcap (lit-sphere) image, sampled by the camera-space normal.
     /// This is the technique MakeHuman uses for soft, skin-like shading: it bakes
     /// the entire lighting response into a sphere image, so subtle surface relief

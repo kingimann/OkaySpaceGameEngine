@@ -242,7 +242,7 @@ int main() {
         CHECK((int)RS::AutoExposure == 17 && (int)RS::DynamicResolution == 25);
         // The shadow switches, appended after the render scale: soft shadows by distance from Medium, contact shadows from
         // High (with the detailed corner shading they ride on, also from High), the shadow cache at every level.
-        CHECK((int)RS::SoftShadows == 26 && (int)RS::ContactShadows == 27 && (int)RS::ShadowCache == 28 && kRendererSwitches == 40);
+        CHECK((int)RS::SoftShadows == 26 && (int)RS::ContactShadows == 27 && (int)RS::ShadowCache == 28 && kRendererSwitches == 41);
         {
             const RS sh[] = {RS::SoftShadows, RS::ContactShadows, RS::ShadowCache};
             const char* keys[] = {"soft_shadows", "contact_shadows", "shadow_cache"};
@@ -260,7 +260,7 @@ int main() {
             CHECK(DisplaySettings::EnvOverride(RS::SoftShadows, "0") == 0 && DisplaySettings::EnvOverride(RS::ContactShadows, "on") == 1);
         }
         // The water's switches: appended after the shadow switches, with their keys and variables.
-        CHECK((int)RS::OceanWaves == 29 && (int)RS::Underwater == 34 && kRendererSwitches == 40);
+        CHECK((int)RS::OceanWaves == 29 && (int)RS::Underwater == 34 && kRendererSwitches == 41);
         // Round 9: the lens flare, appended after the water's switches, on at every level (the scene's setting decides).
         {
             const RendererSwitchInfo& info = DisplaySettings::SwitchInfo(RS::LensFlare);
@@ -282,6 +282,14 @@ int main() {
                 CHECK(DisplaySettings::Preset(q).features[(int)RS::ParticleLighting] == 1 &&
                       DisplaySettings::Preset(q).features[(int)RS::SoftParticles] == 1);
             CHECK(DisplaySettings::EnvOverride(RS::ParticleLighting, "0") == 0 && DisplaySettings::EnvOverride(RS::SoftParticles, "off") == 0);
+        }
+        // Round 12: shadows from particles, appended, on at every level.
+        {
+            const RendererSwitchInfo& ps = DisplaySettings::SwitchInfo(RS::ParticleShadows);
+            CHECK((int)RS::ParticleShadows == 40 && std::string(ps.key) == "particle_shadows" && ps.env &&
+                  std::string(ps.env) == "OKAY_PARTICLE_SHADOWS" && ps.values == 2 && std::string(ps.label) == "Shadows from particles");
+            for (int q = 0; q < DisplaySettings::kQualityLevels; ++q) CHECK(DisplaySettings::Preset(q).features[(int)RS::ParticleShadows] == 1);
+            CHECK(DisplaySettings::EnvOverride(RS::ParticleShadows, "0") == 0 && DisplaySettings::EnvOverride(RS::ParticleShadows, "1") == 1);
         }
         // Round 11: shadows from see-through objects and depth in flat surfaces, appended, on at every level.
         {

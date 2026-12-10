@@ -835,7 +835,7 @@ public:
         return true;
     }
     bool SetTransientInstances(const void* data, std::uint32_t count, std::uint16_t stride) override {
-        if (!m_caps.instancing || !data || count == 0 || stride == 0 || (stride % 16) != 0 || stride > 64) return false;
+        if (!m_caps.instancing || !data || count == 0 || stride == 0 || (stride % 16) != 0 || stride > 80) return false;
         if (bgfx::getAvailInstanceDataBuffer(count, stride) < count) return false;
         bgfx::InstanceDataBuffer idb;
         bgfx::allocInstanceDataBuffer(&idb, count, stride);

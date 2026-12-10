@@ -130,16 +130,16 @@ has run here (no Vulkan driver, no Mac): unverified.
 
 | Views | What | Program |
 |---|---|---|
-| 0-3 | the sun's cascades in one depth atlas (`PlanShadows`; a cascade nothing in which moved is kept from the last frame and not drawn: the shadow cache, "Shadows: soft by distance, contact shadows, stable cascades, the cache"); in a ray-traced frame instead the trace passes: 0 see-through items' sun share, 1 sun shadow and occlusion, 2 mirror rays, 3 traced local lights | `shadow.okayshader` (`SKINNED` variant for GPU-skinned casters); `raytrace` |
-| 4-67 | spot / point / area light tiles, one view per tile (kept like the cascades when nothing in them moved), 4 x 4 atlas (8 x 8 with the light clusters when more than 16 tiles are wanted; one tile per spot, six cube faces per point / area light); in a ray-traced frame (at most 56 tiles then) 60-61 the water's normals and mirror rays (round 7, `kRtWaterNormalView`, `kRtWaterView`), 62-65 the sun's cascades for the volumetric fog only, and 66-67 the GI probes' rays and update (`kGIRayView`, `kGIUpdateView`) | `shadow`; `lit` `WATER` 2, `raytrace` MODE 1 `WATER`, MODE 4, `ddgi` |
-| 68, 69 | the shadow tint maps (round 11, `kSunTintView`, `kLocalTintView`): what the see-through shadow casters let through of the sun (its cascades side by side) and of the local lights (their tiles), drawn into two regions of the lit program's data picture after every depth view, each face compared with the depth atlas; only in a frame with such casters ("Round 11") | `shadow_tint` (+ `SKINNED`) |
-| 70 | in a ray-traced frame first the traces' smoothing (compute, `kRtResolveView`; view 4 until round 6); the opaque scene's full-size distances drawn before the colour pass, when contact shadows run (`kEarlyDistView`; the water and the volumetric fog reuse them that frame; copies of one mesh in one draw since round 7; kept from last frame when the camera and every opaque item are unchanged, editor speed round 3) | `rtresolve`; `lineardepth` (+ `INSTANCED`) |
+| 0-3 | the sun's cascades in one depth atlas (`PlanShadows`; a cascade nothing in which moved is kept from the last frame and not drawn: the shadow cache, "Shadows: soft by distance, contact shadows, stable cascades, the cache"); in a ray-traced frame instead the trace passes: 0 see-through items' sun share, 1 sun shadow and occlusion, 2 mirror rays, 3 traced local lights | `shadow.okayshader` (`SKINNED` variant for GPU-skinned casters); a cut-out caster `shadow_cutout` (+ `SKINNED`; round 12); `raytrace` (+ `CUTOUT`) |
+| 4-67 | spot / point / area light tiles, one view per tile (kept like the cascades when nothing in them moved), 4 x 4 atlas (8 x 8 with the light clusters when more than 16 tiles are wanted; one tile per spot, six cube faces per point / area light); in a ray-traced frame (at most 56 tiles then) 60-61 the water's normals and mirror rays (round 7, `kRtWaterNormalView`, `kRtWaterView`), 62-65 the sun's cascades for the volumetric fog only, and 66-67 the GI probes' rays and update (`kGIRayView`, `kGIUpdateView`) | `shadow`, `shadow_cutout`; `lit` `WATER` 2, `raytrace` MODE 1 `WATER`, MODE 4, `ddgi` |
+| 68, 69 | the shadow tint maps (round 11, `kSunTintView`, `kLocalTintView`): what the see-through shadow casters let through of the sun (its cascades side by side) and of the local lights (their tiles), drawn into two regions of the lit program's data picture after every depth view, each face compared with the depth atlas; only in a frame with such casters ("Round 11"). Round 12: also the puffs of the particle systems that cast shadows, facing the light, and in a frame the rays may trace the cut-out casters (black where solid), in the sun's map | `shadow_tint` (+ `SKINNED`), `particles` `TINT` |
+| 70 | in a ray-traced frame first the traces' smoothing (compute, `kRtResolveView`; view 4 until round 6); the opaque scene's full-size distances drawn before the colour pass, when contact shadows run (`kEarlyDistView`; the water and the volumetric fog reuse them that frame; copies of one mesh in one draw since round 7; kept from last frame when the camera and every opaque item are unchanged, editor speed round 3) | `rtresolve`; `lineardepth` (+ `INSTANCED`; + `CUTOUT` for a cut-out material, round 12) |
 | 71 | the screen shadows (`kScreenShadowView`, round 6): per pixel the contact shadows toward the sun and the six strongest shadowed local lights (round 8: an RGBA32F picture, three lamps a channel; two lamps in RGBA8 where RGBA32F cannot be drawn), with last frame's AO carried to this frame's pixels, into the picture lit reads in its screenAo slot (this frame's: no lag) | `gtao` MODE 3 |
 | 72 | the screen shadows' temporal smoothing (`kScreenShadowHistView`, round 7): last frame's smoothed picture read where each point was, clamped to this frame's 3 x 3 neighbourhood, blended in; lit reads this one | `gtao` MODE 4 |
 | 73-75 | the volumetric clouds: shadow map, march, resolve (`Sky.hpp`, `PassOfView` "clouds") | `clouds` |
 | 76 | the colour pass: the sky first (procedural, or the Colour gradient while the post chain runs), every visible item, ground contact shadows when shadow maps are off, then particles inside the frame | `sky`, `lit` (+ `SKINNED`, + a custom surface spliced in), `contactshadow`, `particles` |
 | 77 | the opaque meshes' linear distance at half size, when ambient occlusion or depth of field runs (`kDepthView`; before the copy since editor speed round 3) | `lineardepth` |
-| 78-80 | the motion, surface and reflection-weight passes (`kMotionView`; round 8: the motion pass ends with the sky's motion, the camera's turning, where it drew nothing). Before the copy since editor speed round 3: they read nothing the colour pass writes | `motion` MODE 0, 1, 2 |
+| 78-80 | the motion, surface and reflection-weight passes (`kMotionView`; round 8: the motion pass ends with the sky's motion, the camera's turning, where it drew nothing; round 12: the moving particles' own motion before it). Before the copy since editor speed round 3: they read nothing the colour pass writes | `motion` MODE 0, 1, 2 (+ `CUTOUT` for a cut-out material), `particles` `MOTION` |
 | 81-85 | the opaque frame copied (and blurred) for the see-through items (`kRefractView`) | `post` copy surfaces |
 | 0 (dispatches) | the FFT oceans of the visible Waters (section "Water"; one per distinct spectrum and time, up to 4): 16 compute dispatches each before the view's draws | `ocean` MODE 0, 1, 2 (compute) |
 | 86 | the opaque scene's full-size distances for the water when view 70 did not draw them (`kWaterDistView`; the volumetric fog reuses them that frame) | `lineardepth` |
@@ -1918,9 +1918,9 @@ tinted discs) resembles what photographs and many games show; nothing was taken 
 | Particles lit by the scene's lights | **missing** (done here) | `particles.okayshader` multiplied the picture by the particle's colour only |
 | Particles soft against the scene | **missing** (done here) | the depth test alone: a hard line where a puff meets the ground |
 | Particles in the sun's shadow | **missing** (done here) | no shadow read in the particle pass |
-| Particles in the motion picture (TAA, motion blur) | **missing** | `motion.okayshader` draws the opaque meshes and the water only; moving particles are smoothed with the motion of what is behind them |
-| Particles casting shadows | **missing** (still, after round 11) | the shadow passes draw meshes only |
-| Cut-out materials (leaves, fences: a picture's alpha cuts holes) | **missing** (found in round 11) | lit never reads the colour picture's alpha and `MeshRenderer` has no cut-off value; `shadow_cutout.okayshader` exists but only tests and the precompile list build it |
+| Particles in the motion picture (TAA, motion blur) | **missing** (done in round 12) | `motion.okayshader` draws the opaque meshes and the water only; moving particles are smoothed with the motion of what is behind them |
+| Particles casting shadows | **missing** (done in round 12) | the shadow passes draw meshes only |
+| Cut-out materials (leaves, fences: a picture's alpha cuts holes) | **missing** (found in round 11; done in round 12) | lit never reads the colour picture's alpha and `MeshRenderer` has no cut-off value; `shadow_cutout.okayshader` exists but only tests and the precompile list build it |
 | Rectangle area lights with a proper highlight | **has** | lit: 3 x 3 points for the diffuse, the panel's point nearest the mirror ray for the highlight |
 | Ball and tube lamps (a highlight in the lamp's shape) | **partly** (done here) | every point / spot light was a pinpoint in the highlight; only the soft shadows knew a size (`shadowmath::LightSourceRadius`, from Shadow Softness) |
 | Skin (light spreading under the surface) | **partly** | `subsurface`: wrapped diffuse and light through thin parts; no blur of the light across the skin in screen space |
@@ -2233,6 +2233,122 @@ self-shadows (N. Tatarchuk, "Practical Parallax Occlusion Mapping", SIGGRAPH 200
 relief mapping (F. Policarpo, M. Oliveira, J. Comba, "Real-Time Relief Mapping on Arbitrary Polygonal Surfaces", I3D
 2005). Our own code; no other project's code read. Possible IP conflicts: none found (published methods, no data
 tables, no names taken).
+
+## Round 12: cut-out materials, shadows from particles, particles in the motion picture (branch `claude/okayrenderer-r12`, 2026-12-10)
+
+Searched first (`rg` over `engine/`, `assets/shaders/okr/`, `editor/` and the feature map for cutoff, alpha test, alphaMode,
+cutout, MASK, particle shadow, particle motion; `find_existing.py` not run, as in rounds 10 and 11): no cut-out value
+anywhere; `shadow_cutout.okayshader` existed with a cut-off property but nothing drew it; glTF's `alphaMode` was not read.
+Extended in place: `MeshRenderer`, the glTF material reader (`gltf_detail::GltfMat`), `shadow_cutout.okayshader`, the
+shadow passes' `DrawCasters`, `DrawOpaqueItems` (the distances, the motion pictures, the traced passes), round 11's tint
+maps (`DrawShadowTint`, `shadow_tint.okayshader`) and the particle pass (`ParticleFramePass`, `particles.okayshader`).
+
+**1. The red tests.** `property_registry` (94 976 checks) and round 9's wave step with `OKAY_TEST_SHOTS` set (the
+showcase pictures drawn first: still 0.86, moved 2.50, running 2.58, six waves 2.15) both pass in this round's build
+without a change. The `Water.spectrumKind` failure did not reproduce here (Release build of this branch); after the merge
+of main it was run again (see "Checked"). The wave step's extra frames were most likely made harmless by the merge
+of main into round 10 (`RestartHistory` now also forgets the kept distance picture, `m_earlyDistKey`); not proven by a run
+of the older build.
+
+**2. Cut-out materials** (`MeshRenderer::alphaCutoff`, "Cut-Out Level"; 0 off, as before). Where the material's alpha
+times the colour picture's alpha is under the level the surface is cut away; everywhere else it is solid, whatever its
+alpha (`MeshRenderer::CutOut()`, `Blended()`: a cut-out material is drawn with the opaque meshes, so the depth order and
+the shadows treat it as solid).
+- **lit:** the picture is read once (`albedoTexel`), the pixel discarded under the level (`matRelief.w`: no new uniform;
+  lit's record is near bgfx's size); its alpha out is 1.
+- **Shadow maps** (the sun's cascades and every lamp tile): a cut-out caster is drawn alone through
+  `shadow_cutout.okayshader` (extended: the material's opacity, a `SKINNED` variant), so its holes cast no shadow. It is
+  left out of the instanced caster batches and of the GPU caster culling (those draw depth only). The shadow cache's key
+  takes its picture, level, opacity, tiling and offset.
+- **The other depth-like passes** (`DrawOpaqueItems`): the early and the half-size distances, the occluders' picture,
+  the motion, surface and reflection-weight pictures, and the traced passes (MODE 0, 1, 3) draw a cut-out item alone
+  through their program's `CUTOUT` variant (`lineardepth`, `motion`, `raytrace`: a nested define, so the variants without
+  it have no extra sampler), made from the base program by `PassProgram::BuildVariant` (rebuilt when the base was:
+  `PassProgram::Generation`). So the contact shadows, AO, depth of field, TAA, SSR and the traced shadows see the holes.
+  The kept full-size distance picture's key takes the cut-out values too.
+- **Ray-traced frames:** a shadow ray cannot read a picture, so in a frame the rays may trace (and with
+  "Shadows from see-through objects" on) the cut-out casters are left out of the shadow rays and drawn into the sun's
+  tint map instead, black where solid (`u_stCut`). A lamp near one keeps its depth tile (which has the holes).
+- **Settings:** the property registry and the names table ("Cut-Out Level", Material section); saved as one `cutout`
+  record only when set (held to 0..1, a NaN to 0); part of the material's draw key only when set. glTF: `alphaMode`
+  `MASK` sets it from `alphaCutoff` (0.5 when not given; a cut-off of 0 becomes the smallest level above 0); `BLEND` and
+  `OPAQUE` leave it at 0 (OPAQUE still keeps the base colour's alpha, as before; the specification says to ignore it).
+- **Not cut:** a GPU-skinned cut-out mesh in the distance, motion and traced passes (their skinned programs have no
+  `CUTOUT` variant; the shadow maps do cut it), the ground contact shadow drawn when shadow maps are off, the GI probes'
+  and reflection rays' hits, the old renderers (GL, Direct3D 11 and 12 draw the whole quad). No alpha-to-coverage: the
+  cut edge is one pixel hard (TAA smooths it); far away a picture's mip levels average its alpha down, so thin leaves can
+  thin out (the editor's import has an alpha-coverage mip option, `ddsCutout`; runtime pictures do not use it).
+
+**3. Shadows from particles** (`ParticleSystem::castShadows`, "Casts Shadows", on; the Fire, Sparks, Explosion, Magic and
+Rain presets off). Each live particle of such a system is drawn into round 11's tint maps (the sun's cascades and each
+shadowed lamp's tiles) as the same quad, facing the light (`rhi::ParticleView` from the light view's matrix), with
+Multiply blending: a pixel lets through 1 - its alpha (grey). It is compared with the depth tile as a see-through face
+is (behind the nearest opaque caster it changes nothing). lit then darkens the light on every opaque surface under it.
+- Switch "Shadows from particles" (`RendererSwitch::ParticleShadows`, key `particle_shadows`, `OKAY_PARTICLE_SHADOWS=0`),
+  on at every level, under "Particles" in the editor's Graphics features window; `ScreenSettings::particleShadows`;
+  `Stats::particleShadowBatches`; saved as `particlesshadow 0` only when off. The old renderers have none:
+  `check_backend.py` sets the variable to 0.
+- Not in: a lamp whose shadow the rays trace (its tiles are not drawn; a see-through mesh in reach keeps them, a
+  particle does not); particles casting on particles or on see-through surfaces; colour (a puff's shadow is grey).
+
+**4. A see-through caster's picture alpha** (round 11's "the surface's picture tints by its colour only"): a see-through
+caster that is not glass, with a picture, now lets through (1 - a) x mix(1, c, a) with a = its alpha x the picture's,
+c = its colour x the picture's (`u_stCut.z`), so a blended leaf card casts its leaf's shape.
+
+**(a) Particles in the motion picture** (from the owner's list after "expand the renderer"). Each particle also
+carries how far it moved in its system's last step (its velocity x `ParticleSystem::LastStep()`,
+`rhi::ParticlePass::MoveData`), and the motion pass draws the particles after the meshes (`particles.okayshader`
+`MOTION`, a fifth instance vector: `SetTransientInstances` now takes up to 80 bytes) where a puff is at least half
+opaque, with alpha 0.4: TAA now takes the nearest motion with alpha above 0.3 in a pixel's 3 x 3 (a surface's or a
+particle's), the sky's 0.25 only where there is neither; AO, SSR and the contact shadows, which test 0.5, skip it.
+`ScreenSettings::particleMotion` (no player switch: it is part of TAA being right); `Stats::particleMotionBatches`. Not
+in: a particle's spin and growth, an emitter that moves in Local space.
+
+**Measured** (`okay_renderer_gl`, OpenGL on Mesa llvmpipe; the plain path; round 11's scene: a sheet 1.5 m over a light
+floor, lit from straight above):
+- *Cut-out* (a 4 m sheet whose picture is solid on one half and see-through on the other, level 0.5; the light at four
+  floor points under its quarters, 0 the uncut sheet's shadow, 1 the open floor): sun, spot and point light all
+  0.00 / 1.00 / 0.00 / 1.00 (the uncut sheet 0.00 at all four). A blended sheet (alpha 0.5, no cut-out) with the same
+  picture: 0.50 / 1.00 / 0.50 / 1.00 (round 11: 0.50 at all four). Seen from above over a blue background (96 x 96):
+  2112 red pixels whole and cut, 4860 background pixels whole, 7038 cut (the see-through half); with alpha 0.5 the
+  cut-out stays solid (1980 red, 0 half-red pixels: the cut line moves by about a texel as the opacity times the
+  filtered edge falls under the level). TAA and contact shadows on: 2 draws through the `CUTOUT` variants. A ray-traced
+  frame: -0.03 / 0.97 / -0.03 / 0.97 through the tint map (1 cut-out tint caster).
+- *Particle shadows* (a still white puff 2 m across, 2.2 m over the floor): the floor under it keeps 0.50 of the light
+  for alpha 0.5, 0.25 for two puffs, 0.10 for alpha 0.9 (the rule: 0.5, 0.25, 0.1), the same for the sun, a spot and
+  a point light; not casting, or the switch off: 1.00.
+- *Particles in the motion picture* (a white puff flying across a dark wall at 3 m/s, TAA against the frame without it,
+  over the puff and its trail, the mean of a jitter cycle after 16 frames): 9.54 grey levels with its own motion, 19.20
+  with the wall's (before).
+- *Speed* (`okay-render-bench`, OkayRenderer on llvmpipe, 60 frames, three runs each; owner: speed later): the
+  `particles` scene (20 000 particles, the sun's shadows) 176.8 / 188.3 / 187.0 ms a frame with particle shadows off,
+  217.4 / 210.5 / 216.4 ms on (about 15 % more; 39 against 69 draws: each system once per cascade); `simple` (no
+  particles) unchanged within the noise (120.2 / 100.6 / 121.3 against 132.8 / 118.7 / 120.8). The particles' motion
+  pass and the cut-out variants were not timed apart (a frame without a cut-out material draws exactly as before).
+
+**Checked** (Linux, OpenGL on Mesa llvmpipe under Xvfb): `okay_renderer_gl` 743 checks, 0 failures (711 in round 11),
+also with `OKAY_TEST_SHOTS` set; `okay_renderer` (Noop) 5064: the `cutout` and `particlesshadow` records saved, loaded,
+saved again, an old file, hostile levels, the presets; `display_settings` 666: the new switch's key, label, variable and
+levels; `gltf_pbr_maps` 49: MASK with and without a cut-off, BLEND, OPAQUE, a cut-off of 0, each saved and loaded;
+`property_registry` 94 976; `PassProgram::AllUnboundDraws()` 0. **The new checks fail before:** run against round 11's
+shaders (`OKAY_SHADER_DIR`), 10 of the round's checks fail (the blended sheet 1.00 at all four points, the sheet not cut
+in lit, the traced frame -0.03 at all four, the puffs let through 1.00); the shadow maps' halves pass even then, because
+round 11's `shadow_cutout.okayshader` already cut by its picture (nothing drew it before this round: the C++ is the
+change). The editor's changed file (`RendererSettingsPanel.cpp`) was not compiled; the editor was not built or run.
+Pictures (outside the repository, 640 x 400): a fence and a shrub of leaf cards in low sun with and without cut-outs; a
+chimney's smoke column with and without its shadow.
+
+**Not done / unverified:** the rest of the owner's list after (a): (b) painted terrain layers blended per pixel (the
+weights are baked into one ground picture that every renderer draws), (c) skin's light spread in screen space, (d)
+bounced light without ray tracing, (e) order-independent blending, (f) hair, (g) the clouds' drift in the sky's motion;
+round 11's see-through receiver (a second pane behind a first still takes no tint); what "Not cut" and "Not in" above
+list. Direct3D, Vulkan, Metal: unverified.
+
+Written from: the glTF 2.0 specification (3.9.4 "Alpha Coverage": MASK, alphaCutoff and its 0.5 default); alpha
+testing as the common technique (a fragment discarded under a threshold), our own code; the particles' shadow as round
+11's tint map with a puff's coverage (1 - alpha); per-instance motion vectors from the particle's velocity and step
+(the usual screen-space motion definition, as motion.okayshader). Our own code; no other project's code read. Possible IP
+conflicts: none found (a published file format's field names, no data tables, no names taken).
 
 ## Frame cost of a built map (branch `claude/scene-fps`, 2026-12-09)
 

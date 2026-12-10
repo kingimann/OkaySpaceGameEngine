@@ -49,6 +49,7 @@
 #include <filesystem>
 #include <system_error>
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -8779,6 +8780,380 @@ int main() {
         CHECK(drawnCut < drawnAll * 0.975 && drawnCut > drawnAll * 0.91);
         SceneRenderer::RayTracing() = keepRt; SceneRenderer::RayTracedGI() = keepGi; ShadowsEnabled() = keepSh;
         fs->Screen() = keepP;
+    }
+
+    // ---- round 12: cut-out materials (MeshRenderer::alphaCutoff) and shadows from particles ----
+    // A 64 x 64 picture whose alpha is 1 where u < 0.5 and 0 elsewhere (`halfCut`), and a fence: wooden slats with gaps
+    // and two rails (`fence`), both registered by name.
+    {
+        Image half(64, 64), fence(64, 64);
+        for (int y = 0; y < 64; ++y)
+            for (int x = 0; x < 64; ++x) {
+                half.SetPixel(x, y, Color{1.0f, 1.0f, 1.0f, x < 32 ? 1.0f : 0.0f});
+                const bool slat = (x % 16) < 9, rail = (y >= 10 && y < 16) || (y >= 46 && y < 52);
+                const float grain = 0.85f + 0.15f * (float)((x * 7 + y * 3) % 5) / 4.0f;
+                fence.SetPixel(x, y, Color{0.55f * grain, 0.36f * grain, 0.2f * grain, (slat || rail) ? 1.0f : 0.0f});
+            }
+        RegisterTexture("@r12_half_cut", half);
+        RegisterTexture("@r12_fence", fence);
+    }
+    // The pane of round 11's scene as a thin flat sheet (one face, both sides drawn) with the half-cut picture.
+    const std::function<void(MeshRenderer&)> r12Cut = [](MeshRenderer& m) {
+        m.mesh = Mesh::Plane(2.0f); m.texture = "@r12_half_cut"; m.alphaCutoff = 0.5f;
+    };
+    const std::function<void(MeshRenderer&)> r12Uncut = [](MeshRenderer& m) { m.mesh = Mesh::Plane(2.0f); m.texture = "@r12_half_cut"; };
+    // Four floor points under the sheet's quarters; a half-cut sheet lets the light through two of them (one side).
+    const Vec3 r12Pts[4] = {{-0.5f, 0, -0.5f}, {0.5f, 0, -0.5f}, {-0.5f, 0, 0.5f}, {0.5f, 0, 0.5f}};
+    auto r12Shares = [&](const std::vector<std::uint8_t>& px, const std::vector<std::uint8_t>& dark, const std::vector<std::uint8_t>& open,
+                         double out[4]) {
+        for (int k = 0; k < 4; ++k) {
+            const double d = r10Mean(dark, TPW, TPH, r11Vp, r12Pts[k], 3, 2), o = r10Mean(open, TPW, TPH, r11Vp, r12Pts[k], 3, 2);
+            out[k] = (r10Mean(px, TPW, TPH, r11Vp, r12Pts[k], 3, 2) - d) / std::max(o - d, 1.0);
+        }
+    };
+    // Lit and dark quarters: exactly two with at least `hi` of the light and two with at most `lo`, the lit two on one side.
+    auto r12Halved = [](const double v[4], double lo, double hi) {
+        int lit = 0, dark = 0;
+        for (int k = 0; k < 4; ++k) { lit += v[k] >= hi; dark += v[k] <= lo; }
+        const bool side = (v[0] >= hi && v[1] >= hi) || (v[2] >= hi && v[3] >= hi) || (v[0] >= hi && v[2] >= hi) || (v[1] >= hi && v[3] >= hi);
+        return lit == 2 && dark == 2 && side;
+    };
+
+    TEST_STEP("round 12: cut-out materials: a sheet whose picture is cut away on one half casts a shadow from the other half only (sun, spot, point)");
+    if (SceneRenderer* fs = r->Scene3D()) {
+        const SceneRenderer::ScreenSettings keepP = fs->Screen();
+        const bool keepRt = SceneRenderer::RayTracing(), keepGi = SceneRenderer::RayTracedGI(), keepSh = ShadowsEnabled();
+        r11Plain(fs);
+        SceneRenderer::RayTracing() = false; SceneRenderer::RayTracedGI() = false; ShadowsEnabled() = true;
+        static const char* const kLamp12[3] = {"the sun", "a spot light", "a point light"};
+        for (int lamp = 0; lamp < 3; ++lamp) {
+            SceneRenderer::Stats stCut{};
+            const std::vector<std::uint8_t> open = r11Pane(lamp, nullptr, nullptr), dark = r11Pane(lamp, &r12Uncut, nullptr);
+            const std::vector<std::uint8_t> cut = r11Pane(lamp, &r12Cut, &stCut);
+            double v[4], u[4];
+            r12Shares(cut, dark, open, v);
+            r12Shares(dark, dark, open, u);
+            std::printf("  %s: light at the four quarters under the half-cut sheet %.2f %.2f %.2f %.2f (uncut: %.2f %.2f %.2f %.2f);"
+                        " cut-out shadow draws %u\n", kLamp12[lamp], v[0], v[1], v[2], v[3], u[0], u[1], u[2], u[3], stCut.cutoutShadowDraws);
+            CHECK(r12Halved(v, 0.15, 0.85));
+            CHECK(stCut.cutoutShadowDraws >= 1);
+            // A blended sheet (alpha 0.5, no cut-out) with the same picture: the picture's alpha now counts in its tinted
+            // shadow (round 11 read its colour only: half the light everywhere). Its cut half lets all through, the rest half.
+            const std::function<void(MeshRenderer&)> blended = [](MeshRenderer& m) {
+                m.mesh = Mesh::Plane(2.0f); m.texture = "@r12_half_cut"; m.color = Color{1.0f, 1.0f, 1.0f, 0.5f};
+            };
+            double b[4];
+            r12Shares(r11Pane(lamp, &blended, nullptr), dark, open, b);
+            int full = 0, halfLit = 0;
+            for (int k = 0; k < 4; ++k) { full += b[k] > 0.9; halfLit += std::fabs(b[k] - 0.5) < 0.08; }
+            std::printf("    a blended sheet with the picture: %.2f %.2f %.2f %.2f\n", b[0], b[1], b[2], b[3]);
+            CHECK(full == 2 && halfLit == 2);
+        }
+        // The sheet itself, seen from above over a blue background: its cut half shows the background (lit discards it;
+        // the uncut sheet draws the picture's see-through half dark, its colour premultiplied); a cut-out sheet with alpha
+        // 0.5 is still solid where its picture is (not blended: no half-red pixels), its cut line within a texel.
+        {
+            auto sheetPixels = [&](const std::function<void(MeshRenderer&)>& mat, float alpha) {
+                Scene s{"sheet"};
+                s.renderSettings.skybox = false; s.renderSettings.tonemap = false;
+                GameObject* g = s.CreateGameObject("Sheet");
+                auto* m = g->AddComponent<MeshRenderer>();
+                mat(*m);
+                m->color = Color{1.0f, 0.0f, 0.0f, alpha};
+                m->unlit = true;
+                GameObject* sun = s.CreateGameObject("Sun");
+                sun->AddComponent<Light>()->castShadows = false;
+                s.Start(); s.Update(0.0f); ApplySceneLight(s);
+                const Vec3 eye{0, 4, 0.001f};
+                const Mat4 vp = Mat4::Perspective(40.0f, 1.0f, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+                const float blue[4] = {0, 0, 1, 1};
+                std::vector<std::uint8_t> px;
+                for (int f = 0; f < 3; ++f)   // (the picture is streamed in: its first frame may draw without it)
+                    px = rhitest::Bytes(r->RenderScene(s, vp, eye, 96, 96, blue), 96, 96);
+                int red = 0, half = 0, bg = 0;
+                for (std::size_t i = 0; i + 3 < px.size(); i += 4) {
+                    red += px[i] > 200 && px[i + 1] < 40 && px[i + 2] < 40;
+                    half += px[i] > 90 && px[i] < 170 && px[i + 2] < 40;
+                    bg += px[i] < 40 && px[i + 2] > 200;
+                }
+                return std::array<int, 3>{red, half, bg};
+            };
+            const auto whole = sheetPixels(r12Uncut, 1.0f), cutP = sheetPixels(r12Cut, 1.0f), cutHalfAlpha = sheetPixels(r12Cut, 0.5f);
+            std::printf("  the sheet seen from above: red / background pixels whole %d / %d, cut %d / %d, cut with alpha 0.5 %d / %d"
+                        " (half-red pixels %d)\n", whole[0], whole[2], cutP[0], cutP[2], cutHalfAlpha[0], cutHalfAlpha[2], cutHalfAlpha[1]);
+            // Measured: the cut adds the sheet's see-through half (about 2100 pixels) to the background; red stays.
+            CHECK(whole[0] > 1000 && std::abs(cutP[0] - whole[0]) < whole[0] / 20);
+            CHECK(cutP[2] - whole[2] > whole[0] * 8 / 10);
+            CHECK(std::abs(cutHalfAlpha[0] - cutP[0]) < cutP[0] / 10 && cutHalfAlpha[1] < 20);
+        }
+        // The other depth-like passes draw it through their CUTOUT variants: with TAA (the motion picture) and the contact
+        // shadows (the early distance picture) on, the cut-out sheet's draws there count.
+        {
+            fs->Screen().antiAliasing = AntiAliasing::Temporal;
+            fs->Screen().contactShadows = true;
+            SceneRenderer::Stats st{};
+            r11Pane(0, &r12Cut, &st);
+            std::printf("  with TAA and contact shadows: cut-out pass draws %u\n", st.cutoutPassDraws);
+            CHECK(st.cutoutPassDraws >= 2);
+            r11Plain(fs);
+        }
+        SceneRenderer::RayTracing() = keepRt; SceneRenderer::RayTracedGI() = keepGi; ShadowsEnabled() = keepSh;
+        fs->Screen() = keepP;
+    }
+
+    TEST_STEP("round 12: cut-out materials in a ray-traced frame: the rays pass the sheet, the tint map holds its holes");
+    if (SceneRenderer* fs = r->Scene3D()) {
+        const SceneRenderer::ScreenSettings keepP = fs->Screen();
+        const bool keepRt = SceneRenderer::RayTracing(), keepGi = SceneRenderer::RayTracedGI(), keepSh = ShadowsEnabled();
+        r11Plain(fs);
+        SceneRenderer::RayTracing() = true; SceneRenderer::RayTracedGI() = false; ShadowsEnabled() = true;
+        if (fs->RayTracingReady()) {
+            auto settled = [&](const std::function<void(MeshRenderer&)>* pane, SceneRenderer::Stats* out) {
+                r11Pane(0, pane, nullptr); r11Pane(0, pane, nullptr);
+                return r11Pane(0, pane, out);
+            };
+            SceneRenderer::Stats st{};
+            const std::vector<std::uint8_t> open = settled(nullptr, nullptr), dark = settled(&r12Uncut, nullptr), cut = settled(&r12Cut, &st);
+            double v[4];
+            r12Shares(cut, dark, open, v);
+            std::printf("  traced %d: the four quarters %.2f %.2f %.2f %.2f; cut-out tint casters %u, sun tint draws %u\n",
+                        st.rayTraced ? 1 : 0, v[0], v[1], v[2], v[3], st.cutoutTintCasters, st.sunTintDraws);
+            CHECK(st.rayTraced && st.cutoutTintCasters == 1 && st.sunTintDraws >= 1);
+            CHECK(r12Halved(v, 0.25, 0.75));   // (the tint map's texels are coarser than the cascades')
+        } else {
+            std::printf("  (no ray tracing on this device: skipped)\n");
+        }
+        SceneRenderer::RayTracing() = keepRt; SceneRenderer::RayTracedGI() = keepGi; ShadowsEnabled() = keepSh;
+        fs->Screen() = keepP;
+    }
+
+    // A still puff 2.2 m over the floor of round 11's scene (white, alpha `a`, `count` of them on one spot).
+    auto r12Smoke = [&](int lamp, float a, int count, bool casts, SceneRenderer::Stats* stOut) {
+        Scene s{"particle shadow"};
+        s.renderSettings.skybox = false;
+        s.renderSettings.tonemap = false;
+        AddLightFloor(s, 12.0f);
+        if (count > 0) {
+            // (2 m across: its solid core 0.8 m in radius, several texels of the sun's tint map, 224 a cascade)
+            ParticleSystem* ps = r10Puff(s, Vec3{0, 2.2f, 0}, 2.0f, count);
+            ps->startColor = Color(1.0f, 1.0f, 1.0f, a);
+            ps->lighting = 0.0f; ps->softness = 0.0f; ps->castShadows = casts;
+        }
+        GameObject* sun = s.CreateGameObject("Sun");
+        Light* sl = sun->AddComponent<Light>();
+        sl->intensity = lamp == 0 ? 0.55f : 0.0005f; sl->ambient = 0.15f; sl->castShadows = lamp == 0;
+        sun->transform->localRotation = Quat::Euler(90.0f, 0, 0);
+        if (sun->transform->Forward().y > 0.0f) sun->transform->localRotation = Quat::Euler(-90.0f, 0, 0);
+        if (lamp != 0) {
+            GameObject* lg = s.CreateGameObject("Lamp");
+            Light* l = lg->AddComponent<Light>();
+            l->type = lamp == 1 ? Light::Type::Spot : Light::Type::Point;
+            l->spotAngle = 80.0f; l->range = 12.0f; l->intensity = lamp == 1 ? 1.5f : 1.2f;
+            lg->transform->localPosition = Vec3{0, 4.0f, 0};
+            lg->transform->LookAt(Vec3{0, 0, 0.001f});
+        }
+        // (a box far off to the side so the frame always has an opaque caster in the light's views)
+        GameObject* b = s.CreateGameObject("Post");
+        b->AddComponent<MeshRenderer>()->mesh = Mesh::Cube(0.2f);
+        b->transform->localPosition = Vec3{4.5f, 0.1f, -4.5f};
+        s.Start(); s.Update(0.01f); ApplySceneLight(s);
+        const float black[4] = {0, 0, 0, 1};
+        std::vector<std::uint8_t> px = rhitest::Bytes(r->RenderScene(s, r11Vp, r11Eye, TPW, TPH, black), TPW, TPH);
+        if (stOut && r->Scene3D()) *stOut = r->Scene3D()->LastStats();
+        return px;
+    };
+
+    TEST_STEP("round 12: particles cast shadows: a puff of alpha a lets 1 - a of the light through (sun, spot, point); the switch turns it off");
+    if (SceneRenderer* fs = r->Scene3D()) {
+        const SceneRenderer::ScreenSettings keepP = fs->Screen();
+        const bool keepRt = SceneRenderer::RayTracing(), keepGi = SceneRenderer::RayTracedGI(), keepSh = ShadowsEnabled();
+        r11Plain(fs);
+        fs->Screen().particleShadows = true;
+        SceneRenderer::RayTracing() = false; SceneRenderer::RayTracedGI() = false; ShadowsEnabled() = true;
+        r->SetDrawParticles(true);
+        static const char* const kLampP[3] = {"the sun", "a spot light", "a point light"};
+        // The floor under the puff, as a share of the open floor's light (0: the floor with the sun or lamp off).
+        auto share = [&](const std::vector<std::uint8_t>& px, const std::vector<std::uint8_t>& open, const std::vector<std::uint8_t>& none) {
+            const double o = r10Mean(open, TPW, TPH, r11Vp, r11Under, 3, 2), n = r10Mean(none, TPW, TPH, r11Vp, r11Under, 3, 2);
+            return (r10Mean(px, TPW, TPH, r11Vp, r11Under, 3, 2) - n) / std::max(o - n, 1.0);
+        };
+        for (int lamp = 0; lamp < 3; ++lamp) {
+            const std::vector<std::uint8_t> open = r12Smoke(lamp, 0.5f, 0, true, nullptr);
+            // "No light": a solid box where the puff is (its full shadow).
+            const std::vector<std::uint8_t> none = r11Pane(lamp, &r11Solid, nullptr);
+            SceneRenderer::Stats st{};
+            const double half = share(r12Smoke(lamp, 0.5f, 1, true, &st), open, none);
+            const double two = share(r12Smoke(lamp, 0.5f, 2, true, nullptr), open, none);
+            const double thick = share(r12Smoke(lamp, 0.9f, 1, true, nullptr), open, none);
+            const double notCasting = share(r12Smoke(lamp, 0.5f, 1, false, nullptr), open, none);
+            fs->Screen().particleShadows = false;
+            const double off = share(r12Smoke(lamp, 0.5f, 1, true, nullptr), open, none);
+            fs->Screen().particleShadows = true;
+            std::printf("  %s: the floor under a puff of alpha 0.5 keeps %.2f of the light (two puffs %.2f, alpha 0.9 %.2f); not casting %.2f,"
+                        " the switch off %.2f; batches into the tint maps %u\n", kLampP[lamp], half, two, thick, notCasting, off,
+                        st.particleShadowBatches);
+            CHECK(st.particleShadowBatches >= 1);
+            CHECK(std::fabs(half - 0.5) < 0.08 && std::fabs(two - 0.25) < 0.08 && std::fabs(thick - 0.1) < 0.08);
+            CHECK(notCasting > 0.95 && off > 0.95);
+        }
+        SceneRenderer::RayTracing() = keepRt; SceneRenderer::RayTracedGI() = keepGi; ShadowsEnabled() = keepSh;
+        fs->Screen() = keepP;
+    }
+
+    TEST_STEP("round 12: particles in the motion picture: TAA follows a moving puff instead of the wall behind it");
+    if (SceneRenderer* fs = r->Scene3D()) {
+        const SceneRenderer::ScreenSettings keepP = fs->Screen();
+        const bool keepRt = SceneRenderer::RayTracing(), keepGi = SceneRenderer::RayTracedGI(), keepSh = ShadowsEnabled();
+        r11Plain(fs);
+        SceneRenderer::RayTracing() = false; SceneRenderer::RayTracedGI() = false; ShadowsEnabled() = false;
+        r->SetDrawParticles(true);
+        const int MW = 160, MH = 96;
+        const Vec3 eyeM{0, 1.0f, 6.0f};
+        const Mat4 vpM = Mat4::Perspective(45.0f, (float)MW / MH, 0.1f, 100.0f) * Mat4::LookAt(eyeM, Vec3{0, 1.0f, 0}, Vec3{0, 1, 0});
+        const float black[4] = {0, 0, 0, 1};
+        // A dark wall behind a white puff that flies across the picture at 3 m/s (0.1 m a frame of 1/30 s).
+        auto makeScene = [&](Scene& s) {
+            s.renderSettings.skybox = false; s.renderSettings.tonemap = false;
+            GameObject* w = s.CreateGameObject("Wall");
+            auto* wm = w->AddComponent<MeshRenderer>();
+            wm->mesh = Mesh::Cube(1.0f); wm->color = Color{0.15f, 0.15f, 0.2f, 1.0f}; wm->unlit = true;
+            w->transform->localScale = Vec3{20.0f, 10.0f, 0.2f}; w->transform->localPosition = Vec3{0, 1.0f, -2.0f};
+            ParticleSystem* ps = r10Puff(s, Vec3{-2.4f, 1.0f, 0}, 0.8f, 1);
+            ps->shapeRadius = 0.0f; ps->startVelocity = Vec3{3.0f, 0, 0}; ps->lighting = 0.0f; ps->softness = 0.0f; ps->castShadows = false;
+            GameObject* sun = s.CreateGameObject("Sun");
+            sun->AddComponent<Light>()->castShadows = false;
+            s.Start(); s.Update(1.0f / 30.0f); ApplySceneLight(s);
+        };
+        auto taaError = [&](bool motion, SceneRenderer::Stats* st) {
+            const int fill = 16, cycle = std::max(fs->Screen().taa.jitterFrames, 1);
+            Scene a{"plain"}, b{"taa"};
+            makeScene(a); makeScene(b);
+            fs->Screen().antiAliasing = AntiAliasing::Off;
+            std::vector<std::vector<std::uint8_t>> plain;
+            for (int f = 1; f < fill + cycle; ++f) {
+                a.Update(1.0f / 30.0f);
+                if (f >= fill) plain.push_back(rhitest::Bytes(r->RenderScene(a, vpM, eyeM, MW, MH, black), MW, MH));
+            }
+            fs->Screen().antiAliasing = AntiAliasing::Temporal;
+            fs->Screen().particleMotion = motion;
+            fs->RestartHistory();
+            double e = 0.0;
+            for (int f = 1; f < fill + cycle; ++f) {
+                b.Update(1.0f / 30.0f);
+                const std::vector<std::uint8_t> px = rhitest::Bytes(r->RenderScene(b, vpM, eyeM, MW, MH, black), MW, MH);
+                if (f >= fill) {
+                    const std::vector<std::uint8_t>& p0 = plain[(std::size_t)(f - fill)];
+                    // Over the puff and its trail: the pixels brighter than the wall (38) in either frame.
+                    double d = 0.0;
+                    int n = 0;
+                    for (std::size_t i = 0; i + 3 < px.size(); i += 4) {
+                        if (Luma(px, i) < 60.0 && Luma(p0, i) < 60.0) continue;
+                        d += std::fabs(Luma(px, i) - Luma(p0, i));
+                        ++n;
+                    }
+                    e += d / std::max(n, 1);
+                }
+            }
+            if (st) *st = fs->LastStats();
+            fs->Screen().antiAliasing = AntiAliasing::Off;
+            fs->Screen().particleMotion = true;
+            return e / cycle;
+        };
+        SceneRenderer::Stats stOn{};
+        const double on = taaError(true, &stOn), off = taaError(false, nullptr);
+        std::printf("  TAA against the frame without it, a puff flying at 3 m/s: with its own motion %.3f, with the wall's (before) %.3f;"
+                    " particle batches in the motion picture %u\n", on, off, stOn.particleMotionBatches);
+        CHECK(stOn.particleMotionBatches >= 1);
+        CHECK(on < off * 0.75);
+        SceneRenderer::RayTracing() = keepRt; SceneRenderer::RayTracedGI() = keepGi; ShadowsEnabled() = keepSh;
+        fs->Screen() = keepP;
+    }
+
+    TEST_STEP("round 12: large pictures for people to look at (only with OKAY_TEST_SHOTS): a fence and leaves with cut-out shadows, smoke casting a shadow");
+    if (SceneRenderer* fs = r->Scene3D(); fs && shots) {
+        const SceneRenderer::ScreenSettings keepP = fs->Screen();
+        const bool keepRt = SceneRenderer::RayTracing(), keepGi = SceneRenderer::RayTracedGI(), keepSh = ShadowsEnabled();
+        r11Plain(fs);
+        fs->Screen().softShadows = true;
+        SceneRenderer::RayTracing() = false; SceneRenderer::RayTracedGI() = false; ShadowsEnabled() = true;
+        r->SetDrawParticles(true);
+        const int PW = 640, PH = 400;
+        const float black[4] = {0, 0, 0, 1};
+        auto lowSun = [](Scene& s) {
+            GameObject* sun = s.CreateGameObject("Sun");
+            Light* sl = sun->AddComponent<Light>();
+            sl->intensity = 1.0f; sl->ambient = 0.3f; sl->color = Color{1.0f, 0.9f, 0.75f, 1.0f};
+            sun->transform->localRotation = Quat::Euler(32.0f, 140.0f, 0.0f);
+            if (sun->transform->Forward().y > 0.0f) sun->transform->localRotation = Quat::Euler(-32.0f, 140.0f, 0.0f);
+        };
+        auto ground = [](Scene& s) {
+            GameObject* g = s.CreateGameObject("Ground");
+            auto* m = g->AddComponent<MeshRenderer>();
+            m->mesh = Mesh::Cube(1.0f); m->color = Color{0.55f, 0.62f, 0.4f, 1.0f};
+            g->transform->localScale = Vec3{30.0f, 0.2f, 30.0f}; g->transform->localPosition = Vec3{0, -0.1f, 0};
+        };
+        auto fenceShot = [&](bool cut, const char* name) {
+            Scene s{"fence"};
+            s.renderSettings.skybox = true; s.renderSettings.skyMode = Scene::RenderSettings::SkyColour;
+            s.renderSettings.skyTop = Color{0.35f, 0.5f, 0.8f, 1.0f}; s.renderSettings.skyHorizon = Color{0.85f, 0.8f, 0.7f, 1.0f};
+            ground(s);
+            lowSun(s);
+            for (int k = 0; k < 4; ++k) {   // four fence panels 2 m wide, 1.2 m high, standing in a row
+                GameObject* p = s.CreateGameObject("Fence");
+                auto* m = p->AddComponent<MeshRenderer>();
+                m->mesh = Mesh::Plane(1.0f); m->texture = "@r12_fence"; m->alphaCutoff = cut ? 0.5f : 0.0f;
+                p->transform->localScale = Vec3{2.0f, 1.0f, 1.2f};
+                p->transform->localRotation = Quat::Euler(90.0f, 0.0f, 0.0f);
+                p->transform->localPosition = Vec3{-3.0f + 2.0f * k, 0.6f, 0.0f};
+            }
+            for (int k = 0; k < 3; ++k) {   // leaves: crossed cards of the half-cut picture as a shrub
+                GameObject* p = s.CreateGameObject("Leaves");
+                auto* m = p->AddComponent<MeshRenderer>();
+                m->mesh = Mesh::Plane(1.0f); m->texture = "@r12_fence"; m->color = Color{0.35f, 0.75f, 0.3f, 1.0f};
+                m->alphaCutoff = cut ? 0.5f : 0.0f; m->tiling = Vec2{3.0f, 3.0f};
+                p->transform->localScale = Vec3{1.4f, 1.0f, 1.4f};
+                p->transform->localRotation = Quat::Euler(90.0f, 60.0f * k, 0.0f);
+                p->transform->localPosition = Vec3{2.2f, 0.75f, 2.0f};
+            }
+            s.Start(); s.Update(0.0f); ApplySceneLight(s);
+            const Vec3 eye{0.5f, 2.6f, 6.5f};
+            const Mat4 vp = Mat4::Perspective(45.0f, (float)PW / PH, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{0, 0.4f, 0}, Vec3{0, 1, 0});
+            const std::vector<std::uint8_t> px = rhitest::Bytes(r->RenderScene(s, vp, eye, PW, PH, black), PW, PH);
+            rhitest::SaveUpright(std::string(shots) + "/" + name, rhitest::FlipRows(px.data(), PW, PH), PW, PH);
+        };
+        fenceShot(false, "okr_r12_fence_before.png");
+        fenceShot(true, "okr_r12_fence_after.png");
+        auto smokeShot = [&](bool on, const char* name) {
+            Scene s{"smoke"};
+            s.renderSettings.skybox = true; s.renderSettings.skyMode = Scene::RenderSettings::SkyColour;
+            s.renderSettings.skyTop = Color{0.35f, 0.5f, 0.8f, 1.0f}; s.renderSettings.skyHorizon = Color{0.85f, 0.8f, 0.7f, 1.0f};
+            ground(s);
+            lowSun(s);
+            GameObject* box = s.CreateGameObject("Chimney");
+            auto* bm = box->AddComponent<MeshRenderer>();
+            bm->mesh = Mesh::Cube(1.0f); bm->color = Color{0.6f, 0.35f, 0.3f, 1.0f};
+            box->transform->localScale = Vec3{0.8f, 2.0f, 0.8f}; box->transform->localPosition = Vec3{-1.5f, 1.0f, -1.0f};
+            GameObject* go = s.CreateGameObject("Smoke");
+            go->transform->localPosition = Vec3{-1.5f, 2.0f, -1.0f};
+            auto* ps = go->AddComponent<ParticleSystem>();
+            ps->ApplyPreset(ParticleSystem::Preset::Smoke);
+            ps->castShadows = true;
+            s.Start();
+            for (int f = 0; f < 150; ++f) s.Update(1.0f / 30.0f);   // a column of smoke
+            ApplySceneLight(s);
+            fs->Screen().particleShadows = on;
+            const Vec3 eye{2.5f, 3.0f, 7.0f};
+            const Mat4 vp = Mat4::Perspective(50.0f, (float)PW / PH, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{-0.8f, 1.5f, -0.5f}, Vec3{0, 1, 0});
+            const std::vector<std::uint8_t> px = rhitest::Bytes(r->RenderScene(s, vp, eye, PW, PH, black), PW, PH);
+            rhitest::SaveUpright(std::string(shots) + "/" + name, rhitest::FlipRows(px.data(), PW, PH), PW, PH);
+            fs->Screen().particleShadows = true;
+        };
+        smokeShot(false, "okr_r12_smoke_shadow_before.png");
+        smokeShot(true, "okr_r12_smoke_shadow_after.png");
+        SceneRenderer::RayTracing() = keepRt; SceneRenderer::RayTracedGI() = keepGi; ShadowsEnabled() = keepSh;
+        fs->Screen() = keepP;
+    } else {
+        std::printf("  (OKAY_TEST_SHOTS not set: not drawn)\n");
     }
 
     TEST_STEP("round 11: large pictures for people to look at (only with OKAY_TEST_SHOTS)");

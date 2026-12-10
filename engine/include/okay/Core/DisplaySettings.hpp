@@ -55,6 +55,8 @@ enum class RendererSwitch : int {
     // Round 11: shadows from see-through objects, and depth in flat surfaces (MeshRenderer::heightMap).
     SeeThroughShadows,    ///< see-through and glass objects cast partial, tinted shadows (OKAY_SEETHROUGH_SHADOWS)
     Relief,               ///< surfaces with a height picture show real depth (parallax occlusion mapping) (OKAY_RELIEF)
+    // Round 12: particles cast shadows (ParticleSystem::castShadows chooses per system; this allows it).
+    ParticleShadows,      ///< smoke and dust cast soft, partial shadows (OKAY_PARTICLE_SHADOWS)
     Count
 };
 constexpr int kRendererSwitches = (int)RendererSwitch::Count;

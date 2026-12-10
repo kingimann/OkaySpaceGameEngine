@@ -126,15 +126,18 @@ std::vector<int> CompactVerts(PolyMesh& pm);
 /// Catmull-Clark subdivision surface, `levels` times. Every face becomes one quad
 /// per corner, and positions are smoothed toward the limit surface (open borders
 /// follow the 1/8-3/4-1/8 border rule; vertices on non-manifold edges stay put).
-/// UVs are split linearly per face (corners keep theirs), materials and colours
-/// are inherited. Original vertices keep their indices.
-/// A result above Mesh::kMaxTriangles triangles (two for each four-sided face) is refused: the mesh comes
-/// back unchanged. Ask CatmullClarkFits first to tell the person why.
-PolyMesh CatmullClark(const PolyMesh& pm, int levels = 1);
-/// True when `levels` rounds of CatmullClark stay inside the budget. The first round makes one four-sided
+/// Creases (PolyMesh::creases) follow DeRose, Kass and Truong (1998): sharpness s >= 1 is cut sharp for a level and
+/// passes s - 1 on (the paper's per-half rule where the crease bends), 0 < s < 1 is part way. UV seams carry on
+/// along both halves of their edges. UVs are split linearly per face (corners keep theirs), materials and colours
+/// are inherited. Original vertices keep their indices, then come the edge points (in the order the edges are first
+/// met, face by face) and the face points.
+/// A result above `maxTriangles` (two for each four-sided face; at most Mesh::kMaxDetailTriangles) is refused: the
+/// mesh comes back unchanged. Ask CatmullClarkFits first to tell the person why.
+PolyMesh CatmullClark(const PolyMesh& pm, int levels = 1, long long maxTriangles = Mesh::kMaxTriangles);
+/// True when `levels` rounds of CatmullClark stay inside `maxTriangles`. The first round makes one four-sided
 /// face per corner, each later round 4 from each, and each is counted as 2 triangles.
 /// `resultFaces` gets the face count of the result (it stops growing once it is over the budget).
-bool CatmullClarkFits(const PolyMesh& pm, int levels, long long* resultFaces = nullptr);
+bool CatmullClarkFits(const PolyMesh& pm, int levels, long long* resultFaces = nullptr, long long maxTriangles = Mesh::kMaxTriangles);
 
 /// Spin: turn the edge chain(s) `edges` around the axis through `center` in direction `axis`
 /// by `angleDegrees` in `steps` steps and fill each step with a quad (a lathe of whatever edges

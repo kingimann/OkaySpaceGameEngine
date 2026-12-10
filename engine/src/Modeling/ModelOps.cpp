@@ -4,6 +4,9 @@
 #include "okay/Modeling/ModelOps.hpp"
 #include "okay/Math/Quat.hpp"
 #include "okay/Modeling/ModelOpUndo.hpp"   // SameMesh
+#include "okay/Modeling/Multires.hpp"
+#include "okay/Modeling/PositionKey.hpp"
+#include "okay/Modeling/Sculpt.hpp"
 #include "okay/Modeling/Remesh.hpp"
 #include "okay/Optimize/MeshSimplify.hpp"
 #include "okay/Modeling/PolyMesh.hpp"
@@ -12,6 +15,8 @@
 #include "okay/Modeling/ShapeOps.hpp"
 #include "okay/Modeling/UVUnwrap.hpp"
 #include <algorithm>
+#include <chrono>
+#include <unordered_map>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -341,6 +346,27 @@ std::vector<int> WeldedCorners(const Welded& w, const std::vector<int>& verts) {
     return std::vector<int>(out.begin(), out.end());
 }
 
+// Crease (weight 0..1, stored as sharpness 10 x weight) every edge whose two faces meet more sharply than `degrees`.
+// Faces are the welded polygons; each crease goes on the first mesh corner at each end (creases are read back
+// through the same weld). Returns how many edges were marked.
+int CreaseByAngle(Mesh& m, float degrees, float weight) {
+    PolyMesh pm = PolyMesh::FromMesh(m);
+    std::unordered_map<PositionKey, int, PositionKeyHash> first;
+    for (int i = 0; i < (int)m.vertices.size(); ++i) first.emplace(KeyOfPosition(m.vertices[(std::size_t)i], 1e5), i);
+    auto meshVert = [&](int pv) { auto it = first.find(KeyOfPosition(pm.verts[(std::size_t)pv], 1e5)); return it == first.end() ? -1 : it->second; };
+    const float cosLimit = std::cos(std::clamp(degrees, 0.0f, 180.0f) * 3.14159265f / 180.0f);
+    int n = 0;
+    for (const PolyMesh::Edge& e : pm.Edges()) {
+        if (e.faceCount != 2) continue;
+        if (Vec3::Dot(pm.FaceNormal(e.f0), pm.FaceNormal(e.f1)) >= cosLimit) continue;   // flatter than the angle
+        const int a = meshVert(e.a), b = meshVert(e.b);
+        if (a < 0 || b < 0) continue;
+        m.SetCrease(a, b, weight * 10.0f);
+        ++n;
+    }
+    return n;
+}
+
 std::vector<ModelOpDef> BuildTable() {
     std::vector<ModelOpDef> t;
 
@@ -385,9 +411,10 @@ std::vector<ModelOpDef> BuildTable() {
         [](Mesh& m, const ModelOpCall& c, std::string&) { m.BevelVertices(c.picked.corners, c.F("width")); return true; }, {"round.corners"}));
     t.push_back(Row("bevel_edges", "Round edges", "Replace the picked edges with a strip of faces (edge bevel). More steps make it rounder.", N::Edges,
         {Len("width", "How wide", "The width of the strip, in units.", 0.001, 1000, 0.05, 0.05),
-         Val(U::Count, "segments", "Steps", "How many faces across the strip: 1 is a flat cut, more is rounder.", 1, 16, 2)},
+         Val(U::Count, "segments", "Steps", "How many faces across the strip: 1 is a flat cut, more is rounder.", 1, 16, 2),
+         Val(U::Fraction, "profile", "Shape", "With 2 or more steps: 0.5 is round, lower is flatter (toward a straight cut), 1 is pulled out toward the old sharp corner.", 0, 1, 0.5)},
         [](Mesh& m, const ModelOpCall& c, std::string& msg) {
-            if (RoundEdges(m, c.picked.edges, c.F("width"), c.Int("segments"), &msg) > 0) return true;
+            if (RoundEdges(m, c.picked.edges, c.F("width"), c.Int("segments"), &msg, c.F("profile")) > 0) return true;
             if (msg.empty()) msg = "Those edges cannot be rounded.";
             return false;
         }));
@@ -516,35 +543,130 @@ std::vector<ModelOpDef> BuildTable() {
 
 
     // ---- Surface: subdivision surface, sculpting, cutting ----
-    t.push_back(Row("subdivide_surface", "Smooth subdivision", "Split every face into four-sided faces and round the surface (Catmull-Clark subdivision). Sharp creases set on edges are kept.", N::Nothing,
-        {Val(U::Count, "levels", "Levels", "Each level makes about four times the faces.", 1, 4, 1)},
+    {
+        ModelOpDef d = Row("subdivide_surface", "Smooth subdivision", "Split every face into four-sided faces and round the surface (Catmull-Clark subdivision), toward a high-detail model for sculpting. Creased edges (the crease operation) stay sharp; picture wrap is kept.", N::Nothing,
+            {Val(U::Count, "levels", "Levels", "Each level makes about four times the faces. Up to 4,000,000 triangles (the high-detail budget).", 1, 6, 1),
+             Val(U::Degrees, "hard_angle", "Keep hard edges", "Above 0: every edge whose faces meet more sharply than this many degrees is creased first, so a hard-surface block keeps its edges. 0 = off.", 0, 180, 0)},
+            [](Mesh& m, const ModelOpCall& c, std::string& msg) {
+                const auto t0 = std::chrono::steady_clock::now();
+                if (c.Num("hard_angle") > 0) CreaseByAngle(m, c.F("hard_angle"), 1.0f);
+                PolyMesh pm = PolyMesh::FromMesh(m);
+                long long faces = 0;
+                if (!CatmullClarkFits(pm, c.Int("levels"), &faces, Mesh::kMaxDetailTriangles)) {
+                    msg = "That many levels would make " + std::to_string(faces * 2) + " triangles, over the high-detail budget of " + std::to_string(Mesh::kMaxDetailTriangles) + ". Use fewer levels.";
+                    return false;
+                }
+                PolyMesh out = CatmullClark(pm, c.Int("levels"), Mesh::kMaxDetailTriangles);
+                FinishWelded(m, out);
+                msg = "Subdivided to " + std::to_string(m.TriangleCount()) + " triangles in " + Num(std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count()) + " seconds" +
+                      (m.TriangleCount() > Mesh::kMaxTriangles ? " (above the game budget: bring it back down with retopology or simplify before use)." : ".");
+                return true;
+            });
+        d.highDetail = true;
+        t.push_back(std::move(d));
+    }
+    t.push_back(Uses(Row("crease", "Crease edges", "Mark edges to stay sharp through smooth subdivision (edge crease): every edge whose faces meet more sharply than an angle (30 degrees unless told), or with angle 0 the picked edges. Weight 1 stays sharp at every level; lower softens it; 0 clears.", N::Nothing,
+        {Val(U::Fraction, "weight", "Weight", "0 clears, 1 = fully sharp at every level. In between it is sharp for about weight x 10 levels, the last one part way (DeRose's sharpness s = 10 x weight).", 0, 1, 1),
+         Val(U::Degrees, "angle", "Sharper than", "Above 0: every edge whose two faces meet more sharply than this many degrees (the hard edges; nothing needs picking). 0: the picked edges only.", 0, 180, 30)},
         [](Mesh& m, const ModelOpCall& c, std::string& msg) {
-            PolyMesh pm = PolyMesh::FromMesh(m);
-            long long faces = 0;
-            if (!CatmullClarkFits(pm, c.Int("levels"), &faces)) { msg = "That many levels would make " + std::to_string(faces) + " faces, over the budget. Use fewer levels."; return false; }
-            PolyMesh out = CatmullClark(pm, c.Int("levels"));
-            FinishWelded(m, out);
+            const float w = c.F("weight");
+            int n = 0;
+            if (c.Num("angle") > 0) n = CreaseByAngle(m, c.F("angle"), w);
+            else {
+                if (c.picked.edges.empty()) { msg = "With angle 0, pick the edges to crease (or give an angle above 0)."; return false; }
+                for (const auto& e : c.picked.edges) { m.SetCrease(e.first, e.second, w * 10.0f); ++n; }
+            }
+            msg = std::to_string(n) + (n == 1 ? " edge " : " edges ") + (w > 0 ? "creased (weight " + Num(w) + ")." : "cleared.");
+            return true;
+        }), N::Edges));
+    {
+        ModelOpDef d = Row("sculpt", "Sculpt", "A brush stroke: at one point, or along a line from the centre to an end point with dabs every 'spacing' radii. Brushes: grab, inflate, smooth, flatten, pinch, draw, clay, crease, layer, mask. Corners within the radius move, the ones in the middle most (the falloff curve); masked corners are held. 'detail' adds triangles under the brush (dynamic detail).", N::Nothing,
+            {Pick(U::Choice, "mode", "Brush", "grab: push along X/Y/Z dir. inflate: swell out along each corner's facing (minus: shrink). smooth: even out bumps. flatten: press onto the plane under the brush. pinch: draw toward the middle. draw: push out along the facing of the area (minus: dig). clay: build up to a plane 'strength' units above. crease: cut a groove. layer: raise to a fixed height. mask: hold corners (minus frees them).",
+                  {"grab", "inflate", "smooth", "flatten", "pinch", "draw", "clay", "crease", "layer", "mask"}, 1),
+             Len("centre_x", "Centre X", "Where the brush is (the stroke's start), in the model's own units.", -100000, 100000, 0),
+             Len("centre_y", "Centre Y", "Where the brush is (the stroke's start), in the model's own units.", -100000, 100000, 0.5),
+             Len("centre_z", "Centre Z", "Where the brush is (the stroke's start), in the model's own units.", -100000, 100000, 0),
+             Len("radius", "Radius", "How far the brush reaches, in units.", 0.0001, 100000, 0.75, 0.3),
+             Val(U::Factor, "strength", "Strength", "Per dab. grab, inflate, draw, crease, clay, layer: units. smooth, flatten, pinch: how much of the way, 0 to 1. mask: how much to hold (minus frees).", -100, 100, 0.1),
+             Len("dir_x", "Grab X", "grab only: the push direction.", -1, 1, 0),
+             Len("dir_y", "Grab Y", "grab only: the push direction.", -1, 1, 1),
+             Len("dir_z", "Grab Z", "grab only: the push direction.", -1, 1, 0),
+             Pick(U::Choice, "mirror", "Mirror", "on: the same stroke on the other side of the mirror plane too, so a symmetric model stays symmetric.", {"off", "on"}, 0),
+             Pick(U::Choice, "stroke", "Stroke", "point: one dab at the centre. line: dabs from the centre to the end point.", {"point", "line"}, 0),
+             Len("end_x", "End X", "line only: where the stroke ends.", -100000, 100000, 0),
+             Len("end_y", "End Y", "line only: where the stroke ends.", -100000, 100000, 0.5),
+             Len("end_z", "End Z", "line only: where the stroke ends.", -100000, 100000, 0),
+             Val(U::Factor, "spacing", "Spacing", "line only: the distance between dabs, as a share of the radius.", 0.01, 4, 0.25),
+             Pick(U::Choice, "falloff", "Falloff", "How the brush fades from the middle to the radius: smooth, linear, sharp (a point), root (broad), sphere (a dome), constant (even).", {"smooth", "linear", "sharp", "root", "sphere", "constant"}, 0),
+             Axis("The mirror plane goes across this direction (x: the plane x = 0).", 0),
+             Len("detail", "Dynamic detail", "Above 0: before each dab the edges under the brush longer than this are split and much shorter ones joined (dynamic topology), so detail goes where you sculpt. The model is welded first, so its picture wrap is not kept. 0 = off.", 0, 1000, 0),
+             Pick(U::Choice, "use_mask", "Use the mask", "on: masked corners are held. off: the mask is ignored.", {"on", "off"}, 0)},
+            [](Mesh& m, const ModelOpCall& c, std::string& msg) {
+                SculptStrokeOptions o;
+                o.brush = (SculptBrushKind)c.Int("mode");
+                o.falloff = (SculptFalloff)c.Int("falloff");
+                o.radius = c.F("radius"); o.strength = c.F("strength");
+                o.dir = Vec3{c.F("dir_x"), c.F("dir_y"), c.F("dir_z")};
+                o.spacing = c.F("spacing");
+                o.symmetryAxis = c.Int("mirror") == 1 ? c.Int("axis") : -1;
+                o.detail = c.F("detail");
+                o.useMask = c.Int("use_mask") == 0;
+                std::vector<Vec3> path{Vec3{c.F("centre_x"), c.F("centre_y"), c.F("centre_z")}};
+                if (c.Int("stroke") == 1) path.push_back(Vec3{c.F("end_x"), c.F("end_y"), c.F("end_z")});
+                const SculptStrokeReport r = SculptStroke(m, path, o);
+                msg = r.message + (r.ok ? " (" + Num(r.totalSeconds) + " seconds)" : std::string());
+                return r.ok;
+            });
+        d.highDetail = true;
+        t.push_back(std::move(d));
+    }
+    t.push_back(Row("sculpt_mask", "Sculpt mask", "Set the mask the sculpt brushes respect: clear it, invert it, or hold every corner facing a direction (within an angle).", N::Nothing,
+        {Pick(U::Choice, "action", "What", "clear: nothing held. invert: held becomes free and free held. facing: hold the corners that face the direction.", {"clear", "invert", "facing"}, 0),
+         Len("dir_x", "Facing X", "facing only: the direction.", -1, 1, 0),
+         Len("dir_y", "Facing Y", "facing only: the direction.", -1, 1, 1),
+         Len("dir_z", "Facing Z", "facing only: the direction.", -1, 1, 0),
+         Val(U::Degrees, "within", "Within", "facing only: how far from the direction a corner may face, in degrees.", 0, 180, 45)},
+        [](Mesh& m, const ModelOpCall& c, std::string& msg) {
+            int held = 0;
+            if (c.Int("action") == 0) held = SculptMaskClear(m);
+            else if (c.Int("action") == 1) held = SculptMaskInvert(m);
+            else {
+                const Vec3 d{c.F("dir_x"), c.F("dir_y"), c.F("dir_z")};
+                if (!(d.SqrMagnitude() > 1e-12f)) { msg = "The facing direction is (0, 0, 0)."; return false; }
+                held = SculptMaskByFacing(m, d, c.F("within"));
+            }
+            msg = std::to_string(held) + " corners are held by the mask.";
             return true;
         }));
-    t.push_back(Row("sculpt", "Sculpt", "One brush stroke at a point: grab (push along a direction), inflate (along each corner's own facing), smooth, flatten or pinch. Corners within the radius move, the ones in the middle most.", N::Nothing,
-        {Pick(U::Choice, "mode", "Brush", "grab: push along X/Y/Z dir. inflate: swell out (minus strength: shrink). smooth: even out bumps. flatten: press onto a plane. pinch: draw corners toward the middle.", {"grab", "inflate", "smooth", "flatten", "pinch"}, 1),
-         Len("centre_x", "Centre X", "Where the brush is, in the model's own units.", -100000, 100000, 0),
-         Len("centre_y", "Centre Y", "Where the brush is, in the model's own units.", -100000, 100000, 0.5),
-         Len("centre_z", "Centre Z", "Where the brush is, in the model's own units.", -100000, 100000, 0),
-         Len("radius", "Radius", "How far the brush reaches, in units.", 0.0001, 100000, 0.75, 0.3),
-         Val(U::Factor, "strength", "Strength", "grab and inflate: how far the middle moves, in units. smooth, flatten, pinch: how much of the way, 0 to 1.", -100, 100, 0.1),
-         Len("dir_x", "Grab X", "grab only: the push direction.", -1, 1, 0),
-         Len("dir_y", "Grab Y", "grab only: the push direction.", -1, 1, 1),
-         Len("dir_z", "Grab Z", "grab only: the push direction.", -1, 1, 0),
-         Pick(U::Choice, "mirror", "Mirror", "on: the same stroke on the other side of X = 0 too, so a symmetric model stays symmetric.", {"off", "on"}, 0)},
+    {
+        ModelOpDef d = Row("multires", "Detail levels", "Keep a low base and smooth levels above it with sculpted detail (multiresolution): add levels, show a level (sculpt at the top, change the big shape at the base, and the detail follows), apply the top as the model, delete the levels above the one shown, or turn it off.", N::Nothing,
+            {Pick(U::Choice, "action", "What", "add: add levels on top and show the top. show: show one level (0 = the base). apply: keep the top as the model and drop the levels. delete_higher: drop the levels above the one shown. off: drop the levels, keep the model as shown.", {"add", "show", "apply", "delete_higher", "off"}, 0),
+             Val(U::Count, "levels", "Levels to add", "add only: how many levels (each about four times the faces).", 1, 8, 1),
+             Val(U::Count, "level", "Level", "show only: the level to show (0 = the base).", 0, 12, 0)},
+            [](Mesh& m, const ModelOpCall& c, std::string& msg) {
+                MultiresReport r;
+                switch (c.Int("action")) {
+                    case 0: r = MultiresAddLevels(m, c.Int("levels")); break;
+                    case 1: r = MultiresShow(m, c.Int("level")); break;
+                    case 2: r = MultiresApply(m); break;
+                    case 3: r = MultiresDeleteHigher(m); break;
+                    default: r = MultiresOff(m); break;
+                }
+                msg = r.message + (r.ok && r.seconds > 0.05 ? " (" + Num(r.seconds) + " seconds)" : std::string());
+                return r.ok;
+            });
+        d.highDetail = true;
+        t.push_back(std::move(d));
+    }
+    t.push_back(Row("panel_line", "Panel line", "Press a groove into the surface where it crosses a flat plane (a panel line for hard-surface detail, such as a seam around a hull). Subdivide first so there are corners to hold it.", N::Nothing,
+        {Axis("The plane goes across this direction.", 1),
+         Len("position", "Where", "Where the plane sits along that direction, in the model's own units.", -100000, 100000, 0),
+         Len("depth", "Depth", "How deep the groove is, in units (minus raises a ridge).", -1000, 1000, 0.01, 0.01),
+         Len("width", "Width", "Half the width of the groove, in units.", 0.0001, 1000, 0.02, 0.02)},
         [](Mesh& m, const ModelOpCall& c, std::string& msg) {
-            const std::vector<Vec3> was = m.vertices;
-            m.SculptBrush(Vec3{c.F("centre_x"), c.F("centre_y"), c.F("centre_z")}, Vec3{c.F("dir_x"), c.F("dir_y"), c.F("dir_z")},
-                          c.F("radius"), c.F("strength"), c.Int("mode"), c.Int("mirror") == 1);
-            int moved = 0;
-            for (std::size_t i = 0; i < was.size(); ++i) if (!(was[i] == m.vertices[i])) ++moved;
-            msg = moved == 0 ? "No corner is within the brush radius, so nothing moved. Put the centre on the surface or make the radius bigger."
-                             : std::to_string(moved) + " corners moved.";
+            const int n = SculptPanelLine(m, c.Int("axis"), c.F("position"), c.F("depth"), c.F("width"));
+            if (n == 0) { msg = "No corner of the model is that close to the plane, so nothing moved. Move the plane onto the model, widen the groove, or subdivide first."; return true; }
+            msg = std::to_string(n) + " corners pressed in.";
             return true;
         }));
     t.push_back(Row("bisect", "Cut in two", "Cut the model with a flat plane across one direction and keep one side; the cut can be closed with a cap so the model stays solid.", N::Nothing,
@@ -560,11 +682,14 @@ std::vector<ModelOpDef> BuildTable() {
             if (m.triangles.empty()) { msg = "Nothing of the model is on that side of the plane."; return false; }
             return true;
         }));
-    t.push_back(Row("displace", "Bumpy surface", "Move every corner in or out along its facing by a smooth random pattern (noise), for rock, ground or worn shapes. The same seed gives the same bumps.", N::Nothing,
+    t.push_back(Row("displace", "Bumpy surface", "Move every corner in or out along its facing by a smooth random pattern (noise), for rock, ground or worn shapes. More layers add finer bumps; ridged gives sharp crests. The same seed gives the same bumps.", N::Nothing,
         {Len("amount", "How far", "The largest move in or out, in units.", 0, 1000, 0.05, 0.05),
          Val(U::Factor, "frequency", "How busy", "Bumps per unit: higher is finer.", 0.01, 1000, 2),
-         Val(U::Count, "seed", "Seed", "Another number gives other bumps.", 0, 1000000, 1)},
-        [](Mesh& m, const ModelOpCall& c, std::string&) { m.Displace(c.F("amount"), c.F("frequency"), c.Int("seed")); return true; }));
+         Val(U::Count, "seed", "Seed", "Another number gives other bumps.", 0, 1000000, 1),
+         Val(U::Count, "layers", "Layers", "How many layers of bumps (octaves), each twice as fine as the one before.", 1, 8, 1),
+         Val(U::Fraction, "roughness", "Roughness", "How strong each finer layer is compared with the one before.", 0, 1, 0.5),
+         Pick(U::Choice, "style", "Style", "smooth: soft bumps. ridged: sharp crests and creases (rock, cliffs).", {"smooth", "ridged"}, 0)},
+        [](Mesh& m, const ModelOpCall& c, std::string&) { m.Displace(c.F("amount"), c.F("frequency"), c.Int("seed"), c.Int("layers"), c.F("roughness"), c.Int("style") == 1); return true; }));
 
     // ---- Retopology and optimizing ----
     t.push_back(Row("simplify", "Fewer triangles", "Reduce the triangle count while keeping the shape as close as possible (edge collapse by the smallest surface error). Borders, picture wrap seams and hard edges are weighed so they move last.", N::Nothing,
@@ -793,8 +918,9 @@ ModelOpResult Refuse(const Mesh& m, std::string why) {
     return r;
 }
 bool Whole(double v) { return v == std::floor(v); }
-bool UsableResult(const Mesh& m) {
-    if (m.triangles.size() % 3 != 0 || Mesh::WouldExceedBudget(m.TriangleCount())) return false;
+// `limit`: the most triangles allowed (the game budget, or the high-detail one).
+bool UsableResult(const Mesh& m, long long limit = Mesh::kMaxDetailTriangles) {
+    if (m.triangles.size() % 3 != 0 || (long long)m.TriangleCount() > limit) return false;
     for (const Vec3& v : m.vertices) if (!Finite3(v)) return false;
     const std::size_t nv = m.vertices.size();
     for (int i : m.triangles) if ((std::size_t)i >= nv) return false;
@@ -912,7 +1038,11 @@ ModelOpResult RunModelOp(Mesh& m, const std::string& id, const ModelOpArgs& args
         copied = true;
         std::string said;
         const bool ok = d->run(m, call, said);
-        if (!ok || !UsableResult(m)) {
+        // A row may not grow a model past the game budget (the high-detail rows past their own); one that was already
+        // above it (a sculpt being simplified, smoothed or cut) may stay at its size.
+        const long long limit = d->highDetail ? (long long)Mesh::kMaxDetailTriangles
+                                              : std::max<long long>(Mesh::kMaxTriangles, before.TriangleCount());
+        if (!ok || !UsableResult(m, limit)) {
             m = std::move(before);
             if (ok) return Refuse(m, "The result was not a usable model (too many triangles, or numbers that broke), so nothing was changed.");
             return Refuse(m, !said.empty() ? said : std::string(d->name) + " could not be done on this model.");

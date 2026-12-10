@@ -101,15 +101,27 @@ PolyMesh QuadRemesh(const Mesh& src, const QuadRemeshOptions& opt, QuadRemeshRep
     if (base.TriangleCount() == 0) { rep.error = "The mesh has no usable triangles."; return done(PolyMesh{}); }
     const int target = std::clamp(opt.targetQuads, 8, 100000);
     const int wantTris = opt.allQuads ? std::max(4, target / 2) : std::max(4, target * 2);
-    Mesh work = base;
-    if (work.TriangleCount() > wantTris) {
-        optimize::SimplifyOptions so; so.targetTriangles = wantTris; so.lockBoundary = true;
-        optimize::SimplifyResult r = optimize::SimplifyMesh(work, so);
-        if (r.mesh.TriangleCount() > 0) { work.vertices = r.mesh.vertices; work.triangles = r.mesh.triangles; }
+    // Simplify, pair, and count the faces that will come out (all quads: 4 per paired quad and 3 per triangle left
+    // single); when that misses the target by more than 4%, simplify again from the source with the triangle goal
+    // scaled by the miss (at most three tries), so the count lands near what was asked.
+    Mesh work;
+    PolyMesh pm;
+    int left = 0, goal = wantTris;
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        work = base;
+        if (work.TriangleCount() > goal) {
+            optimize::SimplifyOptions so; so.targetTriangles = goal; so.lockBoundary = true;
+            optimize::SimplifyResult r = optimize::SimplifyMesh(work, so);
+            if (r.mesh.TriangleCount() > 0) { work.vertices = r.mesh.vertices; work.triangles = r.mesh.triangles; }
+        }
+        left = 0;
+        pm = TrisToQuads(work, 40.0f, 0.3f, &left);
+        const int quads = (int)pm.faces.size() - left;
+        const double expect = opt.allQuads ? 4.0 * quads + 3.0 * left : (double)pm.faces.size();
+        if (expect <= 0 || work.TriangleCount() < goal || std::fabs(expect - target) <= 0.04 * target) break;
+        goal = std::max(4, (int)std::lround((double)goal * (double)target / expect));
     }
     rep.simplifiedTriangles = work.TriangleCount();
-    int left = 0;
-    PolyMesh pm = TrisToQuads(work, 40.0f, 0.3f, &left);
     rep.leftoverTriangles = left; rep.pairedQuads = (int)pm.faces.size() - left;
     if (opt.allQuads) pm = CatmullClark(pm, 1);   // every face becomes quads; points are smoothed, the snap below restores the shape
     const int iters = std::clamp(opt.relaxIterations, 0, 50);

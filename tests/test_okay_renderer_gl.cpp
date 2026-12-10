@@ -3081,11 +3081,69 @@ void Round16Waters(OkayRenderer& r, const char* shots) {
     SceneRenderer::WaterSurfaces() = waterKeep;
 }
 
+// (e) A glowing object's light has the object's size and shape (a neon tube lights the floor along its length).
+void Round16Glow(OkayRenderer& r, const char* shots) {
+    SceneRenderer* fs = r.Scene3D();
+    if (!fs) return;
+    TEST_STEP("round 16: a glowing tube lights the floor along its whole length, from its middle, not as a pinpoint at its pivot");
+    R11Keep keep(fs);
+    fs->FollowSettingsNow();
+    MeasuringFrame(fs);
+    fs->Screen().ao = false;
+    ShadowsEnabled() = false;
+    const int W = 200, H = 120;
+    const Vec3 eye{0.0f, 3.0f, 3.5f};
+    const Mat4 vp = Mat4::Perspective(50.0f, (float)W / H, 0.05f, 50.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+    const float black[4] = {0, 0, 0, 1};
+    auto scene = [&](Scene& s, bool sized) {
+        s.renderSettings.skybox = false; s.renderSettings.tonemap = false;
+        GameObject* sun = s.CreateGameObject("Sun");
+        Light* sl = sun->AddComponent<Light>();
+        sl->intensity = 0.0005f; sl->ambient = 0.05f;
+        GameObject* fl = s.CreateGameObject("Floor");
+        auto* fm = fl->AddComponent<MeshRenderer>();
+        fm->mesh = Mesh::Cube(1.0f); fm->color = Color(0.8f, 0.8f, 0.8f, 1.0f);
+        fl->transform->localPosition = Vec3{0.0f, -0.05f, 0.0f}; fl->transform->localScale = Vec3{8.0f, 0.1f, 8.0f};
+        GameObject* tb = s.CreateGameObject("Neon");
+        auto* tm = tb->AddComponent<MeshRenderer>();
+        tm->mesh = Mesh::Cube(1.0f); tm->color = Color(0.2f, 0.9f, 1.0f, 1.0f); tm->emissive = Color(0.4f, 1.8f, 2.0f, 1.0f);
+        tm->glowLightRange = 2.5f; tm->castShadows = false;
+        tb->transform->localPosition = Vec3{0.0f, 0.4f, 0.0f}; tb->transform->localScale = Vec3{3.0f, 0.08f, 0.08f};
+        s.Start(); s.Update(0.0f); ApplySceneLight(s);
+        if (!sized)   // round 15's lamp: a pinpoint at the pivot
+            for (LightSample& l : SceneLights::List())
+                if (l.range == 2.5f) { l.sourceRadius = 0.0f; l.sourceHalfLength = 0.0f; }
+    };
+    double mid[2], end[2];
+    for (int sized = 0; sized < 2; ++sized) {
+        Scene s{"neon"};
+        scene(s, sized != 0);
+        // (ApplySceneLight runs once here; RenderScene draws with the list as it is.)
+        const std::vector<std::uint8_t> px = rhitest::Bytes(r.RenderScene(s, vp, eye, W, H, black), W, H);
+        mid[sized] = MeanAt(px, W, H, vp, Vec3{0.0f, 0.0f, 0.3f}, 3, 2);
+        end[sized] = MeanAt(px, W, H, vp, Vec3{1.4f, 0.0f, 0.3f}, 3, 2);
+    }
+    std::printf("  a 3 m glowing tube 0.4 m over the floor: the floor under its middle / near its end %.1f / %.1f as a tube,"
+                " %.1f / %.1f as a point\n", mid[1], end[1], mid[0], end[0]);
+    CHECK(end[1] > 0.6 * mid[1] && end[0] < 0.5 * mid[0]);
+    if (shots) {
+        const int PW = 640, PH = 400;
+        const Mat4 pvp = Mat4::Perspective(50.0f, (float)PW / PH, 0.05f, 50.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+        for (int sized = 0; sized < 2; ++sized) {
+            Scene s{"neon"};
+            scene(s, sized != 0);
+            std::vector<std::uint8_t> px = rhitest::Bytes(r.RenderScene(s, pvp, eye, PW, PH, black), PW, PH);
+            SaveRound13Shot(shots, sized ? "okr_r16_neon_after.png" : "okr_r16_neon_before.png", px, PW, PH);
+        }
+    }
+}
+
 void Round16(OkayRenderer& r, const char* shots) {
     Round16TerrainRays(r, shots);
     Round16Particles(r, shots);
     Round16Hair(r, shots);
     Round16Waters(r, shots);
+    Round16Glow(r, shots);
 }
 
 } // namespace

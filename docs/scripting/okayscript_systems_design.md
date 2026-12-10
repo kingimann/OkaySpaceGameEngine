@@ -11359,7 +11359,11 @@ Rows T-30, T-34 and T-17 (section T/C).
 
 ### 151.5 Results (both batches, 150 and 151)
 
-Filled in below when the full runs are done.
+Run 2026-12-10 on the batch's last commit: run / panic / bad / warn programs 383 / 82 / 840 / 9 on linux-x64, 380 / 78
+/ 840 / 9 in the ARM64 simulator, 384 / 78 / 840 / 9 on the windows-x64 stand-ins, all passed; `run_both.sh` 402
+passed; the language server's 139 checks; `run_fmt.sh` (441 files); the wiki's 490 examples; the benchmark check (no
+count above its baseline: every one +0.00% or lower). Not run: the engine's CMake build and the VM's own unit tests
+(`okayscript/tests`, built by CMake), real Windows and real ARM64 hardware.
 
 ### 151.6 Written from, and IP
 

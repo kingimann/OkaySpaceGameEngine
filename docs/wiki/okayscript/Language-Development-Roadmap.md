@@ -46,7 +46,7 @@ from the function type it goes to; the VM side of `AlignOf`, generics and `const
 - [Expressiveness rounds](#expressiveness-rounds)
 - [The stages](#the-stages)
 - [What the language still lacks (design note 23.2)](#what-the-language-still-lacks-design-note-232)
-- [What merged most recently (2026-12-05 and 06)](#what-merged-most-recently-2026-12-05-and-06)
+- [What merged most recently (2026-12-05 to 10)](#what-merged-most-recently-2026-12-05-to-10)
 - [Coming next (not merged)](#coming-next-not-merged)
 - [Tools](#tools)
 - [Planned and not started](#planned-and-not-started)
@@ -220,7 +220,7 @@ The plan has 16 stages (0 to 15), each with an exit test that must pass before i
 | 11 | Optimizer | **Done for the speed target** | 2026-12-02/03 (sections 25, 26, 32, 39, 45) | (round F1, #1575: conditional moves and loop versioning for bounds checks; round I1, #1579: devirtualization, inlining, calls run while compiling) specialization for function values, struct results in registers, AArch64 division by a constant and addressing modes; the IR stays non-SSA (decided, see below) |
 | 12 | Debug and tools | **Mostly done** (2026-12-06) | language server 2026-12-03 (section 31); unwind tables (44); `migrate` 2026-12-05; `fmt`, rename and formatting in the language server, DWARF types and variables (linux-x64), `profile` (Linux x86-64) 2026-12-05, `test` and `doc` 2026-12-08 (design note 114), register locations as location lists 2026-12-06; DWARF variables for linux-arm64, a PDB (lines, functions, variables, types) beside every windows-x64 .exe and `okayscript debug` (gdb with OkayScript printers on Linux; WinDbg or Visual Studio on Windows) 2026-12-06 (design note "Stage 12 tools") | Windows debugging not yet tried in the WinDbg or Visual Studio windows (checked by our reader, LLDB and, on CI, the console debugger cdb: a breakpoint by line, variables, the stack); arm64 DWARF not tried in a debugger on ARM64; a variable that moves between a register and memory is shown only while in its register (one range per variable); a debugger of our own; `profile` of other threads and other machines |
 | 13 | ARM64 | **Done in our simulator; partly on real ARM64** | 2026-12-02/03 (sections 18, 20, 37) | the exit test asks for the whole test set on an ARM64 runner: 36 programs and 11 interop programs run there today |
-| 14 | Async and networking | **In part** | async 2026-12-05: the executor, `async`/`await` and timers (and in game scripts, tasks once a frame in game time); networking 2026-12-06: `okay.net` (TCP, UDP, IPv4/IPv6 addresses, DNS of our own on Linux, `GetAddrInfoW` on Windows, `net.Poller` over epoll / `WSAPoll`), linux-x64, linux-arm64, windows-x64 in our simulator and stand-ins over loopback; async I/O 2026-12-06: `ReadAsync`/`WriteAsync`/`AcceptAsync`/`ConnectAsync` on a reactor thread over `net.Poller`, `async.ReadFile`/`WriteFile`/`AppendFile` and `async.Offload` on a blocking pool, `okay.process` (start a program without waiting, pipes, `WaitTimeout`, `Kill`, `WaitAsync`), tests run/async_net, async_files, async_process, thread_async_echo on all three targets | an IOCP / io_uring backend (Windows sockets use `WSAPoll`, files a thread pool), async socket time limits and cancelling; `okay.net` not yet run on real Windows or real ARM64; no TLS; **Planned** (branch `claude/okayscript-http`, not merged): `okay.http`, HTTP/1.1 client and server (design note 124) |
+| 14 | Async and networking | **In part** | async 2026-12-05: the executor, `async`/`await` and timers (and in game scripts, tasks once a frame in game time); networking 2026-12-06: `okay.net` (TCP, UDP, IPv4/IPv6 addresses, DNS of our own on Linux, `GetAddrInfoW` on Windows, `net.Poller` over epoll / `WSAPoll`), linux-x64, linux-arm64, windows-x64 in our simulator and stand-ins over loopback; async I/O 2026-12-06: `ReadAsync`/`WriteAsync`/`AcceptAsync`/`ConnectAsync` on a reactor thread over `net.Poller`, `async.ReadFile`/`WriteFile`/`AppendFile` and `async.Offload` on a blocking pool, `okay.process` (start a program without waiting, pipes, `WaitTimeout`, `Kill`, `WaitAsync`), tests run/async_net, async_files, async_process, thread_async_echo on all three targets | an IOCP / io_uring backend (Windows sockets use `WSAPoll`, files a thread pool), async socket time limits and cancelling; `okay.net` not yet run on real Windows or real ARM64; no TLS; `okay.http`, an HTTP/1.1 client and server (merged #1717, design note 124; no https) |
 | 15 | Self-hosting; engine scripts native | **Started** (step 1 of 5) | lexer 2026-12-03 (section 27) | the parser, checker, lowering and back end in OkayScript; `GameScripts.dll` for engine scripts |
 
 "Done in our simulator / stand-ins" is explained on [Platform Compatibility](Platform-Compatibility).
@@ -290,12 +290,21 @@ print(a[199999])
 199999
 ```
 
-## What merged most recently (2026-12-05 and 06)
+## What merged most recently (2026-12-05 to 10)
 
 Everything in this list is on main and **Implemented** unless the line says otherwise. Newest first.
 
 | PR | What | Where to read |
 |---|---|---|
+| #1725 | Types: type aliases in game scripts, `AlignOf<T>()`, text constants, `math.Sqrt`/`Floor` while compiling, generic functions as values (`Twice<long>`), type arguments worked out from where the result goes | [Data Types](Data-Types-and-Variables), [Functions and Control Flow](Functions-and-Control-Flow#generic-functions), [Language Reference](Language-Reference) |
+| #1723 | Game scripts: read-only parameters and `foreach` names, `Find` gives a `T?`, `switch` never falls through (engine scripts too), bit assignments, named loops | [Scripts and Programs](Scripts-and-Programs), [Functions and Control Flow](Functions-and-Control-Flow) |
+| #1721 | Game scripts and programs agree on lists and maps (`[1, 2]`, `{k: v}`, `Add`, `RemoveLast`, `Contains`, `Count`, `Find`), `P { x = 1 }`, `with`, struct copies, typed list items | [Arrays and Collections](Arrays-and-Collections), [Structures and Objects](Structures-and-Objects) |
+| #1717 | `okay.http`: HTTP/1.1 client and server on `okay.net`; no https | [Standard Library Reference](Standard-Library-Reference) |
+| #1714 | `const` bool, char and default values, `when`, `--freestanding` | [Language Reference](Language-Reference) |
+| #1686 | Faster and smaller builds: an inlining budget, unreachable functions left out, `-O` | [Compiler Commands and Options](Compiler-Commands-and-Options) |
+| #1612 | `await` on sockets, files and child programs | [Multithreading and Async](Multithreading-and-Async) |
+| #1604 | `okayscript debug`; PDB debug information for windows-x64 | [Compiler Commands and Options](Compiler-Commands-and-Options) |
+| #1592 | The `public` step of `okayscript migrate` | [Compiler Commands and Options](Compiler-Commands-and-Options#okayscript-migrate) |
 | #1575 | Speed round F1: small `if`s become conditional moves (`cmov` on x86-64, `csel` on ARM64); bounds checks taken out of counted loops (one test before the loop, the same panic if it fails); wide constants made once per loop; geometric mean about even with `g++ -O2` | [Faster Than C++](Faster-Than-Cpp), [Performance and Benchmarks](Performance-and-Benchmarks) |
 | #1584 | `okay.net`: TCP, UDP, IPv4/IPv6 addresses, name lookup (our own DNS on Linux), `net.Poller`; programs only; real Windows unverified | [Standard Library Reference](Standard-Library-Reference#okaynet) |
 | #1582 | Game scripts: `async` tasks run once a frame in game time; the hopper example scene | [Multithreading and Async](Multithreading-and-Async#tasks-in-engine-scripts) |
@@ -314,14 +323,13 @@ page shows them as working code. Each moves into the tables above when it merges
 
 | Branch | What it adds |
 |---|---|
-| `claude2/okayscript-async-io` | `await` on sockets, files and child programs (an executor that waits on the poller) |
-| `claude2/okayscript-debug` | `okayscript debug`; PDB (CodeView) debug information for windows-x64 programs |
-| `claude2/okayscript-stdlib-gaps` | buffered `okay.io`, seek and reads at an offset, environment changes, a working folder for a started program; `Once`, `WaitGroup`, `Condition`, `RwLock`, timed waits, `thread.Pool` |
-| `claude2/okayscript-vectorize-2` | a loop vectorizer and `--cpu` levels |
-| `claude2/okayscript-pgo-lto` | profile-guided builds, whole-program removal of unused code, code alignment |
-| `claude/handover-syntax-w3` | the `public` step of `okayscript migrate` |
-| `claude/okayscript-compile-speed` | faster and smaller builds: a total budget for inlining, the functions `main` cannot reach left out before optimizing (a one-line `--release` build 0.94 s -> 0.09 s), `-O` (full optimizer, overflow checks kept), `OKAYCODEGEN_TIME`; design note 115 |
-| `claude/okayscript-http` | `okay.http`: an HTTP/1.1 client (`Get`, `Post`, `Send`) and server (`Serve`, `ServeConnection`) on `okay.net`, and `Connection` for both sides by hand (Content-Length, chunked and to-the-end bodies, 1xx and `100 Continue`, persistent connections, the malformed messages request smuggling uses refused, limits); `time.DateTime.HttpDate`; no https (no TLS); design note 124 |
+| `claude/okayscript-stdlib` (PR #1724) | **Planned.** okay.math: `Expm1`, `Log1p`, hyperbolic functions, `Cbrt`, `Ldexp`, `Frexp`, `NextAfter`, `Fma`, `Erf`, `Erfc`, `Gamma`, `LogGamma`, a faster `Asin`/`Acos`; `os.SetCurrentDir`; `okay.os.cmdline`; `okay.csv`, `okay.ini`, `okay.toml`; `okay.log` with rotation; set algebra; hex and percent encoding; `import okay.math`/`text`/`random`/`time`/`json`/`log` in game scripts; design notes 170–181 |
+| `claude/okayscript-types-2` (in progress) | **Planned.** Generics, enums with data, `const assert`, interfaces in game scripts; `E.Count`, `Cases()`; `os`/`arch` as values and `-D` flags |
+| `claude/okayscript-library-more` (in progress) | **Planned.** The rest of the library in game scripts (parsing, `json.Read<T>`, csv/ini/toml, files); string padding, more collections; a TOML writer and an XML reader |
+| `claude/okayscript-lang-10` (in progress) | **Planned.** One type checker shared by game scripts and programs (first steps), and more script/program differences closed |
+| `claude2/okayscript-stdlib-gaps` | buffered `okay.io`, seek and reads at an offset, environment changes, a working folder for a started program; `Once`, `WaitGroup`, `Condition`, `RwLock`, timed waits, `thread.Pool` (no PR) |
+| `claude2/okayscript-vectorize-2` | a loop vectorizer and `--cpu` levels (no PR) |
+| `claude2/okayscript-pgo-lto` | profile-guided builds, whole-program removal of unused code, code alignment (no PR) |
 
 ## Tools
 

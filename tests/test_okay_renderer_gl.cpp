@@ -925,6 +925,23 @@ void R13Sun(Scene& s, float elevation, float yaw, float intensity) {
     if (sun->transform->Forward().y > 0.0f) sun->transform->localRotation = Quat::Euler(-elevation, yaw, 0.0f);
 }
 
+// Rounds 15 and 16's water steps: the Water surfaces drawn for the step, the setting put back at its end.
+struct WaterOnForStep {
+    bool keep = SceneRenderer::WaterSurfaces();
+    WaterOnForStep() { SceneRenderer::WaterSurfaces() = true; }
+    ~WaterOnForStep() { SceneRenderer::WaterSurfaces() = keep; }
+    WaterOnForStep(const WaterOnForStep&) = delete; WaterOnForStep& operator=(const WaterOnForStep&) = delete;
+};
+
+// A lit box (a floor, a wall, a tube) of colour `c` at `at`, scaled by `scl`.
+MeshRenderer* LitBox(Scene& s, const char* name, const Color& c, const Vec3& at, const Vec3& scl) {
+    GameObject* g = s.CreateGameObject(name);
+    auto* m = g->AddComponent<MeshRenderer>();
+    m->mesh = Mesh::Cube(1.0f); m->color = c;
+    g->transform->localPosition = at; g->transform->localScale = scl;
+    return m;
+}
+
 // Round 13's bounce scene (round 14's and 15's bounced-light parts): a white floor, a wall of colour `wall` along z at
 // x = 0 lit from +x by a low sun.
 void R13BounceScene(Scene& s, const Color& wall) {
@@ -933,14 +950,8 @@ void R13BounceScene(Scene& s, const Color& wall) {
     Light* sl = sun->AddComponent<Light>();
     sl->intensity = 1.0f; sl->ambient = 0.1f;
     sun->transform->LookAt(Vec3{-1.0f, -0.35f, 0.0f});
-    GameObject* fl = s.CreateGameObject("Floor");
-    auto* fm = fl->AddComponent<MeshRenderer>();
-    fm->mesh = Mesh::Cube(1.0f); fm->color = Color(0.9f, 0.9f, 0.9f, 1.0f);
-    fl->transform->localPosition = Vec3{2.0f, -0.05f, 0.0f}; fl->transform->localScale = Vec3{6.0f, 0.1f, 6.0f};
-    GameObject* wl = s.CreateGameObject("Wall");
-    auto* wm = wl->AddComponent<MeshRenderer>();
-    wm->mesh = Mesh::Cube(1.0f); wm->color = wall;
-    wl->transform->localPosition = Vec3{-0.1f, 1.0f, 0.0f}; wl->transform->localScale = Vec3{0.2f, 2.0f, 4.0f};
+    LitBox(s, "Floor", Color(0.9f, 0.9f, 0.9f, 1.0f), Vec3{2.0f, -0.05f, 0.0f}, Vec3{6.0f, 0.1f, 6.0f});
+    LitBox(s, "Wall", wall, Vec3{-0.1f, 1.0f, 0.0f}, Vec3{0.2f, 2.0f, 4.0f});
     s.Start(); s.Update(0.0f); ApplySceneLight(s);
 }
 
@@ -2319,8 +2330,7 @@ void Round15WaterSplit(OkayRenderer& r, const char* shots) {
     fs->Screen().ao = false; fs->Screen().softParticles = false; fs->Screen().particleLighting = false;
     fs->Screen().blendedTransparency = true;
     ShadowsEnabled() = false;
-    const bool waterKeep = SceneRenderer::WaterSurfaces();
-    SceneRenderer::WaterSurfaces() = true;
+    const WaterOnForStep waterOn;
     const int W = 200, H = 120;
     const Vec3 eye{0.0f, 3.0f, 5.0f};
     const Mat4 vp = Mat4::Perspective(50.0f, (float)W / H, 0.1f, 60.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
@@ -2379,7 +2389,6 @@ void Round15WaterSplit(OkayRenderer& r, const char* shots) {
         picture(true, "okr_r15_water_after.png");
     }
     r.SetDrawParticles(false);
-    SceneRenderer::WaterSurfaces() = waterKeep;
 }
 
 // (b) Soft particles everywhere (near the camera, against the water's surface), the sun's shadow softer on a puff,
@@ -2393,8 +2402,7 @@ void Round15Particles(OkayRenderer& r, const char* shots) {
     MeasuringFrame(fs);
     fs->Screen().ao = false; fs->Screen().particleLighting = false; fs->Screen().softParticles = true;
     ShadowsEnabled() = false;
-    const bool waterKeep = SceneRenderer::WaterSurfaces();
-    SceneRenderer::WaterSurfaces() = true;
+    const WaterOnForStep waterOn;
     r.SetDrawParticles(true);
     const float black[4] = {0, 0, 0, 1};
     // 1. A small white puff straight ahead at `d` metres, Soft Edge 0.3 m: it keeps clamp((d - 0.1) / 0.3, 0, 1).
@@ -2521,7 +2529,6 @@ void Round15Particles(OkayRenderer& r, const char* shots) {
         picture(true, "okr_r15_smoke_lake_after.png");
     }
     r.SetDrawParticles(false);
-    SceneRenderer::WaterSurfaces() = waterKeep;
 }
 
 // (c) Hair: a picture's strands (their fading ends kept, their brightness in the highlights) and light inside the hair.
@@ -3052,8 +3059,7 @@ void Round16Waters(OkayRenderer& r, const char* shots) {
     MeasuringFrame(fs);
     fs->Screen().ao = false;
     ShadowsEnabled() = false;
-    const bool waterKeep = SceneRenderer::WaterSurfaces();
-    SceneRenderer::WaterSurfaces() = true;
+    const WaterOnForStep waterOn;
     const int W = 200, H = 120;
     const Vec3 eye{0.5f, 6.0f, 6.0f};   // (nearer the right water: round 15's one level would be its)
     const Mat4 vp = Mat4::Perspective(50.0f, (float)W / H, 0.1f, 60.0f) * Mat4::LookAt(eye, Vec3{0, 0.5f, 0}, Vec3{0, 1, 0});
@@ -3102,7 +3108,6 @@ void Round16Waters(OkayRenderer& r, const char* shots) {
             PictureShot(r, s, pvp, eye, PW, PH, black, 2, shots, split ? "okr_r16_ponds_after.png" : "okr_r16_ponds_before.png");
         }
     }
-    SceneRenderer::WaterSurfaces() = waterKeep;
 }
 
 // (e) A glowing object's light has the object's size and shape (a neon tube lights the floor along its length).
@@ -3124,15 +3129,9 @@ void Round16Glow(OkayRenderer& r, const char* shots) {
         GameObject* sun = s.CreateGameObject("Sun");
         Light* sl = sun->AddComponent<Light>();
         sl->intensity = 0.0005f; sl->ambient = 0.05f;
-        GameObject* fl = s.CreateGameObject("Floor");
-        auto* fm = fl->AddComponent<MeshRenderer>();
-        fm->mesh = Mesh::Cube(1.0f); fm->color = Color(0.8f, 0.8f, 0.8f, 1.0f);
-        fl->transform->localPosition = Vec3{0.0f, -0.05f, 0.0f}; fl->transform->localScale = Vec3{8.0f, 0.1f, 8.0f};
-        GameObject* tb = s.CreateGameObject("Neon");
-        auto* tm = tb->AddComponent<MeshRenderer>();
-        tm->mesh = Mesh::Cube(1.0f); tm->color = Color(0.2f, 0.9f, 1.0f, 1.0f); tm->emissive = Color(0.4f, 1.8f, 2.0f, 1.0f);
-        tm->glowLightRange = 2.5f; tm->castShadows = false;
-        tb->transform->localPosition = Vec3{0.0f, 0.4f, 0.0f}; tb->transform->localScale = Vec3{3.0f, 0.08f, 0.08f};
+        LitBox(s, "Floor", Color(0.8f, 0.8f, 0.8f, 1.0f), Vec3{0.0f, -0.05f, 0.0f}, Vec3{8.0f, 0.1f, 8.0f});
+        MeshRenderer* tm = LitBox(s, "Neon", Color(0.2f, 0.9f, 1.0f, 1.0f), Vec3{0.0f, 0.4f, 0.0f}, Vec3{3.0f, 0.08f, 0.08f});
+        tm->emissive = Color(0.4f, 1.8f, 2.0f, 1.0f); tm->glowLightRange = 2.5f; tm->castShadows = false;
         s.Start(); s.Update(0.0f); ApplySceneLight(s);
         if (!sized)   // round 15's lamp: a pinpoint at the pivot
             for (LightSample& l : SceneLights::List())

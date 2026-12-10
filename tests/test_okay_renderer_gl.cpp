@@ -792,6 +792,25 @@ double MeanAt(const std::vector<std::uint8_t>& px, int W, int H, const Mat4& vp,
     return n ? sum / n : 0.0;
 }
 
+// Round 11's lights (round 14's receiver part shares them): the sun straight down (`lamp` 0), or a spot (1) or point
+// light (2) at `at` looking straight down, with the sun kept only as a dim ambient. `lampI`: the spot's and the point's
+// intensity.
+void ShadowTestLights(Scene& s, int lamp, float sunI, const float lampI[2], float spotAngle, const Vec3& at) {
+    GameObject* sun = s.CreateGameObject("Sun");
+    Light* sl = sun->AddComponent<Light>();
+    sl->intensity = lamp == 0 ? sunI : 0.0005f; sl->ambient = 0.15f; sl->castShadows = lamp == 0;
+    sun->transform->localRotation = Quat::Euler(90.0f, 0, 0);   // straight down
+    if (sun->transform->Forward().y > 0.0f) sun->transform->localRotation = Quat::Euler(-90.0f, 0, 0);
+    if (lamp != 0) {
+        GameObject* lg = s.CreateGameObject("Lamp");
+        Light* l = lg->AddComponent<Light>();
+        l->type = lamp == 1 ? Light::Type::Spot : Light::Type::Point;
+        l->spotAngle = spotAngle; l->range = 12.0f; l->intensity = lampI[lamp == 1 ? 0 : 1];
+        lg->transform->localPosition = at;
+        lg->transform->LookAt(Vec3{at.x, 0, at.z + 0.001f});
+    }
+}
+
 // The settings a round 11 or later step changes, put back when the step ends.
 struct R11Keep {
     SceneRenderer* fs; SceneRenderer::ScreenSettings p; bool rt, gi, sh;
@@ -1585,19 +1604,8 @@ void Round14SeeThroughReceiver(OkayRenderer& r, const char* shots) {
             am->mesh = Mesh::Plane(2.0f); am->color = over == 1 ? Color(1.0f, 0.0f, 0.0f, 0.5f) : Color(1.0f, 1.0f, 1.0f, 1.0f);
             a->transform->localPosition = Vec3{-1.0f, 2.5f, 0};
         }
-        GameObject* sun = s.CreateGameObject("Sun");
-        Light* sl = sun->AddComponent<Light>();
-        sl->intensity = lamp == 0 ? 0.5f : 0.0005f; sl->ambient = 0.15f; sl->castShadows = lamp == 0;
-        sun->transform->localRotation = Quat::Euler(90.0f, 0, 0);
-        if (sun->transform->Forward().y > 0.0f) sun->transform->localRotation = Quat::Euler(-90.0f, 0, 0);
-        if (lamp != 0) {
-            GameObject* lg = s.CreateGameObject("Lamp");
-            Light* l = lg->AddComponent<Light>();
-            l->type = lamp == 1 ? Light::Type::Spot : Light::Type::Point;
-            l->spotAngle = 100.0f; l->range = 12.0f; l->intensity = 0.9f;   // (B stays under white: the shares are linear)
-            lg->transform->localPosition = Vec3{-1.0f, 4.0f, 0};
-            lg->transform->LookAt(Vec3{-1.0f, 0, 0.001f});
-        }
+        const float lampI[2] = {0.9f, 0.9f};   // (B stays under white: the shares are linear)
+        ShadowTestLights(s, lamp, 0.5f, lampI, 100.0f, Vec3{-1.0f, 4.0f, 0});
         s.Start(); s.Update(0.0f); ApplySceneLight(s);
         const float black[4] = {0, 0, 0, 1};
         std::vector<std::uint8_t> px = rhitest::Bytes(r.RenderScene(s, vp, eye, W, H, black), W, H);
@@ -9913,20 +9921,10 @@ int main() {
     // The lights of round 11's scene: the sun straight down (`lamp` 0), or a spot (1) or point light (2) 4 m up with the
     // sun kept only as a dim ambient.
     auto r11Lights = [](Scene& s, int lamp) {
-        GameObject* sun = s.CreateGameObject("Sun");
-        Light* sl = sun->AddComponent<Light>();
-        sl->intensity = lamp == 0 ? 0.55f : 0.0005f; sl->ambient = 0.15f; sl->castShadows = lamp == 0;
-        sun->transform->localRotation = Quat::Euler(90.0f, 0, 0);   // straight down
-        if (sun->transform->Forward().y > 0.0f) sun->transform->localRotation = Quat::Euler(-90.0f, 0, 0);
-        if (lamp != 0) {
-            GameObject* lg = s.CreateGameObject("Lamp");
-            Light* l = lg->AddComponent<Light>();
-            l->type = lamp == 1 ? Light::Type::Spot : Light::Type::Point;
-            l->spotAngle = 80.0f; l->range = 12.0f; l->intensity = lamp == 1 ? 1.5f : 1.2f;   // (the open floor stays under white)
-            lg->transform->localPosition = Vec3{0, 4.0f, 0};
-            lg->transform->LookAt(Vec3{0, 0, 0.001f});
-        }
+        const float lampI[2] = {1.5f, 1.2f};   // (the open floor stays under white)
+        ShadowTestLights(s, lamp, 0.55f, lampI, 80.0f, Vec3{0, 4.0f, 0});
     };
+
     // Draws round 11's view of `s` on black; `stOut` (if set) gets the frame's stats.
     auto r11Shot = [&](Scene& s, SceneRenderer::Stats* stOut) {
         const float black[4] = {0, 0, 0, 1};

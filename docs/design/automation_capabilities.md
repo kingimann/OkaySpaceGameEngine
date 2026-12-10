@@ -87,14 +87,48 @@ what exists (Tested / Implemented / Incomplete) and what is missing, then builds
 | V-5 | Before and after comparison | | Missing | |
 | V-6 | Runtime behaviour: play for N frames, read state and log | `play.*`, `log.read` | Implemented | |
 
-## M. Modeling (part 1) and MV. Modeling intelligence (part 2)
+## M. Modeling (part 1)
 
-To be filled by the Modeling lane's audit (vertex / edge / face editing, extrude, bevel, subdivide, inset, loop cut,
-booleans, sculpt and smooth, procedural and parametric shapes, symmetry, merge and separate, retopology and
-optimizing, UV unwrap and pack, materials and textures, baking normal / displacement / AO, LODs, collision meshes,
-skeletons, rigging and skin weights, modifiers; inspect from several sides, topology and sizes, holes, overlapping faces,
-bad normals, non-manifold edges, UV stretch, polygon budgets, comparison with reference pictures, repair, refining
-without starting over).
+Audit of 2026-12-10 (Modeling lane). The engine side is `okay::modeling` (`engine/*/Modeling/`) on the one mesh type
+`okay::Mesh` (`Render/Mesh.hpp`) and its polygon form `PolyMesh`; the commands are `model.*` in
+`editor/AutomationModeling.cpp`. Every operation of `model.apply` is a row of the one table `ModelOps()`
+(`Modeling/ModelOps.hpp`), which the Modeling window reads too, so a row added there reaches every caller.
+"Engine only" means the engine function exists and has a unit test, but no command reaches it.
+
+| ID | Capability | Command(s) | Status | Test |
+|---|---|---|---|---|
+| M-1 | Vertex editing: move, merge, smooth picked corners | `model.apply` op `move_corners`, `merge_corners`; `bevel_corners` | Missing (audit: engine only, `Mesh::MoveVertices`, `PolyOps::MergeVerts`) | |
+| M-2 | Edge editing: split, collapse, bevel, loop cut | `model.apply` ops `bevel_edges`, `loop_cut`; `split_edges`, `collapse_edges` | Incomplete (audit: bevel and loop cut only) | `model_commands`, `model_ops` |
+| M-3 | Face editing: push out (extrude), inset, poke, delete, flip, hole | `model.apply` ops `push_out`, `inset`, `make_hole`, `delete_faces`, `flip`; `poke` | Incomplete (audit: no poke) | `model_commands`, `automation` |
+| M-4 | Subdivide (flat and smooth, Catmull-Clark) | ops `subdivide`, `subdiv_smooth`; `subdivide_surface` | Incomplete (audit: no Catmull-Clark row; engine only `PolyOps::CatmullClark`) | `model_ops` |
+| M-5 | Booleans (join, cut, overlap) | op `boolean` (voxel rebuild, `Mesh::Boolean`) | Implemented (audit: no command test of volume or closedness; exact booleans that keep UVs are Missing) | `modeling` (engine) |
+| M-6 | Sculpt and smooth | op `smooth`; `sculpt` | Incomplete (audit: whole-model smooth only; engine only `Mesh::SculptBrush`) | `sculpt_paint` (engine) |
+| M-7 | Procedural and parametric shapes | `model.shape`, `model.template.*` (guided templates: furniture, container, door, window, stairs, fence, tree, rock, streetlamp, car, building ...) | Tested (sizes and seeds); recipes not checked against real-world sizes | `model_commands`, `automation` |
+| M-8 | Symmetry and mirroring | op `mirror` (`Mesh::Mirror` with weld) | Implemented | `model_ops` |
+| M-9 | Merge and separate | op `weld`; `model.separate` | Incomplete (audit: no separate command; engine only `Mesh::SeparateFaces`, `LooseParts`) | |
+| M-10 | Retopology and mesh optimizing | `simplify`, `quad_remesh`, `voxel_remesh` | Missing (audit: engine only `optimize::SimplifyMesh`, `QuadRemesh`, `Mesh::Remesh`) | |
+| M-11 | UV unwrap and pack, with a stretch measure | ops `unwrap`, `project_wrap`; `pack_uvs`; stretch in `model.check` | Incomplete (audit: unwrap only; engine only `PackUVIslands`, `UVAngleDistortion`) | `uv` (engine) |
+| M-12 | Materials and textures | op `assign_slot`, `face_colour`; `model.material` | Incomplete (audit: slots and colours only; textures through `component.set`) | |
+| M-13 | Baking: normal, displacement and AO | `model.bake` | Missing | |
+| M-14 | Automatic LODs | `model.lod` | Missing (audit: engine only `LODGroup::Generate`, `GenerateLodChain`) | `optimize_simplify` (engine) |
+| M-15 | Collision meshes | `model.collision` | Incomplete (audit: `model.shape` and `model.apply` refit a box collider; convex hull and simplified mesh colliders engine only) | `automation` (box refit) |
+| M-16 | Skeletons, rigging and skin weights | `model.rig` | Missing (audit: engine only for the guided human, `BuildRiggedHuman`, `SkinVertices`) | `guided_animation` (engine) |
+| M-17 | Reusable modifiers and procedural steps | `model.apply` `steps` (a list of operations, one undo); the Modifiers component | Incomplete (audit: steps are reusable as JSON; the modifier stack has no command) | `model_commands` |
+
+## MV. Modeling intelligence (part 2)
+
+| ID | Capability | Command(s) | Status | Test |
+|---|---|---|---|---|
+| MV-1 | Inspect from several sides | `model.views` | Missing (audit: only `viewport.screenshot` of the whole scene) | |
+| MV-2 | Topology, sizes, vertex, edge and face counts | `model.info`, `model.faces`, `model.pick` | Tested | `model_commands`, `automation` |
+| MV-3 | Holes (open edges) and non-manifold edges | `model.check` rows `open_edges`, `shared_edges` | Tested | `mesh_describe`, `model_commands` |
+| MV-4 | Overlapping faces | `model.check` row `overlapping_faces` | Missing | |
+| MV-5 | Bad normals (inside-out parts, neighbours wound against each other) | `model.check` rows `inside_out`; `flipped_neighbours` | Incomplete (audit: inside-out closed parts only) | `mesh_describe` |
+| MV-6 | Distorted UVs and texture problems | `model.check` row `uv_stretch` | Missing (audit: engine only `UVAngleDistortion`) | |
+| MV-7 | Polygon counts against budgets | `model.check` row `triangle_budget` (`limits.maxTriangles`) | Tested | `mesh_describe`, `model_commands` |
+| MV-8 | Compare with reference pictures through measurable constraints | `model.compare` | Missing | |
+| MV-9 | Repair what can be repaired | op `repair`; `model.repair` with a before and after report | Incomplete (audit: weld, orient, fill holes as one op, no report of what is left) | `modeling` (engine) |
+| MV-10 | Refine step by step without rebuilding | `model.apply` on the existing model, `model.template.set` keeps hand edits | Tested | `model_commands`, `automation` |
 
 ## S. Scripting (part 3)
 

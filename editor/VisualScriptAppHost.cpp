@@ -65,6 +65,8 @@ vsapp::VisualScriptApp& App() {
             return nullptr;
         };
         cfg.stopPlay = [] { if (g_ed) { g_ed->Stop(); ConsoleLog("Stop"); } };
+        // "Build it for me" > Play: the app has attached and saved the graph on the selected object; the game starts
+        cfg.startPlay = [] { if (g_ed) { g_ed->Play(); ConsoleLog("Play"); } };
         cfg.editor = []() { return g_ed; };   // the scene: object lists, Attach to Selected Object, Add Component, ...
         // a custom node's Edit node and Make a custom version: the script opens in the Script Editor at the node's definition
         cfg.openScript = [](const std::string& path, int line) { ScriptEditorOpenFile(path, line); };

@@ -217,8 +217,8 @@ int main() {
         for (int id : made) CHECK(g.find(id) && g.find(id)->y > 40);
         CHECK(!Overlaps(g));
         VsEditGraph e;                                              // an empty graph: the starting corner
-        const auto made2 = VsInsertRecipe(e, VsRecipes()[0].graph);
-        CHECK((int)made2.size() == VsGraphNodeCount(VsRecipes()[0].graph));
+        const auto made2 = VsPlaceRecipe(e, VsRecipes()[0]);   // Move with arrow keys: its rule built there, every block of it
+        CHECK((int)made2.size() == VsGraphNodeCount(VsRecipes()[0].graph) && e.nodes.size() == made2.size());
     }
     // Undo: each operation above is one change to the graph text, so one snapshot brings the old graph back exactly
     // (the canvas keeps whole-graph snapshots and commits one when the gesture ends), and the new graph saves
@@ -243,7 +243,7 @@ int main() {
         CHECK(roundTrips(g) && g.toText() == rejoined);
         CHECK(g.add("Print", 0, 0) == 5 && g.toText().find("ids ") == std::string::npos);   // 5 is the highest again: no record
         VsEditGraph e;
-        VsInsertRecipe(e, VsRecipes()[2].graph);
+        CHECK(!VsPlaceRecipe(e, VsRecipes()[2]).empty());   // Collect coins and score: its rule built there (design note 11.6)
         CHECK(roundTrips(e));
         VsEditGraph back; back.fromText(VsEditGraph().toText());
         CHECK(back.nodes.empty());                          // undo of a recipe on an empty graph: empty again

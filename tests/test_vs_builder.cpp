@@ -1220,6 +1220,120 @@ void TestStage4() {
         std::printf("  deep tier: 40 histories of 8 steps in %.0f ms\n", Ms(t1, Clock::now()));
     }
 }
+
+// Stage 6 (design note 7.2, 7.3, 7.5; 11.6): the page's session and saved setups, headless. The page in the app only draws these.
+void TestStage6() {
+    namespace fs = std::filesystem;
+    // the rules the page lists: every built-in rule, no test rule, by topic then order
+    const std::vector<const ob::Rule*> page = ob::PageRules();
+    std::set<std::string> listed;
+    for (const ob::Rule* r : page) { listed.insert(r->id); CHECK(r->owner != "test"); }
+    for (const char* id : {"okay.core/score.keep", "okay.core/move.keys", "okay.core/pickup.score", "okay.core/game.end", "okay.core/move.waypoints"})
+        CHECK(listed.count(id) == 1);
+    for (std::size_t i = 1; i < page.size(); ++i) CHECK(page[i - 1]->topic <= page[i]->topic);
+    // picks get plain labels, a second pick of one rule its own
+    ob::Session s;
+    CHECK(s.Add("okay.core/nope").empty());
+    const std::string coin = s.Add("okay.core/pickup.score"), coin2 = s.Add("okay.core/pickup.score"), walk = s.Add("okay.core/move.keys");
+    CHECK(coin == "pickup_score" && coin2 == "pickup_score_2" && walk == "move_keys");
+    CHECK(s.LabelOf("okay.core/pickup.score") == coin);
+    CHECK(s.Remove(coin2) && !s.Remove(coin2));
+    CHECK(!s.Set(coin, "nope", "1") && !s.Set("nope", "points", "1"));
+    // the cards: a question shows only when its condition holds; hidden answers keep their defaults; "also adds"
+    auto shown = [](const ob::SessionCard& c) { std::set<std::string> out; for (const ob::Question* q : c.shown) out.insert(q->name); return out; };
+    std::vector<ob::SessionCard> cards = s.Cards();
+    CHECK(cards.size() == 2);
+    CHECK(shown(cards[0]) == (std::set<std::string>{"points", "who", "sound"}));
+    CHECK(cards[0].answers.at("tag") == "Player" && cards[0].answers.at("points") == "1");
+    CHECK(cards[0].alsoAdds == std::vector<std::string>{"Keep a score"});
+    CHECK(cards[1].alsoAdds.empty());
+    CHECK(s.Set(coin, "who", "tag") && s.Set(coin, "tag", "Gem") && s.Set(walk, "keys", "own") && s.Set(walk, "axes", "lr"));
+    cards = s.Cards();
+    CHECK(shown(cards[0]).count("tag") == 1 && cards[0].answers.at("tag") == "Gem");
+    CHECK(shown(cards[1]) == (std::set<std::string>{"axes", "keys", "right", "left", "speed"}));
+    // a wrong answer is a problem on its own card, in the rule's sentence
+    CHECK(s.Set(coin, "points", "lots"));
+    cards = s.Cards();
+    CHECK(cards[0].problems.size() == 1 && cards[0].problems[0].code == "answer.kind" && cards[1].problems.empty());
+    CHECK(s.Set(coin, "points", "2"));
+    CHECK(s.Cards()[0].problems.empty());
+    // the setup text: its one order, read back the same
+    const std::string text = s.Text();
+    ob::Session back;
+    std::vector<ob::Problem> pr;
+    CHECK(back.Load(text, pr) && back.Text() == text);
+    CHECK(!back.Load("not a setup", pr) && back.Text() == text);   // a bad text leaves the picks
+    // the preview: made on a scratch copy (the graph is not touched), the same text Apply then makes, rows in plain words
+    okay::vs::VsEditGraph g;
+    const int mine = g.add("Print", 40, 40);
+    const std::string before = g.toText();
+    const ob::SessionPreview pv = s.Preview(g, {});
+    CHECK(pv.ok && g.toText() == before);
+    CHECK(pv.sections.size() == 3);
+    auto row = [&](const char* t) { for (const std::string& r : pv.rows) if (r.find(t) != std::string::npos) return true; return false; };
+    CHECK(row("Adds \"Collect on touch\" (2, Only things with a tag, Gem, yes)"));
+    CHECK(row("Also adds \"Keep a score\", which \"Collect on touch\" needs: no blocks, only a saved value the other parts share"));
+    CHECK(row("Adds \"Move with keys\" (Left and right only, My own keys, right, left, 5)"));
+    CHECK(row("Adds the saved value score (Number, shared by the whole scene, starts at 0)"));
+    CHECK(row("Nothing already in this script is moved or changed"));
+    CHECK(row("The object that runs it needs: Audio, Trigger"));
+    CHECK(pv.needs == (std::vector<std::string>{"Audio", "Trigger"}));
+    const ob::SessionPreview pvHas = s.Preview(g, {"Trigger"});
+    CHECK(pvHas.needs == std::vector<std::string>{"Audio"});
+    const ob::BuildResult applied = s.Apply(g, {});
+    CHECK(applied.ok && g.toText() == pv.text);
+    CHECK(g.find(mine) != nullptr);
+    // a second coin into the same graph uses the score it keeps (not made twice)
+    ob::Session more;
+    const std::string gem = more.Add("okay.core/pickup.score");
+    CHECK(more.Cards(&g)[0].alsoAdds.empty());
+    const ob::SessionPreview pv2 = more.Preview(g, {});
+    CHECK(pv2.ok && pv2.sections.size() == 1);
+    bool uses = false;
+    for (const std::string& r : pv2.rows) if (r.find("Uses the \"Keep a score\" this script already has") != std::string::npos) uses = true;
+    CHECK(uses);
+    (void)gem;
+    // a setup that cannot be built: nothing changes, and why
+    ob::Session clash;
+    clash.Add("okay.core/move.keys");
+    clash.Add("okay.core/move.waypoints");
+    const std::string g2 = g.toText();
+    const ob::SessionPreview bad = clash.Preview(g, {});
+    CHECK(!bad.ok && !bad.problems.empty() && bad.rows.empty());
+    CHECK(!clash.Apply(g, {}).ok && g.toText() == g2);
+    CHECK(!ob::Session{}.Preview(g, {}).ok);
+    // this script's own setup: built again into an empty graph it gives the same script
+    const std::string own = ob::GraphSetupText(g);
+    CHECK(own.find("use pickup_score okay.core/pickup.score 1") != std::string::npos);
+    okay::vs::VsEditGraph fresh, again;
+    CHECK(ob::BuildSetup(fresh, s.Text()).ok);
+    CHECK(ob::BuildSetup(again, ob::GraphSetupText(fresh)).ok);
+    CHECK(again.toText() == fresh.toText());
+    // saved setups: <project>/Assets/Builder/setups/<name>.okayrule, listed by name; names stay inside the folder
+    const fs::path proj = fs::temp_directory_path() / "okay_vs_builder_setups";
+    std::error_code ec;
+    fs::remove_all(proj, ec);
+    const std::string folder = ob::SetupFolder(proj.u8string());
+    CHECK(fs::path(folder) == proj / "Assets" / "Builder" / "setups");
+    CHECK(ob::SetupFolder("").empty());
+    std::string why, read;
+    CHECK(ob::SavedSetups(folder).empty());
+    CHECK(ob::SaveSetup(folder, "Coin and walk", s.Text(), why));
+    const std::vector<std::string> badNames = {"", "../up", "a/b", "dots.x", " lead", std::string(61, 'a')};
+    for (const std::string& badName : badNames) CHECK(!ob::SaveSetup(folder, badName, s.Text(), why));
+    CHECK(!ob::SaveSetup(folder, "Broken", "okaybuilder 1 rule\n", why) && !why.empty());
+    CHECK(ob::SaveSetup(folder, "Coin and walk", s.Text(), why));   // again: written over
+    { std::ofstream o(proj / "Assets" / "Builder" / "setups" / "notes.okayrule"); o << "okaybuilder 1 rule\nid x\n"; }   // a rule, not a setup
+    CHECK(ob::SavedSetups(folder) == std::vector<std::string>{"Coin and walk"});
+    CHECK(ob::ReadSetup(folder, "Coin and walk", read, why) && read == s.Text());
+    CHECK(!ob::ReadSetup(folder, "Missing", read, why) && !why.empty());
+    CHECK(!ob::ReadSetup(folder, "../Coin and walk", read, why));
+    fs::remove_all(proj, ec);
+    // AnswerWords and ChoiceOptions
+    const ob::Rule* mk = ob::FindRule("okay.core/move.keys");
+    CHECK(mk && ob::ChoiceOptions(*mk->Find("keys")).size() == 4 && ob::ChoiceOptions(*mk->Find("keys"))[1] == std::make_pair(std::string("W A S D"), std::string("wasd")));
+    CHECK(mk && ob::AnswerWords(*mk, {{"keys", "wasd"}, {"speed", "3"}}) == "W A S D, 3");
+}
 } // namespace
 
 int main() {
@@ -1405,6 +1519,7 @@ int main() {
 
     TestStage3();
     TestStage4();
+    TestStage6();
 
     TEST_MAIN_RESULT();
 }

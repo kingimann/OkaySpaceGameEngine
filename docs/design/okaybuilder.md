@@ -8,7 +8,8 @@ The audit of what exists is in [okaybuilder_audit.md](okaybuilder_audit.md). Fea
 11.1 and 11.2 say exactly what, with the numbers. Stage 2 (11.3) and Stage 3 (11.4) were built and run on Linux the same day: the
 first three rules generate scripts through `vs.build` and the tests. Stage 4 (11.5), the architecture gate, was built and run on Linux
 on 2026-12-10: a section is rebuilt with new answers and the person's changes survive, with every property of 6.5 and every row of 6.4
-under test; there is no page yet (Stage 6). Other claims about existing code come from reading it; line
+under test; Stage 6 (11.6), the page "Build it for me" with the overlap of the recipes and templates removed, was built and run on Linux on
+2026-12-10, before Stage 5 (mass testing), which is not done. Other claims about existing code come from reading it; line
 numbers are from branch `claude/okaybuilder` before that work. The design was reviewed three times for flaws; section 14 lists
 each flaw and where it is answered.
 
@@ -1199,9 +1200,110 @@ not the nightly thousands of Stage 5.
 app's own Apply with the paired scene step (only the automation commands pair them now); a setup saved from a graph with kept hand edits
 does not list them yet; `vs.build_rules`, `vs.build_test`; the Windows run of the goldens; the score gap of 11.2 (still two scores).
 
+### 11.6 Stage 6 as built (2026-12-10): the page, with the overlap removed
+
+Built on Linux, Release, and run there, before Stage 5 (the owner wanted to see OkayBuilder first; nothing here needs Stage 5). Not run
+on Windows; the editor and the Visual Script program were not built or opened: everything below was driven through the app's own
+drawing in the headless app test. It stays unverified until it is seen running in the editor on Windows. Changed engine, app and editor
+files were syntax-checked with g++ and MinGW.
+
+**Files.** `engine/src/VisualScript/Builder/Session.cpp` (the page's session, words for the page, saved setups; declared in the entry
+`OkayBuilder.hpp`), `shared/VisualScriptAppBuilder.cpp` (the page), small changes in `shared/VisualScriptApp.cpp` / `.hpp` /
+`VisualScriptAppImpl.hpp` / `VisualScriptAppAids.cpp` / `VisualScriptAppCanvas.cpp` (the menu item, the start screen's button, Undo and
+Redo through the page's pairing, the frame colours as one helper), `editor/VisualScriptAppHost.cpp` (`startPlay`), and for item 3
+`editor/VisualScriptRecipes.hpp`, `VisualScriptTemplates.hpp`, `VsEditorActions.hpp`, `AutomationVs.cpp`.
+
+1. **The session (7.2) is the engine's.** `builder::Session` holds the picks as setup lines (labels from the rule id, `pickup_score`,
+   `pickup_score_2`); `Cards` resolves the graph's own sections plus the picks and gives per pick the questions shown now (a question
+   whose `when` is false is hidden and keeps its default), every answer, the resolver's problems about that card in the rule's own
+   sentence, and "also adds" (the providers added for it). `Preview` builds a scratch copy with `BuildSetup` and words the result:
+   "Adds "Collect on touch" (2, Only things with a tag, Gem, yes): 4 blocks in one frame", the blocks by title, "Also adds "Keep a
+   score", which "Collect on touch" needs", "Uses the "Keep a score" this script already has (not made twice)", "Adds the saved value
+   score (Number, shared by the whole scene, starts at 0)", "Nothing already in this script is moved or changed", "The object that runs it
+   needs: Audio, Trigger". `Apply` is `BuildSetup` on the graph, so a preview and its Apply give the same text (tested). No logic is in
+   the page; `vs.build` and `vs.build_section` are the same calls headless.
+2. **The page** (Graph > Build it for me..., and a "Build it for me" button on the empty-graph start screen beside Start empty). One box
+   over the canvas with four steps: *What it should do* (every rule but test rules, under the app's "What do you want to do?" headings,
+   a tick box and its sentence; saved setups below), *Questions* (one card per pick, each shown question with the app's widget for its
+   kind: the key field for Key, a list for Choice, a tick box for yes / no, a text box for numbers, tags, names and lists of points;
+   "Take out"; problems in red beside the card), *Look before you build* (the result drawn small and read-only from the scratch graph,
+   frames and blocks with their titles, the new blocks outlined, beside the change list; under it in a narrow window), and *In this
+   script* (Check and Play, then a row per built part: its answers in words, its blocks, how many of them the person changed; Change
+   answers, Rebuild, Remove, Make it mine, Make selected blocks mine). Its sizes follow the UI scale; tested at 1280 x 800, 640 x 720
+   and 1280 x 800 at 150%, every button inside the window.
+3. **Apply is one undo step, with the parts (7.4).** The page's Apply, Change answers, Rebuild, Remove, Make it mine and Make selected
+   blocks mine each run between `VsUndoBegin` and `VsUndoCommit` (the editor's name-to-reference upgrade of a shown graph is run inside
+   the step, so it is not a second step). With the editor and a selected object, the parts it lacks are added after the step and
+   recorded on it: Undo of that step removes exactly the components it added (by pointer, only if still on the object), Redo adds them
+   again. Tested: apply, undo: the graph's text and the object's component list are exactly as before; redo: both again.
+4. **Change answers** goes back to the questions with the section's answers, the preview is `Regenerate(..., apply = false)` on a
+   scratch copy with its rows, Apply is `Regenerate`. Rebuild, Remove (`RemoveSection`), Make it mine (`MakeSectionMine`), Make
+   selected blocks mine (`ReleaseBlocks` on the selected blocks of that part) are the Stage 4 calls; a refusal (removing the score the
+   coin needs, making it mine while others use it, nothing selected) says why and changes nothing.
+5. **Check and Play (7.6).** Check is the checker's problems as the Problems panel words them (`problemLines`, now one function for the
+   page and `ProblemLines`). Play attaches the graph to the selected object (Attach to Selected Object, which saves it) and calls the new
+   host hook `Config::startPlay`, which the editor sets to its Play. The Visual Script program has no game: the page says playing needs
+   the editor.
+6. **Saved setups (7.5).** `okaybuilder 1 setup` files in `<project>/Assets/Builder/setups/<name>.okayrule` (`SetupFolder`,
+   `SavedSetups`, `SaveSetup`, `ReadSetup`): the picks, or with nothing picked the script's own parts (`GraphSetupText`, built again into
+   an empty graph it gives the same text). Names are letters, digits, spaces, - and _ (at most 60), so a name cannot leave the folder; a
+   file that is not a setup is not listed; loading checks the text with `ParseSetup` and a bad file changes nothing. **Not done:** the
+   per-user folder (only the project's), and listing setups of packs.
+7. **The overlap removed (item 3).** The behaviours a built rule fully covers now point at their rules, and their old entries are
+   deleted: the recipes **Move with arrow keys** (was a Quick block; now `okay.core/move.keys`, arrows, 5) and **Collect coins and
+   score** (was a Quick block; now `okay.core/pickup.score`, 1 point, sound), and the templates **Move with WASD** (was `tpl::MoveWasd`,
+   deleted; now `move.keys` with W A S D and the arrows, 5) and **Pickup** (was `tpl::Pickup`, deleted; now `pickup.score` without
+   sound). A recipe or template keeps its name, sentence and parts and gets `setup`; its `graph` is what the rule makes in an empty graph
+   (`VsRuleGraph`), computed, never kept. Putting such a recipe on a graph builds the rule there (`VsPlaceRecipe`: below what is there,
+   framed, with its records, so the page can change its answers later); the start cards, Pick a Recipe and `vs.add_recipe` use it; a
+   template replaces the graph with the rule's text as before. **Same result, tested** (`vs_recipes`): the converted Move with arrow keys
+   and the old Quick block move the object to the same place for right, left, up, down, right with up, D and no key; the converted coin
+   and the old Quick block give the same score and both hide. The templates' tests: W A S D and the arrows move it; the coin adds 1 to the
+   scene's score and hides.
+   **Not converted, because no built rule covers them:** Jump with Space and the Jump template (no jump rule yet, 10.8), Guard walks back
+   and forth, Patrol and Moving platform (Go between points stops at the last point; they turn back for ever), Win at score, Win or lose,
+   Health, Game over when health is 0 (goal.score and health.hurt are not built), and the More recipes' "Collect coins and score" (an
+   On Start that adds a point plus a Collect block on the tag coin: a different behaviour under the same name).
+   **What changes for a person** (accepted limit 14, owner decision 3's default): these four now give several real blocks in a frame
+   instead of one Quick block or a hand-made graph; the Move with WASD template no longer prints "Ready. Move with W A S D." on start and
+   no longer has a `speed` variable in the Inspector (the speed is on its Multiply blocks, and Change answers sets it); the Pickup
+   template keeps no object variable `score` or `points` (the score is the scene's `score`, which the template's sentence already called
+   "also a scene variable"). Quick blocks stay in the Add Block list.
+
+**Changed from the design, or made more exact while building.**
+
+- **The preview is its own small drawing, not the canvas's drawing split out** (7.3 said "a drawing function split out of drawCanvas").
+  Splitting `drawCanvas` (1,300 lines with input, plugs and live values) for a picture was a large change for a small gain; the sketch
+  draws frames, blocks with their titles and the wires from the same estimated sizes the layout uses. A full read-only canvas can follow.
+- **The page is a box over the canvas,** like Pick a Recipe and Templates, not a page in their place: those two stay (Stage 7 turns the
+  rest into rules) and the page is reached from the Graph menu and the start screen.
+- **Problems beside the card have no one-click fix yet** (7.2 "with a one-click fix where one exists").
+- **The parts are paired by the app, not through the editor's scene undo** (7.4 "a host hook that adds the parts through the editor's
+  scene undo"): the app removes and re-adds exactly the components of its own step. The editor's own scene Undo (in the Scene window)
+  does not know about them; Undo in the Visual Script window does. The automation commands keep their pairing through the editor's undo.
+- **"If Apply would turn a solid object into a trigger, the page says so"**: the part table never turns a solid box into a trigger (it
+  adds no second box), so the page says instead that the object is solid and a touch zone needs its box changed first.
+
+**Tests.** `vs_builder` TestStage6 (73 checks of 655): the page's rule list (built-in only, topic order), labels, cards (shown and hidden
+questions, defaults, also adds, a wrong answer on its own card), setup text round trip and a bad text changing nothing, preview rows word
+for word, the preview not touching the graph and equal to Apply, a second coin using the graph's score, a refused setup changing nothing,
+`GraphSetupText` rebuilding the same script, saved setups (names refused, overwrite, a rule file not listed, read back). The app test
+(`okayui_visual_script_app`, 915 checks, about 130 new per size times three sizes and the program): the whole flow above through the
+start screen's button, the tick boxes, the page's buttons and its hooks, at three sizes, with every step's field on screen; the program
+without an editor. `vs_recipes` and `vs_templates`: item 7. RESULTS_PLACEHOLDER
+
+**Pictures** (never in the repository; `OKAY_SHOT_DIR`, in the session's scratch folder `okb6/shots/`): each step at the three sizes,
+`okb6_<size>_<step>.png`: 0 the start screen with its button, 1 picking, 2 the questions (and with a wrong answer), 3 the preview,
+4 In this script after Apply, 5 the built script on the canvas, 6 the preview of changed answers, 7 the rows after it, 8 saved setups,
+9 Check and Play.
+
+**Not done in Stage 6.** Stage 5 (mass testing) as a whole; the per-user setups folder; one-click fixes beside a card; a full read-only
+canvas for the preview; the editor's scene Undo knowing about the added parts; `vs.build_rules`, `vs.build_test`, `vs.build_preview`;
+asking first before Collapse to Function releases made blocks; anything on Windows or in the real editor window.
+
 ## 12. Accepted limits
 
-1. Only Stages 0 to 4 were built and run, on Linux (11.1 to 11.5). Still unverified: open claims on #422, most pin labels beyond the
+1. Only Stages 0 to 4 and 6 were built and run, on Linux (11.1 to 11.6); the page was driven headless, never in a real window. Still unverified: open claims on #422, most pin labels beyond the
    worked example, anything on Windows. Action List score and scene score are two scores (11.2), not joined.
 2. A lot of groundwork lands before the owner can try anything. Stages 1 and 2 touch a 3,910-line header used by about 30 files
    and 60 tests. The page arrives at Stage 6.

@@ -11303,3 +11303,81 @@ Tests: `run/os_set_current_dir` (into a new folder, a file made by a relative na
 ERROR_DIRECTORY there is from Microsoft's error-code documentation, unverified.
 
 **Possible IP conflicts:** none found.
+
+## 172. Command-line options in the library: `okay.os.cmdline.CommandLine` (2026-12-10)
+
+Tracker row L-6 (argument parsing was missing from the library). A parser already existed: the comparative port of
+the engine's `okay::CommandLine` (design note 87, `okayscript/engine/core/command_line.okay`), checked against the C++
+by `tests/okayscript_compare/interop/command_line_compare.cpp`. Rule 19d: no second copy, so the code moved into
+`okay.os.cmdline` (where the Windows command-line splitting already was) unchanged, and the engine module keeps only
+its old names on top of it: `public type CommandLine = cmdline.CommandLine` (a public type alias works across modules),
+the three kind constants and the two number readers. `command_line_c.okay` (the C interface the comparison calls) and
+`examples/okayscript_core/config_demo.okay` compile unchanged; the comparison and the example's expected output were
+run again and are the same. New for programs: `GetLong` and `GetDouble` (the C++'s getters stop at `int` and `float`).
+A program that imports `okay.os` does not build slower: `okay.os.cmdline` grew by 600 lines, and functions a program
+does not reach are left out before code generation (design note 115); a one-line `import okay.os` program built in
+about 90 ms before and after on this machine.
+
+Tests: `run/cmdline_options` (every accepted form, the getters, five kinds of error, a range check, unknown options
+kept, Usage; three targets); `bad/cmdline_get_is_text` (Get is text; OS2002); the interop comparison above.
+
+**Possible IP conflicts:** none found (the code is our own port of our own C++, moved).
+
+## 173. okay.csv and okay.ini (2026-12-10)
+
+Tracker row L-92 (CSV, TOML, XML and INI were all missing; CSV and INI are done, TOML and XML are not).
+
+- **okay.csv**, from RFC 4180 section 2: `Read(text, separator = ',') -> List<List<string>> throws ReadError`,
+  `Write(rows, separator)`, `AppendRow`, `AppendField`. One pass over the bytes; a field starting with `"` is read up to
+  its closing quote with `""` as one quote (CR and LF inside kept, the line count kept for the error positions); an
+  unquoted field ends at the separator, CR or LF. RFC 4180 is followed strictly where it says something: a quote
+  inside an unquoted field, text after a closing quote and an unclosed quote are errors with line and column (bytes,
+  from 1). Where RFC 4180 is silent or loose, the choices are: a lone LF or CR also ends a record (files written on
+  Linux); the break after the last record does not start another record; an empty line is a record with one empty
+  field; records may differ in length; a UTF-8 byte order mark is skipped. The separator is a `char` so that `';'` and
+  `'\t'` read naturally; one that is not ASCII, or is `"`, CR or LF, is a mistake in the program and panics. Write
+  quotes a field only when it holds the separator, a quote, CR or LF, and ends every record with CRLF; Read gives the
+  same records back (checked on 500 random tables of awkward fields).
+- **okay.ini**: INI has no specification, so the module states its rules at the top of the file (the common ones):
+  comments are whole lines starting with `;` or `#` (a `;` after a value is part of it, so values such as URLs with
+  `#` survive), `[section]`, `key = value` with blanks dropped around names and values, values in double quotes keep
+  their blanks and know `\" \\ \n \r` (anything else after a backslash is an error, so a mistake is not silently kept),
+  keys before the first header are in the section "", the last value of a repeated key wins, a repeated section is one
+  section, names compare exactly. `Ini` keeps sections and keys in first-seen order (two lists: settings files are
+  small, and the order is what Write gives back); Write quotes a value only when Read would otherwise change it.
+
+Tests: `run/csv_basic`, `run/ini_basic` (positive cases and every error, three targets);
+`panic/csv_separator_not_ascii`; `bad/csv_read_without_try`, `bad/ini_read_without_try` (OS2090).
+
+**Possible IP conflicts:** none found (RFC 4180 is a public specification; INI's conventions are common knowledge
+and no other parser was looked at).
+
+## 174. okay.log (2026-12-10)
+
+Tracker row L-102 (logging was missing). `log.Logger(lowest = Level.Info)` with `Debug`, `Info`, `Warning`, `Error`
+and `Log(level, message)`, `SetLevel`, `WithTimes` (UTC to the millisecond, `2026-12-10T16:05:09.042Z`, from
+`okay.time`'s calendar and `os.UnixTimeNs`), `ToStdout`, `Enabled` and `Line`. A Logger is a plain value with no
+global state: the level is not a hidden process-wide setting, and threads can each hold one. Each line is built first
+and written with one `os.Write`, so lines from several threads do not interleave inside a line (one write of a short
+line to a pipe or terminal is not split by the operating system). Left out on purpose for now: log files and rotation
+(`ToStdout` plus `okay.io`/`okay.fs` covers writing a file), and structured fields.
+
+Tests: `run/log_basic` (levels, the line, the time prefix's shape, `AppendTime` on fixed times including one before
+1970; three targets); `bad/log_level_as_text` (OS2002).
+
+**Possible IP conflicts:** none found.
+
+## 175. Set algebra and binary search by an order (2026-12-10)
+
+Tracker rows L-54 (Set had no union or intersection) and L-56 (binary search had no `By` forms). `Set<T>` gains
+`Union`, `Intersection`, `Difference`, `SymmetricDifference` (each a new Set with copies of the values; both sets
+unchanged), `IsSubsetOf` and `IsDisjoint`, in an `extend Set<T>` block at the end of `collections.okay` (so the line
+numbers of the code above it, which panic traces in tests name, do not move). `LowerBoundBy`, `UpperBoundBy` and
+`BinarySearchBy` take an order function `before(x, y)`, the same shape as `SortBy`, for slices sorted by something other
+than `<` (highest score first, a field of a struct).
+
+Tests: `run/set_algebra_search_by` (numbers and strings; 300 random pairs of sets checked value by value against the
+definitions; the searches against a linear scan on 200 random sorted lists; three targets);
+`bad/set_union_other_type`, `bad/search_by_order_one_argument` (OS2002).
+
+**Possible IP conflicts:** none found.

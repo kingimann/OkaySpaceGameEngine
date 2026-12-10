@@ -645,7 +645,9 @@ ann
 `StableSortBy(before)` keep items that compare equal in the order they had (a merge sort with a buffer of n items, O(n log
 n) for every input; items are moved, never copied). On a slice sorted ascending by `<`, `LowerBound(a, v)` is the first
 index whose item is not below `v`, `UpperBound(a, v)` the first above it, and `BinarySearch(a, v)` the first index of an
-item equal to `v` or -1. A List gives its slice with `Items()`.
+item equal to `v` or -1. A List gives its slice with `Items()`. For a slice sorted by an order function instead of `<`,
+`LowerBoundBy(a, v, before)`, `UpperBoundBy` and `BinarySearchBy` take the same `before` as `SortBy` (design note 175,
+**Implemented**).
 
 ```okayscript run
 struct Entry {
@@ -667,6 +669,8 @@ foreach (x in [2, 4, 4, 9]) {
     ids.Push(x)
 }
 print($"{LowerBound(ids.Items(), 4)} {UpperBound(ids.Items(), 4)} {BinarySearch(ids.Items(), 9)} {BinarySearch(ids.Items(), 5)}")
+var probe = Entry { team = "", points = 3 }
+print(BinarySearchBy(table.Items(), probe, (a, b) => a.points > b.points))
 ```
 
 ```output
@@ -675,6 +679,7 @@ teal 5
 red 3
 gold 3
 1 3 3 -1
+2
 ```
 
 ## Set and Deque
@@ -685,7 +690,8 @@ gold 3
 numbers, text, and structs with `Hash` and `==`). `Add(value)` gives `true` when the value is new. It has no order;
 `SortedSet<K>` keeps one. `Deque<T>` is a queue open at both ends (a ring buffer): `PushFront`, `PushBack`, `PopFront`,
 `PopBack`, `Front`, `Back` and `At(i)` (from the front) take constant time. A Pop, Front or Back of an empty Deque
-panics (`PopFront on an empty Deque`).
+panics (`PopFront on an empty Deque`). Sets combine with `Union`, `Intersection`, `Difference` and
+`SymmetricDifference` (each a new Set; design note 175, **Implemented**), and compare with `IsSubsetOf` and `IsDisjoint`.
 
 ```okayscript run
 Set<string> seen = Set<string>()
@@ -695,6 +701,10 @@ foreach (w in "to be or not to be".Split(" ")) {
     }
 }
 print(seen.Length())
+Set<string> other = Set<string>()
+other.Add(string("be"))
+other.Add(string("free"))
+print($"{seen.Intersection(other).Length()} {seen.Union(other).Length()} {other.IsSubsetOf(seen)}")
 
 Deque<int> recent = Deque<int>()
 for i in 1..8 {
@@ -710,6 +720,7 @@ print($"{recent.Front()} {recent.At(1)} {recent.Back()}")
 again: to
 again: be
 4
+1 5 false
 5 6 7
 ```
 

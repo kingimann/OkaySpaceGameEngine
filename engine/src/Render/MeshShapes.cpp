@@ -1109,14 +1109,31 @@ namespace okay {
             for (const Vec2& p : profile)
                 m.vertices.push_back({p.x * c, p.y, p.x * sn});  // x = radius, y = height
         }
+        // A profile point on the axis (radius 0) is one place for every segment: all
+        // segments use segment 0's copy of it, and the triangle that would shrink to a
+        // line there is left out, so the ends close as a fan with no zero-area faces.
+        auto onAxis = [&](int r) { return std::fabs(profile[r].x) < 1e-6f; };
+        auto at = [&](int s, int r) { return (onAxis(r) ? 0 : s) * rows + r; };
         for (int s = 0; s < segments; ++s) {
             int s1 = (s + 1) % segments;
             for (int r = 0; r + 1 < rows; ++r) {
-                int a = s * rows + r,  b = s * rows + r + 1;
-                int c = s1 * rows + r, d = s1 * rows + r + 1;
-                if (up) m.triangles.insert(m.triangles.end(), {a, b, c, b, d, c});
-                else    m.triangles.insert(m.triangles.end(), {a, c, b, b, c, d});
+                if (onAxis(r) && onAxis(r + 1)) continue;
+                int a = at(s, r),  b = at(s, r + 1);
+                int c = at(s1, r), d = at(s1, r + 1);
+                if (!onAxis(r))     { if (up) m.triangles.insert(m.triangles.end(), {a, b, c}); else m.triangles.insert(m.triangles.end(), {a, c, b}); }
+                if (!onAxis(r + 1)) { if (up) m.triangles.insert(m.triangles.end(), {b, d, c}); else m.triangles.insert(m.triangles.end(), {b, c, d}); }
             }
+        }
+        // Drop the unused copies of the axis points (segments 1 and up).
+        bool anyAxis = false;
+        for (int r = 0; r < rows; ++r) anyAxis |= onAxis(r);
+        if (anyAxis) {
+            std::vector<int> remap(m.vertices.size(), -1);
+            std::vector<Vec3> kept;
+            for (int i = 0; i < (int)m.vertices.size(); ++i)
+                if (i / rows == 0 || !onAxis(i % rows)) { remap[i] = (int)kept.size(); kept.push_back(m.vertices[i]); }
+            for (int& t : m.triangles) t = remap[t];
+            m.vertices.swap(kept);
         }
         return m;
     }

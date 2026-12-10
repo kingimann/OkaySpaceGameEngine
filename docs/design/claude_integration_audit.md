@@ -3,8 +3,8 @@
 Internal record. Owner's request of 2026-12-09: find out why Claude builds better maps in Roblox than in OkayEngine,
 improve the existing integration (no second one), give Claude a machine-readable registry of what the engine can do,
 keep every world-building function usable without Claude, and stop the lag and crashes while it works.
-This note has five parts: what exists (A), the registry (B), what stage 1 added (C), what stage 2 added (C2), and the
-plan for the rest (D).
+This note has these parts: what exists (A), the registry (B), what stage 1 added (C), what stage 2 added (C2), coding
+(C3), modeling (C4), the real picture (C5), and the plan for the rest (D).
 The system itself is described in `docs/engine/automation.md`; feature map 41.15 (Automation Commands) and 2.14
 (World Building).
 
@@ -226,6 +226,92 @@ sizes); the Scene view's own picture (stage 3: `viewport.screenshot` and `world.
 renderer); the MCP `build_level` prompt still names the stage 1 commands (it has an OkayScript port that would have to
 change with it; the instructions sent with every MCP session do name the new ones).
 
+## C3. Coding, end to end (2026-12-10)
+
+Owner, 2026-12-10: "How well is Claude integrated into the engine. I want it to work so well it can model stuff and
+code." Branch `claude/claude-integration-4`.
+
+The chat: the AI Agent tab as a chat was already on main (#1600, squash of `claude2/ai-assistant` up to 9a111e515).
+The branch's one later commit (e1c789195, "WIP ... request size for tool search not measured yet") only put a
+placeholder in `docs/editor/ai_assistant.md`; main already has the measured line (62,390 bytes sent, 1,283 read up
+front, printed by `test_automation`). Nothing was left to merge.
+
+Before: Claude could run throw-away code (`script.run`), check OkayScript files through the command line
+(`script.check`, only in a project, only OkayScript), and press Play and step frames (`play.*`). It could not write a
+script file, put it on an object, or see what the game did with it except by reading the whole log; nothing told it
+the hooks or that a name it wrote did not exist until the game ran.
+
+| Need | Command | What it does |
+|---|---|---|
+| Create, replace, change a script | `script.write`, `script.edit`, `script.read` | One undo step each (the file and the objects that run it); a line diff; the check in every answer; a starter script for a new file; exact-text or line-range edits, all or none, with a hint when the text to find is not there exactly |
+| Know it compiles and calls real functions | `script.check` | Parser errors with line and column for every language the build runs; unknown `Okay.<Area>.<name>` with the nearest name; other engines' names; misspelt hooks (warning) |
+| Put it on an object | `script.attach`, `script.detach` | A Script component running the file, with per-object settings |
+| See it run | `play.test` | Play, N frames or seconds, keys, clicks on objects (at the object's middle on the game screen, so the scene's own pointer code sends `on_click`), errors / warnings / script output from the log, watched objects' position, turn and colour, Stop |
+| Write calls that exist | registry `scriptApi` (now with the hooks) and the prompt | The summary names every hook and area and how to list an area's calls |
+
+The prompt (`EngineRegistrySummary`, also MCP's instructions) now has a "Game scripts" paragraph: write - attach -
+check - play.test - read - fix, the OkayScript shape, the events and the areas, and "only call functions that exist".
+
+Tests (`test_automation`): "Coding: script.write / edit / read / check / attach / detach ..." (the file and diff, line
+and column of a wrong name, all-or-nothing edits, one Undo per write, line edits, the check in Lua, JavaScript and
+OkayScript, attach with settings, play.test with a click turning the cube red and turning it, a failing script
+reported, a broken text never replacing a working one, bad input refused) and "AI agent writes a game script" (a fake
+Messages API sends what a model would: a first version with a wrong name, the fix, attach, a test run; the run ends in
+5 requests, the model sees `compiles:false` then `true` and a clean `play_test`; the whole run undoes as one).
+
+Not done: C# was not built here (the commands call `CreateScriptVM("csharp")` where the build has it); the check does
+not know an object's own variables or a script's types beyond what each language's parser reports; `play.test` reads
+the log, so an error a language does not log is not seen.
+
+## C4. Modeling things people recognise (2026-12-10)
+
+Before: `model.shape` made one shape at a time (box, cylinder, sphere, cone, prism, stairs, lathe, outline, pipe),
+`model.apply` ran the operations table, `model.template.*` made whole models from 25 guided templates, `model.info` and
+`model.check` read one mesh back. What was missing for "make me a chair": a way to put many coloured parts together in
+one step, a check of the result against the real thing, a look from several sides at once, and a way from the plain
+word to the template that already makes it.
+
+| Need | Command | What it does |
+|---|---|---|
+| Common props from a word | `model.template.make {template: "chair"}` (and "car", "tree", "house", "street lamp", ... 60 words) | The word's guided template and start design; a word with no template (table lamp, floor lamp, bench, stool, mug, bottle, vase, traffic cone) is built from a parts recipe; `model.template.list` lists the words |
+| Many parts, one step | `model.build` | Parts with real sizes, placed by the middle (or bottom) of their box from the model's foot, turned, coloured, smooth-shaded when round (`Mesh::ComputeAutoSmoothNormals`), changed with `model.apply` steps, under one object; ONE undo step; every part checked before anything is placed |
+| Sizes and proportions | `model.measure` (also the answer of `model.build`) | Overall size, each part's size, middle, bottom and top from the foot, parts that float or stand apart (groups of touching boxes), each part's mesh check, and with `as` the real thing's usual height, length and width (typed here from general knowledge, 36 kinds) with "too big / too small" |
+| A picture from named sides | `viewport.screenshot {frame, sides: [front, right, top, corner]}` | Up to six framed views in one picture (a grid, left to right then top to bottom) |
+
+The prompt (`EngineRegistrySummary`) teaches: try the word with `model.template.make`; otherwise block out with
+`model.build` using real sizes; `model.measure` with `as`; look from four sides; refine.
+
+Tests (`test_automation`, "Modeling props ..."): chair, table, lamp, car, tree, house, bench and mug made from their
+words; each measured as plausible for the real thing, every mesh passes the check, a four-side picture drawn; a snowman
+from parts is one undo step with the floating hat reported; a bad part changes nothing; a too-small "chair" is called
+too small. Pictures: `OKAY_SHOT_DIR` (the owner's copies were written outside the repository).
+
+Geometry the modeling system does not have yet (for the modeling agent; nothing was added to `engine/Modeling` here):
+- an outline with dents pushed into depth (`model.shape` outline refuses a concave outline: an L, a C, a star);
+- a profile swept along a path (a pipe is round only: a picture frame, a moulding, a rail);
+- a loft between two or more outlines (a boat hull, a car body);
+- a rounded box (a box with a bevel radius on every edge, as one shape: cushions, phones, furniture);
+- a torus / ring (a tyre, a handle, a donut);
+- an exact boolean (the `boolean` operation rebuilds the surface from blocks, so cut holes are blocky and colours go);
+- bevel the edges of a whole part without picking them (`bevel_edges` needs edges picked).
+
+## C5. Stage 3: the real picture (2026-12-10)
+
+`viewport.screenshot` now asks the host first (`Host::CaptureView`). The running editor answers through
+`oked::automation::ViewCaptureHook()`, which `editor/main.cpp` sets to `CaptureViewForAutomation`: OkayRenderer (the
+renderer the Scene view uses: sky, water, post effects) draws the asked view at the asked size, at most 1280 x 720 a
+view, with the same view maths as the software picture (`testing::SceneViewFor`, split out of `RenderSceneToImage` so
+both use one copy). It runs when the command runs (between frames: the link, MCP and the AI agent run commands there),
+not inside the views' own drawing; the GL contexts are released and restored as the camera-stack pass does. The software
+renderer stays the fallback: headless hosts, a bigger picture, or a failure (the answer then has a note). The answer
+names the renderer; `renderer: "software"` or `"editor"` asks for one.
+
+Tests (`test_automation`, "viewport.screenshot through the host's renderer ..."): headless with no hook (software;
+`editor` refused), a hook that draws with OkayRenderer's own software backend (the same call the editor makes; one view
+and four sides), a picture too big for it (software), a hook that fails (software with a note; `editor` refused).
+Unverified: the editor's own hook on a graphics card (main.cpp was only compiled for syntax here, not built or run;
+Windows not run). `world.lighting` still measures the software picture (stage 4's rest).
+
 ## D. Plan
 
 In dependency order. Each stage: what exists, the gap, how it is tested.
@@ -235,16 +321,14 @@ In dependency order. Each stage: what exists, the gap, how it is tested.
 area follow the map); `asset.sizes` (gap: the project's prefab and model boxes and texture pixels, read once and cached;
 test: a prefab of known size); the MCP `build_level` prompt and its OkayScript port naming the stage 2 commands.
 
-**Stage 3 - seeing the real picture.** Exists: `viewport.screenshot` on the software test renderer; the editor's
-renderers can read a frame back (`RenderToPixels` in `editor/main.cpp`). Gap: `Host::CaptureView` implemented by the
-running editor with the Scene view's own renderer (OkayRenderer), at a small size, off the frame path; the software
-picture stays as the headless fallback. Test: headless, a golden picture of a fixed scene; in the editor on the
-owner's PC (unverified here).
+**Stage 3 - seeing the real picture.** Built (C5): `Host::CaptureView`, the editor's OkayRenderer hook, the software
+fallback. Left: run it in the editor on the owner's PC (unverified here); `world.lighting` on the captured picture.
 
 **Stage 4 - lighting evaluation.** Built early, with stage 2 (`world.lighting`, C2). Left: measure the Scene view's
 own picture once stage 3 gives one (sky, water and post effects change what is too dark or bright).
 
-**Stage 5 - the loop without a person.** Exists: the agent loop, limits, approval, undo of a run. Gap: a build mode
+**Stage 5 - the loop without a person.** (2026-12-10: `automation.batch` all or nothing and `undo.checkpoint` /
+`undo.rollback` were added for the Core lane, tracker C-3 to C-5; the per-object undo is still to do, C-10.) Exists: the agent loop, limits, approval, undo of a run. Gap: a build mode
 that runs build - check - look - fix until `world.check` is clean and a picture budget is used, without asking at
 every step (the owner chooses the limits); the undo step made cheaper for big scenes (a per-object delta instead of
 writing the whole scene). Test: the agent with a fake API reaches a clean check in a bounded number of requests; undo

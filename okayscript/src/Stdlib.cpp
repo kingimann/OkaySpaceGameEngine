@@ -71,6 +71,7 @@ void InstallCoreLibrary(Interpreter& in) {
 
 void InstallStandardLibrary(Interpreter& in) {
     InstallCoreLibrary(in);
+    InstallLibraryModules(in);
 
     Interpreter* self = &in;
     auto printLine = [self](Args& a) {

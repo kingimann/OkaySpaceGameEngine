@@ -108,6 +108,12 @@ struct FunctionDecl {
     /// `async function F()` (design note 73): a call makes a task that runs on the script's own scheduler; `await`
     /// inside it waits for another task without holding up the others.
     bool isAsync = false;
+    /// A method written `function M(ref this, ..)`: it may change the object it is called on (design note 134).
+    bool refThis = false;
+    /// A method of a `struct` written without `ref this` (design note 134): with the typed number model on, its body
+    /// may not change the struct, as natively (OS2006). `selfFields` are the struct's field names and
+    /// `selfRefMethods` its `ref this` methods, which such a body may not call on itself. Empty otherwise.
+    std::vector<std::string> selfFields, selfRefMethods;
     /// `body` as bytecode, compiled the first time it runs; set when loaded from a bytecode file (body then empty).
     mutable ChunkPtr code;
     /// The defaults as bytecode (null: none), compiled the first time they are used, or loaded with the program.
@@ -324,6 +330,9 @@ struct IndexCompoundAssignExpr : ExprOf<ExprKind::IndexCompoundAssign> {
 struct LambdaExpr : ExprOf<ExprKind::Lambda> {
     int id = 0;
     std::vector<std::string> params;
+    /// `(long n, List<int> xs) =>`: each parameter's declared kind and list or map item type (CollectionItems), as a
+    /// function's (design note 135); empty when none is written.
+    std::vector<unsigned char> paramKinds, paramItems;
     std::vector<ExprPtr> defaults;
     StmtList body;   ///< compiled with the code that makes the lambda (LambdaProto in Bytecode.hpp)
     std::string Dump() const override;
@@ -355,8 +364,9 @@ struct VarDeclStmt : StmtOf<StmtKind::VarDecl> {
     std::string Dump() const override;
 };
 struct ReturnStmt : StmtOf<StmtKind::Return> { ExprPtr e; explicit ReturnStmt(ExprPtr x) : e(std::move(x)) {} std::string Dump() const override; };
-struct BreakStmt : StmtOf<StmtKind::Break> { std::string Dump() const override; };
-struct ContinueStmt : StmtOf<StmtKind::Continue> { std::string Dump() const override; };
+/// `break` / `continue`, or `break rows` for the loop named `rows: for ..` (design note 137).
+struct BreakStmt : StmtOf<StmtKind::Break> { std::string label; std::string Dump() const override; };
+struct ContinueStmt : StmtOf<StmtKind::Continue> { std::string label; std::string Dump() const override; };
 struct ThrowStmt : StmtOf<StmtKind::Throw> { ExprPtr e; explicit ThrowStmt(ExprPtr x) : e(std::move(x)) {} std::string Dump() const override; };
 /// try { ... } catch (e) { ... } finally { ... }. The catch variable holds the error's message, or the value a script
 /// threw when that is not text; `catch (Error e)` (any type word) holds an error object {message, line, value}.
@@ -369,19 +379,22 @@ struct TryStmt : StmtOf<StmtKind::Try> {
 };
 struct BlockStmt : StmtOf<StmtKind::Block> { StmtList body; std::string Dump() const override; };
 struct IfStmt : StmtOf<StmtKind::If> { ExprPtr cond; StmtList thenB, elseB; std::string Dump() const override; };
-struct WhileStmt : StmtOf<StmtKind::While> { ExprPtr cond; StmtList body; std::string Dump() const override; };
-struct DoWhileStmt : StmtOf<StmtKind::DoWhile> { ExprPtr cond; StmtList body; std::string Dump() const override; };
-/// switch (x) { case 1: ...; break; default: ... } with C-style fall-through.
+// `label`: the loop's name, `rows: while (..)` (design note 137; empty when it has none).
+struct WhileStmt : StmtOf<StmtKind::While> { ExprPtr cond; StmtList body; std::string label; std::string Dump() const override; };
+struct DoWhileStmt : StmtOf<StmtKind::DoWhile> { ExprPtr cond; StmtList body; std::string label; std::string Dump() const override; };
+/// switch (x) { case 1: ...; default: ... }: a case with statements ends the switch (no fall-through, design notes
+/// 128 and 136); a case with none shares the next one's.
 struct SwitchStmt : StmtOf<StmtKind::Switch> {
     struct Case { ExprPtr match; StmtList body; bool isDefault = false; };
     ExprPtr subject; std::vector<Case> cases;
     std::string Dump() const override;
 };
 /// for (init; cond; step) body. The init runs in the current scope (function-level scoping).
-struct ForStmt : StmtOf<StmtKind::For> { StmtPtr init; ExprPtr cond; ExprPtr step; StmtList body; std::string Dump() const override; };
+struct ForStmt : StmtOf<StmtKind::For> { StmtPtr init; ExprPtr cond; ExprPtr step; StmtList body; std::string label; std::string Dump() const override; };
 /// for x in list / foreach (var x in list): a list's items, or a map's keys (or {Key, Value} pairs).
 struct ForEachStmt : StmtOf<StmtKind::ForEach> {
     std::string var; ExprPtr iterable; StmtList body; bool pairs = false;
+    std::string label;   ///< `cells: foreach (..)` (design note 137)
     /// `for i in lo..hi` and `repeat n` (owner point 6, design note 125), as the native compiler has them: when set,
     /// `iterable` is lo and this is hi (b not included). hi is worked out first and once, then lo; both must be whole
     /// numbers and get one type (Op::RangeStart); `var` (empty for `repeat`) is read only in the body. The two hidden

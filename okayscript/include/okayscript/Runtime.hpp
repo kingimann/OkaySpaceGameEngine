@@ -347,6 +347,8 @@ public:
     bool MaySee(bool isPublic, bool isInternal, const UserClass* owner) const;
     /// The static field `name` of class c or a base: its value's place (made on first use), or nullptr.
     V* StaticField(const UserClass* c, const std::string& name);
+    /// v as the static field `name` of c (or a base) keeps it: its declared type and item type, typed model only.
+    V StaticValue(const UserClass* c, const std::string& name, const V& v);
     /// ClassName.Method(args): a static method. False when `cls` is no class or has no such static method.
     bool CallStatic(const std::string& cls, const std::string& method, std::vector<V>& args, V& out);
     /// `a op b` with a class object on either side that defines `operator op`: true with out set.
@@ -379,6 +381,13 @@ public:
     /// those that are struct objects copied too (natively a struct holds its struct fields in place); a field that
     /// holds a class object or a list still shares it, as natively.
     V CopyStruct(const V& v);
+    /// Op::PlaceGuard (design note 134): walk the dotted name `path` from a parameter or `foreach` name (kind 0, 1) or
+    /// from the `this` of a struct method (kind 2); true while every value walked is a struct object. `obj` is the
+    /// last value walked.
+    bool GuardWalk(const std::string& path, int kind, V& obj);
+    /// The end of a PlaceGuard: when `on`, the place written (`obj`; for a method call, the `ref this` method
+    /// `method` of `obj`) belongs to a struct the body can only read: the native error (OS2006).
+    void GuardEnd(bool on, const V& obj, const std::string& root, int kind, const std::string* method, int line);
 
     // ---- Destructors: `destructor() { ... }` in a class (2026-12-05), kept as the method named "~" ----
     /// The objects whose last reference has gone, each waiting for its destructor (its fields, "__class" among them).

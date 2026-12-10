@@ -1,0 +1,52 @@
+// What a parameter, a `foreach` name and a method's `this` may change (design note 134): a class object's fields
+// (it is shared), a struct through `ref this`, and a struct's class field; a struct itself only through a copy.
+class Counter {
+    public long n
+}
+struct P {
+    public long x
+    public function Bump(ref this) { x = x + 1 }
+    public function Plus(long k) -> P {
+        var q = this
+        q.x = q.x + k
+        return q
+    }
+}
+struct Holder {
+    public Counter c
+    public function Count() { c.n = c.n + 1 }
+}
+function Hit(Counter c) {
+    c.n = c.n + 10
+}
+function Touch(Holder h) {
+    h.c.n = h.c.n + 100
+}
+function Moved(P p) -> P {
+    var q = p
+    q.Bump()
+    return q
+}
+var k = Counter { n = 0 }
+Hit(k)
+print(k.n)
+var h = Holder { c = k }
+Touch(h)
+print(k.n)
+h.Count()
+print(k.n)
+var a = P { x = 1 }
+a.Bump()
+print(a.x)
+var b = a.Plus(5)
+print(a.x)
+print(b.x)
+var m = Moved(a)
+print(a.x)
+print(m.x)
+List<Counter> cs = [Counter { n = 1 }, Counter { n = 2 }]
+foreach (c in cs) {
+    c.n = c.n * 3
+}
+print(cs[0].n)
+print(cs[1].n)

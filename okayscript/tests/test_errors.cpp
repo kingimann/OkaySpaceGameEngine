@@ -241,6 +241,24 @@ int main() {
              std::string("a\n97\n\xce\xbb\ntrue\n"));
     CHECK_EQ(Typed("print(1000 as signed char)\nprint(-1 as unsigned long)\nprint(2.9e10 as int)\nprint(-3.7 as int)"),
              std::string("-24\n18446744073709551615\n2147483647\n-3\n"));
+    TEST("typed numbers: a parameter, a `foreach` name and a read `this` cannot change a struct (OS2006, design note 134)");
+    {
+        const std::string src = "struct P {\n    public long x\n}\nfunction Change(P p) {\n    p.x = 5\n}\n"
+                                "var a = P { x = 1 }\nChange(a)\nprint(a.x)";
+        const std::string got = Typed(src);
+        CHECK(got.find("ERROR runtime 5: error OS2006: `p` is a parameter") == 0);
+        CHECK_EQ(Run(src), std::string("5\n"));   // the engine's rules: objects are shared, nothing is checked
+        CHECK(Typed("function F(long n) {\n    n = 2\n}\nF(1)").find("OS2006: `n` is a parameter") != std::string::npos);
+        CHECK_EQ(Run("function F(n) {\n    n = 2\n    print(n)\n}\nF(1)"), std::string("2\n"));
+        CHECK(Typed("List<long> xs = [1]\nforeach (x in xs) {\n    x = 3\n}").find("`x` is a `foreach` name") != std::string::npos);
+        CHECK(Typed("struct P {\n    public long x\n    public function R() { x = 0 }\n}\nvar a = P { x = 1 }\na.R()")
+                  .find("borrows `this` to read") != std::string::npos);
+        // a class object's fields can change through a parameter; a struct's through `ref this`
+        CHECK_EQ(Typed("class C {\n    public long v\n}\nfunction F(C c) {\n    c.v = 4\n}\nvar c = C()\nF(c)\nprint(c.v)\n"
+                       "struct P {\n    public long x\n    public function B(ref this) { x = x + 1 }\n}\n"
+                       "var p = P { x = 1 }\np.B()\nprint(p.x)"),
+                 std::string("4\n2\n"));
+    }
     TEST("typed numbers are off by default: the engine's rules are unchanged");
     CHECK_EQ(Run("print(7 / 2)\nint z = 0\nprint(1 / z)\nprint(1e3)"), std::string("3.5\n0\n1000\n"));
     CHECK_EQ(Run("print('a')\nprint(16777217)"), std::string("a\n16777216\n"));

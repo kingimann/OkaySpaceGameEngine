@@ -547,6 +547,9 @@ private:
     FunctionDecl ParseParamsAndBody(bool result = false) {
         FunctionDecl decl;
         Expect(Tok::LParen, "'('");
+        if (Check(Tok::Ident) && Peek().text == "ref" && m_toks[m_pos + 1].type == Tok::Ident &&
+            m_toks[m_pos + 1].text == "this")
+            decl.refThis = true;   // `ref this`: the method may change its object (design note 134)
         if (!Check(Tok::RParen)) {
             do {
                 // `dt`, `float dt`, `List<int> xs`, `ref int n` — the last identifier is the name.
@@ -1029,6 +1032,17 @@ private:
         }
         Expect(Tok::RBrace, "'}'");
         Match(Tok::Semicolon);
+        if (cls.isStruct) {   // design note 134: a method without `ref this` reads the struct and may not change it
+            std::vector<std::string> fieldNames, refMethods;
+            for (const FieldDef& f : cls.fields) fieldNames.push_back(f.name);
+            for (const auto& kv : cls.methods)
+                if (kv.second.decl.refThis) refMethods.push_back(kv.first);
+            for (auto& kv : cls.methods)
+                if (!kv.second.decl.refThis && kv.first != "~" && kv.first.compare(0, 4, "set_") != 0) {
+                    kv.second.decl.selfFields = fieldNames;
+                    kv.second.decl.selfRefMethods = refMethods;
+                }
+        }
         m_classes.emplace(name, std::move(cls));
     }
 

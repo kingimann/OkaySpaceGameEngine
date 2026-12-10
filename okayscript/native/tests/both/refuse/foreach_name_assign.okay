@@ -1,0 +1,6 @@
+// A `foreach` name can be read, not changed (OS2006, design note 134).
+List<long> xs = [1, 2]
+foreach (x in xs) {
+    x = 3
+}
+print(xs[0])

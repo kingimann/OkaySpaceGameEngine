@@ -11231,3 +11231,47 @@ or run here. When the engine's rules move to the typed number model or the owner
 `Compile.cpp` (Switch: end a case with a jump whatever `typed` is) plus those two tests.
 
 No code changed for this note. **Possible IP conflicts:** none found.
+
+## 134. One syntax for native and VM: what a parameter, a `foreach` name and a read `this` may change (2026-12-10)
+
+Unification step 6, design note 129's "still different" (`LANGUAGE_COMPLETENESS.md` S-81, S-86): natively a
+parameter, a `foreach` name and a method's `this` without `ref this` are lent to be read, so changing them is OS2006
+while compiling; the script VM let a parameter change its own copy, a `foreach` name change the item itself, and any
+method change its struct.
+
+- With the typed number model on (`okayscript script`, `okayscript --compile`), the VM's compiler (Compile.cpp,
+  ReadOnlyKind) knows the parameters of each function, method, constructor, accessor and lambda, the name of each
+  `foreach` while its loop is compiled, and, for a method of a `struct` written without `ref this`, the struct's
+  fields and its `ref this` methods (the parser records `ref this` in `FunctionDecl::refThis` and gives such a method
+  `selfFields` and `selfRefMethods`, Parser.cpp ParseUserClass).
+- Refused while compiling, whatever the type, at the line and column of the statement, with the native message:
+  `n = v`, `n += v`, `n++`, `n ??= v` on a parameter or a `foreach` name; in a struct method without `ref this`, a
+  field written alone (`x = 0`) and a call of one of its `ref this` methods (`Bump()`).
+- Checked while running, where it depends on the value (a new instruction `place_guard`, op 79, bytecode format
+  1.4): `p.x = v`, `p.a.x = v`, `p.items[i] = v`, `ps[i].x = v` through such a name, `this.x = v`, `pos.x = v` (a
+  field of a read `this`), and `p.Bump()` for a `ref this` method. The guard walks the place from the name: while
+  every value on the way is a struct object, the place belongs to the lent struct, and writing it (or a list or map
+  inside it) is the native OS2006; once a class object is passed, the place is that object's, which may change
+  through any reference (natively the same: a class field stops the check). A property on the way stops the check
+  (what its accessor does is its own).
+- Under the engine's rules nothing changes (no check is compiled), so engine game scripts keep changing their
+  parameters (not run here: the engine was not built; its two VM sources were compiled with `-fsyntax-only`).
+- The messages say what to do in a script: "return the changed value; `ref` parameters need `okayscript run`" for a
+  parameter (the VM has no `ref` parameters yet, S-80), "change the item through the list" for a `foreach` name.
+- Still different: a List or Map parameter (not inside a struct) can still be changed in the VM (`xs.Add(1)`,
+  `xs[0] = 1`), natively OS2006 (a List is a struct there); the VM's lists are shared, and without `ref` parameters a
+  script would have no way left to change a caller's list. A lambda changing a parameter of the function around it
+  is not checked.
+- Cost: none in the engine's VM and the native compiler; in `okayscript script` one instruction where a place is
+  written through a parameter, a `foreach` name or a read `this`.
+
+**Tests.** `tests/both/refuse/param_assign`, `param_compound`, `lambda_param_assign`, `param_struct_field`,
+`param_struct_nested`, `param_struct_list_item`, `param_struct_ref_method`, `foreach_name_assign`,
+`foreach_struct_field`, `method_without_ref_this`, `method_this_field`, `method_calls_ref_method` (each refused by
+both at the same line); `tests/both/agree/read_only_places` (a class object's fields through a parameter and a
+`foreach` name, a struct's class field, `ref this`, copies changed); `okayscript/tests/test_errors.cpp` "typed
+numbers: a parameter, a `foreach` name and a read `this` cannot change a struct" (and the engine's rules unchanged).
+`run_both.sh`: 408 passed, 0 failed. The VM's own tests and CLI cases pass unchanged.
+
+**Written from, and IP.** Written from our native compiler's rules (`Check.cpp` Changeable and ReadOnlyCheck, their
+OS2006 messages) and the VM's compiler, in our own words. **Possible IP conflicts:** none found.

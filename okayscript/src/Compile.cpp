@@ -37,7 +37,12 @@ public:
     }
     /// A function or lambda: parameters take the first slots, then each name the body declares.
     /// A local a lambda inside uses gets no slot: it lives in the frame's box (Chunk::boxNames), by name.
-    void Function(const std::vector<std::string>& params, const StmtList& body) {
+    void Function(const std::vector<std::string>& params, const StmtList& body, const FunctionDecl* decl = nullptr) {
+        if (typed) {   // design note 134: a parameter can be read, not changed, as natively (OS2006)
+            for (const std::string& p : params)
+                if (p != "this") readOnly[p] = 0;
+            if (decl && !decl->selfFields.empty()) self = decl;
+        }
         std::unordered_set<std::string> captured;
         CollectCapturedNames(params, body, captured);
         for (const std::string& p : params) {
@@ -62,6 +67,87 @@ public:
     }
 
 private:
+    // ---- Places that can only be read (design note 134; typed number model only) ----
+    /// Names this body may read and not change: 0 a parameter, 1 a `foreach` name (while its loop is compiled).
+    std::unordered_map<std::string, unsigned char> readOnly;
+    /// A struct method written without `ref this`: its fields and `ref this` methods (null otherwise).
+    const FunctionDecl* self = nullptr;
+    /// The nodes of an assignment's target chain (Member and Index) after which a PlaceGuard step is emitted.
+    std::unordered_set<const Expr*> guardSteps;
+    bool IsLocal(const std::string& n) const {
+        if (slots.count(n)) return true;
+        for (const std::string& b : c.boxNames) if (b == n) return true;
+        return false;
+    }
+    static bool Listed(const std::vector<std::string>& v, const std::string& n) {
+        for (const std::string& x : v) if (x == n) return true;
+        return false;
+    }
+    /// What the dotted name `n` (its first part) can only read: 0 a parameter, 1 a `foreach` name, 2 the `this` of a
+    /// struct method without `ref this` (`this`, or a field written alone), -1 none.
+    int ReadOnlyKind(const std::string& n) const {
+        if (!typed) return -1;
+        const std::string root = n.substr(0, n.find('.'));
+        auto it = readOnly.find(root);
+        if (it != readOnly.end()) return it->second;
+        if (self && (root == "this" || (Listed(self->selfFields, root) && !IsLocal(root)))) return 2;
+        return -1;
+    }
+    std::string ReadOnlyMessage(const std::string& n, int kind) const {
+        const std::string root = n.substr(0, n.find('.'));
+        if (kind == 2) return "error OS2006: this method borrows `this` to read: write `ref this` to change it";
+        if (kind == 1)
+            return "error OS2006: `" + root + "` is a `foreach` name: it can be read, not changed (change the item "
+                   "through the list, `xs[i] = ..`)";
+        return "error OS2006: `" + root + "` is a parameter: it can be read, not changed (return the changed value; "
+               "`ref` parameters need `okayscript run`)";
+    }
+    /// An assignment to the name `n` (`n = v`, `n += v`, `n ??= v`, `n++`; dotted: `p.x = v`).
+    void GuardName(const std::string& n) {
+        const int kind = ReadOnlyKind(n);
+        if (kind < 0) return;
+        const auto dot = n.rfind('.');
+        if (dot == std::string::npos) throw ScriptError(ReadOnlyMessage(n, kind), lineNow, colNow);
+        // `p.x = v`: the object p (`p.a.x`: p.a) is checked while running: a struct is refused, a class object is not
+        Instr& g = c.code[Emit(Op::PlaceGuard, 1 | 4, Str(n.substr(0, dot)))];
+        g.b = kind;
+        g.d = lineNow;
+    }
+    /// The root name of an assignment target's object chain (`ps[i].x`, `p.items[0]`), or null.
+    static const VarExpr* ChainRoot(const Expr* e) {
+        for (;;) {
+            if (e->kind == ExprKind::Member) e = static_cast<const MemberExpr*>(e)->obj.get();
+            else if (e->kind == ExprKind::Index) e = static_cast<const IndexExpr*>(e)->arr.get();
+            else if (e->kind == ExprKind::Var) return static_cast<const VarExpr*>(e);
+            else return nullptr;
+        }
+    }
+    /// Compile the object of `obj.f = v`, `obj[i] = v` or `obj.M()` (method `method`, or "" for a write), checking
+    /// while running that it is not a struct that a parameter, a `foreach` name or a read `this` holds.
+    void GuardedObject(const Expr& obj, const std::string& method = "") {
+        const VarExpr* root = ChainRoot(&obj);
+        const int kind = root ? ReadOnlyKind(root->n) : -1;
+        if (kind < 0) { Expression(obj); return; }
+        Instr& g = c.code[Emit(Op::PlaceGuard, 1, Str(root->n))];
+        g.b = kind;
+        g.d = lineNow;
+        for (const Expr* e = &obj; e != root;
+             e = e->kind == ExprKind::Member ? static_cast<const MemberExpr*>(e)->obj.get()
+                                             : static_cast<const IndexExpr*>(e)->arr.get())
+            guardSteps.insert(e);
+        Expression(obj);
+        guardSteps.clear();
+        Instr& end = c.code[Emit(Op::PlaceGuard, method.empty() ? 4 : 8, Str(root->n))];
+        end.b = kind;
+        end.d = lineNow;
+        if (!method.empty()) end.c = Str(method);
+    }
+    void GuardStep(const Expr& ex) {
+        if (guardSteps.empty() || !guardSteps.count(&ex)) return;
+        c.code[Emit(Op::PlaceGuard, 2)].d = lineNow;
+    }
+    int colNow = 0;   ///< the column of the statement being compiled (EmitLine)
+
     int depth = 0;
     int tryDepth = 0;
     std::vector<LoopTargets> loops;
@@ -117,7 +203,7 @@ private:
     }
 
     /// `line` at the start of a statement: its line (a) and column (b).
-    void EmitLine(const Stmt& st) { c.code[Emit(Op::Line, st.line)].b = st.column; lineNow = st.line; }
+    void EmitLine(const Stmt& st) { c.code[Emit(Op::Line, st.line)].b = st.column; lineNow = st.line; colNow = st.column; }
     int lineNow = 0;   ///< the line of the statement being compiled (EmitLine)
     std::size_t Emit(Op op, int a = 0, int k = -1, Tok tok = Tok::End) {
         Instr in;
@@ -316,6 +402,7 @@ private:
             }
             case ExprKind::Assign: {
                 auto& e = static_cast<const AssignExpr&>(ex);
+                GuardName(e.n);
                 Kept(*e.value);
                 if (!e.plain) { Emit(Op::AssignQualified, 0, Str(e.n)); return; }
                 const int slot = SlotOf(e.n);
@@ -380,11 +467,12 @@ private:
                 const int end = Here();
                 if (!simple) PatchTo(skip, end);
                 if (e.safe) PatchTo(skipNull, end);
+                GuardStep(ex);
                 return;
             }
             case ExprKind::IndexAssign: {
                 auto& e = static_cast<const IndexAssignExpr&>(ex);
-                Expression(*e.arr);
+                GuardedObject(*e.arr);
                 Kept(*e.value);
                 const bool simple = SimpleIndex(*e.index);
                 std::size_t skip = 0;
@@ -397,7 +485,7 @@ private:
             }
             case ExprKind::IndexCompoundAssign: {
                 auto& e = static_cast<const IndexCompoundAssignExpr&>(ex);
-                Expression(*e.arr);
+                GuardedObject(*e.arr);
                 Expression(*e.value);
                 const std::size_t skip = Emit(Op::SkipUnlessIndexable);
                 c.code[skip].b = 2;
@@ -410,7 +498,7 @@ private:
             }
             case ExprKind::MethodCall: {
                 auto& e = static_cast<const MethodCallExpr&>(ex);
-                Expression(*e.obj);
+                GuardedObject(*e.obj, e.name);
                 std::size_t skip = 0;
                 if (e.safe) skip = Emit(Op::JumpIfNullishNull);   // `v?.M(x)` skips its arguments when v is null
                 for (auto& a : e.args) Kept(*a);
@@ -433,6 +521,17 @@ private:
                     Drop((int)e.args.size());
                     Push();
                     return;
+                }
+                if (typed && self && Listed(self->selfRefMethods, e.name) && !IsLocal(e.name))
+                    throw ScriptError(ReadOnlyMessage("this", 2), lineNow, colNow);   // design note 134
+                if (const auto dot = e.name.rfind('.'); dot != std::string::npos) {   // `p.Bump()`: a `ref this` method
+                    const int kind = ReadOnlyKind(e.name);
+                    if (kind >= 0) {
+                        Instr& g = c.code[Emit(Op::PlaceGuard, 1 | 8, Str(e.name.substr(0, dot)))];
+                        g.b = kind;
+                        g.c = Str(e.name.substr(dot + 1));
+                        g.d = lineNow;
+                    }
                 }
                 bool named = false;
                 for (auto& n : e.argNames) if (!n.empty()) named = true;
@@ -467,6 +566,7 @@ private:
             }
             case ExprKind::NullishAssign: {
                 auto& e = static_cast<const NullishAssignExpr&>(ex);
+                GuardName(e.n);
                 Emit(Op::GetName, 0, Str(e.n));
                 Push();
                 const std::size_t j = Emit(Op::JumpUnlessNullishKeep);
@@ -483,11 +583,12 @@ private:
                 if (e.safe) skip = Emit(Op::JumpIfNullishNull);
                 c.code[Emit(Op::Member, 0, Str(e.name))].d = e.line;
                 if (e.safe) PatchTo(skip, Here());
+                GuardStep(ex);
                 return;
             }
             case ExprKind::MemberAssign: {
                 auto& e = static_cast<const MemberAssignExpr&>(ex);
-                Expression(*e.obj);
+                GuardedObject(*e.obj);
                 Kept(*e.value);
                 c.code[Emit(Op::MemberSet, 0, Str(e.name))].d = e.line;
                 Drop();
@@ -534,6 +635,7 @@ private:
                     c.code[Emit(Op::Subscribe, 0, Str(e.name))].c = e.remove ? 1 : 0;
                     return;
                 }
+                GuardName(e.name);
                 std::size_t taken = 0;
                 const bool byName = e.rhs->kind == ExprKind::Var;
                 if (byName) {
@@ -569,6 +671,7 @@ private:
         }
         if (e.kind == ExprKind::Assign && static_cast<const AssignExpr&>(e).plain) {
             auto& a = static_cast<const AssignExpr&>(e);
+            GuardName(a.n);
             Kept(*a.value);
             const int slot = SlotOf(a.n);
             c.code[Emit(slot >= 0 ? Op::StoreSlotPop : Op::StorePop, slot, Str(a.n))].b = NewCache();
@@ -815,7 +918,12 @@ private:
                 c.code[next].c = slot;
                 c.code[next].d = s.pairs ? 1 : 0;
                 OpenLoop();
+                // design note 134: the loop's name can be read, not changed, while the loop runs (as natively)
+                const auto had = readOnly.find(s.var);
+                const int before = had == readOnly.end() ? -1 : had->second;
+                if (typed) readOnly[s.var] = 1;
                 List(s.body);
+                if (typed) { if (before < 0) readOnly.erase(s.var); else readOnly[s.var] = (unsigned char)before; }
                 Emit(Op::Jump, top);
                 EndLoop(Here(), top);
                 c.code[next].b = Here();
@@ -943,7 +1051,7 @@ const char* OpName(Op op) {
         case Op::End: return "end";
         case Op::Await: return "await"; case Op::Emit: return "emit";
         case Op::RangeStart: return "range_start";
-        case Op::CopyValue: return "copy_value";
+        case Op::CopyValue: return "copy_value"; case Op::PlaceGuard: return "place_guard";
         case Op::Count: break;
     }
     return "?";
@@ -954,10 +1062,11 @@ ChunkPtr CompileBody(const StmtList& body) {
     comp.Body(body);
     return std::make_shared<const Chunk>(std::move(comp.c));
 }
-ChunkPtr CompileFunction(const std::vector<std::string>& params, const StmtList& body, bool isAsync) {
+ChunkPtr CompileFunction(const std::vector<std::string>& params, const StmtList& body, bool isAsync,
+                         const FunctionDecl* decl) {
     Compiler comp;
     comp.c.async = isAsync;
-    comp.Function(params, body);
+    comp.Function(params, body, decl);
     return std::make_shared<const Chunk>(std::move(comp.c));
 }
 ChunkPtr CompileExpr(const Expr& e) {
@@ -968,7 +1077,7 @@ ChunkPtr CompileExpr(const Expr& e) {
 
 namespace {
 void CompileDecl(const FunctionDecl& fn) {
-    if (!fn.code) fn.code = CompileFunction(fn.params, fn.body, fn.isAsync);
+    if (!fn.code) fn.code = CompileFunction(fn.params, fn.body, fn.isAsync, &fn);
     if (fn.defaultCode.size() < fn.defaults.size()) fn.defaultCode.resize(fn.defaults.size());
     for (std::size_t i = 0; i < fn.defaults.size(); ++i)
         if (fn.defaults[i] && !fn.defaultCode[i]) fn.defaultCode[i] = CompileExpr(*fn.defaults[i]);

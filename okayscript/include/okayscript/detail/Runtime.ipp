@@ -673,6 +673,60 @@ template <class V> V BasicRuntime<V>::CopyStruct(const V& v) {
         if (kv.second.IsMap()) kv.second = CopyStruct(kv.second);
     return copy;
 }
+template <class V> bool BasicRuntime<V>::GuardWalk(const std::string& path, int kind, V& obj) {
+    std::size_t at = 0, dot = path.find('.');
+    std::string first = path.substr(0, dot);
+    if (kind == 2) {   // the `this` of a struct method: `this.a`, or a field written alone (`a.x`)
+        obj = self;
+        if (first == "this") first.clear();
+    } else {
+        if (!Has(first)) return false;
+        obj = Get(first);
+        first.clear();
+    }
+    const UserClass* c = ClassOf(obj);
+    if (!c || !c->isStruct) return false;
+    for (;;) {
+        std::string part;
+        if (!first.empty()) { part = first; first.clear(); }
+        else if (dot == std::string::npos) return true;
+        else {
+            at = dot + 1;
+            dot = path.find('.', at);
+            part = path.substr(at, dot == std::string::npos ? std::string::npos : dot - at);
+        }
+        auto m = obj.AsMap();
+        if (!m) return false;
+        auto f = m->find(part);
+        if (f == m->end()) return false;   // a property: what its accessor does is its own
+        const V next = f->second;
+        obj = next;
+        const UserClass* k = ClassOf(obj);
+        if (k && !k->isStruct) return false;   // a class object: its fields can be changed through any reference
+    }
+}
+template <class V> void BasicRuntime<V>::GuardEnd(bool on, const V& obj, const std::string& root, int kind,
+                                                  const std::string* method, int line) {
+    if (!on) return;
+    const UserClass* c = ClassOf(obj);
+    if (method) {
+        if (!c || !c->isStruct) return;
+        auto m = c->methods.find(*method);
+        if (m == c->methods.end() || !m->second.decl.refThis) return;
+    } else if (c ? !c->isStruct : !(obj.IsArray() || obj.IsMap())) {
+        return;
+    }
+    const std::string name = root.substr(0, root.find('.'));
+    std::string msg;
+    if (kind == 2) msg = "error OS2006: this method borrows `this` to read: write `ref this` to change it";
+    else if (kind == 1)
+        msg = "error OS2006: `" + name + "` is a `foreach` name: it can be read, not changed (change the item through "
+              "the list, `xs[i] = ..`)";
+    else
+        msg = "error OS2006: `" + name + "` is a parameter: it can be read, not changed (return the changed value; `ref` "
+              "parameters need `okayscript run`)";
+    throw RuntimeError(msg, Ln(line));
+}
 template <class V> bool BasicRuntime<V>::HasDestructor(const UserClass* c) const {
     for (int guard = 0; c && guard < 64; c = BaseOf(*c), ++guard)
         if (c->methods.count("~")) return true;
@@ -1017,7 +1071,7 @@ template <class V>
 V BasicRuntime<V>::InvokeCall(const FunctionDecl& fn, const V* args, std::size_t argc, const std::vector<std::string>* names) {
     auto what = [&fn] { return fn.name + "()"; };
     detail::CallDepthGuard depthGuard(CallDepth(), limits.maxCallDepth, what);
-    const Chunk& code = CodeFor(fn.params, fn.body, fn.code, fn.isAsync);
+    const Chunk& code = CodeFor(fn.params, fn.body, fn.code, fn.isAsync, &fn);
     detail::Frame<V> frame(code);   // the locals: slots, not a scope map
     const int callerLine = curLine, callerCol = curCol;
     scopes.push_back(Env{});

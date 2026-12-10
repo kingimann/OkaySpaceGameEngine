@@ -108,6 +108,12 @@ struct FunctionDecl {
     /// `async function F()` (design note 73): a call makes a task that runs on the script's own scheduler; `await`
     /// inside it waits for another task without holding up the others.
     bool isAsync = false;
+    /// A method written `function M(ref this, ..)`: it may change the object it is called on (design note 134).
+    bool refThis = false;
+    /// A method of a `struct` written without `ref this` (design note 134): with the typed number model on, its body
+    /// may not change the struct, as natively (OS2006). `selfFields` are the struct's field names and
+    /// `selfRefMethods` its `ref this` methods, which such a body may not call on itself. Empty otherwise.
+    std::vector<std::string> selfFields, selfRefMethods;
     /// `body` as bytecode, compiled the first time it runs; set when loaded from a bytecode file (body then empty).
     mutable ChunkPtr code;
     /// The defaults as bytecode (null: none), compiled the first time they are used, or loaded with the program.

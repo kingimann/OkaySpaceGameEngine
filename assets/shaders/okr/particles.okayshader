@@ -30,6 +30,16 @@
 // Only the puff's solid part (alpha 0.5 and up) writes; the rest keeps what is behind it.
 // Round 14: with u_pScreen.w the alpha-blended systems go into see-through in any order's sums as lit's see-through
 // surfaces do (oit.okayshader), so a puff behind a pane and one in front of it are mixed by their distances.
+// Round 15 (docs/rendering/okay_renderer.md "Round 15" (b)):
+//  * Soft everywhere: with a soft edge the puff also fades as it comes near the camera (clamp((distance - 0.1 m) / soft
+//    edge, 0, 1): no hard cut where the near plane slices it, no screen full of one puff), also where there is no distance
+//    picture (probe captures); on the water's near side it fades against the water's surface too (`waterDist`, the water
+//    meshes' distances, u_pExtra.x), as against the opaque scene.
+//  * The sun's shadow on a puff from four compares a quarter of the puff's half size apart across the view (four
+//    points of the puff's own volume) instead of one: a shadow's edge across a thick puff is soft, as the light it
+//    blocks goes through a depth of smoke there.
+//  * Flipbooks (ParticleSystem sheetColumns x sheetRows): i_data2 is the frame's cell; with u_pExtra.y the next frame's
+//    cell (i_data4.xy: its offset from this one) is mixed in by i_data4.z, so the animation runs smoothly between frames.
 // Our own code and formulation: Lambert's cosine law softened for a thin medium (a constant plus a cosine term), the
 // lights' falloff as lit has it, the fade a linear ramp of the gap behind the particle.
 shader "Okay/Particles";
@@ -44,6 +54,8 @@ attribute vec4 i_data2;
 attribute vec4 i_data3;
 attribute vec4 i_data4;   // MOTION: xyz the particle's move in its last step
 varying vec2 v_uv;
+varying vec3 v_uv2;      // round 15: the flipbook's next frame (xy) and how much of it (z)
+varying float v_half;    // round 15: the puff's half size (its shadow's softness)
 varying vec2 v_corner;
 varying vec4 v_color;
 varying vec3 v_world;    // the pixel's world point on the quad
@@ -62,6 +74,7 @@ uniform vec4 u_particle;   // x linear colour (the HDR chain: raise to 2.2), y s
 uniform vec4 u_pAmbientSky;      // rgb the ambient light from above
 uniform vec4 u_pAmbientGround;   // rgb the ambient light from below
 uniform vec4 u_pLights;          // x lights (at most 16), y the shadowed sun's place among them (-1: none)
+                                 // z (round 15) the see-through sums' side of the water: lit's u_refract.w (0: both)
 uniform vec4 u_pLightPos[16];    // xyz position, w type (0 directional, 1 point, 2 spot, 3 area)
 uniform vec4 u_pLightDir[16];    // xyz direction, w range
 uniform vec4 u_pLightColor[16];  // rgb colour x intensity, w falloff (1: inverse square)
@@ -77,9 +90,11 @@ uniform mat4 u_mPrevViewProj;    // MOTION: last frame's
 uniform mat4 u_stMap;            // TINT: world -> the depth tile's (u, v, depth), each 0..1 (shadow_tint.okayshader's)
 uniform vec4 u_stAtlas;          // TINT: the tile in the depth atlas: xy its corner, zw its size
 uniform vec4 u_stInfo;           // TINT: x the depth bias toward the light, y half a depth texel of the tile, z the share
+uniform vec4 u_pExtra;           // round 15: x 1 with `waterDist`, y 1 blend a flipbook's frames (i_data4)
 texture picture;
 texture shadowMap compare;       // the sun's cascades side by side (a stand-in when u_pShadow.x is 0)
 texture sceneDist;               // the opaque scene's distances (a stand-in when u_pScreen.x is 0)
+texture waterDist;               // round 15: the water surfaces' distances, lineardepth's packing (a stand-in when u_pExtra.x is 0)
 
 vertex {
     float c = cos(i_data1.w);
@@ -163,6 +178,9 @@ vertex {
     v_sun = sunLight;
     vec2 t = a_position * 0.5 + 0.5;
     v_uv = vec2(mix(i_data2.x, i_data2.z, t.x), mix(i_data2.w, i_data2.y, t.y));   // the top edge (corner y = 1) reads v0
+    v_uv2 = vec3(v_uv, 0.0);
+    v_half = i_data0.w;
+    if (u_pExtra.y > 0.5 && MOTION + TINT < 0.5) v_uv2 = vec3(v_uv + i_data4.xy, clamp(i_data4.z, 0.0, 1.0));
     v_corner = a_position;
     v_color = i_data3;
     if (u_particle.x > 0.5) v_color.rgb = pow(max(v_color.rgb, vec3(0.0)), vec3(2.2));
@@ -174,10 +192,17 @@ fragment {
         float core = 1.0 - smoothstep(0.5, 0.625, r);
         float halo = (1.0 - smoothstep(0.85, 1.0, r)) * (1.0 / 3.0);
         c.a *= max(core, halo);
+    } else if (v_uv2.z > 0.0) {   // round 15: a flipbook's two frames mixed
+        c *= mix(sample(picture, v_uv), sample(picture, v_uv2.xy), v_uv2.z);
     } else {
         c *= sample(picture, v_uv);
     }
     if (MOTION + TINT < 0.5) {
+    if (abs(u_pLights.z) > 0.5) {   // round 15: one side of the water's level (lit.okayshader's u_refract.w)
+        float wl = abs(u_pLights.z) - 10000.0;
+        float below = v_world.y < wl ? 1.0 : 0.0;
+        if ((u_pLights.z > 0.0 ? below : 1.0 - below) < 0.5) discard;
+    }
     if (u_particle.z > 0.0) {
         float sh = 1.0;
         if (u_pShadow.x > 0.5) {   // the sun through the cascade this pixel's point lies in (volfog's rule)
@@ -190,8 +215,18 @@ fragment {
             for k in 0..4 {
                 if (k == pick) {
                     vec3 q = (u_pCascade[k] * vec4(v_world, 1.0)).xyz;
-                    if (q.z < 1.0 && q.x > 0.0 && q.x < 1.0 && q.y > 0.0 && q.y < 1.0)
-                        sh = 1.0 - u_pShadow.z * (1.0 - sampleCompare(shadowMap, vec2((k + q.x) / u_pShadow.y, q.y), q.z));
+                    if (q.z < 1.0 && q.x > 0.0 && q.x < 1.0 && q.y > 0.0 && q.y < 1.0) {
+                        // round 15: four points of the puff around this one (a quarter of its half size along the
+                        // camera's right and up), each through the cascade (the 2 x 2 blend each): a soft edge
+                        float lsum = 0.0;
+                        float rr = v_half * 0.25;
+                        for j in 0..4 {
+                            vec3 wo = u_cameraRight.xyz * (j < 1.5 ? -rr : rr) + u_cameraUp.xyz * ((j < 0.5 || (j > 1.5 && j < 2.5)) ? -rr : rr);
+                            vec3 tq = (u_pCascade[k] * vec4(v_world + wo, 1.0)).xyz;
+                            lsum += sampleCompare(shadowMap, vec2((k + clamp(tq.x, 0.0, 1.0)) / u_pShadow.y, clamp(tq.y, 0.0, 1.0)), tq.z);
+                        }
+                        sh = 1.0 - u_pShadow.z * (1.0 - lsum * 0.25);
+                    }
                 }
             }
         }
@@ -216,12 +251,19 @@ fragment {
         float through = 1.0 - clamp(c.a * u_stInfo.z, 0.0, 1.0);
         color = vec4(vec3(mix(1.0, through, front)), front > 0.5 ? 1.0 - clamp(q.z, 0.0, 1.0) : 0.0);   // round 14: alpha the depth (shadow_tint's)
     } else {
+        float pd = length(u_eye.xyz - v_world);
+        if (u_particle.w > 0.0) c.a *= clamp((pd - 0.1) / u_particle.w, 0.0, 1.0);   // round 15: near the camera
         if (u_particle.w > 0.0 && u_pScreen.x > 0.5 && v_screen.w > 0.00001) {
             vec2 suv = v_screen.xy / v_screen.w * 0.5 + 0.5;
             if (u_pScreen.z > 0.5) suv.y = 1.0 - suv.y;
-            vec4 dp = sampleLevel(sceneDist, clamp(suv, vec2(0.0), vec2(1.0)), 0.0);
+            suv = clamp(suv, vec2(0.0), vec2(1.0));
+            vec4 dp = sampleLevel(sceneDist, suv, 0.0);
             float dn = dp.r + dp.g / 255.0;
-            if (dn < 0.999) c.a *= clamp((dn * u_pScreen.y - length(u_eye.xyz - v_world)) / u_particle.w, 0.0, 1.0);
+            if (u_pExtra.x > 0.5) {   // round 15: the water's surface too (the nearer of the two)
+                vec4 wp = sampleLevel(waterDist, suv, 0.0);
+                dn = min(dn, wp.r + wp.g / 255.0);
+            }
+            if (dn < 0.999) c.a *= clamp((dn * u_pScreen.y - pd) / u_particle.w, 0.0, 1.0);
         }
         color = c;
         if (u_pScreen.w > 0.5) {   // round 14: lit's weight (McGuire and Bavoil's equation 7, as lit.okayshader's u_refract.y)

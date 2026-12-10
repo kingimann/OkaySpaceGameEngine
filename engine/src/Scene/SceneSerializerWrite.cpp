@@ -3213,6 +3213,10 @@ void WriteComponentRecords(std::ostream& out, GameObject* go, const ObjectNumber
             out << "  particleslight " << ps->lighting << " " << (ps->receiveShadows ? 1 : 0) << " " << ps->softness << "\n";
         // Round 12: no shadow from the particles (own record, only when off: a file from before loads casting).
         if (!ps->castShadows) out << "  particlesshadow 0\n";
+        // Round 15: a flipbook (own record, only when the picture has more than one frame).
+        if (ps->Flipbook())
+            out << "  particlessheet " << ps->SheetColumns() << " " << ps->SheetRows() << " " << ps->sheetCycles << " "
+                << (ps->sheetBlend ? 1 : 0) << "\n";
     }
     // Sequence player (cutscenes). key=value record; the playback state is not saved.
     for (auto* sp : go->GetComponents<SequencePlayer>()) {   // every instance

@@ -1,0 +1,8 @@
+module csv_read_without_try
+import okay.csv
+
+// design note 173: Read can fail with a ReadError (a quote out of place), so it needs try or catch (OS2090)
+function main() {
+    var rows = csv.Read("a,b")
+    print(rows.Length())
+}

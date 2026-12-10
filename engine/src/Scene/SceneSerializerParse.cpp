@@ -5213,6 +5213,15 @@ bool ParseStep(Scene& scene, ParseSession& S, bool clear,
                     ps->lighting = std::isfinite(lit) ? std::min(std::max(lit, 0.0f), 1.0f) : 1.0f;
                     ps->receiveShadows = (sh != 0);
                     ps->softness = std::isfinite(soft) ? std::min(std::max(soft, 0.0f), 100.0f) : 0.3f;
+                } else if (field == "particlessheet") {   // round 15: a flipbook (ParticleSystem::sheetColumns ..)
+                    auto* ps = LastOf(go->GetComponents<ParticleSystem>());   // the one the `particles` record above made
+                    if (!ps) ps = go->AddComponent<ParticleSystem>();
+                    int cols = 1, rows = 1, blend = 1; float cyc = 1.0f;
+                    in >> cols >> rows >> cyc >> blend;
+                    ps->sheetColumns = std::min(std::max(cols, 1), 64);
+                    ps->sheetRows = std::min(std::max(rows, 1), 64);
+                    ps->sheetCycles = std::isfinite(cyc) && cyc > 0.0f ? std::min(cyc, 1000.0f) : 1.0f;
+                    ps->sheetBlend = (blend != 0);
                 } else if (field == "particlesshadow") {   // round 12: ParticleSystem::castShadows
                     auto* ps = LastOf(go->GetComponents<ParticleSystem>());   // the one the `particles` record above made
                     if (!ps) ps = go->AddComponent<ParticleSystem>();

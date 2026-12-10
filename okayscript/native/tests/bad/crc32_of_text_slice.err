@@ -1,0 +1,1 @@
+bad/crc32_of_text_slice.okay:6:26: error OS2002: expected unsigned char[], found string_view

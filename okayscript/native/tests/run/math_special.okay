@@ -1,0 +1,143 @@
+module math_special
+import okay.math
+
+// design note 180: math.Erf, Erfc, Gamma and LogGamma. The reference values were worked out by hand from the functions'
+// definitions in 80-digit decimal arithmetic (erf by its Taylor series, erfc by Laplace's continued fraction above 3,
+// ln Gamma by Stirling's series at x + 40 with the recurrence back, Gamma below 0 by the reflection formula), each at
+// the exact double the literal gives, then rounded to the nearest double: "exact" is that double, "1 ulp" its
+// neighbour. Then the special values of ISO C Annex F (F.10.5), whole-number values, and identities over random
+// arguments: erf(-x) = -erf(x) exactly, erf + erfc = 1, Gamma(x + 1) = x Gamma(x) and LogGamma = ln |Gamma|.
+
+function Value(string_view f, double x) -> double {
+    if (f == "Erf") {
+        return math.Erf(x)
+    }
+    if (f == "Erfc") {
+        return math.Erfc(x)
+    }
+    if (f == "Gamma") {
+        return math.Gamma(x)
+    }
+    return math.LogGamma(x)
+}
+
+// how many representable doubles apart two finite doubles of one sign are
+function UlpsApart(double a, double b) -> long {
+    long d = (math.Bits(a) as long) - (math.Bits(b) as long)
+    return if (d < 0) -d else d
+}
+
+function Check(string_view f, double x, double want) {
+    double got = Value(f, x)
+    long u = UlpsApart(got, want)
+    if (u == 0) {
+        print($"{f}({x}) exact")
+    } else if (u == 1) {
+        print($"{f}({x}) 1 ulp")
+    } else {
+        print($"{f}({x}) = {got}, want {want} ({u} ulps)")
+    }
+}
+
+unsigned long state = 88172645463325252
+
+function Next() -> unsigned long {
+    state = state ^ (state << 13)
+    state = state ^ (state >> 7)
+    state = state ^ (state << 17)
+    return state
+}
+
+function Uniform(double lo, double hi) -> double {
+    return lo + ((Next() >> 11) as double) * 0.00000000000000011102230246251565 * (hi - lo)
+}
+
+function main() {
+    Check("Erf", 0.1, 0.1124629160182849)
+    Check("Erf", 0.5, 0.5204998778130465)
+    Check("Erf", 0.84375, 0.7672256612323416)
+    Check("Erf", 1.0, 0.8427007929497149)
+    Check("Erf", 2.0, 0.9953222650189527)
+    Check("Erf", 3.5, 0.9999992569016276)
+    Check("Erf", 5.0, 0.9999999999984626)
+    Check("Erf", -1.0, -0.8427007929497149)
+    Check("Erf", -3.0, -0.9999779095030014)
+    Check("Erfc", 0.1, 0.887537083981715)
+    Check("Erfc", 0.5, 0.4795001221869535)
+    Check("Erfc", 1.0, 0.15729920705028513)
+    Check("Erfc", 2.0, 0.004677734981047266)
+    Check("Erfc", 3.5, 7.430983723414128e-07)
+    Check("Erfc", 5.0, 1.537459794428035e-12)
+    Check("Erfc", 10.0, 2.088487583762545e-45)
+    Check("Erfc", 26.5, 2.2109076642637343e-307)
+    Check("Erfc", -0.25, 1.276326390168237)
+    Check("Erfc", -1.0, 1.8427007929497148)
+    Check("Erfc", -3.0, 1.9999779095030015)
+    Check("Gamma", 0.1, 9.51350769866873)
+    Check("Gamma", 0.5, 1.772453850905516)
+    Check("Gamma", 1.5, 0.886226925452758)
+    Check("Gamma", 3.7, 4.170651783796604)
+    Check("Gamma", 10.5, 1133278.3889487856)
+    Check("Gamma", 30.25, 2.0628053137753467e+31)
+    Check("Gamma", 170.5, 5.56209241456e+305)
+    Check("Gamma", -0.5, -3.544907701811032)
+    Check("Gamma", -1.5, 2.363271801207355)
+    Check("Gamma", -2.5, -0.9453087204829419)
+    Check("Gamma", -10.3, -5.26236323953561e-07)
+    Check("Gamma", -170.5, -3.3127395215386074e-308)
+    Check("LogGamma", 0.001, 6.907178885383853)
+    Check("LogGamma", 0.9, 0.06637623973474295)
+    Check("LogGamma", 1.1, -0.049872441259839764)
+    Check("LogGamma", 1.9, -0.03898427592308336)
+    Check("LogGamma", 2.2, 0.09694746679063887)
+    Check("LogGamma", 7.5, 7.534364236758733)
+    Check("LogGamma", 100.0, 359.1342053695754)
+    Check("LogGamma", 10000000000.0, 220258509288.81058)
+    Check("LogGamma", -0.5, 1.2655121234846454)
+    Check("LogGamma", -2.5, -0.056243716497674054)
+    Check("LogGamma", -10.3, -14.457515440024208)
+    // special values (ISO C Annex F.10.5)
+    print($"{math.Erf(0.0)} {math.Erf(-0.0)} {math.Erf(math.INF)} {math.Erf(-math.INF)} {math.Erf(7.0)}")
+    print($"{math.Erfc(math.INF)} {math.Erfc(-math.INF)} {math.Erfc(0.0)} {math.Erfc(28.0)} {math.Erfc(-7.0)}")
+    print($"{math.Gamma(0.0)} {math.Gamma(-0.0)} {math.Gamma(-1.0)} {math.Gamma(math.INF)} {math.Gamma(-math.INF)} {math.Gamma(172.0)} {math.Gamma(-200.5)} {math.Gamma(-201.5)}")
+    print($"{math.LogGamma(0.0)} {math.LogGamma(-2.0)} {math.LogGamma(1.0)} {math.LogGamma(2.0)} {math.LogGamma(math.INF)} {math.LogGamma(-math.INF)} {math.LogGamma(1.0e306)}")
+    print($"{math.IsNan(math.Erf(math.NAN))} {math.IsNan(math.Gamma(math.NAN))} {math.IsNan(math.LogGamma(math.NAN))}")
+    // Gamma(n) = (n - 1)! for n = 1 to 20: exact
+    double fact = 1.0
+    bool allExact = true
+    for n in 1..21 {
+        if (math.Gamma(n as double) != fact) {
+            print($"Gamma({n}) = {math.Gamma(n as double)}, want {fact}")
+            allExact = false
+        }
+        fact = fact * (n as double)
+    }
+    print($"Gamma(1..20) are the factorials: {allExact}")
+    // identities over 2,000 random arguments each
+    long odd = 0
+    long sum = 0
+    long rec = 0
+    long lg = 0
+    for i in 0..2000 {
+        double x = Uniform(-4.0, 4.0)
+        if (math.Erf(-x) != -math.Erf(x)) {
+            odd++
+        }
+        if (UlpsApart(math.Erf(x) + math.Erfc(x), 1.0) > 2) {
+            sum++
+        }
+        double g = Uniform(0.1, 30.0)
+        if ((g + 1.0) - g == 1.0 && UlpsApart(math.Gamma(g + 1.0), g * math.Gamma(g)) > 4) {  // g + 1 exact
+            rec++
+        }
+        double l = Uniform(0.1, 60.0)
+        double viaGamma = math.Log(math.Gamma(l))
+        if (math.Abs(math.LogGamma(l) - viaGamma) > 4.0e-16 * math.Max(1.0, math.Abs(viaGamma))) {
+            lg++
+        }
+    }
+    print($"erf odd: {odd} misses; erf + erfc = 1: {sum} off by more than 2 ulps; Gamma(x + 1) = x Gamma(x): {rec} off by more than 4 ulps; LogGamma = ln Gamma: {lg} off")
+    // float versions: the double value rounded once
+    float h = 0.5
+    print($"{math.Erf(h)} {math.Erfc(h)} {math.Gamma(h)} {math.LogGamma(h)}")
+}

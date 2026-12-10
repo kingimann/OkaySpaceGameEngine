@@ -1,0 +1,34 @@
+[] 1 keys
+[video] 4 keys
+[audio] 1 keys
+Okay Game
+1920
+720
+[  Hello "you"
+ ]
+[] has true
+default
+false
+true
+false
+name = Okay Game
+
+[video]
+width = 1920
+title = "  Hello \"you\"\n "
+empty =
+
+[audio]
+volume = 1
+
+[input]
+jump = "; space"
+
+read back the same: true
+line 1: a section header without its closing ']'
+line 2: neither a section header, a comment nor key = value
+line 1: a value without a key
+line 1: a quoted value is not closed
+line 1: text after a quoted value
+line 1: an unknown escape in a quoted value (only \" \\ \n \r)
+read 0 sections

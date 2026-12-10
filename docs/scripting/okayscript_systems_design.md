@@ -11318,3 +11318,33 @@ both-programs also run from bytecode files with the same output. `run_both.sh`: 
 **Written from, and IP.** Written from our native compiler's optional rules (`okay.core` Optional, the wiki's Data
 Types and Variables page) and typing of List and Map (`Check.cpp`), and the VM's existing code, in our own words.
 **Possible IP conflicts:** none found.
+
+## 136. The engine's VM `switch` has no fall-through either (2026-12-10)
+
+Design note 133 left the engine's rules falling through from one `switch` case into the next and said the change
+would come later unless the owner objected; the owner did not object, so it is made here (`LANGUAGE_COMPLETENESS.md`
+S-63, U-7 are now Consistent).
+
+- `Compile.cpp` (Switch): a case with statements ends with a jump past the `switch` whatever the number model, so the
+  engine's game scripts, `okayscript` without the typed model and `okayscript script` all leave the `switch` at the
+  end of the case that ran, as natively. A case with no statements still shares the next one's (`case 1: case 2:`),
+  `break` still leaves the `switch` and `continue` still belongs to the loop around it.
+- Bytecode files keep what they were compiled with: an old `.okbc` made under the engine's rules still falls
+  through, as its jumps are in the file. No format change.
+- **What relied on it, searched again on this branch** (`git grep` for `switch (` in `.okay`, `.okayscene`,
+  `.okayprefab` and `.okayvs` files, and in script text inside C++ sources): nothing shipped. The only scene with a
+  `switch` is C# (`examples/csharp/csharp_scripts.okayscene`, every case ends in `break`); the editor's snippet
+  (`editor/ScriptAssist.cpp`) and the visual-script generator (`editor/VisualScriptModel.hpp`) write `break` after
+  every case; the engine's C#-style tests (`tests/test_csharp_style_script.cpp`, `test_okayscript_csharp.cpp`,
+  `test_okayscript_next_csharp.cpp`, `test_csharp_script.cpp`) end every case in `break`, `return` or `continue`.
+- **The two tests that pinned fall-through on purpose are rewritten**: `okayscript/tests/test_interpreter.cpp`
+  ("switch: no fall-through under the engine's rules either", with `case 3: case 4:` sharing a body) and
+  `test_vm.cpp` "switch" (its recorded output in `vm_expected.txt` now has `B` alone and `def` alone where it had
+  `B C` and `def one-fall`; the print is renamed `one-not-reached`).
+
+**Tests.** The VM's own tests (interpreter 105, vm 571 checks, both run under the engine's rules), the CLI cases and
+`run_both.sh` (418 passed) pass. Not run: the engine itself (its two VM sources were compiled with `-fsyntax-only`
+against the changed core) and Windows.
+
+**Written from, and IP.** Written from our native compiler's `switch` rule and design note 133, in our own words.
+**Possible IP conflicts:** none found.

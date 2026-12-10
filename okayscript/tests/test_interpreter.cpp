@@ -93,9 +93,9 @@ int main() {
     CHECK_EQ(Run("for (var i = 0; i < 2; i++) { for (var j = 0; j < 3; j++) { if (j == 1) break; print(i, j) } }"),
              std::string("0 0\n1 0\n"));
 
-    TEST("switch with fall-through and default");
-    CHECK_EQ(Run("function f(k) { switch (k) { case 1: print(\"one\"); case 2: print(\"two\"); break; default: print(\"other\") } }\n"
-                 "f(1)\nf(2)\nf(9)"), std::string("one\ntwo\ntwo\nother\n"));
+    TEST("switch: no fall-through under the engine's rules either (design note 136); empty cases share; default");
+    CHECK_EQ(Run("function f(k) { switch (k) { case 1: print(\"one\"); case 2: print(\"two\"); break; case 3: case 4: print(\"few\") "
+                 "default: print(\"other\") } }\nf(1)\nf(2)\nf(3)\nf(4)\nf(9)"), std::string("one\ntwo\nfew\nfew\nother\n"));
     CHECK_EQ(Run("switch (\"b\") { case \"a\": print(1); break; case \"b\": print(2); break }"), std::string("2\n"));
 
     TEST("functions: arguments, return values, defaults, named arguments, recursion");

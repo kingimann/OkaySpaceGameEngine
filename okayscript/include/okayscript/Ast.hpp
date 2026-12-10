@@ -380,7 +380,8 @@ struct BlockStmt : StmtOf<StmtKind::Block> { StmtList body; std::string Dump() c
 struct IfStmt : StmtOf<StmtKind::If> { ExprPtr cond; StmtList thenB, elseB; std::string Dump() const override; };
 struct WhileStmt : StmtOf<StmtKind::While> { ExprPtr cond; StmtList body; std::string Dump() const override; };
 struct DoWhileStmt : StmtOf<StmtKind::DoWhile> { ExprPtr cond; StmtList body; std::string Dump() const override; };
-/// switch (x) { case 1: ...; break; default: ... } with C-style fall-through.
+/// switch (x) { case 1: ...; default: ... }: a case with statements ends the switch (no fall-through, design notes
+/// 128 and 136); a case with none shares the next one's.
 struct SwitchStmt : StmtOf<StmtKind::Switch> {
     struct Case { ExprPtr match; StmtList body; bool isDefault = false; };
     ExprPtr subject; std::vector<Case> cases;

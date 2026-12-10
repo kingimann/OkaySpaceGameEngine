@@ -798,10 +798,9 @@ private:
             }
             case StmtKind::Switch: {
                 // The subject once; each case's value in order until one matches (text compares as text, anything
-                // else as numbers); else the default. Under the engine's rules bodies fall through until a break; in the
-                // typed number model (`okayscript script`) a case with statements leaves the switch at its end, as
-                // natively (design note 128), and a case with none shares the next one's (`case 1: case 2: ..`, as
-                // `case 1, 2:` natively).
+                // else as numbers); else the default. A case with statements leaves the switch at its end, as natively
+                // (design note 128; the engine's rules too since design note 136), and a case with none shares the
+                // next one's (`case 1: case 2: ..`, as `case 1, 2:` natively).
                 auto& s = static_cast<const SwitchStmt&>(st);
                 EmitLine(st);
                 Expression(*s.subject);
@@ -824,7 +823,7 @@ private:
                     if (s.cases[i].isDefault && defaultAt < 0) defaultAt = at;
                     if (toBody[i] != (std::size_t)-1) PatchTo(toBody[i], at);
                     List(s.cases[i].body);
-                    if (typed && !s.cases[i].body.empty() && i + 1 < s.cases.size())
+                    if (!s.cases[i].body.empty() && i + 1 < s.cases.size())
                         loops.back().breaks.push_back(Emit(Op::Jump));   // no fall-through
                 }
                 const int end = Here();

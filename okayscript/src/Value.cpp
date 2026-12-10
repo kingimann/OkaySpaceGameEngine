@@ -153,7 +153,18 @@ std::string Value::AsString() const {
         }
         if (auto e = (*m)->find("__enum"); e != (*m)->end()) {   // an enum's case prints its name (design note 142)
             auto name = (*m)->find("name");
-            return name != (*m)->end() ? name->second.AsString() : std::string();
+            std::string s = name != (*m)->end() ? name->second.AsString() : std::string();
+            auto items = (*m)->find("items");   // and its values, `Rect(2, 3)`, as natively (design note 154)
+            if (items != (*m)->end() && items->second.AsArray()) {
+                s += "(";
+                bool first = true;
+                for (const Value& v : *items->second.AsArray()) {
+                    s += (first ? "" : ", ") + v.AsString();
+                    first = false;
+                }
+                s += ")";
+            }
+            return s;
         }
         Printing guard(m->get());
         if (guard.cycle) return "{...}";

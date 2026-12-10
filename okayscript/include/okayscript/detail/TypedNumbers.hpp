@@ -119,7 +119,7 @@ inline bool ToNum(const Value& v, Num& out) {
     }
     if (auto m = v.AsMap()) {   // an enum's case (design note 142): its number, for `as int`, `==` and `match`
         auto e = m->find("__enum");
-        if (e != m->end()) {
+        if (e != m->end() && !m->count("items")) {   // a case with values is no number (design note 154)
             auto n = m->find("value");
             return n != m->end() && n->second.IntValuePtr() && ToNum(n->second, out);
         }

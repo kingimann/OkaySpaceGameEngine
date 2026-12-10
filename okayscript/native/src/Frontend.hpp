@@ -9,6 +9,7 @@
 
 #include <functional>
 #include <memory>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -54,6 +55,9 @@ struct FrontendResult {
 // does. `read` reads imported files (beside the importing file, then beside the program, then the standard library
 // inside the compiler).
 // `release`: an `okayscript build --release` (the `release` build constant of `when`, design note 48).
+// `-D NAME=VALUE` of the command line (design note 157): the program file's top-level constants they set, for every
+// CheckSource of this run after the call.
+void SetBuildFlags(const std::map<std::string, std::string>& flags);
 FrontendResult CheckSource(const std::string& path, const std::string& source, Target target, bool objectMode,
                            const ReadSource& read = ReadFileFromDisk, bool release = false, bool panicHook = false,
                            const FreestandingBuild& free = FreestandingBuild());

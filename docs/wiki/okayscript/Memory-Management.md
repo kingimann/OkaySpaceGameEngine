@@ -509,6 +509,10 @@ new block, and when it ends they are freed, so the compiler checks **the view ru
    (`Make().AsStr()`), and not from a string inside a class object (any holder of the object can change it).
 3. **A function returns only views of what its caller gave it** (OS2157): a `string_view` parameter, a string
    parameter (not given with `own`), a field of `this`. A view of its own local string, or of a new string, is refused.
+   A thrown error follows the same rule (OS2157): `throw Fail($"line {n}")` with a `string_view` reason is refused,
+   since the new string ends with the `throw` statement before any `catch` reads it; keep the reason static text, or
+   give the error a `string`. (A view the error takes through a call on a struct variable, `r.Fail("..")`, is not
+   refused yet.)
 4. **A call cannot be given a view of a string it is also lent to change** (OS2155), and a function value that looks
    into a local string cannot be given away with `own` (OS2158).
 

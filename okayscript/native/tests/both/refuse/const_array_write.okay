@@ -1,0 +1,4 @@
+// A constant array cannot be changed (OS2022)
+const int[] K = [1, 2, 3]
+K[0] = 5
+print(K)

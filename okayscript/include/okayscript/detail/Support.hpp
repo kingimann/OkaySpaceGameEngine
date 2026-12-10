@@ -187,6 +187,21 @@ template <class V> bool ValuesEqual(const V& a, const V& b) {
             return IsNullish(a) && IsNullish(b);
         }
     }
+    if (a.IsMap() && b.IsMap()) {   // two enum cases (design note 154): the same enum and case, and equal values
+        auto ma = a.AsMap(), mb = b.AsMap();
+        auto ea = ma->find("__enum"), eb = mb->find("__enum");
+        if (ea != ma->end() && eb != mb->end()) {
+            if (ea->second.AsString() != eb->second.AsString()) return false;
+            auto ia = ma->find("items"), ib = mb->find("items");
+            if (ia == ma->end() && ib == mb->end()) return ma->at("value").AsFloat() == mb->at("value").AsFloat();
+            if (ia == ma->end() || ib == mb->end() || ma->at("name").AsString() != mb->at("name").AsString()) return false;
+            auto xa = ia->second.AsArray(), xb = ib->second.AsArray();
+            if (!xa || !xb || xa->size() != xb->size()) return false;
+            for (std::size_t i = 0; i < xa->size(); ++i)
+                if (!ValuesEqual((*xa)[i], (*xb)[i])) return false;
+            return true;
+        }
+    }
     if (detail::IsClassInstance(a) || detail::IsClassInstance(b)) {
         if (detail::IsClassInstance(a) && detail::IsClassInstance(b)) return a.AsMap().get() == b.AsMap().get();
         return false;
@@ -507,6 +522,179 @@ template <class V> V RefResult(V ret, V outs) {
     (*m.AsMap())["__out"] = std::move(outs);
     return m;
 }
+// ---- generics (design note 153; LANGUAGE_COMPLETENESS T-17, T-30, T-47): the VM keeps one body of a generic function
+// or struct; a call works out the type each type parameter stands for (its name as text, held in the hidden parameter
+// "__tp_<name>") and checks and converts the arguments as the native compiler's copy for those types would. All of it
+// is the typed number model's (`okayscript script`); the engine's rules leave generics erased, as they were.
+/// The type a value has as a type argument names it ("int", "long", "double", "char", "bool", "string_view", a
+/// struct's, class's or enum's name), and whether it is a bare literal (`3`, `2.5`: it takes the type its place
+/// wants). "" when the VM cannot name it (a list, a map, a function value, a `T?`).
+template <class V> std::string GenericTypeOf(const V& v, bool& literal) {
+    literal = false;
+    if constexpr (HasInt<V>::value) {
+        if (const auto* x = v.IntValuePtr()) {
+            literal = x->kind == IntKind::Lit;
+            return literal ? "int" : InfoOf(x->kind).name;
+        }
+        if (const auto* r = v.RealPtr()) {
+            literal = r->kind == RealKind::Lit;
+            return r->kind == RealKind::F32 ? "float" : "double";
+        }
+    }
+    if (v.IsBool()) return "bool";
+    if (v.IsString()) return "string_view";
+    if (auto m = v.AsMap()) {
+        if (auto c = m->find("__class"); c != m->end() && c->second.IsString()) return c->second.AsString();
+        if (auto e = m->find("__enum"); e != m->end() && e->second.IsString()) return e->second.AsString();
+    }
+    return "";
+}
+/// A type argument as values are compared with it: `string` and `string_view` are the VM's one text type, and a
+/// generic type's arguments are left out (`Box<long>` is a Box).
+inline std::string GenericBase(std::string t) {
+    if (t == "string") return "string_view";
+    const std::size_t lt = t.find('<');
+    if (lt != std::string::npos) t.resize(lt);
+    return t;
+}
+/// v given where the type `want` stands (a parameter or field written as a type parameter, `T x = v`, a `-> T`
+/// result): accepted as natively (the same type; a bare literal that fits it; a whole number widened to a larger one
+/// of the same signedness) and converted to it; anything else is OS2002, as natively.
+template <class V> V GenericArg(const std::string& wantIn, const V& v) {
+    if constexpr (HasInt<V>::value) {
+        if (!TypedNumbersOn()) return v;
+        const std::string want = GenericBase(wantIn);
+        bool lit = false;
+        const std::string have = GenericTypeOf(v, lit);
+        if (want.empty() || have.empty()) return v;
+        const unsigned char wk = (unsigned char)(TypeKind(want) & 0x0F), hk = (unsigned char)(TypeKind(have) & 0x0F);
+        bool ok = have == want;
+        if (!ok && lit && IsExactNumberKind(wk) && wk != KChar) ok = have == "int" || wk == KF32 || wk == KF64;
+        if (!ok && wk >= KI8 && wk <= KU64 && hk >= KI8 && hk <= KU64 && (wk <= KI64) == (hk <= KI64) && wk > hk) ok = true;
+        if (!ok) throw RuntimeError("error OS2002: expected " + want + ", found " + have, 0);
+        V out;
+        if (IsExactNumberKind(wk) && TypedCoerce(wk, v, out)) return out;
+    }
+    return v;
+}
+/// What a type meets of a type parameter's constraint (natively Check.cpp, BuiltinMeets): Ordered (numbers, char and
+/// text, and structs with Compare), math.Number (the integer types, float and double), math.Integer, math.Floating.
+/// `hasMethod(type, name)` says whether a struct or class has a method; `implements(type, iface)` whether it
+/// implements an interface. A function type is checked where the argument is called.
+template <class HasMethod, class Implements>
+void CheckGenericConstraint(const std::string& tname, const std::string& constraint, int line, int column,
+                            const std::string& type, const std::string& fname, HasMethod hasMethod, Implements implements) {
+    if (constraint.empty() || type.empty() || constraint[0] == '(') return;
+    if (const std::size_t plus = constraint.find('+'); plus != std::string::npos) {   // `T: Shape + Named` (note 156)
+        CheckGenericConstraint(tname, constraint.substr(0, plus), line, column, type, fname, hasMethod, implements);
+        CheckGenericConstraint(tname, constraint.substr(plus + 1), line, column, type, fname, hasMethod, implements);
+        return;
+    }
+    const std::string t = GenericBase(type);
+    const unsigned char k = (unsigned char)(TypeKind(t) & 0x0F);
+    const bool isInt = k >= KI8 && k <= KU64, isFloat = k == KF32 || k == KF64;
+    bool ok = false;
+    const char* which = "";
+    if (constraint == "Ordered") {
+        ok = isInt || isFloat || k == KChar || k == KString || (k == KAny && hasMethod(t, "Compare"));
+        which = " (numbers, char and text, and structs with Compare)";
+    } else if (constraint == "math.Number") {
+        ok = isInt || isFloat;
+        which = " (the integer types, float and double)";
+    } else if (constraint == "math.Integer") {
+        ok = isInt;
+        which = " (signed char ... unsigned long)";
+    } else if (constraint == "math.Floating") {
+        ok = isFloat;
+        which = " (float and double)";
+    } else {
+        ok = implements(t, constraint);
+    }
+    if (!ok)
+        throw RuntimeError("error OS2062: " + t + " does not implement " + constraint + which + ", which " + fname +
+                           " needs of `" + tname + "`", line, column);
+}
+/// The items' type of a list given for `T[] xs` or `List<T> xs`: its first item's ("" for an empty list or another value).
+template <class V> std::string GenericItemsOf(const V& v) {
+    auto a = v.AsArray();
+    if (!a || a->empty()) return "";
+    bool lit = false;
+    return GenericTypeOf((*a)[0], lit);
+}
+/// A call of a generic function: `slot` and `present` hold its arguments by parameter (the hidden "__tp_" ones
+/// last). Each type parameter's type is the one written (`Max<long>(..)`) or, as natively, the type of the first
+/// argument of it that is not a bare literal, else of the first literal (`Max(3, 7)`: int); a type parameter no
+/// argument shows is OS2053. Its constraint is checked; each argument written as it is converted (GenericArg). More
+/// arguments than parameters is OS2005. Returns the type `-> T` stands for ("" for none).
+template <class V, class Fn, class HasMethod, class Implements>
+std::string BindTypeParams(const Fn& fn, std::vector<V>& slot, std::vector<char>& present, std::size_t argc,
+                           HasMethod hasMethod, Implements implements) {
+    const std::size_t nt = fn.typeParams.size(), np = fn.params.size() - nt;
+    const std::string fname = fn.name.substr(fn.name.rfind('.') + 1);
+    std::string list;
+    for (std::size_t t = 0; t < nt; ++t) list += (t ? ", " : "") + fn.typeParams[t].name;
+    for (std::size_t t = 0; t < nt; ++t)
+        if (present[np + t] && !slot[np + t].IsString())
+            throw RuntimeError("error OS2005: `" + fname + "` takes " + std::to_string(np) +
+                               (np == 1 ? " argument" : " arguments") + ", got " + std::to_string(argc), 0);
+    if constexpr (HasInt<V>::value) {
+        if (!TypedNumbersOn()) return "";
+        for (std::size_t t = 0; t < nt; ++t) {
+            std::string type, literal;
+            bool shown = false;
+            if (present[np + t]) {
+                type = slot[np + t].AsString();
+                shown = true;
+            } else {
+                for (std::size_t i = 0; i < np && i < fn.paramTypeParam.size(); ++i) {
+                    const signed char tp = fn.paramTypeParam[i];
+                    if (tp < 0 || (std::size_t)(tp & 0x3F) != t || !present[i]) continue;
+                    shown = true;
+                    bool lit = false;
+                    const std::string have = (tp & 0x40) ? GenericItemsOf(slot[i]) : GenericTypeOf(slot[i], lit);
+                    if (have.empty()) continue;
+                    if (!lit) { type = have; break; }
+                    if (literal.empty()) literal = have;
+                }
+                if (type.empty()) type = literal;
+            }
+            if (!shown)
+                throw RuntimeError("error OS2053: cannot tell what `" + fn.typeParams[t].name + "` is for `" + fname +
+                                   "`: write " + fname + "<" + list + ">(..)", 0);
+            slot[np + t] = V{type};
+            present[np + t] = 1;
+            const auto& tp = fn.typeParams[t];
+            CheckGenericConstraint(tp.name, tp.constraint, tp.line, tp.column, type, fname, hasMethod, implements);
+        }
+        for (std::size_t i = 0; i < np && i < fn.paramTypeParam.size(); ++i) {
+            const signed char tp = fn.paramTypeParam[i];
+            if (tp < 0 || !present[i]) continue;
+            const std::string type = slot[np + (std::size_t)(tp & 0x3F)].AsString();
+            if (!(tp & 0x40)) { slot[i] = GenericArg(type, slot[i]); continue; }
+            if (auto a = slot[i].AsArray())   // `T[] xs`: every item has T's type
+                for (const V& item : *a) (void)GenericArg(type, item);
+        }
+        return fn.resultTypeParam >= 0 ? slot[np + (std::size_t)fn.resultTypeParam].AsString() : std::string();
+    }
+    return "";
+}
+/// `T()` / `T x` (the zero of the type T stands for) and `v as T` in a generic function's body.
+template <class V> V GenericZero(const std::string& type) {
+    const std::string t = GenericBase(type);
+    const unsigned char k = (unsigned char)(TypeKind(t) & 0x0F);
+    if (IsExactNumberKind(k)) return DefaultForKind<V>(k);
+    if (k == KBool) return V{false};
+    if (k == KString) return V{std::string()};
+    return V{};
+}
+template <class V> V GenericCast(const V& v, const std::string& type) {
+    if constexpr (HasInt<V>::value) {
+        V out;
+        if (TypedNumbersOn() && TypedCast(GenericBase(type), v, out)) return out;
+    }
+    (void)type;
+    return v;
+}
 /// The builtins the parser's lowerings call (the standalone interpreter and the engine register the same set):
 /// `new List<T>()` and friends (__new_list, __new_array, __new_map), `List<int> xs = ..` (__typed_items, design note
 /// 126), and `T?` and `match` (design note 138): __optional(v, kind) is OptionalValue, __none() is None (the engine's
@@ -525,6 +713,11 @@ template <class V, class Map> void InstallSyntaxBuiltins(Map& b) {
         if constexpr (HasInt<V>::value) { if (TypedNumbersOn()) return MakeOptional<V>(nullptr); }
         return V{};
     };
+    // `T x = v`, `T()`, `v as T` in a generic function (design note 153); the type is "" when it is not known
+    auto typeArg = [](const V& t) { return t.IsString() ? t.AsString() : std::string(); };
+    b["__tp_as"] = [typeArg](std::vector<V>& a) { return a.size() < 2 ? V{} : GenericArg<V>(typeArg(a[1]), a[0]); };
+    b["__tp_zero"] = [typeArg](std::vector<V>& a) { return a.empty() ? V{} : GenericZero<V>(typeArg(a[0])); };
+    b["__tp_cast"] = [typeArg](std::vector<V>& a) { return a.size() < 2 ? V{} : GenericCast<V>(a[0], typeArg(a[1])); };
     b["__item"] = [](std::vector<V>& a) { return a.empty() ? V{} : OptionalState(a[0]) == 2 ? OptionalItem(a[0]) : a[0]; };
     b["__bound"] = [](std::vector<V>&) { return V{true}; };
     b["__no_arm"] = [](std::vector<V>&) -> V { throw RuntimeError("no arm of this `match` takes the value", 0); };
@@ -543,6 +736,97 @@ template <class V, class Map> void InstallSyntaxBuiltins(Map& b) {
             }
         }
         return V{a[2].AsFloat()};
+    };
+    // `Shape.Rect(2, 3)` (design note 154): a case with values, {"__enum": "Shape", "name": "Rect", "value": 1,
+    // "items": [2, 3]}: each value converted to the type the case declares (types joined by \x1f; "" unchecked).
+    // __enum_is(x, "Shape", "Rect") tests the case, __enum_item(x, i) takes value i out (a pattern `Rect(w, h)`).
+    b["__enum_case"] = [](std::vector<V>& a) -> V {
+        if (a.size() < 4) return V{};
+        V m = V::MakeMap();
+        auto& mp = *m.AsMap();
+        mp["__enum"] = a[0];
+        mp["name"] = a[1];
+        mp["value"] = MakeInt<V>((std::int64_t)SafeInt64(a[2].AsNumber()));
+        V items = V::MakeArray();
+        const std::string types = a[3].AsString();
+        std::size_t from = 0;
+        for (std::size_t i = 4; i < a.size(); ++i) {
+            std::size_t to = types.find('\x1f', from);
+            if (to == std::string::npos) to = types.size();
+            const std::string t = from <= types.size() ? types.substr(from, to - from) : std::string();
+            from = to + 1;
+            items.AsArray()->push_back(t.empty() ? a[i] : GenericArg<V>(t, a[i]));
+        }
+        mp["items"] = std::move(items);
+        return m;
+    };
+    b["__enum_is"] = [](std::vector<V>& a) -> V {
+        if (a.size() < 3) return V{false};
+        auto m = a[0].AsMap();
+        if (!m) return V{false};
+        auto e = m->find("__enum"), n = m->find("name");
+        return V{e != m->end() && n != m->end() && e->second.AsString() == a[1].AsString() && n->second.AsString() == a[2].AsString()};
+    };
+    b["__enum_item"] = [](std::vector<V>& a) -> V {
+        if (a.size() < 2) return V{};
+        auto m = a[0].AsMap();
+        if (!m) return V{};
+        auto it = m->find("items");
+        if (it == m->end() || !it->second.AsArray()) return V{};
+        const std::size_t i = (std::size_t)SafeInt(a[1].AsFloat());
+        auto& items = *it->second.AsArray();
+        return i < items.size() ? items[i] : V{};
+    };
+    // `long[3] cells`, `double[Stat] stats` (design note 154; T-29): __fixed_array(n, kind, "long[3]"[, value]): n zeros
+    // of the item type, or the value given, which must have n items (natively OS2002); its items keep the type.
+    b["__fixed_array"] = [](std::vector<V>& a) -> V {
+        if (a.size() < 3) return V{};
+        const std::size_t n = (std::size_t)SafeInt(a[0].AsFloat());
+        const unsigned char kind = (unsigned char)(SafeInt(a[1].AsFloat()) & 0x0F);
+        if (a.size() > 3) {
+            if (auto arr = a[3].AsArray(); arr && arr->size() != n)
+                throw RuntimeError("error OS2002: expected " + a[2].AsString() + " (" + std::to_string(n) + " values), found " +
+                                   std::to_string(arr->size()) + (arr->size() == 1 ? " value" : " values"), 0);
+            return kind ? TypedCollection<V>(a[3], CollectionItems(kind, false)) : a[3];
+        }
+        V v = V::MakeArray();
+        v.AsArray()->assign(n < (1u << 20) ? n : (1u << 20), kind ? DefaultForKind<V>(kind) : V{});
+        return kind ? TypedCollection<V>(std::move(v), CollectionItems(kind, false)) : v;
+    };
+    // `const assert(condition, "message")` (design note 155, as natively): a condition that is not a bool is OS2012, a
+    // false one OS2262 with the message
+    b["__const_assert"] = [](std::vector<V>& a) -> V {
+        if (a.empty()) return V{};
+        if (!a[0].IsBool()) {
+            bool lit = false;
+            const std::string t = GenericTypeOf(a[0], lit);
+            throw RuntimeError("error OS2012: `const assert` needs a bool condition, found " +
+                               (t.empty() ? std::string(ValueKindName(a[0])) : t), 0);
+        }
+        if (!a[0].AsBool())
+            throw RuntimeError("error OS2262: const assert failed" + (a.size() > 1 ? ": " + a[1].AsString() : std::string()), 0);
+        return V{};
+    };
+    // `Color.FromValue(n)` (design note 154): __enum_from(n, "Color", "Red", 0, "Green", 1, ..): the case whose number
+    // is n as a `Color?` (None when none is); the engine's rules: n itself, or null
+    b["__enum_from"] = [](std::vector<V>& a) -> V {
+        if (a.size() < 2) return V{};
+        for (std::size_t i = 2; i + 1 < a.size(); i += 2)
+            if (ValuesEqual(a[0], a[i + 1])) {
+                if constexpr (HasInt<V>::value) {
+                    if (TypedNumbersOn()) {
+                        V c = V::MakeMap();
+                        auto& mp = *c.AsMap();
+                        mp["__enum"] = a[1];
+                        mp["name"] = a[i];
+                        mp["value"] = V::Int((std::int64_t)SafeInt64(a[i + 1].AsNumber()), IntKind::I32);
+                        return MakeOptional(&c);
+                    }
+                }
+                return a[i + 1];
+            }
+        if constexpr (HasInt<V>::value) { if (TypedNumbersOn()) return MakeOptional<V>(nullptr); }
+        return V{};
     };
     // a +% b, a -% b, a *% b (design note 142): the typed model wraps at the type's width; the engine's rules add
     auto wrapping = [](Tok op) {

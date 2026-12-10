@@ -54,6 +54,10 @@ template <class V> struct BasicEnvironment {
     /// not a call), and the line and column of the statement that called it.
     const std::string* fnName = nullptr;
     int callerLine = 0, callerCol = 0;
+    /// A named function's or method's call under the typed number model (`okayscript script`): a name not found here
+    /// is looked for in the globals next, not in its callers' scopes (design note 194: a method's field read found a
+    /// caller's local of the same name). The engine's rules keep dynamic scoping.
+    bool callBoundary = false;
     /// The slot named n, or -1.
     int SlotOf(const std::string& n) const {
         if (!chunk) return -1;
@@ -339,6 +343,14 @@ public:
     std::unordered_map<std::string, V> classStatics;
     const UserClass* FindClass(const std::string& name) const;
     const UserClass* BaseOf(const UserClass& c) const;
+    /// For a generic function's constraints (design note 153): class `type` (or a base) has the method `name`; it
+    /// implements the interface `iface` (design note 156).
+    bool ClassHasMethod(const std::string& type, const char* name) const {
+        const UserClass* c = FindClass(type);
+        return c && FindMethod(c, name);
+    }
+    bool ClassImplements(const std::string& type, const std::string& iface) const;
+    V IfaceValue(const V& v, const std::string& iface);
     /// The method `name` of class c or a class it extends; `owner` is the class that has it.
     const MethodDef* FindMethod(const UserClass* c, const std::string& name, const UserClass** owner = nullptr) const;
     const FieldDef* FindField(const UserClass* c, const std::string& name, const UserClass** owner = nullptr) const;

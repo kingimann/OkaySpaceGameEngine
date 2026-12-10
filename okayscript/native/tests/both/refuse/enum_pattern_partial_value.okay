@@ -1,0 +1,12 @@
+// `Circle(1)` takes only one of Circle's values, so Circle is not covered (OS2050)
+enum Shape {
+    Circle(long r),
+    Rect(long w, long h),
+    Dot
+}
+var s = Shape.Circle(2)
+match (s) {
+    Circle(1) => print(1)
+    Rect(_, _) => print(2)
+    Dot => print(3)
+}

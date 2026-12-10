@@ -117,7 +117,8 @@ explains it.
 | `for i in a..b`, `foreach (i in a..b)` | yes | yes (since 2026-12-10; before, refused) | the same rules: `b` worked out once and first, `i` read only, the ends' type (a script finds a wrong type or a float end while running) |
 | `repeat N { }`, `repeat { } until (c)` | yes | yes (since 2026-12-10; before, refused) | [Functions and Control Flow](Functions-and-Control-Flow#repeat) |
 | `~x` (bitwise not) | yes | yes | [Language Reference](Language-Reference#operators-and-precedence) |
-| Constant arrays `const int[] K = [..]` | yes | no | [Data Types and Variables](Data-Types-and-Variables#constant-arrays) |
+| Constant arrays `const int[] K = [..]` | yes, also inside functions (2026-12-10) | `okayscript script`: yes since 2026-12-10 (design note 155): changes refused, `var t = K` a copy | [Data Types and Variables](Data-Types-and-Variables#constant-arrays) |
+| `const assert(condition, "message")` | yes, while compiling | `okayscript script`: yes since 2026-12-10, before the program's statements run (design note 155) | [Data Types and Variables](Data-Types-and-Variables#checks-while-compiling-const-assert) |
 | `a ? b : c` | no (use `if` as a value) | yes | [Functions and Control Flow](Functions-and-Control-Flow#if-and-match-as-values) |
 | `T?`, `None`, `??`, `?.`, `is Has(v)` | yes | `okayscript script`: yes since 2026-12-10 (design note 138), and a `T?` variable used as its item is refused before the script runs (design note 146); in the engine `None` is `null` | [Data Types and Variables](Data-Types-and-Variables#shorter-optionals) |
 | `match` (statement and value) | yes | yes since 2026-12-10, the same patterns and checks (OS2050, OS2051) | [Functions and Control Flow](Functions-and-Control-Flow#match) |
@@ -126,7 +127,7 @@ explains it.
 | `print(a, b, c)` | yes since 2026-12-10 (design note 191; before, OS2005): the values with a space between them | yes | |
 | `return n` at the top level: the exit code | yes | `okayscript script`: yes since 2026-12-10 (design note 191; before, the script ended with 0); `exit(n)` too | |
 | Wrapping operators `+% -% *%` (and `+%=` ..) | yes | `okayscript script`: yes since 2026-12-10, the same results; in the engine plain `+ - *` | [Data Types and Variables](Data-Types-and-Variables) |
-| Enums with data | yes | no | |
+| Enums with data | yes | `okayscript script`: yes since 2026-12-10 (design note 154): made, matched, compared and printed as natively | [Structures and Objects](Structures-and-Objects#enums-with-data) |
 | Escapes `\n \t \r \0 \\ \" \'`, `\u{263A}` and `\xHH` (one byte) in text | yes | yes (since 2026-12-08; before, `\r`, `\0`, `\'` and `\u{..}` lost their backslash) | any other escape (`\q`) and a `\x` without two hex digits are an error on both sides (OS1001); one reader of escapes for both |
 | Number literals: `42`, `2.5`, `.5`, `1e3`, `1.5e-7`, `0xFF`, `0b1010` | yes | yes (since 2026-12-08; before, a script refused exponents, hex and binary) | the same lexer reads them for both, and refuses `1.2.3`, `12abc`, `1_000`, `0x12G4` and `1e999` the same way; a script's number model still differs (below) |
 | Character literals `'a'`, `'é'`, `'\u{1F600}'` | yes, a `char` (a code point) | yes, read the same (exactly one character, the same errors); `okayscript script`: a `char` (a code point) since 2026-12-08; in the engine, text of that one character | `'ab'`, `''`, `'\q'` and `'\u{D800}'` are errors on both sides |
@@ -145,7 +146,9 @@ explains it.
 | `class`, `constructor`, `destructor` | yes (`P(3)`) | yes: `P(3)` since 2026-12-10, and still `new P(3)` | with no constructor, `P(1, 2)` and `P(y: 2)` fill the fields on both sides (a field with no starting value must be given) |
 | `public` / `private` on members | enforced while compiling (OS2190) | enforced while running | |
 | Properties `get` / `set` | yes | yes | [Structures and Objects](Structures-and-Objects#properties-get-and-set) |
-| `interface`, generics `<T>`, `extend` | yes | no | |
+| Generics `<T>`: generic functions, structs and classes, built-in constraints | yes | `okayscript script`: yes since 2026-12-10 (design note 153), the same answers and refusals; checked when the call runs | [Functions and Control Flow](Functions-and-Control-Flow#generic-functions): not yet in the VM: types from where the result goes, a generic as a value, `const` type parameters |
+| `interface` | yes | `okayscript script`: yes since 2026-12-10 (design note 156): methods, defaults, extending, `is`, `as`, constraints | [Structures and Objects](Structures-and-Objects#interfaces) |
+| `extend` | yes | no | |
 | `ref` parameters, `F(ref x)` | yes | yes since 2026-12-10 on named functions and methods: the place gets the parameter's last value when the call ends (design note 139); a List or Map parameter without `ref` is read only in `okayscript script`, as natively | before 2026-12-10 refused, and before 2026-12-08 the word was ignored |
 | A function's name as a value, `var f = Add` | yes | refused (an error since 2026-12-08; before, it read as `0`) | in a script, wrap the call in a lambda: `(a, b) => Add(a, b)` |
 | A parameter of a function type, `(long) => long f` | yes | yes since 2026-12-10 (design note 193; before, a parse error) | a local of a function type is native only |

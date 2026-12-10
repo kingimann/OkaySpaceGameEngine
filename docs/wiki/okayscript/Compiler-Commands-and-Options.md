@@ -710,6 +710,21 @@ meant.okay:4:12: error OS2001: unknown name `coutn`
 Nothing is suggested when two names are equally close, or none is close. Not done: `--explain CODE` (a longer text
 per code) and a machine-readable (JSON) report.
 
+## Build flags: -D
+
+Status: **Implemented** (2026-12-10, design note 157), `build`, `check` and `run`.
+
+`-D NAME=VALUE` (or `-DNAME=VALUE`; `-D NAME` is `-D NAME=true`) sets the program file's top-level constant `NAME`
+to VALUE for this build: `true` or `false`, a number, or else text. A `const bool` set this way, or as written, is a
+build flag that `when` can test ([when](Functions-and-Control-Flow#when-choices-made-while-compiling)). A name with
+no top-level constant is OS2099 (so a misspelling is never quietly ignored), a value that does not suit the
+constant's type OS2002, and the compiler's own build constants (`os`, `arch`, `release`, `debug`, `panic_hook`,
+`object`, `freestanding`) cannot be set (exit code 64). The script VM has no `-D`.
+
+```text
+okayscript build game.okay -D LOGGING -D LEVEL=3 -D MODE=fast
+```
+
 ## Warnings: --warnings-as-errors, --no-warnings
 
 **Status: Implemented** (2026-12-09; tested by `okayscript/native/tests/warn/`, where everything printed is compared).

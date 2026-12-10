@@ -35,9 +35,22 @@ script VM too, the same refusals at the same line ([Data Types](Data-Types-and-V
 constants, `const string_view NAME = "text"` ([Data Types](Data-Types-and-Variables#constants)); a generic function
 with its type arguments as a function value (`Twice<long>`), a public function of another module as a value
 (`lib.F`), and type arguments worked out from where the result goes (`long x = Make()`)
-([Functions and Control Flow](Functions-and-Control-Flow#generic-functions)). **Planned**, not started: constant
-arrays inside functions; build values (`os`, `arch`) as values and `-D` build flags; a generic as a value worked out
-from the function type it goes to; the VM side of `AlignOf`, generics and `const assert`.
+([Functions and Control Flow](Functions-and-Control-Flow#generic-functions)). **Planned**, not started: methods
+as values; the VM side of `AlignOf` (constant arrays inside functions, a generic as a value worked out from the
+function type it goes to, build values as values and `-D` came on 2026-12-10, design notes 155 to 157).
+
+**Types and compile time in the script VM (2026-12-10, design notes 153 to 158)**, `okayscript script`, checked by
+running the same programs through both sides (`tests/both/`): generic functions, generic structs and classes, methods
+with their own type parameters and the built-in constraints, with the native refusals at the same line (design note
+153; [Functions and Control Flow](Functions-and-Control-Flow#generic-functions)); enums whose cases carry values,
+taken apart by `match`, and `E.Count`, `E.Cases()`, `E.FromValue(n)` and `T[E]` arrays (design note 154;
+[Structures and Objects](Structures-and-Objects#enums-with-data)); `const assert`, constant arrays and constants
+that hold only values known while compiling, and constant arrays inside functions on both sides (design note 155;
+[Data Types](Data-Types-and-Variables#constant-arrays)); interfaces in the VM, and natively a generic function given
+where a function type is wanted takes its type arguments from it (design note 156;
+[Structures and Objects](Structures-and-Objects#interfaces)); `os` and `arch` as values, `-D NAME=VALUE` build flags
+and `when` on a file's `const bool` flags, and `when` in the VM (design note 157;
+[when](Functions-and-Control-Flow#when-choices-made-while-compiling)).
 
 **Contents**
 
@@ -324,7 +337,7 @@ page shows them as working code. Each moves into the tables above when it merges
 | Branch | What it adds |
 |---|---|
 | `claude/okayscript-stdlib` (PR #1724) | **Planned.** okay.math: `Expm1`, `Log1p`, hyperbolic functions, `Cbrt`, `Ldexp`, `Frexp`, `NextAfter`, `Fma`, `Erf`, `Erfc`, `Gamma`, `LogGamma`, a faster `Asin`/`Acos`; `os.SetCurrentDir`; `okay.os.cmdline`; `okay.csv`, `okay.ini`, `okay.toml`; `okay.log` with rotation; set algebra; hex and percent encoding; `import okay.math`/`text`/`random`/`time`/`json`/`log` in game scripts; design notes 170–181 |
-| `claude/okayscript-types-2` (in progress) | **Planned.** Generics, enums with data, `const assert`, interfaces in game scripts; `E.Count`, `Cases()`; `os`/`arch` as values and `-D` flags |
+| `claude/okayscript-lang-11` (in progress) | **Planned.** Types and compile time, design notes 153 to 157: in the script VM generics (functions, structs, classes, methods, constraints), enums whose cases carry values with `match`, `E.Count`/`Cases()`/`FromValue`/`T[E]`, `const assert`, constants refused as natively, interfaces, `when`; natively constant arrays inside functions, a generic function value from the function type it goes to, `os`/`arch` as values, `-D NAME=VALUE` build flags; a method's field read is never a caller's local in `okayscript script`; a thrown error may not hold a view of a string that ends first (OS2157, design note 194) |
 | `claude/okayscript-library-more` (in progress) | **Planned.** The rest of the library in game scripts (parsing, `json.Read<T>`, csv/ini/toml, files); string padding, more collections; a TOML writer and an XML reader |
 | `claude/okayscript-lang-10` (in progress) | **Planned.** The first steps of one type checker for game scripts and programs: `okayscript script` knows the type of a call, a field, a list item and a `var`'s value before the script runs and refuses what the native compiler refuses (design note 190); `print(a, b)`, `for x in xs`, the operator methods `Plus` .. `Compare` and `return n` as the exit code on both sides (191); a bare `{ .. }` block, `List<T?>`, and `defer`'s move and pattern-name checks in the script VM (192); `as string`/`as bool` from numbers, `int(x)`, enum cases in arithmetic and function-type parameters as natively (193) |
 | `claude2/okayscript-stdlib-gaps` | buffered `okay.io`, seek and reads at an offset, environment changes, a working folder for a started program; `Once`, `WaitGroup`, `Condition`, `RwLock`, timed waits, `thread.Pool` (no PR) |

@@ -1,0 +1,9 @@
+get: 200 OK [text/plain; charset=utf-8] hello world date true close true
+post: 201 Created got 7 bytes: {"n":1} type application/json
+404: 404 Not Found no such page
+kept 0: 200 hello again close false
+kept 1: 200 hello again close false
+kept 2: 200 bye close true
+head: 200 length 11 body ""
+no Host: 400 Bad Request bad message: an HTTP/1.1 request needs one Host field
+server answered 7 requests

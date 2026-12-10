@@ -41,6 +41,7 @@ library. The list was made from the source files (every line that starts with `p
 - [okay.async](#okayasync)
 - [okay.process](#okayprocess)
 - [okay.net](#okaynet)
+- [okay.http](#okayhttp)
 - [okay.net.dns](#okaynetdns)
 - [okay.os.cmdline](#okayoscmdline)
 - [okay.os.layer (internal)](#okayoslayer-internal)
@@ -1288,6 +1289,7 @@ does not import okay.os). The calendar part is the one engine.okayguard.backend 
 | `Weekday` | `function Weekday(this) -> int` | ISO 8601's: 1 Monday to 7 Sunday |
 | `DayOfYear` | `function DayOfYear(this) -> int` | 1 for 1 January, up to 366 |
 | `Valid` | `function Valid(this) -> bool` | every field in range, the day inside its month |
+| `HttpDate` | `function HttpDate(this) -> string` | HTTP's date text (RFC 9110 5.6.7, IMF-fixdate): `Sun, 06 Nov 1994 08:49:37 GMT`, the nanoseconds left out (since 2026-12-10, design note 124) |
 | `Iso` | `function Iso(this) -> string` | `2023-11-14T22:13:20Z`; with nanoseconds a fraction of 3, 6 or 9 digits; a year outside 0000 to 9999 with a sign (`+10000`, `-0001`) |
 | `FromUnix` | `function FromUnix(long seconds, long nanosecond = 0) -> DateTime` | the date and time `seconds` after 1970-01-01T00:00:00Z |
 | `FromUnixNs` | `function FromUnixNs(long ns) -> DateTime` | the same from nanoseconds |
@@ -2170,6 +2172,120 @@ calls. `WSAPoll` is documented and reports the same as epoll, at the cost of one
 wait. Connecting with a timeout uses `select` on Windows, because `WSAPoll` before Windows 10 version 2004 does not
 report a failed connection. A completion-port backend, and letting `async` code await a socket, are not done yet (stage 14).
 
+## okay.http
+
+File: `okayscript/okay/http.okay`; `import okay.http`. **Implemented** (design note 124) on linux-x64, linux-arm64 and
+windows-x64 (Windows checked through the stand-ins, not yet on a real Windows PC). On branch
+`claude/okayscript-http`, **not merged yet**. HTTP/1.1 (RFC 9112 and RFC 9110) over `okay.net`'s TCP: a client
+(`Get`, `Post`, `Send`), a server (`Serve`, `ServeConnection`), and `Connection` for both sides by hand. Not in the
+script VM. **No https**: TLS needs cryptography, which is never written by us, so `https://` URLs are refused with
+`Unsupported`.
+
+**What it reads.** Bodies framed by `Content-Length`, by the chunked transfer coding (extensions skipped, trailer
+fields read and dropped) or, for a response only, by the end of the connection. No body for a response to `HEAD` or
+with status 1xx, 204 or 304. A bare LF ends a line as CRLF does; empty lines before a request line are skipped. The
+client passes over interim 1xx responses (but returns 101); the server sends `100 Continue` when a request with a body
+asks for it. **Refused** (the messages request-smuggling attacks depend on): white space before a field's `:`, a
+request with both `Transfer-Encoding` and `Content-Length`, `Content-Length` values that differ, a transfer coding on
+HTTP/1.0 or one other than `chunked` (`Unsupported`), a CR without LF, a control character in a field value, line
+folding in a request (in a response it is joined with one space), an HTTP/1.1 request without exactly one `Host`, a
+version whose major number is not 1. **Limits:** 8,192 bytes a line, 65,536 a head, 100 fields, and
+`Connection.maxBody` bytes a body (16 MiB to start).
+
+**What it writes.** `Content-Length` from the body (none for 1xx and 204; for `HEAD` the length without the body),
+a `Date` on responses that have none, `Connection: close` when the connection is to end. Bodies are sent whole;
+a `Transfer-Encoding` the program set is taken out. Field names must be tokens and values may not hold control
+characters (so a CR LF cannot be slipped into a field).
+
+**Connections.** HTTP/1.1 keeps the connection unless `Connection: close`; HTTP/1.0 closes it unless
+`Connection: keep-alive`. `Send` (and so `Get` and `Post`) opens a new connection, asks the server to close it after
+the answer, and does not follow redirects. `Serve` takes connections one after another in its thread; for several at
+once, accept on your own and give each connection to `ServeConnection` on a thread.
+
+| Name | Signature | What it does |
+|---|---|---|
+| `Get` | `function Get(string_view url, long ms = 10000) -> Response throws HttpError` | GET `url` on a new connection; `ms` bounds each wait (connecting, each read and write; less than 0: no limit) |
+| `Post` | `function Post(string_view url, string_view contentType, string_view body, long ms = 10000) -> Response throws HttpError` | POST `body` with that `Content-Type` |
+| `Send` | `function Send(string_view url, own Request r, long ms = 10000) -> Response throws HttpError` | `r` to `url`: the URL gives the target and the `Host` (unless `r` has one); `Connection: close` is added |
+| `ParseUrl` | `function ParseUrl(string_view text) -> Url throws HttpError` | `http://host[:port][/path][?query][#fragment]`; host a name, IPv4 or `[IPv6]`. Refused: another scheme, no host, `user@`, a port over 65535, a space, control character or byte over 127 |
+| `Url` | `struct Url { host; port; authority; target }` | `host` without brackets, `port` (80 when none), `authority` as written (the `Host` value), `target` the path and query (`/` when empty; no fragment) |
+| `Serve` | `function Serve<F: (Request) => Response>(net.TcpListener listener, F handler, unsigned long connections, long ms = 10000) -> unsigned long throws HttpError` | accepts `connections` connections (0: for ever) and serves each in turn; how many requests were answered. Throws only when `Accept` fails |
+| `ServeConnection` | `function ServeConnection<F: (Request) => Response>(ref Connection c, F handler) -> unsigned long` | answers requests on `c` until it ends; a request it cannot read gets `StatusFor`'s status and the connection is closed |
+| `Over` | `function Over(own net.TcpStream stream) -> Connection` | a `Connection` on a TCP stream made by hand |
+| `Connection` | `.ReadRequest() -> Request?`, `.WriteResponse(ref Response r, string_view method)`, `.WriteRequest(ref Request r)`, `.ReadResponse(string_view method) -> Response`, `.SetTimeout(ms)`, `.Close()`, `.IsOpen()`, `maxBody` | one TCP connection's messages, with bytes read ahead kept for the next message. `ReadRequest` gives None when the client closed before a request; `method` says whether the answer has a body (`HEAD`) |
+| `Request` | `struct Request { method; target; version; headers; body }`, `.Path()`, `.Query()`, `.KeepAlive()` | `version` 10 or 11; `Path` is the target up to `?`, `Query` after it |
+| `NewRequest` | `function NewRequest(string_view method, string_view target) -> Request` | HTTP/1.1, no fields, no body |
+| `Response` | `struct Response { status; reason; version; headers; body }` | `reason` `""` is written as `ReasonFor(status)` |
+| `NewResponse` | `function NewResponse(int status, string_view body, string_view contentType = "text/plain; charset=utf-8") -> Response` | with a `Content-Type` when the body is not empty |
+| `Headers` | `.Add`, `.Set`, `.Remove(name) -> unsigned long`, `.Get(name) -> string_view?`, `.GetAll(name) -> string`, `.Has`, `.CountOf`, `.HasToken(name, token)`, `.Count()`, `.Name(i)`, `.Value(i)` | fields in their order; names compared in any case; `GetAll` joins the lines with `, `; `HasToken` looks in a comma-separated list (`HasToken("Connection", "close")`) |
+| `HttpError` | `enum HttpError { Net(net.NetError e), BadUrl(string_view why), BadMessage(string_view why), HeadTooLarge, BodyTooLarge, BadVersion, Unsupported(string_view what) }` | what went wrong |
+| `ErrorText` | `function ErrorText(HttpError e) -> string` | `"bad message: white space before a field's ':'"` |
+| `StatusFor` | `function StatusFor(HttpError e) -> int` | the status a server answers with: 400, 431, 413, 505, 501, 408 for a timeout, 0 for a failed connection (nothing is sent) |
+| `ReasonFor` | `function ReasonFor(int status) -> string_view` | RFC 9110's phrase (`Not Found`), and RFC 6585's for 428, 429, 431; `""` for one it does not name |
+| `IsToken`, `IsTokenChar`, `ListHas`, `SameNoCase` | | RFC 9110's token rule, a comma-separated list holding a token, ASCII letters in any case |
+| `kMaxLine`, `kMaxHead`, `kMaxFields`, `kDefaultMaxBody` | `public const` | 8192, 65536, 100, 16777216 |
+
+A request and its answer over loopback in one thread (the system keeps what one end writes in its buffers, so one
+thread can be both client and server):
+
+```okayscript run
+module greet
+import okay.net
+import okay.http
+
+function Dial(ref net.TcpListener server) -> net.TcpStream throws http.HttpError {
+    try {
+        return try net.Connect(try server.LocalAddress())
+    } catch (net.NetError e) {
+        throw http.HttpError.Net(e)
+    }
+}
+
+function Take(ref net.TcpListener server) -> net.TcpStream throws http.HttpError {
+    try {
+        return try server.Accept()
+    } catch (net.NetError e) {
+        throw http.HttpError.Net(e)
+    }
+}
+
+function main() {
+    try {
+        net.TcpListener server = net.Listen(net.Loopback4(0)) catch net.TcpListener()
+        http.Connection client = http.Over(try Dial(ref server))
+        http.Connection side = http.Over(try Take(ref server))
+
+        http.Request q = http.NewRequest("POST", "/greet?lang=en")
+        q.headers.Add("Host", "localhost")
+        q.body = string("Ada")
+        try client.WriteRequest(ref q)
+
+        http.Request got = try side.ReadRequest() ?? http.Request()
+        print($"{got.method.AsStr()} {got.Path()} {got.Query()} {got.body.AsStr()}")
+        http.Response r = http.NewResponse(200, $"hello, {got.body.AsStr()}".AsStr())
+        try side.WriteResponse(ref r, got.method.AsStr())
+
+        http.Response answer = try client.ReadResponse("POST")
+        print($"{answer.status} {answer.reason.AsStr()}: {answer.body.AsStr()}")
+        print(answer.headers.Get("content-length") ?? "none")
+
+        http.Url u = try http.ParseUrl("http://[::1]:8080/a?b#c")
+        print($"{u.host.AsStr()} {u.port} {u.target.AsStr()}")
+        http.Url bad = try http.ParseUrl("https://example.com/")
+    } catch (http.HttpError e) {
+        print(http.ErrorText(e).AsStr())
+    }
+}
+```
+
+```output
+POST /greet lang=en Ada
+200 OK: hello, Ada
+10
+::1 8080 /a?b
+not supported: https (okay.http has no TLS)
+```
+
 ## okay.net.dns
 
 File: `okayscript/okay/net/dns.okay`; `import okay.net.dns as dns`. The parts of name lookup that need no network,
@@ -2315,7 +2431,7 @@ written by a system call
 
 Planned or missing; none of these exist today (the design note's section 8 lists the planned modules):
 
-- TLS (encrypted connections; encryption stays with libsodium), time zones and local time (okay.time is UTC only:
+- TLS (encrypted connections; encryption stays with libsodium), so no https in okay.http; HTTP/2 and HTTP/3; gzip or deflate bodies in okay.http; time zones and local time (okay.time is UTC only:
   no time-zone database, rule 19a).
 - In okay.regex: back-references and look-arounds (no linear-time matcher can do them), named groups, flags such as
   case-insensitive matching, and Unicode classes (rule 19a).

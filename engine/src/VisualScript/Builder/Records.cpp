@@ -141,8 +141,8 @@ Records ReadRecords(const VsEditGraph& g) {
         }
         r.wires.push_back(w);
     }
-    // ---- Frames: by place and hash; else the one frame with that hash; else the frame at that place when only its text or only its
-    // size changed; else the one frame with that text; else dropped.
+    // ---- Frames: by place and hash; else the one frame with that hash; else the frame at that place in the list when its text, its
+    // size or where it sits is still as made; else the one frame with that text; else dropped.
     std::vector<bool> taken(g.comments.size(), false);
     std::vector<int> found(frames.size(), -1);
     auto hashAt = [&](int i) { return ShortHash(FrameLine(g.comments[(std::size_t)i])); };
@@ -162,7 +162,7 @@ Records ReadRecords(const VsEditGraph& g) {
         int i = only([&](int j) { return hashAt(j) == f.hash; });
         if (i < 0 && f.index >= 0 && f.index < nc && !taken[(std::size_t)f.index]) {
             const VsComment& c = g.comments[(std::size_t)f.index];
-            if (c.text == f.text || (VsCoord(c.w) == f.w && VsCoord(c.h) == f.h)) i = f.index;
+            if (c.text == f.text || (VsCoord(c.w) == f.w && VsCoord(c.h) == f.h) || (VsCoord(c.x) == f.x && VsCoord(c.y) == f.y)) i = f.index;
         }
         if (i < 0) i = only([&](int j) { return g.comments[(std::size_t)j].text == f.text; });
         if (i >= 0) { found[k] = i; taken[(std::size_t)i] = true; }

@@ -12,6 +12,8 @@
 //
 // No ImGui: tests run it. Included from inside VisualScriptModel.hpp after the graph model. Written for this project
 // from its own function rules (Function / Call Function / Return, VsTypes.hpp FunctionSig).
+#include "okay/VisualScript/Builder/OkayBuilder.hpp"   // ReleaseBlocks: collapsed blocks become the person's
+
 #include <algorithm>
 #include <cctype>
 #include <map>
@@ -213,6 +215,9 @@ inline VsCollapseResult VsCollapseToFunction(VsEditGraph& g, const std::set<int>
         const int i = portIndex(rets, l.producer, l.outPin);
         g.linkData(l.consumer, l.inPin, r.callNode, i);
     }
+    // Blocks OkayBuilder made that moved into the function are the person's now: it never changes or makes them again
+    // (docs/design/okaybuilder.md 6.4).
+    okay::vs::builder::ReleaseBlocks(g, sel);
     g.dirty = true;
     r.ok = true;
     return r;

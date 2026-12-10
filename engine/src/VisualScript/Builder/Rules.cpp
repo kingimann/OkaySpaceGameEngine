@@ -166,13 +166,6 @@ const Question* Rule::Find(const std::string& name) const {
     return nullptr;
 }
 
-bool IsKnownPart(const std::string& part) {
-    for (const char* x : {"Trigger", "Solid", "Rigidbody", "Text", "Bar", "Audio", "Particles", "Health"}) if (part == x) return true;
-    return false;
-}
-bool PartsClash(const std::string& a, const std::string& b) {
-    return (a == "Trigger" && b == "Solid") || (a == "Solid" && b == "Trigger");
-}
 bool IsBannedBlock(const std::string& type) {
     for (const char* x : {"RunSnippet", "CallMethod", "GetProperty", "SetProperty", "SendMessage", "Broadcast"}) if (type == x) return true;
     return type.compare(0, 3, "Fn.") == 0 || okay::vs::FindQuickBlock(type) != nullptr;

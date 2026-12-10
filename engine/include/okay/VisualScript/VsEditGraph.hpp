@@ -389,6 +389,15 @@ public:
         // Nodes naming the old variable follow the rename.
         for (auto& n : nodes)
             if (n.arg == old && VarBlockScope(n.type) == vars[i].scope) n.arg = name;
+        // So does OkayBuilder's record of a shared or private variable (`#ob var <key> <scope> <name> ...`): the variable keeps its
+        // identity, and the blocks that follow are not hand edits (docs/design/okaybuilder.md 6.3, 6.4).
+        for (std::string& l : keptLines) {
+            if (l.compare(0, 8, "#ob var ") != 0) continue;
+            std::istringstream is(l.substr(8));
+            std::string key, sc, nm;
+            if (!(is >> key >> sc >> nm) || sc != vars[i].scope || nm != old) continue;
+            l = "#ob var " + key + " " + sc + " " + name + l.substr(8 + key.size() + 1 + sc.size() + 1 + nm.size());
+        }
         return true;
     }
     /// The scope of the variable a block names in its text field ("object", "scene", "global"), "" for a block that names none.

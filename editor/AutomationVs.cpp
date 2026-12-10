@@ -210,6 +210,17 @@ Result EditGraph(Call& c, EditorState& ed, bool create, const std::function<Resu
     return r;
 }
 
+/// An OkayBuilder refusal: nothing was changed, with every problem in plain words.
+Result BuilderRefused(const std::vector<okay::vs::builder::Problem>& problems) {
+    Value ps = Value::Arr();
+    std::string words;
+    for (const auto& p : problems) {
+        ps.Push(Value::Obj().Set("code", Value::Str(p.code)).Set("message", Value::Str(p.message)).Set("section", Value::Str(p.section)));
+        words += (words.empty() ? "" : " ") + p.message;
+    }
+    return Result::Fail(code::Refused, "Nothing was changed: " + words, Value::Obj().Set("problems", std::move(ps)));
+}
+
 } // namespace
 
 void AddVsCommands(Registry& reg) {
@@ -486,36 +497,24 @@ void AddVsCommands(Registry& reg) {
                   if (r.ok && go) vsed::VsAddTemplateComponents(go, rc->add);
                   return r;
               }, {code::NotFound}));
-    r.Add(EditorCommand("vs.build", "OkayBuilder: make a visual script from a setup (rules and answers, the text form `okaybuilder 1 setup` / `use <label> <rule id>` / `set <label> <question> <value>`). Each rule becomes one framed part below what is there, with records that let it be changed later; a setup with a problem, or a result that fails OkayBuilder's checks, changes nothing and says why. One undo step. With an object: `object has` questions read its parts, and the result lists the parts it still needs.",
+    r.Add(EditorCommand("vs.build", "OkayBuilder: make a visual script from a setup (rules and answers, the text form `okaybuilder 1 setup` / `use <label> <rule id>` / `set <label> <question> <value>`). Each rule becomes one framed part below what is there, with records that let it be changed later (vs.build_section); a part the graph already has is used, not made twice. A setup with a problem, or a result that fails OkayBuilder's checks, changes nothing and says why. With an object: `object has` questions read its parts, and the parts it lacks are added to it in the same undo step as the graph. One undo step.",
               {kGraph, okay::automation::Arg("setup", ParamType::String, "The setup text.", true),
-               okay::automation::Arg("object", ParamType::String, "The object that runs the graph (its parts are read, never changed).")},
-              "{sections: [{id, label, rule, blocks: [ids], frame}], parts: [names], needs: [names], problems: [{code, message, section}], graph, issues, errors}",
+               okay::automation::Arg("object", ParamType::String, "The object that runs the graph: its parts are read, and the ones the setup needs are added.")},
+              "{sections: [{id, label, rule, blocks: [ids], frame}], parts: [names], needs: [names it lacked], added: [names], problems: [{code, message, section}], graph, issues, errors}",
               flag::Undoable, [](Call& c, EditorState& ed) {
+                  okay::GameObject* go = nullptr;
                   std::set<std::string> has;
                   if (c.Has("object")) {
                       okay::automation::Error err;
-                      okay::GameObject* go = okay::automation::FindObject(ed.scene(), c.Str("object"), err);
+                      go = okay::automation::FindObject(ed.scene(), c.Str("object"), err);
                       if (!go) return okay::automation::Fail(err);
-                      // The object's parts in OkayBuilder's words (the part table, okay/VisualScript/Builder/OkayBuilder.hpp).
-                      for (okay::Collider3D* col : go->GetComponents<okay::Collider3D>()) has.insert(col->isTrigger ? "Trigger" : "Solid");
-                      for (okay::Collider2D* col : go->GetComponents<okay::Collider2D>()) has.insert(col->isTrigger ? "Trigger" : "Solid");
-                      if (go->GetComponent<okay::Rigidbody3D>() || go->GetComponent<okay::Rigidbody2D>()) has.insert("Rigidbody");
-                      if (go->GetComponent<okay::AudioSource>()) has.insert("Audio");
-                      if (go->GetComponent<okay::TextRenderer>()) has.insert("Text");
+                      has = okay::vs::builder::PartsOn(*go);   // the object's parts in OkayBuilder's words (the one part table)
                   }
                   const std::string setup = c.Str("setup");
                   okay::vs::builder::BuildResult built;
                   Result r = EditGraph(c, ed, false, [&](VsEditGraph& g) {
                       built = okay::vs::builder::BuildSetup(g, setup, has);
-                      if (!built.ok) {
-                          Value ps = Value::Arr();
-                          std::string words;
-                          for (const auto& p : built.problems) {
-                              ps.Push(Value::Obj().Set("code", Value::Str(p.code)).Set("message", Value::Str(p.message)).Set("section", Value::Str(p.section)));
-                              words += (words.empty() ? "" : " ") + p.message;
-                          }
-                          return Result::Fail(code::Refused, "Nothing was made: " + words, Value::Obj().Set("problems", std::move(ps)));
-                      }
+                      if (!built.ok) return BuilderRefused(built.problems);
                       Value secs = Value::Arr(), parts = Value::Arr(), needs = Value::Arr();
                       for (const auto& s : built.sections) {
                           Value ids = Value::Arr();
@@ -527,6 +526,110 @@ void AddVsCommands(Registry& reg) {
                       return Result::Ok(Value::Obj().Set("sections", std::move(secs)).Set("parts", std::move(parts)).Set("needs", std::move(needs))
                                             .Set("problems", Value::Arr()));
                   });
+                  // The parts go on the object in the same undo step as the file (one command, one step: Undo takes both back).
+                  Value added = Value::Arr();
+                  if (r.ok && go)
+                      for (const std::string& p : built.parts)
+                          if (!has.count(p) && okay::vs::builder::AddPart(*go, p)) added.Push(Value::Str(p));
+                  if (r.ok) r.data.Set("added", std::move(added));
+                  return r;
+              }, {code::NotFound, code::Refused}));
+    r.Add(EditorCommand("vs.build_section", "OkayBuilder: change one part a setup made (vs.build), keeping what the person changed by hand: `change` rebuilds it with new answers (the rest keep theirs) or a newer rule; `rebuild` with the same answers; `preview` says what either would do and changes nothing; `remove` takes the part out (blocks the person edited or wired stay, as theirs); `mine` makes the whole part the person's; `release` makes some blocks the person's; `list` says what each part is and what was changed by hand. A both-changed value keeps the person's unless `choices` says new. With an object, parts the change needs are added in the same undo step. One undo step.",
+              {kGraph, okay::automation::Arg("action", ParamType::String, "list, preview, change, rebuild, remove, mine or release.", true),
+               okay::automation::Arg("section", ParamType::String, "The part: s1, s2 ... (list gives them)."),
+               okay::automation::Arg("answers", ParamType::Object, "change / preview: the answers that change, {question: value}."),
+               okay::automation::Arg("choices", ParamType::Object, "Both-changed units {key: \"mine\"|\"new\"}, new blocks with nothing to run them {\"source:<local>\": \"skip\"|\"restore\"} (keys from preview)."),
+               okay::automation::Arg("bring_back", ParamType::Array, "change / rebuild: deleted blocks (their local names) to make again."),
+               okay::automation::Arg("blocks", ParamType::Array, "release: the block ids."),
+               okay::automation::Arg("object", ParamType::String, "The object that runs the graph: its parts are read, and the ones the part now needs are added.")},
+              "{sections, rows: [{kind, key, section, local, block, words}], made, removed, released, edited, parts, added, problems, graph, issues, errors}",
+              flag::Undoable, [](Call& c, EditorState& ed) {
+                  namespace ob = okay::vs::builder;
+                  const std::string action = c.Str("action"), sid = c.Str("section");
+                  okay::GameObject* go = nullptr;
+                  std::set<std::string> has;
+                  if (c.Has("object")) {
+                      okay::automation::Error err;
+                      go = okay::automation::FindObject(ed.scene(), c.Str("object"), err);
+                      if (!go) return okay::automation::Fail(err);
+                      has = ob::PartsOn(*go);
+                  }
+                  auto strMap = [&](const char* name) {
+                      std::map<std::string, std::string> m;
+                      if (const Value* v = c.Get(name); v && v->IsObject())
+                          for (const auto& kv : v->object) m[kv.first] = kv.second.IsString() ? kv.second.string : kv.second.IsBool() ? (kv.second.boolean ? "yes" : "no")
+                                                                                                                         : okay::vs::VsValue::FormatNumber((float)kv.second.number);
+                      return m;
+                  };
+                  auto rowsJson = [](const std::vector<ob::Change>& rows) {
+                      Value out = Value::Arr();
+                      for (const ob::Change& x : rows)
+                          out.Push(Value::Obj().Set("kind", Value::Str(x.kind)).Set("key", Value::Str(x.key)).Set("section", Value::Str(x.section))
+                                       .Set("local", Value::Str(x.local)).Set("block", Value::Num(x.block)).Set("words", Value::Str(x.words)));
+                      return out;
+                  };
+                  if (action == "list") {
+                      const std::string path = GraphPath(c, ed);
+                      std::string text;
+                      if (!EditorState::ReadTextFile(path, text)) return Result::Fail(code::NotFound, "There is no graph file " + path + ".");
+                      VsEditGraph g;
+                      g.path = path;
+                      g.fromText(text);
+                      const ob::Analysis a = ob::Analyze(g);
+                      Value secs = Value::Arr();
+                      for (const ob::SectionState& s : a.sections) {
+                          Value answers = Value::Obj();
+                          for (const auto& kv : s.answers) answers.Set(kv.first, Value::Str(kv.second));
+                          Value back = Value::Arr();
+                          for (const ob::ReadBack& rb : s.readBack)
+                              back.Push(Value::Obj().Set("answer", Value::Str(rb.answer)).Set("value", Value::Str(rb.value)).Set("block", Value::Num(rb.block)));
+                          secs.Push(Value::Obj().Set("id", Value::Str(s.id)).Set("rule", Value::Str(s.rule)).Set("title", Value::Str(s.title))
+                                        .Set("version", Value::Num(s.version)).Set("ruleVersion", Value::Num(s.ruleVersion)).Set("answers", std::move(answers))
+                                        .Set("blocks", Value::Num(s.live)).Set("deleted", Value::Num(s.deleted)).Set("released", Value::Num(s.released))
+                                        .Set("edits", rowsJson(s.edits)).Set("answersOnBlocks", std::move(back)));
+                      }
+                      Value ps = Value::Arr();
+                      for (const ob::Problem& p : a.problems) ps.Push(Value::Obj().Set("code", Value::Str(p.code)).Set("message", Value::Str(p.message)).Set("section", Value::Str(p.section)));
+                      Value dropped = Value::Arr();
+                      for (const std::string& d : a.dropped) dropped.Push(Value::Str(d));
+                      return Result::Ok(Value::Obj().Set("sections", std::move(secs)).Set("problems", std::move(ps)).Set("dropped", std::move(dropped)));
+                  }
+                  if (sid.empty()) return Result::Fail(code::Refused, "Say which part: section s1, s2 ... (action list gives them).");
+                  ob::RegenOptions opt;
+                  opt.choices = strMap("choices");
+                  if (const Value* v = c.Get("bring_back"); v && v->IsArray()) for (const Value& x : v->array) if (x.IsString()) opt.bringBack.insert(x.string);
+                  ob::RegenResult res;
+                  const bool preview = action == "preview";
+                  if (action != "preview" && action != "change" && action != "rebuild" && action != "remove" && action != "mine" && action != "release")
+                      return Result::Fail(code::Refused, "The action is list, preview, change, rebuild, remove, mine or release.");
+                  Result r = EditGraph(c, ed, false, [&](VsEditGraph& g) {
+                      if (action == "mine") {
+                          if (!ob::MakeSectionMine(g, sid)) return Result::Fail(code::Refused, "The part " + sid + " cannot be made yours: it is not in this script, or other parts need it.");
+                          return Result::Ok(Value::Obj());
+                      }
+                      if (action == "release") {
+                          std::set<int> ids;
+                          if (const Value* v = c.Get("blocks"); v && v->IsArray()) for (const Value& x : v->array) if (x.IsNumber()) ids.insert((int)x.number);
+                          const int n = ob::ReleaseBlocks(g, ids);
+                          return Result::Ok(Value::Obj().Set("released", Value::Num(n)));
+                      }
+                      res = action == "remove" ? ob::RemoveSection(g, sid, !preview)
+                                               : ob::Regenerate(g, sid, action == "rebuild" ? std::map<std::string, std::string>{} : strMap("answers"), opt, !preview, has);
+                      if (!res.ok) return BuilderRefused(res.problems);
+                      Value made = Value::Arr(), removed = Value::Arr(), released = Value::Arr(), parts = Value::Arr();
+                      for (int id : res.made) made.Push(Value::Num(id));
+                      for (int id : res.removed) removed.Push(Value::Num(id));
+                      for (int id : res.released) released.Push(Value::Num(id));
+                      for (const std::string& p : res.parts) parts.Push(Value::Str(p));
+                      return Result::Ok(Value::Obj().Set("rows", rowsJson(res.rows)).Set("made", std::move(made)).Set("removed", std::move(removed))
+                                            .Set("released", std::move(released)).Set("edited", Value::Num(res.editedUnits)).Set("parts", std::move(parts))
+                                            .Set("preview", Value::Boolean(preview)));
+                  });
+                  Value added = Value::Arr();
+                  if (r.ok && go && !preview)
+                      for (const std::string& p : res.parts)
+                          if (!has.count(p) && ob::AddPart(*go, p)) added.Push(Value::Str(p));
+                  if (r.ok) r.data.Set("added", std::move(added));
                   return r;
               }, {code::NotFound, code::Refused}));
 }

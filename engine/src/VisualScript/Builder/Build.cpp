@@ -430,7 +430,11 @@ bool MakeDraft(const VsEditGraph& g, const PlanSection& ps, const Plan& plan, co
                 const int id = idOf(op.a, op); if (id < 0) return false;
                 VsEditNode* n = s.find(id);
                 const int pin = std::atoi(op.b.c_str());
-                const int ins = VsValuePinCount(s, *n, false);
+                int ins = VsValuePinCount(s, *n, false);
+                if (n->type == "CallFunction" && ins <= 0) {   // a function another section provides (or the person deleted: not known)
+                    okay::vs::FunctionSig sig;
+                    ins = VsSigFor(g, *n, sig) ? VsValuePinCount(g, *n, false) : -1;
+                }
                 if (pin < 0 || (ins >= 0 && pin >= ins)) return Fail("write.pin", "'" + r.title + "': '" + n->type + "' has no input #" + std::to_string(pin + 1) + ".", fileLine);
                 n->pinDefault[pin] = Unquote(Trim(op.rest));
                 d.basePins[op.a][pin] = Unquote(Trim(bop.rest));
@@ -463,9 +467,14 @@ bool MakeDraft(const VsEditGraph& g, const PlanSection& ps, const Plan& plan, co
     if (!s.nodes.empty()) {
         std::set<int> ids;
         for (std::size_t i = 0; i < s.nodes.size(); ++i) { s.nodes[i].x = 0; s.nodes[i].y = (float)i * 10.0f; ids.insert(s.nodes[i].id); }
-        VsArrangeBlocks(s, ids, [&](const VsEditNode& n) { return EstSize(s, n); }, 60.0f, 24.0f);
+        // A call of a function another section provides has its pins in the graph, not in the scratch graph: sized from there.
+        auto size = [&](const VsEditNode& n) {
+            okay::vs::FunctionSig sig;
+            return n.type == "CallFunction" && !VsSigFor(s, n, sig) ? EstSize(g, n) : EstSize(s, n);
+        };
+        VsArrangeBlocks(s, ids, size, 60.0f, 24.0f);
         float maxH = 0;
-        for (auto& n : s.nodes) { n.x = std::round(n.x); n.y = std::round(n.y); maxH = std::max(maxH, EstSize(s, n).h); }
+        for (auto& n : s.nodes) { n.x = std::round(n.x); n.y = std::round(n.y); maxH = std::max(maxH, size(n).h); }
         bool ok = false;
         VsComment frame = VsFrameAround(s, ids, &ok, 230.0f, maxH);
         frame.x = std::round(frame.x); frame.y = std::round(frame.y); frame.w = std::round(frame.w); frame.h = std::round(frame.h);
@@ -570,12 +579,27 @@ void Gate(const std::string& before, const std::string& after, const std::string
     // 1. The game reads it.
     std::string perr;
     if (!okay::vs::NodeGraph::Parse(after, &perr)) gate("gate.parse", "The game cannot read the result: " + perr);
-    // 2. No new problem on a block OkayBuilder owns (or on the whole graph); old problems and the person's blocks never block.
+    // 2. No new problem on a block OkayBuilder owns (or on the whole graph); old problems and the person's blocks never block. A made
+    // block's problem is known by its section and local name, so a block rebuilt as another type (a new id) that has the problem its
+    // predecessor had (an event whose wire the person cut does nothing, before and after) is not a new problem.
     {
+        auto keys = [&](const std::string& text) {
+            VsEditGraph m;
+            m.path = path;
+            m.fromText(text);
+            std::map<int, std::string> k;
+            for (const NodeRecord& n : ReadRecords(m).nodes) if (n.state != "deleted") k[n.id] = n.section + "/" + n.local;
+            return k;
+        };
+        const std::map<int, std::string> kb = keys(before), ka = keys(after);
+        auto key = [](const std::map<int, std::string>& k, const okay::vs::VsIssue& i) {
+            auto it = k.find(i.node);
+            return it != k.end() ? it->second + "|" + i.code : std::to_string(i.node) + "|" + i.code + "|" + i.message;
+        };
         std::set<std::string> was;
-        for (const okay::vs::VsIssue& i : okay::vs::ValidateGraphText(before)) was.insert(std::to_string(i.node) + "|" + i.code + "|" + i.message);
+        for (const okay::vs::VsIssue& i : okay::vs::ValidateGraphText(before)) was.insert(key(kb, i));
         for (const okay::vs::VsIssue& i : okay::vs::ValidateGraphText(after)) {
-            if (was.count(std::to_string(i.node) + "|" + i.code + "|" + i.message)) continue;
+            if (was.count(key(ka, i))) continue;
             if (i.node < 0 || owned.count(i.node)) gate("gate.problem", "A made block has a problem" + (i.code.empty() ? std::string() : " (" + i.code + ")") +
                                                                        ": #" + std::to_string(i.node) + " " + i.message);
         }

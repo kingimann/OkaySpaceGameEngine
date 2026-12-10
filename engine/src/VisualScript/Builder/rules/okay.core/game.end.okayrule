@@ -1,0 +1,34 @@
+okaybuilder 1 rule
+id okay.core/game.end
+version 1
+title "End the game"
+says "Gives the script one way to finish the game: remember how it ended, then pause or start the scene again."
+topic "Score and health"
+order 20
+ask how Choice pause "What happens when the game ends?" choices "Pause the game~pause|Start the scene again~restart"
+provides game.end
+provides game.result
+slot game.end = function EndGame(result: Text)
+slot game.result = var scene Text game_result default ""
+graph
+FN EndGame(result: Text)
+N keep SetSceneVar {slot:game.result}
+W keep Value EndGame 0
+X EndGame 0 keep
+IF how==pause
+N stop PauseGame
+D stop Paused true
+X keep 0 stop
+ELSE
+N again RestartScene
+X keep 0 again
+END
+ENDFN
+NOTE "End the game: remember how it ended, then {how}"
+end
+scenario remembers
+frames 2
+call {slot:game.end} "won"
+expect var {slot:game.result} == "won"
+holds alone
+end

@@ -1,0 +1,1 @@
+bad/ini_read_without_try.okay:6:15: error OS2090: `Read` can fail with ReadError, and the error cannot be ignored: write `try Read(..)` to pass it on, or `Read(..) catch value` to use a value instead

@@ -1294,15 +1294,20 @@ V BasicRuntime<V>::Call(const std::string& name, std::vector<V>& args, const std
             if (ok && hooks && hooks->CallMember(*this, obj, method, args, out)) return out;
             if (ok && GeneratorMethod(obj, method, args, out)) return out;
             if (ok && TaskMethod(obj, method, args, out)) return out;
+            if (ok && !obj.IsString() && !obj.IsArray() && LibraryMethod(obj, method, args, out)) return out;
             if (ok && obj.AsMap()) {   // a lambda kept in a map (m.handler(1)), a module's function (mod.add(1, 2))
                 auto it = obj.AsMap()->find(method);
                 if (it != obj.AsMap()->end() && detail::IsCallableValue(it->second)) return CallValue(it->second, args, names);
             }
             detail::LambdaInvoker<V> inv = [this](const V& fv, std::vector<V>& xs) { return CallLambda(fv, xs); };
             if (ok && detail::CallValueMethod<V>(obj, method, args, out, &inv)) return out;
+            if (ok && (obj.IsString() || obj.IsArray()) && LibraryMethod(obj, method, args, out)) return out;   // after its own
             if (ok && !obj.IsObject() && base.find('.') == std::string::npos && Has(base)) {   // a script variable
                 V hostOut;
                 if (hooks && hooks->CallUnknown(*this, name, args, hostOut)) return hostOut;
+                if (auto lm = obj.AsMap(); lm && lm->count("__okay"))   // a library module (`import okay.math`)
+                    throw RuntimeError("`" + base + "." + method + "` is not in okay." + (*lm)["__okay"].AsString() +
+                                       " (in the script VM)", line);
                 throw RuntimeError("'" + method + "' isn't a method of " + base + " (" + detail::ValueKindName(obj) + ")", line);
             }
         }

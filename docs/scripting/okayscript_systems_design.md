@@ -11903,6 +11903,426 @@ code, a constant made of a call and arithmetic as an array size, compared with t
 `bad/ct_math_variable` (OS2112), `bad/ct_math_negative_size` (OS2021). **Written from** the IEEE 754 definitions of
 square root and floor and our own evaluator; no other project's code. **Possible IP conflicts:** none found.
 
+## 170. okay.math: Expm1, Log1p, the hyperbolic functions and their inverses, Cbrt, Ldexp, Frexp, NextAfter (2026-12-10)
+
+Tracker row L-47 (functions C's `<math.h>` has and okay.math lacked). Added, each generic over `Floating` like the
+rest of okay.math (`float` versions compute in `double` and round once):
+
+- **`Expm1`, `Log1p`.** e^x - 1 and ln(1 + x) keep their digits near 0, where `Exp(x) - 1` and `Log(1 + x)` lose all
+  of them. `Expm1DD` gives e^x - 1 as a double-double: for |x| < ln2/2 the Taylor series with its first two terms kept
+  exactly (x^2 as hi + lo by Dekker's product; the coefficients are 1/n! written as quotients, so nothing was copied
+  or fitted); elsewhere `ExpSplit` (the steps of `ExpCore` without its last rounding, 2^m (hi + lo)) minus 1, where the
+  result is at least 0.29 of e^x and nothing cancels. `Log1p` forms 1 + x exactly as hi + lo (TwoSum) and takes
+  `LogOfDD`: ln hi + lo/hi on `LogCore`'s double-double, which reduces values next to 1 exactly.
+- **`Sinh`, `Cosh`, `Tanh`.** From the definitions, rewritten so nothing cancels: sinh = (E + E/(E + 1))/2 with
+  E = e^|x| - 1; cosh = (A + 1/A)/2 with A = e^|x| (both terms positive); tanh = E/(E + 2) with E = e^(2|x|) - 1.
+  Above |x| = 20 (22 for tanh, which is then ±1) e^|x|/2 is computed as e^(|x| - ln 2) with the subtraction kept as
+  hi + lo, so sinh and cosh overflow only where the value does (|x| > 710.4758).
+- **`Asinh`, `Acosh`, `Atanh`.** ln(|x| + sqrt(x^2 + 1)), ln(x + sqrt(x^2 - 1)) and ln((1 + x)/(1 - x))/2 with every
+  argument formed as hi + lo (`SqrtDD`, `DivDD`) and its logarithm by `LogOfDD`; ln|x| + ln 2 above 2^28. Special values
+  as ISO C Annex F (F.10.2): `Acosh` NaN below 1, `Atanh` ±inf at ±1 and NaN beyond, signed zeros kept.
+- **`Cbrt`.** x = 2^(3q) w with w in [1, 8), a first guess 1 + (w - 1)/7 (within 11%), three Halley steps
+  y(y^3 + 2w)/(2y^3 + w) (cubic convergence: 11% -> 1e-3 -> 1e-9 -> 1e-27), then one Newton step on the exact residual
+  y^3 - w (two Dekker products) for the last bit; subnormals are scaled by 2^54 = (2^18)^3 first.
+- **`Ldexp`, `Frexp`, `NextAfter`.** On the bits (IEEE 754 binary64/binary32 encodings): `Ldexp` sets the exponent field
+  while the result is normal and otherwise shifts the significand with round-to-nearest-even on the subnormal grid, so
+  the result is rounded once (multiplying by powers of two in steps can round twice); the `float` version clamps n to
+  ±400 and goes through `double`, where the product is exact. `Frexp` returns the significand with the exponent field
+  of 0.5. `NextAfter` steps the bits by one away from or toward zero; from a zero it gives the smallest subnormal with
+  y's sign. A signalling NaN comes back quiet from `Ldexp` and `Frexp` (`x + x`), as from any IEEE operation.
+
+**Accuracy** (`tests/math/run_math.sh`, extended to ids 31..42; the float versions moved from id + 32 to id + 64 to make
+room; 1,000,000 inputs per function, with inputs near 0 and near 1 added to the hard cases): `Ldexp`, `Frexp` and
+`NextAfter` equal the C library bit for bit (NaN payloads aside, which C leaves open); for the others the largest true
+error (against glibc's `long double` functions) is 0.500 to 0.536 ulp, 0.660 for `Log1p`, against 0.75 to 3.18 ulp for
+glibc's own on the same inputs, so every case where they differ by more than 1 ulp is one where ours is the closer.
+The same comparison passes with 20,000 inputs on linux-arm64 (simulator) and windows-x64 (stand-ins).
+
+**Speed** (`run_math.sh --bench`, linux-x64, ns per call through the comparison's switch, --release, this shared machine):
+Expm1 12.2 (glibc 10.9), Log1p 22.6 (13.7), Sinh 19.6 (17.6), Cosh 17.8 (10.9), Tanh 15.5 (13.3), Asinh 37.3 (11.4),
+Acosh 38.5 (7.3), Atanh 32.5 (19.6), Cbrt 22.2 (12.3), Ldexp 9.8 (7.8), NextAfter 5.7 (8.2), Frexp 8.7 (4.2). The
+double-double work buys the 0.5-ulp results; Asinh and Acosh (one `SqrtDD` and one `LogCore` each) are the slowest.
+
+**`run_math.sh --bench` works again** (it was broken on main, tracker row L-46): `bench.okay`'s `TimeSpec` fields were
+private since fields became private by default (OS2190), and a failed build left `t_debug` unset under `set -u`. The
+fields are `internal` now and both timings start as "-".
+
+**Left out**, listed on the reference page: `Erf`, `Gamma`/`LogGamma` (they need fitted coefficients or long series
+this note did not work out) and a fused multiply-add `Fma` (one rounding of a * b + c needs either the CPU instruction
+as a compiler intrinsic or a round-to-odd emulation; neither is written).
+
+Tests: `run/math_more` (exact values and special cases worked out by hand, and identities such as tanh = sinh/cosh,
+asinh(sinh x) = x, Ldexp(Frexp(x)) = x over 2,000 arguments each; three targets); `bad/math_cbrt_of_int` (an `int` is
+refused by the `Floating` constraint, OS2062), `bad/math_ldexp_float_power` (a `double` power, OS2002).
+
+**Possible IP conflicts:** none found. The formulas are the functions' definitions and textbook identities; the
+constants are 1/n!, 2^k and the existing ln 2 split; no code or coefficient table was taken from a C library.
+
+## 171. `os.SetCurrentDir` (2026-12-10)
+
+Tracker row L-15 (the current folder could be read, `os.CurrentDir`, but not changed). `os.SetCurrentDir(path)
+throws IoError` makes `path` the current folder; relative paths and programs started later start there. The layer
+gains `SetCurrentDir` on both systems: Linux `chdir(2)` (the system-call table already had CHDIR, 80 on x86-64 and 49
+on arm64, for the started-program working folder), Windows `SetCurrentDirectoryW` from Microsoft's documentation of
+that function, with its stand-in in `kernel32_standins.okay` (chdir, whose ENOTDIR maps to ERROR_DIRECTORY, 267, as
+the existing `WinError` does). A missing folder is `NotFound`, a file `NotAFolder`, and the current folder is unchanged
+after a failure.
+
+Tests: `run/os_set_current_dir` (into a new folder, a file made by a relative name found by its full path, back with
+"..", both failures, three targets: linux-x64, the ARM64 simulator, the Windows stand-ins);
+`bad/os_set_current_dir_without_try` (OS2090). Not run on real Windows: that `SetCurrentDirectoryW` on a file gives
+ERROR_DIRECTORY there is from Microsoft's error-code documentation, unverified.
+
+**Possible IP conflicts:** none found.
+
+## 172. Command-line options in the library: `okay.os.cmdline.CommandLine` (2026-12-10)
+
+Tracker row L-6 (argument parsing was missing from the library). A parser already existed: the comparative port of
+the engine's `okay::CommandLine` (design note 87, `okayscript/engine/core/command_line.okay`), checked against the C++
+by `tests/okayscript_compare/interop/command_line_compare.cpp`. Rule 19d: no second copy, so the code moved into
+`okay.os.cmdline` (where the Windows command-line splitting already was) unchanged, and the engine module keeps only
+its old names on top of it: `public type CommandLine = cmdline.CommandLine` (a public type alias works across modules),
+the three kind constants and the two number readers. `command_line_c.okay` (the C interface the comparison calls) and
+`examples/okayscript_core/config_demo.okay` compile unchanged; the comparison and the example's expected output were
+run again and are the same. New for programs: `GetLong` and `GetDouble` (the C++'s getters stop at `int` and `float`).
+A program that imports `okay.os` does not build slower: `okay.os.cmdline` grew by 600 lines, and functions a program
+does not reach are left out before code generation (design note 115); a one-line `import okay.os` program built in
+about 90 ms before and after on this machine.
+
+Tests: `run/cmdline_options` (every accepted form, the getters, five kinds of error, a range check, unknown options
+kept, Usage; three targets); `bad/cmdline_get_is_text` (Get is text; OS2002); the interop comparison above.
+
+**Possible IP conflicts:** none found (the code is our own port of our own C++, moved).
+
+## 173. okay.csv and okay.ini (2026-12-10)
+
+Tracker row L-92 (CSV, TOML, XML and INI were all missing; CSV and INI are done, TOML and XML are not).
+
+- **okay.csv**, from RFC 4180 section 2: `Read(text, separator = ',') -> List<List<string>> throws ReadError`,
+  `Write(rows, separator)`, `AppendRow`, `AppendField`. One pass over the bytes; a field starting with `"` is read up to
+  its closing quote with `""` as one quote (CR and LF inside kept, the line count kept for the error positions); an
+  unquoted field ends at the separator, CR or LF. RFC 4180 is followed strictly where it says something: a quote
+  inside an unquoted field, text after a closing quote and an unclosed quote are errors with line and column (bytes,
+  from 1). Where RFC 4180 is silent or loose, the choices are: a lone LF or CR also ends a record (files written on
+  Linux); the break after the last record does not start another record; an empty line is a record with one empty
+  field; records may differ in length; a UTF-8 byte order mark is skipped. The separator is a `char` so that `';'` and
+  `'\t'` read naturally; one that is not ASCII, or is `"`, CR or LF, is a mistake in the program and panics. Write
+  quotes a field only when it holds the separator, a quote, CR or LF, and ends every record with CRLF; Read gives the
+  same records back (checked on 500 random tables of awkward fields).
+- **okay.ini**: INI has no specification, so the module states its rules at the top of the file (the common ones):
+  comments are whole lines starting with `;` or `#` (a `;` after a value is part of it, so values such as URLs with
+  `#` survive), `[section]`, `key = value` with blanks dropped around names and values, values in double quotes keep
+  their blanks and know `\" \\ \n \r` (anything else after a backslash is an error, so a mistake is not silently kept),
+  keys before the first header are in the section "", the last value of a repeated key wins, a repeated section is one
+  section, names compare exactly. `Ini` keeps sections and keys in first-seen order (two lists: settings files are
+  small, and the order is what Write gives back); Write quotes a value only when Read would otherwise change it.
+
+Tests: `run/csv_basic`, `run/ini_basic` (positive cases and every error, three targets);
+`panic/csv_separator_not_ascii`; `bad/csv_read_without_try`, `bad/ini_read_without_try` (OS2090).
+
+**Possible IP conflicts:** none found (RFC 4180 is a public specification; INI's conventions are common knowledge
+and no other parser was looked at).
+
+## 174. okay.log (2026-12-10)
+
+Tracker row L-102 (logging was missing). `log.Logger(lowest = Level.Info)` with `Debug`, `Info`, `Warning`, `Error`
+and `Log(level, message)`, `SetLevel`, `WithTimes` (UTC to the millisecond, `2026-12-10T16:05:09.042Z`, from
+`okay.time`'s calendar and `os.UnixTimeNs`), `ToStdout`, `Enabled` and `Line`. A Logger is a plain value with no
+global state: the level is not a hidden process-wide setting, and threads can each hold one. Each line is built first
+and written with one `os.Write`, so lines from several threads do not interleave inside a line (one write of a short
+line to a pipe or terminal is not split by the operating system). Left out on purpose for now: log files and rotation
+(`ToStdout` plus `okay.io`/`okay.fs` covers writing a file), and structured fields.
+
+Tests: `run/log_basic` (levels, the line, the time prefix's shape, `AppendTime` on fixed times including one before
+1970; three targets); `bad/log_level_as_text` (OS2002).
+
+**Possible IP conflicts:** none found.
+
+## 175. Set algebra and binary search by an order (2026-12-10)
+
+Tracker rows L-54 (Set had no union or intersection) and L-56 (binary search had no `By` forms). `Set<T>` gains
+`Union`, `Intersection`, `Difference`, `SymmetricDifference` (each a new Set with copies of the values; both sets
+unchanged), `IsSubsetOf` and `IsDisjoint`, in an `extend Set<T>` block at the end of `collections.okay` (so the line
+numbers of the code above it, which panic traces in tests name, do not move). `LowerBoundBy`, `UpperBoundBy` and
+`BinarySearchBy` take an order function `before(x, y)`, the same shape as `SortBy`, for slices sorted by something other
+than `<` (highest score first, a field of a struct).
+
+Tests: `run/set_algebra_search_by` (numbers and strings; 300 random pairs of sets checked value by value against the
+definitions; the searches against a linear scan on 200 random sorted lists; three targets);
+`bad/set_union_other_type`, `bad/search_by_order_one_argument` (OS2002).
+
+**Possible IP conflicts:** none found.
+
+## 176. Hex and percent-encoding in okay.text; library rows brought up to date (2026-12-10)
+
+Tracker row L-93 (Base64, hex and URL encoding were in the script VM's library only; `okay.base64` came with design
+note 120). `okay.text` (the prelude) gains `HexEncode(bytes, upper = false)` and `HexDecode(text, ref out) -> bool`
+(RFC 4648 section 8, base 16), `PercentEncode(bytes, spaceAsPlus = false)` and `PercentDecode(text, ref out,
+plusIsSpace = false) -> bool` (RFC 3986 sections 2.1 and 2.3: every byte but the unreserved `A-Z a-z 0-9 - . _ ~` as
+`%XX`, upper-case digits as section 2.1 recommends). The decoders are strict: broken text gives false and leaves `out`
+as it was (the VM's `url_decode` keeps a broken `%` as written; the names and that rule are the VM-side differences
+the row keeps as Inconsistent, for the library unification of U-16). The new functions are appended at the end of
+`text.okay`, so no line number that a panic trace names moves.
+
+One copy (rule 19c/19d): `engine.platform.account_text.PercentEncode` was the same function (RFC 3986, upper-case
+hex); it now calls `text.PercentEncode`, and its comparison with the C++ (`platform_social_compare`) still passes.
+`engine.platform.desktop.PercentDecode` stays: it follows the engine's C++ `UriList.hpp`, which keeps a broken `%`
+and refuses `%00`, a different rule on purpose.
+
+Rows checked against main and corrected (no code changed for them; each was run again on the three targets with
+`run/` tests, and a compile-time negative test was added where the row had none):
+
+- L-11 dates: native has `okay.time` (UTC, design note 120), the VM only `date_text`; Incomplete (VM only) becomes
+  Inconsistent. Added `bad/time_parse_iso_without_ref`.
+- L-84 HTTP: `okay.http` merged as #1717; Missing becomes Complete (native, http only; https waits on L-85). Added
+  `bad/http_get_without_try`.
+- L-95 regular expressions: merged as #1710 (the row said not merged); it had no negative test: added
+  `bad/regex_compile_without_try` (the refused patterns are checked inside `run/regex_basic`).
+- L-97 checksums: `okay.checksum` (CRC-32, Adler-32) is in the library; Experimental (engine only) becomes Complete
+  (native). Added `bad/crc32_of_text_slice`.
+- L-110: the reference page's "Not in the library" list said checked integer operations were missing (they came with
+  design note 116); corrected, and the new modules of notes 170 to 176 added.
+
+Tests: `run/text_hex_percent` (values worked out by hand, every refusal, 1,000 random byte strings both ways; three
+targets); `bad/text_hex_decode_without_ref` (OS2048).
+
+**Possible IP conflicts:** none found.
+
+## 177. `math.Fma`: a * b + c rounded once (2026-12-10)
+
+Tracker row L-47 (design note 170 left `Fma` out). OkayCodegen has no fused multiply-add instruction to emit (the
+x86-64 FMA3 instructions are not in the baseline CPU level, and the ARM64 back end has no `fmadd` intrinsic), so `Fma`
+is emulated with the algorithm of S. Boldo and G. Melquiond, "Emulation of FMA and correctly rounded sums: proved
+algorithms using rounding to odd" (IEEE Transactions on Computers 57(4), 2008), written from the paper's statement:
+with a * b = uh + ul exactly (Dekker's product, `TwoProdLo`) and c + uh = th + tl exactly (TwoSum), the correctly
+rounded a * b + c is RN(th + RO(tl + ul)), RO being rounding to odd. `AddOdd` rounds a sum to odd from the sum and its
+exact error: an inexact sum with an even last bit moves one ulp toward the true value (which makes the last bit odd).
+
+The theorem needs no overflow or underflow inside, so a and b are scaled to [1, 2) and c by the same power of two
+(`Frexp`/`Ldexp`, exact). Two cases are taken out first: a product below 2^-158 of c cannot move c by half an ulp, so
+the answer is c; a c below 2^-160 of the product can only break a tie of the 106-bit product, so it is replaced by
+±2^-200 in the scaled sum (the same side of every rounding boundary). Scaling back is exact while the answer is a
+normal number. Below that the answer must be rounded on the subnormal grid (2^-1074), not to 53 bits: a first version
+rounded to odd and let `Ldexp` round again, which is right only with two bits or more to spare and gave 3 wrong last
+bits in 1,000,000 cases (answers in [2^-1023, 2^-1022), where the subnormal grid keeps 52 bits). Now B = 2^(-1022 - k)
+with the answer's sign is added first (B + th split exactly again by TwoSum, the low parts rounded to odd in turn): the
+sum lies in the binade whose 53-bit grid is the subnormal grid, so the one rounding to nearest there is the subnormal
+rounding, as gradual underflow does it in hardware, and B is taken off exactly (Sterbenz); a result of zero keeps the
+exact answer's sign. This subnormal step is our extension of the paper's normal-range theorem, so it rests on the
+tests below, not on the paper's proof. The `float` version needs none of this: the product of two floats is exact in a double, so
+`(a * b) + c` rounded to odd in double and then to float is the correctly rounded answer. Special values (an infinity,
+NaN, a zero factor) take `a * b + c` directly, which is already the IEEE answer there, and an exact zero sum is +0.
+
+A finite product with an infinite or NaN c is c (the exact product is finite even where `a * b` overflows: `Fma(3, MAX,
+-inf)` is -inf, not NaN). Speed (`run_math.sh --bench`, --release): about 52 ns per call against glibc's 6.5 (which
+uses the CPU's instruction); `float` about 32 ns.
+
+Tests: `run_math.sh` ids 43 (`Fma(x, y, -(x * y))`, the product's own rounding error: the hardest cancellation) and 44
+(`Fma(x, y, c)` with c's bits mixed from x and y: every scale, subnormals, overflow), `float` and `double`, 1,000,000
+inputs each, bit for bit against glibc's `fma` and `fmaf` (correctly rounded), on the three targets with 20,000;
+`run/math_fma` (cases worked out by hand: 0.1 * 10 - 1 = 2^-54, a tie to even decided by 2^-105 or 2^-104, no
+inside overflow, a subnormal answer that a separate multiply and add round twice; 2,000 random pairs against Dekker's
+product); `bad/math_fma_two_arguments`.
+
+**Possible IP conflicts:** none found. The algorithm is published mathematics (a paper with proofs); the code is ours,
+written from the paper's statement of the theorem, not from any implementation.
+
+## 178. The library in the script VM: `import okay.math` and the rest in `okayscript script` (2026-12-10)
+
+Tracker row U-16 (the VM side; the library unification of text and collection names), and the VM columns of L-11,
+L-45, L-54, L-94 and L-102. Before, `okayscript script` refused every `import okay.<name>` but `okay.async`, so no
+program that used the library ran on both sides.
+
+- **How a module is bound.** `import okay.<name> [as alias]` parses to an `ImportStmt` with `library` set (bytecode:
+  `Import` with `b` 1); the runtime answers it from `BasicRuntime::library`, a table the host fills (the engine's VM
+  fills none, so nothing changes there). A module's value is a map of its constants and of function values
+  `{"__fn": "okay.<name>.<Function>"}`, each function being a native; every import gets a copy, so a script cannot
+  change the library. An unknown module is an error at the import that names the modules the VM has; an unknown name
+  in a module (`math.Sqroot`) is "`math.Sqroot` is not in okay.math". Without the import, `math.Sqrt` is unknown, as
+  natively.
+- **Library objects.** A `Rng`, `DateTime`, `Logger` or `Set` is a map with `"__lib"`: its type's native name, and
+  `x.M(args)` calls the native `<type>.M` with x first (`LibraryMethod`, in both method-call paths of the runtime);
+  a wrong argument count is counted without x (`random.Rng.RangeI32 takes 2 arguments, got 1`). Text and lists get
+  the same fallback after their own methods: a text method the VM's table lacks is okay.text's (`s.CountOf(t)`, as
+  natively every okay.text function is a method of text), and `xs.Items()` is the list itself (the slice natively).
+  `Set<T>()` parses as a call of the native `okay.collections.Set`; `string(s)` is the prelude's constructor.
+- **One copy of each rule, where the VM can share it.** The library itself is OkayScript, which the VM cannot run, so
+  each function is C++ written from the native module's documented rules, sharing the VM's helpers (its UTF-8
+  decoder, hex encoder, value equality) rather than adding new ones: PCG32 with okay.random's seeding, ranges without
+  modulo bias, Fisher-Yates and the SplitMix/FNV-1a stream forks, so one seed gives the same numbers on both sides;
+  okay.time's 400-year-cycle calendar; okay.json's escaping and number text; okay.log's line. The maths are <cmath>:
+  the exact functions (Sqrt, Floor, Ceil, Trunc, Round, RoundEven, Fmod, CopySign, Fma, Ldexp, NextAfter, Min, Max,
+  Clamp, Abs) give the same bits; the others are worked out in `long double` (64 significand bits on x86-64, 113 on
+  ARM64) and rounded once, which is the correctly rounded double except next to a halfway point. On 3,000 random
+  inputs per function, VM and native agree but for the last bit of Sin, Cos and Tan on 1.5 to 2% of inputs (in every
+  one of the 44 Sin cases checked against a 60-digit Taylor sum, the VM's was the correctly rounded value and the
+  native one was 1 ulp off) and on under 0.4% for Exp, Exp2, Expm1, Sinh and the rest. Plain `<cmath>` doubles were
+  worse (glibc's `cbrt(27)` is 3.0000000000000004).
+- **Numbers.** Results are typed values of the typed number model (a `double`, or a `float` when the argument was
+  one; `int`, `long`, `unsigned long` as the native signature says); a whole number where okay.math wants a float stops
+  the script (natively OS2002 at compile time: the `refuse` test checks both name the same line). With the typed
+  number model off (the engine's rules), results are the engine's numbers.
+
+Left out, and why: functions that throw (`text.ParseLong`, `ParseDouble`, `ParseHex`, `json.Read<T>`; the VM has no
+typed errors or `catch` expression), that take `ref` (`text.HexDecode`, `PercentDecode`, `time.ParseIso`, `Frexp`)
+or that need a type argument; `Rng.GetState`/`SetState` (byte slices); the other modules (`okay.fs`, `okay.hash` ...).
+A script's library objects are shared where they are assigned (natively, values that copy). A Set has no `foreach`
+and does not print.
+
+Tests: `tests/both/agree/lib_math`, `lib_random`, `lib_time_json_log`, `lib_text_set` (each run by both commands,
+outputs byte for byte the same); `refuse/lib_math_whole_number`, `lib_math_without_import`, `lib_math_unknown_name`,
+`lib_random_missing_argument` (both refuse, the same line); `panic/lib_random_pick_empty`, `lib_math_abs_smallest`;
+`vm_refuses/lib_module_not_in_vm`; the VM unit tests' `import okay.math` cases (`test_errors.cpp`).
+
+**Possible IP conflicts:** none found. The rules are our own library's; PCG32 (O'Neill 2014), SplitMix64's finalizer
+and FNV-1a are published algorithms whose constants the native library already uses (and whose values the VM must
+use to give the same numbers).
+
+## 179. okay.math speed: Asin and Acos by a fitted series, Fma without scaling (2026-12-10)
+
+Tracker row L-46 (okay.math was 1x to 9x the C library's time per call; Asin the worst, then Fma, design note 177).
+
+- **Asin, Acos (double).** Before, both were atan2 of x and sqrt(1 - x^2) carried as hi + lo (one `SqrtDD`, one
+  double-double division and the atan table): about 50 ns per call. Now asin x = x + x^3 f(x^2), where f(z) =
+  sum over k >= 1 of C(2k, k) / (4^k (2k + 1)) z^(k - 1) is the binomial series of 1/sqrt(1 - u^2) integrated term by
+  term. f is replaced on z in [0, 1/4] by a polynomial of degree 12: the interpolant of f at the 13 Chebyshev nodes of
+  that interval, solved for exactly in 70-digit decimal arithmetic (f itself summed from the series until a term is
+  below 1e-65), its coefficients then rounded to doubles; on 2,001 evenly spaced z its relative error is at most
+  1.2e-16 (degree 11 gave 1.2e-15, degree 13 no better than the rounding of the coefficients). It is evaluated by
+  Estrin's scheme. For |x| <= 1/2 the answer is x + x^3 p(x^2); the term is at most 0.047 of the result, so p's error
+  adds under 0.06 ulp. Above 1/2, asin x = pi/2 - 2 asin s with s = sqrt((1 - x)/2) <= 1/2: 1 - x is exact (Sterbenz)
+  and halving it too, so t = s^2 is exact and p is taken at t; s is the rounded root plus one Newton correction on the
+  exact square (Dekker's product), and the subtraction from pi/2 keeps its error and pi/2's low part. Acos uses the
+  same pieces: pi/2 - asin x up to 1/2, 2 asin s above, pi - 2 asin s below -1/2. The float versions take the same
+  series in plain double (about 1e-16, far below a float's half ulp), no longer atan.
+- **Fma (double).** The emulation (design note 177) scaled a, b and c by powers of two through `Frexp` and `Ldexp`
+  before the exact steps. When |a| and |b| are in (2^-450, 2^450) and |c| in (2^-900, 2^900), every step is already
+  normal and finite (the product's low part is above 2^-1006, the sums below 2^902), which is all the theorem asks, so
+  that common case now runs the steps as they stand: Dekker's product, TwoSum, the sum of the low parts rounded to odd,
+  one rounding. `AddOdd` looks at the bits only when the sum was inexact. Everything outside that range takes the old
+  path unchanged.
+
+**Results** (`run_math.sh --bench`, 1,000,000 inputs, --release, linux-x64, this shared machine; the C library's
+times move by about 30% between runs here):
+
+| Function | before (ns) | after (ns) | C library (ns) | largest true error before / after (ulp) |
+|---|---|---|---|---|
+| Asin | 50.1 | 14.0 | 14.5 | 0.501 / 0.665 |
+| Acos | 50.9 | 15.5 | 11.0 | 0.501 / 0.667 |
+| AsinF32 | 17.8 | 10.3 | 6.3 | 0.500 / 0.500 |
+| AcosF32 | 19.5 | 9.4 | 7.7 | 0.500 / 0.500 |
+| Fma | 53.5 | 20.2 | 4.6 | 0 / 0 (bit for bit) |
+
+Asin and Acos give up about 0.17 ulp of the old double-double accuracy for a 3.5x speed-up; they stay within 1 ulp
+(no record more than 1 ulp from the C library). Every function of `run_math.sh --quick` passes on linux-x64, and Asin,
+Acos and Fma (both widths) with 20,000 inputs on linux-arm64 (simulator) and windows-x64 (stand-ins). Left as they
+are: Asinh and Acosh (about 4x, one `SqrtDD` and one `LogCore` each) and Atan (about 2.7x), now the slowest.
+
+**Possible IP conflicts:** none found. The series is the binomial theorem; the coefficients were worked out here by
+our own interpolation, and the reduction asin x = pi/2 - 2 asin(sqrt((1 - x)/2)) is the half-angle identity.
+
+## 180. okay.math: Erf, Erfc, Gamma and LogGamma (2026-12-10)
+
+Tracker row L-47 (design note 170 left them out: they need fitted coefficients). Each is generic over `Floating`; the
+`float` versions compute in double and round once. Every coefficient and constant was worked out here by
+`okayscript/native/tests/math/fit_special.py` (Python's standard library only), which prints the generated block at the
+end of `okay/math.okay`: values in 80-digit decimal arithmetic from the functions' definitions (pi by Machin's formula;
+erf by its Taylor series; erfc above 3 by Laplace's continued fraction, checked at two depths; ln Gamma by Stirling's
+series at z + 40 with the Bernoulli numbers from their recurrence, then the recurrence back; Euler's constant as
+-digamma(1) the same way; sin and cos by their series), then the interpolant at the Chebyshev nodes of each interval,
+solved for exactly and rounded to doubles; the script measures each fit on a grid with the rounded coefficients.
+
+- **Erf.** |x| < 0.84375: x + x Q(x^2), Q fitted on [0, 0.72] (degree 10, within 1.6e-17). Above: 1 - erfc |x| with
+  erfc's low part kept; +-1 from 6 on (erfc 6 is below 2^-54).
+- **Erfc.** With h(x) = sqrt(pi) x e^(x^2) erfc x (between 0.54 and 1, going to 1), erfc x = e^(-x^2) h(x) / (x sqrt
+  pi). h is H0 + p(x - c) on six intervals from 0.5 to 4 (H0 = h(c) rounded, p of degree 15 within 1.1e-17 of h) and
+  1 + p(1/x^2) above 4 (degree 14, within 2.7e-18). x^2 goes to the exponential as hi + lo (`ExpSplit` gained a low
+  part for this), which gives 2^m (hi + lo); the product with h/sqrt(pi) and the division by x keep their low parts,
+  so the answer is rounded once (a subnormal answer, from 26.55 on, a second time by `Ldexp`). |x| < 0.5: 1 - x - x
+  Q(x^2) with both parts as hi + lo; below -0.5, 2 - erfc |x|.
+- **LogGamma** (x > 0). From 10 on, Stirling's series (x - 1/2) ln x - x + ln sqrt(2 pi) + sum of B_2k / (2k (2k - 1)
+  x^(2k - 1)) for k up to 8, with ln x from `LogCore` as hi + lo and the first term of the sum (1/(12x)) as hi + lo:
+  about 1e-20 absolute. Below 10, the recurrence: ln Gamma(x) = ln Gamma(x + n) - ln(x (x + 1) ... (x + n - 1)), the
+  product and x + n kept as hi + lo (the low part of x + n enters through the derivative ln y - 1/(2y)). Next to the
+  zeros at 1 and 2 (|x - 1|, |x - 2| <= 1/8) that absolute error would be too large relative to the value, so there
+  ln Gamma(k + e) = e (C_k + e G_k(e)) with C_1 = -gamma, C_2 = 1 - gamma as hi + lo and G_k fitted (degrees 14 and
+  11). Below 2^-54, -ln x; above 2^500, x (ln x - 1).
+- **Gamma** (x > 0). From 10 on e^(ln Gamma) with ln Gamma as hi + lo (`ExpCore` takes the low part); below 10, e^(ln
+  Gamma(x + n)) as 2^m (hi + lo) divided by the product as hi + lo. Below 2^-54, 1/x.
+- **Below 0**, the reflection formula: Gamma(x) = pi / (sin(pi x) Gamma(1 - x)) and ln |Gamma(x)| = ln pi - ln |sin(pi
+  x)| - ln Gamma(1 - x), with 1 - x as hi + lo and sin(pi x) as hi + lo by our own `SinPi`: x = k + r exactly, r (pi +
+  r^2 T(r^2)) for |r| <= 1/4 and cos(pi u), u = 1/2 - |r|, as 1 - (pi^2/2) u^2 + u^4 C(u^2) above (T and C fitted,
+  degree 8). Gamma is +-0 below -190 (with the sign of sin(pi x)).
+- **Special values** as ISO C Annex F.10.5: `Erf(+-0)` is +-0 and `Erf(+-inf)` +-1; `Erfc(+inf)` 0, `Erfc(-inf)` 2;
+  `Gamma(+-0)` +-inf, `Gamma` of a negative whole number or -inf NaN, `Gamma(+inf)` +inf, overflow above 171.62;
+  `LogGamma` +inf at 0, at the negative whole numbers and at +-inf, 0 at 1 and 2.
+
+**Accuracy** (`run_math.sh`, ids 45 to 48 and their float forms 109 to 112, 1,000,000 inputs each, largest true error
+against glibc's long double functions; the C library's own in brackets): Erf 0.94 ulp (1.09), Erfc 0.89 (3.17), Gamma
+0.76 (5.35), LogGamma for x > 0 1.42 (2.17); the float forms 0.50 (0.8 to 6.1). No record is more than 1 ulp from the C
+library where ours is the further from the true value. The comparison runs LogGamma on |x|: below 0, `SinPi`'s
+low-order terms are worked out in plain double (about 1e-17 relative), so next to the points where |Gamma(x)| = 1
+(x near -2.457, -2.747, -3.143, -3.955 ...) the value, being near 0, loses digits: on 300,000 inputs over [-40, 200],
+18 negative ones were more than 1 ulp from glibc with glibc the closer, the worst 7.5 ulp (glibc's worst 3.6). Gamma
+itself has no such loss (its value is not near 0) and passes over the whole range. `run/math_special` checks 43 values
+worked out by hand by the same decimal functions (42 are the nearest double, LogGamma(-2.5) is 1 ulp off), the special
+values, Gamma(1) to Gamma(20) equal to the factorials exactly, and over 2,000 random arguments each: erf(-x) = -erf x
+exactly, erf + erfc within 2 ulps of 1, Gamma(x + 1) within 4 ulps of x Gamma(x), LogGamma equal to ln Gamma.
+
+**Speed** (`run_math.sh --bench`, --release, ns per call, the C library in brackets): Erf 46 (17), Erfc 33 (18), Gamma
+50 (87), LogGamma 50 (15).
+
+The script VM's `import okay.math` gains the four names too (<cmath>'s `erf`, `erfc`, `tgamma` and `lgamma` in long
+double, design note 178).
+
+**Possible IP conflicts:** none found. The formulas are textbook mathematics (the Taylor series, Laplace's continued
+fraction, Stirling's series, the reflection formula, the recurrence); the coefficients were computed here by our own
+script from those definitions; no code or coefficient table was taken from a C library or any other project.
+
+## 181. okay.toml, and log files with rotation in okay.log (2026-12-10)
+
+Tracker rows L-92 (TOML was missing; XML still is) and L-102 (okay.log had no files or rotation, design note 174).
+
+- **okay.toml**, written from the TOML 1.0.0 specification (toml.io/en/v1.0.0, its text and its ABNF grammar):
+  `toml.Read(text) -> dynamic throws toml.ReadError`. The document becomes an okay.dynamic map, so a program walks it
+  as it walks JSON (`cfg["window"]["size"][0] as long`): tables are maps keeping the order their keys were written in,
+  arrays and arrays of tables lists, strings text, integers longs, floats doubles, booleans bools. Dates and times are
+  kept as the text written, after checking it is one of TOML's four forms (RFC 3339 shapes; month 1 to 12, the day
+  inside its month with the Gregorian leap rule, hour up to 23, a leap second 60 allowed, offsets up to 23:59):
+  `dynamic` has no date kind, and okay.time's `ParseIso` reads the offset form. One pass over the bytes. The rules
+  about defining things once are kept in a map from each table's path (keys encoded as length and text, array of
+  tables elements by their index) to what made it: a header, a header below it (implicit), dotted keys, an inline
+  table, an array of tables, an array value or another value. From the specification: a table may be defined by a
+  header once (an implicit one may be defined later), dotted keys may only add to tables that dotted keys made (so
+  `[a.b.c]` then `[a]` then `b.c.t = 1` is a mistake, as is a header for a table dotted keys made), inline tables and
+  array values are closed, `[[a]]` needs `a` to be new or an array of tables, and `[a.b]` after `[[a]]` is a table of
+  its last element. Strings: the four kinds, every escape (`\uXXXX` and `\UXXXXXXXX` only for Unicode scalar values),
+  the line-ending backslash, up to two quotes before a multi-line string's closing ones, control characters refused
+  (tab allowed). Numbers: decimal with no leading zero, `0x`/`0o`/`0b` without a sign, underscores only between two
+  digits, within a long; floats need digits on both sides of the point, `inf` and `nan` with a sign, read by okay.text's
+  correctly rounded `ParseF64Status`. Choices where the specification leaves room: a UTF-8 byte order mark is skipped;
+  line breaks inside multi-line strings are given as LF; a float past a double's range is a mistake; error columns are
+  in bytes. Text that is not UTF-8 is refused (naming the first such line).
+- **Log files.** `Logger.ToFile(file, rotateAtBytes = 0, keepFiles = 5)`: lines are added at the end of `file` (made
+  when missing, `fs.Append`, one write per line); with `rotateAtBytes` above 0, a line that would take the file past
+  that size first renames it to `file.1`, after `file.1` to `file.2` and so on from the oldest down, the oldest past
+  `keepFiles` removed (the size is read from the file each time, `fs.Stat`, so two Loggers on one file still rotate
+  it, though not safely at the same moment). A file that cannot be written does not stop the program (Log does not
+  throw): the line goes to standard error after a note naming the file and the error. The Logger keeps the path, so it
+  is no longer a plain bit-for-bit value: it moves where it is assigned (no program copied one). Not in `okayscript
+  script` (the VM's Logger has no `ToFile`).
+
+Tests: `run/toml_basic` (every example of the specification's sections, keys, strings, integers, floats, booleans,
+dates and times, arrays, tables, inline tables and arrays of tables, with the values worked out by hand from its text;
+then 64 invalid documents, the specification's own invalid examples among them, each with the line and column; no
+leaks), `bad/toml_read_without_try` (OS2090); `run/log_rotate` (thirteen-byte lines with rotation at 40 bytes and two
+files kept, the files' contents worked out by hand; no rotation; a folder that is not there, its note on standard
+error), `bad/log_to_file_size_text` (OS2002). Three targets.
+
+**Possible IP conflicts:** none found. TOML's specification is published under the MIT licence; the reader is our own
+code written from its text and grammar, and no other TOML parser or test suite was looked at or run (the invalid
+cases are the specification's own examples and our reading of its rules).
+
 ## 190. One checker for native and VM: the plan, and the type of calls, fields and `var`s while reading in the script VM (2026-12-10)
 
 `LANGUAGE_COMPLETENESS.md` U-4 and S-18 (work order step 7). Design notes 144 to 147 made the script VM's reader refuse,
@@ -12115,3 +12535,4 @@ failed.
 **Written from, and IP.** Written from our native compiler's rules (`Check.cpp` the `as` conversions, a type's call,
 the enum comparison rules, their OS2016, OS2005 and OS2012 messages) and the VM's parser, in our own words. **Possible
 IP conflicts:** none found.
+

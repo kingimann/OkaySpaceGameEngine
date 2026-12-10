@@ -25,6 +25,10 @@ library. The list was made from the source files (every line that starts with `p
 - [okay.checksum](#okaychecksum)
 - [okay.base64](#okaybase64)
 - [okay.regex](#okayregex)
+- [okay.csv](#okaycsv)
+- [okay.ini](#okayini)
+- [okay.toml](#okaytoml)
+- [okay.log](#okaylog)
 - [okay.dynamic](#okaydynamic)
 - [okay.json](#okayjson)
 - [okay.binary](#okaybinary)
@@ -327,6 +331,9 @@ of an empty one are all zero, so it can be a field of a struct that starts as ze
 | `LowerBound`, `UpperBound` | `function LowerBound<T>(T[] a, T value) -> unsigned long` | on a slice sorted ascending by `<`: the first index whose item is not below `value` (above it, for UpperBound); `a.length` when there is none | |
 | `BinarySearch` | `function BinarySearch<T>(T[] a, T value) -> long` | the first index of an item equal to `value`, or -1. An unsorted slice gives some answer, not a panic | |
 | `SwapItems` | `function SwapItems<T>(T[] a, unsigned long i, unsigned long j)` | swaps two items of a slice | `index out of bounds` |
+| `Union`, `Intersection`, `Difference`, `SymmetricDifference` | `function Union(this, Set<T> other) -> Set<T>` on a `Set<T>` | design note 175, **Implemented**: a new Set with copies of the values of either set, of both, of this one and not `other`, of exactly one; both sets stay as they were | `out of memory` |
+| `IsSubsetOf`, `IsDisjoint` | `function IsSubsetOf(this, Set<T> other) -> bool` on a `Set<T>` | design note 175, **Implemented**: every value is in `other` (the empty Set is a subset of every Set); no value is in both | |
+| `LowerBoundBy`, `UpperBoundBy`, `BinarySearchBy` | `function LowerBoundBy<T, F: (T, T) => bool>(T[] a, T value, F before) -> unsigned long` | design note 175, **Implemented**: the three searches on a slice sorted by an order function (`before(x, y)` true when x comes first, as for `SortBy`); BinarySearchBy finds the first item neither before nor after `value`, or -1 | |
 
 ```okayscript run
 Set<string_view> tags = Set<string_view>()
@@ -349,6 +356,18 @@ foreach (w in ["pear", "fig", "kiwi", "date"]) {
 }
 words.StableSortBy((a, b) => a.length < b.length)
 print(words)
+
+Set<int> odd = Set<int>()
+Set<int> small = Set<int>()
+foreach (v in [1, 3, 5, 7]) {
+    odd.Add(v)
+}
+foreach (v in [1, 2, 3]) {
+    small.Add(v)
+}
+print($"{odd.Intersection(small).Length()} {odd.Union(small).Length()} {small.Difference(odd).Has(2)} {small.IsSubsetOf(odd)}")
+long[5] scores = [90, 75, 75, 60, 40]
+print($"{LowerBoundBy(scores[0..5], 75, (a, b) => a > b)} {BinarySearchBy(scores[0..5], 60, (a, b) => a > b)}")
 ```
 
 ```output
@@ -356,6 +375,8 @@ false 2 true
 1 3 1
 1 3 4 -1
 [fig, pear, kiwi, date]
+2 5 true false
+1 3
 ```
 
 
@@ -520,6 +541,8 @@ cuts at any byte (design note 101).
 | `IsDigit`, `IsLetter`, `IsLetterOrDigit`, `IsUpper`, `IsLower`, `IsHexDigit`, `IsSpace`, `IsControl`, `IsPunctuation`, `IsAscii` | `function IsDigit(char c) -> bool` | design note 118, **Implemented**: ASCII character classes, the sets of C's `<ctype.h>` in the "C" locale (10 digits, 52 letters, 22 hex digits, 6 spaces, 33 control characters, 32 punctuation marks); a character above 127 is in none of them (Unicode's tables are left out, CLAUDE.md rule 19a). They take a `char`: a byte `b` is `b as unsigned int as char` |
 | `UpperChar`, `LowerChar` | `function UpperChar(char c) -> char` | design note 118, **Implemented**: an ASCII letter in the other case; any other character as it is |
 | `DigitOf`, `HexDigitOf` | `function DigitOf(char c) -> int` | design note 118, **Implemented**: the value of a decimal (hex: `0-9 a-f A-F`) digit, or -1 |
+| `HexEncode`, `HexDecode` | `function HexEncode(string_view bytes, bool upper = false) -> string`, `function HexDecode(string_view text, ref string out) -> bool` | design note 176, **Implemented**: each byte as two hex digits (RFC 4648 section 8); back from either case, false (and `out` unchanged) for an odd length or a non-digit |
+| `PercentEncode`, `PercentDecode` | `function PercentEncode(string_view bytes, bool spaceAsPlus = false) -> string`, `function PercentDecode(string_view text, ref string out, bool plusIsSpace = false) -> bool` | design note 176, **Implemented**: RFC 3986 percent-encoding, every byte but `A-Z a-z 0-9 - . _ ~` as `%XX` (upper-case digits); decoding is strict (a `%` without two hex digits gives false and leaves `out` unchanged); `+` for a space only when asked (HTML forms) |
 
 ```okayscript run
 import okay.collections
@@ -603,6 +626,9 @@ print($"{digits} digits, {letters} ASCII letters")
 print($"{text.UpperChar('q')} {text.HexDigitOf('f')} {text.DigitOf('x')}")
 List<char> cs = s.Chars()
 print(cs[2] as unsigned int)
+print($"{text.HexEncode("Ok!")} {text.PercentEncode("a b/ü")}")
+string back = string("")
+print($"{text.PercentDecode("a%20b%2F%C3%BC", ref back)} {back} {text.PercentDecode("100%", ref back)}")
 ```
 
 ```output
@@ -610,6 +636,8 @@ print(cs[2] as unsigned int)
 2 digits, 4 ASCII letters
 Q 15 -1
 239
+4f6b21 a%20b%2F%C3%BC
+true a b/ü false
 ```
 
 ## okay.hash
@@ -798,6 +826,164 @@ true false
 bold
 false
 at byte 2: a quantifier cannot follow another quantifier (put the first in a group)
+```
+
+## okay.csv
+
+File: `okayscript/okay/csv.okay`; `import okay.csv`. **Implemented** on all three targets (design note 173; tracker row
+L-92). Comma-separated values as RFC 4180 (section 2) defines them: records end with CRLF (a lone LF or CR is read too,
+and the last record may have none); a field holding the separator, a quote, CR or LF is in double quotes, with a quote
+inside written twice. Another ASCII separator can be given (`';'`, `'\t'`). Reading is strict where RFC 4180 is: a
+quote inside an unquoted field, text after a closing quote and a quoted field that never closes are a `ReadError` with
+the line and column. A UTF-8 byte order mark at the start is skipped. Fields are bytes (UTF-8 passes through).
+Records may have different numbers of fields: `Read` keeps what is there.
+
+| Name | Signature | What it does | Fails |
+|---|---|---|---|
+| `Read` | `function Read(string_view text, char separator = ',') -> List<List<string>> throws ReadError` | every record, each a list of its fields; an empty text has none, and an empty line is a record with one empty field | `ReadError`; a separator that is not ASCII, or is `"`, CR or LF, panics |
+| `Write` | `function Write(List<List<string>> rows, char separator = ',') -> string` | every record with CRLF after it; `Read` gives the same records back | |
+| `AppendRow`, `AppendField` | `function AppendRow(ref string out, List<string> fields, char separator = ',')` | one record (with its CRLF), one field (quoted when it must be) | |
+| `ReadError`, `Describe` | `enum ReadError { Invalid(long line, long column, string_view reason) }` | "line L, column C: reason" (columns in bytes, from 1) | |
+
+```okayscript run
+import okay.csv
+
+try {
+    var rows = try csv.Read("name,score\r\n\"Smith, J\",10\r\n")
+    print($"{rows.Length()} records; {rows.Get(1).Get(0)} has {rows.Get(1).Get(1)}")
+    List<string> extra = List<string>()
+    extra.Push(string("say \"hi\""))
+    extra.Push(string("7"))
+    rows.Push(extra)
+    print(csv.Write(rows).Length())
+    var broken = try csv.Read("ok\n\"a\"x")
+    print(broken.Length())
+} catch (csv.ReadError e) {
+    print(csv.Describe(e))
+}
+```
+
+```output
+2 records; Smith, J has 10
+43
+line 2, column 4: text after a closing quote
+```
+
+## okay.ini
+
+File: `okayscript/okay/ini.okay`; `import okay.ini`. **Implemented** on all three targets (design note 173; tracker row
+L-92). INI settings files. INI has no standard; these are the rules: a line is blank, a comment (first character `;` or
+`#`), a section header `[name]`, or `key = value`; spaces and tabs around names, keys and values are dropped; a value in
+double quotes keeps them, with `\"`, `\\`, `\n` and `\r` inside; keys before the first header are in the section `""`;
+names are compared exactly (case counts); a key given twice keeps its last value, a section given twice is one
+section; CRLF or LF; a byte order mark is skipped. A `;` after a value is part of the value (only a whole line is a
+comment). Any other line is a `ReadError` with its line number.
+
+| Name | Signature | What it does | Fails |
+|---|---|---|---|
+| `Read` | `function Read(string_view text) -> Ini throws ReadError` | the sections and keys of the text, in the order they first appear | `ReadError` |
+| `Ini` | `public struct Ini`, `Ini()` | settings: `Get(section, key, def = "") -> string`, `Has(section, key) -> bool`, `Set(section, key, value)` (made when missing), `Remove(section, key) -> bool`, `Sections() -> List<string>`, `Keys(section) -> List<string>` | |
+| `Write` | `function Write(this) -> string` on an `Ini` | the text in the same order, one `key = value` a line, values quoted when they must be; `Read` of it gives the same settings | |
+| `ReadError`, `Describe` | `enum ReadError { Invalid(long line, string_view reason) }` | "line L: reason" | |
+
+```okayscript run
+import okay.ini
+
+try {
+    var cfg = try ini.Read("; my game\n[video]\nwidth = 1280\ntitle = \"  Okay \"\n[audio]\nvolume=0.8\n")
+    print($"{cfg.Get("video", "width")} [{cfg.Get("video", "title")}] {cfg.Get("audio", "mute", "no")}")
+    cfg.Set("audio", "volume", "1")
+    print(cfg.Write())
+    var bad = try ini.Read("[video\n")
+    print(bad.Sections().Length())
+} catch (ini.ReadError e) {
+    print(ini.Describe(e))
+}
+```
+
+```output
+1280 [  Okay ] no
+[video]
+width = 1280
+title = "  Okay "
+
+[audio]
+volume = 1
+
+line 1: a section header without its closing ']'
+```
+
+## okay.toml
+
+File: `okayscript/okay/toml.okay`; `import okay.toml`. **Implemented** on all three targets (design note 181; tracker
+row L-92). TOML 1.0.0 documents (toml.io/en/v1.0.0), read into a `dynamic` map ([okay.dynamic](#okaydynamic)): tables
+are maps that keep their keys in the order written, arrays and arrays of tables are lists, strings are text, integers
+`long`, floats `double` (`inf` and `nan` too), booleans `bool`. The four date and time types are kept as the text
+written (after checking it is one of TOML's forms, the day inside its month): `dynamic` has no date kind, and
+[okay.time](#okaytime)'s `ParseIso` reads the offset form. Every rule of the specification that makes a document
+invalid is a `ReadError` with its line and column (from 1; columns in bytes): a key or table defined twice, a
+`[table]` for a table that dotted keys made, dotted keys adding to a `[table]`'s table, anything added to an inline
+table or to an array written as a value, an integer with a leading zero or past a `long`, an underscore not between
+digits, an unknown escape, a control character in a string or comment, a lone CR, text that is not UTF-8. A byte
+order mark at the start is skipped; the line breaks inside multi-line strings are given as LF; a float that overflows
+a double is a mistake.
+
+| Name | Signature | What it does | Fails |
+|---|---|---|---|
+| `Read` | `function Read(string_view text) -> dynamic throws ReadError` | the document as a map | `ReadError` |
+| `ReadError`, `Describe` | `enum ReadError { Invalid(long line, long column, string_view reason) }` | "line L, column C: reason" | |
+
+```okayscript run
+import okay.toml
+
+try {
+    dynamic cfg = try toml.Read("title = \"Okay\"\n[window]\nsize = [1280, 720]\nvsync = true\n[[levels]]\nname = \"cave\"\n[[levels]]\nname = \"sky\"\n")
+    print(cfg)
+    print(cfg["window"]["size"][0] as long)
+    dynamic bad = try toml.Read("a = 1\na = 2\n")
+} catch (toml.ReadError e) {
+    print(toml.Describe(e))
+}
+```
+
+```output
+{"title":"Okay","window":{"size":[1280,720],"vsync":true},"levels":[{"name":"cave"},{"name":"sky"}]}
+1280
+line 2, column 1: the key is defined twice
+```
+
+## okay.log
+
+File: `okayscript/okay/log.okay`; `import okay.log`. **Implemented** on all three targets (design note 174; tracker row
+L-102). A `Logger` writes one line per message, `LEVEL message` (after the UTC time to the millisecond when asked), to
+standard error unless told otherwise, and drops messages below its level. Each line is one write call, so lines from
+several threads do not mix. Game scripts keep the engine's `Okay.log`.
+
+| Name | Signature | What it does |
+|---|---|---|
+| `Level` | `enum Level { Debug, Info, Warning, Error }` | the levels, lowest first; `LevelName(level)` is the word a line starts with |
+| `Logger` | `public struct Logger`, `Logger(Level lowest = Level.Info)` | a logger writing `lowest` and above to standard error, without times |
+| `SetLevel`, `WithTimes`, `ToStdout` | `function WithTimes(ref this, bool on = true)` | change the lowest level; start lines with `2026-12-10T16:05:09.042Z`; write to standard output instead |
+| `Debug`, `Info`, `Warning`, `Error`, `Log` | `function Warning(this, string_view message)` | write a message at that level (`Log(level, message)` for any) |
+| `Enabled`, `Line` | `function Line(this, Level level, string_view message) -> string` | whether a level is written; the line a message gives (with its line break) |
+| `AppendTime` | `function AppendTime(ref string out, long ns)` | `ns` nanoseconds after 1970 as ISO 8601 UTC with milliseconds |
+| `ToFile` | `function ToFile(ref this, string_view file, long rotateAtBytes = 0, long keepFiles = 5)` | design note 181, **Implemented**: write to a file instead (lines added at its end, the file made when missing); with `rotateAtBytes` above 0, a line that would take the file past that size first moves it to `file.1` (`file.1` to `file.2` and so on; the oldest past `keepFiles` is removed). A file that cannot be written does not stop the program: the line goes to standard error after a note saying why. `ToFile("")` goes back to the stream. Not in `okayscript script` |
+
+```okayscript run
+import okay.log
+
+var lg = log.Logger(log.Level.Info)
+lg.ToStdout()
+lg.Debug("not written")
+lg.Warning("low on memory")
+string t = string("")
+log.AppendTime(ref t, 1700000000123456789)
+print(t)
+```
+
+```output
+WARNING low on memory
+2023-11-14T22:13:20.123Z
 ```
 
 ## okay.dynamic
@@ -1048,8 +1234,10 @@ round once; the old names are listed [below](#names-kept-for-now)). The constrai
 
 **Accuracy** (measured against the C library of the build machine, glibc 2.39, on 1,000,000 inputs per function; the
 table is in design note section 24.2): `Sqrt`, `Floor`, `Ceil`, `Trunc`, `Round`, `RoundEven`, `Fmod`, `Abs`, `Min`,
-`Max`, `MinOrFirst`, `MaxOrFirst`, `Clamp` and `CopySign` are exact. The others are within 1 ulp (one unit in the last place), most of them correctly
-rounded in nearly every case. `Sin`, `Cos` and `Tan` on a `float` are always correctly rounded (the nearest float to
+`Max`, `MinOrFirst`, `MaxOrFirst`, `Clamp`, `CopySign`, `Ldexp`, `Frexp`, `NextAfter` and `Fma` are exact. `Expm1`, `Log1p`, the
+hyperbolic functions, their inverses and `Cbrt` (design note 170) are within 0.66 ulp of the exact value on 1,000,000
+inputs each, on all three targets (the C library's are up to 3.2 ulp off on the same inputs). The others are within 1 ulp (one unit in the last place), most of them correctly
+rounded in nearly every case; `Asin` and `Acos` on a `double` (design note 179, a fitted series: about the C library's speed) within 0.67 ulp. `Sin`, `Cos` and `Tan` on a `float` are always correctly rounded (the nearest float to
 the exact value; checked on every float, design note section 43.1). Results can differ from the C library's in the last bit; they are the same on every
 target.
 
@@ -1084,6 +1272,16 @@ target.
 | `Exp`, `Exp2` | `function Exp<T: Floating>(T x) -> T` | eˣ, 2ˣ |
 | `Log`, `Log2`, `Log10` | `function Log<T: Floating>(T x) -> T` | natural, base-2, base-10 logarithm; -inf at 0, NaN below 0 |
 | `Pow` | `function Pow<T: Floating>(T x, T y) -> T` | xʸ with every special case of ISO C Annex F.10.4.4 |
+| `Expm1`, `Log1p` | `function Expm1<T: Floating>(T x) -> T` | design note 170, **Implemented**: eˣ - 1 and ln(1 + x), without the loss of every digit that `Exp(x) - 1` and `Log(1.0 + x)` suffer for x near 0 (`Expm1(1e-20)` is 1e-20); `Log1p(-1)` is -inf, below -1 NaN |
+| `Sinh`, `Cosh`, `Tanh` | `function Sinh<T: Floating>(T x) -> T` | design note 170, **Implemented**: the hyperbolic functions; `Sinh` and `Cosh` overflow to infinity only where the value does (\|x\| above about 710.48), `Tanh` is ±1 from \|x\| = 22 on |
+| `Asinh`, `Acosh`, `Atanh` | `function Asinh<T: Floating>(T x) -> T` | design note 170, **Implemented**: their inverses; `Acosh` is NaN below 1, `Atanh` ±inf at ±1 and NaN beyond |
+| `Cbrt` | `function Cbrt<T: Floating>(T x) -> T` | design note 170, **Implemented**: the real cube root, negative for a negative x (`Cbrt(-8.0)` is -2.0, where `Pow(-8.0, 1.0 / 3.0)` is NaN) |
+| `Ldexp` | `function Ldexp<T: Floating>(T x, long n) -> T` | design note 170, **Implemented**: x · 2ⁿ rounded once (C's `ldexp`/`scalbn`): exact while the result is normal; below that rounded to nearest, ties to even; ±inf on overflow, a signed zero on underflow |
+| `Frexp` | `function Frexp<T: Floating>(T x, ref long exponent) -> T` | design note 170, **Implemented**: the m with \|m\| in [0.5, 1) and `exponent` with x = m · 2^exponent (C's `frexp`); zeros, infinities and NaN come back as they are, with `exponent` 0 |
+| `Fma` | `function Fma<T: Floating>(T a, T b, T c) -> T` | design note 177, **Implemented**: a · b + c rounded once (IEEE 754's fusedMultiplyAdd, C's `fma`): `Fma(0.1, 10.0, -1.0)` is 5.551115123125783e-17, the part of 0.1 · 10 that `0.1 * 10.0 - 1.0` loses; no overflow inside (`Fma(1e308, 2.0, -1e308)` is 1e308). Emulated in software (no CPU instruction): about 4 times the C library's time per call (design note 179: no scaling steps when every operand is between 2^-450 and 2^450, or 2^±900 for `c`) |
+| `NextAfter` | `function NextAfter<T: Floating>(T x, T y) -> T` | design note 170, **Implemented**: the next `float` or `double` after x toward y (C's `nextafter`): y when they are equal, NaN when either is; from a zero the smallest subnormal with y's sign |
+| `Erf`, `Erfc` | `function Erf<T: Floating>(T x) -> T` | design note 180, **Implemented**: the error function and 1 - erf x, without the loss that `1.0 - math.Erf(x)` suffers for large x (`Erfc(10.0)` is 2.088487583762545e-45); `Erf` is ±1 from 6 on, `Erfc` 0 from 27.3 on and 2 below -6. Within 0.94 ulp (`Erf`) and 0.89 ulp (`Erfc`) on 1,000,000 inputs; the C library's are up to 1.1 and 3.2 ulp off |
+| `Gamma`, `LogGamma` | `function Gamma<T: Floating>(T x) -> T` | design note 180, **Implemented**: Γ(x) (C's `tgamma`) and ln \|Γ(x)\| (C's `lgamma`): `Gamma(n)` is (n - 1)! exactly for n up to 20, `Gamma(0.5)` is √π; ±inf at ±0, NaN at the negative whole numbers, +inf above 171.62; `LogGamma` +inf at 0 and the negative whole numbers, 0 at 1 and 2. `Gamma` within 0.76 ulp, `LogGamma` within 1.42 ulp for x > 0 (the C library's: 5.4 and 2.2); for x < 0 `LogGamma` loses digits next to the places where \|Γ(x)\| = 1 (x near -2.457, -2.747, -3.143 ...: up to 7.5 ulp there, against 3.6) |
 
 The type is worked out from the arguments as for any generic call: `math.Min(a, 2.0)` with a `float` `a` is the
 `float` version; with only literals (`math.Sin(0.5)`) it is `double`, and `math.Sin<float>(0.5)` writes the type.
@@ -1116,6 +1314,18 @@ print(math.Abs(-7))
 print(math.Max(3 as unsigned char, 200))
 print(math.Clamp('q', 'a', 'f'))
 print(math.Min("pear", "peach"))
+print(math.Cbrt(-8.0))
+print(math.Expm1(1e-20))
+print(math.Tanh(30.0))
+print(math.Ldexp(3.0, 4))
+long e = 0
+print(math.Frexp(48.0, ref e))
+print(e)
+print(math.Fma(0.1, 10.0, -1.0))
+print(math.Erf(0.5))
+print(math.Erfc(10.0))
+print(math.Gamma(5.0))
+print(math.LogGamma(100.0))
 ```
 
 ```output
@@ -1140,6 +1350,17 @@ true
 200
 f
 peach
+-2.0
+1e-20
+1.0
+48.0
+0.75
+6
+5.551115123125783e-17
+0.5204998778130465
+2.088487583762545e-45
+24.0
+359.1342053695754
 ```
 
 ## okay.meta
@@ -1387,6 +1608,7 @@ use. All three targets; the work is done by `okay.os.layer` (one file per system
 | `RunIn` | `function RunIn(string_view folder, string_view program, List<string> args) -> long throws IoError` | like `Run`, with `folder` as the program's current folder (Linux `chdir` in the started copy; Windows `CreateProcessW`'s current directory). A relative `program` path is from `folder` on Linux; give a full path or a name found through `PATH`. | `NotFound` (no folder), `NotAFolder`, as `Run` |
 | `RunCaptureIn` | `function RunCaptureIn(string_view folder, string_view program, List<string> args, ref string output) -> long throws IoError` | `RunIn` with the output captured as `RunCapture` does | same |
 | `CurrentDir` | `function CurrentDir() -> string throws IoError` | the current folder, a full path | IoError |
+| `SetCurrentDir` | `function SetCurrentDir(string_view path) throws IoError` | design note 171, **Implemented**: make `path` the current folder; relative paths and programs started later start there (Linux `chdir`, Windows `SetCurrentDirectoryW`) | IoError: `NotFound`, `NotAFolder` for a file; the current folder is unchanged after a failure |
 | `CpuCount` | `function CpuCount() -> long` | how many CPUs this program may run on (at least 1) | |
 | `CommandLine` | `function CommandLine(string_view program, List<string> args) -> string` | the Windows command line `Run` would use (quotes added as needed) | |
 | `IoError` | `public enum IoError` | what went wrong (cases below) | |
@@ -2313,9 +2535,9 @@ compression), RFC 3596 (AAAA), RFC 4343 (case), and the man pages hosts(5) and r
 
 ## okay.os.cmdline
 
-File: `okayscript/okay/os/cmdline.okay`; `import okay.os.cmdline`. Windows command-line text: how a command line is split
-into arguments and how arguments are quoted. Pure text functions, so they work (and are tested) on all three targets;
-`okay.os` uses them on Windows.
+File: `okayscript/okay/os/cmdline.okay`; `import okay.os.cmdline`. The command line: how a Windows command line is split
+into arguments and how arguments are quoted, and (design note 172) `CommandLine`, the option parser. Pure text
+functions, so they work (and are tested) on all three targets; `okay.os` uses the first part on Windows.
 
 | Name | Signature | What it does |
 |---|---|---|
@@ -2345,6 +2567,60 @@ a\"b
 "my tool" "has space" plain
 ```
 
+**Options** (design note 172, **Implemented** on all three targets; tracker row L-6). `CommandLine` reads `--flag`,
+`--key=value`, `--key value`, `-k`, `-k value`, `-kvalue`, grouped short flags `-abc`, positionals, `--` (everything
+after it a positional) and a lone `-` (a positional). It is the engine's parser (`okay::CommandLine`), moved here from
+the engine port `engine.core.command_line`, which keeps its old names on top of it; numbers are read as C's `strtoll`
+and `strtod` read them (also hexadecimal floats and `inf`), the whole text, out of range refused.
+
+| Name | Signature | What it does |
+|---|---|---|
+| `CommandLine` | `public struct CommandLine`, `CommandLine()` | the declared options, then what one `Parse` found |
+| `Flag`, `Value`, `OptionalValue` | `function Value(ref this, string_view name, string_view valueName, string_view help = "", string_view def = "")` | declare `--name` with no value, with a value (and a default), or with a value that may be left out (the next argument is taken unless it starts with `-`) |
+| `Short` | `function Short(ref this, unsigned char letter)` | a one-letter name (`-w`) for the option declared last |
+| `AllowUnknown` | `function AllowUnknown(ref this, bool allow = true)` | unknown `--options` are kept (`--k=v` as k=v, `--k` as a flag) instead of being an error |
+| `Parse` | `function Parse(ref this, List<string> args) -> bool` | read the arguments (without the program name); false on a bad command line, and `Error()` says why (`unknown option --x`, `--width needs a value (N)`, `--verbose does not take a value`) |
+| `Has`, `Get`, `GetAll` | `function Get(this, string_view name, string_view def = "") -> string` | given at all; the last value given, else the declared default, else `def`; every value of a repeated option |
+| `GetInt`, `GetLong`, `GetFloat`, `GetDouble`, `GetBool` | `function GetLong(this, string_view name, long def = 0) -> long` | the value as a number (`def` when it is not one, or out of the type's range), or as a truth value (a flag is true; `0`, `false`, `off`, `no` in any case are false). `GetLong` and `GetDouble` are new (design note 172) |
+| `TryGetInt`, `TryGetFloat` | `function TryGetInt(ref this, string_view name, int lo, int hi, ref int out) -> bool` | with a range: false, with `Error()` set, when the value is given but bad or outside [lo, hi] |
+| `Positionals`, `Error` | `function Positionals(this) -> List<string>` | the arguments that are not options; why `Parse` failed |
+| `Usage` | `function Usage(this, string_view program, string_view summary = "") -> string` | `Usage: program [options]`, the summary and an aligned table of the options with their help and defaults |
+| `ParseIntStrict`, `ParseFloatStrict` | `function ParseIntStrict(string_view s, ref long v) -> bool` | the number readers it uses: the whole text as `strtoll` (base 10) or `strtod` reads it, refusing NaN and values out of range |
+| `FLAG`, `VALUE`, `OPTIONAL_VALUE` | `public const int` | the option kinds |
+
+```okayscript run
+import okay.os.cmdline as cmdline
+
+var c = cmdline.CommandLine()
+c.Flag("verbose", "say more")
+c.Short('v')
+c.Value("width", "N", "window width", "1280")
+List<string> args = List<string>()
+foreach (a in ["-v", "--width=800", "level1.scene"]) {
+    args.Push(string(a))
+}
+if (c.Parse(args)) {
+    print($"{c.Has("verbose")} {c.GetLong("width")} {c.Positionals().Length()}")
+}
+var bad = cmdline.CommandLine()
+bad.Value("width", "N")
+args.Clear()
+args.Push(string("--height"))
+print($"{bad.Parse(args)}: {bad.Error()}")
+print(c.Usage("game").AsStr())
+```
+
+```output
+true 800 1
+false: unknown option --height
+Usage: game [options]
+
+Options:
+  -v, --verbose  say more
+      --width N  window width (default 1280)
+
+```
+
 ## okay.os.layer (internal)
 
 Files: `okayscript/okay/os/linux.okay` (Linux system calls) and `okayscript/okay/os/windows.okay` (kernel32.dll); both
@@ -2365,6 +2641,7 @@ use those instead. Each function returns 0 or a count when it works and a negati
 | `SleepMs(ms)` | `nanosleep` | `Sleep` |
 | `CpuCount()` | `sched_getaffinity` | `GetSystemInfo` |
 | `CurrentDir(ref out)` | `getcwd` | `GetCurrentDirectoryW` |
+| `SetCurrentDir(path)` | `chdir` | `SetCurrentDirectoryW` |
 | `Open(path, mode)` (0 read, 1 create, 2 append, 3 read and write), `Read`, `Write`, `Close` | `openat`, `read`, `write`, `close` | `CreateFileW`, `ReadFile`, `WriteFile`, `CloseHandle` |
 | `Stat(path, ref size, ref isDir, ref modifiedNs)` | `statx` | `GetFileAttributesExW` |
 | `MakeDir`, `Remove`, `Rename`, `ListDir` | `mkdirat`, `unlinkat`, `renameat2`, `getdents64` | `CreateDirectoryW`, `RemoveDirectoryW`/`DeleteFileW`, `MoveFileExW`, `FindFirstFileW`/`FindNextFileW` |
@@ -2442,10 +2719,9 @@ Planned or missing; none of these exist today (the design note's section 8 lists
 - In okay.regex: back-references and look-arounds (no linear-time matcher can do them), named groups, flags such as
   case-insensitive matching, and Unicode classes (rule 19a).
 - File permissions, symbolic links, file locks.
+- An XML reader (CSV, INI and TOML are there: okay.csv, okay.ini, okay.toml).
 - Formatting with numbered placeholders (`"{0} items"`) at run time: use interpolation, `$"{n} items"`, which is
   worked out while compiling ([Language Reference](Language-Reference#interpolated-strings)).
-- Checked integer operations (`CheckedAdd`) named in design note 3.2; debug builds already panic on overflow, and
-  the operators `+%`, `-%`, `*%` cover wrapping on purpose.
 - Unicode tables (upper and lower case, character classes): not in the library (the project adds no third-party data
   tables such as Unicode's, CLAUDE.md rule 19a).
 
@@ -2476,7 +2752,7 @@ now the name without `F32`, and `PI_F32`, `TAU_F32`, `E_F32`, `INF_F32`, `NAN_F3
 ## Sources
 
 - `okayscript/okay/core.okay`, `mem.okay`, `collections.okay`, `text.okay`, `dynamic.okay`, `json.okay`, `binary.okay`,
-  `math.okay`, `meta.okay`, `time.okay`, `checksum.okay`, `base64.okay`, `os.okay`, `fs.okay`, `io.okay`,
+  `math.okay`, `meta.okay`, `time.okay`, `checksum.okay`, `base64.okay`, `csv.okay`, `ini.okay`, `toml.okay`, `log.okay`, `os.okay`, `fs.okay`, `io.okay`,
   `sync.okay`, `thread.okay`, `os/cmdline.okay`, `os/linux.okay`, `os/windows.okay`: every public name, its comment
   and its code.
 - `okayscript/native/src/Check.cpp`: `print`, `panic`, `SizeOf`, `NeedsCleanup`, `Hash`, `Equal`, `CheckIndex`,

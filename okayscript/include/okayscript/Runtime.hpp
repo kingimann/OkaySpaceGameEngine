@@ -574,8 +574,15 @@ public:
     std::shared_ptr<ModuleSystem<V>> modules;
     int moduleId = 0;          ///< 0: the main program; else its index in modules->byId
     std::string currentFile;   ///< the file this runtime's program came from (imports are found from it)
-    /// Load (once) and return the module `path`'s exports: a map of its globals and functions.
-    V Import(const std::string& path, int line);
+    /// Load (once) and return the module `path`'s exports: a map of its globals and functions. `library`: an
+    /// `import okay.<name>` of the standard library, answered from `library` below.
+    V Import(const std::string& path, int line, bool library = false);
+    /// The standard library modules a script may import as `import okay.<name>` (U-16): for each name, its exports (a
+    /// map of constants and function values {"__fn": "okay.<name>.<Function>"}, the functions being natives). The host
+    /// fills it (Stdlib.cpp, InstallLibraryModules); imported modules share it. A value that is a map with "__lib":
+    /// "<type>" is a library object: `x.M(args)` calls the native "<type>.M" with x first (LibraryMethod).
+    std::shared_ptr<std::map<std::string, V>> library;
+    bool LibraryMethod(const V& obj, const std::string& method, std::vector<V>& args, V& out);
     /// Add a parsed program's functions, classes and local names (Interpreter::Run and modules).
     void AddProgram(const Program& prog, const std::string& source);
     /// A function value {"__fn", "__mod"} or lambda of another module: run it in that module's runtime.

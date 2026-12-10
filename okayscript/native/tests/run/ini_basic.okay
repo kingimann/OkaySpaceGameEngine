@@ -1,0 +1,52 @@
+module ini_basic
+import okay.ini
+
+// design note 173: okay.ini. Comments, blank lines, keys before the first header, spaces around names and values,
+// quoted values with escapes, a key given twice, a section given twice, CRLF lines, Set/Remove/Keys/Sections, Write and
+// Read again, and every mistake with its line number. Expected output worked out by hand from the rules at the top of
+// okay/ini.okay.
+
+function Try(string_view text) {
+    try {
+        var cfg = try ini.Read(text)
+        print($"read {cfg.Sections().Length()} sections")
+    } catch (ini.ReadError e) {
+        print(ini.Describe(e))
+    }
+}
+
+function main() {
+    string text = string("; settings\r\nname = Okay Game\r\n\r\n[ video ]\r\nwidth=1280\r\n  height = 720  \r\n# a comment\r\n")
+    text.Append("title = \"  Hello \\\"you\\\"\\n \"\r\n[audio]\r\nvolume = 0.8\r\n[video]\r\nwidth = 1920\r\nempty =\r\n")
+    try {
+        var cfg = try ini.Read(text.AsStr())
+        foreach (s in cfg.Sections()) {
+            print($"[{s}] {cfg.Keys(s.AsStr()).Length()} keys")
+        }
+        print(cfg.Get("", "name"))
+        print(cfg.Get("video", "width"))
+        print(cfg.Get("video", "height"))
+        print($"[{cfg.Get("video", "title")}]")
+        print($"[{cfg.Get("video", "empty", "default")}] has {cfg.Has("video", "empty")}")
+        print(cfg.Get("audio", "missing", "default"))
+        print(cfg.Has("Video", "width"))
+        cfg.Set("audio", "volume", "1")
+        cfg.Set("input", "jump", "; space")
+        print(cfg.Remove("video", "height"))
+        print(cfg.Remove("video", "height"))
+        string written = cfg.Write()
+        print(written)
+        var again = try ini.Read(written.AsStr())
+        string twice = again.Write()
+        print($"read back the same: {twice == written}")
+    } catch (ini.ReadError e) {
+        print(ini.Describe(e))
+    }
+    Try("[open\n")
+    Try("a = 1\nno equals sign\n")
+    Try("= 3\n")
+    Try("k = \"not closed\n")
+    Try("k = \"done\" extra\n")
+    Try("k = \"bad \\t escape\"\n")
+    Try("")
+}

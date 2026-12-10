@@ -188,8 +188,12 @@ int main() {
     TEST("`import name` (a module file's import) is refused, not read as a variable");
     CHECK_EQ(Run("import util\nprint(util)"),
              std::string("ERROR syntax 1: `import util` names a module, which `okayscript run` compiles; a script file imports another script by its path: `import \"file.okay\" as name`"));
-    CHECK_EQ(Run("import okay.math\nprint(1)"),
-             std::string("ERROR syntax 1: `import okay.math` names a module, which `okayscript run` compiles; a script file imports another script by its path: `import \"file.okay\" as name`"));
+    // `import okay.<name>`: the library modules the VM has (U-16) are bound; one it lacks is an error naming them
+    CHECK_EQ(Run("import okay.math\nprint(1)"), std::string("1\n"));
+    CHECK_EQ(Run("import okay.fs\nprint(1)"),
+             std::string("ERROR runtime 1: `import okay.fs`: the script VM does not have this library module (it has okay.json, okay.log, okay.math, okay.random, okay.text, okay.time); `okayscript run` compiles it"));
+    CHECK_EQ(Run("import okay.math as m\nprint(m.Max(2, 7))\nprint(m.Sqroot(2.0))"),
+             std::string("7\nERROR runtime 3: `m.Sqroot` is not in okay.math (in the script VM)"));
 
     // The typed number model (Limits::nativeNumbers, on in `okayscript script`; LANGUAGE_COMPLETENESS U-1). Each
     // expected text is what `okayscript run` prints for the same program (checked by native/tests/both/).

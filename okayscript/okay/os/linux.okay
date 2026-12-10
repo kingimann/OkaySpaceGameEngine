@@ -326,6 +326,17 @@ public function CurrentDir(ref string out) -> long {
     return n
 }
 
+// Make `path` the current folder; 0 or the error (chdir(2)).
+public function SetCurrentDir(string_view path) -> long {
+    string c = string("")
+    if (!CPath(path, ref c)) {
+        return -22
+    }
+    unsafe {
+        return sys.Syscall1(sys.CHDIR, c.AsStr().Data() as long)
+    }
+}
+
 // ---- files: a file is a Linux file descriptor (0 standard input, 1 output, 2 error, 3 and up opened ones)
 
 // The file of standard input (0), output (1) or error (2): on Linux the descriptor itself.

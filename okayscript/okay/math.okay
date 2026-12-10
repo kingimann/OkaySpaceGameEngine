@@ -1099,15 +1099,58 @@ public function Atan2<T: Floating>(T y, T x) -> T {
     }
 }
 
-// sqrt(1 - x^2) for 0 <= x < 1 as hi + lo (1 - x^2 is exact as hi + lo).
-function Cofactor(double ax, ref DD out) {
-    double ph = ax * ax
-    double sh = 1.0 + -ph
-    QuickSum(sh, TwoSumLo(1.0, -ph, sh) - TwoProdLo(ax, ax, ph), ref out)
-    SqrtDD(out.hi, out.lo, ref out)
+// asin and acos on doubles (2026-12-10, design note 179; before, both were atan2 of x and sqrt(1 - x^2) as hi + lo,
+// about 5 to 9 times <cmath>'s time). The odd series asin x = x + x^3 f(x^2), with f(z) = sum C(2k, k) / (4^k (2k + 1))
+// z^(k - 1) (the binomial series of 1 / sqrt(1 - u^2), integrated), is fitted on z in [0, 1/4] by the degree-12
+// polynomial below: our own Chebyshev interpolation of f at 13 nodes in 70-digit arithmetic, then rounded to doubles,
+// within 1.2e-16 of f relative to it (design note 179 has the fitting steps). For |x| <= 1/2 it is used directly; above,
+// asin x = pi/2 - 2 asin s with s = sqrt((1 - x) / 2) <= 1/2, s as hi + lo (one Newton correction on the exact square)
+// and s^2 = t exactly, so f is taken at t itself. The term x^3 f is at most 0.047 of the result, so f's error adds
+// under 0.06 ulp; the last sums keep pi/2's (and pi's) low part and the subtraction's error (Dekker's QuickTwoSum).
+const double ASIN_C0 = 0.16666666666666669
+const double ASIN_C1 = 0.07499999999998433
+const double ASIN_C2 = 0.04464285714635543
+const double ASIN_C3 = 0.030381944138531247
+const double ASIN_C4 = 0.02237217294214989
+const double ASIN_C5 = 0.017352392720869973
+const double ASIN_C6 = 0.013971212973552933
+const double ASIN_C7 = 0.011479177415184906
+const double ASIN_C8 = 0.01032281435018578
+const double ASIN_C9 = 0.005457506718640358
+const double ASIN_C10 = 0.01740087944269402
+const double ASIN_C11 = -0.014851887071247204
+const double ASIN_C12 = 0.028757851367421566
+
+// f(z) for 0 <= z <= 1/4 (Estrin's scheme: the powers of z first, so the products do not wait on one another).
+function AsinPoly(double z) -> double {
+    double z2 = z * z
+    double z4 = z2 * z2
+    double z8 = z4 * z4
+    double p01 = ASIN_C0 + z * ASIN_C1
+    double p23 = ASIN_C2 + z * ASIN_C3
+    double p45 = ASIN_C4 + z * ASIN_C5
+    double p67 = ASIN_C6 + z * ASIN_C7
+    double p89 = ASIN_C8 + z * ASIN_C9
+    double p1011 = ASIN_C10 + z * ASIN_C11
+    double p03 = p01 + z2 * p23
+    double p47 = p45 + z2 * p67
+    double p811 = p89 + z2 * p1011
+    double p812 = p811 + z4 * ASIN_C12
+    return (p03 + z4 * p47) + z8 * p812
 }
 
-// asin x = atan2(x, sqrt(1 - x^2)), acos x = atan2(sqrt(1 - x^2), x), both on hi + lo values.
+// For 1/2 < a < 1: s = sqrt((1 - a) / 2) as hi + lo in `out` and asin s - s's high part's tail: returns
+// sl + sh t f(t), so asin s = sh + that. (1 - a is exact by Sterbenz's lemma, and halving it is exact.)
+function AsinHalf(double a, ref DD out) -> double {
+    double t = (1.0 - a) * 0.5
+    double sh = Sqrt(t)
+    double sq = sh * sh
+    double sl = ((t - sq) - TwoProdLo(sh, sh, sq)) / (2.0 * sh)
+    out.hi = sh
+    out.lo = sl
+    return sl + sh * t * AsinPoly(t)
+}
+
 public function Asin<T: Floating>(T x) -> T {
     when T == float {
         double v = x as double
@@ -1115,27 +1158,50 @@ public function Asin<T: Floating>(T x) -> T {
         if (!(a < 1.0) || v == 0.0) {
             return Asin(v) as float  // |x| >= 1, NaN; a zero keeps its sign
         }
-        double r = AtanPosFloat(a / Sqrt((1.0 - a) * (1.0 + a)))
+        // the same series in plain double (good to about 1e-16, far below a float's half ulp)
+        double r = 0.0
+        if (a <= 0.5) {
+            r = a + a * (a * a) * AsinPoly(a * a)
+        } else {
+            double t = (1.0 - a) * 0.5
+            double sq = Sqrt(t)
+            r = PIO2_HI - 2.0 * (sq + sq * t * AsinPoly(t))
+        }
         return if (v < 0.0) -r as float else r as float
     } else {
         double ax = AbsNumber(x)
         if (ax < TWO_M26 || x != x) {
             return x  // asin x = x + x^3/6 rounds to x
         }
+        if (ax <= 0.5) {
+            return x + x * (x * x) * AsinPoly(x * x)
+        }
         if (ax >= 1.0) {
             return if (ax == 1.0) CopySign(PIO2_HI, x) else NAN
         }
-        var a = DD { hi = 0.0, lo = 0.0 }
-        Cofactor(ax, ref a)
-        Angle(ax, 0.0, a.hi, a.lo, ref a)
-        return if (x < 0.0) -(a.hi + a.lo) else a.hi + a.lo
+        var s = DD { hi = 0.0, lo = 0.0 }
+        double tail = AsinHalf(ax, ref s)
+        double w = 2.0 * s.hi
+        double a = PIO2_HI - w  // pi/2 - 2 asin s, with the subtraction's error kept
+        double r = a + ((QuickSumLo(PIO2_HI, -w, a) + PIO2_LO) - 2.0 * tail)
+        return if (x < 0.0) -r else r
     }
 }
 
 public function Acos<T: Floating>(T x) -> T {
     when T == float {
         double v = x as double
-        return if (!(AbsNumber(v) < 1.0)) Acos(v) as float else (2.0 * AtanPosFloat(Sqrt((1.0 - v) / (1.0 + v)))) as float
+        double a = AbsNumber(v)
+        if (!(a < 1.0)) {
+            return Acos(v) as float
+        }
+        if (a <= 0.5) {
+            return (PIO2_HI - (v + v * (v * v) * AsinPoly(v * v))) as float
+        }
+        double t = (1.0 - a) * 0.5
+        double sq = Sqrt(t)
+        double h = 2.0 * (sq + sq * t * AsinPoly(t))  // 2 asin s
+        return if (v > 0.0) h as float else (PI_HI - h) as float
     } else {
         if (x != x) {
             return x
@@ -1147,13 +1213,18 @@ public function Acos<T: Floating>(T x) -> T {
             }
             return if (x == -1.0) PI_HI else NAN
         }
-        var a = DD { hi = 0.0, lo = 0.0 }
-        Cofactor(ax, ref a)
-        Angle(a.hi, a.lo, ax, 0.0, ref a)
-        if (x < 0.0) {
-            SubDD(PI_HI, PI_LO, a.hi, a.lo, ref a)
+        if (ax <= 0.5) {  // pi/2 - asin x
+            double a = PIO2_HI - x
+            return a + ((QuickSumLo(PIO2_HI, -x, a) + PIO2_LO) - x * (x * x) * AsinPoly(x * x))
         }
-        return a.hi + a.lo
+        var s = DD { hi = 0.0, lo = 0.0 }
+        double tail = AsinHalf(ax, ref s)
+        if (x > 0.0) {
+            return 2.0 * s.hi + 2.0 * tail  // 2 asin s
+        }
+        double w = 2.0 * s.hi  // pi - 2 asin s
+        double a = PI_HI - w
+        return a + ((QuickSumLo(PI_HI, -w, a) + PI_LO) - 2.0 * tail)
     }
 }
 
@@ -2067,17 +2138,25 @@ public function NextAfter<T: Floating>(T x, T y) -> T {
 // x + y rounded to odd: the sum if it is exact, else whichever of its two neighbours has an odd last bit.
 function AddOdd(double x, double y) -> double {
     double s = x + y
-    if (!(AbsNumber(s) < INF)) {
-        return s  // an infinity or NaN: nothing to round
-    }
     double e = TwoSumLo(x, y, s)
+    if (e == 0.0 || !(AbsNumber(s) < INF)) {
+        return s  // exact (no bits to look at), or an infinity or NaN: nothing to round
+    }
     unsigned long b = Bits(s)
-    if (e != 0.0 && (b & 1) == 0) {
+    if ((b & 1) == 0) {
         b = if ((e > 0.0) == (s > 0.0)) b + 1 else b - 1
         return FromBits(b)
     }
     return s
 }
+
+// The range where Fma needs no scaling: |a|, |b| in (2^-450, 2^450) and |c| in (2^-900, 2^900) keep every step of
+// the emulation normal and finite (the product's low part is above 2^-1006, the sums below 2^902), which is all the
+// theorem asks for.
+const double TWO_P450 = 2.9073548971824276e+135
+const double TWO_M450 = 3.4395525670743494e-136
+const double TWO_P900 = 8.452712498170644e+270
+const double TWO_M900 = 1.1830521861667747e-271
 
 // The exponent of a finite nonzero x: x = m * 2^e with |m| in [1, 2).
 function ExponentOf(double x) -> long {
@@ -2091,6 +2170,17 @@ public function Fma<T: Floating>(T a, T b, T c) -> T {
         double p = (a as double) * (b as double)  // exact: 24 + 24 bits
         return AddOdd(p, c as double) as float     // rounded to odd in 53 bits, then once to 24
     } else {
+        double aa = AbsNumber(a)
+        double ab = AbsNumber(b)
+        double ac = AbsNumber(c)
+        if (aa > TWO_M450 && aa < TWO_P450 && ab > TWO_M450 && ab < TWO_P450 && ac > TWO_M900 && ac < TWO_P900) {
+            // the common case, with no scaling: the theorem's steps as they stand (NaNs fail the comparisons). An
+            // exact zero comes out as +0 (th = -v), as IEEE 754 gives it in round to nearest.
+            double uh = a * b
+            double ul = TwoProdLo(a, b, uh)
+            double th = c + uh
+            return th + AddOdd(TwoSumLo(c, uh, th), ul)
+        }
         if (IsFinite(a) && IsFinite(b) && !IsFinite(c)) {
             return c + c  // the exact product is finite (even where a * b would overflow): c decides; NaN made quiet
         }

@@ -11506,3 +11506,46 @@ outputs byte for byte the same); `refuse/lib_math_whole_number`, `lib_math_witho
 **Possible IP conflicts:** none found. The rules are our own library's; PCG32 (O'Neill 2014), SplitMix64's finalizer
 and FNV-1a are published algorithms whose constants the native library already uses (and whose values the VM must
 use to give the same numbers).
+
+## 179. okay.math speed: Asin and Acos by a fitted series, Fma without scaling (2026-12-10)
+
+Tracker row L-46 (okay.math was 1x to 9x the C library's time per call; Asin the worst, then Fma, design note 177).
+
+- **Asin, Acos (double).** Before, both were atan2 of x and sqrt(1 - x^2) carried as hi + lo (one `SqrtDD`, one
+  double-double division and the atan table): about 50 ns per call. Now asin x = x + x^3 f(x^2), where f(z) =
+  sum over k >= 1 of C(2k, k) / (4^k (2k + 1)) z^(k - 1) is the binomial series of 1/sqrt(1 - u^2) integrated term by
+  term. f is replaced on z in [0, 1/4] by a polynomial of degree 12: the interpolant of f at the 13 Chebyshev nodes of
+  that interval, solved for exactly in 70-digit decimal arithmetic (f itself summed from the series until a term is
+  below 1e-65), its coefficients then rounded to doubles; on 2,001 evenly spaced z its relative error is at most
+  1.2e-16 (degree 11 gave 1.2e-15, degree 13 no better than the rounding of the coefficients). It is evaluated by
+  Estrin's scheme. For |x| <= 1/2 the answer is x + x^3 p(x^2); the term is at most 0.047 of the result, so p's error
+  adds under 0.06 ulp. Above 1/2, asin x = pi/2 - 2 asin s with s = sqrt((1 - x)/2) <= 1/2: 1 - x is exact (Sterbenz)
+  and halving it too, so t = s^2 is exact and p is taken at t; s is the rounded root plus one Newton correction on the
+  exact square (Dekker's product), and the subtraction from pi/2 keeps its error and pi/2's low part. Acos uses the
+  same pieces: pi/2 - asin x up to 1/2, 2 asin s above, pi - 2 asin s below -1/2. The float versions take the same
+  series in plain double (about 1e-16, far below a float's half ulp), no longer atan.
+- **Fma (double).** The emulation (design note 177) scaled a, b and c by powers of two through `Frexp` and `Ldexp`
+  before the exact steps. When |a| and |b| are in (2^-450, 2^450) and |c| in (2^-900, 2^900), every step is already
+  normal and finite (the product's low part is above 2^-1006, the sums below 2^902), which is all the theorem asks, so
+  that common case now runs the steps as they stand: Dekker's product, TwoSum, the sum of the low parts rounded to odd,
+  one rounding. `AddOdd` looks at the bits only when the sum was inexact. Everything outside that range takes the old
+  path unchanged.
+
+**Results** (`run_math.sh --bench`, 1,000,000 inputs, --release, linux-x64, this shared machine; the C library's
+times move by about 30% between runs here):
+
+| Function | before (ns) | after (ns) | C library (ns) | largest true error before / after (ulp) |
+|---|---|---|---|---|
+| Asin | 50.1 | 14.0 | 14.5 | 0.501 / 0.665 |
+| Acos | 50.9 | 15.5 | 11.0 | 0.501 / 0.667 |
+| AsinF32 | 17.8 | 10.3 | 6.3 | 0.500 / 0.500 |
+| AcosF32 | 19.5 | 9.4 | 7.7 | 0.500 / 0.500 |
+| Fma | 53.5 | 20.2 | 4.6 | 0 / 0 (bit for bit) |
+
+Asin and Acos give up about 0.17 ulp of the old double-double accuracy for a 3.5x speed-up; they stay within 1 ulp
+(no record more than 1 ulp from the C library). Every function of `run_math.sh --quick` passes on linux-x64, and Asin,
+Acos and Fma (both widths) with 20,000 inputs on linux-arm64 (simulator) and windows-x64 (stand-ins). Left as they
+are: Asinh and Acosh (about 4x, one `SqrtDD` and one `LogCore` each) and Atan (about 2.7x), now the slowest.
+
+**Possible IP conflicts:** none found. The series is the binomial theorem; the coefficients were worked out here by
+our own interpolation, and the reduction asin x = pi/2 - 2 asin(sqrt((1 - x)/2)) is the half-angle identity.

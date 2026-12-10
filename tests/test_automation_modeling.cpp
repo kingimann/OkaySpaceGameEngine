@@ -68,18 +68,6 @@ void Spoil(Mesh& m) {
     m.DeleteFaces(SelectByNormal(m, Vec3{0, 1, 0}, 5.0f));
 }
 
-    Result Run(const std::string& command, const std::string& json = "{}") {
-        const Value args = J(json);
-        Result answer = automation::Commands().Run(host, command, args);
-        if (!answer.ok) std::printf("  (%s refused: %s %s)\n", command.c_str(), answer.error.code.c_str(), answer.error.message.c_str());
-        return answer;
-    }
-    Mesh* MeshOf(const char* name) {
-        GameObject* g = ed.scene().Find(name);
-        auto* mr = g ? g->GetComponent<MeshRenderer>() : nullptr;
-        return mr ? &mr->mesh : nullptr;
-    }
-};
 
 // ---- Engine: the new operations of the one table ----------------------------------------------------------------------
 

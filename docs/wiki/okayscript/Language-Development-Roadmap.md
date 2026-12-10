@@ -42,9 +42,10 @@ from the function type it goes to; the VM side of `AlignOf` and `const assert`.
 **Types and compile time in the script VM (2026-12-10, design notes 153 to 158)**, `okayscript script`, checked by
 running the same programs through both sides (`tests/both/`): generic functions, generic structs and classes, methods
 with their own type parameters and the built-in constraints, with the native refusals at the same line (design note
-153; [Functions and Control Flow](Functions-and-Control-Flow#generic-functions)). **Planned** (started, not merged):
-enums with data, `E.Count`, `Cases()`, `FromValue`, `T[E]` and `const assert` in the VM; interfaces in the VM;
-`os`/`arch` as values and `-D` build flags.
+153; [Functions and Control Flow](Functions-and-Control-Flow#generic-functions)); enums whose cases carry values,
+taken apart by `match`, and `E.Count`, `E.Cases()`, `E.FromValue(n)` and `T[E]` arrays (design note 154;
+[Structures and Objects](Structures-and-Objects#enums-with-data)). **Planned** (started, not merged): `const assert`
+and constant arrays inside functions in the VM; interfaces in the VM; `os`/`arch` as values and `-D` build flags.
 
 **Contents**
 

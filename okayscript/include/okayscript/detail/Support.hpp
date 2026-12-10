@@ -182,6 +182,21 @@ template <class V> bool ValuesEqual(const V& a, const V& b) {
             return IsNullish(a) && IsNullish(b);
         }
     }
+    if (a.IsMap() && b.IsMap()) {   // two enum cases (design note 154): the same enum and case, and equal values
+        auto ma = a.AsMap(), mb = b.AsMap();
+        auto ea = ma->find("__enum"), eb = mb->find("__enum");
+        if (ea != ma->end() && eb != mb->end()) {
+            if (ea->second.AsString() != eb->second.AsString()) return false;
+            auto ia = ma->find("items"), ib = mb->find("items");
+            if (ia == ma->end() && ib == mb->end()) return ma->at("value").AsFloat() == mb->at("value").AsFloat();
+            if (ia == ma->end() || ib == mb->end() || ma->at("name").AsString() != mb->at("name").AsString()) return false;
+            auto xa = ia->second.AsArray(), xb = ib->second.AsArray();
+            if (!xa || !xb || xa->size() != xb->size()) return false;
+            for (std::size_t i = 0; i < xa->size(); ++i)
+                if (!ValuesEqual((*xa)[i], (*xb)[i])) return false;
+            return true;
+        }
+    }
     if (detail::IsClassInstance(a) || detail::IsClassInstance(b)) {
         if (detail::IsClassInstance(a) && detail::IsClassInstance(b)) return a.AsMap().get() == b.AsMap().get();
         return false;
@@ -706,6 +721,83 @@ template <class V, class Map> void InstallSyntaxBuiltins(Map& b) {
             }
         }
         return V{a[2].AsFloat()};
+    };
+    // `Shape.Rect(2, 3)` (design note 154): a case with values, {"__enum": "Shape", "name": "Rect", "value": 1,
+    // "items": [2, 3]}: each value converted to the type the case declares (types joined by \x1f; "" unchecked).
+    // __enum_is(x, "Shape", "Rect") tests the case, __enum_item(x, i) takes value i out (a pattern `Rect(w, h)`).
+    b["__enum_case"] = [](std::vector<V>& a) -> V {
+        if (a.size() < 4) return V{};
+        V m = V::MakeMap();
+        auto& mp = *m.AsMap();
+        mp["__enum"] = a[0];
+        mp["name"] = a[1];
+        mp["value"] = MakeInt<V>((std::int64_t)SafeInt64(a[2].AsNumber()));
+        V items = V::MakeArray();
+        const std::string types = a[3].AsString();
+        std::size_t from = 0;
+        for (std::size_t i = 4; i < a.size(); ++i) {
+            std::size_t to = types.find('\x1f', from);
+            if (to == std::string::npos) to = types.size();
+            const std::string t = from <= types.size() ? types.substr(from, to - from) : std::string();
+            from = to + 1;
+            items.AsArray()->push_back(t.empty() ? a[i] : GenericArg<V>(t, a[i]));
+        }
+        mp["items"] = std::move(items);
+        return m;
+    };
+    b["__enum_is"] = [](std::vector<V>& a) -> V {
+        if (a.size() < 3) return V{false};
+        auto m = a[0].AsMap();
+        if (!m) return V{false};
+        auto e = m->find("__enum"), n = m->find("name");
+        return V{e != m->end() && n != m->end() && e->second.AsString() == a[1].AsString() && n->second.AsString() == a[2].AsString()};
+    };
+    b["__enum_item"] = [](std::vector<V>& a) -> V {
+        if (a.size() < 2) return V{};
+        auto m = a[0].AsMap();
+        if (!m) return V{};
+        auto it = m->find("items");
+        if (it == m->end() || !it->second.AsArray()) return V{};
+        const std::size_t i = (std::size_t)SafeInt(a[1].AsFloat());
+        auto& items = *it->second.AsArray();
+        return i < items.size() ? items[i] : V{};
+    };
+    // `long[3] cells`, `double[Stat] stats` (design note 154; T-29): __fixed_array(n, kind, "long[3]"[, value]): n zeros
+    // of the item type, or the value given, which must have n items (natively OS2002); its items keep the type.
+    b["__fixed_array"] = [](std::vector<V>& a) -> V {
+        if (a.size() < 3) return V{};
+        const std::size_t n = (std::size_t)SafeInt(a[0].AsFloat());
+        const unsigned char kind = (unsigned char)(SafeInt(a[1].AsFloat()) & 0x0F);
+        if (a.size() > 3) {
+            if (auto arr = a[3].AsArray(); arr && arr->size() != n)
+                throw RuntimeError("error OS2002: expected " + a[2].AsString() + " (" + std::to_string(n) + " values), found " +
+                                   std::to_string(arr->size()) + (arr->size() == 1 ? " value" : " values"), 0);
+            return kind ? TypedCollection<V>(a[3], CollectionItems(kind, false)) : a[3];
+        }
+        V v = V::MakeArray();
+        v.AsArray()->assign(n < (1u << 20) ? n : (1u << 20), kind ? DefaultForKind<V>(kind) : V{});
+        return kind ? TypedCollection<V>(std::move(v), CollectionItems(kind, false)) : v;
+    };
+    // `Color.FromValue(n)` (design note 154): __enum_from(n, "Color", "Red", 0, "Green", 1, ..): the case whose number
+    // is n as a `Color?` (None when none is); the engine's rules: n itself, or null
+    b["__enum_from"] = [](std::vector<V>& a) -> V {
+        if (a.size() < 2) return V{};
+        for (std::size_t i = 2; i + 1 < a.size(); i += 2)
+            if (ValuesEqual(a[0], a[i + 1])) {
+                if constexpr (HasInt<V>::value) {
+                    if (TypedNumbersOn()) {
+                        V c = V::MakeMap();
+                        auto& mp = *c.AsMap();
+                        mp["__enum"] = a[1];
+                        mp["name"] = a[i];
+                        mp["value"] = V::Int((std::int64_t)SafeInt64(a[i + 1].AsNumber()), IntKind::I32);
+                        return MakeOptional(&c);
+                    }
+                }
+                return a[i + 1];
+            }
+        if constexpr (HasInt<V>::value) { if (TypedNumbersOn()) return MakeOptional<V>(nullptr); }
+        return V{};
     };
     // a +% b, a -% b, a *% b (design note 142): the typed model wraps at the type's width; the engine's rules add
     auto wrapping = [](Tok op) {

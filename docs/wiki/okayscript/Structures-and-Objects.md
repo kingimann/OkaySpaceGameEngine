@@ -447,7 +447,10 @@ OS2003.
   every case. The index is still checked while running (a value made with `as` from a number could be out of range).
 - The script VM (since 2026-12-10, design note 142): in `okayscript script` a case prints its name (`print(c)`,
   `$"{c}"`, a List of cases) and has `c.Name()`; `==`, `!=`, `as int`, `switch` and `match` work on it as natively.
-  `E.Count`, `E.Cases()`, `E.FromValue(n)` and `T[E]` are native only. In the engine's game scripts a case is its number.
+  Since design note 154 `E.Count`, `E.Cases()`, `E.FromValue(n)`, `E.Case.Name()` and `T[E]` arrays are there too (a
+  `T[E]` or `T[N]` declared without a value starts as zeros, and a literal must give every item, OS2002, on both
+  sides); the VM does not refuse a number as a `T[E]` index, and its arrays are shared where natively they are copied.
+  In the engine's game scripts a case is its number.
 
 ```okayscript run
 enum Color { Red, Green = 5, Blue }
@@ -515,6 +518,41 @@ case (okay.core's EnumEquals and the others, made with okay.meta for each enum; 
 method is OS2132). An enum that holds a value that needs cleanup needs cleanup itself. A recursive enum goes through `Box<T>` (see [Memory Management](Memory-Management#box)).
 
 Generic enums work the same way: `enum Maybe<T> { Some(T value), Nothing }`.
+
+The script VM has them too since 2026-12-10 (design note 154): `Shape.Circle(2)` (each value converted to the case's
+declared type, OS2002 otherwise), `match` with `Rect(w, h)`, guards, `_` and literals inside and the same coverage
+rules (OS2050, OS2052), `==` by case and values, `print` and `Name()`, and generic enums (`Maybe<long>.Some(4)`). Not
+in the VM: `Hash()`, `Compare` and `Copy()` on them.
+
+```okayscript vm
+enum Shape {
+    Circle(long r),
+    Rect(long w, long h),
+    Dot
+}
+
+function Area(Shape s) -> long {
+    match (s) {
+        Circle(r) => return 3 * r * r
+        Rect(w, h) if w == h => return w * w
+        Rect(w, h) => return w * h
+        Dot => return 0
+    }
+}
+
+var s = Shape.Rect(2, 3)
+print(s)
+print(Area(s))
+print(Area(Shape.Circle(2)))
+print(s == Shape.Rect(2, 3))
+```
+
+```output
+Rect(2, 3)
+6
+12
+true
+```
 
 ## match
 

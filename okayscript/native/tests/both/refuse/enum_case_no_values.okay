@@ -1,0 +1,8 @@
+// A case without values takes none (OS2005)
+enum Shape {
+    Circle(long r),
+    Rect(long w, long h),
+    Dot
+}
+var s = Shape.Dot(1)
+print(s)

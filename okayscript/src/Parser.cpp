@@ -220,28 +220,56 @@ public:
 
     // C# enums anywhere in the file: `enum State { Idle, Run = 5, Jump }` makes
     // State.Idle / State.Run / State.Jump number constants (0, 5, 6).
+    // `enum Color { Red, Green = 5 }` and `enum Shape { Circle(long r), Rect(long w, long h), Dot }` (design note 154:
+    // cases with values), `enum Maybe<T> { Some(T value), Nothing }`: each case's number (its value, or its place in a
+    // enum with values) and the types of the values it carries.
     void ScanEnums() {
         for (std::size_t i = 0; i + 2 < m_toks.size(); ++i) {
             if (m_toks[i].type != Tok::Ident || m_toks[i].text != "enum" || m_toks[i + 1].type != Tok::Ident) continue;
             const std::string en = m_toks[i + 1].text;
+            EnumInfo info;
+            if (m_toks[i + 2].type == Tok::Lt) info.typeParams = TypeParamNames(m_toks, i + 2);
             std::size_t j = i + 2;
-            while (m_toks[j].type != Tok::LBrace && m_toks[j].type != Tok::End) ++j;   // `: byte`
+            while (m_toks[j].type != Tok::LBrace && m_toks[j].type != Tok::End) ++j;   // `: byte`, `<T>`
             if (m_toks[j].type != Tok::LBrace) continue;
             m_enums.insert(en);
             double next = 0;
             for (++j; m_toks[j].type != Tok::RBrace && m_toks[j].type != Tok::End; ++j) {
                 if (m_toks[j].type != Tok::Ident) continue;
-                std::string member = m_toks[j].text;
+                EnumCase c;
+                c.name = m_toks[j].text;
+                c.line = m_toks[j].line;
+                c.column = m_toks[j].column;
+                if (m_toks[j + 1].type == Tok::LParen) {   // `Rect(long w, long h)`: the types before each name
+                    c.hasValues = true;
+                    info.hasData = true;
+                    std::size_t k = j + 2, from = k;
+                    int depth = 0;
+                    for (; m_toks[k].type != Tok::End; ++k) {
+                        const Tok t = m_toks[k].type;
+                        if (t == Tok::LParen || t == Tok::Lt) ++depth;
+                        else if ((t == Tok::RParen || t == Tok::Gt) && depth > 0) --depth;
+                        else if ((t == Tok::Comma || t == Tok::RParen) && depth == 0) {
+                            if (k > from) c.types.push_back(Spell(from, k - from >= 2 ? k - 1 : k));
+                            from = k + 1;
+                            if (t == Tok::RParen) break;
+                        }
+                    }
+                    j = k;
+                }
                 if (m_toks[j + 1].type == Tok::Assign) {
                     bool neg = m_toks[j + 2].type == Tok::Minus;
                     const Token& v = m_toks[j + 2 + (neg ? 1 : 0)];
                     if (v.type == Tok::Number) next = neg ? -v.number : v.number;
                     else if (auto it = m_enumValues.find(en + "." + v.text); it != m_enumValues.end()) next = it->second;
                 }
-                m_enumValues[en + "." + member] = next;
+                c.value = next;
+                m_enumValues[en + "." + c.name] = next;
                 next += 1;
+                info.cases.push_back(std::move(c));
                 while (m_toks[j + 1].type != Tok::Comma && m_toks[j + 1].type != Tok::RBrace && m_toks[j + 1].type != Tok::End) ++j;
             }
+            m_enumInfo[en] = std::move(info);
         }
     }
     // Plain classes (`class Item { ... }`, no base) are real types made with `new`.
@@ -399,6 +427,116 @@ public:
         }
         m_pos = end;
         return out;
+    }
+    // ---- enums (design note 154; LANGUAGE_COMPLETENESS S-96, T-24, T-25, T-28) ----
+    // A case's value as the VM holds it: __enum("Color", "Green", 5) (a plain case; design note 142).
+    static ExprPtr EnumCaseValue(const std::string& en, const std::string& cs, double value, int line) {
+        auto e = std::make_unique<CallExpr>("__enum");
+        e->line = line;
+        e->args.push_back(std::make_unique<StringExpr>(en));
+        e->args.push_back(std::make_unique<StringExpr>(cs));
+        e->args.push_back(std::make_unique<NumberExpr>(value));
+        return e;
+    }
+    static std::string Carries(std::size_t n) {
+        return n == 0 ? "no values" : std::to_string(n) + (n == 1 ? " value" : " values");
+    }
+    // `name` (one name token, its dots inside) at an enum: `E.Case`, `E.Case(..)` (a case with values), `E.Count`,
+    // `E.Cases()`, `E.FromValue(n)`, and members of a case (`E.Case.Name()`). nullptr when `name` is no such thing.
+    // `typeArgs`: `Maybe<long>.Some(..)`'s (each value written as a type parameter is converted to its type).
+    ExprPtr EnumName(const std::string& name, int line, int col, const std::vector<std::string>* typeArgs) {
+        const std::size_t dot = name.find('.');
+        if (dot == std::string::npos) return nullptr;
+        const std::string en = name.substr(0, dot);
+        auto info = m_enumInfo.find(en);
+        if (info == m_enumInfo.end()) return nullptr;
+        const EnumInfo& ei = info->second;
+        const std::string rest = name.substr(dot + 1);
+        auto plainOnly = [&](const std::string& what) {
+            if (ei.hasData)
+                throw ScriptError("error OS2134: `" + en + "." + what + "` is for a plain enum; " + en +
+                                  "'s cases carry values (use meta.Cases<" + en + "> to walk them)", line, col);
+        };
+        if (rest == "Count") return std::make_unique<NumberExpr>((double)ei.cases.size());
+        if (rest == "Cases" && Check(Tok::LParen)) {
+            plainOnly("Cases");
+            Expect(Tok::LParen, "'('");
+            Expect(Tok::RParen, "')'");
+            auto list = std::make_unique<ArrayExpr>();
+            list->line = line;
+            for (const EnumCase& c : ei.cases) list->elems.push_back(EnumCaseValue(en, c.name, c.value, line));
+            return list;
+        }
+        if (rest == "FromValue" && Check(Tok::LParen)) {   // __enum_from(n, "E", "Case", value, ...): an E?
+            plainOnly("FromValue");
+            ++m_pos;
+            auto call = std::make_unique<CallExpr>("__enum_from");
+            call->line = line;
+            call->args.push_back(ParseExpression());
+            Expect(Tok::RParen, "')'");
+            call->args.push_back(std::make_unique<StringExpr>(en));
+            for (const EnumCase& c : ei.cases) {
+                call->args.push_back(std::make_unique<StringExpr>(c.name));
+                call->args.push_back(std::make_unique<NumberExpr>(c.value));
+            }
+            return call;
+        }
+        const std::size_t dot2 = rest.find('.');
+        const std::string cs = rest.substr(0, dot2);
+        const EnumCase* c = FindCase(en + "." + cs);
+        if (!c) return nullptr;
+        const std::string tail = dot2 == std::string::npos ? std::string() : rest.substr(dot2 + 1);
+        ExprPtr e;
+        if (c->hasValues) {
+            if (!tail.empty() || !Check(Tok::LParen) || Peek().line != line)
+                throw ScriptError("error OS2005: `" + en + "." + cs + "` carries " + Carries(c->types.size()) +
+                                  ": write " + en + "." + cs + "(..)", line, col);
+            ++m_pos;
+            auto call = std::make_unique<CallExpr>("__enum_case");   // __enum_case("E", "Case", n, "types", values...)
+            call->line = line;
+            std::vector<ExprPtr> values;
+            std::vector<std::string> unusedNames;
+            ParseCallArguments(values, unusedNames);
+            Expect(Tok::RParen, "')'");
+            if (values.size() != c->types.size())
+                throw ScriptError("error OS2005: `" + en + "." + cs + "` carries " + Carries(c->types.size()) + ", got " +
+                                  std::to_string(values.size()), line, col);
+            std::string types;
+            for (std::size_t i = 0; i < c->types.size(); ++i) {
+                std::string t = c->types[i];
+                for (std::size_t k = 0; k < ei.typeParams.size(); ++k)   // `Some(T value)`: T's type argument, if written
+                    if (t == ei.typeParams[k]) t = typeArgs && k < typeArgs->size() ? (*typeArgs)[k] : std::string();
+                if (t.find('<') != std::string::npos || IsFnTypeParam(Token{Tok::Ident, t, 0, 0})) t.clear();
+                types += (i ? "\x1f" : "") + t;
+            }
+            call->args.push_back(std::make_unique<StringExpr>(en));
+            call->args.push_back(std::make_unique<StringExpr>(cs));
+            call->args.push_back(std::make_unique<NumberExpr>(c->value));
+            call->args.push_back(std::make_unique<StringExpr>(types));
+            for (ExprPtr& v : values) call->args.push_back(std::move(v));
+            return call;
+        }
+        if (tail.empty() && Check(Tok::LParen) && Peek().line == line)
+            throw ScriptError("error OS2005: `" + en + "." + cs + "` carries no values: leave the ( ) out", line, col);
+        e = EnumCaseValue(en, cs, c->value, line);
+        if (tail.empty()) return e;
+        std::vector<std::string> parts;   // `Color.Green.Name()`: the members after the case
+        for (std::size_t a = 0, b; a <= tail.size(); a = b + 1) {
+            b = tail.find('.', a);
+            if (b == std::string::npos) b = tail.size();
+            parts.push_back(tail.substr(a, b - a));
+        }
+        for (std::size_t k = 0; k + 1 < parts.size(); ++k) e = std::make_unique<MemberExpr>(std::move(e), parts[k], false);
+        if (Match(Tok::LParen)) {
+            auto call = std::make_unique<MethodCallExpr>(std::move(e), parts.back(), false);
+            call->line = line;
+            if (!Check(Tok::RParen)) {
+                do { call->args.push_back(ParseExpression()); } while (Match(Tok::Comma));
+            }
+            Expect(Tok::RParen, "')'");
+            return call;
+        }
+        return std::make_unique<MemberExpr>(std::move(e), parts.back(), false);
     }
     // `T x = v` (v converted to the type T stands for: __tp_as) or `T x` / `T()` (its zero: __tp_zero).
     static ExprPtr TypeParamValue(ExprPtr init, const std::string& tp, int line) {
@@ -833,8 +971,11 @@ private:
         while (m_toks[i].type == Tok::LBracket) {
             std::size_t j = i + 1;
             while (m_toks[j].type == Tok::Comma) ++j;
-            // `int[3] cells`: a fixed-size array type, as natively (the script's list does not keep the size)
-            if (j == i + 1 && m_toks[j].type == Tok::Number && m_toks[j + 1].type == Tok::RBracket) ++j;
+            // `int[3] cells`: a fixed-size array type, as natively (the script's list does not keep the size);
+            // `double[Stat] stats`: one item per case of a plain enum (design note 154)
+            if (j == i + 1 && (m_toks[j].type == Tok::Number || (m_toks[j].type == Tok::Ident && m_enums.count(m_toks[j].text))) &&
+                m_toks[j + 1].type == Tok::RBracket)
+                ++j;
             if (m_toks[j].type != Tok::RBracket) break;
             i = j + 1;
         }
@@ -1264,6 +1405,32 @@ private:
         if (m_toks[i].type != Tok::Gt) return {KAny, w == "Map"};
         return {(unsigned char)(TypeKind(item) & 0x0F), w == "Map"};
     }
+    // `long[3] cells` / `double[Stat] stats` declared at m_pos (design note 154; T-29): `init` (null: none) as
+    // __fixed_array(n, kind, "long[3]"[, init]), n zeros or the n values given; `init` unchanged for any other type.
+    ExprPtr FixedArrayInit(ExprPtr init) const {
+        std::vector<std::size_t> starts;
+        for (std::size_t i = m_pos; m_toks[i].type == Tok::Ident && m_toks[i].line == m_toks[m_pos].line; i = SkipTypeSuffix(i + 1))
+            starts.push_back(i);
+        if (starts.size() < 2) return init;
+        const std::size_t t = starts[starts.size() - 2], name = starts.back();
+        if (t + 4 != name || m_toks[t + 1].type != Tok::LBracket || m_toks[t + 3].type != Tok::RBracket) return init;
+        const Token& size = m_toks[t + 2];
+        double n = 0;
+        if (size.type == Tok::Number && !size.isFloat) n = size.number;
+        else if (size.type == Tok::Ident && m_enumInfo.count(size.text) && !m_enumInfo.at(size.text).hasData)
+            n = (double)m_enumInfo.at(size.text).cases.size();
+        else return init;
+        std::string word = m_toks[t].text;
+        if (starts.size() >= 3 && (m_toks[t - 1].text == "unsigned" || m_toks[t - 1].text == "signed") && t - 1 == starts[starts.size() - 3])
+            word = m_toks[t - 1].text + " " + word;
+        auto call = std::make_unique<CallExpr>("__fixed_array");
+        call->line = m_toks[t].line;
+        call->args.push_back(std::make_unique<NumberExpr>(n));
+        call->args.push_back(std::make_unique<NumberExpr>((double)(TypeKind(word) & 0x0F)));
+        call->args.push_back(std::make_unique<StringExpr>(word + "[" + (size.type == Tok::Number ? std::to_string((long long)n) : size.text) + "]"));
+        if (init) call->args.push_back(std::move(init));
+        return call;
+    }
     // `value` for a declaration of `List<T>` or `Map<K, V>` (ItemKindAhead): __typed_items(value, kind, isMap).
     static ExprPtr TypedItemsInit(ExprPtr init, std::pair<unsigned char, bool> item) {
         if (!init || (item.first == KAny && !item.second)) return init;
@@ -1576,11 +1743,18 @@ private:
                         for (std::size_t k = 0; k < cls.typeParams.size(); ++k)
                             if (cls.typeParams[k] == m_toks[end - 2].text) typeParam = (signed char)k;
                 }
+                const std::size_t fieldStart = m_pos;
                 std::string fname = ConsumeIdentRun("field name");
                 SkipAutoPropertyBody();
                 ExprPtr init;
                 int initCol = Peek().column;
                 if (Match(Tok::Assign)) { initCol = Peek().column; init = ParseInitializer(isVarWord); }
+                if (!isVarWord && !opt) {   // `public double[Stat] stats` (design note 154)
+                    const std::size_t here = m_pos;
+                    m_pos = fieldStart;
+                    init = FixedArrayInit(std::move(init));
+                    m_pos = here;
+                }
                 CheckLiteralInit(kind, fname, init.get(), declLine, initCol);
                 addField(std::move(fname), kind, vis, std::move(init), isStatic, items);
                 (isStatic ? cls.staticFields : cls.fields).back().typeParam = typeParam;
@@ -1904,6 +2078,7 @@ private:
             const auto item = isVar ? std::make_pair((unsigned char)KAny, false)
                                     : opt ? std::make_pair(opt, false) : ItemKindAhead();
             const int declLine = Peek().line;
+            const std::size_t declStart = m_pos;   // `long[3] cells` (design note 154)
             // `T x = v` / `T x` in a generic function: v converted to the type T stands for; T's zero (design note 153)
             const bool ofTypeParam = !isVar && IsFnTypeParam(Peek()) && m_toks[m_pos + 1].type == Tok::Ident &&
                                      m_toks[m_pos + 1].line == Peek().line;
@@ -1923,6 +2098,12 @@ private:
                 init = std::make_unique<CallExpr>("__none");   // `long? x` starts as None
             }
             if (ofTypeParam) init = TypeParamValue(std::move(init), typeParam, declLine);
+            if (!isVar && !opt) {
+                const std::size_t here = m_pos;
+                m_pos = declStart;
+                init = FixedArrayInit(std::move(init));
+                m_pos = here;
+            }
             CheckLiteralInit(kind, name, init.get(), declLine, initCol);
             NoteItems(name, item, init.get());
             if (!Check(Tok::Comma)) { EndStatement(); return std::make_unique<VarDeclStmt>(name, std::move(init), kind); }
@@ -2817,6 +2998,16 @@ private:
             std::vector<Token> sub = lx.Scan();
             for (Token& tk : sub) tk.line += Prev().line - 1;   // lines inside {} count from the string's line
             ParserImpl p(std::move(sub));
+            // what the file around it declared (design note 154): a pattern's renamed names (`Has(v) => $"{v}"` read
+            // an unknown `v`), enums, generics, classes
+            p.m_renames = m_renames;
+            p.m_enums = m_enums;
+            p.m_enumValues = m_enumValues;
+            p.m_enumInfo = m_enumInfo;
+            p.m_userClasses = m_userClasses;
+            p.m_genericFns = m_genericFns;
+            p.m_genericClasses = m_genericClasses;
+            p.m_fnTypeParams = m_fnTypeParams;
             ExprPtr value = p.ParseExpression();
             // `{hp:.2f}`, `{name:>8}`: a format spec after the ':', as format() takes
             if (!piece.marks.empty()) {
@@ -2988,6 +3179,8 @@ private:
         ExprPtr lo, hi;          ///< Literal: lo; Range: lo and hi
         bool inclusive = false;  ///< `..=`
         std::unique_ptr<Pat> sub;   ///< Has(sub)
+        std::vector<std::unique_ptr<Pat>> subs;   ///< Case: `Rect(w, h)`'s patterns of its values (design note 154)
+        bool data = false;       ///< Case: of an enum whose cases carry values
         std::string key;         ///< the pattern as written (an arm with the same one is never reached)
         int line = 0, column = 0;
     };
@@ -3010,9 +3203,25 @@ private:
                 p->k = Pat::K::Has;
                 p->sub = ParsePattern(true);
                 Expect(Tok::RParen, "')'");
-            } else if (Check(Tok::LParen)) {
-                throw ScriptError("parse error: `" + w + "(..)` takes apart an enum case with values, which script files do "
-                                  "not have yet (run it with `okayscript run`)", at.line, at.column);
+            } else if (Check(Tok::LParen)) {   // `Rect(w, h)`: a case with values taken apart (design note 154)
+                std::string q = w;
+                if (!FindCase(q) && (w.find('.') != std::string::npos || !EnumCaseNamed(w, q)))
+                    throw ScriptError("error OS2052: `" + w + "` is not a case of an enum of this file", at.line, at.column);
+                const EnumCase* c = FindCase(q);
+                if (!c->hasValues)
+                    throw ScriptError("error OS2052: `" + q + "` carries no values: leave the ( ) out", at.line, at.column);
+                ++m_pos;
+                p->k = Pat::K::Case;
+                p->name = q;
+                p->data = true;
+                p->lo = std::make_unique<NumberExpr>(c->value);
+                if (!Check(Tok::RParen)) {
+                    do { p->subs.push_back(ParsePattern(true)); } while (Match(Tok::Comma));
+                }
+                Expect(Tok::RParen, "')'");
+                if (p->subs.size() != c->types.size())
+                    throw ScriptError("error OS2052: `" + q + "` carries " + Carries(c->types.size()) + ", the pattern has " +
+                                      std::to_string(p->subs.size()), at.line, at.column);
             } else if (auto it = m_enumValues.find(w); it != m_enumValues.end()) {
                 p->k = Pat::K::Case;
                 p->name = w;
@@ -3065,8 +3274,26 @@ private:
             }
             case Pat::K::Literal:
                 return std::make_unique<BinaryExpr>(Tok::Eq, subject(), CloneLiteral(*p.lo));
-            case Pat::K::Case:
-                return std::make_unique<BinaryExpr>(Tok::Eq, subject(), CloneLiteral(*p.lo));
+            case Pat::K::Case: {
+                const std::size_t dot = p.name.rfind('.');
+                auto info = m_enumInfo.find(p.name.substr(0, dot));
+                if (info == m_enumInfo.end() || !info->second.hasData)
+                    return std::make_unique<BinaryExpr>(Tok::Eq, subject(), CloneLiteral(*p.lo));
+                // a case of an enum with values: __enum_is(x, "E", "Case"), then each value's pattern (design note 154)
+                auto is = CallOf("__enum_is", line, subject());
+                static_cast<CallExpr&>(*is).args.push_back(std::make_unique<StringExpr>(p.name.substr(0, dot)));
+                static_cast<CallExpr&>(*is).args.push_back(std::make_unique<StringExpr>(p.name.substr(dot + 1)));
+                ExprPtr test = std::move(is);
+                for (std::size_t i = 0; i < p.subs.size(); ++i) {
+                    Subject item = [&, i]() {
+                        auto get = CallOf("__enum_item", line, subject());
+                        static_cast<CallExpr&>(*get).args.push_back(std::make_unique<NumberExpr>((double)i));
+                        return get;
+                    };
+                    test = AndOf(std::move(test), PatternTest(*p.subs[i], item, declare, line));
+                }
+                return test;
+            }
             case Pat::K::Range:
                 return AndOf(std::make_unique<BinaryExpr>(Tok::Ge, subject(), CloneLiteral(*p.lo)),
                              std::make_unique<BinaryExpr>(p.inclusive ? Tok::Le : Tok::Lt, subject(), CloneLiteral(*p.hi)));
@@ -3088,6 +3315,10 @@ private:
         throw ScriptError("error OS2052: a pattern's value is a literal (a number, a char, text or true/false)", e.line, 0);
     }
     static bool Irrefutable(const Pat& p) { return p.k == Pat::K::Any || p.k == Pat::K::Bind; }
+    static bool AllIrrefutable(const std::vector<std::unique_ptr<Pat>>& subs) {
+        for (const auto& s : subs) if (!Irrefutable(*s)) return false;
+        return true;
+    }
 
     /// `match (x) {` at m_pos: the word, then '(' .. ')' and '{' on the line of the ')'.
     bool MatchAhead() const {
@@ -3142,7 +3373,7 @@ private:
             if (all) never(p, "an arm above already takes every value");
             if ((p.k == Pat::K::Literal || p.k == Pat::K::Range) && !literals.insert(p.key).second)
                 never(p, "an arm above has the same value");
-            const std::string caseKey = p.k == Pat::K::Case ? p.name : p.k == Pat::K::None ? "None"
+            const std::string caseKey = p.k == Pat::K::Case && AllIrrefutable(p.subs) ? p.name : p.k == Pat::K::None ? "None"
                                       : p.k == Pat::K::Has && Irrefutable(*p.sub) ? "Has" : "";
             if (!caseKey.empty() && covered.count(caseKey)) never(p, "an arm above already takes every " + caseKey);
             const std::size_t renamesAt = m_renames.size();
@@ -3190,7 +3421,7 @@ private:
             if (p.k == Pat::K::Literal)
                 if (auto* b = dynamic_cast<const BoolExpr*>(p.lo.get())) (b->v ? sawTrue : sawFalse) = true;
             if (p.k == Pat::K::Case) {
-                cases.insert(p.name);
+                if (AllIrrefutable(p.subs)) cases.insert(p.name);
                 if (en.empty()) en = p.name.substr(0, p.name.find('.'));
             }
         }
@@ -3479,6 +3710,24 @@ private:
                     return call;
                 }
             }
+            // An enum's names (design note 154): `Shape.Circle(2)`, `Maybe<long>.Some(4)`, `Color.Count`, `Color.Cases()`,
+            // `Color.FromValue(n)`, `Color.Green.Name()`
+            {
+                std::vector<std::string> enumTypeArgs;
+                bool typed = false;
+                if (m_enums.count(name) && Check(Tok::Lt)) {   // `Maybe<long>.Some(4)`: the type arguments, as text
+                    const std::size_t after = SkipTypeSuffix(m_pos);
+                    if (after != m_pos && m_toks[after].type == Tok::Dot && m_toks[after + 1].type == Tok::Ident) {
+                        for (ExprPtr& t : ParseTypeArgs(after))
+                            enumTypeArgs.push_back(t->kind == ExprKind::String ? static_cast<StringExpr&>(*t).v : std::string());
+                        CheckTypeArgCount(name, m_enumInfo[name].typeParams, enumTypeArgs.size(), nameLine, nameCol);
+                        name += "." + m_toks[m_pos + 1].text;
+                        m_pos += 2;
+                        typed = true;
+                    }
+                }
+                if (ExprPtr e = EnumName(name, nameLine, nameCol, typed ? &enumTypeArgs : nullptr)) return e;
+            }
             // `Box { v = 5 }` of a generic struct: natively OS2053 (a literal's type arguments are not worked out)
             if (m_genericClasses.count(name) && Peek().line == nameLine && Check(Tok::LBrace) && m_userClasses.count(name))
                 throw ScriptError("error OS2053: write the type arguments: " + TypeParamList(name, m_genericClasses[name]) +
@@ -3614,6 +3863,19 @@ private:
     std::unordered_map<std::string, UserClass> m_classes;
     std::vector<Diagnostic> m_semantic;               // type mistakes found while parsing
     std::unordered_map<std::string, double> m_enumValues;   // "State.Run" -> 1
+    // design note 154: each enum's cases, the types of the values a case carries, and the enum's type parameters
+    struct EnumCase { std::string name; double value = 0; std::vector<std::string> types; bool hasValues = false; int line = 0, column = 0; };
+    struct EnumInfo { std::vector<std::string> typeParams; std::vector<EnumCase> cases; bool hasData = false; };
+    std::unordered_map<std::string, EnumInfo> m_enumInfo;
+    const EnumCase* FindCase(const std::string& qualified) const {
+        const std::size_t dot = qualified.rfind('.');
+        if (dot == std::string::npos) return nullptr;
+        auto it = m_enumInfo.find(qualified.substr(0, dot));
+        if (it == m_enumInfo.end()) return nullptr;
+        for (const EnumCase& c : it->second.cases)
+            if (c.name == qualified.substr(dot + 1)) return &c;
+        return nullptr;
+    }
     std::unique_ptr<ScriptError> m_aliasError;              // a type alias's mistake, thrown when the program is parsed
 };
 

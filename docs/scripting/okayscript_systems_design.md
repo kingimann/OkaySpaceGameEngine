@@ -11815,3 +11815,60 @@ Rows T-17, T-28, T-30, T-46, T-47, T-48 (section T/C). Unification step 8 (VM ru
 Written from our own native compiler's rules (design notes 2.2, 22, 151) as its tests show them, and the general idea
 of passing type arguments as hidden parameters (dictionary passing, as in papers on implementing generics). No other
 project's code. **Possible IP conflicts:** none found.
+
+## 154. Enums with values in the script VM; `E.Count`, `E.Cases()`, `E.FromValue`, `T[E]` and `T[N]` arrays (2026-12-10)
+
+Rows S-96 (taken by this batch, the types and compile-time lane), T-24, T-25, T-28, T-29 (sections S and T).
+
+### 154.1 Existing code (rules 19c, 19d)
+
+- `ScanEnums` (src/Parser.cpp) read each enum's cases and numbers before the parse; it did not know a case's values,
+  and a case such as `Rect(long w, long h)` made "cases" of the words inside the parentheses.
+- A plain case is `__enum("Color", "Green", 5)`, a map {"__enum", "name", "value"} that prints its name (design note
+  142); `match` is lowered to an `if` chain (design note 138: `ParsePattern`, `PatternTest`, `ParseArms`, `Uncovered`)
+  and refused `Rect(w, h)` with "script files do not have yet".
+- `GenericArg` (design note 153) converts a value to a named type with the native rules; `TypedCollection` gives a list
+  its item type; `MakeOptional` makes a `T?`.
+- Natively: `Check.cpp` (enum cases, OS2005 "carries", OS2052, OS2134, E3's `Cases`/`FromValue`/`T[E]`).
+
+### 154.2 What changed
+
+- **`ScanEnums`** keeps each case's declared value types (`EnumInfo`, `EnumCase`) and the enum's type parameters.
+- **A case with values** is `__enum_case("Shape", "Rect", 1, "long\x1flong", 2, 3)`: the map gets "items", each value
+  converted by `GenericArg` to the type the case declares (a type parameter of a generic enum: the written type
+  argument, `Maybe<long>.Some(4)`, else unchecked). Wrong count, a case with values written alone, `( )` after a case
+  without: OS2005 with the native words. `ToNum` no longer reads such a case as a number; `ValuesEqual` compares two
+  cases of one enum by case and values (plain cases still by number); `AsString` prints `Rect(2, 3)`.
+- **Patterns** `Rect(w, h)`, `Shape.Rect(_, 0)`: `__enum_is(x, "Shape", "Rect")` and, per value, the inner pattern on
+  `__enum_item(x, i)`. A case covers `match` only when every inner pattern takes anything (as natively: `Circle(1)`
+  leaves Circle uncovered, OS2050). Count mismatch and an unknown case are OS2052.
+- **What an enum tells**: `E.Count` (a literal), `E.Cases()` (a list of every case), `E.FromValue(n)`
+  (`__enum_from`: an `E?`), `E.Case.Name()`, and OS2134 for `Cases`/`FromValue` on an enum with values.
+- **`T[E]` and `T[N]`**: `double[Stat] stats` reads as a type (`SkipTypeSuffix` takes `[Enum]`); a declaration of
+  `T[N]` or `T[E]` (local or field) is `__fixed_array(n, kind, "double[Stat]"[, value])`: n zeros of T, or the value,
+  which must have n items (OS2002, the native words), its items kept as T. Before, `long[3] cells` started as null.
+- **Interpolation** parses its holes with the outer parser's names: a pattern's renamed names (`Has(v) => $"{v}"`
+  read an unknown `v`), enums, generics and classes (found writing the tests).
+
+### 154.3 Not done
+
+- `Hash()`, `Compare` and `Copy()` on enums with values in the VM (T-60); a generic enum's case keeps no type arguments.
+- The VM does not refuse a number as a `T[E]` index (natively OS2135); a fixed array is still a shared list (natively a
+  value copied on assignment, T-29); `T[N][M]` is not zeroed.
+- The VM has one text type, so `Token.Word("hi")` where the case holds a `string` is accepted (natively OS2002, T-4).
+
+### 154.4 Tests
+
+- `both/agree/enum_with_values` (making, `match` statement and value with guards and `_`, equality, printing,
+  `Name()`, a list of cases, a generic enum in a generic function), `both/agree/enum_reflect_arrays` (`Count`,
+  `Cases()`, `FromValue`, `E.Case.Name()`, `T[E]` in a local, a field and a parameter, zeros for `T[E]` and `T[N]`).
+- `both/refuse/enum_case_value_count`, `enum_case_needs_values`, `enum_case_no_values` (OS2005),
+  `enum_case_value_type`, `enum_array_literal_count`, `fixed_array_literal_count` (OS2002), `enum_cases_with_values`,
+  `enum_from_value_with_values` (OS2134), `enum_pattern_value_count` (OS2052), `enum_pattern_not_covered`,
+  `enum_pattern_partial_value` (OS2050). `both/panic/fixed_array_past_end`.
+- The wiki's VM example in [Structures and Objects](../wiki/okayscript/Structures-and-Objects.md#enums-with-data).
+
+### 154.5 Written from, and IP
+
+Written from our own native compiler's rules and messages (design note 2.2, round E3) as its tests show them, and the
+general idea of tagged unions. No other project's code. **Possible IP conflicts:** none found.

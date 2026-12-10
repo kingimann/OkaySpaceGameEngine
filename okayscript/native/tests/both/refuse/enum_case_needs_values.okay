@@ -1,0 +1,8 @@
+// A case with values needs them (OS2005)
+enum Shape {
+    Circle(long r),
+    Rect(long w, long h),
+    Dot
+}
+var s = Shape.Circle
+print(s)

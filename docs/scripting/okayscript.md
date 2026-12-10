@@ -125,6 +125,10 @@ switch (weapon) {
 }
 ```
 
+In the engine a case without `break` runs on into the next one. `okayscript script` follows compiled OkayScript
+instead: a case leaves the switch at its end, and `case 1, 2:` (or `case 1: case 2:`) shares one body (design note
+128 of `okayscript_systems_design.md`).
+
 ## Loops
 
 ```

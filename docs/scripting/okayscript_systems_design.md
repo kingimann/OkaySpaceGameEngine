@@ -11064,3 +11064,27 @@ with `-fsyntax-only` only) and Windows.
 **Written from, and IP.** Written from our native compiler's rules (`ModuleParser.cpp` StructLiteral and `with`,
 `Check.cpp` StructLit and WithValue) and the VM's existing FromFields, in our own words. No other project's code was
 read or followed. **Possible IP conflicts:** none found.
+
+## 128. One syntax for native and VM: `switch` without fall-through in `okayscript script` (2026-12-10)
+
+Unification step 6, `LANGUAGE_COMPLETENESS.md` U-7 and S-63: the same `switch` printed different things natively
+(each case leaves the switch at its end) and in the script VM (C's fall-through into the next case until a `break`).
+
+- With the typed number model on (`okayscript script`, `Limits::nativeNumbers`, and `okayscript --compile`), the VM's
+  compiler (Compile.cpp, Switch) ends a case that has statements with a jump past the switch, as natively. A case with
+  no statements shares the next one's (`case 1: case 2: print("few")`), which is what the native `case 1, 2:` means;
+  the VM parser now reads `case 1, 2:` too, as two cases, the first with no statements. `break` still leaves the
+  switch, `continue` still belongs to the loop around it, and `default` may stand anywhere.
+- Under the engine's rules (the engine's VM, and `okayscript` runs without the typed model) bodies still fall through,
+  as before: engine game scripts are not changed without being run (the engine was not built here), and the VM's own
+  tests of the engine's rules (`test_interpreter.cpp` "switch with fall-through", `test_vm.cpp` "switch") still hold.
+  A bytecode file keeps the rule it was compiled with.
+- Still different: natively a case with no statements is OS2026 and the subject must be a whole number, a `char` or
+  an enum (OS2012); the VM also takes text and a case with no statements.
+
+**Tests.** `tests/both/agree/switch_no_fallthrough` (shared bodies, `default` first, `continue` and `break` inside),
+next to the existing `switch_break` (`run_both.sh`: 364 passed, 0 failed); the VM's own tests pass unchanged (they run
+the engine's rules), and so do the CLI cases.
+
+**Written from, and IP.** Written from our native compiler's switch rules (`Check.cpp`, the wiki's Functions and
+Control Flow page) and the VM's compiler, in our own words. **Possible IP conflicts:** none found.

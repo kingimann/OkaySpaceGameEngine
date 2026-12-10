@@ -1028,6 +1028,9 @@ switch (value) {
 - **No fall-through**: each case runs only its own statements and leaves the `switch`. A case needs at least one
   statement (OS2026); write `case 1, 2:` to share one body, and `{}` for a case that does nothing.
 - `break` inside a `switch` leaves the `switch`.
+- The script VM (`okayscript script`) does the same since 2026-12-10 (design note 128): no fall-through, `case 1, 2:`
+  shares a body; it also takes `case 1: case 2:` (a case with no statements shares the next one's). The engine's
+  scripts still fall through from one case into the next until a `break`.
 
 ```okayscript run
 enum Dir : unsigned char { North, East, South, West }

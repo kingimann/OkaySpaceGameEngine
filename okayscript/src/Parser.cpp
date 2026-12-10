@@ -1214,7 +1214,13 @@ private:
             while (!Check(Tok::RBrace) && !Check(Tok::End)) {
                 SwitchStmt::Case c;
                 if (Check(Tok::Ident) && Peek().text == "case") {
-                    ++m_pos; c.match = ParseExpression(); Expect(Tok::Colon, "':'");
+                    ++m_pos; c.match = ParseExpression();
+                    while (Match(Tok::Comma)) {   // `case 1, 2:` (as natively): case 1 with no statements shares case 2's
+                        sw->cases.push_back(std::move(c));
+                        c = SwitchStmt::Case{};
+                        c.match = ParseExpression();
+                    }
+                    Expect(Tok::Colon, "':'");
                 } else if (Check(Tok::Ident) && Peek().text == "default") {
                     ++m_pos; c.isDefault = true; Expect(Tok::Colon, "':'");
                 } else {

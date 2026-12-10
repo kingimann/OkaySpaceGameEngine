@@ -11607,3 +11607,47 @@ double, design note 178).
 **Possible IP conflicts:** none found. The formulas are textbook mathematics (the Taylor series, Laplace's continued
 fraction, Stirling's series, the reflection formula, the recurrence); the coefficients were computed here by our own
 script from those definitions; no code or coefficient table was taken from a C library or any other project.
+
+## 181. okay.toml, and log files with rotation in okay.log (2026-12-10)
+
+Tracker rows L-92 (TOML was missing; XML still is) and L-102 (okay.log had no files or rotation, design note 174).
+
+- **okay.toml**, written from the TOML 1.0.0 specification (toml.io/en/v1.0.0, its text and its ABNF grammar):
+  `toml.Read(text) -> dynamic throws toml.ReadError`. The document becomes an okay.dynamic map, so a program walks it
+  as it walks JSON (`cfg["window"]["size"][0] as long`): tables are maps keeping the order their keys were written in,
+  arrays and arrays of tables lists, strings text, integers longs, floats doubles, booleans bools. Dates and times are
+  kept as the text written, after checking it is one of TOML's four forms (RFC 3339 shapes; month 1 to 12, the day
+  inside its month with the Gregorian leap rule, hour up to 23, a leap second 60 allowed, offsets up to 23:59):
+  `dynamic` has no date kind, and okay.time's `ParseIso` reads the offset form. One pass over the bytes. The rules
+  about defining things once are kept in a map from each table's path (keys encoded as length and text, array of
+  tables elements by their index) to what made it: a header, a header below it (implicit), dotted keys, an inline
+  table, an array of tables, an array value or another value. From the specification: a table may be defined by a
+  header once (an implicit one may be defined later), dotted keys may only add to tables that dotted keys made (so
+  `[a.b.c]` then `[a]` then `b.c.t = 1` is a mistake, as is a header for a table dotted keys made), inline tables and
+  array values are closed, `[[a]]` needs `a` to be new or an array of tables, and `[a.b]` after `[[a]]` is a table of
+  its last element. Strings: the four kinds, every escape (`\uXXXX` and `\UXXXXXXXX` only for Unicode scalar values),
+  the line-ending backslash, up to two quotes before a multi-line string's closing ones, control characters refused
+  (tab allowed). Numbers: decimal with no leading zero, `0x`/`0o`/`0b` without a sign, underscores only between two
+  digits, within a long; floats need digits on both sides of the point, `inf` and `nan` with a sign, read by okay.text's
+  correctly rounded `ParseF64Status`. Choices where the specification leaves room: a UTF-8 byte order mark is skipped;
+  line breaks inside multi-line strings are given as LF; a float past a double's range is a mistake; error columns are
+  in bytes. Text that is not UTF-8 is refused (naming the first such line).
+- **Log files.** `Logger.ToFile(file, rotateAtBytes = 0, keepFiles = 5)`: lines are added at the end of `file` (made
+  when missing, `fs.Append`, one write per line); with `rotateAtBytes` above 0, a line that would take the file past
+  that size first renames it to `file.1`, after `file.1` to `file.2` and so on from the oldest down, the oldest past
+  `keepFiles` removed (the size is read from the file each time, `fs.Stat`, so two Loggers on one file still rotate
+  it, though not safely at the same moment). A file that cannot be written does not stop the program (Log does not
+  throw): the line goes to standard error after a note naming the file and the error. The Logger keeps the path, so it
+  is no longer a plain bit-for-bit value: it moves where it is assigned (no program copied one). Not in `okayscript
+  script` (the VM's Logger has no `ToFile`).
+
+Tests: `run/toml_basic` (every example of the specification's sections, keys, strings, integers, floats, booleans,
+dates and times, arrays, tables, inline tables and arrays of tables, with the values worked out by hand from its text;
+then 64 invalid documents, the specification's own invalid examples among them, each with the line and column; no
+leaks), `bad/toml_read_without_try` (OS2090); `run/log_rotate` (thirteen-byte lines with rotation at 40 bytes and two
+files kept, the files' contents worked out by hand; no rotation; a folder that is not there, its note on standard
+error), `bad/log_to_file_size_text` (OS2002). Three targets.
+
+**Possible IP conflicts:** none found. TOML's specification is published under the MIT licence; the reader is our own
+code written from its text and grammar, and no other TOML parser or test suite was looked at or run (the invalid
+cases are the specification's own examples and our reading of its rules).

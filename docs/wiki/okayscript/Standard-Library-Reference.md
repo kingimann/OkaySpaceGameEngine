@@ -27,6 +27,7 @@ library. The list was made from the source files (every line that starts with `p
 - [okay.regex](#okayregex)
 - [okay.csv](#okaycsv)
 - [okay.ini](#okayini)
+- [okay.toml](#okaytoml)
 - [okay.log](#okaylog)
 - [okay.dynamic](#okaydynamic)
 - [okay.json](#okayjson)
@@ -912,6 +913,45 @@ volume = 1
 line 1: a section header without its closing ']'
 ```
 
+## okay.toml
+
+File: `okayscript/okay/toml.okay`; `import okay.toml`. **Implemented** on all three targets (design note 181; tracker
+row L-92). TOML 1.0.0 documents (toml.io/en/v1.0.0), read into a `dynamic` map ([okay.dynamic](#okaydynamic)): tables
+are maps that keep their keys in the order written, arrays and arrays of tables are lists, strings are text, integers
+`long`, floats `double` (`inf` and `nan` too), booleans `bool`. The four date and time types are kept as the text
+written (after checking it is one of TOML's forms, the day inside its month): `dynamic` has no date kind, and
+[okay.time](#okaytime)'s `ParseIso` reads the offset form. Every rule of the specification that makes a document
+invalid is a `ReadError` with its line and column (from 1; columns in bytes): a key or table defined twice, a
+`[table]` for a table that dotted keys made, dotted keys adding to a `[table]`'s table, anything added to an inline
+table or to an array written as a value, an integer with a leading zero or past a `long`, an underscore not between
+digits, an unknown escape, a control character in a string or comment, a lone CR, text that is not UTF-8. A byte
+order mark at the start is skipped; the line breaks inside multi-line strings are given as LF; a float that overflows
+a double is a mistake.
+
+| Name | Signature | What it does | Fails |
+|---|---|---|---|
+| `Read` | `function Read(string_view text) -> dynamic throws ReadError` | the document as a map | `ReadError` |
+| `ReadError`, `Describe` | `enum ReadError { Invalid(long line, long column, string_view reason) }` | "line L, column C: reason" | |
+
+```okayscript run
+import okay.toml
+
+try {
+    dynamic cfg = try toml.Read("title = \"Okay\"\n[window]\nsize = [1280, 720]\nvsync = true\n[[levels]]\nname = \"cave\"\n[[levels]]\nname = \"sky\"\n")
+    print(cfg)
+    print(cfg["window"]["size"][0] as long)
+    dynamic bad = try toml.Read("a = 1\na = 2\n")
+} catch (toml.ReadError e) {
+    print(toml.Describe(e))
+}
+```
+
+```output
+{"title":"Okay","window":{"size":[1280,720],"vsync":true},"levels":[{"name":"cave"},{"name":"sky"}]}
+1280
+line 2, column 1: the key is defined twice
+```
+
 ## okay.log
 
 File: `okayscript/okay/log.okay`; `import okay.log`. **Implemented** on all three targets (design note 174; tracker row
@@ -927,6 +967,7 @@ several threads do not mix. Game scripts keep the engine's `Okay.log`.
 | `Debug`, `Info`, `Warning`, `Error`, `Log` | `function Warning(this, string_view message)` | write a message at that level (`Log(level, message)` for any) |
 | `Enabled`, `Line` | `function Line(this, Level level, string_view message) -> string` | whether a level is written; the line a message gives (with its line break) |
 | `AppendTime` | `function AppendTime(ref string out, long ns)` | `ns` nanoseconds after 1970 as ISO 8601 UTC with milliseconds |
+| `ToFile` | `function ToFile(ref this, string_view file, long rotateAtBytes = 0, long keepFiles = 5)` | design note 181, **Implemented**: write to a file instead (lines added at its end, the file made when missing); with `rotateAtBytes` above 0, a line that would take the file past that size first moves it to `file.1` (`file.1` to `file.2` and so on; the oldest past `keepFiles` is removed). A file that cannot be written does not stop the program: the line goes to standard error after a note saying why. `ToFile("")` goes back to the stream. Not in `okayscript script` |
 
 ```okayscript run
 import okay.log
@@ -2678,7 +2719,7 @@ Planned or missing; none of these exist today (the design note's section 8 lists
 - In okay.regex: back-references and look-arounds (no linear-time matcher can do them), named groups, flags such as
   case-insensitive matching, and Unicode classes (rule 19a).
 - File permissions, symbolic links, file locks.
-- TOML and XML readers (CSV and INI are there: okay.csv, okay.ini); log files with rotation in okay.log.
+- An XML reader (CSV, INI and TOML are there: okay.csv, okay.ini, okay.toml).
 - Formatting with numbered placeholders (`"{0} items"`) at run time: use interpolation, `$"{n} items"`, which is
   worked out while compiling ([Language Reference](Language-Reference#interpolated-strings)).
 - Unicode tables (upper and lower case, character classes): not in the library (the project adds no third-party data
@@ -2711,7 +2752,7 @@ now the name without `F32`, and `PI_F32`, `TAU_F32`, `E_F32`, `INF_F32`, `NAN_F3
 ## Sources
 
 - `okayscript/okay/core.okay`, `mem.okay`, `collections.okay`, `text.okay`, `dynamic.okay`, `json.okay`, `binary.okay`,
-  `math.okay`, `meta.okay`, `time.okay`, `checksum.okay`, `base64.okay`, `csv.okay`, `ini.okay`, `log.okay`, `os.okay`, `fs.okay`, `io.okay`,
+  `math.okay`, `meta.okay`, `time.okay`, `checksum.okay`, `base64.okay`, `csv.okay`, `ini.okay`, `toml.okay`, `log.okay`, `os.okay`, `fs.okay`, `io.okay`,
   `sync.okay`, `thread.okay`, `os/cmdline.okay`, `os/linux.okay`, `os/windows.okay`: every public name, its comment
   and its code.
 - `okayscript/native/src/Check.cpp`: `print`, `panic`, `SizeOf`, `NeedsCleanup`, `Hash`, `Equal`, `CheckIndex`,

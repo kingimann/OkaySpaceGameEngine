@@ -1,12 +1,14 @@
 module okay.log
+import okay.fs
 import okay.os
 import okay.time
 
 // Logging for programs (design note 174; tracker row L-102): a Logger writes one line per message, "LEVEL message"
 // (optionally after the UTC time, `2026-12-10T16:05:09.042Z`), to standard error unless told otherwise, and drops
 // messages below its level. Each line goes out in one write call, so lines from several threads do not mix (a Logger
-// is a plain value: give each thread its own copy, or share one read-only). Game scripts keep the engine's `Okay.log`;
-// this is the library's, for compiled programs. Our own code.
+// is a plain value: give each thread its own copy, or share one read-only). ToFile writes to a file instead, rotated by
+// size (design note 181). Game scripts keep the engine's `Okay.log`; this is the library's, for compiled programs.
+// Our own code.
 
 public enum Level { Debug, Info, Warning, Error }
 
@@ -35,12 +37,18 @@ public struct Logger {
     Level minimum
     bool times
     long fd
+    string path      // a log file ("": none; ToFile), and when it is rotated (design note 181)
+    long rotateAt
+    long keep
 
     // Messages at `lowest` and above, to standard error, without times.
     public constructor(Level lowest = Level.Info) {
         minimum = lowest
         times = false
         fd = 2
+        path = string("")
+        rotateAt = 0
+        keep = 0
     }
 
     // Change the lowest level that is written.
@@ -73,12 +81,65 @@ public struct Logger {
             return
         }
         string line = Line(level, message)
+        if (path.Length() > 0) {
+            WriteFile(line.AsStr())
+            return
+        }
         os.Write(fd, line.AsStr())
     }
     public function Debug(this, string_view message) { Log(Level.Debug, message) }
     public function Info(this, string_view message) { Log(Level.Info, message) }
     public function Warning(this, string_view message) { Log(Level.Warning, message) }
     public function Error(this, string_view message) { Log(Level.Error, message) }
+
+    // Write to the file `file` instead (lines added at its end; it is made when missing). With rotateAt above 0, a line
+    // that would take the file past rotateAt bytes first moves it to file.1 (file.1 to file.2 ..., and the oldest past
+    // `keepFiles` is removed), so at most keepFiles old files stay. A file that cannot be written does not stop the
+    // program: the line goes to standard error after a note saying why. ToFile("") writes to the stream again.
+    public function ToFile(ref this, string_view file, long rotateAtBytes = 0, long keepFiles = 5) {
+        path = string(file)
+        rotateAt = rotateAtBytes
+        keep = if (keepFiles < 1) 1 else keepFiles
+    }
+
+    function WriteFile(this, string_view line) {
+        try {
+            if (rotateAt > 0 && fs.Exists(path.AsStr())) {
+                fs.Info info = try fs.Stat(path.AsStr())
+                if (info.size > 0 && info.size + (line.length as long) > rotateAt) {
+                    try Rotate(path.AsStr(), keep)
+                }
+            }
+            try fs.Append(path.AsStr(), line)
+        } catch (os.IoError e) {
+            string note = string("log file ")
+            note.Append(path.AsStr())
+            note.Append(": ")
+            note.Append(os.ErrorText(e))
+            note.PushByte(10)
+            note.Append(line)
+            os.Write(2, note.AsStr())
+        }
+    }
+}
+
+// file.(keep) removed, file.(k) renamed to file.(k + 1) from the oldest down, file to file.1.
+function Rotate(string_view file, long keep) throws os.IoError {
+    string oldest = $"{file}.{keep}"
+    if (fs.Exists(oldest.AsStr())) {
+        try fs.Remove(oldest.AsStr())
+    }
+    long k = keep - 1
+    while (k >= 1) {
+        string from = $"{file}.{k}"
+        if (fs.Exists(from.AsStr())) {
+            string to = $"{file}.{k + 1}"
+            try fs.Rename(from.AsStr(), to.AsStr())
+        }
+        k--
+    }
+    string first = $"{file}.1"
+    try fs.Rename(file, first.AsStr())
 }
 
 // `ns` nanoseconds after 1970 as ISO 8601 UTC time with milliseconds: 2026-12-10T16:05:09.042Z.

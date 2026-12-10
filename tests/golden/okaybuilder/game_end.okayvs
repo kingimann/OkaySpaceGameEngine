@@ -1,0 +1,36 @@
+# OkayVS graph (edited in the Visual Script editor)
+#ob 1 ids 6 s 3
+decl game_result Text scene "\"\""
+node 1 FunctionStart "EndGame(result: Text)"
+pos 1 64 82
+node 2 SetSceneVar game_result
+pos 2 354 82
+node 3 PauseGame
+default 3 0 true
+pos 3 644 82
+node 4 OnKey g
+pos 4 64 372
+entry OnKey:g 4
+node 5 CallFunction EndGame
+default 5 0 "won"
+pos 5 354 372
+exec 1 0 2
+exec 2 0 3
+exec 4 0 5
+data 2 0 1 0
+comment 40 40 858 210 1 "End the game: remember how it ended, then pause"
+comment 40 330 568 210 1 "End on g: won"
+#ob section s1 okay.core/game.end 1 "how=pause" parts -
+#ob node 1 s1 EndGame FunctionStart live "EndGame(result: Text)" ""
+#ob node 2 s1 keep SetSceneVar live "{slot:game.result}" ""
+#ob node 3 s1 stop PauseGame live "" "Paused=true"
+#ob wire s1 w keep 0 EndGame 0 live
+#ob wire s1 x EndGame 0 keep live
+#ob wire s1 x keep 0 stop live
+#ob frame s1 0 40 40 858 210 "End the game: remember how it ended, then pause" 3e63
+#ob section s2 test/end.on.key 1 "key=g;result=won" parts -
+#ob node 4 s2 press OnKey live "g" ""
+#ob node 5 s2 call CallFunction live "{slot:game.end}" "0=won"
+#ob wire s2 x press 0 call live
+#ob frame s2 1 40 330 568 210 "End on g: won" ceca
+#ob var game.result scene game_result s1 "\"\""

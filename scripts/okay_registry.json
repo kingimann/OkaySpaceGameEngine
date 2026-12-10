@@ -6857,7 +6857,7 @@
   },
   {
    "name": "vs.build",
-   "summary": "OkayBuilder: make a visual script from a setup (rules and answers, the text form `okaybuilder 1 setup` / `use <label> <rule id>` / `set <label> <question> <value>`). Each rule becomes one framed part below what is there, with records that let it be changed later; a setup with a problem, or a result that fails OkayBuilder's checks, changes nothing and says why. One undo step. With an object: `object has` questions read its parts, and the result lists the parts it still needs.",
+   "summary": "OkayBuilder: make a visual script from a setup (rules and answers, the text form `okaybuilder 1 setup` / `use <label> <rule id>` / `set <label> <question> <value>`). Each rule becomes one framed part below what is there, with records that let it be changed later (vs.build_section); a part the graph already has is used, not made twice. A setup with a problem, or a result that fails OkayBuilder's checks, changes nothing and says why. With an object: `object has` questions read its parts, and the parts it lacks are added to it in the same undo step as the graph. One undo step.",
    "flags": [
     "mutates",
     "undoable",
@@ -6880,7 +6880,7 @@
      "name": "object",
      "type": "string",
      "required": false,
-     "description": "The object that runs the graph (its parts are read, never changed)."
+     "description": "The object that runs the graph: its parts are read, and the ones the setup needs are added."
     }
    ],
    "inputSchema": {
@@ -6896,7 +6896,7 @@
      },
      "object": {
       "type": "string",
-      "description": "The object that runs the graph (its parts are read, never changed)."
+      "description": "The object that runs the graph: its parts are read, and the ones the setup needs are added."
      }
     },
     "required": [
@@ -6905,7 +6905,116 @@
     ],
     "additionalProperties": false
    },
-   "result": "{sections: [{id, label, rule, blocks: [ids], frame}], parts: [names], needs: [names], problems: [{code, message, section}], graph, issues, errors}",
+   "result": "{sections: [{id, label, rule, blocks: [ids], frame}], parts: [names], needs: [names it lacked], added: [names], problems: [{code, message, section}], graph, issues, errors}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "unavailable",
+    "refused",
+    "not_found"
+   ]
+  },
+  {
+   "name": "vs.build_section",
+   "summary": "OkayBuilder: change one part a setup made (vs.build), keeping what the person changed by hand: `change` rebuilds it with new answers (the rest keep theirs) or a newer rule; `rebuild` with the same answers; `preview` says what either would do and changes nothing; `remove` takes the part out (blocks the person edited or wired stay, as theirs); `mine` makes the whole part the person's; `release` makes some blocks the person's; `list` says what each part is and what was changed by hand. A both-changed value keeps the person's unless `choices` says new. With an object, parts the change needs are added in the same undo step. One undo step.",
+   "flags": [
+    "mutates",
+    "undoable",
+    "needs_editor"
+   ],
+   "params": [
+    {
+     "name": "graph",
+     "type": "string",
+     "required": true,
+     "description": "The .okayvs file (absolute, or inside the project or its Assets folder)."
+    },
+    {
+     "name": "action",
+     "type": "string",
+     "required": true,
+     "description": "list, preview, change, rebuild, remove, mine or release."
+    },
+    {
+     "name": "section",
+     "type": "string",
+     "required": false,
+     "description": "The part: s1, s2 ... (list gives them)."
+    },
+    {
+     "name": "answers",
+     "type": "object",
+     "required": false,
+     "description": "change / preview: the answers that change, {question: value}."
+    },
+    {
+     "name": "choices",
+     "type": "object",
+     "required": false,
+     "description": "Both-changed units {key: \"mine\"|\"new\"}, new blocks with nothing to run them {\"source:<local>\": \"skip\"|\"restore\"} (keys from preview)."
+    },
+    {
+     "name": "bring_back",
+     "type": "array",
+     "required": false,
+     "description": "change / rebuild: deleted blocks (their local names) to make again."
+    },
+    {
+     "name": "blocks",
+     "type": "array",
+     "required": false,
+     "description": "release: the block ids."
+    },
+    {
+     "name": "object",
+     "type": "string",
+     "required": false,
+     "description": "The object that runs the graph: its parts are read, and the ones the part now needs are added."
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "graph": {
+      "type": "string",
+      "description": "The .okayvs file (absolute, or inside the project or its Assets folder)."
+     },
+     "action": {
+      "type": "string",
+      "description": "list, preview, change, rebuild, remove, mine or release."
+     },
+     "section": {
+      "type": "string",
+      "description": "The part: s1, s2 ... (list gives them)."
+     },
+     "answers": {
+      "type": "object",
+      "description": "change / preview: the answers that change, {question: value}."
+     },
+     "choices": {
+      "type": "object",
+      "description": "Both-changed units {key: \"mine\"|\"new\"}, new blocks with nothing to run them {\"source:<local>\": \"skip\"|\"restore\"} (keys from preview)."
+     },
+     "bring_back": {
+      "type": "array",
+      "description": "change / rebuild: deleted blocks (their local names) to make again."
+     },
+     "blocks": {
+      "type": "array",
+      "description": "release: the block ids."
+     },
+     "object": {
+      "type": "string",
+      "description": "The object that runs the graph: its parts are read, and the ones the part now needs are added."
+     }
+    },
+    "required": [
+     "graph",
+     "action"
+    ],
+    "additionalProperties": false
+   },
+   "result": "{sections, rows: [{kind, key, section, local, block, words}], made, removed, released, edited, parts, added, problems, graph, issues, errors}",
    "errors": [
     "invalid_params",
     "internal",

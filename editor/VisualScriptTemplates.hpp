@@ -20,6 +20,7 @@
 #include "okay/Physics/Collider3D.hpp"
 #include "okay/Physics/Rigidbody3D.hpp"
 #include "okay/Scene/GameObject.hpp"
+#include "okay/VisualScript/Builder/OkayBuilder.hpp"   // the part table
 #include <string>
 #include <vector>
 
@@ -778,37 +779,11 @@ inline const VsTemplate* VsTemplateNamed(const char* name) {
     return nullptr;
 }
 
-// Adds the components a template names. A trigger is a box collider that does not block.
+// Adds the components a template names ("Trigger,Audio", "Rigidbody"): OkayBuilder's one typed part table
+// (okay/VisualScript/Builder/OkayBuilder.hpp, docs/design/okaybuilder.md 7.4) says what each word is and how it is added.
 inline void VsAddTemplateComponents(GameObject* go, const char* add) {
     if (!go || !add || !add[0]) return;
-    const std::string s = add;
-    auto has = [&](const char* w) { return s.find(w) != std::string::npos; };
-    if (has("Rigidbody") && !go->GetComponent<Rigidbody3D>()) go->AddComponent<Rigidbody3D>();
-    if (has("Trigger") && !go->GetComponent<BoxCollider3D>()) {
-        auto* box = go->AddComponent<BoxCollider3D>();
-        box->isTrigger = true;
-    }
-    if (has("Text") && !go->GetComponent<TextRenderer>()) go->AddComponent<TextRenderer>();
-    if (has("Solid") && !go->GetComponent<BoxCollider3D>()) go->AddComponent<BoxCollider3D>();
-    if (has("Bar")) {
-        if (!go->GetComponent<UIProgressBar>()) go->AddComponent<UIProgressBar>();
-        if (!go->GetComponent<UIBarBind>()) {
-            auto* bar = go->AddComponent<UIBarBind>();
-            bar->var = "health";
-            bar->min = 0.0f;
-            bar->max = 100.0f;
-        }
-    }
-    if (has("Health") && !go->GetComponent<HealthStat>()) {
-        auto* hp = go->AddComponent<HealthStat>();
-        hp->playDeathAnim = false;
-        hp->keepBodyOnDeath = true;   // stays in the scene when it dies, so the game-over graph can run
-    }
-    if (has("Audio") && !go->GetComponent<AudioSource>()) {
-        auto* au = go->AddComponent<AudioSource>();
-        au->clip = AudioClip::Sine(523.0f, 0.18f);
-    }
-    if (has("Particles") && !go->GetComponent<ParticleSystem>()) go->AddComponent<ParticleSystem>();
+    for (const std::string& part : okay::vs::builder::PartsInText(add)) okay::vs::builder::AddPart(*go, part);
 }
 
 } // namespace okay::editor::vsed

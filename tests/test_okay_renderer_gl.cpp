@@ -770,10 +770,16 @@ void CourtyardShowcase(OkayRenderer& r, const char* shots, const float clear[4])
 // ---- Round 13 (docs/rendering/okay_renderer.md "Round 13"). Each part sets the settings it needs and puts them back;
 // with OKAY_TEST_ROUND13_ONLY set main runs only these, right after starting the renderer. ----
 
+// The pixel (column, row from the top) world point `p` falls on.
+void PixelAt(const Mat4& vp, const Vec3& p, int W, int H, int& cx, int& cy) {
+    const Vec4 c = vp * Vec4{p, 1.0f};
+    cx = (int)((c.x / c.w * 0.5f + 0.5f) * (float)W); cy = (int)((0.5f - c.y / c.w * 0.5f) * (float)H);
+}
+
 // Mean of channel `ch` (3: the luma) over the (2 half + 1)^2 pixels around world point `p` (rows top-down, as Bytes gives them).
 double MeanAt(const std::vector<std::uint8_t>& px, int W, int H, const Mat4& vp, const Vec3& p, int ch, int half) {
-    const Vec4 c = vp * Vec4{p, 1.0f};
-    const int cx = (int)((c.x / c.w * 0.5f + 0.5f) * (float)W), cy = (int)((0.5f - c.y / c.w * 0.5f) * (float)H);
+    int cx = 0, cy = 0;
+    PixelAt(vp, p, W, H, cx, cy);
     double sum = 0.0;
     int n = 0;
     for (int y = cy - half; y <= cy + half; ++y)
@@ -786,8 +792,17 @@ double MeanAt(const std::vector<std::uint8_t>& px, int W, int H, const Mat4& vp,
     return n ? sum / n : 0.0;
 }
 
+// The settings a round 11 or later step changes, put back when the step ends.
+struct R11Keep {
+    SceneRenderer* fs; SceneRenderer::ScreenSettings p; bool rt, gi, sh;
+    explicit R11Keep(SceneRenderer* f)
+        : fs(f), p(f->Screen()), rt(SceneRenderer::RayTracing()), gi(SceneRenderer::RayTracedGI()), sh(ShadowsEnabled()) {}
+    ~R11Keep() { SceneRenderer::RayTracing() = rt; SceneRenderer::RayTracedGI() = gi; ShadowsEnabled() = sh; fs->Screen() = p; }
+    R11Keep(const R11Keep&) = delete; R11Keep& operator=(const R11Keep&) = delete;
+};
+
 // One sample a pixel and nothing that moves from frame to frame or draws over the scene (rounds 10 to 13 start from it).
-void PlainFrame(SceneRenderer* fs) {
+void MeasuringFrame(SceneRenderer* fs) {
     fs->Screen().antiAliasing = AntiAliasing::Off; fs->Screen().ssr.on = false; fs->Screen().fog.on = false;
     fs->Screen().sky.atmosphere = false; fs->Screen().sky.clouds = false; fs->Screen().camera.lensFlare = false;
     fs->Screen().contactShadows = false;
@@ -795,23 +810,21 @@ void PlainFrame(SceneRenderer* fs) {
 
 // The standard deviation of the luma over a w x h window centred on world point `p`.
 double LumaSpread(const std::vector<std::uint8_t>& px, int W, int H, const Mat4& vp, const Vec3& p, int half) {
-    const Vec4 c = vp * Vec4{p, 1.0f};
-    const int cx = (int)((c.x / c.w * 0.5f + 0.5f) * (float)W), cy = (int)((0.5f - c.y / c.w * 0.5f) * (float)H);
+    int cx = 0, cy = 0;
+    PixelAt(vp, p, W, H, cx, cy);
     double s = 0.0, s2 = 0.0;
     int n = 0;
-    for (int y = cy - half; y <= cy + half; ++y)
-        for (int x = cx - half; x <= cx + half; ++x) {
-            if (x < 0 || y < 0 || x >= W || y >= H) continue;
-            const std::size_t i = ((std::size_t)y * (std::size_t)W + (std::size_t)x) * 4;
-            const double l = 0.2126 * px[i] + 0.7152 * px[i + 1] + 0.0722 * px[i + 2];
+    for (int y = std::max(cy - half, 0); y <= std::min(cy + half, H - 1); ++y)
+        for (int x = std::max(cx - half, 0); x <= std::min(cx + half, W - 1); ++x) {
+            const std::uint8_t* q = &px[((std::size_t)y * (std::size_t)W + (std::size_t)x) * 4];
+            const double l = 0.2126 * q[0] + 0.7152 * q[1] + 0.0722 * q[2];
             s += l; s2 += l * l; ++n;
         }
-    if (n == 0) return 0.0;
-    const double m = s / n;
-    return std::sqrt(std::max(0.0, s2 / n - m * m));
+    const double m = n ? s / n : 0.0;
+    return n ? std::sqrt(std::max(0.0, s2 / n - m * m)) : 0.0;
 }
 
-void SaveShot(const char* shots, const char* name, const std::vector<std::uint8_t>& px, int W, int H) {
+void SaveRound13Shot(const char* shots, const char* name, const std::vector<std::uint8_t>& px, int W, int H) {
     if (!shots) return;
     rhitest::SaveUpright(std::string(shots) + "/" + name, rhitest::FlipRows(px.data(), W, H), W, H);
 }
@@ -839,10 +852,9 @@ void Round13Terrain(OkayRenderer& r, const char* shots) {
     SceneRenderer* fs = r.Scene3D();
     if (!fs) return;
     TEST_STEP("round 13: painted terrain layers blended per pixel: sharp up close, the same colours as the bake, height blending");
-    const SceneRenderer::ScreenSettings keep = fs->Screen();
-    const bool keepSh = ShadowsEnabled();
+    R11Keep keep(fs);
     fs->FollowSettingsNow();
-    PlainFrame(fs);
+    MeasuringFrame(fs);
     ShadowsEnabled() = false;
     // A 16 x 16 checker picture (8 x 8 texel blocks: crisp at any filter) and a picture whose left half has alpha 1, its
     // right half alpha 0 (its colour red throughout: the alpha is its height).
@@ -984,7 +996,7 @@ void Round13Terrain(OkayRenderer& r, const char* shots) {
             const float sky[4] = {0.45f, 0.6f, 0.8f, 1.0f};
             std::vector<std::uint8_t> px;
             for (int k = 0; k < 2; ++k) px = rhitest::Bytes(r.RenderScene(s, vp, eye, PW, PH, sky), PW, PH);
-            SaveShot(shots, name, px, PW, PH);
+            SaveRound13Shot(shots, name, px, PW, PH);
         };
         ShadowsEnabled() = true;
         hill(false, "okr_r13_terrain_before.png");
@@ -992,8 +1004,6 @@ void Round13Terrain(OkayRenderer& r, const char* shots) {
     }
     textures::Unregister("@r13checker");
     textures::Unregister("@r13halfalpha");
-    ShadowsEnabled() = keepSh;
-    fs->Screen() = keep;
 }
 
 
@@ -1019,10 +1029,9 @@ void Round13Subsurface(OkayRenderer& r, const char* shots) {
     SceneRenderer* fs = r.Scene3D();
     if (!fs) return;
     TEST_STEP("round 13: light spread under the surface: a skin panel's light edge widens by its Light Spread per colour (red most), energy kept");
-    const SceneRenderer::ScreenSettings keep = fs->Screen();
-    const bool keepSh = ShadowsEnabled();
+    R11Keep keep(fs);
     fs->FollowSettingsNow();
-    PlainFrame(fs);
+    MeasuringFrame(fs);
     ShadowsEnabled() = false;
     Image half(256, 4);   // white on the left half, black on the right (4.7 mm a texel on the panel)
     for (int y = 0; y < 4; ++y)
@@ -1142,15 +1151,13 @@ void Round13Subsurface(OkayRenderer& r, const char* shots) {
             const float bg[4] = {0.05f, 0.05f, 0.06f, 1};
             std::vector<std::uint8_t> px;
             for (int k = 0; k < 2; ++k) px = rhitest::Bytes(r.RenderScene(s, pvp, pe, PW, PH, bg), PW, PH);
-            SaveShot(shots, name, px, PW, PH);
+            SaveRound13Shot(shots, name, px, PW, PH);
             std::printf("  (picture %s: %.1f ms a frame at 640 x 400)\n", name, FrameMs(r, s, pvp, pe, PW, PH, 6));
         };
         picture(false, "okr_r13_skin_before.png");
         picture(true, "okr_r13_skin_after.png");
     }
     textures::Unregister("@r13half");
-    ShadowsEnabled() = keepSh;
-    fs->Screen() = keep;
 }
 
 void Round13(OkayRenderer& r, const char* shots) {
@@ -8365,7 +8372,7 @@ int main() {
     auto r10Mean = MeanAt;
     // One sample a pixel and nothing that moves from frame to frame or draws over the scene: the settings the measuring
     // steps of rounds 10 and 11 start from.
-    auto plainFrame = PlainFrame;
+    auto plainFrame = MeasuringFrame;
     // One still puff (or `count` of them on one spot) that lives through the test.
     auto r10Puff = [](Scene& s, const Vec3& at, float size, int count) {
         GameObject* go = s.CreateGameObject("Puff");
@@ -8820,19 +8827,9 @@ int main() {
     const int TPW = 200, TPH = 120;
     const Vec3 r11Eye{0, 1.3f, 5.0f};
     const Mat4 r11Vp = Mat4::Perspective(50.0f, (float)TPW / TPH, 0.1f, 100.0f) * Mat4::LookAt(r11Eye, Vec3{0, 0.3f, 0}, Vec3{0, 1, 0});
-    auto r11Pane = [&](int lamp, const std::function<void(MeshRenderer&)>* pane, SceneRenderer::Stats* stOut) {
-        Scene s{"see-through shadow"};
-        s.renderSettings.skybox = false;
-        s.renderSettings.tonemap = false;
-        AddLightFloor(s, 12.0f);
-        if (pane) {
-            GameObject* g = s.CreateGameObject("Pane");
-            auto* m = g->AddComponent<MeshRenderer>();
-            m->mesh = Mesh::Cube(1.0f);
-            g->transform->localPosition = Vec3{0, 1.5f, 0};
-            g->transform->localScale = Vec3{2.0f, 0.05f, 2.0f};
-            (*pane)(*m);
-        }
+    // The lights of round 11's scene: the sun straight down (`lamp` 0), or a spot (1) or point light (2) 4 m up with the
+    // sun kept only as a dim ambient.
+    auto r11Lights = [](Scene& s, int lamp) {
         GameObject* sun = s.CreateGameObject("Sun");
         Light* sl = sun->AddComponent<Light>();
         sl->intensity = lamp == 0 ? 0.55f : 0.0005f; sl->ambient = 0.15f; sl->castShadows = lamp == 0;
@@ -8846,11 +8843,30 @@ int main() {
             lg->transform->localPosition = Vec3{0, 4.0f, 0};
             lg->transform->LookAt(Vec3{0, 0, 0.001f});
         }
-        s.Start(); s.Update(0.0f); ApplySceneLight(s);
+    };
+    // Draws round 11's view of `s` on black; `stOut` (if set) gets the frame's stats.
+    auto r11Shot = [&](Scene& s, SceneRenderer::Stats* stOut) {
         const float black[4] = {0, 0, 0, 1};
         std::vector<std::uint8_t> px = rhitest::Bytes(r->RenderScene(s, r11Vp, r11Eye, TPW, TPH, black), TPW, TPH);
         if (stOut && r->Scene3D()) *stOut = r->Scene3D()->LastStats();
         return px;
+    };
+    auto r11Pane = [&](int lamp, const std::function<void(MeshRenderer&)>* pane, SceneRenderer::Stats* stOut) {
+        Scene s{"see-through shadow"};
+        s.renderSettings.skybox = false;
+        s.renderSettings.tonemap = false;
+        AddLightFloor(s, 12.0f);
+        if (pane) {
+            GameObject* g = s.CreateGameObject("Pane");
+            auto* m = g->AddComponent<MeshRenderer>();
+            m->mesh = Mesh::Cube(1.0f);
+            g->transform->localPosition = Vec3{0, 1.5f, 0};
+            g->transform->localScale = Vec3{2.0f, 0.05f, 2.0f};
+            (*pane)(*m);
+        }
+        r11Lights(s, lamp);
+        s.Start(); s.Update(0.0f); ApplySceneLight(s);
+        return r11Shot(s, stOut);
     };
     const Vec3 r11Under{0, 0, 0.3f};   // the floor under the pane's middle
     // Of the light at the floor under the pane, the share (per channel) the pane lets through: 0 the solid pane's shadow,
@@ -8871,8 +8887,7 @@ int main() {
 
     TEST_STEP("round 11: shadows from see-through things: a half see-through pane casts half a shadow, coloured glass a coloured one (sun, spot, point)");
     if (SceneRenderer* fs = r->Scene3D()) {
-        const SceneRenderer::ScreenSettings keepP = fs->Screen();
-        const bool keepRt = SceneRenderer::RayTracing(), keepGi = SceneRenderer::RayTracedGI(), keepSh = ShadowsEnabled();
+        R11Keep keep(fs);   // (puts the settings back at the end of the step)
         r11Plain(fs);
         SceneRenderer::RayTracing() = false; SceneRenderer::RayTracedGI() = false; ShadowsEnabled() = true;
         // What one crossing lets through (test_okay_renderer checks ShadowTransmittance by hand): half white 0.5; half red
@@ -8943,14 +8958,11 @@ int main() {
             std::printf("  an opaque box above the pane: its top %.1f with the pane, %.1f without\n", with, without);
             CHECK(std::fabs(with - without) < 2.0 && without > 100.0);
         }
-        SceneRenderer::RayTracing() = keepRt; SceneRenderer::RayTracedGI() = keepGi; ShadowsEnabled() = keepSh;
-        fs->Screen() = keepP;
     }
 
     TEST_STEP("round 11: shadows from see-through things in a ray-traced frame: the rays pass the glass, the tint map colours the sun");
     if (SceneRenderer* fs = r->Scene3D()) {
-        const SceneRenderer::ScreenSettings keepP = fs->Screen();
-        const bool keepRt = SceneRenderer::RayTracing(), keepGi = SceneRenderer::RayTracedGI(), keepSh = ShadowsEnabled();
+        R11Keep keep(fs);   // (puts the settings back at the end of the step)
         r11Plain(fs);
         SceneRenderer::RayTracing() = true; SceneRenderer::RayTracedGI() = false; ShadowsEnabled() = true;
         if (fs->RayTracingReady()) {
@@ -8979,14 +8991,11 @@ int main() {
         } else {
             std::printf("  (no ray tracing on this device: skipped)\n");
         }
-        SceneRenderer::RayTracing() = keepRt; SceneRenderer::RayTracedGI() = keepGi; ShadowsEnabled() = keepSh;
-        fs->Screen() = keepP;
     }
 
     TEST_STEP("round 11: depth in a flat surface (parallax occlusion mapping): the shift by the view angle, a cliff hides the floor behind it, its shadow, the cut at the edge");
     if (SceneRenderer* fs = r->Scene3D()) {
-        const SceneRenderer::ScreenSettings keepP = fs->Screen();
-        const bool keepRt = SceneRenderer::RayTracing(), keepGi = SceneRenderer::RayTracedGI(), keepSh = ShadowsEnabled();
+        R11Keep keep(fs);   // (puts the settings back at the end of the step)
         r11Plain(fs);
         SceneRenderer::RayTracing() = false; SceneRenderer::RayTracedGI() = false; ShadowsEnabled() = false;
         // Pictures (64 x 64). Heights: `mid` grey 128 everywhere (a flat floor at 0.502 of the depth); `step`: the left half
@@ -9160,8 +9169,6 @@ int main() {
         std::printf("  Cut Off At Edges: %d pixels of the panel drawn, %d with the cut (%.3f; the far 0.2 m of 4 m: about 0.95)\n",
                     drawnAll, drawnCut, (double)drawnCut / std::max(drawnAll, 1));
         CHECK(drawnCut < drawnAll * 0.975 && drawnCut > drawnAll * 0.91);
-        SceneRenderer::RayTracing() = keepRt; SceneRenderer::RayTracedGI() = keepGi; ShadowsEnabled() = keepSh;
-        fs->Screen() = keepP;
     }
 
     // ---- round 12: cut-out materials (MeshRenderer::alphaCutoff) and shadows from particles ----
@@ -9203,8 +9210,7 @@ int main() {
 
     TEST_STEP("round 12: cut-out materials: a sheet whose picture is cut away on one half casts a shadow from the other half only (sun, spot, point)");
     if (SceneRenderer* fs = r->Scene3D()) {
-        const SceneRenderer::ScreenSettings keepP = fs->Screen();
-        const bool keepRt = SceneRenderer::RayTracing(), keepGi = SceneRenderer::RayTracedGI(), keepSh = ShadowsEnabled();
+        R11Keep keep(fs);   // (puts the settings back at the end of the step)
         r11Plain(fs);
         SceneRenderer::RayTracing() = false; SceneRenderer::RayTracedGI() = false; ShadowsEnabled() = true;
         static const char* const kLamp12[3] = {"the sun", "a spot light", "a point light"};
@@ -9279,14 +9285,11 @@ int main() {
             CHECK(st.cutoutPassDraws >= 2);
             r11Plain(fs);
         }
-        SceneRenderer::RayTracing() = keepRt; SceneRenderer::RayTracedGI() = keepGi; ShadowsEnabled() = keepSh;
-        fs->Screen() = keepP;
     }
 
     TEST_STEP("round 12: cut-out materials in a ray-traced frame: the rays pass the sheet, the tint map holds its holes");
     if (SceneRenderer* fs = r->Scene3D()) {
-        const SceneRenderer::ScreenSettings keepP = fs->Screen();
-        const bool keepRt = SceneRenderer::RayTracing(), keepGi = SceneRenderer::RayTracedGI(), keepSh = ShadowsEnabled();
+        R11Keep keep(fs);   // (puts the settings back at the end of the step)
         r11Plain(fs);
         SceneRenderer::RayTracing() = true; SceneRenderer::RayTracedGI() = false; ShadowsEnabled() = true;
         if (fs->RayTracingReady()) {
@@ -9305,8 +9308,6 @@ int main() {
         } else {
             std::printf("  (no ray tracing on this device: skipped)\n");
         }
-        SceneRenderer::RayTracing() = keepRt; SceneRenderer::RayTracedGI() = keepGi; ShadowsEnabled() = keepSh;
-        fs->Screen() = keepP;
     }
 
     // A still puff 2.2 m over the floor of round 11's scene (white, alpha `a`, `count` of them on one spot).
@@ -9321,34 +9322,18 @@ int main() {
             ps->startColor = Color(1.0f, 1.0f, 1.0f, a);
             ps->lighting = 0.0f; ps->softness = 0.0f; ps->castShadows = casts;
         }
-        GameObject* sun = s.CreateGameObject("Sun");
-        Light* sl = sun->AddComponent<Light>();
-        sl->intensity = lamp == 0 ? 0.55f : 0.0005f; sl->ambient = 0.15f; sl->castShadows = lamp == 0;
-        sun->transform->localRotation = Quat::Euler(90.0f, 0, 0);
-        if (sun->transform->Forward().y > 0.0f) sun->transform->localRotation = Quat::Euler(-90.0f, 0, 0);
-        if (lamp != 0) {
-            GameObject* lg = s.CreateGameObject("Lamp");
-            Light* l = lg->AddComponent<Light>();
-            l->type = lamp == 1 ? Light::Type::Spot : Light::Type::Point;
-            l->spotAngle = 80.0f; l->range = 12.0f; l->intensity = lamp == 1 ? 1.5f : 1.2f;
-            lg->transform->localPosition = Vec3{0, 4.0f, 0};
-            lg->transform->LookAt(Vec3{0, 0, 0.001f});
-        }
+        r11Lights(s, lamp);
         // (a box far off to the side so the frame always has an opaque caster in the light's views)
         GameObject* b = s.CreateGameObject("Post");
         b->AddComponent<MeshRenderer>()->mesh = Mesh::Cube(0.2f);
         b->transform->localPosition = Vec3{4.5f, 0.1f, -4.5f};
         s.Start(); s.Update(0.01f); ApplySceneLight(s);
-        const float black[4] = {0, 0, 0, 1};
-        std::vector<std::uint8_t> px = rhitest::Bytes(r->RenderScene(s, r11Vp, r11Eye, TPW, TPH, black), TPW, TPH);
-        if (stOut && r->Scene3D()) *stOut = r->Scene3D()->LastStats();
-        return px;
+        return r11Shot(s, stOut);
     };
 
     TEST_STEP("round 12: particles cast shadows: a puff of alpha a lets 1 - a of the light through (sun, spot, point); the switch turns it off");
     if (SceneRenderer* fs = r->Scene3D()) {
-        const SceneRenderer::ScreenSettings keepP = fs->Screen();
-        const bool keepRt = SceneRenderer::RayTracing(), keepGi = SceneRenderer::RayTracedGI(), keepSh = ShadowsEnabled();
+        R11Keep keep(fs);   // (puts the settings back at the end of the step)
         r11Plain(fs);
         fs->Screen().particleShadows = true;
         SceneRenderer::RayTracing() = false; SceneRenderer::RayTracedGI() = false; ShadowsEnabled() = true;
@@ -9378,14 +9363,11 @@ int main() {
             CHECK(std::fabs(half - 0.5) < 0.08 && std::fabs(two - 0.25) < 0.08 && std::fabs(thick - 0.1) < 0.08);
             CHECK(notCasting > 0.95 && off > 0.95);
         }
-        SceneRenderer::RayTracing() = keepRt; SceneRenderer::RayTracedGI() = keepGi; ShadowsEnabled() = keepSh;
-        fs->Screen() = keepP;
     }
 
     TEST_STEP("round 12: particles in the motion picture: TAA follows a moving puff instead of the wall behind it");
     if (SceneRenderer* fs = r->Scene3D()) {
-        const SceneRenderer::ScreenSettings keepP = fs->Screen();
-        const bool keepRt = SceneRenderer::RayTracing(), keepGi = SceneRenderer::RayTracedGI(), keepSh = ShadowsEnabled();
+        R11Keep keep(fs);   // (puts the settings back at the end of the step)
         r11Plain(fs);
         SceneRenderer::RayTracing() = false; SceneRenderer::RayTracedGI() = false; ShadowsEnabled() = false;
         r->SetDrawParticles(true);
@@ -9447,14 +9429,11 @@ int main() {
                     " particle batches in the motion picture %u\n", on, off, stOn.particleMotionBatches);
         CHECK(stOn.particleMotionBatches >= 1);
         CHECK(on < off * 0.75);
-        SceneRenderer::RayTracing() = keepRt; SceneRenderer::RayTracedGI() = keepGi; ShadowsEnabled() = keepSh;
-        fs->Screen() = keepP;
     }
 
     TEST_STEP("round 12: large pictures for people to look at (only with OKAY_TEST_SHOTS): a fence and leaves with cut-out shadows, smoke casting a shadow");
     if (SceneRenderer* fs = r->Scene3D(); fs && shots) {
-        const SceneRenderer::ScreenSettings keepP = fs->Screen();
-        const bool keepRt = SceneRenderer::RayTracing(), keepGi = SceneRenderer::RayTracedGI(), keepSh = ShadowsEnabled();
+        R11Keep keep(fs);   // (puts the settings back at the end of the step)
         r11Plain(fs);
         fs->Screen().softShadows = true;
         SceneRenderer::RayTracing() = false; SceneRenderer::RayTracedGI() = false; ShadowsEnabled() = true;
@@ -9532,16 +9511,13 @@ int main() {
         };
         smokeShot(false, "okr_r12_smoke_shadow_before.png");
         smokeShot(true, "okr_r12_smoke_shadow_after.png");
-        SceneRenderer::RayTracing() = keepRt; SceneRenderer::RayTracedGI() = keepGi; ShadowsEnabled() = keepSh;
-        fs->Screen() = keepP;
     } else {
         std::printf("  (OKAY_TEST_SHOTS not set: not drawn)\n");
     }
 
     TEST_STEP("round 11: large pictures for people to look at (only with OKAY_TEST_SHOTS)");
     if (SceneRenderer* fs = shots ? r->Scene3D() : nullptr) {
-        const SceneRenderer::ScreenSettings keepP = fs->Screen();
-        const bool keepRt = SceneRenderer::RayTracing(), keepGi = SceneRenderer::RayTracedGI(), keepSh = ShadowsEnabled();
+        R11Keep keep(fs);   // (puts the settings back at the end of the step)
         r11Plain(fs);
         fs->Screen().softShadows = true;
         SceneRenderer::RayTracing() = false; SceneRenderer::RayTracedGI() = false; ShadowsEnabled() = true;
@@ -9617,8 +9593,6 @@ int main() {
             fs->Screen().relief = true;
             save("okr_r11_cobbles_after.png", rhitest::Bytes(r->RenderScene(s, vp, eye, BW, BH, sky), BW, BH));
         }
-        SceneRenderer::RayTracing() = keepRt; SceneRenderer::RayTracedGI() = keepGi; ShadowsEnabled() = keepSh;
-        fs->Screen() = keepP;
     }
 
     Round13(*r, shots);

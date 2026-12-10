@@ -304,20 +304,17 @@ int main() {
                 CHECK(DisplaySettings::Preset(q).features[(int)RS::SeeThroughShadows] == 1 && DisplaySettings::Preset(q).features[(int)RS::Relief] == 1);
             CHECK(DisplaySettings::EnvOverride(RS::SeeThroughShadows, "0") == 0 && DisplaySettings::EnvOverride(RS::Relief, "off") == 0);
         }
-        {   // round 13: the per-pixel terrain layers, on at every level
-            const RendererSwitchInfo& tl = DisplaySettings::SwitchInfo(RS::TerrainLayers);
-            CHECK((int)RS::TerrainLayers == 41 && std::string(tl.key) == "terrain_layers" && tl.env &&
-                  std::string(tl.env) == "OKAY_TERRAIN_LAYERS" && tl.values == 2 && std::string(tl.label) == "Sharp painted ground");
-            for (int q = 0; q < DisplaySettings::kQualityLevels; ++q) CHECK(DisplaySettings::Preset(q).features[(int)RS::TerrainLayers] == 1);
-            CHECK(DisplaySettings::EnvOverride(RS::TerrainLayers, "0") == 0);
-        }
-        {   // round 13: the subsurface blur, from Medium
-            const RendererSwitchInfo& sb = DisplaySettings::SwitchInfo(RS::SubsurfaceBlur);
-            CHECK((int)RS::SubsurfaceBlur == 42 && std::string(sb.key) == "subsurface_blur" && sb.env &&
-                  std::string(sb.env) == "OKAY_SUBSURFACE_BLUR" && sb.values == 2 && std::string(sb.label) == "Soft light in skin");
-            for (int q = 0; q < DisplaySettings::kQualityLevels; ++q)
-                CHECK(DisplaySettings::Preset(q).features[(int)RS::SubsurfaceBlur] == (q >= 1 ? 1 : 0));
-            CHECK(DisplaySettings::EnvOverride(RS::SubsurfaceBlur, "0") == 0);
+        {   // round 13's switches: place, key, variable, label, and the first quality level that has it
+            auto round13 = [](RS sw, int place, const char* key, const char* env, const char* label, int fromLevel) {
+                const RendererSwitchInfo& info = DisplaySettings::SwitchInfo(sw);
+                CHECK((int)sw == place && std::string(info.key) == key && info.env && std::string(info.env) == env &&
+                      info.values == 2 && std::string(info.label) == label);
+                for (int q = 0; q < DisplaySettings::kQualityLevels; ++q)
+                    CHECK(DisplaySettings::Preset(q).features[(int)sw] == (q >= fromLevel ? 1 : 0));
+                CHECK(DisplaySettings::EnvOverride(sw, "0") == 0);
+            };
+            round13(RS::TerrainLayers, 41, "terrain_layers", "OKAY_TERRAIN_LAYERS", "Sharp painted ground", 0);
+            round13(RS::SubsurfaceBlur, 42, "subsurface_blur", "OKAY_SUBSURFACE_BLUR", "Soft light in skin", 1);
         }
         {
             const RS water[] = {RS::OceanWaves, RS::WaterRefraction, RS::WaterReflections, RS::WaterFoam, RS::Caustics, RS::Underwater};

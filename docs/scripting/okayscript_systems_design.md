@@ -10794,3 +10794,96 @@ arguments of a copying generic, default arguments, compile-time choice, call-gra
 System V AMD64 and AAPCS64 stack rules for an entry point, the Intel SDM's encodings of `syscall`, `sysenter` and
 `int 0x80`, and the Arm ARM's exception-generating instructions (`svc`, `hvc`, `smc`) for the test's check. No other
 compiler's code was read or followed. **Possible IP conflicts:** none found.
+
+## 124. HTTP/1.1 in the standard library (okay.http) (2026-12-10)
+
+The brief asked for the next standard-library step after design notes 122 and 123, preferring a plain HTTP/1.1 client
+and server on the existing networking. `okay.http` is that: a client (`Get`, `Post`, `Send`), a server (`Serve`,
+`ServeConnection`), and `Connection` for both sides by hand; `time.DateTime.HttpDate` writes the date it needs. The
+wiki's Standard Library Reference has the whole API.
+
+### 124.1 Existing code (rules 19c, 19d)
+
+- **okay.net** (#1584): TCP streams and listeners, timeouts, `ConnectHost` (lookup, then each address in turn). The
+  module is built only on it: no new socket code, no new system calls.
+- **okay.time** (section 120): the calendar. IMF-fixdate is one more way of writing a `DateTime`, so it went there as
+  `HttpDate`, beside `Iso`, rather than into okay.http.
+- **engine.platform.http** (`okayscript/engine/platform/http.okay`, design note 109): the comparative port of the
+  engine's C++ HTTP client (`okay::ownhttp`). It is not a library module: the library cannot import engine modules,
+  it keeps the C++'s integer error codes, reads from a list of chunks so it sees the C++'s bytes cut in the same
+  places, and exists to be compared with the C++ until the engine moves over. Its job and okay.http's differ (a client
+  that must match a C++ one bit for bit, against a client and server for programs with typed errors), so neither was
+  folded into the other now; when porting starts again (rule 19i), the engine's HTTP should be put on okay.http's
+  message reader and keep only what the engine adds (the cookie jar, gzip through Inflate, Range, the redirect loop).
+  Until then the two share no code, and that overlap is named here so it is not forgotten.
+- No other HTTP code exists in `okayscript/` (`python3 scripts/find_existing.py http socket net okayscript`, and a
+  search of `okayscript/okay/`).
+
+### 124.2 What it does
+
+- **Reading** (RFC 9112 2 to 7): one `Connection` keeps the bytes read and not used yet, so pipelined requests and a
+  response that came with the next one are kept. Lines end with CRLF or a bare LF (2.2); a CR elsewhere is refused.
+  Start lines are parsed strictly: one space between the parts (3), `HTTP/` in capitals and one digit each side of the
+  dot (2.3); a major number other than 1 is `BadVersion` (505), a later 1.x is read as 1.1. Field lines (5): the name
+  is a token with the colon right after it (white space before the colon is refused, 5.1), the value has its OWS
+  trimmed and may not hold a control character but the tab (RFC 9110 5.5). Line folding (5.2) is refused in a
+  request and joined with one space in a response; a line starting with white space right after the start line is
+  refused in both (2.2 allows that).
+- **Body length** (6.3), in the RFC's order: no body for a response to HEAD or with 1xx, 204, 304; Transfer-Encoding
+  (only `chunked`, once; any other coding is `Unsupported`, 501, as 6.1 says a server answers an unknown coding; a
+  coding on HTTP/1.0 is refused, 6.1); then Content-Length (one or more lines and list members, all the same value,
+  digits only, at most 18 of them); then a request has no body and a response runs to the end of the connection (which
+  marks it `Connection: close`). A request with both Transfer-Encoding and Content-Length is refused (6.3 point 3
+  allows that, and it is the shape request smuggling uses); a response with both keeps the coding, drops the length
+  and is not kept.
+- **Chunked** (7.1): the size in hex (at most 15 digits, checked against `maxBody` before any byte is taken),
+  extensions after `;` skipped, the data, CRLF; after the 0 chunk the trailer fields are read with the head's limits
+  and dropped (7.1.2 lets a recipient drop them).
+- **Requests**: empty lines before the request line skipped (2.2); an HTTP/1.1 request needs exactly one Host (3.2),
+  and more than one is refused in any version. "Expect: 100-continue" with a body gets `100 Continue` before the body
+  is read (RFC 9110 10.1.1).
+- **Responses**: 1xx are read and passed over by the client (RFC 9110 15.2), except 101 (the connection is then the
+  new protocol's). The status must be three digits from 100 to 599 and the reason phrase may be empty or missing.
+- **Writing**: `WriteRequest` sets Content-Length from the body when it is not empty or the method is POST, PUT or
+  PATCH (RFC 9110 8.6), takes out a Transfer-Encoding of its own (bodies go whole) and checks method, target and
+  fields; `WriteResponse` adds Date when there is none (6.6.1), sets Content-Length from the body except for 1xx and 204
+  (and leaves a 304's as it is), keeps it for HEAD without the body (9.3.2), and refuses a field value with a control
+  character, so a CR LF cannot be slipped into a header by a program that copies text into one.
+- **Persistence** (9.3): HTTP/1.1 keeps the connection unless "close" is in Connection; HTTP/1.0 only with
+  "keep-alive". `ServeConnection` answers requests until one side says close, the client ends, a read times out, or a
+  request cannot be read; then it sends `StatusFor`'s status (400, 431, 413, 505, 501, 408 for a timeout) with
+  "Connection: close", and closes.
+- **URLs** (RFC 9110 4.2.1, RFC 3986 3): `http://host[:port][/path][?query][#fragment]`; an `[IPv6]` host; an empty
+  port is 80; user information is refused (RFC 9110 4.2.4); bytes outside 33 to 126 are refused (they must be
+  percent-encoded). The authority as written is the Host field's value.
+- **Errors**: `HttpError` wraps `net.NetError` (`Net(e)`) and adds `BadUrl`, `BadMessage` (with the reason),
+  `HeadTooLarge`, `BodyTooLarge`, `BadVersion`, `Unsupported`.
+- **Limits**: 8,192 bytes a line, 65,536 a head, 100 fields, `maxBody` bytes a body (16 MiB to start); the read
+  buffer is compacted when more than 64 KiB of it is used.
+
+### 124.3 Not done
+
+TLS and so https (rule 18: no cryptography of our own, and no TLS library is linked; `https://` is `Unsupported`),
+HTTP/2 and HTTP/3, gzip or deflate bodies (Inflate is an engine module, not a library one), following redirects,
+cookies, proxies and CONNECT, sending a body in chunks, a client that keeps connections by itself, a server that
+serves several connections at once in one thread (use `ServeConnection` on threads), async versions of the calls,
+and a request target longer than a line given 414 rather than 431.
+
+### 124.4 Tests
+
+- `run/http_messages` (all three targets: linux-x64, the ARM64 simulator, the windows-x64 stand-ins; and the real .exe
+  checked by check_pe and check_pdb): 13 URLs, fields, reason phrases, two dates (RFC 9110's own example and a leap
+  day), 30 request streams over loopback in one thread (6 read, 24 refused, each with its status), 12 responses (8 read, 4
+  refused), the exact bytes `WriteRequest` and `WriteResponse` send for six messages, two refused writes, https, and a
+  refused connection. Every expected line was worked out by hand from the RFC text before the output was compared.
+- `run/http_server` (linux-x64 and the windows-x64 stand-ins, as `run/net_threads`: the simulator runs threads in
+  turns, so a thread blocked in Accept would stop the others): `Serve` on a thread with `Get`, `Post`, a 404, one
+  connection kept for three requests (the third answer closes it), HEAD, and a request with no Host (400).
+- The wiki's okay.http example (a request and its answer through `Connection` in one thread).
+
+### 124.5 Written from, and IP
+
+Written from RFC 9112 (HTTP/1.1), RFC 9110 (HTTP semantics, sections 4.2, 5, 6, 7.2, 8.6, 9.3.2, 10.1.1, 15), RFC 6585
+section 5 and RFC 3986 section 3, in our own words and structure; the reason phrases are the RFCs' own names for the
+status codes. No other project's code was read or followed. **Possible IP conflicts:** none found (the protocol texts
+are open IETF standards; no patent applies).

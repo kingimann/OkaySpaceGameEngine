@@ -1,0 +1,82 @@
+module http_server
+import okay.net
+import okay.http
+import okay.thread
+
+// okay.http's client and server together, over loopback (127.0.0.1) only. linux-x64 and windows-x64 (the AArch64
+// simulator runs threads in turns on one host thread, so a server thread blocked in Accept would stop them all): a
+// server thread runs http.Serve for a fixed number of connections while this thread calls Get and Post, keeps one
+// connection for three requests, sends HEAD, and sends a request with no Host field (the server answers 400 and closes).
+
+function Answer(http.Request q) -> http.Response {
+    if (q.Path() == "/hello") {
+        return http.NewResponse(200, $"hello {q.Query()}".AsStr())
+    }
+    if (q.method.AsStr() == "POST") {
+        http.Response r = http.NewResponse(201, $"got {q.body.Length()} bytes: {q.body.AsStr()}".AsStr())
+        r.headers.Add("X-Type", q.headers.Get("Content-Type") ?? "none")
+        return r
+    }
+    if (q.Path() == "/bye") {
+        http.Response r = http.NewResponse(200, "bye")
+        r.headers.Add("Connection", "close")
+        return r
+    }
+    return http.NewResponse(404, "no such page")
+}
+
+// A TCP connection to `at`, its net errors as HttpError.
+function Dial(net.Address at) -> net.TcpStream throws http.HttpError {
+    try {
+        net.TcpStream c = try net.Connect(at)
+        c.SetTimeout(5000)
+        return c
+    } catch (net.NetError e) {
+        throw http.HttpError.Net(e)
+    }
+}
+
+function main() {
+    net.TcpListener server = net.Listen(net.Loopback4(0)) catch net.TcpListener()
+    net.Address at = server.LocalAddress() catch net.Any4(0)
+    try {
+        string base = string($"http://127.0.0.1:{at.port}")
+        // connections: Get, Post, Get 404, the kept one, HEAD, the bad request
+        var h = spawn () => http.Serve(server, Answer, 6, 5000) catch 0
+
+        http.Response a = try http.Get($"{base.AsStr()}/hello?world".AsStr(), 5000)
+        print($"get: {a.status} {a.reason.AsStr()} [{a.headers.Get("Content-Type") ?? "none"}] {a.body.AsStr()} date {a.headers.Has("Date")} close {a.headers.HasToken("Connection", "close")}")
+        http.Response p = try http.Post($"{base.AsStr()}/up".AsStr(), "application/json", "{\"n\":1}", 5000)
+        print($"post: {p.status} {p.reason.AsStr()} {p.body.AsStr()} type {p.headers.Get("X-Type") ?? "none"}")
+        http.Response n = try http.Get($"{base.AsStr()}/missing".AsStr(), 5000)
+        print($"404: {n.status} {n.reason.AsStr()} {n.body.AsStr()}")
+
+        // one connection, three requests: the third asks for /bye, whose answer closes it
+        http.Connection c = http.Over(try Dial(at))
+        c.SetTimeout(5000)
+        for (int i = 0; i < 3; i++) {
+            http.Request q = http.NewRequest("GET", if (i == 2) "/bye" else "/hello?again")
+            q.headers.Add("Host", "127.0.0.1")
+            try c.WriteRequest(ref q)
+            http.Response r = try c.ReadResponse("GET")
+            print($"kept {i}: {r.status} {r.body.AsStr()} close {r.headers.HasToken("Connection", "close")}")
+        }
+        c.Close()
+
+        // HEAD: the length of the body that GET would give, and no body
+        http.Response hd = try http.Send($"{base.AsStr()}/hello?world".AsStr(), http.NewRequest("HEAD", "/"), 5000)
+        print($"head: {hd.status} length {hd.headers.Get("Content-Length") ?? "none"} body \"{hd.body.AsStr()}\"")
+
+        // a request with no Host field: the server says 400 and closes
+        http.Connection rc = http.Over(try Dial(at))
+        rc.SetTimeout(5000)
+        http.Request odd = http.NewRequest("HELLO", "THERE")
+        try rc.WriteRequest(ref odd)
+        http.Response bad = try rc.ReadResponse("GET")
+        print($"no Host: {bad.status} {bad.reason.AsStr()} {bad.body.AsStr()}")
+
+        print($"server answered {h.Join()} requests")
+    } catch (http.HttpError e) {
+        print($"unexpected: {http.ErrorText(e).AsStr()}")
+    }
+}

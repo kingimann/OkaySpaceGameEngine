@@ -212,6 +212,9 @@ struct ParticleFrameLight {
     /// added-light systems only (after the composite: adding light does not depend on the order). 2 and 3 draw what the
     /// call before them gathered.
     int oit = 0;
+    /// Round 15: only the part of each puff on one side of the water's level (lit.okayshader's u_refract.w: 0 all; else
+    /// |value| - 10000 the level, > 0 the part below it, < 0 the part above).
+    float waterSide = 0.0f;
 };
 
 /// Particle Systems inside the frame (particles.okayshader): every live particle as one instance of a camera-facing

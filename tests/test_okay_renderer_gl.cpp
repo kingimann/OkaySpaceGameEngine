@@ -2239,6 +2239,143 @@ void Round14(OkayRenderer& r, const char* shots) {
     Round14Terrain(r, shots);
 }
 
+
+// ---- Round 15 (docs/rendering/okay_renderer.md "Round 15"). As round 14's: each part sets what it needs and puts it
+// back; with OKAY_TEST_ROUND15_ONLY set main runs only these, right after starting the renderer. ----
+
+// A calm, clear water square at y = 0 over a white floor 1 m down, lit by a sun from above (round 15's water scenes).
+Water* R15Lake(Scene& s) {
+    s.renderSettings.skybox = false; s.renderSettings.tonemap = false;
+    R13Sun(s, 70.0f, 20.0f, 0.5f);
+    GameObject* bed = s.CreateGameObject("Bed");
+    auto* bm = bed->AddComponent<MeshRenderer>();
+    bm->mesh = Mesh::Cube(1.0f); bm->unlit = true; bm->color = Color(0.9f, 0.9f, 0.9f, 1.0f);
+    bed->transform->localScale = Vec3{30.0f, 0.2f, 30.0f};
+    bed->transform->localPosition = Vec3{0.0f, -1.1f, 0.0f};
+    GameObject* go = s.CreateGameObject("Lake");
+    auto* w = go->AddComponent<Water>();
+    w->size = 30.0f; w->resolution = 32; w->realisticLook = true; w->ripples = 0.0f;
+    w->style = Water::WaveStyle::Calm; w->waveHeight = 0.0f;
+    w->shallowColor = Color(0.05f, 0.2f, 0.25f, 1.0f); w->deepColor = Color(0.02f, 0.08f, 0.15f, 1.0f);
+    w->clarity = 8.0f; w->foamAmount = 0.0f; w->shoreFoamWidth = 0.0f; w->causticStrength = 0.0f;
+    w->underwaterEffect = false; w->interactive = false;
+    return w;
+}
+
+// An unlit see-through box (a pane when thin).
+MeshRenderer* R15Box(Scene& s, const Color& c, const Vec3& at, const Vec3& scl, float transmission) {
+    GameObject* g = s.CreateGameObject("Box");
+    auto* m = g->AddComponent<MeshRenderer>();
+    m->mesh = Mesh::Cube(1.0f); m->color = c; m->unlit = transmission <= 0.0f; m->transmission = transmission;
+    m->thickness = 0.02f;
+    g->transform->localPosition = at; g->transform->localScale = scl;
+    return m;
+}
+
+// One still puff (shining by itself) at `at`.
+ParticleSystem* R15Puff(Scene& s, const Vec3& at, float size, const Color& c) {
+    GameObject* go = s.CreateGameObject("Puff");
+    go->transform->localPosition = at;
+    auto* ps = go->AddComponent<ParticleSystem>();
+    ps->emissionRate = 0.0f; ps->burstCount = 1; ps->startLifetime = 100.0f;
+    ps->startVelocity = Vec3{0, 0, 0}; ps->velocityRandom = 0.0f; ps->gravityModifier = 0.0f; ps->windInfluence = 0.0f;
+    ps->fadeOverLife = false; ps->startSize = size; ps->startColor = c;
+    ps->lighting = 0.0f; ps->softness = 0.0f;
+    return ps;
+}
+
+// (a) Water in see-through in any order: what is in front of the water shows over it, what is under it is in the copy the
+// water refracts (also with glass mixed in).
+void Round15WaterSplit(OkayRenderer& r, const char* shots) {
+    SceneRenderer* fs = r.Scene3D();
+    if (!fs) return;
+    TEST_STEP("round 15: water with see-through things: a pane and a puff above the water show over it, a pane under it through it (with glass too)");
+    R11Keep keep(fs);
+    fs->FollowSettingsNow();
+    MeasuringFrame(fs);
+    fs->Screen().ao = false; fs->Screen().softParticles = false; fs->Screen().particleLighting = false;
+    fs->Screen().blendedTransparency = true;
+    ShadowsEnabled() = false;
+    const bool waterKeep = SceneRenderer::WaterSurfaces();
+    SceneRenderer::WaterSurfaces() = true;
+    const int W = 200, H = 120;
+    const Vec3 eye{0.0f, 3.0f, 5.0f};
+    const Mat4 vp = Mat4::Perspective(50.0f, (float)W / H, 0.1f, 60.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+    const float black[4] = {0, 0, 0, 1};
+    const Vec3 abovePane{-1.6f, 0.8f, 0.0f}, underPane{0.0f, -0.4f, 0.0f}, puffAt{1.6f, 0.9f, 0.5f};
+    // split: the round's way; glass: a glass box above the water elsewhere in view (the sums after the frame copy).
+    auto shot = [&](bool split, bool glass, SceneRenderer::Stats* st) {
+        fs->Screen().waterSplit = split;
+        Scene s{"lake and panes"};
+        R15Lake(s);
+        R15Box(s, Color(1.0f, 0.0f, 0.0f, 0.5f), abovePane, Vec3{1.0f, 0.8f, 0.02f}, 0.0f);
+        R15Box(s, Color(1.0f, 0.0f, 0.0f, 0.6f), underPane, Vec3{1.2f, 0.02f, 1.2f}, 0.0f);
+        R15Puff(s, puffAt, 0.8f, Color(1.0f, 1.0f, 1.0f, 0.7f));
+        if (glass) R15Box(s, Color(0.9f, 0.9f, 1.0f, 1.0f), Vec3{0.0f, 1.6f, -2.0f}, Vec3{0.8f, 0.8f, 0.8f}, 1.0f);
+        s.Start(); s.Update(0.01f); ApplySceneLight(s);
+        std::vector<std::uint8_t> px = TwoFrames(r, s, vp, eye, W, H, black);
+        if (st) *st = fs->LastStats();
+        return px;
+    };
+    auto rg = [&](const std::vector<std::uint8_t>& px, const Vec3& p) { return MeanAt(px, W, H, vp, p, 0, 2) - MeanAt(px, W, H, vp, p, 1, 2); };
+    r.SetDrawParticles(true);
+    double underNoGlass = 0.0;   // the pane under the water without glass (in the water's copy since round 13)
+    for (int glass = 0; glass < 2; ++glass) {
+        SceneRenderer::Stats st{}, stOff{};
+        const std::vector<std::uint8_t> on = shot(true, glass != 0, &st), off = shot(false, glass != 0, &stOff);
+        std::printf("  %s: red minus green on the pane above the water %.1f split, %.1f not; on the pane under it %.1f / %.1f;"
+                    " the puff above it (luma) %.1f / %.1f; split %d / %d, glass in the sums %u\n",
+                    glass ? "with glass" : "no glass", rg(on, abovePane), rg(off, abovePane), rg(on, underPane), rg(off, underPane),
+                    MeanAt(on, W, H, vp, puffAt, 3, 2), MeanAt(off, W, H, vp, puffAt, 3, 2), (int)st.waterSplit,
+                    (int)stOff.waterSplit, st.oitGlass);
+        CHECK(st.waterSplit && !stOff.waterSplit && st.waterItems == 1);
+        CHECK(st.oitGlass == (glass ? 1u : 0u) && st.particles == 1);
+        CHECK(rg(on, abovePane) > rg(off, abovePane) + 30.0);   // over the water now, not under it
+        CHECK(rg(on, abovePane) > 60.0);
+        CHECK(MeanAt(on, W, H, vp, puffAt, 3, 2) > MeanAt(off, W, H, vp, puffAt, 3, 2) + 30.0);
+        if (!glass) underNoGlass = rg(on, underPane);
+        if (glass) {   // the pane under the water seen through it as without glass (round 14: the copy held the opaque frame only)
+            CHECK(std::fabs(rg(on, underPane) - underNoGlass) < 5.0);
+            CHECK(rg(on, underPane) > rg(off, underPane) + 30.0);
+        }
+    }
+    // The cost: the lake picture scene with glass, split against round 14's order.
+    if (shots) {
+        const int PW = 640, PH = 400;
+        auto picture = [&](bool split, const char* name) {
+            fs->Screen().waterSplit = split;
+            Scene s{"lake, glass and smoke"};
+            R15Lake(s);
+            R15Box(s, Color(1.0f, 0.3f, 0.2f, 0.45f), Vec3{-1.2f, 0.5f, 0.6f}, Vec3{1.4f, 1.2f, 0.03f}, 0.0f);
+            R15Box(s, Color(0.2f, 0.5f, 1.0f, 0.5f), Vec3{0.6f, -0.45f, -0.3f}, Vec3{1.6f, 0.03f, 1.6f}, 0.0f);
+            R15Box(s, Color(0.7f, 1.0f, 0.8f, 1.0f), Vec3{1.5f, 0.6f, 0.9f}, Vec3{0.9f, 1.2f, 0.9f}, 1.0f);
+            GameObject* go = s.CreateGameObject("Smoke");
+            go->transform->localPosition = Vec3{-0.4f, 0.9f, -1.0f};
+            auto* ps = go->AddComponent<ParticleSystem>();
+            ps->emissionRate = 0.0f; ps->burstCount = 24; ps->startLifetime = 100.0f; ps->seed = 3;
+            ps->startVelocity = Vec3{0, 0, 0}; ps->velocityRandom = 0.0f; ps->gravityModifier = 0.0f; ps->windInfluence = 0.0f;
+            ps->fadeOverLife = false; ps->startSize = 0.6f; ps->startColor = Color(0.95f, 0.95f, 0.95f, 0.4f);
+            ps->shape = ParticleSystem::Shape::Box; ps->boxSize = Vec3{2.0f, 0.8f, 1.0f};
+            s.Start(); s.Update(0.01f); ApplySceneLight(s);
+            const Vec3 pe{0.5f, 2.4f, 4.4f};
+            const Mat4 pvp = Mat4::Perspective(50.0f, (float)PW / PH, 0.05f, 60.0f) * Mat4::LookAt(pe, Vec3{0, 0.1f, 0}, Vec3{0, 1, 0});
+            const float bg[4] = {0.45f, 0.6f, 0.8f, 1};
+            std::vector<std::uint8_t> px;
+            for (int k = 0; k < 2; ++k) px = rhitest::Bytes(r.RenderScene(s, pvp, pe, PW, PH, bg), PW, PH);
+            SaveRound13Shot(shots, name, px, PW, PH);
+            std::printf("  (picture %s: %.1f ms a frame at 640 x 400)\n", name, FrameMs(r, s, pvp, pe, PW, PH, 6));
+        };
+        picture(false, "okr_r15_water_before.png");
+        picture(true, "okr_r15_water_after.png");
+    }
+    r.SetDrawParticles(false);
+    SceneRenderer::WaterSurfaces() = waterKeep;
+}
+
+void Round15(OkayRenderer& r, const char* shots) {
+    Round15WaterSplit(r, shots);
+}
+
 } // namespace
 
 int main() {
@@ -2302,6 +2439,11 @@ int main() {
         sc0->Screen().blendedTransparency = false; sc0->Screen().cloudMotion = false;
     }
 
+    if (std::getenv("OKAY_TEST_ROUND15_ONLY")) {   // round 15's parts alone
+        Round15(*r, shots);
+        r.reset();
+        TEST_MAIN_RESULT();
+    }
     if (std::getenv("OKAY_TEST_ROUND14_ONLY")) {   // round 14's parts alone
         Round14(*r, shots);
         r.reset();
@@ -10673,6 +10815,7 @@ int main() {
 
     Round13(*r, shots);
     Round14(*r, shots);
+    Round15(*r, shots);
 
     TEST_STEP("every pass program bound every texture it samples, for each of its draws (Direct3D reads nothing otherwise)");
     std::printf("  draws with a sampled texture slot left unbound, over every pass program: %u\n", PassProgram::AllUnboundDraws());

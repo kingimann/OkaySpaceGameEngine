@@ -62,6 +62,7 @@ uniform vec4 u_particle;   // x linear colour (the HDR chain: raise to 2.2), y s
 uniform vec4 u_pAmbientSky;      // rgb the ambient light from above
 uniform vec4 u_pAmbientGround;   // rgb the ambient light from below
 uniform vec4 u_pLights;          // x lights (at most 16), y the shadowed sun's place among them (-1: none)
+                                 // z (round 15) the see-through sums' side of the water: lit's u_refract.w (0: both)
 uniform vec4 u_pLightPos[16];    // xyz position, w type (0 directional, 1 point, 2 spot, 3 area)
 uniform vec4 u_pLightDir[16];    // xyz direction, w range
 uniform vec4 u_pLightColor[16];  // rgb colour x intensity, w falloff (1: inverse square)
@@ -178,6 +179,11 @@ fragment {
         c *= sample(picture, v_uv);
     }
     if (MOTION + TINT < 0.5) {
+    if (abs(u_pLights.z) > 0.5) {   // round 15: one side of the water's level (lit.okayshader's u_refract.w)
+        float wl = abs(u_pLights.z) - 10000.0;
+        float below = v_world.y < wl ? 1.0 : 0.0;
+        if ((u_pLights.z > 0.0 ? below : 1.0 - below) < 0.5) discard;
+    }
     if (u_particle.z > 0.0) {
         float sh = 1.0;
         if (u_pShadow.x > 0.5) {   // the sun through the cascade this pixel's point lies in (volfog's rule)

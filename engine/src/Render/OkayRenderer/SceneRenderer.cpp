@@ -65,8 +65,10 @@ static_assert(ShadowPlan::kMaxLocalTilesAll == 64, "SceneRenderer::m_localKey ho
 // the colour pass writes, so they come before the first view that does; editor speed round 3); 84..88 the opaque frame
 // copied for the see-through items; 89..91 the weighted sums and composite when glass is mixed in any order too (round
 // 14); 92 the water's distance picture (when 70 did not draw it); 93 the caustics (Water.hpp; the FFT ocean's dispatches go
-// in view 0, before both); 94 the see-through items and the water; 95 on the rest of the screen effects and the post
-// chain; 120 the probe captures' face copy
+// in view 0, before both); 94..98 the frame copied again for the water (round 15: glass and water); 99 the see-through
+// items and the water; 100 the water surfaces' distances (round 15: the particles over the water fade against them),
+// 101..105 the frame copied for the glass in front of the water and 106..108 the sums of the near side of the water
+// (round 15); 109 on the rest of the screen effects and the post chain; 120 the probe captures' face copy
 // (ReflectionProbes.cpp); the occluder, present and read-back views at the end.
 constexpr std::uint16_t kLocalViewEnd = kLocalViewBase + ShadowPlan::kMaxLocalTilesAll;    // 68: after up to 64 local tiles
 constexpr std::uint16_t kSunTintView = kLocalViewEnd, kLocalTintView = kLocalViewEnd + 1;  // 68, 69: shadow_tint.okayshader
@@ -91,8 +93,17 @@ constexpr std::uint16_t kOitLateAccumView = kColorView + 13, kOitLateRevealView 
 constexpr std::uint16_t kOitLateCompositeView = kColorView + 15;
 constexpr std::uint16_t kWaterDistView = kColorView + 16;     // the opaque scene's distances for the water (Water.hpp)
 constexpr std::uint16_t kWaterCausticView = kColorView + 17;  // the caustics picture
-constexpr std::uint16_t kTransView = kColorView + 18;    // the see-through items (MeshRenderer::transmission) and the water
-constexpr std::uint16_t kPostView = kColorView + 19;     // the post chain's first pass
+// Round 15: in a frame with water and glass mixed in any order, the frame copied again after the far side's sums (5 views),
+// so the water refracts the see-through things under it.
+constexpr std::uint16_t kWaterCopyView = kColorView + 18;
+constexpr std::uint16_t kTransView = kColorView + 23;    // the see-through items (MeshRenderer::transmission) and the water
+// Round 15: the near side of the water's level after the water: the frame copied once more for the glass there (5 views),
+// then its weighted sums and their composite.
+constexpr std::uint16_t kWaterSoftView = kColorView + 24;   // the water surfaces' distances for those particles
+constexpr std::uint16_t kOverCopyView = kColorView + 25;
+constexpr std::uint16_t kOitOverAccumView = kColorView + 30, kOitOverRevealView = kColorView + 31;
+constexpr std::uint16_t kOitOverCompositeView = kColorView + 32;
+constexpr std::uint16_t kPostView = kColorView + 33;     // the post chain's first pass
 // Ray-traced global illumination: the probes' rays and their update take the last two local-tile views (a traced frame
 // then draws at most 62 local tiles).
 constexpr std::uint16_t kGIRayView = kLocalViewEnd - 2, kGIUpdateView = kLocalViewEnd - 1;
@@ -3981,6 +3992,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     // waterNormalPass a Water's surface draws with lit WATER 2 instead (its normals for the traced reflections; not counted).
     bool waterNormalPass = false;
     int oitPass = 0;   // round 13: 1 the see-through items' weighted sums, 2 what they let through (oit.okayshader)
+    float oitCut = 0.0f;   // round 15: the side of the water's level the sums drawn now take (u_refract.w; 0 both)
     auto drawItem = [&](const visibility::Item& it, std::uint16_t colorView) {
         GameObject* go = it.go;
         MeshRenderer* mr = it.mr;
@@ -4008,7 +4020,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         Uniform("u_object", model.m);
         setMaterial(mat);
         if (oitPass) {   // (round 14: glass in the sums reads the frame copy, m_refractBound)
-            const float rf[4] = {m_refractBound ? 1.0f : 0.0f, (float)oitPass, caps.originBottomLeft ? 0.0f : 1.0f, 0.0f};
+            const float rf[4] = {m_refractBound ? 1.0f : 0.0f, (float)oitPass, caps.originBottomLeft ? 0.0f : 1.0f, oitCut};
             Uniform("u_refract", rf);
         }
         if (water) SetWaterUniforms(it);
@@ -4178,6 +4190,29 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
             m_oitGlass.clear();
         }
     }
+    // Round 15 (a): in a frame with water, the see-through things are split at the water's level (lit's u_refract.w,
+    // particles' u_pLights.z): the far side of it from the camera first (mixed, composited, then in the copy the water
+    // refracts), the near side after the water (over it). The level is that of the water the camera is over (or under),
+    // else the nearest visible one's; one level a frame.
+    float waterCutFar = 0.0f;   // the far side's code (0: no split)
+    if (m_screenSettings.waterSplit && !m_waterItems.empty() && !m_bakingProbe) {
+        const Water* pick = nullptr;
+        float best = 1e30f;
+        for (std::size_t idx : m_waterItems) {
+            const Water* wt = waterOf(items[idx]);
+            if (!wt || !wt->transform) continue;
+            Water::Surface su;
+            if (wt->SurfaceAt(eye, su, 0.0f)) { pick = wt; break; }
+            const Vec3 p = wt->transform->Position();
+            const float d = (p.x - eye.x) * (p.x - eye.x) + (p.z - eye.z) * (p.z - eye.z);
+            if (d < best) { best = d; pick = wt; }
+        }
+        if (pick) {
+            const float level = std::min(std::max(pick->transform->Position().y, -9000.0f), 9000.0f);
+            waterCutFar = eye.y >= level ? level + 10000.0f : -(level + 10000.0f);   // above it: keep what is below
+            m_stats.waterSplit = true;
+        }
+    }
     // The sums (views accumV, revealV) of the items, the glass and the particles (drawParticlesOit: with pass 1 or 2), then
     // the composite (view composeV).
     std::function<void(int)> drawParticlesOit;
@@ -4267,9 +4302,12 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     }
     // One particle draw (ParticleFrameLight::oit: 0 all over the frame, 1 and 2 the blended systems into the sums, 3 the
     // added-light ones after the composite), its counts added to the frame's.
+    // Round 15: with the water's split (particleLight.waterSide) the second side's draws are not counted again.
     auto particlesDraw = [&](std::uint16_t view, int oit) {
         particleLight.oit = oit;
+        particleLight.waterSide = oitCut;
         const std::size_t n = m_particles.Draw(view, scene, cvp, eye, hdr, ignore, &SceneRenderer::TextureForCb, this, particleLight);
+        if (waterCutFar != 0.0f && oitCut == -waterCutFar) return;   // (the near side's: counted with the far side's)
         if (oit == 2) { m_stats.oitParticleBatches += (std::uint32_t)m_particles.LastBatches(); return; }   // (pass 1 counted the particles)
         m_stats.particles += (std::uint32_t)n;
         m_stats.particleBatches += (std::uint32_t)m_particles.LastBatches();
@@ -4278,6 +4316,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         m_stats.particlesSoft += (std::uint32_t)m_particles.LastSoft();
     };
     if (particlesReady && oitTargets) drawParticlesOit = [&](int pass) { particlesDraw(pass == 1 ? kOitAccumView : kOitRevealView, pass); };
+    oitCut = waterCutFar;   // (round 15: the far side of the water first; 0 without water)
     if (oitTargets && m_oitGlass.empty()) {   // round 13's place: right after the colour pass
         oitSums(kOitAccumView, kOitRevealView, kOitCompositeView);
         if (particlesReady) particlesDraw(kOitCompositeView, 3);
@@ -4340,6 +4379,11 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
             if (particlesReady) drawParticlesOit = [&](int pass) { particlesDraw(pass == 1 ? kOitLateAccumView : kOitLateRevealView, pass); };
             oitSums(kOitLateAccumView, kOitLateRevealView, kOitLateCompositeView);
             if (particlesReady) particlesDraw(kOitLateCompositeView, 3);
+            // Round 15: the far side of the water is now in the frame: copied again for the water to refract.
+            if (copied && waterCutFar != 0.0f && !m_waterItems.empty()) {
+                std::uint16_t wv = kWaterCopyView;
+                m_screenFx.RefractionCopies(wv, m_dev.RenderTargetColor(m_colorTarget), w, h, cf, m_refractTarget);
+            }
         }
         ViewDesc tv = cv;
         tv.clearColor = false; tv.clearDepth = false;
@@ -4348,6 +4392,24 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         Uniform("u_refract", refractU);
         for (std::size_t idx : m_waterItems) drawItem(items[idx], kTransView);   // the water first: glass may stand in it
         for (std::size_t idx : m_transItems) drawItem(items[idx], kTransView);
+        // Round 15: the near side of the water's level over the water (its depth written): the glass reads the frame
+        // copied once more (with the water), then the sums and their composite; without the sums the particles alone.
+        if (waterCutFar != 0.0f && !m_waterItems.empty()) {
+            oitCut = -waterCutFar;
+            if (oitTargets) {
+                if (copied && !m_oitGlass.empty()) {
+                    std::uint16_t ov = kOverCopyView;
+                    m_screenFx.RefractionCopies(ov, m_dev.RenderTargetColor(m_colorTarget), w, h, cf, m_refractTarget);
+                }
+                if (particlesReady) drawParticlesOit = [&](int pass) { particlesDraw(pass == 1 ? kOitOverAccumView : kOitOverRevealView, pass); };
+                oitSums(kOitOverAccumView, kOitOverRevealView, kOitOverCompositeView);
+                if (particlesReady) particlesDraw(kOitOverCompositeView, 3);
+            } else if (particlesReady) {
+                m_dev.SetView(kOitOverCompositeView, tv);
+                particlesDraw(kOitOverCompositeView, 0);   // (after the water's distances: a view of their own)
+            }
+            oitCut = 0.0f;
+        }
         m_refractBound = false;
         m_stats.transmissive = (std::uint32_t)m_transItems.size();
         m_stats.waterItems = (std::uint32_t)m_waterItems.size();

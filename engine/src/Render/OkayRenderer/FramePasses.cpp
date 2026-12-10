@@ -679,7 +679,7 @@ std::size_t ParticleFramePass::Draw(std::uint16_t view, const Scene& scene, cons
         m_prog.Uniform4("u_particle", linearOut ? 1.0f : 0.0f, pic.Valid() ? 0.0f : 1.0f, lighting, softness);
         m_prog.Uniform4("u_pAmbientSky", light.ambientSky[0], light.ambientSky[1], light.ambientSky[2], 0.0f);
         m_prog.Uniform4("u_pAmbientGround", light.ambientGround[0], light.ambientGround[1], light.ambientGround[2], 0.0f);
-        m_prog.Uniform4("u_pLights", (float)lightCount, cascadesOk ? (float)light.sun : -1.0f, 0.0f, 0.0f);
+        m_prog.Uniform4("u_pLights", (float)lightCount, cascadesOk ? (float)light.sun : -1.0f, light.waterSide, 0.0f);
         m_prog.Uniform("u_pLightPos", lightsOk ? light.pos : kZero, 16);
         m_prog.Uniform("u_pLightDir", lightsOk ? light.dir : kZero, 16);
         m_prog.Uniform("u_pLightColor", lightsOk ? light.color : kZero, 16);

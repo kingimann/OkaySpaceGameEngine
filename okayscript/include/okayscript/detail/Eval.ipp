@@ -164,11 +164,15 @@ template <class V> V BasicRuntime<V>::IndexRead(const V& a, const V& index) {
             throw RuntimeError("a list's places are numbered, so it has no key \"" + index.AsString() +
                                "\" (use a map for named keys)", 0);
         const int i = SafeInt(index.AsFloat());
-        if (i < 0 || i >= (int)v->size()) return V{};
+        if (i < 0 || i >= (int)v->size()) {
+            if (detail::TypedNumbersOn()) detail::IndexPanic(index, v->size());   // as natively
+            return V{};
+        }
         return (*v)[i];
     }
     if (auto m = a.AsMap()) {
         auto it = m->find(index.AsString());
+        if (it == m->end() && detail::TypedNumbersOn()) throw PanicError("the Map has no such key", 0);   // as natively
         return it == m->end() ? V{} : it->second;
     }
     if (a.IsString()) {   // "hello"[1] is "e"; outside the text: ""
@@ -187,15 +191,19 @@ template <class V> void BasicRuntime<V>::IndexWrite(const V& a, const V& val, co
             throw RuntimeError("a list's places are numbered, so it can't take the key \"" + index.AsString() +
                                "\". For named keys make a map: var m = {\"" + index.AsString() + "\": value} or new Dictionary<string, int>()", 0);
         const int i = SafeInt(index.AsFloat());
-        if (i >= 0 && i < (int)v->size()) (*v)[i] = val;
+        if (detail::TypedNumbersOn() && (i < 0 || i >= (int)v->size()))   // as natively: no place past the end
+            detail::IndexPanic(index, v->size());
+        if (i >= 0 && i < (int)v->size()) (*v)[i] = detail::ItemFor(a, val);
         else if (i == (int)v->size()) v->push_back(val);   // one past the end appends
     } else if (auto m = a.AsMap()) {
-        (*m)[index.AsString()] = val;
+        // a key the map does not have is added (natively a panic: Set adds one; design note 126 lists it)
+        (*m)[index.AsString()] = detail::ItemFor(a, val);
     }
 }
 // `v.Name(args)` once v and the arguments are worked out: a class method, the host's, then the value's own.
 template <class V> V BasicRuntime<V>::CallMethodOn(const V& v, const std::string& name, int line, std::vector<V>& vals) {
     V out;
+    if (name == "__with") return WithFields(v, vals);   // `v with { .. }` (design note 127)
     if (detail::IsClassInstance(v)) return CallMethod(v, name, vals, true);
     if (hooks && hooks->CallMember(*this, v, name, vals, out)) return out;
     if (GeneratorMethod(v, name, vals, out)) return out;
@@ -776,11 +784,12 @@ V BasicRuntime<V>::IndexCompound(const V& a, const V& rhs, const V& index, Tok o
     }
     if (auto v = a.AsArray()) {
         const int i = SafeInt(index.AsFloat());
-        if (i >= 0 && i < (int)v->size()) { (*v)[i] = apply((*v)[i]); return (*v)[i]; }
+        if (i >= 0 && i < (int)v->size()) { (*v)[i] = detail::ItemFor(a, apply((*v)[i])); return (*v)[i]; }
+        if (detail::TypedNumbersOn()) detail::IndexPanic(index, v->size());
     } else if (auto m = a.AsMap()) {
         const std::string k = index.AsString();
         V cur = m->count(k) ? (*m)[k] : V{};
-        (*m)[k] = apply(cur);
+        (*m)[k] = detail::ItemFor(a, apply(cur));
         return (*m)[k];
     }
     return V{};

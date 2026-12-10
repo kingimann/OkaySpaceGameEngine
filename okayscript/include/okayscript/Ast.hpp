@@ -98,6 +98,9 @@ struct FunctionDecl {
     std::string name;
     std::vector<std::string> params;
     std::vector<unsigned char> paramKinds;   ///< `int dmg` converts / checks its argument
+    /// `List<int> xs`: the item type its argument is converted to and checked against (CollectionItems; empty, or
+    /// one per parameter, 0 for most)
+    std::vector<unsigned char> paramItems;
     std::vector<ExprPtr> defaults;           ///< null unless the parameter was written `a = expr`
     StmtList body;
     unsigned char returnKind = 0;            ///< `int Score()` converts what it returns
@@ -120,6 +123,7 @@ struct FunctionDecl {
 struct FieldDef {
     std::string name;
     unsigned char kind = 0;
+    unsigned char items = 0;   ///< `List<int> xs`: the item type its values are converted to and checked against (CollectionItems)
     bool isPublic = false;
     bool isInternal = false;   ///< `internal` (design note 75): any code of the script file (not shown in the Inspector)
     ExprPtr init;
@@ -134,6 +138,9 @@ struct MethodDef {
 struct UserClass {
     std::string name;
     std::string base;                           ///< `class Dog : Animal`: the plain class it extends ("" = none)
+    /// Written `struct`: a value, copied where it is assigned, passed, returned or put in a list or field, as natively
+    /// (Op::CopyValue, design note 129); a `class` is shared.
+    bool isStruct = false;
     std::vector<FieldDef> fields;
     std::unordered_map<std::string, MethodDef> methods;   ///< also properties: get_Name / set_Name (parameter `value`)
     std::unordered_map<int, MethodDef> ctors;   ///< one constructor per number of arguments
@@ -375,6 +382,13 @@ struct ForStmt : StmtOf<StmtKind::For> { StmtPtr init; ExprPtr cond; ExprPtr ste
 /// for x in list / foreach (var x in list): a list's items, or a map's keys (or {Key, Value} pairs).
 struct ForEachStmt : StmtOf<StmtKind::ForEach> {
     std::string var; ExprPtr iterable; StmtList body; bool pairs = false;
+    /// `for i in lo..hi` and `repeat n` (owner point 6, design note 125), as the native compiler has them: when set,
+    /// `iterable` is lo and this is hi (b not included). hi is worked out first and once, then lo; both must be whole
+    /// numbers and get one type (Op::RangeStart); `var` (empty for `repeat`) is read only in the body. The two hidden
+    /// locals hold the next number and the end.
+    ExprPtr rangeEnd;
+    std::string counterVar, endVar;
+    bool repeatCount = false;   ///< `repeat n`: the errors name `repeat`
     std::string Dump() const override;
 };
 /// int a = 1, b = 2;

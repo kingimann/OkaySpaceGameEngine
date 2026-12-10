@@ -280,6 +280,7 @@ void OkayScriptVM::Impl::RegisterCsCompatBuiltins(BuiltinCtx& c) {
         b["__new_list"] = okayscript::detail::NewList<Value>;     // the language core's (okayscript/detail/Support.hpp)
         b["__new_array"] = okayscript::detail::NewArray<Value>;
         b["__new_map"] = okayscript::detail::NewMap<Value>;
+        b["__typed_items"] = okayscript::detail::TypedItems<Value>;   // `List<int> xs = ..`: the value as it is here
         // transform.Translate(Vector3 / x, y, z) moves in the object's own space
         //; pass Space.World to move in world axes.
         // The two-number OkayScript form translate(x, y) stays a plain 2D move.

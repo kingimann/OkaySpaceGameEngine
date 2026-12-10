@@ -113,7 +113,8 @@ explains it.
 | Named arguments `F(1, b: 5)` | yes | yes | |
 | `if`, `while`, `for`, `do`-`while`, `switch`, `break`, `continue` | yes | yes | |
 | `foreach` | yes | yes | |
-| `for i in a..b` | yes | no (`for i in range(a, b)`) | |
+| `for i in a..b`, `foreach (i in a..b)` | yes | yes (since 2026-12-10; before, refused) | the same rules: `b` worked out once and first, `i` read only, the ends' type (a script finds a wrong type or a float end while running) |
+| `repeat N { }`, `repeat { } until (c)` | yes | yes (since 2026-12-10; before, refused) | [Functions and Control Flow](Functions-and-Control-Flow#repeat) |
 | `~x` (bitwise not) | yes | yes | [Language Reference](Language-Reference#operators-and-precedence) |
 | Constant arrays `const int[] K = [..]` | yes | no | [Data Types and Variables](Data-Types-and-Variables#constant-arrays) |
 | `a ? b : c` | no (use `if` as a value) | yes | [Functions and Control Flow](Functions-and-Control-Flow#if-and-match-as-values) |
@@ -127,8 +128,8 @@ explains it.
 | `$"..{x}.."` interpolation | yes | yes | the format marks differ: `{v:x16}` in programs, `{hp:.1f}` in scripts |
 | Typed variables `int`, `long`, `string` ... | yes, required | yes, optional | [Data Types and Variables](Data-Types-and-Variables) |
 | `var`, `let`, `const` | `var` (type worked out), `const` | `var`, `let`, `const` | `let` is not a word in programs (OS2001) |
-| `struct` (values) | yes | read as a class | [Structures and Objects](Structures-and-Objects) |
-| `class`, `constructor`, `destructor` | yes (`P(3)`) | yes (`new P(3)`) | |
+| `struct` (values) | yes | `okayscript script`: a value since 2026-12-10, copied where it is assigned, passed, returned or stored (its struct fields too), as natively; in the engine, shared like a class | [Structures and Objects](Structures-and-Objects); natively a parameter or a `foreach` name cannot change a struct (OS2006), a script may |
+| `class`, `constructor`, `destructor` | yes (`P(3)`) | yes: `P(3)` since 2026-12-10, and still `new P(3)` | with no constructor, `P(1, 2)` and `P(y: 2)` fill the fields on both sides (a field with no starting value must be given) |
 | `public` / `private` on members | enforced while compiling (OS2190) | enforced while running | |
 | Properties `get` / `set` | yes | yes | [Structures and Objects](Structures-and-Objects#properties-get-and-set) |
 | `interface`, generics `<T>`, `extend` | yes | no | |

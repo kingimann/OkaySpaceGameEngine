@@ -1,0 +1,32 @@
+// `repeat N { }` (N worked out once; zero or less: no turn) and `repeat { } until (c)` (the body first)
+repeat 3 {
+    print("hi")
+}
+int k = 0
+repeat {
+    k += 2
+} until (k >= 5)
+print(k)
+function Count() -> long {
+    print("count worked out")
+    return 2
+}
+repeat Count() {
+    print("turn")
+}
+repeat 0 {
+    print("never")
+}
+repeat -4 {
+    print("never")
+}
+int n = 4
+long sum = 0
+repeat (n) {
+    sum += 10
+    if (sum == 30) { break }
+}
+print(sum)
+int repeat = 1
+repeat += 2
+print(repeat)

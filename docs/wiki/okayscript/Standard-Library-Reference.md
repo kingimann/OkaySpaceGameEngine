@@ -254,8 +254,11 @@ Collections](Arrays-and-Collections).
 | `List<T>` | `public struct List<T>` | growable array; `List<T>()` is empty | |
 | `Length` | `function Length(this) -> unsigned long` | item count | |
 | `Reserve` | `function Reserve(ref this, unsigned long need)` | room for at least `need` items | `out of memory` |
-| `Push` | `function Push(ref this, own T value)` | adds at the end | `out of memory` |
-| `Pop` | `function Pop(ref this) -> T` | takes the last item out | `Pop on an empty List` |
+| `Add`, `Push` | `function Add(ref this, own T value)`, `function Push(ref this, own T value)` | adds at the end (the same; `Add` since 2026-12-10, design note 126) | `out of memory` |
+| `RemoveLast`, `Pop` | `function RemoveLast(ref this) -> T`, `function Pop(ref this) -> T` | takes the last item out | `RemoveLast on an empty List`, `Pop on an empty List` |
+| `Remove` | `function Remove(ref this, T value) -> bool` | design note 126: takes out the first item equal to `value`; `false` when there is none | |
+| `Contains` | `function Contains(this, T value) -> bool` | design note 126: is an item equal to `value` | |
+| `Count`, `Find` | `xs.Count()`, `xs.Count(f)`, `xs.Find(f)` | design note 126: the [queries](Arrays-and-Collections#queries) CountOf and FindFirst (`Count()` of a List is `Length()`) | |
 | `At` | `function At(ref this, unsigned long i) -> ref T` | item i to change; `list[i] = v` | `index out of bounds` |
 | `Get` | `function Get(this, unsigned long i) -> ref T` | item i to read; `list[i]` | `index out of bounds` |
 | `Insert` | `function Insert(ref this, unsigned long i, own T value)` | inserts at i (0 to Length()) | `index out of bounds` |
@@ -274,6 +277,9 @@ Collections](Arrays-and-Collections).
 | `At` | `function At(ref this, K key) -> ref V` | the value to change; `map[key] = v` (the key must be there) | `the Map has no such key` |
 | `Set` | `function Set(ref this, own K key, own V value)` | adds or replaces | `out of memory` |
 | `Remove` | `function Remove(ref this, K key) -> bool` | removes; `false` when missing | |
+| `Add` | `function Add(ref this, own K key, own V value) -> bool` | design note 126: sets the key only when it is missing; `true` when added | `out of memory` |
+| `Contains` | `function Contains(this, K key) -> bool` | design note 126: the same as `Has` | |
+| `Clear` | `function Clear(ref this)` | design note 126: removes every key and value; keeps the room | |
 | `Slots` | `function Slots(this) -> unsigned long` | the slot count, to walk every entry | |
 | `Filled` | `function Filled(this, unsigned long slot) -> bool` | does slot hold an entry | `index out of bounds` |
 | `KeyAt` | `function KeyAt(this, unsigned long slot) -> ref K` | key in a filled slot | `this slot of the Map is empty` |

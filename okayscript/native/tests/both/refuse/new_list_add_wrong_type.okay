@@ -1,0 +1,4 @@
+// `List<int>()` keeps its item type without a typed declaration (design note 131).
+var xs = List<int>()
+xs.Add("x")
+print(xs.Length())

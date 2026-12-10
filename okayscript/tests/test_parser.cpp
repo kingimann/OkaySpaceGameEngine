@@ -130,18 +130,21 @@ int main() {
         CHECK_EQ(d.size(), (std::size_t)1);
         if (!d.empty()) { CHECK_EQ(d[0].line, 1); CHECK_EQ(d[0].column, 1); }
     }
-    TEST("repeat and ranges are refused until they exist");
-    CHECK_EQ(Err("repeat 3 {\n  print(1)\n}"),
-             std::string("1: `repeat` loops are not in OkayScript yet: write `for (var i = 0; i < n; i++) { ... }` or "
-                         "`while (...) { ... }`"));
-    CHECK_EQ(Err("var i = 0\nrepeat until (i == 3) { i++ }"), Err("repeat 3 { }").replace(0, 1, "2"));
+    TEST("repeat and ranges, as natively (design note 125); a range only after `in` in a loop");
+    CHECK_EQ(Err("repeat 3 {\n  print(1)\n}"), std::string("no error"));
+    CHECK_EQ(Err("var i = 0\nrepeat { i++ } until (i == 3)"), std::string("no error"));
+    CHECK_EQ(Err("var i = 0\nrepeat { i++ }"),
+             std::string("2: parse error: expected `until (condition)` after the body of `repeat { }` (or a count before "
+                         "the body: `repeat 3 { }`), got end of file"));
     CHECK_EQ(Err("var repeat = 1\nrepeat = repeat + 1\nprint(repeat)"), std::string("no error"));
-    CHECK_EQ(Err("var n = 3\nrepeat (n) { print(1) }"), Err("repeat 3 { }").replace(0, 1, "2"));   // not a function `repeat`
+    CHECK_EQ(Err("var n = 3\nrepeat (n) { print(1) }"), std::string("no error"));   // not a function `repeat`
     CHECK_EQ(Err("function repeat(n) { return n }\nprint(repeat(2))"), std::string("no error"));
-    CHECK_EQ(Err("for i in 0..3 { print(i) }"),
-             std::string("1: ranges (`0..3`) are not in OkayScript script files yet: use range(from, to) "
-                         "(`for i in range(0, 3)`)"));
-    CHECK_EQ(Err("print(0..3)").substr(0, 11), std::string("1: ranges ("));
+    CHECK_EQ(Err("for i in 0..3 { print(i) }"), std::string("no error"));
+    CHECK_EQ(Err("var n = 2\nforeach (var i in n..n + 2) { print(i) }"), std::string("no error"));
+    CHECK_EQ(Err("for i in 0..=3 { print(i) }").substr(0, 15), std::string("1: `..=` is for"));
+    CHECK_EQ(Err("print(0..3)"), std::string("1: a range (`a..b`) is written only after `in` in a loop: `for i in a..b { }` "
+                                             "(or use range(from, to))"));
+    CHECK_EQ(Err("var a = 1\nprint(a..3)").substr(0, 12), std::string("2: a range ("));
     CHECK_EQ(Err("print(1.2.3)"), std::string("1: '1.2.3' is not a number (more than one '.')"));
     CHECK_EQ(Err("var x = 1e5\nvar y = 0x10\nvar z = 0b11"), std::string("no error"));   // read by the shared lexer (U-2)
     CHECK_EQ(Err("var x = 1_000").substr(0, 11), std::string("1: '1_000' "));

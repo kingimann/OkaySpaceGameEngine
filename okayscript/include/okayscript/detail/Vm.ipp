@@ -385,6 +385,8 @@ Flow BasicRuntime<V>::RunChunkLoop(const Chunk& c, V* const slots, unsigned char
                         break;
                     }
                     case Op::Cast: bp[sp - 1] = CastValue(strs[in.k], bp[sp - 1]); break;
+                    case Op::RangeStart: detail::RangeEnds<V>(bp[sp - 1], bp[sp - 2], in.a == 1); break;
+                    case Op::CopyValue: if (bp[sp - 1].IsMap()) bp[sp - 1] = CopyStruct(bp[sp - 1]); break;
                     case Op::MethodCall: {
                         const int argc = in.a;
                         std::vector<V> vals;
@@ -399,7 +401,10 @@ Flow BasicRuntime<V>::RunChunkLoop(const Chunk& c, V* const slots, unsigned char
                         V v = V::MakeArray();
                         auto arr = v.AsArray();
                         arr->reserve((std::size_t)in.a);
-                        for (int k = sp - in.a; k < sp; ++k) arr->push_back(std::move(bp[k]));
+                        for (int k = sp - in.a; k < sp; ++k) {
+                            detail::SettleItem<V>(bp[k]);   // the typed number model: 1 is an int item (design note 126)
+                            arr->push_back(std::move(bp[k]));
+                        }
                         sp -= in.a;
                         bp[sp++] = std::move(v);
                         break;

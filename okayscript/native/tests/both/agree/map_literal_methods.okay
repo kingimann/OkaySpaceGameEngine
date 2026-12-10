@@ -1,0 +1,25 @@
+// Maps: the literal {k: v} and the methods both sides have (design note 126)
+Map<string_view, int> m = {"apples": 3, "pears": 5}
+print(m.Count())
+print(m["pears"])
+m["pears"] += 2
+print(m.Get("pears"))
+print(m.Add("apples", 9))
+print(m.Add("figs", 1))
+m.Set("figs", 4)
+print(m["figs"])
+print(m.Contains("figs"))
+print(m.Has("plums"))
+print(m.Remove("apples"))
+print(m.Remove("apples"))
+print(m.Length())
+m.Clear()
+print(m.Count())
+var n = {"a": 1.5}
+print(n["a"])
+Map<string_view, long> e = {}
+e.Set("x", 2147483647)
+print(e["x"] + 1)
+Map<string_view, int> made = Map<string_view, int>()
+made.Set("k", 1)
+print(made.Count())

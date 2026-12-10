@@ -44,5 +44,11 @@ unsigned char TypeKind(const std::string& typeWord);
 /// "an int", "a float", "a bool", "a string" or "a variable" (the engine's rules); with `exact`, the type's own name
 /// for an exact number kind ("an unsigned char", "a double").
 const char* KindName(unsigned char kind, bool exact = false);
+/// The item type of a `List<T>` or `Map<K, V>` declaration in one byte (design note 131): 0 when there is nothing to
+/// check (not a list or map, or a list of a type the VM does not check), else 0x40, plus 0x20 for a map, plus the kind
+/// of T (V for a map; KAny = any). detail::TypedCollection converts and checks a value with it.
+inline unsigned char CollectionItems(unsigned char kind, bool isMap) {
+    return (kind == 0 && !isMap) ? (unsigned char)0 : (unsigned char)(0x40 | (isMap ? 0x20 : 0) | (kind & 0x0F));
+}
 
 } // namespace okayscript

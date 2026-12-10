@@ -2465,26 +2465,7 @@ private:
     // (`repeat { } until (c)`) or by the start of a count: a number, a name, `-`, `~`, or a `(` when a `{` outside
     // brackets comes later on that line before any `=` (`repeat (n) {`, `repeat (P { n = 1 }).n {`). So `repeat`
     // stays a usable name: `repeat = 1`, `repeat += 2`, `repeat++`, `repeat(x)`, `bool repeat`.
-    bool AtRepeat() const {
-        if (!IsWord("repeat")) return false;
-        const Token& n = Peek(1);
-        const int line = Peek().line;
-        if (n.line != line) return false;
-        if (n.type == Tok::LBrace || n.type == Tok::Number || n.type == Tok::Minus || n.type == Tok::BitNot) return true;
-        if (n.type == Tok::Ident) return !IsWord("in", 1);
-        if (n.type != Tok::LParen) return false;
-        int depth = 0;
-        for (int o = 1; Peek(o).type != Tok::End && Peek(o).line == line; ++o) {
-            const Tok k = Peek(o).type;
-            if (k == Tok::LParen || k == Tok::LBracket) ++depth;
-            else if (k == Tok::RParen || k == Tok::RBracket) --depth;
-            else if (depth == 0 && k == Tok::LBrace) return true;
-            else if (depth == 0 && (k == Tok::Assign || k == Tok::PlusEq || k == Tok::MinusEq || k == Tok::StarEq ||
-                                    k == Tok::SlashEq || k == Tok::PercentEq))
-                return false;
-        }
-        return false;
-    }
+    bool AtRepeat() const { return IsWord("repeat") && RepeatStartsLoop(t_, pos_); }  // the rule: Token.hpp
 
     // `repeat N { body }` and `repeat { body } until (condition)` (owner point 6, design note 112). Both are made into
     // loops the checker already has, so they cost what those cost:

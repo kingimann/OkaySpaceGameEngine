@@ -1308,26 +1308,7 @@ private:
     // AtRepeat; design notes 112 and 125). `repeat` starts a loop only at the start of a statement and followed, on the
     // same line, by `{` or the start of a count: a number, a name (not `in`), `-`, `~`, or a `(` when a `{` outside
     // brackets comes later on that line before any `=`. So `repeat` stays a usable name: `repeat = 1`, `repeat(x)`.
-    bool AtRepeat() const {
-        if (!Check(Tok::Ident) || Peek().text != "repeat") return false;
-        const Token& n = m_toks[m_pos + 1];
-        const int line = Peek().line;
-        if (n.line != line) return false;
-        if (n.type == Tok::LBrace || n.type == Tok::Number || n.type == Tok::Minus || n.type == Tok::BitNot) return true;
-        if (n.type == Tok::Ident) return n.text != "in";
-        if (n.type != Tok::LParen) return false;
-        int depth = 0;
-        for (std::size_t i = m_pos + 1; m_toks[i].type != Tok::End && m_toks[i].line == line; ++i) {
-            const Tok k = m_toks[i].type;
-            if (k == Tok::LParen || k == Tok::LBracket) ++depth;
-            else if (k == Tok::RParen || k == Tok::RBracket) --depth;
-            else if (depth == 0 && k == Tok::LBrace) return true;
-            else if (depth == 0 && (k == Tok::Assign || k == Tok::PlusEq || k == Tok::MinusEq || k == Tok::StarEq ||
-                                    k == Tok::SlashEq || k == Tok::PercentEq))
-                return false;
-        }
-        return false;
-    }
+    bool AtRepeat() const { return Check(Tok::Ident) && Peek().text == "repeat" && RepeatStartsLoop(m_toks, m_pos); }
     // The two forms become loops the VM has, as natively:
     //   repeat N { B }            is   for $hidden in 0..N { B }   (N worked out once; zero or less runs it no time)
     //   repeat { B } until (C)    is   do { B } while (!(C))       (B runs at least once)

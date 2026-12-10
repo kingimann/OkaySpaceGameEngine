@@ -11872,3 +11872,62 @@ Rows S-96 (taken by this batch, the types and compile-time lane), T-24, T-25, T-
 
 Written from our own native compiler's rules and messages (design note 2.2, round E3) as its tests show them, and the
 general idea of tagged unions. No other project's code. **Possible IP conflicts:** none found.
+
+## 155. `const assert` and constant values in the script VM; constant arrays inside functions (2026-12-10)
+
+Rows C-1, C-2, C-7 (section C).
+
+### 155.1 Existing code (rules 19c, 19d)
+
+- Natively: `const assert` (design note 116.4: `ConstAssertParts`, `ConstAssert`, OS2262, OS2012, OS1002), constant
+  arrays at module level (design note 82: `GlobalDecl::constArray`, `ConstArrayRoot`, `ConstArrayChanged`, OS2022),
+  refused inside a function with OS2011 (`ConstStatement`).
+- The VM: `const` names were refused only when assigned while running ("'K' is const"); an item of a constant array
+  could be changed, and a constant could hold anything (a list, a variable's value). `const assert(..)` read as an old
+  function declaration (OS2101).
+- The VM parser keeps each function's declared names (`m_itemVars`, `ItemScope`, design note 135) and lowers to hidden
+  builtins (`InstallSyntaxBuiltins`).
+
+### 155.2 What changed
+
+- **Native: constant arrays inside functions.** The module-level reading moved into `ConstDeclRest`, used by both.
+  Inside a function the array is the same module data, kept as a global under a name no program can write (`L$1`),
+  which `L` means from its declaration to the end of its block (`localConstArrays_`, one map per open block; read where
+  a name expression is made); messages say `L` (`GlobalDecl::shownName`). A variable of the function in its value is
+  OS2020 (the global's value is checked in the module, where the variable is unknown), a name declared twice in a
+  block OS2004; one in a `when` block that is not chosen is dropped.
+- **VM: constants.** The parser keeps each scope's constants (`m_consts`: 1 a value, 2 an array) next to its other
+  names, and refuses while reading what natively is refused: a variable in a constant's value (OS2112 at the top level,
+  OS2020 in a function, `VariableIn`), a list, map or object as a constant (OS2002), `const T[] K = []` or one not from
+  a literal (OS2020), and any change of a constant array's item (`=`, `+=`, `++`, `<<=`, `+%=`, `??=`: OS2022 with the
+  native words, `ConstArrayTarget`). `var t = K` is a copy (`__new_list`). `T[N]` with a constant array checks its
+  length (design note 154).
+- **VM: `const assert(condition, "message")`** (`ParseConstAssert`): a variable in the condition is OS2262 and a message
+  that is not a text in quotes OS1002, while reading; the check is `__const_assert` (OS2012 for a condition that is not
+  a bool, OS2262 with the message for a false one). The checks that read only constants, literals and calls are moved
+  before the program's statements, after its top-level constants (the parser puts those first), so a failing one stops
+  the program before it prints anything, even one in a function that never runs; one that reads a constant of its own
+  function, or in a generic function, runs where it stands.
+
+### 155.3 Not done
+
+- The VM has no `SizeOf` (T-5), stops at the first failing check (natively all in one report), and a panic inside a
+  check is a panic (natively OS2020); a call in a constant's value runs when its line runs.
+- Constant arrays in the VM are lists like the others: passed on or kept in a field, it is the same list (T-29).
+
+### 155.4 Tests
+
+- Native: `run/const_array_local` (in functions, two blocks with the same name, structs, `foreach`, `length`, a copy
+  changed, in a lambda); `bad/const_array_local` (now a write inside a function, OS2022), `const_array_local_variable`
+  (OS2020), `const_array_local_scope` (OS2001 after its block), `const_array_local_twice` (OS2004),
+  `const_array_local_empty` (OS2020).
+- Both sides: `both/agree/const_assert`, `const_array_local`; `both/refuse/const_assert_fails`, `_no_message`,
+  `_not_bool`, `_not_const`, `_message_not_text`, `_call`, `_function_not_run`, `const_array_write`,
+  `const_array_local_write`, `const_array_empty`, `const_value_variable`, `const_value_local_variable`,
+  `const_value_list`, `const_value_object`.
+- The wiki's examples in [Data Types and Variables](../wiki/okayscript/Data-Types-and-Variables.md#constant-arrays).
+
+### 155.5 Written from, and IP
+
+Written from our own design notes 82 and 116.4 and the native compiler's messages. No other project's code.
+**Possible IP conflicts:** none found.

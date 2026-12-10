@@ -778,6 +778,20 @@ template <class V, class Map> void InstallSyntaxBuiltins(Map& b) {
         v.AsArray()->assign(n < (1u << 20) ? n : (1u << 20), kind ? DefaultForKind<V>(kind) : V{});
         return kind ? TypedCollection<V>(std::move(v), CollectionItems(kind, false)) : v;
     };
+    // `const assert(condition, "message")` (design note 155, as natively): a condition that is not a bool is OS2012, a
+    // false one OS2262 with the message
+    b["__const_assert"] = [](std::vector<V>& a) -> V {
+        if (a.empty()) return V{};
+        if (!a[0].IsBool()) {
+            bool lit = false;
+            const std::string t = GenericTypeOf(a[0], lit);
+            throw RuntimeError("error OS2012: `const assert` needs a bool condition, found " +
+                               (t.empty() ? std::string(ValueKindName(a[0])) : t), 0);
+        }
+        if (!a[0].AsBool())
+            throw RuntimeError("error OS2262: const assert failed" + (a.size() > 1 ? ": " + a[1].AsString() : std::string()), 0);
+        return V{};
+    };
     // `Color.FromValue(n)` (design note 154): __enum_from(n, "Color", "Red", 0, "Green", 1, ..): the case whose number
     // is n as a `Color?` (None when none is); the engine's rules: n itself, or null
     b["__enum_from"] = [](std::vector<V>& a) -> V {

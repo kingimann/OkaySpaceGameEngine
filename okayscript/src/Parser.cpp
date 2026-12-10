@@ -605,7 +605,15 @@ public:
         if (m_aliasError) throw *m_aliasError;
         std::vector<StmtPtr> top;
         ParseMembers(top, funcs);
-        return top;
+        if (m_constAsserts.empty()) return top;
+        // `const assert` (design note 155): the top-level constants first, then the checks, then the rest
+        std::vector<StmtPtr> out;
+        for (StmtPtr& st : top)
+            if (auto* d = dynamic_cast<VarDeclStmt*>(st.get()); d && (d->kind & KConst)) out.push_back(std::move(st));
+        for (StmtPtr& st : m_constAsserts) out.push_back(std::move(st));
+        for (StmtPtr& st : top)
+            if (st) out.push_back(std::move(st));
+        return out;
     }
     // The top level's members to the end; a `defer` there runs when the program's statements end (design note 143).
     void ParseMembers(std::vector<StmtPtr>& out, std::unordered_map<std::string, FunctionDecl>& funcs) {
@@ -726,7 +734,7 @@ public:
             return;
         }
         if (IsEnumAhead()) { SkipEnumDecl(); return; }
-        if (AtRepeat()) { top.push_back(ParseStatement()); return; }   // before `repeat until (..)` reads as a function
+        if (AtRepeat() || ConstAssertAhead()) { top.push_back(ParseStatement()); return; }   // not read as a function
         {   // C# words OkayScript has no meaning for: say so plainly instead of a confusing parse error
             std::size_t i = m_pos;
             while (m_toks[i].type == Tok::Ident && (m_toks[i].text == "public" || m_toks[i].text == "private" ||
@@ -1182,7 +1190,7 @@ private:
             decl.isAsync = m_asyncNext;
             m_asyncNext = false;
             struct Restore { int& k; int v; ~Restore() { k = v; } } restore{m_fnKind, savedKind};
-            ItemScope items(m_itemVars);
+            ItemScope items(*this);
             for (std::size_t i = 0; i < decl.params.size(); ++i) {   // a parameter hides an outer variable's type
                 const unsigned char pi = i < decl.paramItems.size() ? decl.paramItems[i] : 0;
                 m_itemVars.back()[decl.params[i]] = {(unsigned char)((pi & kOptionalItems) ? pi : pi & 0x0F), (pi & 0x20) != 0};
@@ -1892,6 +1900,7 @@ private:
             return s;
         }
         if (AtRepeat()) return ParseRepeat();   // owner point 6, design note 125
+        if (ConstAssertAhead()) return ParseConstAssert();   // design note 155
         if (EmitAhead()) return ParseEmit();   // design note 73
         // yield return <expr>; / yield break;  (coroutines)
         if (Check(Tok::Ident) && Peek().text == "yield" && m_toks[m_pos + 1].line == Peek().line &&
@@ -2098,6 +2107,12 @@ private:
                 init = std::make_unique<CallExpr>("__none");   // `long? x` starts as None
             }
             if (ofTypeParam) init = TypeParamValue(std::move(init), typeParam, declLine);
+            if (auto* from = dynamic_cast<VarExpr*>(init.get()); from && !from->dotted && IsConstArray(from->n)) {
+                auto copy = std::make_unique<CallExpr>("__new_list");   // `var t = K`: a copy to change (design note 155)
+                copy->line = declLine;
+                copy->args.push_back(std::move(init));
+                init = std::move(copy);
+            }
             if (!isVar && !opt) {
                 const std::size_t here = m_pos;
                 m_pos = declStart;
@@ -2106,6 +2121,15 @@ private:
             }
             CheckLiteralInit(kind, name, init.get(), declLine, initCol);
             NoteItems(name, item, init.get());
+            if (kind & KConst) {   // design note 155: what it holds must be known while compiling, as natively
+                bool isArray = false;
+                for (std::size_t i = declStart; m_toks[i].type == Tok::Ident && i < m_pos; i = SkipTypeSuffix(i + 1))
+                    if (m_toks[i + 1].type == Tok::LBracket && m_toks[SkipTypeSuffix(i + 1)].type == Tok::Ident) isArray = true;
+                CheckConstValue(name, isArray, init.get(), m_toks[declStart]);
+                m_consts.back()[name] = isArray ? 2 : 1;
+            } else {
+                m_consts.back().erase(name);
+            }
             if (!Check(Tok::Comma)) { EndStatement(); return std::make_unique<VarDeclStmt>(name, std::move(init), kind); }
             auto multi = std::make_unique<MultiStmt>();   // int a = 1, b = 2;
             multi->list.push_back(std::make_unique<VarDeclStmt>(name, std::move(init), kind));
@@ -2494,7 +2518,7 @@ private:
             Expect(Tok::RParen, "')'");
         }
         Expect(Tok::Arrow, "'=>'");
-        ItemScope items(m_itemVars);
+        ItemScope items(*this);
         for (const std::string& p : lam->params) m_itemVars.back()[p] = {(unsigned char)KAny, false};
         if (Check(Tok::LBrace)) lam->body = ParseBlock();
         else {
@@ -2536,7 +2560,15 @@ private:
     }
     ExprPtr ParseAssignment() {
         if (IsLambdaAhead()) return ParseLambda();
+        const Token targetAt = Peek();
         ExprPtr left = ParseTernary();
+        // `K[0] = 5`, `K[i] += 1`, `K[0]++` on a constant array (design note 155): natively OS2022
+        if (const VarExpr* k = ConstArrayTarget(left.get()))
+            if (BitAssignAhead() != Tok::End || WrappingAhead(true) || Check(Tok::Assign) || Check(Tok::PlusEq) ||
+                Check(Tok::MinusEq) || Check(Tok::StarEq) || Check(Tok::SlashEq) || Check(Tok::PercentEq) ||
+                Check(Tok::Inc) || Check(Tok::Dec) || Check(Tok::QuestionQuestionEq))
+                throw ScriptError("error OS2022: `" + k->n + "` is a constant array: its items cannot be changed (copy it "
+                                  "into a variable to change the copy: `var t = " + k->n + "`)", targetAt.line, targetAt.column);
         if (const Tok bop = BitAssignAhead(); bop != Tok::End) {   // x <<= n is x = x << n (design note 137)
             m_pos += 2;
             return CompoundAssign(std::move(left), bop, ParseAssignment());
@@ -3842,11 +3874,151 @@ private:
         }
         return {(unsigned char)KAny, false};
     }
-    struct ItemScope {
-        std::vector<std::unordered_map<std::string, std::pair<unsigned char, bool>>>& s;
-        explicit ItemScope(std::vector<std::unordered_map<std::string, std::pair<unsigned char, bool>>>& v) : s(v) { s.emplace_back(); }
-        ~ItemScope() { s.pop_back(); }
+    struct ItemScope {   // a function's or lambda's names: their item types, and its constant arrays (design note 155)
+        ParserImpl& p;
+        explicit ItemScope(ParserImpl& parser) : p(parser) { p.m_itemVars.emplace_back(); p.m_consts.emplace_back(); }
+        ~ItemScope() { p.m_itemVars.pop_back(); p.m_consts.pop_back(); }
     };
+    // `const long K = 3` and `const int[] K = [..]` (design note 155; C-1, C-2): the constants each function scope
+    // declares (1 a value, 2 an array), innermost last
+    std::vector<std::map<std::string, int>> m_consts{1};
+    // What the name `n` is where it is read: 2 a constant array, 1 another constant, 0 a variable of this program
+    // (declared in a scope: a parameter, `var`, a typed declaration), -1 not declared here (a function, an enum, a
+    // global set by assignment, the VM's library). `level` gets the scope that declares it (0 the top level).
+    int NameIsConst(const std::string& n, std::size_t* level = nullptr) const {
+        for (std::size_t i = m_itemVars.size(); i-- > 0;) {
+            if (i < m_consts.size()) {
+                auto c = m_consts[i].find(n);
+                if (c != m_consts[i].end()) { if (level) *level = i; return c->second; }
+            }
+            if (m_itemVars[i].count(n)) { if (level) *level = i; return 0; }
+        }
+        return -1;
+    }
+    bool IsConstArray(const std::string& n) const { return NameIsConst(n) == 2; }
+    // The first name in `e` that is a variable of this program (NameIsConst 0), for a value that must be known while
+    // compiling; `local` is set when some name in `e` is declared inside a function (it can't be checked early).
+    const VarExpr* VariableIn(const Expr* e, bool& local) const {
+        if (!e) return nullptr;
+        if (auto* v = dynamic_cast<const VarExpr*>(e)) {
+            const std::string root = v->n.substr(0, v->n.find('.'));
+            std::size_t level = 0;
+            const int k = NameIsConst(root, &level);
+            if (k >= 0 && level > 0) local = true;
+            return k == 0 ? v : nullptr;
+        }
+        if (auto* b = dynamic_cast<const BinaryExpr*>(e)) {
+            if (auto* x = VariableIn(b->l.get(), local)) return x;
+            return VariableIn(b->r.get(), local);
+        }
+        if (auto* l = dynamic_cast<const LogicalExpr*>(e)) {
+            if (auto* x = VariableIn(l->l.get(), local)) return x;
+            return VariableIn(l->r.get(), local);
+        }
+        if (auto* u = dynamic_cast<const UnaryExpr*>(e)) return VariableIn(u->e.get(), local);
+        if (auto* t = dynamic_cast<const TernaryExpr*>(e)) {
+            if (auto* x = VariableIn(t->cond.get(), local)) return x;
+            if (auto* x = VariableIn(t->a.get(), local)) return x;
+            return VariableIn(t->b.get(), local);
+        }
+        if (auto* c = dynamic_cast<const CastExpr*>(e)) return VariableIn(c->e.get(), local);
+        if (auto* c = dynamic_cast<const CallExpr*>(e)) {
+            for (const ExprPtr& a : c->args)
+                if (auto* x = VariableIn(a.get(), local)) return x;
+            return nullptr;
+        }
+        if (auto* ix = dynamic_cast<const IndexExpr*>(e)) {
+            if (auto* x = VariableIn(ix->arr.get(), local)) return x;
+            return VariableIn(ix->index.get(), local);
+        }
+        if (auto* m = dynamic_cast<const MemberExpr*>(e)) return VariableIn(m->obj.get(), local);
+        if (auto* m = dynamic_cast<const MethodCallExpr*>(e)) {
+            if (auto* x = VariableIn(m->obj.get(), local)) return x;
+            for (const ExprPtr& a : m->args)
+                if (auto* x = VariableIn(a.get(), local)) return x;
+        }
+        return nullptr;
+    }
+    // `const` declared at m_pos's statement (`const long K = v`, `const int[] K = [..]`): what natively is refused
+    // about its value (design note 155): a variable in it (OS2112 at the top level, OS2020 in a function), a list,
+    // map or object (OS2002), a constant array that is not a literal or is empty (OS2020).
+    void CheckConstValue(const std::string& name, bool isArray, const Expr* init, const Token& at) const {
+        if (!init) return;
+        if (isArray) {
+            auto* a = dynamic_cast<const ArrayExpr*>(init);
+            if (!a && !IsCallOf(init, "__fixed_array"))
+                throw ScriptError("error OS2020: `const T[] " + name + "` takes its length from an array literal `[...]`; "
+                                  "with any other value write the length: `const T[N] " + name + "`", at.line, at.column);
+            if (a && a->elems.empty())
+                throw ScriptError("error OS2020: a constant array holds at least one item", at.line, at.column);
+        } else {
+            const char* what = dynamic_cast<const ArrayExpr*>(init) ? "a list or an array"
+                             : dynamic_cast<const MapExpr*>(init) ? "a map"
+                             : dynamic_cast<const NewExpr*>(init) ? "an object" : nullptr;
+            if (what)
+                throw ScriptError(std::string("error OS2002: a constant is a number, a bool, a char or a string_view, not ") +
+                                  what, at.line, at.column);
+        }
+        bool local = false;
+        if (const VarExpr* v = VariableIn(init, local)) {
+            const std::string n = v->n.substr(0, v->n.find('.'));
+            if (m_fnKind == 0)
+                throw ScriptError("error OS2112: `" + n + "` is a variable of the program's top-level code; a function "
+                                  "cannot use it: pass it as a parameter, or make it a `const`", at.line, at.column);
+            throw ScriptError("error OS2020: `" + name + "` needs a value known while compiling", at.line, at.column);
+        }
+    }
+    // ---- `const assert(condition, "message")` (design note 155; C-7) ----
+    // The checks that do not depend on a function's own names, run before the program's other statements, after its
+    // top-level constants (as natively they are checked while compiling); the rest run where they stand.
+    std::vector<StmtPtr> m_constAsserts;
+    bool ConstAssertAhead() const {
+        return Check(Tok::Ident) && Peek().text == "const" && m_toks[m_pos + 1].type == Tok::Ident &&
+               m_toks[m_pos + 1].text == "assert" && m_toks[m_pos + 2].type == Tok::LParen &&
+               m_toks[m_pos + 1].line == Peek().line;
+    }
+    StmtPtr ParseConstAssert() {
+        const Token at = Peek();
+        m_pos += 3;   // const assert (
+        const Token& condAt = Peek();
+        ExprPtr cond = ParseExpression();
+        ExprPtr message;
+        if (Match(Tok::Comma)) {
+            const Token& m = Peek();
+            if (m.type != Tok::String)
+                throw ScriptError("error OS1002: expected the message of `const assert`, a text in quotes (`const assert("
+                                  "SIZE == 8, \"SIZE must be 8\")`), found " + GotText(), m.line, m.column);
+            message = std::make_unique<StringExpr>(m_toks[m_pos++].text);
+        }
+        Expect(Tok::RParen, "')'");
+        EndStatement();
+        bool local = false;
+        if (const VarExpr* v = VariableIn(cond.get(), local))
+            throw ScriptError("error OS2262: `const assert` is checked while compiling, and `" + v->n.substr(0, v->n.find('.')) +
+                              "` is a variable: its value is only known when the program runs (use constants, or `if` and "
+                              "`panic`)", condAt.line, condAt.column);
+        auto call = std::make_unique<CallExpr>("__const_assert");
+        call->line = at.line;
+        call->args.push_back(std::move(cond));
+        if (message) call->args.push_back(std::move(message));
+        auto st = std::make_unique<ExprStmt>(std::move(call));
+        st->line = at.line;
+        st->column = condAt.column;
+        if (local || !m_fnTypeParams.empty()) return st;   // checked where it stands
+        m_constAsserts.push_back(std::move(st));
+        return std::make_unique<BlockStmt>();
+    }
+    // The name at the root of an assignment target (`K[0]`, `K[i].x`), if it is a constant array.
+    const VarExpr* ConstArrayTarget(const Expr* e) const {
+        bool step = false;
+        for (;;) {
+            if (auto* ix = dynamic_cast<const IndexExpr*>(e)) { e = ix->arr.get(); step = true; }
+            else if (auto* m = dynamic_cast<const MemberExpr*>(e)) { e = m->obj.get(); step = true; }
+            else break;
+        }
+        auto* v = dynamic_cast<const VarExpr*>(e);
+        return step && v && !v->dotted && IsConstArray(v->n) ? v : nullptr;
+    }
     int m_stmtNesting = 0;                                  // statement / block / lambda recursion depth
     int m_unpackLoops = 0;                                  // hidden variables of `for [a, b] in xs` loops
     int m_rangeLoops = 0;                                   // hidden variables of `for i in a..b` and `repeat n`

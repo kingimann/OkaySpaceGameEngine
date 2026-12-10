@@ -116,7 +116,8 @@ explains it.
 | `for i in a..b`, `foreach (i in a..b)` | yes | yes (since 2026-12-10; before, refused) | the same rules: `b` worked out once and first, `i` read only, the ends' type (a script finds a wrong type or a float end while running) |
 | `repeat N { }`, `repeat { } until (c)` | yes | yes (since 2026-12-10; before, refused) | [Functions and Control Flow](Functions-and-Control-Flow#repeat) |
 | `~x` (bitwise not) | yes | yes | [Language Reference](Language-Reference#operators-and-precedence) |
-| Constant arrays `const int[] K = [..]` | yes | no | [Data Types and Variables](Data-Types-and-Variables#constant-arrays) |
+| Constant arrays `const int[] K = [..]` | yes, also inside functions (2026-12-10) | `okayscript script`: yes since 2026-12-10 (design note 155): changes refused, `var t = K` a copy | [Data Types and Variables](Data-Types-and-Variables#constant-arrays) |
+| `const assert(condition, "message")` | yes, while compiling | `okayscript script`: yes since 2026-12-10, before the program's statements run (design note 155) | [Data Types and Variables](Data-Types-and-Variables#checks-while-compiling-const-assert) |
 | `a ? b : c` | no (use `if` as a value) | yes | [Functions and Control Flow](Functions-and-Control-Flow#if-and-match-as-values) |
 | `T?`, `None`, `??`, `?.`, `is Has(v)` | yes | `okayscript script`: yes since 2026-12-10 (design note 138); in the engine `None` is `null` | [Data Types and Variables](Data-Types-and-Variables#shorter-optionals) |
 | `match` (statement and value) | yes | yes since 2026-12-10, the same patterns and checks (OS2050, OS2051) | [Functions and Control Flow](Functions-and-Control-Flow#match) |

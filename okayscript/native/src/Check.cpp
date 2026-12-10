@@ -3936,7 +3936,18 @@ private:
                     if (ContainsSlice(t))
                         Fail("OS2011", d.type->line, d.type->col,
                              "a variable of the module cannot be a slice yet (stage 5: borrows)");
-                    if (d.init) Require(*d.init, Check(*d.init, t), t);
+                    if (d.init && !d.shownName.empty()) {   // a constant array inside a function (design note 155)
+                        try {
+                            Require(*d.init, Check(*d.init, t), t);
+                        } catch (const CompileError& e) {
+                            if (e.code != "OS2001" || e.silent) throw;
+                            Fail("OS2020", e.line, e.col, "`" + d.shownName + "` needs a value known while compiling: "
+                                                          "constants, literals and calls, not a variable of the function (" +
+                                                          std::string(e.what()) + ")");
+                        }
+                    } else if (d.init) {
+                        Require(*d.init, Check(*d.init, t), t);
+                    }
                 } else {
                     t = Check(*d.init, nullptr);
                     if (t == voidT) FailAt("OS2002", *d.init, "expected a value, found void");
@@ -6282,8 +6293,10 @@ private:
         return nullptr;
     }
     [[noreturn]] void ConstArrayChanged(const Expr& root, const Expr& at, const std::string& how) {
-        FailAt("OS2022", at, "`" + root.text + "` is a constant array: " + how + " (copy it into a variable to change "
-                             "the copy: `var t = " + root.text + "`)");
+        const GlobalDecl& d = *P.globals[static_cast<std::size_t>(root.global)].decl;
+        const std::string& name = d.shownName.empty() ? root.text : d.shownName;   // one inside a function (note 155)
+        FailAt("OS2022", at, "`" + name + "` is a constant array: " + how + " (copy it into a variable to change "
+                             "the copy: `var t = " + name + "`)");
     }
 
     // The checked expression `e` names storage that may be changed here: a variable that is not read-only, or a

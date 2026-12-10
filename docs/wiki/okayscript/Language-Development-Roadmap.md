@@ -35,17 +35,19 @@ script VM too, the same refusals at the same line ([Data Types](Data-Types-and-V
 constants, `const string_view NAME = "text"` ([Data Types](Data-Types-and-Variables#constants)); a generic function
 with its type arguments as a function value (`Twice<long>`), a public function of another module as a value
 (`lib.F`), and type arguments worked out from where the result goes (`long x = Make()`)
-([Functions and Control Flow](Functions-and-Control-Flow#generic-functions)). **Planned**, not started: constant
-arrays inside functions; build values (`os`, `arch`) as values and `-D` build flags; a generic as a value worked out
-from the function type it goes to; the VM side of `AlignOf` and `const assert`.
+([Functions and Control Flow](Functions-and-Control-Flow#generic-functions)). **Planned**, not started: build values
+(`os`, `arch`) as values and `-D` build flags; a generic as a value worked out from the function type it goes to; the
+VM side of `AlignOf` (constant arrays inside functions came on 2026-12-10, design note 155).
 
 **Types and compile time in the script VM (2026-12-10, design notes 153 to 158)**, `okayscript script`, checked by
 running the same programs through both sides (`tests/both/`): generic functions, generic structs and classes, methods
 with their own type parameters and the built-in constraints, with the native refusals at the same line (design note
 153; [Functions and Control Flow](Functions-and-Control-Flow#generic-functions)); enums whose cases carry values,
 taken apart by `match`, and `E.Count`, `E.Cases()`, `E.FromValue(n)` and `T[E]` arrays (design note 154;
-[Structures and Objects](Structures-and-Objects#enums-with-data)). **Planned** (started, not merged): `const assert`
-and constant arrays inside functions in the VM; interfaces in the VM; `os`/`arch` as values and `-D` build flags.
+[Structures and Objects](Structures-and-Objects#enums-with-data)); `const assert`, constant arrays and constants
+that hold only values known while compiling, and constant arrays inside functions on both sides (design note 155;
+[Data Types](Data-Types-and-Variables#constant-arrays)). **Planned** (started, not merged): interfaces in the VM;
+`os`/`arch` as values and `-D` build flags.
 
 **Contents**
 

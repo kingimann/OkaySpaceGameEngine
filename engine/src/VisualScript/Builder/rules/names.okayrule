@@ -1,0 +1,6 @@
+okaybuilder 1 names
+# The capability names rules may provide, require and order by (docs/design/okaybuilder.md 3.1). One line each:
+# name <capability> "<plain label>" "<what it means>". Packs add names under their own prefix (later).
+name score.total "Score" "The score for the whole scene: one number every section adds to."
+name tag.player "Player tag" "The tag the player's object has."
+name moves.self "Moves this object" "A section that changes where this object is."

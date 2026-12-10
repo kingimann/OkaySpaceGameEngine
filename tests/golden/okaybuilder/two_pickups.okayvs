@@ -1,0 +1,43 @@
+# OkayVS graph (edited in the Visual Script editor)
+#ob 1 ids 7 s 4
+decl score Number scene "0"
+node 1 OnTagEnter A
+pos 1 64 82
+entry OnTagEnter:A 1
+node 2 AddSceneVar score
+default 2 0 1
+pos 2 354 82
+node 3 SetOn self
+default 3 0 0
+pos 3 644 82
+node 4 OnTagEnter B
+pos 4 64 398
+entry OnTagEnter:B 4
+node 5 AddSceneVar score
+default 5 0 10
+pos 5 354 398
+node 6 SetOn self
+default 6 0 0
+pos 6 644 398
+exec 1 0 2
+exec 2 0 3
+exec 4 0 5
+exec 5 0 6
+comment 40 40 858 236 1 "Collect: gives 1 point(s), then hides"
+comment 40 356 858 236 1 "Collect: gives 10 point(s), then hides"
+#ob section s1 okay.core/score.keep 1 "start=0" parts -
+#ob section s2 okay.core/pickup.score 1 "points=1;sound=no;tag=A;who=tag" parts Trigger
+#ob node 1 s2 touch OnTagEnter live "A" ""
+#ob node 2 s2 add AddSceneVar live "{slot:score.total}" "Amount=1"
+#ob node 3 s2 hide SetOn live "self" "On=0"
+#ob wire s2 x touch 0 add live
+#ob wire s2 x add 0 hide live
+#ob frame s2 0 40 40 858 236 "Collect: gives 1 point(s), then hides" 3ad1
+#ob section s3 okay.core/pickup.score 1 "points=10;sound=no;tag=B;who=tag" parts Trigger
+#ob node 4 s3 touch OnTagEnter live "B" ""
+#ob node 5 s3 add AddSceneVar live "{slot:score.total}" "Amount=10"
+#ob node 6 s3 hide SetOn live "self" "On=0"
+#ob wire s3 x touch 0 add live
+#ob wire s3 x add 0 hide live
+#ob frame s3 1 40 356 858 236 "Collect: gives 10 point(s), then hides" b9df
+#ob var score.total scene score s1,s2,s3 "0"

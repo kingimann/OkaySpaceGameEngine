@@ -590,7 +590,15 @@ std::unique_ptr<VsNode> MakeNode(const std::string& type,
     if (type == "VecY") return std::make_unique<BreakVec3Node>(1);
     if (type == "VecZ") return std::make_unique<BreakVec3Node>(2);
     // Input.
-    if (type == "Key")     { if (!need(1)) return nullptr; return std::make_unique<KeyNode>(args[0].empty() ? ' ' : Input::KeyFromName(args[0]), args.size() > 1 && args[1] == "exact"); }
+    if (type == "Key") {
+        if (!need(1)) return nullptr;
+        // "Key right exact", or the text field as one quoted word ("right exact"), which is how the editor's model saves a text
+        // field with a space in it (an OkayBuilder rule's Key blocks; the checker reads both forms the same way).
+        std::string name = args[0];
+        bool exact = args.size() > 1 && args[1] == "exact";
+        if (name.size() > 6 && name.compare(name.size() - 6, 6, " exact") == 0) { name.resize(name.size() - 6); exact = true; }
+        return std::make_unique<KeyNode>(name.empty() ? ' ' : Input::KeyFromName(name), exact);
+    }
     if (type == "KeyDown") { if (!need(1)) return nullptr; return std::make_unique<KeyDownNode>(args[0].empty() ? ' ' : Input::KeyFromName(args[0])); }
     if (type == "MouseX") return std::make_unique<MouseXNode>();
     if (type == "MouseY") return std::make_unique<MouseYNode>();

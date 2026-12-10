@@ -30,16 +30,7 @@ struct VsCollapseResult {
     int params = 0, returns = 0;
 };
 
-/// A function name not used by any Function block in `g`: `base`, then base2, base3...
-inline std::string VsUniqueFunctionName(const VsEditGraph& g, const std::string& base = "NewFunction") {
-    auto used = [&](const std::string& n) {
-        for (const auto& x : g.nodes) if (x.type == "FunctionStart" && okay::vs::FunctionNameOf(x.arg) == n) return true;
-        return false;
-    };
-    if (!used(base)) return base;
-    for (int i = 2; i < 10000; ++i) if (!used(base + std::to_string(i))) return base + std::to_string(i);
-    return base + "_";
-}
+using okay::vs::VsUniqueFunctionName;   // moved to the engine's VsEditGraph.hpp (OkayBuilder's FN uses it too)
 
 /// A pin label as a parameter / return name: letters, digits and _, starting with a letter, lower-case first letter.
 inline std::string VsSigIdent(const std::string& label, const char* fallback) {

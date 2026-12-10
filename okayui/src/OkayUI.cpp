@@ -905,6 +905,36 @@ void overlayClipSet(bool on, int x, int y, int w, int h) {
 }
 }   // namespace
 void overlayClipOff() { overlayClipSet(false, 0, 0, 0, 0); }
+// The overlay is one batch drawn in the order it was made, so a list made before the rows of the menu it lies on would be drawn under
+// them. Its triangles are moved to the end (a rotation of the index range: the vertices stay where they are); the spans (texture and
+// clip from an index on) are rebuilt so every triangle keeps the state it was made with, and what is drawn next keeps the last state.
+void overlayRaise(int i0, int i1) {
+    if (i0 < 0 || i1 <= i0 || i1 >= g_oni || (i0 % 3) != 0 || (i1 % 3) != 0) return;   // nothing after it, or not whole triangles
+    auto stateAt = [](int j) {   // the span in force at index j
+        OverlaySpan st{0, g_defTex};
+        for (int k = 0; k < g_novSpans && g_ovSpans[k].startIdx <= j; ++k) st = g_ovSpans[k];
+        return st;
+    };
+    const int n = i1 - i0, end = g_oni;
+    const OverlaySpan atI1 = stateAt(i1), last = g_novSpans > 0 ? g_ovSpans[g_novSpans - 1] : OverlaySpan{0, g_defTex};
+    OverlaySpan out[kMaxOvSpans];
+    int no = 0;
+    auto add = [&](OverlaySpan st, int at) {
+        if (no >= kMaxOvSpans) { no = kMaxOvSpans + 1; return; }
+        st.startIdx = at;
+        if (no > 0 && out[no - 1].startIdx == at) out[no - 1] = st; else out[no++] = st;
+    };
+    for (int k = 0; k < g_novSpans && g_ovSpans[k].startIdx < i0; ++k) add(g_ovSpans[k], g_ovSpans[k].startIdx);   // before: as they were
+    add(atI1, i0);                                                                                             // what followed moves up
+    for (int k = 0; k < g_novSpans; ++k) if (g_ovSpans[k].startIdx > i1 && g_ovSpans[k].startIdx < end) add(g_ovSpans[k], g_ovSpans[k].startIdx - n);
+    add(stateAt(i0), end - n);                                                                                 // the raised triangles
+    for (int k = 0; k < g_novSpans; ++k) if (g_ovSpans[k].startIdx > i0 && g_ovSpans[k].startIdx < i1) add(g_ovSpans[k], end - n + (g_ovSpans[k].startIdx - i0));
+    add(last, end);                                                                                            // drawing goes on as before
+    if (no > kMaxOvSpans) return;   // too many changes of state to keep: leave the order as it is
+    std::rotate(g_ovIdx + i0, g_ovIdx + i1, g_ovIdx + end);
+    for (int k = 0; k < no; ++k) g_ovSpans[k] = out[k];
+    g_novSpans = no;
+}
 void overlayClipToStack() {
     if (g_clipTop <= g_clipBase) { overlayClipOff(); return; }
     const auto& r = g_clipStack[g_clipTop - 1];
@@ -3989,7 +4019,7 @@ static bool colorEditPicker(int id, bool swatchClicked, float sx, float sy, floa
     const int pkey = id ^ 0x7c1c;
     if (swatchClicked) {
         PopupSlot* p = popupSlot(pkey, true);
-        if (p) { p->open = true; p->x = sx; p->y = sy + h + 2.0f; p->w = std::max(240.0f, std::min(300.0f, w)); p->modal = false; g_openPopupThisFrame = pkey; }
+        if (p) { p->open = true; p->x = sx; p->y = sy + h + 2.0f; p->w = std::max(240.0f, std::min(300.0f, w)); p->modal = false; p->atPointer = false; g_openPopupThisFrame = pkey; }
     }
     if (beginPopupBody(pkey)) {
         float tmp[4] = {c[0], c[1], c[2], n == 4 ? c[3] : 1.0f};
@@ -4406,7 +4436,7 @@ bool BeginPopupContextWindow(const char* id) {
     // A right click on the window's own background (over the window, not over any item or a window above) opens it at the pointer.
     if (g_lay.active && g_curWin.valid && g_rPressed && g_hot == 0 && g_active == 0 && IsWindowHovered()) {
         PopupSlot* p = popupSlot(pid, true);
-        if (p) { p->open = true; p->x = g_in.mouseX; p->y = g_in.mouseY; p->w = 0.0f; g_openPopupThisFrame = pid; std::snprintf(p->name, sizeof p->name, "%s", id ? id : ""); }
+        if (p) { openPopupAtPointer(*p); std::snprintf(p->name, sizeof p->name, "%s", id ? id : ""); }
     }
     return beginPopupBody(pid);
 }

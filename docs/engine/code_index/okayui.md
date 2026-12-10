@@ -2,7 +2,7 @@
 
 # Code index: okayui
 
-Back to the [code index](../code_index.md). 16 headers, 739 names.
+Back to the [code index](../code_index.md). 16 headers, 744 names.
 
 ## `okayui/include/okay/UI/OkayUI.hpp`
 
@@ -749,6 +749,11 @@ Back to the [code index](../code_index.md). 16 headers, 739 names.
 - `RowHeight` function, line 42: A popup row's height: 'asked' (when above 0 and finite), never under 'textH + spacingY'.
 - `TallBox` struct, line 50: Where a plain popup's box goes when it may be taller than the display. 'y' is where it would start, 'contentH' its content's
 - `FitTallPopup` function, line 51
+- `PointerBox` struct, line 66: Where a popup opened at the pointer goes (a right-click menu): its box 'w' x 'h' starts 'gap' pixels right of and below the pointer
+- `PlaceAlong` function, line 67
+- `PlaceAtPointer` function, line 76
+- `SubSide` struct, line 90: Which side of its parent list a sub-menu's list goes on. The parent list spans [parentX0, parentX1); the new list is 'w' wide.
+- `PlaceSubMenu` function, line 91
 
 ## `okayui/include/okay/UI/OkayUIRender.hpp`
 

@@ -30,6 +30,7 @@
 #include "okay/Components/ScriptComponent.hpp"
 #include "okay/Components/VisualScriptComponent.hpp"
 #include "okay/Core/Log.hpp"
+#include "okay/Core/StringUtil.hpp"
 #include "okay/JavaScript/JavaScriptVM.hpp"
 #include "okay/Lua/LuaScriptVM.hpp"
 #include "okay/Scene/GameObject.hpp"
@@ -69,13 +70,8 @@ namespace fs = std::filesystem;
 
 const char* const kLanguages[] = {"okayscript", "lua", "javascript", "csharp"};
 
-std::string Lower(std::string s) {
-    for (char& ch : s) ch = (char)std::tolower((unsigned char)ch);
-    return s;
-}
-
 bool IsScriptFile(const fs::path& p) {
-    const std::string e = Lower(p.extension().u8string());
+    const std::string e = str::LowerAscii(p.extension().u8string());
     return e == ".okay" || e == ".lua" || e == ".js" || e == ".cs";
 }
 
@@ -757,7 +753,7 @@ bool Scan(Call& c, ProjectScan& scan, Result& fail) {
     std::sort(files.begin(), files.end());
     std::vector<std::pair<std::string, std::string>> sceneTexts;
     for (const fs::path& p : files) {
-        const std::string ext = Lower(p.extension().u8string());
+        const std::string ext = str::LowerAscii(p.extension().u8string());
         std::string text;
         if (!(IsScriptFile(p) || ext == ".okayvs" || ext == ".okayscene" || ext == ".okayprefab")) continue;
         if (!ReadAssetText(p.u8string(), text) || text.size() > (8u << 20)) continue;
@@ -966,7 +962,7 @@ Result ScriptTest(Call& c) {
         std::error_code ec;
         std::vector<std::string> found;
         for (fs::recursive_directory_iterator it(fs::u8path(root), fs::directory_options::skip_permission_denied, ec), end; !ec && it != end; it.increment(ec))
-            if (it->is_regular_file(ec) && Lower(it->path().extension().u8string()) == ".okaytest") found.push_back(it->path().u8string());
+            if (it->is_regular_file(ec) && str::LowerAscii(it->path().extension().u8string()) == ".okaytest") found.push_back(it->path().u8string());
         std::sort(found.begin(), found.end());
         for (const std::string& p : found) runFile(p);
     }

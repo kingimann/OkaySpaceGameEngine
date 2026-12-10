@@ -57,6 +57,14 @@ const Param kGraph = okay::automation::Arg("graph", ParamType::String, "The .oka
 /// The graph file a parameter names (a new one goes in the project's Assets).
 std::string GraphPath(Call& c, EditorState& ed) { return ProjectFile(ed, c.Str("graph"), true); }
 
+/// The graph file a command names, read and loaded. False with `fail` (not_found) when there is none.
+bool ReadGraph(Call& c, EditorState& ed, std::string& path, std::string& text, VsEditGraph& g, Result& fail) {
+    path = GraphPath(c, ed);
+    if (!EditorState::ReadTextFile(path, text)) { fail = Result::Fail(code::NotFound, "There is no graph file " + path + "."); return false; }
+    g.fromText(text);
+    return true;
+}
+
 Value IssuesJson(const std::string& text, const std::string& baseDir, int* errors) {
     Value out = Value::Arr();
     int n = 0;
@@ -392,11 +400,9 @@ void AddVsCommands(Registry& reg) {
     r.Add(EditorCommand("vs.inspect", "Read a visual script graph: its nodes, flow and data wires, variables, and the checker's problems. With details: what the canvas draws for each block (title, colour, badge, plain sentence, problem, setting, plugs with their typed values).",
               {kGraph, okay::automation::Arg("details", ParamType::Boolean, "Also each block's drawing details (a phone's canvas draws from them).")},
               "{graph, nodes, exec, data, variables, issues, errors}", 0, [](Call& c, EditorState& ed) {
-                  const std::string path = GraphPath(c, ed);
-                  std::string text;
-                  if (!EditorState::ReadTextFile(path, text)) return Result::Fail(code::NotFound, "There is no graph file " + path + ".");
+                  std::string path, text;
                   VsEditGraph g;
-                  g.fromText(text);
+                  if (Result fail; !ReadGraph(c, ed, path, text, g, fail)) return fail;
                   const std::string base = ed.projectDir().empty() ? fs::u8path(path).parent_path().string() : ed.projectDir();
                   std::vector<okay::vs::VsIssue> found;
                   if (c.Bool("details", false)) found = okay::vs::ValidateGraphText(text, base);
@@ -771,11 +777,9 @@ void AddVsCommands(Registry& reg) {
     r.Add(EditorCommand("vs.to_script", "Turn a visual script into OkayScript text, the way the Visual Script editor exports it (CompileToOkayScript), with the blocks it could not turn into text, and the text's own check (api.check). Nothing is written.",
               {kGraph},
               "{source, lines, exportIssues: [{node, message}], check}", 0, [](Call& c, EditorState& ed) {
-                  const std::string path = GraphPath(c, ed);
-                  std::string text;
-                  if (!EditorState::ReadTextFile(path, text)) return Result::Fail(code::NotFound, "There is no graph file " + path + ".");
+                  std::string path, text;
                   VsEditGraph g;
-                  g.fromText(text);
+                  if (Result fail; !ReadGraph(c, ed, path, text, g, fail)) return fail;
                   std::vector<okay::vs::VsIssue> exportIssues;
                   const std::string source = vsed::CompileToOkayScript(g, &exportIssues);
                   Value issues = Value::Arr();

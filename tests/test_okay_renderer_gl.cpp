@@ -2883,6 +2883,7 @@ void Round16Particles(OkayRenderer& r, const char* shots) {
     MeasuringFrame(fs);
     fs->Screen().ao = false;
     fs->Screen().particleLighting = true;
+    SceneRenderer::RayTracing() = false;   // (the lamps' shadow tiles: a lamp the rays trace has none)
     r.SetDrawParticles(true);
     const int W = 200, H = 120;
     const float black[4] = {0, 0, 0, 1};
@@ -2921,7 +2922,8 @@ void Round16Particles(OkayRenderer& r, const char* shots) {
         const SceneRenderer::Stats st = fs->LastStats();
         const double left = MeanAt(px, W, H, vp, Vec3{-0.6f, 1.0f, 0.0f}, 3, 2), right = MeanAt(px, W, H, vp, Vec3{0.6f, 1.0f, 0.0f}, 3, 2);
         std::printf("  a puff under a spot light, a board over its left half: luma left %.1f, right %.1f; batches with the lamps'"
-                    " shadows %u\n", left, right, st.particlesLampShadowed);
+                    " shadows %u (traced %s, lamp shadow tiles %u)\n", left, right, st.particlesLampShadowed, st.rayTraced ? "yes" : "no",
+                    st.localShadowTiles);
         CHECK(st.particlesLampShadowed >= 1);
         CHECK(right > left + 20.0);
         if (shots) PictureShot(r, s, Mat4::Perspective(50.0f, 1.6f, 0.05f, 100.0f) * Mat4::LookAt(eye, at, Vec3{0, 1, 0}), eye, 640, 400,
@@ -10482,12 +10484,14 @@ int main() {
         const double shMid = grey(shadow, mid), noRecvMid = grey(noRecv, mid), rtMid = grey(shadowRt, mid);
         double swDiff = 0.0;
         for (std::size_t i = 0; i < self.size(); ++i) swDiff = std::max(swDiff, std::fabs((double)self[i] - (double)switched[i]));
-        // The CPU form of particles.okayshader's corner light: the corner's made-up facing is the direction to the camera
-        // plus 1.5 x the corner's own offset; a light counts 0.25 + 0.75 max(N . L, 0). The sun here comes from -x, the
-        // camera looks along -z: the two left corners get 0.25 + 0.75 x 1.5 / sqrt(1.5^2 + 1.5^2 + 1), the right ones 0.25;
-        // across the quad (half size 0.8 x the particle's size = 1.2 m) the value is linear.
-        const double cornerL = 0.25 + 0.75 * 1.5 / std::sqrt(1.5 * 1.5 * 2.0 + 1.0), cornerR = 0.25;
-        auto sunAt = [&](double x) { const double k = x / 1.2; return 0.5 * (cornerL + cornerR) + 0.5 * (cornerR - cornerL) * k; };
+        // The CPU form of particles.okayshader's light: the corners' made-up facing is the direction to the camera plus 1.5 x
+        // the corner's own offset, blended across the quad (half size 0.8 x the particle's size = 1.2 m) and, since round 16,
+        // normalised and lit per pixel: a light counts 0.25 + 0.75 max(N . L, 0). The sun here comes from -x, the camera
+        // looks along -z: on the middle row at k = x / 1.2 the facing is (1.5 k, 0, 1), so N . L = -1.5 k / sqrt(2.25 k^2 + 1).
+        auto sunAt = [&](double x) {
+            const double k = x / 1.2;
+            return 0.25 + 0.75 * std::max(0.0, -1.5 * k / std::sqrt(2.25 * k * k + 1.0));
+        };
         const double wantMid = 255.0 * sunAt(0.0), wantSide = 255.0 * (sunAt(-0.3) - sunAt(0.3));
         std::printf("  shining by itself: middle %.1f, left - right %.1f; lit: middle %.1f (ambient alone %.1f; the sun adds %.1f, the"
                     " formula %.1f), left - right %.1f (formula %.1f)\n", selfMid, selfDiff, litMid, ambMid, litMid - ambMid, wantMid,

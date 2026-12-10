@@ -7,7 +7,9 @@
 #include "x64/windows_pe.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cstring>
+#include <tuple>
 #include <map>
 #include <set>
 #include <vector>
@@ -196,6 +198,108 @@ void PruneExecutable(okaycodegen::Module& m) {
     // main, and the compiler's own functions (__okay_*: global initializers and finalizers the start code calls, the
     // operating system layer and stand-ins of windows-x64 that the program writer calls by name)
     KeepReachable(m, [](const std::string& name) { return name == "main" || StartsWith(name, "__okay"); }, true);
+}
+
+void PruneFreestanding(okaycodegen::Module& m, const std::string& entry) {
+    // not as an executable: the program's `export "C"` functions (global symbols) are roots too, and only the data that
+    // is reached is kept (an object's thread pointer item, kThreadSelf, only when something uses it)
+    KeepReachable(m, [&](const std::string& name) {
+        return (!entry.empty() && name == entry) || StartsWith(name, "__okay_init_") || StartsWith(name, "__okay_fini_");
+    });
+}
+
+namespace {
+
+// What a call that the selectors turn into machine code asks of the operating system ("" for a plain CPU instruction
+// such as an atomic or the thread pointer's read): the system call its number names, a thread started (clone), or a
+// signal handler's return.
+std::string OsIntrinsic(const okaycodegen::Inst& in, Target target) {
+    if (in.func == "syscall") {
+        if (!in.args.empty() && in.args[0].kind == okaycodegen::Operand::Kind::Imm)
+            for (const OsCall& c : OsCalls())
+                if ((target == Target::LinuxArm64 ? c.arm64 : c.x64) == in.args[0].imm) {
+                    std::string name = c.name;
+                    for (char& ch : name) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+                    return "makes the `" + name + "` system call";
+                }
+        return "makes a system call";
+    }
+    if (in.func == "__okay_thread_start") return "starts a thread (the `clone` system call)";
+    if (in.func == "__okay_sigreturn") return "makes the `rt_sigreturn` system call";
+    return "";
+}
+
+}  // namespace
+
+std::vector<Diagnostic> FreestandingOsUses(const Program& p, const okaycodegen::Module& m, Target target) {
+    std::map<std::string, const okaycodegen::Function*> funcs;
+    for (const okaycodegen::Function& f : m.funcs) funcs[f.name] = &f;
+    std::map<std::string, const FuncInfo*> info;
+    for (const FuncInfo& fi : p.funcs) info[fi.symbol] = &fi;
+    auto own = [&](const std::string& name) {  // the program's own code (its files and the modules it brings)
+        auto it = info.find(name);
+        return it != info.end() && !IsLibraryModule(it->second->module);
+    };
+    // what each function asks of the operating system itself, then through what it calls (`via`: the next step)
+    std::map<std::string, std::string> why, via;
+    std::map<std::string, std::vector<std::string>> callers;
+    for (const okaycodegen::Function& f : m.funcs)
+        for (const okaycodegen::Block& b : f.blocks)
+            for (const okaycodegen::Inst& in : b.code) {
+                if (in.func.empty()) continue;
+                if (in.op == okaycodegen::Inst::Op::Call) {
+                    std::string os = OsIntrinsic(in, target);
+                    // a C function no part of the program defines, which a library function expects from a C library
+                    if (os.empty() && !funcs.count(in.func) && !StartsWith(in.func, "__okay_") && !own(f.name))
+                        os = "calls `" + in.func + "`, a C library function";
+                    if (!os.empty() && !why.count(f.name)) why[f.name] = os;
+                }
+                if (funcs.count(in.func)) callers[in.func].push_back(f.name);
+            }
+    std::vector<std::string> work;
+    for (const auto& w : why) work.push_back(w.first);
+    for (std::size_t i = 0; i < work.size(); ++i)
+        for (const std::string& c : callers[work[i]])
+            if (!why.count(c)) {
+                why[c] = why[work[i]];
+                via[c] = work[i];
+                work.push_back(c);
+            }
+    std::vector<Diagnostic> out;
+    std::set<std::tuple<int, int, int>> seen;
+    for (const okaycodegen::Function& f : m.funcs) {
+        if (!own(f.name)) continue;
+        for (const okaycodegen::Block& b : f.blocks)
+            for (const okaycodegen::Inst& in : b.code) {
+                if (in.func.empty() || in.pos.file < 0) continue;
+                std::string os = in.op == okaycodegen::Inst::Op::Call ? OsIntrinsic(in, target) : "";
+                std::string path;
+                if (os.empty()) {
+                    // a library function (or a copy the compiler made) on the way to the OS; the program's own
+                    // functions report their own calls
+                    if (!funcs.count(in.func) || own(in.func) || !why.count(in.func)) continue;
+                    os = why[in.func];
+                    for (std::string at = in.func;; at = via[at]) {
+                        path += (path.empty() ? "" : ", then ") + std::string("`") + at + "`";
+                        if (!via.count(at)) break;
+                    }
+                }
+                if (!seen.insert(std::make_tuple(in.pos.file, in.pos.line, in.pos.col)).second) continue;
+                Diagnostic d;
+                d.code = "OS2241";
+                d.file = in.pos.file;
+                d.line = in.pos.line;
+                d.col = in.pos.col;
+                d.message = "a --freestanding program has no operating system layer: " +
+                            (path.empty() ? "this " + os : "this reaches " + path + ", which " + os) +
+                            " (writing, files, the heap, threads and time need the operating system)";
+                out.push_back(std::move(d));
+            }
+    }
+    std::stable_sort(out.begin(), out.end(), [](const Diagnostic& a, const Diagnostic& b) {
+        return std::make_tuple(a.file, a.line, a.col) < std::make_tuple(b.file, b.line, b.col);
+    });
+    return out;
 }
 
 void FinishRuntime(const Program& p, okaycodegen::Module& m, const std::set<std::string>& systems,

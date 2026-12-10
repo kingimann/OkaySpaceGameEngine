@@ -13,6 +13,7 @@
 #include <cfloat>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <functional>
@@ -477,6 +478,10 @@ public:
             for (const FuncDecl& f : P.files[0]->funcs)
                 if (f.generated)
                     InFile(0, [&] {
+                        if (P.freestanding)  // design note 123
+                            Fail("OS2113", f.line, f.col,
+                                 "a --freestanding program starts at the function `--entry` names, so top-level "
+                                 "statements would never run: write a module file and put them in that function");
                         Fail("OS2113", f.line, f.col,
                              "an object for a C or C++ program has no main of its own, so top-level statements would "
                              "never run: put them in an `export \"C\"` function");
@@ -610,6 +615,10 @@ public:
         if (failCount_ == 0) {
             RunCompileTimeCalls();
             ThreadsDone();
+        }
+        if (P.freestanding) {
+            FreestandingEntry();
+            return;
         }
         if (P.objectMode) return;  // an object for a C or C++ program: its `main` is the host's
         const ModuleFile& prog = *P.files[0];
@@ -1313,7 +1322,12 @@ private:
             int raw = Lookup(e.text);
             if (raw <= -2) return localConsts[static_cast<std::size_t>(-2 - raw)].value;
             if (raw == -1)
-                if (const Type* cv = ConstParamValue(e.text)) return cv->cvalue;  // a `const` type parameter (note 122)
+                if (const Type* cv = ConstParamValue(e.text)) {  // a `const` type parameter (note 122)
+                    if (!cv->elem->IsInt())  // note 123: a `const bool` or `const char` one
+                        FailAt("OS2020", e, "`" + e.text + "` is " + A(cv->elem->name) + " (a `const " + cv->elem->name +
+                                                "` type parameter), not a whole number: " + sizeWhat_ + " is a whole number");
+                    return cv->cvalue;
+                }
             auto it = ms.consts.find(e.text);
             if (raw == -1 && it != ms.consts.end()) {
                 EnsureConst(it->second);
@@ -1370,11 +1384,23 @@ private:
         c->kind = Type::Kind::Value;
         c->elem = t;
         c->cvalue = v;
-        c->name = Dec(v);
+        c->name = ConstValueText(t, v);
         const Type* out = c.get();
         P.typeStore.push_back(std::move(c));
         constArgs_[key] = out;
         return out;
+    }
+    // A `const` type argument as it is written: `4`, `true`, `'a'` (design note 123: a character outside printable
+    // ASCII, or a quote or backslash, as `'\u{..}'`).
+    static std::string ConstValueText(const Type* t, i128 v) {
+        if (t->kind == Type::Kind::Bool) return v ? "true" : "false";
+        if (t->IsChar()) {
+            if (v >= 0x20 && v < 0x7f && v != '\'' && v != '\\') return std::string("'") + static_cast<char>(v) + "'";
+            char buf[24];
+            std::snprintf(buf, sizeof buf, "'\\u{%X}'", static_cast<unsigned>(v));
+            return buf;
+        }
+        return Dec(v);
     }
     // The number a `const` type parameter of the instance being worked on stands for, or null.
     const Type* ConstParamValue(const std::string& name) const {
@@ -1394,10 +1420,12 @@ private:
             throw;
         }
         bind = saved;
-        if (!t->IsInt())
+        if (!t->IsInt() && t != boolT && !t->IsChar())
             Fail("OS2056", tp.constType->line, tp.constType->col,
                  "a `const` type parameter is a whole number (signed char, short, int, long or their unsigned forms), "
-                 "not " + A(t->name) + ": `" + tp.name + "` is given a number known while compiling");
+                 "a bool or a char, not " + A(t->name) + ": `" + tp.name + "` is given a value known while compiling" +
+                     (t == strT || t->name == "string" ? " (text is not one: each value makes its own copy of the "
+                                                         "generic, so pass the text as an argument)" : ""));
         return t;
     }
     // Every `const` type parameter of a generic has a whole-number type (checked where the generic is declared).
@@ -1421,6 +1449,7 @@ private:
             return Resolve(r, ms);
         }
         const Type* ct = ConstParamType(tp, tms);
+        if (!ct->IsInt()) return ConstArgOf(ct, ScalarTypeArg(tp, ct, r, ms, what));
         const std::string need = "`" + tp.name + "` of `" + what + "` is a `const " + ct->name + "`: give a whole "
                                  "number known while compiling";
         i128 v = 0;
@@ -1460,6 +1489,80 @@ private:
         if (!Fits(v, ct)) Fail("OS2003", r.line, r.col, Dec(v) + " does not fit in " + ct->name + ", the type of `" + tp.name + "` of `" + what + "`");
         return ConstArgOf(ct, v);
     }
+    // design note 123: the value of a `const bool` or `const char` type argument: `true`, `false`, a character, a
+    // constant of that type (`DEBUG`, `lib.SEP`), a `const` parameter of the generic being worked on, `!` and `&&` `||`
+    // on bools.
+    i128 ScalarTypeArg(const TypeParam& tp, const Type* ct, const TypeRef& r, const ModScope& ms, const std::string& what) {
+        const std::string need = "`" + tp.name + "` of `" + what + "` is a `const " + ct->name + "`: give " +
+                                 (ct == boolT ? "true, false or a bool constant" : "a character ('a') or a char constant");
+        if (r.kind == TypeRef::Kind::Value) return ConstScalar(*r.size, ms, ct, need);
+        if (r.kind == TypeRef::Kind::Named && r.args.empty() && r.name.compare(0, 5, "$type") == 0 && typeRefs_.count(r.name)) {
+            const Type* a = typeRefs_.at(r.name);  // an argument the checker wrote back (a copy it made)
+            if (a->kind == Type::Kind::Value && a->elem == ct) return a->cvalue;
+        }
+        if (r.kind == TypeRef::Kind::Named && r.args.empty() && !LooksLikeTypeName(r.name, ms)) {
+            Expr name;
+            name.kind = ExprKind::Name;
+            name.text = r.name;
+            name.line = r.line;
+            name.col = r.col;
+            if (r.name.find('.') != std::string::npos) {  // `lib.SEP`
+                const std::size_t dot = r.name.rfind('.');
+                name.kind = ExprKind::Field;
+                name.text = r.name.substr(dot + 1);
+                auto base = std::make_unique<Expr>();
+                base->kind = ExprKind::Name;
+                base->text = r.name.substr(0, dot);
+                base->line = r.line;
+                base->col = r.col;
+                name.kids.push_back(std::move(base));
+            }
+            return ConstScalar(name, ms, ct, need);
+        }
+        Fail("OS2056", r.line, r.col, need + ", not the type `" + TypeRefShown(r) + "`");
+    }
+    // A `bool` or `char` known while compiling, of the type `want` (design note 123); `need` starts the message.
+    i128 ConstScalar(const Expr& e, const ModScope& ms, const Type* want, const std::string& need) {
+        auto typed = [&](const Type* t, i128 v, const std::string& shown) -> i128 {
+            if (t != want) FailAt("OS2056", e, need + ", not " + shown + " (" + A(t->name) + ")");
+            return v;
+        };
+        switch (e.kind) {
+        case ExprKind::Bool: return typed(boolT, e.boolValue ? 1 : 0, e.boolValue ? "`true`" : "`false`");
+        case ExprKind::Char: return typed(charT, e.value, "a character");
+        case ExprKind::Name: {
+            const int raw = fn ? Lookup(e.text) : -1;
+            if (raw <= -2) {
+                const ConstInfo& c = localConsts[static_cast<std::size_t>(-2 - raw)];
+                return typed(c.type, c.value, "`" + e.text + "`");
+            }
+            if (raw == -1)
+                if (const Type* cv = ConstParamValue(e.text)) return typed(cv->elem, cv->cvalue, "`" + e.text + "`");
+            auto it = ms.consts.find(e.text);
+            if (raw == -1 && it != ms.consts.end()) {
+                EnsureConst(it->second);
+                const ConstInfo& c = P.consts[static_cast<std::size_t>(it->second)];
+                return typed(c.type, c.value, "`" + e.text + "`");
+            }
+            FailAt("OS2056", e, need + ", not `" + e.text + "` (not a constant)");
+        }
+        case ExprKind::Field:
+            if (const ConstInfo* q = QualConst(e, true)) return typed(q->type, q->value, "`" + e.text + "`");
+            break;
+        case ExprKind::Unary:
+            if (e.op == "!" && want == boolT) return ConstScalar(*e.kids[0], ms, want, need) ? 0 : 1;
+            break;
+        case ExprKind::Binary:
+            if ((e.op == "&&" || e.op == "||") && want == boolT) {
+                const i128 a = ConstScalar(*e.kids[0], ms, want, need), b = ConstScalar(*e.kids[1], ms, want, need);
+                return e.op == "&&" ? (a && b) : (a || b);
+            }
+            break;
+        case ExprKind::Int: FailAt("OS2056", e, need + ", not the number " + e.text);
+        default: break;
+        }
+        FailAt("OS2056", e, need);
+    }
     // Whether a name given as a type argument is a constant: a local or module `const`, another module's
     // (`lib.SIZE`), or a `const` type parameter of the generic being worked on.
     bool NamesConstant(const std::string& n, const ModScope& ms) {
@@ -1497,7 +1600,50 @@ private:
         std::vector<const Type*> args;
         for (std::size_t i = 0; i < rs.size(); ++i)
             args.push_back(i < tps.size() ? TypeArg(tps[i], *rs[i], ms, tms, what) : Resolve(*rs[i], ms));
+        for (std::size_t i = rs.size(); i < tps.size() && tps[i].constDefault; ++i)
+            args.push_back(DefaultTypeArg(tps, args, tms, what));  // `Grid<int, 3>` with `const int H = W` (note 123)
         return args;
+    }
+    // ---- defaults of `const` type parameters (design note 123): `struct Grid<T, const int W, const int H = W>`.
+    // A use may leave out the last arguments when their parameters have defaults; `Grid<int, 3>` and `Grid<int, 3, 3>`
+    // are then one copy (the instance key holds every argument).
+    static bool ArityFits(const std::vector<TypeParam>& tps, std::size_t n) {
+        return n <= tps.size() && n >= RequiredTypeArgs(tps);
+    }
+    static std::size_t RequiredTypeArgs(const std::vector<TypeParam>& tps) {
+        std::size_t n = 0;
+        while (n < tps.size() && !tps[n].constDefault) ++n;
+        return n;
+    }
+    static std::string ArityText(const std::vector<TypeParam>& tps) {
+        const std::size_t least = RequiredTypeArgs(tps);
+        if (least == tps.size()) return Plural(tps.size(), "type argument");
+        return std::to_string(least) + " to " + std::to_string(tps.size()) + " type arguments";
+    }
+    // The default of the next parameter after `before`, worked out in the generic's own module (its file for the
+    // messages), where the parameters before it read as the arguments given for them.
+    const Type* DefaultTypeArg(const std::vector<TypeParam>& tps, const std::vector<const Type*>& before,
+                               const ModScope& tms, const std::string& what) {
+        const TypeParam& tp = tps[before.size()];
+        std::map<std::string, const Type*> b;
+        for (std::size_t i = 0; i < before.size(); ++i) b[tps[i].name] = before[i];
+        TypeRef r;
+        r.kind = TypeRef::Kind::Value;
+        r.line = tp.constDefault->line;
+        r.col = tp.constDefault->col;
+        r.size = CloneExpr(tp.constDefault.get());
+        Context saved = SaveContext();
+        const Type* out = nullptr;
+        try {
+            EnterModule(tms.name);
+            bind = &b;
+            InFile(tms.file, [&] { out = TypeArg(tp, r, tms, tms, what); });
+        } catch (...) {
+            RestoreContext(saved);
+            throw;
+        }
+        RestoreContext(saved);
+        return out;
     }
 
     const Type* Resolve(const TypeRef& r, const ModScope& ms) {
@@ -1591,9 +1737,9 @@ private:
         if (int ai = FindAlias(n, ms, r.line, r.col); ai >= 0) {  // `type Name = ..` (design note 116.3)
             const AliasDecl& ad = *aliasInfos_[static_cast<std::size_t>(ai)].decl;
             if (ad.typeParams.empty() && !r.args.empty()) Fail("OS2056", r.line, r.col, "`" + ad.name + "` takes no type arguments");
-            if (r.args.size() != ad.typeParams.size())
+            if (!ArityFits(ad.typeParams, r.args.size()))
                 Fail("OS2056", r.line, r.col,
-                     "`" + ad.name + "` takes " + Plural(ad.typeParams.size(), "type argument") + " (" + ad.name + "<" +
+                     "`" + ad.name + "` takes " + ArityText(ad.typeParams) + " (" + ad.name + "<" +
                          ParamList(ad.typeParams) + ">), got " + std::to_string(r.args.size()));
             std::vector<const Type*> args =
                 TypeArgList(ad.typeParams, r.args, ms, ScopeOf(aliasInfos_[static_cast<std::size_t>(ai)].module), ad.name);
@@ -1612,9 +1758,9 @@ private:
                 const IfaceInfo& in = P.ifaces[static_cast<std::size_t>(ii)];
                 const std::vector<TypeParam>& tps = in.decl->typeParams;
                 if (!in.isGeneric && !r.args.empty()) Fail("OS2056", r.line, r.col, "`" + in.name + "` takes no type arguments");
-                if (in.isGeneric && r.args.size() != tps.size())
+                if (in.isGeneric && !ArityFits(tps, r.args.size()))
                     Fail("OS2056", r.line, r.col,
-                         "`" + in.name + "` takes " + Plural(tps.size(), "type argument") + " (" + in.name + "<" +
+                         "`" + in.name + "` takes " + ArityText(tps) + " (" + in.name + "<" +
                              ParamList(tps) + ">), got " + std::to_string(r.args.size()));
                 if (!in.isGeneric) return in.type;
                 std::vector<const Type*> args = TypeArgList(tps, r.args, ms, ScopeOf(in.module), in.name);
@@ -1652,9 +1798,9 @@ private:
             const std::string& shown = sid >= 0 ? P.structs[static_cast<std::size_t>(sid)].name : P.enums[static_cast<std::size_t>(eid)].name;
             if (!generic && !r.args.empty())
                 Fail("OS2056", r.line, r.col, "`" + shown + "` takes no type arguments");
-            if (generic && r.args.size() != tps.size())
+            if (generic && !ArityFits(tps, r.args.size()))
                 Fail("OS2056", r.line, r.col,
-                     "`" + shown + "` takes " + Plural(tps.size(), "type argument") + " (" + shown + "<" + ParamList(tps) +
+                     "`" + shown + "` takes " + ArityText(tps) + " (" + shown + "<" + ParamList(tps) +
                          ">), got " + std::to_string(r.args.size()));
             if (!generic) {
                 // an enum is laid out where its size is needed (a field, an element, a variable), not here: a Box<E>
@@ -2713,7 +2859,7 @@ private:
             // (the panic hook, design note 58) come from the C or C++ program the object is linked into, not kernel32.
             const bool kernel32 = fd.cExtern && target == Target::WindowsX64 && IsLibraryModule(ms.name) &&
                                   fd.name.compare(0, 11, "okayscript_") != 0;
-            if (fd.cExtern && !P.objectMode && !kernel32)
+            if (fd.cExtern && !CObject() && !kernel32)
                 Fail("OS2040", fd.line, fd.col,
                      "`extern \"C\"` functions are linked in by a C or C++ program: build an object with `--emit obj`");
             // windows-x64 and linux-arm64: objects only (sections 33 and 37: the Microsoft x64 convention, or AAPCS64's
@@ -2756,6 +2902,38 @@ private:
         }
     }
 
+    // design note 123: the function a --freestanding program starts at (`--entry NAME`): a plain function of the program
+    // file with no parameters, no result and no error. An executable needs one; an object may name one.
+    void FreestandingEntry() {
+        const ModuleFile& prog = *P.files[0];
+        if (P.entry.empty()) {
+            if (P.freestandingExe)
+                InFile(0, [&] {
+                    Fail("OS2242", prog.line, prog.col,
+                         "a --freestanding executable has no main: name the function it starts at with `--entry NAME` "
+                         "(or build an object with `--emit obj`)");
+                });
+            return;
+        }
+        const ModScope& ms = ScopeOf(prog.name);
+        auto it = ms.funcs.find(P.entry);
+        if (it == ms.funcs.end())
+            InFile(0, [&] {
+                Fail("OS2242", prog.line, prog.col,
+                     "`--entry " + P.entry + "`: this file has no function `" + P.entry + "` (the entry point of a "
+                     "--freestanding program is a function of the file built)");
+            });
+        const FuncInfo& f = P.funcs[static_cast<std::size_t>(it->second)];
+        InFile(0, [&] {
+            if (f.isGeneric || !f.params.empty() || f.result != voidT || f.error || f.cAbi || f.methodOf >= 0)
+                Fail("OS2242", f.decl->line, f.decl->col,
+                     "`" + P.entry + "` is the entry point of a --freestanding program: nothing calls it but the start "
+                     "code, so it takes no parameters and returns nothing (`function " + P.entry + "()`)");
+        });
+        P.entryFn = it->second;
+    }
+    // An object for other code to link (`--emit obj`; a --freestanding executable is not one, design note 123).
+    bool CObject() const { return P.objectMode && !P.freestandingExe; }
     // An `export "C"` or `extern "C"` function's C symbol: its own name (one C function of a name), where C functions may
     // be (sections 21, 33 and 37). Also for the functions of `export "C"` lists (round E8).
     void CSymbol(const FuncDecl& fd, const ModScope& ms, FuncInfo& fi, bool kernel32) {
@@ -2763,11 +2941,11 @@ private:
         // windows-x64 or linux-arm64 program that imports the module from building: no C program calls into an
         // executable, so there it is an ordinary function with no C symbol (design note 89). In the program's own file
         // it is still a mistake, below.
-        if (!kernel32 && target != Target::LinuxX64 && !P.objectMode && fd.cExport && !fd.cExtern && ms.file != 0) {
+        if (!kernel32 && target != Target::LinuxX64 && !CObject() && fd.cExport && !fd.cExtern && ms.file != 0) {
             fi.symbol = ms.name + "." + fd.name;
             return;
         }
-        if (!kernel32 && target != Target::LinuxX64 && !P.objectMode)
+        if (!kernel32 && target != Target::LinuxX64 && !CObject())
             Fail("OS2040", fd.line, fd.col,
                  "`export \"C\"` and `extern \"C\"` are for linux-x64, and for linux-arm64 and windows-x64 objects "
                  "(`--emit obj`) (sections 21, 33 and 37)");
@@ -8843,7 +9021,8 @@ private:
         // In an object for a C or C++ program (design note 96) the C library owns the thread pointer and, on Linux, makes
         // the threads (okay.thread calls pthread_create there): its own thread pointer cannot be set, and a thread
         // cloned or ended behind its back would have no C library state. Windows' CreateThread and ExitThread are fine.
-        if (P.objectMode && (b == kSetThreadPointer ||
+        // (--freestanding, design note 123: refused after lowering instead, as a use of the operating system)
+        if (P.objectMode && !P.freestanding && (b == kSetThreadPointer ||
                              ((b == kStartThread || b == kEndThread) && target != native::Target::WindowsX64)))
             Fail("OS2087", callee.line, callee.col,
                  "`" + full + "` is not for an object for a C or C++ program (--emit obj): the C library owns the thread "
@@ -9990,9 +10169,9 @@ private:
         pre.assign(nargs, nullptr);
         std::vector<const Type*> targs;
         if (!callee.typeArgs.empty()) {
-            if (callee.typeArgs.size() != tps.size())
+            if (!ArityFits(tps, callee.typeArgs.size()))
                 Fail("OS2056", callee.line, callee.col,
-                     "`" + shown + "` takes " + Plural(tps.size(), "type argument") + " (" + shown + "<" + ParamList(tps) +
+                     "`" + shown + "` takes " + ArityText(tps) + " (" + shown + "<" + ParamList(tps) +
                          ">), got " + std::to_string(callee.typeArgs.size()));
             return TypeArgList(tps, callee.typeArgs, *mod, gms, shown);
         }
@@ -10054,12 +10233,21 @@ private:
         }
         for (const TypeParam& tp : tps) {
             auto it = got.find(tp.name);
+            if (it == got.end() && tp.constDefault) {  // design note 123: `Mark()` with `const char C = '-'`
+                targs.push_back(DefaultTypeArg(tps, targs, gms, shown));
+                continue;
+            }
             if (it == got.end())
                 Fail("OS2053", callee.line, callee.col,
                      "cannot tell what `" + tp.name + "` is for `" + shown + "`: write " + shown + "<" + ParamList(tps) + ">(..)");
             if (tp.isConst) {  // a number worked out from an argument: as the parameter's own type (design note 122)
                 const Type* ct = ConstParamType(tp, gms);
-                if (!Fits(it->second->cvalue, ct))
+                const Type* from = it->second->elem;
+                if (ct->IsInt() != from->IsInt() || (!ct->IsInt() && ct != from))  // note 123: a bool is not a number
+                    Fail("OS2056", callee.line, callee.col,
+                         "`" + tp.name + "` of `" + shown + "` is a `const " + ct->name + "`, but the argument gives it " +
+                             A(from->name) + " (" + it->second->name + ")");
+                if (ct->IsInt() && !Fits(it->second->cvalue, ct))
                     Fail("OS2003", callee.line, callee.col,
                          it->second->name + " does not fit in " + ct->name + ", the type of `" + tp.name + "` of `" + shown + "`");
                 targs.push_back(ConstArgOf(ct, it->second->cvalue));
@@ -10503,6 +10691,7 @@ private:
             if (c.op == "&&") return a == 0 || b == 0 ? 0 : a < 0 || b < 0 ? -1 : 1;
             return a == 1 || b == 1 ? 1 : a < 0 || b < 0 ? -1 : 0;
         }
+        if (!c.type && c.kind == ExprKind::Binary && c.kids.size() == 2) return ConstChoiceHolds(c);
         const Expr& name = *c.kids[0];
         auto it = bind ? bind->find(name.text) : decltype(bind->end()){};
         if (!bind || it == bind->end())
@@ -10534,6 +10723,43 @@ private:
         const Type* other = Resolve(u, *mod);
         if (t->kind == Type::Kind::Param && t != other) return -1;
         return (t == other) == (c.op == "==") ? 1 : 0;
+    }
+    // `when N == 4`, `when N % 2 == 1`, `when Strict` (design note 123): a `const` type parameter of this copy compared
+    // with a value known while compiling. Whole numbers compare with all six operators, chars too (by code point),
+    // bools with `==` and `!=`.
+    int ConstChoiceHolds(const Expr& c) {
+        const Expr& l = *c.kids[0];
+        const Expr& r = *c.kids[1];
+        const Type* lt = nullptr;
+        if (l.kind == ExprKind::Name)
+            if (const Type* cv = ConstParamValue(l.text)) lt = cv->elem;
+        if (!lt) lt = i64;  // arithmetic on a whole-number parameter (`N % 2`)
+        i128 a = 0, b = 0;
+        if (lt->IsInt()) {
+            if (r.kind == ExprKind::Bool || r.kind == ExprKind::Char)
+                FailAt("OS2012", c, "`when` compares " + lt->name + " and " +
+                                         (r.kind == ExprKind::Bool ? "bool" : "char") +
+                                         (r.kind == ExprKind::Bool && c.op == "==" && r.line == l.line && r.col == l.col
+                                              ? ": `" + l.text + "` is a whole number, compare it (`when " + l.text + " == 4`)"
+                                              : std::string()));
+            sizeWhat_ = "a `when` on a `const` type parameter";
+            struct Back {
+                std::string& w;
+                ~Back() { w = "an array size"; }
+            } back{sizeWhat_};
+            a = SizeConst(l, *mod);
+            b = SizeConst(r, *mod);
+        } else {
+            const std::string need = "`" + l.text + "` is " + A(lt->name) + ": compare it with " +
+                                     (lt == boolT ? "true, false or a bool constant" : "a character or a char constant");
+            a = ConstScalar(l, *mod, lt, need);
+            b = ConstScalar(r, *mod, lt, need);
+            if (lt == boolT && c.op != "==" && c.op != "!=")
+                FailAt("OS2012", c, "`" + c.op + "` does not compare bools: `when` tests a bool parameter with `==`, `!=` or alone");
+        }
+        const bool v = c.op == "==" ? a == b : c.op == "!=" ? a != b : c.op == "<" ? a < b : c.op == ">" ? a > b
+                       : c.op == "<=" ? a <= b : a >= b;
+        return v ? 1 : 0;
     }
     // The block of the first condition that holds is kept in place of the statement, and checked (and later compiled)
     // as a block of its own; the others are neither, so each may use what only its own type has.
@@ -14512,10 +14738,13 @@ private:
 }  // namespace
 
 std::unique_ptr<Program> CheckProgram(std::vector<std::unique_ptr<ModuleFile>> files, Target target, bool objectMode,
-                                      CheckReport* report) {
+                                      CheckReport* report, const FreestandingBuild& free) {
     auto p = std::make_unique<Program>();
     p->files = std::move(files);
-    p->objectMode = objectMode;
+    p->objectMode = objectMode || free.on;  // design note 123: no main of ours
+    p->freestanding = free.on;
+    p->freestandingExe = free.on && free.executable;
+    p->entry = free.entry;
     Checker c(*p, target, report);
     if (!report) {
         c.Run();

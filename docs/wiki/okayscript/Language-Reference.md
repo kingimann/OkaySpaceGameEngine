@@ -689,7 +689,7 @@ Status: **Implemented** unless marked.
 | `defer` | `defer stmt` | round E8: `stmt` runs at every way out of the block (its end, `return`, `break`, `continue`, an error), the latest `defer` first; only directly in a block (OS2183); it cannot leave its own code (OS2184), and what it uses cannot move before it runs (OS2185) or be a view or a name pointing into another variable (OS2186). A panic does not run it. Details: [Memory Management](Memory-Management#defer-code-that-runs-when-a-block-is-left) |
 | `do`-`while` | `do stmt while (cond)` | the body runs once before the condition is first tested; `continue` goes to the condition; `do` without `while (cond)` after the body is OS1002 ([details](Functions-and-Control-Flow#do-while)) |
 | `repeat` | `repeat N { ... }`, `repeat { ... } until (cond)` | design note 112, native compiler: N (a whole number, worked out once) rounds, none for zero or less, the `for i in a..b` head rule for the `{`; the `until` form runs the block once before the condition is first tested and stops when it is `true`; `continue` goes to the condition ([details](Functions-and-Control-Flow#repeat)) |
-| `when` | `when cond { ... } [else when cond { ... }] [else { ... }]` | a choice made while compiling from the build constants `os`, `arch`, `release`, `debug`, `panic_hook`, `object`; only the kept branch is checked; the kept branch is a block (OS2099 for an unknown constant or value; [details](Functions-and-Control-Flow#when-choices-made-while-compiling)) |
+| `when` | `when cond { ... } [else when cond { ... }] [else { ... }]` | a choice made while compiling from the build constants `os`, `arch`, `release`, `debug`, `panic_hook`, `object`, `freestanding`; only the kept branch is checked; the kept branch is a block (OS2099 for an unknown constant or value; [details](Functions-and-Control-Flow#when-choices-made-while-compiling)) |
 | `when` on a type | `when T == float { ... } [else when T != long { ... }] [else { ... }]`; also `T == List` (any List), `T == enum`, `T : math.Integer` (round E4) | in a generic: a choice made for each type it is made for (round E2, [below](#a-choice-by-type)); OS2123 outside a generic |
 
 Patterns of `match`: `_` (anything), a name (takes the value), a literal (`1`, `-1`, `'a'`, `"text"`, `true`), a range
@@ -830,11 +830,12 @@ costs what the type's own function would ([Structures and Objects](Structures-an
 them, so inside it a `T` has only what they give (OS2124, OS2010), and a type argument that does not meet them is
 OS2062. An interface's own type parameters may have constraints too (`interface Ranked<T: Ordered>`, 2026-12-10).
 
-A **`const` type parameter** (2026-12-10, design note 122) takes a whole number known while compiling instead of a
+A **`const` type parameter** (2026-12-10, design notes 122 and 123) takes a value known while compiling instead of a
 type: `struct Fixed<T, const unsigned long N> { public T[N] items }`, used as `Fixed<int, 4>` or `Fixed<T, N * 2>`.
-Its type is a whole-number type; the number is a literal, a constant or `+ - * / %` on them; inside the generic it
-reads as a typed constant (expressions, array sizes, other type arguments); a call works it out from a `T[N]` or a
-`Fixed<T, N>` argument. Each number is its own copy. See
+Its type is a whole-number type, `bool` or `char`; the value is a literal, a constant or `+ - * / %` on them
+(`(N + 1) * 2` may start with a bracket); inside the generic it reads as a typed constant (expressions, array sizes,
+other type arguments, `when N == 4`); a call works it out from a `T[N]` or a `Fixed<T, N>` argument; a default
+(`const int H = W`) fills a left-out last argument. Each value is its own copy. See
 [Functions and Control Flow](Functions-and-Control-Flow#const-type-parameters) for the rules and errors.
 
 ### Built-in constraints

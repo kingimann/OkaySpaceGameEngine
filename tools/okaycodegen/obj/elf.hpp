@@ -73,6 +73,10 @@ std::vector<unsigned char> writeElfExecutable(const std::vector<unsigned char>& 
 struct ExecutableOptions {
     bool debugLine = false;
     bool unwindTables = false;
+    // A freestanding program (OkayScript's --freestanding, design note 123): the start code calls the global
+    // initializers and then this function instead of main, with no arguments and no system call at all; if it returns,
+    // the finalizers run and the start code then loops for ever (there is no operating system to end the process).
+    std::string entry;
 };
 
 // The executable of an Image whose code and data are laid out and resolved (resolveAll), for its machine (im.arch),

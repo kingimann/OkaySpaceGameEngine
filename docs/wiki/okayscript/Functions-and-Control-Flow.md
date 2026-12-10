@@ -370,21 +370,32 @@ cat
 
 ### const type parameters
 
-Status: **Implemented** (2026-12-10, design note 122). Native compiler
+Status: **Implemented** (2026-12-10, design notes 122 and 123). Native compiler
 only, every target; not in the script VM.
 
-`const unsigned long N` in a generic's `<..>` takes a **number known while compiling** instead of a type: a literal
+`const unsigned long N` in a generic's `<..>` takes a **value known while compiling** instead of a type: a literal
 (`Fixed<int, 4>`, `Scaled<-2>(7)`), a `const`, a `const` type parameter of the generic around it, or `+ - * / %` on
-those (`Fixed<T, N * 2>`). Its type is any whole-number type (`signed char` ... `unsigned long`). In the generic, `N`
-reads as a constant of that type: in expressions, in array sizes (`T[N]`) and in other type arguments.
+those (`Fixed<T, N * 2>`, and with a bracket first: `Fixed<T, (N + 1) * 2>`). Its type is any whole-number type
+(`signed char` ... `unsigned long`), `bool` (`true`, `false`, a bool constant, `!`, `&&`, `||`) or `char` (`'x'`, a
+char constant). In the generic, `N` reads as a constant of that type: in expressions, in array sizes (`T[N]`, whole
+numbers only) and in other type arguments. Text is not a `const` parameter (pass it as an ordinary argument).
+
+- **Defaults** (design note 123): `const int H = W` gives the value a use that leaves the argument out gets; it may
+  read the parameters before it. Only `const` parameters have defaults, and every parameter after one with a default
+  needs one (OS2056). `Grid<int, 3>` and `Grid<int, 3, 3>` are then the same type; a call whose arguments do not tell
+  the value takes the default.
+- **`when` on one** (design note 123): `when N == 4 { } else when N % 2 == 1 { }` (`== != < > <= >=`, arithmetic on the
+  left), `when Strict { }` and `when !Strict { }` for a bool; mixed with `&&`, `||` and build constants. Each copy keeps
+  only the block that holds for its value. A bool compares only with `==` and `!=`; a whole number alone is OS2012.
 
 - Each number makes its own copy, as each type does; `Fixed<int, 2 + 2>` and `Fixed<int, 4>` are the same type, and
   `Fixed<int, 3>` is a different one (OS2002 when one is given for the other).
 - A call works the number out from an array argument (`long[N] a` given a `long[5]` makes N 5) or from a type
   argument (`Fixed<T, N> f`); otherwise write it (`Count<3>()`, OS2053 when it cannot be told).
 - Structs, enums, interfaces and functions may have them; a generic with one is checked in each copy only.
-- Mistakes: a number for a type parameter, a type or a variable for a `const` one, or a `float`/`double` parameter
-  (OS2056); a number that does not fit its type (OS2003); `N` used as a type (OS2002); `N = 3` (OS2022); a constraint on
+- Mistakes: a number for a type parameter, a type or a variable for a `const` one, a number for a `bool` or `char`
+  one, a `float`, `double` or text parameter, too few arguments, or a default on a type parameter (OS2056); a bool or
+  char parameter as an array size (OS2020); a number that does not fit its type (OS2003); `N` used as a type (OS2002); `N = 3` (OS2022); a constraint on
   one (OS2056). A struct whose method names a bigger copy of the struct (`function Doubled(this) -> Fixed<T, N * 2>`)
   would make copies without end, since a copy's methods are declared when it is made: OS2240 after 16 (write that
   method as a generic function instead, as below).
@@ -429,6 +440,58 @@ print(Sum(four))
 6
 2
 10
+```
+
+`bool` and `char` parameters, a default that reads the parameter before it, `when` on a parameter, and an argument
+that starts with a bracket:
+
+```okayscript run
+const WIDTH = 3
+
+struct Grid<T, const int W, const int H = W> {
+    public T[W * H] cells
+}
+
+function Count<T, const int W, const int H>(Grid<T, W, H> _g) -> int {
+    return W * H
+}
+
+function Kind<const int N>() -> string_view {
+    when N == 1 {
+        return "one"
+    } else when N % 2 == 1 {
+        return "odd"
+    }
+    return "even"
+}
+
+function Mark<const char C = '-', const bool Twice = false>() {
+    print(C)
+    when Twice {
+        print(C)
+    }
+}
+
+var g = Grid<int, 3>()
+Grid<int, 3, 3> same = g
+print(Count(same))
+print(Count(Grid<long, (WIDTH + 1) * 2, 2>()))
+print(Kind<1>())
+print(Kind<7>())
+print(Kind<4>())
+Mark()
+Mark<'*', true>()
+```
+
+```output
+9
+16
+one
+odd
+even
+-
+*
+*
 ```
 
 ## Function values and lambdas
@@ -1148,9 +1211,10 @@ when CONDITION { items or statements } [else when CONDITION { ... }] [else { ...
 - **The build constants.** `os` is `linux` or `windows`, and `arch` is `x64` or `arm64`; both come from
   `okayscript build --target`. `release` is true with `--release`, `debug` is true without it. `panic_hook` is true
   with `--panic-hook`, and `object` is true in an object for a C or C++ program (`--emit obj`, `--emit runtime`), whose
-  C library owns the threads (okay.thread uses it, design note 96).
+  C library owns the threads (okay.thread uses it, design note 96). `freestanding` is true in a `--freestanding`
+  build (no operating system layer, design note 123; `object` is false there).
 - **A condition** is made only of `os == v`, `os != v`, `arch == v`, `arch != v`, `release`, `debug`, `panic_hook`,
-  `object`, `!`, `&&`, `||`
+  `object`, `freestanding`, `!`, `&&`, `||`
   and parentheses. Any other name, or a value the constant does not have (a typo such as `linxu`), is refused
   (OS2099), so a misspelling cannot quietly turn a branch off.
 - **Where.** At the top of a file, among the items (functions, structs, constants, module variables, nested `when`;

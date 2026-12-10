@@ -1,0 +1,33 @@
+module const_generics_more
+
+const DEBUG = true
+
+struct Checked<const bool Strict = true, const char Mark = '-'> {
+    public int value
+}
+
+struct Grid<T, const int W, const int H = W * 2> {
+    public T[W * H] cells
+}
+
+function Kind<const int N>() -> int {
+    when N == 1 {
+        return 1
+    } else when N % 2 == 0 && N >= 4 {
+        return 2
+    }
+    return 3
+}
+
+function Flag<const bool B>() -> int {
+    when !B {
+        return 0
+    }
+    return 1
+}
+
+function main() {
+    Checked<DEBUG, 'x'> c = Checked<true, 'x'>()
+    Grid<int, (2 + 1) * 2> g = Grid<int, 6, 12>()
+    print(c.value + g.cells[0] + Kind<4>() + Flag<true>())
+}

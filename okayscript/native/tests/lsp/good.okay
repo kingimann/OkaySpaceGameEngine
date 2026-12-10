@@ -70,3 +70,14 @@ function ring() -> long {
     Ring<long, 4> rr = Ring<long, 4>()
     return rr.slots[0]
 }
+
+// design note 123: a `bool` parameter with a default; hover on the copy shows its padding
+struct Pair<T, const int N, const bool On = true> {
+    public bool on
+    public T[N] items
+}
+
+function pair() -> int {
+    Pair<int, 3> pp = Pair<int, 3>()
+    return pp.items[0]
+}

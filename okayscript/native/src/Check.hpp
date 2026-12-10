@@ -455,6 +455,13 @@ struct Program {
     std::map<std::string, int> preludeFn;  // the okay.core helpers the compiler calls itself (StrEq, Utf8Decode, ...)
     // `okayscript build --emit obj` (section 21): no `main` is needed, and a `main` there is an ordinary function.
     bool objectMode = false;
+    // `--freestanding` (design note 123): no operating system layer. Checked as an object (objectMode: no main), with the
+    // `freestanding` build constant; `freestandingExe` when the output is an executable (no C program links it, so
+    // `extern "C"` is refused as in a program), whose start code calls `entry` (a function of the program file).
+    bool freestanding = false;
+    bool freestandingExe = false;
+    std::string entry;
+    int entryFn = -1;
     // The program calls okay.arch.linux_x64's ProcessArgs() (okay.os's Args): main keeps its argc and argv for it.
     bool usesProcessArgs = false;
     // Threads (design note 30): the program starts threads or has threadlocal variables, so main sets up the main
@@ -489,9 +496,16 @@ struct CheckReport {
     std::vector<WarnList>* warn = nullptr;   // per file: Warn.cpp's variables; the checker marks the ones it met
     bool bodiesOnly = false;                 // every mistake is inside a function body, a constant or a variable
 };
+// A `--freestanding` build (design note 123; Program::freestanding): on, whether the output is an executable, and the
+// entry function's name (empty: none, an object whose `export "C"` functions are called by the code it is linked with).
+struct FreestandingBuild {
+    bool on = false;
+    bool executable = false;
+    std::string entry;
+};
 std::unique_ptr<Program> CheckProgram(std::vector<std::unique_ptr<ModuleFile>> files,
                                       Target target = Target::LinuxX64, bool objectMode = false,
-                                      CheckReport* report = nullptr);
+                                      CheckReport* report = nullptr, const FreestandingBuild& free = FreestandingBuild());
 // objectMode: the files become an object file for a C or C++ program (`--emit obj`, section 21), not an executable.
 
 // Whether a value of type `t` needs cleanup (design note 3.1 rule 1): its type has a Cleanup method or holds a value

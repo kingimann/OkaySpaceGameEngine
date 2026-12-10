@@ -1,0 +1,8 @@
+module b
+
+struct Grid<const int W = 2, const int H> {
+    public int[W * H] cells
+}
+
+function main() {
+}

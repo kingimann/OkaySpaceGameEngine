@@ -10646,3 +10646,151 @@ Written from our own design notes (sections 1.4, 2.2, 6.7) and general compiler 
 in a copying generic; type argument inference by matching), and, for `@c_layout`, the general C struct layout rule as
 the System V AMD64 ABI and Microsoft's x64 conventions describe it. No other compiler's code was read or followed.
 **Possible IP conflicts:** none found.
+
+## 123. `const` type parameters, part 2 (bool and char, defaults, `when`, a bracket first), hover on a copy; `--freestanding` builds (2026-12-10)
+
+Two items, in the order the brief gave: what section 122.2 listed as not done for `const` type parameters, and the
+`--freestanding` builds of section 6.5 (the roadmap's "Planned and not started").
+
+### 123.1 What was there
+
+- `const` type parameters (122.2): a whole-number parameter, a number argument as a `Type` of kind `Value`
+  (`ConstArgOf`, one per type and number), `N` as a typed constant inside each copy, `SizeConst` for the numbers. The
+  parser's `TypeArg` read a number, `-` and a number, or arithmetic after a name; `(N)` started a function or tuple
+  type. A generic's arity was checked as "exactly as many arguments as parameters" in five places.
+- `when T == float` (round E2): `ChoiceHolds` decides each condition per copy; the parser's `TypeScope` knew only the
+  type parameters (a `const` one was left out, so `when N == 4` was read as a build constant: OS2099).
+- Hover (`Lsp.cpp`): a generic's name written with type arguments hit the template, which shows its declaration.
+- Runtime (6.5): every program links okay.core's panic routine (standard error, `exit_group`), the allocator (mmap)
+  and `_start` (OkayCodegen's start code: `main(argc, argv)`, then `exit_group`). `--emit obj` (section 21) has no
+  main of its own and no trace table; `PruneExecutable` (note 115) keeps what `main` reaches.
+
+All of it is extended in place (rules 19c, 19d): no second instance table, start code, prune pass or prelude.
+
+### 123.2 `bool` and `char` parameters
+
+- `const bool B`, `const char C`: `ConstParamType` takes them besides the whole-number types. An argument is `true`,
+  `false`, a character literal, a constant of that type (`DEBUG`, `lib.SEP`), a `const` parameter of the generic
+  around it, and for bool `!`, `&&`, `||` (`ConstScalar`); a number for one is OS2056 ("give true, false or a bool
+  constant, not the number 1"). The parser's `TypeArg` reads `true`, `false` and a character as a value argument;
+  `StartsDeclaration` lets them through inside `<..>`.
+- The `Value` type's name is the value as written (`Checked<true>`, `Mark<'x'>`; a quote, a backslash or a character
+  outside printable ASCII as `'\u{..}'`), so instance names stay plain symbols.
+- Inside the copy, `B` reads as a `bool` constant and `C` as a `char` constant (the existing Name path gives the
+  parameter's type). A bool or char parameter as an array size is OS2020.
+- A number worked out at a call from another generic's parameter of another kind (a bool for an int) is OS2056.
+- **Text is not added.** A `Value` holds one 128-bit number, and instance keys compare arguments by address; text
+  would need a string store in the key, string constants inside each copy, and a symbol name for any text. Passing text
+  as an ordinary argument does the same job without a copy per value. The message for `const string_view` says so.
+
+### 123.3 Default values
+
+- `const int N = 4` (only a `const` parameter: on a type parameter it is OS2056). Every parameter after one with a
+  default needs one (OS2056 at the parser), so a use leaves out the last arguments only.
+- `ArityFits` / `ArityText` replace the five "exactly N" checks ("takes 2 to 3 type arguments"). `TypeArgList` fills
+  the missing ones with `DefaultTypeArg`: the default is read as a `Value` argument in the generic's own module and
+  file (`EnterModule`, `InFile`), with the parameters before it bound to the arguments given, so `const int H = W`
+  works. A call whose arguments do not tell a parameter that has a default takes the default (`TypeArgsOf`).
+- The instance key holds every argument, so `Grid<int, 3>` and `Grid<int, 3, 3>` are one copy.
+
+### 123.4 `when` on a `const` parameter
+
+- The parser's `TypeScope` keeps the `const` parameter names too (`constScope_`); `WhenTestsType` sees them, and
+  `ConstChoice` reads `N op value` (`== != < > <= >=`, the left side may be arithmetic: `N % 2 == 1`) or a bool
+  parameter alone (`when Strict`, kept as `Strict == true`); `&&`, `||`, `!`, brackets and build constants mix in as
+  before.
+- `ConstChoiceHolds` decides it per copy: whole numbers through `SizeConst`, bools and chars through `ConstScalar`;
+  a bool compares only with `==` and `!=` (OS2012), and an int parameter alone or against `true` is OS2012.
+
+### 123.5 A `const` argument that starts with a bracket
+
+`TypeArg` at `(` looks ahead (`BracketIsType`): a comma at the brackets' own level, nothing inside, or `=>` after them
+is a tuple or function type as before; anything else is a number (`Fixed<int, (N)>`, `Mark<'x', (WIDTH + 1) * 2>`).
+
+### 123.6 Hover on a copy
+
+`Finder::TypeAt` takes the type the checker gave the declaration (a variable, a parameter, a result): when a generic's
+name written with type arguments hits the template and that type is a copy of it, the hover is the copy as laid out
+(`CopyText`): `struct Ring<long, 4> {   // a copy of Ring<T, const unsigned long N>`, each field with its type, offset
+and size, then the struct's size (or the object's, for a class). Hover on the declaration itself is unchanged.
+
+### 123.7 `--freestanding`
+
+`okayscript build|check <file> --freestanding [--entry NAME] [--target linux-x64|linux-arm64] [--emit obj]`.
+
+- **No operating system layer.** The program is checked as an object (no `main`; `Program::freestanding`) with the
+  new build constant `freestanding` (`when freestanding { }`), and `object` off (okay.mem's C-library path is not
+  taken). Lowered as an object (no trace table, no main block). `PruneFreestanding` keeps only what the entry, the
+  global initializers and finalizers and the `export "C"` functions reach, and the data they name.
+- **Refused uses of the OS** (`FreestandingOsUses`, OS2241): on the pruned IR, before optimizing, a function uses the
+  OS when it calls the `syscall` intrinsic, starts a thread or returns from a signal handler (the selectors' only
+  intrinsics that enter the kernel), or, in the standard library, a C function nothing defines; callers inherit it.
+  Each call in the program's own code (not okay.*) that reaches one is reported at its line and column, naming the
+  path and the system call: "this reaches `okay.core.PrintI64`, then `okay.core.WriteAll`, which makes the `write`
+  system call". So `print`, files, `List`/`string` growth (the heap), threads and clocks are refused with their
+  places, every one of them in one run; numbers, structs, arrays, generics, enums, `match`, lambdas that capture
+  nothing and module variables work.
+- **The entry point.** An executable needs `--entry NAME`, a function of the file built with no parameters, no result
+  and no error (OS2242 otherwise; top-level statements are OS2113). OkayCodegen's start code gains
+  `ExecutableOptions::entry`: x86-64 `xor ebp, ebp; and rsp, -16`, the initializers, `call NAME`, the finalizers,
+  `jmp .`; AArch64 `mov x29, xzr`, the same calls, `b .`. No system call, and since nothing can end the process, a
+  return from the entry loops for ever. An object (`--emit obj`) may name no entry; the code it is linked with calls
+  its `export "C"` functions. `extern "C"` is refused in an executable (OS2040; nothing links it) and allowed in an
+  object.
+- **The panic handler.** okay.core under `when freestanding` has `struct PanicInfo { message, file, line, column }`,
+  `SetPanicHandler((PanicInfo) => void)` and its own `PanicSite`, which calls the handler and then loops for ever (no
+  handler set: the loop at once). A program brings its handler by setting it, usually first thing in its entry.
+- **Targets.** linux-x64 and linux-arm64 (ELF executables and objects). windows-x64 is refused at the command line: a PE
+  image needs the Windows loader and kernel32, which are the OS layer. `--shared-runtime`, `--emit runtime` and
+  `--panic-hook` are refused with it; `--entry` without it is a usage error.
+- `arm64_run` gains `OKAY_ARM64_MAX_STEPS`, `OKAY_ARM64_NO_SYSCALLS` (count system calls instead of doing them) and
+  `OKAY_ARM64_READ=sym,..` (print symbols' values at the end), so a program that never ends can be checked.
+
+### 123.8 Not done
+
+- Text `const` parameters (123.2). A freestanding heap: the program has no allocator unless the OS gives memory; a
+  hook for the program's own allocator is the next step. Threads, atomics' waiting (futex) and time need the OS.
+- A freestanding windows-x64 or bare-metal image format (a flat binary, a linker script's addresses): the output is an
+  ELF a loader or a boot step places; its load address is OkayCodegen's usual one.
+- The entry point gets no stack set up by us: the loader or boot code that jumps to it must give one (as `_start`
+  gets one from Linux).
+
+### 123.9 Tests and results
+
+The tests were written before the code, but the build lock was held by another job then, so they were not run against
+the old compiler first; what they test did not exist before (the parser refused `const bool`, `= 4` in `<..>` and
+`--freestanding`).
+
+- `run/const_generic_more` (a bool parameter and `when Strict`, the same copy through a bool constant, a char parameter
+  with two defaults, a default reading the parameter before it, `Grid<int, 3>` and `Grid<int, 3, 3>` as one type, an
+  argument starting with a bracket, `when` with `==`, `<`, `%`, `>=`, `!=` and `!B`, N worked out from `int[N]`).
+- 11 refusal tests `const_generic_*` (bool or char given a number, text, a default on a type parameter, a default
+  before a parameter without one, a default of the wrong kind, too few arguments, `when N` alone, `when N == int`, a
+  bool as an array size); `const_generic_float.err` names bool and char now.
+- 8 refusal tests `freestanding_*` (print through the program's own function, `List.Push` reaching mmap, `spawn` and
+  `Join` with the whole report in `.errs`, no entry, a missing entry, an entry with parameters, `extern "C"` in an
+  executable, top-level statements); `when_unknown_constant.err` names `freestanding`.
+- `tests/freestanding/run_freestanding.sh` (10 checks, in `build.sh --test`): the executable and the object for
+  linux-x64 and linux-arm64 searched for system call instructions (x86-64 with the build's own `--asm` listing to tell
+  where instructions are), the entry's start code, no interpreter or dynamic section, no outside symbol but the host's;
+  an ordinary object fails the same check on both targets; the linux-arm64 executable run in the simulator for 2
+  million steps with system calls counted (0) and its results read from simulated device memory (3438, then the panic
+  handler's count, line 60, column 17 and message length 19); the linux-x64 object linked into `host.cpp` and run
+  (3438, 1038, 6, then the handler's "index out of bounds at 23:17").
+- `fmt` case `const_generics_more`; the language server: hover on the declaration of a const generic, on a copy
+  (`Ring<long, 4>`: field, offset, size) and on a copy with a default bool and padding (`Pair<int, 3, true>`).
+- Results (2026-12-10): run / panic / bad / warn programs 376 / 82 / 823 / 9 on linux-x64, 374 / 78 / 823 / 9 in the
+  ARM64 simulator, 377 / 78 / 823 / 9 on the windows-x64 stand-ins, all passed; interop 108 (linux-x64) and 105 (the
+  stand-ins) passed (the linux-arm64 okay-cc interop was not run: no okay-cc build here); commands 52, `test`/`doc` 12,
+  run and script agree 312, selfhost, `run_fmt.sh` (431 files), the language server's 139 checks, the wiki's 477
+  examples, freestanding 10 checks. The benchmark check: no count above 2%; json_bench +0.63%, json_typed_bench +0.83%,
+  derive_bench +0.16% and list_bench +0.04%, the same with this branch's compiler sources put back to before this
+  change (so they come from the merge of main before it, not from this work); crc_bench -4.09%, text_bench -3.45%.
+
+### 123.10 Written from, and IP
+
+Written from our own design notes (sections 1.4, 2.2, 6.5, 21, 48, 66, 115, 122), general compiler ideas (value
+arguments of a copying generic, default arguments, compile-time choice, call-graph reachability), the ELF gABI, the
+System V AMD64 and AAPCS64 stack rules for an entry point, the Intel SDM's encodings of `syscall`, `sysenter` and
+`int 0x80`, and the Arm ARM's exception-generating instructions (`svc`, `hvc`, `smc`) for the test's check. No other
+compiler's code was read or followed. **Possible IP conflicts:** none found.

@@ -1,1 +1,1 @@
-bad/const_generic_float.okay:3:22: error OS2056: a `const` type parameter is a whole number (signed char, short, int, long or their unsigned forms), not a double: `K` is given a number known while compiling
+bad/const_generic_float.okay:3:22: error OS2056: a `const` type parameter is a whole number (signed char, short, int, long or their unsigned forms), a bool or a char, not a double: `K` is given a value known while compiling

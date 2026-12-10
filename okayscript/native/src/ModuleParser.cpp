@@ -141,6 +141,7 @@ public:
         nest_ = 0;
         pending_.clear();
         typeScope_.clear();
+        constScope_.clear();
         inArm_ = doBody_ = awaitOperand_ = noLambda_ = false;
         if (pos_ <= start) pos_ = start + 1;
         if (pos_ > t_.size() - 1) pos_ = t_.size() - 1;
@@ -195,12 +196,13 @@ public:
             return v;
         }
         const Token& name = Peek();
-        if (name.type != Tok::Ident) Expected("a build constant (`os`, `arch`, `release`, `debug`, `panic_hook` or `object`)");
+        if (name.type != Tok::Ident) Expected("a build constant (`os`, `arch`, `release`, `debug`, `panic_hook`, `object` or `freestanding`)");
         Next();
         if (name.text == "release") return build_.release;
         if (name.text == "debug") return !build_.release;
         if (name.text == "panic_hook") return build_.panicHook;
         if (name.text == "object") return build_.object;
+        if (name.text == "freestanding") return build_.freestanding;  // design note 123
         const bool isOs = name.text == "os";
         if (!isOs && name.text != "arch" && (Is(Tok::Eq) || Is(Tok::Ne)) && Peek(1).type == Tok::Ident) {
             static const std::set<std::string> builtin = {"float", "double", "int", "long", "short", "char", "bool",
@@ -213,7 +215,8 @@ public:
         }
         if (!isOs && name.text != "arch")
             Fail("OS2099", name.line, name.column,
-                 "`" + name.text + "` is not a build constant: `when` tests `os`, `arch`, `release`, `debug`, `panic_hook` or `object`");
+                 "`" + name.text + "` is not a build constant: `when` tests `os`, `arch`, `release`, `debug`, `panic_hook`, `object` or "
+                 "`freestanding`");
         if (!Is(Tok::Eq) && !Is(Tok::Ne)) Expected("`==` or `!=` after `" + name.text + "`");
         const bool eq = Is(Tok::Eq);
         Next();
@@ -238,25 +241,59 @@ public:
     struct TypeScope {  // the type parameters of the generic being read, while its body is read
         Parser& p;
         std::size_t n;
-        TypeScope(Parser& parser, const std::vector<TypeParam>& tps) : p(parser), n(parser.typeScope_.size()) {
-            for (const TypeParam& tp : tps)
-                if (!tp.isConst) p.typeScope_.push_back(tp.name);  // a `const` one is a number, not a type
+        std::size_t c;
+        TypeScope(Parser& parser, const std::vector<TypeParam>& tps)
+            : p(parser), n(parser.typeScope_.size()), c(parser.constScope_.size()) {
+            for (const TypeParam& tp : tps)  // a `const` one is a number, not a type (`when N == 4`, design note 123)
+                (tp.isConst ? p.constScope_ : p.typeScope_).push_back(tp.name);
         }
         TypeScope(const TypeScope&) = delete;
         TypeScope& operator=(const TypeScope&) = delete;
-        ~TypeScope() { p.typeScope_.resize(n); }
+        ~TypeScope() {
+            p.typeScope_.resize(n);
+            p.constScope_.resize(c);
+        }
     };
     bool IsTypeParamName(const Token& tk) const {
         return tk.type == Tok::Ident && std::find(typeScope_.begin(), typeScope_.end(), tk.text) != typeScope_.end();
     }
+    bool IsConstParamName(const Token& tk) const {
+        return tk.type == Tok::Ident && std::find(constScope_.begin(), constScope_.end(), tk.text) != constScope_.end();
+    }
+    static bool IsCompareTok(Tok k) {
+        return k == Tok::Eq || k == Tok::Ne || k == Tok::Lt || k == Tok::Gt || k == Tok::Le || k == Tok::Ge;
+    }
+    // `when N == 4`, `when N % 2 == 1`, `when Strict` (design note 123): a `const` type parameter compared with a value
+    // known while compiling, kept as a comparison (no `type`) for the checker to decide per copy. A `bool` parameter
+    // alone is `B == true`.
+    ExprP ConstChoice() {
+        const Token& at = Peek();
+        ExprP left = ConstSum();
+        ExprP t = NewExpr(ExprKind::Binary, at.line, at.column);
+        if (!IsCompareTok(Peek().type)) {
+            t->op = "==";
+            t->kids.push_back(std::move(left));
+            ExprP yes = NewExpr(ExprKind::Bool, at.line, at.column);
+            yes->boolValue = true;
+            t->kids.push_back(std::move(yes));
+            return t;
+        }
+        const Tok k = Next().type;
+        t->op = k == Tok::Eq ? "==" : k == Tok::Ne ? "!=" : k == Tok::Lt ? "<" : k == Tok::Gt ? ">" : k == Tok::Le ? "<=" : ">=";
+        t->kids.push_back(std::move(left));
+        const Token& r = Peek();
+        t->kids.push_back(r.type == Tok::True || r.type == Tok::False || r.type == Tok::Char ? Primary() : ConstSum());
+        return t;
+    }
     // `when` at a statement whose condition names a type parameter before its block.
     bool WhenTestsType() const {
-        if (typeScope_.empty()) return false;
+        if (typeScope_.empty() && constScope_.empty()) return false;
         for (int o = 1;; ++o) {
             const Token& tk = Peek(o);
             if (tk.type == Tok::LBrace || tk.type == Tok::End) return false;
             if (IsTypeParamName(tk) && (Peek(o + 1).type == Tok::Eq || Peek(o + 1).type == Tok::Ne || Peek(o + 1).type == Tok::Colon))
                 return true;
+            if (IsConstParamName(tk)) return true;  // `when N == 4`, `when Strict` (design note 123)
         }
     }
     ExprP ChoiceOr() {
@@ -298,6 +335,7 @@ public:
             Expect(Tok::RParen);
             return v;
         }
+        if (IsConstParamName(at)) return ConstChoice();
         if (!IsTypeParamName(at)) {  // a build constant, decided now
             ExprP b = NewExpr(ExprKind::Bool, at.line, at.column);
             b->boolValue = WhenNot();
@@ -632,6 +670,7 @@ private:
     Attributes pending_;  // the attributes read before the item being read (round E3)
     bool usesDynamic_ = false;  // the word `dynamic` is in the file (Frontend.cpp then loads okay.dynamic)
     std::vector<std::string> typeScope_;  // the type parameters of the generics whose body is being read (TypeScope)
+    std::vector<std::string> constScope_;  // their `const` type parameters (`when N == 4`, design note 123)
     bool inArm_ = false;  // the body of a `match` arm: a ',' ends it too
     bool doBody_ = false;  // the body of `do` written without braces: `while` ends it too
     bool awaitOperand_ = false;  // reading the operand of `await` (design note 73): `t catch v` is the await's catch
@@ -903,6 +942,10 @@ private:
     std::unique_ptr<TypeRef> TypeArg() {
         const Token& at = Peek();
         if (at.type == Tok::Number || at.type == Tok::Minus) return ValueArg(ConstSum(), at);
+        // design note 123: `true`, `false` and a character for a `bool` or `char` parameter, and a number that starts
+        // with a bracket (`(N + 1) * 2`); `(T, U)` (a tuple) and `(T) => R` (a function) stay types
+        if (at.type == Tok::True || at.type == Tok::False || at.type == Tok::Char) return ValueArg(Primary(), at);
+        if (at.type == Tok::LParen && !BracketIsType()) return ValueArg(ConstSum(), at);
         std::unique_ptr<TypeRef> t = Type();
         if (t->kind == TypeRef::Kind::Named && t->args.empty() && ConstOpHere()) {
             ExprP l = NewExpr(ExprKind::Name, t->line, t->col);
@@ -918,6 +961,19 @@ private:
         t->col = at.column;
         t->size = std::move(e);
         return t;
+    }
+    // At `(` of a type argument: whether the brackets hold a type (a tuple `(T, U)`, a function `(T) => R`, `()`)
+    // rather than a number (`(N)`, `(A + 1) * 2`): a comma at their own level, nothing inside, or `=>` after them.
+    bool BracketIsType() const {
+        int level = 0;
+        for (int o = 0;; ++o) {
+            const Tok k = Peek(o).type;
+            if (k == Tok::End) return true;
+            if (k == Tok::LParen) ++level;
+            else if (k == Tok::RParen) {
+                if (--level == 0) return o == 1 || Peek(o + 1).type == Tok::Arrow;
+            } else if (k == Tok::Comma && level == 1) return true;
+        }
     }
     bool ConstOpHere() const {
         Tok k = Peek().type;
@@ -982,6 +1038,21 @@ private:
                 Fail("OS2056", Peek().line, Peek().column,
                      "`" + tp.name + "` is a `const` type parameter, a number: it takes no constraint (a constraint is "
                      "an interface that a type argument implements)");
+            if (Is(Tok::Assign)) {  // `const int N = 4` (design note 123)
+                const Token& eq = Peek();
+                if (!tp.isConst)
+                    Fail("OS2056", eq.line, eq.column,
+                         "only a `const` type parameter has a default value: `" + tp.name + "` is a type parameter, "
+                         "give its type at each use");
+                Next();
+                const Token& at = Peek();
+                tp.constDefault = std::shared_ptr<Expr>(
+                    (at.type == Tok::True || at.type == Tok::False || at.type == Tok::Char ? Primary() : ConstSum()).release());
+            } else if (!out.empty() && out.back().constDefault) {
+                Fail("OS2056", tp.line, tp.col,
+                     "`" + tp.name + "` comes after `" + out.back().name + "`, which has a default value: a parameter "
+                     "after one with a default needs a default too (a use leaves out the last arguments only)");
+            }
             if (Is(Tok::Colon)) {  // `T: Shape`, `T: Shape + Named`
                 Next();
                 for (;;) {
@@ -1931,9 +2002,10 @@ private:
                     if (--depth == 0) break;
                 } else if (!(k == Tok::Ident || k == Tok::Comma || k == Tok::LBracket || k == Tok::RBracket ||
                              k == Tok::Number || k == Tok::LParen || k == Tok::RParen || k == Tok::Question ||
-                             k == Tok::Plus || k == Tok::Minus || k == Tok::Star || k == Tok::Slash || k == Tok::Percent)) {
+                             k == Tok::Plus || k == Tok::Minus || k == Tok::Star || k == Tok::Slash || k == Tok::Percent ||
+                             k == Tok::True || k == Tok::False || k == Tok::Char)) {
                     return false;  // (round E6: a tuple type `(int, int)` as a type argument; design note 122: a
-                                   // number for a `const` type parameter, `Fixed<int, N * 2>`)
+                                   // number for a `const` type parameter, `Fixed<int, N * 2>`; note 123: a bool or a char)
                 }
             }
             ++o;

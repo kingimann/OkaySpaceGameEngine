@@ -137,7 +137,7 @@ program. Codes not in this list are not used.
 | OS2096 | `weak` or `class` misused | `\`weak\` goes with a reference to a class`; `a method of the class Node cannot take \`own this\`` |
 | OS2097 | a field of a `shareable class` not safe for threads | `a field of the shareable class Log must be safe to use from several threads at once, and string_view is not` |
 | OS2098 | a `shareable class` field changed after its constructor | `\`level\` is a field of the shareable class Config: it is set by the constructor and then only read` |
-| OS2099 | a `when` condition that is not a build constant | `\`platform\` is not a build constant: \`when\` tests \`os\`, \`arch\`, \`release\` or \`debug\``; `\`linxu\` is not a value of \`os\` (linux or windows)`; `\`import\` goes at the top of the file, not inside \`when\`` |
+| OS2099 | a `when` condition that is not a build constant | `\`platform\` is not a build constant: \`when\` tests \`os\`, \`arch\`, \`release\`, \`debug\`, \`panic_hook\`, \`object\` or \`freestanding\``; `\`linxu\` is not a value of \`os\` (linux or windows)`; `\`import\` goes at the top of the file, not inside \`when\`` |
 | OS2100 | a type name OkayScript does not have | `\`i32\` is not a type in OkayScript any more: write \`int\``; `\`signed\` alone is not a type in OkayScript: write \`signed char\` (8 bits), or \`short\`, \`int\` or \`long\` (they are signed)`; `\`long long\` is not a type in OkayScript: write \`long\` (64 bits on every target)` |
 | OS2101 | a declaration in the form OkayScript had before 2026-12-05 | `a function is written \`function Name(parameters) -> result\`: write \`function Add(...) -> long\``; `a constructor is written \`constructor(parameters) { ... }\` (no \`function\`, no \`this\`); \`Init\` is not a method name any more`; `leave out \`-> void\`: a function with nothing after its parameters returns nothing` |
 | OS2102 | a library module under its old `std` name | `\`std.math\` is now \`okay.math\`: write \`import okay.math\``; `\`std\` is now \`okay\`: the library's modules are \`okay.<name>\` (write \`import okay.math\`, then \`math.Sqrt\`)` |
@@ -220,6 +220,8 @@ program. Codes not in this list are not used.
 | OS2224 | an event reached other than through a name or fields of one | `` `emit` raises an event named by a name or a field (`emit player.Died(5)`) `` |
 | OS2225 to OS2229 | not used: kept free for events (the compiler's source names the range OS2220 to OS2229 for them, and only OS2220 to OS2224 exist) | none |
 | OS2240 | a generic function that calls itself with a type nested one level deeper each time (it would be made for ever more types; design note 112) | `` `Deep` would be made for a type nested more than 32 levels deep (Deep<int> -> Deep<W<int>> -> ...) ``; also a struct whose method names a bigger copy of the struct (design note 122): `` `Fixed` would be made for ever bigger type arguments (now Fixed<int, 262144>) `` |
+| OS2241 | a `--freestanding` program's call that reaches the operating system: `print`, files, the heap (`List`, `string` growth), threads, time (design note 123) | `` a --freestanding program has no operating system layer: this reaches `okay.core.PrintI64`, then `okay.core.WriteAll`, which makes the `write` system call (writing, files, the heap, threads and time need the operating system) `` |
+| OS2242 | a `--freestanding` executable with no `--entry`, an entry that is not a function of the file, or one with parameters or a result | `` `Start` is the entry point of a --freestanding program: nothing calls it but the start code, so it takes no parameters and returns nothing (`function Start()`) `` |
 | OS2250 | a constructor reads a field that has no value yet, uses `this` before then, or does not set it on every path | `` `file` is used before the constructor sets it: it cannot start as zeros ... `` |
 | OS2260 | a loop name that is wrong: no loop of that name around a `break name` / `continue name`, two nested loops with one name, or a name before something that is not a loop | ``no loop around this `break` is named `cols` (a loop is named with `cols: for ..` before it)``; ``a loop around this one is already named `rows`: give this loop another name``; `` `block:` names a loop: `for`, `foreach`, `while`, `do` or `repeat` comes after it, found 'if'`` |
 | OS2261 | a type alias that cannot be: it names itself, has the name of a type of the language, is written inside a function, or gives its parameter a constraint | ``the type alias `A` names itself (A -> B -> A): an alias is another name for a type that exists without it``; `` `int` is a type of the language: give the alias another name``; `a type alias is declared in the module, outside functions` |
@@ -1373,7 +1375,8 @@ print(Twice(-1) catch 0)
 
 ### OS2099: when tests only build constants
 
-A `when` condition may use only `os` (`linux`, `windows`), `arch` (`x64`, `arm64`), `release` and `debug`. See
+A `when` condition may use only `os` (`linux`, `windows`), `arch` (`x64`, `arm64`), `release`, `debug`, `panic_hook`,
+`object` and `freestanding`. See
 [when](Functions-and-Control-Flow#when-choices-made-while-compiling).
 
 ```okayscript error=OS2099
@@ -1387,7 +1390,7 @@ function main() {
 ```
 
 ```text
-whenconst.okay:4:10: error OS2099: `platform` is not a build constant: `when` tests `os`, `arch`, `release` or `debug`
+whenconst.okay:4:10: error OS2099: `platform` is not a build constant: `when` tests `os`, `arch`, `release`, `debug`, `panic_hook`, `object` or `freestanding`
         when platform == linux {
              ^
 ```
@@ -2173,6 +2176,30 @@ struct Rect {
 ```
 
 Fix: a field (`public double width`), or accessors with bodies (`get => w`, `set { w = value }`).
+
+### OS2241: a freestanding program reaches the operating system
+
+A `--freestanding` build (design note 123; [Compiler Commands and Options](Compiler-Commands-and-Options#no-operating-system---freestanding))
+has no operating system layer. A call in the program's own code that reaches a system call is refused at its place,
+with the path it takes: `print`, files, the heap (a `List` that grows, `string` building), threads and clocks.
+
+```okayscript error=OS2241 flags=--freestanding,--entry,Start
+module kernel
+
+function Start() {
+    print(42)
+}
+```
+
+```text
+kernel.okay:4:5: error OS2241: a --freestanding program has no operating system layer: this reaches `okay.core.PrintI64`, then `okay.core.WriteAll`, which makes the `write` system call (writing, files, the heap, threads and time need the operating system)
+    print(42)
+    ^
+```
+
+Fix: keep results in variables or write them where the machine expects them (a device's memory through a pointer, in
+`unsafe`), or build an ordinary program. **OS2242** is a freestanding executable without `--entry NAME`, or whose entry
+is not a function of the file with no parameters and no result.
 
 ### OS2250: a constructor field that has no value yet
 

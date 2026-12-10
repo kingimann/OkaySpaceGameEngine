@@ -307,6 +307,7 @@ page shows them as working code. Each moves into the tables above when it merges
 | `claude2/okayscript-pgo-lto` | profile-guided builds, whole-program removal of unused code, code alignment |
 | `claude/handover-syntax-w3` | the `public` step of `okayscript migrate` |
 | `claude/okayscript-compile-speed` | faster and smaller builds: a total budget for inlining, the functions `main` cannot reach left out before optimizing (a one-line `--release` build 0.94 s -> 0.09 s), `-O` (full optimizer, overflow checks kept), `OKAYCODEGEN_TIME`; design note 115 |
+| `claude/okayscript-more` | `const` type parameters of type `bool` and `char`, defaults (`const int H = W`), `when N == 4` in a generic, a `const` argument starting with a bracket, hover on a copy showing its laid-out fields; `--freestanding --entry NAME` builds with no OS layer (linux-x64, linux-arm64; calls that need the OS refused, OS2241; `SetPanicHandler`); design note 123 |
 | `claude/okayscript-next` | `const` type parameters (`struct Fixed<T, const unsigned long N>`, `Fixed<int, 4>`, N worked out from a `T[N]` argument), a constraint on an interface's own type parameter (`interface Ranked<T: Ordered>`), and `@c_layout` as a checked marker (C's layout, only fields C has); design note 122 |
 
 ## Tools
@@ -336,7 +337,6 @@ None of these compile today; the design note gives the intended shape (as `text`
 - An IOCP backend on Windows and io_uring on Linux (stage 14). `async`/`await`, the executor, timers, `okay.net` (TCP,
   UDP, DNS, the poller; see [Standard Library Reference](Standard-Library-Reference#okaynet)) and awaiting sockets,
   files and programs (2026-12-06, design note 73.7) are done.
-- `--freestanding` builds with no OS layer (section 6.5).
 - `okay.io` buffered readers and writers; `okay.crypto` will call libsodium through C interop when needed (CLAUDE.md rule
   18: cryptography is never written by us).
 - Engine module scripts compiled into `GameScripts.dll`, loaded only when its SHA-256 matches the game's manifest

@@ -1,0 +1,1 @@
+bad/freestanding_extern.okay:3:21: error OS2040: `extern "C"` functions are linked in by a C or C++ program: build an object with `--emit obj`

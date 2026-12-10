@@ -342,6 +342,10 @@ struct TypeParam {
     // instead of a type. Each value makes its own instance; N reads as a typed constant in the generic's body and types.
     bool isConst = false;
     std::shared_ptr<TypeRef> constType;
+    // `const int N = 4` (design note 123): the value a use that leaves the argument out gets. Only a `const` parameter
+    // has one, and every parameter after it has one too. Worked out in the generic's module; it may read the
+    // parameters before it (`const int H = W`).
+    std::shared_ptr<Expr> constDefault;
 };
 
 struct FuncDecl {

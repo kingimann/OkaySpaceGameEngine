@@ -456,7 +456,7 @@ Audited 2026-12-08 on main 2877ea1ca. Real-platform evidence is CI's `okaycodege
 | Y-13 | `volatile` / memory-mapped I/O | Missing | OS1002 | no | - | audit probe | - | - | - | Y-1 |
 | Y-14 | Sections, linker control, symbol visibility | Missing | OS2130 | no | - | audit probe | - | `--map` exists only | `ModuleParser.cpp:920-956` | - |
 | Y-15 | Custom entry point | Missing | `_start` fixed | no | - | - | - | no `--entry`, no naked functions | `okay/core.okay` | - |
-| Y-16 | `--freestanding` / no-OS builds | Missing (Planned) | unknown option | no | - | - | - | tied to Linux syscalls or kernel32 | `Driver.cpp` | Y-14, Y-15 |
+| Y-16 | `--freestanding` / no-OS builds | Experimental (native, design note 123, branch `claude/okayscript-more`) | `--freestanding --entry NAME`: no OS layer, start code with no system call, calls that need the OS refused (OS2241), `SetPanicHandler` | yes | - | `bad/freestanding_*`, `freestanding/run_freestanding.sh` | - | linux-x64 and linux-arm64 only; no heap; not run on real hardware | `Driver.cpp`, `SharedRuntime.cpp`, `obj/elf.hpp` | Y-14, Y-15 |
 | Y-17 | Static executables, no C runtime | Complete | ELF static; PE kernel32 only | n/a | `check_exe`, `check_pe` | - | CGR Windows and ARM64 | - | `tools/okaycodegen/link/link.cpp`, `x64/windows_pe.cpp` | - |
 | Y-18 | Static libraries (`.a`/`.lib`) | Missing | `.o` only | n/a | - | - | - | - | `Driver.cpp:83-88` | I-9 |
 | Y-19 | Shared libraries | Incomplete | PIC objects; `.so` made by `g++ -shared` | n/a | audit probe (libabi2.so ran) | - | no DLL or ARM64 `.so` run | no `--emit shared` | design note 42 | I-9 |

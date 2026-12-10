@@ -195,8 +195,17 @@ def main():
     check("hover class field", "int Node.depth" in h, h)
     h = hover("rr.slots", 0)
     check("hover local of a const generic", "Ring<long, 4> rr" in h, h)
-    h = hover("Ring<long, 4> rr", 0)
+    h = hover("Ring<T, const", 0)
     check("hover const generic: its declaration", "struct Ring<T, const unsigned long N> {" in h and "T[N] slots" in h, h)
+    # design note 123: the copy a typed declaration names, with its fields as laid out
+    h = hover("Ring<long, 4> rr", 0)
+    check("hover const generic copy: laid-out fields",
+          "struct Ring<long, 4> {   // a copy of Ring<T, const unsigned long N>" in h
+          and "long[4] slots   // offset 0, 32 bytes" in h and "}   // 32 bytes" in h, h)
+    h = hover("Pair<int, 3> pp", 0)
+    check("hover copy with a default and a bool: padding shown",
+          "struct Pair<int, 3, true> {" in h and "bool on   // offset 0, 1 bytes" in h
+          and "int[3] items   // offset 4, 12 bytes" in h and "}   // 16 bytes" in h, h)
     h = hover("{\n    public int x", 0)
     check("hover on nothing is null", h == "", h)
 

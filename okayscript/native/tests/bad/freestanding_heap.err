@@ -1,0 +1,1 @@
+bad/freestanding_heap.okay:5:11: error OS2241: a --freestanding program has no operating system layer: this reaches `okay.collections.List<long>.Push`, then `okay.collections.List<long>.Reserve`, then `okay.mem.Realloc`, then `okay.mem.Alloc`, then `okay.mem.OsMap`, which makes the `mmap` system call (writing, files, the heap, threads and time need the operating system)

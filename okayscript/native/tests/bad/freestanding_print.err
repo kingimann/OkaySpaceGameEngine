@@ -1,0 +1,1 @@
+bad/freestanding_print.okay:4:5: error OS2241: a --freestanding program has no operating system layer: this reaches `okay.core.PrintI64`, then `okay.core.WriteAll`, which makes the `write` system call (writing, files, the heap, threads and time need the operating system)

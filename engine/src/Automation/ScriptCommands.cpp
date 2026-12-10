@@ -90,14 +90,11 @@ bool SamePath(const std::string& a, const std::string& b) {
     return fs::u8path(a).lexically_normal() == fs::u8path(b).lexically_normal();
 }
 
+/// The text's lines (a "\r" before a line end dropped; no empty last line for text that ends with a line end).
 std::vector<std::string> SplitLines(const std::string& text) {
-    std::vector<std::string> out;
-    std::string cur;
-    for (char ch : text) {
-        if (ch == '\n') { if (!cur.empty() && cur.back() == '\r') cur.pop_back(); out.push_back(cur); cur.clear(); }
-        else cur += ch;
-    }
-    if (!cur.empty()) out.push_back(cur);
+    std::vector<std::string> out = str::SplitExact(text, '\n');
+    if (!out.empty() && out.back().empty()) out.pop_back();
+    for (std::string& l : out) if (!l.empty() && l.back() == '\r') l.pop_back();
     return out;
 }
 

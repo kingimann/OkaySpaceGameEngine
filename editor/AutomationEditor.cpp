@@ -718,6 +718,16 @@ std::string ReadPlayInput(Call& c, std::vector<char>& held, std::vector<char>& t
     return {};
 }
 
+/// play.step's and play.test's parameters: `before`, then the input ones (dt, keys, tap, mouse), then `after`.
+std::vector<Param> WithPlayInput(std::vector<Param> before, std::vector<Param> after = {}) {
+    before.push_back(ArgDefault("dt", ParamType::Number, "Seconds per frame.", Value::Num(1.0 / 60.0)));
+    before.push_back(ArgDefault("keys", ParamType::Array, "Keys held for every frame: \"w\", \"space\", \"left\", \"shift\" ...", Value::Arr()));
+    before.push_back(ArgDefault("tap", ParamType::Array, "Keys pressed for the first frame only.", Value::Arr()));
+    before.push_back(Arg("mouse", ParamType::Object, "{\"x\":..,\"y\":..,\"buttons\":[0,1,2]}: the pointer in screen pixels and the buttons held."));
+    for (Param& p : after) before.push_back(std::move(p));
+    return before;
+}
+
 /// A play job: a few frames are answered at once, a longer run goes on between editor frames.
 Result RunPlayJob(Call& c, std::unique_ptr<PlayStepJob> job, long long frames) {
     if (frames <= 30) {
@@ -743,11 +753,7 @@ void AddPlayCommands(Registry& r) {
                   return Result::Ok(Value::Obj().Set("playing", Value::Boolean(ed.isPlaying())));
               }));
     r.Add(EditorCommand("play.step", "Run frames of the playing game with scripted input held down (keys, mouse), through the editor's Play loop; then read the state with object.inspect, physics.bodies or log.read.",
-              {ArgDefault("frames", ParamType::Integer, "How many frames (1 to 36000).", Value::Num(1)),
-               ArgDefault("dt", ParamType::Number, "Seconds per frame.", Value::Num(1.0 / 60.0)),
-               ArgDefault("keys", ParamType::Array, "Keys held for every frame: \"w\", \"space\", \"left\", \"shift\" ...", Value::Arr()),
-               ArgDefault("tap", ParamType::Array, "Keys pressed for the first frame only.", Value::Arr()),
-               Arg("mouse", ParamType::Object, "{\"x\":..,\"y\":..,\"buttons\":[0,1,2]}: the pointer in screen pixels and the buttons held.")},
+              WithPlayInput({ArgDefault("frames", ParamType::Integer, "How many frames (1 to 36000).", Value::Num(1))}),
               "{frames, time, quit, playing} (over 30 frames it runs as a job between editor frames: {job, state} while it runs)", flag::Mutates | flag::AllowInPlay | flag::NeedsPlay | flag::Slow, [](Call& c, EditorState& ed) {
                   const long long frames = c.Int("frames", 1);
                   const double dt = c.Num("dt", 1.0 / 60.0);
@@ -761,16 +767,12 @@ void AddPlayCommands(Registry& r) {
                   return RunPlayJob(c, std::make_unique<PlayStepJob>(ed, frames, dt, std::move(held), std::move(tap), mouse, buttons), frames);
               }, {code::InvalidParams}));
     r.Add(EditorCommand("play.test", "Test the game in one call: press Play (unless it is playing), run frames with keys held, clicks on objects and the mouse, then read what happened and press Stop. The answer has every error and warning the run wrote (script errors and exceptions included, with their file and line when the language gives them), what the scripts printed, the clicks, and the watched objects' position, turn and colour at the end. Nothing the game did stays: Stop puts the scene back.",
-              {ArgDefault("frames", ParamType::Integer, "How many frames (1 to 36000).", Value::Num(120)),
-               Arg("seconds", ParamType::Number, "Instead of frames: how long, in game seconds (frames = seconds / dt)."),
-               ArgDefault("dt", ParamType::Number, "Seconds per frame.", Value::Num(1.0 / 60.0)),
-               ArgDefault("keys", ParamType::Array, "Keys held for every frame: \"w\", \"space\", \"left\", \"shift\" ...", Value::Arr()),
-               ArgDefault("tap", ParamType::Array, "Keys pressed for the first frame only.", Value::Arr()),
-               Arg("mouse", ParamType::Object, "{\"x\":..,\"y\":..,\"buttons\":[0,1,2]}: the pointer in screen pixels and the buttons held."),
+              WithPlayInput({ArgDefault("frames", ParamType::Integer, "How many frames (1 to 36000).", Value::Num(120)),
+               Arg("seconds", ParamType::Number, "Instead of frames: how long, in game seconds (frames = seconds / dt).")}, {
                Arg("clicks", ParamType::Array, "Clicks on objects: [{\"object\": \"Cube\", \"frame\": 30}] (pressed on that frame, let go on the next; \"at\": seconds instead of frame)."),
                Arg("watch", ParamType::Array, "Objects whose position, turn and colour to report at the end (before Stop)."),
                ArgDefault("stop", ParamType::Boolean, "Press Stop at the end (false: the game keeps playing for play.step and play.stop).", Value::Boolean(true)),
-               ArgDefault("maxLines", ParamType::Integer, "At most this many lines of each kind (errors, warnings, output).", Value::Num(50))},
+               ArgDefault("maxLines", ParamType::Integer, "At most this many lines of each kind (errors, warnings, output).", Value::Num(50))}),
               "{ok, frames, time, playing, errors, warnings, errorLines, warningLines, output, clicks: [{object, frame, x, y, onScreen}], watch: [{object, position, rotation, scale, color}]} (over 30 frames it runs as a job between editor frames: {job, state} while it runs)",
               flag::Mutates | flag::AllowInPlay | flag::Slow, [](Call& c, EditorState& ed) {
                   const double dt = c.Num("dt", 1.0 / 60.0);

@@ -24,6 +24,7 @@ library. The list was made from the source files (every line that starts with `p
 - [okay.hash](#okayhash)
 - [okay.checksum](#okaychecksum)
 - [okay.base64](#okaybase64)
+- [okay.regex](#okayregex)
 - [okay.dynamic](#okaydynamic)
 - [okay.json](#okayjson)
 - [okay.binary](#okaybinary)
@@ -696,6 +697,100 @@ Zm9vYmFyIQ==
 Zm9vYmFyIQ
 true foobar!
 false
+```
+
+## okay.regex
+
+File: `okayscript/okay/regex.okay`; `import okay.regex`. **Implemented** (design note 121) on all three targets.
+Regular expressions, matched in time that grows only with the text's length times the pattern's size, never more:
+there is no backtracking, so a pattern such as `(a*)*b` on a long text of a's takes one pass instead of running for
+ever. Compile a pattern once, then use it on any number of texts.
+
+**Syntax.** A character stands for itself. `.` is any character but a newline. `[abc]`, `[a-z]`, `[^...]` are classes
+(a `]` first, or a `-` first or last, is itself; `\d \w \s` and the escapes work inside). `\d` is a digit, `\w` a
+letter, digit or `_`, `\s` a space, tab, newline, `\r`, `\f` or `\v`; `\D \W \S` are everything else. `^` and `$` are the
+start and the end of the text (not of each line); `\b` and `\B` a word boundary and not one. `( )` is a numbered group
+(numbered by its `(` from 1; group 0 is the whole match), `(?: )` a group with no number, `|` either side. `*`, `+`,
+`?`, `{n}`, `{n,}`, `{n,m}` repeat what is before them as often as possible (greedy), and with a `?` after them (`*?`,
+`{2,5}?`) as seldom as possible (lazy). Escapes: `\n \t \r \f \v`, `\xHH` (00 to 7F), and a backslash before any ASCII
+character that is not a letter or digit gives that character (`\.`, `\\`, `\{`). In OkayScript text the backslash
+itself is written `\\`: the pattern `\d+` is `"\\d+"`.
+
+**Which match.** The leftmost; among matches that start there, the one a backtracking matcher would find first (the
+earlier side of `|`, the longer choice of a greedy repeat, the shorter of a lazy one). A group inside a repeat keeps
+what its last turn matched; a group that took no part has no text.
+
+**Text.** UTF-8: `.`, a negated class and `\D \W \S` take a whole character, and a character outside ASCII in the
+pattern is matched whole. Classes hold ASCII only, and `\w` is ASCII's word characters (no Unicode tables, rule 19a).
+Positions are bytes from 0.
+
+**Not there, and refused with an error:** back-references (`\1`) and look-arounds (`(?=`, `(?<=`), which no
+linear-time matcher can do; named groups; flags such as case-insensitive matching. **Limits:** a pattern of at most
+16,384 bytes, counts up to 1,000, groups nested up to 256 deep, and at most 20,000 program steps once the counts are
+written out (`(a{1000}){1000}` is refused).
+
+| Name | Signature | What it does |
+|---|---|---|
+| `Compile` | `function Compile(string_view pattern) -> Regex throws PatternError` | the pattern compiled; a mistake throws `PatternError` with the byte where it is (from 0) and the reason |
+| `PatternError` | `enum PatternError { Invalid(unsigned long at, string_view reason) }` | what `Compile` throws |
+| `Describe` | `function Describe(PatternError e) -> string` | `"at byte 2: a quantifier cannot follow another quantifier (put the first in a group)"` |
+| `Regex.Groups` | `function Groups(this) -> unsigned long` | how many numbered groups the pattern has |
+| `Regex.Match` | `function Match(this, string_view text) -> bool` | whether the whole text matches |
+| `Regex.MatchCaptures` | `function MatchCaptures(this, string_view text, ref Captures c) -> bool` | the same, and the groups in `c` (unchanged when it does not match) |
+| `Regex.Contains` | `function Contains(this, string_view text) -> bool` | whether it matches anywhere in the text |
+| `Regex.Find` | `function Find(this, string_view text, ref Captures c) -> bool` | the first match: `true` and its groups in `c`, or `false` (`c` unchanged) |
+| `Regex.FindFrom` | `function FindFrom(this, string_view text, unsigned long from, ref Captures c) -> bool` | the first match starting at byte `from` or later (`^` and `\b` still see the whole text) |
+| `Regex.FindAll` | `function FindAll(this, string_view text) -> List<Captures>` | every match, left to right, none overlapping; an empty match right where the one before ended is passed over (`a*` in `"baaac"` gives 0..0, 1..4, 5..5) |
+| `Regex.Replace` | `function Replace(this, string_view text, string_view with) -> string` | the text with every match replaced by `with`, where `$0` to `$9` and `${n}` are group n's text (empty for a group that took no part or does not exist), `$$` is one `$`, and any other `$` is itself |
+| `Regex.ReplaceFirst` | `function ReplaceFirst(this, string_view text, string_view with) -> string` | the same with only the first match replaced |
+| `Captures` | `struct Captures`, `Captures()` | the groups of one match |
+| `Captures.Count` | `function Count(this) -> unsigned long` | the pattern's groups + 1 (group 0), or 0 before a match |
+| `Captures.Found` | `function Found(this, unsigned long g) -> bool` | whether group g took part |
+| `Captures.Start`, `End` | `function Start(this, unsigned long g) -> long` | where group g starts, and the byte after its end; -1 for a group that took no part |
+| `Captures.Text` | `function Text(this, string_view text, unsigned long g) -> string_view` | group g's text, cut from the text that was searched (`""` for a group that took no part) |
+| `kMaxPattern`, `kMaxSteps`, `kMaxCount`, `kMaxDepth`, `kMaxGroups` | `public const` | the limits: 16384 bytes, 20000 steps, 1000, 256, 1000 groups |
+
+```okayscript run
+import okay.regex
+
+try {
+    regex.Regex mail = try regex.Compile("(\\w+)@(\\w+)\\.com")
+    string_view text = "write to bob@site.com or amy@home.com"
+    regex.Captures c = regex.Captures()
+    if (mail.Find(text, ref c)) {
+        print($"{c.Text(text, 0)} at {c.Start(0)}: user {c.Text(text, 1)}, host {c.Text(text, 2)}")
+    }
+    List<regex.Captures> all = mail.FindAll(text)
+    print(all.Length())
+    print(mail.Replace(text, "$1 (at $2)").AsStr())
+
+    regex.Regex date = try regex.Compile("\\d{4}-\\d{2}-\\d{2}")
+    print($"{date.Match("2026-12-09")} {date.Match("2026-12-9")}")
+
+    regex.Regex lazy = try regex.Compile("<.+?>")
+    print(lazy.Replace("<b>bold</b>", "").AsStr())
+
+    regex.Regex slow = try regex.Compile("(a*)*b")
+    string many = string("")
+    for (int i = 0; i < 100000; i++) {
+        many.Append("a")
+    }
+    print(slow.Contains(many.AsStr()))
+
+    regex.Regex bad = try regex.Compile("a**")
+} catch (regex.PatternError e) {
+    print(regex.Describe(e).AsStr())
+}
+```
+
+```output
+bob@site.com at 9: user bob, host site
+2
+write to bob (at site) or amy (at home)
+true false
+bold
+false
+at byte 2: a quantifier cannot follow another quantifier (put the first in a group)
 ```
 
 ## okay.dynamic
@@ -1378,6 +1473,8 @@ from the current folder.
 | `File.Position` | `function Position(ref this) -> unsigned long throws os.IoError` | where the next `Read`/`Write` starts | `NotOpen` |
 | `File.ReadAt` | `function ReadAt(ref this, ref string out, unsigned long max, unsigned long offset) -> unsigned long throws os.IoError` | appends up to `max` bytes from byte `offset` to `out` without moving the position; how many (0 at or past the end). Linux `pread64`; Windows keeps the position, reads there and puts it back (not one step: another thread moving the same File's position meanwhile is not kept apart). | `NotOpen`, IoError |
 | `File.WriteAt` | `function WriteAt(ref this, string_view data, unsigned long offset) throws os.IoError` | writes all of `data` at byte `offset` (the file grows when needed) without moving the position. Linux `pwrite64` (a File from `OpenAppend` writes at the end there whatever the offset: use `OpenReadWrite`). | `NotOpen`, IoError |
+| `File.Truncate` | `function Truncate(ref this, unsigned long size) throws os.IoError` | makes the file `size` bytes long: cut, or made longer with zero bytes at the end; the position does not move. Linux `ftruncate`; Windows `SetFileInformationByHandle` (FileEndOfFileInfo). | `InvalidArgument` (a size above 2^63 - 1; on Linux also a file not opened to write), `NotAllowed` (Windows: not opened to write), `NotOpen` |
+| `File.Sync` | `function Sync(ref this) throws os.IoError` | waits until the file's changed bytes and its size are on the disk, so they are kept if the machine stops (a `Write` alone leaves them in the operating system's memory for a while). Linux `fsync`; Windows `FlushFileBuffers`. | `NotOpen`, IoError |
 | `SeekFrom` | `enum SeekFrom { Start, Current, End }` | where `Seek` counts from | |
 | `File` constructor | `constructor()` | **internal**: a closed File (`fs.File()`); use `Open`, `Create`, `OpenAppend` | |
 | `Info` | `struct Info { long size; bool isDir; long modifiedNs }` | what a path is: size in bytes, folder or not, last change (ns since 1970 UTC) | |
@@ -1517,6 +1614,8 @@ try {
     string tail = string("")
     try f.Read(ref tail, 10)
     print(tail.AsStr())
+    try f.Truncate(8)
+    try f.Sync()
     try f.Close()
     print(try fs.ReadAll(path.AsStr()))
 } catch (os.IoError e) {
@@ -1529,7 +1628,7 @@ size=10
 0
 14
 10
-name=new;size=10
+name=new
 ```
 
 Copying, temporary folders, path helpers and a walk (design note 118):
@@ -2139,6 +2238,7 @@ use those instead. Each function returns 0 or a count when it works and a negati
 | `SetEnv(name, value)`, `UnsetEnv(name)`, `ValidVar(name, value)` | the program's own copy (a List on the heap, a spin lock) | `SetEnvironmentVariableW` |
 | `StdHandle(which)` | the descriptor 0, 1 or 2 | `GetStdHandle` |
 | `Seek(file, offset, from)`, `ReadAt`, `WriteAt` | `lseek`, `pread64`, `pwrite64` | `SetFilePointerEx` with `ReadFile`/`WriteFile` |
+| `Truncate(file, size)`, `Sync(file)` | `ftruncate`, `fsync` | `SetFileInformationByHandle` (FileEndOfFileInfo), `FlushFileBuffers` |
 | `MonotonicNs()`, `UnixTimeNs()` | `clock_gettime` | `QueryPerformanceCounter`, `GetSystemTimePreciseAsFileTime` |
 | `SleepMs(ms)` | `nanosleep` | `Sleep` |
 | `CpuCount()` | `sched_getaffinity` | `GetSystemInfo` |
@@ -2216,9 +2316,10 @@ written by a system call
 Planned or missing; none of these exist today (the design note's section 8 lists the planned modules):
 
 - TLS (encrypted connections; encryption stays with libsodium), time zones and local time (okay.time is UTC only:
-  no time-zone database, rule 19a), regular expressions.
-- `File.Truncate`, `File.Sync` (they need the `ftruncate` and `fsync` system calls in the compiler's table, design note
-  115), file permissions, symbolic links, file locks.
+  no time-zone database, rule 19a).
+- In okay.regex: back-references and look-arounds (no linear-time matcher can do them), named groups, flags such as
+  case-insensitive matching, and Unicode classes (rule 19a).
+- File permissions, symbolic links, file locks.
 - Formatting with numbered placeholders (`"{0} items"`) at run time: use interpolation, `$"{n} items"`, which is
   worked out while compiling ([Language Reference](Language-Reference#interpolated-strings)).
 - Checked integer operations (`CheckedAdd`) named in design note 3.2; debug builds already panic on overflow, and

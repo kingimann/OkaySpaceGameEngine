@@ -47,6 +47,8 @@ extern "C" {
     function TerminateProcess(unsigned long process, unsigned int code) -> int
     function SetEnvironmentVariableW(ptr<unsigned short> name, ptr<unsigned short> value) -> int
     function SetFilePointerEx(unsigned long file, long distance, ptr<long> position, unsigned int method) -> int
+    function SetFileInformationByHandle(unsigned long file, int infoClass, ptr<unsigned char> info, unsigned int size) -> int
+    function FlushFileBuffers(unsigned long file) -> int
 }
 
 const unsigned long kInvalidHandle = 18446744073709551615  // INVALID_HANDLE_VALUE, (HANDLE)-1
@@ -424,6 +426,29 @@ public function Seek(long file, long offset, long from) -> long {
         }
     }
     return at
+}
+
+// SetFileInformationByHandle with FileEndOfFileInfo (6; FILE_END_OF_FILE_INFO is one LARGE_INTEGER, the new end):
+// the file cut or made longer (the new bytes read as zero bytes), the position kept, as Linux's ftruncate. 0 or the
+// error (ERROR_ACCESS_DENIED, -13, for a handle not open to write).
+public function Truncate(long file, long size) -> long {
+    long end = size
+    unsafe {
+        if (SetFileInformationByHandle(file as unsigned long, 6, &end as ptr<unsigned char>, 8) == 0) {
+            return Errno()
+        }
+    }
+    return 0
+}
+
+// FlushFileBuffers: the file's changed bytes and size written to the disk, as Linux's fsync. 0 or the error.
+public function Sync(long file) -> long {
+    unsafe {
+        if (FlushFileBuffers(file as unsigned long) == 0) {
+            return Errno()
+        }
+    }
+    return 0
 }
 
 // Windows has no pread for a handle opened without FILE_FLAG_OVERLAPPED that leaves the position alone (ReadFile with

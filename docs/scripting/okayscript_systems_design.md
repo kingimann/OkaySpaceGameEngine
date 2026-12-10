@@ -11416,3 +11416,42 @@ Tests: `run/text_hex_percent` (values worked out by hand, every refusal, 1,000 r
 targets); `bad/text_hex_decode_without_ref` (OS2048).
 
 **Possible IP conflicts:** none found.
+
+## 177. `math.Fma`: a * b + c rounded once (2026-12-10)
+
+Tracker row L-47 (design note 170 left `Fma` out). OkayCodegen has no fused multiply-add instruction to emit (the
+x86-64 FMA3 instructions are not in the baseline CPU level, and the ARM64 back end has no `fmadd` intrinsic), so `Fma`
+is emulated with the algorithm of S. Boldo and G. Melquiond, "Emulation of FMA and correctly rounded sums: proved
+algorithms using rounding to odd" (IEEE Transactions on Computers 57(4), 2008), written from the paper's statement:
+with a * b = uh + ul exactly (Dekker's product, `TwoProdLo`) and c + uh = th + tl exactly (TwoSum), the correctly
+rounded a * b + c is RN(th + RO(tl + ul)), RO being rounding to odd. `AddOdd` rounds a sum to odd from the sum and its
+exact error: an inexact sum with an even last bit moves one ulp toward the true value (which makes the last bit odd).
+
+The theorem needs no overflow or underflow inside, so a and b are scaled to [1, 2) and c by the same power of two
+(`Frexp`/`Ldexp`, exact). Two cases are taken out first: a product below 2^-158 of c cannot move c by half an ulp, so
+the answer is c; a c below 2^-160 of the product can only break a tie of the 106-bit product, so it is replaced by
+±2^-200 in the scaled sum (the same side of every rounding boundary). Scaling back is exact while the answer is a
+normal number. Below that the answer must be rounded on the subnormal grid (2^-1074), not to 53 bits: a first version
+rounded to odd and let `Ldexp` round again, which is right only with two bits or more to spare and gave 3 wrong last
+bits in 1,000,000 cases (answers in [2^-1023, 2^-1022), where the subnormal grid keeps 52 bits). Now B = 2^(-1022 - k)
+with the answer's sign is added first (B + th split exactly again by TwoSum, the low parts rounded to odd in turn): the
+sum lies in the binade whose 53-bit grid is the subnormal grid, so the one rounding to nearest there is the subnormal
+rounding, as gradual underflow does it in hardware, and B is taken off exactly (Sterbenz); a result of zero keeps the
+exact answer's sign. This subnormal step is our extension of the paper's normal-range theorem, so it rests on the
+tests below, not on the paper's proof. The `float` version needs none of this: the product of two floats is exact in a double, so
+`(a * b) + c` rounded to odd in double and then to float is the correctly rounded answer. Special values (an infinity,
+NaN, a zero factor) take `a * b + c` directly, which is already the IEEE answer there, and an exact zero sum is +0.
+
+A finite product with an infinite or NaN c is c (the exact product is finite even where `a * b` overflows: `Fma(3, MAX,
+-inf)` is -inf, not NaN). Speed (`run_math.sh --bench`, --release): about 52 ns per call against glibc's 6.5 (which
+uses the CPU's instruction); `float` about 32 ns.
+
+Tests: `run_math.sh` ids 43 (`Fma(x, y, -(x * y))`, the product's own rounding error: the hardest cancellation) and 44
+(`Fma(x, y, c)` with c's bits mixed from x and y: every scale, subnormals, overflow), `float` and `double`, 1,000,000
+inputs each, bit for bit against glibc's `fma` and `fmaf` (correctly rounded), on the three targets with 20,000;
+`run/math_fma` (cases worked out by hand: 0.1 * 10 - 1 = 2^-54, a tie to even decided by 2^-105 or 2^-104, no
+inside overflow, a subnormal answer that a separate multiply and add round twice; 2,000 random pairs against Dekker's
+product); `bad/math_fma_two_arguments`.
+
+**Possible IP conflicts:** none found. The algorithm is published mathematics (a paper with proofs); the code is ours,
+written from the paper's statement of the theorem, not from any implementation.

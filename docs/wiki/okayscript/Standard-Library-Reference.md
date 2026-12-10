@@ -1193,7 +1193,7 @@ round once; the old names are listed [below](#names-kept-for-now)). The constrai
 
 **Accuracy** (measured against the C library of the build machine, glibc 2.39, on 1,000,000 inputs per function; the
 table is in design note section 24.2): `Sqrt`, `Floor`, `Ceil`, `Trunc`, `Round`, `RoundEven`, `Fmod`, `Abs`, `Min`,
-`Max`, `MinOrFirst`, `MaxOrFirst`, `Clamp`, `CopySign`, `Ldexp`, `Frexp` and `NextAfter` are exact. `Expm1`, `Log1p`, the
+`Max`, `MinOrFirst`, `MaxOrFirst`, `Clamp`, `CopySign`, `Ldexp`, `Frexp`, `NextAfter` and `Fma` are exact. `Expm1`, `Log1p`, the
 hyperbolic functions, their inverses and `Cbrt` (design note 170) are within 0.66 ulp of the exact value on 1,000,000
 inputs each, on all three targets (the C library's are up to 3.2 ulp off on the same inputs). The others are within 1 ulp (one unit in the last place), most of them correctly
 rounded in nearly every case. `Sin`, `Cos` and `Tan` on a `float` are always correctly rounded (the nearest float to
@@ -1237,6 +1237,7 @@ target.
 | `Cbrt` | `function Cbrt<T: Floating>(T x) -> T` | design note 170, **Implemented**: the real cube root, negative for a negative x (`Cbrt(-8.0)` is -2.0, where `Pow(-8.0, 1.0 / 3.0)` is NaN) |
 | `Ldexp` | `function Ldexp<T: Floating>(T x, long n) -> T` | design note 170, **Implemented**: x · 2ⁿ rounded once (C's `ldexp`/`scalbn`): exact while the result is normal; below that rounded to nearest, ties to even; ±inf on overflow, a signed zero on underflow |
 | `Frexp` | `function Frexp<T: Floating>(T x, ref long exponent) -> T` | design note 170, **Implemented**: the m with \|m\| in [0.5, 1) and `exponent` with x = m · 2^exponent (C's `frexp`); zeros, infinities and NaN come back as they are, with `exponent` 0 |
+| `Fma` | `function Fma<T: Floating>(T a, T b, T c) -> T` | design note 177, **Implemented**: a · b + c rounded once (IEEE 754's fusedMultiplyAdd, C's `fma`): `Fma(0.1, 10.0, -1.0)` is 5.551115123125783e-17, the part of 0.1 · 10 that `0.1 * 10.0 - 1.0` loses; no overflow inside (`Fma(1e308, 2.0, -1e308)` is 1e308). Emulated in software (no CPU instruction): about 8 times the C library's time per call |
 | `NextAfter` | `function NextAfter<T: Floating>(T x, T y) -> T` | design note 170, **Implemented**: the next `float` or `double` after x toward y (C's `nextafter`): y when they are equal, NaN when either is; from a zero the smallest subnormal with y's sign |
 
 The type is worked out from the arguments as for any generic call: `math.Min(a, 2.0)` with a `float` `a` is the
@@ -1277,6 +1278,7 @@ print(math.Ldexp(3.0, 4))
 long e = 0
 print(math.Frexp(48.0, ref e))
 print(e)
+print(math.Fma(0.1, 10.0, -1.0))
 ```
 
 ```output
@@ -1307,6 +1309,7 @@ peach
 48.0
 0.75
 6
+5.551115123125783e-17
 ```
 
 ## okay.meta
@@ -2668,8 +2671,7 @@ Planned or missing; none of these exist today (the design note's section 8 lists
 - TOML and XML readers (CSV and INI are there: okay.csv, okay.ini); log files with rotation in okay.log.
 - Formatting with numbered placeholders (`"{0} items"`) at run time: use interpolation, `$"{n} items"`, which is
   worked out while compiling ([Language Reference](Language-Reference#interpolated-strings)).
-- In okay.math: `Erf`, `Gamma` and `LogGamma`, and a fused multiply-add (`Fma`, one rounding of `a * b + c`), are
-  not written yet (design note 170). (Checked and saturating integer operations are there: `math.CheckedAdd` and the
+- In okay.math: `Erf`, `Gamma` and `LogGamma` are not written yet (design note 170). (Checked and saturating integer operations are there: `math.CheckedAdd` and the
   others above, design note 116.)
 - Unicode tables (upper and lower case, character classes): not in the library (the project adds no third-party data
   tables such as Unicode's, CLAUDE.md rule 19a).

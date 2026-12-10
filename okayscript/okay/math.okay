@@ -2053,3 +2053,83 @@ public function NextAfter<T: Floating>(T x, T y) -> T {
         return FromBits(if (up) b + 1 else b - 1)
     }
 }
+
+// ---- fused multiply-add (design note 177): a * b + c rounded once, as IEEE 754's fusedMultiplyAdd and C's fma. The
+// emulation of Boldo and Melquiond ("Emulation of FMA and correctly rounded sums: proved algorithms using rounding to
+// odd", IEEE Transactions on Computers, 2008): with a * b = uh + ul exactly (Dekker's product) and c + uh = th + tl
+// exactly (TwoSum), the answer is RN(th + RO(tl + ul)), where RO rounds to odd (an inexact result takes the neighbour
+// whose last bit is 1). a and b are first scaled to [1, 2) and c by the same power of two, so nothing overflows or
+// underflows on the way; the power is put back at the end, by rounding to odd once more and letting Ldexp round when
+// the answer is below the normal range (rounding to odd and then to nearest with at least two bits fewer is a correct
+// rounding). A c far below the product only decides ties, so it is replaced by a tiny value of its sign; a product far
+// below c cannot move c at all.
+
+// x + y rounded to odd: the sum if it is exact, else whichever of its two neighbours has an odd last bit.
+function AddOdd(double x, double y) -> double {
+    double s = x + y
+    if (!(AbsNumber(s) < INF)) {
+        return s  // an infinity or NaN: nothing to round
+    }
+    double e = TwoSumLo(x, y, s)
+    unsigned long b = Bits(s)
+    if (e != 0.0 && (b & 1) == 0) {
+        b = if ((e > 0.0) == (s > 0.0)) b + 1 else b - 1
+        return FromBits(b)
+    }
+    return s
+}
+
+// The exponent of a finite nonzero x: x = m * 2^e with |m| in [1, 2).
+function ExponentOf(double x) -> long {
+    long e = 0
+    Frexp(x, ref e)
+    return e - 1
+}
+
+public function Fma<T: Floating>(T a, T b, T c) -> T {
+    when T == float {
+        double p = (a as double) * (b as double)  // exact: 24 + 24 bits
+        return AddOdd(p, c as double) as float     // rounded to odd in 53 bits, then once to 24
+    } else {
+        if (IsFinite(a) && IsFinite(b) && !IsFinite(c)) {
+            return c + c  // the exact product is finite (even where a * b would overflow): c decides; NaN made quiet
+        }
+        if (!(IsFinite(a) && IsFinite(b)) || a == 0.0 || b == 0.0) {
+            return a * b + c  // an infinite or NaN factor, or a zero product (exact): the IEEE answer as it stands
+        }
+        if (c == 0.0) {
+            return a * b  // the product rounded once (a + 0 keeps it; -0 + +0 would be +0, as a * b + 0 is)
+        }
+        long ea = ExponentOf(a)
+        long eb = ExponentOf(b)
+        long k = ea + eb
+        long ec = ExponentOf(c)
+        if (ec - k > 160) {
+            return c  // |a * b| < 2^(ec - 158): far below half an ulp of c, so c is the nearest value
+        }
+        double sa = Ldexp(a, -ea)
+        double sb = Ldexp(b, -eb)
+        double sc = if (k - ec > 160) CopySign(Pow2(-200), c) else Ldexp(c, -k)  // tiny: it only breaks ties
+        double uh = sa * sb
+        double ul = TwoProdLo(sa, sb, uh)
+        double th = sc + uh
+        double tl = TwoSumLo(sc, uh, th)
+        double v = AddOdd(tl, ul)
+        double r = th + v
+        if (r == 0.0) {
+            return a * b + c  // an exact zero: its sign as IEEE 754 gives it (+0 in round to nearest)
+        }
+        if (ExponentOf(r) + k >= -1022) {
+            return Ldexp(r, k)  // exact, or an overflow to infinity that the rounded r already decides
+        }
+        // Below the normal range the answer's grid is 2^-1074, 2^(-1074 - k) here: adding B = 2^(-1022 - k) (with the
+        // answer's sign) puts the sum in the binade whose 53-bit grid is exactly that, so one rounding to nearest there
+        // is the subnormal rounding (as gradual underflow does it); B + th is split exactly again and the low parts
+        // rounded to odd in turn, then B is taken off (exact: Sterbenz).
+        double big = CopySign(Pow2(-1022 - k), r)
+        double h2 = big + th
+        double l2 = TwoSumLo(big, th, h2)
+        double r2 = h2 + AddOdd(l2, v)
+        return Ldexp(CopySign(r2 - big, r), k)  // an answer that rounds to zero keeps the sign of the exact one
+    }
+}

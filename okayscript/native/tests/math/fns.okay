@@ -67,6 +67,8 @@ function Run64(long f, double x, double y) -> double {
     case 40: return math.Ldexp(x, Scale(y))
     case 41: return math.NextAfter(x, y)
     case 42: return Mantissa(x)
+    case 43: return math.Fma(x, y, -(x * y))  // the product's own rounding error, exactly
+    case 44: return math.Fma(x, y, math.FromBits(math.Bits(x) ^ (math.Bits(y) >> 3)))
     }
     return 0.0
 }
@@ -143,13 +145,15 @@ function Run32(long f, float x, float y) -> float {
     case 40: return math.Ldexp(x, Scale(y as double))
     case 41: return math.NextAfter(x, y)
     case 42: return Mantissa32(x)
+    case 43: return math.Fma(x, y, -(x * y))
+    case 44: return math.Fma(x, y, math.FromBits(math.Bits(x) ^ (math.Bits(y) >> 3)))
     }
     return 0.0
 }
 
 public function TwoArgs(long f) -> bool {
     long g = f % 64
-    return (g >= 17 && g <= 24) || g == 29 || g == 30 || g == 40 || g == 41
+    return (g >= 17 && g <= 24) || g == 29 || g == 30 || (g >= 40 && g <= 44) && g != 42
 }
 
 // ---- inputs

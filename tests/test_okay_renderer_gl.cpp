@@ -849,6 +849,12 @@ void SaveRound13Shot(const char* shots, const char* name, const std::vector<std:
     rhitest::SaveUpright(std::string(shots) + "/" + name, rhitest::FlipRows(px.data(), W, H), W, H);
 }
 
+// Two frames of a started scene (the second one read back): the temporal parts have their history.
+std::vector<std::uint8_t> TwoFrames(OkayRenderer& r, Scene& s, const Mat4& vp, const Vec3& eye, int W, int H, const float bg[4]) {
+    r.RenderScene(s, vp, eye, W, H, bg);
+    return rhitest::Bytes(r.RenderScene(s, vp, eye, W, H, bg), W, H);
+}
+
 // The mean wall time of `frames` frames of a started scene (read back each: the GPU's work included), after two to settle.
 double FrameMs(OkayRenderer& r, Scene& s, const Mat4& vp, const Vec3& eye, int W, int H, int frames) {
     const float bg[4] = {0, 0, 0, 1};
@@ -924,8 +930,7 @@ void Round13Terrain(OkayRenderer& r, const char* shots) {
         }
         const Mat4 vp = Mat4::Perspective(50.0f, (float)W / H, 0.05f, 100.0f) * Mat4::LookAt(eye, at, Vec3{0, 0, -1});
         const float black[4] = {0, 0, 0, 1};
-        std::vector<std::uint8_t> px;
-        for (int k = 0; k < 2; ++k) px = rhitest::Bytes(r.RenderScene(s, vp, eye, W, H, black), W, H);
+        std::vector<std::uint8_t> px = TwoFrames(r, s, vp, eye, W, H, black);
         if (st) *st = fs->LastStats();
         (void)savePic;
         return std::make_pair(px, vp);
@@ -1078,8 +1083,7 @@ void Round13Subsurface(OkayRenderer& r, const char* shots) {
         skinPanel(s, subsurface, radius)->texture = "@r13half";
         s.Start(); s.Update(0.0f); ApplySceneLight(s);
         const float black[4] = {0, 0, 0, 1};
-        std::vector<std::uint8_t> px;
-        for (int k = 0; k < 2; ++k) px = rhitest::Bytes(r.RenderScene(s, vp, eye, W, H, black), W, H);
+        std::vector<std::uint8_t> px = TwoFrames(r, s, vp, eye, W, H, black);
         if (st) *st = fs->LastStats();
         return px;
     };
@@ -1124,8 +1128,7 @@ void Round13Subsurface(OkayRenderer& r, const char* shots) {
         lg->transform->localPosition = Vec3{0.0f, 0.0f, 0.4f};
         s.Start(); s.Update(0.0f); ApplySceneLight(s);
         const float black[4] = {0, 0, 0, 1};
-        std::vector<std::uint8_t> px;
-        for (int k = 0; k < 2; ++k) px = rhitest::Bytes(r.RenderScene(s, vp, eye, W, H, black), W, H);
+        std::vector<std::uint8_t> px = TwoFrames(r, s, vp, eye, W, H, black);
         int peak = 0;
         for (std::size_t i = 0; i + 3 < px.size(); i += 4) peak = std::max(peak, (int)px[i]);   // red: spread the most
         return peak;
@@ -1219,8 +1222,7 @@ void Round13ScreenGi(OkayRenderer& r, const char* shots) {
         wl->transform->localPosition = Vec3{-0.1f, 1.0f, 0.0f}; wl->transform->localScale = Vec3{0.2f, 2.0f, 4.0f};
         s.Start(); s.Update(0.0f); ApplySceneLight(s);
         const float black[4] = {0, 0, 0, 1};
-        std::vector<std::uint8_t> px;
-        for (int k = 0; k < 2; ++k) px = rhitest::Bytes(r.RenderScene(s, vp, eye, W, H, black), W, H);
+        std::vector<std::uint8_t> px = TwoFrames(r, s, vp, eye, W, H, black);
         if (st) *st = fs->LastStats();
         return px;
     };
@@ -1309,8 +1311,7 @@ void Round13Blended(OkayRenderer& r, const char* shots) {
         if (!one) pane("Blue", Color(0.0f, 0.0f, 1.0f, 0.5f), -25.0f, Vec3{0, 0, 0}, Vec3{2.0f, 1.0f, 0.01f});
         s.Start(); s.Update(0.0f); ApplySceneLight(s);
         const float black[4] = {0, 0, 0, 1};
-        std::vector<std::uint8_t> px;
-        for (int k = 0; k < 2; ++k) px = rhitest::Bytes(r.RenderScene(s, vp, eye, W, H, black), W, H);
+        std::vector<std::uint8_t> px = TwoFrames(r, s, vp, eye, W, H, black);
         if (st) *st = fs->LastStats();
         return px;
     };
@@ -1390,8 +1391,7 @@ void Round13Hair(OkayRenderer& r, const char* shots) {
         lg->transform->localPosition = Vec3{0.0f, 2.0f, 0.0f};
         s.Start(); s.Update(0.0f); ApplySceneLight(s);
         const float black[4] = {0, 0, 0, 1};
-        std::vector<std::uint8_t> px;
-        for (int k = 0; k < 2; ++k) px = rhitest::Bytes(r.RenderScene(s, vp, eye, W, H, black), W, H);
+        std::vector<std::uint8_t> px = TwoFrames(r, s, vp, eye, W, H, black);
         if (st) *st = fs->LastStats();
         return px;
     };
@@ -1702,8 +1702,7 @@ void Round14BlendedMore(OkayRenderer& r, const char* shots) {
         ps->fadeOverLife = false; ps->startSize = 0.8f; ps->startColor = Color(1.0f, 1.0f, 1.0f, 0.6f);
         ps->lighting = 0.0f; ps->softness = 0.0f;   // (shines by itself: the scene here has no light)
         s.Start(); s.Update(0.01f); ApplySceneLight(s);
-        std::vector<std::uint8_t> px;
-        for (int k = 0; k < 2; ++k) px = rhitest::Bytes(r.RenderScene(s, vp, eye, W, H, black), W, H);
+        std::vector<std::uint8_t> px = TwoFrames(r, s, vp, eye, W, H, black);
         if (st) *st = fs->LastStats();
         return px;
     };
@@ -1734,8 +1733,7 @@ void Round14BlendedMore(OkayRenderer& r, const char* shots) {
         g->transform->localScale = Vec3{2.0f, 1.0f, 0.01f};
         g->transform->localRotation = Quat::Euler(0.0f, -25.0f, 0.0f);
         s.Start(); s.Update(0.0f); ApplySceneLight(s);
-        std::vector<std::uint8_t> px;
-        for (int k = 0; k < 2; ++k) px = rhitest::Bytes(r.RenderScene(s, vp, eye, W, H, black), W, H);
+        std::vector<std::uint8_t> px = TwoFrames(r, s, vp, eye, W, H, black);
         if (out) *out = fs->LastStats();
         return px;
     };
@@ -1940,8 +1938,7 @@ void Round14Hair(OkayRenderer& r, const char* shots) {
             l->type = Light::Type::Point; l->range = 6.0f; l->intensity = 0.6f;
             lg->transform->localPosition = Vec3{0.0f, 2.0f, 0.0f};
             s.Start(); s.Update(0.0f); ApplySceneLight(s);
-            std::vector<std::uint8_t> px;
-            for (int k = 0; k < 2; ++k) px = rhitest::Bytes(r.RenderScene(s, vp, eye, W, H, black), W, H);
+            std::vector<std::uint8_t> px = TwoFrames(r, s, vp, eye, W, H, black);
             return px;
         };
         auto grain = [&](const std::vector<std::uint8_t>& px) {
@@ -1976,8 +1973,7 @@ void Round14Hair(OkayRenderer& r, const char* shots) {
             m->mesh = Mesh::Sphere(0.6f, 48, 64); m->color = Color(0.6f, 0.4f, 0.2f, 1.0f);
             m->shader = shader; m->roughness = 0.35f; m->specular = 1.0f; m->anisotropyRotation = 90.0f;
             s.Start(); s.Update(0.0f); ApplySceneLight(s);
-            std::vector<std::uint8_t> px;
-            for (int k = 0; k < 2; ++k) px = rhitest::Bytes(r.RenderScene(s, vp, eye, W, H, black), W, H);
+            std::vector<std::uint8_t> px = TwoFrames(r, s, vp, eye, W, H, black);
             return px;
         };
         // The mean light over the ring 0.85 .. 0.98 of the ball's radius on the screen.
@@ -2023,8 +2019,7 @@ void Round14Hair(OkayRenderer& r, const char* shots) {
             l->type = Light::Type::Point; l->range = 8.0f; l->intensity = 0.7f;
             lg->transform->localPosition = Vec3{0.6f, 0.3f, 2.0f};
             s.Start(); s.Update(0.0f); ApplySceneLight(s);
-            std::vector<std::uint8_t> px;
-            for (int k = 0; k < 2; ++k) px = rhitest::Bytes(r.RenderScene(s, vp, eye, W, H, black), W, H);
+            std::vector<std::uint8_t> px = TwoFrames(r, s, vp, eye, W, H, black);
             return px;
         };
         const std::vector<std::uint8_t> coarse = ballShot(12, 16), fine = ballShot(64, 96);

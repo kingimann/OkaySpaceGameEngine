@@ -5,6 +5,7 @@
 #include "OkayUITestKit.hpp"
 #include "okay/UI/OkayUICompat.hpp"   // GetStyle, GetTreeNodeToLabelSpacing
 #include "okay/UI/OkayUIInternals.hpp"   // ListOpenPopups
+#include "okay/UI/OkayUIPopupFit.hpp"    // GetPopupPadding
 
 #include <cmath>
 #include <cstdio>
@@ -20,6 +21,21 @@ namespace {
 const unsigned kClear = Rgba(12, 14, 20);
 UI::Vec2 V(float x, float y) { return UI::Vec2{x, y}; }
 unsigned P(const Bitmap& b, float x, float y) { return PixelAt(b, (int)x, (int)y); }
+// `a` grows to take in `b` (an empty `a` becomes `b`; an empty `b` changes nothing).
+void GrowRect(UI::Rect& a, const UI::Rect& b) {
+    if (b.w <= 0.0f) return;
+    if (a.w <= 0.0f) { a = b; return; }
+    const float x0 = std::min(a.x, b.x), y0 = std::min(a.y, b.y), x1 = std::max(a.x + a.w, b.x + b.w), y1 = std::max(a.y + a.h, b.y + b.h);
+    a = UI::Rect{x0, y0, x1 - x0, y1 - y0};
+}
+// Pixels of colour `c` inside rectangle `r` (the parts of it on the bitmap).
+int CountIn(const Bitmap& b, const UI::Rect& r, unsigned c) {
+    int n = 0;
+    for (int y = std::max(0, (int)r.y); y < std::min(b.h, (int)(r.y + r.h)); ++y)
+        for (int x = std::max(0, (int)r.x); x < std::min(b.w, (int)(r.x + r.w)); ++x) if (PixelAt(b, x, y) == c) ++n;
+    return n;
+}
+const unsigned kLateRowInk = Rgba(255, 0, 255);   // the context menus' later rows are drawn in this colour: it must not show through a list on them
 int CountEq(const Bitmap& b, unsigned c) { int n = 0; for (int y = 0; y < b.h; ++y) for (int x = 0; x < b.w; ++x) if (PixelAt(b, x, y) == c) ++n; return n; }
 
 struct Rig {
@@ -538,18 +554,14 @@ void TestFuzz() {
 } // namespace
 
 // A context menu opened near the right edge (the editor's tab menu, owner's report 2026-11-28): "Add Tab" has no room on the right, so its list
-// opens to the left; its "World & Gameplay" sub-menu must keep going left, not open to the right of its row, on top of the menu it came from
-// (the menu's later rows were drawn over that list and both were unreadable). One right-click opens one popup.
+// opens to the left; its "World & Gameplay" sub-menu has no room left of that list either (the display is 1000 wide), so it opens on the
+// right of its own list, which lies on the menu it came from. The menu's later rows used to be drawn over that list and both were
+// unreadable: the list is now drawn over them, and they do not take the pointer under it. One right-click opens one popup.
 void TestPopupSubMenuChainNoOverlap() {
-    RUN_SUITE("a sub-menu chain that turned left keeps going left (never over the menus it came from)");
+    RUN_SUITE("a sub-menu list lying on the menu it came from is drawn over that menu's later rows");
     Rig r(1000, 420);
     UI::Rect popupRows{}, addRow{}, catRow{}, listItem{}, subItem{}; bool openReq = false, listShown = false, subShown = false;
-    auto grow = [](UI::Rect& a, const UI::Rect& b) {
-        if (b.w <= 0.0f) return;
-        if (a.w <= 0.0f) { a = b; return; }
-        const float x0 = std::min(a.x, b.x), y0 = std::min(a.y, b.y), x1 = std::max(a.x + a.w, b.x + b.w), y1 = std::max(a.y + a.h, b.y + b.h);
-        a = UI::Rect{x0, y0, x1 - x0, y1 - y0};
-    };
+    const auto grow = GrowRect;
     r.body = [&] {
         UI::PushStyleVar(UI::StyleVar_FramedWidgets, 1.0f); UI::PushStyleVar(UI::StyleVar_TextRowHeight, -1.0f);
         if (openReq) { openReq = false; UI::OpenPopup("##tabmenu"); }
@@ -573,10 +585,12 @@ void TestPopupSubMenuChainNoOverlap() {
             }
             addRow = UI::GetItemRect(); grow(popupRows, addRow);
             UI::Separator();
+            UI::PushStyleColor(UI::Col_Text, 255, 0, 255);
             UI::MenuItem("Close Tab", "Middle-click"); grow(popupRows, UI::GetItemRect());
             UI::MenuItem("Close Other Tabs"); grow(popupRows, UI::GetItemRect());
             UI::MenuItem("Float (undock)"); grow(popupRows, UI::GetItemRect());
             UI::MenuItem("Show Group as Side Tabs"); grow(popupRows, UI::GetItemRect());
+            UI::PopStyleColor();
             UI::EndPopup();
         }
         UI::PopStyleVar(2);
@@ -591,12 +605,271 @@ void TestPopupSubMenuChainNoOverlap() {
     CHECK(listShown && subShown);
     auto overlaps = [](const UI::Rect& a, const UI::Rect& b) { return a.x < b.x + b.w - 0.5f && b.x < a.x + a.w - 0.5f && a.y < b.y + b.h - 0.5f && b.y < a.y + a.h - 0.5f; };
     const UI::Rect subCol{subItem.x, 0.0f, subItem.w, 420.0f}, popCol{popupRows.x, 0.0f, popupRows.w, 420.0f}, listCol{listItem.x, 0.0f, listItem.w, 420.0f};
-    if (overlaps(subCol, popCol)) std::fprintf(stderr, "  the third list (x %.0f..%.0f) is drawn over the context menu (x %.0f..%.0f)\n", subItem.x, subItem.x + subItem.w, popupRows.x, popupRows.x + popupRows.w);
     CHECK(listItem.x + listItem.w <= popupRows.x + 0.5f);   // "Add Tab"'s list: to the left of the menu (no room on the right)
-    CHECK(!overlaps(subCol, popCol));                       // the third list is beside the menu, not on it
-    CHECK(!overlaps(subCol, listCol));                      // nor on the list it opened from
+    CHECK(!overlaps(subCol, listCol));                      // the third list is beside the list it opened from, not on it
+    CHECK(overlaps(subCol, popCol));                        // (no room left of that list: it lies on the menu)
+    {   // the menu's later rows (drawn in kLateRowInk) show beside the third list, but not through it
+        const Bitmap b = r.sim.Draw(12, 14, 20);
+        const UI::Rect subBox{subItem.x, catRow.y, subItem.w, 4.0f * subItem.h + 2.0f};
+        CHECK(CountIn(b, popupRows, kLateRowInk) > 20);
+        CHECK(CountIn(b, subBox, kLateRowInk) == 0);
+    }
     CHECK(subItem.x >= -0.5f);
     CHECK(UI::ListOpenPopups(pops, 4) == 1);                 // still one popup
+}
+
+// The editor's tab menu as the owner saw it (2026-12-10, test build v2.904.0.982, a 1920 x 1152 window): a right-click on the
+// "Hierarchy" tab near the right edge (x 1380..1445, y 79), then "Add Tab" > "Debug & Data". Three faults: (1) the menu opened with its
+// top-left corner on the pointer, so its header sat on the tab strip; (2) the third list went to the left of the WHOLE chain (left of
+// the first menu, over the Hierarchy panel) instead of beside "Debug & Data"'s own menu; (3) so the lists were far from their rows.
+// A context menu now opens below and right of the pointer (flipping only when it does not fit), and a sub-menu opens beside its own
+// parent menu: on the right when it fits, otherwise flipped to the left of that menu, with its first row level with its row.
+void TestTabMenuNearRightEdge() {
+    RUN_SUITE("the tab menu at the right edge: below the pointer, each list beside its own parent menu");
+    Rig r(1920, 1152);
+    UI::Rect header{}, addRow{}, catRow{}, listItem{}, subFirst{}, subLast{}, closeRow{}, lateRows{};
+    int pickedIdx = -1, lateClicks = 0;
+    UI::Rect popBox{}, listBox{}, subBox{};
+    bool openReq = false, listShown = false, subShown = false, picked = false;
+    float anchorY = -1.0f;   // the editor's way: the menu is placed under the tab strip (SetNextWindowPos when it opens), at the pointer's x
+    const auto grow = GrowRect;
+    static const char* kDebug[] = {"Problems", "Services", "Net", "Save Manager", "History", "Stats", "Profiler", "Asset Manager", "Crash Log"};
+    r.body = [&] {
+        UI::PushStyleVar(UI::StyleVar_FramedWidgets, 1.0f); UI::PushStyleVar(UI::StyleVar_TextRowHeight, -1.0f);
+        if (openReq) {
+            openReq = false; UI::OpenPopup("##paneltabmenu");
+            if (anchorY >= 0.0f) UI::SetNextWindowPos(UI::Vec2{UI::GetMousePos().x, anchorY}, UI::Cond_Appearing);
+        }
+        listShown = subShown = false;
+        popBox = listBox = subBox = UI::Rect{};
+        if (UI::BeginPopup("##paneltabmenu")) {
+            UI::TextDisabled("Hierarchy"); header = UI::GetItemRect(); grow(popBox, header);
+            UI::Separator();
+            if (UI::BeginMenu("Add Tab")) {
+                listShown = true;
+                const char* cats[] = {"Main", "Scripting", "Animation", "World & Gameplay", "Modeling & UI"};
+                for (const char* c : cats) {
+                    if (UI::BeginMenu(c)) { UI::MenuItem("Scene"); UI::EndMenu(); }
+                    grow(listBox, UI::GetItemRect());
+                }
+                if (UI::BeginMenu("Debug & Data")) {
+                    subShown = true;
+                    for (int i = 0; i < 9; ++i) {
+                        if (UI::MenuItem(kDebug[i])) { pickedIdx = i; if (i == 4) picked = true; }
+                        if (i == 0) subFirst = UI::GetItemRect();
+                        if (i == 8) subLast = UI::GetItemRect();
+                        grow(subBox, UI::GetItemRect());
+                    }
+                    UI::EndMenu();
+                }
+                catRow = UI::GetItemRect(); grow(listBox, catRow);
+                listItem = catRow;
+                UI::EndMenu();
+            }
+            addRow = UI::GetItemRect(); grow(popBox, addRow);
+            UI::Separator();
+            UI::PushStyleColor(UI::Col_Text, 255, 0, 255);
+            lateRows = UI::Rect{};
+            if (UI::MenuItem("Close Tab", "Middle-click")) ++lateClicks;
+            closeRow = UI::GetItemRect(); grow(popBox, closeRow); grow(lateRows, closeRow);
+            if (UI::MenuItem("Close Other Tabs")) ++lateClicks;
+            grow(popBox, UI::GetItemRect()); grow(lateRows, UI::GetItemRect());
+            if (UI::MenuItem("Close All Tabs in Group")) ++lateClicks;
+            grow(popBox, UI::GetItemRect()); grow(lateRows, UI::GetItemRect());
+            if (UI::MenuItem("Float (undock)")) ++lateClicks;
+            grow(popBox, UI::GetItemRect()); grow(lateRows, UI::GetItemRect());
+            UI::PopStyleColor();
+            UI::EndPopup();
+        }
+        UI::PopStyleVar(2);
+    };
+    r.Frames(3);
+    auto besideOf = [](const UI::Rect& child, const UI::Rect& parent) {   // against the parent's right or left edge (rows are inset a little)
+        const bool right = child.x >= parent.x + parent.w - 0.5f && child.x <= parent.x + parent.w + 16.0f;
+        const bool left = child.x + child.w <= parent.x + 0.5f && child.x + child.w >= parent.x - 16.0f;
+        return right || left;
+    };
+    auto openChain = [&](float mx, float my) {   // right-click at (mx, my), hover "Add Tab", then "Debug & Data"
+        r.sim.Move(mx, my); r.Frame(); openReq = true; r.Frames(3);
+        r.sim.Move(addRow.x + 20.0f, addRow.y + addRow.h * 0.5f); r.Frames(3);
+        r.sim.Move(catRow.x + 20.0f, catRow.y + catRow.h * 0.5f); r.Frames(5);
+    };
+    // ---- the owner's click: (1440, 79) on the Hierarchy tab
+    const float mx = 1440.0f, my = 79.0f;
+    r.sim.Move(mx, my); r.Frame(); openReq = true; r.Frames(3);
+    std::fprintf(stderr, "  tab menu: rows x %.0f..%.0f, header y %.0f\n", popBox.x, popBox.x + popBox.w, header.y);
+    // (1) below and right of the pointer
+    CHECK(popBox.x >= mx - 0.5f);
+    CHECK(header.y >= my + UI::GetPopupPadding() - 0.5f);
+    CHECK(header.y <= my + 40.0f);                            // still next to the pointer
+    r.sim.Move(60.0f, 1100.0f); r.Frame(); r.sim.Down(); r.Frame(); r.sim.Up(); r.Frames(3);
+    {   // a tab closer to the right edge: the menu does not fit right of the pointer, so it flips to the left of it and ends at the
+        // pointer; it used to be pushed in under the pointer, over the tab that was right-clicked
+        const float mx3 = 1900.0f;
+        r.sim.Move(mx3, my); r.Frame(); openReq = true; r.Frames(3);
+        std::fprintf(stderr, "  at x %.0f: tab menu rows x %.0f..%.0f\n", mx3, popBox.x, popBox.x + popBox.w);
+        CHECK(popBox.x + popBox.w <= mx3 + 0.5f);
+        CHECK(popBox.x + popBox.w >= mx3 - 16.0f);
+        CHECK(header.y >= my + UI::GetPopupPadding() - 0.5f);   // still below the pointer
+        r.sim.Move(60.0f, 1100.0f); r.Frame(); r.sim.Down(); r.Frame(); r.sim.Up(); r.Frames(3);
+    }
+    openChain(mx, my);
+    CHECK(listShown && subShown);
+    std::fprintf(stderr, "  Add Tab list x %.0f..%.0f; Debug & Data row y %.0f; third list x %.0f..%.0f, first row y %.0f\n",
+                 listBox.x, listBox.x + listBox.w, catRow.y, subBox.x, subBox.x + subBox.w, subFirst.y);
+    CHECK(besideOf(listBox, popBox));                         // each list against its own parent
+    CHECK(besideOf(subBox, listBox));
+    CHECK(std::fabs(subFirst.y - catRow.y) <= 1.0f);          // (3) the third list's first row is level with "Debug & Data"
+    CHECK(subBox.x >= -0.5f && subBox.x + subBox.w <= 1920.5f);
+    const float popW = popBox.w, listW = listBox.w, subW = subBox.w;
+    r.sim.Move(60.0f, 1100.0f); r.Frame(); r.sim.Down(); r.Frame(); r.sim.Up(); r.Frames(3);   // a click away closes it
+    UI::PopupSlotInfo pops[4];
+    CHECK(UI::ListOpenPopups(pops, 4) == 0);
+    // ---- the editor's tab menu is placed under the tab strip (its bottom at y 90 here): the header is under it, and the place holds
+    anchorY = 92.0f;
+    r.sim.Move(mx, my); r.Frame(); openReq = true; r.Frames(3);
+    CHECK(header.y >= anchorY + UI::GetPopupPadding() - 0.5f && header.y <= anchorY + UI::GetPopupPadding() + 4.0f);
+    CHECK(popBox.x >= mx - 0.5f && popBox.x <= mx + 12.0f);
+    const float firstY = header.y;
+    r.Frames(5);
+    CHECK(std::fabs(header.y - firstY) < 0.01f);
+    r.sim.Move(60.0f, 1100.0f); r.Frame(); r.sim.Down(); r.Frame(); r.sim.Up(); r.Frames(3);
+    CHECK(UI::ListOpenPopups(pops, 4) == 0);
+    anchorY = -1.0f;
+    // ---- the owner's shape: the menu and "Add Tab"'s list fit on the right, the third list does not (in the owner's build: menu
+    // 1445..1620, list 1620..1800, a 180 px list after it would end at 1980). The test font is wider, so the click is moved left by as much.
+    const float mx2 = std::floor(1920.0f - popW - listW - subW * 0.5f - 16.0f);
+    openChain(mx2, my);
+    CHECK(listShown && subShown);
+    std::fprintf(stderr, "  at x %.0f: menu x %.0f..%.0f; list x %.0f..%.0f; third list x %.0f..%.0f, first row y %.0f (row y %.0f)\n", mx2,
+                 popBox.x, popBox.x + popBox.w, listBox.x, listBox.x + listBox.w, subBox.x, subBox.x + subBox.w, subFirst.y, catRow.y);
+    CHECK(listBox.x >= popBox.x + popBox.w - 0.5f);           // the second list fits on the right of the menu
+    // (2) the third list does not fit on the right: flipped to the left of ITS parent list, ending at that list's left edge (it lies on
+    // the first menu, as a desktop menu's would), not to the left of the first menu, far from its row
+    CHECK(subBox.x + subBox.w <= listBox.x + 0.5f);
+    CHECK(subBox.x + subBox.w >= listBox.x - 16.0f);
+    CHECK(subBox.x > popBox.x - subBox.w * 0.5f);
+    CHECK(std::fabs(subFirst.y - catRow.y) <= 1.0f);
+    {   // it is drawn over the first menu: the menu's later rows ("Close Tab" ..., drawn in kLateRowInk) do not show through it
+        const Bitmap b = r.sim.Draw(12, 14, 20);
+        CHECK(CountIn(b, popBox, kLateRowInk) > 20);
+        CHECK(CountIn(b, subBox, kLateRowInk) == 0);
+    }
+    // the list is on top for the pointer too: a click where it lies on the menu's later rows picks the list's row, not the menu's
+    {
+        const float x0 = std::max(subBox.x, lateRows.x) + 4.0f, x1 = std::min(subBox.x + subBox.w, lateRows.x + lateRows.w) - 4.0f;
+        const float y0 = std::max(subBox.y, lateRows.y) + 2.0f, y1 = std::min(subBox.y + subBox.h, lateRows.y + lateRows.h) - 2.0f;
+        CHECK(x1 > x0 && y1 > y0);                            // (they do overlap)
+        const float cx = (x0 + x1) * 0.5f, cy = y0 + std::min(4.0f, (y1 - y0) * 0.5f);
+        const int under = (int)((cy - subFirst.y) / subFirst.h);   // the list's row there
+        r.sim.Move(subFirst.x + 20.0f, subFirst.y + subFirst.h * 0.5f); r.Frames(2);   // along the list (from its first row)
+        r.sim.Move(cx, cy); r.Frames(2);
+        CHECK(subShown);                                      // the menu's row under the pointer did not take it and close the list
+        r.sim.Down(); r.Frame(); r.sim.Up(); r.Frames(2);
+        CHECK(pickedIdx == under);
+        CHECK(lateClicks == 0);
+    }
+    UI::PopupSlotInfo pops2[4];
+    CHECK(UI::ListOpenPopups(pops2, 4) == 0);                  // picking an item closes the menu
+    // "History" is picked the same way after opening the chain again
+    openChain(mx2, my);
+    r.sim.Move(subFirst.x + 20.0f, subFirst.y + subFirst.h * 0.5f); r.Frames(2);
+    r.sim.Move(subFirst.x + 20.0f, subFirst.y + 4.5f * subFirst.h); r.Frames(2);
+    r.sim.Down(); r.Frame(); r.sim.Up(); r.Frames(2);
+    CHECK(picked);
+    (void)listItem; (void)subLast; (void)closeRow;
+}
+
+// The placement maths (okay/UI/OkayUIPopupFit.hpp) with the owner's numbers: a 1920 x 1152 window, the tab menu opened at (1440, 79),
+// its lists 175 and 180 px wide.
+void TestPopupPlacementMaths() {
+    RUN_SUITE("popup placement maths: at the pointer, sub-menus beside their own parent");
+    namespace pf = UI::popfit;
+    pf::PointerBox at = pf::PlaceAtPointer(1440.0f, 79.0f, 175.0f, 300.0f, 1920.0f, 1152.0f, 2.0f);
+    CHECK(at.x == 1442.0f && at.y == 81.0f && !at.flippedX && !at.flippedY);    // below and right of the pointer
+    at = pf::PlaceAtPointer(1850.0f, 79.0f, 175.0f, 300.0f, 1920.0f, 1152.0f, 2.0f);
+    CHECK(at.x == 1850.0f - 2.0f - 175.0f && at.flippedX && at.y == 81.0f);    // no room on the right: left of the pointer
+    at = pf::PlaceAtPointer(300.0f, 1000.0f, 175.0f, 300.0f, 1920.0f, 1152.0f, 2.0f);
+    CHECK(at.y == 1000.0f - 2.0f - 300.0f && at.flippedY && at.x == 302.0f);   // no room below: above the pointer
+    at = pf::PlaceAtPointer(100.0f, 100.0f, 400.0f, 300.0f, 300.0f, 1152.0f, 2.0f);
+    CHECK(at.x == 0.0f);                                                       // room on neither side: inside the display
+    // "Add Tab"'s list beside the menu (1445..1620): fits on the right
+    pf::SubSide s = pf::PlaceSubMenu(1445.0f, 1620.0f, 180.0f, 1920.0f, false);
+    CHECK(s.x == 1620.0f && !s.leftward);
+    // "Debug & Data"'s list beside that list (1620..1800): 1800 + 180 > 1920, so it flips to the left of THAT list (ends at 1620), not
+    // to the left of the first menu (it went to 1265..1445)
+    s = pf::PlaceSubMenu(1620.0f, 1800.0f, 180.0f, 1920.0f, false);
+    CHECK(s.x == 1440.0f && s.leftward);
+    // a chain that turned left keeps going left while that fits, and turns right when it does not
+    s = pf::PlaceSubMenu(400.0f, 580.0f, 180.0f, 1920.0f, true);
+    CHECK(s.x == 220.0f && s.leftward);
+    s = pf::PlaceSubMenu(100.0f, 280.0f, 180.0f, 1920.0f, true);
+    CHECK(s.x == 280.0f && !s.leftward);
+    s = pf::PlaceSubMenu(100.0f, 280.0f, 250.0f, 300.0f, false);              // no room on either side: inside the display
+    CHECK(s.x >= 0.0f && s.x + 250.0f <= 300.0f);
+}
+
+// The main menu bar's sub-menus at the right edge of the display: a bar menu near the right edge, then two levels of sub-menus. Each
+// list goes beside its own parent list (the right if it fits, else flipped to the left of that list), never to the left of the whole chain.
+void TestMenuBarSubMenusNearRightEdge() {
+    RUN_SUITE("menu bar sub-menus at the right edge: each list beside its own parent list");
+    Sim sim(1920, 1152);
+    Reset();
+    UI::Rect barList{}, midList{}, innerList{}, midRow{}, innerRow{}, innerFirst{};
+    bool midShown = false, innerShown = false;
+    const auto grow = GrowRect;
+    UI::Rect btn{};
+    auto ui = [&] {
+        UI::PushStyleVar(UI::StyleVar_FramedWidgets, 1.0f); UI::PushStyleVar(UI::StyleVar_TextRowHeight, -1.0f);
+        UI::BareNextWindow();
+        if (UI::Begin("host", 1760, 0, 160, 300)) {   // a window at the right edge: its bar's last menu is close to the display's edge
+            if (UI::BeginMenuBar()) {
+                if (UI::BeginMenu("View")) UI::EndMenu();
+                barList = midList = innerList = UI::Rect{}; midShown = innerShown = false;
+                if (UI::BeginMenu("Help")) {
+                    UI::MenuItem("About"); grow(barList, UI::GetItemRect());
+                    if (UI::BeginMenu("Tools")) {
+                        midShown = true;
+                        UI::MenuItem("One"); grow(midList, UI::GetItemRect());
+                        if (UI::BeginMenu("More tools")) {
+                            innerShown = true;
+                            UI::MenuItem("Inner A"); innerFirst = UI::GetItemRect(); grow(innerList, innerFirst);
+                            UI::MenuItem("Inner B"); grow(innerList, UI::GetItemRect());
+                            UI::EndMenu();
+                        }
+                        innerRow = UI::GetItemRect(); grow(midList, innerRow);
+                        UI::EndMenu();
+                    }
+                    midRow = UI::GetItemRect(); grow(barList, midRow);
+                    UI::EndMenu();
+                }
+                btn = UI::GetItemRect();
+                UI::EndMenuBar();
+            }
+        }
+        UI::End();
+        UI::PopStyleVar(2);
+    };
+    sim.Frames(3, ui);
+    (void)btn;
+    sim.Move(btn.x + btn.w * 0.5f, btn.y + btn.h * 0.5f); sim.Frame(ui); sim.Down(); sim.Frame(ui); sim.Up(); sim.Frames(3, ui);
+    sim.Move(midRow.x + 20.0f, midRow.y + midRow.h * 0.5f); sim.Frames(3, ui);
+    CHECK(midShown);
+    sim.Move(innerRow.x + 20.0f, innerRow.y + innerRow.h * 0.5f); sim.Frames(4, ui);
+    CHECK(midShown && innerShown);
+    std::fprintf(stderr, "  bar list x %.0f..%.0f; mid x %.0f..%.0f; inner x %.0f..%.0f\n", barList.x, barList.x + barList.w,
+                 midList.x, midList.x + midList.w, innerList.x, innerList.x + innerList.w);
+    CHECK(barList.x + barList.w <= 1920.5f);
+    // each list touches its own parent list's side (within the row insets), on whichever side fits
+    auto besideOf = [](const UI::Rect& child, const UI::Rect& parent) {
+        const bool right = child.x >= parent.x + parent.w - 0.5f && child.x <= parent.x + parent.w + 12.0f;
+        const bool left = child.x + child.w <= parent.x + 0.5f && child.x + child.w >= parent.x - 12.0f;
+        return right || left;
+    };
+    CHECK(besideOf(midList, barList));
+    CHECK(besideOf(innerList, midList));
+    CHECK(innerList.x + innerList.w <= 1920.5f && innerList.x >= -0.5f);
+    CHECK(std::fabs(innerFirst.y - innerRow.y) <= 1.0f);
 }
 
 // Dear ImGui's look (StyleVar_FramedWidgets with StyleVar_TextRowHeight -1, how the editor and launcher on OkayUI draw every frame):
@@ -977,6 +1250,9 @@ int main() {
     TestNestedTabBars();
     TestTabRightClickMenu();
     TestPopupSubMenuChainNoOverlap();
+    TestPopupPlacementMaths();
+    TestTabMenuNearRightEdge();
+    TestMenuBarSubMenusNearRightEdge();
     TestHoverEverywhere();
     TestImGuiLookSelectable();
     TestDragPreviewIsTooltip();

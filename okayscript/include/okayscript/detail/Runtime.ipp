@@ -628,7 +628,7 @@ template <class V> void BasicRuntime<V>::FromFields(const UserClass& c, V& inst,
         if (!given[i] && !c.fields[i].HasInit())
             throw RuntimeError("field `" + c.fields[i].name + "` of " + c.name + " is not set (and has no starting value)", 0);
 }
-// `v with { y = 0 }` (design note 127, as natively): a new object of v's class with v's fields, those named changed
+// `v with { y = 0 }` (design note 127, as natively): a new object of v's struct with v's fields, those named changed
 // (each set as `p.y = 0` sets it: its declared type converts the value; a field the calling code may not see is
 // refused). `vals` holds each name as text, then its value. The copy runs no constructor (natively a struct value).
 template <class V> V BasicRuntime<V>::WithFields(const V& v, std::vector<V>& vals) {
@@ -636,10 +636,12 @@ template <class V> V BasicRuntime<V>::WithFields(const V& v, std::vector<V>& val
         throw RuntimeError(std::string("`with` makes a copy of an object with some fields changed, not of ") + detail::ValueKindName(v), 0);
     const UserClass* c = FindClass(v.AsMap()->at("__class").AsString());
     if (!c) throw RuntimeError("`with`: this object's class is not known", 0);
+    if (!c->isStruct)   // as natively (OS2107): a class object is shared, so a changed copy is not what it means
+        throw RuntimeError(c->name + " is a class (its values refer to one shared object): `with` copies only struct "
+                           "values (make a new object with " + c->name + "(..))", 0);
     V copy = V::MakeMap();
     *copy.AsMap() = *v.AsMap();
-    if (c->isStruct)   // a struct's struct fields are copied too (design note 129)
-        for (auto& kv : *copy.AsMap()) kv.second = CopyStruct(kv.second);
+    for (auto& kv : *copy.AsMap()) kv.second = CopyStruct(kv.second);   // its struct fields too (design note 129)
     std::vector<std::string> seen;
     for (std::size_t i = 0; i + 1 < vals.size(); i += 2) {
         const std::string name = vals[i].AsString();

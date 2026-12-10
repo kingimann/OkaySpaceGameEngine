@@ -11181,3 +11181,25 @@ a bytecode file". The VM's own tests and CLI cases pass unchanged.
 
 **Written from, and IP.** Written from our native compiler's typing of List and Map (`Check.cpp`, the wiki's Arrays
 and Collections page) and the VM's existing `__typed_items`, in our own words. **Possible IP conflicts:** none found.
+
+## 132. One syntax for native and VM: `with` on a class is refused in the script VM (2026-12-10)
+
+Unification step 6, design note 127's "still different": natively `with` makes a changed copy of a struct value and
+refuses a class (OS2107: its values refer to one shared object, so a copy is not what the code means); the VM copied
+any object.
+
+- `BasicRuntime::WithFields` refuses an object of a `class` (`UserClass::isStruct`, design note 129) with the native
+  message, "C is a class (its values refer to one shared object): `with` copies only struct values (make a new
+  object with C(..))", at the line of the `with`, while running. A struct's struct fields are copied with it.
+- This holds under the engine's rules as well (the word `struct` is known there too, and `with` came to the VM on
+  2026-12-10, design note 127: no engine script, example or test uses it; `assets/` and `examples/` were searched). A
+  bytecode file of format 1.2 knows no structs, so a `with` in one is refused; such files were only made by the
+  unmerged branch of design note 127.
+- No existing VM test relied on `with` copying a class.
+
+**Tests.** `tests/both/refuse/with_on_class` (both refuse at line 6); `okayscript/tests/test_classes.cpp` "`with`
+copies a struct (its struct fields too) and refuses a class, also under the engine's rules". The VM's own tests and
+CLI cases pass unchanged.
+
+**Written from, and IP.** Written from our native compiler's `with` rule (`Check.cpp` WithValue, its OS2107 message)
+and the VM's WithFields, in our own words. **Possible IP conflicts:** none found.

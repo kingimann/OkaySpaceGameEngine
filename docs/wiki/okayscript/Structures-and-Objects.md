@@ -290,7 +290,7 @@ for a class with no constructor and no base, checked while running; and since 20
 literals `P { x = 1 }` (no constructor run) and `v with { y = 0 }`, checked while running. Since 2026-12-10 (design
 note 129) a struct is a value in `okayscript script` too: assigning, passing, returning or storing one copies it (its
 struct fields too) and a class stays shared, as natively; the engine's game scripts still share every object. `with`
-there copies any object (natively a class is OS2107).
+on a class is refused there with the native OS2107 message, while running (design note 132).
 
 - A struct or class **without** a constructor is made from its fields in the order they are written: `Vec3(1.0, 2.0,
   3.0)` is `Vec3 { x = 1.0, y = 2.0, z = 3.0 }` (the same code). Fields with a starting value may be left off the end;

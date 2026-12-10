@@ -76,6 +76,13 @@ int main() {
     CHECK_EQ(Run("class P { public constructor(int x) { } }\nvar p = new P(y: 1)"),
              std::string("ERROR runtime 2: P.constructor() has no parameter 'y'"));
 
+    TEST("`with` copies a struct (its struct fields too) and refuses a class, also under the engine's rules (design note 132)");
+    CHECK_EQ(Run("struct Q {\n  public float v\n}\nstruct P {\n  public Q q\n  public float x\n}\n"
+                 "var a = P { q = Q { v = 1 }, x = 2 }\nvar b = a with { x = 3 }\nb.q.v = 9\nprint(a.q.v, b.x)"),
+             std::string("1 3\n"));
+    CHECK_EQ(Run("class C {\n  public float x\n}\nvar a = C { x = 1 }\nvar b = a with { x = 2 }"),
+             std::string("ERROR runtime 5: C is a class (its values refer to one shared object): `with` copies only struct "
+                         "values (make a new object with C(..))"));
     TEST("statics are shared by every run of the same source");
     {
         const std::string src = "static int runs = 0;\nruns += 1\nprint(runs)";

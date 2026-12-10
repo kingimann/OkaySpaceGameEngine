@@ -902,6 +902,64 @@
    ]
   },
   {
+   "name": "automation.batch",
+   "summary": "Run several commands in one call as ONE undo step. atomic (the default): all of them apply or none do: every step is checked first (it exists, its parameters fit, it can be taken back), and when one fails the steps before it are undone. Read-only commands may be mixed in; commands that cannot be undone (scene.save, play.*) only with atomic false.",
+   "flags": [
+    "mutates",
+    "needs_editor"
+   ],
+   "params": [
+    {
+     "name": "steps",
+     "type": "array",
+     "required": true,
+     "description": "[{command, params}] in order (at most 100)."
+    },
+    {
+     "name": "atomic",
+     "type": "boolean",
+     "required": false,
+     "description": "All or none (true), or run on and report each step (false).",
+     "default": true
+    },
+    {
+     "name": "name",
+     "type": "string",
+     "required": false,
+     "description": "The undo step's name (default: Batch)."
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "steps": {
+      "type": "array",
+      "description": "[{command, params}] in order (at most 100)."
+     },
+     "atomic": {
+      "type": "boolean",
+      "description": "All or none (true), or run on and report each step (false).",
+      "default": true
+     },
+     "name": {
+      "type": "string",
+      "description": "The undo step's name (default: Batch)."
+     }
+    },
+    "required": [
+     "steps"
+    ],
+    "additionalProperties": false
+   },
+   "result": "{ok, results: [{command, ok, data | error}], undoSteps} or the failure with {failedStep, results, rolledBack}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "unavailable",
+    "refused"
+   ]
+  },
+  {
    "name": "automation.describe",
    "summary": "Describe one command in full: its parameters (with the JSON Schema), what it returns and its errors.",
    "flags": [],
@@ -2170,6 +2228,163 @@
    ]
   },
   {
+   "name": "model.build",
+   "summary": "Build a model from parts in one call and ONE undo step: each part is a shape with real sizes in metres (box, cylinder, sphere, cone, prism, stairs, lathe profile, outline pushed into depth, pipe), placed by the middle of its box (or its bottom with pivot bottom) at a point from the model's foot, turned, coloured, smooth-shaded when round, and changed further with model.apply's steps; the parts go under one object. Or a recipe's parts (table_lamp, floor_lamp, bench, stool, bottle, mug, vase, traffic_cone). The answer is model.measure's.",
+   "flags": [
+    "mutates",
+    "undoable",
+    "needs_editor"
+   ],
+   "params": [
+    {
+     "name": "parts",
+     "type": "array",
+     "required": false,
+     "description": "[{name, shape, width, height, depth, radius, sides, rings, steps, points, closed, straight, pivot (centre|bottom), at: [x,y,z], rotation: [x,y,z], color, smooth (true|false|angle), ops: [model.apply steps]}]. +y is up, the front faces +z, at is from the model's foot."
+    },
+    {
+     "name": "recipe",
+     "type": "string",
+     "required": false,
+     "description": "Instead of parts: a parts recipe or its word (\"table lamp\", \"bench\" ...)."
+    },
+    {
+     "name": "name",
+     "type": "string",
+     "required": false,
+     "description": "The model's name (default: the recipe's word, else Model)."
+    },
+    {
+     "name": "scale",
+     "type": "number",
+     "required": false,
+     "description": "Every size and place times this (0.01 to 100). Default 1."
+    },
+    {
+     "name": "color",
+     "type": "any",
+     "required": false,
+     "description": "The colour of parts that give none: \"#rrggbb\"."
+    },
+    {
+     "name": "colors",
+     "type": "object",
+     "required": false,
+     "description": "Colours by part name, over the parts' own: {\"Shade\": \"#ffffff\"}."
+    },
+    {
+     "name": "as",
+     "type": "string",
+     "required": false,
+     "description": "Judge the sizes as this real thing (default: the recipe's word)."
+    },
+    {
+     "name": "parent",
+     "type": "string",
+     "required": false,
+     "description": "Put it under this object."
+    },
+    {
+     "name": "position",
+     "type": "vec3",
+     "required": false,
+     "description": "Where its foot goes (default: on clear ground near the view)."
+    },
+    {
+     "name": "rotation",
+     "type": "vec3",
+     "required": false,
+     "description": "Turn the whole model, degrees [x, y, z]."
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "parts": {
+      "type": "array",
+      "description": "[{name, shape, width, height, depth, radius, sides, rings, steps, points, closed, straight, pivot (centre|bottom), at: [x,y,z], rotation: [x,y,z], color, smooth (true|false|angle), ops: [model.apply steps]}]. +y is up, the front faces +z, at is from the model's foot."
+     },
+     "recipe": {
+      "type": "string",
+      "description": "Instead of parts: a parts recipe or its word (\"table lamp\", \"bench\" ...)."
+     },
+     "name": {
+      "type": "string",
+      "description": "The model's name (default: the recipe's word, else Model)."
+     },
+     "scale": {
+      "type": "number",
+      "description": "Every size and place times this (0.01 to 100). Default 1."
+     },
+     "color": {
+      "description": "The colour of parts that give none: \"#rrggbb\"."
+     },
+     "colors": {
+      "type": "object",
+      "description": "Colours by part name, over the parts' own: {\"Shade\": \"#ffffff\"}."
+     },
+     "as": {
+      "type": "string",
+      "description": "Judge the sizes as this real thing (default: the recipe's word)."
+     },
+     "parent": {
+      "type": "string",
+      "description": "Put it under this object."
+     },
+     "position": {
+      "type": "object",
+      "properties": {
+       "x": {
+        "type": "number"
+       },
+       "y": {
+        "type": "number"
+       },
+       "z": {
+        "type": "number"
+       }
+      },
+      "required": [
+       "x",
+       "y",
+       "z"
+      ],
+      "description": "Where its foot goes (default: on clear ground near the view)."
+     },
+     "rotation": {
+      "type": "object",
+      "properties": {
+       "x": {
+        "type": "number"
+       },
+       "y": {
+        "type": "number"
+       },
+       "z": {
+        "type": "number"
+       }
+      },
+      "required": [
+       "x",
+       "y",
+       "z"
+      ],
+      "description": "Turn the whole model, degrees [x, y, z]."
+     }
+    },
+    "additionalProperties": false
+   },
+   "result": "{id, object, size, height, long, short, parts: [{name, size, middle, bottom, top, color, meshOk, gap}], groups, problems, real: {kind, checks, plausible}, ok, text}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "unavailable",
+    "refused",
+    "not_found",
+    "failed"
+   ]
+  },
+  {
    "name": "model.check",
    "summary": "A health report for an object's model in plain words: damaged numbers, open edges, edges shared by more than two faces, faces with no area, inside-out parts, loose parts, doubled corners and the triangle budget, each with a count and sample triangles.",
    "flags": [
@@ -2321,6 +2536,51 @@
     "additionalProperties": false
    },
    "result": "{vertices, triangles, openEdges, name, boundsMin, boundsMax, faceColors, text, faces, threeSided, fourSided, manySided, size, pivotFromCentre, pivotFromBottom, area, volume, hasSlots, hasVertexColours, hasPictureWrap, slots: [{slot, colour, faces}]}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "unavailable",
+    "not_found"
+   ]
+  },
+  {
+   "name": "model.measure",
+   "summary": "Measure a model as a person would: its overall size and each part's size and place from the model's foot, parts that float or stand apart, each part's mesh check, and with 'as' the real thing's usual sizes (a chair is 0.75 to 1.1 m high) with what is too big or too small.",
+   "flags": [
+    "needs_editor"
+   ],
+   "params": [
+    {
+     "name": "object",
+     "type": "string",
+     "required": true,
+     "description": "The model: its id (GUID), a path such as Parent/Child, or a unique name."
+    },
+    {
+     "name": "as",
+     "type": "string",
+     "required": false,
+     "description": "Judge it as this real thing: chair, table, sofa, car, tree, house, table_lamp ... (model.template.list lists the words)."
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "object": {
+      "type": "string",
+      "description": "The model: its id (GUID), a path such as Parent/Child, or a unique name."
+     },
+     "as": {
+      "type": "string",
+      "description": "Judge it as this real thing: chair, table, sofa, car, tree, house, table_lamp ... (model.template.list lists the words)."
+     }
+    },
+    "required": [
+     "object"
+    ],
+    "additionalProperties": false
+   },
+   "result": "{object, size, height, long, short, parts, groups, problems, real: {kind, checks: [{what, value, lowest, highest, ok, text}], plausible}, lookAt, ok, text}",
    "errors": [
     "invalid_params",
     "internal",
@@ -2995,7 +3255,7 @@
     ],
     "additionalProperties": false
    },
-   "result": "{id, name, path, components, template, faces, vertices, triangles, summary, file, followsTemplate}",
+   "result": "{id, name, path, components, template, faces, vertices, triangles, summary, file, followsTemplate} (a word made from parts: model.build's answer)",
    "errors": [
     "invalid_params",
     "internal",
@@ -4139,6 +4399,144 @@
    ]
   },
   {
+   "name": "play.test",
+   "summary": "Test the game in one call: press Play (unless it is playing), run frames with keys held, clicks on objects and the mouse, then read what happened and press Stop. The answer has every error and warning the run wrote (script errors and exceptions included, with their file and line when the language gives them), what the scripts printed, the clicks, and the watched objects' position, turn and colour at the end. Nothing the game did stays: Stop puts the scene back.",
+   "flags": [
+    "mutates",
+    "needs_editor",
+    "allow_in_play",
+    "slow"
+   ],
+   "params": [
+    {
+     "name": "frames",
+     "type": "integer",
+     "required": false,
+     "description": "How many frames (1 to 36000).",
+     "default": 120
+    },
+    {
+     "name": "seconds",
+     "type": "number",
+     "required": false,
+     "description": "Instead of frames: how long, in game seconds (frames = seconds / dt)."
+    },
+    {
+     "name": "dt",
+     "type": "number",
+     "required": false,
+     "description": "Seconds per frame.",
+     "default": 0.016666666666666666
+    },
+    {
+     "name": "keys",
+     "type": "array",
+     "required": false,
+     "description": "Keys held for every frame: \"w\", \"space\", \"left\", \"shift\" ...",
+     "default": []
+    },
+    {
+     "name": "tap",
+     "type": "array",
+     "required": false,
+     "description": "Keys pressed for the first frame only.",
+     "default": []
+    },
+    {
+     "name": "mouse",
+     "type": "object",
+     "required": false,
+     "description": "{\"x\":..,\"y\":..,\"buttons\":[0,1,2]}: the pointer in screen pixels and the buttons held."
+    },
+    {
+     "name": "clicks",
+     "type": "array",
+     "required": false,
+     "description": "Clicks on objects: [{\"object\": \"Cube\", \"frame\": 30}] (pressed on that frame, let go on the next; \"at\": seconds instead of frame)."
+    },
+    {
+     "name": "watch",
+     "type": "array",
+     "required": false,
+     "description": "Objects whose position, turn and colour to report at the end (before Stop)."
+    },
+    {
+     "name": "stop",
+     "type": "boolean",
+     "required": false,
+     "description": "Press Stop at the end (false: the game keeps playing for play.step and play.stop).",
+     "default": true
+    },
+    {
+     "name": "maxLines",
+     "type": "integer",
+     "required": false,
+     "description": "At most this many lines of each kind (errors, warnings, output).",
+     "default": 50
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "frames": {
+      "type": "integer",
+      "description": "How many frames (1 to 36000).",
+      "default": 120
+     },
+     "seconds": {
+      "type": "number",
+      "description": "Instead of frames: how long, in game seconds (frames = seconds / dt)."
+     },
+     "dt": {
+      "type": "number",
+      "description": "Seconds per frame.",
+      "default": 0.016666666666666666
+     },
+     "keys": {
+      "type": "array",
+      "description": "Keys held for every frame: \"w\", \"space\", \"left\", \"shift\" ...",
+      "default": []
+     },
+     "tap": {
+      "type": "array",
+      "description": "Keys pressed for the first frame only.",
+      "default": []
+     },
+     "mouse": {
+      "type": "object",
+      "description": "{\"x\":..,\"y\":..,\"buttons\":[0,1,2]}: the pointer in screen pixels and the buttons held."
+     },
+     "clicks": {
+      "type": "array",
+      "description": "Clicks on objects: [{\"object\": \"Cube\", \"frame\": 30}] (pressed on that frame, let go on the next; \"at\": seconds instead of frame)."
+     },
+     "watch": {
+      "type": "array",
+      "description": "Objects whose position, turn and colour to report at the end (before Stop)."
+     },
+     "stop": {
+      "type": "boolean",
+      "description": "Press Stop at the end (false: the game keeps playing for play.step and play.stop).",
+      "default": true
+     },
+     "maxLines": {
+      "type": "integer",
+      "description": "At most this many lines of each kind (errors, warnings, output).",
+      "default": 50
+     }
+    },
+    "additionalProperties": false
+   },
+   "result": "{ok, frames, time, playing, errors, warnings, errorLines, warningLines, output, clicks: [{object, frame, x, y, onScreen}], watch: [{object, position, rotation, scale, color}]} (over 30 frames it runs as a job between editor frames: {job, state} while it runs)",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "unavailable",
+    "refused",
+    "failed"
+   ]
+  },
+  {
    "name": "prefab.close",
    "summary": "Leave prefab mode one level (save first with save true; without it this level's unsaved edits are dropped); saved prefabs update their instances in the level below.",
    "flags": [
@@ -5069,6 +5467,64 @@
    ]
   },
   {
+   "name": "script.attach",
+   "summary": "Put a script file on an object (a Script component that runs the file when the game plays), as one undo step, and check the script. Settings override the script's top-level variables for this object only.",
+   "flags": [
+    "mutates",
+    "undoable"
+   ],
+   "params": [
+    {
+     "name": "object",
+     "type": "string",
+     "required": true,
+     "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+    },
+    {
+     "name": "file",
+     "type": "string",
+     "required": true,
+     "description": "The script file: a name such as Spin.okay (it goes in the project's Assets/Scripts), a path inside the project, or a full path. The ending picks the language (.okay OkayScript, .lua Lua, .js JavaScript, .cs C#)."
+    },
+    {
+     "name": "settings",
+     "type": "object",
+     "required": false,
+     "description": "Values for the script's variables on this object, such as {\"speed\": 4}."
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "object": {
+      "type": "string",
+      "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+     },
+     "file": {
+      "type": "string",
+      "description": "The script file: a name such as Spin.okay (it goes in the project's Assets/Scripts), a path inside the project, or a full path. The ending picks the language (.okay OkayScript, .lua Lua, .js JavaScript, .cs C#)."
+     },
+     "settings": {
+      "type": "object",
+      "description": "Values for the script's variables on this object, such as {\"speed\": 4}."
+     }
+    },
+    "required": [
+     "object",
+     "file"
+    ],
+    "additionalProperties": false
+   },
+   "result": "{object, file, language, attached, problems, errors, warnings, compiles}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "refused",
+    "not_found",
+    "failed"
+   ]
+  },
+  {
    "name": "script.call",
    "summary": "Call a shared script function by its OkayScript name, as a script would (the script API table: save_game, play_sound, find ...).",
    "flags": [
@@ -5129,14 +5585,32 @@
   },
   {
    "name": "script.check",
-   "summary": "Check OkayScript files for errors with line numbers (okay script check; all the project's when none is named).",
+   "summary": "Check scripts without running them: the language's own parser (every error, with line and column), names that are not part of the OkayEngine API (Okay.<Area>.<name>, with the nearest real name), another engine's names, and event functions whose name is a letter or two off (on_clik). Give files (default: every script in the project) or source with its language.",
    "flags": [],
    "params": [
     {
      "name": "files",
      "type": "array",
      "required": false,
-     "description": "Script files (default: every script)."
+     "description": "Script files (names, project paths or full paths)."
+    },
+    {
+     "name": "source",
+     "type": "string",
+     "required": false,
+     "description": "Or: script text to check."
+    },
+    {
+     "name": "language",
+     "type": "string",
+     "required": false,
+     "description": "The language of source (default okayscript).",
+     "options": [
+      "okayscript",
+      "lua",
+      "javascript",
+      "csharp"
+     ]
     }
    ],
    "inputSchema": {
@@ -5144,16 +5618,180 @@
     "properties": {
      "files": {
       "type": "array",
-      "description": "Script files (default: every script)."
+      "description": "Script files (names, project paths or full paths)."
+     },
+     "source": {
+      "type": "string",
+      "description": "Or: script text to check."
+     },
+     "language": {
+      "type": "string",
+      "description": "The language of source (default okayscript).",
+      "enum": [
+       "okayscript",
+       "lua",
+       "javascript",
+       "csharp"
+      ]
      }
     },
     "additionalProperties": false
    },
-   "result": "{exitCode, output: {files: [{file, problems}]}}",
+   "result": "{ok, errors, warnings, files: [{file, language, problems: [{line, column, severity, message, code}]}], text}",
+   "errors": [
+    "invalid_params",
+    "internal"
+   ]
+  },
+  {
+   "name": "script.detach",
+   "summary": "Take a script file off an object (its Script component), as one undo step.",
+   "flags": [
+    "mutates",
+    "undoable"
+   ],
+   "params": [
+    {
+     "name": "object",
+     "type": "string",
+     "required": true,
+     "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+    },
+    {
+     "name": "file",
+     "type": "string",
+     "required": true,
+     "description": "The script file: a name such as Spin.okay (it goes in the project's Assets/Scripts), a path inside the project, or a full path. The ending picks the language (.okay OkayScript, .lua Lua, .js JavaScript, .cs C#)."
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "object": {
+      "type": "string",
+      "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+     },
+     "file": {
+      "type": "string",
+      "description": "The script file: a name such as Spin.okay (it goes in the project's Assets/Scripts), a path inside the project, or a full path. The ending picks the language (.okay OkayScript, .lua Lua, .js JavaScript, .cs C#)."
+     }
+    },
+    "required": [
+     "object",
+     "file"
+    ],
+    "additionalProperties": false
+   },
+   "result": "{object, file, detached}",
    "errors": [
     "invalid_params",
     "internal",
-    "unavailable",
+    "refused",
+    "not_found"
+   ]
+  },
+  {
+   "name": "script.edit",
+   "summary": "Change a script file in place, as one undo step: each edit replaces exact text (find, copied with its spaces; it must be found once unless all is true) or a range of lines (line to endLine, from script.read). All edits apply or none. The answer shows the change as a diff and the check of the new text.",
+   "flags": [
+    "mutates",
+    "undoable",
+    "allow_in_play"
+   ],
+   "params": [
+    {
+     "name": "file",
+     "type": "string",
+     "required": true,
+     "description": "The script file: a name such as Spin.okay (it goes in the project's Assets/Scripts), a path inside the project, or a full path. The ending picks the language (.okay OkayScript, .lua Lua, .js JavaScript, .cs C#)."
+    },
+    {
+     "name": "edits",
+     "type": "array",
+     "required": true,
+     "description": "[{find, replace, all}] or [{line, endLine, text}] (endLine = line - 1 inserts before line; text \"\" deletes the lines), applied in order."
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "file": {
+      "type": "string",
+      "description": "The script file: a name such as Spin.okay (it goes in the project's Assets/Scripts), a path inside the project, or a full path. The ending picks the language (.okay OkayScript, .lua Lua, .js JavaScript, .cs C#)."
+     },
+     "edits": {
+      "type": "array",
+      "description": "[{find, replace, all}] or [{line, endLine, text}] (endLine = line - 1 inserts before line; text \"\" deletes the lines), applied in order."
+     }
+    },
+    "required": [
+     "file",
+     "edits"
+    ],
+    "additionalProperties": false
+   },
+   "result": "{file, language, lines, added, removed, diff, problems, errors, warnings, compiles, usedBy}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "not_found",
+    "failed"
+   ]
+  },
+  {
+   "name": "script.read",
+   "summary": "Read a script file's lines, numbered (what script.edit's line numbers count), a page at a time.",
+   "flags": [],
+   "params": [
+    {
+     "name": "file",
+     "type": "string",
+     "required": true,
+     "description": "The script file: a name such as Spin.okay (it goes in the project's Assets/Scripts), a path inside the project, or a full path. The ending picks the language (.okay OkayScript, .lua Lua, .js JavaScript, .cs C#)."
+    },
+    {
+     "name": "first",
+     "type": "integer",
+     "required": false,
+     "description": "The first line to show.",
+     "default": 1
+    },
+    {
+     "name": "count",
+     "type": "integer",
+     "required": false,
+     "description": "How many lines (1 to 400).",
+     "default": 200
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "file": {
+      "type": "string",
+      "description": "The script file: a name such as Spin.okay (it goes in the project's Assets/Scripts), a path inside the project, or a full path. The ending picks the language (.okay OkayScript, .lua Lua, .js JavaScript, .cs C#)."
+     },
+     "first": {
+      "type": "integer",
+      "description": "The first line to show.",
+      "default": 1
+     },
+     "count": {
+      "type": "integer",
+      "description": "How many lines (1 to 400).",
+      "default": 200
+     }
+    },
+    "required": [
+     "file"
+    ],
+    "additionalProperties": false
+   },
+   "result": "{file, language, lines, first, last, text}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "not_found",
     "failed"
    ]
   },
@@ -5229,6 +5867,75 @@
     "invalid_params",
     "internal",
     "refused",
+    "not_found",
+    "failed"
+   ]
+  },
+  {
+   "name": "script.write",
+   "summary": "Create a script file, or replace its whole text, as one undo step: the answer shows the change as a diff and checks the new text at once (errors with line and column). With no source a new file starts from the language's starter script (on_start and on_update). Objects that run the file take the new text (a running game swaps it in and keeps its variables); text that does not compile is saved but never replaces a working script on an object.",
+   "flags": [
+    "mutates",
+    "undoable",
+    "allow_in_play"
+   ],
+   "params": [
+    {
+     "name": "file",
+     "type": "string",
+     "required": true,
+     "description": "The script file: a name such as Spin.okay (it goes in the project's Assets/Scripts), a path inside the project, or a full path. The ending picks the language (.okay OkayScript, .lua Lua, .js JavaScript, .cs C#)."
+    },
+    {
+     "name": "source",
+     "type": "string",
+     "required": false,
+     "description": "The whole new text of the file (default for a new file: the starter script)."
+    },
+    {
+     "name": "language",
+     "type": "string",
+     "required": false,
+     "description": "The language when the file name has no ending (default okayscript).",
+     "options": [
+      "okayscript",
+      "lua",
+      "javascript",
+      "csharp"
+     ]
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "file": {
+      "type": "string",
+      "description": "The script file: a name such as Spin.okay (it goes in the project's Assets/Scripts), a path inside the project, or a full path. The ending picks the language (.okay OkayScript, .lua Lua, .js JavaScript, .cs C#)."
+     },
+     "source": {
+      "type": "string",
+      "description": "The whole new text of the file (default for a new file: the starter script)."
+     },
+     "language": {
+      "type": "string",
+      "description": "The language when the file name has no ending (default okayscript).",
+      "enum": [
+       "okayscript",
+       "lua",
+       "javascript",
+       "csharp"
+      ]
+     }
+    },
+    "required": [
+     "file"
+    ],
+    "additionalProperties": false
+   },
+   "result": "{file, path, language, created, lines, added, removed, diff, problems: [{line, column, severity, message, code}], errors, warnings, compiles, usedBy}",
+   "errors": [
+    "invalid_params",
+    "internal",
     "not_found",
     "failed"
    ]
@@ -6100,6 +6807,40 @@
    ]
   },
   {
+   "name": "undo.checkpoint",
+   "summary": "Mark the editor's history now under a name, so undo.rollback can take everything after it back in one call (several commands, a whole try).",
+   "flags": [
+    "needs_editor"
+   ],
+   "params": [
+    {
+     "name": "name",
+     "type": "string",
+     "required": true,
+     "description": "The checkpoint's name."
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "name": {
+      "type": "string",
+      "description": "The checkpoint's name."
+     }
+    },
+    "required": [
+     "name"
+    ],
+    "additionalProperties": false
+   },
+   "result": "{name, depth}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "unavailable"
+   ]
+  },
+  {
    "name": "undo.history",
    "summary": "The editor's undo history: step names, newest first, and what Redo would bring back.",
    "flags": [
@@ -6151,6 +6892,44 @@
     "internal",
     "unavailable",
     "refused"
+   ]
+  },
+  {
+   "name": "undo.rollback",
+   "summary": "Take back every change made since a checkpoint (undo.checkpoint), as Edit > Undo would one at a time: scene changes and the files commands wrote. Refused when the history no longer reaches it (a new scene was opened, or more steps were made than the history keeps).",
+   "flags": [
+    "mutates",
+    "needs_editor"
+   ],
+   "params": [
+    {
+     "name": "name",
+     "type": "string",
+     "required": true,
+     "description": "The checkpoint's name."
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "name": {
+      "type": "string",
+      "description": "The checkpoint's name."
+     }
+    },
+    "required": [
+     "name"
+    ],
+    "additionalProperties": false
+   },
+   "result": "{name, undone, depth}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "unavailable",
+    "refused",
+    "not_found",
+    "failed"
    ]
   },
   {
@@ -6401,7 +7180,7 @@
   },
   {
    "name": "viewport.screenshot",
-   "summary": "Draw the scene with the engine's software renderer to a PNG and return the picture (mesh shapes, terrain included, with their colours under the scene's light; it is not the Scene view's own renderer: no sky, sprites, UI, water effects or post effects): from the main camera, a named camera object, the editor's Scene view, a given eye and target, or framing an object or the whole scene from a named side.",
+   "summary": "Take a picture of the scene and return it: in the running editor drawn by its own renderer (OkayRenderer, as the Scene view shows it), else by the engine's software renderer (meshes and terrain with their colours under the scene's light; no sky, sprites, UI, water effects or post effects); from the main camera, a named camera object, the editor's Scene view, a given eye and target, or framing an object or the whole scene from one or several named sides in one picture.",
    "flags": [
     "slow"
    ],
@@ -6472,6 +7251,44 @@
       "low"
      ],
      "default": "corner"
+    },
+    {
+     "name": "isolate",
+     "type": "boolean",
+     "required": false,
+     "description": "frame: only that object (and what is below it) on a plain grey background, nothing else of the scene.",
+     "default": false
+    },
+    {
+     "name": "renderer",
+     "type": "string",
+     "required": false,
+     "description": "Who draws: auto (the running editor's own renderer, OkayRenderer, as the Scene view shows it, when there is one and the picture is at most 1280 x 720 per view; else the software renderer), editor (only the editor's renderer), software (the engine's test renderer: meshes and light only).",
+     "options": [
+      "auto",
+      "editor",
+      "software"
+     ],
+     "default": "auto"
+    },
+    {
+     "name": "compareTo",
+     "type": "string",
+     "required": false,
+     "description": "An earlier picture's path (same size and view): the answer says how much changed and where, and writes a picture of the change (red where it differs)."
+    },
+    {
+     "name": "tolerance",
+     "type": "integer",
+     "required": false,
+     "description": "compareTo: how far a colour may move (0 to 255 levels) and still count as the same.",
+     "default": 12
+    },
+    {
+     "name": "sides",
+     "type": "array",
+     "required": false,
+     "description": "frame: several views in one picture, such as [\"front\", \"right\", \"top\", \"corner\"] (1 to 6; laid out left to right, then top to bottom): a model from every side in one look."
     },
     {
      "name": "yaw",
@@ -6599,6 +7416,34 @@
       ],
       "default": "corner"
      },
+     "isolate": {
+      "type": "boolean",
+      "description": "frame: only that object (and what is below it) on a plain grey background, nothing else of the scene.",
+      "default": false
+     },
+     "renderer": {
+      "type": "string",
+      "description": "Who draws: auto (the running editor's own renderer, OkayRenderer, as the Scene view shows it, when there is one and the picture is at most 1280 x 720 per view; else the software renderer), editor (only the editor's renderer), software (the engine's test renderer: meshes and light only).",
+      "enum": [
+       "auto",
+       "editor",
+       "software"
+      ],
+      "default": "auto"
+     },
+     "compareTo": {
+      "type": "string",
+      "description": "An earlier picture's path (same size and view): the answer says how much changed and where, and writes a picture of the change (red where it differs)."
+     },
+     "tolerance": {
+      "type": "integer",
+      "description": "compareTo: how far a colour may move (0 to 255 levels) and still count as the same.",
+      "default": 12
+     },
+     "sides": {
+      "type": "array",
+      "description": "frame: several views in one picture, such as [\"front\", \"right\", \"top\", \"corner\"] (1 to 6; laid out left to right, then top to bottom): a model from every side in one look."
+     },
      "yaw": {
       "type": "number",
       "description": "frame: instead of side, degrees around the up axis (0 looks from +Z)."
@@ -6629,12 +7474,13 @@
     },
     "additionalProperties": false
    },
-   "result": "{path, width, height, bytes, drawnPixels} and the picture",
+   "result": "{path, width, height, bytes, drawnPixels, renderer, sides, comparison: {changedPixels, changedShare, meanDifference, same, changedBox, changePicture}} and the picture",
    "errors": [
     "invalid_params",
     "internal",
     "not_found",
-    "failed"
+    "failed",
+    "unavailable"
    ]
   },
   {
@@ -12525,6 +13371,26 @@
      "default": 0
     },
     {
+     "name": "sourceRadius",
+     "type": "Float",
+     "tooltip": "Point and spot lights: the bulb's radius in metres. A larger bulb gives a larger, rounder highlight and softer shadow edges (0 = a pinpoint)",
+     "group": "Shape and mask",
+     "min": 0,
+     "max": 100,
+     "readOnly": false,
+     "default": 0
+    },
+    {
+     "name": "sourceLength",
+     "type": "Float",
+     "tooltip": "Point and spot lights: above 0 the lamp is a tube this many metres long along its red (right) arrow; its highlight is a streak (0 = a round bulb)",
+     "group": "Shape and mask",
+     "min": 0,
+     "max": 1000,
+     "readOnly": false,
+     "default": 0
+    },
+    {
      "name": "cookie",
      "type": "String",
      "label": "Light Pattern",
@@ -12883,7 +13749,8 @@
       "Hologram",
       "Posterize",
       "Velvet",
-      "Custom"
+      "Custom",
+      "Hair"
      ],
      "readOnly": false,
      "default": "Standard"
@@ -13086,6 +13953,17 @@
      }
     },
     {
+     "name": "subsurfaceRadius",
+     "type": "Float",
+     "label": "Light Spread",
+     "tooltip": "How far light travels under the surface before it comes out again, in metres (skin: about 0.01). The light is softened across the surface by this much.",
+     "group": "Material models",
+     "min": 0,
+     "max": 0.5,
+     "readOnly": false,
+     "default": 0.009999999776482582
+    },
+    {
      "name": "thickness",
      "type": "Float",
      "label": "Thickness",
@@ -13238,6 +14116,56 @@
      "assetKind": "image",
      "readOnly": false,
      "default": ""
+    },
+    {
+     "name": "heightMap",
+     "type": "AssetPath",
+     "label": "Height Picture",
+     "tooltip": "A grey picture of the surface's height: white is the top, black the deepest part. The flat surface then shows real depth as the camera moves (parallax occlusion mapping).",
+     "group": "Material models",
+     "assetKind": "image",
+     "readOnly": false,
+     "default": ""
+    },
+    {
+     "name": "heightScale",
+     "type": "Float",
+     "label": "Depth",
+     "tooltip": "How deep the black parts of the Height Picture lie, as a share of one repeat of the texture. 0.05 is a twentieth of its width.",
+     "group": "Material models",
+     "min": 0,
+     "max": 0.5,
+     "readOnly": false,
+     "default": 0.05000000074505806
+    },
+    {
+     "name": "heightShadows",
+     "type": "Bool",
+     "label": "Depth Shadows",
+     "tooltip": "The high parts of the Height Picture shade the low parts from the sun.",
+     "group": "Material models",
+     "readOnly": false,
+     "default": true
+    },
+    {
+     "name": "heightClipEdges",
+     "type": "Bool",
+     "label": "Cut Off At Edges",
+     "tooltip": "Cuts the surface off where the depth runs past the texture's edge, so the edge of a panel shows its real outline. Leave off where the texture wraps around the object.",
+     "group": "Material models",
+     "readOnly": false,
+     "default": false
+    },
+    {
+     "name": "alphaCutoff",
+     "type": "Float",
+     "label": "Cut-Out Level",
+     "tooltip": "Parts of the colour picture less opaque than this are cut away: they are not drawn, cast no shadow and hide nothing (leaves, fences, grass). The rest is solid. 0 leaves it off, and the picture's see-through parts blend as before.",
+     "group": "Material models",
+     "min": 0,
+     "max": 1,
+     "readOnly": false,
+     "default": 0
     },
     {
      "name": "reflectivity",
@@ -17723,6 +18651,85 @@
      "max": 1000,
      "readOnly": false,
      "default": 0.15000000596046448
+    },
+    {
+     "name": "lighting",
+     "type": "Float",
+     "tooltip": "How much the scene's light colours the particles: 1 = lit like smoke or dust (sun, lamps, ambient light), 0 = they shine by themselves (fire, sparks)",
+     "group": "Appearance",
+     "min": 0,
+     "max": 1,
+     "readOnly": false,
+     "default": 1
+    },
+    {
+     "name": "receiveShadows",
+     "type": "Bool",
+     "tooltip": "Lit particles go dark in the sun's shadow",
+     "group": "Appearance",
+     "readOnly": false,
+     "default": true
+    },
+    {
+     "name": "softness",
+     "type": "Float",
+     "tooltip": "Soft edge: the particle fades over this many metres where it meets the ground or an object (0 = a hard line)",
+     "group": "Appearance",
+     "min": 0,
+     "max": 100,
+     "readOnly": false,
+     "default": 0.30000001192092896
+    },
+    {
+     "name": "castShadows",
+     "type": "Bool",
+     "label": "Casts Shadows",
+     "tooltip": "The particles block part of the sun's and the lamps' light, so smoke and dust cast a soft, partial shadow (a puff lets through what it does not cover).",
+     "group": "Appearance",
+     "readOnly": false,
+     "default": true
+    },
+    {
+     "name": "sheetColumns",
+     "type": "Int",
+     "label": "Flipbook Columns",
+     "tooltip": "The picture is a grid of animation frames: how many across (1 = not a flipbook).",
+     "group": "Appearance",
+     "min": 1,
+     "max": 64,
+     "readOnly": false,
+     "default": 1
+    },
+    {
+     "name": "sheetRows",
+     "type": "Int",
+     "label": "Flipbook Rows",
+     "tooltip": "How many frames down the picture's grid; the frames play left to right, top to bottom.",
+     "group": "Appearance",
+     "min": 1,
+     "max": 64,
+     "readOnly": false,
+     "default": 1
+    },
+    {
+     "name": "sheetCycles",
+     "type": "Float",
+     "label": "Flipbook Cycles",
+     "tooltip": "How many times each particle plays the frames over its life.",
+     "group": "Appearance",
+     "min": 0.009999999776482582,
+     "max": 1000,
+     "readOnly": false,
+     "default": 1
+    },
+    {
+     "name": "sheetBlend",
+     "type": "Bool",
+     "label": "Smooth Flipbook",
+     "tooltip": "Mix each frame into the next as the particle ages, so the animation does not step.",
+     "group": "Appearance",
+     "readOnly": false,
+     "default": true
     },
     {
      "name": "startRotation",
@@ -50854,6 +51861,198 @@
    ],
    "returns": "number",
    "doc": "The value kept between low and high."
+  },
+  {
+   "name": "hook.on_create",
+   "area": "hook",
+   "params": [],
+   "returns": "none",
+   "doc": "An event function the script defines: once, when the object's script is created in a running scene"
+  },
+  {
+   "name": "hook.on_start",
+   "area": "hook",
+   "params": [],
+   "returns": "none",
+   "doc": "An event function the script defines: once, before the first on_update"
+  },
+  {
+   "name": "hook.on_update",
+   "area": "hook",
+   "params": [
+    {
+     "name": "dt",
+     "type": "number"
+    }
+   ],
+   "returns": "none",
+   "doc": "An event function the script defines: every frame; dt is the seconds since the last frame"
+  },
+  {
+   "name": "hook.on_step",
+   "area": "hook",
+   "params": [
+    {
+     "name": "dt",
+     "type": "number"
+    }
+   ],
+   "returns": "none",
+   "doc": "An event function the script defines: every physics step (50 a second by default)"
+  },
+  {
+   "name": "hook.on_after_update",
+   "area": "hook",
+   "params": [
+    {
+     "name": "dt",
+     "type": "number"
+    }
+   ],
+   "returns": "none",
+   "doc": "An event function the script defines: every frame, after every on_update (a camera that follows)"
+  },
+  {
+   "name": "hook.on_switch_on",
+   "area": "hook",
+   "params": [],
+   "returns": "none",
+   "doc": "An event function the script defines: when the object is switched on"
+  },
+  {
+   "name": "hook.on_switch_off",
+   "area": "hook",
+   "params": [],
+   "returns": "none",
+   "doc": "An event function the script defines: when the object is switched off"
+  },
+  {
+   "name": "hook.on_remove",
+   "area": "hook",
+   "params": [],
+   "returns": "none",
+   "doc": "An event function the script defines: when the object is removed"
+  },
+  {
+   "name": "hook.on_hit_begin",
+   "area": "hook",
+   "params": [
+    {
+     "name": "other",
+     "type": "object"
+    }
+   ],
+   "returns": "none",
+   "doc": "An event function the script defines: this object's body started touching another solid one"
+  },
+  {
+   "name": "hook.on_hit_continue",
+   "area": "hook",
+   "params": [
+    {
+     "name": "other",
+     "type": "object"
+    }
+   ],
+   "returns": "none",
+   "doc": "An event function the script defines: every step while it keeps touching"
+  },
+  {
+   "name": "hook.on_hit_end",
+   "area": "hook",
+   "params": [
+    {
+     "name": "other",
+     "type": "object"
+    }
+   ],
+   "returns": "none",
+   "doc": "An event function the script defines: it stopped touching"
+  },
+  {
+   "name": "hook.on_overlap_begin",
+   "area": "hook",
+   "params": [
+    {
+     "name": "other",
+     "type": "object"
+    }
+   ],
+   "returns": "none",
+   "doc": "An event function the script defines: another object came into this object's trigger zone (or this one into another's)"
+  },
+  {
+   "name": "hook.on_overlap_continue",
+   "area": "hook",
+   "params": [
+    {
+     "name": "other",
+     "type": "object"
+    }
+   ],
+   "returns": "none",
+   "doc": "An event function the script defines: every step while it stays inside"
+  },
+  {
+   "name": "hook.on_overlap_end",
+   "area": "hook",
+   "params": [
+    {
+     "name": "other",
+     "type": "object"
+    }
+   ],
+   "returns": "none",
+   "doc": "An event function the script defines: it left the zone"
+  },
+  {
+   "name": "hook.on_pointer_enter",
+   "area": "hook",
+   "params": [],
+   "returns": "none",
+   "doc": "An event function the script defines: the pointer moved onto the object"
+  },
+  {
+   "name": "hook.on_pointer_leave",
+   "area": "hook",
+   "params": [],
+   "returns": "none",
+   "doc": "An event function the script defines: the pointer moved off the object"
+  },
+  {
+   "name": "hook.on_pointer_over",
+   "area": "hook",
+   "params": [],
+   "returns": "none",
+   "doc": "An event function the script defines: every frame the pointer is over the object"
+  },
+  {
+   "name": "hook.on_pointer_press",
+   "area": "hook",
+   "params": [],
+   "returns": "none",
+   "doc": "An event function the script defines: a press began over the object"
+  },
+  {
+   "name": "hook.on_pointer_release",
+   "area": "hook",
+   "params": [],
+   "returns": "none",
+   "doc": "An event function the script defines: the press that began on it ended"
+  },
+  {
+   "name": "hook.on_click",
+   "area": "hook",
+   "params": [],
+   "returns": "none",
+   "doc": "An event function the script defines: the object (or its UI button) was clicked"
+  },
+  {
+   "name": "hook.on_animation_mark",
+   "area": "hook",
+   "params": [],
+   "returns": "none",
+   "doc": "An event function the script defines: a mark in a playing animation was passed"
   }
  ],
  "kinds": [

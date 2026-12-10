@@ -17,6 +17,7 @@
 // control and commit it.
 // ---------------------------------------------------------------------------
 #include "okay/Graphics/Image.hpp"
+#include "okay/Math/Mat4.hpp"
 #include "okay/Math/Vec3.hpp"
 #include "okay/Render/Color.hpp"
 #include <cstddef>
@@ -27,6 +28,7 @@
 namespace okay {
 class Scene;
 class Camera;
+class GameObject;
 }
 
 namespace okay::testing {
@@ -188,5 +190,10 @@ struct SceneRenderOptions {
 /// painted by the host (player/editor), not by the software 3D pass.
 bool RenderSceneToImage(const Scene& scene, Image& out, const SceneRenderOptions& options = {},
                         std::string* error = nullptr);
+/// The view RenderSceneToImage draws from, for a picture of w x h: the view-projection matrix, the eye and the object a
+/// camera leaves out (a first-person body). The same maths for any renderer that draws the same view (the editor's
+/// OkayRenderer capture for viewport.screenshot). False (with `error`) when there is no usable camera.
+bool SceneViewFor(const Scene& scene, const SceneRenderOptions& options, int w, int h, Mat4& vp, Vec3& eye,
+                  const GameObject*& ignore, std::string* error = nullptr);
 
 } // namespace okay::testing

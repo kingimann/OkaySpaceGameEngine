@@ -2,7 +2,7 @@
 
 # Code index: engine-Automation
 
-Back to the [code index](../code_index.md). 7 headers, 102 names.
+Back to the [code index](../code_index.md). 7 headers, 104 names.
 
 ## `engine/include/okay/Automation/Agent.hpp`
 
@@ -24,42 +24,44 @@ Back to the [code index](../code_index.md). 7 headers, 102 names.
 
 ## `engine/include/okay/Automation/Automation.hpp`
 
-- `ParamType` enum, line 40: What a parameter holds. Vec3 is {"x":..,"y":..,"z":..} or [x, y, z]; Object is a JSON object; Any is anything.
-- `ParamTypeName` function, line 41
-- `Param` struct, line 43
-- `Error` struct, line 78
-- `Attachment` struct, line 85: A picture a command made, for MCP image content (base64 of the file bytes).
-- `Result` struct, line 90
-- `JobInfo` struct, line 106: A long command's state, as job.status reports it and MCP's progress notifications carry it.
-- `JobStateName` function, line 124
-- `Job` class, line 130: The work of a long command, done a slice at a time on the thread that runs commands (the editor's main thread,
-- `JobTable` class, line 141: The long commands of one host. Commands start jobs through Call::StartJob; whoever runs commands pumps the table
-- `RunOptions` struct, line 169: How Registry::Run may run a command.
-- `Host` class, line 176: Where commands act. EditorHost (editor/AutomationEditor.hpp) is the real one; tests make small ones.
-- `Call` class, line 224: What a handler gets: the host and the checked parameters, with readers that fill in the schema's defaults.
-- `Command` struct, line 256
-- `Registry` class, line 268
-- `AddProvider` function, line 311: A system hands over the function that adds its commands. Called once, the first time Commands() is used after it;
-- `Commands` function, line 313: The process's command table: the engine's providers (Automation.cpp) and every AddProvider so far.
-- `Arg` function, line 317: ---- Helpers the command files share (EngineCommands.cpp, editor/Automation*.cpp, tools/okay-cli/AutomationCli.cpp) ---
-- `ArgChoice` function, line 318
-- `ArgDefault` function, line 319
-- `Fail` function, line 323: The failure an Error describes (from FindObject and the like).
-- `WriteAssetText` function, line 326: Write an asset text file for an Undoable command: its old text (if any) and the new one are handed to
-- `ReadAssetText` function, line 328: A whole text file (UTF-8 path). False when it cannot be read.
-- `ProjectPath` function, line 332: A file a command names, inside the project when it is not found as given: as given when it exists (or there is no
-- `FindObject` function, line 336: The object a parameter names: its GUID, else a hierarchy path ("Level/Door"), else a unique name. Null with 'error'
-- `ObjectSummary` function, line 338: {id (GUID), name, path, active, components: [type names]}; with 'deep' also transform and children ids.
-- `Vec3Json` function, line 339
-- `JsonToVec3` function, line 341: Read {x, y, z} or [x, y, z]: false unless all three are numbers that are finite as floats.
-- `ScriptValueToJson` function, line 345: Script values <-> JSON (EngineCommands.cpp): numbers, true/false, text, {x,y,z} (Vec3), {r,g,b,a} (Color),
-- `JsonToScriptValue` function, line 346
-- `PropertyToJson` function, line 349: A property value as JSON (vectors as {x,y,z(,w)}, colours as {r,g,b,a}, an enum as its option name), and a JSON value
-- `JsonToPropertyText` function, line 350
-- `LogLine` struct, line 354: The engine log's last lines, kept for log.read: InstallLogRing chains onto Log::sink (the sink that was there still
-- `InstallLogRing` function, line 355
-- `LogRingInstalled` function, line 356
-- `LogSince` function, line 357
+- `ParamType` enum, line 43: What a parameter holds. Vec3 is {"x":..,"y":..,"z":..} or [x, y, z]; Object is a JSON object; Any is anything.
+- `ParamTypeName` function, line 44
+- `Param` struct, line 46
+- `Error` struct, line 81
+- `Attachment` struct, line 88: A picture a command made, for MCP image content (base64 of the file bytes).
+- `Result` struct, line 93
+- `JobInfo` struct, line 109: A long command's state, as job.status reports it and MCP's progress notifications carry it.
+- `JobStateName` function, line 127
+- `Job` class, line 133: The work of a long command, done a slice at a time on the thread that runs commands (the editor's main thread,
+- `JobTable` class, line 144: The long commands of one host. Commands start jobs through Call::StartJob; whoever runs commands pumps the table
+- `RunOptions` struct, line 172: How Registry::Run may run a command.
+- `Host` class, line 179: Where commands act. EditorHost (editor/AutomationEditor.hpp) is the real one; tests make small ones.
+- `Call` class, line 236: What a handler gets: the host and the checked parameters, with readers that fill in the schema's defaults.
+- `Command` struct, line 268
+- `Registry` class, line 280
+- `AddProvider` function, line 323: A system hands over the function that adds its commands. Called once, the first time Commands() is used after it;
+- `Commands` function, line 325: The process's command table: the engine's providers (Automation.cpp) and every AddProvider so far.
+- `Arg` function, line 329: ---- Helpers the command files share (EngineCommands.cpp, editor/Automation*.cpp, tools/okay-cli/AutomationCli.cpp) ---
+- `ArgChoice` function, line 330
+- `ArgDefault` function, line 331
+- `Fail` function, line 335: The failure an Error describes (from FindObject and the like).
+- `WriteAssetText` function, line 338: Write an asset text file for an Undoable command: its old text (if any) and the new one are handed to
+- `ReadAssetText` function, line 340: A whole text file (UTF-8 path). False when it cannot be read.
+- `ProjectPath` function, line 344: A file a command names, inside the project when it is not found as given: as given when it exists (or there is no
+- `FindObject` function, line 348: The object a parameter names: its GUID, else a hierarchy path ("Level/Door"), else a unique name. Null with 'error'
+- `ObjectSummary` function, line 350: {id (GUID), name, path, active, components: [type names]}; with 'deep' also transform and children ids.
+- `Vec3Json` function, line 351
+- `ReadColor` function, line 353: A colour parameter: "#rrggbb" / "#rrggbbaa", [r, g, b(, a)] or {r, g, b(, a)} with parts from 0 to 1 (WorldCommands.cpp).
+- `ColorJson` function, line 355: A colour as "#rrggbb".
+- `JsonToVec3` function, line 357: Read {x, y, z} or [x, y, z]: false unless all three are numbers that are finite as floats.
+- `ScriptValueToJson` function, line 361: Script values <-> JSON (EngineCommands.cpp): numbers, true/false, text, {x,y,z} (Vec3), {r,g,b,a} (Color),
+- `JsonToScriptValue` function, line 362
+- `PropertyToJson` function, line 365: A property value as JSON (vectors as {x,y,z(,w)}, colours as {r,g,b,a}, an enum as its option name), and a JSON value
+- `JsonToPropertyText` function, line 366
+- `LogLine` struct, line 370: The engine log's last lines, kept for log.read: InstallLogRing chains onto Log::sink (the sink that was there still
+- `InstallLogRing` function, line 371
+- `LogRingInstalled` function, line 372
+- `LogSince` function, line 373
 
 ## `engine/include/okay/Automation/Chat.hpp`
 

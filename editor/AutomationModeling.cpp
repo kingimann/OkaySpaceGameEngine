@@ -775,16 +775,21 @@ Result TemplateList(const Value& params) {
         rows.Push(Value::Obj().Set("id", Value::Str(t.id)).Set("name", Value::Str(t.name)).Set("category", Value::Str(t.category))
                       .Set("settings", Value::Num((double)t.params.size())).Set("starts", Value::Num((double)t.starts.size())));
     }
-    return Result::Ok(Value::Obj().Set("templates", std::move(rows))
-        .Set("note", Value::Str("Ask again with 'template' for one template's settings, parts and start designs.")));
+    return Result::Ok(Value::Obj().Set("templates", std::move(rows)).Set("words", PropWords())
+        .Set("note", Value::Str("Ask again with 'template' for one template's settings, parts and start designs. model.template.make also takes a word (chair, car, tree, house, table lamp ...): its template and start design, or model.build's parts recipe.")));
 }
 
 Result TemplateDesign(const Value& params, gd::Recipe& out) {
     const Value* id = params.Get("template");
     if (!id || !id->IsString()) return Bad("Name the template in 'template' (model.template.list lists them).");
     const gd::Template* t = FindTemplate(id->string);
-    if (!t) return Result::Fail(code::NotFound, "There is no template '" + id->string + "' (model.template.list lists them).");
-    std::string start;
+    std::string start, wordTemplate, wordStart, wordParts;
+    if (!t && FindPropWord(id->string, wordTemplate, wordStart, wordParts) && !wordTemplate.empty()) {
+        t = FindTemplate(wordTemplate);   // a common word ("chair", "car"): its template and start design
+        if (!params.Get("start")) start = wordStart;
+    }
+    if (!t && !wordParts.empty()) return Bad("'" + id->string + "' is made from parts: model.build with recipe \"" + wordParts + "\" (model.template.make does that itself).");
+    if (!t) return Result::Fail(code::NotFound, "There is no template '" + id->string + "' (model.template.list lists them and the common words they make).");
     if (const Value* s = params.Get("start")) {
         bool ok = false;
         if (s->IsString()) for (const gd::StartDesign& st : t->starts) if (st.id == s->string) ok = true;
@@ -1140,7 +1145,14 @@ void AddModelingCommands(Registry& registry) {
                Arg("name", ParamType::String, "The object's name (default: the template's)."),
                Arg("parent", ParamType::String, "Put it under this object."),
                Arg("position", ParamType::Vec3, "Its local position (default: on clear ground near the view).")},
-              "{id, name, path, components, template, faces, vertices, triangles, summary, file, followsTemplate}", flag::Undoable, [](Call& c, EditorState& ed) {
+              "{id, name, path, components, template, faces, vertices, triangles, summary, file, followsTemplate} (a word made from parts: model.build's answer)", flag::Undoable, [](Call& c, EditorState& ed) {
+                  std::string wt, ws, wp;
+                  if (!FindTemplate(c.Str("template")) && modelcmd::FindPropWord(c.Str("template"), wt, ws, wp) && wt.empty()) {
+                      // A word with no template ("table lamp"): model.build makes it from its parts recipe.
+                      Value p = Value::Obj().Set("recipe", Value::Str(wp));
+                      for (const char* k : {"name", "parent", "position"}) if (const Value* v = c.Get(k)) p.Set(k, *v);
+                      return okay::automation::Commands().Run(c.host(), "model.build", p);
+                  }
                   gd::Recipe design;
                   Result r = modelcmd::TemplateDesign(c.params(), design);
                   if (!r.ok) return r;
@@ -1149,7 +1161,13 @@ void AddModelingCommands(Registry& registry) {
                   if (!made.ok) return made;
                   const gd::Template* t = FindTemplate(design.templateId);
                   GameObject* go = nullptr;
-                  const Result placed = PlaceMadeObject(c, ed, std::move(mesh), t ? t->name : design.templateId, &go);
+                  std::string shown = t ? t->name : design.templateId;
+                  if (!FindTemplate(c.Str("template")) && !c.Str("template").empty()) {   // a word: the object is called by it ("Chair")
+                      shown = c.Str("template");
+                      for (char& ch : shown) if (ch == '_') ch = ' ';
+                      shown[0] = (char)std::toupper((unsigned char)shown[0]);
+                  }
+                  const Result placed = PlaceMadeObject(c, ed, std::move(mesh), shown, &go);
                   if (!placed.ok) return placed;
                   Value out = okay::automation::ObjectSummary(*go);
                   for (const auto& kv : made.data.object) out.Set(kv.first, kv.second);
@@ -1237,6 +1255,7 @@ void AddModelingCommands(Registry& registry) {
                   }
                   return Result::Ok(Value::Obj().Set("total", Value::Num((double)total)).Set("parts", std::move(parts)));
               }));
+    AddModelBuildCommands(registry);
 }
 
 } // namespace oked::automation

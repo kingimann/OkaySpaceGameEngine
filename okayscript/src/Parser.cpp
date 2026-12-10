@@ -3948,7 +3948,7 @@ private:
     void AddName(const std::string& name, int line, bool isConst = false, int flags = 0, unsigned char kind = 0,
                  const std::string& optional = std::string(), const std::string& cls = std::string()) {
         if (!m_scoped || IsHiddenName(name) || name.find('.') != std::string::npos) return;
-        m_names.back().blocks.back()[name] = NameInfo{line, flags, (unsigned char)(kind & 0x0F), optional, cls};
+        m_names.back().blocks.back()[name] = NameInfo{line, flags, (unsigned char)(kind & 0x0F), optional, cls, KnownTy(), std::string()};
         if (isConst && m_names.size() == 1 && m_names.back().blocks.size() == 1) m_topConsts[name] = line;
     }
     void DeclareName(const std::string& name, int line, int column, bool param = false, int flags = 0,

@@ -429,6 +429,50 @@ q
 cat
 ```
 
+**In the script VM** (`okayscript script`, 2026-12-10, design note 153): generic functions, generic structs and
+classes, and the built-in constraints (`Ordered`; `math.Number`, `math.Integer`, `math.Floating` with
+`import okay.math`) run and are refused the same way, at the same line. The VM keeps one body of each generic; a call
+works out the type each type parameter stands for (written, or from the arguments: the first that is not a bare
+literal decides, else the first literal), checks the arguments against it and converts them, and gives `T x = v`,
+`T()`, `v as T` and a `-> T` result that type. `Box<long> { v = 5 }`, `Box<long>()` and `Cell<double>(2)` give the
+fields and constructor parameters written as a type parameter their type. Its checks happen when the call runs, not
+before (a call that never runs is never checked), and an operation the body does on `T` is checked as the script VM
+checks any operation, not per type list. Not in the VM yet: type arguments worked out from where the result goes, a
+generic as a function value, `const` type parameters (refused with their line), methods with their own type arguments
+written (`b.Echo<long>(x)`), and interfaces as constraints.
+
+```okayscript vm
+import okay.math
+
+function Half<T: math.Number>(T x) -> T {
+    return x / 2
+}
+
+function Sum<T>(T[] xs) -> T {
+    T total = T()
+    foreach (x in xs) total += x
+    return total
+}
+
+struct Box<T> {
+    public T v
+}
+
+print(Half(7))
+print(Half(7.0))
+long[3] xs = [1, 2, 3]
+print(Sum(xs))
+var b = Box<double> { v = 3 }
+print(b.v)
+```
+
+```output
+3
+3.5
+6
+3.0
+```
+
 ### const type parameters
 
 Status: **Implemented** (2026-12-10, design notes 122 and 123). Native compiler

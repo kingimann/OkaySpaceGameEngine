@@ -135,7 +135,8 @@ explains it.
 | `class`, `constructor`, `destructor` | yes (`P(3)`) | yes: `P(3)` since 2026-12-10, and still `new P(3)` | with no constructor, `P(1, 2)` and `P(y: 2)` fill the fields on both sides (a field with no starting value must be given) |
 | `public` / `private` on members | enforced while compiling (OS2190) | enforced while running | |
 | Properties `get` / `set` | yes | yes | [Structures and Objects](Structures-and-Objects#properties-get-and-set) |
-| `interface`, generics `<T>`, `extend` | yes | no | |
+| Generics `<T>`: generic functions, structs and classes, built-in constraints | yes | `okayscript script`: yes since 2026-12-10 (design note 153), the same answers and refusals; checked when the call runs | [Functions and Control Flow](Functions-and-Control-Flow#generic-functions): not yet in the VM: types from where the result goes, a generic as a value, `const` type parameters |
+| `interface`, `extend` | yes | no | |
 | `ref` parameters, `F(ref x)` | yes | yes since 2026-12-10 on named functions and methods: the place gets the parameter's last value when the call ends (design note 139); a List or Map parameter without `ref` is read only in `okayscript script`, as natively | before 2026-12-10 refused, and before 2026-12-08 the word was ignored |
 | A function's name as a value, `var f = Add` | yes | refused (an error since 2026-12-08; before, it read as `0`) | in a script, wrap the call in a lambda: `(a, b) => Add(a, b)` |
 | Lambdas and closures | yes | yes | a script's closures see later changes; a program's copy or borrow, checked |

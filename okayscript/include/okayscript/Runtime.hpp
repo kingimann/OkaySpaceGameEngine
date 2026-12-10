@@ -339,6 +339,13 @@ public:
     std::unordered_map<std::string, V> classStatics;
     const UserClass* FindClass(const std::string& name) const;
     const UserClass* BaseOf(const UserClass& c) const;
+    /// For a generic function's constraints (design note 153): class `type` (or a base) has the method `name`; it
+    /// implements the interface `iface` (design note 156).
+    bool ClassHasMethod(const std::string& type, const char* name) const {
+        const UserClass* c = FindClass(type);
+        return c && FindMethod(c, name);
+    }
+    bool ClassImplements(const std::string& type, const std::string& iface) const;
     /// The method `name` of class c or a class it extends; `owner` is the class that has it.
     const MethodDef* FindMethod(const UserClass* c, const std::string& name, const UserClass** owner = nullptr) const;
     const FieldDef* FindField(const UserClass* c, const std::string& name, const UserClass** owner = nullptr) const;

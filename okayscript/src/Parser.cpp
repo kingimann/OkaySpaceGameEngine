@@ -36,7 +36,7 @@ public:
         } catch (const ScriptError& e) {   // thrown where the program is parsed, as any other mistake
             m_aliasError = std::make_unique<ScriptError>(e);
         }
-        ScanEnums(); ScanUserClasses();
+        ScanEnums(); ScanUserClasses(); ScanGenerics();
     }
 
     // ---- type aliases (design note 150; LANGUAGE_COMPLETENESS T-55): `type Name = Existing` and `type Many<T> =
@@ -264,6 +264,170 @@ public:
                 if (!m_userClasses.count(cb.first) && m_userClasses.count(cb.second)) { m_userClasses.insert(cb.first); grew = true; }
         }
     }
+    // ---- generics (design note 153; LANGUAGE_COMPLETENESS T-30, T-47) ----
+    // `function Name<T, U: C>(` and `struct Name<T>` / `class Name<T>`: their type parameters' names, read before the
+    // file is parsed, so a call or a literal before the declaration knows them.
+    static std::vector<std::string> TypeParamNames(const std::vector<Token>& toks, std::size_t lt) {
+        std::vector<std::string> out;
+        int depth = 0, parens = 0;
+        for (std::size_t j = lt; toks[j].type != Tok::End; ++j) {
+            const Tok t = toks[j].type;
+            if (t == Tok::Lt) ++depth;
+            else if (t == Tok::Gt) { if (--depth == 0) break; }
+            else if (t == Tok::LParen) ++parens;
+            else if (t == Tok::RParen) --parens;
+            else if (t == Tok::Ident && depth == 1 && parens == 0 &&
+                     (toks[j - 1].type == Tok::Lt || toks[j - 1].type == Tok::Comma) && j - 1 >= lt)
+                out.push_back(toks[j].text == "const" && toks[j + 1].type == Tok::Ident ? std::string() : toks[j].text);
+        }
+        return out;
+    }
+    void ScanGenerics() {
+        for (std::size_t i = 0; i + 2 < m_toks.size(); ++i) {
+            if (m_toks[i].type == Tok::Function && m_toks[i + 1].type == Tok::Ident && m_toks[i + 2].type == Tok::Lt)
+                m_genericFns[m_toks[i + 1].text] = TypeParamNames(m_toks, i + 2);
+            else if (m_toks[i].type == Tok::Ident && (m_toks[i].text == "struct" || m_toks[i].text == "class") &&
+                     m_toks[i + 1].type == Tok::Ident && m_toks[i + 2].type == Tok::Lt && m_userClasses.count(m_toks[i + 1].text))
+                m_genericClasses[m_toks[i + 1].text] = TypeParamNames(m_toks, i + 2);
+        }
+    }
+    bool IsFnTypeParam(const Token& t) const {
+        if (t.type != Tok::Ident) return false;
+        for (const std::string& n : m_fnTypeParams) if (n == t.text) return true;
+        return false;
+    }
+    // `<T, U: Ordered, F: (T) => T>` after a function's name: its type parameters, each with its constraint as written.
+    // A constraint is one of the language's (Ordered; math.Number, math.Integer, math.Floating with `import okay.math`,
+    // as natively) or a function type; a `const` type parameter is not in the script VM yet.
+    std::vector<FunctionDecl::TypeParam> ParseTypeParams() {
+        std::vector<FunctionDecl::TypeParam> out;
+        Expect(Tok::Lt, "'<'");
+        do {
+            const Token& at = Peek();
+            if (at.type == Tok::Ident && at.text == "const" && m_toks[m_pos + 1].type == Tok::Ident)
+                throw ScriptError("a `const` type parameter (`const long N`) is not in the script VM yet: compile the "
+                                  "program with `okayscript run`", at.line, at.column);
+            FunctionDecl::TypeParam tp;
+            tp.name = Expect(Tok::Ident, "type parameter name").text;
+            tp.line = at.line;
+            tp.column = at.column;
+            if (IsLanguageTypeName(tp.name))
+                throw ScriptError("error OS2004: `" + tp.name + "` is a type of the language: give the type parameter "
+                                  "another name", at.line, at.column);
+            for (const auto& o : out)
+                if (o.name == tp.name)
+                    throw ScriptError("error OS2004: the type parameter `" + tp.name + "` is written twice", at.line, at.column);
+            if (Match(Tok::Colon)) {
+                const Token& c = Peek();
+                const std::size_t from = m_pos;
+                int depth = 0;
+                while (!Check(Tok::End)) {
+                    const Tok t = Peek().type;
+                    if (t == Tok::LParen || t == Tok::Lt) ++depth;
+                    else if ((t == Tok::RParen || t == Tok::Gt) && depth > 0) --depth;
+                    else if ((t == Tok::Comma || t == Tok::Gt) && depth == 0) break;
+                    ++m_pos;
+                }
+                tp.constraint = Spell(from, m_pos);
+                tp.line = c.line;
+                tp.column = c.column;
+                CheckConstraint(tp.constraint, c);
+            }
+            out.push_back(std::move(tp));
+        } while (Match(Tok::Comma));
+        Expect(Tok::Gt, "'>'");
+        return out;
+    }
+    bool ImportsMath() const {
+        for (std::size_t i = 0; i + 1 < m_toks.size(); ++i)
+            if (m_toks[i].type == Tok::Ident && m_toks[i].text == "import" && m_toks[i + 1].text == "okay.math")
+                return true;
+        return false;
+    }
+    void CheckConstraint(const std::string& c, const Token& at) const {
+        if (c.empty()) throw ScriptError("parse error: expected a constraint after ':', got " + GotText(), at.line, at.column);
+        if (c == "Ordered" || c[0] == '(') return;   // a function type: what the argument's calls need
+        if (c == "math.Number" || c == "math.Integer" || c == "math.Floating") {
+            if (!ImportsMath()) throw ScriptError("error OS2001: unknown type `" + c + "`", at.line, at.column);
+            return;
+        }
+        if (m_interfaces.count(c)) return;
+        throw ScriptError("error OS2001: unknown type `" + c + "`", at.line, at.column);
+    }
+    // The type parameter a parameter starting at token i is written as: `T a` (its index), `T[] a` or `List<T> a`
+    // (index | 0x40, its items); -1 otherwise.
+    signed char ParamTypeParamAt(std::size_t i, const std::vector<FunctionDecl::TypeParam>& tps) const {
+        auto index = [&](const Token& t) -> int {
+            if (t.type != Tok::Ident) return -1;
+            for (std::size_t k = 0; k < tps.size(); ++k) if (tps[k].name == t.text) return (int)k;
+            return -1;
+        };
+        if (int k = index(m_toks[i]); k >= 0) {
+            if (m_toks[i + 1].type == Tok::Ident) return (signed char)k;
+            if (m_toks[i + 1].type == Tok::LBracket && m_toks[i + 2].type == Tok::RBracket && m_toks[i + 3].type == Tok::Ident)
+                return (signed char)(k | 0x40);
+            return -1;
+        }
+        if (m_toks[i].type == Tok::Ident && m_toks[i].text == "List" && m_toks[i + 1].type == Tok::Lt &&
+            m_toks[i + 3].type == Tok::Gt && m_toks[i + 4].type == Tok::Ident)
+            if (int k = index(m_toks[i + 2]); k >= 0) return (signed char)(k | 0x40);
+        return -1;
+    }
+    // The type written in tokens [from, to) as a type argument: the hidden parameter of a type parameter of the
+    // function being read (`Max<T>(..)` inside a generic function), else its name as text (`unsigned int`, `P`).
+    ExprPtr TypeArgValue(std::size_t from, std::size_t to) const {
+        if (to == from + 1 && IsFnTypeParam(m_toks[from])) return VarOf("__tp_" + m_toks[from].text, m_toks[from].line);
+        CheckTypeWords(from, to);
+        std::string word;
+        const int n = BuiltinTypeAt(from, word);
+        if (n && from + (std::size_t)n == to) return std::make_unique<StringExpr>(word);
+        return std::make_unique<StringExpr>(Spell(from, to));
+    }
+    // `<A, B>` at m_pos (ending before token `end`): each type argument (TypeArgValue), m_pos left at `end`.
+    std::vector<ExprPtr> ParseTypeArgs(std::size_t end) {
+        std::vector<ExprPtr> out;
+        std::size_t from = m_pos + 1;
+        int depth = 0;
+        for (std::size_t j = m_pos + 1; j < end; ++j) {
+            const Tok t = m_toks[j].type;
+            if (t == Tok::Lt) ++depth;
+            else if (t == Tok::Gt && depth > 0) --depth;
+            if ((t == Tok::Comma && depth == 0) || (t == Tok::Gt && j + 1 == end)) {
+                out.push_back(TypeArgValue(from, j));
+                from = j + 1;
+            }
+        }
+        m_pos = end;
+        return out;
+    }
+    // `T x = v` (v converted to the type T stands for: __tp_as) or `T x` / `T()` (its zero: __tp_zero).
+    static ExprPtr TypeParamValue(ExprPtr init, const std::string& tp, int line) {
+        auto call = std::make_unique<CallExpr>(init ? "__tp_as" : "__tp_zero");
+        call->line = line;
+        if (init) call->args.push_back(std::move(init));
+        call->args.push_back(VarOf("__tp_" + tp, line));
+        return call;
+    }
+    static std::string TypeParamList(const std::string& name, const std::vector<std::string>& tps) {
+        std::string s = name + "<";
+        for (std::size_t i = 0; i < tps.size(); ++i) s += (i ? ", " : "") + tps[i];
+        return s + ">";
+    }
+    void CheckTypeArgCount(const std::string& name, const std::vector<std::string>& tps, std::size_t got, int line, int col) const {
+        if (got == tps.size()) return;
+        throw ScriptError("error OS2056: `" + name + "` takes " + std::to_string(tps.size()) + " type argument" +
+                          (tps.size() == 1 ? "" : "s") + " (" + TypeParamList(name, tps) + "), got " + std::to_string(got),
+                          line, col);
+    }
+    static void AddTypeArgs(std::vector<ExprPtr>& args, std::vector<std::string>& names, std::vector<ExprPtr> targs,
+                            const std::vector<std::string>& tps) {
+        names.resize(args.size());
+        for (std::size_t i = 0; i < targs.size() && i < tps.size(); ++i) {
+            args.push_back(std::move(targs[i]));
+            names.push_back("__tp_" + tps[i]);
+        }
+    }
+
     // The base of the class declared at m_pos is a plain class: it is a plain class that extends it.
     bool BaseIsUserClass() const {
         std::size_t i = m_pos;
@@ -567,6 +731,10 @@ private:
     FunctionDecl ParseFunction(std::string& nameOut) {
         Expect(Tok::Function, "'function'");
         nameOut = Expect(Tok::Ident, "function name").text;
+        if (Check(Tok::Lt)) {   // `function Max<T: Ordered>(..)` (design note 153)
+            auto tps = ParseTypeParams();
+            return ParseParamsAndBody(true, true, &tps);
+        }
         return ParseParamsAndBody(true, true);
     }
     // Modifier words before `function`, `var` or a type: `public`, `static`, `private` ...
@@ -783,8 +951,10 @@ private:
         ++m_pos;
         return true;
     }
-    FunctionDecl ParseParamsAndBody(bool result = false, bool refs = false) {
+    FunctionDecl ParseParamsAndBody(bool result = false, bool refs = false,
+                                    std::vector<FunctionDecl::TypeParam>* typeParams = nullptr) {
         FunctionDecl decl;
+        if (typeParams) decl.typeParams = std::move(*typeParams);
         Expect(Tok::LParen, "'('");
         if (Check(Tok::Ident) && Peek().text == "ref" && m_toks[m_pos + 1].type == Tok::Ident &&
             m_toks[m_pos + 1].text == "this") {
@@ -792,6 +962,11 @@ private:
             // not a parameter: the arguments are the ones after it (before design note 139 `this` took the first)
             if (m_toks[m_pos + 2].type == Tok::Comma) m_pos += 3;
             else if (m_toks[m_pos + 2].type == Tok::RParen) m_pos += 2;
+        } else if (Check(Tok::Ident) && Peek().text == "this" &&
+                   (m_toks[m_pos + 1].type == Tok::Comma || m_toks[m_pos + 1].type == Tok::RParen)) {
+            // `this` (a method that reads its object): not a parameter either. Design note 153: before, `(this, long k)`
+            // took the call's first argument for `this`, so `b.Plus(4)` ran with k unset and gave a wrong answer.
+            m_pos += m_toks[m_pos + 1].type == Tok::Comma ? 2 : 1;
         }
         if (!Check(Tok::RParen)) {
             do {
@@ -800,6 +975,13 @@ private:
                 const unsigned char opt = OptionalKindAhead();   // `long? n`: its argument becomes a `T?` (design note 138)
                 const unsigned char pk = opt ? (unsigned char)0 : (unsigned char)(DeclKindAhead() & 0x0F);
                 const auto item = ItemKindAhead();   // `List<int> xs`: its argument's items (design note 131)
+                if (!decl.typeParams.empty()) {   // `T a`, `T[] xs` (design note 153)
+                    decl.paramTypeParam.resize(decl.params.size(), -1);
+                    decl.paramTypeParam.push_back(ParamTypeParamAt(m_pos, decl.typeParams));
+                } else if (!m_classTypeParams.empty()) {   // a constructor's `T x` in `struct Box<T>`: its type argument's
+                    decl.paramTypeParam.resize(decl.params.size(), -1);
+                    decl.paramTypeParam.push_back(ParamTypeParamAt(m_pos, m_classTypeParams));
+                }
                 std::string p = ConsumeIdentRun("parameter");
                 if (isRef) {
                     decl.paramRef.resize(decl.params.size());
@@ -821,11 +1003,23 @@ private:
             } while (Match(Tok::Comma));
         }
         Expect(Tok::RParen, "')'");
+        if (!decl.typeParams.empty()) {   // each type parameter's hidden parameter: the type it stands for (note 153)
+            decl.paramTypeParam.resize(decl.params.size(), -1);
+            for (const auto& tp : decl.typeParams) {
+                decl.params.push_back("__tp_" + tp.name);
+                decl.paramKinds.push_back(0);
+                decl.defaults.emplace_back();
+            }
+        }
         if (Check(Tok::ResultArrow)) {
             const Token& arrow = m_toks[m_pos++];
             if (!result)
                 throw ScriptError("a local function or a function value has no result type in a script file: leave out "
                                   "`-> type` (it returns what its `return` gives)", arrow.line, arrow.column);
+            if (Check(Tok::Ident) && m_toks[m_pos + 1].type != Tok::Lt && m_toks[m_pos + 1].type != Tok::LBracket &&
+                m_toks[m_pos + 1].type != Tok::Question)
+                for (std::size_t k = 0; k < decl.typeParams.size(); ++k)
+                    if (decl.typeParams[k].name == Peek().text) decl.resultTypeParam = (signed char)k;
             decl.returnKind = ParseResultType(arrow);
         }
         {   // the body: `await` is for an async function's body (or the top level), not a plain function's
@@ -833,6 +1027,13 @@ private:
             std::vector<std::string> outerLoops;   // a body's `break name` sees only its own loops (design note 141)
             outerLoops.swap(m_loopNames);
             struct KeepLoops { std::vector<std::string>& a; std::vector<std::string>& b; ~KeepLoops() { a.swap(b); } } keepLoops{m_loopNames, outerLoops};
+            std::vector<std::string> outerTypeParams = m_fnTypeParams;   // a lambda inside sees its function's
+            if (!decl.typeParams.empty()) {
+                m_fnTypeParams.clear();
+                for (const auto& tp : decl.typeParams) m_fnTypeParams.push_back(tp.name);
+            }
+            struct KeepTypeParams { std::vector<std::string>& a; std::vector<std::string> b; ~KeepTypeParams() { a.swap(b); } }
+                keepTypeParams{m_fnTypeParams, std::move(outerTypeParams)};
             m_resultOptional = m_nextResult;   // `-> long?`: each `return` in this body makes a `T?` (design note 138)
             m_nextResult = 0;
             const int savedKind = m_fnKind;
@@ -1161,12 +1362,23 @@ private:
         const bool isStruct = Expect(Tok::Ident, "'class'").text == "struct";
         const int line = Peek().line;
         const std::string name = Expect(Tok::Ident, "class name").text;
+        if (Check(Tok::Lt))   // `struct Fixed<T, const long N>` (design note 153): not in the VM yet
+            for (std::size_t i = m_pos; i < SkipTypeSuffix(m_pos); ++i)
+                if (m_toks[i].type == Tok::Ident && m_toks[i].text == "const" && m_toks[i + 1].type == Tok::Ident)
+                    throw ScriptError("a `const` type parameter (`const long N`) is not in the script VM yet: compile the "
+                                      "program with `okayscript run`", m_toks[i].line, m_toks[i].column);
         m_pos = SkipTypeSuffix(m_pos);
         if (m_classes.count(name))
             throw ScriptError("there's already a class named '" + name + "'", line);
         UserClass cls;
         cls.name = name;
         cls.isStruct = isStruct;
+        if (auto g = m_genericClasses.find(name); g != m_genericClasses.end()) cls.typeParams = g->second;   // note 153
+        std::vector<FunctionDecl::TypeParam> classTypeParams;
+        for (const std::string& t : cls.typeParams) classTypeParams.push_back({t, "", 0, 0});
+        classTypeParams.swap(m_classTypeParams);
+        struct KeepClassParams { std::vector<FunctionDecl::TypeParam>& a; std::vector<FunctionDecl::TypeParam>& b; ~KeepClassParams() { a.swap(b); } }
+            keepClassParams{m_classTypeParams, classTypeParams};
         if (Match(Tok::Colon)) {   // class Dog : Animal (a plain class it extends)
             cls.base = Expect(Tok::Ident, "base class").text;
             m_pos = SkipTypeSuffix(m_pos);
@@ -1356,6 +1568,14 @@ private:
                 const auto item = isVarWord ? std::make_pair((unsigned char)KAny, false) : ItemKindAhead();
                 const unsigned char items = opt ? opt : CollectionItems(item.first, item.second);   // design notes 131, 135 (static too)
                 const int declLine = Peek().line;
+                signed char typeParam = -1;   // `T v` in `struct Box<T>` (design note 153)
+                {
+                    int idents = 0;
+                    const std::size_t end = ScanIdentRun(m_pos, idents);
+                    if (idents >= 2 && m_toks[end - 2].type == Tok::Ident && m_toks[end - 1].type == Tok::Ident)
+                        for (std::size_t k = 0; k < cls.typeParams.size(); ++k)
+                            if (cls.typeParams[k] == m_toks[end - 2].text) typeParam = (signed char)k;
+                }
                 std::string fname = ConsumeIdentRun("field name");
                 SkipAutoPropertyBody();
                 ExprPtr init;
@@ -1363,6 +1583,7 @@ private:
                 if (Match(Tok::Assign)) { initCol = Peek().column; init = ParseInitializer(isVarWord); }
                 CheckLiteralInit(kind, fname, init.get(), declLine, initCol);
                 addField(std::move(fname), kind, vis, std::move(init), isStatic, items);
+                (isStatic ? cls.staticFields : cls.fields).back().typeParam = typeParam;
                 while (Match(Tok::Comma)) {
                     std::string n2 = Expect(Tok::Ident, "field name").text;
                     ExprPtr i2;
@@ -1551,9 +1772,12 @@ private:
             }
             return st;
         }
-        // `import okay.async`: the native compiler's async library, which the VM has built in (nothing to load)
+        // `import okay.async`: the native compiler's async library, which the VM has built in (nothing to load).
+        // `import okay.math` (design note 153): its constraint names (math.Number, math.Integer, math.Floating) for
+        // generics; the VM has none of its functions yet, so a call of one is refused as an unknown function.
         if (Check(Tok::Ident) && Peek().text == "import" && m_toks[m_pos + 1].type == Tok::Ident &&
-            m_toks[m_pos + 1].text == "okay.async" && m_toks[m_pos + 1].line == Peek().line) {
+            (m_toks[m_pos + 1].text == "okay.async" || m_toks[m_pos + 1].text == "okay.math") &&
+            m_toks[m_pos + 1].line == Peek().line) {
             m_pos += 2;
             Match(Tok::Semicolon);
             return std::make_unique<BlockStmt>();
@@ -1680,6 +1904,10 @@ private:
             const auto item = isVar ? std::make_pair((unsigned char)KAny, false)
                                     : opt ? std::make_pair(opt, false) : ItemKindAhead();
             const int declLine = Peek().line;
+            // `T x = v` / `T x` in a generic function: v converted to the type T stands for; T's zero (design note 153)
+            const bool ofTypeParam = !isVar && IsFnTypeParam(Peek()) && m_toks[m_pos + 1].type == Tok::Ident &&
+                                     m_toks[m_pos + 1].line == Peek().line;
+            const std::string typeParam = ofTypeParam ? Peek().text : std::string();
             std::string name = ConsumeIdentRun("variable name");
             SkipAutoPropertyBody();   // public int Lives { get; set; } = 3;
             ExprPtr init;
@@ -1694,6 +1922,7 @@ private:
             } else if (opt) {
                 init = std::make_unique<CallExpr>("__none");   // `long? x` starts as None
             }
+            if (ofTypeParam) init = TypeParamValue(std::move(init), typeParam, declLine);
             CheckLiteralInit(kind, name, init.get(), declLine, initCol);
             NoteItems(name, item, init.get());
             if (!Check(Tok::Comma)) { EndStatement(); return std::make_unique<VarDeclStmt>(name, std::move(init), kind); }
@@ -2428,6 +2657,15 @@ private:
     ExprPtr ParseAsCast() {
         ExprPtr e = ParseUnary();
         while (Check(Tok::Ident) && Peek().text == "as" && Peek().line == Prev().line) {
+            if (IsFnTypeParam(m_toks[m_pos + 1])) {   // `v as T` in a generic function (design note 153)
+                auto call = std::make_unique<CallExpr>("__tp_cast");
+                call->line = Peek().line;
+                call->args.push_back(std::move(e));
+                call->args.push_back(VarOf("__tp_" + m_toks[m_pos + 1].text, Peek().line));
+                m_pos += 2;
+                e = std::move(call);
+                continue;
+            }
             std::string type;
             const int n = BuiltinTypeAt(m_pos + 1, type);
             if (!n || type == "void" || type == "string_view") break;
@@ -3192,6 +3430,59 @@ private:
                     return TypedItemsInit(std::move(call), item);
                 }
             }
+            // `T()` in a generic function: the zero of the type T stands for (design note 153)
+            if (IsFnTypeParam(m_toks[m_pos - 1]) && Check(Tok::LParen) && m_toks[m_pos + 1].type == Tok::RParen) {
+                m_pos += 2;
+                return TypeParamValue(nullptr, name, nameLine);
+            }
+            // `Max<long>(a, b)`: a generic function with its type arguments, passed by name to its hidden parameters;
+            // `Box<long> { v = 5 }`, `Box<long>(5)`: a generic struct or class with them (design note 153)
+            // `b.Echo<long>(x)`: a method with its own type parameters (`obj.Method` is one name token)
+            const std::string fnKey = m_genericFns.count(name) ? name
+                : name.find('.') != std::string::npos && m_genericFns.count(name.substr(name.rfind('.') + 1))
+                    ? name.substr(name.rfind('.') + 1) : std::string();
+            if (Check(Tok::Lt) && (!fnKey.empty() || m_genericClasses.count(name))) {
+                const std::size_t after = SkipTypeSuffix(m_pos);
+                const bool cls = m_genericClasses.count(name) != 0;
+                const Tok next = m_toks[after].type;
+                if (after != m_pos && m_toks[after - 1].type == Tok::Gt &&
+                    (next == Tok::LParen || (cls && next == Tok::LBrace && m_toks[after].line == nameLine))) {
+                    const auto& tps = cls ? m_genericClasses[name] : m_genericFns[fnKey];
+                    std::vector<ExprPtr> targs = ParseTypeArgs(after);
+                    CheckTypeArgCount(cls ? name : fnKey, tps, targs.size(), nameLine, nameCol);
+                    if (cls) {
+                        auto made = std::make_unique<NewExpr>(name);
+                        made->line = nameLine;
+                        if (Match(Tok::LBrace)) {
+                            made->args.push_back(std::make_unique<NumberExpr>(0.0));
+                            made->argNames.push_back("{");
+                            ParseFieldValues(made->args, made->argNames, nullptr);
+                        } else {
+                            Expect(Tok::LParen, "'('");
+                            ParseCallArguments(made->args, made->argNames);
+                            Expect(Tok::RParen, "')'");
+                        }
+                        AddTypeArgs(made->args, made->argNames, std::move(targs), tps);
+                        return made;
+                    }
+                    Expect(Tok::LParen, "'('");
+                    auto call = std::make_unique<CallExpr>(name);
+                    call->line = Peek().line;
+                    std::vector<RefArg> refs;
+                    ParseCallArguments(call->args, call->argNames, &refs);
+                    Expect(Tok::RParen, "')'");
+                    AddTypeArgs(call->args, call->argNames, std::move(targs), tps);
+                    if (!refs.empty()) {
+                        const int line = call->line;
+                        return WithRefWrites(std::move(call), name, refs, line);
+                    }
+                    return call;
+                }
+            }
+            // `Box { v = 5 }` of a generic struct: natively OS2053 (a literal's type arguments are not worked out)
+            if (m_genericClasses.count(name) && Peek().line == nameLine && Check(Tok::LBrace) && m_userClasses.count(name))
+                throw ScriptError("error OS2053: write the type arguments: " + TypeParamList(name, m_genericClasses[name]) +
+                                  " { .. }", nameLine, nameCol);
             // Generic call `GetComponent<Type>(args)` — pass the type name as the
             // first argument so builtins can dispatch on it. (Bounds-checked: the
             // token stream has a single End sentinel, so peeking +3 can run off.)
@@ -3314,6 +3605,12 @@ private:
     int m_operators = 0;                                    // binary operators in this expression
     std::set<std::string> m_enums;                          // enum type names
     std::set<std::string> m_userClasses;                    // plain classes (no base), from the prepass
+    // design note 153: generic functions and structs (name -> type parameter names), and the type parameters of the
+    // function whose body is being read
+    std::unordered_map<std::string, std::vector<std::string>> m_genericFns, m_genericClasses;
+    std::vector<std::string> m_fnTypeParams;
+    std::vector<FunctionDecl::TypeParam> m_classTypeParams;   // those of the struct or class being read
+    std::set<std::string> m_interfaces;                     // interface names (design note 156)
     std::unordered_map<std::string, UserClass> m_classes;
     std::vector<Diagnostic> m_semantic;               // type mistakes found while parsing
     std::unordered_map<std::string, double> m_enumValues;   // "State.Run" -> 1

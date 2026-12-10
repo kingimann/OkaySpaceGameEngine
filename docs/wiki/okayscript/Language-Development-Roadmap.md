@@ -37,7 +37,14 @@ with its type arguments as a function value (`Twice<long>`), a public function o
 (`lib.F`), and type arguments worked out from where the result goes (`long x = Make()`)
 ([Functions and Control Flow](Functions-and-Control-Flow#generic-functions)). **Planned**, not started: constant
 arrays inside functions; build values (`os`, `arch`) as values and `-D` build flags; a generic as a value worked out
-from the function type it goes to; the VM side of `AlignOf`, generics and `const assert`.
+from the function type it goes to; the VM side of `AlignOf` and `const assert`.
+
+**Types and compile time in the script VM (2026-12-10, design notes 153 to 158)**, `okayscript script`, checked by
+running the same programs through both sides (`tests/both/`): generic functions, generic structs and classes, methods
+with their own type parameters and the built-in constraints, with the native refusals at the same line (design note
+153; [Functions and Control Flow](Functions-and-Control-Flow#generic-functions)). **Planned** (started, not merged):
+enums with data, `E.Count`, `Cases()`, `FromValue`, `T[E]` and `const assert` in the VM; interfaces in the VM;
+`os`/`arch` as values and `-D` build flags.
 
 **Contents**
 

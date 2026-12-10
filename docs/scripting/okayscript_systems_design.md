@@ -11735,3 +11735,83 @@ value was one call.
 code, a constant made of a call and arithmetic as an array size, compared with the compiled code's bits),
 `bad/ct_math_variable` (OS2112), `bad/ct_math_negative_size` (OS2021). **Written from** the IEEE 754 definitions of
 square root and floor and our own evaluator; no other project's code. **Possible IP conflicts:** none found.
+
+## 153. Generics in the script VM: generic functions, structs, classes and methods, the built-in constraints (2026-12-10)
+
+Rows T-17, T-28, T-30, T-46, T-47, T-48 (section T/C). Unification step 8 (VM runtime parity), its generics part.
+
+### 153.1 Existing code (rules 19c, 19d)
+
+- The VM parser read `struct Box<T>` and skipped its type arguments (`SkipTypeSuffix`), so a generic struct ran with
+  its types erased; `function Max<T>(..)` was a parse error; `Box<long> { v = 5 }` was refused (`Box` is a type, not a
+  value; `both/vm_refuses/generic_struct_literal`).
+- Each call binds its arguments in `BasicRuntime::InvokeCall` (`PlaceArgs`, `BindParam`), and a typed parameter or
+  result is converted by `CoerceToKind`; the parser's lowerings call hidden builtins (`InstallSyntaxBuiltins`:
+  `__optional`, `__typed_items`, ...). A struct is made by `MakeInstance` (literal, constructor or from its fields).
+- The typed number model keeps each number's type (`IntKind`, `RealKind`, `IntKind::Lit` for a bare literal), so the
+  VM can say what type a value has, as natively.
+- Native rules copied in behaviour (not code): `TypeArgsOf` and `Unify` (Check.cpp; the first argument that is not a
+  bare literal decides, then literals), `BuiltinMeets` and the OS2062 message, OS2053, OS2056, OS2005.
+
+### 153.2 What changed
+
+- **One body, a type per call.** A generic function keeps its one body. Each type parameter gets a hidden last
+  parameter `__tp_<name>` holding the type it stands for as text (`"long"`, `"string_view"`, a struct's name). The
+  parser passes `Max<long>(..)` (and `b.Echo<long>(..)`, `Id<T>(..)` inside a generic) as named arguments to those
+  parameters; with none written, `BindTypeParams` (detail/Support.hpp) works the type out from the arguments when the
+  call runs, as natively: the first argument written as the type parameter that is not a bare literal decides, else
+  the first literal (`Max(3, 7)` is int); `T[] xs` and `List<T> xs` look at the first item. No argument shows it:
+  OS2053. More arguments than parameters: OS2005 (the hidden parameters would have taken them).
+- **Checks and conversions.** `GenericArg` accepts what the native compiler accepts for the copy: the same type, a
+  bare literal that fits (an int literal for any number type but `char`, a float literal for `float`/`double`), a whole
+  number widened to a larger one of the same signedness; anything else is OS2002 with the native words ("expected
+  long, found string_view"). Each argument, `T x = v` (`__tp_as`), and a `-> T` result go through it; `T()` and `T x`
+  are T's zero (`__tp_zero`), `v as T` the native `as` (`__tp_cast`).
+- **Constraints.** `function F<T: C>`: `Ordered` (numbers, char, text, a struct or class with `Compare`),
+  `math.Number`, `math.Integer`, `math.Floating` (`CheckGenericConstraint`, OS2062 at the constraint's line, as
+  natively); a function-type constraint (`F: (T) => R`) is checked where it is called. `math.*` needs
+  `import okay.math`, which the VM now accepts (it has none of okay.math's functions yet: a call of one is "call to
+  undefined function"); without it, OS2001 as natively. An unknown constraint name is OS2001. `const` type parameters
+  are refused with their line (`both/vm_refuses/const_generic`).
+- **Generic structs and classes.** `Box<long> { v = 5 }`, `Box<long>(..)`, `Box<long>()` pass the type arguments to
+  `MakeInstance` the same way; each field written as a type parameter (`FieldDef::typeParam`) and each constructor
+  parameter written as one is checked and converted, and a field with no value gets the type's zero. `Box { v = 5 }`
+  without type arguments is OS2053, as natively; `Cell(7)` takes the constructor's argument as it is.
+- **`this` is no parameter.** A method written `function Plus(this, long k)` took the call's first argument for
+  `this` (only `ref this` was skipped), so `b.Plus(4)` ran with `k` unset: `1` instead of `5`, a silent wrong answer.
+  Found writing the method tests; `this` is now skipped like `ref this`.
+- **Bytecode files**, format 1.6: a function's type parameters (name, constraint, line, column), each parameter's and
+  the result's (0xFF none, 0x40 its items), a struct's type parameters and each field's, and a class's interfaces (for
+  design note 156). The reader refuses a mark that names no type parameter.
+
+### 153.3 Not done
+
+- Type arguments from where the result goes (`long x = Make()`, design note 151) and a generic as a function value:
+  the VM works out a call's types from its arguments only, and has no function values (T-34).
+- A method's parameter or result written as its struct's type parameter is not converted (the object keeps no type
+  arguments); generic enums (with enums with data, batch 2).
+- The VM checks a call when it runs, so a call that never runs is never checked, and it checks the body's operations as
+  it checks any operation: an operation a constraint does not give (natively OS2124, `+` on `T: Ordered`) runs.
+- Interfaces as constraints (design note 156).
+
+### 153.4 Tests
+
+- `both/agree/generic_functions` (inference, written types, literals, widening, text, char, `T[]`, `T x`, `T()`,
+  `v as T`, a generic calling a generic with `<T>`, two type parameters, all four constraints' types),
+  `both/agree/generic_structs` (literals, `Box<int>()`, constructor parameters, inferred constructor, methods with their
+  own type parameter worked out and written, `this` as the first parameter), `both/agree/generic_struct_literal` (moved
+  from `vm_refuses/`).
+- `both/refuse/generic_mismatch`, `generic_literal_mismatch`, `generic_no_widening`, `generic_explicit_wrong` (OS2002),
+  `generic_type_arg_count` (OS2056), `generic_cannot_infer` (OS2053), `generic_constraint_unmet`,
+  `generic_number_unmet` (OS2062), `generic_too_many_args` (OS2005), `generic_struct_needs_args` (OS2053),
+  `generic_struct_field_wrong` (OS2002), `generic_constraint_unknown` (OS2001): both sides refuse each at the same line.
+  `both/vm_refuses/const_generic`.
+- VT `test_bytecode` (type parameters survive a bytecode file and are still checked), `test_errors` (`import okay.math`
+  accepted, `math.Sqrt` refused, another `okay.*` import still refused).
+- The wiki's VM example in [Functions and Control Flow](../wiki/okayscript/Functions-and-Control-Flow.md#generic-functions).
+
+### 153.5 Written from, and IP
+
+Written from our own native compiler's rules (design notes 2.2, 22, 151) as its tests show them, and the general idea
+of passing type arguments as hidden parameters (dictionary passing, as in papers on implementing generics). No other
+project's code. **Possible IP conflicts:** none found.

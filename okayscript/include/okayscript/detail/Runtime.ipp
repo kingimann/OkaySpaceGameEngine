@@ -394,6 +394,12 @@ template <class V> const UserClass* BasicRuntime<V>::FindClass(const std::string
     auto it = classes.find(name);
     return it == classes.end() ? nullptr : it->second;
 }
+template <class V> bool BasicRuntime<V>::ClassImplements(const std::string& type, const std::string& iface) const {
+    for (const UserClass* c = FindClass(type); c; c = BaseOf(*c))
+        for (const std::string& i : c->interfaces)
+            if (i == iface) return true;
+    return false;
+}
 template <class V> const UserClass* BasicRuntime<V>::BaseOf(const UserClass& c) const {
     return c.base.empty() ? nullptr : FindClass(c.base);
 }
@@ -535,6 +541,31 @@ template <class V> V BasicRuntime<V>::MakeInstance(const std::string& type, std:
         }));
     }
     (*inst.AsMap())["__class"] = V{type};
+    // `Box<long> { v = 5 }`, `Box<long>(5)` (design note 153): the type arguments come last, named "__tp_<name>"
+    std::vector<std::string> typeArgs, ownNames;
+    if (names && !c.typeParams.empty()) {
+        ownNames = *names;
+        typeArgs.assign(c.typeParams.size(), std::string());
+        while (!ownNames.empty() && ownNames.back().compare(0, 5, "__tp_") == 0 && !args.empty()) {
+            for (std::size_t t = 0; t < c.typeParams.size(); ++t)
+                if (ownNames.back() == "__tp_" + c.typeParams[t]) typeArgs[t] = args.back().IsString() ? args.back().AsString() : "";
+            ownNames.pop_back();
+            args.pop_back();
+        }
+        names = &ownNames;
+    }
+    struct TypedFields {   // once the object is made, each field written as a type parameter is converted
+        const UserClass& c; V& inst; const std::vector<std::string>& types;
+        void Apply() const {
+            if (types.empty()) return;
+            for (const FieldDef& f : c.fields)
+                if (f.typeParam >= 0 && (std::size_t)f.typeParam < types.size()) {
+                    auto& slotV = (*inst.AsMap())[f.name];
+                    const std::string& t = types[(std::size_t)f.typeParam];
+                    slotV = IsNullish(slotV) && !f.HasInit() ? detail::GenericZero<V>(t) : detail::GenericArg<V>(t, slotV);
+                }
+        }
+    } typedFields{c, inst, typeArgs};
     // `P { x = 1 }` (design note 127): the parser marks a struct literal with the first name "{"
     const bool literal = names && !names->empty() && (*names)[0] == "{";
     // The fields of the classes it extends first (the furthest base first), each starting value worked out with
@@ -556,6 +587,7 @@ template <class V> V BasicRuntime<V>::MakeInstance(const std::string& type, std:
         std::vector<V> values(args.begin() + 1, args.end());
         std::vector<std::string> fieldNames(names->begin() + 1, names->end());
         FromFields(c, inst, values, &fieldNames);
+        typedFields.Apply();
         return inst;
     }
     // Its constructor for this many values; a class with no constructors of its own uses its base's.
@@ -582,6 +614,14 @@ template <class V> V BasicRuntime<V>::MakeInstance(const std::string& type, std:
         detail::SelfScope<V> scope(*this, inst, type, withCtors);
         FunctionDecl& decl = const_cast<MethodDef&>(ct->second).decl;
         if (decl.name.empty()) decl.name = withCtors->name;
+        if (!typeArgs.empty() && withCtors == &c)   // `Cell<double>(2)`: a parameter written `T x` takes T's type (note 153)
+            for (std::size_t a = 0, next = 0; a < args.size(); ++a) {
+                const std::string nm = names && a < names->size() ? (*names)[a] : std::string();
+                std::size_t i = nm.empty() ? next++ : std::find(decl.params.begin(), decl.params.end(), nm) - decl.params.begin();
+                if (i < decl.paramTypeParam.size() && decl.paramTypeParam[i] >= 0 && !(decl.paramTypeParam[i] & 0x40) &&
+                    (std::size_t)decl.paramTypeParam[i] < typeArgs.size())
+                    args[a] = detail::GenericArg<V>(typeArgs[(std::size_t)decl.paramTypeParam[i]], args[a]);
+            }
         Invoke(decl, args, names);
     } else if (!args.empty() && withCtors->ctors.empty() && c.base.empty()) {
         FromFields(c, inst, args, names);   // `P(1, 2)`, `P(y: 2)`: no constructor, made from its fields (as natively)
@@ -589,6 +629,7 @@ template <class V> V BasicRuntime<V>::MakeInstance(const std::string& type, std:
         throw RuntimeError(type + " has no constructor that takes " + std::to_string(args.size()) +
                            (args.size() == 1 ? " value" : " values"), 0);
     }
+    typedFields.Apply();
     return inst;
 }
 // A class with no constructor (and no base) made from values for its fields, as the native compiler makes a struct or
@@ -1106,7 +1147,17 @@ V BasicRuntime<V>::InvokeCall(const FunctionDecl& fn, const V* args, std::size_t
     BumpVars();
     detail::PopScope<V> pop{*this};
     const std::size_t np = fn.params.size();
-    if (!names) {
+    std::string resultType;   // `-> T` of a generic function: the type T stands for in this call (design note 153)
+    std::vector<char> genericPresent;
+    std::vector<V> genericSlot;
+    if (!fn.typeParams.empty()) {
+        std::vector<V> given(args, args + argc);
+        detail::PlaceArgs<V>(fn.params, given, names, genericPresent, genericSlot, what());
+        resultType = detail::BindTypeParams<V>(fn, genericSlot, genericPresent, argc,
+            [this](const std::string& t, const char* m) { return ClassHasMethod(t, m); },
+            [this](const std::string& t, const std::string& i) { return ClassImplements(t, i); });
+    }
+    if (!names && fn.typeParams.empty()) {
         // Positional arguments (nearly every call): bind them straight, no slot lists.
         for (std::size_t i = 0; i < np; ++i) {
             const unsigned char k = i < fn.paramKinds.size() ? fn.paramKinds[i] : 0;
@@ -1120,8 +1171,14 @@ V BasicRuntime<V>::InvokeCall(const FunctionDecl& fn, const V* args, std::size_t
         }
     } else {
         std::vector<char> present;
-        std::vector<V> slot, given(args, args + argc);
-        detail::PlaceArgs<V>(fn.params, given, names, present, slot, what());
+        std::vector<V> slot;
+        if (!fn.typeParams.empty()) {
+            present.swap(genericPresent);
+            slot.swap(genericSlot);
+        } else {
+            std::vector<V> given(args, args + argc);
+            detail::PlaceArgs<V>(fn.params, given, names, present, slot, what());
+        }
         for (std::size_t i = 0; i < np; ++i) {
             const unsigned char k = i < fn.paramKinds.size() ? fn.paramKinds[i] : 0;
             V v;
@@ -1147,6 +1204,7 @@ V BasicRuntime<V>::InvokeCall(const FunctionDecl& fn, const V* args, std::size_t
     if (RunChunk(code, frame.slots, frame.state) == Flow::Return) ret = std::move(retVal);
     curLine = callerLine; curCol = callerCol;
     if (fn.returnKind & 0x0F) ret = CoerceToKind<V>(fn.returnKind, ret, what());
+    if (!resultType.empty()) ret = detail::GenericArg<V>(resultType, ret);
     if (fn.paramRef.empty()) return ret;
     // `ref` parameters (design note 139): their last values go back with the result, one per argument of the call,
     // for the caller's code to write into its places (__ref_result, __ref_out)

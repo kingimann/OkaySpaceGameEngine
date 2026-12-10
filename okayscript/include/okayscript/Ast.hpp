@@ -118,6 +118,16 @@ struct FunctionDecl {
     /// may not change the struct, as natively (OS2006). `selfFields` are the struct's field names and
     /// `selfRefMethods` its `ref this` methods, which such a body may not call on itself. Empty otherwise.
     std::vector<std::string> selfFields, selfRefMethods;
+    /// `function Max<T: Ordered>(..)` (design note 153): its type parameters, each with its constraint as written
+    /// ("" none; "Ordered", "math.Number", ...) and where it stands. Each has a hidden last parameter "__tp_<name>"
+    /// that holds the type it stands for in a call (its name as text: "long", "string_view", "P"): given as
+    /// `Max<long>(..)` (the parser passes it by name), or worked out from the arguments when the call runs.
+    struct TypeParam { std::string name, constraint; int line = 0, column = 0; };
+    std::vector<TypeParam> typeParams;
+    /// Per parameter: the type parameter it is written as (`T a`: its index), with 0x40 added for `List<T> xs` or
+    /// `T[] xs` (its items); -1 for any other parameter. Empty when the function has no type parameters.
+    std::vector<signed char> paramTypeParam;
+    signed char resultTypeParam = -1;   ///< `-> T`: what it returns is converted to the type T stands for
     /// `body` as bytecode, compiled the first time it runs; set when loaded from a bytecode file (body then empty).
     mutable ChunkPtr code;
     /// The defaults as bytecode (null: none), compiled the first time they are used, or loaded with the program.
@@ -136,6 +146,7 @@ struct FieldDef {
     unsigned char items = 0;   ///< `List<int> xs`: the item type its values are converted to and checked against (CollectionItems)
     bool isPublic = false;
     bool isInternal = false;   ///< `internal` (design note 75): any code of the script file (not shown in the Inspector)
+    signed char typeParam = -1;   ///< `T v` in `struct Box<T>`: the index of T (design note 153)
     ExprPtr init;
     mutable ChunkPtr initCode;   ///< `init` as bytecode, once used (or loaded: init is then null)
     bool HasInit() const { return init || initCode; }
@@ -156,6 +167,11 @@ struct UserClass {
     std::unordered_map<int, MethodDef> ctors;   ///< one constructor per number of arguments
     std::unordered_map<std::string, MethodDef> staticMethods;   ///< `static` methods and `operator +` (named "operator+")
     std::vector<FieldDef> staticFields;         ///< `static` fields: one copy per class (ClassName.field)
+    /// `struct Box<T>` (design note 153): its type parameters. `Box<long> { v = 5 }` and `Box<long>(5)` pass the types
+    /// as arguments named "__tp_<name>"; each field written as a type parameter is converted to its type.
+    std::vector<std::string> typeParams;
+    /// `struct P : Shape` (design note 156): the interfaces it implements, as written.
+    std::vector<std::string> interfaces;
 };
 
 /// A parsed source file: its top-level statements, its functions (hoisted: callable before their definition) and

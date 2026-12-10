@@ -36,6 +36,8 @@
 #include "okay/Scene/SceneSerializer.hpp"
 #include "okay/Scene/WorldBuild.hpp"
 #include "okay/Automation/EngineRegistry.hpp"
+#include "okay/VisualScript/Builder/OkayBuilder.hpp"   // PartsOn: the parts OkayBuilder adds
+#include "okay/VisualScript/VsEditGraph.hpp"
 #include "okay/Physics/Collider3D.hpp"
 #include "okayscript/Runtime.hpp"   // okayscript::StepBudget
 
@@ -621,6 +623,59 @@ void TestVisualScripts(Driver& d, const TempDir& tmp) {
     CHECK(d.Run("undo.undo").ok);
     const std::string undone = [&] { std::ifstream f(g); return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>()); }();
     CHECK(undone == before);
+
+    // OkayBuilder Stage 4 (design note 7.4, 11.5): with an object, the parts a setup needs go on it in the same undo step as the
+    // graph (Undo takes both back: the object is as it was); vs.build_section changes one part and keeps a hand edit, its preview
+    // changes nothing, and the change is one undo step.
+    auto readAll = [](const std::string& p) { std::ifstream f(p, std::ios::binary); return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>()); };
+    r = d.Run("object.create", R"({"kind":"empty","name":"Coin"})");
+    CHECK(r.ok);
+    const std::string coinId = r.ok ? r.data.Get("id")->string : std::string();
+    const std::string g2 = tmp.Sub("Coin.okayvs");
+    CHECK(d.Run("vs.create", "{\"graph\":\"" + g2 + "\"}").ok);
+    const std::string blank = readAll(g2);
+    const std::string coinBefore = d.ed.scene().FindByGuid(coinId) ? SceneSerializer::SerializeObject(*d.ed.scene().FindByGuid(coinId)) : std::string();
+    const std::string coinSetup = "{\"graph\":\"" + g2 + "\",\"object\":\"Coin\",\"setup\":\"okaybuilder 1 setup\\nuse coin okay.core/pickup.score\\n\"}";
+    r = d.Run("vs.build", coinSetup);
+    CHECK(r.ok && r.data.Get("added") && r.data.Get("added")->array.size() == 2);
+    GameObject* coinGo = d.ed.scene().FindByGuid(coinId);
+    CHECK(coinGo && okay::vs::builder::PartsOn(*coinGo) == (std::set<std::string>{"Audio", "Trigger"}));
+    CHECK(d.Run("undo.undo").ok);
+    coinGo = d.ed.scene().FindByGuid(coinId);
+    CHECK(coinGo && SceneSerializer::SerializeObject(*coinGo) == coinBefore && readAll(g2) == blank);
+    CHECK(d.Run("undo.redo").ok);
+    coinGo = d.ed.scene().FindByGuid(coinId);
+    CHECK(coinGo && okay::vs::builder::PartsOn(*coinGo).size() == 2 && readAll(g2) != blank);
+    {   // a hand edit: the points block gives 7
+        vs::VsEditGraph hg;
+        CHECK(hg.load(g2));
+        for (auto& n : hg.nodes) if (n.type == "AddSceneVar") n.pinDefault[0] = "7";
+        CHECK(hg.save(g2));
+    }
+    const std::string handEdited = readAll(g2);
+    r = d.Run("vs.build_section", "{\"graph\":\"" + g2 + "\",\"action\":\"list\"}");
+    CHECK(r.ok && r.data.Get("sections") && r.data.Get("sections")->array.size() == 2);
+    bool sawEdit = false;
+    if (r.ok) for (const Value& s : r.data.Get("sections")->array) for (const Value& e : s.Get("edits")->array) if (e.Get("key")->string == "add.pin.Amount") sawEdit = true;
+    CHECK(sawEdit);
+    const std::string change = "{\"graph\":\"" + g2 + "\",\"section\":\"s2\",\"answers\":{\"points\":3,\"sound\":\"no\"},\"action\":";
+    r = d.Run("vs.build_section", change + "\"preview\"}");
+    bool asked = false;
+    if (r.ok) for (const Value& row : r.data.Get("rows")->array) if (row.Get("kind")->string == "ask" && row.Get("key")->string == "add.pin.Amount") asked = true;
+    CHECK(r.ok && asked && readAll(g2) == handEdited);
+    r = d.Run("vs.build_section", change + "\"change\"}");
+    const std::string changed = readAll(g2);
+    CHECK(r.ok && changed.find("PlaySound") == std::string::npos && changed.find("set coin") == std::string::npos);
+    CHECK(changed.find("\"points=3;sound=no;who=anything\"") != std::string::npos && changed.find("default ") != std::string::npos);
+    {
+        vs::VsEditGraph cg; cg.fromText(changed);
+        int amount7 = 0;
+        for (const auto& n : cg.nodes) if (n.type == "AddSceneVar" && n.pinDefault.count(0) && n.pinDefault.at(0) == "7") ++amount7;
+        CHECK(amount7 == 1);
+    }
+    CHECK(d.Run("undo.undo").ok && readAll(g2) == handEdited);
+    r = d.Run("vs.build_section", "{\"graph\":\"" + g2 + "\",\"section\":\"s9\",\"action\":\"rebuild\"}");
+    CHECK(!r.ok && r.error.code == automation::code::Refused && readAll(g2) == handEdited);
 }
 
 void TestMcp(Driver& d, const TempDir& tmp) {

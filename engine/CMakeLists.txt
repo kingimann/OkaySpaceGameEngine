@@ -271,6 +271,9 @@ add_library(okay_engine
     src/VisualScript/Builder/RuleBody.cpp
     src/VisualScript/Builder/Rules.cpp
     src/VisualScript/Builder/Build.cpp
+    src/VisualScript/Builder/Records.cpp
+    src/VisualScript/Builder/Regenerate.cpp
+    src/VisualScript/Builder/Parts.cpp
     src/VisualScript/ActionGraph.cpp
     src/Components/VisualScriptComponent.cpp
     src/Components/UIAnimation.cpp

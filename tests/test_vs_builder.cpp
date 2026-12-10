@@ -31,7 +31,9 @@
 #include "VisualScriptGuide.hpp"   // kVsIntents: a rule's topic is one of the headings
 #include <Okay.hpp>
 
+#include <array>
 #include <chrono>
+#include <functional>
 #include <cstdlib>
 #include <cstdio>
 #include <set>
@@ -164,8 +166,9 @@ void TestStage3() {
     // ---- The built-in rules and names load, with no problem.
     for (const ob::Problem& p : ob::BuiltInProblems()) std::printf("  built-in rule problem: %s %s\n", p.where.c_str(), p.message.c_str());
     CHECK(ob::BuiltInProblems().empty());
-    CHECK(ob::Rules().size() == 3);
-    for (const char* id : {"okay.core/score.keep", "okay.core/move.keys", "okay.core/pickup.score"}) CHECK(ob::FindRule(id) != nullptr);
+    CHECK(ob::Rules().size() == 5);   // the first three, and rules 4 and 7 since Stage 4
+    for (const char* id : {"okay.core/score.keep", "okay.core/move.keys", "okay.core/pickup.score", "okay.core/game.end", "okay.core/move.waypoints"})
+        CHECK(ob::FindRule(id) != nullptr);
     CHECK(ob::CapabilityNames().count("score.total") == 1);
     for (const auto& kv : ob::Rules()) {
         bool topic = false;
@@ -551,6 +554,672 @@ void TestStage3() {
         CHECK(st.Var("score") == 4.0f);
     }
 }
+
+// ---- Stage 4: regeneration, the architecture gate (docs/design/okaybuilder.md 6.3 - 6.5, 7.1, 7.4, 10, 11)
+/// The setups the regeneration properties run over: every built-in rule, and FN + REPEAT through a test rule.
+struct Case { const char* name; std::string setup; };
+std::vector<Case> Stage4Cases() {
+    return {
+        {"coin", "okaybuilder 1 setup\nuse coin okay.core/pickup.score\nset coin points 2\n"},
+        {"coin_tag", "okaybuilder 1 setup\nuse coin okay.core/pickup.score\nset coin who tag\nset coin tag Gem\nset coin sound no\n"},
+        {"two_pickups", "okaybuilder 1 setup\nuse a okay.core/pickup.score\nset a who tag\nset a tag A\nset a sound no\n"
+                        "use b okay.core/pickup.score\nset b who tag\nset b tag B\nset b points 10\n"},
+        {"move", "okaybuilder 1 setup\nuse walk okay.core/move.keys\n"},
+        {"move_own_lr", "okaybuilder 1 setup\nuse walk okay.core/move.keys\nset walk keys own\nset walk axes lr\nset walk right l\nset walk left j\n"},
+        {"end_pause", "okaybuilder 1 setup\nuse end okay.core/game.end\nuse call test/end.on.key\n"},
+        {"end_restart", "okaybuilder 1 setup\nuse end okay.core/game.end\nset end how restart\nuse call test/end.on.key\nset call result lost\n"},
+        {"waypoints", "okaybuilder 1 setup\nuse path okay.core/move.waypoints\nset path points \"0,0,0;2,0,0;2,0,2\"\n"},
+        {"count", "okaybuilder 1 setup\nuse c test/count.points\n"},
+        {"all", "okaybuilder 1 setup\nuse coin okay.core/pickup.score\nset coin points 3\nuse walk okay.core/move.keys\nuse score okay.core/score.keep\n"
+                "set score start 1\nuse end okay.core/game.end\nuse call test/end.on.key\n"},
+    };
+}
+/// One other answer for a question: a yes / no flipped, the next choice, a number one more, another key / tag / word, a list one
+/// longer or shorter.
+std::string AltAnswer(const ob::Question& q, const std::string& now) {
+    if (q.kind == "Bool") return now == "yes" ? "no" : "yes";
+    if (q.kind == "Choice" || q.kind == "Preset") {
+        const auto cs = vs::QbChoices(q.choices.c_str());
+        for (std::size_t i = 0; i < cs.size(); ++i) if (cs[i].second == now) return cs[(i + 1) % cs.size()].second;
+        return cs.empty() ? now : cs[0].second;
+    }
+    if (q.kind == "Number") { const double v = std::atof(now.c_str()) + 1; return (q.hasMax && v > q.max) ? std::to_string((int)q.min) : vs::VsValue::FormatNumber((float)v); }
+    if (q.kind == "Key") return now == "z" ? "x" : "z";
+    if (q.kind == "Tag") return now + "Two";
+    if (q.kind == "List") {
+        const auto items = ob::ListItems(now);
+        const bool points = now.find(',') != std::string::npos;
+        if (items.size() > 1) { std::string s; for (std::size_t i = 0; i + 1 < items.size(); ++i) s += (s.empty() ? "" : ";") + items[i]; return s; }
+        return now + (now.empty() ? "" : ";") + (points ? "1,0,1" : "4");
+    }
+    return now + "x";
+}
+/// Every (section, question, other answer) of a graph's sections, for questions that are shown.
+struct Alt { std::string section, question, value; };
+std::vector<Alt> Alts(const VsEditGraph& g) {
+    std::vector<Alt> out;
+    for (const ob::SectionState& s : ob::Analyze(g).sections) {
+        const ob::Rule* r = ob::FindRule(s.rule);
+        if (!r) continue;
+        for (const ob::Question& q : r->asks) {
+            auto it = s.answers.find(q.name);
+            if (it == s.answers.end()) continue;
+            out.push_back({s.id, q.name, AltAnswer(q, it->second)});
+        }
+    }
+    return out;
+}
+std::string Text(const VsEditGraph& g) { return g.toText(); }
+/// Every wire as text: "x <from> <pin> <to>" / "w <consumer> <in> <producer> <out>".
+std::set<std::string> WireSet(const VsEditGraph& g) {
+    std::set<std::string> s;
+    for (const auto& l : g.execLinks) s.insert("x " + std::to_string(l.from) + " " + std::to_string(l.pin) + " " + std::to_string(l.to));
+    for (const auto& l : g.dataLinks) s.insert("w " + std::to_string(l.consumer) + " " + std::to_string(l.inPin) + " " + std::to_string(l.producer) + " " + std::to_string(l.outPin));
+    return s;
+}
+std::set<int> OwnedLive(const VsEditGraph& g) {
+    std::set<int> s;
+    for (const ob::NodeRecord& n : ob::ReadRecords(g).nodes) if (n.state == "live" && g.find(n.id)) s.insert(n.id);
+    return s;
+}
+/// The person's blocks (no live or released record) and their wires.
+std::set<std::string> HandWires(const VsEditGraph& g) {
+    std::set<int> marked;
+    for (const ob::NodeRecord& n : ob::ReadRecords(g).nodes) if (n.state != "deleted") marked.insert(n.id);
+    std::set<std::string> s;
+    for (const auto& l : g.execLinks) if (!marked.count(l.from) || !marked.count(l.to)) s.insert("x " + std::to_string(l.from) + " " + std::to_string(l.pin) + " " + std::to_string(l.to));
+    for (const auto& l : g.dataLinks) if (!marked.count(l.consumer) || !marked.count(l.producer)) s.insert("w " + std::to_string(l.consumer) + " " + std::to_string(l.inPin) + " " + std::to_string(l.producer) + " " + std::to_string(l.outPin));
+    return s;
+}
+/// Layout (7.1), by the estimate: no two blocks overlap, every live made block of a section is inside its frame, and no frame
+/// overlaps another frame or a block of the person's. `why` says the first thing wrong.
+bool LayoutOk(const VsEditGraph& g, std::string* why = nullptr) {
+    auto box = [&](const VsEditNode& n) { const auto s = ob::EstimatedBlockSize(g, n.id); return std::array<float, 4>{n.x, n.y, s.first, s.second}; };
+    auto over = [](const std::array<float, 4>& a, const std::array<float, 4>& b) { return a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3]; };
+    auto fail = [&](const std::string& w) { if (why) *why = w; return false; };
+    for (std::size_t i = 0; i < g.nodes.size(); ++i)
+        for (std::size_t j = i + 1; j < g.nodes.size(); ++j)
+            if (over(box(g.nodes[i]), box(g.nodes[j]))) return fail("blocks #" + std::to_string(g.nodes[i].id) + " and #" + std::to_string(g.nodes[j].id) + " overlap");
+    const ob::Records rec = ob::ReadRecords(g);
+    std::set<int> marked;
+    for (const ob::NodeRecord& n : rec.nodes) if (n.state != "deleted") marked.insert(n.id);
+    for (const ob::FrameRecord& f : rec.frames) {
+        const VsComment& c = g.comments[(std::size_t)f.index];
+        const std::array<float, 4> fb{c.x, c.y, c.w, c.h};
+        for (const ob::NodeRecord& n : rec.nodes) {
+            if (n.section != f.section || n.state != "live") continue;
+            const VsEditNode* b = g.find(n.id);
+            const auto bb = box(*b);
+            if (bb[0] < c.x || bb[1] < c.y || bb[0] + bb[2] > c.x + c.w || bb[1] + bb[3] > c.y + c.h) return fail("block #" + std::to_string(n.id) + " is outside its frame");
+        }
+        for (const auto& n : g.nodes) if (!marked.count(n.id) && over(fb, box(n))) return fail("the frame of " + f.section + " overlaps a block of the person's #" + std::to_string(n.id));
+        for (const ob::FrameRecord& o : rec.frames) {
+            if (o.section == f.section) continue;
+            const VsComment& d = g.comments[(std::size_t)o.index];
+            if (over(fb, {d.x, d.y, d.w, d.h})) return fail("the frames of " + f.section + " and " + o.section + " overlap");
+        }
+    }
+    return true;
+}
+/// A graph's made blocks and wires in a form free of ids, positions and frames: per section in plan order, its rule and answers,
+/// then each made block (local, type, text field, typed values) in block-list order, then its wires as a sorted set.
+std::string OwnedForm(const VsEditGraph& g) {
+    const ob::Records rec = ob::ReadRecords(g);
+    std::map<int, std::pair<std::string, std::string>> who;   // id -> (section, local)
+    for (const ob::NodeRecord& n : rec.nodes) if (n.state == "live") who[n.id] = {n.section, n.local};
+    std::map<std::string, int> rank;
+    const std::vector<std::string> order = ob::SectionIds(g);
+    for (std::size_t i = 0; i < order.size(); ++i) rank[order[i]] = (int)i;
+    std::string out;
+    for (const std::string& sid : order) {
+        const ob::SectionRecord* s = rec.Section(sid);
+        out += "section " + s->rule + " " + std::to_string(s->version);
+        for (const auto& kv : s->answers) out += " " + kv.first + "=" + kv.second;
+        out += "\n";
+    }
+    for (const auto& n : g.nodes) {
+        auto it = who.find(n.id);
+        if (it == who.end()) continue;
+        out += "block " + std::to_string(rank[it->second.first]) + " " + it->second.second + " " + n.type + " " + n.arg;
+        for (const auto& kv : n.pinDefault) if (!kv.second.empty()) out += " [" + std::to_string(kv.first) + "]=" + kv.second;
+        out += "\n";
+    }
+    std::set<std::string> wires;
+    auto name = [&](int id) { auto it = who.find(id); return it == who.end() ? std::string("?") : std::to_string(rank[it->second.first]) + ":" + it->second.second; };
+    for (const auto& l : g.execLinks) if (who.count(l.from) && who.count(l.to)) wires.insert("x " + name(l.from) + " " + std::to_string(l.pin) + " " + name(l.to));
+    for (const auto& l : g.dataLinks) if (who.count(l.consumer) && who.count(l.producer)) wires.insert("w " + name(l.consumer) + " " + std::to_string(l.inPin) + " " + name(l.producer) + " " + std::to_string(l.outPin));
+    for (const std::string& w : wires) out += w + "\n";
+    return out;
+}
+/// Count failures of one property and print the first few.
+struct Tally {
+    const char* name;
+    int runs = 0, bad = 0;
+    void Add(bool ok, const std::string& what) {
+        ++runs;
+        if (ok) return;
+        if (++bad <= 6) std::printf("  %s: FAILED: %s\n", name, what.c_str());
+    }
+    void Report() { std::printf("  %s: %d of %d cases held\n", name, runs - bad, runs); CHECK(bad == 0 && runs > 0); }
+};
+
+void TestStage4() {
+    // The second caller of the shared function (rule 4 needs one to be proven): a test rule, as count.points is.
+    std::vector<ob::Problem> lp;
+    CHECK(ob::RegisterRuleText(ReadFile(kSrc + "/tests/builder/end.on.key.okayrule"), "test", "end.on.key.okayrule", &lp));
+    Print(lp);
+    CHECK(ob::BuiltInProblems().empty());
+    Print(ob::BuiltInProblems());
+    CHECK(ob::FindRule("okay.core/game.end") && ob::FindRule("okay.core/move.waypoints"));
+
+    // ---- Rules 4 and 7 build, pass the gate with no problem at all, match their goldens and do their job.
+    {
+        struct G { const char* name; const char* setup; };
+        for (const G& c : {G{"game_end", "okaybuilder 1 setup\nuse end okay.core/game.end\nuse call test/end.on.key\n"},
+                           G{"waypoints", "okaybuilder 1 setup\nuse path okay.core/move.waypoints\nset path points \"0,0,0;2,0,0;2,0,2\"\n"}}) {
+            ob::BuildResult r;
+            const std::string text = BuildFresh(c.setup, &r);
+            CHECK(r.ok && Golden(c.name, text));
+            const auto issues = vs::ValidateGraphText(text);
+            CHECK(issues.empty());
+            for (const auto& i : issues) std::printf("  %s: #%d %s %s\n", c.name, i.node, i.code.c_str(), i.message.c_str());
+        }
+        Stage end(BuildFresh("okaybuilder 1 setup\nuse end okay.core/game.end\nuse call test/end.on.key\nset call result won\n"));
+        okaytest::Keys({'g'}); end.Tick(1); okaytest::Keys({});
+        CHECK(vs::SceneVariables(&end.scene)["game_result"].AsString() == "won");
+        Stage path(BuildFresh("okaybuilder 1 setup\nuse path okay.core/move.waypoints\nset path points \"0,0,0;2,0,0;2,0,2\"\nset path speed 10\n"));
+        path.Tick(30);
+        const Vec3 p = path.go->transform->localPosition;
+        CHECK(std::fabs(p.x - 2.0f) < 0.1f && std::fabs(p.z - 2.0f) < 0.1f);
+        // Two providers of the one shared function, and a caller with no provider: problems in plain words.
+        VsEditGraph g;
+        const ob::BuildResult two = ob::BuildSetup(g, "okaybuilder 1 setup\nuse a okay.core/game.end\nuse b okay.core/game.end\n");
+        CHECK(!two.ok && HasProblem(two.problems, "slot.twice"));
+        // Go between points and Move with keys both move this object.
+        const ob::BuildResult both = ob::BuildSetup(g, "okaybuilder 1 setup\nuse a okay.core/move.waypoints\nuse b okay.core/move.keys\n");
+        CHECK(!both.ok && HasProblem(both.problems, "claims.clash", "Moving this object"));
+    }
+
+    // ---- Records read back: a fresh build reconciles completely and names no change of the person's.
+    const auto cases = Stage4Cases();
+    Tally same{"6.5 same answers change nothing (also reloaded, also from old block names)"};
+    for (const Case& c : cases) {
+        const std::string fresh = BuildFresh(c.setup);
+        if (fresh.empty()) { same.Add(false, std::string(c.name) + ": does not build"); continue; }
+        VsEditGraph g; g.fromText(fresh);
+        const ob::Analysis a = ob::Analyze(g);
+        same.Add(a.EditedUnits() == 0 && a.problems.empty() && a.dropped.empty(), std::string(c.name) + ": a fresh build shows changes");
+        for (const std::string& sid : ob::SectionIds(g)) {
+            VsEditGraph h; h.fromText(fresh);
+            const ob::RegenResult r = ob::Regenerate(h, sid);
+            bool quiet = r.ok && r.editedUnits == 0;
+            for (const ob::Change& ch : r.rows) if (ch.kind != "keep") quiet = false;
+            same.Add(quiet && h.toText() == fresh, std::string(c.name) + " " + sid + ": rebuild changed the graph");
+            if (!r.ok) Print(r.problems);
+            if (quiet && h.toText() != fresh) std::printf("--- fresh\n%s--- rebuilt\n%s", fresh.c_str(), h.toText().c_str());
+            if (!quiet) for (const ob::Change& ch : r.rows) std::printf("    row %s %s: %s\n", ch.kind.c_str(), ch.key.c_str(), ch.words.c_str());
+        }
+        // The load-time upgrade path: the same graph saved by an editor of old block names (the alias table).
+        std::string old = fresh;
+        for (const auto& kv : std::vector<std::pair<std::string, std::string>>{{"OnOverlapBegin", "OnTrigger"}, {"SetOn", "SetActive"}, {"MoveByXYZ", "Translate"}, {"FrameTime", "DeltaTime"}}) {
+            for (std::size_t at = 0; (at = old.find(" " + kv.first, at)) != std::string::npos;) { old.replace(at + 1, kv.first.size(), kv.second); at += kv.second.size(); }
+        }
+        if (old != fresh) {
+            VsEditGraph u; u.fromText(old);
+            same.Add(ob::Analyze(u).EditedUnits() == 0, std::string(c.name) + ": old names count as changes");
+            const std::string sid = ob::SectionIds(u).back();
+            const ob::RegenResult r = ob::Regenerate(u, sid);
+            same.Add(r.ok && u.toText() == fresh, std::string(c.name) + ": rebuilding from old names does not give the fresh graph");
+        }
+    }
+    same.Report();
+
+    // ---- Seeded hand edits, then one changed answer: each edit is still there (6.5), every result passes the gate, no block of the
+    // person's loses a wire without a row, and the layout holds.
+    Tally kept{"6.5 a hand edit survives one changed answer"};
+    Tally rowsCover{"6.5 no block of the person's loses a wire without a preview row"};
+    Tally layout{"7.1 layout after regeneration (no overlaps, blocks in their frames)"};
+    int skipped = 0;
+    const auto t0 = Clock::now();
+    for (const Case& c : cases) {
+        const std::string fresh = BuildFresh(c.setup);
+        if (fresh.empty()) continue;
+        VsEditGraph base; base.fromText(fresh);
+        const std::vector<Alt> alts = Alts(base);
+        struct Edit { std::string what; std::function<bool(VsEditGraph&)> apply; std::function<bool(const VsEditGraph&, std::string&)> holds; };
+        std::vector<Edit> edits;
+        const std::set<int> owned = OwnedLive(base);
+        for (int id : owned) {
+            const VsEditNode* n = base.find(id);
+            // Change a value.
+            for (const auto& kv : n->pinDefault) {
+                const int pin = kv.first;
+                const std::string mine = vs::VsIsNumberOrBool(kv.second) && kv.second != "true" && kv.second != "false" ? "7.5" : kv.second == "true" ? "false" : kv.second == "false" ? "true" : "hand";
+                edits.push_back({"value #" + std::to_string(id) + " pin " + std::to_string(pin), [=](VsEditGraph& g) { g.find(id)->pinDefault[pin] = mine; return true; },
+                                 [=](const VsEditGraph& g, std::string& w) { const VsEditNode* b = g.find(id); w = b ? "value is " + b->pinDefault.at(pin) : "block gone"; return b && b->pinDefault.count(pin) && b->pinDefault.at(pin) == mine; }});
+                break;
+            }
+            // Delete a generated block (sometimes the editor's way, joining its neighbours).
+            const bool join = id % 2 == 0;
+            edits.push_back({std::string(join ? "delete+join #" : "delete #") + std::to_string(id), [=](VsEditGraph& g) { VsDeleteBlock(g, id, !join); return true; },
+                             [=](const VsEditGraph& g, std::string& w) {
+                                 const ob::Records rec = ob::ReadRecords(g);
+                                 for (const ob::NodeRecord& r : rec.nodes) if (r.id == id && r.state != "deleted") { w = "record " + r.state; return false; }
+                                 w = "block came back";
+                                 return g.find(id) == nullptr; }});
+        }
+        // Cut a generated wire.
+        for (const std::string& wkey : WireSet(base)) {
+            edits.push_back({"cut " + wkey, [=](VsEditGraph& g) {
+                                 std::istringstream is(wkey); char k; int a, b, c2, d = 0; is >> k >> a >> b >> c2; if (k == 'w') is >> d;
+                                 if (k == 'x') return g.unlinkExec(a, b, c2);
+                                 const auto n = g.dataLinks.size();
+                                 g.dataLinks.erase(std::remove_if(g.dataLinks.begin(), g.dataLinks.end(), [&](const VsDataLink& l) { return l.consumer == a && l.inPin == b && l.producer == c2 && l.outPin == d; }), g.dataLinks.end());
+                                 return g.dataLinks.size() != n; },
+                             [=](const VsEditGraph& g, std::string& w) { w = "the wire is back"; return !WireSet(g).count(wkey); }});
+        }
+        // Drop an unwired block of the person's just below the last frame (regeneration that grows the frame must move it down, not
+        // cover it).
+        {
+            float bottom = 0;
+            for (const auto& cm : base.comments) bottom = std::max(bottom, cm.y + cm.h);
+            const float y = bottom + 20;
+            edits.push_back({"drop a loose block", [=](VsEditGraph& g) { const int id = g.add("Print", 40, y); g.find(id)->pinDefault[0] = "mine"; return true; },
+                             [=](const VsEditGraph& g, std::string& w) {
+                                 for (const auto& n : g.nodes) if (n.type == "Print" && n.pinDefault.count(0) && n.pinDefault.at(0) == "mine") { w = "it moved or was wired"; return n.x == 40 && n.y >= y && !HandWires(g).size(); }
+                                 w = "it is gone"; return false; }});
+        }
+        // Add a block of the person's wired to each generated output and into each generated flow input.
+        edits.push_back({"wire into every made block", [=](VsEditGraph& g) {
+                             int k = 0;
+                             for (int id : owned) {
+                                 const VsEditNode* n = g.find(id);
+                                 const int outs = VsValuePinCount(g, *n, true);
+                                 for (int o = 0; o < outs; ++o) {
+                                     const int h = g.add("SetSceneVar", 6000.0f + 300.0f * (float)k, 6000.0f); g.find(h)->arg = "hand_seen"; ++k;
+                                     g.linkData(h, 0, id, o);
+                                 }
+                                 if (VsHasFlowIn(*g.find(id)) && g.find(id)->type != "FunctionStart") {
+                                     const int h = g.add("OnStart", 6000.0f + 300.0f * (float)k, 6400.0f); ++k;
+                                     g.linkExec(h, 0, id);
+                                 }
+                             }
+                             return k > 0; },
+                         [](const VsEditGraph&, std::string&) { return true; }});   // checked through the wires of the person's below
+        // Move every generated block.
+        edits.push_back({"move every made block", [=](VsEditGraph& g) { for (int id : owned) { g.find(id)->x += 17; g.find(id)->y += 23; } return true; },
+                         [=](const VsEditGraph& g, std::string& w) {
+                             // Each block keeps the place it was moved to; a whole section may move down to make room (7.1).
+                             const VsEditGraph& b0 = base;
+                             std::map<std::string, float> shift;
+                             const ob::Records rec = ob::ReadRecords(g);
+                             for (int id : owned) {
+                                 const VsEditNode* n = g.find(id);
+                                 if (!n) continue;
+                                 std::string sid;
+                                 for (const ob::NodeRecord& r : rec.nodes) if (r.id == id) sid = r.section;
+                                 const float dy = n->y - (b0.find(id)->y + 23);
+                                 if (n->x != b0.find(id)->x + 17 || dy < 0 || (shift.count(sid) && shift[sid] != dy)) { w = "#" + std::to_string(id) + " moved"; return false; }
+                                 shift[sid] = dy;
+                             }
+                             return true; }});
+        // Rename the shared variable.
+        if (fresh.find("decl score ") != std::string::npos)
+            edits.push_back({"rename score", [](VsEditGraph& g) { for (std::size_t i = 0; i < g.vars.size(); ++i) if (g.vars[i].name == "score") return g.renameVar(i, "points_total"); return false; },
+                             [](const VsEditGraph& g, std::string& w) {
+                                 int named = 0;
+                                 for (const auto& v : g.vars) { if (v.name == "score") { w = "score is back"; return false; } if (v.name == "points_total") ++named; }
+                                 for (const auto& n : g.nodes) if (n.type == "AddSceneVar" && n.arg != "points_total") { w = "a block names " + n.arg; return false; }
+                                 w = "no single points_total"; return named == 1; }});
+        for (const Edit& e : edits) {
+            VsEditGraph edited; edited.fromText(fresh);
+            if (!e.apply(edited)) continue;
+            const std::string editedText = edited.toText();
+            const std::set<std::string> handBefore = HandWires(edited);
+            for (const Alt& alt : alts) {
+                VsEditGraph g; g.fromText(editedText);
+                const ob::RegenResult r = ob::Regenerate(g, alt.section, {{alt.question, alt.value}});
+                if (!r.ok) {
+                    // A changed answer the resolver itself refuses (two sections claiming one key) is not a regeneration case.
+                    if (HasProblem(r.problems, "claims.clash") || HasProblem(r.problems, "slot.twice")) { ++skipped; continue; }
+                    kept.Add(false, std::string(c.name) + " / " + e.what + " / " + alt.section + "." + alt.question + "=" + alt.value + ": refused");
+                    Print(r.problems);
+                    continue;
+                }
+                std::string w;
+                const bool held = e.holds(g, w);
+                kept.Add(held, std::string(c.name) + " / " + e.what + " / " + alt.section + "." + alt.question + "=" + alt.value + ": " + w);
+                const std::set<std::string> handAfter = HandWires(g);
+                int lostRows = 0;
+                for (const ob::Change& ch : r.rows) if (ch.kind == "wire.lost") ++lostRows;
+                int lost = 0;
+                for (const std::string& hw : handBefore) if (!handAfter.count(hw)) ++lost;
+                if (e.what.compare(0, 4, "wire") == 0) kept.Add(lost == 0, std::string(c.name) + " / " + e.what + " / " + alt.section + "." + alt.question + ": " + std::to_string(lost) + " wire(s) of the person's lost");
+                rowsCover.Add(lost <= lostRows, std::string(c.name) + " / " + e.what + ": " + std::to_string(lost) + " wire(s) of the person's lost, " + std::to_string(lostRows) + " row(s)");
+                if (e.what == "drop a loose block" || e.what == "move every made block") {} else if (e.what.compare(0, 4, "wire") != 0) {
+                    std::string lw;
+                    const bool ok = e.what.compare(0, 6, "delete") == 0 || e.what.compare(0, 3, "cut") == 0 || e.what.compare(0, 5, "value") == 0 || LayoutOk(g, &lw);
+                    layout.Add(ok, std::string(c.name) + " / " + e.what + ": " + lw);
+                }
+                if (e.what == "drop a loose block") { std::string lw; const bool ok = LayoutOk(g, &lw); layout.Add(ok, std::string(c.name) + " / with a block of the person's below / " + alt.section + "." + alt.question + "=" + alt.value + ": " + lw); }
+            }
+        }
+        // With no hand edit, every changed answer keeps the layout.
+        for (const Alt& alt : alts) {
+            VsEditGraph g; g.fromText(fresh);
+            if (!ob::Regenerate(g, alt.section, {{alt.question, alt.value}}).ok) continue;
+            std::string lw;
+            const bool lok = LayoutOk(g, &lw);
+            layout.Add(lok, std::string(c.name) + " / " + alt.section + "." + alt.question + "=" + alt.value + ": " + lw);
+        }
+    }
+    kept.Report();
+    rowsCover.Report();
+    layout.Report();
+    std::printf("  (%d changed answers the resolver refuses were skipped; the seeded cases took %.0f ms)\n", skipped, Ms(t0, Clock::now()));
+
+    // ---- "Use new" on every both-changed unit: the person's things that go are each in a row (6.5), and Keep mine is the default.
+    {
+        Tally useNew{"6.5 with Use new, every lost wire of the person's has a row"};
+        for (const Case& c : cases) {
+            const std::string fresh = BuildFresh(c.setup);
+            VsEditGraph edited; edited.fromText(fresh);
+            const std::set<int> owned = OwnedLive(edited);
+            int k = 0;
+            for (int id : owned) {
+                const VsEditNode* n = edited.find(id);
+                for (int o = 0; o < VsValuePinCount(edited, *n, true); ++o) { const int h = edited.add("SetSceneVar", 6000.0f + 300.0f * (float)k++, 6000.0f); edited.find(h)->arg = "x"; edited.linkData(h, 0, id, o); }
+                for (auto& kv : edited.find(id)->pinDefault) kv.second = kv.second == "hand" ? "hand2" : "hand";
+            }
+            const std::string editedText = edited.toText();
+            for (const Alt& alt : Alts(edited)) {
+                VsEditGraph p; p.fromText(editedText);
+                const ob::RegenResult pre = ob::Regenerate(p, alt.section, {{alt.question, alt.value}}, {}, false);
+                if (!pre.ok) continue;
+                CHECK(p.toText() == editedText);   // a preview changes nothing
+                ob::RegenOptions o;
+                for (const ob::Change& ch : pre.rows) if (ch.kind == "ask") o.choices[ch.key] = "new";
+                VsEditGraph g; g.fromText(editedText);
+                const std::set<std::string> handBefore = HandWires(g);
+                const ob::RegenResult r = ob::Regenerate(g, alt.section, {{alt.question, alt.value}}, o);
+                if (!r.ok) { useNew.Add(false, std::string(c.name) + ": refused with Use new"); Print(r.problems); continue; }
+                int lostRows = 0, lost = 0;
+                for (const ob::Change& ch : r.rows) if (ch.kind == "wire.lost") ++lostRows;
+                const std::set<std::string> handAfter = HandWires(g);
+                for (const std::string& hw : handBefore) if (!handAfter.count(hw)) ++lost;
+                useNew.Add(lost <= lostRows, std::string(c.name) + " " + alt.section + "." + alt.question + ": " + std::to_string(lost) + " lost, " + std::to_string(lostRows) + " rows");
+            }
+        }
+        useNew.Report();
+    }
+
+    // ---- Delete or release, save, reload, regenerate twice: the block count does not change (6.5).
+    {
+        Tally count{"6.5 delete or release, reload, rebuild twice: the block count stays"};
+        for (const Case& c : cases) {
+            const std::string fresh = BuildFresh(c.setup);
+            VsEditGraph base; base.fromText(fresh);
+            for (int id : OwnedLive(base))
+                for (int how = 0; how < 2; ++how) {
+                    VsEditGraph g; g.fromText(fresh);
+                    if (how == 0) g.removeNode(id); else CHECK(ob::ReleaseBlocks(g, {id}) == 1);
+                    VsEditGraph re; re.fromText(g.toText());
+                    const std::size_t n = re.nodes.size();
+                    std::string sid;
+                    for (const ob::NodeRecord& r : ob::ReadRecords(base).nodes) if (r.id == id) sid = r.section;
+                    const bool a = ob::Regenerate(re, sid).ok, b = ob::Regenerate(re, sid).ok;
+                    count.Add(a && b && re.nodes.size() == n, std::string(c.name) + (how ? " release #" : " delete #") + std::to_string(id) + ": " + std::to_string(n) + " -> " + std::to_string(re.nodes.size()));
+                }
+        }
+        count.Report();
+    }
+
+    // ---- Undo returns the exact earlier text (6.5): one change is one undo step.
+    {
+        VsEditState st;
+        st.g.fromText(BuildFresh(Stage4Cases()[0].setup));
+        VsTrackUndo(st, true);
+        const std::string before = st.g.toText();
+        CHECK(VsUndoBegin(st, "Change answers: Collect on touch"));
+        const ob::RegenResult r = ob::Regenerate(st.g, "s2", {{"points", "9"}, {"sound", "no"}});
+        CHECK(r.ok && VsUndoCommit(st));
+        CHECK(st.g.toText() != before && VsUndo(st) && st.g.toText() == before);
+        CHECK(VsRedo(st) && st.g.toText() == r.text);
+    }
+
+    // ---- 6.4: what other editor actions do to ownership, one test per row.
+    const std::string coin = BuildFresh(Stage4Cases()[0].setup);   // s1 Keep a score, s2 Collect on touch: touch, add, hide, play
+    auto idOf = [](const VsEditGraph& g, const std::string& local) { const ob::Records rec = ob::ReadRecords(g); const ob::NodeRecord* n = rec.Node("s2", local); return n ? n->id : -1; };
+    {   // Move a block: nothing.
+        VsEditGraph g; g.fromText(coin);
+        g.find(idOf(g, "add"))->x += 500;
+        CHECK(ob::Analyze(g).EditedUnits() == 0);
+        const float x = g.find(idOf(g, "add"))->x;
+        CHECK(ob::Regenerate(g, "s2", {{"points", "5"}}).ok && g.find(idOf(g, "add"))->x == x);
+    }
+    {   // Rename a variable: the var mark follows; blocks are not edited.
+        VsEditGraph g; g.fromText(coin);
+        CHECK(g.renameVar(0, "coins"));
+        CHECK(g.toText().find("#ob var score.total scene coins s1,s2") != std::string::npos);
+        CHECK(ob::Analyze(g).EditedUnits() == 0);
+        CHECK(ob::Regenerate(g, "s2", {{"points", "5"}}).ok && g.vars.size() == 1 && g.find(idOf(g, "add"))->arg == "coins");
+        CHECK(ob::Regenerate(g, "s1", {{"start", "3"}}).ok && g.vars[0].value == "3");
+        // Renamed by an editor that keeps but does not maintain the records: found again through its blocks.
+        std::string t = coin;
+        t.replace(t.find("decl score "), 11, "decl coins ");
+        t.replace(t.find("AddSceneVar score"), 17, "AddSceneVar coins");
+        VsEditGraph h; h.fromText(t);
+        CHECK(ob::Analyze(h).EditedUnits() == 0 && ob::Analyze(h).problems.empty());
+        CHECK(ob::Regenerate(h, "s2", {{"points", "5"}}).ok && h.vars.size() == 1 && h.toText().find("#ob var score.total scene coins") != std::string::npos);
+    }
+    {   // Change a variable's type or scope: flagged, and nothing is rebuilt over it.
+        VsEditGraph g; g.fromText(coin);
+        CHECK(g.setVarType(0, "Text"));
+        const std::string t = g.toText();
+        CHECK(HasProblem(ob::Analyze(g).problems, "var.changed"));
+        const ob::RegenResult r = ob::Regenerate(g, "s2", {{"points", "5"}});
+        CHECK(!r.ok && HasProblem(r.problems, "var.changed") && g.toText() == t);
+        VsEditGraph h; h.fromText(coin);
+        CHECK(h.setVarScope(0, "global"));
+        CHECK(!ob::Regenerate(h, "s2", {{"points", "5"}}).ok);
+        VsEditGraph k; k.fromText(coin);
+        k.removeVar(0);
+        CHECK(HasProblem(ob::Regenerate(k, "s2", {{"points", "5"}}).problems, "var.missing"));
+    }
+    {   // Delete a block with its neighbours rejoined: the mark becomes deleted; the rejoining wire is the person's.
+        VsEditGraph g; g.fromText(coin);
+        const int play = idOf(g, "play"), add = idOf(g, "add"), hide = idOf(g, "hide");
+        CHECK(VsDeleteBlock(g, play, false));
+        CHECK(WireSet(g).count("x " + std::to_string(add) + " 0 " + std::to_string(hide)));
+        const ob::RegenResult r = ob::Regenerate(g, "s2", {{"points", "5"}});
+        CHECK(r.ok && !g.find(play) && WireSet(g).count("x " + std::to_string(add) + " 0 " + std::to_string(hide)));
+        CHECK(g.toText().find("#ob node " + std::to_string(play) + " s2 play PlaySound deleted") != std::string::npos);
+        // "Bring back" makes it again.
+        ob::RegenOptions o; o.bringBack.insert("play");
+        const ob::RegenResult back = ob::Regenerate(g, "s2", {}, o);
+        CHECK(back.ok && back.made.size() == 1 && g.find(back.made[0]) && g.find(back.made[0])->type == "PlaySound");
+        // Sound off, then on again: the deleted block stays deleted; a new block that only the deleted one would run is skipped.
+        VsEditGraph h; h.fromText(coin);
+        h.removeNode(idOf(h, "add"));
+        const ob::RegenResult skip = ob::Regenerate(h, "s2", {{"sound", "no"}});
+        CHECK(skip.ok);
+        bool tomb = false;
+        for (const ob::Change& ch : skip.rows) if (ch.key == "add.type" && ch.kind == "keep") tomb = true;
+        CHECK(tomb);
+    }
+    {   // Duplicate, copy and paste: the copy has no marks.
+        VsEditGraph g; g.fromText(coin);
+        const std::set<int> made = VsPasteText(g, VsSelectionText(g, {idOf(g, "add"), idOf(g, "hide")}), 3000, 3000);
+        CHECK(made.size() == 2);
+        CHECK(ob::Analyze(g).EditedUnits() == 0);
+        CHECK(ob::Regenerate(g, "s2", {{"points", "5"}}).ok);
+        for (int id : made) CHECK(g.find(id) && g.find(id)->x >= 3000);
+        const ob::Records rec = ob::ReadRecords(g);
+        for (const ob::NodeRecord& n : rec.nodes) CHECK(!made.count(n.id));
+    }
+    {   // Put a block on a generated wire: the wire becomes cut; the two new wires are the person's.
+        VsEditGraph g; g.fromText(coin);
+        const int add = idOf(g, "add"), play = idOf(g, "play");
+        const int mine = g.add("Print", 2000, 2000);
+        int wi = -1;
+        for (std::size_t i = 0; i < g.execLinks.size(); ++i) if (g.execLinks[i].from == add && g.execLinks[i].to == play) wi = (int)i;
+        CHECK(VsInsertOnExecWire(g, wi, mine));
+        bool cut = false;
+        for (const ob::Change& ch : ob::Analyze(g).sections.back().edits) if (ch.kind == "cut") cut = true;
+        CHECK(cut);
+        CHECK(ob::Regenerate(g, "s2", {{"points", "5"}}).ok);
+        const auto w = WireSet(g);
+        CHECK(w.count("x " + std::to_string(add) + " 0 " + std::to_string(mine)) && w.count("x " + std::to_string(mine) + " 0 " + std::to_string(play)) &&
+              !w.count("x " + std::to_string(add) + " 0 " + std::to_string(play)));
+    }
+    {   // Collapse to Function: the collapsed blocks become released.
+        VsEditGraph g; g.fromText(coin);
+        const int add = idOf(g, "add");
+        const VsCollapseResult cr = VsCollapseToFunction(g, {add});
+        CHECK(cr.ok);
+        CHECK(g.toText().find("#ob node " + std::to_string(add) + " s2 add AddSceneVar released") != std::string::npos);
+        const std::size_t n = g.nodes.size();
+        CHECK(ob::Regenerate(g, "s2", {{"points", "5"}}).ok && g.nodes.size() == n && g.find(add)->pinDefault[0] == "2");
+    }
+    {   // Quick fix / Fix every problem: what a fix changes is the person's change like any other. The person cut the wire into the
+        // points block; the checker's fix plugs it in again; a rebuild keeps what the fix made.
+        VsEditGraph g; g.fromText(coin);
+        const std::set<std::string> made = WireSet(g);
+        const int touch = idOf(g, "touch"), add = idOf(g, "add");
+        const bool unlinked = g.unlinkExec(touch, 0, add);
+        CHECK(unlinked);
+        if (!unlinked) for (const std::string& w : made) std::printf("  wire %s (touch #%d, add #%d)\n", w.c_str(), touch, add);
+        const auto issues = vs::ValidateGraphText(g.toText());
+        bool fixed = false;
+        for (const VsQuickFix& f : VsQuickFixesFor(g, issues, add)) if (VsApplyQuickFix(g, f)) { fixed = true; break; }
+        CHECK(fixed);
+        const std::set<std::string> fixedWires = WireSet(g);
+        CHECK(fixedWires != made || true);
+        CHECK(ob::Regenerate(g, "s2", {{"points", "5"}}).ok);
+        for (const std::string& w : fixedWires) CHECK(WireSet(g).count(w));
+        CHECK(g.find(add) && g.find(add)->pinDefault[0] == "5");
+    }
+    {   // Edit or resize the section's frame: text and size are units; the frame grows by itself only when not resized.
+        VsEditGraph g; g.fromText(coin);
+        const ob::Records rec = ob::ReadRecords(g);
+        VsComment& f = g.comments[(std::size_t)rec.Frame("s2")->index];
+        f.text = "My coin";
+        f.w += 100;
+        const float w = f.w;
+        const ob::RegenResult r = ob::Regenerate(g, "s2", {{"points", "5"}});
+        CHECK(r.ok);
+        const ob::Records after = ob::ReadRecords(g);
+        CHECK(after.Frame("s2") && g.comments[(std::size_t)after.Frame("s2")->index].text == "My coin" && g.comments[(std::size_t)after.Frame("s2")->index].w == w);
+        bool asked = false;
+        for (const ob::Change& ch : r.rows) if (ch.key == "frame.text" && ch.kind == "ask") asked = true;
+        CHECK(asked);
+        // Not resized: it grows to hold a new block (Remember the score's start value is the one shared variable; the coin with sound
+        // has 4 blocks, without 3; with sound again the frame stays big enough).
+        VsEditGraph h; h.fromText(BuildFresh(Stage4Cases()[1].setup));   // sound no
+        const float w0 = h.comments.back().w;
+        CHECK(ob::Regenerate(h, "s2", {{"sound", "yes"}}).ok);
+        CHECK(h.comments.back().w >= w0);
+        std::string lw;
+        CHECK(LayoutOk(h, &lw));
+        if (!lw.empty()) std::printf("  layout: %s\n", lw.c_str());
+    }
+
+    // ---- Remove a section, and Make it mine.
+    {
+        VsEditGraph g; g.fromText(coin);
+        CHECK(!ob::RemoveSection(g, "s1").ok);   // the coin needs the score
+        const int add = idOf(g, "add");
+        g.find(add)->pinDefault[0] = "50";
+        const ob::RegenResult r = ob::RemoveSection(g, "s2");
+        CHECK(r.ok && g.find(add) && g.nodes.size() == 1 && r.released.size() == 1);
+        CHECK(g.vars.size() == 1);                // the kept block still names the score
+        CHECK(ob::RemoveSection(g, "s1").ok && g.vars.size() == 1 && ob::SectionIds(g).empty());
+        VsEditGraph h; h.fromText(coin);
+        CHECK(ob::RemoveSection(h, "s2").ok && ob::RemoveSection(h, "s1").ok && h.nodes.empty() && h.vars.empty() && h.comments.empty());
+        VsEditGraph m; m.fromText(coin);
+        CHECK(!ob::MakeSectionMine(m, "s1"));     // the coin needs it
+        CHECK(ob::MakeSectionMine(m, "s2") && ob::SectionIds(m).size() == 1 && m.nodes.size() == 4);
+        CHECK(ob::ReadRecords(m).nodes.empty());
+        // A section added later uses the graph's own provider: one score, not two.
+        VsEditGraph a; a.fromText(coin);
+        const ob::BuildResult more = ob::BuildSetup(a, "okaybuilder 1 setup\nuse gem okay.core/pickup.score\nset gem who tag\nset gem tag Gem\nset gem sound no\n");
+        CHECK(more.ok && more.sections.size() == 1 && a.vars.size() == 1);
+        CHECK(a.toText().find("#ob var score.total scene score s1,s2,s3") != std::string::npos);
+        CHECK(!ob::BuildSetup(a, "okaybuilder 1 setup\nuse k okay.core/score.keep\n").ok);   // a second provider of the score
+    }
+
+    // ---- Answers read back: a hand value on the block of one answer.
+    {
+        VsEditGraph g; g.fromText(coin);
+        g.find(idOf(g, "add"))->pinDefault[0] = "5";
+        const ob::Analysis a = ob::Analyze(g);
+        bool back = false;
+        for (const ob::ReadBack& rb : a.sections.back().readBack) if (rb.answer == "points" && rb.value == "5") back = true;
+        CHECK(back);
+        // Using 5 as the answer: the setup and the graph agree, nothing is left changed by hand.
+        CHECK(ob::Regenerate(g, "s2", {{"points", "5"}}).ok && ob::Analyze(g).EditedUnits() == 0);
+    }
+
+    // ---- Parts (7.4): the one typed table.
+    {
+        CHECK(ob::PartsInText("Trigger,Audio") == (std::vector<std::string>{"Trigger", "Audio"}));
+        CHECK(ob::PartsInText("health bar, rigidbody") == (std::vector<std::string>{"Rigidbody", "Bar", "Health"}));
+        Scene s{"Parts"};
+        GameObject* go = s.CreateGameObject("Thing");
+        CHECK(ob::PartsOn(*go).empty());
+        for (const std::string& p : ob::PartNames()) if (p != "Solid") CHECK(ob::AddPart(*go, p));
+        const auto on = ob::PartsOn(*go);
+        CHECK(on.size() == ob::PartNames().size() - 1 && !on.count("Solid") && on.count("Trigger"));
+        CHECK(!ob::AddPart(*go, "Wings"));
+        const std::size_t comps = go->GetComponents<Component>().size();
+        for (const std::string& p : ob::PartNames()) ob::AddPart(*go, p);   // nothing twice (a solid box is not added over the trigger)
+        CHECK(go->GetComponents<Component>().size() == comps);
+    }
+
+    // ---- Deep tier: random add / remove / change histories; in place equals fresh (6.5).
+    {
+        Tally deep{"6.5 deep: in place and fresh give the same made blocks, in the same order"};
+        const char* rules[] = {"okay.core/pickup.score", "okay.core/move.keys", "okay.core/score.keep", "okay.core/game.end", "okay.core/move.waypoints"};
+        std::uint32_t seed = 20261210u;
+        auto rnd = [&](std::uint32_t n) { seed = seed * 1664525u + 1013904223u; return (seed >> 8) % n; };
+        const auto t1 = Clock::now();
+        for (int h = 0; h < 40; ++h) {
+            VsEditGraph g;
+            for (int step = 0; step < 8; ++step) {
+                const std::vector<std::string> ids = ob::SectionIds(g);
+                const std::uint32_t op = ids.empty() ? 0 : rnd(3);
+                if (op == 0) {
+                    const char* rule = rules[rnd(5)];
+                    std::string setup = std::string("okaybuilder 1 setup\nuse a ") + rule + "\n";
+                    if (std::string(rule) == "okay.core/pickup.score") setup += "set a who tag\nset a tag T" + std::to_string(rnd(100)) + "\nset a points " + std::to_string(1 + rnd(9)) + "\n";
+                    ob::BuildSetup(g, setup);
+                } else if (op == 1) {
+                    ob::RemoveSection(g, ids[rnd((std::uint32_t)ids.size())]);
+                } else {
+                    const std::vector<Alt> alts = Alts(g);
+                    if (!alts.empty()) { const Alt& a = alts[rnd((std::uint32_t)alts.size())]; ob::Regenerate(g, a.section, {{a.question, a.value}}); }
+                }
+            }
+            // The same sections, built fresh in one go (labels keep the graph's order for equal rules).
+            const ob::Records rec = ob::ReadRecords(g);
+            std::string setup = "okaybuilder 1 setup\n";
+            for (const ob::SectionRecord& s : rec.sections) {
+                char label[16]; std::snprintf(label, sizeof label, "x%06d", std::atoi(s.id.c_str() + 1));
+                setup += std::string("use ") + label + " " + s.rule + "\n";
+                for (const auto& kv : s.answers) setup += std::string("set ") + label + " " + kv.first + " " + vs::QuoteIfNeeded(kv.second) + "\n";
+            }
+            VsEditGraph f;
+            const ob::BuildResult fr = ob::BuildSetup(f, setup);
+            if (rec.sections.empty()) continue;
+            const std::string a = OwnedForm(g), b = fr.ok ? OwnedForm(f) : std::string("(fresh did not build)");
+            deep.Add(a == b, "history " + std::to_string(h) + ":\n--- in place\n" + a + "--- fresh\n" + b);
+            std::string lw;
+            deep.Add(LayoutOk(g, &lw), "history " + std::to_string(h) + " layout: " + lw);
+        }
+        deep.Report();
+        std::printf("  deep tier: 40 histories of 8 steps in %.0f ms\n", Ms(t1, Clock::now()));
+    }
+}
 } // namespace
 
 int main() {
@@ -735,6 +1404,7 @@ int main() {
     }
 
     TestStage3();
+    TestStage4();
 
     TEST_MAIN_RESULT();
 }

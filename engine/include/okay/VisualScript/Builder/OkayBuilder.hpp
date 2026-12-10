@@ -14,6 +14,7 @@
 #include <map>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace okay::vs { struct VsEditGraph; }
@@ -148,7 +149,144 @@ struct BuildResult {
 /// gate (4.1) runs before anything is kept: parse, no new problem on a block OkayBuilder made, no banned block, save / load /
 /// save the same, the same build twice the same, entries in plan order. On any problem `g` is left exactly as it was.
 BuildResult Build(VsEditGraph& g, const Plan& plan, const std::set<std::string>& objectParts = {});
-/// Resolve and build in one step (what `vs.build` does).
+/// Resolve and build in one step (what `vs.build` does). A graph that already has sections takes part: a capability one of them
+/// provides is not added again, its shared variables and functions keep their names, and its claims count.
 BuildResult BuildSetup(VsEditGraph& g, const std::string& setupText, const std::set<std::string>& objectParts = {});
 
+// ---- Records (6.1), read back. Every record is a comment line `#ob ...` that every reader skips.
+struct NodeRecord {
+    int id = -1;
+    std::string section, local, type;
+    std::string state;                  ///< live (managed), deleted (a tombstone: the person deleted it), released (theirs now)
+    std::string baseArg;                ///< the text field as generated; a shared or private variable as {slot:...} / {var:...}
+    std::map<int, std::string> basePins;   ///< typed values as generated, by input number
+};
+struct WireRecord {
+    std::string section;
+    char kind = 'x';                    ///< 'x' a flow wire from exit `pin` of `a` to `c`; 'w' a value wire into input `pin` of `a` from output `outPin` of `c`
+    std::string a, c;                   ///< local names
+    int pin = 0, outPin = 0;
+    std::string state;                  ///< live, cut (the person removed it)
+    std::string Key() const;            ///< "x touch 0 add", "w add 0 get 0"
+};
+struct VarRecord {
+    std::string key, scope, name;       ///< key: the capability (shared) or the rule's local name (private); name: its name now
+    std::vector<std::string> users;     ///< the sections using it
+    std::string def, flag;              ///< def: the start value as generated; flag: "", adopted, private
+};
+struct FrameRecord {
+    std::string section;
+    int index = -1;                     ///< its place in the graph's frame list now (after reconciling)
+    long long x = 0, y = 0, w = 0, h = 0;
+    std::string text, hash;
+};
+struct SectionRecord {
+    std::string id, rule;
+    int version = 0;
+    std::map<std::string, std::string> answers;
+    std::vector<std::string> parts;
+};
+struct Records {
+    std::vector<SectionRecord> sections;
+    std::vector<NodeRecord> nodes;
+    std::vector<WireRecord> wires;
+    std::vector<VarRecord> vars;
+    std::vector<FrameRecord> frames;
+    std::vector<std::string> dropped;   ///< marks that did not reconcile, in plain words (they now count as the person's)
+    const SectionRecord* Section(const std::string& id) const;
+    const NodeRecord* Node(const std::string& section, const std::string& local) const;
+    const FrameRecord* Frame(const std::string& section) const;
+};
+/// Read the records and reconcile them with the graph ("trust on load", 6.1): a node mark whose block is gone becomes `deleted`; a
+/// mark whose block has another type (after the alias table) is dropped; a type an old name loaded under is re-based to its
+/// current name; a flow or value wire whose two blocks are there but the wire is not is `cut`; a frame is found by its place and
+/// hash, else by the one frame with that hash, else by its place when only its text or only its size changed, else dropped.
+Records ReadRecords(const VsEditGraph& g);
+/// Write the records back in their one order (sections in the graph's plan order, each: section, private variables, blocks,
+/// wires, frame; then the shared variables). Every other comment line is kept.
+void WriteRecords(VsEditGraph& g, const Records& r);
+
+// ---- Regeneration (6.3 - 6.5): rebuild one section with new answers or a newer rule version, keeping the person's changes
+/// One row of the preview, in plain words. `key` names the unit (stable; `choices` answers it).
+struct Change {
+    std::string kind;     ///< take (the rule's new value), keep (yours kept), same (both made the same change), ask (both changed:
+                          ///< Keep mine / Use new), add, remove, release, skip, nosource, wire.lost, move, var, frame, problem,
+                          ///< and in Analyze: edited, deleted, cut, released, hand
+    std::string key;      ///< "<local>.type", "<local>.field", "<local>.pin.<Label>", "wire.<x a 0 c>", "var.<key>", "frame.text",
+                          ///< "frame.size", "source:<local>"
+    std::string section, local;
+    int block = -1;
+    std::string base, mine, now;
+    std::string words;
+};
+struct RegenOptions {
+    /// A both-changed unit: "mine" (the default) or "new". A new block whose source is gone ("source:<local>"): "skip" (the
+    /// default) or "restore" (the deleted blocks that ran it come back).
+    std::map<std::string, std::string> choices;
+    /// "Bring back": deleted blocks (by local name) that are made again.
+    std::set<std::string> bringBack;
+};
+struct RegenResult {
+    bool ok = false;
+    std::vector<Problem> problems;      ///< why nothing was changed
+    std::vector<Change> rows;           ///< what changes (and what is kept), in order
+    std::vector<int> made, removed, released;
+    int editedUnits = 0;                ///< units the person changed that were kept
+    std::vector<std::string> parts;     ///< the parts the section needs after
+    std::string text;                   ///< the graph's text after
+};
+/// Rebuild section `section` (s1, s2 ...) with `answers` changed (questions not named keep their answers; an empty map is
+/// "Rebuild"), by the merge rules of 6.3: per unit, mine against the stored base against a fresh generation. One call is one
+/// change: the person's graph is changed only when `apply` is set and the gate (4.1) passes; `ok` says whether it would be.
+RegenResult Regenerate(VsEditGraph& g, const std::string& section, const std::map<std::string, std::string>& answers = {},
+                       const RegenOptions& options = {}, bool apply = true, const std::set<std::string>& objectParts = {});
+/// "Remove": the section's untouched blocks, its wires and frame go; blocks the person edited or wired by hand stay as theirs; a
+/// shared variable goes only when no other section and no block of the person's uses it, and never when adopted.
+RegenResult RemoveSection(VsEditGraph& g, const std::string& section, bool apply = true);
+/// "Make it mine": the section's records go; its blocks, wires, frame and variables stay as the person's.
+bool MakeSectionMine(VsEditGraph& g, const std::string& section);
+/// "Make this block mine": released blocks stay where they are, and OkayBuilder never makes them again. How many were released.
+int ReleaseBlocks(VsEditGraph& g, const std::set<int>& ids);
+
+/// What a graph's records say now: per section, the person's changes and what can still be changed. `problems`: a shared
+/// variable whose type or scope was changed by hand, a missing variable.
+struct ReadBack { std::string answer, value, local; int block = -1; };   ///< a hand value on a pin that is one answer's direct image
+struct SectionState {
+    std::string id, rule, title;
+    int version = 0, ruleVersion = 0;
+    std::map<std::string, std::string> answers;
+    std::vector<std::string> parts;
+    int live = 0, deleted = 0, released = 0;
+    bool frame = false;
+    std::vector<Change> edits;          ///< the person's changes: edited units, deleted blocks, cut wires, released blocks, frame
+    std::vector<ReadBack> readBack;
+};
+struct Analysis {
+    std::vector<SectionState> sections;
+    std::vector<Problem> problems;
+    std::vector<std::string> dropped;
+    int EditedUnits() const;
+};
+Analysis Analyze(const VsEditGraph& g);
+/// The section ids of a graph, in plan order.
+std::vector<std::string> SectionIds(const VsEditGraph& g);
+/// The width and height OkayBuilder's layout gives a block (the estimate every generated layout and regeneration uses).
+std::pair<float, float> EstimatedBlockSize(const VsEditGraph& g, int id);
+
+// ---- Parts (7.4): one typed table (replaces the word matching the recipes and templates used)
+/// The parts OkayBuilder knows, in the order they are added (Rigidbody, Trigger, Text, Solid, Bar, Health, Audio, Particles).
+const std::vector<std::string>& PartNames();
+/// The parts a text names, by word, case not minding ("Trigger,Audio", "Health bar" -> Bar, Health), in table order. Unknown
+/// words are skipped.
+std::vector<std::string> PartsInText(const std::string& text);
+
+} // namespace okay::vs::builder
+
+namespace okay { class GameObject; }
+namespace okay::vs::builder {
+/// The parts `go` has, in OkayBuilder's words (what `object has <Part>` reads).
+std::set<std::string> PartsOn(const okay::GameObject& go);
+/// Give `go` one part as the editor's recipes always did (a trigger box, a solid box, a physics body, a text, a health bar bound
+/// to `health`, health that keeps the body, a short sound, particles). False for an unknown part; nothing is added twice.
+bool AddPart(okay::GameObject& go, const std::string& part);
 } // namespace okay::vs::builder

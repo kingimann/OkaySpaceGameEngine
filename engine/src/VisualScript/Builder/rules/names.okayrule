@@ -4,3 +4,5 @@ okaybuilder 1 names
 name score.total "Score" "The score for the whole scene: one number every section adds to."
 name tag.player "Player tag" "The tag the player's object has."
 name moves.self "Moves this object" "A section that changes where this object is."
+name game.end "End the game" "One graph function, EndGame(result), that every section calls to finish the game."
+name game.result "Game result" "How the game ended (won, lost ...): remembered for the whole scene."

@@ -6,8 +6,9 @@ The audit of what exists is in [okaybuilder_audit.md](okaybuilder_audit.md). Fea
 
 **State.** This is a design. Stage 0 (measure) and Stage 1 (names and marks) were built and run on Linux on 2026-12-09; sections
 11.1 and 11.2 say exactly what, with the numbers. Stage 2 (11.3) and Stage 3 (11.4) were built and run on Linux the same day: the
-first three rules generate scripts through `vs.build` and the tests; there is no page yet (Stage 6), and rebuilding a section that keeps
-hand edits is Stage 4. Other claims about existing code come from reading it; line
+first three rules generate scripts through `vs.build` and the tests. Stage 4 (11.5), the architecture gate, was built and run on Linux
+on 2026-12-10: a section is rebuilt with new answers and the person's changes survive, with every property of 6.5 and every row of 6.4
+under test; there is no page yet (Stage 6). Other claims about existing code come from reading it; line
 numbers are from branch `claude/okaybuilder` before that work. The design was reviewed three times for flaws; section 14 lists
 each flaw and where it is answered.
 
@@ -1055,9 +1056,152 @@ folder, which has the editor programs off). Not run: anything on Windows.
 replacing `VsAddTemplateComponents`'s word matching, and adding parts (Stage 4, with the paired undo); reading the records back
 (Stage 4); `vs.build_preview`, `vs.build_rules`, `vs.build_test` (only `vs.build` was in this stage); the Windows run of the goldens.
 
+### 11.5 Stage 4 as built (2026-12-10): regeneration, the architecture gate
+
+Built on Linux, Release, and run there. Not run on Windows; the editor, launcher and player programs were not built or opened.
+Changed engine and editor files were syntax-checked with g++ and MinGW. The items were done in the stage's order.
+
+**Files.** `engine/src/VisualScript/Builder/Records.cpp` (records read back and written), `Regenerate.cpp` (analyze, regenerate,
+remove, make it mine, release), `Parts.cpp` (the typed part table), `BuildDetail.hpp` (the writer's parts shared by the three, not part
+of the interface); `Build.cpp` now makes each section as a draft; the entry `OkayBuilder.hpp` has the new calls; rules
+`okay.core/game.end` and `okay.core/move.waypoints`; the test rule `tests/builder/end.on.key.okayrule`; `vs.build_section`.
+
+1. **Analyze.** `ReadRecords` reads every `#ob` record back and reconciles it with the graph (6.1, "trust on load"): a node mark
+   whose block is gone becomes `deleted` (ids are never given twice, so a missing id is the person's delete, whatever editor did it);
+   a mark whose block has another type after the alias table is dropped; a type an old name loaded under is re-based to its current
+   name; a generated wire whose two blocks are there but the wire is not becomes `cut`; a frame is found by its place and hash, else
+   by the one frame with that hash, else by its place when only its text or only its size changed, else by the one frame with that
+   text, else dropped. `WriteRecords` writes them in one order: sections in the graph's plan order, each with its section line,
+   private variables, blocks, wires and frame, then the shared variables; every other comment line is kept. `Analyze` lists per
+   section the person's changes (edited units, deleted, released, cut, wires of theirs on a made block, frame text or size, start
+   values), the problems with its variables, and the answers that sit on a block ("changed on the block: 5", by filling each answer
+   with a marker and seeing which pin it lands on).
+2. **Per-unit merge** (6.3). `Regenerate(graph, section, changed answers)` resolves the graph's own setup (every section, with the
+   target's answers changed), makes a fresh draft of the section in a scratch graph with the names the graph uses now (shared
+   variables by capability, private variables and functions by their records), and compares MINE / BASE / NEW per unit: a block's
+   type, its text field, each typed value, each generated wire, each start value, the frame's text and size. Mine = base takes new;
+   new = base keeps mine; both the same is kept; both different asks, and no answer keeps mine ("Use new" through `choices`). Ids are
+   kept when section, local and type match. After it, the stored base is the new generation, so a kept hand value is still a hand
+   value next time.
+3. **Tombstones.** A deleted local is never made again, whatever the answers or rule version, until "Bring back" (`bringBack`); a
+   local the rule newly makes has no record, so it is made. A new block that only a deleted or cut block would run is skipped with a
+   row ("would have nothing to run it"), and `source:<local>` = `restore` brings back what ran it.
+4. **Wire scan.** Before a block is removed (the rule no longer makes it) or replaced (the rule now makes another type there), every
+   wire on all four sides is looked at: one that is not the section's own generated wire is the person's, and the block is kept and
+   released ("not made by the rule any more, but you changed it; it stays, as yours"). A type change on a touched block is a
+   both-changed unit: Keep mine keeps the old block, released; Use new replaces it and lists each wire of the person's that goes. A
+   value input the person already feeds is not taken over silently (ask; Keep mine leaves the rule's wire unmade and records it cut).
+   Generated wires merge as sets by local names; a released block of another type keeps the rule's wires by pin label or they are
+   listed as "will not be connected".
+5. **Variables by slot.** A shared variable is found by its capability through its `var` record. `renameVar` now updates that record
+   in the same call, so a rename is not an edit of every block; a rename by an editor that keeps but does not maintain the records is
+   found again through the blocks that name it. A type or scope changed by hand, or a variable deleted, is a problem
+   (`var.changed`, `var.missing`) and nothing is rebuilt over it. Start values are three-way units; an adopted variable's start value
+   is never written. A build into a graph that already has sections resolves them too: a provider in the graph is used, not added
+   again (one score for a coin added later), its users' list grows, and a second provider of the same capability is refused.
+6. **Frames.** Text and size are units. The frame only grows by itself, to hold new blocks, and only when its size is still the
+   generated one; a resized frame keeps its size and the record keeps the generated size as the base.
+7. **Parts with a paired undo** (7.4). One typed part table (`Parts.cpp`: per part, how it shows on an object and how it is added,
+   in the recipes' old order) replaces the word matching in `VsAddTemplateComponents`, which now reads it; the rule loader and the
+   resolver read its names. `vs.build` and `vs.build_section` with an object add the parts it lacks inside the same automation
+   command, which is one editor undo step with the graph file: Undo takes both back and the object is exactly as it was. Nothing
+   removes a part except that Undo or the person.
+8. **Layout after regeneration** (7.1). New blocks go where a fresh layout puts them relative to the section's frame (or a kept block
+   of it), moved right in steps, then below the section, while they overlap a block or another frame; existing blocks never move. If
+   the frame grows down, everything below its old bottom moves down by the same amount, as a whole ("N blocks and frames below will
+   move down"). On every write the made blocks of all sections are put in plan order on the places they hold in the block list (the
+   person's blocks keep theirs), and a section's flow wires on one exit come before the person's.
+9. **Rules 4 and 7.** `okay.core/game.end` provides `game.end`, a graph function `EndGame(result: Text)` that remembers the result in
+   the shared scene variable `game_result` and then pauses (`PauseGame`) or starts the scene again (`RestartScene`); `test/end.on.key`
+   calls it from a key with `CallFunction {slot:game.end}`, so the gate runs with a shared function and a second section calling it.
+   `okay.core/move.waypoints` makes one Follow Path block per point through REPEAT, chained by their Done exits from one Every Frame.
+   **Changed from the design (10.4):** "stop time or load a scene" became "pause or start the scene again": `SetTimeScale` and
+   `LoadScene` are in the family of names decision 2 renames before a rule file holds them, and `PauseGame` and `RestartScene` are our
+   own words already.
+10. **Other editor actions (6.4).** Collapse to Function releases the made blocks it moves (`ReleaseBlocks`); the other rows need no
+    code of their own, because the records reconcile against the graph: a move is not a unit; a delete (with or without its
+    neighbours rejoined) leaves a missing id, a tombstone; a copy gets new ids with no record; a block put on a generated wire leaves
+    that wire missing, so it is cut, and the two new wires have no record; a quick fix changes a unit like any hand edit; an old name
+    re-bases on load.
+11. **`vs.build_section`** (editor automation): `list` (sections, answers, the person's changes, answers on blocks, dropped marks),
+    `preview` (the rows; nothing changes), `change` (new answers), `rebuild`, `remove`, `mine`, `release`; `choices` and `bring_back`
+    as in 2 and 3; with an object, the parts the section now needs are added in the same undo step. One undo step.
+
+**Changed from the design, or made more exact while building** (each found by a failing test first):
+
+- **The gate knows a made block's problem by its section and local name**, not its id (4.1 item 2): a block rebuilt as another type
+  has a new id, and the problem its predecessor had (an event whose wire the person cut does nothing, before and after) is not new.
+- **"A new block whose source is gone" is decided on the merged graph**: a new block that no event, function or running chain reaches
+  after the merge is not made (one step back, as 6.3 sketched, missed a source that is itself cut off by a deletion).
+- **A wire the rule no longer makes stays when one of its blocks is the person's now** (released), as theirs; removing it left what
+  they kept cut off.
+- **A frame is also found at its place in the list when it still sits where it was made**, so changing both its text and its size is
+  two kept units, not a dropped frame. A frame changed in text, size and position at once counts as the person's.
+- **The frame grows only to hold new blocks**, not because the person moved blocks out of it.
+- **All made blocks (not only events) are kept in plan order** in the block list on every write; that is what makes "in place equals
+  fresh" hold for the block order.
+- **Make it mine is refused for a section other sections need** (it provides their shared variable or function); its private
+  variables simply lose their records (a later section's private variables are named so they never clash, so nothing can adopt them).
+- Rule 4's ending is pause or restart (item 9 above).
+
+**Tests** (`tests/test_vs_builder.cpp`, `TestStage4`; 250 checks of the 582, the rest Stages 0 to 3). Ten setups cover every built-in rule
+and the FN + REPEAT test rule. Each property of 6.5 is a counted property over generated cases:
+
+| Property (6.5) | Cases | Held |
+|---|---|---|
+| Rebuilding with the same answers changes nothing: every section of every setup; after save and reload; and from a file of the old block names (the alias upgrade path), which rebuilds to the fresh text exactly | 42 | 42 |
+| A seeded hand edit, then one changed answer, is still there: every edit (change a value on each made block, delete each made block, with and without its neighbours rejoined, cut each generated wire, drop a loose block of the person's below the sections, wire a block of theirs to every made output and every made flow input, move every made block, rename the shared variable) times every other answer of every shown question; every result passed the gate | 1,430 | 1,430 |
+| No block of the person's loses a wire without a preview row (the same cases) | 1,385 | 1,385 |
+| The same, with "Use new" on every both-changed unit | 45 | 45 |
+| Delete or release one made block, save, reload, rebuild twice: the block count does not change (every made block of every setup) | 194 | 194 |
+| Layout after a rebuild (7.1): no two blocks overlap by the estimate, every made block is inside its frame, no frame overlaps another frame or a block of the person's | 1,340 | 1,340 |
+| Deep tier: 40 random histories of 8 steps (add a section, remove one, change one answer) on the five built-in rules; for the 35 that end with sections, the made blocks, their values and their wires in place equal a fresh build of the same sections, in the same block order, and the layout holds | 70 | 70 |
+| Undo returns the exact earlier text (one change between `VsUndoBegin` / `VsUndoCommit`; Redo gives the result again) | 1 | 1 |
+
+Each row of 6.4 has its own test on the coin: a move is not an edit; a rename keeps the record (also a rename the records did not
+follow); a type, scope or deleted variable refuses the rebuild and changes nothing; a delete with its neighbours rejoined is a tombstone
+and the rejoining wire stays, Bring back makes it again, and a deleted block stays deleted when the answers change; a copy has no records; a block
+put on a generated wire leaves it cut and keeps the person's two wires; Collapse to Function releases what it moved and a rebuild makes
+nothing twice; the checker's quick fix (plugging in an unreached block) is the person's change and survives; the frame's text and size
+are kept, its text as a both-changed unit. Also: Remove (refused while others need the section; edited blocks and a variable still in use
+stay), Make it mine, a later section using the graph's own score, answers read back, the part table, rules 4 and 7 in a scene (the key
+ends the game with "won"; the object reaches the last point), two providers of `game.end` and Go between points with Move with keys
+refused. Two new goldens: `game_end`, `waypoints`; the seven of Stage 3 are unchanged. The seeded cases take about 2.6 s, the deep tier
+about 0.2 s (shared build machine, Release).
+
+`automation`: `vs.build` with an object adds Audio and Trigger, Undo gives the object back exactly as it was (its saved form compared)
+and the file, Redo both; `vs.build_section` lists the hand edit, a preview asks about it and changes nothing, a change keeps it (7) and
+drops the sound, Undo puts the file back; an unknown section is refused. `okayui_visual_script_app` opens a hand-edited generated graph
+and the same graph rebuilt with new answers; Frame All shows every block of both.
+
+**Results.** The first run of the new tests: 9 failures (a call of a function another section provides was refused a value, because the
+scratch graph did not know the function; a released block lost the generated wire to the block after it; the gate counted a rebuilt
+event's old problem as new; a new block that only a deleted event would run was made; a frame changed in text and size was dropped; the
+part words came back in text order), then 8 and 5 (a call to a function the person deleted; the frame grew around moved blocks and pushed
+the next section down; a call's block was sized without its pins, so it stuck out of its frame by the estimate; two mistakes of mine in
+the test: a dangling pointer and the order a message was built in), then 0. `dup_lint` found four copies (a string splitter, two pieces
+of `vs.build`, the app test's open-and-show), all replaced by one shared helper each. Built and run, all after merging main (Stage 3
+squashed as #1711): `vs_builder` 582 checks, `vs_quick_blocks` 1,632, `automation` 1,200, `engine_registry` 38 (after
+`scripts/okay_registry.json` got `vs.build_section`; it failed first, as expected), `vs_categories` 46,441, `vs_palette_categories` 26,874,
+`okayui_visual_script_app` 588, `okayui_visual_script_work` 67, and 63 more: every other `vs_*` program, `content_validators`,
+`build_pipeline`, `physics_queries_ext`, `action_graph`, `visualscript`, `examples_work`, `templates_work`, `okay_api`,
+`scripting_examples`, `save_nocode`, `scripting_density`, `inventory_script`, `module_vs_weapons`: all 0 failures.
+
+**Is the gate reliable?** On Linux, for everything tested: yes. Every property of 6.5 held in every generated case and every row of 6.4
+has a passing test, so work on rules can go on (Stage 5). What it rests on, and its limits: ids are never given twice (a missing id is the
+person's delete); a record that does not reconcile is dropped and the thing becomes the person's, never the reverse; a regeneration that
+would leave a new problem on a made block is refused as a whole and says why, so the worst outcome of an unforeseen case is "nothing
+changed", not a damaged graph. Not proven: combinations of two hand edits at once (each was seeded alone), rule versions (all five rules are
+version 1; a newer version goes through the same code as changed answers), packs, and anything on Windows. The deep tier ran 40 histories,
+not the nightly thousands of Stage 5.
+
+**Not done in Stage 4.** The page (Stage 6), so no "asks first" before Collapse to Function releases owned blocks, and the Visual Script
+app's own Apply with the paired scene step (only the automation commands pair them now); a setup saved from a graph with kept hand edits
+does not list them yet; `vs.build_rules`, `vs.build_test`; the Windows run of the goldens; the score gap of 11.2 (still two scores).
+
 ## 12. Accepted limits
 
-1. Only Stages 0 to 2 were built and run, on Linux (11.1, 11.2, 11.3). Still unverified: open claims on #422, most pin labels beyond the
+1. Only Stages 0 to 4 were built and run, on Linux (11.1 to 11.5). Still unverified: open claims on #422, most pin labels beyond the
    worked example, anything on Windows. Action List score and scene score are two scores (11.2), not joined.
 2. A lot of groundwork lands before the owner can try anything. Stages 1 and 2 touch a 3,910-line header used by about 30 files
    and 60 tests. The page arrives at Stage 6.

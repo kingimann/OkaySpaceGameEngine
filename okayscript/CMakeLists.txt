@@ -14,6 +14,7 @@ add_library(okayscript_lang STATIC
     src/Parser.cpp
     src/Instantiate.cpp
     src/Stdlib.cpp
+    src/StdlibModules.cpp   # `import okay.math` and the other library modules in scripts (U-16)
     src/Complete.cpp
     src/Migrate.cpp      # `okayscript migrate` and the editor's script upgrade (rules: src/MigrateRules.inc)
 )

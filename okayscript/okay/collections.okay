@@ -1761,3 +1761,104 @@ extend Map<K, V> {
         used = 0
     }
 }
+
+// ---- design note 175: set algebra on Set<T>, and binary search by an order function.
+extend Set<T> {
+    // ---- set algebra (design note 175): each gives a new Set with copies of the values, and leaves both sets as they
+    // were. Union: the values of either; Intersection: of both; Difference: of this one and not `other`;
+    // SymmetricDifference: of exactly one of them.
+    public function Union(this, Set<T> other) -> Set<T> {
+        Set<T> out = Copy()
+        for (unsigned long s = 0; s < other.map.Slots(); s++) {
+            if (other.map.Filled(s) && !out.map.Has(other.map.KeyAt(s))) {
+                out.map.Set(other.map.KeyAt(s).Copy(), true)
+            }
+        }
+        return out
+    }
+    public function Intersection(this, Set<T> other) -> Set<T> {
+        Set<T> out = Set<T>()
+        for (unsigned long s = 0; s < map.Slots(); s++) {
+            if (map.Filled(s) && other.map.Has(map.KeyAt(s))) {
+                out.map.Set(map.KeyAt(s).Copy(), true)
+            }
+        }
+        return out
+    }
+    public function Difference(this, Set<T> other) -> Set<T> {
+        Set<T> out = Set<T>()
+        for (unsigned long s = 0; s < map.Slots(); s++) {
+            if (map.Filled(s) && !other.map.Has(map.KeyAt(s))) {
+                out.map.Set(map.KeyAt(s).Copy(), true)
+            }
+        }
+        return out
+    }
+    public function SymmetricDifference(this, Set<T> other) -> Set<T> {
+        Set<T> out = Difference(other)
+        for (unsigned long s = 0; s < other.map.Slots(); s++) {
+            if (other.map.Filled(s) && !map.Has(other.map.KeyAt(s))) {
+                out.map.Set(other.map.KeyAt(s).Copy(), true)
+            }
+        }
+        return out
+    }
+    // Every value of this Set is in `other` (an empty Set is a subset of every Set).
+    public function IsSubsetOf(this, Set<T> other) -> bool {
+        if (map.Length() > other.map.Length()) {
+            return false
+        }
+        for (unsigned long s = 0; s < map.Slots(); s++) {
+            if (map.Filled(s) && !other.map.Has(map.KeyAt(s))) {
+                return false
+            }
+        }
+        return true
+    }
+    // No value is in both.
+    public function IsDisjoint(this, Set<T> other) -> bool {
+        for (unsigned long s = 0; s < map.Slots(); s++) {
+            if (map.Filled(s) && other.map.Has(map.KeyAt(s))) {
+                return false
+            }
+        }
+        return true
+    }
+}
+
+// The same on a slice sorted by an order function (design note 175): `before(x, y)` is true when x must come before y,
+// as for SortBy and StableSortBy; the slice must be sorted by that same order. BinarySearchBy finds an item that is
+// neither before nor after `value` (equal by the order), the first such one, or -1.
+public function LowerBoundBy<T, F: (T, T) => bool>(T[] a, T value, F before) -> unsigned long {
+    unsigned long lo = 0
+    unsigned long hi = a.length
+    while (lo < hi) {
+        unsigned long mid = lo + (hi - lo) / 2
+        if (before(a[mid], value)) {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    return lo
+}
+public function UpperBoundBy<T, F: (T, T) => bool>(T[] a, T value, F before) -> unsigned long {
+    unsigned long lo = 0
+    unsigned long hi = a.length
+    while (lo < hi) {
+        unsigned long mid = lo + (hi - lo) / 2
+        if (before(value, a[mid])) {
+            hi = mid
+        } else {
+            lo = mid + 1
+        }
+    }
+    return lo
+}
+public function BinarySearchBy<T, F: (T, T) => bool>(T[] a, T value, F before) -> long {
+    unsigned long at = LowerBoundBy(a, value, before)
+    if (at < a.length && !before(value, a[at])) {
+        return at as long
+    }
+    return -1
+}

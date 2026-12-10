@@ -3,7 +3,7 @@
 //                                          bits) from standard input, compute g++'s <cmath> result for each, print
 //   math_ref --bench <id> <lo> <hi> <reps> <seed>
 //                                          time <cmath> on the inputs bench.okay makes (same generator), ns per call
-// Ids: 0..30 f64 (the table in run_math.sh), 32..62 the f32 functions. Our own code; the reference is the C++ library
+// Ids: 0..48 f64 (the table in run_math.sh), 64..112 the f32 functions. Our own code; the reference is the C++ library
 // g++ links on this machine (glibc's libm), and long double functions estimate each side's true error.
 // Min and max follow IEEE 754-2019 minimumNumber / maximumNumber for two zeros (-0 below +0), as okay.math documents;
 // glibc's fmin/fmax return their first argument there and NaN for a signalling NaN, so there the IEEE answer is the
@@ -25,13 +25,20 @@ static u64 B(double d) { u64 b; std::memcpy(&b, &d, 8); return b; }
 static float F(u64 b) { std::uint32_t w = static_cast<std::uint32_t>(b); float f; std::memcpy(&f, &w, 4); return f; }
 static u64 BF(float f) { std::uint32_t w; std::memcpy(&w, &f, 4); return w; }
 
-static const char* kNames[31] = {"Sqrt", "Abs", "Floor", "Ceil", "Trunc", "Round", "Sin", "Cos", "Tan", "Asin",
+static const char* kNames[49] = {"Sqrt", "Abs", "Floor", "Ceil", "Trunc", "Round", "Sin", "Cos", "Tan", "Asin",
                                  "Acos", "Atan", "Exp", "Exp2", "Log", "Log2", "Log10", "Min", "Max", "Fmod",
                                  "Atan2", "Pow", "Hypot", "CopySign", "Clamp", "IsNan", "IsInf", "IsFinite",
-                                 "RoundEven", "MinOrFirst", "MaxOrFirst"};
+                                 "RoundEven", "MinOrFirst", "MaxOrFirst", "Cbrt", "Expm1", "Log1p", "Sinh",
+                                 "Cosh", "Tanh", "Asinh", "Acosh", "Atanh", "Ldexp", "NextAfter", "Frexp",
+                                 "FmaError", "Fma", "Erf", "Erfc", "Gamma", "LogGamma"};
 
-// Exact functions (28..30): any difference from the reference fails, not only one over 1 ulp.
-static bool Exact(int f) { return f >= 28 && f <= 30; }
+// Exact functions (28..30, 40..42): any difference from the reference fails, not only one over 1 ulp.
+static bool Exact(int f) { return (f >= 28 && f <= 30) || (f >= 40 && f <= 44); }
+
+// Ldexp's power from the second argument (fns.okay's Scale): 120 y toward zero, at most 2,500 either way, 0 for NaN.
+static int Scale(double y) { return std::isnan(y) ? 0 : static_cast<int>(std::clamp(std::trunc(y * 120.0), -2500.0, 2500.0)); }
+
+template <class T> static T Mantissa(T x) { int e = 0; return std::frexp(x, &e); }
 
 // RoundEven by the IEEE 754-2019 rule itself (roundToIntegralTiesToEven), independent of the C library's nearbyint:
 // below 2^52 a double's floor and its distance to it are exact; above it every double is an integer. A zero result
@@ -93,6 +100,24 @@ __attribute__((noinline)) static double Ref64(int f, double x, double y) {
     case 28: return std::nearbyint(x);
     case 29: return std::min(x, y);
     case 30: return std::max(x, y);
+    case 31: return std::cbrt(x);
+    case 32: return std::expm1(x);
+    case 33: return std::log1p(x);
+    case 34: return std::sinh(x);
+    case 35: return std::cosh(x);
+    case 36: return std::tanh(x);
+    case 37: return std::asinh(x);
+    case 38: return std::acosh(x);
+    case 39: return std::atanh(x);
+    case 40: return std::ldexp(x, Scale(y));
+    case 41: return std::nextafter(x, y);
+    case 42: return Mantissa(x);
+    case 43: return std::fma(x, y, -(x * y));
+    case 44: return std::fma(x, y, D(B(x) ^ (B(y) >> 3)));
+    case 45: return std::erf(x);
+    case 46: return std::erfc(x);
+    case 47: return std::tgamma(x);
+    case 48: return std::lgamma(std::fabs(x));  // LogGamma of |x| (fns.okay)
     }
     return 0;
 }
@@ -130,6 +155,24 @@ __attribute__((noinline)) static float Ref32(int f, float x, float y) {
     case 28: return std::nearbyint(x);
     case 29: return std::min(x, y);
     case 30: return std::max(x, y);
+    case 31: return std::cbrt(x);
+    case 32: return std::expm1(x);
+    case 33: return std::log1p(x);
+    case 34: return std::sinh(x);
+    case 35: return std::cosh(x);
+    case 36: return std::tanh(x);
+    case 37: return std::asinh(x);
+    case 38: return std::acosh(x);
+    case 39: return std::atanh(x);
+    case 40: return std::ldexp(x, Scale(y));
+    case 41: return std::nextafter(x, y);
+    case 42: return Mantissa(x);
+    case 43: return std::fma(x, y, -(x * y));
+    case 44: return std::fma(x, y, F(BF(x) ^ (BF(y) >> 3)));
+    case 45: return std::erf(x);
+    case 46: return std::erfc(x);
+    case 47: return std::tgamma(x);
+    case 48: return std::lgamma(std::fabs(x));  // LogGamma of |x| (fns.okay)
     }
     return 0;
 }
@@ -152,6 +195,19 @@ static bool Precise(int f, long double x, long double y, long double& out) {
     case 20: out = atan2l(x, y); return true;
     case 21: out = powl(x, y); return true;
     case 22: out = hypotl(x, y); return true;
+    case 31: out = cbrtl(x); return true;
+    case 32: out = expm1l(x); return true;
+    case 33: out = log1pl(x); return true;
+    case 34: out = sinhl(x); return true;
+    case 35: out = coshl(x); return true;
+    case 36: out = tanhl(x); return true;
+    case 37: out = asinhl(x); return true;
+    case 38: out = acoshl(x); return true;
+    case 39: out = atanhl(x); return true;
+    case 45: out = erfl(x); return true;
+    case 46: out = erfcl(x); return true;
+    case 47: out = tgammal(x); return true;
+    case 48: out = lgammal(fabsl(x)); return true;
     }
     return false;
 }
@@ -220,7 +276,7 @@ static int Bench(int id, double lo, double hi, long long reps, long long seed) {
     auto t0 = std::chrono::steady_clock::now();
     for (long long k = 0; k < reps; ++k)
         for (int i = 0; i < 4096; ++i)
-            sink ^= id >= 32 ? BF(Ref32(id - 32, xf[i], yf[i])) : B(Ref64(id, xs[i], ys[i]));
+            sink ^= id >= 64 ? BF(Ref32(id - 64, xf[i], yf[i])) : B(Ref64(id, xs[i], ys[i]));
     auto t1 = std::chrono::steady_clock::now();
     double ns = std::chrono::duration<double, std::nano>(t1 - t0).count() / (static_cast<double>(reps) * 4096);
     std::printf("%.2f %llu\n", ns, static_cast<unsigned long long>(sink & 1));
@@ -235,8 +291,8 @@ int main(int argc, char** argv) {
         return 64;
     }
     const int id = std::atoi(argv[1]);
-    const bool single = id >= 32;
-    const int f = id % 32;
+    const bool single = id >= 64;
+    const int f = id % 64;
     u64 rec[3];
     long long n = 0, differ = 0, over1 = 0, worse = 0, special = 0;
     long double maxUlp = 0, sumUlp = 0, trueOurs = 0, trueRef = 0;
@@ -248,7 +304,7 @@ int main(int argc, char** argv) {
         if (single) want = BF(Ref32(f, F(rec[0]), F(rec[1])));
         else want = B(Ref64(f, D(rec[0]), D(rec[1])));
         const u64 got = rec[2];
-        const bool twoArgs = (f >= 17 && f <= 24) || f == 29 || f == 30;
+        const bool twoArgs = (f >= 17 && f <= 24) || f == 29 || f == 30 || (f >= 40 && f <= 44 && f != 42);
         if (f == 28) {  // the C library and the rule must agree (a check of the reference itself)
             const u64 rule = single ? BF(static_cast<float>(TiesToEvenRule(F(rec[0])))) : B(TiesToEvenRule(D(rec[0])));
             const bool ruleNan = single ? std::isnan(F(rule)) : std::isnan(D(rule));
@@ -283,7 +339,9 @@ int main(int argc, char** argv) {
             continue;
         }
         if (u > 0) ++differ;
-        if (Exact(f) && got != want) {  // bit for bit (NaN payloads: the first argument's, as std::min/max return it)
+        // bit for bit (NaN payloads: the first argument's, as std::min/max return it; C leaves the payload of Ldexp,
+        // NextAfter and Frexp open, so there any NaN is right)
+        if (Exact(f) && got != want && !(f >= 40 && wantNan && gotNan)) {
             ++special;
             if (shown++ < 5)
                 std::fprintf(stderr, "  inexact %s%s(%016llx, %016llx): got %016llx, want %016llx\n", kNames[f],

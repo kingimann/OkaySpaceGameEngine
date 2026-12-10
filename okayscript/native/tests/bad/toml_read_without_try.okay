@@ -1,0 +1,8 @@
+module toml_read_without_try
+import okay.toml
+
+// design note 181: toml.Read throws toml.ReadError; the error cannot be ignored (OS2090)
+function main() {
+    dynamic d = toml.Read("a = 1")
+    print(d)
+}

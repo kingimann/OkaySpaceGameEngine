@@ -1,0 +1,7 @@
+module os_set_current_dir_without_try
+import okay.os
+
+// design note 171: SetCurrentDir can fail (a missing folder), so a call without try or catch is refused (OS2090)
+function main() {
+    os.SetCurrentDir("somewhere")
+}

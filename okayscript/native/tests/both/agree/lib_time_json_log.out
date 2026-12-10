@@ -1,0 +1,30 @@
+2023-11-14T22:13:20.120500Z
+Tue, 14 Nov 2023 22:13:20 GMT
+2023-11-14 22:13:20
+2
+318
+1700000000
+1700000000120500000
+true
+1969-12-31T23:59:59Z
+2024-02-29T00:00:00Z
+false
+true
+28
+0
+1969-12-31T23:59:59.999999999Z
+1000000000
+[1,-2,30]
+["a","say \"hi\"","tab\there","line\nbreak"]
+[1.5,2.0,0.1]
+[true,false]
+{"hp":100}
+"plain"
+42
+INFO shown
+WARNING careful
+ERROR broken
+true
+false
+INFO
+DEBUG to standard error

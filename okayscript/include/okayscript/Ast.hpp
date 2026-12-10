@@ -423,6 +423,7 @@ struct DestructureStmt : StmtOf<StmtKind::Destructure> {
 /// to a map of its globals and functions.
 struct ImportStmt : StmtOf<StmtKind::Import> {
     std::string path, alias;
+    bool library = false;   ///< `import okay.<name>`: a standard library module (path is "okay.<name>")
     std::string Dump() const override;
 };
 /// The S-expression of a statement list: "(block s1 s2 ...)".

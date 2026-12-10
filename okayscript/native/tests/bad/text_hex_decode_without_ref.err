@@ -1,0 +1,1 @@
+bad/text_hex_decode_without_ref.okay:6:29: error OS2048: `HexDecode` changes this argument: write `ref` before it

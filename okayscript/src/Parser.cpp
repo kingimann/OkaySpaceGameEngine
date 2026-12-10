@@ -1375,6 +1375,20 @@ private:
             Match(Tok::Semicolon);
             return std::make_unique<BlockStmt>();
         }
+        // `import okay.math [as m]`: a standard library module the VM has (U-16; the runtime's `library` answers it,
+        // and names the ones it has when it has no such module)
+        if (Check(Tok::Ident) && Peek().text == "import" && m_toks[m_pos + 1].type == Tok::Ident &&
+            m_toks[m_pos + 1].line == Peek().line && m_toks[m_pos + 1].text.compare(0, 5, "okay.") == 0 &&
+            m_toks[m_pos + 1].text.size() > 5) {
+            ++m_pos;
+            auto st = std::make_unique<ImportStmt>();
+            st->path = m_toks[m_pos++].text;
+            st->library = true;
+            st->alias = st->path.substr(st->path.rfind('.') + 1);
+            if (Check(Tok::Ident) && Peek().text == "as") { ++m_pos; st->alias = Expect(Tok::Ident, "module name after 'as'").text; }
+            Match(Tok::Semicolon);
+            return st;
+        }
         // `import util` (a module file's import) would read as a variable `util` of a type `import`: refuse it
         if (Check(Tok::Ident) && Peek().text == "import" && m_toks[m_pos + 1].type == Tok::Ident &&
             m_toks[m_pos + 1].line == Peek().line) {
@@ -2403,10 +2417,16 @@ private:
             // C#-style `new Vector3(...)`, `new List<int>()`, `new int[] { 1, 2 }`.
             if (name == "new") return ParseNew();
             // `List<int>()`, `Map<string, int>()`: a new empty list or map without `new`, as natively (design note 126)
-            if ((name == "List" || name == "Map") && Check(Tok::Lt)) {
+            if ((name == "List" || name == "Map" || name == "Set") && Check(Tok::Lt)) {
                 const std::size_t after = SkipTypeSuffix(m_pos);
                 if (after != m_pos && m_toks[after].type == Tok::LParen && m_toks[after + 1].type == Tok::RParen) {
                     CheckTypeWords(m_pos - 1, after);
+                    if (name == "Set") {   // the prelude's Set<T>: the library's (StdlibModules.cpp, U-16)
+                        m_pos = after + 2;
+                        auto call = std::make_unique<CallExpr>("okay.collections.Set");
+                        call->line = nameLine;
+                        return call;
+                    }
                     const auto item = ItemKindAt(m_pos - 1);   // the new list keeps its item type (design note 131)
                     m_pos = after + 2;
                     auto call = std::make_unique<CallExpr>(name == "Map" ? "__new_map" : "__new_list");

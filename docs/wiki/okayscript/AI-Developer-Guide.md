@@ -492,7 +492,7 @@ Writing these gives an error; the compiler names a later stage for some of them.
   interfaces exist since 2026-12-03; `extend List<T>`, interfaces with several bases and methods with their own type
   parameters since round E6.)
 - Function overloading, inheritance of fields or code, `virtual`, namespaces (modules instead), macros.
-- `const` generic parameters (`<const unsigned long N>`), template specialization.
+- Template specialization. (`const` generic parameters, `<const unsigned long N>`, exist since 2026-12-10.)
 - Throwing from a constructor, a destructor, `export "C"`/`extern "C"` functions, C function pointers or a function started with
   `spawn` (OS2095). (`main`, interface methods, lambdas and function values may throw when their declaration or type
   says `throws E`.)

@@ -495,8 +495,8 @@ Back to the [code index](../code_index.md). 262 headers, 762 names.
 ## `engine/include/okay/Components/Light.hpp`
 
 - `Light` class, line 20: A scene light. 'Directional' shines along its GameObject's forward (+Z) from
-- `DirectionalShadowWarning` function, line 113: Set when more than one Directional light wants to cast shadows. Only one sun
-- `ApplySceneLight` function, line 119: Gather every active Light in the scene into SceneLights for multi-light
+- `DirectionalShadowWarning` function, line 118: Set when more than one Directional light wants to cast shadows. Only one sun
+- `ApplySceneLight` function, line 124: Gather every active Light in the scene into SceneLights for multi-light
 
 ## `engine/include/okay/Components/LimbIK.hpp`
 

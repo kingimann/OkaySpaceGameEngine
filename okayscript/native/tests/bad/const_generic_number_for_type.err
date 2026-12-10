@@ -1,0 +1,1 @@
+bad/const_generic_number_for_type.okay:8:11: error OS2056: `T` of `Fixed` is a type parameter: give a type here, not a number

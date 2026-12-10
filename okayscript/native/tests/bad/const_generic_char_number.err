@@ -1,0 +1,1 @@
+bad/const_generic_char_number.okay:8:10: error OS2056: `C` of `Mark` is a `const char`: give a character ('a') or a char constant, not the number 65

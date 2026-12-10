@@ -55,6 +55,13 @@ static void Golden(const Sim& sim, const char* name) {
     CHECK(same);
     if (const char* dir = std::getenv("OKAY_SHOT_DIR")) WritePng(std::string(dir) + "/" + name + ".png", Picture(sim, 24, 26, 31));
 }
+// How many of the shown graph's blocks were drawn on screen last frame.
+static int ShownBlocks(vsapp::VisualScriptApp& app) {
+    int shown = 0;
+    float x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+    for (const auto& n : app.Active().g.nodes) if (app.BlockOnScreen(n.id, x0, y0, x1, y1)) ++shown;
+    return shown;
+}
 static int CountType(const vsed::VsEditGraph& g, const char* type) {
     int n = 0;
     for (const auto& b : g.nodes) if (b.type == type) ++n;
@@ -1341,10 +1348,7 @@ int main() {
         sim.Frames(2, ui);
         app.FrameAll();
         sim.Frames(3, ui);
-        int shown = 0;
-        float x0 = 0, y0 = 0, x1 = 0, y1 = 0;
-        for (const auto& n : app.Active().g.nodes) if (app.BlockOnScreen(n.id, x0, y0, x1, y1)) ++shown;
-        CHECK(shown == (int)app.Active().g.nodes.size());
+        CHECK(ShownBlocks(app) == (int)app.Active().g.nodes.size());
         CHECK(!app.Active().g.dirty);   // opening it changed nothing
         if (const char* shots = std::getenv("OKAY_SHOT_DIR")) WritePng(std::string(shots) + "/" + name + ".png", Picture(sim, 24, 26, 31));
     };
@@ -1385,6 +1389,275 @@ int main() {
         for (const auto& n : g.nodes) if (n.type == "OnTagEnter" && n.arg == "Gem") ++tagged;
         CHECK(tagged == 1);
         showMade(g, "okaybuilder_regenerated");
+    }
+
+    // OkayBuilder Stage 6 (design note 7, 11.6): "Build it for me", the page of the app. Driven through its hooks and its buttons as a
+    // person would, in the editor (a real EditorState with a selected object, so the parts are added and paired with the undo step) at a
+    // normal window, a narrow one and 150%: the start screen's button opens it; tick two behaviours; the questions (a question shows only
+    // when its condition holds; "Also adds"; a wrong answer is a problem beside its card); the preview (the change list; the graph is not
+    // touched); Apply (one undo step, the parts on the object in the same step; Undo gives the object and the graph back exactly, Redo
+    // both again); the rows of "In this script" (change answers with a hand edit kept, rebuild, make selected blocks mine, make it mine,
+    // remove, a part others need refused); saved setups; Check and Play. OKAY_SHOT_DIR writes a picture of each step (never committed).
+    {
+        const char* shots = std::getenv("OKAY_SHOT_DIR");
+        struct Size { float w, h, scale; const char* name; };
+        for (const Size& sz : {Size{1280, 800, 1.0f, "1280"}, Size{640, 720, 1.0f, "640"}, Size{1280, 800, 1.5f, "1280_150"}}) {
+            vsed::Session() = vsed::VsSession{};
+            vsed::VsPrefs() = vsed::VsUsagePrefs{};
+            okay::editor::EditorState ed;
+            ed.setProjectDir(proj.u8string());
+            okay::GameObject* coin = ed.scene().CreateGameObject("Coin");
+            ed.Select(coin);
+            const float W = sz.w, H = sz.h;
+            Sim sim(W, H);
+            vsapp::VisualScriptApp::Config bc = cfg;
+            bc.settingsPath.clear();
+            bc.idPrefix = std::string("##test_vs_okb6_") + sz.name;
+            bc.editor = [&ed]() { return &ed; };
+            int plays = 0;
+            bc.startPlay = [&plays] { ++plays; };
+            vsapp::VisualScriptApp app(bc);
+            app.SetUiScale(sz.scale);
+            auto ui = [&] { app.Frame(0, 0, W, H); };
+            auto shot = [&](const std::string& step) {
+                if (shots) WritePng(std::string(shots) + "/okb6_" + sz.name + "_" + step + ".png", Picture(sim, 24, 26, 31));
+            };
+            // a field of the page as drawn last frame: on screen, inside the window, and clicked in its middle
+            auto onScreen = [&](const std::string& id) {
+                float a = 0, b = 0, c = 0, d = 0;
+                return app.FieldOnScreen(id, a, b, c, d) && a >= 0 && b >= 0 && c <= W && d <= H && c > a && d > b;
+            };
+            auto click = [&](const std::string& id) {
+                float a = 0, b = 0, c = 0, d = 0;
+                if (!app.FieldOnScreen(id, a, b, c, d)) return false;
+                sim.Click((a + c) * 0.5f, (b + d) * 0.5f, ui);
+                sim.Frames(2, ui);
+                return true;
+            };
+            CHECK(app.OpenFolder(proj.u8string()));
+            app.NewGraph(false);
+            app.FinishWork();
+            sim.Move(3, 3);
+            sim.Frames(3, ui);
+            CHECK(app.StartCardsShown());
+            CHECK(onScreen("okb.start"));
+            shot("0_start");
+            CHECK(click("okb.start"));
+            CHECK(app.BuilderOpen() && app.BuilderStep() == 0);
+            // step 1: what should this object do? every built-in rule is listed; tick Collect on touch with its box, Move with keys by its hook
+            const std::vector<std::string> rules = app.BuilderRules();
+            CHECK(std::find(rules.begin(), rules.end(), "okay.core/pickup.score") != rules.end());
+            CHECK(std::find(rules.begin(), rules.end(), "okay.core/move.keys") != rules.end());
+            CHECK(onScreen("okb.pick.okay.core/pickup.score"));
+            CHECK(click("okb.pick.okay.core/pickup.score"));
+            CHECK(app.BuilderPick("okay.core/move.keys", true));
+            sim.Frames(2, ui);
+            shot("1_pick");
+            const std::vector<std::string> picked = app.BuilderPicked();
+            CHECK(picked.size() == 2);
+            const std::string coinL = picked.size() == 2 ? picked[0] : "", walkL = picked.size() == 2 ? picked[1] : "";
+            CHECK(onScreen("okb.next"));
+            CHECK(click("okb.next"));
+            CHECK(app.BuilderStep() == 1);
+            // step 2: the questions. "Which tag?" shows only for "Only things with a tag"; the four key questions only for "My own keys"
+            auto has = [](const std::vector<std::string>& v, const char* x) { return std::find(v.begin(), v.end(), x) != v.end(); };
+            std::vector<std::string> qs = app.BuilderQuestions(coinL);
+            CHECK(has(qs, "points") && has(qs, "who") && has(qs, "sound") && !has(qs, "tag"));
+            CHECK(app.BuilderAlsoAdds(coinL) == std::vector<std::string>{"Keep a score"});
+            CHECK(onScreen("okb.q." + coinL + ".points"));
+            CHECK(app.BuilderAnswer(coinL, "who", "tag"));
+            CHECK(has(app.BuilderQuestions(coinL), "tag"));
+            CHECK(app.BuilderAnswerOf(coinL, "tag") == "Player");   // its default
+            CHECK(!has(app.BuilderQuestions(walkL), "right"));
+            CHECK(app.BuilderAnswer(walkL, "keys", "own"));
+            qs = app.BuilderQuestions(walkL);
+            CHECK(has(qs, "right") && has(qs, "left") && has(qs, "up") && has(qs, "down"));
+            CHECK(app.BuilderAnswer(walkL, "axes", "lr"));
+            qs = app.BuilderQuestions(walkL);
+            CHECK(has(qs, "right") && has(qs, "left") && !has(qs, "up") && !has(qs, "down"));
+            CHECK(app.BuilderAnswer(walkL, "keys", "arrows"));
+            CHECK(app.BuilderAnswer(coinL, "points", "lots"));   // not a number: a problem beside its card, and nothing can be made
+            sim.Frames(2, ui);
+            shot("2_questions_problem");
+            const std::vector<std::string> probs = app.BuilderProblems();
+            CHECK(!probs.empty() && probs.front().find("needs a number") != std::string::npos);
+            CHECK(app.BuilderAnswerOf(coinL, "points") == "lots");
+            CHECK(app.BuilderAnswer(coinL, "points", "3"));
+            CHECK(app.BuilderProblems().empty());
+            sim.Frames(2, ui);
+            shot("2_questions");
+            // step 3: look before you build. The change list in plain words; the graph is not touched
+            const std::string before = app.Active().g.toText();
+            CHECK(click("okb.next"));
+            CHECK(app.BuilderStep() == 2);
+            sim.Frames(2, ui);
+            shot("3_preview");
+            const std::vector<std::string> rows = app.BuilderPreviewRows();
+            auto rowWith = [&](const char* t) { for (const auto& r : rows) if (r.find(t) != std::string::npos) return true; return false; };
+            CHECK(rowWith("Adds \"Collect on touch\" (3, Only things with a tag, Player, yes)"));
+            CHECK(rowWith("Also adds \"Keep a score\", which \"Collect on touch\" needs"));
+            CHECK(rowWith("Adds \"Move with keys\""));
+            CHECK(rowWith("Adds the saved value score"));
+            CHECK(rowWith("needs: Audio, Trigger"));
+            CHECK(app.Active().g.toText() == before);
+            CHECK(onScreen("okb.sketch"));
+            CHECK(onScreen("okb.apply"));
+            // Apply: one undo step; the object gets the parts it lacked in the same step
+            const std::size_t undoBefore = app.Active().undo.size();
+            std::vector<okay::Component*> partsBefore;
+            coin->CopyComponentPointers(partsBefore);
+            CHECK(okay::vs::builder::PartsOn(*coin).empty());
+            CHECK(click("okb.apply"));
+            CHECK(app.BuilderStep() == 3);
+            CHECK(app.Active().undo.size() == undoBefore + 1);
+            CHECK(vsed::VsUndoName(app.Active()) == "Build it for me");
+            const std::string after = app.Active().g.toText();
+            CHECK(after != before);
+            CHECK(okay::vs::builder::PartsOn(*coin) == (std::set<std::string>{"Audio", "Trigger"}));
+            std::vector<std::string> secRows = app.BuilderSectionRows();
+            CHECK(secRows.size() == 3);   // Keep a score, Collect on touch, Move with keys
+            sim.Frames(2, ui);
+            shot("4_in_this_script");
+            // the built script on the canvas: every block shown
+            app.CloseBuilder();
+            app.FrameAll();
+            sim.Frames(4, ui);
+            CHECK(ShownBlocks(app) == (int)app.Active().g.nodes.size());
+            shot("5_built_script");
+            // Undo takes back the graph and the parts together; Redo gives both again
+            CHECK(app.Undo());
+            CHECK(app.Active().g.toText() == before);
+            std::vector<okay::Component*> partsNow;
+            coin->CopyComponentPointers(partsNow);
+            CHECK(partsNow == partsBefore);
+            CHECK(okay::vs::builder::PartsOn(*coin).empty());
+            CHECK(app.Redo());
+            CHECK(app.Active().g.toText() == after);
+            CHECK(okay::vs::builder::PartsOn(*coin) == (std::set<std::string>{"Audio", "Trigger"}));
+            // "In this script": change answers, with a value changed by hand kept
+            app.OpenBuilder(3);
+            sim.Frames(2, ui);
+            const okay::vs::builder::Records rec = okay::vs::builder::ReadRecords(app.Active().g);
+            std::string coinSec, walkSec, scoreSec;
+            for (const auto& sr : rec.sections) {
+                if (sr.rule == "okay.core/pickup.score") coinSec = sr.id;
+                if (sr.rule == "okay.core/move.keys") walkSec = sr.id;
+                if (sr.rule == "okay.core/score.keep") scoreSec = sr.id;
+            }
+            CHECK(!coinSec.empty() && !walkSec.empty() && !scoreSec.empty());
+            const okay::vs::builder::NodeRecord* hideRec = rec.Node(coinSec, "hide");
+            const okay::vs::builder::NodeRecord* addRec = rec.Node(coinSec, "add");
+            CHECK(hideRec && addRec);
+            if (!hideRec || !addRec) continue;
+            const int hideId = hideRec->id, addId = addRec->id;
+            app.Active().g.find(hideId)->x += 40.0f;              // a hand move: not an edit
+            app.Active().g.find(addId)->pinDefault[0] = "7";      // a hand value: kept
+            sim.Frames(2, ui);
+            CHECK(onScreen("okb.section." + coinSec + ".change"));
+            CHECK(click("okb.section." + coinSec + ".change"));
+            CHECK(app.BuilderStep() == 1);
+            CHECK(has(app.BuilderQuestions(""), "tag"));
+            CHECK(app.BuilderAnswer("", "tag", "Gem"));
+            CHECK(click("okb.next"));
+            CHECK(app.BuilderStep() == 2);
+            sim.Frames(2, ui);
+            shot("6_change_preview");
+            CHECK(!app.BuilderPreviewRows().empty());
+            CHECK(click("okb.apply"));
+            CHECK(app.BuilderStep() == 3);
+            CHECK(vsed::VsUndoName(app.Active()) == "Change answers");
+            CHECK(app.Active().g.find(addId) && app.Active().g.find(addId)->pinDefault[0] == "7");
+            int gems = 0;
+            for (const auto& n : app.Active().g.nodes) if (n.type == "OnTagEnter" && n.arg == "Gem") ++gems;
+            CHECK(gems == 1);
+            secRows = app.BuilderSectionRows();
+            bool coinRow = false;
+            for (const auto& r : secRows) if (r.rfind(coinSec + " ", 0) == 0 && r.find("Gem") != std::string::npos && r.find("changed by you") != std::string::npos) coinRow = true;
+            CHECK(coinRow);
+            sim.Frames(2, ui);
+            shot("7_section_rows");
+            // Rebuild keeps the hand value; Remove of the score is refused while the coin needs it
+            CHECK(app.BuilderSection(coinSec, "rebuild"));
+            CHECK(app.Active().g.find(addId) && app.Active().g.find(addId)->pinDefault[0] == "7");
+            CHECK(!app.BuilderSection(scoreSec, "remove"));
+            CHECK(!app.BuilderMessage().empty());
+            // make the selected blocks of Move with keys mine, then make the whole part mine, then remove the coin's part
+            CHECK(!app.BuilderSection(walkSec, "release"));   // nothing of it selected
+            const okay::vs::builder::Records rec2 = okay::vs::builder::ReadRecords(app.Active().g);
+            const okay::vs::builder::NodeRecord* moveRec = rec2.Node(walkSec, "t");
+            CHECK(moveRec != nullptr);
+            if (moveRec) { app.Active().sel = {moveRec->id}; app.Active().selected = moveRec->id; }
+            CHECK(app.BuilderSection(walkSec, "release"));
+            CHECK(app.BuilderSection(walkSec, "mine"));
+            CHECK(app.BuilderSectionRows().size() == 2);
+            const std::size_t blocksBefore = app.Active().g.nodes.size();
+            CHECK(app.BuilderSection(coinSec, "remove"));
+            CHECK(app.Active().g.find(addId) != nullptr);   // the block changed by hand stays, as the person's
+            CHECK(app.Active().g.nodes.size() < blocksBefore);
+            CHECK(app.Undo());   // Remove is one step
+            CHECK(app.Active().g.nodes.size() == blocksBefore);
+            // saved setups: the picks under a name, listed, and loaded again
+            app.OpenBuilder(0);
+            CHECK(app.BuilderPick("okay.core/pickup.score", true));
+            CHECK(app.BuilderAnswer(app.BuilderPicked().front(), "points", "4"));
+            CHECK(app.BuilderSaveSetup("Coin worth four"));
+            CHECK(!app.BuilderSaveSetup("../outside"));
+            const std::vector<std::string> setups = app.BuilderSetups();
+            CHECK(has(setups, "Coin worth four"));
+            CHECK(app.BuilderPick("okay.core/pickup.score", false));
+            CHECK(app.BuilderPicked().empty());
+            CHECK(app.BuilderLoadSetup("Coin worth four"));
+            CHECK(app.BuilderPicked().size() == 1 && app.BuilderAnswerOf(app.BuilderPicked().front(), "points") == "4");
+            sim.Frames(2, ui);
+            shot("8_saved_setups");
+            CHECK(app.BuilderPick("okay.core/pickup.score", false));
+            // Check and Play
+            app.OpenBuilder(3);
+            sim.Frames(2, ui);
+            CHECK(onScreen("okb.check") && onScreen("okb.play"));
+            int errors = 0;
+            for (const std::string& l : app.BuilderCheck()) if (l.rfind("Error:", 0) == 0) ++errors;
+            CHECK(errors == 0);
+            CHECK(app.BuilderPlay());
+            CHECK(plays == 1);
+            sim.Frames(2, ui);
+            shot("9_check_play");
+            CHECK(click("okb.close"));
+            CHECK(!app.BuilderOpen());
+        }
+        // the Visual Script program (no editor): the page builds the script, says what the object will need, and Play says it needs the editor
+        {
+            vsed::Session() = vsed::VsSession{};
+            const float W = 1000, H = 700;
+            Sim sim(W, H);
+            vsapp::VisualScriptApp::Config pc = cfg;
+            pc.settingsPath.clear();
+            pc.idPrefix = "##test_vs_okb6_program";
+            vsapp::VisualScriptApp app(pc);
+            auto ui = [&] { app.Frame(0, 0, W, H); };
+            app.NewGraph(true);   // a starter graph: the new parts go below it, and nothing of it moves
+            sim.Frames(2, ui);
+            const std::string start = app.Active().g.toText();
+            CHECK(app.OpenDialog("builder"));
+            CHECK(app.BuilderPick("okay.core/move.waypoints", true));
+            CHECK(app.BuilderPick("okay.core/move.keys", true));   // both move the object: a problem, before anything is made
+            bool both = false;
+            for (const std::string& p : app.BuilderProblems()) if (p.find("already used by") != std::string::npos) both = true;
+            CHECK(both);
+            CHECK(!app.BuilderApply());
+            CHECK(app.Active().g.toText() == start);
+            CHECK(app.BuilderPick("okay.core/move.keys", false));
+            bool kept = false;
+            for (const std::string& r : app.BuilderPreviewRows()) if (r.find("Nothing already in this script is moved") != std::string::npos) kept = true;
+            CHECK(kept);
+            CHECK(app.BuilderApply());
+            const vsed::VsEditGraph& g = app.Active().g;
+            vsed::VsEditGraph first;
+            first.fromText(start);
+            for (const auto& n : first.nodes) CHECK(g.find(n.id) && g.find(n.id)->x == n.x && g.find(n.id)->y == n.y);
+            CHECK(!app.BuilderPlay());
+            CHECK(app.BuilderMessage().find("needs the editor") != std::string::npos);
+        }
     }
 
     fs::remove_all(dir, ec);

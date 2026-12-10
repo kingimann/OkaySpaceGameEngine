@@ -2,7 +2,7 @@
 
 # Code index: engine-VisualScript
 
-Back to the [code index](../code_index.md). 37 headers, 774 names.
+Back to the [code index](../code_index.md). 37 headers, 785 names.
 
 ## `engine/include/okay/VisualScript/ActionGraph.hpp`
 
@@ -61,10 +61,21 @@ Back to the [code index](../code_index.md). 37 headers, 774 names.
 - `Analyze` function, line 270
 - `SectionIds` function, line 272: The section ids of a graph, in plan order.
 - `EstimatedBlockSize` function, line 274: The width and height OkayBuilder's layout gives a block (the estimate every generated layout and regeneration uses).
-- `PartNames` function, line 278: ---- Parts (7.4): one typed table (replaces the word matching the recipes and templates used)
-- `PartsInText` function, line 281: The parts a text names, by word, case not minding ("Trigger,Audio", "Health bar" -> Bar, Health), in table order. Unknown
-- `PartsOn` function, line 288: The parts 'go' has, in OkayBuilder's words (what 'object has <Part>' reads).
-- `AddPart` function, line 291: Give 'go' one part as the editor's recipes always did (a trigger box, a solid box, a physics body, a text, a health bar bound
+- `SessionCard` struct, line 281: ---- The page's session (7.2, 7.3, 7.5): what the person picked and answered, and what it would make. All the page's logic is
+- `SessionPreview` struct, line 290: What Apply would do, made on a scratch copy of the graph (7.3): the person's graph is never touched by a preview.
+- `Session` class, line 298
+- `PageRules` function, line 321: The rules a page lists, in topic order then 'order' then title: every registered rule but test rules (owner "test").
+- `AnswerWords` function, line 323: A rule's answers in plain words for a section row: each answer given, a choice by its label ("All four ways, Arrow keys, 5").
+- `ChoiceOptions` function, line 325: A Choice question's options as (label, value) pairs, from 'choices "Label~value/..."'.
+- `SetupFolder` function, line 329: ---- Saved setups (7.5): 'okaybuilder 1 setup' text in <project>/Assets/Builder/setups/ (and a per-user folder)
+- `SavedSetups` function, line 331: The setups in a folder, by name (the file name without '.okayrule'), sorted. Only files whose first line says 'okaybuilder 1 setup'.
+- `SaveSetup` function, line 333: Write 'text' as setup 'name' (a plain name: letters, digits, spaces, - and _; at most 60). False with 'why'.
+- `ReadSetup` function, line 335: Read setup 'name'. False with 'why' when it is not there or too large.
+- `GraphSetupText` function, line 337: The graph's own sections as a setup (the answers they were built with), for "Save this script's setup".
+- `PartNames` function, line 341: ---- Parts (7.4): one typed table (replaces the word matching the recipes and templates used)
+- `PartsInText` function, line 344: The parts a text names, by word, case not minding ("Trigger,Audio", "Health bar" -> Bar, Health), in table order. Unknown
+- `PartsOn` function, line 351: The parts 'go' has, in OkayBuilder's words (what 'object has <Part>' reads).
+- `AddPart` function, line 354: Give 'go' one part as the editor's recipes always did (a trigger box, a solid box, a physics body, a text, a health bar bound
 
 ## `engine/include/okay/VisualScript/Builder/RuleBody.hpp`
 

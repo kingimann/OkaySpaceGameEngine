@@ -52,24 +52,36 @@ std::vector<unsigned char> elfExecutable(const Module& m, std::string& error, co
     std::size_t entry = 0;
     std::vector<std::string> inits, finis;
     im.debugTypes = m.debugTypes;  // for .debug_info (obj/debug_info.hpp); the selector records the functions
-    if (!selectAll(im, m, error) || !beginStart(im, error, entry, inits, finis)) return {};
-    // x19 = argc ([sp]), x20 = argv (sp + 8), x21 = envp (argv + (argc + 1) * 8); x29 = 0 ends the frame chain.
-    movReg(im, X29, Zr);
-    ldr(im, X19, Sp, 0, 8);
-    addImm(im, X20, Sp, 8);
-    addReg(im, X21, X20, X19, true, LSL, 3);
-    addImm(im, X21, X21, 8);
-    // Global objects: __okay_init_* before main, __okay_fini_* after it.
-    for (const std::string& n : inits) bl(im, n);
-    movReg(im, X0, X19);
-    movReg(im, X1, X20);
-    movReg(im, X2, X21);
-    bl(im, "main");
-    movReg(im, X19, X0);  // main's result, kept across the fini calls (x19 is callee-saved)
-    for (const std::string& n : finis) bl(im, n);
-    movReg(im, X0, X19);
-    movz(im, X8, 94);  // exit_group: main's return ends every thread of the process
-    svc(im, 0);
+    const bool freestanding = !options.entry.empty();
+    if (!selectAll(im, m, error) || !beginStart(im, error, entry, inits, finis, freestanding ? options.entry : "main"))
+        return {};
+    if (freestanding) {
+        // no operating system (ExecutableOptions::entry): x29 = 0 ends the frame chain (sp is 16-aligned at the entry,
+        // AAPCS64), the initializers, the entry, the finalizers, then `b .` for ever: no svc
+        movReg(im, X29, Zr);
+        for (const std::string& n : inits) bl(im, n);
+        bl(im, options.entry);
+        for (const std::string& n : finis) bl(im, n);
+        emit32(im, 0x14000000u);  // b . (offset 0)
+    } else {
+        // x19 = argc ([sp]), x20 = argv (sp + 8), x21 = envp (argv + (argc + 1) * 8); x29 = 0 ends the frame chain.
+        movReg(im, X29, Zr);
+        ldr(im, X19, Sp, 0, 8);
+        addImm(im, X20, Sp, 8);
+        addReg(im, X21, X20, X19, true, LSL, 3);
+        addImm(im, X21, X21, 8);
+        // Global objects: __okay_init_* before main, __okay_fini_* after it.
+        for (const std::string& n : inits) bl(im, n);
+        movReg(im, X0, X19);
+        movReg(im, X1, X20);
+        movReg(im, X2, X21);
+        bl(im, "main");
+        movReg(im, X19, X0);  // main's result, kept across the fini calls (x19 is callee-saved)
+        for (const std::string& n : finis) bl(im, n);
+        movReg(im, X0, X19);
+        movz(im, X8, 94);  // exit_group: main's return ends every thread of the process
+        svc(im, 0);
+    }
     std::size_t codeEnd = im.bytes.size();
     Image::Frame start;  // the start code is the outermost frame of the unwind tables (ExecutableOptions::unwindTables)
     start.start = start.prologEnd = entry;

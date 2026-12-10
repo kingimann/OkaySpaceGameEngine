@@ -1,0 +1,9 @@
+module b
+
+struct Fixed<T, const unsigned long N> {
+    public T[N] items
+}
+
+function main() {
+    Fixed<int, 0> f
+}

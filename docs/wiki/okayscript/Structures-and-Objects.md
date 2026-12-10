@@ -392,7 +392,8 @@ true
 A struct's layout is the C layout for structs of numbers, bools and pointers, which is what
 [Native Library Interoperability](Native-Library-Interoperability) relies on. An array field (`int[3]`) is laid out
 inline. One array type may hold at most 1 MiB. `@packed` (no padding) and `@align(n)` change a struct's layout
-([Attributes](Language-Reference#attributes), round E3).
+([Attributes](Language-Reference#attributes), round E3); `@c_layout` checks that a struct has C's layout and only
+fields C has (design note 122).
 
 ## Enums
 
@@ -924,8 +925,12 @@ print(Heavy<Cube>(c))
 - **Generic interfaces**: `interface Source<T>`, `interface Keyed<K, V>`, `interface Sink<T> : Source<T>`. Each list
   of type arguments is an interface of its own (`Source<long>` and `Source<string_view>` are different interfaces). A struct
   implements one instance (`struct Range : Source<long>`); a constraint can name one (`S: Source<long>`, or
-  `M: Keyed<K, V>` using the generic's other type parameters). The name without its type arguments is OS2056. A
-  constraint on the interface's own type parameter (`interface Box<T: Shape>`) is OS2011.
+  `M: Keyed<K, V>` using the generic's other type parameters). The name without its type arguments is OS2056.
+- **A constraint on the interface's own type parameter** (2026-12-10, design note 122): `interface Ranked<T: Ordered>`
+  is an interface only for types T that meet the constraint, so its default bodies may use what the constraint gives
+  (compare two T values here). Naming `Ranked<Point>` where Point is not Ordered is OS2062 at the constraint, with
+  where it was used; a generic that names `Ranked<T>` needs the same constraint on its own T
+  (`function Top<T: Ordered, R: Ranked<T>>(R r)`).
 - **A generic struct that implements an interface**: `struct Stack<T> : Sized`. Each instance (`Stack<long>`,
   `Stack<string_view>`) implements it, and a default body works for instances too. An instance that lacks a method the
   interface needs is refused where it is first used (OS2063, naming the instance).
@@ -995,6 +1000,39 @@ for (unsigned long i = 0; i < all.Length(); i++) {
 false
 0
 true
+```
+
+```okayscript run
+interface Ranked<T: Ordered> {
+    function Count(this) -> unsigned long
+    function At(this, unsigned long i) -> T
+    function Best(this) -> T {
+        T best = At(0)
+        for i in 1..Count() {
+            if (At(i) > best) {
+                best = At(i)
+            }
+        }
+        return best
+    }
+}
+
+struct Scores : Ranked<long> {
+    public long[3] values
+    public function Count(this) -> unsigned long {
+        return 3
+    }
+    public function At(this, unsigned long i) -> long {
+        return values[i]
+    }
+}
+
+Scores s = Scores { values = [4, 11, 7] }
+print(s.Best())
+```
+
+```output
+11
 ```
 
 ## Constraints: generics with interfaces
@@ -1846,13 +1884,13 @@ died: elf
 
 ## Not done yet
 
-- A constraint on an interface's own type parameter (OS2011); an interface method with type parameters of its own
-  (OS2160); `extend` of one instance of a generic type (OS2160).
-- `const` generic parameters.
+- An interface method with type parameters of its own (OS2160); `extend` of one instance of a generic type (OS2160).
+  (A constraint on an interface's own type parameter and `const` generic parameters came on 2026-12-10, design note
+  122.)
 - Partial moves (moving one field out of a struct) are refused.
 - Properties in an interface; `{ get; set; }` without bodies (OS2199).
-- `@c_layout` and `@section` (design note 1.4); structs already use the C layout. `@packed`, `@align(n)` and declared
-  attributes are in (round E3).
+- `@section` (design note 1.4). `@packed`, `@align(n)` and declared attributes are in (round E3), `@c_layout` since
+  2026-12-10 (design note 122).
 - A static method (a `Vec3.Zero()` without a value): write `Vec3()` for the zero value. The plan's `Fieldwise.Zero()`
   and `All(s)` wait for it.
 

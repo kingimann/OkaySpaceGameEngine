@@ -1,0 +1,1 @@
+bad/c_layout_optional.okay:5:10: error OS2130: `value` of the @c_layout struct Maybe cannot be an Optional<int>: an enum with data (or a `T?`) is a tag and the data of one case, which C has no one type for; a plain enum is its number type

@@ -526,7 +526,9 @@ private:
         }
     }
 
-    void TypeAt(const TypeRef* t) {
+    // `resolved` (when known) is the type the checker gave the declaration: a generic's name written with its type
+    // arguments then hits the copy they make (`Ring<long, 4>`), whose hover shows its laid-out fields (design note 123).
+    void TypeAt(const TypeRef* t, const Type* resolved = nullptr) {
         if (!t || hit.kind != Hit::None) return;
         if (t->kind == TypeRef::Kind::Named && At(t->line, t->col, t->name)) {
             for (std::size_t a = 0; a < P.files[0]->aliases.size(); ++a)  // the file's own `type Name = ..`
@@ -539,6 +541,9 @@ private:
             std::string module = ModuleOf(t->name, plain);
             if (StructIndex(plain, module) >= 0) StructNamed(plain, module);
             else if (EnumIndex(plain, module) >= 0) EnumNamed(plain, module);
+            if (hit.kind == Hit::Struct && !t->args.empty() && resolved && resolved->kind == Type::Kind::Struct &&
+                resolved->structId >= 0 && P.structs[static_cast<std::size_t>(resolved->structId)].templ == hit.index)
+                hit.index = resolved->structId;
             return;
         }
         TypeAt(t->elem.get());
@@ -561,9 +566,9 @@ private:
                 hit.index = static_cast<int>(i + shift);
                 return;
             }
-            TypeAt(d.params[i].type.get());
+            TypeAt(d.params[i].type.get(), i + shift < f.params.size() ? f.vars[i + shift].type : nullptr);
         }
-        TypeAt(d.result.get());
+        TypeAt(d.result.get(), f.result);
         TypeAt(d.errorType.get());
         if (d.body) Statement(*d.body);
     }
@@ -626,7 +631,10 @@ private:
             VarAt(s.nameLine, s.nameCol, s.name, s.var);
             if (!s.idxName.empty()) VarAt(s.idxLine, s.idxCol, s.idxName, s.idxVar);
         }
-        TypeAt(s.declType.get());
+        TypeAt(s.declType.get(), s.kind == StmtKind::VarDecl && s.var >= 0 && fn_ >= 0 &&
+                                         static_cast<std::size_t>(s.var) < P.funcs[static_cast<std::size_t>(fn_)].vars.size()
+                                     ? P.funcs[static_cast<std::size_t>(fn_)].vars[static_cast<std::size_t>(s.var)].type
+                                     : nullptr);
         for (const auto& b : s.body)
             if (b) Statement(*b);
         if (s.init) Statement(*s.init);
@@ -1300,6 +1308,10 @@ private:
         }
         case Hit::Struct: {
             const StructInfo& s = P.structs[static_cast<std::size_t>(h.index)];
+            if (s.templ >= 0 && s.state == 2) {  // a copy of a generic (design note 123): its fields as laid out
+                text = CopyText(P, s);
+                break;
+            }
             text = s.decl ? StructText(*s.decl) : "struct " + s.name;
             if (s.type && s.state == 2 && s.isClass)  // a reference to an object on the heap (design note 38)
                 text += "   // a reference (8 bytes) to an object of " + std::to_string(s.objSize) + " bytes";
@@ -1345,6 +1357,21 @@ private:
         default: return "null";
         }
         return "{\"contents\":{\"kind\":\"markdown\",\"value\":" + Q("```okayscript\n" + text + "\n```") + "}}";
+    }
+
+    // A copy of a generic struct as the compiler laid it out: its name with the type arguments, each field's type and
+    // offset (from the object's start for a class: its 16-byte header comes first), and the size.
+    static std::string CopyText(const Program& P, const StructInfo& s) {
+        const StructInfo& t = P.structs[static_cast<std::size_t>(s.templ)];
+        std::string out = std::string(s.isClass ? "class " : "struct ") + s.name + " {   // a copy of " +
+                          (t.decl ? t.decl->name + TypeParams(t.decl->typeParams) : t.name) + "\n";
+        for (const FieldInfo& f : s.fields)
+            out += "    " + (f.type ? f.type->name : std::string("?")) + " " + f.name + "   // offset " +
+                   std::to_string(f.offset) + ", " + std::to_string(f.type ? f.type->size : 0) + " bytes\n";
+        out += "}   // ";
+        if (s.isClass) out += "a reference (8 bytes) to an object of " + std::to_string(s.objSize) + " bytes";
+        else out += std::to_string(s.type ? s.type->size : 0) + " bytes";
+        return out;
     }
 
     int FileOfStruct(const Program& P, int sid) {

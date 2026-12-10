@@ -3211,6 +3211,7 @@ Word, then the number(s) to say. Back to the [overview](../FEATURE_MAP.md).
 - Listing and login (16.5.5)
 - Lists, maps and structs (14.3.3)
 - Lists, tabs, modals, context menu, tooltips, scroll views (12.4)
+- Lit and soft particles; lamps with a size (38.13.33)
 - Literal checks (14.7.2)
 - LittleBigPlanet (4.3)
 - live config (18.11)

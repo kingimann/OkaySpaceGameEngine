@@ -1568,7 +1568,7 @@ Back to the [code index](../code_index.md). 96 headers, 1283 names.
 
 ## `shared/VisualScriptAppImpl.hpp`
 
-- `VisualScriptApp` struct, line 161
+- `VisualScriptApp` struct, line 172
 
 ## `shared/WorkProgress.hpp`
 

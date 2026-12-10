@@ -27,17 +27,31 @@ inline void VsPrefsSave() { VsUsagePrefsSave(VsPrefs(), okay::edtabs::UserFile("
 
 // ---- recipes and templates --------------------------------------------------------------------------------------------------
 
+/// Put recipe `r` on graph `g`: its blocks beside what is there (VsInsertRecipe), or, for a recipe an OkayBuilder rule covers, the
+/// rule built there (BuildSetup: below what is there, framed, with its records, so "Build it for me" can change its answers later).
+/// The blocks made; empty with `why` when the rule could not be built there (the graph is then unchanged).
+inline std::set<int> VsPlaceRecipe(VsEditGraph& g, const VsRecipe& r, std::string* why = nullptr) {
+    if (!r.setup || !r.setup[0]) return VsInsertRecipe(g, r.graph);
+    const okay::vs::builder::BuildResult b = okay::vs::builder::BuildSetup(g, r.setup);
+    std::set<int> made;
+    for (const auto& sec : b.sections) made.insert(sec.blocks.begin(), sec.blocks.end());
+    if (!b.ok && why) *why = b.problems.empty() ? std::string("it could not be built here") : b.problems.front().message;
+    return made;
+}
+
 /// Put recipe `index` on the canvas, wired, selected and framed; with an editor and a selected object, that object gets the parts the
-/// recipe needs. One undo step (the canvas records a graph change once).
-inline void VsStartInsertRecipe(EditorState* ed, VsEditState& st, int index) {
+/// recipe needs. One undo step (the canvas records a graph change once). False with `why` when nothing could be put there.
+inline bool VsStartInsertRecipe(EditorState* ed, VsEditState& st, int index, std::string* why = nullptr) {
     const auto& all = VsRecipes();
-    if (index < 0 || index >= (int)all.size()) return;
+    if (index < 0 || index >= (int)all.size()) return false;
     const VsRecipe& r = all[(std::size_t)index];
-    const std::set<int> made = VsInsertRecipe(st.g, r.graph);
+    const std::set<int> made = VsPlaceRecipe(st.g, r, why);
+    if (made.empty()) return false;
     st.sel = made;
-    st.selected = made.empty() ? -1 : *made.begin();
-    st.frameSel = !made.empty();
+    st.selected = *made.begin();
+    st.frameSel = true;
     if (ed) if (GameObject* go = ed->selected()) VsAddTemplateComponents(go, r.add);
+    return true;
 }
 
 /// A "Next steps" chip of the help card: `step.type` added beside `fromId` and wired the way the suggestion says. The new id (or -1).

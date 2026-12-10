@@ -1,0 +1,1 @@
+bad/const_generic_mismatch.okay:9:23: error OS2002: expected Fixed<int, 4>, found Fixed<int, 3>

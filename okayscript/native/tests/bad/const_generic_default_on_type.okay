@@ -1,0 +1,8 @@
+module b
+
+struct Box<T = int> {
+    public T value
+}
+
+function main() {
+}

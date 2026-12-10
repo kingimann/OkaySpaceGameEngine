@@ -2927,30 +2927,39 @@ void Round16Particles(OkayRenderer& r, const char* shots) {
         if (shots) PictureShot(r, s, Mat4::Perspective(50.0f, 1.6f, 0.05f, 100.0f) * Mat4::LookAt(eye, at, Vec3{0, 1, 0}), eye, 640, 400,
                                black, 2, shots, "okr_r16_puff_spot_shadow.png");
     }
-    // 3. Under a full cloud cover the sun on a puff is dimmed by the clouds' shadow (as on the ground).
+    // 3. Under a full cloud cover the sun on a puff is dimmed by the clouds' shadow (as on the ground). The clouds' shadow at one
+    //    place moves with their state from run to run (one puff was in a gap once in five runs), so seven puffs 4 m apart
+    //    along x: none may get brighter, and the most shaded one must lose a clear share of its light.
     {
         fs->Screen().sky.atmosphere = true; fs->Screen().sky.clouds = true;
-        double luma[2] = {0, 0};
+        const Vec3 e3{0.0f, 1.0f, 16.0f};
+        const Mat4 v3 = Mat4::Perspective(90.0f, (float)W / H, 0.05f, 200.0f) * Mat4::LookAt(e3, at, Vec3{0, 1, 0});
+        double luma[2][7] = {};
         SceneRenderer::Stats st{};
         for (int on = 0; on < 2; ++on) {
             fs->Screen().sky.cloudShadows = on != 0;
-            Scene s{"puff under clouds"};
+            Scene s{"puffs under clouds"};
             GameObject* sun = s.CreateGameObject("Sun");
             sun->AddComponent<Light>()->ambient = 0.05f;
             sun->transform->localRotation = Quat::Euler(60.0f, 90.0f, 0.0f);
             auto& rs = s.renderSettings;
             rs.skybox = true; rs.skyMode = Scene::RenderSettings::SkyProcedural; rs.tonemap = false;
             rs.cloudCover = 1.0f; rs.cloudDensity = 1.0f; rs.cloudSpeed = 0.0f;
-            R16LitPuff(s, at, 2.0f);
+            for (int k = 0; k < 7; ++k) R16LitPuff(s, Vec3{(float)(k - 3) * 4.0f, 1.0f, 0.0f}, 2.0f);
             s.Start(); s.Update(0.0f); ApplySceneLight(s);
-            const std::vector<std::uint8_t> px = TwoFrames(r, s, vp, eye, W, H, black);
+            const std::vector<std::uint8_t> px = TwoFrames(r, s, v3, e3, W, H, black);
             if (on) st = fs->LastStats();
-            luma[on] = MeanAt(px, W, H, vp, at, 3, 3);
+            for (int k = 0; k < 7; ++k) luma[on][k] = MeanAt(px, W, H, v3, Vec3{(float)(k - 3) * 4.0f, 1.0f, 0.0f}, 3, 1);
         }
-        std::printf("  a puff under a full cloud cover: luma %.1f without the clouds' shadow, %.1f with it (batches %u)\n", luma[0],
-                    luma[1], st.particlesCloudShadowed);
+        double most = 1.0, least = 0.0;
+        for (int k = 0; k < 7; ++k) {
+            const double ratio = luma[1][k] / std::max(luma[0][k], 1.0);
+            most = std::min(most, ratio); least = std::max(least, ratio);
+        }
+        std::printf("  seven puffs under a full cloud cover: with the clouds' shadow they keep %.2f to %.2f of their light (batches %u)\n",
+                    most, least, st.particlesCloudShadowed);
         CHECK(st.clouds && st.particlesCloudShadowed >= 1);
-        CHECK(luma[1] < luma[0] - 8.0);
+        CHECK(most < 0.85 && least < 1.02);
         fs->Screen().sky.atmosphere = false; fs->Screen().sky.clouds = false;
     }
     // 4. Sparks falling onto a slab the camera sees (no Terrain, the plane far below): with "Collide with What the Camera

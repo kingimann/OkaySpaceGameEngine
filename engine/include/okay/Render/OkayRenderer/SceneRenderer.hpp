@@ -172,6 +172,10 @@ public:
         std::uint32_t particleBatches = 0;
         // Round 10: of those batches, the ones drawn with the scene's light, with the sun's shadow and with soft edges.
         std::uint32_t particlesLit = 0, particlesShadowed = 0, particlesSoft = 0;
+        // Round 11, shadows from see-through things: the see-through shadow casters of the frame (alpha under 1, glass),
+        // and their draws into the sun's and the local lights' tint maps (shadow_tint.okayshader).
+        std::uint32_t tintCasters = 0, sunTintDraws = 0, localTintDraws = 0;
+        std::uint32_t reliefDraws = 0;     ///< colour-pass draws with a height picture (parallax occlusion mapping)
         std::uint32_t contactShadows = 0;  ///< flat ground shadows drawn (shadow maps off)
         std::uint32_t shaderReloads = 0;   ///< programs rebuilt from OKAY_SHADER_DIR this frame
         std::uint32_t colorDraws = 0;      ///< draws in the colour pass for the items (instanced groups count once)
@@ -393,6 +397,12 @@ public:
         /// where a particle meets a surface (ParticleSystem::softness; OKAY_SOFT_PARTICLES=0: the hard line).
         bool particleLighting = true;
         bool softParticles = true;
+        /// Round 11: see-through and glass shadow casters cast partial, tinted shadows (the shadow tint maps,
+        /// shadow_tint.okayshader; OKAY_SEETHROUGH_SHADOWS=0: as before, alpha under 1 casts nothing and glass a full
+        /// shadow), and surfaces with a height picture show depth (parallax occlusion mapping, MeshRenderer::heightMap;
+        /// OKAY_RELIEF=0: flat).
+        bool seeThroughShadows = true;
+        bool relief = true;
         /// From DisplaySettings' renderer switches (the quality level, the player's own choices, the environment
         /// variables); a renderer then follows the switches whenever DisplaySettings::Generation() moves.
         ScreenSettings();
@@ -818,6 +828,22 @@ private:
     int ProbesAt(const Vec3& p, const ProbeCube* out[2]) const;
     bool m_envTried = false, m_envOk = false;
     PostPasses m_post;
+    // ---- round 11: shadows from see-through things (shadow_tint.okayshader; LightDataTarget regions 5 and 6) ----
+    /// A see-through shadow caster of the frame: its mesh for the shadow passes and its bounding sphere (radius 0: none known).
+    struct TintCaster { GameObject* go; const Mesh* mesh; const MeshRenderer* mr; Vec3 centre; float radius; };
+    std::vector<TintCaster> m_tintCasters;
+    bool m_tintFrame = false;        // this frame's see-through casters go into the tint maps (not the depth atlases)
+    PassProgram m_tintProg, m_tintSkinProg;
+    bool m_tintTried = false, m_tintOk = false;
+    /// The frame's see-through casters (m_tintCasters), when the switch is on and the tint programs were built.
+    void GatherTintCasters(const Scene& scene, const GameObject* ignore);
+    /// Whether a see-through caster lies within a local light's reach (its tile is then drawn, never traced).
+    bool TintCasterInRange(const LightSample& light) const;
+    /// One light view's see-through casters into the tint map in `view`: `lightVp` the light's view-projection,
+    /// `tileToDevice` the tile's place in the view's clip space, `toMap` world -> the depth tile's (u, v, depth),
+    /// `atlas` the tile's rectangle in the depth atlas `depth`, `halfTexel` half a depth texel of the tile. Returns its draws.
+    std::uint32_t DrawShadowTint(std::uint16_t view, const Mat4& lightVp, const Mat4& tileToDevice, const Mat4& toMap,
+                                 const float atlas[4], float halfTexel, TextureHandle depth, const LightSample* range);
     ParticleFramePass m_particles;
     PassProgram m_depthProg;
     PassProgram m_contactProg;

@@ -46,6 +46,19 @@
 // from a distance picture of the opaque scene drawn first: a short ray toward the sun (blue) and toward up to six local
 // lights (green, alpha; u_contactLights), each darkening only its own light (round 8: RGBA32F, three lamps a channel as
 // 8-bit parts of one whole number; two lamps, one a channel, where the device cannot draw RGBA32F).
+// Depth in a flat surface (round 11; matRelief, the height picture's 128 x 128 tile in the data picture, matTiles2.y):
+// parallax occlusion mapping. The view ray is marched through the relief in the surface's own frame (tangent, bitangent,
+// normal) in 12 (face on) to 48 (grazing) steps of depth until it is under the height picture, the crossing found between
+// the last two steps by the secant; every picture of the surface is then read where the ray landed. A second march of 16
+// steps from there toward the sun finds the relief's own shadow (soft: by how far a higher part rises above that ray). Our
+// own code from the published method: steep parallax mapping (M. McGuire, M. McGuire, "Steep Parallax Mapping", I3D 2005
+// poster) and parallax occlusion mapping with soft self-shadows (N. Tatarchuk, "Practical Parallax Occlusion Mapping",
+// SIGGRAPH 2006 course notes).
+// Shadows from see-through things (round 11; u_tintMap): the depth atlases hold the opaque casters; what the see-through
+// ones (alpha under 1, glass) let through of the sun and of each shadowed lamp is in the tint maps, regions of the data
+// picture, and multiplies that light's colour on every opaque surface (3 x 3 taps a texel apart, weights 1 2 1 each
+// way: with the bilinear read a 4 x 4 tent, so the map's texels do not show as steps along a shadow's edge). A
+// see-through surface takes none (it is in the map itself).
 // The Standard shader's modes (toon, gradient, fresnel, iridescent, hologram, posterize, velvet) are here.
 //
 // Defines: SKINNED (1: blend up to four of bgfx's u_model matrices by a_indices / a_weight; at most 32 joints).
@@ -228,6 +241,11 @@ uniform vec4 u_cloudRect;         // the shadow map's square on the ground: xy i
 uniform vec4 u_ldClouds;          // the shadow map in the light data picture (its region 4, Sky.hpp CloudLayer; r: the sunlight left)
 uniform vec4 u_probeOrigin;
 uniform vec4 u_probeDims;
+uniform vec4 u_tintMap[4];        // round 11, shadows from see-through things (shadow_tint.okayshader's maps in the data
+                                  // picture): [0] the sun's map (xy origin, zw size; its cascades side by side), [1] the
+                                  // local lights' (their tiles in the depth atlas's layout), [2] x the sun's cascades in
+                                  // its map (0: none this frame), y 1: the local map is drawn, zw one texel of a cascade's
+                                  // tile (0..1 across the tile), [3] x one texel of a local tile
 uniform mat4 u_waterLocal;        // WATER: world -> the water's own space
 uniform vec4 u_water;             // WATER: x waves (0 none, 1 Gerstner, 2 short Gerstner waves on the mesh, 3 FFT), y the
                                   // water's time, z Gerstner waves (0..8), w 1 when the camera is under this surface
@@ -282,7 +300,11 @@ property vec4 matVolume = (1, 1, 1, 0);         // KHR_materials_volume: rgb att
                                                 // (metres; 0: no absorption)
 property vec4 matTiles = (-1, -1, -1, -1);     // picture tiles of the material maps: x clear coat (R), y clear coat
                                                // roughness (G), z sheen colour (RGB), w sheen roughness (A); -1 none
-property vec4 matTiles2 = (-1, -1, -1, -1);    // x anisotropy (RG direction, B strength: KHR_materials_anisotropy)
+property vec4 matTiles2 = (-1, -1, -1, -1);    // x anisotropy (RG direction, B strength: KHR_materials_anisotropy),
+                                               // y the height picture (R: 1 the top, 0 the deepest; round 11)
+property vec4 matRelief = (0, 1, 0, 0);        // parallax occlusion mapping (MeshRenderer::heightMap; round 11): x Depth
+                                               // (a share of one repeat of the texture; 0: flat), y 1: Depth Shadows,
+                                               // z 1: Cut Off At Edges
 
 texture albedoMap;
 texture normalMap;
@@ -352,8 +374,80 @@ fragment {
     float mAttDistance = matVolume.w;
     vec3 n0 = normalize(v_normal);
     vec3 N = n0;
+    // ---- round 11: depth in a flat surface (parallax occlusion mapping; the header has the outline) ----
+    vec2 puv = v_uv;            // where the surface's pictures are read: v_uv moved to where the view ray lands in the relief
+    float reliefShadow = 1.0;   // the sun's light the relief's own high parts leave
+    if (WATER < 0.5 && matRelief.x > 0.0 && matTiles2.y > -0.5) {
+        vec3 rT = v_tangent - n0 * dot(n0, v_tangent);
+        vec3 rV = normalize(u_eye.xyz - v_world);
+        float rVz = dot(rV, n0);
+        if (length(rT) > 0.00001 && rVz > 0.0) {
+            rT = normalize(rT);
+            // The way v grows: cross(normal, tangent), turned round where the face's uvs are mirrored (the vertex
+            // colour's alpha, SceneRenderer.cpp ExpandMesh: 1 as built, 0 mirrored).
+            vec3 rB = cross(n0, rT) * (v_color.a > 0.5 ? 1.0 : -1.0);
+            // The height picture's tile in the data picture: read at the coordinates' fraction (the picture repeats).
+            vec2 rOrg = vec2(mod(matTiles2.y, 8.0), floor(matTiles2.y / 8.0 + 0.01));
+            vec2 rK = u_ldDecals.zw / vec2(8.0, 4.0);
+            vec2 rLo = vec2(0.5 / 128.0);
+            vec2 rHi = vec2(1.0 - 0.5 / 128.0);
+            // The view ray through the relief: it enters at the top (depth 0) at v_uv and, going down to the full depth
+            // (1), travels -V.xy / V.z x Depth across the texture. Near grazing the travel is capped at 25 depths.
+            vec2 rFull = vec2(dot(rV, rT), dot(rV, rB)) * (-matRelief.x / max(rVz, 0.04));
+            float rSteps = floor(mix(48.0, 12.0, clamp(rVz, 0.0, 1.0)));
+            float rPrevD = 0.0;
+            float rPrevS = 1.0 - sampleLevel(lightData, u_ldDecals.xy + (rOrg + clamp(fract(v_uv), rLo, rHi)) * rK, 0.0).r;
+            float rHit = -1.0;
+            for k in 0..48 {
+                if (k < rSteps && rHit < 0.0) {
+                    float rD = (k + 1.0) / rSteps;
+                    float rS = 1.0 - sampleLevel(lightData, u_ldDecals.xy + (rOrg + clamp(fract(v_uv + rFull * rD), rLo, rHi)) * rK, 0.0).r;
+                    if (rS <= rD) {
+                        // The ray is under the surface: where the two crossed between the last two steps (a straight
+                        // line through each: the secant).
+                        float rA = max(rPrevS - rPrevD, 0.0);
+                        float rBl = max(rD - rS, 0.0);
+                        rHit = rPrevD + (rD - rPrevD) * (rA / max(rA + rBl, 0.000001));
+                    } else {
+                        rPrevD = rD;
+                        rPrevS = rS;
+                    }
+                }
+            }
+            if (rHit < 0.0) rHit = 1.0;
+            puv = v_uv + rFull * rHit;
+            if (matRelief.z > 0.5) {   // Cut Off At Edges: the ray left the texture's 0..1 square before it landed
+                vec2 rBase = (puv - texOffset) / (abs(tiling) + vec2(0.000001)) * vec2(tiling.x < 0.0 ? -1.0 : 1.0, tiling.y < 0.0 ? -1.0 : 1.0);
+                if (rBase.x < 0.0 || rBase.x > 1.0 || rBase.y < 0.0 || rBase.y > 1.0) discard;
+            }
+            // Depth Shadows: from the landing point a second march toward the sun; a part of the relief that rises above
+            // that ray shades the point, softly (by how far above, over 0.08 of the depth; nearer the point counts more).
+            float rLz = dot(u_sunDir.xyz, n0);
+            if (matRelief.y > 0.5 && rLz > 0.0 && rHit > 0.001) {
+                vec2 rUp = vec2(dot(u_sunDir.xyz, rT), dot(u_sunDir.xyz, rB)) * (matRelief.x * rHit / max(rLz, 0.04));
+                float rOcc = 0.0;
+                for k in 0..16 {
+                    float rF = (k + 0.5) / 16.0;
+                    float rRay = rHit * (1.0 - rF);
+                    float rS = 1.0 - sampleLevel(lightData, u_ldDecals.xy + (rOrg + clamp(fract(puv + rUp * rF), rLo, rHi)) * rK, 0.0).r;
+                    rOcc = max(rOcc, (rRay - rS) / 0.08 * (1.0 - 0.5 * rF));
+                }
+                reliefShadow = 1.0 - clamp(rOcc, 0.0, 1.0);
+            }
+            if (useNormalMap < 0.5) {   // no normal map: the relief's own slope turns the normal (central differences)
+                float rE = 1.0 / 128.0;
+                float rHl = sampleLevel(lightData, u_ldDecals.xy + (rOrg + clamp(fract(puv - vec2(rE, 0.0)), rLo, rHi)) * rK, 0.0).r;
+                float rHr = sampleLevel(lightData, u_ldDecals.xy + (rOrg + clamp(fract(puv + vec2(rE, 0.0)), rLo, rHi)) * rK, 0.0).r;
+                float rHd = sampleLevel(lightData, u_ldDecals.xy + (rOrg + clamp(fract(puv - vec2(0.0, rE)), rLo, rHi)) * rK, 0.0).r;
+                float rHu = sampleLevel(lightData, u_ldDecals.xy + (rOrg + clamp(fract(puv + vec2(0.0, rE)), rLo, rHi)) * rK, 0.0).r;
+                float rSl = matRelief.x * normalStrength / (2.0 * rE);
+                vec3 rN = rT * ((rHl - rHr) * rSl) + rB * ((rHd - rHu) * rSl) + n0;
+                if (length(rN) > 0.00001) N = normalize(rN);
+            }
+        }
+    }
     if (useNormalMap > 0.5) {   // the tangent-space normal map turns N
-        vec3 tn = sampleBias(normalMap, v_uv, u_mipBias.x).xyz * 2.0 - 1.0;
+        vec3 tn = sampleBias(normalMap, puv, u_mipBias.x).xyz * 2.0 - 1.0;
         tn.xy *= normalStrength;
         vec3 T = v_tangent - N * dot(N, v_tangent);
         if (length(T) > 0.00001) {
@@ -364,16 +458,16 @@ fragment {
         }
     }
     vec3 base = baseColor * v_color.rgb;
-    if (useAlbedoMap > 0.5) base *= sampleBias(albedoMap, v_uv, u_mipBias.x).rgb;
+    if (useAlbedoMap > 0.5) base *= sampleBias(albedoMap, puv, u_mipBias.x).rgb;
     vec3 emis = emissiveColor;
-    if (useEmissiveMap > 0.5) emis *= sampleBias(emissiveMap, v_uv, u_mipBias.x).rgb;
+    if (useEmissiveMap > 0.5) emis *= sampleBias(emissiveMap, puv, u_mipBias.x).rgb;
     float shiny = glossExponent;
     float metalK = metalness;
     float specK = specularAmount;
     float mapRough = -1.0;   // the roughness a metal-roughness map gives (-1: none; then it comes from the shininess)
     if (useMrMap > 0.5) {   // glTF packing: G roughness, B metalness; the importer's roughness factor (Pbr.hpp
                             // RoughnessFromImportedShininess) times the map, and glTF's 4 % for every non-metal
-        vec4 mr = sampleBias(mrMap, v_uv, u_mipBias.x);
+        vec4 mr = sampleBias(mrMap, puv, u_mipBias.x);
         metalK *= mr.b;
         float factor = roughness >= 0.0 ? roughness : clamp(1.0 - (glossExponent - 4.0) / 124.0, 0.0, 1.0);
         mapRough = clamp(factor * mr.g, 0.0, 1.0);
@@ -396,7 +490,7 @@ fragment {
     bool toon = shadingMode > 1.5 && shadingMode < 2.5 && toonBands > 0.5;
 
     // A custom surface decides what goes into the lighting: it reads and writes these names.
-    vec2 uv = v_uv;
+    vec2 uv = puv;
     vec3 position = v_world;
     vec3 view = V;
     vec3 vcolor = v_color.rgb;
@@ -682,7 +776,7 @@ fragment {
         // layers below (they are scaled by 1 - coat x Fresnel(n.v)).
         // The material maps (MeshRenderer clearCoatMap ...): 128 x 128 copies in the data picture's picture tiles, read
         // at the texture coordinates' fraction (each map repeats).
-        vec2 mtuv = clamp(fract(v_uv), vec2(0.5 / 128.0), vec2(1.0 - 0.5 / 128.0));
+        vec2 mtuv = clamp(fract(puv), vec2(0.5 / 128.0), vec2(1.0 - 0.5 / 128.0));
         float ccK = clamp(mClearCoat, 0.0, 1.0);
         float ccRough = clamp(mClearCoatRough, 0.045, 1.0);
         if (matTiles.x > -0.5)
@@ -1110,6 +1204,48 @@ fragment {
         if (rtHere && mod(u_rt.w, 2.0) > 0.5 && receiveShadows > 0.5) sunShadow = 1.0 - u_shadowSun.y * (1.0 - rtA.x);   // traced
         else sunShadow = min(sunShadow, 1.0 - u_shadowSun.y * (1.0 - contactSh.b));
 
+        // ---- round 11: what the see-through casters let through of the sun (the tint map of the cascade the point is in) ----
+        bool tintHere = receiveShadows > 0.5 && alpha > 0.999 && mTransmission <= 0.0 && WATER < 0.5;
+        vec3 sunTint = vec3(1.0);
+        if (u_tintMap[2].x > 0.5 && tintHere) {
+            // The cascade as the shadow picks it: the tightest that holds the point; in the outer 18 % of its radius the
+            // next one's map is blended in (the maps' texels differ in size: no step in the tint's edge at the seam).
+            float tpick = -1.0;
+            float tblend = 0.0;
+            for c in 0..4 {
+                vec4 tsph = u_cascadeSphere[c];
+                float td = distance(v_world, tsph.xyz);
+                if (tpick < 0.0 && c < u_tintMap[2].x && td < tsph.w) {
+                    tpick = c;
+                    float tedge = tsph.w * 0.82;
+                    if (td > tedge && c + 1.0 < u_tintMap[2].x) tblend = (td - tedge) / (tsph.w - tedge);
+                }
+            }
+            vec3 tintPick = vec3(1.0);
+            vec3 tintNext = vec3(1.0);
+            for c in 0..4 {
+                if (tpick >= 0.0 && (c == tpick || (tblend > 0.0 && c == tpick + 1.0))) {
+                    vec3 tq = (u_cascadeMatrix[c] * vec4(v_world, 1.0)).xyz;
+                    vec3 tacc = vec3(4.0);
+                    if (tq.z < 1.0 && tq.x >= 0.0 && tq.x <= 1.0 && tq.y >= 0.0 && tq.y <= 1.0) {
+                        vec2 te = u_tintMap[2].zw;
+                        tacc = vec3(0.0);
+                        for k in 0..9 {   // 3 x 3 taps a texel apart, weights 1 2 1 each way (with the bilinear read: a 4 x 4 tent)
+                            float tkx = mod(k, 3.0) - 1.0;
+                            float tky = floor(k / 3.0 + 0.01) - 1.0;
+                            vec2 tp = clamp(tq.xy + vec2(tkx, tky) * te, te, vec2(1.0) - te);
+                            tacc += sampleLevel(lightData, u_tintMap[0].xy + vec2((c + tp.x) / u_tintMap[2].x, tp.y) * u_tintMap[0].zw, 0.0).rgb
+                                  * ((2.0 - abs(tkx)) * (2.0 - abs(tky)) * 0.25);
+                        }
+                    }
+                    if (c == tpick) tintPick = tacc * 0.25; else tintNext = tacc * 0.25;
+                }
+            }
+            float tfade = 1.0;
+            if (u_shadowSun.w > 0.0) tfade = 1.0 - smoothstep(u_shadowSun.w * 0.8, u_shadowSun.w, length(v_world - u_eye.xyz));
+            sunTint = mix(vec3(1.0), clamp(mix(tintPick, tintNext, tblend), vec3(0.0), vec3(1.0)), u_shadowSun.y * tfade);
+        }
+
         // ---- the lights ----
         // CLUSTERED: the cluster this pixel is in (the same sums as cluster.okayshader) and its light count.
         // Without CLUSTERED at most the fixed list's 16 (a program built without clusters in a clustered frame: a surface
@@ -1272,7 +1408,11 @@ fragment {
                     at *= mask;
                 }
                 float lsh = 1.0;
-                if (lp.w < 0.5 && abs(i - u_shadowSun.x) < 0.5) lsh = sunShadow;
+                vec3 ltint = vec3(1.0);   // round 11: what see-through casters let through of this light
+                if (lp.w < 0.5 && abs(i - u_shadowSun.x) < 0.5) {
+                    lsh = sunShadow * (1.0 - u_shadowSun.y * (1.0 - reliefShadow));   // (and the relief's own shadow, round 11)
+                    ltint = sunTint;
+                }
                 if (lp.w < 0.5 && u_cloudShadow.x > 0.5 && abs(i - u_cloudShadow.y) < 0.5) {   // under the clouds
                     vec2 cq = (v_world.xz - u_cloudRect.xy) / u_cloudRect.z;   // outside the square: its edge
                     cq = clamp(cq, vec2(0.004), vec2(0.996));   // inside the region: never the next one's texels
@@ -1418,6 +1558,18 @@ fragment {
                             }
                             }
                             lsh = 1.0 - linfo.y * (1.0 - ls / 12.0);
+                            if (u_tintMap[2].y > 0.5 && tintHere) {   // the lamp's tint tile (the depth tile's own place)
+                                float lte = u_tintMap[3].x;
+                                vec3 lacc = vec3(0.0);
+                                for k in 0..9 {   // (the sun's 3 x 3 taps and weights)
+                                    float lkx = mod(k, 3.0) - 1.0;
+                                    float lky = floor(k / 3.0 + 0.01) - 1.0;
+                                    vec2 ltp = clamp(lq.xy + vec2(lkx, lky) * lte, vec2(lte), vec2(1.0 - lte));
+                                    lacc += sampleLevel(lightData, u_tintMap[1].xy + (org + ltp / lgrid) * u_tintMap[1].zw, 0.0).rgb
+                                          * ((2.0 - abs(lkx)) * (2.0 - abs(lky)) * 0.0625);
+                                }
+                                ltint = mix(vec3(1.0), clamp(lacc, vec3(0.0), vec3(1.0)), linfo.y);
+                            }
                         }
                     }
                 }
@@ -1440,6 +1592,8 @@ fragment {
                 if (cIdA.w < 0.5) lsh = min(lsh, 1.0 - u_contactLights[2].w * (1.0 - contactB.x));
                 if (cIdB.x < 0.5) lsh = min(lsh, 1.0 - u_contactLights[3].x * (1.0 - contactB.y));
                 if (cIdB.y < 0.5) lsh = min(lsh, 1.0 - u_contactLights[3].y * (1.0 - contactB.z));
+                if (lin) ltint = pow(ltint, vec3(2.2));   // (the maps hold display values, as a base colour is)
+                lc.rgb *= ltint;
                 if ((specOn || ccK > 0.0 || sheenOn) && at * lsh > 0.0) {   // the coat and the sheen also on a material with no specular
                     // GGX x height-correlated Smith x Schlick (Pbr.hpp SpecularTerm), times pi: the light colours carry
                     // the 1 / pi of a Lambert surface.
@@ -1571,14 +1725,14 @@ fragment {
         lit += amb * (vec3(1.0) - envE) * sao;   // the ambient, less what the surface reflects of its surroundings
         if (shadingMode > 7.5) lit += fz0 * fz0 * lit * 0.6;   // velvet: a fuzzy sheen at grazing angles
         float ao = 1.0;
-        if (useAoMap > 0.5) ao = 1.0 - aoStrength * (1.0 - luminance(sampleBias(aoMap, v_uv, u_mipBias.x).rgb));
+        if (useAoMap > 0.5) ao = 1.0 - aoStrength * (1.0 - luminance(sampleBias(aoMap, puv, u_mipBias.x).rgb));
         lit *= ao;
         if (!lin && !toon) {   // roll off above 1 (the filmic path has ACES instead)
             vec3 over = max(lit - 1.0, vec3(0.0));
             lit = clamp(lit, 0.0, 1.0) + 0.3 * (1.0 - exp(-over / 0.3));
         }
         float gloss = 1.0;
-        if (useGlossMap > 0.5) gloss = luminance(sampleBias(glossMap, v_uv, u_mipBias.x).rgb);
+        if (useGlossMap > 0.5) gloss = luminance(sampleBias(glossMap, puv, u_mipBias.x).rgb);
         // Metals have no diffuse; the environment's reflection is darkened by the ambient occlusion as well.
         // ---- transmission (glTF KHR_materials_transmission, _volume, _ior): the light from behind, refracted. The ray
         // bends into the surface (Snell's law, n1 sin t1 = n2 sin t2, written out as GLSL's refract), crosses the

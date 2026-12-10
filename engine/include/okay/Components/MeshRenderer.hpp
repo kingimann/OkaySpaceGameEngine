@@ -208,6 +208,20 @@ public:
     /// 128 x 128 copies (their pictures share the lit program's data picture). Empty = none.
     std::string clearCoatMap, clearCoatRoughnessMap, sheenColorMap, sheenRoughnessMap, anisotropyMap;
 
+    // ---- Depth in a flat surface (OkayRenderer: parallax occlusion mapping; docs/rendering/okay_renderer.md "Round 11") ----
+    /// A height picture (its red channel: white the top of the surface, black the deepest part). With one, the surface
+    /// shows real depth as the camera moves, the high parts hiding the low ones, though the mesh stays flat. OkayRenderer
+    /// reads it as a 128 x 128 copy (it shares the lit program's data picture, as the maps above). Empty = flat.
+    std::string heightMap;
+    /// How deep black lies under the surface, as a share of one repeat of the texture (0.05: a twentieth of its width).
+    float heightScale = 0.05f;
+    /// The high parts shade the low parts from the sun (a second march, toward the sun).
+    bool heightShadows = true;
+    /// Cut the surface off where the view ray leaves the texture's 0..1 square before it lands: a real silhouette at the
+    /// edge of a mesh whose texture covers it exactly once (a plane, a wall panel). Leave off where the texture wraps
+    /// around the mesh (a ball, a pipe): the seam would open.
+    bool heightClipEdges = false;
+
     /// Optional matcap (lit-sphere) image, sampled by the camera-space normal.
     /// This is the technique MakeHuman uses for soft, skin-like shading: it bakes
     /// the entire lighting response into a sphere image, so subtle surface relief

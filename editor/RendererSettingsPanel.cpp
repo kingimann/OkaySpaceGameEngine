@@ -110,6 +110,7 @@ bool DrawRendererSwitches() {
     const int detailed = 2;   // Shading in corners: "Detailed" (the contact rays ride on its horizon pass)
     changed |= DrawSwitch(RendererSwitch::ContactShadows, RendererSwitch::AmbientOcclusion, detailed);
     changed |= DrawSwitch(RendererSwitch::ShadowCache, RendererSwitch::ShadowQuality);
+    changed |= DrawSwitch(RendererSwitch::SeeThroughShadows);
     changed |= DrawSwitch(RendererSwitch::ManyLights);
     changed |= DrawSwitch(RendererSwitch::VolumetricFog);
     ImGui::TextDisabled("Speed and memory");
@@ -133,6 +134,8 @@ bool DrawRendererSwitches() {
     changed |= DrawSwitch(RendererSwitch::MotionBlur);
     changed |= DrawSwitch(RendererSwitch::FilmGrain);
     changed |= DrawSwitch(RendererSwitch::LensFlare);
+    ImGui::TextDisabled("Surfaces");
+    changed |= DrawSwitch(RendererSwitch::Relief);
     ImGui::TextDisabled("Particles");
     changed |= DrawSwitch(RendererSwitch::ParticleLighting);
     changed |= DrawSwitch(RendererSwitch::SoftParticles);

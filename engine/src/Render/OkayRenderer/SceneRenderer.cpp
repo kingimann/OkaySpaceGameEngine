@@ -16,6 +16,7 @@
 #include "okay/Components/MeshRenderer.hpp"
 #include "okay/Components/ParticleSystem.hpp"
 #include "okay/Components/SkinnedMesh.hpp"
+#include "okay/Components/Terrain.hpp"
 #include "okay/Components/Water.hpp"
 #include "okay/Components/WorldStreamer.hpp"
 #include "okay/Core/Log.hpp"
@@ -491,6 +492,7 @@ void ScreenFromSettings(SceneRenderer::ScreenSettings& s) {
     s.seeThroughShadows = DisplaySettings::EffectiveRendererSwitch(RS::SeeThroughShadows) != 0;
     s.relief = DisplaySettings::EffectiveRendererSwitch(RS::Relief) != 0;
     s.particleShadows = DisplaySettings::EffectiveRendererSwitch(RS::ParticleShadows) != 0;
+    s.terrainLayers = DisplaySettings::EffectiveRendererSwitch(RS::TerrainLayers) != 0;
     // The water pieces (Water.hpp).
     WaterSettings& wat = s.water;
     wat.fftWaves = DisplaySettings::EffectiveRendererSwitch(RS::OceanWaves) != 0;
@@ -3605,7 +3607,9 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         "okp_gradientTop", "okp_gradientBottom", "okp_roughness",
         // the richer material models
         "okp_matCoat", "okp_matSheen", "okp_matSss", "okp_matExtra", "okp_matVolume", "okp_matTiles", "okp_matTiles2",
-        "okp_matRelief"};   // round 11: the height picture (parallax occlusion mapping)
+        "okp_matRelief",    // round 11: the height picture (parallax occlusion mapping)
+        // round 13: a terrain's painted layers blended per pixel (count, height blend, weights size; each layer's tint and tiling)
+        "okp_matLayers", "okp_matLayer0", "okp_matLayer1", "okp_matLayer2", "okp_matLayer3"};
     constexpr int kPropCount = (int)(sizeof kProps / sizeof kProps[0]);
     struct Material {
         float v[kPropCount][4];
@@ -3667,7 +3671,31 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         // Round 12: w the cut-out level (MeshRenderer::alphaCutoff; lit cuts where opacity x the picture's alpha is under it).
         set(33, reliefTile >= 0 ? std::min(mr->heightScale, 0.5f) : 0.0f, mr->heightShadows ? 1.0f : 0.0f, mr->heightClipEdges ? 1.0f : 0.0f,
             mr->CutOut() ? std::min(mr->alphaCutoff, 1.0f) : 0.0f);
-        const TextureHandle t6[6] = {tex, nTex, gTex, aoTex, mrTex, eTex};
+        TextureHandle t6[6] = {tex, nTex, gTex, aoTex, mrTex, eTex};
+        // Round 13: a Terrain's painted layers per pixel. Its MeshRenderer carries the baked ground picture (what the other
+        // renderers draw); here the colour slot holds the weights and the four slots a terrain does not use (gloss,
+        // occlusion, metal-roughness, emission) hold the layers' own pictures, blended in lit by Terrain::BlendLayers.
+        set(34, 0.0f, 0.0f, 0.0f, 0.0f);
+        const Terrain* terr = m_screenSettings.terrainLayers && !custBad && !unlit && it.go && !it.batched && mr->shader == MeshRenderer::Shader::Standard
+                                  ? it.go->GetComponent<Terrain>() : nullptr;
+        if (terr && !terr->layers.empty() && mr->texture == terr->SplatName()) {
+            const TextureHandle wTex = TextureFor(terr->WeightsName());
+            if (wTex.Valid()) {
+                const int nl = std::min((int)terr->layers.size(), (int)Terrain::kMaxLayers);
+                set(34, (float)nl, std::min(1.0f, std::max(0.0f, terr->layerHeightBlend)), (float)terr->Dim(), 0.0f);
+                t6[0] = wTex;
+                for (int k = 0; k < 4; ++k) {
+                    const TerrainLayer* l = k < nl ? &terr->layers[(std::size_t)k] : nullptr;
+                    const TextureHandle lt = l && !l->texture.empty() ? TextureFor(l->texture) : TextureHandle{};
+                    t6[2 + k] = lt;   // gloss, ao, metal-roughness, emission: none of them a terrain's own (their use flags 0)
+                    // w: the repeats across the terrain, negative where the picture's alpha is its height
+                    const float rep = l ? std::max(std::fabs(l->tiling), 0.001f) : 1.0f;
+                    if (l) set(35 + k, l->tint.r, l->tint.g, l->tint.b, terr->LayerAlphaHeight(k) && lt.Valid() ? -rep : rep);
+                    else set(35 + k, 0.0f, 0.0f, 0.0f, 1.0f);
+                }
+                set(15, 0.0f); set(16, 0.0f); set(17, 0.0f); set(18, 0.0f);
+            }
+        }
         for (int k = 0; k < 6; ++k) m.tex[k] = t6[k].id;
         m.pixel = mr->texFilter == MeshRenderer::TexFilter::Pixel ? 1 : 0;
         // The reflection probes around the item's centre (its object's position).
@@ -3676,6 +3704,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     auto setMaterial = [&](const Material& m) {
         for (int k = 0; k < kPropCount; ++k) Uniform(kProps[k], m.v[k]);
         if (m.v[33][0] > 0.0f) ++m_stats.reliefDraws;
+        if (m.v[34][0] > 0.5f) ++m_stats.terrainLayerDraws;
         // The item's reflection probes (lit.okayshader u_refl*): boxes, blend, intensity, capture point, box projection.
         float rInfo[4] = {0, 0, 0, 0}, rMin[8] = {0}, rMax[8] = {0}, rPos[8] = {0};
         for (int k = 0; k < 2; ++k) {

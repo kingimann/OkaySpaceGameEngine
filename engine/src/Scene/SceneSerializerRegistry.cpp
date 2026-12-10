@@ -11,6 +11,7 @@
 #include <iostream>
 #include <charconv>
 #include <limits>
+#include <cmath>
 #include <locale>
 #include "okay/Animation/HumanoidLibrary.hpp"
 #include "okay/Animation/HumanoidActions.hpp"
@@ -760,6 +761,7 @@ void RegisterBuiltinComponentSerializers() {
         KvOut k{out};
         if (which > 0) k("i", which);   // the first terrain omits it: an older file has no index
         k("n", (int)t->layers.size())("res", t->splatResolution);
+        if (t->layerHeightBlend > 0.0f) k("hb", t->layerHeightBlend);   // round 13: only when set (older files have none)
         for (std::size_t i = 0; i < t->layers.size(); ++i) {
             const std::string p = "l" + std::to_string(i);
             const TerrainLayer& l = t->layers[i];
@@ -779,6 +781,9 @@ void RegisterBuiltinComponentSerializers() {
         int n = 0;
         k.i("n", n); k.i("res", t->splatResolution);
         t->splatResolution = std::min(4096, std::max(64, t->splatResolution));
+        t->layerHeightBlend = 0.0f;
+        k.f("hb", t->layerHeightBlend);
+        t->layerHeightBlend = std::isfinite(t->layerHeightBlend) ? std::min(1.0f, std::max(0.0f, t->layerHeightBlend)) : 0.0f;
         n = std::min(n, Terrain::kMaxLayers);
         t->layers.clear();
         for (int i = 0; i < n; ++i) {

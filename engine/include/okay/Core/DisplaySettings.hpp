@@ -57,6 +57,8 @@ enum class RendererSwitch : int {
     Relief,               ///< surfaces with a height picture show real depth (parallax occlusion mapping) (OKAY_RELIEF)
     // Round 12: particles cast shadows (ParticleSystem::castShadows chooses per system; this allows it).
     ParticleShadows,      ///< smoke and dust cast soft, partial shadows (OKAY_PARTICLE_SHADOWS)
+    // Round 13: a terrain's painted layers blended per pixel (Terrain::layers).
+    TerrainLayers,        ///< painted ground layers sharp up close, with height blending (OKAY_TERRAIN_LAYERS)
     Count
 };
 constexpr int kRendererSwitches = (int)RendererSwitch::Count;

@@ -306,6 +306,14 @@ property vec4 matRelief = (0, 1, 0, 0);        // parallax occlusion mapping (Me
                                                // (a share of one repeat of the texture; 0: flat), y 1: Depth Shadows,
                                                // z 1: Cut Off At Edges; w the cut-out level (round 12,
                                                // MeshRenderer::alphaCutoff; 0: none)
+property vec4 matLayers = (0, 0, 2, 0);         // round 13, a Terrain's painted layers per pixel: x layers (0: not a
+                                                // terrain; then the colour slot is the weights picture, the gloss,
+                                                // occlusion, metal-roughness and emission slots the layers' pictures),
+                                                // y Height Blend, z the weights picture's size (Terrain::Dim)
+property vec4 matLayer0 = (1, 1, 1, 1);         // each layer: rgb its tint, w its repeats across the terrain (negative:
+property vec4 matLayer1 = (1, 1, 1, 1);         // the picture's alpha is its height, else the tinted colour's brightness)
+property vec4 matLayer2 = (1, 1, 1, 1);
+property vec4 matLayer3 = (1, 1, 1, 1);
 
 texture albedoMap;
 texture normalMap;
@@ -464,7 +472,35 @@ fragment {
     if (useAlbedoMap > 0.5) albedoTexel = sampleBias(albedoMap, puv, u_mipBias.x);
     if (WATER < 0.5 && matRelief.w > 0.0 && opacity * albedoTexel.a < matRelief.w) discard;
     vec3 base = baseColor * v_color.rgb;
-    if (useAlbedoMap > 0.5) base *= albedoTexel.rgb;
+    if (WATER < 0.5 && matLayers.x > 0.5) {
+        // ---- round 13: a Terrain's painted layers, blended per pixel (Terrain::BlendLayers: the rule its baked ground
+        // picture uses). The weights picture has one texel per height-grid vertex, layer k in channel k. ----
+        vec4 lw = sampleLevel(albedoMap, (v_uv * (matLayers.z - 1.0) + vec2(0.5)) / matLayers.z, 0.0);
+        vec4 lt0 = sampleBias(glossMap, puv * abs(matLayer0.w), u_mipBias.x);
+        vec4 lt1 = sampleBias(aoMap, puv * abs(matLayer1.w), u_mipBias.x);
+        vec4 lt2 = sampleBias(mrMap, puv * abs(matLayer2.w), u_mipBias.x);
+        vec4 lt3 = sampleBias(emissiveMap, puv * abs(matLayer3.w), u_mipBias.x);
+        vec3 lc0 = lt0.rgb * matLayer0.rgb;
+        vec3 lc1 = lt1.rgb * matLayer1.rgb;
+        vec3 lc2 = lt2.rgb * matLayer2.rgb;
+        vec3 lc3 = lt3.rgb * matLayer3.rgb;
+        vec4 lwk = vec4(lw.r, matLayers.x > 1.5 ? lw.g : 0.0, matLayers.x > 2.5 ? lw.b : 0.0, matLayers.x > 3.5 ? lw.a : 0.0);
+        vec4 lsh = lwk;
+        if (matLayers.y > 0.0) {   // Height Blend: each layer scores its weight + Height Blend x its height; within 0.1 of the best they mix
+            vec3 lum = vec3(0.2126, 0.7152, 0.0722);
+            vec4 lh = vec4(matLayer0.w < 0.0 ? lt0.a : dot(lc0, lum), matLayer1.w < 0.0 ? lt1.a : dot(lc1, lum),
+                           matLayer2.w < 0.0 ? lt2.a : dot(lc2, lum), matLayer3.w < 0.0 ? lt3.a : dot(lc3, lum));
+            vec4 lsc = lwk + matLayers.y * clamp(lh, vec4(0.0), vec4(1.0));
+            float lbest = max(max(lwk.x > 0.0 ? lsc.x : -1000.0, lwk.y > 0.0 ? lsc.y : -1000.0),
+                              max(lwk.z > 0.0 ? lsc.z : -1000.0, lwk.w > 0.0 ? lsc.w : -1000.0));
+            vec4 lb = max(lsc - vec4(lbest - 0.1), vec4(0.0)) * lwk;
+            float lbs = lb.x + lb.y + lb.z + lb.w;
+            if (lbs > 0.0) lsh = lb / lbs;
+        }
+        base *= lc0 * lsh.x + lc1 * lsh.y + lc2 * lsh.z + lc3 * lsh.w;
+    } else if (useAlbedoMap > 0.5) {
+        base *= albedoTexel.rgb;
+    }
     vec3 emis = emissiveColor;
     if (useEmissiveMap > 0.5) emis *= sampleBias(emissiveMap, puv, u_mipBias.x).rgb;
     float shiny = glossExponent;

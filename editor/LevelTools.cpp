@@ -636,7 +636,12 @@ void DrawTerrainLayersUI(EditorState& ed, Terrain& t) {
     const char* rn[] = {"256", "512", "1024", "2048"};
     ImGui::SetNextItemWidth(oked::UiPx(100));
     if (ImGui::Combo("Detail (px)##tl", &ri, rn, 4)) { t.splatResolution = resv[ri]; t.MarkSplatDirty(); t.Apply(); ed.dirty = true; }
-    Tip("Size of the ground picture the layers are blended into. Bigger is sharper and uses more memory.");
+    Tip("Size of the ground picture the layers are blended into. Bigger is sharper and uses more memory. With "
+        "Sharp painted ground on (Graphics features), OkayRenderer mixes the layers for every pixel instead.");
+    ImGui::SetNextItemWidth(oked::UiPx(100));
+    if (ImGui::SliderFloat("Height Blend##tl", &t.layerHeightBlend, 0.0f, 1.0f, "%.2f")) { t.MarkSplatDirty(); t.Apply(); ed.dirty = true; }
+    Tip("Where two layers meet, the higher parts of each picture (stones, clumps) push through the other instead of the two "
+        "fading evenly. A picture's height is its alpha where it has see-through parts, else its brightness. 0: an even fade.");
     if (ImGui::Checkbox("Paint layers in the 3D view##tl", &s_layerPaint)) SetLayerPaint(ed);
     Tip("Drag on the terrain in the Scene view to paint the selected layer. Shift erases. Esc leaves the brush.");
     ImGui::SliderFloat("Radius##tl", &s_layerRadius, 0.5f, 60.0f, "%.1f");

@@ -36,6 +36,7 @@
 #include "okay/Components/ReflectionProbe.hpp"
 #include "okay/Components/Decal.hpp"
 #include "okay/Components/Water.hpp"
+#include "okay/Components/Terrain.hpp"
 #include "okay/Environment/WaterShading.hpp"
 #include "okay/Render/LightProbeBake.hpp"
 #include "okay/Render/OkayRenderer/Textures.hpp"
@@ -766,6 +767,231 @@ void CourtyardShowcase(OkayRenderer& r, const char* shots, const float clear[4])
 }
 
 
+// ---- Round 13 (docs/rendering/okay_renderer.md "Round 13"). Each part sets the settings it needs and puts them back;
+// with OKAY_TEST_ROUND13_ONLY set main runs only these, right after starting the renderer. ----
+
+// Mean of channel `ch` (3: the luma) over the (2 half + 1)^2 pixels around world point `p` (rows top-down, as Bytes gives them).
+double MeanAt(const std::vector<std::uint8_t>& px, int W, int H, const Mat4& vp, const Vec3& p, int ch, int half) {
+    const Vec4 c = vp * Vec4{p, 1.0f};
+    const int cx = (int)((c.x / c.w * 0.5f + 0.5f) * (float)W), cy = (int)((0.5f - c.y / c.w * 0.5f) * (float)H);
+    double sum = 0.0;
+    int n = 0;
+    for (int y = cy - half; y <= cy + half; ++y)
+        for (int x = cx - half; x <= cx + half; ++x) {
+            if (x < 0 || y < 0 || x >= W || y >= H) continue;
+            const std::size_t i = ((std::size_t)y * (std::size_t)W + (std::size_t)x) * 4;
+            sum += ch == 3 ? 0.2126 * px[i] + 0.7152 * px[i + 1] + 0.0722 * px[i + 2] : (double)px[i + (std::size_t)ch];
+            ++n;
+        }
+    return n ? sum / n : 0.0;
+}
+
+// One sample a pixel and nothing that moves from frame to frame or draws over the scene (rounds 10 to 13 start from it).
+void PlainFrame(SceneRenderer* fs) {
+    fs->Screen().antiAliasing = AntiAliasing::Off; fs->Screen().ssr.on = false; fs->Screen().fog.on = false;
+    fs->Screen().sky.atmosphere = false; fs->Screen().sky.clouds = false; fs->Screen().camera.lensFlare = false;
+    fs->Screen().contactShadows = false;
+}
+
+// The standard deviation of the luma over a w x h window centred on world point `p`.
+double LumaSpread(const std::vector<std::uint8_t>& px, int W, int H, const Mat4& vp, const Vec3& p, int half) {
+    const Vec4 c = vp * Vec4{p, 1.0f};
+    const int cx = (int)((c.x / c.w * 0.5f + 0.5f) * (float)W), cy = (int)((0.5f - c.y / c.w * 0.5f) * (float)H);
+    double s = 0.0, s2 = 0.0;
+    int n = 0;
+    for (int y = cy - half; y <= cy + half; ++y)
+        for (int x = cx - half; x <= cx + half; ++x) {
+            if (x < 0 || y < 0 || x >= W || y >= H) continue;
+            const std::size_t i = ((std::size_t)y * (std::size_t)W + (std::size_t)x) * 4;
+            const double l = 0.2126 * px[i] + 0.7152 * px[i + 1] + 0.0722 * px[i + 2];
+            s += l; s2 += l * l; ++n;
+        }
+    if (n == 0) return 0.0;
+    const double m = s / n;
+    return std::sqrt(std::max(0.0, s2 / n - m * m));
+}
+
+void SaveShot(const char* shots, const char* name, const std::vector<std::uint8_t>& px, int W, int H) {
+    if (!shots) return;
+    rhitest::SaveUpright(std::string(shots) + "/" + name, rhitest::FlipRows(px.data(), W, H), W, H);
+}
+
+// A sun from above at `elevation` degrees with some ambient light.
+void R13Sun(Scene& s, float elevation, float yaw, float intensity) {
+    GameObject* sun = s.CreateGameObject("Sun");
+    Light* sl = sun->AddComponent<Light>();
+    sl->intensity = intensity; sl->ambient = 0.3f;
+    sun->transform->localRotation = Quat::Euler(elevation, yaw, 0.0f);
+    if (sun->transform->Forward().y > 0.0f) sun->transform->localRotation = Quat::Euler(-elevation, yaw, 0.0f);
+}
+
+// (b) A terrain's painted layers per pixel (Terrain::layers, lit.okayshader matLayers).
+void Round13Terrain(OkayRenderer& r, const char* shots) {
+    SceneRenderer* fs = r.Scene3D();
+    if (!fs) return;
+    TEST_STEP("round 13: painted terrain layers blended per pixel: sharp up close, the same colours as the bake, height blending");
+    const SceneRenderer::ScreenSettings keep = fs->Screen();
+    const bool keepSh = ShadowsEnabled();
+    fs->FollowSettingsNow();
+    PlainFrame(fs);
+    ShadowsEnabled() = false;
+    // A 16 x 16 checker picture (8 x 8 texel blocks: crisp at any filter) and a picture whose left half has alpha 1, its
+    // right half alpha 0 (its colour red throughout: the alpha is its height).
+    Image checker(16, 16), halfAlpha(16, 16);
+    for (int y = 0; y < 16; ++y)
+        for (int x = 0; x < 16; ++x) {
+            const bool on = ((x / 8) + (y / 8)) % 2 == 0;
+            checker.SetPixel(x, y, on ? Color(0.95f, 0.95f, 0.95f, 1.0f) : Color(0.05f, 0.05f, 0.05f, 1.0f));
+            halfAlpha.SetPixel(x, y, Color(0.9f, 0.1f, 0.1f, x < 8 ? 1.0f : 0.0f));
+        }
+    textures::Register("@r13checker", checker);
+    textures::Register("@r13halfalpha", halfAlpha);
+    const int W = 200, H = 120;
+    // An 8 m terrain, flat; layer 0 the checker (64 repeats: 6.25 cm a block), layer 1 plain blue. `split`: layer 0 on the
+    // left half (x < 0), layer 1 on the right; else each at half weight everywhere (`heightBlend`, the half-alpha picture).
+    auto terrainShot = [&](bool split, float heightBlend, const Vec3& eye, const Vec3& at, SceneRenderer::Stats* st, bool savePic,
+                           std::vector<std::uint8_t>* bakeColour) {
+        Scene s{"terrain layers"};
+        s.renderSettings.skybox = false; s.renderSettings.tonemap = false;
+        R13Sun(s, 90.0f, 0.0f, 0.6f);
+        GameObject* g = s.CreateGameObject("Terrain");
+        g->AddComponent<MeshRenderer>();
+        auto* t = g->AddComponent<Terrain>();
+        t->size = 8.0f; t->Resize(16); t->splatResolution = 64; t->layerHeightBlend = heightBlend;
+        TerrainLayer a; a.texture = split ? "@r13checker" : "@r13halfalpha"; a.tiling = split ? 64.0f : 1.0f;
+        TerrainLayer b; b.tint = Color(0.2f, 0.3f, 0.9f, 1.0f);
+        t->AddLayer(a); t->AddLayer(b);
+        const int dim = t->Dim();
+        const std::size_t n = (std::size_t)dim * dim;
+        for (int z = 0; z < dim; ++z)
+            for (int x = 0; x < dim; ++x) {
+                const std::size_t i = (std::size_t)z * dim + x;
+                const std::uint8_t w1 = split ? (x >= dim / 2 ? 255 : 0) : 128;
+                t->splat[n + i] = w1; t->splat[i] = (std::uint8_t)(255 - w1);
+            }
+        t->MarkSplatDirty();
+        s.Start(); s.Update(0.0f); ApplySceneLight(s);
+        if (bakeColour) {   // the baked ground picture's colour at the terrain's quarter points (x -2 and +2, z 0)
+            const Image* bake = t->SplatImage();
+            bakeColour->clear();
+            for (float u : {0.25f, 0.75f}) {
+                const Color c = bake ? bake->GetPixel((int)(u * 64), 32) : Color(0, 0, 0, 0);
+                bakeColour->push_back((std::uint8_t)std::lround(c.r * 255)); bakeColour->push_back((std::uint8_t)std::lround(c.g * 255));
+                bakeColour->push_back((std::uint8_t)std::lround(c.b * 255));
+            }
+        }
+        const Mat4 vp = Mat4::Perspective(50.0f, (float)W / H, 0.05f, 100.0f) * Mat4::LookAt(eye, at, Vec3{0, 0, -1});
+        const float black[4] = {0, 0, 0, 1};
+        std::vector<std::uint8_t> px;
+        for (int k = 0; k < 2; ++k) px = rhitest::Bytes(r.RenderScene(s, vp, eye, W, H, black), W, H);
+        if (st) *st = fs->LastStats();
+        (void)savePic;
+        return std::make_pair(px, vp);
+    };
+    // Up close over the checker side (1.2 m above it): per pixel the 6 cm blocks show; the 64-pixel bake (12.5 cm a texel)
+    // read each block at the same place, so it is one flat grey.
+    const Vec3 eyeC{-2.0f, 1.2f, 0.0f}, atC{-2.0f, 0.0f, 0.0f};
+    SceneRenderer::Stats st{};
+    fs->Screen().terrainLayers = true;
+    auto on = terrainShot(true, 0.0f, eyeC, atC, &st, false, nullptr);
+    fs->Screen().terrainLayers = false;
+    SceneRenderer::Stats stOff{};
+    auto off = terrainShot(true, 0.0f, eyeC, atC, &stOff, false, nullptr);
+    const double spreadOn = LumaSpread(on.first, W, H, on.second, atC, 30), spreadOff = LumaSpread(off.first, W, H, off.second, atC, 30);
+    std::printf("  up close over the checker layer: luma spread %.1f per pixel, %.1f from the bake (switch off); layer draws %u / %u\n",
+                spreadOn, spreadOff, st.terrainLayerDraws, stOff.terrainLayerDraws);
+    CHECK(st.terrainLayerDraws >= 1 && stOff.terrainLayerDraws == 0);
+    CHECK(spreadOn > 60.0 && spreadOff < 15.0);
+    // From further up, the blue side: per pixel and the bake show the same colour (the weights are read right).
+    const Vec3 eyeF{0.0f, 9.0f, 0.01f}, atF{0.0f, 0.0f, 0.0f};
+    std::vector<std::uint8_t> bake;
+    fs->Screen().terrainLayers = true;
+    auto farOn = terrainShot(true, 0.0f, eyeF, atF, nullptr, false, &bake);
+    fs->Screen().terrainLayers = false;
+    auto farOff = terrainShot(true, 0.0f, eyeF, atF, nullptr, false, nullptr);
+    const Vec3 blueAt{2.0f, 0.0f, 0.0f}, checkerAt{-2.0f, 0.0f, 0.0f};
+    double dBlue = 0.0, dChecker = 0.0;
+    for (int ch = 0; ch < 3; ++ch) {
+        dBlue = std::max(dBlue, std::fabs(MeanAt(farOn.first, W, H, farOn.second, blueAt, ch, 3) - MeanAt(farOff.first, W, H, farOff.second, blueAt, ch, 3)));
+        dChecker = std::max(dChecker, std::fabs(MeanAt(farOn.first, W, H, farOn.second, checkerAt, ch, 6) - MeanAt(farOff.first, W, H, farOff.second, checkerAt, ch, 6)));
+    }
+    std::printf("  from 9 m up: the blue side per pixel %.0f %.0f %.0f, baked %.0f %.0f %.0f (largest difference %.1f); the checker side's mean differs by %.1f\n",
+                MeanAt(farOn.first, W, H, farOn.second, blueAt, 0, 3), MeanAt(farOn.first, W, H, farOn.second, blueAt, 1, 3),
+                MeanAt(farOn.first, W, H, farOn.second, blueAt, 2, 3), MeanAt(farOff.first, W, H, farOff.second, blueAt, 0, 3),
+                MeanAt(farOff.first, W, H, farOff.second, blueAt, 1, 3), MeanAt(farOff.first, W, H, farOff.second, blueAt, 2, 3), dBlue, dChecker);
+    CHECK(dBlue < 4.0);
+    // Height blending: both layers at half weight everywhere; the red picture's alpha (its height) is 1 on its left half and
+    // 0 on its right; the blue layer's height is its brightness (0.32). With Height Blend 0.5 the red pushes through on the
+    // left and drops out on the right; with 0 the two mix evenly (purple), in the bake as per pixel.
+    fs->Screen().terrainLayers = true;
+    const Vec3 eyeH{0.0f, 9.0f, 0.01f};
+    auto hb0 = terrainShot(false, 0.0f, eyeH, atF, nullptr, false, nullptr);
+    std::vector<std::uint8_t> bakeHb;
+    auto hb5 = terrainShot(false, 0.5f, eyeH, atF, nullptr, false, &bakeHb);
+    fs->Screen().terrainLayers = false;
+    auto hb5Off = terrainShot(false, 0.5f, eyeH, atF, nullptr, false, nullptr);
+    const Vec3 leftAt{-2.0f, 0.0f, 0.0f}, rightAt{2.0f, 0.0f, 0.0f};
+    auto rb = [&](const std::pair<std::vector<std::uint8_t>, Mat4>& p, const Vec3& at) {
+        return MeanAt(p.first, W, H, p.second, at, 0, 3) - MeanAt(p.first, W, H, p.second, at, 2, 3);   // red minus blue
+    };
+    std::printf("  height blend (red minus blue): off %.0f left, %.0f right; 0.5 per pixel %.0f left, %.0f right; 0.5 baked %.0f, %.0f"
+                " (the bake's texels: %d %d %d and %d %d %d)\n", rb(hb0, leftAt), rb(hb0, rightAt), rb(hb5, leftAt), rb(hb5, rightAt),
+                rb(hb5Off, leftAt), rb(hb5Off, rightAt), bakeHb.size() == 6 ? bakeHb[0] : -1, bakeHb.size() == 6 ? bakeHb[1] : -1,
+                bakeHb.size() == 6 ? bakeHb[2] : -1, bakeHb.size() == 6 ? bakeHb[3] : -1, bakeHb.size() == 6 ? bakeHb[4] : -1,
+                bakeHb.size() == 6 ? bakeHb[5] : -1);
+    CHECK(std::fabs(rb(hb0, leftAt) - rb(hb0, rightAt)) < 6.0);
+    CHECK(rb(hb5, leftAt) > 60.0 && rb(hb5, rightAt) < -60.0);
+    CHECK(rb(hb5Off, leftAt) > 60.0 && rb(hb5Off, rightAt) < -60.0);
+    CHECK(std::fabs(rb(hb5, leftAt) - rb(hb5Off, leftAt)) < 12.0 && std::fabs(rb(hb5, rightAt) - rb(hb5Off, rightAt)) < 12.0);
+
+    if (shots) {   // before / after for people to look at: grass, sand and rock painted on a 40 m hill, seen from low down
+        const int PW = 640, PH = 400;
+        auto hill = [&](bool perPixel, const char* name) {
+            fs->Screen().terrainLayers = perPixel;
+            Scene s{"terrain layers picture"};
+            s.renderSettings.skybox = true; s.renderSettings.skyMode = Scene::RenderSettings::SkyColour;
+            s.renderSettings.skyTop = Color{0.35f, 0.5f, 0.8f, 1.0f}; s.renderSettings.skyHorizon = Color{0.85f, 0.85f, 0.8f, 1.0f};
+            R13Sun(s, 35.0f, 150.0f, 1.0f);
+            GameObject* g = s.CreateGameObject("Terrain");
+            g->AddComponent<MeshRenderer>();
+            auto* t = g->AddComponent<Terrain>();
+            t->size = 40.0f; t->Resize(96); t->splatResolution = 512; t->layerHeightBlend = 0.6f;
+            for (int z = 0; z < t->Dim(); ++z)
+                for (int x = 0; x < t->Dim(); ++x) {
+                    const float fx = (float)x / (t->Dim() - 1) - 0.5f, fz = (float)z / (t->Dim() - 1) - 0.5f;
+                    t->SetHeight(x, z, 3.0f * std::exp(-(fx * fx + fz * fz) * 12.0f) + 0.15f * std::sin(fx * 40.0f) * std::cos(fz * 33.0f));
+                }
+            TerrainLayer grass; grass.texture = "assets/textures/grass.png"; grass.tiling = 20.0f;
+            TerrainLayer sand; sand.texture = "assets/textures/dirt.png"; sand.tiling = 24.0f; sand.tint = Color(1.0f, 0.9f, 0.7f, 1.0f);
+            TerrainLayer rock; rock.texture = "assets/textures/stone.png"; rock.tiling = 16.0f;
+            t->AddLayer(grass); t->AddLayer(sand); t->AddLayer(rock);
+            t->PaintLayerAt(1, 4.0f, 10.0f, 5.0f, 1.0f, 0.3f);
+            t->PaintLayerAt(2, -2.5f, 13.0f, 3.5f, 1.0f, 0.2f);
+            t->PaintLayerAt(1, -7.0f, 6.0f, 5.0f, 0.6f, 0.3f);
+            t->MarkSplatDirty();
+            s.Start(); s.Update(0.0f); ApplySceneLight(s);
+            const Vec3 eye{0.0f, 2.2f, 19.0f};
+            const Mat4 vp = Mat4::Perspective(55.0f, (float)PW / PH, 0.1f, 200.0f) * Mat4::LookAt(eye, Vec3{0.0f, 0.3f, 9.0f}, Vec3{0, 1, 0});
+            const float sky[4] = {0.45f, 0.6f, 0.8f, 1.0f};
+            std::vector<std::uint8_t> px;
+            for (int k = 0; k < 2; ++k) px = rhitest::Bytes(r.RenderScene(s, vp, eye, PW, PH, sky), PW, PH);
+            SaveShot(shots, name, px, PW, PH);
+        };
+        ShadowsEnabled() = true;
+        hill(false, "okr_r13_terrain_before.png");
+        hill(true, "okr_r13_terrain_after.png");
+    }
+    textures::Unregister("@r13checker");
+    textures::Unregister("@r13halfalpha");
+    ShadowsEnabled() = keepSh;
+    fs->Screen() = keep;
+}
+
+void Round13(OkayRenderer& r, const char* shots) {
+    Round13Terrain(r, shots);
+}
+
+
 } // namespace
 
 int main() {
@@ -823,6 +1049,12 @@ int main() {
         // ... nor shadows from see-through things (round 11: theirs cast none, their glass a black one; its own steps at the
         // end turn it on and measure it).
         sc0->Screen().seeThroughShadows = false;
+    }
+
+    if (std::getenv("OKAY_TEST_ROUND13_ONLY")) {   // round 13's parts alone (a quicker run while working on them)
+        Round13(*r, shots);
+        r.reset();
+        TEST_MAIN_RESULT();
     }
 
     TEST_STEP("the box scene: OkayRenderer (OpenGL) against the software renderer");
@@ -7963,27 +8195,10 @@ int main() {
     // ---- Round 10 (docs/rendering/okay_renderer.md "Round 10"). Each step sets the settings it needs and puts them back;
     // they come after every earlier step, so no earlier step's frame count or history moves. ----
     // Mean of channel `ch` (3: the luma) over the (2 half + 1)^2 pixels around world point `p` (rows top-down, as Bytes gives them).
-    auto r10Mean = [](const std::vector<std::uint8_t>& px, int W, int H, const Mat4& vp, const Vec3& p, int ch, int half) {
-        const Vec4 c = vp * Vec4{p, 1.0f};
-        const int cx = (int)((c.x / c.w * 0.5f + 0.5f) * (float)W), cy = (int)((0.5f - c.y / c.w * 0.5f) * (float)H);
-        double sum = 0.0;
-        int n = 0;
-        for (int y = cy - half; y <= cy + half; ++y)
-            for (int x = cx - half; x <= cx + half; ++x) {
-                if (x < 0 || y < 0 || x >= W || y >= H) continue;
-                const std::size_t i = ((std::size_t)y * (std::size_t)W + (std::size_t)x) * 4;
-                sum += ch == 3 ? 0.2126 * px[i] + 0.7152 * px[i + 1] + 0.0722 * px[i + 2] : (double)px[i + (std::size_t)ch];
-                ++n;
-            }
-        return n ? sum / n : 0.0;
-    };
+    auto r10Mean = MeanAt;
     // One sample a pixel and nothing that moves from frame to frame or draws over the scene: the settings the measuring
     // steps of rounds 10 and 11 start from.
-    auto plainFrame = [](SceneRenderer* fs) {
-        fs->Screen().antiAliasing = AntiAliasing::Off; fs->Screen().ssr.on = false; fs->Screen().fog.on = false;
-        fs->Screen().sky.atmosphere = false; fs->Screen().sky.clouds = false; fs->Screen().camera.lensFlare = false;
-        fs->Screen().contactShadows = false;
-    };
+    auto plainFrame = PlainFrame;
     // One still puff (or `count` of them on one spot) that lives through the test.
     auto r10Puff = [](Scene& s, const Vec3& at, float size, int count) {
         GameObject* go = s.CreateGameObject("Puff");
@@ -9238,6 +9453,8 @@ int main() {
         SceneRenderer::RayTracing() = keepRt; SceneRenderer::RayTracedGI() = keepGi; ShadowsEnabled() = keepSh;
         fs->Screen() = keepP;
     }
+
+    Round13(*r, shots);
 
     TEST_STEP("every pass program bound every texture it samples, for each of its draws (Direct3D reads nothing otherwise)");
     std::printf("  draws with a sampled texture slot left unbound, over every pass program: %u\n", PassProgram::AllUnboundDraws());

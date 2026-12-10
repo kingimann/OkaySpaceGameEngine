@@ -242,7 +242,7 @@ int main() {
         CHECK((int)RS::AutoExposure == 17 && (int)RS::DynamicResolution == 25);
         // The shadow switches, appended after the render scale: soft shadows by distance from Medium, contact shadows from
         // High (with the detailed corner shading they ride on, also from High), the shadow cache at every level.
-        CHECK((int)RS::SoftShadows == 26 && (int)RS::ContactShadows == 27 && (int)RS::ShadowCache == 28 && kRendererSwitches == 41);
+        CHECK((int)RS::SoftShadows == 26 && (int)RS::ContactShadows == 27 && (int)RS::ShadowCache == 28 && kRendererSwitches == 42);
         {
             const RS sh[] = {RS::SoftShadows, RS::ContactShadows, RS::ShadowCache};
             const char* keys[] = {"soft_shadows", "contact_shadows", "shadow_cache"};
@@ -260,7 +260,7 @@ int main() {
             CHECK(DisplaySettings::EnvOverride(RS::SoftShadows, "0") == 0 && DisplaySettings::EnvOverride(RS::ContactShadows, "on") == 1);
         }
         // The water's switches: appended after the shadow switches, with their keys and variables.
-        CHECK((int)RS::OceanWaves == 29 && (int)RS::Underwater == 34 && kRendererSwitches == 41);
+        CHECK((int)RS::OceanWaves == 29 && (int)RS::Underwater == 34 && kRendererSwitches == 42);
         // Round 9: the lens flare, appended after the water's switches, on at every level (the scene's setting decides).
         {
             const RendererSwitchInfo& info = DisplaySettings::SwitchInfo(RS::LensFlare);
@@ -303,6 +303,13 @@ int main() {
             for (int q = 0; q < DisplaySettings::kQualityLevels; ++q)
                 CHECK(DisplaySettings::Preset(q).features[(int)RS::SeeThroughShadows] == 1 && DisplaySettings::Preset(q).features[(int)RS::Relief] == 1);
             CHECK(DisplaySettings::EnvOverride(RS::SeeThroughShadows, "0") == 0 && DisplaySettings::EnvOverride(RS::Relief, "off") == 0);
+        }
+        {   // round 13: the per-pixel terrain layers, on at every level
+            const RendererSwitchInfo& tl = DisplaySettings::SwitchInfo(RS::TerrainLayers);
+            CHECK((int)RS::TerrainLayers == 41 && std::string(tl.key) == "terrain_layers" && tl.env &&
+                  std::string(tl.env) == "OKAY_TERRAIN_LAYERS" && tl.values == 2 && std::string(tl.label) == "Sharp painted ground");
+            for (int q = 0; q < DisplaySettings::kQualityLevels; ++q) CHECK(DisplaySettings::Preset(q).features[(int)RS::TerrainLayers] == 1);
+            CHECK(DisplaySettings::EnvOverride(RS::TerrainLayers, "0") == 0);
         }
         {
             const RS water[] = {RS::OceanWaves, RS::WaterRefraction, RS::WaterReflections, RS::WaterFoam, RS::Caustics, RS::Underwater};

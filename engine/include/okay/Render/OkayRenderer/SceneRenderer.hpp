@@ -183,6 +183,7 @@ public:
         // Round 12, particle shadows: the batches drawn into the sun's and the local lights' tint maps.
         std::uint32_t particleShadowBatches = 0;
         std::uint32_t particleMotionBatches = 0;   ///< round 12: particle batches drawn into the motion picture
+        std::uint32_t terrainLayerDraws = 0;       ///< round 13: colour-pass draws of a terrain's layers blended per pixel
         std::uint32_t contactShadows = 0;  ///< flat ground shadows drawn (shadow maps off)
         std::uint32_t shaderReloads = 0;   ///< programs rebuilt from OKAY_SHADER_DIR this frame
         std::uint32_t colorDraws = 0;      ///< draws in the colour pass for the items (instanced groups count once)
@@ -416,6 +417,9 @@ public:
         /// Round 12: moving particles write their own motion into the motion picture (TAA and motion blur follow them
         /// instead of what is behind them). No player switch: it is part of TAA being right; off only for comparisons.
         bool particleMotion = true;
+        /// Round 13: a Terrain's painted layers are blended per pixel from its weights and the layer pictures (Terrain::
+        /// BlendLayers, lit.okayshader matLayers; OKAY_TERRAIN_LAYERS=0: the baked ground picture, as before).
+        bool terrainLayers = true;
         /// From DisplaySettings' renderer switches (the quality level, the player's own choices, the environment
         /// variables); a renderer then follows the switches whenever DisplaySettings::Generation() moves.
         ScreenSettings();

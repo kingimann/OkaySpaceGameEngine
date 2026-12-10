@@ -136,6 +136,7 @@ bool DrawRendererSwitches() {
     changed |= DrawSwitch(RendererSwitch::LensFlare);
     ImGui::TextDisabled("Surfaces");
     changed |= DrawSwitch(RendererSwitch::Relief);
+    changed |= DrawSwitch(RendererSwitch::TerrainLayers);
     ImGui::TextDisabled("Particles");
     changed |= DrawSwitch(RendererSwitch::ParticleLighting);
     changed |= DrawSwitch(RendererSwitch::SoftParticles);

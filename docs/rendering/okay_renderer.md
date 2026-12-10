@@ -1929,7 +1929,7 @@ tinted discs) resembles what photographs and many games show; nothing was taken 
 | Glowing surfaces lighting the scene without ray tracing | **partly** | `Light.hpp` `ApplySceneLight`: an object with `glowLightRange` becomes a small lamp of its colour (no shape, no shadow); with ray tracing the probes' rays see emission |
 | Bounced light without ray tracing | **partly** | baked first-order probes (`LightProbeBake`, the GPU cube bake); no screen-space bounce (SSGI) |
 | Reflection probes with parallax correction | **has** | lit: the box projection of `ReflectionProbe` (`ReflectionProbes.cpp`) |
-| Terrain: layers blended by a painted map, by height | **partly** | `terrain.okayshader`: three pictures by slope and height only; no painted weights in OkayRenderer, no blending of objects into the ground |
+| Terrain: layers blended by a painted map, by height | **done (round 13)** | a Terrain's painted layers blended per pixel with Height Blend ("Round 13" (b)); `terrain.okayshader` (by slope and height) unchanged; no blending of objects into the ground |
 | Depth in flat surfaces (parallax occlusion, displacement) | **missing** (parallax occlusion done in round 11; no displacement of the mesh) | lit has normal maps only. Round 11: `MeshRenderer::heightMap` |
 | The clouds' own drift in the sky's motion | **missing** | round 9's gap, unchanged |
 
@@ -2350,6 +2350,71 @@ testing as the common technique (a fragment discarded under a threshold), our ow
 11's tint map with a puff's coverage (1 - alpha); per-instance motion vectors from the particle's velocity and step
 (the usual screen-space motion definition, as motion.okayshader). Our own code; no other project's code read. Possible IP
 conflicts: none found (a published file format's field names, no data tables, no names taken).
+
+## Round 13: painted terrain layers per pixel, and the rest of the owner's list (branch `claude/okayrenderer-r13`, 2026-12-10)
+
+The owner's list after "expand the renderer", items (b) to (g), then two leftovers of round 11 and round 12. Searched first
+(`rg` over `engine/`, `assets/shaders/okr/`, `editor/` and the feature map for each item's words; `find_existing.py` not run,
+as in rounds 10 to 12: it is very slow here). Each item below says what existed and what was extended.
+
+### (b) Painted terrain layers blended per pixel
+
+**What existed:** `Terrain::layers` (up to four, each a picture, a tint and a tiling), painted weights per height-grid
+vertex (`Terrain::splat`, saved as `terrainlayers`), and one baked ground picture of `splatResolution` texels (64..4096,
+"Detail") that the layers are composited into on the CPU and that every renderer draws as the terrain's colour picture.
+Up close the bake blurs (a 50 m terrain at 512 texels: 10 cm a texel) and a picture tiled finer than the bake aliases.
+`terrain.okayshader` (an engine surface: grass, dirt and stone by slope and height) is a different feature (no painting)
+and is unchanged.
+
+**What changed:**
+- **The weights as a picture:** the terrain keeps its weights also as a registered picture (`Terrain::WeightsName()`,
+  `@terrainweights:N`, `Dim()` x `Dim()`, layer k in channel k, the bytes of `splat`; linear values, not colours), updated
+  with the bake (a brush stroke updates only the vertices it touched) and told to the renderers with the baked picture.
+- **lit per pixel:** where a MeshRenderer is a Terrain's with layers (its picture is the terrain's baked one), OkayRenderer
+  binds the weights in the colour slot and the layers' own pictures in the four slots a terrain does not use (gloss,
+  occlusion, metal-roughness, emission: their use flags 0), so lit needs no sampler more (it stays at 13). `matLayers` (x the
+  layers, y Height Blend, z the weights picture's size) and `matLayer0..3` (rgb tint, w the repeats across the terrain;
+  negative where the picture's alpha is its height). lit reads the weights at the vertex grid's own texel centres
+  ((uv (n - 1) + 0.5) / n: the bake's bilinear weights), each layer's picture at uv x its repeats with its mips, and mixes
+  them by `Terrain::BlendLayers`. The terrain's normal map, relief and everything after the colour are as before.
+- **Height Blend** (`Terrain::layerHeightBlend`, "Height Blend" in the editor's Texture Layers section; 0 by default, saved
+  as `hb` in `terrainlayers` only when above 0, held to 0..1, a NaN to 0): each layer scores weight + Height Blend x its
+  height; a layer with weight keeps max(score - (best - 0.1), 0) x weight, normalised. So where two layers are painted
+  together the higher parts of one picture (stones, clumps) push through the other instead of the two fading evenly, and
+  a layer without weight never shows. A picture's height is its alpha where it has see-through texels
+  (`Terrain::PictureHasAlpha`, looked at on a whole bake), else the brightness of the tinted picture. **The bake uses the
+  same rule** (`Terrain::BlendLayers` is one function), so the other renderers show the height blending at the bake's
+  resolution.
+- **Settings:** the switch "Sharp painted ground" (`RendererSwitch::TerrainLayers`, `terrain_layers`,
+  `OKAY_TERRAIN_LAYERS=0`: the baked picture, as before), on at every level, under "Surfaces" in the editor's Graphics
+  features window; `ScreenSettings::terrainLayers`; `Stats::terrainLayerDraws`. `check_backend.py` sets the variable to 0
+  (the old renderers draw the bake). The benchmark's `terrain` scene now has three painted layers (`proc:grass`,
+  `proc:sand`, `proc:stone`, Height Blend 0.5).
+- **Not in:** per-layer normal maps (the terrain's one normal map covers all layers), triplanar layers on cliffs (the
+  layers run along the terrain's uv as the bake does), more than four layers, the rays' hits and the GI probes (they see
+  the baked picture's colour as before), the old renderers (the bake).
+
+**Measured** (`okay_renderer_gl`, OpenGL on Mesa llvmpipe, 200 x 120, no shadows): an 8 m terrain with a checker layer (64
+repeats: 6.25 cm a block) on its left half and a plain blue layer on its right, a 64-texel bake. Seen from 1.2 m over the
+checker: the luma's spread 97.3 per pixel, 0.0 from the bake (each bake texel read its block at the same place); from 9 m
+up the blue half is 48 72 217 per pixel and 48 73 217 from the bake. Both layers at half weight, the red picture's alpha 1
+on its left half and 0 on its right, the blue layer's brightness 0.32: red minus blue 11 / 11 (left / right) with Height
+Blend 0, 192 / -169 with 0.5 per pixel, and 192 / -169 from the bake. Speed (`okay-render-bench`, OkayRenderer on llvmpipe,
+`terrain` scene, 60 frames, three runs each; the machine was shared): the colour pass 58.0 / 67.2 / 60.6 ms on the GPU
+with the switch off, 98.9 / 77.9 / 74.9 ms on (about a third more; four picture reads more per terrain pixel); the frame
+437 / 528 / 473 ms off, 519 / 485 / 478 ms on (inside the noise: the shadows take most of it).
+
+**Checked:** `okay_renderer_gl` with `OKAY_TEST_ROUND13_ONLY` (a new variable: only round 13's parts, right after the
+renderer starts) 7 checks; `terrain` 156 (the blend rule by hand, Height Blend saved, not written at 0, a NaN; the weights
+picture); `display_settings` 679; `okay_renderer` 5079; `okr_shaders` 68750. **Fail before:** run against round 12's shaders
+(`OKAY_SHADER_DIR`), 4 of the 7 fail (the spread 0.0, the blue half drawn as the weights' green, no height blend). The editor's changed files
+(`RendererSettingsPanel.cpp`, `LevelTools.cpp`) were not compiled; the editor was not built or run. Pictures (outside the
+repository, 640 x 400): grass, sand and stone painted on a hill, the switch off and on.
+
+Written from: texture splatting by per-vertex weights (C. Bloom, "Terrain Texture Compositing by Blending in the
+Frame-Buffer", 2000) and height-based blending of layers (A. Mishkinis, "Advanced Terrain Texture Splatting", Gamasutra
+2013; our own scoring, 0.1 band and weighting). Our own code; no other project's code read. Possible IP conflicts: none
+found.
 
 ## Frame cost of a built map (branch `claude/scene-fps`, 2026-12-09)
 

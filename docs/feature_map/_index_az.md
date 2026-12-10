@@ -4452,6 +4452,7 @@ Word, then the number(s) to say. Back to the [overview](../FEATURE_MAP.md).
 - Part rig (Separate Into Parts) (4.9.3)
 - Particle depth occlusion (27.2.2)
 - Particle emitter (2.7.1)
+- Particle flipbooks (38.13.42)
 - Particle looks (2.7.2)
 - particle node (14.4)
 - Particle pass (38.12.8)

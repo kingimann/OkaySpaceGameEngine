@@ -1,0 +1,1 @@
+bad/set_union_other_type.okay:7:19: error OS2002: expected Set<int>, found Set<string>

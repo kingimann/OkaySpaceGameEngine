@@ -23,6 +23,7 @@ extern "C" {
     function GetSystemTimePreciseAsFileTime(ptr<unsigned long> time)
     function Sleep(unsigned int ms)
     function GetCurrentDirectoryW(unsigned int size, ptr<unsigned short> buffer) -> unsigned int
+    function SetCurrentDirectoryW(ptr<unsigned short> name) -> int
     function GetSystemInfo(ptr<unsigned char> info)
     function GetLastError() -> unsigned int
     function SetLastError(unsigned int code)
@@ -313,6 +314,21 @@ public function CurrentDir(ref string out) -> long {
             return 0
         }
         room = n
+    }
+    return 0
+}
+
+// SetCurrentDirectoryW: a missing folder is ERROR_FILE_NOT_FOUND or ERROR_PATH_NOT_FOUND (-2), a file ERROR_DIRECTORY
+// (-20).
+public function SetCurrentDir(string_view path) -> long {
+    List<unsigned short> w = List<unsigned short>()
+    if (!Wide(path, ref w)) {
+        return -22
+    }
+    unsafe {
+        if (SetCurrentDirectoryW(Units(ref w)) == 0) {
+            return Errno()
+        }
     }
     return 0
 }

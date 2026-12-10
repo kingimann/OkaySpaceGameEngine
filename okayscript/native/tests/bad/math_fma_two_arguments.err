@@ -1,0 +1,1 @@
+bad/math_fma_two_arguments.okay:6:16: error OS2005: `Fma` takes 3 arguments, got 2

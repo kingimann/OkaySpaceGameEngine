@@ -268,6 +268,16 @@ int main() {
         CHECK(!p.functions.at("Bump").IsRefParam(0) && p.functions.at("Bump").IsRefParam(1));
         CHECK_EQ(RunText(b), std::string("3\n"));
     }
+    TEST("a Get method's `ref` result survives a bytecode file (format 1.8, design note 197)");
+    {
+        const std::string b = Compile("struct C {\n    public List<long> v\n    public function Get(this, unsigned long i) -> ref long { return v[i] }\n}\n"
+                                      "var xs = List<long>()\nxs.Add(4)\nvar c = C(xs)\nprint(c.Get(0))\n");
+        okayscript::Program p;
+        okayscript::ReadBytecode(b, p);
+        CHECK(p.classes.at("C").methods.at("Get").decl.refResult);
+        CHECK(!p.classes.at("C").methods.at("Get").decl.refThis);
+        CHECK_EQ(RunText(b), std::string("4\n"));
+    }
     TEST("type parameters survive a bytecode file (format 1.7, design note 153)");
     {
         const char* src = "function Max<T: Ordered>(T a, T b) -> T {\n    if (a > b) return a\n    return b\n}\n"

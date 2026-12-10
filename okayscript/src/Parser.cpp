@@ -1258,6 +1258,7 @@ private:
     FunctionDecl ParseFunction(std::string& nameOut) {
         Expect(Tok::Function, "'function'");
         nameOut = Expect(Tok::Ident, "function name").text;
+        m_nextFnName = nameOut;   // a method named Get may have a `ref` result (design note 197)
         if (Check(Tok::Lt)) {   // `function Max<T: Ordered>(..)` (design note 153)
             auto tps = ParseTypeParams();
             return ParseParamsAndBody(true, true, &tps);
@@ -1485,6 +1486,7 @@ private:
     FunctionDecl ParseParamsAndBody(bool result = false, bool refs = false,
                                     std::vector<FunctionDecl::TypeParam>* typeParams = nullptr) {
         FunctionDecl decl;
+        const std::string fnName = std::exchange(m_nextFnName, std::string());
         if (typeParams) decl.typeParams = std::move(*typeParams);
         BodyScope names(*this, m_nextBodyLambda);   // its parameters and locals (design note 144)
         m_nextBodyLambda = false;
@@ -1565,6 +1567,15 @@ private:
             if (!result)
                 throw ScriptError("a local function or a function value has no result type in a script file: leave out "
                                   "`-> type` (it returns what its `return` gives)", arrow.line, arrow.column);
+            if (Check(Tok::Ident) && Peek().text == "ref" && m_toks[m_pos + 1].type == Tok::Ident &&
+                m_toks[m_pos + 1].line == Peek().line) {   // `-> ref T` (design note 197)
+                if (fnName != "Get" || m_classNames.empty())
+                    throw ScriptError("a `ref` result (`-> ref T`) is not in the script VM yet, except for a `Get` method "
+                                      "(the `[ ]` operator's read): return the value, and change the place with a method",
+                                      Peek().line, Peek().column);
+                decl.refResult = true;   // read as the value it names
+                ++m_pos;
+            }
             if (Check(Tok::Ident) && m_toks[m_pos + 1].type != Tok::Lt && m_toks[m_pos + 1].type != Tok::LBracket &&
                 m_toks[m_pos + 1].type != Tok::Question)
                 for (std::size_t k = 0; k < decl.typeParams.size(); ++k)
@@ -2175,7 +2186,10 @@ private:
                 const std::size_t end = ScanIdentRun(m_pos, idents);
                 bool modifiersOnly = m_toks[end].type == Tok::LParen;   // `public (long) => long f` (design note 196)
                 for (std::size_t i = m_pos; modifiersOnly && i < end; ++i) modifiersOnly = IsModifierWord(m_toks[i].text);
-                if (idents > 0 && (m_toks[end].type == Tok::Var || m_toks[end].type == Tok::Function || modifiersOnly)) {
+                // on the same line: `public int x` before a next line's `function` is a field (design note 197: the
+                // field was dropped, so a struct with a method without `public` had no fields)
+                if (idents > 0 && m_toks[end].line == m_toks[m_pos].line &&
+                    (m_toks[end].type == Tok::Var || m_toks[end].type == Tok::Function || modifiersOnly)) {
                     for (std::size_t i = m_pos; i < end; ++i) {
                         const std::string& w = m_toks[i].text;
                         if (w == "static") flags |= KStatic;
@@ -2570,14 +2584,28 @@ private:
             return st;
         }
         // `import okay.async`: the native compiler's async library, which the VM has built in (nothing to load).
-        // `import okay.math` (design note 153): its constraint names (math.Number, math.Integer, math.Floating) for
-        // generics; the VM has none of its functions yet, so a call of one is refused as an unknown function.
+        // `import okay.math` is a library module the VM has (below); its constraint names (math.Number, math.Integer,
+        // math.Floating) for generics are read from the file before (design note 153).
         if (Check(Tok::Ident) && Peek().text == "import" && m_toks[m_pos + 1].type == Tok::Ident &&
-            (m_toks[m_pos + 1].text == "okay.async" || m_toks[m_pos + 1].text == "okay.math") &&
+            m_toks[m_pos + 1].text == "okay.async" &&
             m_toks[m_pos + 1].line == Peek().line) {
             m_pos += 2;
             Match(Tok::Semicolon);
             return std::make_unique<BlockStmt>();
+        }
+        // `import okay.math [as m]`: a standard library module the VM has (U-16; the runtime's `library` answers it,
+        // and names the ones it has when it has no such module)
+        if (Check(Tok::Ident) && Peek().text == "import" && m_toks[m_pos + 1].type == Tok::Ident &&
+            m_toks[m_pos + 1].line == Peek().line && m_toks[m_pos + 1].text.compare(0, 5, "okay.") == 0 &&
+            m_toks[m_pos + 1].text.size() > 5) {
+            ++m_pos;
+            auto st = std::make_unique<ImportStmt>();
+            st->path = m_toks[m_pos++].text;
+            st->library = true;
+            st->alias = st->path.substr(st->path.rfind('.') + 1);
+            if (Check(Tok::Ident) && Peek().text == "as") { ++m_pos; st->alias = Expect(Tok::Ident, "module name after 'as'").text; }
+            Match(Tok::Semicolon);
+            return st;
         }
         // `import util` (a module file's import) would read as a variable `util` of a type `import`: refuse it
         if (Check(Tok::Ident) && Peek().text == "import" && m_toks[m_pos + 1].type == Tok::Ident &&
@@ -4629,10 +4657,16 @@ private:
                 }
             }
             // `List<int>()`, `Map<string, int>()`: a new empty list or map without `new`, as natively (design note 126)
-            if ((name == "List" || name == "Map") && Check(Tok::Lt)) {
+            if ((name == "List" || name == "Map" || name == "Set") && Check(Tok::Lt)) {
                 const std::size_t after = SkipTypeSuffix(m_pos);
                 if (after != m_pos && m_toks[after].type == Tok::LParen && m_toks[after + 1].type == Tok::RParen) {
                     CheckTypeWords(m_pos - 1, after);
+                    if (name == "Set") {   // the prelude's Set<T>: the library's (StdlibModules.cpp, U-16)
+                        m_pos = after + 2;
+                        auto call = std::make_unique<CallExpr>("okay.collections.Set");
+                        call->line = nameLine;
+                        return call;
+                    }
                     const auto item = ItemKindAt(m_pos - 1);   // the new list keeps its item type (design note 131)
                     m_pos = after + 2;
                     auto call = std::make_unique<CallExpr>(name == "Map" ? "__new_map" : "__new_list");
@@ -4834,6 +4868,7 @@ private:
     std::set<std::string> m_fnNames;         // every `function Name` of the file (a name read after a block)
     std::vector<ClassDecl>* m_classDecls = nullptr;   // the names a class's methods declare, checked against its fields
     bool m_nextBodyLambda = false;           // the next ParseParamsAndBody reads a local function's body
+    std::string m_nextFnName;                // the name of the function the next ParseParamsAndBody reads (note 197)
     static bool IsHiddenName(const std::string& n) {
         return n.empty() || n == "_" || n[0] == '$' || n.compare(0, 2, "__") == 0 || n.find('$') != std::string::npos;
     }

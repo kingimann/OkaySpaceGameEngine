@@ -1,0 +1,125 @@
+module set_algebra_search_by
+
+// design note 175: Union, Intersection, Difference, SymmetricDifference, IsSubsetOf and IsDisjoint on Set<T> (numbers
+// and strings; both sets unchanged afterwards), checked against the definitions on 300 random pairs of small sets; and
+// LowerBoundBy, UpperBoundBy and BinarySearchBy on a slice sorted by an order function, against a linear scan.
+
+function Sorted(Set<int> s) -> List<int> {
+    List<int> out = List<int>()
+    for (unsigned long k = 0; k < s.Slots(); k++) {
+        if (s.Filled(k)) {
+            out.Push(s.KeyAt(k))
+        }
+    }
+    out.Sort()
+    return out
+}
+
+unsigned long state = 88172645463325252
+
+function Next() -> unsigned long {
+    state = state ^ (state << 13)
+    state = state ^ (state >> 7)
+    state = state ^ (state << 17)
+    return state
+}
+
+struct Player {
+    public string name
+    public int score
+}
+
+function main() {
+    Set<int> a = Set<int>()
+    Set<int> b = Set<int>()
+    foreach (v in [1, 2, 3, 4]) {
+        a.Add(v)
+    }
+    foreach (v in [3, 4, 5]) {
+        b.Add(v)
+    }
+    print(Sorted(a.Union(b)))
+    print(Sorted(a.Intersection(b)))
+    print(Sorted(a.Difference(b)))
+    print(Sorted(a.SymmetricDifference(b)))
+    print($"{a.IsSubsetOf(b)} {a.Intersection(b).IsSubsetOf(b)} {Set<int>().IsSubsetOf(a)} {a.IsDisjoint(b)} {a.Difference(b).IsDisjoint(b)}")
+    print($"unchanged: {a.Length()} {b.Length()}")
+    Set<string> w = Set<string>()
+    w.Add(string("red"))
+    w.Add(string("green"))
+    Set<string> z = Set<string>()
+    z.Add(string("green"))
+    z.Add(string("blue"))
+    Set<string> u = w.Union(z)
+    print($"{u.Length()} {u.Has(string("blue"))} {w.Intersection(z).Has(string("green"))} {w.Difference(z).Has(string("green"))}")
+    // the definitions on random sets of 0..15
+    long wrong = 0
+    for t in 0..300 {
+        Set<int> p = Set<int>()
+        Set<int> q = Set<int>()
+        for k in 0..(Next() % 12) {
+            p.Add((Next() % 16) as int)
+        }
+        for k in 0..(Next() % 12) {
+            q.Add((Next() % 16) as int)
+        }
+        Set<int> un = p.Union(q)
+        Set<int> both = p.Intersection(q)
+        Set<int> di = p.Difference(q)
+        Set<int> sy = p.SymmetricDifference(q)
+        bool subset = true
+        bool disjoint = true
+        for (int v = 0; v < 16; v++) {
+            bool ip = p.Has(v)
+            bool iq = q.Has(v)
+            if (un.Has(v) != (ip || iq) || both.Has(v) != (ip && iq) || di.Has(v) != (ip && !iq) || sy.Has(v) != (ip != iq)) {
+                wrong++
+            }
+            if (ip && !iq) {
+                subset = false
+            }
+            if (ip && iq) {
+                disjoint = false
+            }
+        }
+        if (p.IsSubsetOf(q) != subset || p.IsDisjoint(q) != disjoint) {
+            wrong++
+        }
+    }
+    print($"set algebra: {wrong} wrong")
+    // search by an order: players by score, highest first
+    List<Player> players = List<Player>()
+    foreach (s in [90, 75, 75, 60, 40]) {
+        players.Push(Player { name = string($"p{s}"), score = s })
+    }
+    var probe = Player { name = string(""), score = 75 }
+    print(LowerBoundBy(players.Items(), probe, (x, y) => x.score > y.score))
+    print(UpperBoundBy(players.Items(), probe, (x, y) => x.score > y.score))
+    print(BinarySearchBy(players.Items(), probe, (x, y) => x.score > y.score))
+    probe.score = 80
+    print(BinarySearchBy(players.Items(), probe, (x, y) => x.score > y.score))
+    // against a scan, on sorted descending numbers
+    long bad = 0
+    for t in 0..200 {
+        List<int> xs = List<int>()
+        for k in 0..(Next() % 20) {
+            xs.Push((Next() % 10) as int)
+        }
+        xs.SortBy((x, y) => x > y)
+        int v = (Next() % 12) as int - 1
+        unsigned long lo = 0
+        while (lo < xs.Length() && xs.Get(lo) > v) {
+            lo++
+        }
+        unsigned long hi = lo
+        while (hi < xs.Length() && xs.Get(hi) == v) {
+            hi++
+        }
+        long found = if (hi > lo) lo as long else -1
+        if (LowerBoundBy(xs.Items(), v, (x, y) => x > y) != lo || UpperBoundBy(xs.Items(), v, (x, y) => x > y) != hi ||
+            BinarySearchBy(xs.Items(), v, (x, y) => x > y) != found) {
+            bad++
+        }
+    }
+    print($"search by: {bad} wrong")
+}

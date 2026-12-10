@@ -919,6 +919,7 @@ template <class V> bool BasicRuntime<V>::ClassOperator(Tok op, const V& a, const
                                "Minus, Times, Divide, Remainder, Negate, Equals and Compare)", 0);
         return false;
     }
+    if (detail::TypedNumbersOn()) OperatorShape(ClassOf(a), method, sym + 8);   // OS2065, as natively (note 197)
     std::vector<V> args{b};
     V r = CallMethod(a, method, args, true);
     if (op == Tok::Eq) out = V{r.AsBool()};
@@ -929,8 +930,30 @@ template <class V> bool BasicRuntime<V>::ClassOperator(Tok op, const V& a, const
     } else out = std::move(r);
     return true;
 }
+// The shape a method must have to be an operator (natively Check.cpp OperatorCall, OS2065; design note 197): one
+// parameter (none for Negate, `[ ]`'s Get one index) read through `this`, not `ref this`; Equals returns bool, Compare
+// a signed whole number. `op` is the operator's spelling for the message.
+template <class V> void BasicRuntime<V>::OperatorShape(const UserClass* c, const char* method, const char* op) {
+    const UserClass* owner = nullptr;
+    const MethodDef* m = FindMethod(c, method, &owner);
+    if (!m) return;
+    const FunctionDecl& d = m->decl;
+    const std::string display = (owner ? owner->name : c->name) + "." + method;
+    const std::string name(method);
+    const bool unary = name == "Negate";
+    if (d.params.size() != (unary ? 0u : 1u) || d.refThis || (name == "Get") != d.refResult)
+        throw RuntimeError("error OS2065: `" + display + "` cannot be the `" + op + "` operator: it is written `function " +
+                           name + (name == "Get" ? "(this, I index) -> T`" : unary ? "(this) -> T`" : "(this, T other) -> T`"), 0);
+    const unsigned char k = (unsigned char)(d.returnKind & 0x0F);
+    if (name == "Equals" && k != KBool)
+        throw RuntimeError("error OS2065: `" + display + "` cannot be the `" + op + "` operator: it must return bool", 0);
+    if (name == "Compare" && k != KInt && (k < KI8 || k > KI64))
+        throw RuntimeError("error OS2065: `" + display + "` cannot be the `" + op + "` operator: it must return a signed "
+                           "integer (below 0, 0 or above 0)", 0);
+}
 template <class V> bool BasicRuntime<V>::NegateObject(V& v) {
     if (classes.empty() || !detail::IsClassInstance(v) || !FindMethod(ClassOf(v), "Negate")) return false;
+    if (detail::TypedNumbersOn()) OperatorShape(ClassOf(v), "Negate", "-");   // design note 197
     std::vector<V> none;   // `-a` is a.Negate() (design note 191, as natively)
     v = CallMethod(v, "Negate", none, true);
     return true;
@@ -1386,15 +1409,20 @@ V BasicRuntime<V>::Call(const std::string& name, std::vector<V>& args, const std
             if (ok && hooks && hooks->CallMember(*this, obj, method, args, out)) return out;
             if (ok && GeneratorMethod(obj, method, args, out)) return out;
             if (ok && TaskMethod(obj, method, args, out)) return out;
+            if (ok && !obj.IsString() && !obj.IsArray() && LibraryMethod(obj, method, args, out)) return out;
             if (ok && obj.AsMap()) {   // a lambda kept in a map (m.handler(1)), a module's function (mod.add(1, 2))
                 auto it = obj.AsMap()->find(method);
                 if (it != obj.AsMap()->end() && detail::IsCallableValue(it->second)) return CallValue(it->second, args, names);
             }
             detail::LambdaInvoker<V> inv = [this](const V& fv, std::vector<V>& xs) { return CallLambda(fv, xs); };
             if (ok && detail::CallValueMethod<V>(obj, method, args, out, &inv)) return out;
+            if (ok && (obj.IsString() || obj.IsArray()) && LibraryMethod(obj, method, args, out)) return out;   // after its own
             if (ok && !obj.IsObject() && base.find('.') == std::string::npos && Has(base)) {   // a script variable
                 V hostOut;
                 if (hooks && hooks->CallUnknown(*this, name, args, hostOut)) return hostOut;
+                if (auto lm = obj.AsMap(); lm && lm->count("__okay"))   // a library module (`import okay.math`)
+                    throw RuntimeError("`" + base + "." + method + "` is not in okay." + (*lm)["__okay"].AsString() +
+                                       " (in the script VM)", line);
                 throw RuntimeError("'" + method + "' isn't a method of " + base + " (" + detail::ValueKindName(obj) + ")", line);
             }
         }

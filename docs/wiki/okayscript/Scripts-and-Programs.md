@@ -15,6 +15,7 @@ Status: both ways are **Implemented**. Making them one language (one parser, one
 - [Which one to use](#which-one-to-use)
 - [The same text, the same numbers](#the-same-text-the-same-numbers)
 - [What works where](#what-works-where)
+- [Library modules in scripts](#library-modules-in-scripts)
 - [Side by side: the same job both ways](#side-by-side-the-same-job-both-ways)
 - [Game scripts in the engine](#game-scripts-in-the-engine)
 - [Both kinds in the Script Editor](#both-kinds-in-the-script-editor)
@@ -123,7 +124,8 @@ explains it.
 | `T?`, `None`, `??`, `?.`, `is Has(v)` | yes | `okayscript script`: yes since 2026-12-10 (design note 138), and a `T?` variable used as its item is refused before the script runs (design note 146); in the engine `None` is `null` | [Data Types and Variables](Data-Types-and-Variables#shorter-optionals) |
 | `match` (statement and value) | yes | yes since 2026-12-10, the same patterns and checks (OS2050, OS2051) | [Functions and Control Flow](Functions-and-Control-Flow#match) |
 | Plain enums (`enum Color { Red, Green }`) | yes; a case prints its name | yes; `okayscript script` prints the name since 2026-12-10 (design note 142), and refuses a case in arithmetic, ordered or compared with a number before the script runs (design note 193); the engine prints the number | [Structures and Objects](Structures-and-Objects#enums) |
-| Operators on structs: methods `Plus`, `Minus`, `Times`, `Divide`, `Remainder`, `Negate`, `Equals`, `Compare` | yes | yes since 2026-12-10 (design note 191; before, `a + b` gave a wrong answer without a word), also `function Plus(this, V o)`; the older `static V operator +(V a, V b)` still works in scripts | [Structures and Objects](Structures-and-Objects); `+` on a struct with no `Plus` is OS2012 on both sides |
+| Operators on structs: methods `Plus`, `Minus`, `Times`, `Divide`, `Remainder`, `Negate`, `Equals`, `Compare` | yes | yes since 2026-12-10 (design note 191; before, `a + b` gave a wrong answer without a word), also `function Plus(this, V o)`; the older `static V operator +(V a, V b)` still works in scripts | [Structures and Objects](Structures-and-Objects); `+` on a struct with no `Plus` is OS2012 on both sides, a method of the wrong shape (an `Equals` that returns no bool, a `Compare` that returns no signed whole number) OS2065 on both sides since design note 197 |
+| `x[i]` on a struct: methods `Get` (read) and `At` (change) | yes | reading through `function Get(this, I index) -> ref T` since 2026-12-10 (design note 197); `x[i] = v` through `At` is refused with its line (the VM has no `ref` results yet), and a `ref` result on any other function too | `[ ]` on a struct whose Get has no `ref` result is OS2065 on both sides |
 | `print(a, b, c)` | yes since 2026-12-10 (design note 191; before, OS2005): the values with a space between them | yes | |
 | `return n` at the top level: the exit code | yes | `okayscript script`: yes since 2026-12-10 (design note 191; before, the script ended with 0); `exit(n)` too | |
 | Wrapping operators `+% -% *%` (and `+%=` ..) | yes | `okayscript script`: yes since 2026-12-10, the same results; in the engine plain `+ - *` | [Data Types and Variables](Data-Types-and-Variables) |
@@ -163,16 +165,72 @@ explains it.
 | Threads `spawn`, `Mutex`, `Channel`, `thread.Gather` | yes | no | [Multithreading and Async](Multithreading-and-Async) |
 | `List<T>`, `Map<K, V>` | yes (`Push`, `Set`, `Length()`) | lists `[1, 2]` and maps `{"a": 1}` (`Add`, `Count`) | [Arrays and Collections](Arrays-and-Collections) |
 | Queries (`Keep`, `Convert`, `Total` ...) | yes | lists have `map`, `filter`, `reduce`, `find` | |
-| `okay.json`, `okay.binary` from a type's fields | yes | no | [Standard Library Reference](Standard-Library-Reference#okayjson) |
+| Library modules `import okay.math` ... | every module | `okayscript script` (since 2026-12-10): `okay.math`, `okay.text`, `okay.random`, `okay.time`, `okay.json` (`Write`), `okay.log`, and the prelude's `Set<T>()`, with the same names and answers; in the engine, no | [below](#library-modules-in-scripts) |
+| `okay.json`, `okay.binary` from a type's fields | yes | `json.Write` of numbers, text, lists and maps only | [Standard Library Reference](Standard-Library-Reference#okayjson) |
 | Files, folders, processes | yes (`okay.fs`, `okay.os`) | command line only; never in the engine | |
 | Network | yes (`okay.net`) | no | [Standard Library Reference](Standard-Library-Reference#okaynet) |
 | C functions (`extern "C"`, `export "C"`) | yes | no | [Native Library Interoperability](Native-Library-Interoperability) |
 | `unsafe`, pointers | yes | no (the word is ignored, with a note) | |
 | `when` blocks per OS or build | yes | no | |
-| `import` | `import okay.math`, other module files | `import "file.okay" as name`; not in the engine | a script accepts `import okay.async` (nothing to load: async is built in) and refuses any other `import name` |
+| `import` | `import okay.math`, other module files | `import "file.okay" as name`, and the library modules [below](#library-modules-in-scripts); not in the engine | a script accepts `import okay.async` (nothing to load: async is built in); a library module the VM does not have (`import okay.fs`) stops the script at the import, naming the ones it has; any other `import name` is refused |
 | Engine calls (`Okay.Transform`, `on_update` ...) | no | yes, in the engine | `docs/scripting/okay_api.md` |
 | Hot reload while the game runs | no | yes | |
 | Debugger | gdb can follow the stack | breakpoints and stepping in the editor and `--debug` | |
+
+## Library modules in scripts
+
+`okayscript script` has the parts of the standard library a game script uses, under the native names (design note 178,
+tracker row U-16): `import okay.math`, `okay.text`, `okay.random`, `okay.time`, `okay.json` and `okay.log`, and the
+prelude's `Set<T>()`. The same program prints the same through `okayscript run` and `okayscript script`:
+
+```okayscript vm
+import okay.math
+import okay.random
+import okay.time
+random.Rng dice = random.Rng(2026)
+long total = 0
+for i in 0..100 {
+    total += dice.Between(1, 6)
+}
+print(total)
+print(math.Sqrt(2.0))
+print(math.Clamp(15, 0, 10))
+print(time.FromUnix(1700000000).Iso())
+print("banana".CountOf("an"))
+```
+
+```output
+335
+1.4142135623730951
+10
+2023-11-14T22:13:20Z
+2
+```
+
+What a script has of each, with the native rules (the [Standard Library Reference](Standard-Library-Reference) gives
+each function):
+
+| Module | In a script |
+|---|---|
+| `okay.math` | `PI`, `TAU`, `E`, `INF`, `NAN`; `Sqrt`, `Floor`, `Ceil`, `Trunc`, `Round`, `RoundEven`, `Abs`, `Min`, `Max`, `Clamp`, `CopySign`, `Fmod`, `Hypot`, `Exp`, `Exp2`, `Log`, `Log2`, `Log10`, `Pow`, `Sin`, `Cos`, `Tan`, `Asin`, `Acos`, `Atan`, `Atan2`, `Sinh`, `Cosh`, `Tanh`, `Asinh`, `Acosh`, `Atanh`, `Cbrt`, `Expm1`, `Log1p`, `Erf`, `Erfc`, `Gamma`, `LogGamma`, `Fma`, `Ldexp`, `NextAfter`, `IsNan`, `IsInf`, `IsFinite`. A whole number where a float is wanted stops the script (natively it is refused, OS2002) |
+| `okay.text` | `Find`, `FindLast`, `Contains`, `StartsWith`, `EndsWith`, `CountOf`, `Trim`, `TrimStart`, `TrimEnd`, `Split`, `Lines` (a list of pieces), `Replace`, `Repeat`, `ToUpper`, `ToLower`, `CharCount`, `HexEncode`, `PercentEncode`; each is also a method of text (`s.CountOf(t)`), as natively. `string(s)` makes a string |
+| `okay.random` | `random.Rng(seed, stream)` and its methods: `Seed`, `NextUInt32`, `NextUInt64`, `Value`, `ValueDouble`, `RangeF32`, `RangeF64`, `RangeI32`, `RangeI64`, `Between`, `Below`, `Below64`, `Bool`, `Chance`, `Gaussian`, `Pick`, `Shuffle`, `ShuffleList`, `WeightedIndex`, `Fork`, `ForkNamed`, `Equals`: the same numbers for the same seed |
+| `okay.time` | `IsLeapYear`, `DaysInMonth`, `DaysFromCivil`, `FromDays`, `FromUnix`, `FromUnixNs`, `DateTime()`, the fields (`t.year` ...) and `UnixSeconds`, `UnixNs`, `Weekday`, `DayOfYear`, `Valid`, `Iso`, `HttpDate` |
+| `okay.json` | `Write` of `bool`, numbers, text, lists and `Map<string, T>` (a script's map writes its keys in text order) |
+| `okay.log` | `log.Level`, `LevelName`, `log.Logger(level)` and `SetLevel`, `WithTimes`, `ToStdout`, `Enabled`, `Line`, `Log`, `Debug`, `Info`, `Warning`, `Error` |
+| `Set<T>()` | `Add`, `Has`, `Remove`, `Clear`, `Length`, `IsEmpty`, `Copy`, `Equals`, `Union`, `Intersection`, `Difference`, `SymmetricDifference`, `IsSubsetOf`, `IsDisjoint` |
+
+Where they still differ:
+
+- A script's library object (a `Rng`, a `DateTime`, a `Logger`, a `Set`) is shared where it is assigned, like a class
+  object; natively these are values, copied. `random.Rng b = a` then draws from the same generator in a script.
+- `okay.math`'s functions in a script are the C++ library's, worked out in `long double` and rounded once: the exact
+  ones (`Sqrt`, `Floor`, `Fma`, `Ldexp` ...) give the same bits; the others agree with okay.math on nearly every input
+  and are never more than 1 ulp apart (on 3,000 random inputs, `Sin`, `Cos` and `Tan` differed in the last bit on 1.5
+  to 2% of them, and the script's was the correctly rounded one each time; the rest on under 0.4%).
+- Functions that throw (`text.ParseLong`, `json.Read<T>`), take `ref` (`text.HexDecode`, `time.ParseIso`) or need a
+  type argument are not in scripts: a script has no typed errors, `ref` or explicit type arguments yet.
+- Any other module (`okay.fs`, `okay.hash` ...) stops the script at its `import`, naming the ones it has.
 
 ## Side by side: the same job both ways
 

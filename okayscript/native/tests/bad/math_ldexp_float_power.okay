@@ -1,0 +1,8 @@
+module math_ldexp_float_power
+import okay.math
+
+// design note 170: Ldexp's power of two is a whole number (a long); a double is not turned into one silently
+function main() {
+    double p = 2.5
+    print(math.Ldexp(1.0, p))
+}

@@ -193,7 +193,7 @@ private:
         // format 1.3: the parameters' list and map item types (design note 131)
         o.U32((std::uint32_t)fn.paramItems.size());
         for (unsigned char k : fn.paramItems) o.U8(k);
-        o.U8(fn.refThis ? 1 : 0);   // format 1.4: written `ref this` (design note 134)
+        o.U8((fn.refThis ? 1 : 0) | (fn.refResult ? 2 : 0));   // 1.4: `ref this` (note 134); 1.8: Get's `-> ref` (note 197)
         o.U32((std::uint32_t)fn.paramRef.size());   // format 1.5: the `ref` parameters (design note 139)
         for (unsigned char r : fn.paramRef) o.U8(r);
         // format 1.6: type parameters (design note 153): name, constraint, line, column; each parameter's (0xFF none)
@@ -604,8 +604,9 @@ private:
         }
         if (m_minor >= 4) {
             const unsigned flags = in.U8();
-            if (flags > 1) in.Bad("a function's flags are not known");
-            fn.refThis = flags == 1;
+            if (flags > (m_minor >= 8 ? 3u : 1u)) in.Bad("a function's flags are not known");
+            fn.refThis = (flags & 1) != 0;
+            fn.refResult = (flags & 2) != 0;   // format 1.8 (design note 197)
         }
         if (m_minor >= 5) {
             const std::size_t nr = in.Count(1);

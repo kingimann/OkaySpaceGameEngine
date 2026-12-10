@@ -1,0 +1,7 @@
+module math_fma_two_arguments
+import okay.math
+
+// design note 177: Fma takes three numbers, a * b + c
+function main() {
+    print(math.Fma(2.0, 3.0))
+}

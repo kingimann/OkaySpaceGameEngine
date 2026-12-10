@@ -158,7 +158,16 @@ template <class V> V Arith(Tok op, const V& a, const V& b) {
 // SkipUnlessIndexable before it).
 template <class V> V BasicRuntime<V>::IndexRead(const V& a, const V& index) {
     using detail::SafeInt;
-    if (detail::IsClassInstance(a)) return GetMember(a, index.AsString(), true);
+    if (detail::IsClassInstance(a)) {
+        // `x[i]` on a struct or class with a method Get is x.Get(i), as natively (design note 197); the engine's rules
+        // keep reading a field by its name
+        if (detail::TypedNumbersOn() && FindMethod(ClassOf(a), "Get")) {
+            OperatorShape(ClassOf(a), "Get", "[ ]");
+            std::vector<V> args{index};
+            return CallMethod(a, "Get", args, true);
+        }
+        return GetMember(a, index.AsString(), true);
+    }
     if (auto v = a.AsArray()) {
         if (detail::IsWordKey(index))
             throw RuntimeError("a list's places are numbered, so it has no key \"" + index.AsString() +
@@ -185,7 +194,13 @@ template <class V> V BasicRuntime<V>::IndexRead(const V& a, const V& index) {
 }
 template <class V> void BasicRuntime<V>::IndexWrite(const V& a, const V& val, const V& index) {
     using detail::SafeInt;
-    if (detail::IsClassInstance(a)) { SetMember(a, index.AsString(), val, true); return; }
+    if (detail::IsClassInstance(a)) {
+        if (detail::TypedNumbersOn() && (FindMethod(ClassOf(a), "At") || FindMethod(ClassOf(a), "Get")))
+            throw RuntimeError("`x[i] = v` on " + ClassOf(a)->name + " changes the place its method At gives (a `ref` "
+                               "result), which the script VM does not have yet: call a method that sets it", 0);
+        SetMember(a, index.AsString(), val, true);
+        return;
+    }
     if (auto v = a.AsArray()) {
         if (detail::IsWordKey(index))
             throw RuntimeError("a list's places are numbered, so it can't take the key \"" + index.AsString() +
@@ -209,13 +224,53 @@ template <class V> V BasicRuntime<V>::CallMethodOn(const V& v, const std::string
     if (GeneratorMethod(v, name, vals, out)) return out;
     if (TaskMethod(v, name, vals, out)) return out;
     if (name == "Invoke" && detail::IsCallableValue(v)) return CallValue(v, vals);   // f(1)(2), fs[0](x)
+    if (!v.IsString() && !v.IsArray() && LibraryMethod(v, name, vals, out)) return out;
     if (auto m = v.AsMap()) {   // a lambda kept in a map, a module's function: (mod).add(1, 2)
         auto it = m->find(name);
         if (it != m->end() && detail::IsCallableValue(it->second)) return CallValue(it->second, vals);
     }
     detail::LambdaInvoker<V> inv = [this](const V& f, std::vector<V>& xs) { return CallLambda(f, xs); };
     if (detail::CallValueMethod<V>(v, name, vals, out, &inv)) return out;
+    if ((v.IsString() || v.IsArray()) && LibraryMethod(v, name, vals, out)) return out;   // the value's own first
     throw RuntimeError("no method '" + name + "' on this value", Ln(line));
+}
+
+// `x.M(args)` on a library object (a map with "__lib": its type's native name): the native "<type>.M" with x first.
+template <class V>
+bool BasicRuntime<V>::LibraryMethod(const V& obj, const std::string& method, std::vector<V>& args, V& out) {
+    if (natives.empty()) return false;
+    // An okay.text function is also a method of text (s.CountOf(t) is text.CountOf(s, t)), and a list has the
+    // library's List methods the value's own table lacks (xs.Items()).
+    if (obj.IsString() || obj.IsArray()) {
+        const std::string full = (obj.IsString() ? "okay.text." : "okay.collections.List.") + method;
+        if (!natives.count(full)) return false;
+        std::vector<V> withSelf;
+        withSelf.reserve(args.size() + 1);
+        withSelf.push_back(obj);
+        for (auto& a : args) withSelf.push_back(a);
+        out = Call(full, withSelf);
+        return true;
+    }
+    auto m = obj.AsMap();
+    if (!m) return false;
+    auto it = m->find("__lib");
+    if (it == m->end() || !it->second.IsString()) return false;
+    const std::string full = it->second.AsString() + "." + method;
+    const std::string shown = it->second.AsString().substr(5);   // "random.Rng", without "okay."
+    auto nat = natives.find(full);
+    if (nat == natives.end()) throw RuntimeError("`" + method + "` is not a method of " + shown, 0);
+    if (!nat->second.arity.Accepts(args.size() + 1)) {   // counted without the object itself
+        const Arity& ar = nat->second.arity;
+        throw RuntimeError("`" + shown + "." + method + "` takes " +
+                           Arity{ar.min - 1, ar.max < 0 ? -1 : ar.max - 1}.Describe() + ", got " +
+                           std::to_string(args.size()), 0);
+    }
+    std::vector<V> withSelf;
+    withSelf.reserve(args.size() + 1);
+    withSelf.push_back(obj);
+    for (auto& a : args) withSelf.push_back(a);
+    out = Call(full, withSelf);
+    return true;
 }
 
 // ---- What the nodes do, once their operands are worked out (the stack machine's instructions call these) ----
@@ -695,7 +750,23 @@ template <class V> BasicRuntime<V>* BasicRuntime<V>::ModuleOf(const V& fn) {
 }
 // import "file.okay": the file runs once, in a runtime of its own (its own globals and functions) with this one's
 // natives, builtins, host and limits. Its exports are a map of its globals and its functions ({"__fn", "__mod"}).
-template <class V> V BasicRuntime<V>::Import(const std::string& path, int line) {
+template <class V> V BasicRuntime<V>::Import(const std::string& path, int line, bool lib) {
+    if (lib) {   // `import okay.<name>`: a copy of the library module's exports (a script can't change the library's)
+        const std::string name = path.substr(5);
+        if (library) {
+            auto it = library->find(name);
+            if (it != library->end()) {
+                V ex = V::MakeMap();
+                if (auto m = it->second.AsMap()) for (auto& kv : *m) (*ex.AsMap())[kv.first] = kv.second;
+                return ex;
+            }
+        }
+        std::string have;
+        if (library) for (auto& kv : *library) have += (have.empty() ? "" : ", ") + std::string("okay.") + kv.first;
+        throw RuntimeError("`import " + path + "`: the script VM does not have this library module" +
+                           (have.empty() ? std::string() : " (it has " + have + ")") +
+                           "; `okayscript run` compiles it", Ln(line));
+    }
     if (!modules) {
         modules = std::make_shared<ModuleSystem<V>>();
         modules->byId.push_back(this);
@@ -719,6 +790,7 @@ template <class V> V BasicRuntime<V>::Import(const std::string& path, int line) 
     r.natives = natives;
     r.builtins = builtins;
     r.namedArgBuiltins = namedArgBuiltins;
+    r.library = library;
     r.scriptFunctionsFirst = scriptFunctionsFirst;
     r.hooks = hooks;
     r.limits = limits;
@@ -785,6 +857,9 @@ V BasicRuntime<V>::IndexCompound(const V& a, const V& rhs, const V& index, Tok o
         }
     };
     if (detail::IsClassInstance(a)) {
+        if (detail::TypedNumbersOn() && (FindMethod(ClassOf(a), "At") || FindMethod(ClassOf(a), "Get")))
+            throw RuntimeError("`x[i] op= v` on " + ClassOf(a)->name + " changes the place its method At gives (a `ref` "
+                               "result), which the script VM does not have yet: call a method that sets it", 0);
         const std::string k = index.AsString();
         V next = apply(GetMember(a, k, true));
         SetMember(a, k, next, true);

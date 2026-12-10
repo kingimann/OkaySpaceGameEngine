@@ -1,0 +1,1 @@
+bad/regex_compile_without_try.okay:6:13: error OS2090: `Compile` can fail with PatternError, and the error cannot be ignored: write `try Compile(..)` to pass it on, or `Compile(..) catch value` to use a value instead

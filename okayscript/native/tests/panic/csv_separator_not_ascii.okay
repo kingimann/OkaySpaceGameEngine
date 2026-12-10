@@ -1,0 +1,13 @@
+module csv_separator_not_ascii
+import okay.csv
+
+// design note 173: the separator is one ASCII character other than '"', CR and LF; anything else is a mistake in the
+// program (a panic), not in the text
+function main() {
+    try {
+        var rows = try csv.Read("a§b", '§')
+        print(rows.Length())
+    } catch (csv.ReadError e) {
+        print(csv.Describe(e))
+    }
+}

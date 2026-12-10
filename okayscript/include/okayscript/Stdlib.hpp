@@ -16,6 +16,10 @@
 // scripts have no file or process access): sleep(seconds); file_read, file_write, file_append, file_exists, is_dir,
 // file_delete, file_size, list_dir, make_dir, delete_dir; env(name [, default]). The CLI also gives `args` (the
 // command line) and import's file loader.
+//
+// InstallLibraryModules (StdlibModules.cpp, installed by InstallStandardLibrary): the native library's modules for
+// scripts, `import okay.math` / `okay.text` / `okay.random` / `okay.time` / `okay.json` / `okay.log`, and the prelude's
+// `Set<T>()`, with the native names and answers (LANGUAGE_COMPLETENESS U-16).
 #include "okayscript/Interpreter.hpp"
 
 namespace okayscript {
@@ -23,5 +27,6 @@ namespace okayscript {
 void InstallCoreLibrary(Interpreter& interp);
 void InstallStandardLibrary(Interpreter& interp);
 void InstallSystemLibrary(Interpreter& interp);
+void InstallLibraryModules(Interpreter& interp);
 
 } // namespace okayscript

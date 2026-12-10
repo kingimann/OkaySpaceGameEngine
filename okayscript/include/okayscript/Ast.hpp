@@ -110,6 +110,9 @@ struct FunctionDecl {
     bool isAsync = false;
     /// A method written `function M(ref this, ..)`: it may change the object it is called on (design note 134).
     bool refThis = false;
+    /// `-> ref T` on a method named Get (the `[ ]` operator's read, design note 197): the VM returns the value; only
+    /// for the OS2065 shape check, as natively Get must have a `ref` result.
+    bool refResult = false;
     /// `ref long n` (design note 139): 1 for each parameter the caller lends to be changed (`F(ref x)`); empty when none.
     /// The call gives back the parameters' last values, which the caller's code writes into its places.
     std::vector<unsigned char> paramRef;
@@ -455,6 +458,7 @@ struct DestructureStmt : StmtOf<StmtKind::Destructure> {
 /// to a map of its globals and functions.
 struct ImportStmt : StmtOf<StmtKind::Import> {
     std::string path, alias;
+    bool library = false;   ///< `import okay.<name>`: a standard library module (path is "okay.<name>")
     std::string Dump() const override;
 };
 /// The S-expression of a statement list: "(block s1 s2 ...)".

@@ -170,6 +170,31 @@ void ExpandMesh(const Mesh& mesh, std::vector<float>& out, std::vector<std::arra
     const bool vertexColors = mesh.HasVertexColors();
     out.reserve(T.size() * kFloatsPerVertex);
     const std::size_t triCount = T.size() / 3;
+    // A face's tangent: the direction u grows along it (`du`, `dv`: its uv edges; `det` their determinant). The old
+    // renderers' limits (GLRenderer, D3D11Renderer, the software renderer): uv deltas whose determinant is at most 1e-8 (a
+    // face whose projected uvs nearly collapse) take the first edge as the tangent; a tangent of length at most 1e-6 is +x.
+    auto faceTangent = [](const Vec3& e1, const Vec3& e2, float du1, float dv1, float du2, float dv2) {
+        const float det = du1 * dv2 - du2 * dv1;
+        Vec3 tan = std::fabs(det) > 1e-8f ? (e1 * dv2 - e2 * dv1) * (1.0f / det) : e1;
+        const float tl = tan.Magnitude();
+        return tl > 1e-6f ? tan * (1.0f / tl) : Vec3{1, 0, 0};
+    };
+    // Round 14: smooth tangents. Where the mesh has its own normals and uvs (a smooth surface), each corner takes the mean
+    // of the tangents of the faces around its vertex, weighted by their areas, when it is within 60 degrees of its own
+    // face's (not across a mirrored seam): a sphere's strands and brushed highlights no longer show its faces.
+    std::vector<Vec3> smoothTan;
+    if (normals && uvs) {
+        smoothTan.assign((std::size_t)nv, Vec3{0, 0, 0});
+        for (std::size_t t = 0; t + 2 < T.size(); t += 3) {
+            const int i0 = T[t], i1 = T[t + 1], i2 = T[t + 2];
+            if (i0 < 0 || i1 < 0 || i2 < 0 || i0 >= nv || i1 >= nv || i2 >= nv) continue;
+            const Vec3 e1 = V[i1] - V[i0], e2 = V[i2] - V[i0];
+            const float area = Vec3::Cross(e1, e2).Magnitude();
+            const Vec2& u0 = mesh.uvs[i0];
+            const Vec3 ft = faceTangent(e1, e2, mesh.uvs[i1].x - u0.x, mesh.uvs[i1].y - u0.y, mesh.uvs[i2].x - u0.x, mesh.uvs[i2].y - u0.y) * area;
+            for (int vi : {i0, i1, i2}) smoothTan[(std::size_t)vi] = smoothTan[(std::size_t)vi] + ft;
+        }
+    }
     for (std::size_t oi = 0; oi < triCount; ++oi) {
         const std::size_t t = (bySlot ? (std::size_t)order[oi] : oi) * 3;
         if (bySlot) {
@@ -200,12 +225,7 @@ void ExpandMesh(const Mesh& mesh, std::vector<float>& out, std::vector<std::arra
         const Vec3 e1 = V[corner[1]] - a, e2 = V[corner[2]] - a;
         const float du1 = tu[1] - tu[0], dv1 = tv[1] - tv[0], du2 = tu[2] - tu[0], dv2 = tv[2] - tv[0];
         const float det = du1 * dv2 - du2 * dv1;
-        // The old renderers' limits (GLRenderer, D3D11Renderer, the software renderer): uv deltas whose determinant is at
-        // most 1e-8 (a face whose projected uvs nearly collapse) take the first edge as the tangent; a tangent of length at
-        // most 1e-6 becomes +x.
-        Vec3 tan = std::fabs(det) > 1e-8f ? (e1 * dv2 - e2 * dv1) * (1.0f / det) : e1;
-        const float tl = tan.Magnitude();
-        tan = tl > 1e-6f ? tan * (1.0f / tl) : Vec3{1, 0, 0};
+        const Vec3 tan = faceTangent(e1, e2, du1, dv1, du2, dv2);
         // Round 11: which way v grows across the face, for lit's parallax march: 1 where it is cross(normal, tangent) (the
         // bitangent lit builds), 0 where the uvs are mirrored (v grows the other way; a face whose uvs are projected along
         // +y is one). It rides in the vertex colour's alpha, which lit reads for nothing else.
@@ -216,9 +236,15 @@ void ExpandMesh(const Mesh& mesh, std::vector<float>& out, std::vector<std::arra
             const Vec3& p = V[vi];
             const Vec3 vn = normals ? mesh.normals[vi] : n;
             const float u = tu[k], v = tv[k];
+            Vec3 ct = tan;   // (round 14: the vertex's smooth tangent where it agrees with the face's)
+            if (!smoothTan.empty()) {
+                const Vec3 st = smoothTan[(std::size_t)vi];
+                const float sl = st.Magnitude();
+                if (sl > 1e-12f && Vec3::Dot(st, tan) > 0.5f * sl) ct = st * (1.0f / sl);
+            }
             Color c = face;
             if (vertexColors) { const Color& vc = mesh.vertexColors[vi]; c.r *= vc.r; c.g *= vc.g; c.b *= vc.b; }
-            const float vert[kFloatsPerVertex] = {p.x, p.y, p.z, vn.x, vn.y, vn.z, tan.x, tan.y, tan.z, u, v, c.r, c.g, c.b, uvHand};
+            const float vert[kFloatsPerVertex] = {p.x, p.y, p.z, vn.x, vn.y, vn.z, ct.x, ct.y, ct.z, u, v, c.r, c.g, c.b, uvHand};
             out.insert(out.end(), vert, vert + kFloatsPerVertex);
         }
     }

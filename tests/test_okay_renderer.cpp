@@ -585,7 +585,9 @@ int main() {
             TEST_STEP("geometry streaming: an upload cap per frame, coarse LOD levels meanwhile, a memory budget, loaded cells first");
             {
                 const std::uint64_t cap0 = SceneRenderer::MeshUploadCapBytes(), budget0 = SceneRenderer::MeshBudgetBytes();
-                auto distinct = [](int i) { Mesh m = Mesh::Sphere(0.4f, 24); for (Vec3& v : m.vertices) v.y += 0.001f * (float)i; return m; };
+                // (No uvs: round 14's smooth tangents would share more corners and make the upload smaller than MeshFor's
+                // estimate, which this step's cap is counted in.)
+                auto distinct = [](int i) { Mesh m = Mesh::Sphere(0.4f, 24); m.uvs.clear(); for (Vec3& v : m.vertices) v.y += 0.001f * (float)i; return m; };
                 const std::uint64_t one = (std::uint64_t)distinct(0).triangles.size() * 64u;   // MeshFor's estimate of one
                 // 1. The cap: 30 different meshes, room for about 4 a frame.
                 Scene cs{"cap"};
@@ -611,6 +613,7 @@ int main() {
                     GameObject* go = ls.CreateGameObject("Rock");
                     auto* mr = go->AddComponent<MeshRenderer>();
                     mr->mesh = Mesh::Sphere(0.5f + 0.1f * (float)i, 48);
+                    mr->mesh.uvs.clear();   // (as above)
                     go->AddComponent<LODGroup>()->Generate(mr->mesh);
                     go->transform->localPosition = Vec3{(float)i * 2.0f - 1.0f, 0.0f, 0.0f};
                 }

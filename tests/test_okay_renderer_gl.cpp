@@ -1897,10 +1897,177 @@ void Round14ScreenGi(OkayRenderer& r, const char* shots) {
     }
 }
 
+// (d) Hair: a noise per strand in the highlights, the light through the strands, smooth tangents (no faces in the streak).
+void Round14Hair(OkayRenderer& r, const char* shots) {
+    SceneRenderer* fs = r.Scene3D();
+    if (!fs) return;
+    TEST_STEP("round 14: hair: strands vary in the highlight, light through the hair from behind, no faces in a ball's streak");
+    R11Keep keep(fs);
+    fs->FollowSettingsNow();
+    MeasuringFrame(fs);
+    fs->Screen().ao = false;
+    ShadowsEnabled() = false;
+    const float black[4] = {0, 0, 0, 1};
+    auto luma = [](const std::vector<std::uint8_t>& px, int W, int x, int y) {
+        const std::uint8_t* q = &px[((std::size_t)y * (std::size_t)W + (std::size_t)x) * 4];
+        return 0.2126 * q[0] + 0.7152 * q[1] + 0.0722 * q[2];
+    };
+    // 1. Round 13's flat patch under a lamp beside the camera (strands along x): down the middle column, through the
+    // streak, the mean change from one pixel to the next where the streak is bright.
+    {
+        const int W = 160, H = 160;
+        const Vec3 eye{0.0f, 2.0f, 0.001f};
+        const Mat4 vp = Mat4::Perspective(60.0f, 1.0f, 0.05f, 50.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 0, -1});
+        auto patch = [&](MeshRenderer::Shader shader) {
+            Scene s{"hair patch"};
+            s.renderSettings.skybox = false; s.renderSettings.tonemap = false;
+            R13Sun(s, 0.0f, 0.0f, 0.0f);
+            GameObject* g = s.CreateGameObject("Patch");
+            auto* m = g->AddComponent<MeshRenderer>();
+            m->mesh = Mesh::Cube(1.0f); m->color = Color(0.35f, 0.2f, 0.1f, 1.0f);
+            m->shader = shader; m->roughness = 0.3f; m->specular = 1.0f; m->tiling = Vec2{0.25f, 0.25f};
+            g->transform->localPosition = Vec3{0, -0.05f, 0}; g->transform->localScale = Vec3{3.0f, 0.1f, 3.0f};
+            GameObject* lg = s.CreateGameObject("Lamp");
+            Light* l = lg->AddComponent<Light>();
+            l->type = Light::Type::Point; l->range = 6.0f; l->intensity = 0.6f;
+            lg->transform->localPosition = Vec3{0.0f, 2.0f, 0.0f};
+            s.Start(); s.Update(0.0f); ApplySceneLight(s);
+            std::vector<std::uint8_t> px;
+            for (int k = 0; k < 2; ++k) px = rhitest::Bytes(r.RenderScene(s, vp, eye, W, H, black), W, H);
+            return px;
+        };
+        auto grain = [&](const std::vector<std::uint8_t>& px) {
+            double sum = 0.0;
+            int n = 0;
+            for (int y = 40; y < H - 41; ++y) {
+                const double a = luma(px, W, W / 2, y), b = luma(px, W, W / 2, y + 1);
+                if (a < 40.0 && b < 40.0) continue;
+                sum += std::fabs(a - b);
+                ++n;
+            }
+            return n ? sum / n : 0.0;
+        };
+        const double hairGrain = grain(patch(MeshRenderer::Shader::Hair)), stdGrain = grain(patch(MeshRenderer::Shader::Standard));
+        std::printf("  the streak's change from pixel to pixel across the strands: hair %.2f, Standard %.2f\n", hairGrain, stdGrain);
+        CHECK(hairGrain > stdGrain + 1.5);
+    }
+    // 2. A ball of hair with the sun straight behind it (toward the camera): its outline glows with light through the strands.
+    {
+        const int W = 160, H = 160;
+        const Vec3 eye{0.0f, 0.0f, 3.0f};
+        const Mat4 vp = Mat4::Perspective(40.0f, 1.0f, 0.05f, 50.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+        auto ball = [&](MeshRenderer::Shader shader, float sunYaw) {
+            Scene s{"back-lit hair"};
+            s.renderSettings.skybox = false; s.renderSettings.tonemap = false;
+            GameObject* sun = s.CreateGameObject("Sun");
+            Light* sl = sun->AddComponent<Light>();
+            sl->intensity = 1.0f; sl->ambient = 0.05f;
+            sun->transform->LookAt(Vec3{std::sin(sunYaw), 0.25f, std::cos(sunYaw)});   // shining toward +z (the camera)
+            GameObject* g = s.CreateGameObject("Hair");
+            auto* m = g->AddComponent<MeshRenderer>();
+            m->mesh = Mesh::Sphere(0.6f, 48, 64); m->color = Color(0.6f, 0.4f, 0.2f, 1.0f);
+            m->shader = shader; m->roughness = 0.35f; m->specular = 1.0f; m->anisotropyRotation = 90.0f;
+            s.Start(); s.Update(0.0f); ApplySceneLight(s);
+            std::vector<std::uint8_t> px;
+            for (int k = 0; k < 2; ++k) px = rhitest::Bytes(r.RenderScene(s, vp, eye, W, H, black), W, H);
+            return px;
+        };
+        // The mean light over the ring 0.85 .. 0.98 of the ball's radius on the screen.
+        auto ring = [&](const std::vector<std::uint8_t>& px) {
+            int cx = 0, cy = 0, ex = 0, ey = 0;
+            PixelAt(vp, Vec3{0, 0, 0}, W, H, cx, cy);
+            PixelAt(vp, Vec3{0.6f, 0, 0}, W, H, ex, ey);
+            const double R = std::abs(ex - cx);
+            double sum = 0.0;
+            int n = 0;
+            for (int y = 0; y < H; ++y)
+                for (int x = 0; x < W; ++x) {
+                    const double d = std::hypot(x - cx, y - cy) / std::max(R, 1.0);
+                    if (d < 0.85 || d > 0.98) continue;
+                    sum += luma(px, W, x, y);
+                    ++n;
+                }
+            return n ? sum / n : 0.0;
+        };
+        const double hairBack = ring(ball(MeshRenderer::Shader::Hair, 0.0f)), stdBack = ring(ball(MeshRenderer::Shader::Standard, 0.0f));
+        std::printf("  a ball lit from straight behind, its outline: hair %.1f, Standard %.1f\n", hairBack, stdBack);
+        CHECK(hairBack > stdBack + 10.0);
+    }
+    // 3. A coarse ball (12 x 16 faces) against a fine one (64 x 96), strands around them, a lamp beside the camera: the
+    // normals are smooth on both, so where the streak differs it is the strands' direction (a face's own tangent made
+    // steps at the faces' edges). The mean difference over the ball's middle band.
+    {
+        const int W = 200, H = 200;
+        const Vec3 eye{0.0f, 0.0f, 2.2f};
+        const Mat4 vp = Mat4::Perspective(40.0f, 1.0f, 0.05f, 50.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+        auto ballShot = [&](int rings, int segs) {
+            Scene s{"hair ball"};
+            s.renderSettings.skybox = false; s.renderSettings.tonemap = false;
+            R13Sun(s, 0.0f, 0.0f, 0.0f);
+            GameObject* g = s.CreateGameObject("Hair");
+            auto* m = g->AddComponent<MeshRenderer>();
+            m->mesh = Mesh::Sphere(0.5f, rings, segs); m->color = Color(0.35f, 0.2f, 0.1f, 1.0f);
+            m->shader = MeshRenderer::Shader::Hair; m->roughness = 0.3f; m->specular = 1.0f;
+            m->tiling = Vec2{1.0f, 0.001f};   // (one strand row over the whole ball: the noise is the same everywhere)
+            m->anisotropyRotation = 90.0f;   // (strands from pole to pole: the faces' tangents differ most there)
+            GameObject* lg = s.CreateGameObject("Lamp");
+            Light* l = lg->AddComponent<Light>();
+            l->type = Light::Type::Point; l->range = 8.0f; l->intensity = 0.7f;
+            lg->transform->localPosition = Vec3{0.6f, 0.3f, 2.0f};
+            s.Start(); s.Update(0.0f); ApplySceneLight(s);
+            std::vector<std::uint8_t> px;
+            for (int k = 0; k < 2; ++k) px = rhitest::Bytes(r.RenderScene(s, vp, eye, W, H, black), W, H);
+            return px;
+        };
+        const std::vector<std::uint8_t> coarse = ballShot(12, 16), fine = ballShot(64, 96);
+        int cx = 0, cy = 0, ex = 0, ey = 0;
+        PixelAt(vp, Vec3{0, 0, 0}, W, H, cx, cy);
+        PixelAt(vp, Vec3{0.5f, 0, 0}, W, H, ex, ey);
+        const int R = (int)(std::abs(ex - cx) * 0.7);
+        double sum = 0.0;
+        int n = 0;
+        for (int y = cy - R / 3; y <= cy + R / 3; ++y)
+            for (int x = cx - R; x <= cx + R; ++x) { sum += std::fabs(luma(coarse, W, x, y) - luma(fine, W, x, y)); ++n; }
+        const double diff = n ? sum / n : 0.0;
+        std::printf("  a coarse ball's strands against a fine ball's: mean difference %.2f over the middle band\n", diff);
+        // Measured on llvmpipe: 4.04 with smooth tangents, 4.65 with each face's own (the lit program already turns the
+        // tangent square to the smooth normal, which hides most of the faces; what is left of the difference is the
+        // coarse ball's outline and normals).
+        CHECK(diff < 4.35);
+    }
+    if (shots) {
+        const int PW = 640, PH = 400;
+        auto picture = [&](const char* name) {
+            Scene s{"hair picture"};
+            s.renderSettings.skybox = false; s.renderSettings.tonemap = true;
+            R13Sun(s, 15.0f, 10.0f, 1.6f);   // low, behind the ball (the light through the strands)
+            GameObject* lamp = s.CreateGameObject("Lamp");
+            Light* ll = lamp->AddComponent<Light>();
+            ll->type = Light::Type::Point; ll->range = 6.0f; ll->intensity = 1.0f;
+            lamp->transform->localPosition = Vec3{0.7f, 1.4f, 1.4f};
+            GameObject* g = s.CreateGameObject("Hair");
+            auto* m = g->AddComponent<MeshRenderer>();
+            m->mesh = Mesh::Sphere(0.5f, 24, 32); m->color = Color(0.32f, 0.18f, 0.08f, 1.0f);
+            m->shader = MeshRenderer::Shader::Hair; m->roughness = 0.35f; m->specular = 1.0f; m->anisotropyRotation = 90.0f;
+            m->tiling = Vec2{1.0f, 1.0f};
+            g->transform->localPosition = Vec3{0, 0.5f, 0};
+            s.Start(); s.Update(0.0f); ApplySceneLight(s);
+            const Vec3 pe{0.0f, 0.8f, 1.8f};
+            const Mat4 pvp = Mat4::Perspective(40.0f, (float)PW / PH, 0.05f, 50.0f) * Mat4::LookAt(pe, Vec3{0, 0.5f, 0}, Vec3{0, 1, 0});
+            const float bg[4] = {0.12f, 0.12f, 0.14f, 1};
+            std::vector<std::uint8_t> px;
+            for (int k = 0; k < 2; ++k) px = rhitest::Bytes(r.RenderScene(s, pvp, pe, PW, PH, bg), PW, PH);
+            SaveRound13Shot(shots, name, px, PW, PH);
+        };
+        picture(std::getenv("OKAY_R14_BEFORE") ? "okr_r14_hair_before.png" : "okr_r14_hair_after.png");
+    }
+}
+
 void Round14(OkayRenderer& r, const char* shots) {
     Round14SeeThroughReceiver(r, shots);
     Round14BlendedMore(r, shots);
     Round14ScreenGi(r, shots);
+    Round14Hair(r, shots);
 }
 
 } // namespace

@@ -836,7 +836,10 @@ min and max) go one lane at a time on x86-64 and are slower there.
 
 ## Type aliases
 
-Status: **Implemented** in the native compiler (design note 116, 2026-12-09); the script VM does not have them.
+Status: **Implemented** in the native compiler (design note 116, 2026-12-09) and in the script VM (`okayscript script`,
+design note 150, 2026-12-10). The VM swaps each use of an alias for the type it names before it reads the file, so the
+same aliases work and the same mistakes are refused, at the same line, on both sides. The VM cannot use an alias of a
+type it does not have itself (a function type, `T?`).
 
 `type Name = Existing` gives a type another name. It goes in the module, outside functions, and may be `public`. The
 alias **is** the type it names, not a new one: values pass between the two with no conversion, and the alias has
@@ -939,7 +942,10 @@ Status: **Implemented**. These sizes are the same on every target (linux-x64, li
 | `T[]` (slice) | 16 | a pointer and a length |
 
 Signed integers are two's complement. `SizeOf<T>()` gives the size of a type in bytes, as an `unsigned long` known
-while compiling.
+while compiling. `AlignOf<T>()` (2026-12-10, design note 150) gives its alignment: the number of bytes its address is
+always a multiple of (a whole number or float is aligned to its size, a struct to its largest field, or more with
+`@align(n)`, an array to its item). Both are constants, so either may be an array size directly. The script VM has
+neither (it does not lay values out in memory).
 
 ```okayscript run
 print(SizeOf<signed char>())
@@ -969,6 +975,24 @@ print(SizeOf<(int) => int>())
 24
 24
 16
+```
+
+```okayscript run
+struct Mixed {
+    public unsigned char tag
+    public double value
+}
+
+print(AlignOf<Mixed>())          // its largest field is a double
+print(SizeOf<Mixed>())           // 1, then 7 bytes of padding, then 8
+unsigned char[SizeOf<Mixed>() * 2] bytes
+print(bytes.length)
+```
+
+```output
+8
+16
+32
 ```
 
 ## Variables
@@ -1038,8 +1062,9 @@ Fix: give it a value when it is declared (`int x = 0`), or add an `else` that se
 
 Status: **Implemented**.
 
-`const NAME = value` and `const T NAME = value`, at module level or inside a function. The value is worked out while
-compiling: literals, other constants, arithmetic, `SizeOf<T>()`, and (round E3, module level) a call of the program's
+`const NAME = value` and `const T NAME = value`, at module level or inside a function. A constant is a whole number,
+a float, a `bool`, a `char` or (2026-12-10, design note 150) a `string_view`. The value is worked out while
+compiling: literals, other constants, arithmetic, `SizeOf<T>()`, `AlignOf<T>()`, and (round E3, module level) a call of the program's
 functions, run while compiling as a module variable's starting value is ([below](#starting-values-computed-while-compiling)):
 `const long K = Table(5)` is a constant like any other, so it can be an array size. A constant cannot be assigned
 (OS2022) or lent with `ref` (OS2022), and a name cannot hide a module constant (OS2004).
@@ -1066,6 +1091,34 @@ print(limit)
 3
 4096
 300
+```
+
+A text constant, `const string_view NAME = "text"` (or `const NAME = "text"`), is a literal or another text constant;
+each use reads as the literal itself, so it works wherever a literal does (a module variable's starting value, a call
+run while compiling, another module through `public`). It is not a number, so it is no array size (OS2020), and a
+call or a variable is not known while compiling (OS2020). `const string` is OS2002: a `string` owns its text, and a
+constant owns nothing. Text constants work the same way in the script VM.
+
+```okayscript run
+const string_view TITLE = "Okay Quest"
+const GREETING = "hello"
+
+function Rank() -> string_view {
+    const string_view R = "Captain"
+    return R
+}
+
+print(TITLE)
+print(GREETING)
+print(Rank())
+print(TITLE.Length())
+```
+
+```output
+Okay Quest
+hello
+Captain
+10
 ```
 
 ### Constant arrays
@@ -1320,8 +1373,26 @@ against its block, at most 256 MiB). The checks of a debug build apply. These ar
 they happen (a mistake inside the library is shown at the call in the program's code, with the library's place after
 the message): reading another module variable, functions that throw, lambdas, interface values, classes, the OS
 (printing, files), a panic (the message is the one the program would print), more than 20,000,000 steps, and a result
-that holds memory made while compiling (a text, a pointer, a List: the program's data cannot point at it). Only a
-whole call is run: `five() + 1` is still OS2020.
+that holds memory made while compiling (a text, a pointer, a List: the program's data cannot point at it). The
+okay.math built-ins `math.Sqrt` and `math.Floor` run too (2026-12-10, design note 152; the rest of okay.math is
+OkayScript code and always did), with the same bits as the compiled code. A module variable's starting value is
+one whole call (`five() + 1` is OS2020 there); a `const` may be any value made of calls, constants and literals
+(`const long K = Five() + 1`, `const double HALF = math.Sqrt(2.0) / 2.0`; 2026-12-10).
+
+```okayscript run
+import okay.math
+
+const double HALF_ROOT2 = math.Sqrt(2.0) / 2.0
+const long STEPS = math.Floor(10.0 / 3.0) as long + 1
+long[STEPS] slots
+print(HALF_ROOT2)
+print(slots.length)
+```
+
+```output
+0.7071067811865476
+4
+```
 
 ```okayscript error=OS2020
 module forever

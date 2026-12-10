@@ -11,6 +11,8 @@
 #include <cctype>
 #include <cerrno>
 #include <cstdlib>
+#include <functional>
+#include <map>
 #include <set>
 #include <sstream>
 #include <unordered_map>
@@ -29,7 +31,190 @@ public:
     explicit ParserImpl(std::vector<Token> toks) : m_toks(std::move(toks)) {
         if (m_toks.empty() || m_toks.back().type != Tok::End) m_toks.push_back(Token{Tok::End, "", 0, 0});
         for (int i = 0; i < 4; ++i) m_toks.push_back(m_toks.back());   // look-ahead padding past End
+        try {
+            ExpandTypeAliases();
+        } catch (const ScriptError& e) {   // thrown where the program is parsed, as any other mistake
+            m_aliasError = std::make_unique<ScriptError>(e);
+        }
         ScanEnums(); ScanUserClasses();
+    }
+
+    // ---- type aliases (design note 150; LANGUAGE_COMPLETENESS T-55): `type Name = Existing` and `type Many<T> =
+    // List<T>` at the top level, as in the native compiler (design note 116.3). An alias is another name for a type,
+    // not a new one, so the script runner swaps each use of the name for the tokens of the type it names (with the
+    // type arguments put in for the parameters) before anything else reads the file; the declaration itself goes.
+    // The native compiler's refusals: in a function or a type (OS2261), a language type's name (OS2261), a name
+    // declared twice (OS2004), an alias that names itself through other aliases (OS2261, at the name that closes the
+    // circle), the wrong number of type arguments (OS2056).
+    struct TypeAlias {
+        std::vector<std::string> params;
+        std::vector<Token> target;
+        std::size_t declTok = 0;   // the name's token, for messages
+        int state = 0;             // 0 not expanded yet, 1 being expanded, 2 expanded
+    };
+    static bool IsLanguageTypeName(const std::string& w) {
+        static const std::set<std::string> k = {"int", "long", "short", "signed", "unsigned", "float", "double", "char",
+                                                "bool", "string", "string_view", "void", "var", "ptr", "dynamic"};
+        return k.count(w) != 0;
+    }
+    void ExpandTypeAliases() {
+        std::unordered_map<std::string, TypeAlias> aliases;
+        std::vector<std::string> order;
+        std::vector<Token> kept;
+        kept.reserve(m_toks.size());
+        std::map<std::string, int> typeNames;   // struct, class, enum and interface names of the file, and their lines
+        for (std::size_t i = 0; i + 1 < m_toks.size(); ++i)
+            if (m_toks[i].type == Tok::Ident && m_toks[i + 1].type == Tok::Ident &&
+                (m_toks[i].text == "struct" || m_toks[i].text == "class" || m_toks[i].text == "enum" ||
+                 m_toks[i].text == "interface"))
+                typeNames.emplace(m_toks[i + 1].text, m_toks[i].line);
+        int depth = 0;
+        for (std::size_t i = 0; i < m_toks.size(); ++i) {
+            const Token& t = m_toks[i];
+            if (t.type == Tok::LBrace) ++depth;
+            if (t.type == Tok::RBrace) --depth;
+            const bool lineStart = i == 0 || m_toks[i - 1].line != t.line ||
+                                   (m_toks[i - 1].type == Tok::Ident && m_toks[i - 1].text == "public" &&
+                                    (i < 2 || m_toks[i - 2].line != t.line));
+            // `type Name = T` / `type Name<A, B> = T`: the target starts with a name or '(' (a function type), so a
+            // variable of a type called `type` (`type x = 5`, an old script) is not read as one
+            if (!(t.type == Tok::Ident && t.text == "type" && lineStart && m_toks[i + 1].type == Tok::Ident &&
+                  m_toks[i + 1].line == t.line && (m_toks[i + 2].type == Tok::Assign || m_toks[i + 2].type == Tok::Lt))) {
+                kept.push_back(t);
+                continue;
+            }
+            std::size_t j = i + 2;
+            TypeAlias a;
+            a.declTok = i + 1;
+            const std::string& name = m_toks[i + 1].text;
+            if (m_toks[j].type == Tok::Lt) {
+                for (++j; m_toks[j].type == Tok::Ident; j += 2) {
+                    a.params.push_back(m_toks[j].text);
+                    if (m_toks[j + 1].type != Tok::Comma) { ++j; break; }
+                }
+                if (m_toks[j].type != Tok::Gt || a.params.empty()) { kept.push_back(t); continue; }
+                ++j;
+            }
+            if (m_toks[j].type != Tok::Assign) { kept.push_back(t); continue; }
+            const Token& first = m_toks[j + 1];
+            if (first.line != t.line || (first.type != Tok::Ident && first.type != Tok::LParen)) { kept.push_back(t); continue; }
+            const Token& nameTok = m_toks[i + 1];
+            if (depth > 0)
+                throw ScriptError("error OS2261: a type alias is declared in the module, outside functions", t.line, t.column);
+            if (IsLanguageTypeName(name))
+                throw ScriptError("error OS2261: `" + name + "` is a type of the language: give the alias another name",
+                                  nameTok.line, nameTok.column);
+            if (aliases.count(name) || typeNames.count(name)) {
+                const int at = aliases.count(name) ? m_toks[aliases[name].declTok].line : typeNames[name];
+                throw ScriptError("error OS2004: `" + name + "` is already defined (line " + std::to_string(at) + ")",
+                                  nameTok.line, nameTok.column);
+            }
+            for (j = j + 1; m_toks[j].type != Tok::End && m_toks[j].line == t.line && m_toks[j].type != Tok::Semicolon; ++j)
+                a.target.push_back(m_toks[j]);
+            if (m_toks[j].type == Tok::Semicolon && m_toks[j].line == t.line) ++j;
+            if (kept.size() && kept.back().type == Tok::Ident && kept.back().text == "public" && kept.back().line == t.line)
+                kept.pop_back();
+            order.push_back(name);
+            aliases.emplace(name, std::move(a));
+            i = j - 1;
+        }
+        if (aliases.empty()) return;
+        // each alias's target with the aliases inside it put in, in the order written (a circle is found where it closes)
+        std::vector<std::string> stack;
+        std::function<void(const std::string&)> expand = [&](const std::string& name) {
+            TypeAlias& a = aliases[name];
+            if (a.state == 2) return;
+            a.state = 1;
+            stack.push_back(name);
+            a.target = SwapAliases(a.target, aliases, a.params, [&](const std::string& inner, const Token& at) {
+                TypeAlias& b = aliases[inner];
+                if (b.state == 1) {
+                    std::string path;
+                    auto from = std::find(stack.begin(), stack.end(), inner);
+                    for (auto k = from; k != stack.end(); ++k) path += *k + " -> ";
+                    throw ScriptError("error OS2261: the type alias `" + inner + "` names itself (" + path + inner +
+                                      "): an alias is another name for a type that exists without it", at.line, at.column);
+                }
+                expand(inner);
+            });
+            stack.pop_back();
+            a.state = 2;
+        };
+        for (const std::string& n : order) expand(n);
+        m_toks = SwapAliases(kept, aliases, {}, [](const std::string&, const Token&) {});
+    }
+    // `toks` with every use of an alias swapped for its target (generic ones with their arguments). `before(name, at)`
+    // is called first for each alias met (ExpandTypeAliases expands it there). `params`: names that stay as they are
+    // (the type parameters of the alias whose target this is).
+    template <class Before>
+    std::vector<Token> SwapAliases(const std::vector<Token>& toks, std::unordered_map<std::string, TypeAlias>& aliases,
+                                   const std::vector<std::string>& params, Before before) {
+        std::vector<Token> out;
+        for (std::size_t i = 0; i < toks.size(); ++i) {
+            const Token& t = toks[i];
+            const bool afterDot = i > 0 && toks[i - 1].type == Tok::Dot;   // a field or a member: `p.Id`
+            // the lexer reads `Shade.Green` as one name: the alias is the part before the first '.'
+            const std::size_t dot = t.type == Tok::Ident ? t.text.find('.') : std::string::npos;
+            const std::string head = t.type == Tok::Ident ? t.text.substr(0, dot) : std::string();
+            auto it = t.type == Tok::Ident && !afterDot && std::find(params.begin(), params.end(), head) == params.end()
+                          ? aliases.find(head) : aliases.end();
+            if (it == aliases.end()) {
+                out.push_back(t);
+                continue;
+            }
+            if (dot != std::string::npos) {   // `Shade.Green`: an alias of one name only (an enum's or a struct's)
+                before(head, t);
+                const TypeAlias& a = it->second;
+                Token y = t;
+                if (a.params.empty() && a.target.size() == 1 && a.target[0].type == Tok::Ident)
+                    y.text = a.target[0].text + t.text.substr(dot);
+                out.push_back(y);
+                continue;
+            }
+            before(t.text, t);
+            const TypeAlias& a = it->second;
+            std::vector<std::vector<Token>> args;
+            std::size_t end = i + 1;
+            if (!a.params.empty()) {
+                auto wrongCount = [&](std::size_t got) {
+                    std::string decl = t.text + "<";
+                    for (std::size_t k = 0; k < a.params.size(); ++k) decl += (k ? ", " : "") + a.params[k];
+                    return ScriptError("error OS2056: `" + t.text + "` takes " + std::to_string(a.params.size()) +
+                                       " type argument" + (a.params.size() == 1 ? "" : "s") + " (" + decl + ">), got " +
+                                       std::to_string(got), t.line, t.column);
+                };
+                if (i + 1 >= toks.size() || toks[i + 1].type != Tok::Lt) throw wrongCount(0);
+                int d = 0;
+                args.emplace_back();
+                for (end = i + 1; end < toks.size(); ++end) {
+                    const Tok k = toks[end].type;
+                    if (k == Tok::Lt && d++ == 0) continue;
+                    if (k == Tok::Gt && --d == 0) { ++end; break; }
+                    if (k == Tok::Comma && d == 1) { args.emplace_back(); continue; }
+                    if (k == Tok::End) break;
+                    args.back().push_back(toks[end]);
+                }
+                for (auto& arg : args) arg = SwapAliases(arg, aliases, params, before);   // `ById<Id>`
+                if (args.size() != a.params.size()) throw wrongCount(args.size());
+            } else if (i + 3 < toks.size() && toks[i + 1].type == Tok::Lt && toks[i + 2].type == Tok::Ident &&
+                       (toks[i + 3].type == Tok::Gt || toks[i + 3].type == Tok::Comma)) {
+                // `Id<int> x`: only a generic alias takes type arguments (an alias is a type, never a value to compare)
+                throw ScriptError("error OS2056: `" + t.text + "` takes no type arguments", t.line, t.column);
+            }
+            for (const Token& x : a.target) {
+                auto p = x.type == Tok::Ident ? std::find(a.params.begin(), a.params.end(), x.text) : a.params.end();
+                if (p != a.params.end()) {
+                    for (const Token& y : args[static_cast<std::size_t>(p - a.params.begin())]) out.push_back(y);
+                    continue;
+                }
+                Token y = x;   // the type's tokens stand where the alias's name was written
+                y.line = t.line;
+                y.column = t.column;
+                out.push_back(y);
+            }
+            i = end - 1;
+        }
+        return out;
     }
     bool AtEnd() const { return Check(Tok::End); }
 
@@ -115,6 +300,7 @@ public:
 
     std::vector<StmtPtr> ParseProgram(std::unordered_map<std::string, FunctionDecl>& funcs) {
         RefuseModuleFile();
+        if (m_aliasError) throw *m_aliasError;
         std::vector<StmtPtr> top;
         while (!Check(Tok::End)) ParseMember(top, funcs);
         return top;
@@ -191,6 +377,7 @@ public:
         } catch (const ScriptError& e) {
             return {Diagnostic{e.line, e.what(), 0, e.column}};   // nothing else in it is script syntax
         }
+        if (m_aliasError) return {Diagnostic{m_aliasError->line, m_aliasError->what(), 0, m_aliasError->column}};
         std::vector<StmtPtr> top;
         std::unordered_map<std::string, FunctionDecl> funcs;
         while (!Check(Tok::End)) {
@@ -2348,6 +2535,7 @@ private:
     std::unordered_map<std::string, UserClass> m_classes;
     std::vector<Diagnostic> m_semantic;               // type mistakes found while parsing
     std::unordered_map<std::string, double> m_enumValues;   // "State.Run" -> 1
+    std::unique_ptr<ScriptError> m_aliasError;              // a type alias's mistake, thrown when the program is parsed
 };
 
 

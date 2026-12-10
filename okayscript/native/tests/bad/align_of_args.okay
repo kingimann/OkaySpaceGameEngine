@@ -1,0 +1,2 @@
+// Design note 150: AlignOf<T>() takes a type and no arguments, as SizeOf<T>() does. OS2005.
+print(AlignOf<int>(3))

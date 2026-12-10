@@ -28,6 +28,17 @@ and pointer differences ([Memory Management](Memory-Management#unsafe-and-raw-po
 ([Data Types](Data-Types-and-Variables#bit-functions)). **Planned** from the same list, not started: the VM side of
 the rest (bit assignments and named loops reached the VM on 2026-12-10, design note 137); `popcnt`/`lzcnt` on x86-64 behind a CPU level; an alias inside a function; `break` with a value.
 
+**Type system and compile-time gaps closed on 2026-12-10** (design notes 150 and 151; native compiler on linux-x64,
+the windows-x64 stand-ins and the linux-arm64 simulator, and the script VM where it says so): type aliases in the
+script VM too, the same refusals at the same line ([Data Types](Data-Types-and-Variables#type-aliases));
+`AlignOf<T>()`, and `SizeOf`/`AlignOf` as array sizes directly ([Data Types](Data-Types-and-Variables#sizes)); text
+constants, `const string_view NAME = "text"` ([Data Types](Data-Types-and-Variables#constants)); a generic function
+with its type arguments as a function value (`Twice<long>`), a public function of another module as a value
+(`lib.F`), and type arguments worked out from where the result goes (`long x = Make()`)
+([Functions and Control Flow](Functions-and-Control-Flow#generic-functions)). **Planned**, not started: constant
+arrays inside functions; build values (`os`, `arch`) as values and `-D` build flags; a generic as a value worked out
+from the function type it goes to; the VM side of `AlignOf`, generics and `const assert`.
+
 **Contents**
 
 - [Where things stand (2026-12-06)](#where-things-stand-2026-12-06)

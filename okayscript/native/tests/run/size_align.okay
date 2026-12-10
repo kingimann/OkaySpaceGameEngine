@@ -1,0 +1,47 @@
+// Design note 150: AlignOf<T>() is the alignment of a T in bytes (the boundary its address is a multiple of), a
+// constant like SizeOf<T>(); and both may be an array size directly, with no `const` in between.
+// Worked out by hand: whole numbers and floats are aligned to their size; a struct to its largest field (V3: three
+// floats, 4); @align(16) raises it; an array to its item's; a plain enum is an int; a string_view is a pointer and a
+// length (8).
+struct V3 {
+    public float x
+    public float y
+    public float z
+}
+
+@align(16)
+struct Aligned {
+    public int a
+}
+
+struct Mixed {
+    public unsigned char tag
+    public double value
+}
+
+enum Kind { A, B }
+
+function Pad<T>() -> unsigned long {
+    return (AlignOf<T>() - SizeOf<T>() % AlignOf<T>()) % AlignOf<T>()
+}
+
+print(AlignOf<long>())          // 8
+print(AlignOf<unsigned char>()) // 1
+print(AlignOf<short>())         // 2
+print(AlignOf<V3>())            // 4
+print(SizeOf<V3>())             // 12
+print(AlignOf<Aligned>())       // 16
+print(SizeOf<Aligned>())        // 16
+print(AlignOf<Mixed>())         // 8
+print(SizeOf<Mixed>())          // 16: 1, 7 bytes of padding, 8
+print(AlignOf<int[5]>())        // 4
+print(AlignOf<Kind>())          // 4
+print(AlignOf<string_view>())   // 8
+print(Pad<V3>())                // 0
+long[SizeOf<int>()] a
+print(a.length)                 // 4
+unsigned char[SizeOf<V3>() * 2 + AlignOf<double>()] b
+print(b.length)                 // 32
+const unsigned long BYTES = SizeOf<Mixed>() * 4
+print(BYTES)                    // 64
+const assert(AlignOf<Mixed>() == SizeOf<double>(), "a Mixed is aligned like its double")

@@ -11381,6 +11381,165 @@ unchanged.
 `Check.cpp` NameLoop, their OS2260 messages) and the VM's parser and compiler, in our own words. **Possible IP
 conflicts:** none found.
 
+## 150. Type aliases in the script VM, `AlignOf<T>()`, sizes as array sizes, text constants (2026-12-10)
+
+Rows T-55, T-5, C-4 and C-1 of `okayscript/LANGUAGE_COMPLETENESS.md` (section T/C), in the order: what makes a row
+Complete first (T-55 had only the VM side left), then the most-used gaps of the others.
+
+### 150.1 Existing code (rules 19c, 19d)
+
+- Type aliases natively (design note 116.3): `ModuleParser.cpp` (TypeAlias), `Check.cpp` (AliasOf, FindAlias). The
+  script VM (`okayscript/src/Parser.cpp`) read `type Id = long` as a variable `Id` of an unknown type `type`, and then
+  refused the `=` value of a type.
+- `SizeOf<T>()` and `NeedsCleanup<T>()`: one intrinsic in `Check.cpp` (the checked constant `kSizeOf`, lowered as a
+  number). Every `Type` already had `align` (the layout pass, `Layout`).
+- Array sizes: `SizeConst` (literals, constants, `const` type parameters, arithmetic, `meta.Count`).
+- Constants: `ConstInfo`, `ComputeConst`, three places that read one (a local, a module's, `alias.NAME`).
+
+Nothing new beside them: each item extends one of these.
+
+### 150.2 Type aliases in the VM
+
+The VM parser has no type table (its declared types are words it maps to a number kind, `TypeKind`), so an alias is
+handled where the file is read: `ParserImpl::ExpandTypeAliases`, run once on the tokens before anything else reads
+them, takes each `[public] type Name = <type>` / `type Name<A, B> = <type>` line out, works out each target with the
+aliases inside it put in (in the order written, so a circle is found where it closes, at the same token as natively),
+and swaps every later use of a name for the tokens of its type, with the type arguments put in for the parameters
+(`Many<int>` -> `List<int>`; `Shade.Green` -> `Color.Green`, as the lexer reads a dotted name as one token). The
+swapped tokens carry the line and column of the alias's use, so a mistake in them (`Small c = 256` with `type Small =
+unsigned char`) is reported at the use. A line `type x = 5` (an old script's variable of a type called `type`) is left
+alone: an alias's target starts with a name or `(`.
+
+The same refusals as natively, with the same codes and the same line: inside a function or a type (OS2261), the name
+of a type of the language (OS2261), a name declared twice (OS2004, "(line N)"), an alias that names itself (OS2261),
+the wrong number of type arguments, also none for a generic alias (OS2056), and type arguments on a plain alias
+(OS2056). An alias's mistake is kept when the parser is made and thrown where the program is parsed, so `okayscript
+script` reports it as a syntax error and the editor's diagnostics list it.
+
+Still different: the VM accepts an alias of a name it does not know (it accepts any unknown type name, U-4), and it
+cannot use an alias of a type it does not have (a function type, `T?`): that is the type's own row (T-34, T-27).
+
+### 150.3 `AlignOf<T>()`, and sizes as array sizes
+
+`AlignOf<T>()` is the `SizeOf` intrinsic with the type's `align` instead of its `size`: an `unsigned long` constant,
+one type argument (OS2056), no arguments (OS2005). `SizeConst` now checks a copy of a `SizeOf<..>()` or `AlignOf<..>()`
+call (as it did `meta.Count`) and takes its value, so `unsigned char[SizeOf<V3>() * 2] buf` needs no `const` in
+between. A local named `SizeOf` still hides the intrinsic there.
+
+### 150.4 Text constants
+
+`const string_view NAME = "text"` and `const NAME = "text"`, at module level, in a function, `public`. The value is a
+literal or another text constant; anything else is OS2020 (a call or a variable is not known while compiling: the
+compile-time evaluator cannot give text back, ct_heap_result), a number for it OS2002, and `const string` OS2002 (a
+`string` owns its text; a constant owns nothing). `ConstInfo` keeps the text; each of the three places that read a
+constant turns a use into the `Str` literal itself (`TextConstUse`), so everything that handles a literal (lowering,
+string pooling per module, module variable starting values, the compile-time evaluator, interpolation holes) handles
+it unchanged. `SizeConst` refuses one as an array size (OS2020). The script VM already took any constant value, so the
+same program runs on both sides (`both/agree/text_const`); the VM still also takes values that natively are refused
+(C-1 stays Inconsistent: one checker for scripts, U-4).
+
+### 150.5 Tests and results
+
+- Native: `run/size_align` (sizes and alignments worked out by hand with the layout rule: padding after a byte before
+  a double, `@align(16)`, arrays, a plain enum, `string_view`, in a generic, as array sizes, in `const assert`),
+  `run/text_const` (two modules, a local one, one named from another, a call run while compiling that reads one);
+  refusals `bad/align_of_args`, `align_of_no_type`, `size_of_variable_size`, `text_const_size`, `text_const_variable`,
+  `text_const_number`, `text_const_assign`, `text_const_string`.
+- Both sides (`tests/both`): `agree/type_alias` (an alias of an alias, a generic alias with an alias inside, one used
+  before it is declared, a struct literal and enum cases through one, `public type`), `agree/text_const`; refused at
+  the same line: `refuse/type_alias_cycle`, `_in_function`, `_twice`, `_arg_count`, `_language_type`, `_args`,
+  `_range`; `vm_refuses/size_align`.
+- Results are in section 151.5 (both batches were run together).
+
+### 150.6 Written from, and IP
+
+Written from our own design notes (116.3, 6.7, 82, 3.2) and the general idea of a type alias as a name swapped for its
+type before checking; the alignment rule is the one our layout pass already uses (the general C rule). No other
+project's code was read or followed. **Possible IP conflicts:** none found.
+
+## 151. Generic functions as values, functions of other modules as values, type arguments from the result's place (2026-12-10)
+
+Rows T-30, T-34 and T-17 (section T/C).
+
+### 151.1 Existing code (rules 19c, 19d)
+
+- `FuncName` (Check.cpp) turns a function's name into a function value; it refused every generic function (OS2011)
+  and `ResolveQualified` refused `lib.F` as a value with a stale message ("not in the language yet (stage 4)").
+- Copies of generic functions: `InstFunc` (one per type list, constraints checked by `NeedConstraints`),
+  `TypeArgList` (written type arguments, `const` defaults), `InstanceDepthCheck` (OS2240).
+- Type arguments of a call: `TypeArgsOf` (written, or worked out from the arguments by `Unify` in two passes: other
+  arguments first, then bare literals, then untyped lambdas). The wiki already claimed "and from where the result
+  goes"; the compiler did not do it (OS2053 for `long x = Make()`).
+- The parser read `Name<..>` as type arguments only before `(`, `{` or `.`.
+
+### 151.2 What changed
+
+- **`Twice<long>` is a value.** `FuncName` makes the copy with `TypeArgList` and `InstFunc` (so constraints, arity and
+  the depth limit are checked as for a call) and goes on with that copy as with any function. Without type arguments
+  it stays OS2011, now saying to write them. A generic with a function-type parameter (`F: (T) => R`) stays OS2011:
+  its copies are made from the lambda a call gives it.
+- **The parser** also reads `Name<..>` as type arguments when what follows the `>` ends the expression (`)`, `,`, `]`,
+  `;`, `}`, `==`, `!=`, the end of the line or the file) and `Name` is not a type: `a < b > )` means nothing as two
+  comparisons, so no program that compiled before reads differently.
+- **`lib.F` is a value**, once it is `public` (OS2030 otherwise): `ResolveQualified` lets a function through and
+  `QualifiedName` hands it to `FuncName`; `lib.Square<int>` works the same way.
+- **Type arguments from the result's place.** The `want` type of a call (the declared variable, the parameter, the
+  field, the `return`) reaches `TypeArgsOf` (`callWant_`, taken by `CallFunction` before its arguments are checked);
+  after the arguments other than bare literals have said what they say, `ResultPlaceTypes` unifies the generic's
+  result type with it for what is still open. So `long x = Make()` is `Make<long>()`, `List<int> xs = Empty()` works,
+  and `long big = Id(3000000000)` is `Id<long>` (before, the literal made it `Id<int>`, and 3000000000 did not fit). An
+  argument that is not a literal still decides (`string_view s = Same(true)` is OS2002 at the call, as before).
+
+### 151.3 Not done
+
+- Generic methods as values; a generic as a value worked out from the function type it goes to
+  (`(int) => int f = Twice`, which still asks for the type arguments).
+- The script VM has no generic functions (T-30, S-91; the unification steps).
+
+### 151.4 Tests
+
+- `run/generic_func_value` (two modules: a copy kept in `var`, given a declared function type, passed to a parameter,
+  a constrained generic, another module's generic and plain function, a generic with a `const` parameter, `<` still a
+  comparison), `run/generic_result_infer` (from a declared variable, a parameter, a field, a `return`, `T?`, a bare
+  literal, an argument that decides).
+- Refusals: `bad/func_value_generic` (new message), `generic_value_arg_count` (OS2056), `generic_value_constraint`
+  (OS2062), `generic_value_function_param` (OS2011), `generic_value_wrong_type` (OS2002), `qualified_func_private`
+  (OS2030), `generic_result_partial` (OS2053), `generic_result_arguments_win` (OS2002).
+
+### 151.5 Results (both batches, 150 and 151)
+
+Run 2026-12-10 on the batch's last commit: run / panic / bad / warn programs 383 / 82 / 840 / 9 on linux-x64, 380 / 78
+/ 840 / 9 in the ARM64 simulator, 384 / 78 / 840 / 9 on the windows-x64 stand-ins, all passed; `run_both.sh` 402
+passed; the language server's 139 checks; `run_fmt.sh` (441 files); the wiki's 490 examples; the benchmark check (no
+count above its baseline: every one +0.00% or lower). Not run: the engine's CMake build and the VM's own unit tests
+(`okayscript/tests`, built by CMake), real Windows and real ARM64 hardware.
+
+### 151.6 Written from, and IP
+
+Written from our own design notes (2.2, 22, 29, 122) and general compiler ideas (a copy of a generic as a first-class
+value; bidirectional type inference, where the expected type of an expression informs what is unknown). No other
+project's code was read or followed. **Possible IP conflicts:** none found.
+
+## 152. `math.Sqrt` and `math.Floor` while compiling; constants from any value of calls (2026-12-10)
+
+Row C-5 (section T/C). **Existing code:** the compile-time evaluator (`CompileTime.cpp`, design note 57) ran every
+OkayScript function, okay.math's own code included (`math.Sin`, `math.Abs`), but stopped at the two okay.math
+functions the compiler makes itself (`kMathSqrt`, `kMathFloor`: `sqrtss`/`sqrtsd`, and the floor sequence of
+`Lower.cpp`), with "this built-in call is not run while compiling". `ComputeConst` ran only a `const` whose whole
+value was one call.
+
+- `CallOp` gives both built-ins at the operand's own precision (a `float` is worked on as a float): the square root
+  is correctly rounded and the floor is exact in IEEE 754, so the result has the bits the compiled code gives; a NaN
+  keeps the host's bits, as the evaluator's other float operations do.
+- A `const` whose value calls something and names no variable is run through the evaluator as a whole
+  (`const long K = Five() + 1`, `const double H = math.Sqrt(2.0) / 2.0`), as `const assert` already did (116.4). A
+  module variable's starting value is still one whole call (its rule is unchanged).
+
+**Tests:** `run/compile_time_math` (constants and a table with both built-ins, a float one, `Abs` through okay.math's
+code, a constant made of a call and arithmetic as an array size, compared with the compiled code's bits),
+`bad/ct_math_variable` (OS2112), `bad/ct_math_negative_size` (OS2021). **Written from** the IEEE 754 definitions of
+square root and floor and our own evaluator; no other project's code. **Possible IP conflicts:** none found.
+
 ## 170. okay.math: Expm1, Log1p, the hyperbolic functions and their inverses, Cbrt, Ldexp, Frexp, NextAfter (2026-12-10)
 
 Tracker row L-47 (functions C's `<math.h>` has and okay.math lacked). Added, each generic over `Floating` like the
@@ -11800,3 +11959,4 @@ error), `bad/log_to_file_size_text` (OS2002). Three targets.
 **Possible IP conflicts:** none found. TOML's specification is published under the MIT licence; the reader is our own
 code written from its text and grammar, and no other TOML parser or test suite was looked at or run (the invalid
 cases are the specification's own examples and our reading of its rules).
+

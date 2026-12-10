@@ -247,7 +247,7 @@ void AnswersStayShort() {
 
     CHECK(std::string(mc::Guide()).size() < kCutOff - 200 && std::string(mc::Guide()).find("+y is up") != std::string::npos);
     Result check = mc::Check(big, J("{}"));
-    CHECK(check.ok && Chars(check) < kCutOff && check.data.Get("checks")->array.size() == 9);
+    CHECK(check.ok && Chars(check) < kCutOff && check.data.Get("checks")->array.size() == 12);
     CHECK(json::Write(mc::Info(big)).size() < kCutOff);
 }
 

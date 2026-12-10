@@ -19,13 +19,21 @@
 #include "okay/Core/SafeCast.hpp"
 #include "okay/Core/Log.hpp"
 #include "okay/Core/StringUtil.hpp"
+#include "okay/Modeling/Bake.hpp"
 #include "okay/Modeling/Curve.hpp"
+#include "okay/Modeling/GuidedRig.hpp"
 #include "okay/Modeling/MeshAsset.hpp"
 #include "okay/Modeling/MeshDescribe.hpp"
 #include "okay/Modeling/MeshExport.hpp"
 #include "okay/Modeling/MeshLibrary.hpp"
 #include "okay/Modeling/ModelOps.hpp"
+#include "okay/Modeling/ModelViews.hpp"
+#include "okay/Components/LODGroup.hpp"
+#include "okay/Components/SkinnedMesh.hpp"
+#include "okay/Modeling/Measure.hpp"
+#include "okay/Modeling/SelectOps.hpp"
 #include "okay/Physics/ColliderFit.hpp"
+#include "okay/Render/ProcTexture.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -884,6 +892,206 @@ const char* Guide() {
            "- An object that is in Shape editing in the editor is not changed by these commands: the person leaves Shape editing first.";
 }
 
+
+// ---- model.repair, model.views, model.compare, model.bake: the mesh-only halves -----------------------------------------
+
+Result Repair(Mesh& mesh, const Value& params) {
+    om::MeshCheckLimits limits;
+    if (const Value* v = params.Get("allowOpenEdges")) limits.allowOpenEdges = v->IsBool() && v->boolean;
+    const Value* fill = params.Get("fillHoles");
+    const bool fillHoles = !fill || !fill->IsBool() || fill->boolean;
+    const om::MeshRepairReport rep = om::RepairMesh(mesh, fillHoles && !limits.allowOpenEdges, limits);
+    Value done = Value::Arr(), left = Value::Arr();
+    for (const std::string& s : rep.done) done.Push(Value::Str(s));
+    for (const std::string& s : rep.left) left.Push(Value::Str(s));
+    const bool changed = !rep.done.empty();
+    return Result::Ok(Value::Obj().Set("changed", Value::Boolean(changed)).Set("okBefore", Value::Boolean(rep.before.ok)).Set("okAfter", Value::Boolean(rep.after.ok))
+        .Set("done", std::move(done)).Set("left", std::move(left))
+        .Set("problemsBefore", ProblemsJson(rep.before, false)).Set("problemsAfter", ProblemsJson(rep.after, false))
+        .Set("mesh", MeshJson(mesh)));
+}
+
+namespace {
+bool ReadSides(const Value& params, std::vector<om::ViewSide>& out, std::string& why) {
+    const Value* s = params.Get("sides");
+    if (!s) { out = {om::ViewSide::Front, om::ViewSide::Right, om::ViewSide::Top, om::ViewSide::Corner}; return true; }
+    if (!s->IsArray() || s->array.empty() || s->array.size() > 7) { why = "'sides' is a list of 1 to 7 of front, back, right, left, top, bottom, corner."; return false; }
+    for (const Value& v : s->array) {
+        om::ViewSide side;
+        if (!v.IsString() || !om::ViewSideFromName(v.string, side)) { why = "'sides' takes front, back, right, left, top, bottom or corner."; return false; }
+        out.push_back(side);
+    }
+    return true;
+}
+} // namespace
+
+Result Views(const Mesh& mesh, const Value& params, const Vec3& scale, std::vector<om::ModelView>* views) {
+    std::vector<om::ViewSide> sides;
+    std::string why;
+    if (!ReadSides(params, sides, why)) return Bad(why);
+    double cells = 32;
+    if (const Value* v = params.Get("cells")) if (!FiniteNumber(v, cells) || cells < 8 || cells > 96 || cells != std::floor(cells)) return Bad("'cells' is a whole number from 8 to 96.");
+    const Value* t = params.Get("text");
+    const bool text = !t || !t->IsBool() || t->boolean;
+    if (mesh.triangles.empty()) return Result::Fail(code::Failed, "The model has no triangles to look at.");
+    Mesh scaled = mesh;
+    if (!(scale.x == 1 && scale.y == 1 && scale.z == 1)) for (Vec3& p : scaled.vertices) p = Vec3{p.x * scale.x, p.y * scale.y, p.z * scale.z};
+    Value list = Value::Arr();
+    std::size_t chars = 0;
+    for (om::ViewSide side : sides) {
+        om::ModelView v = om::ViewModel(scaled, side, (int)cells);
+        Value one = Value::Obj().Set("side", Value::Str(om::ViewSideName(side))).Set("width", Value::Num(v.width)).Set("height", Value::Num(v.height))
+            .Set("across", R3(v.worldWidth)).Set("up", R3(v.worldHeight)).Set("cell", R3(v.cell)).Set("coverage", R3(v.Coverage()));
+        if (text) {
+            const std::string s = om::ViewText(v);
+            if (chars + s.size() < kAnswerChars - 600) { one.Set("text", Value::Str(s)); chars += s.size(); }
+            else one.Set("note", Value::Str("Picture text left out to keep the answer short: ask for fewer sides or fewer cells."));
+        }
+        list.Push(std::move(one));
+        if (views) views->push_back(std::move(v));
+    }
+    return Result::Ok(Value::Obj().Set("views", std::move(list))
+        .Set("key", Value::Str("Rows from top to bottom as seen from that side; ' ' is empty, '@' nearest to '.' farthest. front looks at the +z side, right at +x, top down from +y (front at the bottom), corner from front, right and above.")));
+}
+
+Result Compare(const Mesh& mesh, const Value& params, const Vec3& scale, const std::function<bool(const std::string&, okay::Image&, std::string&)>& loadImage) {
+    Mesh m = mesh;
+    if (!(scale.x == 1 && scale.y == 1 && scale.z == 1)) for (Vec3& p : m.vertices) p = Vec3{p.x * scale.x, p.y * scale.y, p.z * scale.z};
+    if (m.triangles.empty()) return Result::Fail(code::Failed, "The model has no triangles to compare.");
+    Value rows = Value::Arr();
+    int passed = 0, failed = 0;
+    auto row = [&](const std::string& what, Value wanted, Value measured, bool ok, const std::string& message) {
+        rows.Push(Value::Obj().Set("what", Value::Str(what)).Set("wanted", std::move(wanted)).Set("measured", std::move(measured))
+                      .Set("passed", Value::Boolean(ok)).Set("message", Value::Str(message)));
+        (ok ? passed : failed) += 1;
+    };
+    Vec3 lo, hi;
+    m.Bounds(lo, hi);
+    const Vec3 size = hi - lo;
+    // Sizes: each given one within the tolerance (a share: 0.05 = 5%).
+    if (const Value* s = params.Get("size")) {
+        if (!s->IsObject()) return Bad("'size' is {width, height, depth, tolerance}: the sizes in units (any of them) and the share they may be off (default 0.05).");
+        double tol = 0.05;
+        if (const Value* tv = s->Get("tolerance")) if (!FiniteNumber(tv, tol) || tol < 0 || tol > 1) return Bad("'size.tolerance' is a share from 0 to 1 (0.05 = 5%).");
+        const char* names[3] = {"width", "height", "depth"};
+        for (int a = 0; a < 3; ++a) {
+            const Value* v = s->Get(names[a]);
+            if (!v) continue;
+            double want = 0;
+            if (!FiniteNumber(v, want) || want <= 0) return Bad(std::string("'size.") + names[a] + "' is a size in units above 0.");
+            const double got = (&size.x)[a];
+            const bool ok = std::fabs(got - want) <= want * tol + 1e-6;
+            row(names[a], R3(want), R3(got), ok, ok ? std::string(names[a]) + " is right." : std::string(names[a]) + " is " + std::to_string(got) + ", wanted " + std::to_string(want) + ": use stretch or fit_to_size.");
+        }
+    }
+    // Proportions: width / height and depth / height.
+    if (const Value* p = params.Get("proportions")) {
+        if (!p->IsObject()) return Bad("'proportions' is {widthToHeight, depthToHeight, tolerance}.");
+        double tol = 0.08;
+        if (const Value* tv = p->Get("tolerance")) if (!FiniteNumber(tv, tol) || tol < 0 || tol > 1) return Bad("'proportions.tolerance' is a share from 0 to 1.");
+        const std::pair<const char*, double> ratios[2] = {{"widthToHeight", size.y > 0 ? size.x / size.y : 0}, {"depthToHeight", size.y > 0 ? size.z / size.y : 0}};
+        for (const auto& rr : ratios) {
+            const Value* v = p->Get(rr.first);
+            if (!v) continue;
+            double want = 0;
+            if (!FiniteNumber(v, want) || want <= 0) return Bad(std::string("'proportions.") + rr.first + "' is a ratio above 0.");
+            const bool ok = std::fabs(rr.second - want) <= want * tol;
+            row(rr.first, R3(want), R3(rr.second), ok, ok ? "The proportion is right." : "The proportion is off: stretch the model along one direction.");
+        }
+    }
+    if (const Value* b = params.Get("maxTriangles")) {
+        double most = 0;
+        if (!FiniteNumber(b, most) || most < 1) return Bad("'maxTriangles' is a whole number from 1.");
+        const bool ok = m.TriangleCount() <= most;
+        row("triangles", Value::Num(most), Value::Num(m.TriangleCount()), ok, ok ? "Inside the triangle budget." : "Over the triangle budget: use simplify.");
+    }
+    // Mirror symmetry left and right: the front outline against itself flipped.
+    if (const Value* sy = params.Get("symmetric")) {
+        if (!sy->IsBool()) return Bad("'symmetric' is true or false.");
+        if (sy->boolean) {
+            om::ModelView front = om::ViewModel(m, om::ViewSide::Front, 64);
+            om::ModelView flipped = front;
+            for (int y = 0; y < front.height; ++y)
+                for (int x = 0; x < front.width; ++x) flipped.covered[(std::size_t)y * front.width + x] = front.covered[(std::size_t)y * front.width + (front.width - 1 - x)];
+            const om::SilhouetteMatch sm = om::CompareSilhouettes(front, flipped, 64);
+            const bool ok = sm.overlap >= 0.95f;
+            row("symmetric", R3(0.95), R3(sm.overlap), ok, ok ? "Left and right match (seen from the front)." : "Left and right differ: use mirror, or sculpt with mirror on.");
+        }
+    }
+    // Reference outlines: a picture file (see-through background, or a plain one) or rows of text.
+    if (const Value* refs = params.Get("references")) {
+        if (!refs->IsArray() || refs->array.size() > 7) return Bad("'references' is a list of up to 7 {side, image | rows, minOverlap}.");
+        for (const Value& ref : refs->array) {
+            if (!ref.IsObject()) return Bad("Each reference is {side, image | rows, minOverlap}.");
+            om::ViewSide side;
+            const Value* sv = ref.Get("side");
+            if (!sv || !sv->IsString() || !om::ViewSideFromName(sv->string, side)) return Bad("A reference needs 'side': front, back, right, left, top, bottom or corner.");
+            om::ModelView target;
+            if (const Value* rowsV = ref.Get("rows")) {
+                std::vector<std::string> lines;
+                if (!rowsV->IsArray()) return Bad("'rows' is a list of text lines, '#' (any character but space and '.') where the object is.");
+                for (const Value& l : rowsV->array) if (l.IsString()) lines.push_back(l.string);
+                target = om::SilhouetteFromText(lines);
+            } else if (const Value* img = ref.Get("image")) {
+                if (!img->IsString()) return Bad("'image' is a picture file (PNG, JPG ...).");
+                okay::Image picture;
+                std::string err;
+                if (!loadImage || !loadImage(img->string, picture, err)) return Result::Fail(code::NotFound, "The picture " + img->string + " could not be read" + (err.empty() ? "." : ": " + err));
+                target = om::SilhouetteFromImage(picture);
+            } else {
+                return Bad("A reference needs 'image' (a picture file) or 'rows' (text lines).");
+            }
+            double minOverlap = 0.8;
+            if (const Value* mo = ref.Get("minOverlap")) if (!FiniteNumber(mo, minOverlap) || minOverlap < 0 || minOverlap > 1) return Bad("'minOverlap' is a share from 0 to 1.");
+            const om::ModelView view = om::ViewModel(m, side, 96);
+            const om::SilhouetteMatch sm = om::CompareSilhouettes(view, target, 64);
+            if (!sm.ok) { row(std::string("outline ") + om::ViewSideName(side), R3(minOverlap), R3(0), false, "The reference shows nothing (it is empty, or all one colour)."); continue; }
+            const bool aspectOk = sm.aspectReference > 0 && std::fabs(sm.aspectModel / sm.aspectReference - 1.0f) <= 0.1f;
+            const bool ok = sm.overlap >= minOverlap && aspectOk;
+            std::string msg = ok ? "The outline matches the reference." : "";
+            if (!ok) {
+                msg = "Overlap " + std::to_string((int)std::lround(sm.overlap * 100)) + "% (wanted " + std::to_string((int)std::lround(minOverlap * 100)) + "%)";
+                if (!aspectOk) msg += "; the model is " + std::to_string(sm.aspectModel).substr(0, 4) + " wide per unit high, the reference " + std::to_string(sm.aspectReference).substr(0, 4);
+                msg += ". Look at model.views for this side to see where they differ.";
+            }
+            row(std::string("outline ") + om::ViewSideName(side), R3(minOverlap),
+                Value::Obj().Set("overlap", R3(sm.overlap)).Set("aspectModel", R3(sm.aspectModel)).Set("aspectReference", R3(sm.aspectReference)), ok, msg);
+        }
+    }
+    if (passed + failed == 0) return Bad("Nothing to compare: give size, proportions, maxTriangles, symmetric or references.");
+    return Result::Ok(Value::Obj().Set("ok", Value::Boolean(failed == 0)).Set("passed", Value::Num(passed)).Set("failed", Value::Num(failed)).Set("constraints", std::move(rows)));
+}
+
+Result Bake(const Mesh& low, const Mesh* high, const Value& params, om::BakeResult& out) {
+    unsigned what = 0;
+    if (const Value* maps = params.Get("maps")) {
+        if (!maps->IsArray() || maps->array.empty()) return Bad("'maps' is a list of normal, displacement and ao.");
+        for (const Value& v : maps->array) {
+            if (!v.IsString()) return Bad("'maps' takes normal, displacement and ao.");
+            if (v.string == "normal") what |= om::BakeNormal;
+            else if (v.string == "displacement") what |= om::BakeDisplacement;
+            else if (v.string == "ao") what |= om::BakeAO;
+            else return Bad("'maps' takes normal, displacement and ao, not '" + v.string + "'.");
+        }
+    } else {
+        what = high ? (om::BakeNormal | om::BakeDisplacement | om::BakeAO) : om::BakeAO;
+    }
+    om::BakeOptions opt;
+    double n = 0;
+    if (const Value* v = params.Get("size")) { if (!FiniteNumber(v, n) || n < 16 || n > 2048 || n != std::floor(n)) return Bad("'size' is a whole number of texels from 16 to 2048."); opt.size = (int)n; }
+    if (const Value* v = params.Get("rays")) { if (!FiniteNumber(v, n) || n < 4 || n > 256 || n != std::floor(n)) return Bad("'rays' is a whole number from 4 to 256."); opt.aoRays = (int)n; }
+    if (const Value* v = params.Get("cage")) { if (!FiniteNumber(v, n) || n <= 0) return Bad("'cage' is a distance in units above 0."); opt.cage = (float)n; }
+    if (const Value* v = params.Get("aoDistance")) { if (!FiniteNumber(v, n) || n <= 0) return Bad("'aoDistance' is a distance in units above 0."); opt.aoDistance = (float)n; }
+    out = om::BakeTextures(low, high, what, opt);
+    if (!out.ok) return Result::Fail(code::Failed, out.error);
+    Value maps = Value::Arr();
+    if (out.normal.Valid()) maps.Push(Value::Str("normal"));
+    if (out.displacement.Valid()) maps.Push(Value::Str("displacement"));
+    if (out.ao.Valid()) maps.Push(Value::Str("ao"));
+    return Result::Ok(Value::Obj().Set("maps", std::move(maps)).Set("size", Value::Num(opt.size)).Set("texelsUsed", Value::Num(out.texelsUsed))
+        .Set("texelsMissed", Value::Num(out.texelsMissed)).Set("displacementRange", R3(out.displacementRange)).Set("meanAO", R3(out.meanAO)));
+}
+
 } // namespace modelcmd
 
 // ---- The commands ------------------------------------------------------------------------------------------------------
@@ -906,6 +1114,31 @@ void MeshChanged(okay::MeshRenderer* mr, GameObject* g) {
 bool HasAutoFitCollider(GameObject* g) {
     for (auto* col : g->GetComponents<okay::Collider3D>()) if (col && col->autoFit) return true;
     return false;
+}
+
+/// The object a changing command works on and its Mesh Renderer, or null with `refused` set: not found, no Mesh
+/// Renderer, or in Shape editing in the editor right now.
+okay::MeshRenderer* EditableMesh(Call& c, EditorState& ed, GameObject*& g, Result& refused) {
+    Error e;
+    g = nullptr;
+    okay::MeshRenderer* mr = MeshOf(c, ed, e, &g);
+    if (!mr) { refused = Fail(e); return nullptr; }
+    const std::string busy = ShapeEditingRefusal(g);
+    if (!busy.empty()) { refused = Result::Fail(code::Refused, busy); return nullptr; }
+    return mr;
+}
+
+/// A copy of another object's model where it stands, carried into `into`'s own space (the second model of a boolean,
+/// the detailed model of a bake). Null with `why` set when there is no such object or it has no Mesh Renderer.
+std::unique_ptr<Mesh> MeshWhereItStands(EditorState& ed, const std::string& name, GameObject* into, std::string& why) {
+    Error oe;
+    GameObject* og = okay::automation::FindObject(ed.scene(), name, oe);
+    auto* omr = og ? og->GetComponent<okay::MeshRenderer>() : nullptr;
+    if (!omr) { why = og ? og->name + " has no Mesh Renderer." : oe.message; return nullptr; }
+    auto copy = std::make_unique<Mesh>(omr->mesh);
+    if (og->transform && into && into->transform)
+        for (Vec3& v : copy->vertices) v = into->transform->InverseTransformPoint(og->transform->TransformPoint(v));
+    return copy;
 }
 
 /// A new object for a mesh the commands made, as GameObject > Create makes a shape (the editor's own creator: neutral
@@ -1034,22 +1267,15 @@ void AddModelingCommands(Registry& registry) {
                ArgDefault("check", ParamType::Boolean, "Also run the health check and list its problems.", Value::Boolean(true))},
               "{op, changed, message, newTriangles, steps: [{op, changed, message, newTriangles}], summary, problems: [{code, count, message, sampleTriangles}], mesh: {vertices, triangles, openEdges}, colliderRefitted}",
               flag::Undoable, [](Call& c, EditorState& ed) {
-                  Error e;
                   GameObject* g = nullptr;
-                  okay::MeshRenderer* mr = MeshOf(c, ed, e, &g);
-                  if (!mr) return Fail(e);
-                  const std::string busy = ShapeEditingRefusal(g);
-                  if (!busy.empty()) return Result::Fail(code::Refused, busy);
+                  Result refused;
+                  okay::MeshRenderer* mr = EditableMesh(c, ed, g, refused);
+                  if (!mr) return refused;
                   // A second model is read where it stands: its corners are carried into this object's own space.
                   std::vector<std::unique_ptr<Mesh>> seconds;
                   auto other = [&](const std::string& name, std::string& why) -> const Mesh* {
-                      Error oe;
-                      GameObject* og = okay::automation::FindObject(ed.scene(), name, oe);
-                      auto* omr = og ? og->GetComponent<okay::MeshRenderer>() : nullptr;
-                      if (!omr) { why = og ? og->name + " has no Mesh Renderer." : oe.message; return nullptr; }
-                      auto copy = std::make_unique<Mesh>(omr->mesh);
-                      if (og->transform && g->transform)
-                          for (Vec3& v : copy->vertices) v = g->transform->InverseTransformPoint(og->transform->TransformPoint(v));
+                      std::unique_ptr<Mesh> copy = MeshWhereItStands(ed, name, g, why);
+                      if (!copy) return nullptr;
                       seconds.push_back(std::move(copy));
                       return seconds.back().get();
                   };
@@ -1255,6 +1481,397 @@ void AddModelingCommands(Registry& registry) {
                   }
                   return Result::Ok(Value::Obj().Set("total", Value::Num((double)total)).Set("parts", std::move(parts)));
               }));
+    // ---- Checking, repair, looking, comparing (Modeling lane, 2026-12-10) ----
+    r.Add(EditorCommand("model.repair", "Fix an object's model in one step, as far as it safely can: join corners at one place, remove faces with no area and doubled faces, turn faces to point out, fill holes. Corners are never moved. The answer says what was done and what is left, with the health check before and after.",
+              {kObject, ArgDefault("fillHoles", ParamType::Boolean, "Close holes with new faces.", Value::Boolean(true)),
+               ArgDefault("allowOpenEdges", ParamType::Boolean, "The model is meant to be open (a plane, a leaf card): holes are left alone.", Value::Boolean(false))},
+              "{changed, okBefore, okAfter, done: [text], left: [text], problemsBefore, problemsAfter, mesh: {vertices, triangles, openEdges}, colliderRefitted}",
+              flag::Undoable, [](Call& c, EditorState& ed) {
+                  GameObject* g = nullptr;
+                  Result refused;
+                  okay::MeshRenderer* mr = EditableMesh(c, ed, g, refused);
+                  if (!mr) return refused;
+                  Result res = modelcmd::Repair(mr->mesh, c.params());
+                  if (!res.ok) return res;
+                  MeshChanged(mr, g);
+                  res.data.Set("colliderRefitted", Value::Boolean(HasAutoFitCollider(g)));
+                  return res;
+              }, {code::NotFound, code::Refused}));
+
+    r.Add(EditorCommand("model.views", "Look at an object's model from several sides without the scene: each side's outline as rows of text (near parts dark, far parts light), its size across and up, and how much of the view it fills. With 'folder', each side is also saved as a shaded PNG picture.",
+              {kObject, Arg("sides", ParamType::Array, "Any of front, back, right, left, top, bottom, corner (default front, right, top, corner). front looks at the +z side."),
+               ArgDefault("cells", ParamType::Integer, "Text columns across the longer side, 8 to 96.", Value::Num(32)),
+               ArgDefault("text", ParamType::Boolean, "Include the outlines as text.", Value::Boolean(true)),
+               Arg("folder", ParamType::String, "Save each side as <object>_<side>.png in this folder (inside the project when relative)."),
+               ArgDefault("pixels", ParamType::Integer, "Picture size along the longer side when saving, 64 to 1024.", Value::Num(384))},
+              "{views: [{side, width, height, across, up, cell, coverage, text}], key, files: [path]}", 0, [](Call& c, EditorState& ed) {
+                  Error e;
+                  GameObject* g = nullptr;
+                  okay::MeshRenderer* mr = MeshOf(c, ed, e, &g);
+                  if (!mr) return Fail(e);
+                  const Vec3 scale = g->transform ? g->transform->localScale : Vec3{1, 1, 1};
+                  Result res = modelcmd::Views(mr->mesh, c.params(), scale);
+                  if (!res.ok || !c.Has("folder")) return res;
+                  namespace fs = std::filesystem;
+                  const std::string folder = ProjectFile(ed, c.Str("folder"), true);
+                  std::error_code ec;
+                  fs::create_directories(fs::u8path(folder), ec);
+                  const long long px = std::max(64LL, std::min(1024LL, c.Int("pixels", 384)));
+                  std::vector<om::ViewSide> sides;
+                  for (const Value& v : res.data.Get("views")->array) { om::ViewSide s; if (om::ViewSideFromName(v.Get("side")->string, s)) sides.push_back(s); }
+                  Mesh scaled = mr->mesh;
+                  for (Vec3& p : scaled.vertices) p = Vec3{p.x * scale.x, p.y * scale.y, p.z * scale.z};
+                  if (!scaled.HasFaceColors() && !scaled.HasSlots() && !scaled.HasVertexColors()) scaled.triColors.assign((std::size_t)scaled.TriangleCount(), mr->color);
+                  Value files = Value::Arr();
+                  for (om::ViewSide s : sides) {
+                      const om::ModelView v = om::ViewModel(scaled, s, (int)std::min(1024LL, px / 2));
+                      const std::string path = (fs::u8path(folder) / (g->name + "_" + om::ViewSideName(s) + ".png")).generic_u8string();
+                      if (!v.ToImage(2).SavePNG(path)) return Result::Fail(code::Failed, "The picture " + path + " could not be written.");
+                      files.Push(Value::Str(path));
+                  }
+                  res.data.Set("files", std::move(files));
+                  return res;
+              }, {code::NotFound, code::InvalidParams, code::Failed}));
+
+    r.Add(EditorCommand("model.compare", "Check an object's model against measurable goals: real sizes (width, height, depth in units), proportions, a triangle budget, left-right symmetry, and the outline seen from a side against a reference picture or text rows (overlap of the two outlines, each fitted to its own bounds, and their proportions). Each goal passes or fails with the measured number.",
+              {kObject, Arg("size", ParamType::Object, "{width, height, depth, tolerance}: sizes in units (any of them) and the share they may be off (default 0.05)."),
+               Arg("proportions", ParamType::Object, "{widthToHeight, depthToHeight, tolerance (default 0.08)}."),
+               Arg("maxTriangles", ParamType::Integer, "The triangle budget."),
+               Arg("symmetric", ParamType::Boolean, "true: left and right must match, seen from the front."),
+               Arg("references", ParamType::Array, "Up to 7 {side, image: a picture file with a see-through or plain background, or rows: [\"  ##  \", ...], minOverlap (default 0.8)}.")},
+              "{ok, passed, failed, constraints: [{what, wanted, measured, passed, message}]}", 0, [](Call& c, EditorState& ed) {
+                  Error e;
+                  GameObject* g = nullptr;
+                  okay::MeshRenderer* mr = MeshOf(c, ed, e, &g);
+                  if (!mr) return Fail(e);
+                  const Vec3 scale = g->transform ? g->transform->localScale : Vec3{1, 1, 1};
+                  auto load = [&ed](const std::string& file, okay::Image& img, std::string& why) { return img.Load(ProjectFile(ed, file), &why); };
+                  return modelcmd::Compare(mr->mesh, c.params(), scale, load);
+              }, {code::NotFound, code::InvalidParams, code::Failed}));
+
+    // ---- Baking, LODs, collision, separating, rigging, materials ----
+    r.Add(EditorCommand("model.bake", "Bake detail into an object's model: with 'from' (a detailed model where it stands), a normal map, a displacement (height) map and an ambient occlusion map in this model's picture wrap, saved as PNGs in the project's Assets and set on its Mesh Renderer; with target vertex_colours, ambient occlusion into the vertex colours (no picture wrap needed). Software only, the same every time.",
+              {kObject, Arg("from", ParamType::String, "The detailed object to take the surface from (used where it stands). Without it only ao is baked, from this model itself."),
+               Arg("maps", ParamType::Array, "Any of normal, displacement, ao (default: all three with 'from', else ao)."),
+               ArgChoice("target", {"textures", "vertex_colours"}, "textures: PNG maps on the Mesh Renderer. vertex_colours: ao into the vertex colours.", "textures"),
+               ArgDefault("size", ParamType::Integer, "Texels along each side of the pictures, 16 to 2048.", Value::Num(256)),
+               ArgDefault("rays", ParamType::Integer, "Rays per texel or corner for ao, 4 to 256.", Value::Num(32)),
+               Arg("cage", ParamType::Number, "How far outside this model the detail rays start, in units (default 3% of the size)."),
+               Arg("aoDistance", ParamType::Number, "How far ao looks for something in the way, in units (default a quarter of the size)."),
+               Arg("name", ParamType::String, "File name start (default the object's name): <name>_normal.png, _height.png, _ao.png.")},
+              "{maps, size, texelsUsed, texelsMissed, displacementRange, meanAO, files: [path]} or {meanAO, vertices}", flag::Undoable, [](Call& c, EditorState& ed) {
+                  Error e;
+                  GameObject* g = nullptr;
+                  okay::MeshRenderer* mr = MeshOf(c, ed, e, &g);
+                  if (!mr) return Fail(e);
+                  std::unique_ptr<Mesh> high;
+                  if (c.Has("from")) {
+                      std::string why;
+                      high = MeshWhereItStands(ed, c.Str("from"), g, why);
+                      if (!high) return Result::Fail(code::NotFound, why);
+                      high->RefreshNormals();
+                  }
+                  if (c.Str("target", "textures") == "vertex_colours") {
+                      const double rays = c.Num("rays", 32);
+                      if (!(rays >= 4 && rays <= 256)) return Bad("'rays' is a whole number from 4 to 256.");
+                      std::vector<const Mesh*> occ;
+                      if (high) occ.push_back(high.get());
+                      const float mean = om::BakeVertexAO(mr->mesh, (int)rays, (float)c.Num("aoDistance", 0.0), occ);
+                      MeshChanged(mr, g);
+                      return Result::Ok(Value::Obj().Set("meanAO", R3(mean)).Set("vertices", Value::Num((double)mr->mesh.vertices.size())));
+                  }
+                  om::BakeResult baked;
+                  Result res = modelcmd::Bake(mr->mesh, high.get(), c.params(), baked);
+                  if (!res.ok) return res;
+                  const std::string folder = ModelFolder(ed);
+                  if (folder.empty()) return Result::Fail(code::Refused, "There is no project or saved scene to put the pictures in. Open a project first, or use target vertex_colours.");
+                  namespace fs = std::filesystem;
+                  std::error_code ec;
+                  fs::create_directories(fs::u8path(folder), ec);
+                  const std::string stem = c.Str("name", g->name.empty() ? std::string("model") : g->name);
+                  Value files = Value::Arr();
+                  auto save = [&](const okay::Image& img, const char* suffix, std::string& field) {
+                      if (!img.Valid()) return true;
+                      const std::string path = (fs::u8path(folder) / (stem + suffix)).generic_u8string();
+                      if (!img.SavePNG(path)) return false;
+                      field = path;
+                      files.Push(Value::Str(path));
+                      return true;
+                  };
+                  if (!save(baked.normal, "_normal.png", mr->normalMap) || !save(baked.displacement, "_height.png", mr->heightMap) || !save(baked.ao, "_ao.png", mr->aoMap))
+                      return Result::Fail(code::Failed, "A picture could not be written in " + folder + ".");
+                  res.data.Set("files", std::move(files));
+                  return res;
+              }, {code::NotFound, code::InvalidParams, code::Failed, code::Refused}));
+
+    r.Add(EditorCommand("model.lod", "Give an object levels of detail: copies of its model with fewer triangles (each made from the full model by edge collapse that keeps the shape), switched by distance through an LOD Group. Each level is checked and its triangle count given.",
+              {kObject, Arg("ratios", ParamType::Array, "The share of triangles each level keeps, best first, 2 to 6 numbers from 1 down (default [1, 0.5, 0.25, 0.1]).")},
+              "{levels: [{level, ratio, triangles, distance, sound}], cullDistance}", flag::Undoable, [](Call& c, EditorState& ed) {
+                  Error e;
+                  GameObject* g = nullptr;
+                  okay::MeshRenderer* mr = MeshOf(c, ed, e, &g);
+                  if (!mr) return Fail(e);
+                  std::vector<float> ratios{1.0f, 0.5f, 0.25f, 0.1f};
+                  if (const Value* rv = c.Get("ratios")) {
+                      ratios.clear();
+                      if (!rv->IsArray() || rv->array.size() < 2 || rv->array.size() > (std::size_t)okay::LODGroup::kMaxLevels) return Bad("'ratios' is a list of 2 to 6 shares, best first, such as [1, 0.5, 0.2].");
+                      for (const Value& v : rv->array) {
+                          double x = 0;
+                          if (!FiniteNumber(&v, x) || x <= 0 || x > 1 || (!ratios.empty() && x > ratios.back())) return Bad("Each ratio is a share above 0 and at most 1, and each is at most the one before.");
+                          ratios.push_back((float)x);
+                      }
+                  }
+                  if (mr->mesh.TriangleCount() < 4) return Result::Fail(code::Failed, "The model is too small to make levels of (fewer than 4 triangles).");
+                  auto* lod = g->GetComponent<okay::LODGroup>();
+                  if (!lod) lod = g->AddComponent<okay::LODGroup>();
+                  lod->Generate(mr->mesh, ratios);
+                  const bool open = mr->mesh.Topology().boundaryEdges > 0;
+                  om::MeshCheckLimits limits;
+                  limits.allowOpenEdges = open;
+                  Value levels = Value::Arr();
+                  for (std::size_t i = 0; i < lod->levels.size(); ++i) {
+                      const Mesh& m = i == 0 ? mr->mesh : lod->lodMeshes[i - 1];
+                      const om::MeshCheckReport rep = om::CheckMesh(m, limits);
+                      levels.Push(Value::Obj().Set("level", Value::Num((double)i)).Set("ratio", R3(lod->levels[i].ratio)).Set("triangles", Value::Num(m.TriangleCount()))
+                                      .Set("distance", R3(lod->levels[i].distance)).Set("sound", Value::Boolean(rep.Find("open_edges")->passed && rep.Find("shared_edges")->passed && rep.Find("flipped_neighbours")->passed)));
+                  }
+                  return Result::Ok(Value::Obj().Set("levels", std::move(levels)).Set("cullDistance", R3(lod->cullDistance)));
+              }, {code::NotFound, code::InvalidParams, code::Failed}));
+
+    r.Add(EditorCommand("model.collision", "Give an object a collision shape made from its model: box, sphere, capsule, convex (a tight wrap around the model, for moving objects), mesh (the exact triangles, for things that do not move) or parts (one box per separate part, for tables and shelves). The answer says how much bigger than the model the shape is.",
+              {kObject, ArgChoice("kind", {"box", "sphere", "capsule", "convex", "mesh", "parts"}, "The shape.", "convex"),
+               ArgDefault("replace", ParamType::Boolean, "Remove the object's other 3D colliders first.", Value::Boolean(true)),
+               ArgDefault("maxPoints", ParamType::Integer, "convex: the most corners the wrap keeps, 8 to 256.", Value::Num(64))},
+              "{kind, colliders, modelVolume, shapeVolume, fit (shape volume / model volume, 1 is exact), points, parts}", flag::Undoable, [](Call& c, EditorState& ed) {
+                  Error e;
+                  GameObject* g = nullptr;
+                  okay::MeshRenderer* mr = MeshOf(c, ed, e, &g);
+                  if (!mr) return Fail(e);
+                  const Mesh& m = mr->mesh;
+                  if (m.TriangleCount() == 0) return Result::Fail(code::Failed, "The model has no triangles.");
+                  const std::string kind = c.Str("kind", "convex");
+                  const long long maxPoints = c.Int("maxPoints", 64);
+                  if (maxPoints < 8 || maxPoints > 256) return Bad("'maxPoints' is a whole number from 8 to 256.");
+                  if (c.Bool("replace", true)) {
+                      std::vector<okay::Collider3D*> old = g->GetComponents<okay::Collider3D>();
+                      for (okay::Collider3D* col : old) g->RemoveComponent(col);
+                  }
+                  Vec3 lo, hi;
+                  m.Bounds(lo, hi);
+                  const Vec3 size = hi - lo, mid = (lo + hi) * 0.5f;
+                  const double modelVolume = std::fabs((double)om::MeasureMesh(m).volume);
+                  double shapeVolume = 0;
+                  Value out = Value::Obj().Set("kind", Value::Str(kind));
+                  if (kind == "box") {
+                      auto* b = g->AddComponent<okay::BoxCollider3D>();
+                      b->autoFit = true;
+                      b->size = size; b->offset = mid;
+                      shapeVolume = (double)size.x * size.y * size.z;
+                  } else if (kind == "sphere") {
+                      auto* s = g->AddComponent<okay::SphereCollider3D>();
+                      float rad = 0;
+                      for (const Vec3& p : m.vertices) rad = std::max(rad, (p - mid).Magnitude());
+                      s->radius = rad; s->offset = mid;
+                      shapeVolume = 4.0 / 3.0 * 3.14159265358979 * rad * rad * rad;
+                  } else if (kind == "capsule") {
+                      auto* cap = g->AddComponent<okay::CapsuleCollider3D>();
+                      int axis = size.y >= size.x && size.y >= size.z ? 1 : (size.x >= size.z ? 0 : 2);
+                      float rad = 0;
+                      for (const Vec3& p : m.vertices) { Vec3 d = p - mid; (&d.x)[axis] = 0; rad = std::max(rad, d.Magnitude()); }
+                      cap->axis = axis; cap->radius = rad; cap->offset = mid;
+                      cap->height = std::max((&size.x)[axis], 2.0f * rad);
+                      shapeVolume = 3.14159265358979 * rad * rad * (cap->height - 2.0f * rad) + 4.0 / 3.0 * 3.14159265358979 * rad * rad * rad;
+                  } else if (kind == "convex") {
+                      auto* h = g->AddComponent<okay::ConvexHullCollider3D>();
+                      if (!h->SetFromMesh(m, (int)maxPoints)) { g->RemoveComponent(h); return Result::Fail(code::Failed, "The model is flat, so no convex shape can be wrapped around it. Use mesh or box."); }
+                      const Mesh hull = Mesh::ConvexHull(h->Points());
+                      shapeVolume = std::fabs((double)om::MeasureMesh(hull).volume);
+                      out.Set("points", Value::Num(h->PointCount()));
+                  } else if (kind == "mesh") {
+                      g->AddComponent<okay::MeshCollider3D>();
+                      shapeVolume = modelVolume;
+                  } else {   // parts: one box around each separate part
+                      auto* comp = g->AddComponent<okay::CompoundCollider3D>();
+                      const std::vector<std::vector<int>> parts = om::LooseParts(m);
+                      for (const std::vector<int>& part : parts) {
+                          Vec3 a{1e30f, 1e30f, 1e30f}, b{-1e30f, -1e30f, -1e30f};
+                          for (int t : part) for (int k = 0; k < 3; ++k) {
+                              const Vec3 p = m.vertices[(std::size_t)m.triangles[(std::size_t)t * 3 + k]];
+                              a = Vec3{std::min(a.x, p.x), std::min(a.y, p.y), std::min(a.z, p.z)};
+                              b = Vec3{std::max(b.x, p.x), std::max(b.y, p.y), std::max(b.z, p.z)};
+                          }
+                          const Vec3 s = b - a;
+                          comp->AddBox((a + b) * 0.5f, Vec3{std::max(s.x, 1e-3f), std::max(s.y, 1e-3f), std::max(s.z, 1e-3f)});
+                          shapeVolume += (double)s.x * s.y * s.z;
+                      }
+                      out.Set("parts", Value::Num((double)parts.size()));
+                  }
+                  out.Set("colliders", Value::Num((double)g->GetComponents<okay::Collider3D>().size())).Set("modelVolume", R3(modelVolume)).Set("shapeVolume", R3(shapeVolume))
+                      .Set("fit", R3(modelVolume > 1e-12 ? shapeVolume / modelVolume : 0.0));
+                  return Result::Ok(std::move(out));
+              }, {code::NotFound, code::InvalidParams, code::Failed}));
+
+    r.Add(EditorCommand("model.separate", "Split part of an object's model off into a new object of its own: the picked faces, or every separate part (loose part) into its own object. The new objects stay where they were and keep their colours and picture wrap.",
+              {kObject, Arg("faces", ParamType::Array, "Triangle numbers to split off."), Arg("pick", ParamType::Object, "A pick rule instead of 'faces' (as model.pick)."),
+               ArgDefault("parts", ParamType::Boolean, "Split every separate part into its own object instead.", Value::Boolean(false)),
+               Arg("name", ParamType::String, "The new object's name (parts get _1, _2 ...).")},
+              "{made: [{id, name, triangles}], left: {vertices, triangles, openEdges}}", flag::Undoable, [](Call& c, EditorState& ed) {
+                  GameObject* g = nullptr;
+                  Result refused;
+                  okay::MeshRenderer* mr = EditableMesh(c, ed, g, refused);
+                  if (!mr) return refused;
+                  std::vector<std::vector<int>> groups;
+                  if (c.Bool("parts", false)) {
+                      groups = om::LooseParts(mr->mesh);
+                      if (groups.size() < 2) return Result::Fail(code::Failed, "The model is one part; there is nothing to separate.");
+                      groups.erase(groups.begin());   // the first part stays in this object
+                  } else {
+                      std::vector<int> faces;
+                      std::string why;
+                      if (const Value* pv = c.Get("pick")) {
+                          om::FaceRule rule;
+                          if (!pv->IsObject() || !ReadRule(*pv, rule, why)) return Bad(why.empty() ? "'pick' is a rule object, as model.pick takes." : why);
+                          faces = om::PickFaces(mr->mesh, rule, nullptr, &why);
+                          if (!why.empty()) return Bad(why);
+                      } else if (!ReadInts(c.Get("faces"), "faces", faces, why)) {
+                          return Bad(why);
+                      }
+                      std::sort(faces.begin(), faces.end());
+                      faces.erase(std::unique(faces.begin(), faces.end()), faces.end());
+                      for (int f : faces) if (f < 0 || f >= mr->mesh.TriangleCount()) return Bad("Triangle " + std::to_string(f) + " does not exist (the model has " + std::to_string(mr->mesh.TriangleCount()) + ").");
+                      if (faces.empty()) return Bad("Give 'faces', a 'pick' rule, or parts: true.");
+                      if ((int)faces.size() == mr->mesh.TriangleCount()) return Result::Fail(code::Failed, "That is the whole model; nothing would be left.");
+                      groups.push_back(std::move(faces));
+                  }
+                  // Every group is cut from one copy of the model taken first, so the numbers stay right; then the
+                  // object keeps what no group took.
+                  const Mesh whole = mr->mesh;
+                  std::vector<char> taken((std::size_t)whole.TriangleCount(), 0);
+                  Value made = Value::Arr();
+                  const std::string base = c.Str("name", g->name);
+                  for (std::size_t i = 0; i < groups.size(); ++i) {
+                      Mesh copy = whole;
+                      Mesh part = copy.SeparateFaces(groups[i]);
+                      for (int t : groups[i]) taken[(std::size_t)t] = 1;
+                      if (part.triangles.empty()) continue;
+                      if (whole.HasSlots()) { part.slotColors = whole.slotColors; }
+                      GameObject* go = ed.scene().CreateGameObject(groups.size() == 1 ? base : base + "_" + std::to_string(i + 1));
+                      if (g->transform && go->transform) {
+                          go->transform->SetParent(g->transform->Parent(), false);
+                          go->transform->localPosition = g->transform->localPosition;
+                          go->transform->localRotation = g->transform->localRotation;
+                          go->transform->localScale = g->transform->localScale;
+                      }
+                      auto* nmr = go->AddComponent<okay::MeshRenderer>();
+                      nmr->color = mr->color;
+                      nmr->texture = mr->texture;
+                      nmr->mesh = std::move(part);
+                      okay::FitColliders(go, true);
+                      made.Push(Value::Obj().Set("id", Value::Str(go->Guid())).Set("name", Value::Str(go->name)).Set("triangles", Value::Num(nmr->mesh.TriangleCount())));
+                  }
+                  std::vector<int> gone;
+                  for (int t = 0; t < whole.TriangleCount(); ++t) if (taken[(std::size_t)t]) gone.push_back(t);
+                  mr->mesh.DeleteFaces(gone);
+                  MeshChanged(mr, g);
+                  return Result::Ok(Value::Obj().Set("made", std::move(made)).Set("left", MeshJson(mr->mesh)));
+              }, {code::NotFound, code::InvalidParams, code::Failed, code::Refused}));
+
+    r.Add(EditorCommand("model.rig", "Give an object's model a skeleton and skin weights so it can be animated: a chain of bones along its length (tails, ropes, plants), the 15-bone humanoid skeleton fitted to its size (stands on +y, faces +z), or your own bones. Each corner follows its nearest bones; the answer checks the weights (every corner moved, weights add up to 1, bones that move nothing).",
+              {kObject, ArgChoice("skeleton", {"chain", "humanoid", "custom"}, "chain, humanoid, or custom with 'bones'.", "chain"),
+               ArgDefault("count", ParamType::Integer, "chain: how many bones, 1 to 64.", Value::Num(4)),
+               ArgChoice("axis", {"x", "y", "z"}, "chain: the direction it runs, low end to high end.", "y"),
+               Arg("bones", ParamType::Array, "custom: [{name, parent (an earlier bone's number, or -1), head: [x,y,z], tail: [x,y,z]}] in the model's own units.")},
+              "{bones: [{name, parent, vertices}], vertices, unweighted, badSums, maxInfluences, unusedBones, sound}", flag::Undoable, [](Call& c, EditorState& ed) {
+                  Error e;
+                  GameObject* g = nullptr;
+                  okay::MeshRenderer* mr = MeshOf(c, ed, e, &g);
+                  if (!mr) return Fail(e);
+                  std::vector<gd::RigJoint> joints;
+                  const std::string kind = c.Str("skeleton", "chain");
+                  if (kind == "chain") {
+                      const long long n = c.Int("count", 4);
+                      if (n < 1 || n > 64) return Bad("'count' is a whole number from 1 to 64.");
+                      const std::string ax = c.Str("axis", "y");
+                      joints = gd::ChainSkeleton(mr->mesh, (int)n, ax == "x" ? 0 : (ax == "z" ? 2 : 1));
+                  } else if (kind == "humanoid") {
+                      if (!gd::HumanoidSkeletonFor(mr->mesh, joints)) return Result::Fail(code::Failed, "The model has no size in one direction, so a humanoid skeleton cannot be fitted.");
+                  } else {
+                      const Value* bv = c.Get("bones");
+                      if (!bv || !bv->IsArray() || bv->array.empty()) return Bad("A custom skeleton needs 'bones': [{name, parent, head, tail}].");
+                      for (const Value& b : bv->array) {
+                          gd::RigJoint j;
+                          double parent = -1;
+                          if (!b.IsObject() || !b.Get("name") || !b.Get("name")->IsString()) return Bad("Each bone is {name, parent, head, tail}.");
+                          j.name = b.Get("name")->string;
+                          if (const Value* pv = b.Get("parent")) if (!FiniteNumber(pv, parent) || parent != std::floor(parent)) return Bad("A bone's 'parent' is a whole number (-1 for none).");
+                          j.parent = HeldInt(parent);
+                          if (!ReadVec3(b.Get("head"), j.pos) || !ReadVec3(b.Get("tail"), j.tail)) return Bad("Bone '" + j.name + "' needs 'head' and 'tail' as [x, y, z].");
+                          joints.push_back(j);
+                      }
+                  }
+                  std::string why;
+                  if (!gd::RigObject(ed.scene(), g, joints, &why)) return Result::Fail(why.find("no model") != std::string::npos ? code::Failed : code::InvalidParams, why);
+                  auto* sm = g->GetComponent<okay::SkinnedMesh>();
+                  const gd::SkinReport rep = gd::CheckSkinWeights(sm->jointIdx, sm->jointWt, (int)joints.size());
+                  Value bones = Value::Arr();
+                  for (std::size_t i = 0; i < joints.size() && i < 64; ++i)
+                      bones.Push(Value::Obj().Set("name", Value::Str(joints[i].name)).Set("parent", Value::Num(joints[i].parent)).Set("vertices", Value::Num(rep.perBone[i])));
+                  return Result::Ok(Value::Obj().Set("bones", std::move(bones)).Set("vertices", Value::Num(rep.vertices)).Set("unweighted", Value::Num(rep.unweighted))
+                      .Set("badSums", Value::Num(rep.badSums)).Set("maxInfluences", Value::Num(rep.maxInfluences)).Set("unusedBones", Value::Num(rep.unusedBones))
+                      .Set("sound", Value::Boolean(rep.Sound())));
+              }, {code::NotFound, code::InvalidParams, code::Failed}));
+
+    r.Add(EditorCommand("model.material", "Set how an object's model looks: its colour, a picture (one of the built-in made-in-code textures such as wood, brick, stone, metal, marble, grass, or a picture file), metal and roughness, and how often the picture repeats. A model with no picture wrap gets one laid on from six sides first.",
+              {kObject, Arg("colour", ParamType::Object, "{r, g, b} from 0 to 1, multiplied with the picture."),
+               Arg("texture", ParamType::String, "A built-in texture name (checker, grid, brick, wood, stone, tiles, marble, metal, noise, grass, sand, lava) or a picture file. \"\" removes it."),
+               Arg("metallic", ParamType::Number, "0 (not metal) to 1 (metal)."),
+               Arg("roughness", ParamType::Number, "0 (mirror smooth) to 1 (matt)."),
+               Arg("tile", ParamType::Number, "How many times the picture repeats across the model, when a wrap is laid on (default 1).")},
+              "{texture, colour, metallic, roughness, wrapped}", flag::Undoable, [](Call& c, EditorState& ed) {
+                  Error e;
+                  GameObject* g = nullptr;
+                  okay::MeshRenderer* mr = MeshOf(c, ed, e, &g);
+                  if (!mr) return Fail(e);
+                  bool wrapped = false;
+                  if (const Value* col = c.Get("colour")) {
+                      double rr = 0, gg = 0, bb = 0;
+                      if (!col->IsObject() || !FiniteNumber(col->Get("r"), rr) || !FiniteNumber(col->Get("g"), gg) || !FiniteNumber(col->Get("b"), bb) ||
+                          rr < 0 || rr > 1 || gg < 0 || gg > 1 || bb < 0 || bb > 1) return Bad("'colour' is {r, g, b}, each from 0 to 1.");
+                      mr->color = okay::Color{(float)rr, (float)gg, (float)bb, mr->color.a};
+                  }
+                  for (const char* key : {"metallic", "roughness"}) {
+                      if (!c.Has(key)) continue;
+                      double v = 0;
+                      if (!FiniteNumber(c.Get(key), v) || v < 0 || v > 1) return Bad(std::string("'") + key + "' is a number from 0 to 1.");
+                      (std::string(key) == "metallic" ? mr->metallic : mr->roughness) = (float)v;
+                  }
+                  if (c.Has("texture")) {
+                      const std::string t = c.Str("texture");
+                      const auto& names = okay::ProcTextureNames();
+                      if (t.empty()) mr->texture.clear();
+                      else if (std::find(names.begin(), names.end(), t) != names.end() || t.rfind("proc:", 0) == 0) {
+                          const std::string id = t.rfind("proc:", 0) == 0 ? t : "proc:" + t;
+                          if (!okay::GenerateProcTexture(id).Valid()) return Bad("There is no built-in texture called '" + t + "'.");
+                          mr->texture = id;
+                      } else {
+                          const std::string path = ProjectFile(ed, t);
+                          okay::Image probe;
+                          std::string why;
+                          if (!probe.Load(path, &why)) return Result::Fail(code::NotFound, "The picture " + t + " could not be read" + (why.empty() ? "." : ": " + why));
+                          mr->texture = path;
+                      }
+                      if (!mr->texture.empty() && !mr->mesh.HasUVs() && !mr->mesh.HasCornerUVs()) {
+                          const double tile = c.Num("tile", 1.0);
+                          if (!(tile > 0 && tile <= 1000)) return Bad("'tile' is a number above 0 and at most 1000.");
+                          mr->mesh.ProjectUVBox((float)tile);
+                          MeshChanged(mr, g);
+                          wrapped = true;
+                      }
+                  }
+                  return Result::Ok(Value::Obj().Set("texture", Value::Str(mr->texture)).Set("colour", Value::Str(Hex(mr->color))).Set("metallic", R3(mr->metallic))
+                                        .Set("roughness", R3(mr->roughness)).Set("wrapped", Value::Boolean(wrapped)));
+              }, {code::NotFound, code::InvalidParams}));
+
     AddModelBuildCommands(registry);
 }
 

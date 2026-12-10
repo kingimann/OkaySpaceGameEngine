@@ -807,3 +807,188 @@ public function Read(string_view text) -> dynamic throws ReadError {
     }
     return root
 }
+
+// ---- writing (design note 185): a dynamic map as a TOML document that Read gives back the same. Each table's plain
+// keys first (`key = value`), then its tables (`[a.b]`) and its arrays of tables (`[[a.b]]`, a list of maps), in the
+// order of the keys; anything inside an array is written inline (`[1, 2]`, `{ x = 1 }`). Keys are bare when they can be
+// (A-Z a-z 0-9 _ -), else quoted; text is a basic string with TOML's escapes (control characters as \uXXXX); a long as
+// its digits; a double as its shortest text that reads back the same (inf, -inf, nan as TOML writes them); a bool as
+// true or false. Dates and times, which Read keeps as text, are written as text (so they read back as text).
+
+// What Write throws: the value is not a map (a document is a table), or a null somewhere in it (TOML has no null).
+public enum WriteError {
+    NotATable,
+    HasNull
+}
+
+// The document as TOML text.
+public function Write(dynamic doc) -> string throws WriteError {
+    if (!doc.IsMap()) {
+        throw WriteError.NotATable
+    }
+    string out = string("")
+    List<string> path = List<string>()
+    try WriteTable(ref out, doc, ref path)
+    return out
+}
+
+// A key as TOML writes it: bare, or a basic string.
+function AppendKey(ref string out, string_view key) {
+    bool bare = key.length > 0
+    for k in 0..key.length {
+        if (!IsBare(key[k] as int)) {
+            bare = false
+        }
+    }
+    if (bare) {
+        out.Append(key)
+    } else {
+        AppendBasic(ref out, key)
+    }
+}
+
+// Text as a basic string: \" \\ \b \t \n \f \r, other control characters and DEL as \uXXXX, the rest as it is.
+function AppendBasic(ref string out, string_view s) {
+    string_view hex = "0123456789ABCDEF"
+    out.PushByte(34)
+    for k in 0..s.length {
+        unsigned char c = s[k]
+        if (c == 34) {
+            out.Append("\\\"")
+        } else if (c == 92) {
+            out.Append("\\\\")
+        } else if (c == 8) {
+            out.Append("\\b")
+        } else if (c == 9) {
+            out.Append("\\t")
+        } else if (c == 10) {
+            out.Append("\\n")
+        } else if (c == 12) {
+            out.Append("\\f")
+        } else if (c == 13) {
+            out.Append("\\r")
+        } else if (c < 32 || c == 127) {
+            out.Append("\\u00")
+            out.PushByte(hex[(c >> 4) as unsigned long])
+            out.PushByte(hex[(c & 15) as unsigned long])
+        } else {
+            out.PushByte(c)
+        }
+    }
+    out.PushByte(34)
+}
+
+// Whether a value is written as an array of tables: a list of maps, at least one.
+function IsTableArray(dynamic v) -> bool {
+    if (!v.IsList() || v.Count() == 0) {
+        return false
+    }
+    for k in 0..v.Count() {
+        if (!v.Get(k as long).IsMap()) {
+            return false
+        }
+    }
+    return true
+}
+
+// One value inline.
+function AppendValue(ref string out, dynamic v) throws WriteError {
+    if (v.IsNull()) {
+        throw WriteError.HasNull
+    }
+    if (v.IsBool()) {
+        out.Append(if (v.AsBool()) "true" else "false")
+    } else if (v.IsLong()) {
+        out.AppendI64(v.AsLong())
+    } else if (v.IsDouble()) {
+        double d = v.AsDouble()
+        if (d != d) {
+            out.Append("nan")
+        } else if (d == 1.0 / 0.0) {
+            out.Append("inf")
+        } else if (d == -1.0 / 0.0) {
+            out.Append("-inf")
+        } else {
+            out.Append($"{d}")
+        }
+    } else if (v.IsString()) {
+        AppendBasic(ref out, v.AsString())
+    } else if (v.IsList()) {
+        out.Append("[")
+        for k in 0..v.Count() {
+            if (k > 0) {
+                out.Append(", ")
+            }
+            try AppendValue(ref out, v.Get(k as long))
+        }
+        out.Append("]")
+    } else {
+        if (v.Count() == 0) {
+            out.Append("{}")
+            return
+        }
+        out.Append("{ ")
+        for k in 0..v.Count() {
+            if (k > 0) {
+                out.Append(", ")
+            }
+            string_view key = v.KeyAt(k)
+            AppendKey(ref out, key)
+            out.Append(" = ")
+            try AppendValue(ref out, v.GetKey(key))
+        }
+        out.Append(" }")
+    }
+}
+
+// The header of the table at `path`: [a.b] or [[a.b]].
+function AppendHeader(ref string out, ref List<string> path, bool array) {
+    if (out.Length() > 0) {
+        out.Append("\n")
+    }
+    out.Append(if (array) "[[" else "[")
+    for k in 0..path.Length() {
+        if (k > 0) {
+            out.Append(".")
+        }
+        AppendKey(ref out, path.Get(k).AsStr())
+    }
+    out.Append(if (array) "]]\n" else "]\n")
+}
+
+// A table's plain keys, then its tables and arrays of tables under their headers.
+function WriteTable(ref string out, dynamic t, ref List<string> path) throws WriteError {
+    for k in 0..t.Count() {
+        string_view key = t.KeyAt(k)
+        if (!t.GetKey(key).IsMap() && !IsTableArray(t.GetKey(key))) {
+            AppendKey(ref out, key)
+            out.Append(" = ")
+            try AppendValue(ref out, t.GetKey(key))
+            out.Append("\n")
+        }
+    }
+    for k in 0..t.Count() {
+        string_view key = t.KeyAt(k)
+        if (t.GetKey(key).IsMap()) {
+            path.Push(string(key))
+            AppendHeader(ref out, ref path, false)
+            try WriteTable(ref out, t.GetKey(key), ref path)
+            path.Pop()
+        } else if (IsTableArray(t.GetKey(key))) {
+            path.Push(string(key))
+            for j in 0..t.GetKey(key).Count() {
+                AppendHeader(ref out, ref path, true)
+                try WriteTable(ref out, t.GetKey(key).Get(j as long), ref path)
+            }
+            path.Pop()
+        }
+    }
+}
+
+// What a WriteError means, in words.
+public function DescribeWriteError(WriteError e) -> string_view {
+    return match (e) {
+        NotATable => "a TOML document is a table: give Write a map"
+        HasNull => "TOML has no null: a value in the map is null"
+    }
+}

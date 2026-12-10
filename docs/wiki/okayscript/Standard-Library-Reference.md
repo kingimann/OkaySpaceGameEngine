@@ -28,6 +28,7 @@ library. The list was made from the source files (every line that starts with `p
 - [okay.csv](#okaycsv)
 - [okay.ini](#okayini)
 - [okay.toml](#okaytoml)
+- [okay.xml](#okayxml)
 - [okay.log](#okaylog)
 - [okay.dynamic](#okaydynamic)
 - [okay.json](#okayjson)
@@ -936,6 +937,8 @@ a double is a mistake.
 |---|---|---|---|
 | `Read` | `function Read(string_view text) -> dynamic throws ReadError` | the document as a map | `ReadError` |
 | `ReadError`, `Describe` | `enum ReadError { Invalid(long line, long column, string_view reason) }` | "line L, column C: reason" | |
+| `Write` | `function Write(dynamic doc) -> string throws WriteError` | design note 185, **Implemented**: the map as TOML text that `Read` gives back the same: each table's plain keys first, then its `[tables]` and `[[arrays of tables]]` (a list of maps) in key order; values inside arrays inline (`[1, 2]`, `{ x = 1 }`); keys bare when they can be, else quoted; text with TOML's escapes; doubles as their shortest text (`inf`, `-inf`, `nan`). Dates, which Read keeps as text, are written as text | `WriteError` |
+| `WriteError`, `DescribeWriteError` | `enum WriteError { NotATable, HasNull }` | not a map; a null in it (TOML has no null) | |
 
 ```okayscript run
 import okay.toml
@@ -954,6 +957,78 @@ try {
 {"title":"Okay","window":{"size":[1280,720],"vsync":true},"levels":[{"name":"cave"},{"name":"sky"}]}
 1280
 line 2, column 1: the key is defined twice
+```
+
+```okayscript run
+import okay.toml
+
+dynamic save = DynamicMap()
+save.Set("player", FromText("Ann"))
+save.Set("level", FromLong(3))
+dynamic pos = DynamicMap()
+pos.Set("x", FromDouble(1.5))
+pos.Set("y", FromDouble(-2.0))
+save.Set("position", pos)
+print(toml.Write(save) catch string("not written"))
+```
+
+```output
+player = "Ann"
+level = 3
+
+[position]
+x = 1.5
+y = -2.0
+
+```
+
+## okay.xml
+
+File: `okayscript/okay/xml.okay`; `import okay.xml`. **Implemented** on all three targets (design note 185; tracker
+row L-92). XML 1.0 documents read as the specification (Fifth Edition) says a well-formed document is, **without a
+DTD**: elements, attributes, text, CDATA sections, comments and processing instructions (passed over), the five
+predefined entities and character references. Line ends are given as LF; attribute values are normalized (each space,
+tab and line end a space). Only UTF-8 is read (an encoding declaration naming another is refused). A DOCTYPE is refused,
+so no entity of a document's own is expanded and nothing is fetched from outside. Every rule that makes a document not
+well-formed is a `ReadError` with its line and column (columns in bytes): an end tag that does not match, an attribute
+given twice or without quotes, `<` in an attribute value, an undeclared entity, a reference to a character XML does
+not allow, `]]>` in text, `--` in a comment, a second root, text after the root, a character no XML text or name may
+have. Names are compared exactly (no namespace processing: `r:x` is a name). Nesting is at most 512 deep.
+
+The document is a tree of numbered nodes (`long`), elements and text; a number the document does not have is a panic.
+
+| Name | Signature | What it does | Fails |
+|---|---|---|---|
+| `Read` | `function Read(string_view text) -> Document throws ReadError` | the document | `ReadError` |
+| `Root`, `Count` | `function Root(this) -> long` | the root element's number; how many nodes | |
+| `IsElement`, `IsText` | `function IsElement(this, long node) -> bool` | what a node is | `xml: no such node in this document` |
+| `Name`, `Parent` | `function Name(this, long node) -> string` | an element's name (`""` for text); the element a node is in (-1 for the root) | as above |
+| `Children`, `Elements`, `First` | `function Elements(this, long node, string_view name = "") -> List<long>` | every node inside an element in order; only its elements (only those named `name`); the first element named `name` or -1 | as above |
+| `Text` | `function Text(this, long node) -> string` | a text node's text, or all the text inside an element, in order | as above |
+| `HasAttribute`, `Attribute`, `AttributeNames` | `function Attribute(this, long node, string_view name, string_view def = "") -> string` | an element's attribute (or `def`), whether it has one, their names in order | as above |
+| `ReadError`, `Describe` | `enum ReadError { Invalid(long line, long column, string_view reason) }` | "line L, column C: reason" | |
+
+```okayscript run
+import okay.xml
+
+try {
+    xml.Document d = try xml.Read("<level name=\"cave\"><tile x=\"1\">rock</tile><tile x=\"2\">water &amp; ice</tile></level>")
+    long root = d.Root()
+    print(d.Attribute(root, "name"))
+    foreach (t in d.Elements(root, "tile")) {
+        print($"{d.Attribute(t, "x")}: {d.Text(t)}")
+    }
+    xml.Document bad = try xml.Read("<a><b></a>")
+} catch (xml.ReadError e) {
+    print(xml.Describe(e))
+}
+```
+
+```output
+cave
+1: rock
+2: water & ice
+line 1, column 9: the end tag's name is not the start tag's
 ```
 
 ## okay.log
@@ -2724,7 +2799,8 @@ Planned or missing; none of these exist today (the design note's section 8 lists
 - In okay.regex: back-references and look-arounds (no linear-time matcher can do them), named groups, flags such as
   case-insensitive matching, and Unicode classes (rule 19a).
 - File permissions, symbolic links, file locks.
-- An XML reader (CSV, INI and TOML are there: okay.csv, okay.ini, okay.toml).
+- An XML writer, a DTD in an XML document, and other encodings than UTF-8 (okay.xml reads UTF-8 documents without a DTD;
+  okay.csv, okay.ini and okay.toml read and write).
 - Formatting with numbered placeholders (`"{0} items"`) at run time: use interpolation, `$"{n} items"`, which is
   worked out while compiling ([Language Reference](Language-Reference#interpolated-strings)).
 - Unicode tables (upper and lower case, character classes): not in the library (the project adds no third-party data

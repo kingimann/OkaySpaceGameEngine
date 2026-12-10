@@ -12147,3 +12147,50 @@ with every letter, a leap day at noon and a year before 0; the texts worked out 
 **Written from, and IP.** Heaps and partial sorting by a heap are textbook algorithms (Floyd 1964; Knuth volume 3,
 5.2.3); the strftime letters are the C standard's names for the fields (7.27.3.5), an interface, used here for a
 function of our own. **Possible IP conflicts:** none found.
+
+## 185. okay.xml, an XML reader, and toml.Write (2026-12-10)
+
+Tracker row L-92 (XML was missing; TOML could only be read, design note 181).
+
+- **okay.xml** (`okay/xml.okay`), written from the XML 1.0 specification, Fifth Edition (W3C, 2008), its productions
+  and well-formedness constraints, without a DTD: `xml.Read(text) -> xml.Document throws xml.ReadError`. A Document
+  is a tree of numbered nodes, elements and text (`Root`, `Count`, `IsElement`, `IsText`, `Name`, `Parent`,
+  `Children`, `Elements(node, name)`, `First(node, name)`, `Text` (an element's text is all the text inside it),
+  `HasAttribute`, `Attribute(node, name, def)`, `AttributeNames`); numbers instead of nested structs, so a document is
+  two flat lists (nodes and attributes) and reading never makes a deep copy. What is read: the XML declaration
+  (version `1.` and digits; standalone; an encoding other than UTF-8 refused), comments (`--` inside refused),
+  processing instructions (passed over; the target `xml` in any case refused after the start), elements and
+  attributes (an attribute twice, without quotes, with `<` in its value refused; values normalized as section 3.3.3
+  says for undeclared attributes), character data (`]]>` refused), CDATA sections, the five predefined entities and
+  character references (to a Char only, production [2]); line ends given as LF (section 2.11); Char, NameStartChar
+  and NameChar as productions [2], [4] and [4a] give them; one root element with only Misc around it. A DOCTYPE is
+  refused: without a DTD no general entity of the document's own can be expanded, and nothing is ever fetched from
+  outside (no external entities). Nesting at most 512 deep. Errors carry the line and column (bytes, as okay.toml).
+- **toml.Write(dynamic) -> string throws WriteError**, written from the TOML 1.0.0 specification: a table's plain
+  keys first, then its sub-tables under `[a.b]` headers and its arrays of tables (lists of maps) under `[[a.b]]`
+  (a `[a.b]` after `[[a]]` names the last element's table, as the specification says), values inside arrays inline;
+  keys bare when every byte is a bare-key character, else basic strings; basic strings with the specification's
+  escapes and `\uXXXX` for the other control characters; doubles by the shortest round-trip text (which always has a
+  `.` or an `e`, both TOML floats) or `inf`, `-inf`, `nan`. `NotATable` (not a map) and `HasNull` (TOML has no null)
+  are the errors. Read(Write(d)) gives d back for every d Read can give, since dates come back from Read as text and
+  are written as text.
+- **A compiler finding on the way** (not fixed here; another lane's): a `$"..."` interpolation passed straight to an
+  enum case's `string_view` field (`throw Fail(ref p, $"the end tag </{a}> ...")`, where Fail builds
+  `ReadError.Invalid(line, column, reason)`) compiled, and the message printed garbage: the view outlived the
+  interpolation's string. okay.xml's messages are fixed text now.
+
+Tests: `run/xml_basic` (a tree with every construct: a declaration, comments and a processing instruction around the
+root, attributes in both quotes, references of each kind, CRLF and CR inside text and attributes, a CDATA section with
+`]]]>`, non-ASCII names, a prefixed name; finding by name; then 27 documents that are not well-formed, each with its
+line and column worked out by hand), `bad/xml_read_without_try` (OS2090), `panic/xml_no_such_node`; `run/toml_write`
+(two documents whose text was worked out by hand, then 300 random documents with every kind of value, nested tables,
+arrays of tables, keys that need quotes and text that needs escapes: all read back equal), `bad/toml_write_without_try`
+(OS2090). Three targets for the run tests.
+
+Not done: an XML writer; namespaces (a prefixed name is kept as written); other encodings; okay.xml and toml.Write in
+the script VM.
+
+**Written from, and IP.** XML 1.0 (Fifth Edition) and TOML 1.0.0 are published specifications; the name-character
+ranges are the specification's own grammar productions [4] and [4a], written from its text like every other
+production (fifteen ranges of the grammar, not a data table from elsewhere); no other XML or TOML implementation or test suite was looked at or run.
+**Possible IP conflicts:** none found.

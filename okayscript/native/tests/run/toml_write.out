@@ -1,0 +1,43 @@
+title = "game"
+
+[window]
+size = [1280, 720]
+scale = 1.5
+
+[window.colors]
+sky = 8372479
+
+[[enemy]]
+name = "bat"
+
+[[enemy]]
+name = "rat"
+
+[enemy.loot]
+gold = 5
+items = ["key"]
+
+[[enemy.drops]]
+chance = 0.25
+
+same: true
+"a b" = 1
+"quote\"" = "tab\tnew\nline\u0001"
+mixed = [[1, 2], ["x"], { a = true }]
+none = []
+when = "1979-05-27T07:32:00Z"
+big = 1e300
+neg = -inf
+zero = -0.0
+
+[empty]
+
+[empty_table]
+
+same: true
+n = nan
+
+same: false
+random documents that did not come back: 0
+a TOML document is a table: give Write a map
+TOML has no null: a value in the map is null

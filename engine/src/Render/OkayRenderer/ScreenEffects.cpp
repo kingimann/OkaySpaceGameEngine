@@ -132,6 +132,10 @@ void ScreenEffects::Destroy() {
     m_ssrMask.Destroy();
     m_sharpen.Destroy();
     m_sss[0].Destroy(); m_sss[1].Destroy();
+    m_ssgi[0].Destroy(); m_ssgi[1].Destroy();
+    if (m_dev) for (RenderTargetHandle* t : {&m_albedo, &m_giGather, &m_giOut}) if (t->Valid()) m_dev->Destroy(*t);
+    m_albedo = m_giGather = m_giOut = RenderTargetHandle{};
+    m_albW = m_albH = m_ggW = m_ggH = m_goW = m_goH = 0;
     if (m_dev) for (RenderTargetHandle* t : {&m_sssWidths, &m_sssTmp, &m_sssOut}) if (t->Valid()) m_dev->Destroy(*t);
     m_sssWidths = m_sssTmp = m_sssOut = RenderTargetHandle{};
     m_sssWw = m_sssWh = m_sssW = m_sssH = 0;
@@ -173,6 +177,63 @@ bool ScreenEffects::EnsureTargets(int w, int h, bool surface) {
     if (surface && !m_weight.Valid()) m_weight = m_dev->CreateRenderTarget(d);
     if (!m_motion.Valid() || (surface && (!m_surface.Valid() || !m_weight.Valid()))) { m_error = "motion targets: " + m_dev->LastError(); return false; }
     return true;
+}
+
+// ---- round 13: light bounced on the screen (ssgi.okayshader) ----
+bool ScreenEffects::InitScreenGi() {
+    if (!m_dev) { m_error = "screen effects not started"; return false; }
+    for (int m = 0; m < 2; ++m)
+        if (!m_ssgi[m].Valid() && !m_ssgi[m].Build(*m_dev, "ssgi", std::string(), {{"MODE", (float)m}})) {
+            m_error = "ssgi: " + m_ssgi[m].Error();
+            return false;
+        }
+    return true;
+}
+
+bool ScreenEffects::EnsureAlbedoTarget(int w, int h) {
+    if (!m_dev || w <= 0 || h <= 0) return false;
+    if ((m_albW != w || m_albH != h) && m_albedo.Valid()) { m_dev->Destroy(m_albedo); m_albedo = RenderTargetHandle{}; }
+    m_albW = w; m_albH = h;
+    if (!m_albedo.Valid()) {
+        RenderTargetDesc d;
+        d.width = w; d.height = h;
+        d.color = true; d.colorFormat = TextureFormat::RGBA8;
+        d.depth = true;
+        m_albedo = m_dev->CreateRenderTarget(d);
+        if (!m_albedo.Valid()) { m_error = "diffuse colour target: " + m_dev->LastError(); return false; }
+    }
+    return true;
+}
+
+RenderTargetHandle ScreenEffects::ApplyScreenGi(std::uint16_t& view, TextureHandle frame, int w, int h, TextureFormat format,
+                                                const Mat4& vp, const Vec3& eye, const ScreenGiSettings& s, float turn) {
+    if (!m_dev || !m_ssgi[0].Valid() || !m_ssgi[1].Valid() || !m_albedo.Valid() || !m_motion.Valid() || !m_surface.Valid()) {
+        m_error = "bounced light not ready";
+        return RenderTargetHandle{};
+    }
+    if (!EnsureFrameTarget(*m_dev, m_giGather, m_ggW, m_ggH, m_ggF, w, h, TextureFormat::RGBA16F) ||
+        !EnsureFrameTarget(*m_dev, m_giOut, m_goW, m_goH, m_goF, w, h, format)) {
+        m_error = "bounced light targets: " + m_dev->LastError();
+        return RenderTargetHandle{};
+    }
+    SamplerDesc pt;
+    pt.clamp = true; pt.linear = false;
+    const Mat4 inv = vp.Inverse();
+    for (int m = 0; m < 2; ++m) {
+        PassProgram& p = m_ssgi[m];
+        p.Uniform("u_giViewProj", vp.m);
+        p.Uniform("u_giInvViewProj", inv.m);
+        p.Uniform4("u_giEye", eye.x, eye.y, eye.z, std::max(s.reach, 0.1f));
+        p.Uniform4("u_giParams", std::max(s.thickness, 0.01f), std::max(s.strength, 0.0f), turn, (float)std::min(std::max(s.steps, 1), 16));
+        p.Uniform4("u_giTexel", 1.0f / (float)w, 1.0f / (float)h, (float)std::min(std::max(s.rays, 1), 8));
+        p.Texture("frame", frame, pt);
+        p.Texture("motion", m_dev->RenderTargetColor(m_motion), pt);
+        p.Texture("surface", m_dev->RenderTargetColor(m_surface), pt);
+        p.Texture("gather", m == 0 ? m_dev->RenderTargetColor(m_albedo) : m_dev->RenderTargetColor(m_giGather), pt);
+        p.Texture("albedo", m_dev->RenderTargetColor(m_albedo), pt);
+        Pass(view++, m == 0 ? m_giGather : m_giOut, w, h, p);
+    }
+    return m_giOut;
 }
 
 // ---- round 13: light spread under the surface (sss.okayshader) ----

@@ -268,6 +268,12 @@ bool SkyPass::CloudsInEnvironment() const {
     return m_physOn && m_phys && m_phys->settings.clouds && m_phys->settings.cloudsInEnvironment;
 }
 
+bool SkyPass::DrawCloudsMotion(std::uint16_t view, const Mat4& jitDevice, const Mat4& vp, const Mat4& prevVp) {
+    if (!m_cloudsOn || !m_phys) return false;
+    SkyPhysical& ph = *m_phys;
+    return ph.clouds.DrawMotion(view, jitDevice, vp, prevVp, ph.settings, ph.luts);
+}
+
 bool SkyPass::DrawCloudsInFrame(std::uint16_t view, const Mat4& deviceVp, bool linearOut) {
     if (!m_cloudsInFrame || !m_phys) return false;
     SkyPhysical& ph = *m_phys;

@@ -193,11 +193,11 @@ struct CloudFrame {
 };
 
 /// The volumetric cloud layer (clouds.okayshader MODE 0 march, 1 temporal resolve, 2 shadow map, 3 a cube face of the
-/// environment, 4 the dome that puts the clouds inside the frame).
+/// environment, 4 the dome that puts the clouds inside the frame, 5 the clouds' own motion in the motion picture).
 class CloudLayer {
 public:
     static constexpr int kViews = 4;
-    static constexpr int kModes = 5;
+    static constexpr int kModes = 6;
     static constexpr int kWeatherSize = 128, kShapeSize = 32, kShapeTiles = 8, kShadowSize = 128;
     ~CloudLayer() { Destroy(); }
     bool Init(Device& dev);
@@ -215,6 +215,13 @@ public:
     /// against the meshes with `deviceVp` (the colour pass's view-projection, jitter and the device's clip space included),
     /// blended over them. False when no clouds were drawn this frame.
     bool DrawInFrame(std::uint16_t view, const Mat4& deviceVp, const SkySettings& s, const AtmosphereLuts& luts, bool linearOut);
+    /// Round 13: the clouds' own motion into the motion picture (`view`, its target bound by the caller, after the sky's
+    /// motion): where the last Draw's clouds cover more than half the light, the motion of the cloud point at the layer's
+    /// base between last frame and this one, the drift of the pattern (CloudFrame::offset) included. `jitDevice`: the
+    /// frame's jittered view-projection in the device's clip space (what rasterizes); `vp` / `prevVp` without the jitter,
+    /// OpenGL clip space. Written with alpha 0.25, as the sky's (no surface). False when no clouds were drawn.
+    bool DrawMotion(std::uint16_t view, const Mat4& jitDevice, const Mat4& vp, const Mat4& prevVp, const SkySettings& s,
+                    const AtmosphereLuts& luts);
     /// The resolved clouds of the last Draw: (light rgb, transmittance), a quarter of the frame's pixels.
     TextureHandle Clouds() const;
     /// Where the last Draw's shadow map (r: the sunlight left, 1 clear) lies on the ground: x, z of its corner and its side,
@@ -235,6 +242,7 @@ private:
     VertexBufferHandle m_dome;
     IndexBufferHandle m_domeIdx;
     CloudFrame m_last;
+    float m_prevOffset[2] = {0, 0};   // round 13: the drift of the Draw before the last (the motion's other end)
     int m_lastSize[2] = {1, 1};
     TextureHandle m_weatherTex, m_shapeTex;
     std::vector<std::uint8_t> m_weather;

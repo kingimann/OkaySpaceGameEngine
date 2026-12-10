@@ -158,6 +158,9 @@ struct RenderTargetDesc {
     /// read back; a multisampled depth buffer cannot be sampled (depthSampled is ignored). A count the device cannot do
     /// is lowered to the nearest one it can (Caps::maxSamples).
     std::uint8_t samples = 1;
+    /// Round 13: draw against another target's depth buffer instead of a new one (`depth` is then ignored): the same size
+    /// and samples. The see-through surfaces' weighted sums are drawn against the colour pass's depth this way.
+    RenderTargetHandle depthOf;
 };
 
 /// Sampler: a 2D picture; ShadowSampler: a depth texture read with a hardware depth compare (a shadow map).

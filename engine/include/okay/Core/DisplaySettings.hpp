@@ -60,6 +60,8 @@ enum class RendererSwitch : int {
     // Round 13: a terrain's painted layers blended per pixel (Terrain::layers).
     TerrainLayers,        ///< painted ground layers sharp up close, with height blending (OKAY_TERRAIN_LAYERS)
     SubsurfaceBlur,       ///< light spreads under skin, wax and leaves, blurred across the screen (OKAY_SUBSURFACE_BLUR)
+    ScreenGi,             ///< light bounced off nearby surfaces, found on the screen (OKAY_SCREEN_GI)
+    BlendedTransparency,  ///< see-through surfaces mixed in any order (weighted blended; OKAY_BLENDED_TRANSPARENCY)
     Count
 };
 constexpr int kRendererSwitches = (int)RendererSwitch::Count;

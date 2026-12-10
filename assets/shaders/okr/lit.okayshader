@@ -226,7 +226,9 @@ uniform vec4 u_decalFade[8];      // x cos(max angle): none below, y cos(max ang
                                   // distance (0: none)
 uniform vec4 u_ldDecals;          // the data picture's picture tiles (8 x 4 tiles of 128: decals and material maps): xy
                                   // origin, zw size
-uniform vec4 u_refract;           // transmission: x 1 the scene behind is in screenAo (the copy), z 1 where texture rows start at the top
+uniform vec4 u_refract;           // transmission: x 1 the scene behind is in screenAo (the copy), z 1 where texture rows start at the top;
+                                  // y (round 13, oit.okayshader): 1 the see-through surfaces' weighted sum (colour x alpha x
+                                  // weight, alpha x weight), 2 what they let through (1 - alpha, multiplied)
 uniform vec4 u_refractRect[3];    // the copy's full, half and quarter size copies: xy origin, zw size (texture coordinates)
 uniform mat4 u_refractVP;         // the colour pass's view-projection (OpenGL clip space): where the refracted ray leaves
 uniform vec4 u_ldTable;
@@ -528,7 +530,7 @@ fragment {
     }
     bool holo = shadingMode > 5.5 && shadingMode < 6.5;
     if (holo) base *= 0.18 * (0.55 + 0.45 * sin(v_world.y * 40.0));
-    if (shadingMode > 6.5) base = floor(base * 5.0) / 5.0;   // posterize (the OpenGL text applies it to Velvet too)
+    if (shadingMode > 6.5 && shadingMode < 8.5) base = floor(base * 5.0) / 5.0;   // posterize (the OpenGL text applies it to Velvet too)
     bool toon = shadingMode > 1.5 && shadingMode < 2.5 && toonBands > 0.5;
 
     // A custom surface decides what goes into the lighting: it reads and writes these names.
@@ -865,6 +867,23 @@ fragment {
             anT = normalize(t0 * anRd.x + b0 * anRd.y);
             anB = cross(N, anT);
             anAt = max(galpha, galpha + (1.0 - galpha) * anK * anK);
+        }
+        // Hair (round 13, MeshRenderer::Shader::Hair, shadingMode 10): strands along the Brushed Highlights direction (the
+        // tangent turned by anisotropyRotation, as the anisotropy above) lit by Kajiya and Kay's model (J. Kajiya, T. Kay,
+        // "Rendering Fur with Three Dimensional Textures", SIGGRAPH 1989): diffuse by the sine between the strand and the
+        // light, highlights by the sine between the strand and the half vector; two highlights as in Scheuermann's
+        // practical hair shading (T. Scheuermann, "Hair Rendering and Shading", GDC 2004, after Marschner et al. 2003's
+        // measurements): a white one shifted toward the root, a wider one in the hair's colour shifted toward the tip.
+        bool hair = shadingMode > 9.5 && shadingMode < 10.5;
+        vec3 hT = anT;
+        float hE = clamp(2.0 / max(galpha * galpha, 0.0001) - 2.0, 4.0, 2000.0);   // the Blinn-Phong exponent of the roughness
+        if (hair && !anOn) {
+            vec3 h0 = v_tangent - N * dot(N, v_tangent);
+            if (length(h0) < 0.00001) h0 = abs(N.y) < 0.99 ? cross(vec3(0.0, 1.0, 0.0), N) : cross(vec3(1.0, 0.0, 0.0), N);
+            h0 = normalize(h0);
+            vec3 hb0 = cross(N, h0);
+            float hR = radians(mAnisoRotation);
+            hT = normalize(h0 * cos(hR) + hb0 * sin(hR));
         }
         vec3 coat = vec3(0.0);
         vec3 sheen = vec3(0.0);
@@ -1734,9 +1753,27 @@ fragment {
                     }
                     float fm = 1.0 - vh;
                     fl = f0 + (vec3(f90) - f0) * (fm * fm * fm * fm * fm);
-                    spec += lc.rgb * fl * (3.14159265 * ggxD * vis * nl * sAt * lsh * msBoost);
+                    if (hair) {
+                        // The two shifted highlights (Kajiya-Kay, normalised by (e + 2) / 2 pi), faded where the light is
+                        // behind the strands: the primary's colour is the surface's reflectance, the secondary's the hair's.
+                        vec3 hT1 = normalize(hT - N * 0.08);
+                        vec3 hT2 = normalize(hT + N * 0.12);
+                        float th1 = dot(hT1, H);
+                        float th2 = dot(hT2, H);
+                        float hE2 = max(hE * 0.25, 2.0);
+                        float hs1 = pow(sqrt(max(1.0 - th1 * th1, 0.0)), hE) * (hE + 2.0) / 6.2831853;
+                        float hs2 = pow(sqrt(max(1.0 - th2 * th2, 0.0)), hE2) * (hE2 + 2.0) / 6.2831853;
+                        float hFace = clamp(dot(N, sL) + 0.25, 0.0, 1.0);
+                        spec += lc.rgb * (fl * hs1 + base * fl.g * hs2 * 2.0) * (hFace * sAt * lsh);
+                    } else {
+                        spec += lc.rgb * fl * (3.14159265 * ggxD * vis * nl * sAt * lsh * msBoost);
+                    }
                 }
                 vec3 dif = vec3(ndl);
+                if (hair) {   // Kajiya-Kay's diffuse, the sine of the strand and the light, wrapped by N.L (0.25 .. 1)
+                    float htl = dot(hT, L);
+                    dif = vec3(sqrt(max(1.0 - htl * htl, 0.0)) * clamp(mix(0.25, 1.0, dot(N, L)), 0.0, 1.0));
+                }
                 if (sssK > 0.0) {
                     // Wrapped diffuse (light reaching past the terminator, in the subsurface colour), and transmission:
                     // a back-lit side glows, less through thicker parts (exp(-10 x metres)), most toward the light.
@@ -1766,7 +1803,7 @@ fragment {
             }
         }
         lit += amb * (vec3(1.0) - envE) * sao;   // the ambient, less what the surface reflects of its surroundings
-        if (shadingMode > 7.5) lit += fz0 * fz0 * lit * 0.6;   // velvet: a fuzzy sheen at grazing angles
+        if (shadingMode > 7.5 && shadingMode < 8.5) lit += fz0 * fz0 * lit * 0.6;   // velvet: a fuzzy sheen at grazing angles
         float ao = 1.0;
         if (useAoMap > 0.5) ao = 1.0 - aoStrength * (1.0 - luminance(sampleBias(aoMap, puv, u_mipBias.x).rgb));
         lit *= ao;
@@ -1964,5 +2001,13 @@ fragment {
         }
     }
     color = vec4(col, sssShare >= 0.0 ? sssShare : alpha);
+    if (u_refract.y > 0.5) {
+        // Round 13: weighted blended order-independent transparency (M. McGuire, L. Bavoil, JCGT 2013): the weight falls
+        // with the distance (their equation 7), so a nearer surface counts more where several overlap.
+        float oa = clamp(alpha, 0.0, 1.0);
+        float od = length(u_eye.xyz - v_world);
+        float ow = oa * clamp(10.0 / (0.00001 + pow(od / 5.0, 2.0) + pow(od / 200.0, 6.0)), 0.01, 3000.0);
+        color = u_refract.y < 1.5 ? vec4(col * ow, ow) : vec4(1.0 - oa);
+    }
     if (WATER > 1.5) color = vec4(N, 1.0);   // WATER 2: the normal the water is shaded with (the traced reflections' rays)
 }

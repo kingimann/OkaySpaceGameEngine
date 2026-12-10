@@ -34,7 +34,8 @@ OKAY_PARTICLE_LIGHTING=0 and OKAY_SOFT_PARTICLES=0 (round 10: the old renderers'
 hard line where they meet a surface), OKAY_SEETHROUGH_SHADOWS=0 and OKAY_RELIEF=0 (round 11: the old renderers' see-through
 objects cast no shadow, their glass a black one, and they know no height picture), OKAY_PARTICLE_SHADOWS=0 (round 12: their
 particles cast no shadow), OKAY_TERRAIN_LAYERS=0 (round 13: they draw a terrain's baked ground picture), OKAY_SUBSURFACE_BLUR=0 (round 13:
-they do not spread the light under a subsurface surface) unless the caller set them (their own pictures are checked by test_okay_renderer_gl), and with
+they do not spread the light under a subsurface surface), OKAY_SCREEN_GI=0 (no bounced light) and
+OKAY_BLENDED_TRANSPARENCY=0 (they sort see-through surfaces) unless the caller set them (their own pictures are checked by test_okay_renderer_gl), and with
 OKAY_RAYTRACING=0 unless --raytracing is given (ray tracing, on by default, changes the shadowed scenes on purpose: 6 of 9
 DIFFERENT on Linux OpenGL on 2026-12-07, all "close" with it off; its own pictures are checked by test_okay_renderer_gl).
 Standard library only.
@@ -92,6 +93,8 @@ def main():
     env.setdefault("OKAY_PARTICLE_SHADOWS", "0")    # round 12: their particles cast no shadow
     env.setdefault("OKAY_TERRAIN_LAYERS", "0")      # round 13: they draw a terrain's baked ground picture
     env.setdefault("OKAY_SUBSURFACE_BLUR", "0")     # ... and spread no light under subsurface surfaces
+    env.setdefault("OKAY_SCREEN_GI", "0")           # ... bounce no light on the screen
+    env.setdefault("OKAY_BLENDED_TRANSPARENCY", "0")  # ... and sort see-through surfaces back to front
     if not a.raytracing:
         env["OKAY_RAYTRACING"] = "0"
     print("anti-aliasing " + env["OKAY_ANTIALIAS"] + ", SSR " + env["OKAY_SSR"] + ", volumetric fog " + env["OKAY_VOLUMETRIC_FOG"] + ", AO " + env["OKAY_AO"] +
@@ -100,6 +103,7 @@ def main():
           ", particle lighting " + env["OKAY_PARTICLE_LIGHTING"] + ", soft particles " + env["OKAY_SOFT_PARTICLES"] +
           ", see-through shadows " + env["OKAY_SEETHROUGH_SHADOWS"] + ", relief " + env["OKAY_RELIEF"] + ", particle shadows " + env["OKAY_PARTICLE_SHADOWS"] +
           ", terrain layers " + env["OKAY_TERRAIN_LAYERS"] + ", subsurface blur " + env["OKAY_SUBSURFACE_BLUR"] +
+          ", screen GI " + env["OKAY_SCREEN_GI"] + ", blended transparency " + env["OKAY_BLENDED_TRANSPARENCY"] +
           " (the old renderer's baseline has none of them)", flush=True)
     try:
         r = subprocess.run(cmd, timeout=a.timeout, env=env)

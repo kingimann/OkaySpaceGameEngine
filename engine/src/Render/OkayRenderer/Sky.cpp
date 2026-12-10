@@ -518,6 +518,9 @@ bool CloudLayer::Draw(std::uint16_t view, const CloudFrame& f, const SkySettings
     h.cur = next;
     h.valid = true;
     m_lastSlot = slot;
+    // (the drift one Draw ago: the cloud motion's other end; the first Draw has no motion of its own)
+    m_prevOffset[0] = m_drawn ? m_last.offset[0] : f.offset[0];
+    m_prevOffset[1] = m_drawn ? m_last.offset[1] : f.offset[1];
     m_drawn = true;
     m_last = f;
     m_lastSize[0] = qw; m_lastSize[1] = qh;
@@ -588,6 +591,33 @@ bool CloudLayer::DrawInFrame(std::uint16_t view, const Mat4& deviceVp, const Sky
     st.depthWrite = false;
     st.cull = RenderState::Cull::None;
     st.blend = RenderState::Blend::Alpha;
+    p.Submit(view, st);
+    return true;
+}
+
+bool CloudLayer::DrawMotion(std::uint16_t view, const Mat4& jitDevice, const Mat4& vp, const Mat4& prevVp, const SkySettings& s,
+                            const AtmosphereLuts& luts) {
+    if (!m_ready || !m_drawn || !m_dome.Valid() || !m_domeIdx.Valid() || !m_prog[5].Valid()) return false;
+    const TextureHandle clouds = Clouds();
+    if (!clouds.Valid()) return false;
+    PassProgram& p = m_prog[5];
+    SetCommon(p, m_last, s, luts, m_lastSize[0], m_lastSize[1], false, 0.5f);
+    p.Uniform("u_clPrevVP", jitDevice.m);
+    p.Uniform("u_clMotionVP", vp.m);
+    p.Uniform("u_clMotionPrevVP", prevVp.m);
+    // A feature of the pattern now at world point P was at P + (this drift - the last) / km per world unit (the density
+    // is read at P + drift).
+    const float kmPerUnit = std::max(s.metresPerUnit, 1e-6f) * 0.001f;
+    p.Uniform4("u_clDrift", (m_last.offset[0] - m_prevOffset[0]) / kmPerUnit, (m_last.offset[1] - m_prevOffset[1]) / kmPerUnit);
+    SamplerDesc clampLin; clampLin.linear = true; clampLin.clamp = true;
+    p.Texture("marched", clouds, clampLin);
+    p.Texture("history", clouds, clampLin);
+    m_dev->SetVertexBuffer(m_dome);
+    m_dev->SetIndexBuffer(m_domeIdx);
+    RenderState st;
+    st.depth = RenderState::Depth::LessEqual;
+    st.depthWrite = false;
+    st.cull = RenderState::Cull::None;
     p.Submit(view, st);
     return true;
 }

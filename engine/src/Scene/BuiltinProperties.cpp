@@ -309,7 +309,7 @@ void RegisterMeshRenderer() {
      .AddBool("wireframe", &MeshRenderer::wireframe)
      .AddBool("doubleSided", &MeshRenderer::doubleSided)
      .Section("Shading")
-     .AddEnum("shader", &MeshRenderer::shader, {"Standard", "Unlit", "Toon", "Gradient", "Fresnel", "Iridescent", "Hologram", "Posterize", "Velvet", "Custom"})
+     .AddEnum("shader", &MeshRenderer::shader, {"Standard", "Unlit", "Toon", "Gradient", "Fresnel", "Iridescent", "Hologram", "Posterize", "Velvet", "Custom", "Hair"})
      .AddAssetPath("customShader", &MeshRenderer::customShader, "shader").Tooltip("The .okayshader file the Custom shader draws with")
      .AddString("shaderParams", &MeshRenderer::shaderParams).Tooltip("The Custom shader's property values (name=value;...)")
      .AddInt("toonBands", &MeshRenderer::toonBands).Range(1, 16).Tooltip("Cel bands for the Toon shader")

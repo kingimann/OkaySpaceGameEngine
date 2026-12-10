@@ -478,9 +478,15 @@ int main() {
                 SceneRenderer::ScreenSettings keep = sc->Screen();
                 sc->Screen().antiAliasing = AntiAliasing::Temporal;
                 sc->Screen().ssr.on = true;
+                sc->Screen().screenGi.on = false;   // (round 13's bounced light adds three passes; counted below)
                 for (int f = 0; f < 2; ++f) CHECK(r->RenderScene(b.s, b.vp, b.eye, b.W, b.H, clear) != nullptr);
                 std::printf("  taa %d, ssr %d, screen passes %u\n", (int)sc->LastStats().taa, (int)sc->LastStats().ssr, sc->LastStats().screenPasses);
                 CHECK(sc->LastStats().taa && sc->LastStats().ssr && sc->LastStats().screenPasses == 7);   // motion, surface, weight, two blurs, SSR, TAA
+                sc->Screen().screenGi.on = true;   // round 13: + the diffuse colour, the gather and the apply
+                for (int f = 0; f < 2; ++f) CHECK(r->RenderScene(b.s, b.vp, b.eye, b.W, b.H, clear) != nullptr);
+                std::printf("  with the bounced light: %d, screen passes %u\n", (int)sc->LastStats().screenGi, sc->LastStats().screenPasses);
+                CHECK(sc->LastStats().screenGi && sc->LastStats().screenPasses == 10);
+                sc->Screen().screenGi.on = false;
                 CHECK(sc->LastStats().samples == 1);   // MSAA off with TAA
                 // Volumetric fog: with the scene's fog on and compute on the device it replaces the analytic fog.
                 b.s.renderSettings.fog = true;
@@ -671,6 +677,8 @@ int main() {
                 for (const auto& up : b.s.Objects()) if (up->name == "Box") boxMr = up->GetComponent<MeshRenderer>();
                 CHECK(boxMr != nullptr);
                 if (boxMr && sc) {
+                    const bool keepGi = sc->Screen().screenGi.on;
+                    sc->Screen().screenGi.on = false;   // (round 13: its motion pass draws a deformed mesh on its own path)
                     CHECK(r->RenderScene(b.s, b.vp, b.eye, b.W, b.H, clear) != nullptr);   // the box scene's own draw count
                     const std::uint32_t draws0 = dev->LastFrame().draws;
                     for (int f = 0; f < 6; ++f) {   // a wave: every vertex moves each frame
@@ -685,6 +693,7 @@ int main() {
                         CHECK(sc->LastStats().meshUploads == 0);
                     }
                     for (Vec3& v : boxMr->mesh.vertices) v.y -= 0.06f;   // as it was
+                    sc->Screen().screenGi.on = keepGi;
                     CHECK(r->RenderScene(b.s, b.vp, b.eye, b.W, b.H, clear) != nullptr);
                     // A new mesh object at the same address each frame (what a freed mesh's address reused by a new scene
                     // looks like): new arrays every time, so it is not animation; the in-place change above is.

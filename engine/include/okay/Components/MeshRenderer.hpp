@@ -46,7 +46,9 @@ public:
     /// Custom = the surface comes from an .okayshader file (`customShader`), our own shader language
     /// (okay/Render/OkayShader.hpp): every renderer lights it like Standard. A file that does not compile
     /// draws magenta and logs the error.
-    enum class Shader { Standard, Unlit, Toon, Gradient, Fresnel, Iridescent, Hologram, Posterize, Velvet, Custom };
+    /// Hair (round 13; after Custom, so saved values keep their meaning): strands along the Brushed Highlights direction
+    /// (anisotropyRotation from the texture's u), lit by the Kajiya-Kay model with two shifted highlights.
+    enum class Shader { Standard, Unlit, Toon, Gradient, Fresnel, Iridescent, Hologram, Posterize, Velvet, Custom, Hair };
     Shader shader = Shader::Standard;
     /// Custom shader: the .okayshader file, and the material's values for its properties and textures
     /// as text ("speed=0.5;hot=1,0.5,0.1;tex:detail=rock.png", see oshader::ResolveProperties).

@@ -135,6 +135,8 @@ public:
     /// view-projection in the device's clip space.
     bool DrawCloudsInFrame(std::uint16_t view, const Mat4& deviceVp, bool linearOut);
     bool CloudsInFrame() const { return m_cloudsInFrame; }
+    /// Round 13: the clouds' own motion into the motion picture's view (CloudLayer::DrawMotion), when this frame drew clouds.
+    bool DrawCloudsMotion(std::uint16_t view, const Mat4& jitDevice, const Mat4& vp, const Mat4& prevVp);
     /// Whether the environment bake puts the volumetric clouds in (its key: a change bakes it again).
     bool CloudsInEnvironment() const;
     /// The parts (tests, the fog, lit's cloud shadow); null before Init.

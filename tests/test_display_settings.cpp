@@ -242,7 +242,7 @@ int main() {
         CHECK((int)RS::AutoExposure == 17 && (int)RS::DynamicResolution == 25);
         // The shadow switches, appended after the render scale: soft shadows by distance from Medium, contact shadows from
         // High (with the detailed corner shading they ride on, also from High), the shadow cache at every level.
-        CHECK((int)RS::SoftShadows == 26 && (int)RS::ContactShadows == 27 && (int)RS::ShadowCache == 28 && kRendererSwitches == 43);
+        CHECK((int)RS::SoftShadows == 26 && (int)RS::ContactShadows == 27 && (int)RS::ShadowCache == 28 && kRendererSwitches == 45);
         {
             const RS sh[] = {RS::SoftShadows, RS::ContactShadows, RS::ShadowCache};
             const char* keys[] = {"soft_shadows", "contact_shadows", "shadow_cache"};
@@ -260,7 +260,7 @@ int main() {
             CHECK(DisplaySettings::EnvOverride(RS::SoftShadows, "0") == 0 && DisplaySettings::EnvOverride(RS::ContactShadows, "on") == 1);
         }
         // The water's switches: appended after the shadow switches, with their keys and variables.
-        CHECK((int)RS::OceanWaves == 29 && (int)RS::Underwater == 34 && kRendererSwitches == 43);
+        CHECK((int)RS::OceanWaves == 29 && (int)RS::Underwater == 34 && kRendererSwitches == 45);
         // Round 9: the lens flare, appended after the water's switches, on at every level (the scene's setting decides).
         {
             const RendererSwitchInfo& info = DisplaySettings::SwitchInfo(RS::LensFlare);
@@ -315,6 +315,8 @@ int main() {
             };
             round13(RS::TerrainLayers, 41, "terrain_layers", "OKAY_TERRAIN_LAYERS", "Sharp painted ground", 0);
             round13(RS::SubsurfaceBlur, 42, "subsurface_blur", "OKAY_SUBSURFACE_BLUR", "Soft light in skin", 1);
+            round13(RS::ScreenGi, 43, "screen_gi", "OKAY_SCREEN_GI", "Bounced light on screen", 2);
+            round13(RS::BlendedTransparency, 44, "blended_transparency", "OKAY_BLENDED_TRANSPARENCY", "See-through in any order", 0);
         }
         {
             const RS water[] = {RS::OceanWaves, RS::WaterRefraction, RS::WaterReflections, RS::WaterFoam, RS::Caustics, RS::Underwater};

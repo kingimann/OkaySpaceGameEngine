@@ -111,6 +111,7 @@ bool DrawRendererSwitches() {
     changed |= DrawSwitch(RendererSwitch::ContactShadows, RendererSwitch::AmbientOcclusion, detailed);
     changed |= DrawSwitch(RendererSwitch::ShadowCache, RendererSwitch::ShadowQuality);
     changed |= DrawSwitch(RendererSwitch::SeeThroughShadows);
+    changed |= DrawSwitch(RendererSwitch::ScreenGi);
     changed |= DrawSwitch(RendererSwitch::ManyLights);
     changed |= DrawSwitch(RendererSwitch::VolumetricFog);
     ImGui::TextDisabled("Speed and memory");
@@ -138,6 +139,7 @@ bool DrawRendererSwitches() {
     changed |= DrawSwitch(RendererSwitch::Relief);
     changed |= DrawSwitch(RendererSwitch::TerrainLayers);
     changed |= DrawSwitch(RendererSwitch::SubsurfaceBlur);
+    changed |= DrawSwitch(RendererSwitch::BlendedTransparency);
     ImGui::TextDisabled("Particles");
     changed |= DrawSwitch(RendererSwitch::ParticleLighting);
     changed |= DrawSwitch(RendererSwitch::SoftParticles);

@@ -207,6 +207,10 @@ public:
         bool sharpened = false;                ///< the adaptive sharpening ran after the upscale
         bool ssr = false;                      ///< screen-space reflections drawn this frame
         bool subsurfaceBlur = false;           ///< round 13: the light under subsurface materials spread (sss.okayshader)
+        bool screenGi = false;                 ///< round 13: the light bounced on the screen (ssgi.okayshader)
+        std::uint32_t oitItems = 0;            ///< round 13: see-through items mixed in any order (oit.okayshader)
+        std::uint32_t hairDraws = 0;           ///< round 13: colour-pass draws with the Hair shader
+        bool cloudMotion = false;              ///< round 13: the clouds' own motion drawn into the motion picture
         std::uint32_t screenPasses = 0;        ///< the motion / surface passes, SSR, TAA and the volumetric fog's passes
         bool volumetricFog = false;            ///< the froxel fog replaced lit's analytic fog this frame
         bool volumetricFogKept = false;        ///< ... with last frame's cells (nothing they are made from changed)
@@ -424,6 +428,14 @@ public:
         /// Round 13: the diffuse light of Subsurface materials is spread across their surface in screen space by their
         /// Light Spread (sss.okayshader; OKAY_SUBSURFACE_BLUR=0: lit's wrapped light only, as before).
         bool subsurfaceBlur = true;
+        /// Round 13: light bounced off nearby surfaces found on the screen (ssgi.okayshader; OKAY_SCREEN_GI=0: none).
+        ScreenGiSettings screenGi;
+        /// Round 13: see-through (alpha-blended) surfaces mixed by weighted blended order-independent transparency
+        /// (OKAY_BLENDED_TRANSPARENCY=0: sorted back to front by their centres, as before).
+        bool blendedTransparency = true;
+        /// Round 13: the clouds' own motion (their drift) written into the motion picture over the sky's, so TAA and motion
+        /// blur follow them. No player switch: part of TAA being right; off only for comparisons.
+        bool cloudMotion = true;
         /// From DisplaySettings' renderer switches (the quality level, the player's own choices, the environment
         /// variables); a renderer then follows the switches whenever DisplaySettings::Generation() moves.
         ScreenSettings();
@@ -642,7 +654,7 @@ private:
     std::uint64_t m_earlyDistKey = 0;  // OpaqueDistanceKey of what m_fogDepthRt holds (0: nothing known; any other draw into it)
     int m_fdw = 0, m_fdh = 0;
     // motion.okayshader MODE 0 / 1 / 2 (and round 13's MODE 3, the subsurface widths), plain and SKINNED
-    static constexpr int kMotionModes = 4;
+    static constexpr int kMotionModes = 5;   // 4: round 13's diffuse colour (the bounced light)
     PassProgram m_motionProg[kMotionModes], m_motionSkinProg[kMotionModes];
     PassProgram m_motionInstProg[kMotionModes];         // ... and INSTANCED (Caps::instancing)
     std::vector<std::uint8_t> m_motionDone;             // DrawMotion, per item: 0 not asked, 1 did not move, 2 moved
@@ -654,6 +666,16 @@ private:
     bool m_screenTried = false, m_screenOk = false;
     bool m_sssTried = false, m_sssOk = false;   // round 13: the subsurface blur's programs (motion MODE 3, sss.okayshader)
     bool m_sssFrame = false;                    // ... drawn this frame (lit writes the diffuse share into alpha: u_frame.w)
+    bool m_ssgiTried = false, m_ssgiOk = false; // round 13: the bounced light's programs (motion MODE 4, ssgi.okayshader)
+    // Round 13: weighted blended see-through surfaces (oit.okayshader): the sums and the share left, drawn against the
+    // colour pass's depth, and the composite.
+    bool m_oitTried = false, m_oitOk = false;
+    PassProgram m_oitProg;
+    RenderTargetHandle m_oitAccum, m_oitReveal, m_oitDepthOf;
+    int m_oitW = 0, m_oitH = 0;
+    std::vector<std::size_t> m_oitItems;
+    bool EnsureOitTargets(int w, int h);
+    void DestroyOitTargets();
     // Per view (one renderer draws the editor's Scene and Game views in turn): the last camera and object matrices that
     // view drew with, matched by the camera (a slot whose last view-projection is close) and the size.
     struct PrevModel { Mat4 model; std::uint64_t frame = 0; };

@@ -60,11 +60,12 @@ static_assert(ShadowPlan::kMaxLocalTilesAll == 64, "SceneRenderer::m_localKey ho
 // local lights'; after every depth view, whose depths they compare with); 70 the ray-traced results' smoothing (compute,
 // before the view's draws) and the opaque scene's distances drawn before the colour pass, 71 the screen shadows from them
 // (contact shadows; gtao.okayshader MODE 3) and 72 their temporal smoothing (MODE 4); 73..75 the clouds' three passes
-// (Sky.hpp); 76 the colour pass; 77 the post chain's half-size distances; 78..80 the screen effects' motion, surface and
-// reflection weight passes (they read nothing the colour pass writes, so they come before the first view that does; editor
-// speed round 3); 81..85 the opaque frame copied for the see-through items; 86 the water's distance picture (when 70 did
-// not draw it); 87 the caustics (Water.hpp; the FFT ocean's dispatches go in view 0, before both); 88 the see-through items
-// and the water; 89 on the rest of the screen effects and the post chain; 120 the probe captures' face copy
+// (Sky.hpp); 76 the colour pass; 77..79 the alpha-blended items' weighted sums and their composite (round 13); 80 the post
+// chain's half-size distances; 81..83 the screen effects' motion, surface and reflection weight passes (they read nothing
+// the colour pass writes, so they come before the first view that does; editor speed round 3); 84..88 the opaque frame
+// copied for the see-through items; 89 the water's distance picture (when 70 did not draw it); 90 the caustics (Water.hpp;
+// the FFT ocean's dispatches go in view 0, before both); 91 the see-through items and the water; 92 on the rest of the
+// screen effects and the post chain; 120 the probe captures' face copy
 // (ReflectionProbes.cpp); the occluder, present and read-back views at the end.
 constexpr std::uint16_t kLocalViewEnd = kLocalViewBase + ShadowPlan::kMaxLocalTilesAll;    // 68: after up to 64 local tiles
 constexpr std::uint16_t kSunTintView = kLocalViewEnd, kLocalTintView = kLocalViewEnd + 1;  // 68, 69: shadow_tint.okayshader
@@ -77,13 +78,16 @@ constexpr std::uint16_t kColorView = kSkyViewBase + 3;     // 76
 // take the views just after the colour pass, before the frame copy for the see-through items: on a device that draws a
 // view while the next ones are being sent (Mesa's llvmpipe), the copy waits for the colour pass to finish, and these
 // passes' own work then no longer waits behind it (editor speed round 3: the island with the sea about 21 ms faster).
-constexpr std::uint16_t kDepthView = kColorView + 1;     // linear depth for the post chain (half size)
-constexpr std::uint16_t kMotionView = kColorView + 2;    // 3 views: DrawMotion's modes 0, 1 and 2
-constexpr std::uint16_t kRefractView = kColorView + 5;   // 5 views: the opaque frame copied for the see-through items
-constexpr std::uint16_t kWaterDistView = kColorView + 10;     // the opaque scene's distances for the water (Water.hpp)
-constexpr std::uint16_t kWaterCausticView = kColorView + 11;  // the caustics picture
-constexpr std::uint16_t kTransView = kColorView + 12;    // the see-through items (MeshRenderer::transmission) and the water
-constexpr std::uint16_t kPostView = kColorView + 13;     // the post chain's first pass
+// Round 13: the see-through (alpha-blended) items' weighted sums against the colour pass's depth, then their composite over
+// the colour target (and the particles after it), right after the colour pass (oit.okayshader).
+constexpr std::uint16_t kOitAccumView = kColorView + 1, kOitRevealView = kColorView + 2, kOitCompositeView = kColorView + 3;
+constexpr std::uint16_t kDepthView = kColorView + 4;     // linear depth for the post chain (half size)
+constexpr std::uint16_t kMotionView = kColorView + 5;    // 3 views: DrawMotion's modes 0, 1 and 2
+constexpr std::uint16_t kRefractView = kColorView + 8;   // 5 views: the opaque frame copied for the see-through items
+constexpr std::uint16_t kWaterDistView = kColorView + 13;     // the opaque scene's distances for the water (Water.hpp)
+constexpr std::uint16_t kWaterCausticView = kColorView + 14;  // the caustics picture
+constexpr std::uint16_t kTransView = kColorView + 15;    // the see-through items (MeshRenderer::transmission) and the water
+constexpr std::uint16_t kPostView = kColorView + 16;     // the post chain's first pass
 // Ray-traced global illumination: the probes' rays and their update take the last two local-tile views (a traced frame
 // then draws at most 62 local tiles).
 constexpr std::uint16_t kGIRayView = kLocalViewEnd - 2, kGIUpdateView = kLocalViewEnd - 1;
@@ -350,7 +354,7 @@ std::vector<PrecompileItem> ScenePrecompileItems(const std::vector<std::string>&
     list.push_back({"ddgi", "", none, "ddgi", ""});                                 // compute
     list.push_back({"rtskin", "", {{"MODE", 0.0f}}, "rtskin (MODE 0)", ""});        // compute: skinning for the rays
     list.push_back({"rtskin", "", {{"MODE", 1.0f}}, "rtskin (MODE 1)", ""});        // compute: their boxes
-    for (const char* n : {"sky", "particles", "clear", "ui", "shadow_cutout", "taa", "sharpen", "ssr", "ssrblur", "volfog_atlas", "volfog_apply", "envlight"})
+    for (const char* n : {"sky", "particles", "clear", "ui", "shadow_cutout", "taa", "sharpen", "ssr", "ssrblur", "volfog_atlas", "volfog_apply", "envlight", "oit"})
         list.push_back({n, "", none, n, ""});
     list.push_back({"sky", "", {{"CUBE", 1.0f}}, "sky (CUBE)", ""});
     list.push_back({"ssr", "", {{"MASK", 1.0f}}, "ssr (MASK)", ""});   // the hit mask the ray-traced reflections read
@@ -361,7 +365,7 @@ std::vector<PrecompileItem> ScenePrecompileItems(const std::vector<std::string>&
     // Round 12: cut-out materials (shadow_cutout's SKINNED, the passes' CUTOUT variants) and the particles' shadow (TINT).
     list.push_back({"shadow_cutout", "", skinned, "shadow_cutout (SKINNED)", ""});
     list.push_back({"lineardepth", "", {{"CUTOUT", 1.0f}}, "lineardepth (CUTOUT)", ""});
-    for (float mode : {0.0f, 1.0f, 2.0f, 3.0f})
+    for (float mode : {0.0f, 1.0f, 2.0f, 3.0f, 4.0f})
         list.push_back({"motion", "", {{"MODE", mode}, {"CUTOUT", 1.0f}}, "motion (MODE " + std::to_string((int)mode) + ", CUTOUT)", ""});
     for (float mode : {0.0f, 1.0f, 3.0f})
         list.push_back({"raytrace", "", {{"MODE", mode}, {"CUTOUT", 1.0f}}, "raytrace (MODE " + std::to_string((int)mode) + ", CUTOUT)", ""});
@@ -369,7 +373,7 @@ std::vector<PrecompileItem> ScenePrecompileItems(const std::vector<std::string>&
     list.push_back({"particles", "", {{"MOTION", 1.0f}}, "particles (MOTION)", ""});
     list.push_back({"lineardepth", "", instanced, "lineardepth (INSTANCED)", ""});   // the distance passes' copies
     list.push_back({"motion", "", {{"MODE", 0.0f}, {"DEFORMED", 1.0f}}, "motion (MODE 0, DEFORMED)", ""});
-    for (float mode : {0.0f, 1.0f, 2.0f, 3.0f})
+    for (float mode : {0.0f, 1.0f, 2.0f, 3.0f, 4.0f})
         list.push_back({"motion", "", {{"MODE", mode}, {"INSTANCED", 1.0f}}, "motion (MODE " + std::to_string((int)mode) + ", INSTANCED)", ""});
     auto modes = [&](const char* name, const char* define, int count, bool alsoSkinned) {
         for (int m = 0; m < count; ++m) {
@@ -379,11 +383,12 @@ std::vector<PrecompileItem> ScenePrecompileItems(const std::vector<std::string>&
         }
     };
     modes("gtao", "MODE", 5, false);   // 0-2 the AO, 3 the screen shadows, 4 their temporal smoothing
-    modes("motion", "MODE", 4, true);   // 3: round 13's subsurface widths
+    modes("motion", "MODE", 5, true);   // 3, 4: round 13's subsurface widths and diffuse colour
     modes("sss", "MODE", 2, false);     // round 13: the subsurface blur's two passes
+    modes("ssgi", "MODE", 2, false);    // round 13: the bounced light's gather and apply
     modes("volfog", "MODE", 2, false);   // compute
     modes("atmosphere", "MODE", 3, false);
-    modes("clouds", "MODE", 5, false);
+    modes("clouds", "MODE", 6, false);   // 5: round 13's cloud motion
     modes("cull", "RESET", 2, false);    // compute
     // The camera effects (PostPasses): bloom, bokeh, automatic exposure (compute), its apply pass, motion blur, the finish,
     // the lens flare.
@@ -507,6 +512,8 @@ void ScreenFromSettings(SceneRenderer::ScreenSettings& s) {
     s.particleShadows = DisplaySettings::EffectiveRendererSwitch(RS::ParticleShadows) != 0;
     s.terrainLayers = DisplaySettings::EffectiveRendererSwitch(RS::TerrainLayers) != 0;
     s.subsurfaceBlur = DisplaySettings::EffectiveRendererSwitch(RS::SubsurfaceBlur) != 0;
+    s.screenGi.on = DisplaySettings::EffectiveRendererSwitch(RS::ScreenGi) != 0;
+    s.blendedTransparency = DisplaySettings::EffectiveRendererSwitch(RS::BlendedTransparency) != 0;
     // The water pieces (Water.hpp).
     WaterSettings& wat = s.water;
     wat.fftWaves = DisplaySettings::EffectiveRendererSwitch(RS::OceanWaves) != 0;
@@ -575,6 +582,8 @@ SceneRenderer::~SceneRenderer() {
     m_dev.Destroy(m_cullCasters); m_dev.Destroy(m_cullGroups); m_dev.Destroy(m_cullCopies); m_dev.Destroy(m_cullDraws);
     m_dev.Destroy(m_local);
     m_dev.Destroy(m_refractTarget);
+    DestroyOitTargets();
+    m_oitProg.Destroy();
     m_dev.Destroy(m_colorTarget);
     m_dev.Destroy(m_shadow);
     m_dev.Destroy(m_noShadow);
@@ -810,7 +819,7 @@ bool FileStamp(const std::string& path, std::uint64_t& stamp) {
 // shadow, so an edit shows on the next frame.
 void SceneRenderer::WatchEngineFiles() {
     m_watch.clear();
-    for (const char* n : {"sky", "post", "particles", "lineardepth", "contactshadow", "shadow_tint", "shadow_cutout", "motion", "taa", "sharpen", "ssr", "ssrblur", "volfog", "volfog_atlas", "volfog_apply", "gtao", "envlight", "cluster"}) {
+    for (const char* n : {"sky", "post", "particles", "lineardepth", "contactshadow", "shadow_tint", "shadow_cutout", "motion", "taa", "sharpen", "ssr", "ssrblur", "volfog", "volfog_atlas", "volfog_apply", "gtao", "envlight", "cluster", "sss", "ssgi", "oit"}) {
         std::string src, path;
         if (!EngineShaderSource(n, src, &path) || path.empty()) continue;
         WatchedFile w;
@@ -919,10 +928,38 @@ bool SceneRenderer::EnsureRefractTarget(int w, int h, TextureFormat f) {
     return m_refractTarget.Valid();
 }
 
+// Round 13: the see-through items' weighted sums (RGBA16F) and what they let through, drawn against the colour target's
+// depth (RenderTargetDesc::depthOf), at its size and samples. Made again with the colour target.
+bool SceneRenderer::EnsureOitTargets(int w, int h) {
+    if (m_oitAccum.Valid() && m_oitReveal.Valid() && m_oitDepthOf.id == m_colorTarget.id && m_oitW == w && m_oitH == h) return true;
+    DestroyOitTargets();
+    RenderTargetDesc d;
+    d.width = w; d.height = h;
+    d.color = true; d.colorFormat = TextureFormat::RGBA16F;
+    d.depthOf = m_colorTarget;
+    d.samples = (std::uint8_t)m_tSamples;
+    m_oitAccum = m_dev.CreateRenderTarget(d);
+    m_oitReveal = m_oitAccum.Valid() ? m_dev.CreateRenderTarget(d) : RenderTargetHandle{};
+    if (!m_oitAccum.Valid() || !m_oitReveal.Valid()) {
+        Log::Warning("[OkayRenderer] see-through in any order: ", m_dev.LastError(), " (drawn back to front)");
+        DestroyOitTargets();
+        return false;
+    }
+    m_oitDepthOf = m_colorTarget; m_oitW = w; m_oitH = h;
+    return true;
+}
+
+void SceneRenderer::DestroyOitTargets() {
+    m_dev.Destroy(m_oitAccum); m_dev.Destroy(m_oitReveal);
+    m_oitAccum = m_oitReveal = m_oitDepthOf = RenderTargetHandle{};
+    m_oitW = m_oitH = 0;
+}
+
 // The colour pass's target (RGBA16F for the HDR chain, multisampled when asked) and, while the post chain runs, the RGBA8
 // picture it writes (the one read back).
 bool SceneRenderer::EnsureTargets(int w, int h, bool hdr, int samples, bool needOut) {
     if (!(m_colorTarget.Valid() && m_tw == w && m_th == h && m_tHdr == hdr && m_tSamples == samples)) {
+        DestroyOitTargets();   // (they borrow its depth)
         m_dev.Destroy(m_colorTarget);
         RenderTargetDesc d;
         d.width = w; d.height = h;
@@ -1481,7 +1518,7 @@ void SceneRenderer::PrepareCutouts(const Scene& scene) {
         else if (m_skinShadowProg.Valid() && !m_cutShadowSkinProg.Build(m_dev, "shadow_cutout", std::string(), {{"SKINNED", 1.0f}}))
             Log::Warning("[OkayRenderer] skinned cut-out shadows: ", m_cutShadowSkinProg.Error());
     }
-    for (PassProgram* p : {&m_depthProg, &m_motionProg[0], &m_motionProg[1], &m_motionProg[2], &m_motionProg[3], &m_rtShadowProg, &m_rtReflectProg,
+    for (PassProgram* p : {&m_depthProg, &m_motionProg[0], &m_motionProg[1], &m_motionProg[2], &m_motionProg[3], &m_motionProg[4], &m_rtShadowProg, &m_rtReflectProg,
                            &m_rtLocalProg})
         CutVariantOf(*p);
 }
@@ -1621,7 +1658,8 @@ void SceneRenderer::DrawSkyMotion(std::uint16_t view, const Mat4& jitDevice, con
 // object's motion only).
 void SceneRenderer::DrawMotion(std::uint16_t view, int mode, const Mat4& jitteredVp, const Mat4& vp, const Vec3& eye, int w, int h) {
     ViewDesc v;
-    v.target = mode == 0 ? m_screenFx.Motion() : mode == 1 ? m_screenFx.Surface() : mode == 2 ? m_screenFx.Weight() : m_screenFx.SubsurfaceWidths();
+    v.target = mode == 0 ? m_screenFx.Motion() : mode == 1 ? m_screenFx.Surface() : mode == 2 ? m_screenFx.Weight() :
+               mode == 3 ? m_screenFx.SubsurfaceWidths() : m_screenFx.Albedo();
     v.width = w; v.height = h;
     v.clearColor = true;   // alpha 0: no surface
     v.clearDepth = true;
@@ -1707,6 +1745,13 @@ void SceneRenderer::DrawMotion(std::uint16_t view, int mode, const Mat4& jittere
         }
         prog.Uniform("u_mBase", base);
         if (mode == 3) { float sw[4]; subsurfaceOf(it.mr, sw); prog.Uniform("u_mSss", sw); }
+        if (mode == 4) {   // the diffuse colour: the material colour and its colour picture, as lit reads them
+            const MeshRenderer* mr = it.mr;
+            prog.Uniform4("u_mAlbedo", mr->color.r, mr->color.g, mr->color.b, m_tHdr ? 1.0f : 0.0f);
+            const TextureHandle pic = TextureFor(mr->texture);
+            prog.Uniform4("u_cutUv", mr->tiling.x, mr->tiling.y, mr->texOffset.x, mr->texOffset.y);
+            prog.Texture("cutMap", pic.Valid() ? pic : m_white, SamplerFor(pic, mr->texFilter == MeshRenderer::TexFilter::Pixel));
+        }
     };
     // Copies of one static mesh share an instanced draw when the values `set` gives besides the matrix are equal: the
     // motion pass's copies must not have moved (one u_mPrevFromCur, the identity), the surface pass reads the roughness,
@@ -1717,6 +1762,12 @@ void SceneRenderer::DrawMotion(std::uint16_t view, int mode, const Mat4& jittere
         materialOf(it.mr, mat, base);
         if (mode == 1) { k[0] = mat[3]; return true; }
         if (mode == 3) { float sw[4]; subsurfaceOf(it.mr, sw); for (int i = 0; i < 4; ++i) k[(std::size_t)i] = sw[i]; return true; }
+        if (mode == 4) {
+            const MeshRenderer* mr = it.mr;
+            k = {mr->color.r, mr->color.g, mr->color.b, mat[2], mr->tiling.x, mr->tiling.y, mr->texOffset.x + 7.0f * mr->texOffset.y,
+                 (float)TextureFor(mr->texture).id};
+            return true;
+        }
         for (int i = 0; i < 4; ++i) { k[(std::size_t)i] = mat[i]; k[(std::size_t)i + 4] = base[i]; }
         return true;
     };
@@ -1727,6 +1778,9 @@ void SceneRenderer::DrawMotion(std::uint16_t view, int mode, const Mat4& jittere
         m_stats.particleMotionBatches = (std::uint32_t)m_particles.DrawMotion(view, *m_frameScene, jit, vp, prevVp, eye, m_frameIgnore,
                                                                               &SceneRenderer::TextureForCb, this);
     if (mode == 0 && vs.lastFrame && m_screenSettings.skyMotion) DrawSkyMotion(view, jit, vp, prevVp, eye, vs.eye);
+    // Round 13: the clouds' own drift (and their parallax) over the sky's motion where they cover it.
+    if (mode == 0 && vs.lastFrame && m_screenSettings.cloudMotion && m_stats.clouds)
+        m_stats.cloudMotion = m_sky.DrawCloudsMotion(view, jit, vp, prevVp);
 }
 
 void SceneRenderer::DrawLinearDepth(std::uint16_t view, RenderTargetHandle target, const Mat4& vp, const Vec3& eye, int w, int h,
@@ -2809,6 +2863,20 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
             CutVariantOf(m_motionProg[3]);
             return true;
         });
+    // Round 13: the see-through items mixed in any order (oit.okayshader); its composite built now.
+    const bool oitReady = !m_bakingProbe && m_screenSettings.blendedTransparency &&
+        ensure(m_oitTried, m_oitOk, "see-through in any order",
+               [&](std::string& why) { const bool k = m_oitProg.Build(m_dev, "oit"); if (!k) why = m_oitProg.Error(); return k; });
+    // Round 13: light bounced on the screen (ssgi.okayshader); its programs built now (building runs a device frame).
+    const bool ssgiReady = !m_bakingProbe && m_screenSettings.screenGi.on && screenReady() &&
+        ensure(m_ssgiTried, m_ssgiOk, "bounced light on screen", [&](std::string& why) {
+            if (!m_screenFx.InitScreenGi()) { why = m_screenFx.Error(); return false; }
+            if (!m_motionProg[4].Build(m_dev, "motion", std::string(), {{"MODE", 4.0f}})) { why = m_motionProg[4].Error(); return false; }
+            if (m_skinProg.Valid()) m_motionSkinProg[4].Build(m_dev, "motion", std::string(), {{"MODE", 4.0f}, {"SKINNED", 1.0f}});
+            if (caps.instancing) m_motionInstProg[4].Build(m_dev, "motion", std::string(), {{"MODE", 4.0f}, {"INSTANCED", 1.0f}});
+            CutVariantOf(m_motionProg[4]);
+            return true;
+        });
     // The render scale (UpscaleSettings; docs "Render scale and dynamic resolution"): with TAA the frame is drawn smaller
     // and TAA brings it to the output's size. Dynamic: the scale follows the frame time (the GPU's where it is measured,
     // else the device's CPU time for the last frame).
@@ -3686,7 +3754,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         set(20, mr->rimStrength);
         // The Standard shader's modes (Unlit is handled by okp_unlit; a Custom surface draws as Standard here).
         const int mode = (int)mr->shader;
-        set(21, (mode >= 2 && mode <= 8) ? (float)mode : 0.0f);
+        set(21, (mode >= 2 && mode <= 8) || mr->shader == MeshRenderer::Shader::Hair ? (float)mode : 0.0f);   // (round 13: Hair 10)
         set(22, (float)mr->toonBands);
         set(23, mr->gradientTop.r, mr->gradientTop.g, mr->gradientTop.b);
         set(24, mr->gradientBottom.r, mr->gradientBottom.g, mr->gradientBottom.b);
@@ -3741,6 +3809,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         for (int k = 0; k < kPropCount; ++k) Uniform(kProps[k], m.v[k]);
         if (m.v[33][0] > 0.0f) ++m_stats.reliefDraws;
         if (m.v[34][0] > 0.5f) ++m_stats.terrainLayerDraws;
+        if (m.v[21][0] > 9.5f) ++m_stats.hairDraws;
         // The item's reflection probes (lit.okayshader u_refl*): boxes, blend, intensity, capture point, box projection.
         float rInfo[4] = {0, 0, 0, 0}, rMin[8] = {0}, rMax[8] = {0}, rPos[8] = {0};
         for (int k = 0; k < 2; ++k) {
@@ -3808,6 +3877,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     };
     m_transItems.clear();
     m_waterItems.clear();
+    m_oitItems.clear();
     // A Water component's surface: drawn with lit WATER after the frame copy (Water.hpp), when that program was built.
     auto waterOf = [&](const visibility::Item& it) -> const Water* {
         if (!WaterSurfaces() || !m_waterProg.Valid() || !it.go || it.batched || !it.mr || it.mr->shader == MeshRenderer::Shader::Custom) return nullptr;
@@ -3842,6 +3912,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     // One item of the colour pass, drawn one by one into `colorView` (kColorView; see-through items kTransView). With
     // waterNormalPass a Water's surface draws with lit WATER 2 instead (its normals for the traced reflections; not counted).
     bool waterNormalPass = false;
+    int oitPass = 0;   // round 13: 1 the see-through items' weighted sums, 2 what they let through (oit.okayshader)
     auto drawItem = [&](const visibility::Item& it, std::uint16_t colorView) {
         GameObject* go = it.go;
         MeshRenderer* mr = it.mr;
@@ -3868,6 +3939,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         setFrameUniforms();
         Uniform("u_object", model.m);
         setMaterial(mat);
+        if (oitPass) { const float rf[4] = {0.0f, (float)oitPass, 0.0f, 0.0f}; Uniform("u_refract", rf); }
         if (water) SetWaterUniforms(it);
         // Every binding of one draw (bgfx forgets them after each submit): the material's pictures, the shadow atlases, the
         // masks, a custom surface's own, then the state and the submit. Called once, or once per material slot.
@@ -3909,6 +3981,11 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
             st.depth = RenderState::Depth::LessEqual;
             // (the water draws what is behind it itself: no blending, and its depth is written)
             if (!water && (alpha < 0.999f || (cust && cust->writesAlpha))) { st.alphaBlend = true; st.depthWrite = false; }
+            if (oitPass) {   // the sums: added up, multiplied; against the colour pass's depth, writing none
+                st.alphaBlend = false;
+                st.blend = oitPass == 1 ? RenderState::Blend::Sum : RenderState::Blend::Multiply;
+                st.depthWrite = false;
+            }
             st.cull = RenderState::Cull::None;   // as the GL renderer: both faces (it never culls)
             m_dev.SetState(st);
             m_dev.Submit(colorView, cust ? cust->prog : water ? waterProg : (gpuSkin ? m_skinProg : m_prog));
@@ -3932,8 +4009,9 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         } else {
             drawWith(tex);
         }
-        if (waterNormalPass) return;
+        if (waterNormalPass || oitPass == 2) return;
         ++m_stats.items;
+        if (oitPass) return;   // (no ground contact shadow for a see-through item drawn into the sums)
 
         // Ground contact shadow (only without working shadow maps): the same mesh flattened onto the ground plane along
         // the light, translucent black; a strict depth test with depth writes blends overlapping triangles once.
@@ -4010,7 +4088,45 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         const visibility::Item& it = items[i++];
         if (waterOf(it)) { m_waterItems.push_back(i - 1); continue; }        // after the copy of the frame (below)
         if (transmissive(it)) { m_transItems.push_back(i - 1); continue; }   // after the copy of the frame (below)
+        if (oitReady && it.mr && it.mr->Blended()) { m_oitItems.push_back(i - 1); continue; }   // round 13: after the meshes
         drawItem(it, kColorView);
+    }
+    // ---- round 13: the alpha-blended items mixed in any order (weighted blended OIT, oit.okayshader): their sums against
+    // the colour pass's depth (views 77, 78), then the composite over the colour target (view 79; the particles follow it
+    // there). Where the targets cannot be made they are drawn in the colour pass as before (back to front). ----
+    bool oitDrawn = false;
+    if (!m_oitItems.empty()) {
+        if (EnsureOitTargets(w, h)) {
+            ViewDesc ov = cv;
+            ov.target = m_oitAccum; ov.clearDepth = false;
+            for (float& c : ov.clear) c = 0.0f;
+            m_dev.SetView(kOitAccumView, ov);
+            ov.target = m_oitReveal;
+            for (float& c : ov.clear) c = 1.0f;
+            m_dev.SetView(kOitRevealView, ov);
+            for (int pass = 1; pass <= 2; ++pass) {
+                oitPass = pass;
+                for (std::size_t idx : m_oitItems) drawItem(items[idx], pass == 1 ? kOitAccumView : kOitRevealView);
+            }
+            oitPass = 0;
+            ViewDesc compose = cv;
+            compose.clearColor = false; compose.clearDepth = false;
+            m_dev.SetView(kOitCompositeView, compose);
+            SamplerDesc pts;
+            pts.clamp = true; pts.linear = false;
+            m_oitProg.Uniform4("u_uvFlip", caps.originBottomLeft ? 0.0f : 1.0f);
+            m_oitProg.Texture("accum", m_dev.RenderTargetColor(m_oitAccum), pts);
+            m_oitProg.Texture("reveal", m_dev.RenderTargetColor(m_oitReveal), pts);
+            m_quad.Bind();
+            RenderState os;
+            os.depth = RenderState::Depth::Off; os.depthWrite = false; os.cull = RenderState::Cull::None;
+            os.blend = RenderState::Blend::Alpha;
+            m_oitProg.Submit(kOitCompositeView, os);
+            oitDrawn = true;
+            m_stats.oitItems = (std::uint32_t)m_oitItems.size();
+        } else {
+            for (std::size_t idx : m_oitItems) drawItem(items[idx], kColorView);
+        }
     }
     // The volumetric clouds inside the frame: in front of meshes farther than the clouds' base, behind nearer ones.
     if (m_stats.clouds) m_stats.cloudsInFrame = m_sky.DrawCloudsInFrame(kColorView, toDevice * cvp, hdr);
@@ -4059,7 +4175,8 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
                     pl.distanceFar = ssao::kFar;
                 }
             }
-            m_stats.particles = (std::uint32_t)m_particles.Draw(kColorView, scene, cvp, eye, hdr, ignore, &SceneRenderer::TextureForCb, this, pl);
+            m_stats.particles = (std::uint32_t)m_particles.Draw(oitDrawn ? kOitCompositeView : kColorView, scene, cvp, eye, hdr, ignore,
+                                                                &SceneRenderer::TextureForCb, this, pl);
             m_stats.particleBatches = (std::uint32_t)m_particles.LastBatches();
             m_stats.particlesLit = (std::uint32_t)m_particles.LastLit();
             m_stats.particlesShadowed = (std::uint32_t)m_particles.LastShadowed();
@@ -4190,10 +4307,12 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     // Ambient occlusion by horizons (PostPasses, gtao.okayshader) needs the motion pass's distances and normals.
     const bool aoWanted = !m_bakingProbe && m_screenSettings.ao && (chain ? rhi::PostSettingsFor(rs, hdr).ao : SSAOEnabled());
     const bool aoHorizon = aoWanted && m_screenSettings.aoHorizon;
-    const bool needSurface = ssrOn || aoHorizon;
+    // Round 13: the bounced light needs the distances and normals too (not with the ray-traced GI, which bounces already).
+    const bool giOn = ssgiReady && !m_giFrame && m_screenFx.EnsureAlbedoTarget(w, h);
+    const bool needSurface = ssrOn || aoHorizon || giOn;
     // Motion blur reads the motion pass's picture (the same TAA uses).
     const bool mbWanted = chain && rs.post.motionBlur && m_screenSettings.camera.motionBlur;
-    const bool screenFx = (taaOn || ssrOn || aoHorizon || mbWanted) &&
+    const bool screenFx = (taaOn || ssrOn || aoHorizon || mbWanted || giOn) &&
         screenReady() && m_screenFx.EnsureTargets(w, h, needSurface);
     if (screenFx) {
         m_viewSlot = PickViewSlot(vp, outW, outH);
@@ -4215,6 +4334,15 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
             pt.focalHalf = 0.5f * std::sqrt(vp.m[1] * vp.m[1] + vp.m[5] * vp.m[5] + vp.m[9] * vp.m[9]);   // P[1][1] / 2
             pt.slot = m_viewSlot;
             pt.frameNumber = SequenceFrame();
+        }
+        if (giOn) {   // round 13: the bounced light, before SSR (what a mirror shows is bounced-lit too)
+            DrawMotion(postView++, 4, cvp, vp, eye, w, h);
+            const float turn = Halton((std::uint32_t)(SequenceFrame() % 16u) + 1u, 3);
+            const RenderTargetHandle o = m_screenFx.ApplyScreenGi(postView, m_dev.RenderTargetColor(readFrom), w, h,
+                                                                  hdr ? TextureFormat::RGBA16F : TextureFormat::RGBA8, vp, eye,
+                                                                  m_screenSettings.screenGi, turn);
+            if (o.Valid()) { pt.frame = o; readFrom = o; m_stats.screenGi = true; m_stats.screenPasses += 3; }
+            else Log::Error("[OkayRenderer] bounced light on screen: ", m_screenFx.Error());
         }
         if (ssrOn) {
             DrawMotion(kMotionView + 2, 2, cvp, vp, eye, w, h);

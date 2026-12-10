@@ -3859,6 +3859,16 @@ endif()
 add_test(NAME automation COMMAND test_automation)
 set_tests_properties(automation PROPERTIES TIMEOUT 300)
 
+# Automation, the Scripting lane (docs/design/automation_capabilities.md, section S): api.describe / api.check, script.project /
+# impact / sandbox / test / make_test / modules / add_module, vs.generate / arrange / to_script, each on the editor host headless
+# against the real systems; the examples/ scripts are checked for false alarms.
+add_executable(test_automation_scripting test_automation_scripting.cpp)
+target_include_directories(test_automation_scripting PRIVATE ${PROJECT_SOURCE_DIR}/editor ${PROJECT_SOURCE_DIR}/shared)
+target_compile_definitions(test_automation_scripting PRIVATE OKAY_TEST_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+target_link_libraries(test_automation_scripting PRIVATE okay_editor_core okay::engine)
+add_test(NAME automation_scripting COMMAND test_automation_scripting)
+set_tests_properties(automation_scripting PROPERTIES TIMEOUT 300)
+
 # World Building (okay/Scene/WorldBuild.hpp): the engine functions scripts, the automation commands (world.*) and a rule-based map
 # generator share: kinds with measured sizes, the scene read back, the ground under a point, batch placing, the placement check and fix.
 add_executable(test_world_build test_world_build.cpp)

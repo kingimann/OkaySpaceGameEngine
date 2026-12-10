@@ -29,6 +29,7 @@
 #include "okay/Scene/PropertyRegistry.hpp"
 #include "okay/Scene/Scene.hpp"
 #include "okay/Scene/Transform.hpp"
+#include "okay/Scripting/OkayApi.hpp"   // api.functions: names and signatures in a language's spelling
 #include "okay/Scripting/ScriptApiRegistry.hpp"
 #include "okay/Scripting/ScriptBindings.hpp"
 #include "okay/Testing/Regression.hpp"
@@ -383,10 +384,13 @@ void AddAutomation(Registry& r) {
 // ---- api.* and script.* ------------------------------------------------------------------------------------------------
 
 void AddApi(Registry& r) {
-    r.Add(MakeCommand("api.functions", "List the engine functions every script language shares (the script API table), with parameters and documentation.",
-              {Arg("filter", ParamType::String, "Only functions whose name, type or text contains this.")},
-              "{count, functions: [{name, aliases, typed, params:[{name,type,optional}], returns, doc, pure, module}]}", 0, [](Call& c) {
+    r.Add(MakeCommand("api.functions", "List the engine functions every script language shares (the script API table), with parameters and documentation. With a language, each OkayEngine API function also has its name and whole signature as that language writes it (api.describe gives one in every language).",
+              {Arg("filter", ParamType::String, "Only functions whose name, type or text contains this."),
+               ArgChoice("language", {"okayscript", "lua", "javascript", "csharp"}, "Spell names and signatures as this language does.", nullptr)},
+              "{count, functions: [{name, aliases, typed, params:[{name,type,optional}], returns, doc, pure, module, spelled?, signature?}]}", 0, [](Call& c) {
                   const std::string f = c.Str("filter");
+                  const bool spell = c.Has("language");
+                  const ApiCase cs = ApiCaseFor(c.Str("language"));
                   Value list = Value::Arr();
                   for (const ScriptApiEntry& e : ScriptApis()) {
                       const std::string typed = e.typedType.empty() ? std::string() : e.typedType + "." + e.typedName;
@@ -405,6 +409,7 @@ void AddApi(Registry& r) {
                       j.Set("doc", Value::Str(e.doc));
                       j.Set("pure", Value::Boolean(e.pure));
                       if (!e.module.empty()) j.Set("module", Value::Str(e.module));
+                      if (spell && !e.area.empty()) j.Set("spelled", Value::Str(OkayApiName(e, cs))).Set("signature", Value::Str(OkayApiSignature(e, cs)));
                       list.Push(std::move(j));
                   }
                   const double n = (double)list.array.size();
@@ -1072,6 +1077,7 @@ void AddLog(Registry& r) {
 
 namespace detail {
 void AddScriptRunCommands(Registry& r);   // ScriptRun.cpp
+void AddScriptToolCommands(Registry& r);  // ScriptTools.cpp: api.describe / check, script.project / impact / sandbox / test / modules
 
 void RegisterSystemCommands(Registry& r);   // SystemCommands.cpp: job, light, nav, material, terrain, animgraph, timeline
 void RegisterWorldCommands(Registry& r);    // WorldCommands.cpp: world.*, scene.environment, view.* (okay/Scene/WorldBuild.hpp)
@@ -1083,6 +1089,7 @@ void RegisterEngineCommands(Registry& r) {
     RegisterWorldCommands(r);
     RegisterRegistryCommands(r);
     AddScriptRunCommands(r);
+    AddScriptToolCommands(r);
     AddApi(r);
     AddScene(r);
     AddComponents(r);

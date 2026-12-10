@@ -1008,6 +1008,7 @@ void AddViewport(Registry& r) {
                Arg("eye", ParamType::Vec3, "custom: where the view is from."), Arg("target", ParamType::Vec3, "custom: what it looks at."),
                Arg("frame", ParamType::String, "frame: the object to fit in the picture (with what is below it), or \"scene\" for everything."),
                ArgChoice("side", {"corner", "top", "front", "back", "left", "right", "low"}, "frame: from where (corner: from above at 45 degrees; top: straight down, like a map).", "corner"),
+               ArgDefault("isolate", ParamType::Boolean, "frame: only that object (and what is below it) on a plain grey background, nothing else of the scene.", Value::Boolean(false)),
                ArgChoice("renderer", {"auto", "editor", "software"}, "Who draws: auto (the running editor's own renderer, OkayRenderer, as the Scene view shows it, when there is one and the picture is at most 1280 x 720 per view; else the software renderer), editor (only the editor's renderer), software (the engine's test renderer: meshes and light only).", "auto"),
                Arg("sides", ParamType::Array, "frame: several views in one picture, such as [\"front\", \"right\", \"top\", \"corner\"] (1 to 6; laid out left to right, then top to bottom): a model from every side in one look."),
                Arg("yaw", ParamType::Number, "frame: instead of side, degrees around the up axis (0 looks from +Z)."),
@@ -1050,6 +1051,26 @@ void AddViewport(Registry& r) {
                   const int cells = sides.empty() ? 1 : (int)sides.size();
                   const int cols = cells <= 2 ? cells : cells <= 4 ? 2 : 3, rows = (cells + cols - 1) / cols;
                   const int cellW = std::max(1, opt.width / cols), cellH = std::max(1, opt.height / rows);
+                  // isolate: only the framed object (and what is below it) on a plain grey, as a product picture. Every other
+                  // Mesh Renderer is switched off while the picture is drawn and switched back on before the answer.
+                  struct Hidden {
+                      std::vector<MeshRenderer*> list;
+                      ~Hidden() { for (MeshRenderer* m : list) m->enabled = true; }
+                  } hidden;
+                  if (c.Bool("isolate", false)) {
+                      Error e;
+                      GameObject* keep = c.Has("frame") && c.Str("frame") != "scene" ? FindObject(c.scene(), c.Str("frame"), e) : nullptr;
+                      if (!keep) return Result::Fail(code::InvalidParams, "isolate needs frame to name one object.");
+                      for (const auto& up : c.scene().Objects()) {
+                          GameObject* g = up.get();
+                          if (!g || g->IsDestroyed()) continue;
+                          bool inside = false;
+                          for (Transform* t = g->transform; t && !inside; t = t->Parent()) inside = t->gameObject == keep;
+                          if (inside) continue;
+                          for (MeshRenderer* m : g->GetComponents<MeshRenderer>()) if (m && m->enabled) { m->enabled = false; hidden.list.push_back(m); }
+                      }
+                      opt.background = Color{0.62f, 0.62f, 0.64f, 1.0f};
+                  }
                   Image img(opt.width, opt.height);
                   for (int k = 0; k < cells; ++k) {
                       testing::SceneRenderOptions o = opt;

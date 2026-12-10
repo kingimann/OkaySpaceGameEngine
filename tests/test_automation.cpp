@@ -2800,6 +2800,14 @@ void TestHostCapture(Driver& d, const TempDir& tmp) {
     CHECK(fb.ok && fb.data.Get("renderer")->string.rfind("software", 0) == 0 && fb.data.Get("note")->string.find("the test said no") != std::string::npos);
     CHECK(shot(R"({"renderer":"editor"})").error.code == "unavailable");
     oked::automation::ViewCaptureHook() = nullptr;
+    // isolate: the cube alone on grey (the ground is left out, then switched back on).
+    Result whole = shot(R"({"renderer":"software","side":"front"})");
+    Result alone = shot(R"({"renderer":"software","side":"front","isolate":true})");
+    CHECK(whole.ok && alone.ok && alone.data.Get("drawnPixels")->number > 100 && alone.data.Get("drawnPixels")->number < whole.data.Get("drawnPixels")->number);
+    bool allOn = true;
+    for (const auto& up : d.ed.scene().Objects()) if (auto* mr = up->GetComponent<MeshRenderer>()) allOn &= mr->enabled;
+    CHECK(allOn);
+    CHECK(shot(R"({"isolate":true,"frame":"scene"})").error.code == "invalid_params");
 }
 
 // ---- Transactions: automation.batch (all or nothing, one undo step) and undo.checkpoint / undo.rollback -----------------

@@ -182,7 +182,10 @@ bool Fail(std::string* e, int line, const std::string& why) {
     return false;
 }
 
-// Planar UVs for faces that have none (projected on the face's dominant axis, one unit per metre).
+// Planar UVs for faces that have none (projected on the face's dominant axis, one unit per metre). Each of the six
+// directions has its own projection, mirrored by the side it faces, so the picture reads the right way round from
+// outside on every side: a face that looks down and one that looks up never share picture places along their edge
+// (that would lay one over the other in the picture, a fold; model.check's uv_stretch row counts it).
 void AutoUV(PolyMesh& m) {
     for (int i = 0; i < (int)m.faces.size(); ++i) {
         PolyFace& f = m.faces[i];
@@ -192,9 +195,9 @@ void AutoUV(PolyMesh& m) {
         f.uvs.clear();
         for (int v : f.verts) {
             const Vec3& p = m.verts[v];
-            if (ay >= ax && ay >= az) f.uvs.push_back({p.x, p.z});
-            else if (ax >= az) f.uvs.push_back({p.z, p.y});
-            else f.uvs.push_back({p.x, p.y});
+            if (ay >= ax && ay >= az) f.uvs.push_back({p.x, n.y >= 0 ? -p.z : p.z});
+            else if (ax >= az) f.uvs.push_back({n.x >= 0 ? -p.z : p.z, p.y});
+            else f.uvs.push_back({n.z >= 0 ? p.x : -p.x, p.y});
         }
     }
 }

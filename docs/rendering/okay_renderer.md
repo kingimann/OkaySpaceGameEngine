@@ -441,7 +441,8 @@ fought).
   rasterized with the jittered matrix so its pixels line up with the frame. Static, moving and camera-moving surfaces are
   exact; GPU-skinned meshes keep last frame's joint matrices per view (`ViewState::joints`, `u_mPrevJoints`), so an
   animated limb has its own motion: an arm swinging 5 degrees a frame under TAA is 9.6 away from its frame without
-  anti-aliasing (13.7 when the joints were left out in a trial run) and leaves no ghost. Meshes deformed on the CPU
+  anti-aliasing (13.7 when the joints were left out in a trial run) and leaves no ghost. (Since the jitter is undone in the
+  resolve the test judges it against a 16-sample reference instead: 9.2, against 15.9 without anti-aliasing.) Meshes deformed on the CPU
   (dual quaternion or big rigs, Characters) draw the motion pass with `DEFORMED`: each corner carries its world position
   of last frame (kept per view, `ViewState::corners`; a changed corner count starts again), so their motion is the
   vertices' own: the same arm skinned on the CPU is 7.1 away (24.1 without the kept positions in a trial run). Transparent objects and the sky
@@ -453,7 +454,17 @@ fought).
   write into the history): the history read where the pixel was last frame (the motion of the nearest surface in the
   3 x 3 neighbourhood), clamped into the neighbourhood's YCoCg box, dropped when it comes from outside the picture or on
   the first frame, blended with weight 0.9; the new frame sharpened first by an unsharp mask (`TaaSettings::sharpen`,
-  0.25). Two history targets, ping-pong; it starts again on a size change.
+  0.25). Two history targets, ping-pong; it starts again on a size change. **The new frame is read with its jitter
+  undone** (owner report of 2.904.0.976, "the models flicker"): at full scale each pixel reads the drawn frame bilinearly
+  at its own point (`uv + jitter`), and so do its 3 x 3 neighbourhood and the sharpening, so the part of the new frame
+  blended in each frame does not step back and forth by the jitter. Before, a still edge changed by 10.1 grey levels a
+  frame and, in a fast turn (about 15 pixels a frame, the editor at 12 FPS) where little history is kept, each frame's
+  error changed by 110 a frame against 71 without anti-aliasing: TAA made edges flicker more than none. Now 4.9 and 68
+  (`okay_renderer_gl`, 64 x 64, llvmpipe). On the owner's own scene (448 objects, the Scene view camera, 640 x 360) the
+  pixels changing by more than 8 levels between two frames of a still camera went from 0.25 % to 0.09 % (4-sample MSAA:
+  0 %). Measured and not kept: the Catmull-Rom filter for that read (sharper in motion, 8.8 against 9.2 from the
+  16-sample reference on the swinging arm, but a still edge 6.1 and the fast turn 77); no sharpening (0.06 % still, the
+  fast turn worse); keeping more history in fast motion (smears: 1.7 against 1.1 from the reference).
 - **Screen-space reflections** (`ssr.okayshader`, `SsrSettings`; **on by default**, `OKAY_SSR=0` turns it off): a second
   run of the motion program (`MODE 1`) writes each surface's world normal, a third (`MODE 2`) the weight `lit.okayshader`
   gives its sky reflection, by lit's own rule (kk = reflK + (1 - reflK)(1 - n.v)^5 with reflK = max(reflectivity,

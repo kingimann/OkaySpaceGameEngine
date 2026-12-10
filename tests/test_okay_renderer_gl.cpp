@@ -93,10 +93,10 @@ double MeanAbs(const std::vector<std::uint8_t>& a, const std::vector<std::uint8_
     return n ? sum / (3.0 * n) : 255.0;
 }
 
-// A 4 x 4 box average of `big` (W * 4 square, RGBA8): the 16-samples-a-pixel reference of a W x W frame.
-std::vector<std::uint8_t> Downsample4(const std::vector<std::uint8_t>& big, int W) {
-    std::vector<std::uint8_t> ref((std::size_t)W * W * 4, 255);
-    for (int y = 0; y < W; ++y)
+// A 4 x 4 box average of `big` (W * 4 by H * 4, RGBA8): the 16-samples-a-pixel reference of a W x H frame.
+std::vector<std::uint8_t> Downsample4Rect(const std::vector<std::uint8_t>& big, int W, int H) {
+    std::vector<std::uint8_t> ref((std::size_t)W * H * 4, 255);
+    for (int y = 0; y < H; ++y)
         for (int x = 0; x < W; ++x)
             for (int k = 0; k < 3; ++k) {
                 int sum = 0;
@@ -105,6 +105,7 @@ std::vector<std::uint8_t> Downsample4(const std::vector<std::uint8_t>& big, int 
             }
     return ref;
 }
+std::vector<std::uint8_t> Downsample4(const std::vector<std::uint8_t>& big, int W) { return Downsample4Rect(big, W, W); }
 
 // A moving object's trail: background pixels of `moving` (W x W) more than two pixels from where it is in `still` (lit
 // where red > 10) that are brighter than 24. `worst`: the brightest such pixel.
@@ -3460,6 +3461,21 @@ int main() {
         CHECK(edges > 20);
         CHECK(edgeT < edgeA * 0.6);
         CHECK(meanT < meanA);
+        {   // A still frame must also stand still: after it settled, a pixel changes little from one frame to the next. The
+            // drawn frame is read with its jitter undone, so an edge does not step back and forth by the sub-pixel offset
+            // every frame (the owner's report of 2.904.0.976: models' edges flickering in the editor with a still camera).
+            std::vector<std::uint8_t> prev = taa;
+            double change = 0; int n = 0;
+            for (int f = 0; f < 8; ++f) {
+                const std::vector<std::uint8_t> next = frame(W);
+                for (std::size_t i = 0; i < ref.size(); i += 4)
+                    if (ref[i] > 20 && ref[i] < 220) { change += std::abs((int)next[i] - (int)prev[i]); ++n; }
+                prev = next;
+            }
+            if (n) change /= n;
+            std::printf("  still box, settled: an edge pixel changes by %.2f a frame (mean over 8 frames)\n", change);
+            CHECK(n > 0 && change < 7.0);   // 4.9 here (OpenGL, llvmpipe); 10.1 before the jitter was undone
+        }
         {   // The camera moving round the still box (as the bench's camera paths): the frame stays as close to the reference
             // of its own last view as a still one (the history follows the camera through the motion vectors).
             Vec3 e2 = eye;
@@ -3489,6 +3505,40 @@ int main() {
                 rhitest::SaveUpright(std::string(shots) + "/okr_taa_orbit_noaa.png", rhitest::FlipRows(one.data(), W, W), W, W);
             }
             CHECK(n > 20 && eT < eN * 0.8);
+        }
+        {   // A fast turn (the editor at 12 FPS: about 15 pixels a frame here) keeps little history, so the new frame shows: it
+            // must not shake by its jitter. Each frame's error against its own 16-sample reference changes from one frame to
+            // the next about as much as without anti-aliasing (68 against 71 here), not more (110 before the jitter was undone).
+            auto camAt = [&](int f, Vec3& e3) {
+                const float a = 0.09f * (float)f;
+                e3 = Vec3{4.0f * std::sin(a), 0.0f, 4.0f * std::cos(a)};
+                return Mat4::Perspective(40.0f, 1.0f, 0.1f, 100.0f) * Mat4::LookAt(e3, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+            };
+            auto run = [&](AntiAliasing mode) {
+                sc->Screen().antiAliasing = mode;
+                std::vector<int> lastErr;
+                double change = 0; int n = 0;
+                for (int f = 0; f < 16; ++f) {
+                    Vec3 e3;
+                    const Mat4 vp3 = camAt(f, e3);
+                    const std::vector<std::uint8_t> px = rhitest::Bytes(r->RenderScene(s, vp3, e3, W, W, black), W, W);
+                    sc->Screen().antiAliasing = AntiAliasing::Off;
+                    const std::vector<std::uint8_t> rf = Downsample4(rhitest::Bytes(r->RenderScene(s, vp3, e3, W * 4, W * 4, black), W * 4, W * 4), W);
+                    sc->Screen().antiAliasing = mode;
+                    std::vector<int> err(rf.size() / 4);
+                    for (std::size_t i = 0; i < rf.size(); i += 4) err[i / 4] = (int)px[i] - (int)rf[i];
+                    if (f >= 4)
+                        for (std::size_t i = 0; i < err.size(); ++i)
+                            if (rf[i * 4] > 20 && rf[i * 4] < 220) { change += std::abs(err[i] - lastErr[i]); ++n; }
+                    lastErr = err;
+                }
+                return n ? change / n : 0.0;
+            };
+            const double flickNone = run(AntiAliasing::Off), flickTaa = run(AntiAliasing::Temporal);
+            std::printf("  fast turn (about 15 pixels a frame): an edge pixel's error changes by %.1f a frame with TAA, %.1f without\n",
+                        flickTaa, flickNone);
+            CHECK(flickTaa < flickNone * 1.15);
+            sc->Screen().antiAliasing = AntiAliasing::Temporal;
         }
         // A box moving right by 1.5 pixels a frame: after it moved on, the floor it left must be the background again.
         sc->Screen().antiAliasing = AntiAliasing::Temporal;
@@ -3815,7 +3865,17 @@ int main() {
             double armErr = 0; int armN = 0;
             for (std::size_t i = 0; i < ref.size(); i += 4) if (ref[i] > 200) { armErr += std::abs((int)taa[i] - (int)ref[i]); ++armN; }
             std::printf("  %s skinning, on the arm (%d pixels): mean difference from the frame without AA %.2f\n", gpu ? "GPU" : "CPU", armN, armN ? armErr / armN : 0.0);
-            CHECK(armN > 50 && armErr / std::max(armN, 1) < 12.0);   // GPU 9.6 with last frame's joints (13.7 without); CPU 7.1 with last frame's positions (24.1 without)
+            // Judged against a 16-sample reference (4 x 4 the size, averaged), not against that aliased frame: TAA's frame
+            // reads the drawn frame with its jitter undone (a still edge stands still), which is softer than the aliased
+            // frame but no further from the true picture. A wrong motion would blend in history from beside the arm.
+            const std::vector<std::uint8_t> big = rhitest::Bytes(r->RenderScene(s, vp, eye, SW2 * 4, SH2 * 4, blackBg), SW2 * 4, SH2 * 4);
+            const std::vector<std::uint8_t> ref16 = Downsample4Rect(big, SW2, SH2);
+            double eT = 0, eN = 0; int n16 = 0;
+            for (std::size_t i = 0; i < ref.size(); i += 4)
+                if (ref16[i] > 20) { eT += std::abs((int)taa[i] - (int)ref16[i]); eN += std::abs((int)ref[i] - (int)ref16[i]); ++n16; }
+            if (n16) { eT /= n16; eN /= n16; }
+            std::printf("  ... against the 16-sample reference (%d pixels): TAA %.2f, without AA %.2f\n", n16, eT, eN);
+            CHECK(armN > 50 && n16 > 50 && eT < eN * 0.7);   // 9.3 against 15.9 here (7.8 before the jitter was undone)
             int n = 0; *worst = 0;
             for (int y = 2; y < SH2 - 2; ++y)
                 for (int x = 2; x < SW2 - 2; ++x) {

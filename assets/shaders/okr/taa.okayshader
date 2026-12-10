@@ -44,7 +44,10 @@ fragment {
     // Where the drawn frame is read: this pixel (full scale), or the drawn pixel whose jittered sample is nearest it.
     bool up = u_taa.w > 0.5;
     vec2 ti = up ? u_taa3.xy : t;
-    vec2 base = uv;
+    // Full scale: the drawn frame is read where this pixel's own point fell in it (its jitter undone, bilinearly), so the
+    // new frame blended in stands still from frame to frame (a still edge does not step back and forth by the jitter, and
+    // where little history is kept, in fast motion, the picture does not shimmer by it).
+    vec2 base = up ? uv : uv + u_taa3.zw * t;
     vec2 dOut = vec2(0.0);
     if (up) {
         vec2 inSize = vec2(1.0) / ti;

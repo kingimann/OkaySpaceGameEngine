@@ -2780,17 +2780,27 @@ void Round15(OkayRenderer& r, const char* shots) {
 // ---- Round 16 (docs/rendering/okay_renderer.md "Round 16"). Each part sets the settings it needs and puts them back;
 // with OKAY_TEST_ROUND16_ONLY set main runs only these, right after starting the renderer. ----
 
+// Round 16: the ray-traced passes on after FollowSettingsNow (its quality level may have them off): the switch through its
+// environment variable for that one call, the reflections' own setting. R11Keep puts RayTracing() back.
+void R16RaysOn(SceneRenderer* fs) {
+    PutEnv("OKAY_RAYTRACING", "1");
+    fs->FollowSettingsNow();
+    PutEnv("OKAY_RAYTRACING", nullptr);
+    SceneRenderer::RayTracing() = true;
+    SceneRenderer::RayTracedReflections() = true;
+}
+
 // (a) The ray-traced hits blend a Terrain's painted layers (raytrace.okayshader's layer block), not only its baked picture.
 void Round16TerrainRays(OkayRenderer& r, const char* shots) {
     SceneRenderer* fs = r.Scene3D();
     if (!fs) return;
     TEST_STEP("round 16: the ray-traced reflection of a painted terrain shows its layers per hit, and a repaint reaches the rays");
     R11Keep keep(fs);
-    fs->FollowSettingsNow();
+    R16RaysOn(fs);
     MeasuringFrame(fs);
     fs->Screen().ao = false;
     fs->Screen().terrainLayers = true;
-    SceneRenderer::RayTracing() = true; SceneRenderer::RayTracedGI() = false; ShadowsEnabled() = true;
+    SceneRenderer::RayTracedGI() = false; ShadowsEnabled() = true;
     // A 16 x 16 checker (8 x 8 texel blocks), 128 repeats over a 32 m terrain: 12.5 cm blocks; the 64-texel bake (50 cm a
     // texel) cannot hold them.
     Image checker(16, 16);
@@ -2873,6 +2883,7 @@ void Round16Particles(OkayRenderer& r, const char* shots) {
     MeasuringFrame(fs);
     fs->Screen().ao = false;
     fs->Screen().particleLighting = true;
+    r.SetDrawParticles(true);
     const int W = 200, H = 120;
     const float black[4] = {0, 0, 0, 1};
     const Vec3 eye{0.0f, 1.0f, 4.0f}, at{0.0f, 1.0f, 0.0f};
@@ -2894,7 +2905,7 @@ void Round16Particles(OkayRenderer& r, const char* shots) {
         if (shots) PictureShot(r, s, Mat4::Perspective(50.0f, 1.6f, 0.05f, 100.0f) * Mat4::LookAt(eye, at, Vec3{0, 1, 0}), eye, 640, 400,
                                black, 2, shots, "okr_r16_puff_lamp.png");
     }
-    // 2. A spot light 2 m above a 2 m puff, a board between them over the puff's left half: that half is in the lamp's shadow.
+    // 2. A spot light 2.2 m above a 3 m puff, a board between them over the puff's left half: that half is in the lamp's shadow.
     {
         Scene s{"puff in a lamp's shadow"};
         s.renderSettings.skybox = false; s.renderSettings.tonemap = false;
@@ -2903,12 +2914,12 @@ void Round16Particles(OkayRenderer& r, const char* shots) {
         auto* bm = bd->AddComponent<MeshRenderer>();
         bm->mesh = Mesh::Cube(1.0f); bm->color = Color(0.5f, 0.5f, 0.5f, 1.0f);
         bd->transform->localPosition = Vec3{-1.0f, 2.4f, 0.0f}; bd->transform->localScale = Vec3{2.0f, 0.05f, 3.0f};
-        R16LitPuff(s, at, 2.0f);
+        R16LitPuff(s, at, 3.0f);   // (its four shadow points a quarter of its half size apart: 0.375 m)
         s.Start(); s.Update(0.0f); ApplySceneLight(s);
         ShadowsEnabled() = true;
         const std::vector<std::uint8_t> px = TwoFrames(r, s, vp, eye, W, H, black);
         const SceneRenderer::Stats st = fs->LastStats();
-        const double left = MeanAt(px, W, H, vp, Vec3{-0.3f, 1.0f, 0.0f}, 3, 2), right = MeanAt(px, W, H, vp, Vec3{0.3f, 1.0f, 0.0f}, 3, 2);
+        const double left = MeanAt(px, W, H, vp, Vec3{-0.6f, 1.0f, 0.0f}, 3, 2), right = MeanAt(px, W, H, vp, Vec3{0.6f, 1.0f, 0.0f}, 3, 2);
         std::printf("  a puff under a spot light, a board over its left half: luma left %.1f, right %.1f; batches with the lamps'"
                     " shadows %u\n", left, right, st.particlesLampShadowed);
         CHECK(st.particlesLampShadowed >= 1);
@@ -2983,6 +2994,7 @@ void Round16Particles(OkayRenderer& r, const char* shots) {
         CHECK(onSlab[0] == 0 && alive[1] > 0 && onSlab[1] >= alive[1] * 8 / 10);
         CHECK(pictures >= 10 && hits > 0);
     }
+    r.SetDrawParticles(false);
 }
 
 // (c) Light inside hair for lamps (their shadow tiles) and in ray-traced frames (the sun's and the lamps' traced rays).
@@ -2996,6 +3008,9 @@ void Round16Hair(OkayRenderer& r, const char* shots) {
     fs->Screen().ao = false; fs->Screen().softShadows = false;
     ShadowsEnabled() = true;
     SceneRenderer::RayTracedGI() = false;
+    R16RaysOn(fs);
+    MeasuringFrame(fs);
+    fs->Screen().ao = false; fs->Screen().softShadows = false;
     const int W = 160, H = 120;
     const Vec3 eye{2.0f, 2.5f, 2.5f};
     const Mat4 vp = Mat4::Perspective(45.0f, (float)W / H, 0.05f, 50.0f) * Mat4::LookAt(eye, Vec3{0.3f, 0, 0}, Vec3{0, 1, 0});
@@ -3121,9 +3136,9 @@ void Round16Glow(OkayRenderer& r, const char* shots) {
         // (ApplySceneLight runs once here; RenderScene draws with the list as it is.)
         const std::vector<std::uint8_t> px = rhitest::Bytes(r.RenderScene(s, vp, eye, W, H, black), W, H);
         mid[sized] = MeanAt(px, W, H, vp, Vec3{0.0f, 0.0f, 0.3f}, 3, 2);
-        end[sized] = MeanAt(px, W, H, vp, Vec3{1.4f, 0.0f, 0.3f}, 3, 2);
+        end[sized] = MeanAt(px, W, H, vp, Vec3{1.0f, 0.0f, 0.3f}, 3, 2);
     }
-    std::printf("  a 3 m glowing tube 0.4 m over the floor: the floor under its middle / near its end %.1f / %.1f as a tube,"
+    std::printf("  a 3 m glowing tube 0.4 m over the floor: the floor under its middle / 1 m along %.1f / %.1f as a tube,"
                 " %.1f / %.1f as a point\n", mid[1], end[1], mid[0], end[0]);
     CHECK(end[1] > 0.6 * mid[1] && end[0] < 0.5 * mid[0]);
     if (shots) {

@@ -241,6 +241,8 @@ fragment {
     vec3 hitAlbedo = vec3(0.0);
     vec3 hitShadeN = vec3(0.0, 1.0, 0.0);
     float hitT = 0.0;
+    vec2 hitUv = vec2(0.0);    // round 16: the hit's uv, and its emission (the layers scale the rest of its light)
+    vec3 hitEmit = vec3(0.0);
     float cam = 0.0;
     vec4 localSeen = vec4(1.0);
 
@@ -419,12 +421,10 @@ fragment {
                 // The ray is finished: what it found.
                 // Round 16: light inside hair (lit.okayshader's round 15 ladder, from the ray instead of the depth map): a
                 // blocker less than 1, 2, 3, 4 steps away lets through 0.4 + 0.3 + 0.2 + 0.1 of those it is within.
-                float hairThrough = 0.0;
-                if (u_rtHair.x > 0.0) {
-                    for hj in 0..4 {
-                        if (best < u_rtHair.x * (hj + 1.0)) hairThrough += (4.0 - hj) * 0.1;
-                    }
-                }
+                // (written out: a loop here would nest a third level inside the walk's 4096 steps)
+                float hairThrough = (best < u_rtHair.x ? 0.4 : 0.0) + (best < u_rtHair.x * 2.0 ? 0.3 : 0.0)
+                                  + (best < u_rtHair.x * 3.0 ? 0.2 : 0.0) + (best < u_rtHair.x * 4.0 ? 0.1 : 0.0);
+                if (u_rtHair.x <= 0.0) hairThrough = 0.0;
                 float through = found ? hairThrough : 1.0;
                 if (MODE < 0.5) {
                     if (ray < SUN_RAYS - 0.5) {
@@ -462,50 +462,9 @@ fragment {
                                 vec2 auv = tile.xy + clamp(tuv, vec2(0.5 / 64.0), vec2(1.0 - 0.5 / 64.0)) * tile.zw;
                                 hitAlbedo *= sampleLevel(rtAtlas, auv, 0.0).rgb;
                             }
-                            // Round 16: a Terrain's painted layers, blended at the hit as lit blends them per pixel
-                            // (Terrain::BlendLayers): the weights picture and each layer's picture are atlas tiles (the
-                            // weights box-filtered to 64 x 64, the layers' pictures too), in the instance's layer block.
-                            float lblk = rtScene[hitInst + 4.0].w;
-                            if (u_rtLights.y > 0.5 && lblk > 0.5) {
-                                vec4 lhd = rtScene[lblk];
-                                vec4 lwt = rtScene[lblk + 1.0];
-                                vec4 ltt = rtScene[hitInst + 6.0];
-                                vec2 luv = huv * ltt.xy + ltt.zw;
-                                vec2 lwuv = (clamp(luv, vec2(0.0), vec2(1.0)) * (lhd.z - 1.0) + vec2(0.5)) / max(lhd.z, 1.0);
-                                vec4 lw = sampleLevel(rtAtlas, lwt.xy + clamp(lwuv, vec2(0.5 / 64.0), vec2(1.0 - 0.5 / 64.0)) * lwt.zw, 0.0);
-                                lw = vec4(lw.r, lhd.x > 1.5 ? lw.g : 0.0, lhd.x > 2.5 ? lw.b : 0.0, lhd.x > 3.5 ? lw.a : 0.0);
-                                vec3 lc0 = vec3(1.0);
-                                vec3 lc1 = vec3(1.0);
-                                vec3 lc2 = vec3(1.0);
-                                vec3 lc3 = vec3(1.0);
-                                vec4 lht = vec4(0.0);
-                                for lk in 0..4 {
-                                    vec4 ltile = rtScene[lblk + 2.0 + lk * 2.0];
-                                    vec4 linfo = rtScene[lblk + 3.0 + lk * 2.0];
-                                    vec4 ltex = vec4(1.0);
-                                    if (ltile.z > 0.0) {
-                                        vec2 lt = clamp(fract(luv * abs(linfo.w)), vec2(0.5 / 64.0), vec2(1.0 - 0.5 / 64.0));
-                                        ltex = sampleLevel(rtAtlas, ltile.xy + lt * ltile.zw, 0.0);
-                                    }
-                                    vec3 lc = ltex.rgb * linfo.rgb;
-                                    float lh = linfo.w < 0.0 ? ltex.a : dot(lc, vec3(0.2126, 0.7152, 0.0722));
-                                    if (lk < 0.5) { lc0 = lc; lht.x = lh; }
-                                    if (lk > 0.5 && lk < 1.5) { lc1 = lc; lht.y = lh; }
-                                    if (lk > 1.5 && lk < 2.5) { lc2 = lc; lht.z = lh; }
-                                    if (lk > 2.5) { lc3 = lc; lht.w = lh; }
-                                }
-                                vec4 lsh = lw;
-                                if (lhd.y > 0.0) {   // Height Blend: weight + Height Blend x height; within 0.1 of the best they mix
-                                    vec4 lsc = lw + lhd.y * clamp(lht, vec4(0.0), vec4(1.0));
-                                    float lbest = max(max(lw.x > 0.0 ? lsc.x : -1000.0, lw.y > 0.0 ? lsc.y : -1000.0),
-                                                      max(lw.z > 0.0 ? lsc.z : -1000.0, lw.w > 0.0 ? lsc.w : -1000.0));   // dup-allow: .okayshader has no shared functions; lit's Height Blend
-                                    vec4 lbw = max(lsc - vec4(lbest - 0.1), vec4(0.0)) * lw;
-                                    float lbs = lbw.x + lbw.y + lbw.z + lbw.w;
-                                    if (lbs > 0.0) lsh = lbw / lbs;
-                                }
-                                hitAlbedo *= lc0 * lsh.x + lc1 * lsh.y + lc2 * lsh.z + lc3 * lsh.w;
-                            }
-                            refl = hitAlbedo * u_rtAmbient.rgb + rtScene[hitInst + 7.0].rgb;   // ambient, emission
+                            hitUv = huv;   // (round 16: the terrain layers are blended after the walk)
+                            hitEmit = rtScene[hitInst + 7.0].rgb;
+                            refl = hitAlbedo * u_rtAmbient.rgb + hitEmit;   // ambient, emission
                         }
                     } else {
                         if (want && !found) refl += hitAlbedo * u_rtSunColor.rgb * max(dot(hitShadeN, sunAxis), 0.0);
@@ -529,6 +488,53 @@ fragment {
           }
         }
       }
+    }
+    if ((MODE > 0.5 && MODE < 1.5) || MODE > 3.5) {
+        // Round 16: a Terrain's painted layers, blended at the hit as lit blends them per pixel
+        // (Terrain::BlendLayers): the weights picture and each layer's picture are atlas tiles (the
+        // weights box-filtered to 64 x 64, the layers' pictures too), in the instance's layer block.
+        float lblk = rtScene[hitInst + 4.0].w;
+        if (u_rtLights.y > 0.5 && lblk > 0.5 && reflHit > 0.5 && reflHit < 1.5) {
+            vec4 lhd = rtScene[lblk];
+            vec4 lwt = rtScene[lblk + 1.0];
+            vec4 ltt = rtScene[hitInst + 6.0];
+            vec2 luv = hitUv * ltt.xy + ltt.zw;
+            vec2 lwuv = (clamp(luv, vec2(0.0), vec2(1.0)) * (lhd.z - 1.0) + vec2(0.5)) / max(lhd.z, 1.0);
+            vec4 lw = sampleLevel(rtAtlas, lwt.xy + clamp(lwuv, vec2(0.5 / 64.0), vec2(1.0 - 0.5 / 64.0)) * lwt.zw, 0.0);
+            lw = vec4(lw.r, lhd.x > 1.5 ? lw.g : 0.0, lhd.x > 2.5 ? lw.b : 0.0, lhd.x > 3.5 ? lw.a : 0.0);
+            vec3 lc0 = vec3(1.0);
+            vec3 lc1 = vec3(1.0);
+            vec3 lc2 = vec3(1.0);
+            vec3 lc3 = vec3(1.0);
+            vec4 lht = vec4(0.0);
+            for lk in 0..4 {
+                vec4 ltile = rtScene[lblk + 2.0 + lk * 2.0];
+                vec4 linfo = rtScene[lblk + 3.0 + lk * 2.0];
+                vec4 ltex = vec4(1.0);
+                if (ltile.z > 0.0) {
+                    vec2 lt = clamp(fract(luv * abs(linfo.w)), vec2(0.5 / 64.0), vec2(1.0 - 0.5 / 64.0));
+                    ltex = sampleLevel(rtAtlas, ltile.xy + lt * ltile.zw, 0.0);
+                }
+                vec3 lc = ltex.rgb * linfo.rgb;
+                float lh = linfo.w < 0.0 ? ltex.a : dot(lc, vec3(0.2126, 0.7152, 0.0722));
+                if (lk < 0.5) { lc0 = lc; lht.x = lh; }
+                if (lk > 0.5 && lk < 1.5) { lc1 = lc; lht.y = lh; }
+                if (lk > 1.5 && lk < 2.5) { lc2 = lc; lht.z = lh; }
+                if (lk > 2.5) { lc3 = lc; lht.w = lh; }
+            }
+            vec4 lsh = lw;
+            if (lhd.y > 0.0) {   // Height Blend: weight + Height Blend x height; within 0.1 of the best they mix
+                vec4 lsc = lw + lhd.y * clamp(lht, vec4(0.0), vec4(1.0));
+                float lbest = max(max(lw.x > 0.0 ? lsc.x : -1000.0, lw.y > 0.0 ? lsc.y : -1000.0),
+                                  max(lw.z > 0.0 ? lsc.z : -1000.0, lw.w > 0.0 ? lsc.w : -1000.0));   // dup-allow: .okayshader has no shared functions; lit's Height Blend
+                vec4 lbw = max(lsc - vec4(lbest - 0.1), vec4(0.0)) * lw;
+                float lbs = lbw.x + lbw.y + lbw.z + lbw.w;
+                if (lbs > 0.0) lsh = lbw / lbs;
+            }
+            vec3 lcol = lc0 * lsh.x + lc1 * lsh.y + lc2 * lsh.z + lc3 * lsh.w;
+            hitAlbedo *= lcol;
+            refl = (refl - hitEmit) * lcol + hitEmit;   // (the light so far scaled by the layers' colour, the emission kept)
+        }
     }
     if (((MODE > 0.5 && MODE < 1.5) || MODE > 3.5) && u_ddgiInfo.w > 0.5) {
         if (reflHit > 0.5 && reflHit < 1.5) {

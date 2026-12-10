@@ -4038,8 +4038,6 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         const Water* wt = it.go->GetComponent<Water>();
         return (wt && wt->enabled) ? wt : nullptr;
     };
-    if (!oitReady && m_screenSettings.waterSplit && !m_bakingProbe)
-        for (const visibility::Item& it : items) if (waterOf(it)) { splitPanes = true; break; }
     // Whether an item may share an instanced draw: a static mesh (not deformed, not skinned), opaque, the Standard
     // material without per-slot pictures, and no ground contact shadow drawn after it.
     auto instanceable = [&](const visibility::Item& it, const MeshEntry** entry) -> bool {
@@ -4060,6 +4058,8 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     const bool occOn = !m_bakingProbe && OcclusionCulling() && caps.backend != Backend::Noop && vis.items.size() >= OcclusionMinItems() &&
                        linearDepthReady();   // Noop draws no pixels
     const std::vector<visibility::Item>& items = occOn ? OcclusionCull(vis.items, vp, eye) : vis.items;
+    if (!oitReady && m_screenSettings.waterSplit && !m_bakingProbe)
+        for (const visibility::Item& it : items) if (waterOf(it)) { splitPanes = true; break; }
     Material matA, matB;
     m_drawn.assign(items.size(), 0);
     // A reflection probe's pictures leave out every object whose box holds the probe (a mirror ball the probe sits in would

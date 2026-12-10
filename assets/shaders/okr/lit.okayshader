@@ -546,6 +546,11 @@ fragment {
             vec2 lK = u_ldDecals.zw / vec2(8.0, 4.0);
             float lpix = 0.0015 * max(length(u_eye.xyz - v_world), 0.01);
             vec3 lnSum = vec3(0.0);
+            // Round 15: on a cliff (the triplanar band above) the normal pictures are read on the world's x and z planes too,
+            // as the colours are: lnX and lnZ their bends (u, v) on those planes, mixed by the same normal shares.
+            bool lSides = matLayers.w > 0.0 && ltw.y < 0.98;
+            vec2 lnX = vec2(0.0);
+            vec2 lnZ = vec2(0.0);
             for k in 0..4 {
                 float lt = k < 0.5 ? lnt.x : k < 1.5 ? lnt.y : k < 2.5 ? lnt.z : lnt.w;
                 float lwt = k < 0.5 ? lsh.x : k < 1.5 ? lsh.y : k < 2.5 ? lsh.z : lsh.w;
@@ -557,13 +562,26 @@ fragment {
                     ln = sampleLevel(lightData, u_ldDecals.xy + (lo + lu) * lK, 0.0).xyz * 2.0 - 1.0;
                     float lfade = clamp((abs(matLayers.w) / (lr * 128.0) / lpix - 0.25) / 0.75, 0.0, 1.0);
                     ln = vec3(ln.xy * (lfade * normalStrength), ln.z);
+                    if (lSides) {
+                        vec2 lux = clamp(fract(v_world.zy / matLayers.w * lr), vec2(0.5 / 128.0), vec2(1.0 - 0.5 / 128.0));
+                        vec2 luz = clamp(fract(v_world.xy / matLayers.w * lr), vec2(0.5 / 128.0), vec2(1.0 - 0.5 / 128.0));
+                        vec2 bx = sampleLevel(lightData, u_ldDecals.xy + (lo + lux) * lK, 0.0).xy * 2.0 - 1.0;
+                        vec2 bz = sampleLevel(lightData, u_ldDecals.xy + (lo + luz) * lK, 0.0).xy * 2.0 - 1.0;
+                        lnX += bx * (lfade * normalStrength * lwt);
+                        lnZ += bz * (lfade * normalStrength * lwt);
+                    }
                 }
                 lnSum += ln * lwt;
             }
+            if (lSides) lnSum = vec3(lnSum.xy * ltw.y, lnSum.z);   // (the flat map's share; the sides' below)
             vec3 lT = v_tangent - N * dot(N, v_tangent);
             if (length(lT) > 0.00001 && length(lnSum) > 0.00001) {
                 lT = normalize(lT);
                 vec3 lpn = lT * lnSum.x + cross(N, lT) * lnSum.y + N * lnSum.z;
+                if (length(lpn) > 0.00001) N = normalize(lpn);
+            }
+            if (lSides) {   // the sides' bends in world space (u along z or x, v up), added as a whiteout-style blend
+                vec3 lpn = N + vec3(0.0, lnX.y, lnX.x * (n0.x < 0.0 ? -1.0 : 1.0)) * ltw.x + vec3(lnZ.x * (n0.z < 0.0 ? -1.0 : 1.0), lnZ.y, 0.0) * ltw.z;
                 if (length(lpn) > 0.00001) N = normalize(lpn);
             }
         }

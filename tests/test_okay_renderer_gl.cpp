@@ -2671,10 +2671,69 @@ void Round15Hair(OkayRenderer& r, const char* shots) {
     }
 }
 
+// (d) A terrain cliff's side projections bend by the layers' normal pictures.
+void Round15Cliff(OkayRenderer& r, const char* shots) {
+    SceneRenderer* fs = r.Scene3D();
+    if (!fs) return;
+    TEST_STEP("round 15: a terrain cliff shows its layer's normal picture across its face (the side projections)");
+    R11Keep keep(fs);
+    fs->FollowSettingsNow();
+    MeasuringFrame(fs);
+    fs->Screen().ao = false; fs->Screen().terrainLayers = true; fs->Screen().terrainCliffs = true;
+    ShadowsEnabled() = false;
+    Image ridges(16, 16);   // round 14's ridges: the normal tilted 45 degrees toward -x on the left half, +x on the right
+    const float t45 = 0.5f * 0.70710678f;
+    for (int y = 0; y < 16; ++y)
+        for (int x = 0; x < 16; ++x) ridges.SetPixel(x, y, Color(x < 8 ? 0.5f - t45 : 0.5f + t45, 0.5f, 0.5f + t45, 1.0f));
+    textures::Register("@r15ridges", ridges);
+    const int W = 200, H = 120;
+    const Vec3 eye{-3.0f, 1.5f, 0.3f}, at{0.0f, 1.5f, 0.3f};
+    const Mat4 vp = Mat4::Perspective(50.0f, (float)W / H, 0.05f, 100.0f) * Mat4::LookAt(eye, at, Vec3{0, 1, 0});
+    auto cliff = [&](bool normals) {
+        Scene s{"cliff"};
+        s.renderSettings.skybox = false; s.renderSettings.tonemap = false;
+        R13Sun(s, 30.0f, 150.0f, 0.9f);
+        GameObject* g = s.CreateGameObject("Terrain");
+        g->AddComponent<MeshRenderer>();
+        auto* t = g->AddComponent<Terrain>();
+        t->size = 8.0f; t->Resize(16); t->splatResolution = 64;
+        TerrainLayer a; a.tint = Color(0.6f, 0.6f, 0.6f, 1.0f); a.tiling = 16.0f;
+        if (normals) a.normalMap = "@r15ridges";
+        t->AddLayer(a);
+        for (int z = 0; z < t->Dim(); ++z)
+            for (int x = t->Dim() / 2; x < t->Dim(); ++x) t->SetHeight(x, z, 3.0f);
+        s.Start(); s.Update(0.0f); ApplySceneLight(s);
+        std::vector<std::uint8_t> px;
+        const float black[4] = {0, 0, 0, 1};
+        for (int k = 0; k < 3; ++k) px = rhitest::Bytes(r.RenderScene(s, vp, eye, W, H, black), W, H);   // (the tiles fill on the first)
+        return px;
+    };
+    // Along a row across the face (world z changing), the luma's spread: the ridges run across z there.
+    auto rowSpread = [&](const std::vector<std::uint8_t>& px) {
+        int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+        PixelAt(vp, Vec3{-0.25f, 1.5f, -1.2f}, W, H, x0, y0);
+        PixelAt(vp, Vec3{-0.25f, 1.5f, 1.8f}, W, H, x1, y1);
+        double sm = 0.0, s2 = 0.0;
+        int n = 0;
+        for (int x = std::max(std::min(x0, x1), 0); x <= std::min(std::max(x0, x1), W - 1); ++x) {
+            const std::uint8_t* q = &px[((std::size_t)y0 * (std::size_t)W + (std::size_t)x) * 4];
+            const double l = 0.2126 * q[0] + 0.7152 * q[1] + 0.0722 * q[2];
+            sm += l; s2 += l * l; ++n;
+        }
+        const double m = n ? sm / n : 0.0;
+        return n ? std::sqrt(std::max(0.0, s2 / n - m * m)) : 0.0;
+    };
+    const double with = rowSpread(cliff(true)), without = rowSpread(cliff(false));
+    std::printf("  a 3 m cliff with a ridged normal picture: luma spread across its face %.1f with it, %.1f without\n", with, without);
+    CHECK(with > without + 5.0);
+    (void)shots;
+}
+
 void Round15(OkayRenderer& r, const char* shots) {
     Round15WaterSplit(r, shots);
     Round15Particles(r, shots);
     Round15Hair(r, shots);
+    Round15Cliff(r, shots);
 }
 
 } // namespace

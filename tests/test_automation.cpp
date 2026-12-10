@@ -20,6 +20,7 @@
 #include "okay/Components/Light.hpp"
 #include "okay/Components/AnimStateMachine.hpp"
 #include "okay/Components/MeshRenderer.hpp"
+#include "okay/Components/ScriptComponent.hpp"
 #include "okay/Components/NavMeshSurface.hpp"
 #include "okay/Components/Terrain.hpp"
 #include "okay/Components/Water.hpp"
@@ -2471,6 +2472,192 @@ void TestAgentStability(Driver& d) {
     }
 }
 
+// ---- Coding: script files, the check, attach, play.test, and the agent's write - check - play - fix loop ----------------
+
+const char* kSpinBroken =
+    "// Spin, and turn red when clicked\n"
+    "var speed = 90\n"
+    "var clicks = 0\n"
+    "\n"
+    "function on_update(dt) {\n"
+    "    Okay.Transform.spin(vec3(0, speed * dt, 0))\n"
+    "}\n"
+    "\n"
+    "function on_click() {\n"
+    "    clicks = clicks + 1\n"
+    "    Okay.UI.set_color(vec3(1, 0, 0))\n"
+    "    Okay.log(\"clicked \" + clicks)\n"
+    "}\n";
+
+const Value* FirstProblem(const Result& r) {
+    const Value* p = r.data.Get("problems");
+    return p && !p->array.empty() ? &p->array[0] : nullptr;
+}
+
+void TestScriptCoding(Driver& d, const TempDir& tmp) {
+    RUN_SUITE("Coding: script.write / edit / read / check / attach / detach, one undo step each, play.test with clicks and watched objects");
+    CHECK(d.Run("scene.new", R"({"template":"3d","discard":true})").ok);
+    CHECK(d.ed.scene().Find("Cube") != nullptr);
+    const std::string file = tmp.Sub("Spin.okay");
+    // A new file from the starter script, then the whole text replaced: the answer is a diff and the check.
+    Result r = automation::Commands().Run(d.host, "script.write", Value::Obj().Set("file", Value::Str(tmp.Sub("Starter"))));
+    CHECK(r.ok && r.data.Get("created")->boolean && r.data.Get("compiles")->boolean && r.data.Get("path")->string.size() > 5 &&
+          r.data.Get("path")->string.find("Starter.okay") != std::string::npos);
+    const int undo0 = d.ed.UndoDepth();
+    r = automation::Commands().Run(d.host, "script.write", Value::Obj().Set("file", Value::Str(file)).Set("source", Value::Str(kSpinBroken)));
+    CHECK(r.ok && r.data.Get("created")->boolean && !r.data.Get("compiles")->boolean && r.data.Get("errors")->number >= 1);
+    const Value* p = FirstProblem(r);
+    CHECK(p && p->Get("line")->number == 6 && p->Get("column")->number > 10 && p->Get("message")->string.find("turn_by") != std::string::npos &&
+          p->Get("code")->string.find("spin") != std::string::npos);
+    if (p) std::cout << "  check: line " << p->Get("line")->number << ", column " << p->Get("column")->number << ": " << p->Get("message")->string << "\n";
+    CHECK(r.data.Get("diff")->string.find("+ function on_click() {") != std::string::npos);
+    CHECK(d.ed.UndoDepth() == undo0 + 1);   // the new file is one undo step
+    // script.read numbers the lines; script.edit by exact text, all or nothing.
+    r = automation::Commands().Run(d.host, "script.read", Value::Obj().Set("file", Value::Str(file)).Set("first", Value::Num(6)).Set("count", Value::Num(1)));
+    CHECK(r.ok && r.data.Get("text")->string == "   6|     Okay.Transform.spin(vec3(0, speed * dt, 0))\n" && r.data.Get("lines")->number == 13);
+    r = automation::Commands().Run(d.host, "script.edit", Value::Obj().Set("file", Value::Str(file))
+                                         .Set("edits", Value::Arr().Push(Value::Obj().Set("find", Value::Str("Okay.Transform.spin(")).Set("replace", Value::Str("Okay.Transform.turn_by(")))
+                                                                   .Push(Value::Obj().Set("find", Value::Str("not in the file")).Set("replace", Value::Str("x")))));
+    CHECK(!r.ok && r.error.code == "invalid_params" && r.error.message.find("Edit 2") == 0);
+    std::string text;
+    automation::ReadAssetText(file, text);
+    CHECK(text == kSpinBroken);   // nothing changed
+    r = automation::Commands().Run(d.host, "script.edit", Value::Obj().Set("file", Value::Str(file))
+                                         .Set("edits", Value::Arr().Push(Value::Obj().Set("find", Value::Str("Okay.Transform.spin(")).Set("replace", Value::Str("Okay.Transform.turn_by(")))));
+    CHECK(r.ok && r.data.Get("compiles")->boolean && r.data.Get("errors")->number == 0 && r.data.Get("added")->number == 1 && r.data.Get("removed")->number == 1);
+    CHECK(r.data.Get("diff")->string.find("-     Okay.Transform.spin(") != std::string::npos && r.data.Get("diff")->string.find("+     Okay.Transform.turn_by(") != std::string::npos);
+    std::cout << "  diff:\n" << r.data.Get("diff")->string;
+    CHECK(d.ed.UndoDepth() == undo0 + 2);
+    // One Undo puts the old text back; Redo the new one.
+    CHECK(d.Run("undo.undo").ok);
+    automation::ReadAssetText(file, text);
+    CHECK(text == kSpinBroken);
+    CHECK(d.Run("undo.redo").ok);
+    automation::ReadAssetText(file, text);
+    CHECK(text.find("turn_by") != std::string::npos);
+    // Line edits: insert a line before line 2, then take it out again.
+    r = automation::Commands().Run(d.host, "script.edit", J(R"({"file":")" + file + R"(","edits":[{"line":2,"endLine":1,"text":"// a note"}]})"));
+    automation::ReadAssetText(file, text);
+    CHECK(r.ok && text.find("// Spin, and turn red when clicked\n// a note\nvar speed") == 0);
+    r = automation::Commands().Run(d.host, "script.edit", J(R"({"file":")" + file + R"(","edits":[{"line":2,"text":""}]})"));
+    automation::ReadAssetText(file, text);
+    CHECK(r.ok && text.find("turn_by") != std::string::npos && text.find("// a note") == std::string::npos);
+    // script.check: text in each language, with line and column; another engine's name; a hook spelled wrong.
+    r = d.Run("script.check", R"({"source":"local x = 1\nlocal y = (2 +\n","language":"lua"})");
+    CHECK(r.ok && !r.data.Get("ok")->boolean && r.data.Get("files")->array[0].Get("problems")->array[0].Get("line")->number >= 2);
+    r = d.Run("script.check", R"({"source":"let a = 1;\nlet b = ;\n","language":"javascript"})");
+    CHECK(r.ok && r.data.Get("errors")->number >= 1);
+    r = d.Run("script.check", R"({"source":"function on_clik() {\n    Okay.log(\"hi\")\n}\n"})");
+    CHECK(r.ok && r.data.Get("ok")->boolean && r.data.Get("warnings")->number == 1 &&
+          r.data.Get("files")->array[0].Get("problems")->array[0].Get("message")->string.find("on_click") != std::string::npos);
+    r = d.Run("script.check", R"({"source":"function on_update(dt) {\n    Okay.Physics.add_forse(vec3(0, 1, 0))\n    Okay.Bogus.x()\n}\n"})");
+    CHECK(r.ok && r.data.Get("errors")->number == 2);
+    std::cout << "  " << r.data.Get("text")->string;
+    r = automation::Commands().Run(d.host, "script.check", Value::Obj().Set("files", Value::Arr().Push(Value::Str(file))));
+    CHECK(r.ok && r.data.Get("ok")->boolean && r.data.Get("text")->string == "1 script is fine.\n");
+    // Attach: a Script component that runs the file; its source is the file's.
+    const int undo1 = d.ed.UndoDepth();
+    r = automation::Commands().Run(d.host, "script.attach", Value::Obj().Set("object", Value::Str("Cube")).Set("file", Value::Str(file)).Set("settings", J(R"({"speed": 180})")));
+    CHECK(r.ok && r.data.Get("attached")->boolean && r.data.Get("compiles")->boolean && d.ed.UndoDepth() == undo1 + 1);
+    GameObject* cube = d.ed.scene().Find("Cube");
+    ScriptComponent* sc = cube ? cube->GetComponent<ScriptComponent>() : nullptr;
+    CHECK(sc && sc->Path() == file && sc->Source().find("turn_by") != std::string::npos && sc->fields["speed"] == "180");
+    r = automation::Commands().Run(d.host, "script.attach", Value::Obj().Set("object", Value::Str("Cube")).Set("file", Value::Str(file)));
+    CHECK(r.ok && !r.data.Get("attached")->boolean && cube->GetComponents<ScriptComponent>().size() == 1);
+    // play.test: Play, two seconds, a click on the cube, the cube read back, Stop.
+    const Vec3 colorBefore = cube->GetComponent<MeshRenderer>() ? Vec3{cube->GetComponent<MeshRenderer>()->color.r, cube->GetComponent<MeshRenderer>()->color.g, cube->GetComponent<MeshRenderer>()->color.b} : Vec3{};
+    r = d.Run("play.test", R"({"seconds":1,"clicks":[{"object":"Cube","frame":20}],"watch":["Cube"]})");
+    if (!r.job.empty()) r = d.host.jobs().RunToEnd(d.host, r.job);
+    CHECK(r.ok && r.data.Get("ok")->boolean && r.data.Get("frames")->number == 60 && !r.data.Get("playing")->boolean && !d.ed.isPlaying());
+    if (r.ok) {
+        std::cout << "  play.test: " << json::Write(r.data) << "\n";
+        const Value& w = r.data.Get("watch")->array[0];
+        CHECK(std::fabs(w.Get("rotation")->Get("y")->number) > 20.0);                    // it turned (180 degrees a second for a second)
+        CHECK(w.Get("color")->array[0].number > 0.99 && w.Get("color")->array[1].number < 0.01);   // red after the click
+        CHECK(r.data.Get("clicks")->array[0].Get("onScreen")->boolean);
+        bool said = false;
+        for (const Value& l : r.data.Get("output")->array) said |= l.string.find("clicked 1") != std::string::npos;
+        CHECK(said);
+    }
+    cube = d.ed.scene().Find("Cube");   // Stop put the scene back: the colour is the old one
+    CHECK(cube && cube->GetComponent<MeshRenderer>() && std::fabs(cube->GetComponent<MeshRenderer>()->color.r - colorBefore.x) < 1e-4f);
+    // A script that fails while it runs: play.test reports it.
+    const std::string bad = tmp.Sub("Broken.okay");
+    r = automation::Commands().Run(d.host, "script.write", Value::Obj().Set("file", Value::Str(bad))
+                                         .Set("source", Value::Str("function on_update(dt) {\n    Okay.UI.set_color(vec3(1, 0, 0), \"NoSuchThing\")\n}\n")));
+    CHECK(r.ok && r.data.Get("compiles")->boolean);
+    CHECK(automation::Commands().Run(d.host, "script.attach", Value::Obj().Set("object", Value::Str("Cube")).Set("file", Value::Str(bad))).ok);
+    r = d.Run("play.test", R"({"frames":10})");
+    CHECK(r.ok && r.data.Get("errors")->number + r.data.Get("warnings")->number >= 1);
+    if (r.ok) std::cout << "  a failing script: " << json::Write(*r.data.Get("warningLines")) << json::Write(*r.data.Get("errorLines")) << "\n";
+    CHECK(automation::Commands().Run(d.host, "script.detach", Value::Obj().Set("object", Value::Str("Cube")).Set("file", Value::Str(bad))).ok);
+    CHECK(d.ed.scene().Find("Cube")->GetComponents<ScriptComponent>().size() == 1);
+    // A file that does not compile is saved, but the object keeps its working text.
+    r = automation::Commands().Run(d.host, "script.write", Value::Obj().Set("file", Value::Str(file)).Set("source", Value::Str("function on_update(dt) {\n")));
+    CHECK(r.ok && !r.data.Get("compiles")->boolean && d.ed.scene().Find("Cube")->GetComponent<ScriptComponent>()->Source().find("turn_by") != std::string::npos);
+    CHECK(d.Run("undo.undo").ok);
+    // Bad input.
+    CHECK(d.Run("script.read", R"({"file":"/no/such/dir/x.okay"})").error.code == "not_found");
+    CHECK(automation::Commands().Run(d.host, "script.write", J(R"({"file":"Relative.okay","source":"x"})")).error.code == "invalid_params");   // no project: a full path only
+    CHECK(d.Run("play.test", R"({"frames":5,"clicks":[{"object":"Cube","frame":9}]})").error.code == "invalid_params");
+}
+
+/// The agent with a fake Messages API on "make the cube spin and turn red when clicked": the replies are what a model
+/// would send (a first version with a wrong name, the fix, attach, a test run, the answer); the loop must reach a script
+/// that compiles and runs with no errors within a bounded number of requests, and the prompt must teach the loop.
+void TestAgentCodingLoop(Driver& d, const TempDir& tmp) {
+    RUN_SUITE("AI agent writes a game script: write -> check -> fix -> attach -> play.test -> answer, bounded (fake API)");
+    using automation::Agent;
+    CHECK(d.Run("scene.new", R"({"template":"3d","discard":true})").ok);
+    const std::string file = tmp.Sub("AgentSpin.okay");
+    auto str = [](const std::string& s) { return json::Write(Value::Str(s)); };
+    auto api = std::make_unique<FakeApi>();
+    FakeApi* f = api.get();
+    f->replies.push_back({200, Answer("{\"type\":\"text\",\"text\":\"1. Write the script\\n2. Check and fix it\\n3. Put it on the cube\\n4. Test it\"}," +
+                                      ToolUse("c1", "script_write", "{\"file\":" + str(file) + ",\"source\":" + str(kSpinBroken) + "}"), "tool_use")});
+    f->replies.push_back({200, Answer(ToolUse("c2", "script_edit", "{\"file\":" + str(file) + ",\"edits\":[{\"find\":\"Okay.Transform.spin(\",\"replace\":\"Okay.Transform.turn_by(\"}]}"), "tool_use")});
+    f->replies.push_back({200, Answer(ToolUse("c3", "script_attach", "{\"object\":\"Cube\",\"file\":" + str(file) + "}"), "tool_use")});
+    f->replies.push_back({200, Answer(ToolUse("c4", "play_test", R"({"seconds":1,"clicks":[{"object":"Cube","frame":20}],"watch":["Cube"]})"), "tool_use")});
+    f->replies.push_back({200, Answer("{\"type\":\"text\",\"text\":\"The cube spins and turns red when clicked.\"}", "end_turn")});
+    automation::AgentSettings st;
+    st.askFirst = false;
+    const int undoBefore = d.ed.UndoDepth();
+    Agent a(automation::Commands(), d.host, st, std::move(api), "sk-test-key");
+    CHECK(a.Start("make the cube spin and change colour when clicked"));
+    RunAgent(a, 20000);
+    CHECK(a.state() == Agent::State::Done && a.requests() == 5 && a.requests() <= 8);
+    // The prompt teaches the loop and the API.
+    const Value first = J(f->sent[0].body);
+    std::string system;
+    if (const Value* sys = first.Get("system")) {
+        if (sys->IsString()) system = sys->string;
+        else for (const Value& b : sys->array) if (const Value* t = b.Get("text")) system += t->string;
+    }
+    CHECK(system.find("script_write") != std::string::npos && system.find("play_test") != std::string::npos &&
+          system.find("on_click") != std::string::npos && system.find("Transform") != std::string::npos);
+    // What each step answered, as the model saw it.
+    auto resultOf = [&](std::size_t request) {
+        const Value sent = J(f->sent[request].body);
+        const Value& last = sent.Get("messages")->array.back();
+        std::string t;
+        for (const Value& b : last.Get("content")->array)
+            if (const Value* c = b.Get("content")) for (const Value& part : c->array) if (const Value* x = part.Get("text")) t += x->string;
+        return t;
+    };
+    CHECK(resultOf(1).find("\"compiles\":false") != std::string::npos && resultOf(1).find("turn_by") != std::string::npos);
+    CHECK(resultOf(2).find("\"compiles\":true") != std::string::npos);
+    const std::string played = resultOf(4);
+    CHECK(played.find("\"ok\":true") != std::string::npos && played.find("\"errors\":0") != std::string::npos && played.find("clicked 1") != std::string::npos);
+    std::cout << "  play_test as the model saw it: " << played.substr(0, 400) << "\n";
+    GameObject* cube = d.ed.scene().Find("Cube");
+    CHECK(cube && cube->GetComponent<ScriptComponent>() && cube->GetComponent<ScriptComponent>()->Source().find("turn_by") != std::string::npos);
+    // The whole run undoes together: the script comes off the cube and the new file goes away.
+    CHECK(a.UndoRun());
+    CHECK(d.ed.UndoDepth() == undoBefore && !d.ed.scene().Find("Cube")->GetComponent<ScriptComponent>());
+    std::error_code ec;
+    CHECK(!fs::exists(file, ec));
+}
+
 int main() {
     RUN_SUITE("automation");
     Log::console = false;
@@ -2499,6 +2686,8 @@ int main() {
         TestChatAgent(d);
         TestWorld(d, tmp);
         TestAgentStability(d);
+        TestScriptCoding(d, tmp);
+        TestAgentCodingLoop(d, tmp);
 #if !defined(_WIN32) && defined(OKAY_TEST_PYTHON)
         TestClaudeCodeBackend(d, tmp);
 #endif

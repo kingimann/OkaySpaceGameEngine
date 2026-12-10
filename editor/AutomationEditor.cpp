@@ -22,6 +22,8 @@
 #include "okay/Components/Camera.hpp"
 #include "okay/Components/MeshRenderer.hpp"
 #include "okay/Components/UIElement.hpp"
+#include "okay/Components/UIAnchor.hpp"   // UICanvas: the game screen play.test clicks on
+#include "okay/Core/Log.hpp"
 #include "okay/Core/Game.hpp"
 #include "okay/Core/Time.hpp"
 #include "okay/Input/Input.hpp"
@@ -461,21 +463,90 @@ void AddUndoCommands(Registry& r) {
 
 // ---- play.* (runtime testing) ----------------------------------------------------------------------------------------
 
-/// play.step's frames, run a slice at a time (about 8 ms of frames per Step) so a long run never holds the editor's
-/// frame. The input is fed as PlayTest and the player feed it: every device, then the action map, then the frame.
+/// A click play.test gives on an object: pressed on frame `frame`, let go on the next one, at the object's middle as
+/// the main camera sees it on the game's screen (UICanvas), so the scene's own pointer code (Scene::DispatchPointer)
+/// sends on_click as it would for a person's click.
+struct PlayClick {
+    std::string object;
+    long long frame = 0;
+    bool done = false;
+    Value result;
+};
+
+/// What play.test adds to play.step: the log lines since Play started (errors, warnings, script output), objects to
+/// read back at the end, and Stop.
+struct PlayReport {
+    bool on = false;
+    bool stopAfter = true;
+    std::uint64_t mark = 0;
+    std::size_t maxLines = 50;
+    std::vector<std::string> watch;
+};
+
+/// The newest log line's number (0 when the log keeps none).
+std::uint64_t LogMark() {
+    const std::vector<okay::automation::LogLine> last = okay::automation::LogSince(0, 1, 0);
+    return last.empty() ? 0 : last.back().seq;
+}
+
+/// Where an object's middle is on the game's screen, from the main camera. False when it is not in front of the camera.
+bool ScreenPointOf(okay::Scene& scene, GameObject& go, okay::Vec2& out) {
+    if (!scene.mainCamera) return false;
+    const okay::Bounds b = okay::world::ObjectBounds(go);
+    const okay::Vec3 mid = b.IsEmpty() ? (go.transform ? go.transform->Position() : okay::Vec3{}) : b.center;
+    float depth = 0.0f;
+    if (!scene.mainCamera->WorldToScreen(mid, okay::UICanvas::Width(), okay::UICanvas::Height(), out, &depth)) return false;
+    return depth > 0.0f && out.x >= 0 && out.y >= 0 && out.x <= okay::UICanvas::Width() && out.y <= okay::UICanvas::Height();
+}
+
+/// An object's state for play.test's watch list: where it is, how it is turned and its colour.
+Value WatchState(okay::Scene& scene, const std::string& ref) {
+    Error e;
+    GameObject* g = okay::automation::FindObject(scene, ref, e);
+    if (!g) return Value::Obj().Set("object", Value::Str(ref)).Set("error", Value::Str(e.message));
+    Value w = Value::Obj().Set("object", Value::Str(ref)).Set("active", Value::Boolean(g->ActiveInHierarchy()));
+    if (g->transform) {
+        const okay::Vec3 p = g->transform->Position(), r = g->transform->LocalEulerAngles(), sc = g->transform->localScale;
+        w.Set("position", okay::automation::Vec3Json(p.x, p.y, p.z)).Set("rotation", okay::automation::Vec3Json(r.x, r.y, r.z))
+            .Set("scale", okay::automation::Vec3Json(sc.x, sc.y, sc.z));
+    }
+    if (const auto* mr = g->GetComponent<okay::MeshRenderer>())
+        w.Set("color", Value::Arr().Push(Value::Num(mr->color.r)).Push(Value::Num(mr->color.g)).Push(Value::Num(mr->color.b)));
+    return w;
+}
+
+/// play.step's (and play.test's) frames, run a slice at a time (about 8 ms of frames per Step) so a long run never holds
+/// the editor's frame. The input is fed as PlayTest and the player feed it: every device, then the action map, then the
+/// frame.
 class PlayStepJob : public okay::automation::Job {
 public:
-    PlayStepJob(EditorState& ed, long long frames, double dt, std::vector<char> held, std::vector<char> tap, okay::Vec2 mouse, unsigned buttons)
-        : m_ed(ed), m_frames(frames), m_dt(dt), m_held(std::move(held)), m_tap(std::move(tap)), m_mouse(mouse), m_buttons(buttons) {}
+    PlayStepJob(EditorState& ed, long long frames, double dt, std::vector<char> held, std::vector<char> tap, okay::Vec2 mouse, unsigned buttons,
+                std::vector<PlayClick> clicks = {}, PlayReport report = {})
+        : m_ed(ed), m_frames(frames), m_dt(dt), m_held(std::move(held)), m_tap(std::move(tap)), m_mouse(mouse), m_buttons(buttons),
+          m_clicks(std::move(clicks)), m_report(std::move(report)) {}
     bool Step(okay::automation::Host&, okay::automation::JobInfo& info) override {
         const auto t0 = std::chrono::steady_clock::now();
         bool end = info.cancelRequested;
         while (!end && m_ran < m_frames && m_ed.isPlaying()) {
             std::vector<char> down = m_held;
             if (m_ran == 0) down.insert(down.end(), m_tap.begin(), m_tap.end());
+            unsigned buttons = m_buttons;
+            for (PlayClick& k : m_clicks) {
+                if (m_ran == k.frame) {
+                    Error e;
+                    GameObject* g = okay::automation::FindObject(m_ed.scene(), k.object, e);
+                    okay::Vec2 at;
+                    const bool seen = g && ScreenPointOf(m_ed.scene(), *g, at);
+                    k.result = Value::Obj().Set("object", Value::Str(k.object)).Set("frame", Value::Num((double)k.frame)).Set("onScreen", Value::Boolean(seen));
+                    if (!g) k.result.Set("error", Value::Str(e.message));
+                    else if (!seen) k.result.Set("error", Value::Str("The object is not in front of the main camera, so it cannot be clicked."));
+                    if (seen) { m_mouse = at; buttons |= 1u; k.result.Set("x", Value::Num(at.x)).Set("y", Value::Num(at.y)); }
+                    k.done = true;
+                }
+            }
             okay::Input::ClearTypedText();
             okay::Input::FeedKeys(down);
-            okay::Input::FeedMouse(m_mouse, m_buttons);
+            okay::Input::FeedMouse(m_mouse, buttons);
             okay::InputActions::Tick();
             ++m_ran;
             if (!m_ed.PlayFrame(m_dt, false, 0.0f)) { m_quit = okay::Game::QuitRequested(); end = true; break; }
@@ -487,20 +558,77 @@ public:
         okay::Input::FeedMouse(m_mouse, 0);
         Value data = Value::Obj().Set("frames", Value::Num((double)m_ran)).Set("time", Value::Num(okay::Time::ElapsedTimeD()))
                          .Set("quit", Value::Boolean(m_quit)).Set("playing", Value::Boolean(m_ed.isPlaying()));
-        info.result = info.cancelRequested ? Result::Fail(code::Cancelled, "play.step was stopped after " + std::to_string(m_ran) + " frames.", data)
+        if (m_report.on) Finish(data);
+        info.result = info.cancelRequested ? Result::Fail(code::Cancelled, "The game was stopped after " + std::to_string(m_ran) + " frames.", data)
                                            : Result::Ok(std::move(data));
         return true;
     }
 
 private:
+    /// play.test's answer: what the run wrote to the log, the clicks, the watched objects, and Stop.
+    void Finish(Value& data) {
+        Value errors = Value::Arr(), warnings = Value::Arr(), output = Value::Arr();
+        std::size_t nErr = 0, nWarn = 0;
+        for (const okay::automation::LogLine& l : okay::automation::LogSince(m_report.mark, 0, (int)okay::Log::Level::Info)) {
+            const bool isErr = l.level >= (int)okay::Log::Level::Error, isWarn = l.level == (int)okay::Log::Level::Warning;
+            if (isErr) { if (nErr++ < m_report.maxLines) errors.Push(Value::Str(l.text)); }
+            else if (isWarn) { if (nWarn++ < m_report.maxLines) warnings.Push(Value::Str(l.text)); }
+            else if (output.array.size() < m_report.maxLines) output.Push(Value::Str(l.text));
+        }
+        Value clicks = Value::Arr();
+        for (const PlayClick& k : m_clicks)
+            clicks.Push(k.done ? k.result : Value::Obj().Set("object", Value::Str(k.object)).Set("frame", Value::Num((double)k.frame)).Set("error", Value::Str("The run ended before this frame.")));
+        Value watched = Value::Arr();
+        for (const std::string& w : m_report.watch) watched.Push(WatchState(m_ed.scene(), w));
+        data.Set("errors", Value::Num((double)nErr)).Set("warnings", Value::Num((double)nWarn))
+            .Set("errorLines", std::move(errors)).Set("warningLines", std::move(warnings)).Set("output", std::move(output))
+            .Set("clicks", std::move(clicks)).Set("watch", std::move(watched)).Set("ok", Value::Boolean(nErr == 0));
+        if (m_report.stopAfter && m_ed.isPlaying()) m_ed.Stop();
+        data.Set("playing", Value::Boolean(m_ed.isPlaying()));
+    }
+
     EditorState& m_ed;
     long long m_frames, m_ran = 0;
     double m_dt;
     std::vector<char> m_held, m_tap;
     okay::Vec2 m_mouse;
     unsigned m_buttons;
+    std::vector<PlayClick> m_clicks;
+    PlayReport m_report;
     bool m_quit = false;
 };
+
+/// play.step's and play.test's input settings: the held and tapped keys and the mouse. "" when they are fine.
+std::string ReadPlayInput(Call& c, std::vector<char>& held, std::vector<char>& tap, okay::Vec2& mouse, unsigned& buttons) {
+    auto keyList = [&](const char* name, std::vector<char>& out) -> std::string {
+        if (const Value* v = c.Get(name)) for (const Value& k : v->array) {
+            if (!k.IsString()) return std::string(name) + " holds key names (text).";
+            const char ch = okay::Input::IsKnownKeyName(k.string) ? okay::Input::KeyFromName(k.string) : 0;
+            if (!ch) return "'" + k.string + "' is not a key name (a-z, 0-9, space, enter, shift, up, f1 ...).";
+            out.push_back(ch);
+        }
+        return {};
+    };
+    std::string bad = keyList("keys", held);
+    if (bad.empty()) bad = keyList("tap", tap);
+    if (!bad.empty()) return bad;
+    if (const Value* m = c.Get("mouse")) {
+        if (const Value* x = m->Get("x")) if (x->IsNumber()) mouse.x = (float)x->number;
+        if (const Value* y = m->Get("y")) if (y->IsNumber()) mouse.y = (float)y->number;
+        if (const Value* b = m->Get("buttons")) for (const Value& k : b->array) if (k.IsNumber() && k.number >= 0 && k.number <= 2) buttons |= 1u << (int)k.number;
+    }
+    return {};
+}
+
+/// A play job: a few frames are answered at once, a longer run goes on between editor frames.
+Result RunPlayJob(Call& c, std::unique_ptr<PlayStepJob> job, long long frames) {
+    if (frames <= 30) {
+        okay::automation::JobInfo info;
+        while (!job->Step(c.host(), info)) {}
+        return info.result;
+    }
+    return c.StartJob(std::move(job), Value::Obj().Set("frames", Value::Num((double)frames)));
+}
 
 void AddPlayCommands(Registry& r) {
     r.Add(EditorCommand("play.start", "Start Play as the editor's Play button does: the scene is put aside and runs as the game; play.stop brings it back unchanged.",
@@ -527,34 +655,67 @@ void AddPlayCommands(Registry& r) {
                   const double dt = c.Num("dt", 1.0 / 60.0);
                   if (frames < 1 || frames > 36000) return Result::Fail(code::InvalidParams, "frames must be 1 to 36000.");
                   if (!(dt > 0.0 && dt <= 0.1)) return Result::Fail(code::InvalidParams, "dt must be above 0 and at most 0.1 seconds.");
-                  auto keyList = [&](const char* name, std::vector<char>& out) -> std::string {
-                      if (const Value* v = c.Get(name)) for (const Value& k : v->array) {
-                          if (!k.IsString()) return std::string(name) + " holds key names (text).";
-                          const char ch = okay::Input::IsKnownKeyName(k.string) ? okay::Input::KeyFromName(k.string) : 0;
-                          if (!ch) return "'" + k.string + "' is not a key name (a-z, 0-9, space, enter, shift, up, f1 ...).";
-                          out.push_back(ch);
-                      }
-                      return {};
-                  };
                   std::vector<char> held, tap;
-                  std::string bad = keyList("keys", held);
-                  if (bad.empty()) bad = keyList("tap", tap);
-                  if (!bad.empty()) return Result::Fail(code::InvalidParams, bad);
                   okay::Vec2 mouse{0, 0};
                   unsigned buttons = 0;
-                  if (const Value* m = c.Get("mouse")) {
-                      if (const Value* x = m->Get("x")) if (x->IsNumber()) mouse.x = (float)x->number;
-                      if (const Value* y = m->Get("y")) if (y->IsNumber()) mouse.y = (float)y->number;
-                      if (const Value* b = m->Get("buttons")) for (const Value& k : b->array) if (k.IsNumber() && k.number >= 0 && k.number <= 2) buttons |= 1u << (int)k.number;
-                  }
-                  auto job = std::make_unique<PlayStepJob>(ed, frames, dt, std::move(held), std::move(tap), mouse, buttons);
-                  if (frames <= 30) {   // a few frames: answered at once, as before jobs existed
-                      okay::automation::JobInfo info;
-                      while (!job->Step(c.host(), info)) {}
-                      return info.result;
-                  }
-                  return c.StartJob(std::move(job), Value::Obj().Set("frames", Value::Num((double)frames)));
+                  const std::string bad = ReadPlayInput(c, held, tap, mouse, buttons);
+                  if (!bad.empty()) return Result::Fail(code::InvalidParams, bad);
+                  return RunPlayJob(c, std::make_unique<PlayStepJob>(ed, frames, dt, std::move(held), std::move(tap), mouse, buttons), frames);
               }, {code::InvalidParams}));
+    r.Add(EditorCommand("play.test", "Test the game in one call: press Play (unless it is playing), run frames with keys held, clicks on objects and the mouse, then read what happened and press Stop. The answer has every error and warning the run wrote (script errors and exceptions included, with their file and line when the language gives them), what the scripts printed, the clicks, and the watched objects' position, turn and colour at the end. Nothing the game did stays: Stop puts the scene back.",
+              {ArgDefault("frames", ParamType::Integer, "How many frames (1 to 36000).", Value::Num(120)),
+               Arg("seconds", ParamType::Number, "Instead of frames: how long, in game seconds (frames = seconds / dt)."),
+               ArgDefault("dt", ParamType::Number, "Seconds per frame.", Value::Num(1.0 / 60.0)),
+               ArgDefault("keys", ParamType::Array, "Keys held for every frame: \"w\", \"space\", \"left\", \"shift\" ...", Value::Arr()),
+               ArgDefault("tap", ParamType::Array, "Keys pressed for the first frame only.", Value::Arr()),
+               Arg("mouse", ParamType::Object, "{\"x\":..,\"y\":..,\"buttons\":[0,1,2]}: the pointer in screen pixels and the buttons held."),
+               Arg("clicks", ParamType::Array, "Clicks on objects: [{\"object\": \"Cube\", \"frame\": 30}] (pressed on that frame, let go on the next; \"at\": seconds instead of frame)."),
+               Arg("watch", ParamType::Array, "Objects whose position, turn and colour to report at the end (before Stop)."),
+               ArgDefault("stop", ParamType::Boolean, "Press Stop at the end (false: the game keeps playing for play.step and play.stop).", Value::Boolean(true)),
+               ArgDefault("maxLines", ParamType::Integer, "At most this many lines of each kind (errors, warnings, output).", Value::Num(50))},
+              "{ok, frames, time, playing, errors, warnings, errorLines, warningLines, output, clicks: [{object, frame, x, y, onScreen}], watch: [{object, position, rotation, scale, color}]} (over 30 frames it runs as a job between editor frames: {job, state} while it runs)",
+              flag::Mutates | flag::AllowInPlay | flag::Slow, [](Call& c, EditorState& ed) {
+                  const double dt = c.Num("dt", 1.0 / 60.0);
+                  if (!(dt > 0.0 && dt <= 0.1)) return Result::Fail(code::InvalidParams, "dt must be above 0 and at most 0.1 seconds.");
+                  long long frames = c.Int("frames", 120);
+                  if (c.Has("seconds")) {
+                      const double sec = c.Num("seconds", 2.0);
+                      if (!(sec > 0.0 && sec <= 600.0)) return Result::Fail(code::InvalidParams, "seconds must be above 0 and at most 600.");
+                      frames = (long long)std::ceil(sec / dt - 1e-9);
+                  }
+                  if (frames < 1 || frames > 36000) return Result::Fail(code::InvalidParams, "frames must be 1 to 36000.");
+                  std::vector<char> held, tap;
+                  okay::Vec2 mouse{0, 0};
+                  unsigned buttons = 0;
+                  const std::string bad = ReadPlayInput(c, held, tap, mouse, buttons);
+                  if (!bad.empty()) return Result::Fail(code::InvalidParams, bad);
+                  std::vector<PlayClick> clicks;
+                  if (const Value* cl = c.Get("clicks")) for (const Value& k : cl->array) {
+                      const Value* o = k.Get("object");
+                      if (!o || !o->IsString() || o->string.empty()) return Result::Fail(code::InvalidParams, "Each click names its object: {\"object\": \"Cube\", \"frame\": 30}.");
+                      PlayClick pc;
+                      pc.object = o->string;
+                      if (const Value* f = k.Get("frame")) if (f->IsNumber()) pc.frame = (long long)f->number;
+                      if (const Value* at = k.Get("at")) if (at->IsNumber()) pc.frame = (long long)std::floor(at->number / dt);
+                      if (pc.frame < 0 || pc.frame >= frames - 1) return Result::Fail(code::InvalidParams, "A click's frame must be from 0 to " + std::to_string(frames - 2) + " (it is let go on the next frame).");
+                      clicks.push_back(std::move(pc));
+                  }
+                  if (clicks.size() > 100) return Result::Fail(code::InvalidParams, "At most 100 clicks.");
+                  PlayReport rep;
+                  rep.on = true;
+                  rep.stopAfter = c.Bool("stop", true);
+                  rep.maxLines = (std::size_t)std::max(1LL, std::min(500LL, c.Int("maxLines", 50)));
+                  if (const Value* w = c.Get("watch")) for (const Value& o : w->array) if (o.IsString()) rep.watch.push_back(o.string);
+                  okay::automation::InstallLogRing();
+                  rep.mark = LogMark();   // before Play: a script that does not compile says so when Play starts
+                  if (!ed.isPlaying()) {
+                      const std::string why = ed.PlayBlockedReason();
+                      if (!why.empty()) return Result::Fail(code::Refused, why);
+                      ed.Play();
+                      if (!ed.isPlaying()) return Result::Fail(code::Failed, "Play did not start.");
+                  }
+                  return RunPlayJob(c, std::make_unique<PlayStepJob>(ed, frames, dt, std::move(held), std::move(tap), mouse, buttons, std::move(clicks), std::move(rep)), frames);
+              }, {code::InvalidParams, code::Refused, code::Failed}));
     r.Add(EditorCommand("play.state", "Whether the game is playing or paused, its game time and frame count, and why Play is refused if it is.",
               {}, "{playing, paused, time, frames, playBlocked}", 0, [](Call&, EditorState& ed) {
                   return Result::Ok(Value::Obj().Set("playing", Value::Boolean(ed.isPlaying())).Set("paused", Value::Boolean(ed.isPlaying() && ed.paused()))

@@ -1,5 +1,5 @@
 // Automation commands that are okay command-line commands: the project, its files and assets, checks and builds
-// (project.*, scene.list / scene.check, script.check, vs.list / vs.check, asset.*, build.*, cli.run). Each one runs the
+// (project.*, scene.list / scene.check, vs.list / vs.check, asset.*, build.*, cli.run). Each one runs the
 // command line's own code in this process (okaycli::Main, the same as the editor's Command Line panel) with its --json
 // output, and hands that back as the command's data, so the files are found, imported and checked exactly as `okay`
 // and the editor do; nothing here reads a project file itself. Our own code.
@@ -193,13 +193,6 @@ void AddAutomationCommands(Registry& r) {
               {okay::automation::Arg("scenes", ParamType::Array, "Scene files to check (default: every scene).")}, "{exitCode, output}", 0, [](Call& c) {
                   std::vector<std::string> a = {"scene", "check"};
                   for (const auto& s : Strings(c, "scenes")) a.push_back(s);
-                  a.push_back("--json");
-                  return RunCli(c, a, true);
-              }));
-    r.Add(Cmd("script.check", "Check OkayScript files for errors with line numbers (okay script check; all the project's when none is named).",
-              {okay::automation::Arg("files", ParamType::Array, "Script files (default: every script).")}, "{exitCode, output: {files: [{file, problems}]}}", 0, [](Call& c) {
-                  std::vector<std::string> a = {"script", "check"};
-                  for (const auto& s : Strings(c, "files")) a.push_back(s);
                   a.push_back("--json");
                   return RunCli(c, a, true);
               }));

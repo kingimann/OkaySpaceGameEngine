@@ -201,6 +201,29 @@ same functions as the Okay API's `World` area. A road's SplineMesh is rebuilt wh
 numbered over the written ones only (a plant layer's chunks left gaps), so undo and redo (which replay the scene as
 text) work over a scene with roads and forests.
 
+## Coding: script files end to end (round 6, owner 2026-12-10)
+
+Owner, 2026-12-10: "I want it to work so well it can model stuff and code." Audit part C3. The `script.*` group grew
+from running throw-away code (script.run) to writing the game's own scripts:
+- `script.write` (create or replace a file; a new one starts from the starter script), `script.edit` (exact text or
+  line ranges, all or none), `script.read` (numbered lines): each change is ONE undo step (the file rides on it through
+  `Host::RecordFileEdit`, with the objects that run the file), the answer is a diff (our own line diff: the longest
+  common run of lines) and the check. Objects that run the file take the new text (`ScriptComponent::LoadSource`, or
+  `HotSwap` while playing); text that does not compile is saved but never replaces a working script on an object.
+- `script.check` (moved here from the command-line group; works with no project and on text): the language's own parser
+  (`IScriptVM::ValidateAll`, every error with line and column), `Okay.<Area>.<name>` names the API does not have with
+  the nearest real one (`OkayApiUnknownName`), another engine's names (`FindRemovedApiUses`), and an event function one
+  or two letters off a real hook (`on_clik`). Each problem carries the line's code.
+- `script.attach` / `script.detach`: a Script component that runs the file, with per-object settings.
+- `play.test` (editor): Play, N frames or seconds with keys, clicks on objects (pressed at the object's middle as the
+  main camera sees it, so `Scene::DispatchPointer` sends `on_click`) and the mouse, then the run's errors, warnings and
+  script output from the log, the watched objects' position, turn and colour, and Stop. It is play.step's job with a
+  report added (one job class).
+- The registry's `scriptApi` section lists the hooks too (`hook.on_click` ...); the summary (the assistant's prompt and
+  MCP's instructions) teaches write - check - attach - play.test - read - fix, the OkayScript shape (variables, event
+  functions, `Okay.<Area>.<name>(args, target)`), every hook and area, and `registry_get {section: scriptApi, filter}`.
+- C# goes through the same commands where the build has it (`CreateScriptVM("csharp")`); not built here.
+
 ## Where the commands live (each calls the system that already does the work)
 
 | Group | File | Calls |
@@ -209,13 +232,15 @@ text) work over a scene with roads and forests.
 | scene (new, open, save, state), object, editor.select, prefab, undo, play, ui | `editor/AutomationEditor.cpp` | EditorState, SceneSerializer, `GetUIScreenRect`, PlayTest's input order |
 | model (guide, ops, apply, info, faces, pick, check, shape, template.list / make / set / randomise / check, save, parts) | `editor/AutomationModeling.cpp` | the table of modeling operations (`modeling::RunModelOp`), read-back (`DescribeFaces`, `PickFaces`, `SummariseMesh`, `CheckMesh`), the Mesh shapes, Guided creation (`guided::Create`, `Regenerate`, `Validate`), Model Files, `FitColliders`; the mesh-only half of each is `oked::automation::modelcmd` (feature map 3.14) |
 | vs (node_types, inspect, create, add_node, connect, set_node, remove_node) | `editor/AutomationVs.cpp` | the Visual Script editor's model (`VsEditGraph`, pin types), `vs::ValidateGraphText` |
-| project, scene.list/check, script.check, vs.list/check, asset, build, cli.run | `tools/okay-cli/AutomationCli.cpp` | `okaycli::Main` with `--json` (the okay command line's own code) |
+| project, scene.list/check, vs.list/check, asset, build, cli.run | `tools/okay-cli/AutomationCli.cpp` | `okaycli::Main` with `--json` (the okay command line's own code) |
 | op.list, op.run, op.<menu item id> | `editor/AutomationOps.cpp` | the menu models, main.cpp's menu functions (`Hooks()`), `editor/MenuActions.cpp`, the toolbar model (`ToolbarModel.hpp`) |
 | job, light, nav, material, terrain, animgraph, timeline | `engine/src/Automation/SystemCommands.cpp` | the host's JobTable, SceneLightBake, NavMeshSurface::StartBake / PollBake, Material (.okaymat), Terrain's brushes, AnimStateMachine, Sequence (.okayseq) |
 | prefab.open / save / revert / close / state, editor.tools | `editor/AutomationEditor.cpp` | EditorState's prefab mode (OpenPrefab, SavePrefab, RevertPrefab, ClosePrefab), the toolbar model |
 | world.*, scene.environment, view.* | `engine/src/Automation/WorldCommands.cpp` | `okay::world` (WorldBuild.hpp), `Scene::RenderSettings`, `Host::EditorView` / `SetEditorView` |
 | registry.get | `engine/src/Automation/EngineRegistry.cpp` | the command table, component.types / describe, `OkayApiEntries`, `world::Kinds`, the asset type table |
 | script.run | `engine/src/Automation/ScriptRun.cpp` | `CreateScriptVM` (OkayScriptVM, LuaScriptVM, JavaScriptVM), the shared script table |
+| script.read / write / edit / check / attach / detach | `engine/src/Automation/ScriptCommands.cpp` | `CreateScriptVM` + `ValidateAll`, `OkayApiUnknownName`, `FindRemovedApiUses`, `OkayApiHooks`, `StarterScriptSource`, `ScriptComponent`, `WriteAssetText` |
+| play.test | `editor/AutomationEditor.cpp` | play.step's `PlayStepJob` with clicks and a report, `Camera::WorldToScreen`, the log ring |
 
 `component.call`, `component.get/set` and `script.call` reach every bound class and method (the generated script
 bindings, the same table OkayScript, C# and visual scripts use) and every Inspector property, so most of the engine

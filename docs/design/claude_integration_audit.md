@@ -3,8 +3,8 @@
 Internal record. Owner's request of 2026-12-09: find out why Claude builds better maps in Roblox than in OkayEngine,
 improve the existing integration (no second one), give Claude a machine-readable registry of what the engine can do,
 keep every world-building function usable without Claude, and stop the lag and crashes while it works.
-This note has five parts: what exists (A), the registry (B), what stage 1 added (C), what stage 2 added (C2), and the
-plan for the rest (D).
+This note has these parts: what exists (A), the registry (B), what stage 1 added (C), what stage 2 added (C2), coding
+(C3), modeling (C4), the real picture (C5), and the plan for the rest (D).
 The system itself is described in `docs/engine/automation.md`; feature map 41.15 (Automation Commands) and 2.14
 (World Building).
 
@@ -225,6 +225,43 @@ What stage 2 did not do (left in the plan): density maps for plants; `asset.size
 sizes); the Scene view's own picture (stage 3: `viewport.screenshot` and `world.lighting` still draw with the software
 renderer); the MCP `build_level` prompt still names the stage 1 commands (it has an OkayScript port that would have to
 change with it; the instructions sent with every MCP session do name the new ones).
+
+## C3. Coding, end to end (2026-12-10)
+
+Owner, 2026-12-10: "How well is Claude integrated into the engine. I want it to work so well it can model stuff and
+code." Branch `claude/claude-integration-4`.
+
+The chat: the AI Agent tab as a chat was already on main (#1600, squash of `claude2/ai-assistant` up to 9a111e515).
+The branch's one later commit (e1c789195, "WIP ... request size for tool search not measured yet") only put a
+placeholder in `docs/editor/ai_assistant.md`; main already has the measured line (62,390 bytes sent, 1,283 read up
+front, printed by `test_automation`). Nothing was left to merge.
+
+Before: Claude could run throw-away code (`script.run`), check OkayScript files through the command line
+(`script.check`, only in a project, only OkayScript), and press Play and step frames (`play.*`). It could not write a
+script file, put it on an object, or see what the game did with it except by reading the whole log; nothing told it
+the hooks or that a name it wrote did not exist until the game ran.
+
+| Need | Command | What it does |
+|---|---|---|
+| Create, replace, change a script | `script.write`, `script.edit`, `script.read` | One undo step each (the file and the objects that run it); a line diff; the check in every answer; a starter script for a new file; exact-text or line-range edits, all or none, with a hint when the text to find is not there exactly |
+| Know it compiles and calls real functions | `script.check` | Parser errors with line and column for every language the build runs; unknown `Okay.<Area>.<name>` with the nearest name; other engines' names; misspelt hooks (warning) |
+| Put it on an object | `script.attach`, `script.detach` | A Script component running the file, with per-object settings |
+| See it run | `play.test` | Play, N frames or seconds, keys, clicks on objects (at the object's middle on the game screen, so the scene's own pointer code sends `on_click`), errors / warnings / script output from the log, watched objects' position, turn and colour, Stop |
+| Write calls that exist | registry `scriptApi` (now with the hooks) and the prompt | The summary names every hook and area and how to list an area's calls |
+
+The prompt (`EngineRegistrySummary`, also MCP's instructions) now has a "Game scripts" paragraph: write - attach -
+check - play.test - read - fix, the OkayScript shape, the events and the areas, and "only call functions that exist".
+
+Tests (`test_automation`): "Coding: script.write / edit / read / check / attach / detach ..." (the file and diff, line
+and column of a wrong name, all-or-nothing edits, one Undo per write, line edits, the check in Lua, JavaScript and
+OkayScript, attach with settings, play.test with a click turning the cube red and turning it, a failing script
+reported, a broken text never replacing a working one, bad input refused) and "AI agent writes a game script" (a fake
+Messages API sends what a model would: a first version with a wrong name, the fix, attach, a test run; the run ends in
+5 requests, the model sees `compiles:false` then `true` and a clean `play_test`; the whole run undoes as one).
+
+Not done: C# was not built here (the commands call `CreateScriptVM("csharp")` where the build has it); the check does
+not know an object's own variables or a script's types beyond what each language's parser reports; `play.test` reads
+the log, so an error a language does not log is not seen.
 
 ## D. Plan
 

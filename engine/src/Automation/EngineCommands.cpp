@@ -1072,6 +1072,7 @@ void AddLog(Registry& r) {
 
 namespace detail {
 void AddScriptRunCommands(Registry& r);   // ScriptRun.cpp
+void AddScriptFileCommands(Registry& r);  // ScriptCommands.cpp: script.read / write / edit / check / attach / detach
 
 void RegisterSystemCommands(Registry& r);   // SystemCommands.cpp: job, light, nav, material, terrain, animgraph, timeline
 void RegisterWorldCommands(Registry& r);    // WorldCommands.cpp: world.*, scene.environment, view.* (okay/Scene/WorldBuild.hpp)
@@ -1083,6 +1084,7 @@ void RegisterEngineCommands(Registry& r) {
     RegisterWorldCommands(r);
     RegisterRegistryCommands(r);
     AddScriptRunCommands(r);
+    AddScriptFileCommands(r);
     AddApi(r);
     AddScene(r);
     AddComponents(r);

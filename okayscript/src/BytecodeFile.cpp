@@ -180,6 +180,9 @@ private:
         o.U8(Kind(fn.returnKind));
         o.I32(fn.line);
         o.U32(AddChunk(fn.code));
+        // format 1.3: the parameters' list and map item types (design note 131)
+        o.U32((std::uint32_t)fn.paramItems.size());
+        for (unsigned char k : fn.paramItems) o.U8(k);
     }
     // A member's visibility as one byte: 0 private, 1 public, 2 internal (design note 75; files written before it hold
     // only 0 and 1, which mean the same).
@@ -191,6 +194,7 @@ private:
             o.U8(Kind(f.kind));
             o.U8(Vis(f));
             o.I32(f.initCode ? (int)AddChunk(f.initCode) : -1);
+            o.U8(f.items);   // format 1.3: a list or map field's item type (design note 131)
         }
     }
     void Methods(Out& o, const std::unordered_map<std::string, MethodDef>& ms) {
@@ -556,6 +560,11 @@ private:
         fn.returnKind = (unsigned char)in.U8();
         fn.line = in.I32();
         p.body = UseChunk(in, in.U32(), ChunkRole::Function, fn.params);
+        if (m_minor >= 3) {
+            const std::size_t ni = in.Count(1);
+            if (ni > fn.params.size()) in.Bad("a function has more item types than parameters");
+            for (std::size_t i = 0; i < ni; ++i) fn.paramItems.push_back(Items(in));
+        }
         m_pending.push_back(std::move(p));
     }
     void ReadFunctions(std::pair<const unsigned char*, std::size_t> s) {
@@ -575,6 +584,12 @@ private:
         d.isPublic = v == 1;
         d.isInternal = v == 2;
     }
+    // A list or map's item type byte (CollectionItems): 0, or 0x40 with 0x20 for a map and a kind below 16.
+    static unsigned char Items(In& in) {
+        const unsigned v = in.U8();
+        if (v != 0 && (v & 0x80 || !(v & 0x40))) in.Bad("an item type is " + std::to_string(v));
+        return (unsigned char)v;
+    }
     void Fields(In& in, std::vector<FieldDef>& fields) {
         const std::size_t n = in.Count(10);
         fields.resize(n);
@@ -583,6 +598,7 @@ private:
             f.kind = (unsigned char)in.U8();
             ReadVis(in, f);
             m_pendingFields.push_back({&f, OptChunk(in, in.I32(), ChunkRole::Expression)});
+            if (m_minor >= 3) f.items = Items(in);
         }
     }
     void Methods(In& in, std::unordered_map<std::string, MethodDef>& ms) {

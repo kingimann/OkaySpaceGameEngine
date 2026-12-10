@@ -174,6 +174,28 @@ int main() {
         okayscript::ReadBytecode(Compile(src), q, &info);
         for (const okayscript::Instr& i : q.topCode->code) CHECK(i.op != okayscript::Op::CopyValue);
     }
+    TEST("a parameter's and a field's list item type survive a bytecode file (format 1.3, design note 131)");
+    {
+        const char* src = "class Bag {\n    public List<long> items\n}\n"
+                          "function Sum(List<long> xs) -> long {\n    return xs[0] + xs[1]\n}\n"
+                          "print(Sum([2147483647, 1]))\nvar b = Bag { items = [2147483647, 2] }\nprint(b.items[0] + b.items[1])\n";
+        std::string typedBytes;
+        {
+            okayscript::detail::TypedNumbersScope on(true);
+            okayscript::Program p;
+            okayscript::ParseSource(src, p);
+            typedBytes = okayscript::WriteBytecode(p, "items.okay");
+        }
+        okayscript::Program p;
+        okayscript::ReadBytecode(typedBytes, p);
+        CHECK_EQ((int)p.functions.at("Sum").paramItems.size(), 1);
+        CHECK_EQ((int)p.functions.at("Sum").paramItems[0], (int)okayscript::CollectionItems(okayscript::KI64, false));
+        CHECK_EQ((int)p.classes.at("Bag").fields.at(0).items, (int)okayscript::CollectionItems(okayscript::KI64, false));
+        okayscript::Interpreter in;
+        okayscript::InstallStandardLibrary(in);
+        in.GetLimits().nativeNumbers = true;
+        CHECK_EQ(oktest::Run(typedBytes, &in), std::string("2147483648\n2147483649\n"));
+    }
     TEST("loaded chunks hold the same instructions as compiled ones");
     {
         okayscript::Program src;

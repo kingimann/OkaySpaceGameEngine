@@ -589,7 +589,10 @@ true
 ```
 
 Its `List<int> xs = ..` keeps the item type with the list, so `xs.Add("three")` is an error at that line there too,
-while it runs. Still different there (design note 126.3):
+while it runs. Since 2026-12-10 (design note 131) a parameter or a field written `List<long> xs` and `List<long>()`
+give the item type too, and a `List<long>` where a `List<int>` is wanted is an error ("expected List<int>, found
+List<long>", natively OS2002). Still different there (design note 126.3): a plain variable given a new untyped list
+later (`xs = [1, 2]`) does not check its items;
 `var xs = [1, 2]` is a growable list in the VM and a fixed array natively; `m[k] = v` adds a missing key in the VM
 and panics natively; `Map<string, V>` natively wants `string` keys (write `Map<string_view, V>`).
 

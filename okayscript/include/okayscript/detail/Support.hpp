@@ -275,28 +275,51 @@ template <class V> V ItemFor(const V& c, const V& v) {
     const unsigned char k = ItemKindOf(c);
     return k == KAny ? v : AsItem(k, v, c.IsMap());
 }
+/// v given to a declaration, a parameter or a field of a `List<T>` or `Map<K, V>` (`items`: CollectionItems; design
+/// notes 126 and 131), with the typed number model on: a list (map) with no item type yet gets T, each item (value)
+/// converted and checked; one that has another item type already is refused, as natively (OS2002, "expected
+/// List<int>, found List<long>"). An empty list where a map is wanted (`{}` is one) becomes an empty map. Anything
+/// else is returned as it is.
+template <class V> V TypedCollection(V v, unsigned char items) {
+    if constexpr (HasInt<V>::value) {
+        if (!items || !TypedNumbersOn()) return v;
+        const unsigned char k = (unsigned char)(items & 0x0F);
+        const bool isMap = (items & 0x20) != 0;
+        auto word = [](unsigned char kind) {
+            std::string s = KindName(kind, true);
+            const std::size_t sp = s.find(' ');
+            return sp == std::string::npos ? s : s.substr(sp + 1);
+        };
+        auto differ = [&](unsigned char had) {
+            if (k == KAny || had == KAny || had == k) return;
+            throw RuntimeError(isMap ? "expected a Map of " + word(k) + " values, found one of " + word(had) + " values"
+                                     : "expected List<" + word(k) + ">, found List<" + word(had) + ">", 0);
+        };
+        if (isMap && v.IsArray() && v.AsArray() && v.AsArray()->empty()) v = V::MakeMap();
+        if (auto arr = v.AsArray()) {
+            if (isMap) return v;
+            differ(arr->itemKind);
+            if (arr->itemKind == k) return v;
+            for (V& x : *arr) x = AsItem(k, x);
+            arr->itemKind = k;
+        } else if (auto m = v.AsMap()) {
+            if (!isMap || IsClassInstance(v) || IsCallableValue(v)) return v;
+            differ(m->valueKind);
+            if (m->valueKind == k) return v;
+            for (auto& kv : *m) kv.second = AsItem(k, kv.second, true);
+            m->valueKind = k;
+        }
+    }
+    (void)items;
+    return v;
+}
 /// `List<int> xs = value` / `Map<string, int> m = value` (the parser wraps the value in a call of __typed_items with
 /// the item kind, and 1 for a map): every item (value) converted and checked, and the kind kept with the list (map).
 /// An empty list where a map is declared (`{}` is one) becomes an empty map. Anything else is returned as it is.
 template <class V> V TypedItems(std::vector<V>& a) {
     if (a.empty()) return V{};
-    V v = a[0];
-    if constexpr (HasInt<V>::value) {
-        if (!TypedNumbersOn() || a.size() < 3) return v;
-        const unsigned char k = (unsigned char)SafeInt(a[1].AsFloat());
-        const bool isMap = a[2].AsBool();
-        if (isMap && v.IsArray() && v.AsArray() && v.AsArray()->empty()) v = V::MakeMap();
-        if (auto arr = v.AsArray()) {
-            for (V& x : *arr) x = AsItem(k, x);
-            arr->itemKind = k;
-        } else if (auto m = v.AsMap()) {
-            if (!IsClassInstance(v) && !IsCallableValue(v)) {
-                for (auto& kv : *m) kv.second = AsItem(k, kv.second, true);
-                m->valueKind = k;
-            }
-        }
-    }
-    return v;
+    if (a.size() < 3) return a[0];
+    return TypedCollection(a[0], CollectionItems((unsigned char)SafeInt(a[1].AsFloat()), a[2].AsBool()));
 }
 /// The items of a list literal `[1, 2.5]` in the typed number model: a whole-number literal that fits an int becomes
 /// an int and a float literal a double, as natively (an array's items have the type of its first); one that does not

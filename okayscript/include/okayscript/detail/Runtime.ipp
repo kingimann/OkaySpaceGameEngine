@@ -442,6 +442,7 @@ template <class V> const FieldDef* BasicRuntime<V>::SelfField(const std::string&
 template <class V> void BasicRuntime<V>::WriteField(const V& inst, const FieldDef& f, const V& v) {
     auto mp = inst.AsMap();
     if (!mp) throw RuntimeError("can't set '" + f.name + "': the object is null", 0);
+    if (f.items) { (*mp)[f.name] = detail::TypedCollection<V>(v, f.items); return; }   // design note 131
     (*mp)[f.name] = (f.kind & 0x0F) ? CoerceToKind<V>(f.kind, v, f.name) : v;
 }
 template <class V> V BasicRuntime<V>::GetMember(const V& inst, const std::string& name, bool external) {
@@ -545,6 +546,7 @@ template <class V> V BasicRuntime<V>::MakeInstance(const std::string& type, std:
         for (auto& f : (*k)->fields) {
             V v = f.HasInit() ? EvalCode(f.init.get(), f.initCode) : DefaultForKind<V>(f.kind);
             if (f.kind & 0x0F) v = CoerceToKind<V>(f.kind, v, f.name);
+            if (f.items) v = detail::TypedCollection<V>(std::move(v), f.items);   // design note 131
             (*inst.AsMap())[f.name] = std::move(v);
         }
     }
@@ -1031,6 +1033,7 @@ V BasicRuntime<V>::InvokeCall(const FunctionDecl& fn, const V* args, std::size_t
             if (i < argc) v = args[i];
             else if (fn.HasDefault(i)) v = detail::DefaultArg(*this, fn, i);
             else if (k) v = DefaultForKind<V>(k);
+            if (i < fn.paramItems.size() && fn.paramItems[i]) v = detail::TypedCollection<V>(std::move(v), fn.paramItems[i]);
             detail::BindParam(*this, code, frame, i, std::move(v), k, fn.params[i]);
         }
     } else {
@@ -1043,6 +1046,7 @@ V BasicRuntime<V>::InvokeCall(const FunctionDecl& fn, const V* args, std::size_t
             if (present[i]) v = slot[i];
             else if (fn.HasDefault(i)) v = detail::DefaultArg(*this, fn, i);
             else v = k ? DefaultForKind<V>(k) : V{};
+            if (i < fn.paramItems.size() && fn.paramItems[i]) v = detail::TypedCollection<V>(std::move(v), fn.paramItems[i]);
             detail::BindParam(*this, code, frame, i, std::move(v), k, fn.params[i]);
         }
     }

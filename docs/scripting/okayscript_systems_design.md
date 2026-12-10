@@ -11148,3 +11148,36 @@ null). The VM's own tests and CLI cases pass unchanged.
 
 **Written from, and IP.** Written from our native compiler's optional rules (the wiki's Data Types and Variables and
 Arrays and Collections pages) and the VM's existing `??` code, in our own words. **Possible IP conflicts:** none found.
+
+## 131. One syntax for native and VM: list and map item types from parameters, fields and `List<T>()` (2026-12-10)
+
+Unification step 6, design note 126.3: the VM kept a list's item type only when a declaration `List<int> xs = ..`
+made it, so a `List<long>` parameter or field took untyped items (`Sum([2147483647, 1])` overflowed an int in the VM;
+natively the items are longs), `List<int>()` alone made a list that took text, and a `List<long>` given where a
+`List<int>` was wanted was silently converted in place (natively OS2002).
+
+- The VM parser reads the item type of a parameter (`function F(List<long> xs)`), an instance field (`public
+  List<int> items`) and `List<T>()` / `Map<K, V>()` (ItemKindAt, Parser.cpp) and keeps it in one byte
+  (`CollectionItems`, Environment.hpp: `FunctionDecl::paramItems`, `FieldDef::items`); `List<T>()` is wrapped in
+  `__typed_items` as a typed declaration's value is.
+- With the typed number model on, `detail::TypedCollection` (Support.hpp; the declaration's `__typed_items` now uses
+  it too) runs where the value goes in: binding the argument (InvokeCall, so an error names the call's line, as
+  natively), writing the field (WriteField: `p.items = ..`, `P { items = .. }`, `P(..)` from the fields, `with`) and
+  a field's starting value. A list or map with no item type yet gets it, each item converted and checked (an error
+  at that line for text in a `List<int>`); one with another item type is refused with the native message
+  ("expected List<int>, found List<long>"; for a map "expected a Map of long values, found one of int values").
+- A bytecode file keeps both bytes (format 1.3: after a function's body, the parameters' item bytes; after a field's
+  starting value, its item byte).
+- Under the engine's rules nothing changes (TypedCollection returns the value as it is).
+- Still different: a variable given another list later (`xs = [1, 2]`) does not check it (the VM keeps no item type
+  with a variable; `xs = List<int>()` does carry one); static fields and lambda parameters are not checked; a list
+  given to a parameter with no item type yet takes that type for the caller too (natively the caller's list already
+  had one); a `List<P>` of a class or struct is not checked.
+
+**Tests.** `tests/both/agree/typed_items_params_fields`; `tests/both/refuse/param_list_wrong_items`,
+`field_list_wrong_items`, `field_list_add_wrong_type`, `new_list_add_wrong_type`; `tests/both/panic/
+field_list_item_overflow`; `okayscript/tests/test_bytecode.cpp` "a parameter's and a field's list item type survive
+a bytecode file". The VM's own tests and CLI cases pass unchanged.
+
+**Written from, and IP.** Written from our native compiler's typing of List and Map (`Check.cpp`, the wiki's Arrays
+and Collections page) and the VM's existing `__typed_items`, in our own words. **Possible IP conflicts:** none found.

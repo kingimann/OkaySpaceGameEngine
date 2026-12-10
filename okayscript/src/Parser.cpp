@@ -551,6 +551,7 @@ private:
             do {
                 // `dt`, `float dt`, `List<int> xs`, `ref int n` — the last identifier is the name.
                 const unsigned char pk = (unsigned char)(DeclKindAhead() & 0x0F);
+                const auto item = ItemKindAhead();   // `List<int> xs`: its argument's items (design note 131)
                 RefuseRefParameter();
                 std::string p = ConsumeIdentRun("parameter");
                 ExprPtr def;
@@ -561,6 +562,10 @@ private:
                     if (prev == p) throw ScriptError("parameter '" + p + "' is already in this function", Peek().line);
                 decl.params.push_back(p);
                 decl.paramKinds.push_back(pk);
+                if (const unsigned char items = CollectionItems(item.first, item.second)) {
+                    decl.paramItems.resize(decl.params.size() - 1);
+                    decl.paramItems.push_back(items);
+                }
                 decl.defaults.push_back(std::move(def));
             } while (Match(Tok::Comma));
         }
@@ -695,6 +700,10 @@ private:
             ++n;
         }
         if (n < 2) return {KAny, false};
+        return ItemKindAt(typeTok);
+    }
+    // The item type of the type written at token typeTok (`List<int>`, `Map<string, long>`), as ItemKindAhead.
+    std::pair<unsigned char, bool> ItemKindAt(std::size_t typeTok) const {
         const std::string& w = m_toks[typeTok].text;
         if ((w != "List" && w != "Map") || m_toks[typeTok + 1].type != Tok::Lt) return {KAny, false};
         std::size_t i = typeTok + 2;
@@ -812,13 +821,15 @@ private:
             if (cls.base == name) throw ScriptError(name + " can't extend itself", line);
         }
         Expect(Tok::LBrace, "'{'");
-        auto addField = [&](std::string fname, unsigned char kind, int vis, ExprPtr init, bool isStatic) {
+        auto addField = [&](std::string fname, unsigned char kind, int vis, ExprPtr init, bool isStatic,
+                            unsigned char items = 0) {
             auto& list = isStatic ? cls.staticFields : cls.fields;
             for (auto& f : list)
                 if (f.name == fname) throw ScriptError(name + " already has a field named '" + fname + "'", Peek().line);
             FieldDef fd;
             fd.name = std::move(fname);
             fd.kind = (unsigned char)(kind & 0x0F);
+            fd.items = items;
             SetVisibility(fd, isStatic ? 1 : vis);
             fd.init = std::move(init);
             list.push_back(std::move(fd));
@@ -988,6 +999,8 @@ private:
             if (Check(Tok::Var) || IsTypedVarDeclAhead()) {
                 const bool isVarWord = Match(Tok::Var);
                 const unsigned char kind = Check(Tok::Ident) ? flags : KAny;
+                const auto item = isVarWord ? std::make_pair((unsigned char)KAny, false) : ItemKindAhead();
+                const unsigned char items = isStatic ? 0 : CollectionItems(item.first, item.second);   // design note 131
                 const int declLine = Peek().line;
                 std::string fname = ConsumeIdentRun("field name");
                 SkipAutoPropertyBody();
@@ -995,14 +1008,14 @@ private:
                 int initCol = Peek().column;
                 if (Match(Tok::Assign)) { initCol = Peek().column; init = ParseInitializer(isVarWord); }
                 CheckLiteralInit(kind, fname, init.get(), declLine, initCol);
-                addField(std::move(fname), kind, vis, std::move(init), isStatic);
+                addField(std::move(fname), kind, vis, std::move(init), isStatic, items);
                 while (Match(Tok::Comma)) {
                     std::string n2 = Expect(Tok::Ident, "field name").text;
                     ExprPtr i2;
                     int col2 = Peek().column;
                     if (Match(Tok::Assign)) { col2 = Peek().column; i2 = ParseExpression(); }
                     CheckLiteralInit(kind, n2, i2.get(), declLine, col2);
-                    addField(std::move(n2), kind, vis, std::move(i2), isStatic);
+                    addField(std::move(n2), kind, vis, std::move(i2), isStatic, items);
                 }
                 Match(Tok::Semicolon);
                 continue;
@@ -2121,10 +2134,11 @@ private:
                 const std::size_t after = SkipTypeSuffix(m_pos);
                 if (after != m_pos && m_toks[after].type == Tok::LParen && m_toks[after + 1].type == Tok::RParen) {
                     CheckTypeWords(m_pos - 1, after);
+                    const auto item = ItemKindAt(m_pos - 1);   // the new list keeps its item type (design note 131)
                     m_pos = after + 2;
                     auto call = std::make_unique<CallExpr>(name == "Map" ? "__new_map" : "__new_list");
                     call->line = nameLine;
-                    return call;
+                    return TypedItemsInit(std::move(call), item);
                 }
             }
             // Generic call `GetComponent<Type>(args)` — pass the type name as the

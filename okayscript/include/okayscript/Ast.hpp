@@ -98,6 +98,9 @@ struct FunctionDecl {
     std::string name;
     std::vector<std::string> params;
     std::vector<unsigned char> paramKinds;   ///< `int dmg` converts / checks its argument
+    /// `List<int> xs`: the item type its argument is converted to and checked against (CollectionItems; empty, or
+    /// one per parameter, 0 for most)
+    std::vector<unsigned char> paramItems;
     std::vector<ExprPtr> defaults;           ///< null unless the parameter was written `a = expr`
     StmtList body;
     unsigned char returnKind = 0;            ///< `int Score()` converts what it returns
@@ -120,6 +123,7 @@ struct FunctionDecl {
 struct FieldDef {
     std::string name;
     unsigned char kind = 0;
+    unsigned char items = 0;   ///< `List<int> xs`: the item type its values are converted to and checked against (CollectionItems)
     bool isPublic = false;
     bool isInternal = false;   ///< `internal` (design note 75): any code of the script file (not shown in the Inspector)
     ExprPtr init;

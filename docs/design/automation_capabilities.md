@@ -93,6 +93,17 @@ what exists (Tested / Implemented / Incomplete) and what is missing, then builds
 | V-6 | Runtime behaviour: play for N frames, read state and log | `play.test` (Play, frames or seconds, keys, clicks on objects, errors / warnings / output, watched objects, Stop), `play.*`, `log.read` | Tested | `automation` "Coding" (a click turns the cube red, it turns, a failing script is reported) |
 | V-7 | Several sides of one object in one picture | `viewport.screenshot` `sides` | Tested | `automation` "Modeling props" (four sides of each prop) |
 
+### Core lane: next, in order
+
+1. C-10 the cheaper undo: a step that records only the objects a command touched (exists: `EditorState::SyncHistory`
+   writes and compares the whole scene; test: undo cost on a 5,000-object scene, and the same scene text after undo).
+2. C-7 per-caller permissions in `Registry::Run` (a caller name and an allow-list in `RunOptions`, set by MCP, the link,
+   the chat and scripts; test: a look-only caller refused a change with `refused`). Mcp.cpp has an OkayScript port that
+   must change with it.
+3. X-4 / X-5: one engine call that runs a command from a visual-script node and from OkayBuilder's plan (exists:
+   `Automation.Call` in the shared script table, refused outside script.run; OkayBuilder builds graphs directly).
+4. V-4 depth, normal and object-id pictures (the software renderer keeps a depth buffer; object ids need a pass).
+
 ## M. Modeling (part 1) and MV. Modeling intelligence (part 2)
 
 To be filled by the Modeling lane's audit (vertex / edge / face editing, extrude, bevel, subdivide, inset, loop cut,

@@ -2,6 +2,7 @@
 // and written back in their one order. The records are comment lines every reader skips. Written for this project from the design
 // note.
 #include "BuildDetail.hpp"
+#include "okay/Core/StringUtil.hpp"
 
 #include <algorithm>
 #include <cstdlib>
@@ -44,19 +45,6 @@ bool Int(const std::string& s, long long& out) {
     out = std::strtoll(s.c_str(), &end, 10);
     return end && *end == '\0';
 }
-std::vector<std::string> Split(const std::string& s, char sep) {
-    std::vector<std::string> out;
-    std::string cur;
-    for (char c : s) { if (c == sep) { if (!cur.empty()) out.push_back(cur); cur.clear(); } else cur += c; }
-    if (!cur.empty()) out.push_back(cur);
-    return out;
-}
-std::string Join(const std::vector<std::string>& v, const char* sep) {
-    std::string s;
-    for (const std::string& x : v) s += (s.empty() ? "" : sep) + x;
-    return s;
-}
-
 } // namespace
 
 Records ReadRecords(const VsEditGraph& g) {
@@ -73,7 +61,7 @@ Records ReadRecords(const VsEditGraph& g) {
         if (k == "section" && t.size() == 8 && t[6] == "parts" && Int(t[4], n)) {
             SectionRecord s;
             s.id = t[2]; s.rule = t[3]; s.version = (int)n; s.answers = ReadPairs(Unq(t[5]));
-            if (t[7] != "-") s.parts = Split(t[7], ',');
+            if (t[7] != "-") s.parts = okay::str::SplitTrimmed(t[7], ',');
             if (SectionNumber(s.id) > 0 && !r.Section(s.id)) r.sections.push_back(s);
         } else if (k == "node" && t.size() == 9 && Int(t[2], n)) {
             NodeRecord nr;
@@ -92,7 +80,7 @@ Records ReadRecords(const VsEditGraph& g) {
             wires.push_back(w);
         } else if (k == "var" && (t.size() == 7 || t.size() == 8)) {
             VarRecord v;
-            v.key = t[2]; v.scope = t[3]; v.name = t[4]; v.users = Split(t[5], ','); v.def = Unq(t[6]);
+            v.key = t[2]; v.scope = t[3]; v.name = t[4]; v.users = okay::str::SplitTrimmed(t[5], ','); v.def = Unq(t[6]);
             if (t.size() == 8) v.flag = t[7];
             r.vars.push_back(v);
         } else if (k == "frame" && t.size() == 10 && Int(t[3], n)) {

@@ -210,6 +210,15 @@ Result EditGraph(Call& c, EditorState& ed, bool create, const std::function<Resu
     return r;
 }
 
+/// OkayBuilder's parts an object lacks, added to it (the one part table). Called inside the command, so the object's change is in the
+/// same undo step as the graph file: Undo takes both back. The names added.
+Value AddMissingParts(okay::GameObject* go, const std::vector<std::string>& parts, const std::set<std::string>& has) {
+    Value added = Value::Arr();
+    if (go)
+        for (const std::string& p : parts)
+            if (!has.count(p) && okay::vs::builder::AddPart(*go, p)) added.Push(Value::Str(p));
+    return added;
+}
 /// An OkayBuilder refusal: nothing was changed, with every problem in plain words.
 Result BuilderRefused(const std::vector<okay::vs::builder::Problem>& problems) {
     Value ps = Value::Arr();
@@ -526,12 +535,7 @@ void AddVsCommands(Registry& reg) {
                       return Result::Ok(Value::Obj().Set("sections", std::move(secs)).Set("parts", std::move(parts)).Set("needs", std::move(needs))
                                             .Set("problems", Value::Arr()));
                   });
-                  // The parts go on the object in the same undo step as the file (one command, one step: Undo takes both back).
-                  Value added = Value::Arr();
-                  if (r.ok && go)
-                      for (const std::string& p : built.parts)
-                          if (!has.count(p) && okay::vs::builder::AddPart(*go, p)) added.Push(Value::Str(p));
-                  if (r.ok) r.data.Set("added", std::move(added));
+                  if (r.ok) r.data.Set("added", AddMissingParts(go, built.parts, has));
                   return r;
               }, {code::NotFound, code::Refused}));
     r.Add(EditorCommand("vs.build_section", "OkayBuilder: change one part a setup made (vs.build), keeping what the person changed by hand: `change` rebuilds it with new answers (the rest keep theirs) or a newer rule; `rebuild` with the same answers; `preview` says what either would do and changes nothing; `remove` takes the part out (blocks the person edited or wired stay, as theirs); `mine` makes the whole part the person's; `release` makes some blocks the person's; `list` says what each part is and what was changed by hand. A both-changed value keeps the person's unless `choices` says new. With an object, parts the change needs are added in the same undo step. One undo step.",
@@ -625,11 +629,7 @@ void AddVsCommands(Registry& reg) {
                                             .Set("released", std::move(released)).Set("edited", Value::Num(res.editedUnits)).Set("parts", std::move(parts))
                                             .Set("preview", Value::Boolean(preview)));
                   });
-                  Value added = Value::Arr();
-                  if (r.ok && go && !preview)
-                      for (const std::string& p : res.parts)
-                          if (!has.count(p) && ob::AddPart(*go, p)) added.Push(Value::Str(p));
-                  if (r.ok) r.data.Set("added", std::move(added));
+                  if (r.ok) r.data.Set("added", AddMissingParts(preview ? nullptr : go, res.parts, has));
                   return r;
               }, {code::NotFound, code::Refused}));
 }

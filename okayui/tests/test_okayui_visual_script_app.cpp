@@ -1323,6 +1323,31 @@ int main() {
 
     // OkayBuilder (docs/design/okaybuilder.md, Stage 3): the graphs its first three rules make open in the app and Frame All shows
     // every block. OKAY_SHOT_DIR also writes a picture of each for a person to look at (never committed).
+    // Open a graph saved by OkayBuilder in the app, Frame All, check every block is on screen (and the opening changed nothing), and
+    // write its picture with OKAY_SHOT_DIR.
+    auto showMade = [&](vsed::VsEditGraph& g, const std::string& name) {
+        const std::string path = (dir / (name + ".okayvs")).u8string();
+        CHECK(g.save(path));
+        vsed::Session() = vsed::VsSession{};
+        const float W = 1280, H = 800;
+        Sim sim(W, H);
+        vsapp::VisualScriptApp::Config bc = cfg;
+        bc.settingsPath.clear();
+        bc.idPrefix = "##test_vs_okaybuilder";
+        vsapp::VisualScriptApp app(bc);
+        auto ui = [&] { app.Frame(0, 0, W, H); };
+        CHECK(app.OpenFile(path));
+        app.FinishWork();
+        sim.Frames(2, ui);
+        app.FrameAll();
+        sim.Frames(3, ui);
+        int shown = 0;
+        float x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+        for (const auto& n : app.Active().g.nodes) if (app.BlockOnScreen(n.id, x0, y0, x1, y1)) ++shown;
+        CHECK(shown == (int)app.Active().g.nodes.size());
+        CHECK(!app.Active().g.dirty);   // opening it changed nothing
+        if (const char* shots = std::getenv("OKAY_SHOT_DIR")) WritePng(std::string(shots) + "/" + name + ".png", Picture(sim, 24, 26, 31));
+    };
     {
         struct Made { const char* name; const char* setup; };
         for (const Made& m : {Made{"okaybuilder_score_keep", "okaybuilder 1 setup\nuse score okay.core/score.keep\nset score start 5\n"},
@@ -1332,27 +1357,7 @@ int main() {
             vsed::VsEditGraph g;
             const okay::vs::builder::BuildResult r = okay::vs::builder::BuildSetup(g, m.setup);
             CHECK(r.ok);
-            const std::string path = (dir / (std::string(m.name) + ".okayvs")).u8string();
-            CHECK(g.save(path));
-            vsed::Session() = vsed::VsSession{};
-            const float W = 1280, H = 800;
-            Sim sim(W, H);
-            vsapp::VisualScriptApp::Config bc = cfg;
-            bc.settingsPath.clear();
-            bc.idPrefix = "##test_vs_okaybuilder";
-            vsapp::VisualScriptApp app(bc);
-            auto ui = [&] { app.Frame(0, 0, W, H); };
-            CHECK(app.OpenFile(path));
-            app.FinishWork();
-            sim.Frames(2, ui);
-            app.FrameAll();
-            sim.Frames(3, ui);
-            int shown = 0;
-            float x0 = 0, y0 = 0, x1 = 0, y1 = 0;
-            for (const auto& n : app.Active().g.nodes) if (app.BlockOnScreen(n.id, x0, y0, x1, y1)) ++shown;
-            CHECK(shown == (int)app.Active().g.nodes.size());
-            CHECK(!app.Active().g.dirty);   // opening it changed nothing
-            if (const char* shots = std::getenv("OKAY_SHOT_DIR")) WritePng(std::string(shots) + "/" + m.name + ".png", Picture(sim, 24, 26, 31));
+            showMade(g, m.name);
         }
     }
 
@@ -1369,40 +1374,17 @@ int main() {
         g.find(mine)->pinDefault[0] = "Picked up!";
         g.linkExec(hide, 0, mine);
         g.comments[(std::size_t)rec.Frame("s2")->index].text = "My coin (edited by hand)";
-        struct Shot { const char* name; bool rebuild; };
-        for (const Shot& shot : {Shot{"okaybuilder_hand_edited", false}, Shot{"okaybuilder_regenerated", true}}) {
-            if (shot.rebuild) {
-                const okay::vs::builder::RegenResult r = okay::vs::builder::Regenerate(g, "s2", {{"who", "tag"}, {"tag", "Gem"}, {"points", "3"}});
-                CHECK(r.ok);
-                CHECK(g.find(add) && g.find(add)->pinDefault[0] == "7" && g.find(mine));
-                bool wired = false;
-                for (const auto& l : g.execLinks) if (l.from == hide && l.to == mine) wired = true;
-                CHECK(wired);
-                int tagged = 0;
-                for (const auto& n : g.nodes) if (n.type == "OnTagEnter" && n.arg == "Gem") ++tagged;
-                CHECK(tagged == 1);
-            }
-            const std::string path = (dir / (std::string(shot.name) + ".okayvs")).u8string();
-            CHECK(g.save(path));
-            vsed::Session() = vsed::VsSession{};
-            const float W = 1280, H = 800;
-            Sim sim(W, H);
-            vsapp::VisualScriptApp::Config bc = cfg;
-            bc.settingsPath.clear();
-            bc.idPrefix = "##test_vs_okaybuilder4";
-            vsapp::VisualScriptApp app(bc);
-            auto ui = [&] { app.Frame(0, 0, W, H); };
-            CHECK(app.OpenFile(path));
-            app.FinishWork();
-            sim.Frames(2, ui);
-            app.FrameAll();
-            sim.Frames(3, ui);
-            int shown = 0;
-            float x0 = 0, y0 = 0, x1 = 0, y1 = 0;
-            for (const auto& n : app.Active().g.nodes) if (app.BlockOnScreen(n.id, x0, y0, x1, y1)) ++shown;
-            CHECK(shown == (int)app.Active().g.nodes.size());
-            if (const char* shots = std::getenv("OKAY_SHOT_DIR")) WritePng(std::string(shots) + "/" + shot.name + ".png", Picture(sim, 24, 26, 31));
-        }
+        showMade(g, "okaybuilder_hand_edited");
+        const okay::vs::builder::RegenResult r = okay::vs::builder::Regenerate(g, "s2", {{"who", "tag"}, {"tag", "Gem"}, {"points", "3"}});
+        CHECK(r.ok);
+        CHECK(g.find(add) && g.find(add)->pinDefault[0] == "7" && g.find(mine));
+        bool wired = false;
+        for (const auto& l : g.execLinks) if (l.from == hide && l.to == mine) wired = true;
+        CHECK(wired);
+        int tagged = 0;
+        for (const auto& n : g.nodes) if (n.type == "OnTagEnter" && n.arg == "Gem") ++tagged;
+        CHECK(tagged == 1);
+        showMade(g, "okaybuilder_regenerated");
     }
 
     fs::remove_all(dir, ec);

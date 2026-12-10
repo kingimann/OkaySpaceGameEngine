@@ -19,11 +19,6 @@ using qb_detail::Words;
 
 namespace {
 
-std::string Join(const std::vector<std::string>& v, const char* sep) {
-    std::string s;
-    for (const std::string& x : v) s += (s.empty() ? "" : sep) + x;
-    return s;
-}
 std::string CapLabel(const std::string& cap) {
     const auto& n = CapabilityNames();
     auto it = n.find(cap);
@@ -47,6 +42,11 @@ std::string KeyRead(const std::string& type, const std::string& arg) {
 } // namespace
 
 namespace detail {
+std::string Join(const std::vector<std::string>& v, const char* sep) {
+    std::string s;
+    for (const std::string& x : v) s += (s.empty() ? "" : sep) + x;
+    return s;
+}
 BodyValues ValuesFor(const PlanSection& ps, const Plan& plan, const std::set<std::string>& objectParts) {
     BodyValues v;
     for (const Question& q : ps.rule->asks) v.answers[q.name] = q.def;   // hidden questions keep their defaults (a hidden answer changes nothing)
@@ -62,6 +62,7 @@ BodyValues ValuesFor(const PlanSection& ps, const Plan& plan, const std::set<std
     return v;
 }
 } // namespace detail
+using detail::Join;
 using detail::ValuesFor;
 
 Plan Resolve(const Setup& setup, const std::set<std::string>& objectParts) {

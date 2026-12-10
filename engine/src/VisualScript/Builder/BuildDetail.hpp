@@ -12,6 +12,8 @@
 
 namespace okay::vs::builder::detail {
 
+/// The texts joined with `sep` between them.
+std::string Join(const std::vector<std::string>& v, const char* sep);
 /// A short hash of a text as four hex digits (the frame record's check, 6.1), from the engine's one string hash.
 std::string ShortHash(const std::string& s);
 /// A frame's `comment` line as the file writes it (what the frame record's hash is taken over).

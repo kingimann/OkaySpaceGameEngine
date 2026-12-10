@@ -70,8 +70,8 @@ int main() {
             return src;
         };
         const std::string msg = "parse error: blocks nested too deeply (more than 200 levels)";
-        auto err = oktest::Run(nested("{ ", " }", 4000));   // a bare { } reads as a list initializer: the expression cap
-        CHECK(err.find("parse error: expression nested too deeply") != std::string::npos);
+        auto err = oktest::Run(nested("{ ", " }", 4000));   // a bare { } is a block (design note 192): the block cap
+        CHECK(err.find(msg) != std::string::npos);
         err = oktest::Run(nested("if (true) { ", " }", 4000));
         CHECK(err.find(msg) != std::string::npos);
         err = oktest::Run("var f = " + nested("() => { return ", "; }", 4000));
@@ -228,6 +228,17 @@ int main() {
              std::string("ERROR runtime 4: the same List item is given twice to one call that changes it with `ref`"));
     // the engine's rules: as before (an unset name reads as nothing; no reading-time type checks)
     CHECK_EQ(Run("int y\nif (y == 0) { print(1) }"), std::string("1\n"));
+
+    TEST("blocks, `List<T?>`, `defer` with moves and pattern names, ended blocks in the typed model (design note 192)");
+    CHECK_EQ(Typed("{\n  long y = 2\n  print(y)\n}\nList<long?> xs = [3, None]\nprint(xs)"), std::string("2\n[Has(3), None]\n"));
+    CHECK_EQ(Typed("function Take(own List<long> xs) -> long { return 1 }\nList<long> a = [1]\n{\n  defer print(a)\n  Take(a)\n}"),
+             std::string("ERROR syntax 5: error OS2185: `a` is used by the `defer` on line 4, which runs when its block ends: its "
+                         "value cannot move out before then"));
+    CHECK_EQ(Typed("if (true) {\n  long y = 2\n}\nfunction F() -> long { return y }"),
+             std::string("ERROR syntax 4: error OS2001: unknown name `y`"));
+    // the engine's rules: a bare block runs there too (it was a parse error), nothing else is checked
+    CHECK_EQ(Run("{\n  var y = 2\n  print(y)\n}\nif (true) {\n  var z = 3\n}\nfunction F() { return z }\nprint(F())"),
+             std::string("2\n3\n"));
 
     TEST("a call's, a field's and a `var`'s type are known while reading in the typed model (design note 190)");
     CHECK_EQ(Typed("function F() -> long { return 3 }\nprint(F() + 1.5)"),

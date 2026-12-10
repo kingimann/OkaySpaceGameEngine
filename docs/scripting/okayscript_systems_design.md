@@ -11872,3 +11872,53 @@ suite (linux-x64) and the VM's own tests pass.
 **Written from, and IP.** Written from our native compiler's rules (`Check.cpp` OperatorCall, the `print` call and its
 interpolation; the wiki's Structures and Objects "Operators" and Functions and Control Flow pages) and the VM's
 runtime, in our own words. **Possible IP conflicts:** none found.
+
+## 192. One syntax for native and VM: what `defer` did not check, bare blocks, `List<T?>`, and a function reading an ended block (2026-12-10)
+
+Design note 146 left three `defer` rules unchecked in the script VM because "script files do not have them": moves
+(`own`), `ref var` locals, and a pattern's name pointing into a List. Probing them showed script files do reach all
+three, and each gave an answer the native compiler refuses (`LANGUAGE_COMPLETENESS.md` S-104, S-98, S-23, S-64, S-79).
+
+- **Moves (`own`, OS2185).** The VM read `function Take(own List<long> xs)` and ignored `own`, so `defer print(xs)`
+  then `Take(xs)` ran. The prepass (`ScanDeclaredTypes`) now records which parameters of the file's functions take
+  ownership (`own` before a type that is no number, `bool` or `char`: those are copied). A call with a local name in
+  such a place is a move (`CheckMoves`): of a name a waiting `defer` uses, while the rest of its block is read, "`xs` is
+  used by the `defer` on line 4, which runs when its block ends: its value cannot move out before then"; from inside a
+  `defer`, of a name declared outside it, "a `defer` cannot move `xs`" (both natively's text, at the argument). Using
+  a name after it was moved (OS2059) is not checked in the VM yet.
+- **Pattern names (OS2186).** Natively `if (a is Has(p)) { defer print(p.x) }` is refused when the item is a struct or
+  class: `p` points into `a` (or "a place", for a list item), which may change before the `defer` runs; a whole number
+  is copied and allowed. The VM now records, for each pattern's hidden local bound inside `Has(..)`, what it points
+  into (`PointsInto`, `m_pointsInto`), and `CheckDeferUses` refuses it with the native message.
+- **`List<T?>` and `Map<K, V?>`** (needed for the list case; S-98). The VM refused `List<long?>` ("unexpected '>'").
+  A `?` touching the type inside `<..>` is now read (`SkipTypeSuffix`, `ItemKindAt`); the item byte carries a new bit,
+  `kOptionalListItems` (0x10, `Environment.hpp`), so `TypedCollection` keeps such a list's items as `T?`
+  (`AsItem` makes each a `T?` with `OptionalValue`): `[3, None]` prints `[Has(3), None]`, `xs.Add(5)` adds `Has(5)`, as
+  natively. **Bytecode format 1.6** (a parameter's or field's item byte may have that bit; a 1.5 reader refuses it).
+- **A list's item type is known while reading** (design note 190's step 3, started): a declaration or parameter
+  `List<T>` / `Map<K, V>` records T (or V), so `xs[i]` has that type (`ItemTypeAt`, `NameInfo::item`).
+- **`ref var` locals.** The VM read `ref var r = xs[0]` as a copy (`r = 5` did not change the list) and inside a block
+  as a parse error. A `ref` local is not in script files yet; it is now refused with a message that says what to write
+  instead (keep a copy and write it back), at its line (`both/vm_refuses/ref_local`). Seven native test programs that
+  use `ref` locals, which the VM compiled into that wrong answer, are now refused by `okayscript --compile`.
+- **A bare `{ .. }` statement is a block** (found on the way): the VM read a statement starting with `{` as a map
+  literal, so `{ long y = 2 }` was a parse error everywhere. It is now a block with its own scope, as natively
+  (`{"key": v}` stays a map). This also applies under the engine's rules (it was an error there). A deeply nested
+  bare block now meets the block-depth limit instead of the expression-depth limit (`test_errors.cpp` updated).
+- **`match` on a struct or class** is OS2012 in the VM too, at the value, with the native message (it matched).
+- **A function reading a variable of a top-level block that has ended** (S-79's part both sides agree on): natively
+  every such read is OS2001; the VM read the variable. Each name a function or method reads that its own scopes do not
+  declare (and that is not a field of its class) is kept, and once the file is read, one that only an ended top-level
+  block declared is OS2001 at the read (`CheckFreeReads`), whether the function comes before or after the block. A
+  function reading the top level's live variables is left as it is (S-79, design note 191).
+- Speed: nothing changes while running except a bit test where a typed list's item is converted.
+
+**Tests.** `tests/both/agree/block_statements`, `list_optional_items`, `defer_allowed_uses`; `tests/both/refuse/
+defer_moves_used_name`, `defer_moves_outer_name`, `defer_pattern_into_variable`, `defer_pattern_into_list`,
+`match_struct_subject`, `function_reads_ended_block`, `function_reads_ended_block_before`; `tests/both/vm_refuses/
+ref_local`; `okayscript/tests/test_errors.cpp` (and the engine's rules), `test_bytecode.cpp` "a `List<T?>` parameter's
+item byte survives a bytecode file". `run_both.sh`: 740 passed, 0 failed.
+
+**Written from, and IP.** Written from our native compiler's rules (`Check.cpp` DeferStmt, DeferMoveCheck and the
+`match` subject check, their OS2185, OS2186, OS2012 and OS2001 messages; the wiki's Memory Management page) and the
+VM's parser, in our own words. **Possible IP conflicts:** none found.

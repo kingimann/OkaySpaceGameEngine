@@ -281,8 +281,10 @@ template <class V> unsigned char ItemKindOf(const V& c) {
 }
 /// v as an item of a list (or a value of a map) whose items are `kind`: a number converted to that type (range-checked),
 /// anything else only when it is of that kind. A RuntimeError (line 0: the statement fills it in) otherwise.
+template <class V> V OptionalValue(V v, unsigned char kind);
 template <class V> V AsItem(unsigned char kind, const V& v, bool ofMap = false) {
     if constexpr (HasInt<V>::value) {
+        if ((kind & kOptionalItems) && TypedNumbersOn()) return OptionalValue(v, (unsigned char)(kind & 0x0F));   // a `T?` item
         const unsigned char k = (unsigned char)(kind & 0x0F);
         if (k == KAny || !TypedNumbersOn()) return v;
         auto refuse = [&]() -> V {
@@ -323,12 +325,15 @@ template <class V> V TypedCollection(V v, unsigned char items, bool ownCopy = fa
     if constexpr (HasInt<V>::value) {
         if (!items || !TypedNumbersOn()) return v;
         if (items & kOptionalItems) return OptionalValue(std::move(v), (unsigned char)(items & 0x0F));   // design note 138
-        const unsigned char k = (unsigned char)(items & 0x0F);
+        // a list's or map's items of a `T?` (design note 192) are kept as kOptionalItems with T's kind
+        const unsigned char k = (items & kOptionalListItems) ? (unsigned char)(kOptionalItems | (items & 0x0F))
+                                                             : (unsigned char)(items & 0x0F);
         const bool isMap = (items & 0x20) != 0;
         auto word = [](unsigned char kind) {
-            std::string s = KindName(kind, true);
+            std::string s = KindName((unsigned char)(kind & 0x0F), true);
             const std::size_t sp = s.find(' ');
-            return sp == std::string::npos ? s : s.substr(sp + 1);
+            if (sp != std::string::npos) s = s.substr(sp + 1);
+            return (kind & kOptionalItems) ? "Optional<" + s + ">" : s;
         };
         auto differ = [&](unsigned char had) {
             if (k == KAny || had == KAny || had == k) return;

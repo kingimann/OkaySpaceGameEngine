@@ -241,6 +241,24 @@ int main() {
         const std::string got = oktest::Run(typedBytes, &in);
         CHECK(got.find("Has(4)\nNone\nHas(3)\nERROR runtime 11: expected long?, found text") == 0);
     }
+    TEST("a `List<T?>` parameter's item byte survives a bytecode file (format 1.6, design note 192)");
+    {
+        const char* src = "function Show(List<long?> xs) {\n    print(xs)\n}\nShow([4, None])\n";
+        std::string typedBytes;
+        {
+            okayscript::detail::TypedNumbersScope on(true);
+            okayscript::Program p;
+            okayscript::ParseSource(src, p);
+            typedBytes = okayscript::WriteBytecode(p, "optlist.okay");
+        }
+        okayscript::Program p;
+        okayscript::ReadBytecode(typedBytes, p);
+        CHECK_EQ((int)p.functions.at("Show").paramItems.at(0), (int)(0x40 | okayscript::kOptionalListItems | okayscript::KI64));
+        okayscript::Interpreter in;
+        okayscript::InstallStandardLibrary(in);
+        in.GetLimits().nativeNumbers = true;
+        CHECK_EQ(oktest::Run(typedBytes, &in), std::string("[Has(4), None]\n"));
+    }
     TEST("`ref` parameters survive a bytecode file (format 1.5, design note 139)");
     {
         const std::string b = Compile("function Bump(int a, ref int n) {\n  n += a\n}\nvar x = 1\nBump(2, ref x)\nprint(x)\n");

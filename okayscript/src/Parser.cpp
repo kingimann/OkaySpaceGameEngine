@@ -87,6 +87,22 @@ public:
                     if (m_toks[k].type == Tok::LParen) ++parens;
                     else if (m_toks[k].type == Tok::RParen && --parens == 0) break;
                 }
+                if (owner.empty()) {   // `own T x` parameters: a call moves its argument there (design note 192)
+                    std::vector<unsigned char> own;
+                    bool start = true;
+                    for (std::size_t q = i + 3, depthP = 0; q < k; ++q) {
+                        const Tok qt = m_toks[q].type;
+                        if (qt == Tok::LParen || qt == Tok::Lt || qt == Tok::LBracket) ++depthP;
+                        else if ((qt == Tok::RParen || qt == Tok::Gt || qt == Tok::RBracket) && depthP > 0) --depthP;
+                        else if (qt == Tok::Comma && depthP == 0) { start = true; continue; }
+                        if (!start) continue;
+                        start = false;
+                        const bool moves = qt == Tok::Ident && m_toks[q].text == "own" && m_toks[q + 1].type == Tok::Ident &&
+                                           TypeKind(m_toks[q + 1].text) == KAny;   // a number, bool or char is copied
+                        own.push_back(moves ? 1 : 0);
+                    }
+                    if (std::find(own.begin(), own.end(), 1) != own.end()) m_ownParams.emplace(m_toks[i + 1].text, own);
+                }
                 ++k;
                 if (m_toks[k].type != Tok::ResultArrow || m_toks[k + 1].line != m_toks[k].line) continue;
                 KnownTy r;
@@ -104,9 +120,15 @@ public:
                 continue;
             }
             // a field: `[modifiers] type name [= value]` at the start of a line (or after `;`) in a class's body
-            if (!inClass || t.type != Tok::Ident) continue;
+            if (!inClass) continue;
             const Tok before = m_toks[i - 1].type;
-            if (m_toks[i - 1].line == t.line && before != Tok::Semicolon && before != Tok::LBrace && before != Tok::RBrace) continue;
+            const bool lineStart = m_toks[i - 1].line != t.line || before == Tok::Semicolon || before == Tok::LBrace ||
+                                   before == Tok::RBrace;
+            if (t.type == Tok::Var && m_toks[i + 1].type == Tok::Ident) {   // `var hp = 3`: its name, type not known
+                m_fieldTypes[owner].emplace(m_toks[i + 1].text, KnownTy());
+                continue;
+            }
+            if (t.type != Tok::Ident || !lineStart) continue;
             m_pos = i;
             if (!IsTypedVarDeclAhead()) continue;
             const unsigned char flags = DeclKindAhead();
@@ -217,7 +239,9 @@ public:
         while (!Check(Tok::End)) {
             if (DeferAhead()) {
                 auto t = DeferStart();
+                const std::size_t usedAt = NoteDeferUses(t->line);
                 ParseMembers(t->body, funcs);
+                m_deferUsed.resize(usedAt);
                 out.push_back(std::move(t));
                 return;
             }
@@ -566,6 +590,7 @@ private:
                 const Tok t = m_toks[j].type;
                 if (t == Tok::Lt) ++depth;
                 else if (t == Tok::Gt) { if (--depth == 0) { ++j; break; } }
+                else if (t == Tok::Question && TouchesPrevious(j)) continue;   // `List<long?>` (design note 192)
                 else if (t != Tok::Ident && t != Tok::Comma && t != Tok::LBracket && t != Tok::RBracket) return i;
             }
             if (depth != 0) return i;
@@ -735,6 +760,7 @@ private:
                         throw ScriptError("parameter '" + p + "' is already in this function", Peek().line);
                     }
                 DeclareName(p, pAt.line, pAt.column, true, refView ? kRefViewParam : 0, pk, optType, ClassAt(typeAt));
+                SetItemType(p, ItemTypeAt(typeAt));
                 decl.params.push_back(p);
                 decl.paramKinds.push_back(pk);
                 if (const unsigned char items = opt ? opt : CollectionItems(item.first, item.second)) {
@@ -769,7 +795,7 @@ private:
             ItemScope items(m_itemVars);
             for (std::size_t i = 0; i < decl.params.size(); ++i) {   // a parameter hides an outer variable's type
                 const unsigned char pi = i < decl.paramItems.size() ? decl.paramItems[i] : 0;
-                m_itemVars.back()[decl.params[i]] = {(unsigned char)((pi & kOptionalItems) ? pi : pi & 0x0F), (pi & 0x20) != 0};
+                m_itemVars.back()[decl.params[i]] = {(unsigned char)((pi & kOptionalItems) ? pi : pi & 0x1F), (pi & 0x20) != 0};
             }
             decl.body = ParseBlock();
         }
@@ -850,7 +876,9 @@ private:
             if (DeferAhead()) {
                 const std::size_t views = m_deferredViews.size();
                 auto t = DeferStart();
+                const std::size_t usedAt = NoteDeferUses(t->line);
                 t->body = ParseBlockRest();
+                m_deferUsed.resize(usedAt);
                 CheckDeferredViewsSet(t->body, views);
                 stmts.push_back(std::move(t));
                 break;
@@ -868,7 +896,9 @@ private:
             if (DeferAhead()) {
                 const std::size_t views = m_deferredViews.size();
                 auto t = DeferStart();
+                const std::size_t usedAt = NoteDeferUses(t->line);
                 t->body = ParseCaseRest();
+                m_deferUsed.resize(usedAt);
                 CheckDeferredViewsSet(t->body, views);
                 stmts.push_back(std::move(t));
                 break;
@@ -899,6 +929,8 @@ private:
                                   "end at once (declare it before the `defer`)", Peek().line, Peek().column);
         }
         const std::size_t from = m_pos;
+        m_deferInside.push_back({m_names.size() - 1, m_names.back().blocks.size()});
+        struct PopInside { std::vector<std::pair<std::size_t, std::size_t>>& v; ~PopInside() { v.pop_back(); } } popInside{m_deferInside};
         t->finallyB = ParseBlockOrStmt();
         CheckDeferLeaves(t->finallyB, 0, {});
         CheckDeferUses(from, m_pos, at);
@@ -908,12 +940,22 @@ private:
     /// natively): a local view or a local holding a lambda is OS2186 (what it looks into may change before the `defer`
     /// runs); a `ref string_view` parameter is kept so that setting it later in the block is OS2185.
     void CheckDeferUses(std::size_t from, std::size_t to, const Token& at) {
+        m_lastDeferUses.clear();
         if (!m_scoped) return;
         for (std::size_t i = from; i < to; ++i) {
             if (m_toks[i].type != Tok::Ident || (i > from && m_toks[i - 1].type == Tok::Dot)) continue;
             const std::string& w = m_toks[i].text;
             const std::size_t dot = w.find('.');
             const std::string name = dot == std::string::npos ? w : w.substr(0, dot);
+            for (auto r = m_renames.rbegin(); r != m_renames.rend(); ++r)   // a pattern's name (design note 192)
+                if (r->first == name) {
+                    auto into = m_pointsInto.find(r->second);
+                    if (into != m_pointsInto.end())
+                        throw ScriptError("error OS2186: this `defer` uses `" + name + "`, which points into `" + into->second +
+                                          "`, which may change before the `defer` runs: use the value it stands for (copy it "
+                                          "into a variable of its own first)", at.line, at.column);
+                    break;
+                }
             int flags = 0;
             if (!SeenLine(name, nullptr, &flags)) continue;
             if (flags & kViewLocal)
@@ -924,6 +966,8 @@ private:
                 throw ScriptError("error OS2186: this `defer` uses `" + name + "`, which holds a lambda that borrows "
                                   "names, which may move before the `defer` runs: use the value it stands for (copy it into "
                                   "a variable of its own first)", at.line, at.column);
+            if (std::find(m_lastDeferUses.begin(), m_lastDeferUses.end(), name) == m_lastDeferUses.end())
+                m_lastDeferUses.push_back(name);   // a move of it before the block ends is OS2185 (design note 192)
             if ((flags & kRefViewParam) &&
                 std::find(m_deferredViews.begin(), m_deferredViews.end(), std::make_pair(name, at.line)) == m_deferredViews.end())
                 m_deferredViews.push_back({name, at.line});
@@ -1079,8 +1123,11 @@ private:
         }
         std::string item;
         for (; m_toks[i].type == Tok::Ident; ++i) item += (item.empty() ? "" : " ") + m_toks[i].text;
+        // `List<long?>`, `Map<string, P?>`: items that are a `T?` (kOptionalListItems with T's kind, design note 192)
+        const bool optional = m_toks[i].type == Tok::Question && TouchesPrevious(i);
+        if (optional) ++i;
         if (m_toks[i].type != Tok::Gt) return {KAny, w == "Map"};
-        return {(unsigned char)(TypeKind(item) & 0x0F), w == "Map"};
+        return {(unsigned char)((TypeKind(item) & 0x0F) | (optional ? kOptionalListItems : 0)), w == "Map"};
     }
     // `value` for a declaration of `List<T>` or `Map<K, V>` (ItemKindAhead): __typed_items(value, kind, isMap).
     static ExprPtr TypedItemsInit(ExprPtr init, std::pair<unsigned char, bool> item) {
@@ -1508,6 +1555,22 @@ private:
         if (DeferAhead())   // a `defer` directly in a block is read by ParseBlockRest (design note 146, as natively)
             throw ScriptError("error OS2183: `defer` goes directly in a block (`{ .. }`): here it would run at once",
                               Peek().line, Peek().column);
+        // `{ .. }` as a statement is a block, a scope of its own, as natively (design note 192; it was read as a map
+        // literal, so a declaration in it was a parse error); `{"key": value}` is still a map
+        // `ref var r = xs[i]` (natively a name for a place): not in script files yet; say so instead of a parse error
+        if (Check(Tok::Ident) && Peek().text == "ref" && m_toks[m_pos + 1].line == Peek().line &&
+            (m_toks[m_pos + 1].type == Tok::Var ||
+             (m_toks[m_pos + 1].type == Tok::Ident && m_toks[m_pos + 2].type == Tok::Ident)))
+            throw ScriptError("a `ref` local (`ref var r = xs[i]`) is not in script files yet (design note 192): keep a copy "
+                              "(`var r = xs[i]`) and write it back (`xs[i] = r`), or run the file with `okayscript run`",
+                              Peek().line, Peek().column);
+        if (Check(Tok::LBrace) && !(m_toks[m_pos + 1].type == Tok::String && m_toks[m_pos + 2].type == Tok::Colon)) {
+            auto b = std::make_unique<BlockStmt>();
+            b->line = Peek().line;
+            b->column = Peek().column;
+            b->body = ParseBlock();
+            return b;
+        }
         // `rows: for ..`: a loop's name, for `break rows` and `continue rows` (design note 137, as natively)
         if (Check(Tok::Ident) && m_toks[m_pos + 1].type == Tok::Colon && m_toks[m_pos + 1].line == Peek().line &&
             Peek().text != "default" && Peek().text != "case") {
@@ -1758,6 +1821,7 @@ private:
             AddName(name, nameAt.line, (kind & KConst) != 0,
                     (isView ? kViewLocal : 0) | (dynamic_cast<const LambdaExpr*>(init.get()) ? kLambdaLocal : 0),
                     declared.kind, declared.opt, declared.cls);
+            if (!isVar) SetItemType(name, ItemTypeAt(typeAt));
             auto first = std::make_unique<VarDeclStmt>(name, std::move(init), kind);
             first->noValue = noValue;
             if (!Check(Tok::Comma)) { EndStatement(); return first; }
@@ -2580,7 +2644,7 @@ private:
                 if (auto* lv = dynamic_cast<const VarExpr*>(call->obj.get());
                     m_scoped && lv && !lv->dotted && (parts.back() == "Add" || parts.back() == "Push") && call->args.size() == 1) {
                     const auto items = ItemsOfVar(lv->n);
-                    if (!items.second && !(items.first & kOptionalItems) && IsExactNumberKind(items.first))
+                    if (!items.second && !(items.first & (kOptionalItems | kOptionalListItems)) && IsExactNumberKind(items.first))
                         CheckNotOptional(items.first, call->args[0].get());
                 }
             }
@@ -3063,6 +3127,7 @@ private:
             case Pat::K::Bind: {
                 CheckNewName(p.name, p.line, p.column);   // a pattern's name hides none either (design note 144)
                 const std::string h = HiddenName(p.name);
+                if (m_inHas > 0 && !m_subjectInto.empty()) m_pointsInto[h] = m_subjectInto;   // the item of `Has(p)`
                 declare(h);
                 m_renames.push_back({p.name, h});
                 return BindOf(h, subject(), line);
@@ -3077,6 +3142,8 @@ private:
             case Pat::K::None: return IsOf(subject(), "None");
             case Pat::K::Has: {
                 Subject item = [&]() { return CallOf("__item", line, subject()); };
+                ++m_inHas;
+                struct Out { int& n; ~Out() { --n; } } out{m_inHas};
                 return AndOf(IsOf(subject(), "Has"), PatternTest(*p.sub, item, declare, line));
             }
         }
@@ -3217,7 +3284,11 @@ private:
     StmtPtr ParseMatchStatement() {
         const Token at = Peek();
         m_pos += 2;   // match (
+        const Token subjectAt = Peek();
         auto subjectExpr = ParseExpression();
+        CheckMatchSubject(subjectExpr.get(), subjectAt);
+        struct KeepInto { std::string& s; std::string v; ~KeepInto() { s = v; } } keepInto{m_subjectInto, m_subjectInto};
+        m_subjectInto = PointsInto(subjectExpr.get());
         Expect(Tok::RParen, "')'");
         Expect(Tok::LBrace, "'{'");
         auto out = std::make_unique<MultiStmt>();
@@ -3267,7 +3338,11 @@ private:
     ExprPtr ParseMatchValue() {
         const Token at = Peek();
         m_pos += 2;   // match (
+        const Token subjectAt = Peek();
         auto subjectExpr = ParseExpression();
+        CheckMatchSubject(subjectExpr.get(), subjectAt);
+        struct KeepInto { std::string& s; std::string v; ~KeepInto() { s = v; } } keepInto{m_subjectInto, m_subjectInto};
+        m_subjectInto = PointsInto(subjectExpr.get());
         Expect(Tok::RParen, "')'");
         Expect(Tok::LBrace, "'{'");
         const std::string m = HiddenName("$match");
@@ -3290,6 +3365,66 @@ private:
         chain->line = at.line;
         return chain;
     }
+    /// What a pattern's name taken out of a `T?` (`Has(p)`) points into, when T is a struct or class of the file (design
+    /// note 192, as natively): the variable's name, or "a place" (a list item, a field); "" when the item is copied.
+    std::string PointsInto(const Expr* subject) const {
+        const KnownTy s = KnownType(subject);
+        if (s.opt.size() < 11 || !m_userClasses.count(s.opt.substr(9, s.opt.size() - 10))) return std::string();
+        auto* v = dynamic_cast<const VarExpr*>(subject);
+        return v && !v->dotted ? v->n : std::string("a place");
+    }
+    std::unordered_map<std::string, std::vector<unsigned char>> m_ownParams;   // function -> 1 for each `own` parameter
+    /// A name a waiting `defer` uses, while the rest of its block is read (design note 192): moving it is OS2185.
+    struct DeferUse { std::string name; int line; std::size_t body; };
+    std::vector<DeferUse> m_deferUsed;
+    std::vector<std::string> m_lastDeferUses;   // CheckDeferUses's names, for the caller of DeferStart
+    std::vector<std::pair<std::size_t, std::size_t>> m_deferInside;   // a `defer`'s code being read: (body, blocks)
+    /// `own` arguments of the call of `fn` (design note 192, as natively): a local name moved while a `defer` that uses
+    /// it waits, or from inside a `defer`, is OS2185 at the argument.
+    void CheckMoves(const std::string& fn, const CallExpr& call, const std::vector<Token>& starts) const {
+        if (!m_scoped) return;
+        auto own = m_ownParams.find(fn);
+        if (own == m_ownParams.end() || SeenLine(fn)) return;
+        for (std::size_t i = 0; i < call.args.size() && i < own->second.size() && i < starts.size(); ++i) {
+            auto* v = dynamic_cast<const VarExpr*>(call.args[i].get());
+            if (!own->second[i] || !v || v->dotted || !SeenLine(v->n)) continue;
+            if (!m_deferInside.empty() && DeclaredBefore(v->n, m_deferInside.back()))
+                throw ScriptError("error OS2185: a `defer` cannot move `" + v->n + "`: it runs when its block ends, and `" +
+                                  v->n + "` would then be left without a value (pass it without moving)",
+                                  starts[i].line, starts[i].column);
+            for (const DeferUse& d : m_deferUsed)
+                if (d.name == v->n && d.body == m_names.size())
+                    throw ScriptError("error OS2185: `" + v->n + "` is used by the `defer` on line " + std::to_string(d.line) +
+                                      ", which runs when its block ends: its value cannot move out before then",
+                                      starts[i].line, starts[i].column);
+        }
+    }
+    /// The names the `defer` just read uses wait with it until its block ends; the size of m_deferUsed before them.
+    std::size_t NoteDeferUses(int line) {
+        const std::size_t at = m_deferUsed.size();
+        for (const std::string& n : m_lastDeferUses) m_deferUsed.push_back({n, line, m_names.size()});
+        return at;
+    }
+    /// `name` is declared outside the code read since `at` (a body's index and its number of blocks then).
+    bool DeclaredBefore(const std::string& name, std::pair<std::size_t, std::size_t> at) const {
+        for (std::size_t b = m_names.size(); b-- > 0;) {
+            const NameScopes& s = m_names[b];
+            for (std::size_t k = s.blocks.size(); k-- > 0;)
+                if (s.blocks[k].count(name)) return b < at.first || (b == at.first && k < at.second);
+            if (!s.lambda) return false;
+        }
+        return false;
+    }
+    std::string m_subjectInto;   // PointsInto of the `match` or `is` subject being read
+    int m_inHas = 0;             // PatternTest is inside `Has(..)` (for `x is Has(p)`: the whole test)
+    std::unordered_map<std::string, std::string> m_pointsInto;   // a pattern's hidden local -> what it points into
+    /// A `match` on a struct or class of the file (design note 192, as natively): OS2012 at the value.
+    void CheckMatchSubject(const Expr* subject, const Token& at) const {
+        const KnownTy s = KnownType(subject);
+        if (!s.cls.empty() && s.opt.empty())
+            throw ScriptError("error OS2012: `match` needs an enum, an integer, a char, a bool or a string_view, found " + s.cls,
+                              at.line, at.column);
+    }
     /// `x is Has(p)` (m_pos at the '('): `__bound($is = x) && $is is Has && <p's test of the item>`. A name in p is a
     /// hidden local, seen by the rest of the condition and what it guards (m_binds: only an `if` or `while` condition
     /// may have one, OS2104).
@@ -3298,6 +3433,10 @@ private:
         auto sub = ParsePattern(true);
         Expect(Tok::RParen, "')'");
         if (sub->k == Pat::K::Any) return IsOf(std::move(subjectExpr), "Has");
+        struct KeepInto { std::string& s; std::string v; ~KeepInto() { s = v; } } keepInto{m_subjectInto, m_subjectInto};
+        m_subjectInto = PointsInto(subjectExpr.get());
+        ++m_inHas;   // `x is Has(p)`: p is the item
+        struct Out { int& n; ~Out() { --n; } } outHas{m_inHas};
         const std::string t = HiddenName("$is");
         Hoist(t, isTok.line);
         auto subject = [&]() { return CallOf("__item", isTok.line, VarOf(t, isTok.line)); };
@@ -3478,12 +3617,13 @@ private:
                 if (name == "panic" && (call->args.size() != 1 || !dynamic_cast<const StringExpr*>(call->args[0].get())))
                     throw ScriptError("error OS2002: `panic` takes a literal \"...\": the message",   // as natively
                                       firstArg.line, firstArg.column);
-                NoteCallArguments(name, *call, refs, starts);   // checked against the function once it is known (note 146)
+                NoteCallArguments(name, *call, refs, starts);
+                CheckMoves(name, *call, starts);   // `own` arguments and `defer` (design note 192)   // checked against the function once it is known (note 146)
                 if (const std::size_t dot = name.find('.'); m_scoped && dot != std::string::npos && call->args.size() == 1 &&
                     name.find('.', dot + 1) == std::string::npos && (name.compare(dot + 1, std::string::npos, "Add") == 0 ||
                                                                      name.compare(dot + 1, std::string::npos, "Push") == 0)) {
                     const auto items = ItemsOfVar(name.substr(0, dot));   // `xs.Add(a)` with a `T?` (design note 146)
-                    if (!items.second && !(items.first & kOptionalItems) && IsExactNumberKind(items.first))
+                    if (!items.second && !(items.first & (kOptionalItems | kOptionalListItems)) && IsExactNumberKind(items.first))
                         CheckNotOptional(items.first, call->args[0].get());
                 }
                 if (!refs.empty()) {
@@ -3534,7 +3674,8 @@ private:
     /// for a `T?`, "Optional<T>" (design note 146: a `T?` used as its item is refused while reading, as natively).
     /// `cls`: the class or struct of this file the name holds (`P p`, `var p = P(1)`), so `p.x` and `p.M()` have the
     /// field's and the method's declared types (design note 190).
-    struct NameInfo { int line = 0; int flags = 0; unsigned char kind = 0; std::string optional; std::string cls; };
+    struct NameInfo { int line = 0; int flags = 0; unsigned char kind = 0; std::string optional; std::string cls;
+                      KnownTy item; };   // item: a `List<T>`'s T, a `Map<K, V>`'s V (design note 192)
     struct NameScopes {   // one function's, method's, lambda's or the top level's
         std::vector<std::unordered_map<std::string, NameInfo>> blocks{1};
         std::unordered_map<std::string, int> left;   // names of blocks already ended
@@ -3741,6 +3882,12 @@ private:
                 return t;
             }
             case ExprKind::New: t.cls = static_cast<const NewExpr*>(e)->type; return t;
+            case ExprKind::Index: {   // an item of a list or map whose declaration names its items (design note 192)
+                auto* x = static_cast<const IndexExpr*>(e);
+                if (auto* v = dynamic_cast<const VarExpr*>(x->arr.get()); v && !v->dotted)
+                    if (const NameInfo* n = SeenInfo(v->n)) return n->item;
+                return t;
+            }
             case ExprKind::Ternary: {
                 auto* c = static_cast<const TernaryExpr*>(e);
                 const KnownTy a = KnownType(c->a.get()), b = KnownType(c->b.get());
@@ -3815,6 +3962,38 @@ private:
         d.kind = (unsigned char)(kind & 0x0F);
         d.cls = ClassAt(typeAt);
         return d;
+    }
+    /// The item type of the `List<T>` or `Map<K, V>` written at `i` (after modifiers): T or V, as KnownType gives types.
+    KnownTy ItemTypeAt(std::size_t i) const {
+        KnownTy d;
+        if (!m_scoped) return d;
+        while (m_toks[i].type == Tok::Ident && (IsModifierWord(m_toks[i].text) || m_toks[i].text == "const")) ++i;
+        if (m_toks[i].type != Tok::Ident || (m_toks[i].text != "List" && m_toks[i].text != "Map") || m_toks[i + 1].type != Tok::Lt)
+            return d;
+        std::size_t a = i + 2;
+        if (m_toks[i].text == "Map") {
+            while (m_toks[a].type == Tok::Ident) ++a;
+            if (m_toks[a].type != Tok::Comma) return d;
+            ++a;
+        }
+        std::size_t b = a;
+        while (m_toks[b].type == Tok::Ident) ++b;
+        if (b == a) return d;
+        const bool optional = m_toks[b].type == Tok::Question;
+        if (m_toks[b + (optional ? 1 : 0)].type != Tok::Gt) return d;
+        if (optional) { d.opt = "Optional<" + Spell(a, b) + ">"; return d; }
+        if (b == a + 1 && m_userClasses.count(m_toks[a].text)) { d.cls = m_toks[a].text; return d; }
+        std::string words;
+        for (std::size_t k = a; k < b; ++k) words += (k > a ? " " : "") + m_toks[k].text;
+        const unsigned char k = TypeKind(words);
+        if (k != KAny && k != KInt) d.kind = (unsigned char)(k & 0x0F);
+        return d;
+    }
+    /// The name just declared holds a list or map with these items.
+    void SetItemType(const std::string& name, const KnownTy& item) {
+        if (!m_scoped || (!item.kind && item.cls.empty() && item.opt.empty())) return;
+        auto f = m_names.back().blocks.back().find(name);
+        if (f != m_names.back().blocks.back().end()) f->second.item = item;
     }
     /// The class or struct of this file named by the type words at `i` (`P p`, `const P p`; not `List<P>`), or "".
     std::string ClassAt(std::size_t i) const {
@@ -3980,7 +4159,7 @@ private:
         ~BodyScope() { p.m_names.pop_back(); }
     };
     /// A name read: OS2001 when it was declared only in blocks that have ended (natively the name is unknown there).
-    void NoteRead(const std::string& written, int line, int column) const {
+    void NoteRead(const std::string& written, int line, int column) const {   // const: m_freeReads is a record
         if (!m_scoped || written.compare(0, 5, "this.") == 0) return;
         const std::size_t dot = written.find('.');
         const std::string name = dot == std::string::npos ? written : written.substr(0, dot);
@@ -3991,6 +4170,24 @@ private:
                 throw ScriptError("error OS2001: unknown name `" + name + "`", line, column);
             if (!m_names[b].lambda) break;
         }
+        // a function's name the function itself does not declare: the top level's, checked when the file is read (a
+        // variable of a top-level block that has ended is unknown there too; design note 192)
+        if (m_names.size() > 1 && !(!m_classNames.empty() && MemberOf(m_fieldTypes, m_classNames.back(), name)))
+            m_freeReads.push_back({name, line, column});
+    }
+    struct FreeRead { std::string name; int line, column; };
+    mutable std::vector<FreeRead> m_freeReads;
+    /// After the file is read: a function reading a variable that only a top-level block that has ended declared
+    /// (`if (c) { long y = 2 }`, then `return y` in a function) is OS2001, as natively (design note 192).
+    void CheckFreeReads() const {
+        if (!m_scoped) return;
+        const NameScopes& top = m_names[0];
+        const FreeRead* first = nullptr;
+        for (const FreeRead& r : m_freeReads)
+            if (top.left.count(r.name) && !top.blocks[0].count(r.name) && !m_fnNames.count(r.name) &&
+                (!first || r.line < first->line || (r.line == first->line && r.column < first->column)))
+                first = &r;
+        if (first) throw ScriptError("error OS2001: unknown name `" + first->name + "`", first->line, first->column);
     }
 
     std::vector<Token> m_toks;
@@ -4051,6 +4248,7 @@ void Parser::ParseProgram(Program& out) {
     for (auto& kv : m_impl->TakeClasses()) out.classes[kv.first] = std::move(kv.second);
     if (m_impl->m_scoped) {
         m_impl->CheckCallArguments(out.functions);   // design note 146
+        m_impl->CheckFreeReads();   // design note 192
         CheckSetBeforeUse(out);   // the typed number model: OS2007 as natively (design note 145)
     }
     CollectLocalNames(out);

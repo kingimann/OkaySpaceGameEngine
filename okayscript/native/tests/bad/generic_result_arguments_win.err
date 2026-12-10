@@ -1,0 +1,1 @@
+bad/generic_result_arguments_win.okay:6:17: error OS2002: expected string_view, found bool

@@ -391,6 +391,35 @@ public function Seek(long file, long offset, long from) -> long {
     }
 }
 
+// Make the file `size` bytes long (ftruncate(2)): cut, or made longer with zero bytes; the position does not move.
+// 0 or the error (-22 for a file not open to write). A signal before it was done is retried.
+public function Truncate(long file, long size) -> long {
+    while (true) {
+        long r = 0
+        unsafe {
+            r = sys.Syscall2(sys.FTRUNCATE, file, size)
+        }
+        if (r != -4) {
+            return r
+        }
+    }
+    return 0
+}
+
+// Push the file's changed bytes and its size to the disk (fsync(2)): 0 or the error.
+public function Sync(long file) -> long {
+    while (true) {
+        long r = 0
+        unsafe {
+            r = sys.Syscall1(sys.FSYNC, file)
+        }
+        if (r != -4) {
+            return r
+        }
+    }
+    return 0
+}
+
 // Up to `n` bytes at byte `offset` of the file into p, without moving its position (pread64(2)): how many (0 at or
 // past the end), or the error. A signal before any byte came is retried.
 public unsafe function ReadAt(long file, ptr<unsigned char> p, unsigned long n, unsigned long offset) -> long {

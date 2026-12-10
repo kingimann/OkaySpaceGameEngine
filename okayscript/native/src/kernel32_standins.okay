@@ -512,6 +512,43 @@ export "C" function __okay_standin_SetFilePointerEx(ptr<unsigned long> a) -> lon
     return 1
 }
 
+// SetFileInformationByHandle(file, class, info, size): only FileEndOfFileInfo (6), the class okay.os.layer uses, as
+// ftruncate(2) to the LARGE_INTEGER at info. Linux refuses a descriptor not open to write with EINVAL where Windows
+// says ERROR_ACCESS_DENIED, so EINVAL is that here (a negative size is refused before the call).
+export "C" function __okay_standin_SetFileInformationByHandle(ptr<unsigned long> a) -> long {
+    unsafe {
+        if ((a[1] & 4294967295) != 6) {
+            panic("SetFileInformationByHandle stand-in: only FileEndOfFileInfo is modelled")
+        }
+        if ((a[3] & 4294967295) < 8) {
+            return Fail(24)  // ERROR_BAD_LENGTH
+        }
+        long size = (a[2] as ptr<long>)[0]
+        if (size < 0) {
+            return Fail(87)  // ERROR_INVALID_PARAMETER
+        }
+        long r = linux.Truncate(a[0] as long, size)
+        if (r == -22) {
+            return Fail(5)
+        }
+        if (r < 0) {
+            return FailErrno(r)
+        }
+    }
+    return 1
+}
+
+// FlushFileBuffers(file) as fsync(2).
+export "C" function __okay_standin_FlushFileBuffers(ptr<unsigned long> a) -> long {
+    unsafe {
+        long r = linux.Sync(a[0] as long)
+        if (r < 0) {
+            return FailErrno(r)
+        }
+    }
+    return 1
+}
+
 export "C" function __okay_standin_CloseHandle(ptr<unsigned long> a) -> long {
     unsafe {
         if (a[0] >= kProcess) {

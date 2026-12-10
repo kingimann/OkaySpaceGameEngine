@@ -9867,8 +9867,8 @@ unverified); its reference numbers are used only as test data.
   `commands.sh` standard input that is empty (no line, no bytes; three targets) and closed (`IoError.NotOpen`;
   linux-x64 and the stand-ins: the simulator hands its programs an empty input instead).
 - `run/io_buffered` and `run/text_chars` no longer import a module they never name (the compiler's warning OS3003, section 117).
-- Still open, as 118.3 says: `File.Truncate` and `File.Sync` (two system calls the compiler's table does not have; an
-  `fs.File` writes straight through, so it has nothing of its own to flush: `io.Writer.Flush` is the buffered one).
+- `File.Truncate` and `File.Sync`, still open here as 118.3 said, were added on 2026-12-09 (section 121). (An `fs.File`
+  writes straight through, so it has nothing of its own to flush: `io.Writer.Flush` is the buffered one.)
 
 Written from Microsoft's pages of QueryPerformanceCounter and QueryPerformanceFrequency, the Linux man page
 clock_gettime(2) and the Intel SDM volume 2 (encodings). Our own code. **Possible IP conflicts:** none found.
@@ -10460,3 +10460,82 @@ engine caller (`engine.core.inflate`, `engine.okayguard.server_checks`) imports 
   `okayguard_server_compare`.
 - **Written from** RFC 4648, ISO 3309 / ITU-T V.42 and RFC 1950 section 8.2 (through the ports, which were). **Possible
   IP conflicts:** none found.
+
+## 121. `File.Truncate` and `File.Sync`; regular expressions (okay.regex) (2026-12-09)
+
+**Truncate and Sync (okay.fs).** The two calls 118.3 left open.
+
+- **System calls.** `FTRUNCATE` (x86-64 77, arm64 46) and `FSYNC` (74, 82) in the table
+  (`okayscript/native/src/Target.cpp`), so `okay.arch.linux_x64` has them; okay.os.layer's Linux file calls them
+  (`Truncate`, `Sync`; a signal before the call was done is retried, as `Read` and `Write` do).
+- **Windows.** `SetFileInformationByHandle` with FileEndOfFileInfo (6) rather than `SetFilePointerEx` +
+  `SetEndOfFile` (which 118.3 named): one call that leaves the position alone, as `ftruncate` does, so nothing has to
+  be put back and no other thread can see the moved position. `FlushFileBuffers` for `Sync`. The kernel32 stand-ins
+  model both with `ftruncate` and `fsync` (only class 6 of SetFileInformationByHandle; another class panics).
+- **Meaning.** `File.Truncate(size)` cuts the file or makes it longer with zero bytes; the position does not move.
+  A size above 2^63 - 1 is `InvalidArgument` before any call (Linux takes a signed length). A file not opened to
+  write is `InvalidArgument` on Linux (EINVAL, ftruncate(2)) and `NotAllowed` on Windows (ERROR_ACCESS_DENIED); the
+  two are left as each system says, and the test does not use that case. `File.Sync` is `fsync`, not `fdatasync`:
+  the size and times go to the disk too, which is what a program that cut or grew a file wants.
+- **Tests.** `run/fs_truncate_sync` (shorter with the position past the new end, a write there, longer, to nothing,
+  written again and synced; a size of 2^63; a File that is not open), the same output on linux-x64, linux-arm64 and
+  the stand-ins. The wiki's `OpenReadWrite` example cuts its record with `Truncate` and calls `Sync`.
+- **Written from** the Linux man pages ftruncate(2) and fsync(2), the kernel's system-call tables (syscall_64.tbl and
+  asm-generic/unistd.h) and Microsoft's pages of SetFileInformationByHandle, FILE_END_OF_FILE_INFO and
+  FlushFileBuffers. **Possible IP conflicts:** none found.
+
+**Regular expressions (okay.regex).** `regex.Compile(pattern) -> Regex throws PatternError`; `Match` (the whole text),
+`MatchCaptures`, `Contains`, `Find`, `FindFrom`, `FindAll`, `Replace`, `ReplaceFirst`; `Captures` (`Count`, `Found`,
+`Start`, `End`, `Text`). The wiki's Standard Library Reference has the syntax.
+
+- **Existing code (rules 19c, 19d).** The engine has `engine/src/JavaScript/JsRegExp.cpp` (ECMA-262 regular
+  expressions for the JavaScript runtime: a backtracking machine with a step budget, back-references and
+  look-arounds) and the Script IDE's find with regex (`editor/ScriptIde.hpp`). Neither can be called from an OkayScript
+  program (no C++ in the library), and both have JavaScript's backtracking meaning, which this module does not want:
+  okay.regex is the library's one regular expression module, and a later port of the JavaScript runtime's could sit on
+  it only for patterns without back-references or look-arounds.
+- **Linear time, as the brief asked.** Thompson's construction (CACM 11(6), 1968: a regular expression made into an
+  automaton whose states are run all at once, one character at a time), with each thread carrying its group positions:
+  the pattern is parsed into a tree, then written out as a small program of steps (a character, any character, a
+  class, a two-way split whose first way is preferred, a jump, a group mark, `^`, `$`, `\b`, `\B`, the end). The run
+  keeps the live threads in order of preference; following splits and jumps from a thread adds the steps that take a
+  character, and a step already reached at this character is not added again (the earlier, preferred thread keeps
+  it). That one rule bounds the threads by the program's size, so a run is text length times program size, and it
+  also ends empty loops (`(a*)*`): a loop that comes back to its split without taking a character finds the split
+  already reached. A thread that reaches the end records its marks and drops every less preferred thread after it, so
+  the answer is the one a backtracking matcher would give first (leftmost-first), without its exponential time.
+  Unanchored search adds a new thread at each character after the others, until a match is found.
+- **Checked against a backtracking reference.** In a scratch program (not kept: it needs the module's internal
+  program), a backtracking matcher over the same program that tries every (step, byte) once was compared with the
+  threads on 223,435 random patterns (characters, `.`, classes, groups, `|`, anchors, `\b`, all six quantifiers, counts)
+  and texts: the same answer, group positions included, every time. A backtracker that never tries a (step, byte)
+  twice prunes exactly the paths the thread rule drops, so they must agree; the comparison checks the run, and the
+  hand-worked cases of `run/regex_basic` check the parser and the program.
+- **Characters.** A run steps one character at a time, not one byte, so `.` and a negated class take a whole UTF-8
+  character and a match never ends inside one (`Captures.Text` cuts the text, which must fall on a character
+  boundary). A character is its UTF-8 bytes as one number; a byte that does not start a whole character is a character
+  of its own. Classes and `\w` are ASCII only: no Unicode tables (rule 19a). `$` is the end of the text only (there is
+  no multi-line flag), `.` does not take `\n`.
+- **Refused patterns.** A mistake throws `PatternError.Invalid(at, reason)`, the byte (from 0) where it is: a quantifier
+  with nothing before it or after another one, an anchor repeated, an open `(` or `[` with no close, a stray `)`, a
+  range whose end is below its start, a class with a character outside ASCII, a bad count (`{`, `{2`, `{,2}`, m below n,
+  above 1000), back-references, `(?` other than `(?:`, unknown escapes, `\x` without two hex digits or above 7F, a `\`
+  at the end. Limits: 16,384 bytes of pattern, counts up to 1,000, groups nested 256 deep, 1,000 groups, and 20,000
+  program steps once counts are written out: the size of each repeat is worked out before anything is written, and the
+  first repeat that goes over is named (`(a{1000}){1000}` at its outer `{`).
+- **FindAll and Replace.** Matches do not overlap; an empty match right where the one before ended is passed over and
+  the search goes one character on (`a*` in "baaac": 0..0, 1..4, 5..5; Replace with "-" on "baac" gives "-b-c-").
+  Templates: `$0`..`$9`, `${n}`, `$$`; a group that took no part or does not exist gives nothing, any other `$` is
+  itself (no error: Replace cannot fail).
+- **Speed.** One pass whatever the pattern: `(a*)*b`, `(a|aa)+b` and `(?:a?){30}a{30}b` on 250,000 to 1,000,000 a's took
+  19 to 91 ms, 44 to 189 ms and 311 to 1,269 ms with `--release` (each twice the time for twice the text). A plain
+  literal is about 29 ns a character: no literal-prefix scan or one-pass fast path yet (not done; a later step).
+- **Prelude.** A module of its own, imported only by programs that use it (as okay.checksum, section 120): a one-line
+  program's size is unchanged.
+- **Tests.** `run/regex_basic` (49 finds, 6 whole matches, 4 FindAll, 5 Replace/ReplaceFirst with hand-worked answers;
+  `(a*)*b`, `(a|aa)+$`, `(a+)+b` on 20,000 a's and `(?:a?){30}a{30}` on 30, which take a backtracking matcher exponential time when they fail or nearly fail; 25 refused
+  patterns with their byte and reason), the same output on linux-x64, linux-arm64 and the stand-ins.
+- **Written from** the general theory of regular languages and finite automata (Thompson 1968; the leftmost-first
+  preference of backtracking matchers, as described in general terms in textbooks) in our own words and structure; no
+  other project's code was read or followed. **Possible IP conflicts:** none found (Thompson's construction is a
+  published algorithm from 1968; no patent applies).

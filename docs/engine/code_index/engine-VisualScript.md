@@ -2,12 +2,56 @@
 
 # Code index: engine-VisualScript
 
-Back to the [code index](../code_index.md). 35 headers, 711 names.
+Back to the [code index](../code_index.md). 37 headers, 750 names.
 
 ## `engine/include/okay/VisualScript/ActionGraph.hpp`
 
 - `ActionListToGraph` function, line 14: OkayVS text for a graph equivalent to 'al' (with node positions laid out).
 - `ActionTriggerToEvent` function, line 17: The event node type + argument a trigger becomes ("OnKey" + "e", "OnEvent" + "Hit").
+
+## `engine/include/okay/VisualScript/Builder/OkayBuilder.hpp`
+
+- `Problem` struct, line 33: One problem, for a person ("Up is already used by Move with keys") and for tools ('code', which never changes).
+- `Question` struct, line 41
+- `Slot` struct, line 48: 'slot <capability> = var <scope> <Type> <name> default <v>' / '= function <signature>' / '= event <name>'.
+- `PrivateVar` struct, line 54: 'var <local> <Type> <scope> <default> "<plain name>"': a variable only this section uses.
+- `Requirement` struct, line 55
+- `Conflict` struct, line 56
+- `CondText` struct, line 57
+- `Rule` struct, line 59
+- `LoadRule` function, line 80: Read one rule file. False with 'problems' (code rule.load, "file:line: ...") when it is not a rule this engine accepts.
+- `RegisterRuleText` function, line 83: Add a rule to the registry (built-in rules are added on first use). False, with problems, when it does not load or its id is
+- `Rules` function, line 85: Every registered rule, by id.
+- `FindRule` function, line 86
+- `CapabilityNames` function, line 88: The capability names ('names.okayrule'): name -> plain label.
+- `BuiltInProblems` function, line 90: Problems found while loading the built-in rules (an empty list in a correct build; a test checks it).
+- `IsKnownPart` function, line 93: The parts OkayBuilder knows (Trigger, Solid, Rigidbody, Text, Bar, Audio, Particles, Health) and the pairs that cannot sit on
+- `PartsClash` function, line 94
+- `CheckAnswer` function, line 97: An answer checked against its question's kind and range: true with 'normalized' (numbers trimmed, keys lower case, yes / no),
+- `PrivateVarName` function, line 99: A private variable's name in a graph, from its plain name ("Patrol speed" -> patrol_speed).
+- `IsBannedBlock` function, line 101: Every block type a rule may not use (2): the escape hatches, the untyped Fn.* blocks and Quick blocks.
+- `SetupUse` struct, line 104: ---- Setups
+- `Setup` struct, line 109
+- `ParseSetup` function, line 111: Read setup text. False with problems (code setup.read) when it is not a setup.
+- `SetupText` function, line 113: The setup as text, in its one fixed order (the same setup always gives the same text).
+- `PlanSection` struct, line 116: ---- Resolve
+- `Plan` struct, line 123
+- `Resolve` function, line 132: The plan for a setup: a pure function of its input (no clock, no random; sorted containers). 'objectParts' are the parts the
+- `BuiltSection` struct, line 135: ---- Build
+- `BuildResult` struct, line 140
+- `Build` function, line 150: Build a plan into 'g': one section per plan section, each in a lane below what is there, framed, with its '#ob' records. The
+- `BuildSetup` function, line 152: Resolve and build in one step (what 'vs.build' does).
+
+## `engine/include/okay/VisualScript/Builder/RuleBody.hpp`
+
+- `BodyValues` struct, line 29: What placeholders and conditions read.
+- `BodyOp` struct, line 40: One line after expansion: IF / ELSE / END, REPEAT and placeholders are gone; local names are final.
+- `FillPlaceholders` function, line 54: The placeholders of 'text' filled from 'v'. An unknown name gives "" (the rule loader refuses unknown names first).
+- `EvalCondition` function, line 56: The value of a condition. False with 'error' set when it cannot be read.
+- `ConditionTerms` function, line 58: The parts of a condition joined by 'or' and 'and', each trimmed (the rule loader checks each one's names).
+- `ListItems` function, line 60: The items of a List answer: separated by ';', each trimmed, empty ones dropped.
+- `ExpandBody` function, line 63: Expand a body: IF evaluated, REPEAT unrolled, placeholders filled. False with 'error' ("line N: ...") on a body that is not
+- `RuleBodyForQuickBlock` function, line 67: The body a Quick block that a rule covers expands to (3.2: "a Quick block that a rule covers loses its own body text and gets
 
 ## `engine/include/okay/VisualScript/NodeAliases.hpp`
 
@@ -576,32 +620,32 @@ Back to the [code index](../code_index.md). 35 headers, 711 names.
 
 ## `engine/include/okay/VisualScript/QuickBlocks.hpp`
 
-- `QbKind` enum, line 28: What a field is, so the editor can draw the right widget: a number you can drag or type, text, a key to press, an
-- `QbField` struct, line 29
-- `QbPreset` struct, line 35
-- `QuickBlock` struct, line 37
-- `QbRuleEntry` struct, line 53: ---- The Rule block: WHEN <event> [ONLY IF <condition>] DO <up to four actions>. Plain data, one generic runner.
-- `QbRuleEvents` function, line 54
-- `QbRuleConditions` function, line 67
-- `QbRuleActions` function, line 77
-- `QbRuleChoices` function, line 105: "Label~value/Label~value" for a dropdown (0 events, 1 conditions, 2 actions).
-- `QuickBlocks` function, line 113
-- `FindQuickBlock` function, line 423
-- `QbAllFields` function, line 619: Every field of a block as the editor shows it: the typed fields, then a Presets dropdown when the block has presets.
-- `QbChoices` function, line 631: "Label~value/Label~value" -> the pairs. A part without "=" is both label and value.
-- `QbApplyPreset` function, line 648: Fills 'values' (one per field) from the preset with this name. False when there is no such preset.
-- `QbValidate` function, line 662: True when 'value' is acceptable for the kind of field (the editor refuses to store anything else).
-- `QbNormalize` function, line 689: The tidy form of a typed value: numbers trimmed, keys and colours lower-case.
-- `QbNormalizeName` function, line 696: A saved value's name as typed: spaces and odd marks become "_", so it is one word the graph can keep.
-- `QbNameShared` function, line 705: A saved value is "only this object" by default; a leading * in its name means "everyone can see this" (every graph
-- `QbNameBare` function, line 706
-- `QbNameWithScope` function, line 707
-- `QbContext` struct, line 710: What the editor knows when it fills a new block in.
-- `QbSmartDefault` function, line 717: A starting value from context: the last key used for a key field; for an object field the default name when that
-- `QbAlias` struct, line 727: An old node that a Quick block now covers: which block, which field holds the choice, and its value.
-- `QuickBlockForOldNode` function, line 728
-- `QbUpgradeFields` function, line 740: Graphs saved by release 2.885.0 hold the first fields these blocks had. This turns such a set of typed values (pin ->
-- `ExpandQuickBlocks` function, line 811: Turns every quick block in a saved graph into the low-level nodes and wires it stands for. Graphs without a
+- `QbKind` enum, line 31: What a field is, so the editor can draw the right widget: a number you can drag or type, text, a key to press, an
+- `QbField` struct, line 32
+- `QbPreset` struct, line 38
+- `QuickBlock` struct, line 40
+- `QbRuleEntry` struct, line 59: ---- The Rule block: WHEN <event> [ONLY IF <condition>] DO <up to four actions>. Plain data, one generic runner.
+- `QbRuleEvents` function, line 60
+- `QbRuleConditions` function, line 73
+- `QbRuleActions` function, line 83
+- `QbRuleChoices` function, line 111: "Label~value/Label~value" for a dropdown (0 events, 1 conditions, 2 actions).
+- `QuickBlocks` function, line 119
+- `FindQuickBlock` function, line 422
+- `QbAllFields` function, line 527: Every field of a block as the editor shows it: the typed fields, then a Presets dropdown when the block has presets.
+- `QbChoices` function, line 539: "Label~value/Label~value" -> the pairs. A part without "=" is both label and value.
+- `QbApplyPreset` function, line 556: Fills 'values' (one per field) from the preset with this name. False when there is no such preset.
+- `QbValidate` function, line 570: True when 'value' is acceptable for the kind of field (the editor refuses to store anything else).
+- `QbNormalize` function, line 597: The tidy form of a typed value: numbers trimmed, keys and colours lower-case.
+- `QbNormalizeName` function, line 604: A saved value's name as typed: spaces and odd marks become "_", so it is one word the graph can keep.
+- `QbNameShared` function, line 613: A saved value is "only this object" by default; a leading * in its name means "everyone can see this" (every graph
+- `QbNameBare` function, line 614
+- `QbNameWithScope` function, line 615
+- `QbContext` struct, line 618: What the editor knows when it fills a new block in.
+- `QbSmartDefault` function, line 625: A starting value from context: the last key used for a key field; for an object field the default name when that
+- `QbAlias` struct, line 635: An old node that a Quick block now covers: which block, which field holds the choice, and its value.
+- `QuickBlockForOldNode` function, line 636
+- `QbUpgradeFields` function, line 648: Graphs saved by release 2.885.0 hold the first fields these blocks had. This turns such a set of typed values (pin ->
+- `ExpandQuickBlocks` function, line 719: Turns every quick block in a saved graph into the low-level nodes and wires it stands for. Graphs without a
 
 ## `engine/include/okay/VisualScript/VsApi.hpp`
 
@@ -697,29 +741,30 @@ Back to the [code index](../code_index.md). 35 headers, 711 names.
 - `IsSwitchNode` function, line 146
 - `VsEditorSwitchCases` function, line 148: Cases in a Switch node's text field (comma separated). Empty pieces are dropped.
 - `VsEditGraph` struct, line 164
-- `VsFind` function, line 715
-- `IsFunctionNode` function, line 738
-- `VsSigFor` function, line 740: The signature of the function 'n' is (Function node) or uses (Call / Return).
-- `VsMoveSwitchDefault` function, line 749: Default is the pin after the last case. Moving the list moves that wire with it.
-- `VsOutPinType` function, line 756: ---- Pin types of a block in a graph (from the engine's table; a function block's from its signature) ----
-- `VsInPinType` function, line 768
-- `VsExecTarget` function, line 780
-- `VsExecTargets` function, line 785: Every node an exec output leads to, in the order they run.
-- `VsBlockSize` struct, line 794: ---- Layout of blocks in a graph, with no drawing (OkayBuilder Stage 2: lifted out of the editor's Arrange command and its
-- `VsArrangeBlocks` function, line 798: Arrange blocks 'ids' of 'g' in columns by flow (VsAutoArrange), the wires between them deciding the columns; the group keeps
-- `VsFrameAround` function, line 815: The comment frame around blocks 'ids' with room for its title: each block taken as 'blockW' x 'blockH' (the editor's
-- `VsEditResult` struct, line 834: ---- Checked edits (OkayBuilder Stage 2): the same edits as add / linkExec / linkData, but a call that would make a block or a wire
-- `VsEditRefused` function, line 839
-- `VsKnownBlockType` function, line 843: True when the game can build a block of 'type': a block in the table, a Quick block, an engine-API block, a text-script builtin,
-- `VsExitCount` function, line 850: How many flow exits block 'n' has: the game builds the block from its own line and says (the checker counts them the same
-- `VsValuePinCount` function, line 860: How many value inputs ('outputs' false) or outputs a block in graph 'g' has: a function block's from its signature, a custom
-- `VsHasFlowIn` function, line 877
-- `VsAddChecked` function, line 884: add(), refused for a type the game cannot build.
-- `VsLinkExecChecked` function, line 891: linkExec(), refused when a block is not in the graph, 'pin' is not one of 'from''s flow exits, or 'to' takes no flow.
-- `VsLinkDataChecked` function, line 906: linkData(), refused when a block is not in the graph, a pin number is not one the block has, the value cannot mean what the
-- `VsSelectionText` function, line 927: ---- Copy and paste ----
-- `VsMergeResult` struct, line 947: What VsMergeFragment did: each fragment block's new id, and the variables and record types the graph already had under the
-- `VsPasteText` function, line 1002: Paste OkayVS text with fresh ids, its top-left block at (wx, wy). Returns the new block ids. Variables and record types the
+- `VsFind` function, line 737
+- `IsFunctionNode` function, line 760
+- `VsUniqueFunctionName` function, line 762: A function name no Function block in 'g' has yet: 'base', else base2, base3 ... (Collapse to Function and OkayBuilder's FN use it).
+- `VsSigFor` function, line 772: The signature of the function 'n' is (Function node) or uses (Call / Return).
+- `VsMoveSwitchDefault` function, line 781: Default is the pin after the last case. Moving the list moves that wire with it.
+- `VsOutPinType` function, line 788: ---- Pin types of a block in a graph (from the engine's table; a function block's from its signature) ----
+- `VsInPinType` function, line 800
+- `VsExecTarget` function, line 812
+- `VsExecTargets` function, line 817: Every node an exec output leads to, in the order they run.
+- `VsBlockSize` struct, line 826: ---- Layout of blocks in a graph, with no drawing (OkayBuilder Stage 2: lifted out of the editor's Arrange command and its
+- `VsArrangeBlocks` function, line 830: Arrange blocks 'ids' of 'g' in columns by flow (VsAutoArrange), the wires between them deciding the columns; the group keeps
+- `VsFrameAround` function, line 847: The comment frame around blocks 'ids' with room for its title: each block taken as 'blockW' x 'blockH' (the editor's
+- `VsEditResult` struct, line 866: ---- Checked edits (OkayBuilder Stage 2): the same edits as add / linkExec / linkData, but a call that would make a block or a wire
+- `VsEditRefused` function, line 871
+- `VsKnownBlockType` function, line 875: True when the game can build a block of 'type': a block in the table, a Quick block, an engine-API block, a text-script builtin,
+- `VsExitCount` function, line 882: How many flow exits block 'n' has: the game builds the block from its own line and says (the checker counts them the same
+- `VsValuePinCount` function, line 892: How many value inputs ('outputs' false) or outputs a block in graph 'g' has: a function block's from its signature, a custom
+- `VsHasFlowIn` function, line 909
+- `VsAddChecked` function, line 916: add(), refused for a type the game cannot build.
+- `VsLinkExecChecked` function, line 923: linkExec(), refused when a block is not in the graph, 'pin' is not one of 'from''s flow exits, or 'to' takes no flow.
+- `VsLinkDataChecked` function, line 938: linkData(), refused when a block is not in the graph, a pin number is not one the block has, the value cannot mean what the
+- `VsSelectionText` function, line 959: ---- Copy and paste ----
+- `VsMergeResult` struct, line 979: What VsMergeFragment did: each fragment block's new id, and the variables and record types the graph already had under the
+- `VsPasteText` function, line 1034: Paste OkayVS text with fresh ids, its top-left block at (wx, wy). Returns the new block ids. Variables and record types the
 
 ## `engine/include/okay/VisualScript/VsFacing.hpp`
 

@@ -72,6 +72,10 @@ const std::vector<OsCall>& OsCalls() {
         {"PREAD64", 17, 67, nullptr, 4, nullptr},
         {"PWRITE64", 18, 68, nullptr, 4, nullptr},
         {"CHDIR", 80, 49, nullptr, 1, nullptr},
+        // okay.fs File.Truncate and File.Sync (2026-12-09): ftruncate(fd, length) and fsync(fd). Windows:
+        // SetFileInformationByHandle (FileEndOfFileInfo) and FlushFileBuffers in okay/os/windows.okay.
+        {"FTRUNCATE", 77, 46, nullptr, 2, nullptr},
+        {"FSYNC", 74, 82, nullptr, 1, nullptr},
         // the stack overflow handler of okay.core (Linux only; Windows has no such calls here): rt_sigaction(sig, act,
         // old, 8), sigaltstack(new, old), kill(pid, sig)
         {"RT_SIGACTION", 13, 134, nullptr, 4, nullptr},

@@ -647,8 +647,8 @@ std::vector<int> ThinTriangles(const Mesh& m, float degrees, float minArea) {
     }
     return out;
 }
-// Corners (joined by place) that stick out of their ring of neighbours: the distance from the mean of the neighbours
-// is more than `ratio` times the mean edge to them. Returns one triangle at each such corner; `count` gets the corners.
+// Corners (joined by place) that stick out of their ring of neighbours: the distance from the middle (mean) of the
+// neighbours is more than `ratio` times the ring's own size (the neighbours' mean distance from that middle). Returns one triangle at each such corner; `count` gets the corners.
 std::vector<int> SpikeTriangles(const Mesh& m, const std::vector<int>& weld, float ratio, int* count) {
     int nw = 0;
     for (int w : weld) nw = std::max(nw, w + 1);
@@ -669,10 +669,12 @@ std::vector<int> SpikeTriangles(const Mesh& m, const std::vector<int>& weld, flo
         std::vector<int>& l = nb[(std::size_t)v];
         std::sort(l.begin(), l.end()); l.erase(std::unique(l.begin(), l.end()), l.end());
         if (l.size() < 3) continue;
-        Vec3 mean{0, 0, 0}; float edge = 0;
-        for (int o : l) { mean += at[(std::size_t)o]; edge += (at[(std::size_t)o] - at[(std::size_t)v]).Magnitude(); }
-        mean = mean * (1.0f / (float)l.size()); edge /= (float)l.size();
-        if (edge > 0 && (at[(std::size_t)v] - mean).Magnitude() > ratio * edge) { ++n; if (triAt[(std::size_t)v] >= 0) out.push_back(triAt[(std::size_t)v]); }
+        Vec3 mean{0, 0, 0}; float ring = 0;
+        for (int o : l) mean += at[(std::size_t)o];
+        mean = mean * (1.0f / (float)l.size());
+        for (int o : l) ring += (at[(std::size_t)o] - mean).Magnitude();
+        ring /= (float)l.size();
+        if (ring > 0 && (at[(std::size_t)v] - mean).Magnitude() > ratio * ring) { ++n; if (triAt[(std::size_t)v] >= 0) out.push_back(triAt[(std::size_t)v]); }
     }
     std::sort(out.begin(), out.end()); out.erase(std::unique(out.begin(), out.end()), out.end());
     if (count) *count = n;

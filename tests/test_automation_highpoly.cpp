@@ -45,7 +45,13 @@ using json::Value;
 
 namespace {
 
-using namespace modeltest;
+using modeltest::Closed;
+using modeltest::Driver;
+using modeltest::J;
+using modeltest::Op;
+using modeltest::ShotDir;
+using modeltest::SizeOf;
+using modeltest::Volume;
 
 using Clock = std::chrono::steady_clock;
 double Secs(Clock::time_point t) { return std::chrono::duration<double>(Clock::now() - t).count(); }
@@ -564,7 +570,7 @@ void GameReady(const std::string& scratch) {
                 if (std::fabs(c.r - 0.5f) > 0.06f || std::fabs(c.g - 0.5f) > 0.06f) ++tilted;
             }
         std::printf("  normal map: %d of %d covered texels tilted\n", tilted, covered);
-        CHECK(covered > 1000 && tilted > covered / 20);
+        CHECK(covered > 1000 && tilted > 1000);                           // (covered counts the empty parts of the picture too)
         if (shots)
             for (const std::string& f : {lmr->normalMap, lmr->heightMap, lmr->aoMap})
                 fs::copy_file(fs::u8path(f), fs::u8path(std::string(shots) + "/3_game_ready_" + fs::u8path(f).filename().generic_u8string()), fs::copy_options::overwrite_existing, ec);
@@ -610,7 +616,9 @@ void Checks() {
     CHECK(Op(ball, "subdivide_surface", ModelOpArgs().Set("levels", 1)).ok);
     rep = CheckMesh(ball, lim);
     CHECK(rep.spikes == 0 && rep.selfIntersecting == 0 && rep.thinTriangles == 0);
-    const Vec3 tip = ball.vertices[0];
+    int at = 0;                                                          // the corner nearest (1, 0, 0): away from the poles
+    for (std::size_t i = 0; i < ball.vertices.size(); ++i) if ((ball.vertices[i] - Vec3{1, 0, 0}).Magnitude() < (ball.vertices[(std::size_t)at] - Vec3{1, 0, 0}).Magnitude()) at = (int)i;
+    const Vec3 tip = ball.vertices[(std::size_t)at];
     for (Vec3& v : ball.vertices) if ((v - tip).Magnitude() < 1e-6f) v = v * 2.0f;
     rep = CheckMesh(ball, lim);
     CHECK(rep.spikes >= 1 && rep.Find("spikes") && !rep.Find("spikes")->passed);
@@ -623,10 +631,10 @@ void Checks() {
     CHECK(rep.thinTriangles == 1);
     // A sculpt above the game budget is walked with highDetail (not "Not checked").
     Mesh big = MillionSphere();
-    // (make it 1.6 million by adding a copy of a quarter of it far away, so it is over the 1.5 million game budget)
+    // (make it 1.5 million by adding a copy of half of it far away, so it is over the 1.5 million game budget)
     {
         Mesh part = big;
-        part.triangles.resize((part.triangles.size() / 12) * 3);
+        part.triangles.resize((part.triangles.size() / 6) * 3);
         big.Add(part, Vec3{5, 0, 0});
     }
     const auto t0 = Clock::now();

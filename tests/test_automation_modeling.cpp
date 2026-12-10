@@ -41,7 +41,13 @@ namespace code = okay::automation::code;
 
 namespace {
 
-using namespace modeltest;
+using modeltest::Closed;
+using modeltest::Driver;
+using modeltest::J;
+using modeltest::Op;
+using modeltest::ShotDir;
+using modeltest::SizeOf;
+using modeltest::Volume;
 
 // The corners of `m` at a place (every copy).
 std::vector<int> CornersAt(const Mesh& m, const Vec3& p) {

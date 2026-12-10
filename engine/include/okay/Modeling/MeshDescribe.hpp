@@ -155,7 +155,7 @@ struct MeshCheckLimits {
     /// and three more rows follow the twelve: self_intersections, thin_triangles, spikes.
     bool  highDetail = false;
     float thinDegrees = 1.0f;                   ///< highDetail: a triangle with a corner sharper than this is thin
-    float spikeRatio = 2.0f;                    ///< highDetail: a corner further than this many edges from its ring's middle is a spike
+    float spikeRatio = 2.0f;                    ///< highDetail: a corner further from its ring's middle than this many ring sizes is a spike
 };
 struct MeshCheckRow {
     std::string code;               ///< stable id: bad_vertex_numbers, bad_positions, open_edges, shared_edges,
@@ -209,7 +209,8 @@ struct MeshCheckReport {
 ///     one is tested against the inside of the other (plane crossing, then the three edge sides), found through a grid
 ///     of cells about two edges wide, each pair once, at most 50 million pairs.
 ///   thin_triangles: a corner angle under thinDegrees (needles and slivers left by sculpting or decimating).
-///   spikes: a corner further from the mean of its ring of neighbours than spikeRatio times its mean edge.
+///   spikes: a corner further from the middle of its ring of neighbours than spikeRatio times the ring's size (the
+///     neighbours' mean distance from that middle).
 MeshCheckReport CheckMesh(const Mesh& mesh, const MeshCheckLimits& limits = MeshCheckLimits());
 
 /// What RepairMesh did and what is left.

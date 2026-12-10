@@ -2170,6 +2170,139 @@
    ]
   },
   {
+   "name": "model.bake",
+   "summary": "Bake detail into an object's model: with 'from' (a detailed model where it stands), a normal map, a displacement (height) map and an ambient occlusion map in this model's picture wrap, saved as PNGs in the project's Assets and set on its Mesh Renderer; with target vertex_colours, ambient occlusion into the vertex colours (no picture wrap needed). Software only, the same every time.",
+   "flags": [
+    "mutates",
+    "undoable",
+    "needs_editor"
+   ],
+   "params": [
+    {
+     "name": "object",
+     "type": "string",
+     "required": true,
+     "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+    },
+    {
+     "name": "from",
+     "type": "string",
+     "required": false,
+     "description": "The detailed object to take the surface from (used where it stands). Without it only ao is baked, from this model itself."
+    },
+    {
+     "name": "maps",
+     "type": "array",
+     "required": false,
+     "description": "Any of normal, displacement, ao (default: all three with 'from', else ao)."
+    },
+    {
+     "name": "target",
+     "type": "string",
+     "required": false,
+     "description": "textures: PNG maps on the Mesh Renderer. vertex_colours: ao into the vertex colours.",
+     "options": [
+      "textures",
+      "vertex_colours"
+     ],
+     "default": "textures"
+    },
+    {
+     "name": "size",
+     "type": "integer",
+     "required": false,
+     "description": "Texels along each side of the pictures, 16 to 2048.",
+     "default": 256
+    },
+    {
+     "name": "rays",
+     "type": "integer",
+     "required": false,
+     "description": "Rays per texel or corner for ao, 4 to 256.",
+     "default": 32
+    },
+    {
+     "name": "cage",
+     "type": "number",
+     "required": false,
+     "description": "How far outside this model the detail rays start, in units (default 3% of the size)."
+    },
+    {
+     "name": "aoDistance",
+     "type": "number",
+     "required": false,
+     "description": "How far ao looks for something in the way, in units (default a quarter of the size)."
+    },
+    {
+     "name": "name",
+     "type": "string",
+     "required": false,
+     "description": "File name start (default the object's name): <name>_normal.png, _height.png, _ao.png."
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "object": {
+      "type": "string",
+      "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+     },
+     "from": {
+      "type": "string",
+      "description": "The detailed object to take the surface from (used where it stands). Without it only ao is baked, from this model itself."
+     },
+     "maps": {
+      "type": "array",
+      "description": "Any of normal, displacement, ao (default: all three with 'from', else ao)."
+     },
+     "target": {
+      "type": "string",
+      "description": "textures: PNG maps on the Mesh Renderer. vertex_colours: ao into the vertex colours.",
+      "enum": [
+       "textures",
+       "vertex_colours"
+      ],
+      "default": "textures"
+     },
+     "size": {
+      "type": "integer",
+      "description": "Texels along each side of the pictures, 16 to 2048.",
+      "default": 256
+     },
+     "rays": {
+      "type": "integer",
+      "description": "Rays per texel or corner for ao, 4 to 256.",
+      "default": 32
+     },
+     "cage": {
+      "type": "number",
+      "description": "How far outside this model the detail rays start, in units (default 3% of the size)."
+     },
+     "aoDistance": {
+      "type": "number",
+      "description": "How far ao looks for something in the way, in units (default a quarter of the size)."
+     },
+     "name": {
+      "type": "string",
+      "description": "File name start (default the object's name): <name>_normal.png, _height.png, _ao.png."
+     }
+    },
+    "required": [
+     "object"
+    ],
+    "additionalProperties": false
+   },
+   "result": "{maps, size, texelsUsed, texelsMissed, displacementRange, meanAO, files: [path]} or {meanAO, vertices}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "unavailable",
+    "refused",
+    "not_found",
+    "failed"
+   ]
+  },
+  {
    "name": "model.check",
    "summary": "A health report for an object's model in plain words: damaged numbers, open edges, edges shared by more than two faces, faces with no area, inside-out parts, loose parts, doubled corners and the triangle budget, each with a count and sample triangles.",
    "flags": [
@@ -2186,7 +2319,7 @@
      "name": "limits",
      "type": "object",
      "required": false,
-     "description": "What counts as a failure: {maxTriangles, allowOpenEdges (true for a model meant to be open, such as a flat plane), maxLooseParts (0 = any number), maxDuplicateCorners (-1 = not judged)}."
+     "description": "What counts as a failure: {maxTriangles, allowOpenEdges (true for a model meant to be open, such as a flat plane), maxLooseParts (0 = any number), maxDuplicateCorners (-1 = not judged), highDetail (true for a sculpt: walked up to 4,000,000 triangles, and three more rows: self_intersections, thin_triangles, spikes), thinDegrees (default 1), spikeRatio (default 2)}."
     }
    ],
    "inputSchema": {
@@ -2198,7 +2331,7 @@
      },
      "limits": {
       "type": "object",
-      "description": "What counts as a failure: {maxTriangles, allowOpenEdges (true for a model meant to be open, such as a flat plane), maxLooseParts (0 = any number), maxDuplicateCorners (-1 = not judged)}."
+      "description": "What counts as a failure: {maxTriangles, allowOpenEdges (true for a model meant to be open, such as a flat plane), maxLooseParts (0 = any number), maxDuplicateCorners (-1 = not judged), highDetail (true for a sculpt: walked up to 4,000,000 triangles, and three more rows: self_intersections, thin_triangles, spikes), thinDegrees (default 1), spikeRatio (default 2)}."
      }
     },
     "required": [
@@ -2212,6 +2345,257 @@
     "internal",
     "unavailable",
     "not_found"
+   ]
+  },
+  {
+   "name": "model.collision",
+   "summary": "Give an object a collision shape made from its model: box, sphere, capsule, convex (a tight wrap around the model, for moving objects), mesh (the exact triangles, for things that do not move) or parts (one box per separate part, for tables and shelves). The answer says how much bigger than the model the shape is.",
+   "flags": [
+    "mutates",
+    "undoable",
+    "needs_editor"
+   ],
+   "params": [
+    {
+     "name": "object",
+     "type": "string",
+     "required": true,
+     "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+    },
+    {
+     "name": "kind",
+     "type": "string",
+     "required": false,
+     "description": "The shape.",
+     "options": [
+      "box",
+      "sphere",
+      "capsule",
+      "convex",
+      "mesh",
+      "parts"
+     ],
+     "default": "convex"
+    },
+    {
+     "name": "replace",
+     "type": "boolean",
+     "required": false,
+     "description": "Remove the object's other 3D colliders first.",
+     "default": true
+    },
+    {
+     "name": "maxPoints",
+     "type": "integer",
+     "required": false,
+     "description": "convex: the most corners the wrap keeps, 8 to 256.",
+     "default": 64
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "object": {
+      "type": "string",
+      "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+     },
+     "kind": {
+      "type": "string",
+      "description": "The shape.",
+      "enum": [
+       "box",
+       "sphere",
+       "capsule",
+       "convex",
+       "mesh",
+       "parts"
+      ],
+      "default": "convex"
+     },
+     "replace": {
+      "type": "boolean",
+      "description": "Remove the object's other 3D colliders first.",
+      "default": true
+     },
+     "maxPoints": {
+      "type": "integer",
+      "description": "convex: the most corners the wrap keeps, 8 to 256.",
+      "default": 64
+     }
+    },
+    "required": [
+     "object"
+    ],
+    "additionalProperties": false
+   },
+   "result": "{kind, colliders, modelVolume, shapeVolume, fit (shape volume / model volume, 1 is exact), points, parts}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "unavailable",
+    "refused",
+    "not_found",
+    "failed"
+   ]
+  },
+  {
+   "name": "model.compare",
+   "summary": "Check an object's model against measurable goals: real sizes (width, height, depth in units), proportions, a triangle budget, left-right symmetry, and the outline seen from a side against a reference picture or text rows (overlap of the two outlines, each fitted to its own bounds, and their proportions). Each goal passes or fails with the measured number.",
+   "flags": [
+    "needs_editor"
+   ],
+   "params": [
+    {
+     "name": "object",
+     "type": "string",
+     "required": true,
+     "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+    },
+    {
+     "name": "size",
+     "type": "object",
+     "required": false,
+     "description": "{width, height, depth, tolerance}: sizes in units (any of them) and the share they may be off (default 0.05)."
+    },
+    {
+     "name": "proportions",
+     "type": "object",
+     "required": false,
+     "description": "{widthToHeight, depthToHeight, tolerance (default 0.08)}."
+    },
+    {
+     "name": "maxTriangles",
+     "type": "integer",
+     "required": false,
+     "description": "The triangle budget."
+    },
+    {
+     "name": "symmetric",
+     "type": "boolean",
+     "required": false,
+     "description": "true: left and right must match, seen from the front."
+    },
+    {
+     "name": "references",
+     "type": "array",
+     "required": false,
+     "description": "Up to 7 {side, image: a picture file with a see-through or plain background, or rows: [\"  ##  \", ...], minOverlap (default 0.8)}."
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "object": {
+      "type": "string",
+      "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+     },
+     "size": {
+      "type": "object",
+      "description": "{width, height, depth, tolerance}: sizes in units (any of them) and the share they may be off (default 0.05)."
+     },
+     "proportions": {
+      "type": "object",
+      "description": "{widthToHeight, depthToHeight, tolerance (default 0.08)}."
+     },
+     "maxTriangles": {
+      "type": "integer",
+      "description": "The triangle budget."
+     },
+     "symmetric": {
+      "type": "boolean",
+      "description": "true: left and right must match, seen from the front."
+     },
+     "references": {
+      "type": "array",
+      "description": "Up to 7 {side, image: a picture file with a see-through or plain background, or rows: [\"  ##  \", ...], minOverlap (default 0.8)}."
+     }
+    },
+    "required": [
+     "object"
+    ],
+    "additionalProperties": false
+   },
+   "result": "{ok, passed, failed, constraints: [{what, wanted, measured, passed, message}]}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "unavailable",
+    "not_found",
+    "failed"
+   ]
+  },
+  {
+   "name": "model.detail_image",
+   "summary": "Add detail to an object's model from a height picture: every corner moves along its facing by amount x (grey - mid), the grey read at its picture-wrap position. Needs a picture wrap (op unwrap or project_wrap) and enough corners to hold the picture (op subdivide_surface first).",
+   "flags": [
+    "mutates",
+    "undoable",
+    "needs_editor"
+   ],
+   "params": [
+    {
+     "name": "object",
+     "type": "string",
+     "required": true,
+     "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+    },
+    {
+     "name": "image",
+     "type": "string",
+     "required": true,
+     "description": "The height picture (a PNG or other picture file; inside the project when relative): white is high, black low."
+    },
+    {
+     "name": "amount",
+     "type": "number",
+     "required": false,
+     "description": "How far from black to white, in units (minus presses white in).",
+     "default": 0.02
+    },
+    {
+     "name": "mid",
+     "type": "number",
+     "required": false,
+     "description": "The grey that stays where it is, 0 to 1.",
+     "default": 0.5
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "object": {
+      "type": "string",
+      "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+     },
+     "image": {
+      "type": "string",
+      "description": "The height picture (a PNG or other picture file; inside the project when relative): white is high, black low."
+     },
+     "amount": {
+      "type": "number",
+      "description": "How far from black to white, in units (minus presses white in).",
+      "default": 0.02
+     },
+     "mid": {
+      "type": "number",
+      "description": "The grey that stays where it is, 0 to 1.",
+      "default": 0.5
+     }
+    },
+    "required": [
+     "object",
+     "image"
+    ],
+    "additionalProperties": false
+   },
+   "result": "{moved, message}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "unavailable",
+    "refused",
+    "not_found",
+    "failed"
    ]
   },
   {
@@ -2325,6 +2709,143 @@
     "invalid_params",
     "internal",
     "unavailable",
+    "not_found"
+   ]
+  },
+  {
+   "name": "model.lod",
+   "summary": "Give an object levels of detail: copies of its model with fewer triangles (each made from the full model by edge collapse that keeps the shape), switched by distance through an LOD Group. Each level is checked and its triangle count given.",
+   "flags": [
+    "mutates",
+    "undoable",
+    "needs_editor"
+   ],
+   "params": [
+    {
+     "name": "object",
+     "type": "string",
+     "required": true,
+     "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+    },
+    {
+     "name": "ratios",
+     "type": "array",
+     "required": false,
+     "description": "The share of triangles each level keeps, best first, 2 to 6 numbers from 1 down (default [1, 0.5, 0.25, 0.1])."
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "object": {
+      "type": "string",
+      "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+     },
+     "ratios": {
+      "type": "array",
+      "description": "The share of triangles each level keeps, best first, 2 to 6 numbers from 1 down (default [1, 0.5, 0.25, 0.1])."
+     }
+    },
+    "required": [
+     "object"
+    ],
+    "additionalProperties": false
+   },
+   "result": "{levels: [{level, ratio, triangles, distance, sound}], cullDistance}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "unavailable",
+    "refused",
+    "not_found",
+    "failed"
+   ]
+  },
+  {
+   "name": "model.material",
+   "summary": "Set how an object's model looks: its colour, a picture (one of the built-in made-in-code textures such as wood, brick, stone, metal, marble, grass, or a picture file), metal and roughness, and how often the picture repeats. A model with no picture wrap gets one laid on from six sides first.",
+   "flags": [
+    "mutates",
+    "undoable",
+    "needs_editor"
+   ],
+   "params": [
+    {
+     "name": "object",
+     "type": "string",
+     "required": true,
+     "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+    },
+    {
+     "name": "colour",
+     "type": "object",
+     "required": false,
+     "description": "{r, g, b} from 0 to 1, multiplied with the picture."
+    },
+    {
+     "name": "texture",
+     "type": "string",
+     "required": false,
+     "description": "A built-in texture name (checker, grid, brick, wood, stone, tiles, marble, metal, noise, grass, sand, lava) or a picture file. \"\" removes it."
+    },
+    {
+     "name": "metallic",
+     "type": "number",
+     "required": false,
+     "description": "0 (not metal) to 1 (metal)."
+    },
+    {
+     "name": "roughness",
+     "type": "number",
+     "required": false,
+     "description": "0 (mirror smooth) to 1 (matt)."
+    },
+    {
+     "name": "tile",
+     "type": "number",
+     "required": false,
+     "description": "How many times the picture repeats across the model, when a wrap is laid on (default 1)."
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "object": {
+      "type": "string",
+      "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+     },
+     "colour": {
+      "type": "object",
+      "description": "{r, g, b} from 0 to 1, multiplied with the picture."
+     },
+     "texture": {
+      "type": "string",
+      "description": "A built-in texture name (checker, grid, brick, wood, stone, tiles, marble, metal, noise, grass, sand, lava) or a picture file. \"\" removes it."
+     },
+     "metallic": {
+      "type": "number",
+      "description": "0 (not metal) to 1 (metal)."
+     },
+     "roughness": {
+      "type": "number",
+      "description": "0 (mirror smooth) to 1 (matt)."
+     },
+     "tile": {
+      "type": "number",
+      "description": "How many times the picture repeats across the model, when a wrap is laid on (default 1)."
+     }
+    },
+    "required": [
+     "object"
+    ],
+    "additionalProperties": false
+   },
+   "result": "{texture, colour, metallic, roughness, wrapped}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "unavailable",
+    "refused",
     "not_found"
    ]
   },
@@ -2450,6 +2971,173 @@
    ]
   },
   {
+   "name": "model.repair",
+   "summary": "Fix an object's model in one step, as far as it safely can: join corners at one place, remove faces with no area and doubled faces, turn faces to point out, fill holes. Corners are never moved. The answer says what was done and what is left, with the health check before and after.",
+   "flags": [
+    "mutates",
+    "undoable",
+    "needs_editor"
+   ],
+   "params": [
+    {
+     "name": "object",
+     "type": "string",
+     "required": true,
+     "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+    },
+    {
+     "name": "fillHoles",
+     "type": "boolean",
+     "required": false,
+     "description": "Close holes with new faces.",
+     "default": true
+    },
+    {
+     "name": "allowOpenEdges",
+     "type": "boolean",
+     "required": false,
+     "description": "The model is meant to be open (a plane, a leaf card): holes are left alone.",
+     "default": false
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "object": {
+      "type": "string",
+      "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+     },
+     "fillHoles": {
+      "type": "boolean",
+      "description": "Close holes with new faces.",
+      "default": true
+     },
+     "allowOpenEdges": {
+      "type": "boolean",
+      "description": "The model is meant to be open (a plane, a leaf card): holes are left alone.",
+      "default": false
+     }
+    },
+    "required": [
+     "object"
+    ],
+    "additionalProperties": false
+   },
+   "result": "{changed, okBefore, okAfter, done: [text], left: [text], problemsBefore, problemsAfter, mesh: {vertices, triangles, openEdges}, colliderRefitted}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "unavailable",
+    "refused",
+    "not_found"
+   ]
+  },
+  {
+   "name": "model.rig",
+   "summary": "Give an object's model a skeleton and skin weights so it can be animated: a chain of bones along its length (tails, ropes, plants), the 15-bone humanoid skeleton fitted to its size (stands on +y, faces +z), or your own bones. Each corner follows its nearest bones; the answer checks the weights (every corner moved, weights add up to 1, bones that move nothing).",
+   "flags": [
+    "mutates",
+    "undoable",
+    "needs_editor"
+   ],
+   "params": [
+    {
+     "name": "object",
+     "type": "string",
+     "required": true,
+     "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+    },
+    {
+     "name": "skeleton",
+     "type": "string",
+     "required": false,
+     "description": "chain, humanoid, or custom with 'bones'.",
+     "options": [
+      "chain",
+      "humanoid",
+      "custom"
+     ],
+     "default": "chain"
+    },
+    {
+     "name": "count",
+     "type": "integer",
+     "required": false,
+     "description": "chain: how many bones, 1 to 64.",
+     "default": 4
+    },
+    {
+     "name": "axis",
+     "type": "string",
+     "required": false,
+     "description": "chain: the direction it runs, low end to high end.",
+     "options": [
+      "x",
+      "y",
+      "z"
+     ],
+     "default": "y"
+    },
+    {
+     "name": "bones",
+     "type": "array",
+     "required": false,
+     "description": "custom: [{name, parent (an earlier bone's number, or -1), head: [x,y,z], tail: [x,y,z]}] in the model's own units."
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "object": {
+      "type": "string",
+      "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+     },
+     "skeleton": {
+      "type": "string",
+      "description": "chain, humanoid, or custom with 'bones'.",
+      "enum": [
+       "chain",
+       "humanoid",
+       "custom"
+      ],
+      "default": "chain"
+     },
+     "count": {
+      "type": "integer",
+      "description": "chain: how many bones, 1 to 64.",
+      "default": 4
+     },
+     "axis": {
+      "type": "string",
+      "description": "chain: the direction it runs, low end to high end.",
+      "enum": [
+       "x",
+       "y",
+       "z"
+      ],
+      "default": "y"
+     },
+     "bones": {
+      "type": "array",
+      "description": "custom: [{name, parent (an earlier bone's number, or -1), head: [x,y,z], tail: [x,y,z]}] in the model's own units."
+     }
+    },
+    "required": [
+     "object"
+    ],
+    "additionalProperties": false
+   },
+   "result": "{bones: [{name, parent, vertices}], vertices, unweighted, badSums, maxInfluences, unusedBones, sound}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "unavailable",
+    "refused",
+    "not_found",
+    "failed"
+   ]
+  },
+  {
    "name": "model.save",
    "summary": "Save an object's model as a Model File (.okaymesh) in the project's Assets and make the object use it, so other objects and scenes can share the model. An object that already uses a Model File is written back to it.",
    "flags": [
@@ -2489,6 +3177,295 @@
     "additionalProperties": false
    },
    "result": "{file, faces, vertices}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "unavailable",
+    "refused",
+    "not_found",
+    "failed"
+   ]
+  },
+  {
+   "name": "model.sculpt",
+   "summary": "A sculpt stroke along a path on an object's model (as many points as you like; dabs every 'spacing' radii between them): brushes draw, clay, crease, smooth, flatten, pinch, grab, inflate, layer and mask, a falloff curve, strength, a mirror plane, the mask, and dynamic detail (edges split and joined under the brush). Fast on models of millions of triangles; the answer gives the time. model.apply op multires keeps detail levels; op sculpt_mask sets the mask.",
+   "flags": [
+    "mutates",
+    "undoable",
+    "needs_editor"
+   ],
+   "params": [
+    {
+     "name": "object",
+     "type": "string",
+     "required": true,
+     "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+    },
+    {
+     "name": "path",
+     "type": "array",
+     "required": true,
+     "description": "The stroke: points [x, y, z] in the model's own units, at least one."
+    },
+    {
+     "name": "brush",
+     "type": "string",
+     "required": false,
+     "description": "The brush (model.ops op sculpt says what each does).",
+     "options": [
+      "grab",
+      "inflate",
+      "smooth",
+      "flatten",
+      "pinch",
+      "draw",
+      "clay",
+      "crease",
+      "layer",
+      "mask"
+     ],
+     "default": "draw"
+    },
+    {
+     "name": "radius",
+     "type": "number",
+     "required": false,
+     "description": "How far the brush reaches, in units.",
+     "default": 0.1
+    },
+    {
+     "name": "strength",
+     "type": "number",
+     "required": false,
+     "description": "Per dab: units for grab, inflate, draw, clay, crease, layer; a share 0 to 1 for smooth, flatten, pinch; mask: how much to hold (minus frees).",
+     "default": 0.01
+    },
+    {
+     "name": "direction",
+     "type": "array",
+     "required": false,
+     "description": "grab: the push direction [x, y, z] (default up)."
+    },
+    {
+     "name": "falloff",
+     "type": "string",
+     "required": false,
+     "description": "How the brush fades to its edge.",
+     "options": [
+      "smooth",
+      "linear",
+      "sharp",
+      "root",
+      "sphere",
+      "constant"
+     ],
+     "default": "smooth"
+    },
+    {
+     "name": "spacing",
+     "type": "number",
+     "required": false,
+     "description": "Distance between dabs as a share of the radius, 0.01 to 4.",
+     "default": 0.25
+    },
+    {
+     "name": "mirror",
+     "type": "string",
+     "required": false,
+     "description": "Also stroke the mirror image across x = 0 (or y = 0, z = 0).",
+     "options": [
+      "none",
+      "x",
+      "y",
+      "z"
+     ],
+     "default": "none"
+    },
+    {
+     "name": "detail",
+     "type": "number",
+     "required": false,
+     "description": "Above 0: dynamic detail, the longest edge left under the brush in units (the picture wrap is not kept). 0 = off.",
+     "default": 0
+    },
+    {
+     "name": "useMask",
+     "type": "boolean",
+     "required": false,
+     "description": "Masked corners are held.",
+     "default": true
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "object": {
+      "type": "string",
+      "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+     },
+     "path": {
+      "type": "array",
+      "description": "The stroke: points [x, y, z] in the model's own units, at least one."
+     },
+     "brush": {
+      "type": "string",
+      "description": "The brush (model.ops op sculpt says what each does).",
+      "enum": [
+       "grab",
+       "inflate",
+       "smooth",
+       "flatten",
+       "pinch",
+       "draw",
+       "clay",
+       "crease",
+       "layer",
+       "mask"
+      ],
+      "default": "draw"
+     },
+     "radius": {
+      "type": "number",
+      "description": "How far the brush reaches, in units.",
+      "default": 0.1
+     },
+     "strength": {
+      "type": "number",
+      "description": "Per dab: units for grab, inflate, draw, clay, crease, layer; a share 0 to 1 for smooth, flatten, pinch; mask: how much to hold (minus frees).",
+      "default": 0.01
+     },
+     "direction": {
+      "type": "array",
+      "description": "grab: the push direction [x, y, z] (default up)."
+     },
+     "falloff": {
+      "type": "string",
+      "description": "How the brush fades to its edge.",
+      "enum": [
+       "smooth",
+       "linear",
+       "sharp",
+       "root",
+       "sphere",
+       "constant"
+      ],
+      "default": "smooth"
+     },
+     "spacing": {
+      "type": "number",
+      "description": "Distance between dabs as a share of the radius, 0.01 to 4.",
+      "default": 0.25
+     },
+     "mirror": {
+      "type": "string",
+      "description": "Also stroke the mirror image across x = 0 (or y = 0, z = 0).",
+      "enum": [
+       "none",
+       "x",
+       "y",
+       "z"
+      ],
+      "default": "none"
+     },
+     "detail": {
+      "type": "number",
+      "description": "Above 0: dynamic detail, the longest edge left under the brush in units (the picture wrap is not kept). 0 = off.",
+      "default": 0
+     },
+     "useMask": {
+      "type": "boolean",
+      "description": "Masked corners are held.",
+      "default": true
+     }
+    },
+    "required": [
+     "object",
+     "path"
+    ],
+    "additionalProperties": false
+   },
+   "result": "{message, dabs, moved, split, collapsed, trianglesBefore, trianglesAfter, setupSeconds, dabSeconds, seconds}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "unavailable",
+    "refused",
+    "not_found",
+    "failed"
+   ]
+  },
+  {
+   "name": "model.separate",
+   "summary": "Split part of an object's model off into a new object of its own: the picked faces, or every separate part (loose part) into its own object. The new objects stay where they were and keep their colours and picture wrap.",
+   "flags": [
+    "mutates",
+    "undoable",
+    "needs_editor"
+   ],
+   "params": [
+    {
+     "name": "object",
+     "type": "string",
+     "required": true,
+     "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+    },
+    {
+     "name": "faces",
+     "type": "array",
+     "required": false,
+     "description": "Triangle numbers to split off."
+    },
+    {
+     "name": "pick",
+     "type": "object",
+     "required": false,
+     "description": "A pick rule instead of 'faces' (as model.pick)."
+    },
+    {
+     "name": "parts",
+     "type": "boolean",
+     "required": false,
+     "description": "Split every separate part into its own object instead.",
+     "default": false
+    },
+    {
+     "name": "name",
+     "type": "string",
+     "required": false,
+     "description": "The new object's name (parts get _1, _2 ...)."
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "object": {
+      "type": "string",
+      "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+     },
+     "faces": {
+      "type": "array",
+      "description": "Triangle numbers to split off."
+     },
+     "pick": {
+      "type": "object",
+      "description": "A pick rule instead of 'faces' (as model.pick)."
+     },
+     "parts": {
+      "type": "boolean",
+      "description": "Split every separate part into its own object instead.",
+      "default": false
+     },
+     "name": {
+      "type": "string",
+      "description": "The new object's name (parts get _1, _2 ...)."
+     }
+    },
+    "required": [
+     "object"
+    ],
+    "additionalProperties": false
+   },
+   "result": "{made: [{id, name, triangles}], left: {vertices, triangles, openEdges}}",
    "errors": [
     "invalid_params",
     "internal",
@@ -3183,6 +4160,224 @@
     "internal",
     "unavailable",
     "refused",
+    "not_found",
+    "failed"
+   ]
+  },
+  {
+   "name": "model.to_game_ready",
+   "summary": "Bring a high-detail model (a sculpt) down to a game-ready one, as a recipe of the existing commands: a copy where it stands (object.duplicate), rebuilt with fewer faces (model.apply quad_remesh, or simplify), given a picture wrap (unwrap, pack_uvs), the sculpt's detail baked into normal, height and ambient occlusion maps (model.bake from the original), levels of detail (model.lod) and a health check (model.check). The original is kept, switched off. Every step's answer is returned.",
+   "flags": [
+    "mutates",
+    "needs_editor"
+   ],
+   "params": [
+    {
+     "name": "object",
+     "type": "string",
+     "required": true,
+     "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+    },
+    {
+     "name": "faces",
+     "type": "integer",
+     "required": false,
+     "description": "About how many faces the game model gets (quad_remesh), 8 to 100000.",
+     "default": 2000
+    },
+    {
+     "name": "method",
+     "type": "string",
+     "required": false,
+     "description": "quad_remesh: an even surface of four-sided faces. simplify: fewer triangles by edge collapse (keeps the triangle layout and picture-wrap seams).",
+     "options": [
+      "quad_remesh",
+      "simplify"
+     ],
+     "default": "quad_remesh"
+    },
+    {
+     "name": "name",
+     "type": "string",
+     "required": false,
+     "description": "The game model's name (default '<object> Game')."
+    },
+    {
+     "name": "size",
+     "type": "integer",
+     "required": false,
+     "description": "Texels along each side of the baked pictures, 16 to 2048.",
+     "default": 512
+    },
+    {
+     "name": "maps",
+     "type": "array",
+     "required": false,
+     "description": "Maps to bake: any of normal, displacement, ao (default all three)."
+    },
+    {
+     "name": "lods",
+     "type": "boolean",
+     "required": false,
+     "description": "Also make levels of detail.",
+     "default": true
+    },
+    {
+     "name": "keepOriginalOn",
+     "type": "boolean",
+     "required": false,
+     "description": "Leave the high-detail original switched on.",
+     "default": false
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "object": {
+      "type": "string",
+      "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+     },
+     "faces": {
+      "type": "integer",
+      "description": "About how many faces the game model gets (quad_remesh), 8 to 100000.",
+      "default": 2000
+     },
+     "method": {
+      "type": "string",
+      "description": "quad_remesh: an even surface of four-sided faces. simplify: fewer triangles by edge collapse (keeps the triangle layout and picture-wrap seams).",
+      "enum": [
+       "quad_remesh",
+       "simplify"
+      ],
+      "default": "quad_remesh"
+     },
+     "name": {
+      "type": "string",
+      "description": "The game model's name (default '<object> Game')."
+     },
+     "size": {
+      "type": "integer",
+      "description": "Texels along each side of the baked pictures, 16 to 2048.",
+      "default": 512
+     },
+     "maps": {
+      "type": "array",
+      "description": "Maps to bake: any of normal, displacement, ao (default all three)."
+     },
+     "lods": {
+      "type": "boolean",
+      "description": "Also make levels of detail.",
+      "default": true
+     },
+     "keepOriginalOn": {
+      "type": "boolean",
+      "description": "Leave the high-detail original switched on.",
+      "default": false
+     }
+    },
+    "required": [
+     "object"
+    ],
+    "additionalProperties": false
+   },
+   "result": "{object, triangles, steps: [{command, ok, answer}], check}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "unavailable",
+    "refused",
+    "not_found",
+    "failed"
+   ]
+  },
+  {
+   "name": "model.views",
+   "summary": "Look at an object's model from several sides without the scene: each side's outline as rows of text (near parts dark, far parts light), its size across and up, and how much of the view it fills. With 'folder', each side is also saved as a shaded PNG picture.",
+   "flags": [
+    "needs_editor"
+   ],
+   "params": [
+    {
+     "name": "object",
+     "type": "string",
+     "required": true,
+     "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+    },
+    {
+     "name": "sides",
+     "type": "array",
+     "required": false,
+     "description": "Any of front, back, right, left, top, bottom, corner (default front, right, top, corner). front looks at the +z side."
+    },
+    {
+     "name": "cells",
+     "type": "integer",
+     "required": false,
+     "description": "Text columns across the longer side, 8 to 96.",
+     "default": 32
+    },
+    {
+     "name": "text",
+     "type": "boolean",
+     "required": false,
+     "description": "Include the outlines as text.",
+     "default": true
+    },
+    {
+     "name": "folder",
+     "type": "string",
+     "required": false,
+     "description": "Save each side as <object>_<side>.png in this folder (inside the project when relative)."
+    },
+    {
+     "name": "pixels",
+     "type": "integer",
+     "required": false,
+     "description": "Picture size along the longer side when saving, 64 to 1024.",
+     "default": 384
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "object": {
+      "type": "string",
+      "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+     },
+     "sides": {
+      "type": "array",
+      "description": "Any of front, back, right, left, top, bottom, corner (default front, right, top, corner). front looks at the +z side."
+     },
+     "cells": {
+      "type": "integer",
+      "description": "Text columns across the longer side, 8 to 96.",
+      "default": 32
+     },
+     "text": {
+      "type": "boolean",
+      "description": "Include the outlines as text.",
+      "default": true
+     },
+     "folder": {
+      "type": "string",
+      "description": "Save each side as <object>_<side>.png in this folder (inside the project when relative)."
+     },
+     "pixels": {
+      "type": "integer",
+      "description": "Picture size along the longer side when saving, 64 to 1024.",
+      "default": 384
+     }
+    },
+    "required": [
+     "object"
+    ],
+    "additionalProperties": false
+   },
+   "result": "{views: [{side, width, height, across, up, cell, coverage, text}], key, files: [path]}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "unavailable",
     "not_found",
     "failed"
    ]
@@ -12525,6 +13720,26 @@
      "default": 0
     },
     {
+     "name": "sourceRadius",
+     "type": "Float",
+     "tooltip": "Point and spot lights: the bulb's radius in metres. A larger bulb gives a larger, rounder highlight and softer shadow edges (0 = a pinpoint)",
+     "group": "Shape and mask",
+     "min": 0,
+     "max": 100,
+     "readOnly": false,
+     "default": 0
+    },
+    {
+     "name": "sourceLength",
+     "type": "Float",
+     "tooltip": "Point and spot lights: above 0 the lamp is a tube this many metres long along its red (right) arrow; its highlight is a streak (0 = a round bulb)",
+     "group": "Shape and mask",
+     "min": 0,
+     "max": 1000,
+     "readOnly": false,
+     "default": 0
+    },
+    {
      "name": "cookie",
      "type": "String",
      "label": "Light Pattern",
@@ -12883,7 +14098,8 @@
       "Hologram",
       "Posterize",
       "Velvet",
-      "Custom"
+      "Custom",
+      "Hair"
      ],
      "readOnly": false,
      "default": "Standard"
@@ -13086,6 +14302,17 @@
      }
     },
     {
+     "name": "subsurfaceRadius",
+     "type": "Float",
+     "label": "Light Spread",
+     "tooltip": "How far light travels under the surface before it comes out again, in metres (skin: about 0.01). The light is softened across the surface by this much.",
+     "group": "Material models",
+     "min": 0,
+     "max": 0.5,
+     "readOnly": false,
+     "default": 0.009999999776482582
+    },
+    {
      "name": "thickness",
      "type": "Float",
      "label": "Thickness",
@@ -13238,6 +14465,56 @@
      "assetKind": "image",
      "readOnly": false,
      "default": ""
+    },
+    {
+     "name": "heightMap",
+     "type": "AssetPath",
+     "label": "Height Picture",
+     "tooltip": "A grey picture of the surface's height: white is the top, black the deepest part. The flat surface then shows real depth as the camera moves (parallax occlusion mapping).",
+     "group": "Material models",
+     "assetKind": "image",
+     "readOnly": false,
+     "default": ""
+    },
+    {
+     "name": "heightScale",
+     "type": "Float",
+     "label": "Depth",
+     "tooltip": "How deep the black parts of the Height Picture lie, as a share of one repeat of the texture. 0.05 is a twentieth of its width.",
+     "group": "Material models",
+     "min": 0,
+     "max": 0.5,
+     "readOnly": false,
+     "default": 0.05000000074505806
+    },
+    {
+     "name": "heightShadows",
+     "type": "Bool",
+     "label": "Depth Shadows",
+     "tooltip": "The high parts of the Height Picture shade the low parts from the sun.",
+     "group": "Material models",
+     "readOnly": false,
+     "default": true
+    },
+    {
+     "name": "heightClipEdges",
+     "type": "Bool",
+     "label": "Cut Off At Edges",
+     "tooltip": "Cuts the surface off where the depth runs past the texture's edge, so the edge of a panel shows its real outline. Leave off where the texture wraps around the object.",
+     "group": "Material models",
+     "readOnly": false,
+     "default": false
+    },
+    {
+     "name": "alphaCutoff",
+     "type": "Float",
+     "label": "Cut-Out Level",
+     "tooltip": "Parts of the colour picture less opaque than this are cut away: they are not drawn, cast no shadow and hide nothing (leaves, fences, grass). The rest is solid. 0 leaves it off, and the picture's see-through parts blend as before.",
+     "group": "Material models",
+     "min": 0,
+     "max": 1,
+     "readOnly": false,
+     "default": 0
     },
     {
      "name": "reflectivity",
@@ -17723,6 +19000,85 @@
      "max": 1000,
      "readOnly": false,
      "default": 0.15000000596046448
+    },
+    {
+     "name": "lighting",
+     "type": "Float",
+     "tooltip": "How much the scene's light colours the particles: 1 = lit like smoke or dust (sun, lamps, ambient light), 0 = they shine by themselves (fire, sparks)",
+     "group": "Appearance",
+     "min": 0,
+     "max": 1,
+     "readOnly": false,
+     "default": 1
+    },
+    {
+     "name": "receiveShadows",
+     "type": "Bool",
+     "tooltip": "Lit particles go dark in the sun's shadow",
+     "group": "Appearance",
+     "readOnly": false,
+     "default": true
+    },
+    {
+     "name": "softness",
+     "type": "Float",
+     "tooltip": "Soft edge: the particle fades over this many metres where it meets the ground or an object (0 = a hard line)",
+     "group": "Appearance",
+     "min": 0,
+     "max": 100,
+     "readOnly": false,
+     "default": 0.30000001192092896
+    },
+    {
+     "name": "castShadows",
+     "type": "Bool",
+     "label": "Casts Shadows",
+     "tooltip": "The particles block part of the sun's and the lamps' light, so smoke and dust cast a soft, partial shadow (a puff lets through what it does not cover).",
+     "group": "Appearance",
+     "readOnly": false,
+     "default": true
+    },
+    {
+     "name": "sheetColumns",
+     "type": "Int",
+     "label": "Flipbook Columns",
+     "tooltip": "The picture is a grid of animation frames: how many across (1 = not a flipbook).",
+     "group": "Appearance",
+     "min": 1,
+     "max": 64,
+     "readOnly": false,
+     "default": 1
+    },
+    {
+     "name": "sheetRows",
+     "type": "Int",
+     "label": "Flipbook Rows",
+     "tooltip": "How many frames down the picture's grid; the frames play left to right, top to bottom.",
+     "group": "Appearance",
+     "min": 1,
+     "max": 64,
+     "readOnly": false,
+     "default": 1
+    },
+    {
+     "name": "sheetCycles",
+     "type": "Float",
+     "label": "Flipbook Cycles",
+     "tooltip": "How many times each particle plays the frames over its life.",
+     "group": "Appearance",
+     "min": 0.009999999776482582,
+     "max": 1000,
+     "readOnly": false,
+     "default": 1
+    },
+    {
+     "name": "sheetBlend",
+     "type": "Bool",
+     "label": "Smooth Flipbook",
+     "tooltip": "Mix each frame into the next as the particle ages, so the animation does not step.",
+     "group": "Appearance",
+     "readOnly": false,
+     "default": true
     },
     {
      "name": "startRotation",

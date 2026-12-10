@@ -1152,6 +1152,27 @@ int main() {
                     std::acos(std::min(Vec3::Dot(mean.Normalized(), axis), 1.0f)));
         CHECK(minCos >= std::cos(0.1001f) && minCos < std::cos(0.05f));
         CHECK(Vec3::Dot(mean.Normalized(), axis) > std::cos(0.02f));
+        // Round 16: an instance with painted terrain layers points (record 4's w) at its block after the instances: the
+        // layers, the weights tile, then each layer's tile and (tint, repeats); one without layers points at nothing.
+        rs.Begin();
+        RayMaterial plainMat, layered;
+        layered.layers[0] = 2.0f; layered.layers[1] = 0.5f; layered.layers[2] = 17.0f;
+        layered.weightsTile[0] = 0.25f; layered.weightsTile[2] = layered.weightsTile[3] = 0.0625f;
+        layered.layerTile[1][0] = 0.5f; layered.layerTile[1][2] = 0.0625f;
+        layered.layerInfo[1][0] = 0.2f; layered.layerInfo[1][3] = -64.0f;
+        rs.Add(cube, Mat4::Identity(), plainMat);
+        rs.Add(sphere, Mat4::TRS(Vec3{3, 0, 0}, Quat{}, Vec3{1, 1, 1}), layered);
+        CHECK(rs.Commit(1000000));
+        const std::vector<float>& D = rs.Data();
+        const std::uint32_t inst0 = rs.TopEnd(), inst1 = inst0 + RayScene::kInstanceRecords;
+        const std::uint32_t block = (std::uint32_t)D[(std::size_t)(inst1 + 4) * 4 + 3];
+        std::printf("  layer block: instance 0 points at %.0f, instance 1 at %u (the instances end at %u); %u records in all\n",
+                    D[(std::size_t)(inst0 + 4) * 4 + 3], block, inst1 + RayScene::kInstanceRecords, rs.Records());
+        CHECK(D[(std::size_t)(inst0 + 4) * 4 + 3] == 0.0f && block == inst1 + RayScene::kInstanceRecords);
+        CHECK(rs.Records() == block + RayScene::kLayerRecords);
+        CHECK(D[(std::size_t)block * 4] == 2.0f && D[(std::size_t)block * 4 + 1] == 0.5f && D[(std::size_t)block * 4 + 2] == 17.0f);
+        CHECK(D[(std::size_t)(block + 1) * 4] == 0.25f && D[(std::size_t)(block + 1) * 4 + 2] == 0.0625f);
+        CHECK(D[(std::size_t)(block + 4) * 4] == 0.5f && D[(std::size_t)(block + 5) * 4] == 0.2f && D[(std::size_t)(block + 5) * 4 + 3] == -64.0f);
     }
 
     TEST_STEP("ray tracing: a deforming mesh is refitted, vertex normals are blended, and each ray sees what its mask lets it");

@@ -2771,6 +2771,90 @@ void Round15(OkayRenderer& r, const char* shots) {
     Round15GiHistory(r, shots);
 }
 
+
+// ---- Round 16 (docs/rendering/okay_renderer.md "Round 16"). Each part sets the settings it needs and puts them back;
+// with OKAY_TEST_ROUND16_ONLY set main runs only these, right after starting the renderer. ----
+
+// (a) The ray-traced hits blend a Terrain's painted layers (raytrace.okayshader's layer block), not only its baked picture.
+void Round16TerrainRays(OkayRenderer& r, const char* shots) {
+    SceneRenderer* fs = r.Scene3D();
+    if (!fs) return;
+    TEST_STEP("round 16: the ray-traced reflection of a painted terrain shows its layers per hit, and a repaint reaches the rays");
+    R11Keep keep(fs);
+    fs->FollowSettingsNow();
+    MeasuringFrame(fs);
+    fs->Screen().ao = false;
+    fs->Screen().terrainLayers = true;
+    SceneRenderer::RayTracing() = true; SceneRenderer::RayTracedGI() = false; ShadowsEnabled() = true;
+    // A 16 x 16 checker (8 x 8 texel blocks), 128 repeats over a 32 m terrain: 12.5 cm blocks; the 64-texel bake (50 cm a
+    // texel) cannot hold them.
+    Image checker(16, 16);
+    for (int y = 0; y < 16; ++y)
+        for (int x = 0; x < 16; ++x)
+            checker.SetPixel(x, y, ((x / 8) + (y / 8)) % 2 == 0 ? Color(0.95f, 0.95f, 0.95f, 1.0f) : Color(0.05f, 0.05f, 0.05f, 1.0f));
+    textures::Register("@r16checker", checker);
+    // A periscope: the camera looks level at a mirror turned 45 degrees down, which shows the ground right under it.
+    Scene s{"terrain in the rays"};
+    s.renderSettings.skybox = false; s.renderSettings.tonemap = false;
+    R13Sun(s, 90.0f, 0.0f, 0.6f);
+    GameObject* g = s.CreateGameObject("Terrain");
+    g->AddComponent<MeshRenderer>();
+    auto* t = g->AddComponent<Terrain>();
+    t->size = 32.0f; t->Resize(16); t->splatResolution = 64;
+    TerrainLayer a; a.texture = "@r16checker"; a.tiling = 128.0f;
+    TerrainLayer b; b.tint = Color(0.2f, 0.3f, 0.9f, 1.0f);
+    t->AddLayer(a); t->AddLayer(b);
+    t->FillLayer(0);
+    GameObject* m = s.CreateGameObject("Mirror");
+    auto* mm = m->AddComponent<MeshRenderer>();
+    mm->mesh = Mesh::Cube(1.0f); mm->color = Color::FromBytes(230, 230, 230);
+    mm->metallic = 1.0f; mm->specular = 1.0f; mm->shininess = 2000.0f; mm->castShadows = false;
+    m->transform->localPosition = Vec3{0.0f, 1.0f, -2.0f};
+    m->transform->localScale = Vec3{2.0f, 0.04f, 2.0f};
+    m->transform->localRotation = Quat::Euler(-45.0f, 0.0f, 0.0f);
+    s.Start(); s.Update(0.0f); ApplySceneLight(s);
+    const int W = 200, H = 120;
+    const Vec3 eye{0.0f, 1.0f, 0.5f}, at{0.0f, 1.0f, -2.0f};
+    const Mat4 vp = Mat4::Perspective(40.0f, (float)W / H, 0.05f, 100.0f) * Mat4::LookAt(eye, at, Vec3{0, 1, 0});
+    const float black[4] = {0, 0, 0, 1};
+    auto frames = [&](int n, const Mat4& v, const Vec3& e, int w, int h) {
+        std::vector<std::uint8_t> px;
+        for (int k = 0; k < n; ++k) px = rhitest::Bytes(r.RenderScene(s, v, e, w, h, black), w, h);
+        return px;
+    };
+    fs->Screen().rayTerrainLayers = false;
+    const std::vector<std::uint8_t> bakeOnly = frames(6, vp, eye, W, H);
+    fs->Screen().rayTerrainLayers = true;
+    const std::vector<std::uint8_t> layered = frames(6, vp, eye, W, H);
+    const SceneRenderer::Stats st = fs->LastStats();
+    const double sBake = LumaSpread(bakeOnly, W, H, vp, at, 10), sLayer = LumaSpread(layered, W, H, vp, at, 10);
+    std::printf("  traced %s, terrains with layers in the rays %u; in the mirror: luma spread %.1f with the layers per hit, %.1f"
+                " with the baked picture (mean luma %.1f / %.1f)\n", st.rayTraced ? "yes" : "no", st.rtTerrainLayers, sLayer, sBake,
+                MeanAt(layered, W, H, vp, at, 3, 10), MeanAt(bakeOnly, W, H, vp, at, 3, 10));
+    CHECK(st.rayTraced && st.rtTerrainLayers == 1);
+    CHECK(sLayer > 25.0 && sBake < 10.0);
+    // The whole terrain painted blue (a brush stroke's PublishSplat: the weights picture's serial moves): the rays see it.
+    t->FillLayer(1); t->Apply();
+    const std::vector<std::uint8_t> blue = frames(6, vp, eye, W, H);
+    const double bR = MeanAt(blue, W, H, vp, at, 0, 10), bB = MeanAt(blue, W, H, vp, at, 2, 10);
+    std::printf("  painted blue: the mirror's red %.1f, blue %.1f (before %.1f / %.1f)\n", bR, bB, MeanAt(layered, W, H, vp, at, 0, 10),
+                MeanAt(layered, W, H, vp, at, 2, 10));
+    CHECK(bB > bR + 30.0);
+    if (shots) {
+        t->FillLayer(0); t->Apply();
+        const int PW = 640, PH = 400;
+        const Mat4 pvp = Mat4::Perspective(40.0f, (float)PW / PH, 0.05f, 100.0f) * Mat4::LookAt(eye, at, Vec3{0, 1, 0});
+        for (int on = 0; on < 2; ++on) {
+            fs->Screen().rayTerrainLayers = on != 0;
+            PictureShot(r, s, pvp, eye, PW, PH, black, 6, shots, on ? "okr_r16_terrain_rays_after.png" : "okr_r16_terrain_rays_before.png");
+        }
+    }
+}
+
+void Round16(OkayRenderer& r, const char* shots) {
+    Round16TerrainRays(r, shots);
+}
+
 } // namespace
 
 int main() {
@@ -2834,6 +2918,11 @@ int main() {
         sc0->Screen().blendedTransparency = false; sc0->Screen().cloudMotion = false;
     }
 
+    if (std::getenv("OKAY_TEST_ROUND16_ONLY")) {   // round 16's parts alone
+        Round16(*r, shots);
+        r.reset();
+        TEST_MAIN_RESULT();
+    }
     if (std::getenv("OKAY_TEST_ROUND15_ONLY")) {   // round 15's parts alone
         Round15(*r, shots);
         r.reset();
@@ -11211,6 +11300,7 @@ int main() {
     Round13(*r, shots);
     Round14(*r, shots);
     Round15(*r, shots);
+    Round16(*r, shots);
 
     TEST_STEP("every pass program bound every texture it samples, for each of its draws (Direct3D reads nothing otherwise)");
     std::printf("  draws with a sampled texture slot left unbound, over every pass program: %u\n", PassProgram::AllUnboundDraws());

@@ -4888,6 +4888,25 @@ void SceneRenderer::RayAtlasTile(const std::string& name, float tile[4]) {
     tile[0] = tile[1] = tile[2] = tile[3] = 0.0f;
     if (name.empty()) return;
     constexpr int kTile = 64, kAcross = 16;   // 256 pictures of 64 x 64 in 1024 x 1024
+    // The picture's average over each of the tile's texels (a box filter), rows as the picture's own.
+    auto fill = [&](int k, const TextureAsset& a) {
+        if (m_rtAtlasPixels.empty()) m_rtAtlasPixels.assign((std::size_t)kTile * kAcross * kTile * kAcross * 4, 255);
+        const int W = a.image.Width(), H = a.image.Height();
+        const std::uint8_t* src = a.image.Data();
+        const int ox = (k % kAcross) * kTile, oy = (k / kAcross) * kTile;
+        for (int y = 0; y < kTile; ++y)
+            for (int x = 0; x < kTile; ++x) {
+                const int x0 = x * W / kTile, x1 = std::max(x0 + 1, (x + 1) * W / kTile);
+                const int y0 = y * H / kTile, y1 = std::max(y0 + 1, (y + 1) * H / kTile);
+                std::uint32_t sum[4] = {0, 0, 0, 0}, n = 0;
+                for (int sy = y0; sy < y1 && sy < H; ++sy)
+                    for (int sx = x0; sx < x1 && sx < W; ++sx, ++n)
+                        for (int c = 0; c < 4; ++c) sum[c] += src[((std::size_t)sy * W + sx) * 4 + c];
+                std::uint8_t* d = &m_rtAtlasPixels[((std::size_t)(oy + y) * kTile * kAcross + (std::size_t)(ox + x)) * 4];
+                for (int c = 0; c < 4; ++c) d[c] = (std::uint8_t)(n ? sum[c] / n : 255);
+            }
+        m_rtAtlasDirty = true;
+    };
     auto it = m_rtTiles.find(name);
     if (it == m_rtTiles.end()) {
         const TextureAsset* a = textures::ForRender(name);
@@ -4895,32 +4914,22 @@ void SceneRenderer::RayAtlasTile(const std::string& name, float tile[4]) {
         int k = -1;
         if ((int)m_rtTiles.size() < kAcross * kAcross) {
             k = 0;
-            for (const auto& kv : m_rtTiles) k = std::max(k, kv.second + 1);
+            for (const auto& kv : m_rtTiles) k = std::max(k, kv.second.k + 1);
         }
-        it = m_rtTiles.emplace(name, k).first;
-        if (k >= 0) {
-            // The picture's average over each of the tile's texels (a box filter), rows as the picture's own.
-            if (m_rtAtlasPixels.empty()) m_rtAtlasPixels.assign((std::size_t)kTile * kAcross * kTile * kAcross * 4, 255);
-            const int W = a->image.Width(), H = a->image.Height();
-            const std::uint8_t* src = a->image.Data();
-            const int ox = (k % kAcross) * kTile, oy = (k / kAcross) * kTile;
-            for (int y = 0; y < kTile; ++y)
-                for (int x = 0; x < kTile; ++x) {
-                    const int x0 = x * W / kTile, x1 = std::max(x0 + 1, (x + 1) * W / kTile);
-                    const int y0 = y * H / kTile, y1 = std::max(y0 + 1, (y + 1) * H / kTile);
-                    std::uint32_t sum[4] = {0, 0, 0, 0}, n = 0;
-                    for (int sy = y0; sy < y1 && sy < H; ++sy)
-                        for (int sx = x0; sx < x1 && sx < W; ++sx, ++n)
-                            for (int c = 0; c < 4; ++c) sum[c] += src[((std::size_t)sy * W + sx) * 4 + c];
-                    std::uint8_t* d = &m_rtAtlasPixels[((std::size_t)(oy + y) * kTile * kAcross + (std::size_t)(ox + x)) * 4];
-                    for (int c = 0; c < 4; ++c) d[c] = (std::uint8_t)(n ? sum[c] / n : 255);
-                }
-            m_rtAtlasDirty = true;
+        it = m_rtTiles.emplace(name, RtTile{k, a->serial}).first;
+        if (k >= 0) fill(k, *a);
+    } else if (it->second.k >= 0 && name[0] == '@') {
+        // Round 16: a picture made in memory changes in place (a terrain's bake and painted weights, under a brush): its
+        // tile is made again when its serial moved. (Pictures from files keep their first tile, as before.)
+        const TextureAsset* a = textures::ForRender(name);
+        if (a && a->image.Valid() && a->serial != it->second.serial) {
+            it->second.serial = a->serial;
+            fill(it->second.k, *a);
         }
     }
-    if (it->second < 0) return;
-    tile[0] = (float)(it->second % kAcross) / kAcross;
-    tile[1] = (float)(it->second / kAcross) / kAcross;
+    if (it->second.k < 0) return;
+    tile[0] = (float)(it->second.k % kAcross) / kAcross;
+    tile[1] = (float)(it->second.k / kAcross) / kAcross;
     tile[2] = tile[3] = 1.0f / kAcross;
 }
 
@@ -4946,6 +4955,7 @@ bool SceneRenderer::RayTracingPrepare(const Scene& scene, const GameObject* igno
     // ones that cast shadows, reflection rays all of them.
     const visibility::Frame& vis = visibility::Current();
     m_rt->Begin();
+    m_stats.rtTerrainLayers = 0;
     m_rtSkinJobs.clear();
     const bool gpuSkin = RayTracedGpuSkinning() && m_rtSkinProg[0].Valid() && m_rtSkinProg[1].Valid();
     for (const auto& up : scene.Objects()) {
@@ -4956,7 +4966,28 @@ bool SceneRenderer::RayTracingPrepare(const Scene& scene, const GameObject* igno
         if (go->GetComponent<Decal>() != nullptr) continue;   // a Decal's cut mesh is not a surface (lit projects the decal)
         RayMaterial mat;
         mat.albedo = Vec3{mr->color.r, mr->color.g, mr->color.b};
-        RayAtlasTile(mr->texture, mat.tile);
+        // Round 16: a Terrain's painted layers (as lit draws them with "Sharp painted ground"): the weights picture and the
+        // layers' pictures as atlas tiles, blended at the hit by the same rule; the baked picture's tile is then not needed.
+        const Terrain* terr = m_screenSettings.terrainLayers && m_screenSettings.rayTerrainLayers && mr->shader == MeshRenderer::Shader::Standard
+                                  ? go->GetComponent<Terrain>() : nullptr;
+        if (terr && !terr->layers.empty() && mr->texture == terr->SplatName()) {
+            RayAtlasTile(terr->WeightsName(), mat.weightsTile);
+            if (mat.weightsTile[2] > 0.0f) {
+                const int nl = std::min((int)terr->layers.size(), (int)Terrain::kMaxLayers);
+                mat.layers[0] = (float)nl;
+                mat.layers[1] = std::min(1.0f, std::max(0.0f, terr->layerHeightBlend));
+                mat.layers[2] = (float)terr->Dim();
+                for (int k = 0; k < nl; ++k) {
+                    const TerrainLayer& l = terr->layers[(std::size_t)k];
+                    RayAtlasTile(l.texture, mat.layerTile[k]);
+                    const float rep = std::max(std::fabs(l.tiling), 0.001f);
+                    mat.layerInfo[k][0] = l.tint.r; mat.layerInfo[k][1] = l.tint.g; mat.layerInfo[k][2] = l.tint.b;
+                    mat.layerInfo[k][3] = terr->LayerAlphaHeight(k) && mat.layerTile[k][2] > 0.0f ? -rep : rep;
+                }
+                ++m_stats.rtTerrainLayers;
+            }
+        }
+        if (mat.layers[0] < 0.5f) RayAtlasTile(mr->texture, mat.tile);
         mat.tiling[0] = mr->tiling.x; mat.tiling[1] = mr->tiling.y;
         mat.offset[0] = mr->texOffset.x; mat.offset[1] = mr->texOffset.y;
         mat.emission = Vec3{mr->emissive.r, mr->emissive.g, mr->emissive.b};
@@ -5013,7 +5044,7 @@ bool SceneRenderer::RayTracingPrepare(const Scene& scene, const GameObject* igno
         m_rtAtlasDirty = false;
     }
     m_stats.rtPictures = 0;
-    for (const auto& kv : m_rtTiles) m_stats.rtPictures += kv.second >= 0 ? 1u : 0u;
+    for (const auto& kv : m_rtTiles) m_stats.rtPictures += kv.second.k >= 0 ? 1u : 0u;
     const bool ok = m_rt->Commit(RayTracingTriangleBudget());
     m_stats.rtInstances = (std::uint32_t)m_rt->Instances();
     m_stats.rtTriangles = m_rt->Triangles();

@@ -254,6 +254,7 @@ public:
         std::uint32_t rtLocalLights = 0;         ///< spot / point lights whose shadows the rays traced (no shadow tiles)
         std::uint32_t rtSeeThrough = 0;          ///< see-through items traced for their sun shadow
         std::uint32_t rtPictures = 0;            ///< base-colour pictures in the reflection atlas
+        std::uint32_t rtTerrainLayers = 0;       ///< round 16: traced instances with painted terrain layers (hits blend them)
         bool rtGI = false;                       ///< the ray-traced probes lit this frame's ambient (RayTracedGI)
         std::uint32_t rtGIProbes = 0;            ///< probes in their grid
         std::uint32_t rtGIUpdated = 0;           ///< probes that shot their rays this frame
@@ -432,6 +433,10 @@ public:
         /// Round 14: with terrainLayers, cliffs read the layers along the world's axes too (triplanar; OKAY_TERRAIN_CLIFFS=0:
         /// along the terrain's flat map only, as round 13).
         bool terrainCliffs = true;
+        /// Round 16: with terrainLayers, the ray-traced hits and the GI probes' rays blend the painted layers too (their
+        /// pictures and the weights as atlas tiles; raytrace.okayshader). No player switch: part of "Sharp painted ground";
+        /// off only for comparisons (the baked picture's tile, as round 15).
+        bool rayTerrainLayers = true;
         /// Round 13: the diffuse light of Subsurface materials is spread across their surface in screen space by their
         /// Light Spread (sss.okayshader; OKAY_SUBSURFACE_BLUR=0: lit's wrapped light only, as before).
         bool subsurfaceBlur = true;
@@ -1002,7 +1007,8 @@ private:
     RenderTargetHandle m_rtLocalRt, m_rtClearRt;
     TextureHandle m_rtAtlas;                   // base-colour pictures, 64 x 64 tiles in 1024 x 1024 (reflected hits)
     std::vector<std::uint8_t> m_rtAtlasPixels;
-    std::unordered_map<std::string, int> m_rtTiles;   // picture name -> tile (-1: could not be made)
+    struct RtTile { int k = -1; std::uint64_t serial = 0; };   // the tile (-1: could not be made), the picture's serial in it
+    std::unordered_map<std::string, RtTile> m_rtTiles;   // picture name -> tile
     bool m_rtAtlasDirty = false;
     int m_rtLocal[4] = {-1, -1, -1, -1};       // the traced local lights (light indices) this frame
     float m_rtLocalU[4] = {-1, -1, -1, -1};    // lit's u_rtLocal

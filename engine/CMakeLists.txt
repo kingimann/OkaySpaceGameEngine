@@ -548,6 +548,8 @@ add_library(okay_engine
     src/Modeling/SelectOps.cpp
     src/Modeling/ModelOps.cpp
     src/Modeling/MeshDescribe.cpp
+    src/Modeling/Bake.cpp
+    src/Modeling/ModelViews.cpp
     src/Modeling/ScreenSelect.cpp
     src/Modeling/MeshLibrary.cpp
     src/Modeling/Curve.cpp

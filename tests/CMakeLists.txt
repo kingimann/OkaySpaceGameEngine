@@ -6384,3 +6384,16 @@ add_executable(test_model_commands test_model_commands.cpp)
 target_include_directories(test_model_commands PRIVATE ${PROJECT_SOURCE_DIR}/editor ${PROJECT_SOURCE_DIR}/shared)
 target_link_libraries(test_model_commands PRIVATE okay_editor_core okay::engine)
 add_test(NAME model_commands COMMAND test_model_commands)
+
+# The Modeling lane of the automation system (docs/design/automation_capabilities.md, M and MV): the modeling commands
+# on the editor host with no window (repair, views, compare, bake, lod, collision, separate, rig, material, booleans)
+# and the engine functions under them (the new ModelOps rows, the health check's new rows, RepairMesh, Bake, ModelViews,
+# rigging), each checked on its result. With OKAY_SHOT_DIR set it also saves pictures of the props from several sides.
+add_executable(test_automation_modeling test_automation_modeling.cpp)
+target_include_directories(test_automation_modeling PRIVATE ${PROJECT_SOURCE_DIR}/editor ${PROJECT_SOURCE_DIR}/shared)
+target_link_libraries(test_automation_modeling PRIVATE okay_editor_core okay::engine)
+if(WIN32)
+    target_link_libraries(test_automation_modeling PRIVATE comdlg32 ole32 shell32 user32)
+endif()
+add_test(NAME automation_modeling COMMAND test_automation_modeling)
+set_tests_properties(automation_modeling PROPERTIES TIMEOUT 300)

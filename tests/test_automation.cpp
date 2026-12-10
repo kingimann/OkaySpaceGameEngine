@@ -222,9 +222,10 @@ void TestRegistry() {
     CHECK(oked::automation::ModelingCommandsRefused() == 0);
     for (const char* need : {"model.guide", "model.ops", "model.apply", "model.info", "model.faces", "model.pick", "model.check", "model.shape",
                              "model.template.list", "model.template.make", "model.template.set", "model.template.randomise",
-                             "model.template.check", "model.save", "model.parts"})
+                             "model.template.check", "model.save", "model.parts", "model.repair", "model.views", "model.compare",
+                             "model.bake", "model.lod", "model.collision", "model.separate", "model.rig", "model.material"})
         if (!all.Find(need)) { std::cout << "  missing: " << need << "\n"; CHECK(false); }
-    CHECK(all.List("model.").size() == 15);
+    CHECK(all.List("model.").size() == 24);
 }
 
 /// Run a command on the editor host, report a failure in the test output.
@@ -494,7 +495,7 @@ void TestModeling(Driver& d, const TempDir& tmp) {
     CHECK(d.Run("model.apply", R"({"object":"House","op":"push.out","faces":[0]})").ok);
     CHECK(d.Run("model.apply", R"({"object":"House","op":"shape.subdiv_+_smooth"})").ok);
     r = d.Run("model.check", R"({"object":"House"})");
-    CHECK(r.ok && r.data.Get("checks")->array.size() == 9);
+    CHECK(r.ok && r.data.Get("checks")->array.size() == 12);
     r = d.Run("model.info", R"({"object":"House"})");
     CHECK(r.ok && r.data.Get("faces")->number > 6 && r.data.Get("text")->string.size() > 5);
     r = d.Run("model.guide");

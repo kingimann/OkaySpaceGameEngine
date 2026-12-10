@@ -147,10 +147,14 @@ struct MeshCheckLimits {
     int   maxDuplicateCorners = -1;             ///< below 0 = not judged (flat-shaded models repeat corners on purpose)
     float minFaceArea = 1e-10f;                 ///< a triangle at or below this area has no area
     int   maxSamples = 8;                       ///< how many sample triangle numbers a row carries (0..64)
+    /// A triangle's picture wrap is stretched when its share of the picture, against its share of the surface, is more
+    /// than this many times the model's average (or less than one over it), or it is flat or turned over in the picture.
+    float maxUvStretch = 4.0f;
 };
 struct MeshCheckRow {
     std::string code;               ///< stable id: bad_vertex_numbers, bad_positions, open_edges, shared_edges,
-                                    ///< zero_area_faces, inside_out, loose_parts, duplicate_corners, triangle_budget
+                                    ///< zero_area_faces, inside_out, loose_parts, duplicate_corners, triangle_budget,
+                                    ///< overlapping_faces, flipped_neighbours, uv_stretch
     int  count = 0;
     bool passed = true;
     std::string message;            ///< plain words: what it found and what to do
@@ -158,11 +162,16 @@ struct MeshCheckRow {
 };
 struct MeshCheckReport {
     bool ok = true;                 ///< every row passed
-    std::vector<MeshCheckRow> checks;   ///< one row per check, always all nine, in the order above
+    std::vector<MeshCheckRow> checks;   ///< one row per check, always all twelve, in the order above
     int   vertices = 0, triangles = 0, faces = 0;
     int   openEdges = 0, sharedEdges = 0, zeroAreaFaces = 0, insideOutParts = 0, looseParts = 0;
     int   duplicateCorners = 0, unusedCorners = 0, badTriangles = 0;
     int   badPositions = 0;         ///< corners whose position is not a number or is infinite
+    int   overlappingFaces = 0;     ///< triangles that lie on top of another one (same plane, sharing area)
+    int   flippedNeighbours = 0;    ///< edges whose two triangles run the same way along it (one of them is turned over)
+    int   stretchedUvFaces = 0;     ///< triangles whose picture wrap is stretched, flat or turned over (0 with no wrap)
+    bool  hasUvs = false;           ///< the model has a picture wrap (per corner or per vertex)
+    float uvAngleError = 0.0f;      ///< the average difference, in degrees, between a corner's angle on the model and in the picture
     Vec3  size{0, 0, 0};            ///< all zero when badPositions is not 0 (a size cannot be worked out then)
     float volume = 0.0f;            ///< likewise
     const MeshCheckRow* Find(const std::string& code) const;
@@ -171,6 +180,27 @@ struct MeshCheckReport {
 };
 /// A mesh over Mesh::kMaxTriangles, or one with a corner that is not a number, is not walked further: the rows
 /// that could not be judged say "Not checked" and the report fails on the row that stopped it.
+///
+/// The last three rows (written from plain geometry, our own code):
+///   overlapping_faces: triangles in one plane (to 1e-4 of the model's size), facing the same way, whose insides
+///     overlap: a doubled face, or two faces fighting for the same place (they flicker). Back-to-back faces (parts that
+///     touch, a two-sided sheet) are fine. Found by the separating-axis test between triangle pairs in the same plane
+///     bucket, at most 4 million pairs.
+///   flipped_neighbours: an edge (corners joined by place) that two triangles both run in the same direction, which
+///     happens only when one of them is turned over against its neighbour.
+///   uv_stretch: per triangle, picture area over surface area against the whole model's ratio (the texel density).
 MeshCheckReport CheckMesh(const Mesh& mesh, const MeshCheckLimits& limits = MeshCheckLimits());
+
+/// What RepairMesh did and what is left.
+struct MeshRepairReport {
+    MeshCheckReport before, after;
+    int weldedCorners = 0, removedFlatFaces = 0, removedOverlaps = 0, turnedFaces = 0, filledHoles = 0;
+    std::vector<std::string> done;       ///< one plain line per fix that changed something
+    std::vector<std::string> left;       ///< one plain line per problem it could not fix, with what to do
+};
+/// Fix what can be fixed safely, in this order: join corners at one place, remove triangles with no area, remove
+/// exact doubles of a triangle (the same places wound the same way), turn faces to agree with their neighbours and point out,
+/// fill holes (`fillHoles`). A back-to-back pair (a two-sided sheet) is kept. Never moves a corner. Picture wrap is kept on the faces that stay.
+MeshRepairReport RepairMesh(Mesh& mesh, bool fillHoles = true, const MeshCheckLimits& limits = MeshCheckLimits());
 
 } // namespace okay::modeling

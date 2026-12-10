@@ -671,6 +671,67 @@
    ]
   },
   {
+   "name": "api.check",
+   "summary": "Check a script before it runs, in any script language: the language's own parser (every error with line and column) and every call into the OkayEngine API: a name that does not exist (with the nearest real one), too few or too many arguments, a component type given as text that no component has, and in OkayScript a function that is defined nowhere. Nothing runs and nothing changes.",
+   "flags": [],
+   "params": [
+    {
+     "name": "source",
+     "type": "string",
+     "required": false,
+     "description": "The script's text."
+    },
+    {
+     "name": "file",
+     "type": "string",
+     "required": false,
+     "description": "A script file instead (absolute, or inside the project or its Assets)."
+    },
+    {
+     "name": "language",
+     "type": "string",
+     "required": false,
+     "description": "The language (default: from the file's extension, else okayscript).",
+     "options": [
+      "okayscript",
+      "lua",
+      "javascript",
+      "csharp"
+     ]
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "source": {
+      "type": "string",
+      "description": "The script's text."
+     },
+     "file": {
+      "type": "string",
+      "description": "A script file instead (absolute, or inside the project or its Assets)."
+     },
+     "language": {
+      "type": "string",
+      "description": "The language (default: from the file's extension, else okayscript).",
+      "enum": [
+       "okayscript",
+       "lua",
+       "javascript",
+       "csharp"
+      ]
+     }
+    },
+    "additionalProperties": false
+   },
+   "result": "{ok, language, errors, warnings, problems: [{line, column, severity, message, source: compiler|api}], calls: [{name, line, column, args, known}]}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "not_found"
+   ]
+  },
+  {
    "name": "api.classes",
    "summary": "List the component classes scripts can hold (the generated script bindings), with method and property counts.",
    "flags": [],
@@ -699,8 +760,62 @@
    ]
   },
   {
+   "name": "api.describe",
+   "summary": "Describe one OkayEngine API function with its whole signature in every script language (OkayScript, Lua, JavaScript, C#): its parameters with their kinds and defaults, its result, what it does and the engine code it runs. Also an area (\"Okay.Transform\": its functions and signatures) or a hook (\"on_update\").",
+   "flags": [],
+   "params": [
+    {
+     "name": "name",
+     "type": "string",
+     "required": true,
+     "description": "Okay.Transform.move_by, Okay.Transform.MoveBy, moveBy's full name, an area such as Okay.Physics, or a hook such as on_hit_begin."
+    },
+    {
+     "name": "language",
+     "type": "string",
+     "required": false,
+     "description": "For an area: spell the names in this language.",
+     "options": [
+      "okayscript",
+      "lua",
+      "javascript",
+      "csharp"
+     ]
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "name": {
+      "type": "string",
+      "description": "Okay.Transform.move_by, Okay.Transform.MoveBy, moveBy's full name, an area such as Okay.Physics, or a hook such as on_hit_begin."
+     },
+     "language": {
+      "type": "string",
+      "description": "For an area: spell the names in this language.",
+      "enum": [
+       "okayscript",
+       "lua",
+       "javascript",
+       "csharp"
+      ]
+     }
+    },
+    "required": [
+     "name"
+    ],
+    "additionalProperties": false
+   },
+   "result": "{kind: function|area|hook, name, area, doc, params: [{name, type, optional, default}], returns, pure, engine, names: {language: name}, signatures: {language: signature}}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "not_found"
+   ]
+  },
+  {
    "name": "api.functions",
-   "summary": "List the engine functions every script language shares (the script API table), with parameters and documentation.",
+   "summary": "List the engine functions every script language shares (the script API table), with parameters and documentation. With a language, each OkayEngine API function also has its name and whole signature as that language writes it (api.describe gives one in every language).",
    "flags": [],
    "params": [
     {
@@ -708,6 +823,18 @@
      "type": "string",
      "required": false,
      "description": "Only functions whose name, type or text contains this."
+    },
+    {
+     "name": "language",
+     "type": "string",
+     "required": false,
+     "description": "Spell names and signatures as this language does.",
+     "options": [
+      "okayscript",
+      "lua",
+      "javascript",
+      "csharp"
+     ]
     }
    ],
    "inputSchema": {
@@ -716,11 +843,21 @@
      "filter": {
       "type": "string",
       "description": "Only functions whose name, type or text contains this."
+     },
+     "language": {
+      "type": "string",
+      "description": "Spell names and signatures as this language does.",
+      "enum": [
+       "okayscript",
+       "lua",
+       "javascript",
+       "csharp"
+      ]
      }
     },
     "additionalProperties": false
    },
-   "result": "{count, functions: [{name, aliases, typed, params:[{name,type,optional}], returns, doc, pure, module}]}",
+   "result": "{count, functions: [{name, aliases, typed, params:[{name,type,optional}], returns, doc, pure, module, spelled?, signature?}]}",
    "errors": [
     "invalid_params",
     "internal"
@@ -5069,6 +5206,73 @@
    ]
   },
   {
+   "name": "script.add_module",
+   "summary": "Add a gameplay script module to the project (Assets/Scripts/<Module>.okay) and, with an object, put it on that object with its settings and the parts it needs, as one undo step. The answer has the module's check.",
+   "flags": [
+    "mutates",
+    "undoable"
+   ],
+   "params": [
+    {
+     "name": "module",
+     "type": "string",
+     "required": true,
+     "description": "The module's id (script.modules)."
+    },
+    {
+     "name": "object",
+     "type": "string",
+     "required": false,
+     "description": "The object that runs it."
+    },
+    {
+     "name": "settings",
+     "type": "object",
+     "required": false,
+     "description": "Its settings {name: value}."
+    },
+    {
+     "name": "file",
+     "type": "string",
+     "required": false,
+     "description": "Where the script goes (default Assets/Scripts/<Module>.okay)."
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "module": {
+      "type": "string",
+      "description": "The module's id (script.modules)."
+     },
+     "object": {
+      "type": "string",
+      "description": "The object that runs it."
+     },
+     "settings": {
+      "type": "object",
+      "description": "Its settings {name: value}."
+     },
+     "file": {
+      "type": "string",
+      "description": "Where the script goes (default Assets/Scripts/<Module>.okay)."
+     }
+    },
+    "required": [
+     "module"
+    ],
+    "additionalProperties": false
+   },
+   "result": "{module, file, written, object?, added?: [parts], check}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "refused",
+    "not_found",
+    "failed"
+   ]
+  },
+  {
    "name": "script.call",
    "summary": "Call a shared script function by its OkayScript name, as a script would (the script API table: save_game, play_sound, find ...).",
    "flags": [
@@ -5158,6 +5362,335 @@
    ]
   },
   {
+   "name": "script.impact",
+   "summary": "Before changing something, find everything that uses it: an OkayEngine API function (any spelling), a function a script defines, an event, a stored value, an object or tag name, a component type, a script or graph file, a block type. Each use with its file, line and kind, where it is defined, and the open scene's objects that run it or carry that name or tag.",
+   "flags": [],
+   "params": [
+    {
+     "name": "name",
+     "type": "string",
+     "required": true,
+     "description": "The name to look for."
+    },
+    {
+     "name": "folder",
+     "type": "string",
+     "required": false,
+     "description": "Only this folder (default: the project's Assets)."
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "name": {
+      "type": "string",
+      "description": "The name to look for."
+     },
+     "folder": {
+      "type": "string",
+      "description": "Only this folder (default: the project's Assets)."
+     }
+    },
+    "required": [
+     "name"
+    ],
+    "additionalProperties": false
+   },
+   "result": "{name, api, defined: [{file, line, column, kind}], uses: [{file, line, column, kind}], files, kinds, objects, summary}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "not_found",
+    "unavailable"
+   ]
+  },
+  {
+   "name": "script.make_test",
+   "summary": "Make a test for a script from a sandbox run: no errors, the script's variables and its object's place at the end (what it does now, so a change that alters it is caught). Written as a .okaytest file (default Assets/Tests/<script>.okaytest) and run once to show it passes. The same sandbox parameters as script.sandbox.",
+   "flags": [
+    "mutates",
+    "undoable",
+    "slow"
+   ],
+   "params": [
+    {
+     "name": "source",
+     "type": "string",
+     "required": false,
+     "description": "The script's text."
+    },
+    {
+     "name": "file",
+     "type": "string",
+     "required": false,
+     "description": "A script file instead (absolute, or inside the project or its Assets)."
+    },
+    {
+     "name": "language",
+     "type": "string",
+     "required": false,
+     "description": "The language (default: from the file's extension, else okayscript).",
+     "options": [
+      "okayscript",
+      "lua",
+      "javascript",
+      "csharp"
+     ]
+    },
+    {
+     "name": "frames",
+     "type": "integer",
+     "required": false,
+     "description": "Frames to run (0 to 36000).",
+     "default": 60
+    },
+    {
+     "name": "dt",
+     "type": "number",
+     "required": false,
+     "description": "Seconds per frame.",
+     "default": 0.016666666666666666
+    },
+    {
+     "name": "seconds",
+     "type": "number",
+     "required": false,
+     "description": "Wall-clock limit in seconds, checked between frames (at most 120).",
+     "default": 10
+    },
+    {
+     "name": "budget",
+     "type": "integer",
+     "required": false,
+     "description": "Steps one frame's script calls may take before they are stopped (OkayScript: loop turns and calls; Lua and JavaScript: instructions per call).",
+     "default": 5000000
+    },
+    {
+     "name": "scene",
+     "type": "string",
+     "required": false,
+     "description": "Run in an empty scene or in a copy of the open scene (the open scene is never changed).",
+     "options": [
+      "empty",
+      "copy"
+     ],
+     "default": "empty"
+    },
+    {
+     "name": "object",
+     "type": "object",
+     "required": false,
+     "description": "The script's object: {name, position, rotation, tag, active, parts: [component types]}."
+    },
+    {
+     "name": "objects",
+     "type": "array",
+     "required": false,
+     "description": "More objects to make first: [{name, position, rotation, tag, active, parts}]."
+    },
+    {
+     "name": "settings",
+     "type": "object",
+     "required": false,
+     "description": "The script's settings (its variables) {name: value}."
+    },
+    {
+     "name": "input",
+     "type": "array",
+     "required": false,
+     "description": "Keys: [{frame, key (\"space\", \"w\", \"right\" ...), action: down | up | tap}]."
+    },
+    {
+     "name": "calls",
+     "type": "array",
+     "required": false,
+     "description": "Calls of the script's functions before a frame: [{frame, function, args: []}] (objects as {\"object\": name})."
+    },
+    {
+     "name": "check",
+     "type": "boolean",
+     "required": false,
+     "description": "Check the script first and refuse to run it when the check finds an error (an API name that does not exist, a wrong argument count).",
+     "default": true
+    },
+    {
+     "name": "out",
+     "type": "string",
+     "required": false,
+     "description": "Where the test file goes."
+    },
+    {
+     "name": "name",
+     "type": "string",
+     "required": false,
+     "description": "The test's name."
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "source": {
+      "type": "string",
+      "description": "The script's text."
+     },
+     "file": {
+      "type": "string",
+      "description": "A script file instead (absolute, or inside the project or its Assets)."
+     },
+     "language": {
+      "type": "string",
+      "description": "The language (default: from the file's extension, else okayscript).",
+      "enum": [
+       "okayscript",
+       "lua",
+       "javascript",
+       "csharp"
+      ]
+     },
+     "frames": {
+      "type": "integer",
+      "description": "Frames to run (0 to 36000).",
+      "default": 60
+     },
+     "dt": {
+      "type": "number",
+      "description": "Seconds per frame.",
+      "default": 0.016666666666666666
+     },
+     "seconds": {
+      "type": "number",
+      "description": "Wall-clock limit in seconds, checked between frames (at most 120).",
+      "default": 10
+     },
+     "budget": {
+      "type": "integer",
+      "description": "Steps one frame's script calls may take before they are stopped (OkayScript: loop turns and calls; Lua and JavaScript: instructions per call).",
+      "default": 5000000
+     },
+     "scene": {
+      "type": "string",
+      "description": "Run in an empty scene or in a copy of the open scene (the open scene is never changed).",
+      "enum": [
+       "empty",
+       "copy"
+      ],
+      "default": "empty"
+     },
+     "object": {
+      "type": "object",
+      "description": "The script's object: {name, position, rotation, tag, active, parts: [component types]}."
+     },
+     "objects": {
+      "type": "array",
+      "description": "More objects to make first: [{name, position, rotation, tag, active, parts}]."
+     },
+     "settings": {
+      "type": "object",
+      "description": "The script's settings (its variables) {name: value}."
+     },
+     "input": {
+      "type": "array",
+      "description": "Keys: [{frame, key (\"space\", \"w\", \"right\" ...), action: down | up | tap}]."
+     },
+     "calls": {
+      "type": "array",
+      "description": "Calls of the script's functions before a frame: [{frame, function, args: []}] (objects as {\"object\": name})."
+     },
+     "check": {
+      "type": "boolean",
+      "description": "Check the script first and refuse to run it when the check finds an error (an API name that does not exist, a wrong argument count).",
+      "default": true
+     },
+     "out": {
+      "type": "string",
+      "description": "Where the test file goes."
+     },
+     "name": {
+      "type": "string",
+      "description": "The test's name."
+     }
+    },
+    "additionalProperties": false
+   },
+   "result": "{test, file, passes, checks}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "refused",
+    "not_found",
+    "failed"
+   ]
+  },
+  {
+   "name": "script.modules",
+   "summary": "The library of reusable gameplay modules: tested scripts (health, inventory, door, pickup, patrol, checkpoint, score, dialogue trigger) with their settings, the parts their object needs, the functions other scripts call and the events they announce, and OkayBuilder's rules that make the same kind of building block as a visual script (vs.build).",
+   "flags": [],
+   "params": [
+    {
+     "name": "id",
+     "type": "string",
+     "required": false,
+     "description": "One module, with its source and its test."
+    },
+    {
+     "name": "source",
+     "type": "boolean",
+     "required": false,
+     "description": "Every script module's source and test too."
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string",
+      "description": "One module, with its source and its test."
+     },
+     "source": {
+      "type": "boolean",
+      "description": "Every script module's source and test too."
+     }
+    },
+    "additionalProperties": false
+   },
+   "result": "{count, modules: [{id, kind: script|graph, title, about, settings, parts, functions, events, how, source?, test?}]}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "not_found"
+   ]
+  },
+  {
+   "name": "script.project",
+   "summary": "The project's scripts and visual script graphs in one answer: for each script its language, lines, functions and hooks, the OkayEngine API functions it calls (with counts), the events, stored values, objects, tags, component types, prefabs and scenes it names, how many check errors it has, the scenes that use it and the objects of the open scene that run it; for each graph its blocks by type, wires, variables and errors.",
+   "flags": [],
+   "params": [
+    {
+     "name": "folder",
+     "type": "string",
+     "required": false,
+     "description": "Only this folder (default: the project's Assets)."
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "folder": {
+      "type": "string",
+      "description": "Only this folder (default: the project's Assets)."
+     }
+    },
+    "additionalProperties": false
+   },
+   "result": "{root, scripts: [{file, language, lines, functions, hooks, api: [{name, count}], names: {kind: [names]}, errors, scenes, objects}], graphs: [{file, nodes, wires, types, variables, errors, scenes, objects}], scenes, counts}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "not_found",
+    "unavailable"
+   ]
+  },
+  {
    "name": "script.run",
    "summary": "Run a script inside the host (the editor or the headless host), as Blender's MCP runs Python inside Blender: OkayScript, Lua or JavaScript text or a file, on the engine's own runtimes with their own sandboxes. It returns what it printed, its value (Lua and JavaScript: what the script returns; OkayScript: its variable result) and errors with their line; a budget stops a runaway script; its scene changes are one undo step; automation_call(name, params) inside it runs any automation command.",
    "flags": [
@@ -5231,6 +5764,261 @@
     "refused",
     "not_found",
     "failed"
+   ]
+  },
+  {
+   "name": "script.sandbox",
+   "summary": "Run a game script in a sandbox: on one object in a scene of its own (empty, or a copy of the open scene, which is never changed), N frames headless with keys and calls at given frames, a step budget per frame and a time limit. It is checked first (a call to an API that does not exist never runs). It answers with what it printed, each error with its frame, line, call stack and the variables where it happened, its variables at the end, its object's state and the time per frame; with profile also the statements and time per function and line.",
+   "flags": [
+    "slow"
+   ],
+   "params": [
+    {
+     "name": "source",
+     "type": "string",
+     "required": false,
+     "description": "The script's text."
+    },
+    {
+     "name": "file",
+     "type": "string",
+     "required": false,
+     "description": "A script file instead (absolute, or inside the project or its Assets)."
+    },
+    {
+     "name": "language",
+     "type": "string",
+     "required": false,
+     "description": "The language (default: from the file's extension, else okayscript).",
+     "options": [
+      "okayscript",
+      "lua",
+      "javascript",
+      "csharp"
+     ]
+    },
+    {
+     "name": "frames",
+     "type": "integer",
+     "required": false,
+     "description": "Frames to run (0 to 36000).",
+     "default": 60
+    },
+    {
+     "name": "dt",
+     "type": "number",
+     "required": false,
+     "description": "Seconds per frame.",
+     "default": 0.016666666666666666
+    },
+    {
+     "name": "seconds",
+     "type": "number",
+     "required": false,
+     "description": "Wall-clock limit in seconds, checked between frames (at most 120).",
+     "default": 10
+    },
+    {
+     "name": "budget",
+     "type": "integer",
+     "required": false,
+     "description": "Steps one frame's script calls may take before they are stopped (OkayScript: loop turns and calls; Lua and JavaScript: instructions per call).",
+     "default": 5000000
+    },
+    {
+     "name": "scene",
+     "type": "string",
+     "required": false,
+     "description": "Run in an empty scene or in a copy of the open scene (the open scene is never changed).",
+     "options": [
+      "empty",
+      "copy"
+     ],
+     "default": "empty"
+    },
+    {
+     "name": "object",
+     "type": "object",
+     "required": false,
+     "description": "The script's object: {name, position, rotation, tag, active, parts: [component types]}."
+    },
+    {
+     "name": "objects",
+     "type": "array",
+     "required": false,
+     "description": "More objects to make first: [{name, position, rotation, tag, active, parts}]."
+    },
+    {
+     "name": "settings",
+     "type": "object",
+     "required": false,
+     "description": "The script's settings (its variables) {name: value}."
+    },
+    {
+     "name": "input",
+     "type": "array",
+     "required": false,
+     "description": "Keys: [{frame, key (\"space\", \"w\", \"right\" ...), action: down | up | tap}]."
+    },
+    {
+     "name": "calls",
+     "type": "array",
+     "required": false,
+     "description": "Calls of the script's functions before a frame: [{frame, function, args: []}] (objects as {\"object\": name})."
+    },
+    {
+     "name": "check",
+     "type": "boolean",
+     "required": false,
+     "description": "Check the script first and refuse to run it when the check finds an error (an API name that does not exist, a wrong argument count).",
+     "default": true
+    },
+    {
+     "name": "profile",
+     "type": "boolean",
+     "required": false,
+     "description": "Count statements and measure time per function and line (slower)."
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "source": {
+      "type": "string",
+      "description": "The script's text."
+     },
+     "file": {
+      "type": "string",
+      "description": "A script file instead (absolute, or inside the project or its Assets)."
+     },
+     "language": {
+      "type": "string",
+      "description": "The language (default: from the file's extension, else okayscript).",
+      "enum": [
+       "okayscript",
+       "lua",
+       "javascript",
+       "csharp"
+      ]
+     },
+     "frames": {
+      "type": "integer",
+      "description": "Frames to run (0 to 36000).",
+      "default": 60
+     },
+     "dt": {
+      "type": "number",
+      "description": "Seconds per frame.",
+      "default": 0.016666666666666666
+     },
+     "seconds": {
+      "type": "number",
+      "description": "Wall-clock limit in seconds, checked between frames (at most 120).",
+      "default": 10
+     },
+     "budget": {
+      "type": "integer",
+      "description": "Steps one frame's script calls may take before they are stopped (OkayScript: loop turns and calls; Lua and JavaScript: instructions per call).",
+      "default": 5000000
+     },
+     "scene": {
+      "type": "string",
+      "description": "Run in an empty scene or in a copy of the open scene (the open scene is never changed).",
+      "enum": [
+       "empty",
+       "copy"
+      ],
+      "default": "empty"
+     },
+     "object": {
+      "type": "object",
+      "description": "The script's object: {name, position, rotation, tag, active, parts: [component types]}."
+     },
+     "objects": {
+      "type": "array",
+      "description": "More objects to make first: [{name, position, rotation, tag, active, parts}]."
+     },
+     "settings": {
+      "type": "object",
+      "description": "The script's settings (its variables) {name: value}."
+     },
+     "input": {
+      "type": "array",
+      "description": "Keys: [{frame, key (\"space\", \"w\", \"right\" ...), action: down | up | tap}]."
+     },
+     "calls": {
+      "type": "array",
+      "description": "Calls of the script's functions before a frame: [{frame, function, args: []}] (objects as {\"object\": name})."
+     },
+     "check": {
+      "type": "boolean",
+      "description": "Check the script first and refuse to run it when the check finds an error (an API name that does not exist, a wrong argument count).",
+      "default": true
+     },
+     "profile": {
+      "type": "boolean",
+      "description": "Count statements and measure time per function and line (slower)."
+     }
+    },
+    "additionalProperties": false
+   },
+   "result": "{ok, language, compiled, frames, stopped: \"\"|budget|time|quit, output: [{frame, level, text}], errors: [{frame, message, line, stack: [{function, file, line}], locals}], warnings, globals, object: {exists, active, position, rotation}, timing: {ms, msPerFrame, worstFrameMs}, profile?: {statements, functions: [{function, statements, ms, share}], lines}}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "not_found",
+    "failed"
+   ]
+  },
+  {
+   "name": "script.test",
+   "summary": "Run script tests headless and answer with the results as data: test files (.okaytest: a sandbox run and what must be true after it: no_errors, global, output_has / output_lacks, store, call, exists, active, position, tag), one test given inline, or a gameplay module's own test (\"all\" for every module). With none of them, every .okaytest file of the project.",
+   "flags": [
+    "slow"
+   ],
+   "params": [
+    {
+     "name": "files",
+     "type": "array",
+     "required": false,
+     "description": "Test files (.okaytest)."
+    },
+    {
+     "name": "test",
+     "type": "object",
+     "required": false,
+     "description": "One test document given here."
+    },
+    {
+     "name": "module",
+     "type": "string",
+     "required": false,
+     "description": "A module's own test (script.modules), or \"all\"."
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "files": {
+      "type": "array",
+      "description": "Test files (.okaytest)."
+     },
+     "test": {
+      "type": "object",
+      "description": "One test document given here."
+     },
+     "module": {
+      "type": "string",
+      "description": "A module's own test (script.modules), or \"all\"."
+     }
+    },
+    "additionalProperties": false
+   },
+   "result": "{ok, passed, failed, tests: [{name, file, ok, checks: [{check, ok, wanted, got}], errors, frames, problem?}]}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "not_found"
    ]
   },
   {
@@ -6807,6 +7595,54 @@
    ]
   },
   {
+   "name": "vs.arrange",
+   "summary": "Lay a graph's blocks out in columns along the flow, as the editor's Arrange does (all blocks, or the ones given). One undo step.",
+   "flags": [
+    "mutates",
+    "undoable",
+    "needs_editor"
+   ],
+   "params": [
+    {
+     "name": "graph",
+     "type": "string",
+     "required": true,
+     "description": "The .okayvs file (absolute, or inside the project or its Assets folder)."
+    },
+    {
+     "name": "nodes",
+     "type": "array",
+     "required": false,
+     "description": "Only these block numbers (default: every block)."
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "graph": {
+      "type": "string",
+      "description": "The .okayvs file (absolute, or inside the project or its Assets folder)."
+     },
+     "nodes": {
+      "type": "array",
+      "description": "Only these block numbers (default: every block)."
+     }
+    },
+    "required": [
+     "graph"
+    ],
+    "additionalProperties": false
+   },
+   "result": "{moved, graph, issues, errors}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "unavailable",
+    "refused",
+    "not_found"
+   ]
+  },
+  {
    "name": "vs.attach",
    "summary": "Give an object logic: the Visual Script graph file it runs. An object that already runs a graph file gets that one back; otherwise a new empty graph is made in Assets/Logic (named after the object) and a Visual Script part that runs it is added, as one undo step.",
    "flags": [
@@ -7342,6 +8178,99 @@
    ]
   },
   {
+   "name": "vs.generate",
+   "summary": "Make a whole visual script in one call: blocks with names of your own, their settings and typed input values, and the wires between them (by pin number or label), laid out in columns along the flow. Every block type and wire is checked as the canvas checks it, and then the graph checker runs on the result: any problem refuses the whole call and nothing is written. Adds beside what is there, or replaces the graph. A new file is made when there is none. One undo step.",
+   "flags": [
+    "mutates",
+    "undoable",
+    "needs_editor"
+   ],
+   "params": [
+    {
+     "name": "graph",
+     "type": "string",
+     "required": true,
+     "description": "The .okayvs file (absolute, or inside the project or its Assets folder)."
+    },
+    {
+     "name": "nodes",
+     "type": "array",
+     "required": true,
+     "description": "[{id: a name of your own, type: a block type (vs.node_types), arg: its text field, values: {input number or label: value}}]."
+    },
+    {
+     "name": "wires",
+     "type": "array",
+     "required": false,
+     "description": "[{from, pin, to, toPin, kind: exec|data}]: from and to are ids from nodes (or block numbers already in the graph); pins by number or label; kind defaults to data when toPin is given, else exec."
+    },
+    {
+     "name": "replace",
+     "type": "boolean",
+     "required": false,
+     "description": "Replace the whole graph instead of adding beside what is there."
+    },
+    {
+     "name": "layout",
+     "type": "boolean",
+     "required": false,
+     "description": "Lay the new blocks out along the flow.",
+     "default": true
+    },
+    {
+     "name": "strict",
+     "type": "boolean",
+     "required": false,
+     "description": "Refuse when the graph checker finds an error on the new blocks.",
+     "default": true
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "graph": {
+      "type": "string",
+      "description": "The .okayvs file (absolute, or inside the project or its Assets folder)."
+     },
+     "nodes": {
+      "type": "array",
+      "description": "[{id: a name of your own, type: a block type (vs.node_types), arg: its text field, values: {input number or label: value}}]."
+     },
+     "wires": {
+      "type": "array",
+      "description": "[{from, pin, to, toPin, kind: exec|data}]: from and to are ids from nodes (or block numbers already in the graph); pins by number or label; kind defaults to data when toPin is given, else exec."
+     },
+     "replace": {
+      "type": "boolean",
+      "description": "Replace the whole graph instead of adding beside what is there."
+     },
+     "layout": {
+      "type": "boolean",
+      "description": "Lay the new blocks out along the flow.",
+      "default": true
+     },
+     "strict": {
+      "type": "boolean",
+      "description": "Refuse when the graph checker finds an error on the new blocks.",
+      "default": true
+     }
+    },
+    "required": [
+     "graph",
+     "nodes"
+    ],
+    "additionalProperties": false
+   },
+   "result": "{nodes: {id: block number}, made, wires, graph, issues, errors}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "unavailable",
+    "refused",
+    "not_found"
+   ]
+  },
+  {
    "name": "vs.inspect",
    "summary": "Read a visual script graph: its nodes, flow and data wires, variables, and the checker's problems. With details: what the canvas draws for each block (title, colour, badge, plain sentence, problem, setting, plugs with their typed values).",
    "flags": [
@@ -7651,6 +8580,41 @@
     "internal",
     "unavailable",
     "refused",
+    "not_found"
+   ]
+  },
+  {
+   "name": "vs.to_script",
+   "summary": "Turn a visual script into OkayScript text, the way the Visual Script editor exports it (CompileToOkayScript), with the blocks it could not turn into text, and the text's own check (api.check). Nothing is written.",
+   "flags": [
+    "needs_editor"
+   ],
+   "params": [
+    {
+     "name": "graph",
+     "type": "string",
+     "required": true,
+     "description": "The .okayvs file (absolute, or inside the project or its Assets folder)."
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "graph": {
+      "type": "string",
+      "description": "The .okayvs file (absolute, or inside the project or its Assets folder)."
+     }
+    },
+    "required": [
+     "graph"
+    ],
+    "additionalProperties": false
+   },
+   "result": "{source, lines, exportIssues: [{node, message}], check}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "unavailable",
     "not_found"
    ]
   },
@@ -12525,6 +13489,26 @@
      "default": 0
     },
     {
+     "name": "sourceRadius",
+     "type": "Float",
+     "tooltip": "Point and spot lights: the bulb's radius in metres. A larger bulb gives a larger, rounder highlight and softer shadow edges (0 = a pinpoint)",
+     "group": "Shape and mask",
+     "min": 0,
+     "max": 100,
+     "readOnly": false,
+     "default": 0
+    },
+    {
+     "name": "sourceLength",
+     "type": "Float",
+     "tooltip": "Point and spot lights: above 0 the lamp is a tube this many metres long along its red (right) arrow; its highlight is a streak (0 = a round bulb)",
+     "group": "Shape and mask",
+     "min": 0,
+     "max": 1000,
+     "readOnly": false,
+     "default": 0
+    },
+    {
      "name": "cookie",
      "type": "String",
      "label": "Light Pattern",
@@ -12883,7 +13867,8 @@
       "Hologram",
       "Posterize",
       "Velvet",
-      "Custom"
+      "Custom",
+      "Hair"
      ],
      "readOnly": false,
      "default": "Standard"
@@ -13086,6 +14071,17 @@
      }
     },
     {
+     "name": "subsurfaceRadius",
+     "type": "Float",
+     "label": "Light Spread",
+     "tooltip": "How far light travels under the surface before it comes out again, in metres (skin: about 0.01). The light is softened across the surface by this much.",
+     "group": "Material models",
+     "min": 0,
+     "max": 0.5,
+     "readOnly": false,
+     "default": 0.009999999776482582
+    },
+    {
      "name": "thickness",
      "type": "Float",
      "label": "Thickness",
@@ -13238,6 +14234,56 @@
      "assetKind": "image",
      "readOnly": false,
      "default": ""
+    },
+    {
+     "name": "heightMap",
+     "type": "AssetPath",
+     "label": "Height Picture",
+     "tooltip": "A grey picture of the surface's height: white is the top, black the deepest part. The flat surface then shows real depth as the camera moves (parallax occlusion mapping).",
+     "group": "Material models",
+     "assetKind": "image",
+     "readOnly": false,
+     "default": ""
+    },
+    {
+     "name": "heightScale",
+     "type": "Float",
+     "label": "Depth",
+     "tooltip": "How deep the black parts of the Height Picture lie, as a share of one repeat of the texture. 0.05 is a twentieth of its width.",
+     "group": "Material models",
+     "min": 0,
+     "max": 0.5,
+     "readOnly": false,
+     "default": 0.05000000074505806
+    },
+    {
+     "name": "heightShadows",
+     "type": "Bool",
+     "label": "Depth Shadows",
+     "tooltip": "The high parts of the Height Picture shade the low parts from the sun.",
+     "group": "Material models",
+     "readOnly": false,
+     "default": true
+    },
+    {
+     "name": "heightClipEdges",
+     "type": "Bool",
+     "label": "Cut Off At Edges",
+     "tooltip": "Cuts the surface off where the depth runs past the texture's edge, so the edge of a panel shows its real outline. Leave off where the texture wraps around the object.",
+     "group": "Material models",
+     "readOnly": false,
+     "default": false
+    },
+    {
+     "name": "alphaCutoff",
+     "type": "Float",
+     "label": "Cut-Out Level",
+     "tooltip": "Parts of the colour picture less opaque than this are cut away: they are not drawn, cast no shadow and hide nothing (leaves, fences, grass). The rest is solid. 0 leaves it off, and the picture's see-through parts blend as before.",
+     "group": "Material models",
+     "min": 0,
+     "max": 1,
+     "readOnly": false,
+     "default": 0
     },
     {
      "name": "reflectivity",
@@ -17723,6 +18769,43 @@
      "max": 1000,
      "readOnly": false,
      "default": 0.15000000596046448
+    },
+    {
+     "name": "lighting",
+     "type": "Float",
+     "tooltip": "How much the scene's light colours the particles: 1 = lit like smoke or dust (sun, lamps, ambient light), 0 = they shine by themselves (fire, sparks)",
+     "group": "Appearance",
+     "min": 0,
+     "max": 1,
+     "readOnly": false,
+     "default": 1
+    },
+    {
+     "name": "receiveShadows",
+     "type": "Bool",
+     "tooltip": "Lit particles go dark in the sun's shadow",
+     "group": "Appearance",
+     "readOnly": false,
+     "default": true
+    },
+    {
+     "name": "softness",
+     "type": "Float",
+     "tooltip": "Soft edge: the particle fades over this many metres where it meets the ground or an object (0 = a hard line)",
+     "group": "Appearance",
+     "min": 0,
+     "max": 100,
+     "readOnly": false,
+     "default": 0.30000001192092896
+    },
+    {
+     "name": "castShadows",
+     "type": "Bool",
+     "label": "Casts Shadows",
+     "tooltip": "The particles block part of the sun's and the lamps' light, so smoke and dust cast a soft, partial shadow (a puff lets through what it does not cover).",
+     "group": "Appearance",
+     "readOnly": false,
+     "default": true
     },
     {
      "name": "startRotation",

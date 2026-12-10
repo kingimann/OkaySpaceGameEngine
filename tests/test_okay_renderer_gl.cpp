@@ -878,6 +878,16 @@ void PictureShot(OkayRenderer& r, Scene& s, const Mat4& pvp, const Vec3& pe, int
     std::printf("  (picture %s: %.1f ms a frame at 640 x 400)\n", name, FrameMs(r, s, pvp, pe, PW, PH, 6));
 }
 
+// Rounds 13 to 15's pictures: start `s` (one update of `dt`, its light applied), then PictureShot at 640 x 400 after two frames
+// from `pe` looking at `at` (`fov` degrees, the far plane `farPlane`) over the clear colour `bg`.
+void StartAndShoot(OkayRenderer& r, Scene& s, float dt, const Vec3& pe, const Vec3& at, float fov, float farPlane, const float bg[4],
+                   const char* shots, const char* name) {
+    s.Start(); s.Update(dt); ApplySceneLight(s);
+    const int PW = 640, PH = 400;
+    const Mat4 pvp = Mat4::Perspective(fov, (float)PW / PH, 0.05f, farPlane) * Mat4::LookAt(pe, at, Vec3{0, 1, 0});
+    PictureShot(r, s, pvp, pe, PW, PH, bg, 2, shots, name);
+}
+
 // Rounds 14 to 16's picture scenes: still smoke, `count` puffs of `size` and colour `c` spread over `box` around `at` (the
 // spread fixed by `seed`).
 ParticleSystem* StillSmoke(Scene& s, const Vec3& at, int count, std::uint64_t seed, float size, const Color& c, const Vec3& box) {
@@ -1213,7 +1223,6 @@ void Round13Subsurface(OkayRenderer& r, const char* shots) {
     CHECK(st.subsurfaceBlur && !stOff.subsurfaceBlur);
     CHECK(changedPlain == 0);
     if (shots) {   // before / after for people to look at: a skin-coloured head-sized ball and a wax candle in low light
-        const int PW = 640, PH = 400;
         auto picture = [&](bool blur, const char* name) {
             fs->Screen().subsurfaceBlur = blur;
             Scene s{"skin picture"};
@@ -1234,11 +1243,8 @@ void Round13Subsurface(OkayRenderer& r, const char* shots) {
                                        Color(0.95f, 0.9f, 0.75f, 1), 1.0f, 0.03f);
             candle->subsurfaceColor = Color(1.0f, 0.7f, 0.4f, 1.0f);
             put(Mesh::Cube(1.0f), Vec3{-0.05f, 0.35f, 0.45f}, Vec3{0.04f, 0.7f, 0.04f}, Color(0.2f, 0.2f, 0.2f, 1), 0.0f, 0.0f);   // a rod's shadow across both
-            s.Start(); s.Update(0.0f); ApplySceneLight(s);
-            const Vec3 pe{0.0f, 0.45f, 1.5f};
-            const Mat4 pvp = Mat4::Perspective(40.0f, (float)PW / PH, 0.05f, 50.0f) * Mat4::LookAt(pe, Vec3{0, 0.22f, 0}, Vec3{0, 1, 0});
             const float bg[4] = {0.05f, 0.05f, 0.06f, 1};
-            PictureShot(r, s, pvp, pe, PW, PH, bg, 2, shots, name);
+            StartAndShoot(r, s, 0.0f, Vec3{0.0f, 0.45f, 1.5f}, Vec3{0, 0.22f, 0}, 40.0f, 50.0f, bg, shots, name);
         };
         picture(false, "okr_r13_skin_before.png");
         picture(true, "okr_r13_skin_after.png");
@@ -2358,7 +2364,6 @@ void Round15WaterSplit(OkayRenderer& r, const char* shots) {
     }
     // The cost: the lake picture scene with glass, split against round 14's order.
     if (shots) {
-        const int PW = 640, PH = 400;
         auto picture = [&](bool split, const char* name) {
             fs->Screen().waterSplit = split;
             Scene s{"lake, glass and smoke"};
@@ -2367,11 +2372,8 @@ void Round15WaterSplit(OkayRenderer& r, const char* shots) {
             R15Box(s, Color(0.2f, 0.5f, 1.0f, 0.5f), Vec3{0.6f, -0.45f, -0.3f}, Vec3{1.6f, 0.03f, 1.6f}, 0.0f);
             R15Box(s, Color(0.7f, 1.0f, 0.8f, 1.0f), Vec3{1.5f, 0.6f, 0.9f}, Vec3{0.9f, 1.2f, 0.9f}, 1.0f);
             StillSmoke(s, Vec3{-0.4f, 0.9f, -1.0f}, 24, 3, 0.6f, Color(0.95f, 0.95f, 0.95f, 0.4f), Vec3{2.0f, 0.8f, 1.0f});
-            s.Start(); s.Update(0.01f); ApplySceneLight(s);
-            const Vec3 pe{0.5f, 2.4f, 4.4f};
-            const Mat4 pvp = Mat4::Perspective(50.0f, (float)PW / PH, 0.05f, 60.0f) * Mat4::LookAt(pe, Vec3{0, 0.1f, 0}, Vec3{0, 1, 0});
             const float bg[4] = {0.45f, 0.6f, 0.8f, 1};
-            PictureShot(r, s, pvp, pe, PW, PH, bg, 2, shots, name);
+            StartAndShoot(r, s, 0.01f, Vec3{0.5f, 2.4f, 4.4f}, Vec3{0, 0.1f, 0}, 50.0f, 60.0f, bg, shots, name);
         };
         picture(false, "okr_r15_water_before.png");
         picture(true, "okr_r15_water_after.png");
@@ -2506,18 +2508,14 @@ void Round15Particles(OkayRenderer& r, const char* shots) {
         ShadowsEnabled() = false;
     }
     if (shots) {   // smoke over the lake: before (round 14: drawn before the water, cut by its surface) and after
-        const int PW = 640, PH = 400;
         auto picture = [&](bool after, const char* name) {
             fs->Screen().waterSplit = after;
             fs->Screen().particleLighting = true;
             Scene s{"smoke over the lake"};
             R15Lake(s);
             StillSmoke(s, Vec3{0.0f, 0.2f, 0.0f}, 40, 11, 0.7f, Color(0.9f, 0.9f, 0.92f, 0.45f), Vec3{3.0f, 0.5f, 2.0f})->softness = 0.6f;
-            s.Start(); s.Update(0.01f); ApplySceneLight(s);
-            const Vec3 pe{0.0f, 1.2f, 4.0f};
-            const Mat4 pvp = Mat4::Perspective(50.0f, (float)PW / PH, 0.05f, 60.0f) * Mat4::LookAt(pe, Vec3{0, 0.1f, 0}, Vec3{0, 1, 0});
             const float bg[4] = {0.45f, 0.6f, 0.8f, 1};
-            PictureShot(r, s, pvp, pe, PW, PH, bg, 2, shots, name);
+            StartAndShoot(r, s, 0.01f, Vec3{0.0f, 1.2f, 4.0f}, Vec3{0, 0.1f, 0}, 50.0f, 60.0f, bg, shots, name);
         };
         picture(false, "okr_r15_smoke_lake_before.png");
         picture(true, "okr_r15_smoke_lake_after.png");

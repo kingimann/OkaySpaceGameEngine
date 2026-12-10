@@ -10,6 +10,8 @@
 #include "EditorState.hpp"
 #include "okay/Automation/Agent.hpp"
 #include "okay/Automation/Automation.hpp"
+#include "okay/Components/MeshRenderer.hpp"
+#include "okay/Modeling/Guided.hpp"
 
 #include <functional>
 #include <memory>
@@ -31,6 +33,8 @@ public:
     void BeginEdit(const std::string& name) override;
     void EndEdit(bool ok) override;
     bool EditorView(float eye[3], float target[3], bool& orthographic, float& size) const override;
+    /// view.set: the Scene view's orbit camera is put at `eye` looking at `target` (the 3D view is switched on).
+    bool SetEditorView(const float eye[3], const float target[3]) override;
     /// The running editor: View > Automation Link's "Allow scripts from Automation" (ScriptsFlag). A headless host an
     /// agent started itself: allowed.
     bool ScriptsAllowed() const override;
@@ -55,6 +59,54 @@ void RegisterEditorCommands();
 
 /// The visual script graph commands (AutomationVs.cpp), added by RegisterEditorCommands.
 void AddVsCommands(okay::automation::Registry& r);
+
+/// The modeling commands (AutomationModeling.cpp): every model.* command, added by RegisterEditorCommands.
+void AddModelingCommands(okay::automation::Registry& r);
+/// How many of them the table refused (a taken or malformed name): 0 in a working build; a test checks it.
+inline int& ModelingCommandsRefused() { static int n = 0; return n; }
+/// The Mesh Renderer of the object a command's "object" parameter names (null with `e` set when there is no such
+/// object or it has none), a mesh's counts as {vertices, triangles, openEdges, name}, and an array parameter as
+/// whole numbers (a huge number is held at the end of the int range instead of an undefined cast; an entry that is
+/// not a number is skipped). Shared by the command files that work on meshes.
+okay::MeshRenderer* MeshOf(okay::automation::Call& c, okay::editor::EditorState& ed, okay::automation::Error& e, okay::GameObject** out = nullptr);
+okay::json::Value MeshJson(const okay::Mesh& m);
+std::vector<int> IntList(okay::automation::Call& c, const char* name);
+/// The object that is in Shape editing (the editor's mesh edit mode) right now, or null. Shape editing lives in the
+/// editor program, which sets this; a host without it (okay mcp, the tests) leaves it null. The modeling commands
+/// refuse to change that object's mesh, because the picked parts and the Shape editing undo steps count on it.
+inline okay::GameObject* (*&ShapeEditedObject())() { static okay::GameObject* (*fn)() = nullptr; return fn; }
+
+/// The mesh-only half of each model.* command: the command's parameters in, its answer out, no scene and no editor.
+/// The commands are thin wrappers over these (find the object, call, refit the collider), and a test can run them
+/// on a bare Mesh. Each calls the engine (ModelOps.hpp, MeshDescribe.hpp, Mesh's shapes, Guided.hpp) and adds nothing
+/// of its own to the modeling.
+namespace modelcmd {
+/// model.ops: the engine's table as a short list, or one row in full when `params.op` names it.
+okay::automation::Result Ops(const okay::json::Value& params);
+/// model.apply on `mesh`: one operation or a list of steps, all or nothing. `otherModel` answers a step's "other"
+/// (the second model of "boolean"): the mesh to use, or null with nothing found.
+using OtherModel = std::function<const okay::Mesh*(const std::string& name, std::string& why)>;
+okay::automation::Result Apply(okay::Mesh& mesh, const okay::json::Value& params, const OtherModel& otherModel = {});
+/// model.faces, model.pick, model.check and model.info on `mesh` (sizes times `scale`, the object's scale).
+okay::automation::Result Faces(const okay::Mesh& mesh, const okay::json::Value& params, const okay::Vec3& scale = okay::Vec3{1, 1, 1});
+okay::automation::Result Pick(const okay::Mesh& mesh, const okay::json::Value& params);
+okay::automation::Result Check(const okay::Mesh& mesh, const okay::json::Value& params);
+okay::json::Value Info(const okay::Mesh& mesh, const okay::Vec3& scale = okay::Vec3{1, 1, 1});
+/// model.shape: the mesh its parameters describe (`out` is set only on success).
+okay::automation::Result Shape(const okay::json::Value& params, okay::Mesh& out);
+/// model.template.list; the design model.template.make's parameters describe (`out` set only on success); a
+/// design with changes laid over it (model.template.set's "setting"/"value" or "values", "designs"); its mesh;
+/// and model.template.check's report for a design.
+okay::automation::Result TemplateList(const okay::json::Value& params);
+okay::automation::Result TemplateDesign(const okay::json::Value& params, okay::modeling::guided::Recipe& out);
+okay::automation::Result TemplateChange(const okay::modeling::guided::Recipe& stored, const okay::json::Value& params, okay::modeling::guided::Recipe& out);
+okay::automation::Result TemplateMesh(const okay::modeling::guided::Recipe& design, okay::Mesh& out);
+okay::automation::Result TemplateCheck(const okay::modeling::guided::Recipe& design);
+/// model.guide's text.
+const char* Guide();
+/// The longest answer a read-back command gives, in characters: under the AI agent's cut-off (AgentSettings::resultChars, 8000).
+constexpr std::size_t kAnswerChars = 7000;
+} // namespace modelcmd
 
 /// The editor state behind a command's host (null for a host that is not an EditorHost).
 okay::editor::EditorState* EditorOf(okay::automation::Call& c);

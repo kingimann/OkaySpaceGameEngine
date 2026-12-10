@@ -18,6 +18,7 @@
 #include "okay/Components/Tilemap.hpp"
 #include "okay/Components/ParticleSystem.hpp"
 #include "okay/Core/Game.hpp"
+#include "okay/Testing/PlayTest.hpp"   // ResetProcessState, LiftAllFingers
 #include "okay/Audio/AudioMixer.hpp"
 #include "okay/Platform/Steam/Steam.hpp"
 #include "okay/Inventory/InventoryEvents.hpp"
@@ -105,28 +106,6 @@ static std::string Str(const vs::VsValue& v) {
     char b[96];
     std::snprintf(b, sizeof b, "%.4f|%d|", (double)v.AsFloat(), (int)v.AsBool());
     return std::string(b) + v.AsString() + "|" + std::to_string((unsigned long long)v.AsObjectId());
-}
-
-// Process-wide state a node can change (the quit flag, pauses, the mixer): put back before every run so
-// one run cannot leak into the next.
-static void ClearFingers() {
-    std::vector<long long> ids;
-    std::vector<Vec2> at;
-    for (int i = 0; i < Input::TouchCount(); ++i) {
-        ids.push_back(Input::GetTouch(i).id);
-        at.push_back(Input::GetTouch(i).position);
-    }
-    for (std::size_t i = 0; i < ids.size(); ++i) Input::FeedTouch(ids[i], 2, at[i]);
-    Input::ClearTypedText();
-    Gestures::Reset();
-}
-
-static void ResetStatics() {
-    Game::CancelQuit();
-    for (const std::string& r : Game::PauseReasons()) Game::ClearPause(r);
-    AudioMixer::masterVolume = 1.0f; AudioMixer::muted = false;
-    for (int i = 0; i < (int)AudioGroup::Count; ++i) { AudioMixer::groupVolume[i] = 1.0f; AudioMixer::groupMuted[i] = false; }
-    AudioMixer::duckMusicUnderVoice = false; AudioMixer::duckLevel = 0.35f;   // the mixer's own starting values
 }
 
 static std::string Snapshot(Scene& s) {
@@ -551,12 +530,7 @@ static void FixGraphs(const VsDef& d, const vs::NodeSignature* sig, const Fix& f
 
 // Run the graph in the scenario's scene and return what can be seen of it.
 static std::string RunScenario(const Fix& fx, const std::string& text, int* errCount) {
-    Time::SetTimeScale(1.0f); Time::CancelHitStop();
-    ResetStatics();
-    Steam::Shutdown();
-    vs::GlobalVariables().clear();
-    Save::Clear();
-    TraverseJobs().clear(); HangPoints().clear(); HangEdges().clear(); HangGravity().clear();   // keyed by object address: a scene that ended mid-move leaves stale entries
+    okay::testing::ResetProcessState();   // one run cannot leak into the next
     Scene s; s.physicsEnabled = true;
     GameObject* me; RichPopulate(s, me, fx.variant);
     if (fx.setup) fx.setup(s, me);
@@ -607,9 +581,9 @@ static std::vector<Ev> BuildEvents() {
     e.push_back({"OnCollision", "", "engine", "Me", [](Scene& s, GameObject*, VC* vc) { Collision3D c; c.gameObject = s.Find("Other"); vc->OnCollisionEnter3D(c); }});
     e.push_back({"OnCollisionStay", "", "engine", "Me", [](Scene& s, GameObject*, VC* vc) { Collision3D c; c.gameObject = s.Find("Other"); vc->OnCollisionStay3D(c); }});
     e.push_back({"OnCollisionExit", "", "engine", "Me", [](Scene& s, GameObject*, VC* vc) { Collision3D c; c.gameObject = s.Find("Other"); vc->OnCollisionExit3D(c); }});
-    e.push_back({"OnTrigger", "", "engine", "Me", [](Scene& s, GameObject*, VC* vc) { vc->OnTriggerEnter3D(s.Find("Other")->GetComponent<Collider3D>()); }});
-    e.push_back({"OnTriggerStay", "", "engine", "Me", [](Scene& s, GameObject*, VC* vc) { vc->OnTriggerStay3D(s.Find("Other")->GetComponent<Collider3D>()); }});
-    e.push_back({"OnTriggerExit", "", "engine", "Me", [](Scene& s, GameObject*, VC* vc) { vc->OnTriggerExit3D(s.Find("Other")->GetComponent<Collider3D>()); }});
+    e.push_back({"OnOverlapBegin", "", "engine", "Me", [](Scene& s, GameObject*, VC* vc) { vc->OnTriggerEnter3D(s.Find("Other")->GetComponent<Collider3D>()); }});
+    e.push_back({"OnOverlapContinue", "", "engine", "Me", [](Scene& s, GameObject*, VC* vc) { vc->OnTriggerStay3D(s.Find("Other")->GetComponent<Collider3D>()); }});
+    e.push_back({"OnOverlapEnd", "", "engine", "Me", [](Scene& s, GameObject*, VC* vc) { vc->OnTriggerExit3D(s.Find("Other")->GetComponent<Collider3D>()); }});
     e.push_back({"OnClick", "", "engine", "Me", [](Scene&, GameObject*, VC* vc) { vc->OnMouseDown(); }});
     e.push_back({"OnMouseDown", "", "engine", "Me", [](Scene&, GameObject*, VC* vc) { vc->OnMouseDown(); }});
     e.push_back({"OnMouseUp", "", "engine", "Me", [](Scene&, GameObject*, VC* vc) { vc->OnMouseUp(); }});
@@ -650,11 +624,11 @@ static std::vector<Ev> BuildEvents() {
     // graph's event runs. The clock starts far from any earlier sample.
     auto gesture = [](auto feed) {
         return [feed](Scene& s, GameObject*, VC*) {
-            ClearFingers();
+            okay::testing::LiftAllFingers();
             Input::SetTouchScreen(true);
             feed();
             s.Update(1.0f / 60.0f);
-            ClearFingers();
+            okay::testing::LiftAllFingers();
         };
     };
     e.push_back({"OnTap", "", "real", "Me", gesture([] {
@@ -730,7 +704,7 @@ static void CheckEvents() {
         int fires[2] = {0, 0};
         for (int pass = 0; pass < 2; ++pass) {   // pass 0: the trigger is pulled; pass 1: it is not
             vs::GlobalVariables().clear();
-            ResetStatics();
+            okay::testing::ResetProcessState();
             Scene s; s.physicsEnabled = false;
             GameObject* me; Populate(s, me);
             if (auto* o = s.Find("Other")) o->AddComponent<BoxCollider3D>();
@@ -879,7 +853,7 @@ int main() {
         std::string snap[3];
         int errs[3] = {0, 0, 0};
         for (int pass = 0; pass < 3; ++pass) {
-            Time::SetTimeScale(1.0f); Time::CancelHitStop(); ResetStatics();
+            okay::testing::ResetProcessState();
             Scene s; s.physicsEnabled = false;
             GameObject* me; Populate(s, me);
             auto* vc = me->AddComponent<VisualScriptComponent>();
@@ -898,7 +872,7 @@ int main() {
         for (int variant = 0; variant < 2 && !changed && !reportedErr; ++variant) {
             std::string rs[2]; int re[2] = {0, 0};
             for (int pass = 0; pass < 2; ++pass) {
-                Time::SetTimeScale(1.0f); Time::CancelHitStop(); ResetStatics();
+                okay::testing::ResetProcessState();
                 Scene s; s.physicsEnabled = true;
                 GameObject* me; RichPopulate(s, me, variant);
                 auto* vc = me->AddComponent<VisualScriptComponent>();

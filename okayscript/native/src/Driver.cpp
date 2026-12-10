@@ -223,7 +223,7 @@ std::vector<std::string> Kernel32Imports(const Program& p, std::map<std::string,
     return names;
 }
 
-// --windows-stand-ins for a program that imports more than the compiler's own layer does: the stand-ins of those
+// --windows-stand-ins for a program that imports more than the compiler's own layer without threads does: the stand-ins of those
 // kernel32 functions are OkayScript (okayscript/native/src/kernel32_standins.okay, built into the compiler), compiled
 // here for linux-x64 as an object (its `export "C"` functions are `__okay_standin_<Name>`, which OkayCodegen's stand-in
 // ELF calls, windows_pe.hpp) and added to the module. Its other names get the prefix `__okay_si.`, so its own copy of
@@ -401,7 +401,9 @@ int Compile(const Options& o, std::vector<unsigned char>& exe, std::string& modu
             if (std::string(WindowsImportDll(n)) != "kernel32.dll") po.importDlls[n] = WindowsImportDll(n);
         po.stackReserve = 8u << 20;
         kernel32 = po.imports;
-        if (o.standIns && po.imports.size() > WindowsImports(p->usesThreads).size()) {
+        // (also every program with threads, since 2026-12-05: the OkayScript stand-ins of SleepConditionVariableSRW with
+        // a timeout and of QueryPerformanceCounter, which the machine-code ones of windows_pe.cpp do not have)
+        if (o.standIns && po.imports.size() > WindowsImports(false).size()) {
             int rc = AddStandIns(m);
             if (rc != 0) return rc;
         }

@@ -3,7 +3,7 @@ import okay.math
 import okay.text as tx
 import engine.math.vec3 as v3
 import engine.core.cxx_stream as cs
-import engine.core.base64 as b64
+import okay.base64 as b64
 import engine.okayguard.detect_settings as ds
 import engine.okayguard.enforcement as en
 import engine.okayguard.cheat_detect as cd

@@ -1,0 +1,4 @@
+import okay.fs
+// fs.Walk can fail (NotAFolder and the other IoErrors): its error must be passed on with `try` or handled with `catch`.
+var entries = fs.Walk(".")
+print(entries.Length())

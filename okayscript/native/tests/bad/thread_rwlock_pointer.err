@@ -1,0 +1,1 @@
+bad/thread_rwlock_pointer.okay:5:1: error OS2082: RwLock<ptr<unsigned char>>: what it holds is changed by one thread after another, and a ptr<unsigned char> cannot: a raw pointer (ptr<unsigned char>) is not checked across threads

@@ -2,7 +2,7 @@
 
 # Code index: engine-Core
 
-Back to the [code index](../code_index.md). 88 headers, 598 names.
+Back to the [code index](../code_index.md). 88 headers, 599 names.
 
 ## `engine/include/okay/Core/AccessibilitySettings.hpp`
 
@@ -95,49 +95,50 @@ Back to the [code index](../code_index.md). 88 headers, 598 names.
 
 ## `engine/include/okay/Core/BuildPipeline.hpp`
 
-- `Layout` enum, line 26: Folder:  <Name>.exe next to <Name>_Data/ (scenes, assets, StreamingAssets, build.json).
-- `LayoutName` function, line 27
-- `ParseLayout` function, line 28
-- `FileSafeName` function, line 32: A name made safe to use as a file or folder name on Windows and Linux (illegal characters become '_',
-- `NameTokens` struct, line 34
-- `ExpandPattern` function, line 40: Replace {name} {version} {build} {platform} {date} in 'pattern', then make the result file-safe.
-- `LayoutInput` struct, line 42
-- `LayoutPlan` struct, line 52
-- `PlanLayout` function, line 62
-- `FindDataDir` function, line 66: Where the player finds its data: <baseDir>/<exeStem>_Data, then the only *_Data folder holding a
-- `FileKind` enum, line 70
-- `KindName` function, line 72
-- `KindOf` function, line 73
-- `IsEditorOnlyFile` function, line 74
-- `AssetRef` struct, line 80: One file the build wants: 'ref' is the path exactly as the scene (or another asset) writes it, which is
-- `WalkSettings` struct, line 82
-- `ShippedAsset` struct, line 87
-- `MissingAsset` struct, line 94
-- `WalkResult` struct, line 95
-- `ResolveAssetFile` function, line 104: Find the file a reference points at: as given, then under the project folder, its Assets folder, the
-- `DestinationFor` function, line 107: The relative path 'ref' is stored under inside the data folder (no drive, no "..", '/' separators);
-- `WalkAssets` function, line 111: Starting from 'roots' (what the built scenes reference), follow text assets (prefabs, materials, clips,
-- `ScriptRefsInSceneText` function, line 115: The visual-script files (.okayvs) a scene's text points at (visualscriptpath lines). A scene saved from the
-- `ProjectAsset` struct, line 117
-- `ListProjectAssets` function, line 119: Every file under <project>/Assets (not hidden folders, not .okaymeta sidecars), sorted by path.
-- `ListStreamingAssets` function, line 121: Every file under <project>/StreamingAssets as (relative path, source), sorted.
-- `BuildManifest` struct, line 126: <Name>_Data/build.json
-- `ManifestToJson` function, line 134
-- `ParseManifestJson` function, line 135
-- `ManifestSummary` function, line 137: A short text for logs and '--build-info': "Game 1.2.0 (build 7), engine 2.852.0, 2026-11-12, windows, 3 scenes".
-- `ManifestVersionNear` function, line 140: The game's own version from a build.json: the one in 'dataDir' (when not ""), else the first found in 'scenePath''s
-- `HashText` function, line 141
-- `HashHex` function, line 142
-- `UtcNowIso` function, line 143
-- `ReportFile` struct, line 147
-- `ExcludedFile` struct, line 148
-- `Report` struct, line 149
-- `HumanBytes` function, line 187
-- `ZipStats` struct, line 197
-- `WriteZip` function, line 201: Pack every file under 'rootDir' into 'zipPath' (paths relative to rootDir, '/' separators, sorted, so the
-- `ZipInput` struct, line 206: One file for WriteZipEntries: its name inside the archive ('/' separators) and either its bytes ('data') or, when
-- `ZipEntry` struct, line 213
-- `ReadZipDirectory` function, line 215: The central directory of a zip (what 'unzip -l' lists).
+- `Layout` enum, line 28: Folder:  <Name>.exe next to <Name>_Data/ (scenes, assets, StreamingAssets, build.json).
+- `LayoutName` function, line 29
+- `ParseLayout` function, line 30
+- `FileSafeName` function, line 34: A name made safe to use as a file or folder name on Windows and Linux (illegal characters become '_',
+- `NameTokens` struct, line 36
+- `ExpandPattern` function, line 42: Replace {name} {version} {build} {platform} {date} in 'pattern', then make the result file-safe.
+- `LayoutInput` struct, line 44
+- `LayoutPlan` struct, line 54
+- `PlanLayout` function, line 64
+- `FindDataDir` function, line 68: Where the player finds its data: <baseDir>/<exeStem>_Data, then the only *_Data folder holding a
+- `FileKind` enum, line 72
+- `KindName` function, line 74
+- `KindOf` function, line 75
+- `IsEditorOnlyFile` function, line 76
+- `AssetRef` struct, line 82: One file the build wants: 'ref' is the path exactly as the scene (or another asset) writes it, which is
+- `WalkSettings` struct, line 84
+- `ShippedAsset` struct, line 89
+- `MissingAsset` struct, line 96
+- `WalkResult` struct, line 97
+- `ResolveAssetFile` function, line 106: Find the file a reference points at: as given, then under the project folder, its Assets folder, the
+- `DestinationFor` function, line 109: The relative path 'ref' is stored under inside the data folder (no drive, no "..", '/' separators);
+- `WalkAssets` function, line 113: Starting from 'roots' (what the built scenes reference), follow text assets (prefabs, materials, clips,
+- `ScriptRefsInSceneText` function, line 117: The visual-script files (.okayvs) a scene's text points at (visualscriptpath lines). A scene saved from the
+- `ShipFile` function, line 122: Copy one file into a game being built, over a file that may exist. A visual script (.okayvs) ships without
+- `ProjectAsset` struct, line 124
+- `ListProjectAssets` function, line 126: Every file under <project>/Assets (not hidden folders, not .okaymeta sidecars), sorted by path.
+- `ListStreamingAssets` function, line 128: Every file under <project>/StreamingAssets as (relative path, source), sorted.
+- `BuildManifest` struct, line 133: <Name>_Data/build.json
+- `ManifestToJson` function, line 141
+- `ParseManifestJson` function, line 142
+- `ManifestSummary` function, line 144: A short text for logs and '--build-info': "Game 1.2.0 (build 7), engine 2.852.0, 2026-11-12, windows, 3 scenes".
+- `ManifestVersionNear` function, line 147: The game's own version from a build.json: the one in 'dataDir' (when not ""), else the first found in 'scenePath''s
+- `HashText` function, line 148
+- `HashHex` function, line 149
+- `UtcNowIso` function, line 150
+- `ReportFile` struct, line 154
+- `ExcludedFile` struct, line 155
+- `Report` struct, line 156
+- `HumanBytes` function, line 194
+- `ZipStats` struct, line 204
+- `WriteZip` function, line 208: Pack every file under 'rootDir' into 'zipPath' (paths relative to rootDir, '/' separators, sorted, so the
+- `ZipInput` struct, line 213: One file for WriteZipEntries: its name inside the archive ('/' separators) and either its bytes ('data') or, when
+- `ZipEntry` struct, line 220
+- `ReadZipDirectory` function, line 222: The central directory of a zip (what 'unzip -l' lists).
 
 ## `engine/include/okay/Core/Clipboard.hpp`
 
@@ -238,9 +239,9 @@ Back to the [code index](../code_index.md). 88 headers, 598 names.
 ## `engine/include/okay/Core/DisplaySettings.hpp`
 
 - `RendererSwitch` enum, line 10: OkayRenderer's feature switches, part of the quality level (docs/engine/display_settings.md, "Renderer features").
-- `RendererSwitchInfo` struct, line 57: One switch's fixed facts: its saved key, how many values it has, the label people see (rule 19f: what it does, in
-- `QualityPreset` struct, line 69: What a quality level sets in the renderer's shared switches (declared in
-- `DisplaySettings` struct, line 96: The values the Settings screen drives: window mode, resolution, vsync and the
+- `RendererSwitchInfo` struct, line 59: One switch's fixed facts: its saved key, how many values it has, the label people see (rule 19f: what it does, in
+- `QualityPreset` struct, line 71: What a quality level sets in the renderer's shared switches (declared in
+- `DisplaySettings` struct, line 98: The values the Settings screen drives: window mode, resolution, vsync and the
 
 ## `engine/include/okay/Core/DrivingSettings.hpp`
 

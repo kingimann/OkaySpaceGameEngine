@@ -3240,10 +3240,10 @@ std::vector<ModelCmd> BuildModelCmds(EditorState& ed, MeshRenderer* mr) {
         ConsoleLog("Reduce Polygons: " + std::to_string(before) + " -> " + std::to_string(mr->mesh.TriangleCount()) + " triangles (error " + std::to_string(res.error) + ")" + (res.reachedTarget ? "" : ", stopped early by borders or seams"));
         ed.dirty = true;
     });
-    add("Extrude Faces", "", "Edit", "Push the selected faces out by the Extrude distance.", anyFaces, needFaces, edit([](Mesh& m) { m.ExtrudeFaces(g_meshSelFaces, g_extrudeDist); }));
-    add("Inset Faces", "", "Edit", "Shrink the selected faces into a border plus a smaller face.", anyFaces, needFaces, edit([](Mesh& m) { m.InsetFaces(g_meshSelFaces, g_insetAmt); }));
-    add("Subdivide Selection", "", "Edit", "Split the selected faces into smaller ones.", anyFaces, needFaces, edit([](Mesh& m) { m.SubdivideFaces(g_meshSelFaces); g_meshSelFaces.clear(); }));
-    add("Poke Faces", "", "Edit", "Fan each selected face from a centre point.", anyFaces, needFaces, edit([](Mesh& m) { m.PokeFaces(g_meshSelFaces, 0.15f); g_meshSelFaces.clear(); }));
+    add("Extrude Faces", "", "Edit", "Push the selected faces out by the Extrude distance.", anyFaces, needFaces, edit([](Mesh& m) { std::string why; m.ExtrudeFaces(g_meshSelFaces, g_extrudeDist, &why); if (!why.empty()) ConsoleLog(why, 1); }));
+    add("Inset Faces", "", "Edit", "Shrink the selected faces into a border plus a smaller face.", anyFaces, needFaces, edit([](Mesh& m) { std::string why; m.InsetFaces(g_meshSelFaces, g_insetAmt, &why); if (!why.empty()) ConsoleLog(why, 1); }));
+    add("Subdivide Selection", "", "Edit", "Split the selected faces into smaller ones.", anyFaces, needFaces, edit([](Mesh& m) { std::string why; m.SubdivideFaces(g_meshSelFaces, &why); g_meshSelFaces.clear(); if (!why.empty()) ConsoleLog(why, 1); }));
+    add("Poke Faces", "", "Edit", "Fan each selected face from a centre point.", anyFaces, needFaces, edit([](Mesh& m) { std::string why; m.PokeFaces(g_meshSelFaces, 0.15f, &why); g_meshSelFaces.clear(); if (!why.empty()) ConsoleLog(why, 1); }));
     add("Delete Faces", "", "Edit", "Remove the selected faces (leaves a hole).", anyFaces, needFaces, edit([](Mesh& m) { m.DeleteFaces(g_meshSelFaces); g_meshSelFaces.clear(); }));
     add("Duplicate Faces", "", "Edit", "Copy the selected faces in place; the copies stay selected.", anyFaces, needFaces, edit([](Mesh& m) { g_meshSelFaces = m.DuplicateFaces(g_meshSelFaces); g_meshSelVerts.clear(); g_meshSelEdges.clear(); }));
     add("Flip Normals", "", "Edit", "Turn the selected faces the other way round (Face mode), or every face when none are selected.", true, "", edit([](Mesh& m) { FlipNormalsNow(m); }));
@@ -26625,6 +26625,7 @@ int main(int argc, char** argv) {
     okay::editor::EditorState::onObjectsRebuilt = &okay::filedialog::CancelBuiltin;   // a scene rebuild drops queued built-in dialogs (#732)
 #if defined(OKAY_HAVE_CLI_PANEL)
     oked::automation::MoreEditorCommands() = &okaycli::AddAutomationCommands;   // okay's own commands join the editor's
+    oked::automation::ShapeEditedObject() = []() -> okay::GameObject* { return g_meshEdit ? g_meshEditObj : nullptr; };   // model.* leaves a shape that is being edited alone
 #endif
     okay::StartupMark("[startup] editor", "main() entered");   // OKAY_STARTUP_REPORT: the start-up milestones (okay/Core/Memory.hpp)
     okay::editor::ExamplesExeDir() = OkayExeDir();   // File > Examples finds the shipped "examples" folder beside the program
@@ -27113,6 +27114,18 @@ int main(int argc, char** argv) {
         okay::hwstartup::NoteRenderer(okay::rhi::ToHardwareInfo(used));
         ConsoleLog("This PC: " + okay::hw::SummaryLine(okay::hw::Current()) + ". Quality profile Auto would pick: " +
                    okay::hwstartup::ProfileText(okay::hwstartup::Resolved()) + " (Help > System Information).");
+        // No quality level chosen yet: the Scene and Game views start at this PC's automatic level for this run, as a built
+        // game does on its first run. Before, they drew every feature at once, ray tracing included, on any PC: that held
+        // the Scene view of a 450-object map under 30 frames a second (docs/rendering/okay_renderer.md, "Frame cost of a
+        // built map"). Nothing is saved: a level or a switch saved in the editor's settings (loaded next) or picked in
+        // Lighting > Graphics features replaces it.
+        if (!okay::DisplaySettings::QualityChosen() && !okay::DisplaySettings::QualityForThisRun()) {
+            const int pick = (int)okay::hwstartup::Resolved().profile;
+            okay::DisplaySettings::SetQualityForThisRun(pick);
+            ConsoleLog(std::string("Graphics: no quality level was chosen, so the views use this PC's automatic level, ") +
+                       okay::DisplaySettings::QualityName(okay::DisplaySettings::Quality()) +
+                       ". Change it in Lighting > Graphics features (Ultra turns everything on, ray tracing included).");
+        }
     }
 
     splashTick("Loading your settings and layouts");

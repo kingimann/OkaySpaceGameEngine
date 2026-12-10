@@ -216,7 +216,8 @@ owner's name and the on-screen label is a separate choice (design note, owner de
 - Whether Action List score and scene-variable score are bridged.
 - Open claims on these files on issue #422.
 - `AddNodeRequirement`, named in the feature map (14.2), was not found by grep.
-- Most pin labels beyond the worked example in the design note.
+- ~~Most pin labels beyond the worked example in the design note.~~ Every hand-described block's pin labels and flow exits are in
+  the engine's one block table since Stage 2 (`BlockTable`, `PinIndex`; design note, 11.3).
 
 ## Possible IP conflicts
 

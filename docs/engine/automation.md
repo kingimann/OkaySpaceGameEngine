@@ -170,17 +170,51 @@ The AI Agent tab became a chat (owner, 2026-12: "the chat like a real ai chat", 
 - `OKAY_AI_API_KEY` is read before `ANTHROPIC_API_KEY` and is also kept out of Claude Code's environment.
 - `OKAY_AI_CHAT_OPEN=1` opens the window when the editor starts.
 
+## World building, the engine registry, stability (round 5, owner 2026-12-09)
+
+Audit, decisions and the plan: `docs/design/claude_integration_audit.md`. In short:
+- `okay/Scene/WorldBuild.hpp` (`okay::world`, feature map 2.14) holds the functions with no editor and no AI in them;
+  `WorldCommands.cpp` wraps them: world.objects / bounds / ground / distance / place / snap_to_ground / scatter / check /
+  fix / terrain / water / road / building / street / lighting / build, plus scene.environment and view.get / view.set
+  (`Host::SetEditorView`).
+- `okay/Automation/EngineRegistry.hpp`: one document from the live tables (commands, editor actions, components,
+  script API, kinds, environment, asset kinds, materials), `registry.get`, the snapshot `scripts/okay_registry.json`
+  (`test_engine_registry --write`; the `engine_registry` test fails on a name the snapshot lacks), and
+  `EngineRegistrySummary`: the world part of the assistant's system prompt and of MCP's instructions.
+  The Agent and the MCP server read it through the command table (`Registry::WorldNotes`, set when the engine's
+  commands are added), not by calling it: `Agent.cpp` and `Mcp.cpp` stay free of the scene and the meshes, which is
+  what lets the OkayScript ports (`okayscript/engine/debug/agent.okay`, `mcp.okay`, `automation.okay`) be compared
+  with them alone (`tests/okayscript_compare/interop/debug_*_compare.cpp`). A change to validation, the Agent's
+  tick or the MCP texts is made in the port in the same change, or the interop comparison (CI job clang-order) fails.
+- `viewport.screenshot`: `frame` + `side`, at most 2048 x 2048 drawn pixels, the picture returned unless `inline` is
+  false, PNG and base64 on a worker when the command runs in the background.
+- The agent runs a turn's commands a few milliseconds per tick and keeps only the newest pictures in the conversation.
+- Numbers that are not finite as a float are refused for every command (`ReadVec3`, `Fits`).
+
+Stage 2 (world-building operations, same day; C2 in the audit): world.terrain (make or reshape the whole map),
+world.water, world.road (follows the ground, levels a terrain under it), world.building (parts under one object, door
+facing a side or a point), world.street (a row along a road, doors facing it), world.scatter's keep-out (roads,
+buildings, water, given areas), world.check's `on_road`, world.lighting (the sun, base light and a picture's dark and
+blown-out share, with advice) and world.build (up to 40 of these in one call and one undo step; every step checked
+first; a 20 second budget). `object.create` makes `terrain` and `water` with the same engine makers. Scripts have the
+same functions as the Okay API's `World` area. A road's SplineMesh is rebuilt when a scene is read, and objects are
+numbered over the written ones only (a plant layer's chunks left gaps), so undo and redo (which replay the scene as
+text) work over a scene with roads and forests.
+
 ## Where the commands live (each calls the system that already does the work)
 
 | Group | File | Calls |
 |---|---|---|
 | automation, api, script, scene (info, hierarchy, find, validate), object.inspect, component, transform, physics, anim, viewport, log | `engine/src/Automation/EngineCommands.cpp` | ScriptApiRegistry, ScriptBindings (generated classes), PropertyRegistry, Scene, Physics3D/2D, Animator, AnimStateMachine, `testing::RenderSceneToImage` + `ImageWrite` |
-| scene (new, open, save, state), object, editor.select, prefab, undo, play, model, ui | `editor/AutomationEditor.cpp` | EditorState, SceneSerializer, `easymodel::RunMeshTool`, `modeling::ApplyShapeOp`, `GetUIScreenRect`, PlayTest's input order |
+| scene (new, open, save, state), object, editor.select, prefab, undo, play, ui | `editor/AutomationEditor.cpp` | EditorState, SceneSerializer, `GetUIScreenRect`, PlayTest's input order |
+| model (guide, ops, apply, info, faces, pick, check, shape, template.list / make / set / randomise / check, save, parts) | `editor/AutomationModeling.cpp` | the table of modeling operations (`modeling::RunModelOp`), read-back (`DescribeFaces`, `PickFaces`, `SummariseMesh`, `CheckMesh`), the Mesh shapes, Guided creation (`guided::Create`, `Regenerate`, `Validate`), Model Files, `FitColliders`; the mesh-only half of each is `oked::automation::modelcmd` (feature map 3.14) |
 | vs (node_types, inspect, create, add_node, connect, set_node, remove_node) | `editor/AutomationVs.cpp` | the Visual Script editor's model (`VsEditGraph`, pin types), `vs::ValidateGraphText` |
 | project, scene.list/check, script.check, vs.list/check, asset, build, cli.run | `tools/okay-cli/AutomationCli.cpp` | `okaycli::Main` with `--json` (the okay command line's own code) |
 | op.list, op.run, op.<menu item id> | `editor/AutomationOps.cpp` | the menu models, main.cpp's menu functions (`Hooks()`), `editor/MenuActions.cpp`, the toolbar model (`ToolbarModel.hpp`) |
 | job, light, nav, material, terrain, animgraph, timeline | `engine/src/Automation/SystemCommands.cpp` | the host's JobTable, SceneLightBake, NavMeshSurface::StartBake / PollBake, Material (.okaymat), Terrain's brushes, AnimStateMachine, Sequence (.okayseq) |
 | prefab.open / save / revert / close / state, editor.tools | `editor/AutomationEditor.cpp` | EditorState's prefab mode (OpenPrefab, SavePrefab, RevertPrefab, ClosePrefab), the toolbar model |
+| world.*, scene.environment, view.* | `engine/src/Automation/WorldCommands.cpp` | `okay::world` (WorldBuild.hpp), `Scene::RenderSettings`, `Host::EditorView` / `SetEditorView` |
+| registry.get | `engine/src/Automation/EngineRegistry.cpp` | the command table, component.types / describe, `OkayApiEntries`, `world::Kinds`, the asset type table |
 | script.run | `engine/src/Automation/ScriptRun.cpp` | `CreateScriptVM` (OkayScriptVM, LuaScriptVM, JavaScriptVM), the shared script table |
 
 `component.call`, `component.get/set` and `script.call` reach every bound class and method (the generated script

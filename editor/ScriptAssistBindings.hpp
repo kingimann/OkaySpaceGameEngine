@@ -41,4 +41,14 @@ const std::string* BoundMethodSignature(const std::string& method);
 /// one line per class that has it, at most 4).
 const std::map<std::string, std::string>& BoundDocs();
 
+/// One row of the Scripting Reference window's first table: a name the engine calls or gives ("on_update(dt)",
+/// "Okay.Time.delta"), and when it runs or what it is.
+struct ScriptReferenceRow { std::string name, when; };
+/// The functions the engine calls by name in a game script, in the order they happen (on_create, on_switch_on, on_start,
+/// on_update, on_step, on_switch_off, on_remove), and the frame's time (Okay.Time.delta), spelled as OkayScript spells them. Read
+/// from the engine's own API table (okay::OkayApiHooks and the API entries, generated from scripts/okay_api.json), so the window
+/// cannot name a function that gives an error when typed (it listed Awake(), Update(), FixedUpdate() and Time.deltaTime, which
+/// are not part of the API: rule 19g).
+const std::vector<ScriptReferenceRow>& ScriptReferenceHooks();
+
 } // namespace oked

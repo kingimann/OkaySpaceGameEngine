@@ -20,6 +20,7 @@
 #include "okay/Physics/Collider3D.hpp"
 #include "okay/Physics/Rigidbody3D.hpp"
 #include "okay/Scene/GameObject.hpp"
+#include "okay/VisualScript/Builder/OkayBuilder.hpp"   // the part table
 #include <string>
 #include <vector>
 
@@ -69,12 +70,12 @@ inline std::string MoveWasd() {
     const int speed = g.Node("GetVar", "speed", 40, 340);
     const int ax = g.Node("AxisX", nullptr, 40, 440);
     const int ay = g.Node("AxisY", nullptr, 40, 540);
-    const int dt = g.Node("DeltaTime", nullptr, 40, 640);
+    const int dt = g.Node("FrameTime", nullptr, 40, 640);
     const int mx = g.Node("Mul", nullptr, 280, 380);
     const int my = g.Node("Mul", nullptr, 280, 520);
     const int mxdt = g.Node("Mul", nullptr, 520, 380);
     const int mydt = g.Node("Mul", nullptr, 520, 520);
-    const int mv = g.Node("Translate", nullptr, 760, 180);
+    const int mv = g.Node("MoveByXYZ", nullptr, 760, 180);
     g.Def(mv, 2, "0");
     g.Data(mx, 0, ax); g.Data(mx, 1, speed);
     g.Data(my, 0, ay); g.Data(my, 1, speed);
@@ -91,7 +92,7 @@ inline std::string Spin() {
     g.Note("Spins this object. Speed is degrees per second.");
     const int up = g.Node("OnUpdate", nullptr, 40, 160, "OnUpdate");
     const int sp = g.Node("GetVar", "speed", 40, 300);
-    const int dt = g.Node("DeltaTime", nullptr, 40, 400);
+    const int dt = g.Node("FrameTime", nullptr, 40, 400);
     const int mul = g.Node("Mul", nullptr, 280, 320);
     const int rot = g.Node("Rotate", nullptr, 520, 160);
     g.Data(mul, 0, sp); g.Data(mul, 1, dt); g.Data(rot, 0, mul);
@@ -105,7 +106,7 @@ inline std::string Float() {
     g.Var("rate", "2");
     g.Note("Bobs up and down. Height is how far, rate is how fast.");
     const int up = g.Node("OnUpdate", nullptr, 40, 160, "OnUpdate");
-    const int dt = g.Node("DeltaTime", nullptr, 40, 300);
+    const int dt = g.Node("FrameTime", nullptr, 40, 300);
     const int rate = g.Node("GetVar", "rate", 40, 400);
     const int step = g.Node("Mul", nullptr, 260, 340);
     const int add = g.Node("AddVar", "bob", 480, 160);
@@ -155,10 +156,10 @@ inline std::string Patrol(const char* note) {
     const int setPos = g.Node("SetVar", "dir", 700, 460);
     const int dir = g.Node("GetVar", "dir", 40, 680);
     const int sp = g.Node("GetVar", "speed", 40, 780);
-    const int dt = g.Node("DeltaTime", nullptr, 260, 780);
+    const int dt = g.Node("FrameTime", nullptr, 260, 780);
     const int step = g.Node("Mul", nullptr, 260, 680);
     const int signedStep = g.Node("Mul", nullptr, 480, 640);
-    const int mv = g.Node("Translate", nullptr, 720, 600);
+    const int mv = g.Node("MoveByXYZ", nullptr, 720, 600);
     g.Def(mv, 1, "0"); g.Def(mv, 2, "0");
     g.Data(hi, 0, x); g.Data(hi, 1, span); g.Data(hiBr, 0, hi);
     g.Data(setNeg, 0, neg);
@@ -193,8 +194,8 @@ inline std::string Door() {
     g.Var("lift", "2");
     g.Var("open", "0");
     g.Note("Opens once, when a collider overlaps it. A fast mover is not missed between frames.");
-    const int ev = g.Node("OnTrigger", nullptr, 40, 160, "OnTrigger");
-    const int stay = g.Node("OnTriggerStay", nullptr, 40, 280, "OnTriggerStay");
+    const int ev = g.Node("OnOverlapBegin", nullptr, 40, 160, "OnOverlapBegin");
+    const int stay = g.Node("OnOverlapContinue", nullptr, 40, 280, "OnOverlapContinue");
     const int up = g.Node("OnUpdate", nullptr, 40, 400, "OnUpdate");
     const int here = g.Node("GetPosition", nullptr, 40, 540);
     const int half = g.Node("MakeVec3", nullptr, 280, 540);
@@ -229,12 +230,12 @@ inline std::string Pickup() {
     G g;
     g.Var("points", "1");
     g.Note("Adds points to score and disappears when something enters this trigger.");
-    const int ev = g.Node("OnTrigger", nullptr, 40, 160, "OnTrigger");
+    const int ev = g.Node("OnOverlapBegin", nullptr, 40, 160, "OnOverlapBegin");
     const int pts = g.Node("GetVar", "points", 40, 300);
     const int add = g.Node("AddVar", "score", 320, 160);
     const int now = g.Node("GetVar", "score", 320, 300);
     const int pub = g.Node("SetSceneVar", "score", 560, 160);
-    const int off = g.Node("SetActive", "self", 800, 160);
+    const int off = g.Node("SetOn", "self", 800, 160);
     g.Def(off, 0, "0");
     g.Data(add, 0, pts); g.Data(pub, 0, now);
     g.Ex(ev, 0, add); g.Ex(add, 0, pub); g.Ex(pub, 0, off);
@@ -297,7 +298,7 @@ inline std::string Checkpoint() {
     G g;
     g.Var("saved", "0");
     g.Note("Entering the trigger remembers this spot. A respawn event comes back to it.");
-    const int ev = g.Node("OnTrigger", nullptr, 40, 160, "OnTrigger");
+    const int ev = g.Node("OnOverlapBegin", nullptr, 40, 160, "OnOverlapBegin");
     const int x = g.Node("GetX", nullptr, 40, 300);
     const int y = g.Node("GetY", nullptr, 40, 400);
     const int z = g.Node("GetZ", nullptr, 40, 500);
@@ -451,7 +452,7 @@ inline std::string CooldownAbility() {
     const int gap = g.Node("GetVar", "gap", 260, 460);
     const int ready = g.Node("Compare", ">=", 480, 360);
     const int br = g.Node("Branch", nullptr, 700, 160);
-    const int dt = g.Node("DeltaTime", nullptr, 40, 560);
+    const int dt = g.Node("FrameTime", nullptr, 40, 560);
     const int addClock = g.Node("AddVar", "clock", 260, 160);
     const int now = g.Node("GetVar", "clock", 920, 80);
     const int stamp = g.Node("SetVar", "last", 920, 180);
@@ -515,7 +516,7 @@ inline std::string Shooter() {
     g.Var("last", "-100");
     g.Note("Press Space. A shot cube flies to the right. It cannot fire again until gap seconds pass.");
     const int up = g.Node("OnUpdate", nullptr, 40, 40, "OnUpdate");
-    const int dt = g.Node("DeltaTime", nullptr, 40, 180);
+    const int dt = g.Node("FrameTime", nullptr, 40, 180);
     const int clock = g.Node("AddVar", "clock", 280, 40);
     g.Data(clock, 0, dt);
     g.Ex(up, 0, clock);
@@ -616,7 +617,7 @@ inline std::string ClickMove() {
     const int cz = g.Node("GetZ", nullptr, 740, 780);
     const int tz = g.Node("GetVar", "tz", 740, 880);
     const int sp = g.Node("GetVar", "speed", 980, 700);
-    const int dt = g.Node("DeltaTime", nullptr, 980, 800);
+    const int dt = g.Node("FrameTime", nullptr, 980, 800);
     const int step = g.Node("Mul", nullptr, 1200, 740);
     const int nx = g.Node("MoveTowardsValue", nullptr, 1440, 560);
     const int nz = g.Node("MoveTowardsValue", nullptr, 1440, 760);
@@ -645,12 +646,12 @@ inline std::string CameraSwitch() {
     const int br = g.Node("Branch", nullptr, 480, 160);
     const int one = g.Node("Const", "1", 700, 40);
     const int setClose = g.Node("SetVar", "close", 700, 140);
-    const int closeOn = g.Node("SetActive", "Close", 940, 40);
-    const int wideOff = g.Node("SetActive", "Wide", 1180, 40);
+    const int closeOn = g.Node("SetOn", "Close", 940, 40);
+    const int wideOff = g.Node("SetOn", "Wide", 1180, 40);
     g.Def(closeOn, 0, "1"); g.Def(wideOff, 0, "0");
     const int setWide = g.Node("SetVar", "close", 700, 320);
-    const int wideOnN = g.Node("SetActive", "Wide", 940, 280);
-    const int closeOff = g.Node("SetActive", "Close", 1180, 280);
+    const int wideOnN = g.Node("SetOn", "Wide", 940, 280);
+    const int closeOff = g.Node("SetOn", "Close", 1180, 280);
     g.Def(setWide, 0, "0"); g.Def(wideOnN, 0, "1"); g.Def(closeOff, 0, "0");
     g.Data(wideOn, 0, cur); g.Data(wideOn, 1, zero); g.Data(br, 0, wideOn);
     g.Data(setClose, 0, one);
@@ -778,37 +779,11 @@ inline const VsTemplate* VsTemplateNamed(const char* name) {
     return nullptr;
 }
 
-// Adds the components a template names. A trigger is a box collider that does not block.
+// Adds the components a template names ("Trigger,Audio", "Rigidbody"): OkayBuilder's one typed part table
+// (okay/VisualScript/Builder/OkayBuilder.hpp, docs/design/okaybuilder.md 7.4) says what each word is and how it is added.
 inline void VsAddTemplateComponents(GameObject* go, const char* add) {
     if (!go || !add || !add[0]) return;
-    const std::string s = add;
-    auto has = [&](const char* w) { return s.find(w) != std::string::npos; };
-    if (has("Rigidbody") && !go->GetComponent<Rigidbody3D>()) go->AddComponent<Rigidbody3D>();
-    if (has("Trigger") && !go->GetComponent<BoxCollider3D>()) {
-        auto* box = go->AddComponent<BoxCollider3D>();
-        box->isTrigger = true;
-    }
-    if (has("Text") && !go->GetComponent<TextRenderer>()) go->AddComponent<TextRenderer>();
-    if (has("Solid") && !go->GetComponent<BoxCollider3D>()) go->AddComponent<BoxCollider3D>();
-    if (has("Bar")) {
-        if (!go->GetComponent<UIProgressBar>()) go->AddComponent<UIProgressBar>();
-        if (!go->GetComponent<UIBarBind>()) {
-            auto* bar = go->AddComponent<UIBarBind>();
-            bar->var = "health";
-            bar->min = 0.0f;
-            bar->max = 100.0f;
-        }
-    }
-    if (has("Health") && !go->GetComponent<HealthStat>()) {
-        auto* hp = go->AddComponent<HealthStat>();
-        hp->playDeathAnim = false;
-        hp->keepBodyOnDeath = true;   // stays in the scene when it dies, so the game-over graph can run
-    }
-    if (has("Audio") && !go->GetComponent<AudioSource>()) {
-        auto* au = go->AddComponent<AudioSource>();
-        au->clip = AudioClip::Sine(523.0f, 0.18f);
-    }
-    if (has("Particles") && !go->GetComponent<ParticleSystem>()) go->AddComponent<ParticleSystem>();
+    for (const std::string& part : okay::vs::builder::PartsInText(add)) okay::vs::builder::AddPart(*go, part);
 }
 
 } // namespace okay::editor::vsed

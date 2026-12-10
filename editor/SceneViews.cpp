@@ -3062,8 +3062,9 @@ void DrawScene3D(EditorState& ed, ImDrawList* dl, ImVec2 canvasPos, ImVec2 canva
                     if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
                         okay::modeling::EdgeList made;
                         const int cuts = g_loopCuts;
+                        std::string why;                 // the engine's reason when no cut was made
                         const bool ok = ApplyPoly(ed, emr, [&](okay::modeling::PolyMesh& p) {
-                            made = okay::modeling::LoopCut(p, pe.first, pe.second, cuts, 0.5f);
+                            made = okay::modeling::LoopCut(p, pe.first, pe.second, cuts, 0.5f, &why);
                             if (made.empty()) return false;
                             g_meshSelEdges = made; g_meshSelVerts.clear(); g_meshSelMode = 2;
                             return true;
@@ -3072,7 +3073,7 @@ void DrawScene3D(EditorState& ed, ImDrawList* dl, ImVec2 canvasPos, ImVec2 canva
                         if (ok) {
                             ConsoleLog("Loop cut: " + std::to_string(cuts) + " new loop(s) of " + std::to_string(made.size() / cuts) + " edges");
                             if (cuts == 1) startSlide(g_meshSelEdges, true);   // then slide it into place
-                        } else ConsoleLog("Loop cut: no ring of quads through that edge", 1);
+                        } else ConsoleLog("Loop cut: " + (why.empty() ? std::string("no ring of quads through that edge") : why), 1);
                     }
                 }
                 char buf[160];

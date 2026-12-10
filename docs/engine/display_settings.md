@@ -167,6 +167,9 @@ otherwise, with the reason).
 **No level chosen** (a new install, the editor until a level is picked): the renderer as it ships, every feature on (rule
 17), ray tracing included, with High's shadows and texture memory, each camera effect as the scene sets it, the full
 render scale (100 %, sharpening as shipped) and no dynamic resolution; the editor says "(not chosen: every feature on)".
+Since 2026-12-09 the editor does not start there: with no level chosen it applies this PC's automatic level for the run
+(`SetQualityForThisRun`, nothing saved; "(automatic for this PC)" beside the level), because every feature at once held
+the Scene view of a 450-object map under 30 frames a second (docs/rendering/okay_renderer.md, "Frame cost of a built map").
 Ray tracing is on only at **Ultra** among the levels: measured with `okay-render-bench` on llvmpipe (a CPU rasteriser,
 where compute work is far slower than on a graphics card; 320 x 180, 4 samples, two paired rounds, 2026-12-08) it about
 halves the frame rate: simple 20-21 fps against 29-31 without, shadows 12 against 22-23, many_objects 3.1 against 6.1. That

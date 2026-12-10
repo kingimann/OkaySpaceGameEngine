@@ -88,7 +88,7 @@ inline bool ShadowSceneBounds(const Scene& scene, Vec3& lo, Vec3& hi) {
         auto* mr = go->template GetComponent<MeshRenderer>();
         if (!mr || !mr->enabled || mr->wireframe || mr->DisplayMesh().vertices.empty()) continue;
         Mat4 model = go->transform->LocalToWorldMatrix();
-        Vec3 blo, bhi; mr->DisplayMesh().Bounds(blo, bhi);
+        Vec3 blo, bhi; MeshLocalBox(mr->DisplayMesh(), blo, bhi);   // cached (Culling.hpp)
         GrowByMovedBox(model, blo, bhi, lo, hi);
         any = true;
     }

@@ -195,7 +195,7 @@ std::string FlowDemoGraph() {
     const int upd = b.N("OnUpdate");
     const int timer = b.N("Timer", "0.5");
     const int ticks = b.N("AddVar", "ticks");
-    const int move = b.N("Translate");
+    const int move = b.N("MoveByXYZ");
     const int set = b.N("SetText", "Readout");
     const int fmt = b.N("Format", "\"Ticks {0}   X {1}   Loop {2}\"");
     b.D(ticks, 0, b.Num(1));

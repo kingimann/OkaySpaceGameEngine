@@ -58,12 +58,27 @@ bool LoadMeshAsset(const std::string& path, Mesh& out, std::string* texture, std
     return LoadOne(file, out, texture, error);
 }
 
-bool SaveMeshAsset(const std::string& path, const Mesh& mesh, std::string* error) {
-    // Hidden faces are part of the model: the file gets them too.
+namespace {
+// What a mesh is saved as: hidden faces are part of the model, so the file gets them too. False for an empty mesh.
+bool AsSavedPolygons(const Mesh& mesh, PolyMesh& out, std::string* error) {
     Mesh whole = mesh;
     if (whole.HasHidden()) whole.RevealHidden();
     if (whole.vertices.empty() || whole.triangles.empty()) { if (error) *error = "the mesh is empty"; return false; }
-    return PolyMesh::FromMesh(whole).Save(path, error);
+    out = PolyMesh::FromMesh(whole);
+    return true;
+}
+}
+
+bool MeshAssetText(const Mesh& mesh, std::string& out, std::string* error) {
+    PolyMesh pm;
+    if (!AsSavedPolygons(mesh, pm, error)) return false;
+    out = pm.Serialize();
+    return true;
+}
+
+bool SaveMeshAsset(const std::string& path, const Mesh& mesh, std::string* error) {
+    PolyMesh pm;
+    return AsSavedPolygons(mesh, pm, error) && pm.Save(path, error);
 }
 
 std::uint64_t GeometryHash(const Mesh& mesh) {

@@ -1,0 +1,8 @@
+module deque_empty
+
+function main() {
+    Deque<int> d = Deque<int>()
+    d.PushBack(3)
+    print(d.PopFront())
+    print(d.PopBack())
+}

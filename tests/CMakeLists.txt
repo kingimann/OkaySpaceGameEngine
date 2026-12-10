@@ -1314,6 +1314,12 @@ if(NOT MSVC)
     target_compile_options(bench_frame PRIVATE -g)   # line numbers for callgrind / perf; no effect on speed
 endif()
 add_test(NAME bench_frame_smoke COMMAND bench_frame --scale 0.05 --frames 3 --warmup 1)
+# OkayRenderer's frame of the island scene (tests/island_scene.hpp): draws per frame and CPU ms, on the Noop device or
+# OpenGL (docs/engine/perf_log.md). NOT a test: run `bench_okr_frame` by hand; the smoke run only shows it still works.
+add_executable(bench_okr_frame bench_okr_frame.cpp)
+target_link_libraries(bench_okr_frame PRIVATE okay::engine)
+add_test(NAME bench_okr_frame_smoke COMMAND bench_okr_frame --trees 30 --frames 2 --warmup 2 --size 160x90)
+set_tests_properties(bench_okr_frame_smoke PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
 # okay-render-bench (tools/render_bench, docs/rendering/benchmarks.md): the same fixed scenes, frames, camera path and size on
 # any renderer (--renderer software | gl | d3d11 | d3d12, and OkayRenderer once its adapter is added); writes results.json
 # (FPS, CPU / GPU frame ms, first frame, shader builds, memory, draw calls, state changes) and a picture per scene.
@@ -3852,6 +3858,34 @@ if(WIN32)
 endif()
 add_test(NAME automation COMMAND test_automation)
 set_tests_properties(automation PROPERTIES TIMEOUT 300)
+
+# World Building (okay/Scene/WorldBuild.hpp): the engine functions scripts, the automation commands (world.*) and a rule-based map
+# generator share: kinds with measured sizes, the scene read back, the ground under a point, batch placing, the placement check and fix.
+add_executable(test_world_build test_world_build.cpp)
+target_link_libraries(test_world_build PRIVATE okay::engine)
+add_test(NAME world_build COMMAND test_world_build)
+set_tests_properties(world_build PROPERTIES TIMEOUT 120)
+# Three maps built by rules from those functions (a village, a forest valley with a lake, a road town): each must pass the placement
+# check and fill its pictures; OKAY_SHOT_DIR=<folder> writes the pictures for a person to judge (never into the repository).
+add_executable(test_world_maps test_world_maps.cpp)
+target_link_libraries(test_world_maps PRIVATE okay::engine)
+add_test(NAME world_maps COMMAND test_world_maps)
+set_tests_properties(world_maps PROPERTIES TIMEOUT 300)
+
+# The engine registry (okay/Automation/EngineRegistry.hpp) against its checked-in snapshot scripts/okay_registry.json: a command, a
+# component, a script API entry or a shape that exists in code but not in the snapshot fails (run the program with --write to refresh
+# it). Built with the same command table okay mcp serves: the engine's, the editor's and the okay command line's.
+if(TARGET okay_cli_lib)
+    add_executable(test_engine_registry test_engine_registry.cpp)
+    target_include_directories(test_engine_registry PRIVATE ${PROJECT_SOURCE_DIR}/editor ${PROJECT_SOURCE_DIR}/shared ${PROJECT_SOURCE_DIR}/tools/okay-cli)
+    target_compile_definitions(test_engine_registry PRIVATE OKAY_REGISTRY_FILE="${PROJECT_SOURCE_DIR}/scripts/okay_registry.json")
+    target_link_libraries(test_engine_registry PRIVATE okay_cli_lib okay_editor_core okay::engine)
+    if(WIN32)
+        target_link_libraries(test_engine_registry PRIVATE comdlg32 ole32 shell32 user32)
+    endif()
+    add_test(NAME engine_registry COMMAND test_engine_registry)
+    set_tests_properties(engine_registry PROPERTIES TIMEOUT 120)
+endif()
 if(TARGET okay_cli AND OKAY_PYTHON AND NOT CMAKE_CROSSCOMPILING)
     add_test(NAME automation_mcp COMMAND ${OKAY_PYTHON} -I ${PROJECT_SOURCE_DIR}/tests/scripts/test_automation_mcp.py $<TARGET_FILE:okay_cli>)
     set_tests_properties(automation_mcp PROPERTIES TIMEOUT 300)
@@ -5591,7 +5625,7 @@ add_test(NAME hierarchy_row_model COMMAND test_hierarchy_row_model)
 # The Scene view's right-click "add here" menu as data (editor/SceneAddMenu.hpp): click versus drag, where the new object goes
 # (surface, ground, in front of the camera, 2D, snapping), the menu groups and the search box.
 add_executable(test_scene_add_menu test_scene_add_menu.cpp)
-target_include_directories(test_scene_add_menu PRIVATE ${CMAKE_SOURCE_DIR}/editor)
+target_include_directories(test_scene_add_menu PRIVATE ${CMAKE_SOURCE_DIR}/editor ${CMAKE_SOURCE_DIR}/engine/include)   # the shape tables (okay/Scene/WorldKinds.hpp)
 add_test(NAME scene_add_menu COMMAND test_scene_add_menu)
 
 # Walking must look like walking and running like running (docs/gameplay/walk_vs_run.md). The second entry runs the same program with
@@ -5717,11 +5751,13 @@ target_link_libraries(test_vs_saved_graphs PRIVATE okay::engine)
 target_compile_definitions(test_vs_saved_graphs PRIVATE OKAY_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 add_test(NAME vs_saved_graphs COMMAND test_vs_saved_graphs)
 
-# OkayBuilder (docs/design/okaybuilder.md), Stage 0: what one "build the text, check, attach, run 60 frames, fingerprint" case costs,
-# and that the same case twice gives the same fingerprint. Nothing is generated yet.
+# OkayBuilder (docs/design/okaybuilder.md): Stage 0's cost of one case and same-case-twice; Stage 1's names and records; Stage 3's
+# rules, body language, setups, resolver, writer, gate and the generated graphs (goldens in tests/golden/okaybuilder/, test rules in
+# tests/builder/).
 add_executable(test_vs_builder test_vs_builder.cpp)
-target_include_directories(test_vs_builder PRIVATE ${CMAKE_SOURCE_DIR}/editor ${OKAY_UI_COMPAT_INCLUDE})
+target_include_directories(test_vs_builder PRIVATE ${CMAKE_SOURCE_DIR}/editor ${PROJECT_SOURCE_DIR}/shared ${OKAY_UI_COMPAT_INCLUDE})
 target_link_libraries(test_vs_builder PRIVATE okay::engine)
+target_compile_definitions(test_vs_builder PRIVATE OKAY_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 add_test(NAME vs_builder COMMAND test_vs_builder)
 
 add_executable(test_vs_search_connect test_vs_search_connect.cpp)
@@ -6319,3 +6355,32 @@ if(TARGET okay_player_run)
     add_test(NAME player_run COMMAND test_player_run)
     set_tests_properties(player_run PROPERTIES TIMEOUT 120)
 endif()
+
+# Mesh safety (engine/include/okay/Render/Mesh.hpp, engine/src/Render/MeshShapes.cpp, engine/src/Modeling/PolyOps.cpp): a repeated
+# face number and a bad vertex number in the face tools, the shared triangle budget (Mesh::kMaxTriangles) in Subdivide, Array,
+# Icosphere, Catmull-Clark and loop cut, segment counts of 0 or huge, Box with three sizes, every closed shape facing outward.
+add_executable(test_mesh_safety test_mesh_safety.cpp)
+target_link_libraries(test_mesh_safety PRIVATE okay::engine)
+add_test(NAME mesh_safety COMMAND test_mesh_safety)
+
+# The one table of modeling operations (okay/Modeling/ModelOps.hpp): every row well formed and run on a cube, exact
+# sizes for push out along a direction, the even-width inset, the circle and grid of copies, hostile input refused
+# with the setting named and the mesh untouched, step lists all or nothing.
+add_executable(test_model_ops test_model_ops.cpp)
+target_link_libraries(test_model_ops PRIVATE okay::engine)
+add_test(NAME model_ops COMMAND test_model_ops)
+
+# Reading a model back and checking it (okay/Modeling/MeshDescribe.hpp): faces as polygons a page at a time, faces
+# picked by rule, the summary, the health report (holes, shared edges, no-area faces, inside-out parts, loose parts,
+# budget, damaged vertex numbers) and the angle between two faces or edges.
+add_executable(test_mesh_describe test_mesh_describe.cpp)
+target_link_libraries(test_mesh_describe PRIVATE okay::engine)
+add_test(NAME mesh_describe COMMAND test_mesh_describe)
+
+# The mesh-only half of the model.* automation commands (editor/AutomationModeling.cpp, oked::automation::modelcmd):
+# real sizes, faces read back and picked by rule, steps all or nothing, hostile input, the older ids, answers under
+# the AI agent's cut-off, guided templates by seed. The commands on the editor's state are in test_automation.
+add_executable(test_model_commands test_model_commands.cpp)
+target_include_directories(test_model_commands PRIVATE ${PROJECT_SOURCE_DIR}/editor ${PROJECT_SOURCE_DIR}/shared)
+target_link_libraries(test_model_commands PRIVATE okay_editor_core okay::engine)
+add_test(NAME model_commands COMMAND test_model_commands)

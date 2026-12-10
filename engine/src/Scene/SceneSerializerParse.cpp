@@ -5475,6 +5475,10 @@ bool ParseStep(Scene& scene, ParseSession& S, bool clear,
                     k.f("spacing", sm->spacing);
                     k.f("msx", sm->meshScale.x); k.f("msy", sm->meshScale.y); k.f("msz", sm->meshScale.z);
                     k.b("fit", sm->stretchToFit); k.b("collider", sm->generateCollider);
+                    // Only its settings are saved, so the mesh line before it made a placeholder: build the real
+                    // geometry now when the curve is on this object and already read (a road from world.road), so
+                    // the scene reads back to the same text and draws the road at once, not a cube.
+                    if (sm->spline.empty() && go->GetComponent<Spline>() && go->GetComponent<MeshRenderer>()) sm->Rebuild();
                 } else if (field == "splineinstancer") {
                     auto* si = go->AddComponent<SplineInstancer>();
                     KvIn k(in);

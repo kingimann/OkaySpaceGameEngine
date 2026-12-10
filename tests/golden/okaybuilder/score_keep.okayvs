@@ -1,0 +1,5 @@
+# OkayVS graph (edited in the Visual Script editor)
+#ob 1 ids 1 s 2
+decl score Number scene "5"
+#ob section s1 okay.core/score.keep 1 "start=5" parts -
+#ob var score.total scene score s1 "5"

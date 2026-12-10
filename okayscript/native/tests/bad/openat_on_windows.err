@@ -1,1 +1,1 @@
-bad/openat_on_windows.okay:8:28: error OS2031: system call OPENAT is not done yet on target windows-x64 (Windows has no system calls; the compiler does READ, WRITE, WRITEV, GETPID, EXIT, EXIT_GROUP, MMAP, MUNMAP, FUTEX, SCHED_YIELD, MPROTECT through kernel32)
+bad/openat_on_windows.okay:8:28: error OS2031: system call OPENAT is not done yet on target windows-x64 (Windows has no system calls; the compiler does READ, WRITE, WRITEV, GETPID, EXIT, EXIT_GROUP, MMAP, MUNMAP, FUTEX, SCHED_YIELD, MPROTECT, CLOCK_GETTIME through kernel32)

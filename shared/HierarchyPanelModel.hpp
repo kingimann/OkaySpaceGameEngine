@@ -248,18 +248,23 @@ inline std::string HierDragLabel(const std::string& name, bool partOfSelection, 
     return name;
 }
 
-/// `text` cut to fit in `maxW` pixels with an ellipsis (UTF-8 safe), measured by `width(const std::string&)`. Nothing is cut when
-/// `maxW` is under 12 pixels (too narrow to read anyway).
+/// `text` cut to fit in `maxW` pixels with an ellipsis (UTF-8 safe: never cut inside a character), measured by
+/// `width(const std::string&)`. Nothing is cut when `maxW` is under `minW` pixels (12: too narrow to read anyway). `ell` is the
+/// ellipsis added: the one-character "…", or "..." for an app that has always drawn three dots (the Script Editor). The cut is
+/// found with a binary search over the characters (the width grows with the text), so a long name costs about 10 measurements
+/// rather than one per character dropped.
 template <class Measure>
-std::string HierEllipsize(const std::string& text, float maxW, Measure width) {
-    if (maxW < 12.0f || width(text) <= maxW) return text;
-    const char* ell = "\xE2\x80\xA6";
-    std::string s = text;
-    while (!s.empty() && width(s + ell) > maxW) {   // drop the last character: its continuation bytes, then its first byte
-        while (!s.empty() && (static_cast<unsigned char>(s.back()) & 0xC0) == 0x80) s.pop_back();
-        if (!s.empty()) s.pop_back();
+std::string HierEllipsize(const std::string& text, float maxW, Measure width, const char* ell = "\xE2\x80\xA6", float minW = 12.0f) {
+    if (maxW < minW || width(text) <= maxW) return text;
+    std::vector<std::size_t> starts;   // where each character starts (a byte that is not 10xxxxxx)
+    for (std::size_t i = 0; i < text.size(); ++i)
+        if (i == 0 || (static_cast<unsigned char>(text[i]) & 0xC0) != 0x80) starts.push_back(i);
+    std::size_t lo = 0, hi = starts.size();   // lo characters kept fit (none always "fits"); hi characters (all of them) do not
+    while (hi - lo > 1) {
+        const std::size_t mid = lo + (hi - lo) / 2;
+        if (width(text.substr(0, starts[mid]) + ell) <= maxW) lo = mid; else hi = mid;
     }
-    return s.empty() ? std::string(ell) : s + ell;
+    return (lo == 0 ? std::string() : text.substr(0, starts[lo])) + ell;
 }
 
 /// Shift+click: the objects listed from `anchor` to `clicked`, both included, top to bottom. Empty when either is not listed

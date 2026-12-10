@@ -109,6 +109,22 @@ inline float RevealScroll(float scroll, float viewH, float rowTop, float rowH, f
 }
 inline float MaxScroll(float contentH, float viewH) { return std::max(0.0f, contentH - viewH); }
 
+/// UI round 22 (audit item VS-01): a list scrolled by whole rows. `first` is the first row shown, `fitRows` how many show at once.
+/// FirstRowClamp keeps it in [0, count - fitRows]; WheelFirstRow moves it three rows a wheel notch (a positive `notches`, the wheel
+/// turned away from the person, goes up the list); RevealRow moves it the least that shows row `sel` (unchanged while it shows).
+inline int FirstRowClamp(int first, int count, int fitRows) { return std::min(std::max(first, 0), std::max(0, count - std::max(1, fitRows))); }
+inline int WheelFirstRow(int first, float notches, int count, int fitRows) {
+    if (!(notches == notches)) notches = 0.0f;   // NaN: no move
+    const int rows = (int)std::lround(notches * 3.0f);
+    return FirstRowClamp(first - rows, count, fitRows);
+}
+inline int RevealRow(int first, int sel, int count, int fitRows) {
+    const int fit = std::max(1, fitRows);
+    if (sel < first) first = sel;
+    else if (sel >= first + fit) first = sel - fit + 1;
+    return FirstRowClamp(first, count, fit);
+}
+
 // ---- Categories ------------------------------------------------------------------------------------------------------
 
 /// Left / Right: the id one step along `ids` (the visible categories, top to bottom). Stops at the ends. When `cur` is not

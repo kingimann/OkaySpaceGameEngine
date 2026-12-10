@@ -25,7 +25,49 @@ inline bool IsGraphLineKind(std::string_view kind) {
     for (const char* k : {"node", "exec", "data", "entry", "default", "var", "decl", "struct", "nodelib"}) if (kind == k) return true;
     return IsLayoutLineKind(kind);
 }
+/// OkayBuilder's records are comment lines that start `#ob` (docs/design/okaybuilder.md 6.1): every reader skips them, and
+/// they are editor records only. True for such a line (leading spaces allowed).
+inline bool IsEditorRecordLine(std::string_view line) {
+    std::size_t i = 0;
+    while (i < line.size() && (line[i] == ' ' || line[i] == '\t')) ++i;
+    if (line.compare(i, 3, "#ob") != 0) return false;
+    return i + 3 == line.size() || line[i + 3] == ' ' || line[i + 3] == '\t' || line[i + 3] == '\r';
+}
+/// The text a game ships: every `#ob` record line removed, every other byte kept (line ends included). Export uses it.
+std::string StripEditorRecords(const std::string& text);
 
+
+// ---- The block table: one description per block type (OkayBuilder Stage 2) ----
+/// A block's topic: its colour and its place in the editor's lists.
+enum VsCat { CAT_EVENT, CAT_FLOW, CAT_VAR, CAT_MATH, CAT_LOGIC, CAT_INPUT, CAT_XFORM, CAT_ACTION, CAT_DATA, CAT_NET, CAT_API, CAT_SCRIPT, CAT_COUNT };
+/// One value pin of a block: the label shown on it, what it carries, and whether the block does not work without a value there.
+struct BlockPin {
+    std::string label;
+    PinType type = PinType::Any;
+    bool required = false;
+};
+/// One block type, as the table describes it: the editor's node list, the checker and OkayBuilder read the same row.
+struct BlockInfo {
+    std::string type;
+    std::string title;                 ///< the table's title (the editor shows its plain-word title instead where it has one)
+    int cat = CAT_ACTION;
+    bool execIn = false;               ///< flow comes in
+    std::vector<std::string> exits;    ///< flow exits, by label ("" = the one exit with no label)
+    std::vector<BlockPin> ins, outs;   ///< value inputs (a "Target" input included where the block has one) and outputs
+    int param = 0;                     ///< the text field: 0 none, 1 text, 2 a compare choice
+    std::string paramHint;
+    bool argRequired = false;          ///< the text field must not be empty
+    bool quick = false;                ///< a Quick block (its inputs are its fields)
+};
+/// Every hand-described block and every Quick block, in the table's order. Engine-API blocks (`Transform.Translate/3`), the
+/// text-script builtins (`Fn.print`), the nine escape-hatch blocks (Get Property ...) and custom blocks are described by their own
+/// sources (VsApi.hpp, VsBuiltins.hpp, SignatureFor, VsCustomNodes.hpp) and are not in it.
+const std::vector<BlockInfo>& BlockTable();
+/// The table's row for `type` (an old name finds its new one); nullptr when it has none.
+const BlockInfo* FindBlock(const std::string& type);
+enum class PinSide { Input, Output, Exit };
+/// The number of the pin or flow exit labelled `label` on `type` (labels as the table has them); -1 when there is none.
+int PinIndex(const std::string& type, PinSide side, std::string_view label);
 
 /// A node type's pins: whether it has an exec input, then one PinType letter per
 /// data input / output (a "Target" input is already appended where the node has one).

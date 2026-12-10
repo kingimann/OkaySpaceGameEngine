@@ -15,8 +15,8 @@ import okay.net.layer as net
 // its thread get handles above 2^40 that hold the process id. What is not modelled: handle inheritance flags
 // (SetHandleInformation; every pipe end is closed in a started program except those put on its descriptors 0 to 2),
 // FILE_SHARE flags, file times other than the last write (all three FILETIMEs are the modification time), sizes and
-// times in WIN32_FIND_DATAW (only the attributes and the name are filled: what the layer reads), wait times other
-// than INFINITE, and Windows' search for a program (only a path, or PATH with the name as given).
+// times in WIN32_FIND_DATAW (only the attributes and the name are filled: what the layer reads), WaitForSingleObject
+// times other than INFINITE, and Windows' search for a program (only a path, or PATH with the name as given).
 // Started programs get their exact command line through the environment variable OKAY_STANDIN_COMMAND_LINE (a Linux
 // program gets argv, not one line); GetCommandLineW gives it back, and GetEnvironmentStringsW leaves it out.
 // Our own code, written from Microsoft's Win32 API reference pages of these functions and "System Error Codes", and
@@ -34,6 +34,7 @@ unsigned long commandLine = 0     // GetCommandLineW's UTF-16 text, made once
 long[64] waitedPid       // processes waited for, and their exit codes
 long[64] waitedCode
 unsigned long waited = 0
+unsigned long envSet = 0          // the address of the environment SetEnvironmentVariableW keeps (a List<string>), or 0
 
 export "C" function __okay_standin_start(ptr<unsigned long> sp) {
     unsafe {
@@ -145,8 +146,23 @@ unsafe function AppendCString(ref string out, ptr<unsigned char> p) {
     out.AppendBytes(p, n)
 }
 
-// The environment Linux started the program with ("NAME=value" texts).
+// The environment: the one Linux started the program with ("NAME=value" texts), or the copy SetEnvironmentVariableW
+// keeps once it changed something.
 function Environment() -> List<string> {
+    if (envSet != 0) {
+        List<string> out = List<string>()
+        unsafe {
+            ptr<List<string>> t = envSet as ptr<List<string>>
+            for (unsigned long i = 0; i < t[0].Length(); i++) {
+                out.Push(string(t[0].Get(i).AsStr()))
+            }
+        }
+        return out
+    }
+    return StartEnvironment()
+}
+
+function StartEnvironment() -> List<string> {
     List<string> out = List<string>()
     if (startStack == 0) {
         return out
@@ -281,6 +297,61 @@ export "C" function __okay_standin_GetEnvironmentVariableW(ptr<unsigned long> a)
     return Fail(203)  // ERROR_ENVVAR_NOT_FOUND
 }
 
+// SetEnvironmentVariableW(name, value): the variable set in the stand-ins' own copy of the environment (made from the
+// start environment the first time), or removed when value is NULL (ERROR_ENVVAR_NOT_FOUND when it was not set).
+// Names are compared without regard to case, as Windows does. Not kept apart between threads (the tests change it from
+// one thread).
+export "C" function __okay_standin_SetEnvironmentVariableW(ptr<unsigned long> a) -> long {
+    string name = string("")
+    unsafe {
+        ptr<unsigned short> p = a[0] as ptr<unsigned short>
+        name.AppendUtf16(p, WideLength(p))
+        if (name.Length() == 0) {
+            return Fail(87)
+        }
+        for (unsigned long i = 0; i < name.Length(); i++) {
+            if (name.AsStr()[i] == 61) {
+                return Fail(87)
+            }
+        }
+        if (envSet == 0) {
+            unsigned long size = SizeOf<List<string>>()
+            ptr<unsigned char> b = Alloc(size)
+            Zero(b as unsigned long, size)
+            ptr<List<string>> fresh = b as ptr<List<string>>
+            fresh[0] = StartEnvironment()
+            envSet = b as unsigned long
+        }
+        ptr<List<string>> t = envSet as ptr<List<string>>
+        long at = -1
+        for (unsigned long i = 0; i < t[0].Length(); i++) {
+            if (IsVar(t[0].Get(i).AsStr(), name.AsStr())) {
+                at = i as long
+            }
+        }
+        if (a[1] == 0) {
+            if (at < 0) {
+                return Fail(203)  // ERROR_ENVVAR_NOT_FOUND
+            }
+            for (unsigned long i = at as unsigned long; i + 1 < t[0].Length(); i++) {
+                t[0].Swap(i, i + 1)
+            }
+            t[0].Pop()
+            return 1
+        }
+        string one = string(name.AsStr())
+        one.PushByte(61)
+        ptr<unsigned short> v = a[1] as ptr<unsigned short>
+        one.AppendUtf16(v, WideLength(v))
+        if (at >= 0) {
+            t[0][at as unsigned long] = one
+        } else {
+            t[0].Push(one)
+        }
+    }
+    return 1
+}
+
 export "C" function __okay_standin_QueryPerformanceCounter(ptr<unsigned long> a) -> long {
     unsafe {
         (a[0] as ptr<long>)[0] = linux.MonotonicNs()
@@ -330,7 +401,58 @@ export "C" function __okay_standin_GetSystemInfo(ptr<unsigned long> a) -> long {
     return 0
 }
 
+// ---- threads (design note 30; 2026-12-05)
+
+// SleepConditionVariableSRW(cv, lock, ms, flags) with a timeout: the machine-code stand-in of windows_pe.cpp waits
+// without one (INFINITE), so this one replaces it in every stand-in program with threads. The same steps: the cv's
+// 32-bit sequence read while the lock is held, the lock (the SRWLOCK's low 32 bits, a three-state futex lock: 0 free,
+// 1 held, 2 held with waiters, as the machine-code AcquireSRWLockExclusive and ReleaseSRWLockExclusive keep it) let go,
+// futex(cv, FUTEX_WAIT_PRIVATE, sequence, timeout), the lock taken again. FALSE with ERROR_TIMEOUT (1460) when the
+// time ran out, as Windows says; TRUE otherwise (a wake, or a wake that came before the wait).
+export "C" function __okay_standin_SleepConditionVariableSRW(ptr<unsigned long> a) -> long {
+    long r = 0
+    unsafe {
+        ptr<unsigned int> cv = a[0] as ptr<unsigned int>
+        ptr<unsigned int> lock = a[1] as ptr<unsigned int>
+        unsigned long ms = a[2] & 4294967295
+        unsigned int seq = sys.AtomicLoad(cv)
+        if (sys.AtomicExchange(lock, 0) == 2) {
+            sys.Syscall6(sys.FUTEX, lock as long, 129, 1, 0, 0, 0)  // FUTEX_WAKE_PRIVATE one
+        }
+        long[2] ts
+        ts[0] = (ms / 1000) as long
+        ts[1] = ((ms % 1000) * 1000000) as long
+        long timeout = &ts[0] as long
+        if (ms == 4294967295) {
+            timeout = 0  // INFINITE
+        }
+        r = sys.Syscall6(sys.FUTEX, cv as long, 128, seq as long, timeout, 0, 0)  // FUTEX_WAIT_PRIVATE
+        if (sys.AtomicCompareExchange(lock, 0, 1) != 0) {
+            while (sys.AtomicExchange(lock, 2) != 0) {
+                sys.Syscall6(sys.FUTEX, lock as long, 128, 2, 0, 0, 0)
+            }
+        }
+    }
+    if (r == -110) {  // ETIMEDOUT
+        return Fail(1460)
+    }
+    return 1
+}
+
 // ---- files
+
+// GetStdHandle(nStdHandle): STD_INPUT_HANDLE (-10), STD_OUTPUT_HANDLE (-11) and STD_ERROR_HANDLE (-12) are descriptors
+// 0, 1 and 2 here; anything else INVALID_HANDLE_VALUE. The argument is a DWORD: only its low 32 bits count (the caller
+// may leave the upper half of the register as zeros, as the System V adapter of an `unsigned int` argument does).
+export "C" function __okay_standin_GetStdHandle(ptr<unsigned long> a) -> long {
+    unsafe {
+        long which = ((a[0] & 4294967295) as int) as long
+        if (which <= -10 && which >= -12) {
+            return -10 - which
+        }
+    }
+    return Fail(6) - 1  // ERROR_INVALID_HANDLE, and INVALID_HANDLE_VALUE
+}
 
 export "C" function __okay_standin_ReadFile(ptr<unsigned long> a) -> long {
     unsafe {
@@ -368,6 +490,61 @@ export "C" function __okay_standin_WriteFile(ptr<unsigned long> a) -> long {
             return FailErrno(n)
         }
         done[0] = n as unsigned int
+    }
+    return 1
+}
+
+// SetFilePointerEx(file, distance, &position, method) as lseek(2): FILE_BEGIN, FILE_CURRENT and FILE_END are lseek's
+// whence numbers 0, 1 and 2. A position before the start is ERROR_NEGATIVE_SEEK (131), as Windows says.
+export "C" function __okay_standin_SetFilePointerEx(ptr<unsigned long> a) -> long {
+    unsafe {
+        long r = sys.Syscall3(sys.LSEEK, a[0] as long, a[1] as long, (a[3] & 4294967295) as long)
+        if (r == -22) {
+            return Fail(131)
+        }
+        if (r < 0) {
+            return FailErrno(r)
+        }
+        if (a[2] != 0) {
+            (a[2] as ptr<long>)[0] = r
+        }
+    }
+    return 1
+}
+
+// SetFileInformationByHandle(file, class, info, size): only FileEndOfFileInfo (6), the class okay.os.layer uses, as
+// ftruncate(2) to the LARGE_INTEGER at info. Linux refuses a descriptor not open to write with EINVAL where Windows
+// says ERROR_ACCESS_DENIED, so EINVAL is that here (a negative size is refused before the call).
+export "C" function __okay_standin_SetFileInformationByHandle(ptr<unsigned long> a) -> long {
+    unsafe {
+        if ((a[1] & 4294967295) != 6) {
+            panic("SetFileInformationByHandle stand-in: only FileEndOfFileInfo is modelled")
+        }
+        if ((a[3] & 4294967295) < 8) {
+            return Fail(24)  // ERROR_BAD_LENGTH
+        }
+        long size = (a[2] as ptr<long>)[0]
+        if (size < 0) {
+            return Fail(87)  // ERROR_INVALID_PARAMETER
+        }
+        long r = linux.Truncate(a[0] as long, size)
+        if (r == -22) {
+            return Fail(5)
+        }
+        if (r < 0) {
+            return FailErrno(r)
+        }
+    }
+    return 1
+}
+
+// FlushFileBuffers(file) as fsync(2).
+export "C" function __okay_standin_FlushFileBuffers(ptr<unsigned long> a) -> long {
+    unsafe {
+        long r = linux.Sync(a[0] as long)
+        if (r < 0) {
+            return FailErrno(r)
+        }
     }
     return 1
 }
@@ -667,13 +844,19 @@ function FindProgram(string_view name) -> string {
 }
 
 // CreateProcessW(application, commandLine, ..., inherit, flags, environment, folder, startup, info): only a NULL
-// application, the caller's environment and folder. The command line is split by okay.os.cmdline's rules into argv,
+// application and the caller's environment; a folder (lpCurrentDirectory) is gone to with chdir(2) in the copy before
+// execve, and its error comes back as execve's does (a missing folder ERROR_DIRECTORY, 267, as Windows gives). The command line is split by okay.os.cmdline's rules into argv,
 // and handed to the program whole in OKAY_STANDIN_COMMAND_LINE; with STARTF_USESTDHANDLES the three handles become its
 // descriptors 0, 1 and 2. clone(2) with SIGCHLD and execve(2); an execve failure comes back through a pipe.
 export "C" function __okay_standin_CreateProcessW(ptr<unsigned long> a) -> long {
     unsafe {
-        if (a[0] != 0 || a[6] != 0 || a[7] != 0) {
+        if (a[0] != 0 || a[6] != 0) {
             return Fail(87)
+        }
+        string dir = string("")
+        if (a[7] != 0) {
+            dir = Path(a[7])
+            dir.PushByte(0)
         }
         string line = string("")
         ptr<unsigned short> w = a[1] as ptr<unsigned short>
@@ -738,7 +921,16 @@ export "C" function __okay_standin_CreateProcessW(ptr<unsigned long> a) -> long 
                     }
                 }
             }
-            long e = sys.Syscall3(sys.EXECVE, path.AsStr().Data() as long, block as long, (block as unsigned long + (argc + 1) * 8) as long)
+            long e = 0
+            if (a[7] != 0) {
+                e = sys.Syscall1(sys.CHDIR, dir.AsStr().Data() as long)
+                if (e == -2 || e == -20) {
+                    e = -20  // Windows: ERROR_DIRECTORY for a current folder that is not one
+                }
+            }
+            if (e == 0) {
+                e = sys.Syscall3(sys.EXECVE, path.AsStr().Data() as long, block as long, (block as unsigned long + (argc + 1) * 8) as long)
+            }
             long why = -e
             sys.Syscall3(sys.WRITE, fail[1] as long, &why as long, 8)
             sys.Syscall1(sys.EXIT_GROUP, 127)

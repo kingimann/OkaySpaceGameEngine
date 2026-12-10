@@ -85,6 +85,41 @@ Measurement MeasureSelection(const Mesh& m, const std::vector<int>& verts, const
     return r;
 }
 
+namespace {
+// The angle between two directions, 0..180 degrees (atan2 of the cross and dot products: exact near 0 and 180,
+// where acos of a dot product loses its digits).
+float DegreesBetween(const Vec3& a, const Vec3& b) {
+    return std::atan2(Vec3::Cross(a, b).Magnitude(), Vec3::Dot(a, b)) * 57.29577951308232f;
+}
+bool HasLength(const Vec3& v) { const float s = v.SqrMagnitude(); return std::isfinite(s) && s > 1e-24f; }
+}
+
+bool AngleBetweenFaces(const Mesh& m, int triA, int triB, float& degrees) {
+    if (!m.TriangleUsable(triA) || !m.TriangleUsable(triB)) return false;
+    Vec3 n[2];
+    const int tri[2] = {triA, triB};
+    for (int i = 0; i < 2; ++i) {
+        const Vec3& a = m.vertices[(std::size_t)m.triangles[(std::size_t)tri[i] * 3]];
+        n[i] = Vec3::Cross(m.vertices[(std::size_t)m.triangles[(std::size_t)tri[i] * 3 + 1]] - a, m.vertices[(std::size_t)m.triangles[(std::size_t)tri[i] * 3 + 2]] - a);
+        if (!HasLength(n[i])) return false;
+    }
+    degrees = DegreesBetween(n[0], n[1]);
+    return true;
+}
+
+bool AngleBetweenEdges(const Mesh& m, int a0, int a1, int b0, int b1, float& degrees) {
+    if (!Ok(m, a0) || !Ok(m, a1) || !Ok(m, b0) || !Ok(m, b1)) return false;
+    // Turn each edge so it starts at the corner the two share, if they share one.
+    const bool shared = a0 == b0 || a0 == b1 || a1 == b0 || a1 == b1;
+    if (a1 == b0 || a1 == b1) std::swap(a0, a1);
+    if (b1 == a0) std::swap(b0, b1);
+    const Vec3 da = m.vertices[(std::size_t)a1] - m.vertices[(std::size_t)a0], db = m.vertices[(std::size_t)b1] - m.vertices[(std::size_t)b0];
+    if (!HasLength(da) || !HasLength(db)) return false;
+    const float d = DegreesBetween(da, db);
+    degrees = shared ? d : std::min(d, 180.0f - d);
+    return true;
+}
+
 const char* SnapTargetName(SnapTarget t) {
     switch (t) {
         case SnapTarget::Grid:   return "Grid";

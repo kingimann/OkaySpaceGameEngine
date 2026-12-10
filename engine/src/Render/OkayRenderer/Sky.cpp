@@ -581,6 +581,12 @@ bool CloudLayer::DrawInFrame(std::uint16_t view, const Mat4& deviceVp, const Sky
     SetCommon(p, m_last, s, luts, m_lastSize[0], m_lastSize[1], false, 0.5f);
     p.Uniform("u_clPrevVP", deviceVp.m);
     p.Uniform4("u_clHist", 0.0f, 0.0f, linearOut ? 1.0f : 0.0f);
+    SubmitDome(p, view, clouds, RenderState::Blend::Alpha);
+    return true;
+}
+
+// The dome (MODE 4, 5): the resolved clouds bound, depth-tested against the meshes, no depth written.
+void CloudLayer::SubmitDome(PassProgram& p, std::uint16_t view, TextureHandle clouds, RenderState::Blend blend) {
     SamplerDesc clampLin; clampLin.linear = true; clampLin.clamp = true;
     p.Texture("marched", clouds, clampLin);
     p.Texture("history", clouds, clampLin);
@@ -590,9 +596,8 @@ bool CloudLayer::DrawInFrame(std::uint16_t view, const Mat4& deviceVp, const Sky
     st.depth = RenderState::Depth::LessEqual;
     st.depthWrite = false;
     st.cull = RenderState::Cull::None;
-    st.blend = RenderState::Blend::Alpha;
+    st.blend = blend;
     p.Submit(view, st);
-    return true;
 }
 
 bool CloudLayer::DrawMotion(std::uint16_t view, const Mat4& jitDevice, const Mat4& vp, const Mat4& prevVp, const SkySettings& s,
@@ -609,16 +614,7 @@ bool CloudLayer::DrawMotion(std::uint16_t view, const Mat4& jitDevice, const Mat
     // is read at P + drift).
     const float kmPerUnit = std::max(s.metresPerUnit, 1e-6f) * 0.001f;
     p.Uniform4("u_clDrift", (m_last.offset[0] - m_prevOffset[0]) / kmPerUnit, (m_last.offset[1] - m_prevOffset[1]) / kmPerUnit);
-    SamplerDesc clampLin; clampLin.linear = true; clampLin.clamp = true;
-    p.Texture("marched", clouds, clampLin);
-    p.Texture("history", clouds, clampLin);
-    m_dev->SetVertexBuffer(m_dome);
-    m_dev->SetIndexBuffer(m_domeIdx);
-    RenderState st;
-    st.depth = RenderState::Depth::LessEqual;
-    st.depthWrite = false;
-    st.cull = RenderState::Cull::None;
-    p.Submit(view, st);
+    SubmitDome(p, view, clouds, RenderState::Blend::None);
     return true;
 }
 

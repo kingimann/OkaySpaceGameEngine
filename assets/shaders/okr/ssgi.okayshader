@@ -77,7 +77,7 @@ fragment {
                             float f = (i + fract(ign * 3.7 + k * 0.37)) / steps;
                             t = u_giEye.w * f * f + 0.02;
                             vec3 p = pos + rd * t;
-                            vec4 pc = u_giViewProj * vec4(p, 1.0);
+                            vec4 pc = u_giViewProj * vec4(p, 1.0);   // dup-allow: ssr.okayshader's march step (no functions to share between programs)
                             vec2 puv = pc.xy / pc.w * 0.5 + 0.5;
                             if (pc.w <= 0.0 || puv.x < 0.0 || puv.x > 1.0 || puv.y < 0.0 || puv.y > 1.0) {
                                 hit = 2.0;   // left the picture: nothing known there

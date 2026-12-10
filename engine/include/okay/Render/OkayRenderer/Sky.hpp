@@ -242,7 +242,8 @@ private:
     VertexBufferHandle m_dome;
     IndexBufferHandle m_domeIdx;
     CloudFrame m_last;
-    float m_prevOffset[2] = {0, 0};   // round 13: the drift of the Draw before the last (the motion's other end)
+    float m_prevOffset[2] = {0, 0};
+    void SubmitDome(PassProgram& p, std::uint16_t view, TextureHandle clouds, RenderState::Blend blend);   // round 13: the drift of the Draw before the last (the motion's other end)
     int m_lastSize[2] = {1, 1};
     TextureHandle m_weatherTex, m_shapeTex;
     std::vector<std::uint8_t> m_weather;

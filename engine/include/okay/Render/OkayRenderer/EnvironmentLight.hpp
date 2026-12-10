@@ -117,6 +117,12 @@ private:
 ///                               (clear coat, sheen, anisotropy), copied in when first used;
 ///   rows 0..127, the 128 columns at the right edge (right of the picture tiles and the probes): the volumetric clouds'
 ///                               shadow map (Sky.hpp CloudLayer), drawn when the clouds move;
+///   rows 0..1023, the 896 columns left of the clouds' square (right of the picture tiles and the probes): the shadow
+///                               tint maps (round 11, shadow_tint.okayshader): what the see-through shadow casters let
+///                               through of the sun (rows 0..223: its cascades side by side) and of the local lights
+///                               (rows 224..1023, 800 columns: their tiles in the depth atlas's own layout), drawn each
+///                               frame that has such casters. (896: the picture is then 2048 wide, the smallest
+///                               largest-texture size the renderer accepts;)
 ///   from row 1056:               the light-probe grid's first-order harmonics, raw floats: per probe and colour channel one
 ///                               texel (L00, L1y, L1z, L1x) at column c nx + x, row z ny + y of the region (Pbr.hpp
 ///                               PackLightData's layout), copied from the CPU bake (an RGBA16F picture of the grid) or
@@ -132,6 +138,9 @@ public:
                          kDecalWidth = kDecalTile * kDecalCols, kDecalHeight = kDecalTile * kDecalRowsOfTiles;
     static constexpr int kProbeRow = kDecalRow + kDecalHeight;
     static constexpr int kClouds = 128;   ///< region 4: the volumetric clouds' shadow map (Sky.hpp CloudLayer), at the right edge
+    /// Regions 5 and 6: the shadow tint maps (shadow_tint.okayshader): the sun's cascades in a row, kTintSun rows high (four
+    /// cascades: 224 x 224 each); the local lights' tiles in a square of kTintLocal (4 x 4 tiles: 200 each; 8 x 8: 100).
+    static constexpr int kTintWidth = 896, kTintSun = 224, kTintLocal = 800;
     ~LightDataTarget() { Destroy(); }
     void Destroy();
     /// The target for a grid of nx x ny x nz probes (0: none). True when it was made (again): every region must be drawn.
@@ -141,7 +150,8 @@ public:
     TextureHandle Texture() const;
     int Width() const { return m_w; }
     int Height() const { return m_h; }
-    /// Region `r` (0 table, 1 masks, 2 probes, 3 decal pictures, 4 the clouds' shadow) in view coordinates.
+    /// Region `r` (0 table, 1 masks, 2 probes, 3 decal pictures, 4 the clouds' shadow, 5 the sun's shadow tint, 6 the local
+    /// lights' shadow tint) in view coordinates.
     void Region(int r, int& x, int& y, int& w, int& h) const;
     /// The view rectangle (1 x 1) of logical texel (col, row) of the probe region (row 0 = the region's first row as the
     /// lit program counts it).

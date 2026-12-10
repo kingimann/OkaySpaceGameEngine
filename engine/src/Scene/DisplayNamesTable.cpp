@@ -143,6 +143,10 @@ field clearCoatRoughnessMap: Clear Coat Roughness Map | A picture of the clear l
 field sheenColorMap: Sheen Map | A picture of the sheen's colour.
 field sheenRoughnessMap: Sheen Spread Map | A picture of how widely the sheen spreads (its alpha channel).
 field anisotropyMap: Brushed Map | A picture of the brushed direction (red and green) and strength (blue).
+field heightMap: Height Picture | A grey picture of the surface's height: white is the top, black the deepest part. The flat surface then shows real depth as the camera moves (parallax occlusion mapping).
+field heightScale: Depth | How deep the black parts of the Height Picture lie, as a share of one repeat of the texture. 0.05 is a twentieth of its width.
+field heightShadows: Depth Shadows | The high parts of the Height Picture shade the low parts from the sun.
+field heightClipEdges: Cut Off At Edges | Cuts the surface off where the depth runs past the texture's edge, so the edge of a panel shows its real outline. Leave off where the texture wraps around the object.
 field emissiveNits: Glow Brightness (nits) | The glow in real-world units: nits are candela per square metre (a phone screen is about 500), on the same scale as lights in lux and lumens. 0 leaves it off.
 field roughness: Roughness | 0 is a mirror, 1 is fully rough (no sharp reflection). -1 takes it from the highlight size (shininess).
 field normalMap: Bump Picture | A special picture that makes a flat surface look bumpy (a normal map).

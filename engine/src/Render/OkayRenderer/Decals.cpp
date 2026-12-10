@@ -54,7 +54,8 @@ void SceneRenderer::UpdateDecals(const Scene& scene, const Mat4& vp, const Vec3&
         }
         if (const MeshRenderer* mr = go->GetComponent<MeshRenderer>())
             if (mr->enabled)
-                for (const std::string* m : {&mr->clearCoatMap, &mr->clearCoatRoughnessMap, &mr->sheenColorMap, &mr->sheenRoughnessMap, &mr->anisotropyMap})
+                for (const std::string* m : {&mr->clearCoatMap, &mr->clearCoatRoughnessMap, &mr->sheenColorMap, &mr->sheenRoughnessMap, &mr->anisotropyMap,
+                                             &mr->heightMap})   // (round 11: the height picture of parallax occlusion mapping)
                     if (!m->empty()) mapNames.push_back(m);
     }
     std::stable_sort(cands.begin(), cands.end(), [](const Cand& a, const Cand& b) { return a.importance > b.importance; });

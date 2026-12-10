@@ -469,7 +469,7 @@ Back to the [code index](../code_index.md). 82 headers, 804 names.
 
 - `CubePrefilter` class, line 37: The prefiltering passes shared by the environment and the reflection probes (envlight.okayshader).
 - `EnvironmentLight` class, line 68
-- `LightDataTarget` class, line 126: The lit program's data picture (texture lightData): one RGBA16F render target holding, in its own regions (rows from the
+- `LightDataTarget` class, line 132: The lit program's data picture (texture lightData): one RGBA16F render target holding, in its own regions (rows from the
 
 ## `engine/include/okay/Render/OkayRenderer/FramePasses.hpp`
 
@@ -1042,12 +1042,12 @@ Back to the [code index](../code_index.md). 82 headers, 804 names.
 
 - `Item` struct, line 18
 - `Frame` struct, line 29
-- `RenderViewFovY` function, line 68: Vertical field of view (degrees) the host was rendering with. Renderers pass
-- `OcclusionCullingEnabled` function, line 70
-- `ShadowLodBias` function, line 75: How many LOD levels coarser than the camera's a shadow caster with an LOD Group draws (clamped to its last level;
-- `StaticBatchingEnabled` function, line 76
-- `DynamicBatchingEnabled` function, line 77
-- `Current` function, line 81
+- `RenderViewFovY` function, line 71: Vertical field of view (degrees) the host was rendering with. Renderers pass
+- `OcclusionCullingEnabled` function, line 73
+- `ShadowLodBias` function, line 78: How many LOD levels coarser than the camera's a shadow caster with an LOD Group draws (clamped to its last level;
+- `StaticBatchingEnabled` function, line 79
+- `DynamicBatchingEnabled` function, line 80
+- `Current` function, line 84
 
 ## `engine/include/okay/Render/X3dReader.hpp`
 

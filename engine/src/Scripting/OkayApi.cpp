@@ -388,7 +388,8 @@ std::string OkayApiSignature(const ScriptApiEntry& e, ApiCase c) {
     std::string s = OkayApiName(e, c) + "(";
     for (std::size_t i = 0; i < e.params.size(); ++i) {
         const ScriptApiParam& p = e.params[i];
-        s += (i ? ", " : "") + OkayApiCased(p.name, c) + ": " + OkayApiTypeWord(p.type);
+        // parameters as a language names its own variables: snake_case, and camelCase in C# and JavaScript
+        s += (i ? ", " : "") + OkayApiCased(p.name, c == ApiCase::Snake ? ApiCase::Snake : ApiCase::Camel) + ": " + OkayApiTypeWord(p.type);
         if (p.optional) s += " = " + DefaultWords(p);
     }
     return s + ") -> " + OkayApiTypeWord(e.ret);
@@ -495,7 +496,8 @@ std::vector<ScriptDiagnostic> CheckOkayApiCalls(const std::string& src, const st
 
     // OkayScript: a plain call of a function that is defined nowhere. The names the script declares (functions, classes,
     // variables, parameters, loop variables, imports) and anything it assigns count as defined.
-    static const char* const kDeclWords[] = {"function", "fn", "class", "struct", "enum", "var", "let", "const", "import", "for", "catch", "interface", "type", "async"};
+    static const char* const kDeclWords[] = {"function", "fn", "class", "struct", "enum", "var", "let", "const", "import", "for", "catch", "interface", "type", "async",
+                                             "event", "emit", "await"};   // await: the language's task helpers (delay ...)
     static const char* const kKeywords[] = {"if", "while", "for", "switch", "match", "return", "catch", "function", "fn", "new", "typeof", "not",
                                             "and", "or", "await", "yield", "throw", "assert", "super", "this", "self", "print", "elif", "else"};
     std::set<std::string> declared(builtins.begin(), builtins.end());

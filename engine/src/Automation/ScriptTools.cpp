@@ -400,7 +400,8 @@ Result RunSandbox(Scene& host, const SandboxSpec& s, const SandboxAfter& after) 
         }
     }
     Value globals = Value::Obj();
-    if (loaded && sc && pt.scene().FindByGuid(guid) && sc->VM())
+    GameObject* alive = pt.scene().FindByGuid(guid);
+    if (loaded && sc && alive && !alive->IsDestroyed() && sc->VM())
         for (const std::string& name : sc->VM()->GlobalNames()) globals.Set(name, ScriptValueToJson(sc->VM()->GetGlobal(name)));
     out.Set("ok", Value::Boolean(loaded && errorCount == 0)).Set("language", Value::Str(s.language)).Set("compiled", Value::Boolean(loaded))
         .Set("frames", Value::Num(ran)).Set("stopped", Value::Str(stopped)).Set("output", std::move(output)).Set("errors", std::move(errors))
@@ -426,6 +427,9 @@ Result RunSandbox(Scene& host, const SandboxSpec& s, const SandboxAfter& after) 
                                .Set("note", Value::Str("Statements are counted exactly. Times are measured between statements while the debugger steps "
                                                        "through every one, so they are slower than a normal run: compare functions with them.")));
     }
+    // The script's object may have removed itself (a pickup): then its Script component is gone too.
+    GameObject* still = pt.scene().FindByGuid(guid);
+    if (!still || still->IsDestroyed()) sc = nullptr;
     if (after) after(pt, sc, out);
     pt.ClearLog();   // the errors are in the answer; nothing is reported to a running test
     pt.Finish();
@@ -887,8 +891,9 @@ bool CheckedFirst(Call& c, const SandboxSpec& s, Result& fail) {
     if (!c.Bool("check", true)) return true;
     Value checked = CheckScriptText(s.source, s.language);
     if (checked.Get("ok")->boolean) return true;
-    fail = Result::Fail(code::Failed, "The check found " + std::to_string((int)checked.Get("errors")->number) +
-                                          " error(s), so nothing ran (check: false runs it anyway).", std::move(checked));
+    const std::string why = "The check found " + std::to_string((int)checked.Get("errors")->number) +
+                            " error(s), so nothing ran (check: false runs it anyway).";
+    fail = Result::Fail(code::Failed, why, std::move(checked));
     return false;
 }
 

@@ -151,7 +151,7 @@ const char* const kPickupTest = R"okay({"name": "Pickup: gives points and an ite
  "objects": [{"name": "Player", "tag": "Player", "parts": ["Inventory"]}],
  "settings": {"points": 2, "item": "coin"},
  "calls": [{"frame": 1, "function": "collect", "args": [{"object": "Player"}]}],
- "expect": [{"no_errors": true}, {"store": "score", "equals": 2}, {"global": "collected", "equals": true}, {"exists": false}]})okay";
+ "expect": [{"no_errors": true}, {"store": "score", "equals": 2}, {"exists": false}]})okay";
 
 const char* const kInventory = R"okay(// Inventory (an OkayEngine script module, script.modules): a bag of items on this object, kept by its Inventory part.
 // Other scripts give and take one at a time: Okay.Scripts.call("give", "key", "Player"). Every change announces

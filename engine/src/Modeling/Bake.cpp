@@ -21,13 +21,13 @@ float ModelSize(const Mesh& m) {
     m.Bounds(lo, hi);
     return std::max(hi.x - lo.x, std::max(hi.y - lo.y, hi.z - lo.z));
 }
-Vec3 FaceNormal(const Mesh& m, int t) {
+Vec3 TriangleFacing(const Mesh& m, int t) {
     const Vec3 a = m.vertices[(std::size_t)m.triangles[(std::size_t)t * 3]];
     return Unit(Vec3::Cross(m.vertices[(std::size_t)m.triangles[(std::size_t)t * 3 + 1]] - a, m.vertices[(std::size_t)m.triangles[(std::size_t)t * 3 + 2]] - a));
 }
 // The facing at barycentric (u, v, w) of triangle t: the smooth normals when the model has them, else the face's.
-Vec3 NormalAt(const Mesh& m, int t, float u, float v, float w) {
-    if (!m.HasNormals()) return FaceNormal(m, t);
+Vec3 FacingAt(const Mesh& m, int t, float u, float v, float w) {
+    if (!m.HasNormals()) return TriangleFacing(m, t);
     const int* i = &m.triangles[(std::size_t)t * 3];
     return Unit(m.normals[(std::size_t)i[0]] * u + m.normals[(std::size_t)i[1]] * v + m.normals[(std::size_t)i[2]] * w);
 }
@@ -159,7 +159,7 @@ BakeResult BakeTextures(const Mesh& low, const Mesh* high, unsigned what, const 
                 used[at] = 1;
                 ++r.texelsUsed;
                 const Vec3 p = p0 * b0 + p1 * b1 + p2 * b2;
-                const Vec3 n = NormalAt(low, t, b0, b1, b2);
+                const Vec3 n = FacingAt(low, t, b0, b1, b2);
                 // Tangent frame square to n (Gram-Schmidt), bitangent keeping the UV handedness.
                 const Vec3 T = Unit(tanU - n * Vec3::Dot(n, tanU));
                 const Vec3 B = Vec3::Dot(Vec3::Cross(n, T), tanV) < 0 ? Vec3::Cross(n, T) * -1.0f : Vec3::Cross(n, T);
@@ -180,7 +180,7 @@ BakeResult BakeTextures(const Mesh& low, const Mesh* high, unsigned what, const 
                             w1 = Vec3::Dot(Vec3::Cross(hitP - a, c - a), fn) / area;
                             w2 = Vec3::Dot(Vec3::Cross(bb - a, hitP - a), fn) / area;
                         }
-                        hitN = NormalAt(detail, src, 1.0f - w1 - w2, w1, w2);
+                        hitN = FacingAt(detail, src, 1.0f - w1 - w2, w1, w2);
                         if (Vec3::Dot(hitN, n) < 0) hitN = hitN * -1.0f;   // a detail face wound the other way
                         disp[at] = cage - th;
                         range = std::max(range, std::fabs(cage - th));

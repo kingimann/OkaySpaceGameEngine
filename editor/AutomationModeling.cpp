@@ -1111,6 +1111,31 @@ bool HasAutoFitCollider(GameObject* g) {
     return false;
 }
 
+/// The object a changing command works on and its Mesh Renderer, or null with `refused` set: not found, no Mesh
+/// Renderer, or in Shape editing in the editor right now.
+okay::MeshRenderer* EditableMesh(Call& c, EditorState& ed, GameObject*& g, Result& refused) {
+    Error e;
+    g = nullptr;
+    okay::MeshRenderer* mr = MeshOf(c, ed, e, &g);
+    if (!mr) { refused = Fail(e); return nullptr; }
+    const std::string busy = ShapeEditingRefusal(g);
+    if (!busy.empty()) { refused = Result::Fail(code::Refused, busy); return nullptr; }
+    return mr;
+}
+
+/// A copy of another object's model where it stands, carried into `into`'s own space (the second model of a boolean,
+/// the detailed model of a bake). Null with `why` set when there is no such object or it has no Mesh Renderer.
+std::unique_ptr<Mesh> MeshWhereItStands(EditorState& ed, const std::string& name, GameObject* into, std::string& why) {
+    Error oe;
+    GameObject* og = okay::automation::FindObject(ed.scene(), name, oe);
+    auto* omr = og ? og->GetComponent<okay::MeshRenderer>() : nullptr;
+    if (!omr) { why = og ? og->name + " has no Mesh Renderer." : oe.message; return nullptr; }
+    auto copy = std::make_unique<Mesh>(omr->mesh);
+    if (og->transform && into && into->transform)
+        for (Vec3& v : copy->vertices) v = into->transform->InverseTransformPoint(og->transform->TransformPoint(v));
+    return copy;
+}
+
 /// A new object for a mesh the commands made, as GameObject > Create makes a shape (the editor's own creator: neutral
 /// colour, a fitted box collider, placed on clear ground, selected), then given the mesh, a name, a parent and a place.
 Result PlaceMadeObject(Call& c, EditorState& ed, Mesh mesh, const std::string& fallbackName, GameObject** made) {
@@ -1237,22 +1262,15 @@ void AddModelingCommands(Registry& registry) {
                ArgDefault("check", ParamType::Boolean, "Also run the health check and list its problems.", Value::Boolean(true))},
               "{op, changed, message, newTriangles, steps: [{op, changed, message, newTriangles}], summary, problems: [{code, count, message, sampleTriangles}], mesh: {vertices, triangles, openEdges}, colliderRefitted}",
               flag::Undoable, [](Call& c, EditorState& ed) {
-                  Error e;
                   GameObject* g = nullptr;
-                  okay::MeshRenderer* mr = MeshOf(c, ed, e, &g);
-                  if (!mr) return Fail(e);
-                  const std::string busy = ShapeEditingRefusal(g);
-                  if (!busy.empty()) return Result::Fail(code::Refused, busy);
+                  Result refused;
+                  okay::MeshRenderer* mr = EditableMesh(c, ed, g, refused);
+                  if (!mr) return refused;
                   // A second model is read where it stands: its corners are carried into this object's own space.
                   std::vector<std::unique_ptr<Mesh>> seconds;
                   auto other = [&](const std::string& name, std::string& why) -> const Mesh* {
-                      Error oe;
-                      GameObject* og = okay::automation::FindObject(ed.scene(), name, oe);
-                      auto* omr = og ? og->GetComponent<okay::MeshRenderer>() : nullptr;
-                      if (!omr) { why = og ? og->name + " has no Mesh Renderer." : oe.message; return nullptr; }
-                      auto copy = std::make_unique<Mesh>(omr->mesh);
-                      if (og->transform && g->transform)
-                          for (Vec3& v : copy->vertices) v = g->transform->InverseTransformPoint(og->transform->TransformPoint(v));
+                      std::unique_ptr<Mesh> copy = MeshWhereItStands(ed, name, g, why);
+                      if (!copy) return nullptr;
                       seconds.push_back(std::move(copy));
                       return seconds.back().get();
                   };
@@ -1451,12 +1469,10 @@ void AddModelingCommands(Registry& registry) {
                ArgDefault("allowOpenEdges", ParamType::Boolean, "The model is meant to be open (a plane, a leaf card): holes are left alone.", Value::Boolean(false))},
               "{changed, okBefore, okAfter, done: [text], left: [text], problemsBefore, problemsAfter, mesh: {vertices, triangles, openEdges}, colliderRefitted}",
               flag::Undoable, [](Call& c, EditorState& ed) {
-                  Error e;
                   GameObject* g = nullptr;
-                  okay::MeshRenderer* mr = MeshOf(c, ed, e, &g);
-                  if (!mr) return Fail(e);
-                  const std::string busy = ShapeEditingRefusal(g);
-                  if (!busy.empty()) return Result::Fail(code::Refused, busy);
+                  Result refused;
+                  okay::MeshRenderer* mr = EditableMesh(c, ed, g, refused);
+                  if (!mr) return refused;
                   Result res = modelcmd::Repair(mr->mesh, c.params());
                   if (!res.ok) return res;
                   MeshChanged(mr, g);
@@ -1532,13 +1548,9 @@ void AddModelingCommands(Registry& registry) {
                   if (!mr) return Fail(e);
                   std::unique_ptr<Mesh> high;
                   if (c.Has("from")) {
-                      Error oe;
-                      GameObject* og = okay::automation::FindObject(ed.scene(), c.Str("from"), oe);
-                      auto* omr = og ? og->GetComponent<okay::MeshRenderer>() : nullptr;
-                      if (!omr) return og ? Result::Fail(code::NotFound, og->name + " has no Mesh Renderer.") : Fail(oe);
-                      high = std::make_unique<Mesh>(omr->mesh);
-                      if (og->transform && g->transform)
-                          for (Vec3& v : high->vertices) v = g->transform->InverseTransformPoint(og->transform->TransformPoint(v));
+                      std::string why;
+                      high = MeshWhereItStands(ed, c.Str("from"), g, why);
+                      if (!high) return Result::Fail(code::NotFound, why);
                       high->RefreshNormals();
                   }
                   if (c.Str("target", "textures") == "vertex_colours") {
@@ -1686,12 +1698,10 @@ void AddModelingCommands(Registry& registry) {
                ArgDefault("parts", ParamType::Boolean, "Split every separate part into its own object instead.", Value::Boolean(false)),
                Arg("name", ParamType::String, "The new object's name (parts get _1, _2 ...).")},
               "{made: [{id, name, triangles}], left: {vertices, triangles, openEdges}}", flag::Undoable, [](Call& c, EditorState& ed) {
-                  Error e;
                   GameObject* g = nullptr;
-                  okay::MeshRenderer* mr = MeshOf(c, ed, e, &g);
-                  if (!mr) return Fail(e);
-                  const std::string busy = ShapeEditingRefusal(g);
-                  if (!busy.empty()) return Result::Fail(code::Refused, busy);
+                  Result refused;
+                  okay::MeshRenderer* mr = EditableMesh(c, ed, g, refused);
+                  if (!mr) return refused;
                   std::vector<std::vector<int>> groups;
                   if (c.Bool("parts", false)) {
                       groups = om::LooseParts(mr->mesh);

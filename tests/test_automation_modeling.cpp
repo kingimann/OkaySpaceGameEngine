@@ -40,11 +40,14 @@ namespace code = okay::automation::code;
 
 namespace {
 
+// The test's own JSON: a typo in a test is a failed check, not a silent empty object.
 Value J(const std::string& text) {
-    Value v;
-    std::string why;
-    if (!json::Parse(text, v, &why)) { std::cout << "  bad JSON in the test: " << why << "\n"; CHECK(false); }
-    return v;
+    Value parsed;
+    std::string error;
+    const bool read = json::Parse(text, parsed, &error);
+    CHECK(read);
+    if (!read) std::printf("  the test's JSON does not parse (%s): %s\n", error.c_str(), text.c_str());
+    return parsed;
 }
 float Volume(const Mesh& m) { return MeasureMesh(m).volume; }
 Vec3 SizeOf(const Mesh& m) { Vec3 lo, hi; m.Bounds(lo, hi); return hi - lo; }
@@ -71,13 +74,16 @@ std::pair<int, int> EdgeAt(const Mesh& m, const Vec3& a, const Vec3& b) {
 }
 const char* ShotDir() { const char* d = std::getenv("OKAY_SHOT_DIR"); return d && *d ? d : nullptr; }
 
+// The editor with no window, and the one command table every caller uses. A refusal is printed, so a failing check
+// shows why; refusals the test expects are printed too, which is harmless.
 struct Driver {
     okay::editor::EditorState ed;
     oked::automation::EditorHost host{ed, "headless"};
-    Result Run(const std::string& name, const std::string& params = "{}") {
-        Result r = automation::Commands().Run(host, name, J(params));
-        if (!r.ok) std::cout << "  (" << name << ": " << r.error.code << " " << r.error.message << ")\n";
-        return r;
+    Result Run(const std::string& command, const std::string& json = "{}") {
+        const Value args = J(json);
+        Result answer = automation::Commands().Run(host, command, args);
+        if (!answer.ok) std::printf("  (%s refused: %s %s)\n", command.c_str(), answer.error.code.c_str(), answer.error.message.c_str());
+        return answer;
     }
     Mesh* MeshOf(const char* name) {
         GameObject* g = ed.scene().Find(name);

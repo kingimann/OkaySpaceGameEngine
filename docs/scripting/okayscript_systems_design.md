@@ -11472,3 +11472,27 @@ from bytecode files. `run_both.sh`: 486 passed, 0 failed.
 OS2002 and OS2006 messages; the wiki's Functions and Control Flow page) and the VM's existing place guard, in our own
 words. Passing a value in and writing it back when the call ends is a general technique (call by value-result).
 **Possible IP conflicts:** none found.
+
+## 140. One syntax for native and VM: a program's own name wins over the script VM's library (2026-12-10)
+
+Design note 135's "still different": the VM's library has free functions the native compiler does not (`sum`, `min`,
+`max`, `abs`, `clamp` ... the builtins), and a call by name found the library's first unless the program had a
+function of that name, so `var sum = (long a) => a + 1` then `sum(1)` called the library's `sum` (it printed 0).
+Natively a program's own name is the only one.
+
+- `BasicRuntime::Call`, with `scriptFunctionsFirst` (the standalone interpreter, `okayscript script`): after the
+  program's methods and functions, a variable (local or global) of the called name that the library also has is
+  called (a lambda, a function value, an event); a variable holding anything else is an error at the call ("'abs' is
+  a number, not a function, so it can't be called"; natively OS2002 at the same line) instead of the library's
+  function running. The lookup is made only when the name is a library builtin, so calls of the program's functions and
+  of names the library does not have cost what they did.
+- Kept as before: a native the host defined (`Interpreter::Define`, such as the command line's `print`, `input`,
+  `write`) is still found first, the embedding API's rule (`okayscript/tests/test_native.cpp` "natives are found before
+  script functions"); and the engine (`scriptFunctionsFirst` off) keeps its builtins first.
+
+**Tests.** `tests/both/agree/user_names_win`; `tests/both/refuse/call_value_named_like_library`;
+`okayscript/tests/test_errors.cpp` "a program's variable named like a library builtin is the one called".
+`run_both.sh`: 490 passed, 0 failed.
+
+**Written from, and IP.** Written from the native compiler's name rules and the VM's call path, in our own words.
+**Possible IP conflicts:** none found.

@@ -179,6 +179,12 @@ int main() {
     CHECK_EQ(Run("class C {\n  public int n = 1\n  public function Up(ref this) {\n    n += 1\n  }\n}\nvar c = new C()\nc.Up()\nprint(c.n)"),
              std::string("2\n"));   // `ref this`: a script's objects are shared already
 
+    TEST("a program's variable named like a library builtin is the one called (design note 140)");
+    CHECK_EQ(Run("var sum = (a) => a + 1\nprint(sum(1))"), std::string("2\n"));
+    CHECK_EQ(Run("function F() {\n  var min = (a, b) => a * b\n  return min(3, 4)\n}\nprint(F())"), std::string("12\n"));
+    CHECK_EQ(Run("var abs = 7\nprint(abs(3))"),
+             std::string("ERROR runtime 2: 'abs' is a number, not a function, so it can't be called"));
+
     TEST("`import name` (a module file's import) is refused, not read as a variable");
     CHECK_EQ(Run("import util\nprint(util)"),
              std::string("ERROR syntax 1: `import util` names a module, which `okayscript run` compiles; a script file imports another script by its path: `import \"file.okay\" as name`"));

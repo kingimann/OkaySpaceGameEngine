@@ -1195,10 +1195,18 @@ V BasicRuntime<V>::Call(const std::string& name, std::vector<V>& args, const std
     line = Ln(line);
     if (methodClass && name.compare(0, 5, "super") == 0 && (name.size() == 5 || name[5] == '.'))
         return CallSuper(name, args, line);   // super(args) / super.Method(args)
+    // The program's own names before the library's builtins, as natively (design note 140); a native the host
+    // defined still comes first (the embedding API's rule).
     if (scriptFunctionsFirst && (natives.empty() || !natives.count(name))) {
         if (HasMethod(name)) return CallMethod(self, name, args, false);
         auto f = functions.find(name);
         if (f != functions.end()) return Invoke(*f->second, args, names);
+        if (name.find('.') == std::string::npos && builtins.count(name) && Has(name)) {
+            const V held = Get(name);   // `var sum = (a) => ..`: the variable, not the library's `sum`
+            if (IsLambda(held)) return CallLambda(held, args, names);
+            if (detail::IsCallableValue(held)) return CallValue(held, args, names);
+            throw RuntimeError("'" + name + "' is " + detail::ValueKindName(held) + ", not a function, so it can't be called", line);
+        }
     }
     {
         auto bi = builtins.find(name);

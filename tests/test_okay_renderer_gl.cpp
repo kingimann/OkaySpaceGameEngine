@@ -864,6 +864,15 @@ double FrameMs(OkayRenderer& r, Scene& s, const Mat4& vp, const Vec3& eye, int W
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / frames;
 }
 
+// Round 15: a picture of a started scene after `frames` frames, saved as `name` (with OKAY_TEST_SHOTS), and its frame time.
+void PictureShot(OkayRenderer& r, Scene& s, const Mat4& pvp, const Vec3& pe, int PW, int PH, const float bg[4], int frames,
+                 const char* shots, const char* name) {
+    std::vector<std::uint8_t> px;
+    for (int k = 0; k < frames; ++k) px = rhitest::Bytes(r.RenderScene(s, pvp, pe, PW, PH, bg), PW, PH);
+    SaveRound13Shot(shots, name, px, PW, PH);
+    std::printf("  (picture %s: %.1f ms a frame at 640 x 400)\n", name, FrameMs(r, s, pvp, pe, PW, PH, 6));
+}
+
 // A sun from above at `elevation` degrees with some ambient light.
 void R13Sun(Scene& s, float elevation, float yaw, float intensity) {
     GameObject* sun = s.CreateGameObject("Sun");
@@ -1196,10 +1205,7 @@ void Round13Subsurface(OkayRenderer& r, const char* shots) {
             const Vec3 pe{0.0f, 0.45f, 1.5f};
             const Mat4 pvp = Mat4::Perspective(40.0f, (float)PW / PH, 0.05f, 50.0f) * Mat4::LookAt(pe, Vec3{0, 0.22f, 0}, Vec3{0, 1, 0});
             const float bg[4] = {0.05f, 0.05f, 0.06f, 1};
-            std::vector<std::uint8_t> px;
-            for (int k = 0; k < 2; ++k) px = rhitest::Bytes(r.RenderScene(s, pvp, pe, PW, PH, bg), PW, PH);
-            SaveRound13Shot(shots, name, px, PW, PH);
-            std::printf("  (picture %s: %.1f ms a frame at 640 x 400)\n", name, FrameMs(r, s, pvp, pe, PW, PH, 6));
+            PictureShot(r, s, pvp, pe, PW, PH, bg, 2, shots, name);
         };
         picture(false, "okr_r13_skin_before.png");
         picture(true, "okr_r13_skin_after.png");
@@ -2353,10 +2359,7 @@ void Round15WaterSplit(OkayRenderer& r, const char* shots) {
             const Vec3 pe{0.5f, 2.4f, 4.4f};
             const Mat4 pvp = Mat4::Perspective(50.0f, (float)PW / PH, 0.05f, 60.0f) * Mat4::LookAt(pe, Vec3{0, 0.1f, 0}, Vec3{0, 1, 0});
             const float bg[4] = {0.45f, 0.6f, 0.8f, 1};
-            std::vector<std::uint8_t> px;
-            for (int k = 0; k < 2; ++k) px = rhitest::Bytes(r.RenderScene(s, pvp, pe, PW, PH, bg), PW, PH);
-            SaveRound13Shot(shots, name, px, PW, PH);
-            std::printf("  (picture %s: %.1f ms a frame at 640 x 400)\n", name, FrameMs(r, s, pvp, pe, PW, PH, 6));
+            PictureShot(r, s, pvp, pe, PW, PH, bg, 2, shots, name);
         };
         picture(false, "okr_r15_water_before.png");
         picture(true, "okr_r15_water_after.png");
@@ -2508,10 +2511,7 @@ void Round15Particles(OkayRenderer& r, const char* shots) {
             const Vec3 pe{0.0f, 1.2f, 4.0f};
             const Mat4 pvp = Mat4::Perspective(50.0f, (float)PW / PH, 0.05f, 60.0f) * Mat4::LookAt(pe, Vec3{0, 0.1f, 0}, Vec3{0, 1, 0});
             const float bg[4] = {0.45f, 0.6f, 0.8f, 1};
-            std::vector<std::uint8_t> px;
-            for (int k = 0; k < 2; ++k) px = rhitest::Bytes(r.RenderScene(s, pvp, pe, PW, PH, bg), PW, PH);
-            SaveRound13Shot(shots, name, px, PW, PH);
-            std::printf("  (picture %s: %.1f ms a frame at 640 x 400)\n", name, FrameMs(r, s, pvp, pe, PW, PH, 6));
+            PictureShot(r, s, pvp, pe, PW, PH, bg, 2, shots, name);
         };
         picture(false, "okr_r15_smoke_lake_before.png");
         picture(true, "okr_r15_smoke_lake_after.png");
@@ -2653,10 +2653,7 @@ void Round15Hair(OkayRenderer& r, const char* shots) {
             const Vec3 pe{0.0f, 0.7f, 1.9f};
             const Mat4 pvp = Mat4::Perspective(40.0f, (float)PW / PH, 0.05f, 50.0f) * Mat4::LookAt(pe, Vec3{0, 0.5f, 0}, Vec3{0, 1, 0});
             const float bg[4] = {0.3f, 0.32f, 0.36f, 1};
-            std::vector<std::uint8_t> px;
-            for (int k = 0; k < 16; ++k) px = rhitest::Bytes(r.RenderScene(s, pvp, pe, PW, PH, bg), PW, PH);
-            SaveRound13Shot(shots, name, px, PW, PH);
-            std::printf("  (picture %s: %.1f ms a frame at 640 x 400)\n", name, FrameMs(r, s, pvp, pe, PW, PH, 6));
+            PictureShot(r, s, pvp, pe, PW, PH, bg, 16, shots, name);
             fs->Screen().antiAliasing = AntiAliasing::Off;
             ShadowsEnabled() = false;
         };

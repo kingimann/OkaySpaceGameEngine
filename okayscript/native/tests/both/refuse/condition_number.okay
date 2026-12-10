@@ -1,0 +1,5 @@
+// A number is not a condition (OS2002, design note 147).
+long n = 1
+if (n) {
+    print(1)
+}

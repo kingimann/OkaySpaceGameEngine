@@ -11706,3 +11706,40 @@ compiler finds while compiling.
 **Written from, and IP.** Written from our native compiler's rules (`Check.cpp` Binary, Unary, the `ref` argument and
 `defer` checks and their OS2002, OS2012, OS2049, OS2183, OS2185 and OS2186 messages; the wiki's Memory Management and
 Data Types and Variables pages) and the VM's parser, in our own words. **Possible IP conflicts:** none found.
+
+## 147. One syntax for native and VM: number mixes, conditions and one name twice, found while reading in the script VM (2026-12-10)
+
+The third batch of this round: the remaining Inconsistent S rows, taken in the order a game script meets them. Every
+game script does arithmetic and comparisons, tests values in `if`, and grows its functions, so the rows where the
+script VM gave an answer that the native compiler refuses come first: `1 == 1.0` and number mixes (S-47, and S-25's
+mix of signs), chained comparisons (S-46), a number as a condition (S-26), and a function declared twice (S-71, the
+last one silently won). Left for later, with the reason: number suffixes `42L`, `3.0f` (S-7: a shipped example,
+`examples/okayscript_bytecode/bytecode_demo.okay`, writes `9007199254740993L`, and the engine's C#-style scripts use
+`1.5f`; a decision for the owner first), `var` keeping its first type (S-18: the VM converts where the native compiler
+refuses, S-17, so the rule needs the one checker, U-4), and the larger splits (S-59 `for x in xs`, S-79 globals in
+functions, S-93 operator methods, S-97 tuples, S-106 the exit code, S-112 `print` with several values) that need a
+language decision or a new native feature.
+
+- With the typed number model on, the VM parser uses what it knows of a value's type from design note 146
+  (`KnownKind`: a name's declared type, a float literal) at each binary operator (`CheckOperands`, at the operator's
+  line and column, the native messages): a whole number beside a float is OS2012 "`+` mixes long and double: convert
+  one side with `as`" (arithmetic) or "`==` compares int and double" (comparisons), a signed beside an unsigned whole
+  number "mixes unsigned int and int"; a whole literal takes the other side's type (`d + 1`, `a > 2`), except beside a
+  float literal in a comparison (`1 == 1.0` is "compares int and double", as natively); signed numbers of different
+  widths and float with double are allowed, as natively. `char` beside a number is left to the running check.
+- A comparison, `!`, `&&`, `||` or a `bool` name beside `<`, `>`, `<=`, `>=` is "`<` needs integers, found bool"
+  (`1 < 2 < 3` was true); `Box<long> { .. }`, which the VM reads as comparisons, keeps its own "is a type" error.
+- A name declared with a number or text type as an `if` or `while` condition or a side of `&&`/`||` is OS2002
+  "expected bool, found long", and after `!` OS2012 "`!` needs a bool, found long" (they were truthy).
+- A second top-level `function` with a name already used is OS2004 "`F` is already defined (line 1)" at its name.
+- Under the engine's rules nothing changes. No tracked `.okay` file or scene script that compiled before is refused;
+  `tests/both/vm_refuses/generic_struct_literal` keeps its error.
+
+**Tests.** `tests/both/agree/number_mixes_allowed`; `tests/both/refuse/mix_long_double`, `mix_long_float_literal`,
+`mix_signed_unsigned`, `compare_int_double`, `compare_literals_int_double`, `compare_chained`, `condition_number`,
+`while_number`, `not_number`, `and_number`, `function_twice`; `okayscript/tests/test_errors.cpp` (and the engine's rules
+unchanged). `run_both.sh`: 658 passed, 0 failed.
+
+**Written from, and IP.** Written from our native compiler's rules (`Check.cpp` Binary, Unify, Unary and the condition
+check, their OS2012, OS2002 and OS2004 messages) and the VM's parser, in our own words. **Possible IP conflicts:** none
+found.

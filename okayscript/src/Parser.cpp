@@ -279,6 +279,9 @@ public:
         if (FunctionAhead()) {                          // `[modifiers] function Name(params) [-> type] { }`
             m_asyncNext = AsyncModifierAhead();         // `async function` (design note 73)
             SkipModifiers();
+            if (const Token& nt = m_toks[m_pos + 1]; m_scoped && funcs.count(nt.text))   // no overloading (design note 147)
+                throw ScriptError("error OS2004: `" + nt.text + "` is already defined (line " +
+                                  std::to_string(funcs[nt.text].line) + ")", nt.line, nt.column);
             const int fl = Peek().line; std::string name; FunctionDecl decl = ParseFunction(name);
             decl.name = name; decl.line = fl; funcs[name] = std::move(decl);
         } else if (IsTypedFunctionAhead() || IsBareFunctionAhead()) {
@@ -1688,6 +1691,7 @@ private:
             auto cond = ParseExpression();
             TakeBinds(bindsAt, cond.get());
             CheckNotOptional(KBool, cond.get());   // a `T?` is not its item (design note 146)
+            CheckBool(cond.get());   // a number is not a condition (design note 147)
             Expect(Tok::RParen, "')'");
             auto st = std::make_unique<IfStmt>();
             st->cond = std::move(cond);
@@ -1702,6 +1706,7 @@ private:
             auto cond = ParseExpression();
             TakeBinds(bindsAt, cond.get());
             CheckNotOptional(KBool, cond.get());
+            CheckBool(cond.get());
             Expect(Tok::RParen, "')'");
             auto st = std::make_unique<WhileStmt>();
             st->cond = std::move(cond);
@@ -2248,12 +2253,24 @@ private:
     }
     ExprPtr ParseOr() {
         auto l = ParseAnd();
-        while (Match(Tok::Or)) { CountOperator(); l = std::make_unique<LogicalExpr>(Tok::Or, std::move(l), ParseAnd()); }
+        while (Match(Tok::Or)) {
+            CountOperator();
+            auto r = ParseAnd();
+            CheckBool(l.get());   // design note 147
+            CheckBool(r.get());
+            l = std::make_unique<LogicalExpr>(Tok::Or, std::move(l), std::move(r));
+        }
         return l;
     }
     ExprPtr ParseAnd() {
         auto l = ParseBitOr();
-        while (Match(Tok::And)) { CountOperator(); l = std::make_unique<LogicalExpr>(Tok::And, std::move(l), ParseBitOr()); }
+        while (Match(Tok::And)) {
+            CountOperator();
+            auto r = ParseBitOr();
+            CheckBool(l.get());   // design note 147
+            CheckBool(r.get());
+            l = std::make_unique<LogicalExpr>(Tok::And, std::move(l), std::move(r));
+        }
         return l;
     }
     ExprPtr ParseBitOr() {
@@ -2273,7 +2290,7 @@ private:
     }
     ExprPtr ParseEquality() {
         auto l = ParseComparison();
-        while (Check(Tok::Eq) || Check(Tok::Ne)) { Tok op = Peek().type; ++m_pos; CountOperator(); l = std::make_unique<BinaryExpr>(op, std::move(l), ParseComparison()); }
+        while (Check(Tok::Eq) || Check(Tok::Ne)) { const Token at = m_toks[m_pos++]; CountOperator(); auto r = ParseComparison(); l = Bin(at.type, at, std::move(l), std::move(r)); }
         return l;
     }
     ExprPtr ParseComparison() {
@@ -2401,6 +2418,9 @@ private:
             ExprPtr e = ParseUnary();
             if (m_scoped) {   // a `T?` is not its item (design note 146, the native messages)
                 const std::string opt = KnownOptional(e.get());
+                if (at.type == Tok::Not)   // `!n` on a number (design note 147)
+                    if (const unsigned char k = KnownKind(e.get()); k && k != KBool && *KindWord(k))
+                        throw ScriptError(std::string("error OS2012: `!` needs a bool, found ") + KindWord(k), at.line, at.column);
                 if (!opt.empty())
                     throw ScriptError(at.type == Tok::Minus ? "error OS2012: `-` needs a signed integer or a float, found " + opt
                                       : at.type == Tok::Not ? "error OS2012: `!` needs a bool, found " + opt
@@ -3488,20 +3508,78 @@ private:
     }
     static bool IsFloatKind(unsigned char k) { return k == KF32 || k == KF64 || k == KFloat; }
     static bool IsWholeKind(unsigned char k) { return (k >= KI8 && k <= KU64) || k == KInt || k == KChar; }
-    /// A binary operator's sides (OS2012 at the operator, as natively): a `T?` is not its item.
+    /// A binary operator's sides (OS2012 at the operator, as natively): a `T?` is not its item (design note 146); two
+    /// sides of known types that the native compiler does not mix: a whole number and a float, a signed and an unsigned
+    /// whole number, a bool before `<` (`1 < 2 < 3`) (design note 147).
     void CheckOperands(Tok op, const Token& at, const Expr* l, const Expr* r) const {
-        if (!m_scoped || op == Tok::Eq || op == Tok::Ne || op == Tok::Is) return;
-        std::string opt = KnownOptional(l);
-        if (opt.empty()) opt = KnownOptional(r);
-        if (!opt.empty())
-            throw ScriptError("error OS2012: `" + OperatorWord(op) + "` needs integers, found " + opt, at.line, at.column);
+        if (!m_scoped || op == Tok::Is) return;
+        const bool equality = op == Tok::Eq || op == Tok::Ne;
+        const bool order = op == Tok::Lt || op == Tok::Gt || op == Tok::Le || op == Tok::Ge;
+        const std::string word = OperatorWord(op);
+        if (!equality) {
+            std::string opt = KnownOptional(l);
+            if (opt.empty()) opt = KnownOptional(r);
+            if (!opt.empty()) throw ScriptError("error OS2012: `" + word + "` needs integers, found " + opt, at.line, at.column);
+        }
+        const unsigned char lk = KnownKindOrBool(l), rk = KnownKindOrBool(r);
+        if (order && (lk == KBool || rk == KBool))
+            throw ScriptError("error OS2012: `" + word + "` needs integers, found bool", at.line, at.column);
+        const bool arith = op == Tok::Plus || op == Tok::Minus || op == Tok::Star || op == Tok::Slash || op == Tok::Percent;
+        if (!arith && !equality && !order) return;
+        // a whole literal takes the other side's type, except beside a float literal in a comparison (`1 == 1.0`)
+        const bool lw = IsWholeLiteral(l), rw = IsWholeLiteral(r);
+        const unsigned char a = lk ? lk : (lw && !arith && rk == KF64 && IsFloatLiteral(r)) ? (unsigned char)KI32 : (unsigned char)0;
+        const unsigned char b = rk ? rk : (rw && !arith && lk == KF64 && IsFloatLiteral(l)) ? (unsigned char)KI32 : (unsigned char)0;
+        if (!a || !b) return;
+        if ((IsWholeKind(a) && IsFloatKind(b)) || (IsFloatKind(a) && IsWholeKind(b))) {
+            if (a == KChar || b == KChar) return;
+            throw ScriptError("error OS2012: `" + word + "` " + (arith ? "mixes " : "compares ") + KindWord(a) + " and " +
+                              KindWord(b) + (arith ? ": convert one side with `as`" : ""), at.line, at.column);
+        }
+        if (IsWholeKind(a) && IsWholeKind(b) && a != KChar && b != KChar && IsUnsignedKind(a) != IsUnsignedKind(b))
+            throw ScriptError("error OS2012: `" + word + "` mixes " + KindWord(a) + " and " + KindWord(b) +
+                              ": convert one side with `as`", at.line, at.column);
+    }
+    static bool IsUnsignedKind(unsigned char k) { return k >= KU8 && k <= KU64; }
+    static bool IsWholeLiteral(const Expr* e) {
+        if (auto* u = dynamic_cast<const UnaryExpr*>(e); u && u->op == Tok::Minus) e = u->e.get();
+        auto* n = dynamic_cast<const NumberExpr*>(e);
+        return n && (n->isWhole || n->isInt);
+    }
+    static bool IsFloatLiteral(const Expr* e) {
+        if (auto* u = dynamic_cast<const UnaryExpr*>(e); u && u->op == Tok::Minus) e = u->e.get();
+        auto* n = dynamic_cast<const NumberExpr*>(e);
+        return n && !n->isWhole && !n->isInt;
+    }
+    /// KnownKind, and KBool for a comparison, `!`, `&&`, `||` or a name declared `bool`.
+    unsigned char KnownKindOrBool(const Expr* e) const {
+        if (auto* b = dynamic_cast<const BinaryExpr*>(e)) {
+            const Tok o = b->op;
+            if (auto* c = dynamic_cast<const VarExpr*>(b->l.get()); o == Tok::Lt && c && m_userClasses.count(c->n))
+                return 0;   // `Box<long> { .. }` read as comparisons: the later "is a type" error says what it is
+            if (o == Tok::Lt || o == Tok::Gt || o == Tok::Le || o == Tok::Ge || o == Tok::Eq || o == Tok::Ne) return KBool;
+        }
+        if (dynamic_cast<const LogicalExpr*>(e) || dynamic_cast<const BoolExpr*>(e)) return KBool;
+        if (auto* u = dynamic_cast<const UnaryExpr*>(e); u && u->op == Tok::Not) return KBool;
+        return KnownKind(e);
+    }
+    /// A value of a known type that is not a bool where a bool is wanted (a condition, a side of `&&` or `||`):
+    /// OS2002 at the name, as natively (design note 147). Only a name's declaration is known.
+    void CheckBool(const Expr* e) const {
+        if (!m_scoped) return;
+        auto* v = dynamic_cast<const VarExpr*>(e);
+        if (!v || v->dotted) return;
+        const unsigned char k = KnownKind(e);
+        if (k && k != KBool && *KindWord(k))
+            throw ScriptError(std::string("error OS2002: expected bool, found ") + KindWord(k), v->line, v->column);
     }
     static std::string OperatorWord(Tok op) {
         switch (op) {
             case Tok::Plus: return "+"; case Tok::Minus: return "-"; case Tok::Star: return "*"; case Tok::Slash: return "/";
             case Tok::Percent: return "%"; case Tok::BitAnd: return "&"; case Tok::BitOr: return "|"; case Tok::BitXor: return "^";
             case Tok::Shl: return "<<"; case Tok::Shr: return ">>"; case Tok::Lt: return "<"; case Tok::Gt: return ">";
-            case Tok::Le: return "<="; case Tok::Ge: return ">="; default: return "?";
+            case Tok::Le: return "<="; case Tok::Ge: return ">="; case Tok::Eq: return "=="; case Tok::Ne: return "!=";
+            default: return "?";
         }
     }
     /// `a +% b` (`word` "+%"): a float side is OS2012 while reading where its type is known, as natively.

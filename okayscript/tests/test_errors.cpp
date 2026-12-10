@@ -229,6 +229,18 @@ int main() {
     // the engine's rules: as before (an unset name reads as nothing; no reading-time type checks)
     CHECK_EQ(Run("int y\nif (y == 0) { print(1) }"), std::string("1\n"));
 
+    TEST("number mixes, conditions and one function name twice are refused while reading in the typed model (design note 147)");
+    CHECK_EQ(Typed("long a = 3\ndouble d = 2\nprint(a + d)"),
+             std::string("ERROR syntax 3: error OS2012: `+` mixes long and double: convert one side with `as`"));
+    CHECK_EQ(Typed("print(1 < 2 < 3)"), std::string("ERROR syntax 1: error OS2012: `<` needs integers, found bool"));
+    CHECK_EQ(Typed("long n = 1\nif (n) { print(1) }"), std::string("ERROR syntax 2: error OS2002: expected bool, found long"));
+    CHECK_EQ(Typed("function F() -> long { return 1 }\nfunction F() -> long { return 2 }"),
+             std::string("ERROR syntax 2: error OS2004: `F` is already defined (line 1)"));
+    CHECK_EQ(Typed("long a = 3\nint i = 2\ndouble d = 1.5\nprint(a + i)\nprint(d + 1)"), std::string("5\n2.5\n"));
+    // the engine's rules: as before
+    CHECK_EQ(Run("var n = 1\nif (n) { print(1 < 2 < 3) }\nfunction F() { return 1 }\nfunction F() { return 2 }\nprint(F())"),
+             std::string("true\n2\n"));
+
     TEST("an enum's case prints its name and `+%` wraps in the typed model; the engine's rules keep numbers (design note 142)");
     CHECK_EQ(Typed("enum C { A, B = 4 }\nvar c = C.B\nprint(c)\nprint(c as int)\nprint(c == C.B)\nint x = 2147483647\nprint(x +% 1)"),
              std::string("B\n4\ntrue\n-2147483648\n"));

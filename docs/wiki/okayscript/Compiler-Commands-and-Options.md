@@ -540,6 +540,69 @@ $ g++ main.cpp a.o b.o okayscript_runtime.o -o program
 Engine modules are imported by their full name, `import engine.core.checksum`: the compiler looks beside the
 importing file, then in the folders above it for `engine/core/checksum.okay` or `okayscript/engine/core/checksum.okay`.
 
+## No operating system: --freestanding
+
+Status: **Experimental** (2026-12-10, design note 123): linux-x64 and linux-arm64 machine code; tested with
+executables and objects whose code is searched for system call instructions, a linux-arm64 one run in our AArch64
+simulator and a linux-x64 object called from a C++ program. Not yet run on real hardware with no OS.
+
+```text
+okayscript build kernel.okay --freestanding --entry Start [--target linux-x64|linux-arm64] [-o kernel]
+okayscript build kernel.okay --freestanding --emit obj    # an object for your own boot code or C to call
+okayscript check kernel.okay --freestanding --entry Start
+```
+
+For code with no operating system under it (a kernel, boot code, a small device): no operating system layer is
+linked, and nothing the program calls may need one.
+
+- **The entry point.** An executable starts at the function `--entry` names (OS2242 without it): a function of the file
+  built, with no parameters and no result. The start code (no system call) runs the module variables' setup, calls it,
+  and if it returns, loops for ever: there is no process to end. Whatever jumps to the start (a loader, boot code)
+  must give it a stack. An object needs no entry: the code it is linked with calls its `export "C"` functions.
+- **What works:** numbers, structs, arrays, enums, `match`, generics, lambdas that capture nothing, module variables,
+  pointers in `unsafe` (a device's memory), and `export "C"` / `extern "C"` in an object. `when freestanding { }`
+  chooses code for these builds.
+- **What is refused:** every call that reaches the operating system, at its place in your code (OS2241, the system
+  call named): `print`, files, the heap (a `List` that grows, `string` building, `spawn`), threads, clocks. `extern
+  "C"` in an executable (OS2040: nothing links it). `--target windows-x64` (a Windows image needs the Windows loader),
+  `--panic-hook`, `--shared-runtime` and `--emit runtime` are usage errors with it; `--entry` without it too.
+- **Panics.** A failed check (an index out of bounds, an overflow in a debug build) calls the program's own handler,
+  set with `SetPanicHandler(handler)`; the handler gets a `PanicInfo` (`message`, `file`, `line`, `column`), and the
+  program then stops in a loop that never ends (also when no handler was set).
+
+```okayscript check flags=--freestanding,--entry,Start
+module kernel
+
+const unsigned long kDevice = 0x9000000  // where this machine's result register is (an example address)
+
+long checks = 0
+
+function OnPanic(PanicInfo info) {
+    checks += 1
+    unsafe {
+        ptr<long> device = kDevice as ptr<long>
+        device[1] = info.line
+    }
+}
+
+function Sum(long[4] items) -> long {
+    long s = 0
+    for i in 0..4 {
+        s += items[i]
+    }
+    return s
+}
+
+function Start() {
+    SetPanicHandler(OnPanic)
+    long[4] items = [1, 2, 3, 4]
+    unsafe {
+        ptr<long> device = kDevice as ptr<long>
+        device[0] = Sum(items)
+    }
+}
+```
+
 ## Test-only option: --windows-stand-ins
 
 `okayscript build --target windows-x64 --windows-stand-ins` writes the Windows program's exact code as a Linux ELF in
@@ -1151,7 +1214,9 @@ session).
   every such file a program), gives it the script language's checks instead.
 - **Changes** (`textDocument/didChange`) may be incremental (a range and its new text; several in one message, applied
   in order) or the whole text.
-- **Hover** (type, owner, signature, struct size, field offset, constant value), **go to definition** (also into
+- **Hover** (type, owner, signature, struct size, field offset, constant value; on a generic's name written with its
+  type arguments, `Ring<long, 4> r`, the copy as laid out: each field's type, offset and size, and the copy's size,
+  design note 123), **go to definition** (also into
   imported files and the standard library), **completion** (after `alias.`, `Enum.`, `value.`, `import`, and plain
   names), **document symbols** (the outline; the `main` made from a program file's top-level statements is not
   listed). Hover over a top-level variable says `top-level variable (local of the program's main)`. These work in a

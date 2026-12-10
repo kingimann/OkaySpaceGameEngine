@@ -33,14 +33,14 @@ int main() {
     // lands under the first without covering it.
     for (const VsStartCard& c : cards) {
         VsEditGraph g;
-        const auto made = VsInsertRecipe(g, VsRecipes()[(std::size_t)c.recipe].graph);
+        const auto made = VsPlaceRecipe(g, VsRecipes()[(std::size_t)c.recipe]);   // as a card does (a rule's recipe: the rule built there)
         CHECK((int)made.size() == VsGraphNodeCount(VsRecipes()[(std::size_t)c.recipe].graph));
         CHECK(made.size() < 2 || !g.execLinks.empty());   // a one-block Quick recipe has nothing to wire
     }
     {
         VsEditGraph g;
-        VsInsertRecipe(g, VsRecipes()[0].graph);
-        VsInsertRecipe(g, VsRecipes()[1].graph);
+        CHECK(!VsPlaceRecipe(g, VsRecipes()[0]).empty());
+        CHECK(!VsPlaceRecipe(g, VsRecipes()[1]).empty());
         for (std::size_t i = 0; i < g.nodes.size(); ++i)
             for (std::size_t j = i + 1; j < g.nodes.size(); ++j)
                 CHECK(!VsBoxesOverlap(VsEstBox(g, g.nodes[i]), VsEstBox(g, g.nodes[j]), 0.0f));

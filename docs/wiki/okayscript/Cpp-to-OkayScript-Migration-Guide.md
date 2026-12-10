@@ -470,7 +470,8 @@ one
 0
 ```
 
-No template specialization, no non-type parameters (`template <int N>`), no variadic templates, no SFINAE.
+No template specialization, no variadic templates, no SFINAE. A non-type parameter (`template <std::size_t N>`) is a
+`const` type parameter: `struct Fixed<T, const unsigned long N>` ([Functions and Control Flow](Functions-and-Control-Flow#const-type-parameters)).
 
 ## Virtual functions: interfaces
 
@@ -937,7 +938,7 @@ Use this list before porting. "Planned" items have a place in the design note
 | SIMD types and intrinsics | **Experimental**: `f32x4`, `i32x4` and eight more vector types with operators and methods, no intrinsic names ([Data Types and Variables](Data-Types-and-Variables#vectors-simd)) | scalar code where a conversion is missing |
 | `printf`-style formatting, `$"..."` interpolation | not done | `string.Append`, `AppendI64`, `AppendF64` |
 | `dynamic_cast` with inheritance chains | `is`/`as` on interface values only | |
-| Variadic templates, template specialization, non-type template parameters | not done | |
+| Variadic templates, template specialization | not done | (non-type template parameters are `const` type parameters, 2026-12-10) |
 | Macros, the preprocessor | not in the language | functions and `const` |
 | Borrow check of a `string_view` taken from a `string` | **Incomplete**: not checked (design note 22.6) | do not keep `s.AsStr()` after `s` changes or ends |
 | Cycle collection for shared objects | not done | `weak` for back links |

@@ -10,6 +10,7 @@
 // available on an Actions component. The visual-script Templates menu uses this
 // list instead, because those recipes are not working graphs.
 #include "VisualScriptLevels.hpp"
+#include "VisualScriptRecipes.hpp"   // VsRuleGraph and the rule setups (a template a rule covers points at it)
 #include "okay/Components/AudioSource.hpp"
 #include "okay/Components/MeshRenderer.hpp"
 #include "okay/Components/ParticleSystem.hpp"
@@ -34,6 +35,7 @@ struct VsTemplate {
     const char* needs;     // empty when nothing else is required
     const char* add;       // components added on the selected object: Rigidbody, Trigger, Text, Audio, Particles
     std::string graph;
+    const char* setup = "";   // OkayBuilder's setup when a rule covers it: `graph` is what the rule makes (VsRuleGraph), not a copy
 };
 
 namespace tpl {
@@ -57,34 +59,6 @@ struct G {
     void Var(const char* name, const char* value) { s += std::string("var ") + name + " " + value + "\n"; }
     void Note(const char* text) { s += std::string("comment 16 8 640 120 1 \"") + text + "\"\n"; }
 };
-
-inline std::string MoveWasd() {
-    G g;
-    g.Var("speed", "5");
-    g.Note("Moves this object with W A S D or the arrow keys. Change speed in the Inspector.");
-    const int st = g.Node("OnStart", nullptr, 40, 40, "OnStart");
-    const int pr = g.Node("Print", nullptr, 300, 40);
-    g.Def(pr, 0, "\"Ready. Move with W A S D.\"");
-    g.Ex(st, 0, pr);
-    const int up = g.Node("OnUpdate", nullptr, 40, 180, "OnUpdate");
-    const int speed = g.Node("GetVar", "speed", 40, 340);
-    const int ax = g.Node("AxisX", nullptr, 40, 440);
-    const int ay = g.Node("AxisY", nullptr, 40, 540);
-    const int dt = g.Node("FrameTime", nullptr, 40, 640);
-    const int mx = g.Node("Mul", nullptr, 280, 380);
-    const int my = g.Node("Mul", nullptr, 280, 520);
-    const int mxdt = g.Node("Mul", nullptr, 520, 380);
-    const int mydt = g.Node("Mul", nullptr, 520, 520);
-    const int mv = g.Node("MoveByXYZ", nullptr, 760, 180);
-    g.Def(mv, 2, "0");
-    g.Data(mx, 0, ax); g.Data(mx, 1, speed);
-    g.Data(my, 0, ay); g.Data(my, 1, speed);
-    g.Data(mxdt, 0, mx); g.Data(mxdt, 1, dt);
-    g.Data(mydt, 0, my); g.Data(mydt, 1, dt);
-    g.Data(mv, 0, mxdt); g.Data(mv, 1, mydt);
-    g.Ex(up, 0, mv);
-    return g.s;
-}
 
 inline std::string Spin() {
     G g;
@@ -223,22 +197,6 @@ inline std::string Door() {
     g.Ex(stay, 0, br);
     g.Ex(up, 0, gate); g.Ex(gate, 0, br);
     g.Ex(br, 0, set); g.Ex(set, 0, pos);
-    return g.s;
-}
-
-inline std::string Pickup() {
-    G g;
-    g.Var("points", "1");
-    g.Note("Adds points to score and disappears when something enters this trigger.");
-    const int ev = g.Node("OnOverlapBegin", nullptr, 40, 160, "OnOverlapBegin");
-    const int pts = g.Node("GetVar", "points", 40, 300);
-    const int add = g.Node("AddVar", "score", 320, 160);
-    const int now = g.Node("GetVar", "score", 320, 300);
-    const int pub = g.Node("SetSceneVar", "score", 560, 160);
-    const int off = g.Node("SetOn", "self", 800, 160);
-    g.Def(off, 0, "0");
-    g.Data(add, 0, pts); g.Data(pub, 0, now);
-    g.Ex(ev, 0, add); g.Ex(add, 0, pub); g.Ex(pub, 0, off);
     return g.s;
 }
 
@@ -714,7 +672,7 @@ inline std::string WinScore() {
 inline const std::vector<VsTemplate>& VsTemplates() {
     static const std::vector<VsTemplate> all = {
         {"Movement", "Move with WASD", "Slides with W A S D or the arrow keys. A collider is added so it can open doors.", VsLevel::Basic,
-         "A box collider is added on the selected object.", "Solid", tpl::MoveWasd()},
+         "A box collider is added on the selected object.", "Solid", VsRuleGraph(rulesetup::kMoveBoth), rulesetup::kMoveBoth},
         {"Movement", "Spin", "Turns around at a steady speed.", VsLevel::Basic, "", "", tpl::Spin()},
         {"Movement", "Float", "Bobs up and down.", VsLevel::Basic, "", "", tpl::Float()},
         {"Movement", "Follow a target", "Walks toward an object named Player.", VsLevel::Intermediate,
@@ -725,8 +683,8 @@ inline const std::vector<VsTemplate>& VsTemplates() {
          "A Rigidbody is added on the selected object.", "Rigidbody", tpl::Jump()},
         {"Interaction", "Door", "Opens once when something enters the trigger.", VsLevel::Basic,
          "A trigger collider is added on the selected object.", "Trigger", tpl::Door()},
-        {"Interaction", "Pickup", "Adds to score and disappears when entered. Score is also a scene variable.", VsLevel::Basic,
-         "A trigger collider is added on the selected object.", "Trigger", tpl::Pickup()},
+        {"Interaction", "Pickup", "Adds 1 to the scene's score and disappears when entered.", VsLevel::Basic,
+         "A trigger collider is added on the selected object.", "Trigger", VsRuleGraph(rulesetup::kCoinQuiet), rulesetup::kCoinQuiet},
         {"Interaction", "Press E", "Press E to switch colour.", VsLevel::Basic, "", "", tpl::PressE()},
         {"Gameplay", "Health", "A hit event hurts it. At 0 it respawns.", VsLevel::Intermediate, "", "", tpl::Health()},
         {"Gameplay", "Checkpoint", "A trigger saves this spot. A respawn event returns.", VsLevel::Intermediate,

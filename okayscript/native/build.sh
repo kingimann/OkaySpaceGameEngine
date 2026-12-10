@@ -196,6 +196,7 @@ if [[ "${1:-}" == "--test" ]]; then
   bash tests/profile/run_profile.sh "$BP/okayscript" || status=1
   bash tests/fmt/run_fmt.sh "$BP/okayscript" || status=1
   bash tests/testcmd/run_testcmd.sh "$BP/okayscript" || status=1  # `okayscript test` and `okayscript doc` (design note 114)
+  bash tests/freestanding/run_freestanding.sh "$BP/okayscript" "$BP/arm64_run" || status=1  # --freestanding (note 123)
   bash tests/commands.sh "$BP/okayscript" || status=1  # build/run/check/script and the bare form (design note 65)
   bash tests/both/run_both.sh "$BP/okayscript" || status=1  # run and script agree: one language on both sides (U-18)
   bash tests/shipped_examples.sh "$BP/okayscript" || status=1  # examples/okayscript_native, what releases ship

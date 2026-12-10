@@ -132,10 +132,19 @@ void VisualScriptApp::Impl::drawStartCards(float X, float Y, float W, float H, b
     const float headerH100 = std::max(110.0f, (ty + px(16.0f)) / uiScale);   // the cards start under the headings
     const std::vector<vsed::VsStartCard> cards = vsed::VsStartCards();
     // as many cards as fit above the buttons (a short window at 150% showed eight cards too small to read, under "Start empty")
+    // under the cards: "Build it for me" (OkayBuilder's page), start empty, and never show them again; side by side under the middle
+    // when all fit, else one under another (then the cards leave room for the extra row)
+    const char* build = "Build it for me";
+    const char* empty = "Start empty";
+    const char* never = "Do not show this again";
+    const float bw = UI::CalcTextWidth(empty) + px(36.0f), bh = px(30.0f), buildW = UI::CalcTextWidth(build) + px(36.0f);
+    const float box = px(16.0f), neverW = box + px(8.0f) + UI::CalcTextWidth(never);
+    const bool stacked = buildW + bw + neverW + px(36.0f) > W - px(16.0f);
+    const float buttonsH = px(66.0f) + (stacked ? 2.0f * bh + px(16.0f) : 0.0f);
     std::vector<vsed::VsStartRect> rects;
     for (int shown = (int)cards.size(); shown > 0; --shown) {
-        rects = vsed::VsStartLayout(shown, W, H, headerH100, 70.0f, 4, 14.0f, uiScale);
-        if (shown == 1 || rects.back().y + rects.back().h + px(66.0f) <= H) break;
+        rects = vsed::VsStartLayout(shown, W, H, headerH100, 70.0f + (buttonsH - px(66.0f)) / uiScale, 4, 14.0f, uiScale);
+        if (shown == 1 || rects.back().y + rects.back().h + buttonsH <= H) break;
     }
     const UI::Vec2 m = UI::GetMousePos();
     const bool click = !overlay && UI::IsMouseClicked(0);
@@ -173,21 +182,27 @@ void VisualScriptApp::Impl::drawStartCards(float X, float Y, float W, float H, b
         dl->PopClipRect();
         if (hot && click) picked = cards[i].recipe;
     }
-    // under the cards: start empty, and never show them again
-    const char* empty = "Start empty";
-    const char* never = "Do not show this again";
-    const float bw = UI::CalcTextWidth(empty) + px(36.0f), bh = px(30.0f);
-    const float box = px(16.0f), neverW = box + px(8.0f) + UI::CalcTextWidth(never);
-    // side by side under the middle when both fit, else "Do not show this again" under "Start empty"
-    const bool stacked = bw + neverW + px(24.0f) > W - px(16.0f);
     float by = rects.empty() ? px(140.0f) : rects.back().y + rects.back().h + px(20.0f);
-    by = std::min(by, H - px(46.0f) - (stacked ? bh : 0.0f));
-    if (!stacked) startEmpty = {X + W * 0.5f - bw - px(12.0f), Y + by, X + W * 0.5f - px(12.0f), Y + by + bh};
-    else startEmpty = {X + (W - bw) * 0.5f, Y + by, X + (W + bw) * 0.5f, Y + by + bh};
+    by = std::min(by, H - px(46.0f) - (stacked ? 2.0f * bh + px(8.0f) : 0.0f));
+    Rect startBuild;
+    if (!stacked) {
+        startEmpty = {X + W * 0.5f - bw - px(12.0f), Y + by, X + W * 0.5f - px(12.0f), Y + by + bh};
+        startBuild = {startEmpty.x0 - px(12.0f) - buildW, Y + by, startEmpty.x0 - px(12.0f), Y + by + bh};
+    } else {
+        startBuild = {X + (W - buildW) * 0.5f, Y + by, X + (W + buildW) * 0.5f, Y + by + bh};
+        startEmpty = {X + (W - bw) * 0.5f, startBuild.y1 + px(8.0f), X + (W + bw) * 0.5f, startBuild.y1 + px(8.0f) + bh};
+    }
+    fieldRects["okb.start"] = startBuild;
+    const bool overBuild = !overlay && startBuild.in(m.x, m.y);
+    dl->AddRectFilled(UI::Vec2(startBuild.x0, startBuild.y0), UI::Vec2(startBuild.x1, startBuild.y1), overBuild ? kHover : kTabOn, px(5.0f));
+    dl->AddRect(UI::Vec2(startBuild.x0, startBuild.y0), UI::Vec2(startBuild.x1, startBuild.y1), kAccent, px(5.0f), overBuild ? 2.0f : 1.0f);
+    dl->AddText(UI::Vec2(startBuild.x0 + px(18.0f), startBuild.y0 + (bh - UI::GetTextLineHeight()) * 0.5f), kText, build);
+    if (overBuild) UI::SetTooltip("Answer a few questions and get a visual script you can edit.");
+    if (click && overBuild) openBuilder(0);
     const bool overEmpty = !overlay && startEmpty.in(m.x, m.y);
     dl->AddRectFilled(UI::Vec2(startEmpty.x0, startEmpty.y0), UI::Vec2(startEmpty.x1, startEmpty.y1), overEmpty ? kHover : kTabOn, px(5.0f));
     dl->AddText(UI::Vec2(startEmpty.x0 + px(18.0f), startEmpty.y0 + (bh - UI::GetTextLineHeight()) * 0.5f), kText, empty);
-    const float ny = stacked ? startEmpty.y1 + px(8.0f) : Y + by + px(6.0f);
+    const float ny = stacked ? startEmpty.y1 + px(8.0f) : Y + by + px(6.0f);   // beside "Start empty", or under it
     const float nx = stacked ? X + (W - neverW) * 0.5f : X + W * 0.5f + px(12.0f);
     startNever = {nx, ny, nx + px(28.0f) + UI::CalcTextWidth(never), ny + px(18.0f)};
     const bool hidden = vsed::VsPrefs().hideStart;
@@ -196,7 +211,11 @@ void VisualScriptApp::Impl::drawStartCards(float X, float Y, float W, float H, b
     dl->AddText(UI::Vec2(startNever.x0 + px(24.0f), startNever.y0), kText, never);
     if (click && overEmpty) s.startedEmpty = true;
     if (click && startNever.in(m.x, m.y)) { vsed::VsPrefs().hideStart = !hidden; vsed::VsPrefsSave(); }
-    if (picked >= 0) { vsed::VsStartInsertRecipe(ed(), s, picked); note("Added the recipe: press Play to see it work"); }
+    if (picked >= 0) {
+        std::string why;
+        if (vsed::VsStartInsertRecipe(ed(), s, picked, &why)) note("Added the recipe: press Play to see it work");
+        else note("Could not add the recipe: " + why, 1);
+    }
 }
 
 // ---- the "What is this?" card of the selected block ---------------------------------------------------------------------------
@@ -364,7 +383,11 @@ bool VisualScriptApp::Impl::pickRecipe(std::size_t index) {
     const auto& more = vsed::VsExtraRecipes();
     if (index >= main.size() + more.size()) return false;
     const UI::Vec2 c = toWorld(canvas.x0 + 60.0f, (canvas.y0 + canvas.y1) * 0.5f - 60.0f);
-    if (index < main.size()) {
+    if (index < main.size() && main[index].setup[0]) {   // a recipe an OkayBuilder rule covers: the rule is built below what is there
+        std::string why;
+        if (!vsed::VsStartInsertRecipe(ed(), s, (int)index, &why)) { note("Could not add the recipe " + std::string(main[index].name) + ": " + why, 1); return false; }
+        note(std::string("Added the recipe ") + main[index].name + ". Graph > Build it for me... can change its answers.");
+    } else if (index < main.size()) {
         vsed::VsPasteTemplate(s, main[index].graph, c.x, c.y);
         if (okay::editor::EditorState* e = ed()) if (okay::GameObject* go = e->selected()) vsed::VsAddTemplateComponents(go, main[index].add);
         note(std::string("Added the recipe ") + main[index].name);

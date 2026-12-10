@@ -14,7 +14,8 @@ add_library(okay_visual_script_app STATIC
     ${CMAKE_SOURCE_DIR}/shared/VisualScriptAppCanvas.cpp    # the canvas and the Add Block list
     ${CMAKE_SOURCE_DIR}/shared/VisualScriptAppWork.cpp      # the loading bars: a large graph, its checks, the block library
     ${CMAKE_SOURCE_DIR}/shared/VisualScriptAppAids.cpp      # start cards, the help card, hints, recipes, templates, the outline, menus
-    ${CMAKE_SOURCE_DIR}/shared/VisualScriptAppFields.cpp)   # the Details pane's fields and the saved values
+    ${CMAKE_SOURCE_DIR}/shared/VisualScriptAppFields.cpp    # the Details pane's fields and the saved values
+    ${CMAKE_SOURCE_DIR}/shared/VisualScriptAppBuilder.cpp)  # "Build it for me": OkayBuilder's page
 target_include_directories(okay_visual_script_app PUBLIC ${CMAKE_SOURCE_DIR}/shared ${CMAKE_SOURCE_DIR}/editor)
 target_link_libraries(okay_visual_script_app PUBLIC okay_ui okay::engine)
 target_compile_features(okay_visual_script_app PUBLIC cxx_std_17)

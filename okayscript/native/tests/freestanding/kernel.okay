@@ -1,0 +1,83 @@
+module kernel
+
+// A --freestanding program (design note 123): no operating system layer. Built with
+//   okayscript build kernel.okay --freestanding --entry Start    (an executable that starts at Start; run_freestanding.sh
+//                                                                runs the linux-arm64 one in the simulator, where
+//                                                                kDevice is plain memory standing for a device)
+// and imported by hosted.okay (an object a C++ program calls).
+// It uses what needs no operating system: numbers, structs, arrays, a generic with a `const` parameter, an enum,
+// `match`, a lambda, and its own panic handler. Expected values worked out by hand in the comments.
+
+struct Ring<T, const int N> {
+    public T[N] items
+    public int next
+
+    public function Push(ref this, T v) {
+        items[next % N] = v
+        next += 1
+    }
+    public function Total(this) -> T {
+        T s = items[0]
+        for i in 1..N {
+            s += items[i]
+        }
+        return s
+    }
+}
+
+enum Shape {
+    Square(long side),
+    Rect(long w, long h)
+}
+
+function Area(Shape s) -> long {
+    return match (s) {
+        Square(a) => a * a,
+        Rect(w, h) => w * h
+    }
+}
+
+public long result = 0
+public long panics = 0
+
+// Where the results go, as a bare-metal program writes to a device's registers (memory the test's simulator maps).
+const unsigned long kDevice = 0x9000000
+
+// The entry point of the executable: the start code calls it with no arguments.
+function Start() {
+    SetPanicHandler(CountPanic)
+    result = Work(10)
+    unsafe {
+        ptr<long> device = kDevice as ptr<long>
+        device[0] = result
+        device[1] = panics
+    }
+    result = Checked(7)   // a failed check: the handler below runs, and the program then stops for ever
+}
+
+function Checked(int i) -> long {
+    long[3] three = [1, 2, 3]
+    return three[i % 4]   // 7 % 4 = 3: index out of bounds
+}
+
+// The program's own panic handler: counts, and writes the failed check's line and column to the device.
+function CountPanic(PanicInfo info) {
+    panics += 1
+    unsafe {
+        ptr<long> device = kDevice as ptr<long>
+        device[2] = panics
+        device[3] = info.line
+        device[4] = info.column
+        device[5] = info.message.Length() as long   // "index out of bounds": 19
+    }
+}
+
+public function Work(int n) -> long {
+    var r = Ring<long, 4>()
+    for i in 1..(n + 1) {
+        r.Push(i as long)   // 1..10: the last four pushed are 7, 8, 9, 10
+    }
+    long areas = Area(Shape.Square(3)) + Area(Shape.Rect(2, 5))   // 9 + 10
+    var twice = (long x) => x * 2
+    return r.Total() * 100 + twice(areas)   // 34 * 100 + 38 = 3438
+}

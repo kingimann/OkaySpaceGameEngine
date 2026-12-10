@@ -93,6 +93,8 @@ struct Options {
     std::vector<std::string> inputs;  // --emit runtime: every system file
     Target target = HostTarget();
     bool standIns = false;  // --windows-stand-ins
+    bool freestanding = false;  // --freestanding (design note 123): no operating system layer
+    std::string entry;          // --entry NAME: the function a --freestanding executable starts at
     bool visibilityList = false;  // check --visibility-list: the migration tool's list (design note 75)
     std::vector<std::string> runArgs;
     std::string pdbPath;   // windows-x64 programs: where their PDB goes (obj/pdb.hpp); empty for none
@@ -109,7 +111,8 @@ int Usage(const std::string& why) {
     std::cerr << "usage: okayscript build <file.okay> [-o <executable>] [--target <t>] [--map <file>] [--ir] [--asm]"
                  " [--no-opt] [-O] [--release]\n"
                  "                        [--emit exe|obj|runtime] [--shared-runtime] [--panic-hook]\n"
-                 "       okayscript check <file.okay> [--target <t>] [--emit exe|obj]\n"
+                 "                        [--freestanding [--entry <function>]]\n"
+                 "       okayscript check <file.okay> [--target <t>] [--emit exe|obj] [--freestanding [--entry <function>]]\n"
                  "                        build, check and run also take --warnings-as-errors and --no-warnings\n"
                  "       okayscript run <file.okay> [args...]\n"
                  "       okayscript script [limits] <file.okay> [args...]   (the script VM; `okayscript <file.okay>` is the same)\n"
@@ -198,8 +201,9 @@ int ReportAll(const FrontendResult& r, bool warnings = true) {
 // Read, parse and check one program through the one front end (Frontend.hpp): 0, or the exit code after reporting
 // the mistake. `r` keeps the sources the Program points into.
 int CheckOrReport(const std::string& input, const std::string& source, Target target, bool objectMode, FrontendResult& r,
-                  bool release = false, bool panicHook = false, bool warnings = true) {
-    r = CheckSource(input, source, target, objectMode, ReadFileFromDisk, release, panicHook);
+                  bool release = false, bool panicHook = false, bool warnings = true,
+                  const FreestandingBuild& free = FreestandingBuild()) {
+    r = CheckSource(input, source, target, objectMode, ReadFileFromDisk, release, panicHook, free);
     if (r.status == 70) {
         std::cerr << "okayscript: " << r.message << "\n";
         return 70;
@@ -311,6 +315,7 @@ std::vector<okaycodegen::arm64::CEdge> PresentEdges(const okaycodegen::Module& m
 int Compile(const Options& o, std::vector<unsigned char>& exe, std::string& moduleName,
             std::vector<std::string>& moduleNames, std::vector<MapEntry>& map, std::vector<std::string>& kernel32,
             std::vector<unsigned char>& pdb) {
+    std::string entrySymbol;  // --freestanding: the function the start code calls (design note 123)
     std::string source;
     FrontendResult r;
     if (o.emitRuntime) {
@@ -328,17 +333,21 @@ int Compile(const Options& o, std::vector<unsigned char>& exe, std::string& modu
             return 66;
         }
         okaycodegen::PhaseClock t("check");
-        int rc = CheckOrReport(o.input, source, o.target, o.emitObj, r, o.release, o.panicHook);
+        FreestandingBuild free;  // design note 123
+        free.on = o.freestanding;
+        free.executable = !o.emitObj;
+        free.entry = o.entry;
+        int rc = CheckOrReport(o.input, source, o.target, o.emitObj, r, o.release, o.panicHook, true, free);
         if (rc != 0) return rc;
     }
     std::unique_ptr<Program> p = std::move(r.program);
     moduleNames.clear();
     for (const auto& f : p->files) moduleNames.push_back(f->name);
     moduleName = moduleNames[0];
-    if (o.command == "check") return 0;
+    if (o.command == "check" && !o.freestanding) return 0;  // --freestanding: lowered to find what uses the OS (note 123)
     LowerOptions lower;
     lower.overflowChecks = !o.release;
-    lower.objectFile = o.emitObj;
+    lower.objectFile = o.emitObj || o.freestanding;  // design note 123: no main, start code or trace table of ours
     lower.target = o.target;
     okaycodegen::Module m;
     {
@@ -350,7 +359,19 @@ int Compile(const Options& o, std::vector<unsigned char>& exe, std::string& modu
         for (const std::string& in : o.inputs)
             if (r.files[i].path == in) systems.insert(p->files[i]->name);
     if (o.emitRuntime) PruneRuntime(*p, m, systems);
-    else if (!o.emitObj) PruneExecutable(m);
+    else if (o.freestanding) {
+        // design note 123: only what the entry (and the `export "C"` functions) reach, and none of it may use the OS
+        const std::string entry = p->entryFn >= 0 ? p->funcs[static_cast<std::size_t>(p->entryFn)].symbol : "";
+        PruneFreestanding(m, entry);
+        std::vector<Diagnostic> found = FreestandingOsUses(*p, m, o.target);
+        if (!found.empty()) {  // each place once, in file order (the sources are still in r.files)
+            r.errors = std::move(found);
+            r.status = 2;
+            return ReportAll(r, false);
+        }
+        entrySymbol = entry;
+        if (o.command == "check") return 0;
+    } else if (!o.emitObj) PruneExecutable(m);
     // A normal build keeps every call, so a panic's stack trace lists every frame (design note 16.2, 19); -O and
     // --release also inline small calls and move loop-invariant code, and an inlined call has no frame of its own
     // (section 25). -O keeps the overflow checks; --release also turns them off (design note 115).
@@ -391,6 +412,7 @@ int Compile(const Options& o, std::vector<unsigned char>& exe, std::string& modu
         if (o.target == Target::LinuxArm64) exe = okaycodegen::arm64::elfObject(m, error, oo, PresentEdges(m, Arm64CEdges(*p, m)));
         else exe = okaycodegen::x64::elfObject(m, error, oo);
     } else if (o.target == Target::LinuxArm64) {
+        xo.entry = entrySymbol;  // --freestanding: the start code calls the entry, with no system call (design note 123)
         exe = okaycodegen::arm64::elfExecutable(m, error, xo);
     } else if (o.target == Target::WindowsX64) {
         // System V inside, kernel32 through adapters (windows_pe.hpp); an 8 MiB stack as Linux gives by default.
@@ -416,6 +438,7 @@ int Compile(const Options& o, std::vector<unsigned char>& exe, std::string& modu
             po.pdbSourceDir.resize(po.pdbSourceDir.size() - 2);
         exe = o.standIns ? okaycodegen::x64::standInElf(m, error, po) : okaycodegen::x64::peExecutable(m, error, po, pdb);
     } else {
+        xo.entry = entrySymbol;
         exe = okaycodegen::x64::elfExecutable(m, error, xo);
     }
     if (exe.empty()) {
@@ -583,6 +606,11 @@ int NativeMain(int argc, char** argv) {
                 return Usage(std::string("unknown target ") + argv[i] + " (the targets are " + TargetNames() + ")");
         } else if (a == "--windows-stand-ins" && o.command == "build") {
             o.standIns = true;
+        } else if (a == "--freestanding" && (o.command == "build" || o.command == "check")) {
+            o.freestanding = true;  // design note 123
+        } else if (a == "--entry" && (o.command == "build" || o.command == "check")) {
+            if (i + 1 >= argc) return Usage("--entry needs the name of a function");
+            o.entry = argv[++i];
         } else if (a == "--warnings-as-errors") {  // design note 117: a warning (OS3xxx) stops the build, exit code 2
             gWarningsAsErrors = true;
         } else if (a == "--no-warnings") {  // none is printed
@@ -607,6 +635,14 @@ int NativeMain(int argc, char** argv) {
     if (o.emitRuntime && o.output.empty()) return Usage("--emit runtime needs -o <file>");
     if (o.panicHook && !o.emitObj) return Usage("--panic-hook is for --emit obj (a program of ours handles its own panics)");
     if (o.standIns && o.target != Target::WindowsX64) return Usage("--windows-stand-ins goes with --target windows-x64");
+    // design note 123: a program with no operating system layer, for linux-x64 and linux-arm64 machine code (ELF)
+    if (!o.entry.empty() && !o.freestanding) return Usage("--entry goes with --freestanding (a program of ours starts at main)");
+    if (o.freestanding && o.target == Target::WindowsX64)
+        return Usage("--freestanding writes ELF for linux-x64 and linux-arm64 machines; a windows-x64 image needs the "
+                     "Windows loader and kernel32, which is the operating system layer");
+    if (o.freestanding && (o.emitRuntime || o.sharedRuntime || o.panicHook))
+        return Usage("--freestanding has no shared runtime or panic hook: the program sets its own panic handler "
+                     "(SetPanicHandler)");
     if ((o.command == "run" || o.command == "profile" || o.command == "debug") && o.target != HostTarget())
         return Usage(std::string("`run` runs ") + TargetName(HostTarget()) + " programs on this machine; build a " +
                      TargetName(o.target) +

@@ -1,0 +1,1 @@
+bad/const_generic_when_not_bool.okay:4:10: error OS2012: `when` compares int and bool: `N` is a whole number, compare it (`when N == 4`) (in Kind<2>, used at bad/const_generic_when_not_bool.okay:11:11)

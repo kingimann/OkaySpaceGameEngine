@@ -1,0 +1,1 @@
+bad/c_layout_field.okay:4:5: error OS2130: `@c_layout` gives a struct C's layout: it goes before a struct (not a class, a field, an enum or a function)

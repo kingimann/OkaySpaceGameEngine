@@ -216,14 +216,15 @@ void SetErrors(FrontendResult& r, int file, const CompileError& first, const std
 // found through `known`).
 FrontendResult CheckFiles(const std::string& path, const std::string& source, Target target, bool objectMode,
                           const ReadSource& read, bool release, bool panicHook, const std::vector<ImportDecl>& extra,
-                          const std::map<std::string, std::string>* known) {
+                          const std::map<std::string, std::string>* known, const FreestandingBuild& free) {
     FrontendResult r;
     BuildConstants build;  // what `when` blocks test (design note 48)
     build.os = target == Target::WindowsX64 ? "windows" : "linux";
     build.arch = target == Target::LinuxArm64 ? "arm64" : "x64";
     build.release = release;
     build.panicHook = panicHook;
-    build.object = objectMode;
+    build.object = objectMode && !free.on;  // design note 123: no C library's malloc or threads either
+    build.freestanding = free.on;
     const StdFile* core = nullptr;
     for (const StdFile& f : StdFiles())
         if (std::strcmp(f.name, "core.okay") == 0) core = &f;
@@ -288,7 +289,7 @@ FrontendResult CheckFiles(const std::string& path, const std::string& source, Ta
     report.warn = &warn;
     std::unique_ptr<Program> program;
     try {
-        program = CheckProgram(std::move(trees), target, objectMode, &report);
+        program = CheckProgram(std::move(trees), target, objectMode, &report, free);
     } catch (const CompileError& e) {  // not expected with a report; kept as the one mistake
         report.errors.insert(report.errors.begin(), e);
         report.bodiesOnly = false;
@@ -332,8 +333,8 @@ FrontendResult CheckFiles(const std::string& path, const std::string& source, Ta
 }  // namespace
 
 FrontendResult CheckSource(const std::string& path, const std::string& source, Target target, bool objectMode,
-                           const ReadSource& read, bool release, bool panicHook) {
-    return CheckFiles(path, source, target, objectMode, read, release, panicHook, {}, nullptr);
+                           const ReadSource& read, bool release, bool panicHook, const FreestandingBuild& free) {
+    return CheckFiles(path, source, target, objectMode, read, release, panicHook, {}, nullptr, free);
 }
 
 FrontendResult CheckRuntimeSources(const std::vector<std::string>& systems, Target target, const ReadSource& read,
@@ -374,7 +375,8 @@ FrontendResult CheckRuntimeSources(const std::vector<std::string>& systems, Targ
     }
     // The program file is only the list of systems: a module with nothing in it but those imports.
     const std::string root = (systems.empty() ? std::string() : DirectoryOf(systems[0])) + "okayscript_runtime.okay";
-    return CheckFiles(root, "module okayscript_runtime\n", target, true, read, release, panicHook, extra, &known);
+    return CheckFiles(root, "module okayscript_runtime\n", target, true, read, release, panicHook, extra, &known,
+                      FreestandingBuild());
 }
 
 }  // namespace native

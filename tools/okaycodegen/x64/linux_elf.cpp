@@ -41,24 +41,38 @@ std::vector<unsigned char> elfExecutable(const Module& m, std::string& error, co
     for (const Function& f : m.funcs) selectFunction(im, f);
     std::size_t entry = 0;
     std::vector<std::string> inits, finis;
-    if (!beginStart(im, error, entry, inits, finis)) return {};
-    // main(argc, argv, envp), as linkObjects's start code passes them (link.hpp).
-    for (unsigned char b : kStartArgs) u8(im, b);
-    // Global objects: __okay_init_* before main, __okay_fini_* after it.
-    for (const std::string& n : inits) callRel(im, n);
-    for (unsigned char b : kMainArgs) u8(im, b);
-    callRel(im, "main");
-    u8(im, 0x50);  // push rax twice: keeps the stack aligned
-    u8(im, 0x50);
-    for (const std::string& n : finis) callRel(im, n);
-    u8(im, 0x58);
-    u8(im, 0x58);
-    // exit_group (231), not exit (60): main's return ends the whole process, every thread with it (a program of
-    // one thread sees no difference).
-    movReg(im, Rdi, Rax);
-    movImm(im, Rax, 231);
-    u8(im, 0x0F);
-    u8(im, 0x05);
+    const bool freestanding = !options.entry.empty();
+    if (!beginStart(im, error, entry, inits, finis, freestanding ? options.entry : "main")) return {};
+    if (freestanding) {
+        // no operating system (ExecutableOptions::entry): rbp 0 ends the frame chain, the stack 16-aligned at each call
+        // (System V), the initializers, the entry, the finalizers, then `jmp .` for ever: no system call
+        u8(im, 0x31);  // xor ebp, ebp
+        u8(im, 0xED);
+        for (unsigned char b : {0x48, 0x83, 0xE4, 0xF0}) u8(im, b);  // and rsp, -16
+        for (const std::string& n : inits) callRel(im, n);
+        callRel(im, options.entry);
+        for (const std::string& n : finis) callRel(im, n);
+        u8(im, 0xEB);  // jmp . (rel8 -2)
+        u8(im, 0xFE);
+    } else {
+        // main(argc, argv, envp), as linkObjects's start code passes them (link.hpp).
+        for (unsigned char b : kStartArgs) u8(im, b);
+        // Global objects: __okay_init_* before main, __okay_fini_* after it.
+        for (const std::string& n : inits) callRel(im, n);
+        for (unsigned char b : kMainArgs) u8(im, b);
+        callRel(im, "main");
+        u8(im, 0x50);  // push rax twice: keeps the stack aligned
+        u8(im, 0x50);
+        for (const std::string& n : finis) callRel(im, n);
+        u8(im, 0x58);
+        u8(im, 0x58);
+        // exit_group (231), not exit (60): main's return ends the whole process, every thread with it (a program of
+        // one thread sees no difference).
+        movReg(im, Rdi, Rax);
+        movImm(im, Rax, 231);
+        u8(im, 0x0F);
+        u8(im, 0x05);
+    }
     std::size_t codeEnd = im.bytes.size();
     Image::Frame start;  // the start code is the outermost frame of the unwind tables (ExecutableOptions::unwindTables)
     start.start = start.prologEnd = entry;

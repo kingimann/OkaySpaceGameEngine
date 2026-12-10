@@ -10539,3 +10539,258 @@ engine caller (`engine.core.inflate`, `engine.okayguard.server_checks`) imports 
   preference of backtracking matchers, as described in general terms in textbooks) in our own words and structure; no
   other project's code was read or followed. **Possible IP conflicts:** none found (Thompson's construction is a
   published algorithm from 1968; no patent applies).
+
+## 122. `const` type parameters, constraints on an interface's own type parameters, `@c_layout` (2026-12-10)
+
+Three items of the roadmap's "Planned and not started" list, in the order the brief gave, each through the parser,
+the checker, the lowering (nothing new there: what the checker gives it is ordinary), the formatter (`okayscript fmt`),
+the language server's hover and the documentation pages (`DeclText`).
+
+### 122.1 What was there
+
+- **Generics** (sections 2.2, 22, 29, 47; round E6): every generic is copied per list of type arguments
+  (`structInst`, `enumInst`, `ifaceInst`, `funcInst` in Check.cpp, keyed by the template and a vector of `const
+  Type*`); a copy's declaration is a clone read with `tbind`, a map from a parameter's name to its argument. The
+  parser refused `const` in `<..>` (OS2011), and refused any constraint on an interface's own type parameter (OS2011).
+- **Constants** while compiling: `SizeConst` (array sizes: literals, `const`s, arithmetic), `Eval` and the typed
+  constants of `localConsts` / `P.consts`; an expression the checker marks `isConst` is lowered as a number.
+- **Layout** (`Layout`): fields in the order written, each at the next offset its alignment allows, the size a multiple
+  of the largest alignment; `@packed` and `@align(n)` (round E3) are the compiler's attributes, resolved by
+  `FindAttribute` / `ResolveAttribute`. Section 6.7 said `@c_layout` would come "with the first change that reorders
+  fields"; none has, so every struct already had C's layout.
+
+All three items extend that code (rules 19c, 19d): no second instance table, constant evaluator or layout pass.
+
+### 122.2 `const` type parameters
+
+- **Syntax** (the gparam of section 1.4): `const T N` in any `<..>` of a struct, class, enum, interface, function or
+  method; `T` is a whole-number type. A type argument is a type, or a number: a whole-number literal, `-` and a number,
+  or `+ - * / %` (and brackets after an operator) on literals and constant names, read by the parser's new `TypeArg`
+  (`TypeRef::Kind::Value` holds the expression). A single name stays a type reference; the checker reads it as a
+  constant where the parameter is `const`. `<` and `>` never belong to the number. The statement scanner that decides
+  "declaration or expression" (`StartsDeclaration`) accepts `+ - * / %` inside a generic's `<..>`.
+- **The argument as a type.** A number given for a `const` parameter is a `Type` of the new kind `Value` (`cvalue` and
+  the parameter's type in `elem`), made once per type and number (`ConstArgOf`), so it sits in the instance keys and in
+  `tbind` like any type argument: `Fixed<int, 2 + 2>` and `Fixed<int, 4>` are one instance, named `Fixed<int, 4>`.
+- **Inside the generic** `N` is a typed constant: a name lookup that finds a `Value` in `tbind` (after locals) is
+  `isConst` with its number and the parameter's type; `SizeConst` reads it (so `T[N]`, `Fixed<T, N * 2>`); assigning
+  to it is OS2022; using it as a type is OS2002.
+- **Worked out at a call** (`Unify`): an array pattern `T[N]` given an array of 5 makes N 5 (not a SIMD vector or an
+  enum-indexed array); `Fixed<T, N>` given `Fixed<int, 4>` makes N 4; a number from another generic's parameter of a
+  different type is re-made with this parameter's type and checked to fit. A sum (`Fixed<T, N * 2>`) is not solved
+  backwards.
+- **Checked** where the generic is declared (a whole-number type, OS2056) and at each use (a type for a number or a
+  number for a type, a name that is not a constant: OS2056; a variable inside a sum: OS2020; out of range: OS2003).
+- **Copies only.** A generic with a `const` parameter is never checked once against its constraints alone (its array
+  sizes need the number): each copy is checked, as for a generic without constraints.
+- **A struct that names a bigger copy of itself** (`function Doubled(this) -> Fixed<T, N * 2>`): each copy's methods are
+  declared, with their signatures, when the copy is made, so this makes copies without end (the same is true of
+  `-> W<W<T>>` with types). `InstStruct` now counts how many copies of one template are being made inside each other
+  and stops at 16 with OS2240, which says to make the method a generic function (whose copies are made only when
+  called). Before, a type-only case would have recursed until the stack ran out; the `const` case hit the 1 GiB array
+  limit with a misleading message.
+- Not added: `const` parameters of other types (bool, char, text), defaults, `when N == 4` (a `when` compares types),
+  a const parameter written in brackets as the first thing of an argument (`Fixed<int, (N)>`, read as a tuple type).
+
+### 122.3 A constraint on an interface's own type parameter
+
+`interface Ranked<T: Ordered>`: the parser keeps the constraints, and `InstIface` checks each instance's arguments
+against them with the existing `NeedConstraints` (OS2062 at the constraint, with where the instance was named). A
+default body is checked in each struct's copy, so it may use what the constraint gives (compare T values). A generic
+that names `Ranked<T>` needs the constraint on its own T: when its constraints are checked once, `T` is a type
+parameter whose interfaces are its bounds; `ParamTypes` now gives every parameter its constraints without type
+arguments first, so `<R: Ranked<T>, T: Ordered>` works in either order.
+
+### 122.4 `@c_layout`
+
+A checked marker, as the brief asked: it changes no layout (every struct already has C's), it checks the struct.
+
+- The compiler's own attribute (`kAttrCLayout`; a module cannot declare one of that name), before a struct only, no
+  arguments (OS2130 otherwise; before a class it says a struct).
+- Each field must have a C type of the same layout: the number types, `bool`, `char` (32 bits), plain enums (their
+  number type), `ptr<T>`, C function pointers, arrays of those (not SIMD vectors) and other `@c_layout` structs.
+  Everything else is OS2130 at the field, naming what to use instead: `string`, `string_view`, slices, library types
+  (`List`, ...), classes and `weak`, function values, interface values, enums with data and `T?`, SIMD vectors, a struct
+  without `@c_layout`.
+- Refused with it: `@packed` (C has none), no fields (C has no empty struct), a destructor (C copies the bytes and
+  never calls one). `@align(n)` may go with it (C's `_Alignas` on the first field gives the same layout).
+- `export "C"` and `extern "C"` do not require it yet (requiring it would refuse every existing program that passes a
+  struct to C); that rule still waits for a change that reorders fields.
+- The C interop test's structs (`tests/interop/abi.okay`, every System V class) carry it now, and the C++ side reads
+  them field by field on every target, so the marked layout is checked against a C compiler's.
+
+### 122.5 Tests and results
+
+Each test was written first and failed with the compiler before the change (the parser's OS1002 at `const`, OS2011
+for the interface constraint, OS2130 "unknown attribute" for `@c_layout`).
+
+- `run/const_generic` (a struct over its length with methods reading N, the same instance written two ways, a module
+  constant and arithmetic as arguments, N worked out from `long[N]` and from `Fixed<T, N>`, a written and a negative
+  number, a `const` parameter given on to another generic, a generic enum), `run/iface_param_constraint` (a default
+  body comparing T, a struct, a generic struct passing its own constrained T on, a constraint naming the interface, an
+  interface value), `run/c_layout` (sizes of five structs worked out by hand with C's rules: padding, a plain enum,
+  pointers, a nested `@c_layout` struct, `char`, a C function pointer, `@align(16)`).
+- 29 refusal tests: 13 `const_generic_*`, 2 `iface_param_constraint_*`, 14 `c_layout_*`; `bad/attr_unknown.err`
+  names the compiler's four attributes now.
+- The `okayscript fmt` case `const_generics`; the language server's hover of a `const` generic's local and declaration
+  (`tests/lsp`, 137 checks).
+- Results (2026-12-10): run / panic / bad / warn programs 375 / 82 / 805 / 9 on linux-x64, 373 / 78 / 805 / 9 in the
+  ARM64 simulator, 376 / 78 / 805 / 9 on the windows-x64 stand-ins, all passed; `run_fmt.sh` (430 files); the interop
+  programs (108 linux-x64, 105 through the stand-ins); commands, `test`/`doc`, run-and-script, shipped examples,
+  compile time, selfhost; the language server's 137 checks; the wiki's 474 examples; the benchmark check (no count
+  above its baseline: every one +0.00% or lower).
+
+### 122.6 Written from, and IP
+
+Written from our own design notes (sections 1.4, 2.2, 6.7) and general compiler ideas (type arguments that are values
+in a copying generic; type argument inference by matching), and, for `@c_layout`, the general C struct layout rule as
+the System V AMD64 ABI and Microsoft's x64 conventions describe it. No other compiler's code was read or followed.
+**Possible IP conflicts:** none found.
+
+## 123. `const` type parameters, part 2 (bool and char, defaults, `when`, a bracket first), hover on a copy; `--freestanding` builds (2026-12-10)
+
+Two items, in the order the brief gave: what section 122.2 listed as not done for `const` type parameters, and the
+`--freestanding` builds of section 6.5 (the roadmap's "Planned and not started").
+
+### 123.1 What was there
+
+- `const` type parameters (122.2): a whole-number parameter, a number argument as a `Type` of kind `Value`
+  (`ConstArgOf`, one per type and number), `N` as a typed constant inside each copy, `SizeConst` for the numbers. The
+  parser's `TypeArg` read a number, `-` and a number, or arithmetic after a name; `(N)` started a function or tuple
+  type. A generic's arity was checked as "exactly as many arguments as parameters" in five places.
+- `when T == float` (round E2): `ChoiceHolds` decides each condition per copy; the parser's `TypeScope` knew only the
+  type parameters (a `const` one was left out, so `when N == 4` was read as a build constant: OS2099).
+- Hover (`Lsp.cpp`): a generic's name written with type arguments hit the template, which shows its declaration.
+- Runtime (6.5): every program links okay.core's panic routine (standard error, `exit_group`), the allocator (mmap)
+  and `_start` (OkayCodegen's start code: `main(argc, argv)`, then `exit_group`). `--emit obj` (section 21) has no
+  main of its own and no trace table; `PruneExecutable` (note 115) keeps what `main` reaches.
+
+All of it is extended in place (rules 19c, 19d): no second instance table, start code, prune pass or prelude.
+
+### 123.2 `bool` and `char` parameters
+
+- `const bool B`, `const char C`: `ConstParamType` takes them besides the whole-number types. An argument is `true`,
+  `false`, a character literal, a constant of that type (`DEBUG`, `lib.SEP`), a `const` parameter of the generic
+  around it, and for bool `!`, `&&`, `||` (`ConstScalar`); a number for one is OS2056 ("give true, false or a bool
+  constant, not the number 1"). The parser's `TypeArg` reads `true`, `false` and a character as a value argument;
+  `StartsDeclaration` lets them through inside `<..>`.
+- The `Value` type's name is the value as written (`Checked<true>`, `Mark<'x'>`; a quote, a backslash or a character
+  outside printable ASCII as `'\u{..}'`), so instance names stay plain symbols.
+- Inside the copy, `B` reads as a `bool` constant and `C` as a `char` constant (the existing Name path gives the
+  parameter's type). A bool or char parameter as an array size is OS2020.
+- A number worked out at a call from another generic's parameter of another kind (a bool for an int) is OS2056.
+- **Text is not added.** A `Value` holds one 128-bit number, and instance keys compare arguments by address; text
+  would need a string store in the key, string constants inside each copy, and a symbol name for any text. Passing text
+  as an ordinary argument does the same job without a copy per value. The message for `const string_view` says so.
+
+### 123.3 Default values
+
+- `const int N = 4` (only a `const` parameter: on a type parameter it is OS2056). Every parameter after one with a
+  default needs one (OS2056 at the parser), so a use leaves out the last arguments only.
+- `ArityFits` / `ArityText` replace the five "exactly N" checks ("takes 2 to 3 type arguments"). `TypeArgList` fills
+  the missing ones with `DefaultTypeArg`: the default is read as a `Value` argument in the generic's own module and
+  file (`EnterModule`, `InFile`), with the parameters before it bound to the arguments given, so `const int H = W`
+  works. A call whose arguments do not tell a parameter that has a default takes the default (`TypeArgsOf`).
+- The instance key holds every argument, so `Grid<int, 3>` and `Grid<int, 3, 3>` are one copy.
+
+### 123.4 `when` on a `const` parameter
+
+- The parser's `TypeScope` keeps the `const` parameter names too (`constScope_`); `WhenTestsType` sees them, and
+  `ConstChoice` reads `N op value` (`== != < > <= >=`, the left side may be arithmetic: `N % 2 == 1`) or a bool
+  parameter alone (`when Strict`, kept as `Strict == true`); `&&`, `||`, `!`, brackets and build constants mix in as
+  before.
+- `ConstChoiceHolds` decides it per copy: whole numbers through `SizeConst`, bools and chars through `ConstScalar`;
+  a bool compares only with `==` and `!=` (OS2012), and an int parameter alone or against `true` is OS2012.
+
+### 123.5 A `const` argument that starts with a bracket
+
+`TypeArg` at `(` looks ahead (`BracketIsType`): a comma at the brackets' own level, nothing inside, or `=>` after them
+is a tuple or function type as before; anything else is a number (`Fixed<int, (N)>`, `Mark<'x', (WIDTH + 1) * 2>`).
+
+### 123.6 Hover on a copy
+
+`Finder::TypeAt` takes the type the checker gave the declaration (a variable, a parameter, a result): when a generic's
+name written with type arguments hits the template and that type is a copy of it, the hover is the copy as laid out
+(`CopyText`): `struct Ring<long, 4> {   // a copy of Ring<T, const unsigned long N>`, each field with its type, offset
+and size, then the struct's size (or the object's, for a class). Hover on the declaration itself is unchanged.
+
+### 123.7 `--freestanding`
+
+`okayscript build|check <file> --freestanding [--entry NAME] [--target linux-x64|linux-arm64] [--emit obj]`.
+
+- **No operating system layer.** The program is checked as an object (no `main`; `Program::freestanding`) with the
+  new build constant `freestanding` (`when freestanding { }`), and `object` off (okay.mem's C-library path is not
+  taken). Lowered as an object (no trace table, no main block). `PruneFreestanding` keeps only what the entry, the
+  global initializers and finalizers and the `export "C"` functions reach, and the data they name.
+- **Refused uses of the OS** (`FreestandingOsUses`, OS2241): on the pruned IR, before optimizing, a function uses the
+  OS when it calls the `syscall` intrinsic, starts a thread or returns from a signal handler (the selectors' only
+  intrinsics that enter the kernel), or, in the standard library, a C function nothing defines; callers inherit it.
+  Each call in the program's own code (not okay.*) that reaches one is reported at its line and column, naming the
+  path and the system call: "this reaches `okay.core.PrintI64`, then `okay.core.WriteAll`, which makes the `write`
+  system call". So `print`, files, `List`/`string` growth (the heap), threads and clocks are refused with their
+  places, every one of them in one run; numbers, structs, arrays, generics, enums, `match`, lambdas that capture
+  nothing and module variables work.
+- **The entry point.** An executable needs `--entry NAME`, a function of the file built with no parameters, no result
+  and no error (OS2242 otherwise; top-level statements are OS2113). OkayCodegen's start code gains
+  `ExecutableOptions::entry`: x86-64 `xor ebp, ebp; and rsp, -16`, the initializers, `call NAME`, the finalizers,
+  `jmp .`; AArch64 `mov x29, xzr`, the same calls, `b .`. No system call, and since nothing can end the process, a
+  return from the entry loops for ever. An object (`--emit obj`) may name no entry; the code it is linked with calls
+  its `export "C"` functions. `extern "C"` is refused in an executable (OS2040; nothing links it) and allowed in an
+  object.
+- **The panic handler.** okay.core under `when freestanding` has `struct PanicInfo { message, file, line, column }`,
+  `SetPanicHandler((PanicInfo) => void)` and its own `PanicSite`, which calls the handler and then loops for ever (no
+  handler set: the loop at once). A program brings its handler by setting it, usually first thing in its entry.
+- **Targets.** linux-x64 and linux-arm64 (ELF executables and objects). windows-x64 is refused at the command line: a PE
+  image needs the Windows loader and kernel32, which are the OS layer. `--shared-runtime`, `--emit runtime` and
+  `--panic-hook` are refused with it; `--entry` without it is a usage error.
+- `arm64_run` gains `OKAY_ARM64_MAX_STEPS`, `OKAY_ARM64_NO_SYSCALLS` (count system calls instead of doing them) and
+  `OKAY_ARM64_READ=sym,..` (print symbols' values at the end), so a program that never ends can be checked.
+
+### 123.8 Not done
+
+- Text `const` parameters (123.2). A freestanding heap: the program has no allocator unless the OS gives memory; a
+  hook for the program's own allocator is the next step. Threads, atomics' waiting (futex) and time need the OS.
+- A freestanding windows-x64 or bare-metal image format (a flat binary, a linker script's addresses): the output is an
+  ELF a loader or a boot step places; its load address is OkayCodegen's usual one.
+- The entry point gets no stack set up by us: the loader or boot code that jumps to it must give one (as `_start`
+  gets one from Linux).
+
+### 123.9 Tests and results
+
+The tests were written before the code, but the build lock was held by another job then, so they were not run against
+the old compiler first; what they test did not exist before (the parser refused `const bool`, `= 4` in `<..>` and
+`--freestanding`).
+
+- `run/const_generic_more` (a bool parameter and `when Strict`, the same copy through a bool constant, a char parameter
+  with two defaults, a default reading the parameter before it, `Grid<int, 3>` and `Grid<int, 3, 3>` as one type, an
+  argument starting with a bracket, `when` with `==`, `<`, `%`, `>=`, `!=` and `!B`, N worked out from `int[N]`).
+- 11 refusal tests `const_generic_*` (bool or char given a number, text, a default on a type parameter, a default
+  before a parameter without one, a default of the wrong kind, too few arguments, `when N` alone, `when N == int`, a
+  bool as an array size); `const_generic_float.err` names bool and char now.
+- 8 refusal tests `freestanding_*` (print through the program's own function, `List.Push` reaching mmap, `spawn` and
+  `Join` with the whole report in `.errs`, no entry, a missing entry, an entry with parameters, `extern "C"` in an
+  executable, top-level statements); `when_unknown_constant.err` names `freestanding`.
+- `tests/freestanding/run_freestanding.sh` (10 checks, in `build.sh --test`): the executable and the object for
+  linux-x64 and linux-arm64 searched for system call instructions (x86-64 with the build's own `--asm` listing to tell
+  where instructions are), the entry's start code, no interpreter or dynamic section, no outside symbol but the host's;
+  an ordinary object fails the same check on both targets; the linux-arm64 executable run in the simulator for 2
+  million steps with system calls counted (0) and its results read from simulated device memory (3438, then the panic
+  handler's count, line 60, column 17 and message length 19); the linux-x64 object linked into `host.cpp` and run
+  (3438, 1038, 6, then the handler's "index out of bounds at 23:17").
+- `fmt` case `const_generics_more`; the language server: hover on the declaration of a const generic, on a copy
+  (`Ring<long, 4>`: field, offset, size) and on a copy with a default bool and padding (`Pair<int, 3, true>`).
+- Results (2026-12-10): run / panic / bad / warn programs 376 / 82 / 823 / 9 on linux-x64, 374 / 78 / 823 / 9 in the
+  ARM64 simulator, 377 / 78 / 823 / 9 on the windows-x64 stand-ins, all passed; interop 108 (linux-x64) and 105 (the
+  stand-ins) passed (the linux-arm64 okay-cc interop was not run: no okay-cc build here); commands 52, `test`/`doc` 12,
+  run and script agree 312, selfhost, `run_fmt.sh` (431 files), the language server's 139 checks, the wiki's 477
+  examples, freestanding 10 checks. The benchmark check: no count above 2%; json_bench +0.63%, json_typed_bench +0.83%,
+  derive_bench +0.16% and list_bench +0.04%, the same with this branch's compiler sources put back to before this
+  change (so they come from the merge of main before it, not from this work); crc_bench -4.09%, text_bench -3.45%.
+
+### 123.10 Written from, and IP
+
+Written from our own design notes (sections 1.4, 2.2, 6.5, 21, 48, 66, 115, 122), general compiler ideas (value
+arguments of a copying generic, default arguments, compile-time choice, call-graph reachability), the ELF gABI, the
+System V AMD64 and AAPCS64 stack rules for an entry point, the Intel SDM's encodings of `syscall`, `sysenter` and
+`int 0x80`, and the Arm ARM's exception-generating instructions (`svc`, `hvc`, `smc`) for the test's check. No other
+compiler's code was read or followed. **Possible IP conflicts:** none found.

@@ -1,8 +1,30 @@
 // The text of a declaration as OkayScript writes it (DeclText.hpp). Moved out of Lsp.cpp unchanged. Our own code.
 #include "DeclText.hpp"
 
+#include <cstdio>
+
 namespace okayscript {
 namespace native {
+
+// A number known while compiling as written (`4`, `N * 2`, `-(A + 1)`): literals, names and + - * / %.
+static std::string ValueText(const Expr* e) {
+    if (!e) return "";
+    std::string s;
+    if (e->kind == ExprKind::Bool) s = e->boolValue ? "true" : "false";  // design note 123: a `const bool` argument
+    else if (e->kind == ExprKind::Char) {  // and a `const char` one, as a literal (a control character or a quote by number)
+        char buf[24];
+        if (e->value < 0x20 || e->value == 0x7f || e->value == '\'' || e->value == '\\') {
+            std::snprintf(buf, sizeof buf, "'\\u{%X}'", static_cast<unsigned>(e->value));
+            s = buf;
+        } else {
+            s = "'" + e->text + "'";
+        }
+    } else if (e->kind == ExprKind::Unary) s = e->op + ValueText(e->kids[0].get());
+    else if (e->kind == ExprKind::Binary) s = ValueText(e->kids[0].get()) + " " + e->op + " " + ValueText(e->kids[1].get());
+    else if (e->kind == ExprKind::Field && !e->kids.empty()) s = ValueText(e->kids[0].get()) + "." + e->text;
+    else s = e->text;
+    return e->parens ? "(" + s + ")" : s;
+}
 
 std::string TypeRefText(const TypeRef* t) {
     if (!t) return "void";
@@ -14,9 +36,11 @@ std::string TypeRefText(const TypeRef* t) {
         for (std::size_t i = 0; i < t->args.size(); ++i) s += (i ? ", " : "") + TypeRefText(t->args[i].get());
         return s + ") => " + TypeRefText(t->elem.get());
     }
+    case TypeRef::Kind::Value:  // a number for a `const` type parameter (design note 122)
+        return ValueText(t->size.get());
     case TypeRef::Kind::Array:
         return TypeRefText(t->elem.get()) + "[" +
-               (t->size && t->size->kind == ExprKind::Int ? t->size->text : t->size ? t->size->text : std::string()) + "]";
+               ValueText(t->size.get()) + "]";
     default: {
         std::string s = t->name;
         if (!t->args.empty()) {
@@ -34,7 +58,9 @@ std::string ModeWord(ParamMode m) { return m == ParamMode::Ref ? "ref " : m == P
 std::string TypeParams(const std::vector<TypeParam>& tps) {
     if (tps.empty()) return "";
     std::string s = "<";
-    for (std::size_t i = 0; i < tps.size(); ++i) s += (i ? ", " : "") + tps[i].name;
+    for (std::size_t i = 0; i < tps.size(); ++i)
+        s += (i ? ", " : "") + (tps[i].isConst ? "const " + TypeRefText(tps[i].constType.get()) + " " : std::string()) + tps[i].name +
+             (tps[i].constDefault ? " = " + ValueText(tps[i].constDefault.get()) : std::string());  // design note 123
     return s + ">";
 }
 

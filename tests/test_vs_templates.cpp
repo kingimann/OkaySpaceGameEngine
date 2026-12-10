@@ -17,6 +17,7 @@
 #include "okay/Scene/Scene.hpp"
 #include "okay/Scene/SceneSerializer.hpp"
 #include "okay/VisualScript/VsTypes.hpp"
+#include "okay/VisualScript/VsVariables.hpp"
 #include <Okay.hpp>
 #include <cmath>
 #include <filesystem>
@@ -145,13 +146,15 @@ int main() {
         CHECK(t.category && t.category[0]);
         CHECK((int)t.level >= 0 && (int)t.level <= 2);
         CHECK(t.graph.find("comment ") != std::string::npos);
-        CHECK(t.graph.find("\nvar ") != std::string::npos || t.graph.rfind("var ", 0) == 0);
+        const bool fromRule = t.setup[0] != 0;   // an OkayBuilder rule covers it (design note 11.6): what the rule makes, nothing kept here
+        if (fromRule) CHECK(!t.graph.empty() && t.graph == VsRuleGraph(t.setup));
+        else CHECK(t.graph.find("\nvar ") != std::string::npos || t.graph.rfind("var ", 0) == 0);
         Scene scene("T");
         std::string err;
         auto* vs = scene.CreateGameObject("A")->AddComponent<VisualScriptComponent>();
         CHECK(vs->LoadFromText(t.graph, &err));
         if (!err.empty()) std::printf("  load %s: %s\n", t.name, err.c_str());
-        CHECK(vs->Graph() && !vs->Graph()->ExposedVars().empty());
+        CHECK(vs->Graph() && (fromRule || !vs->Graph()->ExposedVars().empty()));
         for (const auto& is : okay::vs::ValidateGraphText(t.graph))
             CHECK(is.message.find("never sets it") == std::string::npos);
     }
@@ -163,6 +166,13 @@ int main() {
         Keys({}); scene.Update(0.1f);
         Keys({'d'}); scene.Update(0.5f);
         CHECK(vs->gameObject->transform->localPosition.x > 0.5f);
+        // the arrows too, and up (its rule: W A S D and the arrows, 5 steps a second)
+        const float x = vs->gameObject->transform->localPosition.x;
+        Keys({}); scene.Update(0.05f);
+        Keys({Input::KeyFromName("right"), 'w'}); scene.Update(0.5f);
+        CHECK(vs->gameObject->transform->localPosition.x > x + 0.5f);
+        CHECK(vs->gameObject->transform->localPosition.y > 0.5f);
+        Keys({});
     }
     {
         Scene scene("Spin");
@@ -225,7 +235,7 @@ int main() {
         auto* vs = Attach(scene, "Coin", T("Pickup"));
         scene.Start();
         vs->OnTriggerEnter3D(nullptr);
-        CHECK(vs->GetVariable("score").AsFloat() == 1.0f);
+        CHECK(okay::vs::SceneVariables(&scene)["score"].AsFloat() == 1.0f);   // the scene's score (its rule: Collect on touch)
         CHECK(!vs->gameObject->active);
     }
     {

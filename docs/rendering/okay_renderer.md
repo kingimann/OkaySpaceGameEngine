@@ -2245,8 +2245,8 @@ maps (`DrawShadowTint`, `shadow_tint.okayshader`) and the particle pass (`Partic
 
 **1. The red tests.** `property_registry` (94 976 checks) and round 9's wave step with `OKAY_TEST_SHOTS` set (the
 showcase pictures drawn first: still 0.86, moved 2.50, running 2.58, six waves 2.15) both pass in this round's build
-without a change. The `Water.spectrumKind` failure did not reproduce here (Release build of this branch); after the merge
-of main it was run again (see "Checked"). The wave step's extra frames were most likely made harmless by the merge
+without a change. The `Water.spectrumKind` failure did not reproduce here (Release build of this branch, before and
+after the merge of main and of the fixed round 11 branch: 94 976 checks, 0 failures); its cause was not found. The wave step's extra frames were most likely made harmless by the merge
 of main into round 10 (`RestartHistory` now also forgets the kept distance picture, `m_earlyDistKey`); not proven by a run
 of the older build.
 
@@ -2330,7 +2330,8 @@ floor, lit from straight above):
 also with `OKAY_TEST_SHOTS` set; `okay_renderer` (Noop) 5064: the `cutout` and `particlesshadow` records saved, loaded,
 saved again, an old file, hostile levels, the presets; `display_settings` 666: the new switch's key, label, variable and
 levels; `gltf_pbr_maps` 49: MASK with and without a cut-off, BLEND, OPAQUE, a cut-off of 0, each saved and loaded;
-`property_registry` 94 976; `PassProgram::AllUnboundDraws()` 0. **The new checks fail before:** run against round 11's
+`property_registry` 94 976; `okr_shaders` 66545 (the new variants in every shader language), `okr_shaders_bgfx` 1854,
+`okr_shaders_gl` 122; `PassProgram::AllUnboundDraws()` 0; all again after merging main. **The new checks fail before:** run against round 11's
 shaders (`OKAY_SHADER_DIR`), 10 of the round's checks fail (the blended sheet 1.00 at all four points, the sheet not cut
 in lit, the traced frame -0.03 at all four, the puffs let through 1.00); the shadow maps' halves pass even then, because
 round 11's `shadow_cutout.okayshader` already cut by its picture (nothing drew it before this round: the C++ is the

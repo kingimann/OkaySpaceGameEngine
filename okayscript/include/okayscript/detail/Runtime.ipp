@@ -688,6 +688,9 @@ template <class V> bool BasicRuntime<V>::GuardWalk(const std::string& path, int 
         if (!Has(first)) return false;
         obj = Get(first);
         first.clear();
+        // a List or Map a parameter or a `foreach` name holds (not in a struct) is read only too, as natively: `ref`
+        // lends it to be changed (design note 139)
+        if (dot == std::string::npos && detail::IsPlainCollection(obj)) return true;
     }
     const UserClass* c = ClassOf(obj);
     if (!c || !c->isStruct) return false;
@@ -715,9 +718,13 @@ template <class V> void BasicRuntime<V>::GuardEnd(bool on, const V& obj, const s
     if (!on) return;
     const UserClass* c = ClassOf(obj);
     if (method) {
-        if (!c || !c->isStruct) return;
-        auto m = c->methods.find(*method);
-        if (m == c->methods.end() || !m->second.decl.refThis) return;
+        if (!c) {   // `xs.Add(1)` on a List or Map that can only be read (design note 139)
+            if (!detail::IsPlainCollection(obj) || !detail::ChangesCollection(*method)) return;
+        } else {
+            if (!c->isStruct) return;
+            auto m = c->methods.find(*method);
+            if (m == c->methods.end() || !m->second.decl.refThis) return;
+        }
     } else if (c ? !c->isStruct : !(obj.IsArray() || obj.IsMap())) {
         return;
     }
@@ -728,8 +735,7 @@ template <class V> void BasicRuntime<V>::GuardEnd(bool on, const V& obj, const s
         msg = "error OS2006: `" + name + "` is a `foreach` name: it can be read, not changed (change the item through "
               "the list, `xs[i] = ..`)";
     else
-        msg = "error OS2006: `" + name + "` is a parameter: it can be read, not changed (return the changed value; `ref` "
-              "parameters need `okayscript run`)";
+        msg = "error OS2006: `" + name + "` is a parameter: it can be read, not changed (`ref` lends it to be changed)";
     throw RuntimeError(msg, Ln(line));
 }
 template <class V> bool BasicRuntime<V>::HasDestructor(const UserClass* c) const {
@@ -1105,7 +1111,8 @@ V BasicRuntime<V>::InvokeCall(const FunctionDecl& fn, const V* args, std::size_t
         for (std::size_t i = 0; i < np; ++i) {
             const unsigned char k = i < fn.paramKinds.size() ? fn.paramKinds[i] : 0;
             V v;
-            if (i < argc) v = args[i];
+            if (i < argc) v = args[i].IsMap() || fn.IsRefParam(i) ? detail::RefArgument(fn, i, args[i], k) : args[i];
+            else if (fn.IsRefParam(i)) detail::RefArgument(fn, i, V{}, k);   // a `ref` parameter left out
             else if (fn.HasDefault(i)) v = detail::DefaultArg(*this, fn, i);
             else if (k) v = DefaultForKind<V>(k);
             if (i < fn.paramItems.size() && fn.paramItems[i]) v = detail::TypedCollection<V>(std::move(v), fn.paramItems[i], true);
@@ -1118,7 +1125,8 @@ V BasicRuntime<V>::InvokeCall(const FunctionDecl& fn, const V* args, std::size_t
         for (std::size_t i = 0; i < np; ++i) {
             const unsigned char k = i < fn.paramKinds.size() ? fn.paramKinds[i] : 0;
             V v;
-            if (present[i]) v = slot[i];
+            if (present[i]) v = slot[i].IsMap() || fn.IsRefParam(i) ? detail::RefArgument(fn, i, slot[i], k) : slot[i];
+            else if (fn.IsRefParam(i)) detail::RefArgument(fn, i, V{}, k);
             else if (fn.HasDefault(i)) v = detail::DefaultArg(*this, fn, i);
             else v = k ? DefaultForKind<V>(k) : V{};
             if (i < fn.paramItems.size() && fn.paramItems[i]) v = detail::TypedCollection<V>(std::move(v), fn.paramItems[i], true);
@@ -1138,8 +1146,32 @@ V BasicRuntime<V>::InvokeCall(const FunctionDecl& fn, const V* args, std::size_t
     // A stray break/continue (no loop around it) ends the function, like return.
     if (RunChunk(code, frame.slots, frame.state) == Flow::Return) ret = std::move(retVal);
     curLine = callerLine; curCol = callerCol;
-    if (fn.returnKind & 0x0F) return CoerceToKind<V>(fn.returnKind, ret, what());
-    return ret;
+    if (fn.returnKind & 0x0F) ret = CoerceToKind<V>(fn.returnKind, ret, what());
+    if (fn.paramRef.empty()) return ret;
+    // `ref` parameters (design note 139): their last values go back with the result, one per argument of the call,
+    // for the caller's code to write into its places (__ref_result, __ref_out)
+    V outs = V::MakeArray();
+    outs.AsArray()->resize(argc);
+    for (std::size_t i = 0; i < np; ++i) {
+        if (!fn.IsRefParam(i)) continue;
+        std::size_t at = i;
+        if (names) {   // the argument that named it, or the one in its place
+            std::size_t positional = 0;
+            while (positional < names->size() && (*names)[positional].empty()) ++positional;
+            if (i >= positional)
+                for (at = positional; at < names->size() && (*names)[at] != fn.params[i]; ++at) {}
+        }
+        if (at >= argc) continue;
+        const int s = i < code.paramSlot.size() ? code.paramSlot[i] : -1;
+        V last;
+        if (s >= 0) last = frame.slots[(std::size_t)s];
+        else if (auto box = scopes.back().env.AsMap()) {
+            auto f = box->find(fn.params[i]);
+            if (f != box->end()) last = f->second;
+        }
+        (*outs.AsArray())[at] = std::move(last);
+    }
+    return detail::RefResult(std::move(ret), std::move(outs));
 }
 
 template <class V> V BasicRuntime<V>::ClosureOf(const V& f) const {

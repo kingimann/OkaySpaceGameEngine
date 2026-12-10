@@ -167,11 +167,14 @@ int main() {
         CHECK_EQ(column, 12);   // the backslash
     }
 
-    TEST("`ref` parameters are refused, not ignored (a script function gets a copy)");
-    CHECK_EQ(Run("function Bump(ref int n) {\n  n += 1\n}"),
-             std::string("ERROR syntax 1: `ref` parameters are not in script files yet: a script function gets a copy, so the change would not reach the caller; return the new value instead (`n = F(n)`), or compile the program with `okayscript run`"));
-    CHECK_EQ(Run("function F(int a, ref string s) {\n}"),
-             std::string("ERROR syntax 1: `ref` parameters are not in script files yet: a script function gets a copy, so the change would not reach the caller; return the new value instead (`n = F(n)`), or compile the program with `okayscript run`"));
+    TEST("`ref` parameters: the caller's place gets the parameter's last value (design note 139)");
+    CHECK_EQ(Run("function Bump(ref int n) {\n  n += 1\n}\nvar a = 1\nBump(ref a)\nprint(a)"), std::string("2\n"));
+    CHECK_EQ(Run("function Bump(ref int n) {\n  n += 1\n}\nvar a = 1\nBump(a)"),
+             std::string("ERROR runtime 5: error OS2048: `Bump` changes this argument: write `ref` before it"));
+    CHECK_EQ(Run("function F(int n) {\n}\nvar a = 1\nF(ref a)"),
+             std::string("ERROR runtime 4: error OS2048: this parameter of `F` is not `ref`: leave `ref` out"));
+    CHECK_EQ(Run("var f = function (int a, ref string s) {\n}"),
+             std::string("ERROR syntax 1: `ref` parameters are for named functions and methods (`function F(ref long n)`): a local function, a function value, a constructor or an operator gets a copy; return the new value instead (`n = F(n)`)"));
     CHECK_EQ(Run("function F(ref) {\n  return ref + 1\n}\nprint(F(1))"), std::string("2\n"));   // `ref` alone is a name
     CHECK_EQ(Run("class C {\n  public int n = 1\n  public function Up(ref this) {\n    n += 1\n  }\n}\nvar c = new C()\nc.Up()\nprint(c.n)"),
              std::string("2\n"));   // `ref this`: a script's objects are shared already

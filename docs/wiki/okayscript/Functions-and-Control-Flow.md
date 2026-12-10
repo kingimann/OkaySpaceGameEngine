@@ -93,7 +93,9 @@ true
 
 ## Parameters: read, ref and own
 
-Status: **Implemented**.
+Status: **Implemented**. The script VM has `ref` parameters on named functions and methods since 2026-12-10 (design
+note 139; the caller's place gets the parameter's last value when the call ends) and the read rule for List and Map
+parameters in `okayscript script`; it has no `own`.
 
 How a parameter receives its argument is written on the parameter, and for `ref` again at the call:
 
@@ -141,6 +143,31 @@ Keep(own s)
 6
 4
 moved away
+```
+
+The same in a script file, run by the script VM:
+
+```okayscript vm
+function Bump(ref long n) {
+    n += 1
+}
+function Fill(ref List<long> xs, long count) {
+    for i in 0..count {
+        xs.Add(i)
+    }
+}
+long x = 5
+Bump(ref x)
+print(x)
+List<long> ys = []
+Fill(ref ys, 3)
+Bump(ref ys[2])
+print(ys)
+```
+
+```output
+6
+[0, 1, 3]
 ```
 
 Forgetting `ref`:

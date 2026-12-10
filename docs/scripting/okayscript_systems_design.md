@@ -11428,3 +11428,47 @@ fuzz 232 checks). Not run: the engine's VM build and Windows.
 **Written from, and IP.** Written from our native compiler's rules (`Check.cpp` MatchCore, IsPattern, NoneValue and
 their OS2050, OS2051, OS2053, OS2104 messages; the wiki's Data Types and Variables and Functions and Control Flow
 pages) and the VM's parser, in our own words. **Possible IP conflicts:** none found.
+
+## 139. One syntax for native and VM: `ref` parameters, and List and Map parameters read only, in the script VM (2026-12-10)
+
+`LANGUAGE_COMPLETENESS.md` S-80 and U-10: the VM refused `ref` on a parameter since 2026-12-08 (it had been ignored),
+and a List or Map parameter without `ref` could be changed there (natively OS2006, design note 134).
+
+- **`ref T n`** on a named function's or method's parameter (`FunctionDecl::paramRef`; bytecode format 1.5 keeps the
+  marks after a function's flags byte). A local function, a function value, a constructor and an operator still refuse
+  it with a message. A `ref` parameter is not read only (Compile.cpp, Function).
+- **`F(ref x)`**: the VM passes the place's value marked (`__ref_mark`); the called function checks each argument
+  against its parameter, as the native checker does: a `ref` parameter without `ref` at the call and `ref` before
+  another parameter's argument are OS2048, and in the typed number model a `ref` argument has exactly the parameter's
+  number type (OS2002, `TypedTypeName`). When the body ends, the `ref` parameters' last values go back with the result
+  (`RefResult`), one per argument of the call (named arguments too), and the call's code, made by the parser
+  (`WithRefWrites`), writes each into its place: `__ref_result($r = F(..), x = __ref_out($r, 0, "F"))`. The place may
+  be a variable, a field (`q.x`) or a list item (`ys[i]`, its index worked out once); anything else is OS2019, and the
+  same variable twice in one call OS2049, as natively. So the caller's place ends with what the function left in the
+  parameter: the native result for every program the native checker accepts (it refuses two `ref`s to one value).
+- **Read-only Lists and Maps.** With the typed number model on, a List or Map that a parameter or a `foreach` name
+  holds directly (not inside a struct) is read only, as natively: `xs[i] = v` and a changing method (`Add`, `Insert`,
+  `Remove`, `RemoveAt`, `RemoveLast`, `Clear`, `Set`, `Sort`, `Reverse`, `Push`, `Pop`, and the lower-case forms) are
+  OS2006 while running, at the statement's line (`GuardWalk`, `GuardEnd`, `IsPlainCollection`, `ChangesCollection`).
+  Reading them (`Count`, `Contains`, `xs[i]`, `foreach`) is unchanged. The OS2006 message for a parameter is now the
+  native one ("`ref` lends it to be changed").
+- **A bug found on the way:** a method written `(ref this, long by)` took `this` as its first parameter, so `c.Add(2)`
+  gave 2 to `this` and nothing to `by` (it added nothing). `ref this` is no parameter now; the arguments are the ones
+  after it.
+- **The engine's rules:** `ref` parameters work there too (they are not part of the number model); the read-only check
+  of Lists and Maps is compiled only with the typed number model, so engine game scripts keep changing them.
+- **Still different:** two `ref` arguments to items of one list with the same index are not refused while running
+  (natively a panic); the place is written when the call ends, not while it runs (a function that also reads the
+  caller's variable by another way, natively refused, would see the old value).
+
+**Tests.** `tests/both/agree/ref_parameter` (was `vm_refuses/`), `ref_parameters`, `method_ref_this_args`;
+`tests/both/refuse/ref_missing_at_call`, `ref_not_a_ref_parameter`, `ref_not_a_place`, `ref_lent_twice`,
+`ref_wrong_type`, `list_param_add`, `list_param_set_item`, `map_param_set`, `foreach_list_add`; `tests/both/panic/
+ref_param_overflow`; `okayscript/tests/test_errors.cpp` (`ref` under the engine's rules, OS2048 both ways, a function
+value refused) and `test_bytecode.cpp` "`ref` parameters survive a bytecode file". The new agree programs also run
+from bytecode files. `run_both.sh`: 486 passed, 0 failed.
+
+**Written from, and IP.** Written from our native compiler's parameter rules (`Check.cpp`, its OS2048, OS2049, OS2019,
+OS2002 and OS2006 messages; the wiki's Functions and Control Flow page) and the VM's existing place guard, in our own
+words. Passing a value in and writing it back when the call ends is a general technique (call by value-result).
+**Possible IP conflicts:** none found.

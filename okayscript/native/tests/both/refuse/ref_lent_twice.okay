@@ -1,0 +1,8 @@
+// One call cannot lend the same variable to be changed twice (OS2049, design note 139).
+function Swap(ref int a, ref int b) {
+    int t = a
+    a = b
+    b = t
+}
+int x = 1
+Swap(ref x, ref x)

@@ -134,7 +134,7 @@ explains it.
 | `public` / `private` on members | enforced while compiling (OS2190) | enforced while running | |
 | Properties `get` / `set` | yes | yes | [Structures and Objects](Structures-and-Objects#properties-get-and-set) |
 | `interface`, generics `<T>`, `extend` | yes | no | |
-| `ref` parameters, `F(ref x)` | yes | refused (an error since 2026-12-08; before, the word was ignored and the caller's variable never changed) | in a script, return the new value: `n = F(n)` |
+| `ref` parameters, `F(ref x)` | yes | yes since 2026-12-10 on named functions and methods: the place gets the parameter's last value when the call ends (design note 139); a List or Map parameter without `ref` is read only in `okayscript script`, as natively | before 2026-12-10 refused, and before 2026-12-08 the word was ignored |
 | A function's name as a value, `var f = Add` | yes | refused (an error since 2026-12-08; before, it read as `0`) | in a script, wrap the call in a lambda: `(a, b) => Add(a, b)` |
 | Lambdas and closures | yes | yes | a script's closures see later changes; a program's copy or borrow, checked |
 | Typed errors `throws` / `try` / `catch` | yes (errors are enums) | `try`/`catch`/`finally`, throw any value | the `try F(..)` expression is refused in a script (before 2026-12-08 `return try F(..)` returned `0` without calling F) |

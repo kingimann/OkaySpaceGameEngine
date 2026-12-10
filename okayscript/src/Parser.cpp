@@ -369,7 +369,7 @@ private:
     FunctionDecl ParseFunction(std::string& nameOut) {
         Expect(Tok::Function, "'function'");
         nameOut = Expect(Tok::Ident, "function name").text;
-        return ParseParamsAndBody(true);
+        return ParseParamsAndBody(true, true);
     }
     // Modifier words before `function`, `var` or a type: `public`, `static`, `private` ...
     static bool IsModifierWord(const std::string& w) {
@@ -571,31 +571,42 @@ private:
 
     // Shared by `function f(...)`, local functions and `function (..) { }` values: parse the parameter list
     // (params may be bare `a` or typed `int a`), the result type after `->` when `result` allows one, and the body.
-    // `ref int n`: a script function gets a copy of a number or text, so a change could not reach the caller; the
-    // VM refuses it rather than ignore the word (`ref this` stays: a script's objects are shared already). The native
-    // compiler has `ref` parameters (the caller writes `F(ref x)`).
-    void RefuseRefParameter() const {
-        if (!Check(Tok::Ident) || Peek().text != "ref") return;
+    // `ref int n` (design note 139): a named function's or method's parameter the caller lends to be changed
+    // (`F(ref x)`). Elsewhere (a local function, a function value, a constructor, an operator) the VM refuses it
+    // rather than ignore the word (`ref this` stays). True when the word was read.
+    bool RefParameterAhead(bool allowed) {
+        if (!Check(Tok::Ident) || Peek().text != "ref") return false;
         const Token& n = m_toks[m_pos + 1];
-        if (n.type != Tok::Ident || n.text == "this") return;   // `ref` alone is a parameter's name; `ref this` is fine
-        throw ScriptError("`ref` parameters are not in script files yet: a script function gets a copy, so the change "
-                          "would not reach the caller; return the new value instead (`n = F(n)`), or compile the "
-                          "program with `okayscript run`", Peek().line, Peek().column);
+        if (n.type != Tok::Ident || n.text == "this" || n.line != Peek().line) return false;   // `ref` alone is a name
+        if (!allowed)
+            throw ScriptError("`ref` parameters are for named functions and methods (`function F(ref long n)`): a local "
+                              "function, a function value, a constructor or an operator gets a copy; return the new "
+                              "value instead (`n = F(n)`)", Peek().line, Peek().column);
+        ++m_pos;
+        return true;
     }
-    FunctionDecl ParseParamsAndBody(bool result = false) {
+    FunctionDecl ParseParamsAndBody(bool result = false, bool refs = false) {
         FunctionDecl decl;
         Expect(Tok::LParen, "'('");
         if (Check(Tok::Ident) && Peek().text == "ref" && m_toks[m_pos + 1].type == Tok::Ident &&
-            m_toks[m_pos + 1].text == "this")
+            m_toks[m_pos + 1].text == "this") {
             decl.refThis = true;   // `ref this`: the method may change its object (design note 134)
+            // not a parameter: the arguments are the ones after it (before design note 139 `this` took the first)
+            if (m_toks[m_pos + 2].type == Tok::Comma) m_pos += 3;
+            else if (m_toks[m_pos + 2].type == Tok::RParen) m_pos += 2;
+        }
         if (!Check(Tok::RParen)) {
             do {
                 // `dt`, `float dt`, `List<int> xs`, `ref int n` — the last identifier is the name.
+                const bool isRef = RefParameterAhead(refs);   // `ref long n` (design note 139)
                 const unsigned char opt = OptionalKindAhead();   // `long? n`: its argument becomes a `T?` (design note 138)
                 const unsigned char pk = opt ? (unsigned char)0 : (unsigned char)(DeclKindAhead() & 0x0F);
                 const auto item = ItemKindAhead();   // `List<int> xs`: its argument's items (design note 131)
-                RefuseRefParameter();
                 std::string p = ConsumeIdentRun("parameter");
+                if (isRef) {
+                    decl.paramRef.resize(decl.params.size());
+                    decl.paramRef.push_back(1);
+                }
                 ExprPtr def;
                 if (Match(Tok::Assign)) def = ParseExpression();   // `void Heal(int hp, int bonus = 2)`
                 else if (!decl.defaults.empty() && decl.defaults.back())
@@ -2228,7 +2239,8 @@ private:
     }
 
     // `Heal(5)` or `Heal(bonus: 4, hp: 1)`. A name is a bare identifier followed by ':'.
-    void ParseCallArguments(std::vector<ExprPtr>& args, std::vector<std::string>& names) {
+    struct RefArg { std::size_t arg; std::string name; std::string index; int line, column; };   // design note 139
+    void ParseCallArguments(std::vector<ExprPtr>& args, std::vector<std::string>& names, std::vector<RefArg>* refs = nullptr) {
         if (Check(Tok::RParen)) return;
         do {
             std::string nm;
@@ -2237,8 +2249,71 @@ private:
                 m_pos += 2;
             }
             names.push_back(std::move(nm));
+            if (RefArgumentAhead()) {   // `F(ref x)` (design note 139)
+                if (!refs)
+                    throw ScriptError("error OS2048: `ref` lends a place to a function's `ref` parameter (`F(ref x)`); "
+                                      "this call has none", Peek().line, Peek().column);
+                args.push_back(ParseRefArgument(args.size(), *refs));
+                continue;
+            }
             args.push_back(ParseExpression());
         } while (Match(Tok::Comma));
+    }
+    // ---- `ref` arguments (design note 139). The VM passes `ref x` as a marked value (`__ref_mark`); the called
+    // function gives back its `ref` parameters' last values with its result, and the call's code writes each into its
+    // place (`__ref_result($r = F(..), x = __ref_out($r, 0, "F"))`): the caller's variable, field or list item ends with
+    // what the function left in the parameter, as natively. A list item's index is worked out once.
+    bool RefArgumentAhead() const {
+        if (!Check(Tok::Ident) || Peek().text != "ref") return false;
+        const Token& n = m_toks[m_pos + 1];
+        return n.line == Peek().line && n.type != Tok::Comma && n.type != Tok::RParen && n.type != Tok::Colon &&
+               n.type != Tok::Assign;
+    }
+    ExprPtr ParseRefArgument(std::size_t arg, std::vector<RefArg>& refs) {
+        const Token& word = Peek();
+        const int line = word.line;
+        ++m_pos;
+        const Token& at = Peek();
+        ExprPtr place = ParseExpression();
+        RefArg r{arg, "", "", at.line, at.column};
+        if (auto* v = dynamic_cast<VarExpr*>(place.get())) {
+            r.name = v->n;
+        } else if (auto* ix = dynamic_cast<IndexExpr*>(place.get()); ix && dynamic_cast<VarExpr*>(ix->arr.get())) {
+            r.name = static_cast<VarExpr*>(ix->arr.get())->n;
+            r.index = HiddenName("$refindex");   // `ref xs[i]`: i worked out once, for the argument and the write
+            Hoist(r.index, line);
+            ix->index = std::make_unique<AssignExpr>(r.index, std::move(ix->index));
+        } else {
+            throw ScriptError("error OS2019: this cannot be assigned to (`ref` lends a variable, a field or a list item)",
+                              at.line, at.column);
+        }
+        for (const RefArg& o : refs)
+            if (r.index.empty() && o.index.empty() && o.name == r.name)
+                throw ScriptError("error OS2049: `" + r.name + "` is lent to be changed twice in this call", at.line, at.column);
+        refs.push_back(r);
+        return CallOf("__ref_mark", line, std::move(place));
+    }
+    /// The call `call` (to `fname`) with `ref` arguments: its value, after each place got its parameter's last value.
+    ExprPtr WithRefWrites(ExprPtr call, const std::string& fname, const std::vector<RefArg>& refs, int line) {
+        if (refs.empty()) return call;
+        const std::string r = HiddenName("$ref");
+        Hoist(r, line);
+        auto res = std::make_unique<CallExpr>("__ref_result");
+        res->line = line;
+        res->args.push_back(std::make_unique<AssignExpr>(r, std::move(call)));
+        for (const RefArg& a : refs) {
+            auto out = std::make_unique<CallExpr>("__ref_out");
+            out->line = line;
+            out->args.push_back(VarOf(r, line));
+            out->args.push_back(std::make_unique<NumberExpr>((double)a.arg));
+            out->args.push_back(std::make_unique<StringExpr>(fname));
+            ExprPtr write;
+            if (a.index.empty()) write = std::make_unique<AssignExpr>(a.name, std::move(out));
+            else write = std::make_unique<IndexAssignExpr>(VarOf(a.name, line), VarOf(a.index, line), std::move(out));
+            write->line = line;
+            res->args.push_back(std::move(write));
+        }
+        return res;
     }
 
     // ---- `T?` patterns and `match` (design note 138), as natively: lowered to the VM's own nodes, so the bytecode
@@ -2784,8 +2859,13 @@ private:
             }
             if (Match(Tok::LParen)) {
                 auto call = std::make_unique<CallExpr>(name); call->line = Peek().line;
-                ParseCallArguments(call->args, call->argNames);
+                std::vector<RefArg> refs;
+                ParseCallArguments(call->args, call->argNames, &refs);
                 Expect(Tok::RParen, "')'");
+                if (!refs.empty()) {
+                    const int line = call->line;
+                    return WithRefWrites(std::move(call), name, refs, line);
+                }
                 // start_routine(blink(0.2)) names the routine instead of calling it now.
                 // Named arguments inside it (`blink(delay: 0.2)`) travel with the values.
                 if ((name == "start_routine" || name == "stop_routine") && call->args.size() == 1)

@@ -241,6 +241,15 @@ int main() {
         const std::string got = oktest::Run(typedBytes, &in);
         CHECK(got.find("Has(4)\nNone\nHas(3)\nERROR runtime 11: expected long?, found text") == 0);
     }
+    TEST("`ref` parameters survive a bytecode file (format 1.5, design note 139)");
+    {
+        const std::string b = Compile("function Bump(int a, ref int n) {\n  n += a\n}\nvar x = 1\nBump(2, ref x)\nprint(x)\n");
+        okayscript::Program p;
+        okayscript::ReadBytecode(b, p);
+        CHECK_EQ(p.functions.at("Bump").paramRef.size(), (std::size_t)2);
+        CHECK(!p.functions.at("Bump").IsRefParam(0) && p.functions.at("Bump").IsRefParam(1));
+        CHECK_EQ(RunText(b), std::string("3\n"));
+    }
     TEST("loaded chunks hold the same instructions as compiled ones");
     {
         okayscript::Program src;

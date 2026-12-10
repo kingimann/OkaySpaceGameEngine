@@ -110,6 +110,10 @@ struct FunctionDecl {
     bool isAsync = false;
     /// A method written `function M(ref this, ..)`: it may change the object it is called on (design note 134).
     bool refThis = false;
+    /// `ref long n` (design note 139): 1 for each parameter the caller lends to be changed (`F(ref x)`); empty when none.
+    /// The call gives back the parameters' last values, which the caller's code writes into its places.
+    std::vector<unsigned char> paramRef;
+    bool IsRefParam(std::size_t i) const { return i < paramRef.size() && paramRef[i]; }
     /// A method of a `struct` written without `ref this` (design note 134): with the typed number model on, its body
     /// may not change the struct, as natively (OS2006). `selfFields` are the struct's field names and
     /// `selfRefMethods` its `ref this` methods, which such a body may not call on itself. Empty otherwise.

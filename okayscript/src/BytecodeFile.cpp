@@ -194,6 +194,8 @@ private:
         o.U32((std::uint32_t)fn.paramItems.size());
         for (unsigned char k : fn.paramItems) o.U8(k);
         o.U8(fn.refThis ? 1 : 0);   // format 1.4: written `ref this` (design note 134)
+        o.U32((std::uint32_t)fn.paramRef.size());   // format 1.5: the `ref` parameters (design note 139)
+        for (unsigned char r : fn.paramRef) o.U8(r);
     }
     // A member's visibility as one byte: 0 private, 1 public, 2 internal (design note 75; files written before it hold
     // only 0 and 1, which mean the same).
@@ -589,6 +591,15 @@ private:
             const unsigned flags = in.U8();
             if (flags > 1) in.Bad("a function's flags are not known");
             fn.refThis = flags == 1;
+        }
+        if (m_minor >= 5) {
+            const std::size_t nr = in.Count(1);
+            if (nr > fn.params.size()) in.Bad("a function has more `ref` marks than parameters");
+            for (std::size_t i = 0; i < nr; ++i) {
+                const unsigned r = in.U8();
+                if (r > 1) in.Bad("a `ref` mark is " + std::to_string(r));
+                fn.paramRef.push_back((unsigned char)r);
+            }
         }
         m_pending.push_back(std::move(p));
     }

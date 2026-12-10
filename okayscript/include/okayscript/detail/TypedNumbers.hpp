@@ -307,6 +307,15 @@ inline std::string TypedName(const Num& n) {
     if (!n.real) return InfoOf(n.ik == IntKind::Lit ? IntKind::I32 : n.ik).name;
     return n.rk == RealKind::F32 ? "float" : "double";
 }
+/// The type of a typed number that is not a bare literal ("long", "double"), for the exact-type rule of a `ref`
+/// argument (design note 139); false for anything else.
+inline bool TypedTypeName(const Value& v, std::string& out) {
+    Num n;
+    if (!ToNum(v, n) || (n.real ? n.rk == RealKind::Lit : n.ik == IntKind::Lit)) return false;
+    if (!v.IntValuePtr() && !v.RealPtr()) return false;
+    out = TypedName(n);
+    return true;
+}
 /// The two ends of `for i in lo..hi` or `repeat hi` (lo 0) in the typed model, given one type as the native compiler
 /// gives them (okayscript/native/src/Check.cpp, RangeType): the type of the end that is not a literal; two literals are
 /// an int when both fit, else a long; two different types, a float or a char are refused with its messages. False when
@@ -339,6 +348,7 @@ inline bool TypedUnary(Tok, Value&) { return false; }
 inline bool TypedCoerce(unsigned char, const Value&, Value&) { return false; }
 inline void SettleLiteral(Value&) {}
 inline bool TypedCast(const std::string&, const Value&, Value&) { return false; }
+inline bool TypedTypeName(const Value&, std::string&) { return false; }
 #endif
 
 } // namespace detail

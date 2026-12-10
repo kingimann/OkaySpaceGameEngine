@@ -446,6 +446,57 @@ template <class V> V NewMap(std::vector<V>& a) {
             if (auto kv = pr.AsArray(); kv && kv->size() >= 2) (*v.AsMap())[(*kv)[0].AsString()] = (*kv)[1];
     return v;
 }
+// ---- `ref` arguments (design note 139): `F(ref x)` passes x marked ({"__ref": x}); a function with `ref` parameters
+// gives back {"__refcall": result, "__out": [last value of each `ref` argument, by argument]}, and the call's code
+// writes each into its place (Parser.cpp, WithRefWrites).
+template <class V> bool IsRefMark(const V& v) {
+    auto m = v.AsMap();
+    return m && m->count("__ref");
+}
+/// A List or Map value itself (not a class or struct object, a function value, an event or a `T?`).
+template <class V> bool IsPlainCollection(const V& v) {
+    if (v.IsArray()) return true;
+    auto m = v.AsMap();
+    return m && !IsClassInstance(v) && !IsCallableValue(v) && !m->count("__optional") && !m->count("__ref");
+}
+/// A List or Map method that changes it (natively one that takes `ref this`).
+inline bool ChangesCollection(const std::string& m) {
+    static const char* const kChanging[] = {"Add", "AddRange", "Clear", "Dequeue", "Enqueue", "Insert", "Pop", "Push",
+        "Remove", "RemoveAll", "RemoveAt", "RemoveLast", "Reverse", "Set", "Sort", "TryAdd", "clear", "insert", "pop",
+        "push", "remove", "remove_at", "reverse", "set", "sort"};
+    for (const char* c : kChanging) if (m == c) return true;
+    return false;
+}
+/// Argument i of a call of fn: unmarked for a `ref` parameter (one not written `ref` at the call is OS2048, as is
+/// `ref` before an argument of another parameter); in the typed number model a `ref` argument has exactly the
+/// parameter's number type (OS2002).
+template <class V, class Fn> V RefArgument(const Fn& fn, std::size_t i, const V& v, unsigned char kind) {
+    const std::string name = fn.name.substr(fn.name.rfind('.') + 1);
+    const bool marked = IsRefMark(v);
+    if (!fn.IsRefParam(i)) {
+        if (marked) throw RuntimeError("error OS2048: this parameter of `" + name + "` is not `ref`: leave `ref` out", 0);
+        return v;
+    }
+    if (!marked) throw RuntimeError("error OS2048: `" + name + "` changes this argument: write `ref` before it", 0);
+    V item = v.AsMap()->at("__ref");
+    if constexpr (HasInt<V>::value) {
+        std::string had;
+        if (TypedNumbersOn() && IsExactNumberKind(kind) && TypedTypeName(item, had)) {
+            std::string want = KindName(kind, true);
+            want = want.substr(want.find(' ') + 1);
+            if (had != want)
+                throw RuntimeError("error OS2002: expected " + want + ", found " + had +
+                                   " (a `ref` argument has exactly the parameter's type)", 0);
+        }
+    }
+    return item;
+}
+template <class V> V RefResult(V ret, V outs) {
+    V m = V::MakeMap();
+    (*m.AsMap())["__refcall"] = std::move(ret);
+    (*m.AsMap())["__out"] = std::move(outs);
+    return m;
+}
 /// The builtins the parser's lowerings call (the standalone interpreter and the engine register the same set):
 /// `new List<T>()` and friends (__new_list, __new_array, __new_map), `List<int> xs = ..` (__typed_items, design note
 /// 126), and `T?` and `match` (design note 138): __optional(v, kind) is OptionalValue, __none() is None (the engine's
@@ -467,6 +518,27 @@ template <class V, class Map> void InstallSyntaxBuiltins(Map& b) {
     b["__item"] = [](std::vector<V>& a) { return a.empty() ? V{} : OptionalState(a[0]) == 2 ? OptionalItem(a[0]) : a[0]; };
     b["__bound"] = [](std::vector<V>&) { return V{true}; };
     b["__no_arm"] = [](std::vector<V>&) -> V { throw RuntimeError("no arm of this `match` takes the value", 0); };
+    b["__ref_mark"] = [](std::vector<V>& a) {   // `ref x` at a call (design note 139)
+        V m = V::MakeMap();
+        (*m.AsMap())["__ref"] = a.empty() ? V{} : a[0];
+        return m;
+    };
+    b["__ref_out"] = [](std::vector<V>& a) -> V {   // (result, argument, function): that `ref` argument's last value
+        auto m = a.size() >= 3 ? a[0].AsMap() : decltype(a[0].AsMap()){};
+        if (!m || !m->count("__out"))
+            throw RuntimeError("error OS2048: this parameter of `" + (a.size() >= 3 ? a[2].AsString() : std::string()) +
+                                   "` is not `ref`: leave `ref` out", 0);
+        auto list = m->at("__out").AsArray();
+        const std::size_t i = (std::size_t)SafeInt(a[1].AsFloat());
+        return list && i < list->size() ? (*list)[i] : V{};
+    };
+    b["__ref_result"] = [](std::vector<V>& a) -> V {
+        if (a.empty()) return V{};
+        auto m = a[0].AsMap();
+        if (!m) return a[0];
+        auto r = m->find("__refcall");
+        return r == m->end() ? a[0] : r->second;
+    };
 }
 } // namespace detail
 

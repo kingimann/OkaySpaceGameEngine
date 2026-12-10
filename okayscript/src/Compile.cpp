@@ -40,8 +40,9 @@ public:
     /// A local a lambda inside uses gets no slot: it lives in the frame's box (Chunk::boxNames), by name.
     void Function(const std::vector<std::string>& params, const StmtList& body, const FunctionDecl* decl = nullptr) {
         if (typed) {   // design note 134: a parameter can be read, not changed, as natively (OS2006)
-            for (const std::string& p : params)
-                if (p != "this") readOnly[p] = 0;
+            for (std::size_t i = 0; i < params.size(); ++i)   // a `ref` parameter may change (design note 139)
+                if (params[i] != "this" && !(decl && decl->params.size() == params.size() && decl->IsRefParam(i)))
+                    readOnly[params[i]] = 0;
             if (decl && !decl->selfFields.empty()) self = decl;
         }
         std::unordered_set<std::string> captured;
@@ -100,8 +101,7 @@ private:
         if (kind == 1)
             return "error OS2006: `" + root + "` is a `foreach` name: it can be read, not changed (change the item "
                    "through the list, `xs[i] = ..`)";
-        return "error OS2006: `" + root + "` is a parameter: it can be read, not changed (return the changed value; "
-               "`ref` parameters need `okayscript run`)";
+        return "error OS2006: `" + root + "` is a parameter: it can be read, not changed (`ref` lends it to be changed)";
     }
     /// An assignment to the name `n` (`n = v`, `n += v`, `n ??= v`, `n++`; dotted: `p.x = v`).
     void GuardName(const std::string& n) {

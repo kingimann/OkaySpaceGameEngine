@@ -1742,12 +1742,13 @@ const double TWO_P28 = 268435456.0
 const double TWO_M28 = 3.725290298461914e-09
 const double TWO_M54 = 5.551115123125783e-17
 
-// e^x = 2^m (out.hi + out.lo) for |x| <= 40 (out.hi + out.lo in [0.99, 2), good to about 2^-65 of it): ExpCore's steps
-// without the final rounding.
-function ExpSplit(double x, ref DD out) -> long {
+// e^(x + xl) = 2^m (out.hi + out.lo) for |x| <= 746 (out.hi + out.lo in [0.99, 2), good to about 2^-65 of it):
+// ExpCore's steps without the final rounding; xl is a low part of the argument (0 for a plain double; Erfc and Gamma
+// pass one, design note 180).
+function ExpSplit(double x, double xl, ref DD out) -> long {
     double kf = (x * INV_LN2N + MAGIC) - MAGIC
     long k = kf as long
-    double r = (x - kf * LN2N_HI) - kf * LN2N_LO
+    double r = ((x - kf * LN2N_HI) - kf * LN2N_LO) + xl
     long j = k & 63
     double p = r + r * r * (0.5 + r * (EXP_C0 + r * (EXP_C1 + r * (EXP_C2 + r * EXP_C3))))
     double th = EXP_T_HI[j]
@@ -1770,7 +1771,7 @@ function Expm1DD(double x, ref DD out) {
         QuickSum(s, TwoSumLo(x, h2, s) + (0.5 * hl + q), ref out)
         return
     }
-    long m = ExpSplit(x, ref out)
+    long m = ExpSplit(x, 0.0, ref out)
     double sc = Pow2(m)
     double h = out.hi * sc
     double l = out.lo * sc
@@ -1876,7 +1877,7 @@ public function Cosh<T: Floating>(T x) -> T {
             return 1.0  // 1 + x^2/2 rounds to 1
         }
         var e = DD { hi = 0.0, lo = 0.0 }
-        long m = ExpSplit(a, ref e)
+        long m = ExpSplit(a, 0.0, ref e)
         double sc = Pow2(m)
         double h = e.hi * sc
         double l = e.lo * sc
@@ -2223,3 +2224,418 @@ public function Fma<T: Floating>(T a, T b, T c) -> T {
         return Ldexp(CopySign(r2 - big, r), k)  // an answer that rounds to zero keeps the sign of the exact one
     }
 }
+
+// ---- the error function and the gamma function (design note 180; tracker row L-47). Coefficients and constants are
+// in the generated block below, worked out by okayscript/native/tests/math/fit_special.py (high-precision values from
+// the functions' definitions, Chebyshev interpolation, rounded to doubles; the largest error of each fit is in the
+// note). float versions compute in double and round once.
+
+// c[from] + c[from + 1] v + ... + c[from + n - 1] v^(n - 1), by Horner's rule.
+function Horner(double[] c, long from, long n, double v) -> double {
+    double s = c[from + n - 1]
+    long i = n - 2
+    while (i >= 0) {
+        s = s * v + c[from + i]
+        i--
+    }
+    return s
+}
+
+// erfc x = 2^m (out.hi + out.lo) for 0.5 <= x < 27.3, the returned m at least -1080. With h(x) = sqrt(pi) x e^(x^2)
+// erfc x (between 0.54 and 1, smooth, going to 1 like 1 - 1/(2x^2)), erfc x = e^(-x^2) h(x) / (x sqrt pi): h is a
+// polynomial in x - c on six intervals up to 4 (H0 = h(c) plus a small part), and in w = 1/x^2 above; x^2 is kept as
+// hi + lo for the exponential, and the product and the division by x keep their low parts.
+function ErfcCore(double x, ref DD out) -> long {
+    double h0 = 1.0
+    double p = 0.0
+    if (x >= 4.0) {
+        p = Horner(ERFC_W, 0, 15, 1.0 / (x * x))
+    } else {
+        long i = 5
+        if (x < 0.75) {
+            i = 0
+        } else if (x < 1.0) {
+            i = 1
+        } else if (x < 1.5) {
+            i = 2
+        } else if (x < 2.25) {
+            i = 3
+        } else if (x < 3.0) {
+            i = 4
+        }
+        h0 = ERFC_H0[i]
+        p = Horner(ERFC_X, i * 16, 16, x - ERFC_MID[i])  // x - c is exact (Sterbenz)
+    }
+    double sh = h0 * INV_SQRTPI_HI  // (h0 + p) / sqrt(pi) as hi + lo
+    double sl = TwoProdLo(h0, INV_SQRTPI_HI, sh) + (h0 * INV_SQRTPI_LO + p * INV_SQRTPI_HI)
+    double qh = x * x
+    var e = DD { hi = 0.0, lo = 0.0 }
+    long m = ExpSplit(-qh, -TwoProdLo(x, x, qh), ref e)
+    double nh = e.hi * sh
+    double nl = TwoProdLo(e.hi, sh, nh) + (e.hi * sl + e.lo * sh)
+    double q = nh / x
+    double pq = q * x
+    QuickSum(q, (((nh - pq) - TwoProdLo(q, x, pq)) + nl) / x, ref out)
+    return m
+}
+
+// erf x = x + x Q(x^2) for |x| < 0.84375 (Q fitted on [0, 0.72]), 1 - erfc |x| above (with erfc's low part), and +-1
+// from 6 on (erfc 6 is below 2^-54).
+public function Erf<T: Floating>(T x) -> T {
+    when T == float {
+        return Erf(x as double) as float
+    } else {
+        double ax = AbsNumber(x)
+        if (ax < 0.84375) {
+            return x + x * Horner(ERF_Q, 0, 11, x * x)
+        }
+        if (!(ax < 6.0)) {
+            return if (x != x) x else CopySign(1.0, x)
+        }
+        var c = DD { hi = 0.0, lo = 0.0 }
+        double sc = Pow2(ErfcCore(ax, ref c))  // m >= -40 here: exact
+        double ch = c.hi * sc
+        double a = 1.0 - ch
+        double r = a + (QuickSumLo(1.0, -ch, a) - c.lo * sc)
+        return if (x < 0.0) -r else r
+    }
+}
+
+// erfc x = 1 - erf x for |x| < 0.5 (1 - x and x Q(x^2) kept as hi + lo), ErfcCore from 0.5 on, 2 - erfc |x| below
+// -0.5; 0 from 27.3 on (the value is below half the smallest subnormal) and 2 below -6.
+public function Erfc<T: Floating>(T x) -> T {
+    when T == float {
+        return Erfc(x as double) as float
+    } else {
+        if (x != x) {
+            return x
+        }
+        double ax = AbsNumber(x)
+        if (ax < 0.5) {
+            double qv = Horner(ERF_Q, 0, 11, x * x)
+            double ph = x * qv
+            double a = 1.0 - x
+            double b = a - ph
+            return b + ((TwoSumLo(a, -ph, b) + TwoSumLo(1.0, -x, a)) - TwoProdLo(x, qv, ph))
+        }
+        if (x >= 27.3) {
+            return 0.0
+        }
+        if (x < -6.0) {
+            return 2.0
+        }
+        var c = DD { hi = 0.0, lo = 0.0 }
+        long m = ErfcCore(ax, ref c)
+        if (x > 0.0) {
+            if (m >= -1000) {
+                return (c.hi + c.lo) * Pow2(m)
+            }
+            return Ldexp(c.hi + c.lo, m)  // a subnormal answer: rounded again on the subnormal grid
+        }
+        double sc = Pow2(m)
+        double ch = c.hi * sc
+        double a = 2.0 - ch
+        return a + (QuickSumLo(2.0, -ch, a) - c.lo * sc)
+    }
+}
+
+// ln Gamma(y + yl) for y >= 10 (yl a small low part, |yl| <= ulp(y)) as hi + lo, good to about 1e-20 absolute:
+// Stirling's series (y - 1/2) ln y - y + ln sqrt(2 pi) + sum B_2k / (2k (2k - 1) y^(2k - 1)) for k = 1..8 (the next
+// term is below 2e-18 of the result at y = 10), plus yl times the derivative ln y - 1/(2y).
+function LogGammaBig(double y, double yl, ref DD out) {
+    var l = DD { hi = 0.0, lo = 0.0 }
+    LogCore(y, ref l)
+    double ah = y - 0.5
+    double al = TwoSumLo(y, -0.5, ah)
+    double ph = ah * l.hi
+    double pl = TwoProdLo(ah, l.hi, ph) + (ah * l.lo + al * l.hi)
+    double sh = ph - y
+    double sl = TwoSumLo(ph, -y, sh) + pl
+    double inv = 1.0 / y
+    double iy = y * inv
+    double invl = ((1.0 - iy) - TwoProdLo(y, inv, iy)) / y  // 1/y = inv + invl
+    double s0 = inv * STIRLING0_HI  // inv / 12 as hi + lo, then the small rest of the series
+    double tail = ((TwoProdLo(inv, STIRLING0_HI, s0) + (inv * STIRLING0_LO + invl * STIRLING0_HI)) +
+        inv * (inv * inv) * Horner(STIRLING, 0, 7, inv * inv)) + yl * (l.hi - 0.5 * inv)
+    double th = sh + LN_SQRT2PI_HI
+    double tl = TwoSumLo(sh, LN_SQRT2PI_HI, th) + (sl + LN_SQRT2PI_LO)
+    double uh = th + s0
+    QuickSum(uh, TwoSumLo(th, s0, uh) + (tl + tail), ref out)
+}
+
+// For 2^-54 <= x < 10 (and a low part xl): y = x + n >= 10 as hi + lo (the high part returned, the low part in yl) and
+// the product (x + xl) (x + 1 + xl) ... (x + n - 1 + xl) as hi + lo in `prod`, so Gamma(x + xl) = Gamma(y) / prod. xl
+// moves the product by xl times its log-derivative, the sum of 1 / (x + i).
+function GammaShift(double x, double xl, ref double yl, ref DD prod) -> double {
+    double ph = x
+    double pl = 0.0
+    double d = 1.0 / x
+    double k = 1.0
+    while (x + k < 10.0) {
+        double ah = x + k
+        double al = TwoSumLo(x, k, ah)
+        double nh = ph * ah
+        pl = TwoProdLo(ph, ah, nh) + (ph * al + pl * ah)
+        ph = nh
+        d = d + 1.0 / ah
+        k = k + 1.0
+    }
+    QuickSum(ph, pl + ph * (xl * d), ref prod)
+    double y = x + k
+    yl = TwoSumLo(x, k, y) + xl
+    return y
+}
+
+// ln Gamma(x + xl) for 2^-54 <= x < 2^500 as hi + lo, good to about 1e-20 absolute.
+function LogGammaPos(double x, double xl, ref DD out) {
+    if (x >= 10.0) {
+        LogGammaBig(x, xl, ref out)
+        return
+    }
+    double yl = 0.0
+    var prod = DD { hi = 0.0, lo = 0.0 }
+    double y = GammaShift(x, xl, ref yl, ref prod)
+    LogGammaBig(y, yl, ref out)
+    var lp = DD { hi = 0.0, lo = 0.0 }
+    LogOfDD(prod.hi, prod.lo, ref lp)
+    SubDD(out.hi, out.lo, lp.hi, lp.lo, ref out)
+}
+
+// Gamma(x + xl) = 2^m (out.hi + out.lo) for 2^-54 <= x <= 200: e^(ln Gamma) kept as 2^m (hi + lo), divided by the
+// product of GammaShift below 10.
+function GammaPos(double x, double xl, ref DD out) -> long {
+    var g = DD { hi = 0.0, lo = 0.0 }
+    if (x >= 10.0) {
+        LogGammaBig(x, xl, ref g)
+        return ExpSplit(g.hi, g.lo, ref out)
+    }
+    double yl = 0.0
+    var prod = DD { hi = 0.0, lo = 0.0 }
+    double y = GammaShift(x, xl, ref yl, ref prod)
+    LogGammaBig(y, yl, ref g)
+    var e = DD { hi = 0.0, lo = 0.0 }
+    long m = ExpSplit(g.hi, g.lo, ref e)
+    double q = e.hi / prod.hi
+    double pq = q * prod.hi
+    QuickSum(q, ((((e.hi - pq) - TwoProdLo(q, prod.hi, pq)) + e.lo) - q * prod.lo) / prod.hi, ref out)
+    return m
+}
+
+// sin(pi x) as hi + lo for |x| < 2^52, x not a whole number: x = k + r with |r| <= 1/2 exact; for |r| <= 1/4,
+// r (pi + r^2 T(r^2)); above, cos(pi u) with u = 1/2 - |r| (exact) as 1 - (pi^2/2) u^2 + u^4 C(u^2); times (-1)^k.
+function SinPi(double x, ref DD out) {
+    double k = Round(x)
+    double r = x - k
+    double ar = AbsNumber(r)
+    double h = 0.0
+    double l = 0.0
+    if (ar <= 0.25) {
+        double z = r * r
+        h = r * PI_HI
+        l = TwoProdLo(r, PI_HI, h) + r * (PI_LO + z * Horner(SINPI_T, 0, 9, z))
+    } else {
+        double u = 0.5 - ar
+        double z = u * u
+        double zl = TwoProdLo(u, u, z)
+        double ph = z * PI2O2_HI
+        double pl = TwoProdLo(z, PI2O2_HI, ph) + (z * PI2O2_LO + zl * PI2O2_HI)
+        h = 1.0 - ph
+        l = (QuickSumLo(1.0, -ph, h) - pl) + z * z * Horner(COSPI_C, 0, 9, z)
+        if (r < 0.0) {
+            h = -h
+            l = -l
+        }
+    }
+    double half = k * 0.5
+    if (half != Trunc(half)) {
+        h = -h
+        l = -l
+    }
+    QuickSum(h, l, ref out)
+}
+
+// ln |Gamma(x)| (C's lgamma): for x > 0 from LogGammaPos, with ln Gamma(1 + e) = e (-gamma + e G1(e)) and ln Gamma(2 +
+// e) = e ((1 - gamma) + e G2(e)) for |e| <= 1/8 (where the value goes through 0); for x < 0 ln pi - ln |sin pi x| -
+// ln Gamma(1 - x), every part as hi + lo. +inf at 0, at the negative whole numbers and at the infinities.
+public function LogGamma<T: Floating>(T x) -> T {
+    when T == float {
+        return LogGamma(x as double) as float
+    } else {
+        if (x != x) {
+            return x
+        }
+        double ax = AbsNumber(x)
+        if (ax == INF || x == 0.0) {
+            return INF
+        }
+        if (ax < TWO_M54) {
+            return -Log(ax)  // ln |Gamma x| = -ln |x| - gamma x + ..., the rest below half an ulp
+        }
+        if (x > 0.0) {
+            double e1 = x - 1.0
+            if (AbsNumber(e1) <= 0.125) {
+                double t = e1 * (LGAMMA_C1_LO + e1 * Horner(LGAMMA_G1, 0, 15, e1))
+                double rh = e1 * LGAMMA_C1_HI
+                return rh + (TwoProdLo(e1, LGAMMA_C1_HI, rh) + t)
+            }
+            double e2 = x - 2.0
+            if (AbsNumber(e2) <= 0.125) {
+                double t = e2 * (LGAMMA_C2_LO + e2 * Horner(LGAMMA_G2, 0, 12, e2))
+                double rh = e2 * LGAMMA_C2_HI
+                return rh + (TwoProdLo(e2, LGAMMA_C2_HI, rh) + t)
+            }
+            if (x > TWO_P500) {
+                return x * (Log(x) - 1.0)  // the rest is below half an ulp; past 2.5e305 it is +inf
+            }
+            var g = DD { hi = 0.0, lo = 0.0 }
+            LogGammaPos(x, 0.0, ref g)
+            return g.hi + g.lo
+        }
+        if (ax >= 4503599627370496.0 || x == Trunc(x)) {
+            return INF  // a pole (every double from 2^52 on is a whole number)
+        }
+        var s = DD { hi = 0.0, lo = 0.0 }
+        SinPi(x, ref s)
+        var ls = DD { hi = 0.0, lo = 0.0 }
+        if (s.hi < 0.0) {
+            LogOfDD(-s.hi, -s.lo, ref ls)
+        } else {
+            LogOfDD(s.hi, s.lo, ref ls)
+        }
+        double yh = 1.0 - x
+        var g = DD { hi = 0.0, lo = 0.0 }
+        LogGammaPos(yh, TwoSumLo(1.0, -x, yh), ref g)
+        SubDD(LN_PI_HI, LN_PI_LO, ls.hi, ls.lo, ref ls)
+        SubDD(ls.hi, ls.lo, g.hi, g.lo, ref ls)
+        return ls.hi + ls.lo
+    }
+}
+
+// Gamma(x) (C's tgamma): e^(ln Gamma) for x >= 10; Gamma(y) / (x (x + 1) ... (x + n - 1)) below (GammaPos); for x < 0
+// pi / (sin(pi x) Gamma(1 - x)) with every part as hi + lo, scaled back at the end. +-inf at +-0, NaN at the negative
+// whole numbers and at -inf, +inf above 171.62, +-0 below -190.
+public function Gamma<T: Floating>(T x) -> T {
+    when T == float {
+        return Gamma(x as double) as float
+    } else {
+        if (x != x) {
+            return x
+        }
+        double ax = AbsNumber(x)
+        if (ax < TWO_M54) {
+            return 1.0 / x  // 1/x - gamma + ...: gamma is below half an ulp of 1/x; +-inf at +-0
+        }
+        if (x > 0.0) {
+            if (x > 171.7) {
+                return INF
+            }
+            if (x >= 10.0) {
+                var g = DD { hi = 0.0, lo = 0.0 }
+                LogGammaBig(x, 0.0, ref g)
+                return ExpCore(g.hi, g.lo)
+            }
+            var e = DD { hi = 0.0, lo = 0.0 }
+            double sc = Pow2(GammaPos(x, 0.0, ref e))  // below 20: 2^m with m < 60
+            return (e.hi + e.lo) * sc
+        }
+        if (x == -INF || x == Trunc(x)) {
+            return NAN  // a pole, or -inf (also every double below -2^52)
+        }
+        var s = DD { hi = 0.0, lo = 0.0 }
+        SinPi(x, ref s)
+        if (x < -190.0) {
+            return CopySign(0.0, s.hi)  // below the smallest subnormal
+        }
+        double yh = 1.0 - x
+        var g = DD { hi = 0.0, lo = 0.0 }
+        long m = GammaPos(yh, TwoSumLo(1.0, -x, yh), ref g)
+        double dh = s.hi * g.hi
+        double dl = TwoProdLo(s.hi, g.hi, dh) + (s.hi * g.lo + s.lo * g.hi)
+        var q = DD { hi = 0.0, lo = 0.0 }
+        DivDD(PI_HI, PI_LO, dh, dl, ref q)
+        if (m <= 1000) {
+            return (q.hi + q.lo) * Pow2(-m)
+        }
+        return Ldexp(q.hi + q.lo, -m)  // a subnormal answer: rounded again on the subnormal grid
+    }
+}
+
+// ---- BEGIN GENERATED by okayscript/native/tests/math/fit_special.py (do not edit by hand)
+double[11] ERF_Q = [
+    0.12837916709551256, -0.3761263890318336, 0.11283791670933264, -0.02686617064038413, 0.005223977572514907,
+    -0.000854832357563797, 0.00012055192652208321, -1.4921969577624702e-05, 1.6399720736388881e-06,
+    -1.5701227105190677e-07, 1.0687686191469846e-08
+]
+double[96] ERFC_X = [
+    4.590538272863198e-17, 0.5079635537913527, -0.4488641446408588, 0.3209368268576616, -0.19895000470088658,
+    0.11073091225360915, -0.05651106182752171, 0.02681904304390865, -0.01195554218881297, 0.005044268790045139,
+    -0.0020262536338517293, 0.0007785976972318791, -0.0002872998084649333, 0.00010213883624004225,
+    -3.5317396623202584e-05, 1.1742199548859254e-05, -1.3536611945857678e-17, 0.3331449733461317, -0.2682991544038215,
+    0.17663713327723582, -0.10158735712709033, 0.052762991644136295, -0.025245736954630338, 0.011276229642721526,
+    -0.004746392466819957, 0.0018961477642761824, -0.0007229280442949661, 0.00026421828298363943,
+    -9.290800128458017e-05, 3.152882497239528e-05, -1.0416571959430076e-05, 3.3156332982964373e-06,
+    2.1785839251253888e-17, 0.18929022195880188, -0.13351436075828438, 0.07802825466023158, -0.040241914676210716,
+    0.018893169992009812, -0.008224611707248163, 0.003360362006717512, -0.0012997759257453005, 0.00047904162984919963,
+    -0.0001690789046055204, 5.738141302670213e-05, -1.8783045172376717e-05, 5.949492264466184e-06,
+    -1.8677925353454508e-06, 5.56819608775815e-07, 1.1477913845115832e-17, 0.08534122474736883, -0.04916439826917276,
+    0.023885726910902932, -0.010383396533804374, 0.004155316055092197, -0.001556286079428785, 0.00055138066655737,
+    -0.0001861934686082744, 6.026454835002224e-05, -1.8777264819258515e-05, 5.651655160066418e-06,
+    -1.6466944844240331e-06, 4.6627682083970285e-07, -1.337450591917435e-07, 3.5850250643964356e-08,
+    -3.322283215697426e-17, 0.03926889587056348, -0.018278187438598218, 0.007282067853016599, -0.002627744235314255,
+    0.0008819024794279858, -0.0002794330246416478, 8.439272467648661e-05, -2.4455281040195763e-05,
+    6.83260021322618e-06, -1.8473983315888055e-06, 4.848118074421716e-07, -1.237304134543546e-07,
+    3.079923834171474e-08, -7.726594166734248e-09, 1.834432816753728e-09, 2.2254128889548693e-17,
+    0.018896366582081988, -0.00710685162645525, 0.0023137127870197496, -0.0006889037070185787, 0.00019239120368329151,
+    -5.1105078521759996e-05, 1.3025322719763474e-05, -3.2042934455809187e-06, 7.641022682500208e-07,
+    -1.771951662476767e-07, 4.006118012703125e-08, -8.840980012061362e-09, 1.9109628939933944e-09,
+    -4.226474119052484e-10, 8.770236635687489e-11
+]
+double[6] ERFC_H0 = [
+    0.6168293171197728, 0.7200994969591566, 0.8149364308966066, 0.8954104026647554, 0.9393204804505864,
+    0.9633779326681289
+]
+double[6] ERFC_MID = [
+    0.625, 0.875, 1.25, 1.875, 2.625, 3.5
+]
+double[15] ERFC_W = [
+    -2.23725441904022e-18, -0.49999999999998385, 0.7499999999805639, -1.874999990695462, 6.5624976492784475,
+    -29.530889037058596, 162.38527287466977, -1053.1570566524629, 7786.174619718648, -62310.85062377134,
+    495943.15951242734, -3506928.947098753, 19353168.895223595, -70751730.08672003, 124956731.23593348
+]
+const double INV_SQRTPI_HI = 0.5641895835477563
+const double INV_SQRTPI_LO = 7.66772980658294e-18
+const double LGAMMA_C1_HI = -0.5772156649015329
+const double LGAMMA_C1_LO = 4.942915152430645e-18
+double[15] LGAMMA_G1 = [
+    0.8224670334241132, -0.40068563438653143, 0.27058080842778454, -0.20738555102864314, 0.16955717699737907,
+    -0.14404989679013636, 0.12550966954485648, -0.11133425939176178, 0.1000994513930872, -0.09095502774481004,
+    0.08335479526128102, -0.07684826542129629, 0.07135335649498774, -0.07022659734497104, 0.0658618038238387
+]
+const double LGAMMA_C2_HI = 0.42278433509846713
+const double LGAMMA_C2_LO = 4.942915152430645e-18
+double[12] LGAMMA_G2 = [
+    0.3224670334241132, -0.0673523010531981, 0.020580808427784692, -0.0073855510286740525, 0.0028905103306335,
+    -0.0011927539116529044, 0.0005096695542256825, -0.00022315477219722382, 9.945387730802947e-05,
+    -4.492454203844993e-05, 2.071360325213438e-05, -9.535696732434743e-06
+]
+double[9] SINPI_T = [
+    -5.16771278004997, 2.5501640398773455, -0.5992645293207921, 0.08214588661112822, -0.0073704309457134605,
+    0.00046630280572645375, -2.1915352329974315e-05, 7.951877018928386e-07, -2.2797244652616036e-08
+]
+double[9] COSPI_C = [
+    4.0587121264167685, -1.3352627688545895, 0.2353306303588932, -0.025806891390014058, 0.0019295743094037959,
+    -0.00010463810491896576, 4.303069427340065e-06, -1.3878699642153237e-07, 3.583135969851693e-09
+]
+const double PI2O2_HI = 4.934802200544679
+const double PI2O2_LO = 3.1326477543698557e-16
+const double LN_SQRT2PI_HI = 0.9189385332046728
+const double LN_SQRT2PI_LO = -3.8782941580672414e-17
+const double LN_PI_HI = 1.1447298858494002
+const double LN_PI_LO = 1.0265951162707826e-17
+const double STIRLING0_HI = 0.08333333333333333
+const double STIRLING0_LO = 4.625929269271485e-18
+double[7] STIRLING = [
+    -0.002777777777777778, 0.0007936507936507937, -0.0005952380952380953, 0.0008417508417508417,
+    -0.0019175269175269176, 0.00641025641025641, -0.029550653594771242
+]
+// ---- END GENERATED (special functions)

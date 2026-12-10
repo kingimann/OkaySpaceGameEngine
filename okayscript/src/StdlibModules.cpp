@@ -184,6 +184,8 @@ void InstallMath(Interpreter& in) {
         {"Asinh", [](double x) { return (double)std::asinh((long double)x); }}, {"Acosh", [](double x) { return (double)std::acosh((long double)x); }},
         {"Atanh", [](double x) { return (double)std::atanh((long double)x); }}, {"Cbrt", [](double x) { return (double)std::cbrt((long double)x); }},
         {"Expm1", [](double x) { return (double)std::expm1((long double)x); }}, {"Log1p", [](double x) { return (double)std::log1p((long double)x); }},
+        {"Erf", [](double x) { return (double)std::erf((long double)x); }},     {"Erfc", [](double x) { return (double)std::erfc((long double)x); }},
+        {"Gamma", [](double x) { return (double)std::tgamma((long double)x); }}, {"LogGamma", [](double x) { return (double)std::lgamma((long double)x); }},
     };
     for (const Unary& u : unary) {
         double (*f)(double) = u.f;

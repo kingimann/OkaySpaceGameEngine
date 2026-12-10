@@ -3,7 +3,7 @@
 //                                          bits) from standard input, compute g++'s <cmath> result for each, print
 //   math_ref --bench <id> <lo> <hi> <reps> <seed>
 //                                          time <cmath> on the inputs bench.okay makes (same generator), ns per call
-// Ids: 0..44 f64 (the table in run_math.sh), 64..108 the f32 functions. Our own code; the reference is the C++ library
+// Ids: 0..48 f64 (the table in run_math.sh), 64..112 the f32 functions. Our own code; the reference is the C++ library
 // g++ links on this machine (glibc's libm), and long double functions estimate each side's true error.
 // Min and max follow IEEE 754-2019 minimumNumber / maximumNumber for two zeros (-0 below +0), as okay.math documents;
 // glibc's fmin/fmax return their first argument there and NaN for a signalling NaN, so there the IEEE answer is the
@@ -25,12 +25,12 @@ static u64 B(double d) { u64 b; std::memcpy(&b, &d, 8); return b; }
 static float F(u64 b) { std::uint32_t w = static_cast<std::uint32_t>(b); float f; std::memcpy(&f, &w, 4); return f; }
 static u64 BF(float f) { std::uint32_t w; std::memcpy(&w, &f, 4); return w; }
 
-static const char* kNames[45] = {"Sqrt", "Abs", "Floor", "Ceil", "Trunc", "Round", "Sin", "Cos", "Tan", "Asin",
+static const char* kNames[49] = {"Sqrt", "Abs", "Floor", "Ceil", "Trunc", "Round", "Sin", "Cos", "Tan", "Asin",
                                  "Acos", "Atan", "Exp", "Exp2", "Log", "Log2", "Log10", "Min", "Max", "Fmod",
                                  "Atan2", "Pow", "Hypot", "CopySign", "Clamp", "IsNan", "IsInf", "IsFinite",
                                  "RoundEven", "MinOrFirst", "MaxOrFirst", "Cbrt", "Expm1", "Log1p", "Sinh",
                                  "Cosh", "Tanh", "Asinh", "Acosh", "Atanh", "Ldexp", "NextAfter", "Frexp",
-                                 "FmaError", "Fma"};
+                                 "FmaError", "Fma", "Erf", "Erfc", "Gamma", "LogGamma"};
 
 // Exact functions (28..30, 40..42): any difference from the reference fails, not only one over 1 ulp.
 static bool Exact(int f) { return (f >= 28 && f <= 30) || (f >= 40 && f <= 44); }
@@ -114,6 +114,10 @@ __attribute__((noinline)) static double Ref64(int f, double x, double y) {
     case 42: return Mantissa(x);
     case 43: return std::fma(x, y, -(x * y));
     case 44: return std::fma(x, y, D(B(x) ^ (B(y) >> 3)));
+    case 45: return std::erf(x);
+    case 46: return std::erfc(x);
+    case 47: return std::tgamma(x);
+    case 48: return std::lgamma(std::fabs(x));  // LogGamma of |x| (fns.okay)
     }
     return 0;
 }
@@ -165,6 +169,10 @@ __attribute__((noinline)) static float Ref32(int f, float x, float y) {
     case 42: return Mantissa(x);
     case 43: return std::fma(x, y, -(x * y));
     case 44: return std::fma(x, y, F(BF(x) ^ (BF(y) >> 3)));
+    case 45: return std::erf(x);
+    case 46: return std::erfc(x);
+    case 47: return std::tgamma(x);
+    case 48: return std::lgamma(std::fabs(x));  // LogGamma of |x| (fns.okay)
     }
     return 0;
 }
@@ -196,6 +204,10 @@ static bool Precise(int f, long double x, long double y, long double& out) {
     case 37: out = asinhl(x); return true;
     case 38: out = acoshl(x); return true;
     case 39: out = atanhl(x); return true;
+    case 45: out = erfl(x); return true;
+    case 46: out = erfcl(x); return true;
+    case 47: out = tgammal(x); return true;
+    case 48: out = lgammal(fabsl(x)); return true;
     }
     return false;
 }

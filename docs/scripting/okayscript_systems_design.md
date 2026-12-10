@@ -11549,3 +11549,61 @@ are: Asinh and Acosh (about 4x, one `SqrtDD` and one `LogCore` each) and Atan (a
 
 **Possible IP conflicts:** none found. The series is the binomial theorem; the coefficients were worked out here by
 our own interpolation, and the reduction asin x = pi/2 - 2 asin(sqrt((1 - x)/2)) is the half-angle identity.
+
+## 180. okay.math: Erf, Erfc, Gamma and LogGamma (2026-12-10)
+
+Tracker row L-47 (design note 170 left them out: they need fitted coefficients). Each is generic over `Floating`; the
+`float` versions compute in double and round once. Every coefficient and constant was worked out here by
+`okayscript/native/tests/math/fit_special.py` (Python's standard library only), which prints the generated block at the
+end of `okay/math.okay`: values in 80-digit decimal arithmetic from the functions' definitions (pi by Machin's formula;
+erf by its Taylor series; erfc above 3 by Laplace's continued fraction, checked at two depths; ln Gamma by Stirling's
+series at z + 40 with the Bernoulli numbers from their recurrence, then the recurrence back; Euler's constant as
+-digamma(1) the same way; sin and cos by their series), then the interpolant at the Chebyshev nodes of each interval,
+solved for exactly and rounded to doubles; the script measures each fit on a grid with the rounded coefficients.
+
+- **Erf.** |x| < 0.84375: x + x Q(x^2), Q fitted on [0, 0.72] (degree 10, within 1.6e-17). Above: 1 - erfc |x| with
+  erfc's low part kept; +-1 from 6 on (erfc 6 is below 2^-54).
+- **Erfc.** With h(x) = sqrt(pi) x e^(x^2) erfc x (between 0.54 and 1, going to 1), erfc x = e^(-x^2) h(x) / (x sqrt
+  pi). h is H0 + p(x - c) on six intervals from 0.5 to 4 (H0 = h(c) rounded, p of degree 15 within 1.1e-17 of h) and
+  1 + p(1/x^2) above 4 (degree 14, within 2.7e-18). x^2 goes to the exponential as hi + lo (`ExpSplit` gained a low
+  part for this), which gives 2^m (hi + lo); the product with h/sqrt(pi) and the division by x keep their low parts,
+  so the answer is rounded once (a subnormal answer, from 26.55 on, a second time by `Ldexp`). |x| < 0.5: 1 - x - x
+  Q(x^2) with both parts as hi + lo; below -0.5, 2 - erfc |x|.
+- **LogGamma** (x > 0). From 10 on, Stirling's series (x - 1/2) ln x - x + ln sqrt(2 pi) + sum of B_2k / (2k (2k - 1)
+  x^(2k - 1)) for k up to 8, with ln x from `LogCore` as hi + lo and the first term of the sum (1/(12x)) as hi + lo:
+  about 1e-20 absolute. Below 10, the recurrence: ln Gamma(x) = ln Gamma(x + n) - ln(x (x + 1) ... (x + n - 1)), the
+  product and x + n kept as hi + lo (the low part of x + n enters through the derivative ln y - 1/(2y)). Next to the
+  zeros at 1 and 2 (|x - 1|, |x - 2| <= 1/8) that absolute error would be too large relative to the value, so there
+  ln Gamma(k + e) = e (C_k + e G_k(e)) with C_1 = -gamma, C_2 = 1 - gamma as hi + lo and G_k fitted (degrees 14 and
+  11). Below 2^-54, -ln x; above 2^500, x (ln x - 1).
+- **Gamma** (x > 0). From 10 on e^(ln Gamma) with ln Gamma as hi + lo (`ExpCore` takes the low part); below 10, e^(ln
+  Gamma(x + n)) as 2^m (hi + lo) divided by the product as hi + lo. Below 2^-54, 1/x.
+- **Below 0**, the reflection formula: Gamma(x) = pi / (sin(pi x) Gamma(1 - x)) and ln |Gamma(x)| = ln pi - ln |sin(pi
+  x)| - ln Gamma(1 - x), with 1 - x as hi + lo and sin(pi x) as hi + lo by our own `SinPi`: x = k + r exactly, r (pi +
+  r^2 T(r^2)) for |r| <= 1/4 and cos(pi u), u = 1/2 - |r|, as 1 - (pi^2/2) u^2 + u^4 C(u^2) above (T and C fitted,
+  degree 8). Gamma is +-0 below -190 (with the sign of sin(pi x)).
+- **Special values** as ISO C Annex F.10.5: `Erf(+-0)` is +-0 and `Erf(+-inf)` +-1; `Erfc(+inf)` 0, `Erfc(-inf)` 2;
+  `Gamma(+-0)` +-inf, `Gamma` of a negative whole number or -inf NaN, `Gamma(+inf)` +inf, overflow above 171.62;
+  `LogGamma` +inf at 0, at the negative whole numbers and at +-inf, 0 at 1 and 2.
+
+**Accuracy** (`run_math.sh`, ids 45 to 48 and their float forms 109 to 112, 1,000,000 inputs each, largest true error
+against glibc's long double functions; the C library's own in brackets): Erf 0.94 ulp (1.09), Erfc 0.89 (3.17), Gamma
+0.76 (5.35), LogGamma for x > 0 1.42 (2.17); the float forms 0.50 (0.8 to 6.1). No record is more than 1 ulp from the C
+library where ours is the further from the true value. The comparison runs LogGamma on |x|: below 0, `SinPi`'s
+low-order terms are worked out in plain double (about 1e-17 relative), so next to the points where |Gamma(x)| = 1
+(x near -2.457, -2.747, -3.143, -3.955 ...) the value, being near 0, loses digits: on 300,000 inputs over [-40, 200],
+18 negative ones were more than 1 ulp from glibc with glibc the closer, the worst 7.5 ulp (glibc's worst 3.6). Gamma
+itself has no such loss (its value is not near 0) and passes over the whole range. `run/math_special` checks 43 values
+worked out by hand by the same decimal functions (42 are the nearest double, LogGamma(-2.5) is 1 ulp off), the special
+values, Gamma(1) to Gamma(20) equal to the factorials exactly, and over 2,000 random arguments each: erf(-x) = -erf x
+exactly, erf + erfc within 2 ulps of 1, Gamma(x + 1) within 4 ulps of x Gamma(x), LogGamma equal to ln Gamma.
+
+**Speed** (`run_math.sh --bench`, --release, ns per call, the C library in brackets): Erf 46 (17), Erfc 33 (18), Gamma
+50 (87), LogGamma 50 (15).
+
+The script VM's `import okay.math` gains the four names too (<cmath>'s `erf`, `erfc`, `tgamma` and `lgamma` in long
+double, design note 178).
+
+**Possible IP conflicts:** none found. The formulas are textbook mathematics (the Taylor series, Laplace's continued
+fraction, Stirling's series, the reflection formula, the recurrence); the coefficients were computed here by our own
+script from those definitions; no code or coefficient table was taken from a C library or any other project.

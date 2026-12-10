@@ -1239,6 +1239,8 @@ target.
 | `Frexp` | `function Frexp<T: Floating>(T x, ref long exponent) -> T` | design note 170, **Implemented**: the m with \|m\| in [0.5, 1) and `exponent` with x = m · 2^exponent (C's `frexp`); zeros, infinities and NaN come back as they are, with `exponent` 0 |
 | `Fma` | `function Fma<T: Floating>(T a, T b, T c) -> T` | design note 177, **Implemented**: a · b + c rounded once (IEEE 754's fusedMultiplyAdd, C's `fma`): `Fma(0.1, 10.0, -1.0)` is 5.551115123125783e-17, the part of 0.1 · 10 that `0.1 * 10.0 - 1.0` loses; no overflow inside (`Fma(1e308, 2.0, -1e308)` is 1e308). Emulated in software (no CPU instruction): about 4 times the C library's time per call (design note 179: no scaling steps when every operand is between 2^-450 and 2^450, or 2^±900 for `c`) |
 | `NextAfter` | `function NextAfter<T: Floating>(T x, T y) -> T` | design note 170, **Implemented**: the next `float` or `double` after x toward y (C's `nextafter`): y when they are equal, NaN when either is; from a zero the smallest subnormal with y's sign |
+| `Erf`, `Erfc` | `function Erf<T: Floating>(T x) -> T` | design note 180, **Implemented**: the error function and 1 - erf x, without the loss that `1.0 - math.Erf(x)` suffers for large x (`Erfc(10.0)` is 2.088487583762545e-45); `Erf` is ±1 from 6 on, `Erfc` 0 from 27.3 on and 2 below -6. Within 0.94 ulp (`Erf`) and 0.89 ulp (`Erfc`) on 1,000,000 inputs; the C library's are up to 1.1 and 3.2 ulp off |
+| `Gamma`, `LogGamma` | `function Gamma<T: Floating>(T x) -> T` | design note 180, **Implemented**: Γ(x) (C's `tgamma`) and ln \|Γ(x)\| (C's `lgamma`): `Gamma(n)` is (n - 1)! exactly for n up to 20, `Gamma(0.5)` is √π; ±inf at ±0, NaN at the negative whole numbers, +inf above 171.62; `LogGamma` +inf at 0 and the negative whole numbers, 0 at 1 and 2. `Gamma` within 0.76 ulp, `LogGamma` within 1.42 ulp for x > 0 (the C library's: 5.4 and 2.2); for x < 0 `LogGamma` loses digits next to the places where \|Γ(x)\| = 1 (x near -2.457, -2.747, -3.143 ...: up to 7.5 ulp there, against 3.6) |
 
 The type is worked out from the arguments as for any generic call: `math.Min(a, 2.0)` with a `float` `a` is the
 `float` version; with only literals (`math.Sin(0.5)`) it is `double`, and `math.Sin<float>(0.5)` writes the type.
@@ -1279,6 +1281,10 @@ long e = 0
 print(math.Frexp(48.0, ref e))
 print(e)
 print(math.Fma(0.1, 10.0, -1.0))
+print(math.Erf(0.5))
+print(math.Erfc(10.0))
+print(math.Gamma(5.0))
+print(math.LogGamma(100.0))
 ```
 
 ```output
@@ -1310,6 +1316,10 @@ peach
 0.75
 6
 5.551115123125783e-17
+0.5204998778130465
+2.088487583762545e-45
+24.0
+359.1342053695754
 ```
 
 ## okay.meta
@@ -2671,8 +2681,6 @@ Planned or missing; none of these exist today (the design note's section 8 lists
 - TOML and XML readers (CSV and INI are there: okay.csv, okay.ini); log files with rotation in okay.log.
 - Formatting with numbered placeholders (`"{0} items"`) at run time: use interpolation, `$"{n} items"`, which is
   worked out while compiling ([Language Reference](Language-Reference#interpolated-strings)).
-- In okay.math: `Erf`, `Gamma` and `LogGamma` are not written yet (design note 170). (Checked and saturating integer operations are there: `math.CheckedAdd` and the
-  others above, design note 116.)
 - Unicode tables (upper and lower case, character classes): not in the library (the project adds no third-party data
   tables such as Unicode's, CLAUDE.md rule 19a).
 

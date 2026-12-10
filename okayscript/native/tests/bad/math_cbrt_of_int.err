@@ -1,1 +1,1 @@
-okay/math.okay:1919:25: error OS2062: int does not implement math.Floating (float and double), which Cbrt needs of `T` (used at bad/math_cbrt_of_int.okay:7:16)
+okay/math.okay:1991:25: error OS2062: int does not implement math.Floating (float and double), which Cbrt needs of `T` (used at bad/math_cbrt_of_int.okay:7:16)

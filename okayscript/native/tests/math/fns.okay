@@ -69,6 +69,10 @@ function Run64(long f, double x, double y) -> double {
     case 42: return Mantissa(x)
     case 43: return math.Fma(x, y, -(x * y))  // the product's own rounding error, exactly
     case 44: return math.Fma(x, y, math.FromBits(math.Bits(x) ^ (math.Bits(y) >> 3)))
+    case 45: return math.Erf(x)
+    case 46: return math.Erfc(x)
+    case 47: return math.Gamma(x)
+    case 48: return math.LogGamma(math.Abs(x))  // x > 0: below 0 see run/math_special (design note 180)
     }
     return 0.0
 }
@@ -147,6 +151,10 @@ function Run32(long f, float x, float y) -> float {
     case 42: return Mantissa32(x)
     case 43: return math.Fma(x, y, -(x * y))
     case 44: return math.Fma(x, y, math.FromBits(math.Bits(x) ^ (math.Bits(y) >> 3)))
+    case 45: return math.Erf(x)
+    case 46: return math.Erfc(x)
+    case 47: return math.Gamma(x)
+    case 48: return math.LogGamma(math.Abs(x))  // x > 0: below 0 see run/math_special (design note 180)
     }
     return 0.0
 }
@@ -274,6 +282,13 @@ function Hard(long g, long slot) -> double {
     }
     if (g == 38) {  // just above 1
         return 1.0 + Unit() * math.Exp2(-Trunc(Uniform(1.0, 52.0)))
+    }
+    if (g == 48) {  // near 1 and 2, where ln Gamma goes through 0
+        double base = if ((r & 1) == 1) 1.0 else 2.0
+        return base + Uniform(-1.0, 1.0) * math.Exp2(-Trunc(Uniform(1.0, 52.0)))
+    }
+    if (g == 46) {  // erfc's subnormal results
+        return Uniform(26.0, 27.3)
     }
     if (g == 9 || g == 10) {  // near +-1
         return 1.0 - math.Exp2(-Trunc(Uniform(1.0, 52.0))) * Unit()

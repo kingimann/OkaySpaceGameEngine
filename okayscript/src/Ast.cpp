@@ -57,6 +57,7 @@ std::string CallExpr::Dump() const {
     }
     return s + ")";
 }
+std::string CatchExpr::Dump() const { return "(catch " + e->Dump() + " " + orElse->Dump() + ")"; }
 std::string TernaryExpr::Dump() const { return "(? " + cond->Dump() + " " + a->Dump() + " " + b->Dump() + ")"; }
 std::string ArrayExpr::Dump() const { return "(list" + ArgList(elems) + ")"; }
 std::string MapExpr::Dump() const {
@@ -188,6 +189,7 @@ template <class FE> void ExprChildren(const Expr& ex, FE expr) {
         case ExprKind::MethodCall: { auto& e = static_cast<const MethodCallExpr&>(ex); expr(*e.obj); all(e.args); break; }
         case ExprKind::Call: all(static_cast<const CallExpr&>(ex).args); break;
         case ExprKind::Ternary: { auto& e = static_cast<const TernaryExpr&>(ex); expr(*e.cond); expr(*e.a); expr(*e.b); break; }
+        case ExprKind::Catch: { auto& e = static_cast<const CatchExpr&>(ex); expr(*e.e); expr(*e.orElse); break; }
         case ExprKind::Array: all(static_cast<const ArrayExpr&>(ex).elems); break;
         case ExprKind::Map: all(static_cast<const MapExpr&>(ex).values); break;
         case ExprKind::Index: { auto& e = static_cast<const IndexExpr&>(ex); expr(*e.arr); expr(*e.index); break; }

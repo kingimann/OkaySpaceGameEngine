@@ -667,6 +667,11 @@ template <class V> V BasicRuntime<V>::CopyStruct(const V& v) {
         return copied.AsMap() == item.AsMap() ? v : MakeOptional(&copied);
     }
     auto tag = m->find("__class");
+    if (tag == m->end() && m->count("__copies")) {   // a library object that is a value natively (a Rng, a DateTime)
+        V copy = V::MakeMap();
+        *copy.AsMap() = *m;
+        return copy;
+    }
     if (tag == m->end() || !tag->second.IsString()) return v;
     const UserClass* c = FindClass(tag->second.AsString());
     if (!c || !c->isStruct) return v;

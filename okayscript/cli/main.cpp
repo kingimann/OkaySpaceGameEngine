@@ -211,6 +211,7 @@ int RunProgram(const std::string& source, const std::string& file, const std::st
     okayscript::Value args = okayscript::Value::MakeArray();
     for (const std::string& a : extra) args.AsArray()->push_back(okayscript::Value{a});
     in.SetGlobal("args", args);
+    in.SetGlobal("__program", okayscript::Value{shown});   // os.Args()[0] (StdlibSystem.cpp)
     okayscript::LineDebugger dbg;
     if (opt.debug) {
         dbg.onStop = [&dbg](okayscript::Runtime& rt, const char* why, int line, const std::string& msg) {

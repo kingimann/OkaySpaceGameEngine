@@ -1,0 +1,30 @@
+3
+2: [name|score]
+2: [Smith, J|10]
+2: [say "hi"|]
+true
+2 2
+line 2, column 3: a quoted field is not closed
+line 1, column 3: a quote inside a field that does not start with one
+line 1, column 5: text after a closing quote
+1280
+[  My Game "2"  ]
+0.5
+on
+true false
+,window,audio
+width,title
+true
+false
+top = 1
+
+[window]
+title = "  My Game \"2\"  "
+
+[audio]
+volume = 0.5
+music = off
+
+line 1: a section header without its closing ']'
+line 2: neither a section header, a comment nor key = value
+line 1: a quoted value is not closed

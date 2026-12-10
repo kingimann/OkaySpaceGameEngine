@@ -11996,3 +11996,73 @@ error), `bad/log_to_file_size_text` (OS2002). Three targets.
 **Possible IP conflicts:** none found. TOML's specification is published under the MIT licence; the reader is our own
 code written from its text and grammar, and no other TOML parser or test suite was looked at or run (the invalid
 cases are the specification's own examples and our reading of its rules).
+
+## 182. The library in the script VM, second part: errors, `ref`, files, the command line and the data formats (2026-12-10)
+
+Tracker rows U-16 (the VM side of the library), S-99 and S-100 (the parts the library needs), L-5, L-6, L-19, L-22 to
+L-25, L-92, L-93, L-101, L-102 and L-108. Design note 178 left out every library function that throws, takes `ref` or
+needs a type argument, and every module but six. This note adds them, except `json.Read<T>` (below).
+
+- **`F(x) catch v` and `try F(x)` in the VM.** The parser reads `catch` after a call on the same line (natively the
+  same place, `Postfix`) as a new node, `CatchExpr`; the compiler makes it a try handler around the call that drops
+  the error and gives v (`TryBegin` mode 0, no new instruction; the verifier's existing rule covers it). `catch` after
+  anything but a call is OS2089 with the native message. `catch return` / `catch break` / `catch continue` are refused
+  with their place (a `vm_refuses` case). `try` before a value is the value itself: in a script any error goes on to
+  the caller or the `catch` around it, which is what `try` asks for. `throws E` after a function's result type is read
+  and needs nothing more. `catch (E e)` of a thrown enum case (the typed number model) gives `e` the case itself, as
+  natively; any other thrown value still gives the error object `{message, line, value}`. Still different: the VM
+  does not refuse a throwing call without `try` or `catch` (natively OS2090), and its `catch` also takes the VM's own
+  errors (a wrong argument), which natively are refused while compiling; neither changes a program the native
+  compiler accepts.
+- **The library's errors.** A library function throws its module's enum case (`text.ParseError.NotANumber`,
+  `os.IoError.NotFound`, `csv.ReadError.Invalid(line, column, reason)`): the case prints its name, `==` compares its
+  number, and each module has the enum as a constant (`text.ParseError.OutOfRange`). A data case keeps its fields, so
+  `csv.Describe(e)` and `toml.Describe(e)` give the native text. `os.ErrorText(e)` too.
+- **`ref` arguments to library functions.** A native receives `ref x` marked (design note 139) and gives back the
+  changed values with its result (`RefIn`, `RefReturn` in `src/StdlibShared.hpp`), so `text.HexDecode(t, ref out)`
+  changes the caller's `out` as natively; without `ref` it is OS2048, as natively.
+- **Library objects copy where native ones do.** A `Rng`, a `DateTime`, an `fs.Info` and an `fs.WalkEntry` are plain
+  values natively, so they are copied where they are kept (`random.Rng b = a` gives two generators), through the same
+  copy a program's struct takes (`CopyStruct`; the object carries `__copies`). A `Logger`, a `Set`, an `Ini` and a
+  `CommandLine` hold lists natively and move where they are assigned; in a script they stay shared (no program the
+  native compiler accepts can tell, since natively the old name can no longer be used).
+- **What was added** (each written from its native module's rules, sharing the VM's helpers):
+  - okay.text: `ParseLong`, `ParseDouble`, `ParseHex` (throwing `ParseError`), `ParseI64` and `ParseF64` (`ref`),
+    `HexDecode` and `PercentDecode` (`ref`, the strict rules), and `s.AsStr()`, `s.Copy()` of a string; a list's
+    `xs.Join(sep)`. `ParseDouble` checks the native form first, then uses the C library's `strtod` (correctly
+    rounded, and its ERANGE is the native "out of range", which is how the native rule was written).
+  - okay.time `ParseIso(s, ref t)`; okay.math `Frexp(x, ref e)`; okay.random `GetState(bytes)` / `SetState(bytes)` on a
+    list of bytes (natively a slice: `buf.Items()` on both sides).
+  - okay.csv (`Read`, `Write`, `AppendField`, `AppendRow`, `Describe`), okay.ini (`Read`, `Ini()` and its `Set`,
+    `Has`, `Get`, `Remove`, `Sections`, `Keys`, `Write`, `Describe`) and okay.toml (`Read`, `Describe`), in
+    `src/StdlibData.cpp`, for every script. A TOML document becomes the VM's maps and lists (`cfg["window"]["size"][0]
+    as long` on both sides; `d as string_view` of a text value is now read by the VM as `as string`). Still different:
+    a script's map gives its keys sorted, okay.dynamic in the order they were written.
+  - For the command line only (`InstallSystemModules`, installed by `InstallSystemLibrary`; the engine never has it):
+    okay.fs (`ReadAll`, `WriteAll`, `Append`, `Stat`, `Exists`, `IsDir`, `MakeDir`, `MakeDirs`, `Remove`, `RemoveAll`,
+    `Rename`, `ListDir`, `Copy`, `TempDir`, `MakeTempDir`, `Walk`, and the text-only `IsSeparator`, `Join`, `FileName`,
+    `Parent`, `Extension`, `IsAbsolute`, `Normalize`, `Absolute`, `Relative`, Windows' forms on Windows), okay.os
+    (`Args`, `Env`, `MonotonicNs`, `UnixTimeNs`, `CurrentDir`, `SetCurrentDir`, `ErrorText`, `IoError`; errors from
+    the C++ library's error codes, Linux numbers and Windows codes as okay.os.layer maps them), okay.os.cmdline (`Split`,
+    `Join`, `AppendArgument`, `ParseIntStrict`, `ParseFloatStrict` and the whole `CommandLine`: the forms, messages and
+    `Usage` table; numbers by C's `strtoll` and `strtod` on the whole text, as the native functions were written to
+    match), and a Logger's `ToFile` with rotation (design note 181). `os.Args()[0]` is the script's file as it was
+    given. The native test `run/cmdline_options` runs unchanged in `okayscript script` and prints the same.
+- **Not done.** `json.Read<T>`: the VM has no explicit type arguments (`F<T>(..)`, a T row), and the reader's messages
+  (line, column in characters, the path in the document) would need okay.json's reader rule for rule; left for that row.
+  okay.fs's `File` handles, `CreateTemp`, `os.Run` and processes, `os.SetEnv`. The string builder's changing methods
+  (`Append`, `PushByte` on a `string`) are the S-107 row's.
+
+Tests: `tests/both/agree/catch_values`, `try_expression` (was `vm_refuses/`), `lib_parse_ref`, `lib_csv_ini`,
+`lib_toml`, `lib_fs_os`, `lib_cmdline_log` (each byte for byte the same through `okayscript run` and `okayscript
+script`; the expected texts worked out by hand from the modules' rules: the rotated log files, the CSV and TOML error
+places, the paths); `refuse/catch_not_a_call` (OS2089 at the same place); `panic/catch_not_panic` (`catch` does not take
+a panic); `vm_refuses/catch_return`; `okayscript/tests/test_errors.cpp` (`catch`, `try`, `catch (E e)`, OS2048 for a
+library `ref` parameter, a csv ReadError, OS2089, and `return try Div(a, 0)` now calling Div).
+
+**Written from, and IP.** The native library modules' own rules (okay.text, okay.time, okay.math, okay.random, okay.csv,
+okay.ini, okay.toml, okay.fs, okay.os, okay.os.cmdline, okay.log) and the native parser's `catch` rule, in our own
+words; the C and C++ standard libraries' `strtod`, `strtoll` and `<filesystem>` (part of every C++ compiler, already
+used by the VM). The VM's CommandLine follows the same rules as the engine's `okay::CommandLine`, which the VM cannot
+include (`okayscript_lang` may not depend on the engine), so it is a second implementation of one documented behaviour
+in another program, checked by the same native test. **Possible IP conflicts:** none found.

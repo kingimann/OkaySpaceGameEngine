@@ -134,9 +134,10 @@ int main() {
                  std::string("4\n"));   // a field read in a method is declared
         CHECK_EQ(Run("function Add(a, b) {\n  return a + b\n}\nvar f = Add", &in),
                  std::string("ERROR runtime 4: `Add` is a function: a script can't use a function as a value yet; call it (`Add(..)`) or wrap the call in a lambda, such as `(x) => Add(x)`"));
-        // `return try Div(a, 0)` once returned 0 and never called Div (S-100)
+        // `return try Div(a, 0)` once returned 0 and never called Div (S-100); since design note 182 it calls Div and
+        // passes its error on (the engine's rules: 4 / 0 is 0, no error)
         CHECK_EQ(Run("function Div(a, b) {\n  print(\"called\")\n  return a / b\n}\nfunction F(a) {\n  return try Div(a, 0)\n}\nprint(F(4))", &in),
-                 std::string("ERROR runtime 6: `try` before a call (`try F(..)`) is not in script files yet: catch the error with `try { .. } catch (e) { .. }`"));
+                 std::string("called\n0\n"));
         CHECK_EQ(Run("int[3] a = [1, 2, 3]\na[0] = 9\nprint(a[0], a[2])", &in), std::string("9 3\n"));   // a fixed-size array type
         CHECK_EQ(Run("import okay.async\nasync function W(x) {\n  return x * 2\n}\nprint(W(4).Wait())", &in),
                  std::string("8\n"));   // the native async library: the VM has it built in
@@ -191,7 +192,7 @@ int main() {
     // `import okay.<name>`: the library modules the VM has (U-16) are bound; one it lacks is an error naming them
     CHECK_EQ(Run("import okay.math\nprint(1)"), std::string("1\n"));
     CHECK_EQ(Run("import okay.fs\nprint(1)"),
-             std::string("ERROR runtime 1: `import okay.fs`: the script VM does not have this library module (it has okay.json, okay.log, okay.math, okay.random, okay.text, okay.time); `okayscript run` compiles it"));
+             std::string("ERROR runtime 1: `import okay.fs`: the script VM does not have this library module (it has okay.csv, okay.ini, okay.json, okay.log, okay.math, okay.random, okay.text, okay.time, okay.toml); `okayscript run` compiles it"));
     CHECK_EQ(Run("import okay.math as m\nprint(m.Max(2, 7))\nprint(m.Sqroot(2.0))"),
              std::string("7\nERROR runtime 3: `m.Sqroot` is not in okay.math (in the script VM)"));
 
@@ -237,6 +238,17 @@ int main() {
         try { in.Run("int z = 0\nvar q = 1 / z"); } catch (const okayscript::PanicError&) { panic = true; } catch (...) {}
         CHECK(panic);
     }
+    TEST("library functions that throw or take `ref`; `F(x) catch v`, `try F(x)` and `catch (E e)` (design note 182)");
+    CHECK_EQ(Typed("import okay.text\nprint(text.ParseLong(\"x\") catch 5)\nprint(\"12\".ParseLong() catch 5)"), std::string("5\n12\n"));
+    CHECK_EQ(Typed("import okay.text\nstring o = \"\"\nprint(text.HexDecode(\"41\", ref o))\nprint(o)"), std::string("true\nA\n"));
+    CHECK_EQ(Typed("import okay.text\nstring o = \"\"\nprint(text.HexDecode(\"41\", o))"),
+             std::string("ERROR runtime 3: okay.text.HexDecode(): error OS2048: argument 2 is a `ref` parameter: write `ref` before it"));
+    CHECK_EQ(Typed("enum E { A, B }\nfunction F() -> long throws E {\n  throw E.B\n}\ntry {\n  print(try F())\n} catch (E e) {\n  print(e)\n}"),
+             std::string("B\n"));
+    CHECK_EQ(Typed("import okay.csv\ntry {\n  var r = try csv.Read(\"a\\\"b\")\n} catch (csv.ReadError e) {\n  print(csv.Describe(e))\n}"),
+             std::string("line 1, column 2: a quote inside a field that does not start with one\n"));
+    CHECK_EQ(Run("var x = 5\nprint(x catch 0)"),
+             std::string("ERROR syntax 2: error OS2089: `catch` goes after a call of a function that can fail: F(x) catch 0"));
     TEST("typed numbers: a number is never null for `??`; nothing (unset, `Find` with no item) still is (design note 130)");
     CHECK_EQ(Typed("List<long> xs = [0, 3]\nprint(xs.Find((x) => x == 0) ?? 9)\nprint(xs.Find((x) => x > 5) ?? 9)"),
              std::string("0\n9\n"));

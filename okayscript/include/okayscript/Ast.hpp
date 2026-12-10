@@ -41,7 +41,8 @@ enum class ExprKind {
     Lambda,
     New,
     EventOrCompound,
-    Map
+    Map,
+    Catch
 };
 enum class StmtKind {
     Expr,
@@ -302,6 +303,12 @@ struct CallExpr : ExprOf<ExprKind::Call> {
 struct TernaryExpr : ExprOf<ExprKind::Ternary> {
     ExprPtr cond, a, b;
     TernaryExpr(ExprPtr c, ExprPtr x, ExprPtr y) : cond(std::move(c)), a(std::move(x)), b(std::move(y)) {}
+    std::string Dump() const override;
+};
+/// `F(x) catch v` (as natively): the call's value, or v when it throws (design note 182)
+struct CatchExpr : ExprOf<ExprKind::Catch> {
+    ExprPtr e, orElse;
+    CatchExpr(ExprPtr x, ExprPtr y) : e(std::move(x)), orElse(std::move(y)) {}
     std::string Dump() const override;
 };
 /// [a, b, c] and { a, b, c }

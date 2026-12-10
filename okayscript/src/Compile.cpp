@@ -372,7 +372,7 @@ private:
         if (!typed) return;
         switch (ex.kind) {
             case ExprKind::Var: case ExprKind::Member: case ExprKind::Index: case ExprKind::MethodCall:
-            case ExprKind::Ternary: case ExprKind::Coalesce: case ExprKind::Cast:
+            case ExprKind::Ternary: case ExprKind::Coalesce: case ExprKind::Cast: case ExprKind::Catch:
                 Emit(Op::CopyValue);
                 return;
             default: return;
@@ -609,6 +609,23 @@ private:
                 Emit(Op::MakeList, (int)e.elems.size());
                 Drop((int)e.elems.size());
                 Push();
+                return;
+            }
+            case ExprKind::Catch: {
+                // `F(x) catch v` (design note 182): an error the call throws is dropped and v is the value instead;
+                // a panic is never caught (the machine's handlers pass it on)
+                auto& e = static_cast<const CatchExpr&>(ex);
+                const std::size_t begin = Emit(Op::TryBegin);
+                c.code[begin].b = 0;
+                ++tryDepth;
+                Expression(*e.e);
+                --tryDepth;
+                Emit(Op::TryEnd);
+                const std::size_t je = Emit(Op::Jump);
+                Drop();
+                PatchTo(begin, Here());
+                Expression(*e.orElse);
+                PatchTo(je, Here());
                 return;
             }
             case ExprKind::Map: {

@@ -1384,6 +1384,8 @@ bool ParseStep(Scene& scene, ParseSession& S, bool clear,
                         KvIn k(in);
                         k.f("coat", mr->clearCoat); k.f("coatRough", mr->clearCoatRoughness); k.col("sheen", mr->sheenColor);
                         k.f("sheenRough", mr->sheenRoughness); k.f("sss", mr->subsurface); k.col("sssCol", mr->subsurfaceColor);
+                        k.f("sssRad", mr->subsurfaceRadius);   // round 13: held to 0..0.5 m (a NaN: the default)
+                        mr->subsurfaceRadius = std::isfinite(mr->subsurfaceRadius) ? std::min(0.5f, std::max(0.0f, mr->subsurfaceRadius)) : 0.01f;
                         k.f("thick", mr->thickness); k.f("aniso", mr->anisotropy); k.f("anisoRot", mr->anisotropyRotation);
                         k.f("emisStr", mr->emissiveStrength);
                         k.f("nits", mr->emissiveNits);

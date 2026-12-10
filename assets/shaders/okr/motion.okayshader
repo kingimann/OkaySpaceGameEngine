@@ -14,6 +14,10 @@
 //                    F0 = mix(the non-metal F0 u_mMat.x, the base colour, metalness), F90 = 25 F0 up to 1, as lit.
 //                    Geometric normal; no gloss, normal or metal-roughness maps, no albedo picture (u_mBase is the material
 //                    colour), no reflection probes or AO: an approximation of lit there.
+//   MODE 3 (subsurface widths, round 13): rgb = how far each colour's light spreads under the surface here (metres: the
+//                    material's Light Spread x Subsurface x Subsurface Colour; 0 on every other surface), a = the distance
+//                    from the camera. Every opaque mesh is drawn (a plain one in front hides a subsurface one); sss.okayshader
+//                    reads it.
 // Defines: SKINNED (1: skinned on the GPU, the world position and normal blended from four of bgfx's u_model matrices;
 // its last-frame position from the same four of last frame's joint matrices, u_mPrevJoints, so an animated arm has its
 // own motion and TAA does not smear it). DEFORMED (1: a mesh deformed on the CPU, a CPU-skinned rig: each vertex also
@@ -59,6 +63,7 @@ uniform vec4 u_ldTable;        // MODE 2: the split-sum table's rectangle in the
 texture lightData;             // MODE 2: lit's data picture (the split-sum table)
 uniform vec4 u_mBase;          // MODE 2: rgb the material colour in the frame's light (linear when lit works linearly)
 uniform mat4 u_mPrevJoints[32]; // SKINNED: last frame's joint matrices (object -> world), as u_model's this frame
+uniform vec4 u_mSss;           // MODE 3: rgb each colour's spread under the surface (metres; 0: none)
 uniform vec4 u_cut;            // CUTOUT: x the cut-out level, y the material's opacity
 uniform vec4 u_cutUv;          // CUTOUT: xy the picture's tiling, zw its offset
 texture cutMap;                // CUTOUT: the colour picture (white without one)
@@ -105,6 +110,8 @@ fragment {
         color = vec4((cur - prev) * 0.5, length(v_world - u_mEye.xyz), a);
     } else if (MODE < 1.5) {
         color = vec4(normalize(v_normal), u_mMat.w);
+    } else if (MODE > 2.5) {
+        color = vec4(max(u_mSss.rgb, vec3(0.0)), length(v_world - u_mEye.xyz));
     } else {
         vec3 n = normalize(v_normal);
         vec3 v = normalize(u_mEye.xyz - v_world);

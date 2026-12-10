@@ -206,6 +206,7 @@ public:
         bool upscaled = false;                 ///< TAA brought a smaller frame to the output's size
         bool sharpened = false;                ///< the adaptive sharpening ran after the upscale
         bool ssr = false;                      ///< screen-space reflections drawn this frame
+        bool subsurfaceBlur = false;           ///< round 13: the light under subsurface materials spread (sss.okayshader)
         std::uint32_t screenPasses = 0;        ///< the motion / surface passes, SSR, TAA and the volumetric fog's passes
         bool volumetricFog = false;            ///< the froxel fog replaced lit's analytic fog this frame
         bool volumetricFogKept = false;        ///< ... with last frame's cells (nothing they are made from changed)
@@ -420,6 +421,9 @@ public:
         /// Round 13: a Terrain's painted layers are blended per pixel from its weights and the layer pictures (Terrain::
         /// BlendLayers, lit.okayshader matLayers; OKAY_TERRAIN_LAYERS=0: the baked ground picture, as before).
         bool terrainLayers = true;
+        /// Round 13: the diffuse light of Subsurface materials is spread across their surface in screen space by their
+        /// Light Spread (sss.okayshader; OKAY_SUBSURFACE_BLUR=0: lit's wrapped light only, as before).
+        bool subsurfaceBlur = true;
         /// From DisplaySettings' renderer switches (the quality level, the player's own choices, the environment
         /// variables); a renderer then follows the switches whenever DisplaySettings::Generation() moves.
         ScreenSettings();
@@ -637,8 +641,10 @@ private:
     bool m_distanceEarly = false;
     std::uint64_t m_earlyDistKey = 0;  // OpaqueDistanceKey of what m_fogDepthRt holds (0: nothing known; any other draw into it)
     int m_fdw = 0, m_fdh = 0;
-    PassProgram m_motionProg[3], m_motionSkinProg[3];   // motion.okayshader MODE 0 / 1 / 2, plain and SKINNED
-    PassProgram m_motionInstProg[3];                    // ... and INSTANCED (Caps::instancing)
+    // motion.okayshader MODE 0 / 1 / 2 (and round 13's MODE 3, the subsurface widths), plain and SKINNED
+    static constexpr int kMotionModes = 4;
+    PassProgram m_motionProg[kMotionModes], m_motionSkinProg[kMotionModes];
+    PassProgram m_motionInstProg[kMotionModes];         // ... and INSTANCED (Caps::instancing)
     std::vector<std::uint8_t> m_motionDone;             // DrawMotion, per item: 0 not asked, 1 did not move, 2 moved
     std::vector<Mat4> m_motionPrev;                     // ... its world now -> world last frame
     PassProgram m_motionDeformProg;                     // MODE 0 with DEFORMED: CPU-deformed meshes' own motion
@@ -646,6 +652,8 @@ private:
                             const Vec3& eye, bool water = false);
     void DrawSkyMotion(std::uint16_t view, const Mat4& jitDevice, const Mat4& vp, const Mat4& prevVp, const Vec3& eye, const Vec3& prevEye);
     bool m_screenTried = false, m_screenOk = false;
+    bool m_sssTried = false, m_sssOk = false;   // round 13: the subsurface blur's programs (motion MODE 3, sss.okayshader)
+    bool m_sssFrame = false;                    // ... drawn this frame (lit writes the diffuse share into alpha: u_frame.w)
     // Per view (one renderer draws the editor's Scene and Game views in turn): the last camera and object matrices that
     // view drew with, matched by the camera (a slot whose last view-projection is close) and the size.
     struct PrevModel { Mat4 model; std::uint64_t frame = 0; };

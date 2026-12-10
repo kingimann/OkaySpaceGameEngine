@@ -135,6 +135,16 @@ public:
     /// full size at the top, the half-size blurred copy under it on the left and the quarter-size one beside that; the
     /// blurred copies are SSR's own (BlurChain), so this is SSR's blur chain with three copies into the atlas. 5 views.
     bool RefractionCopies(std::uint16_t& view, TextureHandle frame, int w, int h, TextureFormat format, RenderTargetHandle atlas);
+    /// Round 13, light spread under the surface (sss.okayshader): its two programs, built before a frame (building runs a
+    /// device frame). False with Error().
+    bool InitSubsurface();
+    /// The subsurface widths picture (motion.okayshader MODE 3: RGBA16F with depth), w x h. False when it cannot be made.
+    bool EnsureSubsurfaceTarget(int w, int h);
+    RenderTargetHandle SubsurfaceWidths() const { return m_sssWidths; }
+    /// The subsurface blur of `frame` (w x h; its alpha the diffuse share on subsurface pixels, lit's u_frame.w) by the
+    /// widths picture drawn this frame, into a target of the same size and format; returns it (invalid on failure).
+    /// `focalPx`: the camera's focal length in pixels (a metre at 1 m spans this many). 2 views.
+    RenderTargetHandle ApplySubsurface(std::uint16_t& view, TextureHandle frame, int w, int h, TextureFormat format, float focalPx);
     /// Views one renderer draws in turn (the editor's Scene and Game views share it) each keep their own history: `slot`
     /// 0 .. kViews - 1 (SceneRenderer picks it by the camera).
     static constexpr int kViews = 4;
@@ -162,6 +172,10 @@ private:
     bool BlurChain(std::uint16_t& view, TextureHandle frame, int w, int h, TextureFormat format, RenderTargetHandle atlas, int atlasCopies);
     Device* m_dev = nullptr;
     PassProgram m_taa, m_ssr, m_ssrBlur;
+    PassProgram m_sss[2];                // round 13: sss.okayshader MODE 0 (along x) and 1 (along y and the highlights back)
+    RenderTargetHandle m_sssWidths, m_sssTmp, m_sssOut;
+    int m_sssWw = 0, m_sssWh = 0, m_sssW = 0, m_sssH = 0;
+    TextureFormat m_sssF = TextureFormat::RGBA8;
     PassProgram m_sharpen;               // sharpen.okayshader (optional: without it the upscale is not sharpened)
     RenderTargetHandle m_sharpOut;
     int m_shw = 0, m_shh = 0;

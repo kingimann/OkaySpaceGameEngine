@@ -64,7 +64,7 @@ std::uint64_t MaterialKey(const MeshRenderer& mr) {
         {mr.subsurfaceColor.g, 0.35f}, {mr.subsurfaceColor.b, 0.25f}, {mr.thickness, 0.1f}, {mr.anisotropy, 0.0f},
         {mr.anisotropyRotation, 0.0f}, {mr.emissiveStrength, 1.0f}, {mr.emissiveNits, 0.0f}, {mr.transmission, 0.0f},
         {mr.ior, 1.5f}, {mr.attenuationColor.r, 1.0f}, {mr.attenuationColor.g, 1.0f}, {mr.attenuationColor.b, 1.0f},
-        {mr.attenuationDistance, 0.0f}};
+        {mr.attenuationDistance, 0.0f}, {mr.subsurfaceRadius, 0.01f}};   // (round 13's Light Spread last: the older places stay)
     for (std::uint64_t i = 0; i < sizeof rich / sizeof rich[0]; ++i)
         if (rich[i][0] != rich[i][1]) { h = Mix(h, i + 1); h = MixF(h, rich[i][0]); }
     h = MixF(h, mr.reflectivity); h = MixF(h, mr.tiling.x); h = MixF(h, mr.tiling.y);

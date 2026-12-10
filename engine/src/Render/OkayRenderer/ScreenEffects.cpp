@@ -131,6 +131,10 @@ bool ScreenEffects::Init(Device& dev) {
 void ScreenEffects::Destroy() {
     m_ssrMask.Destroy();
     m_sharpen.Destroy();
+    m_sss[0].Destroy(); m_sss[1].Destroy();
+    if (m_dev) for (RenderTargetHandle* t : {&m_sssWidths, &m_sssTmp, &m_sssOut}) if (t->Valid()) m_dev->Destroy(*t);
+    m_sssWidths = m_sssTmp = m_sssOut = RenderTargetHandle{};
+    m_sssWw = m_sssWh = m_sssW = m_sssH = 0;
     if (m_dev && m_sharpOut.Valid()) m_dev->Destroy(m_sharpOut);
     m_sharpOut = RenderTargetHandle{};
     m_shw = m_shh = 0;
@@ -169,6 +173,63 @@ bool ScreenEffects::EnsureTargets(int w, int h, bool surface) {
     if (surface && !m_weight.Valid()) m_weight = m_dev->CreateRenderTarget(d);
     if (!m_motion.Valid() || (surface && (!m_surface.Valid() || !m_weight.Valid()))) { m_error = "motion targets: " + m_dev->LastError(); return false; }
     return true;
+}
+
+// ---- round 13: light spread under the surface (sss.okayshader) ----
+bool ScreenEffects::InitSubsurface() {
+    if (!m_dev) { m_error = "screen effects not started"; return false; }
+    for (int m = 0; m < 2; ++m)
+        if (!m_sss[m].Valid() && !m_sss[m].Build(*m_dev, "sss", std::string(), {{"MODE", (float)m}})) {
+            m_error = "sss: " + m_sss[m].Error();
+            return false;
+        }
+    return true;
+}
+
+bool ScreenEffects::EnsureSubsurfaceTarget(int w, int h) {
+    if (!m_dev || w <= 0 || h <= 0) return false;
+    if (m_sssWw != w || m_sssWh != h) {
+        if (m_sssWidths.Valid()) { m_dev->Destroy(m_sssWidths); m_sssWidths = RenderTargetHandle{}; }
+        m_sssWw = w; m_sssWh = h;
+    }
+    if (!m_sssWidths.Valid()) {
+        RenderTargetDesc d;
+        d.width = w; d.height = h;
+        d.color = true; d.colorFormat = TextureFormat::RGBA16F;
+        d.depth = true;
+        m_sssWidths = m_dev->CreateRenderTarget(d);
+        if (!m_sssWidths.Valid()) { m_error = "subsurface widths target: " + m_dev->LastError(); return false; }
+    }
+    return true;
+}
+
+RenderTargetHandle ScreenEffects::ApplySubsurface(std::uint16_t& view, TextureHandle frame, int w, int h, TextureFormat format, float focalPx) {
+    if (!m_dev || !m_sss[0].Valid() || !m_sss[1].Valid() || !m_sssWidths.Valid() || w <= 0 || h <= 0) {
+        m_error = "subsurface blur not ready";
+        return RenderTargetHandle{};
+    }
+    // (The output may be the picture that is read back: EnsureFrameTarget makes it readable where it is RGBA8.)
+    int tw = m_sssW, th = m_sssH, ow = m_sssW, oh = m_sssH;
+    TextureFormat tf = m_sssF, of = m_sssF;
+    if (!EnsureFrameTarget(*m_dev, m_sssTmp, tw, th, tf, w, h, format) || !EnsureFrameTarget(*m_dev, m_sssOut, ow, oh, of, w, h, format)) {
+        m_error = "subsurface targets: " + m_dev->LastError();
+        return RenderTargetHandle{};
+    }
+    m_sssW = w; m_sssH = h; m_sssF = format;
+    SamplerDesc lin;
+    lin.clamp = true; lin.linear = true;
+    SamplerDesc pt;
+    pt.clamp = true; pt.linear = false;
+    const TextureHandle widths = m_dev->RenderTargetColor(m_sssWidths);
+    for (int m = 0; m < 2; ++m) {
+        PassProgram& p = m_sss[m];
+        p.Uniform4("u_sssInfo", focalPx, 1.0f / (float)w, 1.0f / (float)h, 48.0f);
+        p.Texture("src", m == 0 ? frame : m_dev->RenderTargetColor(m_sssTmp), lin);
+        p.Texture("frame", frame, pt);
+        p.Texture("widths", widths, pt);
+        Pass(view++, m == 0 ? m_sssTmp : m_sssOut, w, h, p);
+    }
+    return m_sssOut;
 }
 
 void ScreenEffects::Pass(std::uint16_t view, RenderTargetHandle dst, int w, int h, PassProgram& p, int x, int y) {

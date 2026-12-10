@@ -181,6 +181,10 @@ public:
     float subsurface = 0.0f;
     /// The colour the light takes inside (skin: red).
     Color subsurfaceColor = Color{1.0f, 0.35f, 0.25f, 1.0f};
+    /// How far light spreads under the surface before it comes out again, in metres (round 13; skin about 1 cm): OkayRenderer
+    /// blurs the light of a Subsurface material across its surface by this times Subsurface, per colour by the Subsurface
+    /// Colour (red light spreads furthest in skin). 0: no blur.
+    float subsurfaceRadius = 0.01f;
     /// How thick the object is where light passes through it, in metres (thin parts glow when lit from behind).
     float thickness = 0.1f;
     /// Anisotropy: highlights stretched along one direction (brushed metal, hair, satin). -1 .. 1 (0 none).

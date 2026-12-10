@@ -1923,7 +1923,7 @@ tinted discs) resembles what photographs and many games show; nothing was taken 
 | Cut-out materials (leaves, fences: a picture's alpha cuts holes) | **missing** (found in round 11; done in round 12) | lit never reads the colour picture's alpha and `MeshRenderer` has no cut-off value; `shadow_cutout.okayshader` exists but only tests and the precompile list build it |
 | Rectangle area lights with a proper highlight | **has** | lit: 3 x 3 points for the diffuse, the panel's point nearest the mirror ray for the highlight |
 | Ball and tube lamps (a highlight in the lamp's shape) | **partly** (done here) | every point / spot light was a pinpoint in the highlight; only the soft shadows knew a size (`shadowmath::LightSourceRadius`, from Shadow Softness) |
-| Skin (light spreading under the surface) | **partly** | `subsurface`: wrapped diffuse and light through thin parts; no blur of the light across the skin in screen space |
+| Skin (light spreading under the surface) | **done (round 13)** | `subsurface`: wrapped diffuse and light through thin parts; round 13 spreads the diffuse light across the surface in screen space by Light Spread ("Round 13" (c)) |
 | Hair | **missing** | no hair shading model (the brushed-metal anisotropy is the nearest thing) |
 | Cloth sheen, clear coat, brushed metal | **has** | "Decals and richer material models" above |
 | Glowing surfaces lighting the scene without ray tracing | **partly** | `Light.hpp` `ApplySceneLight`: an object with `glowLightRange` becomes a small lamp of its colour (no shape, no shadow); with ray tracing the probes' rays see emission |
@@ -2415,6 +2415,58 @@ Written from: texture splatting by per-vertex weights (C. Bloom, "Terrain Textur
 Frame-Buffer", 2000) and height-based blending of layers (A. Mishkinis, "Advanced Terrain Texture Splatting", Gamasutra
 2013; our own scoring, 0.1 band and weighting). Our own code; no other project's code read. Possible IP conflicts: none
 found.
+
+### (c) Skin: the light under the surface spread across the screen
+
+**What existed:** `MeshRenderer::subsurface` / `subsurfaceColor` / `thickness`: lit's wrapped diffuse (light past the
+terminator in the subsurface colour) and light through thin parts lit from behind. Nothing spread light from one pixel to
+its neighbours, so a shadow's edge or a fine bump on skin stayed as hard as on plastic.
+
+**What changed:**
+- **Light Spread** (`MeshRenderer::subsurfaceRadius`, "Light Spread", metres, 0.01 by default, 0..0.5; in the Inspector's
+  Material models section through the property registry and the names table; saved as `sssRad` in the `matx` record only
+  when it is not 0.01; a NaN back to 0.01). Each colour spreads Light Spread x Subsurface x Subsurface Colour (skin's
+  1, 0.35, 0.25: red the furthest).
+- **The widths picture** (`motion.okayshader` MODE 3, `ScreenEffects::SubsurfaceWidths`, RGBA16F with depth): every opaque
+  mesh drawn (a plain one in front hides a subsurface one), rgb each colour's spread in metres, a the distance. Drawn only in
+  a frame whose scene has such a material (`SceneHasSubsurface`), in the post views, with the `INSTANCED`, `SKINNED` and
+  `CUTOUT` variants of the other motion modes.
+- **The highlights stay sharp:** with `u_frame.w` lit writes a subsurface pixel's diffuse share of its colour (lit light and
+  light through, under the clear coat, against everything) into its alpha; only that share is spread.
+- **The blur** (`sss.okayshader`, `ScreenEffects::ApplySubsurface`, two passes, before SSR and the post chain): a 13-tap
+  Gaussian along x, then along y (a 2D Gaussian is the product of two), each colour with its own width in pixels (its spread
+  x the focal length / the distance, at most 48 pixels), over +-3 widths of the widest colour. A tap that is not on a
+  subsurface surface, or lies further in depth than three spreads plus 0.2 % of the distance, counts as the centre pixel
+  (no light leaks across edges and none is lost). Then the highlights are added back and alpha is 1.
+- **Settings:** the switch "Soft light in skin" (`RendererSwitch::SubsurfaceBlur`, `subsurface_blur`,
+  `OKAY_SUBSURFACE_BLUR=0`: as before), from Medium, under "Surfaces" in the Graphics features window;
+  `ScreenSettings::subsurfaceBlur`; `Stats::subsurfaceBlur`. `check_backend.py` sets the variable to 0.
+- **Not in:** a profile of several Gaussians per colour (one per colour; skin's real profile has a sharper core), the
+  colour picture's detail kept outside the spread (the picture is spread with the light, "pre-scatter"), light through thin
+  parts spread (it is part of the diffuse share and is spread with it), see-through and water surfaces, the rays' hits, the
+  old renderers.
+
+**Measured** (`okay_renderer_gl`, OpenGL on Mesa llvmpipe, 200 x 120): a panel 1.5 m away whose picture is white on the left
+and black on the right, lit by the ambient light only, Subsurface 1, Light Spread 0.05 m. The step's 10-90 % width with the
+spread / without: red 11.33 / 0.88 px (a Gaussian of 4.29 px gives 2.563 x 4.29 = 11.0 with the 0.88 underneath: 11.03),
+green 4.30 / 0.88 (3.95), blue 3.17 / 0.88 (2.89); the row's light 1948 / 1950 (red), 1950 / 1950. A glossy skin panel's
+highlight peak (red) 181 with the spread, 180 without (with round 12's lit, which writes no diffuse share, 51: the
+highlight would be spread too). A panel without Subsurface: 0 bytes differ with the switch on. Speed (no benchmark scene
+has a subsurface material; the test's picture scene, a ball and a candle at 640 x 400 on llvmpipe, mean of 6 frames read
+back): 21.2 ms a frame with the switch off, 26.3 ms on (three views more: the widths picture and the two blur passes).
+
+**Checked:** `okay_renderer_gl` round 13 alone 16 checks; `okay_renderer` 5087 (Light Spread saved only when not 0.01,
+read back, the same text again, 1e30 held to 0.5, a NaN to 0.01); `display_settings` 692; `property_registry` 95008;
+`display_names` 8087; `save_coverage` 229; `okr_shaders` 68751 (`sss` and motion MODE 3 in every shader language).
+**Fail before:** against round 12's shaders 8 of the 16 fail (no blur program: the three widths and the highlight among
+them); with only round 12's lit (no diffuse share) the highlight check fails (51 against 180). The editor's changed file
+(`RendererSettingsPanel.cpp`) was not compiled. Pictures (outside the repository, 640 x 400): a skin-coloured ball and a
+wax candle with a rod's shadow across them, the switch off and on (the shadow's edge and the ball's terminator soften
+and warm).
+
+Written from: the separable screen-space subsurface scattering idea (J. Jimenez et al., "Separable Subsurface
+Scattering", Computer Graphics Forum 2015) and diffusion profiles as sums of Gaussians (E. d'Eon, D. Luebke, GPU Gems 3,
+2007): one Gaussian a colour, our own taps, depth test, diffuse share and code. Possible IP conflicts: none found.
 
 ## Frame cost of a built map (branch `claude/scene-fps`, 2026-12-09)
 

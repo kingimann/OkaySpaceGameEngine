@@ -279,6 +279,18 @@ namespace {
 // names the engine surface file (assets/shaders/okr) it carries, if any.
 struct PrecompileItem { const char* builtin; std::string surface; std::vector<std::pair<std::string, float>> defines; std::string label; std::string engineSurface; };
 
+// Round 13: whether the scene has a lit Subsurface material with a Light Spread (the subsurface blur's programs are wanted).
+bool SceneHasSubsurface(const Scene& scene) {
+    for (const auto& up : scene.Objects()) {
+        const GameObject* go = up.get();
+        const MeshRenderer* mr = go && go->ActiveInHierarchy() ? go->GetComponent<MeshRenderer>() : nullptr;
+        if (mr && mr->enabled && mr->subsurface > 0.0f && mr->subsurfaceRadius > 0.0f && !mr->unlit &&
+            mr->shader != MeshRenderer::Shader::Unlit && mr->shader != MeshRenderer::Shader::Custom)
+            return true;
+    }
+    return false;
+}
+
 // Whether lit CLUSTERED takes this surface: a surface with many pictures leaves no room for the two light buffers (16
 // stages in all), and the renderer then draws it with the fixed light list (CustomFor), so that variant is not made.
 bool ClusteredTakes(const std::string& surface) {
@@ -349,7 +361,7 @@ std::vector<PrecompileItem> ScenePrecompileItems(const std::vector<std::string>&
     // Round 12: cut-out materials (shadow_cutout's SKINNED, the passes' CUTOUT variants) and the particles' shadow (TINT).
     list.push_back({"shadow_cutout", "", skinned, "shadow_cutout (SKINNED)", ""});
     list.push_back({"lineardepth", "", {{"CUTOUT", 1.0f}}, "lineardepth (CUTOUT)", ""});
-    for (float mode : {0.0f, 1.0f, 2.0f})
+    for (float mode : {0.0f, 1.0f, 2.0f, 3.0f})
         list.push_back({"motion", "", {{"MODE", mode}, {"CUTOUT", 1.0f}}, "motion (MODE " + std::to_string((int)mode) + ", CUTOUT)", ""});
     for (float mode : {0.0f, 1.0f, 3.0f})
         list.push_back({"raytrace", "", {{"MODE", mode}, {"CUTOUT", 1.0f}}, "raytrace (MODE " + std::to_string((int)mode) + ", CUTOUT)", ""});
@@ -357,7 +369,7 @@ std::vector<PrecompileItem> ScenePrecompileItems(const std::vector<std::string>&
     list.push_back({"particles", "", {{"MOTION", 1.0f}}, "particles (MOTION)", ""});
     list.push_back({"lineardepth", "", instanced, "lineardepth (INSTANCED)", ""});   // the distance passes' copies
     list.push_back({"motion", "", {{"MODE", 0.0f}, {"DEFORMED", 1.0f}}, "motion (MODE 0, DEFORMED)", ""});
-    for (float mode : {0.0f, 1.0f, 2.0f})
+    for (float mode : {0.0f, 1.0f, 2.0f, 3.0f})
         list.push_back({"motion", "", {{"MODE", mode}, {"INSTANCED", 1.0f}}, "motion (MODE " + std::to_string((int)mode) + ", INSTANCED)", ""});
     auto modes = [&](const char* name, const char* define, int count, bool alsoSkinned) {
         for (int m = 0; m < count; ++m) {
@@ -367,7 +379,8 @@ std::vector<PrecompileItem> ScenePrecompileItems(const std::vector<std::string>&
         }
     };
     modes("gtao", "MODE", 5, false);   // 0-2 the AO, 3 the screen shadows, 4 their temporal smoothing
-    modes("motion", "MODE", 3, true);
+    modes("motion", "MODE", 4, true);   // 3: round 13's subsurface widths
+    modes("sss", "MODE", 2, false);     // round 13: the subsurface blur's two passes
     modes("volfog", "MODE", 2, false);   // compute
     modes("atmosphere", "MODE", 3, false);
     modes("clouds", "MODE", 5, false);
@@ -493,6 +506,7 @@ void ScreenFromSettings(SceneRenderer::ScreenSettings& s) {
     s.relief = DisplaySettings::EffectiveRendererSwitch(RS::Relief) != 0;
     s.particleShadows = DisplaySettings::EffectiveRendererSwitch(RS::ParticleShadows) != 0;
     s.terrainLayers = DisplaySettings::EffectiveRendererSwitch(RS::TerrainLayers) != 0;
+    s.subsurfaceBlur = DisplaySettings::EffectiveRendererSwitch(RS::SubsurfaceBlur) != 0;
     // The water pieces (Water.hpp).
     WaterSettings& wat = s.water;
     wat.fftWaves = DisplaySettings::EffectiveRendererSwitch(RS::OceanWaves) != 0;
@@ -771,7 +785,7 @@ void SceneRenderer::BuildPasses() {
     pass(m_envTried, m_envOk, "environment light", quad && m_skyOk && m_env.Init(m_dev), m_env.Error());
     // The screen effects are made again on their next use (they are off unless asked for).
     m_screenFx.Destroy();
-    for (int i = 0; i < 3; ++i) { m_motionProg[i].Destroy(); m_motionSkinProg[i].Destroy(); m_motionInstProg[i].Destroy(); }
+    for (int i = 0; i < kMotionModes; ++i) { m_motionProg[i].Destroy(); m_motionSkinProg[i].Destroy(); m_motionInstProg[i].Destroy(); }
     m_motionDeformProg.Destroy();
     m_screenTried = m_screenOk = false;
     m_volFog.Destroy();
@@ -1467,7 +1481,7 @@ void SceneRenderer::PrepareCutouts(const Scene& scene) {
         else if (m_skinShadowProg.Valid() && !m_cutShadowSkinProg.Build(m_dev, "shadow_cutout", std::string(), {{"SKINNED", 1.0f}}))
             Log::Warning("[OkayRenderer] skinned cut-out shadows: ", m_cutShadowSkinProg.Error());
     }
-    for (PassProgram* p : {&m_depthProg, &m_motionProg[0], &m_motionProg[1], &m_motionProg[2], &m_rtShadowProg, &m_rtReflectProg,
+    for (PassProgram* p : {&m_depthProg, &m_motionProg[0], &m_motionProg[1], &m_motionProg[2], &m_motionProg[3], &m_rtShadowProg, &m_rtReflectProg,
                            &m_rtLocalProg})
         CutVariantOf(*p);
 }
@@ -1607,7 +1621,7 @@ void SceneRenderer::DrawSkyMotion(std::uint16_t view, const Mat4& jitDevice, con
 // object's motion only).
 void SceneRenderer::DrawMotion(std::uint16_t view, int mode, const Mat4& jitteredVp, const Mat4& vp, const Vec3& eye, int w, int h) {
     ViewDesc v;
-    v.target = mode == 0 ? m_screenFx.Motion() : mode == 1 ? m_screenFx.Surface() : m_screenFx.Weight();
+    v.target = mode == 0 ? m_screenFx.Motion() : mode == 1 ? m_screenFx.Surface() : mode == 2 ? m_screenFx.Weight() : m_screenFx.SubsurfaceWidths();
     v.width = w; v.height = h;
     v.clearColor = true;   // alpha 0: no surface
     v.clearDepth = true;
@@ -1654,6 +1668,13 @@ void SceneRenderer::DrawMotion(std::uint16_t view, int mode, const Mat4& jittere
         mat[0] = f0d; mat[1] = 1.0f - 0.7f * rough * rough; mat[2] = unlit ? 0.0f : metal; mat[3] = rough;
         base[0] = lin(mr->color.r); base[1] = lin(mr->color.g); base[2] = lin(mr->color.b); base[3] = 1.0f;
     };
+    // Mode 3 (round 13): each colour's spread under the surface (Light Spread x Subsurface x Subsurface Colour, metres).
+    auto subsurfaceOf = [&](const MeshRenderer* mr, float sw[4]) {
+        const bool unlit = mr->unlit || mr->shader == MeshRenderer::Shader::Unlit || mr->shader == MeshRenderer::Shader::Custom;
+        const float k = unlit ? 0.0f : std::min(std::max(mr->subsurface, 0.0f), 1.0f) * std::min(std::max(mr->subsurfaceRadius, 0.0f), 0.5f);
+        sw[0] = k * std::max(mr->subsurfaceColor.r, 0.0f); sw[1] = k * std::max(mr->subsurfaceColor.g, 0.0f);
+        sw[2] = k * std::max(mr->subsurfaceColor.b, 0.0f); sw[3] = 0.0f;
+    };
     float lt[4] = {0, 0, 0, 0}, lm[4], lp[4];
     if (mode == 2) m_lightData.Rects(lt, lm, lp);
     const auto pick = [&](const visibility::Item& it) {
@@ -1685,6 +1706,7 @@ void SceneRenderer::DrawMotion(std::uint16_t view, int mode, const Mat4& jittere
             prog.Texture("lightData", m_lightData.Texture().Valid() ? m_lightData.Texture() : m_white, ls);
         }
         prog.Uniform("u_mBase", base);
+        if (mode == 3) { float sw[4]; subsurfaceOf(it.mr, sw); prog.Uniform("u_mSss", sw); }
     };
     // Copies of one static mesh share an instanced draw when the values `set` gives besides the matrix are equal: the
     // motion pass's copies must not have moved (one u_mPrevFromCur, the identity), the surface pass reads the roughness,
@@ -1694,6 +1716,7 @@ void SceneRenderer::DrawMotion(std::uint16_t view, int mode, const Mat4& jittere
         float mat[4], base[4];
         materialOf(it.mr, mat, base);
         if (mode == 1) { k[0] = mat[3]; return true; }
+        if (mode == 3) { float sw[4]; subsurfaceOf(it.mr, sw); for (int i = 0; i < 4; ++i) k[(std::size_t)i] = sw[i]; return true; }
         for (int i = 0; i < 4; ++i) { k[(std::size_t)i] = mat[i]; k[(std::size_t)i + 4] = base[i]; }
         return true;
     };
@@ -2774,6 +2797,18 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     // this frame (which stays the fallback). Its programs are built now: building runs a device frame.
     const bool volOn = volWanted && (hdr || !rs.tonemap) && linearDepthReady() &&
         ensure(m_volTried, m_volOk, "volumetric fog", [&](std::string& why) { const bool k = m_volFog.Init(m_dev); if (!k) why = m_volFog.Error(); return k; });
+    // Round 13: light spread under the surface (sss.okayshader) where the scene has a Subsurface material with a Light
+    // Spread. Its programs are built now: building runs a device frame.
+    m_sssFrame = false;
+    if (!m_bakingProbe && m_screenSettings.subsurfaceBlur && SceneHasSubsurface(scene) && screenReady())
+        m_sssFrame = ensure(m_sssTried, m_sssOk, "subsurface blur", [&](std::string& why) {
+            if (!m_screenFx.InitSubsurface()) { why = m_screenFx.Error(); return false; }
+            if (!m_motionProg[3].Build(m_dev, "motion", std::string(), {{"MODE", 3.0f}})) { why = m_motionProg[3].Error(); return false; }
+            if (m_skinProg.Valid()) m_motionSkinProg[3].Build(m_dev, "motion", std::string(), {{"MODE", 3.0f}, {"SKINNED", 1.0f}});
+            if (caps.instancing) m_motionInstProg[3].Build(m_dev, "motion", std::string(), {{"MODE", 3.0f}, {"INSTANCED", 1.0f}});
+            CutVariantOf(m_motionProg[3]);
+            return true;
+        });
     // The render scale (UpscaleSettings; docs "Render scale and dynamic resolution"): with TAA the frame is drawn smaller
     // and TAA brings it to the output's size. Dynamic: the scale follows the frame time (the GPU's where it is measured,
     // else the device's CPU time for the last frame).
@@ -3196,7 +3231,8 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     const EnvSkyData& sky = EnvSky();
     // The lit program's frame-wide uniforms (lit.okayshader lists them).
     const float eyeU[4] = {eye.x, eye.y, eye.z, 0.0f};
-    const float frameU[4] = {rs.tonemap && !m_bakingLightProbe ? 1.0f : 0.0f, hdr ? 1.0f : 0.0f, sky.enabled ? 1.0f : 0.0f, 0.0f};
+    // w (round 13): lit writes a subsurface pixel's diffuse share into its alpha for the subsurface blur (sss.okayshader)
+    const float frameU[4] = {rs.tonemap && !m_bakingLightProbe ? 1.0f : 0.0f, hdr ? 1.0f : 0.0f, sky.enabled ? 1.0f : 0.0f, m_sssFrame ? 1.0f : 0.0f};
     const float ambSkyU[4] = {ambSky.x, ambSky.y, ambSky.z, 0}, ambGroundU[4] = {ambGround.x, ambGround.y, ambGround.z, 0};
     // The environment atlas (lit.okayshader u_env*): on, its last level, the Sky ambient mode's tint for the irradiance.
     const bool skyAmbient = rs.ambientMode == Scene::RenderSettings::AmbientSky;
@@ -4142,6 +4178,15 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
             if (DrawDeformedMotion(view, items[idx], jit, vp, prevVp, eye, true)) ++m_stats.waterMotion;
         ++m_stats.screenPasses;
     };
+    // ---- round 13: the light under subsurface surfaces spread across them (sss.okayshader), before SSR and the chain ----
+    if (m_sssFrame && m_screenFx.EnsureSubsurfaceTarget(w, h)) {
+        DrawMotion(postView++, 3, cvp, vp, eye, w, h);
+        const float focalPx = 0.5f * std::sqrt(vp.m[1] * vp.m[1] + vp.m[5] * vp.m[5] + vp.m[9] * vp.m[9]) * (float)h;
+        const RenderTargetHandle o = m_screenFx.ApplySubsurface(postView, m_dev.RenderTargetColor(readFrom), w, h,
+                                                                hdr ? TextureFormat::RGBA16F : TextureFormat::RGBA8, focalPx);
+        if (o.Valid()) { pt.frame = o; readFrom = o; m_stats.subsurfaceBlur = true; m_stats.screenPasses += 3; }
+        else Log::Error("[OkayRenderer] subsurface blur: ", m_screenFx.Error());
+    }
     // Ambient occlusion by horizons (PostPasses, gtao.okayshader) needs the motion pass's distances and normals.
     const bool aoWanted = !m_bakingProbe && m_screenSettings.ao && (chain ? rhi::PostSettingsFor(rs, hdr).ao : SSAOEnabled());
     const bool aoHorizon = aoWanted && m_screenSettings.aoHorizon;
@@ -4182,7 +4227,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
             col(sky.top, top); col(sky.horizon, hor); col(sky.bottom, bot);
             const float start = taaOn ? Halton((std::uint32_t)(SequenceFrame() % 8u) + 1u, 5) : 0.5f;
             m_screenFx.WantSsrMask(m_rtFrame);   // ray tracing: its reflection pass reads where SSR hit, next frame
-            const RenderTargetHandle o = m_screenFx.ApplySsr(postView, m_dev.RenderTargetColor(m_colorTarget), w, h,
+            const RenderTargetHandle o = m_screenFx.ApplySsr(postView, m_dev.RenderTargetColor(readFrom), w, h,
                                                              hdr ? TextureFormat::RGBA16F : TextureFormat::RGBA8, vp, eye,
                                                              m_screenSettings.ssr, start, top, hor, bot, true,
                                                              envOn ? m_env.Cube() : m_env.BlackCube(), envOn, hdr,

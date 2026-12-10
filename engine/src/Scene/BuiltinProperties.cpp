@@ -329,6 +329,7 @@ void RegisterMeshRenderer() {
      .AddFloat("sheenRoughness", &MeshRenderer::sheenRoughness).Range(0, 1, 0.01).Tooltip("How widely the sheen spreads")
      .AddFloat("subsurface", &MeshRenderer::subsurface).Range(0, 1, 0.01).Tooltip("Light soaking in and out again: skin, wax, leaves")
      .AddColor("subsurfaceColor", &MeshRenderer::subsurfaceColor).Range(0, 1, 0.01).Tooltip("The colour light takes inside")
+     .AddFloat("subsurfaceRadius", &MeshRenderer::subsurfaceRadius).Range(0, 0.5, 0.001).Tooltip("How far light spreads under the surface, in metres (skin: about 0.01)")
      .AddFloat("thickness", &MeshRenderer::thickness).Range(0, 100, 0.01).Tooltip("Metres light passes through: thin parts glow from behind")
      .AddFloat("anisotropy", &MeshRenderer::anisotropy).Range(-1, 1, 0.01).Tooltip("Highlights stretched along one direction: brushed metal, hair")
      .AddFloat("anisotropyRotation", &MeshRenderer::anisotropyRotation).Range(-360, 360, 1).Tooltip("The stretch's direction in degrees from the texture's u")

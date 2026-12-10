@@ -1833,6 +1833,29 @@ int main() {
             if (go->name == "Wall") CHECK(go->GetComponent<MeshRenderer>()->heightScale == 0.5f && go->GetComponent<MeshRenderer>()->heightMap == "h.png");
         for (const auto& go : nan.Objects())
             if (go->name == "Wall") { const float v = go->GetComponent<MeshRenderer>()->heightScale; CHECK(v >= 0.0f && v <= 0.5f); }
+        // Round 13: Light Spread (MeshRenderer::subsurfaceRadius) in the "matx" record, only when it differs from 0.01;
+        // held to 0..0.5 m, a NaN back to 0.01.
+        {
+            Scene k{"skin"};
+            auto* sk = k.CreateGameObject("Skin")->AddComponent<MeshRenderer>();
+            sk->subsurface = 1.0f; sk->subsurfaceRadius = 0.025f;
+            k.CreateGameObject("Plain")->AddComponent<MeshRenderer>();
+            const std::string kt = SceneSerializer::Serialize(k);
+            CHECK(kt.find(" sssRad=0.025") != std::string::npos && kt.find("sssRad") == kt.rfind("sssRad"));
+            Scene kb{"skin back"};
+            CHECK(SceneSerializer::Deserialize(kb, kt) && SceneSerializer::Serialize(kb) == kt);
+            for (const auto& go : kb.Objects()) {
+                if (go->name == "Skin") CHECK(go->GetComponent<MeshRenderer>()->subsurfaceRadius == 0.025f);
+                if (go->name == "Plain") CHECK(go->GetComponent<MeshRenderer>()->subsurfaceRadius == 0.01f);
+            }
+            auto swapped = [](std::string txt, const char* from, const char* to) { const std::size_t at = txt.find(from);
+                return at == std::string::npos ? txt : txt.substr(0, at) + to + txt.substr(at + std::strlen(from)); };
+            Scene kh{"skin hostile"}, kn{"skin nan"};
+            CHECK(SceneSerializer::Deserialize(kh, swapped(kt, "sssRad=0.025", "sssRad=1e30")));
+            CHECK(SceneSerializer::Deserialize(kn, swapped(kt, "sssRad=0.025", "sssRad=nan")));
+            for (const auto& go : kh.Objects()) if (go->name == "Skin") CHECK(go->GetComponent<MeshRenderer>()->subsurfaceRadius == 0.5f);
+            for (const auto& go : kn.Objects()) if (go->name == "Skin") CHECK(go->GetComponent<MeshRenderer>()->subsurfaceRadius == 0.01f);
+        }
         // Round 12: a cut-out material ("cutout" record, only when set) and a particle system that casts no shadow
         // ("particlesshadow 0", only when off); old files load with no cut-out and casting particles; hostile levels held.
         {

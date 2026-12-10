@@ -130,6 +130,7 @@ field sheenColor: Sheen | The soft bright edge of cloth and velvet. Black is non
 field sheenRoughness: Sheen Spread | How widely the sheen spreads over the surface.
 field subsurface: Subsurface | Light that soaks into skin, wax or leaves and comes out further on.
 field subsurfaceColor: Subsurface Colour | The colour light takes inside the material.
+field subsurfaceRadius: Light Spread | How far light travels under the surface before it comes out again, in metres (skin: about 0.01). The light is softened across the surface by this much.
 field thickness: Thickness | How thick the object is in metres where light passes through it.
 field anisotropy: Brushed Highlights | Stretches highlights along one direction, as on brushed metal or hair.
 field anisotropyRotation: Brushed Direction | The direction of the stretch, in degrees from the texture's u.

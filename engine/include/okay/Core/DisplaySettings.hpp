@@ -59,6 +59,7 @@ enum class RendererSwitch : int {
     ParticleShadows,      ///< smoke and dust cast soft, partial shadows (OKAY_PARTICLE_SHADOWS)
     // Round 13: a terrain's painted layers blended per pixel (Terrain::layers).
     TerrainLayers,        ///< painted ground layers sharp up close, with height blending (OKAY_TERRAIN_LAYERS)
+    SubsurfaceBlur,       ///< light spreads under skin, wax and leaves, blurred across the screen (OKAY_SUBSURFACE_BLUR)
     Count
 };
 constexpr int kRendererSwitches = (int)RendererSwitch::Count;

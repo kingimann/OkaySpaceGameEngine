@@ -1284,13 +1284,33 @@ Redo through the page's pairing, the frame colours as one helper), `editor/Visua
 - **"If Apply would turn a solid object into a trigger, the page says so"**: the part table never turns a solid box into a trigger (it
   adds no second box), so the page says instead that the object is solid and a touch zone needs its box changed first.
 
-**Tests.** `vs_builder` TestStage6 (73 checks of 655): the page's rule list (built-in only, topic order), labels, cards (shown and hidden
+**Tests.** `vs_builder` TestStage6 (76 checks of 658): the page's rule list (built-in only, topic order), labels, cards (shown and hidden
 questions, defaults, also adds, a wrong answer on its own card), setup text round trip and a bad text changing nothing, preview rows word
 for word, the preview not touching the graph and equal to Apply, a second coin using the graph's score, a refused setup changing nothing,
 `GraphSetupText` rebuilding the same script, saved setups (names refused, overwrite, a rule file not listed, read back). The app test
-(`okayui_visual_script_app`, 915 checks, about 130 new per size times three sizes and the program): the whole flow above through the
+(`okayui_visual_script_app`, 918 checks, about 110 new per size times three sizes and the program): the whole flow above through the
 start screen's button, the tick boxes, the page's buttons and its hooks, at three sizes, with every step's field on screen; the program
-without an editor. `vs_recipes` and `vs_templates`: item 7. RESULTS_PLACEHOLDER
+without an editor. `vs_recipes` and `vs_templates`: item 7.
+
+**Results.** Failed first, and fixed: `vs_builder` 1 (the "uses the score this script already has" row was looked for in the plan that
+includes the graph's own sections, where the score is not "added"; it is now looked for in the picks' own plan); the app test 129, then
+18, then 0: the Details pane emptied the list of drawn fields every frame, so the page's and the start button's places were lost (the
+page's now stay); the editor's name-to-reference upgrade of a shown graph made a second undo step after Apply (now inside the step); in a
+640 px window the start screen's stacked buttons were pushed up over the cards and the click landed on a card (the cards now leave room
+for the extra row); at 150% Check and Play were below the part rows, out of view (now first). Looking at the pictures found two more:
+the preview's blocks had no words at small sizes (now at least 8 px, cut to the block), and a wrong typed answer was replaced by the
+default in its box, so emptying a box to type a new number undid itself (a typed answer now stays, with its problem beside it; tested).
+`vs_easy_ops` 1: a test pasted the coin recipe's text as plain blocks and expected it to load back the same; with no records, the editor's
+load turns the hide block into the Show Or Hide Quick block (11.4's known upgrade, harmless here: same behaviour); the recipe is now put
+on a graph through its rule (`VsPlaceRecipe`), as the app does, and that round-trips. `dup_lint`: one copy (the app test's
+count of blocks on screen), now one helper.
+Built and run after merging main (Stage 4 squashed as #1713): `okayui_visual_script_app` 918, `vs_builder` 658, `vs_recipes` 257,
+`vs_templates` 383, `automation` 1,200, `engine_registry` 38, `vs_saved_graphs` 7,663, `vs_quick_blocks` 1,632, `vs_start` 535,
+`vs_easy_ops` 70, `okayui_visual_script_work` 67, `vs_types` 6,592: all 0 failures. Before the merge, on this branch, also the other 59
+programs of 11.5's list (every other `vs_*` program, `action_graph`, `build_pipeline`, `content_validators`, `examples_work`,
+`inventory_script`, `module_vs_weapons`, `okay_api`, `physics_queries_ext`, `save_nocode`, `scripting_density`, `scripting_examples`,
+`templates_work`, `visualscript`): all 0 failures; they were not run again after the merge (main's changes since were OkayScript and the
+squashed Stage 4). No golden picture changed (the start screen's button is not in any golden). Not run: anything on Windows.
 
 **Pictures** (never in the repository; `OKAY_SHOT_DIR`, in the session's scratch folder `okb6/shots/`): each step at the three sizes,
 `okb6_<size>_<step>.png`: 0 the start screen with its button, 1 picking, 2 the questions (and with a wrong answer), 3 the preview,

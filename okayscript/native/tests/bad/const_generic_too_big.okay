@@ -1,0 +1,9 @@
+module b
+
+function Small<const unsigned char N>() -> int {
+    return N
+}
+
+function main() {
+    print(Small<300>())
+}

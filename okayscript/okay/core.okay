@@ -1356,55 +1356,108 @@ when panic_hook {
                                      unsigned long fileLength, long line, long column)
 }
 
-public unsafe function PanicSite(ptr<unsigned long> site, long a, long b, long c) {
-    unsafe {
-        PanicStart()
-        unsigned long kind = site[6]
-        unsigned long shape = kind & 15
-        WriteAll(2, site[0] as ptr<unsigned char>, site[1])
-        if (shape == 1) {
-            ErrStr(" (index ")
-            ErrNumber(a, (kind & 16) != 0)
-            ErrStr(", length ")
-            ErrNumber(b, true)
-            ErrStr(")")
-        } else if (shape == 2) {
-            ErrStr(" (range ")
-            ErrNumber(a, (kind & 16) != 0)
-            ErrStr("..")
-            ErrNumber(b, (kind & 32) != 0)
-            ErrStr(", length ")
-            ErrNumber(c, true)
-            ErrStr(")")
-        } else if (shape == 5) {
-            ErrStr(" (count ")
-            ErrNumber(a, (kind & 16) != 0)
-            ErrStr(")")
-        } else if (shape == 6) {
-            ErrStr(" (value ")
-            ErrNumber(a, (kind & 16) != 0)
-            ErrStr(")")
+// ---- --freestanding builds (design note 123): no operating system, so nothing to write a message to and no process to
+// end. A failed check calls the program's own panic handler, which it sets with SetPanicHandler (its message, file,
+// line and column); until one is set, and if the handler returns, the program stops in a loop that never ends.
+when freestanding {
+    public struct PanicInfo {
+        public string_view message
+        public string_view file
+        public long line
+        public long column
+    }
+
+    function PanicStop(PanicInfo _info) {
+    }
+
+    // The handler's two words (its code and its captures, which are none here: capturing needs the heap). A module
+    // variable cannot hold a function value (it would need cleanup at the end of a main a freestanding program does
+    // not have), so the words are kept as numbers; 0: none set.
+    unsigned long[2] panicHandlerBits = [0, 0]
+
+    // The function a failed check calls from now on (a --freestanding program's own panic handler).
+    public function SetPanicHandler((PanicInfo) => void handler) {
+        unsafe {
+            ptr<unsigned long> from = &handler as ptr<unsigned long>
+            panicHandlerBits[0] = from[0]
+            panicHandlerBits[1] = from[1]
         }
-        ErrStr("\n")
-        ptr<unsigned int> table = sys.TraceTable() as ptr<unsigned int>
-        if ((table as unsigned long) == 0) {
-            // An object linked into a C or C++ program (`--emit obj`, section 21) has no trace table: only the
-            // failed check's own position is shown. The process then ends as it does in an executable.
-            ErrStr("  at ")
-            WriteAll(2, site[2] as ptr<unsigned char>, site[3])
-            ErrStr(":")
-            ErrNumber(site[4] as long, true)
-            ErrStr(":")
-            ErrNumber(site[5] as long, true)
-            ErrStr("\n")
-            when panic_hook {
-                okayscript_panic(site[0] as ptr<unsigned char>, site[1], site[2] as ptr<unsigned char>, site[3], site[4] as long,
-                                 site[5] as long)
+    }
+
+    unsafe function SiteText(unsigned long at, unsigned long length) -> string_view {
+        string_view s = ""
+        ptr<unsigned long> w = &s as ptr<unsigned long>
+        w[0] = at
+        w[1] = length
+        return s
+    }
+
+    public unsafe function PanicSite(ptr<unsigned long> site, long _a, long _b, long _c) {
+        unsafe {
+            var info = PanicInfo { message = SiteText(site[0], site[1]), file = SiteText(site[2], site[3]),
+                                   line = site[4] as long, column = site[5] as long }
+            if (panicHandlerBits[0] != 0) {
+                (PanicInfo) => void handler = PanicStop
+                ptr<unsigned long> to = &handler as ptr<unsigned long>
+                to[0] = panicHandlerBits[0]
+                to[1] = panicHandlerBits[1]
+                handler(info)  // never cleaned up: nothing after this returns
             }
-        } else {
-            ErrTrace(site, sys.FramePointer(), table)
+            while (true) {
+            }
         }
-        sys.Syscall1(sys.EXIT_GROUP, 70)
+    }
+} else {
+    public unsafe function PanicSite(ptr<unsigned long> site, long a, long b, long c) {
+        unsafe {
+            PanicStart()
+            unsigned long kind = site[6]
+            unsigned long shape = kind & 15
+            WriteAll(2, site[0] as ptr<unsigned char>, site[1])
+            if (shape == 1) {
+                ErrStr(" (index ")
+                ErrNumber(a, (kind & 16) != 0)
+                ErrStr(", length ")
+                ErrNumber(b, true)
+                ErrStr(")")
+            } else if (shape == 2) {
+                ErrStr(" (range ")
+                ErrNumber(a, (kind & 16) != 0)
+                ErrStr("..")
+                ErrNumber(b, (kind & 32) != 0)
+                ErrStr(", length ")
+                ErrNumber(c, true)
+                ErrStr(")")
+            } else if (shape == 5) {
+                ErrStr(" (count ")
+                ErrNumber(a, (kind & 16) != 0)
+                ErrStr(")")
+            } else if (shape == 6) {
+                ErrStr(" (value ")
+                ErrNumber(a, (kind & 16) != 0)
+                ErrStr(")")
+            }
+            ErrStr("\n")
+            ptr<unsigned int> table = sys.TraceTable() as ptr<unsigned int>
+            if ((table as unsigned long) == 0) {
+                // An object linked into a C or C++ program (`--emit obj`, section 21) has no trace table: only the
+                // failed check's own position is shown. The process then ends as it does in an executable.
+                ErrStr("  at ")
+                WriteAll(2, site[2] as ptr<unsigned char>, site[3])
+                ErrStr(":")
+                ErrNumber(site[4] as long, true)
+                ErrStr(":")
+                ErrNumber(site[5] as long, true)
+                ErrStr("\n")
+                when panic_hook {
+                    okayscript_panic(site[0] as ptr<unsigned char>, site[1], site[2] as ptr<unsigned char>, site[3], site[4] as long,
+                                     site[5] as long)
+                }
+            } else {
+                ErrTrace(site, sys.FramePointer(), table)
+            }
+            sys.Syscall1(sys.EXIT_GROUP, 70)
+        }
     }
 }
 

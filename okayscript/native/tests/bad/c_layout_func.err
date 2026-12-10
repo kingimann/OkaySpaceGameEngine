@@ -1,0 +1,1 @@
+bad/c_layout_func.okay:5:18: error OS2130: `run` of the @c_layout struct Handler cannot be a (int) => int: a function value is a code address and the names it captured; use a C function pointer, `extern "C" (T) => R`

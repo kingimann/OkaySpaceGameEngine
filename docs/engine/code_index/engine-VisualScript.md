@@ -2,7 +2,7 @@
 
 # Code index: engine-VisualScript
 
-Back to the [code index](../code_index.md). 37 headers, 750 names.
+Back to the [code index](../code_index.md). 37 headers, 774 names.
 
 ## `engine/include/okay/VisualScript/ActionGraph.hpp`
 
@@ -11,36 +11,60 @@ Back to the [code index](../code_index.md). 37 headers, 750 names.
 
 ## `engine/include/okay/VisualScript/Builder/OkayBuilder.hpp`
 
-- `Problem` struct, line 33: One problem, for a person ("Up is already used by Move with keys") and for tools ('code', which never changes).
-- `Question` struct, line 41
-- `Slot` struct, line 48: 'slot <capability> = var <scope> <Type> <name> default <v>' / '= function <signature>' / '= event <name>'.
-- `PrivateVar` struct, line 54: 'var <local> <Type> <scope> <default> "<plain name>"': a variable only this section uses.
-- `Requirement` struct, line 55
-- `Conflict` struct, line 56
-- `CondText` struct, line 57
-- `Rule` struct, line 59
-- `LoadRule` function, line 80: Read one rule file. False with 'problems' (code rule.load, "file:line: ...") when it is not a rule this engine accepts.
-- `RegisterRuleText` function, line 83: Add a rule to the registry (built-in rules are added on first use). False, with problems, when it does not load or its id is
-- `Rules` function, line 85: Every registered rule, by id.
-- `FindRule` function, line 86
-- `CapabilityNames` function, line 88: The capability names ('names.okayrule'): name -> plain label.
-- `BuiltInProblems` function, line 90: Problems found while loading the built-in rules (an empty list in a correct build; a test checks it).
-- `IsKnownPart` function, line 93: The parts OkayBuilder knows (Trigger, Solid, Rigidbody, Text, Bar, Audio, Particles, Health) and the pairs that cannot sit on
-- `PartsClash` function, line 94
-- `CheckAnswer` function, line 97: An answer checked against its question's kind and range: true with 'normalized' (numbers trimmed, keys lower case, yes / no),
-- `PrivateVarName` function, line 99: A private variable's name in a graph, from its plain name ("Patrol speed" -> patrol_speed).
-- `IsBannedBlock` function, line 101: Every block type a rule may not use (2): the escape hatches, the untyped Fn.* blocks and Quick blocks.
-- `SetupUse` struct, line 104: ---- Setups
-- `Setup` struct, line 109
-- `ParseSetup` function, line 111: Read setup text. False with problems (code setup.read) when it is not a setup.
-- `SetupText` function, line 113: The setup as text, in its one fixed order (the same setup always gives the same text).
-- `PlanSection` struct, line 116: ---- Resolve
-- `Plan` struct, line 123
-- `Resolve` function, line 132: The plan for a setup: a pure function of its input (no clock, no random; sorted containers). 'objectParts' are the parts the
-- `BuiltSection` struct, line 135: ---- Build
-- `BuildResult` struct, line 140
-- `Build` function, line 150: Build a plan into 'g': one section per plan section, each in a lane below what is there, framed, with its '#ob' records. The
-- `BuildSetup` function, line 152: Resolve and build in one step (what 'vs.build' does).
+- `Problem` struct, line 34: One problem, for a person ("Up is already used by Move with keys") and for tools ('code', which never changes).
+- `Question` struct, line 42
+- `Slot` struct, line 49: 'slot <capability> = var <scope> <Type> <name> default <v>' / '= function <signature>' / '= event <name>'.
+- `PrivateVar` struct, line 55: 'var <local> <Type> <scope> <default> "<plain name>"': a variable only this section uses.
+- `Requirement` struct, line 56
+- `Conflict` struct, line 57
+- `CondText` struct, line 58
+- `Rule` struct, line 60
+- `LoadRule` function, line 81: Read one rule file. False with 'problems' (code rule.load, "file:line: ...") when it is not a rule this engine accepts.
+- `RegisterRuleText` function, line 84: Add a rule to the registry (built-in rules are added on first use). False, with problems, when it does not load or its id is
+- `Rules` function, line 86: Every registered rule, by id.
+- `FindRule` function, line 87
+- `CapabilityNames` function, line 89: The capability names ('names.okayrule'): name -> plain label.
+- `BuiltInProblems` function, line 91: Problems found while loading the built-in rules (an empty list in a correct build; a test checks it).
+- `IsKnownPart` function, line 94: The parts OkayBuilder knows (Trigger, Solid, Rigidbody, Text, Bar, Audio, Particles, Health) and the pairs that cannot sit on
+- `PartsClash` function, line 95
+- `CheckAnswer` function, line 98: An answer checked against its question's kind and range: true with 'normalized' (numbers trimmed, keys lower case, yes / no),
+- `PrivateVarName` function, line 100: A private variable's name in a graph, from its plain name ("Patrol speed" -> patrol_speed).
+- `IsBannedBlock` function, line 102: Every block type a rule may not use (2): the escape hatches, the untyped Fn.* blocks and Quick blocks.
+- `SetupUse` struct, line 105: ---- Setups
+- `Setup` struct, line 110
+- `ParseSetup` function, line 112: Read setup text. False with problems (code setup.read) when it is not a setup.
+- `SetupText` function, line 114: The setup as text, in its one fixed order (the same setup always gives the same text).
+- `PlanSection` struct, line 117: ---- Resolve
+- `Plan` struct, line 124
+- `Resolve` function, line 133: The plan for a setup: a pure function of its input (no clock, no random; sorted containers). 'objectParts' are the parts the
+- `BuiltSection` struct, line 136: ---- Build
+- `BuildResult` struct, line 141
+- `Build` function, line 151: Build a plan into 'g': one section per plan section, each in a lane below what is there, framed, with its '#ob' records. The
+- `BuildSetup` function, line 154: Resolve and build in one step (what 'vs.build' does). A graph that already has sections takes part: a capability one of them
+- `NodeRecord` struct, line 157: ---- Records (6.1), read back. Every record is a comment line '#ob ...' that every reader skips.
+- `WireRecord` struct, line 164
+- `VarRecord` struct, line 172
+- `FrameRecord` struct, line 177
+- `SectionRecord` struct, line 183
+- `Records` struct, line 189
+- `ReadRecords` function, line 204: Read the records and reconcile them with the graph ("trust on load", 6.1): a node mark whose block is gone becomes 'deleted'; a
+- `WriteRecords` function, line 207: Write the records back in their one order (sections in the graph's plan order, each: section, private variables, blocks,
+- `Change` struct, line 211: ---- Regeneration (6.3 - 6.5): rebuild one section with new answers or a newer rule version, keeping the person's changes
+- `RegenOptions` struct, line 222
+- `RegenResult` struct, line 229
+- `RemoveSection` function, line 245: "Remove": the section's untouched blocks, its wires and frame go; blocks the person edited or wired by hand stay as theirs; a
+- `MakeSectionMine` function, line 247: "Make it mine": the section's records go; its blocks, wires, frame and variables stay as the person's.
+- `ReleaseBlocks` function, line 249: "Make this block mine": released blocks stay where they are, and OkayBuilder never makes them again. How many were released.
+- `ReadBack` struct, line 253: What a graph's records say now: per section, the person's changes and what can still be changed. 'problems': a shared
+- `SectionState` struct, line 254
+- `Analysis` struct, line 264
+- `Analyze` function, line 270
+- `SectionIds` function, line 272: The section ids of a graph, in plan order.
+- `EstimatedBlockSize` function, line 274: The width and height OkayBuilder's layout gives a block (the estimate every generated layout and regeneration uses).
+- `PartNames` function, line 278: ---- Parts (7.4): one typed table (replaces the word matching the recipes and templates used)
+- `PartsInText` function, line 281: The parts a text names, by word, case not minding ("Trigger,Audio", "Health bar" -> Bar, Health), in table order. Unknown
+- `PartsOn` function, line 288: The parts 'go' has, in OkayBuilder's words (what 'object has <Part>' reads).
+- `AddPart` function, line 291: Give 'go' one part as the editor's recipes always did (a trigger box, a solid box, a physics body, a text, a health bar bound
 
 ## `engine/include/okay/VisualScript/Builder/RuleBody.hpp`
 
@@ -741,30 +765,30 @@ Back to the [code index](../code_index.md). 37 headers, 750 names.
 - `IsSwitchNode` function, line 146
 - `VsEditorSwitchCases` function, line 148: Cases in a Switch node's text field (comma separated). Empty pieces are dropped.
 - `VsEditGraph` struct, line 164
-- `VsFind` function, line 737
-- `IsFunctionNode` function, line 760
-- `VsUniqueFunctionName` function, line 762: A function name no Function block in 'g' has yet: 'base', else base2, base3 ... (Collapse to Function and OkayBuilder's FN use it).
-- `VsSigFor` function, line 772: The signature of the function 'n' is (Function node) or uses (Call / Return).
-- `VsMoveSwitchDefault` function, line 781: Default is the pin after the last case. Moving the list moves that wire with it.
-- `VsOutPinType` function, line 788: ---- Pin types of a block in a graph (from the engine's table; a function block's from its signature) ----
-- `VsInPinType` function, line 800
-- `VsExecTarget` function, line 812
-- `VsExecTargets` function, line 817: Every node an exec output leads to, in the order they run.
-- `VsBlockSize` struct, line 826: ---- Layout of blocks in a graph, with no drawing (OkayBuilder Stage 2: lifted out of the editor's Arrange command and its
-- `VsArrangeBlocks` function, line 830: Arrange blocks 'ids' of 'g' in columns by flow (VsAutoArrange), the wires between them deciding the columns; the group keeps
-- `VsFrameAround` function, line 847: The comment frame around blocks 'ids' with room for its title: each block taken as 'blockW' x 'blockH' (the editor's
-- `VsEditResult` struct, line 866: ---- Checked edits (OkayBuilder Stage 2): the same edits as add / linkExec / linkData, but a call that would make a block or a wire
-- `VsEditRefused` function, line 871
-- `VsKnownBlockType` function, line 875: True when the game can build a block of 'type': a block in the table, a Quick block, an engine-API block, a text-script builtin,
-- `VsExitCount` function, line 882: How many flow exits block 'n' has: the game builds the block from its own line and says (the checker counts them the same
-- `VsValuePinCount` function, line 892: How many value inputs ('outputs' false) or outputs a block in graph 'g' has: a function block's from its signature, a custom
-- `VsHasFlowIn` function, line 909
-- `VsAddChecked` function, line 916: add(), refused for a type the game cannot build.
-- `VsLinkExecChecked` function, line 923: linkExec(), refused when a block is not in the graph, 'pin' is not one of 'from''s flow exits, or 'to' takes no flow.
-- `VsLinkDataChecked` function, line 938: linkData(), refused when a block is not in the graph, a pin number is not one the block has, the value cannot mean what the
-- `VsSelectionText` function, line 959: ---- Copy and paste ----
-- `VsMergeResult` struct, line 979: What VsMergeFragment did: each fragment block's new id, and the variables and record types the graph already had under the
-- `VsPasteText` function, line 1034: Paste OkayVS text with fresh ids, its top-left block at (wx, wy). Returns the new block ids. Variables and record types the
+- `VsFind` function, line 746
+- `IsFunctionNode` function, line 769
+- `VsUniqueFunctionName` function, line 771: A function name no Function block in 'g' has yet: 'base', else base2, base3 ... (Collapse to Function and OkayBuilder's FN use it).
+- `VsSigFor` function, line 781: The signature of the function 'n' is (Function node) or uses (Call / Return).
+- `VsMoveSwitchDefault` function, line 790: Default is the pin after the last case. Moving the list moves that wire with it.
+- `VsOutPinType` function, line 797: ---- Pin types of a block in a graph (from the engine's table; a function block's from its signature) ----
+- `VsInPinType` function, line 809
+- `VsExecTarget` function, line 821
+- `VsExecTargets` function, line 826: Every node an exec output leads to, in the order they run.
+- `VsBlockSize` struct, line 835: ---- Layout of blocks in a graph, with no drawing (OkayBuilder Stage 2: lifted out of the editor's Arrange command and its
+- `VsArrangeBlocks` function, line 839: Arrange blocks 'ids' of 'g' in columns by flow (VsAutoArrange), the wires between them deciding the columns; the group keeps
+- `VsFrameAround` function, line 856: The comment frame around blocks 'ids' with room for its title: each block taken as 'blockW' x 'blockH' (the editor's
+- `VsEditResult` struct, line 875: ---- Checked edits (OkayBuilder Stage 2): the same edits as add / linkExec / linkData, but a call that would make a block or a wire
+- `VsEditRefused` function, line 880
+- `VsKnownBlockType` function, line 884: True when the game can build a block of 'type': a block in the table, a Quick block, an engine-API block, a text-script builtin,
+- `VsExitCount` function, line 891: How many flow exits block 'n' has: the game builds the block from its own line and says (the checker counts them the same
+- `VsValuePinCount` function, line 901: How many value inputs ('outputs' false) or outputs a block in graph 'g' has: a function block's from its signature, a custom
+- `VsHasFlowIn` function, line 918
+- `VsAddChecked` function, line 925: add(), refused for a type the game cannot build.
+- `VsLinkExecChecked` function, line 932: linkExec(), refused when a block is not in the graph, 'pin' is not one of 'from''s flow exits, or 'to' takes no flow.
+- `VsLinkDataChecked` function, line 947: linkData(), refused when a block is not in the graph, a pin number is not one the block has, the value cannot mean what the
+- `VsSelectionText` function, line 968: ---- Copy and paste ----
+- `VsMergeResult` struct, line 988: What VsMergeFragment did: each fragment block's new id, and the variables and record types the graph already had under the
+- `VsPasteText` function, line 1043: Paste OkayVS text with fresh ids, its top-left block at (wx, wy). Returns the new block ids. Variables and record types the
 
 ## `engine/include/okay/VisualScript/VsFacing.hpp`
 

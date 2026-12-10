@@ -64,7 +64,7 @@ program. Codes not in this list are not used.
 | OS1002 | syntax | `expected ')', found '}'`; `expected the end of the statement, found '='`; `expected an expression, found '~'`; `expected \`while (condition)\` after the body of \`do\`, found 'print'`; `nested too deeply: more than 512 levels of brackets, blocks or operators in one place` |
 | OS1003 | an imported file without a `module` line | `an imported file starts with \`module <name>\` (this file is imported as \`util\`); a file without \`module\` is a program and cannot be imported` |
 | OS2001 | unknown name or type | `unknown name \`y\``; `unknown type \`goto\`` |
-| OS2002 | wrong type | `expected int, found bool`; `\`print\` takes a number, a bool, a char or a string_view, found S`; `the type of \`a\` is not known here: write it` |
+| OS2002 | wrong type | `expected int, found bool`; `\`N\` is a number (a \`const\` type parameter, here 2), not a type`; `expected Fixed<int, 4>, found Fixed<int, 3>`; `\`print\` takes a number, a bool, a char or a string_view, found S`; `the type of \`a\` is not known here: write it` |
 | OS2003 | a literal does not fit its type | `256 does not fit in unsigned char`; `3.5e38 does not fit in float`; `1114112 is not a valid character` |
 | OS2004 | defined twice | `\`x\` is already defined (line 3)`; `\`x\` is already a field of P (line 4)`; `the name \`geo\` is already used by another import`; `\`Get\` is already defined in P (line 5)` (an `extend` method the type has); `A extends itself (through the interfaces it extends)`; `method \`Area\` is already in Solid (from Shape)` |
 | OS2005 | wrong number of arguments | `\`f\` takes 1 argument, got 2`; `\`Add\` takes 1 to 3 arguments, got 0`; `\`Shape.Rect\` carries 2 values: write Shape.Rect(..)` |
@@ -73,7 +73,7 @@ program. Codes not in this list are not used.
 | OS2008 | missing return | `\`f\` can reach its end without returning a value` |
 | OS2009 | needs `unsafe` | `\`&\` needs an \`unsafe\` block`; `calling the unsafe function \`poke\` needs an \`unsafe\` block` |
 | OS2010 | unknown or missing field, method or case | `Vec2 has no field \`z\``; `field \`y\` of Vec2 is not set (and has no starting value)`; `P has no method \`Grow\``; `Color has no case \`Blue\` (its cases: Red, Green)` |
-| OS2011 | not in the language yet (planned), or not in module files | `a number suffix is not in the language: ...`; `returning a slice is not in the language yet (stage 5: borrows)` (only in a function type, `(long[]) => long[]`; a function may return a slice since round E6); `\`ptr<void>\` is not in the language yet (stage 5)`; `\`const\` type parameters are not in the language yet`; `a constraint on an interface's type parameter is not in the language yet`; `` `Id` cannot be used as a value: it is generic ``. (Methods with their own type parameters, `extend` of a generic type and interfaces with several bases were OS2011 before round E6.) |
+| OS2011 | not in the language yet (planned), or not in module files | `a number suffix is not in the language: ...`; `returning a slice is not in the language yet (stage 5: borrows)` (only in a function type, `(long[]) => long[]`; a function may return a slice since round E6); `\`ptr<void>\` is not in the language yet (stage 5)`; `` `Id` cannot be used as a value: it is generic ``. (Methods with their own type parameters, `extend` of a generic type and interfaces with several bases were OS2011 before round E6; `const` type parameters and a constraint on an interface's type parameter before 2026-12-10.) |
 | OS2012 | operator not allowed for these types | `\`+\` mixes int and unsigned int: convert one side with \`as\``; `\`%\` needs integers, found double`; `\`<\` cannot compare bool values`; `\`foreach\` needs an array, a slice, a string_view or a dynamic, found List<string>`; `\`switch\` needs an integer, a char or a plain enum, found bool` |
 | OS2013 | a statement that does nothing | `this statement does nothing` |
 | OS2014 | nothing to run, or a wrong `main` | `nothing to run: write statements at the top of the file, or a \`function main()\``; `\`main\` takes no parameters`; `\`main\` returns int or nothing`; `a top-level \`return\` gives the exit code: an int, found long` |
@@ -84,7 +84,7 @@ program. Codes not in this list are not used.
 | OS2019 | not assignable | `this cannot be assigned to`; `a string_view cannot be changed: it is read-only`; `\`length\` cannot be changed` |
 | OS2020 | not a constant | `\`n\` is not a constant: an array size is known while compiling`; `a module variable starts with a value known while compiling`; `\`A\` is worked out from itself` |
 | OS2021 | bad array size | `an array needs at least 1 element, not 0`; `an array of N T is too large (the limit is 1 MiB)` |
-| OS2022 | a constant changed | `\`LIMIT\` is a constant: it cannot be changed` |
+| OS2022 | a constant changed | `\`LIMIT\` is a constant: it cannot be changed`; `\`N\` is a \`const\` type parameter (here 1): it cannot be changed` |
 | OS2023 | constant index or range out of range | `the index 3 is out of range for int[3]`; `the range 3..1 runs backwards` |
 | OS2024 | `break`/`continue` outside a loop | `\`break\` is only allowed inside a loop or a switch`; `\`continue\` is only allowed inside a loop` |
 | OS2025 | duplicate `case` or `default` | `the case 1 is already used (line 6)`; `this switch already has a \`default\`` |
@@ -107,7 +107,7 @@ program. Codes not in this list are not used.
 | OS2053 | type arguments cannot be worked out | `cannot tell what \`T\` is for \`Zero\`: write Zero<T>(..)` |
 | OS2054 | a type that cannot start as zeros | `Level cannot start as zeros: no case of Level is 0`; `an interface value has no zero` |
 | OS2055 | `this` misused | `\`this\` is a parameter of methods only (functions written inside a struct)` |
-| OS2056 | wrong number of type arguments | `\`Pair\` takes 2 type arguments (Pair<A, B>), got 1`; `\`Twice\` takes no type arguments` |
+| OS2056 | wrong number or kind of type arguments | `\`Pair\` takes 2 type arguments (Pair<A, B>), got 1`; `\`Twice\` takes no type arguments`; `\`T\` of \`Fixed\` is a type parameter: give a type here, not a number`; `\`N\` of \`Fixed\` is a \`const unsigned long\`: give a whole number known while compiling, not the type \`long\``; `a \`const\` type parameter is a whole number (...), not a double` |
 | OS2057 | move out of a lent value | `\`l\` is only lent here (a parameter without \`own\`): its value cannot move out of it` |
 | OS2058 | move out of a field, element or `ref` result | `a string cannot move out of a field, an element or a place a call lends` |
 | OS2059 | use after move, move in a loop | `\`a\` was moved on line 7: it cannot be used until it is set again`; `\`s\` moves out here inside a loop ...` |
@@ -137,7 +137,7 @@ program. Codes not in this list are not used.
 | OS2096 | `weak` or `class` misused | `\`weak\` goes with a reference to a class`; `a method of the class Node cannot take \`own this\`` |
 | OS2097 | a field of a `shareable class` not safe for threads | `a field of the shareable class Log must be safe to use from several threads at once, and string_view is not` |
 | OS2098 | a `shareable class` field changed after its constructor | `\`level\` is a field of the shareable class Config: it is set by the constructor and then only read` |
-| OS2099 | a `when` condition that is not a build constant | `\`platform\` is not a build constant: \`when\` tests \`os\`, \`arch\`, \`release\` or \`debug\``; `\`linxu\` is not a value of \`os\` (linux or windows)`; `\`import\` goes at the top of the file, not inside \`when\`` |
+| OS2099 | a `when` condition that is not a build constant | `\`platform\` is not a build constant: \`when\` tests \`os\`, \`arch\`, \`release\`, \`debug\`, \`panic_hook\`, \`object\` or \`freestanding\``; `\`linxu\` is not a value of \`os\` (linux or windows)`; `\`import\` goes at the top of the file, not inside \`when\`` |
 | OS2100 | a type name OkayScript does not have | `\`i32\` is not a type in OkayScript any more: write \`int\``; `\`signed\` alone is not a type in OkayScript: write \`signed char\` (8 bits), or \`short\`, \`int\` or \`long\` (they are signed)`; `\`long long\` is not a type in OkayScript: write \`long\` (64 bits on every target)` |
 | OS2101 | a declaration in the form OkayScript had before 2026-12-05 | `a function is written \`function Name(parameters) -> result\`: write \`function Add(...) -> long\``; `a constructor is written \`constructor(parameters) { ... }\` (no \`function\`, no \`this\`); \`Init\` is not a method name any more`; `leave out \`-> void\`: a function with nothing after its parameters returns nothing` |
 | OS2102 | a library module under its old `std` name | `\`std.math\` is now \`okay.math\`: write \`import okay.math\``; `\`std\` is now \`okay\`: the library's modules are \`okay.<name>\` (write \`import okay.math\`, then \`math.Sqrt\`)` |
@@ -158,7 +158,7 @@ program. Codes not in this list are not used.
 | OS2123 | `when T == type` outside a generic | `\`T\` is not a type parameter here: \`when T == float\` chooses by type only in a generic function or struct that has the type parameter \`T\`` |
 | OS2124 | an operation a type parameter's constraints do not give | `\`%\` on \`T\` needs \`T: math.Integer\``; `a number literal where a T is wanted needs \`T: math.Number\`` |
 | OS2125 | a struct that lists math.Number, math.Integer or math.Floating | `only the built-in number types are math.Number: Money cannot list it (a struct can be Ordered, with a method \`function Compare(this, Money other) -> int\`)` |
-| OS2130 | an attribute misused | `unknown attribute \`@fastest\`: the compiler's own are @packed and @align(n); a module declares others with \`attribute fastest\``; `\`@packed\` changes a struct's layout: it goes before a struct (not a class, a field or a function)`; `\`@align(n)\` takes one whole number, a power of two from 1 to 16`; `an attribute cannot stand before a statement` |
+| OS2130 | an attribute misused | `unknown attribute \`@fastest\`: the compiler's own are @packed, @align(n), @c_layout and @zeroable; a module declares others with \`attribute fastest\``; `\`name\` of the @c_layout struct Named cannot be a string: a string owns its bytes on the heap; keep ptr<unsigned char> and a length`; `\`@c_layout\` and \`@packed\` do not go together`; `\`@packed\` changes a struct's layout: it goes before a struct (not a class, a field or a function)`; `\`@align(n)\` takes one whole number, a power of two from 1 to 16`; `an attribute cannot stand before a statement` |
 | OS2131 | okay.meta misused | `\`f\` stands for a field while compiling, not a value: what it gives is f.name, f.index, f.Get(value), ...`; `meta.Fields walks the fields of a struct or class, not an E (an enum's cases: meta.Cases)`; `meta.Fields<T>() is walked while compiling: \`when foreach (f in meta.Fields<T>()) { ... }\``; `\`f.Get(v)\` reads a value of one case: v must be a parameter tested with \`if (c.Is(v))\` around this loop` |
 | OS2132 | a field (or a case's value) that cannot take part in what its type lists | `Equality's \`Equals\` is made field by field, and the field \`p\` (Plain) of Key cannot take part: \`==\` on Plain needs a method \`Equals\` ...`; `\`==\` on Item is made case by case, and the value \`p\` (Plain) of the case \`Thing\` of Item cannot take part: ...` |
 | OS2133 | math.Fieldwise on a struct whose fields are not all of its number type | `the field \`count\` of V is an int: math.Fieldwise<float> works on structs whose fields are all float` |
@@ -219,7 +219,9 @@ program. Codes not in this list are not used.
 | OS2223 | an event with a result | `` an event gives no result: its handlers return nothing ... `` |
 | OS2224 | an event reached other than through a name or fields of one | `` `emit` raises an event named by a name or a field (`emit player.Died(5)`) `` |
 | OS2225 to OS2229 | not used: kept free for events (the compiler's source names the range OS2220 to OS2229 for them, and only OS2220 to OS2224 exist) | none |
-| OS2240 | a generic function that calls itself with a type nested one level deeper each time (it would be made for ever more types; design note 112) | `` `Deep` would be made for a type nested more than 32 levels deep (Deep<int> -> Deep<W<int>> -> ...) `` |
+| OS2240 | a generic function that calls itself with a type nested one level deeper each time (it would be made for ever more types; design note 112) | `` `Deep` would be made for a type nested more than 32 levels deep (Deep<int> -> Deep<W<int>> -> ...) ``; also a struct whose method names a bigger copy of the struct (design note 122): `` `Fixed` would be made for ever bigger type arguments (now Fixed<int, 262144>) `` |
+| OS2241 | a `--freestanding` program's call that reaches the operating system: `print`, files, the heap (`List`, `string` growth), threads, time (design note 123) | `` a --freestanding program has no operating system layer: this reaches `okay.core.PrintI64`, then `okay.core.WriteAll`, which makes the `write` system call (writing, files, the heap, threads and time need the operating system) `` |
+| OS2242 | a `--freestanding` executable with no `--entry`, an entry that is not a function of the file, or one with parameters or a result | `` `Start` is the entry point of a --freestanding program: nothing calls it but the start code, so it takes no parameters and returns nothing (`function Start()`) `` |
 | OS2250 | a constructor reads a field that has no value yet, uses `this` before then, or does not set it on every path | `` `file` is used before the constructor sets it: it cannot start as zeros ... `` |
 | OS2260 | a loop name that is wrong: no loop of that name around a `break name` / `continue name`, two nested loops with one name, or a name before something that is not a loop | ``no loop around this `break` is named `cols` (a loop is named with `cols: for ..` before it)``; ``a loop around this one is already named `rows`: give this loop another name``; `` `block:` names a loop: `for`, `foreach`, `while`, `do` or `repeat` comes after it, found 'if'`` |
 | OS2261 | a type alias that cannot be: it names itself, has the name of a type of the language, is written inside a function, or gives its parameter a constraint | ``the type alias `A` names itself (A -> B -> A): an alias is another name for a type that exists without it``; `` `int` is a type of the language: give the alias another name``; `a type alias is declared in the module, outside functions` |
@@ -741,9 +743,10 @@ print(v.y)
 
 The feature is planned but not built, or is not part of module files. The message names the stage or the reason.
 Common ones: number suffixes (`5L`, `1.0f`),
-returning or storing a slice, a method with its own type parameters, `const` type parameters, `extend` of a generic
-type, an interface with more than one base. (`do`-`while`, `extend`, interface default bodies and generic interfaces
-were OS2011 before 2026-12-03; they are in the language now.)
+a slice in a function type's parameters or result, `ptr<void>` in the old places. (`do`-`while`, `extend`, interface
+default bodies and generic interfaces were OS2011 before 2026-12-03; methods with their own type parameters, `extend`
+of a generic type and several bases before round E6; `const` type parameters and a constraint on an interface's type
+parameter before 2026-12-10. They are in the language now.)
 
 ```okayscript error=OS2011
 module suffix
@@ -1372,7 +1375,8 @@ print(Twice(-1) catch 0)
 
 ### OS2099: when tests only build constants
 
-A `when` condition may use only `os` (`linux`, `windows`), `arch` (`x64`, `arm64`), `release` and `debug`. See
+A `when` condition may use only `os` (`linux`, `windows`), `arch` (`x64`, `arm64`), `release`, `debug`, `panic_hook`,
+`object` and `freestanding`. See
 [when](Functions-and-Control-Flow#when-choices-made-while-compiling).
 
 ```okayscript error=OS2099
@@ -1386,7 +1390,7 @@ function main() {
 ```
 
 ```text
-whenconst.okay:4:10: error OS2099: `platform` is not a build constant: `when` tests `os`, `arch`, `release` or `debug`
+whenconst.okay:4:10: error OS2099: `platform` is not a build constant: `when` tests `os`, `arch`, `release`, `debug`, `panic_hook`, `object` or `freestanding`
         when platform == linux {
              ^
 ```
@@ -2172,6 +2176,30 @@ struct Rect {
 ```
 
 Fix: a field (`public double width`), or accessors with bodies (`get => w`, `set { w = value }`).
+
+### OS2241: a freestanding program reaches the operating system
+
+A `--freestanding` build (design note 123; [Compiler Commands and Options](Compiler-Commands-and-Options#no-operating-system---freestanding))
+has no operating system layer. A call in the program's own code that reaches a system call is refused at its place,
+with the path it takes: `print`, files, the heap (a `List` that grows, `string` building), threads and clocks.
+
+```okayscript error=OS2241 flags=--freestanding,--entry,Start
+module kernel
+
+function Start() {
+    print(42)
+}
+```
+
+```text
+kernel.okay:4:5: error OS2241: a --freestanding program has no operating system layer: this reaches `okay.core.PrintI64`, then `okay.core.WriteAll`, which makes the `write` system call (writing, files, the heap, threads and time need the operating system)
+    print(42)
+    ^
+```
+
+Fix: keep results in variables or write them where the machine expects them (a device's memory through a pointer, in
+`unsafe`), or build an ordinary program. **OS2242** is a freestanding executable without `--entry NAME`, or whose entry
+is not a function of the file with no parameters and no result.
 
 ### OS2250: a constructor field that has no value yet
 

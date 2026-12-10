@@ -1,0 +1,10 @@
+module b
+
+struct Fixed<T, const unsigned long N> {
+    public T[N] items
+}
+
+function main() {
+    var a = Fixed<int, 3>()
+    Fixed<int, 4> b = a
+}

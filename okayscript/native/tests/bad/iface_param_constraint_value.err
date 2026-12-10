@@ -1,0 +1,1 @@
+bad/iface_param_constraint_value.okay:3:21: error OS2062: Point does not implement Ordered (numbers, char and text, and structs with Compare), which Ranked needs of `T` (used at bad/iface_param_constraint_value.okay:11:14)

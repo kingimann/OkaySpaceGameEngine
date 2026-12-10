@@ -239,7 +239,10 @@ the failed check's position (an object has no trace table) and ends the process 
   writers and calls through `libSystem` (macOS system calls are not a stable interface). Neither exists. The engine's
   iOS app (`platform/ios/`) does not use the native compiler.
 - **Windows on ARM: Planned, parked** (needs ARM64 COFF and the ARM64 Windows convention).
-- **Freestanding** (no OS: kernels, boot code): **Planned** (design note 6.5 `--freestanding`); not in the compiler.
+- **Freestanding** (no OS: kernels, boot code): **Experimental** (2026-12-10, design note 123): `--freestanding
+  --entry NAME` for linux-x64 and linux-arm64 machine code (ELF executables and objects), no system call in the
+  output, calls that need the OS refused (OS2241); run in our AArch64 simulator and from a C++ program, not yet on real
+  hardware ([Compiler Commands and Options](Compiler-Commands-and-Options#no-operating-system---freestanding)).
 - **WebAssembly:** not planned until asked.
 - **Engine game scripts compiled natively** (`GameScripts.dll`): **Planned**, stage 15. Games use the script VM today.
 

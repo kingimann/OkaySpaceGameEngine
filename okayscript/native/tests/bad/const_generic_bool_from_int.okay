@@ -1,0 +1,9 @@
+module b
+
+struct Flags<const bool B> {
+    public int[B] a
+}
+
+function main() {
+    var f = Flags<true>()
+}

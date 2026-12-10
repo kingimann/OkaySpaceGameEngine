@@ -1,0 +1,30 @@
+module hosted
+import kernel
+
+// The object half of the --freestanding test (design note 123): built with --freestanding --emit obj, with kernel.okay,
+// and linked into host.cpp, which calls these C functions and gives the two below.
+extern "C" function host_report(long code, long value)
+extern "C" function host_panic(ptr<unsigned char> message, unsigned long messageLength, long line, long column)
+
+function OnPanic(PanicInfo info) {
+    unsafe {
+        host_panic(info.message.Data(), info.message.Length(), info.line, info.column)
+    }
+}
+
+export "C" function boot_work(int n) -> long {
+    SetPanicHandler(OnPanic)
+    return kernel.Work(n)
+}
+
+export "C" function boot_index(int i) -> long {
+    SetPanicHandler(OnPanic)
+    long[3] three = [5, 6, 7]
+    return three[i]   // i = 3: index out of bounds, so the panic handler runs (host_panic does not return)
+}
+
+export "C" function boot_report() {
+    unsafe {
+        host_report(1, kernel.Work(4))   // 1..4 pushed: 10 * 100 + 38 = 1038
+    }
+}

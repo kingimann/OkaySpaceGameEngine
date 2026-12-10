@@ -55,7 +55,8 @@ struct FrontendResult {
 // inside the compiler).
 // `release`: an `okayscript build --release` (the `release` build constant of `when`, design note 48).
 FrontendResult CheckSource(const std::string& path, const std::string& source, Target target, bool objectMode,
-                           const ReadSource& read = ReadFileFromDisk, bool release = false, bool panicHook = false);
+                           const ReadSource& read = ReadFileFromDisk, bool release = false, bool panicHook = false,
+                           const FreestandingBuild& free = FreestandingBuild());
 
 // `okayscript build --emit runtime <system.okay>...` (design note 78): the program the shared runtime is lowered from,
 // a module that imports every listed system (module files: each is found as its own file, whatever its folder).

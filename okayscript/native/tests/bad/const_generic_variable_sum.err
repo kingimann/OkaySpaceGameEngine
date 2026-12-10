@@ -1,0 +1,1 @@
+bad/const_generic_variable_sum.okay:9:16: error OS2020: `n` is not a constant: a `const` type argument is known while compiling

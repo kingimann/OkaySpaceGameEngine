@@ -364,8 +364,9 @@ struct VarDeclStmt : StmtOf<StmtKind::VarDecl> {
     std::string Dump() const override;
 };
 struct ReturnStmt : StmtOf<StmtKind::Return> { ExprPtr e; explicit ReturnStmt(ExprPtr x) : e(std::move(x)) {} std::string Dump() const override; };
-struct BreakStmt : StmtOf<StmtKind::Break> { std::string Dump() const override; };
-struct ContinueStmt : StmtOf<StmtKind::Continue> { std::string Dump() const override; };
+/// `break` / `continue`, or `break rows` for the loop named `rows: for ..` (design note 137).
+struct BreakStmt : StmtOf<StmtKind::Break> { std::string label; std::string Dump() const override; };
+struct ContinueStmt : StmtOf<StmtKind::Continue> { std::string label; std::string Dump() const override; };
 struct ThrowStmt : StmtOf<StmtKind::Throw> { ExprPtr e; explicit ThrowStmt(ExprPtr x) : e(std::move(x)) {} std::string Dump() const override; };
 /// try { ... } catch (e) { ... } finally { ... }. The catch variable holds the error's message, or the value a script
 /// threw when that is not text; `catch (Error e)` (any type word) holds an error object {message, line, value}.
@@ -378,8 +379,9 @@ struct TryStmt : StmtOf<StmtKind::Try> {
 };
 struct BlockStmt : StmtOf<StmtKind::Block> { StmtList body; std::string Dump() const override; };
 struct IfStmt : StmtOf<StmtKind::If> { ExprPtr cond; StmtList thenB, elseB; std::string Dump() const override; };
-struct WhileStmt : StmtOf<StmtKind::While> { ExprPtr cond; StmtList body; std::string Dump() const override; };
-struct DoWhileStmt : StmtOf<StmtKind::DoWhile> { ExprPtr cond; StmtList body; std::string Dump() const override; };
+// `label`: the loop's name, `rows: while (..)` (design note 137; empty when it has none).
+struct WhileStmt : StmtOf<StmtKind::While> { ExprPtr cond; StmtList body; std::string label; std::string Dump() const override; };
+struct DoWhileStmt : StmtOf<StmtKind::DoWhile> { ExprPtr cond; StmtList body; std::string label; std::string Dump() const override; };
 /// switch (x) { case 1: ...; default: ... }: a case with statements ends the switch (no fall-through, design notes
 /// 128 and 136); a case with none shares the next one's.
 struct SwitchStmt : StmtOf<StmtKind::Switch> {
@@ -388,10 +390,11 @@ struct SwitchStmt : StmtOf<StmtKind::Switch> {
     std::string Dump() const override;
 };
 /// for (init; cond; step) body. The init runs in the current scope (function-level scoping).
-struct ForStmt : StmtOf<StmtKind::For> { StmtPtr init; ExprPtr cond; ExprPtr step; StmtList body; std::string Dump() const override; };
+struct ForStmt : StmtOf<StmtKind::For> { StmtPtr init; ExprPtr cond; ExprPtr step; StmtList body; std::string label; std::string Dump() const override; };
 /// for x in list / foreach (var x in list): a list's items, or a map's keys (or {Key, Value} pairs).
 struct ForEachStmt : StmtOf<StmtKind::ForEach> {
     std::string var; ExprPtr iterable; StmtList body; bool pairs = false;
+    std::string label;   ///< `cells: foreach (..)` (design note 137)
     /// `for i in lo..hi` and `repeat n` (owner point 6, design note 125), as the native compiler has them: when set,
     /// `iterable` is lo and this is hi (b not included). hi is worked out first and once, then lo; both must be whole
     /// numbers and get one type (Op::RangeStart); `var` (empty for `repeat`) is read only in the body. The two hidden

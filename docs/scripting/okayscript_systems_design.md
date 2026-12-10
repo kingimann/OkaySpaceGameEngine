@@ -11348,3 +11348,35 @@ against the changed core) and Windows.
 
 **Written from, and IP.** Written from our native compiler's `switch` rule and design note 133, in our own words.
 **Possible IP conflicts:** none found.
+
+## 137. One syntax for native and VM: bit assignments and named loops in the script VM (2026-12-10)
+
+Two of design note 116's native-only features that game code uses often (flags kept in a whole number, leaving a
+grid search from the inner loop) now read and run the same in the script VM (`LANGUAGE_COMPLETENESS.md` S-39, S-61
+move to Complete). Chosen from the open S rows because both are everyday game code, both had a native definition
+and tests to match, and neither needs the VM's missing type model (unlike `match`, `T?` declarations or typed errors).
+
+- **`<<= >>= &= |= ^=`.** The shared lexer makes two touching tokens of each (`<` `<=`, `>` `>=`, `&` `=`, `|` `=`,
+  `^` `=`), as natively (it never joins `<<`, so `List<List<int>>` reads). The VM parser (Parser.cpp,
+  BitAssignAhead) stops the comparison and bitwise loops at such a pair and makes `x op= n` the assignment
+  `x = x op n` (a name or a dotted field) or an IndexCompoundAssign with that operator (a list item, its index worked
+  out once). The typed number model's checks of `<<` and `>>` apply (a shift past the width panics as natively).
+  Under the engine's rules they work too, with its numbers.
+- **Named loops.** `name: for/foreach/while/do/repeat` (Parser.cpp ParseStatementInner; the name and `:` on one
+  line, not `default` or `case`), `break name` and `continue name` (the name on the word's line). The loops keep
+  their name (`label` in WhileStmt, DoWhileStmt, ForStmt, ForEachStmt) and the compiler's loop targets carry it
+  (Compile.cpp OpenLoop, LoopTargets::label): `break name` and `continue name` jump to that loop, through a `switch`
+  and inner loops, leaving `try` bodies and running their `finally` as a plain `break` does. The native OS2260
+  messages: no loop of that name around the word, a loop inside another of the same name, a name before something
+  that is not a loop. No bytecode change (the jumps are ordinary jumps).
+- Still different: the VM finds an unknown loop name when the function is first compiled, which is when it first
+  runs (natively before the program runs); a float or a `const` before `op=` is found while running.
+
+**Tests.** `tests/both/agree/bit_assign`, `named_loops`; `tests/both/panic/bit_assign_shift_too_far`;
+`tests/both/refuse/break_unknown_label`, `label_twice`, `label_not_a_loop`; `okayscript/tests/test_parser.cpp`
+(`break rows`, `x <<= 2`, `x |= 1`). `run_both.sh`: 430 passed, 0 failed. The VM's own tests and CLI cases pass
+unchanged.
+
+**Written from, and IP.** Written from our native compiler's rules (`ModuleParser.cpp` BitAssign and AtLoopName,
+`Check.cpp` NameLoop, their OS2260 messages) and the VM's parser and compiler, in our own words. **Possible IP
+conflicts:** none found.

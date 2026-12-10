@@ -1103,6 +1103,29 @@ private:
         return s;
     }
     StmtPtr ParseStatementInner() {
+        // `rows: for ..`: a loop's name, for `break rows` and `continue rows` (design note 137, as natively)
+        if (Check(Tok::Ident) && m_toks[m_pos + 1].type == Tok::Colon && m_toks[m_pos + 1].line == Peek().line &&
+            Peek().text != "default" && Peek().text != "case") {
+            const Token name = m_toks[m_pos];
+            m_pos += 2;
+            const Token& next = Peek();
+            const bool loop = next.type == Tok::For || next.type == Tok::While || AtRepeat() ||
+                              (next.type == Tok::Ident && (next.text == "foreach" || next.text == "do"));
+            if (!loop)
+                throw ScriptError("error OS2260: `" + name.text + ":` names a loop: `for`, `foreach`, `while`, `do` or "
+                                  "`repeat` comes after it, found '" + (next.text.empty() ? std::string(TokName(next.type)) : next.text) + "'",
+                                  name.line, name.column);
+            StmtPtr s = ParseStatementInner();
+            if (auto* w = dynamic_cast<WhileStmt*>(s.get())) w->label = name.text;
+            else if (auto* d = dynamic_cast<DoWhileStmt*>(s.get())) d->label = name.text;
+            else if (auto* f = dynamic_cast<ForStmt*>(s.get())) f->label = name.text;
+            else if (auto* e = dynamic_cast<ForEachStmt*>(s.get())) e->label = name.text;
+            else if (auto* b = dynamic_cast<BlockStmt*>(s.get()); b && !b->body.empty()) {   // a loop wrapped in a block
+                if (auto* fe = dynamic_cast<ForEachStmt*>(b->body.back().get())) fe->label = name.text;
+                else if (auto* fo = dynamic_cast<ForStmt*>(b->body.back().get())) fo->label = name.text;
+            }
+            return s;
+        }
         if (AtRepeat()) return ParseRepeat();   // owner point 6, design note 125
         if (EmitAhead()) return ParseEmit();   // design note 73
         // yield return <expr>; / yield break;  (coroutines)
@@ -1374,8 +1397,16 @@ private:
             Match(Tok::Semicolon);
             return std::make_unique<ReturnStmt>(std::move(e));
         }
-        if (Match(Tok::Break))    { Match(Tok::Semicolon); return std::make_unique<BreakStmt>(); }
-        if (Match(Tok::Continue)) { Match(Tok::Semicolon); return std::make_unique<ContinueStmt>(); }
+        if (Check(Tok::Break) || Check(Tok::Continue)) {   // `break rows` names the loop (design note 137)
+            const Token& w = m_toks[m_pos++];
+            std::string label;
+            if (Check(Tok::Ident) && Peek().line == w.line) label = m_toks[m_pos++].text;
+            Match(Tok::Semicolon);
+            if (w.type == Tok::Break) { auto b = std::make_unique<BreakStmt>(); b->label = std::move(label); return b; }
+            auto c = std::make_unique<ContinueStmt>();
+            c->label = std::move(label);
+            return c;
+        }
         auto e = ParseExpression();
         EndStatement();
         return std::make_unique<ExprStmt>(std::move(e));
@@ -1658,9 +1689,38 @@ private:
         else lam->body.push_back(std::make_unique<ReturnStmt>(ParseExpression()));
         return lam;
     }
+    // `<<= >>= &= |= ^=` (design note 137, as natively): the lexer makes two touching tokens of each (`<` `<=`, `>`
+    // `>=`, `&` `=`, ...), as it never joins `<<` or `>>` (generic types end in `>>`). The operator, or Tok::End.
+    Tok BitAssignAhead() const {
+        const Token& a = m_toks[m_pos];
+        if (a.type == Tok::End) return Tok::End;
+        const Token& b = m_toks[m_pos + 1];
+        if (b.line != a.line || b.column != a.column + 1) return Tok::End;
+        if (a.type == Tok::Lt && b.type == Tok::Le) return Tok::Shl;
+        if (a.type == Tok::Gt && b.type == Tok::Ge) return Tok::Shr;
+        if (b.type == Tok::Assign && (a.type == Tok::BitAnd || a.type == Tok::BitOr || a.type == Tok::BitXor)) return a.type;
+        return Tok::End;
+    }
     ExprPtr ParseAssignment() {
         if (IsLambdaAhead()) return ParseLambda();
         ExprPtr left = ParseTernary();
+        if (const Tok bop = BitAssignAhead(); bop != Tok::End) {   // x <<= n is x = x << n (design note 137)
+            const Token at = Peek();
+            m_pos += 2;
+            ExprPtr value = ParseAssignment();
+            if (auto* var = dynamic_cast<VarExpr*>(left.get())) {
+                const std::string name = var->n;
+                auto combined = std::make_unique<BinaryExpr>(bop, std::make_unique<VarExpr>(name), std::move(value));
+                return std::make_unique<AssignExpr>(name, std::move(combined));
+            }
+            if (dynamic_cast<IndexExpr*>(left.get())) {
+                auto* ix = static_cast<IndexExpr*>(left.release());
+                auto out = std::make_unique<IndexCompoundAssignExpr>(std::move(ix->arr), std::move(ix->index), bop, std::move(value));
+                delete ix;
+                return out;
+            }
+            throw ScriptError("invalid assignment target", at.line, at.column);
+        }
         if (Match(Tok::QuestionQuestionEq)) {
             if (auto* var = dynamic_cast<VarExpr*>(left.get()))
                 return std::make_unique<NullishAssignExpr>(var->n, ParseAssignment());
@@ -1771,17 +1831,17 @@ private:
     }
     ExprPtr ParseBitOr() {
         auto l = ParseBitXor();
-        while (Match(Tok::BitOr)) { CountOperator(); l = std::make_unique<BinaryExpr>(Tok::BitOr, std::move(l), ParseBitXor()); }
+        while (Check(Tok::BitOr) && BitAssignAhead() == Tok::End) { ++m_pos; CountOperator(); l = std::make_unique<BinaryExpr>(Tok::BitOr, std::move(l), ParseBitXor()); }
         return l;
     }
     ExprPtr ParseBitXor() {
         auto l = ParseBitAnd();
-        while (Match(Tok::BitXor)) { CountOperator(); l = std::make_unique<BinaryExpr>(Tok::BitXor, std::move(l), ParseBitAnd()); }
+        while (Check(Tok::BitXor) && BitAssignAhead() == Tok::End) { ++m_pos; CountOperator(); l = std::make_unique<BinaryExpr>(Tok::BitXor, std::move(l), ParseBitAnd()); }
         return l;
     }
     ExprPtr ParseBitAnd() {
         auto l = ParseEquality();
-        while (Match(Tok::BitAnd)) { CountOperator(); l = std::make_unique<BinaryExpr>(Tok::BitAnd, std::move(l), ParseEquality()); }
+        while (Check(Tok::BitAnd) && BitAssignAhead() == Tok::End) { ++m_pos; CountOperator(); l = std::make_unique<BinaryExpr>(Tok::BitAnd, std::move(l), ParseEquality()); }
         return l;
     }
     ExprPtr ParseEquality() {
@@ -1792,7 +1852,7 @@ private:
     ExprPtr ParseComparison() {
         auto l = ParseShift();
         for (;;) {
-            if (Check(Tok::Lt) || Check(Tok::Gt) || Check(Tok::Le) || Check(Tok::Ge)) {
+            if ((Check(Tok::Lt) || Check(Tok::Gt) || Check(Tok::Le) || Check(Tok::Ge)) && BitAssignAhead() == Tok::End) {
                 Tok op = Peek().type; ++m_pos; CountOperator();
                 l = std::make_unique<BinaryExpr>(op, std::move(l), ParseShift());
                 continue;

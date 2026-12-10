@@ -920,7 +920,8 @@ while (true) {
 
 ## Named loops
 
-Status: **Implemented** in the native compiler (design note 116, 2026-12-09); the script VM does not have it.
+Status: **Implemented** in the native compiler (design note 116, 2026-12-09) and, since 2026-12-10 (design note
+137), in the script VM with the same rules and OS2260 messages (cleanup is the VM's own: it has no `defer`).
 
 A loop gets a name with `name:` before it (`for`, `foreach`, `while`, `do` and `repeat`; the name and the `:` on one
 line, the loop after them or on the next line). Inside it, also inside inner loops and `switch`es, `break name` leaves

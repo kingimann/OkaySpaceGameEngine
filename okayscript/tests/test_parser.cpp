@@ -76,6 +76,10 @@ int main() {
     CHECK_EQ(P("try { throw \"x\" } catch (e) { print(e) }"),
              std::string("(block (try (block (throw \"x\")) (catch e (block (call print e)))))"));
     CHECK_EQ(P("int a = 1, b = 2"), std::string("(block (multi (var an int a 1) (var an int b 2)))"));
+    // design note 137: `break name` / `continue name`; `<<= >>= &= |= ^=` are `x = x op n`
+    CHECK_EQ(P("rows: while (a) { break rows }"), std::string("(block (while a (block (break rows))))"));
+    CHECK_EQ(P("x <<= 2"), std::string("(block (= x (<< x 2)))"));
+    CHECK_EQ(P("x |= 1"), std::string("(block (= x (| x 1)))"));
     TEST("functions are hoisted out of the top level, in all three spellings");
     {
         Program prog;

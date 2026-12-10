@@ -20,6 +20,7 @@ struct LoopTargets {
     std::vector<std::size_t> breaks;      ///< jumps to patch to the loop's end
     std::vector<std::size_t> continues;   ///< jumps to patch to the loop's continue point
     bool isSwitch = false;                ///< a switch: break ends it, continue belongs to the loop around it
+    std::string label;                    ///< `rows: for ..`: the loop's name (design note 137)
     int tryDepth = 0;                     ///< try bodies open where it starts (a jump out leaves the ones inside)
 };
 
@@ -689,6 +690,7 @@ private:
     void List(const StmtList& list) { for (auto& s : list) Statement(*s); }
 
     void Statement(const Stmt& st) {
+        if (const std::string* l = LabelOf(st)) { nextLabel = *l; labelLine = st.line; labelCol = st.column; }
         switch (st.kind) {
             case StmtKind::Expr:
                 EmitLine(st);
@@ -845,9 +847,15 @@ private:
                 // break: the nearest loop or switch; continue: the nearest loop (a switch passes it on).
                 EmitLine(st);
                 const bool brk = st.kind == StmtKind::Break;
+                const std::string& label = brk ? static_cast<const BreakStmt&>(st).label
+                                               : static_cast<const ContinueStmt&>(st).label;
                 LoopTargets* target = nullptr;
                 for (auto it = loops.rbegin(); it != loops.rend(); ++it)
-                    if (brk || !it->isSwitch) { target = &*it; break; }
+                    if (label.empty() ? (brk || !it->isSwitch) : (!it->isSwitch && it->label == label)) { target = &*it; break; }
+                if (!label.empty() && !target)   // design note 137, as natively
+                    throw ScriptError("error OS2260: no loop around this `" + std::string(brk ? "break" : "continue") +
+                                      "` is named `" + label + "` (a loop is named with `" + label + ": for ..` before it)",
+                                      st.line, st.column);
                 if (!target) { Emit(Op::EndFlow, (int)(brk ? Flow::Break : Flow::Continue)); return; }
                 const int left = LeaveFinallies(target->tryDepth);
                 if (left > target->tryDepth) Emit(Op::TryPop, left - target->tryDepth);
@@ -1000,8 +1008,27 @@ private:
         else { Emit(Op::PushDefault, KindFor((s.loopInit && !typed) ? (unsigned char)KAny : s.kind)); Push(); }
     }
     void OpenLoop() {
+        std::string label = std::move(nextLabel);
+        nextLabel.clear();
+        if (!label.empty())
+            for (const LoopTargets& t : loops)
+                if (t.label == label)
+                    throw ScriptError("error OS2260: a loop around this one is already named `" + label +
+                                      "`: give this loop another name", labelLine, labelCol);
         loops.emplace_back();
         loops.back().tryDepth = tryDepth;
+        loops.back().label = std::move(label);
+    }
+    std::string nextLabel;          ///< the name of the loop being compiled, for OpenLoop (design note 137)
+    int labelLine = 0, labelCol = 0;
+    static const std::string* LabelOf(const Stmt& st) {
+        switch (st.kind) {
+            case StmtKind::While: return &static_cast<const WhileStmt&>(st).label;
+            case StmtKind::DoWhile: return &static_cast<const DoWhileStmt&>(st).label;
+            case StmtKind::For: return &static_cast<const ForStmt&>(st).label;
+            case StmtKind::ForEach: return &static_cast<const ForEachStmt&>(st).label;
+            default: return nullptr;
+        }
     }
     void EndLoop(int end, int cont) {
         LoopTargets t = std::move(loops.back());

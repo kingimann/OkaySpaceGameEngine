@@ -11743,3 +11743,82 @@ unchanged). `run_both.sh`: 658 passed, 0 failed.
 **Written from, and IP.** Written from our native compiler's rules (`Check.cpp` Binary, Unify, Unary and the condition
 check, their OS2012, OS2002 and OS2004 messages) and the VM's parser, in our own words. **Possible IP conflicts:** none
 found.
+
+## 190. One checker for native and VM: the plan, and the type of calls, fields and `var`s while reading in the script VM (2026-12-10)
+
+`LANGUAGE_COMPLETENESS.md` U-4 and S-18 (work order step 7). Design notes 144 to 147 made the script VM's reader refuse,
+before the script runs, what the native compiler refuses, but only where a name's declaration or a literal says the
+type. Every value from a call or a field was still found while running, or not at all: `F() + 1.5` with `F` giving a
+`long` printed 4.5, `p.x = 2.5` for a `long` field kept 2, `var x = 1` then `x = 2.5` changed the variable's type,
+`c + 1` for a `char` printed `b`, and `if (F())` was true. Natively each is refused while compiling.
+
+**How far the VM can share the native checker.** The native checker (`native/src/Check.cpp`, about 14,900 lines) reads
+the module syntax tree (`ModuleAst.hpp`) made by its own parser (`ModuleParser.cpp`) and works with full `Type`
+objects (structs, generics, interfaces, borrows). The VM has its own parser (`src/Parser.cpp`) and tree (`Ast.hpp`).
+Three ways were weighed:
+
+- *Run `Check.cpp` on script files.* Not possible yet: script files have what the native language does not (untyped
+  parameters, `new`, inheritance, statics, `?:`, `x++` inside expressions, a function reading the top level's
+  variables) and the module parser refuses them. This needs the one parser (U-8) and a decision on each split first.
+- *Translate the VM tree to the module tree and check that.* Two large trees kept in step, and the VM-only features
+  still have no native meaning; a second copy of the work the one parser will do anyway.
+- *One set of type rules, used by both checkers* (chosen). The rules that decide an expression's type and whether a
+  value may go to a place are small and the same on both sides: what a literal is, what `+` makes of two whole
+  numbers, when an `int` may go into a `long`. They are written once, in the VM reader now (`KnownType`, `Combined`,
+  `Mismatch`, `CheckOperands`), with the native compiler's answers and messages, and checked against it by
+  `tests/both/`. No huge rewrite: each step removes a class of run-time-only errors and can merge alone.
+
+**The steps.**
+
+1. (this note) The reader knows the type of more values: a call of the file's function, a method's result, a field
+   (`p.x`, `p.a.x`, `this.x`, a field by its name in its class's method), a `var`'s value, `as`, and what an operator
+   makes of known sides. Declarations, assignments, `+=`, `return`s, arguments and conditions are checked with the
+   native rule; `char` and `bool` with the native operator rules.
+2. Move the rule functions into one shared header (`okayscript/include/okayscript/TypeRules.hpp`) that `Check.cpp`'s
+   `Unify` and `Require` call for the number, `char` and `bool` types, so the rules exist once. Not done here:
+   `Check.cpp` works with `Type*` objects and needs a small adapter from them to the VM's kinds.
+3. Known types for list and map items (`xs[i]` from the declared `List<long>`), lambdas' results, and the library
+   methods with fixed results.
+4. The one parser (U-8, step 6); then the native checker reads script files and the VM reader's own checks are
+   deleted (work order step 9).
+
+**What changed (step 1).** With the typed number model on (`okayscript script`, `okayscript --compile`):
+
+- Before the program is read, `ScanDeclaredTypes` (`src/Parser.cpp`) reads every top-level function's and every
+  method's `-> T` (also `-> T?`) and every class's and struct's field types (not statics), so a call or a field has its
+  type wherever it is written; `class Dog : Animal` finds Animal's fields and methods too.
+- A declaration remembers the class or struct a name holds (`P p`, `var p = P(1)`, `P { .. }`, a parameter `P p`).
+- `KnownType` gives the type of a literal (whole: takes the type it meets; with a fraction: a double that fits a float
+  too; text, `char`, `bool`), a name, a call, a field, a method's result, `as`, `-x`, `!x`, a comparison, `&&`/`||`,
+  `?:` with two sides of one type, and `+ - * / % & | ^ << >>` of known sides (as natively: one sign, the wider; float
+  and double a double; a float literal beside a `float` stays a `float`).
+- `Mismatch` is the native rule for giving a value to a place (`Check.cpp` Require): the same type; a whole number of
+  one sign into one as wide or wider; `float` into `double`; a whole literal into any number; a float literal into
+  `float` or `double`. Anything else of known type is OS2002 "expected long, found double" at the value, for a
+  declaration, an assignment (a name or a field), `x += v`, a `return` in a function with `-> T`, an argument of the
+  file's function (checked once every function is known), and a condition (`if`, `while`, a side of `&&`/`||`:
+  "expected bool, found long"; `if (1)` is "found int"). A text literal is "found string_view", as natively.
+- `var x = value` takes the value's known type (a whole literal an `int`, a float literal a `double`), so a later value
+  of another type is refused (S-18); a value of unknown type leaves it dynamic, as before.
+- `char` beside `+ - * / % & | ^` is "`+` needs integers, found char", beside a number in a comparison "`==` compares
+  char and int" (a whole literal is an int there); `bool` beside `+ - * / %` is "needs integers, found bool".
+- Under the engine's rules nothing changes (the reader checks only in the typed model), and nothing changes while
+  running: no new instruction, no bytecode change.
+- **Compiled before and after:** every tracked `.okay` file (2,057, native test folders included) and the 68 OkayScript
+  scripts in the tracked `.okayscene` and `.okayprefab` files with `okayscript --compile`: nothing that compiled before
+  is refused, except `tests/both/refuse/long_assign_text` and `long_from_text`, which are now refused while reading at
+  the same line.
+- **Still found while running:** a value of unknown type (a lambda's result, a list item, a library call, an untyped
+  function's result); a method's argument; a call through a name the reader does not know the class of.
+
+**Tests.** `tests/both/agree/known_types_allowed`; `tests/both/refuse/call_result_mix`, `field_mix`,
+`method_result_condition`, `call_result_condition`, `var_keeps_type`, `var_from_call_assign`, `char_plus_number`,
+`char_compare_number`, `char_compare_long`, `bool_plus_number`, `assign_narrower`, `assign_field_double`,
+`declare_from_field`, `compound_double`, `argument_double`, `return_double`, `condition_literal`, `and_call`, `not_call`,
+`optional_call_plus`, `field_in_method_mix`, `unsigned_from_signed`, `double_from_int_var` (each refused by both at the
+same line and column); `okayscript/tests/test_errors.cpp` (and the engine's rules unchanged). `run_both.sh`: 706
+passed, 0 failed.
+
+**Written from, and IP.** Written from our native compiler's rules (`Check.cpp` Unify, Require, FloatLiteralSide and
+the comparison rules, their OS2002 and OS2012 messages) and the VM's parser, in our own words. **Possible IP
+conflicts:** none found.

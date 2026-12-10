@@ -1,0 +1,4 @@
+// A `var` keeps the type of the value it starts with (design note 190, S-18): natively "expected int, found double".
+var x = 1
+x = 2.5
+print(x)

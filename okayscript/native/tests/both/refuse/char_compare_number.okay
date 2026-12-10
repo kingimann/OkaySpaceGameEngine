@@ -1,0 +1,3 @@
+// A char compared with a whole literal (design note 190): natively "`==` compares char and int".
+char c = 'a'
+print(c == 97)

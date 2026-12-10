@@ -229,6 +229,20 @@ int main() {
     // the engine's rules: as before (an unset name reads as nothing; no reading-time type checks)
     CHECK_EQ(Run("int y\nif (y == 0) { print(1) }"), std::string("1\n"));
 
+    TEST("a call's, a field's and a `var`'s type are known while reading in the typed model (design note 190)");
+    CHECK_EQ(Typed("function F() -> long { return 3 }\nprint(F() + 1.5)"),
+             std::string("ERROR syntax 2: error OS2012: `+` mixes long and double: convert one side with `as`"));
+    CHECK_EQ(Typed("struct P { public long x }\nvar p = P { x = 1 }\np.x = 2.5"),
+             std::string("ERROR syntax 3: error OS2002: expected long, found double"));
+    CHECK_EQ(Typed("var x = 1\nx = 2.5"), std::string("ERROR syntax 2: error OS2002: expected int, found double"));
+    CHECK_EQ(Typed("char c = 'a'\nprint(c == 97)"), std::string("ERROR syntax 2: error OS2012: `==` compares char and int"));
+    CHECK_EQ(Typed("function F(long a) -> long { return a }\nprint(F(2.5))"),
+             std::string("ERROR syntax 2: error OS2002: expected long, found double"));
+    CHECK_EQ(Typed("struct P {\n  public float f\n  public function S() -> float { return f * 2.0 }\n}\nvar p = P { f = 1.5 }\n"
+                   "double d = p.S() + p.f\nprint(d)"), std::string("4.5\n"));
+    // the engine's rules: as before (a `var` changes its type, a double goes into a long parameter)
+    CHECK_EQ(Run("var x = 1\nx = 2.5\nprint(x)\nfunction F(long a) { return a }\nprint(F(2.5))"), std::string("2.5\n2\n"));
+
     TEST("number mixes, conditions and one function name twice are refused while reading in the typed model (design note 147)");
     CHECK_EQ(Typed("long a = 3\ndouble d = 2\nprint(a + d)"),
              std::string("ERROR syntax 3: error OS2012: `+` mixes long and double: convert one side with `as`"));

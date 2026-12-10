@@ -1,0 +1,3 @@
+// A double given to a long parameter (design note 190): the VM used to keep its whole part.
+function F(long a) -> long { return a }
+print(F(2.5))

@@ -138,7 +138,7 @@ has run here (no Vulkan driver, no Mac): unverified.
 | 72 | the screen shadows' temporal smoothing (`kScreenShadowHistView`, round 7): last frame's smoothed picture read where each point was, clamped to this frame's 3 x 3 neighbourhood, blended in; lit reads this one | `gtao` MODE 4 |
 | 73-75 | the volumetric clouds: shadow map, march, resolve (`Sky.hpp`, `PassOfView` "clouds") | `clouds` |
 | 76 | the colour pass: the sky first (procedural, or the Colour gradient while the post chain runs), every visible item, ground contact shadows when shadow maps are off, then particles inside the frame | `sky`, `lit` (+ `SKINNED`, + a custom surface spliced in), `contactshadow`, `particles` |
-| 77-79 | round 13: the alpha-blended items' weighted sums against the colour pass's depth (77 added up, 78 what they let through) and their composite over the colour target, then the particles (`kOitAccumView`, `kOitRevealView`, `kOitCompositeView`; "Round 13" (e)). Round 14: the alpha-blended particles go into the sums (`particles` with `u_pScreen.w`), the added-light ones after the composite; in a frame with glass mixed in too these views draw nothing (89-91 instead) | `lit` (`u_refract.y` 1, 2), `oit`, `particles` |
+| 77-79 | round 13: the alpha-blended items' weighted sums against the colour pass's depth (77 added up, 78 what they let through) and their composite over the colour target, then the particles (`kOitAccumView`, `kOitRevealView`, `kOitCompositeView`; "Round 13" (e)). Round 14: the alpha-blended particles go into the sums (`particles` with `u_pScreen.w`), the added-light ones after the composite; in a frame with glass mixed in too these views draw nothing (89-91 instead). Round 15: in a frame with water, only the part on the far side of the water's level (lit's `u_refract.w`, the particles' `u_pLights.z`; the near side in 106-108) | `lit` (`u_refract.y` 1, 2), `oit`, `particles` |
 | 80 | the opaque meshes' linear distance at half size, when ambient occlusion or depth of field runs (`kDepthView`; before the copy since editor speed round 3) | `lineardepth` |
 | 81-83 | the motion, surface and reflection-weight passes (`kMotionView`; round 8: the motion pass ends with the sky's motion, the camera's turning, where it drew nothing; round 12: the moving particles' own motion before it). Before the copy since editor speed round 3: they read nothing the colour pass writes | `motion` MODE 0, 1, 2 (+ `CUTOUT` for a cut-out material), `particles` `MOTION` |
 | 84-88 | the opaque frame copied (and blurred) for the see-through items (`kRefractView`) | `post` copy surfaces |
@@ -146,9 +146,12 @@ has run here (no Vulkan driver, no Mac): unverified.
 | 89-91 | round 14: in a frame whose glass (transmission) is mixed in any order, the weighted sums of the see-through items, the glass (reading the copy) and the blended particles, and their composite, after the copy (`kOitLateAccumView`, `kOitLateRevealView`, `kOitLateCompositeView`; "Round 14" (b)) | `lit` (`u_refract.y` 1, 2), `oit`, `particles` |
 | 92 | the opaque scene's full-size distances for the water when view 70 did not draw them (`kWaterDistView`; the volumetric fog reuses them that frame) | `lineardepth` |
 | 93 | the caustics atlas (`kWaterCausticView`, 2 x 2 tiles of 256 x 256, one per Water, each on its water around the camera) | `caustics` MODE 0 / 1 |
-| 94 | the water surfaces (lit `WATER`), then the see-through items (`MeshRenderer::transmission`, `kTransView`) | `lit` (+ `WATER`) |
-| 95+ | round 13's subsurface blur (the widths picture, two passes) and bounced light (the diffuse colour, the gather, round 14's history, the apply), the SSR passes, the underwater pass (camera under a Water), the fog / GTAO passes, then the post chain, one view per pass, into an RGBA8 picture | `post` with each `rhi::PostSources()` surface, `underwater` |
-| 95+ (in the chain) | the camera effects (section "Camera effects"): automatic exposure (three compute dispatches, then a multiply onto the frame), the Water surfaces' own motion into the motion picture just before motion blur (round 7), motion blur, the bloom's five halvings, four build-ups and its composite, the bokeh gather and composite, the look-up table and grain; each only when on | `exposure` (compute), `exposure_apply`, `motionblur`, `bloom`, `bokeh`, `finish` |
+| 94-98 | round 15: in a frame with water and glass mixed in any order, the frame copied again after the far side's sums, so the water refracts the see-through things under it (`kWaterCopyView`) | `post` copy surfaces |
+| 99 | the water surfaces (lit `WATER`), then the see-through items (`MeshRenderer::transmission`, `kTransView`) | `lit` (+ `WATER`) |
+| 100 | round 15: the water surfaces' distances, for the particles drawn over the water (their soft edge; `kWaterSoftView`) | `lineardepth` |
+| 101-108 | round 15: the near side of the water's level: the frame copied once more for the glass there (101-105, `kOverCopyView`), then its weighted sums and their composite (106-108, `kOitOverAccumView` .. `kOitOverCompositeView`; without the sums, the particles over the water in 108) | `post` copy surfaces, `lit` (`u_refract.y` 1, 2), `oit`, `particles` |
+| 109+ | round 13's subsurface blur (the widths picture, two passes) and bounced light (the diffuse colour, the gather, round 14's history, the apply), the SSR passes, the underwater pass (camera under a Water), the fog / GTAO passes, then the post chain, one view per pass, into an RGBA8 picture | `post` with each `rhi::PostSources()` surface, `underwater` |
+| 109+ (in the chain) | the camera effects (section "Camera effects"): automatic exposure (three compute dispatches, then a multiply onto the frame), the Water surfaces' own motion into the motion picture just before motion blur (round 7), motion blur, the bloom's five halvings, four build-ups and its composite, the bokeh gather and composite, the look-up table and grain; each only when on | `exposure` (compute), `exposure_apply`, `motionblur`, `bloom`, `bokeh`, `finish` |
 | (after the post chain) | the Water surfaces' own motion into the motion picture (round 6; its depth kept, so what is in front hides them), when TAA runs and motion blur did not draw it already | `motion` (`DEFORMED`) |
 | (after the post chain) | TAA into the output's size (the history is the output's size; below full scale it upscales the drawn frame), then below full scale the adaptive sharpening, one view each ("Render scale and dynamic resolution") | `taa`, `sharpen` |
 | 120 | a reflection or light probe capture's face copy, in the capture's own frames (`ReflectionProbes.cpp`) | envlight picture pass |
@@ -1916,9 +1919,10 @@ tinted discs) resembles what photographs and many games show; nothing was taken 
 | Transparent objects drawn back to front | **has** | `Render/Visibility.cpp` (`optimize::DrawOrder`: transparent items after the opaque ones, far to near) |
 | Glass that bends what is behind it | **has** | lit's transmission (`Pbr.hpp` `RefractInto`, `ScreenEffects::RefractionCopies`) |
 | Shadows from see-through things | **missing** (done in round 11) | `Visibility.cpp` `OpaqueAnyView`: an object with alpha under 1 casts no shadow at all; glass (`transmission`) casts a full black one. No tinted or partial shadow in the maps or the rays. Round 11: the shadow tint maps |
-| Blending that does not depend on the order (OIT) | **done (round 13)** | weighted blended OIT for the alpha-blended items ("Round 13" (e)); glass with transmission and the particles still sorted |
+| Blending that does not depend on the order (OIT) | **done (round 13)** | weighted blended OIT for the alpha-blended items ("Round 13" (e)); round 14: the particles and glass with transmission in it too; round 15: the water split at its level (what is under it refracted, what is above it over it) |
 | Particles lit by the scene's lights | **missing** (done here) | `particles.okayshader` multiplied the picture by the particle's colour only |
-| Particles soft against the scene | **missing** (done here) | the depth test alone: a hard line where a puff meets the ground |
+| Particles soft against the scene | **missing** (done here) | the depth test alone: a hard line where a puff meets the ground. Round 15: also near the camera and against the water's surface |
+| Particle flipbooks (a picture of animation frames) | **missing** (done in round 15) | `ParticleSystem` had one picture for the whole life; round 15: a grid of frames played over the life, the frames mixed |
 | Particles in the sun's shadow | **missing** (done here) | no shadow read in the particle pass |
 | Particles in the motion picture (TAA, motion blur) | **missing** (done in round 12) | `motion.okayshader` draws the opaque meshes and the water only; moving particles are smoothed with the motion of what is behind them |
 | Particles casting shadows | **missing** (done in round 12) | the shadow passes draw meshes only |
@@ -1926,7 +1930,7 @@ tinted discs) resembles what photographs and many games show; nothing was taken 
 | Rectangle area lights with a proper highlight | **has** | lit: 3 x 3 points for the diffuse, the panel's point nearest the mirror ray for the highlight |
 | Ball and tube lamps (a highlight in the lamp's shape) | **partly** (done here) | every point / spot light was a pinpoint in the highlight; only the soft shadows knew a size (`shadowmath::LightSourceRadius`, from Shadow Softness) |
 | Skin (light spreading under the surface) | **done (round 13)** | `subsurface`: wrapped diffuse and light through thin parts; round 13 spreads the diffuse light across the surface in screen space by Light Spread ("Round 13" (c)) |
-| Hair | **done (round 13)** | the Hair shader: Kajiya-Kay with two shifted highlights ("Round 13" (f)) |
+| Hair | **done (round 13)** | the Hair shader: Kajiya-Kay with two shifted highlights ("Round 13" (f)); round 14 strands and light through them; round 15 a strand picture's ends and light inside the hair |
 | Cloth sheen, clear coat, brushed metal | **has** | "Decals and richer material models" above |
 | Glowing surfaces lighting the scene without ray tracing | **partly** | `Light.hpp` `ApplySceneLight`: an object with `glowLightRange` becomes a small lamp of its colour (no shape, no shadow); with ray tracing the probes' rays see emission |
 | Bounced light without ray tracing | **done (round 13)** | baked first-order probes; round 13's screen-space bounce ("Round 13" (d)), on screen only |
@@ -2728,6 +2732,140 @@ Fibers", SIGGRAPH 2003 (the TT lobe's shape, simplified), T. Scheuermann, GDC 20
 shift), per-vertex tangents averaged over the faces (the usual smooth-tangent construction); (e) triplanar projection
 (blending three planar projections by the normal, as in R. Geiss, GPU Gems 3, 2007, chapter 1, the idea only). Our own
 code; no other project's code read. Possible IP conflicts: none found (published methods; no data tables; no names taken).
+
+## Round 15: water among see-through things, softer and animated particles, hair pictures, cliffs' bumps (branch `claude/okayrenderer-r15`, 2026-12-10)
+
+Round 14's gaps and the owner's list after it. Searched first (`rg` over `engine/`, `assets/shaders/okr/`, `editor/` and the
+feature map for each item's words: water / OIT / refraction copy, soft particle, flipbook / sheet / frame, hair, triplanar,
+history; `find_existing.py` not run, as in rounds 10 to 14: it is very slow here). Each item extends what existed.
+
+### (a) Water in "see-through in any order"
+
+**What existed:** the water drawn after the frame copy, over everything else (its depth written); round 13's sums and their
+composite before it. So a pane, a puff or glass in front of the water was drawn under it (seen only faintly in the water's
+refraction, displaced), and in a frame with glass mixed in (round 14) the water's copy held the opaque frame only, so see-through
+things under the water were not seen through it.
+**What changed (a split at the water's level, not the water in the sums):** in a frame with water the see-through items, the glass
+and the particles are drawn twice, each time only the part on one side of the water's level (`u_refract.w` in lit, `u_pLights.z`
+in the particles: |w| - 10000 the level, the sign the side; a `discard` per pixel by the world height): the **far side** (from the
+camera) first, mixed and composited as before, then the frame is copied for the water (round 14's glass path copies once more,
+views 94-98), so the water refracts what is under it; then the water (depth written); then the **near side**, against the depth
+with the water in it: the glass reads a copy taken after the water (views 101-105), the sums and their composite (106-108), the
+added-light particles after them. One plane a frame: the level of the water the camera is over or under (`Water::SurfaceAt`), else
+the nearest visible water's; waves move the surface around it by their height. With "See-through in any order" off, the
+particles are split the same way (the panes are not: they stay in the colour pass, under the water). `ScreenSettings::waterSplit`
+(on; no player switch: part of see-through in any order being right, off only for comparisons), `Stats::waterSplit`.
+**Not in:** several waters at different levels in one view (one level), the waves' own height at a pixel (a flat level), the
+panes with "See-through in any order" off; the water itself is not in the weighted sums (it stays a surface that refracts).
+
+### (b) Particles: soft everywhere, the sun's shadow across a puff, flipbooks
+
+- **Near the camera:** with a Soft Edge, a puff fades as it comes within its Soft Edge of the camera (clamp((distance - 0.1 m)
+  / Soft Edge, 0, 1)): no hard cut where the near plane slices it, also where there is no distance picture (reflection probe
+  captures: the soft switch, not the picture, decides; `ParticleFrameLight::soft`).
+- **Against the water:** the puffs drawn over the water (the near side of (a)) also fade against its surface: the water meshes'
+  own distances (`DrawLinearDepth`'s new `onlyWater`, view 100, `m_waterSoftRt`), read in a fourth sampler (`waterDist`, the
+  nearer of it and the scene's distance; `u_pExtra.x`).
+- **The sun's shadow across a puff:** four compares at points a quarter of the puff's half size around the pixel (along the
+  camera's right and up) instead of one: a shadow's edge across a thick puff is as soft as the depth of smoke the light goes
+  through there (round 10: one compare, a hard line across the puff).
+- **Flipbooks** (`ParticleSystem::sheetColumns`, `sheetRows`, `sheetCycles`, `sheetBlend`; "Flipbook Columns", "Flipbook
+  Rows", "Flipbook Cycles", "Smooth Flipbook" in the Inspector; saved as one `particlessheet` record only when the picture has
+  more than one frame; the grid held to 1..64, a NaN cycle count to 1): the picture is a grid of frames played left to right,
+  top to bottom over each particle's life, Cycles times. `rhi::ParticlePass` gives each particle its frame's cell (so the old
+  renderers step through the frames too) and, in `SheetData()`, the next frame's offset and share; OkayRenderer's particle pass
+  then sends a fifth instance vector (80-byte records, as the motion pass's; `Impl::Records` now makes both) and mixes the two
+  frames (`u_pExtra.y`).
+- **Not in:** the lamps' shadow tiles and the clouds' shadow on particles, light per pixel inside a large puff (still at the
+  quad's corners, the frame's first 16 lights), particles colliding with the depth picture (the simulation is on the CPU and
+  has no depth picture: its plane and Terrain collisions stay), flipbook motion vectors between frames.
+
+### (c) Hair: a strand picture, light inside the hair
+
+- **A picture's strand ends:** a Hair material with a Cut-Out Level keeps a pixel under the level with the chance alpha / level
+  (the level times interleaved gradient noise per pixel, stepped each frame by `u_time.y`, the frame in a 16-frame cycle), so
+  the thin, fading ends of the strands in a hair card's picture stay (TAA smooths them into soft ends) instead of being cut off
+  at one hard level. Above the level solid, as any cut-out; the shadow and depth passes still cut at the level.
+- **The picture's strands in the highlights:** with a colour picture, the strand noise of round 14 comes from the picture: its
+  brightness at the pixel against its mean (its smallest level), so a strand drawn lighter or darker moves and strengthens its
+  highlight. Without a picture, round 14's made-up noise.
+- **Light inside the hair** (the sun): where the sun's shadow falls on hair, its depth is compared four times more with the
+  receiver moved 1..4 steps of a quarter of the material's Thickness (0.1 m by default: 2.5 cm steps) toward the sun, weighted
+  0.4, 0.3, 0.2, 0.1: a strand just under the hair's lit outside keeps most of the light, one a whole Thickness inside none
+  (a deep-opacity approximation from the one depth map); never darker than the shadow itself.
+- **Not in:** the lamps' shadows inside the hair (the sun's cascades only; a frame whose sun shadow the rays trace has no
+  light inside the hair), alpha-to-coverage with MSAA (TAA does the smoothing), Marschner's exact lobes. The picture's strands
+  in the highlights were not measured on their own (no check).
+
+### (d) Terrain cliffs: the layers' normal pictures on the side projections
+
+On a cliff (round 14's triplanar band) each layer's normal picture is now also read on the world's x and z planes at the same
+repeats, its bend mixed by the normal's shares and added in world space (u along z or x, v up; the flat map's bend counts by
+its share only). Two picture-tile reads more per layer on cliffs, none on flat ground. **Not done: the ray-traced hits and
+the GI probes still see the baked ground picture** (`raytrace.okayshader` reads one 64 x 64 atlas tile per instance and has no
+sampler or record room for a weights picture and four layer pictures; the bake follows the same blend rule, so the hits' colours
+match at the bake's resolution).
+
+### (e) The bounced light's history knows whether it was drawn last frame
+
+`ViewState::giFrame` keeps the frame the bounced light was drawn in for each view; when that is not the view's last frame (the
+switch was off, or a frame of that view had no screen passes: `FindViewSlot` then clears it), the history is forgotten
+(`ScreenEffects::ResetGiHistory`) before the gather; `Stats::screenGiRestart`.
+
+### Measured (`okay_renderer_gl`, OpenGL on Mesa llvmpipe; round 15's parts with `OKAY_TEST_ROUND15_ONLY`)
+
+- *(a)* a calm lake (y = 0) over a white floor 1 m down, seen from 3 m up (200 x 120): a red pane above the water, red minus
+  green 172.0 with the split, 7.4 in round 14's order (under the water), -74.3 in round 14's order with glass in the frame; a red
+  pane 0.45 m under the water with glass in the frame 10.0 with the split, -73.0 in round 14's order (not in the water's copy;
+  10.1 without glass either way); a white puff above the water, luma 231.5 / 187.0. Cost (the lake with glass, panes and smoke,
+  640 x 400; the machine was shared): 77.0 against 81.8 ms a frame, a second run 53.6 against 59.1 (about 5 ms: the second copy
+  chain and the second sums).
+- *(b)* a puff straight ahead with a 0.3 m Soft Edge keeps 0.50 / 0.73 / 1.00 of itself at 0.25 / 0.32 / 1 m (the rule 0.50,
+  0.73, 1.00); round 14's shaders 1.00 at all three. A puff over the lake, 4 cm above the water with the surface 0.22 m behind
+  it, Soft Edge 1 m: it keeps 0.21 of its top's brightness (round 14's shaders 0.88: the floor 1 m down was the only surface).
+  A two-frame flipbook (red, blue) a quarter through its life: red 127 blue 128 mixed, 255 / 0 stepped (round 14: the whole
+  picture, 85 / 170). A lit puff 2.2 m across half in a roof's shadow: 18 pixels between lit and shadowed across its middle
+  row, 0 with round 14's shaders. Cost: the smoke over the lake (640 x 400) 41.0 / 33.1 ms without the split, 46.7 / 36.8 with
+  it (the water's distances and the near side's own draw); `okay-render-bench` `particles` (60 frames, three runs each, the
+  machine shared) 262 / 271 / 234 ms a frame against 287 / 242 / 224 with round 14's shaders (inside the noise).
+- *(c)* a hair card with picture alpha 0.25 under a Cut-Out Level of 0.5 keeps 0.50 of its pixels (the rule 0.5), 1.00 with alpha
+  0.75; Standard 0.00 / 1.00 (round 14's shaders: hair 0.00 too). Two hair sheets (Thickness 1.2 m: 30 cm steps), the sun at 45
+  degrees: the lower one where the upper's shadow falls keeps 33.5 with a 45 cm gap, 13.8 with 1.8 m, 80.4 open; a Standard
+  sheet 13.8 / 98.6 (round 14's shaders: 13.8 at both gaps). The hair picture's cost was inside the noise (36.8 and 29.8 ms
+  a frame here, 55.6 and 55.2 with round 14's shaders on a busier minute).
+- *(d)* a 3 m cliff with a ridged normal picture, seen from the side: the luma's spread along a row across its face 53.1 with the
+  picture, 0.0 without (round 14's shaders 2.7). Cost: round 14's cobbled cliff picture (640 x 400) 147.6 ms against 112.1 with
+  round 14's shaders, one run each on a shared machine (not separated from the noise).
+- *(e)* twelve frames of a red wall's bounce, two frames without the bounce and a green wall, then one with it: the history
+  restarted (`screenGiRestart` 1; 0 on the next frame) and the floor's red minus green -68.9, the same as a view that never saw
+  the red wall. Without the restart the same -68.9 (round 14's neighbourhood clamp keeps most of an old bounce out already); its
+  flag check fails.
+
+**Checked:** `okay_renderer_gl` round 15 alone 27 checks; the whole program 837 checks, 0 failures (810 in round 14);
+`okay_renderer` (Noop) 5100 (the `particlessheet` record saved only for a flipbook, read back, hostile grids held; the gathering
+of a two-frame sheet: frame 0's cell, the next +0.5, mixed 0.50); `okr_shaders` 68887; `okr_shaders_bgfx` 1905; `okr_shaders_gl`
+122; `property_registry` 95137 (the flipbook's cycles and mixing ride on its columns, as the conditional records in
+`docs/engine/properties.md`); `display_names` 8099; `save_coverage` 229; `particles_serialize` 57; `display_settings` 731;
+`terrain` 158. **Fail before:** against round 14's shaders (`OKAY_SHADER_DIR`) 7 of the 27 fail ((b) near the camera, against
+the water, the flipbook's mix, the puff's shadow edge; (c) the card's ends, the light inside the hair; (d) the cliff); (a)'s
+checks against round 14's order in the same build (`waterSplit` off: the pane above the water and the pane under it with glass);
+(e)'s restart flag with the restart taken out (one build). The editor was not built or run (no editor file changed: the
+flipbook's fields are in the Inspector through the property registry). Pictures (outside the repository, 640 x 400): a lake with
+panes, glass and smoke before and after; smoke over the lake before and after; a fringe of hair cards over a ball of hair before
+and after; round 14's cobbled cliff before and after.
+
+**Not done / unverified:** what "Not in" above lists; (f) (the next audit items) was not started; Direct3D, Vulkan, Metal:
+unverified; not measured on a graphics card.
+
+Written from: (a) the plane split as our own construction (a fragment's side of a level; the order "under the surface, the
+surface, above it" is the painter's rule); (b) the soft edge's linear ramp (round 10's), the camera fade as the same ramp of the
+distance to the eye, a texture-sheet flipbook as a grid of frames with a linear mix between neighbours (the usual idea; our own
+code), the shadow's spread over points of the puff (our own); (c) interleaved gradient noise (J. Jimenez, SIGGRAPH 2014, as lit's
+shadow filter already uses) for stochastic alpha, deep shadow maps' idea of light falling off through a volume (T. Lokovic,
+E. Veach, SIGGRAPH 2000; T.-Y. Kim, U. Neumann, "Opacity Shadow Maps", 2001), approximated from one depth map (our own ladder and
+weights); (d) triplanar normal blending (the idea of R. Geiss, GPU Gems 3, chapter 1, as round 14's colours), the bends added in
+world space as a "whiteout"-style blend (our own form); (e) the history rule (our own). Our own code; no other project's code
+read. Possible IP conflicts: none found (published methods; no data tables; no names taken).
 
 ## Frame cost of a built map (branch `claude/scene-fps`, 2026-12-09)
 

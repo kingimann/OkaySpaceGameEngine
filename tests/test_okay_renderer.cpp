@@ -15,6 +15,7 @@
 #include "okay/Components/Water.hpp"
 #include "okay/Components/Light.hpp"
 #include "okay/Components/ParticleSystem.hpp"
+#include "okay/Render/RHI/ParticlePass.hpp"
 #include "okay/Render/OkayRenderer/ShaderCompile.hpp"
 #include "okay/Render/OkayRenderer/RayTracing.hpp"
 #include "okay/Render/ModelImport.hpp"
@@ -1916,6 +1917,50 @@ int main() {
                 {ParticleSystem::Preset::Explosion, false}, {ParticleSystem::Preset::Rain, false}, {ParticleSystem::Preset::Snow, true},
                 {ParticleSystem::Preset::Magic, false}, {ParticleSystem::Preset::Dust, true}};
             for (const auto& w : want) { pp.ApplyPreset(w.first); CHECK(pp.castShadows == w.second); }
+            // Round 15: a flipbook ("particlessheet", only when the picture has more than one frame); hostile grids held.
+            Scene fb{"flipbook"};
+            auto* sheet = fb.CreateGameObject("Sheet")->AddComponent<ParticleSystem>();
+            sheet->sheetColumns = 4; sheet->sheetRows = 2; sheet->sheetCycles = 1.5f; sheet->sheetBlend = false;
+            fb.CreateGameObject("Plain")->AddComponent<ParticleSystem>();
+            const std::string ft = SceneSerializer::Serialize(fb);
+            CHECK(ft.find("  particlessheet 4 2 1.5 0") != std::string::npos && ft.find("particlessheet") == ft.rfind("particlessheet"));
+            Scene fbb{"flipbook back"};
+            CHECK(SceneSerializer::Deserialize(fbb, ft));
+            CHECK(SceneSerializer::Serialize(fbb) == ft);
+            for (const auto& go : fbb.Objects()) {
+                const ParticleSystem* q = go->GetComponent<ParticleSystem>();
+                if (go->name == "Sheet") CHECK(q->sheetColumns == 4 && q->sheetRows == 2 && q->sheetCycles == 1.5f && !q->sheetBlend && q->Flipbook());
+                if (go->name == "Plain") CHECK(!q->Flipbook() && q->sheetBlend);
+            }
+            Scene fh{"flipbook hostile"};
+            CHECK(SceneSerializer::Deserialize(fh, replaced(ft, "  particlessheet", "  particlessheet -3 9999 nan 1")));
+            for (const auto& go : fh.Objects())
+                if (go->name == "Sheet") {
+                    const ParticleSystem* q = go->GetComponent<ParticleSystem>();
+                    CHECK(q->sheetColumns == 1 && q->sheetRows == 64 && q->sheetCycles == 1.0f && q->sheetBlend);
+                }
+            // The gathering: a two-frame sheet a quarter through a 10 s life gives frame 0's cell and the next frame half mixed.
+            {
+                Scene gs{"flipbook gather"};
+                GameObject* go = gs.CreateGameObject("Book");
+                auto* ps = go->AddComponent<ParticleSystem>();
+                ps->emissionRate = 0.0f; ps->burstCount = 1; ps->startLifetime = 10.0f; ps->startLifetimeRandom = 0.0f;
+                ps->startVelocity = Vec3{0, 0, 0}; ps->velocityRandom = 0.0f; ps->gravityModifier = 0.0f; ps->windInfluence = 0.0f;
+                ps->sheetColumns = 2; ps->sheetRows = 1;
+                gs.Start(); gs.Update(0.01f);
+                for (int k = 0; k < 25; ++k) gs.Update(0.1f);
+                rhi::ParticlePass gather;
+                gather.Begin(rhi::ParticleView::FromCamera(Mat4::Perspective(60.0f, 1.0f, 0.1f, 50.0f) * Mat4::LookAt(Vec3{0, 0, 5}, Vec3{0, 0, 0}, Vec3{0, 1, 0}), Vec3{0, 0, 5}));
+                gather.AddScene(gs, nullptr, nullptr);
+                CHECK(gather.InstanceData().size() == 1 && gather.SheetData().size() == 3 && gather.BatchData().size() == 1);
+                if (gather.InstanceData().size() == 1 && gather.SheetData().size() == 3) {
+                    const rhi::ParticleInstance& q = gather.InstanceData()[0];
+                    std::printf("  flipbook gather: cell %.2f %.2f %.2f %.2f, next +%.2f, mixed %.2f\n", q.uv[0], q.uv[1], q.uv[2], q.uv[3],
+                                gather.SheetData()[0], gather.SheetData()[2]);
+                    CHECK(q.uv[0] == 0.0f && q.uv[2] == 0.5f && q.uv[1] == 0.0f && q.uv[3] == 1.0f);
+                    CHECK(gather.SheetData()[0] == 0.5f && std::fabs(gather.SheetData()[2] - 0.5f) < 0.03f && gather.BatchData()[0].sheetBlend);
+                }
+            }
         }
         // Which way v grows across a face, in the vertex colour's alpha (ExpandMesh; lit's parallax march reads it): 1 where
         // it is along normal x tangent, 0 where the uvs are mirrored. A panel facing up with u along +x: v along -z is the

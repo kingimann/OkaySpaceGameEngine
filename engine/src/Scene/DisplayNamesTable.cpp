@@ -179,6 +179,10 @@ field startColor: Colour | The colour each particle starts with.
 field startVelocity: Speed and Direction | Which way and how fast the particles fly out.
 field loop: Keep Going | Start again when finished, so the effect never stops.
 field castShadows: Casts Shadows | The particles block part of the sun's and the lamps' light, so smoke and dust cast a soft, partial shadow (a puff lets through what it does not cover).
+field sheetColumns: Flipbook Columns | The picture is a grid of animation frames: how many across (1 = not a flipbook).
+field sheetRows: Flipbook Rows | How many frames down the picture's grid; the frames play left to right, top to bottom.
+field sheetCycles: Flipbook Cycles | How many times each particle plays the frames over its life.
+field sheetBlend: Smooth Flipbook | Mix each frame into the next as the particle ages, so the animation does not step.
 
 part LODGroup = Detail by Distance
 in: Tools & Advanced

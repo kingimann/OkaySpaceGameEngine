@@ -1179,7 +1179,8 @@ Status: **Implemented**. These need no import.
 |---|---|
 | `print(x)` | writes one integer, float, `bool`, `char` or `string_view` and a newline (round E3: also anything with text: a `string`, an enum, an array, a `List`, a `Map`, a `T?`, a struct with `AppendText`); `print()` only a newline; anything else is OS2002, more than one argument OS2005 |
 | `panic("message")` | ends the program with `panic: message`, a stack trace and exit code 70; the message must be a literal (OS2002) |
-| `SizeOf<T>()` | the size of `T` in bytes, an `unsigned long` constant |
+| `SizeOf<T>()` | the size of `T` in bytes, an `unsigned long` constant (an array size may be one directly, 2026-12-10) |
+| `AlignOf<T>()` | the alignment of `T` in bytes (its address is always a multiple of it), an `unsigned long` constant (2026-12-10, design note 150) |
 | `NeedsCleanup<T>()` | whether `T` needs cleanup, a `bool` constant |
 | `Hash(x)` | an `unsigned long` hash of an integer, `bool`, `char`, `string_view`, a float (round E3), or anything with `x.Hash()`: a struct with `function Hash(this) -> unsigned long`, an array, an enum with values |
 | `Equal(a, b)` | equality for map keys: numbers, `string_view`, or a struct with `Equals` |

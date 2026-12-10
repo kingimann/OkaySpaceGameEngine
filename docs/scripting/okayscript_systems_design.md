@@ -12066,3 +12066,46 @@ words; the C and C++ standard libraries' `strtod`, `strtoll` and `<filesystem>` 
 used by the VM). The VM's CommandLine follows the same rules as the engine's `okay::CommandLine`, which the VM cannot
 include (`okayscript_lang` may not depend on the engine), so it is a second implementation of one documented behaviour
 in another program, checked by the same native test. **Possible IP conflicts:** none found.
+
+## 183. okay.math: LogGamma below 0 next to its zeros, and Erfc's subnormal answers rounded once (2026-12-10)
+
+Tracker row L-47. Design note 180 left two known faults: `LogGamma` below 0 lost digits where its value goes through 0
+(up to 7.5 ulp from the true value on 300,000 inputs over [-40, 200], the C library 3.6), and `Erfc`'s subnormal
+answers (from x = 26.55 on) were rounded twice.
+
+- **SinPi** (used by `Gamma` and `LogGamma` below 0). The fitted polynomials `r (pi + r^2 T(r^2))` and `1 - (pi^2/2)
+  u^2 + u^4 C(u^2)` had their leading coefficients as plain doubles: `T`'s first one alone is off by up to 4e-16, which
+  is about 1e-17 of sin(pi r). They are replaced by the Taylor series of sin and cos at pi r in z = r^2 (u^2): the
+  first three terms with their coefficients pi^3/6, pi^5/120 and pi^4/24 as hi + lo (pi^2/2 already was) and z, z^2
+  as hi + lo; the rest (at most 5e-5 of the value at z = 1/16) in plain doubles, to z^9 (the next term is below 1e-22).
+  About 1e-20 relative now. The coefficients are pi^(2k+1)/(2k+1)! and pi^(2k)/(2k)!, worked out by
+  `tests/math/fit_special.py` from its 80-digit pi; no fit.
+- **The zeros below 0.** That alone took the worst case on 300,000 inputs from 7.45 to 3.64 ulp, but on 1,000,000 an
+  input 1e-13 from the zero at -3.1436 was 24.6 ulp off: the reflection formula ln pi - ln |sin pi x| - ln Gamma(1 - x)
+  adds parts of size 1 to 10, each good to about 1e-20 absolute, to a value that can be as small as one wants. So next
+  to each of the four zeros below 0 (where |Gamma x| = 1: -2.457, -2.748, -3.144, -3.955; below -4, |Gamma x| < 1),
+  LogGamma takes the form it already used at 1 and 2: ln |Gamma(z + e)| = e (C + e G(e)), with the zero z and C =
+  digamma(z) as hi + lo and G fitted (degree 17) on |e| <= 1/64 (1/256 next to the pole at -4). `fit_special.py` finds
+  each zero by Newton's method on the reflection formula in 80-digit arithmetic, C by digamma's reflection psi(x) =
+  psi(1 - x) - pi cot(pi x), and G at an even number of Chebyshev nodes (no node at e = 0). e = (x - z_hi) - z_lo is
+  kept as hi + lo (x - z_hi is exact by Sterbenz's lemma), so the result is good to well under an ulp of itself
+  however close x is to the zero.
+- **Erfc below the smallest normal.** The answer was `Ldexp(hi + lo, m)`: hi + lo rounded to 53 bits, then again to
+  the subnormal grid. Now hi is scaled to units of 2^-1074 (exact), rounded with RoundEven, and lo decides only a tie
+  (it is below half an ulp of hi, so it cannot move a value that is not halfway). On 400,000 random x in [26.55, 27.25]
+  the old way differed from the correctly rounded answer (the C library's long double erfcl, rounded once) on 2,735,
+  the new one on 17 (those 17 are the last bit of hi + lo itself).
+
+**Accuracy** (`run_math.sh`, 1,000,000 inputs; id 48 now draws from [-40, 200] and compares `lgamma(x)` itself, no
+longer |x|): LogGamma 1.411 ulp largest true error (it was 7.45 below 0; the C library 4.02), 0 records worse than the
+C library; LogGammaF32 0.500; Gamma 0.69 (unchanged within noise); Erfc 0.88. `run/math_special` gains 28 values next
+to the four zeros (the zero as a double, the doubles either side, and 1e-9 to 1e-2 off) and 7 subnormal Erfc answers
+(three of which the old code rounded one subnormal ulp wrong), worked out by the same 80-digit functions: all exact
+but four at the doubles nearest a zero (value about 1e-16), which are 1 ulp off.
+
+**Speed** (`run_math.sh --bench`, --release, ns per call on this shared machine, the C library in brackets): Erfc 56
+(28), Gamma 64 (97), LogGamma 65 (15; its inputs now include [-40, 0), the reflection path). SinPi does about ten more
+multiplications; the C library's own times moved by 50% between runs here, so no slowdown can be told from the noise.
+
+**Possible IP conflicts:** none found. Taylor series, the reflection formulas for Gamma and digamma, Newton's method
+and interpolation at Chebyshev nodes are textbook mathematics; every constant was computed here by our own script.

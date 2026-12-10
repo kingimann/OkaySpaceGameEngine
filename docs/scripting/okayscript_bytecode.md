@@ -141,6 +141,7 @@ format version goes up.
 | 76 | `push_real` | k → ints (the double's 64 bits), a = type | push 1 | a float of the typed number model (`RealKind`: 0 double, 1 float, 2 a literal with no type yet; a float on the engine's value), 2026-12-08 |
 | 77 | `range_start` | a = 1 for `repeat` | pop 2, push 2 | the end (under) and the start (top) of `for i in a..b` or `repeat n`: both must be whole numbers; in the typed number model they get one type (two literals: `int` when both fit, else `long`; a literal takes the other end's type; two different types are an error, as natively), 2026-12-10 (design note 125) |
 | 78 | `copy_value` | - | pop 1, push 1 | the top value, when it is an object of a `struct`, becomes a copy of it (its struct fields copied too); anything else is left as it is. Compiled only with the typed number model, after a value read from a place (a name, a field, an item, a method's result) that an assignment, a declaration, an argument, a `return` or a list or map item keeps, 2026-12-10 (design note 129) |
+| 79 | `place_guard` | a = mode (1 start, 2 step, 4 end, 8 end of a method call), b = 0 a parameter, 1 a `foreach` name, 2 a read `this`; k = the dotted name, c = the method; d = line | start: nothing; others: look at the top value | a place written through a name the body can only read (design note 134, typed number model only): a start walks the dotted name, on while every value walked is a struct object; a step turns it off at a class object; an end with it on, on a struct, list or map (a method call: a `ref this` method of the struct) is the error OS2006 |
 
 ## The `.okbc` file
 
@@ -149,7 +150,7 @@ All numbers little-endian. A fixed 32-byte header, then tagged sections (4-lette
 | Bytes | Field |
 |---|---|
 | 0-7 | magic `89 4F 4B 42 43 0D 0A 1A` (`\x89OKBC\r\n\x1A`: not text, and a text-mode copy damages it visibly) |
-| 8-9, 10-11 | format version major, minor (now 1.3; 1.3, 2026-12-10: `copy_value` and a class's struct byte; 1.2, 2026-12-10: `range_start`; 1.1, 2026-12-08: value kind 2, `push_real`, `push_int`'s type, the exact number kinds 5-15 of declarations, parameters, results and fields): another major is refused; a newer minor loads if it has no section this reader must know |
+| 8-9, 10-11 | format version major, minor (now 1.4; 1.4, 2026-12-10: `place_guard`; 1.3, 2026-12-10: `copy_value` and a class's struct byte; 1.2, 2026-12-10: `range_start`; 1.1, 2026-12-08: value kind 2, `push_real`, `push_int`'s type, the exact number kinds 5-15 of declarations, parameters, results and fields): another major is refused; a newer minor loads if it has no section this reader must know |
 | 12-13 | language version (now 3; 2026-11-30: `line` carries the column, the tokens `~ << >> is` in `binary` / `unary`; 2026-12-05: a member's visibility byte is 0 private, 1 public or 2 internal, and `new` names its arguments with a name list in `c`): another is refused ("compile the script again from its source") |
 | 14 | value kind: 0 = the same on any value type, 1 = has 64-bit whole numbers (`123L`; the engine runs them as floats, as it runs the source), 2 = compiled for the typed number model (`okayscript --compile`; Limits::nativeNumbers) |
 | 15 | reserved, 0 |

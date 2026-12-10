@@ -734,6 +734,9 @@ private:
     FunctionDecl ParseParamsAndBody(bool result = false) {
         FunctionDecl decl;
         Expect(Tok::LParen, "'('");
+        if (Check(Tok::Ident) && Peek().text == "ref" && m_toks[m_pos + 1].type == Tok::Ident &&
+            m_toks[m_pos + 1].text == "this")
+            decl.refThis = true;   // `ref this`: the method may change its object (design note 134)
         if (!Check(Tok::RParen)) {
             do {
                 // `dt`, `float dt`, `List<int> xs`, `ref int n` — the last identifier is the name.
@@ -770,6 +773,11 @@ private:
             decl.isAsync = m_asyncNext;
             m_asyncNext = false;
             struct Restore { int& k; int v; ~Restore() { k = v; } } restore{m_fnKind, savedKind};
+            ItemScope items(m_itemVars);
+            for (std::size_t i = 0; i < decl.params.size(); ++i) {   // a parameter hides an outer variable's type
+                const unsigned char pi = i < decl.paramItems.size() ? decl.paramItems[i] : 0;
+                m_itemVars.back()[decl.params[i]] = {(unsigned char)(pi & 0x0F), (pi & 0x20) != 0};
+            }
             decl.body = ParseBlock();
         }
         return decl;
@@ -1187,7 +1195,7 @@ private:
                 const bool isVarWord = Match(Tok::Var);
                 const unsigned char kind = Check(Tok::Ident) ? flags : KAny;
                 const auto item = isVarWord ? std::make_pair((unsigned char)KAny, false) : ItemKindAhead();
-                const unsigned char items = isStatic ? 0 : CollectionItems(item.first, item.second);   // design note 131
+                const unsigned char items = CollectionItems(item.first, item.second);   // design notes 131, 135 (static too)
                 const int declLine = Peek().line;
                 std::string fname = ConsumeIdentRun("field name");
                 SkipAutoPropertyBody();
@@ -1216,6 +1224,17 @@ private:
         }
         Expect(Tok::RBrace, "'}'");
         Match(Tok::Semicolon);
+        if (cls.isStruct) {   // design note 134: a method without `ref this` reads the struct and may not change it
+            std::vector<std::string> fieldNames, refMethods;
+            for (const FieldDef& f : cls.fields) fieldNames.push_back(f.name);
+            for (const auto& kv : cls.methods)
+                if (kv.second.decl.refThis) refMethods.push_back(kv.first);
+            for (auto& kv : cls.methods)
+                if (!kv.second.decl.refThis && kv.first != "~" && kv.first.compare(0, 4, "set_") != 0) {
+                    kv.second.decl.selfFields = fieldNames;
+                    kv.second.decl.selfRefMethods = refMethods;
+                }
+        }
         m_classes.emplace(name, std::move(cls));
     }
 
@@ -1271,6 +1290,29 @@ private:
         return s;
     }
     StmtPtr ParseStatementInner() {
+        // `rows: for ..`: a loop's name, for `break rows` and `continue rows` (design note 137, as natively)
+        if (Check(Tok::Ident) && m_toks[m_pos + 1].type == Tok::Colon && m_toks[m_pos + 1].line == Peek().line &&
+            Peek().text != "default" && Peek().text != "case") {
+            const Token name = m_toks[m_pos];
+            m_pos += 2;
+            const Token& next = Peek();
+            const bool loop = next.type == Tok::For || next.type == Tok::While || AtRepeat() ||
+                              (next.type == Tok::Ident && (next.text == "foreach" || next.text == "do"));
+            if (!loop)
+                throw ScriptError("error OS2260: `" + name.text + ":` names a loop: `for`, `foreach`, `while`, `do` or "
+                                  "`repeat` comes after it, found '" + (next.text.empty() ? std::string(TokName(next.type)) : next.text) + "'",
+                                  name.line, name.column);
+            StmtPtr s = ParseStatementInner();
+            if (auto* w = dynamic_cast<WhileStmt*>(s.get())) w->label = name.text;
+            else if (auto* d = dynamic_cast<DoWhileStmt*>(s.get())) d->label = name.text;
+            else if (auto* f = dynamic_cast<ForStmt*>(s.get())) f->label = name.text;
+            else if (auto* e = dynamic_cast<ForEachStmt*>(s.get())) e->label = name.text;
+            else if (auto* b = dynamic_cast<BlockStmt*>(s.get()); b && !b->body.empty()) {   // a loop wrapped in a block
+                if (auto* fe = dynamic_cast<ForEachStmt*>(b->body.back().get())) fe->label = name.text;
+                else if (auto* fo = dynamic_cast<ForStmt*>(b->body.back().get())) fo->label = name.text;
+            }
+            return s;
+        }
         if (AtRepeat()) return ParseRepeat();   // owner point 6, design note 125
         if (EmitAhead()) return ParseEmit();   // design note 73
         // yield return <expr>; / yield break;  (coroutines)
@@ -1458,6 +1500,7 @@ private:
             int initCol = Peek().column;
             if (Match(Tok::Assign)) { initCol = Peek().column; init = TypedItemsInit(ParseInitializer(isVar), item); }
             CheckLiteralInit(kind, name, init.get(), declLine, initCol);
+            NoteItems(name, item, init.get());
             if (!Check(Tok::Comma)) { EndStatement(); return std::make_unique<VarDeclStmt>(name, std::move(init), kind); }
             auto multi = std::make_unique<MultiStmt>();   // int a = 1, b = 2;
             multi->list.push_back(std::make_unique<VarDeclStmt>(name, std::move(init), kind));
@@ -1467,6 +1510,7 @@ private:
                 int col2 = Peek().column;
                 if (Match(Tok::Assign)) { col2 = Peek().column; i2 = TypedItemsInit(ParseExpression(), item); }
                 CheckLiteralInit(kind, n2, i2.get(), declLine, col2);
+                NoteItems(n2, item, i2.get());
                 multi->list.push_back(std::make_unique<VarDeclStmt>(n2, std::move(i2), kind));
             }
             Match(Tok::Semicolon);
@@ -1540,8 +1584,16 @@ private:
             Match(Tok::Semicolon);
             return std::make_unique<ReturnStmt>(std::move(e));
         }
-        if (Match(Tok::Break))    { Match(Tok::Semicolon); return std::make_unique<BreakStmt>(); }
-        if (Match(Tok::Continue)) { Match(Tok::Semicolon); return std::make_unique<ContinueStmt>(); }
+        if (Check(Tok::Break) || Check(Tok::Continue)) {   // `break rows` names the loop (design note 137)
+            const Token& w = m_toks[m_pos++];
+            std::string label;
+            if (Check(Tok::Ident) && Peek().line == w.line) label = m_toks[m_pos++].text;
+            Match(Tok::Semicolon);
+            if (w.type == Tok::Break) { auto b = std::make_unique<BreakStmt>(); b->label = std::move(label); return b; }
+            auto c = std::make_unique<ContinueStmt>();
+            c->label = std::move(label);
+            return c;
+        }
         auto e = ParseExpression();
         EndStatement();
         return std::make_unique<ExprStmt>(std::move(e));
@@ -1798,7 +1850,15 @@ private:
             Expect(Tok::LParen, "'('");
             bool sawDefault = false;
             while (!Check(Tok::RParen)) {
+                // `(long n)`, `(List<int> xs)`: kept and checked as a function's parameters are (design note 135)
+                const unsigned char pk = (unsigned char)(DeclKindAhead() & 0x0F);
+                const auto item = ItemKindAhead();
                 std::string p = ConsumeIdentRun("parameter");
+                if (pk) { lam->paramKinds.resize(lam->params.size()); lam->paramKinds.push_back(pk); }
+                if (const unsigned char items = CollectionItems(item.first, item.second)) {
+                    lam->paramItems.resize(lam->params.size());
+                    lam->paramItems.push_back(items);
+                }
                 ExprPtr def;
                 if (Match(Tok::Assign)) { def = ParseExpression(); sawDefault = true; }
                 else if (sawDefault)
@@ -1810,13 +1870,47 @@ private:
             Expect(Tok::RParen, "')'");
         }
         Expect(Tok::Arrow, "'=>'");
+        ItemScope items(m_itemVars);
+        for (const std::string& p : lam->params) m_itemVars.back()[p] = {(unsigned char)KAny, false};
         if (Check(Tok::LBrace)) lam->body = ParseBlock();
         else lam->body.push_back(std::make_unique<ReturnStmt>(ParseExpression()));
         return lam;
     }
+    // `<<= >>= &= |= ^=` (design note 137, as natively): the lexer makes two touching tokens of each (`<` `<=`, `>`
+    // `>=`, `&` `=`, ...), as it never joins `<<` or `>>` (generic types end in `>>`). The operator, or Tok::End.
+    Tok BitAssignAhead() const {
+        const Token& a = m_toks[m_pos];
+        if (a.type == Tok::End) return Tok::End;
+        const Token& b = m_toks[m_pos + 1];
+        if (b.line != a.line || b.column != a.column + 1) return Tok::End;
+        if (a.type == Tok::Lt && b.type == Tok::Le) return Tok::Shl;
+        if (a.type == Tok::Gt && b.type == Tok::Ge) return Tok::Shr;
+        if (b.type == Tok::Assign && (a.type == Tok::BitAnd || a.type == Tok::BitOr || a.type == Tok::BitXor)) return a.type;
+        return Tok::End;
+    }
+    // `left op= value`: a name is `left = left op value`; a list or map item is read and set once
+    // (IndexCompoundAssign). Shared by `+= -= *= /= %=` and the bit assignments (design note 137).
+    ExprPtr CompoundAssign(ExprPtr left, Tok bin, ExprPtr value) {
+        if (auto* var = dynamic_cast<VarExpr*>(left.get())) {
+            const std::string name = var->n;
+            auto combined = std::make_unique<BinaryExpr>(bin, std::make_unique<VarExpr>(name), std::move(value));
+            return std::make_unique<AssignExpr>(name, std::move(combined));
+        }
+        if (dynamic_cast<IndexExpr*>(left.get())) {
+            auto* ix = static_cast<IndexExpr*>(left.release());
+            auto out = std::make_unique<IndexCompoundAssignExpr>(std::move(ix->arr), std::move(ix->index), bin, std::move(value));
+            delete ix;
+            return out;
+        }
+        throw ScriptError("invalid assignment target", Peek().line, Peek().column);
+    }
     ExprPtr ParseAssignment() {
         if (IsLambdaAhead()) return ParseLambda();
         ExprPtr left = ParseTernary();
+        if (const Tok bop = BitAssignAhead(); bop != Tok::End) {   // x <<= n is x = x << n (design note 137)
+            m_pos += 2;
+            return CompoundAssign(std::move(left), bop, ParseAssignment());
+        }
         if (Match(Tok::QuestionQuestionEq)) {
             if (auto* var = dynamic_cast<VarExpr*>(left.get()))
                 return std::make_unique<NullishAssignExpr>(var->n, ParseAssignment());
@@ -1824,8 +1918,10 @@ private:
         }
         if (Match(Tok::Assign)) {
             ExprPtr value = ParseAssignment();
-            if (auto* var = dynamic_cast<VarExpr*>(left.get()))
+            if (auto* var = dynamic_cast<VarExpr*>(left.get())) {
+                if (!var->dotted) value = TypedItemsInit(std::move(value), ItemsOfVar(var->n));   // design note 135
                 return std::make_unique<AssignExpr>(var->n, std::move(value));
+            }
             // Assigning a member of an expression: GetComponent<SpriteRenderer>().color = c.
             if (dynamic_cast<MemberExpr*>(left.get())) {
                 auto* me = static_cast<MemberExpr*>(left.release());
@@ -1857,18 +1953,8 @@ private:
                 if (t == Tok::PlusEq || t == Tok::MinusEq)
                     return std::make_unique<EventOrCompoundExpr>(
                         name, std::move(value), t == Tok::MinusEq, bin);
-                auto combined = std::make_unique<BinaryExpr>(
-                    bin, std::make_unique<VarExpr>(name), std::move(value));
-                return std::make_unique<AssignExpr>(name, std::move(combined));
             }
-            if (dynamic_cast<IndexExpr*>(left.get())) {
-                auto* ix = static_cast<IndexExpr*>(left.release());
-                auto out = std::make_unique<IndexCompoundAssignExpr>(
-                    std::move(ix->arr), std::move(ix->index), bin, std::move(value));
-                delete ix;
-                return out;
-            }
-            throw ScriptError("invalid assignment target", Peek().line, Peek().column);
+            return CompoundAssign(std::move(left), bin, std::move(value));
         }
         // Postfix increment/decrement: x++  ->  x = x + 1  (also x--). Works on an
         // element target too: arr[i]++ / map["k"]--.
@@ -1925,17 +2011,17 @@ private:
     }
     ExprPtr ParseBitOr() {
         auto l = ParseBitXor();
-        while (Match(Tok::BitOr)) { CountOperator(); l = std::make_unique<BinaryExpr>(Tok::BitOr, std::move(l), ParseBitXor()); }
+        while (Check(Tok::BitOr) && BitAssignAhead() == Tok::End) { ++m_pos; CountOperator(); l = std::make_unique<BinaryExpr>(Tok::BitOr, std::move(l), ParseBitXor()); }
         return l;
     }
     ExprPtr ParseBitXor() {
         auto l = ParseBitAnd();
-        while (Match(Tok::BitXor)) { CountOperator(); l = std::make_unique<BinaryExpr>(Tok::BitXor, std::move(l), ParseBitAnd()); }
+        while (Check(Tok::BitXor) && BitAssignAhead() == Tok::End) { ++m_pos; CountOperator(); l = std::make_unique<BinaryExpr>(Tok::BitXor, std::move(l), ParseBitAnd()); }
         return l;
     }
     ExprPtr ParseBitAnd() {
         auto l = ParseEquality();
-        while (Match(Tok::BitAnd)) { CountOperator(); l = std::make_unique<BinaryExpr>(Tok::BitAnd, std::move(l), ParseEquality()); }
+        while (Check(Tok::BitAnd) && BitAssignAhead() == Tok::End) { ++m_pos; CountOperator(); l = std::make_unique<BinaryExpr>(Tok::BitAnd, std::move(l), ParseEquality()); }
         return l;
     }
     ExprPtr ParseEquality() {
@@ -1946,7 +2032,7 @@ private:
     ExprPtr ParseComparison() {
         auto l = ParseShift();
         for (;;) {
-            if (Check(Tok::Lt) || Check(Tok::Gt) || Check(Tok::Le) || Check(Tok::Ge)) {
+            if ((Check(Tok::Lt) || Check(Tok::Gt) || Check(Tok::Le) || Check(Tok::Ge)) && BitAssignAhead() == Tok::End) {
                 Tok op = Peek().type; ++m_pos; CountOperator();
                 l = std::make_unique<BinaryExpr>(op, std::move(l), ParseShift());
                 continue;
@@ -2396,6 +2482,29 @@ private:
     int m_nesting = 0;                                      // ParseUnary recursion depth
     int m_fnKind = 0;          // the body being read: 0 the top level, 1 a function or lambda, 2 an async function
     bool m_asyncNext = false;  // the next ParseParamsAndBody reads an async function's body
+    // design note 135: the list or map item type each variable was declared with (`List<int> xs = ..`, `var xs =
+    // List<int>()`), innermost function last, so `xs = value` later converts and checks the new value too. A name
+    // declared without one is kept with {KAny, false} to hide an outer one.
+    std::vector<std::unordered_map<std::string, std::pair<unsigned char, bool>>> m_itemVars{1};
+    void NoteItems(const std::string& name, std::pair<unsigned char, bool> item, const Expr* init) {
+        if (item.first == KAny && !item.second && init)
+            if (auto* call = dynamic_cast<const CallExpr*>(init); call && call->name == "__typed_items" && call->args.size() == 3)
+                if (auto* k = dynamic_cast<const NumberExpr*>(call->args[1].get()))
+                    if (auto* m = dynamic_cast<const BoolExpr*>(call->args[2].get())) item = {(unsigned char)k->v, m->v};
+        m_itemVars.back()[name] = item;
+    }
+    std::pair<unsigned char, bool> ItemsOfVar(const std::string& name) const {
+        for (auto it = m_itemVars.rbegin(); it != m_itemVars.rend(); ++it) {
+            auto f = it->find(name);
+            if (f != it->end()) return f->second;
+        }
+        return {(unsigned char)KAny, false};
+    }
+    struct ItemScope {
+        std::vector<std::unordered_map<std::string, std::pair<unsigned char, bool>>>& s;
+        explicit ItemScope(std::vector<std::unordered_map<std::string, std::pair<unsigned char, bool>>>& v) : s(v) { s.emplace_back(); }
+        ~ItemScope() { s.pop_back(); }
+    };
     int m_stmtNesting = 0;                                  // statement / block / lambda recursion depth
     int m_unpackLoops = 0;                                  // hidden variables of `for [a, b] in xs` loops
     int m_rangeLoops = 0;                                   // hidden variables of `for i in a..b` and `repeat n`

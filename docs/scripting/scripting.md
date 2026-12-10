@@ -178,8 +178,8 @@ What's supported:
   `f`/`d` numeric suffixes), plus `i++` / `++i` / `i--`.
 - **`foreach (var item in list) { ... }`** (C# foreach), alongside the classic
   `for x in list { }`.
-- **`switch (x) { case 1: ...; break; default: ...; }`** (C-style fall-through
-  until `break`; `case` labels can be numbers or strings).
+- **`switch (x) { case 1: ...; default: ...; }`** (no fall-through since 2026-12-10, design note 136: a case
+  ends the `switch` at its end; `case 1: case 2:` shares one body; `case` labels can be numbers or strings).
 - **String interpolation** `$"Score: {score}  next={score + 1}"` — embed any
   expression in `{ }` (use `{{`/`}}` for literal braces).
 - **More `Mathf`**: `Mathf.Clamp01`, `Mathf.Repeat`, `Mathf.InverseLerp`,

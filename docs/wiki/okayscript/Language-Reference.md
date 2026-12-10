@@ -542,8 +542,8 @@ Rules for the operands:
 - **Shifts**: an `unsigned char` or `unsigned short` shifted left by a constant not below its width, where a wider
   unsigned type is wanted, is computed in that type (`unsigned int w = b << 24`, round E1); otherwise a constant shift
   past the width is OS2015.
-- **Bit assignments** `<<= >>= &= |= ^=` (**Implemented** in the native compiler, design note 116; the script VM
-  does not have them): `a <<= n` is `a = a << n` with the place `a` read once, and the same for the others. The place
+- **Bit assignments** `<<= >>= &= |= ^=` (**Implemented** in the native compiler, design note 116, and in the script
+  VM since 2026-12-10, design note 137, on a name, a field and a list item): `a <<= n` is `a = a << n` with the place `a` read once, and the same for the others. The place
   must be a whole number (a float is OS2012); `&= |= ^=` take a value of the place's type, the shifts a count of any
   integer type, with the checks of `<<` and `>>` (a constant count past the width is OS2015, a run-time one panics).
   The operator is written with nothing between its characters (`a & = b` is OS1002).

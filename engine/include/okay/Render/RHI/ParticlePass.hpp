@@ -107,7 +107,10 @@ public:
 
     /// One batch of the frame: instances [first, first + count) of InstanceData(), one picture and blend; depth = the
     /// batch's mean distance along the view (draw the batches far to near).
-    struct Batch { std::uint32_t first = 0, count = 0; TextureHandle picture; ParticleBlend blend = ParticleBlend::Alpha; float depth = 0.0f; };
+    /// lighting / softness / shadows: the system's ParticleSystem::lighting, softness and receiveShadows (AddScene; an
+    /// AddBatch batch is unlit and hard). Only OkayRenderer's particle pass reads them; Record draws as before.
+    struct Batch { std::uint32_t first = 0, count = 0; TextureHandle picture; ParticleBlend blend = ParticleBlend::Alpha; float depth = 0.0f;
+                   float lighting = 0.0f, softness = 0.0f; bool shadows = false; };
     /// What Begin / AddBatch / AddScene gathered, sorted as Record draws it within each batch: for a renderer that draws
     /// the instances itself (OkayRenderer's particle pass gathers through here without a device: Init is not needed).
     const std::vector<ParticleInstance>& InstanceData() const { return m_instances; }

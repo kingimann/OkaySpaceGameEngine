@@ -174,7 +174,8 @@ uniform vec4 u_cascadeInfo[4];
 uniform mat4 u_localMatrix[16];   // world -> a local shadow tile's (u, v, depth), each 0..1 inside the tile
 uniform vec4 u_localShadow[16];   // per light: x first tile (-1: no shadow), y strength, z bias scale, w texel size at 1 m
 uniform vec4 u_localAtlas;      // x on, y texels per tile, z rows from the bottom (OpenGL), w tiles per side (4; 8 with CLUSTERED)
-uniform vec4 u_lightRect[16];     // per light: x panel half width, y half height (an Area light with both > 0 is a
+uniform vec4 u_lightRect[16];     // (a point / spot light, round 10: x a tube lamp's half length, y the bulb's radius, 0: a pinpoint)
+                                  // per light: x panel half width, y half height (an Area light with both > 0 is a
                                   // rectangle), z light-mask row in lightMasks plus one (0: none, so unset means none), w mask scale
                                   // (sun); a spot / point / area light: its radius in metres (soft shadows, shadowmath::LightSourceRadius)
 uniform vec4 u_lightRight[16];    // xyz the light's right axis (panel and mask)
@@ -1152,6 +1153,7 @@ fragment {
                 float at = 1.0;
                 float wrap = 0.0;
                 float dist = 0.0;
+                float coneF = 1.0;   // a spot's cone alone (a tube lamp's falloff is taken along the tube, below)
                 if (lp.w < 0.5) {
                     L = normalize(-ld.xyz);
                 } else {
@@ -1174,10 +1176,40 @@ fragment {
                         float cs = dot(normalize(ld.xyz), -L);
                         float dn = cone.y - cone.x;
                         float sp = dn > 0.0001 ? clamp((cs - cone.x) / dn, 0.0, 1.0) : (cs >= cone.x ? 1.0 : 0.0);
-                        at *= sp * sp * (3.0 - 2.0 * sp);
+                        coneF = sp * sp * (3.0 - 2.0 * sp);
+                        at *= coneF;
                     }
                 }
                 float ndl = max((dot(N, L) + wrap) / (1.0 + wrap), 0.0);
+                // A lamp with a size (round 10; Light::sourceRadius / sourceLength; Pbr.hpp "lamps with a size"): a point
+                // or spot light's u_lightRect x is a tube's half length along the light's right axis, y the bulb's radius.
+                bool lampTube = lp.w > 0.5 && lp.w < 2.5 && lrc.x > 0.0;
+                float lampWin = 1.0;   // a tube reaches no further than its range from its middle (the clusters cull by that)
+                if (lampTube) {
+                    // The tube's diffuse light: five points along it (the middles of five equal pieces), each by its own
+                    // cosine and falloff, as the rectangle panel's 3 x 3 below.
+                    float trng = max(ld.w, 0.0001);
+                    float tdr = dist / trng;
+                    lampWin = max(1.0 - tdr * tdr * tdr * tdr, 0.0);
+                    lampWin = lampWin * lampWin;
+                    float tsum = 0.0;
+                    for j in 0..5 {
+                        vec3 pq = lp.xyz + lright.xyz * ((j - 2.0) * 0.4 * lrc.x) - v_world;
+                        float pd = length(pq);
+                        float pa = 0.0;
+                        if (lc.w > 0.5) {
+                            float pr = pd / trng;
+                            float pw = max(1.0 - pr * pr * pr * pr, 0.0);
+                            pa = pw * pw / (1.0 + 8.0 * pd * pd / (trng * trng));
+                        } else {
+                            pa = max(1.0 - pd / trng, 0.0);
+                            pa = pa * pa;
+                        }
+                        tsum += max(dot(N, pq / max(pd, 0.0001)), 0.0) * pa;
+                    }
+                    ndl = tsum / 5.0;
+                    at = coneF * lampWin;
+                }
                 if (lp.w > 2.5 && lrc.x > 0.0 && lrc.y > 0.0) {
                     // A rectangle Area light: 3 x 3 points over the panel, each lighting by the cosine at the receiver
                     // and at the panel times the falloff (okay::Lighting's panel, the OpenGL renderer's rectTerm).
@@ -1414,6 +1446,8 @@ fragment {
                     vec3 sL = L;
                     float sAt = at;
                     float sA = galpha;
+                    float sFrom = -1.0;   // above 0: the highlight comes from a point this far away (its own falloff, below)
+                    float sMul = 1.0;
                     if (lp.w > 2.5 && lrc.x > 0.0 && lrc.y > 0.0) {
                         // A rectangle panel: the panel point nearest the reflected ray (clamped to the panel), with the
                         // falloff and the panel's cosine there; the lobe widened by the panel's size seen from here, its
@@ -1424,17 +1458,51 @@ fragment {
                         vec3 toP = lp.xyz + lright.xyz * qu + lup.xyz * qv - v_world;
                         float qd = max(length(toP), 0.0001);
                         sL = toP / qd;
-                        float qr = qd / max(ld.w, 0.0001);
+                        sFrom = qd;
+                        sA = min(1.0, galpha + sqrt(lrc.x * lrc.y) / (2.0 * qd));
+                        sMul = max(dot(normalize(ld.xyz), -sL), 0.0) * (galpha / sA) * (galpha / sA);
+                    } else if (lp.w > 0.5 && lp.w < 2.5 && (lrc.x > 0.0 || lrc.y > 0.0)) {
+                        // A ball or tube lamp's highlight (Pbr.hpp SphereLightPoint, TubeLightPoint, LampAlpha): the
+                        // point of the lamp nearest the mirror ray lights the lobe, so the highlight takes the lamp's
+                        // shape; its peak is lowered by the lobe the lamp's size would widen it to (alpha / alpha' along a
+                        // tube, squared for a ball), so a larger lamp of the same power is not brighter in all.
+                        vec3 pt = lp.xyz - v_world;
+                        float lampK = 1.0;
+                        if (lrc.x > 0.0) {
+                            vec3 te = lright.xyz * (2.0 * lrc.x);
+                            vec3 ta = pt - lright.xyz * lrc.x;
+                            float er = dot(te, R);
+                            float den = dot(te, te) - er * er;
+                            float tt = 0.5;
+                            if (den > 0.00000001) tt = (dot(ta, R) * er - dot(ta, te)) / den;
+                            pt = ta + te * clamp(tt, 0.0, 1.0);
+                            lampK = galpha / min(1.0, galpha + lrc.x / (2.0 * max(length(pt), 0.0001)));
+                        }
+                        if (lrc.y > 0.0) {
+                            float ab = min(1.0, galpha + lrc.y / (2.0 * max(length(pt), 0.0001)));
+                            lampK *= (galpha / ab) * (galpha / ab);
+                            vec3 off = R * dot(pt, R) - pt;
+                            float od = length(off);
+                            if (od > 0.000001) pt += off * min(1.0, lrc.y / od);
+                        }
+                        float ptd = max(length(pt), 0.0001);
+                        sL = pt / ptd;
+                        sMul = lampK;
+                        if (lampTube) {   // the falloff where the highlight comes from on the tube (a ball keeps its centre's)
+                            sFrom = ptd;
+                            sMul = lampK * coneF * lampWin;
+                        }
+                    }
+                    if (sFrom > 0.0) {   // the light's falloff at that point instead of at its centre
+                        float qr = sFrom / max(ld.w, 0.0001);
                         if (lc.w > 0.5) {
                             float qw = max(1.0 - qr * qr * qr * qr, 0.0);
                             sAt = qw * qw / (1.0 + 8.0 * qr * qr);
                         } else {
                             sAt = max(1.0 - qr, 0.0) * max(1.0 - qr, 0.0);
                         }
-                        sAt *= max(dot(normalize(ld.xyz), -sL), 0.0);
-                        sA = min(1.0, galpha + sqrt(lrc.x * lrc.y) / (2.0 * qd));
-                        sAt *= (galpha / sA) * (galpha / sA);
                     }
+                    sAt *= sMul;
                     vec3 H = normalize(sL + V);
                     float nl = max(dot(N, sL), 0.0);
                     float nh = max(dot(N, H), 0.0);

@@ -438,6 +438,14 @@ AntiAliasing AntiAliasingOf(int v) {
         if (ParseAntiAliasing(e, env) && env == AntiAliasing::Host) a = env;
     return a;
 }
+// The radius a local light's soft shadows are worked out with: its own size when it has one (round 10: the bulb's
+// radius, plus half a tube's half length: a tube is wide one way only, and the filter is round), else the radius its
+// Shadow Softness stands for.
+float LampShadowRadius(const LightSample& ls) {
+    if ((ls.type == 1 || ls.type == 2) && (ls.sourceRadius > 0.0f || ls.sourceHalfLength > 0.0f))
+        return std::max(ls.sourceRadius + 0.5f * ls.sourceHalfLength, 0.02f);
+    return shadowmath::LightSourceRadius(ls.shadowSoftness);
+}
 void ScreenFromSettings(SceneRenderer::ScreenSettings& s) {
     using RS = RendererSwitch;
     s.antiAliasing = AntiAliasingOf(DisplaySettings::EffectiveRendererSwitch(RS::AntiAliasing));
@@ -461,6 +469,8 @@ void ScreenFromSettings(SceneRenderer::ScreenSettings& s) {
     cam.motionBlur = DisplaySettings::EffectiveRendererSwitch(RS::MotionBlur) != 0;
     cam.filmGrain = DisplaySettings::EffectiveRendererSwitch(RS::FilmGrain) != 0;
     cam.lensFlare = DisplaySettings::EffectiveRendererSwitch(RS::LensFlare) != 0;
+    s.particleLighting = DisplaySettings::EffectiveRendererSwitch(RS::ParticleLighting) != 0;
+    s.softParticles = DisplaySettings::EffectiveRendererSwitch(RS::SoftParticles) != 0;
     // The water pieces (Water.hpp).
     WaterSettings& wat = s.water;
     wat.fftWaves = DisplaySettings::EffectiveRendererSwitch(RS::OceanWaves) != 0;
@@ -1152,6 +1162,23 @@ std::uint64_t SceneRenderer::ShadowViewKey(const Scene& scene, const GameObject*
         h = meshhash::Fold(h, SampleOf(*mesh));
     }
     return h | 1u;   // never 0 (0: nothing kept)
+}
+
+// Start afresh in time (SceneRenderer.hpp): every view's history forgotten, the frame-by-frame sequences from their start.
+void SceneRenderer::RestartHistory() {
+    for (int i = 0; i < ScreenEffects::kViews; ++i) {
+        m_views[i] = ViewState{};
+        m_screenFx.ResetHistory(i);
+        m_post.ResetAoHistory(i);
+        m_post.ResetExposure(i);
+    }
+    m_ssHistValid = false;    // the contact shadows' history
+    m_rtHistValid = false;    // the ray tracing's temporal denoise
+    m_giReset = true;         // the ray-traced probes: every probe "never updated"
+    m_giNext = 0;
+    m_giTurn = 0;
+    m_earlyDistKey = 0;          // the kept full-size distance picture (OpaqueDistanceKey)
+    m_sequenceStart = m_frame;   // the jitter cycle and the noise's turns from their start (SequenceFrame)
 }
 
 // The full-size distance picture's key: what DrawLinearDepth(.., skipWater) would draw there, hashed as ShadowViewKey does.
@@ -2478,6 +2505,16 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
                       [&](std::string& why) { const bool k = m_depthProg.Build(m_dev, "lineardepth"); if (!k) why = m_depthProg.Error(); return k; });
     };
     if (OcclusionCulling()) linearDepthReady();   // built now: building runs a device frame, never inside this frame's passes
+    // Round 10: particles with soft edges read the distance picture too.
+    const bool softParticlesWanted = m_drawParticles && m_screenSettings.softParticles && !m_bakingProbe && ParticleFramePass::WantsSoftEdges(scene);
+    if (softParticlesWanted) linearDepthReady();
+    // ... and lit particles that take the sun's shadow need its cascades, also in a frame whose shadows the rays trace.
+    bool particleSunShadow = false;
+    if (m_drawParticles && m_screenSettings.particleLighting && !m_bakingProbe)
+        for (const auto& up : scene.Objects()) {
+            const ParticleSystem* ps = up && up->ActiveInHierarchy() ? up->GetComponent<ParticleSystem>() : nullptr;
+            if (ps && ps->enabled && ps->lighting > 0.0f && ps->receiveShadows && ps->AliveCount() > 0) { particleSunShadow = true; break; }
+        }
     // The post chain (bloom, grading, exposure, ...) wants linear colour out of the mesh shader into a float target when
     // the filmic tone curve is on; with everything off the frame takes the plain RGBA8 path (the OpenGL renderer's rule).
     // Volumetric fog wanted (built below): with the filmic curve it needs the frame in linear light (the HDR chain), so
@@ -2675,7 +2712,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
                     &m_lightImportance);
         if (m_rtFrame) RayTracingPickLocal(plan, lights);   // spot / point lights whose shadows the rays trace (no tiles)
         const int S = plan.cascadeSize;
-        const bool forFog = m_rtFrame && volOn && plan.cascades <= 4;
+        const bool forFog = m_rtFrame && (volOn || particleSunShadow) && plan.cascades <= 4;   // (the fog's, and the lit particles')
         if (plan.cascades > 0 && S > 0 && (!m_rtFrame || forFog) && EnsureShadowAtlas(S * plan.cascades, S)) {
             shadowOn = !m_rtFrame;
             fogCascades = m_rtFrame;
@@ -2801,7 +2838,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     Mat4 cvp = vp;
     float jx = 0.0f, jy = 0.0f;   // in drawn pixels
     if (taaOn) {
-        TaaJitter(m_frame, JitterFramesFor(m_screenSettings.taa.jitterFrames, scale), &jx, &jy);
+        TaaJitter(SequenceFrame(), JitterFramesFor(m_screenSettings.taa.jitterFrames, scale), &jx, &jy);
         cvp = JitterMatrix(2.0f * jx / (float)w, 2.0f * jy / (float)h) * vp;
     }
     // The volumetric clouds (Sky.hpp), in the views before the colour view: a quarter of the pixels, steadied over frames
@@ -2811,7 +2848,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         cf.vp = vp;
         cf.eye = eye;
         cf.width = w; cf.height = h;
-        cf.frame = m_frame;
+        cf.frame = SequenceFrame();
         const int slot = FindViewSlot(vp, outW, outH);
         cf.slot = slot >= 0 ? slot : 0;
         cf.prevVp = slot >= 0 ? m_views[slot].vp : vp;
@@ -2895,10 +2932,12 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         if (i >= (int)lights.size()) continue;
         const LightSample& ls = lights[(std::size_t)i];
         lrect[i * 4 + 0] = ls.halfW; lrect[i * 4 + 1] = ls.halfH;
+        // Round 10: a point or spot lamp's own size in the same two places (lit tells them apart by the light's type).
+        if (ls.type == 1 || ls.type == 2) { lrect[i * 4 + 0] = ls.sourceHalfLength; lrect[i * 4 + 1] = ls.sourceRadius; }
         lrect[i * 4 + 2] = (ls.cookie >= 0 && ls.cookie < kMaskRows) ? (float)(ls.cookie + 1) : 0.0f;
         // w: the sun's mask scale; a spot / point / area light's radius instead (soft shadows; lit's sun-only mask reads it
         // for directional lights alone).
-        lrect[i * 4 + 3] = ls.type == 0 ? ls.cookieScale : shadowmath::LightSourceRadius(ls.shadowSoftness);
+        lrect[i * 4 + 3] = ls.type == 0 ? ls.cookieScale : LampShadowRadius(ls);
         if (lrect[i * 4 + 2] > 0.5f) anyMask = true;
         lright[i * 4 + 0] = ls.right.x; lright[i * 4 + 1] = ls.right.y; lright[i * 4 + 2] = ls.right.z;
         lup[i * 4 + 0] = ls.up.x; lup[i * 4 + 1] = ls.up.y; lup[i * 4 + 2] = ls.up.z;
@@ -2991,7 +3030,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
             m_dev.SetView(kScreenShadowView, sv);
             PassProgram& p = m_screenShadowProg;
             const Mat4 inv = vp.Inverse();
-            const double g = (double)(m_frame % 1024u) * 0.6180339887;
+            const double g = (double)(SequenceFrame() % 1024u) * 0.6180339887;
             p.Uniform4("u_uvFlip", caps.originBottomLeft ? 0.0f : 1.0f);
             p.Uniform("u_aoInvViewProj", inv.m);
             p.Uniform4("u_aoEye", eye.x, eye.y, eye.z, (float)w / (float)h);
@@ -3597,8 +3636,39 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         }
         if (any && ensure(m_particlesTried, m_particlesOk, "particle pass",
                           [&](std::string& why) { const bool k = m_particles.Init(m_dev); if (!k) why = m_particles.Error(); return k; })) {
-            m_stats.particles = (std::uint32_t)m_particles.Draw(kColorView, scene, cvp, eye, hdr, ignore, &SceneRenderer::TextureForCb, this);
+            // Round 10: the frame's light on the particles (the lit program's fixed list: its first 16 lights, the sun's
+            // cascades where this frame drew them) and soft edges against the opaque scene's distances. The distance
+            // picture is drawn now when the screen shadows did not already (its view comes before the colour view).
+            ParticleFrameLight pl;
+            pl.lighting = m_screenSettings.particleLighting;
+            for (int k = 0; k < 3; ++k) { pl.ambientSky[k] = ambSkyU[k]; pl.ambientGround[k] = ambGroundU[k]; }
+            pl.lights = (int)std::min<std::size_t>(lights.size(), 16);
+            pl.pos = lpos.data(); pl.dir = ldir.data(); pl.color = lcol.data(); pl.cone = lcone.data();
+            pl.shadowMap = shadowTex;   // always a depth texture (the stand-in without cascades)
+            if ((shadowOn || fogCascades) && sun && plan.cascades > 0 && sun->castShadows && sun->shadowStrength > 0.0f) {
+                pl.sun = shadowSun;
+                pl.cascades = plan.cascades;
+                pl.cascadeMatrices = casM;
+                pl.cascadeSpheres = casSphere;
+                pl.shadowMap = shadowOn ? shadowTex : m_dev.RenderTargetDepth(m_shadow);
+                pl.shadowStrength = sun->shadowStrength;
+            }
+            if (softParticlesWanted) {
+                if (!m_distanceEarly && linearDepthReady() && EnsureFullDepthTarget(w, h)) {
+                    DrawLinearDepth(kEarlyDistView, m_fogDepthRt, vp, eye, w, h, 0.0f, true);
+                    m_distanceEarly = true;
+                }
+                if (m_distanceEarly) {
+                    pl.soft = true;
+                    pl.distance = m_dev.RenderTargetColor(m_fogDepthRt);
+                    pl.distanceFar = ssao::kFar;
+                }
+            }
+            m_stats.particles = (std::uint32_t)m_particles.Draw(kColorView, scene, cvp, eye, hdr, ignore, &SceneRenderer::TextureForCb, this, pl);
             m_stats.particleBatches = (std::uint32_t)m_particles.LastBatches();
+            m_stats.particlesLit = (std::uint32_t)m_particles.LastLit();
+            m_stats.particlesShadowed = (std::uint32_t)m_particles.LastShadowed();
+            m_stats.particlesSoft = (std::uint32_t)m_particles.LastSoft();
         }
     }
 
@@ -3675,7 +3745,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     PostTargets pt;
     pt.frame = m_colorTarget; pt.w = w; pt.h = h; pt.hdr = hdr; pt.out = m_out;
     pt.camera = m_screenSettings.camera;
-    pt.frameNumber = m_frame;
+    pt.frameNumber = SequenceFrame();
     {
         const float fixed = ExposureFrameSeconds();
         const float dt = fixed >= 0.0f ? fixed : Time::DeltaTime();
@@ -3740,7 +3810,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
             pt.eye = eye;
             pt.focalHalf = 0.5f * std::sqrt(vp.m[1] * vp.m[1] + vp.m[5] * vp.m[5] + vp.m[9] * vp.m[9]);   // P[1][1] / 2
             pt.slot = m_viewSlot;
-            pt.frameNumber = m_frame;
+            pt.frameNumber = SequenceFrame();
         }
         if (ssrOn) {
             DrawMotion(kMotionView + 2, 2, cvp, vp, eye, w, h);
@@ -3751,7 +3821,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
             };
             float top[3], hor[3], bot[3];
             col(sky.top, top); col(sky.horizon, hor); col(sky.bottom, bot);
-            const float start = taaOn ? Halton((std::uint32_t)(m_frame % 8u) + 1u, 5) : 0.5f;
+            const float start = taaOn ? Halton((std::uint32_t)(SequenceFrame() % 8u) + 1u, 5) : 0.5f;
             m_screenFx.WantSsrMask(m_rtFrame);   // ray tracing: its reflection pass reads where SSR hit, next frame
             const RenderTargetHandle o = m_screenFx.ApplySsr(postView, m_dev.RenderTargetColor(m_colorTarget), w, h,
                                                              hdr ? TextureFormat::RGBA16F : TextureFormat::RGBA8, vp, eye,
@@ -4443,7 +4513,7 @@ void SceneRenderer::RayTracingDraw(const Mat4& vp, const Vec3& eye, int w, int h
         if (li < 0 || li >= (int)L.size()) continue;
         const LightSample& ls = L[(std::size_t)li];
         localPos[k * 4] = ls.pos.x; localPos[k * 4 + 1] = ls.pos.y; localPos[k * 4 + 2] = ls.pos.z; localPos[k * 4 + 3] = ls.range;
-        localSize[k * 4] = shadowmath::LightSourceRadius(ls.shadowSoftness);
+        localSize[k * 4] = LampShadowRadius(ls);
     }
     // The results buffer: the light clusters' (after their lists) or the rays' own; the probes first, then the pixels.
     const std::uint32_t giBase = m_stats.clustered ? kClusterTiles * kClusterTilesY * kClusterSlices * (1 + kMaxClusterList) : 0u;
@@ -4613,7 +4683,7 @@ void SceneRenderer::RayTraceUniforms(PassProgram& p, const visibility::Item& it,
     const float rough = water ? 0.05f
                               : imr ? std::min(std::max(std::pow(2.0f / (std::max(imr->shininess, 0.0f) + 2.0f), 0.25f), 0.045f), 1.0f) : 1.0f;
     const bool mask = !water && F.ssrMask.Valid();
-    const float frameU[4] = {(float)std::fmod((double)m_frame * 0.6180339887, 1.0), rough, mask ? 1.0f : 0.0f,
+    const float frameU[4] = {(float)std::fmod((double)SequenceFrame() * 0.6180339887, 1.0), rough, mask ? 1.0f : 0.0f,
                              m_dev.GetCaps().originBottomLeft ? 1.0f : 0.0f};
     p.Uniform("u_rtFrame", frameU);
     p.Uniform("u_rtPrevVP", m_rtPrevVp.m);

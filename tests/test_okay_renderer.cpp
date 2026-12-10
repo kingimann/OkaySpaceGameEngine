@@ -13,6 +13,8 @@
 #include "okay/Components/WorldStreamer.hpp"
 #include "okay/Components/LODGroup.hpp"
 #include "okay/Components/Water.hpp"
+#include "okay/Components/Light.hpp"
+#include "okay/Components/ParticleSystem.hpp"
 #include "okay/Render/OkayRenderer/ShaderCompile.hpp"
 #include "okay/Render/OkayRenderer/RayTracing.hpp"
 #include "okay/Render/ModelImport.hpp"
@@ -1657,6 +1659,117 @@ int main() {
                   old.renderSettings.post.lensFlareStrength == 1.0f && old.renderSettings.post.motionBlur);
             CHECK(SceneSerializer::Deserialize(bad, hostile) && !bad.renderSettings.post.lensFlare &&
                   bad.renderSettings.post.lensFlareStrength == 4.0f);
+        }
+    }
+
+    TEST_STEP("round 10: lamps with a size (Pbr.hpp), the particles' light and soft edge: maths, save and load, presets");
+    {
+        // A ball lamp 2 m straight up, the mirror ray passing 0.5 m beside its centre: the ball's nearest point is on the
+        // line from the centre to the ray, `radius` out; a ray through the ball keeps its own point.
+        const Vec3 c{0, 2, 0};
+        const Vec3 ray = Vec3{0.5f, 2.0f, 0.0f}.Normalized();
+        const Vec3 foot = ray * Vec3::Dot(c, ray);   // the ray's point nearest the centre
+        const float miss = (foot - c).Magnitude();
+        const Vec3 p1 = pbr::SphereLightPoint(c, ray, 0.2f), p2 = pbr::SphereLightPoint(c, ray, 1.0f);
+        CHECK(std::fabs((p1 - c).Magnitude() - 0.2f) < 1e-5f && Vec3::Dot((p1 - c).Normalized(), (foot - c).Normalized()) > 0.9999f);
+        CHECK(miss < 1.0f && (p2 - foot).Magnitude() < 1e-5f);
+        CHECK((pbr::SphereLightPoint(c, Vec3{0, 1, 0}, 0.2f) - c).Magnitude() < 1e-6f);   // straight at the centre
+        CHECK((pbr::SphereLightPoint(c, ray, 0.0f) - c).Magnitude() < 1e-6f);             // a pinpoint
+        // A tube from (-1, 2, 0) to (1, 2, 0): the mirror ray toward (0.4, 2, 0) meets it there; one aimed past its end
+        // gets the end; a ray that passes over it (z off) gets the point under the ray: a brute-force search agrees.
+        const Vec3 a{-1, 2, 0}, b{1, 2, 0};
+        CHECK((pbr::TubeLightPoint(a, b, Vec3{0.4f, 2, 0}.Normalized()) - Vec3{0.4f, 2, 0}).Magnitude() < 1e-4f);
+        CHECK((pbr::TubeLightPoint(a, b, Vec3{3.0f, 2, 0}.Normalized()) - b).Magnitude() < 1e-5f);
+        double worst = 0.0;
+        for (const Vec3 rd : {Vec3{0.3f, 2.0f, 0.7f}, Vec3{-0.8f, 1.0f, -0.2f}, Vec3{0.1f, 0.5f, 2.0f}}) {
+            const Vec3 rr = rd.Normalized();
+            float best = 1e9f, bestT = 0.0f;
+            for (int k = 0; k <= 2000; ++k) {
+                const float t = (float)k / 2000.0f;
+                const Vec3 q = a + (b - a) * t;
+                const float d = (q - rr * Vec3::Dot(q, rr)).Magnitude();
+                if (d < best) { best = d; bestT = t; }
+            }
+            worst = std::max(worst, (double)(pbr::TubeLightPoint(a, b, rr) - (a + (b - a) * bestT)).Magnitude());
+        }
+        std::printf("  the tube's nearest point against a search over 2001 points: worst %.5f m apart\n", worst);
+        CHECK(worst < 2e-3);
+        CHECK(std::fabs(pbr::LampAlpha(0.1f, 0.5f, 2.5f) - 0.2f) < 1e-6f && pbr::LampAlpha(0.9f, 5.0f, 1.0f) == 1.0f &&
+              pbr::LampAlpha(0.3f, 0.0f, 1.0f) == 0.3f);
+
+        // The light's sample carries the lamp's size for point and spot lights only, hostile values held.
+        Scene s{"lamps"};
+        GameObject* lg = s.CreateGameObject("Lamp");
+        Light* l = lg->AddComponent<Light>();
+        l->type = Light::Type::Point; l->sourceRadius = 0.15f; l->sourceLength = 1.2f;
+        GameObject* sg = s.CreateGameObject("Sun");
+        Light* sl = sg->AddComponent<Light>();
+        sl->sourceRadius = 0.5f; sl->sourceLength = 2.0f;   // a directional light has no size
+        GameObject* pg = s.CreateGameObject("Smoke");
+        ParticleSystem* ps = pg->AddComponent<ParticleSystem>();
+        CHECK(ps->lighting == 1.0f && ps->receiveShadows && ps->softness == 0.3f);   // on by default (rule 17)
+        CHECK(SceneSerializer::Serialize(s).find("particleslight") == std::string::npos);   // nothing written for the defaults
+        ps->lighting = 0.25f; ps->receiveShadows = false; ps->softness = 0.8f;
+        ApplySceneLight(s);
+        bool sawLamp = false, sawSun = false;
+        for (const LightSample& ls : SceneLights::List()) {
+            if (ls.type == 1) { sawLamp = true; CHECK(std::fabs(ls.sourceRadius - 0.15f) < 1e-6f && std::fabs(ls.sourceHalfLength - 0.6f) < 1e-6f); }
+            if (ls.type == 0) { sawSun = true; CHECK(ls.sourceRadius == 0.0f && ls.sourceHalfLength == 0.0f); }
+        }
+        CHECK(sawLamp && sawSun);
+        const std::string text = SceneSerializer::Serialize(s);
+        CHECK(text.find("lightsize 0.15 1.2") != std::string::npos && text.find("particleslight 0.25 0 0.8") != std::string::npos);
+        Scene back{"back"};
+        CHECK(SceneSerializer::Deserialize(back, text));
+        const Light* bl = nullptr;
+        const ParticleSystem* bp = nullptr;
+        for (const auto& go : back.Objects()) {
+            if (go->name == "Lamp") bl = go->GetComponent<Light>();
+            if (auto* q = go->GetComponent<ParticleSystem>()) bp = q;
+        }
+        CHECK(bl && bl->sourceRadius == 0.15f && bl->sourceLength == 1.2f);
+        CHECK(bp && bp->lighting == 0.25f && !bp->receiveShadows && bp->softness == 0.8f);
+        CHECK(SceneSerializer::Serialize(back) == text);
+        {   // a file from before round 10 (no such records): a pinpoint lamp, particles lit with a 0.3 m soft edge; a
+            // hand-edited file's endless or negative values are held
+            auto without = [](std::string t, const char* key) {
+                const std::size_t at = t.find(key);
+                if (at == std::string::npos) return t;
+                const std::size_t line = t.rfind('\n', at), end = t.find('\n', at);
+                return t.substr(0, line) + t.substr(end);
+            };
+            auto replaced = [](std::string t, const char* key, const char* with) {
+                const std::size_t at = t.find(key), end = t.find('\n', at);
+                return at == std::string::npos ? t : t.substr(0, at) + with + t.substr(end);
+            };
+            Scene old{"old"}, bad{"bad"};
+            CHECK(SceneSerializer::Deserialize(old, without(without(text, "lightsize"), "particleslight")));
+            CHECK(SceneSerializer::Deserialize(bad, replaced(replaced(text, "lightsize", "lightsize -3 1e30"), "particleslight", "particleslight 7 1 -2")));
+            for (const auto& go : old.Objects()) {
+                if (go->name == "Lamp") CHECK(go->GetComponent<Light>()->sourceRadius == 0.0f && go->GetComponent<Light>()->sourceLength == 0.0f);
+                if (auto* q = go->GetComponent<ParticleSystem>()) CHECK(q->lighting == 1.0f && q->receiveShadows && q->softness == 0.3f);
+            }
+            for (const auto& go : bad.Objects()) {
+                if (go->name == "Lamp") CHECK(go->GetComponent<Light>()->sourceRadius == 0.0f && go->GetComponent<Light>()->sourceLength == 1000.0f);
+                if (auto* q = go->GetComponent<ParticleSystem>()) CHECK(q->lighting == 1.0f && q->receiveShadows && q->softness == 0.0f);
+            }
+        }
+        // The presets: what shines by itself is not lit by the scene; smoke, dust, rain and snow are.
+        ParticleSystem preset;
+        using PP = ParticleSystem::Preset;
+        for (PP which : {PP::Fire, PP::Sparks, PP::Explosion, PP::Magic}) { preset.ApplyPreset(which); CHECK(preset.lighting == 0.0f); }
+        for (PP which : {PP::Smoke, PP::Rain, PP::Snow, PP::Dust}) { preset.ApplyPreset(which); CHECK(preset.lighting == 1.0f && preset.receiveShadows); }
+        // The switches reach the renderer's settings (DisplaySettings; OKAY_PARTICLE_LIGHTING, OKAY_SOFT_PARTICLES).
+        {
+            SceneRenderer::ScreenSettings on;
+            CHECK(on.particleLighting && on.softParticles);
+            CHECK(DisplaySettings::SetRendererSwitch(RendererSwitch::ParticleLighting, 0));
+            CHECK(DisplaySettings::SetRendererSwitch(RendererSwitch::SoftParticles, 0));
+            SceneRenderer::ScreenSettings off;
+            CHECK(!off.particleLighting && !off.softParticles);
+            DisplaySettings::ClearRendererChoices();
+            SceneRenderer::ScreenSettings again;
+            CHECK(again.particleLighting && again.softParticles);
         }
     }
 

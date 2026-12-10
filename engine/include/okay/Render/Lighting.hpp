@@ -69,6 +69,10 @@ struct LightSample {
     float halfH = 0.0f;         // Area light: half the panel height in metres
     int   cookie = -1;          // index into LightCookies (-1 = none)
     float cookieScale = 4.0f;   // Directional: metres per repeat of the mask
+    // The lamp's own size (point / spot; OkayRenderer only, the other renderers draw a pinpoint): a ball of
+    // `sourceRadius` metres, stretched into a tube of 2 x `sourceHalfLength` along `right` when that is above 0.
+    float sourceRadius = 0.0f;
+    float sourceHalfLength = 0.0f;
 };
 
 /// Distance attenuation for a positional light, shared by every shading path so

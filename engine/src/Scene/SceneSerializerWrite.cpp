@@ -1170,6 +1170,9 @@ void WriteComponentRecords(std::ostream& out, GameObject* go, const ObjectNumber
             li->cookieScale != 4.0f || li->unit != Light::Unit::Simple)
             out << "  lightx " << li->shadowSoftness << " " << li->areaWidth << " " << li->areaHeight << " "
                 << li->cookieScale << " " << (int)li->unit << " " << Quote(li->cookie) << "\n";
+        // The lamp's own size (round 10): its own record, only when set, so older files and readers do without it.
+        if (li->sourceRadius != 0.0f || li->sourceLength != 0.0f)
+            out << "  lightsize " << li->sourceRadius << " " << li->sourceLength << "\n";
     }
     for (auto* rb : go->GetComponents<Rigidbody2D>()) {
         out << "  rigidbody2d " << (int)rb->bodyType << " " << rb->gravityScale << " "
@@ -3183,6 +3186,10 @@ void WriteComponentRecords(std::ostream& out, GameObject* go, const ObjectNumber
         if (ps->windInfluence != 1.0f) out << "  particleswind " << ps->windInfluence << "\n";
         // Collide with Terrain (own record, written only when on; older files and readers do without it).
         if (ps->collideTerrain) out << "  particlesterrain 1\n";
+        // The scene's light on the particles and their soft edges (round 10; own record, only when not the defaults:
+        // a file from before loads lit, with the sun's shadow and a 0.3 m soft edge).
+        if (ps->lighting != 1.0f || !ps->receiveShadows || ps->softness != 0.3f)
+            out << "  particleslight " << ps->lighting << " " << (ps->receiveShadows ? 1 : 0) << " " << ps->softness << "\n";
     }
     // Sequence player (cutscenes). key=value record; the playback state is not saved.
     for (auto* sp : go->GetComponents<SequencePlayer>()) {   // every instance

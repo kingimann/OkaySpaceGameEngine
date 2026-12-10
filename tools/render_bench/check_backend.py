@@ -29,7 +29,9 @@ samples asked for), OKAY_SSR=0, OKAY_VOLUMETRIC_FOG=0, OKAY_AO=legacy, OKAY_ATMO
 OKAY_PHYSICAL_BLOOM=0, OKAY_BOKEH=0, OKAY_SOFT_SHADOWS=0 (soft shadows by distance made many_objects DIFFERENT
 on Linux OpenGL, 3.68 % bad, and "close" off, 2026-12-08) OKAY_LENS_FLARE=0 (round 9: the old renderers never had a lens
 flare; it starts the post chain where a scene's sun is in view) and OKAY_WATER_PATTERN_MOTION=0 (round 9: the foam's pattern
-rides the waves; the old renderers' stands still: the water scene was DIFFERENT, 1.30 % bad, 2026-12-09) unless the caller set them (their own pictures are checked by test_okay_renderer_gl), and with
+rides the waves; the old renderers' stands still: the water scene was DIFFERENT, 1.30 % bad, 2026-12-09),
+OKAY_PARTICLE_LIGHTING=0 and OKAY_SOFT_PARTICLES=0 (round 10: the old renderers' particles shine by themselves and end in a
+hard line where they meet a surface) unless the caller set them (their own pictures are checked by test_okay_renderer_gl), and with
 OKAY_RAYTRACING=0 unless --raytracing is given (ray tracing, on by default, changes the shadowed scenes on purpose: 6 of 9
 DIFFERENT on Linux OpenGL on 2026-12-07, all "close" with it off; its own pictures are checked by test_okay_renderer_gl).
 Standard library only.
@@ -80,11 +82,14 @@ def main():
     env.setdefault("OKAY_SOFT_SHADOWS", "0")   # shadows softened by the caster's distance (the old renderer's edge is fixed)
     env.setdefault("OKAY_LENS_FLARE", "0")     # round 9: the old renderers have no lens flare
     env.setdefault("OKAY_WATER_PATTERN_MOTION", "0")   # round 9: their foam stands still (ours rides the waves)
+    env.setdefault("OKAY_PARTICLE_LIGHTING", "0")   # round 10: the old renderers' particles shine by themselves
+    env.setdefault("OKAY_SOFT_PARTICLES", "0")      # ... and end in a hard line where they meet a surface
     if not a.raytracing:
         env["OKAY_RAYTRACING"] = "0"
     print("anti-aliasing " + env["OKAY_ANTIALIAS"] + ", SSR " + env["OKAY_SSR"] + ", volumetric fog " + env["OKAY_VOLUMETRIC_FOG"] + ", AO " + env["OKAY_AO"] +
           ", atmosphere " + env["OKAY_ATMOSPHERE"] + ", clouds " + env["OKAY_CLOUDS"] + ", ray tracing " + env.get("OKAY_RAYTRACING", "on") +
           ", physical bloom " + env["OKAY_PHYSICAL_BLOOM"] + ", bokeh " + env["OKAY_BOKEH"] + ", soft shadows " + env["OKAY_SOFT_SHADOWS"] + ", lens flare " + env["OKAY_LENS_FLARE"] + ", water pattern motion " + env["OKAY_WATER_PATTERN_MOTION"] +
+          ", particle lighting " + env["OKAY_PARTICLE_LIGHTING"] + ", soft particles " + env["OKAY_SOFT_PARTICLES"] +
           " (the old renderer's baseline has none of them)", flush=True)
     try:
         r = subprocess.run(cmd, timeout=a.timeout, env=env)

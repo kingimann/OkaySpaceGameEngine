@@ -238,7 +238,9 @@ audit's C4 for the modeling system's own work.
 `viewport.screenshot` asks `Host::CaptureView` first: the running editor draws with OkayRenderer
 (`ViewCaptureHook()`, set in `editor/main.cpp`; at most 1280 x 720 a view; between frames), with the same view maths as
 the software picture (`testing::SceneViewFor`). Headless hosts, bigger pictures and failures use the software renderer;
-the answer names the renderer (`renderer` asks for one). Audit part C5.
+the answer names the renderer (`renderer` asks for one). Audit part C5. `isolate` draws the framed object alone on
+grey (every other Mesh Renderer off while it draws); `compareTo` compares with an earlier picture of the same size
+(changed pixels, the changed box, a picture of the change: `testing::CompareImages`).
 
 ## Transactions and checkpoints (round 6, Core lane)
 

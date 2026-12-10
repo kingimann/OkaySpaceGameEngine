@@ -89,7 +89,7 @@ what exists (Tested / Implemented / Incomplete) and what is missing, then builds
 | V-2 | A view from any camera position | `view.get` / `view.set`, `viewport.screenshot` camera / editor / eye and target / frame + side | Tested (frame and side, eye and target, view.set; `automation`); Unverified (the editor's Scene view camera in the window) | `automation` "World" |
 | V-3 | One object against a neutral background | `viewport.screenshot` `frame` + `isolate` | Tested | `automation` "viewport.screenshot through the host's renderer" (the ground left out, every Mesh Renderer on again after) |
 | V-4 | Depth, normal and object-id pictures | | Missing | |
-| V-5 | Before and after comparison | | Missing (`testing::CompareImages` exists for golden tests; no command) | |
+| V-5 | Before and after comparison | `viewport.screenshot` `compareTo` (an earlier picture's path) | Tested | `automation` "viewport.screenshot through the host's renderer" (a moved cube: changed pixels, the changed box, a picture of the change; the same view twice: same) |
 | V-6 | Runtime behaviour: play for N frames, read state and log | `play.test` (Play, frames or seconds, keys, clicks on objects, errors / warnings / output, watched objects, Stop), `play.*`, `log.read` | Tested | `automation` "Coding" (a click turns the cube red, it turns, a failing script is reported) |
 | V-7 | Several sides of one object in one picture | `viewport.screenshot` `sides` | Tested | `automation` "Modeling props" (four sides of each prop) |
 

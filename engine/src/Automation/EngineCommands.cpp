@@ -960,7 +960,7 @@ void AddAnimation(Registry& r) {
 
 /// The second half of viewport.screenshot, which needs no scene: PNG, the file, base64. Runs on a worker when the
 /// caller lets the command go on in the background (the editor's frame never waits for it), else right here.
-Result FinishShot(const Image& img, std::string path, bool inlinePicture, std::size_t drawn, const Value& sides = Value()) {
+Result FinishShot(const Image& img, std::string path, bool inlinePicture, std::size_t drawn, const Value& extra = Value()) {
     const std::vector<std::uint8_t> png = ImageWrite::EncodePNG(img.Width(), img.Height(), 4, img.Data());
     if (png.empty()) return Result::Fail(code::Failed, "The picture could not be encoded as PNG.");
     {
@@ -970,21 +970,19 @@ Result FinishShot(const Image& img, std::string path, bool inlinePicture, std::s
     }
     Result res = Result::Ok(Value::Obj().Set("path", Value::Str(path)).Set("width", Value::Num(img.Width())).Set("height", Value::Num(img.Height()))
                                 .Set("bytes", Value::Num((double)png.size())).Set("drawnPixels", Value::Num((double)drawn)));
-    if (sides.IsArray() && !sides.array.empty())
-        res.data.Set("sides", sides).Set("layout", Value::Str("the views left to right, then top to bottom, in the order of sides"));
+    if (extra.IsObject()) for (const auto& kv : extra.object) res.data.Set(kv.first, kv.second);   // sides, renderer, comparison
     if (inlinePicture) res.attachments.push_back({"image/png", base64::Encode(png)});
     return res;
 }
 
 class ShotEncodeJob : public Job {
 public:
-    ShotEncodeJob(Image img, std::string path, bool inlinePicture, std::size_t drawn, Value sides, std::string renderer) : m_s(std::make_shared<Shared>()) {
+    ShotEncodeJob(Image img, std::string path, bool inlinePicture, std::size_t drawn, Value extra) : m_s(std::make_shared<Shared>()) {
         auto s = m_s;
         auto picture = std::make_shared<Image>(std::move(img));
-        auto shown = std::make_shared<Value>(std::move(sides));
-        okay::EngineJobs().Submit([s, picture, path, inlinePicture, drawn, shown, renderer] {
+        auto shown = std::make_shared<Value>(std::move(extra));
+        okay::EngineJobs().Submit([s, picture, path, inlinePicture, drawn, shown] {
             s->result = FinishShot(*picture, path, inlinePicture, drawn, *shown);
-            if (s->result.ok) s->result.data.Set("renderer", Value::Str(renderer));
             s->done.store(true);
         });
     }
@@ -1010,6 +1008,8 @@ void AddViewport(Registry& r) {
                ArgChoice("side", {"corner", "top", "front", "back", "left", "right", "low"}, "frame: from where (corner: from above at 45 degrees; top: straight down, like a map).", "corner"),
                ArgDefault("isolate", ParamType::Boolean, "frame: only that object (and what is below it) on a plain grey background, nothing else of the scene.", Value::Boolean(false)),
                ArgChoice("renderer", {"auto", "editor", "software"}, "Who draws: auto (the running editor's own renderer, OkayRenderer, as the Scene view shows it, when there is one and the picture is at most 1280 x 720 per view; else the software renderer), editor (only the editor's renderer), software (the engine's test renderer: meshes and light only).", "auto"),
+               Arg("compareTo", ParamType::String, "An earlier picture's path (same size and view): the answer says how much changed and where, and writes a picture of the change (red where it differs)."),
+               ArgDefault("tolerance", ParamType::Integer, "compareTo: how far a colour may move (0 to 255 levels) and still count as the same.", Value::Num(12)),
                Arg("sides", ParamType::Array, "frame: several views in one picture, such as [\"front\", \"right\", \"top\", \"corner\"] (1 to 6; laid out left to right, then top to bottom): a model from every side in one look."),
                Arg("yaw", ParamType::Number, "frame: instead of side, degrees around the up axis (0 looks from +Z)."),
                Arg("pitch", ParamType::Number, "frame: instead of side, degrees above the horizon (-89 to 89)."),
@@ -1017,7 +1017,7 @@ void AddViewport(Registry& r) {
                ArgDefault("supersample", ParamType::Integer, "Draw this many times larger and average down (1 to 4) for smoother edges.", Value::Num(1)),
                Arg("path", ParamType::String, "Where to write the PNG (default: a file in the system's temporary folder)."),
                ArgDefault("inline", ParamType::Boolean, "Return the picture itself (an image for the model; MCP image content). False: only the file.", Value::Boolean(true))},
-              "{path, width, height, bytes, drawnPixels, renderer, sides} and the picture", flag::Slow, [](Call& c) {
+              "{path, width, height, bytes, drawnPixels, renderer, sides, comparison: {changedPixels, changedShare, meanDifference, same, changedBox, changePicture}} and the picture", flag::Slow, [](Call& c) {
                   testing::SceneRenderOptions opt;
                   opt.width = (int)c.Int("width", 480);
                   opt.height = (int)c.Int("height", 270);
@@ -1125,16 +1125,43 @@ void AddViewport(Registry& r) {
                   }
                   const bool inlinePicture = c.Bool("inline", true);
                   // A small picture is encoded in well under a millisecond: only a bigger one is worth a job.
-                  Value sidesShown = Value::Arr();
-                  for (const std::string& sd : sides) sidesShown.Push(Value::Str(sd));
-                  if (c.background() && (std::size_t)img.Width() * (std::size_t)img.Height() > 100000)
-                      return c.StartJob(std::make_unique<ShotEncodeJob>(std::move(img), path, inlinePicture, drawn, std::move(sidesShown), rendererUsed));
-                  Result done = FinishShot(img, path, inlinePicture, drawn, sidesShown);
-                  if (done.ok) {
-                      done.data.Set("renderer", Value::Str(rendererUsed));
-                      if (!hostWhy.empty() && rendererWanted == "auto") done.data.Set("note", Value::Str("Drawn by the software renderer: the host's own could not (" + hostWhy + ")."));
+                  Value extra = Value::Obj().Set("renderer", Value::Str(rendererUsed));
+                  if (!sides.empty()) {
+                      Value shown = Value::Arr();
+                      for (const std::string& sd : sides) shown.Push(Value::Str(sd));
+                      extra.Set("sides", std::move(shown)).Set("layout", Value::Str("the views left to right, then top to bottom, in the order of sides"));
                   }
-                  return done;
+                  if (!hostWhy.empty() && rendererWanted == "auto") extra.Set("note", Value::Str("Drawn by the software renderer: the host's own could not (" + hostWhy + ")."));
+                  // compareTo: what changed since an earlier picture (before / after), with a picture of the change.
+                  if (c.Has("compareTo")) {
+                      Image before;
+                      std::string why;
+                      if (!testing::LoadImageFile(c.Str("compareTo"), before, &why)) return Result::Fail(code::NotFound, "The earlier picture cannot be read: " + c.Str("compareTo") + (why.empty() ? "" : " (" + why + ")") + ".");
+                      if (before.Width() != img.Width() || before.Height() != img.Height())
+                          return Result::Fail(code::InvalidParams, "The earlier picture is " + std::to_string(before.Width()) + " x " + std::to_string(before.Height()) + "; take the new one at the same size and view.");
+                      testing::ImageCompareOptions co;
+                      co.channelTolerance = (int)std::max(0LL, std::min(255LL, c.Int("tolerance", 12)));
+                      const testing::ImageCompareResult cr = testing::CompareImages(img, before, co);
+                      int x0 = img.Width(), y0 = img.Height(), x1 = -1, y1 = -1;
+                      for (int y = 0; y < img.Height(); ++y)
+                          for (int x = 0; x < img.Width(); ++x) {
+                              const std::uint8_t* a = img.Data() + ((std::size_t)y * img.Width() + x) * 4;
+                              const std::uint8_t* b = before.Data() + ((std::size_t)y * img.Width() + x) * 4;
+                              if (std::abs(a[0] - b[0]) > co.channelTolerance || std::abs(a[1] - b[1]) > co.channelTolerance || std::abs(a[2] - b[2]) > co.channelTolerance) {
+                                  x0 = std::min(x0, x); y0 = std::min(y0, y); x1 = std::max(x1, x); y1 = std::max(y1, y);
+                              }
+                          }
+                      const double share = (double)cr.differingPixels / std::max(1.0, (double)img.Width() * img.Height());
+                      Value cmp = Value::Obj().Set("changedPixels", Value::Num((double)cr.differingPixels)).Set("changedShare", Value::Num(std::round(share * 10000.0) / 10000.0))
+                                      .Set("meanDifference", Value::Num(std::round(cr.meanChannelDiff * 100.0) / 100.0)).Set("same", Value::Boolean(cr.differingPixels == 0));
+                      if (x1 >= 0) cmp.Set("changedBox", Value::Obj().Set("x", Value::Num(x0)).Set("y", Value::Num(y0)).Set("width", Value::Num(x1 - x0 + 1)).Set("height", Value::Num(y1 - y0 + 1)));
+                      const std::string diffPath = path.size() > 4 ? path.substr(0, path.size() - 4) + "_change.png" : path + "_change.png";
+                      if (testing::SaveImageFile(cr.diff, diffPath)) cmp.Set("changePicture", Value::Str(diffPath));
+                      extra.Set("comparison", std::move(cmp));
+                  }
+                  if (c.background() && (std::size_t)img.Width() * (std::size_t)img.Height() > 100000)
+                      return c.StartJob(std::make_unique<ShotEncodeJob>(std::move(img), path, inlinePicture, drawn, std::move(extra)));
+                  return FinishShot(img, path, inlinePicture, drawn, extra);
               }, {code::NotFound, code::Failed, code::Unavailable}));
 }
 

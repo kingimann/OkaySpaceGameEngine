@@ -2806,6 +2806,23 @@ void TestHostCapture(Driver& d, const TempDir& tmp) {
     for (const auto& up : d.ed.scene().Objects()) if (auto* mr = up->GetComponent<MeshRenderer>()) allOn &= mr->enabled;
     CHECK(allOn);
     CHECK(shot(R"({"isolate":true,"frame":"scene"})").error.code == "invalid_params");
+    // Before and after: the cube moves; the second picture says what changed and where.
+    const std::string before = tmp.Sub("before.png"), after = tmp.Sub("after.png");
+    auto pic = [&](const std::string& path, const std::string& compareTo) {
+        Value p = J(R"({"view":"custom","eye":[6,4,6],"target":[0,0,0],"width":320,"height":180,"inline":false,"renderer":"software"})");
+        p.Set("path", Value::Str(path));
+        if (!compareTo.empty()) p.Set("compareTo", Value::Str(compareTo));
+        return automation::Commands().Run(d.host, "viewport.screenshot", p);
+    };
+    CHECK(pic(before, "").ok);
+    CHECK(d.Run("transform.set", R"({"object":"Cube","position":[1.5,0.5,0]})").ok);
+    Result ba = pic(after, before);
+    CHECK(ba.ok && ba.data.Get("comparison") && !ba.data.Get("comparison")->Get("same")->boolean &&
+          ba.data.Get("comparison")->Get("changedPixels")->number > 50 && ba.data.Get("comparison")->Get("changedBox"));
+    if (ba.ok) std::cout << "  before / after: " << json::Write(*ba.data.Get("comparison")) << "\n";
+    Result same = pic(tmp.Sub("again.png"), after);
+    CHECK(same.ok && same.data.Get("comparison")->Get("same")->boolean);
+    CHECK(pic(tmp.Sub("x.png"), tmp.Sub("missing.png")).error.code == "not_found");
 }
 
 // ---- Transactions: automation.batch (all or nothing, one undo step) and undo.checkpoint / undo.rollback -----------------

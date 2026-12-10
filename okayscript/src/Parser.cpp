@@ -34,6 +34,7 @@ class ParserImpl {
         bool wholeLit = false;    // a whole literal: it takes the type it meets
         bool floatLit = false;    // a literal with a fraction or an exponent (a double that fits a float too)
         bool textLit = false;     // a text literal: natively a string_view
+        std::string en;           // a case of this enum of the file (design note 193)
     };
 public:
     explicit ParserImpl(std::vector<Token> toks) : m_toks(std::move(toks)) {
@@ -737,6 +738,7 @@ private:
         if (!Check(Tok::RParen)) {
             do {
                 // `dt`, `float dt`, `List<int> xs`, `ref int n` — the last identifier is the name.
+                SkipFunctionType();   // `(long) => long f`: a function value, kept as it comes (design note 193)
                 const bool isRef = RefParameterAhead(refs);   // `ref long n` (design note 139)
                 const unsigned char opt = OptionalKindAhead();   // `long? n`: its argument becomes a `T?` (design note 138)
                 const unsigned char pk = opt ? (unsigned char)0 : (unsigned char)(DeclKindAhead() & 0x0F);
@@ -800,6 +802,25 @@ private:
             decl.body = ParseBlock();
         }
         return decl;
+    }
+    /// `(long, double) => long` before a parameter's name (a function type, as natively; design note 193): stepped
+    /// over, as the VM checks a function value's arguments when it is called. Also `own (..) => ..`.
+    void SkipFunctionType() {
+        std::size_t i = m_pos;
+        if (Check(Tok::Ident) && Peek().text == "own" && m_toks[i + 1].type == Tok::LParen) ++i;
+        if (m_toks[i].type != Tok::LParen) return;
+        std::size_t j = i;
+        for (int depth = 0; m_toks[j].type != Tok::End; ++j) {
+            if (m_toks[j].type == Tok::LParen) ++depth;
+            else if (m_toks[j].type == Tok::RParen && --depth == 0) break;
+            else if (m_toks[j].type != Tok::Ident && m_toks[j].type != Tok::Comma && m_toks[j].type != Tok::Lt &&
+                     m_toks[j].type != Tok::Gt && m_toks[j].type != Tok::Question && m_toks[j].type != Tok::LParen)
+                return;
+        }
+        if (m_toks[j].type != Tok::RParen || m_toks[j + 1].type != Tok::Arrow || m_toks[j + 2].type != Tok::Ident) return;
+        const std::size_t after = SkipTypeSuffix(j + 3);
+        if (m_toks[after].type != Tok::Ident) return;   // the parameter's name follows the result type
+        m_pos = after;
     }
     // ---- async, await and emit (design note 73) ----
     // A run of modifier words at m_pos that has `async` in it.
@@ -1822,6 +1843,8 @@ private:
                     (isView ? kViewLocal : 0) | (dynamic_cast<const LambdaExpr*>(init.get()) ? kLambdaLocal : 0),
                     declared.kind, declared.opt, declared.cls);
             if (!isVar) SetItemType(name, ItemTypeAt(typeAt));
+            if (!declared.en.empty())
+                if (auto f = m_names.back().blocks.back().find(name); f != m_names.back().blocks.back().end()) f->second.en = declared.en;
             auto first = std::make_unique<VarDeclStmt>(name, std::move(init), kind);
             first->noValue = noValue;
             if (!Check(Tok::Comma)) { EndStatement(); return first; }
@@ -2676,6 +2699,14 @@ private:
             std::string type;
             const int n = BuiltinTypeAt(m_pos + 1, type);
             if (!n || type == "void" || type == "string_view") break;
+            if (m_scoped && (type == "string" || type == "bool")) {   // natively OS2016 (design note 193)
+                const KnownTy k = KnownType(e.get());
+                const std::string from = k.wholeLit ? std::string("long") : k.opt.empty() && (IsWholeKind(k.kind) || IsFloatKind(k.kind))
+                                                                         ? std::string(KindWord(k.kind)) : std::string();
+                if (!from.empty())
+                    throw ScriptError("error OS2016: cannot convert " + from + " to " + type + " with `as`", Peek().line,
+                                      Peek().column);
+            }
             m_pos += 1 + (std::size_t)n;
             e = std::make_unique<CastExpr>(type, std::move(e));
         }
@@ -3608,6 +3639,11 @@ private:
                 return made;
             }
             if (Match(Tok::LParen)) {
+                // `int(3.9)`: natively a number type's call makes a zero and takes no value (design note 193); the
+                // VM converted, so the same text meant two things
+                if (m_scoped && !Check(Tok::RParen) && !SeenLine(name) && !m_fnNames.count(name) && IsExactNumberKind(TypeKind(name)))
+                    throw ScriptError("error OS2005: `" + name + "()` makes a value that starts as zeros and takes no "
+                                      "arguments", nameLine, nameCol);
                 auto call = std::make_unique<CallExpr>(name); call->line = Peek().line;
                 std::vector<RefArg> refs;
                 std::vector<Token> starts;
@@ -3675,7 +3711,7 @@ private:
     /// `cls`: the class or struct of this file the name holds (`P p`, `var p = P(1)`), so `p.x` and `p.M()` have the
     /// field's and the method's declared types (design note 190).
     struct NameInfo { int line = 0; int flags = 0; unsigned char kind = 0; std::string optional; std::string cls;
-                      KnownTy item; };   // item: a `List<T>`'s T, a `Map<K, V>`'s V (design note 192)
+                      KnownTy item; std::string en; };   // item: a `List<T>`'s T, a `Map<K, V>`'s V (design note 192)
     struct NameScopes {   // one function's, method's, lambda's or the top level's
         std::vector<std::unordered_map<std::string, NameInfo>> blocks{1};
         std::unordered_map<std::string, int> left;   // names of blocks already ended
@@ -3848,6 +3884,7 @@ private:
                 if (const NameInfo* n = SeenInfo(v->n)) {
                     t.opt = n->optional;
                     t.cls = n->cls;
+                    t.en = n->en;
                     if (t.opt.empty()) t.kind = n->kind;
                 } else if (!m_classNames.empty() && m_names.size() > 1 && !SeenLine(v->n)) {
                     // a field read by its name in its class's method, as natively (no local may have its name)
@@ -3863,6 +3900,12 @@ private:
             }
             case ExprKind::Call: {
                 const std::string& name = static_cast<const CallExpr*>(e)->name;
+                if (name == "__enum") {   // `Color.Green` (design note 142): a case of Color
+                    auto* c = static_cast<const CallExpr*>(e);
+                    if (!c->args.empty())
+                        if (auto* s = dynamic_cast<const StringExpr*>(c->args[0].get())) t.en = s->v;
+                    return t;
+                }
                 if (name.compare(0, 2, "__") == 0) return t;
                 const std::size_t dot = name.rfind('.');
                 if (dot == std::string::npos) {
@@ -3932,6 +3975,7 @@ private:
         to = (unsigned char)(to & 0x0F);
         if (!(IsExactNumberKind(to) || to == KBool)) return std::string();
         if (!f.opt.empty()) return f.opt;
+        if (!f.en.empty()) return f.en;   // an enum's case is no number (design note 193)
         if (f.wholeLit) return to == KChar || to == KBool ? "int" : "";
         if (f.floatLit && IsFloatKind(to)) return std::string();
         const unsigned char k = f.kind;
@@ -3961,6 +4005,9 @@ private:
         if (opt) { d.opt = optType; return d; }
         d.kind = (unsigned char)(kind & 0x0F);
         d.cls = ClassAt(typeAt);
+        std::size_t i = typeAt;   // `Color c`: a case of an enum of the file (design note 193)
+        while (m_toks[i].type == Tok::Ident && (IsModifierWord(m_toks[i].text) || m_toks[i].text == "const")) ++i;
+        if (m_toks[i].type == Tok::Ident && m_enums.count(m_toks[i].text) && m_toks[i + 1].type == Tok::Ident) d.en = m_toks[i].text;
         return d;
     }
     /// The item type of the `List<T>` or `Map<K, V>` written at `i` (after modifiers): T or V, as KnownType gives types.
@@ -4035,6 +4082,19 @@ private:
             std::string opt = KnownOptionalAny(l);
             if (opt.empty()) opt = KnownOptionalAny(r);
             if (!opt.empty()) throw ScriptError("error OS2012: `" + word + "` needs integers, found " + opt, at.line, at.column);
+        }
+        {   // an enum's case (design note 193, as natively): no arithmetic, no order, `==` only with its own enum
+            const KnownTy le = KnownType(l), re = KnownType(r);
+            if (!le.en.empty() || !re.en.empty()) {
+                const std::string& en = le.en.empty() ? re.en : le.en;
+                if (order) throw ScriptError("error OS2012: `" + word + "` does not order " + en + " values", at.line, at.column);
+                const bool otherKnown = (le.en.empty() ? (le.kind || le.wholeLit || le.floatLit) : (re.kind || re.wholeLit || re.floatLit));
+                if (equality && !le.en.empty() && !re.en.empty() && le.en != re.en)
+                    throw ScriptError("error OS2012: `" + word + "` compares " + le.en + " and " + re.en, at.line, at.column);
+                if (!equality || (le.en != re.en && otherKnown))
+                    throw ScriptError("error OS2012: `" + word + "` needs integers, found " + en, at.line, at.column);
+                return;
+            }
         }
         const unsigned char lk = KnownKindOrBool(l), rk = KnownKindOrBool(r);
         if (order && (lk == KBool || rk == KBool))

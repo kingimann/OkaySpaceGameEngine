@@ -229,6 +229,16 @@ int main() {
     // the engine's rules: as before (an unset name reads as nothing; no reading-time type checks)
     CHECK_EQ(Run("int y\nif (y == 0) { print(1) }"), std::string("1\n"));
 
+    TEST("`as string`, `int(x)`, enum cases and function-type parameters in the typed model (design note 193)");
+    CHECK_EQ(Typed("long n = 65\nprint(n as string)"), std::string("ERROR syntax 2: error OS2016: cannot convert long to string with `as`"));
+    CHECK_EQ(Typed("print(int(3.9))"),
+             std::string("ERROR syntax 1: error OS2005: `int()` makes a value that starts as zeros and takes no arguments"));
+    CHECK_EQ(Typed("enum C { A, B }\nvar c = C.B\nprint(c + 1)"), std::string("ERROR syntax 3: error OS2012: `+` needs integers, found C"));
+    CHECK_EQ(Typed("function Apply((long) => long f, long v) -> long { return f(v) }\nprint(Apply((long a) => a + 1, 1))"),
+             std::string("2\n"));
+    // the engine's rules: as before
+    CHECK_EQ(Run("print(int(3.9))\nenum C { A, B }\nvar c = C.B\nprint(c + 1)"), std::string("3\n2\n"));
+
     TEST("blocks, `List<T?>`, `defer` with moves and pattern names, ended blocks in the typed model (design note 192)");
     CHECK_EQ(Typed("{\n  long y = 2\n  print(y)\n}\nList<long?> xs = [3, None]\nprint(xs)"), std::string("2\n[Has(3), None]\n"));
     CHECK_EQ(Typed("function Take(own List<long> xs) -> long { return 1 }\nList<long> a = [1]\n{\n  defer print(a)\n  Take(a)\n}"),

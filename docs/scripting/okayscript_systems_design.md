@@ -11922,3 +11922,37 @@ item byte survives a bytecode file". `run_both.sh`: 740 passed, 0 failed.
 **Written from, and IP.** Written from our native compiler's rules (`Check.cpp` DeferStmt, DeferMoveCheck and the
 `match` subject check, their OS2185, OS2186, OS2012 and OS2001 messages; the wiki's Memory Management page) and the
 VM's parser, in our own words. **Possible IP conflicts:** none found.
+
+## 193. One syntax for native and VM: `as string`, `int(x)`, enum cases and function-type parameters in the script VM (2026-12-10)
+
+The fourth batch of this round: Inconsistent and Incomplete rows where the same text meant two things, chosen by how
+often a game script meets them (`LANGUAGE_COMPLETENESS.md` S-50, S-51, S-95, S-75), each found while reading with the
+type knowledge of design note 190.
+
+- **`as string`, `as bool`** (S-50): natively OS2016 from a number or a `char` ("cannot convert long to string with
+  `as`", at the `as`); the VM wrote the digits or gave `true`. Refused while reading where the value's type is known (a
+  whole literal is a `long` there, as natively). `bool as int` stays allowed on both sides.
+- **`int(3.9)`** (S-51): natively a number type's call makes a zero and takes no value (OS2005, "`int()` makes a value
+  that starts as zeros and takes no arguments"); the VM converted. In `okayscript script` a number type's name called
+  with a value is now that error at the name (no tracked script outside the native tests writes it); `x as int`
+  converts on both sides. Under the engine's rules `int(x)` still converts (the engine scripts' spelling).
+- **Enum cases** (S-95): the reader knows a value is a case of enum E (`Color.Green`, a variable declared `Color c`
+  or `var c = Color.Green`), and, as natively: a case beside `+ - * / % & | ^` or compared with a number is "`+` needs
+  integers, found Color"; `< <= > >=` "does not order Color values"; cases of two enums compared "compares Color and
+  Size"; a case given to a number or a condition "expected long, found Color" (write `c as long`). `==` and `!=`
+  between cases of one enum, `as int`, `switch` and `match` are unchanged.
+- **A function-type parameter** (S-75): `function Apply((long) => long f, long v)` was a parse error in the VM; the type
+  is now read and stepped over (`SkipFunctionType`, also `own (..) => ..`), the function value's arguments being checked
+  when it is called, as for any lambda. A local or field of a function type is still native only.
+- Under the engine's rules nothing changes. Nothing changes while running.
+- **Compiled before and after:** every tracked `.okay` file and the 68 scene and prefab scripts: nothing that compiled
+  before is refused; `tests/run/toplevel_lambda.okay` (a function-type parameter) now compiles in the VM.
+
+**Tests.** `tests/both/agree/function_type_params`; `tests/both/refuse/as_number_to_string`, `as_number_to_bool`,
+`as_char_to_string`, `conversion_call`, `enum_plus_number`, `enum_equals_number`, `enum_order`, `enum_two_kinds`,
+`enum_to_long`; `okayscript/tests/test_errors.cpp` (and the engine's rules unchanged). `run_both.sh`: 760 passed, 0
+failed.
+
+**Written from, and IP.** Written from our native compiler's rules (`Check.cpp` the `as` conversions, a type's call,
+the enum comparison rules, their OS2016, OS2005 and OS2012 messages) and the VM's parser, in our own words. **Possible
+IP conflicts:** none found.

@@ -3708,7 +3708,8 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         frameUniformsSet = true;
         Uniform("u_viewProjection", viewProj.m);
         Uniform("u_eye", eyeU);
-        const float timeU[4] = {Time::ElapsedTime(), 0.0f, 0.0f, 0.0f};   // a surface's `time` (Time::ElapsedTime, as GL)
+        // a surface's `time` (Time::ElapsedTime, as GL); y (round 15) the frame's place in a 16-frame cycle (the hair ends' noise)
+        const float timeU[4] = {Time::ElapsedTime(), (float)(SequenceFrame() % 16u), 0.0f, 0.0f};
         Uniform("u_time", timeU);
         Uniform("u_frame", frameU);
         Uniform("u_mipBias", mipBiasU);   // the render scale's mip bias (0 at full scale)

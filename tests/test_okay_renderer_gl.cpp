@@ -2527,9 +2527,154 @@ void Round15Particles(OkayRenderer& r, const char* shots) {
     SceneRenderer::WaterSurfaces() = waterKeep;
 }
 
+// (c) Hair: a picture's strands (their fading ends kept, their brightness in the highlights) and light inside the hair.
+void Round15Hair(OkayRenderer& r, const char* shots) {
+    SceneRenderer* fs = r.Scene3D();
+    if (!fs) return;
+    TEST_STEP("round 15: hair: a strand picture's thin ends kept by chance under the cut-out level; light inside the hair from the sun");
+    R11Keep keep(fs);
+    fs->FollowSettingsNow();
+    MeasuringFrame(fs);
+    fs->Screen().ao = false;
+    ShadowsEnabled() = false;
+    const float black[4] = {0, 0, 0, 1};
+    // 1. A hair card (a plane seen from above) whose picture's alpha is `a`, Cut-Out Level 0.5: with a = 0.75 solid; with
+    // a = 0.25 the hair card keeps about half its pixels (alpha / level), a Standard card none.
+    {
+        Image lowA(8, 8), highA(8, 8);
+        for (int y = 0; y < 8; ++y)
+            for (int x = 0; x < 8; ++x) { lowA.SetPixel(x, y, Color(0.9f, 0.7f, 0.4f, 0.25f)); highA.SetPixel(x, y, Color(0.9f, 0.7f, 0.4f, 0.75f)); }
+        textures::Register("@r15cardLow", lowA);
+        textures::Register("@r15cardHigh", highA);
+        const int W = 120, H = 120;
+        const Vec3 eye{0.0f, 3.0f, 0.001f};
+        const Mat4 vp = Mat4::Perspective(40.0f, 1.0f, 0.05f, 50.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 0, -1});
+        auto kept = [&](MeshRenderer::Shader shader, const char* pic) {
+            Scene s{"hair card"};
+            s.renderSettings.skybox = false; s.renderSettings.tonemap = false;
+            R13Sun(s, 90.0f, 0.0f, 0.8f);
+            GameObject* g = s.CreateGameObject("Card");
+            auto* m = g->AddComponent<MeshRenderer>();
+            m->mesh = Mesh::Plane(2.0f); m->texture = pic; m->alphaCutoff = 0.5f; m->shader = shader;
+            s.Start(); s.Update(0.0f); ApplySceneLight(s);
+            const std::vector<std::uint8_t> px = TwoFrames(r, s, vp, eye, W, H, black);
+            int cx0 = 0, cy0 = 0, cx1 = 0, cy1 = 0, n = 0, on = 0;
+            PixelAt(vp, Vec3{-0.6f, 0, -0.6f}, W, H, cx0, cy0);
+            PixelAt(vp, Vec3{0.6f, 0, 0.6f}, W, H, cx1, cy1);
+            for (int y = std::min(cy0, cy1); y <= std::max(cy0, cy1); ++y)
+                for (int x = std::min(cx0, cx1); x <= std::max(cx0, cx1); ++x) {
+                    const std::uint8_t* q = &px[((std::size_t)y * (std::size_t)W + (std::size_t)x) * 4];
+                    ++n;
+                    if (q[0] + q[1] + q[2] > 30) ++on;
+                }
+            return n ? (double)on / n : 0.0;
+        };
+        const double hairLow = kept(MeshRenderer::Shader::Hair, "@r15cardLow"), hairHigh = kept(MeshRenderer::Shader::Hair, "@r15cardHigh");
+        const double stdLow = kept(MeshRenderer::Shader::Standard, "@r15cardLow"), stdHigh = kept(MeshRenderer::Shader::Standard, "@r15cardHigh");
+        std::printf("  a hair card, alpha 0.25 / 0.75 under a Cut-Out Level of 0.5: hair keeps %.2f / %.2f of the pixels, Standard %.2f / %.2f\n",
+                    hairLow, hairHigh, stdLow, stdHigh);
+        CHECK(hairLow > 0.35 && hairLow < 0.65 && hairHigh > 0.99);
+        CHECK(stdLow < 0.01 && stdHigh > 0.99);
+    }
+    // 2. Light inside the hair: two hair sheets, the lower one's Thickness 1.2 m (a 30 cm step: larger than the shadow
+    // map's texels and bias in any earlier step's settings), the sun at 45 degrees;
+    // where the upper sheet's shadow falls on the lower, the lower keeps light by how far under the upper it is.
+    {
+        ShadowsEnabled() = true;
+        SceneRenderer::RayTracing() = false; SceneRenderer::RayTracedGI() = false;   // (the cascades: a traced frame has none)
+        fs->Screen().softShadows = false; fs->Screen().contactShadows = false;
+        const int W = 160, H = 120;
+        const Vec3 eye{2.0f, 2.5f, 2.5f};
+        const Mat4 vp = Mat4::Perspective(45.0f, (float)W / H, 0.05f, 50.0f) * Mat4::LookAt(eye, Vec3{0.3f, 0, 0}, Vec3{0, 1, 0});
+        auto sheets = [&](float gap, MeshRenderer::Shader shader) {
+            Scene s{"hair sheets"};
+            s.renderSettings.skybox = false; s.renderSettings.tonemap = false;
+            GameObject* sun = s.CreateGameObject("Sun");
+            Light* sl = sun->AddComponent<Light>();
+            sl->intensity = 1.0f; sl->ambient = 0.1f;
+            sun->transform->LookAt(Vec3{1.0f, -1.0f, 0.0f});   // toward +x and down: shadows fall gap metres toward +x
+            auto sheet = [&](float x, float y, float size) {
+                GameObject* g = s.CreateGameObject("Sheet");
+                auto* m = g->AddComponent<MeshRenderer>();
+                m->mesh = Mesh::Cube(1.0f); m->color = Color(0.6f, 0.45f, 0.3f, 1.0f); m->shader = shader;
+                m->roughness = 0.6f; m->thickness = 1.2f;
+                g->transform->localPosition = Vec3{x, y, 0}; g->transform->localScale = Vec3{size, 0.01f, 3.0f};
+            };
+            sheet(0.5f, 0.0f, 3.0f);   // the lower sheet, x -1 .. 2
+            if (gap > 0.0f) sheet(-1.0f, gap, 2.0f);   // the upper one, x -2 .. 0, `gap` higher
+            s.Start(); s.Update(0.0f); ApplySceneLight(s);
+            const std::vector<std::uint8_t> px = TwoFrames(r, s, vp, eye, W, H, black);
+            return MeanAt(px, W, H, vp, Vec3{0.25f, 0.005f, 0.3f}, 3, 1);   // (in the shadow, not under the upper sheet)
+        };
+        const double open = sheets(0.0f, MeshRenderer::Shader::Hair);
+        const double nearHair = sheets(0.45f, MeshRenderer::Shader::Hair), farHair = sheets(1.8f, MeshRenderer::Shader::Hair);
+        const double nearStd = sheets(0.45f, MeshRenderer::Shader::Standard), openStd = sheets(0.0f, MeshRenderer::Shader::Standard);
+        std::printf("  hair sheets: the lower one in the upper's shadow %.1f with a 45 cm gap, %.1f with 1.8 m, %.1f open;"
+                    " Standard %.1f / %.1f open\n", nearHair, farHair, open, nearStd, openStd);
+        CHECK(nearHair > farHair + 0.25 * (open - farHair));
+        CHECK(nearStd < openStd - 0.5 * (open - farHair));   // (a Standard sheet takes the shadow whole)
+        ShadowsEnabled() = false;
+    }
+    if (shots) {   // a fringe of hair cards over a ball of hair in a low sun, before (hard cut, no light inside) and after
+        const int PW = 640, PH = 400;
+        Image strands(64, 64);
+        for (int y = 0; y < 64; ++y)
+            for (int x = 0; x < 64; ++x) {
+                const float strand = 0.5f + 0.5f * std::sin((float)x * 1.9f + std::sin((float)x * 0.37f) * 3.0f);
+                const float a = std::max(0.0f, 1.0f - (float)y / 64.0f) * (0.55f + 0.45f * strand);
+                const float c = 0.75f + 0.25f * strand;
+                strands.SetPixel(x, y, Color(0.42f * c, 0.26f * c, 0.12f * c, a));
+            }
+        textures::Register("@r15strands", strands);
+        auto picture = [&](const char* name) {
+            ShadowsEnabled() = true;
+            SceneRenderer::RayTracing() = false; SceneRenderer::RayTracedGI() = false;
+            Scene s{"hair cards"};
+            s.renderSettings.skybox = false; s.renderSettings.tonemap = true;
+            GameObject* sun = s.CreateGameObject("Sun");
+            Light* sl = sun->AddComponent<Light>();
+            sl->intensity = 1.6f; sl->ambient = 0.35f;
+            sun->transform->LookAt(Vec3{-0.4f, -0.7f, -0.6f});   // from above, in front and to the right
+            GameObject* lamp = s.CreateGameObject("Lamp");
+            Light* ll = lamp->AddComponent<Light>();
+            ll->type = Light::Type::Point; ll->range = 6.0f; ll->intensity = 0.8f;
+            lamp->transform->localPosition = Vec3{0.7f, 1.2f, 1.6f};
+            GameObject* b = s.CreateGameObject("Head");
+            auto* bm = b->AddComponent<MeshRenderer>();
+            bm->mesh = Mesh::Sphere(0.5f, 32, 48); bm->color = Color(0.45f, 0.27f, 0.12f, 1.0f);
+            bm->shader = MeshRenderer::Shader::Hair; bm->roughness = 0.35f; bm->anisotropyRotation = 90.0f; bm->thickness = 0.08f;
+            b->transform->localPosition = Vec3{0, 0.5f, 0};
+            for (int k = 0; k < 7; ++k) {   // a fringe of cards hanging in front of the ball, facing the camera
+                GameObject* c = s.CreateGameObject("Card");
+                auto* cm = c->AddComponent<MeshRenderer>();
+                Mesh card;   // a 0.3 x 0.45 m card in the x-y plane, the picture once across it (its fading ends down)
+                card.vertices = {{-0.15f, 0.225f, 0}, {0.15f, 0.225f, 0}, {0.15f, -0.225f, 0}, {-0.15f, -0.225f, 0}};
+                card.uvs = {{0, 0}, {1, 0}, {1, 1}, {0, 1}};
+                card.triangles = {0, 2, 1, 0, 3, 2};
+                cm->mesh = card; cm->texture = "@r15strands"; cm->alphaCutoff = 0.5f;
+                cm->shader = MeshRenderer::Shader::Hair; cm->roughness = 0.35f; cm->thickness = 0.08f; cm->anisotropyRotation = 90.0f;
+                c->transform->localPosition = Vec3{-0.36f + 0.12f * (float)k, 0.62f - 0.03f * (float)(k % 2), 0.5f + 0.01f * (float)k};
+            }
+            s.Start(); s.Update(0.0f); ApplySceneLight(s);
+            fs->Screen().antiAliasing = AntiAliasing::Temporal;
+            const Vec3 pe{0.0f, 0.7f, 1.9f};
+            const Mat4 pvp = Mat4::Perspective(40.0f, (float)PW / PH, 0.05f, 50.0f) * Mat4::LookAt(pe, Vec3{0, 0.5f, 0}, Vec3{0, 1, 0});
+            const float bg[4] = {0.3f, 0.32f, 0.36f, 1};
+            std::vector<std::uint8_t> px;
+            for (int k = 0; k < 16; ++k) px = rhitest::Bytes(r.RenderScene(s, pvp, pe, PW, PH, bg), PW, PH);
+            SaveRound13Shot(shots, name, px, PW, PH);
+            std::printf("  (picture %s: %.1f ms a frame at 640 x 400)\n", name, FrameMs(r, s, pvp, pe, PW, PH, 6));
+            fs->Screen().antiAliasing = AntiAliasing::Off;
+            ShadowsEnabled() = false;
+        };
+        picture(std::getenv("OKAY_R15_BEFORE") ? "okr_r15_hair_before.png" : "okr_r15_hair_after.png");
+    }
+}
+
 void Round15(OkayRenderer& r, const char* shots) {
     Round15WaterSplit(r, shots);
     Round15Particles(r, shots);
+    Round15Hair(r, shots);
 }
 
 } // namespace

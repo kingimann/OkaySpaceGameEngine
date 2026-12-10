@@ -95,7 +95,7 @@
 //          to send each water pixel's mirror ray along the normal lit shades with.)
 //
 // Engine uniforms (the renderer fills them; vec4 unless noted):
-//   u_eye.xyz camera position          u_time.x seconds
+//   u_eye.xyz camera position          u_time.x seconds, y (round 15) the frame in a 16-frame cycle
 //   u_lightCount.x lights in use (0..16; CLUSTERED: the buffer's lights)
 //   CLUSTERED: u_clusterX / u_clusterY / u_clusterW the camera's view-projection rows 0, 1 and 3 (world -> clip x, y,
 //   w), u_clusterD the depth plane (xyz forward, w -forward.eye), u_clusterGrid x tiles across, y tiles up, z depth
@@ -484,7 +484,16 @@ fragment {
     // colour picture's alpha is under the level; solid everywhere else (its alpha below is 1) ----
     vec4 albedoTexel = vec4(1.0);
     if (useAlbedoMap > 0.5) albedoTexel = sampleBias(albedoMap, puv, u_mipBias.x);
-    if (WATER < 0.5 && matRelief.w > 0.0 && opacity * albedoTexel.a < matRelief.w) discard;
+    float cutLevel = matRelief.w;
+    if (shadingMode > 9.5 && shadingMode < 10.5 && cutLevel > 0.0) {
+        // Round 15, a hair picture's strands (MeshRenderer::Shader::Hair with a Cut-Out Level): above the level solid as
+        // any cut-out; below it a pixel stays with the chance alpha / level (the level times a noise per pixel and frame:
+        // interleaved gradient noise, J. Jimenez 2014, stepped by u_time.y), so the strands' thin, fading ends stay in
+        // the picture and TAA smooths them into soft ends instead of cutting them off at one hard level.
+        float hn = fract(52.9829189 * fract(dot(fragcoord.xy + vec2(5.588238, 5.588238) * u_time.y, vec2(0.06711056, 0.00583715))));
+        cutLevel *= hn;
+    }
+    if (WATER < 0.5 && matRelief.w > 0.0 && opacity * albedoTexel.a < cutLevel) discard;
     vec3 base = baseColor * v_color.rgb;
     if (WATER < 0.5 && matLayers.x > 0.5) {
         // ---- round 13: a Terrain's painted layers, blended per pixel (Terrain::BlendLayers: the rule its baked ground
@@ -949,7 +958,14 @@ fragment {
         // the Brushed Highlights direction in uv), -1..1, that moves both highlights along the strand and changes their
         // strength, so the highlight breaks into strands as real hair's does (strands differ in tilt and in shape).
         float hNoise = 0.0;
-        if (hair) {
+        if (hair && useAlbedoMap > 0.5) {
+            // Round 15: a hair picture's strands drive the noise: the picture's brightness here against its mean (its
+            // smallest level), so a strand drawn lighter or darker in the picture moves and strengthens its highlight.
+            vec3 hMean = sampleLevel(albedoMap, puv, 12.0).rgb;
+            float hm = dot(hMean, vec3(0.2126, 0.7152, 0.0722));
+            float hl = dot(albedoTexel.rgb, vec3(0.2126, 0.7152, 0.0722));
+            hNoise = clamp((hl - hm) / max(hm, 0.05) * 2.0, -1.0, 1.0);
+        } else if (hair) {
             float hRot = radians(mAnisoRotation);
             float hAcross = dot(puv, vec2(-sin(hRot), cos(hRot))) * 256.0;
             float hCell = floor(hAcross);
@@ -1302,6 +1318,29 @@ fragment {
                     }
                 }
                 float lit0 = mix(sPick, sNext, blendF);
+                if (hair && lit0 < 0.999) {
+                    // Round 15: light inside the hair (a deep-opacity approximation from the one depth map: T. Lokovic,
+                    // E. Veach, "Deep Shadow Maps", SIGGRAPH 2000, and Kim and Neumann's opacity maps, the idea only):
+                    // the sun's depth compared four times, the receiver moved 1..4 steps of a quarter of Thickness (1 cm
+                    // when 0) toward the sun, weighted 0.4, 0.3, 0.2, 0.1. A strand just under the hair's lit outside
+                    // keeps most of the light, one a whole Thickness in none; never darker than the shadow above. (Thickness is
+                    // 0.1 m by default: 2.5 cm steps.)
+                    float hStep = mThickness > 0.0 ? mThickness * 0.25 : 0.01;
+                    for c in 0..4 {
+                        if (c == pick) {
+                            vec3 hq = (u_cascadeMatrix[c] * vec4(v_world, 1.0)).xyz;
+                            float hdz = (u_cascadeMatrix[c] * vec4(v_world + u_sunDir.xyz, 1.0)).z - hq.z;
+                            if (hq.z < 1.0) {
+                                vec2 hat = vec2((c + clamp(hq.x, 0.0, 1.0)) / u_shadow.y, clamp(hq.y, 0.0, 1.0));
+                                float hs = 0.0;
+                                for j in 0..4 {
+                                    hs += sampleCompare(shadowMap, hat, hq.z + hdz * hStep * (j + 1.0)) * (4.0 - j) * 0.1;
+                                }
+                                lit0 = max(lit0, hs);
+                            }
+                        }
+                    }
+                }
                 float fd = length(v_world - u_eye.xyz);
                 float fade = 1.0;
                 if (u_shadowSun.w > 0.0) fade = 1.0 - smoothstep(u_shadowSun.w * 0.8, u_shadowSun.w, fd);

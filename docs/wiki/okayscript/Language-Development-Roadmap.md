@@ -26,7 +26,7 @@ arithmetic and `math.Narrow` ([Data Types](Data-Types-and-Variables#checked-and-
 and pointer differences ([Memory Management](Memory-Management#unsafe-and-raw-pointers)); the bit functions
 `math.CountOnes`, `LeadingZeros`, `TrailingZeros`, `RotateLeft`, `RotateRight`, `SwapBytes`
 ([Data Types](Data-Types-and-Variables#bit-functions)). **Planned** from the same list, not started: the VM side of
-each; `popcnt`/`lzcnt` on x86-64 behind a CPU level; an alias inside a function; `break` with a value.
+the rest (bit assignments and named loops reached the VM on 2026-12-10, design note 137); `popcnt`/`lzcnt` on x86-64 behind a CPU level; an alias inside a function; `break` with a value.
 
 **Contents**
 

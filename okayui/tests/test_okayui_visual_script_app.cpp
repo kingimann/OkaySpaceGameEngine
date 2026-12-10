@@ -16,6 +16,7 @@
 #include "okay/Components/VisualScriptComponent.hpp"
 #include "okay/Scene/Scene.hpp"
 #include "okay/VisualScript/VsRefs.hpp"
+#include "okay/VisualScript/Builder/OkayBuilder.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -1318,6 +1319,41 @@ int main() {
         CHECK(!app.Active().g.dirty);
         sim.Frames(2, ui);
         CHECK(app.Undo() == false);   // closing a tab is not an edit of the tab that is left
+    }
+
+    // OkayBuilder (docs/design/okaybuilder.md, Stage 3): the graphs its first three rules make open in the app and Frame All shows
+    // every block. OKAY_SHOT_DIR also writes a picture of each for a person to look at (never committed).
+    {
+        struct Made { const char* name; const char* setup; };
+        for (const Made& m : {Made{"okaybuilder_score_keep", "okaybuilder 1 setup\nuse score okay.core/score.keep\nset score start 5\n"},
+                              Made{"okaybuilder_move_keys", "okaybuilder 1 setup\nuse walk okay.core/move.keys\n"},
+                              Made{"okaybuilder_pickup_score", "okaybuilder 1 setup\nuse coin okay.core/pickup.score\nset coin points 2\n"},
+                              Made{"okaybuilder_all_three", "okaybuilder 1 setup\nuse coin okay.core/pickup.score\nset coin points 3\nuse walk okay.core/move.keys\n"}}) {
+            vsed::VsEditGraph g;
+            const okay::vs::builder::BuildResult r = okay::vs::builder::BuildSetup(g, m.setup);
+            CHECK(r.ok);
+            const std::string path = (dir / (std::string(m.name) + ".okayvs")).u8string();
+            CHECK(g.save(path));
+            vsed::Session() = vsed::VsSession{};
+            const float W = 1280, H = 800;
+            Sim sim(W, H);
+            vsapp::VisualScriptApp::Config bc = cfg;
+            bc.settingsPath.clear();
+            bc.idPrefix = "##test_vs_okaybuilder";
+            vsapp::VisualScriptApp app(bc);
+            auto ui = [&] { app.Frame(0, 0, W, H); };
+            CHECK(app.OpenFile(path));
+            app.FinishWork();
+            sim.Frames(2, ui);
+            app.FrameAll();
+            sim.Frames(3, ui);
+            int shown = 0;
+            float x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+            for (const auto& n : app.Active().g.nodes) if (app.BlockOnScreen(n.id, x0, y0, x1, y1)) ++shown;
+            CHECK(shown == (int)app.Active().g.nodes.size());
+            CHECK(!app.Active().g.dirty);   // opening it changed nothing
+            if (const char* shots = std::getenv("OKAY_SHOT_DIR")) WritePng(std::string(shots) + "/" + m.name + ".png", Picture(sim, 24, 26, 31));
+        }
     }
 
     fs::remove_all(dir, ec);

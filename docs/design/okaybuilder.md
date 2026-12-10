@@ -5,7 +5,9 @@ user selections. This is NOT an AI system. It must be entirely deterministic, ru
 The audit of what exists is in [okaybuilder_audit.md](okaybuilder_audit.md). Feature map: 14.10.
 
 **State.** This is a design. Stage 0 (measure) and Stage 1 (names and marks) were built and run on Linux on 2026-12-09; sections
-11.1 and 11.2 say exactly what, with the numbers. Stage 2 is not started. Nothing generates a script yet. Other claims about existing code come from reading it; line
+11.1 and 11.2 say exactly what, with the numbers. Stage 2 (11.3) and Stage 3 (11.4) were built and run on Linux the same day: the
+first three rules generate scripts through `vs.build` and the tests; there is no page yet (Stage 6), and rebuilding a section that keeps
+hand edits is Stage 4. Other claims about existing code come from reading it; line
 numbers are from branch `claude/okaybuilder` before that work. The design was reviewed three times for flaws; section 14 lists
 each flaw and where it is answered.
 
@@ -666,7 +668,7 @@ Counts are not a hope. The rules:
 ### 9.7 The regression store and compatibility
 
 - `tests/builder/cases/`: every shrunk failure as a setup plus its expected result. Replayed in the fast tier for ever.
-- `tests/builder/golden/`: for each built-in rule with default answers, the generated `.okayvs`. Compared on Linux **and** in the
+- `tests/golden/okaybuilder/`: for each built-in rule with default answers, the generated `.okayvs`. Compared on Linux **and** in the
   Windows test job, so the output is the same text on both.
 - `tests/builder/versions/<rule>@<n>/`: when a rule's version goes up, the earlier generation is frozen with a seeded hand edit. The
   fast tier regenerates it with the newest rule; the hand edit must survive and the scenario must pass. A version bump without a
@@ -945,6 +947,113 @@ longer leaks from one pass into the next, so Quick block Save Number is now prov
 `okayui_visual_script_work` 67, all 0 failures; `vs_types` first failed once because main's new `Okay.World` bindings were missing
 from `docs/engine_api.md` (main has the same failure); the file was rewritten from the binding table. The other 84 programs were
 not run again after the merge (main's changes do not touch the files this stage changed).
+
+### 11.4 Stage 3 as built (2026-12-09)
+
+Built on Linux, Release, and run there. Not run on Windows; the editor, launcher and player programs were not built or opened; the
+Windows golden check was not run. Changed engine and editor files were syntax-checked with g++ and MinGW. All the stage's items were
+done, in the stage's order; one part of the design is changed on purpose (marked **Changed**).
+
+**Files.** `engine/include/okay/VisualScript/Builder/OkayBuilder.hpp` (the entry: rules, setups, resolver, build, limits),
+`Builder/RuleBody.hpp` (the one body language), `engine/src/VisualScript/Builder/RuleBody.cpp`, `Rules.cpp` (loader, registry, names,
+part table, answers, setups), `Build.cpp` (resolver, writer, layout, records, gate), the rule files in
+`engine/src/VisualScript/Builder/rules/` (`names.okayrule`, `okay.core/score.keep`, `move.keys`, `pickup.score`), compiled into the
+engine as a string table by `engine/CMakeLists.txt` (the way the UI data and the renderer's shaders are; no rule folder is shipped).
+
+1. **Rule loader.** Reads the format of 3.1 with the graphs' own tokenizer. Refuses, with the file and line: a file over 64 KB, over
+   2,000 lines or with a line over 2,000 characters; an id not under the owner's prefix (`okay.core/` for built-in rules); an unknown
+   block, a banned block (the escape hatches, `Fn.*`, Quick blocks); a variable block that names anything but `{slot:<capability>}`
+   (with the slot's scope) or `{var:<local>}`; an event block that names anything but an event slot; a graph that moves the object
+   without `claims moves:position`; a capability not in `names.okayrule`; a placeholder that names no answer (numbered ones such as
+   `{0}` are refused in rules); a condition that reads no question; an unknown question kind or part; a default that does not fit
+   its own question; a `!` line. The body must expand with the defaults and with every choice and yes / no answer changed on its own,
+   so a mistake in an IF branch the defaults skip is still found at load. Pin labels become numbers here, once (`D add Amount ...` is
+   stored as `D add 0 ...`); a label that is a different pin on the two types an IF can give a block is refused. The footprint is
+   worked out here (the shared variables and events a body writes; whether it moves the object). Nothing in a file runs.
+2. **One body parser; Quick blocks switched to it.** `builder::ExpandBody` reads both: the old numbered placeholders, and names,
+   `IF` / `ELSE` / `END` (one level), `FN` / `ENDFN`, `REPEAT <list> AS <x>` / `ENDREPEAT` (locals numbered `_1`, `_2`; `x@prev`
+   leaves the line out in the first pass; `x@first`, `x@last` after the block; at most 64 items, at most 4,000 lines made). The
+   placeholder filler moved out of `QuickBlocks.hpp` into it; `qb_detail::Emit` writes the parser's lines. **One body per
+   behaviour:** `QbMoveWithKeys` and `QbCollectOnTouch` lost their `body` and point at `okay.core/move.keys` and
+   `okay.core/pickup.score`; their fields answer the questions of the same name (`Keys` answers `keys`). Move With Keys expands to the
+   same text, byte for byte, as its old body for arrows, W A S D and both (a test keeps the old body to compare). Collect Coin On
+   Touch now writes `AddSceneVar score` where it wrote `ScoreAdd`: the same scene variable (`GpScoreAdd`), so the same score.
+   `vs_quick_blocks` is unchanged and passes (1,632 checks). `QbPatrol` and `QbJumpOnKey` (3.2) wait for their rules (Stage 5).
+3. **Setups.** `okaybuilder 1 setup`, `use <label> <rule> [version]`, `set <label> <question> <value>`; at most 64 rules, 64 KB,
+   1,000 characters an answer; `SetupText` writes one fixed order, and reading it back gives the same text.
+4. **Resolver** (5, steps 1-4, 6-8; step 5, the ban list, waits for Stage 5). Providers are added for `requires ... auto` and marked
+   "added for"; two providers of one capability, a missing provider, an unknown rule, a newer saved version, an unknown question, an
+   answer of the wrong kind or out of range, two equal claims ("Moving this object is already used by 'Move with keys'"),
+   `conflicts` lines and parts that cannot sit together are problems in plain sentences with a code. Answers are filled in plan order
+   (so `default from` can read a provider), checked and normalised; a hidden question keeps its default, so it changes nothing, and
+   is left out of the plan's answers. A key a body reads but its rule does not claim is a problem (`footprint.undeclared`). Order:
+   providers first, then `after` / `before`, then `order`, rule id, label; never the order things were picked.
+5. **Writer.** One scratch graph per section built only with the checked edits (`VsAddChecked`, `VsLinkExecChecked`,
+   `VsLinkDataChecked`; a value on a pin the block does not have and an `E` line that is not the block's own entry are refused too),
+   then merged with `VsMergeFragment`. Shared variables are declared once by their provider; a variable of the person's with the same
+   name, type and scope is adopted (its start value kept, the record says `adopted`), another type or scope refuses the build.
+   Private variables are named from their plain name, with `_2` only on a clash. Each `FN` gets a name no Function block has
+   (`VsUniqueFunctionName`, moved from the editor to `VsEditGraph.hpp` for this) and `{fn:Name}` / a function slot give callers that name.
+6. **Layout.** Blocks are arranged by flow (`VsArrangeBlocks`, sizes estimated from pins and exits, whole numbers), framed
+   (`VsFrameAround`, the `NOTE` text, a colour from the topic), and the section's lane goes 80 units below everything in the graph,
+   at its left edge. Nothing of the person's moves.
+7. **Gate (4.1).** All six checks run on every build, on a copy; on any problem the person's graph is left exactly as it was: the
+   game reads it; no new problem on a made block or on the whole graph (problems that were there and problems on the person's
+   blocks never block); no banned block; save / load / save the same; the same build twice the same; entries in plan order.
+8. **Records (6.1), written.** `#ob 1 ids <n> s <k>` (the model reads and writes it; section ids are never given twice), then per
+   section `#ob section`, `#ob node <id> <section> <local> <type> live "<base text field>" "<Label=value;...>"` (a shared or private
+   variable stored as `{slot:...}` / `{var:...}`), `#ob wire ... live`, `#ob frame ... <hash>`, and one `#ob var` per shared
+   variable. Nothing reads them back yet except the id counters; reconciling them is Stage 4.
+9. **`vs.build`** (editor automation, `editor/AutomationVs.cpp`): a graph file and setup text, optionally an object whose parts
+   `object has` reads; one undo step; returns the sections, their block ids, the parts the setup needs and those the object lacks.
+   Parts are never added (Stage 4 adds them with the paired undo). A setup with a problem changes nothing and says why.
+
+**Found on the way, and fixed.**
+
+- **The game read a Key block saved by the editor as the wrong key.** The editor's model saves a text field with a space in it as one
+  quoted word (`node 2 Key "right exact"`); the game took that whole word as the key name, fell back to its first letter (`r`), and
+  lost "exact". Every generated Move with keys read `down` as `d`, which the right arrow also holds. The game now reads
+  `"right exact"` like `right exact` (`NodeGraph.cpp`, the Key block), as the checker already did. Hand-made graphs never had the
+  word "exact" in the editor, so nothing that worked before changes.
+- **The editor's load turned a made block into a Quick block.** A Switch On Or Off with only a typed value is upgraded on load to
+  the Show Or Hide This Quick block (`QbConvertOldNode`); the gate's save / load / save caught it on Collect on touch's hide block.
+  A block that a `#ob node` record names is now left as it is (rules never hold Quick blocks).
+
+**Changed from the design.** The first three rules use `OnOverlapBegin` and `SetOn` (the Stage 1 names) where 3.3 wrote `OnTrigger`
+and `SetActive`. Keep a score alone makes no block (only the shared variable), and the content check that players and Live Updates
+use refuses a graph with no block ("the graph has no nodes"); every other generated graph passes it. Left as is: Keep a score is
+always used with a rule that makes blocks.
+
+**Tests.** `vs_builder` (332 checks, all written for this stage except the 120 of Stages 0 and 1): the built-in rules load with no
+problem, topics are headings of the app's "What do you want to do?" list; the body language (IF, conditions, ten malformed bodies
+each with its line, REPEAT numbering and `@prev` / `@first` / `@last`, an empty list, the 64-item limit, FN); 24 rule files the loader
+must refuse, each for its stated reason, and an error hidden in a branch the defaults skip; a duplicate id refused; Move With Keys
+byte for byte; Collect Coin On Touch still scores and hides; setups; the resolver (auto-added provider first, hidden questions,
+parts, plan order independent of setup order, ten problem cases); eight goldens (`tests/golden/okaybuilder/*.okayvs`, text graphs:
+`OKAY_UPDATE_GOLDENS=1` rewrites them), each with no checker problem, a byte-identical round trip, records, and the content check;
+section ids across two builds; the person's blocks kept in place with their own problems not blocking; a refused setup and a clashing
+variable changing nothing; an adopted variable; the gate refusing a build whose own On Start does nothing (REPEAT over an empty list);
+FN and REPEAT through a test rule (`tests/builder/count.points.okayrule`) built twice into one graph (`AddUp`, `AddUp2`,
+`counted_total`, `counted_total_2`) and run (6 and 30); and in a scene: the score starts at 5, the arrows / own keys / W A S D left
+and right only move the object the right way and not otherwise, a coin gives 2 and hides, two pickups with tags A and B on one
+object add 1 and 10 to one score and ignore tag C, all three together. One setup's resolve, build and gate costs about 1 ms (the seven
+goldens in 6-9 ms on the shared build machine). `automation` (`vs.build`: two sections, parts and needs, a refused setup leaves the
+file alone, Undo puts it back). `okayui_visual_script_app` opens four generated graphs and Frame All shows every block.
+**Results.** First runs failed, and each was fixed: `vs_builder` 32 failures on its first run (the gate's save / load / save caught
+the Quick-block upgrade on load; the Key block's quoted text field; my own wrong expectations: the arrow keys are fed by
+`Input::KeyFromName`, not the letter `r`, a frame step is limited, so the distances were lowered, and "both" gives W A S D as the second
+key), then 25, 6, 3, 0. After merging main (with Stage 2 merged as #1708), built and run again: `vs_builder` 332 checks,
+`vs_quick_blocks` 1,632, `automation` 1,181, `engine_registry` 38 (after `scripts/okay_registry.json` got `vs.build`),
+`okayui_visual_script_app` 575, `okayui_visual_script_work` 67, and the other 60 programs of 11.3's list (every `vs_*` program,
+`content_validators`, `build_pipeline`, `physics_queries_ext`, `action_graph`, `visualscript`, `examples_work`, `templates_work`,
+`okay_api`, `scripting_examples`, `save_nocode`, `scripting_density`, `inventory_script`, `module_vs_weapons`): all 0 failures except
+two, which fail the same way on main and are not this stage's: `vs_categories` (91) and `vs_palette_categories` (90), every one an
+`Okay.World.*` engine-API block that main's #1705 added with no palette place. `capi` was not built (not a target in this build
+folder, which has the editor programs off). Not run: anything on Windows.
+
+**Not done in Stage 3.** Scenarios are read and kept, not run (the harness is Stage 5); the ban list (step 5); the typed part table
+replacing `VsAddTemplateComponents`'s word matching, and adding parts (Stage 4, with the paired undo); reading the records back
+(Stage 4); `vs.build_preview`, `vs.build_rules`, `vs.build_test` (only `vs.build` was in this stage); the Windows run of the goldens.
 
 ## 12. Accepted limits
 

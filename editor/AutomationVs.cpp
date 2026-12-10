@@ -7,10 +7,17 @@
 // vs.inspect with details is what it draws (titles, plain sentences, badges, plugs, typed values, problems), vs.palette is
 // the Add Block list's topics and search (the Visual Script app's rules: VsPlaceForNode, VsMatchScore, VsNodeHelp), vs.recipes
 // and vs.add_recipe the one-click recipes (VsRecipes, VsInsertRecipe, VsAddTemplateComponents), vs.duplicate and
-// vs.disconnect a block's menu. Our own code.
+// vs.disconnect a block's menu, and vs.build OkayBuilder's guided scripts made from a setup (docs/design/okaybuilder.md). Our own code.
 #include "AutomationEditor.hpp"
 #include "VisualScriptModel.hpp"
 
+#include "okay/Components/AudioSource.hpp"
+#include "okay/Components/TextRenderer.hpp"
+#include "okay/Physics/Collider2D.hpp"
+#include "okay/Physics/Collider3D.hpp"
+#include "okay/Physics/Rigidbody2D.hpp"
+#include "okay/Physics/Rigidbody3D.hpp"
+#include "okay/VisualScript/Builder/OkayBuilder.hpp"   // vs.build: OkayBuilder's rules, resolver, writer and gate
 #include "okay/VisualScript/VsNodeRegistry.hpp"   // VsNodeSuppressed: blocks the Add Block list never offers
 #include "okay/VisualScript/VsTypes.hpp"
 
@@ -479,6 +486,49 @@ void AddVsCommands(Registry& reg) {
                   if (r.ok && go) vsed::VsAddTemplateComponents(go, rc->add);
                   return r;
               }, {code::NotFound}));
+    r.Add(EditorCommand("vs.build", "OkayBuilder: make a visual script from a setup (rules and answers, the text form `okaybuilder 1 setup` / `use <label> <rule id>` / `set <label> <question> <value>`). Each rule becomes one framed part below what is there, with records that let it be changed later; a setup with a problem, or a result that fails OkayBuilder's checks, changes nothing and says why. One undo step. With an object: `object has` questions read its parts, and the result lists the parts it still needs.",
+              {kGraph, okay::automation::Arg("setup", ParamType::String, "The setup text.", true),
+               okay::automation::Arg("object", ParamType::String, "The object that runs the graph (its parts are read, never changed).")},
+              "{sections: [{id, label, rule, blocks: [ids], frame}], parts: [names], needs: [names], problems: [{code, message, section}], graph, issues, errors}",
+              flag::Undoable, [](Call& c, EditorState& ed) {
+                  std::set<std::string> has;
+                  if (c.Has("object")) {
+                      okay::automation::Error err;
+                      okay::GameObject* go = okay::automation::FindObject(ed.scene(), c.Str("object"), err);
+                      if (!go) return okay::automation::Fail(err);
+                      // The object's parts in OkayBuilder's words (the part table, okay/VisualScript/Builder/OkayBuilder.hpp).
+                      for (okay::Collider3D* col : go->GetComponents<okay::Collider3D>()) has.insert(col->isTrigger ? "Trigger" : "Solid");
+                      for (okay::Collider2D* col : go->GetComponents<okay::Collider2D>()) has.insert(col->isTrigger ? "Trigger" : "Solid");
+                      if (go->GetComponent<okay::Rigidbody3D>() || go->GetComponent<okay::Rigidbody2D>()) has.insert("Rigidbody");
+                      if (go->GetComponent<okay::AudioSource>()) has.insert("Audio");
+                      if (go->GetComponent<okay::TextRenderer>()) has.insert("Text");
+                  }
+                  const std::string setup = c.Str("setup");
+                  okay::vs::builder::BuildResult built;
+                  Result r = EditGraph(c, ed, false, [&](VsEditGraph& g) {
+                      built = okay::vs::builder::BuildSetup(g, setup, has);
+                      if (!built.ok) {
+                          Value ps = Value::Arr();
+                          std::string words;
+                          for (const auto& p : built.problems) {
+                              ps.Push(Value::Obj().Set("code", Value::Str(p.code)).Set("message", Value::Str(p.message)).Set("section", Value::Str(p.section)));
+                              words += (words.empty() ? "" : " ") + p.message;
+                          }
+                          return Result::Fail(code::Refused, "Nothing was made: " + words, Value::Obj().Set("problems", std::move(ps)));
+                      }
+                      Value secs = Value::Arr(), parts = Value::Arr(), needs = Value::Arr();
+                      for (const auto& s : built.sections) {
+                          Value ids = Value::Arr();
+                          for (int id : s.blocks) ids.Push(Value::Num(id));
+                          secs.Push(Value::Obj().Set("id", Value::Str(s.id)).Set("label", Value::Str(s.label)).Set("rule", Value::Str(s.rule))
+                                        .Set("blocks", std::move(ids)).Set("frame", Value::Str(s.frameText)));
+                      }
+                      for (const std::string& p : built.parts) { parts.Push(Value::Str(p)); if (!has.count(p)) needs.Push(Value::Str(p)); }
+                      return Result::Ok(Value::Obj().Set("sections", std::move(secs)).Set("parts", std::move(parts)).Set("needs", std::move(needs))
+                                            .Set("problems", Value::Arr()));
+                  });
+                  return r;
+              }, {code::NotFound, code::Refused}));
 }
 
 } // namespace oked::automation

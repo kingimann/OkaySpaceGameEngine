@@ -1,0 +1,47 @@
+okaybuilder 1 rule
+id okay.core/pickup.score
+version 1
+title "Collect on touch"
+says "When something touches this object, add points and hide it."
+topic "Score and health"
+ask points Number 1 "How many points?" min 0 max 1000
+ask who Choice anything "Who can collect it?" choices "Anything~anything|Only things with a tag~tag"
+ask tag Tag Player "Which tag?" when who==tag default from tag.player
+ask sound Bool yes "Play this object's sound?"
+requires score.total auto okay.core/score.keep
+part Trigger
+part Audio when sound==yes
+needs other Rigidbody
+graph
+IF who==tag
+N touch OnTagEnter {tag}
+E OnTagEnter:{tag} touch
+ELSE
+N touch OnOverlapBegin
+E OnOverlapBegin touch
+END
+N add AddSceneVar {slot:score.total}
+D add Amount {v:points}
+N hide SetOn self
+D hide On 0
+X touch 0 add
+IF sound==yes
+N play PlaySound
+X add 0 play
+X play 0 hide
+ELSE
+X add 0 hide
+END
+IN touch
+NOTE "Collect: gives {points} point(s), then hides"
+end
+scenario collects_once
+uses event:touch
+disturbs hides:self
+scene other Toucher tag answer:tag with Rigidbody
+touch Toucher self
+until inactive self within 30 frames
+expect var {slot:score.total} changed by answer:points
+expect once add
+holds always
+end

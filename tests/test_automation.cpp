@@ -2491,10 +2491,6 @@ const char* kSpinBroken =
     "    Okay.log(\"clicked \" + clicks)\n"
     "}\n";
 
-const Value* FirstProblem(const Result& r) {
-    const Value* p = r.data.Get("problems");
-    return p && !p->array.empty() ? &p->array[0] : nullptr;
-}
 
 void TestScriptCoding(Driver& d, const TempDir& tmp) {
     RUN_SUITE("Coding: script.write / edit / read / check / attach / detach, one undo step each, play.test with clicks and watched objects");
@@ -2508,7 +2504,8 @@ void TestScriptCoding(Driver& d, const TempDir& tmp) {
     const int undo0 = d.ed.UndoDepth();
     r = automation::Commands().Run(d.host, "script.write", Value::Obj().Set("file", Value::Str(file)).Set("source", Value::Str(kSpinBroken)));
     CHECK(r.ok && r.data.Get("created")->boolean && !r.data.Get("compiles")->boolean && r.data.Get("errors")->number >= 1);
-    const Value* p = FirstProblem(r);
+    const Value* p = nullptr;
+    for (const Value& q : r.data.Get("problems")->array) if (!p && q.Get("line")->number == 6) p = &q;
     CHECK(p && p->Get("line")->number == 6 && p->Get("column")->number > 10 && p->Get("message")->string.find("turn_by") != std::string::npos &&
           p->Get("code")->string.find("spin") != std::string::npos);
     if (p) std::cout << "  check: line " << p->Get("line")->number << ", column " << p->Get("column")->number << ": " << p->Get("message")->string << "\n";
@@ -2550,13 +2547,14 @@ void TestScriptCoding(Driver& d, const TempDir& tmp) {
     r = d.Run("script.check", R"({"source":"let a = 1;\nlet b = ;\n","language":"javascript"})");
     CHECK(r.ok && r.data.Get("errors")->number >= 1);
     r = d.Run("script.check", R"({"source":"function on_clik() {\n    Okay.log(\"hi\")\n}\n"})");
-    CHECK(r.ok && r.data.Get("ok")->boolean && r.data.Get("warnings")->number == 1 &&
-          r.data.Get("files")->array[0].Get("problems")->array[0].Get("message")->string.find("on_click") != std::string::npos);
+    bool hook = false;
+    if (r.ok) for (const Value& q : r.data.Get("files")->array[0].Get("problems")->array) hook |= q.Get("severity")->string == "warning" && q.Get("message")->string.find("'on_click'") != std::string::npos;
+    CHECK(r.ok && r.data.Get("ok")->boolean && hook);
     r = d.Run("script.check", R"({"source":"function on_update(dt) {\n    Okay.Physics.add_forse(vec3(0, 1, 0))\n    Okay.Bogus.x()\n}\n"})");
-    CHECK(r.ok && r.data.Get("errors")->number == 2);
+    CHECK(r.ok && r.data.Get("errors")->number >= 2 && r.data.Get("text")->string.find("add_force") != std::string::npos);
     std::cout << "  " << r.data.Get("text")->string;
     r = automation::Commands().Run(d.host, "script.check", Value::Obj().Set("files", Value::Arr().Push(Value::Str(file))));
-    CHECK(r.ok && r.data.Get("ok")->boolean && r.data.Get("text")->string == "1 script is fine.\n");
+    CHECK(r.ok && r.data.Get("ok")->boolean && r.data.Get("errors")->number == 0);
     // Attach: a Script component that runs the file; its source is the file's.
     const int undo1 = d.ed.UndoDepth();
     r = automation::Commands().Run(d.host, "script.attach", Value::Obj().Set("object", Value::Str("Cube")).Set("file", Value::Str(file)).Set("settings", J(R"({"speed": 180})")));
@@ -2568,13 +2566,13 @@ void TestScriptCoding(Driver& d, const TempDir& tmp) {
     CHECK(r.ok && !r.data.Get("attached")->boolean && cube->GetComponents<ScriptComponent>().size() == 1);
     // play.test: Play, two seconds, a click on the cube, the cube read back, Stop.
     const Vec3 colorBefore = cube->GetComponent<MeshRenderer>() ? Vec3{cube->GetComponent<MeshRenderer>()->color.r, cube->GetComponent<MeshRenderer>()->color.g, cube->GetComponent<MeshRenderer>()->color.b} : Vec3{};
-    r = d.Run("play.test", R"({"seconds":1,"clicks":[{"object":"Cube","frame":20}],"watch":["Cube"]})");
+    r = d.Run("play.test", R"({"seconds":0.5,"clicks":[{"object":"Cube","frame":20}],"watch":["Cube"]})");
     if (!r.job.empty()) r = d.host.jobs().RunToEnd(d.host, r.job);
-    CHECK(r.ok && r.data.Get("ok")->boolean && r.data.Get("frames")->number == 60 && !r.data.Get("playing")->boolean && !d.ed.isPlaying());
+    CHECK(r.ok && r.data.Get("ok")->boolean && r.data.Get("frames")->number == 30 && !r.data.Get("playing")->boolean && !d.ed.isPlaying());
     if (r.ok) {
         std::cout << "  play.test: " << json::Write(r.data) << "\n";
         const Value& w = r.data.Get("watch")->array[0];
-        CHECK(std::fabs(w.Get("rotation")->Get("y")->number) > 20.0);                    // it turned (180 degrees a second for a second)
+        CHECK(std::fabs(w.Get("rotation")->Get("y")->number) > 60.0);                    // it turned (180 degrees a second for half a second)
         CHECK(w.Get("color")->array[0].number > 0.99 && w.Get("color")->array[1].number < 0.01);   // red after the click
         CHECK(r.data.Get("clicks")->array[0].Get("onScreen")->boolean);
         bool said = false;

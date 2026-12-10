@@ -226,9 +226,11 @@ void CheckApiNames(const std::string& src, const std::string& language, std::vec
         if (p < code.size() && code[p] == '.') { ++p; secondAt = p; second = word(p); }
         if (first.empty()) { at = p; continue; }
         bool onSecond = false;
-        const std::string msg = OkayApiUnknownName(first, second, cs, onSecond);
+        std::string msg = OkayApiUnknownName(first, second, cs, onSecond);
         if (!msg.empty()) {
             Problem pr;
+            // No near name: the area's calls, so the right one can be picked without another lookup.
+            if (onSecond && msg.find("did you mean") == std::string::npos) msg += " " + OkayApiAreaSummary(first, cs);
             LineColumn(src, onSecond && secondAt != std::string::npos ? secondAt : at + 5, pr.line, pr.column);
             pr.message = msg;
             out.push_back(pr);

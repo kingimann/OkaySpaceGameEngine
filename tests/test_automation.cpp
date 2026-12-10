@@ -2802,6 +2802,56 @@ void TestHostCapture(Driver& d, const TempDir& tmp) {
     oked::automation::ViewCaptureHook() = nullptr;
 }
 
+// ---- Transactions: automation.batch (all or nothing, one undo step) and undo.checkpoint / undo.rollback -----------------
+
+void TestTransactions(Driver& d) {
+    RUN_SUITE("Transactions: automation.batch all or nothing in one undo step, checked first; checkpoints and rollback across commands");
+    CHECK(d.Run("scene.new", R"({"template":"empty","discard":true})").ok);
+    const int d0 = d.ed.UndoDepth();
+    Result r = d.Run("automation.batch", R"({"steps":[
+        {"command":"object.create","params":{"kind":"cube","name":"TxA"}},
+        {"command":"transform.set","params":{"object":"TxA","position":[0,2,0]}},
+        {"command":"scene.info"},
+        {"command":"object.create","params":{"kind":"sphere","name":"TxB"}}]})");
+    CHECK(r.ok && r.data.Get("undoSteps")->number == 1 && r.data.Get("results")->array.size() == 4 && d.ed.UndoDepth() == d0 + 1);
+    CHECK(d.ed.scene().Find("TxA") && d.ed.scene().Find("TxB") && std::fabs(d.ed.scene().Find("TxA")->transform->localPosition.y - 2.0f) < 1e-4f);
+    CHECK(d.Run("undo.undo").ok && !d.ed.scene().Find("TxA") && !d.ed.scene().Find("TxB"));
+    CHECK(d.Run("undo.redo").ok && d.ed.scene().Find("TxA") && d.ed.scene().Find("TxB"));
+    // A step that fails: the ones before it are taken back.
+    const int d1 = d.ed.UndoDepth();
+    const std::size_t n1 = d.ed.scene().Objects().size();
+    r = d.Run("automation.batch", R"({"steps":[
+        {"command":"object.create","params":{"kind":"cube","name":"TxC"}},
+        {"command":"object.rename","params":{"object":"TxA","name":"Renamed"}},
+        {"command":"object.rename","params":{"object":"NoSuchThing","name":"X"}}]})");
+    CHECK(!r.ok && r.error.code == "not_found" && r.error.details.Get("failedStep")->number == 3 && r.error.details.Get("rolledBack")->boolean);
+    CHECK(!d.ed.scene().Find("TxC") && d.ed.scene().Find("TxA") && !d.ed.scene().Find("Renamed") && d.ed.UndoDepth() == d1 && d.ed.scene().Objects().size() == n1);
+    // Checked before anything runs: an unknown command, bad parameters, something that cannot be undone.
+    r = d.Run("automation.batch", R"({"steps":[{"command":"object.create","params":{"kind":"cube","name":"TxD"}},{"command":"object.create","params":{"kind":"cube","bogus":1}}]})");
+    CHECK(!r.ok && r.error.code == "invalid_params" && r.error.message.find("Step 2") == 0 && !d.ed.scene().Find("TxD"));
+    r = d.Run("automation.batch", R"({"steps":[{"command":"object.create","params":{"kind":"cube","name":"TxD"}},{"command":"scene.save","params":{"path":"/tmp/x.okayscene"}}]})");
+    CHECK(!r.ok && r.error.message.find("cannot be undone") != std::string::npos && !d.ed.scene().Find("TxD"));
+    CHECK(d.Run("automation.batch", R"({"steps":[{"command":"no.such"}]})").error.code == "invalid_params");
+    // Not atomic: runs on, reports each.
+    r = d.Run("automation.batch", R"({"atomic":false,"steps":[
+        {"command":"object.create","params":{"kind":"cube","name":"TxE"}},
+        {"command":"object.rename","params":{"object":"NoSuchThing","name":"X"}},
+        {"command":"object.create","params":{"kind":"cube","name":"TxF"}}]})");
+    CHECK(r.ok && !r.data.Get("ok")->boolean && !r.data.Get("results")->array[1].Get("ok")->boolean && d.ed.scene().Find("TxE") && d.ed.scene().Find("TxF"));
+    // Checkpoints: three separate commands, then one rollback takes them all back.
+    CHECK(d.Run("undo.checkpoint", R"({"name":"try"})").ok);
+    const int d2 = d.ed.UndoDepth();
+    CHECK(d.Run("object.create", R"({"kind":"cube","name":"Cp1"})").ok && d.Run("object.create", R"({"kind":"cube","name":"Cp2"})").ok &&
+          d.Run("transform.set", R"({"object":"Cp1","position":[5,0,0]})").ok);
+    r = d.Run("undo.rollback", R"({"name":"try"})");
+    CHECK(r.ok && r.data.Get("undone")->number == 3 && d.ed.UndoDepth() == d2 && !d.ed.scene().Find("Cp1") && !d.ed.scene().Find("Cp2") && d.ed.scene().Find("TxE"));
+    CHECK(d.Run("undo.rollback", R"({"name":"try"})").ok);   // nothing since: nothing undone
+    CHECK(d.Run("undo.rollback", R"({"name":"never"})").error.code == "not_found");
+    CHECK(d.Run("scene.new", R"({"template":"empty","discard":true})").ok);
+    CHECK(d.Run("object.create", R"({"kind":"cube","name":"Other"})").ok);
+    CHECK(d.Run("undo.rollback", R"({"name":"try"})").error.code == "refused");   // a new scene: the history no longer reaches it
+}
+
 int main() {
     RUN_SUITE("automation");
     Log::console = false;
@@ -2834,6 +2884,7 @@ int main() {
         TestAgentCodingLoop(d, tmp);
         TestModelingProps(d, tmp);
         TestHostCapture(d, tmp);
+        TestTransactions(d);
 #if !defined(_WIN32) && defined(OKAY_TEST_PYTHON)
         TestClaudeCodeBackend(d, tmp);
 #endif

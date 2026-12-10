@@ -327,7 +327,8 @@ fallback. Left: run it in the editor on the owner's PC (unverified here); `world
 **Stage 4 - lighting evaluation.** Built early, with stage 2 (`world.lighting`, C2). Left: measure the Scene view's
 own picture once stage 3 gives one (sky, water and post effects change what is too dark or bright).
 
-**Stage 5 - the loop without a person.** Exists: the agent loop, limits, approval, undo of a run. Gap: a build mode
+**Stage 5 - the loop without a person.** (2026-12-10: `automation.batch` all or nothing and `undo.checkpoint` /
+`undo.rollback` were added for the Core lane, tracker C-3 to C-5; the per-object undo is still to do, C-10.) Exists: the agent loop, limits, approval, undo of a run. Gap: a build mode
 that runs build - check - look - fix until `world.check` is clean and a picture budget is used, without asking at
 every step (the owner chooses the limits); the undo step made cheaper for big scenes (a per-object delta instead of
 writing the whole scene). Test: the agent with a fake API reaches a clean check in a bounded number of requests; undo

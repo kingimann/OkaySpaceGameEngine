@@ -466,6 +466,99 @@ void AddUndoCommands(Registry& r) {
               }));
 }
 
+// ---- Transactions and checkpoints (automation.batch, undo.checkpoint / undo.rollback) -----------------------------------
+
+/// A named place in the undo history: how deep it was and the names of the newest steps then, so a rollback can see
+/// that the history it would undo is still the one that was marked (a new scene, or steps dropped off the end, change it).
+struct Checkpoint {
+    int depth = 0;
+    std::vector<std::string> names;
+};
+std::map<std::string, Checkpoint>& Checkpoints() { static std::map<std::string, Checkpoint> m; return m; }
+
+std::vector<std::string> NewestNames(EditorState& ed, std::size_t skip, std::size_t n) {
+    const std::vector<std::string> all = ed.undoStack().UndoNames(skip + n);
+    return all.size() > skip ? std::vector<std::string>(all.begin() + (std::ptrdiff_t)skip, all.end()) : std::vector<std::string>();
+}
+
+void AddTransactionCommands(Registry& r) {
+    r.Add(EditorCommand("undo.checkpoint", "Mark the editor's history now under a name, so undo.rollback can take everything after it back in one call (several commands, a whole try).",
+              {Arg("name", ParamType::String, "The checkpoint's name.", true)}, "{name, depth}", 0, [](Call& c, EditorState& ed) {
+                  ed.CaptureUnannouncedEdits();
+                  Checkpoint cp;
+                  cp.depth = ed.UndoDepth();
+                  cp.names = NewestNames(ed, 0, 5);
+                  Checkpoints()[c.Str("name")] = cp;
+                  return Result::Ok(Value::Obj().Set("name", Value::Str(c.Str("name"))).Set("depth", Value::Num(cp.depth)));
+              }));
+    r.Add(EditorCommand("undo.rollback", "Take back every change made since a checkpoint (undo.checkpoint), as Edit > Undo would one at a time: scene changes and the files commands wrote. Refused when the history no longer reaches it (a new scene was opened, or more steps were made than the history keeps).",
+              {Arg("name", ParamType::String, "The checkpoint's name.", true)}, "{name, undone, depth}", flag::Mutates, [](Call& c, EditorState& ed) {
+                  auto it = Checkpoints().find(c.Str("name"));
+                  if (it == Checkpoints().end()) return Result::Fail(code::NotFound, "There is no checkpoint '" + c.Str("name") + "' (undo.checkpoint makes one).");
+                  ed.CaptureUnannouncedEdits();
+                  const int now = ed.UndoDepth(), steps = now - it->second.depth;
+                  if (steps < 0 || (std::size_t)now >= ed.undoStack().MaxCommands() || NewestNames(ed, (std::size_t)steps, 5) != it->second.names)
+                      return Result::Fail(code::Refused, "The history no longer reaches checkpoint '" + c.Str("name") + "' (a new scene, steps undone past it, or more steps than the history keeps).");
+                  int done = 0;
+                  for (int i = 0; i < steps; ++i) { if (!ed.CanUndo() || !ed.Undo()) break; ++done; }
+                  if (done != steps) return Result::Fail(code::Failed, "Only " + std::to_string(done) + " of " + std::to_string(steps) + " steps could be undone: " + ed.UndoError());
+                  return Result::Ok(Value::Obj().Set("name", Value::Str(c.Str("name"))).Set("undone", Value::Num(done)).Set("depth", Value::Num(ed.UndoDepth())));
+              }, {code::NotFound, code::Refused, code::Failed}));
+
+    r.Add(EditorCommand("automation.batch", "Run several commands in one call as ONE undo step. atomic (the default): all of them apply or none do: every step is checked first (it exists, its parameters fit, it can be taken back), and when one fails the steps before it are undone. Read-only commands may be mixed in; commands that cannot be undone (scene.save, play.*) only with atomic false.",
+              {Arg("steps", ParamType::Array, "[{command, params}] in order (at most 100).", true),
+               ArgDefault("atomic", ParamType::Boolean, "All or none (true), or run on and report each step (false).", Value::Boolean(true)),
+               Arg("name", ParamType::String, "The undo step's name (default: Batch).")},
+              "{ok, results: [{command, ok, data | error}], undoSteps} or the failure with {failedStep, results, rolledBack}", flag::Mutates, [](Call& c, EditorState& ed) {
+                  const Value* list = c.Get("steps");
+                  if (!list || list->array.empty() || list->array.size() > 100) return Result::Fail(code::InvalidParams, "steps holds 1 to 100 commands.");
+                  const bool atomic = c.Bool("atomic", true);
+                  if (atomic && ed.isPlaying()) return Result::Fail(code::Refused, "An all-or-nothing batch cannot run while the game plays (nothing it does then can be undone).");
+                  Registry& table = okay::automation::Commands();
+                  // Check every step before any runs.
+                  for (std::size_t i = 0; i < list->array.size(); ++i) {
+                      const Value& st = list->array[i];
+                      const std::string which = "Step " + std::to_string(i + 1);
+                      const Value* cmd = st.Get("command");
+                      if (!cmd || !cmd->IsString()) return Result::Fail(code::InvalidParams, which + " names no command.");
+                      const okay::automation::Command* k = table.Find(cmd->string);
+                      if (!k) return Result::Fail(code::InvalidParams, which + ": there is no command '" + cmd->string + "'.");
+                      const std::string target = k->aliasOf.empty() ? k->name : k->aliasOf;
+                      if (target == "automation.batch" || target == "undo.rollback") return Result::Fail(code::InvalidParams, which + ": " + target + " cannot run inside a batch.");
+                      if (atomic && (k->flags & flag::Mutates) && !(k->flags & flag::Undoable))
+                          return Result::Fail(code::InvalidParams, which + ": " + cmd->string + " cannot be undone, so it cannot be part of an all-or-nothing batch (atomic false runs it).");
+                      const Value* params = st.Get("params");
+                      const std::string bad = okay::automation::Registry::Validate(*k, params ? *params : Value::Obj());
+                      if (!bad.empty()) return Result::Fail(code::InvalidParams, which + " (" + cmd->string + "): " + bad);
+                  }
+                  const int before = ed.UndoDepth();
+                  Value results = Value::Arr();
+                  int failed = -1;
+                  Result firstError;
+                  c.host().BeginEdit(c.Str("name", "Batch"));
+                  for (std::size_t i = 0; i < list->array.size(); ++i) {
+                      const Value& st = list->array[i];
+                      const Value* params = st.Get("params");
+                      Result r = table.Run(c.host(), st.Get("command")->string, params ? *params : Value::Obj());
+                      Value row = Value::Obj().Set("command", *st.Get("command")).Set("ok", Value::Boolean(r.ok));
+                      if (r.ok) row.Set("data", r.data);
+                      else row.Set("error", Value::Obj().Set("code", Value::Str(r.error.code)).Set("message", Value::Str(r.error.message)));
+                      results.Push(std::move(row));
+                      if (!r.ok && failed < 0) { failed = (int)i; firstError = r; }
+                      if (!r.ok && atomic) break;
+                  }
+                  c.host().EndEdit(failed < 0);
+                  if (failed >= 0 && atomic) {
+                      // Take back what the steps before it did: they were one step of the history.
+                      bool rolledBack = ed.UndoDepth() == before;
+                      if (!rolledBack && ed.UndoDepth() == before + 1 && ed.CanUndo()) rolledBack = ed.Undo() && ed.UndoDepth() == before;
+                      return Result::Fail(firstError.error.code, "Step " + std::to_string(failed + 1) + " failed: " + firstError.error.message + (rolledBack ? " Nothing was changed." : " The steps before it could not all be undone."),
+                                          Value::Obj().Set("failedStep", Value::Num(failed + 1)).Set("results", std::move(results)).Set("rolledBack", Value::Boolean(rolledBack)));
+                  }
+                  return Result::Ok(Value::Obj().Set("ok", Value::Boolean(failed < 0)).Set("results", std::move(results)).Set("undoSteps", Value::Num(ed.UndoDepth() - before)));
+              }, {code::InvalidParams, code::Refused}));
+}
+
 // ---- play.* (runtime testing) ----------------------------------------------------------------------------------------
 
 /// A click play.test gives on an object: pressed on frame `frame`, let go on the next one, at the object's middle as
@@ -882,6 +975,7 @@ void AddEditorCommands(Registry& r) {
     AddSceneCommands(r);
     AddObjectCommands(r);
     AddUndoCommands(r);
+    AddTransactionCommands(r);
     AddPlayCommands(r);
     AddUiCommands(r);
     AddPrefabModeCommands(r);

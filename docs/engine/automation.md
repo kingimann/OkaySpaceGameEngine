@@ -240,6 +240,15 @@ audit's C4 for the modeling system's own work.
 the software picture (`testing::SceneViewFor`). Headless hosts, bigger pictures and failures use the software renderer;
 the answer names the renderer (`renderer` asks for one). Audit part C5.
 
+## Transactions and checkpoints (round 6, Core lane)
+
+Tracker rows C-3 to C-5 (`docs/design/automation_capabilities.md`). `automation.batch`: several commands in one call
+as ONE undo step; atomic by default: every step is checked first (it exists, its parameters fit the schema, it can be
+undone: `scene.save`, `play.*` and other changing commands without undo are refused unless `atomic` is false), and when
+a step fails the steps before it are undone (one Undo of the batch's step). `undo.checkpoint {name}` marks the history;
+`undo.rollback {name}` undoes everything after it, refused when the history no longer reaches it (a new scene, steps
+undone past it, or more steps than the history keeps). Both are in `editor/AutomationEditor.cpp` on `EditorState`'s undo.
+
 ## Where the commands live (each calls the system that already does the work)
 
 | Group | File | Calls |
@@ -251,6 +260,7 @@ the answer names the renderer (`renderer` asks for one). Audit part C5.
 | project, scene.list/check, vs.list/check, asset, build, cli.run | `tools/okay-cli/AutomationCli.cpp` | `okaycli::Main` with `--json` (the okay command line's own code) |
 | op.list, op.run, op.<menu item id> | `editor/AutomationOps.cpp` | the menu models, main.cpp's menu functions (`Hooks()`), `editor/MenuActions.cpp`, the toolbar model (`ToolbarModel.hpp`) |
 | job, light, nav, material, terrain, animgraph, timeline | `engine/src/Automation/SystemCommands.cpp` | the host's JobTable, SceneLightBake, NavMeshSurface::StartBake / PollBake, Material (.okaymat), Terrain's brushes, AnimStateMachine, Sequence (.okayseq) |
+| automation.batch, undo.checkpoint / rollback | `editor/AutomationEditor.cpp` | `Registry::Validate` / `Run`, `EditorHost::BeginEdit` / `EndEdit`, `EditorState::Undo` |
 | prefab.open / save / revert / close / state, editor.tools | `editor/AutomationEditor.cpp` | EditorState's prefab mode (OpenPrefab, SavePrefab, RevertPrefab, ClosePrefab), the toolbar model |
 | world.*, scene.environment, view.* | `engine/src/Automation/WorldCommands.cpp` | `okay::world` (WorldBuild.hpp), `Scene::RenderSettings`, `Host::EditorView` / `SetEditorView` |
 | registry.get | `engine/src/Automation/EngineRegistry.cpp` | the command table, component.types / describe, `OkayApiEntries`, `world::Kinds`, the asset type table |

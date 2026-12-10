@@ -1163,6 +1163,9 @@ static const std::map<std::string, std::pair<std::string, PropertyValue>>& Compa
         {"Tilemap.tileRows", {"Tilemap.tileset", PropertyValue::MakeAssetPath("t.png")}},
         {"CameraFollow.boundsMin", {"CameraFollow.keepInside", PropertyValue::MakeBool(true)}},
         {"CameraFollow.boundsMax", {"CameraFollow.keepInside", PropertyValue::MakeBool(true)}},
+        // a particle flipbook's cycles and mixing are written only when the picture has more than one frame (round 15)
+        {"ParticleSystem.sheetCycles", {"ParticleSystem.sheetColumns", PropertyValue::MakeInt(4)}},
+        {"ParticleSystem.sheetBlend", {"ParticleSystem.sheetColumns", PropertyValue::MakeInt(4)}},
     };
     return companion;
 }

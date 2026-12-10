@@ -1,0 +1,820 @@
+// The standard library modules of the script VM (LANGUAGE_COMPLETENESS U-16, design note 178): `import okay.math`,
+// `okay.text`, `okay.random`, `okay.time`, `okay.json` and `okay.log` in `okayscript script` give the same names as
+// the native library (okayscript/okay/*.okay) with the same answers, for the parts a game script uses; `Set<T>()` is
+// the prelude's set. Each function is a native named "okay.<module>.<Name>"; the module's value (what `import` binds)
+// maps each name to it (BasicRuntime::library). A library object (a Rng, a DateTime, a Logger, a Set) is a map with
+// "__lib": its type's native name, and its methods are the natives "<type>.<Method>" (BasicRuntime::LibraryMethod).
+//
+// The maths are the C++ standard library's <cmath> (the VM's C++ helpers), not a second copy of okay.math: the exact
+// functions (Sqrt, Floor, Fma, Ldexp, ...) give the same bits as okay.math; the others are worked out in long double
+// (64 bits of significand on x86, 113 on ARM64) and rounded once to double, which is the correctly rounded answer
+// except next to a halfway point, as okay.math's are (within 0.54 ulp): the two agree on nearly every input, and are
+// never more than 1 ulp apart. The generator is PCG32 with the native library's seeding, streams and ranges (okayscript/okay/random.okay, from
+// O'Neill's PCG paper), so a seed gives the same numbers on both sides; the calendar is okay.time's (days from the
+// civil date by the 400-year cycle). Written for this project from the native library's documented rules; no code of
+// another project.
+#include "okayscript/Stdlib.hpp"
+#include "okayscript/CoreBuiltins.hpp"
+#include "okayscript/detail/Support.hpp"
+#include "okayscript/detail/Text.hpp"
+#include <chrono>
+#include <cmath>
+#include <functional>
+#include <cstdint>
+#include <cstring>
+#include <iostream>
+#include <map>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace okayscript {
+
+namespace {
+
+using V = Value;
+using U64 = std::uint64_t;
+
+// Constants are typed values whatever the model (they are made before it is on).
+// ---- typed values (the typed number model of `okayscript script`; with it off, the engine's rules: a 64-bit whole
+// number and a 32-bit float)
+V Typed(std::int64_t v, IntKind k) { return detail::TypedNumbersOn() ? V::Int(v, k) : V::Int(v); }
+V Long(std::int64_t v) { return Typed(v, IntKind::I64); }
+V Int(std::int64_t v) { return Typed(v, IntKind::I32); }
+V ULong(U64 v) { return Typed((std::int64_t)v, IntKind::U64); }
+V UInt(std::uint32_t v) { return Typed((std::int64_t)v, IntKind::U32); }
+V Real(double d, bool f32) {
+    return detail::TypedNumbersOn() ? V::MakeReal(d, f32 ? RealKind::F32 : RealKind::F64) : V{(float)d};
+}
+
+// Argument i as a float or double (okay.math's `T: Floating`): a whole number is refused, as natively.
+double FloatArg(Args& a, std::size_t i, bool& f32) {
+    if (i < a.Size()) {
+        if (const okayscript::Real* r = a[i].RealPtr()) { f32 = r->kind == RealKind::F32; return r->v; }
+        if (const float* f = a[i].NumberPtr()) { f32 = false; return *f; }   // a number of the engine's rules
+    }
+    if (i >= a.Size()) a.Fail("argument " + std::to_string(i + 1) + " is missing (a float or double)");
+    a.Fail("argument " + std::to_string(i + 1) + " must be a float or double, got " +
+           (a[i].IsNumber() ? std::string("a whole number") : std::string(detail::ValueKindName(a[i]))));
+}
+// Argument i as a whole number (any whole-number type; an unsigned long keeps its bits).
+std::int64_t IntArg(Args& a, std::size_t i) {
+    if (i < a.Size()) {
+        if (const std::int64_t* p = detail::IntOf(a[i])) return *p;
+        if (const float* f = a[i].NumberPtr()) if (*f == std::floor(*f)) return (std::int64_t)*f;
+    }
+    if (i >= a.Size()) a.Fail("argument " + std::to_string(i + 1) + " is missing (a whole number)");
+    a.Fail("argument " + std::to_string(i + 1) + " must be a whole number, got " + detail::ValueKindName(a[i]));
+}
+std::int64_t IntOr(Args& a, std::size_t i, std::int64_t dflt) { return i < a.Size() ? IntArg(a, i) : dflt; }
+std::int64_t FieldInt(const Value::MapRef& m, const char* k) {
+    auto it = m->find(k);
+    if (it == m->end()) return 0;
+    if (const std::int64_t* p = detail::IntOf(it->second)) return *p;
+    return (std::int64_t)it->second.AsNumber();
+}
+Value::MapRef Self(Args& a, const char* type) {
+    auto m = a.Size() ? a[0].AsMap() : nullptr;
+    if (!m || !m->count("__lib") || (*m)["__lib"].AsString() != type) a.Fail(std::string("needs a ") + type);
+    return m;
+}
+V Object(const char* type) {
+    V o = V::MakeMap();
+    (*o.AsMap())["__lib"] = V{std::string(type)};
+    return o;
+}
+// The number kind of a typed whole number (an untyped literal: int, as natively).
+IntKind KindOf(const V& v) {
+    const Int64* p = v.IntValuePtr();
+    return !p || p->kind == IntKind::Lit || p->kind == IntKind::Legacy ? IntKind::I32 : p->kind;
+}
+bool IsUnsigned(IntKind k) { return k == IntKind::U8 || k == IntKind::U16 || k == IntKind::U32 || k == IntKind::U64 || k == IntKind::Char; }
+
+V Marked(const std::string& mod) { V m = V::MakeMap(); (*m.AsMap())["__okay"] = V{mod}; return m; }
+// A module's value: the name of each function, and its constants ("__okay": the module's name, for messages).
+struct ModuleBuilder {
+    Interpreter& in;
+    std::string mod;
+    V exports = Marked(mod);
+    void Fn(const std::string& name, NativeFn fn, Arity arity) {
+        const std::string full = "okay." + mod + "." + name;
+        in.Define(full, std::move(fn), arity);
+        V f = V::MakeMap();
+        (*f.AsMap())["__fn"] = V{full};
+        (*exports.AsMap())[name] = f;
+    }
+    void Const(const std::string& name, const V& v) { (*exports.AsMap())[name] = v; }
+    void Method(const std::string& type, const std::string& name, NativeFn fn, Arity arity) {
+        in.Define(type + "." + name, std::move(fn), arity);
+    }
+    ~ModuleBuilder() {
+        auto& lib = in.Rt().library;
+        if (!lib) lib = std::make_shared<std::map<std::string, V>>();
+        (*lib)[mod] = exports;
+    }
+};
+
+// ---- okay.math ---------------------------------------------------------------------------------------------------
+// IEEE 754's minimumNumber / maximumNumber on doubles (a NaN is missing, -0 below +0), as okay.math's Min and Max.
+double MinNumber(double x, double y, bool isMax) {
+    if (x != x) return y;
+    if (y != y) return x;
+    if (x == y) return (std::signbit(x) != isMax) ? x : y;
+    return (x < y) != isMax ? x : y;
+}
+// Min, Max and Clamp of numbers or texts (okay.math's `T: Ordered`): whole numbers keep their type.
+V Order(Args& a, int which) {   // 0 Min, 1 Max, 2 Clamp
+    const std::size_t n = which == 2 ? 3 : 2;
+    bool text = true, real = false, f32 = true;
+    for (std::size_t i = 0; i < n; ++i) {
+        text = text && a[i].IsString();
+        if (!a[i].IsString() && !a[i].IsNumber()) a.Fail("argument " + std::to_string(i + 1) + " must be a number or text");
+        if (const okayscript::Real* r = a[i].RealPtr()) { real = true; f32 = f32 && r->kind == RealKind::F32; }
+        else if (a[i].NumberPtr()) { real = true; f32 = false; }
+    }
+    if (text) {
+        const std::string x = a[0].AsString(), lo = a[1].AsString();
+        if (which == 0) return V{lo < x ? lo : x};
+        if (which == 1) return V{x < lo ? lo : x};
+        const std::string hi = a[2].AsString();
+        return V{x < lo ? lo : (hi < x ? hi : x)};
+    }
+    for (std::size_t i = 0; i < n; ++i)
+        if (a[i].IsString()) a.Fail("the arguments must all be numbers or all be text");
+    if (real) {
+        // a whole-number literal beside a float takes the float's type
+        for (std::size_t i = 0; i < n; ++i) if (const Int64* p = a[i].IntValuePtr()) if (p->kind != IntKind::Lit) f32 = false;
+        const double x = a[0].AsNumber(), y = a[1].AsNumber();
+        if (which < 2) return Real(MinNumber(x, y, which == 1), f32);
+        const double hi = a[2].AsNumber();
+        return Real(x < y ? y : (x > hi ? hi : x), f32);
+    }
+    IntKind k = IntKind::I32;
+    for (std::size_t i = 0; i < n; ++i) if (const Int64* p = a[i].IntValuePtr()) if (p->kind != IntKind::Lit && p->kind != IntKind::Legacy) k = p->kind;
+    const bool u = IsUnsigned(k);
+    auto less = [u](std::int64_t p, std::int64_t q) { return u ? (U64)p < (U64)q : p < q; };
+    const std::int64_t x = IntArg(a, 0), y = IntArg(a, 1);
+    std::int64_t r;
+    if (which == 0) r = less(y, x) ? y : x;
+    else if (which == 1) r = less(x, y) ? y : x;
+    else { const std::int64_t hi = IntArg(a, 2); r = less(x, y) ? y : (less(hi, x) ? hi : x); }
+    return Typed(r, k);
+}
+
+void InstallMath(Interpreter& in) {
+    ModuleBuilder m{in, "math"};
+    m.Const("PI", V::MakeReal(3.141592653589793, RealKind::F64));
+    m.Const("TAU", V::MakeReal(6.283185307179586, RealKind::F64));
+    m.Const("E", V::MakeReal(2.718281828459045, RealKind::F64));
+    m.Const("INF", V::MakeReal(HUGE_VAL, RealKind::F64));
+    m.Const("NAN", V::MakeReal(std::nan(""), RealKind::F64));
+    // One-argument functions of a float or double: a float is worked out in double and rounded once.
+    struct Unary { const char* name; double (*f)(double); };
+    static const Unary unary[] = {
+        {"Sqrt", [](double x) { return std::sqrt(x); }},   {"Floor", [](double x) { return std::floor(x); }},
+        {"Ceil", [](double x) { return std::ceil(x); }},   {"Trunc", [](double x) { return std::trunc(x); }},
+        {"Round", [](double x) { return std::round(x); }}, {"RoundEven", [](double x) { return std::nearbyint(x); }},
+        {"Exp", [](double x) { return (double)std::exp((long double)x); }},     {"Exp2", [](double x) { return (double)std::exp2((long double)x); }},
+        {"Log", [](double x) { return (double)std::log((long double)x); }},     {"Log2", [](double x) { return (double)std::log2((long double)x); }},
+        {"Log10", [](double x) { return (double)std::log10((long double)x); }}, {"Sin", [](double x) { return (double)std::sin((long double)x); }},
+        {"Cos", [](double x) { return (double)std::cos((long double)x); }},     {"Tan", [](double x) { return (double)std::tan((long double)x); }},
+        {"Asin", [](double x) { return (double)std::asin((long double)x); }},   {"Acos", [](double x) { return (double)std::acos((long double)x); }},
+        {"Atan", [](double x) { return (double)std::atan((long double)x); }},   {"Sinh", [](double x) { return (double)std::sinh((long double)x); }},
+        {"Cosh", [](double x) { return (double)std::cosh((long double)x); }},   {"Tanh", [](double x) { return (double)std::tanh((long double)x); }},
+        {"Asinh", [](double x) { return (double)std::asinh((long double)x); }}, {"Acosh", [](double x) { return (double)std::acosh((long double)x); }},
+        {"Atanh", [](double x) { return (double)std::atanh((long double)x); }}, {"Cbrt", [](double x) { return (double)std::cbrt((long double)x); }},
+        {"Expm1", [](double x) { return (double)std::expm1((long double)x); }}, {"Log1p", [](double x) { return (double)std::log1p((long double)x); }},
+    };
+    for (const Unary& u : unary) {
+        double (*f)(double) = u.f;
+        m.Fn(u.name, [f](Args& a) { bool f32 = false; const double x = FloatArg(a, 0, f32); return Real(f(x), f32); },
+             Arity::Exactly(1));
+    }
+    struct Binary { const char* name; double (*f)(double, double); };
+    static const Binary binary[] = {
+        {"Pow", [](double x, double y) { return (double)std::pow((long double)x, (long double)y); }},
+        {"Atan2", [](double y, double x) { return (double)std::atan2((long double)y, (long double)x); }},
+        {"Hypot", [](double x, double y) { return (double)std::hypot((long double)x, (long double)y); }},
+        {"Fmod", [](double x, double y) { return std::fmod(x, y); }},
+        {"CopySign", [](double x, double y) { return std::copysign(x, y); }},
+    };
+    for (const Binary& b : binary) {
+        double (*f)(double, double) = b.f;
+        m.Fn(b.name, [f](Args& a) {
+            bool f1 = false, f2 = false;
+            const double x = FloatArg(a, 0, f1), y = FloatArg(a, 1, f2);
+            return Real(f(x, y), f1 && f2);
+        }, Arity::Exactly(2));
+    }
+    m.Fn("NextAfter", [](Args& a) {
+        bool f1 = false, f2 = false;
+        const double x = FloatArg(a, 0, f1), y = FloatArg(a, 1, f2);
+        if (f1 && f2) return Real(std::nextafter((float)x, (float)y), true);
+        return Real(std::nextafter(x, y), false);
+    }, Arity::Exactly(2));
+    m.Fn("Fma", [](Args& a) {
+        bool f1 = false, f2 = false, f3 = false;
+        const double x = FloatArg(a, 0, f1), y = FloatArg(a, 1, f2), z = FloatArg(a, 2, f3);
+        if (f1 && f2 && f3) return Real(std::fma((float)x, (float)y, (float)z), true);
+        return Real(std::fma(x, y, z), false);
+    }, Arity::Exactly(3));
+    m.Fn("Ldexp", [](Args& a) {
+        bool f32 = false;
+        const double x = FloatArg(a, 0, f32);
+        std::int64_t n = IntArg(a, 1);
+        n = n > 4000 ? 4000 : (n < -4000 ? -4000 : n);
+        return f32 ? Real(std::ldexp((float)x, (int)n), true) : Real(std::ldexp(x, (int)n), false);
+    }, Arity::Exactly(2));
+    m.Fn("Abs", [](Args& a) {
+        if (const okayscript::Real* r = a[0].RealPtr()) return Real(std::fabs(r->v), r->kind == RealKind::F32);
+        const std::int64_t x = IntArg(a, 0);
+        const IntKind k = KindOf(a[0]);
+        if (IsUnsigned(k)) return Typed(x, k);
+        if (x == (k == IntKind::I32 ? INT32_MIN : (k == IntKind::I16 ? INT16_MIN : (k == IntKind::I8 ? INT8_MIN : INT64_MIN))))
+            throw PanicError(std::string("integer overflow in ") + (k == IntKind::I32 ? "int" : k == IntKind::I64 ? "long" : k == IntKind::I16 ? "short" : "signed char") + " negation", 0);
+        return Typed(x < 0 ? -x : x, k);
+    }, Arity::Exactly(1));
+    m.Fn("IsNan", [](Args& a) { bool f = false; const double x = FloatArg(a, 0, f); return V{x != x}; }, Arity::Exactly(1));
+    m.Fn("IsInf", [](Args& a) { bool f = false; return V{std::isinf(FloatArg(a, 0, f))}; }, Arity::Exactly(1));
+    m.Fn("IsFinite", [](Args& a) { bool f = false; return V{std::isfinite(FloatArg(a, 0, f))}; }, Arity::Exactly(1));
+    m.Fn("Min", [](Args& a) { return Order(a, 0); }, Arity::Exactly(2));
+    m.Fn("Max", [](Args& a) { return Order(a, 1); }, Arity::Exactly(2));
+    m.Fn("Clamp", [](Args& a) { return Order(a, 2); }, Arity::Exactly(3));
+}
+
+// ---- okay.text (the prelude's text tools; also methods of text: s.CountOf(t)) ------------------------------------
+bool SpaceByte(unsigned char c) { return c == 32 || (c >= 9 && c <= 13); }
+std::int64_t FindLast(const std::string& s, const std::string& t) {
+    if (t.size() > s.size()) return -1;
+    const std::size_t at = s.rfind(t);
+    return at == std::string::npos ? -1 : (std::int64_t)at;
+}
+// The pieces between the separators (okay.text's Pieces): "a,,b" gives "a", "" and "b"; an empty separator gives the
+// text; Lines splits at "\n", drops a "\r" before it, and has no last empty line after a final "\n".
+V Pieces(const std::string& s, const std::string& sep, bool lines) {
+    V out = V::MakeArray();
+    auto& xs = *out.AsArray();
+    auto add = [&](std::string piece) {
+        if (lines && !piece.empty() && piece.back() == '\r') piece.pop_back();
+        xs.push_back(V{piece});
+    };
+    if (lines && s.empty()) return out;
+    std::size_t from = 0;
+    while (true) {
+        const std::size_t at = sep.empty() ? std::string::npos : s.find(sep, from);
+        if (at == std::string::npos) {
+            if (!(lines && from == s.size() && from > 0)) add(s.substr(from));
+            break;
+        }
+        add(s.substr(from, at - from));
+        from = at + sep.size();
+    }
+    return out;
+}
+
+void InstallText(Interpreter& in) {
+    ModuleBuilder m{in, "text"};
+    auto S = [](Args& a, std::size_t i) { return a.String(i); };
+    m.Fn("Find", [S](Args& a) { const std::size_t at = S(a, 0).find(S(a, 1)); return Long(at == std::string::npos ? -1 : (std::int64_t)at); }, Arity::Exactly(2));
+    m.Fn("FindLast", [S](Args& a) { return Long(FindLast(S(a, 0), S(a, 1))); }, Arity::Exactly(2));
+    m.Fn("Contains", [S](Args& a) { return V{S(a, 0).find(S(a, 1)) != std::string::npos}; }, Arity::Exactly(2));
+    m.Fn("StartsWith", [S](Args& a) { const std::string s = S(a, 0), t = S(a, 1); return V{s.compare(0, t.size(), t) == 0 && s.size() >= t.size()}; }, Arity::Exactly(2));
+    m.Fn("EndsWith", [S](Args& a) { const std::string s = S(a, 0), t = S(a, 1); return V{s.size() >= t.size() && s.compare(s.size() - t.size(), t.size(), t) == 0}; }, Arity::Exactly(2));
+    m.Fn("CountOf", [S](Args& a) {
+        const std::string s = S(a, 0), t = S(a, 1);
+        U64 n = 0;
+        if (!t.empty()) for (std::size_t at = s.find(t); at != std::string::npos; at = s.find(t, at + t.size())) ++n;
+        return ULong(n);
+    }, Arity::Exactly(2));
+    m.Fn("TrimStart", [S](Args& a) { const std::string s = S(a, 0); std::size_t i = 0; while (i < s.size() && SpaceByte((unsigned char)s[i])) ++i; return V{s.substr(i)}; }, Arity::Exactly(1));
+    m.Fn("TrimEnd", [S](Args& a) { const std::string s = S(a, 0); std::size_t n = s.size(); while (n > 0 && SpaceByte((unsigned char)s[n - 1])) --n; return V{s.substr(0, n)}; }, Arity::Exactly(1));
+    m.Fn("Trim", [S](Args& a) {
+        const std::string s = S(a, 0);
+        std::size_t i = 0, n = s.size();
+        while (i < n && SpaceByte((unsigned char)s[i])) ++i;
+        while (n > i && SpaceByte((unsigned char)s[n - 1])) --n;
+        return V{s.substr(i, n - i)};
+    }, Arity::Exactly(1));
+    m.Fn("Split", [S](Args& a) { return Pieces(S(a, 0), S(a, 1), false); }, Arity::Exactly(2));
+    m.Fn("Lines", [S](Args& a) { return Pieces(S(a, 0), "\n", true); }, Arity::Exactly(1));
+    m.Fn("Replace", [S](Args& a) {
+        const std::string s = S(a, 0), from = S(a, 1), to = S(a, 2);
+        if (from.empty()) return V{s};
+        std::string out;
+        std::size_t at = 0;
+        for (std::size_t f = s.find(from); f != std::string::npos; f = s.find(from, at)) { out.append(s, at, f - at); out += to; at = f + from.size(); }
+        out.append(s, at, std::string::npos);
+        return V{out};
+    }, Arity::Exactly(3));
+    m.Fn("Repeat", [S](Args& a) {
+        const std::string s = S(a, 0);
+        const std::int64_t n = IntArg(a, 1);
+        if (n < 0) a.Fail("a count below 0");
+        detail::CheckTextLength(s.size() * (std::size_t)n);
+        std::string out;
+        for (std::int64_t i = 0; i < n; ++i) out += s;
+        return V{out};
+    }, Arity::Exactly(2));
+    m.Fn("ToUpper", [S](Args& a) { std::string s = S(a, 0); for (char& c : s) if (c >= 'a' && c <= 'z') c = (char)(c - 32); return V{s}; }, Arity::Exactly(1));
+    m.Fn("ToLower", [S](Args& a) { std::string s = S(a, 0); for (char& c : s) if (c >= 'A' && c <= 'Z') c = (char)(c + 32); return V{s}; }, Arity::Exactly(1));
+    m.Fn("CharCount", [S](Args& a) { return ULong(detail::Utf8Decode(S(a, 0)).size()); }, Arity::Exactly(1));
+    m.Fn("HexEncode", [S](Args& a) {
+        std::string h = detail::HexEncode(S(a, 0));
+        if (a.Size() > 1 && a.Bool(1)) for (char& c : h) if (c >= 'a' && c <= 'f') c = (char)(c - 32);
+        return V{h};
+    }, Arity::Between(1, 2));
+    m.Fn("PercentEncode", [S](Args& a) {
+        const std::string s = S(a, 0);
+        const bool plus = a.Size() > 1 && a.Bool(1);
+        static const char* d = "0123456789ABCDEF";
+        std::string out;
+        for (unsigned char c : s) {
+            if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '.' || c == '_' || c == '~') out += (char)c;
+            else if (plus && c == ' ') out += '+';
+            else { out += '%'; out += d[c >> 4]; out += d[c & 15]; }
+        }
+        return V{out};
+    }, Arity::Between(1, 2));
+}
+
+// ---- okay.random: Rng, PCG32 as okayscript/okay/random.okay has it ------------------------------------------------
+constexpr const char* kRng = "okay.random.Rng";
+constexpr U64 kMult = 6364136223846793005ull;   // dup-allow: PCG32 as the native okay.random has it (the VM must give its numbers; okayscript_lang may not use the engine's okay::Random)
+constexpr U64 kGolden = 0x9E3779B97F4A7C15ull;  // dup-allow: the native okay.random's constant, which the VM must use to give the same numbers
+struct Pcg {
+    U64 state = 0, inc = 1, seed = 0, stream = 0;
+    std::uint32_t Next32() {
+        const U64 old = state;
+        state = old * kMult + inc;
+        const std::uint32_t x = (std::uint32_t)(((old >> 18) ^ old) >> 27);
+        const std::uint32_t rot = (std::uint32_t)(old >> 59);
+        return (x >> rot) | (x << ((0u - rot) & 31));
+    }
+    U64 Next64() { const U64 hi = Next32(); return (hi << 32) | Next32(); }
+    void Seed(U64 s, U64 st) { seed = s; stream = st; state = 0; inc = (st << 1) | 1; Next32(); state += s; Next32(); }
+    float Value() { return (float)(Next32() >> 8) * 0.000000059604644775390625f; }
+    double ValueDouble() { return (double)(Next64() >> 11) * 0.00000000000000011102230246251565404236316680908203125; }
+    std::uint32_t Below(std::uint32_t n) {
+        if (n <= 1) return 0;
+        const std::uint32_t threshold = (0u - n) % n;
+        for (;;) { const std::uint32_t r = Next32(); if (r >= threshold) return r % n; }
+    }
+    U64 Below64(U64 n) {
+        if (n <= 1) return 0;
+        const U64 threshold = (0ull - n) % n;
+        for (;;) { const U64 r = Next64(); if (r >= threshold) return r % n; }
+    }
+};
+U64 Mix(U64 z) {   // okay.hash's Mix (the SplitMix64 finalizer)
+    z += kGolden;
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;   // dup-allow: okay.hash's Mix, which okay.random's Fork uses; the VM must give the same streams
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+    return z ^ (z >> 31);
+}
+Pcg Load(const Value::MapRef& m) {
+    Pcg p;
+    p.state = (U64)FieldInt(m, "state"); p.inc = (U64)FieldInt(m, "inc");
+    p.seed = (U64)FieldInt(m, "seed"); p.stream = (U64)FieldInt(m, "stream");
+    return p;
+}
+void Store(const Value::MapRef& m, const Pcg& p) {
+    (*m)["state"] = ULong(p.state); (*m)["inc"] = ULong(p.inc);
+    (*m)["seed"] = ULong(p.seed); (*m)["stream"] = ULong(p.stream);
+}
+V MakeRng(U64 seed, U64 stream) {
+    V o = Object(kRng);
+    Pcg p;
+    p.Seed(seed, stream);
+    Store(o.AsMap(), p);
+    return o;
+}
+V Fork(const Pcg& p, U64 id) {
+    return MakeRng(Mix(p.seed ^ Mix(id + kGolden)), Mix(p.stream * 0xD1342543DE82EF95ull + id + 1));
+}
+
+void InstallRandom(Interpreter& in) {
+    ModuleBuilder m{in, "random"};
+    m.Const("STATE_TEXT_LENGTH", V::Int(73, IntKind::U64));
+    m.Fn("Rng", [](Args& a) { return MakeRng((U64)IntArg(a, 0), (U64)IntOr(a, 1, 0)); }, Arity::Between(1, 2));
+    const std::string T = kRng;
+    // A method that draws: the generator is read from the object, used, and written back.
+    auto draw = [&m, T](const char* name, std::function<V(Pcg&, Args&)> f, Arity arity) {
+        m.Method(T, name, [f](Args& a) {
+            auto self = Self(a, kRng);
+            Pcg p = Load(self);
+            V r = f(p, a);
+            Store(self, p);
+            return r;
+        }, arity);
+    };
+    draw("Seed", [](Pcg& p, Args& a) { p.Seed((U64)IntArg(a, 1), (U64)IntOr(a, 2, 0)); return V{}; }, Arity::Between(2, 3));
+    draw("NextUInt32", [](Pcg& p, Args&) { return UInt(p.Next32()); }, Arity::Exactly(1));
+    draw("NextUInt64", [](Pcg& p, Args&) { return ULong(p.Next64()); }, Arity::Exactly(1));
+    draw("Value", [](Pcg& p, Args&) { return Real(p.Value(), true); }, Arity::Exactly(1));
+    draw("ValueDouble", [](Pcg& p, Args&) { return Real(p.ValueDouble(), false); }, Arity::Exactly(1));
+    draw("RangeF32", [](Pcg& p, Args& a) {
+        bool f = false;
+        const float lo = (float)FloatArg(a, 1, f), hi = (float)FloatArg(a, 2, f);
+        const float span = hi - lo, v = p.Value(), scaled = v * span;
+        return Real((float)(lo + scaled), true);
+    }, Arity::Exactly(3));
+    draw("RangeF64", [](Pcg& p, Args& a) {
+        bool f = false;
+        const double lo = FloatArg(a, 1, f), hi = FloatArg(a, 2, f);
+        return Real(lo + p.ValueDouble() * (hi - lo), false);
+    }, Arity::Exactly(3));
+    draw("RangeI32", [](Pcg& p, Args& a) {
+        const std::int64_t lo = IntArg(a, 1), hi = IntArg(a, 2);
+        if (hi <= lo) return Int(lo);
+        return Int(lo + (std::int64_t)p.Below((std::uint32_t)(U64)(hi - lo)));
+    }, Arity::Exactly(3));
+    draw("Below", [](Pcg& p, Args& a) { return UInt(p.Below((std::uint32_t)IntArg(a, 1))); }, Arity::Exactly(2));
+    draw("Below64", [](Pcg& p, Args& a) { return ULong(p.Below64((U64)IntArg(a, 1))); }, Arity::Exactly(2));
+    draw("RangeI64", [](Pcg& p, Args& a) {
+        const std::int64_t lo = IntArg(a, 1), hi = IntArg(a, 2);
+        if (hi <= lo) return Long(lo);
+        return Long((std::int64_t)((U64)lo + p.Below64((U64)hi - (U64)lo)));
+    }, Arity::Exactly(3));
+    draw("Between", [](Pcg& p, Args& a) {
+        const std::int64_t lo = IntArg(a, 1), hi = IntArg(a, 2);
+        if (hi <= lo) return Long(lo);
+        const U64 span = (U64)hi - (U64)lo;
+        if (span == ~0ull) return Long((std::int64_t)p.Next64());
+        return Long((std::int64_t)((U64)lo + p.Below64(span + 1)));
+    }, Arity::Exactly(3));
+    draw("Bool", [](Pcg& p, Args&) { return V{(p.Next32() & 1) != 0}; }, Arity::Exactly(1));
+    draw("Chance", [](Pcg& p, Args& a) { bool f = false; const float q = (float)FloatArg(a, 1, f); return V{p.Value() < q}; }, Arity::Exactly(2));
+    draw("Gaussian", [](Pcg& p, Args& a) {
+        bool f = false;
+        const float mean = a.Size() > 1 ? (float)FloatArg(a, 1, f) : 0.0f, sd = a.Size() > 2 ? (float)FloatArg(a, 2, f) : 1.0f;
+        const double u1 = 1.0 - p.ValueDouble(), u2 = p.ValueDouble();
+        const double r = std::sqrt(-2.0 * (double)std::log((long double)u1));
+        const float z = (float)(r * (double)std::cos((long double)(6.283185307179586 * u2)));
+        return Real((float)(mean + sd * z), true);
+    }, Arity::Between(1, 3));
+    draw("Pick", [](Pcg& p, Args& a) {
+        auto xs = a.List(1);
+        if (xs->empty()) throw PanicError("Pick from an empty slice", 0);
+        return (*xs)[(std::size_t)p.Below64(xs->size())];
+    }, Arity::Exactly(2));
+    auto shuffle = [](Pcg& p, Args& a) {
+        auto xs = a.List(1);
+        const U64 n = xs->size();
+        for (U64 i = n < 2 ? 0 : n - 1; i > 0; --i) {
+            const U64 j = i < 4294967295ull ? p.Below((std::uint32_t)(i + 1)) : p.Below64(i + 1);
+            std::swap((*xs)[(std::size_t)i], (*xs)[(std::size_t)j]);
+        }
+        return V{};
+    };
+    draw("Shuffle", shuffle, Arity::Exactly(2));
+    draw("ShuffleList", shuffle, Arity::Exactly(2));
+    draw("WeightedIndex", [](Pcg& p, Args& a) {
+        auto ws = a.List(1);
+        double total = 0;
+        for (const V& w : *ws) if (w.AsNumber() > 0.0) total += (double)(float)w.AsNumber();
+        if (!(total > 0.0)) return Int(-1);
+        const double r = p.ValueDouble() * total;
+        double acc = 0;
+        int last = -1;
+        for (std::size_t i = 0; i < ws->size(); ++i) {
+            const double w = (double)(float)(*ws)[i].AsNumber();
+            if (!(w > 0.0)) continue;
+            acc += w;
+            last = (int)i;
+            if (r < acc) return Int((std::int64_t)i);
+        }
+        return Int(last);
+    }, Arity::Exactly(2));
+    m.Method(T, "Fork", [](Args& a) { return Fork(Load(Self(a, kRng)), (U64)IntArg(a, 1)); }, Arity::Exactly(2));
+    m.Method(T, "ForkNamed", [](Args& a) {
+        U64 h = 14695981039346656037ull;   // dup-allow: okay.hash's FNV-1a, which ForkNamed hashes with (okayscript_lang may not use the engine's StringId)
+        for (unsigned char c : a.String(1)) h = (h ^ c) * 1099511628211ull;   // dup-allow: the same FNV-1a step
+        return Fork(Load(Self(a, kRng)), h);
+    }, Arity::Exactly(2));
+    m.Method(T, "Equals", [](Args& a) {
+        const Pcg p = Load(Self(a, kRng));
+        auto o = a[1].AsMap();
+        if (!o) a.Fail("argument 1 must be a Rng");
+        const Pcg q = Load(o);
+        return V{p.state == q.state && p.inc == q.inc};
+    }, Arity::Exactly(2));
+}
+
+// ---- okay.time: DateTime and the calendar (okayscript/okay/time.okay) -----------------------------------------------
+constexpr const char* kDateTime = "okay.time.DateTime";
+constexpr std::int64_t kNs = 1000000000, kDay = 86400, kCycle = 146097, kMarch0 = 719468;
+std::int64_t FloorDiv(std::int64_t a, std::int64_t b) { const std::int64_t q = a / b; return a % b < 0 ? q - 1 : q; }
+std::int64_t FloorMod(std::int64_t a, std::int64_t b) { return a - FloorDiv(a, b) * b; }
+bool Leap(std::int64_t y) { return (y % 4 == 0 && y % 100 != 0) || y % 400 == 0; }
+int DaysIn(std::int64_t y, std::int64_t mo) {
+    if (mo < 1 || mo > 12) return 0;
+    if (mo == 2) return Leap(y) ? 29 : 28;
+    return mo == 4 || mo == 6 || mo == 9 || mo == 11 ? 30 : 31;
+}
+std::int64_t DaysFromCivil(std::int64_t year, std::int64_t month, std::int64_t day) {
+    const std::int64_t y = month <= 2 ? year - 1 : year;
+    const std::int64_t cycle = FloorDiv(y, 400), yoc = y - cycle * 400;
+    const std::int64_t mm = month > 2 ? month - 3 : month + 9;
+    const std::int64_t doy = (153 * mm + 2) / 5 + day - 1;
+    return cycle * kCycle + yoc * 365 + yoc / 4 - yoc / 100 + doy - kMarch0;
+}
+struct Civil { std::int64_t year = 1970, month = 1, day = 1, hour = 0, minute = 0, second = 0, ns = 0; };
+Civil FromDays(std::int64_t days) {
+    const std::int64_t z = days + kMarch0, cycle = FloorDiv(z, kCycle), doc = z - cycle * kCycle;
+    const std::int64_t yoc = (doc - doc / 1460 + doc / 36524 - doc / (kCycle - 1)) / 365;
+    const std::int64_t doy = doc - (365 * yoc + yoc / 4 - yoc / 100), mp = (5 * doy + 2) / 153;
+    Civil c;
+    c.day = doy - (153 * mp + 2) / 5 + 1;
+    c.month = mp < 10 ? mp + 3 : mp - 9;
+    c.year = yoc + cycle * 400 + (c.month <= 2 ? 1 : 0);
+    return c;
+}
+Civil FromUnix(std::int64_t seconds, std::int64_t nanosecond) {
+    const std::int64_t s = seconds + FloorDiv(nanosecond, kNs), days = FloorDiv(s, kDay), rest = s - days * kDay;
+    Civil c = FromDays(days);
+    c.hour = rest / 3600; c.minute = rest / 60 % 60; c.second = rest % 60; c.ns = FloorMod(nanosecond, kNs);
+    return c;
+}
+V MakeDateTime(const Civil& c) {
+    V o = Object(kDateTime);
+    auto& m = *o.AsMap();
+    m["year"] = Long(c.year); m["month"] = Int(c.month); m["day"] = Int(c.day); m["hour"] = Int(c.hour);
+    m["minute"] = Int(c.minute); m["second"] = Int(c.second); m["nanosecond"] = Int(c.ns);
+    return o;
+}
+Civil LoadCivil(const Value::MapRef& m) {
+    Civil c;
+    c.year = FieldInt(m, "year"); c.month = FieldInt(m, "month"); c.day = FieldInt(m, "day"); c.hour = FieldInt(m, "hour");
+    c.minute = FieldInt(m, "minute"); c.second = FieldInt(m, "second"); c.ns = FieldInt(m, "nanosecond");
+    return c;
+}
+void Pad(std::string& o, std::int64_t v, int width) {
+    const std::string d = std::to_string(v);
+    for (int k = (int)d.size(); k < width; ++k) o += '0';
+    o += d;
+}
+std::int64_t UnixSeconds(const Civil& c) { return DaysFromCivil(c.year, c.month, c.day) * kDay + c.hour * 3600 + c.minute * 60 + c.second; }
+int Weekday(const Civil& c) { return (int)FloorMod(DaysFromCivil(c.year, c.month, c.day) + 3, 7) + 1; }
+
+void InstallTime(Interpreter& in) {
+    ModuleBuilder m{in, "time"};
+    m.Const("NS_PER_SECOND", V::Int(kNs, IntKind::I64));
+    m.Const("SECONDS_PER_DAY", V::Int(kDay, IntKind::I64));
+    m.Fn("IsLeapYear", [](Args& a) { return V{Leap(IntArg(a, 0))}; }, Arity::Exactly(1));
+    m.Fn("DaysInMonth", [](Args& a) { return Int(DaysIn(IntArg(a, 0), IntArg(a, 1))); }, Arity::Exactly(2));
+    m.Fn("DaysFromCivil", [](Args& a) { return Long(DaysFromCivil(IntArg(a, 0), IntArg(a, 1), IntArg(a, 2))); }, Arity::Exactly(3));
+    m.Fn("FromDays", [](Args& a) { return MakeDateTime(FromDays(IntArg(a, 0))); }, Arity::Exactly(1));
+    m.Fn("FromUnix", [](Args& a) { return MakeDateTime(FromUnix(IntArg(a, 0), IntOr(a, 1, 0))); }, Arity::Between(1, 2));
+    m.Fn("FromUnixNs", [](Args& a) {
+        const std::int64_t ns = IntArg(a, 0), s = FloorDiv(ns, kNs);
+        return MakeDateTime(FromUnix(s, ns - s * kNs));
+    }, Arity::Exactly(1));
+    m.Fn("DateTime", [](Args&) { return MakeDateTime(Civil{}); }, Arity::Exactly(0));
+    const std::string T = kDateTime;
+    m.Method(T, "UnixSeconds", [](Args& a) { return Long(UnixSeconds(LoadCivil(Self(a, kDateTime)))); }, Arity::Exactly(1));
+    m.Method(T, "UnixNs", [](Args& a) { const Civil c = LoadCivil(Self(a, kDateTime)); return Long(UnixSeconds(c) * kNs + c.ns); }, Arity::Exactly(1));
+    m.Method(T, "Weekday", [](Args& a) { return Int(Weekday(LoadCivil(Self(a, kDateTime)))); }, Arity::Exactly(1));
+    m.Method(T, "DayOfYear", [](Args& a) {
+        const Civil c = LoadCivil(Self(a, kDateTime));
+        return Int(DaysFromCivil(c.year, c.month, c.day) - DaysFromCivil(c.year, 1, 1) + 1);
+    }, Arity::Exactly(1));
+    m.Method(T, "Valid", [](Args& a) {
+        const Civil c = LoadCivil(Self(a, kDateTime));
+        return V{c.month >= 1 && c.month <= 12 && c.day >= 1 && c.day <= DaysIn(c.year, c.month) && c.hour >= 0 &&
+                 c.hour <= 23 && c.minute >= 0 && c.minute <= 59 && c.second >= 0 && c.second <= 59 && c.ns >= 0 && c.ns < kNs};
+    }, Arity::Exactly(1));
+    m.Method(T, "Iso", [](Args& a) {
+        const Civil c = LoadCivil(Self(a, kDateTime));
+        std::string o;
+        if (c.year < 0 || c.year > 9999) o += c.year < 0 ? "-" : "+";
+        Pad(o, c.year < 0 ? -c.year : c.year, 4);
+        o += '-'; Pad(o, c.month, 2); o += '-'; Pad(o, c.day, 2); o += 'T';
+        Pad(o, c.hour, 2); o += ':'; Pad(o, c.minute, 2); o += ':'; Pad(o, c.second, 2);
+        if (c.ns != 0) {
+            std::int64_t frac = c.ns;
+            int width = 9;
+            while (frac % 1000 == 0) { frac /= 1000; width -= 3; }
+            o += '.';
+            Pad(o, frac, width);
+        }
+        return V{o + "Z"};
+    }, Arity::Exactly(1));
+    m.Method(T, "HttpDate", [](Args& a) {
+        static const char* days[] = {"Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"};
+        static const char* months[] = {" Jan ", " Feb ", " Mar ", " Apr ", " May ", " Jun ", " Jul ", " Aug ", " Sep ", " Oct ", " Nov ", " Dec "};
+        const Civil c = LoadCivil(Self(a, kDateTime));
+        std::string o = days[Weekday(c) - 1];
+        o += ", ";
+        Pad(o, c.day, 2);
+        o += months[c.month >= 1 && c.month <= 11 ? c.month - 1 : 11];
+        Pad(o, c.year, 4);
+        o += ' '; Pad(o, c.hour, 2); o += ':'; Pad(o, c.minute, 2); o += ':'; Pad(o, c.second, 2);
+        return V{o + " GMT"};
+    }, Arity::Exactly(1));
+}
+
+// ---- okay.json: Write (the JSON text of a value, with no spaces) -------------------------------------------------------
+void JsonWrite(std::string& out, const V& v, int depth) {
+    if (depth > 512) throw RuntimeError("json.Write: deeper than 512 levels", 0);
+    if (v.IsBool()) { out += v.AsBool() ? "true" : "false"; return; }
+    if (const okayscript::Real* r = v.RealPtr()) { out += std::isfinite(r->v) ? v.AsString() : "null"; return; }
+    if (v.IsNumber()) { out += v.AsString(); return; }
+    if (v.IsString()) { detail::JsonEscape(v.AsString(), out); return; }
+    if (auto xs = v.AsArray()) {
+        out += '[';
+        for (std::size_t i = 0; i < xs->size(); ++i) { if (i) out += ','; JsonWrite(out, (*xs)[i], depth + 1); }
+        out += ']';
+        return;
+    }
+    if (auto m = v.AsMap()) {
+        if (m->count("__lib") || m->count("__class") || m->count("__fn") || m->count("__lambda"))
+            throw RuntimeError("json.Write: JSON has no form for this value (it takes bool, numbers, text, lists and maps)", 0);
+        out += '{';
+        bool first = true;
+        for (auto& kv : *m) {
+            if (!first) out += ',';
+            first = false;
+            detail::JsonEscape(kv.first, out);
+            out += ':';
+            JsonWrite(out, kv.second, depth + 1);
+        }
+        out += '}';
+        return;
+    }
+    throw RuntimeError("json.Write: JSON has no form for this value (it takes bool, numbers, text, lists and maps)", 0);
+}
+
+void InstallJson(Interpreter& in) {
+    ModuleBuilder m{in, "json"};
+    m.Const("kMaxDepth", V::Int(512, IntKind::I64));
+    m.Fn("Write", [](Args& a) { std::string out; JsonWrite(out, a[0], 0); return V{out}; }, Arity::Exactly(1));
+}
+
+// ---- okay.log: Logger (okayscript/okay/log.okay) -----------------------------------------------------------------------
+constexpr const char* kLogger = "okay.log.Logger";
+const char* LevelName(std::int64_t l) { return l == 0 ? "DEBUG" : l == 1 ? "INFO" : l == 2 ? "WARNING" : l == 3 ? "ERROR" : ""; }
+// "2026-12-10T16:05:09.042Z": the UTC time to the millisecond (log.AppendTime).
+std::string TimeText(std::int64_t ns) {
+    std::int64_t second = ns / kNs, rest = ns - second * kNs;
+    if (rest < 0) { rest += kNs; --second; }
+    const Civil c = FromUnix(second, 0);
+    std::string o;
+    if (c.year < 0 || c.year > 9999) o += c.year < 0 ? "-" : "+";
+    Pad(o, c.year < 0 ? -c.year : c.year, 4);
+    o += '-'; Pad(o, c.month, 2); o += '-'; Pad(o, c.day, 2); o += 'T';
+    Pad(o, c.hour, 2); o += ':'; Pad(o, c.minute, 2); o += ':'; Pad(o, c.second, 2);
+    o += '.'; Pad(o, rest / 1000000, 3);
+    return o + "Z";
+}
+std::string LoggerLine(const Value::MapRef& self, std::int64_t level, const std::string& message) {
+    std::string out;
+    if (FieldInt(self, "times")) {
+        const std::int64_t ns = (std::int64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+        out = TimeText(ns) + " ";
+    }
+    return out + LevelName(level) + " " + message + "\n";
+}
+
+void InstallLogModule(Interpreter& in) {
+    ModuleBuilder m{in, "log"};
+    V level = V::MakeMap();
+    (*level.AsMap())["Debug"] = V::Int(0, IntKind::I32); (*level.AsMap())["Info"] = V::Int(1, IntKind::I32);
+    (*level.AsMap())["Warning"] = V::Int(2, IntKind::I32); (*level.AsMap())["Error"] = V::Int(3, IntKind::I32);
+    m.Const("Level", level);
+    m.Fn("LevelName", [](Args& a) { return V{std::string(LevelName(IntArg(a, 0)))}; }, Arity::Exactly(1));
+    m.Fn("Logger", [](Args& a) {
+        V o = Object(kLogger);
+        (*o.AsMap())["minimum"] = Int(IntOr(a, 0, 1));
+        (*o.AsMap())["times"] = Int(0);
+        (*o.AsMap())["fd"] = Long(2);
+        return o;
+    }, Arity::Between(0, 1));
+    m.Fn("TimeText", [](Args& a) { return V{TimeText(IntArg(a, 0))}; }, Arity::Exactly(1));
+    const std::string T = kLogger;
+    m.Method(T, "SetLevel", [](Args& a) { (*Self(a, kLogger))["minimum"] = Int(IntArg(a, 1)); return V{}; }, Arity::Exactly(2));
+    m.Method(T, "WithTimes", [](Args& a) { (*Self(a, kLogger))["times"] = Int(a.Size() > 1 && !a.Bool(1) ? 0 : 1); return V{}; }, Arity::Between(1, 2));
+    m.Method(T, "ToStdout", [](Args& a) { (*Self(a, kLogger))["fd"] = Long(a.Size() > 1 && !a.Bool(1) ? 2 : 1); return V{}; }, Arity::Between(1, 2));
+    m.Method(T, "Enabled", [](Args& a) { return V{IntArg(a, 1) >= FieldInt(Self(a, kLogger), "minimum")}; }, Arity::Exactly(2));
+    m.Method(T, "Line", [](Args& a) { return V{LoggerLine(Self(a, kLogger), IntArg(a, 1), a.String(2))}; }, Arity::Exactly(3));
+    Interpreter* self = &in;
+    auto write = [self](Args& a, std::int64_t level, const std::string& message) {
+        auto me = Self(a, kLogger);
+        if (level < FieldInt(me, "minimum")) return V{};
+        const std::string line = LoggerLine(me, level, message);
+        std::ostream& o = self->Output();
+        if (FieldInt(me, "fd") == 1) { o << line; o.flush(); }
+        else { o.flush(); std::cerr << line; std::cerr.flush(); }
+        return V{};
+    };
+    m.Method(T, "Log", [write](Args& a) { return write(a, IntArg(a, 1), a.String(2)); }, Arity::Exactly(3));
+    static const char* names[] = {"Debug", "Info", "Warning", "Error"};
+    for (int l = 0; l < 4; ++l)
+        m.Method(T, names[l], [write, l](Args& a) { return write(a, l, a.String(1)); }, Arity::Exactly(2));
+}
+
+// ---- the prelude's Set<T> (okay.collections): `Set<int>()` -------------------------------------------------------------
+constexpr const char* kSet = "okay.collections.Set";
+using Items = std::shared_ptr<ValueList>;
+Items SetValues(Args& a, std::size_t i) {
+    auto m = i < a.Size() ? a[i].AsMap() : nullptr;
+    if (!m || !m->count("__lib") || (*m)["__lib"].AsString() != kSet) a.Fail("argument " + std::to_string(i + 1) + " must be a Set");
+    return (*m)["items"].AsArray();
+}
+bool SetIndexOf(const ValueList& xs, const V& x, std::size_t& at) {
+    for (at = 0; at < xs.size(); ++at) if (ValuesEqual(xs[at], x)) return true;
+    return false;
+}
+V NewSet() {
+    V o = Object(kSet);
+    (*o.AsMap())["items"] = V::MakeArray();
+    return o;
+}
+
+// List methods the VM's list table lacks: xs.Items(), the items as a slice (the VM's list itself: a change to the
+// slice's items is a change to the list's, as natively).
+void InstallListMethods(Interpreter& in) {
+    in.Define("okay.collections.List.Items", [](Args& a) { a.List(0); return a[0]; }, Arity::Exactly(1));
+}
+// The prelude's `string(s)`: a string holding a copy of the text (`string()` is the empty text).
+void InstallStringConstructor(Interpreter& in) {
+    in.Define("string", [](Args& a) { return V{a.Size() ? a.String(0) : std::string()}; }, Arity::Between(0, 1));
+}
+
+void InstallSet(Interpreter& in) {
+    in.Define(kSet, [](Args&) { return NewSet(); }, Arity::Exactly(0));
+    const std::string T = kSet;
+    auto def = [&in, T](const char* name, NativeFn fn, Arity arity) { in.Define(T + "." + name, std::move(fn), arity); };
+    def("Length", [](Args& a) { return ULong(SetValues(a, 0)->size()); }, Arity::Exactly(1));
+    def("IsEmpty", [](Args& a) { return V{SetValues(a, 0)->empty()}; }, Arity::Exactly(1));
+    def("Add", [](Args& a) {
+        auto xs = SetValues(a, 0);
+        std::size_t at;
+        if (SetIndexOf(*xs, a[1], at)) return V{false};
+        V x = a[1];
+        detail::Settle(x);
+        xs->push_back(x);
+        return V{true};
+    }, Arity::Exactly(2));
+    def("Has", [](Args& a) { std::size_t at; return V{SetIndexOf(*SetValues(a, 0), a[1], at)}; }, Arity::Exactly(2));
+    def("Remove", [](Args& a) {
+        auto xs = SetValues(a, 0);
+        std::size_t at;
+        if (!SetIndexOf(*xs, a[1], at)) return V{false};
+        xs->erase(xs->begin() + (std::ptrdiff_t)at);
+        return V{true};
+    }, Arity::Exactly(2));
+    def("Clear", [](Args& a) { SetValues(a, 0)->clear(); return V{}; }, Arity::Exactly(1));
+    def("Copy", [](Args& a) { V o = NewSet(); *(*o.AsMap())["items"].AsArray() = *SetValues(a, 0); return o; }, Arity::Exactly(1));
+    // 0 union, 1 intersection, 2 difference, 3 symmetric difference: a new set; both unchanged
+    auto algebra = [](int op) {
+        return [op](Args& a) {
+            auto xs = SetValues(a, 0), ys = SetValues(a, 1);
+            V o = NewSet();
+            auto& out = *(*o.AsMap())["items"].AsArray();
+            std::size_t at;
+            for (const V& x : *xs) if ((op == 0 || op == 1) == SetIndexOf(*ys, x, at) || op == 0) out.push_back(x);
+            if (op == 0 || op == 3) for (const V& y : *ys) if (!SetIndexOf(*xs, y, at)) out.push_back(y);
+            return o;
+        };
+    };
+    def("Union", algebra(0), Arity::Exactly(2));
+    def("Intersection", algebra(1), Arity::Exactly(2));
+    def("Difference", algebra(2), Arity::Exactly(2));
+    def("SymmetricDifference", algebra(3), Arity::Exactly(2));
+    def("IsSubsetOf", [](Args& a) {
+        auto xs = SetValues(a, 0), ys = SetValues(a, 1);
+        std::size_t at;
+        for (const V& x : *xs) if (!SetIndexOf(*ys, x, at)) return V{false};
+        return V{true};
+    }, Arity::Exactly(2));
+    def("IsDisjoint", [](Args& a) {
+        auto xs = SetValues(a, 0), ys = SetValues(a, 1);
+        std::size_t at;
+        for (const V& x : *xs) if (SetIndexOf(*ys, x, at)) return V{false};
+        return V{true};
+    }, Arity::Exactly(2));
+    def("Equals", [](Args& a) {
+        auto xs = SetValues(a, 0), ys = SetValues(a, 1);
+        std::size_t at;
+        if (xs->size() != ys->size()) return V{false};
+        for (const V& x : *xs) if (!SetIndexOf(*ys, x, at)) return V{false};
+        return V{true};
+    }, Arity::Exactly(2));
+}
+
+} // namespace
+
+void InstallLibraryModules(Interpreter& in) {
+    InstallMath(in);
+    InstallText(in);
+    InstallRandom(in);
+    InstallTime(in);
+    InstallJson(in);
+    InstallLogModule(in);
+    InstallSet(in);
+    InstallListMethods(in);
+    InstallStringConstructor(in);
+}
+
+} // namespace okayscript

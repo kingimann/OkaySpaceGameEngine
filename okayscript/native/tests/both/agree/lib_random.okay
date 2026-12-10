@@ -1,0 +1,37 @@
+// okay.random in both: one seed gives the same numbers through `okayscript run` and `okayscript script` (PCG32)
+import okay.random
+random.Rng r = random.Rng(2026)
+print(r.NextUInt32())
+print(r.NextUInt64())
+print(r.Value())
+print(r.ValueDouble())
+print(r.RangeF32(-1.0, 1.0))
+print(r.RangeF64(10.0, 20.0))
+print(r.RangeI32(1, 7))
+print(r.RangeI64(-1000000000000, 1000000000000))
+print(r.Between(1, 6))
+print(r.Below(10))
+print(r.Below64(1000))
+print(r.Bool())
+print(r.Chance(0.5))
+List<int> deck = [1, 2, 3, 4, 5, 6, 7, 8]
+r.Shuffle(deck.Items())
+print(deck)
+print(r.Pick(deck.Items()))
+float[] weights = [0.0, 1.0, 3.0]
+print(r.WeightedIndex(weights))
+long total = 0
+for i in 0..1000 {
+    total += r.Between(1, 6)
+}
+print(total)
+random.Rng a = r.Fork(1)
+random.Rng b = r.Fork(1)
+print(a.NextUInt32() == b.NextUInt32())
+random.Rng named = r.ForkNamed("enemies")
+print(named.NextUInt32())
+random.Rng s = random.Rng(7, 3)
+print(s.NextUInt32())
+s.Seed(7, 3)
+print(s.NextUInt32())
+print(r.RangeI32(5, 5))

@@ -11455,3 +11455,54 @@ product); `bad/math_fma_two_arguments`.
 
 **Possible IP conflicts:** none found. The algorithm is published mathematics (a paper with proofs); the code is ours,
 written from the paper's statement of the theorem, not from any implementation.
+
+## 178. The library in the script VM: `import okay.math` and the rest in `okayscript script` (2026-12-10)
+
+Tracker row U-16 (the VM side; the library unification of text and collection names), and the VM columns of L-11,
+L-45, L-54, L-94 and L-102. Before, `okayscript script` refused every `import okay.<name>` but `okay.async`, so no
+program that used the library ran on both sides.
+
+- **How a module is bound.** `import okay.<name> [as alias]` parses to an `ImportStmt` with `library` set (bytecode:
+  `Import` with `b` 1); the runtime answers it from `BasicRuntime::library`, a table the host fills (the engine's VM
+  fills none, so nothing changes there). A module's value is a map of its constants and of function values
+  `{"__fn": "okay.<name>.<Function>"}`, each function being a native; every import gets a copy, so a script cannot
+  change the library. An unknown module is an error at the import that names the modules the VM has; an unknown name
+  in a module (`math.Sqroot`) is "`math.Sqroot` is not in okay.math". Without the import, `math.Sqrt` is unknown, as
+  natively.
+- **Library objects.** A `Rng`, `DateTime`, `Logger` or `Set` is a map with `"__lib"`: its type's native name, and
+  `x.M(args)` calls the native `<type>.M` with x first (`LibraryMethod`, in both method-call paths of the runtime);
+  a wrong argument count is counted without x (`random.Rng.RangeI32 takes 2 arguments, got 1`). Text and lists get
+  the same fallback after their own methods: a text method the VM's table lacks is okay.text's (`s.CountOf(t)`, as
+  natively every okay.text function is a method of text), and `xs.Items()` is the list itself (the slice natively).
+  `Set<T>()` parses as a call of the native `okay.collections.Set`; `string(s)` is the prelude's constructor.
+- **One copy of each rule, where the VM can share it.** The library itself is OkayScript, which the VM cannot run, so
+  each function is C++ written from the native module's documented rules, sharing the VM's helpers (its UTF-8
+  decoder, hex encoder, value equality) rather than adding new ones: PCG32 with okay.random's seeding, ranges without
+  modulo bias, Fisher-Yates and the SplitMix/FNV-1a stream forks, so one seed gives the same numbers on both sides;
+  okay.time's 400-year-cycle calendar; okay.json's escaping and number text; okay.log's line. The maths are <cmath>:
+  the exact functions (Sqrt, Floor, Ceil, Trunc, Round, RoundEven, Fmod, CopySign, Fma, Ldexp, NextAfter, Min, Max,
+  Clamp, Abs) give the same bits; the others are worked out in `long double` (64 significand bits on x86-64, 113 on
+  ARM64) and rounded once, which is the correctly rounded double except next to a halfway point. On 3,000 random
+  inputs per function, VM and native agree but for the last bit of Sin, Cos and Tan on 1.5 to 2% of inputs (in every
+  one of the 44 Sin cases checked against a 60-digit Taylor sum, the VM's was the correctly rounded value and the
+  native one was 1 ulp off) and on under 0.4% for Exp, Exp2, Expm1, Sinh and the rest. Plain `<cmath>` doubles were
+  worse (glibc's `cbrt(27)` is 3.0000000000000004).
+- **Numbers.** Results are typed values of the typed number model (a `double`, or a `float` when the argument was
+  one; `int`, `long`, `unsigned long` as the native signature says); a whole number where okay.math wants a float stops
+  the script (natively OS2002 at compile time: the `refuse` test checks both name the same line). With the typed
+  number model off (the engine's rules), results are the engine's numbers.
+
+Left out, and why: functions that throw (`text.ParseLong`, `ParseDouble`, `ParseHex`, `json.Read<T>`; the VM has no
+typed errors or `catch` expression), that take `ref` (`text.HexDecode`, `PercentDecode`, `time.ParseIso`, `Frexp`)
+or that need a type argument; `Rng.GetState`/`SetState` (byte slices); the other modules (`okay.fs`, `okay.hash` ...).
+A script's library objects are shared where they are assigned (natively, values that copy). A Set has no `foreach`
+and does not print.
+
+Tests: `tests/both/agree/lib_math`, `lib_random`, `lib_time_json_log`, `lib_text_set` (each run by both commands,
+outputs byte for byte the same); `refuse/lib_math_whole_number`, `lib_math_without_import`, `lib_math_unknown_name`,
+`lib_random_missing_argument` (both refuse, the same line); `panic/lib_random_pick_empty`, `lib_math_abs_smallest`;
+`vm_refuses/lib_module_not_in_vm`; the VM unit tests' `import okay.math` cases (`test_errors.cpp`).
+
+**Possible IP conflicts:** none found. The rules are our own library's; PCG32 (O'Neill 2014), SplitMix64's finalizer
+and FNV-1a are published algorithms whose constants the native library already uses (and whose values the VM must
+use to give the same numbers).

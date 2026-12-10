@@ -491,7 +491,7 @@ Flow BasicRuntime<V>::RunChunkLoop(const Chunk& c, V* const slots, unsigned char
                         bp[sp++] = std::move(item);
                         break;
                     }
-                    case Op::Import: bp[sp] = Import(strs[in.k], in.a); ++sp; break;
+                    case Op::Import: bp[sp] = Import(strs[in.k], in.a, in.b != 0); ++sp; break;
                     case Op::Await: {   // design note 73
                         TaskEntry* t = TaskOf(bp[sp - 1]);
                         if (!t)

@@ -750,7 +750,7 @@ private:
             case StmtKind::Import: {
                 auto& s = static_cast<const ImportStmt&>(st);
                 EmitLine(st);
-                Emit(Op::Import, st.line, Str(s.path));
+                c.code[Emit(Op::Import, st.line, Str(s.path))].b = s.library ? 1 : 0;
                 Push();
                 DeclareFromTop(s.alias, true);
                 return;

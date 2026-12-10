@@ -440,20 +440,30 @@ bool ReadTextureBack(Device& dev, PassProgram& copy, ScreenQuad& quad, TextureHa
 struct ParticleFramePass::Impl {
     rhi::ParticlePass gather;                  // only Begin / AddScene: the CPU gathering and back-to-front sorting
     std::vector<TextureHandle> pictures;       // rhi handle id - 1 -> our texture (this frame)
-    std::vector<float> records;                // 16 floats per particle (i_data0..3)
+    std::vector<float> records;                // 16 floats per particle (i_data0..3; 20 with i_data4)
     std::vector<std::size_t> order;
     rhi::ParticleView view;                    // the last Gather's camera
-    /// One batch's instances as particles.okayshader's records (i_data0..3) in `records`.
-    void Records(const std::vector<rhi::ParticleInstance>& inst, const rhi::ParticlePass::Batch& b) {
-        records.resize((std::size_t)b.count * 16u);
+    /// One batch's instances as particles.okayshader's records (i_data0..3) in `records`; with `extra` (three floats per
+    /// instance of the gathering: the moves, round 12, or the flipbook's next frame, round 15) also i_data4 (20 floats each).
+    /// Returns the record's size in bytes.
+    std::uint16_t Records(const std::vector<rhi::ParticleInstance>& inst, const rhi::ParticlePass::Batch& b,
+                          const std::vector<float>* extra = nullptr) {
+        const std::size_t n = extra ? 20u : 16u;
+        records.resize((std::size_t)b.count * n);
         for (std::uint32_t k = 0; k < b.count; ++k) {
             const rhi::ParticleInstance& q = inst[b.first + k];
-            float* r = &records[(std::size_t)k * 16u];
+            float* r = &records[(std::size_t)k * n];
             std::memcpy(r, q.pos, sizeof(float) * 3); r[3] = q.halfSize;
             std::memcpy(r + 4, q.stretch, sizeof(float) * 3); r[7] = q.rotation;
             std::memcpy(r + 8, q.uv, sizeof(float) * 4);
             for (int c = 0; c < 4; ++c) r[12 + c] = (float)q.color[c] * (1.0f / 255.0f);
+            if (extra) {
+                const std::size_t m = ((std::size_t)b.first + k) * 3;
+                for (std::size_t c = 0; c < 3; ++c) r[16 + c] = m + 2 < extra->size() ? (*extra)[m + c] : 0.0f;
+                r[19] = 0.0f;
+            }
         }
+        return (std::uint16_t)(n * 4u);
     }
 };
 
@@ -537,18 +547,10 @@ std::size_t ParticleFramePass::DrawMotion(std::uint16_t view, const Scene& scene
     const std::vector<float>& moves = I.gather.MoveData();
     const std::vector<rhi::ParticlePass::Batch>& batches = I.gather.BatchData();
     std::size_t drawn = 0;
-    std::vector<float> rec;
     for (const rhi::ParticlePass::Batch& b : batches) {
         if (b.count == 0) continue;
-        I.Records(inst, b);
-        rec.resize((std::size_t)b.count * 20u);
-        for (std::uint32_t k = 0; k < b.count; ++k) {
-            std::memcpy(&rec[(std::size_t)k * 20u], &I.records[(std::size_t)k * 16u], sizeof(float) * 16);
-            const std::size_t m = ((std::size_t)b.first + k) * 3;
-            for (int c = 0; c < 3; ++c) rec[(std::size_t)k * 20u + 16 + (std::size_t)c] = m + 2 < moves.size() ? moves[m + (std::size_t)c] : 0.0f;
-            rec[(std::size_t)k * 20u + 19] = 0.0f;
-        }
-        if (!m_dev->SetTransientInstances(rec.data(), b.count, 80)) { m_error = "the frame's instance space ran out"; break; }
+        I.Records(inst, b, &moves);
+        if (!m_dev->SetTransientInstances(I.records.data(), b.count, 80)) { m_error = "the frame's instance space ran out"; break; }
         const TextureHandle pic = b.picture ? I.pictures[b.picture.id - 1] : TextureHandle{};
         m_motionProg.Uniform("u_viewProjection", jitDevice.m);
         m_motionProg.Uniform("u_mViewProj", vp.m);
@@ -662,8 +664,9 @@ std::size_t ParticleFramePass::Draw(std::uint16_t view, const Scene& scene, cons
         const bool added = b.blend == rhi::ParticleBlend::Additive;
         if ((light.oit == 1 || light.oit == 2) && added) continue;   // (round 14: added light after the composite)
         if (light.oit == 3 && !added) continue;
-        I.Records(inst, b);
-        if (!m_dev->SetTransientInstances(I.records.data(), b.count, 64)) {
+        // (round 15: a flipbook that mixes its frames carries the next frame in i_data4)
+        const std::uint16_t stride = I.Records(inst, b, b.sheetBlend ? &I.gather.SheetData() : nullptr);
+        if (!m_dev->SetTransientInstances(I.records.data(), b.count, stride)) {
             m_error = "the frame's instance space ran out";
             break;
         }
@@ -674,12 +677,12 @@ std::size_t ParticleFramePass::Draw(std::uint16_t view, const Scene& scene, cons
         m_prog.Uniform4("u_cameraRight", pv.right.x, pv.right.y, pv.right.z, 0.0f);
         m_prog.Uniform4("u_cameraUp", pv.up.x, pv.up.y, pv.up.z, 0.0f);
         const float lighting = light.lighting ? b.lighting : 0.0f;
-        const float softness = distOk ? b.softness : 0.0f;
+        const float softness = light.soft ? b.softness : 0.0f;   // (round 15: near the camera also without the picture)
         const bool shadowed = lighting > 0.0f && cascadesOk && b.shadows;
         m_prog.Uniform4("u_particle", linearOut ? 1.0f : 0.0f, pic.Valid() ? 0.0f : 1.0f, lighting, softness);
         m_prog.Uniform4("u_pAmbientSky", light.ambientSky[0], light.ambientSky[1], light.ambientSky[2], 0.0f);
         m_prog.Uniform4("u_pAmbientGround", light.ambientGround[0], light.ambientGround[1], light.ambientGround[2], 0.0f);
-        m_prog.Uniform4("u_pLights", (float)lightCount, cascadesOk ? (float)light.sun : -1.0f, 0.0f, 0.0f);
+        m_prog.Uniform4("u_pLights", (float)lightCount, cascadesOk ? (float)light.sun : -1.0f, light.waterSide, 0.0f);
         m_prog.Uniform("u_pLightPos", lightsOk ? light.pos : kZero, 16);
         m_prog.Uniform("u_pLightDir", lightsOk ? light.dir : kZero, 16);
         m_prog.Uniform("u_pLightColor", lightsOk ? light.color : kZero, 16);
@@ -688,6 +691,7 @@ std::size_t ParticleFramePass::Draw(std::uint16_t view, const Scene& scene, cons
                         std::min(std::max(light.shadowStrength, 0.0f), 1.0f), 0.0f);
         m_prog.Uniform("u_pCascade", cascadesOk ? light.cascadeMatrices : kNoCascades, 4);
         m_prog.Uniform("u_pCascadeSphere", cascadesOk ? light.cascadeSpheres : kZero, 4);
+        m_prog.Uniform4("u_pExtra", distOk && light.waterDistance.Valid() ? 1.0f : 0.0f, b.sheetBlend ? 1.0f : 0.0f, 0.0f, 0.0f);
         m_prog.Uniform4("u_pScreen", distOk ? 1.0f : 0.0f, light.distanceFar, m_dev->GetCaps().originBottomLeft ? 0.0f : 1.0f,
                         light.oit == 1 || light.oit == 2 ? (float)light.oit : 0.0f);
         // Every slot right before the submit (bgfx forgets a draw's textures after each submit; Direct3D 11 then reads
@@ -698,6 +702,7 @@ std::size_t ParticleFramePass::Draw(std::uint16_t view, const Scene& scene, cons
         if (light.shadowMap.Valid()) m_prog.Texture("shadowMap", light.shadowMap, cmp);
         SamplerDesc nearest; nearest.linear = false; nearest.clamp = true;
         m_prog.Texture("sceneDist", distOk ? light.distance : m_white, nearest);
+        m_prog.Texture("waterDist", distOk && light.waterDistance.Valid() ? light.waterDistance : m_white, nearest);
         m_dev->SetVertexBuffer(m_corners);
         m_dev->SetIndexBuffer(m_indices);
         RenderState st;

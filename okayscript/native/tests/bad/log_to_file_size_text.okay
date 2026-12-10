@@ -1,0 +1,8 @@
+module log_to_file_size_text
+import okay.log
+
+// design note 181: ToFile's rotation size is a number of bytes, not text
+function main() {
+    var lg = log.Logger()
+    lg.ToFile("game.log", "1 MB")
+}

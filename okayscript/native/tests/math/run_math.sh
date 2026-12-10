@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The okay.math comparison with g++'s <cmath> (docs/scripting/okayscript_systems_design.md section 24).
 #   run_math.sh [--quick] [--bench] [--target linux-x64|linux-arm64|windows-x64] [--count N] [--only "ids"]
-# For each function (f64 ids 0..30, f32 ids 32..62; the table below) it writes cfg.okay, builds acc.okay with
+# For each function (f64 ids 0..48, f32 ids 64..112; the table below) it writes cfg.okay, builds acc.okay with
 # `okayscript build` (imports fns.okay and okay.math), runs it, and pipes its records (argument bits and result bits) into
 # math_ref, which computes <cmath>'s answer for every record and prints: records, max and mean difference in ulps,
 # how many differ, how many differ by more than 1 ulp, special-value mismatches (NaN, infinities, zeros: must be 0),
@@ -66,6 +66,24 @@ TABLE="
 28 RoundEven -100 100 -5 60
 29 MinOrFirst -10 10 -1074 1023
 30 MaxOrFirst -10 10 -1074 1023
+31 Cbrt -1000 1000 -1074 1023
+32 Expm1 -40 40 -60 10
+33 Log1p -1 100 -60 1023
+34 Sinh -30 30 -30 10
+35 Cosh -30 30 -30 10
+36 Tanh -25 25 -30 5
+37 Asinh -100 100 -30 1023
+38 Acosh 1 100 0 1023
+39 Atanh -1 1 -30 0
+40 Ldexp -10 10 -1074 1023
+41 NextAfter -10 10 -1074 1023
+42 Frexp -100 100 -1074 1023
+43 FmaError -10 10 -1074 1023
+44 Fma -10 10 -1074 1023
+45 Erf -6 6 -60 3
+46 Erfc -6 28 -60 5
+47 Gamma -20 172 -60 8
+48 LogGamma 0 200 -60 1023
 "
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
@@ -77,7 +95,7 @@ total=0
 echo "okay.math against <cmath> ($TARGET, $COUNT records per function)"
 while read -r id name lo hi emin emax; do
   [[ -z "$id" ]] && continue
-  for v in "$id" "$((id + 32))"; do
+  for v in "$id" "$((id + 64))"; do
     if [[ -n "$ONLY" && " $ONLY " != *" $v "* ]]; then continue; fi
     total=$((total + 1))
     cat > "$WORK/cfg.okay" <<CFG
@@ -113,6 +131,8 @@ CFG
       fi
     fi
     if [[ "$BENCH" == 1 && "$TARGET" == linux-x64 ]]; then
+      t_debug="-"
+      t_release="-"
       for mode in debug release; do
         bflags=()
         [[ "$mode" == release ]] && bflags=(--release)
@@ -122,7 +142,7 @@ CFG
       done
       theirs="$("$WORK/math_ref" --bench "$v" "$lo" "$hi" 200 "$((v + 7))" | cut -d' ' -f1)"
       printf '  time %-12s okay.math %s ns (debug), %s ns (--release); <cmath> %s ns per call\n' \
-        "$name$([[ $v -ge 32 ]] && echo F32)" "$t_debug" "$t_release" "$theirs"
+        "$name$([[ $v -ge 64 ]] && echo F32)" "$t_debug" "$t_release" "$theirs"
     fi
   done
 done <<< "$TABLE"

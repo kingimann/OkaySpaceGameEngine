@@ -1,0 +1,1 @@
+bad/log_to_file_size_text.okay:7:27: error OS2002: expected long, found string_view

@@ -1,0 +1,51 @@
+Erf(0.1) exact
+Erf(0.5) exact
+Erf(0.84375) exact
+Erf(1.0) exact
+Erf(2.0) exact
+Erf(3.5) exact
+Erf(5.0) exact
+Erf(-1.0) exact
+Erf(-3.0) exact
+Erfc(0.1) exact
+Erfc(0.5) exact
+Erfc(1.0) exact
+Erfc(2.0) exact
+Erfc(3.5) exact
+Erfc(5.0) exact
+Erfc(10.0) exact
+Erfc(26.5) exact
+Erfc(-0.25) exact
+Erfc(-1.0) exact
+Erfc(-3.0) exact
+Gamma(0.1) exact
+Gamma(0.5) exact
+Gamma(1.5) exact
+Gamma(3.7) exact
+Gamma(10.5) exact
+Gamma(30.25) exact
+Gamma(170.5) exact
+Gamma(-0.5) exact
+Gamma(-1.5) exact
+Gamma(-2.5) exact
+Gamma(-10.3) exact
+Gamma(-170.5) exact
+LogGamma(0.001) exact
+LogGamma(0.9) exact
+LogGamma(1.1) exact
+LogGamma(1.9) exact
+LogGamma(2.2) exact
+LogGamma(7.5) exact
+LogGamma(100.0) exact
+LogGamma(10000000000.0) exact
+LogGamma(-0.5) exact
+LogGamma(-2.5) 1 ulp
+LogGamma(-10.3) exact
+0.0 -0.0 1.0 -1.0 1.0
+0.0 2.0 1.0 0.0 2.0
+inf -inf nan inf nan inf -0.0 0.0
+inf inf 0.0 0.0 inf inf inf
+true true true
+Gamma(1..20) are the factorials: true
+erf odd: 0 misses; erf + erfc = 1: 0 off by more than 2 ulps; Gamma(x + 1) = x Gamma(x): 0 off by more than 4 ulps; LogGamma = ln Gamma: 0 off
+0.5204999 0.47950011 1.7724539 0.5723649

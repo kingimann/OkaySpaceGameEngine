@@ -864,6 +864,15 @@ double FrameMs(OkayRenderer& r, Scene& s, const Mat4& vp, const Vec3& eye, int W
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / frames;
 }
 
+// Round 15: a picture of a started scene after `frames` frames, saved as `name` (with OKAY_TEST_SHOTS), and its frame time.
+void PictureShot(OkayRenderer& r, Scene& s, const Mat4& pvp, const Vec3& pe, int PW, int PH, const float bg[4], int frames,
+                 const char* shots, const char* name) {
+    std::vector<std::uint8_t> px;
+    for (int k = 0; k < frames; ++k) px = rhitest::Bytes(r.RenderScene(s, pvp, pe, PW, PH, bg), PW, PH);
+    SaveRound13Shot(shots, name, px, PW, PH);
+    std::printf("  (picture %s: %.1f ms a frame at 640 x 400)\n", name, FrameMs(r, s, pvp, pe, PW, PH, 6));
+}
+
 // A sun from above at `elevation` degrees with some ambient light.
 void R13Sun(Scene& s, float elevation, float yaw, float intensity) {
     GameObject* sun = s.CreateGameObject("Sun");
@@ -871,6 +880,25 @@ void R13Sun(Scene& s, float elevation, float yaw, float intensity) {
     sl->intensity = intensity; sl->ambient = 0.3f;
     sun->transform->localRotation = Quat::Euler(elevation, yaw, 0.0f);
     if (sun->transform->Forward().y > 0.0f) sun->transform->localRotation = Quat::Euler(-elevation, yaw, 0.0f);
+}
+
+// Round 13's bounce scene (round 14's and 15's bounced-light parts): a white floor, a wall of colour `wall` along z at
+// x = 0 lit from +x by a low sun.
+void R13BounceScene(Scene& s, const Color& wall) {
+    s.renderSettings.skybox = false; s.renderSettings.tonemap = false;
+    GameObject* sun = s.CreateGameObject("Sun");
+    Light* sl = sun->AddComponent<Light>();
+    sl->intensity = 1.0f; sl->ambient = 0.1f;
+    sun->transform->LookAt(Vec3{-1.0f, -0.35f, 0.0f});
+    GameObject* fl = s.CreateGameObject("Floor");
+    auto* fm = fl->AddComponent<MeshRenderer>();
+    fm->mesh = Mesh::Cube(1.0f); fm->color = Color(0.9f, 0.9f, 0.9f, 1.0f);
+    fl->transform->localPosition = Vec3{2.0f, -0.05f, 0.0f}; fl->transform->localScale = Vec3{6.0f, 0.1f, 6.0f};
+    GameObject* wl = s.CreateGameObject("Wall");
+    auto* wm = wl->AddComponent<MeshRenderer>();
+    wm->mesh = Mesh::Cube(1.0f); wm->color = wall;
+    wl->transform->localPosition = Vec3{-0.1f, 1.0f, 0.0f}; wl->transform->localScale = Vec3{0.2f, 2.0f, 4.0f};
+    s.Start(); s.Update(0.0f); ApplySceneLight(s);
 }
 
 // (b) A terrain's painted layers per pixel (Terrain::layers, lit.okayshader matLayers).
@@ -1177,10 +1205,7 @@ void Round13Subsurface(OkayRenderer& r, const char* shots) {
             const Vec3 pe{0.0f, 0.45f, 1.5f};
             const Mat4 pvp = Mat4::Perspective(40.0f, (float)PW / PH, 0.05f, 50.0f) * Mat4::LookAt(pe, Vec3{0, 0.22f, 0}, Vec3{0, 1, 0});
             const float bg[4] = {0.05f, 0.05f, 0.06f, 1};
-            std::vector<std::uint8_t> px;
-            for (int k = 0; k < 2; ++k) px = rhitest::Bytes(r.RenderScene(s, pvp, pe, PW, PH, bg), PW, PH);
-            SaveRound13Shot(shots, name, px, PW, PH);
-            std::printf("  (picture %s: %.1f ms a frame at 640 x 400)\n", name, FrameMs(r, s, pvp, pe, PW, PH, 6));
+            PictureShot(r, s, pvp, pe, PW, PH, bg, 2, shots, name);
         };
         picture(false, "okr_r13_skin_before.png");
         picture(true, "okr_r13_skin_after.png");
@@ -1207,20 +1232,7 @@ void Round13ScreenGi(OkayRenderer& r, const char* shots) {
     auto shot = [&](bool gi, SceneRenderer::Stats* st) {
         fs->Screen().screenGi.on = gi;
         Scene s{"bounce"};
-        s.renderSettings.skybox = false; s.renderSettings.tonemap = false;
-        GameObject* sun = s.CreateGameObject("Sun");
-        Light* sl = sun->AddComponent<Light>();
-        sl->intensity = 1.0f; sl->ambient = 0.1f;
-        sun->transform->LookAt(Vec3{-1.0f, -0.35f, 0.0f});
-        GameObject* fl = s.CreateGameObject("Floor");
-        auto* fm = fl->AddComponent<MeshRenderer>();
-        fm->mesh = Mesh::Cube(1.0f); fm->color = Color(0.9f, 0.9f, 0.9f, 1.0f);
-        fl->transform->localPosition = Vec3{2.0f, -0.05f, 0.0f}; fl->transform->localScale = Vec3{6.0f, 0.1f, 6.0f};
-        GameObject* wl = s.CreateGameObject("Wall");
-        auto* wm = wl->AddComponent<MeshRenderer>();
-        wm->mesh = Mesh::Cube(1.0f); wm->color = Color(0.9f, 0.1f, 0.1f, 1.0f);
-        wl->transform->localPosition = Vec3{-0.1f, 1.0f, 0.0f}; wl->transform->localScale = Vec3{0.2f, 2.0f, 4.0f};
-        s.Start(); s.Update(0.0f); ApplySceneLight(s);
+        R13BounceScene(s, Color(0.9f, 0.1f, 0.1f, 1.0f));
         const float black[4] = {0, 0, 0, 1};
         std::vector<std::uint8_t> px = TwoFrames(r, s, vp, eye, W, H, black);
         if (st) *st = fs->LastStats();
@@ -1810,20 +1822,7 @@ void Round14ScreenGi(OkayRenderer& r, const char* shots) {
         fs->Screen().screenGi.halfSize = cheap;
         fs->Screen().screenGi.history = cheap ? 0.85f : 0.0f;
         Scene s{"bounce"};
-        s.renderSettings.skybox = false; s.renderSettings.tonemap = false;
-        GameObject* sun = s.CreateGameObject("Sun");
-        Light* sl = sun->AddComponent<Light>();
-        sl->intensity = 1.0f; sl->ambient = 0.1f;
-        sun->transform->LookAt(Vec3{-1.0f, -0.35f, 0.0f});
-        GameObject* fl = s.CreateGameObject("Floor");
-        auto* fm = fl->AddComponent<MeshRenderer>();
-        fm->mesh = Mesh::Cube(1.0f); fm->color = Color(0.9f, 0.9f, 0.9f, 1.0f);
-        fl->transform->localPosition = Vec3{2.0f, -0.05f, 0.0f}; fl->transform->localScale = Vec3{6.0f, 0.1f, 6.0f};
-        GameObject* wl = s.CreateGameObject("Wall");
-        auto* wm = wl->AddComponent<MeshRenderer>();
-        wm->mesh = Mesh::Cube(1.0f); wm->color = Color(0.9f, 0.1f, 0.1f, 1.0f);
-        wl->transform->localPosition = Vec3{-0.1f, 1.0f, 0.0f}; wl->transform->localScale = Vec3{0.2f, 2.0f, 4.0f};
-        s.Start(); s.Update(0.0f); ApplySceneLight(s);
+        R13BounceScene(s, Color(0.9f, 0.1f, 0.1f, 1.0f));
         const float black[4] = {0, 0, 0, 1};
         std::vector<std::uint8_t> px;
         for (int k = 0; k < frames; ++k) {
@@ -2239,6 +2238,539 @@ void Round14(OkayRenderer& r, const char* shots) {
     Round14Terrain(r, shots);
 }
 
+
+// ---- Round 15 (docs/rendering/okay_renderer.md "Round 15"). As round 14's: each part sets what it needs and puts it
+// back; with OKAY_TEST_ROUND15_ONLY set main runs only these, right after starting the renderer. ----
+
+// A calm, clear water square at y = 0 over a white floor 1 m down, lit by a sun from above (round 15's water scenes).
+Water* R15Lake(Scene& s) {
+    s.renderSettings.skybox = false; s.renderSettings.tonemap = false;
+    R13Sun(s, 70.0f, 20.0f, 0.5f);
+    GameObject* bed = s.CreateGameObject("Bed");
+    auto* bm = bed->AddComponent<MeshRenderer>();
+    bm->mesh = Mesh::Cube(1.0f); bm->unlit = true; bm->color = Color(0.9f, 0.9f, 0.9f, 1.0f);
+    bed->transform->localScale = Vec3{30.0f, 0.2f, 30.0f};
+    bed->transform->localPosition = Vec3{0.0f, -1.1f, 0.0f};
+    GameObject* go = s.CreateGameObject("Lake");
+    auto* w = go->AddComponent<Water>();
+    w->size = 30.0f; w->resolution = 32; w->realisticLook = true; w->ripples = 0.0f;
+    w->style = Water::WaveStyle::Calm; w->waveHeight = 0.0f;
+    w->shallowColor = Color(0.05f, 0.2f, 0.25f, 1.0f); w->deepColor = Color(0.02f, 0.08f, 0.15f, 1.0f);
+    w->clarity = 8.0f; w->foamAmount = 0.0f; w->shoreFoamWidth = 0.0f; w->causticStrength = 0.0f;
+    w->underwaterEffect = false; w->interactive = false;
+    return w;
+}
+
+// An unlit see-through box (a pane when thin).
+MeshRenderer* R15Box(Scene& s, const Color& c, const Vec3& at, const Vec3& scl, float transmission) {
+    GameObject* g = s.CreateGameObject("Box");
+    auto* m = g->AddComponent<MeshRenderer>();
+    m->mesh = Mesh::Cube(1.0f); m->color = c; m->unlit = transmission <= 0.0f; m->transmission = transmission;
+    m->thickness = 0.02f;
+    g->transform->localPosition = at; g->transform->localScale = scl;
+    return m;
+}
+
+// One still puff (shining by itself) at `at`.
+ParticleSystem* R15Puff(Scene& s, const Vec3& at, float size, const Color& c) {
+    GameObject* go = s.CreateGameObject("Puff");
+    go->transform->localPosition = at;
+    auto* ps = go->AddComponent<ParticleSystem>();
+    ps->emissionRate = 0.0f; ps->burstCount = 1; ps->startLifetime = 100.0f;
+    ps->startVelocity = Vec3{0, 0, 0}; ps->velocityRandom = 0.0f; ps->gravityModifier = 0.0f; ps->windInfluence = 0.0f;
+    ps->fadeOverLife = false; ps->startSize = size; ps->startColor = c;
+    ps->lighting = 0.0f; ps->softness = 0.0f;
+    return ps;
+}
+
+// (a) Water in see-through in any order: what is in front of the water shows over it, what is under it is in the copy the
+// water refracts (also with glass mixed in).
+void Round15WaterSplit(OkayRenderer& r, const char* shots) {
+    SceneRenderer* fs = r.Scene3D();
+    if (!fs) return;
+    TEST_STEP("round 15: water with see-through things: a pane and a puff above the water show over it, a pane under it through it (with glass too)");
+    R11Keep keep(fs);
+    fs->FollowSettingsNow();
+    MeasuringFrame(fs);
+    fs->Screen().ao = false; fs->Screen().softParticles = false; fs->Screen().particleLighting = false;
+    fs->Screen().blendedTransparency = true;
+    ShadowsEnabled() = false;
+    const bool waterKeep = SceneRenderer::WaterSurfaces();
+    SceneRenderer::WaterSurfaces() = true;
+    const int W = 200, H = 120;
+    const Vec3 eye{0.0f, 3.0f, 5.0f};
+    const Mat4 vp = Mat4::Perspective(50.0f, (float)W / H, 0.1f, 60.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+    const float black[4] = {0, 0, 0, 1};
+    const Vec3 abovePane{-1.6f, 0.8f, 0.0f}, underPane{0.0f, -0.4f, 0.0f}, puffAt{1.6f, 0.9f, 0.5f};
+    // split: the round's way; glass: a glass box above the water elsewhere in view (the sums after the frame copy).
+    auto shot = [&](bool split, bool glass, SceneRenderer::Stats* st) {
+        fs->Screen().waterSplit = split;
+        Scene s{"lake and panes"};
+        R15Lake(s);
+        R15Box(s, Color(1.0f, 0.0f, 0.0f, 0.5f), abovePane, Vec3{1.0f, 0.8f, 0.02f}, 0.0f);
+        R15Box(s, Color(1.0f, 0.0f, 0.0f, 0.6f), underPane, Vec3{1.2f, 0.02f, 1.2f}, 0.0f);
+        R15Puff(s, puffAt, 0.8f, Color(1.0f, 1.0f, 1.0f, 0.7f));
+        if (glass) R15Box(s, Color(0.9f, 0.9f, 1.0f, 1.0f), Vec3{0.0f, 1.6f, -2.0f}, Vec3{0.8f, 0.8f, 0.8f}, 1.0f);
+        s.Start(); s.Update(0.01f); ApplySceneLight(s);
+        std::vector<std::uint8_t> px = TwoFrames(r, s, vp, eye, W, H, black);
+        if (st) *st = fs->LastStats();
+        return px;
+    };
+    auto rg = [&](const std::vector<std::uint8_t>& px, const Vec3& p) { return MeanAt(px, W, H, vp, p, 0, 2) - MeanAt(px, W, H, vp, p, 1, 2); };
+    r.SetDrawParticles(true);
+    double underNoGlass = 0.0;   // the pane under the water without glass (in the water's copy since round 13)
+    for (int glass = 0; glass < 2; ++glass) {
+        SceneRenderer::Stats st{}, stOff{};
+        const std::vector<std::uint8_t> on = shot(true, glass != 0, &st), off = shot(false, glass != 0, &stOff);
+        std::printf("  %s: red minus green on the pane above the water %.1f split, %.1f not; on the pane under it %.1f / %.1f;"
+                    " the puff above it (luma) %.1f / %.1f; split %d / %d, glass in the sums %u\n",
+                    glass ? "with glass" : "no glass", rg(on, abovePane), rg(off, abovePane), rg(on, underPane), rg(off, underPane),
+                    MeanAt(on, W, H, vp, puffAt, 3, 2), MeanAt(off, W, H, vp, puffAt, 3, 2), (int)st.waterSplit,
+                    (int)stOff.waterSplit, st.oitGlass);
+        CHECK(st.waterSplit && !stOff.waterSplit && st.waterItems == 1);
+        CHECK(st.oitGlass == (glass ? 1u : 0u) && st.particles == 1);
+        CHECK(rg(on, abovePane) > rg(off, abovePane) + 30.0);   // over the water now, not under it
+        CHECK(rg(on, abovePane) > 60.0);
+        CHECK(MeanAt(on, W, H, vp, puffAt, 3, 2) > MeanAt(off, W, H, vp, puffAt, 3, 2) + 30.0);
+        if (!glass) underNoGlass = rg(on, underPane);
+        if (glass) {   // the pane under the water seen through it as without glass (round 14: the copy held the opaque frame only)
+            CHECK(std::fabs(rg(on, underPane) - underNoGlass) < 5.0);
+            CHECK(rg(on, underPane) > rg(off, underPane) + 30.0);
+        }
+    }
+    // The cost: the lake picture scene with glass, split against round 14's order.
+    if (shots) {
+        const int PW = 640, PH = 400;
+        auto picture = [&](bool split, const char* name) {
+            fs->Screen().waterSplit = split;
+            Scene s{"lake, glass and smoke"};
+            R15Lake(s);
+            R15Box(s, Color(1.0f, 0.3f, 0.2f, 0.45f), Vec3{-1.2f, 0.5f, 0.6f}, Vec3{1.4f, 1.2f, 0.03f}, 0.0f);
+            R15Box(s, Color(0.2f, 0.5f, 1.0f, 0.5f), Vec3{0.6f, -0.45f, -0.3f}, Vec3{1.6f, 0.03f, 1.6f}, 0.0f);
+            R15Box(s, Color(0.7f, 1.0f, 0.8f, 1.0f), Vec3{1.5f, 0.6f, 0.9f}, Vec3{0.9f, 1.2f, 0.9f}, 1.0f);
+            GameObject* go = s.CreateGameObject("Smoke");
+            go->transform->localPosition = Vec3{-0.4f, 0.9f, -1.0f};
+            auto* ps = go->AddComponent<ParticleSystem>();
+            ps->emissionRate = 0.0f; ps->burstCount = 24; ps->startLifetime = 100.0f; ps->seed = 3;
+            ps->startVelocity = Vec3{0, 0, 0}; ps->velocityRandom = 0.0f; ps->gravityModifier = 0.0f; ps->windInfluence = 0.0f;
+            ps->fadeOverLife = false; ps->startSize = 0.6f; ps->startColor = Color(0.95f, 0.95f, 0.95f, 0.4f);
+            ps->shape = ParticleSystem::Shape::Box; ps->boxSize = Vec3{2.0f, 0.8f, 1.0f};
+            s.Start(); s.Update(0.01f); ApplySceneLight(s);
+            const Vec3 pe{0.5f, 2.4f, 4.4f};
+            const Mat4 pvp = Mat4::Perspective(50.0f, (float)PW / PH, 0.05f, 60.0f) * Mat4::LookAt(pe, Vec3{0, 0.1f, 0}, Vec3{0, 1, 0});
+            const float bg[4] = {0.45f, 0.6f, 0.8f, 1};
+            PictureShot(r, s, pvp, pe, PW, PH, bg, 2, shots, name);
+        };
+        picture(false, "okr_r15_water_before.png");
+        picture(true, "okr_r15_water_after.png");
+    }
+    r.SetDrawParticles(false);
+    SceneRenderer::WaterSurfaces() = waterKeep;
+}
+
+// (b) Soft particles everywhere (near the camera, against the water's surface), the sun's shadow softer on a puff,
+// flipbooks with their frames mixed.
+void Round15Particles(OkayRenderer& r, const char* shots) {
+    SceneRenderer* fs = r.Scene3D();
+    if (!fs) return;
+    TEST_STEP("round 15: particles: fade near the camera and against the water, flipbook frames mixed, a softer sun shadow on a puff");
+    R11Keep keep(fs);
+    fs->FollowSettingsNow();
+    MeasuringFrame(fs);
+    fs->Screen().ao = false; fs->Screen().particleLighting = false; fs->Screen().softParticles = true;
+    ShadowsEnabled() = false;
+    const bool waterKeep = SceneRenderer::WaterSurfaces();
+    SceneRenderer::WaterSurfaces() = true;
+    r.SetDrawParticles(true);
+    const float black[4] = {0, 0, 0, 1};
+    // 1. A small white puff straight ahead at `d` metres, Soft Edge 0.3 m: it keeps clamp((d - 0.1) / 0.3, 0, 1).
+    {
+        const int W = 64, H = 64;
+        const Vec3 eye{0.0f, 0.0f, 0.0f};
+        const Mat4 vp = Mat4::Perspective(60.0f, 1.0f, 0.02f, 50.0f) * Mat4::LookAt(eye, Vec3{0, 0, -1}, Vec3{0, 1, 0});
+        auto at = [&](float d, float soft) {
+            Scene s{"near puff"};
+            s.renderSettings.skybox = false; s.renderSettings.tonemap = false;
+            R13Sun(s, 90.0f, 0.0f, 0.0f);
+            ParticleSystem* ps = R15Puff(s, Vec3{0, 0, -d}, 0.08f * d, Color(1.0f, 1.0f, 1.0f, 1.0f));
+            ps->softness = soft;
+            s.Start(); s.Update(0.01f); ApplySceneLight(s);
+            const std::vector<std::uint8_t> px = TwoFrames(r, s, vp, eye, W, H, black);
+            return MeanAt(px, W, H, vp, Vec3{0, 0, -d}, 0, 1) / 255.0;
+        };
+        const double k25 = at(0.25f, 0.3f), k32 = at(0.32f, 0.3f), k1 = at(1.0f, 0.3f), hard = at(0.25f, 0.0f);
+        const double ref = at(1.0f, 0.0f);   // (the puff's own brightness: its core with its halo)
+        std::printf("  a puff near the camera keeps %.2f at 0.25 m, %.2f at 0.32 m, %.2f at 1 m (the rule 0.50 0.73 1.00); hard edge %.2f\n",
+                    k25 / ref, k32 / ref, k1 / ref, hard / ref);
+        CHECK(std::fabs(k25 / ref - 0.5) < 0.06 && std::fabs(k32 / ref - 0.733) < 0.06 && k1 / ref > 0.97 && hard / ref > 0.97);
+    }
+    // 2. A white puff over round 15's lake, its lower part near the water seen from above: it fades against the water's
+    // surface (Soft Edge 1 m) as against the ground.
+    {
+        const int W = 200, H = 120;
+        const Vec3 eye{0.0f, 0.6f, 3.0f};
+        const Mat4 vp = Mat4::Perspective(50.0f, (float)W / H, 0.05f, 60.0f) * Mat4::LookAt(eye, Vec3{0, 0.1f, 0}, Vec3{0, 1, 0});
+        auto lake = [&](bool puff) {
+            Scene s{"puff over the lake"};
+            R15Lake(s);
+            if (puff) R15Puff(s, Vec3{0, 0.15f, 0}, 0.6f, Color(1.0f, 1.0f, 1.0f, 1.0f))->softness = 1.0f;
+            s.Start(); s.Update(0.01f); ApplySceneLight(s);
+            return TwoFrames(r, s, vp, eye, W, H, black);
+        };
+        const std::vector<std::uint8_t> with = lake(true), without = lake(false);
+        const Vec3 low{0, 0.04f, 0}, high{0, 0.3f, 0};
+        auto gain = [&](const Vec3& p) { return MeanAt(with, W, H, vp, p, 3, 1) - MeanAt(without, W, H, vp, p, 3, 1); };
+        // the water's surface behind the low point along the view: the gap over the soft edge is the share it keeps
+        const Vec3 dir = Vec3{low.x - eye.x, low.y - eye.y, low.z - eye.z};
+        const float tHit = eye.y / -dir.y, gap = (tHit - 1.0f) * std::sqrt(dir.x * dir.x + dir.y * dir.y + dir.z * dir.z);
+        std::printf("  a puff over the water: the puff adds %.1f just over the water, %.1f higher up (share %.2f; the water %.2f m behind)\n",
+                    gain(low), gain(high), gain(low) / std::max(gain(high), 1.0), gap);
+        CHECK(gain(high) > 60.0);
+        CHECK(gain(low) / std::max(gain(high), 1.0) < 0.6);
+    }
+    // 3. A flipbook of two frames (red, then blue), a 10 s life seen at a quarter of it: half way from red to blue mixed,
+    // red only stepped.
+    {
+        Image sheet(16, 8);
+        for (int y = 0; y < 8; ++y)
+            for (int x = 0; x < 16; ++x) sheet.SetPixel(x, y, x < 8 ? Color(1.0f, 0.0f, 0.0f, 1.0f) : Color(0.0f, 0.0f, 1.0f, 1.0f));
+        textures::Register("@r15sheet", sheet);
+        const int W = 64, H = 64;
+        const Vec3 eye{0.0f, 0.0f, 3.0f};
+        const Mat4 vp = Mat4::Perspective(40.0f, 1.0f, 0.05f, 50.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+        auto book = [&](bool blend, int cols) {
+            Scene s{"flipbook"};
+            s.renderSettings.skybox = false; s.renderSettings.tonemap = false;
+            R13Sun(s, 90.0f, 0.0f, 0.0f);
+            ParticleSystem* ps = R15Puff(s, Vec3{0, 0, 0}, 1.0f, Color(1.0f, 1.0f, 1.0f, 1.0f));
+            ps->texture = "@r15sheet"; ps->startLifetime = 10.0f; ps->softness = 0.0f;
+            ps->sheetColumns = cols; ps->sheetRows = 1; ps->sheetBlend = blend;
+            s.Start(); s.Update(0.01f);
+            for (int k = 0; k < 25; ++k) s.Update(0.1f);   // (2.51 s of the 10 s life: frame position 0.5)
+            ApplySceneLight(s);
+            const std::vector<std::uint8_t> px = TwoFrames(r, s, vp, eye, W, H, black);
+            return std::make_pair(MeanAt(px, W, H, vp, Vec3{0, 0, 0}, 0, 1), MeanAt(px, W, H, vp, Vec3{0, 0, 0}, 2, 1));
+        };
+        const auto mixed = book(true, 2), stepped = book(false, 2), whole = book(true, 1);
+        std::printf("  a two-frame flipbook a quarter through its life (red, blue): mixed %.0f %.0f, stepped %.0f %.0f, not a flipbook %.0f %.0f\n",
+                    mixed.first, mixed.second, stepped.first, stepped.second, whole.first, whole.second);
+        CHECK(std::fabs(mixed.first - mixed.second) < 40.0 && mixed.first > 80.0);
+        CHECK(stepped.first > 230.0 && stepped.second < 20.0);
+    }
+    // 4. A lit white puff 2 m wide half in a wall's shadow (the sun from straight above, the wall's edge over the puff's
+    // middle): the pixels between lit and shadowed across the puff's middle row.
+    {
+        ShadowsEnabled() = true;
+        SceneRenderer::RayTracing() = false; SceneRenderer::RayTracedGI() = false;
+        fs->Screen().particleLighting = true; fs->Screen().softShadows = false;
+        const int W = 200, H = 120;
+        const Vec3 eye{0.0f, 1.0f, 4.0f};
+        const Mat4 vp = Mat4::Perspective(50.0f, (float)W / H, 0.05f, 60.0f) * Mat4::LookAt(eye, Vec3{0, 1.0f, 0}, Vec3{0, 1, 0});
+        Scene s{"puff in a shadow"};
+        s.renderSettings.skybox = false; s.renderSettings.tonemap = false;
+        R13Sun(s, 90.0f, 0.0f, 1.0f);
+        GameObject* roof = s.CreateGameObject("Roof");
+        auto* rm = roof->AddComponent<MeshRenderer>();
+        rm->mesh = Mesh::Cube(1.0f); rm->color = Color(0.5f, 0.5f, 0.5f, 1.0f);
+        roof->transform->localPosition = Vec3{-2.0f, 4.0f, 0.0f}; roof->transform->localScale = Vec3{4.0f, 0.1f, 4.0f};
+        ParticleSystem* ps = R15Puff(s, Vec3{0, 1.0f, 0}, 1.4f, Color(1.0f, 1.0f, 1.0f, 1.0f));
+        ps->lighting = 1.0f; ps->receiveShadows = true; ps->softness = 0.0f;
+        s.Start(); s.Update(0.01f); ApplySceneLight(s);
+        const std::vector<std::uint8_t> px = TwoFrames(r, s, vp, eye, W, H, black);
+        int cx = 0, cy = 0, ex = 0, ey = 0;
+        PixelAt(vp, Vec3{0, 1.0f, 0}, W, H, cx, cy);
+        PixelAt(vp, Vec3{0.5f, 1.0f, 0}, W, H, ex, ey);
+        const int half = std::abs(ex - cx);
+        const double lo = MeanAt(px, W, H, vp, Vec3{-0.4f, 1.0f, 0}, 3, 1), hi = MeanAt(px, W, H, vp, Vec3{0.4f, 1.0f, 0}, 3, 1);
+        int between = 0;
+        for (int x = cx - half; x <= cx + half; ++x) {
+            const std::uint8_t* q = &px[((std::size_t)cy * (std::size_t)W + (std::size_t)x) * 4];
+            const double l = 0.2126 * q[0] + 0.7152 * q[1] + 0.0722 * q[2];
+            if (l > lo + 0.15 * (hi - lo) && l < lo + 0.85 * (hi - lo)) ++between;
+        }
+        std::printf("  a lit puff half in a roof's shadow: shadowed %.1f, lit %.1f; %d pixels between them across its middle row\n", lo, hi, between);
+        CHECK(hi > lo + 40.0);
+        CHECK(between >= 2);
+        ShadowsEnabled() = false;
+    }
+    if (shots) {   // smoke over the lake: before (round 14: drawn before the water, cut by its surface) and after
+        const int PW = 640, PH = 400;
+        auto picture = [&](bool after, const char* name) {
+            fs->Screen().waterSplit = after;
+            fs->Screen().particleLighting = true;
+            Scene s{"smoke over the lake"};
+            R15Lake(s);
+            GameObject* go = s.CreateGameObject("Smoke");
+            go->transform->localPosition = Vec3{0.0f, 0.2f, 0.0f};
+            auto* ps = go->AddComponent<ParticleSystem>();
+            ps->emissionRate = 0.0f; ps->burstCount = 40; ps->startLifetime = 100.0f; ps->seed = 11;
+            ps->startVelocity = Vec3{0, 0, 0}; ps->velocityRandom = 0.0f; ps->gravityModifier = 0.0f; ps->windInfluence = 0.0f;
+            ps->fadeOverLife = false; ps->startSize = 0.7f; ps->startColor = Color(0.9f, 0.9f, 0.92f, 0.45f);
+            ps->shape = ParticleSystem::Shape::Box; ps->boxSize = Vec3{3.0f, 0.5f, 2.0f}; ps->softness = 0.6f;
+            s.Start(); s.Update(0.01f); ApplySceneLight(s);
+            const Vec3 pe{0.0f, 1.2f, 4.0f};
+            const Mat4 pvp = Mat4::Perspective(50.0f, (float)PW / PH, 0.05f, 60.0f) * Mat4::LookAt(pe, Vec3{0, 0.1f, 0}, Vec3{0, 1, 0});
+            const float bg[4] = {0.45f, 0.6f, 0.8f, 1};
+            PictureShot(r, s, pvp, pe, PW, PH, bg, 2, shots, name);
+        };
+        picture(false, "okr_r15_smoke_lake_before.png");
+        picture(true, "okr_r15_smoke_lake_after.png");
+    }
+    r.SetDrawParticles(false);
+    SceneRenderer::WaterSurfaces() = waterKeep;
+}
+
+// (c) Hair: a picture's strands (their fading ends kept, their brightness in the highlights) and light inside the hair.
+void Round15Hair(OkayRenderer& r, const char* shots) {
+    SceneRenderer* fs = r.Scene3D();
+    if (!fs) return;
+    TEST_STEP("round 15: hair: a strand picture's thin ends kept by chance under the cut-out level; light inside the hair from the sun");
+    R11Keep keep(fs);
+    fs->FollowSettingsNow();
+    MeasuringFrame(fs);
+    fs->Screen().ao = false;
+    ShadowsEnabled() = false;
+    const float black[4] = {0, 0, 0, 1};
+    // 1. A hair card (a plane seen from above) whose picture's alpha is `a`, Cut-Out Level 0.5: with a = 0.75 solid; with
+    // a = 0.25 the hair card keeps about half its pixels (alpha / level), a Standard card none.
+    {
+        Image lowA(8, 8), highA(8, 8);
+        for (int y = 0; y < 8; ++y)
+            for (int x = 0; x < 8; ++x) { lowA.SetPixel(x, y, Color(0.9f, 0.7f, 0.4f, 0.25f)); highA.SetPixel(x, y, Color(0.9f, 0.7f, 0.4f, 0.75f)); }
+        textures::Register("@r15cardLow", lowA);
+        textures::Register("@r15cardHigh", highA);
+        const int W = 120, H = 120;
+        const Vec3 eye{0.0f, 3.0f, 0.001f};
+        const Mat4 vp = Mat4::Perspective(40.0f, 1.0f, 0.05f, 50.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 0, -1});
+        auto kept = [&](MeshRenderer::Shader shader, const char* pic) {
+            Scene s{"hair card"};
+            s.renderSettings.skybox = false; s.renderSettings.tonemap = false;
+            R13Sun(s, 90.0f, 0.0f, 0.8f);
+            GameObject* g = s.CreateGameObject("Card");
+            auto* m = g->AddComponent<MeshRenderer>();
+            m->mesh = Mesh::Plane(2.0f); m->texture = pic; m->alphaCutoff = 0.5f; m->shader = shader;
+            s.Start(); s.Update(0.0f); ApplySceneLight(s);
+            const std::vector<std::uint8_t> px = TwoFrames(r, s, vp, eye, W, H, black);
+            int cx0 = 0, cy0 = 0, cx1 = 0, cy1 = 0, n = 0, on = 0;
+            PixelAt(vp, Vec3{-0.6f, 0, -0.6f}, W, H, cx0, cy0);
+            PixelAt(vp, Vec3{0.6f, 0, 0.6f}, W, H, cx1, cy1);
+            for (int y = std::min(cy0, cy1); y <= std::max(cy0, cy1); ++y)
+                for (int x = std::min(cx0, cx1); x <= std::max(cx0, cx1); ++x) {
+                    const std::uint8_t* q = &px[((std::size_t)y * (std::size_t)W + (std::size_t)x) * 4];
+                    ++n;
+                    if (q[0] + q[1] + q[2] > 30) ++on;
+                }
+            return n ? (double)on / n : 0.0;
+        };
+        const double hairLow = kept(MeshRenderer::Shader::Hair, "@r15cardLow"), hairHigh = kept(MeshRenderer::Shader::Hair, "@r15cardHigh");
+        const double stdLow = kept(MeshRenderer::Shader::Standard, "@r15cardLow"), stdHigh = kept(MeshRenderer::Shader::Standard, "@r15cardHigh");
+        std::printf("  a hair card, alpha 0.25 / 0.75 under a Cut-Out Level of 0.5: hair keeps %.2f / %.2f of the pixels, Standard %.2f / %.2f\n",
+                    hairLow, hairHigh, stdLow, stdHigh);
+        CHECK(hairLow > 0.35 && hairLow < 0.65 && hairHigh > 0.99);
+        CHECK(stdLow < 0.01 && stdHigh > 0.99);
+    }
+    // 2. Light inside the hair: two hair sheets, the lower one's Thickness 1.2 m (a 30 cm step: larger than the shadow
+    // map's texels and bias in any earlier step's settings), the sun at 45 degrees;
+    // where the upper sheet's shadow falls on the lower, the lower keeps light by how far under the upper it is.
+    {
+        ShadowsEnabled() = true;
+        SceneRenderer::RayTracing() = false; SceneRenderer::RayTracedGI() = false;   // (the cascades: a traced frame has none)
+        fs->Screen().softShadows = false; fs->Screen().contactShadows = false;
+        const int W = 160, H = 120;
+        const Vec3 eye{2.0f, 2.5f, 2.5f};
+        const Mat4 vp = Mat4::Perspective(45.0f, (float)W / H, 0.05f, 50.0f) * Mat4::LookAt(eye, Vec3{0.3f, 0, 0}, Vec3{0, 1, 0});
+        auto sheets = [&](float gap, MeshRenderer::Shader shader) {
+            Scene s{"hair sheets"};
+            s.renderSettings.skybox = false; s.renderSettings.tonemap = false;
+            GameObject* sun = s.CreateGameObject("Sun");
+            Light* sl = sun->AddComponent<Light>();
+            sl->intensity = 1.0f; sl->ambient = 0.1f;
+            sun->transform->LookAt(Vec3{1.0f, -1.0f, 0.0f});   // toward +x and down: shadows fall gap metres toward +x
+            auto sheet = [&](float x, float y, float size) {
+                GameObject* g = s.CreateGameObject("Sheet");
+                auto* m = g->AddComponent<MeshRenderer>();
+                m->mesh = Mesh::Cube(1.0f); m->color = Color(0.6f, 0.45f, 0.3f, 1.0f); m->shader = shader;
+                m->roughness = 0.6f; m->thickness = 1.2f;
+                g->transform->localPosition = Vec3{x, y, 0}; g->transform->localScale = Vec3{size, 0.01f, 3.0f};
+            };
+            sheet(0.5f, 0.0f, 3.0f);   // the lower sheet, x -1 .. 2
+            if (gap > 0.0f) sheet(-1.0f, gap, 2.0f);   // the upper one, x -2 .. 0, `gap` higher
+            s.Start(); s.Update(0.0f); ApplySceneLight(s);
+            const std::vector<std::uint8_t> px = TwoFrames(r, s, vp, eye, W, H, black);
+            return MeanAt(px, W, H, vp, Vec3{0.25f, 0.005f, 0.3f}, 3, 1);   // (in the shadow, not under the upper sheet)
+        };
+        const double open = sheets(0.0f, MeshRenderer::Shader::Hair);
+        const double nearHair = sheets(0.45f, MeshRenderer::Shader::Hair), farHair = sheets(1.8f, MeshRenderer::Shader::Hair);
+        const double nearStd = sheets(0.45f, MeshRenderer::Shader::Standard), openStd = sheets(0.0f, MeshRenderer::Shader::Standard);
+        std::printf("  hair sheets: the lower one in the upper's shadow %.1f with a 45 cm gap, %.1f with 1.8 m, %.1f open;"
+                    " Standard %.1f / %.1f open\n", nearHair, farHair, open, nearStd, openStd);
+        CHECK(nearHair > farHair + 0.25 * (open - farHair));
+        CHECK(nearStd < openStd - 0.5 * (open - farHair));   // (a Standard sheet takes the shadow whole)
+        ShadowsEnabled() = false;
+    }
+    if (shots) {   // a fringe of hair cards over a ball of hair in a low sun, before (hard cut, no light inside) and after
+        const int PW = 640, PH = 400;
+        Image strands(64, 64);
+        for (int y = 0; y < 64; ++y)
+            for (int x = 0; x < 64; ++x) {
+                const float strand = 0.5f + 0.5f * std::sin((float)x * 1.9f + std::sin((float)x * 0.37f) * 3.0f);
+                const float a = std::max(0.0f, 1.0f - (float)y / 64.0f) * (0.55f + 0.45f * strand);
+                const float c = 0.75f + 0.25f * strand;
+                strands.SetPixel(x, y, Color(0.42f * c, 0.26f * c, 0.12f * c, a));
+            }
+        textures::Register("@r15strands", strands);
+        auto picture = [&](const char* name) {
+            ShadowsEnabled() = true;
+            SceneRenderer::RayTracing() = false; SceneRenderer::RayTracedGI() = false;
+            Scene s{"hair cards"};
+            s.renderSettings.skybox = false; s.renderSettings.tonemap = true;
+            GameObject* sun = s.CreateGameObject("Sun");
+            Light* sl = sun->AddComponent<Light>();
+            sl->intensity = 1.6f; sl->ambient = 0.35f;
+            sun->transform->LookAt(Vec3{-0.4f, -0.7f, -0.6f});   // from above, in front and to the right
+            GameObject* lamp = s.CreateGameObject("Lamp");
+            Light* ll = lamp->AddComponent<Light>();
+            ll->type = Light::Type::Point; ll->range = 6.0f; ll->intensity = 0.8f;
+            lamp->transform->localPosition = Vec3{0.7f, 1.2f, 1.6f};
+            GameObject* b = s.CreateGameObject("Head");
+            auto* bm = b->AddComponent<MeshRenderer>();
+            bm->mesh = Mesh::Sphere(0.5f, 32, 48); bm->color = Color(0.45f, 0.27f, 0.12f, 1.0f);
+            bm->shader = MeshRenderer::Shader::Hair; bm->roughness = 0.35f; bm->anisotropyRotation = 90.0f; bm->thickness = 0.08f;
+            b->transform->localPosition = Vec3{0, 0.5f, 0};
+            for (int k = 0; k < 7; ++k) {   // a fringe of cards hanging in front of the ball, facing the camera
+                GameObject* c = s.CreateGameObject("Card");
+                auto* cm = c->AddComponent<MeshRenderer>();
+                Mesh card;   // a 0.3 x 0.45 m card in the x-y plane, the picture once across it (its fading ends down)
+                card.vertices = {{-0.15f, 0.225f, 0}, {0.15f, 0.225f, 0}, {0.15f, -0.225f, 0}, {-0.15f, -0.225f, 0}};
+                card.uvs = {{0, 0}, {1, 0}, {1, 1}, {0, 1}};
+                card.triangles = {0, 2, 1, 0, 3, 2};
+                cm->mesh = card; cm->texture = "@r15strands"; cm->alphaCutoff = 0.5f;
+                cm->shader = MeshRenderer::Shader::Hair; cm->roughness = 0.35f; cm->thickness = 0.08f; cm->anisotropyRotation = 90.0f;
+                c->transform->localPosition = Vec3{-0.36f + 0.12f * (float)k, 0.62f - 0.03f * (float)(k % 2), 0.5f + 0.01f * (float)k};
+            }
+            s.Start(); s.Update(0.0f); ApplySceneLight(s);
+            fs->Screen().antiAliasing = AntiAliasing::Temporal;
+            const Vec3 pe{0.0f, 0.7f, 1.9f};
+            const Mat4 pvp = Mat4::Perspective(40.0f, (float)PW / PH, 0.05f, 50.0f) * Mat4::LookAt(pe, Vec3{0, 0.5f, 0}, Vec3{0, 1, 0});
+            const float bg[4] = {0.3f, 0.32f, 0.36f, 1};
+            PictureShot(r, s, pvp, pe, PW, PH, bg, 16, shots, name);
+            fs->Screen().antiAliasing = AntiAliasing::Off;
+            ShadowsEnabled() = false;
+        };
+        picture(std::getenv("OKAY_R15_BEFORE") ? "okr_r15_hair_before.png" : "okr_r15_hair_after.png");
+    }
+}
+
+// (d) A terrain cliff's side projections bend by the layers' normal pictures.
+void Round15Cliff(OkayRenderer& r, const char* shots) {
+    SceneRenderer* fs = r.Scene3D();
+    if (!fs) return;
+    TEST_STEP("round 15: a terrain cliff shows its layer's normal picture across its face (the side projections)");
+    R11Keep keep(fs);
+    fs->FollowSettingsNow();
+    MeasuringFrame(fs);
+    fs->Screen().ao = false; fs->Screen().terrainLayers = true; fs->Screen().terrainCliffs = true;
+    ShadowsEnabled() = false;
+    Image ridges(16, 16);   // round 14's ridges: the normal tilted 45 degrees toward -x on the left half, +x on the right
+    const float t45 = 0.5f * 0.70710678f;
+    for (int y = 0; y < 16; ++y)
+        for (int x = 0; x < 16; ++x) ridges.SetPixel(x, y, Color(x < 8 ? 0.5f - t45 : 0.5f + t45, 0.5f, 0.5f + t45, 1.0f));
+    textures::Register("@r15ridges", ridges);
+    const int W = 200, H = 120;
+    const Vec3 eye{-3.0f, 1.5f, 0.3f}, at{0.0f, 1.5f, 0.3f};
+    const Mat4 vp = Mat4::Perspective(50.0f, (float)W / H, 0.05f, 100.0f) * Mat4::LookAt(eye, at, Vec3{0, 1, 0});
+    auto cliff = [&](bool normals) {
+        Scene s{"cliff"};
+        s.renderSettings.skybox = false; s.renderSettings.tonemap = false;
+        R13Sun(s, 30.0f, 150.0f, 0.9f);
+        GameObject* g = s.CreateGameObject("Terrain");
+        g->AddComponent<MeshRenderer>();
+        auto* t = g->AddComponent<Terrain>();
+        t->size = 8.0f; t->Resize(16); t->splatResolution = 64;
+        TerrainLayer a; a.tint = Color(0.6f, 0.6f, 0.6f, 1.0f); a.tiling = 16.0f;
+        if (normals) a.normalMap = "@r15ridges";
+        t->AddLayer(a);
+        for (int z = 0; z < t->Dim(); ++z)
+            for (int x = t->Dim() / 2; x < t->Dim(); ++x) t->SetHeight(x, z, 3.0f);
+        s.Start(); s.Update(0.0f); ApplySceneLight(s);
+        std::vector<std::uint8_t> px;
+        const float black[4] = {0, 0, 0, 1};
+        for (int k = 0; k < 3; ++k) px = rhitest::Bytes(r.RenderScene(s, vp, eye, W, H, black), W, H);   // (the tiles fill on the first)
+        return px;
+    };
+    // Along a row across the face (world z changing), the luma's spread: the ridges run across z there.
+    auto rowSpread = [&](const std::vector<std::uint8_t>& px) {
+        int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+        PixelAt(vp, Vec3{-0.25f, 1.5f, -1.2f}, W, H, x0, y0);
+        PixelAt(vp, Vec3{-0.25f, 1.5f, 1.8f}, W, H, x1, y1);
+        double sm = 0.0, s2 = 0.0;
+        int n = 0;
+        for (int x = std::max(std::min(x0, x1), 0); x <= std::min(std::max(x0, x1), W - 1); ++x) {
+            const std::uint8_t* q = &px[((std::size_t)y0 * (std::size_t)W + (std::size_t)x) * 4];
+            const double l = 0.2126 * q[0] + 0.7152 * q[1] + 0.0722 * q[2];
+            sm += l; s2 += l * l; ++n;
+        }
+        const double m = n ? sm / n : 0.0;
+        return n ? std::sqrt(std::max(0.0, s2 / n - m * m)) : 0.0;
+    };
+    const double with = rowSpread(cliff(true)), without = rowSpread(cliff(false));
+    std::printf("  a 3 m cliff with a ridged normal picture: luma spread across its face %.1f with it, %.1f without\n", with, without);
+    CHECK(with > without + 5.0);
+    (void)shots;
+}
+
+// (e) The bounced light's history restarts when it was not drawn in the view's last frame.
+void Round15GiHistory(OkayRenderer& r, const char* shots) {
+    (void)shots;
+    SceneRenderer* fs = r.Scene3D();
+    if (!fs) return;
+    TEST_STEP("round 15: the bounced light's history restarts after frames without it (no old scene's bounce comes back)");
+    R11Keep keep(fs);
+    fs->FollowSettingsNow();
+    MeasuringFrame(fs);
+    fs->Screen().ao = false;
+    ShadowsEnabled() = false;
+    SceneRenderer::RayTracing() = false; SceneRenderer::RayTracedGI() = false;
+    fs->Screen().screenGi.halfSize = true; fs->Screen().screenGi.history = 0.85f;
+    const int W = 200, H = 120;
+    const Vec3 eye{2.5f, 1.6f, 3.5f};
+    const Mat4 vp = Mat4::Perspective(50.0f, (float)W / H, 0.05f, 60.0f) * Mat4::LookAt(eye, Vec3{0.6f, 0.2f, 0.0f}, Vec3{0, 1, 0});
+    const float black[4] = {0, 0, 0, 1};
+    Scene red{"red bounce"}, green{"green bounce"};
+    R13BounceScene(red, Color(0.9f, 0.1f, 0.1f, 1.0f));
+    R13BounceScene(green, Color(0.1f, 0.9f, 0.1f, 1.0f));
+    // `redFirst`: 12 frames of the red wall with the bounce; then 2 of the green wall without it, then 1 with it.
+    auto run = [&](bool redFirst, SceneRenderer::Stats* st) {
+        fs->RestartHistory();
+        for (int k = 0; k < 12; ++k) { fs->Screen().screenGi.on = redFirst; r.RenderScene(redFirst ? red : green, vp, eye, W, H, black); }
+        fs->Screen().screenGi.on = false;
+        for (int k = 0; k < 2; ++k) r.RenderScene(green, vp, eye, W, H, black);
+        fs->Screen().screenGi.on = true;
+        std::vector<std::uint8_t> px = rhitest::Bytes(r.RenderScene(green, vp, eye, W, H, black), W, H);
+        if (st) *st = fs->LastStats();
+        return px;
+    };
+    SceneRenderer::Stats st{};
+    const std::vector<std::uint8_t> after = run(true, &st), fresh = run(false, nullptr);
+    const Vec3 nearPt{0.25f, 0.0f, 0.6f};
+    auto rg = [&](const std::vector<std::uint8_t>& px) { return MeanAt(px, W, H, vp, nearPt, 0, 2) - MeanAt(px, W, H, vp, nearPt, 1, 2); };
+    std::printf("  the floor by the green wall, red minus green: after a red wall's bounce and two frames without it %.1f,"
+                " never red %.1f; history restarted %d\n", rg(after), rg(fresh), (int)st.screenGiRestart);
+    CHECK(st.screenGiRestart);
+    CHECK(std::fabs(rg(after) - rg(fresh)) < 1.0);   // (the neighbourhood clamp keeps most of an old bounce out anyway)
+    r.RenderScene(green, vp, eye, W, H, black);   // the next frame with it: the history kept
+    std::printf("    the next frame: history restarted %d\n", (int)fs->LastStats().screenGiRestart);
+    CHECK(!fs->LastStats().screenGiRestart && fs->LastStats().screenGi);
+}
+
+void Round15(OkayRenderer& r, const char* shots) {
+    Round15WaterSplit(r, shots);
+    Round15Particles(r, shots);
+    Round15Hair(r, shots);
+    Round15Cliff(r, shots);
+    Round15GiHistory(r, shots);
+}
+
 } // namespace
 
 int main() {
@@ -2302,6 +2834,11 @@ int main() {
         sc0->Screen().blendedTransparency = false; sc0->Screen().cloudMotion = false;
     }
 
+    if (std::getenv("OKAY_TEST_ROUND15_ONLY")) {   // round 15's parts alone
+        Round15(*r, shots);
+        r.reset();
+        TEST_MAIN_RESULT();
+    }
     if (std::getenv("OKAY_TEST_ROUND14_ONLY")) {   // round 14's parts alone
         Round14(*r, shots);
         r.reset();
@@ -10673,6 +11210,7 @@ int main() {
 
     Round13(*r, shots);
     Round14(*r, shots);
+    Round15(*r, shots);
 
     TEST_STEP("every pass program bound every texture it samples, for each of its draws (Direct3D reads nothing otherwise)");
     std::printf("  draws with a sampled texture slot left unbound, over every pass program: %u\n", PassProgram::AllUnboundDraws());

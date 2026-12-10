@@ -122,6 +122,12 @@ public function CurrentDir() -> string throws IoError {
     return out
 }
 
+// Make `path` the current folder (design note 171): relative paths, and programs started after this, start there.
+// NotFound when it does not exist, NotADirectory when it is a file; Linux: chdir(2), Windows: SetCurrentDirectoryW.
+public function SetCurrentDir(string_view path) throws IoError {
+    try Checked(layer.SetCurrentDir(path))
+}
+
 // How many CPUs this program can run on (at least 1).
 public function CpuCount() -> long {
     return layer.CpuCount()

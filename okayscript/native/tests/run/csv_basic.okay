@@ -1,0 +1,121 @@
+module csv_basic
+import okay.csv
+
+// design note 173: okay.csv (RFC 4180, section 2). Records with CRLF, LF and no final break; empty fields and
+// lines; quoted fields with separators, doubled quotes and line breaks inside; a byte order mark; other separators;
+// the mistakes (with their line and column); and Write then Read giving the same records for 500 random tables.
+// Expected output worked out by hand from RFC 4180's grammar.
+
+function Show(string_view s) -> string {
+    string out = string("")
+    for (unsigned long i = 0; i < s.length; i++) {
+        if (s[i] == 13) {
+            out.Append("\\r")
+        } else if (s[i] == 10) {
+            out.Append("\\n")
+        } else {
+            out.PushByte(s[i])
+        }
+    }
+    return out
+}
+
+function Try(string_view name, string_view text, char sep = ',') {
+    try {
+        var rows = try csv.Read(text, sep)
+        string out = string($"{name}: {rows.Length()} records")
+        foreach (r in rows) {
+            out.Append(" [")
+            for (unsigned long k = 0; k < r.Length(); k++) {
+                if (k > 0) {
+                    out.Append("|")
+                }
+                out.Append(Show(r.Get(k).AsStr()).AsStr())
+            }
+            out.Append("]")
+        }
+        print(out.AsStr())
+    } catch (csv.ReadError e) {
+        print($"{name}: {csv.Describe(e)}")
+    }
+}
+
+unsigned long state = 88172645463325252
+
+function Next() -> unsigned long {
+    state = state ^ (state << 13)
+    state = state ^ (state >> 7)
+    state = state ^ (state << 17)
+    return state
+}
+
+function main() {
+    Try("crlf", "a,b,c\r\n1,2,3\r\n")
+    Try("no last break", "x,y")
+    Try("empty text", "")
+    Try("one empty line", "\r\n")
+    Try("empty fields", "a,,\n,\n")
+    Try("quoted", "\"Smith, J\",\"say \"\"hi\"\"\",\"two\r\nlines\"\n")
+    Try("empty quoted", "\"\",x")
+    Try("bom", "\u{FEFF}k,v\n")
+    Try("semicolons", "a;b,c\n1;2\n", ';')
+    Try("tabs", "a\tb\n", '\t')
+    Try("utf-8", "größe,ü\n")
+    Try("quote inside", "a\"b,c")
+    Try("not closed", "x\n\"abc,d\n")
+    Try("after closing quote", "ok\n\"a\"x,b")
+    Try("lone cr", "a\rb")
+    // Write: quotes only where needed, CRLF after every record
+    List<List<string>> table = List<List<string>>()
+    table.Push(["plain", "with,comma", "with \"quote\"", "line\nbreak", ""])
+    table.Push(List<string>())
+    string written = csv.Write(table)
+    print(Show(written.AsStr()).AsStr())
+    // 500 random tables of awkward fields read back the same
+    string_view pieces = "a,\"\r\n;é x"
+    long same = 0
+    for t in 0..500 {
+        List<List<string>> rows = List<List<string>>()
+        unsigned long nrows = Next() % 4 + 1
+        for r in 0..nrows {
+            List<string> row = List<string>()
+            unsigned long nf = Next() % 4 + 1
+            for f in 0..nf {
+                string field = string("")
+                unsigned long len = Next() % 6
+                for c in 0..len {
+                    unsigned long p = Next() % 9
+                    if (p == 7) {
+                        field.Append("é")
+                    } else {
+                        field.PushByte(pieces[p])
+                    }
+                }
+                row.Push(field)
+            }
+            rows.Push(row)
+        }
+        string text = csv.Write(rows)
+        try {
+            var back = try csv.Read(text.AsStr())
+            bool ok = back.Length() == rows.Length()
+            for r in 0..rows.Length() {
+                if (!ok) {
+                    break
+                }
+                ok = back.Get(r).Length() == rows.Get(r).Length()
+                for f in 0..rows.Get(r).Length() {
+                    if (ok && back.Get(r).Get(f) != rows.Get(r).Get(f)) {
+                        ok = false
+                    }
+                }
+            }
+            if (ok) {
+                same++
+            }
+        } catch (csv.ReadError e) {
+            print($"round trip refused: {csv.Describe(e)}")
+        }
+    }
+    print($"round trips: {same} of 500 the same")
+}

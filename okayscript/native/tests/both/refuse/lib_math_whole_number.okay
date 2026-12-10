@@ -1,0 +1,3 @@
+import okay.math
+print(math.Sqrt(2.0))
+print(math.Sqrt(2))

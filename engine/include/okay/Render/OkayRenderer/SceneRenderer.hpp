@@ -208,9 +208,11 @@ public:
         bool ssr = false;                      ///< screen-space reflections drawn this frame
         bool subsurfaceBlur = false;           ///< round 13: the light under subsurface materials spread (sss.okayshader)
         bool screenGi = false;                 ///< round 13: the light bounced on the screen (ssgi.okayshader)
+        bool screenGiRestart = false;          ///< round 15: ... with its history started afresh (not drawn in this view's last frame)
         std::uint32_t oitItems = 0;            ///< round 13: see-through items mixed in any order (oit.okayshader)
         std::uint32_t oitGlass = 0;            ///< round 14: of them, glass with transmission (the sums after the frame copy)
         std::uint32_t oitParticleBatches = 0;  ///< round 14: alpha-blended particle systems drawn into the sums
+        bool waterSplit = false;               ///< round 15: see-through things split at the water's level (ScreenSettings::waterSplit)
         std::uint32_t hairDraws = 0;           ///< round 13: colour-pass draws with the Hair shader
         bool cloudMotion = false;              ///< round 13: the clouds' own motion drawn into the motion picture
         std::uint32_t screenPasses = 0;        ///< the motion / surface passes, SSR, TAA and the volumetric fog's passes
@@ -438,6 +440,11 @@ public:
         /// Round 13: see-through (alpha-blended) surfaces mixed by weighted blended order-independent transparency
         /// (OKAY_BLENDED_TRANSPARENCY=0: sorted back to front by their centres, as before).
         bool blendedTransparency = true;
+        /// Round 15: in a frame with water, the see-through items, glass and particles are split at the water's level: the
+        /// far side of it is mixed and composited before the water's frame copy (so the water refracts it), the near side
+        /// after the water (so it shows in front of it). No player switch: part of "See-through in any order" being right
+        /// (particles are split also when that switch is off); off only for comparisons (round 14's order).
+        bool waterSplit = true;
         /// Round 13: the clouds' own motion (their drift) written into the motion picture over the sky's, so TAA and motion
         /// blur follow them. No player switch: part of TAA being right; off only for comparisons.
         bool cloudMotion = true;
@@ -538,9 +545,10 @@ private:
     bool BindDrawGeometry(GameObject* go, const Mesh& mesh, bool batched, const MeshEntry** entry = nullptr);
     /// Opaque items' distance from `eye` into `target` (w x h) in `view`; `minScreen` > 0 keeps only the items covering at
     /// least that fraction of the view height (the occluders).
-    /// `skipWater`: leave the Water surfaces out (the water's own picture of what is behind it).
+    /// `skipWater`: leave the Water surfaces out (the water's own picture of what is behind it). `onlyWater` (round 15):
+    /// the Water surfaces alone (the particles drawn after the water fade against them).
     void DrawLinearDepth(std::uint16_t view, RenderTargetHandle target, const Mat4& vp, const Vec3& eye, int w, int h, float minScreen,
-                         bool skipWater = false);
+                         bool skipWater = false, bool onlyWater = false);
     /// m_fogDepthRt at w x h (the frame's full-size distance picture: the volumetric fog's and the water's).
     bool EnsureFullDepthTarget(int w, int h);
     /// Occlusion culling: the occluder depth that has arrived becomes m_occ; the items it hides are left out of m_occItems;
@@ -658,6 +666,8 @@ private:
     bool m_distanceEarly = false;
     std::uint64_t m_earlyDistKey = 0;  // OpaqueDistanceKey of what m_fogDepthRt holds (0: nothing known; any other draw into it)
     int m_fdw = 0, m_fdh = 0;
+    RenderTargetHandle m_waterSoftRt;   // round 15: the water surfaces' distances (the near side's particles fade against them)
+    int m_wsw = 0, m_wsh = 0;
     // motion.okayshader MODE 0 / 1 / 2 (and round 13's MODE 3, the subsurface widths), plain and SKINNED
     static constexpr int kMotionModes = 5;   // 4: round 13's diffuse colour (the bounced light)
     PassProgram m_motionProg[kMotionModes], m_motionSkinProg[kMotionModes];
@@ -690,6 +700,7 @@ private:
         Vec3 eye{0, 0, 0};             // the camera's place last frame (the sky's motion: round 8)
         int w = 0, h = 0;
         std::uint64_t lastFrame = 0;   // 0: free
+        std::uint64_t giFrame = 0;     // round 15: the frame the bounced light was last drawn in for this view (0: none)
         std::unordered_map<const GameObject*, PrevModel> models;
         struct PrevJoints { std::vector<float> m; std::uint64_t frame = 0; };   // a GPU-skinned object's joint matrices
         std::unordered_map<const GameObject*, PrevJoints> joints;

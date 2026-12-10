@@ -180,6 +180,8 @@ public:
     RenderTargetHandle ApplySharpen(std::uint16_t& view, TextureHandle frame, int w, int h, int outW, int outH, float strength);
     void ResetHistory(int slot) { if (slot >= 0 && slot < kViews) m_hist[slot].valid = m_giHist[slot].valid = false; }
     void ResetHistory() { for (auto& h : m_hist) h.valid = false; for (auto& h : m_giHist) h.valid = false; }
+    /// Round 15: forget only the bounced light's history of view `slot` (it was not drawn in that view's last frame).
+    void ResetGiHistory(int slot) { if (slot >= 0 && slot < kViews) m_giHist[slot].valid = false; }
     int LastPasses() const { return m_passes; }
     /// Also draw where SSR hit (ssr.okayshader MASK) after each ApplySsr: ray tracing's reflections trace only the misses.
     void WantSsrMask(bool on) { m_maskWanted = on; }

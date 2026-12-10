@@ -582,8 +582,8 @@ std::vector<int> SelfIntersectingTriangles(const Mesh& m, const std::vector<int>
     std::vector<int> out;
     if (nt < 2) return out;
     double edgeSum = 0; long long edges = 0;
-    Vec3 lo = m.vertices[0], hi = m.vertices[0];
-    for (const Vec3& p : m.vertices) { lo = Vec3{std::fmin(lo.x, p.x), std::fmin(lo.y, p.y), std::fmin(lo.z, p.z)}; hi = Vec3{std::fmax(hi.x, p.x), std::fmax(hi.y, p.y), std::fmax(hi.z, p.z)}; }
+    Vec3 lo, hi;
+    m.Bounds(lo, hi);
     std::vector<Vec3> bl((std::size_t)nt), bh((std::size_t)nt);
     for (int t = 0; t < nt; ++t) {
         const Vec3& a = m.vertices[(std::size_t)m.triangles[(std::size_t)t * 3]];

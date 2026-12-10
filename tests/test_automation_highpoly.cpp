@@ -10,6 +10,7 @@
 //   - the high-detail checks find self-intersections, spikes and thin triangles, and pass clean sculpts.
 // With OKAY_SHOT_DIR set, the low block, the sculpt and the game model are saved there from several sides (never in the repo).
 #include "test_framework.hpp"
+#include "automation_modeling_driver.hpp"
 
 #include "AutomationEditor.hpp"
 #include "okay/Automation/Automation.hpp"
@@ -44,25 +45,11 @@ using json::Value;
 
 namespace {
 
+using namespace modeltest;
+
 using Clock = std::chrono::steady_clock;
 double Secs(Clock::time_point t) { return std::chrono::duration<double>(Clock::now() - t).count(); }
 
-Value J(const std::string& text) {
-    Value parsed;
-    std::string error;
-    const bool read = json::Parse(text, parsed, &error);
-    CHECK(read);
-    if (!read) std::printf("  the test's JSON does not parse (%s): %s\n", error.c_str(), text.c_str());
-    return parsed;
-}
-float Volume(const Mesh& m) { return MeasureMesh(m).volume; }
-Vec3 SizeOf(const Mesh& m) { Vec3 lo, hi; m.Bounds(lo, hi); return hi - lo; }
-bool Closed(const Mesh& m) { const auto t = m.Topology(); return t.boundaryEdges == 0 && t.nonManifoldEdges == 0; }
-ModelOpResult Op(Mesh& m, const char* id, ModelOpArgs args = ModelOpArgs(), ModelOpSelection sel = ModelOpSelection()) {
-    const ModelOpResult r = RunModelOp(m, id, args, sel);
-    if (!r.ok) std::cout << "  (" << id << ": " << r.message << ")\n";
-    return r;
-}
 // A flat n x n grid of quads (two triangles each) on y = 0 from -half to +half, facing up, with UVs 0..1.
 Mesh Grid(int n, float half) {
     Mesh m;
@@ -101,12 +88,8 @@ Mesh MillionSphere() {
     PolyMesh pm = PolyMesh::FromMesh(Mesh::Sphere(1.0f, 16, 32));
     return CatmullClark(pm, 5, Mesh::kMaxDetailTriangles).ToMesh();
 }
-const char* ShotDir() { const char* d = std::getenv("OKAY_SHOT_DIR"); return d && *d ? d : nullptr; }
 std::string F(float v) { char b[32]; std::snprintf(b, sizeof b, "%.4f", (double)v); return b; }
 
-struct Driver {
-    okay::editor::EditorState ed;
-    oked::automation::EditorHost host{ed, "headless"};
     Result Run(const std::string& command, const std::string& json = "{}") {
         const Value args = J(json);
         Result answer = automation::Commands().Run(host, command, args);

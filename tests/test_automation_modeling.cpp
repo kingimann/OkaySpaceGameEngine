@@ -5,6 +5,7 @@
 // moves every corner. Negative checks: bad settings, missing objects, nothing to do.
 // With OKAY_SHOT_DIR set, the props and results are also saved there as pictures from several sides (never in the repo).
 #include "test_framework.hpp"
+#include "automation_modeling_driver.hpp"
 
 #include "AutomationEditor.hpp"
 #include "okay/Automation/Automation.hpp"
@@ -40,23 +41,8 @@ namespace code = okay::automation::code;
 
 namespace {
 
-// The test's own JSON: a typo in a test is a failed check, not a silent empty object.
-Value J(const std::string& text) {
-    Value parsed;
-    std::string error;
-    const bool read = json::Parse(text, parsed, &error);
-    CHECK(read);
-    if (!read) std::printf("  the test's JSON does not parse (%s): %s\n", error.c_str(), text.c_str());
-    return parsed;
-}
-float Volume(const Mesh& m) { return MeasureMesh(m).volume; }
-Vec3 SizeOf(const Mesh& m) { Vec3 lo, hi; m.Bounds(lo, hi); return hi - lo; }
-bool Closed(const Mesh& m) { const auto t = m.Topology(); return t.boundaryEdges == 0 && t.nonManifoldEdges == 0; }
-ModelOpResult Op(Mesh& m, const char* id, ModelOpArgs args = ModelOpArgs(), ModelOpSelection sel = ModelOpSelection()) {
-    const ModelOpResult r = RunModelOp(m, id, args, sel);
-    if (!r.ok) std::cout << "  (" << id << ": " << r.message << ")\n";
-    return r;
-}
+using namespace modeltest;
+
 // The corners of `m` at a place (every copy).
 std::vector<int> CornersAt(const Mesh& m, const Vec3& p) {
     std::vector<int> out;
@@ -81,13 +67,7 @@ void Spoil(Mesh& m) {
     m.FlipFaces({side[0]});
     m.DeleteFaces(SelectByNormal(m, Vec3{0, 1, 0}, 5.0f));
 }
-const char* ShotDir() { const char* d = std::getenv("OKAY_SHOT_DIR"); return d && *d ? d : nullptr; }
 
-// The editor with no window, and the one command table every caller uses. A refusal is printed, so a failing check
-// shows why; refusals the test expects are printed too, which is harmless.
-struct Driver {
-    okay::editor::EditorState ed;
-    oked::automation::EditorHost host{ed, "headless"};
     Result Run(const std::string& command, const std::string& json = "{}") {
         const Value args = J(json);
         Result answer = automation::Commands().Run(host, command, args);

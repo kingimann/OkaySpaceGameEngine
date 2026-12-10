@@ -11124,3 +11124,27 @@ CLI cases pass unchanged.
 
 **Written from, and IP.** Written from our native compiler's value rules (the wiki's Structures and Objects and
 Memory Management pages) and the VM's existing object code, in our own words. **Possible IP conflicts:** none found.
+
+## 130. One syntax for native and VM: `Find` and `??` keep a found 0 in `okayscript script` (2026-12-10)
+
+Unification step 6, design note 126.3: natively `xs.Find(f)` is a `T?`, so `xs.Find(f) ?? other` gives the item
+found even when it is 0, 0.0 or false; the script VM's nothing is the number 0, and `??` read every 0 as nothing, so
+`[0, 3].Find((x) => x == 0) ?? 9` printed 9 in the VM and 0 natively.
+
+- With the typed number model on (`okayscript script`), a number of that model (a whole number with its type, a
+  double, a float, a char) is never null (`IsNullish`, detail/Support.hpp), as natively a number is never None. The
+  VM's nothing stays the untyped 0 that the model never makes for a number: an unset variable (`var z`), `null`, a
+  function that returns nothing, a missing item of `Find`. So `??`, `??=` and `?.` keep a found 0, and a `long k = 0`
+  is not replaced by `k ??= 4` (natively there is no `??=`: OS1002).
+- `false`, text and lists were never null; a struct or class object found is an object.
+- Under the engine's rules (the engine's VM, and `okayscript` without the typed model) 0 is still null, as before.
+- Still different: printing a `Find` that found nothing prints `None` natively and 0 in the VM (the VM has no
+  separate nothing value yet; S-98, U-14), and `xs.Find(f) == null` in the VM is true for a found typed 0 as well
+  (natively a `T?` is compared with `None` through `is`).
+
+**Tests.** `tests/both/agree/find_coalesce` (whole numbers, a bool, doubles, a char, structs, a found 0 then used);
+`okayscript/tests/test_errors.cpp` "typed numbers: a number is never null for `??`" (and the engine's rules keep 0 as
+null). The VM's own tests and CLI cases pass unchanged.
+
+**Written from, and IP.** Written from our native compiler's optional rules (the wiki's Data Types and Variables and
+Arrays and Collections pages) and the VM's existing `??` code, in our own words. **Possible IP conflicts:** none found.

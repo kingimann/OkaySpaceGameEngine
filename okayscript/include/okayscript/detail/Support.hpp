@@ -122,9 +122,15 @@ template <class V> bool IsClassInstance(const V& v) {
 
 } // namespace detail
 
-/// The engine's null: the number 0, an empty list/map reference, or a handle to an object that is gone.
+/// The engine's null: the number 0, an empty list/map reference, or a handle to an object that is gone. A number of the
+/// typed number model (`okayscript script`) is never null, as natively a number is never None: only the untyped 0
+/// that stands for nothing is (an unset variable, `null`, a function that returns nothing, `Find` with no item), so
+/// `xs.Find(f) ?? other` gives a 0 that was found (design note 130).
 template <class V> bool IsNullish(const V& v) {
     if (v.IsBool() || v.IsString() || v.IsVec3()) return false;
+    if constexpr (detail::HasInt<V>::value) {
+        if (v.IsTypedNumber()) return false;
+    }
     if (v.IsObject()) return !v.AsBool();
     if (v.IsArray()) return !v.AsArray();
     if (v.IsMap()) return !v.AsMap();

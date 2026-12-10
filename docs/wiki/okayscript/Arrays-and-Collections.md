@@ -390,7 +390,7 @@ cleaned up.
 | `function Remove(ref this, T value) -> bool` | takes out the first item equal to `value` (it is cleaned up); `false` if there is none | |
 | `function Contains(this, T value) -> bool` | is an item equal to `value`? | |
 | `Count()`, `Count(f)` | how many items (for which `f(x)` is true), an `unsigned long`: `Count()` is `Length()`, `Count(f)` the query `CountOf(f)` | |
-| `Find(f)` | the first item for which `f(x)` is true, or None (`T?`): the query `FindFirst(f)` | |
+| `Find(f)` | the first item for which `f(x)` is true, or None (`T?`): the query `FindFirst(f)`; write `xs.Find(f) ?? other` (a found 0 is kept; the script VM the same since 2026-12-10, design note 130) | |
 | `function Get(this, unsigned long i) -> ref T` | item i, to read | `index out of bounds (index i, length n)` |
 | `function At(ref this, unsigned long i) -> ref T` | item i, to change in place | same |
 | `list[i]`, `list[i] = v`, `list[i] += v` | `Get` / `At` through the index operator | same |

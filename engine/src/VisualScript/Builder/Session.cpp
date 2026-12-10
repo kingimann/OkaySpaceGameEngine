@@ -124,9 +124,11 @@ std::vector<SessionCard> Session::Cards(const VsEditGraph* g, const std::set<std
         for (const PlanSection& s : plan.sections) if (s.label == u.label) ps = &s;
         if (c.rule) {
             for (const Question& q : c.rule->asks) {
+                // what the person typed wins (a wrong answer stays in its box with its problem, so typing is never undone);
+                // else the plan's (a provider's default), else the question's default
                 std::string v = q.def;
-                if (auto it = u.answers.find(q.name); it != u.answers.end()) v = it->second;
                 if (ps) if (auto it = ps->answers.find(q.name); it != ps->answers.end()) v = it->second;
+                if (auto it = u.answers.find(q.name); it != u.answers.end()) v = it->second;
                 std::string norm, why;
                 c.answers[q.name] = CheckAnswer(q, v, norm, why) ? norm : v;
                 if (!ps || ps->answers.count(q.name)) c.shown.push_back(&q);

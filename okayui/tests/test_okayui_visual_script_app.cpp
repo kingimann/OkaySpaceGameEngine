@@ -1477,6 +1477,7 @@ int main() {
             shot("2_questions_problem");
             const std::vector<std::string> probs = app.BuilderProblems();
             CHECK(!probs.empty() && probs.front().find("needs a number") != std::string::npos);
+            CHECK(app.BuilderAnswerOf(coinL, "points") == "lots");
             CHECK(app.BuilderAnswer(coinL, "points", "3"));
             CHECK(app.BuilderProblems().empty());
             sim.Frames(2, ui);

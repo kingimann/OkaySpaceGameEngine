@@ -1255,6 +1255,9 @@ void TestStage6() {
     CHECK(s.Set(coin, "points", "lots"));
     cards = s.Cards();
     CHECK(cards[0].problems.size() == 1 && cards[0].problems[0].code == "answer.kind" && cards[1].problems.empty());
+    CHECK(cards[0].answers.at("points") == "lots");   // the wrong answer stays in its box, beside its problem
+    CHECK(s.Set(coin, "points", ""));
+    CHECK(s.Cards()[0].answers.at("points").empty() && !s.Cards()[0].problems.empty());   // an emptied box stays empty while typing
     CHECK(s.Set(coin, "points", "2"));
     CHECK(s.Cards()[0].problems.empty());
     // the setup text: its one order, read back the same

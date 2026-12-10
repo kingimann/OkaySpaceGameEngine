@@ -1,0 +1,65 @@
+module math_fma
+import okay.math
+
+// design note 177: math.Fma, a * b + c rounded once. Values worked out by hand: 0.1 is 3602879701896397 * 2^-55, so
+// 0.1 * 10 - 1 is exactly 2^-54 (5.551115123125783e-17), where a separate multiply and add give 0; for float 0.1 is
+// 13421773 * 2^-27 and the answer is 2^-26. (1 + 2^-52)(1 - 2^-53) = 1 + 2^-53 - 2^-105: adding 2^-105 gives the tie
+// 1 + 2^-53, which goes to the even 1.0; adding 2^-104 is above it and gives 1 + 2^-52. 1e308 * 2 - 1e308 does not
+// overflow inside. Then 2,000 random pairs: Fma(x, y, -(x * y)) is the product's rounding error, checked against
+// Dekker's exact product written here, Fma(x, 1, y) is x + y and Fma(x, y, 0) is x * y.
+
+function Split(double a, ref double hi, ref double lo) {
+    double c = 134217729.0 * a
+    hi = c - (c - a)
+    lo = a - hi
+}
+
+// the error of p = a * b, exactly (|a|, |b| moderate)
+function ProductError(double a, double b, double p) -> double {
+    double ah = 0.0
+    double al = 0.0
+    double bh = 0.0
+    double bl = 0.0
+    Split(a, ref ah, ref al)
+    Split(b, ref bh, ref bl)
+    return ((ah * bh - p) + ah * bl + al * bh) + al * bl
+}
+
+unsigned long state = 88172645463325252
+
+function Next() -> unsigned long {
+    state = state ^ (state << 13)
+    state = state ^ (state >> 7)
+    state = state ^ (state << 17)
+    return state
+}
+
+function main() {
+    print(math.Fma(0.1, 10.0, -1.0))
+    print(0.1 * 10.0 - 1.0)
+    print(math.Fma(0.1 as float, 10.0 as float, -1.0 as float))
+    print(math.Fma(2.0, 3.0, 1.0))
+    double a = 1.0 + math.Ldexp(1.0, -52)
+    double b = 1.0 - math.Ldexp(1.0, -53)
+    print(math.Fma(a, b, math.Ldexp(1.0, -105)))
+    print(math.Fma(a, b, math.Ldexp(1.0, -104)))
+    print(math.Fma(a, b, 0.0))
+    print(math.Fma(1e308, 2.0, -1e308))
+    print(math.Fma(1e308, 10.0, 0.0))
+    print(math.Fma(math.INF, 0.0, 1.0))
+    print(math.Fma(-0.0, 1.0, 0.0))
+    print(math.Fma(-0.0, 1.0, -0.0))
+    print(math.Fma(1.0, 1.0, -1.0))
+    print(math.Fma(math.Ldexp(1.0, -600), math.Ldexp(1.0, -500), 0.0))
+    print(math.Fma(math.Ldexp(1.5, -537), math.Ldexp(1.0, -537), math.Ldexp(1.0, -1074)))
+    long wrong = 0
+    for i in 0..2000 {
+        double x = ((Next() >> 11) as long as double) * 1.1102230246251565e-16 * 200.0 - 100.0
+        double y = ((Next() >> 11) as long as double) * 1.1102230246251565e-16 * 200.0 - 100.0
+        double p = x * y
+        if (math.Fma(x, y, -p) != ProductError(x, y, p) || math.Fma(x, 1.0, y) != x + y || math.Fma(x, y, 0.0) != p) {
+            wrong++
+        }
+    }
+    print($"random: {wrong} wrong")
+}

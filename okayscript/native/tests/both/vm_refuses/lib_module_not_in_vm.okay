@@ -1,0 +1,3 @@
+// a library module the script VM does not have yet: natively it runs; the VM refuses it at the import
+import okay.hash
+print(hash.Fnv1a("hi"))

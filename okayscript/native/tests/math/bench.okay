@@ -7,8 +7,8 @@ import cfg
 // 4096 inputs uniform in [LO, HI] (both arguments), called REPS times over; prints nanoseconds per call, the time of
 // the call through fns.Run included (math_ref --bench does the same through a switch).
 struct TimeSpec {
-    long sec
-    long nsec
+    internal long sec
+    internal long nsec
 }
 
 function Now() -> long {
@@ -28,7 +28,7 @@ function main() {
     while (i < 4096) {
         double x = fns.Uniform(cfg.LO, cfg.HI)
         double y = fns.Uniform(cfg.LO, cfg.HI)
-        if (f >= 32) {
+        if (f >= 64) {
             xs[i] = fns.Bits32(x)
             ys[i] = fns.Bits32(y)
         } else {

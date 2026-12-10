@@ -442,6 +442,7 @@ template <class V> const FieldDef* BasicRuntime<V>::SelfField(const std::string&
 template <class V> void BasicRuntime<V>::WriteField(const V& inst, const FieldDef& f, const V& v) {
     auto mp = inst.AsMap();
     if (!mp) throw RuntimeError("can't set '" + f.name + "': the object is null", 0);
+    if (f.items) { (*mp)[f.name] = detail::TypedCollection<V>(v, f.items); return; }   // design note 131
     (*mp)[f.name] = (f.kind & 0x0F) ? CoerceToKind<V>(f.kind, v, f.name) : v;
 }
 template <class V> V BasicRuntime<V>::GetMember(const V& inst, const std::string& name, bool external) {
@@ -534,6 +535,8 @@ template <class V> V BasicRuntime<V>::MakeInstance(const std::string& type, std:
         }));
     }
     (*inst.AsMap())["__class"] = V{type};
+    // `P { x = 1 }` (design note 127): the parser marks a struct literal with the first name "{"
+    const bool literal = names && !names->empty() && (*names)[0] == "{";
     // The fields of the classes it extends first (the furthest base first), each starting value worked out with
     // `self` the new object.
     std::vector<const UserClass*> chain;
@@ -543,8 +546,17 @@ template <class V> V BasicRuntime<V>::MakeInstance(const std::string& type, std:
         for (auto& f : (*k)->fields) {
             V v = f.HasInit() ? EvalCode(f.init.get(), f.initCode) : DefaultForKind<V>(f.kind);
             if (f.kind & 0x0F) v = CoerceToKind<V>(f.kind, v, f.name);
+            if (f.items) v = detail::TypedCollection<V>(std::move(v), f.items);   // design note 131
             (*inst.AsMap())[f.name] = std::move(v);
         }
+    }
+    if (literal) {   // the fields by name, as natively: no constructor runs, every field without a starting value is set
+        if (!c.base.empty())
+            throw RuntimeError("`" + type + " { .. }` sets the fields of a class that extends none; " + type + " extends " + c.base, 0);
+        std::vector<V> values(args.begin() + 1, args.end());
+        std::vector<std::string> fieldNames(names->begin() + 1, names->end());
+        FromFields(c, inst, values, &fieldNames);
+        return inst;
     }
     // Its constructor for this many values; a class with no constructors of its own uses its base's.
     const UserClass* withCtors = &c;
@@ -571,11 +583,95 @@ template <class V> V BasicRuntime<V>::MakeInstance(const std::string& type, std:
         FunctionDecl& decl = const_cast<MethodDef&>(ct->second).decl;
         if (decl.name.empty()) decl.name = withCtors->name;
         Invoke(decl, args, names);
+    } else if (!args.empty() && withCtors->ctors.empty() && c.base.empty()) {
+        FromFields(c, inst, args, names);   // `P(1, 2)`, `P(y: 2)`: no constructor, made from its fields (as natively)
     } else if (!args.empty() || !withCtors->ctors.empty()) {
         throw RuntimeError(type + " has no constructor that takes " + std::to_string(args.size()) +
                            (args.size() == 1 ? " value" : " values"), 0);
     }
     return inst;
+}
+// A class with no constructor (and no base) made from values for its fields, as the native compiler makes a struct or
+// class with none (owner point 4, design note 125; okayscript/native/src/Check.cpp): the values in the fields' order,
+// then by name (`P(1, y: 2)`); a field left out keeps its starting value, and one with none must be given; the code
+// making it must be allowed to see each field it sets (point 3).
+template <class V> void BasicRuntime<V>::FromFields(const UserClass& c, V& inst, std::vector<V>& args,
+                                                   const std::vector<std::string>* names) {
+    std::vector<bool> given(c.fields.size(), false);
+    auto put = [&](std::size_t i, const V& v) {
+        const FieldDef& f = c.fields[i];
+        if (given[i]) throw RuntimeError("the field `" + f.name + "` of " + c.name + " is given twice", 0);
+        if (!MaySee(f.isPublic, f.isInternal, &c)) Private(f.name, c);
+        given[i] = true;
+        WriteField(inst, f, v);
+    };
+    std::size_t next = 0;
+    for (std::size_t a = 0; a < args.size(); ++a) {
+        const std::string name = names && a < names->size() ? (*names)[a] : std::string();
+        if (name.empty()) {
+            if (next >= c.fields.size()) {
+                std::string list;
+                for (const FieldDef& f : c.fields) list += (list.empty() ? "" : ", ") + f.name;
+                throw RuntimeError("`" + c.name + "(..)` is made from its fields in order (" + list + "): it takes at most " +
+                                   std::to_string(c.fields.size()) + (c.fields.size() == 1 ? " argument" : " arguments") +
+                                   ", got " + std::to_string(args.size()), 0);
+            }
+            put(next++, args[a]);
+            continue;
+        }
+        std::size_t i = 0;
+        while (i < c.fields.size() && c.fields[i].name != name) ++i;
+        if (i == c.fields.size()) throw RuntimeError(c.name + " has no field `" + name + "`", 0);
+        put(i, args[a]);
+    }
+    for (std::size_t i = 0; i < c.fields.size(); ++i)
+        if (!given[i] && !c.fields[i].HasInit())
+            throw RuntimeError("field `" + c.fields[i].name + "` of " + c.name + " is not set (and has no starting value)", 0);
+}
+// `v with { y = 0 }` (design note 127, as natively): a new object of v's struct with v's fields, those named changed
+// (each set as `p.y = 0` sets it: its declared type converts the value; a field the calling code may not see is
+// refused). `vals` holds each name as text, then its value. The copy runs no constructor (natively a struct value).
+template <class V> V BasicRuntime<V>::WithFields(const V& v, std::vector<V>& vals) {
+    if (!detail::IsClassInstance(v))
+        throw RuntimeError(std::string("`with` makes a copy of an object with some fields changed, not of ") + detail::ValueKindName(v), 0);
+    const UserClass* c = FindClass(v.AsMap()->at("__class").AsString());
+    if (!c) throw RuntimeError("`with`: this object's class is not known", 0);
+    if (!c->isStruct)   // as natively (OS2107): a class object is shared, so a changed copy is not what it means
+        throw RuntimeError(c->name + " is a class (its values refer to one shared object): `with` copies only struct "
+                           "values (make a new object with " + c->name + "(..))", 0);
+    V copy = V::MakeMap();
+    *copy.AsMap() = *v.AsMap();
+    for (auto& kv : *copy.AsMap()) kv.second = CopyStruct(kv.second);   // its struct fields too (design note 129)
+    std::vector<std::string> seen;
+    for (std::size_t i = 0; i + 1 < vals.size(); i += 2) {
+        const std::string name = vals[i].AsString();
+        if (std::find(seen.begin(), seen.end(), name) != seen.end())
+            throw RuntimeError("the field `" + name + "` is changed twice in this `with`", 0);
+        seen.push_back(name);
+        const FieldDef* f = nullptr;
+        const UserClass* owner = c;
+        for (int guard = 0; owner && !f && guard < 64; owner = f ? owner : BaseOf(*owner), ++guard)
+            for (const FieldDef& fd : owner->fields) if (fd.name == name) f = &fd;
+        if (!f) throw RuntimeError(c->name + " has no field `" + name + "`", 0);
+        if (!MaySee(f->isPublic, f->isInternal, owner)) Private(name, *owner);
+        WriteField(copy, *f, vals[i + 1]);
+    }
+    return copy;
+}
+template <class V> V BasicRuntime<V>::CopyStruct(const V& v) {
+    auto m = v.AsMap();
+    if (!m) return v;
+    auto tag = m->find("__class");
+    if (tag == m->end() || !tag->second.IsString()) return v;
+    const UserClass* c = FindClass(tag->second.AsString());
+    if (!c || !c->isStruct) return v;
+    detail::CallDepthGuard guard(CallDepth(), limits.maxCallDepth, [&] { return "a copy of " + c->name; });
+    V copy = V::MakeMap();
+    auto& into = *copy.AsMap();
+    into = *m;
+    for (auto& kv : into)
+        if (kv.second.IsMap()) kv.second = CopyStruct(kv.second);
+    return copy;
 }
 template <class V> bool BasicRuntime<V>::HasDestructor(const UserClass* c) const {
     for (int guard = 0; c && guard < 64; c = BaseOf(*c), ++guard)
@@ -939,6 +1035,7 @@ V BasicRuntime<V>::InvokeCall(const FunctionDecl& fn, const V* args, std::size_t
             if (i < argc) v = args[i];
             else if (fn.HasDefault(i)) v = detail::DefaultArg(*this, fn, i);
             else if (k) v = DefaultForKind<V>(k);
+            if (i < fn.paramItems.size() && fn.paramItems[i]) v = detail::TypedCollection<V>(std::move(v), fn.paramItems[i]);
             detail::BindParam(*this, code, frame, i, std::move(v), k, fn.params[i]);
         }
     } else {
@@ -951,6 +1048,7 @@ V BasicRuntime<V>::InvokeCall(const FunctionDecl& fn, const V* args, std::size_t
             if (present[i]) v = slot[i];
             else if (fn.HasDefault(i)) v = detail::DefaultArg(*this, fn, i);
             else v = k ? DefaultForKind<V>(k) : V{};
+            if (i < fn.paramItems.size() && fn.paramItems[i]) v = detail::TypedCollection<V>(std::move(v), fn.paramItems[i]);
             detail::BindParam(*this, code, frame, i, std::move(v), k, fn.params[i]);
         }
     }

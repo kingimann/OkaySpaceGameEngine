@@ -1,5 +1,16 @@
-// `repeat N { }` is planned, not in the language yet. It used to be read as three statements (`repeat`, `3` and a
-// block), so the block ran once without a word; now it is refused at the word.
+// `repeat N { }` (N worked out once; zero or less runs it no time) and `repeat { } until (c)` (the body first), as
+// the native compiler has them (design note 125). It used to be read as three statements, so the block ran once.
 repeat 3 {
     print(1)
 }
+var k = 0
+repeat {
+    k += 1
+} until (k == 4)
+print(k)
+repeat 0 {
+    print("never")
+}
+var repeat = 2
+repeat += 1
+print(repeat)

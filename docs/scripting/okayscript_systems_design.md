@@ -10887,3 +10887,347 @@ Written from RFC 9112 (HTTP/1.1), RFC 9110 (HTTP semantics, sections 4.2, 5, 6, 
 section 5 and RFC 3986 section 3, in our own words and structure; the reason phrases are the RFCs' own names for the
 status codes. No other project's code was read or followed. **Possible IP conflicts:** none found (the protocol texts
 are open IETF standards; no patent applies).
+
+## 125. One syntax for native and VM: ranges, `repeat` and objects without `new` in the script VM (2026-12-10)
+
+Unification step 6 of `okayscript/LANGUAGE_COMPLETENESS.md` started: three of the owner's syntax points that the native
+compiler had and the script VM refused now read and run the same on both sides (tracker points 4 and 6 move to
+Implemented; point 13 goes on). Each counts only with programs in `okayscript/native/tests/both/` that print the same
+through `okayscript run` and `okayscript script`, or are refused at the same line by both.
+
+### 125.1 `for i in a..b` and `repeat`
+
+- The VM parser reads the native forms: `for i in a..b`, `foreach (i in a..b)` (also `foreach (var i in ..)`),
+  `repeat N { }` and `repeat { } until (c)`, with the native rule for when `repeat` starts a loop (at the start of a
+  statement, followed on its line by `{`, a number, a name other than `in`, `-`, `~`, or a `(` with a `{` after it
+  before any `=`), so `repeat` stays a usable name. A range anywhere else is refused with its line and column (before,
+  every range was refused).
+- A range loop is a `ForEachStmt` with `rangeEnd` set (no new statement kind; the walkers of `Ast.cpp` see the end and
+  the two hidden locals). The compiler makes it as the native checker does (`Check.cpp`, RangeLoop): the end first and
+  once, then the start; a new instruction `range_start` (op 77, bytecode format 1.2) checks that both are whole numbers
+  and gives them one type in the typed number model: the type of the end that is not a literal, an int when both are
+  literals that fit (else a long), and two different types are an error with the native message. The engine's rules
+  (32-bit floats) only check that both have no fraction. The loop counts with a hidden local and declares `i` as a
+  `const` for each turn, so the body can read it and not change it (natively OS2006 while compiling; here an error at
+  the same line while running). `continue` goes to the step; the loop counter limit is the `for` loop's.
+- `repeat N` is the range loop from 0 with no name; `repeat { B } until (C)` is `do { B } while (!(C))`, as natively.
+- The native parser had one gap: `repeat Count() { }` at the top of a program file read as the old form of a function
+  `Count` with result `repeat` (OS2101). The old-form check now skips a `repeat` loop (`ModuleParser.cpp`, TopLevel).
+
+### 125.2 Objects without `new`
+
+- `P(3)` where `P` is a class or struct of the script file (the parser's existing prepass of class names) is the same
+  node as `new P(3)`: the constructor for that many values. `new P(..)` is still read, for old scripts; `okayscript
+  migrate` is to rewrite it when step 6 makes one spelling.
+- A class with no constructor (and no base) is made from its fields, as natively: values in the order the fields are
+  written, then by name (`P(1, y: 2)`); a field left out keeps its starting value, one with none must be given; more
+  values than fields, a name twice or an unknown name, and a field the calling code may not see (point 3) are errors
+  (`BasicRuntime::FromFields`). `P()` keeps every starting value, as before.
+- Still different: struct values are copied natively and shared in the VM (S-81); `P { x = 1 }` and `with` are native
+  only; the VM finds these mistakes while running, not before.
+
+### 125.3 Tests
+
+`tests/both/agree/for_range`, `repeat_loops`, `class_without_new`; `tests/both/refuse/range_var_assign`,
+`range_types_differ`, `range_float_end`, `repeat_no_until`, `fields_too_many`, `fields_not_set`, `fields_private`
+(`run_both.sh`: 332 passed, 0 failed); `tests/okayscript_cli/range_loop` and `repeat_loop` (were refusals; also from
+bytecode files, and recorded for the engine's rules in `okayscript/tests/vm_expected.txt`); `okayscript/tests`
+`test_parser.cpp` (the refusals replaced by these forms) and `test_classes.cpp` (construction from fields, 7 checks).
+The wiki's `repeat` example runs both ways. Not run: the engine's own VM build (`test_okayscript_engine_value`, which
+links the engine) and Windows.
+
+### 125.4 Written from, and IP
+
+Written from our own native compiler's rules (`okayscript/native/src/ModuleParser.cpp` and `Check.cpp`) and the
+VM's existing code, in our own words. No other project's code was read or followed. **Possible IP conflicts:** none
+found.
+
+## 126. One syntax for native and VM: list and map literals and one set of List and Map methods (2026-12-10)
+
+Unification step 6 goes on with the owner's point 5 (`okayscript/LANGUAGE_COMPLETENESS.md` S-114, roadmap tracker
+row 5): the literals `[1, 2]` and `{"a": 1}` and the methods Add, Remove, RemoveAt, RemoveLast, Clear, Count, Contains
+and Find now mean the same through `okayscript run` (native) and `okayscript script` (the VM). Each counts only with a
+program in `okayscript/native/tests/both/`.
+
+### 126.1 One set of names
+
+The native `List<T>` and `Map<K, V>` (okay.collections) are the source of truth; their names stay (frozen, rule 19e)
+and the roadmap's names are added beside them on both sides, so no old name is replaced and nothing needs an error for
+a removed name:
+
+| Name | List | Map | Native | Script VM |
+|---|---|---|---|---|
+| `Add(x)` / `Add(k, v)` | adds at the end (`Push` is the same) | adds the key only when it is missing; true when added | new methods | had them |
+| `Remove(x)` / `Remove(k)` | takes out the first equal item; true when there was one | removes the key; true when there was one | List: new | had them |
+| `RemoveAt(i)` | takes item i out and gives it | - | had it | now gives the item |
+| `RemoveLast()` | takes the last item out and gives it (`Pop` is the same) | - | new | new |
+| `Clear()` | empties it | empties it | Map: new | had them |
+| `Count()`, `Count(f)` | how many items (for which f is true), an `unsigned long` | how many keys | `Count` is the query step CountOf; `xs.Count()` of a List or Map is its `Length()` | had them; now an `unsigned long` |
+| `Length()` | the same as `Count()` | the same | had it | new |
+| `Contains(x)` / `Contains(k)` | whether an item is equal | whether the key is there (`Has` is the same) | new methods | List: had it; Map: new |
+| `Find(f)` | the first item for which f is true (natively a `T?`; use `?? other`) | - | `Find` is the query step FindFirst | had it |
+| `Set(k, v)`, `Get(k)`, `Has(k)` | - | set, read, ask | had them | new |
+
+`Count` and `Find` are written as the query steps CountOf and FindFirst (Check.cpp, QueryOpName), not as second
+methods, so `Count(f)` on an array, a slice or text works too; a `Count()` with no function on a List or Map is made
+into its `Length()` call, so it costs what Length costs.
+
+### 126.2 Literals
+
+- **Native.** `[a, b]` where a `List<T>` is wanted (a typed declaration, an argument, a result) and `{k: v, ..}` (a
+  `Map<K, V>` where one is wanted; anywhere else K and V are the types of its first entry, so `var m = {"a": 1}` is a
+  `Map<string_view, int>`) are written out as the code a person writes (Check.cpp, CollectionLiteral): a hidden List
+  with room for every item made once (`Reserve`) and each item pushed in order, or a hidden Map with each entry `Set`
+  in order, as a Query node whose value is that variable. Each item is checked against T where it is pushed, so a
+  wrong one is named at its own line and column; text in quotes where the items are `string`s is made a `string`
+  (`string("a")`). The parser reads `{` at the start of an expression as a map literal (an ArrayLit with op ":"). A
+  map key that is a bare name is refused (OS2002): the VM reads `{a: 1}` as the text "a", so natively the key is
+  written in quotes, or in parentheses for a variable's value. `[a, b]` with no List wanted stays a fixed array.
+  Nothing changes in code that has no literal of a List or Map, so the benchmarks do not move.
+- **Script VM.** `List<int>()` and `Map<string, int>()` without `new` make a new empty list or map. A declaration
+  `List<T> xs = ..` or `Map<K, V> m = ..` wraps its value in `__typed_items(value, kind, isMap)` (Parser.cpp,
+  ItemKindAhead and TypedItemsInit): with the typed number model on (`okayscript script`), every item (map value) is
+  converted to T as a typed variable is (`List<long> xs = [1]` holds a long) and the type is kept with the list
+  (`ValueList::itemKind`, `ValueMap::valueKind`, Value.hpp), so `Add`, `Insert`, `Set`, `xs[i] = v` and `xs[i] += v`
+  convert and check what goes in: text, a bool or a float in a list of a whole-number type is an error at that line
+  (natively OS2002 while compiling). `Map<K, V> m = {}` is an empty map. The items of `[1, 2]` written without a type
+  are ints (a literal that does not fit one stays as written, for a declared type to convert), as natively an array
+  literal's items are. The engine registers `__typed_items` too and keeps its rules: there it gives the value back
+  unchanged.
+- **Panics, as the native library's** (typed number model only): `xs[i]` or `xs[i] = v` outside the list, `RemoveAt`
+  and `Insert` outside it ("index out of bounds (index i, length n)"), `RemoveLast` or `Pop` on an empty list ("..
+  on an empty List"), and reading `m[k]` or `Get(k)` for a key the map does not have ("the Map has no such key").
+
+### 126.3 Still different
+
+- `var xs = [1, 2]` is a fixed array `int[2]` natively and a growable list in the VM: `xs.Add(3)` runs only in the VM.
+  Write `List<int> xs = [1, 2]` for a list on both sides.
+- `m[k] = v` and `m[k] += v` for a key the map does not have: the VM adds it (from 0 for `+=`); natively a panic
+  (`Set` adds a key). Kept: the VM's word-count idiom (`tests/okayscript_cli/algorithms`) relies on it.
+- `Map<string, V>` natively takes `string` keys only (`m["a"]` with text in quotes is OS2002; S-107); write
+  `Map<string_view, V>`, which the VM reads the same. The VM's map keys are text (`{1: 2}` is not read) and its maps
+  walk in key order, natively in hash order.
+- `Find` natively gives a `T?`, the VM the item or nothing (0): `xs.Find(f) ?? other` agrees unless the item found is
+  0, which the VM reads as nothing.
+- The VM checks a list's item type only from the declaration that made it (`List<int> xs = ..`); a list passed to a
+  parameter written `List<int> xs`, or a list assigned again later, keeps the type it had.
+
+### 126.4 Tests
+
+`tests/both/agree/list_literal_methods`, `map_literal_methods`; `tests/both/refuse/list_add_wrong_type`,
+`list_literal_wrong_type`, `list_add_float`, `map_set_wrong_type`; `tests/both/panic/list_index_out_of_bounds`,
+`list_remove_last_empty`, `map_missing_key`, `list_int_overflow` (`run_both.sh`: 352 passed, 0 failed: 113 programs
+agree, 39 are refused at the same line, 20 panic the same way, 4 are native only). The script VM's own tests pass
+unchanged (`okayscript/tests`: parser 104, lexer 98, interpreter 105, native 41, errors 116, classes 40, vm 571,
+bytecode 99, language 81, migrate 128, fuzz 232 checks; `tests/okayscript_cli`: every case, also from bytecode files,
+apart from the two that need the VM-only `okayscript` of the CMake build, `usage_no_args` and `vm_only_build`, which
+were run with the native build's). The engine's `OkayScriptVM.cpp` and `OkayScriptVM_Alias.cpp` were compiled
+(syntax and templates, `-fsyntax-only`) against the changed core; the engine itself was not built or run, nor
+Windows. The wiki example runs both ways (`okayscript run` and `okayscript vm` blocks). The benchmark check: no count
+above its baseline.
+
+### 126.5 Written from, and IP
+
+Written from our own native library (`okayscript/okay/collections.okay`), our compiler's query and literal code
+(`Check.cpp`) and the VM's existing list and map methods, in our own words. The method names are the owner's
+(roadmap point 5) and the library's own. No other project's code was read or followed. **Possible IP conflicts:** none
+found.
+
+## 127. One syntax for native and VM: struct literals `P { x = 1 }` and `with` in the script VM (2026-12-10)
+
+Unification step 6, the second item after design note 126: the two ways of making a value from its fields that only
+the native compiler had now read and run the same in the script VM (owner point 4; `LANGUAGE_COMPLETENESS.md` S-82).
+
+- **`P { x = 1, y = 2 }`** where P is a class or struct of the script file and `{` is on P's line (as natively): the
+  fields by name, no constructor run, a field left out keeps its starting value and one without must be given ("field
+  `y` of P is not set (and has no starting value)", the native message), an unknown field and a field the calling
+  code may not see (point 3) are refused, each value converted by its field's declared type. The parser makes it a
+  `new P(..)` whose names start with the mark "{" (Parser.cpp, ParsePrimary; ParseFieldValues), and
+  `BasicRuntime::MakeInstance` then fills the fields with `FromFields` (design note 125) instead of calling a
+  constructor. No new instruction: the bytecode format stays 1.2, and a struct literal runs the same from a bytecode
+  file. A class that extends another is refused (natively there is no inheritance).
+- **`v with { y = 0 }`** (an expression, `with` on the line of v): a new object of v's class with v's fields and
+  those named changed, set as `p.y = 0` sets them (the declared type converts; a field the calling code may not see is
+  refused; a field named twice or unknown is an error). The parser makes it the method call `v.__with("y", 0)`, which
+  `BasicRuntime::WithFields` answers. The original is not changed, as natively.
+- **Still different:** natively a struct is a value (copied when assigned or passed) and `with` on a class is OS2107;
+  in the VM every object is shared and `with` copies any object (S-81, step 6). A copy made by `with` of an object
+  whose class has a destructor does not run the destructor (natively the value moves into the copy). The VM finds
+  these mistakes while running, at the same line.
+
+**Tests.** `tests/both/agree/struct_literal_with`; `tests/both/refuse/struct_literal_not_set`,
+`struct_literal_unknown_field`, `with_unknown_field`, `struct_literal_private` (`run_both.sh`: 362 passed, 0 failed);
+the agree program also from a bytecode file (`okayscript --compile`, then run: the same output). The VM's own tests and
+CLI cases pass unchanged (the same counts as design note 126.4). Not run: the engine's VM build (its sources compiled
+with `-fsyntax-only` only) and Windows.
+
+**Written from, and IP.** Written from our native compiler's rules (`ModuleParser.cpp` StructLiteral and `with`,
+`Check.cpp` StructLit and WithValue) and the VM's existing FromFields, in our own words. No other project's code was
+read or followed. **Possible IP conflicts:** none found.
+
+## 128. One syntax for native and VM: `switch` without fall-through in `okayscript script` (2026-12-10)
+
+Unification step 6, `LANGUAGE_COMPLETENESS.md` U-7 and S-63: the same `switch` printed different things natively
+(each case leaves the switch at its end) and in the script VM (C's fall-through into the next case until a `break`).
+
+- With the typed number model on (`okayscript script`, `Limits::nativeNumbers`, and `okayscript --compile`), the VM's
+  compiler (Compile.cpp, Switch) ends a case that has statements with a jump past the switch, as natively. A case with
+  no statements shares the next one's (`case 1: case 2: print("few")`), which is what the native `case 1, 2:` means;
+  the VM parser now reads `case 1, 2:` too, as two cases, the first with no statements. `break` still leaves the
+  switch, `continue` still belongs to the loop around it, and `default` may stand anywhere.
+- Under the engine's rules (the engine's VM, and `okayscript` runs without the typed model) bodies still fall through,
+  as before: engine game scripts are not changed without being run (the engine was not built here), and the VM's own
+  tests of the engine's rules (`test_interpreter.cpp` "switch with fall-through", `test_vm.cpp` "switch") still hold.
+  A bytecode file keeps the rule it was compiled with.
+- Still different: natively a case with no statements is OS2026 and the subject must be a whole number, a `char` or
+  an enum (OS2012); the VM also takes text and a case with no statements.
+
+**Tests.** `tests/both/agree/switch_no_fallthrough` (shared bodies, `default` first, `continue` and `break` inside),
+next to the existing `switch_break` (`run_both.sh`: 364 passed, 0 failed); the VM's own tests pass unchanged (they run
+the engine's rules), and so do the CLI cases.
+
+**Written from, and IP.** Written from our native compiler's switch rules (`Check.cpp`, the wiki's Functions and
+Control Flow page) and the VM's compiler, in our own words. **Possible IP conflicts:** none found.
+
+## 129. One syntax for native and VM: struct values are copied in `okayscript script` (2026-12-10)
+
+Unification step 6, `LANGUAGE_COMPLETENESS.md` S-81 and U-11: natively a `struct` is a value (assigning, passing,
+returning or storing one copies it) and a `class` a reference to one shared object; in the script VM every object was
+shared, so `var b = a; b.x = 10` changed `a` too.
+
+- The VM parser keeps which word made a type (`UserClass::isStruct`, Parser.cpp ParseUserClass).
+- With the typed number model on (`okayscript script`, `okayscript --compile`), the VM's compiler (Compile.cpp,
+  Kept) puts a new instruction `copy_value` (op 78, bytecode format 1.3) after a value read from a place (a name, a
+  field, an item, a method's result, `?:`, `??`, a cast) where the value is kept: an assignment (`=`, `p.f =`,
+  `xs[i] =`, `??=`), a declaration, an argument (functions, methods, `P(..)`, `P { .. }`, `with`), a `return`, and
+  the items of a list or map literal. It copies only an object of a struct (`BasicRuntime::CopyStruct`): a new object
+  with the same fields, its struct fields copied too, as natively a struct holds its struct fields in place; a class
+  object, a list or a map inside it stays shared, as natively. A new object (`P(..)`, `P { .. }`) and a function's
+  result (its `return` copied it) need no copy. A method call on a place (`a.Bump()`, `ps[0].x = 3`) still works on
+  the object itself, as natively (`ref this`, an item in place).
+- `with` on a struct copies its struct fields too (it shared them).
+- A bytecode file stores the word in one byte per class (format 1.3); a 1.2 file reads as before (every type a
+  class, no copies).
+- Under the engine's rules (the engine's VM, and `okayscript` without the typed model) nothing changes: no copy is
+  compiled, so engine game scripts keep sharing (not run here: the engine was not built).
+- Still different: natively a parameter, a `foreach` name and a method without `ref this` cannot change a struct
+  (OS2006); the VM lets them change their own copy (a parameter) or the item itself (a `foreach` name, a method).
+  A copy of a struct that has a destructor runs no destructor (natively such a value moves).
+- Cost: one instruction per kept place in `okayscript script`, a type test for anything but a map. The engine's VM and
+  the native compiler compile no copies, so `okayscript_bench` and the native benchmarks do not change.
+
+**Tests.** `tests/both/agree/struct_value_copies` (assignment, nested struct fields, a function's copy, a list item
+read out and changed, `ps[0].x = 3` in place, a class field shared, a class that holds a struct, a method returning
+`this`, `with`, a map value, a variable set from an `if`); `okayscript/tests/test_bytecode.cpp` "a struct stays a
+value from a bytecode file" (the struct byte, the copies, the engine's rules compile none). The VM's own tests and
+CLI cases pass unchanged.
+
+**Written from, and IP.** Written from our native compiler's value rules (the wiki's Structures and Objects and
+Memory Management pages) and the VM's existing object code, in our own words. **Possible IP conflicts:** none found.
+
+## 130. One syntax for native and VM: `Find` and `??` keep a found 0 in `okayscript script` (2026-12-10)
+
+Unification step 6, design note 126.3: natively `xs.Find(f)` is a `T?`, so `xs.Find(f) ?? other` gives the item
+found even when it is 0, 0.0 or false; the script VM's nothing is the number 0, and `??` read every 0 as nothing, so
+`[0, 3].Find((x) => x == 0) ?? 9` printed 9 in the VM and 0 natively.
+
+- With the typed number model on (`okayscript script`), a number of that model (a whole number with its type, a
+  double, a float, a char) is never null (`IsNullish`, detail/Support.hpp), as natively a number is never None. The
+  VM's nothing stays the untyped 0 that the model never makes for a number: an unset variable (`var z`), `null`, a
+  function that returns nothing, a missing item of `Find`. So `??`, `??=` and `?.` keep a found 0, and a `long k = 0`
+  is not replaced by `k ??= 4` (natively there is no `??=`: OS1002).
+- `false`, text and lists were never null; a struct or class object found is an object.
+- Under the engine's rules (the engine's VM, and `okayscript` without the typed model) 0 is still null, as before.
+- Still different: printing a `Find` that found nothing prints `None` natively and 0 in the VM (the VM has no
+  separate nothing value yet; S-98, U-14), and `xs.Find(f) == null` in the VM is true for a found typed 0 as well
+  (natively a `T?` is compared with `None` through `is`).
+
+**Tests.** `tests/both/agree/find_coalesce` (whole numbers, a bool, doubles, a char, structs, a found 0 then used);
+`okayscript/tests/test_errors.cpp` "typed numbers: a number is never null for `??`" (and the engine's rules keep 0 as
+null). The VM's own tests and CLI cases pass unchanged.
+
+**Written from, and IP.** Written from our native compiler's optional rules (the wiki's Data Types and Variables and
+Arrays and Collections pages) and the VM's existing `??` code, in our own words. **Possible IP conflicts:** none found.
+
+## 131. One syntax for native and VM: list and map item types from parameters, fields and `List<T>()` (2026-12-10)
+
+Unification step 6, design note 126.3: the VM kept a list's item type only when a declaration `List<int> xs = ..`
+made it, so a `List<long>` parameter or field took untyped items (`Sum([2147483647, 1])` overflowed an int in the VM;
+natively the items are longs), `List<int>()` alone made a list that took text, and a `List<long>` given where a
+`List<int>` was wanted was silently converted in place (natively OS2002).
+
+- The VM parser reads the item type of a parameter (`function F(List<long> xs)`), an instance field (`public
+  List<int> items`) and `List<T>()` / `Map<K, V>()` (ItemKindAt, Parser.cpp) and keeps it in one byte
+  (`CollectionItems`, Environment.hpp: `FunctionDecl::paramItems`, `FieldDef::items`); `List<T>()` is wrapped in
+  `__typed_items` as a typed declaration's value is.
+- With the typed number model on, `detail::TypedCollection` (Support.hpp; the declaration's `__typed_items` now uses
+  it too) runs where the value goes in: binding the argument (InvokeCall, so an error names the call's line, as
+  natively), writing the field (WriteField: `p.items = ..`, `P { items = .. }`, `P(..)` from the fields, `with`) and
+  a field's starting value. A list or map with no item type yet gets it, each item converted and checked (an error
+  at that line for text in a `List<int>`); one with another item type is refused with the native message
+  ("expected List<int>, found List<long>"; for a map "expected a Map of long values, found one of int values").
+- A bytecode file keeps both bytes (format 1.3: after a function's body, the parameters' item bytes; after a field's
+  starting value, its item byte).
+- Under the engine's rules nothing changes (TypedCollection returns the value as it is).
+- Still different: a variable given another list later (`xs = [1, 2]`) does not check it (the VM keeps no item type
+  with a variable; `xs = List<int>()` does carry one); static fields and lambda parameters are not checked; a list
+  given to a parameter with no item type yet takes that type for the caller too (natively the caller's list already
+  had one); a `List<P>` of a class or struct is not checked.
+
+**Tests.** `tests/both/agree/typed_items_params_fields`; `tests/both/refuse/param_list_wrong_items`,
+`field_list_wrong_items`, `field_list_add_wrong_type`, `new_list_add_wrong_type`; `tests/both/panic/
+field_list_item_overflow`; `okayscript/tests/test_bytecode.cpp` "a parameter's and a field's list item type survive
+a bytecode file". The VM's own tests and CLI cases pass unchanged.
+
+**Written from, and IP.** Written from our native compiler's typing of List and Map (`Check.cpp`, the wiki's Arrays
+and Collections page) and the VM's existing `__typed_items`, in our own words. **Possible IP conflicts:** none found.
+
+## 132. One syntax for native and VM: `with` on a class is refused in the script VM (2026-12-10)
+
+Unification step 6, design note 127's "still different": natively `with` makes a changed copy of a struct value and
+refuses a class (OS2107: its values refer to one shared object, so a copy is not what the code means); the VM copied
+any object.
+
+- `BasicRuntime::WithFields` refuses an object of a `class` (`UserClass::isStruct`, design note 129) with the native
+  message, "C is a class (its values refer to one shared object): `with` copies only struct values (make a new
+  object with C(..))", at the line of the `with`, while running. A struct's struct fields are copied with it.
+- This holds under the engine's rules as well (the word `struct` is known there too, and `with` came to the VM on
+  2026-12-10, design note 127: no engine script, example or test uses it; `assets/` and `examples/` were searched). A
+  bytecode file of format 1.2 knows no structs, so a `with` in one is refused; such files were only made by the
+  unmerged branch of design note 127.
+- No existing VM test relied on `with` copying a class.
+
+**Tests.** `tests/both/refuse/with_on_class` (both refuse at line 6); `okayscript/tests/test_classes.cpp` "`with`
+copies a struct (its struct fields too) and refuses a class, also under the engine's rules". The VM's own tests and
+CLI cases pass unchanged.
+
+**Written from, and IP.** Written from our native compiler's `with` rule (`Check.cpp` WithValue, its OS2107 message)
+and the VM's WithFields, in our own words. **Possible IP conflicts:** none found.
+
+## 133. The engine's VM `switch` fall-through: what relies on it, and why it stays for now (2026-12-10)
+
+Unification step 6, after design note 128: `okayscript script` has no fall-through; the engine's rules (the
+engine's VM, and `okayscript` without the typed number model) still fall through from one case into the next until
+a `break`. The question was whether the engine's rule can follow, which needs a showing that nothing shipped relies
+on fall-through. Searched on this branch (`git grep` for `switch (` in `.okay`, `.okayscene`, `.okayprefab` files and
+in script text inside C++ sources, outside the native compiler's own module files):
+
+- **Shipped engine scripts and examples: none rely on it.** `assets/` has no script with a `switch`; the only
+  example with one is `examples/csharp/csharp_scripts.okayscene` (C#, `Pulser.cs`, every case ends in `break`). The
+  files under `okayscript/engine/` are module files that the native compiler builds (no fall-through there).
+- **Templates and generated code: none rely on it.** The editor's snippet (`editor/ScriptAssist.cpp`) ends each case
+  with `break`; the visual-script code generator (`editor/VisualScriptModel.hpp`, SwitchInt) writes `break` after
+  every case it emits. The engine's C#-style tests (`tests/test_csharp_style_script.cpp`,
+  `tests/test_okayscript_csharp.cpp`, `tests/test_csharp_script.cpp`) end every case in `break`, `return` or
+  `continue`.
+- **Tests that rely on it on purpose:** `okayscript/tests/test_interpreter.cpp` "switch with fall-through and
+  default" (`case 1: print("one"); case 2: print("two"); break;` prints one, two) and `okayscript/tests/test_vm.cpp`
+  "switch", whose recorded output in `okayscript/tests/vm_expected.txt` has `A B C`-style fall-through and a
+  `default:` that falls into `case 1:`.
+
+Decision: the engine's rule is left as it is. Changing it means rewriting the two tests above, which pin the
+engine's behaviour on purpose, and the engine (whose script tests would show any game-script change) was not built
+or run here. When the engine's rules move to the typed number model or the owner decides, the change is one line in
+`Compile.cpp` (Switch: end a case with a jump whatever `typed` is) plus those two tests.
+
+No code changed for this note. **Possible IP conflicts:** none found.

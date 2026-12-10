@@ -1,0 +1,5 @@
+struct P {
+    public long x
+}
+var p = P { z = 1 }
+print(p.x)

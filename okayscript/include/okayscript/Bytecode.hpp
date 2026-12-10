@@ -109,6 +109,12 @@ enum class Op : unsigned char {
     // The typed number model (2026-12-08, Limits::nativeNumbers). PushInt's a is then the whole number's type
     // (IntKind; 0: the engine-compatible whole number, as in older files).
     PushReal,      ///< push the float whose 64 bits are ints[k], of type a (RealKind: 0 double, 1 float, 2 a literal)
+    // `for i in lo..hi` and `repeat n` (2026-12-10, design note 125).
+    RangeStart,    ///< the two values on top are a range's end (under) and start (top): both must be whole numbers and
+                   ///< get one type, as natively (a = 1: the errors name `repeat`); they stay on the stack
+    // Struct values (2026-12-10, design note 129; typed number model only).
+    CopyValue,     ///< the top value, when it is an object of a `struct`, becomes a copy of it (its struct fields copied
+                   ///< too): a value kept by an assignment, a declaration, an argument, a return or a list item
     Count          ///< not an instruction: the number of ops
 };
 

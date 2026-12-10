@@ -604,7 +604,7 @@ Status: **Implemented**. For a loop whose body runs at least once, see [do-while
   `--` or a call.
 - `while (true)` and `for (;;)` without `break` never end, and the compiler knows it (code after them is not "missing
   a return").
-- `for i in a..b statement` (round E6): `i` takes the whole numbers from `a` up to, not including, `b`, which is worked
+- `for i in a..b statement` (round E6; in the script VM too since 2026-12-10, design note 125): `i` takes the whole numbers from `a` up to, not including, `b`, which is worked
   out once before the loop; `i` is read only in the body and has the ends' type (int for two literals). It compiles to
   the `for (init; condition; step)` loop with the end in a variable, and never steps past `b`.
   In its head a `{` after `b` starts the body (design note 82), so `b` may be a constant of another module:
@@ -731,8 +731,9 @@ nowhile.okay:8:5: error OS1002: expected `while (condition)` after the body of `
 ## repeat
 
 Status: **Implemented** in the native compiler (linux-x64, linux-arm64, windows-x64; since 2026-12-08, design note
-section 112). The script VM refuses `repeat` with "not in OkayScript yet" (owner point 6 stays **Incomplete** until it
-has it).
+section 112) and in the script VM (`okayscript script` and the engine; since 2026-12-10, design note section 125), the
+same two forms with the same rules. In the VM the count's checks run while the program runs: a count that is not a
+whole number stops it at that line.
 
 - `repeat N { ... }` runs the block N times. N is any whole-number expression; it is worked out once, before the first
   round. Zero or a negative N runs the block no time. It is the same loop as `for i in 0..N { ... }` without a name for
@@ -808,6 +809,45 @@ function main() {
 nountil.okay:8:5: error OS1002: expected `until (condition)` after the body of `repeat { }` (or a count before the body: `repeat 3 { }`), found 'print'
         print(a)
         ^
+```
+
+
+The same program file runs both ways and prints the same (a script, then a compiled program):
+
+```okayscript vm
+int k = 0
+repeat 2 {
+    k += 1
+}
+repeat {
+    k *= 3
+} until (k > 20)
+for i in k..k + 2 {
+    print(i)
+}
+```
+
+```output
+54
+55
+```
+
+```okayscript run
+int k = 0
+repeat 2 {
+    k += 1
+}
+repeat {
+    k *= 3
+} until (k > 20)
+for i in k..k + 2 {
+    print(i)
+}
+```
+
+```output
+54
+55
 ```
 
 ## foreach
@@ -988,6 +1028,9 @@ switch (value) {
 - **No fall-through**: each case runs only its own statements and leaves the `switch`. A case needs at least one
   statement (OS2026); write `case 1, 2:` to share one body, and `{}` for a case that does nothing.
 - `break` inside a `switch` leaves the `switch`.
+- The script VM (`okayscript script`) does the same since 2026-12-10 (design note 128): no fall-through, `case 1, 2:`
+  shares a body; it also takes `case 1: case 2:` (a case with no statements shares the next one's). The engine's
+  scripts still fall through from one case into the next until a `break`.
 
 ```okayscript run
 enum Dir : unsigned char { North, East, South, West }

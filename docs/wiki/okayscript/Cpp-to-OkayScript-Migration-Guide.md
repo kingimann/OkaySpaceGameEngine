@@ -529,7 +529,8 @@ text (a pointer and a length, like `std::string_view`); `string` owns its bytes 
 
 | C++ | OkayScript |
 |---|---|
-| `v.push_back(x)`, `v.pop_back()`, `v.size()` | `l.Push(x)`, `l.Pop()`, `l.Length()` |
+| `v.push_back(x)`, `v.pop_back()`, `v.size()` | `l.Add(x)` (or `Push`), `l.RemoveLast()` (or `Pop`), `l.Count()` (or `Length()`) |
+| `std::vector<int> v = {1, 2}`, `std::find(..) != end` | `List<int> l = [1, 2]`, `l.Contains(x)` (design note 126) |
 | `v[i]` (read), `v[i] = x` | `l[i]` or `l.Get(i)`; `l.At(i) = x` or `l[i] = x` |
 | `v.insert`, `v.erase(v.begin()+i)` | `l.Insert(i, x)`, `l.RemoveAt(i)` |
 | `std::sort(v.begin(), v.end())`, with a comparator | `l.Sort()`, `l.SortBy((a, b) => a > b)` |

@@ -1687,3 +1687,77 @@ unsafe function MergeRuns<T, O>(ptr<T> from, ptr<T> to, unsigned long s, unsigne
         k++
     }
 }
+
+// ---- design note 126 (one language with the script VM, roadmap point 5): the names the script VM and the roadmap use
+// beside the native ones (Add is Push, RemoveLast is Pop, Contains is Has), and the methods only the VM had. Our own code.
+extend List<T> {
+    // Adds `value` at the end: the name the script VM and the roadmap use (design note 126); Push is the same.
+    public function Add(ref this, own T value) {
+        Push(value)
+    }
+    // The last item, taken out (design note 126; Pop is the same, with its own message).
+    public function RemoveLast(ref this) -> T {
+        if (count == 0) {
+            panic("RemoveLast on an empty List")
+        }
+        count--
+        unsafe {
+            return items[count]
+        }
+    }
+    // Whether an item is equal to `value` (by the items' `==`).
+    public function Contains(this, T value) -> bool {
+        for i in 0..count {
+            unsafe {
+                if (items[i] == value) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+    // Takes out the first item equal to `value` (it is cleaned up) and moves the rest down; false when there is none.
+    public function Remove(ref this, T value) -> bool {
+        for i in 0..count {
+            bool same = false
+            unsafe {
+                same = items[i] == value
+            }
+            if (same) {
+                RemoveAt(i)
+                return true
+            }
+        }
+        return false
+    }
+}
+
+extend Map<K, V> {
+    // Sets `key` to `value` only when the Map has no such key yet (design note 126, as the script VM's Add): true when it
+    // was added; otherwise the Map is unchanged and the key and value passed are cleaned up.
+    public function Add(ref this, own K key, own V value) -> bool {
+        if (Find(key) != room) {
+            return false
+        }
+        Set(key, value)
+        return true
+    }
+    // Whether the Map has `key` (design note 126; Has is the same).
+    public function Contains(this, K key) -> bool {
+        return Find(key) != room
+    }
+    // Removes every key and value (they are cleaned up); the room stays.
+    public function Clear(ref this) {
+        for s in 0..room {
+            unsafe {
+                if (state[s] == 1) {
+                    CleanupAt(keys + s)
+                    CleanupAt(vals + s)
+                }
+                state[s] = 0
+            }
+        }
+        count = 0
+        used = 0
+    }
+}

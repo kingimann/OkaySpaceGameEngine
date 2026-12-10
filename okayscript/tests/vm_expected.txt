@@ -649,9 +649,25 @@ ERROR syntax 5: error OS2101: a function is written `function Name(parameters) -
 #### cli:module_file.okay
 ERROR syntax 1: this is a module file (`module foo`): the script runner can't run it; compile it with `okayscript run <file>` or `okayscript build <file>`
 #### cli:range_loop.okay
-ERROR syntax 6: ranges (`0..3`) are not in OkayScript script files yet: use range(from, to) (`for i in range(0, 3)`)
+0
+1
+2
+0
+1
+2
+10
+20
+
+[n=2]
+[k=2]
 #### cli:repeat_loop.okay
-ERROR syntax 3: `repeat` loops are not in OkayScript yet: write `for (var i = 0; i < n; i++) { ... }` or `while (...) { ... }`
+1
+1
+1
+4
+3
+
+[k=4]
 #### cli:emit_not_event.okay
 ERROR runtime 5: `emit` needs an event (declared with `event Name`), got a number
 #### cli:async_yield.okay

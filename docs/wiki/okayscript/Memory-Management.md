@@ -1180,7 +1180,7 @@ panics:
 |---|---|
 | `index out of bounds (index 5, length 3)` | an array, slice, `string_view` or `List` index past the end |
 | `string slice not on a character boundary (range 0..2, length 3)` | a `string_view` slice that cuts a UTF-8 character |
-| `Pop on an empty List` | `List.Pop()` with no items |
+| `Pop on an empty List`, `RemoveLast on an empty List` | `List.Pop()` or `List.RemoveLast()` with no items |
 | `the Map has no such key` | `Map.Get(key)` / `Map.At(key)` for a missing key |
 | `a place inside this object is replaced while a call, match or foreach uses it (the object is reached twice)` | the class "busy" check above |
 | ``the constructor of Machine did not set `main` (a reference to a class object is never empty)`` | a constructor that left a class-reference field unset |

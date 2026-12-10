@@ -225,7 +225,7 @@ public:
             return;
         }
         if (IsEnumAhead()) { SkipEnumDecl(); return; }
-        RefuseRepeat();
+        if (AtRepeat()) { top.push_back(ParseStatement()); return; }   // before `repeat until (..)` reads as a function
         {   // C# words OkayScript has no meaning for: say so plainly instead of a confusing parse error
             std::size_t i = m_pos;
             while (m_toks[i].type == Tok::Ident && (m_toks[i].text == "public" || m_toks[i].text == "private" ||
@@ -551,6 +551,7 @@ private:
             do {
                 // `dt`, `float dt`, `List<int> xs`, `ref int n` — the last identifier is the name.
                 const unsigned char pk = (unsigned char)(DeclKindAhead() & 0x0F);
+                const auto item = ItemKindAhead();   // `List<int> xs`: its argument's items (design note 131)
                 RefuseRefParameter();
                 std::string p = ConsumeIdentRun("parameter");
                 ExprPtr def;
@@ -561,6 +562,10 @@ private:
                     if (prev == p) throw ScriptError("parameter '" + p + "' is already in this function", Peek().line);
                 decl.params.push_back(p);
                 decl.paramKinds.push_back(pk);
+                if (const unsigned char items = CollectionItems(item.first, item.second)) {
+                    decl.paramItems.resize(decl.params.size() - 1);
+                    decl.paramItems.push_back(items);
+                }
                 decl.defaults.push_back(std::move(def));
             } while (Match(Tok::Comma));
         }
@@ -683,6 +688,45 @@ private:
         }
         return (unsigned char)(kind | flags);
     }
+    // The item type of a typed declaration of a list or map starting at m_pos (`List<int> xs`, `Map<string, long> m`):
+    // its kind (KI32, KString, ...; KAny for any other item type), and whether it is a map. Design note 126: the value
+    // given is wrapped in __typed_items, which converts and checks the items, as natively a List<int> holds ints.
+    std::pair<unsigned char, bool> ItemKindAhead() const {
+        std::size_t typeTok = 0, last = 0;
+        int n = 0;
+        for (std::size_t i = m_pos; m_toks[i].type == Tok::Ident && m_toks[i].line == m_toks[m_pos].line; i = SkipTypeSuffix(i + 1)) {
+            typeTok = last;
+            last = i;
+            ++n;
+        }
+        if (n < 2) return {KAny, false};
+        return ItemKindAt(typeTok);
+    }
+    // The item type of the type written at token typeTok (`List<int>`, `Map<string, long>`), as ItemKindAhead.
+    std::pair<unsigned char, bool> ItemKindAt(std::size_t typeTok) const {
+        const std::string& w = m_toks[typeTok].text;
+        if ((w != "List" && w != "Map") || m_toks[typeTok + 1].type != Tok::Lt) return {KAny, false};
+        std::size_t i = typeTok + 2;
+        if (w == "Map") {   // the key: one word (or two: `unsigned int`), then ','
+            while (m_toks[i].type == Tok::Ident) ++i;
+            if (m_toks[i].type != Tok::Comma) return {KAny, true};
+            ++i;
+        }
+        std::string item;
+        for (; m_toks[i].type == Tok::Ident; ++i) item += (item.empty() ? "" : " ") + m_toks[i].text;
+        if (m_toks[i].type != Tok::Gt) return {KAny, w == "Map"};
+        return {(unsigned char)(TypeKind(item) & 0x0F), w == "Map"};
+    }
+    // `value` for a declaration of `List<T>` or `Map<K, V>` (ItemKindAhead): __typed_items(value, kind, isMap).
+    static ExprPtr TypedItemsInit(ExprPtr init, std::pair<unsigned char, bool> item) {
+        if (!init || (item.first == KAny && !item.second)) return init;
+        auto call = std::make_unique<CallExpr>("__typed_items");
+        call->line = init->line;
+        call->args.push_back(std::move(init));
+        call->args.push_back(std::make_unique<NumberExpr>((double)item.first));
+        call->args.push_back(std::make_unique<BoolExpr>(item.second));
+        return call;
+    }
     // Catch the obvious mistakes while typing: `int lives = "three";`,
     // `string name = 5;`, `int half = 0.5;` (becomes 0).
     void CheckLiteralInit(unsigned char kind, const std::string& name, Expr* init, int line, int column) {
@@ -761,7 +805,7 @@ private:
     void ParseUserClass() {
         StmtNestGuard guard(m_stmtNesting, *this);
         while (Check(Tok::Ident) && Peek().text != "class" && Peek().text != "struct") ++m_pos;
-        Expect(Tok::Ident, "'class'");
+        const bool isStruct = Expect(Tok::Ident, "'class'").text == "struct";
         const int line = Peek().line;
         const std::string name = Expect(Tok::Ident, "class name").text;
         m_pos = SkipTypeSuffix(m_pos);
@@ -769,6 +813,7 @@ private:
             throw ScriptError("there's already a class named '" + name + "'", line);
         UserClass cls;
         cls.name = name;
+        cls.isStruct = isStruct;
         if (Match(Tok::Colon)) {   // class Dog : Animal (a plain class it extends)
             cls.base = Expect(Tok::Ident, "base class").text;
             m_pos = SkipTypeSuffix(m_pos);
@@ -776,13 +821,15 @@ private:
             if (cls.base == name) throw ScriptError(name + " can't extend itself", line);
         }
         Expect(Tok::LBrace, "'{'");
-        auto addField = [&](std::string fname, unsigned char kind, int vis, ExprPtr init, bool isStatic) {
+        auto addField = [&](std::string fname, unsigned char kind, int vis, ExprPtr init, bool isStatic,
+                            unsigned char items = 0) {
             auto& list = isStatic ? cls.staticFields : cls.fields;
             for (auto& f : list)
                 if (f.name == fname) throw ScriptError(name + " already has a field named '" + fname + "'", Peek().line);
             FieldDef fd;
             fd.name = std::move(fname);
             fd.kind = (unsigned char)(kind & 0x0F);
+            fd.items = items;
             SetVisibility(fd, isStatic ? 1 : vis);
             fd.init = std::move(init);
             list.push_back(std::move(fd));
@@ -952,6 +999,8 @@ private:
             if (Check(Tok::Var) || IsTypedVarDeclAhead()) {
                 const bool isVarWord = Match(Tok::Var);
                 const unsigned char kind = Check(Tok::Ident) ? flags : KAny;
+                const auto item = isVarWord ? std::make_pair((unsigned char)KAny, false) : ItemKindAhead();
+                const unsigned char items = isStatic ? 0 : CollectionItems(item.first, item.second);   // design note 131
                 const int declLine = Peek().line;
                 std::string fname = ConsumeIdentRun("field name");
                 SkipAutoPropertyBody();
@@ -959,14 +1008,14 @@ private:
                 int initCol = Peek().column;
                 if (Match(Tok::Assign)) { initCol = Peek().column; init = ParseInitializer(isVarWord); }
                 CheckLiteralInit(kind, fname, init.get(), declLine, initCol);
-                addField(std::move(fname), kind, vis, std::move(init), isStatic);
+                addField(std::move(fname), kind, vis, std::move(init), isStatic, items);
                 while (Match(Tok::Comma)) {
                     std::string n2 = Expect(Tok::Ident, "field name").text;
                     ExprPtr i2;
                     int col2 = Peek().column;
                     if (Match(Tok::Assign)) { col2 = Peek().column; i2 = ParseExpression(); }
                     CheckLiteralInit(kind, n2, i2.get(), declLine, col2);
-                    addField(std::move(n2), kind, vis, std::move(i2), isStatic);
+                    addField(std::move(n2), kind, vis, std::move(i2), isStatic, items);
                 }
                 Match(Tok::Semicolon);
                 continue;
@@ -1035,6 +1084,7 @@ private:
         return s;
     }
     StmtPtr ParseStatementInner() {
+        if (AtRepeat()) return ParseRepeat();   // owner point 6, design note 125
         if (EmitAhead()) return ParseEmit();   // design note 73
         // yield return <expr>; / yield break;  (coroutines)
         if (Check(Tok::Ident) && Peek().text == "yield" && m_toks[m_pos + 1].line == Peek().line &&
@@ -1140,7 +1190,7 @@ private:
             Expect(Tok::In, "'in'");
             auto fe = std::make_unique<ForEachStmt>();
             fe->var = var;
-            fe->iterable = ParseExpression();
+            ParseLoopSource(*fe);   // a collection, or a range `a..b`
             Expect(Tok::RParen, "')'");
             // Over a dictionary, items are {Key, Value} pairs when the loop says so
             // (KeyValuePair<K, V> kv, or kv.Key / kv.Value in the body); otherwise
@@ -1178,7 +1228,13 @@ private:
             while (!Check(Tok::RBrace) && !Check(Tok::End)) {
                 SwitchStmt::Case c;
                 if (Check(Tok::Ident) && Peek().text == "case") {
-                    ++m_pos; c.match = ParseExpression(); Expect(Tok::Colon, "':'");
+                    ++m_pos; c.match = ParseExpression();
+                    while (Match(Tok::Comma)) {   // `case 1, 2:` (as natively): case 1 with no statements shares case 2's
+                        sw->cases.push_back(std::move(c));
+                        c = SwitchStmt::Case{};
+                        c.match = ParseExpression();
+                    }
+                    Expect(Tok::Colon, "':'");
                 } else if (Check(Tok::Ident) && Peek().text == "default") {
                     ++m_pos; c.isDefault = true; Expect(Tok::Colon, "':'");
                 } else {
@@ -1207,12 +1263,13 @@ private:
             // `int x`, `const float y`, `public string name`: the type and const-ness
             // are kept (they're enforced at runtime); the name is the last identifier.
             const unsigned char kind = isVar ? KAny : DeclKindAhead();
+            const auto item = isVar ? std::make_pair((unsigned char)KAny, false) : ItemKindAhead();
             const int declLine = Peek().line;
             std::string name = ConsumeIdentRun("variable name");
             SkipAutoPropertyBody();   // public int Lives { get; set; } = 3;
             ExprPtr init;
             int initCol = Peek().column;
-            if (Match(Tok::Assign)) { initCol = Peek().column; init = ParseInitializer(isVar); }
+            if (Match(Tok::Assign)) { initCol = Peek().column; init = TypedItemsInit(ParseInitializer(isVar), item); }
             CheckLiteralInit(kind, name, init.get(), declLine, initCol);
             if (!Check(Tok::Comma)) { EndStatement(); return std::make_unique<VarDeclStmt>(name, std::move(init), kind); }
             auto multi = std::make_unique<MultiStmt>();   // int a = 1, b = 2;
@@ -1221,7 +1278,7 @@ private:
                 std::string n2 = Expect(Tok::Ident, "variable name").text;
                 ExprPtr i2;
                 int col2 = Peek().column;
-                if (Match(Tok::Assign)) { col2 = Peek().column; i2 = ParseExpression(); }
+                if (Match(Tok::Assign)) { col2 = Peek().column; i2 = TypedItemsInit(ParseExpression(), item); }
                 CheckLiteralInit(kind, n2, i2.get(), declLine, col2);
                 multi->list.push_back(std::make_unique<VarDeclStmt>(n2, std::move(i2), kind));
             }
@@ -1257,7 +1314,7 @@ private:
                 if (Match(Tok::In)) {
                     auto fe = std::make_unique<ForEachStmt>();
                     fe->var = var;
-                    fe->iterable = ParseExpression();
+                    ParseLoopSource(*fe);   // a collection, or a range `a..b` (round E6, as natively)
                     fe->body = ParseBlockOrStmt();
                     return fe;
                 }
@@ -1298,31 +1355,84 @@ private:
         }
         if (Match(Tok::Break))    { Match(Tok::Semicolon); return std::make_unique<BreakStmt>(); }
         if (Match(Tok::Continue)) { Match(Tok::Semicolon); return std::make_unique<ContinueStmt>(); }
-        RefuseRepeat();
         auto e = ParseExpression();
         EndStatement();
         return std::make_unique<ExprStmt>(std::move(e));
     }
 
-    // `repeat 3 { }`, `repeat until (done) { }`: planned (docs/wiki/okayscript/Language-Development-Roadmap.md), not
-    // here yet. Without this the words were read as separate statements (the block ran once), or at the top of a file
-    // `repeat until (..) { }` as a function `until` with the result type `repeat`. `repeat` stays a plain name.
-    // `repeat (n) { }` too (else, at the top of a file, a function named `repeat`: the block never ran).
-    void RefuseRepeat() const {
-        const Token& next = m_toks[m_pos + 1];
-        if (!Check(Tok::Ident) || Peek().text != "repeat" || next.line != Peek().line) return;
-        bool loop = next.type == Tok::Number || next.type == Tok::Ident || next.type == Tok::LBrace;
-        if (next.type == Tok::LParen) {
-            std::size_t i = m_pos + 1;
-            for (int depth = 0; m_toks[i].type != Tok::End; ++i) {
-                if (m_toks[i].type == Tok::LParen) ++depth;
-                else if (m_toks[i].type == Tok::RParen && --depth == 0) break;
-            }
-            loop = m_toks[i].type == Tok::RParen && m_toks[i + 1].type == Tok::LBrace && m_toks[i + 1].line == m_toks[i].line;
+    // `repeat N { }` and `repeat { } until (c)` (owner point 6), as the native compiler reads them (ModuleParser.cpp,
+    // AtRepeat; design notes 112 and 125). `repeat` starts a loop only at the start of a statement and followed, on the
+    // same line, by `{` or the start of a count: a number, a name (not `in`), `-`, `~`, or a `(` when a `{` outside
+    // brackets comes later on that line before any `=`. So `repeat` stays a usable name: `repeat = 1`, `repeat(x)`.
+    bool AtRepeat() const { return Check(Tok::Ident) && Peek().text == "repeat" && RepeatStartsLoop(m_toks, m_pos); }
+    // The two forms become loops the VM has, as natively:
+    //   repeat N { B }            is   for $hidden in 0..N { B }   (N worked out once; zero or less runs it no time)
+    //   repeat { B } until (C)    is   do { B } while (!(C))       (B runs at least once)
+    StmtPtr ParseRepeat() {
+        const Token at = m_toks[m_pos++];   // repeat
+        if (Check(Tok::LBrace)) {
+            auto st = std::make_unique<DoWhileStmt>();
+            st->body = ParseBlock();
+            if (!Check(Tok::Ident) || Peek().text != "until")
+                throw ScriptError("parse error: expected `until (condition)` after the body of `repeat { }` (or a count before "
+                                  "the body: `repeat 3 { }`), got " + GotText(), Peek().line, Peek().column);
+            ++m_pos;
+            Expect(Tok::LParen, "'(' after `until`");
+            ExprPtr cond = ParseExpression();
+            Expect(Tok::RParen, "')'");
+            st->cond = std::make_unique<UnaryExpr>(Tok::Not, std::move(cond));
+            EndStatement();
+            return st;
         }
-        if (loop)
-            throw ScriptError("`repeat` loops are not in OkayScript yet: write `for (var i = 0; i < n; i++) { ... }` "
-                              "or `while (...) { ... }`", Peek().line, Peek().column);
+        auto fe = std::make_unique<ForEachStmt>();
+        fe->repeatCount = true;
+        fe->iterable = std::make_unique<NumberExpr>(0.0);
+        fe->rangeEnd = ParseExpression();
+        NameRangeLocals(*fe);
+        if (!Check(Tok::LBrace))
+            throw ScriptError("parse error: expected '{' after the count of `repeat` (`repeat 3 { }`), got " + GotText(),
+                              Peek().line, Peek().column);
+        fe->body = ParseBlock();
+        fe->line = at.line;
+        fe->column = at.column;
+        return fe;
+    }
+    // What `for x in ...` and `foreach (x in ...)` walk: a collection, or the whole numbers of `a..b` (b not included;
+    // round E6 natively). `..` is two '.' tokens side by side; only here may a range be written.
+    void ParseLoopSource(ForEachStmt& fe) {
+        const bool saved = m_rangeHead;
+        m_rangeHead = true;
+        ExprPtr lo;
+        try {
+            lo = ParseExpression();
+        } catch (...) {
+            m_rangeHead = saved;
+            throw;
+        }
+        m_rangeHead = saved;
+        fe.iterable = std::move(lo);
+        if (!IsRangeAhead()) return;
+        m_pos += 2;
+        if (Check(Tok::Assign))
+            throw ScriptError("`..=` is for `match` patterns; a range to walk is written `a..b` (b not included): write "
+                              "`a..b + 1`", Peek().line, Peek().column);
+        fe.rangeEnd = ParseExpression();
+        NameRangeLocals(fe);
+    }
+    // The hidden locals of a range loop: its next number and its end (names no script can write).
+    void NameRangeLocals(ForEachStmt& fe) {
+        const std::string n = std::to_string(m_rangeLoops++);
+        fe.counterVar = "$next" + n;
+        fe.endVar = "$end" + n;
+    }
+    // `..` at m_pos: two '.' side by side on one line.
+    bool IsRangeAhead() const {
+        return Check(Tok::Dot) && m_toks[m_pos + 1].type == Tok::Dot && m_toks[m_pos + 1].line == Peek().line &&
+               m_toks[m_pos + 1].column == Peek().column + 1;
+    }
+    [[noreturn]] void RefuseRange(int line, int column) const {
+        throw ScriptError("a range (`a..b`) is written only after `in` in a loop: `for i in a..b { }` (or use "
+                          "range(from, to))", line, column);
     }
 
     // The end of an expression statement or a declaration. Scripts may put statements side by side without a ';'
@@ -1743,6 +1853,21 @@ private:
         }
         return std::make_unique<MemberExpr>(std::move(e), parts.back(), safe);
     }
+    // `name = value, ...}` of a struct literal or a `with` (m_pos after the `{`), to the closing `}`: each name goes to
+    // `names` (or, with `asText`, into `values` as text before its value).
+    void ParseFieldValues(std::vector<ExprPtr>& values, std::vector<std::string>& names, bool* asText) {
+        while (!Check(Tok::RBrace)) {
+            const Token f = Expect(Tok::Ident, "a field name");
+            if (f.text.find('.') != std::string::npos)
+                throw ScriptError("parse error: expected a field name, got '" + f.text + "'", f.line, f.column);
+            Expect(Tok::Assign, "'=' after the field name");
+            if (asText) values.push_back(std::make_unique<StringExpr>(f.text));
+            else names.push_back(f.text);
+            values.push_back(ParseExpression());
+            if (!Match(Tok::Comma)) break;
+        }
+        Expect(Tok::RBrace, "'}'");
+    }
     // `value as T` (the native compiler's conversion, between unary and * / %: `-1 as unsigned long` converts -1): T a
     // number type, char, bool or string; the same node as `(T)x`.
     ExprPtr ParseAsCast() {
@@ -1763,7 +1888,19 @@ private:
         for (;;) {
             // `[a, b] = ...` on a new line starts a statement (destructuring), it does not index the line before
             if (Check(Tok::LBracket) && Peek().line != Prev().line && IsDestructureAssignAhead()) break;
-            if (Match(Tok::LBracket)) {
+            if (Check(Tok::Ident) && Peek().text == "with" && Peek().line == Prev().line &&
+                m_toks[m_pos + 1].type == Tok::LBrace && m_toks[m_pos + 1].line == Peek().line) {
+                // `v with { y = 0 }` (design note 127, as natively): a copy of the object v with those fields changed,
+                // the method call v.__with("y", 0) (BasicRuntime::WithFields)
+                const Token w = m_toks[m_pos];
+                m_pos += 2;
+                auto call = std::make_unique<MethodCallExpr>(std::move(e), "__with");
+                std::vector<std::string> unused;
+                bool asText = true;
+                ParseFieldValues(call->args, unused, &asText);
+                if (call->args.empty()) throw ScriptError("parse error: `with { }` needs at least one field to change", w.line, w.column);
+                e = std::move(call);
+            } else if (Match(Tok::LBracket)) {
                 ExprPtr idx = ParseExpression();
                 Expect(Tok::RBracket, "']'");
                 e = std::make_unique<IndexExpr>(std::move(e), std::move(idx), safe);
@@ -1780,6 +1917,9 @@ private:
             } else if (Match(Tok::QuestionDot)) {
                 safe = true;
                 e = ParseMemberStep(std::move(e), true);
+            } else if (IsRangeAhead()) {   // `a..b`: the loop that reads it takes it from here (ParseLoopSource)
+                if (!m_rangeHead) RefuseRange(Peek().line, Peek().column);
+                break;
             } else if (Match(Tok::Dot)) {
                 e = ParseMemberStep(std::move(e), safe);
             } else break;
@@ -1916,15 +2056,7 @@ private:
             // The shared lexer read the number (decimal, exponent, hex, binary) and refused a malformed one. `0..3` is
             // the number 0 and two dots: a range, which script files do not have yet.
             const Token& num = Prev();
-            if (Check(Tok::Dot) && m_toks[m_pos + 1].type == Tok::Dot && Peek().line == num.line &&
-                m_toks[m_pos + 1].column == Peek().column + 1)
-            {
-                const Token& end = m_toks[m_pos + 2];
-                const bool endNumber = end.type == Tok::Number && end.line == num.line && end.column == Peek().column + 2;
-                throw ScriptError("ranges (`" + num.text + ".." + (endNumber ? end.text : std::string()) + "`) are not in "
-                                  "OkayScript script files yet: use range(from, to) (`for i in range(0, 3)`)",
-                                  num.line, num.column);
-            }
+            if (IsRangeAhead() && !m_rangeHead) RefuseRange(num.line, num.column);
             auto n = std::make_unique<NumberExpr>(Prev().number);
             n->isWhole = false;
             if (!num.isFloat && !num.suffix) {   // a whole number: its text is decimal digits (the lexer's rule)
@@ -1997,6 +2129,18 @@ private:
             std::string name = m_toks[m_pos++].text;
             // C#-style `new Vector3(...)`, `new List<int>()`, `new int[] { 1, 2 }`.
             if (name == "new") return ParseNew();
+            // `List<int>()`, `Map<string, int>()`: a new empty list or map without `new`, as natively (design note 126)
+            if ((name == "List" || name == "Map") && Check(Tok::Lt)) {
+                const std::size_t after = SkipTypeSuffix(m_pos);
+                if (after != m_pos && m_toks[after].type == Tok::LParen && m_toks[after + 1].type == Tok::RParen) {
+                    CheckTypeWords(m_pos - 1, after);
+                    const auto item = ItemKindAt(m_pos - 1);   // the new list keeps its item type (design note 131)
+                    m_pos = after + 2;
+                    auto call = std::make_unique<CallExpr>(name == "Map" ? "__new_map" : "__new_list");
+                    call->line = nameLine;
+                    return TypedItemsInit(std::move(call), item);
+                }
+            }
             // Generic call `GetComponent<Type>(args)` — pass the type name as the
             // first argument so builtins can dispatch on it. (Bounds-checked: the
             // token stream has a single End sentinel, so peeking +3 can run off.)
@@ -2012,6 +2156,24 @@ private:
                 }
                 Expect(Tok::RParen, "')'");
                 return call;
+            }
+            // `P { x = 1, y = 2 }`: a struct literal, as natively (owner point 4, design note 127): the fields by name and
+            // no constructor run. A `new` of P whose names start with the mark "{" (BasicRuntime::MakeInstance).
+            if (Check(Tok::LBrace) && Peek().line == nameLine && m_userClasses.count(name)) {
+                ++m_pos;
+                auto made = std::make_unique<NewExpr>(name);
+                made->args.push_back(std::make_unique<NumberExpr>(0.0));
+                made->argNames.push_back("{");
+                ParseFieldValues(made->args, made->argNames, nullptr);
+                return made;
+            }
+            // `P(3)`, `P(y: 4)`: a class of this file made without `new`, as natively (owner point 4, design note 125)
+            if (Check(Tok::LParen) && m_userClasses.count(name)) {
+                ++m_pos;
+                auto made = std::make_unique<NewExpr>(name);
+                ParseCallArguments(made->args, made->argNames);
+                Expect(Tok::RParen, "')'");
+                return made;
             }
             if (Match(Tok::LParen)) {
                 auto call = std::make_unique<CallExpr>(name); call->line = Peek().line;
@@ -2049,6 +2211,8 @@ private:
     bool m_asyncNext = false;  // the next ParseParamsAndBody reads an async function's body
     int m_stmtNesting = 0;                                  // statement / block / lambda recursion depth
     int m_unpackLoops = 0;                                  // hidden variables of `for [a, b] in xs` loops
+    int m_rangeLoops = 0;                                   // hidden variables of `for i in a..b` and `repeat n`
+    bool m_rangeHead = false;                               // reading what a loop walks: `a..b` may follow
     int m_operators = 0;                                    // binary operators in this expression
     std::set<std::string> m_enums;                          // enum type names
     std::set<std::string> m_userClasses;                    // plain classes (no base), from the prepass

@@ -219,6 +219,15 @@ int main() {
         try { in.Run("int z = 0\nvar q = 1 / z"); } catch (const okayscript::PanicError&) { panic = true; } catch (...) {}
         CHECK(panic);
     }
+    TEST("typed numbers: a number is never null for `??`; nothing (unset, `Find` with no item) still is (design note 130)");
+    CHECK_EQ(Typed("List<long> xs = [0, 3]\nprint(xs.Find((x) => x == 0) ?? 9)\nprint(xs.Find((x) => x > 5) ?? 9)"),
+             std::string("0\n9\n"));
+    CHECK_EQ(Typed("var z\nz ??= 4\nprint(z)\nint k = 0\nk ??= 4\nprint(k)"), std::string("4\n0\n"));
+    {   // the engine's rules keep 0 as null
+        okayscript::Interpreter in;
+        okayscript::InstallStandardLibrary(in);
+        CHECK_EQ(Run("var y = 0\nprint(y ?? 7)", &in), std::string("7\n"));
+    }
     TEST("typed numbers: IEEE doubles and floats, printed as natively (shortest text that reads back)");
     CHECK_EQ(Typed("print(1.0 / 0.0)\nprint(-1.0 / 0.0)\nprint(0.0 / 0.0)"), std::string("inf\n-inf\nnan\n"));
     CHECK_EQ(Typed("print(0.1 + 0.2)\nprint(1e3)\nprint(1e20)\nprint(1e-7)\nprint(0.00001)\nprint(-0.0)"),

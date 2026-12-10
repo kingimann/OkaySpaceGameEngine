@@ -720,15 +720,9 @@ private:
         flagsUsed_.insert(g.name);
         const std::string& v = f->second;
         const int line = g.init->line, col = g.init->col;
-        bool whole = !v.empty(), real = !v.empty();
-        bool dot = false;
-        for (std::size_t k = 0; k < v.size(); ++k) {
-            const char ch = v[k];
-            if (ch == '-' && k == 0 && v.size() > 1) continue;
-            if (ch == '.' && !dot) { dot = true; whole = false; continue; }
-            if (!std::isdigit(static_cast<unsigned char>(ch))) whole = real = false;
-        }
-        if (v == "true" || v == "false") {
+        const int kind = okayscript::BuildFlagValueKind(v);   // the same reading as `okayscript script -D` (note 195)
+        const bool whole = kind == 1, real = kind == 2;
+        if (kind == 0) {
             g.init = NewExpr(ExprKind::Bool, line, col);
             g.init->boolValue = v == "true";
         } else if (whole || real) {

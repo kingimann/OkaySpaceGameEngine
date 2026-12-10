@@ -712,17 +712,19 @@ per code) and a machine-readable (JSON) report.
 
 ## Build flags: -D
 
-Status: **Implemented** (2026-12-10, design note 157), `build`, `check` and `run`.
+Status: **Implemented** (2026-12-10, design notes 157 and 195), `build`, `check`, `run` and `script`.
 
 `-D NAME=VALUE` (or `-DNAME=VALUE`; `-D NAME` is `-D NAME=true`) sets the program file's top-level constant `NAME`
 to VALUE for this build: `true` or `false`, a number, or else text. A `const bool` set this way, or as written, is a
 build flag that `when` can test ([when](Functions-and-Control-Flow#when-choices-made-while-compiling)). A name with
 no top-level constant is OS2099 (so a misspelling is never quietly ignored), a value that does not suit the
 constant's type OS2002, and the compiler's own build constants (`os`, `arch`, `release`, `debug`, `panic_hook`,
-`object`, `freestanding`) cannot be set (exit code 64). The script VM has no `-D`.
+`object`, `freestanding`) cannot be set (exit code 64). `okayscript script` takes the same options before the file,
+with the same values and the same refusals; a module the program imports is not changed.
 
 ```text
 okayscript build game.okay -D LOGGING -D LEVEL=3 -D MODE=fast
+okayscript script -D LOGGING -D LEVEL=3 game.okay
 ```
 
 ## Warnings: --warnings-as-errors, --no-warnings

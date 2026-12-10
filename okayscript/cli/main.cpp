@@ -93,6 +93,7 @@ void Usage(std::ostream& o) {
          "Runs the program's top level, then main() if it is defined.\n"
          "Limits: --max-instructions N, --max-memory N[K|M|G], --max-depth N.\n"
          "--debug: stop at the first statement and take debugger commands from stdin (help lists them).\n"
+         "-D NAME=VALUE (or -D NAME, meaning true): the program file's top-level `const NAME` takes VALUE (a build flag).\n"
          "Exit codes: 0 ok, 1 runtime error, 2 syntax error or unreadable bytecode, 64 usage error, 66 unreadable file;\n"
          "exit(n) or `return n` at the top level ends with n.\n";
 }
@@ -419,9 +420,20 @@ int main(int argc, char** argv) {
     }
     Options opt;
     while (at < argsIn.size() && (argsIn[at] == "--max-instructions" || argsIn[at] == "--max-memory" ||
-                                  argsIn[at] == "--max-depth" || argsIn[at] == "--debug")) {
+                                  argsIn[at] == "--max-depth" || argsIn[at] == "--debug" ||
+                                  argsIn[at].compare(0, 2, "-D") == 0)) {
         const std::string flag = argsIn[at];
         if (flag == "--debug") { opt.debug = true; ++at; continue; }
+        if (flag.compare(0, 2, "-D") == 0) {   // `-D NAME=VALUE`: the program file's top-level `const NAME` (note 195)
+            if (flag == "-D" && at + 1 >= argsIn.size()) { std::cerr << "okayscript: -D needs NAME=VALUE\n"; Usage(std::cerr); return kUsage; }
+            const std::string d = flag == "-D" ? argsIn[at + 1] : flag.substr(2);
+            std::string name, value;
+            const std::string wrong = okayscript::ReadBuildFlag(d, name, value);
+            if (!wrong.empty()) { std::cerr << "okayscript: " << wrong << "\n"; Usage(std::cerr); return kUsage; }
+            okayscript::NextProgramBuildFlags()[name] = value;
+            at += flag == "-D" ? 2 : 1;
+            continue;
+        }
         long long n = 0;
         if (at + 1 >= argsIn.size() || !ParseCount(argsIn[at + 1], n) ||
             (flag == "--max-depth" && n > 1000000)) {

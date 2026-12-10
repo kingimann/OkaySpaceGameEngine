@@ -17,6 +17,7 @@
 #include <set>
 #include <sstream>
 #include <unordered_map>
+#include <utility>
 
 namespace okayscript {
 
@@ -5556,11 +5557,82 @@ std::vector<Diagnostic> Parser::ParseProgramRecovering() { return m_impl->ParseP
 ExprPtr Parser::ParseExpression() { return m_impl->ParseExpression(); }
 bool Parser::AtEnd() const { return m_impl->AtEnd(); }
 
+std::string ReadBuildFlag(const std::string& text, std::string& name, std::string& value) {
+    const std::size_t eq = text.find('=');
+    name = text.substr(0, eq);
+    value = eq == std::string::npos ? "true" : text.substr(eq + 1);
+    bool plain = !name.empty() && !std::isdigit(static_cast<unsigned char>(name[0]));
+    for (char ch : name) plain = plain && (std::isalnum(static_cast<unsigned char>(ch)) || ch == '_');
+    if (!plain) return "-D needs a constant's name: -D NAME=VALUE";
+    static const char* const builtin[] = {"os", "arch", "release", "debug", "panic_hook", "object", "freestanding"};
+    for (const char* b : builtin)
+        if (name == b) return "-D " + name + ": `" + name + "` is a build constant the compiler sets";
+    return std::string();
+}
+
+std::map<std::string, std::string>& NextProgramBuildFlags() {
+    static std::map<std::string, std::string> flags;
+    return flags;
+}
+
+namespace {
+// `-D NAME=VALUE` for the script VM (design note 195): the value tokens of the top-level `const [type] NAME = ..` become
+// VALUE's, at the place of the value written there (where a value that does not suit the type is reported).
+void ApplyBuildFlags(std::vector<Token>& toks, const std::map<std::string, std::string>& flags) {
+    std::set<std::string> used;
+    int depth = 0;
+    for (std::size_t i = 0; i < toks.size(); ++i) {
+        const Tok t = toks[i].type;
+        if (t == Tok::LBrace) ++depth;
+        else if (t == Tok::RBrace) --depth;
+        if (depth != 0 || t != Tok::Ident || toks[i].text != "const") continue;
+        if (i > 0 && toks[i - 1].line == toks[i].line && toks[i - 1].text != "public") continue;
+        std::size_t n = i + 1;
+        while (n + 1 < toks.size() && toks[n].type == Tok::Ident && toks[n + 1].type == Tok::Ident && toks[n + 1].line == toks[i].line) ++n;
+        if (n + 1 >= toks.size() || toks[n].type != Tok::Ident || toks[n + 1].type != Tok::Assign) continue;
+        auto f = flags.find(toks[n].text);
+        if (f == flags.end()) continue;
+        used.insert(f->first);
+        const std::size_t from = n + 2;
+        if (from >= toks.size() || toks[from].type == Tok::End) continue;
+        std::size_t to = from;
+        int parens = 0;
+        for (; to < toks.size() && toks[to].type != Tok::End; ++to) {
+            if (to > from && toks[to].line != toks[from].line && parens == 0) break;
+            if (toks[to].type == Tok::Semicolon && parens == 0) break;
+            if (toks[to].type == Tok::LParen || toks[to].type == Tok::LBracket) ++parens;
+            else if (toks[to].type == Tok::RParen || toks[to].type == Tok::RBracket) --parens;
+        }
+        std::vector<Token> value;
+        if (BuildFlagValueKind(f->second) == 3) {
+            Token s = toks[from];
+            s.type = Tok::String;
+            s.text = f->second;
+            s.number = 0.0;
+            s.isLong = s.isFloat = s.suffix = false;
+            value.push_back(s);
+        } else {
+            value = Lexer(f->second).Scan();
+            if (!value.empty() && value.back().type == Tok::End) value.pop_back();
+            for (Token& v : value) { v.line = toks[from].line; v.column = toks[from].column; }
+        }
+        toks.erase(toks.begin() + (std::ptrdiff_t)from, toks.begin() + (std::ptrdiff_t)to);
+        toks.insert(toks.begin() + (std::ptrdiff_t)from, value.begin(), value.end());
+        i = from + value.size() - 1;
+    }
+    for (const auto& f : flags)
+        if (!used.count(f.first))
+            throw ScriptError("error OS2099: `-D " + f.first + "`: the program has no top-level `const " + f.first + "` to set", 1, 1);
+}
+} // namespace
+
 void ParseSource(const std::string& source, Program& out) {
     std::vector<Token> toks;
+    const std::map<std::string, std::string> flags = std::exchange(NextProgramBuildFlags(), {});
     try {
         Lexer lx(source);
         toks = lx.Scan();
+        if (!flags.empty()) ApplyBuildFlags(toks, flags);
     } catch (const ScriptError& e) {
         throw SyntaxError(e);
     } catch (const std::exception& e) {   // a number too large for a double

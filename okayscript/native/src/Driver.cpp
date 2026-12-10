@@ -3,7 +3,7 @@
 //   okayscript build <file.okay> [-o <executable>] [--target <t>] [--map <file>] [--ir] [--asm] [--no-opt] [-O] [--release]
 //   okayscript run <file.okay> [args...]        compile natively and run
 //   okayscript check <file.okay> [--target <t>] [--emit exe|obj]  find mistakes without building
-//   okayscript script [limits] <file.okay> [args...]  run on the script VM (the engine's scripting mode)
+//   okayscript script [limits] [-D NAME=VALUE] <file.okay> [args...]  run on the script VM (the engine's scripting mode)
 //   okayscript lsp                      the language server for editors (Lsp.hpp, design note 31)
 //   okayscript fmt [--check] <files|folders>  one standard layout (Format.hpp)
 //   okayscript profile <file.okay> [args...]  compile, run and sample it; the busiest functions and lines (Profile.hpp)
@@ -40,6 +40,7 @@
 #include "Test.hpp"
 #include "WindowsOs.hpp"
 #include "okayscript/Migrate.hpp"
+#include "okayscript/Parser.hpp"
 
 #include "arm64/linux_elf.hpp"
 #include "ir/ir.hpp"
@@ -118,7 +119,7 @@ int Usage(const std::string& why) {
                  "                        build, check and run also take --warnings-as-errors, --no-warnings and\n"
                  "                        -D NAME=VALUE (sets the program's top-level `const NAME`)\n"
                  "       okayscript run <file.okay> [args...]\n"
-                 "       okayscript script [limits] <file.okay> [args...]   (the script VM; `okayscript <file.okay>` is the same)\n"
+                 "       okayscript script [limits] [-D NAME=VALUE] <file.okay> [args...]   (the script VM; `okayscript <file.okay>` is the same)\n"
                  "       okayscript lsp\n"
                  "       okayscript fmt [--check] <file.okay | folder>...\n"
                  "       okayscript profile <file.okay> [args...]\n"
@@ -617,14 +618,9 @@ int NativeMain(int argc, char** argv) {
         } else if ((a == "-D" || (a.size() > 2 && a.compare(0, 2, "-D") == 0)) && o.command != "script") {
             // `-D NAME=VALUE` / `-D NAME` (= true): the program file's top-level `const NAME` (design note 157)
             std::string d = a == "-D" ? (i + 1 < argc ? argv[++i] : std::string()) : a.substr(2);
-            const std::size_t eq = d.find('=');
-            const std::string name = d.substr(0, eq), value = eq == std::string::npos ? "true" : d.substr(eq + 1);
-            bool plain = !name.empty() && !std::isdigit(static_cast<unsigned char>(name[0]));
-            for (char ch : name) plain = plain && (std::isalnum(static_cast<unsigned char>(ch)) || ch == '_');
-            if (!plain) return Usage("-D needs a constant's name: -D NAME=VALUE");
-            static const char* const builtin[] = {"os", "arch", "release", "debug", "panic_hook", "object", "freestanding"};
-            for (const char* b : builtin)
-                if (name == b) return Usage("-D " + name + ": `" + name + "` is a build constant the compiler sets");
+            std::string name, value;
+            const std::string wrong = okayscript::ReadBuildFlag(d, name, value);   // one reader with `script` (note 195)
+            if (!wrong.empty()) return Usage(wrong);
             o.flags[name] = value;
         } else if (a == "--warnings-as-errors") {  // design note 117: a warning (OS3xxx) stops the build, exit code 2
             gWarningsAsErrors = true;

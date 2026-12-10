@@ -12483,3 +12483,31 @@ local of the same name, an interface value, a parameter named like the field); `
 
 **Written from, and IP.** Written from our own VM's lookup, our native checker's view rule and the two branches' notes,
 in our own words. **Possible IP conflicts:** none found.
+
+## 195. `-D` build flags for `okayscript script` (2026-12-10)
+
+Row C-8. **Existing code (rules 19c, 19d):** natively `-D NAME=VALUE` (design note 157: the driver's option, the module
+parser's `ApplyBuildFlag`); the VM's `when` reads a file's top-level `const bool` flags from its tokens (`BoolFlag`).
+Note 157 left "`-D` for `okayscript script`" not done.
+
+**What changed.**
+- One reader of the option for both commands: `okayscript::ReadBuildFlag` (Parser.hpp: the name and the value, `true`
+  when there is none, and the usage refusals: no plain name, a build constant the compiler sets), used by the native
+  driver and by the VM command line; and one reading of the value, `BuildFlagValueKind` (Lexer.hpp: `true`/`false`, a
+  whole number, a number with a fraction, else text), used by the native `ApplyBuildFlag` and the VM. Both copies of
+  that code in `Driver.cpp` and `ModuleParser.cpp` were replaced by the calls.
+- `okayscript script -D NAME=VALUE file.okay` (also `-DNAME=VALUE`, `-D NAME`): the flags go to the next parse only
+  (`NextProgramBuildFlags`, taken by `ParseSource`), so a module the program imports later is not changed. Before the
+  program is read, the value tokens of its top-level `const [type] NAME = ..` become VALUE's, placed where the written
+  value was: a `const bool` flag then steers `when` as it does natively, a value that does not suit the type is the
+  reader's own OS2002 at that place (`2:20: expected long, found string_view`, as natively), and a name with no
+  top-level constant is OS2099 at 1:1 with the native words.
+- `run_both.sh` gives a test's `.flags` file to both commands.
+- Nothing changes while running; speed is unchanged (the tokens are changed only when a flag is given).
+
+**Tests.** `tests/both/agree/build_flags` (with `.flags`: a bool flag in `when`, a long, a text and a negative
+double), `tests/both/refuse/build_flag_unknown`, `build_flag_wrong_type` (with `.flags`); the CLI usage cases
+(`tests/okayscript_cli/usage_no_args`, `script_alone`, `limit_bad_value`) show the new option.
+
+**Written from, and IP.** Written from our own design note 157 and the general idea of command-line defines. No other
+project's code. **Possible IP conflicts:** none found.

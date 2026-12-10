@@ -11231,3 +11231,75 @@ or run here. When the engine's rules move to the typed number model or the owner
 `Compile.cpp` (Switch: end a case with a jump whatever `typed` is) plus those two tests.
 
 No code changed for this note. **Possible IP conflicts:** none found.
+
+## 170. okay.math: Expm1, Log1p, the hyperbolic functions and their inverses, Cbrt, Ldexp, Frexp, NextAfter (2026-12-10)
+
+Tracker row L-47 (functions C's `<math.h>` has and okay.math lacked). Added, each generic over `Floating` like the
+rest of okay.math (`float` versions compute in `double` and round once):
+
+- **`Expm1`, `Log1p`.** e^x - 1 and ln(1 + x) keep their digits near 0, where `Exp(x) - 1` and `Log(1 + x)` lose all
+  of them. `Expm1DD` gives e^x - 1 as a double-double: for |x| < ln2/2 the Taylor series with its first two terms kept
+  exactly (x^2 as hi + lo by Dekker's product; the coefficients are 1/n! written as quotients, so nothing was copied
+  or fitted); elsewhere `ExpSplit` (the steps of `ExpCore` without its last rounding, 2^m (hi + lo)) minus 1, where the
+  result is at least 0.29 of e^x and nothing cancels. `Log1p` forms 1 + x exactly as hi + lo (TwoSum) and takes
+  `LogOfDD`: ln hi + lo/hi on `LogCore`'s double-double, which reduces values next to 1 exactly.
+- **`Sinh`, `Cosh`, `Tanh`.** From the definitions, rewritten so nothing cancels: sinh = (E + E/(E + 1))/2 with
+  E = e^|x| - 1; cosh = (A + 1/A)/2 with A = e^|x| (both terms positive); tanh = E/(E + 2) with E = e^(2|x|) - 1.
+  Above |x| = 20 (22 for tanh, which is then ±1) e^|x|/2 is computed as e^(|x| - ln 2) with the subtraction kept as
+  hi + lo, so sinh and cosh overflow only where the value does (|x| > 710.4758).
+- **`Asinh`, `Acosh`, `Atanh`.** ln(|x| + sqrt(x^2 + 1)), ln(x + sqrt(x^2 - 1)) and ln((1 + x)/(1 - x))/2 with every
+  argument formed as hi + lo (`SqrtDD`, `DivDD`) and its logarithm by `LogOfDD`; ln|x| + ln 2 above 2^28. Special values
+  as ISO C Annex F (F.10.2): `Acosh` NaN below 1, `Atanh` ±inf at ±1 and NaN beyond, signed zeros kept.
+- **`Cbrt`.** x = 2^(3q) w with w in [1, 8), a first guess 1 + (w - 1)/7 (within 11%), three Halley steps
+  y(y^3 + 2w)/(2y^3 + w) (cubic convergence: 11% -> 1e-3 -> 1e-9 -> 1e-27), then one Newton step on the exact residual
+  y^3 - w (two Dekker products) for the last bit; subnormals are scaled by 2^54 = (2^18)^3 first.
+- **`Ldexp`, `Frexp`, `NextAfter`.** On the bits (IEEE 754 binary64/binary32 encodings): `Ldexp` sets the exponent field
+  while the result is normal and otherwise shifts the significand with round-to-nearest-even on the subnormal grid, so
+  the result is rounded once (multiplying by powers of two in steps can round twice); the `float` version clamps n to
+  ±400 and goes through `double`, where the product is exact. `Frexp` returns the significand with the exponent field
+  of 0.5. `NextAfter` steps the bits by one away from or toward zero; from a zero it gives the smallest subnormal with
+  y's sign. A signalling NaN comes back quiet from `Ldexp` and `Frexp` (`x + x`), as from any IEEE operation.
+
+**Accuracy** (`tests/math/run_math.sh`, extended to ids 31..42; the float versions moved from id + 32 to id + 64 to make
+room; 1,000,000 inputs per function, with inputs near 0 and near 1 added to the hard cases): `Ldexp`, `Frexp` and
+`NextAfter` equal the C library bit for bit (NaN payloads aside, which C leaves open); for the others the largest true
+error (against glibc's `long double` functions) is 0.500 to 0.536 ulp, 0.660 for `Log1p`, against 0.75 to 3.18 ulp for
+glibc's own on the same inputs, so every case where they differ by more than 1 ulp is one where ours is the closer.
+The same comparison passes with 20,000 inputs on linux-arm64 (simulator) and windows-x64 (stand-ins).
+
+**Speed** (`run_math.sh --bench`, linux-x64, ns per call through the comparison's switch, --release, this shared machine):
+Expm1 12.2 (glibc 10.9), Log1p 22.6 (13.7), Sinh 19.6 (17.6), Cosh 17.8 (10.9), Tanh 15.5 (13.3), Asinh 37.3 (11.4),
+Acosh 38.5 (7.3), Atanh 32.5 (19.6), Cbrt 22.2 (12.3), Ldexp 9.8 (7.8), NextAfter 5.7 (8.2), Frexp 8.7 (4.2). The
+double-double work buys the 0.5-ulp results; Asinh and Acosh (one `SqrtDD` and one `LogCore` each) are the slowest.
+
+**`run_math.sh --bench` works again** (it was broken on main, tracker row L-46): `bench.okay`'s `TimeSpec` fields were
+private since fields became private by default (OS2190), and a failed build left `t_debug` unset under `set -u`. The
+fields are `internal` now and both timings start as "-".
+
+**Left out**, listed on the reference page: `Erf`, `Gamma`/`LogGamma` (they need fitted coefficients or long series
+this note did not work out) and a fused multiply-add `Fma` (one rounding of a * b + c needs either the CPU instruction
+as a compiler intrinsic or a round-to-odd emulation; neither is written).
+
+Tests: `run/math_more` (exact values and special cases worked out by hand, and identities such as tanh = sinh/cosh,
+asinh(sinh x) = x, Ldexp(Frexp(x)) = x over 2,000 arguments each; three targets); `bad/math_cbrt_of_int` (an `int` is
+refused by the `Floating` constraint, OS2062), `bad/math_ldexp_float_power` (a `double` power, OS2002).
+
+**Possible IP conflicts:** none found. The formulas are the functions' definitions and textbook identities; the
+constants are 1/n!, 2^k and the existing ln 2 split; no code or coefficient table was taken from a C library.
+
+## 171. `os.SetCurrentDir` (2026-12-10)
+
+Tracker row L-15 (the current folder could be read, `os.CurrentDir`, but not changed). `os.SetCurrentDir(path)
+throws IoError` makes `path` the current folder; relative paths and programs started later start there. The layer
+gains `SetCurrentDir` on both systems: Linux `chdir(2)` (the system-call table already had CHDIR, 80 on x86-64 and 49
+on arm64, for the started-program working folder), Windows `SetCurrentDirectoryW` from Microsoft's documentation of
+that function, with its stand-in in `kernel32_standins.okay` (chdir, whose ENOTDIR maps to ERROR_DIRECTORY, 267, as
+the existing `WinError` does). A missing folder is `NotFound`, a file `NotAFolder`, and the current folder is unchanged
+after a failure.
+
+Tests: `run/os_set_current_dir` (into a new folder, a file made by a relative name found by its full path, back with
+"..", both failures, three targets: linux-x64, the ARM64 simulator, the Windows stand-ins);
+`bad/os_set_current_dir_without_try` (OS2090). Not run on real Windows: that `SetCurrentDirectoryW` on a file gives
+ERROR_DIRECTORY there is from Microsoft's error-code documentation, unverified.
+
+**Possible IP conflicts:** none found.

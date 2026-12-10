@@ -4,13 +4,13 @@ import cfg
 
 // The okay.math comparison (run_math.sh): every function by number, and the inputs it is tested on. cfg.okay is written
 // by run_math.sh for each run (FUNC, COUNT, SEED, LO, HI, EMIN, EMAX). Function numbers: the table in run_math.sh and
-// math_ref.cpp; 32 and up are the float versions of 0..31. Values travel as bits (a float's in the low 32 bits).
+// math_ref.cpp; 64 and up are the float versions of 0..63. Values travel as bits (a float's in the low 32 bits).
 
 public function Run(long f, unsigned long a, unsigned long b) -> unsigned long {
-    if (f >= 32) {
+    if (f >= 64) {
         float x = math.FromBits(a as unsigned int)
         float y = math.FromBits(b as unsigned int)
-        return math.Bits(Run32(f - 32, x, y)) as unsigned long
+        return math.Bits(Run32(f - 64, x, y)) as unsigned long
     }
     return math.Bits(Run64(f, math.FromBits(a), math.FromBits(b)))
 }
@@ -55,8 +55,47 @@ function Run64(long f, double x, double y) -> double {
     case 28: return math.RoundEven(x)
     case 29: return math.MinOrFirst(x, y)
     case 30: return math.MaxOrFirst(x, y)
+    case 31: return math.Cbrt(x)
+    case 32: return math.Expm1(x)
+    case 33: return math.Log1p(x)
+    case 34: return math.Sinh(x)
+    case 35: return math.Cosh(x)
+    case 36: return math.Tanh(x)
+    case 37: return math.Asinh(x)
+    case 38: return math.Acosh(x)
+    case 39: return math.Atanh(x)
+    case 40: return math.Ldexp(x, Scale(y))
+    case 41: return math.NextAfter(x, y)
+    case 42: return Mantissa(x)
     }
     return 0.0
+}
+
+// Ldexp's power from the second argument (math_ref.cpp's Scale): 120 y toward zero, at most 2,500 either way, 0 for NaN.
+function Scale(double y) -> long {
+    if (y != y) {
+        return 0
+    }
+    return math.Clamp(math.Trunc(y * 120.0), -2500.0, 2500.0) as long
+}
+
+// Frexp's fraction, with its exponent checked against the value: a wrong exponent gives NaN (a failure).
+function Mantissa(double x) -> double {
+    long e = 0
+    double m = math.Frexp(x, ref e)
+    if (math.IsFinite(x) && x != 0.0 && math.Ldexp(m, e) != x) {
+        return math.NAN
+    }
+    return m
+}
+
+function Mantissa32(float x) -> float {
+    long e = 0
+    float m = math.Frexp(x, ref e)
+    if (math.IsFinite(x) && x != 0.0 && math.Ldexp(m, e) != x) {
+        return math.NAN
+    }
+    return m
 }
 
 function Run32(long f, float x, float y) -> float {
@@ -92,13 +131,25 @@ function Run32(long f, float x, float y) -> float {
     case 28: return math.RoundEven(x)
     case 29: return math.MinOrFirst(x, y)
     case 30: return math.MaxOrFirst(x, y)
+    case 31: return math.Cbrt(x)
+    case 32: return math.Expm1(x)
+    case 33: return math.Log1p(x)
+    case 34: return math.Sinh(x)
+    case 35: return math.Cosh(x)
+    case 36: return math.Tanh(x)
+    case 37: return math.Asinh(x)
+    case 38: return math.Acosh(x)
+    case 39: return math.Atanh(x)
+    case 40: return math.Ldexp(x, Scale(y as double))
+    case 41: return math.NextAfter(x, y)
+    case 42: return Mantissa32(x)
     }
     return 0.0
 }
 
 public function TwoArgs(long f) -> bool {
-    long g = f % 32
-    return (g >= 17 && g <= 24) || g == 29 || g == 30
+    long g = f % 64
+    return (g >= 17 && g <= 24) || g == 29 || g == 30 || g == 40 || g == 41
 }
 
 // ---- inputs
@@ -134,8 +185,8 @@ public function EdgeCount() -> long { return 40 }
 // pair of them for two arguments); then a mix: random bits, uniform in [LO, HI], log-uniform magnitudes 2^EMIN ..
 // 2^EMAX with either sign, and a function's hard places.
 public function Input(long f, long i, long slot) -> unsigned long {
-    bool single = f >= 32
-    long g = f % 32
+    bool single = f >= 64
+    long g = f % 64
     long n = 40
     if (TwoArgs(f)) {
         if (i < n * n) {
@@ -213,6 +264,12 @@ function Hard(long g, long slot) -> double {
             return math.FromBits(((math.Bits(h) as long) + nudge / 4) as unsigned long)
         }
         return h
+    }
+    if (g == 32 || g == 33 || g == 34 || g == 36 || g == 37 || g == 39) {  // near 0, where e^x - 1 and ln(1 + x) cancel
+        return Uniform(-1.0, 1.0) * math.Exp2(-Trunc(Uniform(1.0, 60.0)))
+    }
+    if (g == 38) {  // just above 1
+        return 1.0 + Unit() * math.Exp2(-Trunc(Uniform(1.0, 52.0)))
     }
     if (g == 9 || g == 10) {  // near +-1
         return 1.0 - math.Exp2(-Trunc(Uniform(1.0, 52.0))) * Unit()

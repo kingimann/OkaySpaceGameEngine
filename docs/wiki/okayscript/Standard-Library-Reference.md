@@ -1048,7 +1048,9 @@ round once; the old names are listed [below](#names-kept-for-now)). The constrai
 
 **Accuracy** (measured against the C library of the build machine, glibc 2.39, on 1,000,000 inputs per function; the
 table is in design note section 24.2): `Sqrt`, `Floor`, `Ceil`, `Trunc`, `Round`, `RoundEven`, `Fmod`, `Abs`, `Min`,
-`Max`, `MinOrFirst`, `MaxOrFirst`, `Clamp` and `CopySign` are exact. The others are within 1 ulp (one unit in the last place), most of them correctly
+`Max`, `MinOrFirst`, `MaxOrFirst`, `Clamp`, `CopySign`, `Ldexp`, `Frexp` and `NextAfter` are exact. `Expm1`, `Log1p`, the
+hyperbolic functions, their inverses and `Cbrt` (design note 170) are within 0.66 ulp of the exact value on 1,000,000
+inputs each, on all three targets (the C library's are up to 3.2 ulp off on the same inputs). The others are within 1 ulp (one unit in the last place), most of them correctly
 rounded in nearly every case. `Sin`, `Cos` and `Tan` on a `float` are always correctly rounded (the nearest float to
 the exact value; checked on every float, design note section 43.1). Results can differ from the C library's in the last bit; they are the same on every
 target.
@@ -1084,6 +1086,13 @@ target.
 | `Exp`, `Exp2` | `function Exp<T: Floating>(T x) -> T` | eˣ, 2ˣ |
 | `Log`, `Log2`, `Log10` | `function Log<T: Floating>(T x) -> T` | natural, base-2, base-10 logarithm; -inf at 0, NaN below 0 |
 | `Pow` | `function Pow<T: Floating>(T x, T y) -> T` | xʸ with every special case of ISO C Annex F.10.4.4 |
+| `Expm1`, `Log1p` | `function Expm1<T: Floating>(T x) -> T` | design note 170, **Implemented**: eˣ - 1 and ln(1 + x), without the loss of every digit that `Exp(x) - 1` and `Log(1.0 + x)` suffer for x near 0 (`Expm1(1e-20)` is 1e-20); `Log1p(-1)` is -inf, below -1 NaN |
+| `Sinh`, `Cosh`, `Tanh` | `function Sinh<T: Floating>(T x) -> T` | design note 170, **Implemented**: the hyperbolic functions; `Sinh` and `Cosh` overflow to infinity only where the value does (\|x\| above about 710.48), `Tanh` is ±1 from \|x\| = 22 on |
+| `Asinh`, `Acosh`, `Atanh` | `function Asinh<T: Floating>(T x) -> T` | design note 170, **Implemented**: their inverses; `Acosh` is NaN below 1, `Atanh` ±inf at ±1 and NaN beyond |
+| `Cbrt` | `function Cbrt<T: Floating>(T x) -> T` | design note 170, **Implemented**: the real cube root, negative for a negative x (`Cbrt(-8.0)` is -2.0, where `Pow(-8.0, 1.0 / 3.0)` is NaN) |
+| `Ldexp` | `function Ldexp<T: Floating>(T x, long n) -> T` | design note 170, **Implemented**: x · 2ⁿ rounded once (C's `ldexp`/`scalbn`): exact while the result is normal; below that rounded to nearest, ties to even; ±inf on overflow, a signed zero on underflow |
+| `Frexp` | `function Frexp<T: Floating>(T x, ref long exponent) -> T` | design note 170, **Implemented**: the m with \|m\| in [0.5, 1) and `exponent` with x = m · 2^exponent (C's `frexp`); zeros, infinities and NaN come back as they are, with `exponent` 0 |
+| `NextAfter` | `function NextAfter<T: Floating>(T x, T y) -> T` | design note 170, **Implemented**: the next `float` or `double` after x toward y (C's `nextafter`): y when they are equal, NaN when either is; from a zero the smallest subnormal with y's sign |
 
 The type is worked out from the arguments as for any generic call: `math.Min(a, 2.0)` with a `float` `a` is the
 `float` version; with only literals (`math.Sin(0.5)`) it is `double`, and `math.Sin<float>(0.5)` writes the type.
@@ -1116,6 +1125,13 @@ print(math.Abs(-7))
 print(math.Max(3 as unsigned char, 200))
 print(math.Clamp('q', 'a', 'f'))
 print(math.Min("pear", "peach"))
+print(math.Cbrt(-8.0))
+print(math.Expm1(1e-20))
+print(math.Tanh(30.0))
+print(math.Ldexp(3.0, 4))
+long e = 0
+print(math.Frexp(48.0, ref e))
+print(e)
 ```
 
 ```output
@@ -1140,6 +1156,12 @@ true
 200
 f
 peach
+-2.0
+1e-20
+1.0
+48.0
+0.75
+6
 ```
 
 ## okay.meta
@@ -1387,6 +1409,7 @@ use. All three targets; the work is done by `okay.os.layer` (one file per system
 | `RunIn` | `function RunIn(string_view folder, string_view program, List<string> args) -> long throws IoError` | like `Run`, with `folder` as the program's current folder (Linux `chdir` in the started copy; Windows `CreateProcessW`'s current directory). A relative `program` path is from `folder` on Linux; give a full path or a name found through `PATH`. | `NotFound` (no folder), `NotAFolder`, as `Run` |
 | `RunCaptureIn` | `function RunCaptureIn(string_view folder, string_view program, List<string> args, ref string output) -> long throws IoError` | `RunIn` with the output captured as `RunCapture` does | same |
 | `CurrentDir` | `function CurrentDir() -> string throws IoError` | the current folder, a full path | IoError |
+| `SetCurrentDir` | `function SetCurrentDir(string_view path) throws IoError` | design note 171, **Implemented**: make `path` the current folder; relative paths and programs started later start there (Linux `chdir`, Windows `SetCurrentDirectoryW`) | IoError: `NotFound`, `NotAFolder` for a file; the current folder is unchanged after a failure |
 | `CpuCount` | `function CpuCount() -> long` | how many CPUs this program may run on (at least 1) | |
 | `CommandLine` | `function CommandLine(string_view program, List<string> args) -> string` | the Windows command line `Run` would use (quotes added as needed) | |
 | `IoError` | `public enum IoError` | what went wrong (cases below) | |
@@ -2365,6 +2388,7 @@ use those instead. Each function returns 0 or a count when it works and a negati
 | `SleepMs(ms)` | `nanosleep` | `Sleep` |
 | `CpuCount()` | `sched_getaffinity` | `GetSystemInfo` |
 | `CurrentDir(ref out)` | `getcwd` | `GetCurrentDirectoryW` |
+| `SetCurrentDir(path)` | `chdir` | `SetCurrentDirectoryW` |
 | `Open(path, mode)` (0 read, 1 create, 2 append, 3 read and write), `Read`, `Write`, `Close` | `openat`, `read`, `write`, `close` | `CreateFileW`, `ReadFile`, `WriteFile`, `CloseHandle` |
 | `Stat(path, ref size, ref isDir, ref modifiedNs)` | `statx` | `GetFileAttributesExW` |
 | `MakeDir`, `Remove`, `Rename`, `ListDir` | `mkdirat`, `unlinkat`, `renameat2`, `getdents64` | `CreateDirectoryW`, `RemoveDirectoryW`/`DeleteFileW`, `MoveFileExW`, `FindFirstFileW`/`FindNextFileW` |
@@ -2444,8 +2468,9 @@ Planned or missing; none of these exist today (the design note's section 8 lists
 - File permissions, symbolic links, file locks.
 - Formatting with numbered placeholders (`"{0} items"`) at run time: use interpolation, `$"{n} items"`, which is
   worked out while compiling ([Language Reference](Language-Reference#interpolated-strings)).
-- Checked integer operations (`CheckedAdd`) named in design note 3.2; debug builds already panic on overflow, and
-  the operators `+%`, `-%`, `*%` cover wrapping on purpose.
+- In okay.math: `Erf`, `Gamma` and `LogGamma`, and a fused multiply-add (`Fma`, one rounding of `a * b + c`), are
+  not written yet (design note 170). (Checked and saturating integer operations are there: `math.CheckedAdd` and the
+  others above, design note 116.)
 - Unicode tables (upper and lower case, character classes): not in the library (the project adds no third-party data
   tables such as Unicode's, CLAUDE.md rule 19a).
 

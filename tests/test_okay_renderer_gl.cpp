@@ -2851,8 +2851,138 @@ void Round16TerrainRays(OkayRenderer& r, const char* shots) {
     }
 }
 
+// A lit puff (round 15's R15Puff, taking the scene's light and its shadows).
+ParticleSystem* R16LitPuff(Scene& s, const Vec3& at, float size) {
+    ParticleSystem* ps = R15Puff(s, at, size, Color(1.0f, 1.0f, 1.0f, 1.0f));
+    ps->lighting = 1.0f; ps->receiveShadows = true; ps->castShadows = false;
+    return ps;
+}
+
+// (b) Particles: per-pixel light inside a large puff, a lamp's shadow, the clouds' shadow, collisions with what is seen.
+void Round16Particles(OkayRenderer& r, const char* shots) {
+    SceneRenderer* fs = r.Scene3D();
+    if (!fs) return;
+    TEST_STEP("round 16: particles lit per pixel, in a lamp's and the clouds' shadow, and bouncing off what the camera sees");
+    R11Keep keep(fs);
+    fs->FollowSettingsNow();
+    MeasuringFrame(fs);
+    fs->Screen().ao = false;
+    fs->Screen().particleLighting = true;
+    const int W = 200, H = 120;
+    const float black[4] = {0, 0, 0, 1};
+    const Vec3 eye{0.0f, 1.0f, 4.0f}, at{0.0f, 1.0f, 0.0f};
+    const Mat4 vp = Mat4::Perspective(50.0f, (float)W / H, 0.05f, 100.0f) * Mat4::LookAt(eye, at, Vec3{0, 1, 0});
+    const float dim[2] = {3.0f, 4.0f};
+    // 1. A 3 m puff with a small point light 0.4 m in front of its middle (reach 1 m): every corner is out of its reach.
+    {
+        Scene s{"puff lit per pixel"};
+        s.renderSettings.skybox = false; s.renderSettings.tonemap = false;
+        ShadowTestLights(s, 2, 0.0f, dim, 60.0f, Vec3{0.0f, 1.0f, 0.4f});
+        for (Light* l : s.FindObjectsOfType<Light>()) if (l->type == Light::Type::Point) { l->range = 1.0f; l->castShadows = false; }
+        R16LitPuff(s, at, 3.0f);
+        s.Start(); s.Update(0.0f); ApplySceneLight(s);
+        ShadowsEnabled() = false;
+        const std::vector<std::uint8_t> px = TwoFrames(r, s, vp, eye, W, H, black);
+        const double mid = MeanAt(px, W, H, vp, at, 3, 2), side = MeanAt(px, W, H, vp, Vec3{0.6f, 1.0f, 0.0f}, 3, 2);
+        std::printf("  a 3 m puff, a lamp 0.4 m in front of its middle (reach 1 m): luma %.1f in the middle, %.1f 0.6 m aside\n", mid, side);
+        CHECK(mid > side + 30.0);
+        if (shots) PictureShot(r, s, Mat4::Perspective(50.0f, 1.6f, 0.05f, 100.0f) * Mat4::LookAt(eye, at, Vec3{0, 1, 0}), eye, 640, 400,
+                               black, 2, shots, "okr_r16_puff_lamp.png");
+    }
+    // 2. A spot light 2 m above a 2 m puff, a board between them over the puff's left half: that half is in the lamp's shadow.
+    {
+        Scene s{"puff in a lamp's shadow"};
+        s.renderSettings.skybox = false; s.renderSettings.tonemap = false;
+        ShadowTestLights(s, 1, 0.0f, dim, 70.0f, Vec3{0.0f, 3.2f, 0.0f});
+        GameObject* bd = s.CreateGameObject("Board");
+        auto* bm = bd->AddComponent<MeshRenderer>();
+        bm->mesh = Mesh::Cube(1.0f); bm->color = Color(0.5f, 0.5f, 0.5f, 1.0f);
+        bd->transform->localPosition = Vec3{-1.0f, 2.4f, 0.0f}; bd->transform->localScale = Vec3{2.0f, 0.05f, 3.0f};
+        R16LitPuff(s, at, 2.0f);
+        s.Start(); s.Update(0.0f); ApplySceneLight(s);
+        ShadowsEnabled() = true;
+        const std::vector<std::uint8_t> px = TwoFrames(r, s, vp, eye, W, H, black);
+        const SceneRenderer::Stats st = fs->LastStats();
+        const double left = MeanAt(px, W, H, vp, Vec3{-0.3f, 1.0f, 0.0f}, 3, 2), right = MeanAt(px, W, H, vp, Vec3{0.3f, 1.0f, 0.0f}, 3, 2);
+        std::printf("  a puff under a spot light, a board over its left half: luma left %.1f, right %.1f; batches with the lamps'"
+                    " shadows %u\n", left, right, st.particlesLampShadowed);
+        CHECK(st.particlesLampShadowed >= 1);
+        CHECK(right > left + 20.0);
+        if (shots) PictureShot(r, s, Mat4::Perspective(50.0f, 1.6f, 0.05f, 100.0f) * Mat4::LookAt(eye, at, Vec3{0, 1, 0}), eye, 640, 400,
+                               black, 2, shots, "okr_r16_puff_spot_shadow.png");
+    }
+    // 3. Under a full cloud cover the sun on a puff is dimmed by the clouds' shadow (as on the ground).
+    {
+        fs->Screen().sky.atmosphere = true; fs->Screen().sky.clouds = true;
+        double luma[2] = {0, 0};
+        SceneRenderer::Stats st{};
+        for (int on = 0; on < 2; ++on) {
+            fs->Screen().sky.cloudShadows = on != 0;
+            Scene s{"puff under clouds"};
+            GameObject* sun = s.CreateGameObject("Sun");
+            sun->AddComponent<Light>()->ambient = 0.05f;
+            sun->transform->localRotation = Quat::Euler(60.0f, 90.0f, 0.0f);
+            auto& rs = s.renderSettings;
+            rs.skybox = true; rs.skyMode = Scene::RenderSettings::SkyProcedural; rs.tonemap = false;
+            rs.cloudCover = 1.0f; rs.cloudDensity = 1.0f; rs.cloudSpeed = 0.0f;
+            R16LitPuff(s, at, 2.0f);
+            s.Start(); s.Update(0.0f); ApplySceneLight(s);
+            const std::vector<std::uint8_t> px = TwoFrames(r, s, vp, eye, W, H, black);
+            if (on) st = fs->LastStats();
+            luma[on] = MeanAt(px, W, H, vp, at, 3, 3);
+        }
+        std::printf("  a puff under a full cloud cover: luma %.1f without the clouds' shadow, %.1f with it (batches %u)\n", luma[0],
+                    luma[1], st.particlesCloudShadowed);
+        CHECK(st.clouds && st.particlesCloudShadowed >= 1);
+        CHECK(luma[1] < luma[0] - 8.0);
+        fs->Screen().sky.atmosphere = false; fs->Screen().sky.clouds = false;
+    }
+    // 4. Sparks falling onto a slab the camera sees (no Terrain, the plane far below): with "Collide with What the Camera
+    //    Sees" they come to rest on it, without it they fall through to the plane.
+    {
+        int onSlab[2] = {0, 0}, alive[2] = {0, 0};
+        std::uint64_t hits = 0;
+        std::uint32_t pictures = 0;
+        for (int seen = 0; seen < 2; ++seen) {
+            Scene s{"sparks on a slab"};
+            s.renderSettings.skybox = false; s.renderSettings.tonemap = false;
+            R13Sun(s, 60.0f, 20.0f, 0.6f);
+            GameObject* sl = s.CreateGameObject("Slab");
+            auto* sm = sl->AddComponent<MeshRenderer>();
+            sm->mesh = Mesh::Cube(1.0f); sm->color = Color(0.6f, 0.6f, 0.6f, 1.0f);
+            sl->transform->localScale = Vec3{3.0f, 0.2f, 3.0f};   // its top at y = 0.1
+            GameObject* go = s.CreateGameObject("Sparks");
+            go->transform->localPosition = Vec3{0.0f, 2.0f, 0.0f};
+            auto* ps = go->AddComponent<ParticleSystem>();
+            ps->emissionRate = 0.0f; ps->burstCount = 40; ps->startLifetime = 100.0f; ps->startSize = 0.05f;
+            ps->startVelocity = Vec3{0.0f, -1.0f, 0.0f}; ps->velocityRandom = 0.6f; ps->windInfluence = 0.0f;
+            ps->collision = true; ps->collisionY = -5.0f; ps->bounce = 0.0f; ps->collisionFriction = 1.0f;
+            ps->collideSeen = seen != 0;
+            s.Start(); s.Update(0.0f); ApplySceneLight(s);
+            const Vec3 e2{0.0f, 3.0f, 4.0f};
+            const Mat4 v2 = Mat4::Perspective(50.0f, (float)W / H, 0.05f, 100.0f) * Mat4::LookAt(e2, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+            for (int f = 0; f < 45; ++f) {
+                s.Update(1.0f / 30.0f);
+                r.RenderScene(s, v2, e2, W, H, black);
+                pictures += seen ? fs->LastStats().particleSeenDepth : 0u;
+            }
+            for (const auto& p : ps->Particles()) {
+                if (!p.alive) continue;
+                ++alive[seen];
+                if (p.position.y > -0.1f && p.position.y < 0.4f && std::fabs(p.position.x) < 1.5f && std::fabs(p.position.z) < 1.5f) ++onSlab[seen];
+            }
+            if (seen) hits = ps->SeenHits();
+        }
+        std::printf("  40 sparks onto a slab: %d of %d on it without, %d of %d with \"Collide with What the Camera Sees\""
+                    " (%llu put back; %u pictures arrived)\n", onSlab[0], alive[0], onSlab[1], alive[1], (unsigned long long)hits, pictures);
+        CHECK(onSlab[0] == 0 && alive[1] > 0 && onSlab[1] >= alive[1] * 8 / 10);
+        CHECK(pictures >= 10 && hits > 0);
+    }
+}
+
 void Round16(OkayRenderer& r, const char* shots) {
     Round16TerrainRays(r, shots);
+    Round16Particles(r, shots);
 }
 
 } // namespace

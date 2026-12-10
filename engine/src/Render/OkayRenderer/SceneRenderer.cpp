@@ -303,6 +303,7 @@ const char* PassOfView(std::uint16_t view, std::uint32_t maxViews) {
     if (view == kDepthView) return "depth";
     const std::uint32_t present = maxViews >= 4 ? maxViews - 2 : 254;   // RenderTo's copy view
     if (view == present - 1) return "occluders";   // SceneRenderer::OcclusionCull
+    if (view == present - 2) return "seen depth";  // SceneRenderer::SeenDepthForParticles (round 16)
     if (view == present) return "present";
     if (view < present) return "post";
     if (view == present + 1) return "readback";   // the device's copy view (BgfxDevice::ReadRenderTarget's blit)
@@ -626,6 +627,7 @@ SceneRenderer::~SceneRenderer() {
     m_dev.Destroy(m_out);
     m_dev.Destroy(m_depthRt);
     m_dev.Destroy(m_occRt);
+    m_dev.Destroy(m_seenRt); m_seenRt = RenderTargetHandle{}; m_seenReading = false; m_seenW = m_seenH = 0;
     m_dev.Destroy(m_cullReset); m_dev.Destroy(m_cull);
     m_dev.Destroy(m_clusterProg); m_dev.Destroy(m_clusterLights); m_dev.Destroy(m_clusterLists);
     RayTracingOff();   // the ray-traced passes' programs, buffers and targets
@@ -2213,6 +2215,59 @@ const std::vector<visibility::Item>& SceneRenderer::OcclusionCull(const std::vec
         }
     }
     return *out;
+}
+
+bool SceneRenderer::SeenDepthForParticles(const Scene& scene, const Mat4& vp, const Vec3& eye, int w, int h) {
+    bool wanted = false;
+    for (const auto& up : scene.Objects()) {
+        const ParticleSystem* ps = up && up->ActiveInHierarchy() ? up->GetComponent<ParticleSystem>() : nullptr;
+        if (ps && ps->enabled && ps->collision && ps->collideSeen && ps->AliveCount() > 0) { wanted = true; break; }
+    }
+    if (!wanted) return false;
+    bool arrived = false;
+    // 1. A picture that has arrived: distance / kFar in r + g / 255 (lineardepth.okayshader), rows top-down; the field keeps
+    //    metres, rows from the bottom (clip y -1 first), 0 where nothing was drawn.
+    if (m_seenReading && m_dev.FinishRead(m_seenRt, m_seenPixels.data())) {
+        m_seenReading = false;
+        ParticleSeenDepth& D = ParticleSeenDepth::Current();
+        D.scene = m_seenScene;
+        D.viewProj = m_seenVp;
+        D.invViewProj = m_seenVp.Inverse();
+        D.eye = m_seenEye;
+        D.width = m_seenW; D.height = m_seenH;
+        D.distance.assign((std::size_t)m_seenW * m_seenH, 0.0f);
+        for (int y = 0; y < m_seenH; ++y)
+            for (int x = 0; x < m_seenW; ++x) {
+                const std::uint8_t* px = &m_seenPixels[((std::size_t)y * m_seenW + (std::size_t)x) * 4];
+                const float d = (float)px[0] / 255.0f + (float)px[1] / (255.0f * 255.0f);
+                D.distance[(std::size_t)(m_seenH - 1 - y) * m_seenW + (std::size_t)x] = d < 0.999f && d > 1e-4f ? d * ssao::kFar : 0.0f;
+            }
+        ++D.serial;
+        ++m_stats.particleSeenDepth;
+        arrived = true;
+    }
+    // 2. This frame's: 128 texels across, the view's shape (a 16:9 view 128 x 72).
+    if (!m_seenReading) {
+        const int sw = 128, sh = std::max(8, std::min(128, (int)std::lround(128.0 * (double)std::max(h, 1) / (double)std::max(w, 1))));
+        if (!m_seenRt.Valid() || sw != m_seenW || sh != m_seenH) {
+            m_dev.Destroy(m_seenRt);
+            RenderTargetDesc d;
+            d.width = sw; d.height = sh;
+            d.color = true; d.colorFormat = TextureFormat::RGBA8;
+            d.depth = true; d.readBack = true;
+            m_seenRt = m_dev.CreateRenderTarget(d);
+            m_seenW = sw; m_seenH = sh;
+            m_seenPixels.assign((std::size_t)sw * sh * 4, 0);
+        }
+        const std::uint32_t maxViews = m_dev.GetCaps().maxViews;
+        const std::uint16_t view = (std::uint16_t)((maxViews >= 4 ? maxViews - 2 : 254) - 2);   // PassOfView's "seen depth"
+        if (m_seenRt.Valid()) {
+            DrawLinearDepth(view, m_seenRt, vp, eye, sw, sh, 0.0f, true);
+            m_seenVp = vp; m_seenEye = eye; m_seenScene = &scene;
+            m_seenReading = m_dev.StartRead(m_seenRt);
+        }
+    }
+    return arrived;
 }
 
 // ---- clustered lighting (stage 6, piece 2) ---------------------------------------------------------------------------
@@ -4269,6 +4324,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     // ---- particles inside the frame (after the meshes, depth-tested against them) -------------------------------------
     ParticleFrameLight particleLight;
     bool particlesReady = false;   // the particle pass made and the frame's light gathered (drawn below: over, or in the sums)
+    if (m_drawParticles && !m_bakingProbe && !m_bakingLightProbe) SeenDepthForParticles(scene, vp, eye, w, h);   // round 16
     if (m_drawParticles) {
         bool any = false;   // nothing is made for a scene without live particles
         for (const auto& up : scene.Objects()) {
@@ -4293,6 +4349,18 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
                 pl.cascadeSpheres = casSphere;
                 pl.shadowMap = shadowOn ? shadowTex : m_dev.RenderTargetDepth(m_shadow);
                 pl.shadowStrength = sun->shadowStrength;
+            }
+            // Round 16: the lamps' shadow tiles (the fixed list's first 16) and the clouds' shadow on the particles too.
+            if (localOn) {
+                pl.localShadow = localL.data();
+                pl.localMatrices = localM;
+                for (int k = 0; k < 4; ++k) pl.localAtlas[k] = localAtlasU[k];
+                pl.localMap = localTex;
+            }
+            if (cloudShadowOn) {
+                pl.cloudSun = sunIndex;
+                for (int k = 0; k < 4; ++k) { pl.cloudRect[k] = cloudRectU[k]; pl.cloudRegion[k] = ldClouds[k]; }
+                pl.lightData = m_lightData.Texture();
             }
             pl.soft = m_screenSettings.softParticles;   // (round 15: near the camera even without the distance picture)
             if (softParticlesWanted) {
@@ -4323,6 +4391,8 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         m_stats.particlesLit += (std::uint32_t)m_particles.LastLit();
         m_stats.particlesShadowed += (std::uint32_t)m_particles.LastShadowed();
         m_stats.particlesSoft += (std::uint32_t)m_particles.LastSoft();
+        m_stats.particlesLampShadowed += (std::uint32_t)m_particles.LastLampShadowed();
+        m_stats.particlesCloudShadowed += (std::uint32_t)m_particles.LastCloudShadowed();
     };
     if (particlesReady && oitTargets) drawParticlesOit = [&](int pass) { particlesDraw(pass == 1 ? kOitAccumView : kOitRevealView, pass); };
     oitCut = waterCutFar;   // (round 15: the far side of the water first; 0 without water)

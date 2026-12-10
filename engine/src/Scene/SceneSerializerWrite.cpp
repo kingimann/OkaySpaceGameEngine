@@ -3207,6 +3207,8 @@ void WriteComponentRecords(std::ostream& out, GameObject* go, const ObjectNumber
         if (ps->windInfluence != 1.0f) out << "  particleswind " << ps->windInfluence << "\n";
         // Collide with Terrain (own record, written only when on; older files and readers do without it).
         if (ps->collideTerrain) out << "  particlesterrain 1\n";
+        // Round 16: collide with what the camera sees (own record, only when on).
+        if (ps->collideSeen) out << "  particlesseen 1\n";
         // The scene's light on the particles and their soft edges (round 10; own record, only when not the defaults:
         // a file from before loads lit, with the sun's shadow and a 0.3 m soft edge).
         if (ps->lighting != 1.0f || !ps->receiveShadows || ps->softness != 0.3f)

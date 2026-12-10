@@ -172,6 +172,9 @@ public:
         std::uint32_t particleBatches = 0;
         // Round 10: of those batches, the ones drawn with the scene's light, with the sun's shadow and with soft edges.
         std::uint32_t particlesLit = 0, particlesShadowed = 0, particlesSoft = 0;
+        // Round 16: of those batches, the ones drawn with the lamps' shadow tiles and with the clouds' shadow.
+        std::uint32_t particlesLampShadowed = 0, particlesCloudShadowed = 0;
+        std::uint32_t particleSeenDepth = 0;   ///< round 16: a distance picture for collideSeen particles arrived this frame
         // Round 11, shadows from see-through things: the see-through shadow casters of the frame (alpha under 1, glass),
         // and their draws into the sun's and the local lights' tint maps (shadow_tint.okayshader).
         std::uint32_t tintCasters = 0, sunTintDraws = 0, localTintDraws = 0;
@@ -559,6 +562,10 @@ private:
     /// Occlusion culling: the occluder depth that has arrived becomes m_occ; the items it hides are left out of m_occItems;
     /// this frame's occluders are drawn and their read-back started. Returns the colour pass's item list.
     const std::vector<visibility::Item>& OcclusionCull(const std::vector<visibility::Item>& items, const Mat4& vp, const Vec3& eye);
+    /// Round 16: for particles that collide with what the camera sees: the picture that has arrived goes into
+    /// ParticleSeenDepth::Current(); this frame's opaque distances are drawn small (128 across) and read back without waiting.
+    /// Only for a scene with such a live system. True when a picture arrived this frame.
+    bool SeenDepthForParticles(const Scene& scene, const Mat4& vp, const Vec3& eye, int w, int h);
     bool EnsureShadowAtlas(int w, int h);
     void Uniform(const char* name, const float* v, std::uint16_t n = 1);
     bool MakeProgram(int which, const ProgramBinaries& b);   // 0 lit, 1 shadow
@@ -764,6 +771,14 @@ private:
     std::vector<std::uint8_t> m_occPixels;
     std::vector<float> m_occInv;
     std::vector<visibility::Item> m_occItems;
+    // Round 16: the coarse distance picture particles collide with (ParticleSystem::collideSeen; ParticleSeenDepth).
+    RenderTargetHandle m_seenRt;
+    bool m_seenReading = false;
+    int m_seenW = 0, m_seenH = 0;
+    Mat4 m_seenVp;
+    Vec3 m_seenEye{0, 0, 0};
+    const Scene* m_seenScene = nullptr;
+    std::vector<std::uint8_t> m_seenPixels;
     // Geometry streaming
     std::uint64_t m_frameUploadBytes = 0;   // mesh bytes uploaded this frame
     std::uint64_t m_meshBytes = 0;          // mesh bytes on the device

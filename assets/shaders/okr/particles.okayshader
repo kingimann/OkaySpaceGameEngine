@@ -269,7 +269,7 @@ fragment {
                 if (lp.w > 0.5 && linfo.x > -0.5 && u_pLocalAtlas.x > 0.5 && at > 0.0) {
                     float tw = d * linfo.w;
                     vec3 sp0 = v_world + L * (tw * 2.0 * max(linfo.z, 0.5));
-                    float tile = linfo.x;
+                    float tile = linfo.x;   // dup-allow: .okayshader has no shared functions; lit.okayshader's tile and cube face choice
                     if (lp.w < 1.5 || lp.w > 2.5) {
                         vec3 fv = sp0 - lp.xyz;
                         vec3 fa = abs(fv);

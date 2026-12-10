@@ -627,9 +627,13 @@ public:
             }
             // Terrain collision: lift the particle back onto the surface, take away the speed into the ground
             // (keeping Bounce of it, pointing out) and lose Friction of the speed along the ground.
-            if (hitTerrain) {
+            // Round 16: else what the camera saw: a particle that went behind a seen surface (by less than the surface's
+            // depth allowance) is put back on it, with the same response.
+            if (hitTerrain || hitSeen) {
                 Vec3 surf, nrm;
-                if (GroundHit(p.position, surf, nrm)) {
+                const bool onGround = hitTerrain && GroundHit(p.position, surf, nrm);
+                const bool onSeen = !onGround && hitSeen && SeenHit(p.position, surf, nrm);
+                if (onGround || onSeen) {
                     p.position = surf;
                     const float vn = Vec3::Dot(p.velocity, nrm);
                     if (vn < 0.0f) {
@@ -637,21 +641,7 @@ public:
                         p.velocity = along - nrm * (vn * Mathf::Clamp01(bounce));
                         if (collisionLifeLoss > 0.0f) p.life -= p.maxLife * Mathf::Clamp01(collisionLifeLoss);
                     }
-                }
-            }
-            // Round 16: what the camera saw: a particle that went behind a seen surface (by less than the surface's depth
-            // allowance) is put back on it, with the same response as on a terrain.
-            if (hitSeen) {
-                Vec3 surf, nrm;
-                if (SeenHit(p.position, surf, nrm)) {
-                    p.position = surf;
-                    const float vn = Vec3::Dot(p.velocity, nrm);
-                    if (vn < 0.0f) {
-                        const Vec3 along = (p.velocity - nrm * vn) * (1.0f - Mathf::Clamp01(collisionFriction));
-                        p.velocity = along - nrm * (vn * Mathf::Clamp01(bounce));
-                        if (collisionLifeLoss > 0.0f) p.life -= p.maxLife * Mathf::Clamp01(collisionLifeLoss);
-                    }
-                    ++m_seenHits;
+                    if (onSeen) ++m_seenHits;
                 }
             }
             float t = 1.0f - Mathf::Clamp01(p.life / p.maxLife);   // 0 at birth -> 1 at death

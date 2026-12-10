@@ -828,20 +828,25 @@ void MeasuringFrame(SceneRenderer* fs) {
     fs->Screen().screenGi.on = false;   // (round 13: its rays turn every frame; its own part turns it on)
 }
 
-// The standard deviation of the luma over a w x h window centred on world point `p`.
-double LumaSpread(const std::vector<std::uint8_t>& px, int W, int H, const Mat4& vp, const Vec3& p, int half) {
-    int cx = 0, cy = 0;
-    PixelAt(vp, p, W, H, cx, cy);
+// The standard deviation of the luma over the pixels x0..x1, y0..y1 (held to the picture).
+double LumaSpreadIn(const std::vector<std::uint8_t>& px, int W, int H, int x0, int x1, int y0, int y1) {
     double s = 0.0, s2 = 0.0;
     int n = 0;
-    for (int y = std::max(cy - half, 0); y <= std::min(cy + half, H - 1); ++y)
-        for (int x = std::max(cx - half, 0); x <= std::min(cx + half, W - 1); ++x) {
+    for (int y = std::max(std::min(y0, y1), 0); y <= std::min(std::max(y0, y1), H - 1); ++y)
+        for (int x = std::max(std::min(x0, x1), 0); x <= std::min(std::max(x0, x1), W - 1); ++x) {
             const std::uint8_t* q = &px[((std::size_t)y * (std::size_t)W + (std::size_t)x) * 4];
             const double l = 0.2126 * q[0] + 0.7152 * q[1] + 0.0722 * q[2];
             s += l; s2 += l * l; ++n;
         }
     const double m = n ? s / n : 0.0;
     return n ? std::sqrt(std::max(0.0, s2 / n - m * m)) : 0.0;
+}
+
+// The standard deviation of the luma over a w x h window centred on world point `p`.
+double LumaSpread(const std::vector<std::uint8_t>& px, int W, int H, const Mat4& vp, const Vec3& p, int half) {
+    int cx = 0, cy = 0;
+    PixelAt(vp, p, W, H, cx, cy);
+    return LumaSpreadIn(px, W, H, cx - half, cx + half, cy - half, cy + half);
 }
 
 void SaveRound13Shot(const char* shots, const char* name, const std::vector<std::uint8_t>& px, int W, int H) {
@@ -871,6 +876,34 @@ void PictureShot(OkayRenderer& r, Scene& s, const Mat4& pvp, const Vec3& pe, int
     for (int k = 0; k < frames; ++k) px = rhitest::Bytes(r.RenderScene(s, pvp, pe, PW, PH, bg), PW, PH);
     SaveRound13Shot(shots, name, px, PW, PH);
     std::printf("  (picture %s: %.1f ms a frame at 640 x 400)\n", name, FrameMs(r, s, pvp, pe, PW, PH, 6));
+}
+
+// Rounds 14 to 16's picture scenes: still smoke, `count` puffs of `size` and colour `c` spread over `box` around `at` (the
+// spread fixed by `seed`).
+ParticleSystem* StillSmoke(Scene& s, const Vec3& at, int count, std::uint64_t seed, float size, const Color& c, const Vec3& box) {
+    GameObject* go = s.CreateGameObject("Smoke");
+    go->transform->localPosition = at;
+    auto* ps = go->AddComponent<ParticleSystem>();
+    ps->emissionRate = 0.0f; ps->burstCount = count; ps->startLifetime = 100.0f; ps->seed = seed;
+    ps->startVelocity = Vec3{0, 0, 0}; ps->velocityRandom = 0.0f; ps->gravityModifier = 0.0f; ps->windInfluence = 0.0f;
+    ps->fadeOverLife = false; ps->startSize = size; ps->startColor = c;
+    ps->shape = ParticleSystem::Shape::Box; ps->boxSize = box;
+    return ps;
+}
+
+// Rounds 13 to 15's hair pictures: a point lamp at `lampAt` and a ball of hair (strands from its top down) at (0, 0.5, 0).
+MeshRenderer* HairBall(Scene& s, float lampIntensity, const Vec3& lampAt, int rings, int segments, const Color& c,
+                       MeshRenderer::Shader shader) {
+    GameObject* lamp = s.CreateGameObject("Lamp");
+    Light* ll = lamp->AddComponent<Light>();
+    ll->type = Light::Type::Point; ll->range = 6.0f; ll->intensity = lampIntensity;
+    lamp->transform->localPosition = lampAt;
+    GameObject* g = s.CreateGameObject("Hair");
+    auto* m = g->AddComponent<MeshRenderer>();
+    m->mesh = Mesh::Sphere(0.5f, rings, segments); m->color = c;
+    m->shader = shader; m->roughness = 0.35f; m->anisotropyRotation = 90.0f;
+    g->transform->localPosition = Vec3{0, 0.5f, 0};
+    return m;
 }
 
 // A sun from above at `elevation` degrees with some ambient light.
@@ -1439,16 +1472,9 @@ void Round13Hair(OkayRenderer& r, const char* shots) {
             Scene s{"hair picture"};
             s.renderSettings.skybox = false; s.renderSettings.tonemap = true;
             R13Sun(s, 30.0f, 200.0f, 1.3f);
-            GameObject* lamp = s.CreateGameObject("Lamp");   // and a lamp up and to the right of the camera
-            Light* ll = lamp->AddComponent<Light>();
-            ll->type = Light::Type::Point; ll->range = 6.0f; ll->intensity = 1.0f;
-            lamp->transform->localPosition = Vec3{0.7f, 1.4f, 1.4f};
-            // A head of hair: a ball whose strands run from its top down (its texture's v around a sphere), dark brown.
-            GameObject* g = s.CreateGameObject("Hair");
-            auto* m = g->AddComponent<MeshRenderer>();
-            m->mesh = Mesh::Sphere(0.5f, 48, 64); m->color = Color(0.32f, 0.18f, 0.08f, 1.0f);
-            m->shader = shader; m->roughness = 0.35f; m->specular = 1.0f; m->anisotropyRotation = 90.0f;
-            g->transform->localPosition = Vec3{0, 0.5f, 0};
+            // A lamp up and to the right of the camera; a head of hair: a ball whose strands run from its top down (its
+            // texture's v around a sphere), dark brown.
+            HairBall(s, 1.0f, Vec3{0.7f, 1.4f, 1.4f}, 48, 64, Color(0.32f, 0.18f, 0.08f, 1.0f), shader)->specular = 1.0f;
             s.Start(); s.Update(0.0f); ApplySceneLight(s);
             const Vec3 pe{0.0f, 0.8f, 1.8f};
             const Mat4 pvp = Mat4::Perspective(40.0f, (float)PW / PH, 0.05f, 50.0f) * Mat4::LookAt(pe, Vec3{0, 0.5f, 0}, Vec3{0, 1, 0});
@@ -1777,13 +1803,7 @@ void Round14BlendedMore(OkayRenderer& r, const char* shots) {
             box(Color(1, 0.2f, 0.2f, 0.45f), Vec3{0, 0.6f, 0}, Vec3{2.0f, 1.2f, 0.02f}, 0.0f, 0.0f);
             box(Color(0.3f, 0.6f, 1.0f, 1.0f), Vec3{0, 0.6f, 0}, Vec3{2.0f, 1.2f, 0.02f}, 60.0f, 1.0f);    // glass
             box(Color(0.3f, 1.0f, 0.4f, 1.0f), Vec3{0, 0.6f, 0}, Vec3{2.0f, 1.2f, 0.02f}, 120.0f, 1.0f);   // glass
-            GameObject* go = s.CreateGameObject("Smoke");
-            go->transform->localPosition = Vec3{0, 0.2f, 0};
-            auto* ps = go->AddComponent<ParticleSystem>();
-            ps->emissionRate = 0.0f; ps->burstCount = 24; ps->startLifetime = 100.0f; ps->seed = 7;
-            ps->startVelocity = Vec3{0, 0, 0}; ps->velocityRandom = 0.0f; ps->gravityModifier = 0.0f; ps->windInfluence = 0.0f;
-            ps->fadeOverLife = false; ps->startSize = 0.5f; ps->startColor = Color(0.9f, 0.9f, 0.9f, 0.35f);
-            ps->shape = ParticleSystem::Shape::Box; ps->boxSize = Vec3{1.6f, 1.0f, 1.6f};
+            StillSmoke(s, Vec3{0, 0.2f, 0}, 24, 7, 0.5f, Color(0.9f, 0.9f, 0.9f, 0.35f), Vec3{1.6f, 1.0f, 1.6f});
             s.Start(); s.Update(0.01f); ApplySceneLight(s);
             const Vec3 pe{1.2f, 1.6f, 2.6f};
             const Mat4 pvp = Mat4::Perspective(50.0f, (float)PW / PH, 0.05f, 50.0f) * Mat4::LookAt(pe, Vec3{0, 0.5f, 0}, Vec3{0, 1, 0});
@@ -2043,16 +2063,8 @@ void Round14Hair(OkayRenderer& r, const char* shots) {
             Scene s{"hair picture"};
             s.renderSettings.skybox = false; s.renderSettings.tonemap = true;
             R13Sun(s, 15.0f, 10.0f, 1.6f);   // low, behind the ball (the light through the strands)
-            GameObject* lamp = s.CreateGameObject("Lamp");
-            Light* ll = lamp->AddComponent<Light>();
-            ll->type = Light::Type::Point; ll->range = 6.0f; ll->intensity = 1.0f;
-            lamp->transform->localPosition = Vec3{0.7f, 1.4f, 1.4f};
-            GameObject* g = s.CreateGameObject("Hair");
-            auto* m = g->AddComponent<MeshRenderer>();
-            m->mesh = Mesh::Sphere(0.5f, 24, 32); m->color = Color(0.32f, 0.18f, 0.08f, 1.0f);
-            m->shader = MeshRenderer::Shader::Hair; m->roughness = 0.35f; m->specular = 1.0f; m->anisotropyRotation = 90.0f;
-            m->tiling = Vec2{1.0f, 1.0f};
-            g->transform->localPosition = Vec3{0, 0.5f, 0};
+            MeshRenderer* m = HairBall(s, 1.0f, Vec3{0.7f, 1.4f, 1.4f}, 24, 32, Color(0.32f, 0.18f, 0.08f, 1.0f), MeshRenderer::Shader::Hair);
+            m->specular = 1.0f; m->tiling = Vec2{1.0f, 1.0f};
             s.Start(); s.Update(0.0f); ApplySceneLight(s);
             const Vec3 pe{0.0f, 0.8f, 1.8f};
             const Mat4 pvp = Mat4::Perspective(40.0f, (float)PW / PH, 0.05f, 50.0f) * Mat4::LookAt(pe, Vec3{0, 0.5f, 0}, Vec3{0, 1, 0});
@@ -2354,13 +2366,7 @@ void Round15WaterSplit(OkayRenderer& r, const char* shots) {
             R15Box(s, Color(1.0f, 0.3f, 0.2f, 0.45f), Vec3{-1.2f, 0.5f, 0.6f}, Vec3{1.4f, 1.2f, 0.03f}, 0.0f);
             R15Box(s, Color(0.2f, 0.5f, 1.0f, 0.5f), Vec3{0.6f, -0.45f, -0.3f}, Vec3{1.6f, 0.03f, 1.6f}, 0.0f);
             R15Box(s, Color(0.7f, 1.0f, 0.8f, 1.0f), Vec3{1.5f, 0.6f, 0.9f}, Vec3{0.9f, 1.2f, 0.9f}, 1.0f);
-            GameObject* go = s.CreateGameObject("Smoke");
-            go->transform->localPosition = Vec3{-0.4f, 0.9f, -1.0f};
-            auto* ps = go->AddComponent<ParticleSystem>();
-            ps->emissionRate = 0.0f; ps->burstCount = 24; ps->startLifetime = 100.0f; ps->seed = 3;
-            ps->startVelocity = Vec3{0, 0, 0}; ps->velocityRandom = 0.0f; ps->gravityModifier = 0.0f; ps->windInfluence = 0.0f;
-            ps->fadeOverLife = false; ps->startSize = 0.6f; ps->startColor = Color(0.95f, 0.95f, 0.95f, 0.4f);
-            ps->shape = ParticleSystem::Shape::Box; ps->boxSize = Vec3{2.0f, 0.8f, 1.0f};
+            StillSmoke(s, Vec3{-0.4f, 0.9f, -1.0f}, 24, 3, 0.6f, Color(0.95f, 0.95f, 0.95f, 0.4f), Vec3{2.0f, 0.8f, 1.0f});
             s.Start(); s.Update(0.01f); ApplySceneLight(s);
             const Vec3 pe{0.5f, 2.4f, 4.4f};
             const Mat4 pvp = Mat4::Perspective(50.0f, (float)PW / PH, 0.05f, 60.0f) * Mat4::LookAt(pe, Vec3{0, 0.1f, 0}, Vec3{0, 1, 0});
@@ -2506,13 +2512,7 @@ void Round15Particles(OkayRenderer& r, const char* shots) {
             fs->Screen().particleLighting = true;
             Scene s{"smoke over the lake"};
             R15Lake(s);
-            GameObject* go = s.CreateGameObject("Smoke");
-            go->transform->localPosition = Vec3{0.0f, 0.2f, 0.0f};
-            auto* ps = go->AddComponent<ParticleSystem>();
-            ps->emissionRate = 0.0f; ps->burstCount = 40; ps->startLifetime = 100.0f; ps->seed = 11;
-            ps->startVelocity = Vec3{0, 0, 0}; ps->velocityRandom = 0.0f; ps->gravityModifier = 0.0f; ps->windInfluence = 0.0f;
-            ps->fadeOverLife = false; ps->startSize = 0.7f; ps->startColor = Color(0.9f, 0.9f, 0.92f, 0.45f);
-            ps->shape = ParticleSystem::Shape::Box; ps->boxSize = Vec3{3.0f, 0.5f, 2.0f}; ps->softness = 0.6f;
+            StillSmoke(s, Vec3{0.0f, 0.2f, 0.0f}, 40, 11, 0.7f, Color(0.9f, 0.9f, 0.92f, 0.45f), Vec3{3.0f, 0.5f, 2.0f})->softness = 0.6f;
             s.Start(); s.Update(0.01f); ApplySceneLight(s);
             const Vec3 pe{0.0f, 1.2f, 4.0f};
             const Mat4 pvp = Mat4::Perspective(50.0f, (float)PW / PH, 0.05f, 60.0f) * Mat4::LookAt(pe, Vec3{0, 0.1f, 0}, Vec3{0, 1, 0});
@@ -2648,15 +2648,7 @@ void Round15Hair(OkayRenderer& r, const char* shots) {
             Light* sl = sun->AddComponent<Light>();
             sl->intensity = 1.6f; sl->ambient = 0.35f;
             sun->transform->LookAt(Vec3{-0.4f, -0.7f, -0.6f});   // from above, in front and to the right
-            GameObject* lamp = s.CreateGameObject("Lamp");
-            Light* ll = lamp->AddComponent<Light>();
-            ll->type = Light::Type::Point; ll->range = 6.0f; ll->intensity = 0.8f;
-            lamp->transform->localPosition = Vec3{0.7f, 1.2f, 1.6f};
-            GameObject* b = s.CreateGameObject("Head");
-            auto* bm = b->AddComponent<MeshRenderer>();
-            bm->mesh = Mesh::Sphere(0.5f, 32, 48); bm->color = Color(0.45f, 0.27f, 0.12f, 1.0f);
-            bm->shader = MeshRenderer::Shader::Hair; bm->roughness = 0.35f; bm->anisotropyRotation = 90.0f; bm->thickness = 0.08f;
-            b->transform->localPosition = Vec3{0, 0.5f, 0};
+            HairBall(s, 0.8f, Vec3{0.7f, 1.2f, 1.6f}, 32, 48, Color(0.45f, 0.27f, 0.12f, 1.0f), MeshRenderer::Shader::Hair)->thickness = 0.08f;
             for (int k = 0; k < 7; ++k) {   // a fringe of cards hanging in front of the ball, facing the camera
                 GameObject* c = s.CreateGameObject("Card");
                 auto* cm = c->AddComponent<MeshRenderer>();
@@ -2723,15 +2715,8 @@ void Round15Cliff(OkayRenderer& r, const char* shots) {
         int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
         PixelAt(vp, Vec3{-0.25f, 1.5f, -1.2f}, W, H, x0, y0);
         PixelAt(vp, Vec3{-0.25f, 1.5f, 1.8f}, W, H, x1, y1);
-        double sm = 0.0, s2 = 0.0;
-        int n = 0;
-        for (int x = std::max(std::min(x0, x1), 0); x <= std::min(std::max(x0, x1), W - 1); ++x) {
-            const std::uint8_t* q = &px[((std::size_t)y0 * (std::size_t)W + (std::size_t)x) * 4];
-            const double l = 0.2126 * q[0] + 0.7152 * q[1] + 0.0722 * q[2];
-            sm += l; s2 += l * l; ++n;
-        }
-        const double m = n ? sm / n : 0.0;
-        return n ? std::sqrt(std::max(0.0, s2 / n - m * m)) : 0.0;
+        (void)y1;
+        return LumaSpreadIn(px, W, H, x0, x1, y0, y0);
     };
     const double with = rowSpread(cliff(true)), without = rowSpread(cliff(false));
     std::printf("  a 3 m cliff with a ridged normal picture: luma spread across its face %.1f with it, %.1f without\n", with, without);

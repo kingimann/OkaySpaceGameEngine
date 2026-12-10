@@ -180,6 +180,10 @@ void CollectLocalNames(Program& prog);
 /// The names a function or lambda body declares (var, typed declarations, foreach, catch), in the order they first
 /// appear, not looking into lambdas; `statics` gets the ones declared `static`. The compiler gives these slots.
 void CollectBodyLocals(const StmtList& body, std::vector<std::string>& names, std::unordered_set<std::string>& statics);
+/// With the typed number model on (design note 145, as natively): every variable declared with a type and no value
+/// (VarDeclStmt::noValue) is set on every path before it is read, and before a lambda that uses it is made. Throws
+/// ScriptError OS2007 at the first read that is not (the earliest in the file).
+void CheckSetBeforeUse(const Program& prog);
 /// The locals of a function or lambda (its parameters and the names its body declares) that a lambda inside it uses:
 /// they live in a shared box, so the lambda still has them after the function returns (closures, by reference).
 void CollectCapturedNames(const std::vector<std::string>& params, const StmtList& body, std::unordered_set<std::string>& out);
@@ -333,6 +337,7 @@ struct IndexCompoundAssignExpr : ExprOf<ExprKind::IndexCompoundAssign> {
 /// x => x * 2, (a, b) => { ... }. A lambda does not capture: it runs on top of the scopes of the code that calls it.
 struct LambdaExpr : ExprOf<ExprKind::Lambda> {
     int id = 0;
+    int column = 0;   ///< where it starts (0: not known), for OS2007 on a name it uses that is not set yet
     std::vector<std::string> params;
     /// `(long n, List<int> xs) =>`: each parameter's declared kind and list or map item type (CollectionItems), as a
     /// function's (design note 135); empty when none is written.
@@ -364,6 +369,9 @@ struct VarDeclStmt : StmtOf<StmtKind::VarDecl> {
     /// The first part of `for (int i = 0; ...)`: the engine's rules keep its variable untyped, as they always did; the
     /// typed number model gives it its type (`for (long i ...)` is a long).
     bool loopInit = false;
+    /// Written with a type and no value (`long x`, `long? x`, `List<int> xs`): with the typed number model on it must be
+    /// set on every path before it is read, as natively (OS2007, design note 145; CheckSetBeforeUse).
+    bool noValue = false;
     VarDeclStmt(std::string s, ExprPtr e, unsigned char k = KAny) : n(std::move(s)), init(std::move(e)), kind(k) {}
     std::string Dump() const override;
 };

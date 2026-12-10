@@ -163,6 +163,11 @@ template <class V> bool IsNullish(const V& v) {
 /// `==` in scripts. Class objects are equal only to themselves; a handle equals the same handle, its name as text, or
 // null once its object is gone; text compares as text; anything else as numbers (so two lists of one length are equal).
 template <class V> bool ValuesEqual(const V& a, const V& b) {
+    if (a.IsMap() != b.IsMap()) {   // `Has(x) == y` is `x == y`, as natively (design note 146); None is only null
+        const V& m = a.IsMap() ? a : b;
+        const V& o = a.IsMap() ? b : a;
+        if (OptionalState(m) == 2 && !IsNullish(o)) return ValuesEqual(OptionalItem(m), o);
+    }
     if constexpr (detail::HasInt<V>::value) {   // the typed number model: by value, whatever the types
         if (a.IsTypedNumber() || b.IsTypedNumber()) {
             V r;
@@ -556,6 +561,14 @@ template <class V, class Map> void InstallSyntaxBuiltins(Map& b) {
         V m = V::MakeMap();
         (*m.AsMap())["__ref"] = a.empty() ? V{} : a[0];
         return m;
+    };
+    // (earlier index, this index) of two `ref` arguments that are items of one List variable (design note 146): the
+    // same item twice is the native panic; else this index
+    b["__ref_index_check"] = [](std::vector<V>& a) -> V {
+        if (a.size() < 2) return V{};
+        if (a[0].AsNumber() == a[1].AsNumber())
+            throw PanicError("the same List item is given twice to one call that changes it with `ref`", 0);
+        return a[1];
     };
     b["__ref_out"] = [](std::vector<V>& a) -> V {   // (result, argument, function): that `ref` argument's last value
         auto m = a.size() >= 3 ? a[0].AsMap() : decltype(a[0].AsMap()){};

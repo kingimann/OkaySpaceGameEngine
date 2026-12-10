@@ -212,6 +212,23 @@ int main() {
     // the engine's rules: as before (a second declaration sets the name again; a block's names stay)
     CHECK_EQ(Run("var x = 1\nvar x = 2\nif (true) { var y = 3 }\nprint(x + y)"), std::string("5\n"));
 
+    TEST("set before it is read, `defer` rules, a `T?` is not its item, one List item lent twice (design notes 145, 146)");
+    CHECK_EQ(Typed("long y\nif (true) {\n  y = 1\n}\nprint(y)"),
+             std::string("ERROR syntax 5: error OS2007: `y` is used before it is set"));
+    CHECK_EQ(Typed("long y\nif (true) {\n  y = 1\n} else {\n  y = 2\n}\nprint(y)"), std::string("1\n"));
+    CHECK_EQ(Typed("long? x\nprint(x ?? 3)"), std::string("ERROR syntax 2: error OS2007: `x` is used before it is set"));
+    CHECK_EQ(Typed("if (true) defer print(1)"),
+             std::string("ERROR syntax 1: error OS2183: `defer` goes directly in a block (`{ .. }`): here it would run at once"));
+    CHECK_EQ(Typed("long? a = 3\nprint(a + 1)"), std::string("ERROR syntax 2: error OS2012: `+` needs integers, found Optional<long>"));
+    CHECK_EQ(Typed("long? a = 3\nprint(a == 3)"), std::string("true\n"));
+    CHECK_EQ(Typed("double d = 1\nprint(d +% 1)"),
+             std::string("ERROR syntax 2: error OS2012: `+%` wraps whole numbers, found double (write `+` for float and double)"));
+    CHECK_EQ(Typed("function S(ref long a, ref long b) { a = b }\nList<long> xs = [1, 2]\nunsigned long i = 1\n"
+                   "S(ref xs[i], ref xs[i])"),
+             std::string("ERROR runtime 4: the same List item is given twice to one call that changes it with `ref`"));
+    // the engine's rules: as before (an unset name reads as nothing; no reading-time type checks)
+    CHECK_EQ(Run("int y\nif (y == 0) { print(1) }"), std::string("1\n"));
+
     TEST("an enum's case prints its name and `+%` wraps in the typed model; the engine's rules keep numbers (design note 142)");
     CHECK_EQ(Typed("enum C { A, B = 4 }\nvar c = C.B\nprint(c)\nprint(c as int)\nprint(c == C.B)\nint x = 2147483647\nprint(x +% 1)"),
              std::string("B\n4\ntrue\n-2147483648\n"));

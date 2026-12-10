@@ -7510,13 +7510,22 @@ private:
         }
         if (WrapOpName(op)) {  // round E1 (X23): `+%` `-%` `*%` wrap (two's complement), also in a debug build
             const Type* t = nullptr;
+            // a literal beside a whole number takes its type; one that cannot (`x +% 1.5`) is the mix of the two (it
+            // was compiled as the double's bits read as a whole number; design note 146)
             if (IsAnyLiteral(l) && !IsAnyLiteral(r)) {
                 t = Check(r, want);
-                if (t->IsInt()) Check(l, t);
+                if (t->IsInt()) {
+                    const Type* lt = Check(l, t);
+                    if (lt != t) t = Unify(e, lt, t);
+                }
             } else {
                 t = Check(l, want);
-                if (t->IsInt() && IsAnyLiteral(r)) Check(r, t);
-                else if (t->IsInt()) t = Unify(e, t, Check(r, want));
+                if (t->IsInt() && IsAnyLiteral(r)) {
+                    const Type* rt = Check(r, t);
+                    if (rt != t) t = Unify(e, t, rt);
+                } else if (t->IsInt()) {
+                    t = Unify(e, t, Check(r, want));
+                }
             }
             if (t->kind == Type::Kind::Param) return ParamBinary(e, want);
             if (!t->IsInt())

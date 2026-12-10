@@ -620,8 +620,11 @@ private:
                 const unsigned char opt = OptionalKindAhead();   // `long? n`: its argument becomes a `T?` (design note 138)
                 const unsigned char pk = opt ? (unsigned char)0 : (unsigned char)(DeclKindAhead() & 0x0F);
                 const auto item = ItemKindAhead();   // `List<int> xs`: its argument's items (design note 131)
+                const std::size_t typeAt = m_pos;
+                const std::string optType = opt && m_scoped ? OptionalTypeAhead() : std::string();
                 std::string p = ConsumeIdentRun("parameter");
                 const Token pAt = Prev();
+                const bool refView = isRef && ViewTypeAt(typeAt, m_pos - 1);
                 if (isRef) {
                     decl.paramRef.resize(decl.params.size());
                     decl.paramRef.push_back(1);
@@ -635,7 +638,7 @@ private:
                         if (m_scoped) throw ScriptError("error OS2004: parameter `" + p + "` is already defined", pAt.line, pAt.column);
                         throw ScriptError("parameter '" + p + "' is already in this function", Peek().line);
                     }
-                DeclareName(p, pAt.line, pAt.column, true);
+                DeclareName(p, pAt.line, pAt.column, true, refView ? kRefViewParam : 0, pk, optType);
                 decl.params.push_back(p);
                 decl.paramKinds.push_back(pk);
                 if (const unsigned char items = opt ? opt : CollectionItems(item.first, item.second)) {
@@ -747,8 +750,28 @@ private:
         std::vector<StmtPtr> stmts;
         while (!Check(Tok::RBrace) && !Check(Tok::End)) {
             if (DeferAhead()) {
+                const std::size_t views = m_deferredViews.size();
                 auto t = DeferStart();
                 t->body = ParseBlockRest();
+                CheckDeferredViewsSet(t->body, views);
+                stmts.push_back(std::move(t));
+                break;
+            }
+            stmts.push_back(ParseStatement());
+        }
+        return stmts;
+    }
+    /// A `switch` case's statements to the next `case`, `default` or '}' (a `defer` there runs when the case ends, as
+    /// natively; design note 146).
+    std::vector<StmtPtr> ParseCaseRest() {
+        std::vector<StmtPtr> stmts;
+        while (!Check(Tok::RBrace) && !Check(Tok::End) &&
+               !(Check(Tok::Ident) && (Peek().text == "case" || Peek().text == "default"))) {
+            if (DeferAhead()) {
+                const std::size_t views = m_deferredViews.size();
+                auto t = DeferStart();
+                t->body = ParseCaseRest();
+                CheckDeferredViewsSet(t->body, views);
                 stmts.push_back(std::move(t));
                 break;
             }
@@ -769,10 +792,82 @@ private:
         t->line = at.line;
         t->column = at.column;
         t->hasFinally = true;
+        if (!Check(Tok::LBrace)) {   // OS2183 (design note 146, as natively): a statement that would end at once
+            if (DeferAhead())
+                throw ScriptError("error OS2183: `defer` runs a statement when its block ends: a `defer` of a `defer` "
+                                  "would run at once (write both in the block)", Peek().line, Peek().column);
+            if (Check(Tok::Var) || IsTypedVarDeclAhead())
+                throw ScriptError("error OS2183: `defer` runs a statement when its block ends: a declaration there would "
+                                  "end at once (declare it before the `defer`)", Peek().line, Peek().column);
+        }
+        const std::size_t from = m_pos;
         t->finallyB = ParseBlockOrStmt();
         CheckDeferLeaves(t->finallyB, 0, {});
+        CheckDeferUses(from, m_pos, at);
         return t;
     }
+    /// What the `defer` at `at` (its code the tokens from..to) uses, with the typed model on (design note 146, as
+    /// natively): a local view or a local holding a lambda is OS2186 (what it looks into may change before the `defer`
+    /// runs); a `ref string_view` parameter is kept so that setting it later in the block is OS2185.
+    void CheckDeferUses(std::size_t from, std::size_t to, const Token& at) {
+        if (!m_scoped) return;
+        for (std::size_t i = from; i < to; ++i) {
+            if (m_toks[i].type != Tok::Ident || (i > from && m_toks[i - 1].type == Tok::Dot)) continue;
+            const std::string& w = m_toks[i].text;
+            const std::size_t dot = w.find('.');
+            const std::string name = dot == std::string::npos ? w : w.substr(0, dot);
+            int flags = 0;
+            if (!SeenLine(name, nullptr, &flags)) continue;
+            if (flags & kViewLocal)
+                throw ScriptError("error OS2186: this `defer` uses `" + name + "`, which is a view (string_view), and what "
+                                  "it looks into may change before the `defer` runs: use the value it stands for (copy it "
+                                  "into a variable of its own first)", at.line, at.column);
+            if (flags & kLambdaLocal)
+                throw ScriptError("error OS2186: this `defer` uses `" + name + "`, which holds a lambda that borrows "
+                                  "names, which may move before the `defer` runs: use the value it stands for (copy it into "
+                                  "a variable of its own first)", at.line, at.column);
+            if ((flags & kRefViewParam) &&
+                std::find(m_deferredViews.begin(), m_deferredViews.end(), std::make_pair(name, at.line)) == m_deferredViews.end())
+                m_deferredViews.push_back({name, at.line});
+        }
+    }
+    /// The rest of the block after a `defer` (its body `rest`): a `ref string_view` parameter that `defer` uses and
+    /// that the rest sets again is OS2185 (design note 146).
+    void CheckDeferredViewsSet(const StmtList& rest, std::size_t from) {
+        for (std::size_t k = from; k < m_deferredViews.size(); ++k) {
+            const auto& dv = m_deferredViews[k];
+            std::function<void(const StmtList&)> walk = [&](const StmtList& list) {
+                for (const StmtPtr& p : list) {
+                    if (!p) continue;
+                    const Stmt& st = *p;
+                    if (st.kind == StmtKind::Expr)
+                        if (auto* a = dynamic_cast<const AssignExpr*>(static_cast<const ExprStmt&>(st).e.get()); a && a->n == dv.first)
+                            throw ScriptError("error OS2185: `" + dv.first + "` is used by the `defer` on line " +
+                                              std::to_string(dv.second) + ", which runs when its block ends: this view "
+                                              "cannot be set to another one before then", st.line, st.column);
+                    switch (st.kind) {
+                        case StmtKind::If: walk(static_cast<const IfStmt&>(st).thenB); walk(static_cast<const IfStmt&>(st).elseB); break;
+                        case StmtKind::While: walk(static_cast<const WhileStmt&>(st).body); break;
+                        case StmtKind::DoWhile: walk(static_cast<const DoWhileStmt&>(st).body); break;
+                        case StmtKind::For: walk(static_cast<const ForStmt&>(st).body); break;
+                        case StmtKind::ForEach: walk(static_cast<const ForEachStmt&>(st).body); break;
+                        case StmtKind::Block: walk(static_cast<const BlockStmt&>(st).body); break;
+                        case StmtKind::Multi: walk(static_cast<const MultiStmt&>(st).list); break;
+                        case StmtKind::Try: {
+                            auto& t = static_cast<const TryStmt&>(st);
+                            walk(t.body); walk(t.catchB); walk(t.finallyB);
+                            break;
+                        }
+                        case StmtKind::Switch: for (const auto& c : static_cast<const SwitchStmt&>(st).cases) walk(c.body); break;
+                        default: break;
+                    }
+                }
+            };
+            walk(rest);
+        }
+        m_deferredViews.resize(from);
+    }
+    std::vector<std::pair<std::string, int>> m_deferredViews;   // design note 146: (parameter, the `defer`'s line)
     /// A `defer`'s code may not leave it (OS2184, the native message): no `return`, and no `break` or `continue` that is
     /// not inside a loop (or, for `break`, a `switch`) of its own.
     void CheckDeferLeaves(const StmtList& list, int loops, std::vector<std::string> names) const {
@@ -1310,6 +1405,9 @@ private:
         return s;
     }
     StmtPtr ParseStatementInner() {
+        if (DeferAhead())   // a `defer` directly in a block is read by ParseBlockRest (design note 146, as natively)
+            throw ScriptError("error OS2183: `defer` goes directly in a block (`{ .. }`): here it would run at once",
+                              Peek().line, Peek().column);
         // `rows: for ..`: a loop's name, for `break rows` and `continue rows` (design note 137, as natively)
         if (Check(Tok::Ident) && m_toks[m_pos + 1].type == Tok::Colon && m_toks[m_pos + 1].line == Peek().line &&
             Peek().text != "default" && Peek().text != "case") {
@@ -1503,9 +1601,7 @@ private:
                     throw ScriptError("parse error: expected 'case' or 'default' in switch", Peek().line, Peek().column);
                 }
                 BlockScope scope(*this);   // each case is a scope, as natively (design note 144)
-                while (!Check(Tok::RBrace) && !Check(Tok::End) &&
-                       !(Check(Tok::Ident) && (Peek().text == "case" || Peek().text == "default")))
-                    c.body.push_back(ParseStatement());
+                c.body = ParseCaseRest();
                 sw->cases.push_back(std::move(c));
             }
             Expect(Tok::RBrace, "'}'");
@@ -1518,7 +1614,7 @@ private:
             std::string name = m_toks[m_pos++].text;
             if (name.find('.') != std::string::npos)
                 throw ScriptError("a local function needs a plain name, not '" + name + "'", Prev().line, Prev().column);
-            DeclareName(name, Prev().line, Prev().column);   // its body may call it (design note 144)
+            DeclareName(name, Prev().line, Prev().column, false, kLambdaLocal);   // its body may call it (design note 144)
             return std::make_unique<VarDeclStmt>(name, LambdaFromFunction());
         }
         if (IsEventDeclAhead()) return ParseEventDecl();
@@ -1532,12 +1628,16 @@ private:
             const auto item = isVar ? std::make_pair((unsigned char)KAny, false)
                                     : opt ? std::make_pair(opt, false) : ItemKindAhead();
             const int declLine = Peek().line;
+            const std::size_t typeAt = m_pos;
+            const std::string optType = opt && m_scoped ? OptionalTypeAhead() : std::string();
             std::string name = ConsumeIdentRun("variable name");
             const Token nameAt = Prev();
+            const bool isView = !isVar && ViewTypeAt(typeAt, m_pos - 1);
             CheckNewName(name, nameAt.line, nameAt.column);   // design note 144 (seen after its value)
             SkipAutoPropertyBody();   // public int Lives { get; set; } = 3;
             ExprPtr init;
             int initCol = Peek().column;
+            const bool given = Check(Tok::Assign);
             if (Match(Tok::Assign)) {
                 initCol = Peek().column;
                 const Token& at = Peek();
@@ -1548,12 +1648,18 @@ private:
             } else if (opt) {
                 init = std::make_unique<CallExpr>("__none");   // `long? x` starts as None
             }
+            const bool noValue = !isVar && !given && !(kind & KStatic);   // `long x`: set before it is read (note 145)
+            if (!opt && !isVar && given) CheckNotOptional(kind & 0x0F, init.get());   // design note 146
             CheckLiteralInit(kind, name, init.get(), declLine, initCol);
             NoteItems(name, item, init.get());
-            AddName(name, nameAt.line, (kind & KConst) != 0);
-            if (!Check(Tok::Comma)) { EndStatement(); return std::make_unique<VarDeclStmt>(name, std::move(init), kind); }
+            AddName(name, nameAt.line, (kind & KConst) != 0,
+                    (isView ? kViewLocal : 0) | (dynamic_cast<const LambdaExpr*>(init.get()) ? kLambdaLocal : 0),
+                    opt ? (unsigned char)0 : (unsigned char)(kind & 0x0F), optType);
+            auto first = std::make_unique<VarDeclStmt>(name, std::move(init), kind);
+            first->noValue = noValue;
+            if (!Check(Tok::Comma)) { EndStatement(); return first; }
             auto multi = std::make_unique<MultiStmt>();   // int a = 1, b = 2;
-            multi->list.push_back(std::make_unique<VarDeclStmt>(name, std::move(init), kind));
+            multi->list.push_back(std::move(first));
             while (Match(Tok::Comma)) {
                 std::string n2 = Expect(Tok::Ident, "variable name").text;
                 const Token n2At = Prev();
@@ -1561,10 +1667,15 @@ private:
                 ExprPtr i2;
                 int col2 = Peek().column;
                 if (Match(Tok::Assign)) { col2 = Peek().column; i2 = TypedItemsInit(ParseExpression(), item); }
+                if (!opt && !isVar && i2) CheckNotOptional(kind & 0x0F, i2.get());
                 CheckLiteralInit(kind, n2, i2.get(), declLine, col2);
                 NoteItems(n2, item, i2.get());
-                AddName(n2, n2At.line, (kind & KConst) != 0);
+                AddName(n2, n2At.line, (kind & KConst) != 0,
+                        (isView ? kViewLocal : 0) | (dynamic_cast<const LambdaExpr*>(i2.get()) ? kLambdaLocal : 0),
+                        opt ? (unsigned char)0 : (unsigned char)(kind & 0x0F), optType);
+                const bool noValue2 = !i2 && !(kind & KStatic);
                 multi->list.push_back(std::make_unique<VarDeclStmt>(n2, std::move(i2), kind));
+                static_cast<VarDeclStmt&>(*multi->list.back()).noValue = noValue2;
             }
             Match(Tok::Semicolon);
             return multi;
@@ -1576,6 +1687,7 @@ private:
             const std::size_t bindsAt = m_binds.size(), renamesAt = m_renames.size();
             auto cond = ParseExpression();
             TakeBinds(bindsAt, cond.get());
+            CheckNotOptional(KBool, cond.get());   // a `T?` is not its item (design note 146)
             Expect(Tok::RParen, "')'");
             auto st = std::make_unique<IfStmt>();
             st->cond = std::move(cond);
@@ -1589,6 +1701,7 @@ private:
             const std::size_t bindsAt = m_binds.size(), renamesAt = m_renames.size();
             auto cond = ParseExpression();
             TakeBinds(bindsAt, cond.get());
+            CheckNotOptional(KBool, cond.get());
             Expect(Tok::RParen, "')'");
             auto st = std::make_unique<WhileStmt>();
             st->cond = std::move(cond);
@@ -1853,8 +1966,11 @@ private:
     ExprPtr LambdaFromFunction() {
         StmtNestGuard guard(m_stmtNesting, *this);
         m_nextBodyLambda = true;   // it sees the names around it (design note 144)
+        const Token at = Prev();   // `function` (a value) or the local function's name
         FunctionDecl d = ParseParamsAndBody();
         auto lam = std::make_unique<LambdaExpr>();
+        lam->line = at.line;
+        lam->column = at.column;
         lam->id = g_nextLambda++;
         lam->params = std::move(d.params);
         lam->defaults = std::move(d.defaults);
@@ -1929,6 +2045,8 @@ private:
         struct KeepLoops { std::vector<std::string>& a; std::vector<std::string>& b; ~KeepLoops() { a.swap(b); } } keepLoops{m_loopNames, outerLoops};
         auto lam = std::make_unique<LambdaExpr>();
         lam->id = g_nextLambda++;
+        lam->line = Peek().line;
+        lam->column = Peek().column;
         BodyScope names(*this, true);   // a lambda's names hide none around it (design note 144)
         if (Check(Tok::Ident)) {
             DeclareName(Peek().text, Peek().line, Peek().column, true);
@@ -1941,12 +2059,13 @@ private:
                 const unsigned char opt = OptionalKindAhead();   // `(long? n) =>` (design note 138)
                 const unsigned char pk = opt ? (unsigned char)0 : (unsigned char)(DeclKindAhead() & 0x0F);
                 const auto item = ItemKindAhead();
+                const std::string optType = opt && m_scoped ? OptionalTypeAhead() : std::string();
                 std::string p = ConsumeIdentRun("parameter");
                 const Token pAt = Prev();
                 for (const std::string& prev : lam->params)
                     if (m_scoped && prev == p)
                         throw ScriptError("error OS2004: parameter `" + p + "` is already defined", pAt.line, pAt.column);
-                DeclareName(p, pAt.line, pAt.column, true);
+                DeclareName(p, pAt.line, pAt.column, true, 0, pk, optType);
                 if (pk) { lam->paramKinds.resize(lam->params.size()); lam->paramKinds.push_back(pk); }
                 if (const unsigned char items = opt ? opt : CollectionItems(item.first, item.second)) {
                     lam->paramItems.resize(lam->params.size());
@@ -2012,8 +2131,20 @@ private:
         }
         if (const char* w = WrappingAhead(true)) {   // x +%= n is x = x +% n (design note 142); a list item's index once
             const int line = Peek().line;
+            const Token opAt = Peek();
             m_pos += 2;
+            const Token valueAt = Peek();
             ExprPtr value = ParseAssignment();
+            if (m_scoped)   // design note 146, as natively: a float name is OS2012, a float value OS2002
+                if (auto* var = dynamic_cast<VarExpr*>(left.get()); var && !var->dotted) {
+                    const std::string word = std::string(opAt.type == Tok::Plus ? "+" : opAt.type == Tok::Minus ? "-" : "*") + "%=";
+                    const unsigned char lk = KnownKind(left.get()), vk = KnownKind(value.get());
+                    if (IsFloatKind(lk))
+                        throw ScriptError("error OS2012: `" + word + "` wraps whole numbers, found " + KindWord(lk), var->line, var->column);
+                    if (IsWholeKind(lk) && IsFloatKind(vk))
+                        throw ScriptError(std::string("error OS2002: expected ") + KindWord(lk) + ", found " + KindWord(vk),
+                                          valueAt.line, valueAt.column);
+                }
             if (auto* var = dynamic_cast<VarExpr*>(left.get()))
                 return std::make_unique<AssignExpr>(var->n, Wrapping(w, VarOf(var->n, line), std::move(value), line));
             if (auto* ix = dynamic_cast<IndexExpr*>(left.get()); ix && dynamic_cast<VarExpr*>(ix->arr.get())) {
@@ -2033,6 +2164,8 @@ private:
         if (Match(Tok::Assign)) {
             ExprPtr value = ParseAssignment();
             if (auto* var = dynamic_cast<VarExpr*>(left.get())) {
+                if (!var->dotted)   // a `T?` given to a variable of its item type (design note 146)
+                    if (const NameInfo* ni = SeenInfo(var->n); ni && ni->optional.empty()) CheckNotOptional(ni->kind, value.get());
                 if (!var->dotted) value = TypedItemsInit(std::move(value), ItemsOfVar(var->n));   // design note 135
                 return std::make_unique<AssignExpr>(var->n, std::move(value));
             }
@@ -2125,17 +2258,17 @@ private:
     }
     ExprPtr ParseBitOr() {
         auto l = ParseBitXor();
-        while (Check(Tok::BitOr) && BitAssignAhead() == Tok::End) { ++m_pos; CountOperator(); l = std::make_unique<BinaryExpr>(Tok::BitOr, std::move(l), ParseBitXor()); }
+        while (Check(Tok::BitOr) && BitAssignAhead() == Tok::End) { const Token at = m_toks[m_pos++]; CountOperator(); auto r = ParseBitXor(); l = Bin(Tok::BitOr, at, std::move(l), std::move(r)); }
         return l;
     }
     ExprPtr ParseBitXor() {
         auto l = ParseBitAnd();
-        while (Check(Tok::BitXor) && BitAssignAhead() == Tok::End) { ++m_pos; CountOperator(); l = std::make_unique<BinaryExpr>(Tok::BitXor, std::move(l), ParseBitAnd()); }
+        while (Check(Tok::BitXor) && BitAssignAhead() == Tok::End) { const Token at = m_toks[m_pos++]; CountOperator(); auto r = ParseBitAnd(); l = Bin(Tok::BitXor, at, std::move(l), std::move(r)); }
         return l;
     }
     ExprPtr ParseBitAnd() {
         auto l = ParseEquality();
-        while (Check(Tok::BitAnd) && BitAssignAhead() == Tok::End) { ++m_pos; CountOperator(); l = std::make_unique<BinaryExpr>(Tok::BitAnd, std::move(l), ParseEquality()); }
+        while (Check(Tok::BitAnd) && BitAssignAhead() == Tok::End) { const Token at = m_toks[m_pos++]; CountOperator(); auto r = ParseEquality(); l = Bin(Tok::BitAnd, at, std::move(l), std::move(r)); }
         return l;
     }
     ExprPtr ParseEquality() {
@@ -2147,8 +2280,9 @@ private:
         auto l = ParseShift();
         for (;;) {
             if ((Check(Tok::Lt) || Check(Tok::Gt) || Check(Tok::Le) || Check(Tok::Ge)) && BitAssignAhead() == Tok::End) {
-                Tok op = Peek().type; ++m_pos; CountOperator();
-                l = std::make_unique<BinaryExpr>(op, std::move(l), ParseShift());
+                const Token at = m_toks[m_pos++]; CountOperator();
+                auto r = ParseShift();
+                l = Bin(at.type, at, std::move(l), std::move(r));
                 continue;
             }
             // `value is Type`: a class (or one it extends) or a kind of value (number, string, bool, list, map,
@@ -2190,8 +2324,10 @@ private:
         auto l = ParseTerm();
         while (ShiftAhead(Tok::Lt) || ShiftAhead(Tok::Gt)) {
             const Tok op = Peek().type == Tok::Lt ? Tok::Shl : Tok::Shr;
+            const Token at = Peek();
             m_pos += 2; CountOperator();
-            l = std::make_unique<BinaryExpr>(op, std::move(l), ParseTerm());
+            auto r = ParseTerm();
+            l = Bin(op, at, std::move(l), std::move(r));
         }
         return l;
     }
@@ -2204,6 +2340,11 @@ private:
         if (n.type != (assign ? Tok::PercentEq : Tok::Percent) || !TouchesPrevious(m_pos + 1)) return nullptr;
         return t == Tok::Plus ? "__wrap_add" : t == Tok::Minus ? "__wrap_sub" : "__wrap_mul";
     }
+    /// `l op r`, its sides checked first (design note 146).
+    ExprPtr Bin(Tok op, const Token& at, ExprPtr l, ExprPtr r) {
+        CheckOperands(op, at, l.get(), r.get());
+        return std::make_unique<BinaryExpr>(op, std::move(l), std::move(r));
+    }
     ExprPtr Wrapping(const char* fn, ExprPtr l, ExprPtr r, int line) {
         auto c = std::make_unique<CallExpr>(fn);
         c->line = line;
@@ -2215,14 +2356,16 @@ private:
         auto l = ParseFactor();
         for (;;) {
             if (const char* w = WrappingAhead(false); w && Peek().type != Tok::Star) {
-                const int line = Peek().line;
+                const Token at = Peek();
                 m_pos += 2;
                 CountOperator();
-                l = Wrapping(w, std::move(l), ParseFactor(), line);
+                auto r = ParseFactor();
+                CheckWrapping(at.type == Tok::Plus ? "+%" : "-%", at, l.get(), r.get());
+                l = Wrapping(w, std::move(l), std::move(r), at.line);
                 continue;
             }
             if ((Check(Tok::Plus) || Check(Tok::Minus)) && !WrappingAhead(true)) {
-                Tok op = Peek().type; ++m_pos; CountOperator(); l = std::make_unique<BinaryExpr>(op, std::move(l), ParseFactor());
+                const Token at = m_toks[m_pos++]; CountOperator(); auto r = ParseFactor(); l = Bin(at.type, at, std::move(l), std::move(r));
                 continue;
             }
             return l;
@@ -2232,14 +2375,16 @@ private:
         auto l = ParseAsCast();
         for (;;) {
             if (Check(Tok::Star) && WrappingAhead(false)) {
-                const int line = Peek().line;
+                const Token at = Peek();
                 m_pos += 2;
                 CountOperator();
-                l = Wrapping("__wrap_mul", std::move(l), ParseAsCast(), line);
+                auto r = ParseAsCast();
+                CheckWrapping("*%", at, l.get(), r.get());
+                l = Wrapping("__wrap_mul", std::move(l), std::move(r), at.line);
                 continue;
             }
             if ((Check(Tok::Star) || Check(Tok::Slash) || Check(Tok::Percent)) && !(Check(Tok::Star) && WrappingAhead(true))) {
-                Tok op = Peek().type; ++m_pos; CountOperator(); l = std::make_unique<BinaryExpr>(op, std::move(l), ParseAsCast());
+                const Token at = m_toks[m_pos++]; CountOperator(); auto r = ParseAsCast(); l = Bin(at.type, at, std::move(l), std::move(r));
                 continue;
             }
             return l;
@@ -2251,7 +2396,18 @@ private:
         if (m_nesting >= 256) throw ScriptError("parse error: expression nested too deeply", Peek().line, Peek().column);
         struct NestGuard { int& n; explicit NestGuard(int& d) : n(d) { ++n; } ~NestGuard() { --n; } } guard(m_nesting);
         if (Match(Tok::Plus)) return ParseUnary();   // +x is x
-        if (Check(Tok::Minus) || Check(Tok::Not) || Check(Tok::BitNot)) { Tok op = Peek().type; ++m_pos; return std::make_unique<UnaryExpr>(op, ParseUnary()); }
+        if (Check(Tok::Minus) || Check(Tok::Not) || Check(Tok::BitNot)) {
+            const Token at = m_toks[m_pos++];
+            ExprPtr e = ParseUnary();
+            if (m_scoped) {   // a `T?` is not its item (design note 146, the native messages)
+                const std::string opt = KnownOptional(e.get());
+                if (!opt.empty())
+                    throw ScriptError(at.type == Tok::Minus ? "error OS2012: `-` needs a signed integer or a float, found " + opt
+                                      : at.type == Tok::Not ? "error OS2012: `!` needs a bool, found " + opt
+                                                             : "error OS2012: `~` needs integers, found " + opt, at.line, at.column);
+            }
+            return std::make_unique<UnaryExpr>(at.type, std::move(e));
+        }
         if (AwaitAhead()) return ParseAwait();   // design note 73
         // Prefix ++x / --x  ->  x = x + 1 / x = x - 1.
         if (Check(Tok::Inc) || Check(Tok::Dec)) {
@@ -2281,6 +2437,13 @@ private:
             auto call = std::make_unique<MethodCallExpr>(std::move(e), parts.back(), safe);
             if (!Check(Tok::RParen)) {
                 do { call->args.push_back(ParseExpression()); } while (Match(Tok::Comma));
+                // `xs.Add(a)` with a `T?` where a List<T> of a known item type wants a T (design note 146)
+                if (auto* lv = dynamic_cast<const VarExpr*>(call->obj.get());
+                    m_scoped && lv && !lv->dotted && (parts.back() == "Add" || parts.back() == "Push") && call->args.size() == 1) {
+                    const auto items = ItemsOfVar(lv->n);
+                    if (!items.second && !(items.first & kOptionalItems) && IsExactNumberKind(items.first))
+                        CheckNotOptional(items.first, call->args[0].get());
+                }
             }
             Expect(Tok::RParen, "')'");
             return call;
@@ -2472,7 +2635,43 @@ private:
     }
 
     // `Heal(5)` or `Heal(bonus: 4, hp: 1)`. A name is a bare identifier followed by ':'.
-    struct RefArg { std::size_t arg; std::string name; std::string index; int line, column; };   // design note 139
+    struct RefArg { std::size_t arg; std::string name; std::string index; int line, column; bool literal = false; double literalValue = 0; };   // design notes 139, 146
+    /// An argument whose type the reader knows, to check against the called function's parameter once every function
+    /// is known (functions may come after their calls): a `T?` where the parameter wants its item (OS2002), and a
+    /// `ref` argument whose number type is not exactly the parameter's (OS2002). Design note 146, as natively.
+    struct ArgCheck { std::string fn; std::size_t arg; std::string optional; unsigned char kind; bool isRef; int line, column; };
+    std::vector<ArgCheck> m_argChecks;
+    void NoteCallArguments(const std::string& fn, const CallExpr& call, const std::vector<RefArg>& refs) {
+        if (!m_scoped || !m_fnNames.count(fn)) return;
+        for (const std::string& n : call.argNames) if (!n.empty()) return;   // named arguments: not checked here
+        for (std::size_t i = 0; i < call.args.size(); ++i) {
+            const std::string opt = KnownOptional(call.args[i].get());
+            if (!opt.empty()) {
+                auto* v = static_cast<const VarExpr*>(call.args[i].get());
+                m_argChecks.push_back({fn, i, opt, 0, false, v->line, v->column});
+            }
+        }
+        for (const RefArg& r : refs) {
+            if (!r.index.empty()) continue;
+            const NameInfo* ni = SeenInfo(r.name);
+            if (ni && ni->optional.empty() && IsExactNumberKind(ni->kind))
+                m_argChecks.push_back({fn, r.arg, std::string(), ni->kind, true, r.line, r.column});
+        }
+    }
+    void CheckCallArguments(const std::unordered_map<std::string, FunctionDecl>& funcs) const {
+        for (const ArgCheck& c : m_argChecks) {
+            auto f = funcs.find(c.fn);
+            if (f == funcs.end() || c.arg >= f->second.params.size()) continue;
+            const FunctionDecl& d = f->second;
+            const unsigned char pk = c.arg < d.paramKinds.size() ? (unsigned char)(d.paramKinds[c.arg] & 0x0F) : (unsigned char)0;
+            const unsigned char pi = c.arg < d.paramItems.size() ? d.paramItems[c.arg] : (unsigned char)0;
+            if (!c.isRef && pk && !(pi & kOptionalItems))
+                throw ScriptError(std::string("error OS2002: expected ") + KindWord(pk) + ", found " + c.optional, c.line, c.column);
+            if (c.isRef && d.IsRefParam(c.arg) && IsExactNumberKind(pk) && pk != c.kind)
+                throw ScriptError(std::string("error OS2002: expected ") + KindWord(pk) + ", found " + KindWord(c.kind) +
+                                  " (a `ref` argument has exactly the parameter's type)", c.line, c.column);
+        }
+    }
     void ParseCallArguments(std::vector<ExprPtr>& args, std::vector<std::string>& names, std::vector<RefArg>* refs = nullptr) {
         if (Check(Tok::RParen)) return;
         do {
@@ -2523,6 +2722,24 @@ private:
         for (const RefArg& o : refs)
             if (r.index.empty() && o.index.empty() && o.name == r.name)
                 throw ScriptError("error OS2049: `" + r.name + "` is lent to be changed twice in this call", at.line, at.column);
+        if (!r.index.empty()) {   // design note 146: two items of one List variable, as natively
+            auto* ix = static_cast<IndexExpr*>(place.get());
+            const auto* given = static_cast<const AssignExpr*>(ix->index.get())->value.get();
+            const auto* lit = dynamic_cast<const NumberExpr*>(given);
+            for (const RefArg& o : refs) {
+                if (o.index.empty() || o.name != r.name) continue;
+                if (lit && o.literal && lit->v == o.literalValue)   // the same item, known while compiling: OS2049
+                    throw ScriptError("error OS2049: `" + r.name + "` is lent to be changed twice in this call", at.line, at.column);
+                auto check = std::make_unique<CallExpr>("__ref_index_check");   // else the native panic while running
+                check->line = line;
+                check->args.push_back(VarOf(o.index, line));
+                check->args.push_back(std::move(ix->index));
+                check->argNames.assign(2, "");
+                ix->index = std::move(check);
+            }
+            r.literal = lit != nullptr;
+            r.literalValue = lit ? lit->v : 0;
+        }
         refs.push_back(r);
         return CallOf("__ref_mark", line, std::move(place));
     }
@@ -3115,6 +3332,14 @@ private:
                 if (name == "panic" && (call->args.size() != 1 || !dynamic_cast<const StringExpr*>(call->args[0].get())))
                     throw ScriptError("error OS2002: `panic` takes a literal \"...\": the message",   // as natively
                                       firstArg.line, firstArg.column);
+                NoteCallArguments(name, *call, refs);   // checked against the function once it is known (note 146)
+                if (const std::size_t dot = name.find('.'); m_scoped && dot != std::string::npos && call->args.size() == 1 &&
+                    name.find('.', dot + 1) == std::string::npos && (name.compare(dot + 1, std::string::npos, "Add") == 0 ||
+                                                                     name.compare(dot + 1, std::string::npos, "Push") == 0)) {
+                    const auto items = ItemsOfVar(name.substr(0, dot));   // `xs.Add(a)` with a `T?` (design note 146)
+                    if (!items.second && !(items.first & kOptionalItems) && IsExactNumberKind(items.first))
+                        CheckNotOptional(items.first, call->args[0].get());
+                }
                 if (!refs.empty()) {
                     const int line = call->line;
                     return WithRefWrites(std::move(call), name, refs, line);
@@ -3159,12 +3384,18 @@ private:
     // (from a function), a variable of the code around a lambda, a field (in a method). A name in a block that has
     // ended may be declared again. A function does not see the top level's variables, so it may reuse their names.
     // Under the engine's rules nothing is checked (its game scripts keep their old behaviour).
+    /// What a declaration said of a name: its line, NameFlag bits, its exact type (a VarKind, 0 when not known) and,
+    /// for a `T?`, "Optional<T>" (design note 146: a `T?` used as its item is refused while reading, as natively).
+    struct NameInfo { int line = 0; int flags = 0; unsigned char kind = 0; std::string optional; };
     struct NameScopes {   // one function's, method's, lambda's or the top level's
-        std::vector<std::unordered_map<std::string, int>> blocks{1};   // name -> the line it was declared on
+        std::vector<std::unordered_map<std::string, NameInfo>> blocks{1};
         std::unordered_map<std::string, int> left;   // names of blocks already ended
         bool lambda = false;   // sees the names of the code around it
     };
     struct ClassDecl { std::string name; int line, column; bool param; };
+    /// What a `defer` may not use (design note 146, as natively): a local `string_view` and a local holding a lambda
+    /// (OS2186), and a `ref string_view` parameter it uses may not be set again before it runs (OS2185).
+    enum NameFlag { kViewLocal = 1, kLambdaLocal = 2, kRefViewParam = 4 };
     bool m_scoped = false;                   // the typed number model was on when the parser was made
     std::vector<NameScopes> m_names{1};      // [0] the top level; innermost body last
     std::unordered_map<std::string, int> m_topConsts;   // the top level's `const`s: seen from functions too
@@ -3176,12 +3407,12 @@ private:
     }
     /// The line `name` was declared on in a scope the code being read sees, or 0; `top` is set when it is a top-level
     /// `const` seen from a function.
-    int SeenLine(const std::string& name, bool* top = nullptr) const {
+    int SeenLine(const std::string& name, bool* top = nullptr, int* flags = nullptr) const {
         for (std::size_t b = m_names.size(); b-- > 0;) {
             const NameScopes& s = m_names[b];
             for (auto it = s.blocks.rbegin(); it != s.blocks.rend(); ++it) {
                 auto f = it->find(name);
-                if (f != it->end()) return f->second;
+                if (f != it->end()) { if (flags) *flags = f->second.flags; return f->second.line; }
             }
             if (s.lambda) continue;
             if (b > 0) {
@@ -3203,14 +3434,122 @@ private:
         }
         if (m_classDecls) m_classDecls->push_back({name, line, column, param});
     }
-    void AddName(const std::string& name, int line, bool isConst = false) {
+    void AddName(const std::string& name, int line, bool isConst = false, int flags = 0, unsigned char kind = 0,
+                 const std::string& optional = std::string()) {
         if (!m_scoped || IsHiddenName(name) || name.find('.') != std::string::npos) return;
-        m_names.back().blocks.back()[name] = line;
+        m_names.back().blocks.back()[name] = NameInfo{line, flags, (unsigned char)(kind & 0x0F), optional};
         if (isConst && m_names.size() == 1 && m_names.back().blocks.size() == 1) m_topConsts[name] = line;
     }
-    void DeclareName(const std::string& name, int line, int column, bool param = false) {
+    void DeclareName(const std::string& name, int line, int column, bool param = false, int flags = 0,
+                     unsigned char kind = 0, const std::string& optional = std::string()) {
         CheckNewName(name, line, column, param);
-        AddName(name, line);
+        AddName(name, line, false, flags, kind, optional);
+    }
+    /// The declaration of a name the code being read sees (null: none, or not the typed model).
+    const NameInfo* SeenInfo(const std::string& name) const {
+        if (!m_scoped) return nullptr;
+        for (std::size_t b = m_names.size(); b-- > 0;) {
+            const NameScopes& sc = m_names[b];
+            for (auto it = sc.blocks.rbegin(); it != sc.blocks.rend(); ++it) {
+                auto f = it->find(name);
+                if (f != it->end()) return &f->second;
+            }
+            if (!sc.lambda) return nullptr;
+        }
+        return nullptr;
+    }
+    // ---- What the reader knows of a value's type (design note 146): only a name's declaration and a literal. ----
+    /// "Optional<T>" when `e` is a variable declared `T?`, else "".
+    std::string KnownOptional(const Expr* e) const {
+        auto* v = dynamic_cast<const VarExpr*>(e);
+        if (!v || v->dotted) return std::string();
+        const NameInfo* n = SeenInfo(v->n);
+        return n ? n->optional : std::string();
+    }
+    /// The exact number type of `e` when it is known: a variable's declared one, KF64 for a literal with a fraction or
+    /// an exponent, KF32/KF64 for a cast to float or double; 0 otherwise (a whole literal takes the other side's type).
+    unsigned char KnownKind(const Expr* e) const {
+        if (auto* n = dynamic_cast<const NumberExpr*>(e)) return n->isWhole || n->isInt ? (unsigned char)0 : (unsigned char)KF64;
+        if (auto* u = dynamic_cast<const UnaryExpr*>(e); u && u->op == Tok::Minus) return KnownKind(u->e.get());
+        if (auto* v = dynamic_cast<const VarExpr*>(e); v && !v->dotted) {
+            const NameInfo* n = SeenInfo(v->n);
+            return n && n->optional.empty() ? n->kind : (unsigned char)0;
+        }
+        return 0;
+    }
+    static const char* KindWord(unsigned char k) {
+        switch (k & 0x0F) {
+            case KBool: return "bool"; case KString: return "string"; case KI8: return "signed char"; case KI16: return "short";
+            case KI32: case KInt: return "int"; case KI64: return "long"; case KU8: return "unsigned char";
+            case KU16: return "unsigned short"; case KU32: return "unsigned int"; case KU64: return "unsigned long";
+            case KF32: case KFloat: return "float"; case KF64: return "double"; case KChar: return "char";
+            default: return "";
+        }
+    }
+    static bool IsFloatKind(unsigned char k) { return k == KF32 || k == KF64 || k == KFloat; }
+    static bool IsWholeKind(unsigned char k) { return (k >= KI8 && k <= KU64) || k == KInt || k == KChar; }
+    /// A binary operator's sides (OS2012 at the operator, as natively): a `T?` is not its item.
+    void CheckOperands(Tok op, const Token& at, const Expr* l, const Expr* r) const {
+        if (!m_scoped || op == Tok::Eq || op == Tok::Ne || op == Tok::Is) return;
+        std::string opt = KnownOptional(l);
+        if (opt.empty()) opt = KnownOptional(r);
+        if (!opt.empty())
+            throw ScriptError("error OS2012: `" + OperatorWord(op) + "` needs integers, found " + opt, at.line, at.column);
+    }
+    static std::string OperatorWord(Tok op) {
+        switch (op) {
+            case Tok::Plus: return "+"; case Tok::Minus: return "-"; case Tok::Star: return "*"; case Tok::Slash: return "/";
+            case Tok::Percent: return "%"; case Tok::BitAnd: return "&"; case Tok::BitOr: return "|"; case Tok::BitXor: return "^";
+            case Tok::Shl: return "<<"; case Tok::Shr: return ">>"; case Tok::Lt: return "<"; case Tok::Gt: return ">";
+            case Tok::Le: return "<="; case Tok::Ge: return ">="; default: return "?";
+        }
+    }
+    /// `a +% b` (`word` "+%"): a float side is OS2012 while reading where its type is known, as natively.
+    void CheckWrapping(const std::string& word, const Token& at, const Expr* l, const Expr* r) const {
+        if (!m_scoped) return;
+        CheckOperandsWord(word, at, l, r);
+        const unsigned char lk = KnownKind(l), rk = KnownKind(r);
+        if ((IsWholeKind(lk) && IsFloatKind(rk)) || (IsFloatKind(lk) && IsWholeKind(rk)))
+            throw ScriptError("error OS2012: `" + word + "` mixes " + KindWord(lk) + " and " + KindWord(rk) +
+                              ": convert one side with `as`", at.line, at.column);
+        if (IsFloatKind(lk) || IsFloatKind(rk))
+            throw ScriptError("error OS2012: `" + word + "` wraps whole numbers, found " + KindWord(IsFloatKind(lk) ? lk : rk) +
+                              " (write `" + word.substr(0, 1) + "` for float and double)", at.line, at.column);
+    }
+    void CheckOperandsWord(const std::string& word, const Token& at, const Expr* l, const Expr* r) const {
+        std::string opt = KnownOptional(l);
+        if (opt.empty()) opt = KnownOptional(r);
+        if (!opt.empty()) throw ScriptError("error OS2012: `" + word + "` needs integers, found " + opt, at.line, at.column);
+    }
+    /// A `T?` where its item type `kind` is wanted (a declaration, an assignment, a condition): OS2002 at the value.
+    void CheckNotOptional(unsigned char kind, const Expr* value) const {
+        if (!m_scoped || !kind) return;
+        const std::string opt = KnownOptional(value);
+        if (opt.empty()) return;
+        auto* v = static_cast<const VarExpr*>(value);
+        throw ScriptError(std::string("error OS2002: expected ") + KindWord(kind) + ", found " + opt, v->line, v->column);
+    }
+    /// "Optional<T>" for the `T?` type at m_pos (OptionalKindAhead's), for messages.
+    std::string OptionalTypeAhead() const {
+        std::vector<std::size_t> starts, ends;
+        for (std::size_t i = m_pos; m_toks[i].type == Tok::Ident && m_toks[i].line == m_toks[m_pos].line;) {
+            const std::size_t next = SkipTypeSuffix(i + 1);
+            starts.push_back(i);
+            ends.push_back(next);
+            i = next;
+        }
+        if (starts.size() < 2) return std::string();
+        const std::size_t t = starts.size() - 2;
+        std::size_t from = starts[t];
+        if (t > 0 && ends[t - 1] == starts[t] && (m_toks[starts[t - 1]].text == "signed" || m_toks[starts[t - 1]].text == "unsigned"))
+            from = starts[t - 1];
+        return "Optional<" + Spell(from, ends[t] - 1) + ">";
+    }
+    /// A `string_view` among the type words from token `from` to the name at `name` (a view, design note 146).
+    bool ViewTypeAt(std::size_t from, std::size_t name) const {
+        for (std::size_t i = from; i < name && i < m_toks.size(); ++i)
+            if (m_toks[i].type == Tok::Ident && m_toks[i].text == "string_view") return true;
+        return false;
     }
     /// A block's scope while it is read (also a loop's head, a `catch` and a `switch` case).
     struct BlockScope {
@@ -3218,7 +3557,7 @@ private:
         explicit BlockScope(ParserImpl& q) : p(q) { p.m_names.back().blocks.emplace_back(); }
         ~BlockScope() {
             NameScopes& s = p.m_names.back();
-            for (const auto& kv : s.blocks.back()) s.left[kv.first] = kv.second;
+            for (const auto& kv : s.blocks.back()) s.left[kv.first] = kv.second.line;
             s.blocks.pop_back();
         }
     };
@@ -3297,6 +3636,10 @@ void Parser::ParseProgram(Program& out) {
     std::vector<StmtPtr> top = m_impl->ParseProgram(out.functions);
     for (auto& s : top) out.top.push_back(std::move(s));
     for (auto& kv : m_impl->TakeClasses()) out.classes[kv.first] = std::move(kv.second);
+    if (m_impl->m_scoped) {
+        m_impl->CheckCallArguments(out.functions);   // design note 146
+        CheckSetBeforeUse(out);   // the typed number model: OS2007 as natively (design note 145)
+    }
     CollectLocalNames(out);
 }
 std::vector<Diagnostic> Parser::ParseProgramRecovering() { return m_impl->ParseProgramRecovering(); }

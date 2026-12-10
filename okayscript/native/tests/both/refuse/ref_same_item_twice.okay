@@ -1,0 +1,9 @@
+// One List item lent twice to one call, known while compiling (OS2049, design note 146).
+function Swap(ref long a, ref long b) {
+    long t = a
+    a = b
+    b = t
+}
+List<long> xs = [1, 2, 3]
+Swap(ref xs[1], ref xs[1])
+print(xs[1])

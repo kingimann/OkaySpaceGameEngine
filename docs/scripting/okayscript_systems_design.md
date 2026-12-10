@@ -11625,3 +11625,84 @@ same line, and the VM at the native column); `okayscript/tests/test_errors.cpp` 
 **Written from, and IP.** Written from our native compiler's rules (`Check.cpp` CheckNewName, Lookup, OuterVar,
 ThisField and their OS2004 and OS2001 messages; the wiki's Data Types and Variables page) and the VM's parser, in our
 own words. **Possible IP conflicts:** none found.
+
+## 145. One syntax for native and VM: a variable is set before it is read, in the script VM (2026-12-10)
+
+`LANGUAGE_COMPLETENESS.md` S-21, and design note 138's "still different": natively a variable declared without a value
+must be set on every path before it is read (OS2007); the script VM read it as 0 (`long x` then `print(x)` printed 0),
+and a `long? x` with no value started as None.
+
+- With the typed number model on, after the program is read, `CheckSetBeforeUse` (Ast.cpp) walks the top level, each
+  function, method and constructor, and each lambda as a body of its own, with the native checker's rule (`Check.cpp`
+  IsSet, MarkSet and its Merge): a variable declared with a type and no value (`VarDeclStmt::noValue`: `long x`,
+  `long? x`, `List<long> xs`; not `var x`, which natively needs a value, and not `static`) is "unset" until each path
+  to a read has set it. `if` and `?:` join their sides; a loop's body may run no time, so the flow after
+  `while (c)`, `for`, `foreach` and `repeat N` is the one before it (and its `break`s), while `while (true)` and
+  `for (;;)` end only through `break`; `do` and `repeat .. until` run their body once; a `switch` without `default` may
+  run no case; `return`, `break`, `continue`, `throw` and `panic(..)` end a path; what `&&`, `||`, `??` or `??=` set on
+  one side is not set after them; a `catch` starts from the flow before its `try`.
+- A read is a name (`x`, `x.f`, `x[i]`, `x.M()`), `x += 1`, `x ??= v`, `x++`, `F(ref x)` (the call passes the place's
+  value) and a call of a lambda kept in the variable; a lambda may be made only once every unset name it uses has been
+  set (natively a capture must be set). The error is the native one, at the read's line and column (a lambda's own
+  line and column for a capture): "error OS2007: `x` is used before it is set"; the earliest in the file is reported.
+- Under the engine's rules nothing is checked. No tracked `.okay` file or scene script that compiled before is refused.
+
+**Tests.** `tests/both/agree/set_before_use` (both sides of an `if`, `while (true)` with `break`, `do`, `repeat .. until`,
+a `switch` with `default`, `for (;;)`, `long? f` set later, a `match` value); `tests/both/refuse/use_before_set`,
+`use_before_set_loop`, `use_before_set_switch`, `use_before_set_lambda`, `use_before_set_compound`,
+`use_before_set_ref`, `optional_read_before_set`; `okayscript/tests/test_errors.cpp` (and the engine's rules unchanged).
+
+**Written from, and IP.** Written from our native compiler's rule (`Check.cpp` IsSet, MarkSet, Merge, its OS2007 message;
+the wiki's Data Types and Variables page "Used before set") and the VM's syntax tree, in our own words. Definite
+assignment by joining the paths of a flow graph is a general compiler technique. **Possible IP conflicts:** none found.
+
+## 146. One syntax for native and VM: errors found while reading, two `ref`s to one List item, `defer`'s other rules (2026-12-10)
+
+The leftovers of design notes 138 to 143: what the script VM found only while a line ran (or not at all) that the native
+compiler finds while compiling.
+
+- **A `T?` used as its item** (S-98). The VM parser keeps what each declaration said of a name (`NameInfo`: its exact
+  number type, "Optional<T>" for a `T?`), and refuses, with the native messages and columns: a `T?` variable beside an
+  operator (`a + 1`, `a > 2`, `a & 1`, `-a`, `!a`: OS2012 "`+` needs integers, found Optional<long>"); given to a variable
+  of its item type in a declaration or an assignment, as an `if` or `while` condition, to `xs.Add` of a `List<T>`, and
+  to a parameter of a program's function that wants its item (OS2002 "expected long, found Optional<long>"; functions
+  are checked when the whole file is read, as they may come after the call). Before, `long? a = 3` then `a + 1` printed
+  3, `a > 2` was false and `-a` printed -2. `==` and `!=` are allowed, as natively, and now compare the item:
+  `Has(3) == 3` is true (`ValuesEqual`; it was false). A `T?` from anything but a variable's name (a call, a field) is
+  still found while running.
+- **A `ref` argument's type** (S-80): `F(ref x)` with `x` declared `int` and the parameter `ref long` is OS2002 while
+  reading ("... (a `ref` argument has exactly the parameter's type)"), where it was found when the call ran.
+- **A float beside `+% -% *%`** (S-34): a side whose type the reader knows (a float literal, a variable declared `float`
+  or `double`) is OS2012 while reading: "wraps whole numbers, found double (write `+` for float and double)", or
+  "mixes long and double: convert one side with `as`" beside a whole number; `x +%= 1.5` is OS2002 and `d +%= 1` OS2012.
+  **A native wrong-code bug found on the way:** `long x = 1` then `x +% 1.5` compiled and printed 4609434218613702657
+  (the double's bits read as a whole number): a literal beside a whole number in a wrapping operator was checked
+  against the whole type but its own type was never compared. `Check.cpp` (Binary) now unifies the two types, so it is
+  OS2012 "`+%` mixes long and double" (and "mixes double and long" for `1.5 +% x`).
+- **Two `ref`s to one List item** (S-80): `Swap(ref xs[i], ref xs[j])` with `i == j` is the native panic "the same List
+  item is given twice to one call that changes it with `ref`" (exit code 70): the parser wraps the second index in
+  `__ref_index_check(first, second)`, a builtin of the shared set; with two equal literal indexes (`ref xs[1], ref xs[1]`)
+  it is OS2049 while reading, as natively. Only items of the same List variable are compared (natively two variables
+  are two lists).
+- **`defer`** (S-104): OS2183 for a `defer` that is not directly in a block (`if (c) defer f()`; it read as an unknown
+  name) and for a declaration or a `defer` as its statement; OS2186 for a `defer` that uses a local `string_view` or a
+  local holding a lambda (natively a view of what may change before it runs); OS2185 for a `ref string_view` parameter
+  the `defer` uses that the rest of the block sets again. A `defer` in a `switch` case runs when the case ends, as
+  natively (it was an unknown name). Not checked, as script files do not have them: moves (`own`), `ref var` locals,
+  and a pattern's name pointing into a List.
+- Under the engine's rules nothing changes except OS2183 (a single-statement `defer` meant nothing there either) and
+  `defer` in a `switch` case. No tracked `.okay` file or scene script that compiled before is refused; three
+  `both/refuse/` programs (`optional_as_number`, `ref_wrong_type`, `wrapping_float`) are now refused while reading,
+  at the same line.
+
+**Tests.** `tests/both/refuse/optional_plus`, `optional_compare`, `optional_negate`, `optional_not`,
+`optional_condition`, `optional_to_item_declaration`, `optional_to_item_assign`, `optional_to_item_argument`,
+`optional_list_add`, `wrapping_float_var`, `wrapping_mixes`, `wrapping_float_literal_beside_int`,
+`wrapping_assign_float_value`, `wrapping_assign_float_name`, `ref_same_item_twice`, `defer_not_in_block`,
+`defer_declaration`, `defer_of_defer`, `defer_uses_lambda`, `defer_uses_view`, `defer_view_param_set`;
+`tests/both/agree/optional_equals_item`, `defer_in_switch_case`; `tests/both/panic/ref_same_item_twice`; native
+`tests/bad/wrapping_float_literal_beside_int`; `okayscript/tests/test_errors.cpp`. `run_both.sh`: 634 passed, 0 failed.
+
+**Written from, and IP.** Written from our native compiler's rules (`Check.cpp` Binary, Unary, the `ref` argument and
+`defer` checks and their OS2002, OS2012, OS2049, OS2183, OS2185 and OS2186 messages; the wiki's Memory Management and
+Data Types and Variables pages) and the VM's parser, in our own words. **Possible IP conflicts:** none found.

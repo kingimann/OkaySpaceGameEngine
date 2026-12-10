@@ -1042,6 +1042,8 @@ Status: **Implemented**.
 
 A variable declared without a value must be set on **every** path before it is read. The compiler follows `if`,
 `else`, loops, `break`, `continue`, `return`, `switch`, `match` and `try` blocks to prove it; otherwise OS2007.
+`okayscript script` checks the same since 2026-12-10 (design note 145), before the script runs; a `long? x` with no value
+is not None there either: it must be set before it is read.
 
 ```okayscript error=OS2007
 module beforeset

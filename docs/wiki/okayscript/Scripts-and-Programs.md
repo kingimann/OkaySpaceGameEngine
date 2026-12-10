@@ -118,7 +118,7 @@ explains it.
 | `~x` (bitwise not) | yes | yes | [Language Reference](Language-Reference#operators-and-precedence) |
 | Constant arrays `const int[] K = [..]` | yes | no | [Data Types and Variables](Data-Types-and-Variables#constant-arrays) |
 | `a ? b : c` | no (use `if` as a value) | yes | [Functions and Control Flow](Functions-and-Control-Flow#if-and-match-as-values) |
-| `T?`, `None`, `??`, `?.`, `is Has(v)` | yes | `okayscript script`: yes since 2026-12-10 (design note 138); in the engine `None` is `null` | [Data Types and Variables](Data-Types-and-Variables#shorter-optionals) |
+| `T?`, `None`, `??`, `?.`, `is Has(v)` | yes | `okayscript script`: yes since 2026-12-10 (design note 138), and a `T?` variable used as its item is refused before the script runs (design note 146); in the engine `None` is `null` | [Data Types and Variables](Data-Types-and-Variables#shorter-optionals) |
 | `match` (statement and value) | yes | yes since 2026-12-10, the same patterns and checks (OS2050, OS2051) | [Functions and Control Flow](Functions-and-Control-Flow#match) |
 | Plain enums (`enum Color { Red, Green }`) | yes; a case prints its name | yes; `okayscript script` prints the name since 2026-12-10 (design note 142), the engine prints the number | [Structures and Objects](Structures-and-Objects#enums) |
 | Wrapping operators `+% -% *%` (and `+%=` ..) | yes | `okayscript script`: yes since 2026-12-10, the same results; in the engine plain `+ - *` | [Data Types and Variables](Data-Types-and-Variables) |
@@ -130,6 +130,7 @@ explains it.
 | `x as T` (numbers, `char`, `bool`, `string`) | yes | yes (since 2026-12-08), the same conversions in `okayscript script` | `(int)x` and `int(x)` are the script's older spellings |
 | `$"..{x}.."` interpolation | yes | yes | the format marks differ: `{v:x16}` in programs, `{hp:.1f}` in scripts |
 | Typed variables `int`, `long`, `string` ... | yes, required | yes, optional | [Data Types and Variables](Data-Types-and-Variables) |
+| A variable with no value is set before it is read (OS2007) | yes | `okayscript script`: yes since 2026-12-10 (design note 145), before the script runs; in the engine an unset name reads as nothing | [Data Types and Variables](Data-Types-and-Variables#used-before-set) |
 | A block is a scope; no name hides another (OS2004) | yes | `okayscript script`: yes since 2026-12-10 (design note 144), the same messages, before the script runs; in the engine a second `var x` sets `x` again and a block's names stay after it | [Data Types and Variables](Data-Types-and-Variables#variables); a function may reuse the top level's names on both sides |
 | `var`, `let`, `const` | `var` (type worked out), `const` | `var`, `let`, `const` | `let` is not a word in programs (OS2001) |
 | `struct` (values) | yes | `okayscript script`: a value since 2026-12-10, copied where it is assigned, passed, returned or stored (its struct fields too), as natively; in the engine, shared like a class | [Structures and Objects](Structures-and-Objects); natively a parameter or a `foreach` name cannot change a struct (OS2006), a script may |
@@ -142,7 +143,7 @@ explains it.
 | Lambdas and closures | yes | yes | a script's closures see later changes; a program's copy or borrow, checked |
 | A program's own function or variable named like a library function (`var sum = ..`) | the program's | the program's since 2026-12-10 (design note 140; before, a variable lost to the script library's `sum`, `min`, `abs` ...); a native the host defines comes first | |
 | Typed errors `throws` / `try` / `catch` | yes (errors are enums) | `try`/`catch`/`finally`, throw any value | the `try F(..)` expression is refused in a script (before 2026-12-08 `return try F(..)` returned `0` without calling F) |
-| `defer` | yes | yes since 2026-12-10 (design note 143) | [Memory Management](Memory-Management) |
+| `defer` | yes | yes since 2026-12-10 (design note 143), with OS2183, OS2184 and (for views and lambdas) OS2185 and OS2186 since design note 146 | [Memory Management](Memory-Management) |
 | `if (c) a else b` as a value, `panic("..")` | yes | yes since 2026-12-10 (design note 143) | |
 | `yield` generators | no | yes | |
 | `async function`, `await` | yes (worker threads) | yes (one thread, its own scheduler) | [Multithreading and Async](Multithreading-and-Async#async-and-await) |

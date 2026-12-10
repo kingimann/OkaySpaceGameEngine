@@ -902,8 +902,9 @@ them with any pointer.
 ## defer: code that runs when a block is left
 
 **Status: Implemented** (round E8, 2026-12-05; native compiler, linux-x64, linux-arm64, windows-x64; also while
-compiling; the script VM since 2026-12-10, design note 143: the same ways out and order, OS2184; it does not check
-OS2183, OS2185 and OS2186).
+compiling; the script VM since 2026-12-10, design note 143: the same ways out and order, OS2184; OS2183, OS2186 for a
+local view or a local holding a lambda, and OS2185 for a `ref string_view` parameter set again since design note 146,
+and a `defer` in a `switch` case; script files have no moves, so the VM's OS2185 is that one case).
 
 `defer statement` runs the statement at every way out of the block it is written in: its end, `return`, `break`,
 `continue` and an error that leaves it, the latest `defer` first, mixed in that order with the cleanup of the block's

@@ -11232,6 +11232,155 @@ or run here. When the engine's rules move to the typed number model or the owner
 
 No code changed for this note. **Possible IP conflicts:** none found.
 
+## 134. One syntax for native and VM: what a parameter, a `foreach` name and a read `this` may change (2026-12-10)
+
+Unification step 6, design note 129's "still different" (`LANGUAGE_COMPLETENESS.md` S-81, S-86): natively a
+parameter, a `foreach` name and a method's `this` without `ref this` are lent to be read, so changing them is OS2006
+while compiling; the script VM let a parameter change its own copy, a `foreach` name change the item itself, and any
+method change its struct.
+
+- With the typed number model on (`okayscript script`, `okayscript --compile`), the VM's compiler (Compile.cpp,
+  ReadOnlyKind) knows the parameters of each function, method, constructor, accessor and lambda, the name of each
+  `foreach` while its loop is compiled, and, for a method of a `struct` written without `ref this`, the struct's
+  fields and its `ref this` methods (the parser records `ref this` in `FunctionDecl::refThis` and gives such a method
+  `selfFields` and `selfRefMethods`, Parser.cpp ParseUserClass).
+- Refused while compiling, whatever the type, at the line and column of the statement, with the native message:
+  `n = v`, `n += v`, `n++`, `n ??= v` on a parameter or a `foreach` name; in a struct method without `ref this`, a
+  field written alone (`x = 0`) and a call of one of its `ref this` methods (`Bump()`).
+- Checked while running, where it depends on the value (a new instruction `place_guard`, op 79, bytecode format
+  1.4): `p.x = v`, `p.a.x = v`, `p.items[i] = v`, `ps[i].x = v` through such a name, `this.x = v`, `pos.x = v` (a
+  field of a read `this`), and `p.Bump()` for a `ref this` method. The guard walks the place from the name: while
+  every value on the way is a struct object, the place belongs to the lent struct, and writing it (or a list or map
+  inside it) is the native OS2006; once a class object is passed, the place is that object's, which may change
+  through any reference (natively the same: a class field stops the check). A property on the way stops the check
+  (what its accessor does is its own).
+- Under the engine's rules nothing changes (no check is compiled), so engine game scripts keep changing their
+  parameters (not run here: the engine was not built; its two VM sources were compiled with `-fsyntax-only`).
+- The messages say what to do in a script: "return the changed value; `ref` parameters need `okayscript run`" for a
+  parameter (the VM has no `ref` parameters yet, S-80), "change the item through the list" for a `foreach` name.
+- Still different: a List or Map parameter (not inside a struct) can still be changed in the VM (`xs.Add(1)`,
+  `xs[0] = 1`), natively OS2006 (a List is a struct there); the VM's lists are shared, and without `ref` parameters a
+  script would have no way left to change a caller's list. A lambda changing a parameter of the function around it
+  is not checked.
+- Cost: none in the engine's VM and the native compiler; in `okayscript script` one instruction where a place is
+  written through a parameter, a `foreach` name or a read `this`.
+
+**Tests.** `tests/both/refuse/param_assign`, `param_compound`, `lambda_param_assign`, `param_struct_field`,
+`param_struct_nested`, `param_struct_list_item`, `param_struct_ref_method`, `foreach_name_assign`,
+`foreach_struct_field`, `method_without_ref_this`, `method_this_field`, `method_calls_ref_method` (each refused by
+both at the same line); `tests/both/agree/read_only_places` (a class object's fields through a parameter and a
+`foreach` name, a struct's class field, `ref this`, copies changed); `okayscript/tests/test_errors.cpp` "typed
+numbers: a parameter, a `foreach` name and a read `this` cannot change a struct" (and the engine's rules unchanged).
+`run_both.sh`: 408 passed, 0 failed. The VM's own tests and CLI cases pass unchanged.
+
+**Written from, and IP.** Written from our native compiler's rules (`Check.cpp` Changeable and ReadOnlyCheck, their
+OS2006 messages) and the VM's compiler, in our own words. **Possible IP conflicts:** none found.
+
+## 135. One syntax for native and VM: `Find` gives a `T?`; item types of reassigned lists, lambda parameters and static fields (2026-12-10)
+
+Unification step 6, the rest of design notes 130 and 131's "still different" (`LANGUAGE_COMPLETENESS.md` S-98, U-14,
+S-88).
+
+- **`Find` is a `T?` in `okayscript script`.** Natively `xs.Find(f)` is an `Optional<T>`: printed `Has(3)` or
+  `None`, tested with `is None` / `is Has`, taken apart with `??`. With the typed number model on, the VM's `Find`
+  now gives a map `{"__optional": has, "value": item}` (Support.hpp MakeOptional, OptionalState, OptionalItem):
+  `Value::AsString` prints it as natively; `IsNullish` is true for None only; `??` (JumpUnlessNullishKeep) and `?.`
+  (JumpIfNullishNull) give the item of a Has; `is None` and `is Has` test it (IsType); `==` is true between two
+  Nones, None and null, and two Has with equal items, so `xs.Find(f) == null` is no longer true for a found 0;
+  `copy_value` copies a struct inside a Has. Under the engine's rules `Find` gives the item as before.
+- **A variable given a new list later.** The VM parser keeps, per function, the item type each variable was declared
+  with (`List<long> xs = ..`, `var xs = List<long>()`; Parser.cpp NoteItems, ItemsOfVar), and wraps the value of a
+  later `xs = value` in `__typed_items` as the declaration's was, so `xs = ["a"]` and `xs = ys` with a `List<int>`
+  are refused at that line (natively OS2002). A parameter or a name declared without an item type hides an outer one.
+- **Lambda parameters.** `(long n, List<long> ys) =>` now keeps each parameter's kind and item type
+  (`LambdaExpr::paramKinds`, `paramItems`, copied to `LambdaProto`); with the typed model on, a call converts and
+  checks the arguments as a function's are (CallLambda). Under the engine's rules nothing changes.
+- **Static fields.** `static List<long> ids` keeps its item type (the parser dropped it for statics), and with the
+  typed model on a static field's starting value and every later write (`R.ids = ..`, a bare name inside the class)
+  convert to its declared type and check its items (Runtime.ipp StaticValue). Natively there are no static members
+  (S-88), so these are checked by the VM's own tests only.
+- **A list with no item type given to a `List<long>` parameter** (a literal kept in `var xs = [1, 2]`, a list a
+  library method made) is no longer typed in place, which changed the caller's own list; the parameter gets a typed
+  copy (TypedCollection's `ownCopy`). Natively the caller's list always had its type, and a parameter only reads it
+  (design note 134).
+- **Bytecode format 1.4** (with design note 134's `place_guard`): a function's `ref this` byte after its item types,
+  and a lambda's parameter kinds and item types after its body.
+- **Still different:** only `Find` makes a `T?` in the VM (no `T? x = ..`, `None` alone, `is Has(v)` naming the item,
+  or `match`); a variable named like a VM library function (`sum`) is not called in its place (natively the user's
+  name wins).
+
+**Tests.** `tests/both/agree/find_optional`, `typed_items_reassign`; `tests/both/refuse/list_reassign_wrong_type`,
+`list_reassign_other_list`, `lambda_list_param_wrong_items`; `okayscript/tests/test_errors.cpp` "`Find` gives a
+`T?`..." and "a static field and a lambda parameter keep their item types..." (and the engine's rules give the
+item); `test_bytecode.cpp` "`ref this`, a lambda's parameter types and place_guard survive a bytecode file". The new
+both-programs also run from bytecode files with the same output. `run_both.sh`: 418 passed, 0 failed.
+
+**Written from, and IP.** Written from our native compiler's optional rules (`okay.core` Optional, the wiki's Data
+Types and Variables page) and typing of List and Map (`Check.cpp`), and the VM's existing code, in our own words.
+**Possible IP conflicts:** none found.
+
+## 136. The engine's VM `switch` has no fall-through either (2026-12-10)
+
+Design note 133 left the engine's rules falling through from one `switch` case into the next and said the change
+would come later unless the owner objected; the owner did not object, so it is made here (`LANGUAGE_COMPLETENESS.md`
+S-63, U-7 are now Consistent).
+
+- `Compile.cpp` (Switch): a case with statements ends with a jump past the `switch` whatever the number model, so the
+  engine's game scripts, `okayscript` without the typed model and `okayscript script` all leave the `switch` at the
+  end of the case that ran, as natively. A case with no statements still shares the next one's (`case 1: case 2:`),
+  `break` still leaves the `switch` and `continue` still belongs to the loop around it.
+- Bytecode files keep what they were compiled with: an old `.okbc` made under the engine's rules still falls
+  through, as its jumps are in the file. No format change.
+- **What relied on it, searched again on this branch** (`git grep` for `switch (` in `.okay`, `.okayscene`,
+  `.okayprefab` and `.okayvs` files, and in script text inside C++ sources): nothing shipped. The only scene with a
+  `switch` is C# (`examples/csharp/csharp_scripts.okayscene`, every case ends in `break`); the editor's snippet
+  (`editor/ScriptAssist.cpp`) and the visual-script generator (`editor/VisualScriptModel.hpp`) write `break` after
+  every case; the engine's C#-style tests (`tests/test_csharp_style_script.cpp`, `test_okayscript_csharp.cpp`,
+  `test_okayscript_next_csharp.cpp`, `test_csharp_script.cpp`) end every case in `break`, `return` or `continue`.
+- **The two tests that pinned fall-through on purpose are rewritten**: `okayscript/tests/test_interpreter.cpp`
+  ("switch: no fall-through under the engine's rules either", with `case 3: case 4:` sharing a body) and
+  `test_vm.cpp` "switch" (its recorded output in `vm_expected.txt` now has `B` alone and `def` alone where it had
+  `B C` and `def one-fall`; the print is renamed `one-not-reached`).
+
+**Tests.** The VM's own tests (interpreter 105, vm 571 checks, both run under the engine's rules), the CLI cases and
+`run_both.sh` (418 passed) pass. Not run: the engine itself (its two VM sources were compiled with `-fsyntax-only`
+against the changed core) and Windows.
+
+**Written from, and IP.** Written from our native compiler's `switch` rule and design note 133, in our own words.
+**Possible IP conflicts:** none found.
+
+## 137. One syntax for native and VM: bit assignments and named loops in the script VM (2026-12-10)
+
+Two of design note 116's native-only features that game code uses often (flags kept in a whole number, leaving a
+grid search from the inner loop) now read and run the same in the script VM (`LANGUAGE_COMPLETENESS.md` S-39, S-61
+move to Complete). Chosen from the open S rows because both are everyday game code, both had a native definition
+and tests to match, and neither needs the VM's missing type model (unlike `match`, `T?` declarations or typed errors).
+
+- **`<<= >>= &= |= ^=`.** The shared lexer makes two touching tokens of each (`<` `<=`, `>` `>=`, `&` `=`, `|` `=`,
+  `^` `=`), as natively (it never joins `<<`, so `List<List<int>>` reads). The VM parser (Parser.cpp,
+  BitAssignAhead) stops the comparison and bitwise loops at such a pair and makes `x op= n` the assignment
+  `x = x op n` (a name or a dotted field) or an IndexCompoundAssign with that operator (a list item, its index worked
+  out once). The typed number model's checks of `<<` and `>>` apply (a shift past the width panics as natively).
+  Under the engine's rules they work too, with its numbers.
+- **Named loops.** `name: for/foreach/while/do/repeat` (Parser.cpp ParseStatementInner; the name and `:` on one
+  line, not `default` or `case`), `break name` and `continue name` (the name on the word's line). The loops keep
+  their name (`label` in WhileStmt, DoWhileStmt, ForStmt, ForEachStmt) and the compiler's loop targets carry it
+  (Compile.cpp OpenLoop, LoopTargets::label): `break name` and `continue name` jump to that loop, through a `switch`
+  and inner loops, leaving `try` bodies and running their `finally` as a plain `break` does. The native OS2260
+  messages: no loop of that name around the word, a loop inside another of the same name, a name before something
+  that is not a loop. No bytecode change (the jumps are ordinary jumps).
+- Still different: the VM finds an unknown loop name when the function is first compiled, which is when it first
+  runs (natively before the program runs); a float or a `const` before `op=` is found while running.
+
+**Tests.** `tests/both/agree/bit_assign`, `named_loops`; `tests/both/panic/bit_assign_shift_too_far`;
+`tests/both/refuse/break_unknown_label`, `label_twice`, `label_not_a_loop`; `okayscript/tests/test_parser.cpp`
+(`break rows`, `x <<= 2`, `x |= 1`). `run_both.sh`: 430 passed, 0 failed. The VM's own tests and CLI cases pass
+unchanged.
+
+**Written from, and IP.** Written from our native compiler's rules (`ModuleParser.cpp` BitAssign and AtLoopName,
+`Check.cpp` NameLoop, their OS2260 messages) and the VM's parser and compiler, in our own words. **Possible IP
+conflicts:** none found.
+
 ## 170. okay.math: Expm1, Log1p, the hyperbolic functions and their inverses, Cbrt, Ldexp, Frexp, NextAfter (2026-12-10)
 
 Tracker row L-47 (functions C's `<math.h>` has and okay.math lacked). Added, each generic over `Floating` like the
@@ -11651,152 +11800,3 @@ error), `bad/log_to_file_size_text` (OS2002). Three targets.
 **Possible IP conflicts:** none found. TOML's specification is published under the MIT licence; the reader is our own
 code written from its text and grammar, and no other TOML parser or test suite was looked at or run (the invalid
 cases are the specification's own examples and our reading of its rules).
-
-## 134. One syntax for native and VM: what a parameter, a `foreach` name and a read `this` may change (2026-12-10)
-
-Unification step 6, design note 129's "still different" (`LANGUAGE_COMPLETENESS.md` S-81, S-86): natively a
-parameter, a `foreach` name and a method's `this` without `ref this` are lent to be read, so changing them is OS2006
-while compiling; the script VM let a parameter change its own copy, a `foreach` name change the item itself, and any
-method change its struct.
-
-- With the typed number model on (`okayscript script`, `okayscript --compile`), the VM's compiler (Compile.cpp,
-  ReadOnlyKind) knows the parameters of each function, method, constructor, accessor and lambda, the name of each
-  `foreach` while its loop is compiled, and, for a method of a `struct` written without `ref this`, the struct's
-  fields and its `ref this` methods (the parser records `ref this` in `FunctionDecl::refThis` and gives such a method
-  `selfFields` and `selfRefMethods`, Parser.cpp ParseUserClass).
-- Refused while compiling, whatever the type, at the line and column of the statement, with the native message:
-  `n = v`, `n += v`, `n++`, `n ??= v` on a parameter or a `foreach` name; in a struct method without `ref this`, a
-  field written alone (`x = 0`) and a call of one of its `ref this` methods (`Bump()`).
-- Checked while running, where it depends on the value (a new instruction `place_guard`, op 79, bytecode format
-  1.4): `p.x = v`, `p.a.x = v`, `p.items[i] = v`, `ps[i].x = v` through such a name, `this.x = v`, `pos.x = v` (a
-  field of a read `this`), and `p.Bump()` for a `ref this` method. The guard walks the place from the name: while
-  every value on the way is a struct object, the place belongs to the lent struct, and writing it (or a list or map
-  inside it) is the native OS2006; once a class object is passed, the place is that object's, which may change
-  through any reference (natively the same: a class field stops the check). A property on the way stops the check
-  (what its accessor does is its own).
-- Under the engine's rules nothing changes (no check is compiled), so engine game scripts keep changing their
-  parameters (not run here: the engine was not built; its two VM sources were compiled with `-fsyntax-only`).
-- The messages say what to do in a script: "return the changed value; `ref` parameters need `okayscript run`" for a
-  parameter (the VM has no `ref` parameters yet, S-80), "change the item through the list" for a `foreach` name.
-- Still different: a List or Map parameter (not inside a struct) can still be changed in the VM (`xs.Add(1)`,
-  `xs[0] = 1`), natively OS2006 (a List is a struct there); the VM's lists are shared, and without `ref` parameters a
-  script would have no way left to change a caller's list. A lambda changing a parameter of the function around it
-  is not checked.
-- Cost: none in the engine's VM and the native compiler; in `okayscript script` one instruction where a place is
-  written through a parameter, a `foreach` name or a read `this`.
-
-**Tests.** `tests/both/refuse/param_assign`, `param_compound`, `lambda_param_assign`, `param_struct_field`,
-`param_struct_nested`, `param_struct_list_item`, `param_struct_ref_method`, `foreach_name_assign`,
-`foreach_struct_field`, `method_without_ref_this`, `method_this_field`, `method_calls_ref_method` (each refused by
-both at the same line); `tests/both/agree/read_only_places` (a class object's fields through a parameter and a
-`foreach` name, a struct's class field, `ref this`, copies changed); `okayscript/tests/test_errors.cpp` "typed
-numbers: a parameter, a `foreach` name and a read `this` cannot change a struct" (and the engine's rules unchanged).
-`run_both.sh`: 408 passed, 0 failed. The VM's own tests and CLI cases pass unchanged.
-
-**Written from, and IP.** Written from our native compiler's rules (`Check.cpp` Changeable and ReadOnlyCheck, their
-OS2006 messages) and the VM's compiler, in our own words. **Possible IP conflicts:** none found.
-
-## 135. One syntax for native and VM: `Find` gives a `T?`; item types of reassigned lists, lambda parameters and static fields (2026-12-10)
-
-Unification step 6, the rest of design notes 130 and 131's "still different" (`LANGUAGE_COMPLETENESS.md` S-98, U-14,
-S-88).
-
-- **`Find` is a `T?` in `okayscript script`.** Natively `xs.Find(f)` is an `Optional<T>`: printed `Has(3)` or
-  `None`, tested with `is None` / `is Has`, taken apart with `??`. With the typed number model on, the VM's `Find`
-  now gives a map `{"__optional": has, "value": item}` (Support.hpp MakeOptional, OptionalState, OptionalItem):
-  `Value::AsString` prints it as natively; `IsNullish` is true for None only; `??` (JumpUnlessNullishKeep) and `?.`
-  (JumpIfNullishNull) give the item of a Has; `is None` and `is Has` test it (IsType); `==` is true between two
-  Nones, None and null, and two Has with equal items, so `xs.Find(f) == null` is no longer true for a found 0;
-  `copy_value` copies a struct inside a Has. Under the engine's rules `Find` gives the item as before.
-- **A variable given a new list later.** The VM parser keeps, per function, the item type each variable was declared
-  with (`List<long> xs = ..`, `var xs = List<long>()`; Parser.cpp NoteItems, ItemsOfVar), and wraps the value of a
-  later `xs = value` in `__typed_items` as the declaration's was, so `xs = ["a"]` and `xs = ys` with a `List<int>`
-  are refused at that line (natively OS2002). A parameter or a name declared without an item type hides an outer one.
-- **Lambda parameters.** `(long n, List<long> ys) =>` now keeps each parameter's kind and item type
-  (`LambdaExpr::paramKinds`, `paramItems`, copied to `LambdaProto`); with the typed model on, a call converts and
-  checks the arguments as a function's are (CallLambda). Under the engine's rules nothing changes.
-- **Static fields.** `static List<long> ids` keeps its item type (the parser dropped it for statics), and with the
-  typed model on a static field's starting value and every later write (`R.ids = ..`, a bare name inside the class)
-  convert to its declared type and check its items (Runtime.ipp StaticValue). Natively there are no static members
-  (S-88), so these are checked by the VM's own tests only.
-- **A list with no item type given to a `List<long>` parameter** (a literal kept in `var xs = [1, 2]`, a list a
-  library method made) is no longer typed in place, which changed the caller's own list; the parameter gets a typed
-  copy (TypedCollection's `ownCopy`). Natively the caller's list always had its type, and a parameter only reads it
-  (design note 134).
-- **Bytecode format 1.4** (with design note 134's `place_guard`): a function's `ref this` byte after its item types,
-  and a lambda's parameter kinds and item types after its body.
-- **Still different:** only `Find` makes a `T?` in the VM (no `T? x = ..`, `None` alone, `is Has(v)` naming the item,
-  or `match`); a variable named like a VM library function (`sum`) is not called in its place (natively the user's
-  name wins).
-
-**Tests.** `tests/both/agree/find_optional`, `typed_items_reassign`; `tests/both/refuse/list_reassign_wrong_type`,
-`list_reassign_other_list`, `lambda_list_param_wrong_items`; `okayscript/tests/test_errors.cpp` "`Find` gives a
-`T?`..." and "a static field and a lambda parameter keep their item types..." (and the engine's rules give the
-item); `test_bytecode.cpp` "`ref this`, a lambda's parameter types and place_guard survive a bytecode file". The new
-both-programs also run from bytecode files with the same output. `run_both.sh`: 418 passed, 0 failed.
-
-**Written from, and IP.** Written from our native compiler's optional rules (`okay.core` Optional, the wiki's Data
-Types and Variables page) and typing of List and Map (`Check.cpp`), and the VM's existing code, in our own words.
-**Possible IP conflicts:** none found.
-
-## 136. The engine's VM `switch` has no fall-through either (2026-12-10)
-
-Design note 133 left the engine's rules falling through from one `switch` case into the next and said the change
-would come later unless the owner objected; the owner did not object, so it is made here (`LANGUAGE_COMPLETENESS.md`
-S-63, U-7 are now Consistent).
-
-- `Compile.cpp` (Switch): a case with statements ends with a jump past the `switch` whatever the number model, so the
-  engine's game scripts, `okayscript` without the typed model and `okayscript script` all leave the `switch` at the
-  end of the case that ran, as natively. A case with no statements still shares the next one's (`case 1: case 2:`),
-  `break` still leaves the `switch` and `continue` still belongs to the loop around it.
-- Bytecode files keep what they were compiled with: an old `.okbc` made under the engine's rules still falls
-  through, as its jumps are in the file. No format change.
-- **What relied on it, searched again on this branch** (`git grep` for `switch (` in `.okay`, `.okayscene`,
-  `.okayprefab` and `.okayvs` files, and in script text inside C++ sources): nothing shipped. The only scene with a
-  `switch` is C# (`examples/csharp/csharp_scripts.okayscene`, every case ends in `break`); the editor's snippet
-  (`editor/ScriptAssist.cpp`) and the visual-script generator (`editor/VisualScriptModel.hpp`) write `break` after
-  every case; the engine's C#-style tests (`tests/test_csharp_style_script.cpp`, `test_okayscript_csharp.cpp`,
-  `test_okayscript_next_csharp.cpp`, `test_csharp_script.cpp`) end every case in `break`, `return` or `continue`.
-- **The two tests that pinned fall-through on purpose are rewritten**: `okayscript/tests/test_interpreter.cpp`
-  ("switch: no fall-through under the engine's rules either", with `case 3: case 4:` sharing a body) and
-  `test_vm.cpp` "switch" (its recorded output in `vm_expected.txt` now has `B` alone and `def` alone where it had
-  `B C` and `def one-fall`; the print is renamed `one-not-reached`).
-
-**Tests.** The VM's own tests (interpreter 105, vm 571 checks, both run under the engine's rules), the CLI cases and
-`run_both.sh` (418 passed) pass. Not run: the engine itself (its two VM sources were compiled with `-fsyntax-only`
-against the changed core) and Windows.
-
-**Written from, and IP.** Written from our native compiler's `switch` rule and design note 133, in our own words.
-**Possible IP conflicts:** none found.
-
-## 137. One syntax for native and VM: bit assignments and named loops in the script VM (2026-12-10)
-
-Two of design note 116's native-only features that game code uses often (flags kept in a whole number, leaving a
-grid search from the inner loop) now read and run the same in the script VM (`LANGUAGE_COMPLETENESS.md` S-39, S-61
-move to Complete). Chosen from the open S rows because both are everyday game code, both had a native definition
-and tests to match, and neither needs the VM's missing type model (unlike `match`, `T?` declarations or typed errors).
-
-- **`<<= >>= &= |= ^=`.** The shared lexer makes two touching tokens of each (`<` `<=`, `>` `>=`, `&` `=`, `|` `=`,
-  `^` `=`), as natively (it never joins `<<`, so `List<List<int>>` reads). The VM parser (Parser.cpp,
-  BitAssignAhead) stops the comparison and bitwise loops at such a pair and makes `x op= n` the assignment
-  `x = x op n` (a name or a dotted field) or an IndexCompoundAssign with that operator (a list item, its index worked
-  out once). The typed number model's checks of `<<` and `>>` apply (a shift past the width panics as natively).
-  Under the engine's rules they work too, with its numbers.
-- **Named loops.** `name: for/foreach/while/do/repeat` (Parser.cpp ParseStatementInner; the name and `:` on one
-  line, not `default` or `case`), `break name` and `continue name` (the name on the word's line). The loops keep
-  their name (`label` in WhileStmt, DoWhileStmt, ForStmt, ForEachStmt) and the compiler's loop targets carry it
-  (Compile.cpp OpenLoop, LoopTargets::label): `break name` and `continue name` jump to that loop, through a `switch`
-  and inner loops, leaving `try` bodies and running their `finally` as a plain `break` does. The native OS2260
-  messages: no loop of that name around the word, a loop inside another of the same name, a name before something
-  that is not a loop. No bytecode change (the jumps are ordinary jumps).
-- Still different: the VM finds an unknown loop name when the function is first compiled, which is when it first
-  runs (natively before the program runs); a float or a `const` before `op=` is found while running.
-
-**Tests.** `tests/both/agree/bit_assign`, `named_loops`; `tests/both/panic/bit_assign_shift_too_far`;
-`tests/both/refuse/break_unknown_label`, `label_twice`, `label_not_a_loop`; `okayscript/tests/test_parser.cpp`
-(`break rows`, `x <<= 2`, `x |= 1`). `run_both.sh`: 430 passed, 0 failed. The VM's own tests and CLI cases pass
-unchanged.
-
-**Written from, and IP.** Written from our native compiler's rules (`ModuleParser.cpp` BitAssign and AtLoopName,
-`Check.cpp` NameLoop, their OS2260 messages) and the VM's parser and compiler, in our own words. **Possible IP
-conflicts:** none found.

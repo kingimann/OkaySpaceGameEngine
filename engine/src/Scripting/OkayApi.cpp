@@ -3,6 +3,10 @@
 #include "OkayApiInternal.hpp"
 #include "okay/Core/Log.hpp"
 #include "../Script/CheckerInternal.hpp"   // EditDistance for "did you mean"
+#include "okay/Scene/PropertyRegistry.hpp"   // CheckOkayApiCalls: component types
+#include "okay/Scripting/ScriptBindings.hpp"
+#include <cstdio>
+#include <map>
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -102,11 +106,11 @@ namespace {
 bool IdStart(char ch) { return std::isalpha((unsigned char)ch) || ch == '_' || ch == '$'; }
 bool IdChar(char ch) { return std::isalnum((unsigned char)ch) || ch == '_' || ch == '$'; }
 
-struct Tok { std::string text; std::size_t pos; int line, col; char kind; };   // kind: 'i' identifier chain, 'p' punctuation
-} // namespace
+struct Tok { std::string text; std::size_t pos; int line, col; char kind; std::string str; };   // kind: 'i' identifier chain, 'p' punctuation, 's' text, 'n' number
 
-std::vector<ScriptDiagnostic> FindRemovedApiUses(const std::string& src, const std::string& language) {
-    const ApiCase c = ApiCaseFor(language);
+// A script's source as tokens, for the API checks (any of our languages: comments //, /* */, -- and --[[ ]] are
+// skipped; text in '', "" and `` becomes one 's' token holding its content; a dotted name is one 'i' token).
+std::vector<Tok> ApiTokens(const std::string& src, const std::string& language) {
     const bool lua = language == "lua";
     std::vector<Tok> toks;
     int line = 1;
@@ -139,14 +143,17 @@ std::vector<ScriptDiagnostic> FindRemovedApiUses(const std::string& src, const s
         }
         // strings
         if (ch == '"' || ch == '\'' || ch == '`') {
+            const int sLine = line, sCol = colAt(i);
             std::size_t k = i + 1;
+            std::string content;
             while (k < n && src[k] != ch) {
-                if (src[k] == '\\') ++k;
-                else if (src[k] == '\n') { ++line; lineStart = k + 1; if (ch != '`') break; }
+                if (src[k] == '\\') { if (k + 1 < n) content += src[k + 1]; ++k; }
+                else if (src[k] == '\n') { ++line; lineStart = k + 1; if (ch != '`') break; content += '\n'; }
+                else content += src[k];
                 ++k;
             }
             i = k < n ? k + 1 : n;
-            toks.push_back({"\"", i, line, 0, 's'});
+            toks.push_back({"\"", i, sLine, sCol, 's', std::move(content)});
             continue;
         }
         if (IdStart(ch)) {
@@ -159,17 +166,24 @@ std::vector<ScriptDiagnostic> FindRemovedApiUses(const std::string& src, const s
                 if (i + 1 < n && src[i] == '.' && IdStart(src[i + 1])) { chain += '.'; ++i; continue; }
                 break;
             }
-            toks.push_back({chain, start, line, colAt(start), 'i'});
+            toks.push_back({chain, start, line, colAt(start), 'i', {}});
             continue;
         }
         if (std::isdigit((unsigned char)ch)) {
             while (i < n && (std::isalnum((unsigned char)src[i]) || src[i] == '.')) ++i;
-            toks.push_back({"0", i, line, 0, 'n'});
+            toks.push_back({"0", i, line, 0, 'n', {}});
             continue;
         }
-        toks.push_back({std::string(1, ch), i, line, colAt(i), 'p'});
+        toks.push_back({std::string(1, ch), i, line, colAt(i), 'p', {}});
         ++i;
     }
+    return toks;
+}
+} // namespace
+
+std::vector<ScriptDiagnostic> FindRemovedApiUses(const std::string& src, const std::string& language) {
+    const ApiCase c = ApiCaseFor(language);
+    const std::vector<Tok> toks = ApiTokens(src, language);
 
     std::vector<ScriptDiagnostic> out;
     auto report = [&](const Tok& t, const std::string& name, const OkayApiRemoved& r) {
@@ -335,6 +349,196 @@ bool RemovedApiNamesOk(const std::string& source, const std::string& language, s
         if (uses.size() > 1) *error += " (and " + std::to_string(uses.size() - 1) + " more)";
     }
     return false;
+}
+
+// ---- signatures and the static check of API calls ----
+const char* OkayApiTypeWord(ScriptApiType t) {
+    switch (t) {
+        case ScriptApiType::Bool: return "bool";
+        case ScriptApiType::Int: return "int";
+        case ScriptApiType::Float: return "number";
+        case ScriptApiType::String: return "text";
+        case ScriptApiType::Vector3: return "vector";
+        case ScriptApiType::Object: return "object";
+        case ScriptApiType::List: return "list";
+        case ScriptApiType::Any: return "any";
+        default: return "none";
+    }
+}
+
+namespace {
+// A parameter's default as the description writes it ("self", "0", "\"\"", "true").
+std::string DefaultWords(const ScriptApiParam& p) {
+    if (okayapi::IsDefaultTarget(p.def)) return "self";
+    switch (p.type) {
+        case ScriptApiType::Bool: return p.def.AsBool() ? "true" : "false";
+        case ScriptApiType::String: return "\"" + p.def.AsString() + "\"";
+        case ScriptApiType::Int: case ScriptApiType::Float: {
+            char b[32];
+            std::snprintf(b, sizeof b, "%g", (double)p.def.AsFloat());
+            return b;
+        }
+        case ScriptApiType::Vector3: { const Vec3 v = p.def.AsVec3(); return v.x == 0 && v.y == 0 && v.z == 0 ? "0" : "(" + std::to_string(v.x) + ", " + std::to_string(v.y) + ", " + std::to_string(v.z) + ")"; }
+        default: return p.def.AsString().empty() ? "none" : p.def.AsString();
+    }
+}
+} // namespace
+
+std::string OkayApiSignature(const ScriptApiEntry& e, ApiCase c) {
+    std::string s = OkayApiName(e, c) + "(";
+    for (std::size_t i = 0; i < e.params.size(); ++i) {
+        const ScriptApiParam& p = e.params[i];
+        // parameters as a language names its own variables: snake_case, and camelCase in C# and JavaScript
+        s += (i ? ", " : "") + OkayApiCased(p.name, c == ApiCase::Snake ? ApiCase::Snake : ApiCase::Camel) + ": " + OkayApiTypeWord(p.type);
+        if (p.optional) s += " = " + DefaultWords(p);
+    }
+    return s + ") -> " + OkayApiTypeWord(e.ret);
+}
+
+const ScriptApiEntry* FindOkayApi(const std::string& full) {
+    for (const ScriptApiEntry* e : OkayApiEntries())
+        for (ApiCase c : {ApiCase::Snake, ApiCase::Pascal, ApiCase::Camel})
+            if (OkayApiName(*e, c) == full) return e;
+    return nullptr;
+}
+
+std::vector<ScriptDiagnostic> CheckOkayApiCalls(const std::string& src, const std::string& language, const std::vector<std::string>& builtins,
+                                                std::vector<OkayApiCallUse>* uses) {
+    const ApiCase c = ApiCaseFor(language);
+    const std::vector<Tok> toks = ApiTokens(src, language);
+    std::map<std::string, const ScriptApiEntry*> byName;
+    for (const ScriptApiEntry* e : OkayApiEntries()) byName[OkayApiName(*e, c)] = e;
+    std::vector<ScriptDiagnostic> out;
+    auto problem = [&](int line, int col, std::string msg) {
+        ScriptDiagnostic d;
+        d.line = line;
+        d.column = col;
+        d.severity = 0;
+        d.message = std::move(msg);
+        out.push_back(std::move(d));
+    };
+    // The arguments of a call whose '(' is token `open`: how many, and each one that is a single text literal.
+    auto countArgs = [&](std::size_t open, std::vector<std::string>& texts) {
+        int depth = 0, args = 0, tokensInArg = 0;
+        std::string lit;
+        bool litOnly = false;
+        auto endArg = [&] {
+            if (tokensInArg == 0) return;
+            texts.push_back(tokensInArg == 1 && litOnly ? lit : std::string());
+            ++args;
+            tokensInArg = 0;
+            litOnly = false;
+            lit.clear();
+        };
+        for (std::size_t k = open; k < toks.size(); ++k) {
+            const Tok& t = toks[k];
+            const bool opens = t.kind == 'p' && (t.text == "(" || t.text == "[" || t.text == "{");
+            const bool closes = t.kind == 'p' && (t.text == ")" || t.text == "]" || t.text == "}");
+            if (opens && depth++ == 0) continue;
+            if (closes && --depth == 0) { endArg(); return args; }
+            if (depth == 1 && t.kind == 'p' && t.text == ",") { endArg(); continue; }
+            if (++tokensInArg == 1 && t.kind == 's') { litOnly = true; lit = t.str; }
+        }
+        endArg();
+        return args;
+    };
+    for (std::size_t k = 0; k < toks.size(); ++k) {
+        const Tok& t = toks[k];
+        if (t.kind != 'i' || (t.text != "Okay" && t.text.compare(0, 5, "Okay.") != 0)) continue;
+        if (k > 0 && toks[k - 1].kind == 'p' && (toks[k - 1].text == "." || toks[k - 1].text == ":")) continue;   // a member of something else
+        std::vector<std::string> seg;
+        for (std::size_t a = 0;;) {
+            const std::size_t dot = t.text.find('.', a);
+            seg.push_back(t.text.substr(a, dot == std::string::npos ? std::string::npos : dot - a));
+            if (dot == std::string::npos) break;
+            a = dot + 1;
+        }
+        if (seg.size() < 2) continue;   // `Okay` alone (passed around or stored)
+        bool onSecond = false;
+        std::string msg = OkayApiUnknownName(seg[1], seg.size() > 2 ? seg[2] : std::string(), c, onSecond);
+        if (!msg.empty()) {
+            // No near name: the area's calls, so the right one can be picked without another lookup.
+            if (onSecond && msg.find("did you mean") == std::string::npos) msg += " " + OkayApiAreaSummary(seg[1], c);
+            problem(t.line, onSecond ? t.col + 6 + (int)seg[1].size() : t.col + 5, msg);
+            if (uses) uses->push_back({t.text, nullptr, t.line, t.col, -1, {}});
+            continue;
+        }
+        std::string full = "Okay." + seg[1];
+        auto it = byName.find(full);
+        if (it == byName.end() && seg.size() > 2) it = byName.find(full += "." + seg[2]);
+        if (it == byName.end()) continue;   // an area alone (Okay.Transform kept in a variable)
+        const ScriptApiEntry& e = *it->second;
+        OkayApiCallUse use{full, &e, t.line, t.col, -1, {}};
+        if (k + 1 < toks.size() && toks[k + 1].kind == 'p' && toks[k + 1].text == "(") {
+            use.args = countArgs(k + 1, use.texts);
+            int least = 0, most = 0;
+            for (const ScriptApiParam& p : e.params) {
+                if (!p.optional) ++least;
+                most += p.type == ScriptApiType::Vector3 ? 3 : 1;   // a vector may be given as three numbers
+            }
+            if (use.args < least)
+                problem(t.line, t.col, full + " needs " + std::to_string(least) + " argument" + (least == 1 ? "" : "s") + ", but " +
+                                           std::to_string(use.args) + " " + (use.args == 1 ? "is" : "are") + " given: " + OkayApiSignature(e, c));
+            else if (use.args > most)
+                problem(t.line, t.col, full + " takes at most " + std::to_string(e.params.size()) + " argument" + (e.params.size() == 1 ? "" : "s") +
+                                           ", but " + std::to_string(use.args) + " are given: " + OkayApiSignature(e, c));
+            // A component type written as text must be a type the engine has.
+            const bool typeArg = e.area == "Objects" && (e.apiName == "component" || e.apiName == "has_component" || e.apiName == "add_component");
+            const std::string type = use.Text(0);
+            if (typeArg && !type.empty() && !PropertyRegistry::FindByName(type) && !scriptbind::FindClass(type)) {
+                std::vector<std::string> types;
+                for (const scriptbind::ClassBinding& b : scriptbind::AllClasses()) types.push_back(b.name);
+                const std::string best = NearestApiName(type, types);
+                problem(t.line, t.col, "There is no component type called '" + type + "'" + (best.empty() ? std::string() : "; did you mean '" + best + "'?"));
+            }
+        }
+        if (uses) uses->push_back(std::move(use));
+    }
+    if (language != "okayscript") return out;
+
+    // OkayScript: a plain call of a function that is defined nowhere. The names the script declares (functions, classes,
+    // variables, parameters, loop variables, imports) and anything it assigns count as defined.
+    static const char* const kDeclWords[] = {"function", "fn", "class", "struct", "enum", "var", "let", "const", "import", "for", "catch", "interface", "type", "async",
+                                             "event", "emit", "await"};   // await: the language's task helpers (delay ...)
+    static const char* const kKeywords[] = {"if", "while", "for", "switch", "match", "return", "catch", "function", "fn", "new", "typeof", "not",
+                                            "and", "or", "await", "yield", "throw", "assert", "super", "this", "self", "print", "elif", "else"};
+    std::set<std::string> declared(builtins.begin(), builtins.end());
+    for (std::size_t k = 0; k < toks.size(); ++k) {
+        const Tok& t = toks[k];
+        if (t.kind != 'i') continue;
+        const std::string first = t.text.substr(0, t.text.find('.'));
+        const Tok* prev = k > 0 ? &toks[k - 1] : nullptr;
+        bool decl = false;
+        if (prev && prev->kind == 'i') for (const char* w : kDeclWords) if (prev->text == w) decl = true;
+        if (k + 1 < toks.size() && toks[k + 1].kind == 'p' && (toks[k + 1].text == "=" || toks[k + 1].text == ":") &&
+            !(k + 2 < toks.size() && toks[k + 2].text == "=")) decl = true;   // name = ..., name: Type (a parameter or field)
+        if (k + 1 < toks.size() && toks[k + 1].kind == 'p' && (toks[k + 1].text == "," || toks[k + 1].text == ")")) {
+            // a parameter list: `(a, b) =>`, `function f(a, b)`; harmless when it is a call's argument (it is then defined anyway)
+            decl = true;
+        }
+        if (decl) declared.insert(first);
+    }
+    for (const ScriptApiEntry& e : ScriptApis()) {
+        declared.insert(e.name);
+        for (const std::string& a : e.aliases) declared.insert(a);
+        if (!e.typedType.empty()) declared.insert(e.typedType.substr(0, e.typedType.find('.')));
+    }
+    for (std::size_t k = 0; k + 1 < toks.size(); ++k) {
+        const Tok& t = toks[k];
+        if (t.kind != 'i' || t.text.find('.') != std::string::npos) continue;
+        if (!(toks[k + 1].kind == 'p' && toks[k + 1].text == "(")) continue;
+        const Tok* prev = k > 0 ? &toks[k - 1] : nullptr;
+        if (prev && prev->kind == 'p' && (prev->text == "." || prev->text == ":")) continue;
+        bool skip = declared.count(t.text) > 0;
+        for (const char* w : kKeywords) if (t.text == w) skip = true;
+        if (prev && prev->kind == 'i') for (const char* w : kDeclWords) if (prev->text == w) skip = true;
+        if (skip) continue;
+        std::vector<std::string> names(declared.begin(), declared.end());
+        const std::string best = NearestApiName(t.text, names);
+        problem(t.line, t.col, "'" + t.text + "' is not defined: it is not in this script, not an OkayScript built-in and not an engine function" +
+                                   (best.empty() ? std::string(" (api.functions lists them)") : "; did you mean '" + best + "'?"));
+    }
+    return out;
 }
 
 // ---- setting lines ----

@@ -199,6 +199,11 @@ int main() {
         in.GetLimits().nativeNumbers = true;
         return Run(src, &in);
     };
+    TEST("an enum's case prints its name and `+%` wraps in the typed model; the engine's rules keep numbers (design note 142)");
+    CHECK_EQ(Typed("enum C { A, B = 4 }\nvar c = C.B\nprint(c)\nprint(c as int)\nprint(c == C.B)\nint x = 2147483647\nprint(x +% 1)"),
+             std::string("B\n4\ntrue\n-2147483648\n"));
+    CHECK_EQ(Run("enum C { A, B = 4 }\nvar c = C.B\nprint(c)\nprint(c == C.B)\nprint(3 +% 4)"), std::string("4\ntrue\n7\n"));
+
     TEST("typed numbers: integer division, declared types, exact whole numbers");
     CHECK_EQ(Typed("print(7 / 2)\nprint(-7 / 2)\nprint(-7 % 2)"), std::string("3\n-3\n-1\n"));
     CHECK_EQ(Typed("long a = 7\nprint(a / 2)"), std::string("3\n"));

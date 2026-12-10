@@ -1849,6 +1849,21 @@ private:
             m_pos += 2;
             return CompoundAssign(std::move(left), bop, ParseAssignment());
         }
+        if (const char* w = WrappingAhead(true)) {   // x +%= n is x = x +% n (design note 142); a list item's index once
+            const int line = Peek().line;
+            m_pos += 2;
+            ExprPtr value = ParseAssignment();
+            if (auto* var = dynamic_cast<VarExpr*>(left.get()))
+                return std::make_unique<AssignExpr>(var->n, Wrapping(w, VarOf(var->n, line), std::move(value), line));
+            if (auto* ix = dynamic_cast<IndexExpr*>(left.get()); ix && dynamic_cast<VarExpr*>(ix->arr.get())) {
+                const std::string arr = static_cast<VarExpr*>(ix->arr.get())->n, at = HiddenName("$wrapindex");
+                Hoist(at, line);
+                auto read = std::make_unique<IndexExpr>(VarOf(arr, line), std::make_unique<AssignExpr>(at, std::move(ix->index)));
+                return std::make_unique<IndexAssignExpr>(VarOf(arr, line), VarOf(at, line),   // the index is read last
+                                                         Wrapping(w, std::move(read), std::move(value), line));
+            }
+            throw ScriptError("invalid assignment target", line, Peek().column);
+        }
         if (Match(Tok::QuestionQuestionEq)) {
             if (auto* var = dynamic_cast<VarExpr*>(left.get()))
                 return std::make_unique<NullishAssignExpr>(var->n, ParseAssignment());
@@ -2019,15 +2034,55 @@ private:
         }
         return l;
     }
+    // `a +% b`, `a -% b`, `a *% b` (design note 142, as natively: wrapping at the type's width): '+', '-' or '*' with
+    // a '%' touching it (`%=` touching: the assignment `x +%= n`). Gives the builtin's name, or nullptr.
+    const char* WrappingAhead(bool assign) const {
+        const Tok t = Peek().type;
+        if (t != Tok::Plus && t != Tok::Minus && t != Tok::Star) return nullptr;
+        const Token& n = m_toks[m_pos + 1];
+        if (n.type != (assign ? Tok::PercentEq : Tok::Percent) || !TouchesPrevious(m_pos + 1)) return nullptr;
+        return t == Tok::Plus ? "__wrap_add" : t == Tok::Minus ? "__wrap_sub" : "__wrap_mul";
+    }
+    ExprPtr Wrapping(const char* fn, ExprPtr l, ExprPtr r, int line) {
+        auto c = std::make_unique<CallExpr>(fn);
+        c->line = line;
+        c->args.push_back(std::move(l));
+        c->args.push_back(std::move(r));
+        return c;
+    }
     ExprPtr ParseTerm() {
         auto l = ParseFactor();
-        while (Check(Tok::Plus) || Check(Tok::Minus)) { Tok op = Peek().type; ++m_pos; CountOperator(); l = std::make_unique<BinaryExpr>(op, std::move(l), ParseFactor()); }
-        return l;
+        for (;;) {
+            if (const char* w = WrappingAhead(false); w && Peek().type != Tok::Star) {
+                const int line = Peek().line;
+                m_pos += 2;
+                CountOperator();
+                l = Wrapping(w, std::move(l), ParseFactor(), line);
+                continue;
+            }
+            if ((Check(Tok::Plus) || Check(Tok::Minus)) && !WrappingAhead(true)) {
+                Tok op = Peek().type; ++m_pos; CountOperator(); l = std::make_unique<BinaryExpr>(op, std::move(l), ParseFactor());
+                continue;
+            }
+            return l;
+        }
     }
     ExprPtr ParseFactor() {
         auto l = ParseAsCast();
-        while (Check(Tok::Star) || Check(Tok::Slash) || Check(Tok::Percent)) { Tok op = Peek().type; ++m_pos; CountOperator(); l = std::make_unique<BinaryExpr>(op, std::move(l), ParseAsCast()); }
-        return l;
+        for (;;) {
+            if (Check(Tok::Star) && WrappingAhead(false)) {
+                const int line = Peek().line;
+                m_pos += 2;
+                CountOperator();
+                l = Wrapping("__wrap_mul", std::move(l), ParseAsCast(), line);
+                continue;
+            }
+            if ((Check(Tok::Star) || Check(Tok::Slash) || Check(Tok::Percent)) && !(Check(Tok::Star) && WrappingAhead(true))) {
+                Tok op = Peek().type; ++m_pos; CountOperator(); l = std::make_unique<BinaryExpr>(op, std::move(l), ParseAsCast());
+                continue;
+            }
+            return l;
+        }
     }
     ExprPtr ParseUnary() {
         // Every nested expression ('(', '-', '!', ...) comes through here: cap the
@@ -2898,8 +2953,15 @@ private:
                     }
                 return call;
             }
-            if (auto it = m_enumValues.find(name); it != m_enumValues.end())
-                return std::make_unique<NumberExpr>(it->second);   // State.Run -> 1
+            if (auto it = m_enumValues.find(name); it != m_enumValues.end()) {   // State.Run: __enum("State", "Run", 1)
+                auto e = std::make_unique<CallExpr>("__enum");   // prints its name in the typed model (design note 142)
+                e->line = nameLine;
+                const std::size_t dot = name.rfind('.');
+                e->args.push_back(std::make_unique<StringExpr>(name.substr(0, dot)));
+                e->args.push_back(std::make_unique<StringExpr>(name.substr(dot + 1)));
+                e->args.push_back(std::make_unique<NumberExpr>(it->second));
+                return e;
+            }
             auto var = std::make_unique<VarExpr>(name);
             var->line = nameLine;
             var->column = nameCol;

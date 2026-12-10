@@ -319,6 +319,7 @@ bool CallValueMethod(const V& v, const std::string& m, std::vector<V>& a, V& out
     }
     if (v.IsMap()) {
         auto mp = v.AsMap(); if (!mp) return false;
+        if (m == "Name" && a.empty() && mp->count("__enum")) { out = mp->at("name"); return true; }   // design note 142
         if (m == "Add" || m == "TryAdd") { auto k = arg(0).AsString(); bool fresh = !mp->count(k); if (fresh) (*mp)[k] = ItemFor(v, arg(1)); out = V{fresh}; return true; }
         // the native Map's names (design note 126): Set adds or changes, Get reads (a panic in the typed number model
         // when the key is missing, as natively; else nothing), Has and Contains ask, Length() and Count() count

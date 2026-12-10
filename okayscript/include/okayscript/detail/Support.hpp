@@ -518,6 +518,37 @@ template <class V, class Map> void InstallSyntaxBuiltins(Map& b) {
     b["__item"] = [](std::vector<V>& a) { return a.empty() ? V{} : OptionalState(a[0]) == 2 ? OptionalItem(a[0]) : a[0]; };
     b["__bound"] = [](std::vector<V>&) { return V{true}; };
     b["__no_arm"] = [](std::vector<V>&) -> V { throw RuntimeError("no arm of this `match` takes the value", 0); };
+    // `Color.Green` (design note 142): in the typed number model a case that prints its name, {"__enum": "Color",
+    // "name": "Green", "value": 5} (its number for `as int`, `==`, `match` and `switch`); the engine's rules: 5
+    b["__enum"] = [](std::vector<V>& a) -> V {
+        if (a.size() < 3) return V{};
+        if constexpr (HasInt<V>::value) {
+            if (TypedNumbersOn()) {
+                V m = V::MakeMap();
+                auto& mp = *m.AsMap();
+                mp["__enum"] = a[0];
+                mp["name"] = a[1];
+                mp["value"] = V::Int((std::int64_t)SafeInt64(a[2].AsNumber()), IntKind::I32);
+                return m;
+            }
+        }
+        return V{a[2].AsFloat()};
+    };
+    // a +% b, a -% b, a *% b (design note 142): the typed model wraps at the type's width; the engine's rules add
+    auto wrapping = [](Tok op) {
+        return [op](std::vector<V>& a) -> V {
+            if (a.size() < 2) return V{};
+            if constexpr (HasInt<V>::value) {
+                V out;
+                if (TypedNumbersOn() && TypedWrapping(op, a[0], a[1], out)) return out;
+            }
+            const float x = a[0].AsFloat(), y = a[1].AsFloat();
+            return V{op == Tok::Plus ? x + y : op == Tok::Minus ? x - y : x * y};
+        };
+    };
+    b["__wrap_add"] = wrapping(Tok::Plus);
+    b["__wrap_sub"] = wrapping(Tok::Minus);
+    b["__wrap_mul"] = wrapping(Tok::Star);
     b["__ref_mark"] = [](std::vector<V>& a) {   // `ref x` at a call (design note 139)
         V m = V::MakeMap();
         (*m.AsMap())["__ref"] = a.empty() ? V{} : a[0];

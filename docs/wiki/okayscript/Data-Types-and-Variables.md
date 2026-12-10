@@ -143,7 +143,8 @@ normal build, use the wrapping operators `a +% b`, `a -% b` and `a *% b` (and `+
 native compiler, all three targets, expressiveness round E1). They take whole numbers with the same rules as `+`
 (the narrower side widens; a float is OS2012) and cut the result to the type's width (two's complement). They replace
 `math.WrappingAdd`, `WrappingSub` and `WrappingMul`, which are refused with OS2109; `scripts/okayscript_migrate_types.py`
-rewrites old calls. The script VM does not have them.
+rewrites old calls. The script VM (`okayscript script`) has them since 2026-12-10, with the same results (design note
+142); in the engine's game scripts they are `+`, `-` and `*` on its 32-bit floats.
 
 ```okayscript run
 unsigned int h = 4000000000

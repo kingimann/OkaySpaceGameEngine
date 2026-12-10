@@ -97,8 +97,8 @@ int main() {
         CHECK((bool)prog.functions.at("Half").defaults[1]);
         CHECK_EQ(prog.functions.at("Half").line, 3);
     }
-    TEST("enums become numbers");
-    CHECK_EQ(P("enum State { Idle, Run = 5, Jump }\nprint(State.Jump)"), std::string("(block (call print 6))"));
+    TEST("an enum's case is its number, with its names (design note 142: printed by name in the typed number model)");
+    CHECK_EQ(P("enum State { Idle, Run = 5, Jump }\nprint(State.Jump)"), std::string("(block (call print (call __enum \"State\" \"Jump\" 6)))"));
     TEST("statements and expressions remember their line");
     {
         Program prog;

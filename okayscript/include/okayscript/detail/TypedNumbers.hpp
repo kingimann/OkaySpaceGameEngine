@@ -117,6 +117,13 @@ inline bool ToNum(const Value& v, Num& out) {
         else { out.real = true; out.rk = RealKind::Lit; out.d = *f; }
         return true;
     }
+    if (auto m = v.AsMap()) {   // an enum's case (design note 142): its number, for `as int`, `==` and `match`
+        auto e = m->find("__enum");
+        if (e != m->end()) {
+            auto n = m->find("value");
+            return n != m->end() && n->second.IntValuePtr() && ToNum(n->second, out);
+        }
+    }
     return false;
 }
 inline bool IsCompareOp(Tok op) {
@@ -211,6 +218,20 @@ inline bool TypedBinary(Tok op, const Value& a, const Value& b, Value& out) {
     return true;
 }
 
+/// a +% b, a -% b, a *% b (design note 142, as natively): whole numbers of one type, the result wrapped to that type's
+/// width (two literals: an int when both fit, else a long); a float is an error. False when either is no number.
+inline bool TypedWrapping(Tok op, const Value& a, const Value& b, Value& out) {
+    Num x, y;
+    if (!ToNum(a, x) || !ToNum(b, y)) return false;
+    if (x.real || y.real) throw RuntimeError("`+%`, `-%` and `*%` wrap whole numbers; a float has no width to wrap at", 0);
+    IntKind k = JoinKinds(x.ik, y.ik);
+    if (k == IntKind::Lit) k = Fits(x.i, IntKind::I32) && Fits(y.i, IntKind::I32) ? IntKind::I32 : IntKind::I64;
+    if (x.ik != k && !Fits(x.i, k)) DoesNotFit(x.i, k);
+    if (y.ik != k && !Fits(y.i, k)) DoesNotFit(y.i, k);
+    const Wide r = op == Tok::Plus ? x.i + y.i : op == Tok::Minus ? x.i - y.i : x.i * y.i;   // 64 bits each: no overflow
+    out = MakeTypedInt(WrapTo(r, k), k);
+    return true;
+}
 /// -v and ~v in the typed model; false when v is no typed number.
 inline bool TypedUnary(Tok op, Value& v) {
     Num x;
@@ -349,6 +370,7 @@ inline bool TypedCoerce(unsigned char, const Value&, Value&) { return false; }
 inline void SettleLiteral(Value&) {}
 inline bool TypedCast(const std::string&, const Value&, Value&) { return false; }
 inline bool TypedTypeName(const Value&, std::string&) { return false; }
+inline bool TypedWrapping(Tok, const Value&, const Value&, Value&) { return false; }
 #endif
 
 } // namespace detail

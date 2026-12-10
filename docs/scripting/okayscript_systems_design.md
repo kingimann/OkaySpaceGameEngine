@@ -11516,3 +11516,32 @@ unknown name in a function and in a lambda). `run_both.sh`: 496 passed, 0 failed
 
 **Written from, and IP.** Written from our native compiler's rule (`Check.cpp` NameLoop, its OS2260 messages) and
 design note 137, in our own words. **Possible IP conflicts:** none found.
+
+## 142. One syntax for native and VM: enum cases print their names, and `+% -% *%` in the script VM (2026-12-10)
+
+`LANGUAGE_COMPLETENESS.md` S-95 (natively `print(Color.Green)` writes `Green`; the VM wrote `5`) and S-34 (the round
+E1 wrapping operators, a parse error in the VM).
+
+- **Enum cases.** The VM parser makes `Color.Green` the call `__enum("Color", "Green", 5)` (it was the number 5). In the
+  typed number model (`okayscript script`) that is a value `{"__enum": "Color", "name": "Green", "value": 5}`:
+  `Value::AsString` writes its name (`print`, `$".."`, a List's printing), `Value::AsFloat` and the typed model's
+  `ToNum` give its number, so `==`, `!=`, `as int`, `switch` (`SwitchCase` compares numbers) and `match` (design note
+  138) work as before, and `c.Name()` gives the name. Under the engine's rules `__enum` gives the number, as before.
+  No bytecode change (a call).
+- **`a +% b`, `a -% b`, `a *% b`** and `x +%= n` (also `-%=`, `*%=`; a name, a dotted field or a list item, its index
+  worked out once): the parser reads '+', '-' or '*' with a '%' touching it (`%=` for the assignment) at the precedence
+  of `+` and `*`, as the native parser, and makes the calls `__wrap_add`, `__wrap_sub`, `__wrap_mul`. In the typed
+  model `TypedWrapping` (TypedNumbers.hpp) takes whole numbers of one type (a literal takes the other side's; two
+  literals an int when both fit, else a long), works in 128 bits and wraps the result to the type's width; a float is an
+  error (natively OS2012, while compiling). Under the engine's rules they are `+`, `-` and `*`.
+- **Still different:** `E.Count`, `E.Cases()`, `E.FromValue(n)` and `T[E]` (round E3) are native only; the VM lets an
+  enum's case take part in arithmetic and compare with a number (natively refused).
+
+**Tests.** `tests/both/agree/enum_names`, `enum_cases_values`, `wrapping_operators`; `tests/both/refuse/
+wrapping_float`; `tests/both/panic/wrapping_then_plain` (`+%` wraps where `+` still panics); `okayscript/tests/
+test_errors.cpp` (the typed model and the engine's rules), `test_parser.cpp` (the `__enum` call). The agree programs also
+run from bytecode files. `run_both.sh`: 506 passed, 0 failed.
+
+**Written from, and IP.** Written from our native compiler's rules (the wiki's Data Types and Variables and Structures
+and Objects pages, `Check.cpp`'s wrapping operators) and the VM's existing number code, in our own words. Two's
+complement wrapping is general arithmetic. **Possible IP conflicts:** none found.

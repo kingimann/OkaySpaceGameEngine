@@ -209,6 +209,8 @@ public:
         bool subsurfaceBlur = false;           ///< round 13: the light under subsurface materials spread (sss.okayshader)
         bool screenGi = false;                 ///< round 13: the light bounced on the screen (ssgi.okayshader)
         std::uint32_t oitItems = 0;            ///< round 13: see-through items mixed in any order (oit.okayshader)
+        std::uint32_t oitGlass = 0;            ///< round 14: of them, glass with transmission (the sums after the frame copy)
+        std::uint32_t oitParticleBatches = 0;  ///< round 14: alpha-blended particle systems drawn into the sums
         std::uint32_t hairDraws = 0;           ///< round 13: colour-pass draws with the Hair shader
         bool cloudMotion = false;              ///< round 13: the clouds' own motion drawn into the motion picture
         std::uint32_t screenPasses = 0;        ///< the motion / surface passes, SSR, TAA and the volumetric fog's passes
@@ -674,6 +676,7 @@ private:
     RenderTargetHandle m_oitAccum, m_oitReveal, m_oitDepthOf;
     int m_oitW = 0, m_oitH = 0;
     std::vector<std::size_t> m_oitItems;
+    std::vector<std::size_t> m_oitGlass;   // round 14: glass with transmission mixed in too (the sums after the frame copy)
     bool EnsureOitTargets(int w, int h);
     void DestroyOitTargets();
     // Per view (one renderer draws the editor's Scene and Game views in turn): the last camera and object matrices that

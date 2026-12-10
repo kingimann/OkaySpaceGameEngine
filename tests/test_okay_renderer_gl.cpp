@@ -1655,8 +1655,136 @@ void Round14SeeThroughReceiver(OkayRenderer& r, const char* shots) {
     }
 }
 
+// (b) Particles and glass with transmission in see-through in any order (round 13's weighted sums).
+void Round14BlendedMore(OkayRenderer& r, const char* shots) {
+    SceneRenderer* fs = r.Scene3D();
+    if (!fs) return;
+    TEST_STEP("round 14: see-through in any order takes the particles and glass: a puff behind a pane shows less than one in front; glass and a pane crossing");
+    R11Keep keep(fs);
+    fs->FollowSettingsNow();
+    MeasuringFrame(fs);
+    fs->Screen().ao = false;
+    fs->Screen().softParticles = false; fs->Screen().particleLighting = false;
+    ShadowsEnabled() = false;
+    const int W = 200, H = 120;
+    const Vec3 eye{0.0f, 0.0f, 3.0f};
+    const Mat4 vp = Mat4::Perspective(50.0f, (float)W / H, 0.05f, 50.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+    const float black[4] = {0, 0, 0, 1};
+    auto unlitBox = [](Scene& s, const char* n, const Color& c, float yaw, const Vec3& at, const Vec3& scl) {
+        GameObject* g = s.CreateGameObject(n);
+        auto* m = g->AddComponent<MeshRenderer>();
+        m->mesh = Mesh::Cube(1.0f); m->color = c; m->unlit = true;
+        g->transform->localPosition = at; g->transform->localScale = scl;
+        g->transform->localRotation = Quat::Euler(0.0f, yaw, 0.0f);
+        return m;
+    };
+    // A blue pane (alpha 0.5) over a dark wall; a white puff (alpha 0.6) 0.8 m in front of the pane or 0.8 m behind it.
+    auto puff = [&](bool oit, float z, SceneRenderer::Stats* st) {
+        fs->Screen().blendedTransparency = oit;
+        Scene s{"puff and pane"};
+        s.renderSettings.skybox = false; s.renderSettings.tonemap = false;
+        R13Sun(s, 0.0f, 0.0f, 0.0f);
+        unlitBox(s, "Wall", Color(0.1f, 0.1f, 0.1f, 1.0f), 0.0f, Vec3{0, 0, -2.0f}, Vec3{8, 6, 0.1f});
+        unlitBox(s, "Blue", Color(0.0f, 0.0f, 1.0f, 0.5f), 0.0f, Vec3{0, 0, 0}, Vec3{2.0f, 1.5f, 0.01f});
+        GameObject* go = s.CreateGameObject("Puff");
+        go->transform->localPosition = Vec3{0, 0, z};
+        auto* ps = go->AddComponent<ParticleSystem>();
+        ps->emissionRate = 0.0f; ps->burstCount = 1; ps->startLifetime = 100.0f;
+        ps->startVelocity = Vec3{0, 0, 0}; ps->velocityRandom = 0.0f; ps->gravityModifier = 0.0f; ps->windInfluence = 0.0f;
+        ps->fadeOverLife = false; ps->startSize = 0.8f; ps->startColor = Color(1.0f, 1.0f, 1.0f, 0.6f);
+        ps->lighting = 0.0f; ps->softness = 0.0f;   // (shines by itself: the scene here has no light)
+        s.Start(); s.Update(0.01f); ApplySceneLight(s);
+        std::vector<std::uint8_t> px;
+        for (int k = 0; k < 2; ++k) px = rhitest::Bytes(r.RenderScene(s, vp, eye, W, H, black), W, H);
+        if (st) *st = fs->LastStats();
+        return px;
+    };
+    const Vec3 mid{0, 0, 0};
+    auto redOf = [&](const std::vector<std::uint8_t>& px) { return MeanAt(px, W, H, vp, mid, 0, 2); };
+    SceneRenderer::Stats st{}, stOff{};
+    r.SetDrawParticles(true);   // (off by default for the hosts that draw them themselves)
+    const std::vector<std::uint8_t> fOn = puff(true, 0.8f, &st), bOn = puff(true, -0.8f, nullptr);
+    const std::vector<std::uint8_t> fOff = puff(false, 0.8f, &stOff), bOff = puff(false, -0.8f, nullptr);
+    r.SetDrawParticles(false);
+    std::printf("  a white puff with a blue pane (red channel: the puff's share): in any order %.1f in front, %.1f behind;"
+                " sorted %.1f in front, %.1f behind; particle systems in the sums %u (sorted %u)\n",
+                redOf(fOn), redOf(bOn), redOf(fOff), redOf(bOff), st.oitParticleBatches, stOff.oitParticleBatches);
+    CHECK(st.oitParticleBatches == 1 && stOff.oitParticleBatches == 0 && st.particles == 1);
+    CHECK(redOf(fOn) > redOf(bOn) + 20.0);              // the nearer of the two counts more
+    CHECK(std::fabs(redOf(fOff) - redOf(bOff)) < 3.0);  // sorted, the puff is over the pane either way (as before)
+    // Glass (transmission, green) and a red pane (alpha 0.5) crossing in an X: each side shows its nearer more.
+    auto cross = [&](bool oit, SceneRenderer::Stats* out) {
+        fs->Screen().blendedTransparency = oit;
+        Scene s{"glass and pane"};
+        s.renderSettings.skybox = false; s.renderSettings.tonemap = false;
+        R13Sun(s, 30.0f, 0.0f, 0.6f);
+        unlitBox(s, "Wall", Color(0.5f, 0.5f, 0.5f, 1.0f), 0.0f, Vec3{0, 0, -1.5f}, Vec3{6, 4, 0.1f});
+        unlitBox(s, "Red", Color(1.0f, 0.0f, 0.0f, 0.5f), 25.0f, Vec3{0, 0, 0}, Vec3{2.0f, 1.0f, 0.01f});
+        GameObject* g = s.CreateGameObject("Glass");
+        auto* m = g->AddComponent<MeshRenderer>();
+        m->mesh = Mesh::Cube(1.0f); m->color = Color(0.2f, 1.0f, 0.2f, 1.0f); m->transmission = 1.0f; m->thickness = 0.01f;
+        g->transform->localScale = Vec3{2.0f, 1.0f, 0.01f};
+        g->transform->localRotation = Quat::Euler(0.0f, -25.0f, 0.0f);
+        s.Start(); s.Update(0.0f); ApplySceneLight(s);
+        std::vector<std::uint8_t> px;
+        for (int k = 0; k < 2; ++k) px = rhitest::Bytes(r.RenderScene(s, vp, eye, W, H, black), W, H);
+        if (out) *out = fs->LastStats();
+        return px;
+    };
+    const Vec3 left{-0.6f, 0.0f, 0.0f}, right{0.6f, 0.0f, 0.0f};
+    auto rg = [&](const std::vector<std::uint8_t>& px, const Vec3& p) { return MeanAt(px, W, H, vp, p, 0, 2) - MeanAt(px, W, H, vp, p, 1, 2); };
+    SceneRenderer::Stats cs{}, csOff{};
+    const std::vector<std::uint8_t> cOn = cross(true, &cs), cOff = cross(false, &csOff);
+    std::printf("  glass and a red pane crossing, red minus green: in any order %.0f left, %.0f right; sorted %.0f left, %.0f right;"
+                " glass in the sums %u (sorted %u), items %u\n", rg(cOn, left), rg(cOn, right), rg(cOff, left), rg(cOff, right),
+                cs.oitGlass, csOff.oitGlass, cs.oitItems);
+    CHECK(cs.oitGlass == 1 && cs.oitItems == 2 && csOff.oitGlass == 0 && cs.transmissive == 0);
+    CHECK(rg(cOn, left) - rg(cOn, right) > 20.0);   // the red pane nearer on the left, the glass on the right
+    CHECK(std::fabs(rg(cOff, left) - rg(cOff, right)) < 0.5 * (rg(cOn, left) - rg(cOn, right)));   // sorted: glass over both sides
+    if (shots) {
+        const int PW = 640, PH = 400;
+        auto picture = [&](bool oit, const char* name) {
+            fs->Screen().blendedTransparency = oit;
+            Scene s{"glass, panes and smoke"};
+            s.renderSettings.skybox = false; s.renderSettings.tonemap = true;
+            R13Sun(s, 40.0f, 30.0f, 1.0f);
+            auto box = [&](const Color& c, const Vec3& at, const Vec3& scl, float yaw, float trans) {
+                GameObject* g = s.CreateGameObject("Box");
+                auto* m = g->AddComponent<MeshRenderer>();
+                m->mesh = Mesh::Cube(1.0f); m->color = c; m->transmission = trans; m->thickness = 0.02f;
+                g->transform->localPosition = at; g->transform->localScale = scl;
+                g->transform->localRotation = Quat::Euler(0.0f, yaw, 0.0f);
+            };
+            box(Color(0.6f, 0.6f, 0.6f, 1.0f), Vec3{0, -0.05f, 0}, Vec3{6, 0.1f, 6}, 0.0f, 0.0f);
+            box(Color(1, 0.2f, 0.2f, 0.45f), Vec3{0, 0.6f, 0}, Vec3{2.0f, 1.2f, 0.02f}, 0.0f, 0.0f);
+            box(Color(0.3f, 0.6f, 1.0f, 1.0f), Vec3{0, 0.6f, 0}, Vec3{2.0f, 1.2f, 0.02f}, 60.0f, 1.0f);    // glass
+            box(Color(0.3f, 1.0f, 0.4f, 1.0f), Vec3{0, 0.6f, 0}, Vec3{2.0f, 1.2f, 0.02f}, 120.0f, 1.0f);   // glass
+            GameObject* go = s.CreateGameObject("Smoke");
+            go->transform->localPosition = Vec3{0, 0.2f, 0};
+            auto* ps = go->AddComponent<ParticleSystem>();
+            ps->emissionRate = 0.0f; ps->burstCount = 24; ps->startLifetime = 100.0f; ps->seed = 7;
+            ps->startVelocity = Vec3{0, 0, 0}; ps->velocityRandom = 0.0f; ps->gravityModifier = 0.0f; ps->windInfluence = 0.0f;
+            ps->fadeOverLife = false; ps->startSize = 0.5f; ps->startColor = Color(0.9f, 0.9f, 0.9f, 0.35f);
+            ps->shape = ParticleSystem::Shape::Box; ps->boxSize = Vec3{1.6f, 1.0f, 1.6f};
+            s.Start(); s.Update(0.01f); ApplySceneLight(s);
+            const Vec3 pe{1.2f, 1.6f, 2.6f};
+            const Mat4 pvp = Mat4::Perspective(50.0f, (float)PW / PH, 0.05f, 50.0f) * Mat4::LookAt(pe, Vec3{0, 0.5f, 0}, Vec3{0, 1, 0});
+            const float bg[4] = {0.1f, 0.1f, 0.12f, 1};
+            std::vector<std::uint8_t> px;
+            for (int k = 0; k < 2; ++k) px = rhitest::Bytes(r.RenderScene(s, pvp, pe, PW, PH, bg), PW, PH);
+            SaveRound13Shot(shots, name, px, PW, PH);
+            std::printf("  (picture %s: %.1f ms a frame at 640 x 400)\n", name, FrameMs(r, s, pvp, pe, PW, PH, 6));
+        };
+        r.SetDrawParticles(true);
+        picture(false, "okr_r14_glass_smoke_sorted.png");
+        picture(true, "okr_r14_glass_smoke_anyorder.png");
+        r.SetDrawParticles(false);
+    }
+}
+
 void Round14(OkayRenderer& r, const char* shots) {
     Round14SeeThroughReceiver(r, shots);
+    Round14BlendedMore(r, shots);
 }
 
 } // namespace

@@ -63,9 +63,10 @@ static_assert(ShadowPlan::kMaxLocalTilesAll == 64, "SceneRenderer::m_localKey ho
 // (Sky.hpp); 76 the colour pass; 77..79 the alpha-blended items' weighted sums and their composite (round 13); 80 the post
 // chain's half-size distances; 81..83 the screen effects' motion, surface and reflection weight passes (they read nothing
 // the colour pass writes, so they come before the first view that does; editor speed round 3); 84..88 the opaque frame
-// copied for the see-through items; 89 the water's distance picture (when 70 did not draw it); 90 the caustics (Water.hpp;
-// the FFT ocean's dispatches go in view 0, before both); 91 the see-through items and the water; 92 on the rest of the
-// screen effects and the post chain; 120 the probe captures' face copy
+// copied for the see-through items; 89..91 the weighted sums and composite when glass is mixed in any order too (round
+// 14); 92 the water's distance picture (when 70 did not draw it); 93 the caustics (Water.hpp; the FFT ocean's dispatches go
+// in view 0, before both); 94 the see-through items and the water; 95 on the rest of the screen effects and the post
+// chain; 120 the probe captures' face copy
 // (ReflectionProbes.cpp); the occluder, present and read-back views at the end.
 constexpr std::uint16_t kLocalViewEnd = kLocalViewBase + ShadowPlan::kMaxLocalTilesAll;    // 68: after up to 64 local tiles
 constexpr std::uint16_t kSunTintView = kLocalViewEnd, kLocalTintView = kLocalViewEnd + 1;  // 68, 69: shadow_tint.okayshader
@@ -84,10 +85,14 @@ constexpr std::uint16_t kOitAccumView = kColorView + 1, kOitRevealView = kColorV
 constexpr std::uint16_t kDepthView = kColorView + 4;     // linear depth for the post chain (half size)
 constexpr std::uint16_t kMotionView = kColorView + 5;    // 3 views: DrawMotion's modes 0, 1 and 2
 constexpr std::uint16_t kRefractView = kColorView + 8;   // 5 views: the opaque frame copied for the see-through items
-constexpr std::uint16_t kWaterDistView = kColorView + 13;     // the opaque scene's distances for the water (Water.hpp)
-constexpr std::uint16_t kWaterCausticView = kColorView + 14;  // the caustics picture
-constexpr std::uint16_t kTransView = kColorView + 15;    // the see-through items (MeshRenderer::transmission) and the water
-constexpr std::uint16_t kPostView = kColorView + 16;     // the post chain's first pass
+// Round 14: in a frame whose glass (transmission) is mixed in any order too, the weighted sums and their composite come
+// after the frame copy the glass refracts (then views 77..79 draw nothing).
+constexpr std::uint16_t kOitLateAccumView = kColorView + 13, kOitLateRevealView = kColorView + 14;
+constexpr std::uint16_t kOitLateCompositeView = kColorView + 15;
+constexpr std::uint16_t kWaterDistView = kColorView + 16;     // the opaque scene's distances for the water (Water.hpp)
+constexpr std::uint16_t kWaterCausticView = kColorView + 17;  // the caustics picture
+constexpr std::uint16_t kTransView = kColorView + 18;    // the see-through items (MeshRenderer::transmission) and the water
+constexpr std::uint16_t kPostView = kColorView + 19;     // the post chain's first pass
 // Ray-traced global illumination: the probes' rays and their update take the last two local-tile views (a traced frame
 // then draws at most 62 local tiles).
 constexpr std::uint16_t kGIRayView = kLocalViewEnd - 2, kGIUpdateView = kLocalViewEnd - 1;
@@ -3901,6 +3906,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     m_transItems.clear();
     m_waterItems.clear();
     m_oitItems.clear();
+    m_oitGlass.clear();
     // A Water component's surface: drawn with lit WATER after the frame copy (Water.hpp), when that program was built.
     auto waterOf = [&](const visibility::Item& it) -> const Water* {
         if (!WaterSurfaces() || !m_waterProg.Valid() || !it.go || it.batched || !it.mr || it.mr->shader == MeshRenderer::Shader::Custom) return nullptr;
@@ -3962,7 +3968,10 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         setFrameUniforms();
         Uniform("u_object", model.m);
         setMaterial(mat);
-        if (oitPass) { const float rf[4] = {0.0f, (float)oitPass, 0.0f, 0.0f}; Uniform("u_refract", rf); }
+        if (oitPass) {   // (round 14: glass in the sums reads the frame copy, m_refractBound)
+            const float rf[4] = {m_refractBound ? 1.0f : 0.0f, (float)oitPass, caps.originBottomLeft ? 0.0f : 1.0f, 0.0f};
+            Uniform("u_refract", rf);
+        }
         if (water) SetWaterUniforms(it);
         // Every binding of one draw (bgfx forgets them after each submit): the material's pictures, the shadow atlases, the
         // masks, a custom surface's own, then the state and the submit. Called once, or once per material slot.
@@ -4110,47 +4119,60 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         if (m_drawn[i]) { ++i; continue; }   // drawn in an instanced group before the instance space ran out
         const visibility::Item& it = items[i++];
         if (waterOf(it)) { m_waterItems.push_back(i - 1); continue; }        // after the copy of the frame (below)
-        if (transmissive(it)) { m_transItems.push_back(i - 1); continue; }   // after the copy of the frame (below)
+        if (transmissive(it)) { (oitReady ? m_oitGlass : m_transItems).push_back(i - 1); continue; }   // after the frame copy
         if (oitReady && it.mr && it.mr->Blended()) { m_oitItems.push_back(i - 1); continue; }   // round 13: after the meshes
         drawItem(it, kColorView);
     }
     // ---- round 13: the alpha-blended items mixed in any order (weighted blended OIT, oit.okayshader): their sums against
-    // the colour pass's depth (views 77, 78), then the composite over the colour target (view 79; the particles follow it
-    // there). Where the targets cannot be made they are drawn in the colour pass as before (back to front). ----
-    bool oitDrawn = false;
-    if (!m_oitItems.empty()) {
-        if (EnsureOitTargets(w, h)) {
-            ViewDesc ov = cv;
-            ov.target = m_oitAccum; ov.clearDepth = false;
-            for (float& c : ov.clear) c = 0.0f;
-            m_dev.SetView(kOitAccumView, ov);
-            ov.target = m_oitReveal;
-            for (float& c : ov.clear) c = 1.0f;
-            m_dev.SetView(kOitRevealView, ov);
-            for (int pass = 1; pass <= 2; ++pass) {
-                oitPass = pass;
-                for (std::size_t idx : m_oitItems) drawItem(items[idx], pass == 1 ? kOitAccumView : kOitRevealView);
-            }
-            oitPass = 0;
-            ViewDesc compose = cv;
-            compose.clearColor = false; compose.clearDepth = false;
-            m_dev.SetView(kOitCompositeView, compose);
-            SamplerDesc pts;
-            pts.clamp = true; pts.linear = false;
-            m_oitProg.Uniform4("u_uvFlip", caps.originBottomLeft ? 0.0f : 1.0f);
-            m_oitProg.Texture("accum", m_dev.RenderTargetColor(m_oitAccum), pts);
-            m_oitProg.Texture("reveal", m_dev.RenderTargetColor(m_oitReveal), pts);
-            m_quad.Bind();
-            RenderState os;
-            os.depth = RenderState::Depth::Off; os.depthWrite = false; os.cull = RenderState::Cull::None;
-            os.blend = RenderState::Blend::Alpha;
-            m_oitProg.Submit(kOitCompositeView, os);
-            oitDrawn = true;
-            m_stats.oitItems = (std::uint32_t)m_oitItems.size();
-        } else {
+    // the colour pass's depth (views 77, 78), then the composite over the colour target (view 79). Round 14: the
+    // alpha-blended particles go into the sums too (the added-light ones after the composite), and so does glass with
+    // transmission: in a frame that has glass the sums and the composite move after the frame copy the glass refracts
+    // (views 89..91; the copy then holds the opaque frame only). Where the targets cannot be made the items are drawn in the
+    // colour pass as before (back to front) and the glass after the copy. ----
+    bool oitTargets = false;
+    if (!m_oitItems.empty() || !m_oitGlass.empty()) {
+        oitTargets = EnsureOitTargets(w, h);
+        if (!oitTargets) {
             for (std::size_t idx : m_oitItems) drawItem(items[idx], kColorView);
+            m_transItems.insert(m_transItems.end(), m_oitGlass.begin(), m_oitGlass.end());
+            m_oitItems.clear();
+            m_oitGlass.clear();
         }
     }
+    // The sums (views accumV, revealV) of the items, the glass and the particles (drawParticlesOit: with pass 1 or 2), then
+    // the composite (view composeV).
+    std::function<void(int)> drawParticlesOit;
+    auto oitSums = [&](std::uint16_t accumV, std::uint16_t revealV, std::uint16_t composeV) {
+        ViewDesc ov = cv;
+        ov.target = m_oitAccum; ov.clearDepth = false;
+        for (float& c : ov.clear) c = 0.0f;
+        m_dev.SetView(accumV, ov);
+        ov.target = m_oitReveal;
+        for (float& c : ov.clear) c = 1.0f;
+        m_dev.SetView(revealV, ov);
+        for (int pass = 1; pass <= 2; ++pass) {
+            oitPass = pass;
+            for (std::size_t idx : m_oitItems) drawItem(items[idx], pass == 1 ? accumV : revealV);
+            for (std::size_t idx : m_oitGlass) drawItem(items[idx], pass == 1 ? accumV : revealV);
+            if (drawParticlesOit) drawParticlesOit(pass);
+        }
+        oitPass = 0;
+        ViewDesc compose = cv;
+        compose.clearColor = false; compose.clearDepth = false;
+        m_dev.SetView(composeV, compose);
+        SamplerDesc pts;
+        pts.clamp = true; pts.linear = false;
+        m_oitProg.Uniform4("u_uvFlip", caps.originBottomLeft ? 0.0f : 1.0f);
+        m_oitProg.Texture("accum", m_dev.RenderTargetColor(m_oitAccum), pts);
+        m_oitProg.Texture("reveal", m_dev.RenderTargetColor(m_oitReveal), pts);
+        m_quad.Bind();
+        RenderState os;
+        os.depth = RenderState::Depth::Off; os.depthWrite = false; os.cull = RenderState::Cull::None;
+        os.blend = RenderState::Blend::Alpha;
+        m_oitProg.Submit(composeV, os);
+        m_stats.oitItems = (std::uint32_t)(m_oitItems.size() + m_oitGlass.size());
+        m_stats.oitGlass = (std::uint32_t)m_oitGlass.size();
+    };
     // The volumetric clouds inside the frame: in front of meshes farther than the clouds' base, behind nearer ones.
     if (m_stats.clouds) m_stats.cloudsInFrame = m_sky.DrawCloudsInFrame(kColorView, toDevice * cvp, hdr);
     {
@@ -4162,6 +4184,8 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     }
 
     // ---- particles inside the frame (after the meshes, depth-tested against them) -------------------------------------
+    ParticleFrameLight particleLight;
+    bool particlesReady = false;   // the particle pass made and the frame's light gathered (drawn below: over, or in the sums)
     if (m_drawParticles) {
         bool any = false;   // nothing is made for a scene without live particles
         for (const auto& up : scene.Objects()) {
@@ -4198,13 +4222,28 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
                     pl.distanceFar = ssao::kFar;
                 }
             }
-            m_stats.particles = (std::uint32_t)m_particles.Draw(oitDrawn ? kOitCompositeView : kColorView, scene, cvp, eye, hdr, ignore,
-                                                                &SceneRenderer::TextureForCb, this, pl);
-            m_stats.particleBatches = (std::uint32_t)m_particles.LastBatches();
-            m_stats.particlesLit = (std::uint32_t)m_particles.LastLit();
-            m_stats.particlesShadowed = (std::uint32_t)m_particles.LastShadowed();
-            m_stats.particlesSoft = (std::uint32_t)m_particles.LastSoft();
+            particleLight = pl;
+            particlesReady = true;
         }
+    }
+    // One particle draw (ParticleFrameLight::oit: 0 all over the frame, 1 and 2 the blended systems into the sums, 3 the
+    // added-light ones after the composite), its counts added to the frame's.
+    auto particlesDraw = [&](std::uint16_t view, int oit) {
+        particleLight.oit = oit;
+        const std::size_t n = m_particles.Draw(view, scene, cvp, eye, hdr, ignore, &SceneRenderer::TextureForCb, this, particleLight);
+        if (oit == 2) { m_stats.oitParticleBatches += (std::uint32_t)m_particles.LastBatches(); return; }   // (pass 1 counted the particles)
+        m_stats.particles += (std::uint32_t)n;
+        m_stats.particleBatches += (std::uint32_t)m_particles.LastBatches();
+        m_stats.particlesLit += (std::uint32_t)m_particles.LastLit();
+        m_stats.particlesShadowed += (std::uint32_t)m_particles.LastShadowed();
+        m_stats.particlesSoft += (std::uint32_t)m_particles.LastSoft();
+    };
+    if (particlesReady && oitTargets) drawParticlesOit = [&](int pass) { particlesDraw(pass == 1 ? kOitAccumView : kOitRevealView, pass); };
+    if (oitTargets && m_oitGlass.empty()) {   // round 13's place: right after the colour pass
+        oitSums(kOitAccumView, kOitRevealView, kOitCompositeView);
+        if (particlesReady) particlesDraw(kOitCompositeView, 3);
+    } else if (particlesReady && !oitTargets) {
+        particlesDraw(kColorView, 0);
     }
 
     // ---- see-through items (MeshRenderer::transmission): the opaque frame (with the sky, the alpha-blended items and the
@@ -4230,7 +4269,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
             m_waterFrame.distance = true;
         }
     }
-    if (!m_transItems.empty() || !m_waterItems.empty()) {
+    if (!m_transItems.empty() || !m_waterItems.empty() || !m_oitGlass.empty()) {
         bool copied = false;
         float rects[12] = {};
         const TextureFormat cf = hdr ? TextureFormat::RGBA16F : TextureFormat::RGBA8;
@@ -4250,17 +4289,24 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
                 }
             }
         }
-        ViewDesc tv = cv;
-        tv.clearColor = false; tv.clearDepth = false;
-        m_dev.SetView(kTransView, tv);
         setFrameUniforms();
-        const float refractU[4] = {copied ? 1.0f : 0.0f, 0.0f, caps.originBottomLeft ? 0.0f : 1.0f, 0.0f};
-        Uniform("u_refract", refractU);
         Uniform("u_refractRect", rects, 3);
         const Mat4 refractVp = cvp;
         Uniform("u_refractVP", refractVp.m);
         if (copied) { const float noAo[4] = {0.0f, 0.0f, 0.0f, 0.0f}; Uniform("u_aoInfo", noAo); }   // the slot holds the copy
         m_refractBound = copied;
+        // Round 14: glass mixed in any order: the sums after the copy (the see-through items, the glass, the blended
+        // particles), their composite, then the added-light particles over it.
+        if (!m_oitGlass.empty()) {
+            if (particlesReady) drawParticlesOit = [&](int pass) { particlesDraw(pass == 1 ? kOitLateAccumView : kOitLateRevealView, pass); };
+            oitSums(kOitLateAccumView, kOitLateRevealView, kOitLateCompositeView);
+            if (particlesReady) particlesDraw(kOitLateCompositeView, 3);
+        }
+        ViewDesc tv = cv;
+        tv.clearColor = false; tv.clearDepth = false;
+        m_dev.SetView(kTransView, tv);
+        const float refractU[4] = {copied ? 1.0f : 0.0f, 0.0f, caps.originBottomLeft ? 0.0f : 1.0f, 0.0f};
+        Uniform("u_refract", refractU);
         for (std::size_t idx : m_waterItems) drawItem(items[idx], kTransView);   // the water first: glass may stand in it
         for (std::size_t idx : m_transItems) drawItem(items[idx], kTransView);
         m_refractBound = false;

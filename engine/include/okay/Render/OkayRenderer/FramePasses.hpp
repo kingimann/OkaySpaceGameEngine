@@ -207,6 +207,11 @@ struct ParticleFrameLight {
     bool soft = false;                  ///< the renderer's switch (ScreenSettings::softParticles) and a distance picture
     TextureHandle distance;             ///< the opaque scene's distances at the frame's size (invalid: hard edges)
     float distanceFar = 1.0f;           ///< the distance its value 1 stands for
+    /// Round 14, see-through in any order (oit.okayshader): 0 every system drawn over the frame, back to front; 1 and 2
+    /// the alpha-blended systems only, into the weighted sums (added up) and the share let through (multiplied); 3 the
+    /// added-light systems only (after the composite: adding light does not depend on the order). 2 and 3 draw what the
+    /// call before them gathered.
+    int oit = 0;
 };
 
 /// Particle Systems inside the frame (particles.okayshader): every live particle as one instance of a camera-facing

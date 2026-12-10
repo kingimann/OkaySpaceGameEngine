@@ -28,6 +28,8 @@
 // b the distance, a 0.4: TAA takes the nearest motion with alpha above 0.3 in a pixel's 3 x 3 (a surface's 1 or a puff's
 // 0.4; the sky's 0.25 only where there is neither), while AO, SSR and the contact shadows, which test 0.5, skip it.
 // Only the puff's solid part (alpha 0.5 and up) writes; the rest keeps what is behind it.
+// Round 14: with u_pScreen.w the alpha-blended systems go into see-through in any order's sums as lit's see-through
+// surfaces do (oit.okayshader), so a puff behind a pane and one in front of it are mixed by their distances.
 // Our own code and formulation: Lambert's cosine law softened for a thin medium (a constant plus a cosine term), the
 // lights' falloff as lit has it, the fade a linear ramp of the gap behind the particle.
 shader "Okay/Particles";
@@ -68,6 +70,8 @@ uniform vec4 u_pShadow;          // x 1 with the sun's cascades, y cascades, z t
 uniform mat4 u_pCascade[4];      // world -> a cascade's (u, v, depth)
 uniform vec4 u_pCascadeSphere[4];   // xyz centre, w radius
 uniform vec4 u_pScreen;          // x 1 with the distance picture, y the distance its 1 stands for, z 1: its rows start at the top
+                                 // w (round 14) 1 or 2: into see-through in any order's sums (oit.okayshader; the alpha-blended
+                                 // systems): 1 the colour x alpha x the distance weight and alpha x the weight, 2 1 - alpha
 uniform mat4 u_mViewProj;        // MOTION: this frame's view-projection without the jitter (OpenGL clip space)
 uniform mat4 u_mPrevViewProj;    // MOTION: last frame's
 uniform mat4 u_stMap;            // TINT: world -> the depth tile's (u, v, depth), each 0..1 (shadow_tint.okayshader's)
@@ -220,5 +224,11 @@ fragment {
             if (dn < 0.999) c.a *= clamp((dn * u_pScreen.y - length(u_eye.xyz - v_world)) / u_particle.w, 0.0, 1.0);
         }
         color = c;
+        if (u_pScreen.w > 0.5) {   // round 14: lit's weight (McGuire and Bavoil's equation 7, as lit.okayshader's u_refract.y)
+            float oa = clamp(c.a, 0.0, 1.0);
+            float od = length(u_eye.xyz - v_world);
+            float ow = oa * clamp(10.0 / (0.00001 + pow(od / 5.0, 2.0) + pow(od / 200.0, 6.0)), 0.01, 3000.0);
+            color = u_pScreen.w < 1.5 ? vec4(c.rgb * ow, ow) : vec4(1.0 - oa);
+        }
     }
 }

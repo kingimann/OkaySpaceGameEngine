@@ -624,7 +624,7 @@ std::size_t ParticleFramePass::DrawShadowTint(std::uint16_t view, const Scene& s
         st.depth = RenderState::Depth::Off;
         st.depthWrite = false;
         st.cull = RenderState::Cull::None;
-        st.blend = RenderState::Blend::Multiply;   // the map times what this puff lets through
+        st.blend = RenderState::Blend::MultiplyMax;   // the map times what this puff lets through; alpha its nearest 1 - depth
         m_tintProg.Submit(view, st);
         drawn += 1;
     }
@@ -637,7 +637,7 @@ std::size_t ParticleFramePass::Draw(std::uint16_t view, const Scene& scene, cons
     m_lastBatches = m_lastLit = m_lastShadowed = m_lastSoft = 0;
     if (!m_dev || !m_prog.Valid()) return 0;
     Impl& I = *m_impl;
-    Gather(scene, vp, eye, linearOut, ignore, textureFor, user);
+    if (light.oit < 2) Gather(scene, vp, eye, linearOut, ignore, textureFor, user);   // (2, 3: the gathering of the call before)
     const rhi::ParticleView& pv = I.view;
     const std::vector<rhi::ParticleInstance>& inst = I.gather.InstanceData();
     const std::vector<rhi::ParticlePass::Batch>& batches = I.gather.BatchData();
@@ -659,6 +659,9 @@ std::size_t ParticleFramePass::Draw(std::uint16_t view, const Scene& scene, cons
     for (std::size_t bi : I.order) {
         const rhi::ParticlePass::Batch& b = batches[bi];
         if (b.count == 0) continue;
+        const bool added = b.blend == rhi::ParticleBlend::Additive;
+        if ((light.oit == 1 || light.oit == 2) && added) continue;   // (round 14: added light after the composite)
+        if (light.oit == 3 && !added) continue;
         I.Records(inst, b);
         if (!m_dev->SetTransientInstances(I.records.data(), b.count, 64)) {
             m_error = "the frame's instance space ran out";
@@ -685,7 +688,8 @@ std::size_t ParticleFramePass::Draw(std::uint16_t view, const Scene& scene, cons
                         std::min(std::max(light.shadowStrength, 0.0f), 1.0f), 0.0f);
         m_prog.Uniform("u_pCascade", cascadesOk ? light.cascadeMatrices : kNoCascades, 4);
         m_prog.Uniform("u_pCascadeSphere", cascadesOk ? light.cascadeSpheres : kZero, 4);
-        m_prog.Uniform4("u_pScreen", distOk ? 1.0f : 0.0f, light.distanceFar, m_dev->GetCaps().originBottomLeft ? 0.0f : 1.0f, 0.0f);
+        m_prog.Uniform4("u_pScreen", distOk ? 1.0f : 0.0f, light.distanceFar, m_dev->GetCaps().originBottomLeft ? 0.0f : 1.0f,
+                        light.oit == 1 || light.oit == 2 ? (float)light.oit : 0.0f);
         // Every slot right before the submit (bgfx forgets a draw's textures after each submit; Direct3D 11 then reads
         // nothing): the shadow slot needs a depth texture even when unused, the renderer's stand-in.
         SamplerDesc lin; lin.clamp = true;
@@ -700,7 +704,9 @@ std::size_t ParticleFramePass::Draw(std::uint16_t view, const Scene& scene, cons
         st.depth = RenderState::Depth::LessEqual;
         st.depthWrite = false;
         st.cull = RenderState::Cull::None;
-        st.blend = b.blend == rhi::ParticleBlend::Additive ? RenderState::Blend::Add : RenderState::Blend::Over;
+        st.blend = added ? RenderState::Blend::Add : RenderState::Blend::Over;
+        if (light.oit == 1) st.blend = RenderState::Blend::Sum;        // round 14: the weighted sums
+        if (light.oit == 2) st.blend = RenderState::Blend::Multiply;   // and the share let through
         m_prog.Submit(view, st);
         drawn += b.count;
         ++m_lastBatches;

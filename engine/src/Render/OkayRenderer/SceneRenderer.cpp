@@ -296,6 +296,13 @@ void IndexCorners(const std::vector<float>& corners, int floatsPerVertex, std::v
     }
 }
 
+// Round 16 (c): a Hair material's step into the hair for its light inside (a quarter of Thickness, 1 cm when 0: lit's round
+// 15 rule); 0 for any other material.
+static float HairStep(const MeshRenderer& mr) {
+    if (mr.shader != MeshRenderer::Shader::Hair || mr.unlit) return 0.0f;
+    return mr.thickness > 0.0f ? mr.thickness * 0.25f : 0.01f;
+}
+
 const char* PassOfView(std::uint16_t view, std::uint32_t maxViews) {
     if (view < kSkyViewBase) return "shadows";   // 0-3 the sun's cascades, kLocalViewBase.. the local light tiles, the screen shadows
     if (view < kColorView) return "clouds";
@@ -5391,10 +5398,15 @@ void SceneRenderer::RayTracingDraw(const Mat4& vp, const Vec3& eye, int w, int h
     const std::uint32_t before = m_stats.rtDraws;
     DrawOpaqueItems(0, m_rtShadowProg, m_rtShadowSkin, all, set, nullptr, true);
     m_stats.rtSeeThrough = m_stats.rtDraws - before;
-    // View 1: the sun's shadow and the occlusion of every visible opaque item.
+    // View 1: the sun's shadow and the occlusion of every visible opaque item. (Round 16: copies are grouped by their hair
+    // step too, u_rtHair being a per-draw value.)
     v.target = m_rtShadowRt;
     m_dev.SetView(1, v);
-    DrawOpaqueItems(1, m_rtShadowProg, m_rtShadowSkin, all, set, &m_rtShadowInst);
+    const std::function<bool(const visibility::Item&, PassKey&)> byHair = [](const visibility::Item& it, PassKey& k) {
+        k[1] = it.mr ? HairStep(*it.mr) : 0.0f;
+        return true;
+    };
+    DrawOpaqueItems(1, m_rtShadowProg, m_rtShadowSkin, all, set, &m_rtShadowInst, false, nullptr, nullptr, false, &byHair);
     // View 2: the mirror rays of the smooth, reflective items (lit's own roughness from the shininess; maps not read here).
     v.target = m_rtReflectRt;
     v.clear[0] = v.clear[1] = v.clear[2] = v.clear[3] = 0.0f;
@@ -5413,7 +5425,7 @@ void SceneRenderer::RayTracingDraw(const Mat4& vp, const Vec3& eye, int w, int h
     v.target = m_rtLocalRt;
     v.clear[0] = v.clear[1] = v.clear[2] = v.clear[3] = 1.0f;
     m_dev.SetView(3, v);
-    if (m_stats.rtLocalLights > 0) DrawOpaqueItems(3, m_rtLocalProg, m_rtLocalSkin, all, set, &m_rtLocalInst);
+    if (m_stats.rtLocalLights > 0) DrawOpaqueItems(3, m_rtLocalProg, m_rtLocalSkin, all, set, &m_rtLocalInst, false, nullptr, nullptr, false, &byHair);
     // The water's traced reflections (round 7): when a Water is in view, its normals (lit WATER 2) and its mirror rays
     // (MODE 1 WATER) are drawn into these two views later in the frame (RayTracingWater, after its waves are computed);
     // set and cleared here so the resolve below can rely on them.
@@ -5526,6 +5538,10 @@ void SceneRenderer::RayTraceUniforms(PassProgram& p, const visibility::Item& it,
     const float frameU[4] = {(float)std::fmod((double)SequenceFrame() * 0.6180339887, 1.0), rough, mask ? 1.0f : 0.0f,
                              m_dev.GetCaps().originBottomLeft ? 1.0f : 0.0f};
     p.Uniform("u_rtFrame", frameU);
+    // Round 16 (c): a Hair material's step into the hair (a quarter of its Thickness, 1 cm when 0; lit's round 15 rule):
+    // its shadow rays keep light by the nearest blocker's distance.
+    const float hairU[4] = {imr && !water ? HairStep(*imr) : 0.0f, 0.0f, 0.0f, 0.0f};
+    p.Uniform("u_rtHair", hairU);
     p.Uniform("u_rtPrevVP", m_rtPrevVp.m);
     SamplerDesc maskSmp;
     maskSmp.linear = false; maskSmp.clamp = true;

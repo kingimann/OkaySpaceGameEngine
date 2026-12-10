@@ -2521,6 +2521,39 @@ void Round15Particles(OkayRenderer& r, const char* shots) {
 }
 
 // (c) Hair: a picture's strands (their fading ends kept, their brightness in the highlights) and light inside the hair.
+// Round 15's two sheets (round 16's light inside the hair for lamps and traced frames shares them): a 3 m sheet on the
+// ground, a 2 m one `gap` higher over its left part (Thickness 1.2 m: 30 cm steps), lit at 45 degrees toward +x by the sun
+// or (`lamp`) by a spot light 5.7 m back along the same line. The lower sheet's luma where the upper's shadow falls.
+double R15HairSheets(OkayRenderer& r, const Mat4& vp, const Vec3& eye, int W, int H, float gap, MeshRenderer::Shader shader, bool lamp) {
+    const float black[4] = {0, 0, 0, 1};
+    Scene s{"hair sheets"};
+    s.renderSettings.skybox = false; s.renderSettings.tonemap = false;
+    GameObject* sun = s.CreateGameObject("Sun");
+    Light* sl = sun->AddComponent<Light>();
+    sl->intensity = lamp ? 0.0005f : 1.0f; sl->ambient = 0.1f; sl->castShadows = !lamp;
+    sun->transform->LookAt(Vec3{1.0f, -1.0f, 0.0f});   // toward +x and down: shadows fall gap metres toward +x
+    if (lamp) {
+        GameObject* lg = s.CreateGameObject("Lamp");
+        Light* l = lg->AddComponent<Light>();
+        l->type = Light::Type::Spot; l->spotAngle = 60.0f; l->range = 12.0f; l->intensity = 3.0f;
+        lg->transform->localPosition = Vec3{-3.75f, 4.0f, 0.3f};
+        lg->transform->LookAt(Vec3{0.25f, 0.0f, 0.3f});
+    }
+    auto sheet = [&](float x, float y, float size) {
+        GameObject* g = s.CreateGameObject("Sheet");
+        auto* m = g->AddComponent<MeshRenderer>();
+        m->mesh = Mesh::Cube(1.0f); m->color = Color(0.6f, 0.45f, 0.3f, 1.0f); m->shader = shader;
+        m->roughness = 0.6f; m->thickness = 1.2f;
+        g->transform->localPosition = Vec3{x, y, 0}; g->transform->localScale = Vec3{size, 0.01f, 3.0f};
+    };
+    sheet(0.5f, 0.0f, 3.0f);   // the lower sheet, x -1 .. 2
+    if (gap > 0.0f) sheet(-1.0f, gap, 2.0f);   // the upper one, x -2 .. 0, `gap` higher
+    s.Start(); s.Update(0.0f); ApplySceneLight(s);
+    std::vector<std::uint8_t> px;
+    for (int k = 0; k < 4; ++k) px = rhitest::Bytes(r.RenderScene(s, vp, eye, W, H, black), W, H);   // (the traced history settles)
+    return MeanAt(px, W, H, vp, Vec3{0.25f, 0.005f, 0.3f}, 3, 1);   // (in the shadow, not under the upper sheet)
+}
+
 void Round15Hair(OkayRenderer& r, const char* shots) {
     SceneRenderer* fs = r.Scene3D();
     if (!fs) return;
@@ -2579,26 +2612,7 @@ void Round15Hair(OkayRenderer& r, const char* shots) {
         const int W = 160, H = 120;
         const Vec3 eye{2.0f, 2.5f, 2.5f};
         const Mat4 vp = Mat4::Perspective(45.0f, (float)W / H, 0.05f, 50.0f) * Mat4::LookAt(eye, Vec3{0.3f, 0, 0}, Vec3{0, 1, 0});
-        auto sheets = [&](float gap, MeshRenderer::Shader shader) {
-            Scene s{"hair sheets"};
-            s.renderSettings.skybox = false; s.renderSettings.tonemap = false;
-            GameObject* sun = s.CreateGameObject("Sun");
-            Light* sl = sun->AddComponent<Light>();
-            sl->intensity = 1.0f; sl->ambient = 0.1f;
-            sun->transform->LookAt(Vec3{1.0f, -1.0f, 0.0f});   // toward +x and down: shadows fall gap metres toward +x
-            auto sheet = [&](float x, float y, float size) {
-                GameObject* g = s.CreateGameObject("Sheet");
-                auto* m = g->AddComponent<MeshRenderer>();
-                m->mesh = Mesh::Cube(1.0f); m->color = Color(0.6f, 0.45f, 0.3f, 1.0f); m->shader = shader;
-                m->roughness = 0.6f; m->thickness = 1.2f;
-                g->transform->localPosition = Vec3{x, y, 0}; g->transform->localScale = Vec3{size, 0.01f, 3.0f};
-            };
-            sheet(0.5f, 0.0f, 3.0f);   // the lower sheet, x -1 .. 2
-            if (gap > 0.0f) sheet(-1.0f, gap, 2.0f);   // the upper one, x -2 .. 0, `gap` higher
-            s.Start(); s.Update(0.0f); ApplySceneLight(s);
-            const std::vector<std::uint8_t> px = TwoFrames(r, s, vp, eye, W, H, black);
-            return MeanAt(px, W, H, vp, Vec3{0.25f, 0.005f, 0.3f}, 3, 1);   // (in the shadow, not under the upper sheet)
-        };
+        auto sheets = [&](float gap, MeshRenderer::Shader shader) { return R15HairSheets(r, vp, eye, W, H, gap, shader, false); };
         const double open = sheets(0.0f, MeshRenderer::Shader::Hair);
         const double nearHair = sheets(0.45f, MeshRenderer::Shader::Hair), farHair = sheets(1.8f, MeshRenderer::Shader::Hair);
         const double nearStd = sheets(0.45f, MeshRenderer::Shader::Standard), openStd = sheets(0.0f, MeshRenderer::Shader::Standard);
@@ -2980,9 +2994,43 @@ void Round16Particles(OkayRenderer& r, const char* shots) {
     }
 }
 
+// (c) Light inside hair for lamps (their shadow tiles) and in ray-traced frames (the sun's and the lamps' traced rays).
+void Round16Hair(OkayRenderer& r, const char* shots) {
+    SceneRenderer* fs = r.Scene3D();
+    if (!fs) return;
+    TEST_STEP("round 16: light inside the hair also from a lamp's shadow tile and from the traced sun and lamp");
+    R11Keep keep(fs);
+    fs->FollowSettingsNow();
+    MeasuringFrame(fs);
+    fs->Screen().ao = false; fs->Screen().softShadows = false;
+    ShadowsEnabled() = true;
+    SceneRenderer::RayTracedGI() = false;
+    const int W = 160, H = 120;
+    const Vec3 eye{2.0f, 2.5f, 2.5f};
+    const Mat4 vp = Mat4::Perspective(45.0f, (float)W / H, 0.05f, 50.0f) * Mat4::LookAt(eye, Vec3{0.3f, 0, 0}, Vec3{0, 1, 0});
+    struct Way { const char* name; bool traced, lamp; };
+    const Way ways[3] = {{"a lamp's shadow tile", false, true}, {"the traced sun", true, false}, {"a traced lamp", true, true}};
+    for (const Way& w : ways) {
+        SceneRenderer::RayTracing() = w.traced;
+        auto sheets = [&](float gap, MeshRenderer::Shader shader) { return R15HairSheets(r, vp, eye, W, H, gap, shader, w.lamp); };
+        const double open = sheets(0.0f, MeshRenderer::Shader::Hair);
+        const double nearHair = sheets(0.45f, MeshRenderer::Shader::Hair), farHair = sheets(1.8f, MeshRenderer::Shader::Hair);
+        const double nearStd = sheets(0.45f, MeshRenderer::Shader::Standard), openStd = sheets(0.0f, MeshRenderer::Shader::Standard);
+        const SceneRenderer::Stats st = fs->LastStats();
+        std::printf("  hair sheets, %s (traced %s, traced lamps %u): the lower one in the upper's shadow %.1f with a 45 cm gap,"
+                    " %.1f with 1.8 m, %.1f open; Standard %.1f / %.1f open\n", w.name, st.rayTraced ? "yes" : "no", st.rtLocalLights,
+                    nearHair, farHair, open, nearStd, openStd);
+        CHECK(st.rayTraced == w.traced && (!w.traced || !w.lamp || st.rtLocalLights >= 1));
+        CHECK(nearHair > farHair + 0.2 * (open - farHair));
+        CHECK(nearStd < openStd - 0.5 * (open - farHair));
+    }
+    (void)shots;
+}
+
 void Round16(OkayRenderer& r, const char* shots) {
     Round16TerrainRays(r, shots);
     Round16Particles(r, shots);
+    Round16Hair(r, shots);
 }
 
 } // namespace

@@ -39,6 +39,8 @@
 // INSTANCED: many copies of one mesh in one draw (the copy's model matrix in i_data0..3, as lit's INSTANCED).
 // CUTOUT (round 12, MODE 0, 1 and 3): a cut-out material's pixels where it is cut are discarded (lineardepth.okayshader's
 // CUTOUT, the same uniforms), so what is seen through the holes keeps its own traced light.
+// Round 16 (MODE 0 and 3): a Hair material's shadow rays (u_rtHair) find the nearest blocker and keep part of the light by
+// its distance (lit's light inside the hair, the deep-opacity ladder of round 15), not none.
 // WATER (round 7, with MODE 1): a Water's surface. Its normal is not the mesh's but the one lit WATER shades the pixel with
 // (the waves per pixel and the ripples): lit WATER 2 drew it into `waterNormal` just before, read here at this pixel
 // (u_rtWaterPx: one over the picture's size), so the mirror ray leaves along the same normal the water is lit with.
@@ -84,6 +86,8 @@ uniform vec4 u_rtGround;       // rgb the ground's ambient colour (below)
 uniform vec4 u_rtFrame;        // x this frame's turn of the noise (0..1), y the draw's roughness (MODE 1), z 1: ssrMask holds
                                // last frame's screen-space hits, w 1 when texture row 0 is the bottom of the picture
 uniform mat4 u_rtPrevVP;       // MODE 1: last frame's world -> clip (OpenGL's), where ssrMask was made
+uniform vec4 u_rtHair;         // round 16, MODE 0 and 3: x a Hair material's step into the hair (a quarter of its Thickness;
+                               // 0: not hair): its shadow rays find the nearest blocker and keep light by its distance
 buffer rtScene read;
 buffer lights read;            // MODE 1 and 4: the frame's lights, 8 records each (lit.okayshader CLUSTERED's layout)
 buffer probes read;            // MODE 1 and 4 with u_ddgiInfo.w: the light probes (ddgi.okayshader's layout)
@@ -257,6 +261,7 @@ fragment {
                         float ph = ray * 2.39996323 + turn * 6.28318531;
                         dw = normalize(sunAxis + (sT * cos(ph) + sB * sin(ph)) * (rr * coneTan));
                         want = sunOn && dot(dw, N) > 0.0;
+                        anyHit = u_rtHair.x <= 0.0;   // (round 16: hair wants the nearest blocker's distance)
                     } else {                      // the occlusion ray: cosine-weighted about the normal
                         float rr = sqrt(turn2);
                         float ph = turn * 6.28318531;
@@ -307,6 +312,7 @@ fragment {
                     dw = normalize(target - start);
                     best = max(length(target - start) - 0.01, 0.0);
                     want = lpos.w > 0.0 && ld < lpos.w && dot(dw, N) > 0.0;
+                    anyHit = u_rtHair.x <= 0.0;
                 }
                 o = ow;
                 d = dw;
@@ -411,11 +417,20 @@ fragment {
             }
             if (done) {
                 // The ray is finished: what it found.
+                // Round 16: light inside hair (lit.okayshader's round 15 ladder, from the ray instead of the depth map): a
+                // blocker less than 1, 2, 3, 4 steps away lets through 0.4 + 0.3 + 0.2 + 0.1 of those it is within.
+                float hairThrough = 0.0;
+                if (u_rtHair.x > 0.0) {
+                    for hj in 0..4 {
+                        if (best < u_rtHair.x * (hj + 1.0)) hairThrough += (4.0 - hj) * 0.1;
+                    }
+                }
+                float through = found ? hairThrough : 1.0;
                 if (MODE < 0.5) {
                     if (ray < SUN_RAYS - 0.5) {
                         if (want) {
                             sunRays += 1.0;
-                            if (!found) sunSeen += 1.0;
+                            sunSeen += through;
                         }
                     } else {
                         if (want && found) open = clamp(best / u_rtAmbient.w, 0.0, 1.0);
@@ -502,7 +517,7 @@ fragment {
                         hitInst = (rtScene[hitInst + 3.0].w + 1.0) / 255.0;
                     }
                 } else {
-                    float seen = (want && found) ? 0.0 : 1.0;
+                    float seen = want ? through : 1.0;
                     if (ray < 0.5) localSeen.x = seen;
                     if (ray > 0.5 && ray < 1.5) localSeen.y = seen;
                     if (ray > 1.5 && ray < 2.5) localSeen.z = seen;

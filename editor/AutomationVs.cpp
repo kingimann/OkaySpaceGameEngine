@@ -210,6 +210,18 @@ Result EditGraph(Call& c, EditorState& ed, bool create, const std::function<Resu
     return r;
 }
 
+/// The object an OkayBuilder command names (none when not given) and its parts in OkayBuilder's words (the one part table). False,
+/// with `fail`, when the scene has no such object.
+bool BuilderObject(Call& c, EditorState& ed, okay::GameObject*& go, std::set<std::string>& has, Result& fail) {
+    go = nullptr;
+    has.clear();
+    if (!c.Has("object")) return true;
+    okay::automation::Error err;
+    go = okay::automation::FindObject(ed.scene(), c.Str("object"), err);
+    if (!go) { fail = okay::automation::Fail(err); return false; }
+    has = okay::vs::builder::PartsOn(*go);
+    return true;
+}
 /// OkayBuilder's parts an object lacks, added to it (the one part table). Called inside the command, so the object's change is in the
 /// same undo step as the graph file: Undo takes both back. The names added.
 Value AddMissingParts(okay::GameObject* go, const std::vector<std::string>& parts, const std::set<std::string>& has) {
@@ -513,12 +525,7 @@ void AddVsCommands(Registry& reg) {
               flag::Undoable, [](Call& c, EditorState& ed) {
                   okay::GameObject* go = nullptr;
                   std::set<std::string> has;
-                  if (c.Has("object")) {
-                      okay::automation::Error err;
-                      go = okay::automation::FindObject(ed.scene(), c.Str("object"), err);
-                      if (!go) return okay::automation::Fail(err);
-                      has = okay::vs::builder::PartsOn(*go);   // the object's parts in OkayBuilder's words (the one part table)
-                  }
+                  if (Result fail; !BuilderObject(c, ed, go, has, fail)) return fail;
                   const std::string setup = c.Str("setup");
                   okay::vs::builder::BuildResult built;
                   Result r = EditGraph(c, ed, false, [&](VsEditGraph& g) {
@@ -552,12 +559,7 @@ void AddVsCommands(Registry& reg) {
                   const std::string action = c.Str("action"), sid = c.Str("section");
                   okay::GameObject* go = nullptr;
                   std::set<std::string> has;
-                  if (c.Has("object")) {
-                      okay::automation::Error err;
-                      go = okay::automation::FindObject(ed.scene(), c.Str("object"), err);
-                      if (!go) return okay::automation::Fail(err);
-                      has = ob::PartsOn(*go);
-                  }
+                  if (Result fail; !BuilderObject(c, ed, go, has, fail)) return fail;
                   auto strMap = [&](const char* name) {
                       std::map<std::string, std::string> m;
                       if (const Value* v = c.Get(name); v && v->IsObject())

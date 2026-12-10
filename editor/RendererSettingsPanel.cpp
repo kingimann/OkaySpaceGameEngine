@@ -138,6 +138,7 @@ bool DrawRendererSwitches() {
     ImGui::TextDisabled("Surfaces");
     changed |= DrawSwitch(RendererSwitch::Relief);
     changed |= DrawSwitch(RendererSwitch::TerrainLayers);
+    changed |= DrawSwitch(RendererSwitch::TerrainCliffs);
     changed |= DrawSwitch(RendererSwitch::SubsurfaceBlur);
     changed |= DrawSwitch(RendererSwitch::BlendedTransparency);
     ImGui::TextDisabled("Particles");

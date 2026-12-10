@@ -548,6 +548,7 @@ void ScreenFromSettings(SceneRenderer::ScreenSettings& s) {
     s.relief = DisplaySettings::EffectiveRendererSwitch(RS::Relief) != 0;
     s.particleShadows = DisplaySettings::EffectiveRendererSwitch(RS::ParticleShadows) != 0;
     s.terrainLayers = DisplaySettings::EffectiveRendererSwitch(RS::TerrainLayers) != 0;
+    s.terrainCliffs = DisplaySettings::EffectiveRendererSwitch(RS::TerrainCliffs) != 0;
     s.subsurfaceBlur = DisplaySettings::EffectiveRendererSwitch(RS::SubsurfaceBlur) != 0;
     s.screenGi.on = DisplaySettings::EffectiveRendererSwitch(RS::ScreenGi) != 0;
     s.blendedTransparency = DisplaySettings::EffectiveRendererSwitch(RS::BlendedTransparency) != 0;
@@ -3840,7 +3841,19 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
             const TextureHandle wTex = TextureFor(terr->WeightsName());
             if (wTex.Valid()) {
                 const int nl = std::min((int)terr->layers.size(), (int)Terrain::kMaxLayers);
-                set(34, (float)nl, std::min(1.0f, std::max(0.0f, terr->layerHeightBlend)), (float)terr->Dim(), 0.0f);
+                // w (round 14): a uv unit in metres (the terrain's side; the layers' normal pictures fade by it); positive:
+                // cliffs read the layers along the world's axes too, negative: the switch "Pictures on cliffs" off
+                const Vec3 ts = it.go->transform->LossyScale();
+                const float unit = std::max(terr->size * 0.5f * (std::fabs(ts.x) + std::fabs(ts.z)), 0.001f);
+                set(34, (float)nl, std::min(1.0f, std::max(0.0f, terr->layerHeightBlend)), (float)terr->Dim(),
+                    m_screenSettings.terrainCliffs ? unit : -unit);
+                // Round 14: the layers' normal pictures' tiles in the data picture (PictureTile), two a number: (tile + 1)
+                // + 64 x (the next's + 1); -1 none (matTiles2.zw).
+                int nt[4] = {-1, -1, -1, -1};
+                bool anyNormal = false;
+                for (int k = 0; k < nl; ++k) { nt[k] = PictureTile(terr->layers[(std::size_t)k].normalMap); anyNormal = anyNormal || nt[k] >= 0; }
+                if (anyNormal)
+                    set(32, (float)PictureTile(mr->anisotropyMap), (float)reliefTile, (float)(nt[0] + 1 + 64 * (nt[1] + 1)), (float)(nt[2] + 1 + 64 * (nt[3] + 1)));
                 t6[0] = wTex;
                 for (int k = 0; k < 4; ++k) {
                     const TerrainLayer* l = k < nl ? &terr->layers[(std::size_t)k] : nullptr;

@@ -62,6 +62,8 @@ enum class RendererSwitch : int {
     SubsurfaceBlur,       ///< light spreads under skin, wax and leaves, blurred across the screen (OKAY_SUBSURFACE_BLUR)
     ScreenGi,             ///< light bounced off nearby surfaces, found on the screen (OKAY_SCREEN_GI)
     BlendedTransparency,  ///< see-through surfaces mixed in any order (weighted blended; OKAY_BLENDED_TRANSPARENCY)
+    // Round 14: a terrain's painted layers on cliffs read along the world's axes (triplanar; lit.okayshader matLayers.w).
+    TerrainCliffs,        ///< painted ground layers on cliffs keep their size instead of stretching (OKAY_TERRAIN_CLIFFS)
     Count
 };
 constexpr int kRendererSwitches = (int)RendererSwitch::Count;

@@ -618,6 +618,9 @@ void DrawTerrainLayersUI(EditorState& ed, Terrain& t) {
         Tip("How many times the picture repeats across the whole terrain.");
         if (t.layers.size() > 1) { ImGui::SameLine(); if (ImGui::SmallButton("Remove")) removeAt = i; }
         if (PathField("Texture##ltex", L.texture, "image")) { t.MarkSplatDirty(); t.Apply(); ed.dirty = true; }
+        if (PathField("Normal Map##lnm", L.normalMap, "image")) ed.dirty = true;
+        Tip("The layer's own bumps (a tangent-space normal picture, repeated as its texture is). Shown with Sharp painted "
+            "ground on (Graphics features); the baked ground picture has none.");
         ImGui::PopID();
     }
     if (removeAt >= 0) { t.RemoveLayer(removeAt); t.Apply(); ed.dirty = true; if (s_layer >= (int)t.layers.size()) s_layer = (int)t.layers.size() - 1; }

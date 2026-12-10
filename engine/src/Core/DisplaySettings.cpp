@@ -60,10 +60,10 @@ const DisplayResolution kStandard[] = {
 // Medium, refraction, foam and the underwater view at every level. The lens flare (round 9) at every level. The particles'
 // light and soft edges (round 10) at every level.
 const QualityPreset kPresets[DisplaySettings::kQualityLevels] = {
-    {"Low",    false, false, false, false, false, 1024,  40.0f, 1, 1.0f, {3, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 1, 1, 0, 0, 1, 2, 1, 0, 0, 0, 1, 0, 1, 0, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 1}},
-    {"Medium", true,  false, false, false, true,  2048,  80.0f, 3, 2.5f, {3, 0, 0, 1, 1, 1, 2, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 1, 0, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1}},
-    {"High",   true,  true,  true,  true,  true,  4096, 120.0f, 4, 3.0f, {3, 1, 1, 2, 1, 1, 3, 1, 0, 0, 0, 1, 1, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1}},
-    {"Ultra",  true,  true,  true,  true,  true,  4096, 200.0f, 4, 3.0f, {3, 1, 1, 2, 1, 1, 4, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1}},
+    {"Low",    false, false, false, false, false, 1024,  40.0f, 1, 1.0f, {3, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 1, 1, 0, 0, 1, 2, 1, 0, 0, 0, 1, 0, 1, 0, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 1, 0}},
+    {"Medium", true,  false, false, false, true,  2048,  80.0f, 3, 2.5f, {3, 0, 0, 1, 1, 1, 2, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 1, 0, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1}},
+    {"High",   true,  true,  true,  true,  true,  4096, 120.0f, 4, 3.0f, {3, 1, 1, 2, 1, 1, 3, 1, 0, 0, 0, 1, 1, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1}},
+    {"Ultra",  true,  true,  true,  true,  true,  4096, 200.0f, 4, 3.0f, {3, 1, 1, 2, 1, 1, 4, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1}},
 };
 
 // OkayRenderer's switches: their keys, labels (what they do, in plain words) and the accurate names for the tooltips.
@@ -226,6 +226,11 @@ const RendererSwitchInfo kSwitches[kRendererSwitches] = {
      "objects) are mixed by how see-through and how near each is, so the result does not flicker or swap as the camera "
      "moves and the order they are drawn in no longer matters. Off: they are sorted back to front by their centres, which "
      "can show the wrong one in front where they cross.", nullptr, "OKAY_BLENDED_TRANSPARENCY"},
+    {"terrain_cliffs", 2, "Pictures on cliffs",
+     "Triplanar mapping on steep slopes: on a terrain's cliffs the painted layers' pictures are also laid along the "
+     "world's two upright axes and mixed by the slope, so rock on a cliff keeps its size instead of stretching down it. "
+     "Costs two more picture reads per layer on steep ground only. Needs Sharp painted ground. From Medium. Off: the "
+     "pictures follow the terrain's flat map and stretch on cliffs.", nullptr, "OKAY_TERRAIN_CLIFFS"},
 };
 
 int  g_switch[kRendererSwitches] = {};
@@ -247,7 +252,7 @@ int ClampSwitch(int i, int v) { return std::clamp(v, 0, kSwitches[i].values - 1)
 
 // The renderer as it ships, while nobody chose a level: every feature on (rule 17), the shadows and textures at High,
 // each camera effect as the scene sets it, full render scale, no dynamic resolution.
-const int kShipped[kRendererSwitches] = {3, 1, 1, 2, 1, 1, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1};
+const int kShipped[kRendererSwitches] = {3, 1, 1, 2, 1, 1, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1};
 
 // Shadow quality levels: off, then texels per cascade, reach, cascades and softness.
 struct ShadowLevel { int resolution; float distance; int cascades; float softness; };

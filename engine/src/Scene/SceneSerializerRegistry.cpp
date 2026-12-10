@@ -766,6 +766,7 @@ void RegisterBuiltinComponentSerializers() {
             const std::string p = "l" + std::to_string(i);
             const TerrainLayer& l = t->layers[i];
             k.str((p + "n").c_str(), l.name).str((p + "t").c_str(), l.texture).col((p + "c").c_str(), l.tint)((p + "s").c_str(), l.tiling);
+            if (!l.normalMap.empty()) k.str((p + "nm").c_str(), l.normalMap);   // round 14: only when set
         }
         k.str("w", t->EncodeSplat());
         out << "\n";
@@ -791,6 +792,7 @@ void RegisterBuiltinComponentSerializers() {
             TerrainLayer l;
             k.str((p + "n").c_str(), l.name); k.str((p + "t").c_str(), l.texture);
             k.col((p + "c").c_str(), l.tint); k.f((p + "s").c_str(), l.tiling);
+            k.str((p + "nm").c_str(), l.normalMap);
             t->layers.push_back(l);
         }
         t->ResetSplatPublic();

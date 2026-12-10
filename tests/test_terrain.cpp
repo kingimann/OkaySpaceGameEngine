@@ -501,6 +501,12 @@ int main() {
         Scene s3("x"); SceneSerializer::Deserialize(s3, hostile);
         auto* t3 = s3.Find("Ground") ? s3.Find("Ground")->GetComponent<Terrain>() : nullptr;
         CHECK(t3 && t3->layerHeightBlend >= 0.0f && t3->layerHeightBlend <= 1.0f);
+        // Round 14: a layer's normal picture is saved (only when set) and read back.
+        CHECK(txt.find("l0nm=") == std::string::npos && txt.find("l1nm=") == std::string::npos);
+        t->layers[1].normalMap = "rocks_normal.png";
+        Scene s4("x"); SceneSerializer::Deserialize(s4, SceneSerializer::Serialize(s));
+        auto* t4 = s4.Find("Ground") ? s4.Find("Ground")->GetComponent<Terrain>() : nullptr;
+        CHECK(t4 && t4->layers.size() == 2 && t4->layers[0].normalMap.empty() && t4->layers[1].normalMap == "rocks_normal.png");
     }
 
     TEST_MAIN_RESULT();

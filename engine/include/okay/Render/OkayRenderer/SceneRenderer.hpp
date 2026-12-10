@@ -427,6 +427,9 @@ public:
         /// Round 13: a Terrain's painted layers are blended per pixel from its weights and the layer pictures (Terrain::
         /// BlendLayers, lit.okayshader matLayers; OKAY_TERRAIN_LAYERS=0: the baked ground picture, as before).
         bool terrainLayers = true;
+        /// Round 14: with terrainLayers, cliffs read the layers along the world's axes too (triplanar; OKAY_TERRAIN_CLIFFS=0:
+        /// along the terrain's flat map only, as round 13).
+        bool terrainCliffs = true;
         /// Round 13: the diffuse light of Subsurface materials is spread across their surface in screen space by their
         /// Light Spread (sss.okayshader; OKAY_SUBSURFACE_BLUR=0: lit's wrapped light only, as before).
         bool subsurfaceBlur = true;

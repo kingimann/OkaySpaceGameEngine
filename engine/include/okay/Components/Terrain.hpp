@@ -16,6 +16,7 @@ struct TerrainLayer {
     std::string texture;           ///< picture file (empty = just the tint colour)
     Color       tint{1, 1, 1, 1};  ///< multiplies the picture (or is the colour when there is none)
     float       tiling = 8.0f;     ///< how many times the picture repeats across the whole terrain
+    std::string normalMap;         ///< round 14: the layer's own normal picture (empty: none; OkayRenderer's per-pixel layers only)
 };
 
 /// A heightmap terrain like Terrain: a square grid of height samples you

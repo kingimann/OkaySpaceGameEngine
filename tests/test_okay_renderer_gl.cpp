@@ -2063,11 +2063,177 @@ void Round14Hair(OkayRenderer& r, const char* shots) {
     }
 }
 
+// (e) A terrain's painted layers: each layer's own normal picture; cliffs read the layers along the world's axes.
+void Round14Terrain(OkayRenderer& r, const char* shots) {
+    SceneRenderer* fs = r.Scene3D();
+    if (!fs) return;
+    TEST_STEP("round 14: terrain layers: a layer's own normal picture shows its bumps; a cliff shows its picture at its size, not stretched");
+    R11Keep keep(fs);
+    fs->FollowSettingsNow();
+    MeasuringFrame(fs);
+    fs->Screen().ao = false;
+    fs->Screen().terrainLayers = true;
+    ShadowsEnabled() = false;
+    // A normal picture of ridges: 16 x 16, its normal tilted 45 degrees toward -x on the left half, +x on the right half.
+    Image ridges(16, 16), checker(16, 16);
+    const float t45 = 0.5f * 0.70710678f;
+    for (int y = 0; y < 16; ++y)
+        for (int x = 0; x < 16; ++x) {
+            ridges.SetPixel(x, y, Color(x < 8 ? 0.5f - t45 : 0.5f + t45, 0.5f, 0.5f + t45, 1.0f));
+            const bool on = ((x / 8) + (y / 8)) % 2 == 0;
+            checker.SetPixel(x, y, on ? Color(0.95f, 0.95f, 0.95f, 1.0f) : Color(0.05f, 0.05f, 0.05f, 1.0f));
+        }
+    textures::Register("@r14ridges", ridges);
+    textures::Register("@r14checker", checker);
+    const int W = 200, H = 120;
+    // An 8 m terrain; one layer (grey, or the checker) repeated `tiling` times; `cliff`: the right half 3 m higher, its edge
+    // a 0.5 m wide slope (80 degrees).
+    auto shot = [&](const char* normalMap, const char* texture, float tiling, bool cliff, const Vec3& eye, const Vec3& at,
+                    SceneRenderer::Stats* st) {
+        Scene s{"terrain layers"};
+        s.renderSettings.skybox = false; s.renderSettings.tonemap = false;
+        R13Sun(s, 40.0f, 60.0f, 0.8f);
+        GameObject* g = s.CreateGameObject("Terrain");
+        g->AddComponent<MeshRenderer>();
+        auto* t = g->AddComponent<Terrain>();
+        t->size = 8.0f; t->Resize(16); t->splatResolution = 64;
+        TerrainLayer a; a.tint = texture ? Color(1, 1, 1, 1) : Color(0.6f, 0.6f, 0.6f, 1.0f);
+        if (texture) a.texture = texture;
+        if (normalMap) a.normalMap = normalMap;
+        a.tiling = tiling;
+        t->AddLayer(a);
+        if (cliff)
+            for (int z = 0; z < t->Dim(); ++z)
+                for (int x = t->Dim() / 2; x < t->Dim(); ++x) t->SetHeight(x, z, 3.0f);
+        s.Start(); s.Update(0.0f); ApplySceneLight(s);
+        const Mat4 vp = Mat4::Perspective(50.0f, (float)W / H, 0.05f, 100.0f) * Mat4::LookAt(eye, at, Vec3{0, 1, 0});
+        const float black[4] = {0, 0, 0, 1};
+        std::vector<std::uint8_t> px;
+        for (int k = 0; k < 3; ++k) px = rhitest::Bytes(r.RenderScene(s, vp, eye, W, H, black), W, H);   // (the tiles fill on the first)
+        if (st) *st = fs->LastStats();
+        return std::make_pair(px, vp);
+    };
+    // 1. Up close (1.5 m), the grey layer with and without the ridges (16 repeats: 50 cm a ridge pair).
+    {
+        const Vec3 eye{0.0f, 1.5f, 0.6f}, at{0.0f, 0.0f, 0.0f};
+        SceneRenderer::Stats st{};
+        auto with = shot("@r14ridges", nullptr, 16.0f, false, eye, at, &st), without = shot(nullptr, nullptr, 16.0f, false, eye, at, nullptr);
+        const double sWith = LumaSpread(with.first, W, H, with.second, at, 30), sWithout = LumaSpread(without.first, W, H, without.second, at, 30);
+        std::printf("  a layer's own normal picture (ridges), up close: luma spread %.1f with it, %.1f without; layer draws %u\n",
+                    sWith, sWithout, st.terrainLayerDraws);
+        CHECK(st.terrainLayerDraws >= 1);
+        CHECK(sWith > sWithout + 8.0);
+        // From far away (60 m up) the ridges fade to flat (no shimmer): the spread there stays small.
+        const Vec3 eyeF{0.0f, 60.0f, 0.1f};
+        auto farWith = shot("@r14ridges", nullptr, 16.0f, false, eyeF, at, nullptr), farWithout = shot(nullptr, nullptr, 16.0f, false, eyeF, at, nullptr);
+        const double fWith = LumaSpread(farWith.first, W, H, farWith.second, at, 4), fWithout = LumaSpread(farWithout.first, W, H, farWithout.second, at, 4);
+        std::printf("    from 60 m up: spread %.1f with it, %.1f without\n", fWith, fWithout);
+        CHECK(fWith < fWithout + 4.0);
+    }
+    // 2. A cliff seen from the side: along a column down the cliff face, the checker's blocks (8 repeats: 50 cm a block)
+    // change several times when read along the world's axes; stretched along the terrain's uv the face is about one block.
+    {
+        const Vec3 eye{-3.0f, 1.5f, 0.3f}, at{0.0f, 1.5f, 0.3f};
+        auto c = shot(nullptr, "@r14checker", 8.0f, true, eye, at, nullptr);
+        int cx = 0, cyTop = 0, cyBot = 0, dummy = 0;
+        PixelAt(c.second, Vec3{-0.05f, 2.7f, 0.3f}, W, H, cx, cyTop);   // (the face runs from x -0.5 at the foot to 0 at the top)
+        PixelAt(c.second, Vec3{-0.45f, 0.3f, 0.3f}, W, H, dummy, cyBot);
+        int flips = 0;
+        bool bright = false;
+        for (int y = cyTop; y <= cyBot; ++y) {
+            const std::uint8_t* q = &c.first[((std::size_t)y * (std::size_t)W + (std::size_t)cx) * 4];
+            const double l = 0.2126 * q[0] + 0.7152 * q[1] + 0.0722 * q[2];
+            const bool b = l > 70.0;
+            if (y > cyTop && b != bright) ++flips;
+            bright = b;
+        }
+        std::printf("  a 3 m cliff with a checker layer (50 cm blocks): the blocks change %d times down the face (rows %d..%d)\n", flips, cyTop, cyBot);
+        CHECK(flips >= 3);
+        // The switch "Pictures on cliffs" off: along the flat map only, as round 13 (the face's colour hardly changes).
+        fs->Screen().terrainCliffs = false;
+        auto flat = shot(nullptr, "@r14checker", 8.0f, true, eye, at, nullptr);
+        fs->Screen().terrainCliffs = true;
+        int flatFlips = 0;
+        bool fb = false;
+        for (int y = cyTop; y <= cyBot; ++y) {
+            const std::uint8_t* q = &flat.first[((std::size_t)y * (std::size_t)W + (std::size_t)cx) * 4];
+            const bool b = 0.2126 * q[0] + 0.7152 * q[1] + 0.0722 * q[2] > 70.0;
+            if (y > cyTop && b != fb) ++flatFlips;
+            fb = b;
+        }
+        std::printf("    with the switch off: %d changes\n", flatFlips);
+        CHECK(flatFlips <= 1);
+        if (shots) {
+            const int PW = 640, PH = 400;
+            auto picture = [&](const char* name) {
+                Scene s{"terrain picture"};
+                s.renderSettings.skybox = false; s.renderSettings.tonemap = true;
+                R13Sun(s, 35.0f, 50.0f, 1.3f);
+                Image stone(64, 64), stoneN(64, 64), grass(32, 32);
+                for (int y = 0; y < 64; ++y)
+                    for (int x = 0; x < 64; ++x) {
+                        // cobbles: a 4 x 4 grid of rounded cells; the normal leans away from each cell's middle
+                        const float fx = (float)(x % 16) - 7.5f, fy = (float)(y % 16) - 7.5f;
+                        const float d = std::sqrt(fx * fx + fy * fy) / 8.0f;
+                        const float g = 0.45f + 0.25f * std::max(0.0f, 1.0f - d);
+                        stone.SetPixel(x, y, Color(g, g * 0.95f, g * 0.9f, 1.0f));
+                        const float lean = std::min(d, 1.0f) * 0.45f;
+                        const float nx = d > 0.0f ? fx / (d * 8.0f) * lean : 0.0f, ny = d > 0.0f ? fy / (d * 8.0f) * lean : 0.0f;
+                        stoneN.SetPixel(x, y, Color(0.5f + 0.5f * nx, 0.5f + 0.5f * ny, 0.5f + 0.5f * std::sqrt(std::max(0.0f, 1.0f - nx * nx - ny * ny)), 1.0f));
+                    }
+                for (int y = 0; y < 32; ++y)
+                    for (int x = 0; x < 32; ++x) {
+                        const float v = 0.3f + 0.15f * (float)(((x * 7 + y * 13) % 5)) / 4.0f;
+                        grass.SetPixel(x, y, Color(v * 0.6f, v * 1.1f, v * 0.4f, 1.0f));
+                    }
+                textures::Register("@r14stone", stone);
+                textures::Register("@r14stoneN", stoneN);
+                textures::Register("@r14grass", grass);
+                GameObject* g = s.CreateGameObject("Terrain");
+                g->AddComponent<MeshRenderer>();
+                auto* t = g->AddComponent<Terrain>();
+                t->size = 20.0f; t->Resize(40); t->splatResolution = 256;
+                TerrainLayer ga; ga.texture = "@r14grass"; ga.tiling = 20.0f;
+                TerrainLayer st2; st2.texture = "@r14stone"; st2.tiling = 10.0f;
+                if (!std::getenv("OKAY_R14_BEFORE")) st2.normalMap = "@r14stoneN";
+                t->AddLayer(ga); t->AddLayer(st2);
+                const int dim = t->Dim();
+                for (int z = 0; z < dim; ++z)
+                    for (int x = 0; x < dim; ++x) {
+                        const float h = x > dim / 2 + 2 ? 5.0f : x > dim / 2 - 2 ? 5.0f * (float)(x - dim / 2 + 2) / 4.0f : 0.0f;
+                        t->SetHeight(x, z, h + 0.3f * std::sin((float)z * 0.7f));
+                    }
+                const std::size_t n = (std::size_t)dim * dim;   // stone on the cliff and a path, grass elsewhere
+                for (int z = 0; z < dim; ++z)
+                    for (int x = 0; x < dim; ++x) {
+                        const bool stoneHere = (x > dim / 2 - 3) || std::abs(z - dim / 2) < 3;
+                        t->splat[n + (std::size_t)z * dim + x] = stoneHere ? 255 : 0;
+                        t->splat[(std::size_t)z * dim + x] = stoneHere ? 0 : 255;
+                    }
+                t->MarkSplatDirty();
+                s.Start(); s.Update(0.0f); ApplySceneLight(s);
+                const Vec3 pe{-7.0f, 4.0f, 6.0f};
+                const Mat4 pvp = Mat4::Perspective(50.0f, (float)PW / PH, 0.05f, 100.0f) * Mat4::LookAt(pe, Vec3{1.0f, 1.5f, 0.0f}, Vec3{0, 1, 0});
+                const float bg[4] = {0.5f, 0.6f, 0.75f, 1};
+                std::vector<std::uint8_t> px;
+                for (int k = 0; k < 3; ++k) px = rhitest::Bytes(r.RenderScene(s, pvp, pe, PW, PH, bg), PW, PH);
+                SaveRound13Shot(shots, name, px, PW, PH);
+                std::printf("  (picture %s: %.1f ms a frame at 640 x 400)\n", name, FrameMs(r, s, pvp, pe, PW, PH, 6));
+            };
+            fs->Screen().terrainCliffs = false;   // (the cost of the cliffs' pictures: the same picture without them)
+            picture("okr_r14_terrain_cliffs_off.png");
+            fs->Screen().terrainCliffs = true;
+            picture(std::getenv("OKAY_R14_BEFORE") ? "okr_r14_terrain_before.png" : "okr_r14_terrain_after.png");
+        }
+    }
+}
+
 void Round14(OkayRenderer& r, const char* shots) {
     Round14SeeThroughReceiver(r, shots);
     Round14BlendedMore(r, shots);
     Round14ScreenGi(r, shots);
     Round14Hair(r, shots);
+    Round14Terrain(r, shots);
 }
 
 } // namespace

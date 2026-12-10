@@ -305,6 +305,8 @@ property vec4 matTiles = (-1, -1, -1, -1);     // picture tiles of the material 
                                                // roughness (G), z sheen colour (RGB), w sheen roughness (A); -1 none
 property vec4 matTiles2 = (-1, -1, -1, -1);    // x anisotropy (RG direction, B strength: KHR_materials_anisotropy),
                                                // y the height picture (R: 1 the top, 0 the deepest; round 11)
+                                               // zw (round 14, a terrain's painted layers) the layers' normal pictures'
+                                               // tiles, two a number: (tile + 1) + 64 x (the next's + 1)
 property vec4 matRelief = (0, 1, 0, 0);        // parallax occlusion mapping (MeshRenderer::heightMap; round 11): x Depth
                                                // (a share of one repeat of the texture; 0: flat), y 1: Depth Shadows,
                                                // z 1: Cut Off At Edges; w the cut-out level (round 12,
@@ -312,7 +314,9 @@ property vec4 matRelief = (0, 1, 0, 0);        // parallax occlusion mapping (Me
 property vec4 matLayers = (0, 0, 2, 0);         // round 13, a Terrain's painted layers per pixel: x layers (0: not a
                                                 // terrain; then the colour slot is the weights picture, the gloss,
                                                 // occlusion, metal-roughness and emission slots the layers' pictures),
-                                                // y Height Blend, z the weights picture's size (Terrain::Dim)
+                                                // y Height Blend, z the weights picture's size (Terrain::Dim),
+                                                // w (round 14) a uv unit in metres (negative: the cliffs' switch off;
+                                                // positive: cliffs read the layers along x and z too)
 property vec4 matLayer0 = (1, 1, 1, 1);         // each layer: rgb its tint, w its repeats across the terrain (negative:
 property vec4 matLayer1 = (1, 1, 1, 1);         // the picture's alpha is its height, else the tinted colour's brightness)
 property vec4 matLayer2 = (1, 1, 1, 1);
@@ -483,6 +487,21 @@ fragment {
         vec4 lt1 = sampleBias(aoMap, puv * abs(matLayer1.w), u_mipBias.x);
         vec4 lt2 = sampleBias(mrMap, puv * abs(matLayer2.w), u_mipBias.x);
         vec4 lt3 = sampleBias(emissiveMap, puv * abs(matLayer3.w), u_mipBias.x);
+        // Round 14: on a cliff the layers are also read along the world's x and z (triplanar projection: a picture on each
+        // axis's plane, mixed by the surface normal's share of that axis to the 4th power), so a steep face no longer shows
+        // the pictures stretched down it. Only where the face is steeper than about 40 degrees (the plane's share under
+        // 0.98); matLayers.w is a uv unit in metres (the terrain's side; negative: "Pictures on cliffs" off), so the
+        // pictures keep their size.
+        vec3 ltw = pow(abs(n0), vec3(4.0));
+        ltw = ltw / max(ltw.x + ltw.y + ltw.z, 0.00001);
+        if (matLayers.w > 0.0 && ltw.y < 0.98) {
+            vec2 lpx = v_world.zy / matLayers.w;
+            vec2 lpz = v_world.xy / matLayers.w;
+            lt0 = lt0 * ltw.y + sampleBias(glossMap, lpx * abs(matLayer0.w), u_mipBias.x) * ltw.x + sampleBias(glossMap, lpz * abs(matLayer0.w), u_mipBias.x) * ltw.z;
+            lt1 = lt1 * ltw.y + sampleBias(aoMap, lpx * abs(matLayer1.w), u_mipBias.x) * ltw.x + sampleBias(aoMap, lpz * abs(matLayer1.w), u_mipBias.x) * ltw.z;
+            lt2 = lt2 * ltw.y + sampleBias(mrMap, lpx * abs(matLayer2.w), u_mipBias.x) * ltw.x + sampleBias(mrMap, lpz * abs(matLayer2.w), u_mipBias.x) * ltw.z;
+            lt3 = lt3 * ltw.y + sampleBias(emissiveMap, lpx * abs(matLayer3.w), u_mipBias.x) * ltw.x + sampleBias(emissiveMap, lpz * abs(matLayer3.w), u_mipBias.x) * ltw.z;
+        }
         vec3 lc0 = lt0.rgb * matLayer0.rgb;
         vec3 lc1 = lt1.rgb * matLayer1.rgb;
         vec3 lc2 = lt2.rgb * matLayer2.rgb;
@@ -501,6 +520,37 @@ fragment {
             if (lbs > 0.0) lsh = lb / lbs;
         }
         base *= lc0 * lsh.x + lc1 * lsh.y + lc2 * lsh.z + lc3 * lsh.w;
+        // Round 14: each layer's own normal picture (128 x 128 tiles of the data picture, matTiles2.zw: two tiles a number,
+        // (tile + 1) + 64 x (the next's + 1)), read at the layer's repeats and mixed by the same shares; a layer without
+        // one is flat. Faded to flat where a texel of the tile gets smaller than about a pixel (the tiles have no smaller
+        // levels: they would shimmer), a pixel taken as 0.0015 x the distance (a 60-degree view about 800 pixels high).
+        if (matTiles2.z > 0.5 || matTiles2.w > 0.5) {
+            vec4 lnt = vec4(mod(matTiles2.z, 64.0), floor(matTiles2.z / 64.0 + 0.01), mod(matTiles2.w, 64.0), floor(matTiles2.w / 64.0 + 0.01)) - vec4(1.0);
+            vec4 lrep = abs(vec4(matLayer0.w, matLayer1.w, matLayer2.w, matLayer3.w));
+            vec2 lK = u_ldDecals.zw / vec2(8.0, 4.0);
+            float lpix = 0.0015 * max(length(u_eye.xyz - v_world), 0.01);
+            vec3 lnSum = vec3(0.0);
+            for k in 0..4 {
+                float lt = k < 0.5 ? lnt.x : k < 1.5 ? lnt.y : k < 2.5 ? lnt.z : lnt.w;
+                float lwt = k < 0.5 ? lsh.x : k < 1.5 ? lsh.y : k < 2.5 ? lsh.z : lsh.w;
+                float lr = k < 0.5 ? lrep.x : k < 1.5 ? lrep.y : k < 2.5 ? lrep.z : lrep.w;
+                vec3 ln = vec3(0.0, 0.0, 1.0);
+                if (lt > -0.5 && lwt > 0.0) {
+                    vec2 lo = vec2(mod(lt, 8.0), floor(lt / 8.0 + 0.01));
+                    vec2 lu = clamp(fract(puv * lr), vec2(0.5 / 128.0), vec2(1.0 - 0.5 / 128.0));
+                    ln = sampleLevel(lightData, u_ldDecals.xy + (lo + lu) * lK, 0.0).xyz * 2.0 - 1.0;
+                    float lfade = clamp((abs(matLayers.w) / (lr * 128.0) / lpix - 0.25) / 0.75, 0.0, 1.0);
+                    ln = vec3(ln.xy * (lfade * normalStrength), ln.z);
+                }
+                lnSum += ln * lwt;
+            }
+            vec3 lT = v_tangent - N * dot(N, v_tangent);
+            if (length(lT) > 0.00001 && length(lnSum) > 0.00001) {
+                lT = normalize(lT);
+                vec3 lpn = lT * lnSum.x + cross(N, lT) * lnSum.y + N * lnSum.z;
+                if (length(lpn) > 0.00001) N = normalize(lpn);
+            }
+        }
     } else if (useAlbedoMap > 0.5) {
         base *= albedoTexel.rgb;
     }

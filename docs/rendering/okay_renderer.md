@@ -138,16 +138,17 @@ has run here (no Vulkan driver, no Mac): unverified.
 | 72 | the screen shadows' temporal smoothing (`kScreenShadowHistView`, round 7): last frame's smoothed picture read where each point was, clamped to this frame's 3 x 3 neighbourhood, blended in; lit reads this one | `gtao` MODE 4 |
 | 73-75 | the volumetric clouds: shadow map, march, resolve (`Sky.hpp`, `PassOfView` "clouds") | `clouds` |
 | 76 | the colour pass: the sky first (procedural, or the Colour gradient while the post chain runs), every visible item, ground contact shadows when shadow maps are off, then particles inside the frame | `sky`, `lit` (+ `SKINNED`, + a custom surface spliced in), `contactshadow`, `particles` |
-| 77-79 | round 13: the alpha-blended items' weighted sums against the colour pass's depth (77 added up, 78 what they let through) and their composite over the colour target, then the particles (`kOitAccumView`, `kOitRevealView`, `kOitCompositeView`; "Round 13" (e)) | `lit` (`u_refract.y` 1, 2), `oit`, `particles` |
+| 77-79 | round 13: the alpha-blended items' weighted sums against the colour pass's depth (77 added up, 78 what they let through) and their composite over the colour target, then the particles (`kOitAccumView`, `kOitRevealView`, `kOitCompositeView`; "Round 13" (e)). Round 14: the alpha-blended particles go into the sums (`particles` with `u_pScreen.w`), the added-light ones after the composite; in a frame with glass mixed in too these views draw nothing (89-91 instead) | `lit` (`u_refract.y` 1, 2), `oit`, `particles` |
 | 80 | the opaque meshes' linear distance at half size, when ambient occlusion or depth of field runs (`kDepthView`; before the copy since editor speed round 3) | `lineardepth` |
 | 81-83 | the motion, surface and reflection-weight passes (`kMotionView`; round 8: the motion pass ends with the sky's motion, the camera's turning, where it drew nothing; round 12: the moving particles' own motion before it). Before the copy since editor speed round 3: they read nothing the colour pass writes | `motion` MODE 0, 1, 2 (+ `CUTOUT` for a cut-out material), `particles` `MOTION` |
 | 84-88 | the opaque frame copied (and blurred) for the see-through items (`kRefractView`) | `post` copy surfaces |
 | 0 (dispatches) | the FFT oceans of the visible Waters (section "Water"; one per distinct spectrum and time, up to 4): 16 compute dispatches each before the view's draws | `ocean` MODE 0, 1, 2 (compute) |
-| 89 | the opaque scene's full-size distances for the water when view 70 did not draw them (`kWaterDistView`; the volumetric fog reuses them that frame) | `lineardepth` |
-| 90 | the caustics atlas (`kWaterCausticView`, 2 x 2 tiles of 256 x 256, one per Water, each on its water around the camera) | `caustics` MODE 0 / 1 |
-| 91 | the water surfaces (lit `WATER`), then the see-through items (`MeshRenderer::transmission`, `kTransView`) | `lit` (+ `WATER`) |
-| 92+ | round 13's subsurface blur (the widths picture, two passes) and bounced light (the diffuse colour, the gather, the apply), the SSR passes, the underwater pass (camera under a Water), the fog / GTAO passes, then the post chain, one view per pass, into an RGBA8 picture | `post` with each `rhi::PostSources()` surface, `underwater` |
-| 92+ (in the chain) | the camera effects (section "Camera effects"): automatic exposure (three compute dispatches, then a multiply onto the frame), the Water surfaces' own motion into the motion picture just before motion blur (round 7), motion blur, the bloom's five halvings, four build-ups and its composite, the bokeh gather and composite, the look-up table and grain; each only when on | `exposure` (compute), `exposure_apply`, `motionblur`, `bloom`, `bokeh`, `finish` |
+| 89-91 | round 14: in a frame whose glass (transmission) is mixed in any order, the weighted sums of the see-through items, the glass (reading the copy) and the blended particles, and their composite, after the copy (`kOitLateAccumView`, `kOitLateRevealView`, `kOitLateCompositeView`; "Round 14" (b)) | `lit` (`u_refract.y` 1, 2), `oit`, `particles` |
+| 92 | the opaque scene's full-size distances for the water when view 70 did not draw them (`kWaterDistView`; the volumetric fog reuses them that frame) | `lineardepth` |
+| 93 | the caustics atlas (`kWaterCausticView`, 2 x 2 tiles of 256 x 256, one per Water, each on its water around the camera) | `caustics` MODE 0 / 1 |
+| 94 | the water surfaces (lit `WATER`), then the see-through items (`MeshRenderer::transmission`, `kTransView`) | `lit` (+ `WATER`) |
+| 95+ | round 13's subsurface blur (the widths picture, two passes) and bounced light (the diffuse colour, the gather, round 14's history, the apply), the SSR passes, the underwater pass (camera under a Water), the fog / GTAO passes, then the post chain, one view per pass, into an RGBA8 picture | `post` with each `rhi::PostSources()` surface, `underwater` |
+| 95+ (in the chain) | the camera effects (section "Camera effects"): automatic exposure (three compute dispatches, then a multiply onto the frame), the Water surfaces' own motion into the motion picture just before motion blur (round 7), motion blur, the bloom's five halvings, four build-ups and its composite, the bokeh gather and composite, the look-up table and grain; each only when on | `exposure` (compute), `exposure_apply`, `motionblur`, `bloom`, `bokeh`, `finish` |
 | (after the post chain) | the Water surfaces' own motion into the motion picture (round 6; its depth kept, so what is in front hides them), when TAA runs and motion blur did not draw it already | `motion` (`DEFORMED`) |
 | (after the post chain) | TAA into the output's size (the history is the output's size; below full scale it upscales the drawn frame), then below full scale the adaptive sharpening, one view each ("Render scale and dynamic resolution") | `taa`, `sharpen` |
 | 120 | a reflection or light probe capture's face copy, in the capture's own frames (`ReflectionProbes.cpp`) | envlight picture pass |
@@ -2508,7 +2509,7 @@ one is wrong on one side, and it can swap as the camera moves.
 - **The composite** (`oit.okayshader`, view 79): the weighted mean colour sum.rgb / sum.a over 1 - (what is let through) of
   the opaque frame, alpha-blended. The particles follow it in that view.
 - **Views:** 77 and 78 the sums, 79 the composite; every view after the colour pass moved three on (the post chain starts at 92;
-  the views table above).
+  the views table above; round 14 moved it to 95).
 - **Settings:** the switch "See-through in any order" (`RendererSwitch::BlendedTransparency`, `blended_transparency`,
   `OKAY_BLENDED_TRANSPARENCY=0`: sorted as before), at every level, under "Surfaces"; `Stats::oitItems`. Where the targets
   cannot be made the items are drawn sorted, as before.
@@ -2594,7 +2595,139 @@ methods; no data tables; no names taken).
   cut in those passes were not measured.
 - **Not done: a see-through receiver taking the tint** (a second pane behind a first still takes none). The tint maps hold
   no depth, so a see-through surface cannot tell the casters in front of it from itself; it needs a depth per tint texel
-  (or a second map for see-through receivers). Not started this round.
+  (or a second map for see-through receivers). Not started this round. (Done in round 14 (a).)
+
+## Round 14: see-through receivers, more in any order, cheaper bounced light, hair, terrain layers (branch `claude/okayrenderer-r14`, 2026-12-10)
+
+Round 13's gaps and the owner's list after it. Searched first (`rg` over `engine/`, `assets/shaders/okr/`, `editor/` and the
+feature map for each item's words; `find_existing.py` not run, as in rounds 10 to 13). Each item extends what existed.
+
+### (a) A see-through surface takes the tint of the see-through casters in front of it
+
+**What existed:** round 11's tint maps (rgb: what the see-through casters let through), read only by opaque surfaces: a
+see-through surface is in the map itself and would tint itself.
+**What changed (a depth per tint texel, not a second map):** the maps' alpha now keeps 1 - the nearest see-through face's
+depth per texel (`shadow_tint.okayshader` and `particles.okayshader` `TINT` write it where the face is in front of the
+opaque casters; a new blend `RenderState::Blend::MultiplyMax`, colour multiplied and alpha the larger, bgfx's max blend
+equation; the two tint views clear alpha to 0). lit (`tintSee`): a see-through surface that receives shadows reads the
+same 3 x 3 taps and takes a tap's tint only where the stored depth is nearer the light than its own by a gap (the sun: 5 cm
+in the cascade's depth units, from `u_tintMap[3].y`, the cascade's depth range less four radii, plus two steps of the
+half float; a lamp: 2 % of the distance, as 1 - depth is about near / distance there), and divides its own share out of
+it when it casts (`receiveShadows` 3: casts and receives; the share by `Pbr.hpp ShadowTransmittance`'s rule from its
+alpha, colour, transmission, ior and volume, at least 0.02 per channel). Opaque receivers are unchanged. A second map was
+not needed: one depth a texel tells the receiver from what is in front of it, and the division removes its own share.
+**Not in:** a see-through caster between the receiver and the opaque surface behind it also tints the receiver (one depth
+a texel: the map's product holds it); a channel a receiver lets none of through (pure red glass's green) stays dark
+behind any caster; the old renderers. No new switch: part of "Shadows from see-through objects".
+
+### (b) Particles and glass with transmission in see-through in any order
+
+**What existed:** round 13's weighted sums for the alpha-blended items; particles drawn over the composite; glass with
+transmission drawn sorted after the frame copy it refracts.
+**What changed:**
+- **Particles:** the alpha-blended systems go into the two sums (`ParticleFrameLight::oit` 1, 2; `particles.okayshader`
+  `u_pScreen.w`: lit's weight, McGuire and Bavoil's equation 7); the added-light systems are drawn after the composite
+  (adding light does not depend on the order; `oit` 3). The second pass reuses the first's gathering. Soft edges and the
+  scene's light work as before. `Stats::oitParticleBatches`.
+- **Glass:** in a frame with glass the sums move after the frame copy (new views 89..91, `kOitLateAccumView` ..
+  `kOitLateCompositeView`; every later view moved three on: the post chain starts at 95), the copy then holds the opaque
+  frame only, and the glass is drawn into the sums with the copy bound (`u_refract.x` 1, its own refraction as before, its
+  alpha 1). The composite then mixes glass, panes and particles by distance. `Stats::oitGlass`. Where the targets cannot be
+  made, glass is drawn after the copy as before.
+- **Not in:** the water (still after the composite; in a frame with glass mixed in, the water's copy holds the opaque
+  frame only, so see-through things under the water are not refracted); a pane behind glass is not seen through the
+  glass's refraction but mixed with it by the weights; within one particle system the puffs are weighted, not sorted.
+
+### (c) Bounced light on screen: half size and a history
+
+**What changed:** the gather (`ssgi.okayshader` MODE 0) runs at half the frame's size (a quarter of the rays) and writes the
+pixel's distance in alpha; a new history pass (MODE 2, half size, one history per view slot, `ScreenEffects::m_giHist`)
+mixes this frame's gather with last frame's result where the pixel was (the motion picture's screen motion back), 0.85 of
+the history where it saw the same surface (distance within 5 %), the history first held inside the range of this frame's
+3 x 3 gather; the apply (MODE 1) smooths over 3 x 3 texels of the half-size picture (was 5 x 5 full-size pixels).
+`ScreenGiSettings::halfSize` (true) and `history` (0.85) bring round 13's way back for comparisons; no new player switch.
+Four views now (the diffuse colour, the gather, the history, the apply). The history is forgotten with `RestartHistory`.
+**Not in:** a check that the history was drawn last frame (after the switch was off for a while the first frame may read
+an old history; the distance test rejects most of it).
+
+### (d) Hair: strands, light through them, smooth tangents
+
+- **Per-strand noise** (no picture): a value noise across the strands (256 strands a picture repeat, across the Brushed
+  Highlights direction in uv; our own hash: a golden-ratio step plus a small quadratic) moves both highlights along the
+  strand (tilt 0.08 / 0.12 +- 0.05) and changes their strength (+-40 %). No fade with distance (no derivatives in the shader
+  language): far away TAA averages it.
+- **Light through the hair** (a simple TT lobe): along the strand a Gaussian of the sum of the sines of the light's and the
+  view's angles to the strand (width 0.2), around it the cosine across the strand toward -1 to the 4th, times 1 - |N.V| (seen
+  where hair is thin, at its outline), in the hair's colour twice; not shadowed (as light through skin).
+- **Smooth tangents** (`ExpandMesh`, every mesh with its own normals and uvs): each corner takes the area-weighted mean of
+  its vertex's faces' tangents where that is within 60 degrees of its own face's. The mesh's indexed corners then share
+  more (smaller uploads: the Noop streaming step's spheres now carry no uvs so its cap stays counted in MeshFor's
+  estimate).
+**Not in:** a hair picture (strand masks, per-strand shift picture), self-shadowing inside the hair, Marschner's exact
+lobes and their azimuthal terms.
+
+### (e) Terrain layers: per-layer normal pictures, triplanar cliffs
+
+- **Per-layer normal pictures** (`TerrainLayer::normalMap`, "Normal Map" in the editor's Texture Layers section; saved as
+  `l<i>nm` only when set): lit's samplers are all in use, so the pictures go into round 7's 128 x 128 picture tiles of the
+  data picture (`PictureTile`, filled by `UpdateDecals` for each terrain's layers), their tile numbers two to a float in
+  `matTiles2.zw`. Read at the layer's repeats, mixed by the layers' shares, faded to flat where a texel gets smaller than
+  about a pixel (0.0015 x the distance: the tiles have no mip levels), applied on top of the terrain's own normal map.
+- **Triplanar on cliffs:** where the geometric normal's upright share (to the 4th power, normalised) is under 0.98 (about
+  40 degrees), each layer is also read on the world's x and z planes (`matLayers.w`: a uv unit in metres, the terrain's
+  side times its scale) and mixed by the normal's shares. Switch "Pictures on cliffs" (`RendererSwitch::TerrainCliffs`,
+  `terrain_cliffs`, `OKAY_TERRAIN_CLIFFS=0`), from Medium, under "Surfaces" in the Graphics features window;
+  `ScreenSettings::terrainCliffs`.
+- **Not in:** the layers' normal pictures on the cliffs' side projections (they follow the flat map), the rays' hits and the
+  GI probes (still the baked picture: not cheap, the ray shader would need the weights and four pictures more), the bake
+  (the old renderers: no normals, no triplanar), more than four layers.
+
+### Measured (`okay_renderer_gl`, OpenGL on Mesa llvmpipe; round 14's parts with `OKAY_TEST_ROUND14_ONLY`)
+
+- *(a)* a white half see-through sheet B 1 m up, a red half see-through sheet A 2.5 m up over half of it, lit from
+  above: B under A keeps r g b 0.50 0.25 0.25 of the light (the rule: 0.50 0.25 0.25) for the sun, a spot and a point light;
+  round 13's shaders 1.00 1.00 1.00. B beside A: the same with A as without (86.0 / 86.0 sun). Cost: the stacked-panes picture
+  (640 x 400) 20.4 ms a frame, 19.9 with round 13's shaders (inside the noise).
+- *(b)* a white puff 0.8 m in front of or behind a blue pane: red 124 in front, 65 behind in any order; sorted 155 both. Glass
+  (transmission) and a red pane crossing in an X: red minus green 48 left, -11 right in any order; sorted 13 / 13 (glass
+  over both sides; before the change, 13 / 13 in any order too). Cost: the glass, panes and smoke picture (640 x 400) 17.3 ms
+  sorted, 23.5 ms in any order.
+- *(c)* round 13's red wall and white floor: the bounce's red near the wall 80.3 every pixel (round 13's way), 68.9 at half
+  size with the history after 12 frames; 0.0 / 0.0 at 3.5 m; the change from one frame to the next over the floor 10.24 /
+  6.40 grey levels. Cost (round 13's picture scene at 640 x 400): 18.7 ms without, 47.9 every pixel, 34.8 half size with
+  history (a second run: 16.4 / 45.1 / 29.8): the bounce costs about 13 to 16 ms instead of 29.
+- *(d)* round 13's flat patch: the streak's change from pixel to pixel across the strands 7.50 for Hair, 4.33 for Standard
+  (round 13's shaders: 0.02 for Hair); a ball lit from straight behind, its outline 28.2 for Hair, 5.3 Standard (round 13:
+  5.4); a coarse ball (12 x 16 faces, strands pole to pole) against a fine one: the mean difference 4.04 with smooth
+  tangents, 4.65 with each face's (lit already turns the tangent square to the smooth normal, which hid most of the faces).
+- *(e)* an 8 m terrain, a grey layer with a ridged normal picture seen from 1.5 m: luma spread 55.9 with it, 0.0 without
+  (round 13's shaders 0.0); from 60 m up 0.0 / 0.0 (faded). A 3 m cliff with a checker layer: the blocks change 5 times
+  down the face (round 13's shaders 0), 0 with the switch off. Cost (a 20 m terrain with a 5 m cliff filling much of the view,
+  640 x 400; the machine was shared): with the cliffs' pictures 32.1 / 32.6 ms a frame, without 21.8 / 22.3 (one run), and
+  46.7 / 47.9 against 28.6 / 32.7 (two later runs): about 45 to 65 % more in a view that is mostly cliff, nothing on flat
+  ground; the normal pictures cost nothing measurable (31.5 / 32.2 against 32.1 / 32.6 ms).
+- Not run: `okay-render-bench` (none of its scenes has stacked see-through things, glass with panes or a cliff; the
+  `terrain` scene was not timed with the new switch).
+
+**Checked:** `okay_renderer_gl` round 14 alone CHECKS14 checks; the whole program GLCHECKS, 0 failures;
+`okay_renderer` (Noop) 5090; `okr_shaders` 68753; `okr_shaders_bgfx` 1899; `okr_shaders_gl` 122; `terrain` 158 (the normal
+picture saved only when set and read back); `display_settings` DSCHECKS; `property_registry` 95009; `display_names` 8087;
+`save_coverage` 229. **Fail before:** against round 13's shaders (`OKAY_SHADER_DIR`) 8 of round 14's checks fail ((a) at
+all three lights, the puff behind the pane, the strands' noise, the light through hair, the ridges, the cliff); the glass
+checks (3) fail with the glass kept out of the sums (a build with that line reverted); the hair's facet check measured 4.65
+with the smoothing off in the same build (over its limit of 4.35: a narrow margin, measured once each way). The editor's changed files (`RendererSettingsPanel.cpp`,
+`LevelTools.cpp`) were not compiled. Pictures (outside the repository, 640 x 400): stacked panes before and after; glass,
+panes and smoke sorted and in any order; the bounce every pixel and at half size; a ball of hair before and after; a
+terrain with a cobbled cliff before, after and with the cliffs switch off.
+
+Written from: (a) round 11's tint map with a nearest-depth channel (the idea of a depth beside a translucent shadow map, as
+in "translucent shadow maps"; our own max-blend and self-share division); (b) M. McGuire, L. Bavoil, "Weighted Blended
+Order-Independent Transparency", JCGT 2013; (c) reverse reprojection (D. Nehab et al., Graphics Hardware 2007) with
+TAA's neighbourhood clamp (B. Karis, SIGGRAPH 2014 course); (d) S. Marschner et al., "Light Scattering from Human Hair
+Fibers", SIGGRAPH 2003 (the TT lobe's shape, simplified), T. Scheuermann, GDC 2004 (shifted highlights, per-strand
+shift), per-vertex tangents averaged over the faces (the usual smooth-tangent construction); (e) triplanar projection
+(blending three planar projections by the normal, as in R. Geiss, GPU Gems 3, 2007, chapter 1, the idea only). Our own
+code; no other project's code read. Possible IP conflicts: none found (published methods; no data tables; no names taken).
 
 ## Frame cost of a built map (branch `claude/scene-fps`, 2026-12-09)
 

@@ -373,6 +373,8 @@ public:
     V MakeInstance(const std::string& type, std::vector<V>& args, const std::vector<std::string>* names = nullptr);
     /// `P(1, y: 2)` for a class with no constructor: the values go to its fields (design note 125).
     void FromFields(const UserClass& c, V& inst, std::vector<V>& args, const std::vector<std::string>* names);
+    /// `v with { y = 0 }`: a copy of the object v with those fields changed (design note 127).
+    V WithFields(const V& v, std::vector<V>& vals);
 
     // ---- Destructors: `destructor() { ... }` in a class (2026-12-05), kept as the method named "~" ----
     /// The objects whose last reference has gone, each waiting for its destructor (its fields, "__class" among them).

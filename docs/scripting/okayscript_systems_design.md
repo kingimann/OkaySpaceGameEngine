@@ -11032,3 +11032,35 @@ Written from our own native library (`okayscript/okay/collections.okay`), our co
 (`Check.cpp`) and the VM's existing list and map methods, in our own words. The method names are the owner's
 (roadmap point 5) and the library's own. No other project's code was read or followed. **Possible IP conflicts:** none
 found.
+
+## 127. One syntax for native and VM: struct literals `P { x = 1 }` and `with` in the script VM (2026-12-10)
+
+Unification step 6, the second item after design note 126: the two ways of making a value from its fields that only
+the native compiler had now read and run the same in the script VM (owner point 4; `LANGUAGE_COMPLETENESS.md` S-82).
+
+- **`P { x = 1, y = 2 }`** where P is a class or struct of the script file and `{` is on P's line (as natively): the
+  fields by name, no constructor run, a field left out keeps its starting value and one without must be given ("field
+  `y` of P is not set (and has no starting value)", the native message), an unknown field and a field the calling
+  code may not see (point 3) are refused, each value converted by its field's declared type. The parser makes it a
+  `new P(..)` whose names start with the mark "{" (Parser.cpp, ParsePrimary; ParseFieldValues), and
+  `BasicRuntime::MakeInstance` then fills the fields with `FromFields` (design note 125) instead of calling a
+  constructor. No new instruction: the bytecode format stays 1.2, and a struct literal runs the same from a bytecode
+  file. A class that extends another is refused (natively there is no inheritance).
+- **`v with { y = 0 }`** (an expression, `with` on the line of v): a new object of v's class with v's fields and
+  those named changed, set as `p.y = 0` sets them (the declared type converts; a field the calling code may not see is
+  refused; a field named twice or unknown is an error). The parser makes it the method call `v.__with("y", 0)`, which
+  `BasicRuntime::WithFields` answers. The original is not changed, as natively.
+- **Still different:** natively a struct is a value (copied when assigned or passed) and `with` on a class is OS2107;
+  in the VM every object is shared and `with` copies any object (S-81, step 6). A copy made by `with` of an object
+  whose class has a destructor does not run the destructor (natively the value moves into the copy). The VM finds
+  these mistakes while running, at the same line.
+
+**Tests.** `tests/both/agree/struct_literal_with`; `tests/both/refuse/struct_literal_not_set`,
+`struct_literal_unknown_field`, `with_unknown_field`, `struct_literal_private` (`run_both.sh`: 362 passed, 0 failed);
+the agree program also from a bytecode file (`okayscript --compile`, then run: the same output). The VM's own tests and
+CLI cases pass unchanged (the same counts as design note 126.4). Not run: the engine's VM build (its sources compiled
+with `-fsyntax-only` only) and Windows.
+
+**Written from, and IP.** Written from our native compiler's rules (`ModuleParser.cpp` StructLiteral and `with`,
+`Check.cpp` StructLit and WithValue) and the VM's existing FromFields, in our own words. No other project's code was
+read or followed. **Possible IP conflicts:** none found.

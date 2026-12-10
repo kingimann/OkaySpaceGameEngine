@@ -1833,6 +1833,21 @@ private:
         }
         return std::make_unique<MemberExpr>(std::move(e), parts.back(), safe);
     }
+    // `name = value, ...}` of a struct literal or a `with` (m_pos after the `{`), to the closing `}`: each name goes to
+    // `names` (or, with `asText`, into `values` as text before its value).
+    void ParseFieldValues(std::vector<ExprPtr>& values, std::vector<std::string>& names, bool* asText) {
+        while (!Check(Tok::RBrace)) {
+            const Token f = Expect(Tok::Ident, "a field name");
+            if (f.text.find('.') != std::string::npos)
+                throw ScriptError("parse error: expected a field name, got '" + f.text + "'", f.line, f.column);
+            Expect(Tok::Assign, "'=' after the field name");
+            if (asText) values.push_back(std::make_unique<StringExpr>(f.text));
+            else names.push_back(f.text);
+            values.push_back(ParseExpression());
+            if (!Match(Tok::Comma)) break;
+        }
+        Expect(Tok::RBrace, "'}'");
+    }
     // `value as T` (the native compiler's conversion, between unary and * / %: `-1 as unsigned long` converts -1): T a
     // number type, char, bool or string; the same node as `(T)x`.
     ExprPtr ParseAsCast() {
@@ -1853,7 +1868,19 @@ private:
         for (;;) {
             // `[a, b] = ...` on a new line starts a statement (destructuring), it does not index the line before
             if (Check(Tok::LBracket) && Peek().line != Prev().line && IsDestructureAssignAhead()) break;
-            if (Match(Tok::LBracket)) {
+            if (Check(Tok::Ident) && Peek().text == "with" && Peek().line == Prev().line &&
+                m_toks[m_pos + 1].type == Tok::LBrace && m_toks[m_pos + 1].line == Peek().line) {
+                // `v with { y = 0 }` (design note 127, as natively): a copy of the object v with those fields changed,
+                // the method call v.__with("y", 0) (BasicRuntime::WithFields)
+                const Token w = m_toks[m_pos];
+                m_pos += 2;
+                auto call = std::make_unique<MethodCallExpr>(std::move(e), "__with");
+                std::vector<std::string> unused;
+                bool asText = true;
+                ParseFieldValues(call->args, unused, &asText);
+                if (call->args.empty()) throw ScriptError("parse error: `with { }` needs at least one field to change", w.line, w.column);
+                e = std::move(call);
+            } else if (Match(Tok::LBracket)) {
                 ExprPtr idx = ParseExpression();
                 Expect(Tok::RBracket, "']'");
                 e = std::make_unique<IndexExpr>(std::move(e), std::move(idx), safe);
@@ -2108,6 +2135,16 @@ private:
                 }
                 Expect(Tok::RParen, "')'");
                 return call;
+            }
+            // `P { x = 1, y = 2 }`: a struct literal, as natively (owner point 4, design note 127): the fields by name and
+            // no constructor run. A `new` of P whose names start with the mark "{" (BasicRuntime::MakeInstance).
+            if (Check(Tok::LBrace) && Peek().line == nameLine && m_userClasses.count(name)) {
+                ++m_pos;
+                auto made = std::make_unique<NewExpr>(name);
+                made->args.push_back(std::make_unique<NumberExpr>(0.0));
+                made->argNames.push_back("{");
+                ParseFieldValues(made->args, made->argNames, nullptr);
+                return made;
             }
             // `P(3)`, `P(y: 4)`: a class of this file made without `new`, as natively (owner point 4, design note 125)
             if (Check(Tok::LParen) && m_userClasses.count(name)) {

@@ -534,6 +534,8 @@ template <class V> V BasicRuntime<V>::MakeInstance(const std::string& type, std:
         }));
     }
     (*inst.AsMap())["__class"] = V{type};
+    // `P { x = 1 }` (design note 127): the parser marks a struct literal with the first name "{"
+    const bool literal = names && !names->empty() && (*names)[0] == "{";
     // The fields of the classes it extends first (the furthest base first), each starting value worked out with
     // `self` the new object.
     std::vector<const UserClass*> chain;
@@ -545,6 +547,14 @@ template <class V> V BasicRuntime<V>::MakeInstance(const std::string& type, std:
             if (f.kind & 0x0F) v = CoerceToKind<V>(f.kind, v, f.name);
             (*inst.AsMap())[f.name] = std::move(v);
         }
+    }
+    if (literal) {   // the fields by name, as natively: no constructor runs, every field without a starting value is set
+        if (!c.base.empty())
+            throw RuntimeError("`" + type + " { .. }` sets the fields of a class that extends none; " + type + " extends " + c.base, 0);
+        std::vector<V> values(args.begin() + 1, args.end());
+        std::vector<std::string> fieldNames(names->begin() + 1, names->end());
+        FromFields(c, inst, values, &fieldNames);
+        return inst;
     }
     // Its constructor for this many values; a class with no constructors of its own uses its base's.
     const UserClass* withCtors = &c;
@@ -615,6 +625,32 @@ template <class V> void BasicRuntime<V>::FromFields(const UserClass& c, V& inst,
     for (std::size_t i = 0; i < c.fields.size(); ++i)
         if (!given[i] && !c.fields[i].HasInit())
             throw RuntimeError("field `" + c.fields[i].name + "` of " + c.name + " is not set (and has no starting value)", 0);
+}
+// `v with { y = 0 }` (design note 127, as natively): a new object of v's class with v's fields, those named changed
+// (each set as `p.y = 0` sets it: its declared type converts the value; a field the calling code may not see is
+// refused). `vals` holds each name as text, then its value. The copy runs no constructor (natively a struct value).
+template <class V> V BasicRuntime<V>::WithFields(const V& v, std::vector<V>& vals) {
+    if (!detail::IsClassInstance(v))
+        throw RuntimeError(std::string("`with` makes a copy of an object with some fields changed, not of ") + detail::ValueKindName(v), 0);
+    const UserClass* c = FindClass(v.AsMap()->at("__class").AsString());
+    if (!c) throw RuntimeError("`with`: this object's class is not known", 0);
+    V copy = V::MakeMap();
+    *copy.AsMap() = *v.AsMap();
+    std::vector<std::string> seen;
+    for (std::size_t i = 0; i + 1 < vals.size(); i += 2) {
+        const std::string name = vals[i].AsString();
+        if (std::find(seen.begin(), seen.end(), name) != seen.end())
+            throw RuntimeError("the field `" + name + "` is changed twice in this `with`", 0);
+        seen.push_back(name);
+        const FieldDef* f = nullptr;
+        const UserClass* owner = c;
+        for (int guard = 0; owner && !f && guard < 64; owner = f ? owner : BaseOf(*owner), ++guard)
+            for (const FieldDef& fd : owner->fields) if (fd.name == name) f = &fd;
+        if (!f) throw RuntimeError(c->name + " has no field `" + name + "`", 0);
+        if (!MaySee(f->isPublic, f->isInternal, owner)) Private(name, *owner);
+        WriteField(copy, *f, vals[i + 1]);
+    }
+    return copy;
 }
 template <class V> bool BasicRuntime<V>::HasDestructor(const UserClass* c) const {
     for (int guard = 0; c && guard < 64; c = BaseOf(*c), ++guard)

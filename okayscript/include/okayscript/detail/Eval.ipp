@@ -203,6 +203,7 @@ template <class V> void BasicRuntime<V>::IndexWrite(const V& a, const V& val, co
 // `v.Name(args)` once v and the arguments are worked out: a class method, the host's, then the value's own.
 template <class V> V BasicRuntime<V>::CallMethodOn(const V& v, const std::string& name, int line, std::vector<V>& vals) {
     V out;
+    if (name == "__with") return WithFields(v, vals);   // `v with { .. }` (design note 127)
     if (detail::IsClassInstance(v)) return CallMethod(v, name, vals, true);
     if (hooks && hooks->CallMember(*this, v, name, vals, out)) return out;
     if (GeneratorMethod(v, name, vals, out)) return out;

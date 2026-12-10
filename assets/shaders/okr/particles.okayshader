@@ -210,7 +210,7 @@ fragment {
         vec2 at = clamp(q.xy, vec2(u_stInfo.y), vec2(1.0 - u_stInfo.y));
         float front = sampleCompare(shadowMap, u_stAtlas.xy + at * u_stAtlas.zw, clamp(q.z - u_stInfo.x, 0.0, 1.0));
         float through = 1.0 - clamp(c.a * u_stInfo.z, 0.0, 1.0);
-        color = vec4(vec3(mix(1.0, through, front)), 1.0);
+        color = vec4(vec3(mix(1.0, through, front)), front > 0.5 ? 1.0 - clamp(q.z, 0.0, 1.0) : 0.0);   // round 14: alpha the depth (shadow_tint's)
     } else {
         if (u_particle.w > 0.0 && u_pScreen.x > 0.5 && v_screen.w > 0.00001) {
             vec2 suv = v_screen.xy / v_screen.w * 0.5 + 0.5;

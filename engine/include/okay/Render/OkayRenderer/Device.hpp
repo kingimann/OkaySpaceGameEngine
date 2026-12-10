@@ -221,7 +221,8 @@ struct RenderState {
     ///   Add       colour src*a + dst, alpha kept
     ///   Sum       colour and alpha: src + dst
     ///   Multiply  colour and alpha: src * dst (a picture multiplied onto the target)
-    enum class Blend : std::uint8_t { None, Alpha, Over, Add, Sum, Multiply };
+    ///   MultiplyMax  colour src * dst, alpha max(src, dst) (round 14: the shadow tint maps keep the nearest caster's depth)
+    enum class Blend : std::uint8_t { None, Alpha, Over, Add, Sum, Multiply, MultiplyMax };
     Blend blend = Blend::None;
     Cull cull = Cull::Back;
 };

@@ -1335,7 +1335,9 @@ std::uint32_t SceneRenderer::DrawShadowTint(std::uint16_t view, const Mat4& ligh
     st.depth = RenderState::Depth::Off;
     st.depthWrite = false;
     st.cull = RenderState::Cull::None;          // every face the light crosses filters it once
-    st.blend = RenderState::Blend::Multiply;    // the map times what this face lets through
+    // The map times what this face lets through; its alpha keeps the nearest face's 1 - depth (round 14: a see-through
+    // receiver behind it takes the tint, shadow_tint.okayshader).
+    st.blend = RenderState::Blend::MultiplyMax;
     SamplerDesc depthCompare;
     depthCompare.clamp = true; depthCompare.linear = true; depthCompare.compareLessEqual = true;
     std::uint32_t draws = 0;
@@ -3143,7 +3145,8 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
             tv.target = m_lightData.Target();
             tv.x = rx; tv.y = ry; tv.width = rw; tv.height = rh;
             tv.clearColor = true;
-            tv.clear[0] = tv.clear[1] = tv.clear[2] = tv.clear[3] = 1.0f;
+            tv.clear[0] = tv.clear[1] = tv.clear[2] = 1.0f;
+            tv.clear[3] = 0.0f;   // round 14: alpha the nearest caster's 1 - depth (0: none)
             m_dev.SetView(kSunTintView, tv);
             const Mat4 toMapBase = ShadowTexture(caps);
             const TextureHandle sunDepth = m_dev.RenderTargetDepth(m_shadow);
@@ -3236,7 +3239,8 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
                 tv.target = m_lightData.Target();
                 tv.x = rx; tv.y = ry; tv.width = rw; tv.height = rh;
                 tv.clearColor = true;
-                tv.clear[0] = tv.clear[1] = tv.clear[2] = tv.clear[3] = 1.0f;
+                tv.clear[0] = tv.clear[1] = tv.clear[2] = 1.0f;
+                tv.clear[3] = 0.0f;   // round 14: alpha the nearest caster's 1 - depth (0: none)
                 m_dev.SetView(kLocalTintView, tv);   // (the device clears a set view also when nothing is drawn in it)
                 const Mat4 toMapBase = ShadowTexture(caps);
                 const TextureHandle localDepth = m_dev.RenderTargetDepth(m_local);
@@ -3401,6 +3405,9 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         tintMapU[10] = (float)std::max(sunTintCascades, 1) / (float)LightDataTarget::kTintWidth;
         tintMapU[11] = 1.0f / (float)LightDataTarget::kTintSun;
         tintMapU[12] = (float)std::max(plan.localGrid, 1) / (float)LightDataTarget::kTintLocal;
+        // Round 14: a cascade's depth range less four of its radii (ShadowSetup FitCascade: the same for every cascade),
+        // so lit turns a gap in metres into the cascade's depth units for a see-through receiver.
+        if (sunTintCascades > 0) tintMapU[13] = std::max(plan.cascade[0].depthRange - 4.0f * plan.cascade[0].radius, 0.0f);
     }
     // ---- the screen shadows (gtao.okayshader MODE 3; docs "Shadows"), before the colour pass: the opaque scene's distances
     // (view kEarlyDistView; the water and the volumetric fog then reuse them), then per pixel the contact shadows toward the
@@ -3757,7 +3764,9 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
         set(9, mr->tiling.x, mr->tiling.y);
         set(10, mr->texOffset.x, mr->texOffset.y);
         set(11, unlit ? 1.0f : 0.0f);
-        set(12, mr->receiveShadows ? 1.0f : 0.0f);
+        // 1 receives shadows; 3 also casts them (round 14: a see-through receiver is in the tint maps itself and takes its
+        // own share out of the tint, lit.okayshader).
+        set(12, mr->receiveShadows ? (mr->castShadows ? 3.0f : 1.0f) : 0.0f);
         set(13, tex.Valid() ? 1.0f : 0.0f);
         set(14, nTex.Valid() ? 1.0f : 0.0f);
         set(15, mrTex.Valid() ? 1.0f : 0.0f);

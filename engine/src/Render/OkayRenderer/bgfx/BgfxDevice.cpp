@@ -206,6 +206,11 @@ std::uint64_t StateBits(const RenderState& s) {
             st |= BGFX_STATE_BLEND_FUNC_SEPARATE(BGFX_STATE_BLEND_DST_COLOR, BGFX_STATE_BLEND_ZERO,
                                                  BGFX_STATE_BLEND_DST_ALPHA, BGFX_STATE_BLEND_ZERO);
             break;
+        case RenderState::Blend::MultiplyMax:   // (the factors of a max equation are not used)
+            st |= BGFX_STATE_BLEND_FUNC_SEPARATE(BGFX_STATE_BLEND_DST_COLOR, BGFX_STATE_BLEND_ZERO,
+                                                 BGFX_STATE_BLEND_ONE, BGFX_STATE_BLEND_ONE)
+                | BGFX_STATE_BLEND_EQUATION_SEPARATE(BGFX_STATE_BLEND_EQUATION_ADD, BGFX_STATE_BLEND_EQUATION_MAX);
+            break;
     }
     return st;
 }

@@ -8,6 +8,8 @@
 // the 2 x 2 nearest texels it is in front of) changes nothing: what is lit there is in front of it. The lit program
 // multiplies the light by the map where it shades an opaque surface.
 // The draw covers the whole region; a fragment outside its own tile is discarded (the map's coordinates 0..1).
+// Round 14: the map's alpha keeps 1 - the nearest see-through face's depth (Blend::MultiplyMax: colour multiplied, alpha
+// the larger; cleared to 0), so a see-through surface can take the tint of the casters in front of it (lit.okayshader).
 // Our own code (the idea of a colour map beside the depth map is the common "translucent shadow map" one).
 // Defines: SKINNED (1: skinned on the GPU, the world position blended from four of bgfx's u_model matrices).
 shader "Okay/ShadowTint";
@@ -66,5 +68,7 @@ fragment {
         if (u_stCut.y * pic.a < u_stCut.x) discard;
         through = vec3(0.0);
     }
-    color = vec4(mix(vec3(1.0), through, front), 1.0);
+    // Round 14: alpha 1 - this face's depth where it is in front of the opaque casters (the view blends it with max, its
+    // clear is 0): the nearest see-through face's depth per texel, which a see-through receiver compares itself with.
+    color = vec4(mix(vec3(1.0), through, front), front > 0.5 ? 1.0 - clamp(q.z, 0.0, 1.0) : 0.0);
 }

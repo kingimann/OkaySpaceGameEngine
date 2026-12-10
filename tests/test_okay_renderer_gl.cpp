@@ -1546,6 +1546,119 @@ void Round13(OkayRenderer& r, const char* shots) {
 }
 
 
+// ---- Round 14 (docs/rendering/okay_renderer.md "Round 14"). As round 13's: each part sets what it needs and puts it
+// back; with OKAY_TEST_ROUND14_ONLY set main runs only these, right after starting the renderer. ----
+
+// The light and shadow settings round 14's shadow parts share (round 11's: one sample, hard shadow edges).
+void R14ShadowFrame(SceneRenderer* fs) {
+    fs->FollowSettingsNow();
+    MeasuringFrame(fs);
+    fs->Screen().softShadows = false; fs->Screen().ao = false;
+    fs->Screen().seeThroughShadows = true;
+    SceneRenderer::RayTracing() = false; SceneRenderer::RayTracedGI() = false; ShadowsEnabled() = true;
+}
+
+// (a) A see-through surface takes the tint of the see-through casters in front of it (round 11's gap).
+void Round14SeeThroughReceiver(OkayRenderer& r, const char* shots) {
+    SceneRenderer* fs = r.Scene3D();
+    if (!fs) return;
+    TEST_STEP("round 14: a see-through surface takes the tint of see-through casters in front of it, not its own (sun, spot, point)");
+    R11Keep keep(fs);
+    R14ShadowFrame(fs);
+    const int W = 200, H = 120;
+    // A white half see-through sheet B (a plane) 1 m up, lit from straight above; a red half see-through sheet A 2.5 m up
+    // over its left half only (x -2..0). The camera looks down on B from the right, past A. No floor: B alone on black.
+    const Vec3 eye{3.5f, 4.0f, 3.0f};
+    const Mat4 vp = Mat4::Perspective(50.0f, (float)W / H, 0.1f, 100.0f) * Mat4::LookAt(eye, Vec3{-0.5f, 1.0f, 0}, Vec3{0, 1, 0});
+    const Vec3 underA{-1.0f, 1.0f, 0.0f}, open{1.6f, 1.0f, 0.0f};   // (`open`: no ray from the lamps to it crosses A)
+    // over: 0 no A, 1 a half red A, 2 an opaque A; lamp: 0 the sun, 1 a spot light, 2 a point light 4 m up.
+    auto shot = [&](int over, int lamp, SceneRenderer::Stats* st) {
+        Scene s{"two sheets"};
+        s.renderSettings.skybox = false; s.renderSettings.tonemap = false;
+        GameObject* b = s.CreateGameObject("B");
+        auto* bm = b->AddComponent<MeshRenderer>();
+        bm->mesh = Mesh::Plane(4.0f); bm->color = Color(1.0f, 1.0f, 1.0f, 0.5f);
+        b->transform->localPosition = Vec3{0, 1.0f, 0};
+        if (over > 0) {
+            GameObject* a = s.CreateGameObject("A");
+            auto* am = a->AddComponent<MeshRenderer>();
+            am->mesh = Mesh::Plane(2.0f); am->color = over == 1 ? Color(1.0f, 0.0f, 0.0f, 0.5f) : Color(1.0f, 1.0f, 1.0f, 1.0f);
+            a->transform->localPosition = Vec3{-1.0f, 2.5f, 0};
+        }
+        GameObject* sun = s.CreateGameObject("Sun");
+        Light* sl = sun->AddComponent<Light>();
+        sl->intensity = lamp == 0 ? 0.5f : 0.0005f; sl->ambient = 0.15f; sl->castShadows = lamp == 0;
+        sun->transform->localRotation = Quat::Euler(90.0f, 0, 0);
+        if (sun->transform->Forward().y > 0.0f) sun->transform->localRotation = Quat::Euler(-90.0f, 0, 0);
+        if (lamp != 0) {
+            GameObject* lg = s.CreateGameObject("Lamp");
+            Light* l = lg->AddComponent<Light>();
+            l->type = lamp == 1 ? Light::Type::Spot : Light::Type::Point;
+            l->spotAngle = 100.0f; l->range = 12.0f; l->intensity = 0.9f;   // (B stays under white: the shares are linear)
+            lg->transform->localPosition = Vec3{-1.0f, 4.0f, 0};
+            lg->transform->LookAt(Vec3{-1.0f, 0, 0.001f});
+        }
+        s.Start(); s.Update(0.0f); ApplySceneLight(s);
+        const float black[4] = {0, 0, 0, 1};
+        std::vector<std::uint8_t> px = rhitest::Bytes(r.RenderScene(s, vp, eye, W, H, black), W, H);
+        if (st) *st = fs->LastStats();
+        return px;
+    };
+    static const char* const kLamp[3] = {"the sun", "a spot light", "a point light"};
+    for (int lamp = 0; lamp < 3; ++lamp) {
+        SceneRenderer::Stats st{};
+        const std::vector<std::uint8_t> none = shot(0, lamp, nullptr), red = shot(1, lamp, &st), dark = shot(2, lamp, nullptr);
+        double share[3];
+        for (int ch = 0; ch < 3; ++ch) {
+            const double d = MeanAt(dark, W, H, vp, underA, ch, 2), o = MeanAt(none, W, H, vp, underA, ch, 2);
+            share[ch] = (MeanAt(red, W, H, vp, underA, ch, 2) - d) / std::max(o - d, 1.0);
+        }
+        const double bOpenWith = MeanAt(red, W, H, vp, open, 3, 2), bOpenWithout = MeanAt(none, W, H, vp, open, 3, 2);
+        std::printf("  %s: sheet B under A lit %.1f, under an opaque A %.1f; under the red A it keeps (r g b) %.2f %.2f %.2f"
+                    " (the rule 0.50 0.25 0.25); B beside A %.1f with A, %.1f without; tint casters %u\n", kLamp[lamp],
+                    MeanAt(none, W, H, vp, underA, 3, 2), MeanAt(dark, W, H, vp, underA, 3, 2), share[0], share[1], share[2],
+                    bOpenWith, bOpenWithout, st.tintCasters);
+        CHECK(MeanAt(none, W, H, vp, underA, 1, 2) > MeanAt(dark, W, H, vp, underA, 1, 2) + 25.0);   // (a shadow to measure against)
+        CHECK(MeanAt(none, W, H, vp, underA, 3, 2) < 115.0);   // (B under white, half covering: its light is not clipped)
+        CHECK(st.tintCasters == 2);
+        CHECK(std::fabs(share[0] - 0.5) < 0.08 && std::fabs(share[1] - 0.25) < 0.08 && std::fabs(share[2] - 0.25) < 0.08);
+        CHECK(std::fabs(bOpenWith - bOpenWithout) < 2.0);   // B does not tint itself where nothing is in front of it
+    }
+    if (shots) {   // a red and a blue pane over a white one over a floor, the sun low: the white pane shows their shadows
+        const int PW = 640, PH = 400;
+        auto picture = [&](bool on, const char* name) {
+            Scene s{"stacked panes"};
+            s.renderSettings.skybox = false; s.renderSettings.tonemap = true;
+            AddLightFloor(s, 12.0f);
+            R13Sun(s, 60.0f, 30.0f, 1.2f);
+            auto pane = [&](const Color& c, const Vec3& at, float size) {
+                GameObject* g = s.CreateGameObject("Pane");
+                auto* m = g->AddComponent<MeshRenderer>();
+                m->mesh = Mesh::Plane(size); m->color = c;
+                g->transform->localPosition = at;
+            };
+            pane(Color(0.95f, 0.95f, 0.95f, 0.45f), Vec3{0, 1.0f, 0}, 3.0f);
+            pane(Color(1.0f, 0.15f, 0.1f, 0.5f), Vec3{-0.6f, 2.0f, -0.3f}, 1.2f);
+            pane(Color(0.1f, 0.3f, 1.0f, 0.5f), Vec3{0.7f, 2.4f, 0.4f}, 1.0f);
+            s.Start(); s.Update(0.0f); ApplySceneLight(s);
+            fs->Screen().seeThroughShadows = true;
+            const Vec3 pe{3.2f, 4.2f, 4.0f};
+            const Mat4 pvp = Mat4::Perspective(50.0f, (float)PW / PH, 0.1f, 100.0f) * Mat4::LookAt(pe, Vec3{0, 0.8f, 0}, Vec3{0, 1, 0});
+            const float bg[4] = {0.1f, 0.1f, 0.12f, 1};
+            (void)on;
+            std::vector<std::uint8_t> px;
+            for (int k = 0; k < 2; ++k) px = rhitest::Bytes(r.RenderScene(s, pvp, pe, PW, PH, bg), PW, PH);
+            SaveRound13Shot(shots, name, px, PW, PH);
+            std::printf("  (picture %s: %.1f ms a frame at 640 x 400)\n", name, FrameMs(r, s, pvp, pe, PW, PH, 6));
+        };
+        picture(true, std::getenv("OKAY_R14_BEFORE") ? "okr_r14_receiver_before.png" : "okr_r14_receiver_after.png");
+    }
+}
+
+void Round14(OkayRenderer& r, const char* shots) {
+    Round14SeeThroughReceiver(r, shots);
+}
+
 } // namespace
 
 int main() {
@@ -1609,6 +1722,11 @@ int main() {
         sc0->Screen().blendedTransparency = false; sc0->Screen().cloudMotion = false;
     }
 
+    if (std::getenv("OKAY_TEST_ROUND14_ONLY")) {   // round 14's parts alone
+        Round14(*r, shots);
+        r.reset();
+        TEST_MAIN_RESULT();
+    }
     if (std::getenv("OKAY_TEST_ROUND13_ONLY")) {   // round 13's parts alone (a quicker run while working on them)
         Round13(*r, shots);
         r.reset();
@@ -9984,6 +10102,7 @@ int main() {
     }
 
     Round13(*r, shots);
+    Round14(*r, shots);
 
     TEST_STEP("every pass program bound every texture it samples, for each of its draws (Direct3D reads nothing otherwise)");
     std::printf("  draws with a sampled texture slot left unbound, over every pass program: %u\n", PassProgram::AllUnboundDraws());

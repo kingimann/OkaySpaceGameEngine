@@ -1,0 +1,6 @@
+// A lambda's parameter can be read, not changed (OS2006, design note 134).
+var next = (long n) => {
+    n = n + 1
+    return n
+}
+print(next(1))

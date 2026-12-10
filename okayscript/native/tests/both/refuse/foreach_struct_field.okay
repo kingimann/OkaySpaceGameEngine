@@ -1,0 +1,9 @@
+// A struct item's field through a `foreach` name is refused on both sides (OS2006, design note 134).
+struct P {
+    public long x
+}
+List<P> ps = [P { x = 1 }, P { x = 2 }]
+foreach (p in ps) {
+    p.x = 0
+}
+print(ps[0].x)

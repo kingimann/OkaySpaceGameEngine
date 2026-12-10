@@ -1,0 +1,6 @@
+// A parameter can be read, not changed, whatever its type (OS2006, design note 134).
+function Next(long n) -> long {
+    n = n + 1
+    return n
+}
+print(Next(1))

@@ -1,0 +1,6 @@
+// Two loops, one inside the other, cannot have one name (OS2260, design note 137).
+a: for i in 0..2 {
+    a: for j in 0..2 {
+        print(j)
+    }
+}

@@ -175,6 +175,11 @@ bool CallValueMethod(const V& v, const std::string& m, std::vector<V>& a, V& out
             if (m == "ForEach") { for (auto& x : items) call1(x); return true; }
             if (m == "Where" || m == "FindAll") { out = V::MakeArray(); for (auto& x : items) if (call1(x).AsBool()) out.AsArray()->push_back(x); return true; }
             if (m == "Select") { out = V::MakeArray(); for (auto& x : items) out.AsArray()->push_back(call1(x)); return true; }
+            if (m == "Find" && TypedNumbersOn()) {   // a `T?`, as natively (design note 135)
+                for (auto& x : items) if (call1(x).AsBool()) { out = MakeOptional(&x); return true; }
+                out = MakeOptional<V>(nullptr);
+                return true;
+            }
             if (m == "Find" || m == "First" || m == "FirstOrDefault") { for (auto& x : items) if (call1(x).AsBool()) { out = x; return true; } return true; }
             if (m == "FindIndex") { for (std::size_t i = 0; i < items.size(); ++i) if (call1(items[i]).AsBool()) { out = V{(float)i}; return true; } out = V{-1.0f}; return true; }
             if (m == "Any" || m == "Exists") { bool r = false; for (auto& x : items) if (call1(x).AsBool()) { r = true; break; } out = V{r}; return true; }

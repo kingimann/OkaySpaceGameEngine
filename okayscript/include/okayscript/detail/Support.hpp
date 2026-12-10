@@ -122,10 +122,33 @@ template <class V> bool IsClassInstance(const V& v) {
 
 } // namespace detail
 
+// ---- `T?` in the typed number model (design note 135): what `xs.Find(f)` gives, as natively an Optional<T>: a map
+// {"__optional": has, "value": item}. It prints `Has(item)` or `None`; `??` and `?.` take the item out; `is None`.
+template <class V> V MakeOptional(const V* item) {
+    V m = V::MakeMap();
+    auto& mp = *m.AsMap();
+    mp["__optional"] = V{item != nullptr};
+    if (item) mp["value"] = *item;
+    return m;
+}
+/// 0: not an optional, 1: None, 2: Has(item).
+template <class V> int OptionalState(const V& v) {
+    if (!v.IsMap()) return 0;
+    auto m = v.AsMap();
+    if (!m) return 0;
+    auto it = m->find("__optional");
+    if (it == m->end()) return 0;
+    return it->second.AsBool() ? 2 : 1;
+}
+template <class V> V OptionalItem(const V& v) {
+    auto m = v.AsMap();
+    auto it = m->find("value");
+    return it == m->end() ? V{} : it->second;
+}
 /// The engine's null: the number 0, an empty list/map reference, or a handle to an object that is gone. A number of the
 /// typed number model (`okayscript script`) is never null, as natively a number is never None: only the untyped 0
-/// that stands for nothing is (an unset variable, `null`, a function that returns nothing, `Find` with no item), so
-/// `xs.Find(f) ?? other` gives a 0 that was found (design note 130).
+/// that stands for nothing is (an unset variable, `null`, a function that returns nothing, a missing item),
+/// so `xs.Find(f) ?? other` gives a 0 that was found (design note 130); a `T?` None is null too (design note 135).
 template <class V> bool IsNullish(const V& v) {
     if (v.IsBool() || v.IsString() || v.IsVec3()) return false;
     if constexpr (detail::HasInt<V>::value) {
@@ -133,7 +156,7 @@ template <class V> bool IsNullish(const V& v) {
     }
     if (v.IsObject()) return !v.AsBool();
     if (v.IsArray()) return !v.AsArray();
-    if (v.IsMap()) return !v.AsMap();
+    if (v.IsMap()) return !v.AsMap() || OptionalState(v) == 1;
     return v.IsNumber() && v.AsFloat() == 0.0f;
 }
 
@@ -151,6 +174,13 @@ template <class V> bool ValuesEqual(const V& a, const V& b) {
         if (b.IsNumber() || b.IsBool()) return (double)*x == (double)b.AsFloat();
     } else if (const std::int64_t* y = detail::IntOf(b)) {
         if (a.IsNumber() || a.IsBool()) return (double)a.AsFloat() == (double)*y;
+    }
+    if (a.IsMap() || b.IsMap()) {   // `T?` (design note 135): None equals None and null; Has(x) only Has(y) with x == y
+        const int oa = OptionalState(a), ob = OptionalState(b);
+        if (oa || ob) {
+            if (oa == 2 && ob == 2) return ValuesEqual(OptionalItem(a), OptionalItem(b));
+            return IsNullish(a) && IsNullish(b);
+        }
     }
     if (detail::IsClassInstance(a) || detail::IsClassInstance(b)) {
         if (detail::IsClassInstance(a) && detail::IsClassInstance(b)) return a.AsMap().get() == b.AsMap().get();
@@ -279,8 +309,10 @@ template <class V> V ItemFor(const V& c, const V& v) {
 /// notes 126 and 131), with the typed number model on: a list (map) with no item type yet gets T, each item (value)
 /// converted and checked; one that has another item type already is refused, as natively (OS2002, "expected
 /// List<int>, found List<long>"). An empty list where a map is wanted (`{}` is one) becomes an empty map. Anything
-/// else is returned as it is.
-template <class V> V TypedCollection(V v, unsigned char items) {
+/// else is returned as it is. `ownCopy` (a parameter, design note 135): a list or map with no item type yet is not
+/// typed in place, which would change the caller's own one; the parameter gets a typed copy (natively the caller's
+/// list had its type already, and a parameter only reads it).
+template <class V> V TypedCollection(V v, unsigned char items, bool ownCopy = false) {
     if constexpr (HasInt<V>::value) {
         if (!items || !TypedNumbersOn()) return v;
         const unsigned char k = (unsigned char)(items & 0x0F);
@@ -300,12 +332,27 @@ template <class V> V TypedCollection(V v, unsigned char items) {
             if (isMap) return v;
             differ(arr->itemKind);
             if (arr->itemKind == k) return v;
+            if (ownCopy) {
+                V copy = V::MakeArray();
+                auto out = copy.AsArray();
+                out->reserve(arr->size());
+                for (const V& x : *arr) out->push_back(AsItem(k, x));
+                out->itemKind = k;
+                return copy;
+            }
             for (V& x : *arr) x = AsItem(k, x);
             arr->itemKind = k;
         } else if (auto m = v.AsMap()) {
             if (!isMap || IsClassInstance(v) || IsCallableValue(v)) return v;
             differ(m->valueKind);
             if (m->valueKind == k) return v;
+            if (ownCopy) {
+                V copy = V::MakeMap();
+                auto out = copy.AsMap();
+                for (const auto& kv : *m) (*out)[kv.first] = AsItem(k, kv.second, true);
+                out->valueKind = k;
+                return copy;
+            }
             for (auto& kv : *m) kv.second = AsItem(k, kv.second, true);
             m->valueKind = k;
         }

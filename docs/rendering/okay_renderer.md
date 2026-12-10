@@ -2563,7 +2563,7 @@ seen against meshes (the dome is depth-tested as MODE 4).
   0.2 km of drift a frame): the clouds' own motion changes the blurred picture by 1.05 grey levels on average, against 0.19
   from run to run (the clouds' temporal history).
 
-**Checked:** `okay_renderer_gl` round 13 alone 30 checks; the whole program 774 checks, 0 failures (743 in round 12;
+**Checked:** `okay_renderer_gl` round 13 alone 33 checks (with the skinned cut-out part below); the whole program 777 checks, 0 failures (743 in round 12;
 round 13's parts run at its end; the earlier steps keep round 13's switches off where they compare with the old renderers,
 and "the defaults" step leaves the bounced light out of its comparison as it does the lens flare);
 `okay_renderer` (Noop) 5090 (the screen passes with the bounced light: 10; a deformed mesh's draw count checked with it off,
@@ -2583,6 +2583,18 @@ Dimensional Textures", SIGGRAPH 1989, and T. Scheuermann, "Hair Rendering and Sh
 after S. Marschner et al., "Light Scattering from Human Hair Fibers", SIGGRAPH 2003); (g) the usual screen-space motion
 definition (motion.okayshader's). Our own code; no other project's code read. Possible IP conflicts: none found (published
 methods; no data tables; no names taken).
+
+### Round 12's GPU-skinned cut-outs; round 11's see-through receiver
+
+- **A GPU-skinned cut-out mesh** is now cut in the distance, motion and traced passes too: `DrawOpaqueItems` draws it
+  through the skinned program's own `CUTOUT` variant (`CutVariantOf(skinProg)`: `SKINNED` and `CUTOUT` together; the
+  motion pass gives that variant last frame's joints as the plain skinned program), made before the frame
+  (`PrepareCutouts`) and in the precompile list. Checked: a GPU-skinned sheet with a Cut-Out Level draws 1 draw through
+  the variants (0 without the level; before this round 0 either way: the skinned program drew it whole). The pixels of the
+  cut in those passes were not measured.
+- **Not done: a see-through receiver taking the tint** (a second pane behind a first still takes none). The tint maps hold
+  no depth, so a see-through surface cannot tell the casters in front of it from itself; it needs a depth per tint texel
+  (or a second map for see-through receivers). Not started this round.
 
 ## Frame cost of a built map (branch `claude/scene-fps`, 2026-12-09)
 

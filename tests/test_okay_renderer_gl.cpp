@@ -1482,6 +1482,59 @@ void Round13CloudMotion(OkayRenderer& r, const char* shots) {
     CHECK(moved > 3.0 * noise + 0.3);
 }
 
+// Round 12's gap: a GPU-skinned cut-out mesh through the skinned programs' CUTOUT variants.
+void Round13SkinnedCutout(OkayRenderer& r, const char* shots) {
+    SceneRenderer* fs = r.Scene3D();
+    if (!fs) return;
+    TEST_STEP("round 13: a GPU-skinned cut-out sheet is cut in the motion and distance passes too (their SKINNED CUTOUT variants)");
+    (void)shots;
+    R11Keep keep(fs);
+    fs->FollowSettingsNow();
+    MeasuringFrame(fs);
+    fs->Screen().ao = false;
+    fs->Screen().antiAliasing = AntiAliasing::Temporal;   // the motion pass draws every opaque mesh
+    const bool gpuWas = SkinnedMesh::GpuSkinning();
+    SkinnedMesh::GpuSkinning() = true;
+    Image half(16, 4);   // solid on the left, see-through on the right
+    for (int y = 0; y < 4; ++y)
+        for (int x = 0; x < 16; ++x) half.SetPixel(x, y, Color(1, 0, 0, x < 8 ? 1.0f : 0.0f));
+    textures::Register("@r13cut", half);
+    auto drawsWith = [&](float cutoff) {
+        Scene s{"skinned sheet"};
+        s.renderSettings.skybox = false; s.renderSettings.tonemap = false;
+        GameObject* go = s.CreateGameObject("Sheet");
+        auto* mr = go->AddComponent<MeshRenderer>();
+        mr->texture = "@r13cut"; mr->alphaCutoff = cutoff;
+        auto* sm = go->AddComponent<SkinnedMesh>();
+        const Mesh unit = Mesh::Cube(1.0f);
+        for (std::size_t v = 0; v < unit.vertices.size(); ++v) {
+            sm->bind.vertices.push_back(Vec3{unit.vertices[v].x * 2.0f, unit.vertices[v].y * 1.0f, unit.vertices[v].z * 0.02f});
+            if (v < unit.normals.size()) sm->bind.normals.push_back(unit.normals[v]);
+            if (v < unit.uvs.size()) sm->bind.uvs.push_back(unit.uvs[v]);
+            sm->jointIdx.push_back({0, 0, 0, 0});
+            sm->jointWt.push_back({1.0f, 0.0f, 0.0f, 0.0f});
+        }
+        sm->bind.triangles = unit.triangles;
+        GameObject* j0 = s.CreateGameObject("Root");
+        sm->joints = {j0->transform};
+        sm->inverseBind = {Mat4::Identity()};
+        mr->mesh = sm->bind;
+        R13Sun(s, 60.0f, 0.0f, 0.5f);
+        s.Start(); s.Update(0.0f); ApplySceneLight(s);
+        CHECK(sm->UsesGpuSkinning());
+        const Vec3 eye{0.0f, 0.0f, 3.0f};
+        const Mat4 vp = Mat4::Perspective(50.0f, 1.5f, 0.05f, 50.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+        const float black[4] = {0, 0, 0, 1};
+        for (int k = 0; k < 3; ++k) r.RenderScene(s, vp, eye, 120, 80, black);
+        return fs->LastStats().cutoutPassDraws;
+    };
+    const std::uint32_t cut = drawsWith(0.5f), whole = drawsWith(0.0f);
+    std::printf("  draws through the CUTOUT variants: %u with the cut-out level, %u without\n", cut, whole);
+    CHECK(cut >= 1 && whole == 0);
+    textures::Unregister("@r13cut");
+    SkinnedMesh::GpuSkinning() = gpuWas;
+}
+
 void Round13(OkayRenderer& r, const char* shots) {
     Round13Terrain(r, shots);
     Round13Subsurface(r, shots);
@@ -1489,6 +1542,7 @@ void Round13(OkayRenderer& r, const char* shots) {
     Round13Blended(r, shots);
     Round13Hair(r, shots);
     Round13CloudMotion(r, shots);
+    Round13SkinnedCutout(r, shots);
 }
 
 

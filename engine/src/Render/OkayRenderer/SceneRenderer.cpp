@@ -365,6 +365,12 @@ std::vector<PrecompileItem> ScenePrecompileItems(const std::vector<std::string>&
     // Round 12: cut-out materials (shadow_cutout's SKINNED, the passes' CUTOUT variants) and the particles' shadow (TINT).
     list.push_back({"shadow_cutout", "", skinned, "shadow_cutout (SKINNED)", ""});
     list.push_back({"lineardepth", "", {{"CUTOUT", 1.0f}}, "lineardepth (CUTOUT)", ""});
+    // Round 13: the skinned programs' CUTOUT variants (a GPU-skinned cut-out mesh in the distance, motion and traced passes).
+    list.push_back({"lineardepth", "", {{"SKINNED", 1.0f}, {"CUTOUT", 1.0f}}, "lineardepth (SKINNED, CUTOUT)", ""});
+    for (float mode : {0.0f, 1.0f, 2.0f, 3.0f, 4.0f})
+        list.push_back({"motion", "", {{"MODE", mode}, {"SKINNED", 1.0f}, {"CUTOUT", 1.0f}}, "motion (MODE " + std::to_string((int)mode) + ", SKINNED, CUTOUT)", ""});
+    for (float mode : {0.0f, 1.0f, 3.0f})
+        list.push_back({"raytrace", "", {{"MODE", mode}, {"SKINNED", 1.0f}, {"CUTOUT", 1.0f}}, "raytrace (MODE " + std::to_string((int)mode) + ", SKINNED, CUTOUT)", ""});
     for (float mode : {0.0f, 1.0f, 2.0f, 3.0f, 4.0f})
         list.push_back({"motion", "", {{"MODE", mode}, {"CUTOUT", 1.0f}}, "motion (MODE " + std::to_string((int)mode) + ", CUTOUT)", ""});
     for (float mode : {0.0f, 1.0f, 3.0f})
@@ -1519,7 +1525,10 @@ void SceneRenderer::PrepareCutouts(const Scene& scene) {
             Log::Warning("[OkayRenderer] skinned cut-out shadows: ", m_cutShadowSkinProg.Error());
     }
     for (PassProgram* p : {&m_depthProg, &m_motionProg[0], &m_motionProg[1], &m_motionProg[2], &m_motionProg[3], &m_motionProg[4], &m_rtShadowProg, &m_rtReflectProg,
-                           &m_rtLocalProg})
+                           &m_rtLocalProg,
+                           // round 13: the skinned programs' CUTOUT variants (a GPU-skinned cut-out mesh)
+                           &m_skinDepthProg, &m_motionSkinProg[0], &m_motionSkinProg[1], &m_motionSkinProg[2], &m_motionSkinProg[3],
+                           &m_motionSkinProg[4], &m_rtShadowSkin, &m_rtReflectSkin, &m_rtLocalSkin})
         CutVariantOf(*p);
 }
 
@@ -1719,7 +1728,9 @@ void SceneRenderer::DrawMotion(std::uint16_t view, int mode, const Mat4& jittere
         return !(mode == 0 && DrawDeformedMotion(view, it, jit, vp, prevVp, eye));   // a CPU-deformed mesh: its own draw
     };
     const auto set = [&](PassProgram& prog, const visibility::Item& it) {
-        if (&prog == &m_motionSkinProg[mode]) {
+        // (also the skinned program's CUTOUT variant, round 13: a GPU-skinned cut-out mesh)
+        const auto cv = m_cutVariants.find(&m_motionSkinProg[mode]);
+        if (&prog == &m_motionSkinProg[mode] || (cv != m_cutVariants.end() && cv->second.prog && &prog == cv->second.prog.get())) {
             // GPU skinned: BindSkinned left this frame's joint matrices (object -> world) in m_jointScratch; last frame's
             // come from this view's record (none or another rig: this frame's, so the skin has no motion of its own).
             const std::size_t n = std::min<std::size_t>(m_jointScratch.size() / 16, 32);
@@ -2052,7 +2063,10 @@ void SceneRenderer::DrawOpaqueItems(std::uint16_t view, PassProgram& prog, PassP
         }
         PassProgram* p = BindOpaqueItem(it, prog, skinProg, seeThrough);
         if (!p) continue;
-        if (cutProg && p == &prog) {   // (skinned: the plain program, uncut)
+        // Round 13: a GPU-skinned cut-out mesh through the skinned program's own CUTOUT variant (SKINNED and CUTOUT).
+        if (mr->CutOut() && p == &skinProg && p != &prog) cutProg = CutVariantOf(skinProg);
+        else if (p != &prog) cutProg = nullptr;
+        if (cutProg) {
             set(*cutProg, it);
             BindCutout(*cutProg, *mr);
             cutProg->Submit(view, st);

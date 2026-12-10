@@ -3030,6 +3030,22 @@ private:
                     return TypedItemsInit(std::move(item), {(unsigned char)(kOptionalItems | kind), false});
                 }
             }
+            // `Deque<T>()`, `PriorityQueue<T>()`, `PriorityQueueBy<T>(before)`: the library's (StdlibModules.cpp, design
+            // note 184), a call of the native okay.collections.<Name>
+            if ((name == "Deque" || name == "PriorityQueue" || name == "PriorityQueueBy") && Check(Tok::Lt)) {
+                const std::size_t after = SkipTypeSuffix(m_pos);
+                if (after != m_pos && m_toks[after].type == Tok::LParen) {
+                    CheckTypeWords(m_pos - 1, after);
+                    m_pos = after + 1;
+                    auto call = std::make_unique<CallExpr>("okay.collections." + name);
+                    call->line = nameLine;
+                    if (!Check(Tok::RParen)) {
+                        do { call->args.push_back(ParseExpression()); } while (Match(Tok::Comma));
+                    }
+                    Expect(Tok::RParen, "')'");
+                    return call;
+                }
+            }
             // `List<int>()`, `Map<string, int>()`: a new empty list or map without `new`, as natively (design note 126)
             if ((name == "List" || name == "Map" || name == "Set") && Check(Tok::Lt)) {
                 const std::size_t after = SkipTypeSuffix(m_pos);

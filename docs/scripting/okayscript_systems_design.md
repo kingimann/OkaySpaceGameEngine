@@ -12109,3 +12109,41 @@ multiplications; the C library's own times moved by 50% between runs here, so no
 
 **Possible IP conflicts:** none found. Taylor series, the reflection formulas for Gamma and digamma, Newton's method
 and interpolation at Chebyshev nodes are textbook mathematics; every constant was computed here by our own script.
+
+## 184. Text alignment, digit groups, partial sorting, time patterns, and queues in the script VM (2026-12-10)
+
+Tracker rows L-33, L-41, L-52, L-55, L-56, L-57, L-58 and L-11; chosen as the gaps a game maker meets first: a score
+table or a menu needs text lined up in columns and big numbers with separators, a leaderboard needs its top ten
+without sorting thousands of entries, a save slot shows a date, and path finding (A*) and breadth-first searches need
+a priority queue and a deque in scripts too, which the native library had and the VM did not.
+
+- **okay.text `AlignLeft`, `AlignRight`, `AlignCenter`** `(s, width, fill = ' ')`: `s` in a field of `width`
+  characters, filled with `fill` (a `char`) after, before, or around it (an odd one on the right). Characters as
+  `foreach` counts them (CharCount), so UTF-8 lines up; text at least as wide comes back unchanged (never cut). The
+  names say what they do; `string.PadStart` (the builder's) keeps its own meaning. **`GroupDigits(n, separator =
+  ',')`**: "-1,234,567"; the smallest long too.
+- **`List.PartialSort(n)`, `PartialSortBy(n, before)`**: the n first items in order, the rest after them unordered:
+  a max-heap of the first n (Floyd's construction), each later item that goes before the top swapped in and sifted
+  down, then the heap sorted, O(length log n), reusing the collections' sift-down; n at or above the length is a full
+  sort. **`List.Reverse()`** in place.
+- **`DateTime.Format(pattern)`**: `%Y %m %d %H %I %p %M %S %L %j %a %A %b %B %%`, anything else kept as written; the
+  letters follow the C standard's strftime conversion names where it has one (%L, milliseconds, is ours: C has none);
+  English names, UTC (L-12: no time zones).
+- **In the script VM** (StdlibModules.cpp): all of the above under the same names, and `Deque<T>()`,
+  `PriorityQueue<T>()`, `PriorityQueueBy<T>(before)` (the parser makes `Name<T>(..)` a call of the native
+  `okay.collections.Name`), and `LowerBound`, `UpperBound`, `BinarySearch` on a list (natively a slice: `xs.Items()`
+  on both sides; these three are builtins, so a program's own function of the name still wins, design note 140). The
+  heaps take the native code's steps exactly (HeapUp, HeapDown, the partial sort's heap), so items that are equal by
+  the order come out in the same order on both sides; a full sort (n at or above the length) is the C++ library's
+  `std::sort` there, so equal items may differ in order from the native introsort. Not yet in the VM: `SortedMap`,
+  `SortedSet` (their positions are tree nodes natively) and the `...By` binary searches.
+
+Tests: `run/partial_sort_align` (500 random lists, PartialSort and PartialSortBy against a full sort, the items only
+moved; Reverse; the Align functions with UTF-8 and a box-drawing fill; GroupDigits including the smallest long; Format
+with every letter, a leap day at noon and a year before 0; the texts worked out by hand; 3 targets);
+`bad/text_align_width_text` (OS2002), `bad/time_format_no_pattern` (OS2005); `tests/both/agree/lib_align_sort_format`,
+`lib_queues` (equal priorities in the native order), `panic/lib_deque_empty`, `refuse/lib_queue_by_no_order`.
+
+**Written from, and IP.** Heaps and partial sorting by a heap are textbook algorithms (Floyd 1964; Knuth volume 3,
+5.2.3); the strftime letters are the C standard's names for the fields (7.27.3.5), an interface, used here for a
+function of our own. **Possible IP conflicts:** none found.

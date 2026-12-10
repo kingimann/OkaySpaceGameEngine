@@ -1,0 +1,8 @@
+module time_format_no_pattern
+import okay.time
+
+// design note 184: Format needs its pattern
+function main() {
+    time.DateTime t = time.DateTime()
+    print(t.Format())
+}

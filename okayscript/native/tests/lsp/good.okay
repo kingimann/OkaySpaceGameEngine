@@ -60,3 +60,13 @@ function gauge() -> long {
     Gauge g = Gauge()
     return g.Level
 }
+
+// design note 122: a `const` type parameter
+struct Ring<T, const unsigned long N> {
+    public T[N] slots
+}
+
+function ring() -> long {
+    Ring<long, 4> rr = Ring<long, 4>()
+    return rr.slots[0]
+}

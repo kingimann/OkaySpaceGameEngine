@@ -196,7 +196,7 @@ The plan has 16 stages (0 to 15), each with an exit test that must pass before i
 | 1 | OkayCodegen: the back end taken out of okay-cc and shared | **Done** | 2026-12-02 (section 14) | |
 | 2 | First native programs (numbers, structs, functions, `unsafe`, system calls, static ELF) | **Done** | 2026-12-02 (section 15) | |
 | 3 | Control flow, arrays and slices, panics with stack traces, floats, `char`, `string_view`, imports | **Done** | 2026-12-02 (sections 16, 19) | |
-| 4 | Generics, interfaces, enums with data, `match`, optional `T?` | **Done**, with gaps | 2026-12-02/03 (sections 22, 29, 47); `??`, `?.` in round E1, `extend List<T>`, several bases and methods with their own type parameters in round E6 (2026-12-05) | `const` type parameters |
+| 4 | Generics, interfaces, enums with data, `match`, optional `T?` | **Done** | 2026-12-02/03 (sections 22, 29, 47); `??`, `?.` in round E1, `extend List<T>`, several bases and methods with their own type parameters in round E6 (2026-12-05); `const` type parameters and constraints on an interface's own type parameters on 2026-12-10 (design note 122) | template specialization (not planned) |
 | 5 | Ownership and the heap: moves, `own`/`ref`, destructors (then `Cleanup` methods), `Box`, `List`, `Map`, `string` | **Done**, with gaps | 2026-12-02 (section 22) | a `string_view` taken from a `string` is borrow-checked since round E5 (the view rule); partial moves out of structs are refused, not tracked |
 | 6 | Typed errors | **Done** | 2026-12-03/04 (sections 35, 49 to 54) | none: interface methods, lambdas, `main`, `ref` results, errors of any size and errors that own something were the last gaps (closed 2026-12-04) |
 | 7 | Standard library I: text, files, folders, processes, clocks; `class` and `weak` | **Done**, with gaps | 2026-12-03 (sections 27, 28, 38); `okay.io`, seek, environment changes, a working folder 2026-12-06 (section 119); characters and ASCII classes, `okay.random`, `Set`, `Deque`, stable sort, binary search, `fs.Copy`, temporary files and folders, path helpers, `fs.Walk`, Channel time limits, `io.PrintError` 2026-12-08 (section 115); UTC dates and ISO 8601 text (`okay.time`), `okay.base64` and `okay.checksum` (CRC-32, Adler-32; both moved from the engine ports) 2026-12-09 (section 120, merged as #1707); `File.Truncate` and `File.Sync`, regular expressions (`okay.regex`, linear time) 2026-12-09 (section 121, branch `claude/okayscript-regex`, not merged yet) | time zones and local time (no time-zone database, rule 19a); permissions and symbolic links (28.5); a cycle collector (not planned) |
@@ -307,6 +307,7 @@ page shows them as working code. Each moves into the tables above when it merges
 | `claude2/okayscript-pgo-lto` | profile-guided builds, whole-program removal of unused code, code alignment |
 | `claude/handover-syntax-w3` | the `public` step of `okayscript migrate` |
 | `claude/okayscript-compile-speed` | faster and smaller builds: a total budget for inlining, the functions `main` cannot reach left out before optimizing (a one-line `--release` build 0.94 s -> 0.09 s), `-O` (full optimizer, overflow checks kept), `OKAYCODEGEN_TIME`; design note 115 |
+| `claude/okayscript-next` | `const` type parameters (`struct Fixed<T, const unsigned long N>`, `Fixed<int, 4>`, N worked out from a `T[N]` argument), a constraint on an interface's own type parameter (`interface Ranked<T: Ordered>`), and `@c_layout` as a checked marker (C's layout, only fields C has); design note 122 |
 | `claude/okayscript-regex` | `File.Truncate` and `File.Sync` (ftruncate/fsync; SetFileInformationByHandle/FlushFileBuffers on Windows), and `okay.regex`: regular expressions compiled once and matched in linear time (no backtracking), with classes, anchors, word boundaries, groups and captures, greedy and lazy counts, Match, Find, FindAll and Replace; design note 121 |
 
 ## Tools
@@ -336,11 +337,6 @@ None of these compile today; the design note gives the intended shape (as `text`
 - An IOCP backend on Windows and io_uring on Linux (stage 14). `async`/`await`, the executor, timers, `okay.net` (TCP,
   UDP, DNS, the poller; see [Standard Library Reference](Standard-Library-Reference#okaynet)) and awaiting sockets,
   files and programs (2026-12-06, design note 73.7) are done.
-- A constraint on an interface's own type parameter (OS2011). (`extend List<T>`, several bases and methods with their
-  own type parameters came in round E6; `??` and `?.` in round E1.)
-- `@c_layout` (the grammar sketch of section 1.4; the compiler never reorders fields, so every struct already has C's
-  layout; `defer` came in round E8, `@packed` and `@align(16)` in round E3).
-- `const` generic parameters (`const unsigned long N`).
 - `--freestanding` builds with no OS layer (section 6.5).
 - `okay.io` buffered readers and writers; `okay.crypto` will call libsodium through C interop when needed (CLAUDE.md rule
   18: cryptography is never written by us).

@@ -1,0 +1,1 @@
+bad/const_generic_assign.okay:4:5: error OS2022: `N` is a `const` type parameter (here 1): it cannot be changed (in F<1>, used at bad/const_generic_assign.okay:9:11)

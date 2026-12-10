@@ -239,7 +239,8 @@ public:
         Parser& p;
         std::size_t n;
         TypeScope(Parser& parser, const std::vector<TypeParam>& tps) : p(parser), n(parser.typeScope_.size()) {
-            for (const TypeParam& tp : tps) p.typeScope_.push_back(tp.name);
+            for (const TypeParam& tp : tps)
+                if (!tp.isConst) p.typeScope_.push_back(tp.name);  // a `const` one is a number, not a type
         }
         TypeScope(const TypeScope&) = delete;
         TypeScope& operator=(const TypeScope&) = delete;
@@ -889,11 +890,77 @@ private:
     void TypeArgs(std::vector<std::unique_ptr<TypeRef>>& out) {
         Expect(Tok::Lt);
         for (;;) {
-            out.push_back(Type());
+            out.push_back(TypeArg());
             if (!Is(Tok::Comma)) break;
             Next();
         }
         Expect(Tok::Gt);
+    }
+    // One type argument: a type, or a number for a `const` type parameter (design note 122): a whole-number literal,
+    // `-` and a number, or arithmetic (+ - * / %, brackets) on literals and constant names (`N * 2`). A single name is
+    // read as a type here (`Fixed<int, SIZE>`); the checker reads it as a constant where the parameter is `const`.
+    // `>` and `<` never belong to the number, so a comparison has to be in brackets.
+    std::unique_ptr<TypeRef> TypeArg() {
+        const Token& at = Peek();
+        if (at.type == Tok::Number || at.type == Tok::Minus) return ValueArg(ConstSum(), at);
+        std::unique_ptr<TypeRef> t = Type();
+        if (t->kind == TypeRef::Kind::Named && t->args.empty() && ConstOpHere()) {
+            ExprP l = NewExpr(ExprKind::Name, t->line, t->col);
+            l->text = t->name;
+            return ValueArg(ConstSum(std::move(l)), at);
+        }
+        return t;
+    }
+    std::unique_ptr<TypeRef> ValueArg(ExprP e, const Token& at) {
+        auto t = std::make_unique<TypeRef>();
+        t->kind = TypeRef::Kind::Value;
+        t->line = at.line;
+        t->col = at.column;
+        t->size = std::move(e);
+        return t;
+    }
+    bool ConstOpHere() const {
+        Tok k = Peek().type;
+        return k == Tok::Plus || k == Tok::Minus || k == Tok::Star || k == Tok::Slash || k == Tok::Percent;
+    }
+    ExprP ConstSum(ExprP first = nullptr) {
+        ExprP l = ConstProduct(std::move(first));
+        while (Is(Tok::Plus) || Is(Tok::Minus)) {
+            Token op = Next();
+            l = Binary(std::move(l), op, op.type == Tok::Plus ? "+" : "-", ConstProduct());
+        }
+        return l;
+    }
+    ExprP ConstProduct(ExprP first = nullptr) {
+        ExprP l = first ? std::move(first) : ConstTerm();
+        while (Is(Tok::Star) || Is(Tok::Slash) || Is(Tok::Percent)) {
+            Token op = Next();
+            l = Binary(std::move(l), op, op.type == Tok::Star ? "*" : op.type == Tok::Slash ? "/" : "%", ConstTerm());
+        }
+        return l;
+    }
+    ExprP ConstTerm() {
+        Deeper deeper(*this);
+        deeper.Add();
+        const Token& at = Peek();
+        if (at.type == Tok::Minus) {
+            Next();
+            ExprP e = NewExpr(ExprKind::Unary, at.line, at.column);
+            e->op = "-";
+            e->kids.push_back(ConstTerm());
+            return e;
+        }
+        if (at.type == Tok::LParen) {
+            Next();
+            ++depth_;
+            ExprP e = Expression();
+            --depth_;
+            Expect(Tok::RParen);
+            e->parens = true;
+            return e;
+        }
+        if (at.type != Tok::Number && at.type != Tok::Ident) Expected("a number known while compiling");
+        return Primary();
     }
     // `<T, U>` after the name of a generic function, struct or enum: the type parameters.
     std::vector<TypeParam> TypeParams() {
@@ -901,11 +968,20 @@ private:
         Expect(Tok::Lt);
         for (;;) {
             TypeParam tp;
+            if (IsWord("const")) {  // `const unsigned long N` (design note 122): a number instead of a type
+                Next();
+                tp.isConst = true;
+                tp.constType = std::shared_ptr<TypeRef>(Type(false).release());
+            }
             tp.line = Peek().line;
             tp.col = Peek().column;
             tp.name = ExpectPlainIdent("a type parameter name");
             for (const TypeParam& o : out)
                 if (o.name == tp.name) Fail("OS2004", tp.line, tp.col, "type parameter `" + tp.name + "` is already defined");
+            if (Is(Tok::Colon) && tp.isConst)
+                Fail("OS2056", Peek().line, Peek().column,
+                     "`" + tp.name + "` is a `const` type parameter, a number: it takes no constraint (a constraint is "
+                     "an interface that a type argument implements)");
             if (Is(Tok::Colon)) {  // `T: Shape`, `T: Shape + Named`
                 Next();
                 for (;;) {
@@ -914,8 +990,6 @@ private:
                     Next();
                 }
             }
-            if (IsWord("const"))
-                Fail("OS2011", Peek().line, Peek().column, "`const` type parameters are not in the language yet");
             out.push_back(tp);
             if (!Is(Tok::Comma)) break;
             Next();
@@ -1448,12 +1522,7 @@ private:
         d.line = Peek().line;
         d.col = Peek().column;
         d.name = ExpectPlainIdent("an interface name");
-        if (Is(Tok::Lt)) {  // `interface Container<T>`
-            d.typeParams = TypeParams();
-            for (const TypeParam& tp : d.typeParams)
-                if (!tp.constraints.empty())
-                    Fail("OS2011", tp.line, tp.col, "a constraint on an interface's type parameter is not in the language yet");
-        }
+        if (Is(Tok::Lt)) d.typeParams = TypeParams();  // `interface Container<T>`, `interface Ranked<T: Ordered>` (note 122)
         if (Is(Tok::Colon)) {  // the interface it extends
             Next();
             d.base = std::shared_ptr<TypeRef>(Type(false).release());
@@ -1861,8 +1930,10 @@ private:
                 else if (k == Tok::Gt) {
                     if (--depth == 0) break;
                 } else if (!(k == Tok::Ident || k == Tok::Comma || k == Tok::LBracket || k == Tok::RBracket ||
-                             k == Tok::Number || k == Tok::LParen || k == Tok::RParen || k == Tok::Question)) {
-                    return false;  // (round E6: a tuple type `(int, int)` as a type argument)
+                             k == Tok::Number || k == Tok::LParen || k == Tok::RParen || k == Tok::Question ||
+                             k == Tok::Plus || k == Tok::Minus || k == Tok::Star || k == Tok::Slash || k == Tok::Percent)) {
+                    return false;  // (round E6: a tuple type `(int, int)` as a type argument; design note 122: a
+                                   // number for a `const` type parameter, `Fixed<int, N * 2>`)
                 }
             }
             ++o;

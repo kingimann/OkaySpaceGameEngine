@@ -28,7 +28,11 @@ inline const char* const kArchModule = "okay.arch.linux_x64";
 
 struct Type {
     enum class Kind { Int, Bool, Str, Void, Struct, Ptr, Array, Slice, Float, Char, Enum, Func, Iface, Param, Weak,
-                      CFunc } kind = Kind::Int;  // CFunc: a C function's address, `extern "C" (T) => R` (design note 41)
+                      CFunc, Value } kind = Kind::Int;  // CFunc: a C function's address, `extern "C" (T) => R` (design note 41)
+    // Value (design note 122): the argument of a `const` type parameter, the number `cvalue` of the whole-number type
+    // `elem`. Only a type argument (an instance's targs and tbind), never the type of a value; one per type and number,
+    // so instances compare their arguments by address as for types.
+    __int128 cvalue = 0;
     int size = 0;
     int align = 1;
     bool isSigned = false;

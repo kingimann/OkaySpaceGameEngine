@@ -193,6 +193,10 @@ def main():
           and "a reference (8 bytes) to an object of 32 bytes" in h, h)
     h = hover("m.depth", 0, 2)
     check("hover class field", "int Node.depth" in h, h)
+    h = hover("rr.slots", 0)
+    check("hover local of a const generic", "Ring<long, 4> rr" in h, h)
+    h = hover("Ring<long, 4> rr", 0)
+    check("hover const generic: its declaration", "struct Ring<T, const unsigned long N> {" in h and "T[N] slots" in h, h)
     h = hover("{\n    public int x", 0)
     check("hover on nothing is null", h == "", h)
 

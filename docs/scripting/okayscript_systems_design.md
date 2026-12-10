@@ -10539,3 +10539,107 @@ engine caller (`engine.core.inflate`, `engine.okayguard.server_checks`) imports 
   preference of backtracking matchers, as described in general terms in textbooks) in our own words and structure; no
   other project's code was read or followed. **Possible IP conflicts:** none found (Thompson's construction is a
   published algorithm from 1968; no patent applies).
+
+## 122. `const` type parameters, constraints on an interface's own type parameters, `@c_layout` (2026-12-10)
+
+Three items of the roadmap's "Planned and not started" list, in the order the brief gave, each through the parser,
+the checker, the lowering (nothing new there: what the checker gives it is ordinary), the formatter (`okayscript fmt`),
+the language server's hover and the documentation pages (`DeclText`).
+
+### 122.1 What was there
+
+- **Generics** (sections 2.2, 22, 29, 47; round E6): every generic is copied per list of type arguments
+  (`structInst`, `enumInst`, `ifaceInst`, `funcInst` in Check.cpp, keyed by the template and a vector of `const
+  Type*`); a copy's declaration is a clone read with `tbind`, a map from a parameter's name to its argument. The
+  parser refused `const` in `<..>` (OS2011), and refused any constraint on an interface's own type parameter (OS2011).
+- **Constants** while compiling: `SizeConst` (array sizes: literals, `const`s, arithmetic), `Eval` and the typed
+  constants of `localConsts` / `P.consts`; an expression the checker marks `isConst` is lowered as a number.
+- **Layout** (`Layout`): fields in the order written, each at the next offset its alignment allows, the size a multiple
+  of the largest alignment; `@packed` and `@align(n)` (round E3) are the compiler's attributes, resolved by
+  `FindAttribute` / `ResolveAttribute`. Section 6.7 said `@c_layout` would come "with the first change that reorders
+  fields"; none has, so every struct already had C's layout.
+
+All three items extend that code (rules 19c, 19d): no second instance table, constant evaluator or layout pass.
+
+### 122.2 `const` type parameters
+
+- **Syntax** (the gparam of section 1.4): `const T N` in any `<..>` of a struct, class, enum, interface, function or
+  method; `T` is a whole-number type. A type argument is a type, or a number: a whole-number literal, `-` and a number,
+  or `+ - * / %` (and brackets after an operator) on literals and constant names, read by the parser's new `TypeArg`
+  (`TypeRef::Kind::Value` holds the expression). A single name stays a type reference; the checker reads it as a
+  constant where the parameter is `const`. `<` and `>` never belong to the number. The statement scanner that decides
+  "declaration or expression" (`StartsDeclaration`) accepts `+ - * / %` inside a generic's `<..>`.
+- **The argument as a type.** A number given for a `const` parameter is a `Type` of the new kind `Value` (`cvalue` and
+  the parameter's type in `elem`), made once per type and number (`ConstArgOf`), so it sits in the instance keys and in
+  `tbind` like any type argument: `Fixed<int, 2 + 2>` and `Fixed<int, 4>` are one instance, named `Fixed<int, 4>`.
+- **Inside the generic** `N` is a typed constant: a name lookup that finds a `Value` in `tbind` (after locals) is
+  `isConst` with its number and the parameter's type; `SizeConst` reads it (so `T[N]`, `Fixed<T, N * 2>`); assigning
+  to it is OS2022; using it as a type is OS2002.
+- **Worked out at a call** (`Unify`): an array pattern `T[N]` given an array of 5 makes N 5 (not a SIMD vector or an
+  enum-indexed array); `Fixed<T, N>` given `Fixed<int, 4>` makes N 4; a number from another generic's parameter of a
+  different type is re-made with this parameter's type and checked to fit. A sum (`Fixed<T, N * 2>`) is not solved
+  backwards.
+- **Checked** where the generic is declared (a whole-number type, OS2056) and at each use (a type for a number or a
+  number for a type, a name that is not a constant: OS2056; a variable inside a sum: OS2020; out of range: OS2003).
+- **Copies only.** A generic with a `const` parameter is never checked once against its constraints alone (its array
+  sizes need the number): each copy is checked, as for a generic without constraints.
+- **A struct that names a bigger copy of itself** (`function Doubled(this) -> Fixed<T, N * 2>`): each copy's methods are
+  declared, with their signatures, when the copy is made, so this makes copies without end (the same is true of
+  `-> W<W<T>>` with types). `InstStruct` now counts how many copies of one template are being made inside each other
+  and stops at 16 with OS2240, which says to make the method a generic function (whose copies are made only when
+  called). Before, a type-only case would have recursed until the stack ran out; the `const` case hit the 1 GiB array
+  limit with a misleading message.
+- Not added: `const` parameters of other types (bool, char, text), defaults, `when N == 4` (a `when` compares types),
+  a const parameter written in brackets as the first thing of an argument (`Fixed<int, (N)>`, read as a tuple type).
+
+### 122.3 A constraint on an interface's own type parameter
+
+`interface Ranked<T: Ordered>`: the parser keeps the constraints, and `InstIface` checks each instance's arguments
+against them with the existing `NeedConstraints` (OS2062 at the constraint, with where the instance was named). A
+default body is checked in each struct's copy, so it may use what the constraint gives (compare T values). A generic
+that names `Ranked<T>` needs the constraint on its own T: when its constraints are checked once, `T` is a type
+parameter whose interfaces are its bounds; `ParamTypes` now gives every parameter its constraints without type
+arguments first, so `<R: Ranked<T>, T: Ordered>` works in either order.
+
+### 122.4 `@c_layout`
+
+A checked marker, as the brief asked: it changes no layout (every struct already has C's), it checks the struct.
+
+- The compiler's own attribute (`kAttrCLayout`; a module cannot declare one of that name), before a struct only, no
+  arguments (OS2130 otherwise; before a class it says a struct).
+- Each field must have a C type of the same layout: the number types, `bool`, `char` (32 bits), plain enums (their
+  number type), `ptr<T>`, C function pointers, arrays of those (not SIMD vectors) and other `@c_layout` structs.
+  Everything else is OS2130 at the field, naming what to use instead: `string`, `string_view`, slices, library types
+  (`List`, ...), classes and `weak`, function values, interface values, enums with data and `T?`, SIMD vectors, a struct
+  without `@c_layout`.
+- Refused with it: `@packed` (C has none), no fields (C has no empty struct), a destructor (C copies the bytes and
+  never calls one). `@align(n)` may go with it (C's `_Alignas` on the first field gives the same layout).
+- `export "C"` and `extern "C"` do not require it yet (requiring it would refuse every existing program that passes a
+  struct to C); that rule still waits for a change that reorders fields.
+- The C interop test's structs (`tests/interop/abi.okay`, every System V class) carry it now, and the C++ side reads
+  them field by field on every target, so the marked layout is checked against a C compiler's.
+
+### 122.5 Tests and results
+
+Each test was written first and failed with the compiler before the change (the parser's OS1002 at `const`, OS2011
+for the interface constraint, OS2130 "unknown attribute" for `@c_layout`).
+
+- `run/const_generic` (a struct over its length with methods reading N, the same instance written two ways, a module
+  constant and arithmetic as arguments, N worked out from `long[N]` and from `Fixed<T, N>`, a written and a negative
+  number, a `const` parameter given on to another generic, a generic enum), `run/iface_param_constraint` (a default
+  body comparing T, a struct, a generic struct passing its own constrained T on, a constraint naming the interface, an
+  interface value), `run/c_layout` (sizes of five structs worked out by hand with C's rules: padding, a plain enum,
+  pointers, a nested `@c_layout` struct, `char`, a C function pointer, `@align(16)`).
+- 29 refusal tests: 13 `const_generic_*`, 2 `iface_param_constraint_*`, 14 `c_layout_*`; `bad/attr_unknown.err`
+  names the compiler's four attributes now.
+- The `okayscript fmt` case `const_generics`; the language server's hover of a `const` generic's local and declaration
+  (`tests/lsp`, 137 checks).
+- Results: see the PR's precheck section (the run, panic and bad sets on linux-x64, linux-arm64 and the windows-x64
+  stand-ins, `run_fmt.sh`, the interop test, the wiki examples, the benchmark check).
+
+### 122.6 Written from, and IP
+
+Written from our own design notes (sections 1.4, 2.2, 6.7) and general compiler ideas (type arguments that are values
+in a copying generic; type argument inference by matching), and, for `@c_layout`, the general C struct layout rule as
+the System V AMD64 ABI and Microsoft's x64 conventions describe it. No other compiler's code was read or followed.
+**Possible IP conflicts:** none found.

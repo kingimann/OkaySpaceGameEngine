@@ -1,0 +1,35 @@
+module const_generics
+
+const SIZE = 3
+
+struct Fixed<T, const unsigned long N> {
+    public T[N] items
+}
+
+interface Ranked<T: Ordered> {
+    function At(this, unsigned long i) -> T
+}
+
+@c_layout
+struct Pair {
+    public int a
+    public int b
+}
+
+function Sum<const unsigned long N>(long[N] a) -> long {
+    long s = 0
+    for i in 0..N {
+        s += a[i]
+    }
+    return s
+}
+
+function main() {
+    Fixed<int, SIZE * 2> f = Fixed<int, SIZE * 2>()
+    Fixed<long, -1 + 5> g = Fixed<long, 4>()
+    long[3] three = [1, 2, 3]
+    print(Sum(three) + Sum<2>([4, 5]))
+    print(f.items[0] + g.items[1] > 0)
+    Pair p = Pair { a = 1, b = 2 }
+    print(p.a)
+}

@@ -219,7 +219,10 @@ okayscript build geometry.okay --emit obj --target windows-x64 -o geometry.o    
 ```
 
 The C++ side declares the same functions and structs. Struct layouts match C's (fields in order, each aligned to its
-size), so `struct Vec2 { double x, y; }` is the OkayScript `Vec2`:
+size), so `struct Vec2 { double x, y; }` is the OkayScript `Vec2`. Writing `@c_layout` before such a struct (design
+note 122, [Attributes](Language-Reference#attributes)) makes the compiler check it: every field must be a C type
+(numbers, `bool`, plain enums, pointers, C function pointers, arrays of those, other `@c_layout` structs), otherwise
+OS2130 names the field. It is not required yet; it keeps the promise if other structs are ever reordered:
 
 ```cpp
 // host.cpp
@@ -768,7 +771,8 @@ programs' structure; running them on Windows is the `okaycodegen-run` workflow's
 - Stopping okay.async's threads inside an object (they run until the process ends).
 - Loading libraries in Linux programs OkayScript writes (they have no C library); other dlopen modes and
   LoadLibraryExW flags; a typed `Symbol<T>`.
-- `@c_layout` (structs already use the C layout) and static archives built by `okayscript` (link the `.o` files).
+- Static archives built by `okayscript` (link the `.o` files). (`@c_layout` came on 2026-12-10, design note 122; a
+  struct crossing the boundary does not have to carry it yet.)
 - MSVC's `link.exe` (only MinGW's linker was tried); `export "C"` in a windows-x64 executable.
 
 ## Sources

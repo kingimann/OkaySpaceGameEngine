@@ -828,7 +828,14 @@ each distinct list of type arguments makes one copy, checked and compiled like h
 costs what the type's own function would ([Structures and Objects](Structures-and-Objects#generics)). A constraint
 `T: I` (several: `T: I + J`) says what a type argument must have; a generic with constraints is checked once against
 them, so inside it a `T` has only what they give (OS2124, OS2010), and a type argument that does not meet them is
-OS2062.
+OS2062. An interface's own type parameters may have constraints too (`interface Ranked<T: Ordered>`, 2026-12-10).
+
+A **`const` type parameter** (2026-12-10, design note 122) takes a whole number known while compiling instead of a
+type: `struct Fixed<T, const unsigned long N> { public T[N] items }`, used as `Fixed<int, 4>` or `Fixed<T, N * 2>`.
+Its type is a whole-number type; the number is a literal, a constant or `+ - * / %` on them; inside the generic it
+reads as a typed constant (expressions, array sizes, other type arguments); a call works it out from a `T[N]` or a
+`Fixed<T, N>` argument. Each number is its own copy. See
+[Functions and Control Flow](Functions-and-Control-Flow#const-type-parameters) for the rules and errors.
 
 ### Built-in constraints
 
@@ -1226,6 +1233,16 @@ statement, `extend`, `import`) is OS2130.
 - **Words an attribute takes** (round E4): `attribute json(skip, required, names, strict)` lists the plain words it takes;
   any other word written with it (`@json(skp)`) is OS2141, so a misspelt word is a mistake, not ignored. An attribute
   declared without a list takes any word.
+- **`@c_layout`** (the compiler's, 2026-12-10, design note 122) before a struct is the checked promise that it has
+  C's layout and can be handed to C field by field: fields in the order written, each at the next offset its alignment
+  allows, the size a multiple of the largest alignment (the System V and Windows x64 rule, which every struct already
+  follows; the attribute keeps it so if the compiler ever reorders other structs). Each field must have a C type:
+  numbers, `bool`, `char` (32 bits), plain enums (their number type), `ptr<T>`, C function pointers
+  (`extern "C" (T) => R`), arrays of those and other `@c_layout` structs. Refused (OS2130, naming the field and what to
+  use instead): `string`, `string_view`, slices, `List` and the other library types, classes, `weak`, function values,
+  interface values, enums with data and `T?`, SIMD vectors, a struct without `@c_layout`; also `@c_layout` with
+  `@packed` (C has no packed structs), on a struct with no fields or with a destructor, with arguments, or before
+  anything but a struct. `@align(n)` may go with it (C's `_Alignas` on the first field gives the same layout).
 - **`@zeroable`** (the compiler's, round E4) before a struct that has a constructor says that zero bytes are a value of
   it too, so a struct holding one can start as zeros (`T()`). `string` has it: its zero is the empty text.
 - An unknown attribute, wrong arguments or a misplaced one is OS2130.
@@ -1256,8 +1273,23 @@ print(h.size)
 42
 ```
 
-`@c_layout` and `@section(".x")` from design note 1.4 are not added: every struct already has the C layout, and
-nothing places code in sections of its own yet (**Planned**).
+```okayscript run
+@c_layout
+struct Record {
+    public unsigned char kind
+    public int length
+    public double scale
+    public bool done
+}
+
+print(SizeOf<Record>())
+```
+
+```output
+24
+```
+
+`@section(".x")` from design note 1.4 is not added: nothing places code in sections of its own yet (**Planned**).
 
 ## What the compiler refuses
 

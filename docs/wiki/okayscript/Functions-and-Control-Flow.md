@@ -327,8 +327,9 @@ it is used with (monomorphization), so a generic call costs the same as a normal
   a copy of the function made for it, in which it is called directly and inlined (round E6, [Language
   Reference](Language-Reference#function-type-parameters-and-lambda-copies)). A lambda's parameter types may be left out
   where the generic says them (`Fold(xs, 0 as long, (acc, x) => acc + x)`).
-- `const` type parameters (`<const N>`) are **Planned** (OS2011). A generic function cannot be used as a function
-  value (wrap a call in a lambda).
+- `const` type parameters (`<const unsigned long N>`) take a whole number known while compiling instead of a type; see
+  [const type parameters](#const-type-parameters) below. A generic function cannot be used as a function value (wrap a
+  call in a lambda).
 - A generic function that calls itself with a type one level bigger each time (`Deep<T>` calling `Deep(W<T> { .. })`)
   would need a copy for every depth, without end. A copy for a type nested more than 32 levels deep is OS2240, which
   names the function and the first copies made (design note 112); before 2026-12-08 the compiler ran until it was
@@ -365,6 +366,69 @@ Greet(Cat())
 2.5
 q
 cat
+```
+
+### const type parameters
+
+Status: **Implemented** (2026-12-10, design note 122). Native compiler
+only, every target; not in the script VM.
+
+`const unsigned long N` in a generic's `<..>` takes a **number known while compiling** instead of a type: a literal
+(`Fixed<int, 4>`, `Scaled<-2>(7)`), a `const`, a `const` type parameter of the generic around it, or `+ - * / %` on
+those (`Fixed<T, N * 2>`). Its type is any whole-number type (`signed char` ... `unsigned long`). In the generic, `N`
+reads as a constant of that type: in expressions, in array sizes (`T[N]`) and in other type arguments.
+
+- Each number makes its own copy, as each type does; `Fixed<int, 2 + 2>` and `Fixed<int, 4>` are the same type, and
+  `Fixed<int, 3>` is a different one (OS2002 when one is given for the other).
+- A call works the number out from an array argument (`long[N] a` given a `long[5]` makes N 5) or from a type
+  argument (`Fixed<T, N> f`); otherwise write it (`Count<3>()`, OS2053 when it cannot be told).
+- Structs, enums, interfaces and functions may have them; a generic with one is checked in each copy only.
+- Mistakes: a number for a type parameter, a type or a variable for a `const` one, or a `float`/`double` parameter
+  (OS2056); a number that does not fit its type (OS2003); `N` used as a type (OS2002); `N = 3` (OS2022); a constraint on
+  one (OS2056). A struct whose method names a bigger copy of the struct (`function Doubled(this) -> Fixed<T, N * 2>`)
+  would make copies without end, since a copy's methods are declared when it is made: OS2240 after 16 (write that
+  method as a generic function instead, as below).
+- A `>` or `<` inside such a number must be in brackets; a comparison is not a number of this kind anyway.
+
+```okayscript run
+struct Fixed<T, const unsigned long N> {
+    public T[N] items
+
+    public function Length(this) -> unsigned long {
+        return N
+    }
+}
+
+// T and N worked out from the argument; the result is twice as long
+function Doubled<T, const unsigned long N>(Fixed<T, N> f) -> Fixed<T, N * 2> {
+    var out = Fixed<T, N * 2>()
+    for i in 0..N {
+        out.items[i] = f.items[i]
+        out.items[i + N] = f.items[i]
+    }
+    return out
+}
+
+function Sum<const unsigned long N>(long[N] a) -> long {
+    long s = 0
+    for i in 0..N {
+        s += a[i]
+    }
+    return s
+}
+
+Fixed<int, 3> a = Fixed<int, 3> { items = [1, 2, 3] }
+Fixed<int, 6> b = Doubled(a)
+print(b.Length())
+print(b.items[4])
+long[4] four = [1, 2, 3, 4]
+print(Sum(four))
+```
+
+```output
+6
+2
+10
 ```
 
 ## Function values and lambdas

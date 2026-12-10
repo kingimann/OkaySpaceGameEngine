@@ -225,7 +225,7 @@ void TestRegistry() {
                              "model.template.list", "model.template.make", "model.template.set", "model.template.randomise",
                              "model.template.check", "model.save", "model.parts"})
         if (!all.Find(need)) { std::cout << "  missing: " << need << "\n"; CHECK(false); }
-    CHECK(all.List("model.").size() == 15);
+    CHECK(all.List("model.").size() == 17);
 }
 
 /// Run a command on the editor host, report a failure in the test output.
@@ -2658,6 +2658,81 @@ void TestAgentCodingLoop(Driver& d, const TempDir& tmp) {
     CHECK(!fs::exists(file, ec));
 }
 
+// ---- Modeling things people recognise: recipes, model.build, model.measure, pictures from named sides ------------------
+
+void TestModelingProps(Driver& d, const TempDir& tmp) {
+    RUN_SUITE("Modeling props: common words make templates or parts, model.measure against real sizes, model.check, pictures from four sides");
+    CHECK(d.Run("scene.new", R"({"template":"empty","discard":true})").ok);
+    const char* env = std::getenv("OKAY_SHOT_DIR");
+    const std::string shots = env && *env ? std::string(env) : tmp.Sub("shots");
+    std::error_code ec;
+    fs::create_directories(shots, ec);
+    struct Prop { const char* word; float x; };
+    const Prop props[] = {{"chair", 0}, {"table", 3}, {"lamp", 6}, {"car", 12}, {"tree", 24}, {"house", 44}, {"bench", -4}, {"mug", -7}};
+    for (const Prop& pr : props) {
+        Result r = automation::Commands().Run(d.host, "model.template.make", Value::Obj().Set("template", Value::Str(pr.word))
+                                                    .Set("position", Value::Arr().Push(Value::Num(pr.x)).Push(Value::Num(0)).Push(Value::Num(0))));
+        CHECK(r.ok);
+        if (!r.ok) { std::cout << "  " << pr.word << ": " << r.error.message << "\n"; continue; }
+        const std::string id = r.data.Get("id")->string;
+        Result m = automation::Commands().Run(d.host, "model.measure", Value::Obj().Set("object", Value::Str(id)).Set("as", Value::Str(pr.word)));
+        CHECK(m.ok && m.data.Get("real") && m.data.Get("real")->IsObject());
+        if (!m.ok) continue;
+        const bool plausible = m.data.Get("real")->Get("plausible")->boolean;
+        CHECK(plausible && m.data.Get("ok")->boolean);
+        std::cout << "  " << pr.word << ": " << m.data.Get("text")->string << (plausible ? "; plausible" : "; NOT plausible") << "\n";
+        if (!plausible || !m.data.Get("ok")->boolean) std::cout << "    " << json::Write(*m.data.Get("real")) << json::Write(*m.data.Get("problems")) << "\n";
+        // model.check passes on every mesh of it.
+        for (const Value& part : m.data.Get("parts")->array) CHECK(part.Get("meshOk")->boolean);
+        GameObject* g = d.ed.scene().FindByGuid(id);
+        if (g && g->GetComponent<MeshRenderer>()) {
+            Result ch = automation::Commands().Run(d.host, "model.check", Value::Obj().Set("object", Value::Str(id)));
+            CHECK(ch.ok && ch.data.Get("ok")->boolean);
+        } else if (g && g->transform && g->transform->ChildCount() > 0) {
+            Result ch = automation::Commands().Run(d.host, "model.check", Value::Obj().Set("object", Value::Str(g->transform->GetChild(0)->gameObject->Guid())));
+            CHECK(ch.ok && ch.data.Get("ok")->boolean);
+        }
+        // A picture of it from four sides, for the owner to look at.
+        Result shot = automation::Commands().Run(d.host, "viewport.screenshot", Value::Obj().Set("frame", Value::Str(id))
+                                                      .Set("sides", Value::Arr().Push(Value::Str("front")).Push(Value::Str("right")).Push(Value::Str("top")).Push(Value::Str("corner")))
+                                                      .Set("width", Value::Num(640)).Set("height", Value::Num(480)).Set("supersample", Value::Num(2))
+                                                      .Set("inline", Value::Boolean(false)).Set("path", Value::Str(shots + "/prop_" + std::string(pr.word) + ".png")));
+        CHECK(shot.ok && shot.data.Get("sides")->array.size() == 4 && shot.data.Get("drawnPixels")->number > 640 * 480 * 0.05);
+        if (shot.ok) std::cout << "    picture: " << shot.data.Get("path")->string << " (" << shot.data.Get("drawnPixels")->number << " pixels drawn)\n";
+    }
+    // model.build from parts: a snowman, one undo step; a part that floats is reported; a bad part changes nothing.
+    const int undo0 = d.ed.UndoDepth();
+    Result r = d.Run("model.build", R"({"name":"Snowman","position":[-12,0,0],"parts":[
+        {"name":"Bottom","shape":"sphere","radius":0.5,"rings":12,"sides":16,"at":[0,0.5,0],"color":"#ffffff"},
+        {"name":"Middle","shape":"sphere","radius":0.35,"rings":12,"sides":16,"at":[0,1.25,0],"color":"#ffffff"},
+        {"name":"Head","shape":"sphere","radius":0.25,"rings":12,"sides":16,"at":[0,1.8,0],"color":"#ffffff"},
+        {"name":"Nose","shape":"cone","radius":0.05,"height":0.25,"at":[0,1.8,0.33],"rotation":[90,0,0],"color":"#ff8a00"},
+        {"name":"Hat","shape":"cylinder","radius":0.2,"height":0.3,"at":[0,2.3,0],"color":"#202020","ops":[{"op":"taper","args":{"axis":"y","end_scale":0.8}}]}]})");
+    CHECK(r.ok && d.ed.UndoDepth() == undo0 + 1);
+    if (r.ok) {
+        std::cout << "  snowman: " << r.data.Get("text")->string << " " << json::Write(*r.data.Get("problems")) << "\n";
+        CHECK(std::fabs(r.data.Get("height")->number - 2.45) < 0.06 && r.data.Get("parts")->array.size() == 5);
+        bool hatFloats = false;
+        for (const Value& p : r.data.Get("problems")->array) hatFloats |= p.string.find("Hat floats") == 0;
+        CHECK(hatFloats);   // the head's top is 2.05, the hat's bottom 2.15
+        GameObject* sm = d.ed.scene().Find("Snowman");
+        CHECK(sm && sm->transform->ChildCount() == 5 && sm->transform->GetChild(0)->gameObject->GetComponent<MeshRenderer>()->color.g > 0.99f);
+        automation::Commands().Run(d.host, "viewport.screenshot", Value::Obj().Set("frame", Value::Str("Snowman")).Set("sides", Value::Arr().Push(Value::Str("front")).Push(Value::Str("corner")))
+                                       .Set("width", Value::Num(640)).Set("height", Value::Num(320)).Set("inline", Value::Boolean(false)).Set("path", Value::Str(shots + "/prop_snowman.png")));
+    }
+    CHECK(d.Run("undo.undo").ok && !d.ed.scene().Find("Snowman") && d.ed.UndoDepth() == undo0);
+    const std::size_t objects = d.ed.scene().Objects().size();
+    r = d.Run("model.build", R"({"parts":[{"shape":"box","width":1},{"shape":"sphere","radius":-1}]})");
+    CHECK(!r.ok && r.error.code == "invalid_params" && r.error.message.find("Part 2") == 0 && d.ed.scene().Objects().size() == objects);
+    r = d.Run("model.build", R"({"recipe":"spaceship"})");
+    CHECK(!r.ok && r.error.message.find("table_lamp") != std::string::npos);
+    // The words are listed; a word that a template makes says how; measure knows sizes too small for the real thing.
+    r = d.Run("model.template.list");
+    CHECK(r.ok && r.data.Get("words") && r.data.Get("words")->array.size() > 40);
+    r = d.Run("model.build", R"({"name":"TinyChair","position":[30,0,30],"as":"chair","parts":[{"shape":"box","width":0.1,"height":0.1,"depth":0.1,"at":[0,0.05,0]}]})");
+    CHECK(r.ok && !r.data.Get("ok")->boolean && r.data.Get("real")->Get("checks")->array[0].Get("text")->string.find("too small") != std::string::npos);
+}
+
 int main() {
     RUN_SUITE("automation");
     Log::console = false;
@@ -2688,6 +2763,7 @@ int main() {
         TestAgentStability(d);
         TestScriptCoding(d, tmp);
         TestAgentCodingLoop(d, tmp);
+        TestModelingProps(d, tmp);
 #if !defined(_WIN32) && defined(OKAY_TEST_PYTHON)
         TestClaudeCodeBackend(d, tmp);
 #endif

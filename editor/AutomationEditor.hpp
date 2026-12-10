@@ -62,6 +62,8 @@ void AddVsCommands(okay::automation::Registry& r);
 
 /// The modeling commands (AutomationModeling.cpp): every model.* command, added by RegisterEditorCommands.
 void AddModelingCommands(okay::automation::Registry& r);
+/// model.build and model.measure (AutomationModelBuild.cpp), added by AddModelingCommands.
+void AddModelBuildCommands(okay::automation::Registry& r);
 /// How many of them the table refused (a taken or malformed name): 0 in a working build; a test checks it.
 inline int& ModelingCommandsRefused() { static int n = 0; return n; }
 /// The Mesh Renderer of the object a command's "object" parameter names (null with `e` set when there is no such
@@ -104,6 +106,11 @@ okay::automation::Result TemplateMesh(const okay::modeling::guided::Recipe& desi
 okay::automation::Result TemplateCheck(const okay::modeling::guided::Recipe& design);
 /// model.guide's text.
 const char* Guide();
+/// A common prop's word ("chair", "car", "table lamp", "chairs"): the guided template and start design that make it, or
+/// the parts recipe model.build makes it from (AutomationModelBuild.cpp). False when the word names nothing.
+bool FindPropWord(const std::string& word, std::string& templateId, std::string& start, std::string& partsRecipe);
+/// Every word, as [{word, makes}] for model.template.list.
+okay::json::Value PropWords();
 /// The longest answer a read-back command gives, in characters: under the AI agent's cut-off (AgentSettings::resultChars, 8000).
 constexpr std::size_t kAnswerChars = 7000;
 } // namespace modelcmd

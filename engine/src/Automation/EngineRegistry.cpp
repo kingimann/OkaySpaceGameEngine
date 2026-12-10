@@ -267,6 +267,12 @@ std::string EngineRegistrySummary(const Registry& r) {
         s += "Look things up instead of guessing: " + tool("registry.get") + " with section commands, components (every property with its range and unit), kinds, environment, scriptApi, assetKinds or editorActions; add name for one entry in full.";
     if (has("script.run")) s += " For repeated or computed placement, " + tool("script.run") + " runs a script with loops and maths (automation_call reaches every command).";
     s += "\n";
+    if (has("model.build") && has("model.measure")) {
+        // Modeling things people recognise: block out, measure against the real thing, look, refine.
+        s += "Making a thing (a chair, a car, a lamp): first try " + tool("model.template.make") + " with the plain word as template (chair, table, sofa, bed, desk, car, truck, bus, tree, bush, rock, house, barn, street lamp, crate, barrel, person, dog; table lamp, bench, stool, mug, bottle, vase are built from parts) and change its settings with " + tool("model.template.set") + ". "
+             "For anything else, block it out with " + tool("model.build") + ": parts with real sizes in metres (a chair seat is about 0.45 m high, a table top 0.75 m, a door 2 m, a car 4.5 x 1.8 x 1.5 m), each placed by the middle of its box from the model's foot (+y up, the front faces +z), each part its own colour; round parts use cylinder, sphere, cone, a lathe profile (a vase, a lamp shade, a bottle) or a pipe along points (a handle), flat outlines are pushed into depth, and model.apply steps bevel, taper, bend or combine. "
+             "Then check proportions with " + tool("model.measure") + " and as (the real thing's usual sizes, parts that float or stand apart), fix the numbers, and look with " + tool("viewport.screenshot") + " {frame: the model, sides: [front, right, top, corner]}: one picture from four sides. Refine until the sizes are plausible, nothing floats, and it reads as the thing from every side.\n";
+    }
     if (has("script.write") && has("script.check")) {
         // Game scripts: the write - check - play - read - fix loop, and the API the scripts are written against.
         s += "Game scripts (what the objects do when the game plays): write the file with " + tool("script.write") + " (OkayScript .okay first; .lua and .js work the same way), "

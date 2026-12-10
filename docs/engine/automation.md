@@ -224,6 +224,15 @@ from running throw-away code (script.run) to writing the game's own scripts:
   functions, `Okay.<Area>.<name>(args, target)`), every hook and area, and `registry_get {section: scriptApi, filter}`.
 - C# goes through the same commands where the build has it (`CreateScriptVM("csharp")`); not built here.
 
+## Modeling things people recognise (round 6)
+
+Audit part C4. `model.build` (parts with real sizes, colours, smooth shading and model.apply steps under one object,
+ONE undo step), `model.measure` (sizes from the model's foot, floating parts, mesh checks, the real thing's usual sizes
+with `as`), `model.template.make` taking a plain word ("chair", "car", "table lamp": a template's start design or a
+parts recipe; `model.template.list` lists the words), and `viewport.screenshot` `sides` (up to six framed views in one
+picture). The prompt teaches block out - measure - look - refine. Geometry the modeling system lacks is listed in the
+audit's C4 for the modeling system's own work.
+
 ## Where the commands live (each calls the system that already does the work)
 
 | Group | File | Calls |
@@ -240,6 +249,7 @@ from running throw-away code (script.run) to writing the game's own scripts:
 | registry.get | `engine/src/Automation/EngineRegistry.cpp` | the command table, component.types / describe, `OkayApiEntries`, `world::Kinds`, the asset type table |
 | script.run | `engine/src/Automation/ScriptRun.cpp` | `CreateScriptVM` (OkayScriptVM, LuaScriptVM, JavaScriptVM), the shared script table |
 | script.read / write / edit / check / attach / detach | `engine/src/Automation/ScriptCommands.cpp` | `CreateScriptVM` + `ValidateAll`, `OkayApiUnknownName`, `FindRemovedApiUses`, `OkayApiHooks`, `StarterScriptSource`, `ScriptComponent`, `WriteAssetText` |
+| model.build, model.measure, the words model.template.make takes | `editor/AutomationModelBuild.cpp` | `modelcmd::Shape` / `Apply`, `Mesh::ComputeAutoSmoothNormals`, `CheckMesh`, `world::ObjectBounds`, the guided templates |
 | play.test | `editor/AutomationEditor.cpp` | play.step's `PlayStepJob` with clicks and a report, `Camera::WorldToScreen`, the log ring |
 
 `component.call`, `component.get/set` and `script.call` reach every bound class and method (the generated script

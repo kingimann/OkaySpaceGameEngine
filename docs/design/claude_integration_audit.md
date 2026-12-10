@@ -263,6 +263,38 @@ Not done: C# was not built here (the commands call `CreateScriptVM("csharp")` wh
 not know an object's own variables or a script's types beyond what each language's parser reports; `play.test` reads
 the log, so an error a language does not log is not seen.
 
+## C4. Modeling things people recognise (2026-12-10)
+
+Before: `model.shape` made one shape at a time (box, cylinder, sphere, cone, prism, stairs, lathe, outline, pipe),
+`model.apply` ran the operations table, `model.template.*` made whole models from 25 guided templates, `model.info` and
+`model.check` read one mesh back. What was missing for "make me a chair": a way to put many coloured parts together in
+one step, a check of the result against the real thing, a look from several sides at once, and a way from the plain
+word to the template that already makes it.
+
+| Need | Command | What it does |
+|---|---|---|
+| Common props from a word | `model.template.make {template: "chair"}` (and "car", "tree", "house", "street lamp", ... 60 words) | The word's guided template and start design; a word with no template (table lamp, floor lamp, bench, stool, mug, bottle, vase, traffic cone) is built from a parts recipe; `model.template.list` lists the words |
+| Many parts, one step | `model.build` | Parts with real sizes, placed by the middle (or bottom) of their box from the model's foot, turned, coloured, smooth-shaded when round (`Mesh::ComputeAutoSmoothNormals`), changed with `model.apply` steps, under one object; ONE undo step; every part checked before anything is placed |
+| Sizes and proportions | `model.measure` (also the answer of `model.build`) | Overall size, each part's size, middle, bottom and top from the foot, parts that float or stand apart (groups of touching boxes), each part's mesh check, and with `as` the real thing's usual height, length and width (typed here from general knowledge, 36 kinds) with "too big / too small" |
+| A picture from named sides | `viewport.screenshot {frame, sides: [front, right, top, corner]}` | Up to six framed views in one picture (a grid, left to right then top to bottom) |
+
+The prompt (`EngineRegistrySummary`) teaches: try the word with `model.template.make`; otherwise block out with
+`model.build` using real sizes; `model.measure` with `as`; look from four sides; refine.
+
+Tests (`test_automation`, "Modeling props ..."): chair, table, lamp, car, tree, house, bench and mug made from their
+words; each measured as plausible for the real thing, every mesh passes the check, a four-side picture drawn; a snowman
+from parts is one undo step with the floating hat reported; a bad part changes nothing; a too-small "chair" is called
+too small. Pictures: `OKAY_SHOT_DIR` (the owner's copies were written outside the repository).
+
+Geometry the modeling system does not have yet (for the modeling agent; nothing was added to `engine/Modeling` here):
+- an outline with dents pushed into depth (`model.shape` outline refuses a concave outline: an L, a C, a star);
+- a profile swept along a path (a pipe is round only: a picture frame, a moulding, a rail);
+- a loft between two or more outlines (a boat hull, a car body);
+- a rounded box (a box with a bevel radius on every edge, as one shape: cushions, phones, furniture);
+- a torus / ring (a tyre, a handle, a donut);
+- an exact boolean (the `boolean` operation rebuilds the surface from blocks, so cut holes are blocky and colours go);
+- bevel the edges of a whole part without picking them (`bevel_edges` needs edges picked).
+
 ## D. Plan
 
 In dependency order. Each stage: what exists, the gap, how it is tested.

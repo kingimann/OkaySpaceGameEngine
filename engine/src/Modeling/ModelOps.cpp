@@ -565,15 +565,15 @@ std::vector<ModelOpDef> BuildTable() {
         d.highDetail = true;
         t.push_back(std::move(d));
     }
-    t.push_back(Uses(Row("crease", "Crease edges", "Mark edges to stay sharp through smooth subdivision (edge crease): the picked edges, or every edge whose faces meet more sharply than an angle. Weight 1 stays sharp at every level; lower softens it; 0 clears.", N::Nothing,
+    t.push_back(Uses(Row("crease", "Crease edges", "Mark edges to stay sharp through smooth subdivision (edge crease): every edge whose faces meet more sharply than an angle (30 degrees unless told), or with angle 0 the picked edges. Weight 1 stays sharp at every level; lower softens it; 0 clears.", N::Nothing,
         {Val(U::Fraction, "weight", "Weight", "0 clears, 1 = fully sharp at every level. In between it is sharp for about weight x 10 levels, the last one part way (DeRose's sharpness s = 10 x weight).", 0, 1, 1),
-         Val(U::Degrees, "angle", "Sharper than", "0: the picked edges. Above 0: every edge whose two faces meet more sharply than this many degrees (the picked edges are not needed).", 0, 180, 0)},
+         Val(U::Degrees, "angle", "Sharper than", "Above 0: every edge whose two faces meet more sharply than this many degrees (the hard edges; nothing needs picking). 0: the picked edges only.", 0, 180, 30)},
         [](Mesh& m, const ModelOpCall& c, std::string& msg) {
             const float w = c.F("weight");
             int n = 0;
             if (c.Num("angle") > 0) n = CreaseByAngle(m, c.F("angle"), w);
             else {
-                if (c.picked.edges.empty()) { msg = "Pick the edges to crease, or give an angle."; return false; }
+                if (c.picked.edges.empty()) { msg = "With angle 0, pick the edges to crease (or give an angle above 0)."; return false; }
                 for (const auto& e : c.picked.edges) { m.SetCrease(e.first, e.second, w * 10.0f); ++n; }
             }
             msg = std::to_string(n) + (n == 1 ? " edge " : " edges ") + (w > 0 ? "creased (weight " + Num(w) + ")." : "cleared.");
@@ -665,7 +665,7 @@ std::vector<ModelOpDef> BuildTable() {
          Len("width", "Width", "Half the width of the groove, in units.", 0.0001, 1000, 0.02, 0.02)},
         [](Mesh& m, const ModelOpCall& c, std::string& msg) {
             const int n = SculptPanelLine(m, c.Int("axis"), c.F("position"), c.F("depth"), c.F("width"));
-            if (n == 0) { msg = "No corner of the model is that close to the plane; move it onto the model or widen the groove."; return false; }
+            if (n == 0) { msg = "No corner of the model is that close to the plane, so nothing moved. Move the plane onto the model, widen the groove, or subdivide first."; return true; }
             msg = std::to_string(n) + " corners pressed in.";
             return true;
         }));

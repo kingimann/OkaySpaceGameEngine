@@ -1,4 +1,4 @@
-// Low poly to high poly and back (docs/design/automation_capabilities.md, rows M-50 to M-58), each checked on its RESULT:
+// Low poly to high poly and back (docs/design/automation_capabilities.md, rows M-18 to M-23, MV-11 and MV-12), each checked on its RESULT:
 //   - smooth subdivision keeps creased edges sharp (measured: the edge stays a straight line of corners, the volume and
 //     size stay the box's), keeps the picture wrap and seams, and reaches millions of triangles within the high budget;
 //   - multiresolution: detail sculpted at the top follows a change made to the base; middle-level edits reach the top;
@@ -139,12 +139,13 @@ void Subdivision() {
             const Vec3 pa = one.vertices[(std::size_t)a], pb = one.vertices[(std::size_t)b];
             if (pa.x > 0.4f && pb.x > 0.4f && pa.y > 0.4f && pb.y > 0.4f) { pick.edges.push_back({a, b}); break; }
         }
-    CHECK(Op(one, "crease", ModelOpArgs().Set("weight", 1.0), pick).ok && one.creases.size() == 1);
+    CHECK(Op(one, "crease", ModelOpArgs().Set("weight", 1.0).Set("angle", 0.0), pick).ok && one.creases.size() == 1);
     CHECK(Op(one, "subdivide_surface", ModelOpArgs().Set("levels", 3)).ok);
     std::printf("  one creased edge: reach %.4f, the edge across %.4f\n", EdgeReach(one, 1, 1), EdgeReach(one, -1, 1));
     CHECK(EdgeReach(one, 1, 1) > EdgeReach(one, -1, 1) + 0.1f);
     Mesh none = box;
-    CHECK(!RunModelOp(none, "crease", ModelOpArgs().Set("weight", 1.0)).ok);   // nothing picked and no angle
+    CHECK(!RunModelOp(none, "crease", ModelOpArgs().Set("weight", 1.0).Set("angle", 0.0)).ok);   // angle 0 and nothing picked
+    CHECK(Op(none, "crease").ok && none.creases.size() == 12);                                    // the default: the hard edges
 
     // Picture wrap: a wrapped box keeps UVs inside the square; a seam goes on along both halves of its edge.
     Mesh wrapped = box;
@@ -443,7 +444,8 @@ void DetailGenerators() {
     CHECK(Op(panel, "panel_line", ModelOpArgs().Set("axis", "x").Set("position", 0.0).Set("depth", 0.01).Set("width", 0.06)).ok);
     CHECK_NEAR(panel.vertices[(std::size_t)At(grid0, Vec3{0, 0, 0.3f})].y, -0.01, 1e-5);
     CHECK(panel.vertices[(std::size_t)At(grid0, Vec3{0.2f, 0, 0.3f})].y == 0.0f);
-    CHECK(!RunModelOp(panel, "panel_line", ModelOpArgs().Set("axis", "x").Set("position", 50.0)).ok);
+    { const Mesh was = panel; const ModelOpResult r = RunModelOp(panel, "panel_line", ModelOpArgs().Set("axis", "x").Set("position", 50.0));
+      CHECK(r.ok && !r.changed && r.message.find("nothing moved") != std::string::npos && panel.vertices == was.vertices); }
 
     // Bevel shape: a flatter and a fuller round of the same edge give different volumes, both closed.
     auto bevelled = [](double profile) {

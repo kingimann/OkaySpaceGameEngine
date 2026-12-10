@@ -6398,7 +6398,7 @@ endif()
 add_test(NAME automation_modeling COMMAND test_automation_modeling)
 set_tests_properties(automation_modeling PROPERTIES TIMEOUT 300)
 
-# Low poly to high poly and back (docs/design/automation_capabilities.md, rows M-50 to M-58): creased subdivision,
+# Low poly to high poly and back (docs/design/automation_capabilities.md, rows M-18 to M-23, MV-11, MV-12): creased subdivision,
 # multiresolution levels, sculpt strokes on a million triangles with dynamic detail, detail generators, retopology and
 # baking back to a game-ready model, and the high-detail checks, each checked on its result. With OKAY_SHOT_DIR set it
 # saves the low block, the sculpt and the game model from several sides.

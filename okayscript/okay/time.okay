@@ -84,6 +84,45 @@ public struct DateTime : Equality, Copying {
         o.Append("Z")
         return o
     }
+    // HTTP's date text (RFC 9110 5.6.7, IMF-fixdate): "Sun, 06 Nov 1994 08:49:37 GMT"; the nanoseconds are left out.
+    // A year outside 0000 to 9999 is written as it is (the format has no room for it).
+    public function HttpDate(this) -> string {
+        string o = string()
+        o.Append(match (Weekday()) {
+            1 => "Mon"
+            2 => "Tue"
+            3 => "Wed"
+            4 => "Thu"
+            5 => "Fri"
+            6 => "Sat"
+            _ => "Sun"
+        })
+        o.Append(", ")
+        Pad(ref o, day as long, 2)
+        o.Append(match (month) {
+            1 => " Jan "
+            2 => " Feb "
+            3 => " Mar "
+            4 => " Apr "
+            5 => " May "
+            6 => " Jun "
+            7 => " Jul "
+            8 => " Aug "
+            9 => " Sep "
+            10 => " Oct "
+            11 => " Nov "
+            _ => " Dec "
+        })
+        Pad(ref o, year, 4)
+        o.Append(" ")
+        Pad(ref o, hour as long, 2)
+        o.Append(":")
+        Pad(ref o, minute as long, 2)
+        o.Append(":")
+        Pad(ref o, second as long, 2)
+        o.Append(" GMT")
+        return o
+    }
 }
 
 // a / b rounded down (b > 0), and the remainder that goes with it (0 to b - 1).

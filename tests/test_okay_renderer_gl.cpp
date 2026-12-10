@@ -1228,17 +1228,17 @@ void Round13ScreenGi(OkayRenderer& r, const char* shots) {
     };
     SceneRenderer::Stats st{}, stOff{};
     const std::vector<std::uint8_t> on = shot(true, &st), off = shot(false, &stOff);
-    const Vec3 near{0.25f, 0.0f, 0.6f}, far{3.5f, 0.0f, 0.6f};
+    const Vec3 nearPt{0.25f, 0.0f, 0.6f}, farPt{3.5f, 0.0f, 0.6f};   // (not "near"/"far": Windows headers define those)
     auto redness = [&](const std::vector<std::uint8_t>& px, const Vec3& p) {
         return MeanAt(px, W, H, vp, p, 0, 2) - MeanAt(px, W, H, vp, p, 1, 2);   // red minus green
     };
     std::printf("  the floor 0.25 m from the wall: red minus green %.1f with the bounce, %.1f without; 3.5 m away %.1f / %.1f;"
-                " drawn %d / %d\n", redness(on, near), redness(off, near), redness(on, far), redness(off, far),
+                " drawn %d / %d\n", redness(on, nearPt), redness(off, nearPt), redness(on, farPt), redness(off, farPt),
                 st.screenGi ? 1 : 0, stOff.screenGi ? 1 : 0);
     CHECK(st.screenGi && !stOff.screenGi);
-    CHECK(redness(on, near) > redness(off, near) + 8.0);
-    CHECK(redness(on, near) - redness(off, near) > 2.0 * (redness(on, far) - redness(off, far)));
-    CHECK(std::fabs(redness(off, near)) < 3.0);
+    CHECK(redness(on, nearPt) > redness(off, nearPt) + 8.0);
+    CHECK(redness(on, nearPt) - redness(off, nearPt) > 2.0 * (redness(on, farPt) - redness(off, farPt)));
+    CHECK(std::fabs(redness(off, nearPt)) < 3.0);
     // The wall itself is not lit by its own light (no self-hit): its sunlit face's red changes little.
     const Vec3 wallP{0.0f, 1.0f, 0.6f};
     const double wOn = MeanAt(on, W, H, vp, wallP, 0, 2), wOff = MeanAt(off, W, H, vp, wallP, 0, 2);
@@ -1832,12 +1832,12 @@ void Round14ScreenGi(OkayRenderer& r, const char* shots) {
         }
         return px;
     };
-    const Vec3 near{0.25f, 0.0f, 0.6f}, far{3.5f, 0.0f, 0.6f};
+    const Vec3 nearPt{0.25f, 0.0f, 0.6f}, farPt{3.5f, 0.0f, 0.6f};   // (not "near"/"far": Windows headers define those)
     auto redness = [&](const std::vector<std::uint8_t>& px, const Vec3& p) { return MeanAt(px, W, H, vp, p, 0, 2) - MeanAt(px, W, H, vp, p, 1, 2); };
     // The flicker: the mean change of the red channel between two frames over the floor near the wall (the rays turn every frame).
     auto flicker = [&](const std::vector<std::uint8_t>& a, const std::vector<std::uint8_t>& b) {
         int cx = 0, cy = 0;
-        PixelAt(vp, near, W, H, cx, cy);
+        PixelAt(vp, nearPt, W, H, cx, cy);
         double sum = 0.0;
         int n = 0;
         for (int y = cy - 6; y <= cy + 6; ++y)
@@ -1852,8 +1852,8 @@ void Round14ScreenGi(OkayRenderer& r, const char* shots) {
     std::vector<std::uint8_t> fullPrev, cheapPrev;
     const std::vector<std::uint8_t> off = run(false, true, 2, nullptr);
     const std::vector<std::uint8_t> full = run(true, false, 12, &fullPrev), cheap = run(true, true, 12, &cheapPrev);
-    const double fNear = redness(full, near) - redness(off, near), cNear = redness(cheap, near) - redness(off, near);
-    const double fFar = redness(full, far) - redness(off, far), cFar = redness(cheap, far) - redness(off, far);
+    const double fNear = redness(full, nearPt) - redness(off, nearPt), cNear = redness(cheap, nearPt) - redness(off, nearPt);
+    const double fFar = redness(full, farPt) - redness(off, farPt), cFar = redness(cheap, farPt) - redness(off, farPt);
     std::printf("  the bounce's red near the wall: every pixel %.1f, half size with history %.1f; 3.5 m away %.1f / %.1f;"
                 " flicker frame to frame %.2f / %.2f\n", fNear, cNear, fFar, cFar, flicker(full, fullPrev), flicker(cheap, cheapPrev));
     CHECK(cNear > 8.0 && cNear > 0.7 * fNear && cNear < 1.3 * fNear + 3.0);

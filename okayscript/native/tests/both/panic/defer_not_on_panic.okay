@@ -1,0 +1,7 @@
+// A panic ends the program at once: the `defer` of the block it stops in does not run, on both sides (design note 143).
+function F(long d) -> long {
+    defer print("cleanup")
+    return 10 / d
+}
+print(F(2))
+print(F(0))

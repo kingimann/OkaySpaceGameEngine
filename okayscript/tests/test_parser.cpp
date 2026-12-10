@@ -78,6 +78,10 @@ int main() {
     CHECK_EQ(P("int a = 1, b = 2"), std::string("(block (multi (var an int a 1) (var an int b 2)))"));
     // design note 137: `break name` / `continue name`; `<<= >>= &= |= ^=` are `x = x op n`
     CHECK_EQ(P("rows: while (a) { break rows }"), std::string("(block (while a (block (break rows))))"));
+    // `if` as a value is the `?:` node; `defer` makes the rest of its block a try with that finally (design note 143)
+    CHECK_EQ(P("var m = if (a) 1 else 2"), std::string("(block (var m (? a 1 2)))"));
+    CHECK(Err("var m = if (a) 1\nprint(m)").find("OS2103") != std::string::npos);
+    CHECK(Err("function F() {\n  defer {\n    return\n  }\n}").find("OS2184") != std::string::npos);
     // an unknown loop name is found while reading, not when the function first runs (design note 141)
     CHECK(Err("function F() {\n  while (a) { break rows }\n}").find("OS2260: no loop around this `break` is named `rows`") != std::string::npos);
     CHECK(Err("rows: while (a) {\n  var f = () => { while (b) { continue rows } }\n}").find("OS2260") != std::string::npos);

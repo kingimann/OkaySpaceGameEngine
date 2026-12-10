@@ -155,13 +155,13 @@ Audited 2026-12-08 on main 2877ea1ca. N = the native compiler (`okayscript run`,
 | S-47 | `1 == 1.0` | Inconsistent | OS2012 | true | NT bad | - | - | - | - | U-4 |
 | S-48 | `&& \|\| !` | Complete | yes | yes | NT `run/bool_logic`; VT | NT bad | identical | - | - | - |
 | S-49 | C casts `(long)x` | Complete | yes | yes | NT `run/casts` | NT bad OS2016 | - | - | - | - |
-| S-50 | `x as T` | Incomplete | yes (float to int saturates) | parse error | NT `run/casts` | NT bad OS2016 | - | - | - | U-6 |
+| S-50 | `x as T` | Complete for numbers, `char` and `bool` in `okayscript script` (2026-12-08; text refused since design note 143) | yes (float to int saturates) | the same conversions (U-1); text `as` a number is OS2016 (it gave 0 for `"abc"`) | NT `run/casts`; `both/agree/as_conversions` | NT bad OS2016; `both/refuse/as_text_to_number` | `run_both.sh` | `65 as string` and `3.5 as bool` still convert in the VM (natively OS2016) | `detail/TypedNumbers.hpp` (TypedCast) | U-6 |
 | S-51 | `int(3.9)` conversion calls | Inconsistent | OS2005 (zero value) | converts | - | NT bad | - | same text, different meaning | - | - |
 | S-52 | `sizeof`, `typeof` | Missing (N) / V-only `typeof` | - | `typeof` | - | - | - | - | - | - |
 | S-53 | `if` / `else if` / `else` | Complete | yes | yes | NT run; VT | NT bad | identical | - | - | - |
 | S-54 | `while` | Complete | yes | yes | NT run; VT | - | identical | - | - | - |
 | S-55 | C-style `for (;;)` | Complete | yes | yes | NT `run/for_basic`; VT | - | identical | - | - | - |
-| S-56 | `if` as a value | Incomplete | yes | parse error | NT `run/if_expr` | NT bad | - | - | - | U-6 |
+| S-56 | `if` as a value | Complete (2026-12-10, design note 143) | yes | the same: the `?:` node, only the taken branch worked out, `else if` chains, OS2103 without `else` | NT `run/if_expr`; `both/agree/if_value`; VT test_parser | NT bad; `both/refuse/if_value_no_else` | `run_both.sh` | `throw` as a branch is native only (S-99) | `src/Parser.cpp` (ParsePrimary) | U-6 |
 | S-57 | `do { } while` | Complete | yes | yes | NT `run/do_while`; VT | - | identical | - | - | - |
 | S-58 | `for i in a..b` | Complete (both, 2026-12-10, design note 125) | yes (no `..=`, no step) | yes: the same head (`for i in a..b`, `foreach (i in a..b)`), b first and once, one whole-number type for both ends (`Op::RangeStart`), `i` read only (a const per turn); type mistakes found while running; a range elsewhere refused | NT `run/for_*`; `both/agree/for_range`; CLI `range_loop` | NT bad; `both/refuse/range_types_differ`, `range_float_end`, `range_var_assign` | - | queries on a range are native only | `ModuleParser.cpp`; `Parser.cpp` (ParseLoopSource), `Compile.cpp` (RangeLoop) | U-6 |
 | S-59 | `for x in collection` / `foreach` | Inconsistent | `foreach (x in xs)` only | both | NT `run/foreach_forms`; VT | NT bad | - | - | - | - |
@@ -209,8 +209,8 @@ Audited 2026-12-08 on main 2877ea1ca. N = the native compiler (`okayscript run`,
 | S-101 | `try { } catch` | Inconsistent | type required | `catch (e)` | NT `run/err_*`; VT test_errors | NT bad | - | - | - | U-15 |
 | S-102 | `catch` as a value | Incomplete | yes | none | NT `run/err_catch_value` | - | - | - | - | U-15 |
 | S-103 | `finally` | Incomplete | none | yes | VT test_errors | - | - | - | `Parser.cpp:1064` | U-15 |
-| S-104 | `defer` | Incomplete | yes | misparse (OS2101) | NT `run/defer_*` | NT bad OS2183-2186 | - | - | `ModuleParser.cpp:354` | - |
-| S-105 | Panics, bounds checks | Inconsistent | panic, exit 70, stack trace | `a[5]` gives 0; no `panic()` | NT `panic/*` (73/73) | - | - | V has no memory-safety failure mode | - | U-5 |
+| S-104 | `defer` | Complete (2026-12-10, design note 143) | yes | the same: the rest of the block is a `try` whose `finally` is the deferred code (the end, `return`, `break`, `continue`, a thrown error; latest first; at the top level the program's end); OS2184 | NT `run/defer_*`; `both/agree/defer_blocks`; VT test_parser | NT bad OS2183-2186; `both/refuse/defer_break_leaves`, `defer_return`; `both/panic/defer_not_on_panic` | `run_both.sh` | OS2183, OS2185, OS2186 (native only rules on what a `defer` holds) are not checked in the VM | `ModuleParser.cpp:354`; `src/Parser.cpp` (ParseBlockRest, DeferStart) | - |
+| S-105 | Panics, bounds checks | Consistent in `okayscript script` (2026-12-10: list bounds design note 126, numbers step 5, `panic(..)` design note 143) | panic, exit 70, stack trace | panic, exit 70, the same message (the trace's lines differ); `panic("message")`; out-of-range list items | NT `panic/*` (73/73); `both/panic/` | `both/refuse/panic_not_literal` | `run_both.sh` | the engine's rules: `a[5]` gives 0 | `detail/Support.hpp` (`panic`) | U-5 |
 | S-106 | Exit code | Inconsistent | `return n` at top level | `exit(n)` | NT `run/exit_code`; CLI | - | - | - | - | - |
 | S-107 | `string` vs `string_view` | Inconsistent | two types; no `+` | one type; `+` joins | NT `run/strings*` | NT bad | - | - | - | U-16 |
 | S-108 | String methods | Inconsistent | PascalCase | mostly lowercase | NT run; VT | - | - | about 3 shared names | - | U-16 |
@@ -245,7 +245,7 @@ Audited 2026-12-08 on main 2877ea1ca. N = the native compiler (`okayscript run`,
 | U-15 | Error model | Inconsistent | `throws`, `try` expression, no `finally` | any value, `finally`, no `try` expression | - | - | S-99..S-103 | - | - | U-5, U-8 |
 | U-16 | Text and collection API names | Inconsistent | PascalCase; `string`/`string_view` | lowercase; one type; literals | - | - | S-107..S-114 | roadmap point 12 | - | U-1 |
 | U-17 | Docs vs reality | Complete (fixed 2026-12-08) | - | - | - | - | wiki Scripts-and-Programs "What works where" corrected (named arguments, properties, visibility work natively) | - | `docs/wiki/okayscript/Scripts-and-Programs.md` | - |
-| U-18 | Cross-side test harness | Incomplete (started 2026-12-08; grows with each step) | `okayscript run` | `okayscript script` | `native/tests/both/agree/` (133 programs, identical output) | `both/refuse/` (92, both refuse at the same line), `both/panic/` (25, both panic with the same message, exit 70), `both/vm_refuses/` (3 native-only features the VM must refuse clearly) | `run_both.sh` in `build.sh --test`: 506 passed on 2026-12-10 after design note 142 (190 after step 1, 312 after step 5, 364 after design note 128) | linux-x64 only | `okayscript/native/tests/both/` | - |
+| U-18 | Cross-side test harness | Incomplete (started 2026-12-08; grows with each step) | `okayscript run` | `okayscript script` | `native/tests/both/agree/` (135 programs, identical output) | `both/refuse/` (97, both refuse at the same line), `both/panic/` (27, both panic with the same message, exit 70), `both/vm_refuses/` (3 native-only features the VM must refuse clearly) | `run_both.sh` in `build.sh --test`: 524 passed on 2026-12-10 after design note 143 (190 after step 1, 312 after step 5, 364 after design note 128) | linux-x64 only | `okayscript/native/tests/both/` | - |
 
 ### Unification order (from this audit)
 

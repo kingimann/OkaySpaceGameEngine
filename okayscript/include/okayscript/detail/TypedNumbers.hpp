@@ -298,6 +298,9 @@ inline void SettleLiteral(Value& v) {
 inline bool TypedCast(const std::string& type, const Value& v, Value& out) {
     unsigned char k = TypeKind(type);
     if (!IsExactNumberKind(k)) return false;
+    if (v.IsString())   // natively OS2016: `as` does not read a number from text ("abc" gave 0; design note 143)
+        throw RuntimeError("error OS2016: cannot convert text to " + type + " with `as` (read a number from text with " +
+                           "`parse_int(text)` or `num(text)`)", 0);
     Num x;
     if (!ToNum(v, x)) return false;
     if (k == KF64 || k == KF32) {

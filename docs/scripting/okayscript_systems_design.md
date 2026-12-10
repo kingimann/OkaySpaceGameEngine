@@ -11545,3 +11545,34 @@ run from bytecode files. `run_both.sh`: 506 passed, 0 failed.
 **Written from, and IP.** Written from our native compiler's rules (the wiki's Data Types and Variables and Structures
 and Objects pages, `Check.cpp`'s wrapping operators) and the VM's existing number code, in our own words. Two's
 complement wrapping is general arithmetic. **Possible IP conflicts:** none found.
+
+## 143. One syntax for native and VM: `if` as a value, `defer`, `panic` and `as` from text in the script VM (2026-12-10)
+
+Chosen from the open S rows by what a game maker hits most often in code written for the native compiler, where the
+script VM either refused it or, worse, gave a different answer without a word:
+
+- **`if (c) a else b` as a value** (S-56, round E1). Natively there is no `a ? b : c` (S-42), so native-style code
+  writes `return if (v < 0) -1 else 1`, which the VM refused. The VM parser reads it where a value starts
+  (ParsePrimary) as its `?:` node, so only the taken branch is worked out; `else if` chains; no `else` is OS2103 with
+  the native message.
+- **`defer stmt` and `defer { .. }`** (S-104, round E8; cleanup at every way out of a block is everyday game code: a
+  counter put back, a state popped). The VM parser makes the rest of the block `try { rest } finally { stmt }`
+  (`ParseBlockRest`, `DeferStart`; at the top level the rest of the program, `ParseMembers`), so the code runs at the
+  block's end, on `return`, `break`, `continue` and a thrown error, the latest `defer` first, through the VM's existing
+  `finally` (no new instruction). A `return`, or a `break` or `continue` that is not inside a loop of the `defer`'s own,
+  is OS2184 with the native message. A panic runs no `defer` on either side.
+- **`panic("message")`** (S-105): the VM had no `panic` ("call to undefined function"). It is a builtin of the shared
+  set (`InstallSyntaxBuiltins`) that stops with the message and exit code 70, as natively; a message that is not a
+  literal is OS2002 while reading.
+- **`text as int`** (S-50): the VM read a number from the text and gave 0 for `"abc" as int` without a word; natively
+  `as` from text is OS2016. In the typed number model it is now that error (`TypedCast`); `parse_int(text)` and
+  `num(text)` read numbers from text. The engine's rules keep their conversion.
+
+**Tests.** `tests/both/agree/if_value`, `defer_blocks`; `tests/both/refuse/if_value_no_else`, `defer_break_leaves`,
+`defer_return`, `panic_not_literal`, `as_text_to_number`; `tests/both/panic/defer_not_on_panic`, `panic_call`;
+`okayscript/tests/test_parser.cpp` (the `?:` node, OS2103, OS2184). The agree programs also run from bytecode files.
+`run_both.sh`: 524 passed, 0 failed.
+
+**Written from, and IP.** Written from our native compiler's rules (the wiki's Functions and Control Flow and Memory
+Management pages, `Check.cpp`'s OS2103, OS2184, OS2002 and OS2016 messages) and the VM's existing `?:` and `finally`
+code, in our own words. **Possible IP conflicts:** none found.

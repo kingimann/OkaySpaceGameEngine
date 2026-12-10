@@ -117,8 +117,20 @@ public:
     std::vector<StmtPtr> ParseProgram(std::unordered_map<std::string, FunctionDecl>& funcs) {
         RefuseModuleFile();
         std::vector<StmtPtr> top;
-        while (!Check(Tok::End)) ParseMember(top, funcs);
+        ParseMembers(top, funcs);
         return top;
+    }
+    // The top level's members to the end; a `defer` there runs when the program's statements end (design note 143).
+    void ParseMembers(std::vector<StmtPtr>& out, std::unordered_map<std::string, FunctionDecl>& funcs) {
+        while (!Check(Tok::End)) {
+            if (DeferAhead()) {
+                auto t = DeferStart();
+                ParseMembers(t->body, funcs);
+                out.push_back(std::move(t));
+                return;
+            }
+            ParseMember(out, funcs);
+        }
     }
     std::unordered_map<std::string, UserClass> TakeClasses() { return std::move(m_classes); }
 
@@ -712,10 +724,94 @@ private:
 
     std::vector<StmtPtr> ParseBlock() {
         Expect(Tok::LBrace, "'{'");
-        std::vector<StmtPtr> stmts;
-        while (!Check(Tok::RBrace) && !Check(Tok::End)) stmts.push_back(ParseStatement());
+        std::vector<StmtPtr> stmts = ParseBlockRest();
         Expect(Tok::RBrace, "'}'");
         return stmts;
+    }
+    // The statements of a block to its '}'. `defer stmt` (design note 143, as natively): the rest of the block becomes
+    // `try { rest } finally { stmt }`, so stmt runs on every way out of the block (its end, `return`, `break`,
+    // `continue`, a thrown error), the latest `defer` first.
+    std::vector<StmtPtr> ParseBlockRest() {
+        std::vector<StmtPtr> stmts;
+        while (!Check(Tok::RBrace) && !Check(Tok::End)) {
+            if (DeferAhead()) {
+                auto t = DeferStart();
+                t->body = ParseBlockRest();
+                stmts.push_back(std::move(t));
+                break;
+            }
+            stmts.push_back(ParseStatement());
+        }
+        return stmts;
+    }
+    bool DeferAhead() const {
+        if (!Check(Tok::Ident) || Peek().text != "defer") return false;
+        const Token& n = m_toks[m_pos + 1];
+        return n.line == Peek().line && (n.type == Tok::Ident || n.type == Tok::LBrace);
+    }
+    /// `defer stmt` or `defer { .. }` at m_pos: a try whose finally is that code (its body comes next).
+    std::unique_ptr<TryStmt> DeferStart() {
+        const Token at = Peek();
+        ++m_pos;
+        auto t = std::make_unique<TryStmt>();
+        t->line = at.line;
+        t->column = at.column;
+        t->hasFinally = true;
+        t->finallyB = ParseBlockOrStmt();
+        CheckDeferLeaves(t->finallyB, 0, {});
+        return t;
+    }
+    /// A `defer`'s code may not leave it (OS2184, the native message): no `return`, and no `break` or `continue` that is
+    /// not inside a loop (or, for `break`, a `switch`) of its own.
+    void CheckDeferLeaves(const StmtList& list, int loops, std::vector<std::string> names) const {
+        for (const StmtPtr& p : list) {
+            if (!p) continue;
+            const Stmt& s = *p;
+            auto refuse = [&](const char* word) {
+                throw ScriptError(std::string("error OS2184: `") + word + "` would leave the `defer`: a `defer` runs while "
+                                  "its block is being left, so it cannot leave it itself (it may return, throw or break only "
+                                  "inside its own code)", s.line, s.column);
+            };
+            switch (s.kind) {
+                case StmtKind::Return: refuse("return"); break;
+                case StmtKind::Break: case StmtKind::Continue: {
+                    const bool brk = s.kind == StmtKind::Break;
+                    const std::string& label = brk ? static_cast<const BreakStmt&>(s).label : static_cast<const ContinueStmt&>(s).label;
+                    const bool inside = label.empty() ? loops > 0 : std::find(names.begin(), names.end(), label) != names.end();
+                    if (!inside) refuse(brk ? "break" : "continue");
+                    break;
+                }
+                case StmtKind::If: {
+                    auto& i = static_cast<const IfStmt&>(s);
+                    CheckDeferLeaves(i.thenB, loops, names);
+                    CheckDeferLeaves(i.elseB, loops, names);
+                    break;
+                }
+                case StmtKind::While: case StmtKind::DoWhile: case StmtKind::For: case StmtKind::ForEach: {
+                    std::vector<std::string> inner = names;
+                    const StmtList* body = nullptr;
+                    if (s.kind == StmtKind::While) { body = &static_cast<const WhileStmt&>(s).body; inner.push_back(static_cast<const WhileStmt&>(s).label); }
+                    else if (s.kind == StmtKind::DoWhile) { body = &static_cast<const DoWhileStmt&>(s).body; inner.push_back(static_cast<const DoWhileStmt&>(s).label); }
+                    else if (s.kind == StmtKind::For) { body = &static_cast<const ForStmt&>(s).body; inner.push_back(static_cast<const ForStmt&>(s).label); }
+                    else { body = &static_cast<const ForEachStmt&>(s).body; inner.push_back(static_cast<const ForEachStmt&>(s).label); }
+                    CheckDeferLeaves(*body, loops + 1, inner);
+                    break;
+                }
+                case StmtKind::Switch:
+                    for (const auto& c : static_cast<const SwitchStmt&>(s).cases) CheckDeferLeaves(c.body, loops + 1, names);
+                    break;
+                case StmtKind::Block: CheckDeferLeaves(static_cast<const BlockStmt&>(s).body, loops, names); break;
+                case StmtKind::Multi: CheckDeferLeaves(static_cast<const MultiStmt&>(s).list, loops, names); break;
+                case StmtKind::Try: {
+                    auto& t = static_cast<const TryStmt&>(s);
+                    CheckDeferLeaves(t.body, loops, names);
+                    CheckDeferLeaves(t.catchB, loops, names);
+                    CheckDeferLeaves(t.finallyB, loops, names);
+                    break;
+                }
+                default: break;
+            }
+        }
     }
 
     // A control-flow body: either a `{ ... }` block, or — to keep simple code short —
@@ -2858,6 +2954,21 @@ private:
             return arr;
         }
         if (MatchAhead()) return ParseMatchValue();   // `match (x) { p => value }` (design note 138)
+        if (Check(Tok::If)) {   // `if (c) a else b` as a value (design note 143, as natively): the `?:` node
+            const Token at = Peek();
+            ++m_pos;
+            Expect(Tok::LParen, "'('");
+            ExprPtr cond = ParseExpression();
+            Expect(Tok::RParen, "')'");
+            ExprPtr a = ParseExpression();
+            if (!Match(Tok::Else))
+                throw ScriptError("error OS2103: an `if` that gives a value needs `else` with the value for the other case: "
+                                  "if (c) a else b", at.line, at.column);
+            ExprPtr b = ParseExpression();
+            auto t = std::make_unique<TernaryExpr>(std::move(cond), std::move(a), std::move(b));
+            t->line = at.line;
+            return t;
+        }
         if (Check(Tok::Ident)) {
             const int nameLine = Peek().line, nameCol = Peek().column;
             std::string name = Renamed(m_toks[m_pos++].text);   // a pattern's name: its hidden local (note 138)
@@ -2932,8 +3043,12 @@ private:
             if (Match(Tok::LParen)) {
                 auto call = std::make_unique<CallExpr>(name); call->line = Peek().line;
                 std::vector<RefArg> refs;
+                const Token& firstArg = Peek();
                 ParseCallArguments(call->args, call->argNames, &refs);
                 Expect(Tok::RParen, "')'");
+                if (name == "panic" && (call->args.size() != 1 || !dynamic_cast<const StringExpr*>(call->args[0].get())))
+                    throw ScriptError("error OS2002: `panic` takes a literal \"...\": the message",   // as natively
+                                      firstArg.line, firstArg.column);
                 if (!refs.empty()) {
                     const int line = call->line;
                     return WithRefWrites(std::move(call), name, refs, line);

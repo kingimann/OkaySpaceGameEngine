@@ -1194,8 +1194,8 @@ missing.okay:7:5: error OS2050: this `match` does not cover Color.Blue
 ## if and match as values
 
 Status: **Implemented** in the native compiler (linux-x64, linux-arm64, windows-x64), expressiveness round E1
-(2026-12-05). The script VM has `match` as a value since 2026-12-10 (design note 138), not `if` as a value (it has
-`a ? b : c`).
+(2026-12-05). The script VM has `match` as a value (design note 138) and `if` as a value (design note 143) since
+2026-12-10; it also has `a ? b : c`.
 
 `if (condition) a else b` gives a value wherever one is wanted; `else` is required (OS2103) and `else if` chains are
 allowed. `match (value) { pattern => value ... }` gives the value of the arm that fits, with the same coverage (OS2050)
@@ -1679,7 +1679,8 @@ error: `main` ended with the error LoadError.TooBig
 
 ## Panics
 
-Status: **Implemented**.
+Status: **Implemented** (`okayscript script` too: the same panics and messages, exit code 70, and `panic("..")` since
+2026-12-10, design note 143).
 
 A panic is a bug found while the program runs. The program writes `panic: <message>` and a stack trace (one
 `  at function (file:line:col)` line per call, innermost first (functions are named with their module,

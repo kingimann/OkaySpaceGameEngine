@@ -141,7 +141,8 @@ explains it.
 | Lambdas and closures | yes | yes | a script's closures see later changes; a program's copy or borrow, checked |
 | A program's own function or variable named like a library function (`var sum = ..`) | the program's | the program's since 2026-12-10 (design note 140; before, a variable lost to the script library's `sum`, `min`, `abs` ...); a native the host defines comes first | |
 | Typed errors `throws` / `try` / `catch` | yes (errors are enums) | `try`/`catch`/`finally`, throw any value | the `try F(..)` expression is refused in a script (before 2026-12-08 `return try F(..)` returned `0` without calling F) |
-| `defer` | yes | no | [Memory Management](Memory-Management) |
+| `defer` | yes | yes since 2026-12-10 (design note 143) | [Memory Management](Memory-Management) |
+| `if (c) a else b` as a value, `panic("..")` | yes | yes since 2026-12-10 (design note 143) | |
 | `yield` generators | no | yes | |
 | `async function`, `await` | yes (worker threads) | yes (one thread, its own scheduler) | [Multithreading and Async](Multithreading-and-Async#async-and-await) |
 | Events `event`, `emit`, `+=`, `-=` | yes | yes | [Structures and Objects](Structures-and-Objects) |

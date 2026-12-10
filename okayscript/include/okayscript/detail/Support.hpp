@@ -549,6 +549,9 @@ template <class V, class Map> void InstallSyntaxBuiltins(Map& b) {
     b["__wrap_add"] = wrapping(Tok::Plus);
     b["__wrap_sub"] = wrapping(Tok::Minus);
     b["__wrap_mul"] = wrapping(Tok::Star);
+    // `panic("message")` (design note 143, as natively): stops the program with exit code 70 and the message; a
+    // script's `try` does not catch it
+    b["panic"] = [](std::vector<V>& a) -> V { throw PanicError(a.empty() ? std::string() : a[0].AsString(), 0); };
     b["__ref_mark"] = [](std::vector<V>& a) {   // `ref x` at a call (design note 139)
         V m = V::MakeMap();
         (*m.AsMap())["__ref"] = a.empty() ? V{} : a[0];

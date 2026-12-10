@@ -31,6 +31,7 @@
 #include "okay/Components/LODGroup.hpp"
 #include "okay/Components/SkinnedMesh.hpp"
 #include "okay/Modeling/Measure.hpp"
+#include "okay/Modeling/Sculpt.hpp"
 #include "okay/Modeling/SelectOps.hpp"
 #include "okay/Physics/ColliderFit.hpp"
 #include "okay/Render/ProcTexture.hpp"
@@ -617,7 +618,7 @@ Result Check(const Mesh& mesh, const Value& params) {
     om::MeshCheckLimits limits;
     if (const Value* l = params.Get("limits")) {
         std::string why;
-        if (!l->IsObject() || !OnlyKeys(*l, {"maxTriangles", "allowOpenEdges", "maxLooseParts", "maxDuplicateCorners"}, "'limits'", why))
+        if (!l->IsObject() || !OnlyKeys(*l, {"maxTriangles", "allowOpenEdges", "maxLooseParts", "maxDuplicateCorners", "highDetail", "thinDegrees", "spikeRatio"}, "'limits'", why))
             return Bad(why.empty() ? "'limits' is an object, such as {\"maxTriangles\": 5000}." : why);
         double n = 0;
         auto whole = [&](const char* key, int lowest, int& out) {
@@ -630,6 +631,9 @@ Result Check(const Mesh& mesh, const Value& params) {
         if (!whole("maxTriangles", 1, limits.maxTriangles) || !whole("maxLooseParts", 0, limits.maxLooseParts) || !whole("maxDuplicateCorners", -1, limits.maxDuplicateCorners))
             return Bad("The limits are whole numbers (maxTriangles from 1, maxLooseParts from 0, maxDuplicateCorners from -1 for 'not judged').");
         if (const Value* v = l->Get("allowOpenEdges")) limits.allowOpenEdges = v->IsBool() && v->boolean;
+        if (const Value* v = l->Get("highDetail")) limits.highDetail = v->IsBool() && v->boolean;
+        if (const Value* v = l->Get("thinDegrees")) { if (!FiniteNumber(v, n) || n < 0 || n > 59) return Bad("'thinDegrees' is from 0 to 59."); limits.thinDegrees = (float)n; }
+        if (const Value* v = l->Get("spikeRatio")) { if (!FiniteNumber(v, n) || n <= 0 || n > 100) return Bad("'spikeRatio' is above 0 and at most 100."); limits.spikeRatio = (float)n; }
     }
     const om::MeshCheckReport rep = om::CheckMesh(mesh, limits);
     return Result::Ok(Value::Obj().Set("ok", Value::Boolean(rep.ok)).Set("text", Value::Str(rep.Text()))
@@ -1312,7 +1316,7 @@ void AddModelingCommands(Registry& registry) {
               }, {code::NotFound, code::InvalidParams}));
 
     r.Add(EditorCommand("model.check", "A health report for an object's model in plain words: damaged numbers, open edges, edges shared by more than two faces, faces with no area, inside-out parts, loose parts, doubled corners and the triangle budget, each with a count and sample triangles.",
-              {kObject, Arg("limits", ParamType::Object, "What counts as a failure: {maxTriangles, allowOpenEdges (true for a model meant to be open, such as a flat plane), maxLooseParts (0 = any number), maxDuplicateCorners (-1 = not judged)}.")},
+              {kObject, Arg("limits", ParamType::Object, "What counts as a failure: {maxTriangles, allowOpenEdges (true for a model meant to be open, such as a flat plane), maxLooseParts (0 = any number), maxDuplicateCorners (-1 = not judged), highDetail (true for a sculpt: walked up to 4,000,000 triangles, and three more rows: self_intersections, thin_triangles, spikes), thinDegrees (default 1), spikeRatio (default 2)}.")},
               "{ok, text, vertices, triangles, faces, size, volume, checks: [{code, count, passed, message, sampleTriangles}]}", 0, [](Call& c, EditorState& ed) {
                   Error e;
                   okay::MeshRenderer* mr = MeshOf(c, ed, e);
@@ -1585,6 +1589,130 @@ void AddModelingCommands(Registry& registry) {
                   res.data.Set("files", std::move(files));
                   return res;
               }, {code::NotFound, code::InvalidParams, code::Failed, code::Refused}));
+
+    // ---- High detail: sculpt strokes along a path, detail from a picture, back down to a game-ready model ----
+    r.Add(EditorCommand("model.sculpt", "A sculpt stroke along a path on an object's model (as many points as you like; dabs every 'spacing' radii between them): brushes draw, clay, crease, smooth, flatten, pinch, grab, inflate, layer and mask, a falloff curve, strength, a mirror plane, the mask, and dynamic detail (edges split and joined under the brush). Fast on models of millions of triangles; the answer gives the time. model.apply op multires keeps detail levels; op sculpt_mask sets the mask.",
+              {kObject, Arg("path", ParamType::Array, "The stroke: points [x, y, z] in the model's own units, at least one.", true),
+               ArgChoice("brush", {"grab", "inflate", "smooth", "flatten", "pinch", "draw", "clay", "crease", "layer", "mask"}, "The brush (model.ops op sculpt says what each does).", "draw"),
+               ArgDefault("radius", ParamType::Number, "How far the brush reaches, in units.", Value::Num(0.1)),
+               ArgDefault("strength", ParamType::Number, "Per dab: units for grab, inflate, draw, clay, crease, layer; a share 0 to 1 for smooth, flatten, pinch; mask: how much to hold (minus frees).", Value::Num(0.01)),
+               Arg("direction", ParamType::Array, "grab: the push direction [x, y, z] (default up)."),
+               ArgChoice("falloff", {"smooth", "linear", "sharp", "root", "sphere", "constant"}, "How the brush fades to its edge.", "smooth"),
+               ArgDefault("spacing", ParamType::Number, "Distance between dabs as a share of the radius, 0.01 to 4.", Value::Num(0.25)),
+               ArgChoice("mirror", {"none", "x", "y", "z"}, "Also stroke the mirror image across x = 0 (or y = 0, z = 0).", "none"),
+               ArgDefault("detail", ParamType::Number, "Above 0: dynamic detail, the longest edge left under the brush in units (the picture wrap is not kept). 0 = off.", Value::Num(0)),
+               ArgDefault("useMask", ParamType::Boolean, "Masked corners are held.", Value::Boolean(true))},
+              "{message, dabs, moved, split, collapsed, trianglesBefore, trianglesAfter, setupSeconds, dabSeconds, seconds}", flag::Undoable, [](Call& c, EditorState& ed) {
+                  GameObject* g = nullptr;
+                  Result refused;
+                  okay::MeshRenderer* mr = EditableMesh(c, ed, g, refused);
+                  if (!mr) return refused;
+                  om::SculptStrokeOptions o;
+                  std::vector<Vec3> path;
+                  const Value* pv = c.Get("path");
+                  if (!pv || !pv->IsArray() || pv->array.empty() || pv->array.size() > 100000) return Bad("'path' is a list of 1 to 100000 points, each [x, y, z].");
+                  for (const Value& p : pv->array) { Vec3 v; if (!ReadVec3(&p, v)) return Bad("Each point of 'path' is [x, y, z]."); path.push_back(v); }
+                  o.brush = (om::SculptBrushKind)std::max(0, om::SculptBrushFromWord(c.Str("brush", "draw")));
+                  o.falloff = (om::SculptFalloff)std::max(0, om::SculptFalloffFromWord(c.Str("falloff", "smooth")));
+                  o.radius = (float)c.Num("radius", 0.1); o.strength = (float)c.Num("strength", 0.01);
+                  o.spacing = (float)c.Num("spacing", 0.25); o.detail = (float)c.Num("detail", 0);
+                  o.useMask = c.Bool("useMask", true);
+                  if (c.Has("direction") && !ReadVec3(c.Get("direction"), o.dir)) return Bad("'direction' is [x, y, z].");
+                  const std::string mirror = c.Str("mirror", "none");
+                  o.symmetryAxis = mirror == "x" ? 0 : mirror == "y" ? 1 : mirror == "z" ? 2 : -1;
+                  if (!(o.radius > 0) || !std::isfinite(o.radius + o.strength + o.spacing + o.detail)) return Bad("'radius' must be above 0 and the numbers real.");
+                  if (o.spacing < 0.01f || o.spacing > 4.0f) return Bad("'spacing' is from 0.01 to 4.");
+                  if (o.detail < 0) return Bad("'detail' is 0 (off) or a length above 0.");
+                  const om::SculptStrokeReport rep = om::SculptStroke(mr->mesh, path, o);
+                  if (!rep.ok) return Result::Fail(code::Failed, rep.message);
+                  MeshChanged(mr, g);
+                  return Result::Ok(Value::Obj().Set("message", Value::Str(rep.message)).Set("dabs", Value::Num(rep.dabs)).Set("moved", Value::Num(rep.moved))
+                                        .Set("split", Value::Num(rep.split)).Set("collapsed", Value::Num(rep.collapsed))
+                                        .Set("trianglesBefore", Value::Num(rep.trianglesBefore)).Set("trianglesAfter", Value::Num(rep.trianglesAfter))
+                                        .Set("setupSeconds", R3(rep.setupSeconds)).Set("dabSeconds", R3(rep.dabSeconds)).Set("seconds", R3(rep.totalSeconds)));
+              }, {code::NotFound, code::InvalidParams, code::Failed, code::Refused}));
+
+    r.Add(EditorCommand("model.detail_image", "Add detail to an object's model from a height picture: every corner moves along its facing by amount x (grey - mid), the grey read at its picture-wrap position. Needs a picture wrap (op unwrap or project_wrap) and enough corners to hold the picture (op subdivide_surface first).",
+              {kObject, Arg("image", ParamType::String, "The height picture (a PNG or other picture file; inside the project when relative): white is high, black low.", true),
+               ArgDefault("amount", ParamType::Number, "How far from black to white, in units (minus presses white in).", Value::Num(0.02)),
+               ArgDefault("mid", ParamType::Number, "The grey that stays where it is, 0 to 1.", Value::Num(0.5))},
+              "{moved, message}", flag::Undoable, [](Call& c, EditorState& ed) {
+                  GameObject* g = nullptr;
+                  Result refused;
+                  okay::MeshRenderer* mr = EditableMesh(c, ed, g, refused);
+                  if (!mr) return refused;
+                  const double amount = c.Num("amount", 0.02), mid = c.Num("mid", 0.5);
+                  if (!std::isfinite(amount) || !std::isfinite(mid) || mid < 0 || mid > 1) return Bad("'amount' is a number and 'mid' is from 0 to 1.");
+                  okay::Image img;
+                  std::string why;
+                  if (!img.Load(ProjectFile(ed, c.Str("image")), &why)) return Result::Fail(code::NotFound, "The picture could not be read: " + why);
+                  if (!mr->mesh.HasUVs()) return Result::Fail(code::Failed, "The model has no picture wrap; run model.apply op unwrap (or project_wrap) first.");
+                  const int moved = om::SculptDisplaceImage(mr->mesh, img, (float)amount, (float)mid);
+                  MeshChanged(mr, g);
+                  return Result::Ok(Value::Obj().Set("moved", Value::Num(moved)).Set("message", Value::Str(std::to_string(moved) + " corners moved by the picture.")));
+              }, {code::NotFound, code::InvalidParams, code::Failed, code::Refused}));
+
+    r.Add(EditorCommand("model.to_game_ready", "Bring a high-detail model (a sculpt) down to a game-ready one, as a recipe of the existing commands: a copy where it stands (object.duplicate), rebuilt with fewer faces (model.apply quad_remesh, or simplify), given a picture wrap (unwrap, pack_uvs), the sculpt's detail baked into normal, height and ambient occlusion maps (model.bake from the original), levels of detail (model.lod) and a health check (model.check). The original is kept, switched off. Every step's answer is returned.",
+              {kObject, ArgDefault("faces", ParamType::Integer, "About how many faces the game model gets (quad_remesh), 8 to 100000.", Value::Num(2000)),
+               ArgChoice("method", {"quad_remesh", "simplify"}, "quad_remesh: an even surface of four-sided faces. simplify: fewer triangles by edge collapse (keeps the triangle layout and picture-wrap seams).", "quad_remesh"),
+               Arg("name", ParamType::String, "The game model's name (default '<object> Game')."),
+               ArgDefault("size", ParamType::Integer, "Texels along each side of the baked pictures, 16 to 2048.", Value::Num(512)),
+               Arg("maps", ParamType::Array, "Maps to bake: any of normal, displacement, ao (default all three)."),
+               ArgDefault("lods", ParamType::Boolean, "Also make levels of detail.", Value::Boolean(true)),
+               ArgDefault("keepOriginalOn", ParamType::Boolean, "Leave the high-detail original switched on.", Value::Boolean(false))},
+              "{object, triangles, steps: [{command, ok, answer}], check}", flag::Mutates, [](Call& c, EditorState& ed) {
+                  Error e;
+                  GameObject* high = nullptr;
+                  okay::MeshRenderer* hmr = MeshOf(c, ed, e, &high);
+                  if (!hmr) return Fail(e);
+                  const long long faces = c.Int("faces", 2000), size = c.Int("size", 512);
+                  if (faces < 8 || faces > 100000) return Bad("'faces' is from 8 to 100000.");
+                  if (size < 16 || size > 2048) return Bad("'size' is from 16 to 2048.");
+                  const std::string method = c.Str("method", "quad_remesh");
+                  Value steps = Value::Arr();
+                  auto& table = okay::automation::Commands();
+                  auto run = [&](const char* command, Value params, Result& out) {
+                      out = table.Run(c.host(), command, params);
+                      steps.Push(Value::Obj().Set("command", Value::Str(command)).Set("ok", Value::Boolean(out.ok))
+                                     .Set("answer", out.ok ? out.data : Value::Str(out.error.message)));
+                      return out.ok;
+                  };
+                  auto fail = [&](const char* what, const Result& why) {
+                      return Result::Fail(code::Failed, std::string(what) + " failed: " + why.error.message, Value::Obj().Set("steps", steps));
+                  };
+                  Result r1;
+                  if (!run("object.duplicate", Value::Obj().Set("object", Value::Str(high->Guid())), r1)) return fail("Copying the model", r1);
+                  const std::string lowId = r1.data.Get("id") ? r1.data.Get("id")->string : std::string();
+                  GameObject* low = okay::automation::FindObject(ed.scene(), lowId, e);
+                  auto* lmr = low ? low->GetComponent<okay::MeshRenderer>() : nullptr;
+                  if (!lmr) return Result::Fail(code::Failed, "The copy could not be found.", Value::Obj().Set("steps", steps));
+                  if (low->transform && high->transform) {   // where the original stands, so the bake lines them up
+                      low->transform->localPosition = high->transform->localPosition;
+                      low->transform->localRotation = high->transform->localRotation;
+                      low->transform->localScale = high->transform->localScale;
+                  }
+                  Result rn;
+                  if (!run("object.rename", Value::Obj().Set("object", Value::Str(low->Guid())).Set("name", Value::Str(c.Str("name", high->name + " Game"))), rn)) return fail("Naming the copy", rn);
+                  lmr->mesh.multires.reset();
+                  lmr->mesh.sculptMask.clear();
+                  Value opSteps = Value::Arr();
+                  if (method == "simplify") opSteps.Push(Value::Obj().Set("op", Value::Str("simplify")).Set("args", Value::Obj().Set("triangles", Value::Num((double)faces * 2))));
+                  else opSteps.Push(Value::Obj().Set("op", Value::Str("quad_remesh")).Set("args", Value::Obj().Set("faces", Value::Num((double)faces))));
+                  opSteps.Push(Value::Obj().Set("op", Value::Str("unwrap")));
+                  opSteps.Push(Value::Obj().Set("op", Value::Str("pack_uvs")));
+                  Result r2;
+                  if (!run("model.apply", Value::Obj().Set("object", Value::Str(low->Guid())).Set("steps", std::move(opSteps)).Set("check", Value::Boolean(false)), r2)) return fail("Rebuilding with fewer faces", r2);
+                  Value bake = Value::Obj().Set("object", Value::Str(low->Guid())).Set("from", Value::Str(high->Guid())).Set("size", Value::Num((double)size));
+                  if (const Value* maps = c.Get("maps")) bake.Set("maps", *maps);
+                  Result r3;
+                  if (!run("model.bake", std::move(bake), r3)) return fail("Baking the detail", r3);
+                  if (c.Bool("lods", true)) { Result r4; if (!run("model.lod", Value::Obj().Set("object", Value::Str(low->Guid())), r4)) return fail("Making levels of detail", r4); }
+                  Result r5;
+                  run("model.check", Value::Obj().Set("object", Value::Str(low->Guid())), r5);
+                  if (!c.Bool("keepOriginalOn", false)) { Result off; run("object.set_active", Value::Obj().Set("object", Value::Str(high->Guid())).Set("active", Value::Boolean(false)), off); }
+                  return Result::Ok(Value::Obj().Set("object", Value::Str(low->name)).Set("id", Value::Str(low->Guid())).Set("triangles", Value::Num(lmr->mesh.TriangleCount()))
+                                        .Set("steps", std::move(steps)).Set("check", r5.ok ? r5.data : Value()));
+              }, {code::NotFound, code::InvalidParams, code::Failed}));
 
     r.Add(EditorCommand("model.lod", "Give an object levels of detail: copies of its model with fewer triangles (each made from the full model by edge collapse that keeps the shape), switched by distance through an LOD Group. Each level is checked and its triangle count given.",
               {kObject, Arg("ratios", ParamType::Array, "The share of triangles each level keeps, best first, 2 to 6 numbers from 1 down (default [1, 0.5, 0.25, 0.1]).")},

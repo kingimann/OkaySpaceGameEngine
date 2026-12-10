@@ -32,10 +32,16 @@ inline bool SameMesh(const Mesh& a, const Mesh& b) {
             if (!(x[i].r == y[i].r && x[i].g == y[i].g && x[i].b == y[i].b && x[i].a == y[i].a)) return false;
         return true;
     };
+    auto eqE = [](const std::vector<EdgeCrease>& x, const std::vector<EdgeCrease>& y) {
+        if (x.size() != y.size()) return false;
+        for (std::size_t i = 0; i < x.size(); ++i) if (!(x[i].a == y[i].a && x[i].b == y[i].b && x[i].w == y[i].w)) return false;
+        return true;
+    };
     return a.name == b.name && a.triangles == b.triangles && a.polyFace == b.polyFace && a.triSlot == b.triSlot &&
            eqV3(a.vertices, b.vertices) && eqV3(a.normals, b.normals) && eqV2(a.uvs, b.uvs) &&
            eqV2(a.cornerUVs, b.cornerUVs) && eqC(a.triColors, b.triColors) && eqC(a.vertexColors, b.vertexColors) &&
-           a.autoSmoothAngle == b.autoSmoothAngle;
+           a.autoSmoothAngle == b.autoSmoothAngle && a.sculptMask == b.sculptMask && a.multires == b.multires &&
+           eqE(a.creases, b.creases);
 }
 
 /// Run `op` on the mesh in `target` as exactly one undo step:

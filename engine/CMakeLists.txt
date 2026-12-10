@@ -554,6 +554,8 @@ add_library(okay_engine
     src/Modeling/MeshLibrary.cpp
     src/Modeling/Curve.cpp
     src/Modeling/Remesh.cpp
+    src/Modeling/Sculpt.cpp
+    src/Modeling/Multires.cpp
     src/Modeling/PolyMesh.cpp
     src/Modeling/MeshAsset.cpp
     src/Modeling/PolyOps.cpp

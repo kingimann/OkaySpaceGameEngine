@@ -41,13 +41,18 @@ real command through it.
 
 | ID | Caller | How it reaches the table | Status |
 |---|---|---|---|
-| X-1 | MCP clients (Claude Desktop, Claude Code, others) | `okay mcp` (stdio), `okay mcp --editor` through the link | Tested (`automation_mcp`) |
-| X-2 | The in-editor AI chat | `Agent.cpp` | Tested with a fake API; Unverified (real API, real Claude Code) |
-| X-3 | OkayScript, Lua, JavaScript scripts | `script.run`'s `automation_call` | Implemented |
-| X-4 | Visual scripts | (to audit) | (to audit) |
-| X-5 | OkayBuilder | (to audit) | (to audit) |
-| X-6 | Editor automation (menus, ops) | `op.list` / `op.run` / `op.<id>` | Implemented |
-| X-7 | Outside programs | `okay automation`, the link, the C interface (mobile entry points) | Implemented |
+| X-1 | MCP clients (Claude Desktop, Claude Code, others) | `okay mcp` (stdio), `okay mcp --editor` through the link; in process `McpServer` | Tested (`automation_mcp` runs a real `okay mcp`; `automation` "MCP" suites in process); Unverified (a real Claude client) |
+| X-2 | The in-editor AI chat | `Agent.cpp` (API key) and `editor/AutomationClaudeCode.cpp` (Claude Code) | Tested with a fake Messages API and a fake `claude` (`automation`: the agent suites, "AI agent writes a game script"); Unverified (real API, real Claude Code, the editor window) |
+| X-3 | OkayScript, Lua, JavaScript scripts | `script.run`'s `automation_call` (the shared script table's `Automation.Call`) | Tested (`automation` "script.run": each language calls a command, one undo step); only inside a script that script.run runs |
+| X-4 | Visual scripts | `Automation.Call` is in the shared script table, so the typed table may show it as an Engine API node, but it refuses outside script.run, and no node is made or tested for calling a command from a game's graph | Missing (no tested node; the call refuses in a running game by design) |
+| X-5 | OkayBuilder | OkayBuilder resolves setups against the Visual Script registry and builds graphs directly (`docs/design/okaybuilder.md`); it does not call the command table | Missing |
+| X-6 | Editor automation (menus, ops) | `op.list` / `op.run` / `op.<id>` | Tested (`automation` "Ops": every menu item listed, a greyed one refused, aliases) |
+| X-7 | Outside programs | `okay automation`, the editor link (127.0.0.1 + token), the C interface (`okay_automation_run`) | Tested (`automation` "Link": the link with its token, refused without it); C interface: `capi` tests name it, not audited here |
+
+Counted on 2026-12-10: of the 149 commands in the snapshot before this round, 132 are named in some test (`tests/*.cpp`,
+`tests/scripts/*.py`); named is not the same as checked for a correct, usable result. Never tested by name:
+anim.set_param, animgraph.remove_transition, asset.find / import / used_by / uses, build.targets, component.remove,
+object.set_active, play.state, prefab.revert / state, project.settings, scene.check, scene.state, timeline.info, vs.list.
 
 ## Lanes
 
@@ -65,27 +70,39 @@ what exists (Tested / Implemented / Incomplete) and what is missing, then builds
 
 | ID | Capability | Command(s) | Status | Test |
 |---|---|---|---|---|
-| C-1 | Structured errors (code, message, details) for every command | `Registry::Run` | Tested | `automation` |
-| C-2 | Long commands as jobs: progress, cancelling | `job.*`, `Call::StartJob` | Tested | `automation`, `automation_mcp` |
-| C-3 | Batch: many commands in one call, one undo step | (to audit: MCP batch, `world.place`) | (to audit) | |
-| C-4 | Transactions: a group of commands that all apply or none do | | Missing | |
-| C-5 | Checkpoints and rollback across many commands | | Missing | |
-| C-6 | Undo and redo | `undo.*` | Tested | `automation` |
-| C-7 | Permission controls (which callers may run which commands) | (to audit: Allow / Deny in the chat, the link token) | Incomplete | |
-| C-8 | Asynchronous calls that do not block the editor's frame | jobs, the link pump | Tested | `automation` |
-| C-9 | An integration test for every command | | Incomplete | |
-| C-10 | Undo cost on big scenes (a per-object change instead of the whole scene) | | Missing | |
+| C-1 | Structured errors (code, message, details) for every command | `Registry::Run` | Tested | `automation` "Registry" (unknown command with near names, bad parameters, play refusals, a C++ exception as `internal`) |
+| C-2 | Long commands as jobs: progress, cancelling | `job.*`, `Call::StartJob` | Tested | `automation` "Jobs", "MCP progress and cancellation"; `automation_mcp` |
+| C-3 | Batch: many commands in one call, one undo step | `automation.batch` (any commands), `world.build` (building commands, 40 steps), MCP JSON-RPC batches (several calls in one message; each its own undo step) | Tested | `automation` "Transactions" (four commands, one undo step, undone and redone together) |
+| C-4 | Transactions: a group of commands that all apply or none do | `automation.batch` (atomic, the default) | Tested | `automation` "Transactions": a failing third step takes the first two back; an unknown command, bad parameters or a command that cannot be undone (scene.save, play.*) are refused before anything runs. Limits: refused while playing; after a rollback the undone partial batch stays on the Redo list |
+| C-5 | Checkpoints and rollback across many commands | `undo.checkpoint`, `undo.rollback` | Tested | `automation` "Transactions": three separate commands taken back in one call; refused after a new scene. Limit: the history keeps 100 steps, so a checkpoint further back is refused, not half undone |
+| C-6 | Undo and redo | `undo.*` | Tested | `automation` (every changing command's undo count; script files and Model Files ride on the step) |
+| C-7 | Permission controls (which callers may run which commands) | The chat: Only chat / Look / Look and change, tool groups, Ask before every change (Allow / Allow all / Deny), script.run always asks unless allowed; the link: 127.0.0.1 and a per-session token, "Allow scripts from Automation" | Incomplete | The chat's and the link's own checks are tested (`automation`); there is no per-caller allow-list in the Registry itself: an MCP client through the link may run every command |
+| C-8 | Asynchronous calls that do not block the editor's frame | jobs, the link pump, the agent's tick budget | Tested | `automation` "Jobs", "AI agent stability" |
+| C-9 | An integration test for every command | | Incomplete | 132 of 149 commands are named in a test (see Callers); which of those check a usable result is not audited command by command |
+| C-10 | Undo cost on big scenes (a per-object change instead of the whole scene) | `EditorState::SyncHistory` writes and compares the whole scene per step | Missing | Measured in the Claude audit: about 0.5 s per command on 1,500 objects; batch commands (`world.place`, `automation.batch`) work around it |
 
 ## V. Visual feedback (part 5)
 
 | ID | Capability | Command(s) | Status | Test |
 |---|---|---|---|---|
-| V-1 | Viewport screenshot | `viewport.screenshot` | Tested (software test renderer); Missing with OkayRenderer | `automation` |
-| V-2 | A view from any camera position | `view.get` / `view.set`, screenshot eye | Implemented | |
-| V-3 | One object against a neutral background | | Missing | |
+| V-1 | Viewport screenshot | `viewport.screenshot` | Tested (software renderer; OkayRenderer through `Host::CaptureView` with its software backend); Unverified (the editor's OkayRenderer on a graphics card, Windows) | `automation` "viewport.screenshot through the host's renderer", "Screenshots" |
+| V-2 | A view from any camera position | `view.get` / `view.set`, `viewport.screenshot` camera / editor / eye and target / frame + side | Tested (frame and side, eye and target, view.set; `automation`); Unverified (the editor's Scene view camera in the window) | `automation` "World" |
+| V-3 | One object against a neutral background | `viewport.screenshot` `frame` + `isolate` | Tested | `automation` "viewport.screenshot through the host's renderer" (the ground left out, every Mesh Renderer on again after) |
 | V-4 | Depth, normal and object-id pictures | | Missing | |
-| V-5 | Before and after comparison | | Missing | |
-| V-6 | Runtime behaviour: play for N frames, read state and log | `play.*`, `log.read` | Implemented | |
+| V-5 | Before and after comparison | `viewport.screenshot` `compareTo` (an earlier picture's path) | Tested | `automation` "viewport.screenshot through the host's renderer" (a moved cube: changed pixels, the changed box, a picture of the change; the same view twice: same) |
+| V-6 | Runtime behaviour: play for N frames, read state and log | `play.test` (Play, frames or seconds, keys, clicks on objects, errors / warnings / output, watched objects, Stop), `play.*`, `log.read` | Tested | `automation` "Coding" (a click turns the cube red, it turns, a failing script is reported) |
+| V-7 | Several sides of one object in one picture | `viewport.screenshot` `sides` | Tested | `automation` "Modeling props" (four sides of each prop) |
+
+### Core lane: next, in order
+
+1. C-10 the cheaper undo: a step that records only the objects a command touched (exists: `EditorState::SyncHistory`
+   writes and compares the whole scene; test: undo cost on a 5,000-object scene, and the same scene text after undo).
+2. C-7 per-caller permissions in `Registry::Run` (a caller name and an allow-list in `RunOptions`, set by MCP, the link,
+   the chat and scripts; test: a look-only caller refused a change with `refused`). Mcp.cpp has an OkayScript port that
+   must change with it.
+3. X-4 / X-5: one engine call that runs a command from a visual-script node and from OkayBuilder's plan (exists:
+   `Automation.Call` in the shared script table, refused outside script.run; OkayBuilder builds graphs directly).
+4. V-4 depth, normal and object-id pictures (the software renderer keeps a depth buffer; object ids need a pass).
 
 ## M. Modeling (part 1)
 

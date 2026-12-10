@@ -44,6 +44,8 @@ public:
     void NoteScriptRun(const std::string& language, int lines) override;
     /// Steps in the editor's undo history (the AI agent's "Undo this run" counts with it).
     int UndoCount() const override;
+    /// viewport.screenshot through ViewCaptureHook() (the editor program's OkayRenderer); false when none is set.
+    bool CaptureView(const okay::testing::SceneRenderOptions& options, okay::Image& out, std::string& renderer, std::string& why) override;
     /// An asset file a command wrote rides on the command's undo step (EditorState::AttachUndoFiles).
     void RecordFileEdit(const std::string& path, bool hadBefore, const std::string& before, const std::string& after) override;
 
@@ -55,6 +57,13 @@ private:
     bool m_group = false;
 };
 
+/// How the editor program draws a picture for viewport.screenshot with its own renderer (OkayRenderer, editor/main.cpp sets
+/// it): the scene, the view and size in `options`, the picture into `out` (RGBA, opaque, rows top-down), `renderer` named.
+/// False with `why` when it cannot. Null (the default: okay mcp --headless, the tests unless they set one): the software
+/// renderer draws.
+using ViewCaptureFn = bool (*)(okay::Scene& scene, const okay::testing::SceneRenderOptions& options, okay::Image& out, std::string& renderer, std::string& why);
+inline ViewCaptureFn& ViewCaptureHook() { static ViewCaptureFn fn = nullptr; return fn; }
+
 /// Hand the editor's commands to the automation table (once; later calls do nothing). The hosts call it before they
 /// first use okay::automation::Commands().
 void RegisterEditorCommands();
@@ -64,6 +73,8 @@ void AddVsCommands(okay::automation::Registry& r);
 
 /// The modeling commands (AutomationModeling.cpp): every model.* command, added by RegisterEditorCommands.
 void AddModelingCommands(okay::automation::Registry& r);
+/// model.build and model.measure (AutomationModelBuild.cpp), added by AddModelingCommands.
+void AddModelBuildCommands(okay::automation::Registry& r);
 /// How many of them the table refused (a taken or malformed name): 0 in a working build; a test checks it.
 inline int& ModelingCommandsRefused() { static int n = 0; return n; }
 /// The Mesh Renderer of the object a command's "object" parameter names (null with `e` set when there is no such
@@ -117,6 +128,11 @@ okay::automation::Result Compare(const okay::Mesh& mesh, const okay::json::Value
 okay::automation::Result Bake(const okay::Mesh& low, const okay::Mesh* high, const okay::json::Value& params, okay::modeling::BakeResult& out);
 /// model.guide's text.
 const char* Guide();
+/// A common prop's word ("chair", "car", "table lamp", "chairs"): the guided template and start design that make it, or
+/// the parts recipe model.build makes it from (AutomationModelBuild.cpp). False when the word names nothing.
+bool FindPropWord(const std::string& word, std::string& templateId, std::string& start, std::string& partsRecipe);
+/// Every word, as [{word, makes}] for model.template.list.
+okay::json::Value PropWords();
 /// The longest answer a read-back command gives, in characters: under the AI agent's cut-off (AgentSettings::resultChars, 8000).
 constexpr std::size_t kAnswerChars = 7000;
 } // namespace modelcmd

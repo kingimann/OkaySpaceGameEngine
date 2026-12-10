@@ -72,7 +72,8 @@ int main(int argc, char** argv) {
 
     RUN_SUITE("The text for a language model names only commands that exist");
     const std::string summary = automation::EngineRegistrySummary(commands);
-    CHECK(summary.size() > 800 && summary.size() < 4500);
+    CHECK(summary.size() > 800 && summary.size() < 8000);
+    if (summary.size() >= 8000) std::cout << "  summary is " << summary.size() << " characters\n";
     CHECK(summary.find("1 unit = 1 metre") != std::string::npos && summary.find("mesh:Tree") != std::string::npos && summary.find("world_place") != std::string::npos);
     for (const char* tool : {"world_place", "world_objects", "world_check", "world_fix", "world_ground", "view_set", "viewport_screenshot", "registry_get",
                              "scene_environment", "terrain_stroke", "object_kinds", "script_run", "scene_hierarchy", "world_terrain", "world_water", "world_road",

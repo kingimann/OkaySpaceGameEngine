@@ -602,6 +602,7 @@ add_library(okay_engine
     src/Automation/Mcp.cpp             # the table served over MCP (JSON-RPC 2.0); okay mcp and the editor's link use it
     src/Automation/SystemCommands.cpp  # job.*, light.*, nav.*, material.*, terrain.*, animgraph.*, timeline.* (each on its own system)
     src/Automation/ScriptRun.cpp       # script.run: OkayScript, Lua or JavaScript run inside the host, with automation_call
+    src/Automation/ScriptCommands.cpp  # script.read / write / edit / check / attach / detach: a project's script files as commands
     src/Automation/WorldCommands.cpp   # world.*, scene.environment, view.*: World Building as commands (okay/Scene/WorldBuild.hpp)
     src/Automation/EngineRegistry.cpp  # the engine registry: commands, components, script API, kinds, settings as one document (registry.get)
     src/Automation/Chat.cpp            # the AI chat's model: SSE parser, stream assembly, chats, Markdown, settings (no UI)

@@ -1602,23 +1602,38 @@ private:
         return decl;
     }
     /// `(long, double) => long` before a parameter's name (a function type, as natively; design note 193): stepped
-    /// over, as the VM checks a function value's arguments when it is called. Also `own (..) => ..`.
-    void SkipFunctionType() {
+    /// over, as the VM checks a function value's arguments when it is called. Also `own (..) => ..`. Since design note
+    /// 196 also before a local's or a field's name (`(long) => long f = ..`). True when one was stepped over.
+    bool SkipFunctionType() {
         std::size_t i = m_pos;
         if (Check(Tok::Ident) && Peek().text == "own" && m_toks[i + 1].type == Tok::LParen) ++i;
-        if (m_toks[i].type != Tok::LParen) return;
+        if (m_toks[i].type != Tok::LParen) return false;
         std::size_t j = i;
         for (int depth = 0; m_toks[j].type != Tok::End; ++j) {
             if (m_toks[j].type == Tok::LParen) ++depth;
             else if (m_toks[j].type == Tok::RParen && --depth == 0) break;
             else if (m_toks[j].type != Tok::Ident && m_toks[j].type != Tok::Comma && m_toks[j].type != Tok::Lt &&
                      m_toks[j].type != Tok::Gt && m_toks[j].type != Tok::Question && m_toks[j].type != Tok::LParen)
-                return;
+                return false;
         }
-        if (m_toks[j].type != Tok::RParen || m_toks[j + 1].type != Tok::Arrow || m_toks[j + 2].type != Tok::Ident) return;
+        if (m_toks[j].type != Tok::RParen || m_toks[j + 1].type != Tok::Arrow || m_toks[j + 2].type != Tok::Ident) return false;
         const std::size_t after = SkipTypeSuffix(j + 3);
-        if (m_toks[after].type != Tok::Ident) return;   // the parameter's name follows the result type
+        if (m_toks[after].type != Tok::Ident) return false;   // the parameter's name follows the result type
         m_pos = after;
+        return true;
+    }
+    /// A declaration of a function type at m_pos: `(long) => long f = ..`, `(long) => long f` (design note 196). Steps
+    /// over the type (m_pos at the name) and returns true; else m_pos stays.
+    bool FunctionTypeDeclAhead() {
+        if (!Check(Tok::LParen) && !(Check(Tok::Ident) && Peek().text == "own")) return false;
+        const std::size_t at = m_pos;
+        if (!SkipFunctionType()) return false;
+        const Token& n = m_toks[m_pos + 1];
+        if (n.type == Tok::Assign || n.type == Tok::Semicolon || n.type == Tok::End || n.type == Tok::RBrace ||
+            n.line != Peek().line)
+            return true;
+        m_pos = at;
+        return false;
     }
     // ---- async, await and emit (design note 73) ----
     // A run of modifier words at m_pos that has `async` in it.
@@ -2158,7 +2173,9 @@ private:
             {
                 int idents = 0;
                 const std::size_t end = ScanIdentRun(m_pos, idents);
-                if (idents > 0 && (m_toks[end].type == Tok::Var || m_toks[end].type == Tok::Function)) {
+                bool modifiersOnly = m_toks[end].type == Tok::LParen;   // `public (long) => long f` (design note 196)
+                for (std::size_t i = m_pos; modifiersOnly && i < end; ++i) modifiersOnly = IsModifierWord(m_toks[i].text);
+                if (idents > 0 && (m_toks[end].type == Tok::Var || m_toks[end].type == Tok::Function || modifiersOnly)) {
                     for (std::size_t i = m_pos; i < end; ++i) {
                         const std::string& w = m_toks[i].text;
                         if (w == "static") flags |= KStatic;
@@ -2290,6 +2307,15 @@ private:
                 if (cls.methods.count(mname))
                     throw ScriptError(name + " already has a method named '" + mname + "'", Peek().line);
                 cls.methods.emplace(mname, std::move(md));
+                continue;
+            }
+            if (FunctionTypeDeclAhead()) {   // `public (long) => long apply` (design note 196): a function value
+                const int declLine = Peek().line;
+                std::string fname = Expect(Tok::Ident, "field name").text;
+                ExprPtr init;
+                if (Match(Tok::Assign)) init = ParseInitializer(true);
+                addField(std::move(fname), KAny, vis, std::move(init), isStatic, 0, declLine);
+                Match(Tok::Semicolon);
                 continue;
             }
             if (Check(Tok::Var) || IsTypedVarDeclAhead()) {
@@ -2669,7 +2695,8 @@ private:
             return std::make_unique<VarDeclStmt>(name, LambdaFromFunction());
         }
         if (IsEventDeclAhead()) return ParseEventDecl();
-        const bool isVar = Match(Tok::Var);
+        const bool fnTyped = FunctionTypeDeclAhead();   // `(long) => long f = ..` (design note 196): a function value
+        const bool isVar = fnTyped || Match(Tok::Var);
         if (isVar || IsTypedVarDeclAhead()) {
             // `int x`, `const float y`, `public string name`: the type and const-ness
             // are kept (they're enforced at runtime); the name is the last identifier.
@@ -2726,7 +2753,7 @@ private:
                 m_pos = here;
             }
             // `long x`: set before it is read (note 145)
-            const bool noValue = !isVar && !given && !(kind & KStatic) && !fixedArray;
+            const bool noValue = (!isVar || fnTyped) && !given && !(kind & KStatic) && !fixedArray;
             CheckLiteralInit(kind, name, init.get(), declLine, initCol);
             NoteItems(name, item, init.get());
             if (kind & KConst) {   // design note 155: what it holds must be known while compiling, as natively

@@ -618,6 +618,10 @@ Status: **Implemented**.
 - `own (..) => ..` makes a lambda that keeps **copies** of what it uses (values that need cleanup move in). It can be
   returned, stored and passed anywhere. Its copies can be read, not changed (OS2006).
 - A function value cannot be compared or printed. Calling it is `f(args)`.
+- **In `okayscript script`** (the script VM, 2026-12-10, design notes 193 and 196): parameters, locals
+  (`(long) => long f = ..`, also without a starting value) and fields (`public (long) => long apply`) of a function
+  type, and a function named on its own as a value (`f = Twice`, `Apply(Twice, 7)`); a generic one without its type
+  arguments is OS2011 there too. A method as a value (`p.Scaled`) is not in the language yet, on either side.
 
 ```okayscript run
 function Apply((int) => int f, int v) -> int {

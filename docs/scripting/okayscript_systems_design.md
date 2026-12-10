@@ -12511,3 +12511,34 @@ double), `tests/both/refuse/build_flag_unknown`, `build_flag_wrong_type` (with `
 
 **Written from, and IP.** Written from our own design note 157 and the general idea of command-line defines. No other
 project's code. **Possible IP conflicts:** none found.
+
+## 196. Locals and fields of a function type, and a function as a value, in the script VM (2026-12-10)
+
+Row S-75. **Existing code (rules 19c, 19d):** design note 193 read a parameter of a function type
+(`SkipFunctionType`); the VM's function values (`{"__fn": name}`, `CallValue`, the module exports and event
+subscriptions of design note 73 already make them); a field holding a lambda is called as `o.apply(v)` (CallMethod).
+
+**What changed.**
+- **Locals:** `(long) => long f = (long x) => x + 1` was read as a lambda statement followed by `f = ..`, which made
+  `f` a new global with no declaration (no name checks, and outside the block rules of note 144). `FunctionTypeDeclAhead`
+  steps over the type when a name follows it and then `=`, `;`, `}` or the line's end, and the declaration is read as a
+  `var` one; with no value it is "set before it is read" (note 145), as natively.
+- **Fields:** `public (long) => long apply` in a struct or class was "'public' doesn't start a field"; modifiers before
+  `(` are stepped over and the field is kept (its value any function value; `Op((long x) => x * x, "square")` and
+  `o.apply = Twice` work).
+- **A function named on its own is a value** under the typed number model: where a name is no variable, a script
+  function's name gives `{"__fn": name}` (`LoadName`), so `f = Twice`, `var h = Twice` and `Apply(Twice, 7)` run as
+  natively. A generic one without type arguments is OS2011 with the native words. The engine's rules are unchanged
+  (a function there is still not a value: `test_errors`).
+- Speed: only the path of a name that is no variable changed (before: an error).
+
+**Not done:** a method as a value (`p.Scaled`) is in neither compiler yet (natively OS2010 "P has no field"); it needs
+the native checker to bind a copy of a struct (or the object of a class) first. `List<(long) => long>` is a parse error
+on both sides.
+
+**Tests.** `tests/both/agree/function_type_values` (locals with and without a value, two parameters, a struct's and a
+class's field, a function given to a function-type parameter, `var h = Twice`); `function_value` moved from
+`vm_refuses/` to `agree/`; `tests/both/refuse/function_value_generic` (OS2011).
+
+**Written from, and IP.** Written from our native compiler's rules for function values (design notes 151 and 156) and
+the VM's own function values, in our own words. **Possible IP conflicts:** none found.

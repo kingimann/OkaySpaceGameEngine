@@ -231,6 +231,14 @@ template <class V> void BasicRuntime<V>::LoadName(const std::string& n, NameCach
     }
     V v;
     if (hooks && hooks->ReadName(*this, n, v)) { out = std::move(v); return; }
+    if (limits.nativeNumbers && functions.count(n)) {   // `f = Twice`: the function as a value, as natively (note 196)
+        if (!functions.at(n)->typeParams.empty())
+            throw RuntimeError("error OS2011: `" + n + "` cannot be used as a value: it is generic, and a value names one "
+                               "copy of it: write its type arguments (`" + n + "<T>`), or wrap a call in a lambda", 0);
+        out = V::MakeMap();
+        (*out.AsMap())["__fn"] = V{n};
+        return;
+    }
     if (limits.unknownNamesAreErrors) {
         if (n == "null") { out = V{}; return; }   // the script word for no value (nothing declares it)
         throw RuntimeError(UnknownNameMessage(n), 0);

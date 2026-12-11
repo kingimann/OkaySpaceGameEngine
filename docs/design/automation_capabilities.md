@@ -148,7 +148,7 @@ client (Unverified (editor window, Windows, real client) for all rows). The test
 | M-30 | Repair of self-crossing faces and non-manifold edges; hole fill that follows the surface | `model.repair`, op `repair` | Incomplete (welds, flat hole fill and outward facing only; MV-11 finds crossings but nothing fixes them) | |
 | M-31 | Retopology along flow lines (loops around eyes, along limbs) | op `quad_remesh` | Incomplete (follows even triangles, not a direction field) | |
 | M-32 | Recipes as data: a part graph with parameters, expressions, repeats, conditions, sub-recipes and seeded variation, stored with the asset | `model.recipe.make / get / set / save / list / vary` (extends the guided Recipe; the parts JSON table folds into it) | Missing (templates are C++ code; parts recipes are flat lists) | planned `test_model_recipe` |
-| M-33 | Semantic parts on the mesh: a part id per face that every op carries | `model.part.list / name / select / edit`; `Mesh::triPart` | Missing (guided parts only, lost once joined or cut) | planned `test_model_recipe` |
+| M-33 | Semantic parts on the mesh: a part id per face that every op carries | `model.part.list / name / select / edit`; `Mesh::triPart` | Incomplete (2026-12-11: `Mesh::triPart` and part names on every face, carried by the operations, the polygon form, scenes and `.okaymesh`, set by guided templates and model.build; no `model.part.*` command yet) | `model_ops` (parts survive 23 operations and the file round trips) |
 | M-34 | Feature-level editing: change or remove one feature (a bevel, a hole) without rebuilding the rest | `model.feature.list / set / remove` | Missing | planned `test_model_recipe` |
 | M-35 | New modifier types: weld, smooth, remesh, shrink-wrap, lattice, real hollow, weighted normals, UV project, triangulate, edge split, recipe; a modifier limited to parts | `model.modifier.add` | Missing | `modifiers` |
 | M-36 | Curves as commands: make, edit, fillet a corner, offset; rational arcs | `model.curve.make / edit` | Missing (Bezier curves exist in `Curve.hpp` but only shapes and a modifier reach them) | `curve_formulas` |
@@ -190,7 +190,7 @@ which gives the reasons, the published sources and the lanes). M-24 to M-26 and 
 | MV-16 | New checks: thin walls, tiny features, shading breaks, pivot, texel density across parts, LOD error | `model.check` rows | Missing | `mesh_describe` |
 | MV-17 | Surface distance between two versions (both ways, largest and mean) | `model.compare` `surface` | Missing (the quality round measures it inside its test only) | |
 | MV-18 | Proportion rules per part (seat height and depth, wheel to body, head to height) | `model.measure as` | Incomplete (overall size and a note for about 30 kinds) | `automation_modeling` |
-| MV-19 | Benchmark of 45 models in nine categories, built only by commands, scored with pass thresholds | `tests/test_model_benchmark.cpp`, `tests/model_bench/` | Missing | planned `test_model_benchmark` |
+| MV-19 | Benchmark of 45 models in nine categories, built only by commands, scored with pass thresholds | `tests/test_model_benchmark.cpp`, `tests/model_bench/` | Implemented (2026-12-11: harness and today's baseline, 1 of 45 pass, average score 0.76; `docs/design/modeling_benchmark.md`; no model.rig.test, model.inspect or answer-size gate yet) | `model_benchmark` |
 | MV-20 | Few-token MCP use: a modeling prompt, recipe and part resources, `brief` answers | prompt `modeling`, `okay://model/<object>/recipe` | Missing | `automation_mcp` |
 
 ## S. Scripting (part 3)

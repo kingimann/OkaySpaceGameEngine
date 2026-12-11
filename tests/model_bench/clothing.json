@@ -1,0 +1,422 @@
+{
+ "category": "clothing",
+ "budget": 5000,
+ "about": "Clothing worn by the benchmark adult (the human template), scored alone by its part on the faces. Open shells are allowed. Sizes from general knowledge, typed by hand.",
+ "models": [
+  {
+   "id": "t_shirt",
+   "name": "T-shirt",
+   "object": "BenchShirt",
+   "steps": [
+    {
+     "command": "model.template.make",
+     "args": {
+      "template": "human",
+      "name": "BenchShirt",
+      "start": "average",
+      "designs": {
+       "shirt": "tshirt"
+      }
+     }
+    }
+   ],
+   "size": {
+    "height": [
+     0.55,
+     0.85
+    ],
+    "long": [
+     0.45,
+     0.8
+    ],
+    "short": [
+     0.2,
+     0.4
+    ]
+   },
+   "only": [
+    "shirt"
+   ],
+   "open": true,
+   "outline": {
+    "front": [
+     "   #####   ",
+     "###########",
+     "###########",
+     "###########",
+     "## ##### ##",
+     "   #####   ",
+     "   #####   ",
+     "   #####   ",
+     "   #####   ",
+     "   #####   "
+    ],
+    "side": [
+     " ### ",
+     "#####",
+     "#####",
+     "#####",
+     "#####",
+     "#####",
+     " ####",
+     " ####",
+     " ####",
+     " ####"
+    ],
+    "top": [
+     " ######### ",
+     "###########",
+     "####   ####",
+     "###########",
+     " ######### "
+    ]
+   },
+   "edit": {
+    "command": "model.template.set",
+    "args": {
+     "object": "BenchShirt",
+     "edited": "discard",
+     "designs": {
+      "hair": "long"
+     }
+    },
+    "changes": [
+     "hair"
+    ]
+   }
+  },
+  {
+   "id": "trousers",
+   "name": "Trousers",
+   "object": "BenchTrousers",
+   "steps": [
+    {
+     "command": "model.template.make",
+     "args": {
+      "template": "human",
+      "name": "BenchTrousers",
+      "start": "average",
+      "designs": {
+       "pants": "trousers"
+      }
+     }
+    }
+   ],
+   "size": {
+    "height": [
+     0.9,
+     1.15
+    ],
+    "long": [
+     0.3,
+     0.5
+    ],
+    "short": [
+     0.18,
+     0.35
+    ]
+   },
+   "only": [
+    "pants"
+   ],
+   "open": true,
+   "outline": {
+    "front": [
+     "#######",
+     "#######",
+     "#######",
+     "### ###",
+     "### ###",
+     "### ###",
+     "### ###",
+     "### ###",
+     "### ###",
+     "### ###",
+     "### ###",
+     "### ###",
+     "### ###",
+     "### ###",
+     "### ###",
+     "### ###",
+     "### ###",
+     "### ###"
+    ],
+    "side": [
+     "#####",
+     "#####",
+     "#####",
+     " ####",
+     " ####",
+     " ### ",
+     " ### ",
+     " ### ",
+     " ### ",
+     " ### ",
+     " ### ",
+     " ### ",
+     " ### ",
+     " ### ",
+     " ### ",
+     " ### ",
+     " ### ",
+     " ### "
+    ],
+    "top": [
+     " ##### ",
+     "#######",
+     "#######",
+     " ##### "
+    ]
+   },
+   "edit": {
+    "command": "model.template.set",
+    "args": {
+     "object": "BenchTrousers",
+     "edited": "discard",
+     "designs": {
+      "hair": "long"
+     }
+    },
+    "changes": [
+     "hair"
+    ]
+   }
+  },
+  {
+   "id": "jacket",
+   "name": "Jacket",
+   "object": "BenchJacket",
+   "steps": [
+    {
+     "command": "model.template.make",
+     "args": {
+      "template": "human",
+      "name": "BenchJacket",
+      "start": "average",
+      "designs": {
+       "shirt": "jacket"
+      }
+     }
+    }
+   ],
+   "size": {
+    "height": [
+     0.6,
+     0.9
+    ],
+    "long": [
+     0.45,
+     0.8
+    ],
+    "short": [
+     0.22,
+     0.42
+    ]
+   },
+   "only": [
+    "shirt"
+   ],
+   "open": true,
+   "outline": {
+    "front": [
+     "   #####   ",
+     "###########",
+     "###########",
+     "## ##### ##",
+     "## ##### ##",
+     "## ##### ##",
+     "## ##### ##",
+     "## ##### ##",
+     "## ##### ##",
+     "## ##### ##",
+     "   #####   ",
+     "   #####   "
+    ],
+    "side": [
+     " #### ",
+     "######",
+     "######",
+     "######",
+     "######",
+     "######",
+     "######",
+     " #####",
+     " #####",
+     " #####",
+     " #####",
+     " #####"
+    ],
+    "top": [
+     " ######### ",
+     "###########",
+     "####   ####",
+     "###########",
+     " ######### "
+    ]
+   },
+   "edit": {
+    "command": "model.template.set",
+    "args": {
+     "object": "BenchJacket",
+     "edited": "discard",
+     "designs": {
+      "hair": "long"
+     }
+    },
+    "changes": [
+     "hair"
+    ]
+   }
+  },
+  {
+   "id": "boots",
+   "name": "Boots",
+   "object": "BenchBoots",
+   "steps": [
+    {
+     "command": "model.template.make",
+     "args": {
+      "template": "human",
+      "name": "BenchBoots",
+      "start": "average",
+      "designs": {
+       "foot": "boot"
+      }
+     }
+    }
+   ],
+   "size": {
+    "height": [
+     0.1,
+     0.3
+    ],
+    "long": [
+     0.25,
+     0.45
+    ],
+    "short": [
+     0.2,
+     0.35
+    ]
+   },
+   "only": [
+    "foot"
+   ],
+   "open": true,
+   "outline": {
+    "front": [
+     "###   ###",
+     "###   ###",
+     "###   ###",
+     "###   ###",
+     "####  ####",
+     "####  ####"
+    ],
+    "side": [
+     "   ###",
+     "   ###",
+     "   ###",
+     "   ###",
+     "######",
+     "######"
+    ],
+    "top": [
+     "##   ##",
+     "##   ##",
+     "##   ##",
+     "##   ##",
+     "##   ##",
+     "##   ##",
+     "##   ##"
+    ]
+   },
+   "edit": {
+    "command": "model.template.set",
+    "args": {
+     "object": "BenchBoots",
+     "edited": "discard",
+     "designs": {
+      "hair": "long"
+     }
+    },
+    "changes": [
+     "hair"
+    ]
+   }
+  },
+  {
+   "id": "hat",
+   "name": "Cap",
+   "object": "BenchHat",
+   "steps": [
+    {
+     "command": "model.template.make",
+     "args": {
+      "template": "human",
+      "name": "BenchHat",
+      "start": "average",
+      "designs": {
+       "hat": "cap"
+      }
+     }
+    }
+   ],
+   "size": {
+    "height": [
+     0.06,
+     0.2
+    ],
+    "long": [
+     0.2,
+     0.34
+    ],
+    "short": [
+     0.18,
+     0.3
+    ]
+   },
+   "only": [
+    "hat"
+   ],
+   "open": true,
+   "outline": {
+    "front": [
+     "  #####  ",
+     " ####### ",
+     "#########",
+     "#########"
+    ],
+    "side": [
+     "     ####  ",
+     "   ######  ",
+     "  ######## ",
+     "########## "
+    ],
+    "top": [
+     "  #####  ",
+     " ####### ",
+     "#########",
+     "#########",
+     "#########",
+     " ####### ",
+     "  #####  ",
+     "  #####  ",
+     "   ###   "
+    ]
+   },
+   "edit": {
+    "command": "model.template.set",
+    "args": {
+     "object": "BenchHat",
+     "edited": "discard",
+     "designs": {
+      "hair": "long"
+     }
+    },
+    "changes": [
+     "hair"
+    ]
+   }
+  }
+ ]
+}

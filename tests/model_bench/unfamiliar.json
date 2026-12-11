@@ -1,0 +1,991 @@
+{
+ "category": "unfamiliar",
+ "budget": 10000,
+ "about": "Five objects no template makes, given only as a written spec with sizes, built from low-level parts. Sizes typed by hand from general knowledge.",
+ "models": [
+  {
+   "id": "sewing_machine",
+   "name": "Sewing machine",
+   "object": "BenchSewing",
+   "steps": [
+    {
+     "command": "model.build",
+     "args": {
+      "name": "BenchSewing",
+      "parts": [
+       {
+        "name": "Bed",
+        "shape": "box",
+        "width": 0.44,
+        "height": 0.06,
+        "depth": 0.2,
+        "at": [
+         0,
+         0.03,
+         0
+        ],
+        "color": "#ececec"
+       },
+       {
+        "name": "Pillar",
+        "shape": "box",
+        "width": 0.11,
+        "height": 0.2,
+        "depth": 0.13,
+        "at": [
+         0.15,
+         0.16,
+         0
+        ],
+        "color": "#ececec"
+       },
+       {
+        "name": "Arm",
+        "shape": "box",
+        "width": 0.36,
+        "height": 0.07,
+        "depth": 0.12,
+        "at": [
+         0.02,
+         0.29,
+         0
+        ],
+        "color": "#ececec"
+       },
+       {
+        "name": "Head",
+        "shape": "box",
+        "width": 0.06,
+        "height": 0.1,
+        "depth": 0.1,
+        "at": [
+         -0.15,
+         0.22,
+         0
+        ],
+        "color": "#dcdcdc"
+       },
+       {
+        "name": "Needle bar",
+        "shape": "cylinder",
+        "radius": 0.006,
+        "height": 0.08,
+        "sides": 8,
+        "at": [
+         -0.15,
+         0.13,
+         0.02
+        ],
+        "color": "#888888"
+       },
+       {
+        "name": "Hand wheel",
+        "shape": "cylinder",
+        "radius": 0.05,
+        "height": 0.025,
+        "sides": 20,
+        "at": [
+         0.215,
+         0.28,
+         0
+        ],
+        "rotation": [
+         0,
+         0,
+         90
+        ],
+        "color": "#555555"
+       }
+      ]
+     }
+    }
+   ],
+   "size": {
+    "height": [
+     0.28,
+     0.42
+    ],
+    "long": [
+     0.38,
+     0.5
+    ],
+    "short": [
+     0.17,
+     0.26
+    ]
+   },
+   "parts": [
+    {
+     "part": "bed",
+     "measure": "height",
+     "range": [
+      0.04,
+      0.09
+     ]
+    }
+   ],
+   "outline": {
+    "front": [
+     "   ##################  ",
+     "   ##################  ",
+     "   ###############=### ",
+     "   ####         ###### ",
+     "    ##          ###### ",
+     "    #           ###### ",
+     "                ###### ",
+     "#######################",
+     "#######################"
+    ],
+    "side": [
+     " ##### ",
+     " ##### ",
+     "#######",
+     " ##### ",
+     " ##### ",
+     " ##### ",
+     " ##### ",
+     "#######",
+     "#######"
+    ],
+    "top": [
+     "                ###### ",
+     "#######################",
+     "#######################",
+     "#######################",
+     "#######################",
+     "                ###### "
+    ]
+   },
+   "edit": {
+    "command": "model.apply",
+    "args": {
+     "object": "BenchSewing/Hand wheel",
+     "op": "stretch",
+     "args": {
+      "axis": "y",
+      "factor": 1.3
+     }
+    },
+    "changes": [
+     "Hand wheel"
+    ]
+   },
+   "note": "Spec: a flat bed about 0.44 x 0.2 m, a C-shaped arm 0.3 m high with the needle head over the bed, a hand wheel on the right."
+  },
+  {
+   "id": "harp",
+   "name": "Harp",
+   "object": "BenchHarp",
+   "steps": [
+    {
+     "command": "model.build",
+     "args": {
+      "name": "BenchHarp",
+      "parts": [
+       {
+        "name": "Pillar",
+        "shape": "cylinder",
+        "radius": 0.035,
+        "height": 1.62,
+        "sides": 12,
+        "at": [
+         -0.4,
+         0.87,
+         0
+        ],
+        "color": "#8b5a2b"
+       },
+       {
+        "name": "Soundbox",
+        "shape": "box",
+        "width": 0.16,
+        "height": 1.45,
+        "depth": 0.3,
+        "ops": [
+         {
+          "op": "taper",
+          "args": {
+           "axis": "y",
+           "end_scale": 0.45
+          }
+         }
+        ],
+        "at": [
+         0.02,
+         0.8,
+         0
+        ],
+        "rotation": [
+         0,
+         0,
+         33
+        ],
+        "color": "#a0522d"
+       },
+       {
+        "name": "Neck",
+        "shape": "pipe",
+        "radius": 0.035,
+        "sides": 10,
+        "points": [
+         [
+          -0.4,
+          1.66,
+          0
+         ],
+         [
+          -0.15,
+          1.72,
+          0
+         ],
+         [
+          0.15,
+          1.62,
+          0
+         ],
+         [
+          0.42,
+          1.68,
+          0
+         ],
+         [
+          0.48,
+          1.55,
+          0
+         ]
+        ],
+        "at": [
+         0.05,
+         1.62,
+         0
+        ],
+        "color": "#8b5a2b"
+       },
+       {
+        "name": "Feet",
+        "shape": "box",
+        "width": 0.42,
+        "height": 0.06,
+        "depth": 0.34,
+        "at": [
+         -0.28,
+         0.03,
+         0
+        ],
+        "color": "#6b4a2a"
+       },
+       {
+        "name": "Strings",
+        "shape": "box",
+        "width": 0.62,
+        "height": 0.9,
+        "depth": 0.004,
+        "at": [
+         0.0,
+         1.05,
+         0
+        ],
+        "color": "#e8d9a8"
+       }
+      ]
+     }
+    }
+   ],
+   "size": {
+    "height": [
+     1.6,
+     1.9
+    ],
+    "long": [
+     0.8,
+     1.1
+    ],
+    "short": [
+     0.3,
+     0.6
+    ]
+   },
+   "outline": {
+    "front": [
+     "   ##########  ",
+     "  ##        ###",
+     " ##         ## ",
+     " #         ##  ",
+     " #        ##   ",
+     " #       ##    ",
+     " #      ##     ",
+     " #     ##      ",
+     " #    ##       ",
+     " #   ##        ",
+     " #  ##         ",
+     " # ##          ",
+     " ###           ",
+     " ##            ",
+     "####           "
+    ],
+    "side": [
+     " #  ",
+     " #  ",
+     " #  ",
+     " #  ",
+     " ## ",
+     " ## ",
+     " ## ",
+     "### ",
+     "### ",
+     "### ",
+     "####",
+     "####",
+     "####",
+     "####",
+     "####"
+    ],
+    "top": [
+     "   ##########  ",
+     " ############# ",
+     "#####          "
+    ]
+   },
+   "edit": {
+    "command": "model.apply",
+    "args": {
+     "object": "BenchHarp/Feet",
+     "op": "stretch",
+     "args": {
+      "axis": "x",
+      "factor": 1.2
+     }
+    },
+    "changes": [
+     "Feet"
+    ]
+   },
+   "note": "Spec: a concert harp about 1.75 m high; a straight pillar, a curved neck along the top, a sound box slanting from the base to the neck, strings in the triangle."
+  },
+  {
+   "id": "wind_turbine",
+   "name": "Wind turbine",
+   "object": "BenchTurbine",
+   "steps": [
+    {
+     "command": "model.build",
+     "args": {
+      "name": "BenchTurbine",
+      "parts": [
+       {
+        "name": "Tower",
+        "shape": "cone",
+        "radius": 2.2,
+        "height": 80,
+        "sides": 24,
+        "at": [
+         0,
+         40,
+         0
+        ],
+        "color": "#f2f2f2"
+       },
+       {
+        "name": "Foundation",
+        "shape": "cylinder",
+        "radius": 5.0,
+        "height": 1.0,
+        "sides": 24,
+        "at": [
+         0,
+         0.5,
+         0
+        ],
+        "color": "#9a9a9a"
+       },
+       {
+        "name": "Nacelle",
+        "shape": "box",
+        "width": 3.5,
+        "height": 3.5,
+        "depth": 10.0,
+        "at": [
+         0,
+         81.5,
+         -1.5
+        ],
+        "color": "#f2f2f2"
+       },
+       {
+        "name": "Hub",
+        "shape": "sphere",
+        "radius": 1.8,
+        "sides": 16,
+        "rings": 10,
+        "at": [
+         0,
+         81.5,
+         4.2
+        ],
+        "color": "#f2f2f2"
+       },
+       {
+        "name": "Blade up",
+        "shape": "box",
+        "width": 2.6,
+        "height": 40.0,
+        "depth": 0.5,
+        "at": [
+         0,
+         102.0,
+         4.6
+        ],
+        "color": "#ffffff"
+       },
+       {
+        "name": "Blade left",
+        "shape": "box",
+        "width": 2.6,
+        "height": 40.0,
+        "depth": 0.5,
+        "at": [
+         -17.7,
+         71.25,
+         4.6
+        ],
+        "rotation": [
+         0,
+         0,
+         120
+        ],
+        "color": "#ffffff"
+       },
+       {
+        "name": "Blade right",
+        "shape": "box",
+        "width": 2.6,
+        "height": 40.0,
+        "depth": 0.5,
+        "at": [
+         17.7,
+         71.25,
+         4.6
+        ],
+        "rotation": [
+         0,
+         0,
+         -120
+        ],
+        "color": "#ffffff"
+       }
+      ]
+     }
+    }
+   ],
+   "size": {
+    "height": [
+     100.0,
+     130.0
+    ],
+    "long": [
+     75.0,
+     95.0
+    ],
+    "short": [
+     8.0,
+     16.0
+    ]
+   },
+   "outline": {
+    "front": [
+     "           #           ",
+     "           #           ",
+     "           #           ",
+     "           #           ",
+     "           #           ",
+     "           #           ",
+     "          ###          ",
+     "         #####         ",
+     "       ### # ###       ",
+     "     ###   #   ###     ",
+     "   ###     #     ###   ",
+     " ###       #       ### ",
+     "##         #         ##",
+     "           #           ",
+     "           #           ",
+     "           #           ",
+     "           #           ",
+     "           #           ",
+     "          ###          "
+    ],
+    "side": [
+     "   #   ",
+     "   #   ",
+     "   #   ",
+     "   #   ",
+     "   #   ",
+     "   #   ",
+     "  #### ",
+     "#######",
+     "  #### ",
+     "   #   ",
+     "   #   ",
+     "   #   ",
+     "   #   ",
+     "   #   ",
+     "   #   ",
+     "   #   ",
+     "   #   ",
+     "   #   ",
+     "  ###  "
+    ],
+    "top": [
+     "           #           ",
+     "         #####         ",
+     "#######################",
+     "         #####         "
+    ]
+   },
+   "edit": {
+    "command": "model.apply",
+    "args": {
+     "object": "BenchTurbine/Nacelle",
+     "op": "stretch",
+     "args": {
+      "axis": "z",
+      "factor": 1.2
+     }
+    },
+    "changes": [
+     "Nacelle"
+    ]
+   },
+   "note": "Spec: an 80 m tower, a nacelle on top, three 40 m blades round a hub facing forward."
+  },
+  {
+   "id": "telescope_tripod",
+   "name": "Telescope on a tripod",
+   "object": "BenchTelescope",
+   "steps": [
+    {
+     "command": "model.build",
+     "args": {
+      "name": "BenchTelescope",
+      "parts": [
+       {
+        "name": "Tube",
+        "shape": "cylinder",
+        "radius": 0.08,
+        "height": 1.1,
+        "sides": 20,
+        "at": [
+         0,
+         1.45,
+         0.05
+        ],
+        "rotation": [
+         60,
+         0,
+         0
+        ],
+        "color": "#1f3a5f"
+       },
+       {
+        "name": "Eyepiece",
+        "shape": "cylinder",
+        "radius": 0.025,
+        "height": 0.1,
+        "sides": 12,
+        "at": [
+         0,
+         1.15,
+         -0.45
+        ],
+        "rotation": [
+         60,
+         0,
+         0
+        ],
+        "color": "#111111"
+       },
+       {
+        "name": "Mount",
+        "shape": "box",
+        "width": 0.14,
+        "height": 0.14,
+        "depth": 0.14,
+        "at": [
+         0,
+         1.22,
+         0
+        ],
+        "color": "#444444"
+       },
+       {
+        "name": "Leg front",
+        "shape": "cylinder",
+        "radius": 0.015,
+        "height": 1.25,
+        "sides": 8,
+        "at": [
+         0,
+         0.6,
+         0.25
+        ],
+        "rotation": [
+         -22,
+         0,
+         0
+        ],
+        "color": "#777777"
+       },
+       {
+        "name": "Leg left",
+        "shape": "cylinder",
+        "radius": 0.015,
+        "height": 1.25,
+        "sides": 8,
+        "at": [
+         -0.22,
+         0.6,
+         -0.13
+        ],
+        "rotation": [
+         11,
+         0,
+         -19
+        ],
+        "color": "#777777"
+       },
+       {
+        "name": "Leg right",
+        "shape": "cylinder",
+        "radius": 0.015,
+        "height": 1.25,
+        "sides": 8,
+        "at": [
+         0.22,
+         0.6,
+         -0.13
+        ],
+        "rotation": [
+         11,
+         0,
+         19
+        ],
+        "color": "#777777"
+       }
+      ]
+     }
+    }
+   ],
+   "size": {
+    "height": [
+     1.3,
+     1.9
+    ],
+    "long": [
+     0.6,
+     1.1
+    ],
+    "short": [
+     0.5,
+     1.0
+    ]
+   },
+   "outline": {
+    "front": [
+     "   ###   ",
+     "  #####  ",
+     "  #####  ",
+     "   ###   ",
+     "   ###   ",
+     "   ###   ",
+     "  #   #  ",
+     "  #   #  ",
+     " #  #  # ",
+     " #  #  # ",
+     "#   #   #",
+     "#   #   #"
+    ],
+    "side": [
+     "##             ",
+     "#####          ",
+     "  #######      ",
+     "     ######    ",
+     "       #####   ",
+     "        #####  ",
+     "        ##     ",
+     "       # #     ",
+     "      #  #  #  ",
+     "     #   #   # ",
+     "    #    #    #",
+     "   #     #     "
+    ],
+    "top": [
+     "    #    ",
+     "   ###   ",
+     "   ###   ",
+     "  #####  ",
+     "  #####  ",
+     " # ### # ",
+     "#  ###  #",
+     "   ###   ",
+     "   ##    "
+    ]
+   },
+   "edit": {
+    "command": "model.apply",
+    "args": {
+     "object": "BenchTelescope/Tube",
+     "op": "stretch",
+     "args": {
+      "axis": "y",
+      "factor": 1.1
+     }
+    },
+    "changes": [
+     "Tube"
+    ]
+   },
+   "note": "Spec: a 1.1 m tube pointing up and forward at about 30 degrees, on a mount on a tripod about 1.2 m high."
+  },
+  {
+   "id": "bench_with_lamp",
+   "name": "Park bench with a lamp",
+   "object": "BenchParkBench",
+   "steps": [
+    {
+     "command": "model.build",
+     "args": {
+      "name": "BenchParkBench",
+      "parts": [
+       {
+        "name": "Seat",
+        "shape": "box",
+        "width": 1.6,
+        "height": 0.05,
+        "depth": 0.42,
+        "at": [
+         -0.6,
+         0.45,
+         0
+        ],
+        "color": "#8b5a2b"
+       },
+       {
+        "name": "Back",
+        "shape": "box",
+        "width": 1.6,
+        "height": 0.38,
+        "depth": 0.04,
+        "at": [
+         -0.6,
+         0.72,
+         -0.19
+        ],
+        "color": "#8b5a2b"
+       },
+       {
+        "name": "Leg front left",
+        "shape": "box",
+        "width": 0.06,
+        "height": 0.42,
+        "depth": 0.06,
+        "at": [
+         -1.32,
+         0.21,
+         0.16
+        ],
+        "color": "#2f2f2f"
+       },
+       {
+        "name": "Leg front right",
+        "shape": "box",
+        "width": 0.06,
+        "height": 0.42,
+        "depth": 0.06,
+        "at": [
+         0.12,
+         0.21,
+         0.16
+        ],
+        "color": "#2f2f2f"
+       },
+       {
+        "name": "Leg back left",
+        "shape": "box",
+        "width": 0.06,
+        "height": 0.42,
+        "depth": 0.06,
+        "at": [
+         -1.32,
+         0.21,
+         -0.16
+        ],
+        "color": "#2f2f2f"
+       },
+       {
+        "name": "Leg back right",
+        "shape": "box",
+        "width": 0.06,
+        "height": 0.42,
+        "depth": 0.06,
+        "at": [
+         0.12,
+         0.21,
+         -0.16
+        ],
+        "color": "#2f2f2f"
+       },
+       {
+        "name": "Lamp base",
+        "shape": "cylinder",
+        "radius": 0.14,
+        "height": 0.2,
+        "sides": 16,
+        "at": [
+         0.75,
+         0.1,
+         0
+        ],
+        "color": "#2f2f2f"
+       },
+       {
+        "name": "Lamp post",
+        "shape": "cylinder",
+        "radius": 0.05,
+        "height": 3.0,
+        "sides": 12,
+        "at": [
+         0.75,
+         1.65,
+         0
+        ],
+        "color": "#2f2f2f"
+       },
+       {
+        "name": "Lamp head",
+        "shape": "lathe",
+        "sides": 8,
+        "points": [
+         [
+          0,
+          0
+         ],
+         [
+          0.18,
+          0
+         ],
+         [
+          0.24,
+          0.25
+         ],
+         [
+          0.1,
+          0.35
+         ],
+         [
+          0,
+          0.35
+         ]
+        ],
+        "at": [
+         0.75,
+         3.3,
+         0
+        ],
+        "color": "#f2e6c8"
+       }
+      ]
+     }
+    }
+   ],
+   "size": {
+    "height": [
+     3.2,
+     3.8
+    ],
+    "long": [
+     2.0,
+     2.6
+    ],
+    "short": [
+     0.4,
+     0.7
+    ]
+   },
+   "parts": [
+    {
+     "part": "seat",
+     "measure": "top",
+     "range": [
+      0.42,
+      0.5
+     ]
+    }
+   ],
+   "outline": {
+    "front": [
+     "                    ####",
+     "                    ####",
+     "                     ## ",
+     "                     ## ",
+     "                     ## ",
+     "                     ## ",
+     "                     ## ",
+     "                     ## ",
+     "                     ## ",
+     "################     ## ",
+     "################     ## ",
+     "################     ## ",
+     "################     ## ",
+     "                     ## ",
+     "################     ## ",
+     "################     ## ",
+     " ##          ##      ## ",
+     " ##          ##      ## ",
+     " ##          ##     ####"
+    ],
+    "side": [
+     "    ####",
+     "    ####",
+     "     ## ",
+     "     ## ",
+     "     ## ",
+     "     ## ",
+     "     ## ",
+     "     ## ",
+     "     ## ",
+     "     ###",
+     "     ###",
+     "     ###",
+     "     ###",
+     "     ## ",
+     "########",
+     "########",
+     " #    # ",
+     " #    # ",
+     " #   ###"
+    ],
+    "top": [
+     "################     ## ",
+     "################    ####",
+     "################     ## ",
+     "################        ",
+     "################        "
+    ]
+   },
+   "edit": {
+    "command": "model.apply",
+    "args": {
+     "object": "BenchParkBench/Lamp post",
+     "op": "stretch",
+     "args": {
+      "axis": "y",
+      "factor": 1.1
+     }
+    },
+    "changes": [
+     "Lamp post"
+    ]
+   },
+   "note": "Spec: a 1.6 m bench (seat 0.45 m high, a back) with a 3.5 m lamp post at its right end."
+  }
+ ]
+}

@@ -1,0 +1,700 @@
+{
+ "category": "humans",
+ "budget": 15000,
+ "about": "Characters: the human template with a humanoid rig. Sizes and outlines are general knowledge of people (an adult is about 7.5 heads tall), typed by hand.",
+ "models": [
+  {
+   "id": "adult_standing",
+   "name": "Adult standing",
+   "object": "BenchAdult",
+   "steps": [
+    {
+     "command": "model.template.make",
+     "args": {
+      "template": "human",
+      "name": "BenchAdult",
+      "start": "average"
+     }
+    },
+    {
+     "command": "model.rig",
+     "args": {
+      "object": "BenchAdult",
+      "skeleton": "humanoid"
+     }
+    }
+   ],
+   "size": {
+    "height": [
+     1.6,
+     1.9
+    ],
+    "long": [
+     0.4,
+     0.7
+    ],
+    "short": [
+     0.18,
+     0.38
+    ]
+   },
+   "parts": [
+    {
+     "part": "head",
+     "measure": "share_of_height",
+     "range": [
+      0.11,
+      0.15
+     ]
+    },
+    {
+     "part": "leg",
+     "measure": "share_of_height",
+     "range": [
+      0.4,
+      0.52
+     ]
+    }
+   ],
+   "rigged": true,
+   "outline": {
+    "front": [
+     "   ###   ",
+     "   ###   ",
+     "   ###   ",
+     "   ###   ",
+     "    #    ",
+     " ####### ",
+     "#########",
+     "#########",
+     "## ### ##",
+     "## ### ##",
+     "## ### ##",
+     "## ### ##",
+     "## ### ##",
+     "## ### ##",
+     "#  ###  #",
+     "#  ###  #",
+     "   ###   ",
+     "   ###   ",
+     "   # #   ",
+     "   # #   ",
+     "   # #   ",
+     "   # #   ",
+     "   # #   ",
+     "   # #   ",
+     "   # #   ",
+     "   # #   ",
+     "   # #   ",
+     "   # #   ",
+     "   # #   ",
+     "  ## ##  "
+    ],
+    "side": [
+     " ### ",
+     "#### ",
+     "#### ",
+     " ### ",
+     "  #  ",
+     " ### ",
+     "#### ",
+     "#### ",
+     "#### ",
+     "#### ",
+     " ### ",
+     " ### ",
+     " ### ",
+     " ### ",
+     " ### ",
+     " ### ",
+     " ### ",
+     " ### ",
+     " ##  ",
+     " ##  ",
+     " ##  ",
+     " ##  ",
+     " ##  ",
+     " ##  ",
+     " ##  ",
+     " ##  ",
+     " ##  ",
+     " ##  ",
+     " ##  ",
+     "###  "
+    ],
+    "top": [
+     " ####### ",
+     "#########",
+     "#########",
+     " ####### ",
+     "  ## ##  "
+    ]
+   },
+   "edit": {
+    "command": "model.template.set",
+    "args": {
+     "object": "BenchAdult",
+     "edited": "discard",
+     "designs": {
+      "hair": "long"
+     }
+    },
+    "changes": [
+     "hair"
+    ]
+   }
+  },
+  {
+   "id": "child",
+   "name": "Child",
+   "object": "BenchChild",
+   "steps": [
+    {
+     "command": "model.template.make",
+     "args": {
+      "template": "human",
+      "name": "BenchChild",
+      "start": "child"
+     }
+    },
+    {
+     "command": "model.rig",
+     "args": {
+      "object": "BenchChild",
+      "skeleton": "humanoid"
+     }
+    }
+   ],
+   "size": {
+    "height": [
+     0.95,
+     1.35
+    ],
+    "long": [
+     0.28,
+     0.55
+    ],
+    "short": [
+     0.14,
+     0.3
+    ]
+   },
+   "parts": [
+    {
+     "part": "head",
+     "measure": "share_of_height",
+     "range": [
+      0.16,
+      0.24
+     ]
+    }
+   ],
+   "rigged": true,
+   "outline": {
+    "front": [
+     "  #####  ",
+     "  #####  ",
+     "  #####  ",
+     "  #####  ",
+     "  #####  ",
+     "   ###   ",
+     " ####### ",
+     "#########",
+     "## ### ##",
+     "## ### ##",
+     "## ### ##",
+     "#  ###  #",
+     "   ###   ",
+     "   # #   ",
+     "   # #   ",
+     "   # #   ",
+     "   # #   ",
+     "   # #   ",
+     "  ## ##  "
+    ],
+    "side": [
+     " ####",
+     "#####",
+     "#####",
+     "#####",
+     " ####",
+     "  ## ",
+     " ### ",
+     " ### ",
+     " ### ",
+     " ### ",
+     " ### ",
+     " ### ",
+     "  ## ",
+     "  ## ",
+     "  ## ",
+     "  ## ",
+     "  ## ",
+     "  ## ",
+     " ### "
+    ],
+    "top": [
+     "  #####  ",
+     " ####### ",
+     "#########",
+     " ####### ",
+     "  ## ##  "
+    ]
+   },
+   "edit": {
+    "command": "model.template.set",
+    "args": {
+     "object": "BenchChild",
+     "edited": "discard",
+     "designs": {
+      "hat": "cap"
+     }
+    },
+    "changes": [
+     "hat"
+    ]
+   }
+  },
+  {
+   "id": "heavy_adult",
+   "name": "Heavy adult",
+   "object": "BenchHeavy",
+   "steps": [
+    {
+     "command": "model.template.make",
+     "args": {
+      "template": "human",
+      "name": "BenchHeavy",
+      "start": "heavy"
+     }
+    },
+    {
+     "command": "model.rig",
+     "args": {
+      "object": "BenchHeavy",
+      "skeleton": "humanoid"
+     }
+    }
+   ],
+   "size": {
+    "height": [
+     1.6,
+     1.85
+    ],
+    "long": [
+     0.5,
+     0.8
+    ],
+    "short": [
+     0.3,
+     0.5
+    ]
+   },
+   "parts": [
+    {
+     "part": "head",
+     "measure": "share_of_height",
+     "range": [
+      0.11,
+      0.15
+     ]
+    },
+    {
+     "part": "leg",
+     "measure": "share_of_height",
+     "range": [
+      0.4,
+      0.52
+     ]
+    }
+   ],
+   "rigged": true,
+   "outline": {
+    "front": [
+     "    ###    ",
+     "    ###    ",
+     "    ###    ",
+     "    ###    ",
+     "   #####   ",
+     " ######### ",
+     "###########",
+     "###########",
+     "## ##### ##",
+     "## ##### ##",
+     "## ##### ##",
+     "## ##### ##",
+     "## ##### ##",
+     "## ##### ##",
+     "#  #####  #",
+     "#  #####  #",
+     "   #####   ",
+     "   ## ##   ",
+     "   ## ##   ",
+     "   ## ##   ",
+     "   ## ##   ",
+     "   ## ##   ",
+     "   ## ##   ",
+     "   ## ##   ",
+     "   ## ##   ",
+     "   ## ##   ",
+     "   ## ##   ",
+     "  ### ###  "
+    ],
+    "side": [
+     "  ### ",
+     " #### ",
+     " #### ",
+     "  ### ",
+     "  ### ",
+     " #### ",
+     "######",
+     "######",
+     "######",
+     "######",
+     "######",
+     "######",
+     "######",
+     " #####",
+     " #####",
+     " #### ",
+     "  ### ",
+     "  ### ",
+     "  ### ",
+     "  ### ",
+     "  ### ",
+     "  ### ",
+     "  ### ",
+     "  ### ",
+     "  ### ",
+     "  ### ",
+     " #### ",
+     "##### "
+    ],
+    "top": [
+     "  #######  ",
+     "###########",
+     "###########",
+     "###########",
+     "  #######  ",
+     "   ## ##   "
+    ]
+   },
+   "edit": {
+    "command": "model.template.set",
+    "args": {
+     "object": "BenchHeavy",
+     "edited": "discard",
+     "designs": {
+      "hat": "beanie"
+     }
+    },
+    "changes": [
+     "hat"
+    ]
+   }
+  },
+  {
+   "id": "elderly",
+   "name": "Elderly person",
+   "object": "BenchElder",
+   "steps": [
+    {
+     "command": "model.template.make",
+     "args": {
+      "template": "human",
+      "name": "BenchElder",
+      "start": "average",
+      "values": {
+       "height": 1.65
+      },
+      "designs": {
+       "hair": "short",
+       "shirt": "longsleeve",
+       "foot": "round"
+      }
+     }
+    },
+    {
+     "command": "model.rig",
+     "args": {
+      "object": "BenchElder",
+      "skeleton": "humanoid"
+     }
+    }
+   ],
+   "size": {
+    "height": [
+     1.5,
+     1.75
+    ],
+    "long": [
+     0.4,
+     0.65
+    ],
+    "short": [
+     0.2,
+     0.4
+    ]
+   },
+   "parts": [
+    {
+     "part": "head",
+     "measure": "share_of_height",
+     "range": [
+      0.11,
+      0.15
+     ]
+    },
+    {
+     "part": "leg",
+     "measure": "share_of_height",
+     "range": [
+      0.4,
+      0.52
+     ]
+    }
+   ],
+   "rigged": true,
+   "outline": {
+    "front": [
+     "   ###   ",
+     "   ###   ",
+     "   ###   ",
+     "   ###   ",
+     "    #    ",
+     " ####### ",
+     "#########",
+     "#########",
+     "## ### ##",
+     "## ### ##",
+     "## ### ##",
+     "## ### ##",
+     "## ### ##",
+     "## ### ##",
+     "#  ###  #",
+     "#  ###  #",
+     "   ###   ",
+     "   ###   ",
+     "   # #   ",
+     "   # #   ",
+     "   # #   ",
+     "   # #   ",
+     "   # #   ",
+     "   # #   ",
+     "   # #   ",
+     "   # #   ",
+     "   # #   ",
+     "   # #   ",
+     "   # #   ",
+     "  ## ##  "
+    ],
+    "side": [
+     "###  ",
+     "#### ",
+     "#### ",
+     "###  ",
+     " ##  ",
+     " ### ",
+     " ####",
+     " ####",
+     " ####",
+     "  ###",
+     "  ###",
+     "  ###",
+     "  ###",
+     "  ###",
+     "  ###",
+     "  ###",
+     "  ###",
+     "  ## ",
+     "  ## ",
+     "  ## ",
+     "  ## ",
+     "  ## ",
+     "  ## ",
+     "  ## ",
+     "  ## ",
+     "  ## ",
+     "  ## ",
+     "  ## ",
+     " ### "
+    ],
+    "top": [
+     " ####### ",
+     "#########",
+     "#########",
+     " ####### ",
+     "  ## ##  "
+    ]
+   },
+   "edit": {
+    "command": "model.template.set",
+    "args": {
+     "object": "BenchElder",
+     "edited": "discard",
+     "designs": {
+      "glasses": "round"
+     }
+    },
+    "changes": [
+     "glasses"
+    ]
+   },
+   "note": "Our human has no age setting: a shorter average adult in a long-sleeved top stands in; the reference side outline stoops a little."
+  },
+  {
+   "id": "armoured_soldier",
+   "name": "Armoured soldier",
+   "object": "BenchSoldier",
+   "steps": [
+    {
+     "command": "model.template.make",
+     "args": {
+      "template": "human",
+      "name": "BenchSoldier",
+      "start": "average",
+      "values": {
+       "height": 1.8
+      },
+      "designs": {
+       "hat": "helmet",
+       "shoulder": "plate",
+       "shirt": "jacket",
+       "pants": "cargo",
+       "foot": "boot",
+       "belt": "belt",
+       "backpack": "small"
+      }
+     }
+    },
+    {
+     "command": "model.rig",
+     "args": {
+      "object": "BenchSoldier",
+      "skeleton": "humanoid"
+     }
+    }
+   ],
+   "size": {
+    "height": [
+     1.7,
+     2.0
+    ],
+    "long": [
+     0.5,
+     0.8
+    ],
+    "short": [
+     0.3,
+     0.55
+    ]
+   },
+   "parts": [
+    {
+     "part": "head",
+     "measure": "share_of_height",
+     "range": [
+      0.11,
+      0.15
+     ]
+    },
+    {
+     "part": "leg",
+     "measure": "share_of_height",
+     "range": [
+      0.4,
+      0.52
+     ]
+    }
+   ],
+   "rigged": true,
+   "outline": {
+    "front": [
+     "  #####  ",
+     "  #####  ",
+     "   ###   ",
+     "   ###   ",
+     "    #    ",
+     "#########",
+     "#########",
+     "#########",
+     "## ### ##",
+     "## ### ##",
+     "## ### ##",
+     "## ### ##",
+     "## ### ##",
+     "## ### ##",
+     "#  ###  #",
+     "#  ###  #",
+     "  #####  ",
+     "   ###   ",
+     "   # #   ",
+     "   # #   ",
+     "   # #   ",
+     "   # #   ",
+     "   # #   ",
+     "   # #   ",
+     "   # #   ",
+     "   # #   ",
+     "   # #   ",
+     "  ## ##  ",
+     "  ## ##  ",
+     "  ## ##  "
+    ],
+    "side": [
+     " #####  ",
+     "######  ",
+     " ####   ",
+     " ###    ",
+     "  #     ",
+     " ###### ",
+     "########",
+     "########",
+     "########",
+     "########",
+     " #######",
+     " #######",
+     " ###### ",
+     " ###    ",
+     " ###    ",
+     " ###    ",
+     " ###    ",
+     " ###    ",
+     " ##     ",
+     " ##     ",
+     " ##     ",
+     " ##     ",
+     " ##     ",
+     " ##     ",
+     " ##     ",
+     " ##     ",
+     " ##     ",
+     "###     ",
+     "###     ",
+     "###     "
+    ],
+    "top": [
+     "   ###   ",
+     "  #####  ",
+     "#########",
+     "#########",
+     " ####### ",
+     "  ## ##  "
+    ]
+   },
+   "edit": {
+    "command": "model.template.set",
+    "args": {
+     "object": "BenchSoldier",
+     "edited": "discard",
+     "designs": {
+      "backpack": "large"
+     }
+    },
+    "changes": [
+     "backpack"
+    ]
+   }
+  }
+ ]
+}

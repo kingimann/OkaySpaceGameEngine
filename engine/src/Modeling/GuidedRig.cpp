@@ -244,7 +244,7 @@ struct FaceGrid {
         pos = &p; tris = &t;
         Vec3 hi = p.empty() ? Vec3{0, 0, 0} : p[0];
         lo = hi;
-        for (const Vec3& v : p) { lo = {std::min(lo.x, v.x), std::min(lo.y, v.y), std::min(lo.z, v.z)}; hi = {std::max(hi.x, v.x), std::max(hi.y, v.y), std::max(hi.z, v.z)}; }
+        for (const Vec3& v : p) { lo = Vec3::Min(lo, v); hi = Vec3::Max(hi, v); }
         const Vec3 ext = hi - lo;
         const float longest = std::max(ext.x, std::max(ext.y, ext.z));
         // About 2 triangles' width per cell, at most 96 cells along the longest side.
@@ -259,7 +259,7 @@ struct FaceGrid {
         cells.assign((size_t)nx * ny * nz, {});
         for (int i = 0; i < (int)t.size(); ++i) {
             Vec3 a = p[(size_t)t[(size_t)i][0]], b = a;
-            for (int k = 1; k < 3; ++k) { const Vec3 v = p[(size_t)t[(size_t)i][k]]; a = {std::min(a.x, v.x), std::min(a.y, v.y), std::min(a.z, v.z)}; b = {std::max(b.x, v.x), std::max(b.y, v.y), std::max(b.z, v.z)}; }
+            for (int k = 1; k < 3; ++k) { const Vec3 v = p[(size_t)t[(size_t)i][k]]; a = Vec3::Min(a, v); b = Vec3::Max(b, v); }
             const int x0 = Cx(a.x, lo.x, nx), x1 = Cx(b.x, lo.x, nx), y0 = Cx(a.y, lo.y, ny), y1 = Cx(b.y, lo.y, ny), z0 = Cx(a.z, lo.z, nz), z1 = Cx(b.z, lo.z, nz);
             for (int x = x0; x <= x1; ++x) for (int y = y0; y <= y1; ++y) for (int z = z0; z <= z1; ++z) cells[Index(x, y, z)].push_back(i);
         }
@@ -352,7 +352,7 @@ bool HeatSkinWeights(const Mesh& mesh, const std::vector<RigJoint>& joints, std:
     FaceGrid grid;
     grid.Build(P, tris);
     Vec3 lo = P[0], hi = P[0];
-    for (const Vec3& v : P) { lo = {std::min(lo.x, v.x), std::min(lo.y, v.y), std::min(lo.z, v.z)}; hi = {std::max(hi.x, v.x), std::max(hi.y, v.y), std::max(hi.z, v.z)}; }
+    for (const Vec3& v : P) { lo = Vec3::Min(lo, v); hi = Vec3::Max(hi, v); }
     const float minD = std::max(1e-6f, (hi - lo).Magnitude() * 1e-4f);
     std::vector<int> nearest((size_t)n, -1), anyNearest((size_t)n, 0);
     std::vector<float> nearD((size_t)n, 0), anyD((size_t)n, 0);
@@ -671,8 +671,7 @@ std::vector<SliceBlob> SliceMesh(const Mesh& mesh, int axis, float value, float 
             for (int i : cells[c]) {
                 const Vec3 p = pts[(std::size_t)i];
                 sum = sum + p; ++b.points;
-                b.lo = {std::min(b.lo.x, p.x), std::min(b.lo.y, p.y), std::min(b.lo.z, p.z)};
-                b.hi = {std::max(b.hi.x, p.x), std::max(b.hi.y, p.y), std::max(b.hi.z, p.z)};
+                b.lo = Vec3::Min(b.lo, p); b.hi = Vec3::Max(b.hi, p);
             }
             const long long cx = (long long)(int)(std::uint32_t)(c >> 32), cy = (long long)(int)(std::uint32_t)(c & 0xffffffffu);
             for (int dx = -1; dx <= 1; ++dx)
@@ -877,8 +876,7 @@ bool PartsSkeletonFor(const Mesh& mesh, std::vector<RigJoint>& out, std::string*
         for (int k = 0; k < 3; ++k) {
             const Vec3 v = mesh.vertices[(std::size_t)mesh.triangles[(std::size_t)t * 3 + k]];
             P& q = parts[(std::size_t)p];
-            q.lo = {std::min(q.lo.x, v.x), std::min(q.lo.y, v.y), std::min(q.lo.z, v.z)};
-            q.hi = {std::max(q.hi.x, v.x), std::max(q.hi.y, v.y), std::max(q.hi.z, v.z)};
+            q.lo = Vec3::Min(q.lo, v); q.hi = Vec3::Max(q.hi, v);
         }
     }
     auto lower = [](std::string s) { for (char& c : s) c = (char)std::tolower((unsigned char)c); return s; };

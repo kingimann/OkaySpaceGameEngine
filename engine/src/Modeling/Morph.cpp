@@ -9,8 +9,6 @@
 #include <cmath>
 #include <functional>
 #include <map>
-#include <memory>
-#include <mutex>
 #include <set>
 #include <tuple>
 #include <unordered_map>
@@ -858,21 +856,13 @@ const ShapeTarget* BodyBase::Find(const std::string& name) const {
 }
 
 const BodyBase& BaseOf(BodyPlan plan) {
-    static std::mutex lock;
-    static std::map<int, std::unique_ptr<BodyBase>> cache;
-    std::lock_guard<std::mutex> hold(lock);
-    auto it = cache.find((int)plan);
-    if (it != cache.end()) return *it->second;
-    BodyBase b;
+    // Built once per plan, on first use (function statics: thread-safe to start, and no <mutex>, rule 21a).
     switch (plan) {
-        case BodyPlan::Quadruped: b = MakeQuadBase(); break;
-        case BodyPlan::Bird: b = MakeBirdBase(); break;
-        case BodyPlan::Fish: b = MakeFishBase(); break;
-        default: b = MakeHumanBase(); break;
+        case BodyPlan::Quadruped: { static const BodyBase b = MakeQuadBase(); return b; }
+        case BodyPlan::Bird: { static const BodyBase b = MakeBirdBase(); return b; }
+        case BodyPlan::Fish: { static const BodyBase b = MakeFishBase(); return b; }
+        default: { static const BodyBase b = MakeHumanBase(); return b; }
     }
-    auto& slot = cache[(int)plan];
-    slot = std::make_unique<BodyBase>(std::move(b));
-    return *slot;
 }
 
 bool TargetWeights(BodyPlan plan, const std::map<std::string, float>& sliders, std::map<std::string, float>& weights, std::string* why) {
@@ -927,7 +917,7 @@ bool MakeCharacter(BodyPlan plan, const std::map<std::string, float>& sliders, C
     if (it != sliders.end()) want = it->second;
     // Stand it on y = 0, centred over x = z = 0, then scale evenly about the ground so the size is met.
     Vec3 lo = out.mesh.verts.empty() ? Vec3{0, 0, 0} : out.mesh.verts[0], hi = lo;
-    for (const Vec3& p : out.mesh.verts) { lo = {std::min(lo.x, p.x), std::min(lo.y, p.y), std::min(lo.z, p.z)}; hi = {std::max(hi.x, p.x), std::max(hi.y, p.y), std::max(hi.z, p.z)}; }
+    for (const Vec3& p : out.mesh.verts) { lo = Vec3::Min(lo, p); hi = Vec3::Max(hi, p); }
     const float have = info.scaleIsHeight ? hi.y - lo.y : hi.z - lo.z;
     out.scale = have > 1e-6f ? want / have : 1.0f;
     const Vec3 shift{-(lo.x + hi.x) * 0.5f, -lo.y, -(lo.z + hi.z) * 0.5f};
@@ -975,7 +965,7 @@ bool FitClothing(const PolyMesh& body, const std::string& garment, const Clothin
         if (it == cover.end()) continue;
         share[(int)pi] = it->second;
         Vec3 lo{1e30f, 1e30f, 1e30f}, hi{-1e30f, -1e30f, -1e30f};
-        for (const PolyFace& f : body.faces) if (f.part == (int)pi) for (int v : f.verts) { const Vec3 p = body.verts[(std::size_t)v]; lo = {std::min(lo.x, p.x), std::min(lo.y, p.y), std::min(lo.z, p.z)}; hi = {std::max(hi.x, p.x), std::max(hi.y, p.y), std::max(hi.z, p.z)}; }
+        for (const PolyFace& f : body.faces) if (f.part == (int)pi) for (int v : f.verts) { const Vec3 p = body.verts[(std::size_t)v]; lo = Vec3::Min(lo, p); hi = Vec3::Max(hi, p); }
         const Vec3 e = hi - lo;
         const int ax = e.y >= e.x && e.y >= e.z ? 1 : (e.x >= e.z ? 0 : 2);
         Vec3 a = (lo + hi) * 0.5f, b = a;

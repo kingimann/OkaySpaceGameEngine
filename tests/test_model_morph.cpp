@@ -37,7 +37,7 @@ namespace {
 
 struct Box3 {
     Vec3 lo{1e30f, 1e30f, 1e30f}, hi{-1e30f, -1e30f, -1e30f};
-    void Add(const Vec3& p) { lo = {std::min(lo.x, p.x), std::min(lo.y, p.y), std::min(lo.z, p.z)}; hi = {std::max(hi.x, p.x), std::max(hi.y, p.y), std::max(hi.z, p.z)}; }
+    void Add(const Vec3& p) { lo = Vec3::Min(lo, p); hi = Vec3::Max(hi, p); }
     Vec3 Size() const { return hi - lo; }
 };
 
@@ -312,26 +312,23 @@ void Commands() {
     CHECK(d.Run("model.apply", R"({"object":"Eve","op":"unwrap"})").ok);
     CHECK(d.Run("model.lod", R"({"object":"Eve"})").ok);
     if (okay::Mesh* eve = d.MeshOf("Eve")) {
-        auto faces = [](const okay::Mesh& m) {
-            std::map<std::string, std::vector<std::array<long, 3>>> out;
-            for (int t = 0; t < m.TriangleCount(); ++t) {
-                Vec3 c{0, 0, 0};
-                for (int k = 0; k < 3; ++k) c = c + m.vertices[(std::size_t)m.triangles[(std::size_t)t * 3 + k]];
-                out[m.PartNameOf(t)].push_back({std::lround(c.x * 333.0f), std::lround(c.y * 333.0f), std::lround(c.z * 333.0f)});
-            }
-            for (auto& kv : out) std::sort(kv.second.begin(), kv.second.end());
-            return out;
+        // Each part's corners as they stand: the most any corner of a part moved tells whether the part moved.
+        auto corners = [](const okay::Mesh& m) {
+            std::map<std::string, std::vector<int>> byPart;
+            for (int t = 0; t < m.TriangleCount(); ++t) byPart[m.PartNameOf(t)].push_back(m.triangles[(std::size_t)t * 3]);
+            return byPart;
         };
-        const auto before = faces(*eve);
+        const std::vector<Vec3> start = eve->vertices;
+        const auto parts = corners(*eve);
         CHECK(d.Run("model.target.mix", R"({"object":"Eve","weights":{"big_head":0.5}})").ok);
-        const auto after = faces(*eve);
         int kept = 0, moved = 0;
-        for (const auto& kv : before) {
+        for (const auto& kv : parts) {
+            float most = 0;
+            for (int v : kv.second) if ((std::size_t)v < eve->vertices.size()) most = std::max(most, (eve->vertices[(std::size_t)v] - start[(std::size_t)v]).Magnitude());
             const bool head = kv.first.find("head") != std::string::npos || kv.first == "neck" || kv.first == "face";
-            const bool same = after.count(kv.first) && after.at(kv.first) == kv.second;
-            if (head) { moved += same ? 0 : 1; continue; }
-            if (same) ++kept; else std::printf("  moved by the head target: %s\n", kv.first.c_str());
-            CHECK(same);
+            if (head) { moved += most > 1e-3f ? 1 : 0; continue; }
+            if (most <= 1e-5f) ++kept; else std::printf("  moved by the head target: %s (%.4f)\n", kv.first.c_str(), (double)most);
+            CHECK(most <= 1e-5f);
         }
         CHECK(moved > 0 && kept >= 10);
     }

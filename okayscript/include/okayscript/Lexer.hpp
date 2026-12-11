@@ -29,6 +29,10 @@ struct InterpPiece {
 /// the byte after it stay together in literal text, so `\{` is not a hole.
 std::vector<InterpPiece> SplitInterpolation(const std::string& text, bool rawEscapes);
 
+/// What a build flag's value (`-D NAME=VALUE`, design notes 157 and 195) is: 0 `true`/`false`, 1 a whole number (`5`,
+/// `-2`), 2 a number with a fraction (`-0.5`), 3 text. The native compiler and the script VM read it the same way.
+int BuildFlagValueKind(const std::string& value);
+
 /// The escape that starts at s[i] (a backslash) in a string or a character literal (`what`: "string" or "character
 /// literal"): its code point, with i moved past it. Returns "" or the error's message. \n \t \r \0 \\ \" \' and
 /// \u{1 to 6 hex digits} (a code point that is a character: at most 10FFFF, not D800 to DFFF), and \xHH (two hex

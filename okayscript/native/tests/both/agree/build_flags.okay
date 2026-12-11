@@ -1,0 +1,24 @@
+// design notes 157 and 195 (C-8), both sides: `-D NAME=VALUE` sets a top-level constant of the program file (the
+// .flags file); a `const bool` is a build flag `when` can test. Without the flags this prints `quiet`, 2 and `safe`.
+const bool LOGGING = false
+const long LEVEL = 2
+const string_view MODE = "safe"
+const double SCALE = 1.0
+
+when LOGGING {
+    function Log(string_view s) {
+        print($"log: {s}")
+    }
+} else {
+    function Log(string_view _s) {
+        print("quiet")
+    }
+}
+
+Log("start")
+print(LEVEL * 10)
+print(MODE)
+print(SCALE * 2.0)
+when !LOGGING {
+    print("never: LOGGING is set")
+}

@@ -1,0 +1,5 @@
+// A `match` on a `T?` without a None arm does not cover every value (OS2050, design note 138).
+long? x = 5
+match (x) {
+    Has(v) => print(v)
+}

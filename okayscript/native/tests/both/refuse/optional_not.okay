@@ -1,0 +1,3 @@
+// `!` on a `T?` is refused (OS2012, design note 146).
+bool? a = true
+print(!a)

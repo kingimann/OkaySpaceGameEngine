@@ -1,0 +1,115 @@
+# Modeling benchmark: the baseline (2026-12-11)
+
+Internal record for tracker row MV-19 (`docs/design/automation_capabilities.md`) and section 3 of
+`docs/design/modeling_expansion.md`. The harness is `tests/test_model_benchmark.cpp`; the 45 recipes, real-world
+size ranges and hand-typed outlines are `tests/model_bench/<category>.json`.
+
+## What was run
+
+`test_model_benchmark` on Linux, headless, Release build at -O1 (about one minute for all 45 models). Every model is
+built only through the command table (model.template.make, model.build with parts, model.rig, model.apply), then
+every part is unwrapped (model.apply unwrap) and given levels of detail (model.lod), and scored. Pictures (front and
+corner, the picture look of model.views) were saved outside the repo with `OKAY_SHOT_DIR`. Nothing was run on Windows.
+
+## How it scores
+
+Measures 0..1, a model passes when every hard gate passes and the weighted score is at least 0.75: integrity (0.20,
+gate: no failing row among open_edges unless the model is open, shared_edges, inside_out, zero_area_faces,
+self_intersections, spikes), proportions (0.20, gate: every overall and per-part range met; parts found by name on
+the faces through Mesh::triPart), topology (0.05, rigged only, gate), silhouette (0.20, gate: front, side and top
+overlap each at least 0.80 against our hand-typed outlines), materials and UVs (0.10, gate: UVs present), game
+readiness (0.10, gate: triangle budget and three LOD levels), deformation (0.05, rigged only, gate: needs
+model.rig.test, which does not exist yet, so it always fails), editability (0.10, gate: one template change or
+one part edit leaves at least 95% of the other parts' faces where they were), appearance (0.05, no gate).
+
+## The baseline
+
+Models: 45, passed: 1, average score: 0.76
+
+| Category | Passed | Average score | Gates failed most often |
+|---|---|---|---|
+| animals | 0/5 | 0.63 | integrity (5), silhouette (5), deformation (4) |
+| buildings | 1/5 | 0.81 | integrity (4), proportions (2), silhouette (1) |
+| clothing | 0/5 | 0.79 | integrity (5), silhouette (5), proportions (2) |
+| furniture | 0/5 | 0.82 | integrity (5), silhouette (5), proportions (2) |
+| humans | 0/5 | 0.73 | deformation (5), integrity (5), silhouette (5) |
+| machinery | 0/5 | 0.79 | silhouette (5), integrity (2), proportions (1) |
+| unfamiliar | 0/5 | 0.76 | silhouette (5), integrity (1), proportions (1) |
+| vegetation | 0/5 | 0.73 | integrity (5), silhouette (4), proportions (2) |
+| vehicles | 0/5 | 0.76 | silhouette (5), integrity (4), proportions (3) |
+
+| Category | Model | Pass | Score | Integrity | Proportions | Silhouette | Materials | Game ready | Edit | Tris | Cmds | Failing gates |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| humans | adult_standing | no | 0.70 | 0.83 | 0.80 | 0.64 | 0.75 | 0.40 | 1.00 | 2756 | 6 | integrity, proportions, topology, silhouette, deformation |
+| humans | child | no | 0.76 | 0.83 | 1.00 | 0.64 | 0.75 | 0.60 | 1.00 | 2788 | 6 | integrity, topology, silhouette, deformation |
+| humans | heavy_adult | no | 0.74 | 0.83 | 0.80 | 0.73 | 0.75 | 0.60 | 1.00 | 2628 | 6 | integrity, proportions, topology, silhouette, deformation |
+| humans | elderly | no | 0.70 | 0.83 | 0.80 | 0.63 | 0.75 | 0.40 | 1.00 | 2992 | 6 | integrity, proportions, topology, silhouette, deformation |
+| humans | armoured_soldier | no | 0.75 | 0.83 | 1.00 | 0.61 | 0.75 | 0.60 | 1.00 | 3132 | 6 | integrity, topology, silhouette, deformation |
+| animals | dog | no | 0.60 | 0.83 | 0.25 | 0.54 | 1.00 | 0.60 | 1.00 | 752 | 6 | integrity, proportions, topology, silhouette, deformation |
+| animals | horse | no | 0.64 | 0.67 | 0.75 | 0.45 | 1.00 | 0.60 | 1.00 | 660 | 6 | integrity, proportions, topology, silhouette, deformation |
+| animals | cat | no | 0.62 | 0.83 | 0.33 | 0.56 | 1.00 | 0.60 | 1.00 | 752 | 6 | integrity, proportions, topology, silhouette, deformation |
+| animals | bird_perched | no | 0.53 | 0.67 | 0.33 | 0.42 | 0.75 | 0.60 | 1.00 | 482 | 6 | integrity, proportions, topology, silhouette, deformation |
+| animals | fish | no | 0.79 | 0.83 | 1.00 | 0.56 | 0.50 | 0.80 | 1.00 | 440 | 14 | integrity, silhouette |
+| vehicles | sedan | no | 0.76 | 0.83 | 0.75 | 0.72 | 0.75 | 0.60 | 1.00 | 916 | 5 | integrity, proportions, silhouette |
+| vehicles | pickup | no | 0.72 | 0.67 | 0.75 | 0.70 | 0.75 | 0.60 | 1.00 | 1060 | 5 | integrity, proportions, silhouette |
+| vehicles | bicycle | no | 0.72 | 0.67 | 1.00 | 0.34 | 0.75 | 0.60 | 1.00 | 1720 | 20 | integrity, silhouette |
+| vehicles | bus | no | 0.80 | 0.83 | 0.67 | 0.81 | 0.75 | 1.00 | 1.00 | 920 | 5 | integrity, proportions, silhouette |
+| vehicles | small_aircraft | no | 0.79 | 1.00 | 1.00 | 0.51 | 0.50 | 0.60 | 1.00 | 364 | 29 | silhouette |
+| furniture | dining_chair | no | 0.85 | 0.83 | 1.00 | 0.72 | 0.75 | 1.00 | 1.00 | 144 | 5 | integrity, silhouette |
+| furniture | armchair | no | 0.76 | 0.83 | 0.80 | 0.60 | 0.75 | 0.80 | 1.00 | 240 | 5 | integrity, proportions, silhouette |
+| furniture | desk_with_drawers | no | 0.80 | 0.83 | 0.80 | 0.79 | 0.75 | 0.80 | 1.00 | 160 | 5 | integrity, proportions, silhouette |
+| furniture | bookshelf | no | 0.84 | 0.83 | 1.00 | 0.86 | 0.75 | 0.60 | 1.00 | 108 | 5 | integrity, silhouette |
+| furniture | bed | no | 0.85 | 0.83 | 1.00 | 0.70 | 0.75 | 1.00 | 1.00 | 276 | 5 | integrity, silhouette |
+| buildings | cottage | no | 0.78 | 0.83 | 0.75 | 0.90 | 0.75 | 0.40 | 1.00 | 1176 | 5 | integrity, proportions |
+| buildings | townhouse | no | 0.82 | 0.83 | 1.00 | 0.87 | 0.75 | 0.40 | 1.00 | 3360 | 5 | integrity, silhouette |
+| buildings | shed | no | 0.69 | 0.83 | 0.25 | 0.91 | 0.75 | 0.60 | 1.00 | 456 | 5 | integrity, proportions |
+| buildings | shop_front | no | 0.87 | 0.83 | 1.00 | 0.98 | 0.75 | 0.60 | 1.00 | 1912 | 5 | integrity |
+| buildings | stone_tower | yes | 0.88 | 1.00 | 1.00 | 0.84 | 0.50 | 0.80 | 1.00 | 372 | 23 | - |
+| machinery | desk_fan | no | 0.82 | 0.83 | 1.00 | 0.74 | 0.50 | 0.60 | 1.00 | 576 | 17 | integrity, silhouette |
+| machinery | gear_box | no | 0.87 | 1.00 | 1.00 | 0.78 | 0.50 | 0.80 | 1.00 | 196 | 20 | silhouette |
+| machinery | wheelbarrow | no | 0.68 | 1.00 | 0.50 | 0.49 | 0.50 | 0.60 | 1.00 | 184 | 20 | proportions, silhouette |
+| machinery | machine_lathe | no | 0.83 | 1.00 | 1.00 | 0.74 | 0.50 | 0.60 | 1.00 | 136 | 23 | silhouette |
+| machinery | robot_arm | no | 0.77 | 0.83 | 1.00 | 0.56 | 0.50 | 0.60 | 1.00 | 596 | 23 | integrity, silhouette |
+| vegetation | oak | no | 0.60 | 0.67 | 0.25 | 0.65 | 0.75 | 0.60 | 1.00 | 760 | 5 | integrity, proportions, silhouette |
+| vegetation | pine | no | 0.71 | 0.67 | 0.67 | 0.73 | 0.75 | 0.60 | 1.00 | 210 | 5 | integrity, proportions, silhouette |
+| vegetation | palm | no | 0.71 | 0.83 | 1.00 | 0.32 | 0.75 | 0.40 | 1.00 | 344 | 5 | integrity, silhouette |
+| vegetation | bush | no | 0.84 | 0.83 | 1.00 | 0.84 | 1.00 | 0.40 | 1.00 | 192 | 5 | integrity |
+| vegetation | potted_plant | no | 0.80 | 0.83 | 1.00 | 0.78 | 0.75 | 0.40 | 1.00 | 236 | 5 | integrity, silhouette |
+| clothing | t_shirt | no | 0.82 | 0.83 | 1.00 | 0.74 | 0.75 | 0.40 | 1.00 | 298 | 5 | integrity, silhouette |
+| clothing | trousers | no | 0.76 | 0.83 | 0.67 | 0.77 | 0.75 | 0.40 | 1.00 | 432 | 5 | integrity, proportions, silhouette |
+| clothing | jacket | no | 0.75 | 0.83 | 0.67 | 0.72 | 0.75 | 0.40 | 1.00 | 346 | 5 | integrity, proportions, silhouette |
+| clothing | boots | no | 0.81 | 0.83 | 1.00 | 0.67 | 0.75 | 0.40 | 1.00 | 232 | 5 | integrity, silhouette |
+| clothing | hat | no | 0.82 | 0.83 | 1.00 | 0.74 | 0.75 | 0.40 | 1.00 | 112 | 5 | integrity, silhouette |
+| unfamiliar | sewing_machine | no | 0.86 | 1.00 | 1.00 | 0.78 | 0.50 | 0.80 | 1.00 | 160 | 20 | silhouette |
+| unfamiliar | harp | no | 0.79 | 1.00 | 1.00 | 0.52 | 0.50 | 0.60 | 1.00 | 580 | 17 | silhouette |
+| unfamiliar | wind_turbine | no | 0.60 | 0.67 | 0.67 | 0.33 | 0.50 | 0.60 | 1.00 | 512 | 23 | integrity, proportions, silhouette |
+| unfamiliar | telescope_tripod | no | 0.80 | 1.00 | 1.00 | 0.32 | 0.75 | 0.80 | 1.00 | 236 | 20 | silhouette |
+| unfamiliar | bench_with_lamp | no | 0.74 | 1.00 | 1.00 | 0.41 | 0.50 | 0.40 | 1.00 | 232 | 29 | silhouette |
+
+
+## What it says (in plain words)
+
+- Only the stone tower passes. Most models fail on two things: **parts that pass through each other** (32 of 45
+  models: our templates join touching boxes and tubes without cutting them, so the check finds crossing faces)
+  and **outlines** (no model category reaches 0.80 on all three sides; thin shapes such as a bicycle, a telescope,
+  a wind turbine or a palm score lowest, partly because the hand-typed outlines are coarse).
+- Every rigged model fails deformation: there is no bend test yet (M-40). The template humans and animals also fail
+  topology (few four-sided faces).
+- Proportions: the dog, cat, bird and oak are the furthest from real sizes (the oak is 7.9 m, real oaks start at
+  about 8 m; the bird template is an eagle with spread wings, not a perched bird).
+- Materials: every part gets UVs from the finish. 27 of 45 have a face in a material slot with no colour set (the
+  templates number slots without a table), 12 have more than 2% stretched faces and 14 an uneven texel density
+  (spread over 0.25).
+- Game readiness: every model is inside its triangle budget and gets three LOD levels, but at the third level 26 of
+  45 lose the outline (overlap under 0.80), and the per-part box colliders are more than 25% over the model's
+  volume on 35 of 45 (median 1.83 times; the wind turbine's thin blades 36 times).
+- Editability passes on every model: with part ids on the faces, a template change or a one-part edit left every
+  other part's faces where they were. (The finish's unwrap counts as a hand edit, so the benchmark passes
+  edited: discard to model.template.set.)
+- Limits of the harness: numbers cannot judge "looks professional"; the outlines are coarse (5 to 46 rows);
+  clothing is scored as the clothing part of the template human, not a separate garment.
+
+## Not done yet
+
+model.inspect (MV-14), model.fix (MV-15), the new check rows (MV-16), model.rig.test (M-40), answer bytes per model
+are recorded but not gated, and the benchmark is not yet the gate for any tracker row turning Tested.

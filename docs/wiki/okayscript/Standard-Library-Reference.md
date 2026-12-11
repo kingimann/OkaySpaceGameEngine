@@ -28,6 +28,7 @@ library. The list was made from the source files (every line that starts with `p
 - [okay.csv](#okaycsv)
 - [okay.ini](#okayini)
 - [okay.toml](#okaytoml)
+- [okay.xml](#okayxml)
 - [okay.log](#okaylog)
 - [okay.dynamic](#okaydynamic)
 - [okay.json](#okayjson)
@@ -272,6 +273,8 @@ Collections](Arrays-and-Collections).
 | `Swap` | `function Swap(ref this, unsigned long i, unsigned long j)` | swaps two items | `index out of bounds` |
 | `Sort` | `function Sort(ref this)` | ascending by `<` (introsort, not stable) | |
 | `SortBy` | `function SortBy<F: (T, T) => bool>(ref this, F before)` | in the order `before` gives (not stable); round E6: F is the lambda's own type, so the sort calls it directly | |
+| `PartialSort`, `PartialSortBy` | `function PartialSort(ref this, unsigned long n)`, `function PartialSortBy<F: (T, T) => bool>(ref this, unsigned long n, F before)` | design note 184, **Implemented**: the `n` first items in order (`xs.PartialSort(10)`: the ten smallest, smallest first), the rest after them in no promised order; O(length log n) (a heap of n). `n` at or above the length sorts everything. Also in `okayscript script` | |
+| `Reverse` | `function Reverse(ref this)` | design note 184, **Implemented**: the items in the opposite order, in place | |
 | `Items` | `function Items(this) -> T[]` | round E6: the items as a slice; the view rule ends it when the List changes (OS2155) | |
 | `Equals`, `Hash`, `Compare`, `Copy`, `AppendText` | `function Equals(this, List<T> other) -> bool` and so on | round E3: item by item with the items' own; `Compare` is the first item that differs (a shorter List that is the start of the other comes first); text `[a, b]`. Each is checked only when used, so a List has it when its items do | |
 | `Map<K, V>` | `public struct Map<K, V>` | hash table; `Map<K, V>()` is empty | |
@@ -318,7 +321,7 @@ of an empty one are all zero, so it can be a field of a struct that starts as ze
 | `Equals`, `Copy`, `AppendText` | `function Equals(this, SortedMap<K, V> other) -> bool` and so on | the same keys in order with equal values; a copy of each key and value; text `{key: value, ...}` in key order | |
 | `CheckShape` | `function CheckShape(this) -> bool` | whether the tree keeps all its rules (levels, links, order, count): a check for tests | |
 | `SortedSet<K>` | `public struct SortedSet<K: Ordered>` | keys in order (a SortedMap with nothing beside each key): `Add(own K key) -> bool` (true when new), `Has`, `Remove`, `Clear`, `Length`, the same positions and range queries, `KeyAt`, `==`, `Copy`, text `{a, b}` | as SortedMap |
-| `PriorityQueue<T>` | `public struct PriorityQueue<T>` | a binary heap: `Push(own T)` and `Pop() -> T` in O(log n), `Peek() -> ref T` (the item Pop would give), `Length`, `Clear`; the **smallest** item by `<` comes out first; equal items in no promised order. Empty is all zeros | `Pop on an empty PriorityQueue`, `Peek on an empty PriorityQueue` |
+| `PriorityQueue<T>` | `public struct PriorityQueue<T>` | a binary heap: `Push(own T)` and `Pop() -> T` in O(log n), `Peek() -> ref T` (the item Pop would give), `Length`, `Clear`; the **smallest** item by `<` comes out first; equal items in no promised order. Empty is all zeros. `PriorityQueue` and `PriorityQueueBy` in `okayscript script` too, with the same heap steps (equal items come out in the same order; design note 184) | `Pop on an empty PriorityQueue`, `Peek on an empty PriorityQueue` |
 | `PriorityQueueBy<T>` | `public struct PriorityQueueBy<T>` with `constructor(own (T, T) => bool order)` | the same, in the order a function value gives: `order(a, b)` is true when `a` must come out before `b` (`(a, b) => a > b`: the largest first). Made by its constructor (a lambda that keeps nothing, a named function or an `own` lambda), so a struct field of this type is given one where the struct is made (OS2054 otherwise) | as PriorityQueue |
 
 **More collections** (design note 118, **Implemented** on all three targets; in the prelude, no import):
@@ -326,10 +329,10 @@ of an empty one are all zero, so it can be a field of a struct that starts as ze
 | Name | Signature | What it does | Panics |
 |---|---|---|---|
 | `Set<T>` | `public struct Set<T>` | each value at most once, found by its hash (a `Map<T, bool>` underneath: the same hashing and `==`): `Add(own T value) -> bool` (true when new), `Has`, `Remove(T) -> bool`, `Length`, `IsEmpty`, `Clear`; walked by slot as a Map (`Slots`, `Filled`, `KeyAt`); `Equals`, `Copy`, text `{a, b}` in slot order. No order: `SortedSet<K>` keeps one | |
-| `Deque<T>` | `public struct Deque<T>` | a queue open at both ends (a ring buffer, doubling when full): `PushFront`, `PushBack`, `PopFront`, `PopBack` in constant time, `Front`, `Back`, `At(i)` (to change; `Get(i)` to read) counted from the front, `Length`, `IsEmpty`, `Clear`. Empty is all zeros | `PopFront on an empty Deque` (and PopBack, Front, Back); `index out of bounds` |
+| `Deque<T>` | `public struct Deque<T>` | a queue open at both ends (a ring buffer, doubling when full): `PushFront`, `PushBack`, `PopFront`, `PopBack` in constant time, `Front`, `Back`, `At(i)` (to change; `Get(i)` to read) counted from the front, `Length`, `IsEmpty`, `Clear`. Empty is all zeros. In `okayscript script` too (design note 184; `At(i)` reads there) | `PopFront on an empty Deque` (and PopBack, Front, Back); `index out of bounds` |
 | `StableSort`, `StableSortBy` | `function StableSortBy<F: (T, T) => bool>(ref this, F before)` on a `List<T>` | sorts keeping equal items in the order they had (a merge sort: runs of 16 by insertion, then merged through a buffer of n items; O(n log n) for every input). `Sort` and `SortBy` are faster and not stable | `out of memory` |
 | `LowerBound`, `UpperBound` | `function LowerBound<T>(T[] a, T value) -> unsigned long` | on a slice sorted ascending by `<`: the first index whose item is not below `value` (above it, for UpperBound); `a.length` when there is none | |
-| `BinarySearch` | `function BinarySearch<T>(T[] a, T value) -> long` | the first index of an item equal to `value`, or -1. An unsorted slice gives some answer, not a panic | |
+| `BinarySearch` | `function BinarySearch<T>(T[] a, T value) -> long` | the first index of an item equal to `value`, or -1. An unsorted slice gives some answer, not a panic. The three in `okayscript script` too, on a list (`xs.Items()`, design note 184) | |
 | `SwapItems` | `function SwapItems<T>(T[] a, unsigned long i, unsigned long j)` | swaps two items of a slice | `index out of bounds` |
 | `Union`, `Intersection`, `Difference`, `SymmetricDifference` | `function Union(this, Set<T> other) -> Set<T>` on a `Set<T>` | design note 175, **Implemented**: a new Set with copies of the values of either set, of both, of this one and not `other`, of exactly one; both sets stay as they were | `out of memory` |
 | `IsSubsetOf`, `IsDisjoint` | `function IsSubsetOf(this, Set<T> other) -> bool` on a `Set<T>` | design note 175, **Implemented**: every value is in `other` (the empty Set is a subset of every Set); no value is in both | |
@@ -529,6 +532,8 @@ cuts at any byte (design note 101).
 | `Pieces` | `public struct Pieces` with `Next(ref this) -> string_view?` | what Split and Lines give; `foreach` walks any struct with such a `Next` (round E5) |
 | `Replace` | `function Replace(string_view s, string_view from, string_view to) -> string` | a new string with every `from` (not overlapping, from the start) made `to`; an empty `from` changes nothing |
 | `Repeat` | `function Repeat(string_view s, unsigned long n) -> string` | `s` written `n` times |
+| `AlignLeft`, `AlignRight`, `AlignCenter` | `function AlignLeft(string_view s, unsigned long width, char fill = ' ') -> string` | design note 184, **Implemented**: `s` in a field of `width` characters (characters, not bytes: UTF-8 text lines up too), filled with `fill` after it, before it, or on both sides (an odd one on the right): `AlignRight("42", 5, '0')` is `00042`; text as wide or wider comes back as it is. Also in `okayscript script` |
+| `GroupDigits` | `function GroupDigits(long n, char separator = ',') -> string` | design note 184, **Implemented**: the digits in groups of three from the right: `GroupDigits(-1234567)` is `-1,234,567`, `GroupDigits(1000, '.')` is `1.000`. Also in `okayscript script` |
 | `ToUpper`, `ToLower` | `function ToUpper(string_view s) -> string` | a new string with ASCII `a-z` made `A-Z` (or the other way); other bytes as they are |
 | `ParseLong` | `function ParseLong(string_view s) -> long throws ParseError` | `ParseI64`'s form; `NotANumber` or `OutOfRange` |
 | `ParseDouble` | `function ParseDouble(string_view s) -> double throws ParseError` | `ParseF64`'s form, correctly rounded; `OutOfRange` when it overflows or is tiny and not exact |
@@ -932,6 +937,8 @@ a double is a mistake.
 |---|---|---|---|
 | `Read` | `function Read(string_view text) -> dynamic throws ReadError` | the document as a map | `ReadError` |
 | `ReadError`, `Describe` | `enum ReadError { Invalid(long line, long column, string_view reason) }` | "line L, column C: reason" | |
+| `Write` | `function Write(dynamic doc) -> string throws WriteError` | design note 185, **Implemented**: the map as TOML text that `Read` gives back the same: each table's plain keys first, then its `[tables]` and `[[arrays of tables]]` (a list of maps) in key order; values inside arrays inline (`[1, 2]`, `{ x = 1 }`); keys bare when they can be, else quoted; text with TOML's escapes; doubles as their shortest text (`inf`, `-inf`, `nan`). Dates, which Read keeps as text, are written as text | `WriteError` |
+| `WriteError`, `DescribeWriteError` | `enum WriteError { NotATable, HasNull }` | not a map; a null in it (TOML has no null) | |
 
 ```okayscript run
 import okay.toml
@@ -950,6 +957,78 @@ try {
 {"title":"Okay","window":{"size":[1280,720],"vsync":true},"levels":[{"name":"cave"},{"name":"sky"}]}
 1280
 line 2, column 1: the key is defined twice
+```
+
+```okayscript run
+import okay.toml
+
+dynamic save = DynamicMap()
+save.Set("player", FromText("Ann"))
+save.Set("level", FromLong(3))
+dynamic pos = DynamicMap()
+pos.Set("x", FromDouble(1.5))
+pos.Set("y", FromDouble(-2.0))
+save.Set("position", pos)
+print(toml.Write(save) catch string("not written"))
+```
+
+```output
+player = "Ann"
+level = 3
+
+[position]
+x = 1.5
+y = -2.0
+
+```
+
+## okay.xml
+
+File: `okayscript/okay/xml.okay`; `import okay.xml`. **Implemented** on all three targets (design note 185; tracker
+row L-92). XML 1.0 documents read as the specification (Fifth Edition) says a well-formed document is, **without a
+DTD**: elements, attributes, text, CDATA sections, comments and processing instructions (passed over), the five
+predefined entities and character references. Line ends are given as LF; attribute values are normalized (each space,
+tab and line end a space). Only UTF-8 is read (an encoding declaration naming another is refused). A DOCTYPE is refused,
+so no entity of a document's own is expanded and nothing is fetched from outside. Every rule that makes a document not
+well-formed is a `ReadError` with its line and column (columns in bytes): an end tag that does not match, an attribute
+given twice or without quotes, `<` in an attribute value, an undeclared entity, a reference to a character XML does
+not allow, `]]>` in text, `--` in a comment, a second root, text after the root, a character no XML text or name may
+have. Names are compared exactly (no namespace processing: `r:x` is a name). Nesting is at most 512 deep.
+
+The document is a tree of numbered nodes (`long`), elements and text; a number the document does not have is a panic.
+
+| Name | Signature | What it does | Fails |
+|---|---|---|---|
+| `Read` | `function Read(string_view text) -> Document throws ReadError` | the document | `ReadError` |
+| `Root`, `Count` | `function Root(this) -> long` | the root element's number; how many nodes | |
+| `IsElement`, `IsText` | `function IsElement(this, long node) -> bool` | what a node is | `xml: no such node in this document` |
+| `Name`, `Parent` | `function Name(this, long node) -> string` | an element's name (`""` for text); the element a node is in (-1 for the root) | as above |
+| `Children`, `Elements`, `First` | `function Elements(this, long node, string_view name = "") -> List<long>` | every node inside an element in order; only its elements (only those named `name`); the first element named `name` or -1 | as above |
+| `Text` | `function Text(this, long node) -> string` | a text node's text, or all the text inside an element, in order | as above |
+| `HasAttribute`, `Attribute`, `AttributeNames` | `function Attribute(this, long node, string_view name, string_view def = "") -> string` | an element's attribute (or `def`), whether it has one, their names in order | as above |
+| `ReadError`, `Describe` | `enum ReadError { Invalid(long line, long column, string_view reason) }` | "line L, column C: reason" | |
+
+```okayscript run
+import okay.xml
+
+try {
+    xml.Document d = try xml.Read("<level name=\"cave\"><tile x=\"1\">rock</tile><tile x=\"2\">water &amp; ice</tile></level>")
+    long root = d.Root()
+    print(d.Attribute(root, "name"))
+    foreach (t in d.Elements(root, "tile")) {
+        print($"{d.Attribute(t, "x")}: {d.Text(t)}")
+    }
+    xml.Document bad = try xml.Read("<a><b></a>")
+} catch (xml.ReadError e) {
+    print(xml.Describe(e))
+}
+```
+
+```output
+cave
+1: rock
+2: water & ice
+line 1, column 9: the end tag's name is not the start tag's
 ```
 
 ## okay.log
@@ -1281,7 +1360,7 @@ target.
 | `Fma` | `function Fma<T: Floating>(T a, T b, T c) -> T` | design note 177, **Implemented**: a · b + c rounded once (IEEE 754's fusedMultiplyAdd, C's `fma`): `Fma(0.1, 10.0, -1.0)` is 5.551115123125783e-17, the part of 0.1 · 10 that `0.1 * 10.0 - 1.0` loses; no overflow inside (`Fma(1e308, 2.0, -1e308)` is 1e308). Emulated in software (no CPU instruction): about 4 times the C library's time per call (design note 179: no scaling steps when every operand is between 2^-450 and 2^450, or 2^±900 for `c`) |
 | `NextAfter` | `function NextAfter<T: Floating>(T x, T y) -> T` | design note 170, **Implemented**: the next `float` or `double` after x toward y (C's `nextafter`): y when they are equal, NaN when either is; from a zero the smallest subnormal with y's sign |
 | `Erf`, `Erfc` | `function Erf<T: Floating>(T x) -> T` | design note 180, **Implemented**: the error function and 1 - erf x, without the loss that `1.0 - math.Erf(x)` suffers for large x (`Erfc(10.0)` is 2.088487583762545e-45); `Erf` is ±1 from 6 on, `Erfc` 0 from 27.3 on and 2 below -6. Within 0.94 ulp (`Erf`) and 0.89 ulp (`Erfc`) on 1,000,000 inputs; the C library's are up to 1.1 and 3.2 ulp off |
-| `Gamma`, `LogGamma` | `function Gamma<T: Floating>(T x) -> T` | design note 180, **Implemented**: Γ(x) (C's `tgamma`) and ln \|Γ(x)\| (C's `lgamma`): `Gamma(n)` is (n - 1)! exactly for n up to 20, `Gamma(0.5)` is √π; ±inf at ±0, NaN at the negative whole numbers, +inf above 171.62; `LogGamma` +inf at 0 and the negative whole numbers, 0 at 1 and 2. `Gamma` within 0.76 ulp, `LogGamma` within 1.42 ulp for x > 0 (the C library's: 5.4 and 2.2); for x < 0 `LogGamma` loses digits next to the places where \|Γ(x)\| = 1 (x near -2.457, -2.747, -3.143 ...: up to 7.5 ulp there, against 3.6) |
+| `Gamma`, `LogGamma` | `function Gamma<T: Floating>(T x) -> T` | design note 180, **Implemented**: Γ(x) (C's `tgamma`) and ln \|Γ(x)\| (C's `lgamma`): `Gamma(n)` is (n - 1)! exactly for n up to 20, `Gamma(0.5)` is √π; ±inf at ±0, NaN at the negative whole numbers, +inf above 171.62; `LogGamma` +inf at 0 and the negative whole numbers, 0 at 1 and 2. `Gamma` within 0.76 ulp, `LogGamma` within 1.42 ulp over [-40, 200] (the C library's: 5.4 and 4.0); next to the four places below 0 where \|Γ(x)\| = 1 (x near -2.457, -2.748, -3.144, -3.955) `LogGamma` uses its own series there (design note 183), so it keeps its digits where the value goes through 0. `Erfc`'s answers below the smallest normal double are rounded once |
 
 The type is worked out from the arguments as for any generic call: `math.Min(a, 2.0)` with a `float` `a` is the
 `float` version; with only literals (`math.Sin(0.5)`) it is `double`, and `math.Sin<float>(0.5)` writes the type.
@@ -1516,6 +1595,7 @@ does not import okay.os). The calendar part is the one engine.okayguard.backend 
 | `Weekday` | `function Weekday(this) -> int` | ISO 8601's: 1 Monday to 7 Sunday |
 | `DayOfYear` | `function DayOfYear(this) -> int` | 1 for 1 January, up to 366 |
 | `Valid` | `function Valid(this) -> bool` | every field in range, the day inside its month |
+| `Format` | `function Format(this, string_view pattern) -> string` | design note 184, **Implemented**: the time by a pattern: `%Y` year, `%m` month, `%d` day, `%H` hour (00-23), `%I` hour (01-12), `%p` AM/PM, `%M` minute, `%S` second, `%L` milliseconds, `%j` day of the year, `%a`/`%A` weekday (`Tue`/`Tuesday`), `%b`/`%B` month (`Nov`/`November`), `%%` a `%`; anything else as written; English names, UTC: `t.Format("%a %d %b %Y %H:%M")` is `Tue 14 Nov 2023 22:13`. Also in `okayscript script` |
 | `HttpDate` | `function HttpDate(this) -> string` | HTTP's date text (RFC 9110 5.6.7, IMF-fixdate): `Sun, 06 Nov 1994 08:49:37 GMT`, the nanoseconds left out (since 2026-12-10, design note 124) |
 | `Iso` | `function Iso(this) -> string` | `2023-11-14T22:13:20Z`; with nanoseconds a fraction of 3, 6 or 9 digits; a year outside 0000 to 9999 with a sign (`+10000`, `-0001`) |
 | `FromUnix` | `function FromUnix(long seconds, long nanosecond = 0) -> DateTime` | the date and time `seconds` after 1970-01-01T00:00:00Z |
@@ -2719,7 +2799,8 @@ Planned or missing; none of these exist today (the design note's section 8 lists
 - In okay.regex: back-references and look-arounds (no linear-time matcher can do them), named groups, flags such as
   case-insensitive matching, and Unicode classes (rule 19a).
 - File permissions, symbolic links, file locks.
-- An XML reader (CSV, INI and TOML are there: okay.csv, okay.ini, okay.toml).
+- An XML writer, a DTD in an XML document, and other encodings than UTF-8 (okay.xml reads UTF-8 documents without a DTD;
+  okay.csv, okay.ini and okay.toml read and write).
 - Formatting with numbered placeholders (`"{0} items"`) at run time: use interpolation, `$"{n} items"`, which is
   worked out while compiling ([Language Reference](Language-Reference#interpolated-strings)).
 - Unicode tables (upper and lower case, character classes): not in the library (the project adds no third-party data

@@ -11,7 +11,7 @@ namespace okay {
 /// Holds a 3D mesh to be drawn at the GameObject's Transform. Rendered solid
 /// (flat-shaded, back-face-culled, depth-sorted) by both the editor and the
 /// player; enable `wireframe` for an edges-only view.
-class MeshRenderer : public Component {
+class MeshRenderer final : public Component {
 public:
     Mesh  mesh;
     /// Set by a MeshModifiers stack: the evaluated mesh that is drawn, cast shadows,

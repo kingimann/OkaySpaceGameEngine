@@ -547,6 +547,10 @@ add_library(okay_engine
     src/Modeling/Measure.cpp
     src/Modeling/SelectOps.cpp
     src/Modeling/ModelOps.cpp
+    src/Modeling/ModelOpsRowsMesh.cpp       # the table's rows, one file per area (ModelOpsRows.hpp)
+    src/Modeling/ModelOpsRowsSculpt.cpp
+    src/Modeling/ModelOpsRowsGeometry.cpp
+    src/Modeling/ModelOpsRowsLooks.cpp
     src/Modeling/MeshDescribe.cpp
     src/Modeling/Bake.cpp
     src/Modeling/ModelViews.cpp

@@ -14,7 +14,7 @@
 
 namespace okay {
 
-class Decal : public Component {
+class Decal final : public Component {
 public:
     std::string texture;               ///< picture; empty = a plain tinted patch
     Color tint{1, 1, 1, 1};            ///< multiplies the picture; alpha fades the whole decal

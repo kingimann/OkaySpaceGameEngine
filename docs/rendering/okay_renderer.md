@@ -583,7 +583,11 @@ it was drawn with (`OcclusionBuffer::Test`, 2 % depth margin) are left out of th
 has just come into view shows when the next picture arrives. It runs in frames with at least
 `OcclusionMinItems()` (256) visible items, and after a test that hides less than 1 / 20 of them it rests
 `OcclusionRestFrames()` (30) frames: bgfx's read-back waits for the GPU on OpenGL and Direct3D, so a view with nothing in
-front pays for one occluder pass in 30 frames. Measured in `okay_renderer_gl` (a 40 m wall, 400 balls behind it, 20 in
+front pays for one occluder pass in 30 frames. A picture is tested only in frames of the view it was drawn for (the
+same size and `SceneRenderer::SameView`, the view-slot rule): the editor draws several views through one renderer (the
+Scene view, the Game view, a camera preview, `viewport.screenshot`), and another view's occluders left the Scene view's
+meshes out on some frames, a flicker in big scenes (fixed 2026-12-11; `okay_renderer_gl` draws a front and a back view
+in turn and checks the front one loses nothing). Measured in `okay_renderer_gl` (a 40 m wall, 400 balls behind it, 20 in
 front, OpenGL on llvmpipe): 418 items drawn without it, 45 with it (373 left out), 61.9 against 49.3 ms per frame, the
 pictures identical. The bench scenes have no big occluders: `check_backend.py` PASS, 9 of 9 close; in paired runs of
 `many_objects` and `many_lights` the difference was inside this machine's noise. Not done here: the hierarchy on the GPU
@@ -2395,7 +2399,13 @@ and is unchanged.
   `OKAY_TERRAIN_LAYERS=0`: the baked picture, as before), on at every level, under "Surfaces" in the editor's Graphics
   features window; `ScreenSettings::terrainLayers`; `Stats::terrainLayerDraws`. `check_backend.py` sets the variable to 0
   (the old renderers draw the bake). The benchmark's `terrain` scene now has three painted layers (`proc:grass`,
-  `proc:sand`, `proc:stone`, Height Blend 0.5).
+  `proc:sand`, `proc:stone`, Height Blend 0.5). Its stored picture in `tests/render_bench/baseline/gl` was not taken
+  again with that change, so it still showed the old scene (green auto colours, no sand or stone) and the WARP job's
+  Direct3D 11 bench failed on `terrain` (46.67 % bad, "DIFFERENT"; CI run 48669846649) while drawing the new scene
+  correctly. The `terrain` picture and its `results.json` entry were taken again with the old OpenGL renderer on Mesa
+  llvmpipe (`okay-render-bench --renderer gl --scenes terrain`, the baseline's settings). Against it: OkayRenderer on
+  OpenGL "close" (mean 0.00, 0 % bad); that run's Direct3D 11 picture (the job's uploaded one) "close (edges only)"
+  (mean 0.40, 1.06 % bad, 0.02 % flat bad). No renderer code changed.
 - **Not in:** per-layer normal maps (the terrain's one normal map covers all layers), triplanar layers on cliffs (the
   layers run along the terrain's uv as the bake does), more than four layers, the rays' hits and the GI probes (they see
   the baked picture's colour as before), the old renderers (the bake).
@@ -3069,6 +3079,67 @@ island + sea 12 to 13 % of pixels, at most 46 levels; no trees the same byte for
 **Not done (round 3):** the colour pass itself (about 100 ms of the island's frame here); the frame copy's wait for it
 (needed by the see-through items); keeping the distances with two editor views open (one picture per view slot would do
 it, at the memory of one more full-size picture each); the post chain's own cost; everything on a graphics card.
+
+### Round 4: what each added object and light costs (branch `claude/editor-speed`, 2026-12-11)
+
+The owner: "with every 3d object or light i add the fps drops". `bench_okr_frame --scaling` (tests/bench_okr_frame.cpp)
+draws a ground, a sun and 1, 100, 1,000 and 5,000 cubes made as the editor's Add Cube makes them (each its own
+`Mesh::Cube`), then 100 cubes with 1, 8, 32 and 128 point and spot lights made as Add Light makes them (shadows on);
+`--cubes N --lights M` runs one. **Nothing here was run on Windows or on a graphics card.**
+
+The renderer's CPU work per frame on the Noop device (bgfx accepts every call and draws nothing): instructions per
+steady frame by callgrind (deterministic: frames 3 to 5 minus frames 3 to 2, `RenderScene` only), and the median frame
+time of three runs of main and of this branch taken in turns (this shared machine's times move by 20 % and more).
+
+| Scene | main: instructions per frame | branch | change | main: ms (Noop) | branch ms |
+|---|---|---|---|---|---|
+| 1 cube | 3.93 M | 3.89 M | -1 % | 0.42 | 0.51 (60-frame runs: 0.43-0.50 against 0.35-0.45; noise) |
+| 100 cubes | 7.30 M | 5.55 M | -24 % | 0.82 | 0.73 |
+| 1,000 cubes | 38.3 M | 21.1 M | -45 % | 4.91 | 2.34 |
+| 5,000 cubes | 177.0 M | 91.1 M | -49 % | 25.2 | 14.1 |
+| 100 cubes, 1 light | 8.29 M | 5.67 M | -32 % | 0.90 | 0.65 |
+| 100 cubes, 8 lights | 11.7 M | 6.03 M | -49 % | 1.04 | 0.65 |
+| 100 cubes, 32 lights | 17.5 M | 6.53 M | -63 % | 2.11 | 0.70 |
+| 100 cubes, 128 lights | 20.5 M | 6.63 M | -68 % | 1.75 | 0.71 |
+
+With the lights, main's CPU work grew by about 0.1 M instructions for every light (every shadow tile walked the scene);
+the branch's by about 0.008 M. On llvmpipe (Mesa's software OpenGL, where the "GPU" is the CPU) the pixels cost far more
+than the submission: 100 cubes with 8 lights took 160 to 390 ms a frame here, most of it the colour pass's lighting
+and shadows (change 2 below) and, with ray tracing on (the editor's default), the traced shadows.
+
+What was found and changed:
+
+1. **The renderer's CPU work per object** (callgrind on Noop, 5,000 cubes): a third of it was `dynamic_cast` inside
+   `GameObject::GetComponent` (every object asked for its SkinnedMesh, Character, Decal ... in every pass, a cast per
+   component on each miss), and a quarter the shadow cache's keys: `ShadowViewKey` and `DrawCasters` walked the whole
+   scene once per sun cascade and per lamp tile (up to 64), each time asking every object for its components and working
+   out its matrix and bounding sphere again. Now the components the renderers and the Scene view's gizmos ask every
+   object for are `final` (a lookup is a type compare; `GameObject.hpp` lists them; none has a subclass, Light keeps one
+   in a test so it is not), the frame's casters are gathered once (`SceneRenderer::GatherCasters`: mesh, material,
+   matrix, sphere, skinned, see-through) and every cascade's and tile's key and draws test only those with the same tests,
+   and the passes over the visible items read each item's Decal and skinned facts once a frame (`ItemFacts`) and find an
+   instanced group by a hash (it was a `std::map` per item per pass). callgrind, `--cubes 5000`, 5 frames (102 M of them
+   building shaders): 980 M to 547 M instructions.
+2. **Each shadowed light's cost per pixel.** The soft shadows by distance (sun and lamps) made 17 taps x 7 compares (119)
+   for every pixel a shadowed light reaches, then 32 more where a blocker was found. The ladder's six depths are nearer
+   the light than the receiver's, so a tap that is not blocked at the receiver is not blocked at any of them and adds 0:
+   its six compares are now made only for a blocked tap. A lit pixel makes 17 compares instead of 119; the result is the
+   same (byte-identical frames against main's lit.okayshader for cubes 1000, lights 8 and lights 32, default and
+   `--quality 2`, through `OKAY_SHADER_DIR`). Time on llvmpipe, 100 cubes and 8 lights at 640 x 360, old and new lit run
+   in turns in a quiet hour: colour pass 152 to 113 ms (default) and 249 to 140 ms (`--quality 2`). Later runs on the busy
+   machine moved by a factor of two between rounds for both builds, so they show nothing either way.
+
+Tests: `okay_renderer` has a step that counts the shadow work (only the casters are tested per view: 101 listed for 100
+cubes, 64 lamps and 64 empty objects; tests at most casters x 2 x views) and times 200 against 2,000 cubes and one
+against 64 shadowed lamps (optimised builds only, generous bounds: 30 and 3 times); `okay_renderer`, `okay_renderer_gl`,
+`okr_shaders`, `okr_shaders_gl` and `okr_shaders_bgfx` pass.
+
+**Not done (round 4):** the remaining per-object work is spread thin (the visible list's boxes and material keys, the
+shadow plan's scene bounds, the draw order's sort, the mesh lookups per pass); the editor's own per-object work (the
+Scene view's gizmo loop asks each object for about 25 components; most are now `final`, Light is not) was read, not
+measured: no editor was built; ray tracing's cost per object (the editor's default "every feature on" traces the
+sun's shadows) and the lit pass's cost for lights that overlap (each pixel loops over every light of its cluster) are
+unchanged; everything on a graphics card.
 
 ## Next: the plan after stage 3 (item 6)
 

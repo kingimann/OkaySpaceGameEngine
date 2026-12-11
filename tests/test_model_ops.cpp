@@ -7,6 +7,10 @@
 #include "okay/Modeling/ModelOpUndo.hpp"   // SameMesh
 #include "okay/Modeling/SelectOps.hpp"
 #include "okay/Modeling/ShapeOps.hpp"
+#include "okay/Modeling/PolyMesh.hpp"
+#include "okay/Components/MeshRenderer.hpp"
+#include "okay/Scene/Scene.hpp"
+#include "okay/Scene/SceneSerializer.hpp"
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -719,6 +723,148 @@ static void ShapeButtonsAndRowsAreOneThing() {
     }
 }
 
+
+// ---- Parts on the mesh (Mesh::triPart) go with every operation ---------------------------------------------------------
+// A two-part model: a seat (a slab at y 0.9..1.1) on a leg (a post at y 0..0.9). After each operation every face must
+// still be in a part, and the faces well above the joint in the seat, well below it in the leg (a few faces that a
+// rebuilt surface lays across the joint may go either way: at most 5 percent).
+static Mesh SeatOnLeg() {
+    Mesh seat = Mesh::Cube(1.0f);
+    for (Vec3& v : seat.vertices) v = Vec3{v.x * 1.0f, v.y * 0.2f + 1.0f, v.z * 1.0f};
+    seat.SetWholePart("seat");
+    Mesh leg = Mesh::Cube(1.0f);
+    for (Vec3& v : leg.vertices) v = Vec3{v.x * 0.2f, v.y * 0.9f + 0.45f, v.z * 0.2f};
+    leg.SetWholePart("leg");
+    seat.Combine(leg);
+    return seat;
+}
+static Vec3 Middle(const Mesh& m, int t) {
+    return (m.vertices[(std::size_t)m.triangles[(std::size_t)t * 3]] + m.vertices[(std::size_t)m.triangles[(std::size_t)t * 3 + 1]] +
+            m.vertices[(std::size_t)m.triangles[(std::size_t)t * 3 + 2]]) * (1.0f / 3.0f);
+}
+// The share of faces whose part is wrong by place (seat above y 0.95, leg below y 0.8), or -1 when the list is not in step.
+static float WrongPartShare(const Mesh& m) {
+    if (!m.HasParts()) return -1.0f;
+    const int seat = m.FindPart("seat"), leg = m.FindPart("leg"), cutter = m.FindPart("cutter");
+    int wrong = 0, judged = 0;
+    for (int t = 0; t < m.TriangleCount(); ++t) {
+        const int p = m.triPart[(std::size_t)t];
+        if (p < 0) { ++wrong; ++judged; continue; }
+        if (p == cutter && cutter >= 0) continue;   // a boolean's faces from the second model (checked on their own)
+        const float y = Middle(m, t).y;
+        if (y > 0.95f) { ++judged; if (p != seat) ++wrong; }
+        else if (y < 0.8f) { ++judged; if (p != leg) ++wrong; }
+    }
+    return judged ? (float)wrong / (float)judged : 0.0f;
+}
+
+static void PartsGoWithEveryOperation() {
+    RUN_SUITE("parts on the mesh go with every operation");
+    const Mesh base = SeatOnLeg();
+    CHECK(base.HasParts());
+    CHECK(base.partNames.size() == 2 && base.partNames[0] == "seat" && base.partNames[1] == "leg");
+    CHECK(base.PartTriangles(0).size() == 12 && base.PartTriangles(1).size() == 12);
+    CHECK(WrongPartShare(base) == 0.0f);
+    // The seat's top faces and one of their edges, the leg's bottom corner.
+    std::vector<int> seatTop;
+    for (int t : FacesFacing(base, Vec3{0, 1, 0})) if (base.triPart[(std::size_t)t] == 0) seatTop.push_back(t);
+    CHECK(seatTop.size() == 2);
+    ModelOpSelection top; top.faces = seatTop;
+    ModelOpSelection edge;
+    for (int k = 0; k < 3 && edge.edges.empty(); ++k) {
+        const int a = base.triangles[(std::size_t)seatTop[0] * 3 + k], b = base.triangles[(std::size_t)seatTop[0] * 3 + (k + 1) % 3];
+        const Vec3 d = base.vertices[(std::size_t)a] - base.vertices[(std::size_t)b];
+        if ((d.x == 0.0f) != (d.z == 0.0f)) edge.edges.push_back({a, b});
+    }
+    ModelOpSelection corner; corner.corners = {base.triangles[(std::size_t)seatTop[0] * 3]};
+    Mesh cutter = Mesh::Sphere(0.3f, 12, 16);
+    for (Vec3& v : cutter.vertices) v = v + Vec3{0.5f, 1.1f, 0.5f};
+    cutter.SetWholePart("cutter");
+    struct Case { const char* op; ModelOpArgs args; ModelOpSelection picked; float allowWrong; bool mayKeep = false; };
+    std::vector<Case> cases = {
+        {"push_out", ModelOpArgs().Set("distance", 0.2), top, 0.0f},
+        {"inset", ModelOpArgs().Set("width", 0.1), top, 0.0f},
+        {"make_hole", ModelOpArgs(), top, 0.0f},
+        {"delete_faces", ModelOpArgs(), top, 0.0f},
+        {"flip", ModelOpArgs(), ModelOpSelection(), 0.0f},
+        {"bevel_edges", ModelOpArgs().Set("width", 0.05).Set("segments", 2), edge, 0.0f},
+        {"bevel_corners", ModelOpArgs().Set("width", 0.05), corner, 0.0f},
+        {"loop_cut", ModelOpArgs().Set("cuts", 2), edge, 0.0f},
+        {"poke", ModelOpArgs(), top, 0.0f},
+        {"subdivide", ModelOpArgs(), ModelOpSelection(), 0.0f},
+        {"subdivide_surface", ModelOpArgs().Set("levels", 1), ModelOpSelection(), 0.05f},
+        {"smooth", ModelOpArgs().Set("amount", 0.2), ModelOpSelection(), 0.0f},
+        {"hollow", ModelOpArgs().Set("thickness", 0.02), ModelOpSelection(), 0.0f},
+        {"mirror", ModelOpArgs(), ModelOpSelection(), 0.0f},
+        {"array", ModelOpArgs().Set("count", 3), ModelOpSelection(), 0.0f},
+        {"radial_array", ModelOpArgs().Set("count", 3), ModelOpSelection(), 0.0f},
+        {"weld", ModelOpArgs(), ModelOpSelection(), 0.0f, true},     // nothing to join on two closed boxes
+        {"repair", ModelOpArgs(), ModelOpSelection(), 0.0f, true},
+        {"simplify", ModelOpArgs().Set("keep", 0.5), ModelOpSelection(), 0.05f},
+        {"quad_remesh", ModelOpArgs().Set("faces", 300), ModelOpSelection(), 0.05f},
+        {"voxel_remesh", ModelOpArgs().Set("size", 0.05), ModelOpSelection(), 0.05f},
+        {"boolean", ModelOpArgs().Set("operation", "join").Set("detail", 0.05).With(cutter), ModelOpSelection(), 0.05f},
+        {"boolean", ModelOpArgs().Set("operation", "cut").Set("detail", 0.05).With(cutter), ModelOpSelection(), 0.05f},
+    };
+    for (const Case& c : cases) {
+        Mesh m = base;
+        const ModelOpResult r = RunModelOp(m, c.op, c.args, c.picked);
+        const float wrong = WrongPartShare(m);
+        const bool ok = r.ok && (r.changed || c.mayKeep) && wrong >= 0.0f && wrong <= c.allowWrong + 1e-6f;
+        if (!ok) std::printf("  %s: ok %d changed %d, wrong part share %.3f (%s)\n", c.op, (int)r.ok, (int)r.changed, (double)wrong, r.message.c_str());
+        CHECK(ok);
+        CHECK(m.FindPart("seat") >= 0 && m.FindPart("leg") >= 0);
+        if (std::strcmp(c.op, "boolean") == 0 && c.args.words.size() && c.args.words[0].second == "join") {
+            // The faces that came from the second model are in its part.
+            const int cut = m.FindPart("cutter");
+            int inCutter = 0;
+            for (int t = 0; t < m.TriangleCount(); ++t) if (m.triPart[(std::size_t)t] == cut && Middle(m, t).y > 1.15f) ++inCutter;
+            CHECK(cut >= 0 && inCutter > 0);
+        }
+    }
+
+    // Joined, copied out, hidden and shown, a polygon round trip, the Model File text and the scene record.
+    Mesh joined = base;
+    Mesh third = Mesh::Cube(0.2f);
+    third.SetWholePart("leg");   // the same name joins the same part
+    joined.Combine(third);
+    CHECK(joined.partNames.size() == 2 && joined.PartTriangles(joined.FindPart("leg")).size() == 24);
+    Mesh cut = base;
+    const Mesh off = cut.SeparateFaces(base.PartTriangles(1));
+    CHECK(off.HasParts() && off.PartNameOf(0) == "leg" && cut.HasParts() && cut.TriangleCount() == 12 && cut.PartNameOf(0) == "seat");
+    Mesh hid = base;
+    hid.HideTriangles(base.PartTriangles(0));
+    CHECK(hid.HasParts() && hid.PartNameOf(0) == "leg");
+    hid.RevealHidden();
+    CHECK(hid.HasParts() && WrongPartShare(hid) == 0.0f);
+    const PolyMesh pm = PolyMesh::FromMesh(base);
+    const Mesh back = pm.ToMesh();
+    CHECK(WrongPartShare(back) == 0.0f && back.partNames == base.partNames);
+    PolyMesh parsed;
+    std::string why;
+    CHECK(PolyMesh::Parse(pm.Serialize(), parsed, &why));
+    CHECK(parsed.partNames == base.partNames && WrongPartShare(parsed.ToMesh()) == 0.0f);
+    Mesh named = base;
+    named.partNames[1] = "front left leg";   // a name with spaces survives the file
+    PolyMesh pn;
+    CHECK(PolyMesh::Parse(PolyMesh::FromMesh(named).Serialize(), pn, &why) && pn.partNames[1] == "front left leg");
+    {
+        Scene scene;
+        GameObject* go = scene.CreateGameObject("Stool");
+        auto* mr = go->AddComponent<MeshRenderer>();
+        mr->mesh = named;
+        const std::string text = SceneSerializer::Serialize(scene);
+        Scene again;
+        CHECK(SceneSerializer::Deserialize(again, text, &why));
+        GameObject* g2 = again.Find("Stool");
+        auto* mr2 = g2 ? g2->GetComponent<MeshRenderer>() : nullptr;
+        CHECK(mr2 && mr2->mesh.HasParts() && mr2->mesh.partNames == named.partNames && mr2->mesh.triPart == named.triPart);
+    }
+    // A model with no parts stays without them: nothing is added to it.
+    Mesh plain = Mesh::Cube(1.0f);
+    CHECK(RunModelOp(plain, "subdivide").ok && plain.triPart.empty() && plain.partNames.empty());
+}
+
 int main() {
     TableIsWellFormed();
     EveryRowRunsOnACube();
@@ -734,5 +880,6 @@ int main() {
     BigModelsAreNotRefusedOnAGuess();
     WeldNeverEmptiesTheModel();
     ShapeButtonsAndRowsAreOneThing();
+    PartsGoWithEveryOperation();
     TEST_MAIN_RESULT();
 }

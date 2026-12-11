@@ -6420,3 +6420,30 @@ if(WIN32)
 endif()
 add_test(NAME automation_highpoly COMMAND test_automation_highpoly)
 set_tests_properties(automation_highpoly PROPERTIES TIMEOUT 600)
+
+# How good the models made through the automation commands look (docs/design/automation_capabilities.md, rows M-24 to M-26,
+# MV-13): model.views' picture look (smooth facings, the baked normal map applied), retopology measured against its source
+# (gap both ways, quads, corner angles, slivers), and the sculpt recipes (a head, a layered rock, a tree stump) with their
+# landmarks measured and their game models compared with the sculpts in pictures. With OKAY_SHOT_DIR set it saves the
+# low block, the sculpt and the game model of each recipe.
+add_executable(test_automation_model_quality test_automation_model_quality.cpp)
+target_include_directories(test_automation_model_quality PRIVATE ${PROJECT_SOURCE_DIR}/editor ${PROJECT_SOURCE_DIR}/shared)
+target_link_libraries(test_automation_model_quality PRIVATE okay_editor_core okay::engine)
+if(WIN32)
+    target_link_libraries(test_automation_model_quality PRIVATE comdlg32 ole32 shell32 user32)
+endif()
+add_test(NAME automation_model_quality COMMAND test_automation_model_quality)
+set_tests_properties(automation_model_quality PROPERTIES TIMEOUT 900)
+
+# The modeling benchmark (docs/design/modeling_expansion.md section 3, MV-19): 45 models in nine categories built only
+# through the commands (recipes in tests/model_bench/), each scored on integrity, proportions, outlines, UVs, game
+# readiness, rigging and editability. A baseline: low scores are recorded, not failed; the test checks the harness
+# (fixtures score as expected, every recipe builds). OKAY_BENCH_OUT writes the table as Markdown; OKAY_SHOT_DIR saves pictures.
+add_executable(test_model_benchmark test_model_benchmark.cpp)
+target_include_directories(test_model_benchmark PRIVATE ${PROJECT_SOURCE_DIR}/editor ${PROJECT_SOURCE_DIR}/shared)
+target_link_libraries(test_model_benchmark PRIVATE okay_editor_core okay::engine)
+if(WIN32)
+    target_link_libraries(test_model_benchmark PRIVATE comdlg32 ole32 shell32 user32)
+endif()
+add_test(NAME model_benchmark COMMAND test_model_benchmark)
+set_tests_properties(model_benchmark PROPERTIES TIMEOUT 1200)

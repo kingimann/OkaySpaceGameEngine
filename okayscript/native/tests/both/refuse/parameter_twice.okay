@@ -1,0 +1,5 @@
+// One parameter name twice (OS2004, design note 144).
+function F(long a, long a) -> long {
+    return a
+}
+print(F(1, 2))

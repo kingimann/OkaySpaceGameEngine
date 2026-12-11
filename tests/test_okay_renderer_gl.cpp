@@ -6838,6 +6838,35 @@ int main() {
         CHECK(stOn.occlusionCulled >= 300);              // most of the 400 behind the wall
         CHECK(stOn.items + stOn.occlusionCulled == stOff.items);
         CHECK(big == 0 && mean < 0.05);                  // nothing that shows was left out
+        // Two views through one renderer, one frame each in turn (the editor: the Scene view and the Game view, a camera
+        // preview, viewport.screenshot): a view from behind the wall sees the green balls hidden by it, and its occluder
+        // picture must not leave them out of the front view (2026-12-11: the Scene view's meshes flickered away in scenes
+        // big enough for occlusion culling, the ones the automation builds).
+        SceneRenderer::OcclusionCulling() = true;
+        const Vec3 eyeB{0, 3, -40};
+        const Mat4 vpB = Mat4::Perspective(55.0f, (float)LW / (float)LH, 0.1f, 200.0f) * Mat4::LookAt(eyeB, Vec3{0, 3, 0}, Vec3{0, 1, 0});
+        double worstMean = 0.0;
+        int worstBig = 0;
+        std::uint32_t culledFront = 0, culledBack = 0, otherView = 0;
+        std::vector<std::uint8_t> front;
+        for (int f = 0; f < 12; ++f) {
+            r->RenderScene(s, vpB, eyeB, LW, LH, clear);
+            culledBack += r->Scene3D()->LastStats().occlusionCulled;
+            otherView += r->Scene3D()->LastStats().occlusionOtherView;
+            front = rhitest::Bytes(r->RenderScene(s, vp, eye, LW, LH, clear), LW, LH);
+            culledFront += r->Scene3D()->LastStats().occlusionCulled;
+            otherView += r->Scene3D()->LastStats().occlusionOtherView;
+            int b2 = 0;
+            const double m2 = MeanAbs(off, front, &b2);
+            worstMean = std::max(worstMean, m2);
+            worstBig = std::max(worstBig, b2);
+        }
+        std::printf("  two views in turn: front view against its own picture: worst mean difference %.3f, %d pixels off by more"
+                    " than 40; items left out: front %u, back %u; frames that found the other view's occluders %u\n",
+                    worstMean, worstBig, culledFront, culledBack, otherView);
+        CHECK(worstBig == 0 && worstMean < 0.05);        // the front view never loses what it shows
+        CHECK(otherView > 0);                            // (the two views' pictures did meet)
+        if (shots) rhitest::SaveUpright(std::string(shots) + "/okr_occlusion_two_views.png", rhitest::FlipRows(front.data(), LW, LH), LW, LH);
         SceneRenderer::OcclusionCulling() = true;
     }
 

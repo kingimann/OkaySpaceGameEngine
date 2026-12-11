@@ -1,0 +1,1 @@
+bad/const_array_local_variable.okay:6:25: error OS2020: `L` needs a value known while compiling: constants, literals and calls, not a variable of the function (unknown name `n`)

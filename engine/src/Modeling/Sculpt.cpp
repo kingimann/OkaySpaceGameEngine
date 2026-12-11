@@ -1,5 +1,6 @@
 // Sculpt strokes (see Sculpt.hpp for what each brush does and what this was written from).
 #include "okay/Modeling/Sculpt.hpp"
+#include "okay/Modeling/Measure.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -158,6 +159,7 @@ void BuildGrid(Session& s, float radius) {
 struct Detail {
     Session& s;
     std::vector<int> triSlot;     // carried per triangle (empty: none)
+    std::vector<int> triPart;     // the part id, carried the same way (Mesh::triPart)
     std::vector<Color> triColor;
     long long liveTris = 0;
     int split = 0, collapsed = 0;
@@ -176,6 +178,7 @@ struct Detail {
         s.tri.push_back(a); s.tri.push_back(b); s.tri.push_back(c);
         s.vtris[(std::size_t)a].push_back(id); s.vtris[(std::size_t)b].push_back(id); s.vtris[(std::size_t)c].push_back(id);
         if (!triSlot.empty()) triSlot.push_back(triSlot[(std::size_t)from]);
+        if (!triPart.empty()) triPart.push_back(triPart[(std::size_t)from]);
         if (!triColor.empty()) triColor.push_back(triColor[(std::size_t)from]);
         ++liveTris;
         return id;
@@ -323,6 +326,9 @@ float Clamp01(float v) { return std::min(std::max(v, 0.0f), 1.0f); }
 
 const char* SculptBrushWord(SculptBrushKind k) { const int i = (int)k; return i >= 0 && i < 10 ? kBrushWords[i] : "draw"; }
 int SculptBrushFromWord(const std::string& word) { for (int i = 0; i < 10; ++i) if (word == kBrushWords[i]) return i; return -1; }
+namespace { const char* const kSnapWords[6] = {"off", "nearest", "along_x", "along_y", "along_z", "toward_axis"}; }
+const char* SculptSnapWord(SculptSnap s) { const int i = (int)s; return i >= 0 && i < 6 ? kSnapWords[i] : "off"; }
+int SculptSnapFromWord(const std::string& word) { for (int i = 0; i < 6; ++i) if (word == kSnapWords[i]) return i; return word == "on" ? 1 : -1; }
 const char* SculptFalloffWord(SculptFalloff f) { const int i = (int)f; return i >= 0 && i < 6 ? kFalloffWords[i] : "smooth"; }
 int SculptFalloffFromWord(const std::string& word) { for (int i = 0; i < 6; ++i) if (word == kFalloffWords[i]) return i; return -1; }
 
@@ -381,25 +387,63 @@ SculptStrokeReport SculptStroke(Mesh& m, const std::vector<Vec3>& pathIn, const 
         detail.liveTris = 0;
         for (std::size_t t = 0; t * 3 < s.tri.size(); ++t) if (s.tri[t * 3] >= 0) ++detail.liveTris;
         if ((int)m.triSlot.size() == m.TriangleCount()) detail.triSlot = m.triSlot;
+        if (m.HasParts()) detail.triPart = m.triPart;
         if (m.HasFaceColors()) detail.triColor = m.triColors;
     }
     rep.setupSeconds = Since(t0);
 
-    // ---- Dabs along the path ----
+    // ---- Dabs along the path (each point first on the surface, when asked) ----
+    std::vector<Vec3> snapped;
+    const bool snapping = opt.snap != SculptSnap::Off;
+    if (snapping) {
+        // Points at most a radius apart are snapped, so a line between two points on a curved or cornered surface
+        // follows the surface instead of cutting through it.
+        std::vector<Vec3> dense;
+        dense.push_back(pathIn[0]);
+        for (std::size_t i = 1; i < pathIn.size(); ++i) {
+            const Vec3 a = pathIn[i - 1], b = pathIn[i];
+            const int pieces = std::clamp((int)std::ceil((b - a).Magnitude() / opt.radius), 1, 256);
+            for (int k = 1; k <= pieces; ++k) dense.push_back(a + (b - a) * ((float)k / (float)pieces));
+        }
+        snapped.reserve(dense.size());
+        for (const Vec3& q : dense) {
+            Vec3 at = q;
+            if (opt.snap == SculptSnap::Nearest) {
+                float best = 1e30f;
+                for (std::size_t g = 0; g < s.pos.size(); ++g) {
+                    const Vec3 dv = s.pos[g] - q;
+                    const float d = dv.x * dv.x + dv.y * dv.y + dv.z * dv.z;
+                    if (d < best) { best = d; at = s.pos[g]; }
+                }
+            } else {
+                // A ray each way along the line; the hit nearest the point wins (no hit: the point stays).
+                Vec3 dir = opt.snap == SculptSnap::AlongX ? Vec3{1, 0, 0} : opt.snap == SculptSnap::AlongY ? Vec3{0, 1, 0} : opt.snap == SculptSnap::AlongZ ? Vec3{0, 0, 1} : Vec3{-q.x, 0, -q.z};
+                const float len = dir.Magnitude();
+                if (len > 1e-9f) {
+                    dir = dir * (1.0f / len);
+                    const RayHit a = RayMeshHit(m, q, dir), b = RayMeshHit(m, q, dir * -1.0f);
+                    if (a.found && (!b.found || a.t <= b.t)) at = a.point;
+                    else if (b.found) at = b.point;
+                }
+            }
+            snapped.push_back(at);
+        }
+    }
+    const std::vector<Vec3>& path = snapping ? snapped : pathIn;
     std::vector<Vec3> dabs;
     {
         const float step = opt.spacing * opt.radius;
-        dabs.push_back(pathIn[0]);
+        dabs.push_back(path[0]);
         float carry = 0.0f;                               // distance walked since the last dab
-        for (std::size_t i = 1; i < pathIn.size(); ++i) {
-            const Vec3 a = pathIn[i - 1], b = pathIn[i];
+        for (std::size_t i = 1; i < path.size(); ++i) {
+            const Vec3 a = path[i - 1], b = path[i];
             const float len = (b - a).Magnitude();
             float at = step - carry;
             while (at <= len) { dabs.push_back(a + (b - a) * (at / len)); at += step; }
             carry = len - (at - step);
             if (dabs.size() > 100000) return refuse("The stroke is too long for its spacing (over 100000 dabs); use a bigger spacing.");
         }
-        if (pathIn.size() > 1 && carry > step * 0.5f) dabs.push_back(pathIn.back());
+        if (path.size() > 1 && carry > step * 0.5f) dabs.push_back(path.back());
     }
     const int axis = opt.symmetryAxis;
     const bool sym = axis >= 0 && axis <= 2;
@@ -550,9 +594,11 @@ SculptStrokeReport SculptStroke(Mesh& m, const std::vector<Vec3>& pathIn, const 
             if (s.tri[t * 3] < 0) continue;
             for (int k = 0; k < 3; ++k) out.triangles.push_back(remap[(std::size_t)s.tri[t * 3 + (std::size_t)k]]);
             if (!detail.triSlot.empty()) out.triSlot.push_back(detail.triSlot[t]);
+            if (!detail.triPart.empty()) out.triPart.push_back(detail.triPart[t]);
             if (!detail.triColor.empty()) out.triColors.push_back(detail.triColor[t]);
         }
         if (!out.triSlot.empty()) out.slotColors = m.slotColors;
+        if (!out.triPart.empty()) out.partNames = m.partNames;
         out.sculptMask = std::move(mask);
         m = std::move(out);
         rep.split = detail.split; rep.collapsed = detail.collapsed;

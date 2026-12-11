@@ -1,7 +1,7 @@
 module math_special
 import okay.math
 
-// design note 180: math.Erf, Erfc, Gamma and LogGamma. The reference values were worked out by hand from the functions'
+// design notes 180 and 183: math.Erf, Erfc, Gamma and LogGamma. The reference values were worked out by hand from the functions'
 // definitions in 80-digit decimal arithmetic (erf by its Taylor series, erfc by Laplace's continued fraction above 3,
 // ln Gamma by Stirling's series at x + 40 with the recurrence back, Gamma below 0 by the reflection formula), each at
 // the exact double the literal gives, then rounded to the nearest double: "exact" is that double, "1 ulp" its
@@ -96,6 +96,44 @@ function main() {
     Check("LogGamma", -0.5, 1.2655121234846454)
     Check("LogGamma", -2.5, -0.056243716497674054)
     Check("LogGamma", -10.3, -14.457515440024208)
+    // design note 183: next to the four zeros of LogGamma below 0 (the zero as a double, one double either side, and
+    // further off), worked out the same way by the reflection formula; and Erfc's subnormal answers, rounded once (the
+    // first three were rounded twice before, one subnormal ulp off)
+    Check("LogGamma", -2.4570247382208006, 5.619192358950097e-17)
+    Check("LogGamma", -2.4570247382208, 7.292550612674704e-16)
+    Check("LogGamma", -2.457024738220801, -6.168712140884665e-16)
+    Check("LogGamma", -2.4570247372208005, 1.5156036344734946e-09)
+    Check("LogGamma", -2.4570250382208005, -4.5468059703039974e-07)
+    Check("LogGamma", -2.4560247382208007, 0.0015204631889919307)
+    Check("LogGamma", -2.4670247382208004, -0.014671527013818835)
+    Check("LogGamma", -2.7476826467274127, 1.733509244024501e-16)
+    Check("LogGamma", -2.7476826467274122, -6.767913369021244e-16)
+    Check("LogGamma", -2.747682646727413, 1.0234931857070284e-15)
+    Check("LogGamma", -2.7476826457274126, -1.91435016107953e-09)
+    Check("LogGamma", -2.7476829467274126, 5.74305917534673e-07)
+    Check("LogGamma", -2.746682646727413, -0.0019047950288372643)
+    Check("LogGamma", -2.7576826467274125, 0.020121762357672168)
+    Check("LogGamma", -3.14358088834998, 1.6978655906121085e-15)
+    Check("LogGamma", -3.1435808883499794, 5.153716599585995e-15)
+    Check("LogGamma", -3.1435808883499803, -1.7579854183617677e-15)
+    Check("LogGamma", -3.1435808873499798, 7.781887025704318e-09)
+    Check("LogGamma", -3.14358118834998, -2.3345630705592723e-06)
+    Check("LogGamma", -3.14258088834998, 0.007807828857677956)
+    Check("LogGamma", -3.1535808883499796, -0.07534240258968641)
+    Check("LogGamma", -3.955294284858598, -4.14382750757705e-16)
+    Check("LogGamma", -3.9552942848585975, -9.618158645865089e-15)
+    Check("LogGamma", -3.9552942848585984, 8.789393144349778e-15)
+    Check("LogGamma", -3.955294283858598, -2.072506272327095e-08)
+    Check("LogGamma", -3.955294584858598, 6.217540906777195e-06)
+    Check("LogGamma", -3.954294284858598, -0.020477015279355738)
+    Check("LogGamma", -3.9652942848585977, 0.23691641988345524)
+    Check("Erfc", 26.553597583253595, 1.284572492297514e-308)
+    Check("Erfc", 26.562255652750576, 8.107623322945334e-309)
+    Check("Erfc", 26.57651246741526, 3.798777752071644e-309)
+    Check("Erfc", 26.6, 1.088512588544227e-309)
+    Check("Erfc", 26.9, 1.1522406e-316)
+    Check("Erfc", 27.0, 5.23705e-319)
+    Check("Erfc", 27.2, 1e-323)
     // special values (ISO C Annex F.10.5)
     print($"{math.Erf(0.0)} {math.Erf(-0.0)} {math.Erf(math.INF)} {math.Erf(-math.INF)} {math.Erf(7.0)}")
     print($"{math.Erfc(math.INF)} {math.Erfc(-math.INF)} {math.Erfc(0.0)} {math.Erfc(28.0)} {math.Erfc(-7.0)}")

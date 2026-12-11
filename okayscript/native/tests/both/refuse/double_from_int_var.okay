@@ -1,0 +1,4 @@
+// An int variable given to a double (design note 190): natively "expected double, found int" (a literal may).
+int i = 1
+double d = i
+print(d)

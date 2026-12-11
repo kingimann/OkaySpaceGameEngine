@@ -1,0 +1,24 @@
+// design note 156: a generic function given where a function type is wanted (a declared variable, a parameter, a
+// field): its type arguments are worked out from that type.
+function Twice<T>(T x) -> T {
+    return x + x
+}
+function Pair<A, B>(A a, B b) -> long {
+    return a as long + b as long
+}
+function Apply(long[] xs, (long) => long f) -> long {
+    long total = 0
+    foreach (x in xs) total += f(x)
+    return total
+}
+struct Holder {
+    public (double) => double op
+}
+(int) => int f = Twice
+print(f(21))
+long[3] xs = [1, 2, 3]
+print(Apply(xs[..], Twice))
+var h = Holder { op = Twice }
+print(h.op(1.25))
+(int, long) => long p = Pair
+print(p(2, 3))

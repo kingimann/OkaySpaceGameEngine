@@ -1,0 +1,20 @@
+Space é game
+1280 720
+false
+1.5
+100
+300.0
+lit\eral
+1979-05-27T07:32:00Z
+2
+rat
+5
+2
+line 2, column 1: the key is defined twice
+line 2, column 1: the table is defined twice
+line 1, column 5: an integer cannot start with 0 (write 0x, 0o or 0b for another base)
+line 1, column 5: not a number: an integer is digits, with underscores only between two of them
+line 1, column 10: a string is not closed on its line
+line 1, column 5: not a number: an integer is digits, with underscores only between two of them
+line 3, column 1: the table was made by dotted keys; a [header] cannot define it again
+line 1, column 14: expected a key

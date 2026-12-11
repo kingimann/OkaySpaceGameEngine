@@ -135,6 +135,8 @@ public:
     struct Stats {
         std::uint32_t items = 0;           ///< visible items drawn in the colour pass
         std::uint32_t shadowCasters = 0;   ///< draws in the shadow views
+        std::uint32_t casterList = 0;      ///< the frame's shadow casters (GatherCasters: the scene is walked once a frame)
+        std::uint32_t casterTests = 0;     ///< caster x shadow view tests, at most (the cache keys and the draws walk only the casters)
         std::uint32_t cascades = 0;
         std::uint32_t fogCascades = 0;           ///< a traced frame's sun cascades, drawn for the volumetric fog only (views 62-65)
         std::uint32_t lights = 0;
@@ -224,6 +226,7 @@ public:
         std::uint32_t occluders = 0;             ///< items drawn into this frame's occluder depth (OcclusionCulling)
         std::uint32_t occlusionCulled = 0;       ///< items left out of the colour pass: behind last frame's occluders
         bool occlusionReady = false;             ///< an occluder depth from an earlier frame was there to test against
+        std::uint32_t occlusionOtherView = 0;    ///< 1: the occluder depth there was another view's, so nothing was tested
         std::uint32_t gpuCasters = 0;            ///< sun casters handed to the GPU culling pass (GpuShadowCulling)
         std::uint32_t gpuCasterGroups = 0;       ///< their mesh groups: one indirect draw per group and cascade
         std::uint64_t meshUploadBytes = 0;       ///< mesh bytes sent to the device this frame
@@ -512,6 +515,26 @@ private:
     void BindEntry(const MeshEntry& e, std::uint32_t first = 0, std::uint32_t count = 0xffffffffu);
     /// A mesh object stops using its entry; the entry is freed when no object uses it.
     void DropLinkEntry(MeshLink& l);
+    /// The frame's shadow casters, gathered once a frame (GatherCasters, when shadows are on): every object that casts
+    /// into some shadow view (visibility::Frame::ShadowCasterAnyView) with what each view's tests need. DrawCasters,
+    /// ShadowViewKey and GpuCastersPrepare walk this list instead of the whole scene: they ran once per cascade and per
+    /// local light tile, each looking up the object's components and working out its matrix and sphere again (editor
+    /// speed, 2026-12-11: every object and every shadowed light added that work to every view).
+    void GatherCasters(const Scene& scene, const GameObject* ignore);
+public:
+    struct FrameCaster {
+        GameObject* go = nullptr;
+        const Mesh* mesh = nullptr;             ///< the mesh it casts with (the camera's LOD, ShadowLodBias)
+        const MeshRenderer* mr = nullptr;
+        Mat4 model;                             ///< object -> world
+        Vec3 c; float r = 0.0f;                 ///< world bounding sphere (ObjectWorldSphere) when `sphere`
+        bool sphere = false;                    ///< false: no sphere, never culled (as CulledByFrustum)
+        bool deformed = false;                  ///< a Character or SkinnedMesh on it: never instanced, never cached
+        bool seeThrough = false;                ///< drawn into the tint maps instead in a frame that has them
+        bool onGpu = false;                     ///< GpuCastersPrepare took it: the GPU culls and draws it in the cascades
+    };
+private:
+    std::vector<FrameCaster> m_frameCasters;
     /// The shadow casters of one view (a cascade or a local tile): `lightVp` the light's view-projection, `range` the
     /// light whose range limits the casters (local tiles), null for the sun. Copies of one static mesh draw instanced.
     /// `minDiameter` (world units, sun cascades only; 0 = none): casters whose bounding sphere is narrower are left out.
@@ -552,8 +575,11 @@ private:
     /// m_fogDepthRt at w x h (the frame's full-size distance picture: the volumetric fog's and the water's).
     bool EnsureFullDepthTarget(int w, int h);
     /// Occlusion culling: the occluder depth that has arrived becomes m_occ; the items it hides are left out of m_occItems;
-    /// this frame's occluders are drawn and their read-back started. Returns the colour pass's item list.
-    const std::vector<visibility::Item>& OcclusionCull(const std::vector<visibility::Item>& items, const Mat4& vp, const Vec3& eye);
+    /// this frame's occluders are drawn and their read-back started. Returns the colour pass's item list. A picture is only
+    /// tested in frames of the view it was drawn for (`vp` close to its camera, the same `w` x `h`, SameView): another
+    /// view's occluders (the editor's Game view, a camera preview, viewport.screenshot) would hide what this one shows.
+    const std::vector<visibility::Item>& OcclusionCull(const std::vector<visibility::Item>& items, const Mat4& vp, const Vec3& eye,
+                                                       int w, int h);
     bool EnsureShadowAtlas(int w, int h);
     void Uniform(const char* name, const float* v, std::uint16_t n = 1);
     bool MakeProgram(int which, const ProgramBinaries& b);   // 0 lit, 1 shadow
@@ -717,6 +743,9 @@ private:
     int PickViewSlot(const Mat4& vp, int w, int h);
     /// The slot PickViewSlot would pick for this camera, without taking one (-1: none matches).
     int FindViewSlot(const Mat4& vp, int w, int h) const;
+    /// Whether two view-projections are one camera a frame or so apart (every element within a quarter of its size, plus a
+    /// quarter): FindViewSlot's rule. `distance` gets the sum of the differences.
+    static bool SameView(const Mat4& a, const Mat4& b, float* distance = nullptr);
     PassProgram* BindOpaqueItem(const visibility::Item& it, PassProgram& plain, PassProgram& skinned, bool seeThrough = false);
     void DrawMotion(std::uint16_t view, int mode, const Mat4& jitteredVp, const Mat4& vp, const Vec3& eye, int w, int h);
 
@@ -753,6 +782,9 @@ private:
     RenderTargetHandle m_occRt;               // the occluders' distance (kOccW x kOccH), read back without waiting
     bool m_occReading = false;                // a read-back of m_occRt is under way
     Mat4 m_occReadVp;                         // the view the picture under way was drawn with
+    int m_occReadW = 0, m_occReadH = 0;       // and the size of the frame it was drawn for
+    Mat4 m_occPicVp;                          // the view of the picture in m_occ (tested only in frames of that view)
+    int m_occPicW = 0, m_occPicH = 0;
     bool m_occValid = false;                  // m_occ holds an arrived picture
     int m_occPause = 0;                       // frames left without occlusion (the last test hid almost nothing)
     optimize::OcclusionBuffer m_occ{160, 90};
@@ -952,6 +984,16 @@ private:
     /// `groupKey` (optional): fills the values `set` gives an item besides its matrix; copies share a draw only when
     /// theirs are equal, and an item it returns false for draws alone (the motion passes).
     using PassKey = std::array<float, 8>;
+    /// Per visible item of this frame (visibility::Current().items, by place), worked out once: kItemDecal (a Decal's cut
+    /// mesh), kItemDeformed (a Character or SkinnedMesh on it). The passes that walk the items (DrawOpaqueItems for the
+    /// colour, distance, motion and traced passes, DrawDeformedMotion) read these instead of asking every object for its
+    /// components again in each pass (editor speed, 2026-12-11).
+    enum : std::uint8_t { kItemDecal = 1, kItemDeformed = 2 };
+    const std::vector<std::uint8_t>& ItemFacts();
+    std::vector<std::uint8_t> m_itemFacts;
+    const void* m_itemFactsOf = nullptr;
+    std::size_t m_itemFactsCount = 0;
+    std::uint64_t m_itemFactsFrame = ~std::uint64_t{0};
     void DrawOpaqueItems(std::uint16_t view, PassProgram& prog, PassProgram& skinProg,
                          const std::function<bool(const visibility::Item&)>& pick,
                          const std::function<void(PassProgram&, const visibility::Item&)>& set,

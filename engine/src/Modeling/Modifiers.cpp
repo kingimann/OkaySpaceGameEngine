@@ -103,6 +103,7 @@ Mesh ArrayCopies(const Mesh& in, int count, const Vec3& step) {
         for (int t : in.triangles) out.triangles.push_back(t + base);
         if (fc) out.triColors.insert(out.triColors.end(), in.triColors.begin(), in.triColors.end());
         if (sl) out.triSlot.insert(out.triSlot.end(), in.triSlot.begin(), in.triSlot.end());   // every copy keeps its material slots
+        if (in.HasParts()) out.triPart.insert(out.triPart.end(), in.triPart.begin(), in.triPart.end());   // and its parts
         if (pf) for (int id : in.polyFace) out.polyFace.push_back(id + c * (maxId + 1));
     }
     if (!uv) out.uvs.clear();
@@ -135,9 +136,11 @@ template <class Xf> Mesh CopiesWith(const Mesh& in, int count, Xf xf) {
         for (int t : in.triangles) out.triangles.push_back(t + base);
         if (fc) out.triColors.insert(out.triColors.end(), in.triColors.begin(), in.triColors.end());
         if (sl) out.triSlot.insert(out.triSlot.end(), in.triSlot.begin(), in.triSlot.end());
+        if (in.HasParts()) out.triPart.insert(out.triPart.end(), in.triPart.begin(), in.triPart.end());
         if (pf) for (int id : in.polyFace) out.polyFace.push_back(id + c * (maxId + 1));
     }
     out.slotColors = in.slotColors;
+    out.partNames = in.partNames;
     if (!sl) out.triSlot.clear();
     SyncPolyFace(out);
     return out;
@@ -186,6 +189,7 @@ void HashMesh(std::uint64_t& h, const Mesh& m) {
     if (!m.vertexColors.empty()) HashBytes(h, m.vertexColors.data(), m.vertexColors.size() * sizeof(m.vertexColors[0]));
     if (!m.triSlot.empty()) HashBytes(h, m.triSlot.data(), m.triSlot.size() * sizeof(int));
     if (!m.slotColors.empty()) HashBytes(h, m.slotColors.data(), m.slotColors.size() * sizeof(m.slotColors[0]));
+    if (!m.triPart.empty()) HashBytes(h, m.triPart.data(), m.triPart.size() * sizeof(int));
     std::size_t nn = m.normals.size(); HashBytes(h, &nn, sizeof nn);
 }
 
@@ -198,7 +202,7 @@ bool ApplyModifier(const Mesh& in, const MeshModifier& mod, const ModifierContex
                    Mesh& out, std::string* error) {
     const bool ok = ApplyModifierImpl(in, mod, ctx, out, error);
     // Whatever list the modifier left at the wrong size (UVs, vertex colours, slots, face colours) is rebuilt from the input.
-    if (ok && (in.HasUVs() || in.HasVertexColors() || in.HasSlots() || in.HasFaceColors() || in.HasCornerUVs() || !in.seams.empty())) out.InheritAttributes(in);
+    if (ok && (in.HasUVs() || in.HasVertexColors() || in.HasSlots() || in.HasFaceColors() || in.HasCornerUVs() || in.HasParts() || !in.seams.empty())) out.InheritAttributes(in);
     return ok;
 }
 

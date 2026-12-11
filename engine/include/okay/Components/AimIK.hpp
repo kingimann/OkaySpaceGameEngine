@@ -28,7 +28,7 @@
 
 namespace okay {
 
-class AimIK : public Component {
+class AimIK final : public Component {
 public:
     int ExecutionOrder() const override { return 110; }   // last: aims from the final body pose
     Transform* bone = nullptr;         ///< the bone to aim (defaults to this object's transform)

@@ -683,9 +683,29 @@ gold 3
 2
 ```
 
+**The first n in order** (design note 184, **Implemented** on all three targets and in `okayscript script`).
+`xs.PartialSort(n)` puts the `n` smallest items first, smallest first, and leaves the rest after them in no promised
+order; it takes about length × log n steps, so the top ten of a long leaderboard cost far less than sorting it all.
+`PartialSortBy(n, before)` takes an order function as `SortBy` does; `Reverse()` turns a List around in place.
+
+```okayscript vm
+List<long> scores = [40, 95, 12, 77, 95, 63, 8, 88]
+scores.PartialSortBy(3, (long a, long b) => a > b)
+print($"{scores[0]} {scores[1]} {scores[2]}")
+List<long> order = [1, 2, 3]
+order.Reverse()
+print(order.Join(","))
+```
+
+```output
+95 95 88
+3,2,1
+```
+
 ## Set and Deque
 
-**Status: Implemented** (design note 118) on all three targets; in the prelude.
+**Status: Implemented** (design note 118) on all three targets; in the prelude. `Deque<T>`, `PriorityQueue<T>` and
+`PriorityQueueBy<T>` are in `okayscript script` too (design note 184).
 
 `Set<T>` holds each value at most once and finds it by its hash (a `Map<T, bool>` underneath, so the same keys work:
 numbers, text, and structs with `Hash` and `==`). `Add(value)` gives `true` when the value is new. It has no order;

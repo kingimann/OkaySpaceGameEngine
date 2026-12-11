@@ -13,12 +13,15 @@
 // O'Neill's PCG paper), so a seed gives the same numbers on both sides; the calendar is okay.time's (days from the
 // civil date by the 400-year cycle). Written for this project from the native library's documented rules; no code of
 // another project.
+#include "StdlibShared.hpp"
 #include "okayscript/Stdlib.hpp"
 #include "okayscript/CoreBuiltins.hpp"
 #include "okayscript/detail/Support.hpp"
 #include "okayscript/detail/Text.hpp"
+#include <cerrno>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <functional>
 #include <cstdint>
 #include <cstring>
@@ -30,89 +33,8 @@
 
 namespace okayscript {
 
+namespace libmod {
 namespace {
-
-using V = Value;
-using U64 = std::uint64_t;
-
-// Constants are typed values whatever the model (they are made before it is on).
-// ---- typed values (the typed number model of `okayscript script`; with it off, the engine's rules: a 64-bit whole
-// number and a 32-bit float)
-V Typed(std::int64_t v, IntKind k) { return detail::TypedNumbersOn() ? V::Int(v, k) : V::Int(v); }
-V Long(std::int64_t v) { return Typed(v, IntKind::I64); }
-V Int(std::int64_t v) { return Typed(v, IntKind::I32); }
-V ULong(U64 v) { return Typed((std::int64_t)v, IntKind::U64); }
-V UInt(std::uint32_t v) { return Typed((std::int64_t)v, IntKind::U32); }
-V Real(double d, bool f32) {
-    return detail::TypedNumbersOn() ? V::MakeReal(d, f32 ? RealKind::F32 : RealKind::F64) : V{(float)d};
-}
-
-// Argument i as a float or double (okay.math's `T: Floating`): a whole number is refused, as natively.
-double FloatArg(Args& a, std::size_t i, bool& f32) {
-    if (i < a.Size()) {
-        if (const okayscript::Real* r = a[i].RealPtr()) { f32 = r->kind == RealKind::F32; return r->v; }
-        if (const float* f = a[i].NumberPtr()) { f32 = false; return *f; }   // a number of the engine's rules
-    }
-    if (i >= a.Size()) a.Fail("argument " + std::to_string(i + 1) + " is missing (a float or double)");
-    a.Fail("argument " + std::to_string(i + 1) + " must be a float or double, got " +
-           (a[i].IsNumber() ? std::string("a whole number") : std::string(detail::ValueKindName(a[i]))));
-}
-// Argument i as a whole number (any whole-number type; an unsigned long keeps its bits).
-std::int64_t IntArg(Args& a, std::size_t i) {
-    if (i < a.Size()) {
-        if (const std::int64_t* p = detail::IntOf(a[i])) return *p;
-        if (const float* f = a[i].NumberPtr()) if (*f == std::floor(*f)) return (std::int64_t)*f;
-    }
-    if (i >= a.Size()) a.Fail("argument " + std::to_string(i + 1) + " is missing (a whole number)");
-    a.Fail("argument " + std::to_string(i + 1) + " must be a whole number, got " + detail::ValueKindName(a[i]));
-}
-std::int64_t IntOr(Args& a, std::size_t i, std::int64_t dflt) { return i < a.Size() ? IntArg(a, i) : dflt; }
-std::int64_t FieldInt(const Value::MapRef& m, const char* k) {
-    auto it = m->find(k);
-    if (it == m->end()) return 0;
-    if (const std::int64_t* p = detail::IntOf(it->second)) return *p;
-    return (std::int64_t)it->second.AsNumber();
-}
-Value::MapRef Self(Args& a, const char* type) {
-    auto m = a.Size() ? a[0].AsMap() : nullptr;
-    if (!m || !m->count("__lib") || (*m)["__lib"].AsString() != type) a.Fail(std::string("needs a ") + type);
-    return m;
-}
-V Object(const char* type) {
-    V o = V::MakeMap();
-    (*o.AsMap())["__lib"] = V{std::string(type)};
-    return o;
-}
-// The number kind of a typed whole number (an untyped literal: int, as natively).
-IntKind KindOf(const V& v) {
-    const Int64* p = v.IntValuePtr();
-    return !p || p->kind == IntKind::Lit || p->kind == IntKind::Legacy ? IntKind::I32 : p->kind;
-}
-bool IsUnsigned(IntKind k) { return k == IntKind::U8 || k == IntKind::U16 || k == IntKind::U32 || k == IntKind::U64 || k == IntKind::Char; }
-
-V Marked(const std::string& mod) { V m = V::MakeMap(); (*m.AsMap())["__okay"] = V{mod}; return m; }
-// A module's value: the name of each function, and its constants ("__okay": the module's name, for messages).
-struct ModuleBuilder {
-    Interpreter& in;
-    std::string mod;
-    V exports = Marked(mod);
-    void Fn(const std::string& name, NativeFn fn, Arity arity) {
-        const std::string full = "okay." + mod + "." + name;
-        in.Define(full, std::move(fn), arity);
-        V f = V::MakeMap();
-        (*f.AsMap())["__fn"] = V{full};
-        (*exports.AsMap())[name] = f;
-    }
-    void Const(const std::string& name, const V& v) { (*exports.AsMap())[name] = v; }
-    void Method(const std::string& type, const std::string& name, NativeFn fn, Arity arity) {
-        in.Define(type + "." + name, std::move(fn), arity);
-    }
-    ~ModuleBuilder() {
-        auto& lib = in.Rt().library;
-        if (!lib) lib = std::make_shared<std::map<std::string, V>>();
-        (*lib)[mod] = exports;
-    }
-};
 
 // ---- okay.math ---------------------------------------------------------------------------------------------------
 // IEEE 754's minimumNumber / maximumNumber on doubles (a NaN is missing, -0 below +0), as okay.math's Min and Max.
@@ -227,6 +149,15 @@ void InstallMath(Interpreter& in) {
         n = n > 4000 ? 4000 : (n < -4000 ? -4000 : n);
         return f32 ? Real(std::ldexp((float)x, (int)n), true) : Real(std::ldexp(x, (int)n), false);
     }, Arity::Exactly(2));
+    m.Fn("Frexp", [](Args& a) {   // x = m * 2^exponent, |m| in [0.5, 1); exponent 0 for zeros, infinities, NaN
+        bool f32 = false;
+        const double x = FloatArg(a, 0, f32);
+        RefIn(a, 1);
+        int e = 0;
+        double r = x + x;
+        if (std::isfinite(x) && x != 0.0) r = std::frexp(x, &e);
+        return RefReturn(a, Real(r, f32), {{1, Long(e)}});
+    }, Arity::Exactly(2));
     m.Fn("Abs", [](Args& a) {
         if (const okayscript::Real* r = a[0].RealPtr()) return Real(std::fabs(r->v), r->kind == RealKind::F32);
         const std::int64_t x = IntArg(a, 0);
@@ -274,8 +205,121 @@ V Pieces(const std::string& s, const std::string& sep, bool lines) {
     return out;
 }
 
+// okay.text's ParseI64: an optional sign and the digits 0-9, within a long.
+bool ParseWhole(const std::string& s, std::int64_t& out) {
+    std::size_t i = 0;
+    bool negative = false;
+    if (!s.empty() && (s[0] == '-' || s[0] == '+')) { negative = s[0] == '-'; i = 1; }
+    if (i == s.size()) return false;
+    const U64 limit = negative ? 9223372036854775808ull : 9223372036854775807ull;
+    U64 v = 0;
+    for (; i < s.size(); ++i) {
+        if (s[i] < '0' || s[i] > '9') return false;
+        const U64 d = (U64)(s[i] - '0');
+        if (v > (limit - d) / 10) return false;
+        v = v * 10 + d;
+    }
+    out = negative ? (std::int64_t)(0 - v) : (std::int64_t)v;
+    return true;
+}
+// okay.text's ParseF64Status: 0 a number, 1 not a number (the form okay.text reads: an optional sign, digits with an
+// optional point, an optional exponent; at least one digit), 2 out of range (strtod's ERANGE, which is what the
+// native rule was written to match). The C library's strtod rounds correctly, as okay.text does.
+int ParseDecimal(const std::string& s, double& out) {
+    std::size_t i = 0, digits = 0;
+    if (i < s.size() && (s[i] == '-' || s[i] == '+')) ++i;
+    while (i < s.size() && s[i] >= '0' && s[i] <= '9') { ++i; ++digits; }
+    if (i < s.size() && s[i] == '.') { ++i; while (i < s.size() && s[i] >= '0' && s[i] <= '9') { ++i; ++digits; } }
+    if (digits == 0) return 1;
+    if (i < s.size() && (s[i] == 'e' || s[i] == 'E')) {
+        ++i;
+        if (i < s.size() && (s[i] == '-' || s[i] == '+')) ++i;
+        if (i == s.size()) return 1;
+        for (; i < s.size(); ++i) if (s[i] < '0' || s[i] > '9') return 1;
+    }
+    if (i != s.size()) return 1;
+    errno = 0;
+    out = std::strtod(s.c_str(), nullptr);
+    return errno == ERANGE ? 2 : 0;
+}
+const std::vector<std::string> kParseError = {"NotANumber", "OutOfRange"};
+// A `char` argument (a code point, or one character of text) as its UTF-8 text.
+std::string FillChar(Args& a, std::size_t i) {
+    if (a[i].IsString()) return a.String(i);
+    return detail::Utf8Encode((std::uint32_t)IntArg(a, i));
+}
+
 void InstallText(Interpreter& in) {
     ModuleBuilder m{in, "text"};
+    m.Const("ParseError", EnumConst("ParseError", kParseError));
+    m.Fn("ParseLong", [](Args& a) {
+        const std::string s = a.String(0);
+        std::int64_t v = 0;
+        if (ParseWhole(s, v)) return Long(v);
+        std::size_t i = !s.empty() && (s[0] == '-' || s[0] == '+') ? 1 : 0;
+        if (i == s.size()) ThrowCase("ParseError", kParseError, 0);
+        for (; i < s.size(); ++i) if (s[i] < '0' || s[i] > '9') ThrowCase("ParseError", kParseError, 0);
+        ThrowCase("ParseError", kParseError, 1);
+    }, Arity::Exactly(1));
+    m.Fn("ParseDouble", [](Args& a) {
+        double v = 0;
+        const int status = ParseDecimal(a.String(0), v);
+        if (status != 0) ThrowCase("ParseError", kParseError, (std::size_t)status - 1);
+        return Real(v, false);
+    }, Arity::Exactly(1));
+    m.Fn("ParseHex", [](Args& a) {
+        const std::string s = a.String(0);
+        if (s.empty()) ThrowCase("ParseError", kParseError, 0);
+        U64 v = 0;
+        for (char c : s) {
+            const int d = detail::HexDigit(c);
+            if (d < 0) ThrowCase("ParseError", kParseError, 0);
+            if ((v >> 60) != 0) ThrowCase("ParseError", kParseError, 1);
+            v = (v << 4) | (U64)d;
+        }
+        return ULong(v);
+    }, Arity::Exactly(1));
+    m.Fn("ParseI64", [](Args& a) {
+        V out = RefIn(a, 1);
+        std::int64_t v = 0;
+        const bool ok = ParseWhole(a.String(0), v);
+        return RefReturn(a, V{ok}, {{1, ok ? Long(v) : out}});
+    }, Arity::Exactly(2));
+    m.Fn("ParseF64", [](Args& a) {
+        V out = RefIn(a, 1);
+        double v = 0;
+        const int status = ParseDecimal(a.String(0), v);
+        return RefReturn(a, V{status != 1}, {{1, status != 1 ? Real(v, false) : out}});
+    }, Arity::Exactly(2));
+    // HexDecode(text, ref out) and PercentDecode(text, ref out, plusIsSpace = false): the bytes added to out; false,
+    // and out as it was, for broken text (okay.text's strict rules, not the lenient hex_decode and url_decode)
+    m.Fn("HexDecode", [](Args& a) {
+        V out = RefIn(a, 1);
+        const std::string t = a.String(0);
+        std::string got;
+        const bool ok = detail::HexDecode(t, got);
+        return RefReturn(a, V{ok}, {{1, ok ? V{out.AsString() + got} : out}});
+    }, Arity::Exactly(2));
+    m.Fn("PercentDecode", [](Args& a) {
+        V out = RefIn(a, 1);
+        const std::string t = a.String(0);
+        const bool plus = a.Size() > 2 && a.Bool(2);
+        std::string got;
+        bool ok = true;
+        for (std::size_t i = 0; ok && i < t.size();) {
+            const char c = t[i];
+            if (c == '%') {
+                const int hi = i + 2 < t.size() ? detail::HexDigit(t[i + 1]) : -1, lo = i + 2 < t.size() ? detail::HexDigit(t[i + 2]) : -1;
+                if (hi < 0 || lo < 0) { ok = false; break; }
+                got += (char)(hi * 16 + lo);
+                i += 3;
+                continue;
+            }
+            got += c == '+' && plus ? ' ' : c;
+            ++i;
+        }
+        return RefReturn(a, V{ok}, {{1, ok ? V{out.AsString() + got} : out}});
+    }, Arity::Between(2, 3));
     auto S = [](Args& a, std::size_t i) { return a.String(i); };
     m.Fn("Find", [S](Args& a) { const std::size_t at = S(a, 0).find(S(a, 1)); return Long(at == std::string::npos ? -1 : (std::int64_t)at); }, Arity::Exactly(2));
     m.Fn("FindLast", [S](Args& a) { return Long(FindLast(S(a, 0), S(a, 1))); }, Arity::Exactly(2));
@@ -320,6 +364,41 @@ void InstallText(Interpreter& in) {
     m.Fn("ToUpper", [S](Args& a) { std::string s = S(a, 0); for (char& c : s) if (c >= 'a' && c <= 'z') c = (char)(c - 32); return V{s}; }, Arity::Exactly(1));
     m.Fn("ToLower", [S](Args& a) { std::string s = S(a, 0); for (char& c : s) if (c >= 'A' && c <= 'Z') c = (char)(c + 32); return V{s}; }, Arity::Exactly(1));
     m.Fn("CharCount", [S](Args& a) { return ULong(detail::Utf8Decode(S(a, 0)).size()); }, Arity::Exactly(1));
+    // AlignLeft/AlignRight/AlignCenter(s, width, fill = ' ') and GroupDigits(n, separator = ','): okay.text's rules
+    // (design note 184; a width in characters, text at least as wide comes back as it is)
+    auto align = [S](int where) {
+        return [S, where](Args& a) {
+            const std::string s = S(a, 0);
+            const std::int64_t width = IntArg(a, 1);
+            const std::string fill = a.Size() > 2 ? FillChar(a, 2) : std::string(" ");
+            const std::int64_t have = (std::int64_t)detail::Utf8Decode(s).size();
+            if (have >= width) return V{s};
+            const std::int64_t pad = width - have, before = where == 1 ? pad : where == 2 ? pad / 2 : 0;
+            std::string out;
+            for (std::int64_t i = 0; i < before; ++i) out += fill;
+            out += s;
+            for (std::int64_t i = before; i < pad; ++i) out += fill;
+            return V{out};
+        };
+    };
+    m.Fn("AlignLeft", align(0), Arity::Between(2, 3));
+    m.Fn("AlignRight", align(1), Arity::Between(2, 3));
+    m.Fn("AlignCenter", align(2), Arity::Between(2, 3));
+    m.Fn("GroupDigits", [](Args& a) {
+        const std::int64_t n = IntArg(a, 0);
+        const std::string sep = a.Size() > 1 ? FillChar(a, 1) : std::string(",");
+        const U64 v = n < 0 ? 0 - (U64)n : (U64)n;
+        const std::string d = std::to_string(v);
+        std::string out = n < 0 ? "-" : "";
+        for (std::size_t i = 0; i < d.size(); ++i) {
+            if (i > 0 && (d.size() - i) % 3 == 0) out += sep;
+            out += d[i];
+        }
+        return V{out};
+    }, Arity::Between(1, 2));
+    // `s.AsStr()` and `s.Copy()` of a string: the text itself (a script's text is one type, design note 182)
+    in.Define("okay.text.AsStr", [S](Args& a) { return V{S(a, 0)}; }, Arity::Exactly(1));
+    in.Define("okay.text.Copy", [S](Args& a) { return V{S(a, 0)}; }, Arity::Exactly(1));
     m.Fn("HexEncode", [S](Args& a) {
         std::string h = detail::HexEncode(S(a, 0));
         if (a.Size() > 1 && a.Bool(1)) for (char& c : h) if (c >= 'a' && c <= 'f') c = (char)(c - 32);
@@ -384,7 +463,7 @@ void Store(const Value::MapRef& m, const Pcg& p) {
     (*m)["seed"] = ULong(p.seed); (*m)["stream"] = ULong(p.stream);
 }
 V MakeRng(U64 seed, U64 stream) {
-    V o = Object(kRng);
+    V o = Object(kRng, true);
     Pcg p;
     p.Seed(seed, stream);
     Store(o.AsMap(), p);
@@ -487,6 +566,46 @@ void InstallRandom(Interpreter& in) {
         }
         return Int(last);
     }, Arity::Exactly(2));
+    // GetState(out) / SetState(text) (save games): "pcg32:" and the four words as 16 hex digits each, 73 bytes,
+    // written into and read from a list of bytes (natively a slice, `buf.Items()`)
+    m.Method(T, "GetState", [](Args& a) {
+        const Pcg p = Load(Self(a, kRng));
+        auto out = a.List(1);
+        static const char* hex = "0123456789abcdef";
+        std::string t = "pcg32";
+        for (U64 w : {p.state, p.inc, p.seed, p.stream}) {
+            t += ':';
+            for (int k = 60; k >= 0; k -= 4) t += hex[(w >> k) & 15];
+        }
+        if (out->size() < t.size()) throw PanicError("index " + std::to_string(out->size()) + " out of range for length " + std::to_string(out->size()), 0);
+        for (std::size_t i = 0; i < t.size(); ++i) (*out)[i] = Typed((unsigned char)t[i], IntKind::U8);
+        return ULong(t.size());
+    }, Arity::Exactly(2));
+    m.Method(T, "SetState", [](Args& a) {
+        auto self = Self(a, kRng);
+        auto in = a.List(1);
+        std::string t;
+        for (const V& b : *in) t += (char)(unsigned char)(detail::IntOf(b) ? *detail::IntOf(b) : 0);
+        U64 v[4] = {0, 0, 0, 0};
+        if (t.size() < 6 || t.compare(0, 6, "pcg32:") != 0) return V{false};
+        std::size_t pos = 6;
+        for (int k = 0; k < 4; ++k) {
+            std::size_t end = t.size();
+            if (k < 3) { end = t.find(':', pos); if (end == std::string::npos) return V{false}; }
+            if (end < pos || end - pos != 16) return V{false};
+            for (std::size_t i = pos; i < end; ++i) {
+                const int d = detail::HexDigit(t[i]);
+                if (d < 0) return V{false};
+                v[k] = (v[k] << 4) | (U64)d;
+            }
+            pos = end + 1;
+        }
+        if ((v[1] & 1) == 0) return V{false};
+        Pcg p;
+        p.state = v[0]; p.inc = v[1]; p.seed = v[2]; p.stream = v[3];
+        Store(self, p);
+        return V{true};
+    }, Arity::Exactly(2));
     m.Method(T, "Fork", [](Args& a) { return Fork(Load(Self(a, kRng)), (U64)IntArg(a, 1)); }, Arity::Exactly(2));
     m.Method(T, "ForkNamed", [](Args& a) {
         U64 h = 14695981039346656037ull;   // dup-allow: okay.hash's FNV-1a, which ForkNamed hashes with (okayscript_lang may not use the engine's StringId)
@@ -538,7 +657,7 @@ Civil FromUnix(std::int64_t seconds, std::int64_t nanosecond) {
     return c;
 }
 V MakeDateTime(const Civil& c) {
-    V o = Object(kDateTime);
+    V o = Object(kDateTime, true);
     auto& m = *o.AsMap();
     m["year"] = Long(c.year); m["month"] = Int(c.month); m["day"] = Int(c.day); m["hour"] = Int(c.hour);
     m["minute"] = Int(c.minute); m["second"] = Int(c.second); m["nanosecond"] = Int(c.ns);
@@ -558,6 +677,68 @@ void Pad(std::string& o, std::int64_t v, int width) {
 std::int64_t UnixSeconds(const Civil& c) { return DaysFromCivil(c.year, c.month, c.day) * kDay + c.hour * 3600 + c.minute * 60 + c.second; }
 int Weekday(const Civil& c) { return (int)FloorMod(DaysFromCivil(c.year, c.month, c.day) + 3, 7) + 1; }
 
+// okay.time's ParseIso (time.okay has the rules): ISO 8601 date, or date and time with seconds, an optional fraction
+// (9 digits kept), and `Z` or an offset; the result in UTC.
+bool ParseIso(const std::string& s, Civil& out) {
+    std::size_t i = 0;
+    auto digits = [&](int n) -> std::int64_t {
+        std::int64_t v = 0;
+        for (int k = 0; k < n; ++k, ++i) {
+            if (i >= s.size() || s[i] < '0' || s[i] > '9') return -1;
+            v = v * 10 + (s[i] - '0');
+        }
+        return v;
+    };
+    auto take = [&](char c) { if (i < s.size() && s[i] == c) { ++i; return true; } return false; };
+    std::int64_t year = 0;
+    if (i < s.size() && (s[i] == '+' || s[i] == '-')) {
+        const std::int64_t sign = s[i] == '-' ? -1 : 1;
+        const std::size_t from = ++i;
+        while (i < s.size() && s[i] >= '0' && s[i] <= '9' && i - from < 12) year = year * 10 + (s[i++] - '0');
+        if (i - from < 4) return false;
+        year *= sign;
+    } else if ((year = digits(4)) < 0) {
+        return false;
+    }
+    if (!take('-')) return false;
+    const std::int64_t month = digits(2);
+    if (month < 1 || month > 12 || !take('-')) return false;
+    const std::int64_t day = digits(2);
+    if (day < 1 || day > DaysIn(year, month)) return false;
+    Civil t;
+    t.year = year; t.month = month; t.day = day;
+    if (i == s.size()) { out = t; return true; }
+    if (!(take('T') || take('t') || take(' '))) return false;
+    const std::int64_t hour = digits(2);
+    if (hour < 0 || hour > 23 || !take(':')) return false;
+    const std::int64_t minute = digits(2);
+    if (minute < 0 || minute > 59 || !take(':')) return false;
+    const std::int64_t second = digits(2);
+    if (second < 0 || second > 59) return false;
+    std::int64_t nano = 0;
+    if (take('.')) {
+        const std::size_t from = i;
+        std::int64_t scale = kNs;
+        for (; i < s.size() && s[i] >= '0' && s[i] <= '9'; ++i)
+            if (scale > 1) { scale /= 10; nano += (s[i] - '0') * scale; }
+        if (i == from) return false;
+    }
+    std::int64_t offset = 0;
+    if (!(take('Z') || take('z'))) {
+        if (i >= s.size() || (s[i] != '+' && s[i] != '-')) return false;
+        const std::int64_t east = s[i++] == '+' ? 1 : -1;
+        const std::int64_t oh = digits(2);
+        if (oh < 0 || oh > 23 || !take(':')) return false;
+        const std::int64_t om = digits(2);
+        if (om < 0 || om > 59) return false;
+        offset = east * (oh * 3600 + om * 60);
+    }
+    if (i != s.size()) return false;
+    t.hour = hour; t.minute = minute; t.second = second;
+    out = FromUnix(UnixSeconds(t) - offset, nano);
+    return true;
+}
+
 void InstallTime(Interpreter& in) {
     ModuleBuilder m{in, "time"};
     m.Const("NS_PER_SECOND", V::Int(kNs, IntKind::I64));
@@ -572,6 +753,12 @@ void InstallTime(Interpreter& in) {
         return MakeDateTime(FromUnix(s, ns - s * kNs));
     }, Arity::Exactly(1));
     m.Fn("DateTime", [](Args&) { return MakeDateTime(Civil{}); }, Arity::Exactly(0));
+    m.Fn("ParseIso", [](Args& a) {
+        V out = RefIn(a, 1);
+        Civil c;
+        const bool ok = ParseIso(a.String(0), c);
+        return RefReturn(a, V{ok}, {{1, ok ? MakeDateTime(c) : out}});
+    }, Arity::Exactly(2));
     const std::string T = kDateTime;
     m.Method(T, "UnixSeconds", [](Args& a) { return Long(UnixSeconds(LoadCivil(Self(a, kDateTime)))); }, Arity::Exactly(1));
     m.Method(T, "UnixNs", [](Args& a) { const Civil c = LoadCivil(Self(a, kDateTime)); return Long(UnixSeconds(c) * kNs + c.ns); }, Arity::Exactly(1));
@@ -601,6 +788,44 @@ void InstallTime(Interpreter& in) {
         }
         return V{o + "Z"};
     }, Arity::Exactly(1));
+    m.Method(T, "Format", [](Args& a) {   // okay.time's patterns (design note 184)
+        static const char* days[] = {"Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"};
+        static const char* months[] = {"January", "February", "March", "April", "May", "June", "July", "August",
+                                       "September", "October", "November", "December"};
+        const Civil c = LoadCivil(Self(a, kDateTime));
+        const std::string p = a.String(1);
+        std::string o;
+        for (std::size_t i = 0; i < p.size();) {
+            if (p[i] != '%' || i + 1 >= p.size()) { o += p[i++]; continue; }
+            const char f = p[i + 1];
+            i += 2;
+            switch (f) {
+                case 'Y': if (c.year < 0) o += '-'; Pad(o, c.year < 0 ? -c.year : c.year, 4); break;
+                case 'm': Pad(o, c.month, 2); break;
+                case 'd': Pad(o, c.day, 2); break;
+                case 'H': Pad(o, c.hour, 2); break;
+                case 'I': Pad(o, c.hour % 12 == 0 ? 12 : c.hour % 12, 2); break;
+                case 'p': o += c.hour < 12 ? "AM" : "PM"; break;
+                case 'M': Pad(o, c.minute, 2); break;
+                case 'S': Pad(o, c.second, 2); break;
+                case 'L': Pad(o, c.ns / 1000000, 3); break;
+                case 'j': Pad(o, DaysFromCivil(c.year, c.month, c.day) - DaysFromCivil(c.year, 1, 1) + 1, 3); break;
+                case 'a': case 'A': {
+                    const std::string name = days[Weekday(c) - 1];
+                    o += f == 'a' ? name.substr(0, 3) : name;
+                    break;
+                }
+                case 'b': case 'B': {
+                    const std::string name = months[c.month >= 1 && c.month <= 11 ? c.month - 1 : 11];
+                    o += f == 'b' ? name.substr(0, 3) : name;
+                    break;
+                }
+                case '%': o += '%'; break;
+                default: o += '%'; o += f; break;
+            }
+        }
+        return V{o};
+    }, Arity::Exactly(2));
     m.Method(T, "HttpDate", [](Args& a) {
         static const char* days[] = {"Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"};
         static const char* months[] = {" Jan ", " Feb ", " Mar ", " Apr ", " May ", " Jun ", " Jul ", " Aug ", " Sep ", " Oct ", " Nov ", " Dec "};
@@ -704,6 +929,16 @@ void InstallLogModule(Interpreter& in) {
         auto me = Self(a, kLogger);
         if (level < FieldInt(me, "minimum")) return V{};
         const std::string line = LoggerLine(me, level, message);
+        auto file = me->find("path");
+        if (file != me->end() && !file->second.AsString().empty()) {   // ToFile (StdlibSystem.cpp, the command line's)
+            auto writer = self->Rt().natives.find("okay.log.Logger.__WriteFile");
+            if (writer != self->Rt().natives.end()) {
+                std::vector<V> args{a[0], V{line}};
+                Args fa(self->Rt(), writer->first, args, a.Line());
+                writer->second.fn(fa);
+                return V{};
+            }
+        }
         std::ostream& o = self->Output();
         if (FieldInt(me, "fd") == 1) { o << line; o.flush(); }
         else { o.flush(); std::cerr << line; std::cerr.flush(); }
@@ -737,7 +972,205 @@ V NewSet() {
 // slice's items is a change to the list's, as natively).
 void InstallListMethods(Interpreter& in) {
     in.Define("okay.collections.List.Items", [](Args& a) { a.List(0); return a[0]; }, Arity::Exactly(1));
+    // xs.Join(separator): the items as text with the separator between them (as `print` writes each)
+    in.Define("okay.collections.List.Join", [](Args& a) {
+        auto xs = a.List(0);
+        const std::string sep = a.Size() > 1 ? a.String(1) : std::string();
+        std::string out;
+        for (std::size_t i = 0; i < xs->size(); ++i) { if (i) out += sep; out += a.Rt().Text((*xs)[i]); }
+        detail::CheckTextLength(out.size());
+        return V{out};
+    }, Arity::Between(1, 2));
 }
+// ---- okay.collections' Deque, PriorityQueue and PriorityQueueBy, PartialSort and binary search (design note 184).
+// The heaps take the native code's steps exactly (HeapUp, HeapDown, PartialSortItems), so equal items come out in the
+// same order on both sides.
+bool NaturalLess(const V& x, const V& y) {   // `<` of numbers, chars, enum cases and text
+    if (x.IsString() && y.IsString()) return x.AsString() < y.AsString();
+    const Int64* xi = x.IntValuePtr();
+    const Int64* yi = y.IntValuePtr();
+    if (xi && yi) {
+        if (IsUnsigned(xi->kind) && IsUnsigned(yi->kind)) return (U64)xi->v < (U64)yi->v;
+        return xi->v < yi->v;
+    }
+    return x.AsNumber() < y.AsNumber();
+}
+// "before(a, b)": `<`, or the function value the caller gave
+struct Before {
+    Args& a;
+    const V* fn;
+    bool operator()(const V& x, const V& y) const {
+        if (!fn) return NaturalLess(x, y);
+        return a.Call(*fn, {x, y}).AsBool();
+    }
+};
+void SiftDown(ValueList& xs, std::size_t at, std::size_t n, const Before& before) {
+    std::size_t root = at;
+    while (root * 2 + 1 < n) {
+        std::size_t child = root * 2 + 1;
+        if (child + 1 < n && before(xs[child], xs[child + 1])) ++child;
+        if (!before(xs[root], xs[child])) return;
+        std::swap(xs[root], xs[child]);
+        root = child;
+    }
+}
+void PartialSort(ValueList& xs, std::size_t k, const Before& before) {
+    const std::size_t n = xs.size();
+    if (k >= n) { std::sort(xs.begin(), xs.end(), [&](const V& x, const V& y) { return before(x, y); }); return; }
+    if (k == 0) return;
+    for (std::size_t start = k / 2; start > 0;) SiftDown(xs, --start, k, before);
+    for (std::size_t i = k; i < n; ++i)
+        if (before(xs[i], xs[0])) { std::swap(xs[0], xs[i]); SiftDown(xs, 0, k, before); }
+    for (std::size_t end = k; end > 1;) { --end; std::swap(xs[0], xs[end]); SiftDown(xs, 0, end, before); }
+}
+void HeapUp(ValueList& xs, std::size_t i, const Before& before) {
+    while (i > 0) {
+        const std::size_t parent = (i - 1) / 2;
+        if (!before(xs[i], xs[parent])) return;
+        std::swap(xs[i], xs[parent]);
+        i = parent;
+    }
+}
+void HeapDown(ValueList& xs, std::size_t n, const Before& before) {
+    for (std::size_t i = 0;;) {
+        std::size_t child = i * 2 + 1;
+        if (child >= n) return;
+        if (child + 1 < n && before(xs[child + 1], xs[child])) ++child;
+        if (!before(xs[child], xs[i])) return;
+        std::swap(xs[i], xs[child]);
+        i = child;
+    }
+}
+constexpr const char* kDeque = "okay.collections.Deque";
+constexpr const char* kQueue = "okay.collections.PriorityQueue";
+constexpr const char* kQueueBy = "okay.collections.PriorityQueueBy";
+ValueList& ItemsOf(const Value::MapRef& m) { return *(*m)["items"].AsArray(); }
+V Kept(const V& x) { V v = x; detail::Settle(v); return v; }
+Value::MapRef QueueSelf(Args& a) {
+    auto m = a.Size() ? a[0].AsMap() : nullptr;
+    if (m && m->count("__lib") && ((*m)["__lib"].AsString() == kQueue || (*m)["__lib"].AsString() == kQueueBy)) return m;
+    a.Fail("needs a PriorityQueue");
+}
+
+void InstallMoreCollections(Interpreter& in) {
+    auto def = [&in](const std::string& name, NativeFn fn, Arity arity) { in.Define(name, std::move(fn), arity); };
+    def("okay.collections.List.PartialSort", [](Args& a) {
+        PartialSort(*a.List(0), (std::size_t)IntArg(a, 1), Before{a, nullptr});
+        return V{};
+    }, Arity::Exactly(2));
+    def("okay.collections.List.PartialSortBy", [](Args& a) {
+        const V fn = a[2];
+        PartialSort(*a.List(0), (std::size_t)IntArg(a, 1), Before{a, &fn});
+        return V{};
+    }, Arity::Exactly(3));
+    // Deque<T>(): a list underneath, the same results and panics as the native ring buffer
+    def(kDeque, [](Args&) { V o = Object(kDeque); (*o.AsMap())["items"] = V::MakeArray(); return o; }, Arity::Exactly(0));
+    const std::string D = kDeque;
+    auto items = [](Args& a) -> ValueList& { return ItemsOf(Self(a, kDeque)); };
+    def(D + ".Length", [items](Args& a) { return ULong(items(a).size()); }, Arity::Exactly(1));
+    def(D + ".IsEmpty", [items](Args& a) { return V{items(a).empty()}; }, Arity::Exactly(1));
+    def(D + ".PushBack", [items](Args& a) { items(a).push_back(Kept(a[1])); return V{}; }, Arity::Exactly(2));
+    def(D + ".PushFront", [items](Args& a) { auto& xs = items(a); xs.insert(xs.begin(), Kept(a[1])); return V{}; }, Arity::Exactly(2));
+    def(D + ".PopFront", [items](Args& a) {
+        auto& xs = items(a);
+        if (xs.empty()) throw PanicError("PopFront on an empty Deque", 0);
+        V x = xs.front();
+        xs.erase(xs.begin());
+        return x;
+    }, Arity::Exactly(1));
+    def(D + ".PopBack", [items](Args& a) {
+        auto& xs = items(a);
+        if (xs.empty()) throw PanicError("PopBack on an empty Deque", 0);
+        V x = xs.back();
+        xs.pop_back();
+        return x;
+    }, Arity::Exactly(1));
+    auto at = [items](Args& a) {
+        auto& xs = items(a);
+        const std::int64_t i = IntArg(a, 1);
+        if (i < 0 || (U64)i >= xs.size()) detail::IndexPanic(a[1], xs.size());
+        return xs[(std::size_t)i];
+    };
+    def(D + ".At", at, Arity::Exactly(2));
+    def(D + ".Get", at, Arity::Exactly(2));
+    def(D + ".Front", [items](Args& a) {
+        auto& xs = items(a);
+        if (xs.empty()) throw PanicError("Front of an empty Deque", 0);
+        return xs.front();
+    }, Arity::Exactly(1));
+    def(D + ".Back", [items](Args& a) {
+        auto& xs = items(a);
+        if (xs.empty()) throw PanicError("Back of an empty Deque", 0);
+        return xs.back();
+    }, Arity::Exactly(1));
+    def(D + ".Clear", [items](Args& a) { items(a).clear(); return V{}; }, Arity::Exactly(1));
+    // PriorityQueue<T>() (smallest first by `<`) and PriorityQueueBy<T>(before)
+    def(kQueue, [](Args&) { V o = Object(kQueue); (*o.AsMap())["items"] = V::MakeArray(); return o; }, Arity::Exactly(0));
+    def(kQueueBy, [](Args& a) {
+        V o = Object(kQueueBy);
+        (*o.AsMap())["items"] = V::MakeArray();
+        (*o.AsMap())["before"] = a[0];
+        return o;
+    }, Arity::Exactly(1));
+    auto order = [](Args& a, const Value::MapRef& q, V& fn) {
+        auto it = q->find("before");
+        if (it == q->end()) return Before{a, nullptr};
+        fn = it->second;
+        return Before{a, &fn};
+    };
+    for (const std::string T : {std::string(kQueue), std::string(kQueueBy)}) {
+        def(T + ".Length", [](Args& a) { return ULong(ItemsOf(QueueSelf(a)).size()); }, Arity::Exactly(1));
+        def(T + ".Push", [order](Args& a) {
+            auto q = QueueSelf(a);
+            V fn;
+            const Before b = order(a, q, fn);
+            auto& xs = ItemsOf(q);
+            xs.push_back(Kept(a[1]));
+            HeapUp(xs, xs.size() - 1, b);
+            return V{};
+        }, Arity::Exactly(2));
+        def(T + ".Pop", [order](Args& a) {
+            auto q = QueueSelf(a);
+            auto& xs = ItemsOf(q);
+            if (xs.empty()) throw PanicError("Pop on an empty PriorityQueue", 0);
+            V fn;
+            const Before b = order(a, q, fn);
+            std::swap(xs.front(), xs.back());
+            V first = xs.back();
+            xs.pop_back();
+            HeapDown(xs, xs.size(), b);
+            return first;
+        }, Arity::Exactly(1));
+        def(T + ".Peek", [](Args& a) {
+            auto& xs = ItemsOf(QueueSelf(a));
+            if (xs.empty()) throw PanicError("Peek on an empty PriorityQueue", 0);
+            return xs.front();
+        }, Arity::Exactly(1));
+        def(T + ".Clear", [](Args& a) { ItemsOf(QueueSelf(a)).clear(); return V{}; }, Arity::Exactly(1));
+    }
+    // LowerBound, UpperBound and BinarySearch on a sorted list (natively a slice: `xs.Items()`); builtins, so a
+    // program's own function of the name wins (design note 140)
+    auto& b = in.Rt().builtins;
+    auto bound = [](std::vector<V>& a, bool upper) -> std::size_t {
+        auto xs = a.size() >= 2 ? a[0].AsArray() : nullptr;
+        if (!xs) throw RuntimeError("needs a sorted list and a value", 0);
+        std::size_t lo = 0, hi = xs->size();
+        while (lo < hi) {
+            const std::size_t mid = lo + (hi - lo) / 2;
+            if (upper ? !NaturalLess(a[1], (*xs)[mid]) : NaturalLess((*xs)[mid], a[1])) lo = mid + 1;
+            else hi = mid;
+        }
+        return lo;
+    };
+    b["LowerBound"] = [bound](std::vector<V>& a) { return ULong(bound(a, false)); };
+    b["UpperBound"] = [bound](std::vector<V>& a) { return ULong(bound(a, true)); };
+    b["BinarySearch"] = [bound](std::vector<V>& a) {
+        const std::size_t at = bound(a, false);
+        auto xs = a[0].AsArray();
+        return Long(at < xs->size() && !NaturalLess(a[1], (*xs)[at]) ? (std::int64_t)at : -1);
+    };
+}
+
 // The prelude's `string(s)`: a string holding a copy of the text (`string()` is the empty text).
 void InstallStringConstructor(Interpreter& in) {
     in.Define("string", [](Args& a) { return V{a.Size() ? a.String(0) : std::string()}; }, Arity::Between(0, 1));
@@ -806,8 +1239,10 @@ void InstallSet(Interpreter& in) {
 }
 
 } // namespace
+} // namespace libmod
 
 void InstallLibraryModules(Interpreter& in) {
+    using namespace libmod;
     InstallMath(in);
     InstallText(in);
     InstallRandom(in);
@@ -817,6 +1252,8 @@ void InstallLibraryModules(Interpreter& in) {
     InstallSet(in);
     InstallListMethods(in);
     InstallStringConstructor(in);
+    InstallMoreCollections(in);
+    InstallDataModules(in);
 }
 
 } // namespace okayscript

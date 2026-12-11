@@ -34,7 +34,7 @@
 
 namespace okay {
 
-class FootIK : public Component {
+class FootIK final : public Component {
 public:
     int ExecutionOrder() const override { return 85; }   // after animation, before holding (90) and the body solvers
     // Left leg chain.

@@ -1,0 +1,8 @@
+// A struct that implements an interface has its methods (OS2063; design note 156)
+interface Shape {
+    function Area(this) -> double
+}
+struct Bad : Shape {
+    public long x
+}
+print(1)

@@ -1,0 +1,11 @@
+// A type argument that does not implement the constraint (OS2062, at the constraint)
+interface Shape {
+    function Area(this) -> double
+}
+struct Rock {
+    public long w
+}
+function AreaOf<T: Shape>(T shape) -> double {
+    return shape.Area()
+}
+print(AreaOf(Rock { w = 1 }))

@@ -186,7 +186,7 @@ static bool PolygonFromTriangles(const std::vector<PolyFace>& tris, const std::v
     const PolyFace& first = tris[members[0]];
     const bool uv = !first.uvs.empty();
     out = PolyFace{};
-    out.material = first.material; out.hasColor = first.hasColor; out.color = first.color;
+    out.material = first.material; out.hasColor = first.hasColor; out.color = first.color; out.part = first.part;
     int v = next.begin()->first;
     for (std::size_t steps = 0; steps < next.size(); ++steps) {
         auto it = next.find(v);
@@ -291,6 +291,8 @@ PolyMesh PolyMesh::FromMesh(const Mesh& mesh, const FromMeshOptions& opt, std::v
     const bool hasGroups = (int)mesh.polyFace.size() == mesh.TriangleCount() && !mesh.polyFace.empty();
     const bool hasSlots = mesh.HasSlots();
     if (hasSlots) pm.slotColors = mesh.slotColors;
+    const bool hasParts = mesh.HasParts();
+    if (hasParts) pm.partNames = mesh.partNames;
     std::vector<int> group;   // polyFace id of each kept triangle
     for (int t = 0; t < mesh.TriangleCount(); ++t) {
         PolyFace f;
@@ -304,6 +306,7 @@ PolyMesh PolyMesh::FromMesh(const Mesh& mesh, const FromMeshOptions& opt, std::v
         if (!ok || f.verts[0] == f.verts[1] || f.verts[1] == f.verts[2] || f.verts[0] == f.verts[2]) continue;
         if (hasCol) { f.hasColor = true; f.color = mesh.triColors[t]; }
         if (hasSlots) f.material = std::max(0, mesh.triSlot[t]);
+        if (hasParts) f.part = mesh.triPart[t];
         pm.faces.push_back(f);
         srcTri.push_back(t);
         if (hasGroups) group.push_back(mesh.polyFace[t]);
@@ -432,7 +435,7 @@ static void MergeTrianglePairs(PolyMesh& pm, float planarDegrees, std::vector<in
             }
             q.uvs = {A.uvs[i], B.uvs[(j + 2) % 3], A.uvs[(i + 1) % 3], A.uvs[(i + 2) % 3]};
         }
-        q.material = A.material; q.hasColor = A.hasColor; q.color = A.color;
+        q.material = A.material; q.hasColor = A.hasColor; q.color = A.color; q.part = A.part;
         // Convex? Every corner turns the same way as the face normal.
         const Vec3 N = pm.FaceNormal(f);
         bool convex = true;
@@ -452,11 +455,12 @@ static void MergeTrianglePairs(PolyMesh& pm, float planarDegrees, std::vector<in
 
 Mesh PolyMesh::ToMesh(std::vector<int>* triFace, bool splitSeams) const {
     Mesh m;
-    bool anyUV = false, anyColor = false, anySlot = false;
+    bool anyUV = false, anyColor = false, anySlot = false, anyPart = !partNames.empty();
     for (const PolyFace& f : faces) {
         if (!f.uvs.empty() && f.uvs.size() == f.verts.size()) anyUV = true;
         if (f.hasColor) anyColor = true;
         if (f.material != 0) anySlot = true;
+        if (f.part >= 0) anyPart = true;
     }
     if (!slotColors.empty()) anySlot = true;
     if (anySlot && !slotColors.empty()) anyColor = true;   // slot colours are drawn as face colours
@@ -529,9 +533,11 @@ Mesh PolyMesh::ToMesh(std::vector<int>* triFace, bool splitSeams) const {
             }
             m.polyFace.push_back(fi);
             if (anySlot) m.triSlot.push_back(std::max(0, f.material));
+            if (anyPart) m.triPart.push_back(f.part);
         }
     }
     if (anySlot) m.slotColors = slotColors;
+    if (anyPart) m.partNames = partNames;
     // Seams, creases and bevel weights that are still edges of some face (vertex i of the mesh is polygon vertex i).
     // Only the marked edges go in a table; every face edge is looked up in it once.
     if (!seams.empty() || !creases.empty() || !bevelWeights.empty()) {
@@ -575,8 +581,10 @@ std::string PolyMesh::Serialize() const {
         }
         if (f.hasColor) { o += " color "; fl(f.color.r); o += ' '; fl(f.color.g); o += ' '; fl(f.color.b); o += ' '; fl(f.color.a); }
         if (f.material != 0) { o += " mat "; in(f.material); }
+        if (f.part >= 0) { o += " part "; in(f.part); }
         o += '\n';
     }
+    for (std::size_t i = 0; i < partNames.size(); ++i) { o += "part "; in((long long)i); o += ' '; o += partNames[i]; o += '\n'; }
     for (std::size_t i = 0; i < slotColors.size(); ++i) {
         o += "slot "; in((long long)i); o += ' '; fl(slotColors[i].r); o += ' '; fl(slotColors[i].g); o += ' '; fl(slotColors[i].b); o += ' '; fl(slotColors[i].a); o += '\n';
     }
@@ -647,6 +655,8 @@ bool PolyMesh::Parse(const std::string& text, PolyMesh& out, std::string* error)
                     f.hasColor = true;
                 } else if (key == "mat") {
                     if (!(ls >> f.material)) return fail(lineNo, "mat needs a number");
+                } else if (key == "part") {
+                    if (!(ls >> f.part) || f.part < -1 || f.part > (1 << 20)) return fail(lineNo, "part needs a part number");
                 } else return fail(lineNo, "unknown face field '" + key + "'");
             }
             pm.faces.push_back(f);
@@ -669,6 +679,15 @@ bool PolyMesh::Parse(const std::string& text, PolyMesh& out, std::string* error)
             if (!(ls >> idx >> c.r >> c.g >> c.b >> c.a) || idx < 0 || idx > 255) return fail(lineNo, "a slot needs a number (0-255) and r g b a");
             if ((int)pm.slotColors.size() <= idx) pm.slotColors.resize(idx + 1, Color{1, 1, 1, 1});
             pm.slotColors[idx] = c;
+        } else if (tag == "part") {
+            // "part N name": the name is the rest of the line (it may hold spaces and '/').
+            int idx = -1;
+            if (!(ls >> idx) || idx < 0 || idx > (1 << 20)) return fail(lineNo, "a part line needs a number and a name");
+            std::string rest;
+            std::getline(ls, rest);
+            const std::size_t at = rest.find_first_not_of(' ');
+            if ((int)pm.partNames.size() <= idx) pm.partNames.resize((std::size_t)idx + 1);
+            pm.partNames[(std::size_t)idx] = at == std::string::npos ? std::string() : rest.substr(at);
         } else if (tag == "seam") {
             int a = -1, b = -1;
             if (!(ls >> a >> b)) return fail(lineNo, "a seam needs two vertex numbers");

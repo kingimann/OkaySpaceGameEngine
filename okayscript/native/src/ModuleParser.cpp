@@ -17,6 +17,7 @@
 #include <cctype>
 #include <cstdint>
 #include <cstdlib>
+#include <map>
 #include <set>
 #include <stdexcept>
 #include <utility>
@@ -67,6 +68,9 @@ public:
 
     ModuleFile File(const std::string& path, FileRole role, const std::string& importedAs) {
         ModuleFile m;
+        file_ = &m;
+        role_ = role;
+        ScanBuildFlags();
         m.path = path;
         m.usesDynamic = usesDynamic_;
         const Token& first = Peek();
@@ -106,12 +110,14 @@ public:
         if (!m.isProgram) {
             while (Peek().type != Tok::End) Recovering([&] { TopItem(m); }, false);
             ThrowFirst();
+            if (role == FileRole::Program) UnusedBuildFlags();
             return m;
         }
         m.name = ProgramName(path, m.imports);
         std::vector<StmtP> body;
         while (Peek().type != Tok::End) Recovering([&] { TopLevel(m, body); }, true);
         ThrowFirst();
+        UnusedBuildFlags();
         GeneratedMain(m, body);
         return m;
     }
@@ -203,6 +209,7 @@ public:
         if (name.text == "panic_hook") return build_.panicHook;
         if (name.text == "object") return build_.object;
         if (name.text == "freestanding") return build_.freestanding;  // design note 123
+        if (auto f = boolFlags_.find(name.text); f != boolFlags_.end()) return f->second;   // design note 157
         const bool isOs = name.text == "os";
         if (!isOs && name.text != "arch" && (Is(Tok::Eq) || Is(Tok::Ne)) && Peek(1).type == Tok::Ident) {
             static const std::set<std::string> builtin = {"float", "double", "int", "long", "short", "char", "bool",
@@ -215,8 +222,8 @@ public:
         }
         if (!isOs && name.text != "arch")
             Fail("OS2099", name.line, name.column,
-                 "`" + name.text + "` is not a build constant: `when` tests `os`, `arch`, `release`, `debug`, `panic_hook`, `object` or "
-                 "`freestanding`");
+                 "`" + name.text + "` is not a build constant: `when` tests `os`, `arch`, `release`, `debug`, `panic_hook`, `object`, "
+                 "`freestanding` or a top-level `const bool` of the program file (a build flag, set with `-D NAME=true`)");
         if (!Is(Tok::Eq) && !Is(Tok::Ne)) Expected("`==` or `!=` after `" + name.text + "`");
         const bool eq = Is(Tok::Eq);
         Next();
@@ -672,6 +679,70 @@ private:
     bool usesDynamic_ = false;  // the word `dynamic` is in the file (Frontend.cpp then loads okay.dynamic)
     std::vector<std::string> typeScope_;  // the type parameters of the generics whose body is being read (TypeScope)
     std::vector<std::string> constScope_;  // their `const` type parameters (`when N == 4`, design note 123)
+    ModuleFile* file_ = nullptr;  // the file being read (a constant array inside a function is its data, design note 155)
+    FileRole role_ = FileRole::Module;
+    // design note 157: the program file's top-level `const bool NAME = true|false` (after `-D`), which `when` may test
+    std::map<std::string, bool> boolFlags_;
+    std::set<std::string> flagsUsed_;   // the `-D` names a constant of the file took
+    // A top-level constant written at the start of a line (`const bool LOG = false`, `public const ..`) whose value is
+    // `true` or `false`: a build flag. In the program file a `-D NAME=VALUE` takes its place.
+    void ScanBuildFlags() {
+        for (std::size_t i = 0; i + 4 < t_.size(); ++i) {
+            const Token& c = t_[i];
+            if (c.type != Tok::Ident || c.text != "const") continue;
+            const bool lineStart = i == 0 || t_[i - 1].line != c.line ||
+                                   (t_[i - 1].text == "public" && (i == 1 || t_[i - 2].line != c.line));
+            if (!lineStart) continue;
+            std::size_t n = i + 1;
+            if (t_[n].type == Tok::Ident && t_[n].text == "bool" && t_[n + 1].type == Tok::Ident) ++n;
+            if (t_[n].type != Tok::Ident || t_[n + 1].type != Tok::Assign) continue;
+            const Token& v = t_[n + 2];
+            if ((v.type != Tok::True && v.type != Tok::False) || (t_[n + 3].line == v.line &&
+                                                                                      t_[n + 3].type != Tok::Semicolon && t_[n + 3].type != Tok::End))
+                continue;
+            bool value = v.type == Tok::True;
+            if (role_ == FileRole::Program)
+                if (auto f = build_.flags.find(t_[n].text); f != build_.flags.end()) value = f->second == "true" || f->second == "1";
+            boolFlags_[t_[n].text] = value;
+        }
+    }
+    void UnusedBuildFlags() const {   // design note 157: a `-D` name with no constant to set is a mistake
+        for (const auto& f : build_.flags)
+            if (!flagsUsed_.count(f.first))
+                Fail("OS2099", 1, 1, "`-D " + f.first + "`: the program has no top-level `const " + f.first + "` to set");
+    }
+    // `-D NAME=VALUE` in place of a top-level constant's value in the program file (design note 157): `true`/`false`, a
+    // whole number, a number with a fraction, or else text.
+    void ApplyBuildFlag(GlobalDecl& g) {
+        if (role_ != FileRole::Program || !g.init) return;
+        auto f = build_.flags.find(g.name);
+        if (f == build_.flags.end()) return;
+        flagsUsed_.insert(g.name);
+        const std::string& v = f->second;
+        const int line = g.init->line, col = g.init->col;
+        const int kind = okayscript::BuildFlagValueKind(v);   // the same reading as `okayscript script -D` (note 195)
+        const bool whole = kind == 1, real = kind == 2;
+        if (kind == 0) {
+            g.init = NewExpr(ExprKind::Bool, line, col);
+            g.init->boolValue = v == "true";
+        } else if (whole || real) {
+            const bool neg = v[0] == '-';
+            ExprP num = NewExpr(whole ? ExprKind::Int : ExprKind::Float, line, col);
+            num->text = neg ? v.substr(1) : v;
+            if (neg) {
+                g.init = NewExpr(ExprKind::Unary, line, col);
+                g.init->op = "-";
+                g.init->kids.push_back(std::move(num));
+            } else {
+                g.init = std::move(num);
+            }
+        } else {
+            g.init = NewExpr(ExprKind::Str, line, col);
+            g.init->text = v;
+        }
+    }
+    std::vector<std::map<std::string, std::string>> localConstArrays_;  // per open block: its constant arrays' names
+    int localConsts_ = 0;
     bool inArm_ = false;  // the body of a `match` arm: a ',' ends it too
     bool doBody_ = false;  // the body of `do` written without braces: `while` ends it too
     bool awaitOperand_ = false;  // reading the operand of `await` (design note 73): `t catch v` is the await's catch
@@ -1444,35 +1515,9 @@ private:
             pending_.clear();
             g.isConst = true;
             g.isPublic = isPublic;
-            if (Is(Tok::Ident) && Peek(1).type == Tok::LBracket && Peek(1).line == Peek().line) {
-                // `const int[8] K = [...]`, `const int[] K = [...]`: a constant array (design note 82)
-                g.type = Type();
-                if (g.type->kind != TypeRef::Kind::Array && g.type->kind != TypeRef::Kind::Slice)
-                    Fail("OS1002", g.type->line, g.type->col, "a constant array is written `const T[N] name = [...]` or "
-                                                              "`const T[] name = [...]`");
-                g.isConst = false;
-                g.constArray = true;
-            } else if (Is(Tok::Ident) && Peek(1).type == Tok::Ident && Peek(1).line == Peek().line) {
-                g.type = Type();
-            }
-            g.line = Peek().line;
-            g.col = Peek().column;
-            g.name = ExpectPlainIdent("a constant name");
-            if (!Is(Tok::Assign)) Expected("'=' (a constant needs its value)");
-            Next();
-            g.init = Expression();
-            if (g.constArray && g.type->kind == TypeRef::Kind::Slice) {  // `T[]`: the length is the literal's
-                if (g.init->kind != ExprKind::ArrayLit)
-                    Fail("OS2020", g.init->line, g.init->col,
-                         "`const T[] " + g.name + "` takes its length from an array literal `[...]`; with any other "
-                         "value write the length: `const T[N] " + g.name + "`");
-                if (g.init->kids.empty())
-                    Fail("OS2020", g.init->line, g.init->col, "a constant array holds at least one item");
-                g.type->kind = TypeRef::Kind::Array;
-                g.type->size = NewExpr(ExprKind::Int, g.type->line, g.type->col);
-                g.type->size->text = std::to_string(g.init->kids.size());
-            }
+            ConstDeclRest(g);
             EndOfStatement();
+            ApplyBuildFlag(g);   // `-D NAME=VALUE` (design note 157)
             m.globals.push_back(std::move(g));
             return;
         }
@@ -1952,6 +1997,8 @@ private:
     StmtP Block() {
         StmtP b = NewStmt(StmtKind::Block, Peek());
         Expect(Tok::LBrace);
+        localConstArrays_.emplace_back();   // the constant arrays this block declares (design note 155)
+        struct PopConsts { std::vector<std::map<std::string, std::string>>& v; ~PopConsts() { v.pop_back(); } } popConsts{localConstArrays_};
         int saved = depth_;
         int savedNoStruct = noStructAt_;
         depth_ = 0;
@@ -2123,13 +2170,67 @@ private:
         return s;
     }
 
+    // After `const`: `[T] name = value`, or `T[N] name = [...]` / `T[] name = [...]`, a constant array (design note 82:
+    // data that is only read, isConst false), the length of `T[]` taken from the literal.
+    void ConstDeclRest(GlobalDecl& g) {
+        if (Is(Tok::Ident) && Peek(1).type == Tok::LBracket && Peek(1).line == Peek().line) {
+            // `const int[8] K = [...]`, `const int[] K = [...]`: a constant array (design note 82)
+            g.type = Type();
+            if (g.type->kind != TypeRef::Kind::Array && g.type->kind != TypeRef::Kind::Slice)
+                Fail("OS1002", g.type->line, g.type->col, "a constant array is written `const T[N] name = [...]` or "
+                                                          "`const T[] name = [...]`");
+            g.isConst = false;
+            g.constArray = true;
+        } else if (Is(Tok::Ident) && Peek(1).type == Tok::Ident && Peek(1).line == Peek().line) {
+            g.type = Type();
+        }
+        g.line = Peek().line;
+        g.col = Peek().column;
+        g.name = ExpectPlainIdent("a constant name");
+        if (!Is(Tok::Assign)) Expected("'=' (a constant needs its value)");
+        Next();
+        g.init = Expression();
+        if (g.constArray && g.type->kind == TypeRef::Kind::Slice) {  // `T[]`: the length is the literal's
+            if (g.init->kind != ExprKind::ArrayLit)
+                Fail("OS2020", g.init->line, g.init->col,
+                     "`const T[] " + g.name + "` takes its length from an array literal `[...]`; with any other "
+                     "value write the length: `const T[N] " + g.name + "`");
+            if (g.init->kids.empty())
+                Fail("OS2020", g.init->line, g.init->col, "a constant array holds at least one item");
+            g.type->kind = TypeRef::Kind::Array;
+            g.type->size = NewExpr(ExprKind::Int, g.type->line, g.type->col);
+            g.type->size->text = std::to_string(g.init->kids.size());
+        }
+    }
+    // The name a constant array declared inside a function is kept under (design note 155), where `name` is read.
+    const std::string* LocalConstArray(const std::string& name) const {
+        for (auto it = localConstArrays_.rbegin(); it != localConstArrays_.rend(); ++it) {
+            auto f = it->find(name);
+            if (f != it->end()) return &f->second;
+        }
+        return nullptr;
+    }
+
     StmtP ConstStatement(const Token& at) {
         StmtP s = NewStmt(StmtKind::Const, at);
         Next();  // const
-        if (Is(Tok::Ident) && Peek(1).type == Tok::LBracket && Peek(1).line == Peek().line)
-            Fail("OS2011", Peek().line, Peek().column,
-                 "a constant array is declared in the module, outside functions: `const T[] name = [...]` (design "
-                 "note 82)");
+        if (Is(Tok::Ident) && Peek(1).type == Tok::LBracket && Peek(1).line == Peek().line && file_ &&
+            !localConstArrays_.empty()) {
+            // `const int[] L = [...]` inside a function (design note 155; C-2): the same module data as one declared
+            // outside, kept under a name no program can write (`L$1`), which `L` means to the end of its block; its
+            // messages say `L`. What its value may use is what a module constant's may (constants, literals, calls run
+            // while compiling): a local variable is no constant.
+            GlobalDecl g;
+            ConstDeclRest(g);
+            EndOfStatement();
+            g.shownName = g.name;
+            g.name += "$" + std::to_string(++localConsts_);
+            if (LocalConstArray(g.shownName) || localConstArrays_.back().count(g.shownName))
+                Fail("OS2004", g.line, g.col, "`" + g.shownName + "` is declared twice");
+            localConstArrays_.back()[g.shownName] = g.name;
+            file_->globals.push_back(std::move(g));
+            return NewStmt(StmtKind::Block, at);
+        }
         if (Is(Tok::Ident) && Peek(1).type == Tok::Ident && Peek(1).line == Peek().line) s->declType = Type();
         s->nameLine = Peek().line;
         s->nameCol = Peek().column;
@@ -2173,8 +2274,10 @@ private:
             StmtP kept = NewStmt(StmtKind::Block, at);
             WhenChain([&](bool chosen) {
                 if (!Is(Tok::LBrace)) Expected("'{' after the condition of `when`");
+                const std::size_t globals = file_ ? file_->globals.size() : 0;
                 StmtP b = Block();
                 if (chosen) kept = std::move(b);
+                else if (file_) file_->globals.resize(globals);   // the constant arrays of a block not chosen (note 155)
             });
             return kept;
         }
@@ -2322,7 +2425,8 @@ private:
     // inside the loop only).
     StmtP ForStatement(const Token& at) {
         if (Peek(1).type == Tok::Ident && Peek(2).type == Tok::In) {
-            // `for i in a..b body` (round E6, syntax plan point 6): the whole numbers from a up to, not including, b
+            // `for i in a..b body` (round E6, syntax plan point 6): the whole numbers from a up to, not including, b;
+            // `for x in xs body` (design note 191): the items of a collection, the same loop as `foreach (x in xs)`
             StmtP s = NewStmt(StmtKind::ForEach, at);
             Next();
             s->nameLine = Peek().line;
@@ -2334,8 +2438,7 @@ private:
             noStructAt_ = depth_;
             refusedLit_ = false;
             ExprP lo = Expression();
-            if (!IsRange()) Expected("`..` (`for i in a..b`; a collection is walked with `foreach (x in xs)`)");
-            s->expr = RangeRest(std::move(lo));
+            s->expr = IsRange() ? RangeRest(std::move(lo)) : std::move(lo);
             noStructAt_ = savedNoStruct;
             bool refused = refusedLit_;
             Token refusedAt = refusedAt_;
@@ -3323,6 +3426,7 @@ private:
             }
             ExprP e = NewExpr(ExprKind::Name, at.line, at.column);
             e->text = head;
+            if (const std::string* hidden = LocalConstArray(head)) e->text = *hidden;   // design note 155
             if (dot != std::string::npos) {
                 ExprP f = FieldChain(std::move(e), at.text.substr(dot + 1), at.line, at.column + static_cast<int>(dot) + 1);
                 f->typeArgs = std::move(targs);

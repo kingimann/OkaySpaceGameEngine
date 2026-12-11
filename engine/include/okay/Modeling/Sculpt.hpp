@@ -59,6 +59,20 @@ int SculptFalloffFromWord(const std::string& word);
 /// The weight at `distance` from the middle of a brush of `radius` (0 at or past the radius).
 float SculptWeight(SculptFalloff f, float distance, float radius);
 
+/// How a stroke's points are put on the surface before the stroke, so a point given roughly (in front of a face, beside
+/// a trunk) lands where it was meant to.
+enum class SculptSnap {
+    Off = 0,       ///< the points are used as given
+    Nearest = 1,   ///< each point moves to the nearest corner of the model
+    AlongX = 2,    ///< along the x direction through the point (the surface hit nearest the point, either way)
+    AlongY = 3,    ///< along y
+    AlongZ = 4,    ///< along z (a point in front of a face lands on the face straight behind it)
+    ToAxis = 5,    ///< along the line from the point to the up (y) axis at its height: a ring round a trunk lands on the bark
+};
+/// "off", "nearest", "along_x", "along_y", "along_z", "toward_axis", and back (-1 when unknown).
+const char* SculptSnapWord(SculptSnap s);
+int SculptSnapFromWord(const std::string& word);
+
 struct SculptStrokeOptions {
     SculptBrushKind brush = SculptBrushKind::Draw;
     SculptFalloff falloff = SculptFalloff::Smooth;
@@ -70,6 +84,7 @@ struct SculptStrokeOptions {
     bool useMask = true;                  ///< scale the brushes by (1 - mask)
     float detail = 0.0f;                  ///< above 0: dynamic detail, the longest edge left under the brush (units)
     bool refreshNormals = true;           ///< recompute the smooth normals at the end (Mesh::ComputeSmoothNormals)
+    SculptSnap snap = SculptSnap::Off;    ///< put every path point on the surface first (see SculptSnap)
 };
 
 struct SculptStrokeReport {

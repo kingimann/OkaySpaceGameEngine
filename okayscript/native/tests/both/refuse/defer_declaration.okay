@@ -1,0 +1,2 @@
+// A declaration as a `defer`'s statement would end at once (OS2183, design note 146).
+defer long x = 1

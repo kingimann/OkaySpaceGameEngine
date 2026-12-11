@@ -1,0 +1,5 @@
+// `return 2.5` in a function that gives a long (design note 190).
+function F() -> long {
+    return 2.5
+}
+print(F())

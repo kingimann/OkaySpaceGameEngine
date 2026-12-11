@@ -1,0 +1,6 @@
+// A `match` on a whole number needs `_` or a name for the other values (OS2050, design note 138).
+var n = 4
+match (n) {
+    1 => print(1)
+    2 => print(2)
+}

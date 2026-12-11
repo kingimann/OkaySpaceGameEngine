@@ -1,0 +1,1 @@
+bad/throw_view_new_string.okay:10:15: error OS2157: this throws an error holding a view of a new string that ends with this statement: give the error a string (string(..)) instead

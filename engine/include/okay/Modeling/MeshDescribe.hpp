@@ -240,6 +240,10 @@ struct MeshCheckReport {
 ///     surface area per triangle is above maxDensitySpread: some parts get much sharper pictures than others.
 MeshCheckReport CheckMesh(const Mesh& mesh, const MeshCheckLimits& limits = MeshCheckLimits());
 
+/// Picture detail per area of triangle `t`: the square root of its picture-wrap area over its surface area (`density`)
+/// and its surface area (`area`, the weight). False when the triangle cannot be read, has no area, or the mesh no wrap.
+bool TexelDensityOf(const Mesh& m, int t, double& density, double& area);
+
 /// The high-detail geometry the checks use, shared with the rig test (GuidedRig.hpp TestRig) and heat weights:
 /// corners joined by place (1e-5 of a unit) as one id per corner; whether segment p-q crosses the inside of triangle
 /// a, b, c (touching at a corner or an edge does not count); and the triangles that pass through another triangle sharing

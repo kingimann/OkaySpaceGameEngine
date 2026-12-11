@@ -794,13 +794,9 @@ void ShapeRows(const Mesh& mesh, const MeshCheckLimits& limits, MeshCheckReport&
     std::vector<int> denseAt;
     if (cu || vu) {
         for (int t = 0; t < nt; ++t) {
-            if (!mesh.TriangleUsable(t)) { dens.push_back(-1); wts.push_back(0); continue; }
-            Vec2 uv[3];
-            for (int k = 0; k < 3; ++k) uv[k] = cu ? mesh.cornerUVs[(std::size_t)t * 3 + k] : mesh.uvs[(std::size_t)mesh.triangles[(std::size_t)t * 3 + k]];
-            const double area = 0.5 * Vec3::Cross(Corner(mesh, t, 1) - Corner(mesh, t, 0), Corner(mesh, t, 2) - Corner(mesh, t, 0)).Magnitude();
-            const double uvArea = 0.5 * std::fabs((double)(uv[1].x - uv[0].x) * (uv[2].y - uv[0].y) - (double)(uv[2].x - uv[0].x) * (uv[1].y - uv[0].y));
-            if (area < 1e-12) { dens.push_back(-1); wts.push_back(0); continue; }
-            dens.push_back(std::sqrt(uvArea / area));
+            double d = 0, area = 0;
+            if (!TexelDensityOf(mesh, t, d, area)) { dens.push_back(-1); wts.push_back(0); continue; }
+            dens.push_back(d);
             wts.push_back(area);
         }
         double w = 0, mean = 0, var = 0;
@@ -824,6 +820,18 @@ void ShapeRows(const Mesh& mesh, const MeshCheckLimits& limits, MeshCheckReport&
 }
 
 } // namespace
+
+bool TexelDensityOf(const Mesh& m, int t, double& density, double& area) {
+    const bool cu = m.HasCornerUVs(), vu = m.HasUVs();
+    if ((!cu && !vu) || t < 0 || t >= m.TriangleCount() || !m.TriangleUsable(t)) return false;
+    Vec2 uv[3];
+    for (int k = 0; k < 3; ++k) uv[k] = cu ? m.cornerUVs[(std::size_t)t * 3 + k] : m.uvs[(std::size_t)m.triangles[(std::size_t)t * 3 + k]];
+    area = 0.5 * Vec3::Cross(Corner(m, t, 1) - Corner(m, t, 0), Corner(m, t, 2) - Corner(m, t, 0)).Magnitude();
+    const double uvArea = 0.5 * std::fabs((double)(uv[1].x - uv[0].x) * (uv[2].y - uv[0].y) - (double)(uv[2].x - uv[0].x) * (uv[1].y - uv[0].y));
+    if (area < 1e-12) return false;
+    density = std::sqrt(uvArea / area);
+    return true;
+}
 
 MeshCheckReport CheckMesh(const Mesh& mesh, const MeshCheckLimits& limits) {
     MeshCheckReport r;

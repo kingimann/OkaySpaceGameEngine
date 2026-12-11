@@ -561,6 +561,19 @@ inline Result Redesign(Call& c, EditorState& ed) {
 }
 
 
+/// The box (lowest and highest corner) of each separate part of `m` (om::LooseParts): model.collision's per-part boxes
+/// and model.fix's measure of them.
+inline std::vector<std::pair<Vec3, Vec3>> LoosePartBoxes(const Mesh& m) {
+    std::vector<std::pair<Vec3, Vec3>> out;
+    for (const std::vector<int>& part : om::LooseParts(m)) {
+        Vec3 a{1e30f, 1e30f, 1e30f}, b{-1e30f, -1e30f, -1e30f};
+        for (int t : part)
+            for (int k = 0; k < 3; ++k) { const Vec3 p = m.vertices[(std::size_t)m.triangles[(std::size_t)t * 3 + k]]; a = Vec3::Min(a, p); b = Vec3::Max(b, p); }
+        out.push_back({a, b});
+    }
+    return out;
+}
+
 /// A model.* answer in short (the `brief` option every modeling command takes, for AI callers that pay per word):
 /// numbers, true/false and short text stay; a list becomes its length (a list of problems becomes its first three codes
 /// or texts); an object keeps its own short fields one level down. Our own rule, nothing dropped silently: `brief` says

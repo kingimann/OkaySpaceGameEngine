@@ -320,11 +320,7 @@ std::pair<std::string, double> TightestShape(const Mesh& m) {
     const std::vector<Vec3> extreme = ExtremePoints(m);
     const double convex = std::fabs((double)om::MeasureMesh(Mesh::ConvexHull(extreme)).volume) / model;
     double boxes = 0;
-    for (const std::vector<int>& part : om::LooseParts(m)) {
-        Vec3 a{1e30f, 1e30f, 1e30f}, b{-1e30f, -1e30f, -1e30f};
-        for (int t : part) for (int k = 0; k < 3; ++k) { const Vec3 p = m.vertices[(std::size_t)m.triangles[(std::size_t)t * 3 + k]]; a = Vec3::Min(a, p); b = Vec3::Max(b, p); }
-        boxes += (double)(b.x - a.x) * (b.y - a.y) * (b.z - a.z);
-    }
+    for (const auto& box : LoosePartBoxes(m)) { const Vec3 s = box.second - box.first; boxes += (double)s.x * s.y * s.z; }
     boxes /= model;
     return convex > 0 && convex <= boxes ? std::make_pair(std::string("convex"), convex) : std::make_pair(std::string("parts"), boxes);
 }

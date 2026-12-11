@@ -573,17 +573,9 @@ struct Scorer {
             if (const MeshCheckRow* row = rep.Find("uv_stretch")) stretched += row->count;
             tris += m.TriangleCount();
             for (int t = 0; t < m.TriangleCount(); ++t) {
-                Vec2 uv[3];
-                Vec3 p[3];
-                for (int k = 0; k < 3; ++k) {
-                    const int v = m.triangles[(std::size_t)t * 3 + k];
-                    p[k] = m.vertices[(std::size_t)v];
-                    uv[k] = cu ? m.cornerUVs[(std::size_t)t * 3 + k] : m.uvs[(std::size_t)v];
-                }
-                const double area = 0.5 * Vec3::Cross(p[1] - p[0], p[2] - p[0]).Magnitude();
-                const double uvArea = 0.5 * std::fabs((double)(uv[1].x - uv[0].x) * (uv[2].y - uv[0].y) - (double)(uv[2].x - uv[0].x) * (uv[1].y - uv[0].y));
-                if (area < 1e-12) continue;
-                density.push_back(std::sqrt(uvArea / area));
+                double d = 0, area = 0;
+                if (!TexelDensityOf(m, t, d, area)) continue;
+                density.push_back(d);
                 weight.push_back(area);
             }
             if (m.HasSlots() && m.SlotCount() > (int)m.slotColors.size()) slotsOk = false;

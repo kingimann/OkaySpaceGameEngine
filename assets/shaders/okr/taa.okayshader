@@ -56,6 +56,28 @@ fragment {
         dOut = (uv * inSize - (cell + 0.5 - u_taa3.zw)) * (ti / t);   // from the sample to this pixel, in output pixels
     }
     vec4 c = sampleLevel(cur, fl + base * one, 0.0);
+    if (!up) {
+        // That point read through the Catmull-Rom filter (as the history below: nine bilinear reads, the two middle taps of
+        // each axis merged), so undoing the jitter keeps a detail one pixel wide (a thin reflection) as bright as drawn.
+        vec2 ce = base / t;
+        vec2 cp = floor(ce - 0.5) + 0.5;
+        vec2 cf = ce - cp;
+        vec2 cw0 = cf * (-0.5 + cf * (1.0 - 0.5 * cf));
+        vec2 cw2 = cf * (0.5 + cf * (2.0 - 1.5 * cf));
+        vec2 cw3 = cf * cf * (-0.5 + 0.5 * cf);
+        vec2 cw12 = 1.0 + cf * cf * (-2.5 + 1.5 * cf) + cw2;
+        vec3 cc = vec3(0.0);
+        for k in 0..9 {
+            float fk = k;
+            float kx = mod(fk, 3.0);
+            float ky = floor(fk / 3.0);
+            vec2 at = vec2(kx < 0.5 ? cp.x - 1.0 : (kx < 1.5 ? cp.x + cw2.x / cw12.x : cp.x + 2.0),
+                           ky < 0.5 ? cp.y - 1.0 : (ky < 1.5 ? cp.y + cw2.y / cw12.y : cp.y + 2.0));
+            float wk = (kx < 0.5 ? cw0.x : (kx < 1.5 ? cw12.x : cw3.x)) * (ky < 0.5 ? cw0.y : (ky < 1.5 ? cw12.y : cw3.y));
+            cc = cc + sampleLevel(cur, fl + at * t * one, 0.0).rgb * wk;
+        }
+        c = vec4(max(cc, vec3(0.0)), c.a);
+    }
     vec3 mn = vec3(1000000.0);
     vec3 mx = vec3(-1000000.0);
     vec3 sum4 = vec3(0.0);

@@ -3081,7 +3081,25 @@ draws a ground, a sun and 1, 100, 1,000 and 5,000 cubes made as the editor's Add
 `Mesh::Cube`), then 100 cubes with 1, 8, 32 and 128 point and spot lights made as Add Light makes them (shadows on);
 `--cubes N --lights M` runs one. **Nothing here was run on Windows or on a graphics card.**
 
-ROUND4_TABLE
+The renderer's CPU work per frame on the Noop device (bgfx accepts every call and draws nothing): instructions per
+steady frame by callgrind (deterministic: frames 3 to 5 minus frames 3 to 2, `RenderScene` only), and the median frame
+time of three runs of main and of this branch taken in turns (this shared machine's times move by 20 % and more).
+
+| Scene | main: instructions per frame | branch | change | main: ms (Noop) | branch ms |
+|---|---|---|---|---|---|
+| 1 cube | 3.93 M | 3.89 M | -1 % | 0.42 | 0.51 (60-frame runs: 0.43-0.50 against 0.35-0.45; noise) |
+| 100 cubes | 7.30 M | 5.55 M | -24 % | 0.82 | 0.73 |
+| 1,000 cubes | 38.3 M | 21.1 M | -45 % | 4.91 | 2.34 |
+| 5,000 cubes | 177.0 M | 91.1 M | -49 % | 25.2 | 14.1 |
+| 100 cubes, 1 light | 8.29 M | 5.67 M | -32 % | 0.90 | 0.65 |
+| 100 cubes, 8 lights | 11.7 M | 6.03 M | -49 % | 1.04 | 0.65 |
+| 100 cubes, 32 lights | 17.5 M | 6.53 M | -63 % | 2.11 | 0.70 |
+| 100 cubes, 128 lights | 20.5 M | 6.63 M | -68 % | 1.75 | 0.71 |
+
+With the lights, main's CPU work grew by about 0.1 M instructions for every light (every shadow tile walked the scene);
+the branch's by about 0.008 M. On llvmpipe (Mesa's software OpenGL, where the "GPU" is the CPU) the pixels cost far more
+than the submission: 100 cubes with 8 lights took 160 to 390 ms a frame here, most of it the colour pass's lighting
+and shadows (change 2 below) and, with ray tracing on (the editor's default), the traced shadows.
 
 What was found and changed:
 
@@ -3101,7 +3119,9 @@ What was found and changed:
    the light than the receiver's, so a tap that is not blocked at the receiver is not blocked at any of them and adds 0:
    its six compares are now made only for a blocked tap. A lit pixel makes 17 compares instead of 119; the result is the
    same (byte-identical frames against main's lit.okayshader for cubes 1000, lights 8 and lights 32, default and
-   `--quality 2`, through `OKAY_SHADER_DIR`).
+   `--quality 2`, through `OKAY_SHADER_DIR`). Time on llvmpipe, 100 cubes and 8 lights at 640 x 360, old and new lit run
+   in turns in a quiet hour: colour pass 152 to 113 ms (default) and 249 to 140 ms (`--quality 2`). Later runs on the busy
+   machine moved by a factor of two between rounds for both builds, so they show nothing either way.
 
 Tests: `okay_renderer` has a step that counts the shadow work (only the casters are tested per view: 101 listed for 100
 cubes, 64 lamps and 64 empty objects; tests at most casters x 2 x views) and times 200 against 2,000 cubes and one

@@ -6,6 +6,7 @@
 #include "okay/Components/UIVars.hpp"
 #include "okay/Core/Random.hpp"
 #include "okay/Core/StringUtil.hpp"
+#include "okay/Math/Bounds.hpp"
 #include "okay/Math/Quat.hpp"
 
 #include <algorithm>
@@ -54,15 +55,13 @@ std::string KnownNodeKeys() {
     return s;
 }
 
+/// A box round points (okay::Bounds), read as its two corners.
 struct Box {
+    Bounds b;
     Vec3 lo{0, 0, 0}, hi{0, 0, 0};
     bool set = false;
-    void Add(const Vec3& p) {
-        if (!set) { lo = hi = p; set = true; return; }
-        lo = Vec3{std::min(lo.x, p.x), std::min(lo.y, p.y), std::min(lo.z, p.z)};
-        hi = Vec3{std::max(hi.x, p.x), std::max(hi.y, p.y), std::max(hi.z, p.z)};
-    }
-    void Add(const Box& b) { if (b.set) { Add(b.lo); Add(b.hi); } }
+    void Add(const Vec3& p) { b.Encapsulate(p); set = true; lo = b.Min(); hi = b.Max(); }
+    void Add(const Box& o) { if (o.set) { Add(o.lo); Add(o.hi); } }
 };
 
 /// The box of `lo..hi` turned by `rotation` (degrees) and moved to `at`.

@@ -84,10 +84,18 @@ GameObject* Find(Driver& d, const std::string& path) {
     return automation::FindObject(d.ed.scene(), path, e);
 }
 
-void MeshObjects(GameObject* g, std::vector<GameObject*>& out) {
-    if (!g || g->IsDestroyed()) return;
-    if (auto* mr = g->GetComponent<MeshRenderer>()) if (!mr->mesh.vertices.empty()) out.push_back(g);
-    if (g->transform) for (Transform* ch : g->transform->Children()) if (ch) MeshObjects(ch->gameObject, out);
+/// The objects with a mesh at or under `root`, walked with a stack (deepest last).
+void MeshObjects(GameObject* root, std::vector<GameObject*>& out) {
+    std::vector<GameObject*> todo{root};
+    while (!todo.empty()) {
+        GameObject* g = todo.back();
+        todo.pop_back();
+        if (!g || g->IsDestroyed()) continue;
+        if (auto* mr = g->GetComponent<MeshRenderer>()) if (!mr->mesh.vertices.empty()) out.push_back(g);
+        if (!g->transform) continue;
+        const auto& kids = g->transform->Children();
+        for (auto it = kids.rbegin(); it != kids.rend(); ++it) if (*it) todo.push_back((*it)->gameObject);
+    }
 }
 
 /// The whole model in its root's space, one mesh, parts named on the faces.

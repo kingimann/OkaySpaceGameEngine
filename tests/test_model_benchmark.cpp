@@ -143,6 +143,214 @@ Box PartBox(const Mesh& m, const std::string& part) {
     return b;
 }
 
+// ---- Reference outlines (MV-19) ---------------------------------------------------------------------------------------------
+//
+// Each model's "reference" in its JSON file is a rough 3D stand-in of the REAL thing, in metres, facing +Z: a few
+// simple shapes (boxes, balls, rods, extruded outlines, rings), or a body plan ("human", "quadruped") that places those
+// shapes from stated real-world proportions. The front, side and top outlines are all drawn from this one stand-in with
+// the same ViewModel the model is drawn with, so the three views always agree with each other. The stand-in is built
+// from the real thing's proportions (written in the file's "from" line), never from the model being judged.
+
+Vec3 V3At(const Value* v, std::size_t i) {
+    if (!v || !v->IsArray() || v->array.size() < i + 3) return {0, 0, 0};
+    return {(float)Num(&v->array[i]), (float)Num(&v->array[i + 1]), (float)Num(&v->array[i + 2])};
+}
+float FAt(const Value* v, std::size_t i, float def = 0) { return v && v->IsArray() && v->array.size() > i ? (float)Num(&v->array[i], def) : def; }
+
+void Place(Mesh& m, const Vec3& at) { for (Vec3& v : m.vertices) v = v + at; }
+
+/// A closed tapered rod from `a` (radius r0) to `b` (radius r1); with `round`, a ball on each end.
+Mesh RefRod(const Vec3& a, const Vec3& b, float r0, float r1, bool round) {
+    Mesh m;
+    const Vec3 d = b - a;
+    const float len = d.Magnitude();
+    if (len < 1e-6f) return m;
+    const Vec3 y = d * (1.0f / len);
+    const Vec3 x = (std::fabs(y.y) < 0.9f ? Vec3::Cross(y, Vec3{0, 1, 0}) : Vec3::Cross(y, Vec3{1, 0, 0})).Normalized();
+    const Vec3 z = Vec3::Cross(x, y);
+    const int n = 16;
+    for (int e = 0; e < 2; ++e)
+        for (int k = 0; k < n; ++k) {
+            const float t = 6.2831853f * (float)k / (float)n, r = e ? r1 : r0;
+            m.vertices.push_back((e ? b : a) + x * (std::cos(t) * r) + z * (std::sin(t) * r));
+        }
+    m.vertices.push_back(a);
+    m.vertices.push_back(b);
+    for (int k = 0; k < n; ++k) {
+        const int k1 = (k + 1) % n;
+        m.triangles.insert(m.triangles.end(), {k, k1, n + k1, k, n + k1, n + k, 2 * n, k1, k, 2 * n + 1, n + k, n + k1});
+    }
+    if (round)
+        for (int e = 0; e < 2; ++e) {
+            const float r = e ? r1 : r0;
+            if (r <= 0) continue;
+            Mesh s = Mesh::Sphere(r, 8, 16);
+            Place(s, e ? b : a);
+            m.Combine(s);
+        }
+    return m;
+}
+
+/// A flat outline (points in the plane across `axis`) given a thickness along `axis`, centred on `at`.
+Mesh RefSlab(const Value* pts, const std::string& axis, const Vec3& at, float depth) {
+    Mesh m;
+    std::vector<Vec2> p;
+    if (pts && pts->IsArray()) for (const Value& q : pts->array) p.push_back({FAt(&q, 0), FAt(&q, 1)});
+    const int n = (int)p.size();
+    if (n < 3) return m;
+    auto put = [&](Vec2 q, float w) -> Vec3 {
+        if (axis == "x") return at + Vec3{w, q.y, q.x};
+        if (axis == "y") return at + Vec3{q.x, w, q.y};
+        return at + Vec3{q.x, q.y, w};
+    };
+    Vec2 c{0, 0};
+    for (const Vec2& q : p) c = {c.x + q.x / n, c.y + q.y / n};
+    for (int e = 0; e < 2; ++e) {
+        for (const Vec2& q : p) m.vertices.push_back(put(q, e ? depth * 0.5f : -depth * 0.5f));
+    }
+    m.vertices.push_back(put(c, -depth * 0.5f));
+    m.vertices.push_back(put(c, depth * 0.5f));
+    for (int k = 0; k < n; ++k) {
+        const int k1 = (k + 1) % n;
+        m.triangles.insert(m.triangles.end(), {k, k1, n + k1, k, n + k1, n + k, 2 * n, k1, k, 2 * n + 1, n + k, n + k1});
+    }
+    return m;
+}
+
+struct RefBuilder {
+    Mesh out;
+    void Add(Mesh m, const std::string& mirror = {}) {
+        if (m.vertices.empty()) return;
+        out.Combine(m);
+        if (mirror == "x" || mirror == "z") {
+            for (Vec3& v : m.vertices) (mirror == "x" ? v.x : v.z) = -(mirror == "x" ? v.x : v.z);
+            m.FlipWinding();
+            out.Combine(m);
+        }
+    }
+    void Box(const Vec3& c, const Vec3& s, const Vec3& rot = {0, 0, 0}, const std::string& mirror = {}) {
+        Mesh m = Mesh::Box(s.x, s.y, s.z);
+        if (rot.x != 0 || rot.y != 0 || rot.z != 0) m.RotateVerts(rot);
+        Place(m, c);
+        Add(std::move(m), mirror);
+    }
+    void Ball(const Vec3& c, const Vec3& r, const std::string& mirror = {}) {
+        Mesh m = Mesh::Sphere(1.0f, 10, 16);
+        for (Vec3& v : m.vertices) v = {v.x * r.x, v.y * r.y, v.z * r.z};
+        Place(m, c);
+        Add(std::move(m), mirror);
+    }
+    void Rod(const Vec3& a, const Vec3& b, float r0, float r1, bool round = true, const std::string& mirror = {}) { Add(RefRod(a, b, r0, r1, round), mirror); }
+};
+
+/// Point on the plane x = side * offset after turning `v` out from straight down by `deg` (in the XY plane).
+Vec3 Down(float len, float outDeg, float side) {
+    const float t = outDeg * 0.0174533f;
+    return {side * std::sin(t) * len, -std::cos(t) * len, 0};
+}
+
+/// The human body plan from proportions: `height` (m), `heads` (body height in head heights: an adult about 7.5, a
+/// six-year-old about 5.75), `shoulders` / `hips` / `waist` breadths and `depth` (chest, front to back), `belly`
+/// (extra depth at the waist), `limbs` (thickness factor), `arms` (degrees out from the body), `stoop` (degrees the
+/// upper body leans forward), `crotch` (inside-leg height as a share of the height, about 0.47).
+void HumanPlan(RefBuilder& r, const Value& p) {
+    const float H = (float)Num(p.Get("height"), 1.75), n = (float)Num(p.Get("heads"), 7.5), h = H / n;
+    const float sw = (float)Num(p.Get("shoulders"), 0.44), hw = (float)Num(p.Get("hips"), 0.35), ww = (float)Num(p.Get("waist"), 0.30);
+    const float cd = (float)Num(p.Get("depth"), 0.24), belly = (float)Num(p.Get("belly"), 0), lf = (float)Num(p.Get("limbs"), 1.0);
+    const float arm = (float)Num(p.Get("arms"), 10), stoop = (float)Num(p.Get("stoop"), 0) * 0.0174533f, crotch = (float)Num(p.Get("crotch"), 0.47) * H;
+    const float lean = std::sin(stoop);
+    const float yShoulder = H - 1.33f * h, yWaist = crotch + 0.9f * h;
+    auto fwd = [&](float y) { return y > yWaist ? (y - yWaist) * lean : 0.0f; };   // the stoop moves the upper body forward
+    // Head, neck.
+    r.Ball({0, H - 0.5f * h, fwd(H - 0.5f * h) + 0.04f * h}, {0.33f * h, 0.5f * h, 0.42f * h});
+    r.Rod({0, H - 0.9f * h, fwd(H - 0.9f * h)}, {0, yShoulder, fwd(yShoulder)}, 0.22f * h, 0.26f * h, false);
+    // Chest, waist and pelvis.
+    r.Ball({0, yShoulder - 0.75f * h, fwd(yShoulder - 0.75f * h)}, {sw * 0.42f, 0.95f * h, cd * 0.5f});
+    r.Rod({-sw * 0.5f + 0.22f * h, yShoulder - 0.12f * h, fwd(yShoulder)}, {sw * 0.5f - 0.22f * h, yShoulder - 0.12f * h, fwd(yShoulder)}, 0.24f * h * lf, 0.24f * h * lf);
+    r.Ball({0, yWaist + 0.5f * h, fwd(yWaist + 0.5f * h) + belly * 0.5f}, {ww * 0.5f, 0.8f * h, cd * 0.45f + belly * 0.5f});
+    r.Ball({0, crotch + 0.45f * h, 0}, {hw * 0.5f, 0.6f * h, cd * 0.48f});
+    // Arms (upper arm 1.5 heads, forearm 1.25, hand 0.75), hanging `arms` degrees out from the body.
+    for (float side : {-1.0f, 1.0f}) {
+        const Vec3 sh{side * (sw * 0.5f - 0.2f * h), yShoulder - 0.2f * h, fwd(yShoulder)};
+        const Vec3 el = sh + Down(1.5f * h, arm, side), wr = el + Down(1.25f * h, arm, side), tip = wr + Down(0.75f * h, arm, side);
+        r.Rod(sh, el, 0.22f * h * lf, 0.17f * h * lf);
+        r.Rod(el, wr, 0.17f * h * lf, 0.12f * h * lf);
+        r.Rod(wr, tip, 0.13f * h * lf, 0.09f * h * lf);
+    }
+    // Legs: thigh to the knee (about 0.28 of the height up), shin to the ankle, foot about 0.15 of the height long.
+    for (float side : {-1.0f, 1.0f}) {
+        const float x = side * hw * 0.25f, knee = 0.28f * H, ankle = 0.045f * H;
+        r.Rod({x, crotch + 0.2f * h, 0}, {x, knee, 0.01f * H}, 0.4f * h * lf, 0.24f * h * lf);
+        r.Rod({x, knee, 0.01f * H}, {x, ankle, 0}, 0.24f * h * lf, 0.13f * h * lf);
+        r.Box({x, ankle * 0.5f, 0.045f * H}, {0.055f * H, ankle, 0.15f * H});
+    }
+}
+
+/// The four-legged body plan: `withers` (shoulder height, m), `length` (point of shoulder to buttock), `chest` (chest
+/// depth as a share of the withers height), `width` (body breadth), `neck` (length and `neckUp` degrees above level),
+/// `head` (length, `headDown` degrees below level), `tail` (length, `tailUp` degrees above level, + down), `legs`
+/// (thickness at the top), `ears` (height).
+void QuadrupedPlan(RefBuilder& r, const Value& p) {
+    const float W = (float)Num(p.Get("withers"), 0.57), L = (float)Num(p.Get("length"), 0.65), chest = (float)Num(p.Get("chest"), 0.5) * W;
+    const float bw = (float)Num(p.Get("width"), 0.25), neck = (float)Num(p.Get("neck"), 0.2), neckUp = (float)Num(p.Get("neckUp"), 45) * 0.0174533f;
+    const float head = (float)Num(p.Get("head"), 0.24), headDown = (float)Num(p.Get("headDown"), 20) * 0.0174533f;
+    const float tail = (float)Num(p.Get("tail"), 0.3), tailUp = (float)Num(p.Get("tailUp"), 20) * 0.0174533f;
+    const float leg = (float)Num(p.Get("legs"), 0.06), ears = (float)Num(p.Get("ears"), 0);
+    const float yTop = W, yBelly = W - chest, yMid = (yTop + yBelly) * 0.5f;
+    // Body: an ellipsoid from the point of shoulder (+Z) to the buttock (-Z).
+    r.Ball({0, yMid, 0}, {bw * 0.5f, chest * 0.5f, L * 0.5f});
+    // Neck from the front of the withers, up and forward; the head on its end, pointing forward and a little down.
+    const Vec3 n0{0, yMid + chest * 0.15f, L * 0.38f};
+    const Vec3 n1 = n0 + Vec3{0, std::sin(neckUp) * neck, std::cos(neckUp) * neck};
+    r.Rod(n0, n1, chest * 0.3f, chest * 0.2f);
+    const Vec3 h1 = n1 + Vec3{0, -std::sin(headDown) * head * 0.8f, std::cos(headDown) * head * 0.8f};
+    r.Rod(n1, h1, std::max(chest * 0.24f, head * 0.28f), head * 0.16f);
+    if (ears > 0) r.Rod(n1 + Vec3{bw * 0.15f, 0, -head * 0.05f}, n1 + Vec3{bw * 0.15f, ears, -head * 0.05f}, ears * 0.3f, 0.002f, true, "x");
+    // Four legs from the body to the ground.
+    for (float z : {L * 0.32f, -L * 0.32f})
+        r.Rod({bw * 0.28f, yMid, z}, {bw * 0.28f, 0.02f * W, z}, leg, leg * 0.6f, true, "x");
+    // Tail from the buttock.
+    if (tail > 0) {
+        const Vec3 t0{0, yMid + chest * 0.25f, -L * 0.48f};
+        r.Rod(t0, t0 + Vec3{0, std::sin(tailUp) * tail, -std::cos(tailUp) * tail}, leg * 0.5f, leg * 0.25f);
+    }
+}
+
+/// The stand-in mesh of a model's "reference" (empty when it has none).
+Mesh ReferenceMesh(const Value* ref) {
+    RefBuilder r;
+    if (!ref || !ref->IsObject()) return r.out;
+    const std::string plan = Str(ref->Get("plan"));
+    if (plan == "human") HumanPlan(r, *ref);
+    else if (plan == "quadruped") QuadrupedPlan(r, *ref);
+    if (const Value* shapes = ref->Get("shapes"))
+        for (const Value& s : shapes->array) {
+            const std::string mirror = Str(s.Get("mirror"));
+            if (const Value* b = s.Get("box")) r.Box(V3At(b, 0), V3At(b, 3), V3At(s.Get("rot"), 0), mirror);
+            else if (const Value* b = s.Get("ball")) r.Ball(V3At(b, 0), V3At(b, 3), mirror);
+            else if (const Value* b = s.Get("dome")) {   // the upper half of a ball, its flat side at the centre
+                Mesh m = Mesh::Hemisphere(1.0f, 6, 16);
+                const Vec3 rr = V3At(b, 3);
+                for (Vec3& v : m.vertices) v = {v.x * rr.x, v.y * rr.y, v.z * rr.z};
+                Place(m, V3At(b, 0));
+                r.Add(std::move(m), mirror);
+            }
+            else if (const Value* b = s.Get("rod")) {
+                const float r0 = FAt(b, 6), r1 = FAt(b, 7, r0);
+                r.Rod(V3At(b, 0), V3At(b, 3), r0, r1, !s.Get("round") || !s.Get("round")->IsBool() || s.Get("round")->boolean, mirror);
+            } else if (const Value* b = s.Get("slab")) r.Add(RefSlab(b, Str(s.Get("axis"), "z"), V3At(s.Get("at"), 0), (float)Num(s.Get("depth"), 0.05)), mirror);
+            else if (const Value* b = s.Get("ring")) {
+                Mesh m = Mesh::Torus(FAt(b, 3), FAt(b, 4), 24, 8);
+                const std::string axis = Str(s.Get("axis"), "y");
+                if (axis == "x") m.RotateVerts({0, 0, 90});
+                else if (axis == "z") m.RotateVerts({90, 0, 0});
+                Place(m, V3At(b, 0));
+                r.Add(std::move(m), mirror);
+            }
+        }
+    return r.out;
+}
+
 // ---- The score card -------------------------------------------------------------------------------------------------------
 
 struct Measure {
@@ -165,6 +373,8 @@ struct Card {
     std::size_t answerBytes = 0;
     int triangles = 0;
     double seconds = 0;
+    float inspectScore = -1;          ///< model.inspect's own score for the model (-1 = not run)
+    std::size_t inspectBytes = 0;     ///< the size of its brief answer
     Measure& Get(const char* name) { for (Measure& x : m) if (std::string(x.name) == name) return x; return m.front(); }
     void Finish() {
         float w = 0, s = 0;
@@ -318,6 +528,8 @@ struct Scorer {
 
     void Silhouette(const Mesh& all) {
         Measure& x = card.Get("silhouette");
+        // The reference stand-in (one 3D shape, so its three outlines agree), or hand-typed outline rows (fixtures).
+        const Mesh ref = ReferenceMesh(spec.Get("reference"));
         const Value* outline = spec.Get("outline");
         const std::pair<const char*, ViewSide> sides[] = {{"front", ViewSide::Front}, {"side", ViewSide::Right}, {"top", ViewSide::Top}};
         float sum = 0;
@@ -326,8 +538,15 @@ struct Scorer {
         for (const auto& s : sides) {
             const std::vector<std::string> rows = Rows(outline ? outline->Get(s.first) : nullptr);
             ++n;
-            if (rows.empty()) { all3 = false; x.note += std::string(x.note.empty() ? "" : " ") + s.first + "=none"; continue; }
-            const SilhouetteMatch match = CompareSilhouettes(ViewModel(all, s.second, 64), SilhouetteFromText(rows));
+            if (ref.vertices.empty() && rows.empty()) { all3 = false; x.note += std::string(x.note.empty() ? "" : " ") + s.first + "=none"; continue; }
+            const ModelView mine = ViewModel(all, s.second, 64), theirs = ref.vertices.empty() ? SilhouetteFromText(rows) : ViewModel(ref, s.second, 64);
+            const SilhouetteMatch match = CompareSilhouettes(mine, theirs);
+            if (const char* shots = modeltest::ShotDir()) {
+                std::error_code ec;
+                const std::string dir = std::string(shots) + "/bench/" + card.category;
+                fs::create_directories(fs::u8path(dir), ec);
+                OutlineOverlay(mine, theirs, 64, 3).SavePNG(dir + "/" + card.id + "_outline_" + s.first + ".png");
+            }
             sum += match.overlap;
             if (match.overlap < 0.80f) all3 = false;
             char buf[48];
@@ -535,6 +754,16 @@ Card BuildAndScore(Driver& d, const std::string& category, int budget, const Val
             const Result r = sc.Run("model.repair", Value::Obj().Set("object", Value::Str(g->Guid())));
             if (r.ok && r.data.Get("left")) for (const Value& l : r.data.Get("left")->array) std::printf("    repair left: %s\n", Str(&l).c_str());
         }
+    // OKAY_BENCH_FIX=1: run model.fix on the model first (what one call of the safe fixes does to the scores).
+    if (std::getenv("OKAY_BENCH_FIX")) {
+        const Value* openV = spec.Get("open");
+        const Result r = sc.Run("model.fix", Value::Obj().Set("object", Value::Str(root->Guid())).Set("open", Value::Boolean(openV && openV->IsBool() && openV->boolean)));
+        if (r.ok && r.data.Get("before") && r.data.Get("after"))
+            std::printf("    fix: score %.2f -> %.2f, %zu done, %zu not done\n", Num(r.data.Get("before")->Get("score")), Num(r.data.Get("after")->Get("score")),
+                        r.data.Get("done")->array.size(), r.data.Get("notDone")->array.size());
+        objects.clear();
+        MeshObjects(root, objects);
+    }
     if (finish)
         for (GameObject* g : objects) {
             sc.Run("model.apply", Value::Obj().Set("object", Value::Str(g->Guid())).Set("op", Value::Str("unwrap")));
@@ -562,6 +791,14 @@ Card BuildAndScore(Driver& d, const std::string& category, int budget, const Val
     sc.Deformation(rigged, objects);
     sc.Appearance(objects);
     SavePictures(card, all);
+    // model.inspect's brief card on the finished model (its score and answer size are reported next to the harness's).
+    {
+        const Value* openV = spec.Get("open");
+        const Result r = automation::Commands().Run(d.host, "model.inspect", Value::Obj().Set("object", Value::Str(root->Guid())).Set("budget", Value::Num(sc.budget))
+                                                                         .Set("open", Value::Boolean(openV && openV->IsBool() && openV->boolean)));
+        if (r.ok) { card.inspectScore = (float)Num(r.data.Get("score")); card.inspectBytes = json::Write(r.data).size(); }
+        else std::printf("    (model.inspect: %s)\n", r.error.message.c_str());
+    }
     // Editability last (it changes the model): one change, and the parts it should not touch must stay.
     Measure& ed = card.Get("editability");
     if (const Value* edit = spec.Get("edit")) {
@@ -607,13 +844,13 @@ std::string Fixed(double v, int decimals = 2) { char b[32]; std::snprintf(b, siz
 
 std::string Table(const std::vector<Card>& cards) {
     std::ostringstream o;
-    o << "| Category | Model | Pass | Score | Integrity | Proportions | Silhouette | Materials | Game ready | Edit | Tris | Cmds | Failing gates |\n";
-    o << "|---|---|---|---|---|---|---|---|---|---|---|---|---|\n";
+    o << "| Category | Model | Pass | Score | Integrity | Proportions | Silhouette | Materials | Game ready | Edit | Tris | Cmds | Inspect | Failing gates |\n";
+    o << "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n";
     for (const Card& c : cards) {
         auto sc = [&](const char* n) { for (const Measure& x : c.m) if (std::string(x.name) == n) return x.applies ? Fixed(x.score) : std::string("-"); return std::string("?"); };
         o << "| " << c.category << " | " << c.id << " | " << (c.passed ? "yes" : "no") << " | " << Fixed(c.total) << " | " << sc("integrity") << " | "
           << sc("proportions") << " | " << sc("silhouette") << " | " << sc("materials") << " | " << sc("game_ready") << " | " << sc("editability") << " | "
-          << c.triangles << " | " << c.commands << " | " << (c.built ? c.FailedGates() : "not built: " + c.buildError) << " |\n";
+          << c.triangles << " | " << c.commands << " | " << (c.inspectScore < 0 ? std::string("-") : Fixed(c.inspectScore) + " (" + std::to_string(c.inspectBytes) + " B)") << " | " << (c.built ? c.FailedGates() : "not built: " + c.buildError) << " |\n";
     }
     return o.str();
 }
@@ -625,7 +862,11 @@ std::string Summary(const std::vector<Card>& cards) {
     int pass = 0;
     double sum = 0;
     for (const Card& c : cards) { if (c.passed) ++pass; sum += c.total; }
-    o << "Models: " << cards.size() << ", passed: " << pass << ", average score: " << Fixed(cards.empty() ? 0 : sum / cards.size()) << "\n\n";
+    std::size_t most = 0, bytes = 0;
+    int inspected = 0;
+    for (const Card& c : cards) if (c.inspectScore >= 0) { ++inspected; bytes += c.inspectBytes; most = std::max(most, c.inspectBytes); }
+    o << "Models: " << cards.size() << ", passed: " << pass << ", average score: " << Fixed(cards.empty() ? 0 : sum / cards.size()) << "\n";
+    o << "model.inspect (brief) ran on " << inspected << "; answer " << (inspected ? bytes / inspected : 0) << " bytes on average, " << most << " at most\n\n";
     o << "| Category | Passed | Average score | Gates failed most often |\n|---|---|---|---|\n";
     for (const auto& kv : byCat) {
         std::map<std::string, int> gates;
@@ -661,7 +902,7 @@ void Fixtures(Driver& d) {
     const Value good = modeltest::J(R"({"id":"fixture_box","object":"FixtureBox",
         "steps":[{"command":"model.shape","args":{"kind":"box","width":0.6,"height":0.6,"depth":0.6,"name":"FixtureBox","pivot":"bottom"}}],
         "size":{"height":[0.58,0.62],"long":[0.58,0.62],"short":[0.58,0.62]},
-        "outline":{"front":["####","####","####","####"],"side":["####","####","####","####"],"top":["####","####","####","####"]},
+        "reference":{"from":"the cube itself","shapes":[{"box":[0,0.3,0,0.6,0.6,0.6]}]},
         "edit":{"command":"model.apply","args":{"object":"FixtureBox","op":"stretch","args":{"axis":"y","factor":1.5}},"changes":["FixtureBox"]}})");
     Card g = BuildAndScore(d, "fixture", 5000, good);
     PrintNotes(g);
@@ -698,7 +939,9 @@ void Fixtures(Driver& d) {
 
 void Benchmark(Driver& d) {
     RUN_SUITE("The benchmark: 45 models through the commands, scored (a baseline: low scores do not fail the test)");
-    const std::string dir = std::string(OKAY_TESTS_DIR) + "/model_bench";
+    // OKAY_BENCH_DIR: read the recipes from another folder (to score an older set of references against the same build).
+    const char* other = std::getenv("OKAY_BENCH_DIR");
+    const std::string dir = other && *other ? std::string(other) : std::string(OKAY_TESTS_DIR) + "/model_bench";
     const char* categories[] = {"humans", "animals", "vehicles", "furniture", "buildings", "machinery", "vegetation", "clothing", "unfamiliar"};
     std::vector<Card> cards;
     int models = 0;
@@ -733,6 +976,12 @@ void Benchmark(Driver& d) {
         }
     }
     CHECK(models == 45);
+    // model.inspect answers every model, in under 1 KB (its brief card: the plan's limit).
+    for (const Card& c : cards) {
+        if (!c.built) continue;
+        CHECK(c.inspectScore >= 0.0f);
+        CHECK(c.inspectBytes > 0 && c.inspectBytes < 1024);
+    }
     const std::string table = Table(cards), summary = Summary(cards);
     std::printf("\n%s\n%s\n", summary.c_str(), table.c_str());
     if (const char* out = std::getenv("OKAY_BENCH_OUT"))

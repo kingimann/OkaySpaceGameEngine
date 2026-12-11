@@ -694,6 +694,137 @@ std::vector<int> SpikeTriangles(const Mesh& m, const std::vector<int>& weld, flo
 }
 } // namespace
 
+namespace {
+
+/// The shape rows (limits.shapeChecks): thin_walls, tiny_features, shading_breaks, pivot, texel_density.
+template <class Add>
+void ShapeRows(const Mesh& mesh, const MeshCheckLimits& limits, MeshCheckReport& r, Add& add) {
+    const int nt = mesh.TriangleCount();
+    Vec3 lo{0, 0, 0}, hi{0, 0, 0};
+    mesh.Bounds(lo, hi);
+    const Vec3 size = hi - lo;
+    const float longest = std::max(size.x, std::max(size.y, size.z)), diagonal = size.Magnitude();
+    const float sliver = 1e-6f * longest * longest;   // a triangle with less area than this (twice) has no reliable facing
+    char num[64];
+
+    // thin_walls: one ray straight in from the middle of each triangle (spread over at most 2,000), meeting the back of
+    // the same wall (a face pointing the other way) nearer than the limit.
+    std::vector<int> thin;
+    const float wall = std::isfinite(limits.minWall) && limits.minWall > 0 ? limits.minWall : 0.005f * longest;
+    int looked = 0;
+    if (limits.allowOpenEdges) {
+        add("thin_walls", 0, true, "Not judged: the model is meant to be open (sheets have no inside).");
+    } else {
+        const int step = std::max(1, nt / 2000);
+        for (int t = 0; t < nt; t += step) {
+            if (!mesh.TriangleUsable(t)) continue;
+            const Vec3 a = Corner(mesh, t, 0), b = Corner(mesh, t, 1), c = Corner(mesh, t, 2);
+            const Vec3 n = Vec3::Cross(b - a, c - a);
+            const float len = n.Magnitude();
+            if (len <= sliver) continue;
+            const Vec3 dir = n * (-1.0f / len), mid = (a + b + c) * (1.0f / 3.0f);
+            ++looked;
+            const RayHit hit = RayMeshHit(mesh, mid + dir * (1e-4f * longest), dir);
+            if (!hit.found || hit.tri == t || hit.t + 1e-4f * longest >= wall) continue;
+            // RayMeshHit turns its normal to face the ray: the hit face's own facing says whether it is the wall's back.
+            const Vec3 hn = Vec3::Cross(Corner(mesh, hit.tri, 1) - Corner(mesh, hit.tri, 0), Corner(mesh, hit.tri, 2) - Corner(mesh, hit.tri, 0));
+            const float hl = hn.Magnitude();
+            if (hl > 1e-12f && Vec3::Dot(hn, dir) / hl > 0.5f) thin.push_back(t);
+        }
+        r.thinWallFaces = (int)thin.size() * step;
+        std::snprintf(num, sizeof num, "%.3g", (double)wall);
+        add("thin_walls", r.thinWallFaces, thin.empty(),
+            thin.empty() ? std::string("No wall is thinner than ") + num + Words(" units (%d places looked at).", looked)
+                         : Words("%d triangles sit on a wall thinner than ", r.thinWallFaces) + num + " units (the back of the wall is right behind them): too thin to show or print well. Thicken it (op offset or hollow_solid) or make it one sheet.",
+            thin);
+    }
+
+    // tiny_features: separate pieces much smaller than the model.
+    std::vector<int> tiny;
+    const float share = std::isfinite(limits.tinyShare) && limits.tinyShare > 0 ? limits.tinyShare : 0.01f;
+    for (const std::vector<int>& part : LooseParts(mesh)) {
+        if (part.empty()) continue;
+        Vec3 plo = Corner(mesh, part[0], 0), phi = plo;
+        for (int t : part)
+            for (int k = 0; k < 3; ++k) { const Vec3 p = Corner(mesh, t, k); plo = Vec3::Min(plo, p); phi = Vec3::Max(phi, p); }
+        if ((phi - plo).Magnitude() < share * diagonal) tiny.push_back(part[0]);
+    }
+    r.tinyFeatures = (int)tiny.size();
+    add("tiny_features", r.tinyFeatures, tiny.empty(),
+        tiny.empty() ? std::string("No separate piece is a speck against the model.")
+                     : Words("%d separate pieces are smaller than ", r.tinyFeatures) + std::to_string((int)std::lround(share * 100)) + "% of the model across (specks or stray bits). Delete them, or join them to the part they belong to.",
+        tiny);
+
+    // shading_breaks: a corner facing far from its face: smooth shading carried across a hard edge.
+    std::vector<int> breaks;
+    if (mesh.HasNormals()) {
+        for (int t = 0; t < nt; ++t) {
+            if (!mesh.TriangleUsable(t)) continue;
+            const Vec3 a = Corner(mesh, t, 0), b = Corner(mesh, t, 1), c = Corner(mesh, t, 2);
+            const Vec3 n = Vec3::Cross(b - a, c - a);
+            const float len = n.Magnitude();
+            if (len <= sliver) continue;
+            for (int k = 0; k < 3; ++k) {
+                const Vec3 vn = mesh.normals[(std::size_t)mesh.triangles[(std::size_t)t * 3 + k]];
+                const float vl = vn.Magnitude();
+                if (vl > 1e-12f && Vec3::Dot(vn, n) / (vl * len) < 0.5f) { breaks.push_back(t); break; }
+            }
+        }
+    }
+    r.shadingBreaks = (int)breaks.size();
+    add("shading_breaks", r.shadingBreaks, breaks.empty(),
+        !mesh.HasNormals() ? std::string("Not judged: the model has no facings of its own (it is shaded by its faces).")
+        : breaks.empty() ? std::string("Smooth shading stays on smooth surfaces: no corner faces more than 60 degrees away from its face.")
+                         : Words("%d triangles are shaded smooth across a hard edge (a corner facing more than 60 degrees from its face), which shows as dark smears. Shade it by angle (model.fix does), or mark the hard edges (op crease).", r.shadingBreaks),
+        breaks);
+
+    // pivot: at the middle of the bottom (things that stand) or the centre (things that spin or float).
+    const Vec3 bottom{(lo.x + hi.x) * 0.5f, lo.y, (lo.z + hi.z) * 0.5f}, centre = (lo + hi) * 0.5f;
+    const float tol = 0.05f * std::max(diagonal, 1e-6f);
+    r.pivotOff = nt > 0 && bottom.Magnitude() > tol && centre.Magnitude() > tol;
+    std::snprintf(num, sizeof num, "%.3g, %.3g, %.3g", (double)-bottom.x, (double)-bottom.y, (double)-bottom.z);
+    add("pivot", r.pivotOff ? 1 : 0, !r.pivotOff,
+        r.pivotOff ? std::string("The pivot (0,0,0) is neither at the middle of the bottom nor at the centre; it sits ") + num +
+                         " units from the middle of the bottom. Fine for a door on its hinge; otherwise move it (model.fix puts it at the middle of the bottom)."
+                   : std::string(bottom.Magnitude() <= tol ? "The pivot is at the middle of the bottom." : "The pivot is at the centre."));
+
+    // texel_density: how evenly the picture wrap spends its detail over the surface.
+    std::vector<double> dens, wts;
+    const bool cu = mesh.HasCornerUVs(), vu = mesh.HasUVs();
+    std::vector<int> denseAt;
+    if (cu || vu) {
+        for (int t = 0; t < nt; ++t) {
+            if (!mesh.TriangleUsable(t)) { dens.push_back(-1); wts.push_back(0); continue; }
+            Vec2 uv[3];
+            for (int k = 0; k < 3; ++k) uv[k] = cu ? mesh.cornerUVs[(std::size_t)t * 3 + k] : mesh.uvs[(std::size_t)mesh.triangles[(std::size_t)t * 3 + k]];
+            const double area = 0.5 * Vec3::Cross(Corner(mesh, t, 1) - Corner(mesh, t, 0), Corner(mesh, t, 2) - Corner(mesh, t, 0)).Magnitude();
+            const double uvArea = 0.5 * std::fabs((double)(uv[1].x - uv[0].x) * (uv[2].y - uv[0].y) - (double)(uv[2].x - uv[0].x) * (uv[1].y - uv[0].y));
+            if (area < 1e-12) { dens.push_back(-1); wts.push_back(0); continue; }
+            dens.push_back(std::sqrt(uvArea / area));
+            wts.push_back(area);
+        }
+        double w = 0, mean = 0, var = 0;
+        for (std::size_t i = 0; i < dens.size(); ++i) if (dens[i] >= 0) { w += wts[i]; mean += wts[i] * dens[i]; }
+        if (w > 0) {
+            mean /= w;
+            for (std::size_t i = 0; i < dens.size(); ++i) if (dens[i] >= 0) var += wts[i] * (dens[i] - mean) * (dens[i] - mean);
+            r.densitySpread = mean > 1e-12 ? (float)(std::sqrt(var / w) / mean) : 0.0f;
+            for (std::size_t i = 0; i < dens.size(); ++i) if (dens[i] >= 0 && (dens[i] > 2 * mean || dens[i] < 0.5 * mean)) denseAt.push_back((int)i);
+        }
+    }
+    const float spread = std::isfinite(limits.maxDensitySpread) && limits.maxDensitySpread > 0 ? limits.maxDensitySpread : 0.25f;
+    const bool even = r.densitySpread <= spread;
+    std::snprintf(num, sizeof num, "%.2f (at most %.2f)", (double)r.densitySpread, (double)spread);
+    add("texel_density", even ? 0 : (int)denseAt.size(), even,
+        !(cu || vu) ? std::string("Not judged: the model has no picture wrap.")
+        : even ? std::string("The picture wrap gives every part about the same detail: spread ") + num + "."
+               : std::string("Some parts get much sharper pictures than others: spread ") + num + "; " + std::to_string(denseAt.size()) +
+                     " triangles have twice or half the average detail. Unwrap again with one scale for all parts (op unwrap on the whole model, then pack_uvs).",
+        denseAt);
+}
+
+} // namespace
+
 MeshCheckReport CheckMesh(const Mesh& mesh, const MeshCheckLimits& limits) {
     MeshCheckReport r;
     const int nt = mesh.TriangleCount();
@@ -838,6 +969,7 @@ MeshCheckReport CheckMesh(const Mesh& mesh, const MeshCheckLimits& limits) {
     if (skipped) {
         for (const char* code : {"overlapping_faces", "flipped_neighbours", "uv_stretch"}) add(code, 0, true, skipped);
         if (limits.highDetail) for (const char* code : {"self_intersections", "thin_triangles", "spikes"}) add(code, 0, true, skipped);
+        if (limits.shapeChecks) for (const char* code : {"thin_walls", "tiny_features", "shading_breaks", "pivot", "texel_density"}) add(code, 0, true, skipped);
         return r;
     }
     const std::vector<int> overlap = OverlappingTriangles(mesh);
@@ -889,6 +1021,7 @@ MeshCheckReport CheckMesh(const Mesh& mesh, const MeshCheckLimits& limits) {
                         : Words("%d corners stick out of the surface around them like spikes. Smooth there.", spikes),
             spikeAt);
     }
+    if (limits.shapeChecks) ShapeRows(mesh, limits, r, add);
     return r;
 }
 
@@ -915,6 +1048,10 @@ MeshRepairReport RepairMesh(Mesh& mesh, bool fillHoles, const MeshCheckLimits& l
     const std::vector<int> doubles = DoubledTriangles(mesh);
     rep.removedOverlaps = (int)doubles.size();
     dropWhere(doubles);
+    // The weld joins corners at one place, which joins the two sides of a picture-wrap seam into one corner and
+    // stretches the wrap: the wrap is held per triangle corner through the repair and split back into corners after.
+    const bool vertexWrap = mesh.HasUVs() && !mesh.HasCornerUVs();
+    if (vertexWrap) mesh.CaptureCornerUVs();
     const Mesh::RepairReport fix = mesh.Repair(1e-5f, fillHoles);
     rep.weldedCorners = fix.mergedVerts;
     rep.turnedFaces = fix.flippedFaces;
@@ -952,6 +1089,7 @@ MeshRepairReport RepairMesh(Mesh& mesh, bool fillHoles, const MeshCheckLimits& l
                                      "pairs of faces passed through each other: cut where they cross, the faces inside removed."));
         }
     }
+    if (vertexWrap && mesh.HasCornerUVs()) mesh = mesh.SplitCornerUVs();
     rep.after = CheckMesh(mesh, limits);
     for (const MeshCheckRow& row : rep.after.checks) if (!row.passed) rep.left.push_back(row.message);
     return rep;

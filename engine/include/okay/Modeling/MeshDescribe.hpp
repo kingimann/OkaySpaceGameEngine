@@ -158,12 +158,19 @@ struct MeshCheckLimits {
     bool  highDetail = false;
     float thinDegrees = 1.0f;                   ///< highDetail: a triangle with a corner sharper than this is thin
     float spikeRatio = 2.0f;                    ///< highDetail: a corner further from its ring's middle than this many ring sizes is a spike
+    /// The shape rows (model.inspect): five more rows after all the others: thin_walls, tiny_features, shading_breaks,
+    /// pivot, texel_density.
+    bool  shapeChecks = false;
+    float minWall = 0.0f;                       ///< thin_walls: a wall thinner than this (units); 0 = 0.5% of the longest side
+    float tinyShare = 0.01f;                    ///< tiny_features: a separate piece smaller across than this share of the model
+    float maxDensitySpread = 0.25f;             ///< texel_density: most spread (standard deviation over mean) of picture detail per area
 };
 struct MeshCheckRow {
     std::string code;               ///< stable id: bad_vertex_numbers, bad_positions, open_edges, shared_edges,
                                     ///< zero_area_faces, inside_out, loose_parts, duplicate_corners, triangle_budget,
                                     ///< overlapping_faces, flipped_neighbours, uv_stretch; with highDetail also
-                                    ///< self_intersections, thin_triangles, spikes
+                                    ///< self_intersections, thin_triangles, spikes; with shapeChecks also thin_walls,
+                                    ///< tiny_features, shading_breaks, pivot, texel_density
     int  count = 0;
     bool passed = true;
     std::string message;            ///< plain words: what it found and what to do
@@ -182,6 +189,11 @@ struct MeshCheckReport {
     int   selfIntersecting = 0;     ///< highDetail: triangles that pass through a part of the surface they do not touch
     int   thinTriangles = 0;        ///< highDetail: triangles with a corner sharper than thinDegrees
     int   spikes = 0;               ///< highDetail: corners that stick out of their ring of neighbours
+    int   thinWallFaces = 0;        ///< shapeChecks: triangles whose wall (to the surface straight behind them) is thinner than minWall
+    int   tinyFeatures = 0;         ///< shapeChecks: separate pieces smaller than tinyShare of the model
+    int   shadingBreaks = 0;        ///< shapeChecks: triangles whose corner facings differ from the face by more than 60 degrees
+    bool  pivotOff = false;         ///< shapeChecks: the pivot is neither at the middle of the bottom nor at the centre
+    float densitySpread = 0.0f;     ///< shapeChecks: spread of picture detail per area over the surface (0 with no wrap)
     bool  hasUvs = false;           ///< the model has a picture wrap (per corner or per vertex)
     float uvAngleError = 0.0f;      ///< the average difference, in degrees, between a corner's angle on the model and in the picture
     Vec3  size{0, 0, 0};            ///< all zero when badPositions is not 0 (a size cannot be worked out then)
@@ -213,6 +225,19 @@ struct MeshCheckReport {
 ///   thin_triangles: a corner angle under thinDegrees (needles and slivers left by sculpting or decimating).
 ///   spikes: a corner further from the middle of its ring of neighbours than spikeRatio times the ring's size (the
 ///     neighbours' mean distance from that middle).
+///
+/// The shape rows (limits.shapeChecks; plain geometry, our own code; Shapira et al. 2008 measure thickness with rays
+/// sent inward, the idea used here with one ray):
+///   thin_walls: from the middle of each triangle (at most 2,000 spread over the model) a ray goes straight in; when it
+///     meets the back of the same wall (a face pointing the other way) nearer than minWall, the wall is too thin to
+///     render or print well.
+///   tiny_features: separate pieces whose box is smaller across than tinyShare of the model's (specks, stray bits).
+///   shading_breaks: triangles with a corner facing (Mesh::normals) more than 60 degrees from the face itself: the
+///     model is shaded smooth across a hard edge, which shows as dark smears (needs normals; none = not judged).
+///   pivot: the model's 0,0,0 is more than 5% of its size from both the middle of the bottom and the centre (fine for
+///     a door on its hinge, otherwise move it).
+///   texel_density: the area-weighted spread (standard deviation over mean) of the square root of picture area over
+///     surface area per triangle is above maxDensitySpread: some parts get much sharper pictures than others.
 MeshCheckReport CheckMesh(const Mesh& mesh, const MeshCheckLimits& limits = MeshCheckLimits());
 
 /// The high-detail geometry the checks use, shared with the rig test (GuidedRig.hpp TestRig) and heat weights:

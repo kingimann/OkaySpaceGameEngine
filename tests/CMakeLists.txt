@@ -6509,3 +6509,14 @@ if(WIN32)
 endif()
 add_test(NAME model_benchmark COMMAND test_model_benchmark)
 set_tests_properties(model_benchmark PROPERTIES TIMEOUT 1200)
+
+# model.inspect and model.fix (MV-14, MV-15), the health check's shape rows (MV-16), the surface distance between two
+# versions, model.repair keeping the picture wrap and Mesh::Combine keeping four-sided faces. OKAY_SHOT_DIR saves
+# pictures of the broken models before and after model.fix.
+add_executable(test_model_inspect test_model_inspect.cpp)
+target_include_directories(test_model_inspect PRIVATE ${PROJECT_SOURCE_DIR}/editor ${PROJECT_SOURCE_DIR}/shared)
+target_link_libraries(test_model_inspect PRIVATE okay_editor_core okay::engine)
+if(WIN32)
+    target_link_libraries(test_model_inspect PRIVATE comdlg32 ole32 shell32 user32)
+endif()
+add_test(NAME model_inspect COMMAND test_model_inspect)

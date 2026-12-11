@@ -206,7 +206,7 @@ struct Even {
         for (std::size_t v = 0; v < n; ++v) size[v] = std::clamp(c * g[v], 0.4f * even, 2.5f * even);
     }
 
-    void SplitLong() {
+    void CutLongEdges() {
         std::unordered_map<std::uint64_t, int> use;
         Edges(use);
         std::vector<std::pair<float, std::uint64_t>> longEdges;
@@ -386,7 +386,7 @@ struct Even {
 
     void Iterate(int triangles, float adapt) {
         Sizing(triangles, adapt);
-        SplitLong();
+        CutLongEdges();
         CollapseShort();
         Rebuild();
         FlipToValence();
@@ -588,12 +588,15 @@ PolyMesh QuadRemesh(const Mesh& src, const QuadRemeshOptions& opt, QuadRemeshRep
                 }
             }
         std::vector<Vec3> np, vn((std::size_t)nv);
-        for (int it = 0; it < iters; ++it) {
+        auto pointFacings = [&]() {   // each point's facing: the sum of its faces' (area-weighted) facings
             std::fill(vn.begin(), vn.end(), Vec3{0, 0, 0});
             for (int fi = 0; fi < (int)pm.faces.size(); ++fi) {
                 const Vec3 n = pm.FaceNormal(fi);
                 for (int v : pm.faces[(std::size_t)fi].verts) if (v >= 0 && v < nv) vn[(std::size_t)v] = vn[(std::size_t)v] + n;
             }
+        };
+        for (int it = 0; it < iters; ++it) {
+            pointFacings();
             np = pm.verts;
             for (int v = 0; v < nv; ++v) {
                 const char rk = rank[(std::size_t)v];
@@ -620,11 +623,7 @@ PolyMesh QuadRemesh(const Mesh& src, const QuadRemeshOptions& opt, QuadRemeshRep
         //    (a least-squares fit of the faces to the source, in plain words). Feature points stay on their lines.
         if (opt.snapToSource && opt.fit)
             for (int round = 0; round < 3; ++round) {
-                std::fill(vn.begin(), vn.end(), Vec3{0, 0, 0});
-                for (int fi = 0; fi < (int)pm.faces.size(); ++fi) {
-                    const Vec3 n = pm.FaceNormal(fi);
-                    for (int v : pm.faces[(std::size_t)fi].verts) if (v >= 0 && v < nv) vn[(std::size_t)v] = vn[(std::size_t)v] + n;
-                }
+                pointFacings();
                 for (Vec3& n : vn) n = Unit(n);
                 std::vector<float> gap((std::size_t)nv, 0.0f), count((std::size_t)nv, 0.0f);
                 auto sample = [&](const Vec3& q, const Vec3& n, const std::vector<int>& to) {

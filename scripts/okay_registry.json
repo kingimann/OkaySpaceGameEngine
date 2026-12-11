@@ -2362,7 +2362,7 @@
   },
   {
    "name": "model.build",
-   "summary": "Build a model from parts in one call and ONE undo step: each part is a shape with real sizes in metres (box, cylinder, sphere, cone, prism, stairs, lathe profile, outline pushed into depth, pipe), placed by the middle of its box (or its bottom with pivot bottom) at a point from the model's foot, turned, coloured, smooth-shaded when round, and changed further with model.apply's steps; the parts go under one object. Or a recipe's parts (table_lamp, floor_lamp, bench, stool, bottle, mug, vase, traffic_cone). The answer is model.measure's.",
+   "summary": "Build a model from parts in one call and ONE undo step: each part is a shape with real sizes in metres (box, cylinder, sphere, cone, prism, stairs, lathe profile, outline pushed into depth, pipe), placed by the middle of its box (or its bottom with pivot bottom) at a point from the model's foot, turned, coloured, smooth-shaded when round, and changed further with model.apply's steps; the parts go under one object. Or a recipe's parts (table_lamp, floor_lamp, bench, stool, bottle, mug, vase, traffic_cone), whose answer is model.measure's. Or a sculpt recipe (sculpt_head, sculpt_rock, sculpt_stump: a low block, detail levels, brush strokes through model.apply, then model.to_game_ready), whose answer lists the steps run and the game model.",
    "flags": [
     "mutates",
     "undoable",
@@ -2379,7 +2379,25 @@
      "name": "recipe",
      "type": "string",
      "required": false,
-     "description": "Instead of parts: a parts recipe or its word (\"table lamp\", \"bench\" ...)."
+     "description": "Instead of parts: a parts recipe or its word (\"table lamp\", \"bench\" ...), or a sculpt recipe (sculpt_head or \"head\", sculpt_rock or \"layered rock\", sculpt_stump or \"tree stump\")."
+    },
+    {
+     "name": "seed",
+     "type": "integer",
+     "required": false,
+     "description": "Sculpt recipes: another number gives another rock or stump (the same number, the same model). Default 1."
+    },
+    {
+     "name": "gameReady",
+     "type": "boolean",
+     "required": false,
+     "description": "Sculpt recipes: finish with model.to_game_ready (default true)."
+    },
+    {
+     "name": "faces",
+     "type": "integer",
+     "required": false,
+     "description": "Sculpt recipes: faces of the game model (default: the recipe's)."
     },
     {
      "name": "name",
@@ -2439,7 +2457,19 @@
      },
      "recipe": {
       "type": "string",
-      "description": "Instead of parts: a parts recipe or its word (\"table lamp\", \"bench\" ...)."
+      "description": "Instead of parts: a parts recipe or its word (\"table lamp\", \"bench\" ...), or a sculpt recipe (sculpt_head or \"head\", sculpt_rock or \"layered rock\", sculpt_stump or \"tree stump\")."
+     },
+     "seed": {
+      "type": "integer",
+      "description": "Sculpt recipes: another number gives another rock or stump (the same number, the same model). Default 1."
+     },
+     "gameReady": {
+      "type": "boolean",
+      "description": "Sculpt recipes: finish with model.to_game_ready (default true)."
+     },
+     "faces": {
+      "type": "integer",
+      "description": "Sculpt recipes: faces of the game model (default: the recipe's)."
      },
      "name": {
       "type": "string",
@@ -3554,6 +3584,21 @@
      "required": false,
      "description": "Masked corners are held.",
      "default": true
+    },
+    {
+     "name": "snap",
+     "type": "string",
+     "required": false,
+     "description": "Put every path point on the surface first: nearest corner, straight along x, y or z (the hit nearest the point), or along the line to the up axis (rings round a trunk).",
+     "options": [
+      "off",
+      "nearest",
+      "along_x",
+      "along_y",
+      "along_z",
+      "toward_axis"
+     ],
+     "default": "off"
     }
    ],
    "inputSchema": {
@@ -3636,6 +3681,19 @@
       "type": "boolean",
       "description": "Masked corners are held.",
       "default": true
+     },
+     "snap": {
+      "type": "string",
+      "description": "Put every path point on the surface first: nearest corner, straight along x, y or z (the hit nearest the point), or along the line to the up axis (rings round a trunk).",
+      "enum": [
+       "off",
+       "nearest",
+       "along_x",
+       "along_y",
+       "along_z",
+       "toward_axis"
+      ],
+      "default": "off"
      }
     },
     "required": [
@@ -4595,6 +4653,13 @@
      "required": false,
      "description": "Picture size along the longer side when saving, 64 to 1024.",
      "default": 384
+    },
+    {
+     "name": "look",
+     "type": "boolean",
+     "required": false,
+     "description": "Pictures as a game shows the model: smooth facings (sharp and creased edges stay sharp), the Mesh Renderer's normal map, ambient occlusion map and colour picture, three lights and smooth edges. false: flat faces and one light.",
+     "default": true
     }
    ],
    "inputSchema": {
@@ -4626,6 +4691,11 @@
       "type": "integer",
       "description": "Picture size along the longer side when saving, 64 to 1024.",
       "default": 384
+     },
+     "look": {
+      "type": "boolean",
+      "description": "Pictures as a game shows the model: smooth facings (sharp and creased edges stay sharp), the Mesh Renderer's normal map, ambient occlusion map and colour picture, three lights and smooth edges. false: flat faces and one light.",
+      "default": true
      }
     },
     "required": [
@@ -4633,7 +4703,7 @@
     ],
     "additionalProperties": false
    },
-   "result": "{views: [{side, width, height, across, up, cell, coverage, text}], key, files: [path]}",
+   "result": "{views: [{side, width, height, across, up, cell, coverage, text}], key, files: [path], maps: {normal, ao, colour}}",
    "errors": [
     "invalid_params",
     "internal",

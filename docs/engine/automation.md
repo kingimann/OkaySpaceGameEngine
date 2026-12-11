@@ -202,8 +202,11 @@ the same long renderer note on every screenshot. What changed (all in `Agent`, o
   steps, tokens and cost so far; events in order (started, request, answer, step started / waiting / done / failed /
   skipped, finished). Stop (unchanged) skips the waiting steps and keeps Undo for the run.
 
-Numbers: see the `automation` run's "AI agent token use" lines (also in the PR); the estimate is bytes / 4 and is not the
-API's count. Not run against the real API or a real Claude Code (Claude Code keeps its own context and caching).
+Measured (estimate: JSON bytes / 4, pictures by size; not the API's count): the scripted 22-request build read 117,590
+tokens before (5,345 a request, the biggest 8,969; system prompt 1,911 a request; command answers 4,477) and 103,837 now
+(4,719 a request, the biggest 7,805; system prompt 1,679; answers 3,740): 12% less in all, 16% less in answers. A 30-request
+build that looks at the whole scene each time: 546,568 before (biggest request 40,306) and 429,982 now (biggest 28,246),
+21% less. Caching changes the price of what is read, not the count: not measurable with the fake API. Not run against the real API or a real Claude Code (Claude Code keeps its own context and caching).
 
 ## World building, the engine registry, stability (round 5, owner 2026-12-09)
 

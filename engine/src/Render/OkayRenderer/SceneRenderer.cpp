@@ -4454,21 +4454,21 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     float waterCutFar = 0.0f;   // the far side's code (0: no split; 1 the far side, -1 the near side)
     float waterCutU[32] = {};
     if (m_screenSettings.waterSplit && !m_waterItems.empty() && !m_bakingProbe) {
-        std::vector<std::pair<float, const Water*>> near;
+        std::vector<std::pair<float, const Water*>> waters;
         for (std::size_t idx : m_waterItems) {
             const Water* wt = waterOf(items[idx]);
             if (!wt || !wt->transform || !(wt->size > 0.0f)) continue;
             bool seen = false;
-            for (const auto& q : near) seen = seen || q.second == wt;
+            for (const auto& q : waters) seen = seen || q.second == wt;
             if (seen) continue;
             Water::Surface su;
             const Vec3 p = wt->transform->Position();
             const float d = wt->SurfaceAt(eye, su, 0.0f) ? -1.0f : (p.x - eye.x) * (p.x - eye.x) + (p.z - eye.z) * (p.z - eye.z);
-            near.push_back({d, wt});
+            waters.push_back({d, wt});
         }
-        std::stable_sort(near.begin(), near.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+        std::stable_sort(waters.begin(), waters.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
         int n = 0;
-        for (const auto& q : near) {
+        for (const auto& q : waters) {
             if (n == 4) break;
             const Transform* t = q.second->transform;
             const Vec3 p = t->Position();

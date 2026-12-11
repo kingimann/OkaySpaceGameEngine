@@ -600,9 +600,11 @@ std::vector<ModelOpDef> BuildTable() {
              Pick(U::Choice, "falloff", "Falloff", "How the brush fades from the middle to the radius: smooth, linear, sharp (a point), root (broad), sphere (a dome), constant (even).", {"smooth", "linear", "sharp", "root", "sphere", "constant"}, 0),
              Axis("The mirror plane goes across this direction (x: the plane x = 0).", 0),
              Len("detail", "Dynamic detail", "Above 0: before each dab the edges under the brush longer than this are split and much shorter ones joined (dynamic topology), so detail goes where you sculpt. The model is welded first, so its picture wrap is not kept. 0 = off.", 0, 1000, 0),
-             Pick(U::Choice, "use_mask", "Use the mask", "on: masked corners are held. off: the mask is ignored.", {"on", "off"}, 0)},
+             Pick(U::Choice, "use_mask", "Use the mask", "on: masked corners are held. off: the mask is ignored.", {"on", "off"}, 0),
+             Pick(U::Choice, "snap", "Onto the surface", "Put the centre and the end on the surface first, so points given roughly land where they were meant to: nearest (the nearest corner), along_x / along_y / along_z (straight along that direction, the hit nearest the point: along_z puts a point in front of a face on the face behind it), toward_axis (along the line to the up axis: a ring round a trunk lands on the bark).", {"off", "nearest", "along_x", "along_y", "along_z", "toward_axis"}, 0)},
             [](Mesh& m, const ModelOpCall& c, std::string& msg) {
                 SculptStrokeOptions o;
+                o.snap = (SculptSnap)c.Int("snap");
                 o.brush = (SculptBrushKind)c.Int("mode");
                 o.falloff = (SculptFalloff)c.Int("falloff");
                 o.radius = c.F("radius"); o.strength = c.F("strength");
@@ -714,16 +716,22 @@ std::vector<ModelOpDef> BuildTable() {
     {
         ModelOpDef d = Row("quad_remesh", "Rebuild as four-sided faces", "Make a new, even surface of four-sided faces over the model (retopology), about as many faces as asked. Good before smooth subdivision. Picture wrap, slots and colours are not kept.", N::Nothing,
             {Val(U::Count, "faces", "Faces", "About how many faces to end with.", 8, 100000, 400),
-             Val(U::Count, "relax", "Evening rounds", "How many rounds of evening out the faces (each pulled back onto the old surface).", 0, 50, 6)},
+             Val(U::Count, "relax", "Evening rounds", "How many rounds of evening out the faces (each pulled back onto the old surface).", 0, 50, 8)},
             [](Mesh& m, const ModelOpCall& c, std::string& msg) {
                 QuadRemeshOptions opt;
                 opt.targetQuads = c.Int("faces");
                 opt.relaxIterations = c.Int("relax");
+                opt.measure = true;
                 QuadRemeshReport rep;
                 PolyMesh pm = QuadRemesh(m, opt, &rep);
                 if (!rep.ok || pm.faces.empty()) { msg = rep.error.empty() ? "The surface could not be rebuilt." : rep.error; return false; }
-                FinishWelded(m, pm);
-                msg = "Rebuilt as " + std::to_string(rep.outputQuads) + " four-sided and " + std::to_string(rep.outputTriangles) + " three-sided faces.";
+                ReplaceWithPoly(m, pm);
+                m.ComputeAutoSmoothNormals(60.0f);   // a rebuilt surface shades round; edges sharper than 60 degrees stay hard
+                const RemeshQuality& q = rep.quality;
+                msg = "Rebuilt as " + std::to_string(rep.outputQuads) + " four-sided and " + std::to_string(rep.outputTriangles) + " three-sided faces." +
+                      (q.ok ? " Off the old surface by at most " + Num(q.maxDistance) + " units (" + Num(100.0 * q.maxDistance / std::max(q.size, 1e-9f)) + "% of its size), " + Num(q.meanDistance) +
+                                  " on average; the smallest corner of a face is " + Num(q.meanMinAngle) + " degrees on average, " + std::to_string(q.slivers) + " faces have a corner under 30 degrees."
+                            : std::string());
                 return true;
             });
         d.dropsSurfaceData = true;

@@ -308,7 +308,7 @@ void Axes(const std::vector<Vec3>& pts, Vec3& centre, Vec3& e1, Vec3& e2) {
     e2 = t.Normalized();
 }
 
-// The sparse matrix and its solver are shared (okay/Math/SparseSolve.hpp; the shape-keeping deform uses them too).
+// The sparse matrix and its solver are shared (okay/Math/SparseSolve.hpp; the shape-keeping deform and the heat skin weights use them too).
 using Sparse = okay::sparse::Csr;
 using okay::sparse::SolveCG;
 

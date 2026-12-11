@@ -563,7 +563,6 @@ UvStretch MeasureUvStretch(const Mesh& m, float limit) {
 } // namespace
 
 // ---- High-detail checks (our own geometry) -----------------------------------------------------------------
-namespace {
 // Corners joined by place (1e-5 of a unit), so triangles that meet at a UV seam count as neighbours.
 std::vector<int> WeldIds(const Mesh& m) {
     std::unordered_map<PositionKey, int, PositionKeyHash> ids;
@@ -589,7 +588,7 @@ bool SegmentCrossesTriangle(const Vec3& p, const Vec3& q, const Vec3& a, const V
 }
 // Triangles that pass through another triangle that is not their neighbour (sharing no corner place). A grid of cells
 // about two edges wide; each pair is tested once, in the cell that holds the low corner of the overlap of their boxes.
-std::vector<int> SelfIntersectingTriangles(const Mesh& m, const std::vector<int>& weld, long long maxPairs) {
+std::vector<int> SelfIntersectingTriangles(const Mesh& m, const std::vector<int>& weld, long long maxPairs, std::vector<std::pair<int, int>>* crossingPairs) {
     const int nt = m.TriangleCount();
     std::vector<int> out;
     if (nt < 2) return out;
@@ -637,13 +636,14 @@ std::vector<int> SelfIntersectingTriangles(const Mesh& m, const std::vector<int>
                 for (int k = 0; k < 3; ++k) { A[k] = &m.vertices[(std::size_t)m.triangles[(std::size_t)s * 3 + k]]; B[k] = &m.vertices[(std::size_t)m.triangles[(std::size_t)u * 3 + k]]; }
                 bool cross = false;
                 for (int k = 0; k < 3 && !cross; ++k) cross = SegmentCrossesTriangle(*A[k], *A[(k + 1) % 3], *B[0], *B[1], *B[2]) || SegmentCrossesTriangle(*B[k], *B[(k + 1) % 3], *A[0], *A[1], *A[2]);
-                if (cross) { hit[(std::size_t)s] = 1; hit[(std::size_t)u] = 1; }
+                if (cross) { hit[(std::size_t)s] = 1; hit[(std::size_t)u] = 1; if (crossingPairs) crossingPairs->push_back({std::min(s, u), std::max(s, u)}); }
             }
     }
 done:
     for (int t = 0; t < nt; ++t) if (hit[(std::size_t)t]) out.push_back(t);
     return out;
 }
+namespace {
 // Triangles with a corner angle below `degrees` (but with an area: those are zero_area_faces).
 std::vector<int> ThinTriangles(const Mesh& m, float degrees, float minArea) {
     std::vector<int> out;

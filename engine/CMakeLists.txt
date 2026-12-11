@@ -582,6 +582,7 @@ add_library(okay_engine
     src/Modeling/GuidedProps.cpp
     src/Modeling/GuidedHuman.cpp
     src/Modeling/GuidedRig.cpp
+    src/Modeling/Morph.cpp                  # body plans, base meshes, shape targets, fitted clothing (M-42 to M-44)
     src/Components/LODGroup.cpp
     src/Render/Visibility.cpp
     src/Render/SurfaceRaycast.cpp

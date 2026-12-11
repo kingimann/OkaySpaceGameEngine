@@ -13,7 +13,7 @@
      "args": {
       "template": "tree",
       "name": "BenchOak",
-      "start": "oak"
+      "start": "grown"
      }
     }
    ],
@@ -101,7 +101,8 @@
     "changes": [
      "roots"
     ]
-   }
+   },
+   "note": "The grown broadleaf start: branches grown through the crown by space colonisation (Runions et al. 2007), leaf clusters on the twigs."
   },
   {
    "id": "pine",

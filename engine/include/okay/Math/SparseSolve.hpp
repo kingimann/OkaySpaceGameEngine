@@ -1,7 +1,7 @@
 #pragma once
 // A sparse symmetric matrix in compressed rows and the Jacobi-preconditioned conjugate gradient solver for it: the one
-// copy the engine's least-squares and Laplacian solves share (the picture-wrap flattening in UVUnwrap.cpp and the
-// shape-keeping deform in Modeling/Deform.cpp). Moved here unchanged from UVUnwrap.cpp. Written from the textbook
+// copy the engine's least-squares and Laplacian solves share (the picture-wrap flattening in UVUnwrap.cpp, the
+// shape-keeping deform in Modeling/Deform.cpp and the heat-diffusion skin weights in Modeling/GuidedRig.cpp). Moved here unchanged from UVUnwrap.cpp. Written from the textbook
 // conjugate gradient method (Hestenes and Stiefel 1952) with a diagonal preconditioner; our own code.
 #include <cmath>
 #include <vector>

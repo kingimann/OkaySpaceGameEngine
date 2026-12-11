@@ -113,6 +113,52 @@ sound box, so mirroring it trades one for the other). `OKAY_BENCH_ONLY=id,id` bu
 working on them. Not done: the vehicles, the palm, the boots and the other stand-ins were not rewritten with the new
 shapes in this round.
 
+## After lane D (organic modeling and rigging, 2026-12-11)
+
+Same harness, same machine. The humans and animals are now made with `model.character.make` (our own base meshes of
+four-sided faces, shape targets mixed by sliders and presets, the plan's skeleton with heat weights and the skin
+blending the bend test picks); their edit is one `model.target.mix` (a bigger head; a longer tail). The soldier is the
+average adult in a fitted shirt, boots and a cap (`model.character.dress`). The oak is the tree template's new
+`grown` start (branches by space colonisation). `model.rig.test` now exists, so the deformation gate is judged. Two
+harness fixes: the deformation measure runs `model.rig.test` on every skinned object, and the combined mesh keeps
+its polygons (Mesh::Combine into an empty mesh dropped `polyFace`, so the topology measure saw triangles where the
+model has four-sided faces).
+
+Before (lane B's run): **45 models, 7 passed, average 0.77**; humans 0/5 at 0.73, animals 0/5 at 0.63, vegetation 0/5 at
+0.73, clothing 4/5 at 0.87. After: **45 models, 7 passed, average 0.81**; humans 0/5 at 0.85, animals 0/5 at 0.85,
+vegetation 0/5 at 0.75, clothing 4/5 at 0.87 (unchanged: the clothing rows are lane B's garments).
+
+| Category | Model | Pass | Score | Integrity | Proportions | Silhouette | Materials | Game ready | Edit | Tris | Cmds | Failing gates |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| humans | adult_standing | no | 0.87 | 1.00 | 1.00 | 0.67 | 0.50 | 0.80 | 1.00 | 14944 | 6 | silhouette |
+| humans | child | no | 0.87 | 1.00 | 1.00 | 0.69 | 0.50 | 0.80 | 1.00 | 14944 | 6 | silhouette |
+| humans | heavy_adult | no | 0.81 | 0.83 | 0.80 | 0.74 | 0.50 | 0.80 | 1.00 | 14944 | 6 | integrity, proportions, silhouette, deformation |
+| humans | elderly | no | 0.87 | 1.00 | 1.00 | 0.69 | 0.50 | 0.80 | 1.00 | 14944 | 6 | silhouette |
+| humans | armoured_soldier | no | 0.82 | 1.00 | 1.00 | 0.55 | 0.50 | 0.60 | 1.00 | 30304 | 21 | silhouette, game_ready, deformation |
+| animals | dog | no | 0.85 | 1.00 | 1.00 | 0.67 | 0.50 | 0.60 | 1.00 | 14336 | 6 | silhouette |
+| animals | horse | no | 0.85 | 1.00 | 1.00 | 0.59 | 0.50 | 0.80 | 1.00 | 14336 | 6 | silhouette |
+| animals | cat | no | 0.85 | 1.00 | 1.00 | 0.58 | 0.50 | 0.80 | 1.00 | 14336 | 6 | silhouette |
+| animals | bird_perched | no | 0.81 | 1.00 | 1.00 | 0.66 | 0.50 | 0.60 | 1.00 | 10880 | 6 | topology, silhouette, deformation |
+| animals | fish | no | 0.87 | 1.00 | 1.00 | 0.68 | 0.50 | 0.80 | 1.00 | 5632 | 6 | silhouette |
+| vegetation | oak | no | 0.71 | 0.50 | 1.00 | 0.56 | 0.75 | 0.60 | 1.00 | 7160 | 5 | integrity, silhouette |
+| vegetation | pine | no | 0.71 | 0.67 | 0.67 | 0.73 | 0.75 | 0.60 | 1.00 | 210 | 5 | integrity, proportions, silhouette |
+| vegetation | palm | no | 0.71 | 0.83 | 1.00 | 0.32 | 0.75 | 0.40 | 1.00 | 344 | 5 | integrity, silhouette |
+| vegetation | bush | no | 0.84 | 0.83 | 1.00 | 0.84 | 1.00 | 0.40 | 1.00 | 192 | 5 | integrity |
+| vegetation | potted_plant | no | 0.80 | 0.83 | 1.00 | 0.78 | 0.75 | 0.40 | 1.00 | 236 | 5 | integrity, silhouette |
+| clothing | t_shirt | yes | 0.87 | 1.00 | 1.00 | 0.88 | 0.50 | 0.80 | 1.00 | 36 | 11 | - |
+| clothing | trousers | yes | 0.87 | 1.00 | 1.00 | 0.88 | 0.50 | 0.80 | 1.00 | 36 | 11 | - |
+| clothing | jacket | yes | 0.88 | 1.00 | 1.00 | 0.92 | 0.50 | 0.80 | 1.00 | 48 | 14 | - |
+| clothing | boots | no | 0.86 | 1.00 | 1.00 | 0.80 | 0.50 | 0.80 | 1.00 | 48 | 14 | silhouette |
+| clothing | hat | yes | 0.86 | 1.00 | 1.00 | 0.87 | 0.50 | 0.60 | 1.00 | 204 | 8 | - |
+
+What it says: the adult, child, elderly, dog, horse, cat and fish now pass every gate except the outline (overlap 0.58
+to 0.69 against our coarse hand-typed outlines, which draw, for example, a head a third as wide as the body); they are
+closed, made of four-sided faces, in their real size ranges, keep every joint bent 90 degrees, and their one edit
+leaves every other part exactly where it was. Still failing more: the heavy adult (arms pass through the body at rest,
+13 of 14 joints, wider than its range), the soldier (two models' triangles add up past the 15,000 budget; 6 of the 56 joints of its four skins (body and
+three garments) fail the bend test), the eagle (7 of 14 joints lose more than 10% of their volume) and the trees (grown
+branches are separate tubes that pass through each other where they join; the other four trees are unchanged).
+
 ## What it says (in plain words)
 
 - Only the stone tower passes. Most models fail on two things: **parts that pass through each other** (32 of 45
@@ -137,5 +183,5 @@ shapes in this round.
 
 ## Not done yet
 
-model.inspect (MV-14), model.fix (MV-15), the new check rows (MV-16), model.rig.test (M-40), answer bytes per model
+model.inspect (MV-14), model.fix (MV-15), the new check rows (MV-16), answer bytes per model
 are recorded but not gated, and the benchmark is not yet the gate for any tracker row turning Tested.

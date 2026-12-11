@@ -1,7 +1,7 @@
 {
  "category": "animals",
  "budget": 15000,
- "about": "Animals: the creature template (dog, horse, eagle) with a chain rig, and a fish from parts. Sizes and outlines from general knowledge, typed by hand.",
+ "about": "Animals: the quadruped, bird and fish body plans (model.character.make with a preset: our own base meshes, shape targets, the plan's skeleton with heat weights). Sizes and outlines from general knowledge, typed by hand.",
  "models": [
   {
    "id": "dog",
@@ -9,20 +9,11 @@
    "object": "BenchDog",
    "steps": [
     {
-     "command": "model.template.make",
+     "command": "model.character.make",
      "args": {
-      "template": "creature",
-      "name": "BenchDog",
-      "start": "dog"
-     }
-    },
-    {
-     "command": "model.rig",
-     "args": {
-      "object": "BenchDog",
-      "skeleton": "chain",
-      "axis": "z",
-      "count": 6
+      "body": "quadruped",
+      "preset": "dog",
+      "name": "BenchDog"
      }
     }
    ],
@@ -94,12 +85,11 @@
     ]
    },
    "edit": {
-    "command": "model.template.set",
+    "command": "model.target.mix",
     "args": {
      "object": "BenchDog",
-     "edited": "discard",
-     "designs": {
-      "tail": "bushy"
+     "weights": {
+      "long_tail": 0.5
      }
     },
     "changes": [
@@ -113,20 +103,11 @@
    "object": "BenchHorse",
    "steps": [
     {
-     "command": "model.template.make",
+     "command": "model.character.make",
      "args": {
-      "template": "creature",
-      "name": "BenchHorse",
-      "start": "horse"
-     }
-    },
-    {
-     "command": "model.rig",
-     "args": {
-      "object": "BenchHorse",
-      "skeleton": "chain",
-      "axis": "z",
-      "count": 6
+      "body": "quadruped",
+      "preset": "horse",
+      "name": "BenchHorse"
      }
     }
    ],
@@ -212,12 +193,11 @@
     ]
    },
    "edit": {
-    "command": "model.template.set",
+    "command": "model.target.mix",
     "args": {
      "object": "BenchHorse",
-     "edited": "discard",
-     "designs": {
-      "tail": "long"
+     "weights": {
+      "long_tail": 0.5
      }
     },
     "changes": [
@@ -231,27 +211,11 @@
    "object": "BenchCat",
    "steps": [
     {
-     "command": "model.template.make",
+     "command": "model.character.make",
      "args": {
-      "template": "creature",
-      "name": "BenchCat",
-      "start": "dog",
-      "values": {
-       "bodyLength": 0.45,
-       "bodyHeight": 0.2,
-       "legLength": 0.15,
-       "headSize": 0.1,
-       "tailLength": 0.3
-      }
-     }
-    },
-    {
-     "command": "model.rig",
-     "args": {
-      "object": "BenchCat",
-      "skeleton": "chain",
-      "axis": "z",
-      "count": 6
+      "body": "quadruped",
+      "preset": "cat",
+      "name": "BenchCat"
      }
     }
    ],
@@ -302,19 +266,17 @@
     ]
    },
    "edit": {
-    "command": "model.template.set",
+    "command": "model.target.mix",
     "args": {
      "object": "BenchCat",
-     "edited": "discard",
-     "designs": {
-      "tail": "short"
+     "weights": {
+      "long_tail": 0.5
      }
     },
     "changes": [
      "tail"
     ]
-   },
-   "note": "No cat body plan: the dog body plan with a short, low body and a long tail stands in."
+   }
   },
   {
    "id": "bird_perched",
@@ -322,20 +284,11 @@
    "object": "BenchBird",
    "steps": [
     {
-     "command": "model.template.make",
+     "command": "model.character.make",
      "args": {
-      "template": "creature",
-      "name": "BenchBird",
-      "start": "eagle"
-     }
-    },
-    {
-     "command": "model.rig",
-     "args": {
-      "object": "BenchBird",
-      "skeleton": "chain",
-      "axis": "y",
-      "count": 4
+      "body": "bird",
+      "preset": "eagle",
+      "name": "BenchBird"
      }
     }
    ],
@@ -393,12 +346,11 @@
     ]
    },
    "edit": {
-    "command": "model.template.set",
+    "command": "model.target.mix",
     "args": {
      "object": "BenchBird",
-     "edited": "discard",
-     "designs": {
-      "tail": "long"
+     "weights": {
+      "long_tail": 0.5
      }
     },
     "changes": [
@@ -412,89 +364,11 @@
    "object": "BenchFish",
    "steps": [
     {
-     "command": "model.build",
+     "command": "model.character.make",
      "args": {
-      "name": "BenchFish",
-      "parts": [
-       {
-        "name": "Body",
-        "shape": "sphere",
-        "radius": 0.05,
-        "sides": 16,
-        "rings": 10,
-        "ops": [
-         {
-          "op": "stretch",
-          "args": {
-           "axis": "z",
-           "factor": 4.0
-          }
-         },
-         {
-          "op": "stretch",
-          "args": {
-           "axis": "x",
-           "factor": 0.45
-          }
-         }
-        ],
-        "at": [
-         0,
-         0.06,
-         0
-        ],
-        "color": "#8a9a5b"
-       },
-       {
-        "name": "Tail",
-        "shape": "prism",
-        "radius": 0.05,
-        "height": 0.01,
-        "sides": 3,
-        "at": [
-         0,
-         0.06,
-         -0.23
-        ],
-        "rotation": [
-         0,
-         90,
-         90
-        ],
-        "color": "#6f7f45"
-       },
-       {
-        "name": "Dorsal fin",
-        "shape": "prism",
-        "radius": 0.025,
-        "height": 0.006,
-        "sides": 3,
-        "at": [
-         0,
-         0.115,
-         0.0
-        ],
-        "rotation": [
-         0,
-         90,
-         90
-        ],
-        "color": "#6f7f45"
-       },
-       {
-        "name": "Eye",
-        "shape": "sphere",
-        "radius": 0.006,
-        "sides": 8,
-        "rings": 6,
-        "at": [
-         0.02,
-         0.07,
-         0.15
-        ],
-        "color": "#111111"
-       }
-      ]
+      "body": "fish",
+      "preset": "trout",
+      "name": "BenchFish"
      }
     }
    ],
@@ -556,20 +430,18 @@
     ]
    },
    "edit": {
-    "command": "model.apply",
+    "command": "model.target.mix",
     "args": {
-     "object": "BenchFish/Tail",
-     "op": "stretch",
-     "args": {
-      "axis": "y",
-      "factor": 1.3
+     "object": "BenchFish",
+     "weights": {
+      "big_tail": 0.5
      }
     },
     "changes": [
-     "Tail"
+     "tail"
     ]
    },
-   "note": "No fish body plan: built from parts (a stretched ball, a tail and a fin). Not rigged: the parts are separate objects."
+   "rigged": true
   }
  ]
 }

@@ -6421,6 +6421,23 @@ endif()
 add_test(NAME model_recipe COMMAND test_model_recipe)
 set_tests_properties(model_recipe PROPERTIES TIMEOUT 300)
 
+# Rigging and organic modeling (docs/design/automation_capabilities.md, rows M-40 to M-44): heat-diffusion skin weights
+# and the deformation test (model.rig weights heat, model.rig.test), rigs for more body plans, base meshes with shape
+# targets mixed by sliders, animals, grown trees and fitted clothing, through the engine functions and the commands on
+# the editor with no window. With OKAY_SHOT_DIR set it saves pictures of the models and the bent joints.
+foreach(_okay_rig_test test_model_rig test_model_morph)
+    add_executable(${_okay_rig_test} ${_okay_rig_test}.cpp)
+    target_include_directories(${_okay_rig_test} PRIVATE ${PROJECT_SOURCE_DIR}/editor ${PROJECT_SOURCE_DIR}/shared)
+    target_link_libraries(${_okay_rig_test} PRIVATE okay_editor_core okay::engine)
+    if(WIN32)
+        target_link_libraries(${_okay_rig_test} PRIVATE comdlg32 ole32 shell32 user32)
+    endif()
+endforeach()
+add_test(NAME model_rig COMMAND test_model_rig)
+set_tests_properties(model_rig PROPERTIES TIMEOUT 300)
+add_test(NAME model_morph COMMAND test_model_morph)
+set_tests_properties(model_morph PROPERTIES TIMEOUT 300)
+
 # Low poly to high poly and back (docs/design/automation_capabilities.md, rows M-18 to M-23, MV-11, MV-12): creased subdivision,
 # multiresolution levels, sculpt strokes on a million triangles with dynamic detail, detail generators, retopology and
 # baking back to a game-ready model, and the high-detail checks, each checked on its result. With OKAY_SHOT_DIR set it

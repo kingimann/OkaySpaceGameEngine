@@ -229,9 +229,10 @@ void TestRegistry() {
                              "model.bake", "model.lod", "model.collision", "model.separate", "model.rig", "model.material", "model.build", "model.measure", "model.sculpt", "model.detail_image", "model.to_game_ready",
                              "model.recipe.make", "model.recipe.run", "model.recipe.edit", "model.recipe.list", "model.recipe.save", "model.recipe.describe",
                              "model.part.list", "model.part.name", "model.part.select", "model.part.edit", "model.feature.list", "model.feature.set", "model.feature.remove",
-                             "model.modifier.list", "model.modifier.add", "model.modifier.set", "model.modifier.move", "model.modifier.remove", "model.modifier.apply"})
+                             "model.modifier.list", "model.modifier.add", "model.modifier.set", "model.modifier.move", "model.modifier.remove", "model.modifier.apply",
+                             "model.rig.test", "model.character.make", "model.character.dress", "model.target.make", "model.target.mix"})
         if (!all.Find(need)) { std::cout << "  missing: " << need << "\n"; CHECK(false); }
-    CHECK(all.List("model.").size() == 48);   // 29, and 19 for recipes, parts, features and the modifier stack (modeling lane B)
+    CHECK(all.List("model.").size() == 53);   // 29, 19 for recipes, parts, features and the modifier stack (modeling lane B), 5 for rig tests, characters, targets and clothing (lane D)
 }
 
 /// Run a command on the editor host, report a failure in the test output.

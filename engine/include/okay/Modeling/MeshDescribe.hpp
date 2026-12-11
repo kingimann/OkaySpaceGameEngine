@@ -34,6 +34,7 @@
 #include "okay/Render/Mesh.hpp"
 #include <string>
 #include <vector>
+#include <utility>
 
 namespace okay::modeling {
 
@@ -213,6 +214,16 @@ struct MeshCheckReport {
 ///   spikes: a corner further from the middle of its ring of neighbours than spikeRatio times the ring's size (the
 ///     neighbours' mean distance from that middle).
 MeshCheckReport CheckMesh(const Mesh& mesh, const MeshCheckLimits& limits = MeshCheckLimits());
+
+/// The high-detail geometry the checks use, shared with the rig test (GuidedRig.hpp TestRig) and heat weights:
+/// corners joined by place (1e-5 of a unit) as one id per corner; whether segment p-q crosses the inside of triangle
+/// a, b, c (touching at a corner or an edge does not count); and the triangles that pass through another triangle sharing
+/// no joined corner with it (at most `maxPairs` pairs tested; `crossingPairs`, when given, receives each crossing pair,
+/// lower triangle first).
+std::vector<int> WeldIds(const Mesh& m);
+bool SegmentCrossesTriangle(const Vec3& p, const Vec3& q, const Vec3& a, const Vec3& b, const Vec3& c);
+std::vector<int> SelfIntersectingTriangles(const Mesh& m, const std::vector<int>& weld, long long maxPairs,
+                                           std::vector<std::pair<int, int>>* crossingPairs = nullptr);
 
 /// What RepairMesh did and what is left.
 struct MeshRepairReport {

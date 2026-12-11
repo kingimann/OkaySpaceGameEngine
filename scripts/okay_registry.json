@@ -2262,7 +2262,7 @@
      "name": "pick",
      "type": "object",
      "required": false,
-     "description": "A rule instead of 'faces': {side: \"+y\"}, {facing: [x,y,z], within: degrees}, {boxMin, boxMax, wholeInBox}, {slot}, {like: triangle, likeBy: facing|area|slot|plane, tolerance}, {partOf: triangle}, {minArea, maxArea}."
+     "description": "A rule instead of 'faces': {side: \"+y\"}, {facing: [x,y,z], within: degrees}, {boxMin, boxMax, wholeInBox}, {slot}, {like: triangle, likeBy: facing|area|slot|plane, tolerance}, {partOf: triangle}, {part: \"seat\" (a named part)}, {minArea, maxArea}."
     },
     {
      "name": "other",
@@ -2325,7 +2325,7 @@
      },
      "pick": {
       "type": "object",
-      "description": "A rule instead of 'faces': {side: \"+y\"}, {facing: [x,y,z], within: degrees}, {boxMin, boxMax, wholeInBox}, {slot}, {like: triangle, likeBy: facing|area|slot|plane, tolerance}, {partOf: triangle}, {minArea, maxArea}."
+      "description": "A rule instead of 'faces': {side: \"+y\"}, {facing: [x,y,z], within: degrees}, {boxMin, boxMax, wholeInBox}, {slot}, {like: triangle, likeBy: facing|area|slot|plane, tolerance}, {partOf: triangle}, {part: \"seat\" (a named part)}, {minArea, maxArea}."
      },
      "other": {
       "type": "string",
@@ -3041,6 +3041,186 @@
    ]
   },
   {
+   "name": "model.feature.list",
+   "summary": "The features of a recipe model: each part's ops steps by id (a taper, a hole, a bevel), with their settings.",
+   "flags": [
+    "needs_editor"
+   ],
+   "params": [
+    {
+     "name": "object",
+     "type": "string",
+     "required": true,
+     "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+    },
+    {
+     "name": "part",
+     "type": "string",
+     "required": false,
+     "description": "Only this part (or the parts under this name)."
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "object": {
+      "type": "string",
+      "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+     },
+     "part": {
+      "type": "string",
+      "description": "Only this part (or the parts under this name)."
+     }
+    },
+    "required": [
+     "object"
+    ],
+    "additionalProperties": false
+   },
+   "result": "{object, features: [{part, feature, op, args}]}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "unavailable",
+    "not_found",
+    "refused",
+    "failed"
+   ]
+  },
+  {
+   "name": "model.feature.remove",
+   "summary": "Remove one feature from a recipe model's part (or every part under a name) and rebuild only those parts: the part is as it was before the feature.",
+   "flags": [
+    "mutates",
+    "undoable",
+    "needs_editor"
+   ],
+   "params": [
+    {
+     "name": "object",
+     "type": "string",
+     "required": true,
+     "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+    },
+    {
+     "name": "part",
+     "type": "string",
+     "required": true,
+     "description": "The part's id or a name for every part under it."
+    },
+    {
+     "name": "feature",
+     "type": "string",
+     "required": true,
+     "description": "The feature's id."
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "object": {
+      "type": "string",
+      "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+     },
+     "part": {
+      "type": "string",
+      "description": "The part's id or a name for every part under it."
+     },
+     "feature": {
+      "type": "string",
+      "description": "The feature's id."
+     }
+    },
+    "required": [
+     "object",
+     "part",
+     "feature"
+    ],
+    "additionalProperties": false
+   },
+   "result": "{id, object, parts, rebuilt, kept, rebuiltParts, ...}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "unavailable",
+    "refused",
+    "not_found",
+    "failed"
+   ]
+  },
+  {
+   "name": "model.feature.set",
+   "summary": "Change one feature's settings on a recipe model and rebuild only the parts it is on (\"leg\" for every leg, \"leg/2\" for one).",
+   "flags": [
+    "mutates",
+    "undoable",
+    "needs_editor"
+   ],
+   "params": [
+    {
+     "name": "object",
+     "type": "string",
+     "required": true,
+     "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+    },
+    {
+     "name": "part",
+     "type": "string",
+     "required": true,
+     "description": "The part's id or a name for every part under it."
+    },
+    {
+     "name": "feature",
+     "type": "string",
+     "required": true,
+     "description": "The feature's id."
+    },
+    {
+     "name": "args",
+     "type": "object",
+     "required": true,
+     "description": "The settings to change, as the op's: {\"end_scale\": 0.6}."
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "object": {
+      "type": "string",
+      "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+     },
+     "part": {
+      "type": "string",
+      "description": "The part's id or a name for every part under it."
+     },
+     "feature": {
+      "type": "string",
+      "description": "The feature's id."
+     },
+     "args": {
+      "type": "object",
+      "description": "The settings to change, as the op's: {\"end_scale\": 0.6}."
+     }
+    },
+    "required": [
+     "object",
+     "part",
+     "feature",
+     "args"
+    ],
+    "additionalProperties": false
+   },
+   "result": "{id, object, parts, rebuilt, kept, rebuiltParts, ...}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "unavailable",
+    "refused",
+    "not_found",
+    "failed"
+   ]
+  },
+  {
    "name": "model.guide",
    "summary": "How modeling works here, in a few lines: directions, units, faces and triangle numbers, pick rules, a worked order of steps. Read it once before modeling.",
    "flags": [
@@ -3277,6 +3457,329 @@
    ]
   },
   {
+   "name": "model.modifier.add",
+   "summary": "Add a modifier to an object's stack (non-destructive: the base mesh is kept, the stack is saved with the scene). Types: mirror (reflect across the object's own planes; the halves join: x, y, z (which planes, true/false), merge); array (copies in a row: count, offset [x, y, z], relative (offset times the size)); subdivision (smooth subdivision (Catmull-Clark): levels (0 to 4), smooth); solidify (give a surface thickness: thickness); bevel (round the sharp edges: width, segments, angle (edges sharper than it), weights (only weighted edges)); boolean (combine with another object: target (an object's name), op (union, subtract, intersect), voxel); decimate (fewer faces: cell (merge corners within this size)); displace (bumpy surface from noise: strength, frequency, seed); curve_array (copies along a curve: count, path [[x, y, z], ...], align); weld (join corners closer than a distance: distance); smooth (relax the surface (corners toward their neighbours): iterations, factor, parts); shrinkwrap (pull the surface onto another object's: target (an object's name), distance (stand-off), factor (1 = onto it), parts); lattice (bend the model with a cage of eight corners: offsets (eight [x, y, z], corner k at x = k&1, y = k&2, z = k&4 of the box), factor, parts); weighted_normals (shading led by the big faces: angle (split sharper edges), factor (bigger faces count more: the area to this power)); uv_project (lay a picture wrap from outside: mode (box, flat, tube, ball), axis (flat: x, y, z), tile); triangulate (every triangle a face of its own); edge_split (split the corners along edges sharper than the angle (hard edges): angle).",
+   "flags": [
+    "mutates",
+    "undoable",
+    "needs_editor"
+   ],
+   "params": [
+    {
+     "name": "object",
+     "type": "string",
+     "required": true,
+     "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+    },
+    {
+     "name": "type",
+     "type": "string",
+     "required": true,
+     "description": "The modifier: mirror, array, subdivision, solidify, bevel, boolean, decimate, displace, curve_array, weld, smooth, shrinkwrap, lattice, weighted_normals, uv_project, triangulate, edge_split."
+    },
+    {
+     "name": "settings",
+     "type": "object",
+     "required": false,
+     "description": "Its settings (see the type), such as {\"width\": 0.01, \"segments\": 3}."
+    },
+    {
+     "name": "at",
+     "type": "integer",
+     "required": false,
+     "description": "Its place in the stack, 1 = first (default: last)."
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "object": {
+      "type": "string",
+      "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+     },
+     "type": {
+      "type": "string",
+      "description": "The modifier: mirror, array, subdivision, solidify, bevel, boolean, decimate, displace, curve_array, weld, smooth, shrinkwrap, lattice, weighted_normals, uv_project, triangulate, edge_split."
+     },
+     "settings": {
+      "type": "object",
+      "description": "Its settings (see the type), such as {\"width\": 0.01, \"segments\": 3}."
+     },
+     "at": {
+      "type": "integer",
+      "description": "Its place in the stack, 1 = first (default: last)."
+     }
+    },
+    "required": [
+     "object",
+     "type"
+    ],
+    "additionalProperties": false
+   },
+   "result": "{object, modifiers, text, baseTriangles, resultTriangles}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "unavailable",
+    "refused",
+    "not_found"
+   ]
+  },
+  {
+   "name": "model.modifier.apply",
+   "summary": "Bake a modifier into the base mesh for good and take it out of the stack (or every modifier in order, with no index). One undo step.",
+   "flags": [
+    "mutates",
+    "undoable",
+    "needs_editor"
+   ],
+   "params": [
+    {
+     "name": "object",
+     "type": "string",
+     "required": true,
+     "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+    },
+    {
+     "name": "index",
+     "type": "integer",
+     "required": false,
+     "description": "Its place, 1 = first (none: the whole stack)."
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "object": {
+      "type": "string",
+      "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+     },
+     "index": {
+      "type": "integer",
+      "description": "Its place, 1 = first (none: the whole stack)."
+     }
+    },
+    "required": [
+     "object"
+    ],
+    "additionalProperties": false
+   },
+   "result": "{object, modifiers, text, baseTriangles}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "unavailable",
+    "refused",
+    "not_found",
+    "failed"
+   ]
+  },
+  {
+   "name": "model.modifier.list",
+   "summary": "An object's modifier stack, one line per modifier in order: its type, settings, whether it is on, its error and cost. The base mesh stays as it is; the stack's result is what is drawn and exported.",
+   "flags": [
+    "needs_editor"
+   ],
+   "params": [
+    {
+     "name": "object",
+     "type": "string",
+     "required": true,
+     "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "object": {
+      "type": "string",
+      "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+     }
+    },
+    "required": [
+     "object"
+    ],
+    "additionalProperties": false
+   },
+   "result": "{object, modifiers: [{index, type, on, settings, error, ms}], text, baseTriangles, resultTriangles}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "unavailable",
+    "not_found",
+    "refused"
+   ]
+  },
+  {
+   "name": "model.modifier.move",
+   "summary": "Move a modifier to another place in the stack (the order changes the result: a bevel before a subdivision is not the same as after it).",
+   "flags": [
+    "mutates",
+    "undoable",
+    "needs_editor"
+   ],
+   "params": [
+    {
+     "name": "object",
+     "type": "string",
+     "required": true,
+     "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+    },
+    {
+     "name": "index",
+     "type": "integer",
+     "required": true,
+     "description": "Its place now, 1 = first."
+    },
+    {
+     "name": "to",
+     "type": "integer",
+     "required": true,
+     "description": "Its new place."
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "object": {
+      "type": "string",
+      "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+     },
+     "index": {
+      "type": "integer",
+      "description": "Its place now, 1 = first."
+     },
+     "to": {
+      "type": "integer",
+      "description": "Its new place."
+     }
+    },
+    "required": [
+     "object",
+     "index",
+     "to"
+    ],
+    "additionalProperties": false
+   },
+   "result": "{object, modifiers, text}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "unavailable",
+    "refused",
+    "not_found"
+   ]
+  },
+  {
+   "name": "model.modifier.remove",
+   "summary": "Take a modifier out of the stack; the base mesh is as it was.",
+   "flags": [
+    "mutates",
+    "undoable",
+    "needs_editor"
+   ],
+   "params": [
+    {
+     "name": "object",
+     "type": "string",
+     "required": true,
+     "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+    },
+    {
+     "name": "index",
+     "type": "integer",
+     "required": true,
+     "description": "Its place, 1 = first."
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "object": {
+      "type": "string",
+      "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+     },
+     "index": {
+      "type": "integer",
+      "description": "Its place, 1 = first."
+     }
+    },
+    "required": [
+     "object",
+     "index"
+    ],
+    "additionalProperties": false
+   },
+   "result": "{object, modifiers, text}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "unavailable",
+    "refused",
+    "not_found"
+   ]
+  },
+  {
+   "name": "model.modifier.set",
+   "summary": "Change one modifier's settings (or turn it on or off) by its place in the stack.",
+   "flags": [
+    "mutates",
+    "undoable",
+    "needs_editor"
+   ],
+   "params": [
+    {
+     "name": "object",
+     "type": "string",
+     "required": true,
+     "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+    },
+    {
+     "name": "index",
+     "type": "integer",
+     "required": true,
+     "description": "Its place, 1 = first (model.modifier.list)."
+    },
+    {
+     "name": "settings",
+     "type": "object",
+     "required": true,
+     "description": "The settings to change; {\"on\": false} turns it off."
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "object": {
+      "type": "string",
+      "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+     },
+     "index": {
+      "type": "integer",
+      "description": "Its place, 1 = first (model.modifier.list)."
+     },
+     "settings": {
+      "type": "object",
+      "description": "The settings to change; {\"on\": false} turns it off."
+     }
+    },
+    "required": [
+     "object",
+     "index",
+     "settings"
+    ],
+    "additionalProperties": false
+   },
+   "result": "{object, modifiers, text}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "unavailable",
+    "refused",
+    "not_found"
+   ]
+  },
+  {
    "name": "model.ops",
    "summary": "The modeling operations model.apply runs (the engine's one table, the same one the Modeling window uses): a short list, or with 'op' one operation's settings with unit, lowest, highest and default.",
    "flags": [
@@ -3301,6 +3804,331 @@
     "additionalProperties": false
    },
    "result": "{ops: [{id, label, needs, settings, row, sameAs, dropsSurfaceData}], note} or {op: {id, label, about, needs, alsoUses, needsOther, dropsSurfaceData, keepsFaceNumbers, settings: [{id, label, unit, min, max, default, choices, about}], sameAs}}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "unavailable",
+    "not_found"
+   ]
+  },
+  {
+   "name": "model.part.edit",
+   "summary": "Change one named part and nothing else: move, turn or scale it (about its middle, bottom or top), set its size, remove it, or (on a recipe model) replace its shape or settings. On a recipe model removing and replacing are kept in the recipe and only that part is rebuilt.",
+   "flags": [
+    "mutates",
+    "undoable",
+    "needs_editor"
+   ],
+   "params": [
+    {
+     "name": "object",
+     "type": "string",
+     "required": true,
+     "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+    },
+    {
+     "name": "part",
+     "type": "string",
+     "required": true,
+     "description": "The part's name or id (\"backrest\", \"leg/2\", \"leg\" for every leg)."
+    },
+    {
+     "name": "move",
+     "type": "vec3",
+     "required": false,
+     "description": "Move it by [x, y, z] metres."
+    },
+    {
+     "name": "rotate",
+     "type": "vec3",
+     "required": false,
+     "description": "Turn it by [x, y, z] degrees about its pivot."
+    },
+    {
+     "name": "scale",
+     "type": "any",
+     "required": false,
+     "description": "Scale it: a number or [x, y, z]."
+    },
+    {
+     "name": "size",
+     "type": "object",
+     "required": false,
+     "description": "Make it this size: {\"y\": 0.5} (any of x, y, z, in metres)."
+    },
+    {
+     "name": "about",
+     "type": "string",
+     "required": false,
+     "description": "The pivot for turning and scaling: the middle of its box, or the middle of its bottom or top.",
+     "options": [
+      "centre",
+      "bottom",
+      "top"
+     ],
+     "default": "centre"
+    },
+    {
+     "name": "remove",
+     "type": "boolean",
+     "required": false,
+     "description": "Remove the part."
+    },
+    {
+     "name": "replace",
+     "type": "object",
+     "required": false,
+     "description": "Recipe models: new fields for this one part, as in a recipe ({\"shape\": \"cylinder\", \"radius\": 0.02})."
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "object": {
+      "type": "string",
+      "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+     },
+     "part": {
+      "type": "string",
+      "description": "The part's name or id (\"backrest\", \"leg/2\", \"leg\" for every leg)."
+     },
+     "move": {
+      "type": "object",
+      "properties": {
+       "x": {
+        "type": "number"
+       },
+       "y": {
+        "type": "number"
+       },
+       "z": {
+        "type": "number"
+       }
+      },
+      "required": [
+       "x",
+       "y",
+       "z"
+      ],
+      "description": "Move it by [x, y, z] metres."
+     },
+     "rotate": {
+      "type": "object",
+      "properties": {
+       "x": {
+        "type": "number"
+       },
+       "y": {
+        "type": "number"
+       },
+       "z": {
+        "type": "number"
+       }
+      },
+      "required": [
+       "x",
+       "y",
+       "z"
+      ],
+      "description": "Turn it by [x, y, z] degrees about its pivot."
+     },
+     "scale": {
+      "description": "Scale it: a number or [x, y, z]."
+     },
+     "size": {
+      "type": "object",
+      "description": "Make it this size: {\"y\": 0.5} (any of x, y, z, in metres)."
+     },
+     "about": {
+      "type": "string",
+      "description": "The pivot for turning and scaling: the middle of its box, or the middle of its bottom or top.",
+      "enum": [
+       "centre",
+       "bottom",
+       "top"
+      ],
+      "default": "centre"
+     },
+     "remove": {
+      "type": "boolean",
+      "description": "Remove the part."
+     },
+     "replace": {
+      "type": "object",
+      "description": "Recipe models: new fields for this one part, as in a recipe ({\"shape\": \"cylinder\", \"radius\": 0.02})."
+     }
+    },
+    "required": [
+     "object",
+     "part"
+    ],
+    "additionalProperties": false
+   },
+   "result": "{part, corners, objects} or the recipe answer",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "unavailable",
+    "refused",
+    "not_found",
+    "failed"
+   ]
+  },
+  {
+   "name": "model.part.list",
+   "summary": "The named parts of a model (each face's part, Mesh::triPart): name, faces, size and middle from the model's foot, and which object holds it. Works on any model whose faces have part names (recipes, guided templates, model.part.name).",
+   "flags": [
+    "needs_editor"
+   ],
+   "params": [
+    {
+     "name": "object",
+     "type": "string",
+     "required": true,
+     "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+    },
+    {
+     "name": "max",
+     "type": "integer",
+     "required": false,
+     "description": "How many parts at most (1 to 256).",
+     "default": 64
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "object": {
+      "type": "string",
+      "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+     },
+     "max": {
+      "type": "integer",
+      "description": "How many parts at most (1 to 256).",
+      "default": 64
+     }
+    },
+    "required": [
+     "object"
+    ],
+    "additionalProperties": false
+   },
+   "result": "{object, count, parts: [{part, faces, size, middle, object}], unnamedFaces, recipe}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "unavailable",
+    "not_found"
+   ]
+  },
+  {
+   "name": "model.part.name",
+   "summary": "Name a part: put faces (given, picked by a rule, or the whole object) in a named part, so the part commands, pick rules and model.measure find it.",
+   "flags": [
+    "mutates",
+    "undoable",
+    "needs_editor"
+   ],
+   "params": [
+    {
+     "name": "object",
+     "type": "string",
+     "required": true,
+     "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+    },
+    {
+     "name": "name",
+     "type": "string",
+     "required": true,
+     "description": "The part's name, such as \"handle\" or \"leg/front\"."
+    },
+    {
+     "name": "faces",
+     "type": "array",
+     "required": false,
+     "description": "Triangle numbers (model.faces)."
+    },
+    {
+     "name": "pick",
+     "type": "object",
+     "required": false,
+     "description": "Or a pick rule (as model.apply's)."
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "object": {
+      "type": "string",
+      "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+     },
+     "name": {
+      "type": "string",
+      "description": "The part's name, such as \"handle\" or \"leg/front\"."
+     },
+     "faces": {
+      "type": "array",
+      "description": "Triangle numbers (model.faces)."
+     },
+     "pick": {
+      "type": "object",
+      "description": "Or a pick rule (as model.apply's)."
+     }
+    },
+    "required": [
+     "object",
+     "name"
+    ],
+    "additionalProperties": false
+   },
+   "result": "{part, faces, changed}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "unavailable",
+    "refused",
+    "not_found"
+   ]
+  },
+  {
+   "name": "model.part.select",
+   "summary": "The faces of one named part (or of the parts under a name: \"leg\" is every leg), per object, to give to model.apply; the object holding it is selected.",
+   "flags": [
+    "needs_editor"
+   ],
+   "params": [
+    {
+     "name": "object",
+     "type": "string",
+     "required": true,
+     "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+    },
+    {
+     "name": "part",
+     "type": "string",
+     "required": true,
+     "description": "The part's name or id."
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "object": {
+      "type": "string",
+      "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+     },
+     "part": {
+      "type": "string",
+      "description": "The part's name or id."
+     }
+    },
+    "required": [
+     "object",
+     "part"
+    ],
+    "additionalProperties": false
+   },
+   "result": "{part, objects: [{object, faces, count, whole}], faces, note}",
    "errors": [
     "invalid_params",
     "internal",
@@ -3368,7 +4196,7 @@
      "name": "rule",
      "type": "object",
      "required": true,
-     "description": "{side: \"+y\"} (+y is up), {facing: [x,y,z], within: degrees}, {boxMin: [x,y,z], boxMax: [x,y,z], wholeInBox}, {slot}, {like: triangle, likeBy: facing|area|slot|plane, tolerance}, {partOf: triangle}, {minArea, maxArea}; parts narrow each other."
+     "description": "{side: \"+y\"} (+y is up), {facing: [x,y,z], within: degrees}, {boxMin: [x,y,z], boxMax: [x,y,z], wholeInBox}, {slot}, {like: triangle, likeBy: facing|area|slot|plane, tolerance}, {partOf: triangle}, {part: \"seat\" (a named part)}, {minArea, maxArea}; parts narrow each other."
     }
    ],
    "inputSchema": {
@@ -3380,7 +4208,7 @@
      },
      "rule": {
       "type": "object",
-      "description": "{side: \"+y\"} (+y is up), {facing: [x,y,z], within: degrees}, {boxMin: [x,y,z], boxMax: [x,y,z], wholeInBox}, {slot}, {like: triangle, likeBy: facing|area|slot|plane, tolerance}, {partOf: triangle}, {minArea, maxArea}; parts narrow each other."
+      "description": "{side: \"+y\"} (+y is up), {facing: [x,y,z], within: degrees}, {boxMin: [x,y,z], boxMax: [x,y,z], wholeInBox}, {slot}, {like: triangle, likeBy: facing|area|slot|plane, tolerance}, {partOf: triangle}, {part: \"seat\" (a named part)}, {minArea, maxArea}; parts narrow each other."
      }
     },
     "required": [
@@ -3395,6 +4223,471 @@
     "internal",
     "unavailable",
     "not_found"
+   ]
+  },
+  {
+   "name": "model.recipe.describe",
+   "summary": "A recipe in short: its parameters (kind, default, range, choices), its parts and the recipes it uses; for a model, also the values and seed it was made with and its edits.",
+   "flags": [
+    "needs_editor"
+   ],
+   "params": [
+    {
+     "name": "object",
+     "type": "string",
+     "required": false,
+     "description": "A model made from a recipe."
+    },
+    {
+     "name": "recipe",
+     "type": "any",
+     "required": false,
+     "description": "Or a recipe, or a recipe's name."
+    },
+    {
+     "name": "full",
+     "type": "boolean",
+     "required": false,
+     "description": "Also the whole recipe."
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "object": {
+      "type": "string",
+      "description": "A model made from a recipe."
+     },
+     "recipe": {
+      "description": "Or a recipe, or a recipe's name."
+     },
+     "full": {
+      "type": "boolean",
+      "description": "Also the whole recipe."
+     }
+    },
+    "additionalProperties": false
+   },
+   "result": "{name, about, kind, params: [{id, kind, default, min, max, choices, vary, about}], parts, uses, values, seed}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "unavailable",
+    "not_found",
+    "refused"
+   ]
+  },
+  {
+   "name": "model.recipe.edit",
+   "summary": "Change a model made from a recipe and rebuild only the parts that change (the others, and what was done to them by hand, stay): new values, a new seed, one part node's fields, or a whole new recipe. One undo step; nothing changes when the change is wrong.",
+   "flags": [
+    "mutates",
+    "undoable",
+    "needs_editor"
+   ],
+   "params": [
+    {
+     "name": "object",
+     "type": "string",
+     "required": true,
+     "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+    },
+    {
+     "name": "values",
+     "type": "object",
+     "required": false,
+     "description": "The recipe's parameters: {\"seat_h\": 0.5, \"arms\": true, \"legs\": \"round\"} (model.recipe.describe lists them)."
+    },
+    {
+     "name": "seed",
+     "type": "integer",
+     "required": false,
+     "description": "Vary it: each parameter with a 'vary' moves within it, and rand() draws, from this number and each part's id (the same seed, the same model)."
+    },
+    {
+     "name": "vary",
+     "type": "boolean",
+     "required": false,
+     "description": "Turn the seeded variation on or off."
+    },
+    {
+     "name": "node",
+     "type": "object",
+     "required": false,
+     "description": "Fields to change on part nodes by name: {\"seat\": {\"color\": \"#aa3333\", \"size\": [0.5, 0.04, 0.45]}}; null removes a field."
+    },
+    {
+     "name": "recipe",
+     "type": "any",
+     "required": false,
+     "description": "A whole new recipe (or a name) in place of the stored one."
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "object": {
+      "type": "string",
+      "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+     },
+     "values": {
+      "type": "object",
+      "description": "The recipe's parameters: {\"seat_h\": 0.5, \"arms\": true, \"legs\": \"round\"} (model.recipe.describe lists them)."
+     },
+     "seed": {
+      "type": "integer",
+      "description": "Vary it: each parameter with a 'vary' moves within it, and rand() draws, from this number and each part's id (the same seed, the same model)."
+     },
+     "vary": {
+      "type": "boolean",
+      "description": "Turn the seeded variation on or off."
+     },
+     "node": {
+      "type": "object",
+      "description": "Fields to change on part nodes by name: {\"seat\": {\"color\": \"#aa3333\", \"size\": [0.5, 0.04, 0.45]}}; null removes a field."
+     },
+     "recipe": {
+      "description": "A whole new recipe (or a name) in place of the stored one."
+     }
+    },
+    "required": [
+     "object"
+    ],
+    "additionalProperties": false
+   },
+   "result": "{id, object, parts, rebuilt, kept, moved, removed, rebuiltParts, size, values, text}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "unavailable",
+    "refused",
+    "not_found",
+    "failed"
+   ]
+  },
+  {
+   "name": "model.recipe.list",
+   "summary": "The recipes there are: the project's (Assets/Recipes) and the built-in ones, each with its parameters in a line.",
+   "flags": [
+    "needs_editor"
+   ],
+   "params": [
+    {
+     "name": "filter",
+     "type": "string",
+     "required": false,
+     "description": "Only ids that contain this."
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "filter": {
+      "type": "string",
+      "description": "Only ids that contain this."
+     }
+    },
+    "additionalProperties": false
+   },
+   "result": "{recipes: [{id, from, about, params}], note}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "unavailable",
+    "not_found"
+   ]
+  },
+  {
+   "name": "model.recipe.make",
+   "summary": "Make a whole model from a recipe in ONE call and one undo step: a part graph with parameters, expressions, repeats, conditions, other recipes as parts and seeded variation (or a recipe's name). Each part is its own object with its id on its faces; the recipe stays on the model, so model.recipe.edit changes it later and rebuilds only the parts that change. The answer is short: counts, size, the values used.",
+   "flags": [
+    "mutates",
+    "undoable",
+    "needs_editor"
+   ],
+   "params": [
+    {
+     "name": "recipe",
+     "type": "any",
+     "required": false,
+     "description": "The recipe: {name, kind, params: {id: default | {default, min, max, type: number|int|bool|choice, choices, vary, about}}, vars: {id: expression}, parts: [{name, shape (box, cylinder, sphere, cone, prism, stairs, lathe, outline, pipe) with its sizes (width, height, depth, radius, sides, rings, steps, points; size: [w, h, d]) or template (a guided template, with start, values, designs), at: [x, y, z] (the middle of its box, or its bottom with pivot: bottom, from the model's foot; +y up, front +z), rotation, on (rest on an earlier part), color, smooth, ops (model.apply steps, each with an id: its features), repeat (a count, {count, as}, {values, as}, or a list of those), if (a condition), use (another recipe) with {its values}}], recipes: {name: recipe}}. Numbers may be expressions over the params, vars, the repeat's variable (i) and earlier parts (seat.top, seat.x, leg.height): + - * / %, min, max, abs, floor, round, sqrt, sin, cos (degrees), clamp, lerp, if(c, a, b), rand(lo, hi) (from the seed and the part). In ops and template values only a string starting with = is an expression. Or a recipe's name (model.recipe.list)."
+    },
+    {
+     "name": "values",
+     "type": "object",
+     "required": false,
+     "description": "The recipe's parameters: {\"seat_h\": 0.5, \"arms\": true, \"legs\": \"round\"} (model.recipe.describe lists them)."
+    },
+    {
+     "name": "seed",
+     "type": "integer",
+     "required": false,
+     "description": "Vary it: each parameter with a 'vary' moves within it, and rand() draws, from this number and each part's id (the same seed, the same model)."
+    },
+    {
+     "name": "vary",
+     "type": "boolean",
+     "required": false,
+     "description": "Move the parameters that have a 'vary' even without a seed (seed 1). A seed turns it on."
+    },
+    {
+     "name": "name",
+     "type": "string",
+     "required": false,
+     "description": "The model's name (default: the recipe's)."
+    },
+    {
+     "name": "scale",
+     "type": "number",
+     "required": false,
+     "description": "Every size and place times this (0.01 to 100). Default 1."
+    },
+    {
+     "name": "color",
+     "type": "any",
+     "required": false,
+     "description": "The colour of parts that give none: \"#rrggbb\"."
+    },
+    {
+     "name": "colors",
+     "type": "object",
+     "required": false,
+     "description": "Colours by part name or id, over the parts' own: {\"seat\": \"#aa3333\"}."
+    },
+    {
+     "name": "parent",
+     "type": "string",
+     "required": false,
+     "description": "Put it under this object."
+    },
+    {
+     "name": "position",
+     "type": "vec3",
+     "required": false,
+     "description": "Where its foot goes (default: on clear ground near the view)."
+    },
+    {
+     "name": "rotation",
+     "type": "vec3",
+     "required": false,
+     "description": "Turn the whole model, degrees [x, y, z]."
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "recipe": {
+      "description": "The recipe: {name, kind, params: {id: default | {default, min, max, type: number|int|bool|choice, choices, vary, about}}, vars: {id: expression}, parts: [{name, shape (box, cylinder, sphere, cone, prism, stairs, lathe, outline, pipe) with its sizes (width, height, depth, radius, sides, rings, steps, points; size: [w, h, d]) or template (a guided template, with start, values, designs), at: [x, y, z] (the middle of its box, or its bottom with pivot: bottom, from the model's foot; +y up, front +z), rotation, on (rest on an earlier part), color, smooth, ops (model.apply steps, each with an id: its features), repeat (a count, {count, as}, {values, as}, or a list of those), if (a condition), use (another recipe) with {its values}}], recipes: {name: recipe}}. Numbers may be expressions over the params, vars, the repeat's variable (i) and earlier parts (seat.top, seat.x, leg.height): + - * / %, min, max, abs, floor, round, sqrt, sin, cos (degrees), clamp, lerp, if(c, a, b), rand(lo, hi) (from the seed and the part). In ops and template values only a string starting with = is an expression. Or a recipe's name (model.recipe.list)."
+     },
+     "values": {
+      "type": "object",
+      "description": "The recipe's parameters: {\"seat_h\": 0.5, \"arms\": true, \"legs\": \"round\"} (model.recipe.describe lists them)."
+     },
+     "seed": {
+      "type": "integer",
+      "description": "Vary it: each parameter with a 'vary' moves within it, and rand() draws, from this number and each part's id (the same seed, the same model)."
+     },
+     "vary": {
+      "type": "boolean",
+      "description": "Move the parameters that have a 'vary' even without a seed (seed 1). A seed turns it on."
+     },
+     "name": {
+      "type": "string",
+      "description": "The model's name (default: the recipe's)."
+     },
+     "scale": {
+      "type": "number",
+      "description": "Every size and place times this (0.01 to 100). Default 1."
+     },
+     "color": {
+      "description": "The colour of parts that give none: \"#rrggbb\"."
+     },
+     "colors": {
+      "type": "object",
+      "description": "Colours by part name or id, over the parts' own: {\"seat\": \"#aa3333\"}."
+     },
+     "parent": {
+      "type": "string",
+      "description": "Put it under this object."
+     },
+     "position": {
+      "type": "object",
+      "properties": {
+       "x": {
+        "type": "number"
+       },
+       "y": {
+        "type": "number"
+       },
+       "z": {
+        "type": "number"
+       }
+      },
+      "required": [
+       "x",
+       "y",
+       "z"
+      ],
+      "description": "Where its foot goes (default: on clear ground near the view)."
+     },
+     "rotation": {
+      "type": "object",
+      "properties": {
+       "x": {
+        "type": "number"
+       },
+       "y": {
+        "type": "number"
+       },
+       "z": {
+        "type": "number"
+       }
+      },
+      "required": [
+       "x",
+       "y",
+       "z"
+      ],
+      "description": "Turn the whole model, degrees [x, y, z]."
+     }
+    },
+    "additionalProperties": false
+   },
+   "result": "{id, object, parts, groups, triangles, size, values, seed, made, text}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "unavailable",
+    "refused",
+    "not_found",
+    "failed"
+   ]
+  },
+  {
+   "name": "model.recipe.run",
+   "summary": "Work a recipe out and build its parts without putting anything in the scene: each part's id, size, place and triangles, or where the recipe is wrong (the path to the bad field). Check a recipe before model.recipe.make.",
+   "flags": [
+    "needs_editor"
+   ],
+   "params": [
+    {
+     "name": "recipe",
+     "type": "any",
+     "required": false,
+     "description": "The recipe: {name, kind, params: {id: default | {default, min, max, type: number|int|bool|choice, choices, vary, about}}, vars: {id: expression}, parts: [{name, shape (box, cylinder, sphere, cone, prism, stairs, lathe, outline, pipe) with its sizes (width, height, depth, radius, sides, rings, steps, points; size: [w, h, d]) or template (a guided template, with start, values, designs), at: [x, y, z] (the middle of its box, or its bottom with pivot: bottom, from the model's foot; +y up, front +z), rotation, on (rest on an earlier part), color, smooth, ops (model.apply steps, each with an id: its features), repeat (a count, {count, as}, {values, as}, or a list of those), if (a condition), use (another recipe) with {its values}}], recipes: {name: recipe}}. Numbers may be expressions over the params, vars, the repeat's variable (i) and earlier parts (seat.top, seat.x, leg.height): + - * / %, min, max, abs, floor, round, sqrt, sin, cos (degrees), clamp, lerp, if(c, a, b), rand(lo, hi) (from the seed and the part). In ops and template values only a string starting with = is an expression. Or a recipe's name (model.recipe.list)."
+    },
+    {
+     "name": "values",
+     "type": "object",
+     "required": false,
+     "description": "The recipe's parameters: {\"seat_h\": 0.5, \"arms\": true, \"legs\": \"round\"} (model.recipe.describe lists them)."
+    },
+    {
+     "name": "seed",
+     "type": "integer",
+     "required": false,
+     "description": "Vary it: each parameter with a 'vary' moves within it, and rand() draws, from this number and each part's id (the same seed, the same model)."
+    },
+    {
+     "name": "vary",
+     "type": "boolean",
+     "required": false,
+     "description": "As model.recipe.make."
+    },
+    {
+     "name": "full",
+     "type": "boolean",
+     "required": false,
+     "description": "Every part (not only the first 64) with its worked-out fields."
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "recipe": {
+      "description": "The recipe: {name, kind, params: {id: default | {default, min, max, type: number|int|bool|choice, choices, vary, about}}, vars: {id: expression}, parts: [{name, shape (box, cylinder, sphere, cone, prism, stairs, lathe, outline, pipe) with its sizes (width, height, depth, radius, sides, rings, steps, points; size: [w, h, d]) or template (a guided template, with start, values, designs), at: [x, y, z] (the middle of its box, or its bottom with pivot: bottom, from the model's foot; +y up, front +z), rotation, on (rest on an earlier part), color, smooth, ops (model.apply steps, each with an id: its features), repeat (a count, {count, as}, {values, as}, or a list of those), if (a condition), use (another recipe) with {its values}}], recipes: {name: recipe}}. Numbers may be expressions over the params, vars, the repeat's variable (i) and earlier parts (seat.top, seat.x, leg.height): + - * / %, min, max, abs, floor, round, sqrt, sin, cos (degrees), clamp, lerp, if(c, a, b), rand(lo, hi) (from the seed and the part). In ops and template values only a string starting with = is an expression. Or a recipe's name (model.recipe.list)."
+     },
+     "values": {
+      "type": "object",
+      "description": "The recipe's parameters: {\"seat_h\": 0.5, \"arms\": true, \"legs\": \"round\"} (model.recipe.describe lists them)."
+     },
+     "seed": {
+      "type": "integer",
+      "description": "Vary it: each parameter with a 'vary' moves within it, and rand() draws, from this number and each part's id (the same seed, the same model)."
+     },
+     "vary": {
+      "type": "boolean",
+      "description": "As model.recipe.make."
+     },
+     "full": {
+      "type": "boolean",
+      "description": "Every part (not only the first 64) with its worked-out fields."
+     }
+    },
+    "additionalProperties": false
+   },
+   "result": "{ok, name, parts, triangles, values, list: [{id, size, at, rotation, triangles, uses}]}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "unavailable",
+    "not_found",
+    "failed"
+   ]
+  },
+  {
+   "name": "model.recipe.save",
+   "summary": "Save a recipe in the project (Assets/Recipes/<name>.okayrecipe) so it can be made again by name and used inside other recipes: a recipe given, or the one a model was made from. A recipe that does not work out is not saved.",
+   "flags": [
+    "mutates",
+    "undoable",
+    "needs_editor"
+   ],
+   "params": [
+    {
+     "name": "object",
+     "type": "string",
+     "required": false,
+     "description": "A model made from a recipe."
+    },
+    {
+     "name": "recipe",
+     "type": "any",
+     "required": false,
+     "description": "Or the recipe itself."
+    },
+    {
+     "name": "name",
+     "type": "string",
+     "required": false,
+     "description": "Its name (default: the recipe's or the model's)."
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "object": {
+      "type": "string",
+      "description": "A model made from a recipe."
+     },
+     "recipe": {
+      "description": "Or the recipe itself."
+     },
+     "name": {
+      "type": "string",
+      "description": "Its name (default: the recipe's or the model's)."
+     }
+    },
+    "additionalProperties": false
+   },
+   "result": "{file, name, parts}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "unavailable",
+    "refused",
+    "not_found",
+    "failed"
    ]
   },
   {

@@ -9,13 +9,72 @@
    "object": "BenchShirt",
    "steps": [
     {
-     "command": "model.template.make",
+     "command": "model.recipe.make",
      "args": {
-      "template": "human",
       "name": "BenchShirt",
-      "start": "average",
-      "designs": {
-       "shirt": "tshirt"
+      "recipe": {
+       "name": "T-shirt",
+       "params": {
+        "chest": {
+         "default": 0.3,
+         "min": 0.2,
+         "max": 0.5
+        },
+        "length": {
+         "default": 0.7,
+         "min": 0.5,
+         "max": 0.9
+        },
+        "sleeve": {
+         "default": 0.21,
+         "min": 0.1,
+         "max": 0.6
+        }
+       },
+       "parts": [
+        {
+         "name": "shirt",
+         "shape": "box",
+         "size": [
+          "chest",
+          "length",
+          0.24
+         ],
+         "at": [
+          0,
+          "length/2",
+          0
+         ],
+         "color": "#3a6ea5"
+        },
+        {
+         "name": "shirt_sleeve",
+         "repeat": {
+          "values": [
+           -1,
+           1
+          ],
+          "as": "s"
+         },
+         "shape": "box",
+         "size": [
+          0.15,
+          "sleeve",
+          0.2
+         ],
+         "at": [
+          "s*(chest/2 + 0.07)",
+          "length - 0.07 - sleeve/2",
+          0
+         ],
+         "rotation": [
+          0,
+          0,
+          "s*12"
+         ],
+         "color": "#3a6ea5"
+        }
+       ]
       }
      }
     }
@@ -72,16 +131,15 @@
     ]
    },
    "edit": {
-    "command": "model.template.set",
+    "command": "model.recipe.edit",
     "args": {
      "object": "BenchShirt",
-     "edited": "discard",
-     "designs": {
-      "hair": "long"
+     "values": {
+      "sleeve": 0.26
      }
     },
     "changes": [
-     "hair"
+     "sleeve"
     ]
    }
   },
@@ -91,13 +149,77 @@
    "object": "BenchTrousers",
    "steps": [
     {
-     "command": "model.template.make",
+     "command": "model.recipe.make",
      "args": {
-      "template": "human",
       "name": "BenchTrousers",
-      "start": "average",
-      "designs": {
-       "pants": "trousers"
+      "recipe": {
+       "name": "Trousers",
+       "params": {
+        "waist": {
+         "default": 0.38,
+         "min": 0.25,
+         "max": 0.5
+        },
+        "inseam": {
+         "default": 0.86,
+         "min": 0.5,
+         "max": 1.0
+        },
+        "flare": {
+         "default": 1.15,
+         "min": 0.5,
+         "max": 2
+        }
+       },
+       "parts": [
+        {
+         "name": "pants_waist",
+         "shape": "box",
+         "size": [
+          "waist",
+          0.16,
+          0.26
+         ],
+         "at": [
+          0,
+          "inseam + 0.08",
+          0
+         ],
+         "color": "#2d3b55"
+        },
+        {
+         "name": "pants_leg",
+         "repeat": {
+          "values": [
+           -1,
+           1
+          ],
+          "as": "s"
+         },
+         "shape": "box",
+         "size": [
+          "waist/2 - 0.03",
+          "inseam",
+          0.17
+         ],
+         "at": [
+          "s*(waist/4 + 0.015)",
+          "inseam/2",
+          0.01
+         ],
+         "ops": [
+          {
+           "id": "flare",
+           "op": "taper",
+           "args": {
+            "axis": "y",
+            "end_scale": "=flare"
+           }
+          }
+         ],
+         "color": "#2d3b55"
+        }
+       ]
       }
      }
     }
@@ -169,16 +291,15 @@
     ]
    },
    "edit": {
-    "command": "model.template.set",
+    "command": "model.recipe.edit",
     "args": {
      "object": "BenchTrousers",
-     "edited": "discard",
-     "designs": {
-      "hair": "long"
+     "values": {
+      "flare": 1.3
      }
     },
     "changes": [
-     "hair"
+     "leg"
     ]
    }
   },
@@ -188,13 +309,86 @@
    "object": "BenchJacket",
    "steps": [
     {
-     "command": "model.template.make",
+     "command": "model.recipe.make",
      "args": {
-      "template": "human",
       "name": "BenchJacket",
-      "start": "average",
-      "designs": {
-       "shirt": "jacket"
+      "recipe": {
+       "name": "Jacket",
+       "params": {
+        "chest": {
+         "default": 0.32,
+         "min": 0.2,
+         "max": 0.5
+        },
+        "length": {
+         "default": 0.78,
+         "min": 0.5,
+         "max": 0.95
+        },
+        "sleeve": {
+         "default": 0.585,
+         "min": 0.2,
+         "max": 0.7
+        }
+       },
+       "vars": {
+        "row": "length/12",
+        "col": "chest/5"
+       },
+       "parts": [
+        {
+         "name": "shirt_body",
+         "shape": "box",
+         "size": [
+          "chest",
+          "length",
+          0.27
+         ],
+         "at": [
+          0,
+          "length/2",
+          0
+         ],
+         "color": "#5a4632"
+        },
+        {
+         "name": "shirt_shoulders",
+         "shape": "box",
+         "size": [
+          "chest + 4*col",
+          "2*row",
+          0.24
+         ],
+         "at": [
+          0,
+          "length - 2*row",
+          0
+         ],
+         "color": "#5a4632"
+        },
+        {
+         "name": "shirt_sleeve",
+         "repeat": {
+          "values": [
+           -1,
+           1
+          ],
+          "as": "s"
+         },
+         "shape": "box",
+         "size": [
+          "2*col",
+          "sleeve",
+          0.2
+         ],
+         "at": [
+          "s*(chest/2 + 2*col)",
+          "length - row - sleeve/2",
+          0
+         ],
+         "color": "#5a4632"
+        }
+       ]
       }
      }
     }
@@ -255,16 +449,15 @@
     ]
    },
    "edit": {
-    "command": "model.template.set",
+    "command": "model.recipe.edit",
     "args": {
      "object": "BenchJacket",
-     "edited": "discard",
-     "designs": {
-      "hair": "long"
+     "values": {
+      "sleeve": 0.5
      }
     },
     "changes": [
-     "hair"
+     "sleeve"
     ]
    }
   },
@@ -274,13 +467,64 @@
    "object": "BenchBoots",
    "steps": [
     {
-     "command": "model.template.make",
+     "command": "model.recipe.make",
      "args": {
-      "template": "human",
       "name": "BenchBoots",
-      "start": "average",
-      "designs": {
-       "foot": "boot"
+      "recipe": {
+       "name": "Boots",
+       "params": {
+        "shaft": {
+         "default": 0.2,
+         "min": 0.08,
+         "max": 0.4
+        }
+       },
+       "parts": [
+        {
+         "name": "foot_shaft",
+         "repeat": {
+          "values": [
+           -1,
+           1
+          ],
+          "as": "s"
+         },
+         "shape": "box",
+         "size": [
+          0.1,
+          "shaft",
+          0.12
+         ],
+         "at": [
+          "s*0.1",
+          "shaft/2",
+          -0.07
+         ],
+         "color": "#4a3020"
+        },
+        {
+         "name": "foot_sole",
+         "repeat": {
+          "values": [
+           -1,
+           1
+          ],
+          "as": "s"
+         },
+         "shape": "box",
+         "size": [
+          0.125,
+          0.07,
+          0.3
+         ],
+         "at": [
+          "s*0.1",
+          0.035,
+          0.01
+         ],
+         "color": "#2a1a10"
+        }
+       ]
       }
      }
     }
@@ -331,16 +575,15 @@
     ]
    },
    "edit": {
-    "command": "model.template.set",
+    "command": "model.recipe.edit",
     "args": {
      "object": "BenchBoots",
-     "edited": "discard",
-     "designs": {
-      "hair": "long"
+     "values": {
+      "shaft": 0.25
      }
     },
     "changes": [
-     "hair"
+     "shaft"
     ]
    }
   },
@@ -350,13 +593,72 @@
    "object": "BenchHat",
    "steps": [
     {
-     "command": "model.template.make",
+     "command": "model.recipe.make",
      "args": {
-      "template": "human",
       "name": "BenchHat",
-      "start": "average",
-      "designs": {
-       "hat": "cap"
+      "recipe": {
+       "name": "Cap",
+       "params": {
+        "brim": {
+         "default": 0.09,
+         "min": 0.03,
+         "max": 0.15
+        }
+       },
+       "parts": [
+        {
+         "name": "hat",
+         "shape": "lathe",
+         "points": [
+          [
+           0,
+           0
+          ],
+          [
+           0.1,
+           0
+          ],
+          [
+           0.097,
+           0.05
+          ],
+          [
+           0.075,
+           0.095
+          ],
+          [
+           0.04,
+           0.115
+          ],
+          [
+           0,
+           0.12
+          ]
+         ],
+         "sides": 24,
+         "at": [
+          0,
+          0.06,
+          0
+         ],
+         "color": "#b03030"
+        },
+        {
+         "name": "hat_brim",
+         "shape": "box",
+         "size": [
+          0.16,
+          0.012,
+          "brim"
+         ],
+         "at": [
+          0,
+          0.006,
+          "0.1 + brim/2 - 0.02"
+         ],
+         "color": "#b03030"
+        }
+       ]
       }
      }
     }
@@ -405,16 +707,15 @@
     ]
    },
    "edit": {
-    "command": "model.template.set",
+    "command": "model.recipe.edit",
     "args": {
      "object": "BenchHat",
-     "edited": "discard",
-     "designs": {
-      "hair": "long"
+     "values": {
+      "brim": 0.12
      }
     },
     "changes": [
-     "hair"
+     "brim"
     ]
    }
   }

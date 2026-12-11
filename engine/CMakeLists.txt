@@ -566,6 +566,7 @@ add_library(okay_engine
     src/Modeling/Modifiers.cpp
     src/Modeling/UVUnwrap.cpp
     src/Modeling/Guided.cpp
+    src/Modeling/Recipe.cpp
     src/Modeling/GuidedFence.cpp
     src/Modeling/GuidedArchitecture.cpp
     src/Modeling/GuidedVehicles.cpp

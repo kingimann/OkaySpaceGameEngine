@@ -82,6 +82,7 @@ struct FaceRule {
     int   connectedTo = -1;       ///< a triangle number: only the separate part of the model it belongs to
     bool  useArea = false;        ///< faces whose area is between `minArea` and `maxArea` (a negative max = no upper limit)
     float minArea = 0.0f, maxArea = -1.0f;
+    std::string part;             ///< faces of this named part (Mesh::triPart), or of a part under it ("leg" picks leg/2)
 };
 /// The unit direction of a side word ("+x" .. "-z", also "x" for "+x"). False for any other word.
 bool SideDirection(const std::string& side, Vec3& out);

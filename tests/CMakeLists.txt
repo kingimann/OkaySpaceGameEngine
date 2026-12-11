@@ -6408,6 +6408,19 @@ endif()
 add_test(NAME automation_modeling COMMAND test_automation_modeling)
 set_tests_properties(automation_modeling PROPERTIES TIMEOUT 300)
 
+# Modeling recipes as data, parts and features (docs/design/automation_capabilities.md, rows M-32 to M-34): the recipe
+# graph worked out with no editor (parameters, repeats, conditions, uses, seeds, overrides, errors with their path),
+# then model.recipe.*, model.part.* and model.feature.* on the editor with no window. With OKAY_SHOT_DIR set it saves
+# pictures of the recipe models.
+add_executable(test_model_recipe test_model_recipe.cpp)
+target_include_directories(test_model_recipe PRIVATE ${PROJECT_SOURCE_DIR}/editor ${PROJECT_SOURCE_DIR}/shared)
+target_link_libraries(test_model_recipe PRIVATE okay_editor_core okay::engine)
+if(WIN32)
+    target_link_libraries(test_model_recipe PRIVATE comdlg32 ole32 shell32 user32)
+endif()
+add_test(NAME model_recipe COMMAND test_model_recipe)
+set_tests_properties(model_recipe PROPERTIES TIMEOUT 300)
+
 # Low poly to high poly and back (docs/design/automation_capabilities.md, rows M-18 to M-23, MV-11, MV-12): creased subdivision,
 # multiresolution levels, sculpt strokes on a million triangles with dynamic detail, detail generators, retopology and
 # baking back to a game-ready model, and the high-detail checks, each checked on its result. With OKAY_SHOT_DIR set it

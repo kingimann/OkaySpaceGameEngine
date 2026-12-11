@@ -45,6 +45,7 @@
 #include <fstream>
 #include <sstream>
 #include <map>
+#include <unordered_map>
 #include <cmath>
 #include <cstring>
 
@@ -1184,27 +1185,46 @@ bool SeeThroughCaster(const MeshRenderer& mr) {
     const bool unlit = mr.unlit || mr.shader == MeshRenderer::Shader::Unlit;
     return mr.Blended() || (mr.transmission > 0.0f && !unlit);
 }
-const Mesh* ViewCaster(const visibility::Frame& vis, GameObject* go, const GameObject* ignore, const Frustum& lightFr,
-                       const LightSample* range, float minDiameter, bool* tooSmall, bool tintFrame) {
+// The tests of one view on a caster of the frame's list (SceneRenderer::GatherCasters): the light's frustum
+// (CulledByFrustum's test on the same sphere), the see-through rule, the local light's range and the cascade's narrowest
+// caster. True when it is drawn there; `tooSmall`: left out for being narrower.
+bool CasterInView(const SceneRenderer::FrameCaster& fc, const Frustum& lightFr, const LightSample* range, float minDiameter,
+                  bool* tooSmall, bool tintFrame) {
     if (tooSmall) *tooSmall = false;
-    const MeshRenderer* cmr = nullptr;
-    const Mesh* mesh = vis.ShadowCaster(go, ignore, lightFr, &cmr);   // the casters every GPU renderer draws
-    if (!mesh) return nullptr;
-    if (tintFrame && SeeThroughCaster(*cmr)) return nullptr;   // (glass: the tint maps take it)
-    if (range || minDiameter > 0.0f) {
-        Vec3 cc; float cr;
-        if (ObjectWorldSphere(go, cmr, cc, cr)) {
-            if (range && !CasterInLightRange(*range, cc, cr)) return nullptr;
-            if (2.0f * cr < minDiameter) { if (tooSmall) *tooSmall = true; return nullptr; }
-        }
+    if (fc.sphere && FrustumCullingEnabled() && !lightFr.SphereVisible(fc.c, fc.r * 1.01f + 1e-3f)) return false;
+    if (tintFrame && fc.seeThrough) return false;   // (glass: the tint maps take it)
+    if ((range || minDiameter > 0.0f) && fc.sphere) {
+        if (range && !CasterInLightRange(*range, fc.c, fc.r)) return false;
+        if (2.0f * fc.r < minDiameter) { if (tooSmall) *tooSmall = true; return false; }
     }
-    return mesh;
+    return true;
 }
 } // namespace
 
+void SceneRenderer::GatherCasters(const Scene& scene, const GameObject* ignore) {
+    const visibility::Frame& vis = visibility::Current();
+    m_frameCasters.clear();
+    for (const auto& up : scene.Objects()) {
+        GameObject* go = up.get();
+        const MeshRenderer* cmr = nullptr;
+        const Mesh* mesh = vis.ShadowCasterAnyView(go, ignore, &cmr);   // the casters every GPU renderer draws
+        if (!mesh) continue;
+        FrameCaster fc;
+        fc.go = go;
+        fc.mesh = mesh;
+        fc.mr = cmr;
+        fc.model = go->transform->LocalToWorldMatrix();
+        fc.sphere = ObjectWorldSphere(go, cmr, fc.c, fc.r);
+        fc.deformed = go->GetComponent<Character>() != nullptr || go->GetComponent<SkinnedMesh>() != nullptr;
+        fc.seeThrough = SeeThroughCaster(*cmr);
+        m_frameCasters.push_back(fc);
+    }
+    m_stats.casterList = (std::uint32_t)m_frameCasters.size();
+}
+
 void SceneRenderer::DrawCasters(std::uint16_t view, const Scene& scene, const GameObject* ignore, const Mat4& lightVp,
                                 const Mat4& toDevice, const LightSample* range, float minDiameter) {
-    const visibility::Frame& vis = visibility::Current();
+    (void)scene; (void)ignore;   // (the frame's casters: GatherCasters)
     const Frustum lightFr = Frustum::FromVP(lightVp);
     RenderState st;
     st.colorWrite = false; st.alphaWrite = false;
@@ -1243,18 +1263,17 @@ void SceneRenderer::DrawCasters(std::uint16_t view, const Scene& scene, const Ga
         ++m_stats.cutoutShadowDraws;
         return true;
     };
-    for (const auto& up : scene.Objects()) {
-        GameObject* go = up.get();
-        if (m_cullActive && range == nullptr && m_cullOnGpu.count(go)) continue;   // the GPU culls and draws it (GpuCastersDraw)
+    for (const FrameCaster& fc : m_frameCasters) {
+        GameObject* go = fc.go;
+        if (m_cullActive && range == nullptr && fc.onGpu) continue;   // the GPU culls and draws it (GpuCastersDraw)
+        ++m_stats.casterTests;
         bool tooSmall = false;
-        const Mesh* mesh = ViewCaster(vis, go, ignore, lightFr, range, minDiameter, &tooSmall, m_tintFrame);
-        if (!mesh) { if (tooSmall) ++m_stats.smallCastersSkipped; continue; }
+        if (!CasterInView(fc, lightFr, range, minDiameter, &tooSmall, m_tintFrame)) { if (tooSmall) ++m_stats.smallCastersSkipped; continue; }
+        const Mesh* mesh = fc.mesh;
         ++m_stats.shadowCasters;
-        const Mat4 casterModel = go->transform->LocalToWorldMatrix();
-        const MeshRenderer* cmr = go->GetComponent<MeshRenderer>();
-        if (cmr && cmr->CutOut() && drawCut(go, *mesh, casterModel, *cmr)) continue;
-        const bool dynamic = go->GetComponent<Character>() != nullptr || go->GetComponent<SkinnedMesh>() != nullptr;
-        const MeshEntry* e = (instancing && !dynamic) ? MeshFor(*mesh, false) : nullptr;
+        const Mat4& casterModel = fc.model;
+        if (fc.mr->CutOut() && drawCut(go, *mesh, casterModel, *fc.mr)) continue;
+        const MeshEntry* e = (instancing && !fc.deformed) ? MeshFor(*mesh, false) : nullptr;
         if (!e) { drawOne(go, *mesh, casterModel); continue; }
         auto it = m_casterIndex.find(e);
         std::size_t k;
@@ -1304,7 +1323,7 @@ void SceneRenderer::DrawCasters(std::uint16_t view, const Scene& scene, const Ga
 // depths already. A skinned or Character caster changes every frame without moving: such a view is never kept (0).
 std::uint64_t SceneRenderer::ShadowViewKey(const Scene& scene, const GameObject* ignore, const Mat4& lightVp, const Mat4& toDevice,
                                            const LightSample* range, float minDiameter, std::uint64_t atlas) const {
-    const visibility::Frame& vis = visibility::Current();
+    (void)scene;   // (the frame's casters: GatherCasters)
     const Frustum lightFr = Frustum::FromVP(lightVp);
     std::uint64_t h = meshhash::Bytes(lightVp.m, sizeof lightVp.m);
     h = meshhash::Bytes(toDevice.m, sizeof toDevice.m, h);
@@ -1315,18 +1334,16 @@ std::uint64_t SceneRenderer::ShadowViewKey(const Scene& scene, const GameObject*
         const float r[4] = {range->pos.x, range->pos.y, range->pos.z, range->range};
         h = meshhash::Bytes(r, sizeof r, h);
     }
-    for (const auto& up : scene.Objects()) {
-        GameObject* go = up.get();
-        const Mesh* mesh = ViewCaster(vis, go, ignore, lightFr, range, minDiameter, nullptr, m_tintFrame);
-        if (!mesh) continue;
-        if (go->GetComponent<Character>() != nullptr || go->GetComponent<SkinnedMesh>() != nullptr) return 0;
-        const Mat4 model = go->transform->LocalToWorldMatrix();
-        const void* ids[4] = {go, mesh, mesh->vertices.data(), mesh->triangles.data()};
+    for (const FrameCaster& fc : m_frameCasters) {
+        if (!CasterInView(fc, lightFr, range, minDiameter, nullptr, m_tintFrame)) continue;
+        if (fc.deformed) return 0;
+        const Mesh* mesh = fc.mesh;
+        const void* ids[4] = {fc.go, mesh, mesh->vertices.data(), mesh->triangles.data()};
         h = meshhash::Bytes(ids, sizeof ids, h);
-        h = meshhash::Bytes(model.m, sizeof model.m, h);
+        h = meshhash::Bytes(fc.model.m, sizeof fc.model.m, h);
         h = meshhash::Fold(h, SampleOf(*mesh));
         // Round 12: a cut-out caster's holes come from its picture and level (a change draws the view again).
-        if (const MeshRenderer* cmr = go->GetComponent<MeshRenderer>(); cmr && cmr->CutOut()) {
+        if (const MeshRenderer* cmr = fc.mr; cmr->CutOut()) {
             const float cut[6] = {cmr->alphaCutoff, cmr->color.a, cmr->tiling.x, cmr->tiling.y, cmr->texOffset.x, cmr->texOffset.y};
             h = meshhash::Bytes(cut, sizeof cut, h);
             h = meshhash::Fold(h, std::hash<std::string>{}(cmr->texture));
@@ -1597,7 +1614,14 @@ bool SceneRenderer::DrawDeformedMotion(std::uint16_t view, const visibility::Ite
     GameObject* go = it.go;
     MeshRenderer* mr = it.mr;
     if (!m_motionDeformProg.Valid() || it.batched || !go || !mr || !it.mesh || mr->wireframe || (!water && mr->Blended())) return false;
-    if (!water && go->GetComponent<Character>() == nullptr && go->GetComponent<SkinnedMesh>() == nullptr) return false;
+    if (!water) {   // (a Character or SkinnedMesh on it: the frame's item facts, when `it` is one of this frame's items)
+        const auto& items = visibility::Current().items;
+        const std::uintptr_t at = (std::uintptr_t)&it, first = (std::uintptr_t)items.data();
+        const std::size_t k = at >= first ? (std::size_t)((at - first) / sizeof(visibility::Item)) : items.size();
+        const bool deformed = k < items.size() && &items[k] == &it ? (ItemFacts()[k] & kItemDeformed) != 0
+                              : (go->GetComponent<Character>() != nullptr || go->GetComponent<SkinnedMesh>() != nullptr);
+        if (!deformed) return false;
+    }
     const Mesh& mesh = *it.mesh;
     if (mesh.vertices.empty() || mesh.triangles.size() < 3 || GpuSkin(go, mesh, it.batched) != nullptr) return false;
     ExpandMesh(mesh, m_scratch);
@@ -2078,6 +2102,24 @@ void SceneRenderer::SetWaterUniforms(const visibility::Item& it) {
     set("u_waterCaustic", causU);
 }
 
+const std::vector<std::uint8_t>& SceneRenderer::ItemFacts() {
+    const auto& items = visibility::Current().items;
+    if (m_itemFactsFrame == m_frame && m_itemFactsOf == items.data() && m_itemFactsCount == items.size()) return m_itemFacts;
+    m_itemFacts.assign(items.size(), 0);
+    for (std::size_t k = 0; k < items.size(); ++k) {
+        const GameObject* go = items[k].go;
+        if (!go) continue;
+        std::uint8_t f = 0;
+        if (go->GetComponent<Decal>() != nullptr) f |= kItemDecal;
+        if (go->GetComponent<Character>() != nullptr || go->GetComponent<SkinnedMesh>() != nullptr) f |= kItemDeformed;
+        m_itemFacts[k] = f;
+    }
+    m_itemFactsFrame = m_frame;
+    m_itemFactsOf = items.data();
+    m_itemFactsCount = items.size();
+    return m_itemFacts;
+}
+
 void SceneRenderer::DrawOpaqueItems(std::uint16_t view, PassProgram& prog, PassProgram& skinProg,
                                     const std::function<bool(const visibility::Item&)>& pick,
                                     const std::function<void(PassProgram&, const visibility::Item&)>& set,
@@ -2095,28 +2137,50 @@ void SceneRenderer::DrawOpaqueItems(std::uint16_t view, PassProgram& prog, PassP
     // copies with another shininess are another group (one roughness for a whole group gave the wrong blur to all but one).
     std::vector<std::pair<const MeshEntry*, std::vector<std::size_t>>> groups;
     // `groupKey`: the caller's own values instead (the motion passes); an item it refuses draws alone.
-    std::map<std::pair<const MeshEntry*, PassKey>, std::size_t> groupOf;
+    // Found by a hash of the mesh entry and the values (equal values: equal keys, 0 and -0 alike), and the last group used
+    // first (the draw order puts copies of one mesh and material next to each other). It was a std::map compared value by
+    // value for every item of every pass.
+    struct GroupKey {
+        const MeshEntry* e; PassKey v;
+        bool operator==(const GroupKey& o) const { return e == o.e && v == o.v; }
+    };
+    struct GroupHash {
+        std::size_t operator()(const GroupKey& k) const {
+            std::uint64_t h = (std::uint64_t)(std::uintptr_t)k.e * 0x9E3779B97F4A7C15ull;
+            for (float f : k.v) {
+                std::uint32_t u = 0;
+                if (f != 0.0f) std::memcpy(&u, &f, 4);   // (0 and -0 are equal values: one hash)
+                h = (h ^ u) * 0x100000001B3ull;
+            }
+            return (std::size_t)(h ^ (h >> 29));
+        }
+    };
+    std::unordered_map<GroupKey, std::size_t, GroupHash> groupOf;
+    GroupKey lastKey{nullptr, {}};
+    std::size_t lastGroup = 0;
+    const std::vector<std::uint8_t>& facts = ItemFacts();
     for (std::size_t k = 0; k < items.size(); ++k) {
         const visibility::Item& it = items[k];
         GameObject* go = it.go;
         MeshRenderer* mr = it.mr;
         if (!go || !mr || !it.mesh || mr->wireframe || mr->Blended() != seeThrough) continue;
-        if (!it.batched && go->GetComponent<Decal>() != nullptr) continue;   // a Decal's cut mesh: lit projects the decal
+        if (!it.batched && (facts[k] & kItemDecal)) continue;   // a Decal's cut mesh: lit projects the decal
         if (!pick(it)) continue;
         const Mesh& mesh = *it.mesh;
         if (mesh.vertices.empty() || mesh.triangles.size() < 3) continue;
         // Round 12: a cut-out material draws alone through the program's CUTOUT variant (its picture cuts the holes).
         PassProgram* cutProg = mr->CutOut() ? CutVariantOf(prog) : nullptr;
-        if (!cutProg && instProg && instProg->Valid() && !it.batched && go->GetComponent<Character>() == nullptr &&
-            go->GetComponent<SkinnedMesh>() == nullptr) {
+        if (!cutProg && instProg && instProg->Valid() && !it.batched && !(facts[k] & kItemDeformed)) {
             PassKey values{};
             values[0] = byShininess ? mr->shininess : 0.0f;
             const bool together = !groupKey || (*groupKey)(it, values);
             if (const MeshEntry* e = together ? MeshFor(mesh, false) : nullptr) {
-                const std::pair<const MeshEntry*, PassKey> key{e, values};
+                const GroupKey key{e, values};
+                if (!groups.empty() && key == lastKey) { groups[lastGroup].second.push_back(k); continue; }
                 auto g = groupOf.find(key);
-                if (g == groupOf.end()) { groupOf.emplace(key, groups.size()); groups.push_back({e, {k}}); }
-                else groups[g->second].second.push_back(k);
+                if (g == groupOf.end()) { lastGroup = groups.size(); groupOf.emplace(key, lastGroup); groups.push_back({e, {k}}); }
+                else { lastGroup = g->second; groups[lastGroup].second.push_back(k); }
+                lastKey = key;
                 continue;
             }
         }
@@ -2418,30 +2482,29 @@ bool SceneRenderer::GpuCastersPrepare(const Scene& scene, const GameObject* igno
     }
     if (!m_cull.Valid() || !m_cullReset.Valid()) return false;
     // The frame's instanceable sun casters (indexed static meshes), grouped by mesh; their place in a cascade's region.
-    const visibility::Frame& vis = visibility::Current();
     m_cullGroupEntries.clear();
     std::unordered_map<const MeshEntry*, std::uint32_t> groupOf;
     std::vector<std::uint32_t> groupSize;
     struct Caster { const GameObject* go; std::uint32_t group; Mat4 model; Vec3 c; float r; };
     std::vector<Caster> list;
-    for (const auto& up : scene.Objects()) {
-        const GameObject* go = up.get();
-        const MeshRenderer* cmr = nullptr;
-        const Mesh* mesh = vis.ShadowCasterAnyView(go, ignore, &cmr);
-        if (!mesh || (m_tintFrame && SeeThroughCaster(*cmr))) continue;
-        if (cmr->CutOut()) continue;   // round 12: a cut-out caster needs its picture (DrawCasters' shadow_cutout draw)
-        if (go->GetComponent<Character>() != nullptr || go->GetComponent<SkinnedMesh>() != nullptr) continue;
-        const MeshEntry* e = MeshFor(*mesh, false);
+    std::vector<std::size_t> listCaster;   // each list entry's place in m_frameCasters
+    for (std::size_t k = 0; k < m_frameCasters.size(); ++k) {
+        const FrameCaster& fc = m_frameCasters[k];
+        if (m_tintFrame && fc.seeThrough) continue;
+        if (fc.mr->CutOut()) continue;   // round 12: a cut-out caster needs its picture (DrawCasters' shadow_cutout draw)
+        if (fc.deformed) continue;
+        const MeshEntry* e = MeshFor(*fc.mesh, false);
         if (!e || !e->ib.Valid()) continue;
-        Vec3 c; float r;
-        if (!ObjectWorldSphere(go, cmr, c, r)) continue;
+        if (!fc.sphere) continue;
         auto it = groupOf.find(e);
         std::uint32_t g;
         if (it == groupOf.end()) { g = (std::uint32_t)m_cullGroupEntries.size(); groupOf.emplace(e, g); m_cullGroupEntries.push_back(e); groupSize.push_back(0); }
         else g = it->second;
         ++groupSize[g];
-        list.push_back({go, g, go->transform->LocalToWorldMatrix(), c, r});
+        list.push_back({fc.go, g, fc.model, fc.c, fc.r});
+        listCaster.push_back(k);
     }
+    (void)scene; (void)ignore;   // (the frame's casters: GatherCasters)
     if (list.size() < GpuShadowCullMin()) return false;
     const std::uint32_t n = (std::uint32_t)list.size(), groups = (std::uint32_t)m_cullGroupEntries.size(), cascades = (std::uint32_t)plan.cascades;
     m_cullGroupData.assign((std::size_t)groups * 4, 0.0f);
@@ -2458,6 +2521,7 @@ bool SceneRenderer::GpuCastersPrepare(const Scene& scene, const GameObject* igno
         d[16] = list[i].c.x; d[17] = list[i].c.y; d[18] = list[i].c.z; d[19] = list[i].r;
         d[20] = (float)list[i].group; d[21] = d[22] = d[23] = 0.0f;
         m_cullOnGpu.insert(list[i].go);
+        m_frameCasters[listCaster[i]].onGpu = true;
     }
     // Buffers, grown when the frame needs more (vec4 counts).
     auto ensure = [&](ComputeBufferHandle& h, std::uint32_t& cap, std::uint32_t want, std::uint16_t rec) {
@@ -3141,6 +3205,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     int sunTintCascades = 0;    // round 11: the sun's shadow tint map is drawn (its cascades), and the local lights'
     bool localTint = false;
     if (ShadowsEnabled()) {
+        GatherCasters(scene, ignore);   // the frame's casters, once: every cascade and tile below tests only these
         const int maxTex = (int)std::min<std::uint32_t>(caps.maxTextureSize ? caps.maxTextureSize : 4096u, 8192u);
         // With the light clusters every light may cast and the local atlas may grow to 8 x 8 tiles; the fixed list: 16, 4 x 4.
         PlanShadows(scene, vp, eye, plan, maxTex, m_clusterOn ? ShadowPlan::kMaxLocalGrid : ShadowPlan::kLocalGrid,
@@ -3162,9 +3227,11 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
             int kept = 0;
             for (int c = 0; c < plan.cascades && c < 4; ++c) {
                 const Mat4 cascadeToDevice = AtlasTileClip(c, 0, plan.cascades, 1) * toDevice;
-                if (m_screenSettings.shadowCache)
+                if (m_screenSettings.shadowCache) {
                     key[c] = ShadowViewKey(scene, ignore, plan.cascade[c].vp, cascadeToDevice, nullptr,
                                            SmallCasterTexels() * plan.cascade[c].texelWorld, atlasId);
+                    m_stats.casterTests += (std::uint32_t)m_frameCasters.size();
+                }
                 keep[c] = key[c] != 0 && key[c] == m_cascadeKey[c];   // (a traced frame's fog cascades are the same depths)
                 kept += keep[c] ? 1 : 0;
             }
@@ -3251,9 +3318,11 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
                     }
                     tileWanted[t] = true;
                     ++tilesWanted;
-                    if (m_screenSettings.shadowCache)
+                    if (m_screenSettings.shadowCache) {
                         tileKey[t] = ShadowViewKey(scene, ignore, ls.vp[f], toDevice, &L[ls.light], 0.0f,
                                                    atlasId ^ ((std::uint64_t)t << 40));
+                        m_stats.casterTests += (std::uint32_t)m_frameCasters.size();
+                    }
                     if (tileKey[t] != 0 && tileKey[t] == m_localKey[t]) ++tilesKept;
                 }
             }

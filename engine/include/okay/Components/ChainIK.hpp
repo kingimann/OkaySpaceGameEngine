@@ -32,7 +32,7 @@
 
 namespace okay {
 
-class ChainIK : public Component {
+class ChainIK final : public Component {
 public:
     int ExecutionOrder() const override { return 105; }   // after the body solvers (FootIK 85, FullBodyIK 100)
     enum class Solver { FABRIK, CCD };

@@ -135,6 +135,8 @@ public:
     struct Stats {
         std::uint32_t items = 0;           ///< visible items drawn in the colour pass
         std::uint32_t shadowCasters = 0;   ///< draws in the shadow views
+        std::uint32_t casterList = 0;      ///< the frame's shadow casters (GatherCasters: the scene is walked once a frame)
+        std::uint32_t casterTests = 0;     ///< caster x shadow view tests, at most (the cache keys and the draws walk only the casters)
         std::uint32_t cascades = 0;
         std::uint32_t fogCascades = 0;           ///< a traced frame's sun cascades, drawn for the volumetric fog only (views 62-65)
         std::uint32_t lights = 0;
@@ -513,6 +515,26 @@ private:
     void BindEntry(const MeshEntry& e, std::uint32_t first = 0, std::uint32_t count = 0xffffffffu);
     /// A mesh object stops using its entry; the entry is freed when no object uses it.
     void DropLinkEntry(MeshLink& l);
+    /// The frame's shadow casters, gathered once a frame (GatherCasters, when shadows are on): every object that casts
+    /// into some shadow view (visibility::Frame::ShadowCasterAnyView) with what each view's tests need. DrawCasters,
+    /// ShadowViewKey and GpuCastersPrepare walk this list instead of the whole scene: they ran once per cascade and per
+    /// local light tile, each looking up the object's components and working out its matrix and sphere again (editor
+    /// speed, 2026-12-11: every object and every shadowed light added that work to every view).
+    void GatherCasters(const Scene& scene, const GameObject* ignore);
+public:
+    struct FrameCaster {
+        GameObject* go = nullptr;
+        const Mesh* mesh = nullptr;             ///< the mesh it casts with (the camera's LOD, ShadowLodBias)
+        const MeshRenderer* mr = nullptr;
+        Mat4 model;                             ///< object -> world
+        Vec3 c; float r = 0.0f;                 ///< world bounding sphere (ObjectWorldSphere) when `sphere`
+        bool sphere = false;                    ///< false: no sphere, never culled (as CulledByFrustum)
+        bool deformed = false;                  ///< a Character or SkinnedMesh on it: never instanced, never cached
+        bool seeThrough = false;                ///< drawn into the tint maps instead in a frame that has them
+        bool onGpu = false;                     ///< GpuCastersPrepare took it: the GPU culls and draws it in the cascades
+    };
+private:
+    std::vector<FrameCaster> m_frameCasters;
     /// The shadow casters of one view (a cascade or a local tile): `lightVp` the light's view-projection, `range` the
     /// light whose range limits the casters (local tiles), null for the sun. Copies of one static mesh draw instanced.
     /// `minDiameter` (world units, sun cascades only; 0 = none): casters whose bounding sphere is narrower are left out.
@@ -962,6 +984,16 @@ private:
     /// `groupKey` (optional): fills the values `set` gives an item besides its matrix; copies share a draw only when
     /// theirs are equal, and an item it returns false for draws alone (the motion passes).
     using PassKey = std::array<float, 8>;
+    /// Per visible item of this frame (visibility::Current().items, by place), worked out once: kItemDecal (a Decal's cut
+    /// mesh), kItemDeformed (a Character or SkinnedMesh on it). The passes that walk the items (DrawOpaqueItems for the
+    /// colour, distance, motion and traced passes, DrawDeformedMotion) read these instead of asking every object for its
+    /// components again in each pass (editor speed, 2026-12-11).
+    enum : std::uint8_t { kItemDecal = 1, kItemDeformed = 2 };
+    const std::vector<std::uint8_t>& ItemFacts();
+    std::vector<std::uint8_t> m_itemFacts;
+    const void* m_itemFactsOf = nullptr;
+    std::size_t m_itemFactsCount = 0;
+    std::uint64_t m_itemFactsFrame = ~std::uint64_t{0};
     void DrawOpaqueItems(std::uint16_t view, PassProgram& prog, PassProgram& skinProg,
                          const std::function<bool(const visibility::Item&)>& pick,
                          const std::function<void(PassProgram&, const visibility::Item&)>& set,

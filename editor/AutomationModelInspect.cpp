@@ -306,8 +306,8 @@ std::vector<Vec3> ExtremePoints(const Mesh& m) {
         const float y = 1.0f - 2.0f * (i + 0.5f) / 128.0f, r = std::sqrt(std::max(0.0f, 1.0f - y * y)), a = 2.39996323f * (float)i;
         const Vec3 d{r * std::cos(a), y, r * std::sin(a)};
         std::size_t best = 0;
-        float far = -1e30f;
-        for (std::size_t v = 0; v < m.vertices.size(); ++v) { const float s = Vec3::Dot(m.vertices[v], d); if (s > far) { far = s; best = v; } }
+        float farthest = -1e30f;
+        for (std::size_t v = 0; v < m.vertices.size(); ++v) { const float s = Vec3::Dot(m.vertices[v], d); if (s > farthest) { farthest = s; best = v; } }
         if (std::find(extreme.begin(), extreme.end(), m.vertices[best]) == extreme.end()) extreme.push_back(m.vertices[best]);
     }
     return extreme;

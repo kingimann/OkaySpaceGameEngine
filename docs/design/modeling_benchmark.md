@@ -309,6 +309,67 @@ crotch and under the arms, the bus (its mirrors make it 2.75 m wide against 2.4 
 Known problem seen in both runs: with model.fix run on the desk fan and the gear box built after it, the lathe built next
 is scored "pivot off" (alone it is at the foot); not looked into.
 
+## Round H: the body generators, the palm, the bus, the bicycle (2026-12-11)
+
+Same harness, built with -O1. "Before" is round G's recorded result for this branch's start (the same commit; not
+re-run here), "after" two full runs of this branch (normal and `OKAY_BENCH_FIX=1`). No reference was changed.
+
+| Category | Passed before | after | Average before | after | With model.fix first: passed before | after | Average before | after |
+|---|---|---|---|---|---|---|---|---|
+| animals | 0/5 | 0/5 | 0.92 | 0.92 | 0/5 | 0/5 | 0.92 | 0.92 |
+| buildings | 2/5 | 2/5 | 0.85 | 0.85 | 2/5 | 2/5 | 0.85 | 0.85 |
+| clothing | 5/5 | 5/5 | 0.94 | 0.94 | 5/5 | 5/5 | 0.94 | 0.94 |
+| furniture | 1/5 | 1/5 | 0.88 | 0.88 | 1/5 | 1/5 | 0.88 | 0.88 |
+| humans | 0/5 | 2/5 | 0.91 | 0.93 | 0/5 | 2/5 | 0.91 | 0.93 |
+| machinery | 5/5 | 5/5 | 0.92 | 0.92 | 5/5 | 5/5 | 0.92 | 0.92 |
+| unfamiliar | 1/5 | 1/5 | 0.86 | 0.86 | 1/5 | 1/5 | 0.86 | 0.86 |
+| vegetation | 1/5 | 1/5 | 0.83 | 0.85 | 1/5 | 1/5 | 0.81 | 0.82 |
+| vehicles | 2/5 | 2/5 | 0.88 | 0.91 | 2/5 | 2/5 | 0.88 | 0.91 |
+| **all 45** | **17** | **19** | **0.887** | **0.894** | **17** | **19** | **0.884** | **0.892** |
+
+Outline score over all 45: 0.818 -> 0.831. Newly passing: the average adult (outlines 0.80 / 0.84 / 0.84) and the
+elderly adult (0.82 / 0.84 / 0.85).
+
+What changed (each read from the outline overlays, red model only, blue reference only):
+- Human base mesh: the arms hung from shoulders 6 cm wider each side than a real adult's; the shoulder ring and the arm
+  root came in and the arms hang 9.5 degrees out (was 8), the legs 1 cm closer. A stooped body (the elderly) carries its
+  neck and head further forward above the shoulders, and its arms now follow the shoulders forward (they were placed
+  by mistake with the lean added to their height, so they hung behind the body). New `foreAngle`: the heavy body's
+  upper arms go out round the belly (17 degrees, root 6.5 cm out) and its forearms hang nearly straight (4 degrees),
+  so its arms no longer touch its sides (14 of 14 joints keep their shape, was 13) and its width is inside its range
+  (was 0.91 m, range 0.5 to 0.8).
+- Quadruped: a new `tail_down` target and `tailHang` slider (the horse's and cow's tails hang from the dock), legs
+  thinner and nearer the ends and the middle of the body, the body narrower at the hips and shoulders, a `headDrop`
+  (the horse's head points down), the cat on a shorter neck with a shorter, lower tail, the dog and horse with longer
+  bodies. The dog, horse and cat still miss the outline gate (0.74, 0.76, 0.58).
+- `model.character.make` takes `detail: low` (one round of smoothing fewer, about a quarter of the faces); the soldier
+  is made at low detail, so body and three garments are 7,800 triangles (was 30,336, over its 15,000 budget). The
+  model is now set to what its blend shapes mix (base plus each weighted target), so a later model.target.mix moves
+  only the corners of the targets it changes: the horse's one tail edit had moved two legs by rounding (kept 0.91).
+- Fitted clothing: each garment corner also stops short of the body face that a ray along its push meets (creases
+  where the smoothed normals no longer face each other), and a shell that still crosses itself is joined by the exact
+  union when that leaves it closed. Trousers and shorts: 119 crossing faces -> 0. Long sleeves and jacket: 423 -> 212
+  (the union could not place every cut under the arms, so they keep their crossings; not done).
+- Grown tree: each branch is one lofted tube from its fork to its tip (side branches start inside their parent), and
+  the tubes are joined by the exact union when that leaves the surface closed. It does in 4 of the 48 trees of the
+  template test; in the others (and the benchmark oak) the cuts at the twig forks cannot all be placed, so the tubes
+  are kept crossing (integrity unchanged; not done).
+- Palm: fronds arch up from the crown and droop to their tips as lofted blades with depth (were flat boxes pointing
+  down), placed between the axes; the recipe is at the reference's size (12 m, trunk 0.25 m, lean 0.05). Outlines
+  0.36 -> 0.65 (fails: front 0.60, side 0.49).
+- Bus: a `folded` mirror design (folded flat against the side, within 4 cm of it), the recipe at 2.45 m wide: 2.56 m
+  with mirrors, inside 2.4 to 2.6 (was 2.75); it now fails only integrity (571 crossing faces model.fix cannot cut).
+- Bicycle: rebuilt from a road bike's usual geometry (0.65 m wheels drawn round, 0.41 m chainstays, 73.5 and 72.5
+  degree seat and head tubes, each tube its own part): integrity passes (it had two zero-area faces), outlines 0.57 ->
+  0.52 (thin tubes a cell off the reference's own layout score near nothing; not done).
+- Harness: `OKAY_BENCH_WHERE=1` prints which parts the crossing faces belong to and which parts an edit moved.
+
+Not done in this round: the child (front outline 0.61: the reference gives a six-year-old arms 3.5 of its heads long,
+0.70 m, an adult's proportion; a real six-year-old's are about 0.45 m, so the model keeps real arms; flagged, the
+reference is not changed here), the heavy adult (0.77 / 0.76 / 0.80), the soldier (outline front 0.74, 55 of 56
+joints, slivers 1.5% at low detail), the eagle's rig (7 of 14), the dog, horse, cat and fish outlines, the oak's
+crossings, and the "pivot off" lathe after model.fix (reproduced in the run with model.fix first; not fixed yet).
+
 ## What it says (in plain words)
 
 - Only the stone tower passes. Most models fail on two things: **parts that pass through each other** (32 of 45

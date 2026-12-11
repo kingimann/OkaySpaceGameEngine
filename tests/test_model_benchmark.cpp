@@ -432,6 +432,23 @@ struct Scorer {
             if (!only.empty()) { if (!m.HasParts()) m.SetWholePart(g->name); m = OnlyParts(m, only); if (m.triangles.empty()) continue; }
             const MeshCheckReport rep = CheckMesh(m, lim);
             for (const char* r : rows) if (const MeshCheckRow* row = rep.Find(r)) if (!row->passed) found[r] += row->count;
+            // OKAY_BENCH_WHERE=1: say which parts the faces passing through each other belong to (while working on a model).
+            if (std::getenv("OKAY_BENCH_WHERE")) {
+                std::vector<std::pair<int, int>> pairs;
+                SelfIntersectingTriangles(m, WeldIds(m), 50000000LL, &pairs);
+                std::map<std::string, int> where;
+                for (const auto& pr : pairs) {
+                    const Vec3 c = (m.vertices[(std::size_t)m.triangles[(std::size_t)pr.first * 3]] + m.vertices[(std::size_t)m.triangles[(std::size_t)pr.second * 3]]) * 0.5f;
+                    char at[64];
+                    std::snprintf(at, sizeof at, " near (%.2f, %.2f, %.2f)", (double)c.x, (double)c.y, (double)c.z);
+                    std::string a = m.PartNameOf(pr.first), b = m.PartNameOf(pr.second);
+                    if (b < a) std::swap(a, b);
+                    if (where.find(a + " x " + b) == where.end()) where[a + " x " + b + at] += 0;
+                    ++where[a + " x " + b];
+                }
+                for (const auto& kv : where) if (kv.second) std::printf("    crossing in %s: %s %d pairs\n", g->name.c_str(), kv.first.c_str(), kv.second);
+                for (const auto& kv : where) if (!kv.second) std::printf("    first %s\n", kv.first.c_str());
+            }
         }
         int passed = 0;
         for (const char* r : rows) {
@@ -846,6 +863,7 @@ Card BuildAndScore(Driver& d, const std::string& category, int budget, const Val
             if (expected) { if (!same) movedSomething = true; continue; }
             total += kv.second.size();
             if (same) kept += kv.second.size();
+            else if (std::getenv("OKAY_BENCH_WHERE")) std::printf("    the edit moved part %s\n", kv.first.c_str());
         }
         for (const auto& kv : now) if (!before.count(kv.first)) for (const std::string& c : changes) if (Contains(kv.first, c)) movedSomething = true;   // a new part
         const float share = total ? (float)kept / (float)total : (movedSomething ? 1.0f : 0.0f);

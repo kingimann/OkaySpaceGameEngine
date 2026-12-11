@@ -5,6 +5,7 @@
 #include "okay/Automation/Agent.hpp"
 
 #include "okay/Automation/Mcp.hpp"                  // McpServer::ToolName: the same tool names MCP agents see
+#include "okay/Core/Base64.hpp"                     // the picture size from a screenshot's PNG header
 #include "okay/Core/Jobs.hpp"                       // EngineJobs: the request runs on a worker
 #include "okay/Core/NumberParse.hpp"                // numparse::GText, FixedText: numbers written the same on every runtime
 #include "okay/Core/SafeCast.hpp"                   // SafeInt64: token counts never an undefined cast
@@ -677,20 +678,9 @@ long long Agent::EstimateTokens(const json::Value& messages) { return (long long
 namespace {
 /// The width and height of a base64 PNG (its IHDR, the first 24 bytes); false for anything else.
 bool PngSize(const std::string& b64, long long& w, long long& h) {
-    auto val = [](char c) -> int {
-        if (c >= 'A' && c <= 'Z') return c - 'A';
-        if (c >= 'a' && c <= 'z') return c - 'a' + 26;
-        if (c >= '0' && c <= '9') return c - '0' + 52;
-        return c == '+' ? 62 : c == '/' ? 63 : -1;
-    };
-    unsigned char raw[24];
-    std::size_t n = 0;
-    for (std::size_t i = 0; i + 3 < b64.size() && n + 3 <= sizeof raw; i += 4) {
-        const int a = val(b64[i]), b = val(b64[i + 1]), c = val(b64[i + 2]), d = val(b64[i + 3]);
-        if (a < 0 || b < 0 || c < 0 || d < 0) return false;
-        const unsigned v = (unsigned)a << 18 | (unsigned)b << 12 | (unsigned)c << 6 | (unsigned)d;
-        raw[n++] = (unsigned char)(v >> 16); raw[n++] = (unsigned char)(v >> 8); raw[n++] = (unsigned char)v;
-    }
+    std::vector<std::uint8_t> raw;   // the first 32 characters are the first 24 bytes: the signature and the IHDR size
+    if (b64.size() < 32 || !okay::base64::DecodePadded(b64.data(), 32, raw)) return false;
+    const std::size_t n = raw.size();
     if (n < 24 || raw[1] != 'P' || raw[2] != 'N' || raw[3] != 'G') return false;
     auto be = [&](int at) { return (long long)raw[at] << 24 | (long long)raw[at + 1] << 16 | (long long)raw[at + 2] << 8 | (long long)raw[at + 3]; };
     w = be(16);
@@ -823,15 +813,11 @@ bool Agent::TrimOldResults(json::Value& messages, long long overTokens, int keep
     }
     bool changed = false;
     for (json::Value& m : messages.array) {
-        json::Value* content = nullptr;
-        for (auto& kv : m.object) if (kv.first == "content") content = &kv.second;
-        if (!content || !content->IsArray()) continue;
-        std::vector<json::Value> kept;
-        for (json::Value& b : content->array) {
-            const json::Value* t = b.Get("type");
-            const std::string type = t && t->IsString() ? t->string : std::string();
-            if (type == "thinking" || type == "redacted_thinking") { changed = true; continue; }   // tied to the unedited history
-            if (type == "tool_result") {
+        for (auto& kv : m.object) {
+            if (kv.first != "content" || !kv.second.IsArray()) continue;
+            for (json::Value& b : kv.second.array) {
+                const json::Value* t = b.Get("type");
+                if (!t || !t->IsString() || t->string != "tool_result") continue;
                 const json::Value* id = b.Get("tool_use_id");
                 const bool keepIt = id && id->IsString() && std::find(recent.begin(), recent.end(), id->string) != recent.end();
                 const json::Value* c = b.Get("content");
@@ -840,14 +826,10 @@ bool Agent::TrimOldResults(json::Value& messages, long long overTokens, int keep
                     changed = true;
                 }
             }
-            kept.push_back(std::move(b));
         }
-        // An answer that was only thinking (stopped while Claude thought) would be left empty, and the API refuses a
-        // message with no content: a short note takes its place.
-        if (kept.empty() && !content->array.empty())
-            kept.push_back(json::Value::Obj().Set("type", json::Value::Str("text")).Set("text", json::Value::Str("(earlier reasoning removed)")));
-        content->array = std::move(kept);
     }
+    // The thinking blocks are tied to the unedited history: all of them go (StripThinking keeps no message empty).
+    if (StripThinking(messages) > 0) changed = true;
     return changed;
 }
 

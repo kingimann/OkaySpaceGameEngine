@@ -4,12 +4,19 @@
 #include "okay/Modeling/ModelOps.hpp"
 #include "okay/Math/Quat.hpp"
 #include "okay/Modeling/ModelOpUndo.hpp"   // SameMesh
+#include "okay/Modeling/Multires.hpp"
+#include "okay/Modeling/PositionKey.hpp"
+#include "okay/Modeling/Sculpt.hpp"
+#include "okay/Modeling/Remesh.hpp"
+#include "okay/Optimize/MeshSimplify.hpp"
 #include "okay/Modeling/PolyMesh.hpp"
 #include "okay/Modeling/PolyOps.hpp"
 #include "okay/Modeling/SelectOps.hpp"
 #include "okay/Modeling/ShapeOps.hpp"
 #include "okay/Modeling/UVUnwrap.hpp"
 #include <algorithm>
+#include <chrono>
+#include <unordered_map>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -293,6 +300,73 @@ PolyMesh AsPoly(const Mesh& m, std::vector<int>* triFace = nullptr) { return Pol
 
 const Vec3 kDirs[] = {{0, 0, 0}, {1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
 
+// ---- Corner and edge edits on the welded surface ----
+// A corner a person sees is every vertex at that place (a flat-shaded box keeps three copies of each corner, one per
+// side). These rows work on the welded polygon form, so a moved or merged corner keeps the surface closed, and give
+// the picked vertex numbers' places to find the welded corners again.
+struct Welded {
+    PolyMesh pm;
+    std::vector<int> corner;   // mesh vertex -> welded corner (-1 = in no face)
+};
+Welded WeldedOf(const Mesh& m) {
+    Welded w;
+    std::vector<int> triFace;
+    w.pm = PolyMesh::FromMesh(m, PolyFromMeshOptions(), &triFace);
+    w.corner.assign(m.vertices.size(), -1);
+    // A mesh vertex is the welded corner at its place; the faces made from its triangles name that corner.
+    for (int t = 0; t < m.TriangleCount(); ++t) {
+        const int f = (std::size_t)t < triFace.size() ? triFace[(std::size_t)t] : -1;
+        if (f < 0 || f >= (int)w.pm.faces.size()) continue;
+        for (int k = 0; k < 3; ++k) {
+            const int v = m.triangles[(std::size_t)t * 3 + k];
+            if (w.corner[(std::size_t)v] >= 0) continue;
+            int best = -1;
+            float bestD = 1e30f;
+            for (int pv : w.pm.faces[(std::size_t)f].verts) {
+                const Vec3 d = w.pm.verts[(std::size_t)pv] - m.vertices[(std::size_t)v];
+                const float d2 = Vec3::Dot(d, d);
+                if (d2 < bestD) { bestD = d2; best = pv; }
+            }
+            w.corner[(std::size_t)v] = best;
+        }
+    }
+    return w;
+}
+// Back to triangles. A model that had no shading angle gets the 30 degree one, so welding does not round the hard
+// edges of a box.
+void FinishWelded(Mesh& m, PolyMesh& pm) {
+    const bool smooth = m.HasNormals();
+    ReplaceWithPoly(m, pm);
+    if (smooth && !(m.autoSmoothAngle > 0)) m.ComputeAutoSmoothNormals(30.0f);
+    else m.RefreshNormals();
+}
+std::vector<int> WeldedCorners(const Welded& w, const std::vector<int>& verts) {
+    std::set<int> out;
+    for (int v : verts) if ((std::size_t)v < w.corner.size() && w.corner[(std::size_t)v] >= 0) out.insert(w.corner[(std::size_t)v]);
+    return std::vector<int>(out.begin(), out.end());
+}
+
+// Crease (weight 0..1, stored as sharpness 10 x weight) every edge whose two faces meet more sharply than `degrees`.
+// Faces are the welded polygons; each crease goes on the first mesh corner at each end (creases are read back
+// through the same weld). Returns how many edges were marked.
+int CreaseByAngle(Mesh& m, float degrees, float weight) {
+    PolyMesh pm = PolyMesh::FromMesh(m);
+    std::unordered_map<PositionKey, int, PositionKeyHash> first;
+    for (int i = 0; i < (int)m.vertices.size(); ++i) first.emplace(KeyOfPosition(m.vertices[(std::size_t)i], 1e5), i);
+    auto meshVert = [&](int pv) { auto it = first.find(KeyOfPosition(pm.verts[(std::size_t)pv], 1e5)); return it == first.end() ? -1 : it->second; };
+    const float cosLimit = std::cos(std::clamp(degrees, 0.0f, 180.0f) * 3.14159265f / 180.0f);
+    int n = 0;
+    for (const PolyMesh::Edge& e : pm.Edges()) {
+        if (e.faceCount != 2) continue;
+        if (Vec3::Dot(pm.FaceNormal(e.f0), pm.FaceNormal(e.f1)) >= cosLimit) continue;   // flatter than the angle
+        const int a = meshVert(e.a), b = meshVert(e.b);
+        if (a < 0 || b < 0) continue;
+        m.SetCrease(a, b, weight * 10.0f);
+        ++n;
+    }
+    return n;
+}
+
 std::vector<ModelOpDef> BuildTable() {
     std::vector<ModelOpDef> t;
 
@@ -337,9 +411,10 @@ std::vector<ModelOpDef> BuildTable() {
         [](Mesh& m, const ModelOpCall& c, std::string&) { m.BevelVertices(c.picked.corners, c.F("width")); return true; }, {"round.corners"}));
     t.push_back(Row("bevel_edges", "Round edges", "Replace the picked edges with a strip of faces (edge bevel). More steps make it rounder.", N::Edges,
         {Len("width", "How wide", "The width of the strip, in units.", 0.001, 1000, 0.05, 0.05),
-         Val(U::Count, "segments", "Steps", "How many faces across the strip: 1 is a flat cut, more is rounder.", 1, 16, 2)},
+         Val(U::Count, "segments", "Steps", "How many faces across the strip: 1 is a flat cut, more is rounder.", 1, 16, 2),
+         Val(U::Fraction, "profile", "Shape", "With 2 or more steps: 0.5 is round, lower is flatter (toward a straight cut), 1 is pulled out toward the old sharp corner.", 0, 1, 0.5)},
         [](Mesh& m, const ModelOpCall& c, std::string& msg) {
-            if (RoundEdges(m, c.picked.edges, c.F("width"), c.Int("segments"), &msg) > 0) return true;
+            if (RoundEdges(m, c.picked.edges, c.F("width"), c.Int("segments"), &msg, c.F("profile")) > 0) return true;
             if (msg.empty()) msg = "Those edges cannot be rounded.";
             return false;
         }));
@@ -353,6 +428,84 @@ std::vector<ModelOpDef> BuildTable() {
             ReplaceWithPoly(m, pm);
             return true;
         }));
+
+
+    // ---- Corners and edges, one at a time (the welded surface stays closed) ----
+    t.push_back(Row("move_corners", "Move corners", "Move the picked corners by an offset in units. Every copy of a corner moves with it, so the surface stays joined. A soft radius also moves the corners around them, less the further away they are.", N::Corners,
+        {Len("x", "Right", "How far along X (right), in units.", -1000, 1000, 0),
+         Len("y", "Up", "How far along Y (up), in units.", -1000, 1000, 0.1, 0.1),
+         Len("z", "Forward", "How far along Z (forward), in units.", -1000, 1000, 0),
+         Len("radius", "Soft radius", "0 moves only the picked corners; above 0, corners within this distance follow with a smooth falloff.", 0, 1000, 0)},
+        [](Mesh& m, const ModelOpCall& c, std::string&) {
+            const Vec3 by{c.F("x"), c.F("y"), c.F("z")};
+            // The picked corners and every copy at the same place.
+            const std::vector<int> rep = m.CoincidentReps();
+            std::set<int> reps;
+            for (int v : c.picked.corners) reps.insert(rep[(std::size_t)v]);
+            std::vector<int> all;
+            for (std::size_t v = 0; v < m.vertices.size(); ++v) if (reps.count(rep[v])) all.push_back((int)v);
+            m.MoveVerticesSoft(all, by, c.F("radius"));
+            return true;
+        }));
+    t.push_back(Row("merge_corners", "Merge corners", "Join the picked corners into one, at their middle or at the first picked one. Faces that become flat are removed.", N::Corners,
+        {Pick(U::Choice, "at", "Where", "middle: the average place of the picked corners. first: where the first picked corner is.", {"middle", "first"}, 0)},
+        [](Mesh& m, const ModelOpCall& c, std::string& msg) {
+            Welded w = WeldedOf(m);
+            std::vector<int> corners;
+            for (int v : c.picked.corners) {   // in picked order, each welded corner once
+                const int pv = w.corner[(std::size_t)v];
+                if (pv >= 0 && std::find(corners.begin(), corners.end(), pv) == corners.end()) corners.push_back(pv);
+            }
+            if (corners.size() < 2) { msg = "Only one corner was picked (copies at one place count once), so there was nothing to merge."; return true; }
+            Vec3 at = w.pm.verts[(std::size_t)corners[0]];
+            if (c.Int("at") == 0) {
+                at = Vec3{0, 0, 0};
+                for (int pv : corners) at += w.pm.verts[(std::size_t)pv];
+                at = at * (1.0f / (float)corners.size());
+            }
+            const int merged = MergeVerts(w.pm, corners, at);
+            FinishWelded(m, w.pm);
+            msg = std::to_string(merged + 1) + " corners became one.";
+            return true;
+        }));
+    t.push_back(Row("split_edges", "Split edges", "Put a new corner on each picked edge (on every face that uses it), so the edge can be bent.", N::Edges,
+        {Val(U::Fraction, "position", "Where", "Where along each edge the new corner goes, 0 to 1 (0.5 is the middle).", 0, 1, 0.5)},
+        [](Mesh& m, const ModelOpCall& c, std::string& msg) {
+            Welded w = WeldedOf(m);
+            int made = 0;
+            for (const auto& e : c.picked.edges) {
+                const int a = w.corner[(std::size_t)e.first], b = w.corner[(std::size_t)e.second];
+                if (a < 0 || b < 0 || a == b) continue;
+                if (SplitEdge(w.pm, a, b, c.F("position")) >= 0) ++made;
+            }
+            if (made == 0) { msg = "None of the picked pairs of corners is an edge of the model."; return false; }
+            FinishWelded(m, w.pm);
+            msg = std::to_string(made) + (made == 1 ? " edge was split." : " edges were split.");
+            return true;
+        }));
+    t.push_back(Row("collapse_edges", "Collapse edges", "Shrink each picked edge to a single corner at its middle. Faces that become flat are removed.", N::Edges, {},
+        [](Mesh& m, const ModelOpCall& c, std::string& msg) {
+            Welded w = WeldedOf(m);
+            int done = 0;
+            for (const auto& e : c.picked.edges) {
+                const int a = w.corner[(std::size_t)e.first], b = w.corner[(std::size_t)e.second];
+                if (a < 0 || b < 0 || a == b || (std::size_t)a >= w.pm.verts.size() || (std::size_t)b >= w.pm.verts.size()) continue;
+                const Vec3 mid = (w.pm.verts[(std::size_t)a] + w.pm.verts[(std::size_t)b]) * 0.5f;
+                MergeVerts(w.pm, {a, b}, mid);
+                ++done;
+                // Later pairs may name a corner merged away: they are found again through the positions.
+                std::vector<int> again = w.corner;
+                for (int& pv : again) if (pv == b) pv = a;
+                w.corner = std::move(again);
+            }
+            if (done == 0) { msg = "None of the picked pairs of corners is an edge of the model."; return false; }
+            FinishWelded(m, w.pm);
+            msg = std::to_string(done) + (done == 1 ? " edge was collapsed." : " edges were collapsed.");
+            return true;
+        }));
+    t.push_back(Keeps(Row("poke", "Poke faces", "Put a corner in the middle of each picked triangle and join it to the triangle's corners, raised by a height (a low spike or a dent).", N::Faces,
+        {Len("height", "Height", "How far the middle corner rises out of the face, in units; a minus number makes a dent.", -1000, 1000, 0)},
+        [](Mesh& m, const ModelOpCall& c, std::string& msg) { return m.PokeFaces(c.picked.faces, c.F("height"), &msg); })));
 
     // ---- The whole model ----
     t.push_back(Row("hollow", "Make hollow", "Give a thin surface real thickness: an inner copy is added and joined at the rim.", N::Nothing,
@@ -387,6 +540,220 @@ std::vector<ModelOpDef> BuildTable() {
     t.push_back(Row("smooth", "Smooth", "Relax the surface: every corner moves toward its neighbours.", N::Nothing,
         {Val(U::Fraction, "amount", "How much", "0 changes nothing, 1 is strongest.", 0, 1, 0.5)},
         [](Mesh& m, const ModelOpCall& c, std::string&) { m.Smooth(c.F("amount")); return true; }));
+
+
+    // ---- Surface: subdivision surface, sculpting, cutting ----
+    {
+        ModelOpDef d = Row("subdivide_surface", "Smooth subdivision", "Split every face into four-sided faces and round the surface (Catmull-Clark subdivision), toward a high-detail model for sculpting. Creased edges (the crease operation) stay sharp; picture wrap is kept.", N::Nothing,
+            {Val(U::Count, "levels", "Levels", "Each level makes about four times the faces. Up to 4,000,000 triangles (the high-detail budget).", 1, 6, 1),
+             Val(U::Degrees, "hard_angle", "Keep hard edges", "Above 0: every edge whose faces meet more sharply than this many degrees is creased first, so a hard-surface block keeps its edges. 0 = off.", 0, 180, 0)},
+            [](Mesh& m, const ModelOpCall& c, std::string& msg) {
+                const auto t0 = std::chrono::steady_clock::now();
+                if (c.Num("hard_angle") > 0) CreaseByAngle(m, c.F("hard_angle"), 1.0f);
+                PolyMesh pm = PolyMesh::FromMesh(m);
+                long long faces = 0;
+                if (!CatmullClarkFits(pm, c.Int("levels"), &faces, Mesh::kMaxDetailTriangles)) {
+                    msg = "That many levels would make " + std::to_string(faces * 2) + " triangles, over the high-detail budget of " + std::to_string(Mesh::kMaxDetailTriangles) + ". Use fewer levels.";
+                    return false;
+                }
+                PolyMesh out = CatmullClark(pm, c.Int("levels"), Mesh::kMaxDetailTriangles);
+                FinishWelded(m, out);
+                msg = "Subdivided to " + std::to_string(m.TriangleCount()) + " triangles in " + Num(std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count()) + " seconds" +
+                      (m.TriangleCount() > Mesh::kMaxTriangles ? " (above the game budget: bring it back down with retopology or simplify before use)." : ".");
+                return true;
+            });
+        d.highDetail = true;
+        t.push_back(std::move(d));
+    }
+    t.push_back(Uses(Row("crease", "Crease edges", "Mark edges to stay sharp through smooth subdivision (edge crease): every edge whose faces meet more sharply than an angle (30 degrees unless told), or with angle 0 the picked edges. Weight 1 stays sharp at every level; lower softens it; 0 clears.", N::Nothing,
+        {Val(U::Fraction, "weight", "Weight", "0 clears, 1 = fully sharp at every level. In between it is sharp for about weight x 10 levels, the last one part way (DeRose's sharpness s = 10 x weight).", 0, 1, 1),
+         Val(U::Degrees, "angle", "Sharper than", "Above 0: every edge whose two faces meet more sharply than this many degrees (the hard edges; nothing needs picking). 0: the picked edges only.", 0, 180, 30)},
+        [](Mesh& m, const ModelOpCall& c, std::string& msg) {
+            const float w = c.F("weight");
+            int n = 0;
+            if (c.Num("angle") > 0) n = CreaseByAngle(m, c.F("angle"), w);
+            else {
+                if (c.picked.edges.empty()) { msg = "With angle 0, pick the edges to crease (or give an angle above 0)."; return false; }
+                for (const auto& e : c.picked.edges) { m.SetCrease(e.first, e.second, w * 10.0f); ++n; }
+            }
+            msg = std::to_string(n) + (n == 1 ? " edge " : " edges ") + (w > 0 ? "creased (weight " + Num(w) + ")." : "cleared.");
+            return true;
+        }), N::Edges));
+    {
+        ModelOpDef d = Row("sculpt", "Sculpt", "A brush stroke: at one point, or along a line from the centre to an end point with dabs every 'spacing' radii. Brushes: grab, inflate, smooth, flatten, pinch, draw, clay, crease, layer, mask. Corners within the radius move, the ones in the middle most (the falloff curve); masked corners are held. 'detail' adds triangles under the brush (dynamic detail).", N::Nothing,
+            {Pick(U::Choice, "mode", "Brush", "grab: push along X/Y/Z dir. inflate: swell out along each corner's facing (minus: shrink). smooth: even out bumps. flatten: press onto the plane under the brush. pinch: draw toward the middle. draw: push out along the facing of the area (minus: dig). clay: build up to a plane 'strength' units above. crease: cut a groove. layer: raise to a fixed height. mask: hold corners (minus frees them).",
+                  {"grab", "inflate", "smooth", "flatten", "pinch", "draw", "clay", "crease", "layer", "mask"}, 1),
+             Len("centre_x", "Centre X", "Where the brush is (the stroke's start), in the model's own units.", -100000, 100000, 0),
+             Len("centre_y", "Centre Y", "Where the brush is (the stroke's start), in the model's own units.", -100000, 100000, 0.5),
+             Len("centre_z", "Centre Z", "Where the brush is (the stroke's start), in the model's own units.", -100000, 100000, 0),
+             Len("radius", "Radius", "How far the brush reaches, in units.", 0.0001, 100000, 0.75, 0.3),
+             Val(U::Factor, "strength", "Strength", "Per dab. grab, inflate, draw, crease, clay, layer: units. smooth, flatten, pinch: how much of the way, 0 to 1. mask: how much to hold (minus frees).", -100, 100, 0.1),
+             Len("dir_x", "Grab X", "grab only: the push direction.", -1, 1, 0),
+             Len("dir_y", "Grab Y", "grab only: the push direction.", -1, 1, 1),
+             Len("dir_z", "Grab Z", "grab only: the push direction.", -1, 1, 0),
+             Pick(U::Choice, "mirror", "Mirror", "on: the same stroke on the other side of the mirror plane too, so a symmetric model stays symmetric.", {"off", "on"}, 0),
+             Pick(U::Choice, "stroke", "Stroke", "point: one dab at the centre. line: dabs from the centre to the end point.", {"point", "line"}, 0),
+             Len("end_x", "End X", "line only: where the stroke ends.", -100000, 100000, 0),
+             Len("end_y", "End Y", "line only: where the stroke ends.", -100000, 100000, 0.5),
+             Len("end_z", "End Z", "line only: where the stroke ends.", -100000, 100000, 0),
+             Val(U::Factor, "spacing", "Spacing", "line only: the distance between dabs, as a share of the radius.", 0.01, 4, 0.25),
+             Pick(U::Choice, "falloff", "Falloff", "How the brush fades from the middle to the radius: smooth, linear, sharp (a point), root (broad), sphere (a dome), constant (even).", {"smooth", "linear", "sharp", "root", "sphere", "constant"}, 0),
+             Axis("The mirror plane goes across this direction (x: the plane x = 0).", 0),
+             Len("detail", "Dynamic detail", "Above 0: before each dab the edges under the brush longer than this are split and much shorter ones joined (dynamic topology), so detail goes where you sculpt. The model is welded first, so its picture wrap is not kept. 0 = off.", 0, 1000, 0),
+             Pick(U::Choice, "use_mask", "Use the mask", "on: masked corners are held. off: the mask is ignored.", {"on", "off"}, 0)},
+            [](Mesh& m, const ModelOpCall& c, std::string& msg) {
+                SculptStrokeOptions o;
+                o.brush = (SculptBrushKind)c.Int("mode");
+                o.falloff = (SculptFalloff)c.Int("falloff");
+                o.radius = c.F("radius"); o.strength = c.F("strength");
+                o.dir = Vec3{c.F("dir_x"), c.F("dir_y"), c.F("dir_z")};
+                o.spacing = c.F("spacing");
+                o.symmetryAxis = c.Int("mirror") == 1 ? c.Int("axis") : -1;
+                o.detail = c.F("detail");
+                o.useMask = c.Int("use_mask") == 0;
+                std::vector<Vec3> path{Vec3{c.F("centre_x"), c.F("centre_y"), c.F("centre_z")}};
+                if (c.Int("stroke") == 1) path.push_back(Vec3{c.F("end_x"), c.F("end_y"), c.F("end_z")});
+                const SculptStrokeReport r = SculptStroke(m, path, o);
+                msg = r.message + (r.ok ? " (" + Num(r.totalSeconds) + " seconds)" : std::string());
+                return r.ok;
+            });
+        d.highDetail = true;
+        t.push_back(std::move(d));
+    }
+    t.push_back(Row("sculpt_mask", "Sculpt mask", "Set the mask the sculpt brushes respect: clear it, invert it, or hold every corner facing a direction (within an angle).", N::Nothing,
+        {Pick(U::Choice, "action", "What", "clear: nothing held. invert: held becomes free and free held. facing: hold the corners that face the direction.", {"clear", "invert", "facing"}, 0),
+         Len("dir_x", "Facing X", "facing only: the direction.", -1, 1, 0),
+         Len("dir_y", "Facing Y", "facing only: the direction.", -1, 1, 1),
+         Len("dir_z", "Facing Z", "facing only: the direction.", -1, 1, 0),
+         Val(U::Degrees, "within", "Within", "facing only: how far from the direction a corner may face, in degrees.", 0, 180, 45)},
+        [](Mesh& m, const ModelOpCall& c, std::string& msg) {
+            int held = 0;
+            if (c.Int("action") == 0) held = SculptMaskClear(m);
+            else if (c.Int("action") == 1) held = SculptMaskInvert(m);
+            else {
+                const Vec3 d{c.F("dir_x"), c.F("dir_y"), c.F("dir_z")};
+                if (!(d.SqrMagnitude() > 1e-12f)) { msg = "The facing direction is (0, 0, 0)."; return false; }
+                held = SculptMaskByFacing(m, d, c.F("within"));
+            }
+            msg = std::to_string(held) + " corners are held by the mask.";
+            return true;
+        }));
+    {
+        ModelOpDef d = Row("multires", "Detail levels", "Keep a low base and smooth levels above it with sculpted detail (multiresolution): add levels, show a level (sculpt at the top, change the big shape at the base, and the detail follows), apply the top as the model, delete the levels above the one shown, or turn it off.", N::Nothing,
+            {Pick(U::Choice, "action", "What", "add: add levels on top and show the top. show: show one level (0 = the base). apply: keep the top as the model and drop the levels. delete_higher: drop the levels above the one shown. off: drop the levels, keep the model as shown.", {"add", "show", "apply", "delete_higher", "off"}, 0),
+             Val(U::Count, "levels", "Levels to add", "add only: how many levels (each about four times the faces).", 1, 8, 1),
+             Val(U::Count, "level", "Level", "show only: the level to show (0 = the base).", 0, 12, 0)},
+            [](Mesh& m, const ModelOpCall& c, std::string& msg) {
+                MultiresReport r;
+                switch (c.Int("action")) {
+                    case 0: r = MultiresAddLevels(m, c.Int("levels")); break;
+                    case 1: r = MultiresShow(m, c.Int("level")); break;
+                    case 2: r = MultiresApply(m); break;
+                    case 3: r = MultiresDeleteHigher(m); break;
+                    default: r = MultiresOff(m); break;
+                }
+                msg = r.message + (r.ok && r.seconds > 0.05 ? " (" + Num(r.seconds) + " seconds)" : std::string());
+                return r.ok;
+            });
+        d.highDetail = true;
+        t.push_back(std::move(d));
+    }
+    t.push_back(Row("panel_line", "Panel line", "Press a groove into the surface where it crosses a flat plane (a panel line for hard-surface detail, such as a seam around a hull). Subdivide first so there are corners to hold it.", N::Nothing,
+        {Axis("The plane goes across this direction.", 1),
+         Len("position", "Where", "Where the plane sits along that direction, in the model's own units.", -100000, 100000, 0),
+         Len("depth", "Depth", "How deep the groove is, in units (minus raises a ridge).", -1000, 1000, 0.01, 0.01),
+         Len("width", "Width", "Half the width of the groove, in units.", 0.0001, 1000, 0.02, 0.02)},
+        [](Mesh& m, const ModelOpCall& c, std::string& msg) {
+            const int n = SculptPanelLine(m, c.Int("axis"), c.F("position"), c.F("depth"), c.F("width"));
+            if (n == 0) { msg = "No corner of the model is that close to the plane, so nothing moved. Move the plane onto the model, widen the groove, or subdivide first."; return true; }
+            msg = std::to_string(n) + " corners pressed in.";
+            return true;
+        }));
+    t.push_back(Row("bisect", "Cut in two", "Cut the model with a flat plane across one direction and keep one side; the cut can be closed with a cap so the model stays solid.", N::Nothing,
+        {Axis("The plane goes across this direction.", 1),
+         Len("position", "Where", "Where the plane sits along that direction, in the model's own units.", -100000, 100000, 0),
+         Pick(U::Choice, "keep", "Keep", "Which side stays: the + side (above, right, front) or the - side.", {"+", "-"}, 0),
+         Pick(U::Choice, "cap", "Close the cut", "on: fill the cut with a flat face.", {"on", "off"}, 0)},
+        [](Mesh& m, const ModelOpCall& c, std::string& msg) {
+            Vec3 p{0, 0, 0}, n{0, 0, 0};
+            (&p.x)[c.Int("axis")] = c.F("position");
+            (&n.x)[c.Int("axis")] = 1.0f;
+            m.Bisect(p, n, c.Int("cap") == 0, c.Int("keep") == 0);
+            if (m.triangles.empty()) { msg = "Nothing of the model is on that side of the plane."; return false; }
+            return true;
+        }));
+    t.push_back(Row("displace", "Bumpy surface", "Move every corner in or out along its facing by a smooth random pattern (noise), for rock, ground or worn shapes. More layers add finer bumps; ridged gives sharp crests. The same seed gives the same bumps.", N::Nothing,
+        {Len("amount", "How far", "The largest move in or out, in units.", 0, 1000, 0.05, 0.05),
+         Val(U::Factor, "frequency", "How busy", "Bumps per unit: higher is finer.", 0.01, 1000, 2),
+         Val(U::Count, "seed", "Seed", "Another number gives other bumps.", 0, 1000000, 1),
+         Val(U::Count, "layers", "Layers", "How many layers of bumps (octaves), each twice as fine as the one before.", 1, 8, 1),
+         Val(U::Fraction, "roughness", "Roughness", "How strong each finer layer is compared with the one before.", 0, 1, 0.5),
+         Pick(U::Choice, "style", "Style", "smooth: soft bumps. ridged: sharp crests and creases (rock, cliffs).", {"smooth", "ridged"}, 0)},
+        [](Mesh& m, const ModelOpCall& c, std::string&) { m.Displace(c.F("amount"), c.F("frequency"), c.Int("seed"), c.Int("layers"), c.F("roughness"), c.Int("style") == 1); return true; }));
+
+    // ---- Retopology and optimizing ----
+    t.push_back(Row("simplify", "Fewer triangles", "Reduce the triangle count while keeping the shape as close as possible (edge collapse by the smallest surface error). Borders, picture wrap seams and hard edges are weighed so they move last.", N::Nothing,
+        {Val(U::Fraction, "keep", "Keep", "The share of triangles to keep, 0.01 to 1, when Triangles is 0.", 0.01, 1, 0.5),
+         Val(U::Count, "triangles", "Triangles", "Aim for this many triangles instead (0 = use Keep).", 0, 1000000, 0),
+         Len("max_error", "Largest error", "Stop before the surface moves more than this, in units (0 = no limit).", 0, 1000, 0),
+         Pick(U::Choice, "border", "Open borders", "keep: corners on an open border never move. free: they may.", {"free", "keep"}, 0)},
+        [](Mesh& m, const ModelOpCall& c, std::string& msg) {
+            okay::optimize::SimplifyOptions opt;
+            opt.targetRatio = c.F("keep");
+            if (c.Int("triangles") > 0) opt.targetTriangles = c.Int("triangles");
+            if (c.Num("max_error") > 0) opt.maxError = c.F("max_error");
+            opt.lockBoundary = c.Int("border") == 1;
+            okay::optimize::SimplifyResult r = okay::optimize::SimplifyMesh(m, opt);
+            if (r.mesh.triangles.empty()) { msg = r.note.empty() ? "Nothing would be left of the model." : r.note; return false; }
+            CarryHiddenFaces(r.mesh, m);
+            m = std::move(r.mesh);
+            msg = std::to_string(r.trianglesBefore) + " triangles became " + std::to_string(r.trianglesAfter) + " (largest surface error about " + Num(r.error) + " units)" +
+                  (r.reachedTarget ? "." : "; it stopped early to keep borders, seams or the error limit.");
+            return true;
+        }, {"decimate"}));
+    {
+        ModelOpDef d = Row("quad_remesh", "Rebuild as four-sided faces", "Make a new, even surface of four-sided faces over the model (retopology), about as many faces as asked. Good before smooth subdivision. Picture wrap, slots and colours are not kept.", N::Nothing,
+            {Val(U::Count, "faces", "Faces", "About how many faces to end with.", 8, 100000, 400),
+             Val(U::Count, "relax", "Evening rounds", "How many rounds of evening out the faces (each pulled back onto the old surface).", 0, 50, 6)},
+            [](Mesh& m, const ModelOpCall& c, std::string& msg) {
+                QuadRemeshOptions opt;
+                opt.targetQuads = c.Int("faces");
+                opt.relaxIterations = c.Int("relax");
+                QuadRemeshReport rep;
+                PolyMesh pm = QuadRemesh(m, opt, &rep);
+                if (!rep.ok || pm.faces.empty()) { msg = rep.error.empty() ? "The surface could not be rebuilt." : rep.error; return false; }
+                FinishWelded(m, pm);
+                msg = "Rebuilt as " + std::to_string(rep.outputQuads) + " four-sided and " + std::to_string(rep.outputTriangles) + " three-sided faces.";
+                return true;
+            });
+        d.dropsSurfaceData = true;
+        t.push_back(std::move(d));
+    }
+    {
+        ModelOpDef d = Row("voxel_remesh", "Rebuild from blocks", "Rebuild the whole surface from small blocks of one size: closes holes and joins overlapping parts into one closed shell. Picture wrap, slots and colours are not kept.", N::Nothing,
+            {Len("size", "Block size", "The size of the blocks, in units (at most 64 a side; a big model gets bigger blocks).", 0.001, 100, 0.05, 0.04)},
+            [](Mesh& m, const ModelOpCall& c, std::string& msg) {
+                Mesh out = Mesh::VoxelRemesh(m, c.F("size"), 64);
+                if (out.triangles.empty()) { msg = "The model has no inside to rebuild (it may be open or flat)."; return false; }
+                CarryHiddenFaces(out, m);
+                m = std::move(out);
+                return true;
+            });
+        d.dropsSurfaceData = true;
+        t.push_back(std::move(d));
+    }
+    t.push_back(Row("fill_holes", "Fill holes", "Close every hole (a loop of open edges) with new faces that point the same way as their neighbours.", N::Nothing, {},
+        [](Mesh& m, const ModelOpCall&, std::string& msg) {
+            const int n = m.FillHoles();
+            msg = n == 0 ? "There were no holes to fill." : std::to_string(n) + (n == 1 ? " hole was filled." : " holes were filled.");
+            return true;
+        }));
+    t.push_back(Row("face_out", "Faces point out", "Make every face point the same way as its neighbours and, for a closed part, outward. Fixes dark or see-through patches.", N::Nothing, {},
+        [](Mesh& m, const ModelOpCall&, std::string& msg) {
+            const int n = m.OrientFacesOutward();
+            msg = n == 0 ? "Every face already pointed outward." : std::to_string(n) + " triangles were turned around.";
+            return true;
+        }, {"recalc_normals"}));
 
     // ---- Copies ----
     t.push_back(Row("array", "Row of copies", "Copies of the model in a line.", N::Nothing,
@@ -511,6 +878,24 @@ std::vector<ModelOpDef> BuildTable() {
             msg = "Flattened into " + std::to_string(rep.islands) + " pieces.";
             return true;
         }), N::Faces));
+    t.push_back(Row("pack_uvs", "Pack picture pieces", "Lay the model's flattened pieces (UV islands) side by side in the picture square without overlapping. With even detail, every piece is first sized to its real surface area, so the picture is equally sharp everywhere.", N::Nothing,
+        {Val(U::Fraction, "margin", "Gap", "The gap between pieces, as a share of the picture.", 0, 0.2, 0.02),
+         Pick(U::Choice, "even", "Even detail", "on: size the pieces by their surface area first.", {"on", "off"}, 0)},
+        [](Mesh& m, const ModelOpCall& c, std::string& msg) {
+            PolyMesh pm = AsPoly(m);
+            const bool hadWrap = m.HasUVs() || m.HasCornerUVs();
+            if (!hadWrap) {   // nothing to pack yet: flatten first, then pack as asked
+                UnwrapOptions opt;
+                opt.pack = false;
+                MarkSeamsByAngle(pm, 60.0f);   // cut at the hard edges first, so a box opens into flat sides, not one bent piece
+                if (!Unwrap(pm, {}, opt)) { msg = "There was nothing to flatten."; return false; }
+            }
+            PackUVIslands(pm, {}, c.F("margin"), c.Int("even") == 0);
+            const std::size_t pieces = UVIslands(pm).size();
+            ReplaceWithPoly(m, pm);
+            msg = (hadWrap ? "Packed " : "The model had no picture wrap, so it was unwrapped first (cut at edges sharper than 60 degrees). Packed ") + std::to_string(pieces) + " pieces.";
+            return true;
+        }));
     t.push_back(Row("assign_slot", "Put faces in a slot", "Give the picked faces to a material slot, so they take that slot's colour.", N::Faces,
         {Val(U::Count, "slot", "Slot", "The slot number, starting at 0.", 0, 255, 0)},
         [](Mesh& m, const ModelOpCall& c, std::string&) { m.AssignSlot(c.picked.faces, c.Int("slot")); return true; }));
@@ -533,8 +918,9 @@ ModelOpResult Refuse(const Mesh& m, std::string why) {
     return r;
 }
 bool Whole(double v) { return v == std::floor(v); }
-bool UsableResult(const Mesh& m) {
-    if (m.triangles.size() % 3 != 0 || Mesh::WouldExceedBudget(m.TriangleCount())) return false;
+// `limit`: the most triangles allowed (the game budget, or the high-detail one).
+bool UsableResult(const Mesh& m, long long limit = Mesh::kMaxDetailTriangles) {
+    if (m.triangles.size() % 3 != 0 || (long long)m.TriangleCount() > limit) return false;
     for (const Vec3& v : m.vertices) if (!Finite3(v)) return false;
     const std::size_t nv = m.vertices.size();
     for (int i : m.triangles) if ((std::size_t)i >= nv) return false;
@@ -652,7 +1038,11 @@ ModelOpResult RunModelOp(Mesh& m, const std::string& id, const ModelOpArgs& args
         copied = true;
         std::string said;
         const bool ok = d->run(m, call, said);
-        if (!ok || !UsableResult(m)) {
+        // A row may not grow a model past the game budget (the high-detail rows past their own); one that was already
+        // above it (a sculpt being simplified, smoothed or cut) may stay at its size.
+        const long long limit = d->highDetail ? (long long)Mesh::kMaxDetailTriangles
+                                              : std::max<long long>(Mesh::kMaxTriangles, before.TriangleCount());
+        if (!ok || !UsableResult(m, limit)) {
             m = std::move(before);
             if (ok) return Refuse(m, "The result was not a usable model (too many triangles, or numbers that broke), so nothing was changed.");
             return Refuse(m, !said.empty() ? said : std::string(d->name) + " could not be done on this model.");

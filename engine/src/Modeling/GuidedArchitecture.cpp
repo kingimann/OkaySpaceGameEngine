@@ -157,22 +157,30 @@ WindowParts BuildWindow(const WindowSpec& s) {
     WindowParts p;
     const float w = s.w, h = s.h, d = s.d, e = 0.004f;
     const float fw = std::min(s.fw * (s.frame == "heavy" ? 1.6f : 1.0f), std::min(w, h) * 0.3f);
-    shapes::Append(p.frame, BoxAA({0, 0, -d / 2}, {w, fw, d / 2}));
-    shapes::Append(p.frame, BoxAA({0, h - fw, -d / 2}, {w, h, d / 2}));
-    shapes::Append(p.frame, BoxAA({0, fw - e, -d / 2}, {fw, h - fw + e, d / 2}));
-    shapes::Append(p.frame, BoxAA({w - fw, fw - e, -d / 2}, {w, h - fw + e, d / 2}));
+    // One closed ring (a panel with the pane's hole), not four boxes pushed into each other: boxes that overlap with flush
+    // front faces put two faces in one place where they meet (they flicker).
+    p.frame = Panel(w, h, d, {{fw, fw, w - fw, h - fw}});
     if (s.frame == "ornate") shapes::Append(p.frame, BoxAA({-0.06f, h - e, -d / 2 - 0.03f}, {w + 0.06f, h + 0.09f, d / 2 + 0.03f}));
     int c, r;
     GridCells(s.grid, c, r);
     const float mw = 0.03f, ix0 = fw, ix1 = w - fw, iy0 = fw, iy1 = h - fw;
     const float cw = (ix1 - ix0) / (float)c, ch = (iy1 - iy0) / (float)r;
-    for (int k = 1; k < c; ++k) shapes::Append(p.grid, BoxAA({ix0 + cw * k - mw / 2, iy0 - e, -d * 0.3f}, {ix0 + cw * k + mw / 2, iy1 + e, d * 0.3f}));
-    for (int k = 1; k < r; ++k) shapes::Append(p.grid, BoxAA({ix0 - e, iy0 + ch * k - mw / 2, -d * 0.3f - 0.002f}, {ix1 + e, iy0 + ch * k + mw / 2, d * 0.3f + 0.002f}));
+    if (c > 1 || r > 1) {   // the bars: one shell with a hole per pane (crossing bars would share faces), their ends 4 mm into the frame
+        std::vector<Opening> panes;
+        const float gw = ix1 - ix0 + 2 * e, gh = iy1 - iy0 + 2 * e;
+        for (int i = 0; i < c; ++i)
+            for (int j = 0; j < r; ++j)   // a pane by the frame opens to the shell's edge, so no face of the bars lies on the frame's
+                panes.push_back({i > 0 ? e + cw * i + mw / 2 : 0.0f, j > 0 ? e + ch * j + mw / 2 : 0.0f,
+                                 i + 1 < c ? e + cw * (i + 1) - mw / 2 : gw, j + 1 < r ? e + ch * (j + 1) - mw / 2 : gh});
+        p.grid = Panel(gw, gh, d * 0.6f, panes);
+        for (Vec3& v : p.grid.verts) { v.x += ix0 - e; v.y += iy0 - e; }
+    }
     if (s.glass != "none")
         for (int i = 0; i < c; ++i)
             for (int j = 0; j < r; ++j) {
-                const float x0 = ix0 + cw * i + (i > 0 ? mw / 2 : 0) - 0.006f, x1 = ix0 + cw * (i + 1) - (i + 1 < c ? mw / 2 : 0) + 0.006f;
-                const float y0 = iy0 + ch * j + (j > 0 ? mw / 2 : 0) - 0.006f, y1 = iy0 + ch * (j + 1) - (j + 1 < r ? mw / 2 : 0) + 0.006f;
+                // 6 mm into the bars, 12 mm into the frame (the bars' ends reach 4 mm in: the glass's edge stays clear of them)
+                const float x0 = i > 0 ? ix0 + cw * i + mw / 2 - 0.006f : ix0 - 0.012f, x1 = i + 1 < c ? ix0 + cw * (i + 1) - mw / 2 + 0.006f : ix1 + 0.012f;
+                const float y0 = j > 0 ? iy0 + ch * j + mw / 2 - 0.006f : iy0 - 0.012f, y1 = j + 1 < r ? iy0 + ch * (j + 1) - mw / 2 + 0.006f : iy1 + 0.012f;
                 shapes::Append(p.glass, BoxAA({x0, y0, -0.007f}, {x1, y1, 0.007f}));
             }
     if (s.sill == "slab") p.sill = BoxAA({-0.05f, -0.04f, -d / 2 - 0.06f}, {w + 0.05f, 0.02f, d / 2 + 0.04f});
@@ -203,7 +211,6 @@ struct DoorParts { PolyMesh frame; PolyMesh leaf[2]; PolyMesh handle[2]; int lea
 
 PolyMesh LeafMesh(const std::string& design, float lw, float lh, float lt) {
     PolyMesh m;
-    const float e = 0.004f;
     if (design == "panelled") {
         shapes::Append(m, BoxAA({0, 0, -lt / 2}, {lw, lh, lt / 2}));
         const float mx = lw * 0.18f, gap = lw * 0.08f, pw = (lw - 2 * mx - gap) * 0.5f;
@@ -217,10 +224,7 @@ PolyMesh LeafMesh(const std::string& design, float lw, float lh, float lt) {
             }
     } else if (design == "glazed") {
         const float st = std::min(0.1f, lw * 0.2f), rl = 0.12f;
-        shapes::Append(m, BoxAA({0, 0, -lt / 2}, {st, lh, lt / 2}));
-        shapes::Append(m, BoxAA({lw - st, 0, -lt / 2}, {lw, lh, lt / 2}));
-        shapes::Append(m, BoxAA({st - e, 0, -lt / 2}, {lw - st + e, lh * 0.45f, lt / 2}));
-        shapes::Append(m, BoxAA({st - e, lh - rl, -lt / 2}, {lw - st + e, lh, lt / 2}));
+        m = Panel(lw, lh, lt, {{st, lh * 0.45f, lw - st, lh - rl}});   // stiles and rails as one shell round the glass
         shapes::Append(m, BoxAA({st - 0.01f, lh * 0.45f - 0.01f, -0.007f}, {lw - st + 0.01f, lh - rl + 0.01f, 0.007f}));
     } else if (design == "ledged") {
         const int n = std::max(2, (int)std::ceil(lw / 0.14f));
@@ -261,17 +265,18 @@ PolyMesh HandleMesh(const std::string& design, float x, float y, float lt) {
 
 DoorParts BuildDoor(const DoorSpec& s) {
     DoorParts p;
-    const float w = s.w, h = s.h, d = s.d, fj = std::min(s.fj, w * 0.2f), e = 0.004f;
-    shapes::Append(p.frame, BoxAA({0, 0, -d / 2}, {fj, h, d / 2}));
-    shapes::Append(p.frame, BoxAA({w - fj, 0, -d / 2}, {w, h, d / 2}));
-    shapes::Append(p.frame, BoxAA({fj - e, h - fj, -d / 2}, {w - fj + e, h, d / 2}));
-        if (s.frame == "architrave") {
+    const float w = s.w, h = s.h, d = s.d, fj = std::min(s.fj, w * 0.2f);
+    // One closed shell (a panel with the opening cut up from the floor), not three boxes pushed into each other with flush faces.
+    p.frame = Panel(w, h, d, {{fj, 0, w - fj, h - fj}});
+    if (s.frame == "architrave") {
         const float cw = 0.08f;
         for (int side = 0; side < 2; ++side) {
             const float z0 = side ? -d / 2 - 0.02f : d / 2 - 0.004f, z1 = side ? -d / 2 + 0.004f : d / 2 + 0.02f;
-            shapes::Append(p.frame, BoxAA({-cw, 0, z0}, {-0.004f, h + cw, z1}));
-            shapes::Append(p.frame, BoxAA({w + 0.004f, 0, z0}, {w + cw, h + cw, z1}));
-            shapes::Append(p.frame, BoxAA({-cw - 0.002f, h + 0.004f, z0}, {w + cw + 0.002f, h + cw, z1}));
+            // The side boards end inside the head board, which stands 2 mm proud of them all round, so no face of one lies on
+            // a face of the other.
+            shapes::Append(p.frame, BoxAA({-cw, 0, z0}, {-0.004f, h + cw - 0.004f, z1}));
+            shapes::Append(p.frame, BoxAA({w + 0.004f, 0, z0}, {w + cw, h + cw - 0.004f, z1}));
+            shapes::Append(p.frame, BoxAA({-cw - 0.002f, h + 0.004f, z0 - 0.002f}, {w + cw + 0.002f, h + cw, z1 + 0.002f}));
         }
     }
     const float ox0 = fj + 0.01f, ox1 = w - fj - 0.01f, oh = h - fj - 0.01f, oy = 0.01f;
@@ -414,14 +419,14 @@ PolyMesh RoofTrim(const std::string& type, float w, float d, float pitchDeg, flo
         const float rise = std::min(hx, hz) * tn, half = std::max(std::fabs(hx - hz), 0.01f);
         m = alongX ? BoxAA({-half, rise - 0.03f, -0.07f}, {half, rise + 0.07f, 0.07f}) : BoxAA({-0.07f, rise - 0.03f, -half}, {0.07f, rise + 0.07f, half});
     } else if (type == "flat") {
-        const float ph = 0.3f, t = 0.1f;
-        shapes::Append(m, BoxAA({-hx, thick - 0.01f, -hz}, {hx, thick + ph, -hz + t}));
-        shapes::Append(m, BoxAA({-hx, thick - 0.01f, hz - t}, {hx, thick + ph, hz}));
-        shapes::Append(m, BoxAA({-hx, thick - 0.01f, -hz + t - 0.004f}, {-hx + t, thick + ph, hz - t + 0.004f}));
-        shapes::Append(m, BoxAA({hx - t, thick - 0.01f, -hz + t - 0.004f}, {hx, thick + ph, hz - t + 0.004f}));
+        // A parapet: one ring (a panel with the roof's hole, laid flat), 1 cm proud of the roof's edges so its outside does not
+        // lie on the roof's sides where it reaches 1 cm down over them.
+        const float ph = 0.3f, t = 0.1f, ox = hx + 0.01f, oz = hz + 0.01f, ht = ph + 0.01f;
+        m = Panel(2 * ox, 2 * oz, ht, {{ox - hx + t, oz - hz + t, ox + hx - t, oz + hz - t}});
+        for (Vec3& v : m.verts) v = {v.x - ox, thick - 0.01f + ht * 0.5f + v.z, oz - v.y};   // x, y, z -> x, z, -y: a turn, faces stay outward
     } else {   // shed: a fascia board along the high edge
         const float hh = 2 * hz * tn;
-        m = BoxAA({-hx, thick + hh - 0.1f, hz - 0.004f}, {hx, thick + hh + 0.05f, hz + 0.05f});
+        m = BoxAA({-hx - 0.01f, thick + hh - 0.1f, hz - 0.004f}, {hx + 0.01f, thick + hh + 0.05f, hz + 0.05f});   // 1 cm past the roof's ends
     }
     return m;
 }
@@ -658,35 +663,40 @@ void GenerateWall(const Recipe& r, std::vector<GeneratedPart>& out) {
         const Vec3 t = Vec3{b.x - a.x, 0, b.z - a.z} / len;
         const Vec3 n = Vec3::Cross(t, kUp);
         const bool extStart = si > 0, extEnd = si + 1 < segs;
-        const float e0 = extStart ? T * 0.5f - 0.003f : 0.0f, e1 = extEnd ? T * 0.5f - 0.003f : 0.0f;
+        // Butt joint at a corner: the wall that ends there runs on past the corner (3 mm proud of the next wall's outside), and the
+        // next wall starts against its side. If both ran into the corner, their tops and bottoms would lie on each other there.
+        const float e0 = extStart ? -T * 0.5f : 0.0f, e1 = extEnd ? T * 0.5f + 0.003f : 0.0f;
         std::vector<Opening> holes;
         std::vector<std::pair<Opening, bool>> fills;
         for (const Op& o : ops) {
             const float x0 = o.c - o.w * 0.5f - run.cum[si], x1 = o.c + o.w * 0.5f - run.cum[si];
-            if (x0 < 0.1f || x1 > len - 0.1f) continue;
+            if (x0 < 0.1f - std::min(e0, 0.0f) || x1 > len - 0.1f) continue;
             Opening h = o.door ? Opening{x0 + e0, 0, x1 + e0, dh} : Opening{x0 + e0, sill, x1 + e0, sill + wh};
             holes.push_back(h);
             fills.push_back({h, o.door});
         }
         const std::string wid = "wall/" + std::to_string(si);
         PolyMesh panel = Panel(len + e0 + e1, height, T, holes);
+        // After a corner, bands and ledges start clear of the previous wall's, which reach 3 cm past its sides.
+        const float b0 = extStart ? 0.035f : 0.02f, b1 = extStart ? 0.035f : 0.03f;
         if (wallDesign == "banded") {
             for (int level = 1; level <= 1; ++level) {
                 const float y = height - 0.25f;
                 bool hit = false;
                 for (const Opening& h : holes) if (h.y1 > y - 0.1f) hit = true;
-                if (!hit) shapes::Append(panel, BoxAA({0.02f, y, -T / 2 - 0.03f}, {len + e0 + e1 - 0.02f, y + 0.12f, T / 2 + 0.03f}));
+                if (!hit) shapes::Append(panel, BoxAA({b0, y, -T / 2 - 0.03f}, {len + e0 + e1 - 0.02f, y + 0.12f, T / 2 + 0.03f}));
             }
         }
         if (shapes::Detail() >= 2) shapes::Append(panel, Courses(len + e0 + e1, height - 0.25f, T, holes, shapes::Detail() >= 3 ? 0.15f : 0.3f));
         if (shapes::Detail() >= 2) {   // High: a cornice along the top; Ultra: and a second ledge under it
-            shapes::Append(panel, BoxAA({0.02f, height - 0.1f, -T / 2 - 0.03f}, {len + e0 + e1 - 0.02f, height - 0.0f, T / 2 + 0.03f}));
-            if (shapes::Detail() >= 3) shapes::Append(panel, BoxAA({0.03f, height - 0.2f, -T / 2 - 0.02f}, {len + e0 + e1 - 0.03f, height - 0.14f, T / 2 + 0.02f}));
+            shapes::Append(panel, BoxAA({b0, height - 0.1f, -T / 2 - 0.03f}, {len + e0 + e1 - 0.02f, height - 0.0f, T / 2 + 0.03f}));
+            if (shapes::Detail() >= 3) shapes::Append(panel, BoxAA({b1, height - 0.2f, -T / 2 - 0.02f}, {len + e0 + e1 - 0.03f, height - 0.14f, T / 2 + 0.02f}));
         }
         Place(panel, a - t * e0, t, n);
         out.push_back({wid, "wall", panel});
         if (Design(r, "coping", "coping/" + std::to_string(si)) == "slab") {
-            PolyMesh cap = BoxAA({-0.03f - 0.0f, height - 0.004f, -T / 2 - 0.04f}, {len + e0 + e1 + 0.03f, height + 0.06f, T / 2 + 0.04f});
+            // After a corner the slab starts where the previous wall's slab ends (it reaches 4 cm past that wall's sides).
+            PolyMesh cap = BoxAA({extStart ? 0.04f : -0.03f, height - 0.004f, -T / 2 - 0.04f}, {len + e0 + e1 + 0.03f, height + 0.06f, T / 2 + 0.04f});
             Place(cap, a - t * e0, t, n);
             out.push_back({"coping/" + std::to_string(si), "coping", cap});
         }
@@ -800,7 +810,18 @@ void GenerateStairs(const Recipe& r, std::vector<GeneratedPart>& out) {
             out.push_back({prefix + "/post/" + std::to_string(i), "rail", BoxAA({a.x - 0.025f, a.y - 0.03f, a.z - 0.025f}, {a.x + 0.025f, t.y, a.z + 0.025f})});
         }
         PolyMesh hand;
-        for (size_t i = 0; i + 1 < tops.size(); ++i) shapes::Append(hand, Beam(c.M(tops[i]) + Vec3{0, 0.0f, 0}, c.M(tops[i + 1]), 0.06f, 0.05f));
+        // One beam per straight stretch: two beams in line would meet end to end, and the edges where they meet would each
+        // belong to four faces.
+        size_t from = 0;
+        for (size_t i = 1; i < tops.size(); ++i) {
+            const bool last = i + 1 == tops.size();
+            if (!last) {
+                const Vec3 d0 = (tops[i] - tops[from]).Normalized(), d1 = (tops[i + 1] - tops[i]).Normalized();
+                if (Vec3::Dot(d0, d1) > 0.99999f) continue;
+            }
+            shapes::Append(hand, Beam(c.M(tops[from]), c.M(tops[i]), 0.06f, 0.05f));
+            from = i;
+        }
         out.push_back({prefix + "/hand", "rail", hand});
         if (railD == "balusters") {
             PolyMesh bal;
@@ -819,7 +840,7 @@ void GenerateStairs(const Recipe& r, std::vector<GeneratedPart>& out) {
     if (type == 3) {   // spiral
         const float R = std::max(W, 0.5f), rc = std::min(0.12f, R * 0.3f), total = Pf(r, "turn") * kPi / 180.0f;
         const float dth = total / (float)N;
-        out.push_back({"column/0", "stringer", shapes::Prism([&] { Frame f; f.origin = {0, 0, 0}; f.t = {1, 0, 0}; f.u = {0, 1, 0}; f.n = {0, 0, 1}; f.sx = f.sz = rc * 2; f.sy = H; return f; }(), 12)});
+        out.push_back({"column/0", "stringer", shapes::Prism([&] { Frame f; f.origin = {0, 0, 0}; f.t = {1, 0, 0}; f.u = {0, 1, 0}; f.n = {0, 0, 1}; f.sx = f.sz = rc * 2; f.sy = H - std::min(tt, rise * 0.9f) * 0.5f; return f; }(), 12)});   // its top ends inside the last step
         std::vector<Vec3> tops, bases;
         for (int i = 0; i < N; ++i) {
             const float a0 = dth * (float)i, a1 = a0 + dth * 1.12f;
@@ -856,12 +877,13 @@ void GenerateStairs(const Recipe& r, std::vector<GeneratedPart>& out) {
     const int n2 = type == 0 ? 0 : N - n1 - 1;
     const float gap = std::max(0.02f, Pf(r, "gap"));
     std::vector<Vec3> railTopsA, railBasesA, railTopsB, railBasesB;   // rail points per flight side
+    // Treads that follow each other touch (blocks pushed into each other would put their sides and bottoms in one plane).
+    // Every other one is 3 mm narrower on each side, so two never share a corner. `in` is that inset.
+    auto in = [](int k) { return (k % 2) ? 0.003f : 0.0f; };
     // flight 1
     for (int i = 0; i < n1; ++i) {
         const float x0 = run * (float)i, top = rise * (float)(i + 1);
-        const bool last = i + 1 == n1 && type == 0;
-        const float ov = last ? 0.0f : 0.012f;
-        tread("step/" + std::to_string(i), {x0, 0, 0}, {x0 + run + ov, top, W}, top, 0.03f, last || true);
+        tread("step/" + std::to_string(i), {x0, 0, in(i)}, {x0 + run, top, W - in(i)}, top, 0.03f, true);
         if (i % std::max(1, (int)r.Param("postEvery")) == 0 || i + 1 == n1) {
             railTopsA.push_back({x0 + run * 0.5f, top + railH, 0.04f}); railBasesA.push_back({x0 + run * 0.5f, top, 0.04f});
             railTopsB.push_back({x0 + run * 0.5f, top + railH, W - 0.04f}); railBasesB.push_back({x0 + run * 0.5f, top, W - 0.04f});
@@ -873,7 +895,9 @@ void GenerateStairs(const Recipe& r, std::vector<GeneratedPart>& out) {
         const float x0 = a.x, x1 = b.x;
         const float zlo = std::min(c.M({0, 0, z0}).z, c.M({0, 0, z1}).z), zhi = std::max(c.M({0, 0, z0}).z, c.M({0, 0, z1}).z);
         const float L = x1 - x0, Hh = p1.y - p0.y, th = 0.22f;
-        const std::vector<Vec2> prof = {{0, 0}, {L, Hh}, {L, Hh + th}, {0, th}};
+        // Its ends stop 1 cm inside the first and last treads, so they do not lie on the treads' ends.
+        const float d = std::min(0.01f, L * 0.1f);
+        const std::vector<Vec2> prof = {{d, 0}, {L - d, Hh}, {L - d, Hh + th}, {d, th}};
         PolyMesh m = shapes::ExtrudeAxes({x0, p0.y - 0.0f, (zlo + zhi) * 0.5f}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}, prof, zhi - zlo);
         out.push_back({id, "stringer", m});
     };
@@ -886,21 +910,22 @@ void GenerateStairs(const Recipe& r, std::vector<GeneratedPart>& out) {
     }
     // landing
     const float lx0 = run * (float)n1, ltop = rise * (float)(n1 + 1);
-    const float lz1 = type == 1 ? W + 0.012f : 2 * W + gap;
-    tread("landing/0", {lx0, 0, 0}, {lx0 + W + (type == 2 ? 0.012f : 0.0f), ltop, lz1}, ltop, 0.0f, false);
+    const float lz1 = type == 1 ? W - in(n1) : 2 * W + gap;   // an inset L landing is narrower at both sides
+    tread("landing/0", {lx0, 0, in(n1)}, {lx0 + W, ltop, lz1}, ltop, 0.0f, false);   // the second flight's first tread is always inset
+    auto in2 = [&](int k) { return in(k + 1); };
     // flight 2
     std::vector<Vec3> tA, bA, tB, bB;
     for (int k = 0; k < n2; ++k) {
         const int idx = n1 + 1 + k;
         const float top = rise * (float)(idx + 1);
         if (type == 1) {   // along +z from the landing
-            const float z0 = W + run * (float)k;
-            tread("step/" + std::to_string(idx), {lx0, 0, z0}, {lx0 + W, top, z0 + run + (k + 1 == n2 ? 0.0f : 0.012f)}, top, 0.03f, false);
+            const float z0 = lz1 + run * (float)k;
+            tread("step/" + std::to_string(idx), {lx0 + in2(k), 0, z0}, {lx0 + W - in2(k), top, z0 + run}, top, 0.03f, false);
             tA.push_back({lx0 + 0.04f, top + railH, z0 + run * 0.5f}); bA.push_back({lx0 + 0.04f, top, z0 + run * 0.5f});
             tB.push_back({lx0 + W - 0.04f, top + railH, z0 + run * 0.5f}); bB.push_back({lx0 + W - 0.04f, top, z0 + run * 0.5f});
-        } else {           // back along -x on the far side
-            const float x1 = lx0 + W - run * (float)k;
-            tread("step/" + std::to_string(idx), {x1 - run - (k + 1 == n2 ? 0.0f : 0.012f), 0, W + gap}, {x1, top, 2 * W + gap}, top, 0.03f, false);
+        } else {           // back along -x on the far side, from the landing's near edge (beside the first flight)
+            const float x1 = lx0 - run * (float)k;
+            tread("step/" + std::to_string(idx), {x1 - run, 0, W + gap + in2(k)}, {x1, top, 2 * W + gap - in2(k)}, top, 0.03f, false);
             tA.push_back({x1 - run * 0.5f, top + railH, W + gap + 0.04f}); bA.push_back({x1 - run * 0.5f, top, W + gap + 0.04f});
             tB.push_back({x1 - run * 0.5f, top + railH, 2 * W + gap - 0.04f}); bB.push_back({x1 - run * 0.5f, top, 2 * W + gap - 0.04f});
         }
@@ -967,7 +992,7 @@ void GenerateBuilding(const Recipe& r, std::vector<GeneratedPart>& out) {
             Side sd = sides[s];
             float len = sd.len;
             Vec3 o = sd.o;
-            if (s >= 2) { len = D - 2 * T + 2 * 0.004f; o = s == 2 ? Vec3{W / 2 - T / 2, 0, D / 2 - T + 0.004f} : Vec3{-W / 2 + T / 2, 0, -D / 2 + T - 0.004f}; }
+            if (s >= 2) { len = D - 2 * T; o = s == 2 ? Vec3{W / 2 - T / 2, 0, D / 2 - T} : Vec3{-W / 2 + T / 2, 0, -D / 2 + T}; }
             o.y = y0;
             const Vec3 t = sd.t;
             const Vec3 n = Vec3::Cross(t, kUp);
@@ -993,18 +1018,29 @@ void GenerateBuilding(const Recipe& r, std::vector<GeneratedPart>& out) {
             }
             (void)sideWall;
             const std::string idSuffix = std::to_string(f) + "/" + std::to_string(s);
-            PolyMesh panel = Panel(len, FH + 0.004f, T, holes);
+            // The walls must not lie on each other where they meet. The side walls fit between the front and back walls,
+            // touching them, 2 mm thinner on each face so no corner of theirs lands on a corner of the front wall. Every odd
+            // floor's walls are 2 mm in on every face and end, so two floors do not share corners either.
+            const float k = (f % 2) ? 0.002f : 0.0f, kx = s < 2 ? k : -k;
+            const float Tp = T - 2 * k - (s >= 2 ? 0.004f : 0.0f), lenP = len - 2 * kx;
+            std::vector<Opening> pholes = holes;
+            for (Opening& h : pholes) { h.x0 -= kx; h.x1 -= kx; }
+            // A floor stands on the one below (touching, not overlapping: overlapping walls would put their faces in one
+            // plane); the top floor reaches 4 mm into the roof.
+            PolyMesh panel = Panel(lenP, FH + (f + 1 == floors ? 0.004f : 0.0f), Tp, pholes);
+            // The side walls' bands and ledges start clear of the front and back walls' ones, which reach 3 cm past their sides.
+            const float b0 = s >= 2 ? 0.035f : 0.02f, b1 = s >= 2 ? 0.035f : 0.03f;
             if (wallD == "banded" && f + 1 < floors) {
                 bool hit = false;
                 for (const Opening& h : holes) if (h.y1 > FH - 0.4f) hit = true;
-                if (!hit) shapes::Append(panel, BoxAA({0.02f, FH - 0.16f, -T / 2 - 0.03f}, {len - 0.02f, FH - 0.04f, T / 2 + 0.03f}));
+                if (!hit) shapes::Append(panel, BoxAA({b0, FH - 0.16f, -Tp / 2 - 0.03f}, {lenP - b0, FH - 0.04f, Tp / 2 + 0.03f}));
             }
-            if (shapes::Detail() >= 2) shapes::Append(panel, Courses(len, FH - 0.25f, T, holes, shapes::Detail() >= 3 ? 0.15f : 0.3f));
+            if (shapes::Detail() >= 2) shapes::Append(panel, Courses(lenP, FH - 0.25f, Tp, pholes, shapes::Detail() >= 3 ? 0.15f : 0.3f));
             if (shapes::Detail() >= 2 && f + 1 == floors) {   // cornice under the roof
-                shapes::Append(panel, BoxAA({0.02f, FH - 0.1f, -T / 2 - 0.03f}, {len - 0.02f, FH - 0.0f, T / 2 + 0.03f}));
-                if (shapes::Detail() >= 3) shapes::Append(panel, BoxAA({0.03f, FH - 0.2f, -T / 2 - 0.02f}, {len - 0.03f, FH - 0.14f, T / 2 + 0.02f}));
+                shapes::Append(panel, BoxAA({b0, FH - 0.1f, -Tp / 2 - 0.03f}, {lenP - b0, FH - 0.0f, Tp / 2 + 0.03f}));
+                if (shapes::Detail() >= 3) shapes::Append(panel, BoxAA({b1, FH - 0.2f, -Tp / 2 - 0.02f}, {lenP - b1, FH - 0.14f, Tp / 2 + 0.02f}));
             }
-            Place(panel, o, t, n);
+            Place(panel, o + t * kx, t, n);
             out.push_back({"wall/" + idSuffix + "/0", "wall", panel});
             int wi = 0;
             for (const auto& fl : fills) {

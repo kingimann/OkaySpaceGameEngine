@@ -104,21 +104,88 @@ what exists (Tested / Implemented / Incomplete) and what is missing, then builds
    `Automation.Call` in the shared script table, refused outside script.run; OkayBuilder builds graphs directly).
 4. V-4 depth, normal and object-id pictures (the software renderer keeps a depth buffer; object ids need a pass).
 
-## M. Modeling (part 1) and MV. Modeling intelligence (part 2)
+## M. Modeling (part 1)
 
-To be filled by the Modeling lane's audit (vertex / edge / face editing, extrude, bevel, subdivide, inset, loop cut,
-booleans, sculpt and smooth, procedural and parametric shapes, symmetry, merge and separate, retopology and
-optimizing, UV unwrap and pack, materials and textures, baking normal / displacement / AO, LODs, collision meshes,
-skeletons, rigging and skin weights, modifiers; inspect from several sides, topology and sizes, holes, overlapping faces,
-bad normals, non-manifold edges, UV stretch, polygon budgets, comparison with reference pictures, repair, refining
-without starting over).
+Audit of 2026-12-10 (Modeling lane), then built the same day. The engine side is `okay::modeling` (`engine/*/Modeling/`)
+on the one mesh type `okay::Mesh` (`Render/Mesh.hpp`) and its polygon form `PolyMesh`; the commands are `model.*` in
+`editor/AutomationModeling.cpp`. Every operation of `model.apply` is a row of the one table `ModelOps()`
+(`Modeling/ModelOps.hpp`), so a row added there reaches every caller. "Audit:" says what the row was before this work.
+Every status below is headless on Linux; none of it was seen in the editor window on Windows or driven by a real AI
+client (Unverified (editor window, Windows, real client) for all rows). The test for every new row is
+`automation_modeling` (`tests/test_automation_modeling.cpp`).
+
+| ID | Capability | Command(s) | Status | Test |
+|---|---|---|---|---|
+| M-1 | Vertex editing: move, merge picked corners | `model.apply` ops `move_corners` (every copy of a corner, optional soft radius), `merge_corners`, `bevel_corners` | Tested (audit: Missing, engine only) | `automation_modeling`, `model_ops` |
+| M-2 | Edge editing: split, collapse, bevel, loop cut | ops `split_edges`, `collapse_edges`, `bevel_edges`, `loop_cut` | Tested (audit: bevel and loop cut only) | `automation_modeling`, `model_ops`, `model_commands` |
+| M-3 | Face editing: push out (extrude), inset, poke, delete, flip, hole | ops `push_out`, `inset`, `poke`, `make_hole`, `delete_faces`, `flip` | Tested (audit: no poke) | `automation_modeling`, `model_commands`, `automation` |
+| M-4 | Subdivide (flat, smooth, Catmull-Clark) | ops `subdivide`, `subdivide_smooth`, `subdivide_surface` | Tested (audit: no Catmull-Clark row) | `automation_modeling`, `model_ops` |
+| M-5 | Booleans (join, cut, overlap) | op `boolean` (block rebuild, `Mesh::Boolean`) | Tested: a 1-cube cut by a half-overlapping 1-cube is closed with volume 0.5 (within 0.03); exact booleans that keep the picture wrap are Missing | `automation_modeling` |
+| M-6 | Sculpt and smooth | ops `sculpt` (grab, inflate, smooth, flatten, pinch, mirror), `smooth` | Tested (audit: whole-model smooth only) | `automation_modeling` |
+| M-7 | Procedural and parametric shapes, prop recipes | `model.shape`, `model.template.*`: chair and table (furniture), crate and barrel (container), door, window, stairs, fence, tree, rock, street lamp, car, wall, building | Tested: each recipe's default is built and its height checked against real-world sizes and the health check (see the list printed by the test); procedural surface noise op `displace` | `automation_modeling`, `model_commands`, `automation` |
+| M-8 | Symmetry and mirroring | op `mirror`; `sculpt` with mirror; `model.compare` symmetric | Tested | `model_ops`, `automation_modeling` |
+| M-9 | Merge and separate | op `weld`, `merge_corners`; `model.separate` (picked faces or every loose part into objects of their own) | Tested (audit: no separate) | `automation_modeling` |
+| M-10 | Retopology and mesh optimizing | ops `simplify` (alias `decimate`), `quad_remesh`, `voxel_remesh`, `bisect` | Tested: a sphere simplified to a quarter keeps its volume within 3% and stays closed (audit: Missing, engine only) | `automation_modeling` |
+| M-11 | UV unwrap and pack, with a stretch measure | ops `unwrap`, `project_wrap`, `pack_uvs` (even texel density); `model.check` row `uv_stretch` | Tested (audit: unwrap only) | `automation_modeling`, `uv` |
+| M-12 | Materials and textures | `model.material` (colour, built-in made-in-code textures, picture files, metallic, roughness, a wrap laid on when missing); ops `assign_slot`, `face_colour` | Tested; painting a texture by hand is not a command | `automation_modeling` |
+| M-13 | Baking: normal, displacement and AO | `model.bake` (maps from a detailed model into Assets, set on the Mesh Renderer; AO into vertex colours) | Tested: a model baked from itself is flat, a bump shows in both maps with its real height, a box on a floor is darker at its foot | `automation_modeling` |
+| M-14 | Automatic LODs | `model.lod` (an LOD Group from the caller's ratios, each level checked) | Tested (audit: engine only) | `automation_modeling` |
+| M-15 | Collision meshes | `model.collision`: box, sphere, capsule, convex, mesh, parts (one box per loose part), with how tight it is | Tested (audit: box refit only) | `automation_modeling` |
+| M-16 | Skeletons, rigging and skin weights | `model.rig`: a chain, the humanoid fitted to the model, or custom bones; weights checked | Tested (audit: guided human only); weights are by distance to the bones (no heat or geodesic weights) | `automation_modeling` |
+| M-17 | Reusable modifiers and procedural steps | `model.apply` `steps` (a list of operations, one undo step, all or nothing) | Incomplete: step lists are reusable as JSON; the Modifiers component's stack has no command | `model_commands` |
+| M-18 | Low to high poly: subdivision with control (edge creases 0..1, hard edges by angle, picture wrap and seams kept, up to 4,000,000 triangles) | ops `crease` (picked edges or by angle), `subdivide_surface` (levels 1 to 6, `hard_angle`); the high-detail budget `Mesh::kMaxDetailTriangles` | Tested: a box with every edge creased stays volume 1 and size 1 after 4 levels with each edge a straight line of 17 corners (a plain box: volume under 0.75, no corner on the line); a soft crease lands between; one creased edge reaches further than the edge across; UVs stay in the square; a seam doubles per level; a 24 x 48 sphere goes to 2,310,144 triangles in about 2 s (test build, -O1), and simplify brings it back to 20,000 (slow: about 36 s); 6 levels are refused over the budget | `automation_highpoly` |
+| M-19 | Multiresolution: a low base, levels above it, sculpted detail kept per corner; edit at any level, apply, delete higher, off; saved with the scene | op `multires` (add, show, apply, delete_higher, off), `Modeling/Multires.hpp`, scene records `meshmultires`, `meshmask` | Tested: a 0.1 bump sculpted at level 3 stays 0.1 (within 10%) over the new smooth top after the base is made twice as tall at level 0; a level-1 edit moves the top near it and nothing far away; a face-changing tool makes the levels stale and the next step says so; a scene saved and read back has the same stack and steps down | `automation_highpoly` |
+| M-20 | Sculpting at high density: strokes along paths, ten brushes, falloff curves, strength, symmetry on x, y or z, a mask | `model.sculpt` (a path of points), op `sculpt` (a point or a line, brushes grab, inflate, smooth, flatten, pinch, draw, clay, crease, layer, mask), op `sculpt_mask` (clear, invert, by facing) | Tested: each brush's number at a hand-worked point (draw, clay, crease, layer not adding up, grab, pinch), the six falloff curves, a mask holding corners, a mirrored stroke, 41 dabs on a 1-unit path; a stroke of 49 dabs on 1,015,808 triangles in 0.7 s (0.5 s building the grid, 0.02 s for the dabs; test build, -O1) | `automation_highpoly` |
+| M-21 | Dynamic detail (dynamic topology) under the brush | `model.sculpt` / op `sculpt` with `detail` | Tested: a coarse ball gets triangles only under the stroke (edges there at most 1.6 x the detail size, far edges untouched), stays closed with no parts passing through each other; a detail far too small for the brush is refused | `automation_highpoly` |
+| M-22 | High-poly detail generators: noise layers, a height picture, panel lines, bevel with segments and profile | op `displace` (layers, roughness, ridged), `model.detail_image`, op `panel_line`, op `bevel_edges` `profile` | Tested: one smooth layer is the old displace exactly, more layers and ridged differ and stay closed; a half-white picture raises and lowers by exactly amount / 2; a panel line is the depth deep on its line and nothing 0.2 away; a flatter bevel profile has less volume than a fuller one | `automation_highpoly` |
+| M-23 | Back down to game-ready: retopology to a face count, decimate, bake from the high model, LODs, in one recipe | `model.to_game_ready` (object.duplicate, model.apply quad_remesh or simplify + unwrap + pack_uvs, model.bake, model.lod, model.check); `quad_remesh` now simplifies again when its count misses by more than 4% | Tested: a sculpted head of 196,608 triangles becomes 1,488 faces for 1500 asked (within 10%), with a normal map where 3,282 texels are tilted away from flat (the whole recipe takes about 64 s in the test build, mostly retopology and baking), four LODs, closed; simplify as the other way; Incomplete: the retopology follows the simplifier's triangle layout, not flow lines or a curvature field, and decimate weighs borders, seams and hard edges but not the outline (silhouette) on its own | `automation_highpoly` |
+
+## MV. Modeling intelligence (part 2)
+
+| ID | Capability | Command(s) | Status | Test |
+|---|---|---|---|---|
+| MV-1 | Inspect from several sides | `model.views` (front, back, right, left, top, bottom, corner as text outlines with sizes; PNG pictures with `folder`) | Tested | `automation_modeling` |
+| MV-2 | Topology, sizes, vertex, edge and face counts | `model.info`, `model.faces`, `model.pick` | Tested | `model_commands`, `automation` |
+| MV-3 | Holes (open edges) and non-manifold edges | `model.check` rows `open_edges`, `shared_edges` | Tested | `mesh_describe`, `model_commands` |
+| MV-4 | Overlapping faces | `model.check` row `overlapping_faces` (same plane, same facing; back-to-back parts are fine) | Tested (audit: Missing) | `automation_modeling` |
+| MV-5 | Bad normals | `model.check` rows `inside_out`, `flipped_neighbours`; op `face_out` | Tested (audit: inside-out closed parts only) | `automation_modeling`, `mesh_describe` |
+| MV-6 | Distorted UVs and texture problems | `model.check` row `uv_stretch` (stretch one way against the other, density against its piece of the wrap, flat or folded triangles, mean angle error) | Tested (audit: Missing); a texture's own problems (missing file, wrong size) are not checked | `automation_modeling` |
+| MV-7 | Polygon counts against budgets | `model.check` row `triangle_budget`, `model.compare` maxTriangles | Tested | `mesh_describe`, `automation_modeling` |
+| MV-8 | Compare with reference pictures through measurable constraints | `model.compare`: sizes, proportions, budget, symmetry, outlines from a picture or text rows (overlap and aspect ratio) | Tested; colours and textures of a reference are not compared | `automation_modeling` |
+| MV-9 | Repair what can be repaired | `model.repair` (before and after report, what is left); op `repair` | Tested (audit: one op, no report) | `automation_modeling` |
+| MV-10 | Refine step by step without rebuilding | `model.apply` on the existing model, `model.template.set` keeps hand edits, `model.compare` after each step | Tested | `model_commands`, `automation` |
+| MV-11 | High-detail checks: parts passing through each other after sculpting, very thin triangles, spikes, the budget of a sculpt | `model.check` with `limits.highDetail` (walked up to 4,000,000 triangles; rows `self_intersections`, `thin_triangles`, `spikes`) | Tested: two boxes pushed into each other are found and two apart are not; a pulled-out corner is a spike and a smooth ball has none; a sliver is thin; a 1,523,712 triangle model (checked in about 10 s) is walked with highDetail and not without it; a sculpted head and a dynamic-detail ball pass | `automation_highpoly` |
+| MV-12 | Pictures before and after (low block, high sculpt, game model with its baked maps) | `model.views` with `folder` at each stage of the test | Tested (pictures saved when OKAY_SHOT_DIR is set; looked at by hand, see the report) | `automation_highpoly` |
 
 ## S. Scripting (part 3)
 
-To be filled by the Scripting lane's audit (project structure, API discovery with signatures, reading scripts and
-graphs, writing whole gameplay systems, changing code safely, dependencies and references, syntax and type checks,
-compiling and running in a controlled place, runtime failures, profiling, generated tests, reusable modules, visual
-script graphs with connections, layout and checks; a call to an API that does not exist is always caught).
+Audit of 2026-12-10 (Scripting lane, branch `claude/automation-scripting`). What exists is named with its command and
+test; "Core lane" marks what `claude/claude-integration-4` added (script.write / edit / read / check / attach / detach,
+play.test, now merged with this lane), which this lane does not write twice. The order of the build is the order of the rows marked Missing or
+Incomplete below, most useful first.
+
+| ID | Capability | Command(s) | Status | Test |
+|---|---|---|---|---|
+| S-1 | Understand the project's structure (scripts, graphs, which objects run them, what each defines and calls) | script.project (with project.info, scene.list, asset.list, vs.list, registry.get) | Tested, Unverified (editor window) | `automation_scripting` |
+| S-2 | Discover engine APIs with their full signatures, in every script language's spelling | api.describe (entry, area or hook; signatures in OkayScript, Lua, JavaScript, C#), api.functions with `language`, api.classes | Tested | `automation_scripting` |
+| S-3 | Read existing scripts and graphs | vs.inspect (graphs), script.project (what a script defines and calls), script.read (the text with numbered lines, Core lane) | Tested | `automation_scripting`, `automation` |
+| S-4 | Write whole gameplay systems | script.add_module (tested modules), vs.generate (a whole graph in one checked call), vs.build, vs.add_recipe; script.write (a whole file, one undo step, the diff and the check in the answer, Core lane) | Tested | `automation_scripting`, `automation` |
+| S-5 | Change existing code without breaking unrelated systems | script.impact (every use of a name before a change), script.make_test + script.test (a change that alters behaviour is caught); script.edit (exact text or line ranges, all or none, one undo step, Core lane) | Tested | `automation_scripting`, `automation` |
+| S-6 | Dependencies and references | script.impact, script.project (API functions, events, stored values, objects, tags, components, prefabs, scenes, files, block types); asset.used_by / uses for files | Tested | `automation_scripting` |
+| S-7 | Syntax and type checks | api.check (the language's parser and every API call: argument counts, component types), vs.check, vs.inspect; script.check (Core lane; the same CheckOkayApiCalls, plus another engine's names and misspelt hooks) | Tested; Incomplete: argument kinds (number vs text) are not checked, only counts | `automation_scripting`, `automation` |
+| S-8 | A call to an engine API that does not exist is always caught | api.check, and script.sandbox / script.make_test refuse to run a script with check errors (CheckOkayApiCalls: OkayScript, Lua, JavaScript, C#) | Tested (negative tests in every language; no false alarm on the 13 example game scripts); Incomplete: methods of a component handle (light.SetIntensity) and calls through a variable are not judged | `automation_scripting` |
+| S-9 | Compile and run scripts in a controlled place | script.sandbox (a game script on its own object, empty scene or a copy of the open one, frames, keys, calls, step budget, time limit); script.run for automation scripts | Tested | `automation_scripting`, `automation` |
+| S-10 | Debug runtime failures | script.sandbox: each error with frame, line, call stack and the variables where it happened (the script debugger) | Tested for OkayScript; Lua and JavaScript give frame and line (their stack through the debugger not checked) | `automation_scripting` |
+| S-11 | Profile scripts (time per function or node) | script.sandbox `profile` (statements exact, time per function and line while stepping) | Tested for scripts; Missing for graph nodes | `automation_scripting` |
+| S-12 | Generate and run automated tests | script.make_test (a test from a clean run), script.test (`.okaytest` files, inline tests, module tests; results as data) | Tested | `automation_scripting` |
+| S-13 | Reusable gameplay modules (health, inventory, doors, pickups, patrol, checkpoints, score, dialogue trigger) | script.modules (8 tested script modules and OkayBuilder's rules in one list), script.add_module, vs.recipes | Tested (each module's own test, add and undo) | `automation_scripting` |
+| S-14 | Generate visual script graphs with proper connections | vs.generate (blocks, values and wires by label, every wire checked as the canvas does, the graph checker after, all or nothing), vs.add_node / vs.connect, vs.build | Tested (the made graph runs in a game scene) | `automation_scripting`, `automation` |
+| S-15 | Lay out a graph | vs.arrange, vs.generate's layout (VsArrangeBlocks) | Tested | `automation_scripting` |
+| S-16 | Check a graph | vs.inspect, vs.check, vs.generate's check | Tested | `automation`, `automation_scripting` |
+| S-17 | Graph to script and script to graph | vs.to_script (the editor's export, with its check and the blocks it cannot translate) | Graph to script Tested, Incomplete (the export does not translate every block, e.g. the move Quick block); script to graph Missing | `automation_scripting` |
+
+Callers: X-3 (scripts) reach all of these through `automation_call`; X-5 (OkayBuilder) shares one list with the modules
+(script.modules lists its rules; vs.build builds them). OkayBuilder's page does not offer the script modules yet.
 
 ## W. World and scene generation (part 4)
 
@@ -130,3 +197,8 @@ and accessibility checks, spatial questions: distances, sizes, relations, inters
 
 Procedural generators, modeling recipes, gameplay templates and fixed rule workflows that work with no AI. Each lane
 lists its own here as it builds them; OkayBuilder (`docs/design/okaybuilder.md`) is the guided front end for them.
+
+Modeling (no AI needed): the guided templates are the prop recipes (`model.template.make`: furniture, container, door,
+window, stairs, fence, tree, rock, street lamp, car, wall, building, with seeds for repeatable variation); a fixed check
+loop for any model is `model.check` then `model.repair` then `model.compare` with the goals' sizes; `model.lod` and
+`model.collision` finish a prop for a game.

@@ -28,6 +28,13 @@ template <class V> inline const std::int64_t* IntOf(const V& v) {
     if constexpr (HasInt<V>::value) return v.IntPtr();
     else { (void)v; return nullptr; }
 }
+/// The number in v as a double: the VM value's AsNumber() (whole numbers too); the engine's value keeps a float.
+template <class V, class = void> struct HasAsNumber : std::false_type {};
+template <class V> struct HasAsNumber<V, std::void_t<decltype(std::declval<const V&>().AsNumber())>> : std::true_type {};
+template <class V> inline double NumOf(const V& v) {
+    if constexpr (HasAsNumber<V>::value) return (double)v.AsNumber();
+    else return v.IsNumber() ? (double)v.AsFloat() : 0.0;
+}
 /// A whole number as a value: an Int where the value type has them, else the number (a 32-bit float).
 template <class V> inline V MakeInt(std::int64_t i) {
     if constexpr (HasInt<V>::value) return V::Int(i);
@@ -731,7 +738,7 @@ template <class V, class Map> void InstallSyntaxBuiltins(Map& b) {
                 auto& mp = *m.AsMap();
                 mp["__enum"] = a[0];
                 mp["name"] = a[1];
-                mp["value"] = V::Int((std::int64_t)SafeInt64(a[2].AsNumber()), IntKind::I32);
+                mp["value"] = V::Int((std::int64_t)SafeInt64(NumOf(a[2])), IntKind::I32);
                 return m;
             }
         }
@@ -746,7 +753,7 @@ template <class V, class Map> void InstallSyntaxBuiltins(Map& b) {
         auto& mp = *m.AsMap();
         mp["__enum"] = a[0];
         mp["name"] = a[1];
-        mp["value"] = MakeInt<V>((std::int64_t)SafeInt64(a[2].AsNumber()));
+        mp["value"] = MakeInt<V>((std::int64_t)SafeInt64(NumOf(a[2])));
         V items = V::MakeArray();
         const std::string types = a[3].AsString();
         std::size_t from = 0;
@@ -855,7 +862,7 @@ template <class V, class Map> void InstallSyntaxBuiltins(Map& b) {
     // same item twice is the native panic; else this index
     b["__ref_index_check"] = [](std::vector<V>& a) -> V {
         if (a.size() < 2) return V{};
-        if (a[0].AsNumber() == a[1].AsNumber())
+        if (NumOf(a[0]) == NumOf(a[1]))
             throw PanicError("the same List item is given twice to one call that changes it with `ref`", 0);
         return a[1];
     };

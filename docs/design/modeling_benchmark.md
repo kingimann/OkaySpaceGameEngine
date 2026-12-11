@@ -249,6 +249,66 @@ the model. Known problem: the crossing cut (lane A's ResolveSelfCrossings, run b
 551 s on the bed, 131 s on the palm and 39 s on the shed (the plain model.repair takes as long); every other model takes
 seconds (fixed in round G, below: the same results in under a second).
 
+## Round G: fast crossing repair, recipes that use the new tools (2026-12-11)
+
+Same harness on the branch that joins lanes E and F (on lanes A to D), built with -O1. "Before" is this branch after
+the merge with the old recipes (`OKAY_BENCH_DIR` pointing at them), "after" the recipes below; both with the same build.
+
+**Crossing repair speed.** The cut-line flips inside a crossed face could go round in a circle on rounded places until a
+step limit of 40 x (faces + 8)^2; that was nearly all of the time. Once a face's triangles repeat an earlier step's, the
+triangles the limit would stop on are worked out from the circle, so the result is the same to the bit (output hashes
+compared on the shed, the palm, the bed and all 143 boolean results of test_model_boolean). With model.repair run first
+(`OKAY_BENCH_REPAIR=1`): the shed 38.6 s -> 0.1 s, the palm 139 s -> 0.2 s, the bed 563 s -> 0.1 s; test_model_boolean
+246 s -> 7.4 s. In the whole `OKAY_BENCH_FIX=1` run the bed, the shed and the palm now take 3 to 5 s each, building and
+scoring included.
+
+**Recipes.** Built to the real sizes in each entry's `from` line (the references were not changed):
+- dining chair: 35 mm legs and back posts, a 40 mm seat at 0.46 m, a back panel between the posts (was 10 cm legs and
+  a 10 cm seat); worn-wood preset on the seat and back.
+- t-shirt, trousers, jacket: garments as worn, lofted from rounded rings (a round body 0.44 / 0.46 m across with a
+  shoulder dome, sleeves and legs as tapered tubes hanging 10 degrees out, a collar on the jacket) instead of boxes;
+  cloth and leather presets. Editing a sleeve or the leg flare still rebuilds only that part.
+- sedan and pickup: recipes instead of the car template: a body lofted from rounded cross-sections front to back, a
+  glass cabin (glass-like preset), four wheels (one `wheel` parameter, the edit), lights, and for the pickup an open load
+  bed with sides and a tailgate; painted-metal preset on the body.
+- small aircraft: a low wing at 0.95 m (was a mid wing), a swept fin lofted from two sections, main gear on struts out to
+  1.26 m and a nose wheel on its strut where the spec puts them; painted-metal fuselage and wing.
+- wheelbarrow: a tray lofted from its real bottom and top (0.45 / 0.55 m wide, 0.3 m deep), a 0.4 m wheel, handles
+  from the wheel to grips at 0.55 m, legs; painted-metal tray, rubber wheel.
+- model.fix added as a step where a user would run it after making a model with problems (the template car, bus,
+  furniture, buildings, the fan, the robot arm, the trees but the oak, the wind turbine). On the oak it made things
+  worse (its edit no longer kept the other parts) and was taken out again.
+
+| Category | Passed before | after | Average before | after | With model.fix first: passed before | after | Average before | after |
+|---|---|---|---|---|---|---|---|---|
+| animals | 0/5 | 0/5 | 0.92 | 0.92 | 0/5 | 0/5 | 0.92 | 0.92 |
+| buildings | 2/5 | 2/5 | 0.85 | 0.85 | 2/5 | 2/5 | 0.85 | 0.85 |
+| clothing | 2/5 | 5/5 | 0.92 | 0.94 | 2/5 | 5/5 | 0.92 | 0.94 |
+| furniture | 0/5 | 1/5 | 0.85 | 0.88 | 0/5 | 1/5 | 0.86 | 0.88 |
+| humans | 0/5 | 0/5 | 0.91 | 0.91 | 0/5 | 0/5 | 0.91 | 0.91 |
+| machinery | 2/5 | 5/5 | 0.87 | 0.92 | 4/5 | 5/5 | 0.88 | 0.92 |
+| unfamiliar | 1/5 | 1/5 | 0.85 | 0.86 | 1/5 | 1/5 | 0.86 | 0.86 |
+| vegetation | 1/5 | 1/5 | 0.81 | 0.83 | 1/5 | 1/5 | 0.81 | 0.81 |
+| vehicles | 0/5 | 2/5 | 0.79 | 0.88 | 0/5 | 2/5 | 0.79 | 0.88 |
+| **all 45** | **8** | **17** | **0.863** | **0.887** | **10** | **17** | **0.866** | **0.884** |
+
+Outline score over all 45: 0.772 -> 0.818. Newly passing: sedan, pickup, dining chair, wheelbarrow, desk fan and robot
+arm (model.fix as a step), t-shirt, trousers, jacket. The whole run takes 371 s (was 326 s; the presets bake pictures, and the two runs went side by side on one machine).
+
+Engine and harness changes found on the way: model.material with a preset or layers now unwraps a model whose picture
+wrap lies outside 0..1 (lofts and sweeps lay theirs by length, so a baked picture covered no texel and the command
+failed); the harness counts a part with a baked colour picture as coloured, and its pictures paint each part as the game
+shows it (face colours, else the baked picture at each face's middle, else the renderer colour; the picture view draws
+face colours only, so part objects used to come out grey).
+
+Not done in this round (they need the generators, not the recipes): people and animals (all fail on outlines: the cat
+0.56 with a heavy body, the horse's tail held straight out where a horse's hangs, and the template base meshes' limb
+thickness; trying other sliders on the cat did not help), the eagle's rig (7 of 14 joints), the heavy body's arms
+touching its sides, the grown tree branches overlapping at their joins, the clothing generator's crossings at the
+crotch and under the arms, the bus (its mirrors make it 2.75 m wide against 2.4 to 2.6), the bicycle and the palm.
+Known problem seen in both runs: with model.fix run on the desk fan and the gear box built after it, the lathe built next
+is scored "pivot off" (alone it is at the foot); not looked into.
+
 ## What it says (in plain words)
 
 - Only the stone tower passes. Most models fail on two things: **parts that pass through each other** (32 of 45

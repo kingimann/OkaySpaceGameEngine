@@ -221,7 +221,14 @@ Result ApplyLayered(Call& c, EditorState& ed, GameObject* g, okay::MeshRenderer*
     const std::string folder = ModelFolder(ed);
     if (folder.empty()) return Result::Fail(code::Refused, "There is no project or saved scene to put the pictures in. Open a project first.");
     bool wrapped = false;
-    if (!mr->mesh.HasUVs() && !mr->mesh.HasCornerUVs()) {
+    // A baked picture needs a wrap inside 0..1: a model with none, or with a repeating one (lofts and sweeps lay theirs
+    // by length, box projections repeat), is unwrapped first.
+    auto inside01 = [](const std::vector<okay::Vec2>& uv) {
+        for (const okay::Vec2& t : uv) if (!(t.x >= -1e-4f && t.x <= 1.0001f && t.y >= -1e-4f && t.y <= 1.0001f)) return false;
+        return true;
+    };
+    const bool usable = mr->mesh.HasCornerUVs() ? inside01(mr->mesh.cornerUVs) : mr->mesh.HasUVs() && inside01(mr->mesh.uvs);
+    if (!usable) {
         om::PolyMesh pm = om::PolyMesh::FromMesh(mr->mesh, {false, true, 1.0f});
         om::MarkSeamsByPlace(pm);
         if (!om::Unwrap(pm)) return Result::Fail(code::Failed, "The model could not be unwrapped for its pictures.");

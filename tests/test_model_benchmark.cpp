@@ -40,6 +40,7 @@
 #include "okay/Core/StringUtil.hpp"
 #include "okay/Math/Bounds.hpp"
 #include "okay/Core/Time.hpp"
+#include "okay/Graphics/Image.hpp"
 #include "okay/Modeling/MeshDescribe.hpp"
 #include "okay/Modeling/ModelViews.hpp"
 #include "okay/Modeling/PolyMesh.hpp"
@@ -674,7 +675,8 @@ struct Scorer {
         for (GameObject* g : objects) {
             auto* mr = g->GetComponent<MeshRenderer>();
             if (mr->mesh.HasNormals()) ++smooth;
-            if (mr->mesh.HasFaceColors() || mr->mesh.HasSlots() || !(mr->color.r == 1 && mr->color.g == 1 && mr->color.b == 1)) ++coloured;
+            // (a picture on it counts: model.material bakes a preset or layers into the model's own colour picture)
+            if (mr->mesh.HasFaceColors() || mr->mesh.HasSlots() || !mr->texture.empty() || !(mr->color.r == 1 && mr->color.g == 1 && mr->color.b == 1)) ++coloured;
         }
         const float n = objects.empty() ? 1.0f : (float)objects.size();
         x.score = 0.5f * (float)smooth / n + 0.5f * (float)coloured / n;
@@ -700,6 +702,38 @@ std::map<std::string, std::vector<std::array<long, 3>>> PartFaces(const Mesh& m)
 // ---- One model ------------------------------------------------------------------------------------------------------------
 
 GameObject* RootOf(Driver& d, const std::string& name) { return d.ed.scene().Find(name); }
+
+// The model for its pictures: each part painted as the game shows it (its face colours; else its baked colour picture
+// read at each face's middle; else its renderer colour), since the picture view draws face colours only.
+Mesh PictureMesh(GameObject* root, const std::vector<GameObject*>& objects, const std::vector<std::string>& only) {
+    std::vector<GameObject*> one(1);
+    Mesh all;
+    for (GameObject* g : objects) {
+        auto* mr = g->GetComponent<MeshRenderer>();
+        one[0] = g;
+        Mesh m = Combined(root, one);
+        if (!m.HasFaceColors()) {
+            Image pic;
+            const bool usePic = !mr->texture.empty() && mr->texture.rfind("proc:", 0) != 0 && pic.Load(mr->texture) && pic.Valid() && (m.HasCornerUVs() || m.HasUVs());
+            m.triColors.assign((std::size_t)m.TriangleCount(), mr->color);
+            if (usePic)
+                for (int t = 0; t < m.TriangleCount(); ++t) {
+                    Vec2 uv{0, 0};
+                    for (int k = 0; k < 3; ++k) {
+                        const std::size_t c = (std::size_t)t * 3 + (std::size_t)k;
+                        const Vec2 q = m.HasCornerUVs() ? m.cornerUVs[c] : m.uvs[(std::size_t)m.triangles[c]];
+                        uv.x += q.x / 3.0f; uv.y += q.y / 3.0f;
+                    }
+                    const int x = std::clamp((int)(uv.x * (float)pic.Width()), 0, pic.Width() - 1), y = std::clamp((int)((1.0f - uv.y) * (float)pic.Height()), 0, pic.Height() - 1);
+                    const Color c = pic.GetPixel(x, y);
+                    m.triColors[(std::size_t)t] = Color{c.r * mr->color.r, c.g * mr->color.g, c.b * mr->color.b, 1};
+                }
+        }
+        if (all.vertices.empty()) all = std::move(m);
+        else all.Combine(m);
+    }
+    return OnlyParts(all, only);
+}
 
 void SavePictures(const Card& card, const Mesh& all) {
     const char* shots = modeltest::ShotDir();
@@ -782,7 +816,7 @@ Card BuildAndScore(Driver& d, const std::string& category, int budget, const Val
     sc.GameReady(root, objects, all);
     sc.Deformation(rigged, objects);
     sc.Appearance(objects);
-    SavePictures(card, all);
+    if (modeltest::ShotDir()) SavePictures(card, PictureMesh(root, objects, sc.only));
     // model.inspect's brief card on the finished model (its score and answer size are reported next to the harness's).
     {
         const Value* openV = spec.Get("open");

@@ -96,6 +96,12 @@
       "name": "BenchPine",
       "start": "pine"
      }
+    },
+    {
+     "command": "model.fix",
+     "args": {
+      "object": "BenchPine"
+     }
     }
    ],
    "size": {
@@ -167,6 +173,12 @@
       "template": "tree",
       "name": "BenchPalm",
       "start": "palm"
+     }
+    },
+    {
+     "command": "model.fix",
+     "args": {
+      "object": "BenchPalm"
      }
     }
    ],
@@ -421,6 +433,12 @@
       "template": "plant",
       "name": "BenchBush",
       "start": "bush"
+     }
+    },
+    {
+     "command": "model.fix",
+     "args": {
+      "object": "BenchBush"
      }
     }
    ],

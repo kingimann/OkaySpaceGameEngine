@@ -17,15 +17,15 @@
        "kind": "chair",
        "params": {
         "seat_h": {
-         "default": 0.48,
+         "default": 0.46,
          "min": 0.4,
          "max": 0.55
         },
-        "width": 0.46,
-        "depth": 0.46,
-        "back_h": 0.42,
-        "seat_t": 0.1,
-        "leg": 0.1,
+        "width": 0.45,
+        "depth": 0.45,
+        "back_h": 0.46,
+        "seat_t": 0.04,
+        "leg": 0.035,
         "taper": {
          "default": 1.0,
          "min": 0.3,
@@ -34,9 +34,8 @@
        },
        "vars": {
         "leg_h": "seat_h - seat_t",
-        "col": "width/9",
-        "row": "back_h/8",
-        "top": "seat_h + back_h"
+        "inset": "0.025",
+        "span": "width - 2*inset - leg"
        },
        "parts": [
         {
@@ -64,9 +63,9 @@
           "leg"
          ],
          "at": [
-          "(i%2*2-1)*(width/2 - leg/2)",
+          "(i%2*2-1)*(width/2 - inset)",
           "leg_h/2",
-          "(floor(i/2)*2-1)*(depth/2 - leg/2)"
+          "(floor(i/2)*2-1)*(depth/2 - inset)"
          ],
          "ops": [
           {
@@ -91,41 +90,59 @@
          },
          "shape": "box",
          "size": [
-          "col",
+          "leg",
           "back_h",
-          "2*col"
+          "leg"
          ],
          "at": [
-          "s*(width/2 - 1.5*col)",
+          "s*(width/2 - inset)",
           "seat_h + back_h/2",
-          "-(depth/2 - col)"
+          "-(depth/2 - inset)"
          ],
          "color": "#6b4423"
         },
         {
          "name": "back_rail",
-         "repeat": {
-          "values": [
-           0,
-           1,
-           2
-          ],
-          "as": "k"
-         },
          "shape": "box",
          "size": [
-          "5*col",
-          "if(k == 0, 2*row, row)",
-          "col"
+          "span",
+          0.28,
+          0.022
          ],
          "at": [
           0,
-          "top - if(k == 0, row, if(k == 1, 3.5*row, 5.5*row))",
-          "-(depth/2 - col)"
+          "seat_h + back_h - 0.15",
+          "-(depth/2 - inset)"
          ],
          "color": "#8b5a2b"
         }
        ]
+      }
+     }
+    },
+    {
+     "command": "model.material",
+     "args": {
+      "object": "BenchChair/top",
+      "preset": "worn_wood",
+      "size": 128,
+      "colour": {
+       "r": 0.545,
+       "g": 0.353,
+       "b": 0.169
+      }
+     }
+    },
+    {
+     "command": "model.material",
+     "args": {
+      "object": "BenchChair/back_rail",
+      "preset": "worn_wood",
+      "size": 128,
+      "colour": {
+       "r": 0.545,
+       "g": 0.353,
+       "b": 0.169
       }
      }
     }
@@ -236,6 +253,12 @@
       "template": "furniture",
       "name": "BenchArmchair",
       "start": "armchair"
+     }
+    },
+    {
+     "command": "model.fix",
+     "args": {
+      "object": "BenchArmchair"
      }
     }
    ],
@@ -365,6 +388,12 @@
       "name": "BenchDesk",
       "start": "desk"
      }
+    },
+    {
+     "command": "model.fix",
+     "args": {
+      "object": "BenchDesk"
+     }
     }
    ],
    "size": {
@@ -470,6 +499,12 @@
       "name": "BenchBookshelf",
       "start": "bookshelf"
      }
+    },
+    {
+     "command": "model.fix",
+     "args": {
+      "object": "BenchBookshelf"
+     }
     }
    ],
    "size": {
@@ -526,6 +561,12 @@
       "template": "furniture",
       "name": "BenchBed",
       "start": "bed"
+     }
+    },
+    {
+     "command": "model.fix",
+     "args": {
+      "object": "BenchBed"
      }
     }
    ],

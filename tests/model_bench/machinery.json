@@ -90,6 +90,12 @@
        }
       ]
      }
+    },
+    {
+     "command": "model.fix",
+     "args": {
+      "object": "BenchFan"
+     }
     }
    ],
    "size": {
@@ -400,51 +406,69 @@
       "parts": [
        {
         "name": "Tray",
-        "shape": "lathe",
-        "sides": 4,
-        "points": [
+        "shape": "loft",
+        "sections": [
          [
-          0,
-          0
+          [
+           -0.225,
+           0.38,
+           -0.35
+          ],
+          [
+           0.225,
+           0.38,
+           -0.35
+          ],
+          [
+           0.225,
+           0.38,
+           0.25
+          ],
+          [
+           -0.225,
+           0.38,
+           0.25
+          ]
          ],
          [
-          0.22,
-          0
-         ],
-         [
-          0.4,
-          0.25
-         ],
-         [
-          0,
-          0.25
+          [
+           -0.275,
+           0.68,
+           -0.45
+          ],
+          [
+           0.275,
+           0.68,
+           -0.45
+          ],
+          [
+           0.275,
+           0.68,
+           0.5
+          ],
+          [
+           -0.275,
+           0.68,
+           0.5
+          ]
          ]
-        ],
-        "ops": [
-         {
-          "op": "stretch",
-          "args": {
-           "axis": "z",
-           "factor": 1.4
-          }
-         }
         ],
         "at": [
          0,
-         0.5,
-         0.1
+         0.53,
+         0.025
         ],
         "color": "#2e6da4"
        },
        {
         "name": "Wheel",
         "shape": "cylinder",
-        "radius": 0.19,
+        "radius": 0.2,
         "height": 0.08,
         "sides": 20,
         "at": [
          0,
-         0.19,
+         0.2,
          0.55
         ],
         "rotation": [
@@ -456,37 +480,49 @@
        },
        {
         "name": "Handle left",
-        "shape": "cylinder",
+        "shape": "pipe",
         "radius": 0.02,
-        "height": 1.35,
         "sides": 8,
-        "at": [
-         0.27,
-         0.52,
-         -0.25
+        "points": [
+         [
+          0.22,
+          0.24,
+          0.55
+         ],
+         [
+          0.28,
+          0.55,
+          -0.8
+         ]
         ],
-        "rotation": [
-         80,
-         0,
-         0
+        "at": [
+         0.25,
+         0.395,
+         -0.125
         ],
         "color": "#8b5a2b"
        },
        {
         "name": "Handle right",
-        "shape": "cylinder",
+        "shape": "pipe",
         "radius": 0.02,
-        "height": 1.35,
         "sides": 8,
-        "at": [
-         -0.27,
-         0.52,
-         -0.25
+        "points": [
+         [
+          -0.22,
+          0.24,
+          0.55
+         ],
+         [
+          -0.28,
+          0.55,
+          -0.8
+         ]
         ],
-        "rotation": [
-         80,
-         0,
-         0
+        "at": [
+         -0.25,
+         0.395,
+         -0.125
         ],
         "color": "#8b5a2b"
        },
@@ -494,12 +530,12 @@
         "name": "Leg left",
         "shape": "box",
         "width": 0.03,
-        "height": 0.36,
+        "height": 0.42,
         "depth": 0.03,
         "at": [
          0.24,
-         0.18,
-         -0.25
+         0.21,
+         -0.3
         ],
         "color": "#555555"
        },
@@ -507,16 +543,42 @@
         "name": "Leg right",
         "shape": "box",
         "width": 0.03,
-        "height": 0.36,
+        "height": 0.42,
         "depth": 0.03,
         "at": [
          -0.24,
-         0.18,
-         -0.25
+         0.21,
+         -0.3
         ],
         "color": "#555555"
        }
       ]
+     }
+    },
+    {
+     "command": "model.material",
+     "args": {
+      "object": "BenchBarrow/Tray",
+      "preset": "painted_metal",
+      "size": 128,
+      "colour": {
+       "r": 0.18,
+       "g": 0.427,
+       "b": 0.643
+      }
+     }
+    },
+    {
+     "command": "model.material",
+     "args": {
+      "object": "BenchBarrow/Wheel",
+      "preset": "rubber",
+      "size": 128,
+      "colour": {
+       "r": 0.133,
+       "g": 0.133,
+       "b": 0.133
+      }
      }
     }
    ],
@@ -956,6 +1018,12 @@
         "color": "#333333"
        }
       ]
+     }
+    },
+    {
+     "command": "model.fix",
+     "args": {
+      "object": "BenchRobotArm"
      }
     }
    ],

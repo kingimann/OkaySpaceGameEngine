@@ -628,6 +628,12 @@
        }
       ]
      }
+    },
+    {
+     "command": "model.fix",
+     "args": {
+      "object": "BenchTurbine"
+     }
     }
    ],
    "size": {

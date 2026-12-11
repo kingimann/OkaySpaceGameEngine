@@ -15,6 +15,12 @@
       "name": "BenchCottage",
       "start": "cottage"
      }
+    },
+    {
+     "command": "model.fix",
+     "args": {
+      "object": "BenchCottage"
+     }
     }
    ],
    "size": {
@@ -116,6 +122,12 @@
       "name": "BenchTownhouse",
       "start": "townhouse"
      }
+    },
+    {
+     "command": "model.fix",
+     "args": {
+      "object": "BenchTownhouse"
+     }
     }
    ],
    "size": {
@@ -216,6 +228,12 @@
       "template": "building",
       "name": "BenchShed",
       "start": "shed"
+     }
+    },
+    {
+     "command": "model.fix",
+     "args": {
+      "object": "BenchShed"
      }
     }
    ],

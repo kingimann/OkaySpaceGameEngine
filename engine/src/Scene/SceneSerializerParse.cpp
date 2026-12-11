@@ -600,6 +600,7 @@ bool ParseStep(Scene& scene, ParseSession& S, bool clear,
                 else if (field == "uiorder") { in >> go->uiDrawOrder; }
                 else if (field == "srcscene") { go->sourceScene = ReadQuoted(in); }
                 else if (field == "prefab") { go->prefabSource = ReadQuoted(in); }
+                else if (field == "modelrecipe") { go->modelRecipe = ReadQuoted(in); }
                 else if (field == "parent") { int p = -1; in >> p; if (p >= 0) parentLinks.push_back({idx, p}); }
                 else if (field == "transform") {
                     Vec3 p, s; Quat q;
@@ -1546,7 +1547,8 @@ bool ParseStep(Scene& scene, ParseSession& S, bool clear,
                     k.f("w", m.width); k.i("seg", m.segments); k.f("ang", m.angle);
                     k.str("tgt", m.target); k.i("op", m.boolOp); k.f("vox", m.voxel); k.f("cell", m.cellSize);
                     k.f("str", m.strength); k.f("freq", m.frequency); k.i("seed", m.seed); k.b("bw", m.useBevelWeights);
-                    if (m.type == MeshModifier::Type::CurveArray) {
+                    if (m.type >= MeshModifier::Type::Weld) { k.f("dist", m.distance); k.i("it", m.iterations); k.f("fac", m.factor); k.i("mode", m.mode); k.str("parts", m.parts); }
+                    if (m.type == MeshModifier::Type::CurveArray || m.type == MeshModifier::Type::Lattice) {
                         k.b("align", m.align);
                         std::string pts; k.str("path", pts);
                         std::stringstream ps(pts); std::string one;

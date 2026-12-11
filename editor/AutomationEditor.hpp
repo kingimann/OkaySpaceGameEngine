@@ -75,6 +75,9 @@ void AddVsCommands(okay::automation::Registry& r);
 void AddModelingCommands(okay::automation::Registry& r);
 /// model.build and model.measure (AutomationModelBuild.cpp), added by AddModelingCommands.
 void AddModelBuildCommands(okay::automation::Registry& r);
+/// model.recipe.make (AutomationModelRecipe.cpp), also model.build's builder: make a model from `recipe` (null: the call's
+/// "recipe"), with the call's values, seed, name, scale, color, colors, parent, position and rotation. `made` gets its root.
+okay::automation::Result MakeRecipeModel(okay::automation::Call& c, okay::editor::EditorState& ed, const okay::json::Value* recipe, okay::GameObject** made);
 /// How many of them the table refused (a taken or malformed name): 0 in a working build; a test checks it.
 inline int& ModelingCommandsRefused() { static int n = 0; return n; }
 /// The Mesh Renderer of the object a command's "object" parameter names (null with `e` set when there is no such

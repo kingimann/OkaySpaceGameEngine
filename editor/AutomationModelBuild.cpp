@@ -4,12 +4,14 @@
 //   model.build     a model from parts in one call and ONE undo step: each part a shape with real sizes (model.shape's
 //                   shapes: box, cylinder, sphere, cone, prism, stairs, lathe profile, outline pushed into depth, pipe),
 //                   placed by the middle (or the bottom) of its box, turned, coloured, smooth-shaded where it is round,
-//                   and changed further with model.apply's steps; the parts go under one object. Or a recipe's parts.
+//                   and changed further with model.apply's steps; the parts go under one object. Or a built-in recipe.
+//                   It is model.recipe.make's builder (AutomationModelRecipe.cpp): a parts list is a recipe without
+//                   parameters, and the model keeps it, so model.recipe.edit and the part commands work on it.
 //   model.measure   a model read back as a person would measure it: overall size, each part's size and place from the
 //                   model's foot, parts that float or stand apart, each part's mesh check, and with `as` the sizes of
 //                   the real thing (a chair's seat is about 0.45 m high) with what is out of range.
 //   recipes         common words ("chair", "car", "tree", "house", "table lamp" ...): a guided template and start design
-//                   that make it (Guided.hpp), or a list of parts for model.build where there is no template.
+//                   that make it (Guided.hpp), or a built-in recipe (okay/Modeling/Recipe.hpp) where there is none.
 //
 // Every shape, operation and check is the engine's (Mesh's shapes through modelcmd::Shape, ModelOps through
 // modelcmd::Apply, MeshDescribe's CheckMesh, Mesh::ComputeAutoSmoothNormals, world::ObjectBounds); this file reads JSON,
@@ -20,6 +22,7 @@
 #include "okay/Components/MeshRenderer.hpp"
 #include "okay/Core/StringUtil.hpp"
 #include "okay/Modeling/MeshDescribe.hpp"
+#include "okay/Modeling/Recipe.hpp"
 #include "okay/Physics/ColliderFit.hpp"
 #include "okay/Scene/WorldBuild.hpp"
 
@@ -27,6 +30,8 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
+#include <map>
 #include <numeric>
 #include <vector>
 
@@ -105,49 +110,10 @@ const RealSize* FindRealSize(const std::string& kind) {
     return nullptr;
 }
 
-// ---- Recipes -------------------------------------------------------------------------------------------------------
+// ---- Words ---------------------------------------------------------------------------------------------------------
 
-/// Parts for model.build, for common props no template makes. Sizes in metres; "at" is the middle of the part's box from
-/// the model's foot (0, 0, 0 = the middle of the bottom), +y up, the front faces +z.
-struct PartsRecipe { const char* id; const char* parts; };
-const std::vector<PartsRecipe>& PartsRecipes() {
-    static const std::vector<PartsRecipe> k = {
-        {"table_lamp", R"([
-            {"name":"Base","shape":"cylinder","radius":0.09,"height":0.03,"sides":24,"at":[0,0.015,0],"color":"#3b3b3b"},
-            {"name":"Stem","shape":"cylinder","radius":0.012,"height":0.32,"sides":12,"at":[0,0.19,0],"color":"#b08d57"},
-            {"name":"Shade","shape":"lathe","points":[[0,0],[0.16,0],[0.10,0.20],[0,0.20]],"sides":24,"at":[0,0.45,0],"color":"#f2e6c8"}])"},
-        {"floor_lamp", R"([
-            {"name":"Base","shape":"cylinder","radius":0.16,"height":0.04,"sides":24,"at":[0,0.02,0],"color":"#2f2f2f"},
-            {"name":"Pole","shape":"cylinder","radius":0.015,"height":1.45,"sides":12,"at":[0,0.765,0],"color":"#9a9a9a"},
-            {"name":"Shade","shape":"lathe","points":[[0,0],[0.24,0],[0.15,0.30],[0,0.30]],"sides":24,"at":[0,1.64,0],"color":"#efe3c6"}])"},
-        {"bench", R"([
-            {"name":"Seat","shape":"box","width":1.5,"height":0.05,"depth":0.4,"at":[0,0.45,0],"color":"#8b5a2b"},
-            {"name":"Back","shape":"box","width":1.5,"height":0.4,"depth":0.04,"at":[0,0.675,-0.18],"color":"#8b5a2b"},
-            {"name":"Leg FL","shape":"box","width":0.06,"height":0.425,"depth":0.06,"at":[0.65,0.2125,0.15],"color":"#3a3a3a"},
-            {"name":"Leg FR","shape":"box","width":0.06,"height":0.425,"depth":0.06,"at":[-0.65,0.2125,0.15],"color":"#3a3a3a"},
-            {"name":"Leg BL","shape":"box","width":0.06,"height":0.425,"depth":0.06,"at":[0.65,0.2125,-0.15],"color":"#3a3a3a"},
-            {"name":"Leg BR","shape":"box","width":0.06,"height":0.425,"depth":0.06,"at":[-0.65,0.2125,-0.15],"color":"#3a3a3a"}])"},
-        {"stool", R"([
-            {"name":"Seat","shape":"cylinder","radius":0.18,"height":0.05,"sides":24,"at":[0,0.675,0],"color":"#a0703c"},
-            {"name":"Leg 1","shape":"cylinder","radius":0.02,"height":0.65,"sides":10,"at":[0.11,0.325,0.11],"color":"#6b4a2a"},
-            {"name":"Leg 2","shape":"cylinder","radius":0.02,"height":0.65,"sides":10,"at":[-0.11,0.325,0.11],"color":"#6b4a2a"},
-            {"name":"Leg 3","shape":"cylinder","radius":0.02,"height":0.65,"sides":10,"at":[0.11,0.325,-0.11],"color":"#6b4a2a"},
-            {"name":"Leg 4","shape":"cylinder","radius":0.02,"height":0.65,"sides":10,"at":[-0.11,0.325,-0.11],"color":"#6b4a2a"}])"},
-        {"bottle", R"([
-            {"name":"Bottle","shape":"lathe","points":[[0,0],[0.035,0],[0.035,0.18],[0.012,0.24],[0.012,0.28],[0,0.28]],"sides":20,"at":[0,0.14,0],"color":"#2e6b3a"}])"},
-        {"mug", R"([
-            {"name":"Body","shape":"cylinder","radius":0.045,"height":0.10,"sides":24,"at":[0,0.05,0],"color":"#e2e2e2"},
-            {"name":"Handle","shape":"pipe","points":[[0.04,0.08,0],[0.072,0.077,0],[0.08,0.05,0],[0.072,0.023,0],[0.04,0.02,0]],"radius":0.008,"sides":8,"pivot":"bottom","at":[0.06,0.012,0],"color":"#e2e2e2"}])"},
-        {"vase", R"([
-            {"name":"Vase","shape":"lathe","points":[[0,0],[0.06,0],[0.09,0.08],[0.07,0.20],[0.05,0.26],[0.06,0.30],[0,0.30]],"sides":24,"at":[0,0.15,0],"color":"#2f5d8a"}])"},
-        {"traffic_cone", R"([
-            {"name":"Base","shape":"box","width":0.36,"height":0.03,"depth":0.36,"at":[0,0.015,0],"color":"#d4520c"},
-            {"name":"Cone","shape":"cone","radius":0.14,"height":0.45,"sides":20,"at":[0,0.255,0],"color":"#ff6a13"}])"},
-    };
-    return k;
-}
-
-/// Common words and what makes them: a template's start design, or a parts recipe; and the real-size kind to judge it by.
+/// Common words and what makes them: a template's start design, or a built-in recipe (okay/Modeling/Recipe.hpp); and the
+/// real-size kind to judge it by.
 struct Word { const char* word; const char* templateId; const char* start; const char* parts; const char* size; };
 const std::vector<Word>& Words() {
     static const std::vector<Word> k = {
@@ -182,13 +148,7 @@ const std::vector<Word>& Words() {
     return k;
 }
 
-/// "Table Lamp", "table_lamp" and "table-lamp" all read as "table lamp".
-std::string WordKey(const std::string& s) {
-    std::string w = okay::str::LowerAscii(s);
-    for (char& ch : w) if (ch == '_' || ch == '-') ch = ' ';
-    while (!w.empty() && w.back() == ' ') w.pop_back();
-    return w;
-}
+using okay::modeling::recipe::WordKey;   // "Table Lamp", "table_lamp" and "table-lamp" all read as "table lamp"
 
 const Word* FindWord(const std::string& given) {
     const std::string w = WordKey(given);
@@ -197,10 +157,6 @@ const Word* FindWord(const std::string& given) {
     return nullptr;
 }
 
-const char* PartsOf(const std::string& id) {
-    for (const PartsRecipe& p : PartsRecipes()) if (id == p.id) return p.parts;
-    return nullptr;
-}
 
 // ---- Reading the parameters --------------------------------------------------------------------------------------------
 
@@ -210,40 +166,6 @@ bool Finite(const Value* v, double& out) {
     return true;
 }
 
-bool Vec(const Value* v, Vec3& out) {
-    float f[3];
-    if (!v || !okay::automation::JsonToVec3(*v, f)) return false;
-    out = Vec3{f[0], f[1], f[2]};
-    return true;
-}
-
-/// A part's shape settings scaled by `k` (every length and every point).
-Value ScaledShape(const Value& part, float k) {
-    Value p = Value::Obj();
-    for (const auto& kv : part.object) {
-        const std::string& key = kv.first;
-        if (key == "shape") { p.Set("kind", kv.second); continue; }
-        if (key == "width" || key == "height" || key == "depth" || key == "radius") {
-            if (kv.second.IsNumber()) { p.Set(key, Value::Num(kv.second.number * k)); continue; }
-        }
-        if (key == "points" && kv.second.IsArray()) {
-            Value pts = Value::Arr();
-            for (const Value& row : kv.second.array) {
-                Value r = Value::Arr();
-                if (row.IsArray()) for (const Value& x : row.array) r.Push(x.IsNumber() ? Value::Num(x.number * k) : x);
-                pts.Push(std::move(r));
-            }
-            p.Set(key, std::move(pts));
-            continue;
-        }
-        if (key == "sides" || key == "rings" || key == "steps" || key == "closed" || key == "straight") p.Set(key, kv.second);
-    }
-    return p;
-}
-
-bool RoundShape(const std::string& shape) {
-    return shape == "cylinder" || shape == "sphere" || shape == "cone" || shape == "lathe" || shape == "pipe";
-}
 
 // ---- Measuring ---------------------------------------------------------------------------------------------------------
 
@@ -667,108 +589,67 @@ Result Run(Call& c, EditorState& ed, const Recipe& r) {
 
 // ---- Building ----------------------------------------------------------------------------------------------------------
 
-/// The parts as given, or a recipe's; `name` gets the recipe's word when none was given.
-bool PartsList(Call& c, Value& parts, std::string& name, std::string& why) {
-    if (c.Has("recipe")) {
-        const Word* w = FindWord(c.Str("recipe"));
-        const char* text = w && w->parts ? PartsOf(w->parts) : PartsOf(c.Str("recipe"));
-        if (!text) {
-            why = "There is no parts recipe '" + c.Str("recipe") + "'. Parts recipes:";
-            for (const PartsRecipe& p : PartsRecipes()) why += std::string(" ") + p.id;
-            why += ". Sculpt recipes:";
-            for (const sculpt::Recipe& p : sculpt::Recipes()) why += std::string(" ") + p.id;
-            why += (w && w->templateId) ? std::string(". '") + c.Str("recipe") + "' is made by model.template.make with template \"" + c.Str("recipe") + "\"." : std::string(".");
-            return false;
-        }
-        std::string err;
-        if (!okay::json::Parse(text, parts, &err)) { why = "The recipe is damaged: " + err; return false; }
-        if (name.empty()) { name = WordKey(c.Str("recipe")); if (!name.empty()) name[0] = (char)std::toupper((unsigned char)name[0]); }
-        return true;
-    }
-    const Value* p = c.Get("parts");
-    if (!p || !p->IsArray() || p->array.empty()) { why = "Give parts (a list of shapes) or a recipe."; return false; }
-    parts = *p;
-    return true;
-}
-
+/// model.build: a parts list (a recipe with no parameters) or a built-in recipe's word, made by the recipe builder
+/// (AutomationModelRecipe.cpp); the answer is model.measure's.
 Result Build(Call& c, EditorState& ed) {
     if (c.Has("recipe") && !FindWord(c.Str("recipe")))
         if (const sculpt::Recipe* r = sculpt::Find(c.Str("recipe"))) return sculpt::Run(c, ed, *r);
-    std::string name = c.Str("name"), why;
-    Value parts;
-    if (!PartsList(c, parts, name, why)) return Result::Fail(code::InvalidParams, why);
-    if (parts.array.size() > 64) return Result::Fail(code::InvalidParams, "At most 64 parts in one model.");
-    if (name.empty()) name = "Model";
-    double k = 1.0;
-    if (c.Has("scale") && (!Finite(c.Get("scale"), k) || k < 0.01 || k > 100)) return Result::Fail(code::InvalidParams, "scale is 0.01 to 100.");
-    okay::Color baseColor{0.78f, 0.78f, 0.8f, 1.0f};
-    if (const Value* col = c.Get("color")) if (!okay::automation::ReadColor(*col, baseColor)) return Result::Fail(code::InvalidParams, "color is \"#rrggbb\" or [r, g, b] with parts from 0 to 1.");
-    GameObject* parent = nullptr;
-    if (c.Has("parent")) {
-        Error e;
-        parent = okay::automation::FindObject(ed.scene(), c.Str("parent"), e);
-        if (!parent) return okay::automation::Fail(e);
-    }
-    // Every part is made and checked before anything goes into the scene: a bad part changes nothing.
-    struct Made { std::string name; Mesh mesh; Vec3 at, turn; okay::Color color; };
-    std::vector<Made> made;
-    for (std::size_t i = 0; i < parts.array.size(); ++i) {
-        const Value& p = parts.array[i];
-        const std::string which = "Part " + std::to_string(i + 1);
-        if (!p.IsObject()) return Result::Fail(code::InvalidParams, which + " is not an object.");
-        const Value* shapeV = p.Get("shape");
-        const std::string shape = shapeV && shapeV->IsString() ? shapeV->string : std::string("box");
-        Made m;
-        const Value* nm = p.Get("name");
-        m.name = nm && nm->IsString() && !nm->string.empty() ? nm->string : which;
-        Result r = modelcmd::Shape(ScaledShape(p, (float)k), m.mesh);
-        if (!r.ok) return Result::Fail(r.error.code, which + " (" + m.name + "): " + r.error.message);
-        // The part's own 0,0,0 is the middle of its box, or the middle of its bottom: "at" is where that goes.
-        const Value* pivot = p.Get("pivot");
-        if (pivot && pivot->IsString() && pivot->string == "bottom") m.mesh.GroundPivot(); else m.mesh.RecenterToOrigin();
-        if (const Value* ops = p.Get("ops")) {
-            Result ar = modelcmd::Apply(m.mesh, Value::Obj().Set("steps", *ops));
-            if (!ar.ok) return Result::Fail(ar.error.code, which + " (" + m.name + "), its ops: " + ar.error.message);
+    Value recipe;
+    std::string as = c.Str("as");
+    if (c.Has("recipe")) {
+        const Word* w = FindWord(c.Str("recipe"));
+        const std::string id = w && w->parts ? std::string(w->parts) : c.Str("recipe");
+        if (!okay::modeling::recipe::FindBuiltin(id, recipe)) {
+            std::string why = "There is no recipe '" + c.Str("recipe") + "'. Built-in recipes:";
+            for (const auto& b : okay::modeling::recipe::Builtins()) why += std::string(" ") + b.id;
+            why += ". Sculpt recipes:";
+            for (const sculpt::Recipe& p : sculpt::Recipes()) why += std::string(" ") + p.id;
+            why += (w && w->templateId) ? std::string(". '") + c.Str("recipe") + "' is made by model.template.make with template \"" + c.Str("recipe") + "\"." : std::string(".");
+            return Result::Fail(code::InvalidParams, why);
         }
-        // Smooth shading on round shapes (sharp edges stay sharp), flat on boxes; "smooth": false / true / an angle.
-        float smooth = RoundShape(shape) ? 40.0f : 0.0f;
-        if (const Value* s = p.Get("smooth")) {
-            double a = 0;
-            if (s->IsBool()) smooth = s->boolean ? 40.0f : 0.0f;
-            else if (Finite(s, a) && a >= 0 && a <= 180) smooth = (float)a;
-            else return Result::Fail(code::InvalidParams, which + ": smooth is true, false or an angle from 0 to 180 degrees.");
+        if (as.empty()) as = c.Str("recipe");
+        if (!c.Has("name")) {
+            std::string name = WordKey(c.Str("recipe"));
+            if (!name.empty()) name[0] = (char)std::toupper((unsigned char)name[0]);
+            recipe.Set("name", Value::Str(name));
         }
-        if (smooth > 0.0f) m.mesh.ComputeAutoSmoothNormals(smooth);
-        m.at = Vec3{};
-        if (p.Get("at") && !Vec(p.Get("at"), m.at)) return Result::Fail(code::InvalidParams, which + ": at is [x, y, z].");
-        m.at = m.at * (float)k;
-        if (p.Get("rotation") && !Vec(p.Get("rotation"), m.turn)) return Result::Fail(code::InvalidParams, which + ": rotation is [x, y, z] in degrees.");
-        m.color = baseColor;
-        if (const Value* col = p.Get("color")) if (!okay::automation::ReadColor(*col, m.color)) return Result::Fail(code::InvalidParams, which + ": color is \"#rrggbb\" or [r, g, b].");
-        if (const Value* over = c.Get("colors")) if (const Value* oc = over->Get(m.name)) if (!okay::automation::ReadColor(*oc, m.color)) return Result::Fail(code::InvalidParams, "colors." + m.name + " is \"#rrggbb\".");
-        m.mesh.SetWholePart(m.name);   // the part's faces carry its name (Mesh::triPart), so it is still found once joined
-        made.push_back(std::move(m));
+    } else {
+        const Value* p = c.Get("parts");
+        if (!p || !p->IsArray() || p->array.empty()) return Result::Fail(code::InvalidParams, "Give parts (a list of shapes) or a recipe.");
+        if (p->array.size() > 64) return Result::Fail(code::InvalidParams, "At most 64 parts in one model.");
+        // Every part gets a name of its own (Part 3, or Leg 2 for a second Leg) and "shape" defaults to a box.
+        Value parts = Value::Arr();
+        std::map<std::string, int> seen;
+        for (std::size_t i = 0; i < p->array.size(); ++i) {
+            const Value& part = p->array[i];
+            if (!part.IsObject()) return Result::Fail(code::InvalidParams, "Part " + std::to_string(i + 1) + " is not an object.");
+            Value q = part;
+            const Value* nm = part.Get("name");
+            std::string name = nm && nm->IsString() && !nm->string.empty() ? nm->string : "Part " + std::to_string(i + 1);
+            for (char& ch : name) if (ch == '/' || ch == '.' || ch == '#') ch = ' ';
+            if (int n = ++seen[name]; n > 1) name += " " + std::to_string(n);
+            q.Set("name", Value::Str(name));
+            parts.Push(std::move(q));
+        }
+        recipe = Value::Obj().Set("name", Value::Str(c.Str("name", "Model"))).Set("parts", std::move(parts));
     }
-    GameObject* root = ed.CreateEmpty(name);
-    if (!root || !root->transform) return Result::Fail(code::Failed, "The model's object could not be made.");
-    if (parent && parent->transform) root->transform->SetParent(parent->transform, false);
-    for (Made& m : made) {
-        GameObject* go = ed.CreateCube(m.name);
-        auto* mr = go ? go->GetComponent<okay::MeshRenderer>() : nullptr;
-        if (!mr || !go->transform) return Result::Fail(code::Failed, "The part " + m.name + " could not be made.");
-        mr->mesh = std::move(m.mesh);
-        mr->modifiedMesh.reset();
-        mr->color = m.color;
-        go->transform->SetParent(root->transform, false);
-        go->transform->localPosition = m.at;
-        go->transform->SetLocalEulerAngles(m.turn);
-        okay::FitColliders(go, true);
+    GameObject* root = nullptr;
+    Result made = MakeRecipeModel(c, ed, &recipe, &root);
+    if (!made.ok) {
+        // A parts list's problem is said as model.build always said it: "Part 2 (Leg): ...".
+        const Value* path = made.error.details.Get("path");
+        const Value* what = made.error.details.Get("problem");
+        if (c.Has("parts") && path && what && path->string.rfind("parts[", 0) == 0) {
+            const std::size_t n = (std::size_t)std::atoi(path->string.c_str() + 6);
+            const Value* p = c.Get("parts");
+            const Value* nm = n < p->array.size() ? p->array[n].Get("name") : nullptr;
+            const std::size_t dot = path->string.find("].");
+            made.error.message = "Part " + std::to_string(n + 1) + (nm && nm->IsString() ? " (" + nm->string + ")" : std::string()) + ": " +
+                                 (dot != std::string::npos ? path->string.substr(dot + 2) + ": " : std::string()) + what->string;
+        }
+        return made;
     }
-    if (c.Has("position")) { float f[3]; c.Vec("position", f); root->transform->localPosition = Vec3{f[0], f[1], f[2]}; }
-    else if (!parent) ed.SettleSpawn(root);
-    if (c.Has("rotation")) { float f[3]; c.Vec("rotation", f); root->transform->SetLocalEulerAngles(Vec3{f[0], f[1], f[2]}); }
-    ed.Select(root);
-    Result measured = Measure(root, c.Str("as", c.Has("recipe") ? c.Str("recipe") : std::string()));
+    Result measured = Measure(root, as);
     if (measured.ok) measured.data.Set("id", Value::Str(root->Guid()));
     return measured;
 }

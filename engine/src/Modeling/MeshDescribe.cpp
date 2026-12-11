@@ -220,6 +220,17 @@ std::vector<int> MeshFaces::Pick(const FaceRule& rule, std::vector<int>* faces, 
     if (rule.useArea)
         for (int f = 0; f < nf; ++f)
             keep[(std::size_t)f] = keep[(std::size_t)f] && area(f) >= rule.minArea && (rule.maxArea < 0.0f || area(f) <= rule.maxArea);
+    if (!rule.part.empty()) {   // faces of a named part (Mesh::triPart): "leg" picks leg/0 ... leg/3 too
+        std::vector<char> in((std::size_t)nf, 0);
+        const std::string& want = rule.part;
+        for (std::size_t t = 0; t < triFace_.size(); ++t) {
+            const int f = triFace_[t];
+            if (f < 0 || f >= nf) continue;
+            const std::string name = mesh.PartNameOf((int)t);
+            if (name == want || (name.size() > want.size() && name.compare(0, want.size(), want) == 0 && name[want.size()] == '/')) in[(std::size_t)f] = 1;
+        }
+        narrow(in);
+    }
 
     for (std::size_t t = 0; t < triFace_.size(); ++t) {
         const int f = triFace_[t];

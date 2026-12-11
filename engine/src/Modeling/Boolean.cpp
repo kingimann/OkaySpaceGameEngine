@@ -301,6 +301,17 @@ struct BoxTree {
     }
 };
 
+// A soup face's normal (not unit length), and the axis it points most along (the face is projected along that axis).
+Point3 FaceNormal(const Soup& s, int t) {
+    const auto& T = s.T[(std::size_t)t];
+    return Cross3(Sub3(s.P[(std::size_t)T[1]], s.P[(std::size_t)T[0]]), Sub3(s.P[(std::size_t)T[2]], s.P[(std::size_t)T[0]]));
+}
+int WidestAxis(const Point3& n) {
+    int ax = 0;
+    for (int j = 1; j < 3; ++j) if (std::fabs(n[(std::size_t)j]) > std::fabs(n[(std::size_t)ax])) ax = j;
+    return ax;
+}
+
 // ---- The arrangement: crossing points and cut segments -------------------------------------------------------------
 struct CrossPoint { Point3 x; int lo, hi, tri; double t; };
 
@@ -310,7 +321,7 @@ struct Arrangement {
     std::unordered_map<std::uint64_t, std::vector<int>> onEdge;     // soup edge -> points on it
     std::vector<std::vector<int>> inside;                           // per triangle: points inside it
     // A cut segment: where faces f0 and f1 cross, from point a to point b, with the points where a third face crosses it
-    // on the way (`mids`: three faces meeting at one point, see SplitAtTriplePoints).
+    // on the way (`mids`: three faces meeting at one point, see CutAtTriplePoints).
     struct Seg { int a, b, f0, f1; std::vector<int> mids; };
     std::vector<Seg> segList;
     std::vector<std::vector<int>> segs;                             // per triangle: its cut segments (into segList)
@@ -413,7 +424,7 @@ struct Arrangement {
     // (the meeting of three planes, kept by the three face numbers) and every segment through it is split there, so the
     // three faces share it. The crossing is tested on each face's own plane with exact orientation tests (the
     // segments' ends as rounded); the point is where the two segments cross in that plane, lifted onto the segment.
-    void SplitAtTriplePoints() {
+    void CutAtTriplePoints() {
         const int nv = (int)s.P.size();
         auto segOf = [&](int f, int g) {   // the segment of faces f and g, -1 when they did not cross
             for (int k : segs[(std::size_t)f]) { const Seg& sg = segList[(std::size_t)k]; if ((sg.f0 == g && sg.f1 == f) || (sg.f0 == f && sg.f1 == g)) return k; }
@@ -422,10 +433,8 @@ struct Arrangement {
         for (std::size_t t = 0; t < segs.size(); ++t) {
             const std::vector<int>& list = segs[t];
             if (list.size() < 2) continue;
-            const auto& T = s.T[t];
-            const Point3 n = Cross3(Sub3(s.P[(std::size_t)T[1]], s.P[(std::size_t)T[0]]), Sub3(s.P[(std::size_t)T[2]], s.P[(std::size_t)T[0]]));
-            int ax = 0;
-            for (int j = 1; j < 3; ++j) if (std::fabs(n[(std::size_t)j]) > std::fabs(n[(std::size_t)ax])) ax = j;
+            const Point3 n = FaceNormal(s, (int)t);
+            const int ax = WidestAxis(n);
             const int pu = (ax + 1) % 3, pv = (ax + 2) % 3;
             auto to2 = [&](int id) { const Point3& p = At(id); return Point2{p[(std::size_t)pu], p[(std::size_t)pv]}; };
             for (std::size_t i = 0; i < list.size(); ++i)
@@ -440,8 +449,7 @@ struct Arrangement {
                     // Three planes meet at one point only when no two of them are parallel: two faces in parallel planes
                     // (pieces flush against each other, pushed a hair apart) give two cut lines a hair apart that only
                     // seem to cross after rounding; joining them there would pinch the pieces between them.
-                    auto normalOf = [&](int f) { const auto& F = s.T[(std::size_t)f]; return Cross3(Sub3(s.P[(std::size_t)F[1]], s.P[(std::size_t)F[0]]), Sub3(s.P[(std::size_t)F[2]], s.P[(std::size_t)F[0]])); };
-                    const Point3 nu = normalOf(u), nw = normalOf(w);
+                    const Point3 nu = FaceNormal(s, u), nw = FaceNormal(s, w);
                     const double box = Dot3(n, Cross3(nu, nw));
                     if (!(std::fabs(box) > 1e-7 * Len3(n) * Len3(nu) * Len3(nw))) continue;
                     int f3[3] = {(int)t, u, w};
@@ -721,7 +729,7 @@ Mesh Run(const Mesh& combined, const std::vector<int>& meshOf, int meshCount, co
     Arrangement ar(s);
     ar.withinPieces = withinPieces;
     tree.SelfPairs([&](int t, int u) { ar.Pair(t, u); });
-    ar.SplitAtTriplePoints();
+    ar.CutAtTriplePoints();
     r.crossingPairs = ar.pairs;
 
     // Every point's place; points closer than a hundred-millionth of the model's size become one (two different
@@ -772,9 +780,8 @@ Mesh Run(const Mesh& combined, const std::vector<int>& meshOf, int meshCount, co
         }
         ++r.cutFaces;
         // Project to the plane where the face is widest, keeping its turn counter-clockwise.
-        const Point3 n = Cross3(Sub3(s.P[(std::size_t)T[1]], s.P[(std::size_t)T[0]]), Sub3(s.P[(std::size_t)T[2]], s.P[(std::size_t)T[0]]));
-        int ax = 0;
-        for (int j = 1; j < 3; ++j) if (std::fabs(n[(std::size_t)j]) > std::fabs(n[(std::size_t)ax])) ax = j;
+        const Point3 n = FaceNormal(s, t);
+        const int ax = WidestAxis(n);
         int u = (ax + 1) % 3, v = (ax + 2) % 3;
         if (n[(std::size_t)ax] < 0) std::swap(u, v);
         auto to2 = [&](int id) { const Point3& p = placeOf(id); return Point2{p[(std::size_t)u], p[(std::size_t)v]}; };

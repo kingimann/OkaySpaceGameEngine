@@ -746,6 +746,7 @@ Result Build(Call& c, EditorState& ed) {
         m.color = baseColor;
         if (const Value* col = p.Get("color")) if (!okay::automation::ReadColor(*col, m.color)) return Result::Fail(code::InvalidParams, which + ": color is \"#rrggbb\" or [r, g, b].");
         if (const Value* over = c.Get("colors")) if (const Value* oc = over->Get(m.name)) if (!okay::automation::ReadColor(*oc, m.color)) return Result::Fail(code::InvalidParams, "colors." + m.name + " is \"#rrggbb\".");
+        m.mesh.SetWholePart(m.name);   // the part's faces carry its name (Mesh::triPart), so it is still found once joined
         made.push_back(std::move(m));
     }
     GameObject* root = ed.CreateEmpty(name);

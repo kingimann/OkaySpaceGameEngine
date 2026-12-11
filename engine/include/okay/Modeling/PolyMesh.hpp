@@ -27,6 +27,7 @@ struct PolyFace {
     std::vector<int>  verts;   ///< corner vertex indices, counter-clockwise seen from outside
     std::vector<Vec2> uvs;     ///< one per corner, or empty for none
     int   material = 0;        ///< material slot
+    int   part = -1;           ///< part id (PolyMesh::partNames; Mesh::triPart), -1 = in no part
     bool  hasColor = false;
     Color color{1, 1, 1, 1};
     int Size() const { return (int)verts.size(); }
@@ -45,6 +46,9 @@ public:
     /// Colour of each material slot (PolyFace::material indexes it). Empty = no slot table.
     /// Saved in the .okaymesh as "slot N r g b a" lines; older files simply have none.
     std::vector<Color> slotColors;
+    /// The name of each part id (PolyFace::part indexes it; Mesh::partNames). Saved as "part N name" lines and a
+    /// " part N" field on each face line; older files have none.
+    std::vector<std::string> partNames;
     /// Colour per vertex (parallel to `verts`; may be shorter: missing ones are white). Saved as "vcolor i r g b a" lines.
     std::vector<Color> vertColors;
     /// UV seams: edges (a < b) the unwrapper cuts the surface open along.

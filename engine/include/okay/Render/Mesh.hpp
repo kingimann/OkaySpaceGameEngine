@@ -71,6 +71,12 @@ struct Mesh {
                                   // Ignored when its size doesn't match the triangle count.
     std::vector<Color> slotColors;// the colour of each material slot (slot i -> slotColors[i]).
                                   // ApplySlotColors() paints triColors from the two lists.
+    std::vector<int>  triPart;    // optional per-triangle part id (parallel to faces): which named part of the model
+                                  // (partNames) a face belongs to, such as "seat" or "leg/2"; -1 = in no part. Copies,
+                                  // joins, deletes, welds and hides keep it exactly; every other change carries it through
+                                  // InheritAttributes (a new face takes the part of the old face it grew from). Ignored
+                                  // when its size doesn't match the triangle count, like polyFace.
+    std::vector<std::string> partNames; // the name of each part id (triPart value i -> partNames[i])
     // Hidden geometry (Hide / Isolate in mesh edit mode): triangles taken out of the mesh and kept here by
     // value (corner positions, not vertex numbers, so later edits that renumber the vertices cannot break
     // them). Renderers, colliders and tools never see them; RevealHidden() puts them back.
@@ -79,6 +85,7 @@ struct Mesh {
     std::vector<int>   hiddenSlot;   // 1 per hidden triangle (-1 = none)
     std::vector<int>   hiddenPoly;   // 1 per hidden triangle: its polygon id (-1 = none)
     std::vector<Color> hiddenColor;  // 1 per hidden triangle, or empty when the mesh had no face colours
+    std::vector<int>   hiddenPart;   // 1 per hidden triangle: its part (triPart, -1 = none), or empty when it had none
     std::vector<Vec3> normals;    // optional per-vertex normals (parallel to vertices);
                                   // when present the renderer smooth (Gouraud) shades.
     float autoSmoothAngle = 0.0f; // >0: normals came from ComputeAutoSmoothNormals(angle)
@@ -178,7 +185,7 @@ struct Mesh {
     /// Vertices only they used stay in the vertex list (nothing is renumbered), unused.
     int HideTriangles(const std::vector<int>& tris) {
         AttrGuard attrGuard_(*this);
-        if (!HiddenConsistent()) { hiddenPos.clear(); hiddenUV.clear(); hiddenSlot.clear(); hiddenPoly.clear(); hiddenColor.clear(); }
+        if (!HiddenConsistent()) { hiddenPos.clear(); hiddenUV.clear(); hiddenSlot.clear(); hiddenPoly.clear(); hiddenColor.clear(); hiddenPart.clear(); }
         const int nt = TriangleCount();
         std::vector<char> hide((std::size_t)nt, 0);
         int count = 0;
@@ -197,7 +204,9 @@ struct Mesh {
         if (keepUV && hiddenUV.empty() && !hiddenPos.empty()) hiddenUV.assign(hiddenPos.size(), Vec2{0, 0});
         if (!keepUV && !hiddenUV.empty()) hiddenUV.insert(hiddenUV.end(), (std::size_t)count * 3, Vec2{0, 0});
         if (fc && hiddenColor.empty() && !hiddenPos.empty()) hiddenColor.assign(hiddenPos.size() / 3, Color{1, 1, 1, 1});
-        std::vector<int> tri2, slot2, poly2; std::vector<Color> col2; std::vector<Vec2> cuv2;
+        const bool pt = HasParts();
+        if (pt && hiddenPart.size() != hiddenPos.size() / 3) hiddenPart.assign(hiddenPos.size() / 3, -1);
+        std::vector<int> tri2, slot2, poly2, part2; std::vector<Color> col2; std::vector<Vec2> cuv2;
         for (int t = 0; t < nt; ++t) {
             if (hide[t]) {
                 for (int k = 0; k < 3; ++k) {
@@ -207,18 +216,21 @@ struct Mesh {
                 }
                 hiddenSlot.push_back(sl ? triSlot[t] : -1);
                 hiddenPoly.push_back(pf ? polyFace[t] : -1);
+                if (pt || !hiddenPart.empty()) hiddenPart.push_back(pt ? triPart[t] : -1);
                 if (fc || !hiddenColor.empty()) hiddenColor.push_back(fc ? triColors[t] : Color{1, 1, 1, 1});
                 continue;
             }
             tri2.insert(tri2.end(), {triangles[t * 3], triangles[t * 3 + 1], triangles[t * 3 + 2]});
             if (sl) slot2.push_back(triSlot[t]);
             if (pf) poly2.push_back(polyFace[t]);
+            if (pt) part2.push_back(triPart[t]);
             if (fc) col2.push_back(triColors[t]);
             if (cuv) cuv2.insert(cuv2.end(), {cornerUVs[t * 3], cornerUVs[t * 3 + 1], cornerUVs[t * 3 + 2]});
         }
         triangles = std::move(tri2);
         if (sl) triSlot = std::move(slot2);
         if (pf) polyFace = std::move(poly2);
+        if (pt) triPart = std::move(part2);
         if (fc) triColors = std::move(col2);
         if (cuv) cornerUVs = std::move(cuv2);
         name = "";
@@ -240,12 +252,14 @@ struct Mesh {
     std::vector<int> RevealHidden() {
         AttrGuard attrGuard_(*this);
         std::vector<int> added;
-        if (!HiddenConsistent() || hiddenPos.empty()) { hiddenPos.clear(); hiddenUV.clear(); hiddenSlot.clear(); hiddenPoly.clear(); hiddenColor.clear(); return added; }
+        if (!HiddenConsistent() || hiddenPos.empty()) { hiddenPos.clear(); hiddenUV.clear(); hiddenSlot.clear(); hiddenPoly.clear(); hiddenColor.clear(); hiddenPart.clear(); return added; }
         const int n = HiddenTriangleCount();
         std::map<std::tuple<long, long, long>, int> at;
         auto key = [](const Vec3& p) { return std::make_tuple((long)std::lround(p.x * 1e5f), (long)std::lround(p.y * 1e5f), (long)std::lround(p.z * 1e5f)); };
         for (int v = 0; v < (int)vertices.size(); ++v) at.emplace(key(vertices[v]), v);
         const bool uvv = HasUVs(), cuvWanted = HasCornerUVs(), sl = HasSlots(), fc = HasFaceColors();
+        const bool hidPart = (int)hiddenPart.size() == n && (HasParts() || std::any_of(hiddenPart.begin(), hiddenPart.end(), [](int p) { return p >= 0; }));
+        if (hidPart && !HasParts()) triPart.assign((std::size_t)TriangleCount(), -1);
         const bool hadPoly = (int)polyFace.size() == TriangleCount() && !polyFace.empty();
         int polyBase = 0;
         if (hadPoly) for (int id : polyFace) polyBase = std::max(polyBase, id + 1);
@@ -274,6 +288,7 @@ struct Mesh {
                 if (cuvWanted) cornerUVs.push_back(hasHidUV ? hiddenUV[t * 3 + k] : Vec2{0, 0});
             }
             if (sl) triSlot.push_back(hiddenSlot[t] >= 0 ? hiddenSlot[t] : 0);
+            if (hidPart) triPart.push_back(hiddenPart[t]);
             if (fc) triColors.push_back(hiddenColor.empty() ? Color{1, 1, 1, 1} : hiddenColor[t]);
             if (hadPoly || anyHiddenPoly) {
                 int id = hiddenPoly[t];
@@ -285,12 +300,75 @@ struct Mesh {
         }
         // A mesh whose polygon list could not be kept in step falls back to recovering quads from the triangles.
         if (!polyFace.empty() && (int)polyFace.size() != TriangleCount()) polyFace.clear();
-        hiddenPos.clear(); hiddenUV.clear(); hiddenSlot.clear(); hiddenPoly.clear(); hiddenColor.clear();
+        hiddenPos.clear(); hiddenUV.clear(); hiddenSlot.clear(); hiddenPoly.clear(); hiddenColor.clear(); hiddenPart.clear();
         name = "";
         RefreshNormals();
         return added;
     }
     bool HasSlots() const { return !triSlot.empty() && (int)triSlot.size() == TriangleCount(); }
+    bool HasParts() const { return !triPart.empty() && (int)triPart.size() == TriangleCount(); }
+    /// The id of the part called `partName` (-1 when there is none, or for an empty name).
+    int FindPart(const std::string& partName) const {
+        for (std::size_t i = 0; i < partNames.size(); ++i) if (partNames[i] == partName) return (int)i;
+        return -1;
+    }
+    /// The id of the part called `partName`, added to partNames when it is new. -1 for an empty name.
+    int PartIdOf(const std::string& partName) {
+        if (partName.empty()) return -1;
+        const int id = FindPart(partName);
+        if (id >= 0) return id;
+        partNames.push_back(partName);
+        return (int)partNames.size() - 1;
+    }
+    /// The part name of triangle `t` ("" when it is in no part or the list is not in step).
+    std::string PartNameOf(int t) const {
+        if (!HasParts() || t < 0 || t >= TriangleCount()) return std::string();
+        const int p = triPart[(std::size_t)t];
+        return p >= 0 && p < (int)partNames.size() ? partNames[(std::size_t)p] : std::string();
+    }
+    /// Put the chosen triangles in the part called `partName` (making the list, every face in no part, when there is
+    /// none). Numbers out of range are skipped. Returns how many triangles changed part.
+    int AssignPart(const std::vector<int>& tris, const std::string& partName) {
+        const int id = PartIdOf(partName);
+        if (!HasParts()) triPart.assign((std::size_t)TriangleCount(), -1);
+        int n = 0;
+        for (int t : tris)
+            if (t >= 0 && t < TriangleCount() && triPart[(std::size_t)t] != id) { triPart[(std::size_t)t] = id; ++n; }
+        return n;
+    }
+    /// Every triangle in the one part `partName` (a part made on its own, before it is joined to others).
+    void SetWholePart(const std::string& partName) {
+        triPart.clear(); partNames.clear();
+        const int id = PartIdOf(partName);
+        triPart.assign((std::size_t)TriangleCount(), id);
+    }
+    /// The triangles of part `id` (empty when there are no parts).
+    std::vector<int> PartTriangles(int id) const {
+        std::vector<int> r;
+        if (HasParts()) for (int t = 0; t < TriangleCount(); ++t) if (triPart[(std::size_t)t] == id) r.push_back(t);
+        return r;
+    }
+    void ClearParts() { triPart.clear(); partNames.clear(); }
+    /// After a tool that does not know parts rebuilt this mesh from `old` (and, for a tool that takes a second model,
+    /// from `also` too): faces with no part, or every face when the list is out of step, take the part of the old face
+    /// they grew from, found by place (InheritAttributes on the parts alone, so no other list is touched).
+    void InheritParts(const Mesh& old, const Mesh* also = nullptr) {
+        if (HasParts() && partNames.empty() && !old.partNames.empty()) partNames = old.partNames;   // a tool that kept the ids but not the names
+        if (HasParts() && std::find(triPart.begin(), triPart.end(), -1) == triPart.end()) return;
+        auto partsOnly = [](const Mesh& from) {
+            Mesh r;
+            r.vertices = from.vertices;
+            r.triangles = from.triangles;
+            r.triPart = from.HasParts() ? from.triPart : std::vector<int>((std::size_t)from.TriangleCount(), -1);
+            r.partNames = from.partNames;
+            return r;
+        };
+        if (!old.HasParts() && !(also && also->HasParts())) return;
+        Mesh ref = partsOnly(old);
+        if (also) ref.Combine(partsOnly(*also));
+        if (!HasParts()) { triPart.clear(); partNames.clear(); }
+        InheritAttributes(ref);
+    }
     /// Number of material slots in use: the table size, or one past the highest slot assigned.
     int SlotCount() const {
         int n = (int)slotColors.size();
@@ -410,7 +488,18 @@ struct Mesh {
         RemapSeams(old);
         const bool needUV = old.HasUVs() && !HasUVs(), needVC = old.HasVertexColors() && !HasVertexColors();
         const bool needSlot = old.HasSlots() && !HasSlots(), needFC = old.HasFaceColors() && !HasFaceColors();
-        if (nv == 0 || (!needUV && !needVC && !needSlot && !needFC && !needCU)) return;
+        // Parts: a list of the wrong size is rebuilt, and in a list of the right size a face in no part (-1, made by a
+        // tool that does not know parts) takes the part of the face it grew from, when the old mesh had every face in one.
+        const bool partsSized = HasParts();
+        bool needPart = false;
+        if (old.HasParts()) {
+            if (!partsSized) needPart = true;
+            else if (std::find(old.triPart.begin(), old.triPart.end(), -1) == old.triPart.end())
+                needPart = std::find(triPart.begin(), triPart.end(), -1) != triPart.end();
+        }
+        if (nt > 0 && !partsSized && !triPart.empty() && !needPart) triPart.clear();
+        if (needPart && partNames.empty()) partNames = old.partNames;
+        if (nv == 0 || (!needUV && !needVC && !needSlot && !needFC && !needCU && !needPart)) return;
         struct Grid {
             float cell = 1.0f; std::unordered_map<long long, std::vector<int>> cells; const std::vector<Vec3>* pts = nullptr;
             long long Key(int x, int y, int z) const { return ((long long)(x & 0x1FFFFF) << 42) ^ ((long long)(y & 0x1FFFFF) << 21) ^ (long long)(z & 0x1FFFFF); }
@@ -473,7 +562,7 @@ struct Mesh {
             if (needUV) uvs = std::move(nu);
             if (needVC) vertexColors = std::move(nc);
         }
-        if (needSlot || needFC || needCU) {
+        if (needSlot || needFC || needCU || needPart) {
             const std::vector<Vec3> oc = centroids(old), nc = centroids(*this);
             Grid g; g.Build(oc);
             // The old face a new face grew from: of the few old faces whose middles are nearest, the one whose surface
@@ -496,8 +585,9 @@ struct Mesh {
                 for (int ot : g.NearestK(p, 12)) { const float d = distToOld(ot, p); if (d < bd) { bd = d; best = ot; } }
                 return best;
             };
-            std::vector<int> ns; std::vector<Color> nf; std::vector<Vec2> ncu;
+            std::vector<int> ns, np; std::vector<Color> nf; std::vector<Vec2> ncu;
             for (int t = 0; t < nt; ++t) {
+                if (needPart && partsSized && triPart[(size_t)t] >= 0 && !needSlot && !needFC && !needCU) { np.push_back(triPart[(size_t)t]); continue; }
                 int src = (t < (int)oc.size() && oc[(size_t)t] == nc[(size_t)t]) ? t : parent(nc[(size_t)t]);
                 if (src < 0) src = 0;
                 if (needCU) {
@@ -527,8 +617,10 @@ struct Mesh {
                 }
                 if (needSlot) ns.push_back(old.triSlot[(size_t)src]);
                 if (needFC) nf.push_back(old.triColors[(size_t)src]);
+                if (needPart) np.push_back(partsSized && triPart[(size_t)t] >= 0 ? triPart[(size_t)t] : old.triPart[(size_t)src]);
             }
             if (needSlot) { triSlot = std::move(ns); if (slotColors.empty()) slotColors = old.slotColors; }
+            if (needPart) triPart = std::move(np);
             if (needFC) triColors = std::move(nf);
             if (needCU) cornerUVs = std::move(ncu);
         }
@@ -537,7 +629,7 @@ struct Mesh {
     /// the mesh as it was (see InheritAttributes). Costs one copy of the mesh, and only when it carries such lists.
     struct AttrGuard {
         Mesh& m; std::unique_ptr<Mesh> before;
-        explicit AttrGuard(Mesh& mesh) : m(mesh) { if (m.HasUVs() || m.HasVertexColors() || m.HasSlots() || m.HasFaceColors() || m.HasCornerUVs() || !m.seams.empty()) before.reset(new Mesh(m)); }
+        explicit AttrGuard(Mesh& mesh) : m(mesh) { if (m.HasUVs() || m.HasVertexColors() || m.HasSlots() || m.HasFaceColors() || m.HasCornerUVs() || m.HasParts() || !m.seams.empty()) before.reset(new Mesh(m)); }
         ~AttrGuard() { if (before) m.InheritAttributes(*before); }
     };
 
@@ -1273,6 +1365,23 @@ public:
             for (int t = 0; t < tBase; ++t) slot.push_back(HasSlots() ? triSlot[t] : 0);
             for (int t = 0; t < other.TriangleCount(); ++t) slot.push_back(slotOffset + (other.HasSlots() ? other.triSlot[t] : 0));
         }
+        // Parts join by name: a part of `other` with a name this mesh has goes into that part, a new name is added.
+        std::vector<int> part;
+        std::vector<std::string> pnames = partNames;
+        if (HasParts() || other.HasParts()) {
+            part.reserve((std::size_t)tBase + other.TriangleCount());
+            for (int t = 0; t < tBase; ++t) part.push_back(HasParts() ? triPart[t] : -1);
+            std::vector<int> map(other.partNames.size(), -1);
+            for (std::size_t i = 0; i < other.partNames.size(); ++i) {
+                auto it = std::find(pnames.begin(), pnames.end(), other.partNames[i]);
+                if (it == pnames.end()) { pnames.push_back(other.partNames[i]); map[i] = (int)pnames.size() - 1; }
+                else map[i] = (int)(it - pnames.begin());
+            }
+            for (int t = 0; t < other.TriangleCount(); ++t) {
+                const int p = other.HasParts() ? other.triPart[t] : -1;
+                part.push_back(p >= 0 && p < (int)map.size() ? map[(std::size_t)p] : -1);
+            }
+        }
         std::vector<int> poly;
         if (pfThis && pfOther) {
             poly = polyFace;
@@ -1306,6 +1415,8 @@ public:
         triColors = std::move(col);
         triSlot = std::move(slot);
         slotColors = std::move(tbl);
+        triPart = std::move(part);
+        partNames = std::move(pnames);
         polyFace = std::move(poly);
         uvs = std::move(uv2);
         cornerUVs.clear();
@@ -1406,6 +1517,7 @@ public:
         if (copy.HasVertexColors() && vertexColors.size() == (std::size_t)base) vertexColors.insert(vertexColors.end(), copy.vertexColors.begin(), copy.vertexColors.end());
         else if (!vertexColors.empty()) vertexColors.assign(vertices.size(), Color{1, 1, 1, 1});
         if (copy.HasSlots()) triSlot.insert(triSlot.end(), copy.triSlot.begin(), copy.triSlot.end());
+        if (copy.HasParts()) triPart.insert(triPart.end(), copy.triPart.begin(), copy.triPart.end());   // a mirrored face stays in its part
         if (!copy.polyFace.empty() && copy.polyFace.size() == copy.triangles.size() / 3) {
             int hi = 0; for (int id : polyFace) hi = std::max(hi, id + 1);
             for (int id : copy.polyFace) polyFace.push_back(id + hi);
@@ -1554,6 +1666,7 @@ public:
         if (src.HasUVs()) uvs.insert(uvs.end(), src.uvs.begin(), src.uvs.end()); else uvs.clear();
         if (src.HasVertexColors()) vertexColors.insert(vertexColors.end(), src.vertexColors.begin(), src.vertexColors.end()); else vertexColors.clear();
         if (src.HasSlots()) triSlot.insert(triSlot.end(), src.triSlot.begin(), src.triSlot.end()); else triSlot.clear();
+        if (src.HasParts()) triPart.insert(triPart.end(), src.triPart.begin(), src.triPart.end()); else triPart.clear();
         if (!src.polyFace.empty() && src.polyFace.size() == src.triangles.size() / 3) {
             int hi = 0; for (int id : src.polyFace) hi = std::max(hi, id + 1);
             for (int id : src.polyFace) polyFace.push_back(id + hi);
@@ -1587,7 +1700,7 @@ private:
                 if (a < 0 || b < 0 || a >= (int)canon.size() || b >= (int)canon.size()) continue;
                 ++directed[{canon[a], canon[b]}];
             }
-        const bool fc = HasFaceColors(), sl = HasSlots(), cuv = HasCornerUVs();
+        const bool fc = HasFaceColors(), sl = HasSlots(), cuv = HasCornerUVs(), pt = HasParts();
         const bool pf = !polyFace.empty() && polyFace.size() * 3 == triangles.size();
         int nextPoly = 0; if (pf) for (int id : polyFace) nextPoly = std::max(nextPoly, id + 1);
         for (int t = 0; t < nTri; ++t)
@@ -1601,6 +1714,7 @@ private:
                 triangles.insert(triangles.end(), {b, a + base, b + base});
                 if (fc) { triColors.push_back(triColors[t]); triColors.push_back(triColors[t]); }
                 if (sl) { triSlot.push_back(triSlot[t]); triSlot.push_back(triSlot[t]); }
+                if (pt) { triPart.push_back(triPart[t]); triPart.push_back(triPart[t]); }
                 if (pf) { polyFace.push_back(nextPoly); polyFace.push_back(nextPoly); ++nextPoly; }
                 if (cuv) {
                     const Vec2 ua = cornerUVs[t * 3 + k], ub = cornerUVs[t * 3 + (k + 1) % 3];
@@ -1669,8 +1783,8 @@ public:
         const bool hadFC = HasFaceColors();
         const bool hadPF = (int)polyFace.size() == TriangleCount() && !polyFace.empty();
         const bool hadCUV = HasCornerUVs();
-        const bool hadSlots = HasSlots();
-        std::vector<int>   tris, pf, sl;
+        const bool hadSlots = HasSlots(), hadParts = HasParts();
+        std::vector<int>   tris, pf, sl, pt;
         std::vector<Color> fc;
         std::vector<Vec2>  cuv;
         // A triangle that names a vertex that does not exist is dropped too: reading remap[] with it read past the list
@@ -1683,6 +1797,7 @@ public:
                 if (hadFC) fc.push_back(triColors[i / 3]);
                 if (hadPF) pf.push_back(polyFace[i / 3]);
                 if (hadSlots) sl.push_back(triSlot[i / 3]);
+                if (hadParts) pt.push_back(triPart[i / 3]);
                 if (hadCUV) cuv.insert(cuv.end(), {cornerUVs[i], cornerUVs[i + 1], cornerUVs[i + 2]});
             }
         }
@@ -1715,6 +1830,7 @@ public:
         if (hadFC) triColors = std::move(fc); else triColors.clear();
         if (hadPF) polyFace = std::move(pf); else polyFace.clear();
         if (hadSlots) triSlot = std::move(sl); else triSlot.clear();
+        if (hadParts) triPart = std::move(pt); else triPart.clear();
         if (hadCUV) cornerUVs = std::move(cuv); else cornerUVs.clear();
         if (removed > 0) name = "";
         RefreshNormals();   // rebuild smooth normals at the welded resolution (or stay flat)
@@ -2051,8 +2167,10 @@ public:
             }
             if (hadColors && f < (int)triColors.size()) out.triColors.push_back(triColors[f]);
             if (HasSlots()) out.triSlot.push_back(triSlot[f]);
+            if (HasParts()) out.triPart.push_back(triPart[f]);
         }
         if (HasSlots() && (int)out.triSlot.size() == out.TriangleCount()) out.slotColors = slotColors; else out.triSlot.clear();
+        if (HasParts() && (int)out.triPart.size() == out.TriangleCount()) out.partNames = partNames; else out.triPart.clear();
         out.RefreshNormals();
         DeleteFaces(faces);
         return out;
@@ -2260,23 +2378,25 @@ public:
         AttrGuard attrGuard_(*this);
         std::set<int> sel(usable.begin(), usable.end());
         const bool hadColors = HasFaceColors();
-        const bool hadSlots = HasSlots();
+        const bool hadSlots = HasSlots(), hadParts = HasParts();
         std::vector<int> out; out.reserve(triangles.size() * 2);
-        std::vector<int> outS;
+        std::vector<int> outS, outP;
         std::vector<Color> outC; if (hadColors) outC.reserve(triColors.size() * 2);
         for (int f = 0, n = TriangleCount(); f < n; ++f) {
             int i = f * 3, a = triangles[i], b = triangles[i + 1], c = triangles[i + 2];
             Color fc = (hadColors && f < (int)triColors.size()) ? triColors[f] : Color{1,1,1,1};
-            if (!sel.count(f)) { out.insert(out.end(), {a, b, c}); if (hadColors) outC.push_back(fc); if (hadSlots) outS.push_back(triSlot[f]); continue; }
+            if (!sel.count(f)) { out.insert(out.end(), {a, b, c}); if (hadColors) outC.push_back(fc); if (hadSlots) outS.push_back(triSlot[f]); if (hadParts) outP.push_back(triPart[f]); continue; }
             Vec3 ctr = (vertices[a] + vertices[b] + vertices[c]) * (1.0f / 3.0f);
             if (height != 0.0f) ctr += FaceNormal(f) * height;
             int m = (int)vertices.size(); vertices.push_back(ctr);
             out.insert(out.end(), {a, b, m,  b, c, m,  c, a, m});
             if (hadColors) { outC.push_back(fc); outC.push_back(fc); outC.push_back(fc); }
             if (hadSlots) outS.insert(outS.end(), 3, triSlot[f]);
+            if (hadParts) outP.insert(outP.end(), 3, triPart[f]);
         }
         triangles = std::move(out);
         if (hadSlots) triSlot = std::move(outS);
+        if (hadParts) triPart = std::move(outP);
         if (hadColors) triColors = std::move(outC);
         name = "";
         RefreshNormals();
@@ -2361,7 +2481,7 @@ public:
     void DeleteFaces(std::vector<int> faces) {
         AttrGuard attrGuard_(*this);
         const bool hadColors = HasFaceColors();
-        const bool hadSlots = HasSlots();
+        const bool hadSlots = HasSlots(), hadParts = HasParts();
         std::sort(faces.begin(), faces.end(), std::greater<int>());
         faces.erase(std::unique(faces.begin(), faces.end()), faces.end());   // a repeated number is one face
         for (int f : faces) {
@@ -2369,6 +2489,7 @@ public:
             if (i < 0 || i + 2 >= (int)triangles.size()) continue;
             triangles.erase(triangles.begin() + i, triangles.begin() + i + 3);
             if (hadSlots) triSlot.erase(triSlot.begin() + f);
+            if (hadParts) triPart.erase(triPart.begin() + f);
             if (hadColors && f < (int)triColors.size())   // keep per-face colors aligned
                 triColors.erase(triColors.begin() + f);
         }
@@ -2541,6 +2662,10 @@ public:
         Mesh base = *this;
         for (int i = 1; i < count; ++i)
             Add(base, {offset.x * (float)i, offset.y * (float)i, offset.z * (float)i});
+        if (base.HasParts()) {   // every copy keeps its parts exactly
+            triPart.clear();
+            for (int i = 0; i < count; ++i) triPart.insert(triPart.end(), base.triPart.begin(), base.triPart.end());
+        }
         name = "";
         ComputeSmoothNormals();
         return true;

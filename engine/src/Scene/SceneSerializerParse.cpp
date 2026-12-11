@@ -839,6 +839,29 @@ bool ParseStep(Scene& scene, ParseSession& S, bool clear,
                         int sl = 0; in >> sl;
                         mr->mesh.triSlot.push_back(sl < 0 ? 0 : (sl > 255 ? 255 : sl));
                     }
+                } else if (field == "meshparts") {
+                    // Per-triangle part id (-1 = none); ignored later if the count doesn't match.
+                    auto* mr = LastOf(go->GetComponents<MeshRenderer>());
+                    if (!mr) mr = go->AddComponent<MeshRenderer>();
+                    int pc = 0; in >> pc;
+                    if (!in || !countOk(pc, 1)) return bad("meshparts: bad count");
+                    mr->mesh.triPart.clear();
+                    mr->mesh.triPart.reserve(pc > 0 ? pc : 0);
+                    for (int i = 0; i < pc && in; ++i) {
+                        int p = -1; in >> p;
+                        mr->mesh.triPart.push_back(p < -1 ? -1 : (p > (1 << 20) ? -1 : p));
+                    }
+                } else if (field == "meshpartname") {
+                    // One part's name: its number, then the rest of the line.
+                    auto* mr = LastOf(go->GetComponents<MeshRenderer>());
+                    if (!mr) mr = go->AddComponent<MeshRenderer>();
+                    int idx = -1; in >> idx;
+                    std::string rest; std::getline(in, rest);
+                    if (!in && !in.eof()) return bad("meshpartname: bad line");
+                    if (idx < 0 || idx > (1 << 16)) return bad("meshpartname: bad part number");
+                    const std::size_t at = rest.find_first_not_of(' ');
+                    if ((int)mr->mesh.partNames.size() <= idx) mr->mesh.partNames.resize((std::size_t)idx + 1);
+                    mr->mesh.partNames[(std::size_t)idx] = at == std::string::npos ? std::string() : rest.substr(at);
                 } else if (field == "meshbevelw") {
                     auto* mr = LastOf(go->GetComponents<MeshRenderer>());
                     if (!mr) mr = go->AddComponent<MeshRenderer>();

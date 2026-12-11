@@ -388,6 +388,14 @@ void WriteComponentRecords(std::ostream& out, GameObject* go, const ObjectNumber
             for (const Color& c : mr->mesh.slotColors) out << " " << c.r << " " << c.g << " " << c.b << " " << c.a;
             out << "\n";
         }
+        // Parts (which named part each triangle belongs to, Mesh::triPart, and the names). Separate records so older
+        // scenes still load; a name is the rest of its line.
+        if (mr->mesh.HasParts() && !generated) {
+            out << "  meshparts " << mr->mesh.triPart.size();
+            for (int p : mr->mesh.triPart) out << " " << p;
+            out << "\n";
+            for (std::size_t i = 0; i < mr->mesh.partNames.size(); ++i) out << "  meshpartname " << i << " " << mr->mesh.partNames[i] << "\n";
+        }
         // Bevel weights (vertex pairs + weight), optional record.
         if (!mr->mesh.bevelWeights.empty() && !generated) {
             out << "  meshbevelw " << mr->mesh.bevelWeights.size();

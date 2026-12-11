@@ -35,6 +35,8 @@
 #include "okay/Components/MeshRenderer.hpp"
 #include "okay/Core/Game.hpp"
 #include "okay/Core/Log.hpp"
+#include "okay/Core/StringUtil.hpp"
+#include "okay/Math/Bounds.hpp"
 #include "okay/Core/Time.hpp"
 #include "okay/Modeling/MeshDescribe.hpp"
 #include "okay/Modeling/ModelViews.hpp"
@@ -65,8 +67,7 @@ namespace {
 using Clock = std::chrono::steady_clock;
 double Secs(Clock::time_point t) { return std::chrono::duration<double>(Clock::now() - t).count(); }
 
-std::string Lower(std::string s) { for (char& c : s) if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a'); return s; }
-bool Contains(const std::string& hay, const std::string& needle) { return Lower(hay).find(Lower(needle)) != std::string::npos; }
+bool Contains(const std::string& hay, const std::string& needle) { return str::LowerAscii(hay).find(str::LowerAscii(needle)) != std::string::npos; }
 double Num(const Value* v, double def = 0) { return v && v->IsNumber() ? v->number : def; }
 std::string Str(const Value* v, const std::string& def = {}) { return v && v->IsString() ? v->string : def; }
 bool Range(const Value* v, float& lo, float& hi) {
@@ -111,9 +112,14 @@ Mesh Combined(GameObject* root, const std::vector<GameObject*>& objects, int lod
     return all;
 }
 
-struct Box { Vec3 lo{1e30f, 1e30f, 1e30f}, hi{-1e30f, -1e30f, -1e30f}; bool any = false;
-    void Add(const Vec3& p) { lo = Vec3{std::min(lo.x, p.x), std::min(lo.y, p.y), std::min(lo.z, p.z)}; hi = Vec3{std::max(hi.x, p.x), std::max(hi.y, p.y), std::max(hi.z, p.z)}; any = true; }
-    Vec3 Size() const { return any ? hi - lo : Vec3{0, 0, 0}; } };
+/// A box round points (okay::Bounds), with its corners as lo / hi.
+struct Box {
+    Bounds b;
+    Vec3 lo{0, 0, 0}, hi{0, 0, 0};
+    bool any = false;
+    void Add(const Vec3& p) { b.Encapsulate(p); lo = b.Min(); hi = b.Max(); any = true; }
+    Vec3 Size() const { return any ? hi - lo : Vec3{0, 0, 0}; }
+};
 
 /// Only the faces whose part name contains one of `names` (any case); the whole mesh when `names` is empty.
 Mesh OnlyParts(const Mesh& m, const std::vector<std::string>& names) {

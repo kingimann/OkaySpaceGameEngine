@@ -170,6 +170,41 @@ The AI Agent tab became a chat (owner, 2026-12: "the chat like a real ai chat", 
 - `OKAY_AI_API_KEY` is read before `ANTHROPIC_API_KEY` and is also kept out of Claude Code's environment.
 - `OKAY_AI_CHAT_OPEN=1` opens the window when the editor starts.
 
+## AI chat: fewer tokens, faster, shows its progress (round 7, owner 2026-12-11)
+
+Owner: "That AI inside the editor uses too many tokens, make it more advanced so it works faster, shows its progress and
+uses less tokens." Measured first with a fake Messages API (`automation` "AI agent token use"): a scripted 22-request
+build (look, look up shapes, place a group, check, three screenshots, seven single edits, a follow-up). Where the tokens
+went before: the system prompt about 1,900 tokens on every request (about 36% of all input), the growing conversation the
+rest; command answers carried a `{"ok":true,"data":...}` wrapper, float noise (`-1.100000023841858`), empty child lists and
+the same long renderer note on every screenshot. What changed (all in `Agent`, on by default):
+- **Measured per request** (`AgentRequestStats`, `requestStats()`, `EstimateRequest`, `TokenReport`): instructions, loaded
+  tool definitions (deferred ones are not read), conversation, pictures (width x height / 750 from the PNG header), cleared
+  answers, the API's own usage and the wait. The chat shows it as the token line's tooltip; `okay agent` prints it.
+- **Compact answers, sized before they are first sent** (`ResultText`, `compactResults`, `resultItems`): data only, numbers
+  to 4 decimals, no empty `children`, a long text already sent in the reply written as a short note, lists over 50 cut
+  with how many more. Nothing already sent is edited later.
+- **Caching**: the system prompt is one text block with its own `cache_control` breakpoint (the tools and prompt stay
+  cached even when the conversation after them changes), plus the top-level automatic breakpoint for the conversation.
+- **No history edits during a reply.** Claude's thinking blocks are tied to the exact history before them (the Messages
+  API's history-editing check on Claude Opus 5.5), so the old mid-reply picture pruning could make them invalid. Old
+  answers and pictures are now cleared on the API's side (`context_management` with `clear_tool_uses_20250919`, beta
+  `context-management-2025-06-27`; trigger `clearOverTokens` 30,000, keep the newest `keepResults` calls and every call
+  of the latest turn, `clearAtLeast` 8,000 so the cache is rewritten rarely). Our own trim (old answers, old pictures down
+  to `keepImages` = 2, every thinking block) runs only when the next message starts, over `trimHistoryTokens` = 20,000.
+- **A shorter world-notes prompt** (`EngineRegistrySummary`): the same facts and tool names, shapes of one size listed
+  once, sizes as `1x1x1`.
+- **Fewer round trips**: the prompt asks for independent calls in one reply, many edits in one call (`world_build`,
+  `world_place`, `automation_batch`) and filters / limits. Calls in one reply already go back in one request; read-only
+  calls are not run on threads (the scene is not thread-safe), they share the tick budget.
+- **Progress** (`progress()`, `events()`): the plan's numbered items as a checklist, ticked as Claude writes "Step N:"
+  (the prompt asks for it), what runs now (with a bar from the job's progress for long commands), time, steps done of
+  steps, tokens and cost so far; events in order (started, request, answer, step started / waiting / done / failed /
+  skipped, finished). Stop (unchanged) skips the waiting steps and keeps Undo for the run.
+
+Numbers: see the `automation` run's "AI agent token use" lines (also in the PR); the estimate is bytes / 4 and is not the
+API's count. Not run against the real API or a real Claude Code (Claude Code keeps its own context and caching).
+
 ## World building, the engine registry, stability (round 5, owner 2026-12-09)
 
 Audit, decisions and the plan: `docs/design/claude_integration_audit.md`. In short:

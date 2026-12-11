@@ -36,7 +36,10 @@ const char* const kSystemPrompt =
     "a command name with '.' written as '_'). Look before you change (scene_hierarchy, scene_find, object_inspect); objects are "
     "named by id, a path such as Parent/Child, or a unique name. Prefer the specific commands; op_list and op_run reach every "
     "menu item; automation_describe explains a command.\n"
-    "For a task of several steps, begin with a short numbered plan. Every change is one undo step. Do not save the scene unless "
+    "For a task of several steps, begin with a short numbered plan, and begin the text before each item's tools with \"Step N:\" "
+    "(the editor shows it as progress). Save round trips: make independent calls together in one reply, put many edits in one call "
+    "(world_build, world_place, automation_batch), and ask only for what you need (filters, limits). A list in an answer may come as "
+    "{columns, rows}: one row per item. Every change is one undo step. Do not save the scene unless "
     "asked. A step the person refuses comes back as an error: respect it. A failed command says why: fix the call, do not "
     "repeat it unchanged. End a task with a short summary of what you did.\n"
     "Write Markdown: short paragraphs, lists, `code`, and fenced code blocks for scripts.";
@@ -594,7 +597,215 @@ std::string Agent::CutResult(const std::string& s, std::size_t n) {
     return s.substr(0, n) + "\n(cut: " + std::to_string(s.size() - n) + " more characters; ask for a narrower query)";
 }
 
+namespace {
+/// CompactResult's walk over an answer's data (see AgentSettings::compactResults).
+void CompactValue(json::Value& v, int maxItems, std::vector<std::size_t>* seen) {
+    if (v.IsNumber()) {
+        if (std::isfinite(v.number) && std::fabs(v.number) < 1e9 && v.number != std::floor(v.number)) {
+            const double r = std::round(v.number * 1e4) / 1e4;
+            v = json::Value::Num(r == 0.0 ? 0.0 : r);   // never "-0"
+        }
+        return;
+    }
+    if (v.IsString()) {
+        // A long text already sent in this reply (a renderer note, a hint each answer repeats) is sent once.
+        if (seen && v.string.size() >= 80) {
+            const std::size_t h = std::hash<std::string>()(v.string);
+            if (std::find(seen->begin(), seen->end(), h) != seen->end()) v = json::Value::Str("(the same text as in an earlier answer)");
+            else seen->push_back(h);
+        }
+        return;
+    }
+    if (v.IsArray()) {
+        const std::size_t n = v.array.size();
+        if (maxItems > 0 && n > (std::size_t)maxItems) v.array.resize((std::size_t)maxItems);
+        for (json::Value& x : v.array) CompactValue(x, maxItems, seen);
+        // Three or more objects with the same keys in the same order become a table: the keys once, then a row of values
+        // per object (a scene listing repeats "id", "name", "path", "components" ... on every row otherwise).
+        bool table = v.array.size() >= 3;
+        for (std::size_t i = 0; table && i < v.array.size(); ++i) {
+            const json::Value& o = v.array[i];
+            table = o.IsObject() && !o.object.empty() && o.object.size() == v.array[0].object.size();
+            for (std::size_t k = 0; table && k < o.object.size(); ++k) table = o.object[k].first == v.array[0].object[k].first;
+        }
+        std::string more;
+        if (maxItems > 0 && n > (std::size_t)maxItems)
+            more = "... " + std::to_string(n - (std::size_t)maxItems) + " more not shown (" + std::to_string(n) + " in all): narrow the query (filter, limit, offset) to see them";
+        if (table) {
+            json::Value cols = json::Value::Arr(), rows = json::Value::Arr();
+            for (const auto& kv : v.array[0].object) cols.Push(json::Value::Str(kv.first));
+            for (json::Value& o : v.array) {
+                json::Value row = json::Value::Arr();
+                for (auto& kv : o.object) row.Push(std::move(kv.second));
+                rows.Push(std::move(row));
+            }
+            v = json::Value::Obj().Set("columns", std::move(cols)).Set("rows", std::move(rows));
+            if (!more.empty()) v.Set("more", json::Value::Str(more));
+            return;
+        }
+        if (!more.empty()) v.array.push_back(json::Value::Str(more));
+        return;
+    }
+    if (v.IsObject()) {
+        std::vector<std::pair<std::string, json::Value>> kept;
+        for (auto& kv : v.object) {
+            if (kv.first == "children" && kv.second.IsArray() && kv.second.array.empty()) continue;   // a leaf: nothing to say
+            CompactValue(kv.second, maxItems, seen);
+            kept.push_back(std::move(kv));
+        }
+        v.object = std::move(kept);
+    }
+}
+} // namespace
+
+std::string Agent::ResultText(const Result& r, bool compact, std::size_t maxChars, int maxItems, std::vector<std::size_t>* seen) {
+    if (!compact) return CutResult(json::Write(r.ToJson()), maxChars);
+    json::Value v;
+    if (r.ok) {
+        v = r.data;   // is_error marks a failure, so a success is just its data
+        if (v.IsNull()) v = json::Value::Obj().Set("ok", json::Value::Boolean(true));
+    } else {
+        const json::Value full = r.ToJson();
+        v = json::Value::Obj().Set("error", full.Get("error") ? *full.Get("error") : json::Value());
+    }
+    CompactValue(v, maxItems, seen);
+    return CutResult(json::Write(v), maxChars);
+}
+
 long long Agent::EstimateTokens(const json::Value& messages) { return (long long)json::Write(messages).size() / 4; }
+
+namespace {
+/// The width and height of a base64 PNG (its IHDR, the first 24 bytes); false for anything else.
+bool PngSize(const std::string& b64, long long& w, long long& h) {
+    auto val = [](char c) -> int {
+        if (c >= 'A' && c <= 'Z') return c - 'A';
+        if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+        if (c >= '0' && c <= '9') return c - '0' + 52;
+        return c == '+' ? 62 : c == '/' ? 63 : -1;
+    };
+    unsigned char raw[24];
+    std::size_t n = 0;
+    for (std::size_t i = 0; i + 3 < b64.size() && n + 3 <= sizeof raw; i += 4) {
+        const int a = val(b64[i]), b = val(b64[i + 1]), c = val(b64[i + 2]), d = val(b64[i + 3]);
+        if (a < 0 || b < 0 || c < 0 || d < 0) return false;
+        const unsigned v = (unsigned)a << 18 | (unsigned)b << 12 | (unsigned)c << 6 | (unsigned)d;
+        raw[n++] = (unsigned char)(v >> 16); raw[n++] = (unsigned char)(v >> 8); raw[n++] = (unsigned char)v;
+    }
+    if (n < 24 || raw[1] != 'P' || raw[2] != 'N' || raw[3] != 'G') return false;
+    auto be = [&](int at) { return (long long)raw[at] << 24 | (long long)raw[at + 1] << 16 | (long long)raw[at + 2] << 8 | (long long)raw[at + 3]; };
+    w = be(16);
+    h = be(20);
+    return w > 0 && h > 0;
+}
+
+/// A picture's tokens as the Messages API documents them: width x height / 750, after a big one is scaled down to fit
+/// 1568 pixels on its long side (about 1,600 tokens at most). An unreadable one counts as the most.
+long long ImageTokens(const json::Value& block) {
+    const json::Value* src = block.Get("source");
+    const json::Value* data = src ? src->Get("data") : nullptr;
+    long long w = 0, h = 0;
+    if (!data || !data->IsString() || !PngSize(data->string, w, h)) return 1600;
+    double fw = (double)w, fh = (double)h;
+    const double longSide = std::max(fw, fh);
+    if (longSide > 1568.0) { fw *= 1568.0 / longSide; fh *= 1568.0 / longSide; }
+    return std::max(1LL, (long long)std::ceil(fw * fh / 750.0));
+}
+
+/// `v` with every image block replaced by a short stub; counts the pictures and their tokens on the way.
+void StripImages(json::Value& v, int& images, long long& tokens) {
+    if (v.IsArray()) { for (json::Value& x : v.array) StripImages(x, images, tokens); return; }
+    if (!v.IsObject()) return;
+    const json::Value* t = v.Get("type");
+    if (t && t->IsString() && t->string == "image") {
+        ++images;
+        tokens += ImageTokens(v);
+        v = json::Value::Obj().Set("type", json::Value::Str("image"));
+        return;
+    }
+    for (auto& kv : v.object) StripImages(kv.second, images, tokens);
+}
+} // namespace
+
+AgentRequestStats Agent::EstimateRequest(const json::Value& body) {
+    AgentRequestStats st;
+    if (const json::Value* sys = body.Get("system")) st.systemTokens = (long long)(sys->IsString() ? sys->string.size() : json::Write(*sys).size()) / 4;
+    if (const json::Value* tools = body.Get("tools")) if (tools->IsArray())
+        for (const json::Value& t : tools->array) {
+            ++st.toolsSent;
+            const json::Value* d = t.Get("defer_loading");
+            if (d && d->IsBool() && d->boolean) { ++st.toolsDeferred; continue; }   // read only once Claude searches for it
+            st.toolsTokens += (long long)json::Write(t).size() / 4;
+        }
+    const json::Value* m = body.Get("messages");
+    if (m) {
+        json::Value copy = *m;
+        StripImages(copy, st.images, st.imageTokens);
+        st.messagesTokens = (long long)json::Write(copy).size() / 4;
+    }
+    // Context editing (clear_tool_uses): over the trigger, the API clears every command answer but the newest `keep`
+    // ones, when that clears at least clear_at_least tokens. Counted here as the API documents it.
+    const json::Value* cm = body.Get("context_management");
+    const json::Value* edits = cm ? cm->Get("edits") : nullptr;
+    if (m && m->IsArray() && edits && edits->IsArray()) for (const json::Value& e : edits->array) {
+        const json::Value* type = e.Get("type");
+        if (!type || !type->IsString() || type->string.rfind("clear_tool_uses", 0) != 0) continue;
+        auto num = [&](const char* k) { const json::Value* o = e.Get(k); const json::Value* v = o ? o->Get("value") : nullptr; return v && v->IsNumber() ? (long long)v->number : 0LL; };
+        const long long trigger = num("trigger"), keep = num("keep"), atLeast = num("clear_at_least");
+        if (st.EstimatedInput() <= trigger) continue;
+        struct R { long long text, img; int images; };
+        std::vector<R> results;
+        for (const json::Value& msg : m->array) if (const json::Value* c = msg.Get("content")) if (c->IsArray())
+            for (const json::Value& b : c->array) {
+                const json::Value* bt = b.Get("type");
+                if (!bt || !bt->IsString() || bt->string != "tool_result") continue;
+                json::Value inner = b.Get("content") ? *b.Get("content") : json::Value();
+                R r{0, 0, 0};
+                StripImages(inner, r.images, r.img);
+                r.text = (long long)json::Write(inner).size() / 4;
+                results.push_back(r);
+            }
+        if ((long long)results.size() <= keep) continue;
+        long long text = 0, img = 0;
+        int pics = 0;
+        for (std::size_t i = 0; i + (std::size_t)keep < results.size(); ++i) { text += results[i].text; img += results[i].img; pics += results[i].images; }
+        if (text + img < atLeast) continue;
+        st.messagesTokens -= text;
+        st.imageTokens -= img;
+        st.images -= pics;
+        st.clearedTokens += text + img;
+    }
+    return st;
+}
+
+std::string Agent::TokenReport() const {
+    if (m_stats.empty()) return onPlan() ? std::string("Claude Code counts its own tokens: ") + std::to_string(tokensUsed()) + " so far." : std::string();
+    long long sys = 0, tools = 0, msgs = 0, img = 0, cleared = 0;
+    double secs = 0;
+    for (const AgentRequestStats& r : m_stats) {
+        sys += r.systemTokens; tools += r.toolsTokens; msgs += r.messagesTokens; img += r.imageTokens; secs += r.seconds; cleared += r.clearedTokens;
+    }
+    const AgentRequestStats& last = m_stats.back();
+    std::string s = std::to_string(m_stats.size()) + (m_stats.size() == 1 ? " request" : " requests") + ", " + chat::Grouped(tokensUsed()) + " tokens";
+    if (!onPlan()) s += ", about $" + numparse::FixedText(costUsd(), 3);
+    s += ".\nRead by Claude over all requests (estimated): instructions " + chat::Grouped(sys) + ", tool list " + chat::Grouped(tools) +
+         ", conversation " + chat::Grouped(msgs) + ", pictures " + chat::Grouped(img) + ".";
+    if (cleared > 0) s += "\nOld command answers cleared by the API: " + chat::Grouped(cleared) + " (estimated).";
+    s += "\nThe last request: " + chat::Grouped(last.EstimatedInput()) + " tokens (" + std::to_string(last.toolsSent - last.toolsDeferred) + " of " +
+         std::to_string(last.toolsSent) + " tool definitions loaded, " + std::to_string(last.images) + " pictures).";
+    if (m_usage.cacheRead + m_usage.cacheWrite > 0)
+        s += "\nFrom the cache: " + chat::Grouped(m_usage.cacheRead) + " read (a tenth of the price), " + chat::Grouped(m_usage.cacheWrite) + " written.";
+    // The biggest command answers: what to narrow first.
+    std::vector<const AgentStep*> big;
+    for (const AgentStep& st : m_steps) if (st.sentChars > 0) big.push_back(&st);
+    std::sort(big.begin(), big.end(), [](const AgentStep* a, const AgentStep* b) { return a->sentChars > b->sentChars; });
+    if (!big.empty()) {
+        s += "\nBiggest answers:";
+        for (std::size_t i = 0; i < big.size() && i < 3; ++i) s += (i ? ", " : " ") + big[i]->command + " (" + chat::Grouped(big[i]->sentChars / 4) + ")";
+        s += ".";
+    }
+    s += "\nWaiting for Claude: " + numparse::FixedText(secs, 1) + " s.";
+    return s;
+}
 
 bool Agent::TrimOldResults(json::Value& messages, long long overTokens, int keep) {
     if (overTokens <= 0 || !messages.IsArray() || EstimateTokens(messages) <= overTokens) return false;
@@ -666,7 +877,7 @@ int Agent::DropOldImages(json::Value& messages, int keep) {
             }
         }
     }
-    if ((int)found.size() <= keep * 2) return 0;
+    if ((int)found.size() <= keep) return 0;
     auto field = [](json::Value& v, const char* key) -> json::Value* { for (auto& kv : v.object) if (kv.first == key) return &kv.second; return nullptr; };
     const std::size_t drop = found.size() - (std::size_t)keep;
     for (std::size_t i = 0; i < drop; ++i) {
@@ -683,7 +894,11 @@ json::Value Agent::RequestBody() const {
     json::Value body = json::Value::Obj();
     body.Set("model", json::Value::Str(m_settings.model));
     body.Set("max_tokens", json::Value::Num(m_settings.maxOutputTokens));
-    body.Set("system", json::Value::Str(SystemPrompt(m_settings)));
+    // The system prompt is one text block with its own cache breakpoint: the tools and the prompt (the part that never
+    // changes in a chat) are read from the cache even when the conversation after them changes. The top-level
+    // cache_control below caches the growing conversation too.
+    body.Set("system", json::Value::Arr().Push(json::Value::Obj().Set("type", json::Value::Str("text")).Set("text", json::Value::Str(SystemPrompt(m_settings)))
+                                                   .Set("cache_control", json::Value::Obj().Set("type", json::Value::Str("ephemeral")))));
     // Only the tools the chat's settings offer: none in "chat only", the read-only ones in "look only", and only the
     // chosen groups. The whole table is the biggest part of each request, so this is where the tokens are saved.
     // With tool search (the default), every allowed tool is sent with "defer_loading": true after the one tool that is
@@ -713,6 +928,23 @@ json::Value Agent::RequestBody() const {
     }
     body.Set("messages", m_messages);
     body.Set("cache_control", json::Value::Obj().Set("type", json::Value::Str("ephemeral")));   // the tools and history are re-sent each turn
+    if (m_settings.clearOverTokens > 0 && cs.toolMode != chat::ToolMode::ChatOnly && ContextEditingForModel(m_settings.model)) {
+        // Every call of the latest turn stays (Claude has not read their answers yet), and at least keepResults.
+        int lastTurn = 0;
+        for (std::size_t i = m_messages.array.size(); i-- > 0;) {
+            const json::Value* role = m_messages.array[i].Get("role");
+            if (!role || !role->IsString() || role->string != "assistant") continue;
+            if (const json::Value* c = m_messages.array[i].Get("content")) if (c->IsArray())
+                for (const json::Value& b : c->array) if (const json::Value* t = b.Get("type")) lastTurn += t->IsString() && t->string == "tool_use";
+            break;
+        }
+        auto amount = [](const char* type, long long v) { return json::Value::Obj().Set("type", json::Value::Str(type)).Set("value", json::Value::Num((double)v)); };
+        json::Value edit = json::Value::Obj().Set("type", json::Value::Str("clear_tool_uses_20250919"))
+                               .Set("trigger", amount("input_tokens", m_settings.clearOverTokens))
+                               .Set("keep", amount("tool_uses", std::max<long long>(std::max(1, m_settings.keepResults), lastTurn)))
+                               .Set("clear_at_least", amount("input_tokens", std::max<long long>(0, m_settings.clearAtLeast)));
+        body.Set("context_management", json::Value::Obj().Set("edits", json::Value::Arr().Push(std::move(edit))));
+    }
     if (UsesServerFallbacks(m_settings.model)) body.Set("fallbacks", json::Value::Str("default"));
     const std::string effort = EffortForModel(m_settings.model, cs.effort);
     if (!effort.empty()) body.Set("output_config", json::Value::Obj().Set("effort", json::Value::Str(effort)));
@@ -783,6 +1015,12 @@ bool Agent::Begin(const std::string& task, bool followUp) {
     m_streamFed = 0;
     m_tally.Reset();
     m_usage = chat::Usage();
+    m_stats.clear();
+    m_events.clear();
+    m_seenTexts.clear();
+    m_planMarker = 0;
+    m_startedAt = std::chrono::steady_clock::now();
+    m_endedAt = {};
     ++m_revision;
     if (!followUp) {   // a new conversation
         m_messages = json::Value::Arr();
@@ -816,8 +1054,16 @@ bool Agent::Begin(const std::string& task, bool followUp) {
     }
     // A long chat: the old command answers are replaced by a short note, once, here at the start of a follow-up (not in
     // the middle of a reply's tool calls, and not on every turn, so the cached prefix is rewritten only this once).
-    if (followUp && !onPlan() && TrimOldResults(m_messages, m_settings.trimHistoryTokens, m_settings.keepResults))
-        Note("The chat is long: old command answers were replaced by a short note to save tokens.");
+    if (followUp && !onPlan()) {
+        const bool trimmed = TrimOldResults(m_messages, m_settings.trimHistoryTokens, m_settings.keepResults);
+        if (trimmed) Note("The chat is long: old command answers were replaced by a short note to save tokens.");
+        // Old pictures leave here too (never in the middle of a reply): the history is edited once, so every thinking
+        // block goes with them (Claude's thinking is tied to the history it saw; none is replayed after an edit).
+        if (const int dropped = DropOldImages(m_messages, m_settings.keepImages)) {
+            if (!trimmed) StripThinking(m_messages);
+            Note("Old pictures (" + std::to_string(dropped) + ") were taken out of the conversation to save tokens.");
+        }
+    }
     if (userContent.array.empty()) {
         m_messages.Push(json::Value::Obj().Set("role", json::Value::Str("user")).Set("content", json::Value::Str(m_task)));
     } else {
@@ -825,6 +1071,7 @@ bool Agent::Begin(const std::string& task, bool followUp) {
         m_messages.Push(json::Value::Obj().Set("role", json::Value::Str("user")).Set("content", std::move(userContent)));
     }
     Note("Task: " + m_task);
+    Event(AgentEvent::Kind::Started, 0, m_task);
     if (onPlan()) {
         // A session tag the run's okay mcp hands to the editor, so the approval gate asks only for this run's calls.
         std::uint8_t raw[12];
@@ -874,9 +1121,16 @@ void Agent::SendRequest() {
     AgentHttpRequest req;
     req.url = m_settings.endpoint;
     req.headers = {"content-type: application/json", "anthropic-version: 2023-06-01", "x-api-key: " + m_key};
-    if (UsesServerFallbacks(m_settings.model)) req.headers.push_back("anthropic-beta: server-side-fallback-2026-07-01");
-    req.body = json::Write(RequestBody());
+    const json::Value body = RequestBody();
+    std::string betas;
+    if (UsesServerFallbacks(m_settings.model)) betas = "server-side-fallback-2026-07-01";
+    if (body.Get("context_management")) betas += (betas.empty() ? "" : ",") + std::string(kContextEditingBeta);
+    if (!betas.empty()) req.headers.push_back("anthropic-beta: " + betas);
+    req.body = json::Write(body);
     req.stream = m_settings.chat.stream;
+    m_stats.push_back(EstimateRequest(body));
+    m_stats.back().request = m_requests + 1;
+    m_sentAt = std::chrono::steady_clock::now();
     m_sse.Reset();
     m_stream.Reset();
     m_streamFed = 0;
@@ -884,6 +1138,7 @@ void Agent::SendRequest() {
     m_state = State::Thinking;
     m_inFlight = true;
     Note("Asking " + m_settings.model + " (request " + std::to_string(m_requests) + ")...");
+    Event(AgentEvent::Kind::Request, m_requests, "Asking Claude (request " + std::to_string(m_requests) + ")");
     m_transport->Start(req);
 }
 
@@ -971,7 +1226,9 @@ void Agent::TakeResponse(const AgentHttpResponse& r) {
         m_inTokens += n("input_tokens") + n("cache_creation_input_tokens") + n("cache_read_input_tokens");
         m_outTokens += n("output_tokens");
         m_usage += chat::Usage::From(u);
+        if (!m_stats.empty()) m_stats.back().usage = chat::Usage::From(u);
     }
+    if (!m_stats.empty()) m_stats.back().seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - m_sentAt).count();
     const json::Value* content = v.Get("content");
     const json::Value* stop = v.Get("stop_reason");
     const std::string stopReason = stop && stop->IsString() ? stop->string : std::string();
@@ -979,6 +1236,11 @@ void Agent::TakeResponse(const AgentHttpResponse& r) {
     if (!content || !content->IsArray()) { Finish(State::Failed, "The API's answer has no content."); return; }
     // The assistant's turn goes back into the conversation unchanged (thinking blocks included, as the API asks).
     m_messages.Push(json::Value::Obj().Set("role", json::Value::Str("assistant")).Set("content", *content));
+    {
+        int calls = 0;
+        for (const json::Value& b : content->array) if (const json::Value* t = b.Get("type")) calls += t->IsString() && t->string == "tool_use";
+        Event(AgentEvent::Kind::Answer, m_requests, calls ? std::to_string(calls) + (calls == 1 ? " step to run" : " steps to run") : std::string("an answer"));
+    }
     m_queue.clear();
     m_pendingResults = json::Value::Arr();
     for (const json::Value& b : content->array) {
@@ -989,6 +1251,7 @@ void Agent::TakeResponse(const AgentHttpResponse& r) {
             if (!t || !t->IsString() || t->string.empty()) continue;
             if (m_plan.empty()) m_plan = t->string;
             m_final = t->string;
+            m_planMarker = std::max(m_planMarker, StepMarker(t->string));
             if (!m_turnText.empty()) m_turnText += "\n\n";
             m_turnText += t->string;
             ++m_revision;
@@ -1016,6 +1279,7 @@ void Agent::TakeResponse(const AgentHttpResponse& r) {
                 m_steps.push_back(std::move(s));
                 continue;
             }
+            if (!m_stats.empty()) ++m_stats.back().toolCalls;
             m_steps.push_back(std::move(s));
             m_queue.push_back(m_steps.size() - 1);
         }
@@ -1075,9 +1339,11 @@ void Agent::RunNextTool() {
             s.state = AgentStep::State::WaitingApproval;
             m_state = State::WaitingApproval;
             Note("Step " + std::to_string(s.index) + " waits for your approval: " + s.plain);
+            Event(AgentEvent::Kind::StepWaiting, s.index, s.plain);
             return;
         }
         s.state = AgentStep::State::Running;
+        Event(AgentEvent::Kind::StepStarted, s.index, s.plain);
         s.undoSteps = m_host.UndoCount();   // the count before; FinishTool turns it into the steps this command made
         RunOptions ro;
         ro.background = true;   // a long command goes on as a job; Tick follows it
@@ -1100,9 +1366,13 @@ void Agent::FinishTool(AgentStep& s, Result r) {
     s.state = r.ok ? AgentStep::State::Done : AgentStep::State::Failed;
     s.summary = s.plain + (r.ok ? " - done" : " - did not work: " + r.error.message);
     Note("Step " + std::to_string(s.index) + ": " + s.summary);
+    Event(r.ok ? AgentEvent::Kind::StepDone : r.error.code == code::Refused ? AgentEvent::Kind::StepSkipped : AgentEvent::Kind::StepFailed, s.index, s.summary);
     // The tool_result: the command's answer as JSON text (cut to a size), and the pictures it made.
     json::Value blocks = json::Value::Arr();
-    blocks.Push(json::Value::Obj().Set("type", json::Value::Str("text")).Set("text", json::Value::Str(CutResult(json::Write(r.ToJson()), (std::size_t)std::max(200, m_settings.resultChars)))));
+    const std::string text = ResultText(r, m_settings.compactResults, (std::size_t)std::max(200, m_settings.resultChars), m_settings.resultItems, &m_seenTexts);
+    s.sentChars = (int)text.size();
+    s.sentImages = (int)r.attachments.size();
+    blocks.Push(json::Value::Obj().Set("type", json::Value::Str("text")).Set("text", json::Value::Str(text)));
     for (const Attachment& a : r.attachments)
         blocks.Push(json::Value::Obj().Set("type", json::Value::Str("image"))
                         .Set("source", json::Value::Obj().Set("type", json::Value::Str("base64")).Set("media_type", json::Value::Str(a.mimeType)).Set("data", json::Value::Str(a.base64))));
@@ -1118,9 +1388,7 @@ void Agent::FinishTool(AgentStep& s, Result r) {
     // Every tool_use of the turn has its result: all of them go back in one user message.
     m_messages.Push(json::Value::Obj().Set("role", json::Value::Str("user")).Set("content", m_pendingResults));
     m_pendingResults = json::Value::Arr();
-    if (const int dropped = DropOldImages(m_messages, m_settings.keepImages))
-        Note("Old pictures (" + std::to_string(dropped) + ") were taken out of the conversation to save tokens.");
-    SendRequest();
+    SendRequest();   // the history only grows during a reply: old answers and pictures are cleared on the API's side
 }
 
 void Agent::Approve(bool yes, bool always) {
@@ -1142,6 +1410,7 @@ void Agent::Approve(bool yes, bool always) {
         return;
     }
     if (always) m_askAlways = false;
+    Event(AgentEvent::Kind::StepStarted, s.index, s.plain);
     const Command* c = m_registry.Find(s.command);
     s.undoSteps = m_host.UndoCount();
     RunOptions ro;
@@ -1168,7 +1437,10 @@ void Agent::Stop() {
     for (std::size_t i : m_queue) {
         AgentStep& s = m_steps[i];
         if (!s.job.empty()) { m_host.jobs().Cancel(s.job); s.job.clear(); }
-        if (s.state == AgentStep::State::WaitingApproval || s.state == AgentStep::State::Running) s.state = AgentStep::State::Skipped;
+        if (s.state == AgentStep::State::WaitingApproval || s.state == AgentStep::State::Running) {
+            s.state = AgentStep::State::Skipped;
+            Event(AgentEvent::Kind::StepSkipped, s.index, s.plain + " - not run (stopped)");
+        }
     }
     m_queue.clear();
     Finish(State::Stopped, "Stopped by the person.");
@@ -1184,6 +1456,8 @@ void Agent::Finish(State s, const std::string& why) {
     m_state = s;
     if (s == State::Failed) m_error = why;
     else if (!why.empty()) m_error = why;
+    m_endedAt = std::chrono::steady_clock::now();
+    Event(AgentEvent::Kind::Finished, 0, std::string(s == State::Done ? "Done" : s == State::Stopped ? "Stopped" : "Failed") + (why.empty() ? std::string() : ": " + why));
     const std::string cost = numparse::FixedText(costUsd(), 3);
     Note(std::string(s == State::Done ? "Done" : s == State::Stopped ? "Stopped" : "Failed") + (why.empty() ? std::string() : ": " + why) +
          " (" + std::to_string(tokensUsed()) + " tokens, " + (onPlan() ? std::string("on your Claude plan") : std::string("about $") + cost) + ", " +
@@ -1203,5 +1477,141 @@ bool Agent::UndoRun() {
     m_undoSteps = 0;
     return true;
 }
+
+// ---- Progress ------------------------------------------------------------------------------------------------------
+
+const char* AgentEventName(AgentEvent::Kind k) {
+    switch (k) {
+    case AgentEvent::Kind::Started: return "started";
+    case AgentEvent::Kind::Request: return "request";
+    case AgentEvent::Kind::Answer: return "answer";
+    case AgentEvent::Kind::StepStarted: return "step started";
+    case AgentEvent::Kind::StepWaiting: return "step waiting";
+    case AgentEvent::Kind::StepDone: return "step done";
+    case AgentEvent::Kind::StepFailed: return "step failed";
+    case AgentEvent::Kind::StepSkipped: return "step skipped";
+    case AgentEvent::Kind::Finished: return "finished";
+    }
+    return "event";
+}
+
+void Agent::Event(AgentEvent::Kind k, int step, const std::string& text) {
+    AgentEvent e;
+    e.kind = k;
+    e.step = step;
+    e.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - m_startedAt).count();
+    e.text = text;
+    m_events.push_back(std::move(e));
+    if (m_events.size() > 2000) m_events.erase(m_events.begin(), m_events.begin() + 1000);   // a very long run keeps the newest
+    ++m_revision;
+}
+
+std::vector<std::string> Agent::PlanItems(const std::string& text) {
+    // Lines that start with a number and "." or ")" (after spaces or Markdown bold), in the order written.
+    std::vector<std::string> items;
+    std::size_t at = 0;
+    while (at <= text.size()) {
+        std::size_t end = text.find('\n', at);
+        if (end == std::string::npos) end = text.size();
+        std::string line = text.substr(at, end - at);
+        at = end + 1;
+        std::size_t i = 0;
+        while (i < line.size() && (line[i] == ' ' || line[i] == '*')) ++i;
+        const std::size_t digits = i;
+        while (i < line.size() && std::isdigit((unsigned char)line[i])) ++i;
+        if (i == digits || i - digits > 3 || i >= line.size() || (line[i] != '.' && line[i] != ')')) continue;
+        std::string item = line.substr(i + 1);
+        while (!item.empty() && (item.front() == ' ' || item.front() == '*')) item.erase(item.begin());
+        while (!item.empty() && (item.back() == ' ' || item.back() == '*' || item.back() == '\r')) item.pop_back();
+        if (!item.empty()) items.push_back(item.size() > 160 ? item.substr(0, 157) + "..." : item);
+    }
+    if (items.size() < 2) items.clear();
+    return items;
+}
+
+int Agent::StepMarker(const std::string& text) {
+    int best = 0;
+    std::size_t at = 0;
+    while (at < text.size()) {
+        std::size_t end = text.find('\n', at);
+        if (end == std::string::npos) end = text.size();
+        std::size_t i = at;
+        while (i < end && (text[i] == ' ' || text[i] == '*' || text[i] == '#')) ++i;
+        if (end - i > 5 && (text.compare(i, 5, "Step ") == 0 || text.compare(i, 5, "step ") == 0)) {
+            i += 5;
+            int n = 0, digits = 0;
+            while (i < end && std::isdigit((unsigned char)text[i]) && digits < 3) { n = n * 10 + (text[i] - '0'); ++i; ++digits; }
+            if (digits > 0) best = std::max(best, n);
+        }
+        at = end + 1;
+    }
+    return best;
+}
+
+AgentProgress Agent::progress() const {
+    AgentProgress p;
+    p.plan = PlanItems(m_plan);
+    const bool over = !Running() && m_state != State::Idle;
+    if (!p.plan.empty()) {
+        const int n = (int)p.plan.size();
+        if (m_state == State::Done) p.planDone = n;
+        else if (m_planMarker > 0) { p.planCurrent = std::min(m_planMarker, n); p.planDone = p.planCurrent - 1; }
+    }
+    for (const AgentStep& s : m_steps) {
+        ++p.stepsTotal;
+        if (s.state == AgentStep::State::Done || s.state == AgentStep::State::Failed || s.state == AgentStep::State::Skipped) ++p.stepsDone;
+    }
+    p.requests = m_requests;
+    p.tokens = tokensUsed();
+    p.costUsd = costUsd();
+    p.onPlan = onPlan();
+    if (m_startedAt != std::chrono::steady_clock::time_point{}) {
+        const auto end = over && m_endedAt != std::chrono::steady_clock::time_point{} ? m_endedAt : std::chrono::steady_clock::now();
+        p.seconds = std::chrono::duration<double>(end - m_startedAt).count();
+    }
+    switch (m_state) {
+    case State::Thinking: p.current = onPlan() ? "Claude Code is working" : "Waiting for Claude (request " + std::to_string(m_requests) + ")"; break;
+    case State::WaitingApproval:
+        if (const AgentStep* w = WaitingStep()) p.current = "Waiting for your approval: " + w->plain;
+        else p.current = "Waiting for your approval";
+        break;
+    case State::Running:
+        if (!m_queue.empty()) {
+            const AgentStep& s = m_steps[m_queue.front()];
+            p.current = s.plain;
+            if (!s.job.empty()) if (const JobInfo* j = m_host.jobs().Find(s.job)) {
+                if (j->total > 0.0) p.fraction = std::min(1.0, std::max(0.0, j->progress / j->total));
+                if (!j->message.empty()) p.current += " - " + j->message;
+            }
+        } else {
+            p.current = onPlan() ? "Claude Code is working" : "Working";
+        }
+        break;
+    default: p.current = StateName(m_state); break;
+    }
+    return p;
+}
+
+int Agent::StripThinking(json::Value& messages) {
+    if (!messages.IsArray()) return 0;
+    int n = 0;
+    for (json::Value& m : messages.array) {
+        json::Value* content = nullptr;
+        for (auto& kv : m.object) if (kv.first == "content") content = &kv.second;
+        if (!content || !content->IsArray()) continue;
+        std::vector<json::Value> kept;
+        for (json::Value& b : content->array) {
+            const json::Value* t = b.Get("type");
+            if (t && t->IsString() && (t->string == "thinking" || t->string == "redacted_thinking")) { ++n; continue; }
+            kept.push_back(std::move(b));
+        }
+        if (kept.empty() && !content->array.empty())
+            kept.push_back(json::Value::Obj().Set("type", json::Value::Str("text")).Set("text", json::Value::Str("(earlier reasoning removed)")));
+        content->array = std::move(kept);
+    }
+    return n;
+}
+
+bool Agent::ContextEditingForModel(const std::string& model) { return !StartsWithAny(model, {"claude-3"}); }
 
 } // namespace okay::automation

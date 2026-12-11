@@ -17,6 +17,7 @@
 // Written from the editor's own ImGui-named calls (OkayUI underneath) and Chat.hpp's Markdown blocks. Our own code.
 #include "AutomationEditor.hpp"
 #include "okay/Automation/ChatLayout.hpp"
+#include "okay/Core/NumberParse.hpp"   // FixedText: the cost written the same on every runtime
 
 #include "ClaudeConnect.hpp"
 #include "imgui.h"
@@ -343,6 +344,12 @@ void DrawMessage(EditorAgent& a, ch::Conversation& c, std::size_t i, ImVec2 pos,
         if (m.undoSteps > 0) u += "  \xC2\xB7  " + std::to_string(m.undoSteps) + (m.undoSteps == 1 ? " undo step" : " undo steps");
         u = FitText(u, (pos.x + w - bx - 8.0f) / 0.9f);
         dl->AddText(font, ImGui::GetFontSize() * fs * 0.9f, ImVec2(bx + 4.0f, y), kTextMuted, u.c_str(), u.c_str() + u.size());
+        // The last reply's token breakdown: what Claude read (instructions, tool list, conversation, pictures), the cache,
+        // the biggest command answers and the time spent waiting.
+        if (isLastReply && a.agent && ImGui::IsWindowHovered() && ImGui::IsMouseHoveringRect(ImVec2(bx, y), ImVec2(pos.x + w, y + lh))) {
+            const std::string report = a.agent->TokenReport();
+            if (!report.empty()) ImGui::SetTooltip("%s", report.c_str());
+        }
     }
     ImGui::PopID();
 }
@@ -504,15 +511,35 @@ void DrawInput(EditorAgent& a, okay::editor::EditorState& ed) {
     View& v = V();
     const ch::ChatSettings& cs = a.settings.chat;
     const bool running = a.Running();
-    // The reply going on: its state, steps and tokens so far.
+    // The reply going on: its plan as a checklist, what it is doing now (with a bar for a long command), the time, the
+    // steps, the tokens and the cost so far. Stop (next to the input) ends it at once.
     if (a.agent && running) {
         const okay::automation::Agent& g = *a.agent;
-        const ch::Usage u = g.usage();
-        std::string line = okay::automation::Agent::StateName(g.state());
-        if (!g.steps().empty()) line += "  \xC2\xB7  step " + std::to_string(g.steps().size());
-        if (u.Total() > 0) line += "  \xC2\xB7  " + ch::Grouped(u.Total()) + " tokens";
-        line = FitText(line, ImGui::GetContentRegionAvail().x);
-        ImGui::TextColored(g.state() == okay::automation::Agent::State::WaitingApproval ? kAsk : kMuted, "%s", line.c_str());
+        const okay::automation::AgentProgress p = g.progress();
+        const float availW = ImGui::GetContentRegionAvail().x;
+        for (std::size_t k = 0; k < p.plan.size() && k < 12; ++k) {
+            const int item = (int)k + 1;
+            const bool done = item <= p.planDone;
+            const bool now = item == p.planCurrent;
+            const std::string row = std::string(done ? "[x] " : now ? "[>] " : "[ ] ") + p.plan[k];
+            ImGui::TextColored(done ? kGood : now ? kAsk : kMuted, "%s", FitText(row, availW).c_str());
+        }
+        const bool asking = g.state() == okay::automation::Agent::State::WaitingApproval;
+        ImGui::TextColored(asking ? kAsk : kMuted, "%s", FitText(p.current, availW).c_str());
+        if (p.fraction >= 0.0) ImGui::ProgressBar((float)p.fraction, ImVec2(availW, 0.0f));
+        char secs[32];
+        std::snprintf(secs, sizeof secs, "%d:%02d", (int)p.seconds / 60, (int)p.seconds % 60);
+        std::string line = secs;
+        if (p.stepsTotal > 0) line += "  \xC2\xB7  " + std::to_string(p.stepsDone) + " of " + std::to_string(p.stepsTotal) + " steps done";
+        if (p.tokens > 0) line += "  \xC2\xB7  " + ch::Grouped(p.tokens) + " tokens";
+        if (!p.onPlan && p.costUsd > 0.0) {
+            line += "  \xC2\xB7  about $" + okay::numparse::FixedText(p.costUsd, 3);
+        }
+        ImGui::TextColored(kMuted, "%s", FitText(line, availW).c_str());
+        if (ImGui::IsItemHovered()) {
+            const std::string report = g.TokenReport();
+            ImGui::SetTooltip("%s", report.empty() ? "Time since you sent the message, steps run, tokens and the estimated cost so far." : report.c_str());
+        }
     }
     DrawApproval(a);
     // A chip for the selected object: ticked, the next message tells Claude which object is selected.

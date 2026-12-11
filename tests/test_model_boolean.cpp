@@ -4,6 +4,7 @@
 // (UVs, slots, parts, flat faces stay flat), slightly open inputs, the self-crossing repair, and the time against the
 // voxel sampling the old boolean was built on. With OKAY_SHOT_DIR set it saves pictures of the hard-surface results.
 #include "test_framework.hpp"
+#include "model_fixture_util.hpp"
 #include "okay/Modeling/Boolean.hpp"
 #include "okay/Modeling/ModelOps.hpp"
 #include "okay/Modeling/ModelViews.hpp"
@@ -23,29 +24,8 @@ using namespace okay::modeling;
 
 namespace {
 
-double Volume(const Mesh& m) {
-    double v = 0;
-    for (std::size_t i = 0; i + 2 < m.triangles.size(); i += 3) {
-        const Vec3 &a = m.vertices[(std::size_t)m.triangles[i]], &b = m.vertices[(std::size_t)m.triangles[i + 1]], &c = m.vertices[(std::size_t)m.triangles[i + 2]];
-        v += ((double)a.x * ((double)b.y * c.z - (double)b.z * c.y) - (double)a.y * ((double)b.x * c.z - (double)b.z * c.x) + (double)a.z * ((double)b.x * c.y - (double)b.y * c.x)) / 6.0;
-    }
-    return v;
-}
-// Closed and two-manifold by place: every edge (corners joined by exact place) is used once each way.
-bool ClosedByPlace(const Mesh& m) {
-    if (m.triangles.empty()) return false;
-    std::map<std::tuple<float, float, float>, int> id;
-    std::vector<int> w(m.vertices.size());
-    for (std::size_t i = 0; i < m.vertices.size(); ++i) w[i] = id.emplace(std::make_tuple(m.vertices[i].x, m.vertices[i].y, m.vertices[i].z), (int)id.size()).first->second;
-    std::map<std::pair<int, int>, int> dir;
-    for (std::size_t i = 0; i + 2 < m.triangles.size(); i += 3)
-        for (int k = 0; k < 3; ++k) dir[{w[(std::size_t)m.triangles[i + (std::size_t)k]], w[(std::size_t)m.triangles[i + (std::size_t)((k + 1) % 3)]]}] += 1;
-    for (const auto& kv : dir) {
-        auto r = dir.find({kv.first.second, kv.first.first});
-        if (kv.second != 1 || r == dir.end() || r->second != 1) return false;
-    }
-    return true;
-}
+double Volume(const Mesh& m) { return fx::MeshVolume(m); }
+bool ClosedByPlace(const Mesh& m) { return fx::ClosedByPlace(m); }
 int ZeroAreaFaces(const Mesh& m, double rel = 1e-12) {
     Vec3 lo, hi; m.Bounds(lo, hi);
     const double s = std::max(1e-9, (double)(hi - lo).Magnitude());

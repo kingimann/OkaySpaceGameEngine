@@ -95,6 +95,8 @@ Mesh VolumeSurface(const std::function<float(const Vec3&)>& distance, const Vec3
 
 /// The shapes blended in order (the first is added; Subtract cuts, Intersect keeps the overlap), as a closed mesh.
 Mesh BuildVolume(const std::vector<VolumeStep>& steps, const VolumeOptions& options = VolumeOptions(), VolumeReport* report = nullptr);
+/// A box around the shapes that add (false when none adds).
+bool VolumeBounds(const std::vector<VolumeStep>& steps, Vec3& lo, Vec3& hi);
 /// The distance of a list of steps at p.
 float VolumeDistance(const std::vector<VolumeStep>& steps, const Vec3& p);
 

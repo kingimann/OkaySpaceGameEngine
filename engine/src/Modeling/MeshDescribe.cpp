@@ -916,7 +916,24 @@ MeshRepairReport RepairMesh(Mesh& mesh, bool fillHoles, const MeshCheckLimits& l
     if (crossings) {
         BooleanReport br;
         Mesh merged = ResolveSelfCrossings(mesh, BooleanOptions(), &br);
-        if (br.crossingPairs > 0 && !merged.triangles.empty()) {
+        // Kept only when it is better: fewer crossing faces and no check row failing that passed before (a model whose
+        // pieces are not closed can come out with open or shared edges; then it is left as it was and said so).
+        bool better = br.crossingPairs > 0 && !merged.triangles.empty();
+        if (better) {
+            MeshCheckLimits deep = limits;
+            deep.highDetail = true;
+            const MeshCheckReport now = CheckMesh(mesh, deep), then = CheckMesh(merged, deep);
+            for (const char* code : {"open_edges", "shared_edges", "zero_area_faces", "inside_out", "spikes"}) {
+                const MeshCheckRow* a = now.Find(code);
+                const MeshCheckRow* b = then.Find(code);
+                if (b && !b->passed && (!a || a->passed || b->count > a->count)) better = false;
+            }
+            const MeshCheckRow* ca = now.Find("self_intersections");
+            const MeshCheckRow* cb = then.Find("self_intersections");
+            if (ca && cb && cb->count >= ca->count) better = false;
+            if (!better) rep.left.push_back(std::to_string(br.crossingPairs) + " pairs of faces pass through each other; cutting them would have left other problems (the parts are not closed), so they were left as they are.");
+        }
+        if (better) {
             mesh = std::move(merged);
             rep.resolvedCrossings = br.crossingPairs;
             rep.done.push_back(Count(rep.resolvedCrossings, "pair of faces passed through each other: cut where they cross, the faces inside removed.",

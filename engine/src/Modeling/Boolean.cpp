@@ -457,7 +457,7 @@ struct FaceCut {
         double bestScore = -1e300;
         for (std::size_t i = 0; i < tris.size(); ++i) {
             const auto t = tris[i];
-            if (O(t[0], t[1], t[2]) <= 0) continue;   // a face with no area (see SplitEdge) holds nothing
+            if (O(t[0], t[1], t[2]) <= 0) continue;   // a face with no area (see CutEdgeAt) holds nothing
             const int o0 = O(t[0], t[1], p), o1 = O(t[1], t[2], p), o2 = O(t[2], t[0], p);
             if (o0 >= 0 && o1 >= 0 && o2 >= 0) {
                 const int zeros = (o0 == 0) + (o1 == 0) + (o2 == 0);
@@ -469,7 +469,7 @@ struct FaceCut {
                     return;
                 }
                 const int k = o0 == 0 ? 0 : o1 == 0 ? 1 : 2;
-                SplitEdge(i, k, p);
+                CutEdgeAt(i, k, p);
                 return;
             }
             const double s = std::min({exact::Orient2dValue(xy[(std::size_t)t[0]], xy[(std::size_t)t[1]], xy[(std::size_t)p]),
@@ -485,7 +485,7 @@ struct FaceCut {
         tris.push_back({t[2], t[0], p});
     }
     // Split edge k of triangle i (and the triangle across it) at p.
-    void SplitEdge(std::size_t i, int k, int p) {
+    void CutEdgeAt(std::size_t i, int k, int p) {
         const auto t = tris[i];
         const int x = t[(std::size_t)k], y = t[(std::size_t)((k + 1) % 3)], z = t[(std::size_t)((k + 2) % 3)];
         tris[i] = {x, p, z};

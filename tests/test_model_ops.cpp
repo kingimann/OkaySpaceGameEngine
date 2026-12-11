@@ -3,6 +3,7 @@
 // grid array), hostile input is refused with the setting named and the mesh untouched, and a step list either
 // happens whole or not at all. Needs only the mesh and modeling sources, so it also builds on its own.
 #include "test_framework.hpp"
+#include "model_fixture_util.hpp"
 #include "okay/Modeling/ModelOps.hpp"
 #include "okay/Modeling/ModelOpUndo.hpp"   // SameMesh
 #include "okay/Modeling/SelectOps.hpp"
@@ -605,21 +606,13 @@ static void SubdivideReportsTheRightFaces() {
 
 static void BooleanCutsExactly() {
     RUN_SUITE("boolean: exact cut");
-    auto volume = [](const Mesh& m) {
-        double v = 0;
-        for (std::size_t i = 0; i + 2 < m.triangles.size(); i += 3) {
-            const Vec3 &a = m.vertices[(std::size_t)m.triangles[i]], &b = m.vertices[(std::size_t)m.triangles[i + 1]], &c = m.vertices[(std::size_t)m.triangles[i + 2]];
-            v += (double)Vec3::Dot(a, Vec3::Cross(b, c)) / 6.0;
-        }
-        return v;
-    };
     for (float size : {10.0f, 1.0f}) {   // big and small models are cut the same way: no grid, no block size
         Mesh m = Mesh::Cube(size);
         const Mesh other = Mesh::Cube(size).Transformed(Vec3{1, 1, 1}, Vec3{0.4f * size, 0.3f * size, 0.2f * size});
         const ModelOpResult r = RunModelOp(m, "boolean", ModelOpArgs().Set("operation", "cut").With(other));
         const double expect = (double)size * size * size * (1.0 - 0.6 * 0.7 * 0.8);
         CHECK(r.ok && Has(r.message, "closed"));
-        CHECK(std::fabs(volume(m) - expect) < 1e-6 * expect);
+        CHECK(std::fabs(fx::MeshVolume(m) - expect) < 1e-6 * expect);
         CHECK(m.Topology().Closed());
     }
 }

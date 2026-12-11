@@ -24,7 +24,7 @@ inline void TwoDiff(double a, double b, double& x, double& y) {
     y = (a - av) + (bv - b);
 }
 // Split a double into two halves of 26 bits each, so their products are exact (Dekker's split).
-inline void Split(double a, double& hi, double& lo) {
+inline void HalveBits(double a, double& hi, double& lo) {
     const double c = 134217729.0 * a;   // 2^27 + 1
     const double big = c - a;
     hi = c - big;
@@ -33,8 +33,8 @@ inline void Split(double a, double& hi, double& lo) {
 inline void TwoProduct(double a, double b, double& x, double& y) {
     x = a * b;
     double ah, al, bh, bl;
-    Split(a, ah, al);
-    Split(b, bh, bl);
+    HalveBits(a, ah, al);
+    HalveBits(b, bh, bl);
     const double e1 = x - ah * bh, e2 = e1 - al * bh, e3 = e2 - ah * bl;
     y = al * bl - e3;
 }

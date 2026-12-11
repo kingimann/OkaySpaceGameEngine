@@ -169,13 +169,8 @@ void modelkit::AddModelGeometryCommands(ModelCommandAdder& r) {
                       if (!FiniteNumber(c.Get("cell"), cell) || cell < 0.0005 || cell > 100) return Bad("'cell' is a size from 0.0005 to 100 units.");
                       o.cell = (float)cell;
                   } else {
-                      Vec3 lo{1e30f, 1e30f, 1e30f}, hi{-1e30f, -1e30f, -1e30f};
-                      for (const auto& st : steps) {
-                          Vec3 a, b;
-                          st.shape.Bounds(a, b);
-                          lo = Vec3{std::min(lo.x, a.x), std::min(lo.y, a.y), std::min(lo.z, a.z)};
-                          hi = Vec3{std::max(hi.x, b.x), std::max(hi.y, b.y), std::max(hi.z, b.z)};
-                      }
+                      Vec3 lo{0, 0, 0}, hi{0, 0, 0};
+                      om::VolumeBounds(steps, lo, hi);
                       const Vec3 e = hi - lo;
                       o.cell = std::max(0.0005f, std::max(e.x, std::max(e.y, e.z)) / 100.0f);
                   }

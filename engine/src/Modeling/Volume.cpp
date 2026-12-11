@@ -245,17 +245,7 @@ float MeshDistance::Signed(const Vec3& p, float limit) const {
         if (boxDist >= best) continue;   // outside its box and no nearer than what we have: it cannot be the least
         const float reach = boxDist > 0 ? best : 1e30f;   // inside the box the point may be deep inside: look everywhere
         int tri = -1;
-        const float d = pc->tree.Nearest(reach,
-            [&](const Vec3& mn, const Vec3& mx) {
-                const float dx = std::max(std::max(mn.x - p.x, 0.0f), p.x - mx.x), dy = std::max(std::max(mn.y - p.y, 0.0f), p.y - mx.y),
-                            dz = std::max(std::max(mn.z - p.z, 0.0f), p.z - mx.z);
-                return std::sqrt(dx * dx + dy * dy + dz * dz);
-            },
-            [&](int i) {
-                Vec3 a, b, c;
-                pc->tree.Triangle(i, a, b, c);
-                return Len(trimesh::ClosestPointOnTriangle(p, a, b, c) - p);
-            }, tri);
+        const float d = pc->tree.NearestToPoint(p, reach, tri);
         if (tri < 0) continue;
         // Which side: the normal of the nearest feature (face, edge or corner) of the nearest point.
         const int st = pc->tree.SourceTriangle(tri);
@@ -548,12 +538,9 @@ Mesh VolumeSurface(const std::function<float(const Vec3&)>& distance, const Vec3
     return out;
 }
 
-Mesh BuildVolume(const std::vector<VolumeStep>& steps, const VolumeOptions& options, VolumeReport* report) {
-    Vec3 lo{0, 0, 0}, hi{0, 0, 0};
+bool VolumeBounds(const std::vector<VolumeStep>& steps, Vec3& lo, Vec3& hi) {
     bool any = false;
-    float blend = 0;
     for (const VolumeStep& s : steps) {
-        blend = std::max(blend, s.smooth);
         if (s.blend != VolumeBlend::Add) continue;
         Vec3 a, b;
         s.shape.Bounds(a, b);
@@ -561,7 +548,14 @@ Mesh BuildVolume(const std::vector<VolumeStep>& steps, const VolumeOptions& opti
         lo = Vec3{std::min(lo.x, a.x), std::min(lo.y, a.y), std::min(lo.z, a.z)};
         hi = Vec3{std::max(hi.x, b.x), std::max(hi.y, b.y), std::max(hi.z, b.z)};
     }
-    if (!any) { if (report) { *report = VolumeReport{}; report->note = "Nothing is added: the first shape must add."; } return Mesh{}; }
+    return any;
+}
+
+Mesh BuildVolume(const std::vector<VolumeStep>& steps, const VolumeOptions& options, VolumeReport* report) {
+    Vec3 lo{0, 0, 0}, hi{0, 0, 0};
+    float blend = 0;
+    for (const VolumeStep& s : steps) blend = std::max(blend, s.smooth);
+    if (!VolumeBounds(steps, lo, hi)) { if (report) { *report = VolumeReport{}; report->note = "Nothing is added: the first shape must add."; } return Mesh{}; }
     const float pad = blend + std::max(0.0f, options.level);
     lo = lo - Vec3{pad, pad, pad};
     hi = hi + Vec3{pad, pad, pad};

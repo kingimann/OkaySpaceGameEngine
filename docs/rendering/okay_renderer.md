@@ -3070,6 +3070,47 @@ island + sea 12 to 13 % of pixels, at most 46 levels; no trees the same byte for
 (needed by the see-through items); keeping the distances with two editor views open (one picture per view slot would do
 it, at the memory of one more full-size picture each); the post chain's own cost; everything on a graphics card.
 
+### Round 4: what each added object and light costs (branch `claude/editor-speed`, 2026-12-11)
+
+The owner: "with every 3d object or light i add the fps drops". `bench_okr_frame --scaling` (tests/bench_okr_frame.cpp)
+draws a ground, a sun and 1, 100, 1,000 and 5,000 cubes made as the editor's Add Cube makes them (each its own
+`Mesh::Cube`), then 100 cubes with 1, 8, 32 and 128 point and spot lights made as Add Light makes them (shadows on);
+`--cubes N --lights M` runs one. **Nothing here was run on Windows or on a graphics card.**
+
+ROUND4_TABLE
+
+What was found and changed:
+
+1. **The renderer's CPU work per object** (callgrind on Noop, 5,000 cubes): a third of it was `dynamic_cast` inside
+   `GameObject::GetComponent` (every object asked for its SkinnedMesh, Character, Decal ... in every pass, a cast per
+   component on each miss), and a quarter the shadow cache's keys: `ShadowViewKey` and `DrawCasters` walked the whole
+   scene once per sun cascade and per lamp tile (up to 64), each time asking every object for its components and working
+   out its matrix and bounding sphere again. Now the components the renderers and the Scene view's gizmos ask every
+   object for are `final` (a lookup is a type compare; `GameObject.hpp` lists them; none has a subclass, Light keeps one
+   in a test so it is not), the frame's casters are gathered once (`SceneRenderer::GatherCasters`: mesh, material,
+   matrix, sphere, skinned, see-through) and every cascade's and tile's key and draws test only those with the same tests,
+   and the passes over the visible items read each item's Decal and skinned facts once a frame (`ItemFacts`) and find an
+   instanced group by a hash (it was a `std::map` per item per pass). callgrind, `--cubes 5000`, 5 frames (102 M of them
+   building shaders): 980 M to 547 M instructions.
+2. **Each shadowed light's cost per pixel.** The soft shadows by distance (sun and lamps) made 17 taps x 7 compares (119)
+   for every pixel a shadowed light reaches, then 32 more where a blocker was found. The ladder's six depths are nearer
+   the light than the receiver's, so a tap that is not blocked at the receiver is not blocked at any of them and adds 0:
+   its six compares are now made only for a blocked tap. A lit pixel makes 17 compares instead of 119; the result is the
+   same (byte-identical frames against main's lit.okayshader for cubes 1000, lights 8 and lights 32, default and
+   `--quality 2`, through `OKAY_SHADER_DIR`).
+
+Tests: `okay_renderer` has a step that counts the shadow work (only the casters are tested per view: 101 listed for 100
+cubes, 64 lamps and 64 empty objects; tests at most casters x 2 x views) and times 200 against 2,000 cubes and one
+against 64 shadowed lamps (optimised builds only, generous bounds: 30 and 3 times); `okay_renderer`, `okay_renderer_gl`,
+`okr_shaders`, `okr_shaders_gl` and `okr_shaders_bgfx` pass.
+
+**Not done (round 4):** the remaining per-object work is spread thin (the visible list's boxes and material keys, the
+shadow plan's scene bounds, the draw order's sort, the mesh lookups per pass); the editor's own per-object work (the
+Scene view's gizmo loop asks each object for about 25 components; most are now `final`, Light is not) was read, not
+measured: no editor was built; ray tracing's cost per object (the editor's default "every feature on" traces the
+sun's shadows) and the lit pass's cost for lights that overlap (each pixel loops over every light of its cluster) are
+unchanged; everything on a graphics card.
+
 ## Next: the plan after stage 3 (item 6)
 
 In this order, each behind a switch that is off until it matches the pictures, then on by default:

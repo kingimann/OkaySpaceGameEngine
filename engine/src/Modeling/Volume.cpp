@@ -196,11 +196,10 @@ MeshDistance::MeshDistance(const Mesh& mesh) : impl(new Impl) {
         pc->faceN.resize((std::size_t)nt);
         pc->cornerN.assign(m.vertices.size(), Vec3{0, 0, 0});
         for (int t = 0; t < nt; ++t) {
-            const int i0 = m.triangles[(std::size_t)t * 3], i1 = m.triangles[(std::size_t)t * 3 + 1], i2 = m.triangles[(std::size_t)t * 3 + 2];
             Vec3 n = m.FaceNormal(t);   // zero for a face with no area: then any unit direction
             if (n.x == 0 && n.y == 0 && n.z == 0) n = Vec3{0, 1, 0};
             pc->faceN[(std::size_t)t] = n;
-            const int idx[3] = {i0, i1, i2};
+            const int* idx = &m.triangles[(std::size_t)t * 3];   // the face's three corners
             for (int k = 0; k < 3; ++k) {
                 const Vec3 e1 = m.vertices[(std::size_t)idx[(k + 1) % 3]] - m.vertices[(std::size_t)idx[k]];
                 const Vec3 e2 = m.vertices[(std::size_t)idx[(k + 2) % 3]] - m.vertices[(std::size_t)idx[k]];

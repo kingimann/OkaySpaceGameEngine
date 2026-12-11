@@ -498,7 +498,7 @@ void TestModeling(Driver& d, const TempDir& tmp) {
     CHECK(d.Run("model.apply", R"({"object":"House","op":"push.out","faces":[0]})").ok);
     CHECK(d.Run("model.apply", R"({"object":"House","op":"shape.subdiv_+_smooth"})").ok);
     r = d.Run("model.check", R"({"object":"House"})");
-    CHECK(r.ok && r.data.Get("checks")->array.size() == 9);
+    CHECK(r.ok && r.data.Get("checks")->array.size() == 12);
     r = d.Run("model.info", R"({"object":"House"})");
     CHECK(r.ok && r.data.Get("faces")->number > 6 && r.data.Get("text")->string.size() > 5);
     r = d.Run("model.guide");

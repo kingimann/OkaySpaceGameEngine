@@ -163,10 +163,33 @@ client (Unverified (editor window, Windows, real client) for all rows). The test
 
 ## S. Scripting (part 3)
 
-To be filled by the Scripting lane's audit (project structure, API discovery with signatures, reading scripts and
-graphs, writing whole gameplay systems, changing code safely, dependencies and references, syntax and type checks,
-compiling and running in a controlled place, runtime failures, profiling, generated tests, reusable modules, visual
-script graphs with connections, layout and checks; a call to an API that does not exist is always caught).
+Audit of 2026-12-10 (Scripting lane, branch `claude/automation-scripting`). What exists is named with its command and
+test; "Core lane" marks what `claude/claude-integration-4` added (script.write / edit / read / check / attach / detach,
+play.test, now merged with this lane), which this lane does not write twice. The order of the build is the order of the rows marked Missing or
+Incomplete below, most useful first.
+
+| ID | Capability | Command(s) | Status | Test |
+|---|---|---|---|---|
+| S-1 | Understand the project's structure (scripts, graphs, which objects run them, what each defines and calls) | script.project (with project.info, scene.list, asset.list, vs.list, registry.get) | Tested, Unverified (editor window) | `automation_scripting` |
+| S-2 | Discover engine APIs with their full signatures, in every script language's spelling | api.describe (entry, area or hook; signatures in OkayScript, Lua, JavaScript, C#), api.functions with `language`, api.classes | Tested | `automation_scripting` |
+| S-3 | Read existing scripts and graphs | vs.inspect (graphs), script.project (what a script defines and calls), script.read (the text with numbered lines, Core lane) | Tested | `automation_scripting`, `automation` |
+| S-4 | Write whole gameplay systems | script.add_module (tested modules), vs.generate (a whole graph in one checked call), vs.build, vs.add_recipe; script.write (a whole file, one undo step, the diff and the check in the answer, Core lane) | Tested | `automation_scripting`, `automation` |
+| S-5 | Change existing code without breaking unrelated systems | script.impact (every use of a name before a change), script.make_test + script.test (a change that alters behaviour is caught); script.edit (exact text or line ranges, all or none, one undo step, Core lane) | Tested | `automation_scripting`, `automation` |
+| S-6 | Dependencies and references | script.impact, script.project (API functions, events, stored values, objects, tags, components, prefabs, scenes, files, block types); asset.used_by / uses for files | Tested | `automation_scripting` |
+| S-7 | Syntax and type checks | api.check (the language's parser and every API call: argument counts, component types), vs.check, vs.inspect; script.check (Core lane; the same CheckOkayApiCalls, plus another engine's names and misspelt hooks) | Tested; Incomplete: argument kinds (number vs text) are not checked, only counts | `automation_scripting`, `automation` |
+| S-8 | A call to an engine API that does not exist is always caught | api.check, and script.sandbox / script.make_test refuse to run a script with check errors (CheckOkayApiCalls: OkayScript, Lua, JavaScript, C#) | Tested (negative tests in every language; no false alarm on the 13 example game scripts); Incomplete: methods of a component handle (light.SetIntensity) and calls through a variable are not judged | `automation_scripting` |
+| S-9 | Compile and run scripts in a controlled place | script.sandbox (a game script on its own object, empty scene or a copy of the open one, frames, keys, calls, step budget, time limit); script.run for automation scripts | Tested | `automation_scripting`, `automation` |
+| S-10 | Debug runtime failures | script.sandbox: each error with frame, line, call stack and the variables where it happened (the script debugger) | Tested for OkayScript; Lua and JavaScript give frame and line (their stack through the debugger not checked) | `automation_scripting` |
+| S-11 | Profile scripts (time per function or node) | script.sandbox `profile` (statements exact, time per function and line while stepping) | Tested for scripts; Missing for graph nodes | `automation_scripting` |
+| S-12 | Generate and run automated tests | script.make_test (a test from a clean run), script.test (`.okaytest` files, inline tests, module tests; results as data) | Tested | `automation_scripting` |
+| S-13 | Reusable gameplay modules (health, inventory, doors, pickups, patrol, checkpoints, score, dialogue trigger) | script.modules (8 tested script modules and OkayBuilder's rules in one list), script.add_module, vs.recipes | Tested (each module's own test, add and undo) | `automation_scripting` |
+| S-14 | Generate visual script graphs with proper connections | vs.generate (blocks, values and wires by label, every wire checked as the canvas does, the graph checker after, all or nothing), vs.add_node / vs.connect, vs.build | Tested (the made graph runs in a game scene) | `automation_scripting`, `automation` |
+| S-15 | Lay out a graph | vs.arrange, vs.generate's layout (VsArrangeBlocks) | Tested | `automation_scripting` |
+| S-16 | Check a graph | vs.inspect, vs.check, vs.generate's check | Tested | `automation`, `automation_scripting` |
+| S-17 | Graph to script and script to graph | vs.to_script (the editor's export, with its check and the blocks it cannot translate) | Graph to script Tested, Incomplete (the export does not translate every block, e.g. the move Quick block); script to graph Missing | `automation_scripting` |
+
+Callers: X-3 (scripts) reach all of these through `automation_call`; X-5 (OkayBuilder) shares one list with the modules
+(script.modules lists its rules; vs.build builds them). OkayBuilder's page does not offer the script modules yet.
 
 ## W. World and scene generation (part 4)
 

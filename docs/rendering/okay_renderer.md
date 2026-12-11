@@ -2399,7 +2399,13 @@ and is unchanged.
   `OKAY_TERRAIN_LAYERS=0`: the baked picture, as before), on at every level, under "Surfaces" in the editor's Graphics
   features window; `ScreenSettings::terrainLayers`; `Stats::terrainLayerDraws`. `check_backend.py` sets the variable to 0
   (the old renderers draw the bake). The benchmark's `terrain` scene now has three painted layers (`proc:grass`,
-  `proc:sand`, `proc:stone`, Height Blend 0.5).
+  `proc:sand`, `proc:stone`, Height Blend 0.5). Its stored picture in `tests/render_bench/baseline/gl` was not taken
+  again with that change, so it still showed the old scene (green auto colours, no sand or stone) and the WARP job's
+  Direct3D 11 bench failed on `terrain` (46.67 % bad, "DIFFERENT"; CI run 48669846649) while drawing the new scene
+  correctly. The `terrain` picture and its `results.json` entry were taken again with the old OpenGL renderer on Mesa
+  llvmpipe (`okay-render-bench --renderer gl --scenes terrain`, the baseline's settings). Against it: OkayRenderer on
+  OpenGL "close" (mean 0.00, 0 % bad); that run's Direct3D 11 picture (the job's uploaded one) "close (edges only)"
+  (mean 0.40, 1.06 % bad, 0.02 % flat bad). No renderer code changed.
 - **Not in:** per-layer normal maps (the terrain's one normal map covers all layers), triplanar layers on cliffs (the
   layers run along the terrain's uv as the bake does), more than four layers, the rays' hits and the GI probes (they see
   the baked picture's colour as before), the old renderers (the bake).

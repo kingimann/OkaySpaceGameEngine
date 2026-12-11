@@ -364,11 +364,114 @@
    "object": "BenchPotted",
    "steps": [
     {
-     "command": "model.template.make",
+     "command": "model.recipe.make",
      "args": {
-      "template": "plant",
       "name": "BenchPotted",
-      "start": "potted"
+      "recipe": {
+       "name": "Potted plant",
+       "params": {
+        "pot_h": {
+         "default": 0.25,
+         "min": 0.15,
+         "max": 0.4
+        }
+       },
+       "parts": [
+        {
+         "name": "pot",
+         "shape": "revolve",
+         "points": [
+          [
+           0,
+           0
+          ],
+          [
+           0.085,
+           0
+          ],
+          [
+           0.17,
+           "pot_h"
+          ],
+          [
+           0,
+           "pot_h"
+          ]
+         ],
+         "sides": 20,
+         "at": [
+          0,
+          "pot_h/2",
+          0
+         ],
+         "color": "#b5562e"
+        },
+        {
+         "name": "foliage",
+         "shape": "revolve",
+         "points": [
+          [
+           0,
+           0
+          ],
+          [
+           0.083,
+           0.0
+          ],
+          [
+           0.167,
+           0.05
+          ],
+          [
+           0.208,
+           0.1
+          ],
+          [
+           0.25,
+           0.17
+          ],
+          [
+           0.25,
+           0.25
+          ],
+          [
+           0.208,
+           0.3
+          ],
+          [
+           0.167,
+           0.35
+          ],
+          [
+           0.083,
+           0.39
+          ],
+          [
+           0,
+           0.4
+          ]
+         ],
+         "sides": 14,
+         "at": [
+          0,
+          "pot_h + 0.2",
+          0
+         ],
+         "color": "#3f7f2f",
+         "ops": [
+          {
+           "id": "lean",
+           "op": "lattice",
+           "args": {
+            "twist": 25,
+            "top_width": 0.9,
+            "top_depth": 0.9
+           }
+          }
+         ]
+        }
+       ]
+      }
      }
     }
    ],
@@ -439,16 +542,16 @@
     ]
    },
    "edit": {
-    "command": "model.template.set",
+    "command": "model.recipe.edit",
     "args": {
      "object": "BenchPotted",
-     "edited": "discard",
-     "designs": {
-      "pot": "box"
+     "values": {
+      "pot_h": 0.3
      }
     },
     "changes": [
-     "pot"
+     "pot",
+     "foliage"
     ]
    }
   }

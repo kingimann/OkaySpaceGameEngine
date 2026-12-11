@@ -99,6 +99,20 @@ side 0.89, top 0.72: the hand-typed front and top outlines ask for different boo
 one mesh), and editability because a recipe edit rebuilds only the parts it changes. The cat, the unfamiliar five and
 the other stand-ins were not rewritten (not done: their outlines need more shaping work than this round had).
 
+## After lane C (curves, constraints, deform, 2026-12-11)
+
+Same harness, same machine, on lane C's branch (on top of lane B). Before any model was rewritten, the new curve
+code (the sweep under pipes now uses double-reflection frames) left the result unchanged: 45 models, 7 passed, average
+0.768. Two models were then rewritten with the new shapes, each one model.recipe.make call with one model.recipe.edit
+as its change: the potted plant (the pot and the foliage as `revolve` shapes, the foliage given a slight `lattice` twist
+as a part step) and the harp (the sound box as a `loft` through four sections that narrow toward the neck, the neck as
+a `sweep` with a scale list). Result: **45 models, 8 passed, average 0.772**. The potted plant passes (0.80 to 0.91:
+integrity 1.00, outlines 0.90); the harp scores 0.84 (was 0.79; its parts are now sound, integrity 1.00) but still misses
+the outline gate (front 0.72, side 0.85, top 0.56: its hand-typed side and top outlines ask for opposite slants of the
+sound box, so mirroring it trades one for the other). `OKAY_BENCH_ONLY=id,id` builds and scores only those models while
+working on them. Not done: the vehicles, the palm, the boots and the other stand-ins were not rewritten with the new
+shapes in this round.
+
 ## What it says (in plain words)
 
 - Only the stone tower passes. Most models fail on two things: **parts that pass through each other** (32 of 45

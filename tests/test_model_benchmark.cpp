@@ -690,6 +690,12 @@ void Benchmark(Driver& d) {
         if (!list) continue;
         const int budget = (int)Num(doc.Get("budget"), 5000);
         for (const Value& spec : list->array) {
+            // OKAY_BENCH_ONLY=id,id: build and score only those models (for working on a few; the full run checks all 45).
+            if (const char* only = std::getenv("OKAY_BENCH_ONLY")) {
+                const std::string ids = std::string(",") + only + ",";
+                const Value* idv = spec.Get("id");
+                if (!idv || !idv->IsString() || ids.find("," + idv->string + ",") == std::string::npos) { ++models; continue; }
+            }
             Card c = BuildAndScore(d, cat, budget, spec);
             PrintNotes(c);
             // The harness's own check: the recipe's commands run (a recipe that no longer builds is a data error).

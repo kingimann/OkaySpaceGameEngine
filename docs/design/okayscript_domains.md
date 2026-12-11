@@ -63,3 +63,41 @@ From `okayscript/LANGUAGE_COMPLETENESS.md` and the wiki's
 | No cancellation or timeouts for tasks (Q-26 to Q-28); no IOCP / io_uring | long-running servers |
 | No matrix/array module; okay.math speed; no 256-bit SIMD (Y-9) | scientific computing |
 | No incremental or parallel compile (D-20, D-21) | large projects in any domain |
+
+## 3. Roadmap
+
+Each stage names what proves it. Stages are in dependency order inside a domain; the shared foundations below come
+first because they unlock several domains at once.
+
+### Shared foundations
+
+| # | Foundation | Unlocks | State |
+|---|---|---|---|
+| F1 | **Packages**: a manifest, local dependencies with versions, module lookup through them (stage 1); a lock file with SHA-256 sums (stage 2, through the libsodium module); our own package server on Supabase storage with `pkg publish`/`fetch` and signatures (stage 3, rule 19b, rule 18) | every domain | stage 1 being built on `local/okayscript-domains` (not merged) |
+| F2 | **Calling C from programs** (hosted build mode, `okay.dylib` on Linux, Unix sockets) | GUI, systems, databases over system libraries | in progress (local/okayscript-systems) |
+| F3 | **A window and OkayUI for programs**: `okay.window` (open a window, events, put pixels: Win32 through the kernel32-style import list extended to user32/gdi32, X11 over a Unix socket), then OkayUI's software painter reached from OkayScript | desktop GUI, tools with a UI, mobile UI later | not started; needs F2's Unix sockets on Linux |
+| F4 | **New targets**: WebAssembly (web plan), android-arm64 shared objects (AAPCS64 objects exist, P-8), windows-arm64 | web, mobile, Windows on ARM | not started (wasm: see the web plan) |
+| F5 | **One language for scripts and programs** (work order steps 6 to 9 of the completeness file) | game logic, engine scripting, mobile games | in progress on `claude/okayscript-lang-10`, `-lang-11` |
+| F6 | **Freestanding runtime**: a heap over a given memory block, `volatile`, sections and a linker map, inline assembly | embedded, bare metal, systems | `--freestanding` Experimental; the rest not started |
+
+### Per domain
+
+| Domain | Stage 1 | Stage 2 | Stage 3 | Proof of "Works" |
+|---|---|---|---|---|
+| Game logic | natively compiled game scripts (`GameScripts.dll`, stage 15) after F5 | hot reload of the native scripts | - | a sample game's scripts built natively, same results as the VM in `tests/both/` |
+| Command-line tools | Ctrl+C handler (Y-23) | console colours and code page on Windows | - | `tests/run/` program that catches Ctrl+C, run on real Windows |
+| Desktop GUI | F3 `okay.window` on Windows (user32/gdi32 imports) | X11 over a Unix socket (after F2) | OkayUI widgets from OkayScript (binding over the C ABI first, port later) | an example program that opens a window with a button and a text box, run on real Windows |
+| Mobile | android-arm64 shared object target (F4) | OkayScript engine objects on in Android builds (I-22) | iOS (needs macOS un-parked) | a game built for Android with native OkayScript, run on a device (unverified until then) |
+| Servers and backends | see `docs/design/okayscript_web.md` | task cancellation and timeouts (Q-26 to Q-28) | io_uring / IOCP | the web plan's proofs |
+| Web frontend | see `docs/design/okayscript_web.md` (WebAssembly target, JS interop, DOM) | - | - | the web plan's proofs |
+| Systems programming | F2 (in progress elsewhere) | `volatile`, inline assembly, signals, memory-mapped files | static and shared library output, C header writer | `tests/run/` and `tests/interop/` programs per feature |
+| Embedded | F6 heap over a given block and `volatile` | sections and a linker map | a 32-bit Arm (Cortex-M) target | a freestanding program run in a simulator, then on a board |
+| Data and science | `okay.matrix`: dense matrices and vectors of any number type, with tests against hand-worked values | okay.math to within 2x of the C library everywhere | 256-bit SIMD, parallel loops over arrays | `tests/math/run_math.sh`, benchmark rows |
+| Databases | a Postgres client over its documented frontend/backend protocol v3 on okay.net (needs TLS and SCRAM-SHA-256 from F2's crypto) | an SQL reader for a small file database of our own | - | a test against a local Postgres in CI; the file database's own tests |
+| Scripting and automation | glob patterns and a one-call pipeline helper in okay.process | signals | - | `tests/run/` programs |
+| Testing tools | setup/teardown, table tests | benchmarks in `okayscript test` | run on real Windows | `tests/testcmd/run_testcmd.sh` |
+| Packaging | F1 stage 1 (this work) | F1 stage 2 lock file with sums | F1 stage 3 our server, publish/fetch, signatures | `tests/pkg/run_pkg.sh` |
+| Tooling | the VS Code extension tried in VS Code | semantic tokens, inlay hints, a debug adapter | incremental compile | `tests/lsp/test_lsp.py`, a recorded VS Code session |
+| Concurrency | cancellation and timeouts for tasks | WhenAll / WhenAny | io_uring / IOCP | `tests/run/async_*` |
+| Interop | F2 | C header writer and reader (I-18, I-19) | C#/Lua calls through the engine API from programs (only if asked) | `tests/interop/` |
+| Targets | F4 windows-arm64 | android-arm64 | wasm (web plan) | `tests/target_programs.sh` on each, real runners |

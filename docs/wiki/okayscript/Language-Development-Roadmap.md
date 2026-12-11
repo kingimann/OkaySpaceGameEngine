@@ -62,6 +62,7 @@ and `when` on a file's `const bool` flags, and `when` in the VM (design note 157
 - [What merged most recently (2026-12-05 to 10)](#what-merged-most-recently-2026-12-05-to-10)
 - [Coming next (not merged)](#coming-next-not-merged)
 - [Tools](#tools)
+- [Every kind of development (2026-12-12)](#every-kind-of-development-2026-12-12)
 - [Planned and not started](#planned-and-not-started)
 - [Decisions already taken](#decisions-already-taken)
 - [Rules that decide what is built next](#rules-that-decide-what-is-built-next)
@@ -363,6 +364,29 @@ The plan for the `okayscript` command (design note 10):
 | `okayscript profile` | **Done (simple)** 2026-12-05: a sampling profiler on Linux x86-64 (ptrace, the main thread, 1 ms), the busiest functions and lines |
 | `okayscript pkg` (packages on our own server, signatures with libsodium) | **Planned** |
 | The engine's Script Editor with checker errors for module files | **Experimental** 2026-12-08 (`claude/script-editor-both`, not merged yet): programs and module files get the compiler's errors, completion and hover from `okayscript lsp`; game scripts keep the VM's; not yet tried in the real editor window |
+
+## Every kind of development (2026-12-12)
+
+The owner asked for OkayScript to support every kind of development. The audit (internal record
+`docs/design/okayscript_domains.md`) checked each kind against the code: **Works** for game logic and engine scripting,
+command-line tools, scripting and automation, testing and concurrency; **Partly** for mobile (through the engine only),
+servers and backends, systems programming, embedded (`--freestanding`, Experimental), data processing, tooling, interop
+and cross-compilation; **Missing** for desktop GUI programs, the web frontend, databases and packages. The web part
+(servers, WebAssembly, JavaScript interop, browser and DOM bindings) has its own plan, `docs/design/okayscript_web.md`.
+
+Shared foundations, each unlocking several kinds at once. All are **Planned**; none of them compiles today unless the
+line says otherwise:
+
+| Foundation | Unlocks | State |
+|---|---|---|
+| Packages: `package.okay`, local dependencies with versions, `okayscript pkg` (stage 1); a lock file with SHA-256 sums (stage 2); our own package server with signatures (stage 3) | reusable libraries in every kind | **Planned**: stage 1 in progress on `local/okayscript-domains` (not merged) |
+| Calling C from programs, `okay.dylib` on Linux, Unix domain sockets, TLS, cryptography over libsodium | GUI, systems, databases, servers | **Planned**: in progress on `local/okayscript-systems` (not merged) |
+| A window and OkayUI for programs (`okay.window`, then OkayUI widgets) | desktop GUI, tools with a window | **Planned**, not started |
+| New targets: WebAssembly, android-arm64, windows-arm64 | web, mobile, Windows on ARM | **Planned**, not started (WebAssembly: the web plan) |
+| One language for game scripts and programs (steps 6 to 9 of the completeness file) | game logic, mobile games | **Planned**: in progress (branches above) |
+| Freestanding runtime: a heap over a given block, `volatile`, sections, inline assembly | embedded, bare metal | **Planned**: `--freestanding` is Experimental; the rest not started |
+| `okay.matrix` (dense matrices and vectors) | data processing, science | **Planned**, not started |
+| A Postgres client over its documented wire protocol | databases | **Planned**, not started (needs TLS) |
 
 ## Planned and not started
 

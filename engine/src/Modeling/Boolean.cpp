@@ -535,7 +535,27 @@ struct FaceCut {
             return O(a, b, p) * O(a, b, q) < 0 && O(p, q, a) * O(p, q, b) < 0;
         };
         const int limit = 40 * (int)(tris.size() + 8) * (int)(tris.size() + 8);
+        // Rounded places can make the flips go round in a circle: each step picks its flip from the triangles alone, so
+        // once the triangles repeat an earlier step's they cycle until the limit. Then the triangles the limit would
+        // stop on are worked out from the cycle (the same result, without running the circle tens of thousands of times).
+        std::vector<std::vector<std::array<int, 3>>> seen;
+        std::unordered_map<std::uint64_t, std::vector<int>> seenAt;
+        const std::size_t keepStates = std::max<std::size_t>(64, (std::size_t)2000000 / (tris.size() + 1));
         for (int step = 0; step < limit; ++step) {
+            if (seen.size() < keepStates) {
+                std::uint64_t h = 1469598103934665603ull;
+                for (const auto& t : tris) for (int k = 0; k < 3; ++k) { h ^= (std::uint64_t)(std::uint32_t)t[(std::size_t)k]; h *= 1099511628211ull; }
+                auto& at = seenAt[h];
+                int was = -1;
+                for (int i : at) if (seen[(std::size_t)i] == tris) { was = i; break; }
+                if (was >= 0) {
+                    const int cycle = step - was;
+                    tris = seen[(std::size_t)(was + (limit - step) % cycle)];
+                    break;
+                }
+                at.push_back((int)seen.size());
+                seen.push_back(tris);
+            }
             std::unordered_map<std::uint64_t, int> owner;
             for (std::size_t i = 0; i < tris.size(); ++i)
                 for (int k = 0; k < 3; ++k) owner[PairKey(tris[i][(std::size_t)k], tris[i][(std::size_t)((k + 1) % 3)])] = (int)i;

@@ -247,7 +247,7 @@ model.inspect's own score over the 45 fixes went 0.709 -> 0.827 on average. Newl
 Not fixed by it, and said so in its answer: sizes, outlines, thin walls, tiny pieces, and crossings whose cut would open
 the model. Known problem: the crossing cut (lane A's ResolveSelfCrossings, run by model.repair and so by model.fix) takes
 551 s on the bed, 131 s on the palm and 39 s on the shed (the plain model.repair takes as long); every other model takes
-seconds.
+seconds (fixed in round G, below: the same results in under a second).
 
 ## What it says (in plain words)
 

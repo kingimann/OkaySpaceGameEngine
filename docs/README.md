@@ -80,6 +80,7 @@ How to build a game with the editor and the ready-made parts.
 - [OkayScript](scripting/scripting.md): the language guide and function reference.
 - [OkayScript bytecode machine](scripting/okayscript_vm.md): design note for the compiler and stack machine.
 - [OkayScript systems language](scripting/okayscript_systems_design.md): design note and stages for static types, native code and self-hosting.
+- [OkayScript for every kind of development](design/okayscript_domains.md): audit per kind of development (games, tools, GUI, mobile, servers, systems, embedded, data, databases, packaging...) and the roadmap to "Works".
 - [OkayScript language completeness](../okayscript/LANGUAGE_COMPLETENESS.md): every language, library and tool feature with its status, tests, platforms and work order (audit of 2026-12-08).
 - [Visual Script format](scripting/visual_scripting.md) and [Visual Script clarity](scripting/visual_script_clarity.md).
 - [engine_api.md](engine_api.md): every function scripts can call (generated).

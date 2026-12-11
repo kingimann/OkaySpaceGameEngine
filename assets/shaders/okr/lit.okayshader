@@ -1268,8 +1268,11 @@ fragment {
                             // taps stagger (u by the golden ratio over the taps), so the mean penumbra moves smoothly
                             // with the gap (one ladder for every tap gave a staircase: the width along an edge jumped by
                             // a third at each rung, round 5).
+                            // First only the 17 compares at the receiver's depth: a pixel with no blocker there is lit and
+                            // needs none of the ladder's 102 others (editor speed, 2026-12-11: most pixels are lit, and the
+                            // ladder was most of the shadow's cost). The ladder below compares the same taps again only
+                            // where a blocker was found, with the same values in the same order (the same result).
                             float b0 = 0.0;
-                            float integ = 0.0;
                             for k in 0..17 {   // the centre, then 16 taps on a spiral out to 60 texels (the widest penumbra's half)
                                 float kr = k / 16.0;
                                 float ka = k * 2.3999632 + rot;
@@ -1277,21 +1280,30 @@ fragment {
                                 vec2 tp = clamp(q.xy + o, vec2(e), vec2(1.0 - e));
                                 vec2 at = vec2((c + tp.x) / u_shadow.y, tp.y);
                                 float z0 = q.z + dot(grad, tp - q.xy);
-                                float l1 = 1.2 * pow(2.6, fract(k * 0.618034 + 0.5));
-                                float c0 = 1.0 - sampleCompare(shadowMap, at, z0);
-                                float c1 = 1.0 - sampleCompare(shadowMap, at, z0 + dzm * mpt * l1);
-                                float c2 = 1.0 - sampleCompare(shadowMap, at, z0 + dzm * mpt * l1 * 2.6);
-                                float c3 = 1.0 - sampleCompare(shadowMap, at, z0 + dzm * mpt * l1 * 6.76);
-                                float c4 = 1.0 - sampleCompare(shadowMap, at, z0 + dzm * mpt * l1 * 17.576);
-                                float c5 = 1.0 - sampleCompare(shadowMap, at, z0 + dzm * mpt * l1 * 45.6976);
-                                float c6 = 1.0 - sampleCompare(shadowMap, at, z0 + dzm * mpt * l1 * 118.8138);
-                                b0 += c0;
-                                // This tap's share of the integral over w of "still blocked at a penumbra of w" (trapezoids).
-                                integ += l1 * (0.5 * (c0 + c1) + 0.5 * (c1 + c2) * 1.6 + 0.5 * (c2 + c3) * 4.16 + 0.5 * (c3 + c4) * 10.816
-                                             + 0.5 * (c4 + c5) * 28.1216 + 0.5 * (c5 + c6) * 73.1162);
+                                b0 += 1.0 - sampleCompare(shadowMap, at, z0);
                             }
                             s = 12.0;   // no blocker found: lit
                             if (b0 > 0.02) {
+                                float integ = 0.0;
+                                for k in 0..17 {   // the same taps, each with its ladder of six gaps
+                                    float kr = k / 16.0;
+                                    float ka = k * 2.3999632 + rot;
+                                    vec2 o = vec2(cos(ka), sin(ka)) * (60.0 * kr * kr * sc * e);
+                                    vec2 tp = clamp(q.xy + o, vec2(e), vec2(1.0 - e));
+                                    vec2 at = vec2((c + tp.x) / u_shadow.y, tp.y);
+                                    float z0 = q.z + dot(grad, tp - q.xy);
+                                    float l1 = 1.2 * pow(2.6, fract(k * 0.618034 + 0.5));
+                                    float c0 = 1.0 - sampleCompare(shadowMap, at, z0);
+                                    float c1 = 1.0 - sampleCompare(shadowMap, at, z0 + dzm * mpt * l1);
+                                    float c2 = 1.0 - sampleCompare(shadowMap, at, z0 + dzm * mpt * l1 * 2.6);
+                                    float c3 = 1.0 - sampleCompare(shadowMap, at, z0 + dzm * mpt * l1 * 6.76);
+                                    float c4 = 1.0 - sampleCompare(shadowMap, at, z0 + dzm * mpt * l1 * 17.576);
+                                    float c5 = 1.0 - sampleCompare(shadowMap, at, z0 + dzm * mpt * l1 * 45.6976);
+                                    float c6 = 1.0 - sampleCompare(shadowMap, at, z0 + dzm * mpt * l1 * 118.8138);
+                                    // This tap's share of the integral over w of "still blocked at a penumbra of w" (trapezoids).
+                                    integ += l1 * (0.5 * (c0 + c1) + 0.5 * (c1 + c2) * 1.6 + 0.5 * (c2 + c3) * 4.16 + 0.5 * (c3 + c4) * 10.816
+                                                 + 0.5 * (c4 + c5) * 28.1216 + 0.5 * (c5 + c6) * 73.1162);
+                                }
                                 // The mean penumbra (texels): the blockers' integral over their count, over 1.131 (the
                                 // trapezoids' mean overshoot for a sharp step, worked out over the staggered starts: 1.10 to 1.22).
                                 float pw = integ / b0 / 1.158;
@@ -1708,33 +1720,42 @@ fragment {
                                 float dl = max(distance(lp.xyz, sp0), 0.0001);
                                 // The same staggered ladder as the sun's (above), per tap: the gaps whose penumbras are
                                 // l1 x (1, 2.6, ... 2.6^5) tw, by perspective along the ray to the light.
+                                // First only the 17 compares at the receiver's depth; the ladder only where they found a
+                                // blocker (as the sun's, above: the same values in the same order, the same result).
                                 float lb0 = 0.0;
-                                float linteg = 0.0;
                                 for j in 0..17 {   // the centre, then 16 taps on a spiral out to 60 texels
                                     float kr = j / 16.0;
                                     float ka = j * 2.3999632 + lrot;
                                     vec2 o = vec2(cos(ka), sin(ka)) * (60.0 * kr * kr * le);
                                     vec2 tp = clamp(lq.xy + o, vec2(le), vec2(1.0 - le));
                                     float zr = dot(grad, tp - lq.xy);
-                                    vec2 lat = org + tp / lgrid;
-                                    float l1 = 1.2 * pow(2.6, fract(j * 0.618034 + 0.5));
-                                    float cprev = 1.0 - sampleCompare(localShadowMap, lat, lq.z + zr);
-                                    lb0 += cprev;
-                                    float wprev = 0.0;
-                                    float wk = l1;
-                                    for k in 0..6 {   // the compare depths of the six gaps (perspective: moved along the ray to the light)
-                                        float gk = min(wk * tw * dl / (lsz + wk * tw), dl * 0.98);
-                                        vec3 pk = sp0 + Lp * gk;
-                                        vec4 hk = tileM0 * pk.x + tileM1 * pk.y + tileM2 * pk.z + tileM3;
-                                        float ck = 1.0 - sampleCompare(localShadowMap, lat, hk.z / max(hk.w, 0.00001) + zr);
-                                        linteg += 0.5 * (cprev + ck) * (wk - wprev);
-                                        cprev = ck;
-                                        wprev = wk;
-                                        wk *= 2.6;
-                                    }
+                                    lb0 += 1.0 - sampleCompare(localShadowMap, org + tp / lgrid, lq.z + zr);
                                 }
                                 ls = 12.0;
                                 if (lb0 > 0.02) {
+                                    float linteg = 0.0;
+                                    for j in 0..17 {   // the same taps, each with its ladder of six gaps
+                                        float kr = j / 16.0;
+                                        float ka = j * 2.3999632 + lrot;
+                                        vec2 o = vec2(cos(ka), sin(ka)) * (60.0 * kr * kr * le);
+                                        vec2 tp = clamp(lq.xy + o, vec2(le), vec2(1.0 - le));
+                                        float zr = dot(grad, tp - lq.xy);
+                                        vec2 lat = org + tp / lgrid;
+                                        float l1 = 1.2 * pow(2.6, fract(j * 0.618034 + 0.5));
+                                        float cprev = 1.0 - sampleCompare(localShadowMap, lat, lq.z + zr);
+                                        float wprev = 0.0;
+                                        float wk = l1;
+                                        for k in 0..6 {   // the compare depths of the six gaps (perspective: moved along the ray to the light)
+                                            float gk = min(wk * tw * dl / (lsz + wk * tw), dl * 0.98);
+                                            vec3 pk = sp0 + Lp * gk;
+                                            vec4 hk = tileM0 * pk.x + tileM1 * pk.y + tileM2 * pk.z + tileM3;
+                                            float ck = 1.0 - sampleCompare(localShadowMap, lat, hk.z / max(hk.w, 0.00001) + zr);
+                                            linteg += 0.5 * (cprev + ck) * (wk - wprev);
+                                            cprev = ck;
+                                            wprev = wk;
+                                            wk *= 2.6;
+                                        }
+                                    }
                                     float pw = linteg / lb0 / 1.158;
                                     // The filter's disc lies square to the ray at the receiver (where the penumbra is
                                     // measured, in units of tw); each tap is carried into the tile by the map's own scale

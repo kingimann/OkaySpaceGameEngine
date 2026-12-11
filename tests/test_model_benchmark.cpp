@@ -509,6 +509,14 @@ Card BuildAndScore(Driver& d, const std::string& category, int budget, const Val
     }
     // The finish every model gets (counted as its commands): picture wrap on every part, then levels of detail.
     const bool finish = !spec.Get("finish") || !spec.Get("finish")->IsBool() || spec.Get("finish")->boolean;
+    // OKAY_BENCH_REPAIR=1: run model.repair (which cuts parts that pass through each other) on every part first, to
+    // measure what the repair fixes; not part of the scored recipe.
+    const bool repairFirst = std::getenv("OKAY_BENCH_REPAIR") != nullptr;
+    if (repairFirst)
+        for (GameObject* g : objects) {
+            const Result r = sc.Run("model.repair", Value::Obj().Set("object", Value::Str(g->Guid())));
+            if (r.ok && r.data.Get("left")) for (const Value& l : r.data.Get("left")->array) std::printf("    repair left: %s\n", Str(&l).c_str());
+        }
     if (finish)
         for (GameObject* g : objects) {
             sc.Run("model.apply", Value::Obj().Set("object", Value::Str(g->Guid())).Set("op", Value::Str("unwrap")));
@@ -656,7 +664,8 @@ void Fixtures(Driver& d) {
     Card b = BuildAndScore(d, "fixture", 5000, bad);
     PrintNotes(b);
     CHECK(b.built);
-    CHECK(!b.Get("integrity").gatePassed && b.Get("integrity").note.find("open_edges") != std::string::npos);
+    if (!std::getenv("OKAY_BENCH_REPAIR"))   // (with the repair run first, its hole is filled)
+        CHECK(!b.Get("integrity").gatePassed && b.Get("integrity").note.find("open_edges") != std::string::npos);
     CHECK(!b.Get("proportions").gatePassed && b.Get("proportions").score == 0.0f);
     CHECK(!b.Get("silhouette").gatePassed && b.Get("silhouette").score < g.Get("silhouette").score);
     CHECK(!b.Get("editability").gatePassed);   // no edit given

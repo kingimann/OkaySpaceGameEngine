@@ -37,17 +37,7 @@ struct Surface {
     // the facing of the triangle it is on.
     Vec3 Nearest(const Vec3& p, float* dist = nullptr, Vec3* facing = nullptr) const {
         int tri = -1;
-        const float d = tree.Nearest(1e30f,
-            [&](const Vec3& mn, const Vec3& mx) {
-                const float dx = std::max(std::max(mn.x - p.x, 0.0f), p.x - mx.x), dy = std::max(std::max(mn.y - p.y, 0.0f), p.y - mx.y),
-                            dz = std::max(std::max(mn.z - p.z, 0.0f), p.z - mx.z);
-                return std::sqrt(dx * dx + dy * dy + dz * dz);
-            },
-            [&](int i) {
-                Vec3 a, b, c;
-                tree.Triangle(i, a, b, c);
-                return (trimesh::ClosestPointOnTriangle(p, a, b, c) - p).Magnitude();
-            }, tri);
+        const float d = tree.NearestToPoint(p, 1e30f, tri);
         if (dist) *dist = tri >= 0 ? d : 0.0f;
         if (tri < 0) return p;
         Vec3 a, b, c;

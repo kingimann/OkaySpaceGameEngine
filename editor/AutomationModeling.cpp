@@ -773,6 +773,7 @@ void AddModelingCommands(Registry& registry) {
     AddModelRecipeCommands(r);
     AddModelModifierCommands(r);
     AddModelCurveCommands(r);
+    AddModelGeometryCommands(r);
     AddModelBuildCommands(registry);
 }
 

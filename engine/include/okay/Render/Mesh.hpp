@@ -2703,13 +2703,10 @@ public:
     /// Replace this mesh with its voxel remesh in place.
     void Remesh(float voxel, int maxDim = 64) { *this = VoxelRemesh(*this, voxel, maxDim); }
 
-    /// Boolean modifier: combine two closed meshes with union (A∪B), difference
-    /// (A−B), or intersect (A∩B), via a shared voxel grid. Robust on any closed
-    /// input (no fragile coplanar-triangle clipping); the result is blocky at the
-    /// voxel scale, so pick `voxel` small for crisp seams and Smooth() to taste.
-    /// The grid has at most `maxDim` cells a side, so on big models the cells are bigger than `voxel`:
-    /// `usedVoxel` receives the cell size that was really used (0 when nothing was built).
-    static Mesh Boolean(const Mesh& a, const Mesh& b, BoolOp op, float voxel, int maxDim = 96, float* usedVoxel = nullptr);
+    /// Boolean: combine two meshes with union (A∪B), difference (A−B) or intersect (A∩B) by cutting the real faces
+    /// along the real crossing lines (modeling::BooleanMeshes, Modeling/Boolean.hpp): flat faces stay flat, UVs, slots,
+    /// colours and parts are carried, and the result is closed when both inputs are.
+    static Mesh Boolean(const Mesh& a, const Mesh& b, BoolOp op);
 
     /// Convex Hull: the tight convex shell around a set of points (incremental
     /// algorithm). Great for turning a scan/blockout into a clean collider or a
@@ -2778,10 +2775,14 @@ public:
                           int segments = 12, bool caps = true, float radiusEnd = -1.0f);
 
     /// Cap every hole: boundary edges (edges used by only one triangle) are chained
-    /// into loops and each loop is fan-filled from its centroid. Coincident vertices
-    /// are treated as one so unwelded seams don't read as boundaries. Returns the
-    /// number of holes closed.
+    /// into loops and each loop is filled with rings of faces in to its centroid, bent
+    /// to follow the surface where the surface around the hole is smooth (FillOneHole),
+    /// flat where it meets the hole at a sharp edge. Coincident vertices are treated as
+    /// one so unwelded seams don't read as boundaries. Returns the number of holes closed.
     int FillHoles();
+    /// FillHoles' work for one rim loop (vertex numbers in rim order): rings of faces in to a middle corner, bent with the
+    /// surface where it is smooth around the hole. `edgeFace` holds each existing directed edge's face facing.
+    void FillOneHole(const std::vector<int>& loop, const std::map<std::pair<int, int>, Vec3>& edgeFace, bool hadUV);
 
     /// What Repair() found and fixed.
     struct RepairReport {

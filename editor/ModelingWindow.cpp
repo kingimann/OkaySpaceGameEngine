@@ -1135,8 +1135,6 @@ void DrawModeling(EditorState& ed) {
                     if (ImGui::Selectable(meshes[i]->name.c_str(), i == s_boolTarget)) s_boolTarget = i;
                 ImGui::EndCombo();
             }
-            static float s_boolVox = 0.15f;
-            ImGui::SetNextItemWidth(UiPx(90)); ImGui::SliderFloat("##bvox", &s_boolVox, 0.02f, 1.0f, "voxel %.2f");
             auto doBool = [&](Mesh::BoolOp op, const char* what) {
                 if (meshes.empty()) return;
                 auto* om = meshes[s_boolTarget]->GetComponent<MeshRenderer>();
@@ -1146,14 +1144,14 @@ void DrawModeling(EditorState& ed) {
                 Mesh other = om->mesh;
                 Vec3 delta = meshes[s_boolTarget]->transform->Position() - go->transform->Position();
                 for (Vec3& v : other.vertices) v += delta;
-                ModelOp(ed, mr, "Boolean", [&](Mesh& m) { m = Mesh::Boolean(m, other, op, s_boolVox); });
+                ModelOp(ed, mr, "Boolean", [&](Mesh& m) { m = Mesh::Boolean(m, other, op); });
                 ConsoleLog(std::string("Boolean ") + what + ": " + std::to_string(mr->mesh.TriangleCount()) + " tris");
                 ed.dirty = true;
             };
             if (ImGui::Button("Union##bool")) doBool(Mesh::BoolOp::Union, "union");
             ImGui::SameLine(); if (ImGui::Button("Subtract##bool")) doBool(Mesh::BoolOp::Difference, "difference");
             ImGui::SameLine(); if (ImGui::Button("Intersect##bool")) doBool(Mesh::BoolOp::Intersect, "intersect");
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("CSG with the chosen operand mesh (voxel-based; pick a small voxel for crisp seams).");
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Combine with the chosen mesh: the faces are cut along the exact lines where the two cross, so flat faces stay flat.");
         }
 
         // Convex hull + planar bisect (both operate on this mesh alone).

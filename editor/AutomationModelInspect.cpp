@@ -58,7 +58,9 @@ Result Repair(Mesh& mesh, const Value& params) {
     if (const Value* v = params.Get("allowOpenEdges")) limits.allowOpenEdges = v->IsBool() && v->boolean;
     const Value* fill = params.Get("fillHoles");
     const bool fillHoles = !fill || !fill->IsBool() || fill->boolean;
-    const om::MeshRepairReport rep = om::RepairMesh(mesh, fillHoles && !limits.allowOpenEdges, limits);
+    const Value* cross = params.Get("crossings");
+    const bool crossings = !cross || !cross->IsBool() || cross->boolean;
+    const om::MeshRepairReport rep = om::RepairMesh(mesh, fillHoles && !limits.allowOpenEdges, limits, crossings);
     Value done = Value::Arr(), left = Value::Arr();
     for (const std::string& s : rep.done) done.Push(Value::Str(s));
     for (const std::string& s : rep.left) left.Push(Value::Str(s));
@@ -245,9 +247,10 @@ void modelkit::AddModelInspectCommands(ModelCommandAdder& r) {
                   return modelcmd::Check(mr->mesh, c.params());
               }, {code::NotFound, code::InvalidParams}));
 
-    r.Add(EditorCommand("model.repair", "Fix an object's model in one step, as far as it safely can: join corners at one place, remove faces with no area and doubled faces, turn faces to point out, fill holes. Corners are never moved. The answer says what was done and what is left, with the health check before and after.",
+    r.Add(EditorCommand("model.repair", "Fix an object's model in one step, as far as it safely can: join corners at one place, remove faces with no area and doubled faces, turn faces to point out, fill holes, and cut faces that pass through each other (parts pushed into each other) where they cross, removing the faces left inside. Corners are never moved. The answer says what was done and what is left, with the health check before and after.",
               {kObject, ArgDefault("fillHoles", ParamType::Boolean, "Close holes with new faces.", Value::Boolean(true)),
-               ArgDefault("allowOpenEdges", ParamType::Boolean, "The model is meant to be open (a plane, a leaf card): holes are left alone.", Value::Boolean(false))},
+               ArgDefault("allowOpenEdges", ParamType::Boolean, "The model is meant to be open (a plane, a leaf card): holes are left alone.", Value::Boolean(false)),
+               ArgDefault("crossings", ParamType::Boolean, "Cut faces that pass through each other and remove the faces left inside (parts keep their names).", Value::Boolean(true))},
               "{changed, okBefore, okAfter, done: [text], left: [text], problemsBefore, problemsAfter, mesh: {vertices, triangles, openEdges}, colliderRefitted}",
               flag::Undoable, [](Call& c, EditorState& ed) {
                   GameObject* g = nullptr;

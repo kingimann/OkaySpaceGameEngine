@@ -14064,8 +14064,7 @@ void DrawInspector(EditorState& ed) {
                             oked::FieldTip("Operation##bo");
                             if (ObjNamePicker("bt", m.target, &ed.scene(), false)) ed.dirty = true;
                             ImGui::SameLine(); ImGui::TextDisabled("cutter");
-                            if (ImGui::DragFloat("Voxel size##bv", &m.voxel, 0.002f, 0.005f, 5.0f, "%.3f")) ed.dirty = true;
-                            if (ImGui::IsItemHovered()) ImGui::SetTooltip("The boolean is built on a voxel grid: smaller = crisper seams, slower.\nIt re-runs whenever the cutter moves.");
+                            if (ImGui::IsItemHovered()) ImGui::SetTooltip("The faces are cut along the exact lines where the two models cross.\nIt re-runs whenever the cutter moves.");
                             if (GameObject* cut = ed.scene().Find(m.target))
                                 if (auto* cmr = cut->GetComponent<MeshRenderer>()) {
                                     bool vis = cmr->enabled;

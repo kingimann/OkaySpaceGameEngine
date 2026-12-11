@@ -3,6 +3,7 @@
 // grid array), hostile input is refused with the setting named and the mesh untouched, and a step list either
 // happens whole or not at all. Needs only the mesh and modeling sources, so it also builds on its own.
 #include "test_framework.hpp"
+#include "model_fixture_util.hpp"
 #include "okay/Modeling/ModelOps.hpp"
 #include "okay/Modeling/ModelOpUndo.hpp"   // SameMesh
 #include "okay/Modeling/SelectOps.hpp"
@@ -107,8 +108,8 @@ static void TableIsWellFormed() {
         for (char& ch : old) ch = ch == ' ' ? '_' : (char)std::tolower((unsigned char)ch);
         CHECK(FindModelOp(old) == FindModelOp(id));              // what model.apply built from the label
     }
-    CHECK(FindModelOp("boolean")->dropsSurfaceData && FindModelOp("boolean")->needsOther);
-    CHECK(Has(FindModelOp("boolean")->tip, "rebuilds the whole surface"));
+    CHECK(!FindModelOp("boolean")->dropsSurfaceData && FindModelOp("boolean")->needsOther);
+    CHECK(Has(FindModelOp("boolean")->tip, "exact lines"));
     CHECK(std::string(ModelOpNeedsWord(ModelOpNeeds::Faces)) == "faces" && std::string(ModelOpUnitWord(ModelOpUnit::Degrees)) == "degrees");
 }
 
@@ -343,11 +344,11 @@ static void RowsOverExistingFunctions() {
       CHECK(RunModelOp(m, "loop_cut", ModelOpArgs().Set("cuts", 2), s).ok); CHECK(m.TriangleCount() == n + 16 && m.Topology().Closed()); }
     { Mesh m = Mesh::Cube(1.0f); ModelOpSelection s = PickedFor(m, *FindModelOp("bevel_edges")); const int n = m.TriangleCount();
       CHECK(RunModelOp(m, "bevel_edges", ModelOpArgs().Set("width", 0.1).Set("segments", 3), s).ok); CHECK(m.TriangleCount() > n); }
-    {   // the combine row says what it throws away, in its result as well as its tip
+    {   // the combine row says what it cut and whether the result is closed
         Mesh m = Mesh::Cube(1.0f);
         const Mesh other = Mesh::Cube(1.0f).Transformed(Vec3{1, 1, 1}, Vec3{0.5f, 0, 0});
-        const ModelOpResult r = RunModelOp(m, "boolean", ModelOpArgs().Set("operation", "join").Set("detail", 0.1).With(other));
-        CHECK(r.ok && r.changed && Has(r.message, "not kept") && m.Size().x > 1.3f);
+        const ModelOpResult r = RunModelOp(m, "boolean", ModelOpArgs().Set("operation", "join").With(other));
+        CHECK(r.ok && r.changed && Has(r.message, "the result is closed") && std::fabs(m.Size().x - 1.5f) < 1e-6f);
     }
     {   // the triangle budget: a refused row leaves the mesh as it was
         Mesh m = Mesh::Icosphere(0.5f, 6);                      // 81,920 triangles
@@ -603,34 +604,16 @@ static void SubdivideReportsTheRightFaces() {
     }
 }
 
-static void BooleanSaysTheBlockSizeItUsed() {
-    RUN_SUITE("boolean: real block size");
-    auto shortestEdge = [](const Mesh& m) {
-        float best = 1e30f;
-        for (std::size_t i = 0; i + 2 < m.triangles.size(); i += 3)
-            for (int k = 0; k < 3; ++k) {
-                const float l = (m.vertices[(std::size_t)m.triangles[i + (std::size_t)k]] - m.vertices[(std::size_t)m.triangles[i + (std::size_t)((k + 1) % 3)]]).Magnitude();
-                if (l > 1e-6f && l < best) best = l;
-            }
-        return best;
-    };
-    {   // big models: the grid has at most 96 blocks a side, so the blocks are much bigger than asked
-        Mesh m = Mesh::Cube(10.0f);
-        const Mesh other = Mesh::Cube(10.0f).Transformed(Vec3{1, 1, 1}, Vec3{0.4f, 0.3f, 0.2f});
-        const ModelOpResult r = RunModelOp(m, "boolean", ModelOpArgs().Set("detail", 0.005).With(other));
-        CHECK(r.ok);
-        const float real = shortestEdge(m);
-        CHECK(real > 0.05f);
-        CHECK(!Has(r.message, "blocks 0.005 wide"));
-        CHECK(Has(r.message, "not 0.005"));
-        CHECK(std::fabs(NumberAfter(r.message, "blocks ") - (double)real) < 0.02 * (double)real);
-    }
-    {   // small models: the size asked for is the size used, and nothing else is claimed
-        Mesh m = Mesh::Cube(1.0f);
-        const Mesh other = Mesh::Cube(1.0f).Transformed(Vec3{1, 1, 1}, Vec3{0.4f, 0.3f, 0.2f});
-        const ModelOpResult r = RunModelOp(m, "boolean", ModelOpArgs().Set("detail", 0.04).With(other));
-        CHECK(r.ok && Has(r.message, "blocks 0.04 wide") && !Has(r.message, ", not "));
-        CHECK_NEAR(shortestEdge(m), 0.04f, 1e-4f);
+static void BooleanCutsExactly() {
+    RUN_SUITE("boolean: exact cut");
+    for (float size : {10.0f, 1.0f}) {   // big and small models are cut the same way: no grid, no block size
+        Mesh m = Mesh::Cube(size);
+        const Mesh other = Mesh::Cube(size).Transformed(Vec3{1, 1, 1}, Vec3{0.4f * size, 0.3f * size, 0.2f * size});
+        const ModelOpResult r = RunModelOp(m, "boolean", ModelOpArgs().Set("operation", "cut").With(other));
+        const double expect = (double)size * size * size * (1.0 - 0.6 * 0.7 * 0.8);
+        CHECK(r.ok && Has(r.message, "closed"));
+        CHECK(std::fabs(fx::MeshVolume(m) - expect) < 1e-6 * expect);
+        CHECK(m.Topology().Closed());
     }
 }
 
@@ -803,8 +786,8 @@ static void PartsGoWithEveryOperation() {
         {"simplify", ModelOpArgs().Set("keep", 0.5), ModelOpSelection(), 0.05f},
         {"quad_remesh", ModelOpArgs().Set("faces", 300), ModelOpSelection(), 0.05f},
         {"voxel_remesh", ModelOpArgs().Set("size", 0.05), ModelOpSelection(), 0.05f},
-        {"boolean", ModelOpArgs().Set("operation", "join").Set("detail", 0.05).With(cutter), ModelOpSelection(), 0.05f},
-        {"boolean", ModelOpArgs().Set("operation", "cut").Set("detail", 0.05).With(cutter), ModelOpSelection(), 0.05f},
+        {"boolean", ModelOpArgs().Set("operation", "join").With(cutter), ModelOpSelection(), 0.0f},
+        {"boolean", ModelOpArgs().Set("operation", "cut").With(cutter), ModelOpSelection(), 0.0f},
     };
     for (const Case& c : cases) {
         Mesh m = base;
@@ -876,7 +859,7 @@ int main() {
     StepListsAreAllOrNothing();
     InsetNeverTurnsInsideOut();
     SubdivideReportsTheRightFaces();
-    BooleanSaysTheBlockSizeItUsed();
+    BooleanCutsExactly();
     BigModelsAreNotRefusedOnAGuess();
     WeldNeverEmptiesTheModel();
     ShapeButtonsAndRowsAreOneThing();

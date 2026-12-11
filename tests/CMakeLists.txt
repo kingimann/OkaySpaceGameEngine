@@ -3859,6 +3859,16 @@ endif()
 add_test(NAME automation COMMAND test_automation)
 set_tests_properties(automation PROPERTIES TIMEOUT 300)
 
+# Automation, the Scripting lane (docs/design/automation_capabilities.md, section S): api.describe / api.check, script.project /
+# impact / sandbox / test / make_test / modules / add_module, vs.generate / arrange / to_script, each on the editor host headless
+# against the real systems; the examples/ scripts are checked for false alarms.
+add_executable(test_automation_scripting test_automation_scripting.cpp)
+target_include_directories(test_automation_scripting PRIVATE ${PROJECT_SOURCE_DIR}/editor ${PROJECT_SOURCE_DIR}/shared)
+target_compile_definitions(test_automation_scripting PRIVATE OKAY_TEST_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+target_link_libraries(test_automation_scripting PRIVATE okay_editor_core okay::engine)
+add_test(NAME automation_scripting COMMAND test_automation_scripting)
+set_tests_properties(automation_scripting PROPERTIES TIMEOUT 300)
+
 # World Building (okay/Scene/WorldBuild.hpp): the engine functions scripts, the automation commands (world.*) and a rule-based map
 # generator share: kinds with measured sizes, the scene read back, the ground under a point, batch placing, the placement check and fix.
 add_executable(test_world_build test_world_build.cpp)
@@ -6384,3 +6394,29 @@ add_executable(test_model_commands test_model_commands.cpp)
 target_include_directories(test_model_commands PRIVATE ${PROJECT_SOURCE_DIR}/editor ${PROJECT_SOURCE_DIR}/shared)
 target_link_libraries(test_model_commands PRIVATE okay_editor_core okay::engine)
 add_test(NAME model_commands COMMAND test_model_commands)
+
+# The Modeling lane of the automation system (docs/design/automation_capabilities.md, M and MV): the modeling commands
+# on the editor host with no window (repair, views, compare, bake, lod, collision, separate, rig, material, booleans)
+# and the engine functions under them (the new ModelOps rows, the health check's new rows, RepairMesh, Bake, ModelViews,
+# rigging), each checked on its result. With OKAY_SHOT_DIR set it also saves pictures of the props from several sides.
+add_executable(test_automation_modeling test_automation_modeling.cpp)
+target_include_directories(test_automation_modeling PRIVATE ${PROJECT_SOURCE_DIR}/editor ${PROJECT_SOURCE_DIR}/shared)
+target_link_libraries(test_automation_modeling PRIVATE okay_editor_core okay::engine)
+if(WIN32)
+    target_link_libraries(test_automation_modeling PRIVATE comdlg32 ole32 shell32 user32)
+endif()
+add_test(NAME automation_modeling COMMAND test_automation_modeling)
+set_tests_properties(automation_modeling PROPERTIES TIMEOUT 300)
+
+# Low poly to high poly and back (docs/design/automation_capabilities.md, rows M-18 to M-23, MV-11, MV-12): creased subdivision,
+# multiresolution levels, sculpt strokes on a million triangles with dynamic detail, detail generators, retopology and
+# baking back to a game-ready model, and the high-detail checks, each checked on its result. With OKAY_SHOT_DIR set it
+# saves the low block, the sculpt and the game model from several sides.
+add_executable(test_automation_highpoly test_automation_highpoly.cpp)
+target_include_directories(test_automation_highpoly PRIVATE ${PROJECT_SOURCE_DIR}/editor ${PROJECT_SOURCE_DIR}/shared)
+target_link_libraries(test_automation_highpoly PRIVATE okay_editor_core okay::engine)
+if(WIN32)
+    target_link_libraries(test_automation_highpoly PRIVATE comdlg32 ole32 shell32 user32)
+endif()
+add_test(NAME automation_highpoly COMMAND test_automation_highpoly)
+set_tests_properties(automation_highpoly PROPERTIES TIMEOUT 600)

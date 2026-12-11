@@ -671,6 +671,67 @@
    ]
   },
   {
+   "name": "api.check",
+   "summary": "Check a script before it runs, in any script language: the language's own parser (every error with line and column) and every call into the OkayEngine API: a name that does not exist (with the nearest real one), too few or too many arguments, a component type given as text that no component has, and in OkayScript a function that is defined nowhere. Nothing runs and nothing changes.",
+   "flags": [],
+   "params": [
+    {
+     "name": "source",
+     "type": "string",
+     "required": false,
+     "description": "The script's text."
+    },
+    {
+     "name": "file",
+     "type": "string",
+     "required": false,
+     "description": "A script file instead (absolute, or inside the project or its Assets)."
+    },
+    {
+     "name": "language",
+     "type": "string",
+     "required": false,
+     "description": "The language (default: from the file's extension, else okayscript).",
+     "options": [
+      "okayscript",
+      "lua",
+      "javascript",
+      "csharp"
+     ]
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "source": {
+      "type": "string",
+      "description": "The script's text."
+     },
+     "file": {
+      "type": "string",
+      "description": "A script file instead (absolute, or inside the project or its Assets)."
+     },
+     "language": {
+      "type": "string",
+      "description": "The language (default: from the file's extension, else okayscript).",
+      "enum": [
+       "okayscript",
+       "lua",
+       "javascript",
+       "csharp"
+      ]
+     }
+    },
+    "additionalProperties": false
+   },
+   "result": "{ok, language, errors, warnings, problems: [{line, column, severity, message, source: compiler|api}], calls: [{name, line, column, args, known}]}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "not_found"
+   ]
+  },
+  {
    "name": "api.classes",
    "summary": "List the component classes scripts can hold (the generated script bindings), with method and property counts.",
    "flags": [],
@@ -699,8 +760,62 @@
    ]
   },
   {
+   "name": "api.describe",
+   "summary": "Describe one OkayEngine API function with its whole signature in every script language (OkayScript, Lua, JavaScript, C#): its parameters with their kinds and defaults, its result, what it does and the engine code it runs. Also an area (\"Okay.Transform\": its functions and signatures) or a hook (\"on_update\").",
+   "flags": [],
+   "params": [
+    {
+     "name": "name",
+     "type": "string",
+     "required": true,
+     "description": "Okay.Transform.move_by, Okay.Transform.MoveBy, moveBy's full name, an area such as Okay.Physics, or a hook such as on_hit_begin."
+    },
+    {
+     "name": "language",
+     "type": "string",
+     "required": false,
+     "description": "For an area: spell the names in this language.",
+     "options": [
+      "okayscript",
+      "lua",
+      "javascript",
+      "csharp"
+     ]
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "name": {
+      "type": "string",
+      "description": "Okay.Transform.move_by, Okay.Transform.MoveBy, moveBy's full name, an area such as Okay.Physics, or a hook such as on_hit_begin."
+     },
+     "language": {
+      "type": "string",
+      "description": "For an area: spell the names in this language.",
+      "enum": [
+       "okayscript",
+       "lua",
+       "javascript",
+       "csharp"
+      ]
+     }
+    },
+    "required": [
+     "name"
+    ],
+    "additionalProperties": false
+   },
+   "result": "{kind: function|area|hook, name, area, doc, params: [{name, type, optional, default}], returns, pure, engine, names: {language: name}, signatures: {language: signature}}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "not_found"
+   ]
+  },
+  {
    "name": "api.functions",
-   "summary": "List the engine functions every script language shares (the script API table), with parameters and documentation.",
+   "summary": "List the engine functions every script language shares (the script API table), with parameters and documentation. With a language, each OkayEngine API function also has its name and whole signature as that language writes it (api.describe gives one in every language).",
    "flags": [],
    "params": [
     {
@@ -708,6 +823,18 @@
      "type": "string",
      "required": false,
      "description": "Only functions whose name, type or text contains this."
+    },
+    {
+     "name": "language",
+     "type": "string",
+     "required": false,
+     "description": "Spell names and signatures as this language does.",
+     "options": [
+      "okayscript",
+      "lua",
+      "javascript",
+      "csharp"
+     ]
     }
    ],
    "inputSchema": {
@@ -716,11 +843,21 @@
      "filter": {
       "type": "string",
       "description": "Only functions whose name, type or text contains this."
+     },
+     "language": {
+      "type": "string",
+      "description": "Spell names and signatures as this language does.",
+      "enum": [
+       "okayscript",
+       "lua",
+       "javascript",
+       "csharp"
+      ]
      }
     },
     "additionalProperties": false
    },
-   "result": "{count, functions: [{name, aliases, typed, params:[{name,type,optional}], returns, doc, pure, module}]}",
+   "result": "{count, functions: [{name, aliases, typed, params:[{name,type,optional}], returns, doc, pure, module, spelled?, signature?}]}",
    "errors": [
     "invalid_params",
     "internal"
@@ -2228,6 +2365,139 @@
    ]
   },
   {
+   "name": "model.bake",
+   "summary": "Bake detail into an object's model: with 'from' (a detailed model where it stands), a normal map, a displacement (height) map and an ambient occlusion map in this model's picture wrap, saved as PNGs in the project's Assets and set on its Mesh Renderer; with target vertex_colours, ambient occlusion into the vertex colours (no picture wrap needed). Software only, the same every time.",
+   "flags": [
+    "mutates",
+    "undoable",
+    "needs_editor"
+   ],
+   "params": [
+    {
+     "name": "object",
+     "type": "string",
+     "required": true,
+     "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+    },
+    {
+     "name": "from",
+     "type": "string",
+     "required": false,
+     "description": "The detailed object to take the surface from (used where it stands). Without it only ao is baked, from this model itself."
+    },
+    {
+     "name": "maps",
+     "type": "array",
+     "required": false,
+     "description": "Any of normal, displacement, ao (default: all three with 'from', else ao)."
+    },
+    {
+     "name": "target",
+     "type": "string",
+     "required": false,
+     "description": "textures: PNG maps on the Mesh Renderer. vertex_colours: ao into the vertex colours.",
+     "options": [
+      "textures",
+      "vertex_colours"
+     ],
+     "default": "textures"
+    },
+    {
+     "name": "size",
+     "type": "integer",
+     "required": false,
+     "description": "Texels along each side of the pictures, 16 to 2048.",
+     "default": 256
+    },
+    {
+     "name": "rays",
+     "type": "integer",
+     "required": false,
+     "description": "Rays per texel or corner for ao, 4 to 256.",
+     "default": 32
+    },
+    {
+     "name": "cage",
+     "type": "number",
+     "required": false,
+     "description": "How far outside this model the detail rays start, in units (default 3% of the size)."
+    },
+    {
+     "name": "aoDistance",
+     "type": "number",
+     "required": false,
+     "description": "How far ao looks for something in the way, in units (default a quarter of the size)."
+    },
+    {
+     "name": "name",
+     "type": "string",
+     "required": false,
+     "description": "File name start (default the object's name): <name>_normal.png, _height.png, _ao.png."
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "object": {
+      "type": "string",
+      "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+     },
+     "from": {
+      "type": "string",
+      "description": "The detailed object to take the surface from (used where it stands). Without it only ao is baked, from this model itself."
+     },
+     "maps": {
+      "type": "array",
+      "description": "Any of normal, displacement, ao (default: all three with 'from', else ao)."
+     },
+     "target": {
+      "type": "string",
+      "description": "textures: PNG maps on the Mesh Renderer. vertex_colours: ao into the vertex colours.",
+      "enum": [
+       "textures",
+       "vertex_colours"
+      ],
+      "default": "textures"
+     },
+     "size": {
+      "type": "integer",
+      "description": "Texels along each side of the pictures, 16 to 2048.",
+      "default": 256
+     },
+     "rays": {
+      "type": "integer",
+      "description": "Rays per texel or corner for ao, 4 to 256.",
+      "default": 32
+     },
+     "cage": {
+      "type": "number",
+      "description": "How far outside this model the detail rays start, in units (default 3% of the size)."
+     },
+     "aoDistance": {
+      "type": "number",
+      "description": "How far ao looks for something in the way, in units (default a quarter of the size)."
+     },
+     "name": {
+      "type": "string",
+      "description": "File name start (default the object's name): <name>_normal.png, _height.png, _ao.png."
+     }
+    },
+    "required": [
+     "object"
+    ],
+    "additionalProperties": false
+   },
+   "result": "{maps, size, texelsUsed, texelsMissed, displacementRange, meanAO, files: [path]} or {meanAO, vertices}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "unavailable",
+    "refused",
+    "not_found",
+    "failed"
+   ]
+  },
+  {
    "name": "model.build",
    "summary": "Build a model from parts in one call and ONE undo step: each part is a shape with real sizes in metres (box, cylinder, sphere, cone, prism, stairs, lathe profile, outline pushed into depth, pipe), placed by the middle of its box (or its bottom with pivot bottom) at a point from the model's foot, turned, coloured, smooth-shaded when round, and changed further with model.apply's steps; the parts go under one object. Or a recipe's parts (table_lamp, floor_lamp, bench, stool, bottle, mug, vase, traffic_cone). The answer is model.measure's.",
    "flags": [
@@ -2401,7 +2671,7 @@
      "name": "limits",
      "type": "object",
      "required": false,
-     "description": "What counts as a failure: {maxTriangles, allowOpenEdges (true for a model meant to be open, such as a flat plane), maxLooseParts (0 = any number), maxDuplicateCorners (-1 = not judged)}."
+     "description": "What counts as a failure: {maxTriangles, allowOpenEdges (true for a model meant to be open, such as a flat plane), maxLooseParts (0 = any number), maxDuplicateCorners (-1 = not judged), highDetail (true for a sculpt: walked up to 4,000,000 triangles, and three more rows: self_intersections, thin_triangles, spikes), thinDegrees (default 1), spikeRatio (default 2)}."
     }
    ],
    "inputSchema": {
@@ -2413,7 +2683,7 @@
      },
      "limits": {
       "type": "object",
-      "description": "What counts as a failure: {maxTriangles, allowOpenEdges (true for a model meant to be open, such as a flat plane), maxLooseParts (0 = any number), maxDuplicateCorners (-1 = not judged)}."
+      "description": "What counts as a failure: {maxTriangles, allowOpenEdges (true for a model meant to be open, such as a flat plane), maxLooseParts (0 = any number), maxDuplicateCorners (-1 = not judged), highDetail (true for a sculpt: walked up to 4,000,000 triangles, and three more rows: self_intersections, thin_triangles, spikes), thinDegrees (default 1), spikeRatio (default 2)}."
      }
     },
     "required": [
@@ -2427,6 +2697,257 @@
     "internal",
     "unavailable",
     "not_found"
+   ]
+  },
+  {
+   "name": "model.collision",
+   "summary": "Give an object a collision shape made from its model: box, sphere, capsule, convex (a tight wrap around the model, for moving objects), mesh (the exact triangles, for things that do not move) or parts (one box per separate part, for tables and shelves). The answer says how much bigger than the model the shape is.",
+   "flags": [
+    "mutates",
+    "undoable",
+    "needs_editor"
+   ],
+   "params": [
+    {
+     "name": "object",
+     "type": "string",
+     "required": true,
+     "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+    },
+    {
+     "name": "kind",
+     "type": "string",
+     "required": false,
+     "description": "The shape.",
+     "options": [
+      "box",
+      "sphere",
+      "capsule",
+      "convex",
+      "mesh",
+      "parts"
+     ],
+     "default": "convex"
+    },
+    {
+     "name": "replace",
+     "type": "boolean",
+     "required": false,
+     "description": "Remove the object's other 3D colliders first.",
+     "default": true
+    },
+    {
+     "name": "maxPoints",
+     "type": "integer",
+     "required": false,
+     "description": "convex: the most corners the wrap keeps, 8 to 256.",
+     "default": 64
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "object": {
+      "type": "string",
+      "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+     },
+     "kind": {
+      "type": "string",
+      "description": "The shape.",
+      "enum": [
+       "box",
+       "sphere",
+       "capsule",
+       "convex",
+       "mesh",
+       "parts"
+      ],
+      "default": "convex"
+     },
+     "replace": {
+      "type": "boolean",
+      "description": "Remove the object's other 3D colliders first.",
+      "default": true
+     },
+     "maxPoints": {
+      "type": "integer",
+      "description": "convex: the most corners the wrap keeps, 8 to 256.",
+      "default": 64
+     }
+    },
+    "required": [
+     "object"
+    ],
+    "additionalProperties": false
+   },
+   "result": "{kind, colliders, modelVolume, shapeVolume, fit (shape volume / model volume, 1 is exact), points, parts}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "unavailable",
+    "refused",
+    "not_found",
+    "failed"
+   ]
+  },
+  {
+   "name": "model.compare",
+   "summary": "Check an object's model against measurable goals: real sizes (width, height, depth in units), proportions, a triangle budget, left-right symmetry, and the outline seen from a side against a reference picture or text rows (overlap of the two outlines, each fitted to its own bounds, and their proportions). Each goal passes or fails with the measured number.",
+   "flags": [
+    "needs_editor"
+   ],
+   "params": [
+    {
+     "name": "object",
+     "type": "string",
+     "required": true,
+     "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+    },
+    {
+     "name": "size",
+     "type": "object",
+     "required": false,
+     "description": "{width, height, depth, tolerance}: sizes in units (any of them) and the share they may be off (default 0.05)."
+    },
+    {
+     "name": "proportions",
+     "type": "object",
+     "required": false,
+     "description": "{widthToHeight, depthToHeight, tolerance (default 0.08)}."
+    },
+    {
+     "name": "maxTriangles",
+     "type": "integer",
+     "required": false,
+     "description": "The triangle budget."
+    },
+    {
+     "name": "symmetric",
+     "type": "boolean",
+     "required": false,
+     "description": "true: left and right must match, seen from the front."
+    },
+    {
+     "name": "references",
+     "type": "array",
+     "required": false,
+     "description": "Up to 7 {side, image: a picture file with a see-through or plain background, or rows: [\"  ##  \", ...], minOverlap (default 0.8)}."
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "object": {
+      "type": "string",
+      "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+     },
+     "size": {
+      "type": "object",
+      "description": "{width, height, depth, tolerance}: sizes in units (any of them) and the share they may be off (default 0.05)."
+     },
+     "proportions": {
+      "type": "object",
+      "description": "{widthToHeight, depthToHeight, tolerance (default 0.08)}."
+     },
+     "maxTriangles": {
+      "type": "integer",
+      "description": "The triangle budget."
+     },
+     "symmetric": {
+      "type": "boolean",
+      "description": "true: left and right must match, seen from the front."
+     },
+     "references": {
+      "type": "array",
+      "description": "Up to 7 {side, image: a picture file with a see-through or plain background, or rows: [\"  ##  \", ...], minOverlap (default 0.8)}."
+     }
+    },
+    "required": [
+     "object"
+    ],
+    "additionalProperties": false
+   },
+   "result": "{ok, passed, failed, constraints: [{what, wanted, measured, passed, message}]}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "unavailable",
+    "not_found",
+    "failed"
+   ]
+  },
+  {
+   "name": "model.detail_image",
+   "summary": "Add detail to an object's model from a height picture: every corner moves along its facing by amount x (grey - mid), the grey read at its picture-wrap position. Needs a picture wrap (op unwrap or project_wrap) and enough corners to hold the picture (op subdivide_surface first).",
+   "flags": [
+    "mutates",
+    "undoable",
+    "needs_editor"
+   ],
+   "params": [
+    {
+     "name": "object",
+     "type": "string",
+     "required": true,
+     "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+    },
+    {
+     "name": "image",
+     "type": "string",
+     "required": true,
+     "description": "The height picture (a PNG or other picture file; inside the project when relative): white is high, black low."
+    },
+    {
+     "name": "amount",
+     "type": "number",
+     "required": false,
+     "description": "How far from black to white, in units (minus presses white in).",
+     "default": 0.02
+    },
+    {
+     "name": "mid",
+     "type": "number",
+     "required": false,
+     "description": "The grey that stays where it is, 0 to 1.",
+     "default": 0.5
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "object": {
+      "type": "string",
+      "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+     },
+     "image": {
+      "type": "string",
+      "description": "The height picture (a PNG or other picture file; inside the project when relative): white is high, black low."
+     },
+     "amount": {
+      "type": "number",
+      "description": "How far from black to white, in units (minus presses white in).",
+      "default": 0.02
+     },
+     "mid": {
+      "type": "number",
+      "description": "The grey that stays where it is, 0 to 1.",
+      "default": 0.5
+     }
+    },
+    "required": [
+     "object",
+     "image"
+    ],
+    "additionalProperties": false
+   },
+   "result": "{moved, message}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "unavailable",
+    "refused",
+    "not_found",
+    "failed"
    ]
   },
   {
@@ -2540,6 +3061,143 @@
     "invalid_params",
     "internal",
     "unavailable",
+    "not_found"
+   ]
+  },
+  {
+   "name": "model.lod",
+   "summary": "Give an object levels of detail: copies of its model with fewer triangles (each made from the full model by edge collapse that keeps the shape), switched by distance through an LOD Group. Each level is checked and its triangle count given.",
+   "flags": [
+    "mutates",
+    "undoable",
+    "needs_editor"
+   ],
+   "params": [
+    {
+     "name": "object",
+     "type": "string",
+     "required": true,
+     "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+    },
+    {
+     "name": "ratios",
+     "type": "array",
+     "required": false,
+     "description": "The share of triangles each level keeps, best first, 2 to 6 numbers from 1 down (default [1, 0.5, 0.25, 0.1])."
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "object": {
+      "type": "string",
+      "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+     },
+     "ratios": {
+      "type": "array",
+      "description": "The share of triangles each level keeps, best first, 2 to 6 numbers from 1 down (default [1, 0.5, 0.25, 0.1])."
+     }
+    },
+    "required": [
+     "object"
+    ],
+    "additionalProperties": false
+   },
+   "result": "{levels: [{level, ratio, triangles, distance, sound}], cullDistance}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "unavailable",
+    "refused",
+    "not_found",
+    "failed"
+   ]
+  },
+  {
+   "name": "model.material",
+   "summary": "Set how an object's model looks: its colour, a picture (one of the built-in made-in-code textures such as wood, brick, stone, metal, marble, grass, or a picture file), metal and roughness, and how often the picture repeats. A model with no picture wrap gets one laid on from six sides first.",
+   "flags": [
+    "mutates",
+    "undoable",
+    "needs_editor"
+   ],
+   "params": [
+    {
+     "name": "object",
+     "type": "string",
+     "required": true,
+     "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+    },
+    {
+     "name": "colour",
+     "type": "object",
+     "required": false,
+     "description": "{r, g, b} from 0 to 1, multiplied with the picture."
+    },
+    {
+     "name": "texture",
+     "type": "string",
+     "required": false,
+     "description": "A built-in texture name (checker, grid, brick, wood, stone, tiles, marble, metal, noise, grass, sand, lava) or a picture file. \"\" removes it."
+    },
+    {
+     "name": "metallic",
+     "type": "number",
+     "required": false,
+     "description": "0 (not metal) to 1 (metal)."
+    },
+    {
+     "name": "roughness",
+     "type": "number",
+     "required": false,
+     "description": "0 (mirror smooth) to 1 (matt)."
+    },
+    {
+     "name": "tile",
+     "type": "number",
+     "required": false,
+     "description": "How many times the picture repeats across the model, when a wrap is laid on (default 1)."
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "object": {
+      "type": "string",
+      "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+     },
+     "colour": {
+      "type": "object",
+      "description": "{r, g, b} from 0 to 1, multiplied with the picture."
+     },
+     "texture": {
+      "type": "string",
+      "description": "A built-in texture name (checker, grid, brick, wood, stone, tiles, marble, metal, noise, grass, sand, lava) or a picture file. \"\" removes it."
+     },
+     "metallic": {
+      "type": "number",
+      "description": "0 (not metal) to 1 (metal)."
+     },
+     "roughness": {
+      "type": "number",
+      "description": "0 (mirror smooth) to 1 (matt)."
+     },
+     "tile": {
+      "type": "number",
+      "description": "How many times the picture repeats across the model, when a wrap is laid on (default 1)."
+     }
+    },
+    "required": [
+     "object"
+    ],
+    "additionalProperties": false
+   },
+   "result": "{texture, colour, metallic, roughness, wrapped}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "unavailable",
+    "refused",
     "not_found"
    ]
   },
@@ -2710,6 +3368,173 @@
    ]
   },
   {
+   "name": "model.repair",
+   "summary": "Fix an object's model in one step, as far as it safely can: join corners at one place, remove faces with no area and doubled faces, turn faces to point out, fill holes. Corners are never moved. The answer says what was done and what is left, with the health check before and after.",
+   "flags": [
+    "mutates",
+    "undoable",
+    "needs_editor"
+   ],
+   "params": [
+    {
+     "name": "object",
+     "type": "string",
+     "required": true,
+     "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+    },
+    {
+     "name": "fillHoles",
+     "type": "boolean",
+     "required": false,
+     "description": "Close holes with new faces.",
+     "default": true
+    },
+    {
+     "name": "allowOpenEdges",
+     "type": "boolean",
+     "required": false,
+     "description": "The model is meant to be open (a plane, a leaf card): holes are left alone.",
+     "default": false
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "object": {
+      "type": "string",
+      "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+     },
+     "fillHoles": {
+      "type": "boolean",
+      "description": "Close holes with new faces.",
+      "default": true
+     },
+     "allowOpenEdges": {
+      "type": "boolean",
+      "description": "The model is meant to be open (a plane, a leaf card): holes are left alone.",
+      "default": false
+     }
+    },
+    "required": [
+     "object"
+    ],
+    "additionalProperties": false
+   },
+   "result": "{changed, okBefore, okAfter, done: [text], left: [text], problemsBefore, problemsAfter, mesh: {vertices, triangles, openEdges}, colliderRefitted}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "unavailable",
+    "refused",
+    "not_found"
+   ]
+  },
+  {
+   "name": "model.rig",
+   "summary": "Give an object's model a skeleton and skin weights so it can be animated: a chain of bones along its length (tails, ropes, plants), the 15-bone humanoid skeleton fitted to its size (stands on +y, faces +z), or your own bones. Each corner follows its nearest bones; the answer checks the weights (every corner moved, weights add up to 1, bones that move nothing).",
+   "flags": [
+    "mutates",
+    "undoable",
+    "needs_editor"
+   ],
+   "params": [
+    {
+     "name": "object",
+     "type": "string",
+     "required": true,
+     "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+    },
+    {
+     "name": "skeleton",
+     "type": "string",
+     "required": false,
+     "description": "chain, humanoid, or custom with 'bones'.",
+     "options": [
+      "chain",
+      "humanoid",
+      "custom"
+     ],
+     "default": "chain"
+    },
+    {
+     "name": "count",
+     "type": "integer",
+     "required": false,
+     "description": "chain: how many bones, 1 to 64.",
+     "default": 4
+    },
+    {
+     "name": "axis",
+     "type": "string",
+     "required": false,
+     "description": "chain: the direction it runs, low end to high end.",
+     "options": [
+      "x",
+      "y",
+      "z"
+     ],
+     "default": "y"
+    },
+    {
+     "name": "bones",
+     "type": "array",
+     "required": false,
+     "description": "custom: [{name, parent (an earlier bone's number, or -1), head: [x,y,z], tail: [x,y,z]}] in the model's own units."
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "object": {
+      "type": "string",
+      "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+     },
+     "skeleton": {
+      "type": "string",
+      "description": "chain, humanoid, or custom with 'bones'.",
+      "enum": [
+       "chain",
+       "humanoid",
+       "custom"
+      ],
+      "default": "chain"
+     },
+     "count": {
+      "type": "integer",
+      "description": "chain: how many bones, 1 to 64.",
+      "default": 4
+     },
+     "axis": {
+      "type": "string",
+      "description": "chain: the direction it runs, low end to high end.",
+      "enum": [
+       "x",
+       "y",
+       "z"
+      ],
+      "default": "y"
+     },
+     "bones": {
+      "type": "array",
+      "description": "custom: [{name, parent (an earlier bone's number, or -1), head: [x,y,z], tail: [x,y,z]}] in the model's own units."
+     }
+    },
+    "required": [
+     "object"
+    ],
+    "additionalProperties": false
+   },
+   "result": "{bones: [{name, parent, vertices}], vertices, unweighted, badSums, maxInfluences, unusedBones, sound}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "unavailable",
+    "refused",
+    "not_found",
+    "failed"
+   ]
+  },
+  {
    "name": "model.save",
    "summary": "Save an object's model as a Model File (.okaymesh) in the project's Assets and make the object use it, so other objects and scenes can share the model. An object that already uses a Model File is written back to it.",
    "flags": [
@@ -2749,6 +3574,295 @@
     "additionalProperties": false
    },
    "result": "{file, faces, vertices}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "unavailable",
+    "refused",
+    "not_found",
+    "failed"
+   ]
+  },
+  {
+   "name": "model.sculpt",
+   "summary": "A sculpt stroke along a path on an object's model (as many points as you like; dabs every 'spacing' radii between them): brushes draw, clay, crease, smooth, flatten, pinch, grab, inflate, layer and mask, a falloff curve, strength, a mirror plane, the mask, and dynamic detail (edges split and joined under the brush). Fast on models of millions of triangles; the answer gives the time. model.apply op multires keeps detail levels; op sculpt_mask sets the mask.",
+   "flags": [
+    "mutates",
+    "undoable",
+    "needs_editor"
+   ],
+   "params": [
+    {
+     "name": "object",
+     "type": "string",
+     "required": true,
+     "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+    },
+    {
+     "name": "path",
+     "type": "array",
+     "required": true,
+     "description": "The stroke: points [x, y, z] in the model's own units, at least one."
+    },
+    {
+     "name": "brush",
+     "type": "string",
+     "required": false,
+     "description": "The brush (model.ops op sculpt says what each does).",
+     "options": [
+      "grab",
+      "inflate",
+      "smooth",
+      "flatten",
+      "pinch",
+      "draw",
+      "clay",
+      "crease",
+      "layer",
+      "mask"
+     ],
+     "default": "draw"
+    },
+    {
+     "name": "radius",
+     "type": "number",
+     "required": false,
+     "description": "How far the brush reaches, in units.",
+     "default": 0.1
+    },
+    {
+     "name": "strength",
+     "type": "number",
+     "required": false,
+     "description": "Per dab: units for grab, inflate, draw, clay, crease, layer; a share 0 to 1 for smooth, flatten, pinch; mask: how much to hold (minus frees).",
+     "default": 0.01
+    },
+    {
+     "name": "direction",
+     "type": "array",
+     "required": false,
+     "description": "grab: the push direction [x, y, z] (default up)."
+    },
+    {
+     "name": "falloff",
+     "type": "string",
+     "required": false,
+     "description": "How the brush fades to its edge.",
+     "options": [
+      "smooth",
+      "linear",
+      "sharp",
+      "root",
+      "sphere",
+      "constant"
+     ],
+     "default": "smooth"
+    },
+    {
+     "name": "spacing",
+     "type": "number",
+     "required": false,
+     "description": "Distance between dabs as a share of the radius, 0.01 to 4.",
+     "default": 0.25
+    },
+    {
+     "name": "mirror",
+     "type": "string",
+     "required": false,
+     "description": "Also stroke the mirror image across x = 0 (or y = 0, z = 0).",
+     "options": [
+      "none",
+      "x",
+      "y",
+      "z"
+     ],
+     "default": "none"
+    },
+    {
+     "name": "detail",
+     "type": "number",
+     "required": false,
+     "description": "Above 0: dynamic detail, the longest edge left under the brush in units (the picture wrap is not kept). 0 = off.",
+     "default": 0
+    },
+    {
+     "name": "useMask",
+     "type": "boolean",
+     "required": false,
+     "description": "Masked corners are held.",
+     "default": true
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "object": {
+      "type": "string",
+      "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+     },
+     "path": {
+      "type": "array",
+      "description": "The stroke: points [x, y, z] in the model's own units, at least one."
+     },
+     "brush": {
+      "type": "string",
+      "description": "The brush (model.ops op sculpt says what each does).",
+      "enum": [
+       "grab",
+       "inflate",
+       "smooth",
+       "flatten",
+       "pinch",
+       "draw",
+       "clay",
+       "crease",
+       "layer",
+       "mask"
+      ],
+      "default": "draw"
+     },
+     "radius": {
+      "type": "number",
+      "description": "How far the brush reaches, in units.",
+      "default": 0.1
+     },
+     "strength": {
+      "type": "number",
+      "description": "Per dab: units for grab, inflate, draw, clay, crease, layer; a share 0 to 1 for smooth, flatten, pinch; mask: how much to hold (minus frees).",
+      "default": 0.01
+     },
+     "direction": {
+      "type": "array",
+      "description": "grab: the push direction [x, y, z] (default up)."
+     },
+     "falloff": {
+      "type": "string",
+      "description": "How the brush fades to its edge.",
+      "enum": [
+       "smooth",
+       "linear",
+       "sharp",
+       "root",
+       "sphere",
+       "constant"
+      ],
+      "default": "smooth"
+     },
+     "spacing": {
+      "type": "number",
+      "description": "Distance between dabs as a share of the radius, 0.01 to 4.",
+      "default": 0.25
+     },
+     "mirror": {
+      "type": "string",
+      "description": "Also stroke the mirror image across x = 0 (or y = 0, z = 0).",
+      "enum": [
+       "none",
+       "x",
+       "y",
+       "z"
+      ],
+      "default": "none"
+     },
+     "detail": {
+      "type": "number",
+      "description": "Above 0: dynamic detail, the longest edge left under the brush in units (the picture wrap is not kept). 0 = off.",
+      "default": 0
+     },
+     "useMask": {
+      "type": "boolean",
+      "description": "Masked corners are held.",
+      "default": true
+     }
+    },
+    "required": [
+     "object",
+     "path"
+    ],
+    "additionalProperties": false
+   },
+   "result": "{message, dabs, moved, split, collapsed, trianglesBefore, trianglesAfter, setupSeconds, dabSeconds, seconds}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "unavailable",
+    "refused",
+    "not_found",
+    "failed"
+   ]
+  },
+  {
+   "name": "model.separate",
+   "summary": "Split part of an object's model off into a new object of its own: the picked faces, or every separate part (loose part) into its own object. The new objects stay where they were and keep their colours and picture wrap.",
+   "flags": [
+    "mutates",
+    "undoable",
+    "needs_editor"
+   ],
+   "params": [
+    {
+     "name": "object",
+     "type": "string",
+     "required": true,
+     "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+    },
+    {
+     "name": "faces",
+     "type": "array",
+     "required": false,
+     "description": "Triangle numbers to split off."
+    },
+    {
+     "name": "pick",
+     "type": "object",
+     "required": false,
+     "description": "A pick rule instead of 'faces' (as model.pick)."
+    },
+    {
+     "name": "parts",
+     "type": "boolean",
+     "required": false,
+     "description": "Split every separate part into its own object instead.",
+     "default": false
+    },
+    {
+     "name": "name",
+     "type": "string",
+     "required": false,
+     "description": "The new object's name (parts get _1, _2 ...)."
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "object": {
+      "type": "string",
+      "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+     },
+     "faces": {
+      "type": "array",
+      "description": "Triangle numbers to split off."
+     },
+     "pick": {
+      "type": "object",
+      "description": "A pick rule instead of 'faces' (as model.pick)."
+     },
+     "parts": {
+      "type": "boolean",
+      "description": "Split every separate part into its own object instead.",
+      "default": false
+     },
+     "name": {
+      "type": "string",
+      "description": "The new object's name (parts get _1, _2 ...)."
+     }
+    },
+    "required": [
+     "object"
+    ],
+    "additionalProperties": false
+   },
+   "result": "{made: [{id, name, triangles}], left: {vertices, triangles, openEdges}}",
    "errors": [
     "invalid_params",
     "internal",
@@ -3443,6 +4557,224 @@
     "internal",
     "unavailable",
     "refused",
+    "not_found",
+    "failed"
+   ]
+  },
+  {
+   "name": "model.to_game_ready",
+   "summary": "Bring a high-detail model (a sculpt) down to a game-ready one, as a recipe of the existing commands: a copy where it stands (object.duplicate), rebuilt with fewer faces (model.apply quad_remesh, or simplify), given a picture wrap (unwrap, pack_uvs), the sculpt's detail baked into normal, height and ambient occlusion maps (model.bake from the original), levels of detail (model.lod) and a health check (model.check). The original is kept, switched off. Every step's answer is returned.",
+   "flags": [
+    "mutates",
+    "needs_editor"
+   ],
+   "params": [
+    {
+     "name": "object",
+     "type": "string",
+     "required": true,
+     "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+    },
+    {
+     "name": "faces",
+     "type": "integer",
+     "required": false,
+     "description": "About how many faces the game model gets (quad_remesh), 8 to 100000.",
+     "default": 2000
+    },
+    {
+     "name": "method",
+     "type": "string",
+     "required": false,
+     "description": "quad_remesh: an even surface of four-sided faces. simplify: fewer triangles by edge collapse (keeps the triangle layout and picture-wrap seams).",
+     "options": [
+      "quad_remesh",
+      "simplify"
+     ],
+     "default": "quad_remesh"
+    },
+    {
+     "name": "name",
+     "type": "string",
+     "required": false,
+     "description": "The game model's name (default '<object> Game')."
+    },
+    {
+     "name": "size",
+     "type": "integer",
+     "required": false,
+     "description": "Texels along each side of the baked pictures, 16 to 2048.",
+     "default": 512
+    },
+    {
+     "name": "maps",
+     "type": "array",
+     "required": false,
+     "description": "Maps to bake: any of normal, displacement, ao (default all three)."
+    },
+    {
+     "name": "lods",
+     "type": "boolean",
+     "required": false,
+     "description": "Also make levels of detail.",
+     "default": true
+    },
+    {
+     "name": "keepOriginalOn",
+     "type": "boolean",
+     "required": false,
+     "description": "Leave the high-detail original switched on.",
+     "default": false
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "object": {
+      "type": "string",
+      "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+     },
+     "faces": {
+      "type": "integer",
+      "description": "About how many faces the game model gets (quad_remesh), 8 to 100000.",
+      "default": 2000
+     },
+     "method": {
+      "type": "string",
+      "description": "quad_remesh: an even surface of four-sided faces. simplify: fewer triangles by edge collapse (keeps the triangle layout and picture-wrap seams).",
+      "enum": [
+       "quad_remesh",
+       "simplify"
+      ],
+      "default": "quad_remesh"
+     },
+     "name": {
+      "type": "string",
+      "description": "The game model's name (default '<object> Game')."
+     },
+     "size": {
+      "type": "integer",
+      "description": "Texels along each side of the baked pictures, 16 to 2048.",
+      "default": 512
+     },
+     "maps": {
+      "type": "array",
+      "description": "Maps to bake: any of normal, displacement, ao (default all three)."
+     },
+     "lods": {
+      "type": "boolean",
+      "description": "Also make levels of detail.",
+      "default": true
+     },
+     "keepOriginalOn": {
+      "type": "boolean",
+      "description": "Leave the high-detail original switched on.",
+      "default": false
+     }
+    },
+    "required": [
+     "object"
+    ],
+    "additionalProperties": false
+   },
+   "result": "{object, triangles, steps: [{command, ok, answer}], check}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "unavailable",
+    "refused",
+    "not_found",
+    "failed"
+   ]
+  },
+  {
+   "name": "model.views",
+   "summary": "Look at an object's model from several sides without the scene: each side's outline as rows of text (near parts dark, far parts light), its size across and up, and how much of the view it fills. With 'folder', each side is also saved as a shaded PNG picture.",
+   "flags": [
+    "needs_editor"
+   ],
+   "params": [
+    {
+     "name": "object",
+     "type": "string",
+     "required": true,
+     "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+    },
+    {
+     "name": "sides",
+     "type": "array",
+     "required": false,
+     "description": "Any of front, back, right, left, top, bottom, corner (default front, right, top, corner). front looks at the +z side."
+    },
+    {
+     "name": "cells",
+     "type": "integer",
+     "required": false,
+     "description": "Text columns across the longer side, 8 to 96.",
+     "default": 32
+    },
+    {
+     "name": "text",
+     "type": "boolean",
+     "required": false,
+     "description": "Include the outlines as text.",
+     "default": true
+    },
+    {
+     "name": "folder",
+     "type": "string",
+     "required": false,
+     "description": "Save each side as <object>_<side>.png in this folder (inside the project when relative)."
+    },
+    {
+     "name": "pixels",
+     "type": "integer",
+     "required": false,
+     "description": "Picture size along the longer side when saving, 64 to 1024.",
+     "default": 384
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "object": {
+      "type": "string",
+      "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+     },
+     "sides": {
+      "type": "array",
+      "description": "Any of front, back, right, left, top, bottom, corner (default front, right, top, corner). front looks at the +z side."
+     },
+     "cells": {
+      "type": "integer",
+      "description": "Text columns across the longer side, 8 to 96.",
+      "default": 32
+     },
+     "text": {
+      "type": "boolean",
+      "description": "Include the outlines as text.",
+      "default": true
+     },
+     "folder": {
+      "type": "string",
+      "description": "Save each side as <object>_<side>.png in this folder (inside the project when relative)."
+     },
+     "pixels": {
+      "type": "integer",
+      "description": "Picture size along the longer side when saving, 64 to 1024.",
+      "default": 384
+     }
+    },
+    "required": [
+     "object"
+    ],
+    "additionalProperties": false
+   },
+   "result": "{views: [{side, width, height, across, up, cell, coverage, text}], key, files: [path]}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "unavailable",
     "not_found",
     "failed"
    ]
@@ -5467,6 +6799,73 @@
    ]
   },
   {
+   "name": "script.add_module",
+   "summary": "Add a gameplay script module to the project (Assets/Scripts/<Module>.okay) and, with an object, put it on that object with its settings and the parts it needs, as one undo step. The answer has the module's check.",
+   "flags": [
+    "mutates",
+    "undoable"
+   ],
+   "params": [
+    {
+     "name": "module",
+     "type": "string",
+     "required": true,
+     "description": "The module's id (script.modules)."
+    },
+    {
+     "name": "object",
+     "type": "string",
+     "required": false,
+     "description": "The object that runs it."
+    },
+    {
+     "name": "settings",
+     "type": "object",
+     "required": false,
+     "description": "Its settings {name: value}."
+    },
+    {
+     "name": "file",
+     "type": "string",
+     "required": false,
+     "description": "Where the script goes (default Assets/Scripts/<Module>.okay)."
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "module": {
+      "type": "string",
+      "description": "The module's id (script.modules)."
+     },
+     "object": {
+      "type": "string",
+      "description": "The object that runs it."
+     },
+     "settings": {
+      "type": "object",
+      "description": "Its settings {name: value}."
+     },
+     "file": {
+      "type": "string",
+      "description": "Where the script goes (default Assets/Scripts/<Module>.okay)."
+     }
+    },
+    "required": [
+     "module"
+    ],
+    "additionalProperties": false
+   },
+   "result": "{module, file, written, object?, added?: [parts], check}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "refused",
+    "not_found",
+    "failed"
+   ]
+  },
+  {
    "name": "script.attach",
    "summary": "Put a script file on an object (a Script component that runs the file when the game plays), as one undo step, and check the script. Settings override the script's top-level variables for this object only.",
    "flags": [
@@ -5739,6 +7138,335 @@
    ]
   },
   {
+   "name": "script.impact",
+   "summary": "Before changing something, find everything that uses it: an OkayEngine API function (any spelling), a function a script defines, an event, a stored value, an object or tag name, a component type, a script or graph file, a block type. Each use with its file, line and kind, where it is defined, and the open scene's objects that run it or carry that name or tag.",
+   "flags": [],
+   "params": [
+    {
+     "name": "name",
+     "type": "string",
+     "required": true,
+     "description": "The name to look for."
+    },
+    {
+     "name": "folder",
+     "type": "string",
+     "required": false,
+     "description": "Only this folder (default: the project's Assets)."
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "name": {
+      "type": "string",
+      "description": "The name to look for."
+     },
+     "folder": {
+      "type": "string",
+      "description": "Only this folder (default: the project's Assets)."
+     }
+    },
+    "required": [
+     "name"
+    ],
+    "additionalProperties": false
+   },
+   "result": "{name, api, defined: [{file, line, column, kind}], uses: [{file, line, column, kind}], files, kinds, objects, summary}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "not_found",
+    "unavailable"
+   ]
+  },
+  {
+   "name": "script.make_test",
+   "summary": "Make a test for a script from a sandbox run: no errors, the script's variables and its object's place at the end (what it does now, so a change that alters it is caught). Written as a .okaytest file (default Assets/Tests/<script>.okaytest) and run once to show it passes. The same sandbox parameters as script.sandbox.",
+   "flags": [
+    "mutates",
+    "undoable",
+    "slow"
+   ],
+   "params": [
+    {
+     "name": "source",
+     "type": "string",
+     "required": false,
+     "description": "The script's text."
+    },
+    {
+     "name": "file",
+     "type": "string",
+     "required": false,
+     "description": "A script file instead (absolute, or inside the project or its Assets)."
+    },
+    {
+     "name": "language",
+     "type": "string",
+     "required": false,
+     "description": "The language (default: from the file's extension, else okayscript).",
+     "options": [
+      "okayscript",
+      "lua",
+      "javascript",
+      "csharp"
+     ]
+    },
+    {
+     "name": "frames",
+     "type": "integer",
+     "required": false,
+     "description": "Frames to run (0 to 36000).",
+     "default": 60
+    },
+    {
+     "name": "dt",
+     "type": "number",
+     "required": false,
+     "description": "Seconds per frame.",
+     "default": 0.016666666666666666
+    },
+    {
+     "name": "seconds",
+     "type": "number",
+     "required": false,
+     "description": "Wall-clock limit in seconds, checked between frames (at most 120).",
+     "default": 10
+    },
+    {
+     "name": "budget",
+     "type": "integer",
+     "required": false,
+     "description": "Steps one frame's script calls may take before they are stopped (OkayScript: loop turns and calls; Lua and JavaScript: instructions per call).",
+     "default": 5000000
+    },
+    {
+     "name": "scene",
+     "type": "string",
+     "required": false,
+     "description": "Run in an empty scene or in a copy of the open scene (the open scene is never changed).",
+     "options": [
+      "empty",
+      "copy"
+     ],
+     "default": "empty"
+    },
+    {
+     "name": "object",
+     "type": "object",
+     "required": false,
+     "description": "The script's object: {name, position, rotation, tag, active, parts: [component types]}."
+    },
+    {
+     "name": "objects",
+     "type": "array",
+     "required": false,
+     "description": "More objects to make first: [{name, position, rotation, tag, active, parts}]."
+    },
+    {
+     "name": "settings",
+     "type": "object",
+     "required": false,
+     "description": "The script's settings (its variables) {name: value}."
+    },
+    {
+     "name": "input",
+     "type": "array",
+     "required": false,
+     "description": "Keys: [{frame, key (\"space\", \"w\", \"right\" ...), action: down | up | tap}]."
+    },
+    {
+     "name": "calls",
+     "type": "array",
+     "required": false,
+     "description": "Calls of the script's functions before a frame: [{frame, function, args: []}] (objects as {\"object\": name})."
+    },
+    {
+     "name": "check",
+     "type": "boolean",
+     "required": false,
+     "description": "Check the script first and refuse to run it when the check finds an error (an API name that does not exist, a wrong argument count).",
+     "default": true
+    },
+    {
+     "name": "out",
+     "type": "string",
+     "required": false,
+     "description": "Where the test file goes."
+    },
+    {
+     "name": "name",
+     "type": "string",
+     "required": false,
+     "description": "The test's name."
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "source": {
+      "type": "string",
+      "description": "The script's text."
+     },
+     "file": {
+      "type": "string",
+      "description": "A script file instead (absolute, or inside the project or its Assets)."
+     },
+     "language": {
+      "type": "string",
+      "description": "The language (default: from the file's extension, else okayscript).",
+      "enum": [
+       "okayscript",
+       "lua",
+       "javascript",
+       "csharp"
+      ]
+     },
+     "frames": {
+      "type": "integer",
+      "description": "Frames to run (0 to 36000).",
+      "default": 60
+     },
+     "dt": {
+      "type": "number",
+      "description": "Seconds per frame.",
+      "default": 0.016666666666666666
+     },
+     "seconds": {
+      "type": "number",
+      "description": "Wall-clock limit in seconds, checked between frames (at most 120).",
+      "default": 10
+     },
+     "budget": {
+      "type": "integer",
+      "description": "Steps one frame's script calls may take before they are stopped (OkayScript: loop turns and calls; Lua and JavaScript: instructions per call).",
+      "default": 5000000
+     },
+     "scene": {
+      "type": "string",
+      "description": "Run in an empty scene or in a copy of the open scene (the open scene is never changed).",
+      "enum": [
+       "empty",
+       "copy"
+      ],
+      "default": "empty"
+     },
+     "object": {
+      "type": "object",
+      "description": "The script's object: {name, position, rotation, tag, active, parts: [component types]}."
+     },
+     "objects": {
+      "type": "array",
+      "description": "More objects to make first: [{name, position, rotation, tag, active, parts}]."
+     },
+     "settings": {
+      "type": "object",
+      "description": "The script's settings (its variables) {name: value}."
+     },
+     "input": {
+      "type": "array",
+      "description": "Keys: [{frame, key (\"space\", \"w\", \"right\" ...), action: down | up | tap}]."
+     },
+     "calls": {
+      "type": "array",
+      "description": "Calls of the script's functions before a frame: [{frame, function, args: []}] (objects as {\"object\": name})."
+     },
+     "check": {
+      "type": "boolean",
+      "description": "Check the script first and refuse to run it when the check finds an error (an API name that does not exist, a wrong argument count).",
+      "default": true
+     },
+     "out": {
+      "type": "string",
+      "description": "Where the test file goes."
+     },
+     "name": {
+      "type": "string",
+      "description": "The test's name."
+     }
+    },
+    "additionalProperties": false
+   },
+   "result": "{test, file, passes, checks}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "refused",
+    "not_found",
+    "failed"
+   ]
+  },
+  {
+   "name": "script.modules",
+   "summary": "The library of reusable gameplay modules: tested scripts (health, inventory, door, pickup, patrol, checkpoint, score, dialogue trigger) with their settings, the parts their object needs, the functions other scripts call and the events they announce, and OkayBuilder's rules that make the same kind of building block as a visual script (vs.build).",
+   "flags": [],
+   "params": [
+    {
+     "name": "id",
+     "type": "string",
+     "required": false,
+     "description": "One module, with its source and its test."
+    },
+    {
+     "name": "source",
+     "type": "boolean",
+     "required": false,
+     "description": "Every script module's source and test too."
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string",
+      "description": "One module, with its source and its test."
+     },
+     "source": {
+      "type": "boolean",
+      "description": "Every script module's source and test too."
+     }
+    },
+    "additionalProperties": false
+   },
+   "result": "{count, modules: [{id, kind: script|graph, title, about, settings, parts, functions, events, how, source?, test?}]}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "not_found"
+   ]
+  },
+  {
+   "name": "script.project",
+   "summary": "The project's scripts and visual script graphs in one answer: for each script its language, lines, functions and hooks, the OkayEngine API functions it calls (with counts), the events, stored values, objects, tags, component types, prefabs and scenes it names, how many check errors it has, the scenes that use it and the objects of the open scene that run it; for each graph its blocks by type, wires, variables and errors.",
+   "flags": [],
+   "params": [
+    {
+     "name": "folder",
+     "type": "string",
+     "required": false,
+     "description": "Only this folder (default: the project's Assets)."
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "folder": {
+      "type": "string",
+      "description": "Only this folder (default: the project's Assets)."
+     }
+    },
+    "additionalProperties": false
+   },
+   "result": "{root, scripts: [{file, language, lines, functions, hooks, api: [{name, count}], names: {kind: [names]}, errors, scenes, objects}], graphs: [{file, nodes, wires, types, variables, errors, scenes, objects}], scenes, counts}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "not_found",
+    "unavailable"
+   ]
+  },
+  {
    "name": "script.read",
    "summary": "Read a script file's lines, numbered (what script.edit's line numbers count), a page at a time.",
    "flags": [],
@@ -5869,6 +7597,261 @@
     "refused",
     "not_found",
     "failed"
+   ]
+  },
+  {
+   "name": "script.sandbox",
+   "summary": "Run a game script in a sandbox: on one object in a scene of its own (empty, or a copy of the open scene, which is never changed), N frames headless with keys and calls at given frames, a step budget per frame and a time limit. It is checked first (a call to an API that does not exist never runs). It answers with what it printed, each error with its frame, line, call stack and the variables where it happened, its variables at the end, its object's state and the time per frame; with profile also the statements and time per function and line.",
+   "flags": [
+    "slow"
+   ],
+   "params": [
+    {
+     "name": "source",
+     "type": "string",
+     "required": false,
+     "description": "The script's text."
+    },
+    {
+     "name": "file",
+     "type": "string",
+     "required": false,
+     "description": "A script file instead (absolute, or inside the project or its Assets)."
+    },
+    {
+     "name": "language",
+     "type": "string",
+     "required": false,
+     "description": "The language (default: from the file's extension, else okayscript).",
+     "options": [
+      "okayscript",
+      "lua",
+      "javascript",
+      "csharp"
+     ]
+    },
+    {
+     "name": "frames",
+     "type": "integer",
+     "required": false,
+     "description": "Frames to run (0 to 36000).",
+     "default": 60
+    },
+    {
+     "name": "dt",
+     "type": "number",
+     "required": false,
+     "description": "Seconds per frame.",
+     "default": 0.016666666666666666
+    },
+    {
+     "name": "seconds",
+     "type": "number",
+     "required": false,
+     "description": "Wall-clock limit in seconds, checked between frames (at most 120).",
+     "default": 10
+    },
+    {
+     "name": "budget",
+     "type": "integer",
+     "required": false,
+     "description": "Steps one frame's script calls may take before they are stopped (OkayScript: loop turns and calls; Lua and JavaScript: instructions per call).",
+     "default": 5000000
+    },
+    {
+     "name": "scene",
+     "type": "string",
+     "required": false,
+     "description": "Run in an empty scene or in a copy of the open scene (the open scene is never changed).",
+     "options": [
+      "empty",
+      "copy"
+     ],
+     "default": "empty"
+    },
+    {
+     "name": "object",
+     "type": "object",
+     "required": false,
+     "description": "The script's object: {name, position, rotation, tag, active, parts: [component types]}."
+    },
+    {
+     "name": "objects",
+     "type": "array",
+     "required": false,
+     "description": "More objects to make first: [{name, position, rotation, tag, active, parts}]."
+    },
+    {
+     "name": "settings",
+     "type": "object",
+     "required": false,
+     "description": "The script's settings (its variables) {name: value}."
+    },
+    {
+     "name": "input",
+     "type": "array",
+     "required": false,
+     "description": "Keys: [{frame, key (\"space\", \"w\", \"right\" ...), action: down | up | tap}]."
+    },
+    {
+     "name": "calls",
+     "type": "array",
+     "required": false,
+     "description": "Calls of the script's functions before a frame: [{frame, function, args: []}] (objects as {\"object\": name})."
+    },
+    {
+     "name": "check",
+     "type": "boolean",
+     "required": false,
+     "description": "Check the script first and refuse to run it when the check finds an error (an API name that does not exist, a wrong argument count).",
+     "default": true
+    },
+    {
+     "name": "profile",
+     "type": "boolean",
+     "required": false,
+     "description": "Count statements and measure time per function and line (slower)."
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "source": {
+      "type": "string",
+      "description": "The script's text."
+     },
+     "file": {
+      "type": "string",
+      "description": "A script file instead (absolute, or inside the project or its Assets)."
+     },
+     "language": {
+      "type": "string",
+      "description": "The language (default: from the file's extension, else okayscript).",
+      "enum": [
+       "okayscript",
+       "lua",
+       "javascript",
+       "csharp"
+      ]
+     },
+     "frames": {
+      "type": "integer",
+      "description": "Frames to run (0 to 36000).",
+      "default": 60
+     },
+     "dt": {
+      "type": "number",
+      "description": "Seconds per frame.",
+      "default": 0.016666666666666666
+     },
+     "seconds": {
+      "type": "number",
+      "description": "Wall-clock limit in seconds, checked between frames (at most 120).",
+      "default": 10
+     },
+     "budget": {
+      "type": "integer",
+      "description": "Steps one frame's script calls may take before they are stopped (OkayScript: loop turns and calls; Lua and JavaScript: instructions per call).",
+      "default": 5000000
+     },
+     "scene": {
+      "type": "string",
+      "description": "Run in an empty scene or in a copy of the open scene (the open scene is never changed).",
+      "enum": [
+       "empty",
+       "copy"
+      ],
+      "default": "empty"
+     },
+     "object": {
+      "type": "object",
+      "description": "The script's object: {name, position, rotation, tag, active, parts: [component types]}."
+     },
+     "objects": {
+      "type": "array",
+      "description": "More objects to make first: [{name, position, rotation, tag, active, parts}]."
+     },
+     "settings": {
+      "type": "object",
+      "description": "The script's settings (its variables) {name: value}."
+     },
+     "input": {
+      "type": "array",
+      "description": "Keys: [{frame, key (\"space\", \"w\", \"right\" ...), action: down | up | tap}]."
+     },
+     "calls": {
+      "type": "array",
+      "description": "Calls of the script's functions before a frame: [{frame, function, args: []}] (objects as {\"object\": name})."
+     },
+     "check": {
+      "type": "boolean",
+      "description": "Check the script first and refuse to run it when the check finds an error (an API name that does not exist, a wrong argument count).",
+      "default": true
+     },
+     "profile": {
+      "type": "boolean",
+      "description": "Count statements and measure time per function and line (slower)."
+     }
+    },
+    "additionalProperties": false
+   },
+   "result": "{ok, language, compiled, frames, stopped: \"\"|budget|time|quit, output: [{frame, level, text}], errors: [{frame, message, line, stack: [{function, file, line}], locals}], warnings, globals, object: {exists, active, position, rotation}, timing: {ms, msPerFrame, worstFrameMs}, profile?: {statements, functions: [{function, statements, ms, share}], lines}}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "not_found",
+    "failed"
+   ]
+  },
+  {
+   "name": "script.test",
+   "summary": "Run script tests headless and answer with the results as data: test files (.okaytest: a sandbox run and what must be true after it: no_errors, global, output_has / output_lacks, store, call, exists, active, position, tag), one test given inline, or a gameplay module's own test (\"all\" for every module). With none of them, every .okaytest file of the project.",
+   "flags": [
+    "slow"
+   ],
+   "params": [
+    {
+     "name": "files",
+     "type": "array",
+     "required": false,
+     "description": "Test files (.okaytest)."
+    },
+    {
+     "name": "test",
+     "type": "object",
+     "required": false,
+     "description": "One test document given here."
+    },
+    {
+     "name": "module",
+     "type": "string",
+     "required": false,
+     "description": "A module's own test (script.modules), or \"all\"."
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "files": {
+      "type": "array",
+      "description": "Test files (.okaytest)."
+     },
+     "test": {
+      "type": "object",
+      "description": "One test document given here."
+     },
+     "module": {
+      "type": "string",
+      "description": "A module's own test (script.modules), or \"all\"."
+     }
+    },
+    "additionalProperties": false
+   },
+   "result": "{ok, passed, failed, tests: [{name, file, ok, checks: [{check, ok, wanted, got}], errors, frames, problem?}]}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "not_found"
    ]
   },
   {
@@ -7653,6 +9636,54 @@
    ]
   },
   {
+   "name": "vs.arrange",
+   "summary": "Lay a graph's blocks out in columns along the flow, as the editor's Arrange does (all blocks, or the ones given). One undo step.",
+   "flags": [
+    "mutates",
+    "undoable",
+    "needs_editor"
+   ],
+   "params": [
+    {
+     "name": "graph",
+     "type": "string",
+     "required": true,
+     "description": "The .okayvs file (absolute, or inside the project or its Assets folder)."
+    },
+    {
+     "name": "nodes",
+     "type": "array",
+     "required": false,
+     "description": "Only these block numbers (default: every block)."
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "graph": {
+      "type": "string",
+      "description": "The .okayvs file (absolute, or inside the project or its Assets folder)."
+     },
+     "nodes": {
+      "type": "array",
+      "description": "Only these block numbers (default: every block)."
+     }
+    },
+    "required": [
+     "graph"
+    ],
+    "additionalProperties": false
+   },
+   "result": "{moved, graph, issues, errors}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "unavailable",
+    "refused",
+    "not_found"
+   ]
+  },
+  {
    "name": "vs.attach",
    "summary": "Give an object logic: the Visual Script graph file it runs. An object that already runs a graph file gets that one back; otherwise a new empty graph is made in Assets/Logic (named after the object) and a Visual Script part that runs it is added, as one undo step.",
    "flags": [
@@ -8188,6 +10219,99 @@
    ]
   },
   {
+   "name": "vs.generate",
+   "summary": "Make a whole visual script in one call: blocks with names of your own, their settings and typed input values, and the wires between them (by pin number or label), laid out in columns along the flow. Every block type and wire is checked as the canvas checks it, and then the graph checker runs on the result: any problem refuses the whole call and nothing is written. Adds beside what is there, or replaces the graph. A new file is made when there is none. One undo step.",
+   "flags": [
+    "mutates",
+    "undoable",
+    "needs_editor"
+   ],
+   "params": [
+    {
+     "name": "graph",
+     "type": "string",
+     "required": true,
+     "description": "The .okayvs file (absolute, or inside the project or its Assets folder)."
+    },
+    {
+     "name": "nodes",
+     "type": "array",
+     "required": true,
+     "description": "[{id: a name of your own, type: a block type (vs.node_types), arg: its text field, values: {input number or label: value}}]."
+    },
+    {
+     "name": "wires",
+     "type": "array",
+     "required": false,
+     "description": "[{from, pin, to, toPin, kind: exec|data}]: from and to are ids from nodes (or block numbers already in the graph); pins by number or label; kind defaults to data when toPin is given, else exec."
+    },
+    {
+     "name": "replace",
+     "type": "boolean",
+     "required": false,
+     "description": "Replace the whole graph instead of adding beside what is there."
+    },
+    {
+     "name": "layout",
+     "type": "boolean",
+     "required": false,
+     "description": "Lay the new blocks out along the flow.",
+     "default": true
+    },
+    {
+     "name": "strict",
+     "type": "boolean",
+     "required": false,
+     "description": "Refuse when the graph checker finds an error on the new blocks.",
+     "default": true
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "graph": {
+      "type": "string",
+      "description": "The .okayvs file (absolute, or inside the project or its Assets folder)."
+     },
+     "nodes": {
+      "type": "array",
+      "description": "[{id: a name of your own, type: a block type (vs.node_types), arg: its text field, values: {input number or label: value}}]."
+     },
+     "wires": {
+      "type": "array",
+      "description": "[{from, pin, to, toPin, kind: exec|data}]: from and to are ids from nodes (or block numbers already in the graph); pins by number or label; kind defaults to data when toPin is given, else exec."
+     },
+     "replace": {
+      "type": "boolean",
+      "description": "Replace the whole graph instead of adding beside what is there."
+     },
+     "layout": {
+      "type": "boolean",
+      "description": "Lay the new blocks out along the flow.",
+      "default": true
+     },
+     "strict": {
+      "type": "boolean",
+      "description": "Refuse when the graph checker finds an error on the new blocks.",
+      "default": true
+     }
+    },
+    "required": [
+     "graph",
+     "nodes"
+    ],
+    "additionalProperties": false
+   },
+   "result": "{nodes: {id: block number}, made, wires, graph, issues, errors}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "unavailable",
+    "refused",
+    "not_found"
+   ]
+  },
+  {
    "name": "vs.inspect",
    "summary": "Read a visual script graph: its nodes, flow and data wires, variables, and the checker's problems. With details: what the canvas draws for each block (title, colour, badge, plain sentence, problem, setting, plugs with their typed values).",
    "flags": [
@@ -8497,6 +10621,41 @@
     "internal",
     "unavailable",
     "refused",
+    "not_found"
+   ]
+  },
+  {
+   "name": "vs.to_script",
+   "summary": "Turn a visual script into OkayScript text, the way the Visual Script editor exports it (CompileToOkayScript), with the blocks it could not turn into text, and the text's own check (api.check). Nothing is written.",
+   "flags": [
+    "needs_editor"
+   ],
+   "params": [
+    {
+     "name": "graph",
+     "type": "string",
+     "required": true,
+     "description": "The .okayvs file (absolute, or inside the project or its Assets folder)."
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "graph": {
+      "type": "string",
+      "description": "The .okayvs file (absolute, or inside the project or its Assets folder)."
+     }
+    },
+    "required": [
+     "graph"
+    ],
+    "additionalProperties": false
+   },
+   "result": "{source, lines, exportIssues: [{node, message}], check}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "unavailable",
     "not_found"
    ]
   },

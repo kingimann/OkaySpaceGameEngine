@@ -42,20 +42,7 @@ bool IsOp(const Command& c) { return c.name.rfind("op.", 0) == 0 && c.name != "o
 Value Num2(float v) { return Value::Num(std::isfinite(v) ? std::round((double)v * 100.0) / 100.0 : 0.0); }
 Value Size3(const Vec3& v) { Value a = Value::Arr(); a.Push(Num2(v.x)); a.Push(Num2(v.y)); a.Push(Num2(v.z)); return a; }
 
-const char* ApiType(ScriptApiType t) {
-    switch (t) {
-    case ScriptApiType::Void: return "none";
-    case ScriptApiType::Bool: return "bool";
-    case ScriptApiType::Int: return "int";
-    case ScriptApiType::Float: return "number";
-    case ScriptApiType::String: return "text";
-    case ScriptApiType::Vector3: return "vector";
-    case ScriptApiType::Object: return "object";
-    case ScriptApiType::List: return "list";
-    case ScriptApiType::Any: return "any";
-    }
-    return "any";
-}
+const char* ApiType(ScriptApiType t) { return OkayApiTypeWord(t); }   // the API description's words (OkayApi.hpp)
 
 Value About() {
     Value v = Value::Obj();

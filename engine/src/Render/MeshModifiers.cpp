@@ -2,127 +2,21 @@
 // Bodies of okay::Mesh members moved out of engine/include/okay/Render/Mesh.hpp (modularization plan M1); the
 // declarations (with their default arguments) stay in the struct. The code is unchanged.
 #include "okay/Render/Mesh.hpp"
+#include "okay/Modeling/Sculpt.hpp"
 
 namespace okay {
 
+    // One dab of the sculpt engine (modeling::SculptStroke, Modeling/Sculpt.cpp): the same brushes, falloff and
+    // symmetry, found through its grid instead of walking every corner.
     void Mesh::SculptBrush(const Vec3& center, const Vec3& dir, float radius, float strength, int mode, bool symmetryX) {
         if (!(radius > 1e-6f) || vertices.empty()) return;
         if (!std::isfinite(radius + strength + center.x + center.y + center.z + dir.x + dir.y + dir.z)) return;   // a typed NaN or infinite value would turn every vertex into NaN
-        const std::size_t n = vertices.size();
-        const std::vector<Vec3> snap = vertices;
-        // Copies of one point (split for UVs or at a pole) are one group and move together.
-        // Copies made with sin / cos can differ in the last bits, so points closer than a
-        // tiny tolerance (1e-5 of the mesh size) count as one: a grid of cells that size,
-        // each point checked against the groups in its own and the 26 cells around it.
-        std::vector<int> group(n);
-        std::vector<Vec3> gpos;
-        int groups = 0;
-        {
-            Vec3 lo = snap[0], hi = snap[0];
-            for (const Vec3& p : snap) {
-                lo.x = std::fmin(lo.x, p.x); lo.y = std::fmin(lo.y, p.y); lo.z = std::fmin(lo.z, p.z);
-                hi.x = std::fmax(hi.x, p.x); hi.y = std::fmax(hi.y, p.y); hi.z = std::fmax(hi.z, p.z);
-            }
-            const float extent = std::fmax(std::fmax(hi.x - lo.x, hi.y - lo.y), std::fmax(hi.z - lo.z, 1e-3f));
-            const float tol = extent * 1e-5f, inv = 1.0f / tol;
-            if (!std::isfinite(extent)) return;   // a NaN or infinite vertex: leave the mesh alone
-            using Cell = std::tuple<long long, long long, long long>;
-            std::map<Cell, std::vector<int>> cells;   // cell -> groups whose first point is in it
-            for (std::size_t i = 0; i < n; ++i) {
-                const Vec3 p = snap[i];
-                const long long cx = (long long)std::floor((p.x - lo.x) * inv), cy = (long long)std::floor((p.y - lo.y) * inv),
-                                cz = (long long)std::floor((p.z - lo.z) * inv);
-                int found = -1;
-                for (long long dx = -1; dx <= 1 && found < 0; ++dx)
-                    for (long long dy = -1; dy <= 1 && found < 0; ++dy)
-                        for (long long dz = -1; dz <= 1 && found < 0; ++dz) {
-                            auto it = cells.find(Cell{cx + dx, cy + dy, cz + dz});
-                            if (it == cells.end()) continue;
-                            for (int g : it->second)
-                                if ((gpos[(std::size_t)g] - p).Magnitude() <= tol) { found = g; break; }
-                        }
-                if (found < 0) { found = groups++; gpos.push_back(p); cells[Cell{cx, cy, cz}].push_back(found); }
-                group[i] = found;
-            }
-        }
-        // Area-weighted normal of each group (INFLATE, FLATTEN).
-        std::vector<Vec3> gnorm;
-        if (mode == 1 || mode == 3) {
-            gnorm.assign((std::size_t)groups, Vec3{0, 0, 0});
-            for (std::size_t t = 0; t + 2 < triangles.size(); t += 3) {
-                const int a = triangles[t], b = triangles[t + 1], c = triangles[t + 2];
-                if (a < 0 || b < 0 || c < 0 || a >= (int)n || b >= (int)n || c >= (int)n) continue;
-                const Vec3 face = Vec3::Cross(snap[b] - snap[a], snap[c] - snap[a]);
-                gnorm[(std::size_t)group[a]] += face; gnorm[(std::size_t)group[b]] += face; gnorm[(std::size_t)group[c]] += face;
-            }
-            for (Vec3& v : gnorm) if (v.SqrMagnitude() > 1e-20f) v = v.Normalized();
-        }
-        // Average neighbour position of each group (SMOOTH).
-        std::vector<Vec3> gavg;
-        if (mode == 2) {
-            std::vector<std::vector<int>> nb((std::size_t)groups);
-            for (std::size_t t = 0; t + 2 < triangles.size(); t += 3)
-                for (int k = 0; k < 3; ++k) {
-                    const int a = triangles[t + k], b = triangles[t + (k + 1) % 3];
-                    if (a < 0 || b < 0 || a >= (int)n || b >= (int)n) continue;
-                    const int ga = group[a], gb = group[b];
-                    if (ga == gb) continue;
-                    nb[(std::size_t)ga].push_back(gb); nb[(std::size_t)gb].push_back(ga);
-                }
-            gavg = gpos;
-            for (int g = 0; g < groups; ++g) {
-                std::vector<int>& l = nb[(std::size_t)g];
-                std::sort(l.begin(), l.end());
-                l.erase(std::unique(l.begin(), l.end()), l.end());
-                if (l.empty()) continue;
-                Vec3 sum{0, 0, 0};
-                for (int h : l) sum += gpos[(std::size_t)h];
-                gavg[(std::size_t)g] = sum * (1.0f / (float)l.size());
-            }
-        }
-        // One stroke's displacement of every group.
-        auto stroke = [&](const Vec3& c, const Vec3& d, std::vector<Vec3>& disp) {
-            disp.assign((std::size_t)groups, Vec3{0, 0, 0});
-            Vec3 planeC{0, 0, 0}, planeN{0, 1, 0};
-            if (mode == 3) {   // the best-fit plane of the region: its centroid and averaged normal
-                Vec3 nsum{0, 0, 0}; int cnt = 0;
-                for (int g = 0; g < groups; ++g)
-                    if ((gpos[(std::size_t)g] - c).Magnitude() < radius) { planeC += gpos[(std::size_t)g]; nsum += gnorm[(std::size_t)g]; ++cnt; }
-                if (cnt == 0) return;
-                planeC = planeC * (1.0f / (float)cnt);
-                const float m = nsum.Magnitude();
-                if (m > 1e-6f) planeN = nsum * (1.0f / m);
-            }
-            for (int g = 0; g < groups; ++g) {
-                const Vec3 p = gpos[(std::size_t)g];
-                const float w = BrushFalloff((p - c).Magnitude(), radius);
-                if (w <= 0.0f) continue;
-                const float k = std::fmin(strength * w, 1.0f);
-                Vec3& out = disp[(std::size_t)g];
-                if (mode == 1) out = gnorm[(std::size_t)g] * (strength * w);                    // INFLATE
-                else if (mode == 2) out = (gavg[(std::size_t)g] - p) * k;                       // SMOOTH
-                else if (mode == 3) out = planeN * (-Vec3::Dot(p - planeC, planeN) * k);       // FLATTEN
-                else if (mode == 4) out = (c - p) * k;                                          // PINCH
-                else out = d * (strength * w);                                                  // GRAB
-            }
-        };
-        std::vector<Vec3> dispA;
-        stroke(center, dir, dispA);
-        if (!symmetryX) {
-            for (std::size_t i = 0; i < n; ++i) vertices[i] = snap[i] + dispA[(std::size_t)group[i]];
-        } else {
-            std::vector<Vec3> dispB;
-            stroke(Vec3{-center.x, center.y, center.z}, Vec3{-dir.x, dir.y, dir.z}, dispB);
-            const bool aIsPlus = center.x >= 0.0f;   // stroke A works on the side its centre is on
-            for (std::size_t i = 0; i < n; ++i) {
-                const std::size_t g = (std::size_t)group[i];
-                const float x = snap[i].x;
-                Vec3 dv;
-                if (x == 0.0f) dv = (dispA[g] + dispB[g]) * 0.5f;
-                else dv = ((x > 0.0f) == aIsPlus) ? dispA[g] : dispB[g];
-                vertices[i] = snap[i] + dv;
-            }
-        }
+        modeling::SculptStrokeOptions opt;
+        opt.brush = (modeling::SculptBrushKind)(mode >= 0 && mode <= 4 ? mode : 0);   // any other number was always grab
+        opt.radius = radius; opt.strength = strength; opt.dir = dir;
+        opt.symmetryAxis = symmetryX ? 0 : -1;
+        opt.refreshNormals = false;
+        if (!modeling::SculptStroke(*this, {center}, opt).ok) return;
         name = "";
         ComputeSmoothNormals();
     }
@@ -388,8 +282,9 @@ namespace okay {
         ComputeSmoothNormals();
     }
 
-    void Mesh::Displace(float amount, float frequency, int seed) {
-        if (!std::isfinite(amount + frequency)) return;   // a NaN or infinite amount would turn every vertex into NaN
+    void Mesh::Displace(float amount, float frequency, int seed, int octaves, float roughness, bool ridged) {
+        if (!std::isfinite(amount + frequency + roughness)) return;   // a NaN or infinite amount would turn every vertex into NaN
+        octaves = std::clamp(octaves, 1, 8); roughness = std::clamp(roughness, 0.0f, 1.0f);
         amount = std::clamp(amount, -1e6f, 1e6f); frequency = std::clamp(frequency, -1e4f, 1e4f);   // (and absurd ones overflow the noise)
         if (vertices.empty()) return;
         ComputeSmoothNormals();
@@ -399,7 +294,13 @@ namespace okay {
         for (std::size_t i = 0; i < vertices.size(); ++i) {
             Vec3 n = normals[i], out = vertices[i] - ctr;
             if (n.x * out.x + n.y * out.y + n.z * out.z < 0.0f) n = n * -1.0f;
-            float d = ValueNoise(vertices[i] * frequency, seed);
+            float d = 0.0f, f = frequency, a = 1.0f;
+            for (int o = 0; o < octaves; ++o, f *= 2.0f, a *= roughness) {
+                float layer = ValueNoise(vertices[i] * f, seed + o * 7919);
+                if (o == 0 && !ridged) { d += layer; continue; }     // (the first smooth layer exactly as before)
+                if (ridged) layer = 1.0f - 2.0f * std::fabs(layer);   // -1..1, a sharp crest where the noise crosses 0
+                d += layer * a;
+            }
             vertices[i] += n * (d * amount);
         }
         name = "";

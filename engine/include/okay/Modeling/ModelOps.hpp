@@ -108,6 +108,10 @@ struct ModelOpDef {
     bool needsOther = false;                        ///< takes a second model (ModelOpArgs::other)
     bool dropsSurfaceData = false;                  ///< throws away picture wrap, slots and colours
     bool keepsFaceNumbers = false;                  ///< every old triangle keeps its number (newFaces = the added ones)
+    /// A high-detail tool (smooth subdivision, multiresolution, sculpting with dynamic detail): its result may reach
+    /// Mesh::kMaxDetailTriangles. Every other row may not take a model past Mesh::kMaxTriangles (one already above it,
+    /// a sculpt, may be worked on as long as it does not grow).
+    bool highDetail = false;
     std::vector<ModelOpParam> params;
     std::vector<const char*> aliases;               ///< older ids that still resolve to this row
     /// Returns false with `message` set when it cannot do the job. The mesh may be half changed then:
@@ -124,7 +128,8 @@ const ModelOpDef* FindModelOp(const std::string& idOrAlias);
 /// Run one operation. Checks first, changes second: an unknown id, an unknown setting, a value that is not a
 /// number or is outside the setting's range, a count that is not whole, a word that is not one of the choices,
 /// a missing or wrong kind of selection, a picked number that does not exist, a missing second model and a
-/// result above Mesh::kMaxTriangles all return ok = false with a message that names the setting, and the mesh
+/// result above Mesh::kMaxTriangles (Mesh::kMaxDetailTriangles for a high-detail row; a row may keep a model that was
+/// already above the first at its size) all return ok = false with a message that names the setting, and the mesh
 /// is exactly as it was. A repeated picked number counts once. Never throws.
 ModelOpResult RunModelOp(Mesh& m, const std::string& id, const ModelOpArgs& args = ModelOpArgs(),
                          const ModelOpSelection& picked = ModelOpSelection());

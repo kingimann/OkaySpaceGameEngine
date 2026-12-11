@@ -1239,96 +1239,161 @@ std::vector<int> CompactVerts(PolyMesh& pm) {
 }
 
 // ---- Catmull-Clark --------------------------------------------------------------
+// Written from E. Catmull and J. Clark, "Recursively generated B-spline surfaces on arbitrary topological meshes"
+// (1978): face points, edge points, vertex points (F + 2R + (n - 3) P) / n; and for creases from T. DeRose, M. Kass and
+// T. Truong, "Subdivision Surfaces in Character Animation" (1998): an edge of sharpness s >= 1 uses the sharp (midpoint)
+// rule, 0 < s < 1 blends the two; a vertex with two creased edges uses the crease rule (1/8, 3/4, 1/8), with three or
+// more it is a corner, blended by its sharpness (the average of its creased edges, at most 1); each half of a creased
+// edge keeps (s_next + 3 s) / 4 - 1, where s_next is the other creased edge at that end (s itself when the end does not
+// have exactly two). Edges are found with a bucket per lower vertex (no tree), so a level of a million faces is a
+// fraction of a second.
 namespace {
 PolyMesh CatmullClarkOnce(const PolyMesh& pm) {
     const int nv = (int)pm.verts.size();
-    // Edges, keyed by (min, max), with the faces on each side.
-    std::map<std::pair<int, int>, int> edgeId;
-    struct E { int a, b; std::vector<int> faces; };
-    std::vector<E> edges;
-    std::vector<char> faceOk(pm.faces.size(), 0);
-    for (int f = 0; f < (int)pm.faces.size(); ++f) {
-        const auto& vs = pm.faces[f].verts;
+    const int nf = (int)pm.faces.size();
+    std::vector<char> faceOk((std::size_t)nf, 0);
+    // Corners per lower vertex: an upper bound of the edges stored under it.
+    std::vector<int> bucketStart((std::size_t)nv + 1, 0);
+    for (int f = 0; f < nf; ++f) {
+        const auto& vs = pm.faces[(std::size_t)f].verts;
         bool ok = vs.size() >= 3;
         for (int v : vs) if (v < 0 || v >= nv) ok = false;
         if (!ok) continue;
-        faceOk[f] = 1;
+        faceOk[(std::size_t)f] = 1;
         for (std::size_t i = 0; i < vs.size(); ++i) {
-            int a = vs[i], b = vs[(i + 1) % vs.size()];
-            if (a == b) continue;
-            auto key = std::make_pair(std::min(a, b), std::max(a, b));
-            auto it = edgeId.find(key);
-            int e;
-            if (it == edgeId.end()) { e = (int)edges.size(); edgeId[key] = e; edges.push_back({key.first, key.second, {}}); }
-            else e = it->second;
-            edges[e].faces.push_back(f);
+            const int a = vs[i], b = vs[(i + 1) % vs.size()];
+            if (a != b) ++bucketStart[(std::size_t)std::min(a, b) + 1];
         }
     }
-    // Face points.
-    std::vector<Vec3> facePt(pm.faces.size(), Vec3{0, 0, 0});
-    for (int f = 0; f < (int)pm.faces.size(); ++f) {
-        if (!faceOk[f]) continue;
-        Vec3 c{0, 0, 0};
-        for (int v : pm.faces[f].verts) c = c + pm.verts[v];
-        facePt[f] = c * (1.0f / (float)pm.faces[f].verts.size());
+    for (int v = 0; v < nv; ++v) bucketStart[(std::size_t)v + 1] += bucketStart[(std::size_t)v];
+    std::vector<int> bucketFill(bucketStart.begin(), bucketStart.end() - 1);
+    std::vector<int> bucketEdge((std::size_t)bucketStart[(std::size_t)nv], -1);
+    struct E { int a, b, f0, f1, count; };
+    std::vector<E> edges;
+    edges.reserve((std::size_t)bucketStart[(std::size_t)nv] / 2 + 4);
+    auto findEdge = [&](int a, int b) -> int {          // -1 when a-b is not an edge
+        const int lo = std::min(a, b), hi = std::max(a, b);
+        if (lo < 0 || hi >= nv) return -1;
+        for (int i = bucketStart[(std::size_t)lo]; i < bucketFill[(std::size_t)lo]; ++i)
+            if (edges[(std::size_t)bucketEdge[(std::size_t)i]].b == hi) return bucketEdge[(std::size_t)i];
+        return -1;
+    };
+    for (int f = 0; f < nf; ++f) {
+        if (!faceOk[(std::size_t)f]) continue;
+        const auto& vs = pm.faces[(std::size_t)f].verts;
+        for (std::size_t i = 0; i < vs.size(); ++i) {
+            const int a = vs[i], b = vs[(i + 1) % vs.size()];
+            if (a == b) continue;
+            int e = findEdge(a, b);
+            if (e < 0) {
+                e = (int)edges.size();
+                edges.push_back({std::min(a, b), std::max(a, b), f, -1, 0});
+                bucketEdge[(std::size_t)bucketFill[(std::size_t)std::min(a, b)]++] = e;
+            } else if (edges[(std::size_t)e].count == 1) edges[(std::size_t)e].f1 = f;
+            ++edges[(std::size_t)e].count;
+        }
     }
-    // Edge points: interior = average of the ends and the two face points; else the midpoint.
-    std::vector<Vec3> edgePt(edges.size());
-    for (std::size_t e = 0; e < edges.size(); ++e) {
+    const std::size_t ne = edges.size();
+    // Sharpness of each edge (0 = smooth) and seams, looked up once.
+    std::vector<float> sharp;
+    if (!pm.creases.empty()) {
+        sharp.assign(ne, 0.0f);
+        for (const EdgeCrease& c : pm.creases) {
+            const int e = findEdge(c.a, c.b);
+            if (e >= 0 && std::isfinite(c.w) && c.w > 0.0f) sharp[(std::size_t)e] = std::max(sharp[(std::size_t)e], c.w);
+        }
+    }
+    auto sharpOf = [&](std::size_t e) { return sharp.empty() ? 0.0f : sharp[e]; };
+    // Face points.
+    std::vector<Vec3> facePt((std::size_t)nf, Vec3{0, 0, 0});
+    for (int f = 0; f < nf; ++f) {
+        if (!faceOk[(std::size_t)f]) continue;
+        Vec3 c{0, 0, 0};
+        for (int v : pm.faces[(std::size_t)f].verts) c = c + pm.verts[(std::size_t)v];
+        facePt[(std::size_t)f] = c * (1.0f / (float)pm.faces[(std::size_t)f].verts.size());
+    }
+    // Edge points: interior = average of the ends and the two face points; else the midpoint. A creased edge is cut
+    // at its middle (s >= 1) or part of the way there (s < 1).
+    std::vector<Vec3> edgePt(ne);
+    for (std::size_t e = 0; e < ne; ++e) {
         const E& ed = edges[e];
-        Vec3 mid = (pm.verts[ed.a] + pm.verts[ed.b]) * 0.5f;
-        if (ed.faces.size() == 2)
-            edgePt[e] = (pm.verts[ed.a] + pm.verts[ed.b] + facePt[ed.faces[0]] + facePt[ed.faces[1]]) * 0.25f;
+        const Vec3 mid = (pm.verts[(std::size_t)ed.a] + pm.verts[(std::size_t)ed.b]) * 0.5f;
+        if (ed.count == 2)
+            edgePt[e] = (pm.verts[(std::size_t)ed.a] + pm.verts[(std::size_t)ed.b] + facePt[(std::size_t)ed.f0] + facePt[(std::size_t)ed.f1]) * 0.25f;
         else
             edgePt[e] = mid;
-        const float cw = std::clamp(pm.CreaseOf(ed.a, ed.b), 0.0f, 1.0f);   // a creased edge is cut at its middle: the crease stays sharp
+        const float cw = std::clamp(sharpOf(e), 0.0f, 1.0f);
         if (cw > 0.0f) edgePt[e] = edgePt[e] + (mid - edgePt[e]) * cw;
     }
-    // Vertex points.
-    std::vector<std::vector<int>> vEdges(nv), vFaces(nv);
-    for (std::size_t e = 0; e < edges.size(); ++e) { vEdges[edges[e].a].push_back((int)e); vEdges[edges[e].b].push_back((int)e); }
-    for (int f = 0; f < (int)pm.faces.size(); ++f) {
-        if (!faceOk[f]) continue;
-        for (int v : pm.faces[f].verts)
-            if (vFaces[v].empty() || vFaces[v].back() != f) vFaces[v].push_back(f);
+    // The edges and faces around each vertex (in edge and face order), as flat lists.
+    std::vector<int> vEdgeStart((std::size_t)nv + 1, 0), vFaceStart((std::size_t)nv + 1, 0);
+    for (const E& ed : edges) { ++vEdgeStart[(std::size_t)ed.a + 1]; ++vEdgeStart[(std::size_t)ed.b + 1]; }
+    for (int f = 0; f < nf; ++f) if (faceOk[(std::size_t)f]) for (int v : pm.faces[(std::size_t)f].verts) ++vFaceStart[(std::size_t)v + 1];
+    for (int v = 0; v < nv; ++v) { vEdgeStart[(std::size_t)v + 1] += vEdgeStart[(std::size_t)v]; vFaceStart[(std::size_t)v + 1] += vFaceStart[(std::size_t)v]; }
+    std::vector<int> vEdges((std::size_t)vEdgeStart[(std::size_t)nv]), vFaces((std::size_t)vFaceStart[(std::size_t)nv]);
+    std::vector<int> vEdgeFill(vEdgeStart.begin(), vEdgeStart.end() - 1), vFaceFill(vFaceStart.begin(), vFaceStart.end() - 1);
+    for (std::size_t e = 0; e < ne; ++e) { vEdges[(std::size_t)vEdgeFill[(std::size_t)edges[e].a]++] = (int)e; vEdges[(std::size_t)vEdgeFill[(std::size_t)edges[e].b]++] = (int)e; }
+    for (int f = 0; f < nf; ++f) {
+        if (!faceOk[(std::size_t)f]) continue;
+        for (int v : pm.faces[(std::size_t)f].verts) {
+            int& fill = vFaceFill[(std::size_t)v];
+            if (fill == vFaceStart[(std::size_t)v] || vFaces[(std::size_t)fill - 1] != f) vFaces[(std::size_t)fill++] = f;   // a face once
+        }
     }
     std::vector<Vec3> vertPt(pm.verts);
     for (int v = 0; v < nv; ++v) {
-        if (vEdges[v].empty()) continue;
+        const int e0 = vEdgeStart[(std::size_t)v], e1 = vEdgeStart[(std::size_t)v + 1];
+        if (e0 == e1) continue;
         int boundary = 0; bool nonManifold = false;
         Vec3 bsum{0, 0, 0};
-        for (int e : vEdges[v]) {
-            std::size_t fc = edges[e].faces.size();
-            if (fc == 1) { ++boundary; bsum = bsum + pm.verts[edges[e].a == v ? edges[e].b : edges[e].a]; }
-            else if (fc > 2) nonManifold = true;
+        for (int i = e0; i < e1; ++i) {
+            const E& ed = edges[(std::size_t)vEdges[(std::size_t)i]];
+            if (ed.count == 1) { ++boundary; bsum = bsum + pm.verts[(std::size_t)(ed.a == v ? ed.b : ed.a)]; }
+            else if (ed.count > 2) nonManifold = true;
         }
-        const Vec3& P = pm.verts[v];
+        const Vec3& P = pm.verts[(std::size_t)v];
         if (nonManifold) continue;                         // keep put
-        if (boundary == 2) { vertPt[v] = P * 0.75f + bsum * 0.125f; continue; }   // open border
+        if (boundary == 2) { vertPt[(std::size_t)v] = P * 0.75f + bsum * 0.125f; continue; }   // open border
         if (boundary != 0) continue;                       // a corner of several borders: keep
-        const float n = (float)vFaces[v].size();
+        const int f0 = vFaceStart[(std::size_t)v], f1 = vFaceFill[(std::size_t)v];
+        const float n = (float)(f1 - f0);
         if (n < 3.0f) continue;
         Vec3 F{0, 0, 0}, R{0, 0, 0};
-        for (int f : vFaces[v]) F = F + facePt[f];
+        for (int i = f0; i < f1; ++i) F = F + facePt[(std::size_t)vFaces[(std::size_t)i]];
         F = F * (1.0f / n);
-        for (int e : vEdges[v]) R = R + (pm.verts[edges[e].a] + pm.verts[edges[e].b]) * 0.5f;
-        R = R * (1.0f / (float)vEdges[v].size());
-        vertPt[v] = (F + R * 2.0f + P * (n - 3.0f)) * (1.0f / n);
+        for (int i = e0; i < e1; ++i) { const E& ed = edges[(std::size_t)vEdges[(std::size_t)i]]; R = R + (pm.verts[(std::size_t)ed.a] + pm.verts[(std::size_t)ed.b]) * 0.5f; }
+        R = R * (1.0f / (float)(e1 - e0));
+        vertPt[(std::size_t)v] = (F + R * 2.0f + P * (n - 3.0f)) * (1.0f / n);
     }
-    // Creases: a vertex on two creased edges slides along the crease (1/8, 3/4, 1/8); on three or more it is a corner and stays.
-    if (!pm.creases.empty()) {
+    // Creases at vertices: two creased edges slide along the crease (1/8, 3/4, 1/8); three or more make a corner that
+    // stays. Blended by the vertex's sharpness, the average of its creased edges (at most 1).
+    std::vector<int> nextAt;   // per creased edge end: the other creased edge at that vertex when it has exactly two (2e = end a, 2e+1 = end b)
+    if (!sharp.empty()) {
+        nextAt.assign(ne * 2, -1);
         for (int v = 0; v < nv; ++v) {
-            std::vector<std::pair<int, float>> cs;                       // (the other end, its sharpness)
-            for (int e : vEdges[v]) {
-                const float w = pm.CreaseOf(edges[e].a, edges[e].b);
-                if (w > 0.0f) cs.push_back({edges[e].a == v ? edges[e].b : edges[e].a, std::min(w, 1.0f)});
+            int cs[3]; float sum = 0.0f; int count = 0;
+            for (int i = vEdgeStart[(std::size_t)v]; i < vEdgeStart[(std::size_t)v + 1]; ++i) {
+                const int e = vEdges[(std::size_t)i];
+                const float w = sharp[(std::size_t)e];
+                if (w <= 0.0f) continue;
+                if (count < 3) cs[count] = e;
+                ++count; sum += std::min(w, 1.0f);
             }
-            if (cs.size() < 2) continue;
-            const Vec3& P = pm.verts[v];
-            Vec3 target = P; float k = 1.0f;
-            if (cs.size() == 2) { target = P * 0.75f + (pm.verts[cs[0].first] + pm.verts[cs[1].first]) * 0.125f; k = std::min(cs[0].second, cs[1].second); }
-            else for (const auto& c : cs) k = std::min(k, c.second);
-            vertPt[v] = vertPt[v] + (target - vertPt[v]) * k;
+            if (count == 2) {
+                for (int k = 0; k < 2; ++k) {
+                    const E& ed = edges[(std::size_t)cs[k]];
+                    nextAt[(std::size_t)cs[k] * 2 + (ed.a == v ? 0 : 1)] = cs[1 - k];
+                }
+            }
+            if (count < 2) continue;
+            const Vec3& P = pm.verts[(std::size_t)v];
+            Vec3 target = P;
+            if (count == 2) {
+                const E& x = edges[(std::size_t)cs[0]]; const E& y = edges[(std::size_t)cs[1]];
+                target = P * 0.75f + (pm.verts[(std::size_t)(x.a == v ? x.b : x.a)] + pm.verts[(std::size_t)(y.a == v ? y.b : y.a)]) * 0.125f;
+            }
+            const float k = std::min(sum / (float)count, 1.0f);
+            vertPt[(std::size_t)v] = vertPt[(std::size_t)v] + (target - vertPt[(std::size_t)v]) * k;
         }
     }
     // New mesh: original verts (moved), then edge points, then face points.
@@ -1336,52 +1401,68 @@ PolyMesh CatmullClarkOnce(const PolyMesh& pm) {
     out.verts = vertPt;
     out.slotColors = pm.slotColors;
     const bool vcol = !pm.vertColors.empty();
-    auto vcOf = [&](int v) { return v < (int)pm.vertColors.size() ? pm.vertColors[v] : Color{1, 1, 1, 1}; };
-    if (vcol) { out.vertColors.assign(out.verts.size(), Color{1, 1, 1, 1}); for (int v = 0; v < nv; ++v) out.vertColors[v] = vcOf(v); }
+    auto vcOf = [&](int v) { return v < (int)pm.vertColors.size() ? pm.vertColors[(std::size_t)v] : Color{1, 1, 1, 1}; };
+    if (vcol) { out.vertColors.assign(out.verts.size(), Color{1, 1, 1, 1}); for (int v = 0; v < nv; ++v) out.vertColors[(std::size_t)v] = vcOf(v); }
     const int edgeBase = (int)out.verts.size();
     out.verts.insert(out.verts.end(), edgePt.begin(), edgePt.end());
-    for (std::size_t e = 0; e < edges.size(); ++e) {      // each level uses up one unit of sharpness; the halves of the edge keep what is left
-        const float w = pm.CreaseOf(edges[e].a, edges[e].b) - 1.0f;
-        if (w > 0.0f) { out.SetCrease(edges[e].a, edgeBase + (int)e, w); out.SetCrease(edgeBase + (int)e, edges[e].b, w); }
+    if (!sharp.empty()) {                                // each level uses up one unit of sharpness (DeRose's rule per half)
+        for (std::size_t e = 0; e < ne; ++e) {
+            const float s = sharp[e];
+            if (s <= 0.0f) continue;
+            const int ep = edgeBase + (int)e;
+            for (int end = 0; end < 2; ++end) {
+                const int nb = nextAt[e * 2 + (std::size_t)end];
+                const float sn = nb >= 0 ? sharp[(std::size_t)nb] : s;
+                const float child = (sn + 3.0f * s) * 0.25f - 1.0f;
+                const int v = end == 0 ? edges[e].a : edges[e].b;
+                if (child > 0.0f) out.creases.push_back({std::min(v, ep), std::max(v, ep), std::min(child, 10.0f)});
+            }
+        }
+    }
+    if (!pm.seams.empty()) {                             // a seam goes on along both halves of its edge
+        for (const auto& s : pm.seams) {
+            const int e = findEdge(s.first, s.second);
+            if (e < 0) continue;
+            const int ep = edgeBase + e;
+            out.seams.push_back({std::min(edges[(std::size_t)e].a, ep), std::max(edges[(std::size_t)e].a, ep)});
+            out.seams.push_back({std::min(edges[(std::size_t)e].b, ep), std::max(edges[(std::size_t)e].b, ep)});
+        }
     }
     if (vcol) for (const auto& ed : edges) {            // an edge point is halfway between its ends' colours
         const Color a = vcOf(ed.a), b = vcOf(ed.b);
         out.vertColors.push_back(Color{(a.r + b.r) * 0.5f, (a.g + b.g) * 0.5f, (a.b + b.b) * 0.5f, (a.a + b.a) * 0.5f});
     }
-    const int faceBase = (int)out.verts.size();
-    std::vector<int> faceIdx(pm.faces.size(), -1);
-    for (int f = 0; f < (int)pm.faces.size(); ++f) {
-        if (!faceOk[f]) continue;
-        faceIdx[f] = (int)out.verts.size();
-        out.verts.push_back(facePt[f]);
+    std::vector<int> faceIdx((std::size_t)nf, -1);
+    for (int f = 0; f < nf; ++f) {
+        if (!faceOk[(std::size_t)f]) continue;
+        faceIdx[(std::size_t)f] = (int)out.verts.size();
+        out.verts.push_back(facePt[(std::size_t)f]);
         if (vcol) {                                      // a face point takes the average colour of its corners
             float r = 0, g = 0, b = 0, a = 0;
-            for (int v : pm.faces[f].verts) { const Color c = vcOf(v); r += c.r; g += c.g; b += c.b; a += c.a; }
-            const float k = 1.0f / (float)pm.faces[f].verts.size();
+            for (int v : pm.faces[(std::size_t)f].verts) { const Color c = vcOf(v); r += c.r; g += c.g; b += c.b; a += c.a; }
+            const float k = 1.0f / (float)pm.faces[(std::size_t)f].verts.size();
             out.vertColors.push_back(Color{r * k, g * k, b * k, a * k});
         }
     }
-    (void)faceBase;
-    auto edgeIndex = [&](int a, int b) {
-        auto it = edgeId.find(std::make_pair(std::min(a, b), std::max(a, b)));
-        return it == edgeId.end() ? -1 : edgeBase + it->second;
-    };
-    for (int f = 0; f < (int)pm.faces.size(); ++f) {
-        const PolyFace& src = pm.faces[f];
-        if (!faceOk[f]) continue;
+    std::size_t corners = 0;
+    for (int f = 0; f < nf; ++f) if (faceOk[(std::size_t)f]) corners += pm.faces[(std::size_t)f].verts.size();
+    out.faces.reserve(corners);
+    for (int f = 0; f < nf; ++f) {
+        const PolyFace& src = pm.faces[(std::size_t)f];
+        if (!faceOk[(std::size_t)f]) continue;
         const int k = src.Size();
         const bool uv = (int)src.uvs.size() == k;
         Vec2 uvc{0, 0};
         if (uv) { for (const Vec2& t : src.uvs) { uvc.x += t.x; uvc.y += t.y; } uvc.x /= (float)k; uvc.y /= (float)k; }
         for (int i = 0; i < k; ++i) {
             const int prev = (i + k - 1) % k, next = (i + 1) % k;
-            int en = edgeIndex(src.verts[i], src.verts[next]);
-            int ep = edgeIndex(src.verts[prev], src.verts[i]);
-            if (en < 0 || ep < 0) continue;
+            const int enE = findEdge(src.verts[(std::size_t)i], src.verts[(std::size_t)next]);
+            const int epE = findEdge(src.verts[(std::size_t)prev], src.verts[(std::size_t)i]);
+            if (enE < 0 || epE < 0) continue;
             PolyFace q;
-            q.verts = {src.verts[i], en, faceIdx[f], ep};
+            q.verts = {src.verts[(std::size_t)i], edgeBase + enE, faceIdx[(std::size_t)f], edgeBase + epE};
             if (uv) {
-                const Vec2& a = src.uvs[i]; const Vec2& b = src.uvs[next]; const Vec2& c = src.uvs[prev];
+                const Vec2& a = src.uvs[(std::size_t)i]; const Vec2& b = src.uvs[(std::size_t)next]; const Vec2& c = src.uvs[(std::size_t)prev];
                 q.uvs = {a, Vec2{(a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f}, uvc, Vec2{(a.x + c.x) * 0.5f, (a.y + c.y) * 0.5f}};
             }
             q.material = src.material; q.hasColor = src.hasColor; q.color = src.color;
@@ -1392,23 +1473,26 @@ PolyMesh CatmullClarkOnce(const PolyMesh& pm) {
 }
 } // namespace
 
-bool CatmullClarkFits(const PolyMesh& pm, int levels, long long* resultFaces) {
+bool CatmullClarkFits(const PolyMesh& pm, int levels, long long* resultFaces, long long maxTriangles) {
     // The first round makes one four-sided face per CORNER (a face with n sides becomes n of them); every
     // later round makes 4 from each. A four-sided face is 2 triangles, and the budget is in triangles.
     // Stop counting once over the budget so a huge level number cannot overflow the sum.
+    maxTriangles = std::clamp<long long>(maxTriangles, 0, Mesh::kMaxDetailTriangles);
+    auto over = [&](long long faces) { return faces < 0 || faces * 2 > maxTriangles; };
     long long faces = (long long)pm.faces.size();
     if (levels <= 0) { if (resultFaces) *resultFaces = faces; return true; }   // nothing is made
     faces = 0;
     for (const PolyFace& f : pm.faces) faces += (long long)f.verts.size();
-    for (int i = 1; i < levels && !Mesh::WouldExceedBudget(faces * 2); ++i) faces *= 4;
+    for (int i = 1; i < levels && !over(faces); ++i) faces *= 4;
     if (resultFaces) *resultFaces = faces;
-    return !Mesh::WouldExceedBudget(faces * 2);
+    return !over(faces);
 }
 
-PolyMesh CatmullClark(const PolyMesh& pm, int levels) {
-    PolyMesh cur = pm;
-    if (!CatmullClarkFits(pm, levels)) return cur;      // refused: the mesh comes back as it was
-    for (int i = 0; i < levels; ++i) cur = CatmullClarkOnce(cur);
+PolyMesh CatmullClark(const PolyMesh& pm, int levels, long long maxTriangles) {
+    if (!CatmullClarkFits(pm, levels, nullptr, maxTriangles)) return pm;   // refused: the mesh comes back as it was
+    if (levels <= 0) return pm;
+    PolyMesh cur = CatmullClarkOnce(pm);
+    for (int i = 1; i < levels; ++i) cur = CatmullClarkOnce(cur);
     return cur;
 }
 

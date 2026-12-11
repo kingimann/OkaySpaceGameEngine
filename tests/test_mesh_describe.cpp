@@ -217,11 +217,12 @@ static void Summary() {
 
 static void HealthReport() {
     RUN_SUITE("health report");
-    const char* codes[9] = {"bad_vertex_numbers", "bad_positions", "open_edges", "shared_edges", "zero_area_faces", "inside_out", "loose_parts", "duplicate_corners", "triangle_budget"};
+    const char* codes[12] = {"bad_vertex_numbers", "bad_positions", "open_edges", "shared_edges", "zero_area_faces", "inside_out", "loose_parts", "duplicate_corners", "triangle_budget",
+                             "overlapping_faces", "flipped_neighbours", "uv_stretch"};
     const Mesh cube = Mesh::Cube();
     MeshCheckReport r = CheckMesh(cube);
-    CHECK(r.ok && r.checks.size() == 9 && r.Problems().empty() && r.Text() == "Sound.");
-    for (std::size_t i = 0; i < r.checks.size() && i < 9; ++i) CHECK(r.checks[i].code == codes[i] && r.checks[i].passed && !r.checks[i].message.empty());
+    CHECK(r.ok && r.checks.size() == 12 && r.Problems().empty() && r.Text() == "Sound.");
+    for (std::size_t i = 0; i < r.checks.size() && i < 12; ++i) CHECK(r.checks[i].code == codes[i] && r.checks[i].passed && !r.checks[i].message.empty());
     CHECK(r.triangles == 12 && r.faces == 6 && r.openEdges == 0 && r.looseParts == 1 && r.insideOutParts == 0 && r.zeroAreaFaces == 0);
     CHECK(Near(r.size, Vec3{1, 1, 1}));
     CHECK_NEAR(r.volume, 1.0, 1e-5);
@@ -350,7 +351,7 @@ static void DamagedMeshIsReportedNotRead() {
     // the rows that need positions are not judged, and no size or volume is made up.
     MeshCheckReport nr = CheckMesh(nan);
     const MeshCheckRow* nrow = nr.Find("bad_positions");
-    CHECK(!nr.ok && nr.Text() != "Sound." && nr.badPositions == 1 && nr.checks.size() == 9);
+    CHECK(!nr.ok && nr.Text() != "Sound." && nr.badPositions == 1 && nr.checks.size() == 12);
     CHECK(nrow && !nrow->passed && nrow->count == 1 && !nrow->sampleFaces.empty());
     if (nrow) for (int t : nrow->sampleFaces) {
         CHECK(t >= 0 && t < 12);

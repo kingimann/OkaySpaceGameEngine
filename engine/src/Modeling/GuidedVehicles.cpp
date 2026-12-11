@@ -187,9 +187,12 @@ void Bumper(Out& o, const std::string& id, bool front, float xFace, float y0, fl
     Frame f = FrameAA({std::min(xa, xb), y0, -width / 2}, {std::max(xa, xb), y0 + h, width / 2});
     o.Add(id, "bumper", f, [&](const std::string& d) {
         if (d == "chrome") return CylZ(-width / 2 - 0.02f, width / 2 + 0.02f, xFace + s * 0.02f, y0 + h * 0.5f, h * 0.55f, 10);
-        if (d == "sport") { PolyMesh m = BoxAA({std::min(xa, xb), y0, -width / 2}, {std::max(xa, xb) - s * 0.03f, y0 + h * 0.7f, width / 2}); shapes::Append(m, BoxAA({std::min(xa, xb + s * 0.1f), y0 - h * 0.15f, -width / 2 * 0.8f}, {std::max(xa, xb + s * 0.1f), y0 + h * 0.2f, width / 2 * 0.8f})); return m; }
+        // The bumper is 1 cm wider than the body on each side: a side face flush with the body's, where the bumper reaches into the
+        // nose, would lie on top of the body's side face (two faces in one place flicker).
+        const float hw = width / 2 + 0.01f;
+        if (d == "sport") { PolyMesh m = BoxAA({std::min(xa, xb), y0, -hw}, {std::max(xa, xb) - s * 0.03f, y0 + h * 0.7f, hw}); shapes::Append(m, BoxAA({std::min(xa, xb + s * 0.1f), y0 - h * 0.15f, -width / 2 * 0.8f}, {std::max(xa, xb + s * 0.1f), y0 + h * 0.2f, width / 2 * 0.8f})); return m; }
         if (d == "heavy") return BoxAA({std::min(xa, xb + s * 0.07f), y0 - h * 0.2f, -width / 2 - 0.03f}, {std::max(xa, xb + s * 0.07f), y0 + h * 1.4f, width / 2 + 0.03f});
-        return BoxAA({std::min(xa, xb), y0, -width / 2}, {std::max(xa, xb), y0 + h, width / 2});
+        return BoxAA({std::min(xa, xb), y0, -hw}, {std::max(xa, xb), y0 + h, hw});
     });
 }
 void Mirror(Out& o, const std::string& id, float x, float y, float zOuter, int side, float zIn = 1e9f) {   // zIn: where the arm starts (the cabin side)
@@ -305,8 +308,32 @@ void GenerateCar(const Recipe& r, std::vector<GeneratedPart>& parts) {
             mid3 = Chaikin(mid3, smooth, false);
             sm.clear(); sm.push_back(top.front()); for (const Vec2& v : mid3) sm.push_back(v); sm.push_back(top.back());
         }
-        Poly bottom;   // nose to tail, with arches
         std::vector<float> ax = {xf, xrr};
+        {   // A low nose or trunk line can pass under the top of a wheel arch, and the outline would cross itself (the side faces
+            // then fold over each other). Where it would, the line follows the arch a little above it, like a wheel arch flare.
+            const float lift = 0.03f;
+            auto archTop = [&](float x) {
+                float y = -1e9f;
+                for (float a : ax) if (std::fabs(x - a) < arch) y = std::max(y, wr + std::sqrt(arch * arch - (x - a) * (x - a)) + lift);
+                return y;
+            };
+            Poly lifted;
+            for (size_t i = 0; i < sm.size(); ++i) {
+                lifted.push_back({sm[i].x, std::max(sm[i].y, archTop(sm[i].x))});
+                if (i + 1 == sm.size()) break;
+                const Vec2 a = sm[i], b = sm[i + 1];
+                const int n = std::max(1, (int)std::ceil(std::fabs(b.x - a.x) / 0.05f));
+                bool under = false;
+                for (int k = 1; k < n && !under; ++k) { const float t = (float)k / (float)n; under = a.y + (b.y - a.y) * t < archTop(a.x + (b.x - a.x) * t); }
+                if (!under) continue;
+                for (int k = 1; k < n; ++k) {
+                    const float t = (float)k / (float)n, x = a.x + (b.x - a.x) * t;
+                    lifted.push_back({x, std::max(a.y + (b.y - a.y) * t, archTop(x))});
+                }
+            }
+            sm = lifted;
+        }
+        Poly bottom;   // nose to tail, with arches
         std::sort(ax.begin(), ax.end(), std::greater<float>());
         for (float a : ax) {
             bottom.push_back({a + arch, gc});
@@ -379,7 +406,8 @@ void GenerateCar(const Recipe& r, std::vector<GeneratedPart>& parts) {
     if (st.bed && !userBody) {   // pickup bed: floor and three walls behind the cabin
         const float bxe = bx0 - 0.1f, xe = x0 + 0.02f, wt = 0.06f, topW = beltY + 0.26f, floorY = deckY - 0.02f;
         PolyMesh bedm;
-        shapes::Append(bedm, BoxAA({xe, floorY, -Wb / 2 + 0.05f}, {bxe, floorY + 0.08f, Wb / 2 - 0.05f}));
+        // the floor's ends stop 1 cm inside the walls' ends (flush, they would lie on the walls' end faces)
+        shapes::Append(bedm, BoxAA({xe + 0.01f, floorY, -Wb / 2 + 0.05f}, {bxe - 0.01f, floorY + 0.08f, Wb / 2 - 0.05f}));
         shapes::Append(bedm, BoxAA({xe, floorY + 0.07f, -Wb / 2 + 0.01f}, {bxe, topW, -Wb / 2 + 0.01f + wt}));
         shapes::Append(bedm, BoxAA({xe, floorY + 0.07f, Wb / 2 - 0.01f - wt}, {bxe, topW, Wb / 2 - 0.01f}));
         shapes::Append(bedm, BoxAA({xe, floorY + 0.07f, -Wb / 2 + 0.08f}, {xe + wt, topW, Wb / 2 - 0.08f}));

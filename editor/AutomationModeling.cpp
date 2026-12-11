@@ -450,7 +450,17 @@ const char* Guide() {
            "- Check after you change: model.apply answers with a one-line summary and any problems (open edges, faces with no area, inside-out parts, triangle budget). model.check gives the whole report.\n"
            "- Whole things (fences, buildings, vehicles, props, people): model.template.list, then model.template.make with settings and a seed; the same seed gives the same model.\n"
            "- model.save writes a Model File (.okaymesh) into the project so other objects and scenes can use it; model.parts lists them.\n"
-           "- An object that is in Shape editing in the editor is not changed by these commands: the person leaves Shape editing first.";
+           "- An object that is in Shape editing in the editor is not changed by these commands: the person leaves Shape editing first.\n"
+           "Making a whole model in few calls (each answer short; any model.* command takes brief: true for counts instead of lists):\n"
+           "1. Build it in ONE call: model.recipe.make (a part graph: parts with shape, size, at, color, repeats, params), model.template.make "
+           "(fences, buildings, vehicles, furniture, trees), model.character.make (people, animals) or model.build (parts).\n"
+           "2. Judge it in ONE call: model.inspect {object, as: \"chair\"} gives the score and the three worst problems, each with where (by part) "
+           "and the fix. detail: normal lists them all; references: {front, side, top} rows of text compare outlines.\n"
+           "3. Fix the safe ones in ONE call: model.fix (repair, shading, slot colours, picture wrap, LODs, collision, pivot; one undo step; it says "
+           "what it would not change). Sizes, outlines, thin walls and tiny pieces are design choices: change them yourself.\n"
+           "4. Change one feature without rebuilding: model.recipe.edit (a value, a seed, one part) or model.part.edit (move, scale, replace one "
+           "part); the other parts stay as they are. Then model.inspect again.\n"
+           "5. Look only when the numbers are not enough: model.views {sides: [front], cells: 24}.";
 }
 
 

@@ -2294,6 +2294,13 @@
      "required": false,
      "description": "Also run the health check and list its problems.",
      "default": true
+    },
+    {
+     "name": "brief",
+     "type": "boolean",
+     "required": false,
+     "description": "Answer in short: numbers, short text and counts instead of lists.",
+     "default": false
     }
    ],
    "inputSchema": {
@@ -2347,6 +2354,11 @@
       "type": "boolean",
       "description": "Also run the health check and list its problems.",
       "default": true
+     },
+     "brief": {
+      "type": "boolean",
+      "description": "Answer in short: numbers, short text and counts instead of lists.",
+      "default": false
      }
     },
     "required": [
@@ -2433,6 +2445,13 @@
      "type": "string",
      "required": false,
      "description": "File name start (default the object's name): <name>_normal.png, _height.png, _ao.png."
+    },
+    {
+     "name": "brief",
+     "type": "boolean",
+     "required": false,
+     "description": "Answer in short: numbers, short text and counts instead of lists.",
+     "default": false
     }
    ],
    "inputSchema": {
@@ -2480,6 +2499,11 @@
      "name": {
       "type": "string",
       "description": "File name start (default the object's name): <name>_normal.png, _height.png, _ao.png."
+     },
+     "brief": {
+      "type": "boolean",
+      "description": "Answer in short: numbers, short text and counts instead of lists.",
+      "default": false
      }
     },
     "required": [
@@ -2546,6 +2570,13 @@
      "type": "vec3",
      "required": false,
      "description": "Its local position (default: on clear ground near the view)."
+    },
+    {
+     "name": "brief",
+     "type": "boolean",
+     "required": false,
+     "description": "Answer in short: numbers, short text and counts instead of lists.",
+     "default": false
     }
    ],
    "inputSchema": {
@@ -2595,6 +2626,11 @@
        "z"
       ],
       "description": "Its local position (default: on clear ground near the view)."
+     },
+     "brief": {
+      "type": "boolean",
+      "description": "Answer in short: numbers, short text and counts instead of lists.",
+      "default": false
      }
     },
     "required": [
@@ -2855,6 +2891,13 @@
      "type": "string",
      "required": false,
      "description": "The garment object's name."
+    },
+    {
+     "name": "brief",
+     "type": "boolean",
+     "required": false,
+     "description": "Answer in short: numbers, short text and counts instead of lists.",
+     "default": false
     }
    ],
    "inputSchema": {
@@ -2894,6 +2937,11 @@
      "name": {
       "type": "string",
       "description": "The garment object's name."
+     },
+     "brief": {
+      "type": "boolean",
+      "description": "Answer in short: numbers, short text and counts instead of lists.",
+      "default": false
      }
     },
     "required": [
@@ -2975,6 +3023,13 @@
      "type": "array",
      "required": false,
      "description": "[x, y, z] in its parent's space (default: on clear ground)."
+    },
+    {
+     "name": "brief",
+     "type": "boolean",
+     "required": false,
+     "description": "Answer in short: numbers, short text and counts instead of lists.",
+     "default": false
     }
    ],
    "inputSchema": {
@@ -3018,6 +3073,11 @@
      "position": {
       "type": "array",
       "description": "[x, y, z] in its parent's space (default: on clear ground)."
+     },
+     "brief": {
+      "type": "boolean",
+      "description": "Answer in short: numbers, short text and counts instead of lists.",
+      "default": false
      }
     },
     "additionalProperties": false
@@ -3050,6 +3110,13 @@
      "type": "object",
      "required": false,
      "description": "What counts as a failure: {maxTriangles, allowOpenEdges (true for a model meant to be open, such as a flat plane), maxLooseParts (0 = any number), maxDuplicateCorners (-1 = not judged), highDetail (true for a sculpt: walked up to 4,000,000 triangles, and three more rows: self_intersections, thin_triangles, spikes), thinDegrees (default 1), spikeRatio (default 2)}."
+    },
+    {
+     "name": "brief",
+     "type": "boolean",
+     "required": false,
+     "description": "Answer in short: numbers, short text and counts instead of lists.",
+     "default": false
     }
    ],
    "inputSchema": {
@@ -3062,6 +3129,11 @@
      "limits": {
       "type": "object",
       "description": "What counts as a failure: {maxTriangles, allowOpenEdges (true for a model meant to be open, such as a flat plane), maxLooseParts (0 = any number), maxDuplicateCorners (-1 = not judged), highDetail (true for a sculpt: walked up to 4,000,000 triangles, and three more rows: self_intersections, thin_triangles, spikes), thinDegrees (default 1), spikeRatio (default 2)}."
+     },
+     "brief": {
+      "type": "boolean",
+      "description": "Answer in short: numbers, short text and counts instead of lists.",
+      "default": false
      }
     },
     "required": [
@@ -3120,6 +3192,13 @@
      "required": false,
      "description": "convex: the most corners the wrap keeps, 8 to 256.",
      "default": 64
+    },
+    {
+     "name": "brief",
+     "type": "boolean",
+     "required": false,
+     "description": "Answer in short: numbers, short text and counts instead of lists.",
+     "default": false
     }
    ],
    "inputSchema": {
@@ -3151,6 +3230,11 @@
       "type": "integer",
       "description": "convex: the most corners the wrap keeps, 8 to 256.",
       "default": 64
+     },
+     "brief": {
+      "type": "boolean",
+      "description": "Answer in short: numbers, short text and counts instead of lists.",
+      "default": false
      }
     },
     "required": [
@@ -3210,6 +3294,13 @@
      "type": "array",
      "required": false,
      "description": "Up to 7 {side, image: a picture file with a see-through or plain background, or rows: [\"  ##  \", ...], minOverlap (default 0.8)}."
+    },
+    {
+     "name": "brief",
+     "type": "boolean",
+     "required": false,
+     "description": "Answer in short: numbers, short text and counts instead of lists.",
+     "default": false
     }
    ],
    "inputSchema": {
@@ -3238,6 +3329,11 @@
      "references": {
       "type": "array",
       "description": "Up to 7 {side, image: a picture file with a see-through or plain background, or rows: [\"  ##  \", ...], minOverlap (default 0.8)}."
+     },
+     "brief": {
+      "type": "boolean",
+      "description": "Answer in short: numbers, short text and counts instead of lists.",
+      "default": false
      }
     },
     "required": [
@@ -3306,6 +3402,13 @@
      "type": "array",
      "required": false,
      "description": "Parts that may be resized (per axis, about their middle) to meet a ratio, equal or range of size."
+    },
+    {
+     "name": "brief",
+     "type": "boolean",
+     "required": false,
+     "description": "Answer in short: numbers, short text and counts instead of lists.",
+     "default": false
     }
    ],
    "inputSchema": {
@@ -3342,6 +3445,11 @@
      "resize": {
       "type": "array",
       "description": "Parts that may be resized (per axis, about their middle) to meet a ratio, equal or range of size."
+     },
+     "brief": {
+      "type": "boolean",
+      "description": "Answer in short: numbers, short text and counts instead of lists.",
+      "default": false
      }
     },
     "required": [
@@ -3420,6 +3528,13 @@
       "z"
      ],
      "default": "x"
+    },
+    {
+     "name": "brief",
+     "type": "boolean",
+     "required": false,
+     "description": "Answer in short: numbers, short text and counts instead of lists.",
+     "default": false
     }
    ],
    "inputSchema": {
@@ -3462,6 +3577,11 @@
        "z"
       ],
       "default": "x"
+     },
+     "brief": {
+      "type": "boolean",
+      "description": "Answer in short: numbers, short text and counts instead of lists.",
+      "default": false
      }
     },
     "required": [
@@ -3491,6 +3611,13 @@
      "type": "string",
      "required": false,
      "description": "One curve object: its id, path or unique name."
+    },
+    {
+     "name": "brief",
+     "type": "boolean",
+     "required": false,
+     "description": "Answer in short: numbers, short text and counts instead of lists.",
+     "default": false
     }
    ],
    "inputSchema": {
@@ -3499,6 +3626,11 @@
      "object": {
       "type": "string",
       "description": "One curve object: its id, path or unique name."
+     },
+     "brief": {
+      "type": "boolean",
+      "description": "Answer in short: numbers, short text and counts instead of lists.",
+      "default": false
      }
     },
     "additionalProperties": false
@@ -3653,6 +3785,13 @@
      "type": "vec3",
      "required": false,
      "description": "Its local position (default 0,0,0: the points are where they are)."
+    },
+    {
+     "name": "brief",
+     "type": "boolean",
+     "required": false,
+     "description": "Answer in short: numbers, short text and counts instead of lists.",
+     "default": false
     }
    ],
    "inputSchema": {
@@ -3800,6 +3939,11 @@
        "z"
       ],
       "description": "Its local position (default 0,0,0: the points are where they are)."
+     },
+     "brief": {
+      "type": "boolean",
+      "description": "Answer in short: numbers, short text and counts instead of lists.",
+      "default": false
      }
     },
     "additionalProperties": false
@@ -3864,6 +4008,13 @@
      "required": false,
      "description": "Leave the 'with' object switched on.",
      "default": false
+    },
+    {
+     "name": "brief",
+     "type": "boolean",
+     "required": false,
+     "description": "Answer in short: numbers, short text and counts instead of lists.",
+     "default": false
     }
    ],
    "inputSchema": {
@@ -3897,6 +4048,11 @@
      "keepCutter": {
       "type": "boolean",
       "description": "Leave the 'with' object switched on.",
+      "default": false
+     },
+     "brief": {
+      "type": "boolean",
+      "description": "Answer in short: numbers, short text and counts instead of lists.",
       "default": false
      }
     },
@@ -3949,6 +4105,13 @@
      "required": false,
      "description": "The grey that stays where it is, 0 to 1.",
      "default": 0.5
+    },
+    {
+     "name": "brief",
+     "type": "boolean",
+     "required": false,
+     "description": "Answer in short: numbers, short text and counts instead of lists.",
+     "default": false
     }
    ],
    "inputSchema": {
@@ -3971,6 +4134,11 @@
       "type": "number",
       "description": "The grey that stays where it is, 0 to 1.",
       "default": 0.5
+     },
+     "brief": {
+      "type": "boolean",
+      "description": "Answer in short: numbers, short text and counts instead of lists.",
+      "default": false
      }
     },
     "required": [
@@ -4015,6 +4183,13 @@
      "required": false,
      "description": "How many faces at most (a page also stops when the answer would get too long).",
      "default": 50
+    },
+    {
+     "name": "brief",
+     "type": "boolean",
+     "required": false,
+     "description": "Answer in short: numbers, short text and counts instead of lists.",
+     "default": false
     }
    ],
    "inputSchema": {
@@ -4033,6 +4208,11 @@
       "type": "integer",
       "description": "How many faces at most (a page also stops when the answer would get too long).",
       "default": 50
+     },
+     "brief": {
+      "type": "boolean",
+      "description": "Answer in short: numbers, short text and counts instead of lists.",
+      "default": false
      }
     },
     "required": [
@@ -4067,6 +4247,13 @@
      "type": "string",
      "required": false,
      "description": "Only this part (or the parts under this name)."
+    },
+    {
+     "name": "brief",
+     "type": "boolean",
+     "required": false,
+     "description": "Answer in short: numbers, short text and counts instead of lists.",
+     "default": false
     }
    ],
    "inputSchema": {
@@ -4079,6 +4266,11 @@
      "part": {
       "type": "string",
       "description": "Only this part (or the parts under this name)."
+     },
+     "brief": {
+      "type": "boolean",
+      "description": "Answer in short: numbers, short text and counts instead of lists.",
+      "default": false
      }
     },
     "required": [
@@ -4122,6 +4314,13 @@
      "type": "string",
      "required": true,
      "description": "The feature's id."
+    },
+    {
+     "name": "brief",
+     "type": "boolean",
+     "required": false,
+     "description": "Answer in short: numbers, short text and counts instead of lists.",
+     "default": false
     }
    ],
    "inputSchema": {
@@ -4138,6 +4337,11 @@
      "feature": {
       "type": "string",
       "description": "The feature's id."
+     },
+     "brief": {
+      "type": "boolean",
+      "description": "Answer in short: numbers, short text and counts instead of lists.",
+      "default": false
      }
     },
     "required": [
@@ -4189,6 +4393,13 @@
      "type": "object",
      "required": true,
      "description": "The settings to change, as the op's: {\"end_scale\": 0.6}."
+    },
+    {
+     "name": "brief",
+     "type": "boolean",
+     "required": false,
+     "description": "Answer in short: numbers, short text and counts instead of lists.",
+     "default": false
     }
    ],
    "inputSchema": {
@@ -4209,6 +4420,11 @@
      "args": {
       "type": "object",
       "description": "The settings to change, as the op's: {\"end_scale\": 0.6}."
+     },
+     "brief": {
+      "type": "boolean",
+      "description": "Answer in short: numbers, short text and counts instead of lists.",
+      "default": false
      }
     },
     "required": [
@@ -4230,15 +4446,135 @@
    ]
   },
   {
+   "name": "model.fix",
+   "summary": "Fix a whole model's safe problems in one call and ONE undo step, in this order on every part: repair (join corners, remove flat and doubled faces, turn faces out, fill holes, cut parts that pass through each other where that leaves it sound), shade by angle where smooth shading crosses a hard edge, give slots with no colour the part's colour, unwrap again where the picture wrap is missing or stretched, levels of detail, tighter collision shapes, and a one-object model's pivot to the middle of its bottom. It answers model.inspect's brief card before and after, what it did, and what it would not change and why (sizes, outlines, thin walls, tiny pieces and the budget are design choices).",
+   "flags": [
+    "mutates",
+    "undoable",
+    "needs_editor"
+   ],
+   "params": [
+    {
+     "name": "object",
+     "type": "string",
+     "required": true,
+     "description": "The model: its id (GUID), a path such as Parent/Child, or a unique name."
+    },
+    {
+     "name": "as",
+     "type": "string",
+     "required": false,
+     "description": "Judge its sizes as this real thing (for the before and after cards)."
+    },
+    {
+     "name": "budget",
+     "type": "integer",
+     "required": false,
+     "description": "The triangle budget (for the cards).",
+     "default": 20000
+    },
+    {
+     "name": "open",
+     "type": "boolean",
+     "required": false,
+     "description": "The model is meant to be open (clothing, a leaf card): holes are left alone.",
+     "default": false
+    },
+    {
+     "name": "skip",
+     "type": "array",
+     "required": false,
+     "description": "Fixes to leave out: any of repair, shading, slots, unwrap, lods, collision, pivot."
+    },
+    {
+     "name": "dryRun",
+     "type": "boolean",
+     "required": false,
+     "description": "Only say what it would do.",
+     "default": false
+    },
+    {
+     "name": "brief",
+     "type": "boolean",
+     "required": false,
+     "description": "Answer in short: numbers, short text and counts instead of lists.",
+     "default": false
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "object": {
+      "type": "string",
+      "description": "The model: its id (GUID), a path such as Parent/Child, or a unique name."
+     },
+     "as": {
+      "type": "string",
+      "description": "Judge its sizes as this real thing (for the before and after cards)."
+     },
+     "budget": {
+      "type": "integer",
+      "description": "The triangle budget (for the cards).",
+      "default": 20000
+     },
+     "open": {
+      "type": "boolean",
+      "description": "The model is meant to be open (clothing, a leaf card): holes are left alone.",
+      "default": false
+     },
+     "skip": {
+      "type": "array",
+      "description": "Fixes to leave out: any of repair, shading, slots, unwrap, lods, collision, pivot."
+     },
+     "dryRun": {
+      "type": "boolean",
+      "description": "Only say what it would do.",
+      "default": false
+     },
+     "brief": {
+      "type": "boolean",
+      "description": "Answer in short: numbers, short text and counts instead of lists.",
+      "default": false
+     }
+    },
+    "required": [
+     "object"
+    ],
+    "additionalProperties": false
+   },
+   "result": "{done: [{fix, where, what}], notDone: [{fix, where, why}], before, after, dryRun}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "unavailable",
+    "refused",
+    "not_found"
+   ]
+  },
+  {
    "name": "model.guide",
    "summary": "How modeling works here, in a few lines: directions, units, faces and triangle numbers, pick rules, a worked order of steps. Read it once before modeling.",
    "flags": [
     "needs_editor"
    ],
-   "params": [],
+   "params": [
+    {
+     "name": "brief",
+     "type": "boolean",
+     "required": false,
+     "description": "Answer in short: numbers, short text and counts instead of lists.",
+     "default": false
+    }
+   ],
    "inputSchema": {
     "type": "object",
-    "properties": {},
+    "properties": {
+     "brief": {
+      "type": "boolean",
+      "description": "Answer in short: numbers, short text and counts instead of lists.",
+      "default": false
+     }
+    },
     "additionalProperties": false
    },
    "result": "{text}",
@@ -4260,6 +4596,13 @@
      "type": "string",
      "required": true,
      "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+    },
+    {
+     "name": "brief",
+     "type": "boolean",
+     "required": false,
+     "description": "Answer in short: numbers, short text and counts instead of lists.",
+     "default": false
     }
    ],
    "inputSchema": {
@@ -4268,6 +4611,11 @@
      "object": {
       "type": "string",
       "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+     },
+     "brief": {
+      "type": "boolean",
+      "description": "Answer in short: numbers, short text and counts instead of lists.",
+      "default": false
      }
     },
     "required": [
@@ -4276,6 +4624,119 @@
     "additionalProperties": false
    },
    "result": "{vertices, triangles, openEdges, name, boundsMin, boundsMax, faceColors, text, faces, threeSided, fourSided, manySided, size, pivotFromCentre, pivotFromBottom, area, volume, hasSlots, hasVertexColours, hasPictureWrap, slots: [{slot, colour, faces}]}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "unavailable",
+    "not_found"
+   ]
+  },
+  {
+   "name": "model.inspect",
+   "summary": "Judge a whole model in one call (an object and the part objects under it) and answer a short score card: the overall score 0..1 and the problems in order of how much they matter (broken, off, polish), each with where it is by part and the command that fixes it. It runs the health check with the high-detail and shape rows (thin walls, tiny pieces, shading breaks, picture detail), the real sizes for 'as', the share of four-sided faces, the outlines from the front, side and top (against 'references' when given), the picture wrap and slots, the triangle budget, the levels of detail and how far the lowest strays from the full model, the collision shapes' fit and the pivot. Changes nothing.",
+   "flags": [
+    "needs_editor"
+   ],
+   "params": [
+    {
+     "name": "object",
+     "type": "string",
+     "required": true,
+     "description": "The model: its id (GUID), a path such as Parent/Child, or a unique name."
+    },
+    {
+     "name": "as",
+     "type": "string",
+     "required": false,
+     "description": "Judge its sizes as this real thing (chair, car, tree ...; model.template.list lists the words)."
+    },
+    {
+     "name": "budget",
+     "type": "integer",
+     "required": false,
+     "description": "The triangle budget.",
+     "default": 20000
+    },
+    {
+     "name": "open",
+     "type": "boolean",
+     "required": false,
+     "description": "The model is meant to be open (clothing, a leaf card): open edges are fine.",
+     "default": false
+    },
+    {
+     "name": "references",
+     "type": "object",
+     "required": false,
+     "description": "Outlines to match: {front, side, top}, each rows of text ('#' where the object is)."
+    },
+    {
+     "name": "detail",
+     "type": "string",
+     "required": false,
+     "description": "brief: the score, counts and the three worst problems (a few hundred characters). normal: every problem with its text, each measure and the facts. full: also each side's outline as text.",
+     "options": [
+      "brief",
+      "normal",
+      "full"
+     ],
+     "default": "brief"
+    },
+    {
+     "name": "brief",
+     "type": "boolean",
+     "required": false,
+     "description": "Answer in short: numbers, short text and counts instead of lists.",
+     "default": false
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "object": {
+      "type": "string",
+      "description": "The model: its id (GUID), a path such as Parent/Child, or a unique name."
+     },
+     "as": {
+      "type": "string",
+      "description": "Judge its sizes as this real thing (chair, car, tree ...; model.template.list lists the words)."
+     },
+     "budget": {
+      "type": "integer",
+      "description": "The triangle budget.",
+      "default": 20000
+     },
+     "open": {
+      "type": "boolean",
+      "description": "The model is meant to be open (clothing, a leaf card): open edges are fine.",
+      "default": false
+     },
+     "references": {
+      "type": "object",
+      "description": "Outlines to match: {front, side, top}, each rows of text ('#' where the object is)."
+     },
+     "detail": {
+      "type": "string",
+      "description": "brief: the score, counts and the three worst problems (a few hundred characters). normal: every problem with its text, each measure and the facts. full: also each side's outline as text.",
+      "enum": [
+       "brief",
+       "normal",
+       "full"
+      ],
+      "default": "brief"
+     },
+     "brief": {
+      "type": "boolean",
+      "description": "Answer in short: numbers, short text and counts instead of lists.",
+      "default": false
+     }
+    },
+    "required": [
+     "object"
+    ],
+    "additionalProperties": false
+   },
+   "result": "{score, ok, broken, off, polish, problems: [{code, where, fix, count, text}], size, triangles, more | card, facts, views}",
    "errors": [
     "invalid_params",
     "internal",
@@ -4310,6 +4771,13 @@
      "required": false,
      "description": "Leave the joined objects switched on.",
      "default": false
+    },
+    {
+     "name": "brief",
+     "type": "boolean",
+     "required": false,
+     "description": "Answer in short: numbers, short text and counts instead of lists.",
+     "default": false
     }
    ],
    "inputSchema": {
@@ -4326,6 +4794,11 @@
      "keepOthers": {
       "type": "boolean",
       "description": "Leave the joined objects switched on.",
+      "default": false
+     },
+     "brief": {
+      "type": "boolean",
+      "description": "Answer in short: numbers, short text and counts instead of lists.",
       "default": false
      }
     },
@@ -4365,6 +4838,13 @@
      "type": "array",
      "required": false,
      "description": "The share of triangles each level keeps, best first, 2 to 6 numbers from 1 down (default [1, 0.5, 0.25, 0.1])."
+    },
+    {
+     "name": "brief",
+     "type": "boolean",
+     "required": false,
+     "description": "Answer in short: numbers, short text and counts instead of lists.",
+     "default": false
     }
    ],
    "inputSchema": {
@@ -4377,6 +4857,11 @@
      "ratios": {
       "type": "array",
       "description": "The share of triangles each level keeps, best first, 2 to 6 numbers from 1 down (default [1, 0.5, 0.25, 0.1])."
+     },
+     "brief": {
+      "type": "boolean",
+      "description": "Answer in short: numbers, short text and counts instead of lists.",
+      "default": false
      }
     },
     "required": [
@@ -4438,6 +4923,13 @@
      "type": "number",
      "required": false,
      "description": "How many times the picture repeats across the model, when a wrap is laid on (default 1)."
+    },
+    {
+     "name": "brief",
+     "type": "boolean",
+     "required": false,
+     "description": "Answer in short: numbers, short text and counts instead of lists.",
+     "default": false
     }
    ],
    "inputSchema": {
@@ -4466,6 +4958,11 @@
      "tile": {
       "type": "number",
       "description": "How many times the picture repeats across the model, when a wrap is laid on (default 1)."
+     },
+     "brief": {
+      "type": "boolean",
+      "description": "Answer in short: numbers, short text and counts instead of lists.",
+      "default": false
      }
     },
     "required": [
@@ -4559,6 +5056,13 @@
      "type": "integer",
      "required": false,
      "description": "Its place in the stack, 1 = first (default: last)."
+    },
+    {
+     "name": "brief",
+     "type": "boolean",
+     "required": false,
+     "description": "Answer in short: numbers, short text and counts instead of lists.",
+     "default": false
     }
    ],
    "inputSchema": {
@@ -4579,6 +5083,11 @@
      "at": {
       "type": "integer",
       "description": "Its place in the stack, 1 = first (default: last)."
+     },
+     "brief": {
+      "type": "boolean",
+      "description": "Answer in short: numbers, short text and counts instead of lists.",
+      "default": false
      }
     },
     "required": [
@@ -4616,6 +5125,13 @@
      "type": "integer",
      "required": false,
      "description": "Its place, 1 = first (none: the whole stack)."
+    },
+    {
+     "name": "brief",
+     "type": "boolean",
+     "required": false,
+     "description": "Answer in short: numbers, short text and counts instead of lists.",
+     "default": false
     }
    ],
    "inputSchema": {
@@ -4628,6 +5144,11 @@
      "index": {
       "type": "integer",
       "description": "Its place, 1 = first (none: the whole stack)."
+     },
+     "brief": {
+      "type": "boolean",
+      "description": "Answer in short: numbers, short text and counts instead of lists.",
+      "default": false
      }
     },
     "required": [
@@ -4657,6 +5178,13 @@
      "type": "string",
      "required": true,
      "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+    },
+    {
+     "name": "brief",
+     "type": "boolean",
+     "required": false,
+     "description": "Answer in short: numbers, short text and counts instead of lists.",
+     "default": false
     }
    ],
    "inputSchema": {
@@ -4665,6 +5193,11 @@
      "object": {
       "type": "string",
       "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+     },
+     "brief": {
+      "type": "boolean",
+      "description": "Answer in short: numbers, short text and counts instead of lists.",
+      "default": false
      }
     },
     "required": [
@@ -4707,6 +5240,13 @@
      "type": "integer",
      "required": true,
      "description": "Its new place."
+    },
+    {
+     "name": "brief",
+     "type": "boolean",
+     "required": false,
+     "description": "Answer in short: numbers, short text and counts instead of lists.",
+     "default": false
     }
    ],
    "inputSchema": {
@@ -4723,6 +5263,11 @@
      "to": {
       "type": "integer",
       "description": "Its new place."
+     },
+     "brief": {
+      "type": "boolean",
+      "description": "Answer in short: numbers, short text and counts instead of lists.",
+      "default": false
      }
     },
     "required": [
@@ -4761,6 +5306,13 @@
      "type": "integer",
      "required": true,
      "description": "Its place, 1 = first."
+    },
+    {
+     "name": "brief",
+     "type": "boolean",
+     "required": false,
+     "description": "Answer in short: numbers, short text and counts instead of lists.",
+     "default": false
     }
    ],
    "inputSchema": {
@@ -4773,6 +5325,11 @@
      "index": {
       "type": "integer",
       "description": "Its place, 1 = first."
+     },
+     "brief": {
+      "type": "boolean",
+      "description": "Answer in short: numbers, short text and counts instead of lists.",
+      "default": false
      }
     },
     "required": [
@@ -4816,6 +5373,13 @@
      "type": "object",
      "required": true,
      "description": "The settings to change; {\"on\": false} turns it off."
+    },
+    {
+     "name": "brief",
+     "type": "boolean",
+     "required": false,
+     "description": "Answer in short: numbers, short text and counts instead of lists.",
+     "default": false
     }
    ],
    "inputSchema": {
@@ -4832,6 +5396,11 @@
      "settings": {
       "type": "object",
       "description": "The settings to change; {\"on\": false} turns it off."
+     },
+     "brief": {
+      "type": "boolean",
+      "description": "Answer in short: numbers, short text and counts instead of lists.",
+      "default": false
      }
     },
     "required": [
@@ -4862,6 +5431,13 @@
      "type": "string",
      "required": false,
      "description": "One operation's id, for its settings in full."
+    },
+    {
+     "name": "brief",
+     "type": "boolean",
+     "required": false,
+     "description": "Answer in short: numbers, short text and counts instead of lists.",
+     "default": false
     }
    ],
    "inputSchema": {
@@ -4870,6 +5446,11 @@
      "op": {
       "type": "string",
       "description": "One operation's id, for its settings in full."
+     },
+     "brief": {
+      "type": "boolean",
+      "description": "Answer in short: numbers, short text and counts instead of lists.",
+      "default": false
      }
     },
     "additionalProperties": false
@@ -4950,6 +5531,13 @@
      "type": "object",
      "required": false,
      "description": "Recipe models: new fields for this one part, as in a recipe ({\"shape\": \"cylinder\", \"radius\": 0.02})."
+    },
+    {
+     "name": "brief",
+     "type": "boolean",
+     "required": false,
+     "description": "Answer in short: numbers, short text and counts instead of lists.",
+     "default": false
     }
    ],
    "inputSchema": {
@@ -5027,6 +5615,11 @@
      "replace": {
       "type": "object",
       "description": "Recipe models: new fields for this one part, as in a recipe ({\"shape\": \"cylinder\", \"radius\": 0.02})."
+     },
+     "brief": {
+      "type": "boolean",
+      "description": "Answer in short: numbers, short text and counts instead of lists.",
+      "default": false
      }
     },
     "required": [
@@ -5064,6 +5657,13 @@
      "required": false,
      "description": "How many parts at most (1 to 256).",
      "default": 64
+    },
+    {
+     "name": "brief",
+     "type": "boolean",
+     "required": false,
+     "description": "Answer in short: numbers, short text and counts instead of lists.",
+     "default": false
     }
    ],
    "inputSchema": {
@@ -5077,6 +5677,11 @@
       "type": "integer",
       "description": "How many parts at most (1 to 256).",
       "default": 64
+     },
+     "brief": {
+      "type": "boolean",
+      "description": "Answer in short: numbers, short text and counts instead of lists.",
+      "default": false
      }
     },
     "required": [
@@ -5124,6 +5729,13 @@
      "type": "object",
      "required": false,
      "description": "Or a pick rule (as model.apply's)."
+    },
+    {
+     "name": "brief",
+     "type": "boolean",
+     "required": false,
+     "description": "Answer in short: numbers, short text and counts instead of lists.",
+     "default": false
     }
    ],
    "inputSchema": {
@@ -5144,6 +5756,11 @@
      "pick": {
       "type": "object",
       "description": "Or a pick rule (as model.apply's)."
+     },
+     "brief": {
+      "type": "boolean",
+      "description": "Answer in short: numbers, short text and counts instead of lists.",
+      "default": false
      }
     },
     "required": [
@@ -5179,6 +5796,13 @@
      "type": "string",
      "required": true,
      "description": "The part's name or id."
+    },
+    {
+     "name": "brief",
+     "type": "boolean",
+     "required": false,
+     "description": "Answer in short: numbers, short text and counts instead of lists.",
+     "default": false
     }
    ],
    "inputSchema": {
@@ -5191,6 +5815,11 @@
      "part": {
       "type": "string",
       "description": "The part's name or id."
+     },
+     "brief": {
+      "type": "boolean",
+      "description": "Answer in short: numbers, short text and counts instead of lists.",
+      "default": false
      }
     },
     "required": [
@@ -5226,6 +5855,13 @@
      "required": false,
      "description": "How many at most (1 to 100).",
      "default": 50
+    },
+    {
+     "name": "brief",
+     "type": "boolean",
+     "required": false,
+     "description": "Answer in short: numbers, short text and counts instead of lists.",
+     "default": false
     }
    ],
    "inputSchema": {
@@ -5239,6 +5875,11 @@
       "type": "integer",
       "description": "How many at most (1 to 100).",
       "default": 50
+     },
+     "brief": {
+      "type": "boolean",
+      "description": "Answer in short: numbers, short text and counts instead of lists.",
+      "default": false
      }
     },
     "additionalProperties": false
@@ -5268,6 +5909,13 @@
      "type": "object",
      "required": true,
      "description": "{side: \"+y\"} (+y is up), {facing: [x,y,z], within: degrees}, {boxMin: [x,y,z], boxMax: [x,y,z], wholeInBox}, {slot}, {like: triangle, likeBy: facing|area|slot|plane, tolerance}, {partOf: triangle}, {part: \"seat\" (a named part)}, {minArea, maxArea}; parts narrow each other."
+    },
+    {
+     "name": "brief",
+     "type": "boolean",
+     "required": false,
+     "description": "Answer in short: numbers, short text and counts instead of lists.",
+     "default": false
     }
    ],
    "inputSchema": {
@@ -5280,6 +5928,11 @@
      "rule": {
       "type": "object",
       "description": "{side: \"+y\"} (+y is up), {facing: [x,y,z], within: degrees}, {boxMin: [x,y,z], boxMax: [x,y,z], wholeInBox}, {slot}, {like: triangle, likeBy: facing|area|slot|plane, tolerance}, {partOf: triangle}, {part: \"seat\" (a named part)}, {minArea, maxArea}; parts narrow each other."
+     },
+     "brief": {
+      "type": "boolean",
+      "description": "Answer in short: numbers, short text and counts instead of lists.",
+      "default": false
      }
     },
     "required": [
@@ -5320,6 +5973,13 @@
      "type": "boolean",
      "required": false,
      "description": "Also the whole recipe."
+    },
+    {
+     "name": "brief",
+     "type": "boolean",
+     "required": false,
+     "description": "Answer in short: numbers, short text and counts instead of lists.",
+     "default": false
     }
    ],
    "inputSchema": {
@@ -5335,6 +5995,11 @@
      "full": {
       "type": "boolean",
       "description": "Also the whole recipe."
+     },
+     "brief": {
+      "type": "boolean",
+      "description": "Answer in short: numbers, short text and counts instead of lists.",
+      "default": false
      }
     },
     "additionalProperties": false
@@ -5392,6 +6057,13 @@
      "type": "any",
      "required": false,
      "description": "A whole new recipe (or a name) in place of the stored one."
+    },
+    {
+     "name": "brief",
+     "type": "boolean",
+     "required": false,
+     "description": "Answer in short: numbers, short text and counts instead of lists.",
+     "default": false
     }
    ],
    "inputSchema": {
@@ -5419,6 +6091,11 @@
      },
      "recipe": {
       "description": "A whole new recipe (or a name) in place of the stored one."
+     },
+     "brief": {
+      "type": "boolean",
+      "description": "Answer in short: numbers, short text and counts instead of lists.",
+      "default": false
      }
     },
     "required": [
@@ -5448,6 +6125,13 @@
      "type": "string",
      "required": false,
      "description": "Only ids that contain this."
+    },
+    {
+     "name": "brief",
+     "type": "boolean",
+     "required": false,
+     "description": "Answer in short: numbers, short text and counts instead of lists.",
+     "default": false
     }
    ],
    "inputSchema": {
@@ -5456,6 +6140,11 @@
      "filter": {
       "type": "string",
       "description": "Only ids that contain this."
+     },
+     "brief": {
+      "type": "boolean",
+      "description": "Answer in short: numbers, short text and counts instead of lists.",
+      "default": false
      }
     },
     "additionalProperties": false
@@ -5542,6 +6231,13 @@
      "type": "object",
      "required": false,
      "description": "Colours by a part's name or id, laid over the recipe's: {\"seat\": \"#aa3333\"}."
+    },
+    {
+     "name": "brief",
+     "type": "boolean",
+     "required": false,
+     "description": "Answer in short: numbers, short text and counts instead of lists.",
+     "default": false
     }
    ],
    "inputSchema": {
@@ -5620,6 +6316,11 @@
      "colors": {
       "type": "object",
       "description": "Colours by a part's name or id, laid over the recipe's: {\"seat\": \"#aa3333\"}."
+     },
+     "brief": {
+      "type": "boolean",
+      "description": "Answer in short: numbers, short text and counts instead of lists.",
+      "default": false
      }
     },
     "additionalProperties": false
@@ -5670,6 +6371,13 @@
      "type": "boolean",
      "required": false,
      "description": "Every part (not only the first 64) with its worked-out fields."
+    },
+    {
+     "name": "brief",
+     "type": "boolean",
+     "required": false,
+     "description": "Answer in short: numbers, short text and counts instead of lists.",
+     "default": false
     }
    ],
    "inputSchema": {
@@ -5693,6 +6401,11 @@
      "full": {
       "type": "boolean",
       "description": "Every part (not only the first 64) with its worked-out fields."
+     },
+     "brief": {
+      "type": "boolean",
+      "description": "Answer in short: numbers, short text and counts instead of lists.",
+      "default": false
      }
     },
     "additionalProperties": false
@@ -5732,6 +6445,13 @@
      "type": "string",
      "required": false,
      "description": "Its name (default: the recipe's or the model's)."
+    },
+    {
+     "name": "brief",
+     "type": "boolean",
+     "required": false,
+     "description": "Answer in short: numbers, short text and counts instead of lists.",
+     "default": false
     }
    ],
    "inputSchema": {
@@ -5747,6 +6467,11 @@
      "name": {
       "type": "string",
       "description": "Its name (default: the recipe's or the model's)."
+     },
+     "brief": {
+      "type": "boolean",
+      "description": "Answer in short: numbers, short text and counts instead of lists.",
+      "default": false
      }
     },
     "additionalProperties": false
@@ -5796,6 +6521,13 @@
      "required": false,
      "description": "Cut faces that pass through each other and remove the faces left inside (parts keep their names).",
      "default": true
+    },
+    {
+     "name": "brief",
+     "type": "boolean",
+     "required": false,
+     "description": "Answer in short: numbers, short text and counts instead of lists.",
+     "default": false
     }
    ],
    "inputSchema": {
@@ -5819,6 +6551,11 @@
       "type": "boolean",
       "description": "Cut faces that pass through each other and remove the faces left inside (parts keep their names).",
       "default": true
+     },
+     "brief": {
+      "type": "boolean",
+      "description": "Answer in short: numbers, short text and counts instead of lists.",
+      "default": false
      }
     },
     "required": [
@@ -5902,6 +6639,13 @@
      "type": "array",
      "required": false,
      "description": "custom: [{name, parent (an earlier bone's number, or -1), head: [x,y,z], tail: [x,y,z]}] in the model's own units."
+    },
+    {
+     "name": "brief",
+     "type": "boolean",
+     "required": false,
+     "description": "Answer in short: numbers, short text and counts instead of lists.",
+     "default": false
     }
    ],
    "inputSchema": {
@@ -5953,6 +6697,11 @@
      "bones": {
       "type": "array",
       "description": "custom: [{name, parent (an earlier bone's number, or -1), head: [x,y,z], tail: [x,y,z]}] in the model's own units."
+     },
+     "brief": {
+      "type": "boolean",
+      "description": "Answer in short: numbers, short text and counts instead of lists.",
+      "default": false
      }
     },
     "required": [
@@ -6002,6 +6751,13 @@
      "type": "array",
      "required": false,
      "description": "Only these bones (names); default every joint."
+    },
+    {
+     "name": "brief",
+     "type": "boolean",
+     "required": false,
+     "description": "Answer in short: numbers, short text and counts instead of lists.",
+     "default": false
     }
    ],
    "inputSchema": {
@@ -6024,6 +6780,11 @@
      "bones": {
       "type": "array",
       "description": "Only these bones (names); default every joint."
+     },
+     "brief": {
+      "type": "boolean",
+      "description": "Answer in short: numbers, short text and counts instead of lists.",
+      "default": false
      }
     },
     "required": [
@@ -6060,6 +6821,13 @@
      "type": "string",
      "required": false,
      "description": "The file's name without the ending (default: the object's name). Giving one always makes a new file."
+    },
+    {
+     "name": "brief",
+     "type": "boolean",
+     "required": false,
+     "description": "Answer in short: numbers, short text and counts instead of lists.",
+     "default": false
     }
    ],
    "inputSchema": {
@@ -6072,6 +6840,11 @@
      "name": {
       "type": "string",
       "description": "The file's name without the ending (default: the object's name). Giving one always makes a new file."
+     },
+     "brief": {
+      "type": "boolean",
+      "description": "Answer in short: numbers, short text and counts instead of lists.",
+      "default": false
      }
     },
     "required": [
@@ -6212,6 +6985,13 @@
       "toward_axis"
      ],
      "default": "off"
+    },
+    {
+     "name": "brief",
+     "type": "boolean",
+     "required": false,
+     "description": "Answer in short: numbers, short text and counts instead of lists.",
+     "default": false
     }
    ],
    "inputSchema": {
@@ -6307,6 +7087,11 @@
        "toward_axis"
       ],
       "default": "off"
+     },
+     "brief": {
+      "type": "boolean",
+      "description": "Answer in short: numbers, short text and counts instead of lists.",
+      "default": false
      }
     },
     "required": [
@@ -6364,6 +7149,13 @@
      "type": "string",
      "required": false,
      "description": "The new object's name (parts get _1, _2 ...)."
+    },
+    {
+     "name": "brief",
+     "type": "boolean",
+     "required": false,
+     "description": "Answer in short: numbers, short text and counts instead of lists.",
+     "default": false
     }
    ],
    "inputSchema": {
@@ -6389,6 +7181,11 @@
      "name": {
       "type": "string",
       "description": "The new object's name (parts get _1, _2 ...)."
+     },
+     "brief": {
+      "type": "boolean",
+      "description": "Answer in short: numbers, short text and counts instead of lists.",
+      "default": false
      }
     },
     "required": [
@@ -6664,6 +7461,13 @@
      "type": "vec3",
      "required": false,
      "description": "Its local position (default: on clear ground near the view)."
+    },
+    {
+     "name": "brief",
+     "type": "boolean",
+     "required": false,
+     "description": "Answer in short: numbers, short text and counts instead of lists.",
+     "default": false
     }
    ],
    "inputSchema": {
@@ -6853,6 +7657,11 @@
        "z"
       ],
       "description": "Its local position (default: on clear ground near the view)."
+     },
+     "brief": {
+      "type": "boolean",
+      "description": "Answer in short: numbers, short text and counts instead of lists.",
+      "default": false
      }
     },
     "additionalProperties": false
@@ -6893,6 +7702,13 @@
      "type": "string",
      "required": true,
      "description": "The object whose model is the target shape (the same number of corners)."
+    },
+    {
+     "name": "brief",
+     "type": "boolean",
+     "required": false,
+     "description": "Answer in short: numbers, short text and counts instead of lists.",
+     "default": false
     }
    ],
    "inputSchema": {
@@ -6909,6 +7725,11 @@
      "from": {
       "type": "string",
       "description": "The object whose model is the target shape (the same number of corners)."
+     },
+     "brief": {
+      "type": "boolean",
+      "description": "Answer in short: numbers, short text and counts instead of lists.",
+      "default": false
      }
     },
     "required": [
@@ -6947,6 +7768,13 @@
      "type": "object",
      "required": true,
      "description": "{target: weight}."
+    },
+    {
+     "name": "brief",
+     "type": "boolean",
+     "required": false,
+     "description": "Answer in short: numbers, short text and counts instead of lists.",
+     "default": false
     }
    ],
    "inputSchema": {
@@ -6959,6 +7787,11 @@
      "weights": {
       "type": "object",
       "description": "{target: weight}."
+     },
+     "brief": {
+      "type": "boolean",
+      "description": "Answer in short: numbers, short text and counts instead of lists.",
+      "default": false
      }
     },
     "required": [
@@ -7025,6 +7858,13 @@
      "type": "number",
      "required": false,
      "description": "and its strength."
+    },
+    {
+     "name": "brief",
+     "type": "boolean",
+     "required": false,
+     "description": "Answer in short: numbers, short text and counts instead of lists.",
+     "default": false
     }
    ],
    "inputSchema": {
@@ -7057,6 +7897,11 @@
      "strength": {
       "type": "number",
       "description": "and its strength."
+     },
+     "brief": {
+      "type": "boolean",
+      "description": "Answer in short: numbers, short text and counts instead of lists.",
+      "default": false
      }
     },
     "additionalProperties": false
@@ -7089,6 +7934,13 @@
      "type": "string",
      "required": false,
      "description": "Only this category (Architecture, Vehicles, Characters, Environment, Props)."
+    },
+    {
+     "name": "brief",
+     "type": "boolean",
+     "required": false,
+     "description": "Answer in short: numbers, short text and counts instead of lists.",
+     "default": false
     }
    ],
    "inputSchema": {
@@ -7101,6 +7953,11 @@
      "category": {
       "type": "string",
       "description": "Only this category (Architecture, Vehicles, Characters, Environment, Props)."
+     },
+     "brief": {
+      "type": "boolean",
+      "description": "Answer in short: numbers, short text and counts instead of lists.",
+      "default": false
      }
     },
     "additionalProperties": false
@@ -7181,6 +8038,13 @@
      "type": "vec3",
      "required": false,
      "description": "Its local position (default: on clear ground near the view)."
+    },
+    {
+     "name": "brief",
+     "type": "boolean",
+     "required": false,
+     "description": "Answer in short: numbers, short text and counts instead of lists.",
+     "default": false
     }
    ],
    "inputSchema": {
@@ -7241,6 +8105,11 @@
        "z"
       ],
       "description": "Its local position (default: on clear ground near the view)."
+     },
+     "brief": {
+      "type": "boolean",
+      "description": "Answer in short: numbers, short text and counts instead of lists.",
+      "default": false
      }
     },
     "required": [
@@ -7296,6 +8165,13 @@
       "discard"
      ],
      "default": "ask"
+    },
+    {
+     "name": "brief",
+     "type": "boolean",
+     "required": false,
+     "description": "Answer in short: numbers, short text and counts instead of lists.",
+     "default": false
     }
    ],
    "inputSchema": {
@@ -7322,6 +8198,11 @@
        "discard"
       ],
       "default": "ask"
+     },
+     "brief": {
+      "type": "boolean",
+      "description": "Answer in short: numbers, short text and counts instead of lists.",
+      "default": false
      }
     },
     "required": [
@@ -7390,6 +8271,13 @@
       "discard"
      ],
      "default": "ask"
+    },
+    {
+     "name": "brief",
+     "type": "boolean",
+     "required": false,
+     "description": "Answer in short: numbers, short text and counts instead of lists.",
+     "default": false
     }
    ],
    "inputSchema": {
@@ -7423,6 +8311,11 @@
        "discard"
       ],
       "default": "ask"
+     },
+     "brief": {
+      "type": "boolean",
+      "description": "Answer in short: numbers, short text and counts instead of lists.",
+      "default": false
      }
     },
     "required": [
@@ -7504,6 +8397,13 @@
      "required": false,
      "description": "Leave the high-detail original switched on.",
      "default": false
+    },
+    {
+     "name": "brief",
+     "type": "boolean",
+     "required": false,
+     "description": "Answer in short: numbers, short text and counts instead of lists.",
+     "default": false
     }
    ],
    "inputSchema": {
@@ -7548,6 +8448,11 @@
      "keepOriginalOn": {
       "type": "boolean",
       "description": "Leave the high-detail original switched on.",
+      "default": false
+     },
+     "brief": {
+      "type": "boolean",
+      "description": "Answer in short: numbers, short text and counts instead of lists.",
       "default": false
      }
     },
@@ -7618,6 +8523,13 @@
      "required": false,
      "description": "Pictures as a game shows the model: smooth facings (sharp and creased edges stay sharp), the Mesh Renderer's normal map, ambient occlusion map and colour picture, three lights and smooth edges. false: flat faces and one light.",
      "default": true
+    },
+    {
+     "name": "brief",
+     "type": "boolean",
+     "required": false,
+     "description": "Answer in short: numbers, short text and counts instead of lists.",
+     "default": false
     }
    ],
    "inputSchema": {
@@ -7654,6 +8566,11 @@
       "type": "boolean",
       "description": "Pictures as a game shows the model: smooth facings (sharp and creased edges stay sharp), the Mesh Renderer's normal map, ambient occlusion map and colour picture, three lights and smooth edges. false: flat faces and one light.",
       "default": true
+     },
+     "brief": {
+      "type": "boolean",
+      "description": "Answer in short: numbers, short text and counts instead of lists.",
+      "default": false
      }
     },
     "required": [

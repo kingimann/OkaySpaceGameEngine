@@ -233,7 +233,7 @@ void TestRegistry() {
                              "model.rig.test", "model.character.make", "model.character.dress", "model.target.make", "model.target.mix",
                              "model.cut", "model.join", "model.blob", "model.curve.make", "model.curve.edit", "model.curve.list", "model.constrain"})
         if (!all.Find(need)) { std::cout << "  missing: " << need << "\n"; CHECK(false); }
-    CHECK(all.List("model.").size() == 60);   // 29, 19 for recipes, parts, features and the modifier stack (modeling lane B), 3 for exact cuts, joins and blobs (lane A), 4 for curves and constraints (lane C), 5 for rig tests, characters, targets and clothing (lane D)
+    CHECK(all.List("model.").size() == 62);   // 29, 19 for recipes, parts, features and the modifier stack (modeling lane B), 3 for exact cuts, joins and blobs (lane A), 4 for curves and constraints (lane C), 5 for rig tests, characters, targets and clothing (lane D), 2 for inspect and fix (lane F)
 }
 
 /// Run a command on the editor host, report a failure in the test output.

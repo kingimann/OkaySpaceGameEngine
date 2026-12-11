@@ -509,6 +509,11 @@ Card BuildAndScore(Driver& d, const std::string& category, int budget, const Val
     }
     // The finish every model gets (counted as its commands): picture wrap on every part, then levels of detail.
     const bool finish = !spec.Get("finish") || !spec.Get("finish")->IsBool() || spec.Get("finish")->boolean;
+    // OKAY_BENCH_REPAIR=1: run model.repair (which cuts parts that pass through each other) on every part first, to
+    // measure what the repair fixes; not part of the scored recipe.
+    const bool repairFirst = std::getenv("OKAY_BENCH_REPAIR") != nullptr;
+    if (repairFirst)
+        for (GameObject* g : objects) sc.Run("model.repair", Value::Obj().Set("object", Value::Str(g->Guid())));
     if (finish)
         for (GameObject* g : objects) {
             sc.Run("model.apply", Value::Obj().Set("object", Value::Str(g->Guid())).Set("op", Value::Str("unwrap")));

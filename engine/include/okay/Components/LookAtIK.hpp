@@ -36,7 +36,7 @@
 
 namespace okay {
 
-class LookAtIK : public Component {
+class LookAtIK final : public Component {
 public:
     int ExecutionOrder() const override { return 110; }   // last: looks from the final body pose
     std::vector<Transform*> chain;     ///< bones root..tip (e.g. spine, neck, head)

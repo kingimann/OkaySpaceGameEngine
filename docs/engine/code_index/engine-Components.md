@@ -1397,14 +1397,14 @@ Back to the [code index](../code_index.md). 262 headers, 762 names.
 
 ## `engine/include/okay/Components/UIVars.hpp`
 
-- `Value` struct, line 25: A value read from a variable: a number, or text.
-- `Read` function, line 33: Look 'name' up (see the file comment). 'go' may be null (then only the global pools are searched).
-- `ReadNumber` function, line 34
-- `WriteNumber` function, line 38: Write a number into the variable 'name': the place that already holds it (a visual script on 'go', the scene's
-- `WriteText` function, line 40: Write text into 'name': the text variables (the ones a UITextBind shows).
-- `Evaluate` function, line 43: The text of a condition's answer. 'error' (when given) receives why a condition could not be read, empty when fine.
-- `FillTemplate` function, line 50: Fill the '{key}' and '{key/default}' holes of 'format' from 'fields' ("{{" and "}}" are literal braces).
-- `FormatNumber` function, line 53: A number as shown on screen: 5 -> "5", 2.5 -> "2.5" (up to 3 decimals, trailing zeros dropped).
+- `Value` struct, line 30: A value read from a variable: a number, or text.
+- `Read` function, line 38: Look 'name' up (see the file comment). 'go' may be null (then only the global pools are searched).
+- `ReadNumber` function, line 39
+- `WriteNumber` function, line 43: Write a number into the variable 'name': the place that already holds it (a visual script on 'go', the scene's
+- `WriteText` function, line 45: Write text into 'name': the text variables (the ones a UITextBind shows).
+- `Evaluate` function, line 48: The text of a condition's answer. 'error' (when given) receives why a condition could not be read, empty when fine.
+- `FillTemplate` function, line 66: Fill the '{key}' and '{key/default}' holes of 'format' from 'fields' ("{{" and "}}" are literal braces).
+- `FormatNumber` function, line 69: A number as shown on screen: 5 -> "5", 2.5 -> "2.5" (up to 3 decimals, trailing zeros dropped).
 
 ## `engine/include/okay/Components/UIWidgetUtil.hpp`
 

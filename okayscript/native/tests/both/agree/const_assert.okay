@@ -1,0 +1,32 @@
+// `const assert` on both sides (design note 155): at the top level and in functions, with constants, calls and no
+// message; checked before the program runs (the VM: after the top-level constants, before anything else).
+const int LIMIT = 64
+const int SLOTS = LIMIT / 8
+print("start")
+const assert(LIMIT % 8 == 0, "LIMIT must be a multiple of 8")
+const assert(SLOTS == 8 && LIMIT > SLOTS, "8 slots")
+const assert(IsPowerOfTwo(LIMIT), "LIMIT must be a power of two")
+const assert(Later() == 7)
+function IsPowerOfTwo(int n) -> bool {
+    int bits = 0
+    int v = n
+    while (v > 0) {
+        bits += v & 1
+        v >>= 1
+    }
+    return bits == 1
+}
+function Later() -> int {
+    return 7
+}
+function Checked(int n) -> int {
+    const assert(LIMIT >= 64, "the table below has 64 entries")
+    const long K = 3
+    const assert(K == 3, "a local constant")
+    if (n > 0) {
+        const assert(SLOTS == 8, "eight")
+    }
+    const int[] T = [1, 2, 3]
+    return n + LIMIT + T[2]
+}
+print(Checked(1))

@@ -1,0 +1,4 @@
+// A T[E] array literal gives one value per case (OS2002)
+enum Stat { Health, Mana, Speed }
+double[Stat] b = [1.0, 2.0]
+print(b)

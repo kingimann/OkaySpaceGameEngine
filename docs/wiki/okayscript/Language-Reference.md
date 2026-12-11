@@ -1177,7 +1177,7 @@ Status: **Implemented**. These need no import.
 
 | Function | What it does |
 |---|---|
-| `print(x)` | writes one integer, float, `bool`, `char` or `string_view` and a newline (round E3: also anything with text: a `string`, an enum, an array, a `List`, a `Map`, a `T?`, a struct with `AppendText`); `print()` only a newline; anything else is OS2002, more than one argument OS2005 |
+| `print(x)` | writes one integer, float, `bool`, `char` or `string_view` and a newline (round E3: also anything with text: a `string`, an enum, an array, a `List`, a `Map`, a `T?`, a struct with `AppendText`); `print()` only a newline; `print(a, b, ..)` writes the values with a space between them, as `print($"{a} {b} ..")` (2026-12-10; the script VM writes the same); anything else is OS2002 |
 | `panic("message")` | ends the program with `panic: message`, a stack trace and exit code 70; the message must be a literal (OS2002) |
 | `SizeOf<T>()` | the size of `T` in bytes, an `unsigned long` constant (an array size may be one directly, 2026-12-10) |
 | `AlignOf<T>()` | the alignment of `T` in bytes (its address is always a multiple of it), an `unsigned long` constant (2026-12-10, design note 150) |

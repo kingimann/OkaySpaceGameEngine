@@ -42,20 +42,7 @@ bool IsOp(const Command& c) { return c.name.rfind("op.", 0) == 0 && c.name != "o
 Value Num2(float v) { return Value::Num(std::isfinite(v) ? std::round((double)v * 100.0) / 100.0 : 0.0); }
 Value Size3(const Vec3& v) { Value a = Value::Arr(); a.Push(Num2(v.x)); a.Push(Num2(v.y)); a.Push(Num2(v.z)); return a; }
 
-const char* ApiType(ScriptApiType t) {
-    switch (t) {
-    case ScriptApiType::Void: return "none";
-    case ScriptApiType::Bool: return "bool";
-    case ScriptApiType::Int: return "int";
-    case ScriptApiType::Float: return "number";
-    case ScriptApiType::String: return "text";
-    case ScriptApiType::Vector3: return "vector";
-    case ScriptApiType::Object: return "object";
-    case ScriptApiType::List: return "list";
-    case ScriptApiType::Any: return "any";
-    }
-    return "any";
-}
+const char* ApiType(ScriptApiType t) { return OkayApiTypeWord(t); }   // the API description's words (OkayApi.hpp)
 
 Value About() {
     Value v = Value::Obj();
@@ -223,63 +210,76 @@ std::vector<std::string> EngineRegistryMissing(const json::Value& live, const js
 }
 
 std::string EngineRegistrySummary(const Registry& r) {
+    // Sent with every request of the AI chat (cached, but still read): every fact once, in as few words as hold it.
     auto has = [&](const char* name) { return r.Find(name) != nullptr; };
     auto tool = [](const char* name) { std::string s = name; for (char& c : s) if (c == '.') c = '_'; return s; };
     std::string s;
     s += "World facts: 1 unit = 1 metre, +Y is up, the ground is the XZ plane, rotations are Euler degrees [x, y, z] (y turns around the up axis), "
-         "a scale of 1 is a shape's own size, colours are \"#rrggbb\". Objects are named by id, a path such as Village/House 3, or a unique name.\n";
-    // The shapes with their real sizes (width x height x depth in metres), so nothing is placed blind.
+         "scale 1 is a shape's own size, colours are \"#rrggbb\".\n";
+    // The shapes with their real sizes (width x height x depth in metres); kinds of the same size share one size.
+    s += "Ready-made shapes (kind w x h x d at scale 1):";
     std::string group;
-    s += "Ready-made shapes (kind: w x h x d at scale 1):";
+    std::vector<std::pair<std::string, std::string>> sizes;   // size text -> kinds, in first-seen order
+    auto flush = [&]() {
+        for (std::size_t i = 0; i < sizes.size(); ++i) s += (i ? "; " : " ") + sizes[i].second + " " + sizes[i].first;
+        sizes.clear();
+    };
+    auto dim = [](double v) { char b[24]; std::snprintf(b, sizeof b, "%g", std::round(v * 10.0) / 10.0); return std::string(b); };
     for (const world::Kind& k : world::Kinds()) {
         if (k.mesh.empty()) continue;
-        if (k.group != group) { group = k.group; s += "\n- " + group + ":"; }
-        char buf[96];
-        std::snprintf(buf, sizeof buf, " %s %.1fx%.1fx%.1f,", k.id.c_str(), (double)k.size.x, (double)k.size.y, (double)k.size.z);
-        s += buf;
+        if (k.group != group) { flush(); group = k.group; s += "\n- " + group + ":"; }
+        const std::string size = dim(k.size.x) + "x" + dim(k.size.y) + "x" + dim(k.size.z);
+        auto it = std::find_if(sizes.begin(), sizes.end(), [&](const std::pair<std::string, std::string>& p) { return p.first == size; });
+        if (it == sizes.end()) sizes.emplace_back(size, k.id);
+        else it->second += ", " + k.id;
     }
-    if (!s.empty() && s.back() == ',') s.pop_back();
-    s += "\nNature, prop and structure shapes stand on y = 0 (pivot at the bottom); primitives have the pivot in the middle. Also: light:directional, light:point, light:spot, empty, and the project's prefab files";
+    flush();
+    s += "\nNature, props and structures stand on y = 0; primitives are centred. Also light:directional, light:point, light:spot, empty and the project's prefab files";
     if (has("object.kinds")) s += " (" + tool("object.kinds") + " lists them)";
     s += ".\n";
     if (has("world.place")) {
-        s += "Building a level: place many things per call with " + tool("world.place") + " (items with kind, name, position, rotation, scale, color; onGround rests them on the ground; group them under a parent). "
-             "Do not create objects one at a time and do not leave shapes grey: give each a colour that fits it.";
-        if (has("world.terrain")) s += " Make the land with " + tool("world.terrain") + " (hills, mountains, islands ... from a seed, with erosion and terraces) and water with " + tool("world.water") + ";";
-        if (has("terrain.stroke")) s += " sculpt details with " + tool("terrain.stroke") + ";";
-        if (has("world.road")) s += " lay roads and paths with " + tool("world.road") + " (they follow the ground), line them with houses using " + tool("world.street") + " (doors face the road) or make one building with " + tool("world.building") + ";";
-        if (has("world.scatter")) s += " plant forests with " + tool("world.scatter") + " (thousands of plants in one layer, kept off roads, buildings and water);";
-        if (has("world.ground")) s += " ask " + tool("world.ground") + " for heights before placing on a terrain.";
-        if (has("scene.environment")) s += " Set the sky, fog and base light with " + tool("scene.environment") + "; the sun is a directional Light (turn it to move shadows).";
-        if (has("world.build")) s += " Put a whole plan into one " + tool("world.build") + " call (up to 40 steps, one undo step).";
+        s += "Levels: place many things per call with " + tool("world.place") + " (kind, name, position, rotation, scale, color, onGround, a parent), never one object at a time, and give every shape a fitting colour.";
+        std::vector<std::string> uses;
+        auto use = [&](const char* what, const char* name) { if (has(name)) uses.push_back(std::string(what) + " " + tool(name)); };
+        use("land", "world.terrain");
+        use("water", "world.water");
+        use("sculpting", "terrain.stroke");
+        use("roads (they follow the ground)", "world.road");
+        use("houses along a road", "world.street");
+        use("one building", "world.building");
+        use("forests (kept off roads, buildings and water)", "world.scatter");
+        use("ground heights", "world.ground");
+        use("sky, fog and base light", "scene.environment");
+        for (std::size_t i = 0; i < uses.size(); ++i) s += (i ? ", " : " ") + uses[i];
+        if (!uses.empty()) s += "; the sun is a directional Light.";
+        if (has("world.build")) s += " A whole plan fits in one " + tool("world.build") + " call (up to 40 steps, one undo step).";
         s += "\n";
     }
     if (has("world.check")) {
-        s += "Always check your work: " + tool("world.objects") + " reads the scene back as rows (use it, not " + tool("scene.hierarchy") + ", on a big scene); " + tool("world.check")
-             + " finds floating, sunk and overlapping things, buildings on slopes, things under water and trees or houses on roads; " + tool("world.fix") + " settles the floating and sunk ones.";
-        if (has("world.lighting")) s += " " + tool("world.lighting") + " says how the scene is lit and what to change.";
+        s += "Check your work: " + tool("world.objects") + " reads the scene as rows (better than " + tool("scene.hierarchy") + " on a big scene); " + tool("world.check")
+             + " finds floating, sunk, overlapping, sloped, flooded and on-road things; " + tool("world.fix") + " settles floating and sunk ones.";
+        if (has("world.lighting")) s += " " + tool("world.lighting") + " reviews the light.";
         if (has("view.set") && has("viewport.screenshot"))
-            s += " Then look: " + tool("view.set") + " frames the scene or one object (side corner, top, front ...), and " + tool("viewport.screenshot")
-                 + " with frame and side returns the picture to you. Look from the top and from a corner, fix what looks wrong (gaps, clutter, things that are too big or small, dull light), and look again. Stop when the check is clean and the pictures look right.";
+            s += " Look: " + tool("view.set") + " frames the scene or an object (corner, top, front ...) and " + tool("viewport.screenshot")
+                 + " with frame and side returns the picture. Look from the top and a corner, fix, look again; stop when the check is clean and it looks right.";
         s += "\n";
     }
     if (has("registry.get"))
-        s += "Look things up instead of guessing: " + tool("registry.get") + " with section commands, components (every property with its range and unit), kinds, environment, scriptApi, assetKinds or editorActions; add name for one entry in full.";
-    if (has("script.run")) s += " For repeated or computed placement, " + tool("script.run") + " runs a script with loops and maths (automation_call reaches every command).";
+        s += "Look things up, never guess: " + tool("registry.get") + " with section commands, components (properties with ranges and units), kinds, environment, scriptApi, assetKinds or editorActions; name gives one entry in full.";
+    if (has("script.run")) s += " " + tool("script.run") + " runs a script with loops and maths for computed placement (automation_call reaches every command).";
     s += "\n";
     if (has("model.build") && has("model.measure")) {
         // Modeling things people recognise: block out, measure against the real thing, look, refine.
-        s += "Making a thing (a chair, a car, a lamp): first try " + tool("model.template.make") + " with the plain word as template (chair, table, sofa, bed, desk, car, truck, bus, tree, bush, rock, house, barn, street lamp, crate, barrel, person, dog; table lamp, bench, stool, mug, bottle, vase are built from parts) and change its settings with " + tool("model.template.set") + ". "
-             "For anything else, block it out with " + tool("model.build") + ": parts with real sizes in metres (a chair seat is about 0.45 m high, a table top 0.75 m, a door 2 m, a car 4.5 x 1.8 x 1.5 m), each placed by the middle of its box from the model's foot (+y up, the front faces +z), each part its own colour; round parts use cylinder, sphere, cone, a lathe profile (a vase, a lamp shade, a bottle) or a pipe along points (a handle), flat outlines are pushed into depth, and model.apply steps bevel, taper, bend or combine. "
-             "Then check proportions with " + tool("model.measure") + " and as (the real thing's usual sizes, parts that float or stand apart), fix the numbers, and look with " + tool("viewport.screenshot") + " {frame: the model, sides: [front, right, top, corner]}: one picture from four sides. Refine until the sizes are plausible, nothing floats, and it reads as the thing from every side.\n";
+        s += "Making a thing: first " + tool("model.template.make") + " with a plain word (chair, table, sofa, bed, desk, car, truck, bus, tree, bush, rock, house, barn, street lamp, crate, barrel, person, dog, table lamp, bench, stool, mug, bottle, vase), tuned with " + tool("model.template.set") + ". "
+             "Otherwise block it out with " + tool("model.build") + ": parts with real sizes in metres (a seat 0.45 m high, a table top 0.75 m, a door 2 m, a car 4.5 x 1.8 x 1.5 m), each placed by its box's middle from the model's foot (+y up, front +z), each its own colour; round parts are cylinder, sphere, cone, a lathe profile or a pipe along points, outlines are pushed into depth, and model.apply steps bevel, taper, bend or combine. "
+             "Check with " + tool("model.measure") + " and as (the real thing's usual sizes, floating parts), then look with " + tool("viewport.screenshot") + " {frame: the model, sides: [front, right, top, corner]}; refine until the sizes are plausible, nothing floats and it reads right from every side.\n";
     }
     if (has("script.write") && has("script.check")) {
         // Game scripts: the write - check - play - read - fix loop, and the API the scripts are written against.
-        s += "Game scripts (what the objects do when the game plays): write the file with " + tool("script.write") + " (OkayScript .okay first; .lua and .js work the same way), "
-             "put it on an object with " + tool("script.attach") + ", and fix every error that " + tool("script.check") + " (or the write's own answer) reports, by line and column, with " + tool("script.edit") + ". ";
-        if (has("play.test")) s += "Then run it with " + tool("play.test") + " (frames or seconds, keys, clicks on objects, watch objects): read its errors, warnings and output, compare the watched objects with what should happen, fix, and run again. Stop when it compiles, runs with no errors and does what was asked. ";
-        s += "An OkayScript script is top-level variables and event functions: function on_start() { }, function on_update(dt) { }, function on_click() { }; "
-             "calls are Okay.<Area>.<name>(arguments, target), the target (last) left out means the script's own object, vectors are vec3(x, y, z), Okay.log(text) prints. Events:";
+        s += "Game scripts: write the file with " + tool("script.write") + " (OkayScript .okay; .lua and .js work too), put it on an object with " + tool("script.attach") +
+             ", and fix every error " + tool("script.check") + " (or the write's own answer) reports, by line and column, with " + tool("script.edit") + ". ";
+        if (has("play.test")) s += "Then run it with " + tool("play.test") + " (frames or seconds, keys, clicks on objects, watched objects): read errors, warnings and output, compare the watched objects with what should happen, fix and run again until it runs clean and does what was asked. ";
+        s += "OkayScript: top-level variables and event functions (function on_update(dt) { }); calls are Okay.<Area>.<name>(arguments, target), target left out = the script's own object; vec3(x, y, z); Okay.log(text) prints. Events:";
         for (const okay::OkayApiHook& h : okay::OkayApiHooks()) s += std::string(" ") + h.hook + (h.args && *h.args ? std::string("(") + h.args + ")" : std::string()) + ",";
         if (s.back() == ',') s.pop_back();
         s += ". Areas: ";
@@ -287,7 +287,7 @@ std::string EngineRegistrySummary(const Registry& r) {
         for (const ScriptApiEntry* e : okay::OkayApiEntries())
             if (e && std::find(areas.begin(), areas.end(), e->area) == areas.end()) areas.push_back(e->area);
         for (std::size_t i = 0; i < areas.size(); ++i) s += (i ? ", " : "") + areas[i];
-        s += ". Only call functions that exist: " + tool("registry.get") + " {section: scriptApi, filter: \"Transform.\"} lists an area's calls with their arguments (for example Transform.turn_by(degrees), UI.set_color(color)); never use names from other engines.\n";
+        s += ". Only call functions that exist: " + tool("registry.get") + " {section: scriptApi, filter: \"Transform.\"} lists an area's calls with their arguments (for example Transform.turn_by(degrees), UI.set_color(color)); never names from other engines.\n";
     }
     return s;
 }

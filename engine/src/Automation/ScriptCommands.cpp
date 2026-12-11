@@ -208,34 +208,6 @@ void LineColumn(const std::string& s, std::size_t at, int& line, int& column) {
 
 bool IdentChar(char ch) { return std::isalnum((unsigned char)ch) || ch == '_'; }
 
-/// `Okay.<Area>.<name>` uses whose area or name the API does not have.
-void CheckApiNames(const std::string& src, const std::string& language, std::vector<Problem>& out) {
-    const std::string code = CodeOnly(src, language == "lua");
-    const ApiCase cs = ApiCaseFor(language);
-    std::size_t at = 0;
-    while ((at = code.find("Okay.", at)) != std::string::npos) {
-        if (at > 0 && (IdentChar(code[at - 1]) || code[at - 1] == '.')) { at += 5; continue; }
-        std::size_t p = at + 5;
-        auto word = [&](std::size_t& q) { const std::size_t s = q; while (q < code.size() && IdentChar(code[q])) ++q; return code.substr(s, q - s); };
-        const std::string first = word(p);
-        std::string second;
-        std::size_t secondAt = std::string::npos;
-        if (p < code.size() && code[p] == '.') { ++p; secondAt = p; second = word(p); }
-        if (first.empty()) { at = p; continue; }
-        bool onSecond = false;
-        std::string msg = OkayApiUnknownName(first, second, cs, onSecond);
-        if (!msg.empty()) {
-            Problem pr;
-            // No near name: the area's calls, so the right one can be picked without another lookup.
-            if (onSecond && msg.find("did you mean") == std::string::npos) msg += " " + OkayApiAreaSummary(first, cs);
-            LineColumn(src, onSecond && secondAt != std::string::npos ? secondAt : at + 5, pr.line, pr.column);
-            pr.message = msg;
-            out.push_back(pr);
-        }
-        at = p;
-    }
-}
-
 /// A function named like a hook but one or two letters off (on_clik): the engine would never call it.
 void CheckHookNames(const std::string& src, const std::string& language, std::vector<Problem>& out) {
     if (language != "okayscript" && language != "lua") return;
@@ -274,7 +246,9 @@ std::vector<Problem> CheckSource(const std::string& src, const std::string& lang
         for (const ScriptDiagnostic& d : vm->ValidateAll(src)) out.push_back({d.line, d.column, d.severity == 0, d.message});
     }
     for (const ScriptDiagnostic& d : FindRemovedApiUses(src, language)) out.push_back({d.line, d.column, d.severity == 0, d.message});
-    CheckApiNames(src, language, out);
+    // The one API check (also api.check's): unknown names with the nearest one or the area's calls, argument counts,
+    // component types, and in OkayScript functions defined nowhere.
+    for (const ScriptDiagnostic& d : CheckOkayApiCalls(src, language, vm->BuiltinNames())) out.push_back({d.line, d.column, d.severity == 0, d.message});
     CheckHookNames(src, language, out);
     std::stable_sort(out.begin(), out.end(), [](const Problem& x, const Problem& y) { return x.line != y.line ? x.line < y.line : x.column < y.column; });
     std::vector<Problem> unique;

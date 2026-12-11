@@ -16,7 +16,7 @@
 
 namespace okay {
 
-class ReflectionProbe : public Component {
+class ReflectionProbe final : public Component {
 public:
     Vec3 size{10.0f, 6.0f, 10.0f};   ///< the box the reflection covers, in metres, centred on the object
     float blendDistance = 1.0f;      ///< metres inside the box over which it fades to the sky (0: a hard edge)

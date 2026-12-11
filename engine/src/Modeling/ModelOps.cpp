@@ -1,62 +1,20 @@
 // ModelOps.cpp: the table of modeling operations (see ModelOps.hpp) and the four low-poly building blocks.
 // The rows only call mesh functions that already exist; the checking, the "put it back on failure" rule and the
 // step list live here once, for every caller.
-#include "okay/Modeling/ModelOps.hpp"
-#include "okay/Math/Quat.hpp"
-#include "okay/Modeling/ModelOpUndo.hpp"   // SameMesh
-#include "okay/Modeling/PolyMesh.hpp"
-#include "okay/Modeling/PolyOps.hpp"
-#include "okay/Modeling/SelectOps.hpp"
-#include "okay/Modeling/ShapeOps.hpp"
-#include "okay/Modeling/UVUnwrap.hpp"
+#include "ModelOpsRows.hpp"
 #include <algorithm>
 #include <cmath>
-#include <cstdio>
 #include <cstring>
-#include <map>
 #include <set>
 
 namespace okay::modeling {
 
+using namespace oprows;   // the shared helpers (ModelOpsRows.hpp)
+
 namespace {
 
-bool Finite3(const Vec3& v) { return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z); }
 void Say(std::string* error, const char* text) { if (error) *error = text; }
 
-// The vertex numbers the picked (usable) faces use, each once, in first-use order.
-std::vector<int> CornersOfFaces(const Mesh& m, const std::vector<int>& faces) {
-    std::vector<int> out;
-    std::vector<char> seen(m.vertices.size(), 0);
-    for (int f : faces)
-        for (int k = 0; k < 3; ++k) {
-            const int v = m.triangles[(std::size_t)f * 3 + k];
-            if (!seen[(std::size_t)v]) { seen[(std::size_t)v] = 1; out.push_back(v); }
-        }
-    return out;
-}
-Vec3 FaceCross(const Mesh& m, int f) {
-    const Vec3& a = m.vertices[(std::size_t)m.triangles[(std::size_t)f * 3]];
-    return Vec3::Cross(m.vertices[(std::size_t)m.triangles[(std::size_t)f * 3 + 1]] - a, m.vertices[(std::size_t)m.triangles[(std::size_t)f * 3 + 2]] - a);
-}
-Vec3 Unit(const Vec3& v) { const float l = v.Magnitude(); return l > 1e-12f ? v * (1.0f / l) : Vec3{0, 0, 0}; }
-
-// Short number text for messages: "0.1", "2", "-3.5".
-std::string Num(double v) {
-    char b[48];
-    std::snprintf(b, sizeof b, "%.6g", v);
-    return b;
-}
-bool SameWord(const std::string& a, const char* b) {
-    const std::size_t n = std::strlen(b);
-    if (a.size() != n) return false;
-    for (std::size_t i = 0; i < n; ++i) {
-        char x = a[i], y = b[i];
-        if (x >= 'A' && x <= 'Z') x = (char)(x - 'A' + 'a');
-        if (y >= 'A' && y <= 'Z') y = (char)(y - 'A' + 'a');
-        if (x != y) return false;
-    }
-    return true;
-}
 
 } // namespace
 
@@ -197,6 +155,7 @@ bool RadialArray(Mesh& m, int count, int axis, float totalDegrees, const Vec3& c
     repeat(m.vertexColors, base.vertexColors, nv);
     repeat(m.triColors, base.triColors, nt);
     repeat(m.triSlot, base.triSlot, nt);
+    repeat(m.triPart, base.triPart, nt);
     repeat(m.cornerUVs, base.cornerUVs, nt * 3);
     m.polyFace.clear();   // polygon ids are rebuilt from the triangles by whoever needs them
     m.name = "";
@@ -253,275 +212,17 @@ const ModelOpParam* ModelOpDef::Param(const std::string& paramId) const {
 
 namespace {
 
-using P = ModelOpParam;
-using U = ModelOpUnit;
-using N = ModelOpNeeds;
-
-P Len(const char* id, const char* label, const char* tip, double lo, double hi, double def, double share = 0) {
-    P p; p.id = id; p.label = label; p.tip = tip; p.unit = U::Units; p.min = lo; p.max = hi; p.def = def; p.sizeShare = share; return p;
-}
-P Val(U unit, const char* id, const char* label, const char* tip, double lo, double hi, double def) {
-    P p; p.id = id; p.label = label; p.tip = tip; p.unit = unit; p.min = lo; p.max = hi; p.def = def; return p;
-}
-P Pick(U unit, const char* id, const char* label, const char* tip, std::vector<const char*> words, int def) {
-    P p; p.id = id; p.label = label; p.tip = tip; p.unit = unit; p.min = 0; p.max = (double)words.size() - 1; p.def = def; p.choices = std::move(words); return p;
-}
-P Axis(const char* tip, int def) { return Pick(U::Axis, "axis", "Direction", tip, {"x", "y", "z"}, def); }
-
-ModelOpDef Row(const char* id, const char* name, const char* tip, N needs, std::vector<P> params,
-               bool (*run)(Mesh&, const ModelOpCall&, std::string&), std::vector<const char*> aliases = {}) {
-    ModelOpDef d; d.id = id; d.name = name; d.tip = tip; d.needs = needs; d.params = std::move(params); d.run = run; d.aliases = std::move(aliases);
-    return d;
-}
-ModelOpDef Uses(ModelOpDef d, N also) { d.alsoUses = also; return d; }
-ModelOpDef Keeps(ModelOpDef d) { d.keepsFaceNumbers = true; return d; }
-
-// One of the seven Shape operations, through the function the Shape buttons run (ShapeOps.hpp). The row's
-// settings, where it has any, replace the buttons' fixed amounts.
-bool Shape(Mesh& m, ShapeOp op, const ModelOpCall& c, std::string& msg) {
-    ShapeAmounts amounts;
-    if (c.def && c.def->Param("rounds")) amounts.rounds = c.Int("rounds");
-    if (c.def && c.def->Param("amount")) amounts.relax = c.F("amount");
-    if (c.def && c.def->Param("distance")) amounts.weldDistance = c.F("distance");
-    if (c.def && c.def->Param("size")) amounts.fitSize = c.F("size");
-    bool done = true;
-    msg = ApplyShapeOp(m, op, c.picked.faces, amounts, &done);
-    return done;
-}
-// The polygon tools work on a PolyMesh; this is the round trip the editor's edge tools use.
-PolyMesh AsPoly(const Mesh& m, std::vector<int>* triFace = nullptr) { return PolyMesh::FromMesh(m, {false, true, 1.0f}, triFace); }
-
-const Vec3 kDirs[] = {{0, 0, 0}, {1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
-
+// The one table, gathered from the area files in a fixed order (ModelOpsRows.hpp).
 std::vector<ModelOpDef> BuildTable() {
     std::vector<ModelOpDef> t;
-
-    // ---- Faces ----
-    t.push_back(Keeps(Row("push_out", "Push out", "Pull the picked faces out of the model and build walls behind them (extrude). A minus distance pushes them in.", N::Faces,
-        {Len("distance", "How far", "How far the faces move, in units.", -1000, 1000, 0.3, 0.1),
-         Pick(U::Choice, "direction", "Which way", "Straight out from the faces, or along one of the model's own directions (X is right, Y is up, Z is forward).", {"out", "+x", "-x", "+y", "-y", "+z", "-z"}, 0),
-         Val(U::Factor, "end_scale", "End size", "The size of the moved face compared with where it started: 1 keeps it, 0.5 makes a taper to half.", 0, 10, 1)},
-        [](Mesh& m, const ModelOpCall& c, std::string& msg) {
-            return ExtrudeFacesAlong(m, c.picked.faces, kDirs[c.Int("direction")], c.F("distance"), c.F("end_scale"), &msg);
-        }, {"push.out"})));
-    t.push_back(Keeps(Row("inset", "Inset", "Make a smaller copy of the picked faces inside them, with a border of the same width on every side.", N::Faces,
-        {Len("width", "Border width", "How wide the border is, in units. It is cut down by itself to what fits (on one triangle, less than half its shortest height); the result says so.", 0, 1000, 0.1, 0.1),
-         Len("depth", "Sink in", "How far the inner face sinks into the model, in units. 0 keeps it level; a minus number raises it.", -1000, 1000, 0)},
-        [](Mesh& m, const ModelOpCall& c, std::string& msg) {
-            float used = 0;
-            if (!InsetFacesByWidth(m, c.picked.faces, c.F("width"), c.F("depth"), &msg, &used)) return false;
-            if (used < c.F("width")) msg = "The border was made " + Num(used) + " wide, not " + Num(c.Num("width")) + ", so its sides do not cross.";
-            return true;
-        })));
-    t.push_back(Row("make_hole", "Make hole", "Cut an opening in the picked faces and leave a frame around it. The model is open there afterwards.", N::Faces,
-        {Len("width", "Frame width", "How wide the frame is, in units; cut down by itself to what fits. 0 uses the Frame share instead.", 0, 1000, 0),
-         Val(U::Fraction, "border", "Frame share", "Used when Frame width is 0: how far the opening's edge moves toward the middle of the picked faces, 0 to 1.", 0.05, 0.95, 0.3)},
-        [](Mesh& m, const ModelOpCall& c, std::string& msg) {
-            if (c.Num("width") > 0) {
-                float used = 0;
-                if (!InsetFacesByWidth(m, c.picked.faces, c.F("width"), 0.0f, &msg, &used)) return false;
-                m.DeleteFaces(c.picked.faces);
-                if (used < c.F("width")) msg = "The frame was made " + Num(used) + " wide, not " + Num(c.Num("width")) + ", so its sides do not cross.";
-                return true;
-            }
-            return MakeWindowHole(m, c.picked.faces, c.F("border"), &msg);
-        }, {"make.hole"}));
-    t.push_back(Row("delete_faces", "Delete faces", "Remove the picked faces. The model is open there afterwards.", N::Faces, {},
-        [](Mesh& m, const ModelOpCall& c, std::string&) { m.DeleteFaces(c.picked.faces); return true; }, {"delete.faces"}));
-    t.push_back(Uses(Row("flip", "Flip faces", "Turn faces to point the other way (reverse their winding). Picked faces only, or the whole model.", N::Nothing, {},
-        [](Mesh& m, const ModelOpCall& c, std::string&) { if (c.picked.faces.empty()) m.FlipNormals(); else m.FlipFaces(c.picked.faces); return true; }), N::Faces));
-
-    // ---- Corners and edges ----
-    t.push_back(Row("bevel_corners", "Round corners", "Cut the picked corners off with a small flat face (corner bevel).", N::Corners,
-        {Len("width", "How much", "How far along each edge the corner is cut back, in units.", 0.001, 1000, 0.175, 0.1)},
-        [](Mesh& m, const ModelOpCall& c, std::string&) { m.BevelVertices(c.picked.corners, c.F("width")); return true; }, {"round.corners"}));
-    t.push_back(Row("bevel_edges", "Round edges", "Replace the picked edges with a strip of faces (edge bevel). More steps make it rounder.", N::Edges,
-        {Len("width", "How wide", "The width of the strip, in units.", 0.001, 1000, 0.05, 0.05),
-         Val(U::Count, "segments", "Steps", "How many faces across the strip: 1 is a flat cut, more is rounder.", 1, 16, 2)},
-        [](Mesh& m, const ModelOpCall& c, std::string& msg) {
-            if (RoundEdges(m, c.picked.edges, c.F("width"), c.Int("segments"), &msg) > 0) return true;
-            if (msg.empty()) msg = "Those edges cannot be rounded.";
-            return false;
-        }));
-    t.push_back(Row("loop_cut", "Cut a ring", "Add new edges all the way around the model, across the ring of faces that the first picked edge belongs to (loop cut).", N::Edges,
-        {Val(U::Count, "cuts", "How many", "How many new rings, spread evenly.", 1, kMaxLoopCuts, 1),
-         Val(U::Fraction, "position", "Where", "With one ring: where it sits along the crossed edges, 0 to 1 (0.5 is the middle).", 0, 1, 0.5)},
-        [](Mesh& m, const ModelOpCall& c, std::string& msg) {
-            PolyMesh pm = AsPoly(m);
-            const EdgeList made = LoopCut(pm, c.picked.edges[0].first, c.picked.edges[0].second, c.Int("cuts"), c.F("position"), &msg);
-            if (made.empty()) { if (msg.empty()) msg = "No ring of four-sided faces runs across that edge."; return false; }
-            ReplaceWithPoly(m, pm);
-            return true;
-        }));
-
-    // ---- The whole model ----
-    t.push_back(Row("hollow", "Make hollow", "Give a thin surface real thickness: an inner copy is added and joined at the rim.", N::Nothing,
-        {Len("thickness", "Wall thickness", "How thick the wall is, in units.", 0.001, 1000, 0.1, 0.05)},
-        // No guess at the size beforehand here or in "mirror": both at most double the model plus a rim, and
-        // RunModelOp refuses a result that really passes the triangle budget.
-        [](Mesh& m, const ModelOpCall& c, std::string&) { m.Solidify(c.F("thickness")); return true; }));
-    t.push_back(Row("mirror", "Copy to other side", "Cut the model at its pivot and copy the + side onto the other side, joined in the middle (mirror).", N::Nothing,
-        {Axis("Which side is copied: X is left and right, Y is up and down, Z is front and back.", 0)},
-        [](Mesh& m, const ModelOpCall& c, std::string&) { m.Mirror(c.Int("axis"), true); return true; }));
-    t.push_back(Row("stretch", "Stretch", "Make the model longer or shorter along one direction, about its middle.", N::Nothing,
-        {Axis("Which way to stretch: X is width, Y is height, Z is depth.", 1),
-         Val(U::Factor, "factor", "How much", "1 keeps the size, 2 is twice as long, 0.5 is half.", 0.01, 100, 0.75)},
-        [](Mesh& m, const ModelOpCall& c, std::string&) { m.Stretch(c.Int("axis"), c.F("factor")); return true; }, {"squash"}));
-    t.push_back(Row("slice", "Slice", "Cut the whole model with evenly spaced flat cuts, so there are more faces to shape.", N::Nothing,
-        {Axis("The cuts go across this direction.", 1),
-         Val(U::Count, "count", "How many cuts", "The number of cuts.", 1, 64, 1)},
-        // Mesh::SliceAxis counts the triangles each cut really crosses and refuses (mesh as it was) over the budget.
-        [](Mesh& m, const ModelOpCall& c, std::string& msg) { m.SliceAxis(c.Int("axis"), c.Int("count"), &msg); return msg.empty(); }, {"cut.half"}));
-    t.push_back(Row("twist", "Twist", "Wring the model around one direction.", N::Nothing,
-        {Axis("The direction it turns around.", 1),
-         Val(U::Degrees, "degrees", "Turn per unit", "How many degrees it turns for each unit of length along that direction.", -3600, 3600, 45)},
-        [](Mesh& m, const ModelOpCall& c, std::string&) { m.Twist(c.F("degrees"), c.Int("axis")); return true; }));
-    t.push_back(Row("taper", "Taper", "Make one end of the model narrower or wider than the other.", N::Nothing,
-        {Axis("The direction along which it narrows.", 1),
-         Val(U::Factor, "end_scale", "End size", "The size of the far end compared with the near end: 0.5 is half, 0 is a point.", 0, 10, 0.5)},
-        [](Mesh& m, const ModelOpCall& c, std::string&) { m.Taper(c.Int("axis"), c.F("end_scale")); return true; }));
-    t.push_back(Row("bend", "Bend", "Curve a straight model into an arc.", N::Nothing,
-        {Axis("The direction of the model's length.", 0),
-         Val(U::Degrees, "degrees", "How far", "The angle of the whole arc, in degrees. 360 is a full ring.", -360, 360, 45)},
-        [](Mesh& m, const ModelOpCall& c, std::string&) { m.Bend(c.F("degrees"), c.Int("axis")); return true; }));
-    t.push_back(Row("smooth", "Smooth", "Relax the surface: every corner moves toward its neighbours.", N::Nothing,
-        {Val(U::Fraction, "amount", "How much", "0 changes nothing, 1 is strongest.", 0, 1, 0.5)},
-        [](Mesh& m, const ModelOpCall& c, std::string&) { m.Smooth(c.F("amount")); return true; }));
-
-    // ---- Copies ----
-    t.push_back(Row("array", "Row of copies", "Copies of the model in a line.", N::Nothing,
-        {Val(U::Count, "count", "How many", "The number of models in the row, counting the first.", 2, 1000, 3),
-         Axis("The direction of the row.", 0),
-         Len("spacing", "Distance apart", "From one copy to the next, in units.", -10000, 10000, 1.5, 1.2)},
-        [](Mesh& m, const ModelOpCall& c, std::string& msg) {
-            Vec3 step{0, 0, 0};
-            (&step.x)[c.Int("axis")] = c.F("spacing");
-            return GridArray(m, c.Int("axis") == 0 ? c.Int("count") : 1, c.Int("axis") == 1 ? c.Int("count") : 1, c.Int("axis") == 2 ? c.Int("count") : 1, step, &msg);
-        }));
-    t.push_back(Row("radial_array", "Circle of copies", "Copies of the model turned around a centre, like spokes or pillars in a ring.", N::Nothing,
-        {Val(U::Count, "count", "How many", "The number of models in the circle, counting the first.", 2, 360, 6),
-         Axis("The direction the copies turn around (Y gives a ring on the ground).", 1),
-         Val(U::Degrees, "degrees", "How far round", "360 is a full circle with the copies evenly spaced; less gives an arc with a copy at each end.", -360, 360, 360),
-         Len("centre_x", "Centre X", "The point the copies turn around, in the model's own units.", -100000, 100000, 0),
-         Len("centre_y", "Centre Y", "The point the copies turn around, in the model's own units.", -100000, 100000, 0),
-         Len("centre_z", "Centre Z", "The point the copies turn around, in the model's own units.", -100000, 100000, 0)},
-        [](Mesh& m, const ModelOpCall& c, std::string& msg) {
-            return RadialArray(m, c.Int("count"), c.Int("axis"), c.F("degrees"), Vec3{c.F("centre_x"), c.F("centre_y"), c.F("centre_z")}, &msg);
-        }));
-    t.push_back(Row("grid_array", "Grid of copies", "Copies of the model in rows, columns and layers.", N::Nothing,
-        {Val(U::Count, "count_x", "Across (X)", "How many side by side.", 1, 1000, 2),
-         Val(U::Count, "count_y", "Up (Y)", "How many on top of each other.", 1, 1000, 1),
-         Val(U::Count, "count_z", "Deep (Z)", "How many front to back.", 1, 1000, 2),
-         Len("spacing_x", "Distance apart X", "From one copy to the next across, in units.", -10000, 10000, 1.5, 1.2),
-         Len("spacing_y", "Distance apart Y", "From one copy to the next upward, in units.", -10000, 10000, 1.5, 1.2),
-         Len("spacing_z", "Distance apart Z", "From one copy to the next front to back, in units.", -10000, 10000, 1.5, 1.2)},
-        [](Mesh& m, const ModelOpCall& c, std::string& msg) {
-            return GridArray(m, c.Int("count_x"), c.Int("count_y"), c.Int("count_z"), Vec3{c.F("spacing_x"), c.F("spacing_y"), c.F("spacing_z")}, &msg);
-        }));
-    {
-        ModelOpDef d = Row("boolean", "Combine two models", "Join a second model on, cut it away, or keep only where the two overlap. This rebuilds the whole surface out of small blocks, so picture wrap, slots, face colours and sharp low-poly faces are not kept.", N::Nothing,
-            {Pick(U::Choice, "operation", "What to do", "Join adds the second model, Cut removes it from this one, Overlap keeps only the shared part.", {"join", "cut", "overlap"}, 0),
-             Len("detail", "Block size", "The size of the blocks the result is built from, in units. Smaller is sharper and slower, but there are never more than 96 blocks along the longest side, so on a big model the blocks are bigger than asked; the result says the size that was used.", 0.005, 100, 0.04, 0.03)},
-            [](Mesh& m, const ModelOpCall& c, std::string& msg) {
-                const Mesh::BoolOp ops[] = {Mesh::BoolOp::Union, Mesh::BoolOp::Difference, Mesh::BoolOp::Intersect};
-                float used = 0;
-                Mesh out = Mesh::Boolean(m, *c.other, ops[c.Int("operation")], c.F("detail"), 96, &used);
-                if (out.triangles.empty()) { msg = "Nothing would be left of the model."; return false; }
-                CarryHiddenFaces(out, m);
-                m = std::move(out);
-                // The size that was really used: the grid is capped, so a big model gets bigger blocks than asked.
-                const bool asAsked = used <= c.F("detail") * 1.001f;
-                msg = "The surface was rebuilt from blocks " + (asAsked ? Num(c.Num("detail")) : Num(used) + " wide, not " + Num(c.Num("detail")) + " (a model this big is cut into at most 96 blocks a side)");
-                msg += asAsked ? " wide: picture wrap, slots and face colours were not kept." : ": picture wrap, slots and face colours were not kept.";
-                return true;
-            });
-        d.needsOther = true;
-        d.dropsSurfaceData = true;
-        t.push_back(std::move(d));
-    }
-
-    // ---- Detail and clean-up ----
-    // The seven Shape buttons (ShapeOps.hpp) are rows here. Their id, name and tip are read from ShapeOps.hpp and
-    // every one runs ApplyShapeOp, the function the buttons run, so a button and its row cannot drift apart.
-    auto shapeRow = [](ShapeOp op, std::vector<P> params, bool (*run)(Mesh&, const ModelOpCall&, std::string&), std::vector<const char*> aliases) {
-        return Row(ShapeOpId(op), ShapeOpName(op), ShapeOpTip(op), N::Nothing, std::move(params), run, std::move(aliases));
-    };
-    t.push_back(Uses(shapeRow(ShapeOp::Subdivide, {},
-        [](Mesh& m, const ModelOpCall& c, std::string& msg) {
-            // Not a "keeps face numbers" row: the 4 pieces of a picked triangle take its place in the list, so
-            // every later triangle moves up by 3. The pieces are reported under their new numbers.
-            std::vector<int> order = c.picked.faces;
-            std::sort(order.begin(), order.end());
-            if (!Shape(m, ShapeOp::Subdivide, c, msg)) return false;
-            if (!c.made) return true;
-            if (order.empty()) for (int f = 0; f < m.TriangleCount(); ++f) c.made->push_back(f);   // every triangle was replaced
-            for (std::size_t i = 0; i < order.size(); ++i)
-                for (int k = 0; k < 4; ++k) c.made->push_back(order[i] + 3 * (int)i + k);
-            return true;
-        }, {"shape.subdivide", "detail.add"}), N::Faces));
-    t.push_back(shapeRow(ShapeOp::SubdivSmooth,
-        {Val(U::Count, "rounds", "Rounds", "Each round makes 4 times the triangles.", 1, 4, 1),
-         Val(U::Fraction, "amount", "How round", "How strongly each round relaxes the surface, 0 to 1.", 0, 1, 0.5)},
-        [](Mesh& m, const ModelOpCall& c, std::string& msg) { return Shape(m, ShapeOp::SubdivSmooth, c, msg); }, {"shape.subdiv_+_smooth", "round.it"}));
-    t.push_back(shapeRow(ShapeOp::SmoothRound, {},
-        [](Mesh& m, const ModelOpCall& c, std::string& msg) { return Shape(m, ShapeOp::SmoothRound, c, msg); }, {"shape.smooth"}));
-    t.push_back(shapeRow(ShapeOp::Weld,
-        {Len("distance", "How close", "Corners nearer than this, in units, become one. Keep it far smaller than the model: a distance that would fold every face flat is refused.", 0, 10, 0.00001)},
-        [](Mesh& m, const ModelOpCall& c, std::string& msg) { return Shape(m, ShapeOp::Weld, c, msg); }, {"shape.weld"}));
-    t.push_back(Row("repair", "Fix problems", "Join doubled corners, close holes and make every face point outward.", N::Nothing, {},
-        [](Mesh& m, const ModelOpCall&, std::string& msg) {
-            const Mesh::RepairReport r = m.Repair();
-            msg = r.ClosedAfter() ? "The model is closed." : "The model still has " + std::to_string(r.openEdgesAfter) + " open edges.";
-            return true;
-        }, {"fix.problems"}));
-    t.push_back(shapeRow(ShapeOp::Recenter, {},
-        [](Mesh& m, const ModelOpCall& c, std::string& msg) { return Shape(m, ShapeOp::Recenter, c, msg); }, {"shape.recenter"}));
-    t.push_back(shapeRow(ShapeOp::Ground, {},
-        [](Mesh& m, const ModelOpCall& c, std::string& msg) { return Shape(m, ShapeOp::Ground, c, msg); }, {"shape.ground", "on.ground"}));
-    t.push_back(shapeRow(ShapeOp::Fit1u,
-        {Len("size", "Longest side", "The new length of the longest side, in units.", 0.001, 10000, 1)},
-        [](Mesh& m, const ModelOpCall& c, std::string& msg) { return Shape(m, ShapeOp::Fit1u, c, msg); }, {"shape.fit_1u"}));
-
-    // ---- Looks ----
-    t.push_back(Row("project_wrap", "Wrap a picture simply", "Lay a picture over the model from outside (replaces the model's picture wrap, its UVs).", N::Nothing,
-        {Pick(U::Choice, "shape", "From", "Box: from six sides. Flat: straight along one direction. Tube and Ball: wrapped around.", {"box", "flat", "tube", "ball"}, 0),
-         Axis("Flat only: the direction the picture is laid along.", 1),
-         Val(U::Factor, "tile", "Repeats", "How many times the picture repeats across the model.", 0.01, 1000, 1)},
-        [](Mesh& m, const ModelOpCall& c, std::string&) {
-            switch (c.Int("shape")) {
-                case 1:  m.ProjectUVPlanar(c.Int("axis"), c.F("tile")); break;
-                case 2:  m.ProjectUVCylinder(c.F("tile")); break;
-                case 3:  m.ProjectUVSphere(c.F("tile")); break;
-                default: m.ProjectUVBox(c.F("tile")); break;
-            }
-            return true;
-        }));
-    t.push_back(Uses(Row("unwrap", "Unwrap for a picture", "Flatten the surface into pieces a picture can be painted on (replaces the picture wrap, its UVs). Picked faces only, or the whole model.", N::Nothing,
-        {Val(U::Fraction, "margin", "Gap", "The gap between the flattened pieces, as a share of the picture.", 0, 0.2, 0.02)},
-        [](Mesh& m, const ModelOpCall& c, std::string& msg) {
-            std::vector<int> triFace;
-            PolyMesh pm = AsPoly(m, &triFace);
-            std::set<int> polys;
-            for (int f : c.picked.faces) if ((std::size_t)f < triFace.size() && triFace[(std::size_t)f] < (int)pm.faces.size()) polys.insert(triFace[(std::size_t)f]);
-            UnwrapOptions opt;
-            opt.margin = c.F("margin");
-            UnwrapReport rep;
-            if (!Unwrap(pm, std::vector<int>(polys.begin(), polys.end()), opt, &rep)) { msg = "There was nothing to flatten."; return false; }
-            ReplaceWithPoly(m, pm);
-            msg = "Flattened into " + std::to_string(rep.islands) + " pieces.";
-            return true;
-        }), N::Faces));
-    t.push_back(Row("assign_slot", "Put faces in a slot", "Give the picked faces to a material slot, so they take that slot's colour.", N::Faces,
-        {Val(U::Count, "slot", "Slot", "The slot number, starting at 0.", 0, 255, 0)},
-        [](Mesh& m, const ModelOpCall& c, std::string&) { m.AssignSlot(c.picked.faces, c.Int("slot")); return true; }));
-    t.push_back(Uses(Row("face_colour", "Colour faces", "Paint the picked faces, or the whole model when nothing is picked, in one colour.", N::Nothing,
-        {Val(U::Fraction, "red", "Red", "0 to 1.", 0, 1, 0.8), Val(U::Fraction, "green", "Green", "0 to 1.", 0, 1, 0.3), Val(U::Fraction, "blue", "Blue", "0 to 1.", 0, 1, 0.3)},
-        [](Mesh& m, const ModelOpCall& c, std::string&) {
-            const Color col{c.F("red"), c.F("green"), c.F("blue"), 1.0f};
-            if (!c.picked.faces.empty()) { m.FillFacesColor(c.picked.faces, col); return true; }
-            m.triColors.assign((std::size_t)m.TriangleCount(), col);
-            return true;
-        }, {"paint.all", "paint.faces"}), N::Faces));
+    AddFaceRows(t);
+    AddSculptRows(t);
+    AddRemeshRows(t);
+    AddCopyRows(t);
+    AddBooleanRows(t);
+    AddCleanupRows(t);
+    AddLookRows(t);
+    AddDeformRows(t);
     return t;
 }
 
@@ -533,8 +234,9 @@ ModelOpResult Refuse(const Mesh& m, std::string why) {
     return r;
 }
 bool Whole(double v) { return v == std::floor(v); }
-bool UsableResult(const Mesh& m) {
-    if (m.triangles.size() % 3 != 0 || Mesh::WouldExceedBudget(m.TriangleCount())) return false;
+// `limit`: the most triangles allowed (the game budget, or the high-detail one).
+bool UsableResult(const Mesh& m, long long limit = Mesh::kMaxDetailTriangles) {
+    if (m.triangles.size() % 3 != 0 || (long long)m.TriangleCount() > limit) return false;
     for (const Vec3& v : m.vertices) if (!Finite3(v)) return false;
     const std::size_t nv = m.vertices.size();
     for (int i : m.triangles) if ((std::size_t)i >= nv) return false;
@@ -652,11 +354,18 @@ ModelOpResult RunModelOp(Mesh& m, const std::string& id, const ModelOpArgs& args
         copied = true;
         std::string said;
         const bool ok = d->run(m, call, said);
-        if (!ok || !UsableResult(m)) {
+        // A row may not grow a model past the game budget (the high-detail rows past their own); one that was already
+        // above it (a sculpt being simplified, smoothed or cut) may stay at its size.
+        const long long limit = d->highDetail ? (long long)Mesh::kMaxDetailTriangles
+                                              : std::max<long long>(Mesh::kMaxTriangles, before.TriangleCount());
+        if (!ok || !UsableResult(m, limit)) {
             m = std::move(before);
             if (ok) return Refuse(m, "The result was not a usable model (too many triangles, or numbers that broke), so nothing was changed.");
             return Refuse(m, !said.empty() ? said : std::string(d->name) + " could not be done on this model.");
         }
+        // Parts (Mesh::triPart) go with every row: faces a row's code left in no part take the part of the face they grew
+        // from (with a second model, its faces count too, so a cut's new walls take the cutter's part).
+        m.InheritParts(before, d->needsOther ? call.other : nullptr);
         r.ok = true;
         r.changed = !SameMesh(before, m);
         r.message = !said.empty() ? said : std::string(d->name) + (r.changed ? ": done." : ": nothing needed changing.");

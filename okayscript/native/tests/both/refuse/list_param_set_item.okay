@@ -1,0 +1,7 @@
+// ... nor an item of it (OS2006, design note 139).
+function Zero(List<int> xs) {
+    xs[0] = 0
+}
+List<int> a = [1]
+Zero(a)
+print(a)

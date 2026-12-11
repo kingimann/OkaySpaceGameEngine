@@ -1,0 +1,1 @@
+bad/generic_value_infer_unknown.okay:7:24: error OS2011: `Count` cannot be used as a value: the function type it goes to does not say what `T` is: write its type arguments (`Count<T>`), or wrap a call in a lambda

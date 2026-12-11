@@ -93,7 +93,9 @@ true
 
 ## Parameters: read, ref and own
 
-Status: **Implemented**.
+Status: **Implemented**. The script VM has `ref` parameters on named functions and methods since 2026-12-10 (design
+note 139; the caller's place gets the parameter's last value when the call ends) and the read rule for List and Map
+parameters in `okayscript script`; it has no `own`.
 
 How a parameter receives its argument is written on the parameter, and for `ref` again at the call:
 
@@ -141,6 +143,31 @@ Keep(own s)
 6
 4
 moved away
+```
+
+The same in a script file, run by the script VM:
+
+```okayscript vm
+function Bump(ref long n) {
+    n += 1
+}
+function Fill(ref List<long> xs, long count) {
+    for i in 0..count {
+        xs.Add(i)
+    }
+}
+long x = 5
+Bump(ref x)
+print(x)
+List<long> ys = []
+Fill(ref ys, 3)
+Bump(ref ys[2])
+print(ys)
+```
+
+```output
+6
+[0, 1, 3]
 ```
 
 Forgetting `ref`:
@@ -332,9 +359,12 @@ it is used with (monomorphization), so a generic call costs the same as a normal
 - `const` type parameters (`<const unsigned long N>`) take a whole number known while compiling instead of a type; see
   [const type parameters](#const-type-parameters) below.
 - A generic function with its type arguments written, `Twice<long>`, names one copy of it, and that copy is a function
-  value like any other (2026-12-10, design note 151; [below](#function-values-and-lambdas)). Without them it is OS2011
-  (a value is one function), and so is a generic with a function-type parameter (`F: (T) => R`), whose copies are made
-  from the lambda a call gives it.
+  value like any other (2026-12-10, design note 151; [below](#function-values-and-lambdas)). Given where a function type
+  is wanted (a declared variable, a parameter, a field), the type arguments may be left out: that type's parameters and
+  result tell them (`(long) => long f = Twice` is `Twice<long>`; 2026-12-10, design note 156). Where nothing tells them
+  (`var f = Twice`, or a type parameter the function type does not name) it is OS2011 (a value is one function), and so
+  is a generic with a function-type parameter (`F: (T) => R`), whose copies are made from the lambda a call gives it.
+  A method is not a value (generic or not).
 - A generic function that calls itself with a type one level bigger each time (`Deep<T>` calling `Deep(W<T> { .. })`)
   would need a copy for every depth, without end. A copy for a type nested more than 32 levels deep is OS2240, which
   names the function and the first copies made (design note 112); before 2026-12-08 the compiler ran until it was
@@ -358,7 +388,7 @@ function Apply(long[] xs, (long) => long f) -> long {
 var f = Twice<double>              // one copy of Twice, as a function value
 print(f(1.25))
 long[3] xs = [1, 2, 3]
-print(Apply(xs[..], Twice<long>))
+print(Apply(xs[..], Twice))        // Twice<long>: from Apply's parameter type
 long zero = Make()                 // T is long: from where the result goes
 print(zero)
 ```
@@ -400,6 +430,50 @@ Greet(Cat())
 2.5
 q
 cat
+```
+
+**In the script VM** (`okayscript script`, 2026-12-10, design note 153): generic functions, generic structs and
+classes, and the built-in constraints (`Ordered`; `math.Number`, `math.Integer`, `math.Floating` with
+`import okay.math`) run and are refused the same way, at the same line. The VM keeps one body of each generic; a call
+works out the type each type parameter stands for (written, or from the arguments: the first that is not a bare
+literal decides, else the first literal), checks the arguments against it and converts them, and gives `T x = v`,
+`T()`, `v as T` and a `-> T` result that type. `Box<long> { v = 5 }`, `Box<long>()` and `Cell<double>(2)` give the
+fields and constructor parameters written as a type parameter their type. Its checks happen when the call runs, not
+before (a call that never runs is never checked), and an operation the body does on `T` is checked as the script VM
+checks any operation, not per type list. Not in the VM yet: type arguments worked out from where the result goes, a
+generic as a function value, `const` type parameters (refused with their line), methods with their own type arguments
+written (`b.Echo<long>(x)`), and interfaces as constraints.
+
+```okayscript vm
+import okay.math
+
+function Half<T: math.Number>(T x) -> T {
+    return x / 2
+}
+
+function Sum<T>(T[] xs) -> T {
+    T total = T()
+    foreach (x in xs) total += x
+    return total
+}
+
+struct Box<T> {
+    public T v
+}
+
+print(Half(7))
+print(Half(7.0))
+long[3] xs = [1, 2, 3]
+print(Sum(xs))
+var b = Box<double> { v = 3 }
+print(b.v)
+```
+
+```output
+3
+3.5
+6
+3.0
 ```
 
 ### const type parameters
@@ -544,6 +618,10 @@ Status: **Implemented**.
 - `own (..) => ..` makes a lambda that keeps **copies** of what it uses (values that need cleanup move in). It can be
   returned, stored and passed anywhere. Its copies can be read, not changed (OS2006).
 - A function value cannot be compared or printed. Calling it is `f(args)`.
+- **In `okayscript script`** (the script VM, 2026-12-10, design notes 193 and 196): parameters, locals
+  (`(long) => long f = ..`, also without a starting value) and fields (`public (long) => long apply`) of a function
+  type, and a function named on its own as a value (`f = Twice`, `Apply(Twice, 7)`); a generic one without its type
+  arguments is OS2011 there too. A method as a value (`p.Scaled`) is not in the language yet, on either side.
 
 ```okayscript run
 function Apply((int) => int f, int v) -> int {
@@ -637,6 +715,8 @@ Status: **Implemented**. For a loop whose body runs at least once, see [do-while
 - `for (init; condition; step) statement`. Each of the three parts may be left out; `for (;;)` loops until `break`.
   `init` may declare a variable (it lives only inside the loop) or be a statement; `step` is an assignment, `++`,
   `--` or a call.
+- `for x in xs statement` (since 2026-12-10, design note 191; both sides): the items of a collection, the same loop as
+  `foreach (x in xs)`; `x` is read only. A head with `..` is the range loop below.
 - `while (true)` and `for (;;)` without `break` never end, and the compiler knows it (code after them is not "missing
   a return").
 - `for i in a..b statement` (round E6; in the script VM too since 2026-12-10, design note 125): `i` takes the whole numbers from `a` up to, not including, `b`, which is worked
@@ -1025,6 +1105,8 @@ The rules:
 - A name before anything but a loop (`check: if (..)`) is OS2260. There is no `goto`.
 - A plain `break` inside a `switch` leaves the `switch`; `break name` leaves the named loop around it.
 - It works while compiling too (a constant made by a function with named loops).
+- The script VM (since 2026-12-10, design notes 137 and 141) has the same names, messages and checks, made while it
+  reads the script, so a mistake in a function that never runs is still refused.
 
 ```okayscript error=OS2260
 module names
@@ -1106,7 +1188,8 @@ down
 
 ## match
 
-Status: **Implemented**.
+Status: **Implemented** (the script VM since 2026-12-10, design note 138, with every pattern below except an enum
+case with values, which script files do not have).
 
 ```text
 match (value) {
@@ -1199,7 +1282,8 @@ missing.okay:7:5: error OS2050: this `match` does not cover Color.Blue
 ## if and match as values
 
 Status: **Implemented** in the native compiler (linux-x64, linux-arm64, windows-x64), expressiveness round E1
-(2026-12-05). The script VM does not have them.
+(2026-12-05). The script VM has `match` as a value (design note 138) and `if` as a value (design note 143) since
+2026-12-10; it also has `a ? b : c`.
 
 `if (condition) a else b` gives a value wherever one is wanted; `else` is required (OS2103) and `else if` chains are
 allowed. `match (value) { pattern => value ... }` gives the value of the arm that fits, with the same coverage (OS2050)
@@ -1292,8 +1376,17 @@ when CONDITION { items or statements } [else when CONDITION { ... }] [else { ...
   with `--panic-hook`, and `object` is true in an object for a C or C++ program (`--emit obj`, `--emit runtime`), whose
   C library owns the threads (okay.thread uses it, design note 96). `freestanding` is true in a `--freestanding`
   build (no operating system layer, design note 123; `object` is false there).
+- **Build flags** (2026-12-10, design note 157): a top-level `const bool NAME = true` (or `false`) of the file is a
+  flag a condition may test (`when LOGGING`); `okayscript build -D LOGGING=true` (or `-D LOGGING`) sets it for one
+  build, and `-D NAME=VALUE` sets any top-level constant of the program file (a number, text). A `-D` with no such
+  constant is OS2099, a value that does not suit its type OS2002.
+- **`os` and `arch` are values too** (2026-12-10, design note 157): `print(os)` writes `linux` or `windows`, and
+  `if (os == "windows")` is an ordinary test (a name the program declares itself comes first).
+- **The script VM** (`okayscript script`, 2026-12-10) reads `when` too, with what it runs on (`os`, `arch`; `debug` is
+  true, `release`, `panic_hook`, `object` and `freestanding` false) and the file's `const bool` flags; it skips the
+  other blocks. It has no `-D`.
 - **A condition** is made only of `os == v`, `os != v`, `arch == v`, `arch != v`, `release`, `debug`, `panic_hook`,
-  `object`, `freestanding`, `!`, `&&`, `||`
+  `object`, `freestanding`, the file's `const bool` flags, `!`, `&&`, `||`
   and parentheses. Any other name, or a value the constant does not have (a typo such as `linxu`), is refused
   (OS2099), so a misspelling cannot quietly turn a branch off.
 - **Where.** At the top of a file, among the items (functions, structs, constants, module variables, nested `when`;
@@ -1372,6 +1465,27 @@ function main() {
 whentypo.okay:4:16: error OS2099: `linxu` is not a value of `os` (linux or windows)
         when os == linxu {
                    ^
+```
+
+
+```okayscript run
+const bool VERBOSE = false
+
+when VERBOSE {
+    function Note(string_view s) {
+        print($"note: {s}")
+    }
+} else {
+    function Note(string_view _s) {
+    }
+}
+
+Note("starting")
+print(os == "linux" || os == "windows")
+```
+
+```output
+true
 ```
 
 ## Typed errors: throws, try, catch
@@ -1683,7 +1797,8 @@ error: `main` ended with the error LoadError.TooBig
 
 ## Panics
 
-Status: **Implemented**.
+Status: **Implemented** (`okayscript script` too: the same panics and messages, exit code 70, and `panic("..")` since
+2026-12-10, design note 143).
 
 A panic is a bug found while the program runs. The program writes `panic: <message>` and a stack trace (one
 `  at function (file:line:col)` line per call, innermost first (functions are named with their module,

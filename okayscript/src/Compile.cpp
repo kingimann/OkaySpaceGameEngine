@@ -40,8 +40,9 @@ public:
     /// A local a lambda inside uses gets no slot: it lives in the frame's box (Chunk::boxNames), by name.
     void Function(const std::vector<std::string>& params, const StmtList& body, const FunctionDecl* decl = nullptr) {
         if (typed) {   // design note 134: a parameter can be read, not changed, as natively (OS2006)
-            for (const std::string& p : params)
-                if (p != "this") readOnly[p] = 0;
+            for (std::size_t i = 0; i < params.size(); ++i)   // a `ref` parameter may change (design note 139)
+                if (params[i] != "this" && !(decl && decl->params.size() == params.size() && decl->IsRefParam(i)))
+                    readOnly[params[i]] = 0;
             if (decl && !decl->selfFields.empty()) self = decl;
         }
         std::unordered_set<std::string> captured;
@@ -100,8 +101,7 @@ private:
         if (kind == 1)
             return "error OS2006: `" + root + "` is a `foreach` name: it can be read, not changed (change the item "
                    "through the list, `xs[i] = ..`)";
-        return "error OS2006: `" + root + "` is a parameter: it can be read, not changed (return the changed value; "
-               "`ref` parameters need `okayscript run`)";
+        return "error OS2006: `" + root + "` is a parameter: it can be read, not changed (`ref` lends it to be changed)";
     }
     /// An assignment to the name `n` (`n = v`, `n += v`, `n ??= v`, `n++`; dotted: `p.x = v`).
     void GuardName(const std::string& n) {
@@ -372,7 +372,7 @@ private:
         if (!typed) return;
         switch (ex.kind) {
             case ExprKind::Var: case ExprKind::Member: case ExprKind::Index: case ExprKind::MethodCall:
-            case ExprKind::Ternary: case ExprKind::Coalesce: case ExprKind::Cast:
+            case ExprKind::Ternary: case ExprKind::Coalesce: case ExprKind::Cast: case ExprKind::Catch:
                 Emit(Op::CopyValue);
                 return;
             default: return;
@@ -609,6 +609,23 @@ private:
                 Emit(Op::MakeList, (int)e.elems.size());
                 Drop((int)e.elems.size());
                 Push();
+                return;
+            }
+            case ExprKind::Catch: {
+                // `F(x) catch v` (design note 182): an error the call throws is dropped and v is the value instead;
+                // a panic is never caught (the machine's handlers pass it on)
+                auto& e = static_cast<const CatchExpr&>(ex);
+                const std::size_t begin = Emit(Op::TryBegin);
+                c.code[begin].b = 0;
+                ++tryDepth;
+                Expression(*e.e);
+                --tryDepth;
+                Emit(Op::TryEnd);
+                const std::size_t je = Emit(Op::Jump);
+                Drop();
+                PatchTo(begin, Here());
+                Expression(*e.orElse);
+                PatchTo(je, Here());
                 return;
             }
             case ExprKind::Map: {

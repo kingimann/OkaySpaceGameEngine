@@ -1,0 +1,8 @@
+module xml_read_without_try
+import okay.xml
+
+// design note 185: Read can fail, so its error must be passed on or caught
+function main() {
+    xml.Document d = xml.Read("<a/>")
+    print(d.Count())
+}

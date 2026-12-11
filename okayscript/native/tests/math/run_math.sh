@@ -83,7 +83,7 @@ TABLE="
 45 Erf -6 6 -60 3
 46 Erfc -6 28 -60 5
 47 Gamma -20 172 -60 8
-48 LogGamma 0 200 -60 1023
+48 LogGamma -40 200 -60 1023
 "
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT

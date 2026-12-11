@@ -1,0 +1,172 @@
+// AutomationModelMaterial.cpp: how a model looks (model.material, bake, detail_image).
+// Part of the modeling commands (model.*); the shared helpers are in AutomationModelKit.hpp. Our own code and names.
+#include "AutomationModelKit.hpp"
+
+namespace oked::automation {
+
+// ---- The mesh-only halves ----
+
+namespace modelcmd {
+
+Result Bake(const Mesh& low, const Mesh* high, const Value& params, om::BakeResult& out) {
+    unsigned what = 0;
+    if (const Value* maps = params.Get("maps")) {
+        if (!maps->IsArray() || maps->array.empty()) return Bad("'maps' is a list of normal, displacement and ao.");
+        for (const Value& v : maps->array) {
+            if (!v.IsString()) return Bad("'maps' takes normal, displacement and ao.");
+            if (v.string == "normal") what |= om::BakeNormal;
+            else if (v.string == "displacement") what |= om::BakeDisplacement;
+            else if (v.string == "ao") what |= om::BakeAO;
+            else return Bad("'maps' takes normal, displacement and ao, not '" + v.string + "'.");
+        }
+    } else {
+        what = high ? (om::BakeNormal | om::BakeDisplacement | om::BakeAO) : om::BakeAO;
+    }
+    om::BakeOptions opt;
+    double n = 0;
+    if (const Value* v = params.Get("size")) { if (!FiniteNumber(v, n) || n < 16 || n > 2048 || n != std::floor(n)) return Bad("'size' is a whole number of texels from 16 to 2048."); opt.size = (int)n; }
+    if (const Value* v = params.Get("rays")) { if (!FiniteNumber(v, n) || n < 4 || n > 256 || n != std::floor(n)) return Bad("'rays' is a whole number from 4 to 256."); opt.aoRays = (int)n; }
+    if (const Value* v = params.Get("cage")) { if (!FiniteNumber(v, n) || n <= 0) return Bad("'cage' is a distance in units above 0."); opt.cage = (float)n; }
+    if (const Value* v = params.Get("aoDistance")) { if (!FiniteNumber(v, n) || n <= 0) return Bad("'aoDistance' is a distance in units above 0."); opt.aoDistance = (float)n; }
+    out = om::BakeTextures(low, high, what, opt);
+    if (!out.ok) return Result::Fail(code::Failed, out.error);
+    Value maps = Value::Arr();
+    if (out.normal.Valid()) maps.Push(Value::Str("normal"));
+    if (out.displacement.Valid()) maps.Push(Value::Str("displacement"));
+    if (out.ao.Valid()) maps.Push(Value::Str("ao"));
+    return Result::Ok(Value::Obj().Set("maps", std::move(maps)).Set("size", Value::Num(opt.size)).Set("texelsUsed", Value::Num(out.texelsUsed))
+        .Set("texelsMissed", Value::Num(out.texelsMissed)).Set("displacementRange", R3(out.displacementRange)).Set("meanAO", R3(out.meanAO)));
+}
+
+} // namespace modelcmd
+
+// ---- The commands ----
+
+void modelkit::AddModelMaterialCommands(ModelCommandAdder& r) {
+    r.Add(EditorCommand("model.bake", "Bake detail into an object's model: with 'from' (a detailed model where it stands), a normal map, a displacement (height) map and an ambient occlusion map in this model's picture wrap, saved as PNGs in the project's Assets and set on its Mesh Renderer; with target vertex_colours, ambient occlusion into the vertex colours (no picture wrap needed). Software only, the same every time.",
+              {kObject, Arg("from", ParamType::String, "The detailed object to take the surface from (used where it stands). Without it only ao is baked, from this model itself."),
+               Arg("maps", ParamType::Array, "Any of normal, displacement, ao (default: all three with 'from', else ao)."),
+               ArgChoice("target", {"textures", "vertex_colours"}, "textures: PNG maps on the Mesh Renderer. vertex_colours: ao into the vertex colours.", "textures"),
+               ArgDefault("size", ParamType::Integer, "Texels along each side of the pictures, 16 to 2048.", Value::Num(256)),
+               ArgDefault("rays", ParamType::Integer, "Rays per texel or corner for ao, 4 to 256.", Value::Num(32)),
+               Arg("cage", ParamType::Number, "How far outside this model the detail rays start, in units (default 3% of the size)."),
+               Arg("aoDistance", ParamType::Number, "How far ao looks for something in the way, in units (default a quarter of the size)."),
+               Arg("name", ParamType::String, "File name start (default the object's name): <name>_normal.png, _height.png, _ao.png.")},
+              "{maps, size, texelsUsed, texelsMissed, displacementRange, meanAO, files: [path]} or {meanAO, vertices}", flag::Undoable, [](Call& c, EditorState& ed) {
+                  Error e;
+                  GameObject* g = nullptr;
+                  okay::MeshRenderer* mr = MeshOf(c, ed, e, &g);
+                  if (!mr) return Fail(e);
+                  std::unique_ptr<Mesh> high;
+                  if (c.Has("from")) {
+                      std::string why;
+                      high = MeshWhereItStands(ed, c.Str("from"), g, why);
+                      if (!high) return Result::Fail(code::NotFound, why);
+                      high->RefreshNormals();
+                  }
+                  if (c.Str("target", "textures") == "vertex_colours") {
+                      const double rays = c.Num("rays", 32);
+                      if (!(rays >= 4 && rays <= 256)) return Bad("'rays' is a whole number from 4 to 256.");
+                      std::vector<const Mesh*> occ;
+                      if (high) occ.push_back(high.get());
+                      const float mean = om::BakeVertexAO(mr->mesh, (int)rays, (float)c.Num("aoDistance", 0.0), occ);
+                      MeshChanged(mr, g);
+                      return Result::Ok(Value::Obj().Set("meanAO", R3(mean)).Set("vertices", Value::Num((double)mr->mesh.vertices.size())));
+                  }
+                  om::BakeResult baked;
+                  Result res = modelcmd::Bake(mr->mesh, high.get(), c.params(), baked);
+                  if (!res.ok) return res;
+                  const std::string folder = ModelFolder(ed);
+                  if (folder.empty()) return Result::Fail(code::Refused, "There is no project or saved scene to put the pictures in. Open a project first, or use target vertex_colours.");
+                  namespace fs = std::filesystem;
+                  std::error_code ec;
+                  fs::create_directories(fs::u8path(folder), ec);
+                  const std::string stem = c.Str("name", g->name.empty() ? std::string("model") : g->name);
+                  Value files = Value::Arr();
+                  auto save = [&](const okay::Image& img, const char* suffix, std::string& field) {
+                      if (!img.Valid()) return true;
+                      const std::string path = (fs::u8path(folder) / (stem + suffix)).generic_u8string();
+                      if (!img.SavePNG(path)) return false;
+                      field = path;
+                      files.Push(Value::Str(path));
+                      return true;
+                  };
+                  if (!save(baked.normal, "_normal.png", mr->normalMap) || !save(baked.displacement, "_height.png", mr->heightMap) || !save(baked.ao, "_ao.png", mr->aoMap))
+                      return Result::Fail(code::Failed, "A picture could not be written in " + folder + ".");
+                  res.data.Set("files", std::move(files));
+                  return res;
+              }, {code::NotFound, code::InvalidParams, code::Failed, code::Refused}));
+
+    r.Add(EditorCommand("model.detail_image", "Add detail to an object's model from a height picture: every corner moves along its facing by amount x (grey - mid), the grey read at its picture-wrap position. Needs a picture wrap (op unwrap or project_wrap) and enough corners to hold the picture (op subdivide_surface first).",
+              {kObject, Arg("image", ParamType::String, "The height picture (a PNG or other picture file; inside the project when relative): white is high, black low.", true),
+               ArgDefault("amount", ParamType::Number, "How far from black to white, in units (minus presses white in).", Value::Num(0.02)),
+               ArgDefault("mid", ParamType::Number, "The grey that stays where it is, 0 to 1.", Value::Num(0.5))},
+              "{moved, message}", flag::Undoable, [](Call& c, EditorState& ed) {
+                  GameObject* g = nullptr;
+                  Result refused;
+                  okay::MeshRenderer* mr = EditableMesh(c, ed, g, refused);
+                  if (!mr) return refused;
+                  const double amount = c.Num("amount", 0.02), mid = c.Num("mid", 0.5);
+                  if (!std::isfinite(amount) || !std::isfinite(mid) || mid < 0 || mid > 1) return Bad("'amount' is a number and 'mid' is from 0 to 1.");
+                  okay::Image img;
+                  std::string why;
+                  if (!img.Load(ProjectFile(ed, c.Str("image")), &why)) return Result::Fail(code::NotFound, "The picture could not be read: " + why);
+                  if (!mr->mesh.HasUVs()) return Result::Fail(code::Failed, "The model has no picture wrap; run model.apply op unwrap (or project_wrap) first.");
+                  const int moved = om::SculptDisplaceImage(mr->mesh, img, (float)amount, (float)mid);
+                  MeshChanged(mr, g);
+                  return Result::Ok(Value::Obj().Set("moved", Value::Num(moved)).Set("message", Value::Str(std::to_string(moved) + " corners moved by the picture.")));
+              }, {code::NotFound, code::InvalidParams, code::Failed, code::Refused}));
+
+    r.Add(EditorCommand("model.material", "Set how an object's model looks: its colour, a picture (one of the built-in made-in-code textures such as wood, brick, stone, metal, marble, grass, or a picture file), metal and roughness, and how often the picture repeats. A model with no picture wrap gets one laid on from six sides first.",
+              {kObject, Arg("colour", ParamType::Object, "{r, g, b} from 0 to 1, multiplied with the picture."),
+               Arg("texture", ParamType::String, "A built-in texture name (checker, grid, brick, wood, stone, tiles, marble, metal, noise, grass, sand, lava) or a picture file. \"\" removes it."),
+               Arg("metallic", ParamType::Number, "0 (not metal) to 1 (metal)."),
+               Arg("roughness", ParamType::Number, "0 (mirror smooth) to 1 (matt)."),
+               Arg("tile", ParamType::Number, "How many times the picture repeats across the model, when a wrap is laid on (default 1).")},
+              "{texture, colour, metallic, roughness, wrapped}", flag::Undoable, [](Call& c, EditorState& ed) {
+                  Error e;
+                  GameObject* g = nullptr;
+                  okay::MeshRenderer* mr = MeshOf(c, ed, e, &g);
+                  if (!mr) return Fail(e);
+                  bool wrapped = false;
+                  if (const Value* col = c.Get("colour")) {
+                      double rr = 0, gg = 0, bb = 0;
+                      if (!col->IsObject() || !FiniteNumber(col->Get("r"), rr) || !FiniteNumber(col->Get("g"), gg) || !FiniteNumber(col->Get("b"), bb) ||
+                          rr < 0 || rr > 1 || gg < 0 || gg > 1 || bb < 0 || bb > 1) return Bad("'colour' is {r, g, b}, each from 0 to 1.");
+                      mr->color = okay::Color{(float)rr, (float)gg, (float)bb, mr->color.a};
+                  }
+                  for (const char* key : {"metallic", "roughness"}) {
+                      if (!c.Has(key)) continue;
+                      double v = 0;
+                      if (!FiniteNumber(c.Get(key), v) || v < 0 || v > 1) return Bad(std::string("'") + key + "' is a number from 0 to 1.");
+                      (std::string(key) == "metallic" ? mr->metallic : mr->roughness) = (float)v;
+                  }
+                  if (c.Has("texture")) {
+                      const std::string t = c.Str("texture");
+                      const auto& names = okay::ProcTextureNames();
+                      if (t.empty()) mr->texture.clear();
+                      else if (std::find(names.begin(), names.end(), t) != names.end() || t.rfind("proc:", 0) == 0) {
+                          const std::string id = t.rfind("proc:", 0) == 0 ? t : "proc:" + t;
+                          if (!okay::GenerateProcTexture(id).Valid()) return Bad("There is no built-in texture called '" + t + "'.");
+                          mr->texture = id;
+                      } else {
+                          const std::string path = ProjectFile(ed, t);
+                          okay::Image probe;
+                          std::string why;
+                          if (!probe.Load(path, &why)) return Result::Fail(code::NotFound, "The picture " + t + " could not be read" + (why.empty() ? "." : ": " + why));
+                          mr->texture = path;
+                      }
+                      if (!mr->texture.empty() && !mr->mesh.HasUVs() && !mr->mesh.HasCornerUVs()) {
+                          const double tile = c.Num("tile", 1.0);
+                          if (!(tile > 0 && tile <= 1000)) return Bad("'tile' is a number above 0 and at most 1000.");
+                          mr->mesh.ProjectUVBox((float)tile);
+                          MeshChanged(mr, g);
+                          wrapped = true;
+                      }
+                  }
+                  return Result::Ok(Value::Obj().Set("texture", Value::Str(mr->texture)).Set("colour", Value::Str(Hex(mr->color))).Set("metallic", R3(mr->metallic))
+                                        .Set("roughness", R3(mr->roughness)).Set("wrapped", Value::Boolean(wrapped)));
+              }, {code::NotFound, code::InvalidParams}));
+}
+
+} // namespace oked::automation

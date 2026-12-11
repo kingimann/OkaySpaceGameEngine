@@ -1,5 +1,6 @@
 // Writes one object's Transform and every component record (WriteComponentRecords). Moved unchanged from
 // SceneSerializer.cpp (docs/engine/modularization_plan.md, section 3.1, S1).
+#include "okay/Modeling/Multires.hpp"
 #include "okay/Scene/SceneSerializer.hpp"
 #include "okay/Scene/ComponentSerializer.hpp"
 #include "okay/Modules/ModuleRegistry.hpp"
@@ -387,6 +388,14 @@ void WriteComponentRecords(std::ostream& out, GameObject* go, const ObjectNumber
             for (const Color& c : mr->mesh.slotColors) out << " " << c.r << " " << c.g << " " << c.b << " " << c.a;
             out << "\n";
         }
+        // Parts (which named part each triangle belongs to, Mesh::triPart, and the names). Separate records so older
+        // scenes still load; a name is the rest of its line.
+        if (mr->mesh.HasParts() && !generated) {
+            out << "  meshparts " << mr->mesh.triPart.size();
+            for (int p : mr->mesh.triPart) out << " " << p;
+            out << "\n";
+            for (std::size_t i = 0; i < mr->mesh.partNames.size(); ++i) out << "  meshpartname " << i << " " << mr->mesh.partNames[i] << "\n";
+        }
         // Bevel weights (vertex pairs + weight), optional record.
         if (!mr->mesh.bevelWeights.empty() && !generated) {
             out << "  meshbevelw " << mr->mesh.bevelWeights.size();
@@ -399,6 +408,13 @@ void WriteComponentRecords(std::ostream& out, GameObject* go, const ObjectNumber
             for (const EdgeCrease& c : mr->mesh.creases) out << " " << c.a << " " << c.b << " " << c.w;
             out << "\n";
         }
+        // Sculpt mask (one number per vertex) and the multiresolution stack (Modeling/Multires.hpp): optional records.
+        if (mr->mesh.sculptMask.size() == mr->mesh.vertices.size() && !mr->mesh.sculptMask.empty() && !generated) {
+            out << "  meshmask " << mr->mesh.sculptMask.size();
+            for (float v : mr->mesh.sculptMask) out << " " << v;
+            out << "\n";
+        }
+        if (mr->mesh.multires && !generated) out << "  meshmultires " << modeling::MultiresToText(*mr->mesh.multires) << "\n";
         // Per-vertex colours (smooth painting): optional record, follows the geometry so the count lines up.
         if (mr->mesh.HasVertexColors() && !generated) {
             out << "  meshvcolors " << mr->mesh.vertexColors.size();
@@ -551,7 +567,9 @@ void WriteComponentRecords(std::ostream& out, GameObject* go, const ObjectNumber
              ("w", m.width)("seg", m.segments)("ang", m.angle)
              .str("tgt", m.target)("op", m.boolOp)("vox", m.voxel)("cell", m.cellSize)
              ("str", m.strength)("freq", m.frequency)("seed", m.seed).b("bw", m.useBevelWeights);
-            if (m.type == MeshModifier::Type::CurveArray) {      // the curve: "x,y,z;x,y,z;..."
+            if (m.type >= MeshModifier::Type::Weld)               // the settings the later types added
+                k("dist", m.distance)("it", m.iterations)("fac", m.factor)("mode", m.mode).str("parts", m.parts);
+            if (m.type == MeshModifier::Type::CurveArray || m.type == MeshModifier::Type::Lattice) {      // the curve (the cage's offsets): "x,y,z;x,y,z;..."
                 std::ostringstream pt;
                 for (std::size_t i = 0; i < m.path.size(); ++i)
                     pt << (i ? ";" : "") << m.path[i].x << "," << m.path[i].y << "," << m.path[i].z;

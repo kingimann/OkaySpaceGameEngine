@@ -1,0 +1,7 @@
+// A `match` on an enum must name every case (OS2050, design note 138).
+enum Color { Red, Green, Blue }
+Color c = Color.Green
+match (c) {
+    Red => print("red")
+    Green => print("green")
+}

@@ -232,6 +232,7 @@
 #include <algorithm>
 #include <vector>
 #include "SceneSerializerInternal.hpp"
+#include "okay/Modeling/Multires.hpp"
 
 namespace okay {
 namespace sceneser {
@@ -599,6 +600,9 @@ bool ParseStep(Scene& scene, ParseSession& S, bool clear,
                 else if (field == "uiorder") { in >> go->uiDrawOrder; }
                 else if (field == "srcscene") { go->sourceScene = ReadQuoted(in); }
                 else if (field == "prefab") { go->prefabSource = ReadQuoted(in); }
+                else if (field == "modelrecipe") { go->modelRecipe = ReadQuoted(in); }
+                else if (field == "modelcurve") { go->modelCurve = ReadQuoted(in); }
+                else if (field == "modelconstraints") { go->modelConstraints = ReadQuoted(in); }
                 else if (field == "parent") { int p = -1; in >> p; if (p >= 0) parentLinks.push_back({idx, p}); }
                 else if (field == "transform") {
                     Vec3 p, s; Quat q;
@@ -838,6 +842,29 @@ bool ParseStep(Scene& scene, ParseSession& S, bool clear,
                         int sl = 0; in >> sl;
                         mr->mesh.triSlot.push_back(sl < 0 ? 0 : (sl > 255 ? 255 : sl));
                     }
+                } else if (field == "meshparts") {
+                    // Per-triangle part id (-1 = none); ignored later if the count doesn't match.
+                    auto* mr = LastOf(go->GetComponents<MeshRenderer>());
+                    if (!mr) mr = go->AddComponent<MeshRenderer>();
+                    int pc = 0; in >> pc;
+                    if (!in || !countOk(pc, 1)) return bad("meshparts: bad count");
+                    mr->mesh.triPart.clear();
+                    mr->mesh.triPart.reserve(pc > 0 ? pc : 0);
+                    for (int i = 0; i < pc && in; ++i) {
+                        int p = -1; in >> p;
+                        mr->mesh.triPart.push_back(p < -1 ? -1 : (p > (1 << 20) ? -1 : p));
+                    }
+                } else if (field == "meshpartname") {
+                    // One part's name: its number, then the rest of the line.
+                    auto* mr = LastOf(go->GetComponents<MeshRenderer>());
+                    if (!mr) mr = go->AddComponent<MeshRenderer>();
+                    int idx = -1; in >> idx;
+                    std::string rest; std::getline(in, rest);
+                    if (!in && !in.eof()) return bad("meshpartname: bad line");
+                    if (idx < 0 || idx > (1 << 16)) return bad("meshpartname: bad part number");
+                    const std::size_t at = rest.find_first_not_of(' ');
+                    if ((int)mr->mesh.partNames.size() <= idx) mr->mesh.partNames.resize((std::size_t)idx + 1);
+                    mr->mesh.partNames[(std::size_t)idx] = at == std::string::npos ? std::string() : rest.substr(at);
                 } else if (field == "meshbevelw") {
                     auto* mr = LastOf(go->GetComponents<MeshRenderer>());
                     if (!mr) mr = go->AddComponent<MeshRenderer>();
@@ -845,6 +872,21 @@ bool ParseStep(Scene& scene, ParseSession& S, bool clear,
                     if (!in || bn < 0 || !countOk(bn, 6)) return bad("meshbevelw: bad count");
                     mr->mesh.bevelWeights.clear();
                     for (int i = 0; i < bn && in; ++i) { EdgeCrease c; in >> c.a >> c.b >> c.w; if (c.a >= 0 && c.b >= 0 && std::isfinite(c.w) && c.w > 0.0f) { c.w = std::min(c.w, 1.0f); mr->mesh.bevelWeights.push_back(c); } }
+                } else if (field == "meshmask") {
+                    auto* mr = LastOf(go->GetComponents<MeshRenderer>());
+                    if (!mr) mr = go->AddComponent<MeshRenderer>();
+                    int mn = 0; in >> mn;
+                    if (!in || mn < 0 || !countOk(mn, 1)) return bad("meshmask: bad count");
+                    mr->mesh.sculptMask.assign((std::size_t)mn, 0.0f);
+                    for (int i = 0; i < mn && in; ++i) { float v = 0; in >> v; mr->mesh.sculptMask[(std::size_t)i] = std::isfinite(v) ? std::min(std::max(v, 0.0f), 1.0f) : 0.0f; }
+                } else if (field == "meshmultires") {
+                    auto* mr = LastOf(go->GetComponents<MeshRenderer>());
+                    if (!mr) mr = go->AddComponent<MeshRenderer>();
+                    std::string rest; std::getline(in, rest);
+                    auto stack = std::make_shared<modeling::Multires>();
+                    std::string why;
+                    if (!modeling::MultiresFromText(rest, *stack, &why)) return bad("meshmultires: " + why);
+                    mr->mesh.multires = std::move(stack);
                 } else if (field == "meshcreases") {
                     auto* mr = LastOf(go->GetComponents<MeshRenderer>());
                     if (!mr) mr = go->AddComponent<MeshRenderer>();
@@ -1507,7 +1549,8 @@ bool ParseStep(Scene& scene, ParseSession& S, bool clear,
                     k.f("w", m.width); k.i("seg", m.segments); k.f("ang", m.angle);
                     k.str("tgt", m.target); k.i("op", m.boolOp); k.f("vox", m.voxel); k.f("cell", m.cellSize);
                     k.f("str", m.strength); k.f("freq", m.frequency); k.i("seed", m.seed); k.b("bw", m.useBevelWeights);
-                    if (m.type == MeshModifier::Type::CurveArray) {
+                    if (m.type >= MeshModifier::Type::Weld) { k.f("dist", m.distance); k.i("it", m.iterations); k.f("fac", m.factor); k.i("mode", m.mode); k.str("parts", m.parts); }
+                    if (m.type == MeshModifier::Type::CurveArray || m.type == MeshModifier::Type::Lattice) {
                         k.b("align", m.align);
                         std::string pts; k.str("path", pts);
                         std::stringstream ps(pts); std::string one;

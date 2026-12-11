@@ -34,6 +34,7 @@
 #include "okay/Render/Mesh.hpp"
 #include <string>
 #include <vector>
+#include <utility>
 
 namespace okay::modeling {
 
@@ -82,6 +83,7 @@ struct FaceRule {
     int   connectedTo = -1;       ///< a triangle number: only the separate part of the model it belongs to
     bool  useArea = false;        ///< faces whose area is between `minArea` and `maxArea` (a negative max = no upper limit)
     float minArea = 0.0f, maxArea = -1.0f;
+    std::string part;             ///< faces of this named part (Mesh::triPart), or of a part under it ("leg" picks leg/2)
 };
 /// The unit direction of a side word ("+x" .. "-z", also "x" for "+x"). False for any other word.
 bool SideDirection(const std::string& side, Vec3& out);
@@ -95,7 +97,8 @@ std::vector<int> PickFaces(const Mesh& mesh, const FaceRule& rule, std::vector<i
 /// The faces of one mesh as polygons, built once. Describe and Pick give exactly what DescribeFaces and
 /// PickFaces give, without the rebuild, so reading every page of a big model costs one build, not one a page.
 /// The mesh must stay alive and unchanged while this is used; after any change build a new one.
-/// A mesh with more than `maxTriangles` triangles (never above Mesh::kMaxTriangles) is not walked at all:
+/// A mesh with more than `maxTriangles` triangles (never above Mesh::kMaxDetailTriangles; the default is the game
+/// budget, Mesh::kMaxTriangles) is not walked at all:
 /// OverBudget() is true, there are no faces, Describe says so and Pick picks nothing and says why. A caller on
 /// a thread that must not stall (an editor window, a tool Claude calls) can give a smaller budget.
 class MeshFaces {
@@ -147,10 +150,20 @@ struct MeshCheckLimits {
     int   maxDuplicateCorners = -1;             ///< below 0 = not judged (flat-shaded models repeat corners on purpose)
     float minFaceArea = 1e-10f;                 ///< a triangle at or below this area has no area
     int   maxSamples = 8;                       ///< how many sample triangle numbers a row carries (0..64)
+    /// A triangle's picture wrap is stretched when its share of the picture, against its share of the surface, is more
+    /// than this many times its piece's average (or less than one over it), or it is flat or turned over in the picture.
+    float maxUvStretch = 4.0f;
+    /// A high-detail model (a sculpt): it is walked up to Mesh::kMaxDetailTriangles (maxTriangles may go that high),
+    /// and three more rows follow the twelve: self_intersections, thin_triangles, spikes.
+    bool  highDetail = false;
+    float thinDegrees = 1.0f;                   ///< highDetail: a triangle with a corner sharper than this is thin
+    float spikeRatio = 2.0f;                    ///< highDetail: a corner further from its ring's middle than this many ring sizes is a spike
 };
 struct MeshCheckRow {
     std::string code;               ///< stable id: bad_vertex_numbers, bad_positions, open_edges, shared_edges,
-                                    ///< zero_area_faces, inside_out, loose_parts, duplicate_corners, triangle_budget
+                                    ///< zero_area_faces, inside_out, loose_parts, duplicate_corners, triangle_budget,
+                                    ///< overlapping_faces, flipped_neighbours, uv_stretch; with highDetail also
+                                    ///< self_intersections, thin_triangles, spikes
     int  count = 0;
     bool passed = true;
     std::string message;            ///< plain words: what it found and what to do
@@ -158,19 +171,74 @@ struct MeshCheckRow {
 };
 struct MeshCheckReport {
     bool ok = true;                 ///< every row passed
-    std::vector<MeshCheckRow> checks;   ///< one row per check, always all nine, in the order above
+    std::vector<MeshCheckRow> checks;   ///< one row per check, always all twelve (fifteen with highDetail), in the order above
     int   vertices = 0, triangles = 0, faces = 0;
     int   openEdges = 0, sharedEdges = 0, zeroAreaFaces = 0, insideOutParts = 0, looseParts = 0;
     int   duplicateCorners = 0, unusedCorners = 0, badTriangles = 0;
     int   badPositions = 0;         ///< corners whose position is not a number or is infinite
+    int   overlappingFaces = 0;     ///< triangles that lie on top of another one (same plane, sharing area)
+    int   flippedNeighbours = 0;    ///< edges whose two triangles run the same way along it (one of them is turned over)
+    int   stretchedUvFaces = 0;     ///< triangles whose picture wrap is stretched, flat or turned over (0 with no wrap)
+    int   selfIntersecting = 0;     ///< highDetail: triangles that pass through a part of the surface they do not touch
+    int   thinTriangles = 0;        ///< highDetail: triangles with a corner sharper than thinDegrees
+    int   spikes = 0;               ///< highDetail: corners that stick out of their ring of neighbours
+    bool  hasUvs = false;           ///< the model has a picture wrap (per corner or per vertex)
+    float uvAngleError = 0.0f;      ///< the average difference, in degrees, between a corner's angle on the model and in the picture
     Vec3  size{0, 0, 0};            ///< all zero when badPositions is not 0 (a size cannot be worked out then)
     float volume = 0.0f;            ///< likewise
     const MeshCheckRow* Find(const std::string& code) const;
     std::vector<MeshCheckRow> Problems() const;   ///< the rows that failed
     std::string Text() const;                     ///< "Sound." or the failed rows' messages, one per line
 };
-/// A mesh over Mesh::kMaxTriangles, or one with a corner that is not a number, is not walked further: the rows
+/// A mesh over Mesh::kMaxTriangles (kMaxDetailTriangles with highDetail), or one with a corner that is not a number, is not walked further: the rows
 /// that could not be judged say "Not checked" and the report fails on the row that stopped it.
+///
+/// The last three rows (written from plain geometry, our own code):
+///   overlapping_faces: triangles in one plane (to 1e-4 of the model's size), facing the same way, whose insides
+///     overlap: a doubled face, or two faces fighting for the same place (they flicker). Back-to-back faces (parts that
+///     touch, a two-sided sheet) are fine. Found by the separating-axis test between triangle pairs in the same plane
+///     bucket, at most 4 million pairs.
+///   flipped_neighbours: an edge (corners joined by place) that two triangles both run in the same direction, which
+///     happens only when one of them is turned over against its neighbour.
+///   uv_stretch: per triangle, picture area over surface area against the ratio of its piece of the wrap (the
+///     triangles joined to it in the picture), so one piece stretched unevenly is found while pieces laid at different
+///     scales on purpose are not; a triangle stretched more one way than the other (the ratio of the singular values of
+///     its map into the picture, Sander et al. 2001) by more than maxUvStretch; triangles flat in the picture or folded
+///     against their picture neighbours.
+///
+/// The high-detail rows (limits.highDetail; written from plain geometry, our own code):
+///   self_intersections: triangles that pass through another triangle sharing no corner place with it: each edge of
+///     one is tested against the inside of the other (plane crossing, then the three edge sides), found through a grid
+///     of cells about two edges wide, each pair once, at most 50 million pairs.
+///   thin_triangles: a corner angle under thinDegrees (needles and slivers left by sculpting or decimating).
+///   spikes: a corner further from the middle of its ring of neighbours than spikeRatio times the ring's size (the
+///     neighbours' mean distance from that middle).
 MeshCheckReport CheckMesh(const Mesh& mesh, const MeshCheckLimits& limits = MeshCheckLimits());
+
+/// The high-detail geometry the checks use, shared with the rig test (GuidedRig.hpp TestRig) and heat weights:
+/// corners joined by place (1e-5 of a unit) as one id per corner; whether segment p-q crosses the inside of triangle
+/// a, b, c (touching at a corner or an edge does not count); and the triangles that pass through another triangle sharing
+/// no joined corner with it (at most `maxPairs` pairs tested; `crossingPairs`, when given, receives each crossing pair,
+/// lower triangle first).
+std::vector<int> WeldIds(const Mesh& m);
+bool SegmentCrossesTriangle(const Vec3& p, const Vec3& q, const Vec3& a, const Vec3& b, const Vec3& c);
+std::vector<int> SelfIntersectingTriangles(const Mesh& m, const std::vector<int>& weld, long long maxPairs,
+                                           std::vector<std::pair<int, int>>* crossingPairs = nullptr);
+
+/// What RepairMesh did and what is left.
+struct MeshRepairReport {
+    MeshCheckReport before, after;
+    int weldedCorners = 0, removedFlatFaces = 0, removedOverlaps = 0, turnedFaces = 0, filledHoles = 0;
+    int resolvedCrossings = 0;   ///< face pairs that passed through each other, cut and the faces inside removed
+    std::vector<std::string> done;       ///< one plain line per fix that changed something
+    std::vector<std::string> left;       ///< one plain line per problem it could not fix, with what to do
+};
+/// Fix what can be fixed safely, in this order: join corners at one place, remove triangles with no area, remove
+/// exact doubles of a triangle (the same places wound the same way), turn faces to agree with their neighbours and point out,
+/// fill holes (`fillHoles`), then (`crossings`) cut faces that pass through each other along the lines where they cross and
+/// remove the faces left inside (the exact boolean's union of the model with itself, Modeling/Boolean.hpp; parts that
+/// cross nothing are left as they are). A back-to-back pair (a two-sided sheet) is kept. Never moves a corner (cutting
+/// adds corners on the crossing lines). Picture wrap, slots and parts are kept on the faces that stay.
+MeshRepairReport RepairMesh(Mesh& mesh, bool fillHoles = true, const MeshCheckLimits& limits = MeshCheckLimits(), bool crossings = true);
 
 } // namespace okay::modeling

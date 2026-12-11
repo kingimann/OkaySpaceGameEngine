@@ -202,18 +202,18 @@ bool MakeWindowHole(Mesh& m, const std::vector<int>& tris, float border, std::st
     return true;
 }
 
-int RoundEdges(Mesh& m, const std::vector<std::pair<int, int>>& edges, float width, int segments, std::string* error) {
+int RoundEdges(Mesh& m, const std::vector<std::pair<int, int>>& edges, float width, int segments, std::string* error, float profile) {
     if (edges.empty()) { if (error) *error = "Select the edges to round first (Edge mode, key 2)."; return 0; }
     PolyMesh pm = PolyMesh::FromMesh(m, {false, true, 1.0f});
     std::string err;
-    const int n = BevelEdges(pm, edges, width, &err, std::clamp(segments, 1, 16), 0.5f);
+    const int n = BevelEdges(pm, edges, width, &err, std::clamp(segments, 1, 16), std::isfinite(profile) ? std::clamp(profile, 0.0f, 1.0f) : 0.5f);
     if (n <= 0) { if (error) *error = err; return 0; }
     ReplaceWithPoly(m, pm);
     return n;
 }
 
 void CarryHiddenFaces(Mesh& to, const Mesh& from) {
-    to.hiddenPos = from.hiddenPos; to.hiddenUV = from.hiddenUV; to.hiddenSlot = from.hiddenSlot; to.hiddenPoly = from.hiddenPoly; to.hiddenColor = from.hiddenColor;
+    to.hiddenPos = from.hiddenPos; to.hiddenUV = from.hiddenUV; to.hiddenSlot = from.hiddenSlot; to.hiddenPoly = from.hiddenPoly; to.hiddenColor = from.hiddenColor; to.hiddenPart = from.hiddenPart;
 }
 
 void ReplaceWithPoly(Mesh& m, PolyMesh& pm) {

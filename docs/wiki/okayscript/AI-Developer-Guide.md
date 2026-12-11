@@ -171,7 +171,7 @@ string escapes `\n \t \r \0 \" \' \\ \u{...} \xHH` (`\xHH` is one byte; above `\
 | Overflow | `+ - *` and unary `-` panic in a debug build, wrap with `--release`; the operators `+%`, `-%`, `*%` (and `+%=` ..) always wrap (`math.WrappingAdd/Sub/Mul` are OS2109) |
 | Division | truncates toward zero (`-7 / 2` is `-3`, `-7 % 3` is `-1`); by zero panics; `>>` on signed is arithmetic |
 | Floats | IEEE 754; `print` shows the shortest round-trip text with `.0` for whole numbers (`1000.0`) |
-| `print` | exactly one argument (integer, float, bool, char, `string_view`; since round E3 also a `string`, an enum, an array, a `List`, a `Map`, a `T?` and a struct that lists `Text`) and a newline; `print()` prints only the newline |
+| `print` | one argument (integer, float, bool, char, `string_view`; since round E3 also a `string`, an enum, an array, a `List`, a `Map`, a `T?` and a struct that lists `Text`) and a newline; `print()` prints only the newline; since 2026-12-10 several arguments are written with a space between them, as `print($"{a} {b}")` (the same in the script VM) |
 | `string_view` | a borrowed view: pointer and length, UTF-8; `s.length`, `s[i]` is an `unsigned char`, `s[a..b]` a sub-view; `foreach (c in s)` gives `char`s |
 | `string` | owned, growable text; `string("x")`, `Append`, `Push(char)`, `AsStr()`, `Length()`; build text with interpolation: `line.Append($"hp={hp} at {x},{y}")` (the same code as the appends by hand), `string t = $"{a:x8} {t:.2}"` (round E5). A `string` is read as its `string_view` where one is wanted |
 | Text tools | `s.Find`, `Contains`, `StartsWith`, `EndsWith`, `Trim`, `Split(",")` and `Lines()` in `foreach` (views, no heap), `Replace`, `Repeat`, `ToUpper`, `ParseLong() catch ..` (okay.text, methods of `string_view` and `string`); `list.Join(", ")`; `hash.Fnv1a` (okay.hash) |
@@ -379,7 +379,7 @@ used outside its type: add `public` before it, or `internal` for its module; OS2
 not a `char` (OS2002 "expected char, found unsigned char"): use `foreach (c in s)` for characters. **12. A data race**: a module
 variable used from a `spawn`ed function without a lock or atomic (OS2084). **13. A plain class sent to another
 thread** (OS2082: write `shareable class`). **14. `extern "C"` in an executable** (OS2040: build an object with
-`--emit obj`). **15. More than one argument to `print`** (OS2005). **16. A statement that does nothing**, such as
+`--emit obj`). **15. (gone: `print(a, b)` writes both values since 2026-12-10)**. **16. A statement that does nothing**, such as
 `x + 1` (OS2013). **17. An array over 1 MiB** (OS2021: use `List<T>`). **18. A raw system call the target lacks**
 (OS2031). **19. A lambda that borrows and is kept too long** (OS2064: write `own (..) => ..`). **20. Lending one
 variable twice to be changed in one call** (OS2049). **21. A wrapping operator (`+%`, `-%`, `*%`) with only number literals on both sides** types them as `int`

@@ -1,0 +1,4 @@
+// `d +%= 1` on a double (OS2012, design note 146).
+double d = 1
+d +%= 1
+print(d)

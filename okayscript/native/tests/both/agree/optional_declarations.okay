@@ -1,0 +1,49 @@
+// `T?` declarations, parameters, results, fields and lambda parameters on both sides (design note 138): a `T` where a
+// `T?` is wanted becomes Has(it), `None` and `Optional<T>.None` are nothing, `??` takes the item out.
+function Half(long n) -> long? {
+    if (n % 2 == 0) {
+        return n / 2
+    }
+    return None
+}
+function Show(long? v) {
+    print(v)
+    print(v ?? -1)
+}
+struct Slot {
+    public long id
+    public long? best
+}
+long? x = 5
+long? y = None
+print(x)
+print(y)
+print(Half(8))
+print(Half(3))
+x = 3000000000
+print(x)
+x = None
+print(x ?? 7)
+Show(4)
+Show(None)
+long? h = Optional<long>.Has(9)
+long? e = Optional<long>.None
+print(h)
+print(e is None)
+Slot s = Slot { id = 1, best = 12 }
+print(s.best)
+s.best = None
+print(s.best)
+s.best = 2
+print((s.best ?? 0) + 1)
+var twice = (long? n) => (n ?? 0) * 2
+print(twice(21))
+print(twice(None))
+string_view? name = "ann"
+print(name)
+print(name ?? "nobody")
+bool? flag = false
+print(flag)
+print(Half(10) == Half(10))
+print(Half(10) == Half(4))
+print(Half(1) is None)

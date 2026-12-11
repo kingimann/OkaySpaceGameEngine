@@ -1,0 +1,1 @@
+bad/const_array_local_empty.okay:4:21: error OS2020: a constant array holds at least one item

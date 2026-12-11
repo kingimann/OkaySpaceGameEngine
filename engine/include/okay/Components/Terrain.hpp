@@ -24,7 +24,7 @@ struct TerrainLayer {
 /// rendered as a mesh built from the heights. It lives next to a MeshRenderer and
 /// (re)builds that renderer's mesh whenever it changes — so the existing 3D
 /// pipeline (editor view + player) draws it for free.
-class Terrain : public Component {
+class Terrain final : public Component {
 public:
     int   resolution = 64;     // cells per side; (resolution+1)^2 vertices (higher = smoother)
     float size = 50.0f;        // world width & depth (centered on the object)

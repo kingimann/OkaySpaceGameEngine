@@ -2,7 +2,7 @@
 // on purpose. Every command is a thin wrapper; the work is the engine's and runs with no Claude involved:
 //   model.ops / model.apply          the table of operations and its one runner (okay/Modeling/ModelOps.hpp), with the
 //                                    Modeling window's Easy ids and amounts (ModelingEasyOps.hpp) for the older ids
-//   model.faces / pick / check / info   reading a model back and checking it (okay/Modeling/MeshDescribe.hpp)
+//   model.faces / pick               reading a model's faces back (okay/Modeling/MeshDescribe.hpp)
 //   model.shape                      Mesh::Box / Cylinder / Sphere / Cone / Prism / Stairs / Lathe / Extrude, CurvePipe
 //   model.template.*                 Guided creation (okay/Modeling/Guided.hpp): templates, designs, seeded variation
 //   model.save / model.parts         Model Files (.okaymesh; okay/Modeling/MeshAsset.hpp, MeshLibrary.hpp)
@@ -12,48 +12,12 @@
 // the cached drawn mesh, refit an auto-fitted collider).
 // Answers are kept under the AI agent's cut-off (8,000 characters): lists are pages, and a page stops early when it
 // would be too long.
+//
+// The other areas are in their own files (AutomationModelKit.hpp lists them); this file keeps the core.
 // Written on those APIs; the only logic here is reading JSON and writing JSON. Our own code and names.
-#include "AutomationEditor.hpp"
-
-#include "ModelingEasyOps.hpp"
-#include "okay/Core/SafeCast.hpp"
-#include "okay/Core/Log.hpp"
-#include "okay/Core/StringUtil.hpp"
-#include "okay/Modeling/Curve.hpp"
-#include "okay/Modeling/MeshAsset.hpp"
-#include "okay/Modeling/MeshDescribe.hpp"
-#include "okay/Modeling/MeshExport.hpp"
-#include "okay/Modeling/MeshLibrary.hpp"
-#include "okay/Modeling/ModelOps.hpp"
-#include "okay/Physics/ColliderFit.hpp"
-
-#include <algorithm>
-#include <cctype>
-#include <cmath>
-#include <filesystem>
-#include <limits>
-#include <memory>
+#include "AutomationModelKit.hpp"
 
 namespace oked::automation {
-
-using okay::automation::Arg;
-using okay::automation::ArgChoice;
-using okay::automation::ArgDefault;
-using okay::automation::Call;
-using okay::automation::Error;
-using okay::automation::Fail;
-using okay::automation::ParamType;
-using okay::automation::Registry;
-using okay::automation::Result;
-using okay::json::Value;
-namespace code = okay::automation::code;
-namespace flag = okay::automation::flag;
-using okay::GameObject;
-using okay::Mesh;
-using okay::Vec3;
-using okay::editor::EditorState;
-namespace om = okay::modeling;
-namespace gd = okay::modeling::guided;
 
 // ---- The helpers the mesh command files share (AutomationEditor.hpp) ---------------------------------------------------
 
@@ -71,367 +35,11 @@ Value MeshJson(const Mesh& m) {
     return Value::Obj().Set("vertices", Value::Num((double)m.vertices.size())).Set("triangles", Value::Num(m.TriangleCount()))
         .Set("openEdges", Value::Num((double)topo.boundaryEdges)).Set("name", Value::Str(m.name));
 }
-
-namespace {
-
-/// A JSON number as an int: a huge one is held at the end of the int range, never an undefined cast.
-int HeldInt(double v) {
-    const long long n = okay::SafeInt64(v);
-    const long long lo = std::numeric_limits<int>::min(), hi = std::numeric_limits<int>::max();
-    return (int)(n < lo ? lo : (n > hi ? hi : n));
-}
-
-} // namespace
-
 std::vector<int> IntList(Call& c, const char* name) {
     std::vector<int> v;
     if (const Value* a = c.Get(name)) for (const Value& x : a->array) if (x.IsNumber()) v.push_back(HeldInt(x.number));
     return v;
 }
-
-namespace {
-
-const okay::automation::Param kObject = Arg("object", ParamType::String, "The object: its id (GUID), a path such as Parent/Child, or a unique name.", true);
-
-// ---- Reading JSON ------------------------------------------------------------------------------------------------------
-
-Result Bad(const std::string& message) { return Result::Fail(code::InvalidParams, message); }
-
-/// A number rounded for an answer (three decimals are plenty to choose a face by, and keep the answer short).
-Value R3(double v) { return Value::Num(std::isfinite(v) ? std::round(v * 1000.0) / 1000.0 : 0.0); }
-Value V3(const Vec3& v) { return Value::Arr().Push(R3(v.x)).Push(R3(v.y)).Push(R3(v.z)); }
-
-bool FiniteNumber(const Value* v, double& out) {
-    if (!v || !v->IsNumber() || !std::isfinite(v->number)) return false;
-    out = v->number;
-    return true;
-}
-
-/// {x,y,z} or [x,y,z], every part a real number.
-bool ReadVec3(const Value* v, Vec3& out) {
-    if (!v) return false;
-    double x = 0, y = 0, z = 0;
-    if (v->IsArray()) {
-        if (v->array.size() != 3 || !FiniteNumber(&v->array[0], x) || !FiniteNumber(&v->array[1], y) || !FiniteNumber(&v->array[2], z)) return false;
-    } else if (v->IsObject()) {
-        if (!FiniteNumber(v->Get("x"), x) || !FiniteNumber(v->Get("y"), y) || !FiniteNumber(v->Get("z"), z)) return false;
-    } else return false;
-    out = Vec3{(float)x, (float)y, (float)z};
-    return true;
-}
-
-/// A list of whole numbers ("faces", "corners"). False with `why` for anything else in the list.
-bool ReadInts(const Value* v, const char* what, std::vector<int>& out, std::string& why) {
-    out.clear();
-    if (!v || v->IsNull()) return true;
-    if (!v->IsArray()) { why = std::string("'") + what + "' must be a list of whole numbers."; return false; }
-    for (const Value& x : v->array) {
-        if (!x.IsNumber() || !std::isfinite(x.number) || x.number != std::floor(x.number)) { why = std::string("'") + what + "' must hold whole numbers only."; return false; }
-        out.push_back(HeldInt(x.number));
-    }
-    return true;
-}
-
-/// Edges as pairs of corner numbers: [[0,1],[2,3]].
-bool ReadEdges(const Value* v, std::vector<std::pair<int, int>>& out, std::string& why) {
-    out.clear();
-    if (!v || v->IsNull()) return true;
-    const char* shape = "'edges' must be a list of pairs of corner numbers, such as [[0,1],[2,3]].";
-    if (!v->IsArray()) { why = shape; return false; }
-    for (const Value& e : v->array) {
-        std::vector<int> pair;
-        std::string ignored;
-        if (!e.IsArray() || e.array.size() != 2 || !ReadInts(&e, "edges", pair, ignored)) { why = shape; return false; }
-        out.push_back({pair[0], pair[1]});
-    }
-    return true;
-}
-
-/// Every key of `o` is one of `known` (a mistyped setting is refused by name, not ignored).
-bool OnlyKeys(const Value& o, std::initializer_list<const char*> known, const char* where, std::string& why) {
-    for (const auto& kv : o.object) {
-        bool ok = false;
-        for (const char* k : known) if (kv.first == k) ok = true;
-        if (ok) continue;
-        why = std::string(where) + " has no '" + kv.first + "'. It takes:";
-        for (const char* k : known) why += std::string(" ") + k;
-        why += ".";
-        return false;
-    }
-    return true;
-}
-
-/// A pick rule: {side, facing, within, boxMin, boxMax, wholeInBox, slot, like, likeBy, tolerance, partOf, minArea, maxArea}.
-bool ReadRule(const Value& o, om::FaceRule& rule, std::string& why) {
-    if (!o.IsObject()) { why = "A pick rule is an object, such as {\"side\": \"+y\"}."; return false; }
-    if (!OnlyKeys(o, {"side", "facing", "within", "boxMin", "boxMax", "wholeInBox", "slot", "like", "likeBy", "tolerance", "partOf", "minArea", "maxArea"}, "A pick rule", why)) return false;
-    double n = 0;
-    if (const Value* v = o.Get("side")) {
-        Vec3 dir;
-        if (!v->IsString() || !om::SideDirection(v->string, dir)) { why = "'side' is one of +x, -x, +y, -y, +z, -z (+y is up)."; return false; }
-        rule.side = v->string;
-    }
-    if (const Value* v = o.Get("facing")) {
-        if (!ReadVec3(v, rule.facing)) { why = "'facing' is a direction, such as [0,1,0] for up."; return false; }
-        rule.useFacing = true;
-    }
-    if (const Value* v = o.Get("within")) {
-        if (!FiniteNumber(v, n) || n < 0 || n > 180) { why = "'within' is an angle from 0 to 180 degrees."; return false; }
-        rule.withinDegrees = (float)n;
-    }
-    const bool lo = o.Get("boxMin") != nullptr, hi = o.Get("boxMax") != nullptr;
-    if (lo || hi) {
-        if (!lo || !hi || !ReadVec3(o.Get("boxMin"), rule.boxMin) || !ReadVec3(o.Get("boxMax"), rule.boxMax)) { why = "A box needs both 'boxMin' and 'boxMax', each [x,y,z]."; return false; }
-        rule.useBox = true;
-    }
-    if (const Value* v = o.Get("wholeInBox")) rule.wholeInBox = v->IsBool() && v->boolean;
-    auto whole = [&](const char* key, int& out) {
-        const Value* v = o.Get(key);
-        if (!v) return true;
-        if (!FiniteNumber(v, n) || n != std::floor(n) || n < 0) { why = std::string("'") + key + "' is a whole number, 0 or more."; return false; }
-        out = HeldInt(n);
-        return true;
-    };
-    if (!whole("slot", rule.slot) || !whole("like", rule.similarTo) || !whole("partOf", rule.connectedTo)) return false;
-    if (const Value* v = o.Get("likeBy")) {
-        const std::string w = v->IsString() ? okay::str::LowerAscii(v->string) : std::string();
-        if (w == "facing") rule.similarKind = om::SimilarKind::Normal;
-        else if (w == "area") rule.similarKind = om::SimilarKind::Area;
-        else if (w == "slot") rule.similarKind = om::SimilarKind::Slot;
-        else if (w == "plane") rule.similarKind = om::SimilarKind::Coplanar;
-        else { why = "'likeBy' is one of facing, area, slot, plane."; return false; }
-    }
-    if (const Value* v = o.Get("tolerance")) {
-        if (!FiniteNumber(v, n) || n < 0) { why = "'tolerance' is a number, 0 or more."; return false; }
-        rule.similarTolerance = (float)n;
-    }
-    const Value* a0 = o.Get("minArea");
-    const Value* a1 = o.Get("maxArea");
-    if (a0 || a1) {
-        double mn = 0, mx = -1;
-        if ((a0 && (!FiniteNumber(a0, mn) || mn < 0)) || (a1 && (!FiniteNumber(a1, mx) || mx < 0))) { why = "'minArea' and 'maxArea' are areas, 0 or more."; return false; }
-        rule.useArea = true;
-        rule.minArea = (float)mn;
-        rule.maxArea = (float)mx;
-    }
-    return true;
-}
-
-/// Whole numbers as a JSON list, at most `max` of them.
-Value IntsJson(const std::vector<int>& v, std::size_t max) {
-    Value a = Value::Arr();
-    for (std::size_t i = 0; i < v.size() && i < max; ++i) a.Push(Value::Num(v[i]));
-    return a;
-}
-
-std::string Hex(const okay::Color& c) {
-    auto b = [](float v) { return (int)std::lround((v != v ? 0.0f : (v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v))) * 255.0f); };
-    static const char* kDigits = "0123456789abcdef";
-    std::string s = "#";
-    for (int v : {b(c.r), b(c.g), b(c.b)}) { s += kDigits[v >> 4]; s += kDigits[v & 15]; }
-    return s;
-}
-
-Value ProblemsJson(const om::MeshCheckReport& rep, bool all) {
-    Value rows = Value::Arr();
-    for (const om::MeshCheckRow& row : rep.checks) {
-        if (!all && row.passed) continue;
-        Value r = Value::Obj().Set("code", Value::Str(row.code)).Set("count", Value::Num(row.count)).Set("message", Value::Str(row.message));
-        if (all) r.Set("passed", Value::Boolean(row.passed));
-        if (!row.sampleFaces.empty()) r.Set("sampleTriangles", IntsJson(row.sampleFaces, 8));
-        rows.Push(std::move(r));
-    }
-    return rows;
-}
-
-// ---- model.apply: one step ---------------------------------------------------------------------------------------------
-
-struct StepIn {
-    std::string op;        // as the caller wrote it
-    std::string row;       // the table row it runs
-    om::ModelOpArgs args;
-    om::ModelOpSelection picked;
-    bool hasRule = false;
-    om::FaceRule rule;
-    std::string other;
-};
-
-const std::initializer_list<const char*> kStepKeys = {"op", "args", "faces", "edges", "corners", "pick", "other", "strength", "color"};
-
-bool ReadStep(const Value& s, StepIn& out, std::string& why) {
-    const Value* op = s.Get("op");
-    if (!op || !op->IsString() || op->string.empty()) { why = "Name the operation in 'op' (model.ops lists them)."; return false; }
-    out.op = op->string;
-    om::ModelOpArgs given;
-    if (const Value* a = s.Get("args")) {
-        if (!a->IsObject()) { why = "'args' is an object of settings, such as {\"distance\": 1.5}."; return false; }
-        for (const auto& kv : a->object) {
-            if (kv.second.IsNumber()) given.Set(kv.first, kv.second.number);   // (a number that is not finite is refused by name in RunModelOp)
-            else if (kv.second.IsString()) given.Set(kv.first, kv.second.string);
-            else if (kv.second.IsBool()) given.Set(kv.first, kv.second.boolean ? 1.0 : 0.0);
-            else { why = "The setting '" + kv.first + "' must be a number or a word."; return false; }
-        }
-    }
-    if (!ReadInts(s.Get("faces"), "faces", out.picked.faces, why) || !ReadInts(s.Get("corners"), "corners", out.picked.corners, why) ||
-        !ReadEdges(s.Get("edges"), out.picked.edges, why)) return false;
-    if (const Value* p = s.Get("pick")) {
-        if (!out.picked.faces.empty()) { why = "Give 'faces' or a 'pick' rule, not both."; return false; }
-        if (!ReadRule(*p, out.rule, why)) return false;
-        out.hasRule = true;
-    }
-    if (const Value* o = s.Get("other")) { if (!o->IsString()) { why = "'other' names the second model's object."; return false; } out.other = o->string; }
-    // The Modeling window's Easy ids keep the Easy amounts ("push.out" is 0.3 out, "hollow" 0.1 thick) unless a setting is given.
-    oked::easymodel::ToolArgs easy;
-    double n = 0;
-    if (FiniteNumber(s.Get("strength"), n)) easy.strength = (float)n;
-    if (const Value* col = s.Get("color")) {
-        if (FiniteNumber(col->Get("r"), n)) easy.r = (float)n;
-        if (FiniteNumber(col->Get("g"), n)) easy.g = (float)n;
-        if (FiniteNumber(col->Get("b"), n)) easy.b = (float)n;
-    }
-    const oked::easymodel::EasyRow e = oked::easymodel::EasyRowWith(out.op, easy, &given);
-    out.row = e.row.empty() ? out.op : e.row;
-    out.args = e.row.empty() ? given : e.amounts;
-    if (out.op == "paint.all") out.picked.faces.clear();   // "Paint all" is the whole model whatever is picked
-    if (!om::FindModelOp(out.row)) { why = "There is no operation '" + out.op + "' (model.ops lists them)."; return false; }
-    return true;
-}
-
-// ---- model.shape -------------------------------------------------------------------------------------------------------
-
-struct ShapeReader {
-    const Value& p;
-    std::string why;
-    /// A length in units: 0.001 to 10000.
-    float Size(const char* name, double def) {
-        const Value* v = p.Get(name);
-        if (!v || v->IsNull()) return (float)def;
-        double n = 0;
-        if (!FiniteNumber(v, n) || n < 0.001 || n > 10000) { if (why.empty()) why = std::string("'") + name + "' is a size from 0.001 to 10000 units."; return (float)def; }
-        return (float)n;
-    }
-    int Count(const char* name, int def, int lo, int hi) {
-        const Value* v = p.Get(name);
-        if (!v || v->IsNull()) return def;
-        double n = 0;
-        if (!FiniteNumber(v, n) || n != std::floor(n) || n < lo || n > hi) {
-            if (why.empty()) why = std::string("'") + name + "' is a whole number from " + std::to_string(lo) + " to " + std::to_string(hi) + ".";
-            return def;
-        }
-        return (int)n;
-    }
-    /// "points": `least` to 256 rows of `width` numbers each.
-    bool Points(int width, std::size_t least, std::vector<std::vector<double>>& out) {
-        const Value* v = p.Get("points");
-        const std::string shape = "'points' is a list of " + std::to_string(least) + " to 256 points, each " + (width == 2 ? "[a, b]" : "[x, y, z]") + ".";
-        if (!v || !v->IsArray() || v->array.size() < least || v->array.size() > 256) { if (why.empty()) why = shape; return false; }
-        for (const Value& row : v->array) {
-            std::vector<double> nums;
-            if (row.IsArray()) for (const Value& x : row.array) { double n = 0; if (FiniteNumber(&x, n) && std::fabs(n) <= 10000) nums.push_back(n); }
-            else if (row.IsObject()) for (const char* k : {"x", "y", "z"}) { double n = 0; if (FiniteNumber(row.Get(k), n) && std::fabs(n) <= 10000) nums.push_back(n); }
-            if ((int)nums.size() != width) { if (why.empty()) why = shape; return false; }
-            out.push_back(std::move(nums));
-        }
-        return true;
-    }
-};
-
-// ---- model.template.* --------------------------------------------------------------------------------------------------
-
-const gd::Template* FindTemplate(const std::string& id) {
-    gd::RegisterBuiltinTemplates();
-    return gd::Registry::Instance().Find(id);
-}
-
-const char* KindWord(gd::ParamDef::Kind k) {
-    return k == gd::ParamDef::Kind::Float ? "number" : k == gd::ParamDef::Kind::Int ? "whole number" : k == gd::ParamDef::Kind::Bool ? "yes/no" : "choice";
-}
-
-/// Lay "setting"/"value", "values" {setting: value} and "designs" {part: design} over a design. Every value is checked
-/// against the template (Normalize would quietly hold a value inside its range; a caller is told instead).
-bool ChangeDesign(const gd::Template& t, const Value& params, gd::Recipe& r, std::string& why) {
-    auto set = [&](const std::string& id, const Value& v) {
-        const gd::ParamDef* def = nullptr;
-        for (const gd::ParamDef& p : t.params) if (p.id == id) def = &p;
-        if (!def) {
-            why = t.name + " has no setting '" + id + "'. It has:";
-            for (const gd::ParamDef& p : t.params) why += " " + p.id;
-            why += ".";
-            return false;
-        }
-        double n = 0;
-        if (v.IsBool()) n = v.boolean ? 1 : 0;
-        else if (v.IsString() && def->kind == gd::ParamDef::Kind::Choice) {
-            int found = -1;
-            for (std::size_t i = 0; i < def->choices.size(); ++i) if (okay::str::LowerAscii(def->choices[i]) == okay::str::LowerAscii(v.string)) found = (int)i;
-            if (found < 0) {
-                why = "'" + id + "' is one of:";
-                for (const std::string& c : def->choices) why += " " + c + ",";
-                why.back() = '.';
-                return false;
-            }
-            n = found;
-        } else if (!FiniteNumber(&v, n)) { why = "'" + id + "' (" + def->label + ") must be a number."; return false; }
-        const bool wholeOnly = def->kind != gd::ParamDef::Kind::Float;
-        if (n < def->min || n > def->max || (wholeOnly && n != std::floor(n))) {
-            why = "'" + id + "' (" + def->label + ") is a " + KindWord(def->kind) + " from " + okay::json::Write(R3(def->min)) + " to " + okay::json::Write(R3(def->max)) + ".";
-            return false;
-        }
-        r.params[id] = n;
-        return true;
-    };
-    if (const Value* s = params.Get("setting")) {
-        const Value* v = params.Get("value");
-        if (!s->IsString() || !v) { why = "Give the setting's name in 'setting' and what to set it to in 'value'."; return false; }
-        if (!set(s->string, *v)) return false;
-    }
-    if (const Value* vals = params.Get("values")) {
-        if (!vals->IsObject()) { why = "'values' is an object of settings, such as {\"height\": 2}."; return false; }
-        for (const auto& kv : vals->object) if (!set(kv.first, kv.second)) return false;
-    }
-    if (const Value* ds = params.Get("designs")) {
-        if (!ds->IsObject()) { why = "'designs' is an object of part to design, such as {\"post\": \"round\"}."; return false; }
-        for (const auto& kv : ds->object) {
-            const gd::SlotDef* slot = nullptr;
-            for (const gd::SlotDef& s : t.slots) if (s.id == kv.first) slot = &s;
-            if (!slot) {
-                why = t.name + " has no part '" + kv.first + "'. It has:";
-                for (const gd::SlotDef& s : t.slots) why += " " + s.id;
-                why += ".";
-                return false;
-            }
-            bool ok = false;
-            if (kv.second.IsString()) for (const gd::DesignDef& d : slot->designs) if (d.id == kv.second.string) ok = true;
-            if (!ok) {
-                why = "The part '" + slot->id + "' has these designs:";
-                for (const gd::DesignDef& d : slot->designs) why += " " + d.id;
-                why += ".";
-                return false;
-            }
-            r.slotDesign[slot->id] = kv.second.string;
-        }
-    }
-    return true;
-}
-
-/// "seed" (a whole number from 0) and "strength" (0 to 1), when given.
-bool ReadSeed(const Value& params, bool& has, std::uint32_t& seed, float& strength, std::string& why) {
-    has = false;
-    strength = 0.15f;
-    double n = 0;
-    if (const Value* v = params.Get("seed")) {
-        if (!FiniteNumber(v, n) || n != std::floor(n) || n < 0 || n > 4294967295.0) { why = "'seed' is a whole number from 0 to 4294967295."; return false; }
-        seed = (std::uint32_t)n;
-        has = true;
-    }
-    if (const Value* v = params.Get("strength")) {
-        if (!FiniteNumber(v, n) || n < 0 || n > 1) { why = "'strength' is from 0 to 1 (0.15 is a gentle variation)."; return false; }
-        strength = (float)n;
-    }
-    return true;
-}
-
-} // namespace
 
 // ---- The mesh-only halves ----------------------------------------------------------------------------------------------
 
@@ -605,49 +213,7 @@ Result Pick(const Mesh& mesh, const Value& params) {
     return Result::Ok(std::move(out));
 }
 
-Result Check(const Mesh& mesh, const Value& params) {
-    om::MeshCheckLimits limits;
-    if (const Value* l = params.Get("limits")) {
-        std::string why;
-        if (!l->IsObject() || !OnlyKeys(*l, {"maxTriangles", "allowOpenEdges", "maxLooseParts", "maxDuplicateCorners"}, "'limits'", why))
-            return Bad(why.empty() ? "'limits' is an object, such as {\"maxTriangles\": 5000}." : why);
-        double n = 0;
-        auto whole = [&](const char* key, int lowest, int& out) {
-            const Value* v = l->Get(key);
-            if (!v) return true;
-            if (!FiniteNumber(v, n) || n != std::floor(n) || n < lowest) return false;
-            out = HeldInt(n);
-            return true;
-        };
-        if (!whole("maxTriangles", 1, limits.maxTriangles) || !whole("maxLooseParts", 0, limits.maxLooseParts) || !whole("maxDuplicateCorners", -1, limits.maxDuplicateCorners))
-            return Bad("The limits are whole numbers (maxTriangles from 1, maxLooseParts from 0, maxDuplicateCorners from -1 for 'not judged').");
-        if (const Value* v = l->Get("allowOpenEdges")) limits.allowOpenEdges = v->IsBool() && v->boolean;
-    }
-    const om::MeshCheckReport rep = om::CheckMesh(mesh, limits);
-    return Result::Ok(Value::Obj().Set("ok", Value::Boolean(rep.ok)).Set("text", Value::Str(rep.Text()))
-        .Set("vertices", Value::Num(rep.vertices)).Set("triangles", Value::Num(rep.triangles)).Set("faces", Value::Num(rep.faces))
-        .Set("size", V3(rep.size)).Set("volume", R3(rep.volume)).Set("checks", ProblemsJson(rep, true)));
-}
-
-Value Info(const Mesh& mesh, const Vec3& scale) {
-    const om::MeshSummary s = om::SummariseMesh(mesh, scale);
-    Value v = MeshJson(mesh);   // vertices, triangles, openEdges, name: the older answer's fields stay
-    v.Set("boundsMin", okay::automation::Vec3Json(s.boundsMin.x, s.boundsMin.y, s.boundsMin.z))
-        .Set("boundsMax", okay::automation::Vec3Json(s.boundsMax.x, s.boundsMax.y, s.boundsMax.z))
-        .Set("faceColors", Value::Boolean(s.hasFaceColours)).Set("text", Value::Str(s.Text()))
-        .Set("faces", Value::Num(s.faces)).Set("threeSided", Value::Num(s.threeSided)).Set("fourSided", Value::Num(s.fourSided)).Set("manySided", Value::Num(s.manySided))
-        .Set("size", V3(s.size)).Set("pivotFromCentre", V3(s.pivotFromCentre)).Set("pivotFromBottom", V3(s.pivotFromBottom))
-        .Set("area", R3(s.area)).Set("volume", R3(s.volume))
-        .Set("hasSlots", Value::Boolean(s.hasSlots)).Set("hasVertexColours", Value::Boolean(s.hasVertexColours)).Set("hasPictureWrap", Value::Boolean(s.hasPictureWrap));
-    Value slots = Value::Arr();
-    for (std::size_t i = 0; i < s.slots.size() && i < 32; ++i)
-        slots.Push(Value::Obj().Set("slot", Value::Num(s.slots[i].slot)).Set("colour", Value::Str(Hex(s.slots[i].colour))).Set("faces", Value::Num(s.slots[i].faces)));
-    v.Set("slots", std::move(slots));
-    if (s.overBudget) v.Set("overBudget", Value::Boolean(true));
-    return v;
-}
-
-Result Shape(const Value& params, Mesh& out) {
+Result Shape(const Value& params, Mesh& out, const CurveLookup& curves) {
     const Value* k = params.Get("kind");
     const std::string kind = k && k->IsString() ? k->string : std::string("box");
     ShapeReader in{params, {}};
@@ -719,7 +285,10 @@ Result Shape(const Value& params, Mesh& out) {
             const bool loop = closed && closed->IsBool() && closed->boolean;
             m = om::CurvePipe(om::CurveThrough(path, loop, isStraight ? 0.0f : 0.5f), r, sides, isStraight ? 1 : 6, !loop);
         }
-    } else return Bad("'kind' is one of box, cylinder, sphere, cone, prism, stairs, lathe, outline, pipe.");
+    } else if (IsCurveShape(kind)) {
+        const Result r = CurveShape(kind, params, curves, m);
+        if (!r.ok) return r;
+    } else return Bad("'kind' is one of box, cylinder, sphere, cone, prism, stairs, lathe, outline, pipe, loft, sweep, revolve, patch, skin.");
     if (!in.why.empty()) return Bad(in.why);
     if (m.triangles.empty()) return Result::Fail(code::Failed, "Those sizes and points did not make a shape.");
     if (Mesh::WouldExceedBudget(m.TriangleCount())) return Result::Fail(code::Refused, "That shape would have too many triangles.");
@@ -871,7 +440,7 @@ const char* Guide() {
            "- A face is what a person sees (a square side is one face). The tools take triangle numbers: a flat four-sided face is two of them. "
            "model.faces lists each face with its triangle numbers, centre, facing and area; model.pick finds faces by rule.\n"
            "- A pick rule: {side: \"+y\"} (faces that face up), {facing: [x,y,z], within: degrees}, {boxMin, boxMax}, {slot}, {like: triangle, likeBy: facing|area|slot|plane}, "
-           "{partOf: triangle}, {minArea, maxArea}. Parts of a rule narrow each other.\n"
+           "{partOf: triangle}, {part: \"seat\" (a named part)}, {minArea, maxArea}. Parts of a rule narrow each other.\n"
            "- model.ops lists the operations; model.ops {op} gives one operation's settings with unit, lowest, highest and default. Good widths and distances are about a tenth of the model's longest side.\n"
            "- model.apply runs one operation, or 'steps' (up to 64) as ONE undo step: all of them or none. A step takes 'faces' or a 'pick' rule; the rule reads the model as the steps before left it. "
            "Push out and Inset keep the picked numbers valid (they are the moved or inner face). After any other operation the numbers change: read the faces again.\n"
@@ -884,134 +453,15 @@ const char* Guide() {
            "- An object that is in Shape editing in the editor is not changed by these commands: the person leaves Shape editing first.";
 }
 
+
+// ---- model.repair, model.views, model.compare, model.bake: the mesh-only halves -----------------------------------------
+
 } // namespace modelcmd
 
 // ---- The commands ------------------------------------------------------------------------------------------------------
 
-namespace {
-
-/// "X is in Shape editing ..." when the editor is editing this object's shape right now, else "".
-std::string ShapeEditingRefusal(GameObject* g) {
-    if (!ShapeEditedObject() || !g || ShapeEditedObject()() != g) return {};
-    return g->name + " is in Shape editing in the editor right now, so its picked parts and undo steps count on the shape staying as it is. "
-                     "Ask the person to leave Shape editing (Tab in the Scene view), then run this again.";
-}
-
-/// After a command changed an object's mesh: what the editor's own buttons do next.
-void MeshChanged(okay::MeshRenderer* mr, GameObject* g) {
-    mr->modifiedMesh.reset();        // the drawn mesh is rebuilt from the edited one
-    okay::FitColliders(g, true);     // a collider that follows the model's size (auto-fit) follows it now
-}
-
-bool HasAutoFitCollider(GameObject* g) {
-    for (auto* col : g->GetComponents<okay::Collider3D>()) if (col && col->autoFit) return true;
-    return false;
-}
-
-/// A new object for a mesh the commands made, as GameObject > Create makes a shape (the editor's own creator: neutral
-/// colour, a fitted box collider, placed on clear ground, selected), then given the mesh, a name, a parent and a place.
-Result PlaceMadeObject(Call& c, EditorState& ed, Mesh mesh, const std::string& fallbackName, GameObject** made) {
-    GameObject* parent = nullptr;
-    if (c.Has("parent")) {
-        Error e;
-        parent = okay::automation::FindObject(ed.scene(), c.Str("parent"), e);
-        if (!parent) return Fail(e);
-    }
-    GameObject* go = ed.CreateCube(c.Str("name", fallbackName));
-    auto* mr = go ? go->GetComponent<okay::MeshRenderer>() : nullptr;
-    if (!mr) return Result::Fail(code::Failed, "The object could not be made.");
-    mr->mesh = std::move(mesh);
-    if (mr->mesh.HasFaceColors()) mr->color = okay::Color{1, 1, 1, 1};   // the faces carry their own colours
-    MeshChanged(mr, go);
-    if (parent && go->transform && parent->transform) go->transform->SetParent(parent->transform, false);
-    if (c.Has("position") && go->transform) { float f[3]; c.Vec("position", f); go->transform->localPosition = Vec3{f[0], f[1], f[2]}; }
-    else if (!parent) ed.SettleSpawn(go);   // its real size, not the cube's
-    okay::FitColliders(go, true);           // (the collider's place is worked out through the transform it has now)
-    ed.Select(go);
-    *made = go;
-    return Result::Ok();
-}
-
-/// Where new Model Files go: the project's Assets folder, else next to the open scene. "" when there is neither.
-std::string ModelFolder(const EditorState& ed) {
-    namespace fs = std::filesystem;
-    if (!ed.projectDir().empty()) return (fs::u8path(ed.projectDir()) / "Assets").generic_u8string();
-    if (!ed.path().empty()) return fs::u8path(ed.path()).parent_path().generic_u8string();
-    return {};
-}
-
-/// Write an object's mesh as its Model File (and its design beside it), both on the command's undo step.
-Result WriteModelFiles(Call& c, okay::MeshRenderer* mr, const std::string& path, const gd::Recipe* design) {
-    std::string text, err;
-    if (!om::MeshAssetText(mr->mesh, text, &err)) return Result::Fail(code::Failed, "The model could not be saved: " + err + ".");
-    if (!okay::automation::WriteAssetText(c, path, text, &err)) return Result::Fail(code::Failed, err);
-    if (design && !okay::automation::WriteAssetText(c, gd::SidecarPath(path), design->Serialize(), &err)) return Result::Fail(code::Failed, err);
-    mr->meshPath = path;
-    mr->meshPathHash = om::GeometryHash(mr->mesh);
-    return Result::Ok();
-}
-
-/// The design an object follows (the file next to its Model File). False with `e` when it follows none.
-bool DesignOf(EditorState& ed, GameObject* g, okay::MeshRenderer* mr, gd::Recipe& out, std::string& file, Error& e) {
-    file = mr->meshPath.empty() ? std::string() : ProjectFile(ed, mr->meshPath);
-    std::error_code ec;
-    std::string err;
-    if (file.empty() || !std::filesystem::exists(std::filesystem::u8path(gd::SidecarPath(file)), ec)) {
-        e = {code::Refused, g->name + " does not follow a template (there is no saved design next to a Model File of its own). model.template.make makes one that does; model.check checks any model.", {}};
-        return false;
-    }
-    if (!gd::LoadRecipe(gd::SidecarPath(file), out, &err)) { e = {code::Failed, "Its saved design could not be read: " + err, {}}; return false; }
-    return true;
-}
-
-/// model.template.set / randomise: rebuild the object from its changed design, keeping what was done by hand.
-Result Redesign(Call& c, EditorState& ed) {
-    Error e;
-    GameObject* g = nullptr;
-    okay::MeshRenderer* mr = MeshOf(c, ed, e, &g);
-    if (!mr) return Fail(e);
-    const std::string busy = ShapeEditingRefusal(g);
-    if (!busy.empty()) return Result::Fail(code::Refused, busy);
-    gd::Recipe stored, next;
-    std::string file;
-    if (!DesignOf(ed, g, mr, stored, file, e)) return Fail(e);
-    Result r = modelcmd::TemplateChange(stored, c.params(), next);
-    if (!r.ok) return r;
-    gd::RegenOptions opt;
-    const std::string edited = c.Str("edited", "ask");
-    opt.all = edited == "keep" ? gd::Decision::Keep : edited == "discard" ? gd::Decision::Discard : gd::Decision::Ask;
-    const om::PolyMesh current = om::PolyMesh::FromMesh(mr->mesh, {false, true, 1.0f});
-    const gd::RegenResult regen = gd::Regenerate(current, stored, next, opt);
-    if (regen.needsDecision) {
-        std::string which;
-        for (std::size_t i = 0; i < regen.conflicts.size() && i < 8; ++i) which += (which.empty() ? "" : ", ") + regen.conflicts[i].id;
-        return Result::Fail(code::Refused, std::to_string(regen.conflicts.size()) + " parts were changed by hand (" + which + "). Say edited: \"keep\" to keep them as they are, or \"discard\" to build them again from the design.");
-    }
-    if (!regen.ok) return Result::Fail(code::Failed, regen.message);
-    Mesh mesh = regen.mesh.ToMesh();
-    mesh.name.clear();
-    if (mr->mesh.HasNormals()) mesh.ComputeAutoSmoothNormals(40.0f);   // it stays shaded as it was
-    mr->mesh = std::move(mesh);
-    MeshChanged(mr, g);
-    r = WriteModelFiles(c, mr, file, &regen.recipe);
-    if (!r.ok) return r;
-    return Result::Ok(Value::Obj().Set("message", Value::Str(regen.message)).Set("rebuilt", Value::Num(regen.regenerated)).Set("kept", Value::Num(regen.kept))
-                          .Set("discarded", Value::Num(regen.discarded)).Set("summary", Value::Str(om::SummariseMesh(mr->mesh).Text())));
-}
-
-} // namespace
-
 void AddModelingCommands(Registry& registry) {
-    // A name the table refuses (taken, or malformed) must not vanish silently: it is logged, and counted for the test.
-    struct Adder {
-        Registry& table;
-        void Add(okay::automation::Command c) {
-            const std::string name = c.name;
-            if (table.Add(std::move(c))) return;
-            ++ModelingCommandsRefused();
-            okay::Log::Error("Automation: the modeling command '", name, "' was not added (its name is taken or malformed).");
-        }
-    } r{registry};
+    ModelCommandAdder r{registry};
     r.Add(EditorCommand("model.guide", "How modeling works here, in a few lines: directions, units, faces and triangle numbers, pick rules, a worked order of steps. Read it once before modeling.",
               {}, "{text}", 0, [](Call&, EditorState&) { return Result::Ok(Value::Obj().Set("text", Value::Str(modelcmd::Guide()))); }));
 
@@ -1026,7 +476,7 @@ void AddModelingCommands(Registry& registry) {
                Arg("faces", ParamType::Array, "Triangle numbers (model.faces and model.pick give them; a flat four-sided face is two)."),
                Arg("edges", ParamType::Array, "Edges as pairs of corner numbers: [[0,1],[2,3]]."),
                Arg("corners", ParamType::Array, "Corner (vertex) numbers."),
-               Arg("pick", ParamType::Object, "A rule instead of 'faces': {side: \"+y\"}, {facing: [x,y,z], within: degrees}, {boxMin, boxMax, wholeInBox}, {slot}, {like: triangle, likeBy: facing|area|slot|plane, tolerance}, {partOf: triangle}, {minArea, maxArea}."),
+               Arg("pick", ParamType::Object, "A rule instead of 'faces': {side: \"+y\"}, {facing: [x,y,z], within: degrees}, {boxMin, boxMax, wholeInBox}, {slot}, {like: triangle, likeBy: facing|area|slot|plane, tolerance}, {partOf: triangle}, {part: \"seat\" (a named part)}, {minArea, maxArea}."),
                Arg("other", ParamType::String, "The second model's object, for an operation that needs one (boolean). It is used where it stands in the scene."),
                Arg("steps", ParamType::Array, "Up to 64 steps, each {op, args, faces | edges | corners | pick, other}. A step's pick rule reads the model as the steps before left it."),
                Arg("strength", ParamType::Number, "Older ids only (smooth, squash, round.it, round.corners): 0.1 to 1."),
@@ -1034,22 +484,15 @@ void AddModelingCommands(Registry& registry) {
                ArgDefault("check", ParamType::Boolean, "Also run the health check and list its problems.", Value::Boolean(true))},
               "{op, changed, message, newTriangles, steps: [{op, changed, message, newTriangles}], summary, problems: [{code, count, message, sampleTriangles}], mesh: {vertices, triangles, openEdges}, colliderRefitted}",
               flag::Undoable, [](Call& c, EditorState& ed) {
-                  Error e;
                   GameObject* g = nullptr;
-                  okay::MeshRenderer* mr = MeshOf(c, ed, e, &g);
-                  if (!mr) return Fail(e);
-                  const std::string busy = ShapeEditingRefusal(g);
-                  if (!busy.empty()) return Result::Fail(code::Refused, busy);
+                  Result refused;
+                  okay::MeshRenderer* mr = EditableMesh(c, ed, g, refused);
+                  if (!mr) return refused;
                   // A second model is read where it stands: its corners are carried into this object's own space.
                   std::vector<std::unique_ptr<Mesh>> seconds;
                   auto other = [&](const std::string& name, std::string& why) -> const Mesh* {
-                      Error oe;
-                      GameObject* og = okay::automation::FindObject(ed.scene(), name, oe);
-                      auto* omr = og ? og->GetComponent<okay::MeshRenderer>() : nullptr;
-                      if (!omr) { why = og ? og->name + " has no Mesh Renderer." : oe.message; return nullptr; }
-                      auto copy = std::make_unique<Mesh>(omr->mesh);
-                      if (og->transform && g->transform)
-                          for (Vec3& v : copy->vertices) v = g->transform->InverseTransformPoint(og->transform->TransformPoint(v));
+                      std::unique_ptr<Mesh> copy = MeshWhereItStands(ed, name, g, why);
+                      if (!copy) return nullptr;
                       seconds.push_back(std::move(copy));
                       return seconds.back().get();
                   };
@@ -1059,16 +502,6 @@ void AddModelingCommands(Registry& registry) {
                   res.data.Set("colliderRefitted", Value::Boolean(HasAutoFitCollider(g)));
                   return res;
               }, {code::NotFound, code::Failed, code::InvalidParams, code::Refused}));
-
-    r.Add(EditorCommand("model.info", "An object's model in short: counts, open edges, bounds and size, where its pivot sits, faces by kind, area and volume, slots and colours in use.", {kObject},
-              "{vertices, triangles, openEdges, name, boundsMin, boundsMax, faceColors, text, faces, threeSided, fourSided, manySided, size, pivotFromCentre, pivotFromBottom, area, volume, hasSlots, hasVertexColours, hasPictureWrap, slots: [{slot, colour, faces}]}",
-              0, [](Call& c, EditorState& ed) {
-                  Error e;
-                  GameObject* g = nullptr;
-                  okay::MeshRenderer* mr = MeshOf(c, ed, e, &g);
-                  if (!mr) return Fail(e);
-                  return Result::Ok(modelcmd::Info(mr->mesh));
-              }, {code::NotFound}));
 
     r.Add(EditorCommand("model.faces", "The faces of an object's model as a person sees them (a square side is one face), a page at a time: each with its triangle numbers (what model.apply takes), centre, facing, area, slot and colour. Sizes are in the model's own units.",
               {kObject, ArgDefault("first", ParamType::Integer, "The first face to list.", Value::Num(0)),
@@ -1082,7 +515,7 @@ void AddModelingCommands(Registry& registry) {
               }, {code::NotFound, code::InvalidParams, code::Refused}));
 
     r.Add(EditorCommand("model.pick", "Find faces of an object's model by rule and get their triangle numbers: facing a side or a direction, inside a box, in a slot, like another face, the separate part a face belongs to, or by area. Nothing is changed; model.apply takes the same rule in 'pick'.",
-              {kObject, Arg("rule", ParamType::Object, "{side: \"+y\"} (+y is up), {facing: [x,y,z], within: degrees}, {boxMin: [x,y,z], boxMax: [x,y,z], wholeInBox}, {slot}, {like: triangle, likeBy: facing|area|slot|plane, tolerance}, {partOf: triangle}, {minArea, maxArea}; parts narrow each other.", true)},
+              {kObject, Arg("rule", ParamType::Object, "{side: \"+y\"} (+y is up), {facing: [x,y,z], within: degrees}, {boxMin: [x,y,z], boxMax: [x,y,z], wholeInBox}, {slot}, {like: triangle, likeBy: facing|area|slot|plane, tolerance}, {partOf: triangle}, {part: \"seat\" (a named part)}, {minArea, maxArea}; parts narrow each other.", true)},
               "{faceCount, triangleCount, triangles, truncated}", 0, [](Call& c, EditorState& ed) {
                   Error e;
                   okay::MeshRenderer* mr = MeshOf(c, ed, e);
@@ -1090,34 +523,46 @@ void AddModelingCommands(Registry& registry) {
                   return modelcmd::Pick(mr->mesh, c.params());
               }, {code::NotFound, code::InvalidParams}));
 
-    r.Add(EditorCommand("model.check", "A health report for an object's model in plain words: damaged numbers, open edges, edges shared by more than two faces, faces with no area, inside-out parts, loose parts, doubled corners and the triangle budget, each with a count and sample triangles.",
-              {kObject, Arg("limits", ParamType::Object, "What counts as a failure: {maxTriangles, allowOpenEdges (true for a model meant to be open, such as a flat plane), maxLooseParts (0 = any number), maxDuplicateCorners (-1 = not judged)}.")},
-              "{ok, text, vertices, triangles, faces, size, volume, checks: [{code, count, passed, message, sampleTriangles}]}", 0, [](Call& c, EditorState& ed) {
-                  Error e;
-                  okay::MeshRenderer* mr = MeshOf(c, ed, e);
-                  if (!mr) return Fail(e);
-                  return modelcmd::Check(mr->mesh, c.params());
-              }, {code::NotFound, code::InvalidParams}));
-
-    r.Add(EditorCommand("model.shape", "Make a new object from a shape with real sizes (in units; +y is up): a box, cylinder, sphere, cone, prism, stairs, a lathe profile turned around the middle, an outline pushed into depth, or a pipe along points. It gets a fitted collider and is selected.",
-              {ArgChoice("kind", {"box", "cylinder", "sphere", "cone", "prism", "stairs", "lathe", "outline", "pipe"}, "The shape.", "box"),
+    r.Add(EditorCommand("model.shape", "Make a new object from a shape with real sizes (in units; +y is up): a box, cylinder, sphere, cone, prism, stairs, a lathe profile turned around the middle, an outline pushed into depth, a pipe along points, or a surface from curves: a loft through sections, a profile swept along a path (twist, scales), a revolve with limits, a four-curve patch, or a skin over a stick skeleton. Curves are points, a curve object's name (model.curve.make) or a curve definition. It gets a fitted collider and is selected.",
+              {ArgChoice("kind", {"box", "cylinder", "sphere", "cone", "prism", "stairs", "lathe", "outline", "pipe", "loft", "sweep", "revolve", "patch", "skin"}, "The shape.", "box"),
                Arg("width", ParamType::Number, "box, stairs: the size along x. Default 1."),
                Arg("height", ParamType::Number, "box, cylinder, cone, prism, stairs: the size along y (up). Default 1."),
                Arg("depth", ParamType::Number, "box, stairs: the size along z; outline: how far it is pushed. Default 1."),
-               Arg("radius", ParamType::Number, "cylinder, sphere, cone, prism: default 0.5. pipe: its thickness, default 0.1."),
-               Arg("sides", ParamType::Integer, "How many sides around (cylinder 12, sphere 12, cone 16, prism 6, lathe 16, pipe 8). Fewer is more low-poly."),
+               Arg("radius", ParamType::Number, "cylinder, sphere, cone, prism: default 0.5. pipe, sweep (round profile): its thickness, default 0.1."),
+               Arg("sides", ParamType::Integer, "How many sides around (cylinder 12, sphere 12, cone 16, prism 6, lathe 16, pipe 8, sweep 12, revolve 24, skin 12). Fewer is more low-poly."),
                Arg("rings", ParamType::Integer, "sphere: bands from top to bottom, 2 to 64. Default 8."),
                Arg("steps", ParamType::Integer, "stairs: how many steps, 1 to 200. Default 5."),
-               Arg("points", ParamType::Array, "lathe: [[distance from the middle, height], ...] from bottom to top. outline: [[x, y], ...] around the shape, no dents. pipe: [[x, y, z], ...] along it."),
-               Arg("closed", ParamType::Boolean, "pipe: join the end back to the start."),
-               Arg("straight", ParamType::Boolean, "pipe: straight runs between the points instead of a smooth curve."),
+               Arg("points", ParamType::Array, "lathe: [[distance from the middle, height], ...] from bottom to top. outline: [[x, y], ...] around the shape, no dents. pipe: [[x, y, z], ...] along it. revolve: [[distance from the middle, height], ...]."),
+               Arg("closed", ParamType::Boolean, "pipe: join the end back to the start. loft: the sections are loops (default true for loops and point lists). revolve: the profile is a loop."),
+               Arg("straight", ParamType::Boolean, "pipe, sweep: straight runs between the points instead of a smooth curve."),
+               Arg("sections", ParamType::Array, "loft: 2 to 256 sections in order, each a list of points [[x,y,z], ...], a curve object's name or a curve definition ({kind: arc, centre, radius ...}); a section of one point is a tip."),
+               Arg("match", ParamType::Integer, "loft: bring every section to this many points, spaced evenly (default: keep them when they agree, else the most given)."),
+               Arg("between", ParamType::Integer, "loft: smooth in-between rings per gap (0 = straight runs between sections)."),
+               Arg("loop", ParamType::Boolean, "loft: the last section joins the first. sweep: the path is a loop."),
+               Arg("caps", ParamType::Boolean, "loft, sweep, revolve: close the open ends (default true)."),
+               Arg("path", ParamType::Any, "sweep: the path, as points, a curve object's name or a curve definition."),
+               Arg("profile", ParamType::Array, "sweep: the shape carried along, [[across, up], ...] (default: a circle of 'radius' and 'sides')."),
+               Arg("closed_profile", ParamType::Boolean, "sweep: the profile is a loop (default true)."),
+               Arg("twist", ParamType::Number, "sweep: turn the profile by this many degrees from start to end."),
+               Arg("scales", ParamType::Array, "sweep: size factors spread from start to end, such as [1, 0.4, 1]."),
+               Arg("from", ParamType::Number, "revolve: the start angle in degrees (default 0)."),
+               Arg("to", ParamType::Number, "revolve: the end angle in degrees (default 360, a full turn; less leaves the cut sides closed)."),
+               Arg("bottom", ParamType::Any, "patch: the bottom curve (points, a curve object's name or a definition)."),
+               Arg("top", ParamType::Any, "patch: the top curve, running the same way as the bottom."),
+               Arg("left", ParamType::Any, "patch: the left curve, from the bottom's start to the top's start."),
+               Arg("right", ParamType::Any, "patch: the right curve, from the bottom's end to the top's end."),
+               Arg("nu", ParamType::Integer, "patch: faces across (default 12)."), Arg("nv", ParamType::Integer, "patch: faces up (default 12)."),
+               Arg("both_sides", ParamType::Boolean, "patch: add the back faces too."),
+               Arg("joints", ParamType::Array, "skin: [[x, y, z, radius], ...]."), Arg("bones", ParamType::Array, "skin: [[joint, joint], ...] (joints count from 0)."),
+               Arg("names", ParamType::Array, "skin: a part name per joint for the chain that starts there."),
+               Arg("per_bone", ParamType::Integer, "skin: rings along each bone (default 4)."),
                ArgChoice("pivot", {"centre", "bottom"}, "Where the object's own 0,0,0 sits: the shape's own (the middle for most) or the middle of its bottom, so it stands on its position.", "centre"),
                Arg("name", ParamType::String, "The object's name (default: the kind)."),
                Arg("parent", ParamType::String, "Put it under this object."),
                Arg("position", ParamType::Vec3, "Its local position (default: on clear ground near the view).")},
               "{id, name, path, components, kind, summary}", flag::Undoable, [](Call& c, EditorState& ed) {
                   Mesh mesh;
-                  Result made = modelcmd::Shape(c.params(), mesh);
+                  Result made = modelcmd::Shape(c.params(), mesh, SceneCurves(ed));
                   if (!made.ok) return made;
                   GameObject* go = nullptr;
                   std::string name = c.Str("kind", "box");
@@ -1255,6 +700,80 @@ void AddModelingCommands(Registry& registry) {
                   }
                   return Result::Ok(Value::Obj().Set("total", Value::Num((double)total)).Set("parts", std::move(parts)));
               }));
+
+    r.Add(EditorCommand("model.separate", "Split part of an object's model off into a new object of its own: the picked faces, or every separate part (loose part) into its own object. The new objects stay where they were and keep their colours and picture wrap.",
+              {kObject, Arg("faces", ParamType::Array, "Triangle numbers to split off."), Arg("pick", ParamType::Object, "A pick rule instead of 'faces' (as model.pick)."),
+               ArgDefault("parts", ParamType::Boolean, "Split every separate part into its own object instead.", Value::Boolean(false)),
+               Arg("name", ParamType::String, "The new object's name (parts get _1, _2 ...).")},
+              "{made: [{id, name, triangles}], left: {vertices, triangles, openEdges}}", flag::Undoable, [](Call& c, EditorState& ed) {
+                  GameObject* g = nullptr;
+                  Result refused;
+                  okay::MeshRenderer* mr = EditableMesh(c, ed, g, refused);
+                  if (!mr) return refused;
+                  std::vector<std::vector<int>> groups;
+                  if (c.Bool("parts", false)) {
+                      groups = om::LooseParts(mr->mesh);
+                      if (groups.size() < 2) return Result::Fail(code::Failed, "The model is one part; there is nothing to separate.");
+                      groups.erase(groups.begin());   // the first part stays in this object
+                  } else {
+                      std::vector<int> faces;
+                      std::string why;
+                      if (const Value* pv = c.Get("pick")) {
+                          om::FaceRule rule;
+                          if (!pv->IsObject() || !ReadRule(*pv, rule, why)) return Bad(why.empty() ? "'pick' is a rule object, as model.pick takes." : why);
+                          faces = om::PickFaces(mr->mesh, rule, nullptr, &why);
+                          if (!why.empty()) return Bad(why);
+                      } else if (!ReadInts(c.Get("faces"), "faces", faces, why)) {
+                          return Bad(why);
+                      }
+                      std::sort(faces.begin(), faces.end());
+                      faces.erase(std::unique(faces.begin(), faces.end()), faces.end());
+                      for (int f : faces) if (f < 0 || f >= mr->mesh.TriangleCount()) return Bad("Triangle " + std::to_string(f) + " does not exist (the model has " + std::to_string(mr->mesh.TriangleCount()) + ").");
+                      if (faces.empty()) return Bad("Give 'faces', a 'pick' rule, or parts: true.");
+                      if ((int)faces.size() == mr->mesh.TriangleCount()) return Result::Fail(code::Failed, "That is the whole model; nothing would be left.");
+                      groups.push_back(std::move(faces));
+                  }
+                  // Every group is cut from one copy of the model taken first, so the numbers stay right; then the
+                  // object keeps what no group took.
+                  const Mesh whole = mr->mesh;
+                  std::vector<char> taken((std::size_t)whole.TriangleCount(), 0);
+                  Value made = Value::Arr();
+                  const std::string base = c.Str("name", g->name);
+                  for (std::size_t i = 0; i < groups.size(); ++i) {
+                      Mesh copy = whole;
+                      Mesh part = copy.SeparateFaces(groups[i]);
+                      for (int t : groups[i]) taken[(std::size_t)t] = 1;
+                      if (part.triangles.empty()) continue;
+                      if (whole.HasSlots()) { part.slotColors = whole.slotColors; }
+                      GameObject* go = ed.scene().CreateGameObject(groups.size() == 1 ? base : base + "_" + std::to_string(i + 1));
+                      if (g->transform && go->transform) {
+                          go->transform->SetParent(g->transform->Parent(), false);
+                          go->transform->localPosition = g->transform->localPosition;
+                          go->transform->localRotation = g->transform->localRotation;
+                          go->transform->localScale = g->transform->localScale;
+                      }
+                      auto* nmr = go->AddComponent<okay::MeshRenderer>();
+                      nmr->color = mr->color;
+                      nmr->texture = mr->texture;
+                      nmr->mesh = std::move(part);
+                      okay::FitColliders(go, true);
+                      made.Push(Value::Obj().Set("id", Value::Str(go->Guid())).Set("name", Value::Str(go->name)).Set("triangles", Value::Num(nmr->mesh.TriangleCount())));
+                  }
+                  std::vector<int> gone;
+                  for (int t = 0; t < whole.TriangleCount(); ++t) if (taken[(std::size_t)t]) gone.push_back(t);
+                  mr->mesh.DeleteFaces(gone);
+                  MeshChanged(mr, g);
+                  return Result::Ok(Value::Obj().Set("made", std::move(made)).Set("left", MeshJson(mr->mesh)));
+              }, {code::NotFound, code::InvalidParams, code::Failed, code::Refused}));
+
+    AddModelInspectCommands(r);
+    AddModelMaterialCommands(r);
+    AddModelOrganicCommands(r);
+    AddModelGameReadyCommands(r);
+    AddModelRecipeCommands(r);
+    AddModelModifierCommands(r);
+    AddModelCurveCommands(r);
+    AddModelGeometryCommands(r);
     AddModelBuildCommands(registry);
 }
 

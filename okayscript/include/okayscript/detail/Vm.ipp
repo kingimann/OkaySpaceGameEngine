@@ -281,6 +281,7 @@ Flow BasicRuntime<V>::RunChunkLoop(const Chunk& c, V* const slots, unsigned char
                         }
                         if (in.tok == Tok::Minus) {
                             if (v.IsVec3()) v = V{v.AsVec3() * -1.0f};
+                            else if (!v.IsNumber() && NegateObject(v)) {}   // a.Negate() (design note 191)
                             else if (const std::int64_t* i = detail::IntOf(v)) v = detail::MakeInt<V>((std::int64_t)(0 - (std::uint64_t)*i));
                             else v.SetNumber(-v.AsFloat());
                         } else if (in.tok == Tok::Not) v.SetBool(!v.AsBool());
@@ -647,6 +648,10 @@ Flow BasicRuntime<V>::RunChunkLoop(const Chunk& c, V* const slots, unsigned char
                 if (thrown && !thrown->value.IsString()) bp[sp++] = thrown->value;
                 else bp[sp++] = V{std::string(ex.what())};
                 continue;
+            }
+            if (thrown) {   // catch (E e) of a thrown enum case: e is the case, as natively (design note 182)
+                auto tm = thrown->value.AsMap();
+                if (tm && tm->count("__enum")) { bp[sp++] = thrown->value; continue; }
             }
             V err = V::MakeMap();   // catch (Error e): {message, line, value}
             (*err.AsMap())["message"] = V{std::string(ex.what())};

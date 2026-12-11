@@ -214,11 +214,17 @@ void SetErrors(FrontendResult& r, int file, const CompileError& first, const std
 
 // CheckSource's work; `extra` are imports the program file gets beside its own (the systems of a shared runtime,
 // found through `known`).
+std::map<std::string, std::string>& BuildFlags() {
+    static std::map<std::string, std::string> flags;
+    return flags;
+}
+
 FrontendResult CheckFiles(const std::string& path, const std::string& source, Target target, bool objectMode,
                           const ReadSource& read, bool release, bool panicHook, const std::vector<ImportDecl>& extra,
                           const std::map<std::string, std::string>* known, const FreestandingBuild& free) {
     FrontendResult r;
     BuildConstants build;  // what `when` blocks test (design note 48)
+    build.flags = BuildFlags();   // `-D NAME=VALUE` (design note 157)
     build.os = target == Target::WindowsX64 ? "windows" : "linux";
     build.arch = target == Target::LinuxArm64 ? "arm64" : "x64";
     build.release = release;
@@ -331,6 +337,8 @@ FrontendResult CheckFiles(const std::string& path, const std::string& source, Ta
 }
 
 }  // namespace
+
+void SetBuildFlags(const std::map<std::string, std::string>& flags) { BuildFlags() = flags; }
 
 FrontendResult CheckSource(const std::string& path, const std::string& source, Target target, bool objectMode,
                            const ReadSource& read, bool release, bool panicHook, const FreestandingBuild& free) {

@@ -329,6 +329,20 @@ from another object with the same corners. `model.character.dress` fits a garmen
 trousers, shorts, boots, hat) over the body's parts as a closed shell with a hem that follows the body's skeleton.
 The tree template has a `grown` start (branches by space colonisation). Tested headless on Linux only.
 
+## Surface look: cuts, mask bakes and layered materials (modeling lane E, 2026-12-11)
+
+`model.uv.seams` places an object's picture-wrap cuts by place (`Modeling/UVUnwrap` MarkSeamsByPlace: between parts and
+material slots, along edges of `sharp` degrees or sharper and creased edges), then flattens and packs it again: the cuts
+the unwrapper adds itself are shortest paths whose edges cost 1x facing down or back and up to 3x in plain view, an
+island whose texel density spreads more than 0.25 is split in two by facing (2-means on the face normals) and flattened
+again, and each part's islands are packed as one block (islands stood up a quarter turn where that fits the shelf). It
+answers the stretched share and density spread before and after. The `unwrap` op does the same by default (`seams:
+marked only` for the old way). `model.bake` gains `curvature`, `thickness`, `ids` and `height` maps (saved, not set on
+the Mesh Renderer). `model.material` with `preset` or `layers` bakes a layered material (`Modeling/MaterialLayers`): a
+base (colour, or the model's own face paint, which then moves into the picture), layers masked by convexity, cavity,
+height, facing, thinness, part names and noise laid in space (`proctex_detail::Noise3`), written to colour,
+metal-roughness, normal and AO pictures in Assets and set on the Mesh Renderer. Presets are data in MaterialLayers.cpp.
+
 ## The real picture (round 6)
 
 `viewport.screenshot` asks `Host::CaptureView` first: the running editor draws with OkayRenderer

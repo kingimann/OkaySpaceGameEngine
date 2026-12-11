@@ -169,6 +169,34 @@ front, the stone tower, the potted plant, the t-shirt, the trousers, the jacket 
 crossing repair are not used by the recipes yet (`OKAY_BENCH_REPAIR=1` runs model.repair on every part first, to measure
 it; not run for this table), so the many integrity failures from parts passing through each other are unchanged.
 
+## After lane E (surface look, 2026-12-11)
+
+Same harness, on lane E's branch (on top of lanes A, C and D), built with -O1; the recipes were not changed. Two engine
+changes move the numbers: the finish's `model.apply unwrap` now cuts by place (between parts and slots, at sharp
+edges, the unwrapper's own cuts on the hidden sides, uneven pieces split by facing, each part's pieces packed together),
+and a template slot now carries its colour in the slot table (the faces already had it). Before (same machine, same
+day): **45 models, 8 passed, average 0.81**, materials score 0.60 on average; models with more than 2% stretched
+triangles 28, with density spread over 0.25 31, with a slot and no colour 13. After: **45 models, 8 passed, average
+0.85**, materials 0.89 on average; stretched 0, density spread over 0.25 19, slot with no colour 0. The run took
+325 s against 321 s before.
+
+| Category | Passed | Average score before | after | Materials before | after |
+|---|---|---|---|---|---|
+| animals | 0/5 | 0.85 | 0.90 | 0.50 | 1.00 |
+| buildings | 2/5 | 0.81 | 0.84 | 0.65 | 0.90 |
+| clothing | 4/5 | 0.87 | 0.92 | 0.50 | 0.85 |
+| furniture | 1/5 | 0.83 | 0.86 | 0.70 | 0.95 |
+| humans | 0/5 | 0.85 | 0.89 | 0.50 | 0.95 |
+| machinery | 0/5 | 0.80 | 0.83 | 0.50 | 0.75 |
+| unfamiliar | 0/5 | 0.77 | 0.80 | 0.60 | 0.75 |
+| vegetation | 1/5 | 0.78 | 0.80 | 0.75 | 1.00 |
+| vehicles | 0/5 | 0.76 | 0.78 | 0.70 | 0.90 |
+
+The 19 density failures left are models made of several part objects (machinery, the unfamiliar five, the bicycle,
+the aircraft, garments, the soldier): each object's wrap fills its own square, so a small part gets more texels per
+metre than a big one. Layered materials (model.material preset) are not used by the recipes: the benchmark does not
+score how a material looks, and the recipes are lane F's; their pictures were looked at by hand instead.
+
 ## What it says (in plain words)
 
 - Only the stone tower passes. Most models fail on two things: **parts that pass through each other** (32 of 45

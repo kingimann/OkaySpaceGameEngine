@@ -2,7 +2,7 @@
 
 # Code index: engine-Modeling
 
-Back to the [code index](../code_index.md). 28 headers, 288 names.
+Back to the [code index](../code_index.md). 28 headers, 295 names.
 
 ## `engine/include/okay/Modeling/Arrange.hpp`
 
@@ -223,16 +223,18 @@ Back to the [code index](../code_index.md). 28 headers, 288 names.
 
 ## `engine/include/okay/Modeling/ModelViews.hpp`
 
-- `ViewSide` enum, line 26: The sides a model can be looked at from. "front" looks at the +Z side (the way a model faces), "right" at +X, "top" at +Y.
-- `ViewSideName` function, line 27
-- `ViewSideFromName` function, line 29: "front", "back", "right", "left", "top", "bottom", "corner" (any case). False for another word.
-- `ModelView` struct, line 31
-- `ViewModel` function, line 47: Draw 'mesh' from 'side' into a grid of at most 'cells' across the longer side (8 to 1024). The model is fitted into
-- `ViewText` function, line 50: The covered cells as text: one line per row, ' ' for empty and ".:-=+*#%@" from far to near.
-- `SilhouetteFromImage` function, line 56: A reference picture as a covered grid (only 'covered', 'width', 'height' and 'coveredCells' are set). When the
-- `SilhouetteFromText` function, line 58: The same from rows of text: any character other than ' ' and '.' is covered. All rows are padded to the longest.
-- `SilhouetteMatch` struct, line 60
-- `CompareSilhouettes` function, line 69: Compare two outlines (from ViewModel, SilhouetteFromImage or SilhouetteFromText). Each is cropped to its bounds and
+- `ViewSide` enum, line 36: The sides a model can be looked at from. "front" looks at the +Z side (the way a model faces), "right" at +X, "top" at +Y.
+- `ViewSideName` function, line 37
+- `ViewSideFromName` function, line 39: "front", "back", "right", "left", "top", "bottom", "corner" (any case). False for another word.
+- `ModelView` struct, line 41
+- `ViewLook` struct, line 56: How ViewModel shades. The default is the plain look used for measuring (each face flat, one light).
+- `ViewModel` function, line 72: Draw 'mesh' from 'side' into a grid of at most 'cells' across the longer side (8 to 1024). The model is fitted into
+- `CornerFacings` function, line 77: Per-corner facings (3 per triangle) for shading: the mesh's own normals when it has them, else faces around a point
+- `ViewText` function, line 80: The covered cells as text: one line per row, ' ' for empty and ".:-=+*#%@" from far to near.
+- `SilhouetteFromImage` function, line 86: A reference picture as a covered grid (only 'covered', 'width', 'height' and 'coveredCells' are set). When the
+- `SilhouetteFromText` function, line 88: The same from rows of text: any character other than ' ' and '.' is covered. All rows are padded to the longest.
+- `SilhouetteMatch` struct, line 90
+- `CompareSilhouettes` function, line 99: Compare two outlines (from ViewModel, SilhouetteFromImage or SilhouetteFromText). Each is cropped to its bounds and
 
 ## `engine/include/okay/Modeling/Modifiers.hpp`
 
@@ -308,10 +310,12 @@ Back to the [code index](../code_index.md). 28 headers, 288 names.
 
 ## `engine/include/okay/Modeling/Remesh.hpp`
 
-- `TrisToQuads` function, line 21: Pair triangles into quads. Two triangles that share an edge become one quad when the four corners are all convex, the two
-- `QuadRemeshOptions` struct, line 23
-- `QuadRemeshReport` struct, line 29
-- `QuadRemesh` function, line 35: Build a new PolyMesh from the surface of 'src'. An empty mesh, or one with no valid triangle, gives ok = false and an empty result.
+- `TrisToQuads` function, line 33: Pair triangles into quads. Two triangles that share an edge become one quad when the four corners are all convex, the two
+- `RemeshQuality` struct, line 36: How close a rebuilt surface is to its source and how well its faces are shaped.
+- `QuadRemeshOptions` struct, line 47
+- `QuadRemeshReport` struct, line 58
+- `QuadRemesh` function, line 65: Build a new PolyMesh from the surface of 'src'. An empty mesh, or one with no valid triangle, gives ok = false and an empty result.
+- `MeasureRemesh` function, line 68: Measure 'low' against 'high' (about 'samples' source points are measured back onto the low model).
 
 ## `engine/include/okay/Modeling/ScreenSelect.hpp`
 
@@ -330,14 +334,17 @@ Back to the [code index](../code_index.md). 28 headers, 288 names.
 - `SculptFalloffWord` function, line 57
 - `SculptFalloffFromWord` function, line 58
 - `SculptWeight` function, line 60: The weight at 'distance' from the middle of a brush of 'radius' (0 at or past the radius).
-- `SculptStrokeOptions` struct, line 62
-- `SculptStrokeReport` struct, line 75
-- `SculptStroke` function, line 88: One stroke along 'path' (one point = one dab). The mesh is changed in place. A NaN in any number, a radius of 0
-- `SculptPanelLine` function, line 94: A panel line (hard-surface detail): a groove 'width' wide and 'depth' deep where the surface crosses the plane
-- `SculptDisplaceImage` function, line 100: Detail from a height picture: every corner moves along its facing by 'amount' x (grey - 'mid'), the grey (0..1, the
-- `SculptMaskClear` function, line 104: Mask helpers on Mesh::sculptMask: clear it, invert it, or hold every corner whose facing is within 'degrees' of 'dir'.
-- `SculptMaskInvert` function, line 105
-- `SculptMaskByFacing` function, line 106
+- `SculptSnap` enum, line 64: How a stroke's points are put on the surface before the stroke, so a point given roughly (in front of a face, beside
+- `SculptSnapWord` function, line 73: "off", "nearest", "along_x", "along_y", "along_z", "toward_axis", and back (-1 when unknown).
+- `SculptSnapFromWord` function, line 74
+- `SculptStrokeOptions` struct, line 76
+- `SculptStrokeReport` struct, line 90
+- `SculptStroke` function, line 103: One stroke along 'path' (one point = one dab). The mesh is changed in place. A NaN in any number, a radius of 0
+- `SculptPanelLine` function, line 109: A panel line (hard-surface detail): a groove 'width' wide and 'depth' deep where the surface crosses the plane
+- `SculptDisplaceImage` function, line 115: Detail from a height picture: every corner moves along its facing by 'amount' x (grey - 'mid'), the grey (0..1, the
+- `SculptMaskClear` function, line 119: Mask helpers on Mesh::sculptMask: clear it, invert it, or hold every corner whose facing is within 'degrees' of 'dir'.
+- `SculptMaskInvert` function, line 120
+- `SculptMaskByFacing` function, line 121
 
 ## `engine/include/okay/Modeling/SelectOps.hpp`
 

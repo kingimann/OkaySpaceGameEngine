@@ -226,9 +226,12 @@ void TestRegistry() {
     for (const char* need : {"model.guide", "model.ops", "model.apply", "model.info", "model.faces", "model.pick", "model.check", "model.shape",
                              "model.template.list", "model.template.make", "model.template.set", "model.template.randomise",
                              "model.template.check", "model.save", "model.parts", "model.repair", "model.views", "model.compare",
-                             "model.bake", "model.lod", "model.collision", "model.separate", "model.rig", "model.material", "model.build", "model.measure", "model.sculpt", "model.detail_image", "model.to_game_ready"})
+                             "model.bake", "model.lod", "model.collision", "model.separate", "model.rig", "model.material", "model.build", "model.measure", "model.sculpt", "model.detail_image", "model.to_game_ready",
+                             "model.recipe.make", "model.recipe.run", "model.recipe.edit", "model.recipe.list", "model.recipe.save", "model.recipe.describe",
+                             "model.part.list", "model.part.name", "model.part.select", "model.part.edit", "model.feature.list", "model.feature.set", "model.feature.remove",
+                             "model.modifier.list", "model.modifier.add", "model.modifier.set", "model.modifier.move", "model.modifier.remove", "model.modifier.apply"})
         if (!all.Find(need)) { std::cout << "  missing: " << need << "\n"; CHECK(false); }
-    CHECK(all.List("model.").size() == 29);
+    CHECK(all.List("model.").size() == 48);   // 29, and 19 for recipes, parts, features and the modifier stack (modeling lane B)
 }
 
 /// Run a command on the editor host, report a failure in the test output.

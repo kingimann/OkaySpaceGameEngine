@@ -8,7 +8,9 @@
 //   AutomationModelMaterial.cpp     how it looks: material, bake, detail_image
 //   AutomationModelOrganic.cpp      sculpt strokes and rigging: sculpt, rig
 //   AutomationModelGameReady.cpp    the game copy: to_game_ready, lod, collision
-//   AutomationModelBuild.cpp        model.build, model.measure and the recipes
+//   AutomationModelBuild.cpp        model.build, model.measure and the sculpt recipes
+//   AutomationModelRecipe.cpp       recipes as data, parts and features: model.recipe.*, model.part.*, model.feature.*
+//   AutomationModelModifiers.cpp    the modifier stack: model.modifier.*
 // These helpers were the top of AutomationModeling.cpp; they are unchanged. Internal to those files.
 // Written on those APIs; the only logic here is reading JSON and writing JSON. Our own code and names.
 #include "AutomationEditor.hpp"
@@ -143,10 +145,10 @@ inline bool OnlyKeys(const Value& o, std::initializer_list<const char*> known, c
     return true;
 }
 
-/// A pick rule: {side, facing, within, boxMin, boxMax, wholeInBox, slot, like, likeBy, tolerance, partOf, minArea, maxArea}.
+/// A pick rule: {side, facing, within, boxMin, boxMax, wholeInBox, slot, like, likeBy, tolerance, partOf, minArea, maxArea, part}.
 inline bool ReadRule(const Value& o, om::FaceRule& rule, std::string& why) {
     if (!o.IsObject()) { why = "A pick rule is an object, such as {\"side\": \"+y\"}."; return false; }
-    if (!OnlyKeys(o, {"side", "facing", "within", "boxMin", "boxMax", "wholeInBox", "slot", "like", "likeBy", "tolerance", "partOf", "minArea", "maxArea"}, "A pick rule", why)) return false;
+    if (!OnlyKeys(o, {"side", "facing", "within", "boxMin", "boxMax", "wholeInBox", "slot", "like", "likeBy", "tolerance", "partOf", "minArea", "maxArea", "part"}, "A pick rule", why)) return false;
     double n = 0;
     if (const Value* v = o.Get("side")) {
         Vec3 dir;
@@ -195,6 +197,10 @@ inline bool ReadRule(const Value& o, om::FaceRule& rule, std::string& why) {
         rule.useArea = true;
         rule.minArea = (float)mn;
         rule.maxArea = (float)mx;
+    }
+    if (const Value* v = o.Get("part")) {
+        if (!v->IsString() || v->string.empty()) { why = "'part' is a part's name, such as \"seat\" or \"leg/2\" (model.part.list lists them)."; return false; }
+        rule.part = v->string;
     }
     return true;
 }
@@ -569,6 +575,8 @@ void AddModelInspectCommands(ModelCommandAdder& r);     ///< AutomationModelInsp
 void AddModelMaterialCommands(ModelCommandAdder& r);    ///< AutomationModelMaterial.cpp
 void AddModelOrganicCommands(ModelCommandAdder& r);     ///< AutomationModelOrganic.cpp
 void AddModelGameReadyCommands(ModelCommandAdder& r);   ///< AutomationModelGameReady.cpp
+void AddModelRecipeCommands(ModelCommandAdder& r);      ///< AutomationModelRecipe.cpp (model.recipe.*, model.part.*, model.feature.*)
+void AddModelModifierCommands(ModelCommandAdder& r);    ///< AutomationModelModifiers.cpp (model.modifier.*)
 
 } // namespace modelkit
 

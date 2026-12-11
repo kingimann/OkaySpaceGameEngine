@@ -2,7 +2,7 @@
 
 # Code index: engine-Modeling
 
-Back to the [code index](../code_index.md). 28 headers, 295 names.
+Back to the [code index](../code_index.md). 29 headers, 308 names.
 
 ## `engine/include/okay/Modeling/Arrange.hpp`
 
@@ -167,18 +167,18 @@ Back to the [code index](../code_index.md). 28 headers, 295 names.
 - `FaceList` struct, line 53
 - `DescribeFaces` function, line 65: Faces 'first' .. 'first + max - 1' (max is held to 1..kMaxFaceRows, first to 0 or more). Ask again with
 - `FaceRule` struct, line 70: ---- Pick faces by rule ------------------------------------------------------------------------------
-- `SideDirection` function, line 87: The unit direction of a side word ("+x" .. "-z", also "x" for "+x"). False for any other word.
-- `PickFaces` function, line 92: The triangle numbers of every face the rule picks, in rising order, whole faces only (both triangles of a
-- `MeshFaces` class, line 102: ---- The polygons, worked out once ---------------------------------------------------------------------
-- `SlotColourUse` struct, line 126: ---- Summary -----------------------------------------------------------------------------------------
-- `MeshSummary` struct, line 127
-- `SummariseMesh` function, line 140
-- `MeshCheckLimits` struct, line 144: ---- Health report -----------------------------------------------------------------------------------
-- `MeshCheckRow` struct, line 160
-- `MeshCheckReport` struct, line 170
-- `CheckMesh` function, line 214: A mesh over Mesh::kMaxTriangles (kMaxDetailTriangles with highDetail), or one with a corner that is not a number, is not walked further: the rows
-- `MeshRepairReport` struct, line 217: What RepairMesh did and what is left.
-- `RepairMesh` function, line 226: Fix what can be fixed safely, in this order: join corners at one place, remove triangles with no area, remove
+- `SideDirection` function, line 88: The unit direction of a side word ("+x" .. "-z", also "x" for "+x"). False for any other word.
+- `PickFaces` function, line 93: The triangle numbers of every face the rule picks, in rising order, whole faces only (both triangles of a
+- `MeshFaces` class, line 103: ---- The polygons, worked out once ---------------------------------------------------------------------
+- `SlotColourUse` struct, line 127: ---- Summary -----------------------------------------------------------------------------------------
+- `MeshSummary` struct, line 128
+- `SummariseMesh` function, line 141
+- `MeshCheckLimits` struct, line 145: ---- Health report -----------------------------------------------------------------------------------
+- `MeshCheckRow` struct, line 161
+- `MeshCheckReport` struct, line 171
+- `CheckMesh` function, line 215: A mesh over Mesh::kMaxTriangles (kMaxDetailTriangles with highDetail), or one with a corner that is not a number, is not walked further: the rows
+- `MeshRepairReport` struct, line 218: What RepairMesh did and what is left.
+- `RepairMesh` function, line 227: Fix what can be fixed safely, in this order: join corners at one place, remove triangles with no area, remove
 
 ## `engine/include/okay/Modeling/MeshExport.hpp`
 
@@ -239,10 +239,10 @@ Back to the [code index](../code_index.md). 28 headers, 295 names.
 ## `engine/include/okay/Modeling/Modifiers.hpp`
 
 - `MeshModifier` struct, line 19
-- `SameModifiers` function, line 66: True when two stacks have the same modifiers with the same settings.
-- `ModifierContext` struct, line 69: What a modifier may need besides the mesh.
-- `SamplePath` function, line 86: 'count' points spaced evenly by length along the polyline (a lone point stays put), each with the
-- `ModifierInputHash` function, line 89: A fingerprint of everything that decides a stack's result: the base mesh, the
+- `SameModifiers` function, line 81: True when two stacks have the same modifiers with the same settings.
+- `ModifierContext` struct, line 84: What a modifier may need besides the mesh.
+- `SamplePath` function, line 101: 'count' points spaced evenly by length along the polyline (a lone point stays put), each with the
+- `ModifierInputHash` function, line 104: A fingerprint of everything that decides a stack's result: the base mesh, the
 
 ## `engine/include/okay/Modeling/Multires.hpp`
 
@@ -301,6 +301,22 @@ Back to the [code index](../code_index.md). 28 headers, 295 names.
 - `PositionKey` struct, line 32
 - `KeyOfPosition` function, line 38: The key of a position on a grid of 'stepsPerUnit' steps per unit (1e5 = corners closer than 0.00001 are one).
 - `PositionKeyHash` struct, line 42: For std::unordered_map<PositionKey, ...>. Unsigned arithmetic only, so it cannot overflow.
+
+## `engine/include/okay/Modeling/Recipe.hpp`
+
+- `Problem` struct, line 40: Where a recipe is wrong ("parts[2].at[1]") and what is wrong there, in plain words.
+- `Param` struct, line 46: One parameter a recipe takes.
+- `Node` struct, line 56: One thing Expand made: a part (a mesh of its own) or a group (a "use" of another recipe, holding its parts).
+- `Options` struct, line 75
+- `Expansion` struct, line 88
+- `Expand` function, line 99: Work a recipe out (see the file comment). Never throws; a wrong recipe gives ok = false and the problem's path.
+- `ReadParams` function, line 101: A recipe's parameters (in their order). False with 'problem' for a malformed "params".
+- `Describe` function, line 103: A short description: {name, about, kind, params: [{id, kind, default, min, max, choices, about}], parts, uses}.
+- `Builtin` struct, line 106: The built-in recipes (the props model.build used to keep as parts lists, a chair, a table, a table set ...).
+- `Builtins` function, line 107
+- `FindBuiltin` function, line 109: A built-in recipe by id or word ("table lamp", "table_lamp", "Table-Lamp"). False when there is none.
+- `WordKey` function, line 111: "Table Lamp", "table_lamp" and "table-lamp" all read as "table lamp".
+- `IdUnder` function, line 114: True when 'id' is 'key' or inside it ("leg/2" is inside "leg"; "chair/1/seat" is inside "chair/1").
 
 ## `engine/include/okay/Modeling/Reference.hpp`
 

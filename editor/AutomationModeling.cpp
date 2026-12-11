@@ -437,7 +437,7 @@ const char* Guide() {
            "- A face is what a person sees (a square side is one face). The tools take triangle numbers: a flat four-sided face is two of them. "
            "model.faces lists each face with its triangle numbers, centre, facing and area; model.pick finds faces by rule.\n"
            "- A pick rule: {side: \"+y\"} (faces that face up), {facing: [x,y,z], within: degrees}, {boxMin, boxMax}, {slot}, {like: triangle, likeBy: facing|area|slot|plane}, "
-           "{partOf: triangle}, {minArea, maxArea}. Parts of a rule narrow each other.\n"
+           "{partOf: triangle}, {part: \"seat\" (a named part)}, {minArea, maxArea}. Parts of a rule narrow each other.\n"
            "- model.ops lists the operations; model.ops {op} gives one operation's settings with unit, lowest, highest and default. Good widths and distances are about a tenth of the model's longest side.\n"
            "- model.apply runs one operation, or 'steps' (up to 64) as ONE undo step: all of them or none. A step takes 'faces' or a 'pick' rule; the rule reads the model as the steps before left it. "
            "Push out and Inset keep the picked numbers valid (they are the moved or inner face). After any other operation the numbers change: read the faces again.\n"
@@ -473,7 +473,7 @@ void AddModelingCommands(Registry& registry) {
                Arg("faces", ParamType::Array, "Triangle numbers (model.faces and model.pick give them; a flat four-sided face is two)."),
                Arg("edges", ParamType::Array, "Edges as pairs of corner numbers: [[0,1],[2,3]]."),
                Arg("corners", ParamType::Array, "Corner (vertex) numbers."),
-               Arg("pick", ParamType::Object, "A rule instead of 'faces': {side: \"+y\"}, {facing: [x,y,z], within: degrees}, {boxMin, boxMax, wholeInBox}, {slot}, {like: triangle, likeBy: facing|area|slot|plane, tolerance}, {partOf: triangle}, {minArea, maxArea}."),
+               Arg("pick", ParamType::Object, "A rule instead of 'faces': {side: \"+y\"}, {facing: [x,y,z], within: degrees}, {boxMin, boxMax, wholeInBox}, {slot}, {like: triangle, likeBy: facing|area|slot|plane, tolerance}, {partOf: triangle}, {part: \"seat\" (a named part)}, {minArea, maxArea}."),
                Arg("other", ParamType::String, "The second model's object, for an operation that needs one (boolean). It is used where it stands in the scene."),
                Arg("steps", ParamType::Array, "Up to 64 steps, each {op, args, faces | edges | corners | pick, other}. A step's pick rule reads the model as the steps before left it."),
                Arg("strength", ParamType::Number, "Older ids only (smooth, squash, round.it, round.corners): 0.1 to 1."),
@@ -512,7 +512,7 @@ void AddModelingCommands(Registry& registry) {
               }, {code::NotFound, code::InvalidParams, code::Refused}));
 
     r.Add(EditorCommand("model.pick", "Find faces of an object's model by rule and get their triangle numbers: facing a side or a direction, inside a box, in a slot, like another face, the separate part a face belongs to, or by area. Nothing is changed; model.apply takes the same rule in 'pick'.",
-              {kObject, Arg("rule", ParamType::Object, "{side: \"+y\"} (+y is up), {facing: [x,y,z], within: degrees}, {boxMin: [x,y,z], boxMax: [x,y,z], wholeInBox}, {slot}, {like: triangle, likeBy: facing|area|slot|plane, tolerance}, {partOf: triangle}, {minArea, maxArea}; parts narrow each other.", true)},
+              {kObject, Arg("rule", ParamType::Object, "{side: \"+y\"} (+y is up), {facing: [x,y,z], within: degrees}, {boxMin: [x,y,z], boxMax: [x,y,z], wholeInBox}, {slot}, {like: triangle, likeBy: facing|area|slot|plane, tolerance}, {partOf: triangle}, {part: \"seat\" (a named part)}, {minArea, maxArea}; parts narrow each other.", true)},
               "{faceCount, triangleCount, triangles, truncated}", 0, [](Call& c, EditorState& ed) {
                   Error e;
                   okay::MeshRenderer* mr = MeshOf(c, ed, e);
@@ -746,6 +746,8 @@ void AddModelingCommands(Registry& registry) {
     AddModelMaterialCommands(r);
     AddModelOrganicCommands(r);
     AddModelGameReadyCommands(r);
+    AddModelRecipeCommands(r);
+    AddModelModifierCommands(r);
     AddModelBuildCommands(registry);
 }
 

@@ -268,9 +268,27 @@ from running throw-away code (script.run) to writing the game's own scripts:
 Audit part C4. `model.build` (parts with real sizes, colours, smooth shading and model.apply steps under one object,
 ONE undo step), `model.measure` (sizes from the model's foot, floating parts, mesh checks, the real thing's usual sizes
 with `as`), `model.template.make` taking a plain word ("chair", "car", "table lamp": a template's start design or a
-parts recipe; `model.template.list` lists the words), and `viewport.screenshot` `sides` (up to six framed views in one
+built-in recipe; `model.template.list` lists the words), and `viewport.screenshot` `sides` (up to six framed views in one
 picture). The prompt teaches block out - measure - look - refine. Geometry the modeling system lacks is listed in the
 audit's C4 for the modeling system's own work.
+
+## Recipes as data, parts, features and the modifier stack (modeling lane B, 2026-12-11)
+
+`model.recipe.make` builds a whole model from ONE call: a JSON part graph (`okay/Modeling/Recipe.hpp`) with
+parameters (types, ranges, defaults, `vary`), vars, expressions over them and over earlier parts' boxes (`seat.top`),
+repeats, conditions, other recipes as parts (`use` / `with`), guided templates as parts, seeded variation
+(`rand(lo, hi)` drawn from the seed and the part's id) and per-part `ops` steps that are the part's features. Each part
+is an object with its id on its faces (`Mesh::triPart`); the recipe, values, seed and per-part overrides stay on the
+model's root (`GameObject::modelRecipe`, scene record `modelrecipe`). `model.recipe.edit` (values, seed, one node's
+fields, a new recipe) works it out again and rebuilds only the parts whose signature changed; `run` checks a recipe
+without making anything; `list`, `save` (Assets/Recipes/*.okayrecipe), `describe`. A wrong recipe changes nothing and
+answers InvalidParams with `details.path` ("parts[3].at[1]"). `model.build` is the same builder (a parts list is a
+recipe without parameters; its old parts table is the built-in recipes). `model.part.list / name / select / edit` work
+on any model with part names (recipes, guided templates, named faces); the pick rule `{"part": "seat"}` gives
+model.apply one part. `model.feature.list / set / remove` change one part's ops step and rebuild only those parts.
+`model.modifier.list / add / set / move / remove / apply` drive the Modifiers stack (now also weld, smooth, shrink
+wrap, lattice, weighted normals, UV project, triangulate, edge split; smooth, shrink wrap and lattice can be limited to
+parts). Not done: a "recipe" modifier (the part builder lives in the editor, so a player could not rebuild it).
 
 ## The real picture (round 6)
 
@@ -361,6 +379,8 @@ does the work:
 | script.run | `engine/src/Automation/ScriptRun.cpp` | `CreateScriptVM` (OkayScriptVM, LuaScriptVM, JavaScriptVM), the shared script table |
 | script.read / write / edit / check / attach / detach | `engine/src/Automation/ScriptCommands.cpp` | `CreateScriptVM` + `ValidateAll`, `OkayApiUnknownName`, `FindRemovedApiUses`, `OkayApiHooks`, `StarterScriptSource`, `ScriptComponent`, `WriteAssetText` |
 | model.build, model.measure, the words model.template.make takes | `editor/AutomationModelBuild.cpp` | `modelcmd::Shape` / `Apply`, `Mesh::ComputeAutoSmoothNormals`, `CheckMesh`, `world::ObjectBounds`, the guided templates |
+| model.recipe.*, model.part.*, model.feature.* (and model.build's builder) | `editor/AutomationModelRecipe.cpp` | `okay::modeling::recipe::Expand` (Recipe.hpp), `modelcmd::Shape` / `Apply` / `TemplateMesh`, `Mesh::triPart` (AssignPart, DeleteFaces), `PickFaces` (FaceRule::part), `GameObject::modelRecipe` |
+| model.modifier.* | `editor/AutomationModelModifiers.cpp` | the MeshModifiers component (`Modeling/Modifiers.hpp`: ApplyModifier, EvaluateModifiers, Apply, ApplyAll, Move) |
 | play.test | `editor/AutomationEditor.cpp` | play.step's `PlayStepJob` with clicks and a report, `Camera::WorldToScreen`, the log ring |
 
 | api.describe / check, script.project / impact / sandbox / test / make_test / modules / add_module | `engine/src/Automation/ScriptTools.cpp`, `ScriptModules.cpp` | `OkayApiSignature`, `CheckOkayApiCalls`, `IScriptVM::ValidateAll`, `testing::PlayTest`, `scriptdbg::ScriptDebugger`, `VsEditGraph`, OkayBuilder's rules |

@@ -621,6 +621,7 @@ std::string SceneSerializer::Serialize(const Scene& scene) {
         if (go->uiDrawOrder != 0) out << "  uiorder " << go->uiDrawOrder << "\n";
         if (!go->sourceScene.empty()) out << "  srcscene " << Quote(go->sourceScene) << "\n";
         if (!go->prefabSource.empty()) out << "  prefab " << Quote(go->prefabSource) << "\n";
+        if (!go->modelRecipe.empty()) out << "  modelrecipe " << Quote(go->modelRecipe) << "\n";
         for (const auto& ov : go->prefabOverrides) out << "  override " << ov.object << " " << Quote(ov.line) << "\n";
         int parent = -1;
         if (t->Parent()) { auto pit = indexOf.find(t->Parent()->gameObject); if (pit != indexOf.end()) parent = pit->second; }
@@ -922,6 +923,7 @@ std::string SceneSerializer::SerializeObject(const GameObject& root) {
             if (it != localIndex.end()) pIdx = it->second;
         }
         if (!go->prefabSource.empty()) out << "  prefab " << Quote(go->prefabSource) << "\n";
+        if (!go->modelRecipe.empty()) out << "  modelrecipe " << Quote(go->modelRecipe) << "\n";
         for (const auto& ov : go->prefabOverrides) out << "  override " << ov.object << " " << Quote(ov.line) << "\n";
         out << "  parent " << pIdx << "\n";
         WriteComponents(out, go, &localIndex);

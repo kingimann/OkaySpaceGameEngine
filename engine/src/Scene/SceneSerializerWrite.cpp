@@ -567,7 +567,9 @@ void WriteComponentRecords(std::ostream& out, GameObject* go, const ObjectNumber
              ("w", m.width)("seg", m.segments)("ang", m.angle)
              .str("tgt", m.target)("op", m.boolOp)("vox", m.voxel)("cell", m.cellSize)
              ("str", m.strength)("freq", m.frequency)("seed", m.seed).b("bw", m.useBevelWeights);
-            if (m.type == MeshModifier::Type::CurveArray) {      // the curve: "x,y,z;x,y,z;..."
+            if (m.type >= MeshModifier::Type::Weld)               // the settings the later types added
+                k("dist", m.distance)("it", m.iterations)("fac", m.factor)("mode", m.mode).str("parts", m.parts);
+            if (m.type == MeshModifier::Type::CurveArray || m.type == MeshModifier::Type::Lattice) {      // the curve (the cage's offsets): "x,y,z;x,y,z;..."
                 std::ostringstream pt;
                 for (std::size_t i = 0; i < m.path.size(); ++i)
                     pt << (i ? ";" : "") << m.path[i].x << "," << m.path[i].y << "," << m.path[i].z;

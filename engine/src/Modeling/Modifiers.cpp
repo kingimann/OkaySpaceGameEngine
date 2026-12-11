@@ -1,5 +1,6 @@
 #include <chrono>
 #include "okay/Modeling/Modifiers.hpp"
+#include "okay/Modeling/Measure.hpp"
 #include "okay/Modeling/PolyMesh.hpp"
 #include "okay/Modeling/PolyOps.hpp"
 #include "okay/Components/MeshRenderer.hpp"
@@ -24,6 +25,14 @@ const char* MeshModifier::TypeName(Type t) {
         case Type::Decimate:    return "Decimate";
         case Type::Displace:    return "Displace";
         case Type::CurveArray:  return "Array Along Curve";
+        case Type::Weld:        return "Weld";
+        case Type::Smooth:      return "Smooth";
+        case Type::Shrinkwrap:  return "Shrink Wrap";
+        case Type::Lattice:     return "Lattice";
+        case Type::WeightedNormals: return "Weighted Normals";
+        case Type::UVProject:   return "UV Project";
+        case Type::Triangulate: return "Triangulate";
+        case Type::EdgeSplit:   return "Edge Split";
         default:                return "?";
     }
 }
@@ -42,6 +51,7 @@ bool SameModifiers(const std::vector<MeshModifier>& a, const std::vector<MeshMod
             x.target != y.target || x.boolOp != y.boolOp || x.voxel != y.voxel || x.cellSize != y.cellSize ||
             x.strength != y.strength || x.frequency != y.frequency || x.seed != y.seed ||
             x.align != y.align || x.useBevelWeights != y.useBevelWeights || x.path.size() != y.path.size() ||
+            x.distance != y.distance || x.iterations != y.iterations || x.factor != y.factor || x.mode != y.mode || x.parts != y.parts ||
             !std::equal(x.path.begin(), x.path.end(), y.path.begin(), [](const Vec3& a, const Vec3& b) { return a.x == b.x && a.y == b.y && a.z == b.z; }))
             return false;
     }
@@ -55,6 +65,11 @@ MeshModifier MeshModifier::Make(Type t) {
         m.count = 8;
         m.path = {{0, 0, 0}, {1, 0.6f, 0}, {2, 0.9f, 0}, {3, 0.6f, 0}, {4, 0, 0}};
     }
+    if (t == Type::Lattice) { m.path.assign(8, Vec3{0, 0, 0}); m.factor = 1.0f; }
+    if (t == Type::Shrinkwrap) { m.distance = 0.0f; m.factor = 1.0f; }
+    if (t == Type::WeightedNormals) m.factor = 1.0f;
+    if (t == Type::UVProject) { m.factor = 1.0f; m.levels = 1; }
+    if (t == Type::Smooth) m.iterations = 5;
     return m;
 }
 
@@ -198,6 +213,57 @@ void HashMesh(std::uint64_t& h, const Mesh& m) {
 static bool ApplyModifierImpl(const Mesh& in, const MeshModifier& mod, const ModifierContext& ctx,
                               Mesh& out, std::string* error);
 
+// ---- Helpers of the deforming modifiers (Smooth, Shrink Wrap, Lattice) ----
+namespace {
+
+// The corners a modifier limited to parts may move: those of faces in a named part (or under it). Empty `parts`: all.
+std::vector<char> CornersInParts(const Mesh& m, const std::string& parts) {
+    std::vector<char> on(m.vertices.size(), parts.empty() ? 1 : 0);
+    if (parts.empty() || !m.HasParts()) return on;
+    std::vector<std::string> names;
+    std::size_t from = 0;
+    while (from <= parts.size()) {
+        std::size_t to = parts.find(',', from);
+        if (to == std::string::npos) to = parts.size();
+        std::string n = parts.substr(from, to - from);
+        while (!n.empty() && n.front() == ' ') n.erase(n.begin());
+        while (!n.empty() && n.back() == ' ') n.pop_back();
+        if (!n.empty()) names.push_back(n);
+        from = to + 1;
+    }
+    std::vector<char> partOn(m.partNames.size(), 0);
+    for (std::size_t p = 0; p < m.partNames.size(); ++p)
+        for (const std::string& n : names) {
+            const std::string& id = m.partNames[p];
+            if (id == n || (id.size() > n.size() && id.compare(0, n.size(), n) == 0 && id[n.size()] == '/')) partOn[p] = 1;
+        }
+    for (int t = 0; t < m.TriangleCount(); ++t) {
+        const int p = m.triPart[(std::size_t)t];
+        if (p >= 0 && p < (int)partOn.size() && partOn[(std::size_t)p])
+            for (int k = 0; k < 3; ++k) on[(std::size_t)m.triangles[(std::size_t)t * 3 + k]] = 1;
+    }
+    return on;
+}
+
+// Normals from the faces round each corner, each face counted by its area to the power `power` (1 = by area, more =
+// the big faces win, so a bevelled box's flat sides stay flat), smooth inside `angle` and split across sharper edges.
+void WeightedNormals(Mesh& m, float angle, float power) {
+    m.ComputeAutoSmoothNormals(angle);   // splits the corners into smoothing groups (one vertex per group)
+    const int nt = m.TriangleCount();
+    std::vector<Vec3> sum(m.vertices.size(), Vec3{0, 0, 0});
+    for (int t = 0; t < nt; ++t) {
+        const int i0 = m.triangles[(std::size_t)t * 3], i1 = m.triangles[(std::size_t)t * 3 + 1], i2 = m.triangles[(std::size_t)t * 3 + 2];
+        const Vec3 n = Vec3::Cross(m.vertices[(std::size_t)i1] - m.vertices[(std::size_t)i0], m.vertices[(std::size_t)i2] - m.vertices[(std::size_t)i0]);
+        const float twice = n.Magnitude();
+        if (twice < 1e-12f) continue;
+        const Vec3 w = n * (std::pow(twice * 0.5f, power) / twice);
+        for (int k = 0; k < 3; ++k) sum[(std::size_t)m.triangles[(std::size_t)t * 3 + k]] += w;
+    }
+    m.normals.resize(m.vertices.size());
+    for (std::size_t v = 0; v < sum.size(); ++v) if (sum[v].SqrMagnitude() > 1e-24f) m.normals[v] = sum[v].Normalized();
+}
+} // namespace
+
 bool ApplyModifier(const Mesh& in, const MeshModifier& mod, const ModifierContext& ctx,
                    Mesh& out, std::string* error) {
     const bool ok = ApplyModifierImpl(in, mod, ctx, out, error);
@@ -212,7 +278,7 @@ static bool ApplyModifierImpl(const Mesh& in, const MeshModifier& mod, const Mod
     out = in;
     // A setting that is NaN or infinite (a hand-edited scene can hold one) would turn the whole mesh into NaN.
     {
-        float sum = mod.offset.x + mod.offset.y + mod.offset.z + mod.thickness + mod.width + mod.angle + mod.voxel + mod.cellSize + mod.strength + mod.frequency;
+        float sum = mod.offset.x + mod.offset.y + mod.offset.z + mod.thickness + mod.width + mod.angle + mod.voxel + mod.cellSize + mod.strength + mod.frequency + mod.distance + mod.factor;
         for (const Vec3& q : mod.path) sum += q.x + q.y + q.z;
         if (!std::isfinite(sum)) { if (error) *error = "A setting is not a number"; return false; }
     }
@@ -349,6 +415,93 @@ static bool ApplyModifierImpl(const Mesh& in, const MeshModifier& mod, const Mod
             SyncPolyFace(out);
             return true;
         }
+        case T::Weld: {
+            out.WeldVertices(std::max(0.0f, mod.distance));
+            SyncPolyFace(out);
+            return true;
+        }
+        case T::Smooth: {
+            const std::vector<char> on = CornersInParts(in, mod.parts);
+            const int passes = std::clamp(mod.iterations, 0, 200);
+            for (int i = 0; i < passes; ++i) out.Smooth(std::clamp(mod.factor, -1.0f, 1.0f));
+            for (std::size_t v = 0; v < on.size() && v < out.vertices.size(); ++v) if (!on[v]) out.vertices[v] = in.vertices[v];
+            if (in.HasNormals()) out.RefreshNormals();
+            return true;
+        }
+        case T::Shrinkwrap: {
+            const MeshRenderer* tmr = FindTarget(ctx, mod.target);
+            if (!tmr) { if (error) *error = mod.target.empty() ? "Pick an object to wrap onto" : "No mesh object named \"" + mod.target + "\""; return false; }
+            Mesh onto = tmr->DisplayMesh();
+            if (onto.triangles.empty()) { if (error) *error = "The target has no mesh"; return false; }
+            const Mat4 m = TargetToOwner(ctx, tmr);
+            for (Vec3& v : onto.vertices) v = m.MultiplyPoint(v);
+            const std::vector<char> on = CornersInParts(in, mod.parts);
+            const std::size_t work = in.vertices.size() * (std::size_t)onto.TriangleCount();
+            if (work > 60000000u) { if (error) *error = "The two models are too big to wrap one onto the other here (simplify one)"; return false; }
+            const float k = std::clamp(mod.factor, 0.0f, 1.0f);
+            for (std::size_t v = 0; v < in.vertices.size(); ++v) {
+                if (!on[v]) continue;
+                const Vec3 p = in.vertices[v];
+                float best = 3.4e38f;
+                Vec3 hit = p, nrm{0, 1, 0};
+                for (int t = 0; t < onto.TriangleCount(); ++t) {
+                    const Vec3& a = onto.vertices[(std::size_t)onto.triangles[(std::size_t)t * 3]];
+                    const Vec3& b = onto.vertices[(std::size_t)onto.triangles[(std::size_t)t * 3 + 1]];
+                    const Vec3& c = onto.vertices[(std::size_t)onto.triangles[(std::size_t)t * 3 + 2]];
+                    const Vec3 q = modeling::ClosestOnTriangle(p, a, b, c);
+                    const float d = (q - p).SqrMagnitude();
+                    if (d < best) { best = d; hit = q; nrm = Vec3::Cross(b - a, c - a); }
+                }
+                if (nrm.SqrMagnitude() > 1e-24f) nrm = nrm.Normalized();
+                const Vec3 target = hit + nrm * mod.distance;
+                out.vertices[v] = p + (target - p) * k;
+            }
+            if (in.HasNormals()) out.RefreshNormals();
+            return true;
+        }
+        case T::Lattice: {
+            if (mod.path.size() != 8) { if (error) *error = "A lattice has eight corner offsets"; return false; }
+            Vec3 lo, hi;
+            in.Bounds(lo, hi);
+            const Vec3 size = hi - lo;
+            const std::vector<char> on = CornersInParts(in, mod.parts);
+            for (std::size_t v = 0; v < in.vertices.size(); ++v) {
+                if (!on[v]) continue;
+                const Vec3& p = in.vertices[v];
+                const float u[3] = {size.x > 1e-9f ? (p.x - lo.x) / size.x : 0.5f, size.y > 1e-9f ? (p.y - lo.y) / size.y : 0.5f, size.z > 1e-9f ? (p.z - lo.z) / size.z : 0.5f};
+                Vec3 off{0, 0, 0};
+                for (int c = 0; c < 8; ++c) {
+                    const float w = ((c & 1) ? u[0] : 1 - u[0]) * ((c & 2) ? u[1] : 1 - u[1]) * ((c & 4) ? u[2] : 1 - u[2]);
+                    off += mod.path[(std::size_t)c] * w;
+                }
+                out.vertices[v] = p + off * mod.factor;
+            }
+            if (in.HasNormals()) out.RefreshNormals();
+            return true;
+        }
+        case T::WeightedNormals: {
+            WeightedNormals(out, std::clamp(mod.angle, 0.0f, 180.0f), std::clamp(mod.factor, 0.0f, 8.0f));
+            return true;
+        }
+        case T::UVProject: {
+            const float tile = std::max(0.001f, mod.factor);
+            switch (mod.mode) {
+                case 1: out.ProjectUVPlanar(std::clamp(mod.levels, 0, 2), tile); break;
+                case 2: out.ProjectUVCylinder(tile); break;
+                case 3: out.ProjectUVSphere(tile); break;
+                default: out.ProjectUVBox(tile); break;
+            }
+            return true;
+        }
+        case T::Triangulate: {
+            out.polyFace.resize((std::size_t)out.TriangleCount());
+            for (std::size_t t = 0; t < out.polyFace.size(); ++t) out.polyFace[t] = (int)t;   // every triangle a face of its own
+            return true;
+        }
+        case T::EdgeSplit: {
+            out.ComputeAutoSmoothNormals(std::clamp(mod.angle, 0.0f, 180.0f));   // corners split along the sharper edges
+            return true;
+        }
         default:
             if (error) *error = "Unknown modifier";
             return false;
@@ -414,10 +567,15 @@ std::uint64_t ModifierInputHash(const Mesh& base, const std::vector<MeshModifier
                               m.voxel, m.cellSize, m.strength, m.frequency};
         HashBytes(h, fl, sizeof fl);
         HashBytes(h, m.target.data(), m.target.size());
+        const int more[2] = {m.iterations, m.mode};
+        HashBytes(h, more, sizeof more);
+        const float moref[2] = {m.distance, m.factor};
+        HashBytes(h, moref, sizeof moref);
+        HashBytes(h, m.parts.data(), m.parts.size());
         const bool al = m.align; HashBytes(h, &al, sizeof al);
         const bool bw = m.useBevelWeights; HashBytes(h, &bw, sizeof bw);
         if (!m.path.empty()) HashBytes(h, m.path.data(), m.path.size() * sizeof(Vec3));
-        if (m.type == MeshModifier::Type::Boolean && m.enabled) {
+        if ((m.type == MeshModifier::Type::Boolean || m.type == MeshModifier::Type::Shrinkwrap) && m.enabled) {
             if (const MeshRenderer* tmr = FindTarget(ctx, m.target)) {
                 HashMesh(h, tmr->DisplayMesh());
                 Mat4 rel = TargetToOwner(ctx, tmr);

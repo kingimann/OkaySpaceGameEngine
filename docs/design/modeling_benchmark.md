@@ -87,6 +87,18 @@ Models: 45, passed: 1, average score: 0.76
 | unfamiliar | bench_with_lamp | no | 0.74 | 1.00 | 1.00 | 0.41 | 0.50 | 0.40 | 1.00 | 232 | 29 | silhouette |
 
 
+## After lane B (recipes as data, 2026-12-11)
+
+Same harness, same machine, after lane B: with the new builder alone (model.build now builds through the recipes) the
+result was unchanged (45 models, 1 passed, average 0.76). Seven models were then rewritten as one model.recipe.make
+call each, with a model.recipe.edit as their one change: the dining chair, the shop front and the five clothing items
+(now garments of their own, not the clothing part of the template human; they are not fitted to the benchmark adult).
+Result: **45 models, 7 passed, average 0.77**. Passing now: dining chair 0.89, shop front 0.87, stone tower 0.88,
+t-shirt 0.87, trousers 0.87, jacket 0.88, hat 0.86; the boots miss the outline gate (front 0.80,
+side 0.89, top 0.72: the hand-typed front and top outlines ask for different boot widths). The rewritten models pass integrity because each part is its own object (no crossing faces inside
+one mesh), and editability because a recipe edit rebuilds only the parts it changes. The cat, the unfamiliar five and
+the other stand-ins were not rewritten (not done: their outlines need more shaping work than this round had).
+
 ## What it says (in plain words)
 
 - Only the stone tower passes. Most models fail on two things: **parts that pass through each other** (32 of 45

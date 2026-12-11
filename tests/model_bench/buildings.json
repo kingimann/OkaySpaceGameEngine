@@ -313,13 +313,141 @@
    "object": "BenchShop",
    "steps": [
     {
-     "command": "model.template.make",
+     "command": "model.recipe.make",
      "args": {
-      "template": "building",
       "name": "BenchShop",
-      "start": "flat_block",
-      "values": {
-       "floors": 1
+      "recipe": {
+       "name": "Shop front",
+       "kind": "house",
+       "params": {
+        "width": {
+         "default": 8,
+         "min": 5,
+         "max": 14
+        },
+        "depth": {
+         "default": 6,
+         "min": 4,
+         "max": 10
+        },
+        "height": {
+         "default": 4.4,
+         "min": 3.5,
+         "max": 6.5
+        },
+        "awning": {
+         "default": 0.8,
+         "min": 0.3,
+         "max": 1.5
+        }
+       },
+       "vars": {
+        "front": "depth/2"
+       },
+       "parts": [
+        {
+         "name": "walls",
+         "shape": "box",
+         "size": [
+          "width",
+          "height - 0.3",
+          "depth"
+         ],
+         "at": [
+          0,
+          "(height - 0.3)/2",
+          0
+         ],
+         "color": "#c9b79c"
+        },
+        {
+         "name": "roof",
+         "shape": "box",
+         "size": [
+          "width + 0.2",
+          0.3,
+          "depth + 0.2"
+         ],
+         "at": [
+          0,
+          "height - 0.15",
+          0
+         ],
+         "color": "#5b5b5b"
+        },
+        {
+         "name": "door",
+         "shape": "box",
+         "size": [
+          1.0,
+          2.2,
+          0.08
+         ],
+         "at": [
+          0,
+          1.1,
+          "front + 0.04"
+         ],
+         "color": "#5a3a22"
+        },
+        {
+         "name": "display_window",
+         "repeat": {
+          "values": [
+           -1,
+           1
+          ],
+          "as": "s"
+         },
+         "shape": "box",
+         "size": [
+          "width*0.3",
+          1.8,
+          0.06
+         ],
+         "at": [
+          "s*(width*0.15 + 0.9)",
+          1.5,
+          "front + 0.03"
+         ],
+         "color": "#9fc6d8"
+        },
+        {
+         "name": "sign",
+         "shape": "box",
+         "size": [
+          "width*0.75",
+          0.6,
+          0.12
+         ],
+         "at": [
+          0,
+          "height - 0.75",
+          "front + 0.06"
+         ],
+         "color": "#2f4f6f"
+        },
+        {
+         "name": "awning",
+         "shape": "box",
+         "size": [
+          "width*0.8",
+          0.08,
+          "awning"
+         ],
+         "at": [
+          0,
+          2.65,
+          "front + awning/2"
+         ],
+         "rotation": [
+          12,
+          0,
+          0
+         ],
+         "color": "#b23a3a"
+        }
+       ]
       }
      }
     }
@@ -391,17 +519,15 @@
     ]
    },
    "edit": {
-    "command": "model.template.set",
+    "command": "model.recipe.edit",
     "args": {
      "object": "BenchShop",
-     "edited": "discard",
      "values": {
-      "overhang": 0.6
+      "awning": 1.2
      }
     },
     "changes": [
-     "roof",
-     "trim"
+     "awning"
     ]
    },
    "note": "No shop-front design: a one-storey flat-roofed block stands in (no shop window or sign)."

@@ -276,6 +276,18 @@ for new jobs. Names follow rule 19e (no "New", "V2").
 - **AI in few tokens:** one call with a 1-3 KB graph builds a whole chair with its features; one more call with
   `{"set": {"seat_h": 0.47}}` changes it. The answer is a summary (parts, sizes, check score), not geometry.
 
+**Lane B decisions (2026-12-11).** Built as `Modeling/Recipe.hpp` (the data form of guided modeling) and
+`editor/AutomationModelRecipe.cpp`. The parts JSON table is gone: its eight lists are built-in data recipes and
+model.build is the same builder. A recipe does not re-write what a template makes: a template is a part node
+(`"template": "furniture"`), as the built-in table set does. The duplicate builders `Mesh::Tree / House / Fence /
+StreetLamp / Rock` against the guided templates were compared and NOT merged in this round: the Mesh ones are named
+scene props rebuilt by name on load (scenes, Foliage, world.plant, renderer tests use them), so swapping their
+geometry changes every saved scene that has one; the merge needs its own change with a picture check of those
+scenes. Recipe parts are objects of their own under the model (not one joined mesh), so parts that touch do not count
+as crossing faces and an edit leaves the other objects untouched; the recipe rides on the root object in the scene
+(`modelrecipe`), not yet in `.okaymesh`. The expression language is UIVars' condition language, extended with
+arithmetic and functions (no second evaluator).
+
 ### 2.2 Semantic parts and features on the mesh
 
 - **Extends:** `Render/Mesh.hpp` (a per-triangle `triPart` beside `triSlot`, and a small part table: id, name, kind,

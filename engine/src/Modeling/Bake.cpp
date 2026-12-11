@@ -153,12 +153,12 @@ struct CurvatureField {
             const Vec3 n0 = TriangleFacing(m, ts[0]), n1 = TriangleFacing(m, ts[1]);
             if (Vec3::Dot(n0, n1) > cosSharp) { smoothNb[a].push_back(b); smoothNb[b].push_back(a); continue; }
             // Outside edge when the second face's far corner lies behind the first face.
-            Vec3 far = place[a];
+            Vec3 farCorner = place[a];
             for (int k = 0; k < 3; ++k) {
                 const int w2 = weld[(std::size_t)m.triangles[(std::size_t)ts[1] * 3 + k]];
-                if (w2 != a && w2 != b) far = m.vertices[(std::size_t)m.triangles[(std::size_t)ts[1] * 3 + k]];
+                if (w2 != a && w2 != b) farCorner = m.vertices[(std::size_t)m.triangles[(std::size_t)ts[1] * 3 + k]];
             }
-            const float sign = Vec3::Dot(n0, far - place[a]) < 0 ? 1.0f : -1.0f;
+            const float sign = Vec3::Dot(n0, farCorner - place[a]) < 0 ? 1.0f : -1.0f;
             segs.push_back({place[a], place[b], sign});
         }
         for (int s = 0; s < (int)segs.size(); ++s) {

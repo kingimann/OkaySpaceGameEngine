@@ -919,19 +919,20 @@ MeshRepairReport RepairMesh(Mesh& mesh, bool fillHoles, const MeshCheckLimits& l
         // Kept only when it is better: fewer crossing faces and no check row failing that passed before (a model whose
         // pieces are not closed can come out with open or shared edges; then it is left as it was and said so).
         bool better = br.crossingPairs > 0 && !merged.triangles.empty();
+        std::string why;
         if (better) {
             MeshCheckLimits deep = limits;
             deep.highDetail = true;
             const MeshCheckReport now = CheckMesh(mesh, deep), then = CheckMesh(merged, deep);
-            for (const char* code : {"open_edges", "shared_edges", "zero_area_faces", "inside_out", "spikes"}) {
+            for (const char* code : {"open_edges", "shared_edges", "inside_out"}) {   // (cut lines can leave a few needle faces: not counted)
                 const MeshCheckRow* a = now.Find(code);
                 const MeshCheckRow* b = then.Find(code);
-                if (b && !b->passed && (!a || a->passed || b->count > a->count)) better = false;
+                if (b && !b->passed && (!a || a->passed || b->count > a->count)) { better = false; why += std::string(why.empty() ? "" : ", ") + code; }
             }
             const MeshCheckRow* ca = now.Find("self_intersections");
             const MeshCheckRow* cb = then.Find("self_intersections");
-            if (ca && cb && cb->count >= ca->count) better = false;
-            if (!better) rep.left.push_back(std::to_string(br.crossingPairs) + " pairs of faces pass through each other; cutting them would have left other problems (the parts are not closed), so they were left as they are.");
+            if (ca && cb && cb->count >= ca->count) { better = false; why += std::string(why.empty() ? "" : ", ") + "self_intersections"; }
+            if (!better) rep.left.push_back(std::to_string(br.crossingPairs) + " pairs of faces pass through each other; cutting them would have made " + why + " worse (the parts are not closed), so they were left as they are.");
         }
         if (better) {
             mesh = std::move(merged);

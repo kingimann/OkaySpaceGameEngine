@@ -12,7 +12,7 @@ namespace okay {
 
 class MeshRenderer;
 
-class LODGroup : public Component {
+class LODGroup final : public Component {
 public:
     static constexpr int kMaxLevels = 6;
 

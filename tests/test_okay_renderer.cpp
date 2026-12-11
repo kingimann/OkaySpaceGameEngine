@@ -12,6 +12,12 @@
 #include "okay/Core/DisplaySettings.hpp"
 #include "okay/Components/WorldStreamer.hpp"
 #include "okay/Components/LODGroup.hpp"
+#include "okay/Components/MeshRenderer.hpp"
+#include "okay/Components/Camera.hpp"
+#include "okay/Components/Occluder.hpp"
+#include "okay/Components/Decal.hpp"
+#include "okay/Components/SkinnedMesh.hpp"
+#include "okay/Components/Character.hpp"
 #include "okay/Components/Water.hpp"
 #include "okay/Components/Light.hpp"
 #include "okay/Components/ParticleSystem.hpp"
@@ -24,7 +30,11 @@
 #include "okay/Render/DofMath.hpp"
 #include "okay/Render/Atmosphere.hpp"
 #include "okay/Scene/SceneSerializer.hpp"
+#include <algorithm>
+#include <chrono>
+#include <cmath>
 #include <filesystem>
+#include <type_traits>
 #include <fstream>
 #include "okay/Render/OkayRenderer/Textures.hpp"
 #include "okay/Optimize/MipBudget.hpp"
@@ -792,6 +802,73 @@ int main() {
                 CHECK(r->RenderScene(isl, ivp, info.eye, 160, 90, clear) != nullptr);   // it stands again
                 CHECK(passDraws() == still);
                 sc->Screen() = saved;
+            }
+
+            TEST_STEP("editor speed: each added object and light costs the shadow passes its own work only (counted and timed)");
+            if (sc) {
+                // The components every object is asked for every frame are final: a lookup is a type compare per component,
+                // never a dynamic_cast (the casts were a third of a 5000-object frame's CPU time, bench_okr_frame --scaling).
+                static_assert(std::is_final<MeshRenderer>::value && std::is_final<SkinnedMesh>::value && std::is_final<Character>::value &&
+                              std::is_final<Decal>::value && std::is_final<Water>::value && std::is_final<LODGroup>::value &&
+                              std::is_final<Occluder>::value && std::is_final<ParticleSystem>::value && std::is_final<Camera>::value,
+                              "the per-frame component lookups must not dynamic_cast");
+                // A ground, `cubes` cubes as the editor's Add Cube makes them, a sun and `lamps` point lights as Add Light
+                // makes them (range 12, shadows on), and as many empty objects: every frame's median CPU time on Noop.
+                struct Grid { Scene s{"grid"}; Vec3 eye; };
+                auto build = [](Grid& g, int cubes, int lamps) {
+                    const int side = std::max(1, (int)std::ceil(std::sqrt((double)cubes)));
+                    GameObject* ground = g.s.CreateGameObject("Ground");
+                    ground->AddComponent<MeshRenderer>()->mesh = Mesh::Cube(1.0f);
+                    ground->transform->localScale = Vec3{1.6f * (float)side + 8.0f, 1.0f, 1.6f * (float)side + 8.0f};
+                    ground->transform->localPosition = Vec3{0.0f, -0.5f, 0.0f};
+                    for (int i = 0; i < cubes; ++i) {
+                        GameObject* go = g.s.CreateGameObject("Cube");
+                        go->AddComponent<MeshRenderer>()->mesh = Mesh::Cube(1.0f);
+                        go->transform->localPosition = Vec3{((float)(i % side) - 0.5f * (float)side) * 1.6f, 0.5f, ((float)(i / side) - 0.5f * (float)side) * 1.6f};
+                    }
+                    for (int i = 0; i < lamps; ++i) {
+                        GameObject* go = g.s.CreateGameObject("Point Light");
+                        auto* l = go->AddComponent<Light>();
+                        l->type = Light::Type::Point; l->range = 12.0f;
+                        go->transform->localPosition = Vec3{(float)(i % 8) * 3.0f - 10.5f, 3.0f, (float)(i / 8) * 3.0f - 10.5f};
+                        g.s.CreateGameObject("Empty");
+                    }
+                    g.eye = Vec3{0.0f, 0.8f * 1.6f * (float)side + 6.0f, 1.6f * (float)side + 8.0f};
+                    SunAndStart(g.s);
+                };
+                auto frameMs = [&](Grid& g, SceneRenderer::Stats& st) {
+                    const Mat4 gvp = Mat4::Perspective(60.0f, 16.0f / 9.0f, 0.1f, 500.0f) * Mat4::LookAt(g.eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+                    ApplySceneLight(g.s);   // (as the editor does before each view: this scene's lights)
+                    std::vector<double> ms;
+                    for (int f = 0; f < 9; ++f) {
+                        const auto t0 = std::chrono::steady_clock::now();
+                        CHECK(r->RenderScene(g.s, gvp, g.eye, 160, 90, clear) != nullptr);
+                        if (f >= 2) ms.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+                    }
+                    st = sc->LastStats();
+                    std::sort(ms.begin(), ms.end());
+                    return ms[ms.size() / 2];
+                };
+                SceneRenderer::Stats few{}, many{}, lamp1{}, lamps{};
+                Grid g1, g2, g3, g4;
+                build(g1, 200, 0); build(g2, 2000, 0); build(g3, 100, 1); build(g4, 100, 64);
+                const double t1 = frameMs(g1, few), t2 = frameMs(g2, many), t3 = frameMs(g3, lamp1), t4 = frameMs(g4, lamps);
+                std::printf("  200 cubes %.2f ms, 2000 cubes %.2f ms (x%.1f); 100 cubes with 1 lamp %.2f ms, with 64 lamps %.2f ms (x%.1f)\n"
+                            "  64 lamps: %u casters listed, %u caster tests, %u cascades, %u lamp tiles, %u lights\n",
+                            t1, t2, t2 / t1, t3, t4, t4 / t3, lamps.casterList, lamps.casterTests, lamps.cascades, lamps.localShadowTiles, lamps.lights);
+                // Counted: the scene is walked once a frame for the shadows; each view tests only the casters (the lamps and
+                // the empty objects are never in that work), at most twice (its cache key and its draw).
+                CHECK(few.casterList == 201 && many.casterList == 2001 && lamps.casterList == 101);
+                CHECK(lamps.casterTests <= lamps.casterList * 2u * (lamps.cascades + lamps.localShadowTiles));
+                CHECK(lamps.localShadowTiles > 0);
+#if defined(NDEBUG) && !defined(__SANITIZE_ADDRESS__) && !defined(__SANITIZE_THREAD__)
+                // Timed (optimised builds only), generous for a busy machine: ten times the objects at most 30 times the
+                // frame (it is about 15 here: the per-object work grows a little with the scene's memory; a pass that
+                // walked the scene once per object would be about 100), and 64 shadowed lamps at most 3 times one lamp's
+                // frame (about 1.2 here).
+                CHECK(t2 <= 30.0 * t1);
+                CHECK(t4 <= 3.0 * t3);
+#endif
             }
 
             TEST_STEP("clustered lighting: past 16 lights where the device has compute (the fixed list of 16 elsewhere)");

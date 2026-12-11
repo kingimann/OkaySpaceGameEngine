@@ -1279,16 +1279,22 @@ fragment {
                                 float z0 = q.z + dot(grad, tp - q.xy);
                                 float l1 = 1.2 * pow(2.6, fract(k * 0.618034 + 0.5));
                                 float c0 = 1.0 - sampleCompare(shadowMap, at, z0);
-                                float c1 = 1.0 - sampleCompare(shadowMap, at, z0 + dzm * mpt * l1);
-                                float c2 = 1.0 - sampleCompare(shadowMap, at, z0 + dzm * mpt * l1 * 2.6);
-                                float c3 = 1.0 - sampleCompare(shadowMap, at, z0 + dzm * mpt * l1 * 6.76);
-                                float c4 = 1.0 - sampleCompare(shadowMap, at, z0 + dzm * mpt * l1 * 17.576);
-                                float c5 = 1.0 - sampleCompare(shadowMap, at, z0 + dzm * mpt * l1 * 45.6976);
-                                float c6 = 1.0 - sampleCompare(shadowMap, at, z0 + dzm * mpt * l1 * 118.8138);
                                 b0 += c0;
-                                // This tap's share of the integral over w of "still blocked at a penumbra of w" (trapezoids).
-                                integ += l1 * (0.5 * (c0 + c1) + 0.5 * (c1 + c2) * 1.6 + 0.5 * (c2 + c3) * 4.16 + 0.5 * (c3 + c4) * 10.816
-                                             + 0.5 * (c4 + c5) * 28.1216 + 0.5 * (c5 + c6) * 73.1162);
+                                // The ladder's depths are nearer the sun than the receiver's (dzm < 0), so a tap not blocked
+                                // at the receiver is not blocked at any of them: its six compares are 0 and its share of the
+                                // integral is 0. They are made only for a blocked tap (editor speed, 2026-12-11: a lit pixel
+                                // made 119 compares, now 17; the result is the same).
+                                if (c0 > 0.0) {
+                                    float c1 = 1.0 - sampleCompare(shadowMap, at, z0 + dzm * mpt * l1);
+                                    float c2 = 1.0 - sampleCompare(shadowMap, at, z0 + dzm * mpt * l1 * 2.6);
+                                    float c3 = 1.0 - sampleCompare(shadowMap, at, z0 + dzm * mpt * l1 * 6.76);
+                                    float c4 = 1.0 - sampleCompare(shadowMap, at, z0 + dzm * mpt * l1 * 17.576);
+                                    float c5 = 1.0 - sampleCompare(shadowMap, at, z0 + dzm * mpt * l1 * 45.6976);
+                                    float c6 = 1.0 - sampleCompare(shadowMap, at, z0 + dzm * mpt * l1 * 118.8138);
+                                    // This tap's share of the integral over w of "still blocked at a penumbra of w" (trapezoids).
+                                    integ += l1 * (0.5 * (c0 + c1) + 0.5 * (c1 + c2) * 1.6 + 0.5 * (c2 + c3) * 4.16 + 0.5 * (c3 + c4) * 10.816
+                                                 + 0.5 * (c4 + c5) * 28.1216 + 0.5 * (c5 + c6) * 73.1162);
+                                }
                             }
                             s = 12.0;   // no blocker found: lit
                             if (b0 > 0.02) {
@@ -1720,17 +1726,20 @@ fragment {
                                     float l1 = 1.2 * pow(2.6, fract(j * 0.618034 + 0.5));
                                     float cprev = 1.0 - sampleCompare(localShadowMap, lat, lq.z + zr);
                                     lb0 += cprev;
-                                    float wprev = 0.0;
-                                    float wk = l1;
-                                    for k in 0..6 {   // the compare depths of the six gaps (perspective: moved along the ray to the light)
-                                        float gk = min(wk * tw * dl / (lsz + wk * tw), dl * 0.98);
-                                        vec3 pk = sp0 + Lp * gk;
-                                        vec4 hk = tileM0 * pk.x + tileM1 * pk.y + tileM2 * pk.z + tileM3;
-                                        float ck = 1.0 - sampleCompare(localShadowMap, lat, hk.z / max(hk.w, 0.00001) + zr);
-                                        linteg += 0.5 * (cprev + ck) * (wk - wprev);
-                                        cprev = ck;
-                                        wprev = wk;
-                                        wk *= 2.6;
+                                    // (as the sun's: the gaps' depths are nearer the lamp, so an unblocked tap's six are 0)
+                                    if (cprev > 0.0) {
+                                        float wprev = 0.0;
+                                        float wk = l1;
+                                        for k in 0..6 {   // the compare depths of the six gaps (perspective: moved along the ray to the light)
+                                            float gk = min(wk * tw * dl / (lsz + wk * tw), dl * 0.98);
+                                            vec3 pk = sp0 + Lp * gk;
+                                            vec4 hk = tileM0 * pk.x + tileM1 * pk.y + tileM2 * pk.z + tileM3;
+                                            float ck = 1.0 - sampleCompare(localShadowMap, lat, hk.z / max(hk.w, 0.00001) + zr);
+                                            linteg += 0.5 * (cprev + ck) * (wk - wprev);
+                                            cprev = ck;
+                                            wprev = wk;
+                                            wk *= 2.6;
+                                        }
                                     }
                                 }
                                 ls = 12.0;

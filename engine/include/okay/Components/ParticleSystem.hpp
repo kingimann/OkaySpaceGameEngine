@@ -126,7 +126,7 @@ struct ParticleCurve {
 /// Deterministic for a given seed. Particles are drawn as
 /// small world-space quads (position + size + colour), so the renderer only
 /// needs those three fields and nothing here breaks the existing draw path.
-class ParticleSystem : public Behaviour {
+class ParticleSystem final : public Behaviour {
 public:
     /// Where new particles spawn and which way they're flung.
     ///   Point  — all from the emitter origin (classic).

@@ -2,25 +2,29 @@
 
 # Code index: engine-Automation
 
-Back to the [code index](../code_index.md). 7 headers, 104 names.
+Back to the [code index](../code_index.md). 7 headers, 108 names.
 
 ## `engine/include/okay/Automation/Agent.hpp`
 
-- `AgentBackend` enum, line 44: Which way the agent reaches Claude.
-- `DefaultAgentEndpoint` function, line 51: The Messages API address: ANTHROPIC_BASE_URL + "/v1/messages" when that variable is set (a company gateway, as the
-- `AgentSettings` struct, line 53
-- `AgentHttpRequest` struct, line 88: One HTTP request and its answer, for AgentTransport.
-- `AgentHttpResponse` struct, line 94
-- `AgentTransport` class, line 102: How the agent sends a request. Start sends one (only one at a time); Poll is true once the answer is there.
-- `MakeHttpAgentTransport` function, line 114: The real transport: okay::http::Send on a worker of okay::EngineJobs().
-- `AgentApiKey` function, line 117: The API key and where it came from (OKAY_AI_API_KEY, then ANTHROPIC_API_KEY, "saved for this user"); "" when there is none.
-- `AgentKeyFile` function, line 119: The per-user file the key is saved in (protected by the operating system), and saving it ("" removes it).
-- `SaveAgentKey` function, line 120
-- `AgentPrices` function, line 123: The estimated price of 'model' in US dollars per million input and output tokens (list prices; 0 when unknown).
-- `ApprovalGate` class, line 128: Steps that wait for the person before they run, for the Claude Code backend: Claude Code calls the editor's commands
-- `AgentProcess` class, line 162: A program the agent runs and reads (the Claude Code backend's 'claude -p'): Start never waits, Poll appends what it
-- `AgentStep` struct, line 172
-- `Agent` class, line 187
+- `AgentBackend` enum, line 45: Which way the agent reaches Claude.
+- `DefaultAgentEndpoint` function, line 52: The Messages API address: ANTHROPIC_BASE_URL + "/v1/messages" when that variable is set (a company gateway, as the
+- `AgentSettings` struct, line 54
+- `AgentHttpRequest` struct, line 104: One HTTP request and its answer, for AgentTransport.
+- `AgentHttpResponse` struct, line 110
+- `AgentTransport` class, line 118: How the agent sends a request. Start sends one (only one at a time); Poll is true once the answer is there.
+- `MakeHttpAgentTransport` function, line 130: The real transport: okay::http::Send on a worker of okay::EngineJobs().
+- `AgentApiKey` function, line 133: The API key and where it came from (OKAY_AI_API_KEY, then ANTHROPIC_API_KEY, "saved for this user"); "" when there is none.
+- `AgentKeyFile` function, line 135: The per-user file the key is saved in (protected by the operating system), and saving it ("" removes it).
+- `SaveAgentKey` function, line 136
+- `AgentPrices` function, line 139: The estimated price of 'model' in US dollars per million input and output tokens (list prices; 0 when unknown).
+- `ApprovalGate` class, line 144: Steps that wait for the person before they run, for the Claude Code backend: Claude Code calls the editor's commands
+- `AgentProcess` class, line 178: A program the agent runs and reads (the Claude Code backend's 'claude -p'): Start never waits, Poll appends what it
+- `AgentRequestStats` struct, line 191: What one request sent and cost, for the token report (Agent::requestStats): the estimates are made from the request
+- `AgentEvent` struct, line 206: One thing that happened in a reply, in order (Agent::events): the chat's progress view and the tests read them.
+- `AgentEventName` function, line 213
+- `AgentProgress` struct, line 216: Where a reply is, for the chat's progress view (Agent::progress).
+- `AgentStep` struct, line 230
+- `Agent` class, line 247
 
 ## `engine/include/okay/Automation/Automation.hpp`
 

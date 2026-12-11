@@ -11,7 +11,10 @@
 // undoing the run, in a random order; after each, everything the agent shows (state, texts, log, steps with their
 // results, tokens, cost, history, the next request body, the waiting step, the gate) and at the end every request sent
 // and every command line started. Then the pure helpers: Describe, ClaudeCodeArgs, ToolsJson, the effort and tool search
-// rules, CutResult, EstimateTokens, TrimOldResults, DropOldImages, the prices, PlanError, the endpoint, the gate. The key is a fake
+// rules, CutResult, EstimateTokens, TrimOldResults, StripThinking, DropOldImages, ResultText (compact answers: tables, cut lists,
+// rounded numbers, repeated long texts), EstimateRequest (the token breakdown: pictures by their PNG size, the API's
+// clearing), PlanItems, StepMarker, ContextEditingForModel, the event names, the prices, PlanError, the endpoint, the gate.
+// Each check also compares the reply's progress, events, per-request token rows and token report (times left out). The key is a fake
 // value. The network half of Agent.cpp and the scene-bound rest of Automation.cpp are left out by the linker
 // (debug_agent_compare.cxxflags). Every answer: the same text. Our own code.
 #include "c_abi.hpp"
@@ -66,6 +69,14 @@ OKAY_C uint64_t okay_debug_agent_endpoint(bool hasBase, S_(b), uint8_t* out, uin
 OKAY_C bool okay_debug_agent_gate_needs(uint64_t h, S_(c), S_(t));
 OKAY_C bool okay_debug_agent_gate_offers(uint64_t h, S_(c), S_(t));
 OKAY_C uint64_t okay_debug_agent_drop_images(S_(j), int32_t keep, uint8_t* out, uint64_t room);
+OKAY_C uint64_t okay_debug_agent_progress(uint64_t h, HookFn fn, uint64_t user, uint8_t* out, uint64_t room);
+OKAY_C uint64_t okay_debug_agent_result_text(S_(j), bool compact, uint64_t maxChars, int32_t maxItems, S_(seen), bool useSeen, uint8_t* out, uint64_t room);
+OKAY_C uint64_t okay_debug_agent_strip_thinking(S_(j), uint8_t* out, uint64_t room);
+OKAY_C uint64_t okay_debug_agent_estimate_request(S_(j), uint8_t* out, uint64_t room);
+OKAY_C uint64_t okay_debug_agent_plan_items(S_(t), uint8_t* out, uint64_t room);
+OKAY_C int32_t okay_debug_agent_step_marker(S_(t));
+OKAY_C bool okay_debug_agent_context_editing(S_(m));
+OKAY_C uint64_t okay_debug_agent_event_name(int32_t k, uint8_t* out, uint64_t room);
 }
 #define A_(s) CBytes(s), (s).size()
 
@@ -112,6 +123,14 @@ Result Handle(Call& c) {
         return Result::Ok(json::Value::Obj().Set("undone", json::Value::Num(steps)));
     }
     if (n == "build.run") return c.StartJob(std::make_unique<OneStepJob>());
+    if (n == "op.list" && !c.Has("name")) {   // a listing: rows with the same keys (a table once compacted), more than are sent
+        json::Value items = json::Value::Arr();
+        const int count = 2 + (int)c.Int("steps", 1) * 29;
+        for (int i = 0; i < count; ++i)
+            items.Push(json::Value::Obj().Set("id", json::Value::Num(i)).Set("name", json::Value::Str("Item " + std::to_string(i)))
+                           .Set("x", json::Value::Num(i * 0.123456789 - 3.0)).Set("children", json::Value::Arr()));
+        return Result::Ok(json::Value::Obj().Set("items", items).Set("note", json::Value::Str(std::string(90, 'n'))));
+    }
     if (n == "object.delete" && c.Str("name") == "Box") return Result::Fail(code::Failed, "It broke \"badly\".");
     if (n == "object.create" || n == "transform.set" || n == "material.create" || n == "object.delete") h.undo += 1;
     Result r = Result::Ok(json::Value::Obj().Set("command", json::Value::Str(n)).Set("params", c.params()).Set("long", json::Value::Str(std::string(300, 'x'))));
@@ -544,6 +563,14 @@ AgentSettings MakeSettings(InputRandom& r, std::string& text) {
     // The tick's time budget, at its two ends, so that the same commands run in each tick on both sides whatever the
     // machine is doing: no time (one command per tick) or no limit (the whole turn in one tick).
     s.tickBudgetMs = r.Below(2) == 0 ? 0.0 : 1e12;
+    // Compact answers (or the whole Result JSON), lists cut sooner or never, and the API's clearing at its two ends.
+    s.compactResults = r.Below(4) != 0;
+    const uint32_t ri = r.Below(4);
+    s.resultItems = ri == 0 ? 0 : ri == 1 ? 2 : ri == 2 ? 5 : 50;
+    const uint32_t co = r.Below(3);
+    s.clearOverTokens = co == 0 ? 0 : co == 1 ? 100 : 30000;
+    const uint32_t cl = r.Below(3);
+    s.clearAtLeast = cl == 0 ? 0 : cl == 1 ? 50 : 8000;
     const std::string chatText = ChatSettingsText(r);
     chat::LoadSettingsText(chatText, s.chat);
     auto list = [](const std::vector<std::string>& v) {
@@ -554,10 +581,20 @@ AgentSettings MakeSettings(InputRandom& r, std::string& text) {
     text = s.model + "\x1f" + s.endpoint + "\x1f" + std::to_string(s.maxSteps) + "\x1f" + std::to_string(s.maxTokens) + "\x1f" + HexBits(s.maxCostUsd) + "\x1f" +
            (s.askFirst ? "1" : "0") + "\x1f" + (s.allowScripts ? "1" : "0") + "\x1f" + std::to_string(s.maxOutputTokens) + "\x1f" + list(s.claudeProgram) + "\x1f" +
            list(s.okayProgram) + "\x1f" + std::to_string(s.resultChars) + "\x1f" + std::to_string(s.trimHistoryTokens) + "\x1f" + std::to_string(s.keepResults) +
-           "\x1f" + chatText + "\x1f" + std::to_string(s.keepImages) + "\x1f" + s.worldNotes + "\x1f" + HexBits(s.tickBudgetMs);
+           "\x1f" + chatText + "\x1f" + std::to_string(s.keepImages) + "\x1f" + s.worldNotes + "\x1f" + HexBits(s.tickBudgetMs) + "\x1f" +
+           (s.compactResults ? "1" : "0") + "\x1f" + std::to_string(s.resultItems) + "\x1f" + std::to_string(s.clearOverTokens) + "\x1f" +
+           std::to_string(s.clearAtLeast);
     return s;
 }
 
+// One request's token row, as agent_c.okay's StatsText writes it (its time left out).
+std::string StatsText(const AgentRequestStats& r) {
+    std::string s = std::to_string(r.request);
+    for (long long v : {r.systemTokens, r.toolsTokens, r.messagesTokens, r.imageTokens, r.clearedTokens, (long long)r.toolsSent, (long long)r.toolsDeferred,
+                        (long long)r.images, r.usage.input, r.usage.cacheWrite, r.usage.cacheRead, r.usage.output, (long long)r.toolCalls})
+        s += "," + std::to_string(v);
+    return s + "\x1d";
+}
 // Everything the agent shows, as agent_c.okay's view writes it.
 std::string ViewText(const Agent& a, const ApprovalGate* g) {
     std::string s = std::to_string((int)a.state()) + "\x1f" + a.task() + "\x1f" + a.plan() + "\x1f" + a.finalText() + "\x1f" + a.error() + "\x1f" +
@@ -579,7 +616,25 @@ std::string ViewText(const Agent& a, const ApprovalGate* g) {
     for (const AgentStep& st : a.steps())
         s += std::to_string(st.index) + "\x1c" + st.toolUseId + "\x1c" + st.command + "\x1c" + json::Write(st.params) + "\x1c" + std::to_string((int)st.state) +
              "\x1c" + st.summary + "\x1c" + st.plain + "\x1c" + W(st.result) + "\x1c" + (st.changes ? "1" : "0") + "\x1c" + std::to_string(st.undoSteps) +
-             "\x1c" + st.job + "\x1d";
+             "\x1c" + st.job + "\x1c" + std::to_string(st.sentChars) + "\x1c" + std::to_string(st.sentImages) + "\x1d";
+    // the reply's events and the requests' token rows (their times left out), the token report without its last line
+    s += "\x1e";
+    for (const AgentEvent& e : a.events()) s += std::to_string((int)e.kind) + "\x1c" + std::to_string(e.step) + "\x1c" + e.text + "\x1d";
+    s += "\x1e";
+    for (const AgentRequestStats& r : a.requestStats()) s += StatsText(r);
+    s += "\x1e";
+    const std::string report = a.TokenReport();
+    s += report.substr(0, report.find("\nWaiting for Claude: "));
+    return s;
+}
+// Where the reply is, as agent_c.okay's progress writes it (its time left out).
+std::string ProgressText(const Agent& a) {
+    const AgentProgress p = a.progress();
+    std::string s;
+    for (const std::string& x : p.plan) s += x + "\x1d";
+    s += "\x1f" + std::to_string(p.planDone) + "\x1f" + std::to_string(p.planCurrent) + "\x1f" + p.current + "\x1f" + HexBits(p.fraction) + "\x1f" +
+         std::to_string(p.stepsDone) + "\x1f" + std::to_string(p.stepsTotal) + "\x1f" + std::to_string(p.requests) + "\x1f" + std::to_string(p.tokens) +
+         "\x1f" + HexBits(p.costUsd) + "\x1f" + (p.onPlan ? "1" : "0");
     return s;
 }
 // The view's gate part leaves out each request's decision: the port prints them after the waiting id.
@@ -606,6 +661,167 @@ std::string TagOf(const Side& s, const ApprovalGate* g) {
     if (at == std::string::npos) return std::string();
     const size_t b = at + mark.size();
     return a.substr(b, a.find('"', b) - b);
+}
+
+// ---- inputs of the answer helpers (ResultText, EstimateRequest, PlanItems)
+
+// Random answer data: numbers with long fractions (and whole ones, huge ones, tiny ones), texts long enough to be noted
+// as repeats (from a small pool, so they do repeat), lists longer than are sent, lists of objects with the same keys
+// (tables), empty child lists.
+json::Value RandomData(InputRandom& r, int depth) {
+    const uint32_t k = r.Below(depth > 3 ? 4 : 9);
+    if (k == 0) {
+        const uint32_t w = r.Below(8);
+        if (w == 0) return json::Value::Num(RandInt(r, -5, 5));
+        if (w == 1) return json::Value::Num(0.30000001);
+        if (w == 2) return json::Value::Num(-0.00001);
+        if (w == 3) return json::Value::Num(1e10 + 0.5);
+        if (w == 4) return json::Value::Num(1e-12);
+        if (w == 5) return json::Value::Num(-2.71828182845);
+        if (w == 6) return json::Value::Num(0.00005);
+        return json::Value::Num(RandInt(r, -1000, 1000) / 7.0);
+    }
+    if (k == 1) {
+        const uint32_t w = r.Below(5);
+        if (w == 0) return json::Value::Str(std::string(80 + r.Below(3), 'a'));
+        if (w == 1) return json::Value::Str(std::string(79, 'b'));
+        if (w == 2) return json::Value::Str(std::string(40, 'c') + "\xc3\xa9" + std::string(40, 'c'));
+        return json::Value::Str(Pick(r, {"", "Box", "\xc3\xa9t\xc3\xa9", "a \"quoted\" word"}));
+    }
+    if (k == 2) return json::Value::Boolean(r.Below(2) == 0);
+    if (k == 3) return json::Value();
+    if (k == 4 || k == 5) {   // a list of objects: often the same keys
+        json::Value a = json::Value::Arr();
+        const uint32_t count = r.Below(9);
+        const bool same = r.Below(3) != 0;
+        for (uint32_t i = 0; i < count; ++i) {
+            json::Value o = json::Value::Obj();
+            o.Set("id", json::Value::Num(i));
+            if (!same && r.Below(3) == 0) o.Set("extra", json::Value::Num(1));
+            o.Set("name", json::Value::Str("Item " + std::to_string(i)));
+            if (r.Below(2) == 0 || same) o.Set("children", r.Below(3) == 0 ? RandomData(r, depth + 1) : json::Value::Arr());
+            if (!same && r.Below(4) == 0) o.object.clear();
+            a.Push(o);
+        }
+        if (r.Below(4) == 0) a.Push(json::Value::Num(3));
+        return a;
+    }
+    if (k == 6) {
+        json::Value a = json::Value::Arr();
+        const uint32_t count = r.Below(12);
+        for (uint32_t i = 0; i < count; ++i) a.Push(RandomData(r, depth + 1));
+        return a;
+    }
+    json::Value o = json::Value::Obj();
+    const uint32_t count = r.Below(6);
+    for (uint32_t i = 0; i < count; ++i) {
+        const std::string key = Pick(r, {"children", "x", "items", "note", "children", "pos"});
+        json::Value v = r.Below(3) == 0 ? json::Value::Arr() : RandomData(r, depth + 1);
+        o.object.emplace_back(key, std::move(v));   // a repeated key stays (both are walked)
+    }
+    return o;
+}
+
+// A screenshot's base64 with a PNG header of the given size, or something that only starts like one.
+std::string PngBase64(InputRandom& r) {
+    const uint32_t k = r.Below(6);
+    if (k == 0) return "iVBORw0KGgo=";
+    if (k == 1) return "not base64 at all, but long enough to be read";
+    std::vector<uint8_t> b = {0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 'I', 'H', 'D', 'R'};
+    const uint32_t w = k == 2 ? 0u : (uint32_t)RandInt(r, 1, 4000);
+    const uint32_t h = (uint32_t)RandInt(r, 1, 3000);
+    for (int s = 24; s >= 0; s -= 8) b.push_back((uint8_t)(w >> s));
+    for (int s = 24; s >= 0; s -= 8) b.push_back((uint8_t)(h >> s));
+    for (int q = 0; q < 9; ++q) b.push_back((uint8_t)q);
+    if (k == 3) b[2] = 'X';
+    return okay::base64::Encode(b);
+}
+json::Value ImageBlock(InputRandom& r) {
+    json::Value im = json::Value::Obj().Set("type", json::Value::Str("image"));
+    if (r.Below(10) != 0) im.Set("source", json::Value::Obj().Set("type", json::Value::Str("base64")).Set("media_type", json::Value::Str("image/png"))
+                                              .Set("data", json::Value::Str(PngBase64(r))));
+    return im;
+}
+// A Messages API request body: a system prompt as text or blocks, tools (some deferred), a conversation with command
+// answers and pictures, and now and then context editing with its amounts.
+json::Value RandomBody(InputRandom& r) {
+    json::Value body = json::Value::Obj();
+    body.Set("model", json::Value::Str("claude-opus-5-5"));
+    const uint32_t sk = r.Below(3);
+    if (sk == 0) body.Set("system", json::Value::Str(std::string(r.Below(400), 's')));
+    if (sk == 1) body.Set("system", json::Value::Arr().Push(json::Value::Obj().Set("type", json::Value::Str("text")).Set("text", json::Value::Str(std::string(r.Below(400), 's')))));
+    if (r.Below(4) != 0) {
+        json::Value tools = json::Value::Arr();
+        const uint32_t count = r.Below(7);
+        for (uint32_t i = 0; i < count; ++i) {
+            json::Value t = json::Value::Obj().Set("name", json::Value::Str("tool_" + std::to_string(i))).Set("description", json::Value::Str(std::string(r.Below(200), 'd')));
+            const uint32_t d = r.Below(4);
+            if (d == 0) t.Set("defer_loading", json::Value::Boolean(true));
+            if (d == 1) t.Set("defer_loading", json::Value::Boolean(false));
+            if (d == 2 && r.Below(2) == 0) t.Set("defer_loading", json::Value::Str("yes"));
+            tools.Push(t);
+        }
+        body.Set("tools", tools);
+    }
+    json::Value msgs = json::Value::Arr();
+    const uint32_t count = r.Below(9);
+    for (uint32_t k = 0; k < count; ++k) {
+        json::Value c = json::Value::Arr();
+        const uint32_t blocks = r.Below(4);
+        for (uint32_t b = 0; b < blocks; ++b) {
+            const uint32_t t = r.Below(6);
+            if (t == 0) c.Push(json::Value::Obj().Set("type", json::Value::Str("text")).Set("text", json::Value::Str(std::string(r.Below(300), 't'))));
+            else if (t == 1) c.Push(json::Value::Obj().Set("type", json::Value::Str("tool_use")).Set("id", json::Value::Str("t" + std::to_string(k))));
+            else if (t == 5) c.Push(ImageBlock(r));
+            else {
+                json::Value tr = json::Value::Obj().Set("type", json::Value::Str("tool_result")).Set("tool_use_id", json::Value::Str("t" + std::to_string(k)));
+                const uint32_t ct = r.Below(4);
+                if (ct == 0) tr.Set("content", json::Value::Str(std::string(r.Below(2000), 'r')));
+                if (ct >= 2) {
+                    json::Value inner = json::Value::Arr();
+                    inner.Push(json::Value::Obj().Set("type", json::Value::Str("text")).Set("text", json::Value::Str(std::string(r.Below(2000), 'r'))));
+                    const uint32_t pics = r.Below(3);
+                    for (uint32_t q = 0; q < pics; ++q) inner.Push(ImageBlock(r));
+                    tr.Set("content", inner);
+                }
+                c.Push(tr);
+            }
+        }
+        json::Value m = json::Value::Obj().Set("role", json::Value::Str(k % 2 ? "assistant" : "user"));
+        m.Set("content", r.Below(8) == 0 ? json::Value::Str("text") : c);
+        msgs.Push(r.Below(25) == 0 ? json::Value::Num(1) : m);
+    }
+    if (r.Below(12) != 0) body.Set("messages", msgs);
+    if (r.Below(3) != 0) {
+        auto amount = [&](const char* type, long long v) {
+            json::Value a = json::Value::Obj().Set("type", json::Value::Str(type));
+            if (r.Below(12) != 0) a.Set("value", json::Value::Num((double)v));
+            return a;
+        };
+        json::Value e = json::Value::Obj().Set("type", json::Value::Str(Pick(r, {"clear_tool_uses_20250919", "clear_tool_uses_20250919", "clear_thinking_20251015"})));
+        const long long trigger = RandInt(r, 0, 3000);
+        e.Set("trigger", amount("input_tokens", trigger));
+        const long long keep = RandInt(r, 0, 4);
+        e.Set("keep", amount("tool_uses", keep));
+        const long long least = RandInt(r, 0, 1500);
+        e.Set("clear_at_least", amount("input_tokens", least));
+        body.Set("context_management", json::Value::Obj().Set("edits", json::Value::Arr().Push(e)));
+    }
+    return body;
+}
+// Text that may hold a plan: numbered lines of every kind, "Step N" markers, long items, Markdown bold and headings.
+std::string PlanText(InputRandom& r) {
+    std::string t;
+    const uint32_t lines = r.Below(7);
+    for (uint32_t i = 0; i < lines; ++i) {
+        if (i) t += "\n";
+        t += Pick(r, {"Plan:", "1. Look at the scene", "2) Build the walls", "**3.** Paint **", "  10. Light it\r", "1234. no", "a. no", "Step 2: go",
+                      "## Step 12 and on", "step 3", "Step x", "5.", "6)   ", "**Step 4:** next", "Step 1234", "Step ", "  * 7. nested",
+                      "\xc3\xa9t\xc3\xa9", ""});
+        if (r.Below(10) == 0) t += "8. " + std::string(150, 'w') + "\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9";
+    }
+    if (r.Below(5) == 0) t += "\n";
+    return t;
 }
 
 }  // namespace
@@ -669,8 +885,12 @@ int main() {
         auto check = [&](const char* what) {
             ++n;
             if (!SameTextShown(ViewText(*agent, hasGate ? &cpp.gate : nullptr), PortView(h), what, session)) ++bad;
+            ++n;
+            if (!SameTextShown(ProgressText(*agent), CBufferText([&](uint8_t* o, uint64_t room) { return okay_debug_agent_progress(h, PortHook, user, o, room); }),
+                               "progress", session)) ++bad;
         };
-        if (rnd.Below(3) == 0) {   // a chat that goes on from earlier turns
+        const bool hasHistory = rnd.Below(3) == 0;
+        if (hasHistory) {   // a chat that goes on from earlier turns
             json::Value hist = json::Value::Arr();
             hist.Push(json::Value::Obj().Set("role", json::Value::Str("user")).Set("content", json::Value::Str("Earlier question")));
             if (rnd.Below(3) != 0) {
@@ -686,13 +906,19 @@ int main() {
                 };
                 const uint32_t old = rnd.Below(4);   // 1 and 2: pictures
                 if (old == 0) oldResult(json::Value::Str(std::string(400, 'r')));
-                if (old == 1 || old == 2) {   // earlier screenshots: more than are kept, so the next finished turn takes the oldest out
+                if (old == 1 || old == 2) {   // earlier screenshots: more than are kept, so a follow-up takes the oldest out
                     json::Value inner = json::Value::Arr();
                     inner.Push(json::Value::Obj().Set("type", json::Value::Str("text")).Set("text", json::Value::Str("{\"ok\":true}")));
                     for (int q = 0; q < 5; ++q)
                         inner.Push(json::Value::Obj().Set("type", json::Value::Str("image")).Set("source", json::Value::Obj().Set("type", json::Value::Str("base64"))
                                        .Set("media_type", json::Value::Str("image/png")).Set("data", json::Value::Str("iVBORw0KGgo="))));
                     oldResult(inner);
+                }
+                if (rnd.Below(2) == 0) {   // Claude's answer after it: the pictures stay in the history, not in the next message
+                    json::Value c2 = json::Value::Arr();
+                    c2.Push(json::Value::Obj().Set("type", json::Value::Str("thinking")).Set("thinking", json::Value::Str("u")));
+                    c2.Push(json::Value::Obj().Set("type", json::Value::Str("text")).Set("text", json::Value::Str("Done.")));
+                    hist.Push(json::Value::Obj().Set("role", json::Value::Str("assistant")).Set("content", c2));
                 }
             }
             const std::string ht = json::Write(hist);
@@ -705,10 +931,12 @@ int main() {
             okay_debug_agent_set_resume(h, A_(std::string("sess-old")), fork);
         }
         const std::string task = Pick(rnd, {"Make a small arena with four pillars", "  \n", "Fix the scene \xc3\xa9\n", "What is this?"});
-        const bool a1 = agent->Start(task);
+        // With a history, often a follow-up in that chat (its old answers, pictures and thinking are trimmed here).
+        const bool followUp = hasHistory && rnd.Below(2) == 0;
+        const bool a1 = followUp ? agent->Continue(task) : agent->Start(task);
         port.tag = TagOf(cpp, hasGate ? &cpp.gate : nullptr);
         ++n;
-        if (!SameIntShown(a1, okay_debug_agent_start(h, PortHook, user, A_(task)), "start", session)) ++bad;
+        if (!SameIntShown(a1, followUp ? okay_debug_agent_follow_up(h, PortHook, user, A_(task)) : okay_debug_agent_start(h, PortHook, user, A_(task)), "start", session)) ++bad;
         check("after start");
         const uint32_t actions = 10 + rnd.Below(60);
         for (uint32_t k = 0; k < actions; ++k) {
@@ -899,6 +1127,11 @@ int main() {
                            CBufferText([&](uint8_t* o, uint64_t room) { return okay_debug_agent_trim(A_(j), over, keep, o, room); }), "trim", i)) ++bad;
         ++n;
         if (!SameIntShown(Agent::EstimateTokens(msgs), okay_debug_agent_estimate(A_(j)), "estimate", i)) ++bad;
+        json::Value st = msgs;
+        const int stripped = Agent::StripThinking(st);
+        ++n;
+        if (!SameTextShown(std::to_string(stripped) + "\x1f" + json::Write(st), CBufferText([&](uint8_t* o, uint64_t room) { return okay_debug_agent_strip_thinking(A_(j), o, room); }),
+                           "strip thinking", i)) ++bad;
     }
     // DropOldImages: conversations with pictures inside tool results (and things that only look like them).
     int imagesDropped = 0;
@@ -939,6 +1172,63 @@ int main() {
                            CBufferText([&](uint8_t* o, uint64_t room) { return okay_debug_agent_drop_images(A_(j), keep, o, room); }), "drop images", i)) ++bad;
     }
     std::printf("pictures taken out of conversations: %d\n", imagesDropped);
+    // ResultText: answers of every shape, compacted or not, cut, the long texts already sent carried from call to call.
+    {
+        std::vector<std::size_t> seenCpp;
+        std::string seenPort;
+        for (int i = 0; i < 6000; ++i) {
+            if (rnd.Below(25) == 0) { seenCpp.clear(); seenPort.clear(); }
+            Result r = Result::Ok(RandomData(rnd, 0));
+            if (rnd.Below(5) == 0) {
+                const std::string code = Pick(rnd, {"failed", "refused", "bad_params"});
+                const std::string msg = Pick(rnd, {"No.", "It broke \"badly\"."});
+                r = Result::Fail(code, msg, rnd.Below(3) == 0 ? RandomData(rnd, 2) : json::Value());
+            }
+            if (rnd.Below(15) == 0) r = Result::Ok(json::Value());
+            const bool compact = rnd.Below(5) != 0, useSeen = rnd.Below(5) != 0;
+            const uint32_t mc = rnd.Below(3);
+            const uint64_t maxChars = mc == 0 ? 200 : mc == 1 ? 400 : 8000;
+            const uint32_t mi = rnd.Below(4);
+            const int maxItems = mi == 0 ? 0 : mi == 1 ? 2 : mi == 2 ? 5 : 50;
+            const std::string j = W(r);
+            const std::string want = Agent::ResultText(r, compact, (std::size_t)maxChars, maxItems, useSeen ? &seenCpp : nullptr);
+            const std::string got = CBufferText([&](uint8_t* o, uint64_t room) {
+                return okay_debug_agent_result_text(A_(j), compact, maxChars, maxItems, A_(seenPort), useSeen, o, room);
+            });
+            const size_t f = got.find('\x1f');
+            if (f != std::string::npos) seenPort = got.substr(f + 1);
+            ++n;
+            if (!SameTextShown(want, got.substr(0, f), "result text", i)) ++bad;
+        }
+    }
+    // EstimateRequest: what a request makes Claude read, with pictures by their size and the API's clearing.
+    for (int i = 0; i < 4000; ++i) {
+        const json::Value body = RandomBody(rnd);
+        const std::string j = json::Write(body);
+        ++n;
+        if (!SameTextShown(StatsText(Agent::EstimateRequest(body)), CBufferText([&](uint8_t* o, uint64_t room) { return okay_debug_agent_estimate_request(A_(j), o, room); }),
+                           "estimate request", i)) ++bad;
+    }
+    // PlanItems and StepMarker: the progress view's plan and where Claude is in it.
+    for (int i = 0; i < 4000; ++i) {
+        const std::string t = PlanText(rnd);
+        std::string want;
+        for (const std::string& x : Agent::PlanItems(t)) want += x + "\x1d";
+        ++n;
+        if (!SameTextShown(want, CBufferText([&](uint8_t* o, uint64_t room) { return okay_debug_agent_plan_items(A_(t), o, room); }), "plan items", i)) ++bad;
+        ++n;
+        if (!SameIntShown(Agent::StepMarker(t), okay_debug_agent_step_marker(A_(t)), "step marker", i)) ++bad;
+    }
+    for (const char* m : {"claude-opus-5-5", "claude-3-haiku", "claude-3", "claude-", "", "claude-haiku-4-5", "x-claude-3"}) {
+        const std::string model = m;
+        ++n;
+        if (!SameIntShown(Agent::ContextEditingForModel(model), okay_debug_agent_context_editing(A_(model)), "context editing", 0)) ++bad;
+    }
+    for (int k = 0; k < 10; ++k) {
+        ++n;
+        if (!SameTextShown(AgentEventName((AgentEvent::Kind)k), CBufferText([&](uint8_t* o, uint64_t room) { return okay_debug_agent_event_name(k, o, room); }),
+                           "event name", k)) ++bad;
+    }
     for (int s = 0; s < 8; ++s) {
         ++n;
         if (!SameTextShown(Agent::StateName((Agent::State)s), CBufferText([&](uint8_t* o, uint64_t room) { return okay_debug_agent_state_name(s, o, room); }),

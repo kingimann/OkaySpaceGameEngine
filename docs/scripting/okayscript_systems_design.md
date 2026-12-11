@@ -9139,7 +9139,13 @@ grew, and four C interfaces are new or grew:
   tokens and cost), `Stop`, `UndoRun`, follow-ups with the history repaired and trimmed (`TrimOldResults`,
   `EstimateTokens`), `Describe`, `PlainValue`, `CutResult`, the prices, `EffortForModel`, `ToolSearchForModel`,
   `PlanError`, `DefaultEndpoint` (the environment variable an input) and the `ApprovalGate` (its `offer` function is
-  the run's chat settings, which is all the C++ ever puts there). The key only goes into the request's header; nothing
+  the run's chat settings, which is all the C++ ever puts there). Since #1731 also the token savings and the progress
+  view: `ResultText` (compact answers: only the data, numbers to 4 decimals, empty child lists left out, a long text
+  already sent written as a note, tables as {columns, rows}, long lists cut with a count), the system prompt as one cached
+  block, context editing (`clear_tool_uses` with its beta header, `ContextEditingForModel`), the history edited only at
+  a follow-up (`TrimOldResults`, `DropOldImages`, `StripThinking`), the per-request token rows (`EstimateRequest`: a
+  picture by its PNG size) and `TokenReport` (the biggest answers in a stable order, as the C++ now sorts them), the
+  reply's events and `GetProgress` (`PlanItems`, `StepMarker`; the clock and a job's progress through the hooks). The key only goes into the request's header; nothing
   stores, logs or shows it, and the tests use a fake value.
 - **`chat.okay`** grew `Chat.cpp`'s `StreamAssembler` (message_start, the content blocks' start, deltas of text, tool
   input, thinking and signature, and stop, message_delta's usage replacing, message_stop and "[DONE]", ping, error, an
@@ -9180,11 +9186,13 @@ error first.
 1,200 MCP sessions (43,923 checks: every answer of 4,421 tools/call messages and the rest of a random mix of
 requests, notifications, batches and broken messages, 8,609 of them JSON-RPC errors; 158 deferred answers, 30 progress
 notifications, 54 decisions on held calls; the state after each) and 400 whole stdio texts with their command references
-and the tool names (806 checks); 2,400 agent sessions, a third of them on the Claude Code backend (113,941 checks of
-everything the agent shows after each of its actions, every request sent and every command line started: 1,979 requests,
-767 steps, 258 approvals, 350 runs done, 819 failed, 435 stopped, 28 streams cut off or stopped, 8 runs undone) and
-83,172 checks of the helpers (Describe, ClaudeCodeArgs, ToolsJson, effort, tool search, prices, CutResult, PlanError,
-TrimOldResults, EstimateTokens, the state names, the endpoint, the gate's rules); 6,000 stream-assembler sessions
+and the tool names (806 checks); 2,400 agent sessions, a third of them on the Claude Code backend (210,044 checks of
+everything the agent shows after each of its actions, its progress, events and token rows, every request sent and every
+command line started: 1,960 requests, 743 steps, 233 approvals, 371 runs done, 826 failed, 393 stopped, 31 streams cut
+off or stopped, 2 runs undone, 15 follow-ups that took old pictures out) and 107,281 checks of the helpers (Describe,
+ClaudeCodeArgs, ToolsJson, effort, tool search, prices, CutResult, ResultText, EstimateRequest, PlanItems, StepMarker,
+PlanError, TrimOldResults, StripThinking, DropOldImages, EstimateTokens, context editing, the state and event names, the
+endpoint, the gate's rules); 6,000 stream-assembler sessions
 (123,854 events, odd indexes among them, 175 broken tool inputs; 25,634 checks), 8,000 saved chats, damaged now and then
 (6,063 read back), 4,000 ids and 3,000 chat orders (15,000 checks), 6,000 layouts (126,113 runs, every float compared by
 its bits); 20,000 validator reports (89,941 issues; 160,000 checks). 0 differences. Run as linux-x64 objects, as a shared

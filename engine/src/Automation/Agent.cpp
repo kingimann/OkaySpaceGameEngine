@@ -787,7 +787,8 @@ std::string Agent::TokenReport() const {
     // The biggest command answers: what to narrow first.
     std::vector<const AgentStep*> big;
     for (const AgentStep& st : m_steps) if (st.sentChars > 0) big.push_back(&st);
-    std::sort(big.begin(), big.end(), [](const AgentStep* a, const AgentStep* b) { return a->sentChars > b->sentChars; });
+    // Stable: equal sizes stay in step order on every standard library (the OkayScript port sorts the same way).
+    std::stable_sort(big.begin(), big.end(), [](const AgentStep* a, const AgentStep* b) { return a->sentChars > b->sentChars; });
     if (!big.empty()) {
         s += "\nBiggest answers:";
         for (std::size_t i = 0; i < big.size() && i < 3; ++i) s += (i ? ", " : " ") + big[i]->command + " (" + chat::Grouped(big[i]->sentChars / 4) + ")";

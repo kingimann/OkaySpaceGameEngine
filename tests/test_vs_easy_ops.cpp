@@ -80,7 +80,7 @@ int main() {
     // Values: a value block feeds the step beside it, and a step takes a value from the block before it.
     {
         VsEditGraph g;
-        const int tr = g.add("Translate", 300, 40);
+        const int tr = g.add("MoveByXYZ", 300, 40);
         const int k = g.add("Const", 0, 0);
         const VsWireMade m = VsAutoWire(g, tr, k);
         CHECK(m.data && !m.exec);
@@ -126,7 +126,7 @@ int main() {
     // A block dropped on a value wire splits it when the types fit; refuses when they do not.
     {
         VsEditGraph g;
-        const int add = g.add("Add", 40, 40), tr = g.add("Translate", 400, 40);
+        const int add = g.add("Add", 40, 40), tr = g.add("MoveByXYZ", 400, 40);
         g.linkData(tr, 0, add, 0);
         const int mul = g.add("Mul", 200, 200);
         CHECK(VsInsertOnDataWire(g, 0, mul));
@@ -197,7 +197,7 @@ int main() {
     // A value block in the middle hands its producer on to its readers.
     {
         VsEditGraph g;
-        const int add = g.add("Add", 0, 0), mul = g.add("Mul", 0, 0), tr = g.add("Translate", 0, 0);
+        const int add = g.add("Add", 0, 0), mul = g.add("Mul", 0, 0), tr = g.add("MoveByXYZ", 0, 0);
         g.linkData(mul, 0, add, 0);
         g.linkData(tr, 0, mul, 0);
         CHECK(VsDeleteBlock(g, mul, false));
@@ -217,8 +217,8 @@ int main() {
         for (int id : made) CHECK(g.find(id) && g.find(id)->y > 40);
         CHECK(!Overlaps(g));
         VsEditGraph e;                                              // an empty graph: the starting corner
-        const auto made2 = VsInsertRecipe(e, VsRecipes()[0].graph);
-        CHECK((int)made2.size() == VsGraphNodeCount(VsRecipes()[0].graph));
+        const auto made2 = VsPlaceRecipe(e, VsRecipes()[0]);   // Move with arrow keys: its rule built there, every block of it
+        CHECK((int)made2.size() == VsGraphNodeCount(VsRecipes()[0].graph) && e.nodes.size() == made2.size());
     }
     // Undo: each operation above is one change to the graph text, so one snapshot brings the old graph back exactly
     // (the canvas keeps whole-graph snapshots and commits one when the gesture ends), and the new graph saves
@@ -243,7 +243,7 @@ int main() {
         CHECK(roundTrips(g) && g.toText() == rejoined);
         CHECK(g.add("Print", 0, 0) == 5 && g.toText().find("ids ") == std::string::npos);   // 5 is the highest again: no record
         VsEditGraph e;
-        VsInsertRecipe(e, VsRecipes()[2].graph);
+        CHECK(!VsPlaceRecipe(e, VsRecipes()[2]).empty());   // Collect coins and score: its rule built there (design note 11.6)
         CHECK(roundTrips(e));
         VsEditGraph back; back.fromText(VsEditGraph().toText());
         CHECK(back.nodes.empty());                          // undo of a recipe on an empty graph: empty again

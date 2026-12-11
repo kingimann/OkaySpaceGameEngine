@@ -104,17 +104,6 @@ bool Call::Bool(const char* name, bool def) const {
 namespace {
 
 /// A Vec3 in either JSON form; false when `v` is neither (or a part is not a finite number).
-bool ReadVec3(const json::Value& v, float out[3]) {
-    const char* keys[3] = {"x", "y", "z"};
-    for (int i = 0; i < 3; ++i) {
-        const json::Value* c = nullptr;
-        if (v.IsArray()) { if (v.array.size() != 3) return false; c = &v.array[(std::size_t)i]; }
-        else if (v.IsObject()) c = v.Get(keys[i]);
-        if (!c || !c->IsNumber() || !std::isfinite(c->number)) return false;
-        out[i] = (float)c->number;
-    }
-    return true;
-}
 
 bool ValidName(const std::string& n) {
     if (n.empty() || n.size() > 64 || n.front() == '.' || n.back() == '.') return false;
@@ -176,12 +165,12 @@ json::Value ParamSchema(const Param& p) {
 bool Fits(ParamType t, const json::Value& v) {
     switch (t) {
     case ParamType::String: return v.IsString();
-    case ParamType::Number: return v.IsNumber();
+    case ParamType::Number: return v.IsNumber() && std::isfinite((float)v.number);   // the engine keeps numbers as floats
     case ParamType::Integer: return v.IsNumber() && std::isfinite(v.number) && v.number == std::floor(v.number);
     case ParamType::Boolean: return v.IsBool();
     case ParamType::Object: return v.IsObject();
     case ParamType::Array: return v.IsArray();
-    case ParamType::Vec3: { float f[3]; return ReadVec3(v, f); }
+    case ParamType::Vec3: { float f[3]; return JsonToVec3(v, f); }
     case ParamType::Any: return true;
     }
     return false;
@@ -191,9 +180,23 @@ std::string Plain(const std::string& code, const std::string& what) { return cod
 
 } // namespace
 
+bool JsonToVec3(const json::Value& v, float out[3]) {
+    const char* keys[3] = {"x", "y", "z"};
+    for (int i = 0; i < 3; ++i) {
+        const json::Value* c = nullptr;
+        if (v.IsArray()) { if (v.array.size() != 3) return false; c = &v.array[(std::size_t)i]; }
+        else if (v.IsObject()) c = v.Get(keys[i]);
+        // Finite as a float too: 1e39 is a fine double but becomes infinity in a position, and an object at infinity
+        // breaks every box, ray and camera that meets it.
+        if (!c || !c->IsNumber() || !std::isfinite(c->number) || !std::isfinite((float)c->number)) return false;
+        out[i] = (float)c->number;
+    }
+    return true;
+}
+
 void Call::Vec(const char* name, float out[3], float dx, float dy, float dz) const {
     out[0] = dx; out[1] = dy; out[2] = dz;
-    if (const json::Value* v = Get(name)) { float f[3]; if (ReadVec3(*v, f)) { out[0] = f[0]; out[1] = f[1]; out[2] = f[2]; } }
+    if (const json::Value* v = Get(name)) { float f[3]; if (JsonToVec3(*v, f)) { out[0] = f[0]; out[1] = f[1]; out[2] = f[2]; } }
 }
 
 // ---- Registry ------------------------------------------------------------------------------------------------------
@@ -294,7 +297,9 @@ std::string Registry::Validate(const Command& c, const json::Value& params) {
         }
         if (kv.second.IsNull()) continue;   // null = left out
         if (!Fits(p->type, kv.second))
-            return "'" + p->name + "' must be " + (p->type == ParamType::Vec3 ? std::string("{\"x\":..,\"y\":..,\"z\":..}") : std::string("a ") + ParamTypeName(p->type));
+            return "'" + p->name + "' must be " + (p->type == ParamType::Vec3 ? std::string("{\"x\":..,\"y\":..,\"z\":..} or [x, y, z] with finite numbers")
+                                                    : p->type == ParamType::Number && kv.second.IsNumber() ? std::string("a finite number (it is too large)")
+                                                    : std::string("a ") + ParamTypeName(p->type));
         if (!p->options.empty() && std::find(p->options.begin(), p->options.end(), kv.second.string) == p->options.end()) {
             std::string opts;
             for (const auto& o : p->options) opts += (opts.empty() ? "" : ", ") + o;

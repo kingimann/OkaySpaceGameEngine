@@ -10,6 +10,10 @@
 #include "EditorState.hpp"
 #include "okay/Automation/Agent.hpp"
 #include "okay/Automation/Automation.hpp"
+#include "okay/Components/MeshRenderer.hpp"
+#include "okay/Modeling/Bake.hpp"
+#include "okay/Modeling/Guided.hpp"
+#include "okay/Modeling/ModelViews.hpp"
 
 #include <functional>
 #include <memory>
@@ -31,6 +35,8 @@ public:
     void BeginEdit(const std::string& name) override;
     void EndEdit(bool ok) override;
     bool EditorView(float eye[3], float target[3], bool& orthographic, float& size) const override;
+    /// view.set: the Scene view's orbit camera is put at `eye` looking at `target` (the 3D view is switched on).
+    bool SetEditorView(const float eye[3], const float target[3]) override;
     /// The running editor: View > Automation Link's "Allow scripts from Automation" (ScriptsFlag). A headless host an
     /// agent started itself: allowed.
     bool ScriptsAllowed() const override;
@@ -38,6 +44,8 @@ public:
     void NoteScriptRun(const std::string& language, int lines) override;
     /// Steps in the editor's undo history (the AI agent's "Undo this run" counts with it).
     int UndoCount() const override;
+    /// viewport.screenshot through ViewCaptureHook() (the editor program's OkayRenderer); false when none is set.
+    bool CaptureView(const okay::testing::SceneRenderOptions& options, okay::Image& out, std::string& renderer, std::string& why) override;
     /// An asset file a command wrote rides on the command's undo step (EditorState::AttachUndoFiles).
     void RecordFileEdit(const std::string& path, bool hadBefore, const std::string& before, const std::string& after) override;
 
@@ -49,12 +57,98 @@ private:
     bool m_group = false;
 };
 
+/// How the editor program draws a picture for viewport.screenshot with its own renderer (OkayRenderer, editor/main.cpp sets
+/// it): the scene, the view and size in `options`, the picture into `out` (RGBA, opaque, rows top-down), `renderer` named.
+/// False with `why` when it cannot. Null (the default: okay mcp --headless, the tests unless they set one): the software
+/// renderer draws.
+using ViewCaptureFn = bool (*)(okay::Scene& scene, const okay::testing::SceneRenderOptions& options, okay::Image& out, std::string& renderer, std::string& why);
+inline ViewCaptureFn& ViewCaptureHook() { static ViewCaptureFn fn = nullptr; return fn; }
+
 /// Hand the editor's commands to the automation table (once; later calls do nothing). The hosts call it before they
 /// first use okay::automation::Commands().
 void RegisterEditorCommands();
 
 /// The visual script graph commands (AutomationVs.cpp), added by RegisterEditorCommands.
 void AddVsCommands(okay::automation::Registry& r);
+
+/// The modeling commands (AutomationModeling.cpp): every model.* command, added by RegisterEditorCommands.
+void AddModelingCommands(okay::automation::Registry& r);
+/// model.build and model.measure (AutomationModelBuild.cpp), added by AddModelingCommands.
+void AddModelBuildCommands(okay::automation::Registry& r);
+/// model.recipe.make (AutomationModelRecipe.cpp), also model.build's builder: make a model from `recipe` (null: the call's
+/// "recipe"), with the call's values, seed, name, scale, color, colors, parent, position and rotation. `made` gets its root.
+okay::automation::Result MakeRecipeModel(okay::automation::Call& c, okay::editor::EditorState& ed, const okay::json::Value* recipe, okay::GameObject** made);
+/// How many of them the table refused (a taken or malformed name): 0 in a working build; a test checks it.
+inline int& ModelingCommandsRefused() { static int n = 0; return n; }
+/// The Mesh Renderer of the object a command's "object" parameter names (null with `e` set when there is no such
+/// object or it has none), a mesh's counts as {vertices, triangles, openEdges, name}, and an array parameter as
+/// whole numbers (a huge number is held at the end of the int range instead of an undefined cast; an entry that is
+/// not a number is skipped). Shared by the command files that work on meshes.
+okay::MeshRenderer* MeshOf(okay::automation::Call& c, okay::editor::EditorState& ed, okay::automation::Error& e, okay::GameObject** out = nullptr);
+okay::json::Value MeshJson(const okay::Mesh& m);
+std::vector<int> IntList(okay::automation::Call& c, const char* name);
+/// The object that is in Shape editing (the editor's mesh edit mode) right now, or null. Shape editing lives in the
+/// editor program, which sets this; a host without it (okay mcp, the tests) leaves it null. The modeling commands
+/// refuse to change that object's mesh, because the picked parts and the Shape editing undo steps count on it.
+inline okay::GameObject* (*&ShapeEditedObject())() { static okay::GameObject* (*fn)() = nullptr; return fn; }
+
+/// The mesh-only half of each model.* command: the command's parameters in, its answer out, no scene and no editor.
+/// The commands are thin wrappers over these (find the object, call, refit the collider), and a test can run them
+/// on a bare Mesh. Each calls the engine (ModelOps.hpp, MeshDescribe.hpp, Mesh's shapes, Guided.hpp) and adds nothing
+/// of its own to the modeling.
+namespace modelcmd {
+/// model.ops: the engine's table as a short list, or one row in full when `params.op` names it.
+okay::automation::Result Ops(const okay::json::Value& params);
+/// model.apply on `mesh`: one operation or a list of steps, all or nothing. `otherModel` answers a step's "other"
+/// (the second model of "boolean"): the mesh to use, or null with nothing found.
+using OtherModel = std::function<const okay::Mesh*(const std::string& name, std::string& why)>;
+okay::automation::Result Apply(okay::Mesh& mesh, const okay::json::Value& params, const OtherModel& otherModel = {});
+/// model.faces, model.pick, model.check and model.info on `mesh` (sizes times `scale`, the object's scale).
+okay::automation::Result Faces(const okay::Mesh& mesh, const okay::json::Value& params, const okay::Vec3& scale = okay::Vec3{1, 1, 1});
+okay::automation::Result Pick(const okay::Mesh& mesh, const okay::json::Value& params);
+okay::automation::Result Check(const okay::Mesh& mesh, const okay::json::Value& params);
+okay::json::Value Info(const okay::Mesh& mesh, const okay::Vec3& scale = okay::Vec3{1, 1, 1});
+/// A curve object's definition by its name (model.shape's loft, sweep and patch may name curve objects): false with `why`
+/// when there is no such object or it is not a curve.
+using CurveLookup = std::function<bool(const std::string& name, okay::json::Value& spec, std::string& why)>;
+/// model.shape: the mesh its parameters describe (`out` is set only on success). `curves` answers curve object names
+/// (none: only points and curve definitions are taken).
+okay::automation::Result Shape(const okay::json::Value& params, okay::Mesh& out, const CurveLookup& curves = {});
+/// The surfaces from curves (AutomationModelCurves.cpp): loft, sweep, revolve, patch, skin. IsCurveShape says whether
+/// model.shape's `kind` is one; CurveShape makes it. CurvePoints samples a curve definition ({kind, points ...}, as
+/// model.curve.make takes) into points.
+bool IsCurveShape(const std::string& kind);
+okay::automation::Result CurveShape(const std::string& kind, const okay::json::Value& params, const CurveLookup& curves, okay::Mesh& out);
+bool CurvePoints(const okay::json::Value& spec, std::vector<okay::Vec3>& pts, bool& closed, std::string& why);
+/// model.template.list; the design model.template.make's parameters describe (`out` set only on success); a
+/// design with changes laid over it (model.template.set's "setting"/"value" or "values", "designs"); its mesh;
+/// and model.template.check's report for a design.
+okay::automation::Result TemplateList(const okay::json::Value& params);
+okay::automation::Result TemplateDesign(const okay::json::Value& params, okay::modeling::guided::Recipe& out);
+okay::automation::Result TemplateChange(const okay::modeling::guided::Recipe& stored, const okay::json::Value& params, okay::modeling::guided::Recipe& out);
+okay::automation::Result TemplateMesh(const okay::modeling::guided::Recipe& design, okay::Mesh& out);
+okay::automation::Result TemplateCheck(const okay::modeling::guided::Recipe& design);
+/// model.repair on `mesh` (fixes in place; the answer lists what was done and what is left).
+okay::automation::Result Repair(okay::Mesh& mesh, const okay::json::Value& params);
+/// model.views on `mesh` (sizes times `scale`): each side's outline as text; the drawn views go to `views` when given.
+okay::automation::Result Views(const okay::Mesh& mesh, const okay::json::Value& params, const okay::Vec3& scale = okay::Vec3{1, 1, 1},
+                               std::vector<okay::modeling::ModelView>* views = nullptr);
+/// model.compare on `mesh`: sizes, proportions, budget, symmetry and reference outlines. `loadImage` reads a picture
+/// file a reference names (false with a reason when it cannot).
+okay::automation::Result Compare(const okay::Mesh& mesh, const okay::json::Value& params, const okay::Vec3& scale,
+                                 const std::function<bool(const std::string&, okay::Image&, std::string&)>& loadImage);
+/// model.bake's maps for `low` from `high` (null = from `low` itself); the pictures go to `out`.
+okay::automation::Result Bake(const okay::Mesh& low, const okay::Mesh* high, const okay::json::Value& params, okay::modeling::BakeResult& out);
+/// model.guide's text.
+const char* Guide();
+/// A common prop's word ("chair", "car", "table lamp", "chairs"): the guided template and start design that make it, or
+/// the parts recipe model.build makes it from (AutomationModelBuild.cpp). False when the word names nothing.
+bool FindPropWord(const std::string& word, std::string& templateId, std::string& start, std::string& partsRecipe);
+/// Every word, as [{word, makes}] for model.template.list.
+okay::json::Value PropWords();
+/// The longest answer a read-back command gives, in characters: under the AI agent's cut-off (AgentSettings::resultChars, 8000).
+constexpr std::size_t kAnswerChars = 7000;
+} // namespace modelcmd
 
 /// The editor state behind a command's host (null for a host that is not an EditorHost).
 okay::editor::EditorState* EditorOf(okay::automation::Call& c);

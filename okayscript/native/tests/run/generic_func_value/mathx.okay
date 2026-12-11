@@ -1,0 +1,13 @@
+module mathx
+
+public function Square<T>(T x) -> T {
+    return x * x
+}
+
+public function Cube(int x) -> int {
+    return x * x * x
+}
+
+function Hidden(int x) -> int {
+    return x
+}

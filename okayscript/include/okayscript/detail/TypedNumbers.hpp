@@ -117,6 +117,13 @@ inline bool ToNum(const Value& v, Num& out) {
         else { out.real = true; out.rk = RealKind::Lit; out.d = *f; }
         return true;
     }
+    if (auto m = v.AsMap()) {   // an enum's case (design note 142): its number, for `as int`, `==` and `match`
+        auto e = m->find("__enum");
+        if (e != m->end() && !m->count("items")) {   // a case with values is no number (design note 154)
+            auto n = m->find("value");
+            return n != m->end() && n->second.IntValuePtr() && ToNum(n->second, out);
+        }
+    }
     return false;
 }
 inline bool IsCompareOp(Tok op) {
@@ -211,6 +218,20 @@ inline bool TypedBinary(Tok op, const Value& a, const Value& b, Value& out) {
     return true;
 }
 
+/// a +% b, a -% b, a *% b (design note 142, as natively): whole numbers of one type, the result wrapped to that type's
+/// width (two literals: an int when both fit, else a long); a float is an error. False when either is no number.
+inline bool TypedWrapping(Tok op, const Value& a, const Value& b, Value& out) {
+    Num x, y;
+    if (!ToNum(a, x) || !ToNum(b, y)) return false;
+    if (x.real || y.real) throw RuntimeError("`+%`, `-%` and `*%` wrap whole numbers; a float has no width to wrap at", 0);
+    IntKind k = JoinKinds(x.ik, y.ik);
+    if (k == IntKind::Lit) k = Fits(x.i, IntKind::I32) && Fits(y.i, IntKind::I32) ? IntKind::I32 : IntKind::I64;
+    if (x.ik != k && !Fits(x.i, k)) DoesNotFit(x.i, k);
+    if (y.ik != k && !Fits(y.i, k)) DoesNotFit(y.i, k);
+    const Wide r = op == Tok::Plus ? x.i + y.i : op == Tok::Minus ? x.i - y.i : x.i * y.i;   // 64 bits each: no overflow
+    out = MakeTypedInt(WrapTo(r, k), k);
+    return true;
+}
 /// -v and ~v in the typed model; false when v is no typed number.
 inline bool TypedUnary(Tok op, Value& v) {
     Num x;
@@ -277,6 +298,9 @@ inline void SettleLiteral(Value& v) {
 inline bool TypedCast(const std::string& type, const Value& v, Value& out) {
     unsigned char k = TypeKind(type);
     if (!IsExactNumberKind(k)) return false;
+    if (v.IsString())   // natively OS2016: `as` does not read a number from text ("abc" gave 0; design note 143)
+        throw RuntimeError("error OS2016: cannot convert text to " + type + " with `as` (read a number from text with " +
+                           "`parse_int(text)` or `num(text)`)", 0);
     Num x;
     if (!ToNum(v, x)) return false;
     if (k == KF64 || k == KF32) {
@@ -302,12 +326,54 @@ inline bool TypedCast(const std::string& type, const Value& v, Value& out) {
     return true;
 }
 
+/// The name of a typed number's type, for messages ("long", "double").
+inline std::string TypedName(const Num& n) {
+    if (!n.real) return InfoOf(n.ik == IntKind::Lit ? IntKind::I32 : n.ik).name;
+    return n.rk == RealKind::F32 ? "float" : "double";
+}
+/// The type of a typed number that is not a bare literal ("long", "double"), for the exact-type rule of a `ref`
+/// argument (design note 139); false for anything else.
+inline bool TypedTypeName(const Value& v, std::string& out) {
+    Num n;
+    if (!ToNum(v, n) || (n.real ? n.rk == RealKind::Lit : n.ik == IntKind::Lit)) return false;
+    if (!v.IntValuePtr() && !v.RealPtr()) return false;
+    out = TypedName(n);
+    return true;
+}
+/// The two ends of `for i in lo..hi` or `repeat hi` (lo 0) in the typed model, given one type as the native compiler
+/// gives them (okayscript/native/src/Check.cpp, RangeType): the type of the end that is not a literal; two literals are
+/// an int when both fit, else a long; two different types, a float or a char are refused with its messages. False when
+/// neither is a number of the model (the engine's rule then checks them).
+inline bool TypedRange(Value& lo, Value& hi, bool repeat) {
+    Num a, b;
+    const bool na = ToNum(lo, a), nb = ToNum(hi, b);
+    if (!na && !nb) return false;
+    const char* what = repeat ? "`repeat` needs a whole number of times, found " : "a range walks whole numbers, found ";
+    for (const Num* n : {&a, &b}) {
+        if ((n == &a && !na) || (n == &b && !nb)) throw RuntimeError(std::string(what) + "something that is no number", 0);
+        if (n->real || n->ik == IntKind::Char) throw RuntimeError(what + (n->real ? TypedName(*n) : std::string("char")), 0);
+    }
+    IntKind k = a.ik == IntKind::Lit ? b.ik : a.ik;
+    if (a.ik == IntKind::Lit && b.ik == IntKind::Lit) k = Fits(a.i, IntKind::I32) && Fits(b.i, IntKind::I32) ? IntKind::I32 : IntKind::I64;
+    else if (a.ik != IntKind::Lit && b.ik != IntKind::Lit && a.ik != b.ik)
+        throw RuntimeError("the two ends of a range have different types (" + TypedName(a) + " and " + TypedName(b) +
+                           "): convert one with `as`", 0);
+    if (!Fits(a.i, k)) DoesNotFit(a.i, k);
+    if (!Fits(b.i, k)) DoesNotFit(b.i, k);
+    lo = MakeTypedInt(a.i, k);
+    hi = MakeTypedInt(b.i, k);
+    return true;
+}
+
 #else   // no 128-bit integers (MSVC): the typed number model is not available, the engine's rules run instead
 inline bool TypedBinary(Tok, const Value&, const Value&, Value&) { return false; }
+inline bool TypedRange(Value&, Value&, bool) { return false; }
 inline bool TypedUnary(Tok, Value&) { return false; }
 inline bool TypedCoerce(unsigned char, const Value&, Value&) { return false; }
 inline void SettleLiteral(Value&) {}
 inline bool TypedCast(const std::string&, const Value&, Value&) { return false; }
+inline bool TypedTypeName(const Value&, std::string&) { return false; }
+inline bool TypedWrapping(Tok, const Value&, const Value&, Value&) { return false; }
 #endif
 
 } // namespace detail

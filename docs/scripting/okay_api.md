@@ -17,7 +17,8 @@
 > failed (cause not looked at); about 120 other test programs whose inline scripts were moved to the new names were
 > not run (each test binary is 570 MB and the disk is tight); `origin/main` not merged; `scripts/precheck.sh` not run.
 > Not done: the typed table's older C#-shaped types (`Input.GetKey`, `Debug.Log` ...) for the C# branch to retire;
-> visual-script node names that copy the other engine (SendMessage, OnTriggerStay ...); the Script Editor's C# quick
+> visual-script node names that copy the other engine (SendMessage, OnCollisionStay ...; six were renamed on 2026-12-09 with
+> aliases: the area events, SetActive, Translate, DeltaTime, `docs/design/okaybuilder.md` 11.2); the Script Editor's C# quick
 > reference; Lua, JavaScript and C# starter scripts (their branches).
 
 ## Why
@@ -45,7 +46,7 @@ Okay.<Area>.<name>(arguments ..., target)
 
 - `Okay` is the root. Areas are `Time`, `Objects`, `Transform`, `Physics`, `Input`, `Audio`, `Particles`, `Animation`, `UI`,
   `Camera`, `Net`, `Timer`, `Events`, `Store`, `Scripts`, `Scenes`, `Save`, `Inventory`, `Story`, `Spawners`, `Logic`,
-  `Navigation`, `Behavior`, `Math`. Three functions sit on the root itself: `Okay.log`, `Okay.warn`, `Okay.error`.
+  `Navigation`, `Behavior`, `World`, `Math`. Three functions sit on the root itself: `Okay.log`, `Okay.warn`, `Okay.error`.
 - **The object a call acts on is the last argument, and it may be left out.** Left out, it is the script's own
   object. So `Okay.Transform.move_by(step)` moves this object and `Okay.Transform.move_by(step, door)` moves `door`.
   A target is an object reference (what `Okay.Objects.find` gives) or an object's name in quotes. Camera calls

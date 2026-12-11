@@ -123,7 +123,7 @@ int main() {
         Mesh box = Mesh::Cube(2.0f);                     // [-1,1]^3
         Mesh bar = Mesh::Cube(1.0f);
         for (Vec3& v : bar.vertices) { v.x *= 0.5f; v.z *= 0.5f; v.y *= 4.0f; }  // tall thin rod through Y
-        Mesh diff = Mesh::Boolean(box, bar, Mesh::BoolOp::Difference, 0.2f);
+        Mesh diff = Mesh::Boolean(box, bar, Mesh::BoolOp::Difference);
         CHECK(diff.TriangleCount() > 0);
         CHECK(!diff.PointInside({0.0f, 0.0f, 0.0f}));    // the rod carved out the core
         CHECK(diff.PointInside({0.9f, 0.0f, 0.9f}));     // a corner of the box remains solid
@@ -134,8 +134,8 @@ int main() {
         Mesh a = Mesh::Cube(2.0f);                       // [-1,1]^3
         Mesh b = Mesh::Cube(2.0f);
         for (Vec3& v : b.vertices) v.x += 1.0f;          // shifted → overlaps in [0,1] on X
-        Mesh uni = Mesh::Boolean(a, b, Mesh::BoolOp::Union, 0.2f);
-        Mesh inter = Mesh::Boolean(a, b, Mesh::BoolOp::Intersect, 0.2f);
+        Mesh uni = Mesh::Boolean(a, b, Mesh::BoolOp::Union);
+        Mesh inter = Mesh::Boolean(a, b, Mesh::BoolOp::Intersect);
         // Union spans both; intersect only the shared slab.
         Vec3 ulo, uhi, ilo, ihi; uni.Bounds(ulo, uhi); inter.Bounds(ilo, ihi);
         CHECK(uhi.x - ulo.x > 2.5f);                     // union is wider than one cube

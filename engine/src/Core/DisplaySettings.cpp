@@ -63,10 +63,10 @@ const DisplayResolution kStandard[] = {
 // Smooth detail changes (the LOD cross-fade) at every level: it draws an object twice only for the few frames its level
 // changes. Mesh memory as the texture memory: 256 MB at Low, 512 MB at Medium and High, 1 GB at Ultra.
 const QualityPreset kPresets[DisplaySettings::kQualityLevels] = {
-    {"Low",    false, false, false, false, false, 1024,  40.0f, 1, 1.0f, {3, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 1, 1, 0, 0, 1, 2, 1, 0, 0, 0, 1, 0, 1, 0, 1, 0, 1, 1, 1, 1, 1, 1, 0, 1, 0}},
-    {"Medium", true,  false, false, false, true,  2048,  80.0f, 3, 2.5f, {3, 0, 0, 1, 1, 1, 2, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 1, 0, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1}},
-    {"High",   true,  true,  true,  true,  true,  4096, 120.0f, 4, 3.0f, {3, 1, 1, 2, 1, 1, 3, 1, 0, 0, 0, 1, 1, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 1, 1}},
-    {"Ultra",  true,  true,  true,  true,  true,  4096, 200.0f, 4, 3.0f, {3, 1, 1, 2, 1, 1, 4, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 3, 1, 2}},
+    {"Low",    false, false, false, false, false, 1024,  40.0f, 1, 1.0f, {3, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 1, 1, 0, 0, 1, 2, 1, 0, 0, 0, 1, 0, 1, 0, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 1, 0, 0, 1, 0}},
+    {"Medium", true,  false, false, false, true,  2048,  80.0f, 3, 2.5f, {3, 0, 0, 1, 1, 1, 2, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 1, 0, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1}},
+    {"High",   true,  true,  true,  true,  true,  4096, 120.0f, 4, 3.0f, {3, 1, 1, 2, 1, 1, 3, 1, 0, 0, 0, 1, 1, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 1, 1}},
+    {"Ultra",  true,  true,  true,  true,  true,  4096, 200.0f, 4, 3.0f, {3, 1, 1, 2, 1, 1, 4, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 3, 1, 2}},
 };
 
 // OkayRenderer's switches: their keys, labels (what they do, in plain words) and the accurate names for the tooltips.
@@ -205,6 +205,36 @@ const RendererSwitchInfo kSwitches[kRendererSwitches] = {
      "Parallax occlusion mapping: a surface with a Height Picture (bricks, cobbles, bark) shows real depth as the camera "
      "moves, with the high parts hiding and shading the low parts, though the mesh stays flat. Off: such a surface is "
      "drawn flat.", nullptr, "OKAY_RELIEF"},
+    {"particle_shadows", 2, "Shadows from particles",
+     "Particle shadows: smoke, dust and other see-through particles block part of the sun's and the lamps' light, so they "
+     "cast a soft, partial shadow on the ground and objects (each puff is drawn into the shadow picture of see-through "
+     "objects, facing the light). Used by the particle effects that keep Cast Shadows on; glowing ones (added light) cast "
+     "none. Off: particles cast no shadow.", nullptr, "OKAY_PARTICLE_SHADOWS"},
+    {"terrain_layers", 2, "Sharp painted ground",
+     "Terrain layers per pixel: the ground layers painted on a terrain (grass, sand, rock) are mixed for every pixel from "
+     "their own pictures and the painted weights, so they stay sharp up close, and with Height Blend the stones of one "
+     "layer stand out of the other where they meet. Off: the layers are baked into one ground picture of the terrain's "
+     "Detail size, which blurs up close.", nullptr, "OKAY_TERRAIN_LAYERS"},
+    {"subsurface_blur", 2, "Soft light in skin",
+     "Screen-space subsurface scattering: in materials with Subsurface (skin, wax, marble, leaves) the light that soaks in "
+     "comes out a little further on, so shadow edges and fine bumps soften and glow red in skin, by the material's Light "
+     "Spread. The highlights stay sharp. From Medium. Off: only the softer lighting the material already has.", nullptr,
+     "OKAY_SUBSURFACE_BLUR"},
+    {"screen_gi", 2, "Bounced light on screen",
+     "Screen-space global illumination: light that falls on a surface bounces on to the surfaces near it, so a sunlit red "
+     "wall tints the floor beside it, found from what is on the screen (rays through the picture's depths), without ray "
+     "tracing. What is off screen or hidden sends no bounce. From High; with ray-traced bounced light on, that is used "
+     "instead.", nullptr, "OKAY_SCREEN_GI"},
+    {"blended_transparency", 2, "See-through in any order",
+     "Weighted blended order-independent transparency: overlapping see-through surfaces (glass panes, leaves, ghostly "
+     "objects) are mixed by how see-through and how near each is, so the result does not flicker or swap as the camera "
+     "moves and the order they are drawn in no longer matters. Off: they are sorted back to front by their centres, which "
+     "can show the wrong one in front where they cross.", nullptr, "OKAY_BLENDED_TRANSPARENCY"},
+    {"terrain_cliffs", 2, "Pictures on cliffs",
+     "Triplanar mapping on steep slopes: on a terrain's cliffs the painted layers' pictures are also laid along the "
+     "world's two upright axes and mixed by the slope, so rock on a cliff keeps its size instead of stretching down it. "
+     "Costs two more picture reads per layer on steep ground only. Needs Sharp painted ground. From Medium. Off: the "
+     "pictures follow the terrain's flat map and stretch on cliffs.", nullptr, "OKAY_TERRAIN_CLIFFS"},
     {"object_detail", 4, "Detail of far objects",
      "Level of detail (LOD): how far away objects that have simpler versions of their mesh switch to them. Low switches "
      "at half the distance, Medium at three quarters, High at the distances the objects were set up with, Ultra at twice "
@@ -221,22 +251,24 @@ const RendererSwitchInfo kSwitches[kRendererSwitches] = {
 // The settings lists (the editor's Graphics features window, the game's Settings screen): every switch once, by group,
 // with the switch it works with. Shading in corners must be "Detailed" (2) for the contact shadows (they ride on its
 // horizon pass); Smooth edges must be "Over time" (3) for the render scale's rows (TAA brings the picture to full size);
-// the shadows of see-through objects are a second picture beside the shadow maps, so they need Shadows on. No group has
-// more rows than the Settings screen has places (SettingsScreen::kGraphicsSlots, 6): that is why the fog stands with the
-// particles and the colour grading with the grain.
+// the shadows of see-through objects and of particles are a second picture beside the shadow maps, so they need Shadows
+// on; the pictures on cliffs are the painted ground's layers, so they need Sharp painted ground. No group has more rows
+// than the Settings screen has places (SettingsScreen::kGraphicsSlots, 6): that is why the fog stands with the particles,
+// the colour grading with the grain, "Many lights at once" with the speed switches (it lets more lamps light a frame
+// without slowing it) and the surfaces' own looks (depth, painted ground, skin, see-through order) in a group of theirs.
 const char* const kGroupNames[kRendererSwitchGroups] = {
     "Edges and surfaces", "Light and shadow", "Speed and memory", "Ray tracing", "Sky", "Camera", "Film look",
-    "Fog and particles", "Resolution", "Water",
+    "Fog and particles", "Resolution", "Water", "Surfaces",
 };
 using RS = RendererSwitch;
 const RendererSwitchRow kRows[kRendererSwitches] = {
     {RS::AntiAliasing, 0, RS::Count, -1}, {RS::Reflections, 0, RS::Count, -1}, {RS::AmbientOcclusion, 0, RS::Count, -1},
-    {RS::Decals, 0, RS::Count, -1}, {RS::Relief, 0, RS::Count, -1},
+    {RS::Decals, 0, RS::Count, -1},
     {RS::ShadowQuality, 1, RS::Count, -1}, {RS::SoftShadows, 1, RS::ShadowQuality, -1},
     {RS::ContactShadows, 1, RS::AmbientOcclusion, 2}, {RS::ShadowCache, 1, RS::ShadowQuality, -1},
-    {RS::SeeThroughShadows, 1, RS::ShadowQuality, -1}, {RS::ManyLights, 1, RS::Count, -1},
-    {RS::GpuCulling, 2, RS::Count, -1}, {RS::TextureMemory, 2, RS::Count, -1}, {RS::MeshMemory, 2, RS::Count, -1},
-    {RS::ObjectDetail, 2, RS::Count, -1}, {RS::LodCrossFade, 2, RS::Count, -1},
+    {RS::SeeThroughShadows, 1, RS::ShadowQuality, -1}, {RS::ScreenGi, 1, RS::Count, -1},
+    {RS::GpuCulling, 2, RS::Count, -1}, {RS::ManyLights, 2, RS::Count, -1}, {RS::TextureMemory, 2, RS::Count, -1},
+    {RS::MeshMemory, 2, RS::Count, -1}, {RS::ObjectDetail, 2, RS::Count, -1}, {RS::LodCrossFade, 2, RS::Count, -1},
     {RS::RayTracing, 3, RS::Count, -1}, {RS::RayTracedOcclusion, 3, RS::RayTracing, -1},
     {RS::RayTracedReflections, 3, RS::RayTracing, -1}, {RS::RayTracedGi, 3, RS::RayTracing, -1},
     {RS::RayTracedDenoise, 3, RS::RayTracing, -1},
@@ -245,10 +277,13 @@ const RendererSwitchRow kRows[kRendererSwitches] = {
     {RS::MotionBlur, 5, RS::Count, -1}, {RS::LensFlare, 5, RS::Count, -1},
     {RS::ColourGrading, 6, RS::Count, -1}, {RS::FilmGrain, 6, RS::Count, -1},
     {RS::VolumetricFog, 7, RS::Count, -1}, {RS::ParticleLighting, 7, RS::Count, -1}, {RS::SoftParticles, 7, RS::Count, -1},
+    {RS::ParticleShadows, 7, RS::ShadowQuality, -1},
     {RS::RenderScale, 8, RS::AntiAliasing, 3}, {RS::Sharpening, 8, RS::AntiAliasing, 3},
     {RS::DynamicResolution, 8, RS::AntiAliasing, 3},
     {RS::OceanWaves, 9, RS::Count, -1}, {RS::WaterRefraction, 9, RS::Count, -1}, {RS::WaterReflections, 9, RS::Count, -1},
     {RS::WaterFoam, 9, RS::Count, -1}, {RS::Caustics, 9, RS::Count, -1}, {RS::Underwater, 9, RS::Count, -1},
+    {RS::Relief, 10, RS::Count, -1}, {RS::TerrainLayers, 10, RS::Count, -1}, {RS::TerrainCliffs, 10, RS::TerrainLayers, -1},
+    {RS::SubsurfaceBlur, 10, RS::Count, -1}, {RS::BlendedTransparency, 10, RS::Count, -1},
 };
 
 int  g_switch[kRendererSwitches] = {};
@@ -270,7 +305,7 @@ int ClampSwitch(int i, int v) { return std::clamp(v, 0, kSwitches[i].values - 1)
 
 // The renderer as it ships, while nobody chose a level: every feature on (rule 17), the shadows and textures at High,
 // each camera effect as the scene sets it, full render scale, no dynamic resolution.
-const int kShipped[kRendererSwitches] = {3, 1, 1, 2, 1, 1, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 1, 1};
+const int kShipped[kRendererSwitches] = {3, 1, 1, 2, 1, 1, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 1, 1};
 
 // Shadow quality levels: off, then texels per cascade, reach, cascades and softness.
 struct ShadowLevel { int resolution; float distance; int cascades; float softness; };

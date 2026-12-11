@@ -1,0 +1,428 @@
+module okay.time
+
+// Calendar dates and times in UTC (design note 120): a Unix time (seconds or nanoseconds since 1970-01-01 00:00:00 UTC)
+// to a year, month, day, hour, minute, second and nanosecond, and back; the weekday and the day of the year; ISO 8601
+// text both ways ("2023-11-14T22:13:20Z", RFC 3339's profile of it). UTC only: there is no time-zone database
+// (CLAUDE.md rule 19a: no third-party data tables), so a local time is not worked out; a parsed time with an offset
+// ("+01:00") is turned into UTC. Unix time has no leap seconds, so a second of 60 is refused. Years are numbered as
+// ISO 8601 does (the proleptic Gregorian calendar, year 0 is 1 BC and -0001 is 2 BC); a year outside 0000 to 9999 is
+// written with a sign ("+10000", "-0001"), ISO 8601's expanded form. For the time now: `time.FromUnixNs(os.UnixTimeNs())`
+// (okay.time does not import okay.os, so a C object of it carries no operating system layer).
+//
+// The day numbers count the calendar in 400-year cycles of 146097 days (the Gregorian rule: every 4th year a leap year,
+// not every 100th, but every 400th), with each year started on 1 March so that the leap day is the last day of its
+// year; a month's first day is then (153 * month + 2) / 5 days into the year (month 0 = March). Moved here from
+// engine.okayguard.backend, which now uses this one. Our own code, from the Gregorian calendar's rules and ISO 8601's
+// and RFC 3339's descriptions of the text.
+
+public const long NS_PER_SECOND = 1000000000
+public const long SECONDS_PER_DAY = 86400
+const long DAYS_PER_CYCLE = 146097   // 400 Gregorian years
+const long MARCH_0000 = 719468       // days from 0000-03-01 to 1970-01-01
+
+// One moment in UTC. The default is 1970-01-01T00:00:00Z. Fields may be set directly; Valid() checks them.
+public struct DateTime : Equality, Copying {
+    public long year = 1970
+    public int month = 1    // 1 to 12
+    public int day = 1      // 1 to 28, 29, 30 or 31
+    public int hour = 0  // 0 to 23
+    public int minute = 0  // 0 to 59
+    public int second = 0  // 0 to 59
+    public int nanosecond = 0  // 0 to 999999999
+
+    // Seconds since 1970-01-01T00:00:00Z (negative before it); the nanoseconds are left out.
+    public function UnixSeconds(this) -> long {
+        long days = DaysFromCivil(year, month, day)
+        return days * SECONDS_PER_DAY + (hour as long) * 3600 + (minute as long) * 60 + (second as long)
+    }
+    // Nanoseconds since 1970-01-01T00:00:00Z: a long holds the years 1678 to 2262.
+    public function UnixNs(this) -> long {
+        return UnixSeconds() * NS_PER_SECOND + (nanosecond as long)
+    }
+    // ISO 8601's weekday: 1 Monday to 7 Sunday.
+    public function Weekday(this) -> int {
+        return (FloorMod(DaysFromCivil(year, month, day) + 3, 7) + 1) as int  // 1970-01-01 was a Thursday
+    }
+    // 1 for 1 January, up to 365 or 366.
+    public function DayOfYear(this) -> int {
+        return (DaysFromCivil(year, month, day) - DaysFromCivil(year, 1, 1) + 1) as int
+    }
+    // Is every field inside its range (the day inside its month)?
+    public function Valid(this) -> bool {
+        return month >= 1 && month <= 12 && day >= 1 && day <= DaysInMonth(year, month) && hour >= 0 && hour <= 23 &&
+            minute >= 0 && minute <= 59 && second >= 0 && second <= 59 && nanosecond >= 0 &&
+            (nanosecond as long) < NS_PER_SECOND
+    }
+    // ISO 8601 text in UTC: "2023-11-14T22:13:20Z"; with nanoseconds, a fraction of 3, 6 or 9 digits
+    // ("...20.120Z", "...20.120500Z"). Fields out of range are written as they are (check Valid() first).
+    public function Iso(this) -> string {
+        string o = string()
+        if (year < 0 || year > 9999) {
+            o.Append(if (year < 0) "-" else "+")
+        }
+        Pad(ref o, if (year < 0) 0 - year else year, 4)
+        o.Append("-")
+        Pad(ref o, month as long, 2)
+        o.Append("-")
+        Pad(ref o, day as long, 2)
+        o.Append("T")
+        Pad(ref o, hour as long, 2)
+        o.Append(":")
+        Pad(ref o, minute as long, 2)
+        o.Append(":")
+        Pad(ref o, second as long, 2)
+        if (nanosecond != 0) {
+            long frac = nanosecond as long
+            long width = 9
+            while (frac % 1000 == 0) {
+                frac = frac / 1000
+                width = width - 3
+            }
+            o.Append(".")
+            Pad(ref o, frac, width)
+        }
+        o.Append("Z")
+        return o
+    }
+    // The time as text by a pattern (design note 184): each `%` and a letter is a field, everything else is copied.
+    // %Y the year (4 digits at least, a '-' before a negative one), %m month 01-12, %d day 01-31, %H hour 00-23,
+    // %I hour 01-12, %p AM or PM, %M minute, %S second, %L milliseconds 000-999, %j day of the year 001-366, %a the
+    // weekday Mon-Sun, %A Monday-Sunday, %b the month Jan-Dec, %B January-December, %% a '%'. Any other `%x` is kept
+    // as written. English names, UTC (no time zones, L-12): t.Format("%a %d %b %Y %H:%M") is "Tue 14 Nov 2023 22:13".
+    public function Format(this, string_view pattern) -> string {
+        string o = string()
+        unsigned long i = 0
+        while (i < pattern.length) {
+            unsigned char c = pattern[i]
+            if (c != 37 || i + 1 >= pattern.length) {  // not '%', or a '%' at the end
+                o.PushByte(c)
+                i++
+                continue
+            }
+            unsigned char f = pattern[i + 1]
+            i = i + 2
+            if (f == 89) {  // Y
+                if (year < 0) {
+                    o.Append("-")
+                }
+                Pad(ref o, if (year < 0) 0 - year else year, 4)
+            } else if (f == 109) {  // m
+                Pad(ref o, month as long, 2)
+            } else if (f == 100) {  // d
+                Pad(ref o, day as long, 2)
+            } else if (f == 72) {  // H
+                Pad(ref o, hour as long, 2)
+            } else if (f == 73) {  // I
+                long h12 = (hour as long) % 12
+                Pad(ref o, if (h12 == 0) 12 else h12, 2)
+            } else if (f == 112) {  // p
+                o.Append(if (hour < 12) "AM" else "PM")
+            } else if (f == 77) {  // M
+                Pad(ref o, minute as long, 2)
+            } else if (f == 83) {  // S
+                Pad(ref o, second as long, 2)
+            } else if (f == 76) {  // L
+                Pad(ref o, (nanosecond as long) / 1000000, 3)
+            } else if (f == 106) {  // j
+                Pad(ref o, DayOfYear() as long, 3)
+            } else if (f == 97 || f == 65) {  // a, A
+                string_view name = DayName(Weekday())
+                o.Append(if (f == 97) name[0..3] else name)
+            } else if (f == 98 || f == 66) {  // b, B
+                string_view name = MonthName(month)
+                o.Append(if (f == 98) name[0..3] else name)
+            } else if (f == 37) {
+                o.PushByte(37)
+            } else {
+                o.PushByte(37)
+                o.PushByte(f)
+            }
+        }
+        return o
+    }
+    // HTTP's date text (RFC 9110 5.6.7, IMF-fixdate): "Sun, 06 Nov 1994 08:49:37 GMT"; the nanoseconds are left out.
+    // A year outside 0000 to 9999 is written as it is (the format has no room for it).
+    public function HttpDate(this) -> string {
+        string o = string()
+        o.Append(match (Weekday()) {
+            1 => "Mon"
+            2 => "Tue"
+            3 => "Wed"
+            4 => "Thu"
+            5 => "Fri"
+            6 => "Sat"
+            _ => "Sun"
+        })
+        o.Append(", ")
+        Pad(ref o, day as long, 2)
+        o.Append(match (month) {
+            1 => " Jan "
+            2 => " Feb "
+            3 => " Mar "
+            4 => " Apr "
+            5 => " May "
+            6 => " Jun "
+            7 => " Jul "
+            8 => " Aug "
+            9 => " Sep "
+            10 => " Oct "
+            11 => " Nov "
+            _ => " Dec "
+        })
+        Pad(ref o, year, 4)
+        o.Append(" ")
+        Pad(ref o, hour as long, 2)
+        o.Append(":")
+        Pad(ref o, minute as long, 2)
+        o.Append(":")
+        Pad(ref o, second as long, 2)
+        o.Append(" GMT")
+        return o
+    }
+}
+
+// The English name of ISO weekday `w` (1 Monday to 7 Sunday) and of month `m` (1 to 12; anything else December), for
+// Format.
+function DayName(int w) -> string_view {
+    return match (w) {
+        1 => "Monday"
+        2 => "Tuesday"
+        3 => "Wednesday"
+        4 => "Thursday"
+        5 => "Friday"
+        6 => "Saturday"
+        _ => "Sunday"
+    }
+}
+function MonthName(int m) -> string_view {
+    return match (m) {
+        1 => "January"
+        2 => "February"
+        3 => "March"
+        4 => "April"
+        5 => "May"
+        6 => "June"
+        7 => "July"
+        8 => "August"
+        9 => "September"
+        10 => "October"
+        11 => "November"
+        _ => "December"
+    }
+}
+
+// a / b rounded down (b > 0), and the remainder that goes with it (0 to b - 1).
+function FloorDiv(long a, long b) -> long {
+    long q = a / b
+    return if (a % b < 0) q - 1 else q
+}
+function FloorMod(long a, long b) -> long {
+    return a - FloorDiv(a, b) * b
+}
+
+// v (not negative) in decimal with zeros in front, at least `width` digits.
+function Pad(ref string o, long v, long width) {
+    long digits = 1
+    for (long p = v; p >= 10; p = p / 10) {
+        digits++
+    }
+    for (long k = digits; k < width; k++) {
+        o.Append("0")
+    }
+    o.AppendI64(v)
+}
+
+// Is `year` a leap year of the Gregorian calendar (366 days)?
+public function IsLeapYear(long year) -> bool {
+    return (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
+}
+
+// The days of a month (1 to 12) of a year; 0 for a month outside 1 to 12.
+public function DaysInMonth(long year, int month) -> int {
+    if (month < 1 || month > 12) {
+        return 0
+    }
+    if (month == 2) {
+        return if (IsLeapYear(year)) 29 else 28
+    }
+    if (month == 4 || month == 6 || month == 9 || month == 11) {
+        return 30
+    }
+    return 31
+}
+
+// Days from 1970-01-01 to a calendar date (negative before it). The date is not checked: day 0 or 32 counts on into
+// the months around it.
+public function DaysFromCivil(long year, int month, int day) -> long {
+    long y = if (month <= 2) year - 1 else year      // January and February belong to the year before (from March)
+    long cycle = FloorDiv(y, 400)
+    long yearOfCycle = y - cycle * 400              // 0 to 399
+    long m = (if (month > 2) month - 3 else month + 9) as long  // 0 = March
+    long dayOfYear = (153 * m + 2) / 5 + (day as long) - 1
+    long dayOfCycle = yearOfCycle * 365 + yearOfCycle / 4 - yearOfCycle / 100 + dayOfYear
+    return cycle * DAYS_PER_CYCLE + dayOfCycle - MARCH_0000
+}
+
+// The calendar date `days` days after 1970-01-01 (before it when negative), at midnight.
+public function FromDays(long days) -> DateTime {
+    long z = days + MARCH_0000
+    long cycle = FloorDiv(z, DAYS_PER_CYCLE)
+    long dayOfCycle = z - cycle * DAYS_PER_CYCLE    // 0 to 146096
+    // the year of the cycle: take out the leap days before this day (one per 4 years, none per 100, one per 400)
+    long yearOfCycle = (dayOfCycle - dayOfCycle / 1460 + dayOfCycle / 36524 - dayOfCycle / (DAYS_PER_CYCLE - 1)) / 365
+    long dayOfYear = dayOfCycle - (365 * yearOfCycle + yearOfCycle / 4 - yearOfCycle / 100)  // 0 = 1 March
+    long m = (5 * dayOfYear + 2) / 153                // 0 = March
+    DateTime t = DateTime()
+    t.day = (dayOfYear - (153 * m + 2) / 5 + 1) as int
+    t.month = (if (m < 10) m + 3 else m - 9) as int
+    t.year = yearOfCycle + cycle * 400 + (if (t.month <= 2) 1 else 0)
+    return t
+}
+
+// The UTC date and time `seconds` after 1970-01-01T00:00:00Z, plus `nanosecond` nanoseconds (any value: whole seconds
+// in it are carried over).
+public function FromUnix(long seconds, long nanosecond = 0) -> DateTime {
+    long s = seconds + FloorDiv(nanosecond, NS_PER_SECOND)
+    long days = FloorDiv(s, SECONDS_PER_DAY)
+    long rest = s - days * SECONDS_PER_DAY
+    DateTime t = FromDays(days)
+    t.hour = (rest / 3600) as int
+    t.minute = (rest / 60 % 60) as int
+    t.second = (rest % 60) as int
+    t.nanosecond = FloorMod(nanosecond, NS_PER_SECOND) as int
+    return t
+}
+
+// The UTC date and time `ns` nanoseconds after 1970-01-01T00:00:00Z (os.UnixTimeNs() is now).
+public function FromUnixNs(long ns) -> DateTime {
+    long s = FloorDiv(ns, NS_PER_SECOND)
+    return FromUnix(s, ns - s * NS_PER_SECOND)
+}
+
+// ---- reading ISO 8601 text
+
+// `count` decimal digits at s[i] (i moves past them): their value, or -1 when one is missing.
+function Digits(string_view s, ref unsigned long i, unsigned long count) -> long {
+    long v = 0
+    for (unsigned long k = 0; k < count; k++) {
+        if (i >= s.length || s[i] < 48 || s[i] > 57) {
+            return -1
+        }
+        v = v * 10 + ((s[i] - 48) as long)
+        i++
+    }
+    return v
+}
+
+// Is s[i] the character c (i moves past it when it is)?
+function Take(string_view s, ref unsigned long i, unsigned char c) -> bool {
+    if (i < s.length && s[i] == c) {
+        i++
+        return true
+    }
+    return false
+}
+
+// Read ISO 8601 text into `out`, in UTC: "2023-11-14" (midnight), "2023-11-14T22:13:20Z", with a fraction of a second
+// ("...20.5Z", up to 9 digits kept, more read and dropped), a space or a small `t` for the `T`, a small `z`, or an
+// offset "+01:00" / "-05:30" instead of `Z` (the time is turned into UTC). A year of 4 digits, or a sign and 4 to 12
+// digits. False (and `out` unchanged) for anything else: a field out of range (the day inside its month; hour 24 and
+// second 60 are refused), a time without `Z` or an offset (a local time needs time zones, which okay.time has not),
+// a time without seconds, text after it.
+public function ParseIso(string_view s, ref DateTime out) -> bool {
+    unsigned long i = 0
+    long sign = 1
+    long year = 0
+    if (i < s.length && (s[i] == 43 || s[i] == 45)) {  // '+' or '-': the expanded year
+        sign = if (s[i] == 45) -1 else 1
+        i++
+        unsigned long from = i
+        while (i < s.length && s[i] >= 48 && s[i] <= 57 && i - from < 12) {
+            year = year * 10 + ((s[i] - 48) as long)
+            i++
+        }
+        if (i - from < 4) {
+            return false
+        }
+        year = sign * year
+    } else {
+        year = Digits(s, ref i, 4)
+        if (year < 0) {
+            return false
+        }
+    }
+    DateTime t = DateTime()
+    t.year = year
+    if (!Take(s, ref i, 45)) {  // '-'
+        return false
+    }
+    long month = Digits(s, ref i, 2)
+    if (month < 1 || month > 12 || !Take(s, ref i, 45)) {
+        return false
+    }
+    long day = Digits(s, ref i, 2)
+    if (day < 1 || day > (DaysInMonth(year, month as int) as long)) {
+        return false
+    }
+    t.month = month as int
+    t.day = day as int
+    if (i == s.length) {
+        out = t
+        return true
+    }
+    if (!(Take(s, ref i, 84) || Take(s, ref i, 116) || Take(s, ref i, 32))) {  // 'T', 't' or a space
+        return false
+    }
+    long hour = Digits(s, ref i, 2)
+    if (hour < 0 || hour > 23 || !Take(s, ref i, 58)) {  // ':'
+        return false
+    }
+    long minute = Digits(s, ref i, 2)
+    if (minute < 0 || minute > 59 || !Take(s, ref i, 58)) {
+        return false
+    }
+    long second = Digits(s, ref i, 2)
+    if (second < 0 || second > 59) {
+        return false
+    }
+    long nano = 0
+    if (Take(s, ref i, 46)) {  // '.'
+        unsigned long from = i
+        long scale = NS_PER_SECOND
+        while (i < s.length && s[i] >= 48 && s[i] <= 57) {
+            if (scale > 1) {
+                scale = scale / 10
+                nano = nano + ((s[i] - 48) as long) * scale
+            }
+            i++
+        }
+        if (i == from) {
+            return false
+        }
+    }
+    long offset = 0  // seconds east of UTC
+    if (!(Take(s, ref i, 90) || Take(s, ref i, 122))) {  // 'Z' or 'z'
+        if (i >= s.length || (s[i] != 43 && s[i] != 45)) {
+            return false
+        }
+        long east = if (s[i] == 43) 1 else -1
+        i++
+        long oh = Digits(s, ref i, 2)
+        if (oh < 0 || oh > 23 || !Take(s, ref i, 58)) {
+            return false
+        }
+        long om = Digits(s, ref i, 2)
+        if (om < 0 || om > 59) {
+            return false
+        }
+        offset = east * (oh * 3600 + om * 60)
+    }
+    if (i != s.length) {
+        return false
+    }
+    t.hour = hour as int
+    t.minute = minute as int
+    t.second = second as int
+    out = FromUnix(t.UnixSeconds() - offset, nano)
+    return true
+}

@@ -151,7 +151,7 @@ inline const VsRule kNodeRules[] = {
     {"OnAction*", "Input Events", ""}, {"OnTap", "Input Events", ""}, {"OnDoubleTap", "Input Events", ""},
     {"OnLongPress", "Input Events", ""}, {"OnSwipe", "Input Events", ""}, {"OnPinch", "Input Events", ""},
     {"OnRotate", "Input Events", ""}, {"OnCollision*", "Collision & Trigger Events", ""},
-    {"OnTrigger*", "Collision & Trigger Events", ""}, {"OnTag*", "Collision & Trigger Events", ""},
+    {"OnOverlap*", "Collision & Trigger Events", ""}, {"OnTag*", "Collision & Trigger Events", ""},
     {"OnItem*", "Inventory & Quest Events", ""}, {"OnEquip", "Inventory & Quest Events", ""},
     {"OnCraft", "Inventory & Quest Events", ""}, {"OnInventoryFull", "Inventory & Quest Events", ""},
     {"OnQuest*", "Inventory & Quest Events", ""}, {"OnObjectiveCompleted", "Inventory & Quest Events", ""},
@@ -305,7 +305,7 @@ inline const VsRule kNodeRules[] = {
     {"OtherName", "Find Objects", "Names & Tags"}, {"OtherTag", "Find Objects", "Names & Tags"},
     {"GetName", "Find Objects", "Names & Tags"}, {"GetTag", "Find Objects", "Names & Tags"},
     {"GlSetTagOnObject", "Find Objects", "Names & Tags"}, {"GlRenameObject", "Find Objects", "Names & Tags"},
-    {"SetActive", "Show & Hide", ""}, {"SetVisible", "Show & Hide", ""}, {"GlHideAllWithTag", "Show & Hide", ""},
+    {"SetOn", "Show & Hide", ""}, {"SetVisible", "Show & Hide", ""}, {"GlHideAllWithTag", "Show & Hide", ""},
     {"GlShowAllWithTag", "Show & Hide", ""}, {"GetComponent", "Parents & Components", "Components & Properties"},
     {"AddComponent", "Parents & Components", "Components & Properties"},
     {"GetProperty", "Parents & Components", "Components & Properties"},
@@ -410,7 +410,7 @@ inline const VsRule kNodeRules[] = {
     {"SetFog", "Weather & Fog", ""}, {"SetPostEffect", "Post Effects", ""}, {"Grid*", "Navigation", "Grid Paths"},
     {"EnterBuildMode", "Build Mode", ""},
     // ---- Time
-    {"Time", "Time & Game Speed", "Clock"}, {"DeltaTime", "Time & Game Speed", "Clock"},
+    {"Time", "Time & Game Speed", "Clock"}, {"FrameTime", "Time & Game Speed", "Clock"},
     {"FrameCount", "Time & Game Speed", "Clock"}, {"GlGetSessionTime", "Time & Game Speed", "Clock"},
     {"TimeScale", "Time & Game Speed", "Game Speed"}, {"SetTimeScale", "Time & Game Speed", "Game Speed"},
     {"GlSlowMotion", "Time & Game Speed", "Game Speed"}, {"GlResetGameSpeed", "Time & Game Speed", "Game Speed"},
@@ -607,6 +607,7 @@ inline const VsRule kBuiltinRules[] = {
     {"Okay.Net.*", "Multiplayer", ""}, {"Okay.Timer.*", "Waiting & Timers", ""}, {"Okay.Events.*", "Messages & Signals", ""},
     {"Okay.Store.*", "Variables", ""}, {"Okay.Scripts.*", "Functions & Calls", ""}, {"Okay.Scenes.*", "Scenes & Levels", ""},
     {"Okay.Save.*", "Saving & Loading", ""}, {"Okay.Inventory.*", "Inventory & Items", ""}, {"Okay.Math.*", "Numbers", ""},
+    {"Okay.World.*", "Scenes & Levels", "Ground, Roads & Buildings"},
     {"int", "Numbers", ""}, {"float", "Numbers", ""}, {"start_routine", "Waiting & Timers", "Delayed Calls"}, {"stop_routine", "Waiting & Timers", "Delayed Calls"},
     {"stop_all_routines", "Waiting & Timers", "Delayed Calls"},
     // ---- Debug
@@ -1212,6 +1213,7 @@ inline const VsRule kApiRules[] = {
     {"Okay.Net.*", "Multiplayer", ""}, {"Okay.Events.*", "Messages & Signals", ""},
     {"Okay.Store.*", "Variables", ""}, {"Okay.Scripts.*", "Functions & Calls", ""}, {"Okay.Scenes.*", "Scenes & Levels", ""},
     {"Okay.Save.*", "Saving & Loading", ""}, {"Okay.Inventory.*", "Inventory & Items", ""}, {"Okay.Math.*", "Numbers", ""},
+    {"Okay.World.*", "Scenes & Levels", "Ground, Roads & Buildings"},
     // The phone's calls (Device.*: the shared script table, okay/Platform/Mobile.hpp), above the wide Device.* row further down.
     {"Device.Vibrat*", "Window & Display", "Vibration & Permissions"}, {"Device.CancelVibration", "Window & Display", "Vibration & Permissions"},
     {"Device.PermissionStatus*", "Window & Display", "Vibration & Permissions"},

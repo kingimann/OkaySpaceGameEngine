@@ -15,6 +15,7 @@
 #include "okay/Scene/GameObject.hpp"
 #include "okay/Scene/Scene.hpp"
 #include "okay/Scene/Transform.hpp"
+#include "okay/Scene/WorldBuild.hpp"   // Scatter: the engine's one scatter (also world.scatter)
 #include "imgui.h"
 #include "EditorWidgets.hpp"   // oked::UiPx
 #include <algorithm>
@@ -545,25 +546,19 @@ void AddTerrainLayer(EditorState& ed, Terrain& t) {
     t.AddLayer(n); s_layer = (int)t.layers.size() - 1; t.Apply(); ed.dirty = true;
 }
 void SetLayerPaint(EditorState& ed) { if (s_layerPaint) { s_foliage = false; s_measure = false; TerrainSculptRef() = false; ed.view3D = true; } }
-Foliage* ScatterLayerFor(EditorState& ed, Terrain& t, bool create) {   // the Foliage layer of this prop under the terrain, made when missing
-    const std::string nm = std::string("Scatter ") + kProps[s_scatterProp];
-    for (Transform* ch : t.transform->Children())
-        if (ch && ch->gameObject && ch->gameObject->name == nm) if (auto* f = ch->gameObject->GetComponent<Foliage>()) return f;
-    if (!create) return nullptr;
-    GameObject* g = ed.scene().CreateGameObject(nm);
-    g->transform->SetParent(t.transform, false);
-    auto* f = g->AddComponent<Foliage>();
-    f->mesh = kProps[s_scatterProp];
-    return f;
-}
 void ScatterProps(EditorState& ed, Terrain& t) {
+    if (!t.gameObject) return;
     ed.PushUndo("Scatter Props");
-    Foliage* f = ScatterLayerFor(ed, t, true);
-    f->minScale = s_scatterMinScale; f->maxScale = s_scatterMaxScale; f->maxSlope = s_scatterSlope;
-    f->minHeight = s_scatterMinH; f->maxHeight = s_scatterMaxH;
-    const int n = f->ScatterOnTerrain(t, s_scatterCount, (unsigned)(ImGui::GetTime() * 1000.0) + 7u);
-    f->EnsureBuilt();
-    ConsoleLog("Scattered " + std::to_string(n) + " " + kProps[s_scatterProp] + "(s) into the layer '" + f->gameObject->name + "' (paint more with its brush)");
+    // The engine's own scatter (okay/Scene/WorldBuild.hpp): the same call world.scatter and a script make.
+    okay::world::ScatterOptions o;
+    o.mesh = kProps[s_scatterProp];
+    o.count = s_scatterCount;
+    o.minScale = s_scatterMinScale; o.maxScale = s_scatterMaxScale; o.maxSlope = s_scatterSlope;
+    o.minHeight = s_scatterMinH; o.maxHeight = s_scatterMaxH;
+    o.seed = (unsigned)(ImGui::GetTime() * 1000.0) + 7u;
+    const okay::world::ScatterResult res = okay::world::Scatter(ed.scene(), *t.gameObject, o);
+    if (!res.layer) { ConsoleLog("Scatter: " + res.error); return; }
+    ConsoleLog("Scattered " + std::to_string(res.planted) + " " + kProps[s_scatterProp] + "(s) into the layer '" + res.layer->name + "' (paint more with its brush)");
     ed.dirty = true;
 }
 void ClearScattered(EditorState& ed) {
@@ -623,6 +618,9 @@ void DrawTerrainLayersUI(EditorState& ed, Terrain& t) {
         Tip("How many times the picture repeats across the whole terrain.");
         if (t.layers.size() > 1) { ImGui::SameLine(); if (ImGui::SmallButton("Remove")) removeAt = i; }
         if (PathField("Texture##ltex", L.texture, "image")) { t.MarkSplatDirty(); t.Apply(); ed.dirty = true; }
+        if (PathField("Normal Map##lnm", L.normalMap, "image")) ed.dirty = true;
+        Tip("The layer's own bumps (a tangent-space normal picture, repeated as its texture is). Shown with Sharp painted "
+            "ground on (Graphics features); the baked ground picture has none.");
         ImGui::PopID();
     }
     if (removeAt >= 0) { t.RemoveLayer(removeAt); t.Apply(); ed.dirty = true; if (s_layer >= (int)t.layers.size()) s_layer = (int)t.layers.size() - 1; }
@@ -641,7 +639,12 @@ void DrawTerrainLayersUI(EditorState& ed, Terrain& t) {
     const char* rn[] = {"256", "512", "1024", "2048"};
     ImGui::SetNextItemWidth(oked::UiPx(100));
     if (ImGui::Combo("Detail (px)##tl", &ri, rn, 4)) { t.splatResolution = resv[ri]; t.MarkSplatDirty(); t.Apply(); ed.dirty = true; }
-    Tip("Size of the ground picture the layers are blended into. Bigger is sharper and uses more memory.");
+    Tip("Size of the ground picture the layers are blended into. Bigger is sharper and uses more memory. With "
+        "Sharp painted ground on (Graphics features), OkayRenderer mixes the layers for every pixel instead.");
+    ImGui::SetNextItemWidth(oked::UiPx(100));
+    if (ImGui::SliderFloat("Height Blend##tl", &t.layerHeightBlend, 0.0f, 1.0f, "%.2f")) { t.MarkSplatDirty(); t.Apply(); ed.dirty = true; }
+    Tip("Where two layers meet, the higher parts of each picture (stones, clumps) push through the other instead of the two "
+        "fading evenly. A picture's height is its alpha where it has see-through parts, else its brightness. 0: an even fade.");
     if (ImGui::Checkbox("Paint layers in the 3D view##tl", &s_layerPaint)) SetLayerPaint(ed);
     Tip("Drag on the terrain in the Scene view to paint the selected layer. Shift erases. Esc leaves the brush.");
     ImGui::SliderFloat("Radius##tl", &s_layerRadius, 0.5f, 60.0f, "%.1f");

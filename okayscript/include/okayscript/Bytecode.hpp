@@ -109,6 +109,19 @@ enum class Op : unsigned char {
     // The typed number model (2026-12-08, Limits::nativeNumbers). PushInt's a is then the whole number's type
     // (IntKind; 0: the engine-compatible whole number, as in older files).
     PushReal,      ///< push the float whose 64 bits are ints[k], of type a (RealKind: 0 double, 1 float, 2 a literal)
+    // `for i in lo..hi` and `repeat n` (2026-12-10, design note 125).
+    RangeStart,    ///< the two values on top are a range's end (under) and start (top): both must be whole numbers and
+                   ///< get one type, as natively (a = 1: the errors name `repeat`); they stay on the stack
+    // Struct values (2026-12-10, design note 129; typed number model only).
+    CopyValue,     ///< the top value, when it is an object of a `struct`, becomes a copy of it (its struct fields copied
+                   ///< too): a value kept by an assignment, a declaration, an argument, a return or a list item
+    // Places a body may only read (2026-12-10, design note 134; typed number model only): a parameter, a `foreach`
+    // name, and a struct method's `this` without `ref this` cannot change a struct, as natively (OS2006).
+    PlaceGuard,    ///< a: 1 start (walk the dotted name strings[k] from its first part, kind b: 0 a parameter, 1 a
+                   ///< `foreach` name, 2 the `this` of a struct method; on while every value walked is a struct),
+                   ///< 2 a step (the top value is a class object: off), 4 the end (on and the place written, the walked
+                   ///< value or the top one, is a struct, a list or a map: the error), 8 the end of a method call
+                   ///< (on and strings[c] is a `ref this` method of the struct on top: the error); line d
     Count          ///< not an instruction: the number of ops
 };
 
@@ -170,6 +183,7 @@ struct Chunk {
 struct LambdaProto {
     int id = 0;
     std::vector<std::string> params;
+    std::vector<unsigned char> paramKinds, paramItems;   ///< as LambdaExpr's (design note 135)
     std::vector<ChunkPtr> defaults;
     ChunkPtr body;
 };
@@ -181,7 +195,8 @@ int NextLambdaId(int count = 1);
 /// Compile top-level code (no local slots: its declarations are globals).
 ChunkPtr CompileBody(const StmtList& body);
 /// Compile a function or lambda body with these parameters: its locals get slots.
-ChunkPtr CompileFunction(const std::vector<std::string>& params, const StmtList& body, bool isAsync = false);
+ChunkPtr CompileFunction(const std::vector<std::string>& params, const StmtList& body, bool isAsync = false,
+                         const FunctionDecl* decl = nullptr);
 /// Compile one expression (a default argument, a field's starting value): the code returns its value.
 ChunkPtr CompileExpr(const Expr& e);
 
@@ -191,8 +206,8 @@ inline const Chunk& CodeFor(const StmtList& body, ChunkPtr& slot) {
     return *slot;
 }
 inline const Chunk& CodeFor(const std::vector<std::string>& params, const StmtList& body, ChunkPtr& slot,
-                            bool isAsync = false) {
-    if (!slot) slot = CompileFunction(params, body, isAsync);
+                            bool isAsync = false, const FunctionDecl* decl = nullptr) {
+    if (!slot) slot = CompileFunction(params, body, isAsync, decl);
     return *slot;
 }
 

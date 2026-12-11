@@ -29,6 +29,7 @@
 #include "okay/Automation/Automation.hpp"
 #include "okay/Automation/Chat.hpp"
 
+#include <chrono>
 #include <functional>
 #include <memory>
 #include <string>
@@ -65,13 +66,38 @@ struct AgentSettings {
     std::vector<std::string> claudeProgram;
     std::vector<std::string> okayProgram;
     int resultChars = 8000;          ///< a command's answer is cut to this many characters before it is sent (was 60000)
+    /// Command answers are made smaller before they are first sent (CompactResult): only the data (no {ok, data}
+    /// wrapper), numbers rounded to 4 decimals (0.30000001 is 0.3), empty child lists left out, a long text already sent
+    /// in this reply written as a short note, three or more objects with the same keys written as {columns, rows}, and a
+    /// list longer than `resultItems` cut with a note saying how many more there are. Sized before the first request that carries them, so nothing in the conversation is edited later.
+    bool compactResults = true;
+    int resultItems = 50;
     /// Old command answers: when a follow-up starts and the history is over this many tokens (bytes / 4), the answers
-    /// older than the last `keepResults` tool calls are replaced by a short note, once (0 = never).
-    long long trimHistoryTokens = 40000;
+    /// older than the last `keepResults` tool calls are replaced by a short note and every thinking block is taken out,
+    /// once (0 = never). Was 40000.
+    long long trimHistoryTokens = 20000;
     int keepResults = 3;
+    /// During a reply the history is never edited here (Claude's thinking is tied to the exact history before it, so
+    /// an edit would make it invalid): instead the request asks the API to clear old command answers on its side (context
+    /// editing, clear_tool_uses) once a request is over `clearOverTokens` input tokens, keeping the newest `keepResults`
+    /// calls (and every call of the latest turn), and only when that clears at least `clearAtLeast` tokens, so the cached
+    /// conversation is rewritten rarely. 0 = never.
+    long long clearOverTokens = 30000;
+    long long clearAtLeast = 8000;
     /// The chat's options (Chat.hpp): reply length, custom instructions, which tools are offered (chat only, look only,
     /// look and change; tool groups), effort, temperature, streaming. Fewer tools mean fewer tokens on every request.
     chat::ChatSettings chat;
+    /// What the model is told about the world it builds in (units, axes, the shapes with their sizes, the build - check -
+    /// look - fix loop): the command table's Registry::WorldNotes (EngineRegistrySummary), filled in by the Agent when
+    /// left empty. Sent after the short system prompt whenever tools are offered.
+    std::string worldNotes;
+    /// Pictures (screenshots) kept when a follow-up starts: the older ones are replaced by a short note (and the thinking
+    /// blocks taken out) so a long chat does not send every old picture again with each request (0 = keep all). During a
+    /// reply old pictures leave with the old answers (clearOverTokens). Was 4.
+    int keepImages = 2;
+    /// How long one Tick may spend running commands (milliseconds): the rest of a turn's commands run on the next
+    /// ticks, so a turn with many tool calls never holds the editor's frame.
+    double tickBudgetMs = 6.0;
 };
 
 /// One HTTP request and its answer, for AgentTransport.
@@ -159,6 +185,48 @@ public:
     virtual int ExitCode() const = 0;
 };
 
+/// What one request sent and cost, for the token report (Agent::requestStats): the estimates are made from the request
+/// body before it is sent (about 4 bytes of JSON per token; a picture by its size, width x height / 750, as the Messages
+/// API documents), the usage is what the API answered.
+struct AgentRequestStats {
+    int request = 0;                  ///< 1, 2, ...
+    long long systemTokens = 0;       ///< the system prompt
+    long long toolsTokens = 0;        ///< the tool definitions Claude reads (deferred ones are not read until it searches)
+    long long messagesTokens = 0;     ///< the conversation's text: the task, Claude's earlier answers, the command answers
+    long long imageTokens = 0;        ///< the pictures in the conversation
+    long long clearedTokens = 0;      ///< old command answers the API clears (context editing), not counted above
+    int toolsSent = 0, toolsDeferred = 0, images = 0;
+    chat::Usage usage;                ///< the API's own count for this request (cache reads apart)
+    double seconds = 0.0;             ///< from sending the request to its whole answer
+    int toolCalls = 0;                ///< tool calls in the answer
+    long long EstimatedInput() const { return systemTokens + toolsTokens + messagesTokens + imageTokens; }
+};
+
+/// One thing that happened in a reply, in order (Agent::events): the chat's progress view and the tests read them.
+struct AgentEvent {
+    enum class Kind : std::uint8_t { Started, Request, Answer, StepStarted, StepWaiting, StepDone, StepFailed, StepSkipped, Finished };
+    Kind kind = Kind::Started;
+    int step = 0;              ///< the step's index (1, 2, ...) for the Step kinds, the request number for Request / Answer
+    double seconds = 0.0;      ///< since the reply started
+    std::string text;          ///< in plain words
+};
+const char* AgentEventName(AgentEvent::Kind k);
+
+/// Where a reply is, for the chat's progress view (Agent::progress).
+struct AgentProgress {
+    std::vector<std::string> plan;   ///< the numbered plan from Claude's first text ("Look at the scene", ...)
+    int planDone = 0;                ///< plan items finished (Claude writes "Step N:" as it reaches item N)
+    int planCurrent = 0;             ///< the item it is on (1-based; 0 = none yet)
+    std::string current;             ///< what is happening now, in plain words
+    double fraction = -1.0;          ///< a long command's progress, 0 to 1 (-1 = not known)
+    int stepsDone = 0, stepsTotal = 0;
+    int requests = 0;
+    double seconds = 0.0;            ///< since the reply started (to its end once it is over)
+    long long tokens = 0;
+    double costUsd = 0.0;
+    bool onPlan = false;             ///< on the person's Claude plan: no cost to show
+};
+
 struct AgentStep {
     enum class State : std::uint8_t { WaitingApproval, Running, Done, Failed, Skipped };
     int index = 0;
@@ -172,6 +240,8 @@ struct AgentStep {
     bool changes = false;    ///< the command can change something (Mutates)
     int undoSteps = 0;       ///< undo entries it recorded
     std::string job;         ///< a long command's job id while it runs
+    int sentChars = 0;       ///< the size of the answer sent back to Claude (text, after compacting and cutting)
+    int sentImages = 0;      ///< pictures sent back with it
 };
 
 class Agent {
@@ -243,6 +313,33 @@ public:
     long long outputTokens() const { return m_outTokens; }
     double costUsd() const;
     int requests() const { return m_requests; }
+    /// One row per request of this reply: what it sent (estimated) and what the API counted.
+    const std::vector<AgentRequestStats>& requestStats() const { return m_stats; }
+    /// The token use of this reply in plain words, a few lines: per kind (instructions, tool list, conversation,
+    /// pictures), cache reads and writes, the biggest command answers, the cost. For the chat's usage line tooltip and
+    /// `okay agent`.
+    std::string TokenReport() const;
+    /// Estimate what `body` (a Messages API request) makes Claude read: with context editing in the body, the answers
+    /// the API would clear (its documented rule: over the trigger, everything but the newest kept calls, when that is at
+    /// least clear_at_least) are counted as cleared.
+    static AgentRequestStats EstimateRequest(const json::Value& body);
+    /// The events of this reply so far, oldest first.
+    const std::vector<AgentEvent>& events() const { return m_events; }
+    /// Where the reply is now.
+    AgentProgress progress() const;
+    /// The numbered items of a plan ("1. Look\n2) Build" -> {"Look", "Build"}); empty when the text has fewer than two.
+    static std::vector<std::string> PlanItems(const std::string& text);
+    /// The highest "Step N" a text names at the start of a line (0 = none).
+    static int StepMarker(const std::string& text);
+    /// A command's answer as it is sent to Claude: compacted (see AgentSettings::compactResults) when `compact`, then cut
+    /// to `maxChars`. `seen` holds the long texts already sent in this reply (a repeat becomes a short note).
+    static std::string ResultText(const Result& r, bool compact, std::size_t maxChars, int maxItems, std::vector<std::size_t>* seen);
+    /// Whether `model` takes the API's context editing (clear_tool_uses; not the Claude 3 models).
+    static bool ContextEditingForModel(const std::string& model);
+    static constexpr const char* kContextEditingBeta = "context-management-2025-06-27";
+    /// Take every thinking block out of `messages` (allowed after an edit: none of them is then replayed); a message
+    /// left empty gets a short note. Returns how many were taken out.
+    static int StripThinking(json::Value& messages);
     int undoSteps() const { return m_undoSteps; }
     const AgentSettings& settings() const { return m_settings; }
     AgentSettings& settings() { return m_settings; }
@@ -270,6 +367,14 @@ public:
     /// saw, so an edited history must not replay it). Returns whether anything changed. Done once, when a follow-up
     /// starts, never in the middle of a reply's tool calls.
     static bool TrimOldResults(json::Value& messages, long long overTokens, int keep);
+    /// The note an old picture is replaced with.
+    static constexpr const char* kRemovedImage = "(earlier picture removed to save tokens; take a new screenshot to look again)";
+    /// If `messages` holds more than 2 * `keep` pictures (image blocks inside tool results), replace all but the newest
+    /// `keep` with kRemovedImage. Returns how many were replaced.
+    static int DropOldImages(json::Value& messages, int keep);
+    /// The system prompt for these settings: the short prompt, the world notes when tools are offered, the chat's own
+    /// instructions.
+    static std::string SystemPrompt(const AgentSettings& s);
     /// `s` cut to `n` bytes (never inside a UTF-8 character), with a note saying how much was cut.
     static std::string CutResult(const std::string& s, std::size_t n);
     static const char* StateName(State s);
@@ -324,6 +429,12 @@ private:
     chat::UsageTally m_tally;
     chat::Usage m_usage;
     std::uint64_t m_revision = 0;
+    std::vector<AgentRequestStats> m_stats;
+    std::chrono::steady_clock::time_point m_sentAt{}, m_startedAt{}, m_endedAt{};
+    std::vector<AgentEvent> m_events;
+    std::vector<std::size_t> m_seenTexts;   ///< hashes of the long texts already sent in this reply
+    int m_planMarker = 0;                   ///< the highest "Step N" Claude wrote
+    void Event(AgentEvent::Kind k, int step, const std::string& text);
 };
 
 } // namespace okay::automation

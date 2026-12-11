@@ -55,6 +55,15 @@ enum class RendererSwitch : int {
     // Round 11: shadows from see-through objects, and depth in flat surfaces (MeshRenderer::heightMap).
     SeeThroughShadows,    ///< see-through and glass objects cast partial, tinted shadows (OKAY_SEETHROUGH_SHADOWS)
     Relief,               ///< surfaces with a height picture show real depth (parallax occlusion mapping) (OKAY_RELIEF)
+    // Round 12: particles cast shadows (ParticleSystem::castShadows chooses per system; this allows it).
+    ParticleShadows,      ///< smoke and dust cast soft, partial shadows (OKAY_PARTICLE_SHADOWS)
+    // Round 13: a terrain's painted layers blended per pixel (Terrain::layers).
+    TerrainLayers,        ///< painted ground layers sharp up close, with height blending (OKAY_TERRAIN_LAYERS)
+    SubsurfaceBlur,       ///< light spreads under skin, wax and leaves, blurred across the screen (OKAY_SUBSURFACE_BLUR)
+    ScreenGi,             ///< light bounced off nearby surfaces, found on the screen (OKAY_SCREEN_GI)
+    BlendedTransparency,  ///< see-through surfaces mixed in any order (weighted blended; OKAY_BLENDED_TRANSPARENCY)
+    // Round 14: a terrain's painted layers on cliffs read along the world's axes (triplanar; lit.okayshader matLayers.w).
+    TerrainCliffs,        ///< painted ground layers on cliffs keep their size instead of stretching (OKAY_TERRAIN_CLIFFS)
     // Level of detail (visibility::LodBias, read by every renderer's LOD Group choice).
     ObjectDetail,         ///< how far objects keep their detailed meshes: 0 low (half), 1 medium, 2 high, 3 ultra (twice)
     LodCrossFade,         ///< a change of LOD level fades over a few frames with a dither (visibility::LodFadeFrames)
@@ -86,7 +95,7 @@ struct RendererSwitchRow {
     RendererSwitch parent;
     int parentNeeds;
 };
-constexpr int kRendererSwitchGroups = 10;
+constexpr int kRendererSwitchGroups = 11;
 
 /// What a quality level sets in the renderer's shared switches (declared in
 /// Render/SoftwareRenderer.hpp, read by the software path and by the OpenGL and Direct3D

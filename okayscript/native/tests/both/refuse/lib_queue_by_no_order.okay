@@ -1,0 +1,4 @@
+// design note 184: PriorityQueueBy needs its order on both sides
+var q = PriorityQueueBy<long>()
+q.Push(1)
+print(q.Length())

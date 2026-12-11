@@ -1,0 +1,1 @@
+bad/freestanding_entry_missing.okay:1:1: error OS2242: `--entry Boot`: this file has no function `Boot` (the entry point of a --freestanding program is a function of the file built)

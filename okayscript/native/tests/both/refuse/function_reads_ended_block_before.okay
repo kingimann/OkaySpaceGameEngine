@@ -1,0 +1,6 @@
+// The same with the function written before the block (design note 192): checked once the file is read.
+function F() -> long { return y }
+if (true) {
+    long y = 2
+}
+print(F())

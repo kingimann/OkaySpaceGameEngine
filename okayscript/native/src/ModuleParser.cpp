@@ -17,6 +17,7 @@
 #include <cctype>
 #include <cstdint>
 #include <cstdlib>
+#include <map>
 #include <set>
 #include <stdexcept>
 #include <utility>
@@ -67,6 +68,9 @@ public:
 
     ModuleFile File(const std::string& path, FileRole role, const std::string& importedAs) {
         ModuleFile m;
+        file_ = &m;
+        role_ = role;
+        ScanBuildFlags();
         m.path = path;
         m.usesDynamic = usesDynamic_;
         const Token& first = Peek();
@@ -106,12 +110,14 @@ public:
         if (!m.isProgram) {
             while (Peek().type != Tok::End) Recovering([&] { TopItem(m); }, false);
             ThrowFirst();
+            if (role == FileRole::Program) UnusedBuildFlags();
             return m;
         }
         m.name = ProgramName(path, m.imports);
         std::vector<StmtP> body;
         while (Peek().type != Tok::End) Recovering([&] { TopLevel(m, body); }, true);
         ThrowFirst();
+        UnusedBuildFlags();
         GeneratedMain(m, body);
         return m;
     }
@@ -141,6 +147,7 @@ public:
         nest_ = 0;
         pending_.clear();
         typeScope_.clear();
+        constScope_.clear();
         inArm_ = doBody_ = awaitOperand_ = noLambda_ = false;
         if (pos_ <= start) pos_ = start + 1;
         if (pos_ > t_.size() - 1) pos_ = t_.size() - 1;
@@ -195,12 +202,14 @@ public:
             return v;
         }
         const Token& name = Peek();
-        if (name.type != Tok::Ident) Expected("a build constant (`os`, `arch`, `release`, `debug`, `panic_hook` or `object`)");
+        if (name.type != Tok::Ident) Expected("a build constant (`os`, `arch`, `release`, `debug`, `panic_hook`, `object` or `freestanding`)");
         Next();
         if (name.text == "release") return build_.release;
         if (name.text == "debug") return !build_.release;
         if (name.text == "panic_hook") return build_.panicHook;
         if (name.text == "object") return build_.object;
+        if (name.text == "freestanding") return build_.freestanding;  // design note 123
+        if (auto f = boolFlags_.find(name.text); f != boolFlags_.end()) return f->second;   // design note 157
         const bool isOs = name.text == "os";
         if (!isOs && name.text != "arch" && (Is(Tok::Eq) || Is(Tok::Ne)) && Peek(1).type == Tok::Ident) {
             static const std::set<std::string> builtin = {"float", "double", "int", "long", "short", "char", "bool",
@@ -213,7 +222,8 @@ public:
         }
         if (!isOs && name.text != "arch")
             Fail("OS2099", name.line, name.column,
-                 "`" + name.text + "` is not a build constant: `when` tests `os`, `arch`, `release`, `debug`, `panic_hook` or `object`");
+                 "`" + name.text + "` is not a build constant: `when` tests `os`, `arch`, `release`, `debug`, `panic_hook`, `object`, "
+                 "`freestanding` or a top-level `const bool` of the program file (a build flag, set with `-D NAME=true`)");
         if (!Is(Tok::Eq) && !Is(Tok::Ne)) Expected("`==` or `!=` after `" + name.text + "`");
         const bool eq = Is(Tok::Eq);
         Next();
@@ -238,24 +248,59 @@ public:
     struct TypeScope {  // the type parameters of the generic being read, while its body is read
         Parser& p;
         std::size_t n;
-        TypeScope(Parser& parser, const std::vector<TypeParam>& tps) : p(parser), n(parser.typeScope_.size()) {
-            for (const TypeParam& tp : tps) p.typeScope_.push_back(tp.name);
+        std::size_t c;
+        TypeScope(Parser& parser, const std::vector<TypeParam>& tps)
+            : p(parser), n(parser.typeScope_.size()), c(parser.constScope_.size()) {
+            for (const TypeParam& tp : tps)  // a `const` one is a number, not a type (`when N == 4`, design note 123)
+                (tp.isConst ? p.constScope_ : p.typeScope_).push_back(tp.name);
         }
         TypeScope(const TypeScope&) = delete;
         TypeScope& operator=(const TypeScope&) = delete;
-        ~TypeScope() { p.typeScope_.resize(n); }
+        ~TypeScope() {
+            p.typeScope_.resize(n);
+            p.constScope_.resize(c);
+        }
     };
     bool IsTypeParamName(const Token& tk) const {
         return tk.type == Tok::Ident && std::find(typeScope_.begin(), typeScope_.end(), tk.text) != typeScope_.end();
     }
+    bool IsConstParamName(const Token& tk) const {
+        return tk.type == Tok::Ident && std::find(constScope_.begin(), constScope_.end(), tk.text) != constScope_.end();
+    }
+    static bool IsCompareTok(Tok k) {
+        return k == Tok::Eq || k == Tok::Ne || k == Tok::Lt || k == Tok::Gt || k == Tok::Le || k == Tok::Ge;
+    }
+    // `when N == 4`, `when N % 2 == 1`, `when Strict` (design note 123): a `const` type parameter compared with a value
+    // known while compiling, kept as a comparison (no `type`) for the checker to decide per copy. A `bool` parameter
+    // alone is `B == true`.
+    ExprP ConstChoice() {
+        const Token& at = Peek();
+        ExprP left = ConstSum();
+        ExprP t = NewExpr(ExprKind::Binary, at.line, at.column);
+        if (!IsCompareTok(Peek().type)) {
+            t->op = "==";
+            t->kids.push_back(std::move(left));
+            ExprP yes = NewExpr(ExprKind::Bool, at.line, at.column);
+            yes->boolValue = true;
+            t->kids.push_back(std::move(yes));
+            return t;
+        }
+        const Tok k = Next().type;
+        t->op = k == Tok::Eq ? "==" : k == Tok::Ne ? "!=" : k == Tok::Lt ? "<" : k == Tok::Gt ? ">" : k == Tok::Le ? "<=" : ">=";
+        t->kids.push_back(std::move(left));
+        const Token& r = Peek();
+        t->kids.push_back(r.type == Tok::True || r.type == Tok::False || r.type == Tok::Char ? Primary() : ConstSum());
+        return t;
+    }
     // `when` at a statement whose condition names a type parameter before its block.
     bool WhenTestsType() const {
-        if (typeScope_.empty()) return false;
+        if (typeScope_.empty() && constScope_.empty()) return false;
         for (int o = 1;; ++o) {
             const Token& tk = Peek(o);
             if (tk.type == Tok::LBrace || tk.type == Tok::End) return false;
             if (IsTypeParamName(tk) && (Peek(o + 1).type == Tok::Eq || Peek(o + 1).type == Tok::Ne || Peek(o + 1).type == Tok::Colon))
                 return true;
+            if (IsConstParamName(tk)) return true;  // `when N == 4`, `when Strict` (design note 123)
         }
     }
     ExprP ChoiceOr() {
@@ -297,6 +342,7 @@ public:
             Expect(Tok::RParen);
             return v;
         }
+        if (IsConstParamName(at)) return ConstChoice();
         if (!IsTypeParamName(at)) {  // a build constant, decided now
             ExprP b = NewExpr(ExprKind::Bool, at.line, at.column);
             b->boolValue = WhenNot();
@@ -479,8 +525,9 @@ public:
             Item(m);
             return;
         }
-        // The old declaration form (`int Add(int a) { .. }`, `void Run()`) gets OS2101, not a call statement.
-        if (StartsDeclaration() && !AtDefer()) {
+        // The old declaration form (`int Add(int a) { .. }`, `void Run()`) gets OS2101, not a call statement; `repeat
+        // Count() { }` is a loop (design note 125: it read as the old form of a function `Count` with result `repeat`).
+        if (StartsDeclaration() && !AtDefer() && !AtRepeat()) {
             const std::size_t start = pos_;
             if (IsWord("ref") && Peek(1).type == Tok::Ident) Next();
             if (IsWord("void")) Next();
@@ -631,6 +678,71 @@ private:
     Attributes pending_;  // the attributes read before the item being read (round E3)
     bool usesDynamic_ = false;  // the word `dynamic` is in the file (Frontend.cpp then loads okay.dynamic)
     std::vector<std::string> typeScope_;  // the type parameters of the generics whose body is being read (TypeScope)
+    std::vector<std::string> constScope_;  // their `const` type parameters (`when N == 4`, design note 123)
+    ModuleFile* file_ = nullptr;  // the file being read (a constant array inside a function is its data, design note 155)
+    FileRole role_ = FileRole::Module;
+    // design note 157: the program file's top-level `const bool NAME = true|false` (after `-D`), which `when` may test
+    std::map<std::string, bool> boolFlags_;
+    std::set<std::string> flagsUsed_;   // the `-D` names a constant of the file took
+    // A top-level constant written at the start of a line (`const bool LOG = false`, `public const ..`) whose value is
+    // `true` or `false`: a build flag. In the program file a `-D NAME=VALUE` takes its place.
+    void ScanBuildFlags() {
+        for (std::size_t i = 0; i + 4 < t_.size(); ++i) {
+            const Token& c = t_[i];
+            if (c.type != Tok::Ident || c.text != "const") continue;
+            const bool lineStart = i == 0 || t_[i - 1].line != c.line ||
+                                   (t_[i - 1].text == "public" && (i == 1 || t_[i - 2].line != c.line));
+            if (!lineStart) continue;
+            std::size_t n = i + 1;
+            if (t_[n].type == Tok::Ident && t_[n].text == "bool" && t_[n + 1].type == Tok::Ident) ++n;
+            if (t_[n].type != Tok::Ident || t_[n + 1].type != Tok::Assign) continue;
+            const Token& v = t_[n + 2];
+            if ((v.type != Tok::True && v.type != Tok::False) || (t_[n + 3].line == v.line &&
+                                                                                      t_[n + 3].type != Tok::Semicolon && t_[n + 3].type != Tok::End))
+                continue;
+            bool value = v.type == Tok::True;
+            if (role_ == FileRole::Program)
+                if (auto f = build_.flags.find(t_[n].text); f != build_.flags.end()) value = f->second == "true" || f->second == "1";
+            boolFlags_[t_[n].text] = value;
+        }
+    }
+    void UnusedBuildFlags() const {   // design note 157: a `-D` name with no constant to set is a mistake
+        for (const auto& f : build_.flags)
+            if (!flagsUsed_.count(f.first))
+                Fail("OS2099", 1, 1, "`-D " + f.first + "`: the program has no top-level `const " + f.first + "` to set");
+    }
+    // `-D NAME=VALUE` in place of a top-level constant's value in the program file (design note 157): `true`/`false`, a
+    // whole number, a number with a fraction, or else text.
+    void ApplyBuildFlag(GlobalDecl& g) {
+        if (role_ != FileRole::Program || !g.init) return;
+        auto f = build_.flags.find(g.name);
+        if (f == build_.flags.end()) return;
+        flagsUsed_.insert(g.name);
+        const std::string& v = f->second;
+        const int line = g.init->line, col = g.init->col;
+        const int kind = okayscript::BuildFlagValueKind(v);   // the same reading as `okayscript script -D` (note 195)
+        const bool whole = kind == 1, real = kind == 2;
+        if (kind == 0) {
+            g.init = NewExpr(ExprKind::Bool, line, col);
+            g.init->boolValue = v == "true";
+        } else if (whole || real) {
+            const bool neg = v[0] == '-';
+            ExprP num = NewExpr(whole ? ExprKind::Int : ExprKind::Float, line, col);
+            num->text = neg ? v.substr(1) : v;
+            if (neg) {
+                g.init = NewExpr(ExprKind::Unary, line, col);
+                g.init->op = "-";
+                g.init->kids.push_back(std::move(num));
+            } else {
+                g.init = std::move(num);
+            }
+        } else {
+            g.init = NewExpr(ExprKind::Str, line, col);
+            g.init->text = v;
+        }
+    }
+    std::vector<std::map<std::string, std::string>> localConstArrays_;  // per open block: its constant arrays' names
+    int localConsts_ = 0;
     bool inArm_ = false;  // the body of a `match` arm: a ',' ends it too
     bool doBody_ = false;  // the body of `do` written without braces: `while` ends it too
     bool awaitOperand_ = false;  // reading the operand of `await` (design note 73): `t catch v` is the await's catch
@@ -889,11 +1001,94 @@ private:
     void TypeArgs(std::vector<std::unique_ptr<TypeRef>>& out) {
         Expect(Tok::Lt);
         for (;;) {
-            out.push_back(Type());
+            out.push_back(TypeArg());
             if (!Is(Tok::Comma)) break;
             Next();
         }
         Expect(Tok::Gt);
+    }
+    // One type argument: a type, or a number for a `const` type parameter (design note 122): a whole-number literal,
+    // `-` and a number, or arithmetic (+ - * / %, brackets) on literals and constant names (`N * 2`). A single name is
+    // read as a type here (`Fixed<int, SIZE>`); the checker reads it as a constant where the parameter is `const`.
+    // `>` and `<` never belong to the number, so a comparison has to be in brackets.
+    std::unique_ptr<TypeRef> TypeArg() {
+        const Token& at = Peek();
+        if (at.type == Tok::Number || at.type == Tok::Minus) return ValueArg(ConstSum(), at);
+        // design note 123: `true`, `false` and a character for a `bool` or `char` parameter, and a number that starts
+        // with a bracket (`(N + 1) * 2`); `(T, U)` (a tuple) and `(T) => R` (a function) stay types
+        if (at.type == Tok::True || at.type == Tok::False || at.type == Tok::Char) return ValueArg(Primary(), at);
+        if (at.type == Tok::LParen && !BracketIsType()) return ValueArg(ConstSum(), at);
+        std::unique_ptr<TypeRef> t = Type();
+        if (t->kind == TypeRef::Kind::Named && t->args.empty() && ConstOpHere()) {
+            ExprP l = NewExpr(ExprKind::Name, t->line, t->col);
+            l->text = t->name;
+            return ValueArg(ConstSum(std::move(l)), at);
+        }
+        return t;
+    }
+    std::unique_ptr<TypeRef> ValueArg(ExprP e, const Token& at) {
+        auto t = std::make_unique<TypeRef>();
+        t->kind = TypeRef::Kind::Value;
+        t->line = at.line;
+        t->col = at.column;
+        t->size = std::move(e);
+        return t;
+    }
+    // At `(` of a type argument: whether the brackets hold a type (a tuple `(T, U)`, a function `(T) => R`, `()`)
+    // rather than a number (`(N)`, `(A + 1) * 2`): a comma at their own level, nothing inside, or `=>` after them.
+    bool BracketIsType() const {
+        int level = 0;
+        for (int o = 0;; ++o) {
+            const Tok k = Peek(o).type;
+            if (k == Tok::End) return true;
+            if (k == Tok::LParen) ++level;
+            else if (k == Tok::RParen) {
+                if (--level == 0) return o == 1 || Peek(o + 1).type == Tok::Arrow;
+            } else if (k == Tok::Comma && level == 1) return true;
+        }
+    }
+    bool ConstOpHere() const {
+        Tok k = Peek().type;
+        return k == Tok::Plus || k == Tok::Minus || k == Tok::Star || k == Tok::Slash || k == Tok::Percent;
+    }
+    ExprP ConstSum(ExprP first = nullptr) {
+        ExprP l = ConstProduct(std::move(first));
+        while (Is(Tok::Plus) || Is(Tok::Minus)) {
+            Token op = Next();
+            l = Binary(std::move(l), op, op.type == Tok::Plus ? "+" : "-", ConstProduct());
+        }
+        return l;
+    }
+    ExprP ConstProduct(ExprP first = nullptr) {
+        ExprP l = first ? std::move(first) : ConstTerm();
+        while (Is(Tok::Star) || Is(Tok::Slash) || Is(Tok::Percent)) {
+            Token op = Next();
+            l = Binary(std::move(l), op, op.type == Tok::Star ? "*" : op.type == Tok::Slash ? "/" : "%", ConstTerm());
+        }
+        return l;
+    }
+    ExprP ConstTerm() {
+        Deeper deeper(*this);
+        deeper.Add();
+        const Token& at = Peek();
+        if (at.type == Tok::Minus) {
+            Next();
+            ExprP e = NewExpr(ExprKind::Unary, at.line, at.column);
+            e->op = "-";
+            e->kids.push_back(ConstTerm());
+            return e;
+        }
+        if (at.type == Tok::LParen) {
+            Next();
+            ++depth_;
+            ExprP e = Expression();
+            --depth_;
+            Expect(Tok::RParen);
+            e->parens = true;
+            return e;
+        }
+        if (at.type != Tok::Number && at.type != Tok::Ident) Expected("a number known while compiling");
+        return Primary();
     }
     // `<T, U>` after the name of a generic function, struct or enum: the type parameters.
     std::vector<TypeParam> TypeParams() {
@@ -901,11 +1096,35 @@ private:
         Expect(Tok::Lt);
         for (;;) {
             TypeParam tp;
+            if (IsWord("const")) {  // `const unsigned long N` (design note 122): a number instead of a type
+                Next();
+                tp.isConst = true;
+                tp.constType = std::shared_ptr<TypeRef>(Type(false).release());
+            }
             tp.line = Peek().line;
             tp.col = Peek().column;
             tp.name = ExpectPlainIdent("a type parameter name");
             for (const TypeParam& o : out)
                 if (o.name == tp.name) Fail("OS2004", tp.line, tp.col, "type parameter `" + tp.name + "` is already defined");
+            if (Is(Tok::Colon) && tp.isConst)
+                Fail("OS2056", Peek().line, Peek().column,
+                     "`" + tp.name + "` is a `const` type parameter, a number: it takes no constraint (a constraint is "
+                     "an interface that a type argument implements)");
+            if (Is(Tok::Assign)) {  // `const int N = 4` (design note 123)
+                const Token& eq = Peek();
+                if (!tp.isConst)
+                    Fail("OS2056", eq.line, eq.column,
+                         "only a `const` type parameter has a default value: `" + tp.name + "` is a type parameter, "
+                         "give its type at each use");
+                Next();
+                const Token& at = Peek();
+                tp.constDefault = std::shared_ptr<Expr>(
+                    (at.type == Tok::True || at.type == Tok::False || at.type == Tok::Char ? Primary() : ConstSum()).release());
+            } else if (!out.empty() && out.back().constDefault) {
+                Fail("OS2056", tp.line, tp.col,
+                     "`" + tp.name + "` comes after `" + out.back().name + "`, which has a default value: a parameter "
+                     "after one with a default needs a default too (a use leaves out the last arguments only)");
+            }
             if (Is(Tok::Colon)) {  // `T: Shape`, `T: Shape + Named`
                 Next();
                 for (;;) {
@@ -914,8 +1133,6 @@ private:
                     Next();
                 }
             }
-            if (IsWord("const"))
-                Fail("OS2011", Peek().line, Peek().column, "`const` type parameters are not in the language yet");
             out.push_back(tp);
             if (!Is(Tok::Comma)) break;
             Next();
@@ -1298,35 +1515,9 @@ private:
             pending_.clear();
             g.isConst = true;
             g.isPublic = isPublic;
-            if (Is(Tok::Ident) && Peek(1).type == Tok::LBracket && Peek(1).line == Peek().line) {
-                // `const int[8] K = [...]`, `const int[] K = [...]`: a constant array (design note 82)
-                g.type = Type();
-                if (g.type->kind != TypeRef::Kind::Array && g.type->kind != TypeRef::Kind::Slice)
-                    Fail("OS1002", g.type->line, g.type->col, "a constant array is written `const T[N] name = [...]` or "
-                                                              "`const T[] name = [...]`");
-                g.isConst = false;
-                g.constArray = true;
-            } else if (Is(Tok::Ident) && Peek(1).type == Tok::Ident && Peek(1).line == Peek().line) {
-                g.type = Type();
-            }
-            g.line = Peek().line;
-            g.col = Peek().column;
-            g.name = ExpectPlainIdent("a constant name");
-            if (!Is(Tok::Assign)) Expected("'=' (a constant needs its value)");
-            Next();
-            g.init = Expression();
-            if (g.constArray && g.type->kind == TypeRef::Kind::Slice) {  // `T[]`: the length is the literal's
-                if (g.init->kind != ExprKind::ArrayLit)
-                    Fail("OS2020", g.init->line, g.init->col,
-                         "`const T[] " + g.name + "` takes its length from an array literal `[...]`; with any other "
-                         "value write the length: `const T[N] " + g.name + "`");
-                if (g.init->kids.empty())
-                    Fail("OS2020", g.init->line, g.init->col, "a constant array holds at least one item");
-                g.type->kind = TypeRef::Kind::Array;
-                g.type->size = NewExpr(ExprKind::Int, g.type->line, g.type->col);
-                g.type->size->text = std::to_string(g.init->kids.size());
-            }
+            ConstDeclRest(g);
             EndOfStatement();
+            ApplyBuildFlag(g);   // `-D NAME=VALUE` (design note 157)
             m.globals.push_back(std::move(g));
             return;
         }
@@ -1448,12 +1639,7 @@ private:
         d.line = Peek().line;
         d.col = Peek().column;
         d.name = ExpectPlainIdent("an interface name");
-        if (Is(Tok::Lt)) {  // `interface Container<T>`
-            d.typeParams = TypeParams();
-            for (const TypeParam& tp : d.typeParams)
-                if (!tp.constraints.empty())
-                    Fail("OS2011", tp.line, tp.col, "a constraint on an interface's type parameter is not in the language yet");
-        }
+        if (Is(Tok::Lt)) d.typeParams = TypeParams();  // `interface Container<T>`, `interface Ranked<T: Ordered>` (note 122)
         if (Is(Tok::Colon)) {  // the interface it extends
             Next();
             d.base = std::shared_ptr<TypeRef>(Type(false).release());
@@ -1811,6 +1997,8 @@ private:
     StmtP Block() {
         StmtP b = NewStmt(StmtKind::Block, Peek());
         Expect(Tok::LBrace);
+        localConstArrays_.emplace_back();   // the constant arrays this block declares (design note 155)
+        struct PopConsts { std::vector<std::map<std::string, std::string>>& v; ~PopConsts() { v.pop_back(); } } popConsts{localConstArrays_};
         int saved = depth_;
         int savedNoStruct = noStructAt_;
         depth_ = 0;
@@ -1861,8 +2049,11 @@ private:
                 else if (k == Tok::Gt) {
                     if (--depth == 0) break;
                 } else if (!(k == Tok::Ident || k == Tok::Comma || k == Tok::LBracket || k == Tok::RBracket ||
-                             k == Tok::Number || k == Tok::LParen || k == Tok::RParen || k == Tok::Question)) {
-                    return false;  // (round E6: a tuple type `(int, int)` as a type argument)
+                             k == Tok::Number || k == Tok::LParen || k == Tok::RParen || k == Tok::Question ||
+                             k == Tok::Plus || k == Tok::Minus || k == Tok::Star || k == Tok::Slash || k == Tok::Percent ||
+                             k == Tok::True || k == Tok::False || k == Tok::Char)) {
+                    return false;  // (round E6: a tuple type `(int, int)` as a type argument; design note 122: a
+                                   // number for a `const` type parameter, `Fixed<int, N * 2>`; note 123: a bool or a char)
                 }
             }
             ++o;
@@ -1979,13 +2170,67 @@ private:
         return s;
     }
 
+    // After `const`: `[T] name = value`, or `T[N] name = [...]` / `T[] name = [...]`, a constant array (design note 82:
+    // data that is only read, isConst false), the length of `T[]` taken from the literal.
+    void ConstDeclRest(GlobalDecl& g) {
+        if (Is(Tok::Ident) && Peek(1).type == Tok::LBracket && Peek(1).line == Peek().line) {
+            // `const int[8] K = [...]`, `const int[] K = [...]`: a constant array (design note 82)
+            g.type = Type();
+            if (g.type->kind != TypeRef::Kind::Array && g.type->kind != TypeRef::Kind::Slice)
+                Fail("OS1002", g.type->line, g.type->col, "a constant array is written `const T[N] name = [...]` or "
+                                                          "`const T[] name = [...]`");
+            g.isConst = false;
+            g.constArray = true;
+        } else if (Is(Tok::Ident) && Peek(1).type == Tok::Ident && Peek(1).line == Peek().line) {
+            g.type = Type();
+        }
+        g.line = Peek().line;
+        g.col = Peek().column;
+        g.name = ExpectPlainIdent("a constant name");
+        if (!Is(Tok::Assign)) Expected("'=' (a constant needs its value)");
+        Next();
+        g.init = Expression();
+        if (g.constArray && g.type->kind == TypeRef::Kind::Slice) {  // `T[]`: the length is the literal's
+            if (g.init->kind != ExprKind::ArrayLit)
+                Fail("OS2020", g.init->line, g.init->col,
+                     "`const T[] " + g.name + "` takes its length from an array literal `[...]`; with any other "
+                     "value write the length: `const T[N] " + g.name + "`");
+            if (g.init->kids.empty())
+                Fail("OS2020", g.init->line, g.init->col, "a constant array holds at least one item");
+            g.type->kind = TypeRef::Kind::Array;
+            g.type->size = NewExpr(ExprKind::Int, g.type->line, g.type->col);
+            g.type->size->text = std::to_string(g.init->kids.size());
+        }
+    }
+    // The name a constant array declared inside a function is kept under (design note 155), where `name` is read.
+    const std::string* LocalConstArray(const std::string& name) const {
+        for (auto it = localConstArrays_.rbegin(); it != localConstArrays_.rend(); ++it) {
+            auto f = it->find(name);
+            if (f != it->end()) return &f->second;
+        }
+        return nullptr;
+    }
+
     StmtP ConstStatement(const Token& at) {
         StmtP s = NewStmt(StmtKind::Const, at);
         Next();  // const
-        if (Is(Tok::Ident) && Peek(1).type == Tok::LBracket && Peek(1).line == Peek().line)
-            Fail("OS2011", Peek().line, Peek().column,
-                 "a constant array is declared in the module, outside functions: `const T[] name = [...]` (design "
-                 "note 82)");
+        if (Is(Tok::Ident) && Peek(1).type == Tok::LBracket && Peek(1).line == Peek().line && file_ &&
+            !localConstArrays_.empty()) {
+            // `const int[] L = [...]` inside a function (design note 155; C-2): the same module data as one declared
+            // outside, kept under a name no program can write (`L$1`), which `L` means to the end of its block; its
+            // messages say `L`. What its value may use is what a module constant's may (constants, literals, calls run
+            // while compiling): a local variable is no constant.
+            GlobalDecl g;
+            ConstDeclRest(g);
+            EndOfStatement();
+            g.shownName = g.name;
+            g.name += "$" + std::to_string(++localConsts_);
+            if (LocalConstArray(g.shownName) || localConstArrays_.back().count(g.shownName))
+                Fail("OS2004", g.line, g.col, "`" + g.shownName + "` is declared twice");
+            localConstArrays_.back()[g.shownName] = g.name;
+            file_->globals.push_back(std::move(g));
+            return NewStmt(StmtKind::Block, at);
+        }
         if (Is(Tok::Ident) && Peek(1).type == Tok::Ident && Peek(1).line == Peek().line) s->declType = Type();
         s->nameLine = Peek().line;
         s->nameCol = Peek().column;
@@ -2029,8 +2274,10 @@ private:
             StmtP kept = NewStmt(StmtKind::Block, at);
             WhenChain([&](bool chosen) {
                 if (!Is(Tok::LBrace)) Expected("'{' after the condition of `when`");
+                const std::size_t globals = file_ ? file_->globals.size() : 0;
                 StmtP b = Block();
                 if (chosen) kept = std::move(b);
+                else if (file_) file_->globals.resize(globals);   // the constant arrays of a block not chosen (note 155)
             });
             return kept;
         }
@@ -2178,7 +2425,8 @@ private:
     // inside the loop only).
     StmtP ForStatement(const Token& at) {
         if (Peek(1).type == Tok::Ident && Peek(2).type == Tok::In) {
-            // `for i in a..b body` (round E6, syntax plan point 6): the whole numbers from a up to, not including, b
+            // `for i in a..b body` (round E6, syntax plan point 6): the whole numbers from a up to, not including, b;
+            // `for x in xs body` (design note 191): the items of a collection, the same loop as `foreach (x in xs)`
             StmtP s = NewStmt(StmtKind::ForEach, at);
             Next();
             s->nameLine = Peek().line;
@@ -2190,8 +2438,7 @@ private:
             noStructAt_ = depth_;
             refusedLit_ = false;
             ExprP lo = Expression();
-            if (!IsRange()) Expected("`..` (`for i in a..b`; a collection is walked with `foreach (x in xs)`)");
-            s->expr = RangeRest(std::move(lo));
+            s->expr = IsRange() ? RangeRest(std::move(lo)) : std::move(lo);
             noStructAt_ = savedNoStruct;
             bool refused = refusedLit_;
             Token refusedAt = refusedAt_;
@@ -2321,26 +2568,7 @@ private:
     // (`repeat { } until (c)`) or by the start of a count: a number, a name, `-`, `~`, or a `(` when a `{` outside
     // brackets comes later on that line before any `=` (`repeat (n) {`, `repeat (P { n = 1 }).n {`). So `repeat`
     // stays a usable name: `repeat = 1`, `repeat += 2`, `repeat++`, `repeat(x)`, `bool repeat`.
-    bool AtRepeat() const {
-        if (!IsWord("repeat")) return false;
-        const Token& n = Peek(1);
-        const int line = Peek().line;
-        if (n.line != line) return false;
-        if (n.type == Tok::LBrace || n.type == Tok::Number || n.type == Tok::Minus || n.type == Tok::BitNot) return true;
-        if (n.type == Tok::Ident) return !IsWord("in", 1);
-        if (n.type != Tok::LParen) return false;
-        int depth = 0;
-        for (int o = 1; Peek(o).type != Tok::End && Peek(o).line == line; ++o) {
-            const Tok k = Peek(o).type;
-            if (k == Tok::LParen || k == Tok::LBracket) ++depth;
-            else if (k == Tok::RParen || k == Tok::RBracket) --depth;
-            else if (depth == 0 && k == Tok::LBrace) return true;
-            else if (depth == 0 && (k == Tok::Assign || k == Tok::PlusEq || k == Tok::MinusEq || k == Tok::StarEq ||
-                                    k == Tok::SlashEq || k == Tok::PercentEq))
-                return false;
-        }
-        return false;
-    }
+    bool AtRepeat() const { return IsWord("repeat") && RepeatStartsLoop(t_, pos_); }  // the rule: Token.hpp
 
     // `repeat N { body }` and `repeat { body } until (condition)` (owner point 6, design note 112). Both are made into
     // loops the checker already has, so they cost what those cost:
@@ -3114,6 +3342,22 @@ private:
             Expect(Tok::RBracket);
             return e;
         }
+        case Tok::LBrace: {  // `{k: v, ..}`: a map literal (design note 126), an ArrayLit with op ":" of key, value, ..
+            ExprP e = NewExpr(ExprKind::ArrayLit, at.line, at.column);
+            e->op = ":";
+            Next();
+            ++depth_;
+            while (!Is(Tok::RBrace)) {
+                e->kids.push_back(Expression());
+                Expect(Tok::Colon);
+                e->kids.push_back(Expression());
+                if (!Is(Tok::Comma)) break;
+                Next();
+            }
+            --depth_;
+            Expect(Tok::RBrace);
+            return e;
+        }
         case Tok::LParen: {
             if (!noLambda_ && ArrowAfterParens()) return Lambda(at, false);
             Next();
@@ -3165,7 +3409,12 @@ private:
                 bool lit = ok && Is(Tok::LBrace) && Peek().line == at.line && dot == std::string::npos && structs_.count(head) &&
                            StructLitHere(at);
                 bool member = ok && Is(Tok::Dot) && Peek(1).type == Tok::Ident && types_.count(head);  // `Maybe<long>.Nothing`
-                if (!ok || !(Is(Tok::LParen) || lit || member)) {
+                // `Twice<long>` as a value (design note 151): what follows the `>` ends the expression (`a < b > )`
+                // means nothing as two comparisons)
+                bool value = ok && !types_.count(head) && !targs.empty() &&
+                             (Is(Tok::RParen) || Is(Tok::Comma) || Is(Tok::RBracket) || Is(Tok::Semicolon) ||
+                              Is(Tok::RBrace) || Is(Tok::End) || Is(Tok::Eq) || Is(Tok::Ne) || Peek().line != at.line);
+                if (!ok || !(Is(Tok::LParen) || lit || member || value)) {
                     pos_ = savePos;
                     depth_ = saveDepth;
                     targs.clear();
@@ -3177,6 +3426,7 @@ private:
             }
             ExprP e = NewExpr(ExprKind::Name, at.line, at.column);
             e->text = head;
+            if (const std::string* hidden = LocalConstArray(head)) e->text = *hidden;   // design note 155
             if (dot != std::string::npos) {
                 ExprP f = FieldChain(std::move(e), at.text.substr(dot + 1), at.line, at.column + static_cast<int>(dot) + 1);
                 f->typeArgs = std::move(targs);

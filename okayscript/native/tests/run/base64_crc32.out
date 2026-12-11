@@ -1,0 +1,23 @@
+"" -> "" "" back true "" true ""
+"f" -> "Zg==" "Zg" back true "f" true "f"
+"fo" -> "Zm8=" "Zm8" back true "fo" true "fo"
+"foo" -> "Zm9v" "Zm9v" back true "foo" true "foo"
+"foob" -> "Zm9vYg==" "Zm9vYg" back true "foob" true "foob"
+"fooba" -> "Zm9vYmE=" "Zm9vYmE" back true "fooba" true "fooba"
+"foobar" -> "Zm9vYmFy" "Zm9vYmFy" back true "foobar" true "foobar"
++/8= -_8= -_8
+true 2 251 255
+false (a URL character in standard text)
+decode "Zm9vYg==" pad true: true "foob"
+decode "Zm9vYg=" pad true: false "unchanged"
+decode "Zm9v Yg==" pad true: false "unchanged"
+decode "Zm9vYg===" pad true: false "unchanged"
+decode "Zm=9" pad true: false "unchanged"
+decode "Zg" pad false: true "f"
+decode "Zh" pad false: false "unchanged"
+decode "Z" pad false: false "unchanged"
+decode "Zg==" pad false: false "unchanged"
+cbf43926 0 414fa339
+cbf43926
+cbf43926
+11e60398 1 11e60398

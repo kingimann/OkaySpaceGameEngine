@@ -18,7 +18,7 @@
 
 namespace okay {
 
-class IKTarget : public Component {
+class IKTarget final : public Component {
 public:
     enum Limb { LeftHand = 0, RightHand, LeftFoot, RightFoot, Head, LimbCount };
 

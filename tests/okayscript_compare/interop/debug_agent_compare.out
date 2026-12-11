@@ -1,4 +1,5 @@
-agent sessions: 113941 compared, 0 differ
-requests: 1979, steps: 767, approvals: 258, done: 350, failed: 819, stopped: 435, streams cut or stopped: 28, runs undone: 8
-helpers: 83172 compared, 0 differ
+agent sessions: 210044 compared, 0 differ
+requests: 1960, steps: 743, approvals: 233, done: 371, failed: 826, stopped: 393, streams cut or stopped: 31, runs undone: 2, turns that took old pictures out: 15
+pictures taken out of conversations: 1313
+helpers: 107281 compared, 0 differ
 identical

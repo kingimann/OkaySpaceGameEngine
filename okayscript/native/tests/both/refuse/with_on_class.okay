@@ -1,0 +1,7 @@
+// `with` copies only struct values; on a class it is refused on both sides (OS2107 natively; design note 132).
+class C {
+    public long x
+}
+var a = C { x = 1 }
+var b = a with { x = 2 }
+print(b.x)

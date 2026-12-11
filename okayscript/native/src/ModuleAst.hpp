@@ -33,7 +33,9 @@ inline const char* VisibilityWord(Visibility v) {
 }
 
 struct TypeRef {
-    enum class Kind { Named, Ptr, Array, Slice, Func } kind = Kind::Named;
+    // Value (design note 122): a number given for a `const` type parameter (`Fixed<int, 4>`, `Fixed<int, N * 2>`); `size`
+    // holds it. A single name (`Fixed<int, SIZE>`) stays Named: the checker reads it as a constant there.
+    enum class Kind { Named, Ptr, Array, Slice, Func, Value } kind = Kind::Named;
     std::string name;               // Named: int, bool, Vec2, ...
     std::unique_ptr<TypeRef> elem;  // Ptr: ptr<elem>; Array: T[N]; Slice: T[]; Func: the result (null: void)
     std::unique_ptr<Expr> size;     // Array: the N, a constant expression
@@ -60,7 +62,8 @@ enum class ExprKind {
     Index,      // kids[0][kids[1]]
     Cast,       // kids[0] as type
     StructLit,  // text: struct name; fieldNames[i] = kids[i]
-    ArrayLit,   // [a, b, c]: kids are the elements
+    ArrayLit,   // [a, b, c]: kids are the elements; with op ":" a map literal {k: v, ..}: kids are key, value, key, ..
+                // (design note 126; where a List<T> or a Map<K, V> is wanted the checker makes it a Query that fills one)
     Slice,      // kids[0][kids[1] .. kids[2]]: kids[1] or kids[2] may be null (`a[..n]`, `a[i..]`)
     IsType,     // kids[0] is T: `type` is T; `text` names the struct it is seen as, in `if (x is T name)`
     Lambda,     // (T a, U b) => expr, (a, b) => { ... }, own (..) => ..: `lambda`; after checking, kids are the names it
@@ -336,6 +339,14 @@ struct TypeParam {
     int col = 0;
     // `T: Shape` (section 29): the interfaces a type argument must implement. Shared, so declarations copy cheaply.
     std::vector<std::shared_ptr<TypeRef>> constraints;
+    // `const unsigned long N` (design note 122): a number known while compiling, of the whole-number type constType,
+    // instead of a type. Each value makes its own instance; N reads as a typed constant in the generic's body and types.
+    bool isConst = false;
+    std::shared_ptr<TypeRef> constType;
+    // `const int N = 4` (design note 123): the value a use that leaves the argument out gets. Only a `const` parameter
+    // has one, and every parameter after it has one too. Worked out in the generic's module; it may read the
+    // parameters before it (`const int H = W`).
+    std::shared_ptr<Expr> constDefault;
 };
 
 struct FuncDecl {
@@ -506,6 +517,7 @@ struct GlobalDecl {
     // stays false: it is data in memory, indexed at run time, not a number folded in)
     bool constArray = false;
     std::string name;
+    std::string shownName;  // a constant array declared inside a function (design note 155): its name as written
     int line = 0;
     int col = 0;
     std::unique_ptr<TypeRef> type;  // null: from the value

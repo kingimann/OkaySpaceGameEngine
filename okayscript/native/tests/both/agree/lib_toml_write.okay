@@ -1,0 +1,14 @@
+import okay.toml
+
+// design note 185: toml.Write on both sides (keys written in sorted order here, which is the order a script's map
+// gives them, so the two texts are the same)
+string_view doc = "a = \"tab\\there\"\nb = [1, 2]\n\"c d\" = 1.5\n[e]\nf = true\n[e.g]\nh = -inf\n[[i]]\nj = 1\n[[i]]\nj = 2\n"
+try {
+    var cfg = try toml.Read(doc)
+    string text = toml.Write(cfg) catch string("not written")
+    print(text)
+    var back = try toml.Read(text)
+    print(back["i"][1]["j"] as long)
+} catch (toml.ReadError e) {
+    print(toml.Describe(e))
+}

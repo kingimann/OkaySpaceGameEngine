@@ -1,8 +1,15 @@
-// `a..b` ranges are planned for script files, not here yet. The lexer read `0..3` as the number 0, so this loop ran
-// zero times and print(0..3) printed 0; now it is refused at the range. range(0, 3) is what works today.
+// `for i in a..b` (b not included; design note 125), as the native compiler has it: the end is worked out once,
+// before the start; the loop's number can be read, not changed. range(0, 3) still works.
 for i in range(0, 3) {
     print(i)
 }
 for i in 0..3 {
     print(i)
+}
+var n = 2
+foreach (var k in n - 1..n + 1) {
+    print(k * 10)
+}
+for i in 5..2 {
+    print("never")
 }

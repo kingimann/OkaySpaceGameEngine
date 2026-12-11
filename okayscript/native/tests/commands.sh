@@ -48,6 +48,13 @@ expect "check a program file" 0 "" "$OK" check hello.okay
 expect "check a mistake" 2 "bad.okay:3:12: error OS2112: \`x\` is a variable of the program's top-level code; a function cannot use it: pass it as a parameter, or make it a \`const\`
         return x
                ^" "$OK" check bad.okay
+# Design note 191: `return n` at the top level is the exit code on both sides (the VM ended with 0), a bare `return` 0.
+printf 'print("a")\nif (true) {\n    return 3\n}\nprint("b")\n' > "$W/exit.okay"
+printf 'print("a")\nreturn\n' > "$W/exit0.okay"
+expect "run: return n is the exit code" 3 "a" "$OK" run exit.okay
+expect "script: return n is the exit code" 3 "a" "$OK" script exit.okay
+expect "run: a bare return" 0 "a" "$OK" run exit0.okay
+expect "script: a bare return" 0 "a" "$OK" script exit0.okay
 expect "run: native integer division" 0 "3" "$OK" run div.okay
 expect "script: the VM agrees" 0 "3" "$OK" script div.okay
 expect "no command: the VM, as script" 0 "3" "$OK" div.okay
@@ -125,5 +132,67 @@ if [[ "$out" == *"0 to upgrade"* ]]; then pass=$((pass + 1)); else
 "$OK" > /dev/null 2>&1
 rc=$?
 if [[ "$rc" == 64 ]]; then pass=$((pass + 1)); else echo "FAIL commands: no arguments gave exit $rc (want 64)"; fail=$((fail + 1)); fi
+# okay.io's Reader of standard input (2026-12-05) on every target: lines with "\r\n" and "\n" ends and a last line
+# without one, piped in (the run/ programs cannot give a program standard input). linux-arm64 runs in the simulator
+# beside this okayscript (arm64_run), windows-x64 with the kernel32 stand-ins.
+printf 'module stdin_lines\nimport okay.io\nfunction main() {\n    io.Reader r = io.Stdin()\n    string line = string("")\n    long n = 0\n    while (r.ReadLine(ref line) catch false) {\n        n++\n        print($"{n}: [{line.AsStr()}]")\n    }\n}\n' > "$W/stdin_lines.okay"
+ARM64RUN="$(dirname "$OK")/arm64_run"
+lines=$'1: [first]\n2: []\n3: [third line]\n4: [last]'
+# io.Stdin().ReadAll and io.PrintError (design note 118): all of standard input at once, and a line on standard error
+# only (the second expect keeps standard error alone).
+cat > "$W/stdin_all.okay" <<'OKAY'
+module stdin_all
+import okay.io
+
+function main() {
+    io.Reader r = io.Stdin()
+    string all = string("")
+    unsigned long n = r.ReadAll(ref all) catch 0
+    print($"read {n} bytes")
+    io.PrintError($"error line, {all.Length()}")
+    io.PrintError(42)
+}
+OKAY
+# Standard input with nothing in it, and closed: no line and no bytes, then IoError NotOpen (read(2) EBADF; ReadFile
+# on a handle that is not there). The simulator gives its programs an empty input for a closed one, so the closed case
+# is not run there.
+cat > "$W/stdin_edge.okay" <<'OKAY'
+module stdin_edge
+import okay.io
+import okay.os
+
+function main() {
+    io.Reader r = io.Stdin()
+    string line = string("")
+    try {
+        bool got = try r.ReadLine(ref line)
+        print($"line: {got}")
+        string all = string("")
+        unsigned long n = try r.ReadAll(ref all)
+        print($"rest: {n}")
+    } catch (os.IoError e) {
+        print($"error: {e}")
+    }
+}
+OKAY
+for t in linux-x64 linux-arm64 windows-x64; do
+  flags=(--target "$t")
+  [[ "$t" == windows-x64 ]] && flags+=(--windows-stand-ins)
+  run=("$W/stdin_$t")
+  [[ "$t" == linux-arm64 ]] && run=("$ARM64RUN" "$W/stdin_$t")
+  [[ "$t" == linux-arm64 && ! -x "$ARM64RUN" ]] && continue
+  expect "build the stdin reader ($t)" 0 "" "$OK" build stdin_lines.okay "${flags[@]}" -o "stdin_$t"
+  expect "io.Stdin lines ($t)" 0 "$lines" bash -c 'printf "first\r\n\nthird line\nlast" | "$@"' _ "${run[@]}"
+  run2=("$W/stdin_all_$t")
+  [[ "$t" == linux-arm64 ]] && run2=("$ARM64RUN" "$W/stdin_all_$t")
+  expect "build the stdin_all program ($t)" 0 "" "$OK" build stdin_all.okay "${flags[@]}" -o "stdin_all_$t"
+  expect "io.Stdin ReadAll ($t)" 0 "read 27 bytes" bash -c 'printf "first\r\n\nthird line\nlast\n\n\n\n" | "$@" 2>/dev/null' _ "${run2[@]}"
+  expect "io.PrintError ($t)" 0 $'error line, 27\n42' bash -c 'printf "first\r\n\nthird line\nlast\n\n\n\n" | "$@" 2>&1 >/dev/null' _ "${run2[@]}"
+  run3=("$W/stdin_edge_$t")
+  [[ "$t" == linux-arm64 ]] && run3=("$ARM64RUN" "$W/stdin_edge_$t")
+  expect "build the stdin_edge program ($t)" 0 "" "$OK" build stdin_edge.okay "${flags[@]}" -o "stdin_edge_$t"
+  expect "io.Stdin empty ($t)" 0 $'line: false\nrest: 0' bash -c '"$@" < /dev/null' _ "${run3[@]}"
+  [[ "$t" != linux-arm64 ]] && expect "io.Stdin closed ($t)" 0 "error: NotOpen" bash -c '"$@" <&-' _ "${run3[@]}"
+done
 echo "okayscript commands: $pass passed, $fail failed"
 (( fail == 0 ))

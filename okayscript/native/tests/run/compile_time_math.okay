@@ -1,0 +1,33 @@
+// Design note 152: math.Sqrt and math.Floor (the two okay.math built-ins that are machine instructions) run while
+// compiling too, so a constant or a table worked out while compiling may use them, and a constant may be any value
+// made of calls, constants and literals. The compiled code gives the same bits (both are exact in IEEE 754).
+import okay.math
+
+function Lengths() -> double[4] {
+    double[4] t
+    for (int i = 0; i < 4; i++) {
+        double x = (i + 1) as double
+        t[i] = math.Sqrt(x * x + 1.0)
+    }
+    return t
+}
+
+const double HALF_ROOT2 = math.Sqrt(2.0) / 2.0
+const float HALF_ROOT2_F = math.Sqrt(2.0 as float) / 2.0
+const double DOWN = math.Floor(-2.5)
+const double ABS = math.Abs(-7.25)              // okay.math code, run as any call
+const long STEPS = math.Floor(10.0 / 3.0) as long + 1
+double[4] lengths = Lengths()
+
+print(HALF_ROOT2)                                // 0.7071067811865476
+print(HALF_ROOT2_F)                              // 0.70710677
+print(DOWN)                                      // -3.0
+print(ABS)                                       // 7.25
+print(STEPS)                                     // 4
+long[STEPS] slots
+print(slots.length)                              // 4
+print(lengths[0])                                // sqrt(2)
+print(lengths[3])                                // sqrt(17)
+double v = 2.0
+print(math.Sqrt(v) / 2.0 == HALF_ROOT2)          // true: the same bits as the compiled code
+print(math.Sqrt(17.0) == lengths[3])             // true

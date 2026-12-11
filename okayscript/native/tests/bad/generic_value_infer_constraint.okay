@@ -1,0 +1,9 @@
+module generic_value_infer_constraint
+import okay.math
+// design note 156: the copy the function type picks must meet the constraints
+function Half<T: math.Number>(T x) -> T {
+    return x / 2
+}
+function main() {
+    (bool) => bool f = Half
+}

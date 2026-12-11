@@ -170,6 +170,9 @@ otherwise, with the reason).
 **No level chosen** (a new install, the editor until a level is picked): the renderer as it ships, every feature on (rule
 17), ray tracing included, with High's shadows and texture memory, each camera effect as the scene sets it, the full
 render scale (100 %, sharpening as shipped) and no dynamic resolution; the editor says "(not chosen: every feature on)".
+Since 2026-12-09 the editor does not start there: with no level chosen it applies this PC's automatic level for the run
+(`SetQualityForThisRun`, nothing saved; "(automatic for this PC)" beside the level), because every feature at once held
+the Scene view of a 450-object map under 30 frames a second (docs/rendering/okay_renderer.md, "Frame cost of a built map").
 Ray tracing is on only at **Ultra** among the levels: measured with `okay-render-bench` on llvmpipe (a CPU rasteriser,
 where compute work is far slower than on a graphics card; 320 x 180, 4 samples, two paired rounds, 2026-12-08) it about
 halves the frame rate: simple 20-21 fps against 29-31 without, shadows 12 against 22-23, many_objects 3.1 against 6.1. That
@@ -177,14 +180,19 @@ is too much for High, which keeps the shadow maps. Unverified on a graphics card
 
 **One table for both lists** (2026-12-09). `DisplaySettings::SwitchRow(i)` lists every switch exactly once, in the
 order the lists show them, with its group (`SwitchGroupName`: Edges and surfaces, Light and shadow, Speed and memory,
-Ray tracing, Sky, Camera, Film look, Fog and particles, Resolution, Water; no group has more than the six places the
-Settings screen shows at once, which is why the fog stands with the particles and the colour grading with the grain)
+Ray tracing, Sky, Camera, Film look, Fog and particles, Resolution, Water, Surfaces; no group has more than the six
+places the Settings screen shows at once, which is why the fog stands with the particles, the colour grading with the
+grain, and "Many lights at once" with the speed switches)
 and the switch it works with, if any (`parent`, `parentNeeds`:
 `SwitchRowUsable` says whether that one allows it, with the reason). The editor's Graphics features window and the
 game's Settings screen both draw from it, so a new switch cannot be in one and missing from the other; before, each
 had its own hand-written list and the game's had 8 of the 36. Rounds 9 to 11 added five switches (43 now): Lens flare
 under Camera, the two particle switches under Fog and particles, Shadows from see-through objects under Light and
-shadow (it works with Shadow quality on), Depth in flat surfaces under Edges and surfaces. `display_settings` fails when a switch has no row, or
+shadow (it works with Shadow quality on), Depth in flat surfaces. Rounds 12 to 14 added six more and this work three
+(49 now): Shadows from particles under Fog and particles (it works with Shadow quality on), Bounced light on screen
+under Light and shadow, a group Surfaces for Depth in flat surfaces, Sharp painted ground, Pictures on cliffs (it works
+with Sharp painted ground on), Soft light in skin and See-through in any order, and Mesh memory, Detail of far objects
+and Smooth detail changes under Speed and memory. `display_settings` fails when a switch has no row, or
 two, or no label; `ui_input_guard` fails when a row has no control or label on the Settings screen, or a label does not
 fit its place.
 

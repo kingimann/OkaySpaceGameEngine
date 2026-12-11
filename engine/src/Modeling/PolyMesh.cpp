@@ -1,8 +1,10 @@
 #include "okay/Modeling/PolyMesh.hpp"
+#include "okay/Modeling/PositionKey.hpp"
 
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <fstream>
 #include <map>
@@ -45,8 +47,9 @@ std::vector<PolyMesh::Edge> PolyMesh::Edges() const {
     return out;
 }
 
-PolyMesh::Report PolyMesh::Check() const {
+PolyMesh::Report PolyMesh::Check(std::vector<Edge>* edges) const {
     Report r;
+    if (edges) edges->clear();
     std::vector<char> used(verts.size(), 0);
     for (const PolyFace& f : faces) {
         bool bad = false;
@@ -60,10 +63,12 @@ PolyMesh::Report PolyMesh::Check() const {
     }
     for (char u : used) if (!u) ++r.unusedVerts;
     if (r.badIndices) return r;
-    for (const Edge& e : Edges()) {
+    std::vector<Edge> walked = Edges();
+    for (const Edge& e : walked) {
         if (e.faceCount == 1) ++r.boundaryEdges;
         else if (e.faceCount > 2) ++r.nonManifoldEdges;
     }
+    if (edges) *edges = std::move(walked);
     return r;
 }
 
@@ -181,7 +186,7 @@ static bool PolygonFromTriangles(const std::vector<PolyFace>& tris, const std::v
     const PolyFace& first = tris[members[0]];
     const bool uv = !first.uvs.empty();
     out = PolyFace{};
-    out.material = first.material; out.hasColor = first.hasColor; out.color = first.color;
+    out.material = first.material; out.hasColor = first.hasColor; out.color = first.color; out.part = first.part;
     int v = next.begin()->first;
     for (std::size_t steps = 0; steps < next.size(); ++steps) {
         auto it = next.find(v);
@@ -244,6 +249,9 @@ void PolyMesh::SetBevelWeight(int a, int b, float w) {
     if (w > 0.0f) bevelWeights.push_back({a, b, std::min(w, 1.0f)});
 }
 
+// Corners closer than 1/100000 of a unit are one corner.
+static constexpr double kWeldStepsPerUnit = 1e5;
+
 PolyMesh PolyMesh::FromMesh(const Mesh& mesh, const FromMeshOptions& opt, std::vector<int>* triFace) {
     PolyMesh pm;
     if (triFace) triFace->assign(mesh.TriangleCount(), -1);
@@ -256,13 +264,11 @@ PolyMesh PolyMesh::FromMesh(const Mesh& mesh, const FromMeshOptions& opt, std::v
     // Weld by position: corners keep their own UVs, so seams survive.
     std::vector<int> remap(nv);
     if (opt.weld) {
-        struct PosKey { long x, y, z; bool operator==(const PosKey& o) const { return x == o.x && y == o.y && z == o.z; } };
-        struct PosHash { std::size_t operator()(const PosKey& k) const { return (std::size_t)(k.x * 73856093L) ^ (std::size_t)(k.y * 19349663L) ^ (std::size_t)(k.z * 83492791L); } };
-        std::unordered_map<PosKey, int, PosHash> ids;
+        std::unordered_map<PositionKey, int, PositionKeyHash> ids;   // 64-bit keys: the same weld on Windows and Linux
         ids.reserve((std::size_t)nv * 2 + 1);
         for (int i = 0; i < nv; ++i) {
             const Vec3& v = mesh.vertices[i];
-            const PosKey key{std::lround(v.x * 1e5f), std::lround(v.y * 1e5f), std::lround(v.z * 1e5f)};
+            const PositionKey key = KeyOfPosition(v, kWeldStepsPerUnit);
             auto it = ids.find(key);
             if (it == ids.end()) { it = ids.emplace(key, (int)pm.verts.size()).first; pm.verts.push_back(v); }
             remap[i] = it->second;
@@ -285,6 +291,8 @@ PolyMesh PolyMesh::FromMesh(const Mesh& mesh, const FromMeshOptions& opt, std::v
     const bool hasGroups = (int)mesh.polyFace.size() == mesh.TriangleCount() && !mesh.polyFace.empty();
     const bool hasSlots = mesh.HasSlots();
     if (hasSlots) pm.slotColors = mesh.slotColors;
+    const bool hasParts = mesh.HasParts();
+    if (hasParts) pm.partNames = mesh.partNames;
     std::vector<int> group;   // polyFace id of each kept triangle
     for (int t = 0; t < mesh.TriangleCount(); ++t) {
         PolyFace f;
@@ -298,6 +306,7 @@ PolyMesh PolyMesh::FromMesh(const Mesh& mesh, const FromMeshOptions& opt, std::v
         if (!ok || f.verts[0] == f.verts[1] || f.verts[1] == f.verts[2] || f.verts[0] == f.verts[2]) continue;
         if (hasCol) { f.hasColor = true; f.color = mesh.triColors[t]; }
         if (hasSlots) f.material = std::max(0, mesh.triSlot[t]);
+        if (hasParts) f.part = mesh.triPart[t];
         pm.faces.push_back(f);
         srcTri.push_back(t);
         if (hasGroups) group.push_back(mesh.polyFace[t]);
@@ -324,13 +333,11 @@ PolyMesh PolyMesh::FromMesh(const Mesh& mesh, const FromMeshOptions& opt, std::v
         std::vector<int> canon;
         if (!opt.weld) {
             canon.resize(pm.verts.size());
-            struct PosKey { long x, y, z; bool operator==(const PosKey& o) const { return x == o.x && y == o.y && z == o.z; } };
-            struct PosHash { std::size_t operator()(const PosKey& k) const { return (std::size_t)(k.x * 73856093L) ^ (std::size_t)(k.y * 19349663L) ^ (std::size_t)(k.z * 83492791L); } };
-            std::unordered_map<PosKey, int, PosHash> first;
+            std::unordered_map<PositionKey, int, PositionKeyHash> first;
             first.reserve(pm.verts.size() * 2);
             for (int i = 0; i < (int)pm.verts.size(); ++i) {
                 const Vec3& p = pm.verts[i];
-                const PosKey k{std::lround(p.x * 1e5f), std::lround(p.y * 1e5f), std::lround(p.z * 1e5f)};
+                const PositionKey k = KeyOfPosition(p, kWeldStepsPerUnit);
                 canon[i] = i;
                 auto it = first.find(k);
                 if (it == first.end()) first.emplace(k, i); else canon[i] = it->second;
@@ -428,7 +435,7 @@ static void MergeTrianglePairs(PolyMesh& pm, float planarDegrees, std::vector<in
             }
             q.uvs = {A.uvs[i], B.uvs[(j + 2) % 3], A.uvs[(i + 1) % 3], A.uvs[(i + 2) % 3]};
         }
-        q.material = A.material; q.hasColor = A.hasColor; q.color = A.color;
+        q.material = A.material; q.hasColor = A.hasColor; q.color = A.color; q.part = A.part;
         // Convex? Every corner turns the same way as the face normal.
         const Vec3 N = pm.FaceNormal(f);
         bool convex = true;
@@ -448,31 +455,46 @@ static void MergeTrianglePairs(PolyMesh& pm, float planarDegrees, std::vector<in
 
 Mesh PolyMesh::ToMesh(std::vector<int>* triFace, bool splitSeams) const {
     Mesh m;
-    bool anyUV = false, anyColor = false, anySlot = false;
+    bool anyUV = false, anyColor = false, anySlot = false, anyPart = !partNames.empty();
     for (const PolyFace& f : faces) {
         if (!f.uvs.empty() && f.uvs.size() == f.verts.size()) anyUV = true;
         if (f.hasColor) anyColor = true;
         if (f.material != 0) anySlot = true;
+        if (f.part >= 0) anyPart = true;
     }
     if (!slotColors.empty()) anySlot = true;
     if (anySlot && !slotColors.empty()) anyColor = true;   // slot colours are drawn as face colours
-    // One mesh vertex per (polygon vertex, UV): shared unless a seam splits it.
-    std::map<std::tuple<int, long, long>, int> slot;
-    auto vertexFor = [&](int pv, const Vec2& uv) {
-        const auto key = (anyUV && splitSeams) ? std::make_tuple(pv, std::lround(uv.x * 1e6f), std::lround(uv.y * 1e6f))
-                                               : std::make_tuple(pv, 0L, 0L);
-        auto it = slot.find(key);
-        if (it != slot.end()) return it->second;
+    // One mesh vertex per (polygon vertex, UV): shared unless a seam splits it. Mesh vertex i is polygon vertex i
+    // (with the UV of its first corner), so a welded mesh keeps its vertex numbering through FromMesh / ToMesh;
+    // extra copies split off by UV seams come after, looked up in a hash table (a few per seam vertex).
+    const bool split = anyUV && splitSeams;
+    using UvKey = std::pair<long, long>;
+    auto keyOf = [](const Vec2& uv) { return UvKey(std::lround(uv.x * 1e6f), std::lround(uv.y * 1e6f)); };
+    std::vector<UvKey> primaryKey;
+    struct CopyHash { std::size_t operator()(const std::tuple<int, long, long>& k) const {
+        std::uint64_t h = (std::uint64_t)(std::uint32_t)std::get<0>(k) * 0x9E3779B97F4A7C15ull;
+        h ^= (std::uint64_t)std::get<1>(k) * 0xC2B2AE3D27D4EB4Full + (h << 6) + (h >> 2);
+        h ^= (std::uint64_t)std::get<2>(k) * 0x165667B19E3779F9ull + (h << 6) + (h >> 2);
+        return (std::size_t)h; } };
+    std::unordered_map<std::tuple<int, long, long>, int, CopyHash> copies;
+    auto addVertex = [&](int pv, const Vec2& uv) {
         const int id = (int)m.vertices.size();
         m.vertices.push_back(verts[pv]);
         if (anyUV) m.uvs.push_back(uv);
         if (!vertColors.empty()) m.vertexColors.push_back(pv < (int)vertColors.size() ? vertColors[pv] : Color{1, 1, 1, 1});
-        slot.emplace(key, id);
         return id;
     };
-    // Mesh vertex i is polygon vertex i (with the UV of its first corner), so a
-    // welded mesh keeps its vertex numbering through FromMesh / ToMesh; extra
-    // copies split off by UV seams come after.
+    auto vertexFor = [&](int pv, const Vec2& uv) {
+        if (!split) return pv;
+        const UvKey k = keyOf(uv);
+        if (k == primaryKey[(std::size_t)pv]) return pv;
+        const auto key = std::make_tuple(pv, k.first, k.second);
+        auto it = copies.find(key);
+        if (it != copies.end()) return it->second;
+        const int id = addVertex(pv, uv);
+        copies.emplace(key, id);
+        return id;
+    };
     {
         std::vector<char> seen(verts.size(), 0);
         std::vector<Vec2> firstUV(verts.size(), Vec2{0, 0});
@@ -483,7 +505,12 @@ Mesh PolyMesh::ToMesh(std::vector<int>* triFace, bool splitSeams) const {
                 seen[v] = 1;
                 if (f.uvs.size() == f.verts.size()) firstUV[v] = f.uvs[c];
             }
-        for (int v = 0; v < (int)verts.size(); ++v) vertexFor(v, firstUV[v]);
+        m.vertices.reserve(verts.size());
+        if (split) primaryKey.resize(verts.size());
+        for (int v = 0; v < (int)verts.size(); ++v) {
+            addVertex(v, split || anyUV ? firstUV[v] : Vec2{0, 0});
+            if (split) primaryKey[(std::size_t)v] = keyOf(firstUV[v]);
+        }
     }
     for (int fi = 0; fi < (int)faces.size(); ++fi) {
         const PolyFace& f = faces[fi];
@@ -506,21 +533,28 @@ Mesh PolyMesh::ToMesh(std::vector<int>* triFace, bool splitSeams) const {
             }
             m.polyFace.push_back(fi);
             if (anySlot) m.triSlot.push_back(std::max(0, f.material));
+            if (anyPart) m.triPart.push_back(f.part);
         }
     }
     if (anySlot) m.slotColors = slotColors;
-    // Seams that are still edges of some face (vertex i of the mesh is polygon vertex i).
-    if (!seams.empty()) {
-        std::set<std::pair<int, int>> edges;
+    if (anyPart) m.partNames = partNames;
+    // Seams, creases and bevel weights that are still edges of some face (vertex i of the mesh is polygon vertex i).
+    // Only the marked edges go in a table; every face edge is looked up in it once.
+    if (!seams.empty() || !creases.empty() || !bevelWeights.empty()) {
+        auto code = [](int a, int b) { const auto k = Key(a, b); return ((std::uint64_t)(std::uint32_t)k.first << 32) | (std::uint32_t)k.second; };
+        std::unordered_map<std::uint64_t, char> marked;   // edge -> still an edge?
+        for (const auto& e : seams) marked.emplace(code(e.first, e.second), 0);
+        for (const EdgeCrease& c : creases) marked.emplace(code(c.a, c.b), 0);
+        for (const EdgeCrease& c : bevelWeights) marked.emplace(code(c.a, c.b), 0);
         for (const PolyFace& f : faces)
-            for (std::size_t c = 0; c < f.verts.size(); ++c) edges.insert(Key(f.verts[c], f.verts[(c + 1) % f.verts.size()]));
-        for (const auto& e : seams) if (edges.count(Key(e.first, e.second))) m.seams.push_back(Key(e.first, e.second));
-    }
-    if (!creases.empty() || !bevelWeights.empty()) {      // creases and bevel weights that are still edges of some face
-        std::set<std::pair<int, int>> edgeSet;
-        for (const PolyFace& f : faces) for (std::size_t c = 0; c < f.verts.size(); ++c) edgeSet.insert(Key(f.verts[c], f.verts[(c + 1) % f.verts.size()]));
-        for (const EdgeCrease& c : creases) if (edgeSet.count(Key(c.a, c.b))) m.creases.push_back(c);
-        for (const EdgeCrease& c : bevelWeights) if (edgeSet.count(Key(c.a, c.b))) m.bevelWeights.push_back(c);
+            for (std::size_t c = 0; c < f.verts.size(); ++c) {
+                auto it = marked.find(code(f.verts[c], f.verts[(c + 1) % f.verts.size()]));
+                if (it != marked.end()) it->second = 1;
+            }
+        auto still = [&](int a, int b) { auto it = marked.find(code(a, b)); return it != marked.end() && it->second; };
+        for (const auto& e : seams) if (still(e.first, e.second)) m.seams.push_back(Key(e.first, e.second));
+        for (const EdgeCrease& c : creases) if (still(c.a, c.b)) m.creases.push_back(c);
+        for (const EdgeCrease& c : bevelWeights) if (still(c.a, c.b)) m.bevelWeights.push_back(c);
     }
     if (triFace) *triFace = m.polyFace;
     return m;
@@ -547,8 +581,10 @@ std::string PolyMesh::Serialize() const {
         }
         if (f.hasColor) { o += " color "; fl(f.color.r); o += ' '; fl(f.color.g); o += ' '; fl(f.color.b); o += ' '; fl(f.color.a); }
         if (f.material != 0) { o += " mat "; in(f.material); }
+        if (f.part >= 0) { o += " part "; in(f.part); }
         o += '\n';
     }
+    for (std::size_t i = 0; i < partNames.size(); ++i) { o += "part "; in((long long)i); o += ' '; o += partNames[i]; o += '\n'; }
     for (std::size_t i = 0; i < slotColors.size(); ++i) {
         o += "slot "; in((long long)i); o += ' '; fl(slotColors[i].r); o += ' '; fl(slotColors[i].g); o += ' '; fl(slotColors[i].b); o += ' '; fl(slotColors[i].a); o += '\n';
     }
@@ -619,6 +655,8 @@ bool PolyMesh::Parse(const std::string& text, PolyMesh& out, std::string* error)
                     f.hasColor = true;
                 } else if (key == "mat") {
                     if (!(ls >> f.material)) return fail(lineNo, "mat needs a number");
+                } else if (key == "part") {
+                    if (!(ls >> f.part) || f.part < -1 || f.part > (1 << 20)) return fail(lineNo, "part needs a part number");
                 } else return fail(lineNo, "unknown face field '" + key + "'");
             }
             pm.faces.push_back(f);
@@ -641,6 +679,15 @@ bool PolyMesh::Parse(const std::string& text, PolyMesh& out, std::string* error)
             if (!(ls >> idx >> c.r >> c.g >> c.b >> c.a) || idx < 0 || idx > 255) return fail(lineNo, "a slot needs a number (0-255) and r g b a");
             if ((int)pm.slotColors.size() <= idx) pm.slotColors.resize(idx + 1, Color{1, 1, 1, 1});
             pm.slotColors[idx] = c;
+        } else if (tag == "part") {
+            // "part N name": the name is the rest of the line (it may hold spaces and '/').
+            int idx = -1;
+            if (!(ls >> idx) || idx < 0 || idx > (1 << 20)) return fail(lineNo, "a part line needs a number and a name");
+            std::string rest;
+            std::getline(ls, rest);
+            const std::size_t at = rest.find_first_not_of(' ');
+            if ((int)pm.partNames.size() <= idx) pm.partNames.resize((std::size_t)idx + 1);
+            pm.partNames[(std::size_t)idx] = at == std::string::npos ? std::string() : rest.substr(at);
         } else if (tag == "seam") {
             int a = -1, b = -1;
             if (!(ls >> a >> b)) return fail(lineNo, "a seam needs two vertex numbers");

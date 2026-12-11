@@ -1,0 +1,5 @@
+// A `var` from a call keeps the call's type (design note 190).
+function F() -> long { return 3 }
+var x = F()
+x = 2.5
+print(x)

@@ -506,6 +506,7 @@ int main(int argc, char** argv) {
 #include "HierarchyPanelModel.hpp" // okaypanels::HierDraw*: the Hierarchy row marks (one copy with the OkayUI screen), sized by HierMetrics
 #include "OkayUIPen.hpp"           // the shared marks drawn on the editor's (OkayUI) draw list
 #include "okay/Graphics/Image.hpp"
+#include "okay/Testing/Regression.hpp"   // SceneRenderOptions, SceneViewFor: viewport.screenshot through OkayRenderer
 #include "SceneManagerPanel.hpp"   // Scene Manager window + build-list bridge
 #include "NetSimPanel.hpp"         // net simulator + per-object traffic
 #include "DeviceEmulator.hpp"      // the Game view's device emulator (phones and tablets)
@@ -1023,6 +1024,40 @@ okay::ui2d::Tex Render3DTexture(const Scene& scene, const Mat4& vp, const Vec3& 
     EnsureViewStreamTexture(slot, rw, rh);
     { OKAY_PROFILE("Render3D.Upload"); okay::pb::UpdateTexture(g_sdlRenderer, g_view3DTex[slot], nullptr, px, rw * 4); }
     return g_view3DTex[slot];
+}
+
+// viewport.screenshot in the running editor (Automation, docs/design/claude_integration_audit.md C5): OkayRenderer draws the
+// asked view at the asked size (at most 1280 x 720 a view; the command keeps bigger ones on the software renderer), with the
+// same view maths as the software picture (testing::SceneViewFor). It runs when the command runs, between frames (the link
+// and the AI agent run commands there), never inside Render3DTexture; the GL contexts are handled as the camera-stack pass
+// handles them. The software renderer stays the headless fallback (okay mcp --headless, a failure here).
+static bool CaptureViewForAutomation(Scene& scene, const okay::testing::SceneRenderOptions& o, okay::Image& out, std::string& renderer, std::string& why) {
+    okay::okr::OkayRenderer* okr = OkayRendererForViews();
+    if (!okr || !okr->Draws()) { why = "OkayRenderer is not drawing the views here (OKAY_RENDERER=legacy, or it could not start)"; return false; }
+    const int w = o.width, h = o.height;
+    okay::Mat4 vp;
+    okay::Vec3 eye;
+    const okay::GameObject* ignore = nullptr;
+    if (!okay::testing::SceneViewFor(scene, o, w, h, vp, eye, ignore, &why)) return false;
+    const float clear[4] = {o.background.r, o.background.g, o.background.b, 1.0f};
+    okay::platform::Backend* glb = okay::platform::Default();
+    const okay::platform::GLCurrent prevGL = glb->CurrentGL();
+    glb->ReleaseCurrent();   // bgfx's OpenGL context and the painter's are never current together
+    okr->SetDrawParticles(true);
+    const std::uint32_t* px = okr->RenderScene(scene, vp, eye, w, h, clear, ignore, 4);
+    glb->RestoreGL(prevGL);
+    if (!px) { why = "OkayRenderer drew nothing"; return false; }
+    out = okay::Image(w, h);
+    std::uint8_t* d = out.Data();
+    for (int i = 0; i < w * h; ++i) {
+        const std::uint32_t p = px[i];
+        d[i * 4 + 0] = (std::uint8_t)(p & 255u);
+        d[i * 4 + 1] = (std::uint8_t)((p >> 8) & 255u);
+        d[i * 4 + 2] = (std::uint8_t)((p >> 16) & 255u);
+        d[i * 4 + 3] = 255;
+    }
+    renderer = okr->FrameLabel();
+    return true;
 }
 
 // One camera pass, read back as ABGR. Mirrors Render3DTexture's backend choice
@@ -3242,10 +3277,10 @@ std::vector<ModelCmd> BuildModelCmds(EditorState& ed, MeshRenderer* mr) {
         ConsoleLog("Reduce Polygons: " + std::to_string(before) + " -> " + std::to_string(mr->mesh.TriangleCount()) + " triangles (error " + std::to_string(res.error) + ")" + (res.reachedTarget ? "" : ", stopped early by borders or seams"));
         ed.dirty = true;
     });
-    add("Extrude Faces", "", "Edit", "Push the selected faces out by the Extrude distance.", anyFaces, needFaces, edit([](Mesh& m) { m.ExtrudeFaces(g_meshSelFaces, g_extrudeDist); }));
-    add("Inset Faces", "", "Edit", "Shrink the selected faces into a border plus a smaller face.", anyFaces, needFaces, edit([](Mesh& m) { m.InsetFaces(g_meshSelFaces, g_insetAmt); }));
-    add("Subdivide Selection", "", "Edit", "Split the selected faces into smaller ones.", anyFaces, needFaces, edit([](Mesh& m) { m.SubdivideFaces(g_meshSelFaces); g_meshSelFaces.clear(); }));
-    add("Poke Faces", "", "Edit", "Fan each selected face from a centre point.", anyFaces, needFaces, edit([](Mesh& m) { m.PokeFaces(g_meshSelFaces, 0.15f); g_meshSelFaces.clear(); }));
+    add("Extrude Faces", "", "Edit", "Push the selected faces out by the Extrude distance.", anyFaces, needFaces, edit([](Mesh& m) { std::string why; m.ExtrudeFaces(g_meshSelFaces, g_extrudeDist, &why); if (!why.empty()) ConsoleLog(why, 1); }));
+    add("Inset Faces", "", "Edit", "Shrink the selected faces into a border plus a smaller face.", anyFaces, needFaces, edit([](Mesh& m) { std::string why; m.InsetFaces(g_meshSelFaces, g_insetAmt, &why); if (!why.empty()) ConsoleLog(why, 1); }));
+    add("Subdivide Selection", "", "Edit", "Split the selected faces into smaller ones.", anyFaces, needFaces, edit([](Mesh& m) { std::string why; m.SubdivideFaces(g_meshSelFaces, &why); g_meshSelFaces.clear(); if (!why.empty()) ConsoleLog(why, 1); }));
+    add("Poke Faces", "", "Edit", "Fan each selected face from a centre point.", anyFaces, needFaces, edit([](Mesh& m) { std::string why; m.PokeFaces(g_meshSelFaces, 0.15f, &why); g_meshSelFaces.clear(); if (!why.empty()) ConsoleLog(why, 1); }));
     add("Delete Faces", "", "Edit", "Remove the selected faces (leaves a hole).", anyFaces, needFaces, edit([](Mesh& m) { m.DeleteFaces(g_meshSelFaces); g_meshSelFaces.clear(); }));
     add("Duplicate Faces", "", "Edit", "Copy the selected faces in place; the copies stay selected.", anyFaces, needFaces, edit([](Mesh& m) { g_meshSelFaces = m.DuplicateFaces(g_meshSelFaces); g_meshSelVerts.clear(); g_meshSelEdges.clear(); }));
     add("Flip Normals", "", "Edit", "Turn the selected faces the other way round (Face mode), or every face when none are selected.", true, "", edit([](Mesh& m) { FlipNormalsNow(m); }));
@@ -11864,8 +11899,8 @@ void DrawInspector(EditorState& ed) {
             // Unlit flag into the selector; the renderer treats Unlit-shader == unlit.
             int sh = (int)mr->shader;
             if (mr->unlit && mr->shader == MeshRenderer::Shader::Standard) sh = 1;  // legacy unlit flag
-            const char* shaders[] = {"Standard", "Unlit", "Toon", "Gradient", "Fresnel", "Iridescent", "Hologram", "Posterize", "Velvet", "Custom"};
-            if (ImGui::Combo("Shader##mesh", &sh, shaders, 10)) {
+            const char* shaders[] = {"Standard", "Unlit", "Toon", "Gradient", "Fresnel", "Iridescent", "Hologram", "Posterize", "Velvet", "Custom", "Hair"};
+            if (ImGui::Combo("Shader##mesh", &sh, shaders, (int)(sizeof shaders / sizeof shaders[0]))) {
                 mr->shader = (MeshRenderer::Shader)sh;
                 mr->unlit = (mr->shader == MeshRenderer::Shader::Unlit);  // keep legacy flag in sync
                 ed.dirty = true;
@@ -14031,8 +14066,7 @@ void DrawInspector(EditorState& ed) {
                             oked::FieldTip("Operation##bo");
                             if (ObjNamePicker("bt", m.target, &ed.scene(), false)) ed.dirty = true;
                             ImGui::SameLine(); ImGui::TextDisabled("cutter");
-                            if (ImGui::DragFloat("Voxel size##bv", &m.voxel, 0.002f, 0.005f, 5.0f, "%.3f")) ed.dirty = true;
-                            if (ImGui::IsItemHovered()) ImGui::SetTooltip("The boolean is built on a voxel grid: smaller = crisper seams, slower.\nIt re-runs whenever the cutter moves.");
+                            if (ImGui::IsItemHovered()) ImGui::SetTooltip("The faces are cut along the exact lines where the two models cross.\nIt re-runs whenever the cutter moves.");
                             if (GameObject* cut = ed.scene().Find(m.target))
                                 if (auto* cmr = cut->GetComponent<MeshRenderer>()) {
                                     bool vis = cmr->enabled;
@@ -26627,6 +26661,8 @@ int main(int argc, char** argv) {
     okay::editor::EditorState::onObjectsRebuilt = &okay::filedialog::CancelBuiltin;   // a scene rebuild drops queued built-in dialogs (#732)
 #if defined(OKAY_HAVE_CLI_PANEL)
     oked::automation::MoreEditorCommands() = &okaycli::AddAutomationCommands;   // okay's own commands join the editor's
+    oked::automation::ShapeEditedObject() = []() -> okay::GameObject* { return g_meshEdit ? g_meshEditObj : nullptr; };
+    oked::automation::ViewCaptureHook() = &CaptureViewForAutomation;   // viewport.screenshot draws with OkayRenderer here   // model.* leaves a shape that is being edited alone
 #endif
     okay::StartupMark("[startup] editor", "main() entered");   // OKAY_STARTUP_REPORT: the start-up milestones (okay/Core/Memory.hpp)
     okay::editor::ExamplesExeDir() = OkayExeDir();   // File > Examples finds the shipped "examples" folder beside the program
@@ -27115,6 +27151,18 @@ int main(int argc, char** argv) {
         okay::hwstartup::NoteRenderer(okay::rhi::ToHardwareInfo(used));
         ConsoleLog("This PC: " + okay::hw::SummaryLine(okay::hw::Current()) + ". Quality profile Auto would pick: " +
                    okay::hwstartup::ProfileText(okay::hwstartup::Resolved()) + " (Help > System Information).");
+        // No quality level chosen yet: the Scene and Game views start at this PC's automatic level for this run, as a built
+        // game does on its first run. Before, they drew every feature at once, ray tracing included, on any PC: that held
+        // the Scene view of a 450-object map under 30 frames a second (docs/rendering/okay_renderer.md, "Frame cost of a
+        // built map"). Nothing is saved: a level or a switch saved in the editor's settings (loaded next) or picked in
+        // Lighting > Graphics features replaces it.
+        if (!okay::DisplaySettings::QualityChosen() && !okay::DisplaySettings::QualityForThisRun()) {
+            const int pick = (int)okay::hwstartup::Resolved().profile;
+            okay::DisplaySettings::SetQualityForThisRun(pick);
+            ConsoleLog(std::string("Graphics: no quality level was chosen, so the views use this PC's automatic level, ") +
+                       okay::DisplaySettings::QualityName(okay::DisplaySettings::Quality()) +
+                       ". Change it in Lighting > Graphics features (Ultra turns everything on, ray tracing included).");
+        }
     }
 
     splashTick("Loading your settings and layouts");

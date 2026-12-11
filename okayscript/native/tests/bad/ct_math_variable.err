@@ -1,0 +1,1 @@
+bad/ct_math_variable.okay:4:31: error OS2112: `side` is a variable of the program's top-level code; a function cannot use it: pass it as a parameter, or make it a `const`

@@ -242,7 +242,7 @@ int main() {
         CHECK((int)RS::AutoExposure == 17 && (int)RS::DynamicResolution == 25);
         // The shadow switches, appended after the render scale: soft shadows by distance from Medium, contact shadows from
         // High (with the detailed corner shading they ride on, also from High), the shadow cache at every level.
-        CHECK((int)RS::SoftShadows == 26 && (int)RS::ContactShadows == 27 && (int)RS::ShadowCache == 28 && kRendererSwitches == 43);
+        CHECK((int)RS::SoftShadows == 26 && (int)RS::ContactShadows == 27 && (int)RS::ShadowCache == 28 && kRendererSwitches == 49);
         {
             const RS sh[] = {RS::SoftShadows, RS::ContactShadows, RS::ShadowCache};
             const char* keys[] = {"soft_shadows", "contact_shadows", "shadow_cache"};
@@ -260,7 +260,7 @@ int main() {
             CHECK(DisplaySettings::EnvOverride(RS::SoftShadows, "0") == 0 && DisplaySettings::EnvOverride(RS::ContactShadows, "on") == 1);
         }
         // The water's switches: appended after the shadow switches, with their keys and variables.
-        CHECK((int)RS::OceanWaves == 29 && (int)RS::Underwater == 34 && kRendererSwitches == 43);
+        CHECK((int)RS::OceanWaves == 29 && (int)RS::Underwater == 34 && kRendererSwitches == 49);
         // Round 9: the lens flare, appended after the water's switches, on at every level (the scene's setting decides).
         {
             const RendererSwitchInfo& info = DisplaySettings::SwitchInfo(RS::LensFlare);
@@ -283,6 +283,14 @@ int main() {
                       DisplaySettings::Preset(q).features[(int)RS::SoftParticles] == 1);
             CHECK(DisplaySettings::EnvOverride(RS::ParticleLighting, "0") == 0 && DisplaySettings::EnvOverride(RS::SoftParticles, "off") == 0);
         }
+        // Round 12: shadows from particles, appended, on at every level.
+        {
+            const RendererSwitchInfo& ps = DisplaySettings::SwitchInfo(RS::ParticleShadows);
+            CHECK((int)RS::ParticleShadows == 40 && std::string(ps.key) == "particle_shadows" && ps.env &&
+                  std::string(ps.env) == "OKAY_PARTICLE_SHADOWS" && ps.values == 2 && std::string(ps.label) == "Shadows from particles");
+            for (int q = 0; q < DisplaySettings::kQualityLevels; ++q) CHECK(DisplaySettings::Preset(q).features[(int)RS::ParticleShadows] == 1);
+            CHECK(DisplaySettings::EnvOverride(RS::ParticleShadows, "0") == 0 && DisplaySettings::EnvOverride(RS::ParticleShadows, "1") == 1);
+        }
         // Round 11: shadows from see-through objects and depth in flat surfaces, appended, on at every level.
         {
             const RendererSwitchInfo& tint = DisplaySettings::SwitchInfo(RS::SeeThroughShadows);
@@ -296,8 +304,23 @@ int main() {
                 CHECK(DisplaySettings::Preset(q).features[(int)RS::SeeThroughShadows] == 1 && DisplaySettings::Preset(q).features[(int)RS::Relief] == 1);
             CHECK(DisplaySettings::EnvOverride(RS::SeeThroughShadows, "0") == 0 && DisplaySettings::EnvOverride(RS::Relief, "off") == 0);
         }
-        // Detail of far objects (LOD), appended after rounds 9 to 11: Low keeps each level half as far, Ultra twice as far.
-        CHECK((int)RS::ObjectDetail == 40 && std::string(DisplaySettings::SwitchInfo(RS::ObjectDetail).key) == "object_detail" &&
+        {   // round 13's switches: place, key, variable, label, and the first quality level that has it
+            auto round13 = [](RS sw, int place, const char* key, const char* env, const char* label, int fromLevel) {
+                const RendererSwitchInfo& info = DisplaySettings::SwitchInfo(sw);
+                CHECK((int)sw == place && std::string(info.key) == key && info.env && std::string(info.env) == env &&
+                      info.values == 2 && std::string(info.label) == label);
+                for (int q = 0; q < DisplaySettings::kQualityLevels; ++q)
+                    CHECK(DisplaySettings::Preset(q).features[(int)sw] == (q >= fromLevel ? 1 : 0));
+                CHECK(DisplaySettings::EnvOverride(sw, "0") == 0);
+            };
+            round13(RS::TerrainLayers, 41, "terrain_layers", "OKAY_TERRAIN_LAYERS", "Sharp painted ground", 0);
+            round13(RS::SubsurfaceBlur, 42, "subsurface_blur", "OKAY_SUBSURFACE_BLUR", "Soft light in skin", 1);
+            round13(RS::ScreenGi, 43, "screen_gi", "OKAY_SCREEN_GI", "Bounced light on screen", 2);
+            round13(RS::BlendedTransparency, 44, "blended_transparency", "OKAY_BLENDED_TRANSPARENCY", "See-through in any order", 0);
+            round13(RS::TerrainCliffs, 45, "terrain_cliffs", "OKAY_TERRAIN_CLIFFS", "Pictures on cliffs", 1);   // round 14
+        }
+        // Detail of far objects (LOD), appended after rounds 9 to 14: Low keeps each level half as far, Ultra twice as far.
+        CHECK((int)RS::ObjectDetail == 46 && std::string(DisplaySettings::SwitchInfo(RS::ObjectDetail).key) == "object_detail" &&
               DisplaySettings::SwitchInfo(RS::ObjectDetail).values == 4);
         for (int q = 0; q < DisplaySettings::kQualityLevels; ++q) CHECK(DisplaySettings::Preset(q).features[(int)RS::ObjectDetail] == q);
         CHECK(DisplaySettings::RendererSwitchValue(RS::ObjectDetail) == 2);   // nobody chose: the groups' own thresholds
@@ -305,7 +328,7 @@ int main() {
               DisplaySettings::LodBiasOf(3) == 2.0f && DisplaySettings::LodBiasOf(-4) == 0.5f && DisplaySettings::LodBiasOf(9) == 2.0f);
         // Smooth detail changes (the LOD cross-fade) and Mesh memory, appended after it: the fade on at every level
         // and as shipped, the mesh budget as the texture budget (256 MB at Low, 512 MB, 1 GB at Ultra).
-        CHECK((int)RS::LodCrossFade == 41 && (int)RS::MeshMemory == 42 &&
+        CHECK((int)RS::LodCrossFade == 47 && (int)RS::MeshMemory == 48 &&
               std::string(DisplaySettings::SwitchInfo(RS::LodCrossFade).key) == "lod_cross_fade" &&
               std::string(DisplaySettings::SwitchInfo(RS::LodCrossFade).env) == "OKAY_LOD_CROSS_FADE" &&
               std::string(DisplaySettings::SwitchInfo(RS::MeshMemory).key) == "mesh_memory" &&

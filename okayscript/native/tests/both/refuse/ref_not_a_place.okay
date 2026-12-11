@@ -1,0 +1,5 @@
+// `ref` lends a variable, a field or a list item, not a value (OS2019, design note 139).
+function Inc(ref int n) {
+    n += 1
+}
+Inc(ref 3)

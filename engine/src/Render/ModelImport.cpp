@@ -318,6 +318,10 @@ static void ApplyGltfMaterial(MeshRenderer& mr, const gltf_detail::GltfMat& gm) 
     if (!gm.metallicRoughnessTex.empty()) mr.metallicRoughnessMap = gm.metallicRoughnessTex;
     if (!gm.emissiveTex.empty())  mr.emissiveMap = gm.emissiveTex;
     if (gm.hasBaseColorFactor)    mr.color     = Color(gm.baseColor[0], gm.baseColor[1], gm.baseColor[2], gm.baseColor[3]);
+    // alphaMode MASK (glTF 2.0, 3.9.4): solid where alpha is at least alphaCutoff, cut away elsewhere. A cut-off of 0 keeps
+    // every texel (the smallest level above 0: MeshRenderer's 0 means "off", where alpha would blend).
+    if (gm.alphaMode == gltf_detail::GltfMat::AlphaMode::Mask)
+        mr.alphaCutoff = std::isfinite(gm.alphaCutoff) ? std::fmin(1.0f, std::fmax(1e-6f, gm.alphaCutoff)) : 0.5f;
     if (gm.hasEmissiveFactor)     mr.emissive  = Color(gm.emissive[0], gm.emissive[1], gm.emissive[2], 1.0f);
     if (gm.hasMetalRough) {
         // Map PBR metallic-roughness onto this renderer's fields: metallic is a real

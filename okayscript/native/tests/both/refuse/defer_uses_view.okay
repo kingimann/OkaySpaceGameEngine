@@ -1,0 +1,4 @@
+// A `defer` cannot use a local view (OS2186, design note 146).
+string_view v = "abc"
+defer print(v)
+print(1)

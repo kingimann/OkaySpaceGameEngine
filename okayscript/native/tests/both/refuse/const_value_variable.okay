@@ -1,0 +1,4 @@
+// A constant holds a value known while compiling: not a variable of the top level (OS2112)
+long n = 3
+const long A = n
+print(A)

@@ -10,6 +10,7 @@
 // `class Name : Base { }`, [attributes], { get; set; }). Semicolons are optional.
 #include "okayscript/Ast.hpp"
 #include "okayscript/Token.hpp"
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -50,6 +51,14 @@ private:
 
 /// Lex and parse `source` into `out`. Throws SyntaxError (line and column) on a lexer or parser error.
 void ParseSource(const std::string& source, Program& out);
+
+/// Build flags (design notes 157 and 195): `-D NAME=VALUE`, or `-D NAME` meaning true, sets the program file's top-level
+/// `const NAME`. The one reader of the option, for `okayscript build/check/run` and `okayscript script`: sets name and
+/// value and returns "", or returns what is wrong for the usage message.
+std::string ReadBuildFlag(const std::string& text, std::string& name, std::string& value);
+/// The flags the next ParseSource gives its source (`okayscript script -D`): that parse takes them, so a module the
+/// program imports later is not changed. A name with no top-level constant is OS2099 at 1:1, as natively.
+std::map<std::string, std::string>& NextProgramBuildFlags();
 /// Every problem in `source` (lexer error, syntax errors, type mistakes, "does nothing" warnings), never throws.
 std::vector<Diagnostic> ValidateSource(const std::string& source);
 

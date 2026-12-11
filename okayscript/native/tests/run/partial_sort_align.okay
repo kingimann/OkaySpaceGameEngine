@@ -1,0 +1,61 @@
+module partial_sort_align
+import okay.text
+import okay.time
+import okay.random
+
+// design note 184: List.PartialSort/PartialSortBy/Reverse against a full sort over random lists; okay.text's AlignLeft,
+// AlignRight, AlignCenter and GroupDigits; DateTime.Format. The expected texts were worked out by hand.
+
+function main() {
+    random.Rng r = random.Rng(184)
+    long bad = 0
+    for round in 0..500 {
+        unsigned long n = r.Below(40) as unsigned long
+        unsigned long k = r.Below(45) as unsigned long
+        List<long> xs = List<long>()
+        for i in 0..n {
+            xs.Push(r.RangeI64(-20, 20))
+        }
+        List<long> full = xs.Copy()
+        full.Sort()
+        List<long> part = xs.Copy()
+        part.PartialSort(k)
+        List<long> down = xs.Copy()
+        down.PartialSortBy(k, (long a, long b) => a > b)
+        List<long> rest = part.Copy()
+        rest.Sort()
+        unsigned long top = if (k < n) k else n
+        for i in 0..top {
+            if (part[i] != full[i] || down[i] != full[n - 1 - i]) {
+                bad++
+            }
+        }
+        if (!rest.Equals(full)) {
+            bad++  // the same items, only moved
+        }
+    }
+    print($"partial sorts against full sorts: {bad} wrong")
+    List<int> ys = List<int>()
+    for i in 0..7 {
+        ys.Push(i)
+    }
+    ys.Reverse()
+    print(ys.Join(" "))
+    List<int> none = List<int>()
+    none.Reverse()
+    none.PartialSort(3)
+    print(none.Length())
+
+    print($"[{text.AlignLeft("ab", 5)}] [{text.AlignRight("42", 5, '0')}] [{text.AlignCenter("ab", 5, '*')}] [{text.AlignCenter("abc", 6)}]")
+    print($"[{"héé".AlignRight(5, '.')}] [{text.AlignLeft("toolong", 3)}] [{text.AlignLeft("", 2, '\u{2500}')}]")
+    print($"{text.GroupDigits(-1234567)} {text.GroupDigits(0)} {text.GroupDigits(999)} {text.GroupDigits(1000, '.')} {text.GroupDigits(12345, ' ')}")
+    print(text.GroupDigits(-9223372036854775808))
+
+    time.DateTime t = time.FromUnix(1700000000, 120000000)
+    print(t.Format("%a %d %b %Y %H:%M:%S.%L"))
+    print(t.Format("%A, %B %j; %I %p; 100%% %q %"))
+    time.DateTime noon = time.DateTime { year = 2024, month = 2, day = 29, hour = 12 }
+    print(noon.Format("%Y-%m-%d %I:%M %p (%a)"))
+    time.DateTime midnight = time.DateTime { year = -44, month = 3, day = 15 }
+    print(midnight.Format("%Y %I %p %b"))
+}

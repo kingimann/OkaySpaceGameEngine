@@ -8,12 +8,10 @@
 
 namespace scriptide {
 
-namespace {
-std::string LanguageTitle(const std::string& l) {
+std::string LanguageTitle(const std::string& l) {   // the New Script dialog's, the Language menu's and the status line's
     return l == "okayscript" ? "OkayScript (.okay)" : l == "lua" ? "Lua (.lua)" : l == "javascript" ? "JavaScript (.js)"
          : l == "csharp" ? "C# (.cs)" : l;
 }
-} // namespace
 
 std::vector<std::string> ScriptIdeApp::Impl::languages() const {
     std::vector<std::string> l = cfg.languages.empty() ? okay::AvailableScriptLanguages() : cfg.languages;
@@ -119,6 +117,7 @@ void ScriptIdeApp::Impl::openNewScript() {
     newAttach = false;
     newTpl = 0;
     newKind = (int)RunKind::GameScript;   // File > New OkayScript Program / Module set it after
+    newExists.Forget();                   // the box asks the disk again whether its file is there
     std::snprintf(newName, sizeof newName, "%s", "NewScript");
     const std::vector<std::string> langs = languages();
     if (newLang < 0 || newLang >= (int)langs.size()) newLang = 0;
@@ -151,6 +150,45 @@ bool ScriptIdeApp::Impl::createScript(const std::string& typed, const std::strin
     return shown;
 }
 
+// UI round 21, shared by New Script and New Program / New Module (ScriptIdeAppCompiled.cpp).
+// Whether the file the box would make is there already. The disk was asked twice on every frame the box was open; now it is asked
+// when the name, the language or the folder changes, and when the box opens (okayscriptide::AskOnce).
+bool ScriptIdeApp::Impl::newFileExists(const std::string& language) {
+    if (folder.empty()) return false;
+    return newExists.Get(DefaultScriptPath(folder, ScriptStem(newName), language), [](const std::string& path) {
+        std::error_code ec;
+        return fs::exists(fs::u8path(path), ec);
+    });
+}
+// A field's width: 300 px while the widest of the box's labels fits after it, narrower in a narrow box.
+float ScriptIdeApp::Impl::newFieldWidth(float inner, std::initializer_list<const char*> labels) const {
+    float widest = 0.0f;
+    for (const char* l : labels) widest = std::max(widest, UI::CalcTextWidth(l));
+    return okayscriptide::LabelledFieldWidth(inner, widest, px(8.0f), px(300.0f));
+}
+// The line that says where the file goes, fitted; with no folder open it says why Create cannot be pressed, in the warning colour.
+void ScriptIdeApp::Impl::newPathLine(const std::string& path, bool exists, float inner, float bx) {
+    if (folder.empty()) {
+        const std::string why = "No folder is open: File > Open Folder first", shown = Fit(why, inner);
+        UI::TextColored(226, 182, 76, shown.c_str());
+        if (UI::IsItemHovered()) UI::SetTooltip("Open a folder first: File > Open Folder (Ctrl+O).\nA new script goes in its Assets/Scripts.");
+    } else fittedLine(path, inner, "Where the file is made, in the open folder", true);
+    if (exists) {
+        UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y));
+        const std::string note = "That file exists: it will be opened.", shown = Fit(note, inner);
+        UI::TextColored(226, 182, 76, shown.c_str());
+        if (shown != note && UI::IsItemHovered()) UI::SetTooltip("%s", note.c_str());
+    }
+}
+// Create (or Open): it cannot be pressed while no folder is open, and says so under the pointer (it did nothing, silently).
+bool ScriptIdeApp::Impl::newCreateButton(const char* label) {
+    UI::BeginDisabled(folder.empty());
+    const bool pressed = UI::Button(label);
+    UI::EndDisabled();
+    if (folder.empty() && UI::IsItemHovered()) UI::SetTooltip("Open a folder first (File > Open Folder).\nThe file is made in its Assets/Scripts.");
+    return pressed && !folder.empty();
+}
+
 void ScriptIdeApp::Impl::drawNewScript(float X, float Y, float W, float H) {
     if (IsCompiledKind((RunKind)newKind)) { drawNewCompiled(X, Y, W, H); return; }   // a program or a module (ScriptIdeAppCompiled.cpp)
     float bx = 0, by = 0;
@@ -158,18 +196,19 @@ void ScriptIdeApp::Impl::drawNewScript(float X, float Y, float W, float H) {
     const std::vector<std::string> langs = languages();
     if (newLang < 0 || newLang >= (int)langs.size()) newLang = 0;
     const std::string lang = langs[(std::size_t)newLang];
-    const std::string stem0 = ScriptStem(newName);
-    std::error_code ec0;
-    const std::string path0 = folder.empty() ? std::string() : DefaultScriptPath(folder, stem0, lang);
-    const bool exists0 = !path0.empty() && fs::exists(fs::u8path(path0), ec0);
     // 460 x 300 (340 with the attach box) at 100%; taller when its rows at this UI scale need more (UI round 12)
     const float bh = okayscriptide::NewScriptDialogHeight(UI::GetTextLineHeight(), UI::GetFrameHeight(), (UI::GetFrameHeightWithSpacing() - UI::GetFrameHeight()),
-                                                          !target.empty(), exists0, uiScale);
+                                                          !target.empty(), newFileExists(lang), uiScale);
     if (beginDialog(cfg.idPrefix + "_newscript", X, Y, W, H, px(460.0f), bh, bx, by)) {
+        // UI round 21: the fields are 300 px while their labels fit after them, and narrower in a narrow Script Editor (the box
+        // gets narrower with the app but the fields did not, so "Language" and "Template" were cut); every line of text is
+        // fitted to the box, with the whole text under the pointer.
+        const float inner = okayscriptide::DialogInnerWidth(W, px(460.0f), uiScale);
+        const float fieldW = newFieldWidth(inner, {"Name", "Language", "Template"});
         UI::SetCursorScreenPos(UI::Vec2(bx, by));
-        UI::TextUnformatted("New Script: a script file you can attach to any object");
+        fittedLine("New Script: a script file you can attach to any object", inner);
         UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + px(6.0f)));
-        UI::SetNextItemWidth(px(300.0f));
+        UI::SetNextItemWidth(fieldW);
         if (newFocus) { UI::SetKeyboardFocusHere(); newFocus = false; }
         const bool enter = UI::InputText("Name##newscript", newName, (int)sizeof newName, UI::InputText_EnterReturnsTrue);
         std::vector<std::string> titles;
@@ -177,7 +216,7 @@ void ScriptIdeApp::Impl::drawNewScript(float X, float Y, float W, float H) {
         std::vector<const char*> items;
         for (const std::string& t : titles) items.push_back(t.c_str());
         UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y));
-        UI::SetNextItemWidth(px(300.0f));
+        UI::SetNextItemWidth(fieldW);
         if (UI::Combo("Language##newscript", items.data(), (int)items.size(), &newLang)) newTpl = 0;
         const std::vector<ScriptTemplate> tpls = TemplatesFor(langs[(std::size_t)std::min(newLang, (int)langs.size() - 1)]);
         std::vector<const char*> tplTitles;
@@ -185,22 +224,22 @@ void ScriptIdeApp::Impl::drawNewScript(float X, float Y, float W, float H) {
         if (newTpl < 0 || newTpl >= (int)tpls.size()) newTpl = 0;
         if (!tplTitles.empty()) {
             UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y));
-            UI::SetNextItemWidth(px(300.0f));
+            UI::SetNextItemWidth(fieldW);
             UI::Combo("Template##newscript", tplTitles.data(), (int)tplTitles.size(), &newTpl);
         }
         const std::string stem = ScriptStem(newName);
-        const std::string path = folder.empty() ? std::string() : DefaultScriptPath(folder, stem, lang);
-        std::error_code ec;
-        const bool exists = !path.empty() && fs::exists(fs::u8path(path), ec);
+        const bool exists = newFileExists(lang);
         UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y));
-        UI::TextDisabled(folder.empty() ? "Open a folder first" : ("Assets/Scripts/" + stem + "." + ExtensionFor(lang)).c_str());
-        if (exists) { UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y)); UI::TextColored(226, 182, 76, "That file exists: it will be opened."); }
+        newPathLine("Assets/Scripts/" + stem + "." + ExtensionFor(lang), exists, inner, bx);
         if (!target.empty()) {
             UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y));
-            UI::Checkbox(("Also attach it to " + target).c_str(), &newAttach);
+            const std::string attach = "Also attach it to " + target;
+            const std::string shown = Fit(attach, inner - checkW(""));
+            UI::Checkbox((shown + "##newattach").c_str(), &newAttach);
+            if (UI::IsItemHovered()) UI::SetTooltip("%s", TipLines((shown != attach ? attach + ". " : std::string()) + "The new script is added to that object in the scene.", 60).c_str());
         }
         UI::SetCursorScreenPos(UI::Vec2(bx, UI::GetCursorScreenPos().y + px(6.0f)));
-        const bool create = UI::Button(exists ? "Open" : "Create") || enter;
+        const bool create = newCreateButton(exists ? "Open" : "Create") || enter;
         UI::SameLine();
         if (UI::Button("Cancel##newscript") || UI::IsKeyPressed(UI::KeyId_Escape, false)) newOpen = false;
         else if (create && !folder.empty()) {
@@ -255,6 +294,10 @@ void ScriptIdeApp::Impl::drawSceneScripts(float X, float W, bool modal) {
         if (sc.path.empty()) label += "  (in the scene only)";
         UI::SetCursorScreenPos(UI::Vec2(X + 6, UI::GetCursorScreenPos().y));
         if (UI::Selectable((Fit(label, W - 24) + "##scene" + std::to_string(i)).c_str(), sc.key == activeKey) && !modal) pick = sc.key;
+        if (UI::IsItemHovered()) {   // UI round 21: the whole row, and where the script's file is (a cut row could not be read)
+            const std::string where = sc.path.empty() ? "Kept in the scene: it has no file" : relative(sc.path);
+            UI::SetTooltip("%s", TipLines(label + "\n" + where).c_str());
+        }
     }
     if (!pick.empty() && !showKey(pick, 0)) {
         DocumentSpec spec;

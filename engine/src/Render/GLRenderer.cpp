@@ -646,7 +646,7 @@ unsigned int GLRenderer::RenderFrame(const Scene& scene, const Mat4& vp, const V
         ObjU1f(m_uShininess, mr->shininess);
         ObjU1f(m_uUnlit, unlit ? 1.0f : 0.0f);
         ObjU1f(m_uReceive, mr->receiveShadows ? 1.0f : 0.0f);
-        ObjU1f(m_uShaderMode, (cust || custBad) ? 0.0f : (float)(int)mr->shader);
+        ObjU1f(m_uShaderMode, (cust || custBad || mr->shader == MeshRenderer::Shader::Hair) ? 0.0f : (float)(int)mr->shader);   // (Hair: OkayRenderer only)
         ObjU1f(m_uToonBands, (float)mr->toonBands);
         ObjU1f(m_uRimStr, mr->rimStrength);
         ObjU3f(m_uRimColor, mr->rimColor.r, mr->rimColor.g, mr->rimColor.b);

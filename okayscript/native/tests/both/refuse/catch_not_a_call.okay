@@ -1,0 +1,5 @@
+
+// `catch` goes after a call of a function that can fail (OS2089 on both sides)
+long x = 5
+long y = x catch 0
+print(y)

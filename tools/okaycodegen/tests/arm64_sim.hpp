@@ -24,13 +24,15 @@
 // Threads (OkayScript stage 10, design note 30): clone (220) with CLONE_VM | CLONE_THREAD starts another thread of the
 // same memory (CLONE_CHILD_CLEARTID: the kernel writes 0 to the tid word and wakes it when the thread ends), exit (93)
 // ends one thread, exit_group (94) all of them, futex (98) FUTEX_WAIT and FUTEX_WAKE (private or not) block and wake,
-// sched_yield (124) and YIELD give the turn away, and TPIDR_EL0 is a register of each thread (MRS and MSR). The threads
+// sched_yield (124) and YIELD give the turn away, and TPIDR_EL0 is a register of each thread (MRS and MSR). A
+// FUTEX_WAIT with a timeout ends with ETIMEDOUT only when every thread waits (timeOut: simulated time passes only then). The threads
 // take turns on one host thread: each runs a slice of 1 to 64 instructions, picked by a seeded generator (Machine::seed),
 // so different seeds give different interleavings. That models every interleaving of instructions as sequentially
 // consistent memory, not the weaker ordering of real ARM64 hardware (a missing barrier is not found here; the real ARM64
 // runner is the proof). The exclusive monitor is per thread: LDXR/LDAXR set it, a turn change clears it (as the
 // kernel's exception return does), and STXR/STLXR succeed only while it is set on the same address, so another
-// thread's store between the two makes the loop go round again. All threads waiting is reported as a deadlock.
+// thread's store between the two makes the loop go round again. All threads waiting, none with a timeout, is reported as
+// a deadlock.
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -65,6 +67,9 @@ public:
     void* hookContext = nullptr;
     // The process number getpid and gettid answer; kill and tgkill to it are signals to the program itself.
     long pid = 1;
+    // deviceBytes > 0: plain memory at deviceBase, as a bare-metal program's device registers would be (a
+    // --freestanding program, which has no system calls, writes its results there); bytes() reads it after run.
+    std::uint64_t deviceBase = 0, deviceBytes = 0;
     std::uint64_t& reg(unsigned r) { return x_[r]; }
     // The host address of `n` bytes of the program's memory at `addr` (all in one region), or a stop.
     unsigned char* bytes(std::uint64_t addr, std::uint64_t n) { return n == 0 ? nullptr : at(addr, static_cast<int>(n)); }
@@ -137,6 +142,7 @@ private:
         bool alive = true;
         bool waiting = false;         // in FUTEX_WAIT on waitAddr
         std::uint64_t waitAddr = 0;
+        std::uint64_t waitNs = 0;     // a FUTEX_WAIT with a timeout: the nanoseconds left (0: none)
         std::uint64_t clearTid = 0;   // CLONE_CHILD_CLEARTID's word, or 0
         long id = 0;                  // what gettid answers: the first thread's is the pid
         std::uint64_t blocked = 0, pending = 0;
@@ -186,24 +192,46 @@ private:
         threads_[cur_].pending = threadPending_;
         threads_[cur_].handlers = std::move(handlers_);
         std::size_t n = threads_.size(), start = static_cast<std::size_t>(nextRandom() % n);
-        for (std::size_t k = 0; k < n; ++k) {
-            std::size_t i = (start + k) % n;
-            if (threads_[i].alive && !threads_[i].waiting) {
-                cur_ = i;
-                loadThread(threads_[i]);
-                blocked_ = threads_[i].blocked;
-                threadPending_ = threads_[i].pending;
-                handlers_ = std::move(threads_[i].handlers);
-                return;
+        for (int round = 0; round < 2; ++round) {
+            for (std::size_t k = 0; k < n; ++k) {
+                std::size_t i = (start + k) % n;
+                if (threads_[i].alive && !threads_[i].waiting) {
+                    cur_ = i;
+                    loadThread(threads_[i]);
+                    blocked_ = threads_[i].blocked;
+                    threadPending_ = threads_[i].pending;
+                    handlers_ = std::move(threads_[i].handlers);
+                    return;
+                }
             }
+            if (round == 0 && !timeOut()) break;
         }
         fail("deadlock: every thread is waiting");
+    }
+    // Every thread waits: time passes until the first timed wait runs out (the time model: the clock of a wait moves
+    // only while no thread can run, so a timed wait ends with ETIMEDOUT exactly when nothing else could wake it). The
+    // waits with the fewest nanoseconds left end; the others' times go down by as much. False when no wait is timed.
+    bool timeOut() {
+        std::uint64_t least = 0;
+        for (const Thread& t : threads_)
+            if (t.alive && t.waiting && t.waitNs && (!least || t.waitNs < least)) least = t.waitNs;
+        if (!least) return false;
+        for (Thread& t : threads_)
+            if (t.alive && t.waiting && t.waitNs) {
+                t.waitNs -= least;
+                if (!t.waitNs) {
+                    t.waiting = false;
+                    t.x[0] = static_cast<std::uint64_t>(-110);  // ETIMEDOUT
+                }
+            }
+        return true;
     }
     int wake(std::uint64_t addr, std::uint64_t count) {
         int woken = 0;
         for (std::size_t i = 0; i < threads_.size() && static_cast<std::uint64_t>(woken) < count; ++i)
             if (i != cur_ && threads_[i].alive && threads_[i].waiting && threads_[i].waitAddr == addr) {
                 threads_[i].waiting = false;
+                threads_[i].waitNs = 0;
                 threads_[i].x[0] = 0;
                 ++woken;
             }
@@ -385,13 +413,17 @@ inline void Machine::syscall() {
         }
     } else if (nr == 98) {  // futex(addr, op, value, timeout)
         unsigned op = static_cast<unsigned>(x_[1] & 127);
-        if (op == 0) {  // FUTEX_WAIT: sleep while *addr == value
-            if (x_[3] != 0) fail("futex wait with a timeout is not modelled");
+        if (op == 0) {  // FUTEX_WAIT: sleep while *addr == value; a timeout is a relative timespec at x3 (timeOut)
+            std::uint64_t ns = 0;
+            if (x_[3] != 0) ns = read(x_[3], 8) * 1000000000ULL + read(x_[3] + 8, 8);
             if (read(x_[0], 4) != (x_[2] & 0xFFFFFFFFULL)) {
                 x_[0] = static_cast<std::uint64_t>(-11);  // EAGAIN
+            } else if (x_[3] != 0 && ns == 0) {
+                x_[0] = static_cast<std::uint64_t>(-110);  // a timeout of 0: ETIMEDOUT at once
             } else {
                 threads_[cur_].waiting = true;
                 threads_[cur_].waitAddr = x_[0];
+                threads_[cur_].waitNs = ns;
                 x_[0] = 0;
                 switchNow_ = true;
             }
@@ -1239,6 +1271,12 @@ inline Result Machine::run(const std::vector<unsigned char>& elf, std::uint64_t 
         heap.base = kHeapBase;
         heap_ = regions_.size();
         regions_.push_back(heap);
+        if (deviceBytes > 0) {
+            Region device;
+            device.base = deviceBase;
+            device.data.assign(static_cast<std::size_t>(deviceBytes), 0);
+            regions_.push_back(device);
+        }
         mmapNext_ = 0x40000000ULL;
         std::uint64_t top = stack.base + stack.data.size();
         std::vector<std::string> argv = args.empty() ? std::vector<std::string>{"prog"} : args;

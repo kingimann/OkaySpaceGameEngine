@@ -13,21 +13,27 @@ import engine.okayinput.text_bytes as tb
 // an agent (with its command table: add takes automation_c.okay's command text). Settings come in as text, fields
 // separated by 0x1f: model, endpoint, max steps, max tokens, max cost (the double's bits in hex), ask first, allow
 // scripts, max output tokens, the claude program and the okay program (each argument ended by 0x1d), result
-// characters, trim history tokens, keep results, then the chat settings' saved text. What the C++ keeps is one C
+// characters, trim history tokens, keep results, the chat settings' saved text, keep images, the settings' own
+// world notes, the tick budget in milliseconds (the double's bits in hex), compact results ("1"/"0"), result items, clear
+// over tokens and clear at least. new's last text is the command table's
+// world notes (Registry::WorldNotes: the C++ engine registry writes them). What the C++ keeps is one C
 // function hook(user, kind, in, n, &len) -> text, fields separated by 0x1f: 1 send (url, headers each ended by 0x1d,
 // stream "1"/"0", body); 2 poll -> "0", or "1" then reached, status, error, body; 3 poll a chunk -> "0", or "1" and the
 // bytes; 4 abort; 5 the undo count (decimal); 6 run (command, params JSON, background) -> an answer (mcp.okay's text);
 // 7 a job (id) -> its view (mcp.okay's text); 8 jobs running; 9 pump (the budget's bits); 10 cancel (id); 11 start the
 // process (the arguments each ended by 0x1d) -> "1", or "0" and the error; 12 poll it -> alive, out, err; 13 stop it;
-// 14 its exit code; 15 a random session tag.
-//   okay_debug_agent_new(settings, key, backend, hasTransport, hasProcess, hasGate) -> uint64_t, free(h), add(h, command),
+// 14 its exit code; 15 a random session tag; 16 the steady clock in milliseconds (the double's bits in hex).
+//   okay_debug_agent_new(settings, key, backend, hasTransport, hasProcess, hasGate, worldNotes) -> uint64_t, free(h), add(h, command),
 //   start(h, fn, user, text) -> bool, follow_up(h, fn, user, text) -> bool, tick(h, fn, user), stop(h, fn, user),
 //   approve(h, fn, user, yes, always), undo_run(h, fn, user) -> bool, set_history(h, json), set_resume(h, id, fork),
 //   gate_request(h, command, params, plain) -> int, gate_decide(h, id, allow), view(h, out), describe(h, command,
 //   params, out), claude_args(h, task, tag, resume, fork, out), tools_json(h, out), effort(model, effort, out),
 //   tool_search(model) -> bool, cut_result(text, n, out), estimate(json) -> int64, trim(json, over, keep, out), prices(model,
 //   out), state_name(s, out), plan_error(text, out), endpoint(hasBase, base, out), gate_needs(h, command, tag) -> bool,
-//   gate_offers(h, command, tag) -> bool
+//   gate_offers(h, command, tag) -> bool, drop_images(json, keep, out) (how many were replaced, 0x1f, the messages),
+//   progress(h, fn, user, out), result_text(json, compact, maxChars, maxItems, seen, useSeen, out), strip_thinking(json,
+//   out), estimate_request(json, out), plan_items(text, out), step_marker(text) -> int, context_editing(model) -> bool,
+//   event_name(kind, out). The view ends with the reply's events, the requests' token rows and the token report.
 // Our own code.
 
 public struct CHooks : ag.Hooks {
@@ -119,6 +125,7 @@ public struct CHooks : ag.Hooks {
     public function ProcStop(ref this) { Ask(13, "") }
     public function ProcExitCode(ref this) -> int { return tb.Atoi(Ask(14, "")) }
     public function RandomTag(ref this) -> string { return Ask(15, "") }
+    public function NowMs(ref this) -> double { return math.FromBits(Hex(Ask(16, ""))) }
 }
 
 function T(unsigned char[] b) -> string { return tb.FromC(b) }
@@ -147,6 +154,13 @@ function SettingsOf(string_view text) -> ag.Settings {
     s.trimHistoryTokens = tb.Strtol(f[11], 0, ref end)
     s.keepResults = tb.Atoi(f[12])
     ch.LoadSettingsText(f[13], ref s.chat)
+    s.keepImages = tb.Atoi(f[14])
+    s.worldNotes = f[15].Copy()
+    s.tickBudgetMs = math.FromBits(Hex(f[16]))
+    s.compactResults = f[17] == "1"
+    s.resultItems = tb.Atoi(f[18])
+    s.clearOverTokens = tb.Strtol(f[19], 0, ref end)
+    s.clearAtLeast = tb.Strtol(f[20], 0, ref end)
     return s
 }
 function ParseJson(string_view text) -> js.Value {
@@ -157,11 +171,14 @@ function ParseJson(string_view text) -> js.Value {
 }
 
 unsafe function P(unsigned long h) -> ptr<ag.Agent> { return h as ptr<ag.Agent> }
-function New(unsigned char[] settings, unsigned char[] key, int backend, bool hasTransport, bool hasProcess, bool hasGate) -> unsigned long {
+function New(unsigned char[] settings, unsigned char[] key, int backend, bool hasTransport, bool hasProcess, bool hasGate,
+             unsigned char[] worldNotes) -> unsigned long {
     ag.Settings s = SettingsOf(T(settings))
+    au.Registry reg = au.Registry()
+    reg.worldNotes = T(worldNotes)
     unsafe {
         ptr<ag.Agent> h = mem.Alloc(SizeOf<ag.Agent>()) as ptr<ag.Agent>
-        *h = ag.NewAgent(au.Registry(), s, T(key), backend, hasTransport, hasProcess, hasGate)
+        *h = ag.NewAgent(reg, s, T(key), backend, hasTransport, hasProcess, hasGate)
         return h as unsigned long
     }
 }
@@ -314,8 +331,78 @@ function View(unsigned long h, unsigned char[] out) -> unsigned long {
             s.AppendI64(st.undoSteps as long)
             s.PushByte(28)
             s.Append(st.job)
+            s.PushByte(28)
+            s.AppendI64(st.sentChars as long)
+            s.PushByte(28)
+            s.AppendI64(st.sentImages as long)
             s.PushByte(29)
         }
+        // the reply's events (their times left out), the requests' token rows (their times left out), the token report
+        // without its last line (the time spent waiting)
+        s.PushByte(30)
+        for (unsigned long i = 0; i < a.events.Length(); i++) {
+            ref var e = a.events.Get(i)
+            s.AppendI64(e.kind as long)
+            s.PushByte(28)
+            s.AppendI64(e.step as long)
+            s.PushByte(28)
+            s.Append(e.text)
+            s.PushByte(29)
+        }
+        s.PushByte(30)
+        for (unsigned long i = 0; i < a.stats.Length(); i++) { s.Append(StatsText(a.stats[i])) }
+        s.PushByte(30)
+        string report = ag.TokenReport(a)
+        long cut = tb.FindText(report, "\nWaiting for Claude: ", 0)
+        s.Append(if (cut >= 0) report.AsStr().ByteRange(0, cut as unsigned long) else report.AsStr())
+    }
+    return tb.ToC(s, out)
+}
+// One request's row: request, system, tools, messages, pictures, cleared, tools sent, deferred, pictures, the usage's
+// four counts, tool calls (each after a ','), ended by 0x1d.
+function StatsText(ag.RequestStats r) -> string {
+    string s = string()
+    s.AppendI64(r.request as long)
+    long[] v = [r.systemTokens, r.toolsTokens, r.messagesTokens, r.imageTokens, r.clearedTokens, r.toolsSent as long, r.toolsDeferred as long,
+                r.images as long, r.usage.input, r.usage.cacheWrite, r.usage.cacheRead, r.usage.output, r.toolCalls as long]
+    for (unsigned long i = 0; i < v.length; i++) {
+        s.PushByte(44)
+        s.AppendI64(v[i])
+    }
+    s.PushByte(29)
+    return s
+}
+// Where the reply is (ag.GetProgress) without its time: the plan's items (each ended by 0x1d), then plan done, plan
+// current, current, fraction (bits in hex), steps done, steps total, requests, tokens, cost (bits in hex), on plan.
+function ProgressC(unsigned long h, extern "C" (unsigned long, int, ptr<unsigned char>, unsigned long, ptr<unsigned long>) => ptr<unsigned char> fn, unsigned long user, unsigned char[] out) -> unsigned long {
+    CHooks k = CHooks { fn = fn, user = user }
+    string s = string()
+    unsafe {
+        ag.Progress p = ag.GetProgress(*P(h), ref k)
+        for (unsigned long i = 0; i < p.plan.Length(); i++) {
+            s.Append(p.plan[i])
+            s.PushByte(29)
+        }
+        F(ref s)
+        s.AppendI64(p.planDone as long)
+        F(ref s)
+        s.AppendI64(p.planCurrent as long)
+        F(ref s)
+        s.Append(p.current)
+        F(ref s)
+        s.AppendHex(math.Bits(p.fraction), 16)
+        F(ref s)
+        s.AppendI64(p.stepsDone as long)
+        F(ref s)
+        s.AppendI64(p.stepsTotal as long)
+        F(ref s)
+        s.AppendI64(p.requests as long)
+        F(ref s)
+        s.AppendI64(p.tokens)
+        F(ref s)
+        s.AppendHex(math.Bits(p.costUsd), 16)
+        F(ref s)
+        s.PushByte(if (p.onPlan) 49 else 48)
     }
     return tb.ToC(s, out)
 }
@@ -352,6 +439,49 @@ function Trim(unsigned char[] json, long over, int keep, unsigned char[] out) ->
     s.Append(js.WriteText(v))
     return tb.ToC(s, out)
 }
+function DropImages(unsigned char[] json, int keep, unsigned char[] out) -> unsigned long {
+    js.Value v = ParseJson(T(json))
+    int dropped = ag.DropOldImages(ref v, keep)
+    string s = string()
+    s.AppendI64(dropped as long)
+    s.PushByte(31)
+    s.Append(js.WriteText(v))
+    return tb.ToC(s, out)
+}
+// A command's answer as sent (ag.ResultText): the Result JSON, the long texts already sent (each ended by 0x1d) ->
+// the text, 0x1f, the long texts after.
+function ResultTextC(unsigned char[] json, bool compact, unsigned long maxChars, int maxItems, unsigned char[] seenIn, bool useSeen, unsigned char[] out) -> unsigned long {
+    List<string> seen = du.Records(T(seenIn), 29)
+    string s = ag.ResultText(T(json), compact, maxChars, maxItems, ref seen, useSeen)
+    s.PushByte(31)
+    for (unsigned long i = 0; i < seen.Length(); i++) {
+        s.Append(seen[i])
+        s.PushByte(29)
+    }
+    return tb.ToC(s, out)
+}
+function StripThinkingC(unsigned char[] json, unsigned char[] out) -> unsigned long {
+    js.Value v = ParseJson(T(json))
+    int n = ag.StripThinking(ref v)
+    string s = string()
+    s.AppendI64(n as long)
+    s.PushByte(31)
+    s.Append(js.WriteText(v))
+    return tb.ToC(s, out)
+}
+function EstimateRequestC(unsigned char[] json, unsigned char[] out) -> unsigned long { return tb.ToC(StatsText(ag.EstimateRequest(ParseJson(T(json)))), out) }
+function PlanItemsC(unsigned char[] text, unsigned char[] out) -> unsigned long {
+    List<string> v = ag.PlanItems(T(text))
+    string s = string()
+    for (unsigned long i = 0; i < v.Length(); i++) {
+        s.Append(v[i])
+        s.PushByte(29)
+    }
+    return tb.ToC(s, out)
+}
+function StepMarkerC(unsigned char[] text) -> int { return ag.StepMarker(T(text)) }
+function ContextEditingC(unsigned char[] model) -> bool { return ag.ContextEditingForModel(T(model)) }
+function EventNameC(int k, unsigned char[] out) -> unsigned long { return tb.ToC(ag.EventName(k), out) }
 function PricesC(unsigned char[] model, unsigned char[] out) -> unsigned long {
     double i = 0.0
     double o = 0.0
@@ -409,4 +539,13 @@ export "C" "okay_debug_agent_" {
     endpoint = Endpoint
     gate_needs = GateNeeds
     gate_offers = GateOffers
+    drop_images = DropImages
+    progress = ProgressC
+    result_text = ResultTextC
+    strip_thinking = StripThinkingC
+    estimate_request = EstimateRequestC
+    plan_items = PlanItemsC
+    step_marker = StepMarkerC
+    context_editing = ContextEditingC
+    event_name = EventNameC
 }

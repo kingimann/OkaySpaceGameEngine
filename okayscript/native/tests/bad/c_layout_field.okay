@@ -1,0 +1,9 @@
+module b
+
+struct P {
+    @c_layout
+    int a
+}
+
+function main() {
+}

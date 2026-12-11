@@ -17,11 +17,15 @@
 #include <memory>
 #include <set>
 #include <tuple>
+#include <unordered_map>
+#include <cstdint>
 #include <sstream>
 #include <string>
 #include <unordered_map>
 #include <utility>
 #include <vector>
+
+namespace okay::modeling { struct Multires; }
 
 namespace okay {
 
@@ -57,10 +61,22 @@ struct Mesh {
     std::vector<Color> vertexColors; // optional per-vertex colours (parallel to vertices); the renderers blend them smoothly
                                   // across each face and multiply them with the face colour and material colour.
                                   // Ignored when its size doesn't match the vertex count.
+    std::vector<float> sculptMask; // optional sculpt mask per vertex (parallel to vertices; 0 = free, 1 = held): the sculpt
+                                  // brushes move a held corner less (modeling::SculptStroke). Ignored when its size doesn't
+                                  // match the vertex count, so a tool that changes the corners simply leaves it unused.
+    std::shared_ptr<const modeling::Multires> multires; // optional multiresolution stack (Modeling/Multires.hpp): a low
+                                  // base, subdivision levels and sculpted detail; this mesh shows one of the levels.
+                                  // Never changed in place (a change makes a new one), so copies of the mesh may share it.
     std::vector<int>  triSlot;    // optional per-triangle material slot (parallel to faces).
                                   // Ignored when its size doesn't match the triangle count.
     std::vector<Color> slotColors;// the colour of each material slot (slot i -> slotColors[i]).
                                   // ApplySlotColors() paints triColors from the two lists.
+    std::vector<int>  triPart;    // optional per-triangle part id (parallel to faces): which named part of the model
+                                  // (partNames) a face belongs to, such as "seat" or "leg/2"; -1 = in no part. Copies,
+                                  // joins, deletes, welds and hides keep it exactly; every other change carries it through
+                                  // InheritAttributes (a new face takes the part of the old face it grew from). Ignored
+                                  // when its size doesn't match the triangle count, like polyFace.
+    std::vector<std::string> partNames; // the name of each part id (triPart value i -> partNames[i])
     // Hidden geometry (Hide / Isolate in mesh edit mode): triangles taken out of the mesh and kept here by
     // value (corner positions, not vertex numbers, so later edits that renumber the vertices cannot break
     // them). Renderers, colliders and tools never see them; RevealHidden() puts them back.
@@ -69,6 +85,7 @@ struct Mesh {
     std::vector<int>   hiddenSlot;   // 1 per hidden triangle (-1 = none)
     std::vector<int>   hiddenPoly;   // 1 per hidden triangle: its polygon id (-1 = none)
     std::vector<Color> hiddenColor;  // 1 per hidden triangle, or empty when the mesh had no face colours
+    std::vector<int>   hiddenPart;   // 1 per hidden triangle: its part (triPart, -1 = none), or empty when it had none
     std::vector<Vec3> normals;    // optional per-vertex normals (parallel to vertices);
                                   // when present the renderer smooth (Gouraud) shades.
     float autoSmoothAngle = 0.0f; // >0: normals came from ComputeAutoSmoothNormals(angle)
@@ -168,7 +185,7 @@ struct Mesh {
     /// Vertices only they used stay in the vertex list (nothing is renumbered), unused.
     int HideTriangles(const std::vector<int>& tris) {
         AttrGuard attrGuard_(*this);
-        if (!HiddenConsistent()) { hiddenPos.clear(); hiddenUV.clear(); hiddenSlot.clear(); hiddenPoly.clear(); hiddenColor.clear(); }
+        if (!HiddenConsistent()) { hiddenPos.clear(); hiddenUV.clear(); hiddenSlot.clear(); hiddenPoly.clear(); hiddenColor.clear(); hiddenPart.clear(); }
         const int nt = TriangleCount();
         std::vector<char> hide((std::size_t)nt, 0);
         int count = 0;
@@ -187,7 +204,9 @@ struct Mesh {
         if (keepUV && hiddenUV.empty() && !hiddenPos.empty()) hiddenUV.assign(hiddenPos.size(), Vec2{0, 0});
         if (!keepUV && !hiddenUV.empty()) hiddenUV.insert(hiddenUV.end(), (std::size_t)count * 3, Vec2{0, 0});
         if (fc && hiddenColor.empty() && !hiddenPos.empty()) hiddenColor.assign(hiddenPos.size() / 3, Color{1, 1, 1, 1});
-        std::vector<int> tri2, slot2, poly2; std::vector<Color> col2; std::vector<Vec2> cuv2;
+        const bool pt = HasParts();
+        if (pt && hiddenPart.size() != hiddenPos.size() / 3) hiddenPart.assign(hiddenPos.size() / 3, -1);
+        std::vector<int> tri2, slot2, poly2, part2; std::vector<Color> col2; std::vector<Vec2> cuv2;
         for (int t = 0; t < nt; ++t) {
             if (hide[t]) {
                 for (int k = 0; k < 3; ++k) {
@@ -197,18 +216,21 @@ struct Mesh {
                 }
                 hiddenSlot.push_back(sl ? triSlot[t] : -1);
                 hiddenPoly.push_back(pf ? polyFace[t] : -1);
+                if (pt || !hiddenPart.empty()) hiddenPart.push_back(pt ? triPart[t] : -1);
                 if (fc || !hiddenColor.empty()) hiddenColor.push_back(fc ? triColors[t] : Color{1, 1, 1, 1});
                 continue;
             }
             tri2.insert(tri2.end(), {triangles[t * 3], triangles[t * 3 + 1], triangles[t * 3 + 2]});
             if (sl) slot2.push_back(triSlot[t]);
             if (pf) poly2.push_back(polyFace[t]);
+            if (pt) part2.push_back(triPart[t]);
             if (fc) col2.push_back(triColors[t]);
             if (cuv) cuv2.insert(cuv2.end(), {cornerUVs[t * 3], cornerUVs[t * 3 + 1], cornerUVs[t * 3 + 2]});
         }
         triangles = std::move(tri2);
         if (sl) triSlot = std::move(slot2);
         if (pf) polyFace = std::move(poly2);
+        if (pt) triPart = std::move(part2);
         if (fc) triColors = std::move(col2);
         if (cuv) cornerUVs = std::move(cuv2);
         name = "";
@@ -230,12 +252,14 @@ struct Mesh {
     std::vector<int> RevealHidden() {
         AttrGuard attrGuard_(*this);
         std::vector<int> added;
-        if (!HiddenConsistent() || hiddenPos.empty()) { hiddenPos.clear(); hiddenUV.clear(); hiddenSlot.clear(); hiddenPoly.clear(); hiddenColor.clear(); return added; }
+        if (!HiddenConsistent() || hiddenPos.empty()) { hiddenPos.clear(); hiddenUV.clear(); hiddenSlot.clear(); hiddenPoly.clear(); hiddenColor.clear(); hiddenPart.clear(); return added; }
         const int n = HiddenTriangleCount();
         std::map<std::tuple<long, long, long>, int> at;
         auto key = [](const Vec3& p) { return std::make_tuple((long)std::lround(p.x * 1e5f), (long)std::lround(p.y * 1e5f), (long)std::lround(p.z * 1e5f)); };
         for (int v = 0; v < (int)vertices.size(); ++v) at.emplace(key(vertices[v]), v);
         const bool uvv = HasUVs(), cuvWanted = HasCornerUVs(), sl = HasSlots(), fc = HasFaceColors();
+        const bool hidPart = (int)hiddenPart.size() == n && (HasParts() || std::any_of(hiddenPart.begin(), hiddenPart.end(), [](int p) { return p >= 0; }));
+        if (hidPart && !HasParts()) triPart.assign((std::size_t)TriangleCount(), -1);
         const bool hadPoly = (int)polyFace.size() == TriangleCount() && !polyFace.empty();
         int polyBase = 0;
         if (hadPoly) for (int id : polyFace) polyBase = std::max(polyBase, id + 1);
@@ -264,6 +288,7 @@ struct Mesh {
                 if (cuvWanted) cornerUVs.push_back(hasHidUV ? hiddenUV[t * 3 + k] : Vec2{0, 0});
             }
             if (sl) triSlot.push_back(hiddenSlot[t] >= 0 ? hiddenSlot[t] : 0);
+            if (hidPart) triPart.push_back(hiddenPart[t]);
             if (fc) triColors.push_back(hiddenColor.empty() ? Color{1, 1, 1, 1} : hiddenColor[t]);
             if (hadPoly || anyHiddenPoly) {
                 int id = hiddenPoly[t];
@@ -275,12 +300,75 @@ struct Mesh {
         }
         // A mesh whose polygon list could not be kept in step falls back to recovering quads from the triangles.
         if (!polyFace.empty() && (int)polyFace.size() != TriangleCount()) polyFace.clear();
-        hiddenPos.clear(); hiddenUV.clear(); hiddenSlot.clear(); hiddenPoly.clear(); hiddenColor.clear();
+        hiddenPos.clear(); hiddenUV.clear(); hiddenSlot.clear(); hiddenPoly.clear(); hiddenColor.clear(); hiddenPart.clear();
         name = "";
         RefreshNormals();
         return added;
     }
     bool HasSlots() const { return !triSlot.empty() && (int)triSlot.size() == TriangleCount(); }
+    bool HasParts() const { return !triPart.empty() && (int)triPart.size() == TriangleCount(); }
+    /// The id of the part called `partName` (-1 when there is none, or for an empty name).
+    int FindPart(const std::string& partName) const {
+        for (std::size_t i = 0; i < partNames.size(); ++i) if (partNames[i] == partName) return (int)i;
+        return -1;
+    }
+    /// The id of the part called `partName`, added to partNames when it is new. -1 for an empty name.
+    int PartIdOf(const std::string& partName) {
+        if (partName.empty()) return -1;
+        const int id = FindPart(partName);
+        if (id >= 0) return id;
+        partNames.push_back(partName);
+        return (int)partNames.size() - 1;
+    }
+    /// The part name of triangle `t` ("" when it is in no part or the list is not in step).
+    std::string PartNameOf(int t) const {
+        if (!HasParts() || t < 0 || t >= TriangleCount()) return std::string();
+        const int p = triPart[(std::size_t)t];
+        return p >= 0 && p < (int)partNames.size() ? partNames[(std::size_t)p] : std::string();
+    }
+    /// Put the chosen triangles in the part called `partName` (making the list, every face in no part, when there is
+    /// none). Numbers out of range are skipped. Returns how many triangles changed part.
+    int AssignPart(const std::vector<int>& tris, const std::string& partName) {
+        const int id = PartIdOf(partName);
+        if (!HasParts()) triPart.assign((std::size_t)TriangleCount(), -1);
+        int n = 0;
+        for (int t : tris)
+            if (t >= 0 && t < TriangleCount() && triPart[(std::size_t)t] != id) { triPart[(std::size_t)t] = id; ++n; }
+        return n;
+    }
+    /// Every triangle in the one part `partName` (a part made on its own, before it is joined to others).
+    void SetWholePart(const std::string& partName) {
+        triPart.clear(); partNames.clear();
+        const int id = PartIdOf(partName);
+        triPart.assign((std::size_t)TriangleCount(), id);
+    }
+    /// The triangles of part `id` (empty when there are no parts).
+    std::vector<int> PartTriangles(int id) const {
+        std::vector<int> r;
+        if (HasParts()) for (int t = 0; t < TriangleCount(); ++t) if (triPart[(std::size_t)t] == id) r.push_back(t);
+        return r;
+    }
+    void ClearParts() { triPart.clear(); partNames.clear(); }
+    /// After a tool that does not know parts rebuilt this mesh from `old` (and, for a tool that takes a second model,
+    /// from `also` too): faces with no part, or every face when the list is out of step, take the part of the old face
+    /// they grew from, found by place (InheritAttributes on the parts alone, so no other list is touched).
+    void InheritParts(const Mesh& old, const Mesh* also = nullptr) {
+        if (HasParts() && partNames.empty() && !old.partNames.empty()) partNames = old.partNames;   // a tool that kept the ids but not the names
+        if (HasParts() && std::find(triPart.begin(), triPart.end(), -1) == triPart.end()) return;
+        auto partsOnly = [](const Mesh& from) {
+            Mesh r;
+            r.vertices = from.vertices;
+            r.triangles = from.triangles;
+            r.triPart = from.HasParts() ? from.triPart : std::vector<int>((std::size_t)from.TriangleCount(), -1);
+            r.partNames = from.partNames;
+            return r;
+        };
+        if (!old.HasParts() && !(also && also->HasParts())) return;
+        Mesh ref = partsOnly(old);
+        if (also) ref.Combine(partsOnly(*also));
+        if (!HasParts()) { triPart.clear(); partNames.clear(); }
+        InheritAttributes(ref);
+    }
     /// Number of material slots in use: the table size, or one past the highest slot assigned.
     int SlotCount() const {
         int n = (int)slotColors.size();
@@ -400,7 +488,18 @@ struct Mesh {
         RemapSeams(old);
         const bool needUV = old.HasUVs() && !HasUVs(), needVC = old.HasVertexColors() && !HasVertexColors();
         const bool needSlot = old.HasSlots() && !HasSlots(), needFC = old.HasFaceColors() && !HasFaceColors();
-        if (nv == 0 || (!needUV && !needVC && !needSlot && !needFC && !needCU)) return;
+        // Parts: a list of the wrong size is rebuilt, and in a list of the right size a face in no part (-1, made by a
+        // tool that does not know parts) takes the part of the face it grew from, when the old mesh had every face in one.
+        const bool partsSized = HasParts();
+        bool needPart = false;
+        if (old.HasParts()) {
+            if (!partsSized) needPart = true;
+            else if (std::find(old.triPart.begin(), old.triPart.end(), -1) == old.triPart.end())
+                needPart = std::find(triPart.begin(), triPart.end(), -1) != triPart.end();
+        }
+        if (nt > 0 && !partsSized && !triPart.empty() && !needPart) triPart.clear();
+        if (needPart && partNames.empty()) partNames = old.partNames;
+        if (nv == 0 || (!needUV && !needVC && !needSlot && !needFC && !needCU && !needPart)) return;
         struct Grid {
             float cell = 1.0f; std::unordered_map<long long, std::vector<int>> cells; const std::vector<Vec3>* pts = nullptr;
             long long Key(int x, int y, int z) const { return ((long long)(x & 0x1FFFFF) << 42) ^ ((long long)(y & 0x1FFFFF) << 21) ^ (long long)(z & 0x1FFFFF); }
@@ -463,7 +562,7 @@ struct Mesh {
             if (needUV) uvs = std::move(nu);
             if (needVC) vertexColors = std::move(nc);
         }
-        if (needSlot || needFC || needCU) {
+        if (needSlot || needFC || needCU || needPart) {
             const std::vector<Vec3> oc = centroids(old), nc = centroids(*this);
             Grid g; g.Build(oc);
             // The old face a new face grew from: of the few old faces whose middles are nearest, the one whose surface
@@ -486,8 +585,9 @@ struct Mesh {
                 for (int ot : g.NearestK(p, 12)) { const float d = distToOld(ot, p); if (d < bd) { bd = d; best = ot; } }
                 return best;
             };
-            std::vector<int> ns; std::vector<Color> nf; std::vector<Vec2> ncu;
+            std::vector<int> ns, np; std::vector<Color> nf; std::vector<Vec2> ncu;
             for (int t = 0; t < nt; ++t) {
+                if (needPart && partsSized && triPart[(size_t)t] >= 0 && !needSlot && !needFC && !needCU) { np.push_back(triPart[(size_t)t]); continue; }
                 int src = (t < (int)oc.size() && oc[(size_t)t] == nc[(size_t)t]) ? t : parent(nc[(size_t)t]);
                 if (src < 0) src = 0;
                 if (needCU) {
@@ -517,8 +617,10 @@ struct Mesh {
                 }
                 if (needSlot) ns.push_back(old.triSlot[(size_t)src]);
                 if (needFC) nf.push_back(old.triColors[(size_t)src]);
+                if (needPart) np.push_back(partsSized && triPart[(size_t)t] >= 0 ? triPart[(size_t)t] : old.triPart[(size_t)src]);
             }
             if (needSlot) { triSlot = std::move(ns); if (slotColors.empty()) slotColors = old.slotColors; }
+            if (needPart) triPart = std::move(np);
             if (needFC) triColors = std::move(nf);
             if (needCU) cornerUVs = std::move(ncu);
         }
@@ -527,7 +629,7 @@ struct Mesh {
     /// the mesh as it was (see InheritAttributes). Costs one copy of the mesh, and only when it carries such lists.
     struct AttrGuard {
         Mesh& m; std::unique_ptr<Mesh> before;
-        explicit AttrGuard(Mesh& mesh) : m(mesh) { if (m.HasUVs() || m.HasVertexColors() || m.HasSlots() || m.HasFaceColors() || m.HasCornerUVs() || !m.seams.empty()) before.reset(new Mesh(m)); }
+        explicit AttrGuard(Mesh& mesh) : m(mesh) { if (m.HasUVs() || m.HasVertexColors() || m.HasSlots() || m.HasFaceColors() || m.HasCornerUVs() || m.HasParts() || !m.seams.empty()) before.reset(new Mesh(m)); }
         ~AttrGuard() { if (before) m.InheritAttributes(*before); }
     };
 
@@ -587,7 +689,13 @@ struct Mesh {
     void ComputeSmoothNormals() {
         autoSmoothAngle = 0.0f;               // fully smooth supersedes auto-smooth
         normals.assign(vertices.size(), Vec3{0, 0, 0});
-        std::map<std::tuple<int, int, int>, int> rep;
+        struct KeyHash { std::size_t operator()(const std::tuple<int, int, int>& k) const {
+            std::uint64_t h = (std::uint64_t)(std::uint32_t)std::get<0>(k) * 0x9E3779B97F4A7C15ull;
+            h ^= (std::uint64_t)(std::uint32_t)std::get<1>(k) * 0xC2B2AE3D27D4EB4Full + (h << 6) + (h >> 2);
+            h ^= (std::uint64_t)(std::uint32_t)std::get<2>(k) * 0x165667B19E3779F9ull + (h << 6) + (h >> 2);
+            return (std::size_t)h; } };
+        std::unordered_map<std::tuple<int, int, int>, int, KeyHash> rep;   // (a hash table: a dense sculpt has millions of corners)
+        rep.reserve(vertices.size());
         std::vector<int> grp(vertices.size());
         auto key = [](const Vec3& p) {
             return std::make_tuple((int)std::lround(p.x * 2048.0f),
@@ -601,6 +709,7 @@ struct Mesh {
         }
         for (std::size_t i = 0; i + 2 < triangles.size(); i += 3) {
             int a = triangles[i], b = triangles[i + 1], c = triangles[i + 2];
+            if (!VertexNumbersInRange(a, b, c)) continue;   // a damaged triangle adds nothing and is never read
             Vec3 fn = Vec3::Cross(vertices[b] - vertices[a], vertices[c] - vertices[a]);
             normals[grp[a]] += fn; normals[grp[b]] += fn; normals[grp[c]] += fn;
         }
@@ -621,6 +730,9 @@ struct Mesh {
     void ComputeAutoSmoothNormals(float angleDeg = 30.0f) {
         const int nt = (int)triangles.size() / 3;
         if (nt == 0 || vertices.empty()) return;
+        // This rebuilds the vertex list from the triangles, so one vertex number out of range would be read:
+        // a damaged mesh keeps the normals it has (Repair or Cleanup it first).
+        for (int t = 0; t < nt; ++t) if (!TriangleUsable(t)) return;
         const float cosT = std::cos(angleDeg * 0.01745329252f);
         const bool hasUV = uvs.size() == vertices.size();
         // Area-weighted face normals (+ unit copies for the angle tests). Zero-area
@@ -723,10 +835,78 @@ struct Mesh {
         ComputeSmoothNormals();                       // was smooth: rebuild at the new resolution
     }
 
+    // ---- Size limit shared by every tool that multiplies triangles --------
+    /// The most triangles a growing tool (Subdivide, SubdivideSmooth, Array, Icosphere, and Catmull-Clark and
+    /// loop cut in Modeling/PolyOps) may leave behind. Above it the tool refuses and the mesh stays as it was,
+    /// so a few clicks or a script loop cannot freeze the editor or run it out of memory. The same number the
+    /// Subdivision modifier has always used.
+    static constexpr int kMaxTriangles = 1500000;
+    /// The larger budget of the high-detail tools only (smooth subdivision, multiresolution levels, sculpting with
+    /// dynamic detail): a sculpt may be this dense, and is brought back under kMaxTriangles for a game by
+    /// retopology or simplify (modeling::ToGameReady). Every other tool keeps kMaxTriangles.
+    static constexpr int kMaxDetailTriangles = 4000000;
+    /// True when a result of `resultTriangles` triangles is over the budget (a negative count, from an
+    /// overflowed sum, counts as over).
+    static constexpr bool WouldExceedBudget(long long resultTriangles) {
+        return resultTriangles < 0 || resultTriangles > (long long)kMaxTriangles;
+    }
+    /// The most vertices a copying tool may leave behind: three for every triangle of the budget (a mesh
+    /// where no two triangles share a vertex). It closes the gap the triangle count leaves open: loose
+    /// vertices, or a mesh whose faces were all deleted, would otherwise copy without limit.
+    static constexpr long long kMaxVertices = 3LL * kMaxTriangles;
+    /// True when `count` copies of this mesh in one mesh (Array, the Array and Curve Array modifiers) stay
+    /// inside the triangle budget and the vertex limit.
+    bool CopiesFit(long long count) const {
+        if (count <= 1) return true;
+        const long long tris = TriangleCount(), verts = (long long)vertices.size();
+        // Divide instead of multiply so a huge count cannot overflow the sum.
+        return (tris == 0 || count <= (long long)kMaxTriangles / tris) && (verts == 0 || count <= kMaxVertices / verts);
+    }
+    /// What the growing tools say when they refuse (one wording for the editor, scripts and tools).
+    static const char* BudgetText() { return "Too many triangles: the result would pass 1,500,000, so nothing was changed."; }
+    /// True when the three vertex numbers of a triangle are inside `vertices`.
+    bool VertexNumbersInRange(int a, int b, int c) const {
+        const std::size_t nv = vertices.size();   // a negative number becomes a huge one, so one compare each
+        return (std::size_t)a < nv && (std::size_t)b < nv && (std::size_t)c < nv;
+    }
+    /// True when triangle `f` exists and its three vertex numbers are inside `vertices`.
+    bool TriangleUsable(int f) const {
+        if (f < 0 || f >= TriangleCount()) return false;
+        return VertexNumbersInRange(triangles[(std::size_t)f * 3], triangles[(std::size_t)f * 3 + 1], triangles[(std::size_t)f * 3 + 2]);
+    }
+    /// A face list made safe for the face tools: each triangle number once (in the order first given), and
+    /// only triangles that exist and whose vertex numbers are in range (TriangleUsable).
+    std::vector<int> UsableFaces(const std::vector<int>& faces) const {
+        std::vector<int> out;
+        std::vector<char> seen((std::size_t)TriangleCount(), 0);
+        for (int f : faces) {
+            if (!TriangleUsable(f) || seen[(std::size_t)f]) continue;
+            seen[(std::size_t)f] = 1;
+            out.push_back(f);
+        }
+        return out;
+    }
+    /// The start of every face tool: the usable faces of `picked`, or an empty list with `error` saying why
+    /// (nothing usable, or `addedPerFace` more triangles for each face would pass the budget).
+    std::vector<int> FacesForTool(const std::vector<int>& picked, long long addedPerFace, std::string* error) const {
+        std::vector<int> faces = UsableFaces(picked);
+        if (faces.empty()) { if (error) *error = "None of the picked faces can be used."; return faces; }
+        if (WouldExceedBudget((long long)TriangleCount() + addedPerFace * (long long)faces.size())) {
+            if (error) *error = BudgetText();
+            faces.clear();
+        }
+        return faces;
+    }
+
     // ---- Primitive generators -----------------------------------------
     static Mesh Quad(float size = 1.0f);
 
     static Mesh Cube(float size = 1.0f);
+
+    /// A box with its own width (X), height (Y) and depth (Z), centred on the origin, faces pointing out.
+    /// Same 8 vertices and 12 triangles, in the same order, as Cube (Cube(size) is Box(size, size, size)).
+    /// It has no primitive name, so it is saved as it is. A size that is not a number counts as 0.
+    static Mesh Box(float width = 1.0f, float height = 1.0f, float depth = 1.0f);
 
     /// A wedge / ramp: a right-triangular prism (a cube sliced corner-to-corner)
     /// rising along +Z toward +Y. Great for ramps, rooftops, and level blockouts.
@@ -809,6 +989,8 @@ struct Mesh {
     /// A geodesic sphere: an icosahedron subdivided `subdivisions` times and
     /// projected to the radius. Triangles are near-uniform (no pinching at the
     /// poles like the UV Sphere), so it shades and tessellates evenly.
+    /// `subdivisions` is kept to 0..kMaxIcosphereSubdivisions (6 rounds = 81,920 triangles).
+    static constexpr int kMaxIcosphereSubdivisions = 6;
     static Mesh Icosphere(float radius = 0.5f, int subdivisions = 2);
 
     /// A broadleaf tree: a tapered trunk under a rounded leafy canopy. Sits on
@@ -1183,6 +1365,23 @@ public:
             for (int t = 0; t < tBase; ++t) slot.push_back(HasSlots() ? triSlot[t] : 0);
             for (int t = 0; t < other.TriangleCount(); ++t) slot.push_back(slotOffset + (other.HasSlots() ? other.triSlot[t] : 0));
         }
+        // Parts join by name: a part of `other` with a name this mesh has goes into that part, a new name is added.
+        std::vector<int> part;
+        std::vector<std::string> pnames = partNames;
+        if (HasParts() || other.HasParts()) {
+            part.reserve((std::size_t)tBase + other.TriangleCount());
+            for (int t = 0; t < tBase; ++t) part.push_back(HasParts() ? triPart[t] : -1);
+            std::vector<int> map(other.partNames.size(), -1);
+            for (std::size_t i = 0; i < other.partNames.size(); ++i) {
+                auto it = std::find(pnames.begin(), pnames.end(), other.partNames[i]);
+                if (it == pnames.end()) { pnames.push_back(other.partNames[i]); map[i] = (int)pnames.size() - 1; }
+                else map[i] = (int)(it - pnames.begin());
+            }
+            for (int t = 0; t < other.TriangleCount(); ++t) {
+                const int p = other.HasParts() ? other.triPart[t] : -1;
+                part.push_back(p >= 0 && p < (int)map.size() ? map[(std::size_t)p] : -1);
+            }
+        }
         std::vector<int> poly;
         if (pfThis && pfOther) {
             poly = polyFace;
@@ -1216,6 +1415,8 @@ public:
         triColors = std::move(col);
         triSlot = std::move(slot);
         slotColors = std::move(tbl);
+        triPart = std::move(part);
+        partNames = std::move(pnames);
         polyFace = std::move(poly);
         uvs = std::move(uv2);
         cornerUVs.clear();
@@ -1316,6 +1517,7 @@ public:
         if (copy.HasVertexColors() && vertexColors.size() == (std::size_t)base) vertexColors.insert(vertexColors.end(), copy.vertexColors.begin(), copy.vertexColors.end());
         else if (!vertexColors.empty()) vertexColors.assign(vertices.size(), Color{1, 1, 1, 1});
         if (copy.HasSlots()) triSlot.insert(triSlot.end(), copy.triSlot.begin(), copy.triSlot.end());
+        if (copy.HasParts()) triPart.insert(triPart.end(), copy.triPart.begin(), copy.triPart.end());   // a mirrored face stays in its part
         if (!copy.polyFace.empty() && copy.polyFace.size() == copy.triangles.size() / 3) {
             int hi = 0; for (int id : polyFace) hi = std::max(hi, id + 1);
             for (int id : copy.polyFace) polyFace.push_back(id + hi);
@@ -1464,6 +1666,7 @@ public:
         if (src.HasUVs()) uvs.insert(uvs.end(), src.uvs.begin(), src.uvs.end()); else uvs.clear();
         if (src.HasVertexColors()) vertexColors.insert(vertexColors.end(), src.vertexColors.begin(), src.vertexColors.end()); else vertexColors.clear();
         if (src.HasSlots()) triSlot.insert(triSlot.end(), src.triSlot.begin(), src.triSlot.end()); else triSlot.clear();
+        if (src.HasParts()) triPart.insert(triPart.end(), src.triPart.begin(), src.triPart.end()); else triPart.clear();
         if (!src.polyFace.empty() && src.polyFace.size() == src.triangles.size() / 3) {
             int hi = 0; for (int id : src.polyFace) hi = std::max(hi, id + 1);
             for (int id : src.polyFace) polyFace.push_back(id + hi);
@@ -1497,7 +1700,7 @@ private:
                 if (a < 0 || b < 0 || a >= (int)canon.size() || b >= (int)canon.size()) continue;
                 ++directed[{canon[a], canon[b]}];
             }
-        const bool fc = HasFaceColors(), sl = HasSlots(), cuv = HasCornerUVs();
+        const bool fc = HasFaceColors(), sl = HasSlots(), cuv = HasCornerUVs(), pt = HasParts();
         const bool pf = !polyFace.empty() && polyFace.size() * 3 == triangles.size();
         int nextPoly = 0; if (pf) for (int id : polyFace) nextPoly = std::max(nextPoly, id + 1);
         for (int t = 0; t < nTri; ++t)
@@ -1511,6 +1714,7 @@ private:
                 triangles.insert(triangles.end(), {b, a + base, b + base});
                 if (fc) { triColors.push_back(triColors[t]); triColors.push_back(triColors[t]); }
                 if (sl) { triSlot.push_back(triSlot[t]); triSlot.push_back(triSlot[t]); }
+                if (pt) { triPart.push_back(triPart[t]); triPart.push_back(triPart[t]); }
                 if (pf) { polyFace.push_back(nextPoly); polyFace.push_back(nextPoly); ++nextPoly; }
                 if (cuv) {
                     const Vec2 ua = cornerUVs[t * 3 + k], ub = cornerUVs[t * 3 + (k + 1) % 3];
@@ -1579,8 +1783,8 @@ public:
         const bool hadFC = HasFaceColors();
         const bool hadPF = (int)polyFace.size() == TriangleCount() && !polyFace.empty();
         const bool hadCUV = HasCornerUVs();
-        const bool hadSlots = HasSlots();
-        std::vector<int>   tris, pf, sl;
+        const bool hadSlots = HasSlots(), hadParts = HasParts();
+        std::vector<int>   tris, pf, sl, pt;
         std::vector<Color> fc;
         std::vector<Vec2>  cuv;
         // A triangle that names a vertex that does not exist is dropped too: reading remap[] with it read past the list
@@ -1593,6 +1797,7 @@ public:
                 if (hadFC) fc.push_back(triColors[i / 3]);
                 if (hadPF) pf.push_back(polyFace[i / 3]);
                 if (hadSlots) sl.push_back(triSlot[i / 3]);
+                if (hadParts) pt.push_back(triPart[i / 3]);
                 if (hadCUV) cuv.insert(cuv.end(), {cornerUVs[i], cornerUVs[i + 1], cornerUVs[i + 2]});
             }
         }
@@ -1625,6 +1830,7 @@ public:
         if (hadFC) triColors = std::move(fc); else triColors.clear();
         if (hadPF) polyFace = std::move(pf); else polyFace.clear();
         if (hadSlots) triSlot = std::move(sl); else triSlot.clear();
+        if (hadParts) triPart = std::move(pt); else triPart.clear();
         if (hadCUV) cornerUVs = std::move(cuv); else cornerUVs.clear();
         if (removed > 0) name = "";
         RefreshNormals();   // rebuild smooth normals at the welded resolution (or stay flat)
@@ -1634,7 +1840,10 @@ public:
     /// Subdivide every triangle into 4 by splitting each edge at its midpoint —
     /// adds detail (and, after re-projecting, smooths primitives). Midpoints are
     /// shared between adjacent triangles so the mesh stays welded.
-    void Subdivide() {
+    /// Returns false, and leaves the mesh as it was, when the result would pass kMaxTriangles.
+    /// A triangle with a vertex number out of range is kept as it is (never read).
+    bool Subdivide(std::string* error = nullptr) {
+        if (WouldExceedBudget((long long)TriangleCount() * 4)) { if (error) *error = BudgetText(); return false; }
         AttrGuard attrGuard_(*this);
         std::vector<int> out;
         std::map<std::pair<int, int>, int> mids;     // edge -> new midpoint index
@@ -1652,6 +1861,11 @@ public:
         std::vector<Color> outCols;
         for (std::size_t i = 0, face = 0; i + 2 < triangles.size(); i += 3, ++face) {
             int a = triangles[i], b = triangles[i + 1], c = triangles[i + 2];
+            if (!TriangleUsable((int)face)) {        // a bad vertex number: pass the triangle through untouched
+                out.insert(out.end(), {a, b, c});
+                if (faceCols) outCols.push_back(triColors[face]);
+                continue;
+            }
             int ab = midpoint(a, b), bc = midpoint(b, c), ca = midpoint(c, a);
             out.insert(out.end(), {a, ab, ca,  ab, b, bc,  ca, bc, c,  ab, bc, ca});
             if (faceCols) { Color fc = triColors[face]; outCols.insert(outCols.end(), {fc, fc, fc, fc}); }
@@ -1660,6 +1874,7 @@ public:
         if (faceCols) triColors = std::move(outCols);
         name = "";
         RefreshNormals();                            // keep lighting valid at the new resolution
+        return true;
     }
 
     /// Push every vertex onto a sphere of the given radius about the origin —
@@ -1680,6 +1895,7 @@ public:
         std::vector<Vec3> n(vertices.size(), Vec3{0, 0, 0});
         for (std::size_t i = 0; i + 2 < triangles.size(); i += 3) {
             int a = triangles[i], b = triangles[i + 1], c = triangles[i + 2];
+            if (!VertexNumbersInRange(a, b, c)) continue;   // a damaged triangle adds nothing and is never read
             Vec3 face = Vec3::Cross(vertices[b] - vertices[a], vertices[c] - vertices[a]);
             n[a] += face; n[b] += face; n[c] += face;   // area-weighted accumulation
         }
@@ -1757,6 +1973,7 @@ public:
             sum[ra] = sum[ra] + vertices[rb]; ++cnt[ra]; };
         for (std::size_t t = 0; t + 2 < triangles.size(); t += 3) {
             int i0 = triangles[t], i1 = triangles[t + 1], i2 = triangles[t + 2];
+            if (!VertexNumbersInRange(i0, i1, i2)) continue;   // a damaged triangle links nothing and is never read
             link(i0, i1); link(i1, i0); link(i1, i2); link(i2, i1); link(i2, i0); link(i0, i2);
         }
         std::vector<Vec3> moved(n);
@@ -1773,12 +1990,19 @@ public:
     /// Take low-poly geometry up to smooth high-poly: `iterations` rounds of
     /// Subdivide() + Taubin smoothing (a shrink pass then an inflate pass) so the
     /// result rounds out WITHOUT collapsing/shrinking like plain Laplacian.
-    void SubdivideSmooth(int iterations = 1, float amount = 0.5f) {
+    /// Returns false, and leaves the mesh as it was, when the rounds asked for would pass kMaxTriangles.
+    bool SubdivideSmooth(int iterations = 1, float amount = 0.5f, std::string* error = nullptr) {
+        long long result = TriangleCount();
+        for (int i = 0; i < iterations && result > 0; ++i) {
+            result *= 4;
+            if (WouldExceedBudget(result)) { if (error) *error = BudgetText(); return false; }
+        }
         for (int i = 0; i < iterations && !triangles.empty(); ++i) {
-            Subdivide();
+            if (!Subdivide()) return false;
             Smooth(amount);                       // shrink toward neighbours
             Smooth(-(amount * 1.05f + 0.02f));    // inflate back (Taubin) — keeps volume
         }
+        return true;
     }
 
     // ---- Interactive editing (Blender-like mesh ops) -------------------
@@ -1852,6 +2076,7 @@ public:
         auto link = [&](int a, int b) { sum[a] += vertices[b]; ++cnt[a]; };
         for (std::size_t t = 0; t + 2 < triangles.size(); t += 3) {
             int i0 = triangles[t], i1 = triangles[t + 1], i2 = triangles[t + 2];
+            if (!VertexNumbersInRange(i0, i1, i2)) continue;   // a damaged triangle links nothing and is never read
             link(i0, i1); link(i1, i0); link(i1, i2); link(i2, i1); link(i2, i0); link(i0, i2);
         }
         std::vector<Vec3> moved = vertices;
@@ -1942,11 +2167,23 @@ public:
             }
             if (hadColors && f < (int)triColors.size()) out.triColors.push_back(triColors[f]);
             if (HasSlots()) out.triSlot.push_back(triSlot[f]);
+            if (HasParts()) out.triPart.push_back(triPart[f]);
         }
         if (HasSlots() && (int)out.triSlot.size() == out.TriangleCount()) out.slotColors = slotColors; else out.triSlot.clear();
+        if (HasParts() && (int)out.triPart.size() == out.TriangleCount()) out.partNames = partNames; else out.triPart.clear();
         out.RefreshNormals();
         DeleteFaces(faces);
         return out;
+    }
+
+    /// The side walls of a region extrude or inset: two triangles for each edge used by exactly one picked
+    /// face. False (with `error`) when they would take the mesh over the budget.
+    bool WallsFit(const std::map<std::pair<int, int>, int>& edgeCount, std::string* error) const {
+        long long walls = 0;
+        for (const auto& kv : edgeCount) if (kv.second == 1) walls += 2;
+        if (!WouldExceedBudget((long long)TriangleCount() + walls)) return true;
+        if (error) *error = BudgetText();
+        return false;
     }
 
     /// Region-extrude the selected set of triangles along their averaged normal:
@@ -1954,9 +2191,15 @@ public:
     /// of the region is bridged with side walls so the cap stays connected. The
     /// passed `faces` indices stay valid (those slots are re-pointed, not removed),
     /// so the caller's selection still refers to the extruded cap.
-    void ExtrudeFaces(const std::vector<int>& faces, float dist) {
+    /// A repeated triangle number counts once, and a triangle that does not exist or has a vertex number out
+    /// of range is skipped (UsableFaces).
+    /// Returns true when the mesh changed. A result over kMaxTriangles is refused (mesh unchanged); `error`
+    /// then says why.
+    bool ExtrudeFaces(const std::vector<int>& facesIn, float dist, std::string* error = nullptr) {
+        if (facesIn.empty() || !std::isfinite(dist)) return false;
+        const std::vector<int> faces = FacesForTool(facesIn, 0, error);
+        if (faces.empty()) return false;
         AttrGuard attrGuard_(*this);
-        if (faces.empty() || !std::isfinite(dist)) return;
         // Averaged (area-weighted) normal of the selected faces.
         Vec3 N{0, 0, 0};
         for (int f : faces) {
@@ -1978,6 +2221,7 @@ public:
             auto k2 = ekey(b, c); ++edgeCount[{k2.first, k2.second}];
             auto k3 = ekey(c, a); ++edgeCount[{k3.first, k3.second}];
         }
+        if (!WallsFit(edgeCount, error)) return false;   // two wall triangles for each edge on the rim
         // Duplicate every vertex used by the selected region, pushed out by N*dist.
         std::map<int, int> newIndex;
         for (int f : faces) {
@@ -2012,15 +2256,22 @@ public:
         }
         name = "";
         RefreshNormals();     // keep the mesh's shading mode (flat stays flat → hard extrude edges)
+        return true;
     }
 
     /// Inset the selected region: duplicate its vertices, pulled toward the region
     /// centroid by `amount` (a [0,1] fraction of each vertex's distance to centre),
     /// re-point the selected faces to the inner ring, and bridge the boundary so a
     /// smaller inner cap sits inside the original outline.
-    void InsetFaces(const std::vector<int>& faces, float amount) {
+    /// A repeated triangle number counts once, and a triangle that does not exist or has a vertex number out
+    /// of range is skipped (UsableFaces).
+    /// Returns true when the mesh changed. A result over kMaxTriangles is refused (mesh unchanged); `error`
+    /// then says why.
+    bool InsetFaces(const std::vector<int>& facesIn, float amount, std::string* error = nullptr) {
+        if (facesIn.empty() || !std::isfinite(amount)) return false;
+        const std::vector<int> faces = FacesForTool(facesIn, 0, error);
+        if (faces.empty()) return false;
         AttrGuard attrGuard_(*this);
-        if (faces.empty() || !std::isfinite(amount)) return;
         float t = amount < 0.0f ? 0.0f : (amount > 1.0f ? 1.0f : amount);
         // Boundary edges (used by exactly one selected triangle).
         std::map<std::pair<int, int>, int> edgeCount;
@@ -2033,6 +2284,7 @@ public:
             auto k2 = ekey(b, c); ++edgeCount[{k2.first, k2.second}];
             auto k3 = ekey(c, a); ++edgeCount[{k3.first, k3.second}];
         }
+        if (!WallsFit(edgeCount, error)) return false;   // two wall triangles for each edge on the rim
         // Centroid of all vertices used by the selected faces.
         std::map<int, int> newIndex;
         Vec3 C{0, 0, 0}; int count = 0;
@@ -2070,14 +2322,20 @@ public:
         }
         name = "";
         RefreshNormals();     // keep the mesh's shading mode (flat stays flat → hard extrude edges)
+        return true;
     }
 
     /// 1->4 midpoint subdivision of ONLY the listed triangles. Midpoints are
     /// shared between the selected faces (via an edge->midpoint map) so the region
     /// stays welded; unselected triangles are left untouched.
-    void SubdivideFaces(const std::vector<int>& faces) {
+    /// Triangles that do not exist or have a vertex number out of range are skipped (UsableFaces), and a
+    /// result over kMaxTriangles is refused (the mesh stays as it was). Returns true when the mesh changed;
+    /// `error` says why when it did not.
+    bool SubdivideFaces(const std::vector<int>& facesIn, std::string* error = nullptr) {
+        if (facesIn.empty()) return false;
+        const std::vector<int> faces = FacesForTool(facesIn, 3, error);
+        if (faces.empty()) return false;
         AttrGuard attrGuard_(*this);
-        if (faces.empty()) return;
         std::map<int, bool> sel;
         for (int f : faces) sel[f] = true;
         std::map<std::pair<int, int>, int> mids;       // edge -> new midpoint index
@@ -2104,48 +2362,59 @@ public:
         triangles = std::move(out);
         name = "";
         RefreshNormals();
+        return true;
     }
 
     /// Poke: fan each selected triangle from a new centre vertex (1 -> 3 tris).
     /// `height` raises the centre along the face normal — 0 keeps it flat (adds an
     /// editable centre point); positive spikes it, negative dimples it. Blender's
     /// Poke Faces. Face colors of the poked triangle carry to its three children.
-    void PokeFaces(const std::vector<int>& faces, float height = 0.0f) {
+    /// Returns true when the mesh changed; a result over kMaxTriangles is refused and `error` says why.
+    bool PokeFaces(const std::vector<int>& faces, float height = 0.0f, std::string* error = nullptr) {
+        if (!std::isfinite(height)) return false;   // a NaN or infinite amount would turn every vertex into NaN
+        if (faces.empty()) return false;
+        const std::vector<int> usable = FacesForTool(faces, 2, error);   // each face once; bad triangle and vertex numbers skipped
+        if (usable.empty()) return false;
         AttrGuard attrGuard_(*this);
-        if (!std::isfinite(height)) return;   // a NaN or infinite amount would turn every vertex into NaN
-        if (faces.empty()) return;
-        std::set<int> sel(faces.begin(), faces.end());
+        std::set<int> sel(usable.begin(), usable.end());
         const bool hadColors = HasFaceColors();
-        const bool hadSlots = HasSlots();
+        const bool hadSlots = HasSlots(), hadParts = HasParts();
         std::vector<int> out; out.reserve(triangles.size() * 2);
-        std::vector<int> outS;
+        std::vector<int> outS, outP;
         std::vector<Color> outC; if (hadColors) outC.reserve(triColors.size() * 2);
         for (int f = 0, n = TriangleCount(); f < n; ++f) {
             int i = f * 3, a = triangles[i], b = triangles[i + 1], c = triangles[i + 2];
             Color fc = (hadColors && f < (int)triColors.size()) ? triColors[f] : Color{1,1,1,1};
-            if (!sel.count(f)) { out.insert(out.end(), {a, b, c}); if (hadColors) outC.push_back(fc); if (hadSlots) outS.push_back(triSlot[f]); continue; }
+            if (!sel.count(f)) { out.insert(out.end(), {a, b, c}); if (hadColors) outC.push_back(fc); if (hadSlots) outS.push_back(triSlot[f]); if (hadParts) outP.push_back(triPart[f]); continue; }
             Vec3 ctr = (vertices[a] + vertices[b] + vertices[c]) * (1.0f / 3.0f);
             if (height != 0.0f) ctr += FaceNormal(f) * height;
             int m = (int)vertices.size(); vertices.push_back(ctr);
             out.insert(out.end(), {a, b, m,  b, c, m,  c, a, m});
             if (hadColors) { outC.push_back(fc); outC.push_back(fc); outC.push_back(fc); }
             if (hadSlots) outS.insert(outS.end(), 3, triSlot[f]);
+            if (hadParts) outP.insert(outP.end(), 3, triPart[f]);
         }
         triangles = std::move(out);
         if (hadSlots) triSlot = std::move(outS);
+        if (hadParts) triPart = std::move(outP);
         if (hadColors) triColors = std::move(outC);
         name = "";
         RefreshNormals();
+        return true;
     }
 
     /// Extrude each selected face on its OWN normal as a separate protrusion
     /// (studs, greebles, spikes) — Blender's "Extrude Individual Faces". Unlike
     /// ExtrudeFaces (one connected cap along the averaged normal), each face gets
     /// its own detached cap + side walls. Vertices are duplicated per face.
-    void ExtrudeFacesIndividual(const std::vector<int>& faces, float dist) {
+    /// Each face becomes 7 triangles. Returns true when the mesh changed; a result over kMaxTriangles is
+    /// refused and `error` says why.
+    bool ExtrudeFacesIndividual(const std::vector<int>& faces, float dist, std::string* error = nullptr) {
+        if (faces.empty() || !std::isfinite(dist) || std::fabs(dist) < 1e-8f) return false;
+        const std::vector<int> usable = FacesForTool(faces, 6, error);   // each face once; bad triangle and vertex numbers skipped
+        if (usable.empty()) return false;
         AttrGuard attrGuard_(*this);
-        if (faces.empty() || !std::isfinite(dist) || std::fabs(dist) < 1e-8f) return;
-        std::set<int> sel(faces.begin(), faces.end());
+        std::set<int> sel(usable.begin(), usable.end());
         const bool hadColors = HasFaceColors();
         std::vector<int> out; out.reserve(triangles.size() * 3);
         std::vector<Color> outC; if (hadColors) outC.reserve(triColors.size() * 3);
@@ -2167,16 +2436,21 @@ public:
         if (hadColors) triColors = std::move(outC);
         name = "";
         RefreshNormals();
+        return true;
     }
 
     /// Inset each selected face independently (a smaller face inside + a border
     /// ring), per face rather than as one shared region — Blender's "Inset
     /// Individual". Pairs with ExtrudeFacesIndividual for panel/greeble looks.
-    void InsetFacesIndividual(const std::vector<int>& faces, float amount) {
-        AttrGuard attrGuard_(*this);
-        if (faces.empty() || !std::isfinite(amount)) return;
+    /// Each face becomes 7 triangles. Returns true when the mesh changed; a result over kMaxTriangles is
+    /// refused and `error` says why.
+    bool InsetFacesIndividual(const std::vector<int>& faces, float amount, std::string* error = nullptr) {
+        if (faces.empty() || !std::isfinite(amount)) return false;
         float t = amount < 0.0f ? 0.0f : (amount > 1.0f ? 1.0f : amount);
-        std::set<int> sel(faces.begin(), faces.end());
+        const std::vector<int> usable = FacesForTool(faces, 6, error);   // each face once; bad triangle and vertex numbers skipped
+        if (usable.empty()) return false;
+        AttrGuard attrGuard_(*this);
+        std::set<int> sel(usable.begin(), usable.end());
         const bool hadColors = HasFaceColors();
         std::vector<int> out; out.reserve(triangles.size() * 3);
         std::vector<Color> outC; if (hadColors) outC.reserve(triColors.size() * 3);
@@ -2198,6 +2472,7 @@ public:
         if (hadColors) triColors = std::move(outC);
         name = "";
         RefreshNormals();
+        return true;
     }
 
     /// Delete the listed triangles (erasing their 3 indices each). Sorted
@@ -2206,7 +2481,7 @@ public:
     void DeleteFaces(std::vector<int> faces) {
         AttrGuard attrGuard_(*this);
         const bool hadColors = HasFaceColors();
-        const bool hadSlots = HasSlots();
+        const bool hadSlots = HasSlots(), hadParts = HasParts();
         std::sort(faces.begin(), faces.end(), std::greater<int>());
         faces.erase(std::unique(faces.begin(), faces.end()), faces.end());   // a repeated number is one face
         for (int f : faces) {
@@ -2214,6 +2489,7 @@ public:
             if (i < 0 || i + 2 >= (int)triangles.size()) continue;
             triangles.erase(triangles.begin() + i, triangles.begin() + i + 3);
             if (hadSlots) triSlot.erase(triSlot.begin() + f);
+            if (hadParts) triPart.erase(triPart.begin() + f);
             if (hadColors && f < (int)triColors.size())   // keep per-face colors aligned
                 triColors.erase(triColors.begin() + f);
         }
@@ -2376,14 +2652,23 @@ public:
 
     /// Array modifier: keep the original and append `count-1` more copies, each
     /// shifted a further `offset` along. Great for fences, columns, stairs, gears.
-    void Array(int count, const Vec3& offset) {
+    /// Returns false, and leaves the mesh as it was, when the copies together would pass kMaxTriangles or
+    /// kMaxVertices (CopiesFit; `error` then says so), or there is nothing to do: a count of 1 or less, an
+    /// empty mesh, an offset that is not a number.
+    bool Array(int count, const Vec3& offset, std::string* error = nullptr) {
+        if (count <= 1 || vertices.empty() || !std::isfinite(offset.x + offset.y + offset.z)) return false;   // a NaN or infinite offset would turn the copies into NaN
+        if (!CopiesFit(count)) { if (error) *error = BudgetText(); return false; }
         AttrGuard attrGuard_(*this);
-        if (count <= 1 || vertices.empty() || !std::isfinite(offset.x + offset.y + offset.z)) return;   // a NaN or infinite offset would turn the copies into NaN
         Mesh base = *this;
         for (int i = 1; i < count; ++i)
             Add(base, {offset.x * (float)i, offset.y * (float)i, offset.z * (float)i});
+        if (base.HasParts()) {   // every copy keeps its parts exactly
+            triPart.clear();
+            for (int i = 0; i < count; ++i) triPart.insert(triPart.end(), base.triPart.begin(), base.triPart.end());
+        }
         name = "";
         ComputeSmoothNormals();
+        return true;
     }
 
     /// Decimate modifier (vertex clustering): snap vertices to a grid of `cellSize`
@@ -2418,11 +2703,10 @@ public:
     /// Replace this mesh with its voxel remesh in place.
     void Remesh(float voxel, int maxDim = 64) { *this = VoxelRemesh(*this, voxel, maxDim); }
 
-    /// Boolean modifier: combine two closed meshes with union (A∪B), difference
-    /// (A−B), or intersect (A∩B), via a shared voxel grid. Robust on any closed
-    /// input (no fragile coplanar-triangle clipping); the result is blocky at the
-    /// voxel scale, so pick `voxel` small for crisp seams and Smooth() to taste.
-    static Mesh Boolean(const Mesh& a, const Mesh& b, BoolOp op, float voxel, int maxDim = 96);
+    /// Boolean: combine two meshes with union (A∪B), difference (A−B) or intersect (A∩B) by cutting the real faces
+    /// along the real crossing lines (modeling::BooleanMeshes, Modeling/Boolean.hpp): flat faces stay flat, UVs, slots,
+    /// colours and parts are carried, and the result is closed when both inputs are.
+    static Mesh Boolean(const Mesh& a, const Mesh& b, BoolOp op);
 
     /// Convex Hull: the tight convex shell around a set of points (incremental
     /// algorithm). Great for turning a scan/blockout into a clean collider or a
@@ -2452,7 +2736,11 @@ public:
     /// noise sampled at its position — instant organic bumpiness (rocks, terrain,
     /// bark). `frequency` sets the noise scale, `seed` picks the pattern; both are
     /// deterministic. Subdivide first for finer detail.
-    void Displace(float amount, float frequency = 1.0f, int seed = 0);
+    /// Layers (fractal noise): `octaves` > 1 adds finer copies, each at twice the frequency and `roughness` times the
+    /// amount of the one before (written from the general sum-of-octaves idea); `ridged` folds each layer to
+    /// 1 - 2|n| (sharp crests, for rock and cliffs) instead of the smooth bumps. One octave, not ridged, is the
+    /// original single layer exactly.
+    void Displace(float amount, float frequency = 1.0f, int seed = 0, int octaves = 1, float roughness = 0.5f, bool ridged = false);
 
     /// Cast modifier (to a cylinder): pull each vertex's radius (perpendicular to
     /// `axis`: 0=X,1=Y,2=Z) toward `radius`, by `amount` (0 = none, 1 = full). Rounds
@@ -2487,10 +2775,14 @@ public:
                           int segments = 12, bool caps = true, float radiusEnd = -1.0f);
 
     /// Cap every hole: boundary edges (edges used by only one triangle) are chained
-    /// into loops and each loop is fan-filled from its centroid. Coincident vertices
-    /// are treated as one so unwelded seams don't read as boundaries. Returns the
-    /// number of holes closed.
+    /// into loops and each loop is filled with rings of faces in to its centroid, bent
+    /// to follow the surface where the surface around the hole is smooth (FillOneHole),
+    /// flat where it meets the hole at a sharp edge. Coincident vertices are treated as
+    /// one so unwelded seams don't read as boundaries. Returns the number of holes closed.
     int FillHoles();
+    /// FillHoles' work for one rim loop (vertex numbers in rim order): rings of faces in to a middle corner, bent with the
+    /// surface where it is smooth around the hole. `edgeFace` holds each existing directed edge's face facing.
+    void FillOneHole(const std::vector<int>& loop, const std::map<std::pair<int, int>, Vec3>& edgeFace, bool hadUV);
 
     /// What Repair() found and fixed.
     struct RepairReport {
@@ -2598,16 +2890,40 @@ public:
     /// (0=X 1=Y 2=Z) and weld the cut vertices into rings — adds editable divisions
     /// to a wall/box/extruded shape on any topology. (This was called "Loop Cut";
     /// the real edge-ring Loop Cut is modeling::LoopCut, Ctrl+R in Edit Mesh.)
-    void SliceAxis(int axis, int count) {
-        if (axis < 0 || axis > 2 || count < 1 || vertices.empty()) return;
+    /// Returns true when it cut. Each cut makes 3 triangles of every triangle it crosses, so before each cut the
+    /// crossed triangles are counted: a result over kMaxTriangles is refused, the mesh is put back as it was and
+    /// `error` says why (a guess from the triangle count alone refused big models that one cut hardly grows).
+    bool SliceAxis(int axis, int count, std::string* error = nullptr) {
+        if (axis < 0 || axis > 2 || count < 1 || vertices.empty()) return false;
         Vec3 lo, hi; Bounds(lo, hi);
         float a0 = (&lo.x)[axis], a1 = (&hi.x)[axis];
-        if (a1 - a0 < 1e-5f) return;
-        for (int k = 1; k <= count; ++k)
-            SplitByPlane(axis, a0 + (a1 - a0) * (float)k / (float)(count + 1));
+        if (a1 - a0 < 1e-5f) return false;
+        // The most a triangle can become under `count` parallel cuts is (count + 1) squared pieces. Only a mesh
+        // that could pass the budget at that rate pays for the copy and the counting.
+        const bool check = WouldExceedBudget((long long)TriangleCount() * ((long long)count + 1) * ((long long)count + 1));
+        Mesh before;
+        if (check) before = *this;
+        for (int k = 1; k <= count; ++k) {
+            const float coord = a0 + (a1 - a0) * (float)k / (float)(count + 1);
+            if (check) {
+                long long crossed = 0;   // the same "really crosses" test as SplitByPlane
+                for (std::size_t i = 0; i + 2 < triangles.size(); i += 3) {
+                    const float s0 = (&vertices[(std::size_t)triangles[i]].x)[axis] - coord, s1 = (&vertices[(std::size_t)triangles[i + 1]].x)[axis] - coord,
+                                s2 = (&vertices[(std::size_t)triangles[i + 2]].x)[axis] - coord;
+                    if (std::fmin(s0, std::fmin(s1, s2)) < -1e-5f && std::fmax(s0, std::fmax(s1, s2)) > 1e-5f) ++crossed;
+                }
+                if (WouldExceedBudget((long long)TriangleCount() + 2 * crossed)) {
+                    *this = std::move(before);
+                    if (error) *error = BudgetText();
+                    return false;
+                }
+            }
+            SplitByPlane(axis, coord);
+        }
         WeldVertices();                                         // merge coincident cut verts into loops
         name = "";
         RefreshNormals();
+        return true;
     }
 
     /// Chamfer the listed vertices: each selected corner is cut back by `amount`

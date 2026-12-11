@@ -540,6 +540,69 @@ $ g++ main.cpp a.o b.o okayscript_runtime.o -o program
 Engine modules are imported by their full name, `import engine.core.checksum`: the compiler looks beside the
 importing file, then in the folders above it for `engine/core/checksum.okay` or `okayscript/engine/core/checksum.okay`.
 
+## No operating system: --freestanding
+
+Status: **Experimental** (2026-12-10, design note 123): linux-x64 and linux-arm64 machine code; tested with
+executables and objects whose code is searched for system call instructions, a linux-arm64 one run in our AArch64
+simulator and a linux-x64 object called from a C++ program. Not yet run on real hardware with no OS.
+
+```text
+okayscript build kernel.okay --freestanding --entry Start [--target linux-x64|linux-arm64] [-o kernel]
+okayscript build kernel.okay --freestanding --emit obj    # an object for your own boot code or C to call
+okayscript check kernel.okay --freestanding --entry Start
+```
+
+For code with no operating system under it (a kernel, boot code, a small device): no operating system layer is
+linked, and nothing the program calls may need one.
+
+- **The entry point.** An executable starts at the function `--entry` names (OS2242 without it): a function of the file
+  built, with no parameters and no result. The start code (no system call) runs the module variables' setup, calls it,
+  and if it returns, loops for ever: there is no process to end. Whatever jumps to the start (a loader, boot code)
+  must give it a stack. An object needs no entry: the code it is linked with calls its `export "C"` functions.
+- **What works:** numbers, structs, arrays, enums, `match`, generics, lambdas that capture nothing, module variables,
+  pointers in `unsafe` (a device's memory), and `export "C"` / `extern "C"` in an object. `when freestanding { }`
+  chooses code for these builds.
+- **What is refused:** every call that reaches the operating system, at its place in your code (OS2241, the system
+  call named): `print`, files, the heap (a `List` that grows, `string` building, `spawn`), threads, clocks. `extern
+  "C"` in an executable (OS2040: nothing links it). `--target windows-x64` (a Windows image needs the Windows loader),
+  `--panic-hook`, `--shared-runtime` and `--emit runtime` are usage errors with it; `--entry` without it too.
+- **Panics.** A failed check (an index out of bounds, an overflow in a debug build) calls the program's own handler,
+  set with `SetPanicHandler(handler)`; the handler gets a `PanicInfo` (`message`, `file`, `line`, `column`), and the
+  program then stops in a loop that never ends (also when no handler was set).
+
+```okayscript check flags=--freestanding,--entry,Start
+module kernel
+
+const unsigned long kDevice = 0x9000000  // where this machine's result register is (an example address)
+
+long checks = 0
+
+function OnPanic(PanicInfo info) {
+    checks += 1
+    unsafe {
+        ptr<long> device = kDevice as ptr<long>
+        device[1] = info.line
+    }
+}
+
+function Sum(long[4] items) -> long {
+    long s = 0
+    for i in 0..4 {
+        s += items[i]
+    }
+    return s
+}
+
+function Start() {
+    SetPanicHandler(OnPanic)
+    long[4] items = [1, 2, 3, 4]
+    unsafe {
+        ptr<long> device = kDevice as ptr<long>
+        device[0] = Sum(items)
+    }
+}
+```
+
 ## Test-only option: --windows-stand-ins
 
 `okayscript build --target windows-x64 --windows-stand-ins` writes the Windows program's exact code as a Linux ELF in
@@ -646,6 +709,23 @@ meant.okay:4:12: error OS2001: unknown name `coutn`
 
 Nothing is suggested when two names are equally close, or none is close. Not done: `--explain CODE` (a longer text
 per code) and a machine-readable (JSON) report.
+
+## Build flags: -D
+
+Status: **Implemented** (2026-12-10, design notes 157 and 195), `build`, `check`, `run` and `script`.
+
+`-D NAME=VALUE` (or `-DNAME=VALUE`; `-D NAME` is `-D NAME=true`) sets the program file's top-level constant `NAME`
+to VALUE for this build: `true` or `false`, a number, or else text. A `const bool` set this way, or as written, is a
+build flag that `when` can test ([when](Functions-and-Control-Flow#when-choices-made-while-compiling)). A name with
+no top-level constant is OS2099 (so a misspelling is never quietly ignored), a value that does not suit the
+constant's type OS2002, and the compiler's own build constants (`os`, `arch`, `release`, `debug`, `panic_hook`,
+`object`, `freestanding`) cannot be set (exit code 64). `okayscript script` takes the same options before the file,
+with the same values and the same refusals; a module the program imports is not changed.
+
+```text
+okayscript build game.okay -D LOGGING -D LEVEL=3 -D MODE=fast
+okayscript script -D LOGGING -D LEVEL=3 game.okay
+```
 
 ## Warnings: --warnings-as-errors, --no-warnings
 
@@ -1151,7 +1231,9 @@ session).
   every such file a program), gives it the script language's checks instead.
 - **Changes** (`textDocument/didChange`) may be incremental (a range and its new text; several in one message, applied
   in order) or the whole text.
-- **Hover** (type, owner, signature, struct size, field offset, constant value), **go to definition** (also into
+- **Hover** (type, owner, signature, struct size, field offset, constant value; on a generic's name written with its
+  type arguments, `Ring<long, 4> r`, the copy as laid out: each field's type, offset and size, and the copy's size,
+  design note 123), **go to definition** (also into
   imported files and the standard library), **completion** (after `alias.`, `Enum.`, `value.`, `import`, and plain
   names), **document symbols** (the outline; the `main` made from a program file's top-level statements is not
   listed). Hover over a top-level variable says `top-level variable (local of the program's main)`. These work in a
@@ -1278,7 +1360,7 @@ Runs the program's top level, then main() if it is defined.
 Limits: --max-instructions N, --max-memory N[K|M|G], --max-depth N.
 --debug: stop at the first statement and take debugger commands from stdin (help lists them).
 Exit codes: 0 ok, 1 runtime error, 2 syntax error or unreadable bytecode, 64 usage error, 66 unreadable file;
-exit(n) in a script ends with n.
+exit(n) or `return n` at the top level ends with n.
 ```
 
 - `--compile` writes checked bytecode (`.okbc`); `--verify` reads and checks one without running it; `--disasm` lists

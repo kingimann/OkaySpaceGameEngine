@@ -542,8 +542,8 @@ Rules for the operands:
 - **Shifts**: an `unsigned char` or `unsigned short` shifted left by a constant not below its width, where a wider
   unsigned type is wanted, is computed in that type (`unsigned int w = b << 24`, round E1); otherwise a constant shift
   past the width is OS2015.
-- **Bit assignments** `<<= >>= &= |= ^=` (**Implemented** in the native compiler, design note 116; the script VM
-  does not have them): `a <<= n` is `a = a << n` with the place `a` read once, and the same for the others. The place
+- **Bit assignments** `<<= >>= &= |= ^=` (**Implemented** in the native compiler, design note 116, and in the script
+  VM since 2026-12-10, design note 137, on a name, a field and a list item): `a <<= n` is `a = a << n` with the place `a` read once, and the same for the others. The place
   must be a whole number (a float is OS2012); `&= |= ^=` take a value of the place's type, the shifts a count of any
   integer type, with the checks of `<<` and `>>` (a constant count past the width is OS2015, a run-time one panics).
   The operator is written with nothing between its characters (`a & = b` is OS1002).
@@ -675,7 +675,7 @@ Status: **Implemented** unless marked.
 | `if` | `if (cond) stmt [else stmt]` | `cond` must be `bool`; braces optional |
 | `while` | `while (cond) stmt` | |
 | `for` | `for (init; cond; step) stmt` | each part may be left out; `for (;;)` loops forever; a variable declared in `init` lives in the loop only |
-| range `for` | `for i in a..b stmt` | round E6: a to b - 1, b worked out once, `i` read only ([Ranges](Arrays-and-Collections#ranges)); a `{` after `b` starts the body, so `b` may be `lib.COUNT`; a struct literal there goes in parentheses (design note 82) |
+| range `for` | `for i in a..b stmt` | round E6 (the script VM too since 2026-12-10, design note 125): a to b - 1, b worked out once, `i` read only ([Ranges](Arrays-and-Collections#ranges)); a `{` after `b` starts the body, so `b` may be `lib.COUNT`; a struct literal there goes in parentheses (design note 82) |
 | `foreach` | `foreach (x in e)`, `foreach (i, x in e)`, `foreach (k, v in map)`, `foreach (ref x in e)` | over arrays, slices, `string_view` (characters; `i` is the byte offset), `List`, `Map`, a range, a struct with `Next() -> T?`, and [queries](Arrays-and-Collections#queries); the names are read-only (OS2006) unless `ref` (round E6: changes the item in place); `var` may be written before a name |
 | `ref` local | `ref var x = place`, `ref T x = place` | round E6: x is the place itself ([below](#ref-locals)) |
 | tuple variables | `var (a, b) = tuple` | round E6: takes a tuple apart; `_` skips an item ([below](#tuples)) |
@@ -688,8 +688,8 @@ Status: **Implemented** unless marked.
 | `unsafe` block | `unsafe { ... }` | pointers, raw system calls |
 | `defer` | `defer stmt` | round E8: `stmt` runs at every way out of the block (its end, `return`, `break`, `continue`, an error), the latest `defer` first; only directly in a block (OS2183); it cannot leave its own code (OS2184), and what it uses cannot move before it runs (OS2185) or be a view or a name pointing into another variable (OS2186). A panic does not run it. Details: [Memory Management](Memory-Management#defer-code-that-runs-when-a-block-is-left) |
 | `do`-`while` | `do stmt while (cond)` | the body runs once before the condition is first tested; `continue` goes to the condition; `do` without `while (cond)` after the body is OS1002 ([details](Functions-and-Control-Flow#do-while)) |
-| `repeat` | `repeat N { ... }`, `repeat { ... } until (cond)` | design note 112, native compiler: N (a whole number, worked out once) rounds, none for zero or less, the `for i in a..b` head rule for the `{`; the `until` form runs the block once before the condition is first tested and stops when it is `true`; `continue` goes to the condition ([details](Functions-and-Control-Flow#repeat)) |
-| `when` | `when cond { ... } [else when cond { ... }] [else { ... }]` | a choice made while compiling from the build constants `os`, `arch`, `release`, `debug`, `panic_hook`, `object`; only the kept branch is checked; the kept branch is a block (OS2099 for an unknown constant or value; [details](Functions-and-Control-Flow#when-choices-made-while-compiling)) |
+| `repeat` | `repeat N { ... }`, `repeat { ... } until (cond)` | design notes 112 and 125, the native compiler and the script VM: N (a whole number, worked out once) rounds, none for zero or less, the `for i in a..b` head rule for the `{`; the `until` form runs the block once before the condition is first tested and stops when it is `true`; `continue` goes to the condition ([details](Functions-and-Control-Flow#repeat)) |
+| `when` | `when cond { ... } [else when cond { ... }] [else { ... }]` | a choice made while compiling from the build constants `os`, `arch`, `release`, `debug`, `panic_hook`, `object`, `freestanding`; only the kept branch is checked; the kept branch is a block (OS2099 for an unknown constant or value; [details](Functions-and-Control-Flow#when-choices-made-while-compiling)) |
 | `when` on a type | `when T == float { ... } [else when T != long { ... }] [else { ... }]`; also `T == List` (any List), `T == enum`, `T : math.Integer` (round E4) | in a generic: a choice made for each type it is made for (round E2, [below](#a-choice-by-type)); OS2123 outside a generic |
 
 Patterns of `match`: `_` (anything), a name (takes the value), a literal (`1`, `-1`, `'a'`, `"text"`, `true`), a range
@@ -828,7 +828,15 @@ each distinct list of type arguments makes one copy, checked and compiled like h
 costs what the type's own function would ([Structures and Objects](Structures-and-Objects#generics)). A constraint
 `T: I` (several: `T: I + J`) says what a type argument must have; a generic with constraints is checked once against
 them, so inside it a `T` has only what they give (OS2124, OS2010), and a type argument that does not meet them is
-OS2062.
+OS2062. An interface's own type parameters may have constraints too (`interface Ranked<T: Ordered>`, 2026-12-10).
+
+A **`const` type parameter** (2026-12-10, design notes 122 and 123) takes a value known while compiling instead of a
+type: `struct Fixed<T, const unsigned long N> { public T[N] items }`, used as `Fixed<int, 4>` or `Fixed<T, N * 2>`.
+Its type is a whole-number type, `bool` or `char`; the value is a literal, a constant or `+ - * / %` on them
+(`(N + 1) * 2` may start with a bracket); inside the generic it reads as a typed constant (expressions, array sizes,
+other type arguments, `when N == 4`); a call works it out from a `T[N]` or a `Fixed<T, N>` argument; a default
+(`const int H = W`) fills a left-out last argument. Each value is its own copy. See
+[Functions and Control Flow](Functions-and-Control-Flow#const-type-parameters) for the rules and errors.
 
 ### Built-in constraints
 
@@ -1169,9 +1177,10 @@ Status: **Implemented**. These need no import.
 
 | Function | What it does |
 |---|---|
-| `print(x)` | writes one integer, float, `bool`, `char` or `string_view` and a newline (round E3: also anything with text: a `string`, an enum, an array, a `List`, a `Map`, a `T?`, a struct with `AppendText`); `print()` only a newline; anything else is OS2002, more than one argument OS2005 |
+| `print(x)` | writes one integer, float, `bool`, `char` or `string_view` and a newline (round E3: also anything with text: a `string`, an enum, an array, a `List`, a `Map`, a `T?`, a struct with `AppendText`); `print()` only a newline; `print(a, b, ..)` writes the values with a space between them, as `print($"{a} {b} ..")` (2026-12-10; the script VM writes the same); anything else is OS2002 |
 | `panic("message")` | ends the program with `panic: message`, a stack trace and exit code 70; the message must be a literal (OS2002) |
-| `SizeOf<T>()` | the size of `T` in bytes, an `unsigned long` constant |
+| `SizeOf<T>()` | the size of `T` in bytes, an `unsigned long` constant (an array size may be one directly, 2026-12-10) |
+| `AlignOf<T>()` | the alignment of `T` in bytes (its address is always a multiple of it), an `unsigned long` constant (2026-12-10, design note 150) |
 | `NeedsCleanup<T>()` | whether `T` needs cleanup, a `bool` constant |
 | `Hash(x)` | an `unsigned long` hash of an integer, `bool`, `char`, `string_view`, a float (round E3), or anything with `x.Hash()`: a struct with `function Hash(this) -> unsigned long`, an array, an enum with values |
 | `Equal(a, b)` | equality for map keys: numbers, `string_view`, or a struct with `Equals` |
@@ -1226,6 +1235,16 @@ statement, `extend`, `import`) is OS2130.
 - **Words an attribute takes** (round E4): `attribute json(skip, required, names, strict)` lists the plain words it takes;
   any other word written with it (`@json(skp)`) is OS2141, so a misspelt word is a mistake, not ignored. An attribute
   declared without a list takes any word.
+- **`@c_layout`** (the compiler's, 2026-12-10, design note 122) before a struct is the checked promise that it has
+  C's layout and can be handed to C field by field: fields in the order written, each at the next offset its alignment
+  allows, the size a multiple of the largest alignment (the System V and Windows x64 rule, which every struct already
+  follows; the attribute keeps it so if the compiler ever reorders other structs). Each field must have a C type:
+  numbers, `bool`, `char` (32 bits), plain enums (their number type), `ptr<T>`, C function pointers
+  (`extern "C" (T) => R`), arrays of those and other `@c_layout` structs. Refused (OS2130, naming the field and what to
+  use instead): `string`, `string_view`, slices, `List` and the other library types, classes, `weak`, function values,
+  interface values, enums with data and `T?`, SIMD vectors, a struct without `@c_layout`; also `@c_layout` with
+  `@packed` (C has no packed structs), on a struct with no fields or with a destructor, with arguments, or before
+  anything but a struct. `@align(n)` may go with it (C's `_Alignas` on the first field gives the same layout).
 - **`@zeroable`** (the compiler's, round E4) before a struct that has a constructor says that zero bytes are a value of
   it too, so a struct holding one can start as zeros (`T()`). `string` has it: its zero is the empty text.
 - An unknown attribute, wrong arguments or a misplaced one is OS2130.
@@ -1256,8 +1275,23 @@ print(h.size)
 42
 ```
 
-`@c_layout` and `@section(".x")` from design note 1.4 are not added: every struct already has the C layout, and
-nothing places code in sections of its own yet (**Planned**).
+```okayscript run
+@c_layout
+struct Record {
+    public unsigned char kind
+    public int length
+    public double scale
+    public bool done
+}
+
+print(SizeOf<Record>())
+```
+
+```output
+24
+```
+
+`@section(".x")` from design note 1.4 is not added: nothing places code in sections of its own yet (**Planned**).
 
 ## What the compiler refuses
 

@@ -1,0 +1,34 @@
+// `x is Has(v)` names the item in an `if` or `while` condition, alone or joined with `&&` (design note 138), as
+// natively: the name is seen by the tests after it and by what the condition guards.
+function Find(List<long> xs, long wanted) -> long? {
+    foreach (x in xs) {
+        if (x == wanted) {
+            return x * 10
+        }
+    }
+    return None
+}
+List<long> xs = [3, 5, 8]
+if (Find(xs, 5) is Has(at) && at > 1) {
+    print(at)
+}
+if (Find(xs, 4) is Has(at)) {
+    print(at)
+} else {
+    print("not found")
+}
+long? left = 3
+while (left is Has(n) && n > 0) {
+    print(n)
+    left = n - 1
+}
+print(left)
+long? seven = 7
+print(seven is Has(7))
+print(seven is Has(8))
+print(seven is Has(_))
+long? none = None
+print(none is Has(_))
+if (seven is Has(a) && none is None) {
+    print(a + 1)
+}

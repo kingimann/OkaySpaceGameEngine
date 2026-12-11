@@ -106,6 +106,17 @@ public:
     /// back as they were, so opening a file with an older build and saving it does not lose them. Copies
     /// (Instantiate, Duplicate, an undo snapshot) carry them, as they go through the same text. Data only.
     std::vector<std::string> unknownRecords;
+    /// The modeling recipe this object's model was built from (okay/Modeling/Recipe.hpp), as compact JSON: the recipe, the values
+    /// and seed it was built with, per-part overrides and what each part was built from. Set by model.recipe.make on the model's
+    /// root; empty for every other object. Saved with the scene, so the model can be changed later by editing the recipe.
+    std::string modelRecipe;
+    /// The curve this object stands for (okay/Modeling/Curve.hpp), as compact JSON: its kind, points and edits. Set by
+    /// model.curve.make; the object's mesh is a thin tube drawn along it. Empty for every other object. Saved with the scene,
+    /// so the curve can be edited later and lofts, sweeps and patches can be made from it by name.
+    std::string modelCurve;
+    /// The constraints kept over this model's parts (okay/Modeling/Constraints.hpp), as a compact JSON list. Set by
+    /// model.constrain on the model's root; empty for every other object. Saved with the scene.
+    std::string modelConstraints;
     /// If this object was instantiated from a .okayprefab file, the path to that
     /// file (empty otherwise). Links the instance to its source prefab so the
     /// editor can Apply changes back, Revert to the saved prefab, or reload every
@@ -395,6 +406,11 @@ T* GameObject::AddComponent(Args&&... args) {
 // component is its Transform, so a lookup for a type that can't be a Transform
 // starts after it (a bone object with nothing but a Transform then costs no
 // dynamic_cast at all), and an exact type match skips the dynamic_cast walk.
+// The components the renderers and the editor look up for every object every frame (MeshRenderer, SkinnedMesh,
+// Character, Decal, Water, LODGroup, Occluder, ParticleSystem, Terrain, ReflectionProbe, Camera, SpriteRenderer, and
+// the ones the Scene view's gizmos ask every object for: the IK parts, cameras' zones and rooms, Seat, Spawner, the
+// controllers) are `final`: a lookup for one is a type compare per component, never a dynamic_cast (editor speed,
+// 2026-12-11: the casts were a third of OkayRenderer's CPU frame with 5000 objects). Light is not (a test subclasses it).
 template <typename T>
 inline std::size_t FirstComponentToSearch(const std::vector<std::unique_ptr<Component>>& cs, const Transform* t) {
     return component_list::FirstToSearch(std::is_base_of<T, Transform>::value,

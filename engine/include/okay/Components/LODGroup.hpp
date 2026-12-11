@@ -12,7 +12,7 @@ namespace okay {
 
 class MeshRenderer;
 
-class LODGroup : public Component {
+class LODGroup final : public Component {
 public:
     static constexpr int kMaxLevels = 6;
 
@@ -58,8 +58,9 @@ public:
     /// Forget every camera's remembered level and fade (after the levels or the mesh changed, or in a test).
     void ForgetLevels() { viewLevels.clear(); }
 
-    /// Build four levels (100/50/25/10 percent) from `src` and distances from the chain.
-    void Generate(const Mesh& src);
+    /// Build levels from `src` (by default four: 100/50/25/10 percent; `ratios` gives the share each level keeps, best
+    /// first, at most kMaxLevels) and distances from the chain.
+    void Generate(const Mesh& src, const std::vector<float>& ratios = {1.0f, 0.5f, 0.25f, 0.1f});
     /// Fill lodMeshes from each level's ratio. Level 0 is not stored.
     void RebuildFromRatios(const Mesh& src);
 

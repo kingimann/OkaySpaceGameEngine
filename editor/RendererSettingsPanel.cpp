@@ -73,7 +73,12 @@ bool DrawRendererSwitches() {
     const bool inForm = OkayUI::LabelColumnWidth() > 0.0f;   // the list fills its row there: what follows it goes on the next line
     if (SwitchList("Quality level##rquality", &q, levels, DisplaySettings::kQualityLevels)) { DisplaySettings::SetQuality(q); changed = true; }
     Tip("Sets every switch below at once, and the shadow and post switches above. Low is the fastest, Ultra the best looking.");
-    if (!DisplaySettings::QualityChosen()) {
+    if (DisplaySettings::QualityForThisRun()) {
+        if (!inForm) ImGui::SameLine();
+        ImGui::TextDisabled("(automatic for this PC)");
+        Tip("No level was chosen yet: the editor uses the level a built game picks for this PC on its first run. It is not "
+            "saved. Pick a level to keep it; Ultra turns every feature on, ray tracing included.");
+    } else if (!DisplaySettings::QualityChosen()) {
         if (!inForm) ImGui::SameLine();
         ImGui::TextDisabled("(not chosen: every feature on)");
         Tip("No level was chosen yet: the renderer draws every feature as it ships, ray tracing included, each camera effect as "

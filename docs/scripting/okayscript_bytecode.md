@@ -139,6 +139,9 @@ format version goes up.
 | 74 | `await` | a = line | keep 1 | the task on top replaced by its result (design note 73) |
 | 75 | `emit` | a = arguments, b = line | pop a + 1, push 1 | call the event's handlers in order |
 | 76 | `push_real` | k → ints (the double's 64 bits), a = type | push 1 | a float of the typed number model (`RealKind`: 0 double, 1 float, 2 a literal with no type yet; a float on the engine's value), 2026-12-08 |
+| 77 | `range_start` | a = 1 for `repeat` | pop 2, push 2 | the end (under) and the start (top) of `for i in a..b` or `repeat n`: both must be whole numbers; in the typed number model they get one type (two literals: `int` when both fit, else `long`; a literal takes the other end's type; two different types are an error, as natively), 2026-12-10 (design note 125) |
+| 78 | `copy_value` | - | pop 1, push 1 | the top value, when it is an object of a `struct`, becomes a copy of it (its struct fields copied too); anything else is left as it is. Compiled only with the typed number model, after a value read from a place (a name, a field, an item, a method's result) that an assignment, a declaration, an argument, a `return` or a list or map item keeps, 2026-12-10 (design note 129) |
+| 79 | `place_guard` | a = mode (1 start, 2 step, 4 end, 8 end of a method call), b = 0 a parameter, 1 a `foreach` name, 2 a read `this`; k = the dotted name, c = the method; d = line | start: nothing; others: look at the top value | a place written through a name the body can only read (design note 134, typed number model only): a start walks the dotted name, on while every value walked is a struct object; a step turns it off at a class object; an end with it on, on a struct, list or map (a method call: a `ref this` method of the struct) is the error OS2006 |
 
 ## The `.okbc` file
 
@@ -147,7 +150,7 @@ All numbers little-endian. A fixed 32-byte header, then tagged sections (4-lette
 | Bytes | Field |
 |---|---|
 | 0-7 | magic `89 4F 4B 42 43 0D 0A 1A` (`\x89OKBC\r\n\x1A`: not text, and a text-mode copy damages it visibly) |
-| 8-9, 10-11 | format version major, minor (now 1.1; 1.1, 2026-12-08: value kind 2, `push_real`, `push_int`'s type, the exact number kinds 5-15 of declarations, parameters, results and fields): another major is refused; a newer minor loads if it has no section this reader must know |
+| 8-9, 10-11 | format version major, minor (now 1.8; 1.8, 2026-12-10: a function's flags byte may have 2, a `Get` method's `-> ref T` result (design note 197); 1.7, 2026-12-10: type parameters of functions (name, constraint, line, column; a byte per parameter and one for the result), of structs and of their fields, and a class's interfaces (design notes 153, 156); 1.6, 2026-12-10: a `List<T?>`'s or `Map<K, V?>`'s item byte may have 0x10, its items a `T?` (design note 192); 1.5, 2026-12-10: a `T?` parameter's or field's item byte, 0x80 plus the kind of T (design note 138); 1.4, 2026-12-10: `place_guard`; 1.3, 2026-12-10: `copy_value` and a class's struct byte; 1.2, 2026-12-10: `range_start`; 1.1, 2026-12-08: value kind 2, `push_real`, `push_int`'s type, the exact number kinds 5-15 of declarations, parameters, results and fields): another major is refused; a newer minor loads if it has no section this reader must know |
 | 12-13 | language version (now 3; 2026-11-30: `line` carries the column, the tokens `~ << >> is` in `binary` / `unary`; 2026-12-05: a member's visibility byte is 0 private, 1 public or 2 internal, and `new` names its arguments with a name list in `c`): another is refused ("compile the script again from its source") |
 | 14 | value kind: 0 = the same on any value type, 1 = has 64-bit whole numbers (`123L`; the engine runs them as floats, as it runs the source), 2 = compiled for the typed number model (`okayscript --compile`; Limits::nativeNumbers) |
 | 15 | reserved, 0 |
@@ -164,8 +167,8 @@ Sections (each must appear once; a tag starting with a lower-case letter is opti
 | `STRS` | the file's string table; everything else names strings by index |
 | `CHNK` | the chunks: sizes, cache counts, generator flag, slot and box names, parameter slots, pools, instructions (22 bytes each: op, tok, a, b, c, d, k, f) |
 | `LAMB` | lambdas: id, parameters, default chunks, body chunk |
-| `FUNC` | functions: name, parameters, parameter kinds, default chunks, return kind, line, body chunk |
-| `CLAS` | classes: name, base, fields (kind, public, starting-value chunk), methods, constructors (by argument count), static methods, static fields |
+| `FUNC` | functions: name, parameters, parameter kinds, default chunks, return kind, line, body chunk; (1.3) item types; (1.4) a flags byte, 1 `ref this`, (1.8) 2 a `Get` method's `ref` result; (1.5) `ref` parameters; (1.7) type parameters and each parameter's and the result's (0xFF none, 0x40 its items), each parameter's interface |
+| `CLAS` | classes: name, base, (format 1.3) one byte, 1 when written `struct`, fields (kind, public, starting-value chunk), methods, constructors (by argument count), static methods, static fields; (1.7) each field's type parameter (0xFF none), the type parameters, the interfaces, 1 for an `interface` |
 | `LOCL` | the names that can be locals (the lookup shortcut) |
 
 Rules the reader enforces besides the verifier: every count fits in the bytes left; every index is in its table; each

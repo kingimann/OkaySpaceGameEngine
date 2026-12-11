@@ -222,7 +222,16 @@ private:
             case Op::Binary:
                 if (!Effect(pc, s, 2, 1)) return false;
                 break;
-            case Op::BinaryK: case Op::Unary: case Op::ToBool:
+            case Op::RangeStart:   // the two ends stay on the stack (as numbers: no text facts)
+                if (!Flag(pc, in.a, "the repeat flag") || !Effect(pc, s, 2, 2)) return false;
+                break;
+            case Op::PlaceGuard:   // design note 134: a start walks a name; the others look at the value on top
+                if (in.a < 1 || in.a > 15 || in.b < 0 || in.b > 2) return FailAt(pc, "place_guard: a bad mode");
+                if ((in.a & 13) && !Str(pc, in.k)) return false;
+                if ((in.a & 8) && !Str(pc, in.c)) return false;
+                if (!(in.a & 1) && !Need(pc, s, 1)) return false;
+                break;
+            case Op::BinaryK: case Op::Unary: case Op::ToBool: case Op::CopyValue:
                 if (!Effect(pc, s, 1, 1)) return false;
                 break;
             case Op::CompareJump:

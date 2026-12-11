@@ -495,8 +495,8 @@ Back to the [code index](../code_index.md). 262 headers, 762 names.
 ## `engine/include/okay/Components/Light.hpp`
 
 - `Light` class, line 20: A scene light. 'Directional' shines along its GameObject's forward (+Z) from
-- `DirectionalShadowWarning` function, line 113: Set when more than one Directional light wants to cast shadows. Only one sun
-- `ApplySceneLight` function, line 119: Gather every active Light in the scene into SceneLights for multi-light
+- `DirectionalShadowWarning` function, line 118: Set when more than one Directional light wants to cast shadows. Only one sun
+- `ApplySceneLight` function, line 124: Gather every active Light in the scene into SceneLights for multi-light
 
 ## `engine/include/okay/Components/LimbIK.hpp`
 
@@ -989,7 +989,7 @@ Back to the [code index](../code_index.md). 262 headers, 762 names.
 ## `engine/include/okay/Components/Terrain.hpp`
 
 - `TerrainLayer` struct, line 14: One paintable ground layer of a Terrain (grass, dirt, rock...): a picture tiled across
-- `Terrain` class, line 26: A heightmap terrain like Terrain: a square grid of height samples you
+- `Terrain` class, line 27: A heightmap terrain like Terrain: a square grid of height samples you
 
 ## `engine/include/okay/Components/TerrainDigger.hpp`
 
@@ -1397,14 +1397,14 @@ Back to the [code index](../code_index.md). 262 headers, 762 names.
 
 ## `engine/include/okay/Components/UIVars.hpp`
 
-- `Value` struct, line 25: A value read from a variable: a number, or text.
-- `Read` function, line 33: Look 'name' up (see the file comment). 'go' may be null (then only the global pools are searched).
-- `ReadNumber` function, line 34
-- `WriteNumber` function, line 38: Write a number into the variable 'name': the place that already holds it (a visual script on 'go', the scene's
-- `WriteText` function, line 40: Write text into 'name': the text variables (the ones a UITextBind shows).
-- `Evaluate` function, line 43: The text of a condition's answer. 'error' (when given) receives why a condition could not be read, empty when fine.
-- `FillTemplate` function, line 50: Fill the '{key}' and '{key/default}' holes of 'format' from 'fields' ("{{" and "}}" are literal braces).
-- `FormatNumber` function, line 53: A number as shown on screen: 5 -> "5", 2.5 -> "2.5" (up to 3 decimals, trailing zeros dropped).
+- `Value` struct, line 30: A value read from a variable: a number, or text.
+- `Read` function, line 38: Look 'name' up (see the file comment). 'go' may be null (then only the global pools are searched).
+- `ReadNumber` function, line 39
+- `WriteNumber` function, line 43: Write a number into the variable 'name': the place that already holds it (a visual script on 'go', the scene's
+- `WriteText` function, line 45: Write text into 'name': the text variables (the ones a UITextBind shows).
+- `Evaluate` function, line 48: The text of a condition's answer. 'error' (when given) receives why a condition could not be read, empty when fine.
+- `FillTemplate` function, line 66: Fill the '{key}' and '{key/default}' holes of 'format' from 'fields' ("{{" and "}}" are literal braces).
+- `FormatNumber` function, line 69: A number as shown on screen: 5 -> "5", 2.5 -> "2.5" (up to 3 decimals, trailing zeros dropped).
 
 ## `engine/include/okay/Components/UIWidgetUtil.hpp`
 

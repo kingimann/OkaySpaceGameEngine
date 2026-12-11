@@ -1,0 +1,6 @@
+// Design note 150: a text constant is known while compiling: a literal or another text constant, not a call. OS2020.
+function Name() -> string_view {
+    return "hero"
+}
+const string_view NAME = Name()
+print(NAME)

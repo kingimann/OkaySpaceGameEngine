@@ -81,6 +81,9 @@ public:
         std::function<const okay::vs::NodeGraph*(const std::string& path)> liveGraph;
         /// Debug > Stop Play while paused at a breakpoint (the editor stops its game). Empty: no such item.
         std::function<void()> stopPlay;
+        /// "Build it for me" > Play: the editor starts its game (the graph is attached to the selected object and saved first, so the
+        /// game runs what is on screen). Empty (the program, which has no game): the page says playing needs the editor.
+        std::function<void()> startPlay;
         /// More items for View > Window (the editor: Float / Dock). Empty: none.
         std::function<std::vector<AppCommand>()> windowCommands;
         /// The editor: its scene and project (object lists in a block's slots, objects dropped from the Hierarchy, Attach to Selected
@@ -145,6 +148,9 @@ public:
     /// Browse one topic of the list (as clicking it in the sidebar does): "Custom" lists the project's own nodes. False for no such topic.
     bool ShowPaletteTopic(const std::string& topic);
     std::vector<std::string> PaletteRows() const;
+    /// The list's first row shown (its scroll, in rows: the wheel moves it three a notch) and the highlighted row (as last drawn).
+    int PaletteFirstShown() const;
+    int PaletteHighlight() const;
     std::vector<std::string> PaletteTypes() const;
     bool PickPaletteRow(std::size_t index);
     /// Add a block of `type` at (x, y) as the list does: selected, and wired to the selected block (or the one added last) when
@@ -223,6 +229,46 @@ public:
     /// Templates: the names matching `query` at `level` (a VsLevelFilter) and taking one (it replaces the graph on screen).
     std::vector<std::string> TemplateNames(const std::string& query, int level) const;
     bool ApplyTemplate(const std::string& name);
+    // ---- "Build it for me" (OkayBuilder's page, docs/design/okaybuilder.md 7; the logic is okay::vs::builder::Session's) ----
+    /// Open the page at a step: 0 "What should this object do?", 1 the questions, 2 "Look before you build" (the preview and its
+    /// change list), 3 "In this script" (a row per built part, Check, Play). Graph > Build it for me... and the start screen open it at 0.
+    void OpenBuilder(int step = 0);
+    bool BuilderOpen() const;
+    int BuilderStep() const;
+    void CloseBuilder();
+    /// The rules the page lists (ids, in the page's order) and picking or dropping one (as its tick box does).
+    std::vector<std::string> BuilderRules() const;
+    bool BuilderPick(const std::string& ruleId, bool on);
+    /// The picks' labels, the questions shown on a pick's card now (names), answering one, and an answer as the card holds it.
+    std::vector<std::string> BuilderPicked() const;
+    std::vector<std::string> BuilderQuestions(const std::string& label) const;
+    bool BuilderAnswer(const std::string& label, const std::string& question, const std::string& value);
+    std::string BuilderAnswerOf(const std::string& label, const std::string& question) const;
+    /// "Also adds: ..." of a card, and every problem the page shows now (the cards' and the preview's), in their own sentences.
+    std::vector<std::string> BuilderAlsoAdds(const std::string& label) const;
+    std::vector<std::string> BuilderProblems();
+    /// The preview's change list in plain words (made now from the picks or the answers being changed; nothing is changed).
+    std::vector<std::string> BuilderPreviewRows();
+    /// Apply: the picks are built into the graph (or the section being changed is rebuilt) as ONE undo step; with the editor and a
+    /// selected object, the parts it lacks are added to it in the same step (Undo takes both back, Redo gives both again).
+    bool BuilderApply();
+    /// "In this script": one row per built part ("s2 Collect on touch: 1, Anything, yes - 5 blocks, 1 changed by hand"), and a row's
+    /// buttons: "change" (its questions again, then Apply), "rebuild", "remove", "mine" (Make it mine), "release" (the selected blocks
+    /// of it become yours). Each is one undo step.
+    std::vector<std::string> BuilderSectionRows() const;
+    bool BuilderSection(const std::string& section, const std::string& action);
+    /// What the last action said ("" none), and the rows of the last Rebuild / Remove / change.
+    const std::string& BuilderMessage() const;
+    std::vector<std::string> BuilderLastRows() const;
+    /// Saved setups (7.5): the project's (Assets/Builder/setups), saving the picks (or, with nothing picked, this script's own parts)
+    /// under a name, and loading one in place of the picks.
+    std::vector<std::string> BuilderSetups() const;
+    bool BuilderSaveSetup(const std::string& name);
+    bool BuilderLoadSetup(const std::string& name);
+    /// Check (the checker's problems, as ProblemLines) and Play (Config::startPlay; false with no editor).
+    std::vector<std::string> BuilderCheck();
+    bool BuilderPlay();
+
     /// Attach to Selected Object (the editor): false with no editor, no selected object, or when the graph could not be saved.
     bool AttachToSelected();
     /// File > Restore Previous Version: the earlier saves' labels, and putting one on screen (Undo takes it back).
@@ -252,6 +298,15 @@ public:
     /// list or text), "pin<block>_<input>" (an unwired input's slot or text), "qk<block>_<field>" / "q<block>_<field>" (a Quick
     /// block's key / other field), "addstep<block>", "case<block>", "newvar" and "addvar" (the saved values panel).
     bool FieldOnScreen(const std::string& id, float& x0, float& y0, float& x1, float& y1) const;
+    /// Where the paused game's bar drew its button `i` last frame (Open Its Graph when shown, Continue, Step, Step Into, Step Out, Stop
+    /// Play when the host has it). False when not drawn.
+    bool PausedButtonOnScreen(int i, float& x0, float& y0, float& x1, float& y1) const;
+    /// The right-click menu drawn last frame (a block's, a tab's, a comment frame's, Connect to...): where, and whether its rows
+    /// scroll (they are taller than the app). False when no menu was drawn.
+    bool MenuOnScreen(float& x0, float& y0, float& x1, float& y1, bool& scrolls) const;
+    /// The rows of an object or file picker opened from a block's slot, as drawn last frame (empty when none is open), and its search.
+    std::vector<std::string> PickerRows() const;
+    std::string PickerQuery() const;
 
     // ---- loading bars ----
     /// The work running now, one bar each: loading a large graph ("n of N nodes", then its wires), checking a large graph ("n of N
@@ -291,7 +346,8 @@ public:
     void SetUiScale(float scale);
     /// Open one of the app's dialogs as its menu or key would (screenshots and tests; UI round 13): "open" (File > Open), "saveas"
     /// (File > Save As), "prompt" (the "Save changes?" question, as closing a changed tab asks), "rename" (a comment frame's name:
-    /// a frame is put round the selection or the middle of the view), "recipes" (Pick a Recipe), "templates". False for other names.
+    /// a frame is put round the selection or the middle of the view), "recipes" (Pick a Recipe), "templates", "builder" (Build it for
+    /// me). False for other names.
     bool OpenDialog(const std::string& which);
 
     struct Impl;

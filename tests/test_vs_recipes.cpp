@@ -1,6 +1,7 @@
 // One-click recipes: each is small (node and wire budgets), loads clean, uses plain words, and really works when
 // run in a headless scene (the object moves, jumps, scores, opens, follows, speaks, sounds, loses).
 #include "test_framework.hpp"
+#include "vs_test_helpers.hpp"
 #include "VisualScriptRecipes.hpp"
 #include "okay/Scene/SceneSerializer.hpp"
 #include "VisualScriptTemplates.hpp"
@@ -30,16 +31,12 @@ const VsRecipe& R(const char* name) {
     return VsRecipes()[0];
 }
 VisualScriptComponent* Attach(Scene& scene, const VsRecipe& r) {
-    auto* go = scene.CreateGameObject("Thing");
-    go->AddComponent<MeshRenderer>()->mesh = Mesh::Cube();
-    VsAddTemplateComponents(go, r.add);
-    auto* vs = go->AddComponent<VisualScriptComponent>();
-    std::string err;
-    CHECK(vs->LoadFromText(r.graph, &err));
-    if (!err.empty()) std::printf("  %s: %s\n", r.name, err.c_str());
-    return vs;
+    return okaytest::AttachVs(scene, "Thing", r.graph, [&](GameObject* go) {
+        go->AddComponent<MeshRenderer>()->mesh = Mesh::Cube();
+        VsAddTemplateComponents(go, r.add);
+    }, true, r.name);
 }
-void Keys(std::initializer_list<char> down) { Input::FeedKeys(std::vector<char>(down)); }
+using okaytest::Keys;
 } // namespace
 
 int main() {
@@ -52,7 +49,18 @@ int main() {
 
     CHECK(VsRecipeCount() >= 6 && VsRecipeCount() <= 16);
     int totalNodes = 0, totalWires = 0, oldNodes = 0, oldWires = 0;
+    int ruleRecipes = 0;
     for (const VsRecipe& r : VsRecipes()) {
+        if (r.setup[0]) {   // an OkayBuilder rule covers it (design note 11.6): its graph is exactly what the rule makes, no budget
+            ++ruleRecipes;
+            CHECK(!r.graph.empty() && r.graph == VsRuleGraph(r.setup));
+            CHECK(r.graph.find("Qb") == std::string::npos);   // real blocks, not the Quick block it used to be
+            CHECK(r.maxNodes == 0 && r.maxWires == 0 && !r.oldTemplate[0]);
+            CHECK(VsGlossaryViolation(r.name).empty() && VsGlossaryViolation(r.blurb).empty() && VsGlossaryViolation(r.needs).empty());
+            for (const auto& is : okay::vs::ValidateGraphText(r.graph)) CHECK(is.severity != 0);
+            std::printf("  %-28s %d blocks from its rule\n", r.name, VsGraphNodeCount(r.graph));
+            continue;
+        }
         const int n = VsGraphNodeCount(r.graph), w = VsGraphWireCount(r.graph);
         CHECK(n <= r.maxNodes);
         CHECK(w <= r.maxWires);
@@ -95,6 +103,42 @@ int main() {
         if (const VsTemplate* t = VsTemplateNamed(name))
             std::printf("  template %-16s %2d nodes, %2d wires\n", name, VsGraphNodeCount(t->graph), VsGraphWireCount(t->graph));
 
+    CHECK(ruleRecipes == 2);   // Move with arrow keys, Collect coins and score
+    // The same result as the Quick block each recipe was before (design note 11.6: the old entry is deleted only for a behaviour its
+    // rule fully covers): the same distance for the same keys, and the same score and hiding for a touch.
+    {
+        auto moved = [](const std::string& graph, const std::vector<char>& keys) {
+            Scene scene("Same");
+            auto* vs = okaytest::AttachVs(scene, "Thing", graph, [](GameObject*) {}, true, "same");
+            scene.Start();
+            Keys({}); scene.Update(0.1f);
+            Input::FeedKeys(keys);
+            for (int i = 0; i < 20; ++i) { Input::FeedKeys(keys); scene.Update(0.05f); }
+            Keys({});
+            return vs->gameObject->transform->localPosition;
+        };
+        const std::string quick = "node 1 QbMoveWithKeys\npos 1 40 40\ndefault 1 0 arrows\ndefault 1 1 5\n";
+        for (const std::vector<char>& keys : std::vector<std::vector<char>>{{Input::KeyFromName("right")}, {Input::KeyFromName("left")},
+                                                                         {Input::KeyFromName("up")}, {Input::KeyFromName("down")},
+                                                                         {Input::KeyFromName("right"), Input::KeyFromName("up")}, {'d'}, {}}) {
+            const Vec3 a = moved(R("Move with arrow keys").graph, keys), b = moved(quick, keys);
+            CHECK(std::fabs(a.x - b.x) < 1e-4f && std::fabs(a.y - b.y) < 1e-4f && std::fabs(a.z - b.z) < 1e-4f);
+        }
+        auto touched = [](const std::string& graph, float& score, bool& active) {
+            Scene scene("Same");
+            auto* vs = okaytest::AttachVs(scene, "Coin", graph, [](GameObject* go) { VsAddTemplateComponents(go, "Trigger,Audio"); }, true, "same");
+            scene.Start();
+            vs->OnTriggerEnter3D(nullptr);
+            scene.Update(0.016f);
+            vs->OnTriggerEnter3D(nullptr);
+            score = okay::vs::SceneVariables(&scene)["score"].AsFloat();
+            active = vs->gameObject->active;
+        };
+        float s1 = 0, s2 = 0; bool a1 = true, a2 = true;
+        touched(R("Collect coins and score").graph, s1, a1);
+        touched("node 1 QbCollectOnTouch\npos 1 40 40\ndefault 1 0 1\n", s2, a2);
+        CHECK(s1 == s2 && a1 == a2 && s1 >= 1.0f && !a1);
+    }
     {   // Move with arrow keys: D slides it to the right, with no wire for the key or the speed.
         Scene scene("Move");
         auto* vs = Attach(scene, R("Move with arrow keys"));

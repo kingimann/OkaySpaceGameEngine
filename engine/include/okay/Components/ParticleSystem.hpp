@@ -22,6 +22,21 @@ struct ParticleGround {
     float half = 0.0f;   ///< half the terrain's side, in its local units
 };
 
+/// Round 16 (docs/rendering/okay_renderer.md "Round 16" (b)): what a camera saw of a scene, coarse, for particles that
+/// collide with it (ParticleSystem::collideSeen). A renderer writes it from a small distance picture it read back without
+/// waiting (one or two frames late); the particle systems of that scene only read it. One a program (the last camera that
+/// drew a scene with such particles; probe captures do not write it).
+struct ParticleSeenDepth {
+    const void* scene = nullptr;    ///< the scene it was drawn from (null: nothing yet)
+    Mat4 viewProj = Mat4::Identity();      ///< world -> clip (OpenGL's: x, y, z in -1..1) when it was drawn
+    Mat4 invViewProj = Mat4::Identity();
+    Vec3 eye{0, 0, 0};
+    int width = 0, height = 0;
+    std::vector<float> distance;    ///< metres from the eye per texel, rows from the bottom (clip y -1 first); 0: nothing
+    std::uint64_t serial = 0;       ///< new for every picture written
+    static ParticleSeenDepth& Current() { static ParticleSeenDepth d; return d; }
+};
+
 /// A colour gradient of up to `kMaxStops` (time, colour) stops over a 0..1
 /// range, linearly blended (no separate alpha track).
 /// `count == 0` means "unused" (callers fall back to their start/end colours).
@@ -126,7 +141,7 @@ struct ParticleCurve {
 /// Deterministic for a given seed. Particles are drawn as
 /// small world-space quads (position + size + colour), so the renderer only
 /// needs those three fields and nothing here breaks the existing draw path.
-class ParticleSystem : public Behaviour {
+class ParticleSystem final : public Behaviour {
 public:
     /// Where new particles spawn and which way they're flung.
     ///   Point  — all from the emitter origin (classic).
@@ -210,6 +225,24 @@ public:
     /// Soft edges: a particle fades out over this many metres where it meets the ground or an object, instead of
     /// being cut off along a hard line. 0 = the hard line.
     float softness = 0.3f;
+    /// Round 12: the particles block part of the sun's and the lamps' light (a puff lets through 1 - its opacity), so
+    /// smoke and dust cast soft, partial shadows. Off for what glows (fire, sparks, magic) and thin streaks (rain).
+    bool  castShadows = true;
+
+    // ---- Flipbook (round 15; docs/rendering/okay_renderer.md "Round 15" (b)) ----
+    /// The picture is a grid of frames, sheetColumns across and sheetRows down, read left to right and top to bottom
+    /// (fire, smoke or explosion sheets). Each particle plays the frames over its life, sheetCycles times. 1 x 1: the
+    /// whole picture, as before.
+    int   sheetColumns = 1;
+    int   sheetRows = 1;
+    float sheetCycles = 1.0f;
+    /// Mix each frame into the next as the particle ages, so the animation runs smoothly instead of stepping (OkayRenderer;
+    /// the old renderers step).
+    bool  sheetBlend = true;
+    /// The frame grid held to 1..64 a side; whether the picture is a flipbook (more than one frame).
+    int SheetColumns() const { return sheetColumns < 1 ? 1 : (sheetColumns > 64 ? 64 : sheetColumns); }
+    int SheetRows() const { return sheetRows < 1 ? 1 : (sheetRows > 64 ? 64 : sheetRows); }
+    bool Flipbook() const { return SheetColumns() * SheetRows() > 1; }
 
     // ---- Over-lifetime ----
     Color endColor = Color::White;
@@ -272,6 +305,10 @@ public:
     /// turned and scaled with its object. A particle that comes down on a hill stops or bounces there and slides
     /// down the slope (Bounce, Friction and Life Loss as for the plane). Off by default.
     bool  collideTerrain = false;
+    /// Round 16: with `collision` on, also bounce off what the camera sees (ParticleSeenDepth: a coarse distance picture of
+    /// the last frame, so any drawn surface counts: walls, props, characters). Only where the camera saw it: a particle off
+    /// the screen or behind something else passes through. Off by default.
+    bool  collideSeen = false;
 
     std::uint64_t seed = 1234567u;
 
@@ -327,13 +364,14 @@ public:
         simulationSpace = SimulationSpace::World; inheritVelocity = 0.0f;
         noiseStrength = 0.0f; noiseFrequency = 1.0f; noiseScroll = 0.5f;
         orbitSpeed = 0.0f; orbitAxis = {0.0f, 1.0f, 0.0f}; vortexStrength = 0.0f; vortexPull = 0.0f;
-        collision = false; collideTerrain = false;
+        collision = false; collideTerrain = false; collideSeen = false;
         // Smoke, rain, snow and dust take the scene's light; what glows by itself (below) does not.
-        lighting = 1.0f; receiveShadows = true; softness = 0.3f;
+        lighting = 1.0f; receiveShadows = true; softness = 0.3f; castShadows = true;
         auto& G = colorGradient;
         switch (which) {
             case Preset::Fire:   // rising tongues: white-hot core -> orange -> red smoke, flickering
                 lighting = 0.0f;   // it shines by itself
+                castShadows = false;   // (light, not smoke: no shadow)
                 emissionRate = 60; maxParticles = 400;
                 shape = Shape::Circle; shapeRadius = 0.25f;
                 startLifetime = 0.9f; startLifetimeRandom = 0.3f;
@@ -362,6 +400,7 @@ public:
                 break;
             case Preset::Sparks: // fast streaks that arc down under gravity and cool
                 lighting = 0.0f; softness = 0.0f;   // glowing, and too thin for a soft edge
+                castShadows = false;
                 emissionRate = 90; maxParticles = 500;
                 startLifetime = 0.6f; startLifetimeRandom = 0.2f;
                 startSize = 0.08f; startSizeRandom = 0.03f;
@@ -374,6 +413,7 @@ public:
                 break;
             case Preset::Explosion: // one big burst every 2 s: flash -> fireball -> drifting smoke
                 lighting = 0.0f;   // the fireball shines by itself (its last smoke with it: one setting per system)
+                castShadows = false;
                 emissionRate = 0; maxParticles = 300;
                 burstCount = 150; burstTime = 0.0f; duration = 2.0f; loop = true;
                 shape = Shape::Sphere; shapeRadius = 0.3f;
@@ -390,6 +430,7 @@ public:
                 break;
             case Preset::Rain:   // fast streaks falling through a wide box
                 softness = 0.0f;   // thin streaks: a soft edge would only hide them near the ground
+                castShadows = false;   // (and too thin for a shadow worth drawing)
                 emissionRate = 300; maxParticles = 2000;
                 shape = Shape::Box; boxSize = {12, 0.1f, 12};
                 startLifetime = 1.6f; startLifetimeRandom = 0.2f;
@@ -411,6 +452,7 @@ public:
                 break;
             case Preset::Magic:  // violet-to-cyan motes circling and twinkling around the emitter
                 lighting = 0.0f;
+                castShadows = false;   // glowing motes
                 emissionRate = 40; maxParticles = 400;
                 shape = Shape::Sphere; shapeRadius = 0.6f;
                 startLifetime = 1.6f; startLifetimeRandom = 0.5f;
@@ -445,7 +487,11 @@ public:
         Restart();
     }
 
+    /// The seconds of the last Update (runtime; the renderer's motion picture moves each particle back by its velocity
+    /// times this, round 12).
+    float LastStep() const { return m_lastStep; }
     void Update(float dt) override {
+        m_lastStep = std::isfinite(dt) && dt > 0.0f ? dt : 0.0f;
         EnsurePool();   // Max Particles (or the game's particle limit) changed since the pool was made
 
         // Track the emitter's motion: its velocity (for inheritVelocity) and, in
@@ -524,6 +570,7 @@ public:
         // Terrains to bounce off: their matrices are taken once per frame.
         bool hitTerrain = false;
         if (collision && collideTerrain) { GatherGround(); hitTerrain = !m_ground.empty(); }
+        const bool hitSeen = collision && collideSeen && SeenReady();   // round 16
         for (Particle& p : m_particles) {
             if (!p.alive) continue;
             p.life -= dt;
@@ -580,9 +627,13 @@ public:
             }
             // Terrain collision: lift the particle back onto the surface, take away the speed into the ground
             // (keeping Bounce of it, pointing out) and lose Friction of the speed along the ground.
-            if (hitTerrain) {
+            // Round 16: else what the camera saw: a particle that went behind a seen surface (by less than the surface's
+            // depth allowance) is put back on it, with the same response.
+            if (hitTerrain || hitSeen) {
                 Vec3 surf, nrm;
-                if (GroundHit(p.position, surf, nrm)) {
+                const bool onGround = hitTerrain && GroundHit(p.position, surf, nrm);
+                const bool onSeen = !onGround && hitSeen && SeenHit(p.position, surf, nrm);
+                if (onGround || onSeen) {
                     p.position = surf;
                     const float vn = Vec3::Dot(p.velocity, nrm);
                     if (vn < 0.0f) {
@@ -590,6 +641,7 @@ public:
                         p.velocity = along - nrm * (vn * Mathf::Clamp01(bounce));
                         if (collisionLifeLoss > 0.0f) p.life -= p.maxLife * Mathf::Clamp01(collisionLifeLoss);
                     }
+                    if (onSeen) ++m_seenHits;
                 }
             }
             float t = 1.0f - Mathf::Clamp01(p.life / p.maxLife);   // 0 at birth -> 1 at death
@@ -612,6 +664,8 @@ public:
         }
     }
 
+    /// Round 16: particles put back on a surface the camera saw (collideSeen), since the system was made.
+    std::uint64_t SeenHits() const { return m_seenHits; }
     int AliveCount() const {
         int n = 0;
         for (const Particle& p : m_particles) if (p.alive) ++n;
@@ -634,6 +688,11 @@ private:
     void GatherGround();
     /// The highest terrain surface above `pos` that `pos` is below: the world point on it and its unit normal.
     bool GroundHit(const Vec3& pos, Vec3& surface, Vec3& normal) const;
+    /// Round 16: whether ParticleSeenDepth::Current() holds a picture of this system's scene.
+    bool SeenReady() const;
+    /// Round 16: `pos` is behind a surface the camera saw (by at most a quarter of its distance plus 0.3 m): the point on that
+    /// surface along the camera's ray (a centimetre in front) and its normal from the neighbouring texels, facing the camera.
+    bool SeenHit(const Vec3& pos, Vec3& surface, Vec3& normal) const;
     /// Make the pool match SafeMax(): grow with dead slots, or shrink (the particles beyond the new size go).
     void EnsurePool() {
         const std::size_t want = (std::size_t)SafeMax();
@@ -747,12 +806,14 @@ private:
 
     std::vector<Particle> m_particles;
     std::vector<ParticleGround> m_ground;   // terrains this frame (collideTerrain)
+    std::uint64_t m_seenHits = 0;           // round 16: particles put back on a seen surface (collideSeen), all time
     bool m_playOnReuse = true, m_awake = false;   // `playing` as the object was made (a pool puts it back)
     float m_accum = 0.0f;
     float m_age = 0.0f;        // seconds into the current cycle
     bool  m_burstFired = false;
     Random m_rng;
     // Emitter motion tracking (inheritVelocity + Local space).
+    float m_lastStep = 0.0f;   // round 12: LastStep()
     float m_time = 0.0f;       // total simulated seconds (scrolls the noise field)
     bool  m_hasLast = false;
     Vec3  m_lastOrigin{0.0f, 0.0f, 0.0f};

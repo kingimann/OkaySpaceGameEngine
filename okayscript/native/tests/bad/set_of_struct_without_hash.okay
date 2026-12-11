@@ -1,0 +1,12 @@
+module set_of_struct_without_hash
+
+// A Set finds its values by their hash, as a Map finds its keys: a struct without a Hash() method cannot be in one.
+
+struct P {
+    public int x
+}
+
+function main() {
+    Set<P> s = Set<P>()
+    s.Add(P{x = 1})
+}

@@ -1,0 +1,66 @@
+module iface_param_constraint
+
+// A constraint on an interface's own type parameter (design note 122): `Ranked<T: Ordered>` is an interface only for
+// types T that can be compared, so its default bodies may compare T values.
+interface Ranked<T: Ordered> {
+    function Count(this) -> unsigned long
+    function At(this, unsigned long i) -> T
+    function Best(this) -> T {
+        T best = At(0)
+        for i in 1..Count() {
+            if (At(i) > best) {
+                best = At(i)
+            }
+        }
+        return best
+    }
+}
+
+struct Scores : Ranked<long> {
+    public long[4] values
+    public function Count(this) -> unsigned long {
+        return 4
+    }
+    public function At(this, unsigned long i) -> long {
+        return values[i]
+    }
+}
+
+struct Words : Ranked<string_view> {
+    public string_view[3] items
+    public function Count(this) -> unsigned long {
+        return 3
+    }
+    public function At(this, unsigned long i) -> string_view {
+        return items[i]
+    }
+}
+
+// a generic struct passes its own constrained parameter on
+struct Pair<T: Ordered> : Ranked<T> {
+    public T a
+    public T b
+    public function Count(this) -> unsigned long {
+        return 2
+    }
+    public function At(this, unsigned long i) -> T {
+        return if (i == 0) a else b
+    }
+}
+
+// a constraint that names the interface
+function Top<T: Ordered, R: Ranked<T>>(R r) -> T {
+    return r.Best()
+}
+
+function main() {
+    Scores s = Scores { values = [3, 9, -2, 7] }
+    print(s.Best())                            // 9
+    Words w = Words { items = ["pear", "apple", "plum"] }
+    print(w.Best())                            // plum
+    Pair<double> p = Pair<double> { a = 1.5, b = 0.5 }
+    print(p.Best())                            // 1.5
+    Ranked<long> r = s
+    print(r.Best())                            // 9
+    print(Top<long, Scores>(s))                // 9
+}

@@ -22,8 +22,13 @@ trap 'rm -rf "$W"' EXIT
 pass=0
 fail=0
 bad() { echo "FAIL both $1"; fail=$((fail + 1)); }
+# <dir>/<name>.flags, if there, holds options given to both commands before the file (`-D NAME=VALUE`, design note 195)
 # run <command> <dir> <file>: output (stdout and stderr) to $W/out, exit code to rc
-run() { (cd "$HERE/$2" && timeout 60 "$OK" "$1" "$3" > "$W/out" 2>&1); rc=$?; }
+run() {
+  local flags=()
+  [[ -f "$HERE/$2/${3%.okay}.flags" ]] && read -r -a flags < "$HERE/$2/${3%.okay}.flags"
+  (cd "$HERE/$2" && timeout 60 "$OK" "$1" "${flags[@]}" "$3" > "$W/out" 2>&1); rc=$?
+}
 # the line of the first "<file>:<line>:<column>:" in $W/out ("" when there is none)
 where() { grep -o -m1 -E "^$1:[0-9]+:[0-9]+:" "$W/out" | cut -d: -f2; }
 

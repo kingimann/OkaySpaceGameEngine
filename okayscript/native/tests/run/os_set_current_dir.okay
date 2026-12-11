@@ -1,0 +1,54 @@
+module os_set_current_dir
+import okay.os
+import okay.fs
+
+// design note 171: os.SetCurrentDir. Inside $OKAY_TEST_DIR: go into a new folder, make a file by a relative name and
+// find it by the full one, come back with "..", and the errors (a missing folder is NotFound, a file NotAFolder; the
+// current folder is unchanged after a failure). Linux chdir(2); Windows SetCurrentDirectoryW (the stand-ins here).
+
+function main() {
+    string base = string("")
+    if (!os.Env("OKAY_TEST_DIR", ref base)) {
+        print("no OKAY_TEST_DIR")
+        return
+    }
+    try {
+        string start = try os.CurrentDir()
+        string inner = fs.Join(base.AsStr(), "inner")
+        try fs.MakeDir(inner.AsStr())
+        try os.SetCurrentDir(inner.AsStr())
+        string here = try os.CurrentDir()
+        print($"inside: {fs.FileName(here.AsStr())}")
+        try fs.WriteAll("note.txt", "hello")
+        string full = fs.Join(inner.AsStr(), "note.txt")
+        print($"found by the full path: {fs.Exists(full.AsStr())}")
+        try os.SetCurrentDir("..")
+        string up = try os.CurrentDir()
+        print($"back up: {fs.Normalize(up.AsStr()) == fs.Normalize(base.AsStr())}")
+        try os.SetCurrentDir(start.AsStr())
+    } catch (os.IoError e) {
+        print($"unexpected: {os.ErrorText(e)}")
+    }
+    string before = string("")
+    try {
+        before = try os.CurrentDir()
+        string missing = fs.Join(base.AsStr(), "missing")
+        try os.SetCurrentDir(missing.AsStr())
+        print("missing folder: no error")
+    } catch (os.IoError e) {
+        print($"missing folder: {os.ErrorText(e)}")
+    }
+    try {
+        string file = fs.Join(base.AsStr(), "inner/note.txt")
+        try os.SetCurrentDir(file.AsStr())
+        print("a file: no error")
+    } catch (os.IoError e) {
+        print($"a file: {os.ErrorText(e)}")
+    }
+    try {
+        string after = try os.CurrentDir()
+        print($"unchanged after the failures: {after == before}")
+    } catch (os.IoError e) {
+        print($"unexpected: {os.ErrorText(e)}")
+    }
+}

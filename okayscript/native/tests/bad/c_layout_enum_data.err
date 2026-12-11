@@ -1,0 +1,1 @@
+bad/c_layout_enum_data.okay:10:11: error OS2130: `shape` of the @c_layout struct Holder cannot be a Shape: an enum with data (or a `T?`) is a tag and the data of one case, which C has no one type for; a plain enum is its number type

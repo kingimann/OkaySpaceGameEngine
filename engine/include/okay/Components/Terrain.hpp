@@ -16,6 +16,7 @@ struct TerrainLayer {
     std::string texture;           ///< picture file (empty = just the tint colour)
     Color       tint{1, 1, 1, 1};  ///< multiplies the picture (or is the colour when there is none)
     float       tiling = 8.0f;     ///< how many times the picture repeats across the whole terrain
+    std::string normalMap;         ///< round 14: the layer's own normal picture (empty: none; OkayRenderer's per-pixel layers only)
 };
 
 /// A heightmap terrain like Terrain: a square grid of height samples you
@@ -23,7 +24,7 @@ struct TerrainLayer {
 /// rendered as a mesh built from the heights. It lives next to a MeshRenderer and
 /// (re)builds that renderer's mesh whenever it changes — so the existing 3D
 /// pipeline (editor view + player) draws it for free.
-class Terrain : public Component {
+class Terrain final : public Component {
 public:
     int   resolution = 64;     // cells per side; (resolution+1)^2 vertices (higher = smoother)
     float size = 50.0f;        // world width & depth (centered on the object)
@@ -68,6 +69,28 @@ public:
     static constexpr int kMaxLayers = 4;
     std::vector<TerrainLayer> layers;
     int splatResolution = 512;           ///< size of the baked ground picture (64..4096)
+    /// "Height Blend" (round 13): where two layers are both painted, the higher parts of each picture push through the
+    /// other instead of the two fading evenly (stones stand out of sand). 0: the plain blend by weight; up to 1: how much
+    /// a picture's height (its alpha where the picture has see-through parts, else the brightness of the tinted picture) adds to its weight.
+    /// OkayRenderer blends per pixel with it; the baked ground picture the other renderers draw uses the same rule.
+    float layerHeightBlend = 0.0f;
+    /// The blend rule of the layers (one rule for the bake and OkayRenderer's lit.okayshader): `w` the painted weights
+    /// (0..1, summing to 1), `h` each picture's height there (0..1), `n` layers (at most kMaxLayers); `out` the share of
+    /// each layer's colour (summing to 1). With `depth` 0 the shares are the weights. Otherwise each layer scores
+    /// w + depth x h, and a layer with weight keeps max(score - (best score - 0.1), 0) x w of it: within 0.1 of the best
+    /// score layers mix, further below they drop out.
+    static void BlendLayers(const float* w, const float* h, int n, float depth, float* out);
+    /// A layer's height at a texel: the picture's alpha when the picture has see-through parts (`alphaHeight`), else the
+    /// brightness (Rec. 709 luma of the stored values) of `texel`, the picture's colour times the tint (the tint alone
+    /// without a picture).
+    static float LayerHeight(const Color& texel, bool alphaHeight);
+    /// Whether a picture has any texel with alpha under 1 (its alpha is then read as height).
+    static bool PictureHasAlpha(const Image& img);
+    /// The painted weights as a picture for the renderers ("@terrainweights:N", Dim() x Dim(), layer k in channel k,
+    /// texel (x, z) the vertex's weight; linear values, not colours). Kept current by the bake; empty without layers.
+    const std::string& WeightsName() const { return weightsName_; }
+    /// Whether layer `k`'s picture gives its height by its alpha (found at the last whole bake).
+    bool LayerAlphaHeight(int k) const { return k >= 0 && k < kMaxLayers && layerAlphaHeight_[k]; }
 
     /// Add a layer (at most kMaxLayers). The first is the base and covers everything.
     /// Returns its index, or -1 when full.
@@ -222,6 +245,9 @@ public:
 
 private:
     std::string splatName_;
+    std::string weightsName_;
+    bool layerAlphaHeight_[kMaxLayers] = {};
+    void UpdateWeights(int x0, int z0, int x1, int z1);   ///< copy vertices x0..x1, z0..z1 of `splat` into the weights picture
     int  splatSized_ = 0;                ///< resolution the baked picture was made at
     void ResetSplat();                   ///< weights for the current layers: base = full
     void BakeRect(int x0, int y0, int x1, int y1);

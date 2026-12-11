@@ -1,0 +1,11 @@
+// One List item lent twice to one call, found while running (design note 146): the native panic.
+function Swap(ref long a, ref long b) {
+    long t = a
+    a = b
+    b = t
+}
+List<long> xs = [1, 2, 3]
+unsigned long i = 1
+unsigned long j = 1
+Swap(ref xs[i], ref xs[j])
+print(xs[1])

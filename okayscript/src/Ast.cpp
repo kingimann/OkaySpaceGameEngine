@@ -2,6 +2,9 @@
 #include "okayscript/Ast.hpp"
 #include "okayscript/Environment.hpp"
 #include "okayscript/Value.hpp"
+#include "okayscript/Error.hpp"
+#include <functional>
+#include <set>
 
 namespace okayscript {
 
@@ -57,6 +60,7 @@ std::string CallExpr::Dump() const {
     }
     return s + ")";
 }
+std::string CatchExpr::Dump() const { return "(catch " + e->Dump() + " " + orElse->Dump() + ")"; }
 std::string TernaryExpr::Dump() const { return "(? " + cond->Dump() + " " + a->Dump() + " " + b->Dump() + ")"; }
 std::string ArrayExpr::Dump() const { return "(list" + ArgList(elems) + ")"; }
 std::string MapExpr::Dump() const {
@@ -87,8 +91,8 @@ std::string VarDeclStmt::Dump() const {
            " " + n + " " + Opt(init) + ")";
 }
 std::string ReturnStmt::Dump() const { return "(return " + Opt(e) + ")"; }
-std::string BreakStmt::Dump() const { return "(break)"; }
-std::string ContinueStmt::Dump() const { return "(continue)"; }
+std::string BreakStmt::Dump() const { return label.empty() ? "(break)" : "(break " + label + ")"; }
+std::string ContinueStmt::Dump() const { return label.empty() ? "(continue)" : "(continue " + label + ")"; }
 std::string ThrowStmt::Dump() const { return "(throw " + Opt(e) + ")"; }
 std::string TryStmt::Dump() const {
     return "(try " + DumpList(body) + (hasCatch ? " (catch " + (catchVar.empty() ? std::string("_") : catchVar) + " " + DumpList(catchB) + ")" : "") +
@@ -115,7 +119,11 @@ std::string SwitchStmt::Dump() const {
 std::string ForStmt::Dump() const {
     return "(for " + (init ? init->Dump() : std::string("nil")) + " " + Opt(cond) + " " + Opt(step) + " " + DumpList(body) + ")";
 }
-std::string ForEachStmt::Dump() const { return "(foreach " + var + " " + iterable->Dump() + " " + DumpList(body) + ")"; }
+std::string ForEachStmt::Dump() const {
+    if (rangeEnd) return std::string(repeatCount ? "(repeat " : "(for-range " + var + " ") + iterable->Dump() + " " +
+                         rangeEnd->Dump() + " " + DumpList(body) + ")";
+    return "(foreach " + var + " " + iterable->Dump() + " " + DumpList(body) + ")";
+}
 std::string MultiStmt::Dump() const {
     std::string s = "(multi";
     for (auto& st : list) s += " " + st->Dump();
@@ -153,7 +161,13 @@ template <class FE, class FL, class FS> void StmtChildren(const Stmt& st, FE exp
             list(s.body);
             break;
         }
-        case StmtKind::ForEach: { auto& s = static_cast<const ForEachStmt&>(st); expr(*s.iterable); list(s.body); break; }
+        case StmtKind::ForEach: {
+            auto& s = static_cast<const ForEachStmt&>(st);
+            if (s.rangeEnd) expr(*s.rangeEnd);   // a range's end is worked out first
+            expr(*s.iterable);
+            list(s.body);
+            break;
+        }
         case StmtKind::Multi: list(static_cast<const MultiStmt&>(st).list); break;
         case StmtKind::Destructure: expr(*static_cast<const DestructureStmt&>(st).init); break;
         case StmtKind::Import: case StmtKind::Break: case StmtKind::Continue: break;
@@ -178,6 +192,7 @@ template <class FE> void ExprChildren(const Expr& ex, FE expr) {
         case ExprKind::MethodCall: { auto& e = static_cast<const MethodCallExpr&>(ex); expr(*e.obj); all(e.args); break; }
         case ExprKind::Call: all(static_cast<const CallExpr&>(ex).args); break;
         case ExprKind::Ternary: { auto& e = static_cast<const TernaryExpr&>(ex); expr(*e.cond); expr(*e.a); expr(*e.b); break; }
+        case ExprKind::Catch: { auto& e = static_cast<const CatchExpr&>(ex); expr(*e.e); expr(*e.orElse); break; }
         case ExprKind::Array: all(static_cast<const ArrayExpr&>(ex).elems); break;
         case ExprKind::Map: all(static_cast<const MapExpr&>(ex).values); break;
         case ExprKind::Index: { auto& e = static_cast<const IndexExpr&>(ex); expr(*e.arr); expr(*e.index); break; }
@@ -215,7 +230,12 @@ struct LocalNameWalker {
                     break;
                 }
                 case StmtKind::Try: { auto& s = static_cast<const TryStmt&>(st); if (!s.catchVar.empty()) Add(s.catchVar); break; }
-                case StmtKind::ForEach: Add(static_cast<const ForEachStmt&>(st).var); break;
+                case StmtKind::ForEach: {
+                    auto& s = static_cast<const ForEachStmt&>(st);
+                    if (!s.var.empty()) Add(s.var);
+                    if (s.rangeEnd) { Add(s.counterVar); Add(s.endVar); }
+                    break;
+                }
                 case StmtKind::Destructure: {
                     auto& s = static_cast<const DestructureStmt&>(st);
                     if (s.declare) for (auto& n : s.names) if (!n.empty()) Add(n);
@@ -285,7 +305,12 @@ struct UseWalker {
         switch (st.kind) {   // the names a statement writes
             case StmtKind::VarDecl: Use(static_cast<const VarDeclStmt&>(st).n); break;
             case StmtKind::Try: { auto& s = static_cast<const TryStmt&>(st); if (!s.catchVar.empty()) Use(s.catchVar); break; }
-            case StmtKind::ForEach: Use(static_cast<const ForEachStmt&>(st).var); break;
+            case StmtKind::ForEach: {
+                auto& s = static_cast<const ForEachStmt&>(st);
+                if (!s.var.empty()) Use(s.var);
+                if (s.rangeEnd) { Use(s.counterVar); Use(s.endVar); }
+                break;
+            }
             case StmtKind::Destructure:
                 for (auto& n : static_cast<const DestructureStmt&>(st).names) if (!n.empty()) Use(n);
                 break;
@@ -326,6 +351,291 @@ struct UseWalker {
     }
 };
 } // namespace
+
+// ---- Set before it is read (design note 145) ---------------------------------------------------------------------
+// The native checker's rule (Check.cpp IsSet, MarkSet, Merge), on the VM's syntax tree: a variable declared with a type
+// and no value is "unset" until every path to a read has set it. `if` joins its two sides; a loop's body may run no
+// time (`while (true)` and `for (;;)` end only by `break`; `do` runs its body once); a `switch` without `default` may
+// run no case; `return`, `break`, `continue`, `throw` and `panic(..)` end a path; a value set inside `&&`, `||`, `??`
+// or one side of `?:` is not set after it; a lambda may be made only once what it uses is set.
+namespace {
+struct SetFlow {
+    std::set<std::string> unset;   ///< the names declared without a value that some path to here has not set
+    bool dead = false;             ///< no path reaches here
+};
+SetFlow Join(const SetFlow& a, const SetFlow& b) {
+    if (a.dead) return b;
+    if (b.dead) return a;
+    SetFlow m = a;
+    m.unset.insert(b.unset.begin(), b.unset.end());
+    return m;
+}
+bool IsTrue(const Expr* e) { return !e || (e->kind == ExprKind::Bool && static_cast<const BoolExpr*>(e)->v); }
+struct SetWalker {
+    SetFlow flow;
+    struct Target { std::string label; bool isSwitch; std::vector<SetFlow> breaks, continues; };
+    std::vector<Target> targets;
+    int line = 0, column = 0;   // the statement being walked (for a read that keeps no column of its own)
+
+    [[noreturn]] static void Unset(const std::string& n, int l, int c) {
+        throw ScriptError("error OS2007: `" + n + "` is used before it is set", l, c);
+    }
+    void Read(const std::string& written, int l, int c) {
+        const std::string n = BaseName(written);
+        if (flow.dead || n.empty() || !flow.unset.count(n)) return;
+        if (l == 0) l = line, c = column;
+        else if (l == line && c == 0) c = column;
+        Unset(n, l, c);
+    }
+    void Set(const std::string& n) { flow.unset.erase(n); }
+    void List(const StmtList& l) { for (auto& s : l) S(*s); }
+    Target* Find(const std::string& label, bool cont) {
+        for (auto it = targets.rbegin(); it != targets.rend(); ++it) {
+            if (cont && it->isSwitch) continue;
+            if (label.empty() ? true : it->label == label) return &*it;
+        }
+        return nullptr;
+    }
+    // A loop's body from `entry`; the flow after it: only its `break`s when `forever`, else also `entry` (no round).
+    void Loop(const std::string& label, const SetFlow& entry, bool forever, const std::function<void()>& body) {
+        targets.push_back({label, false, {}, {}});
+        body();
+        Target t = std::move(targets.back());
+        targets.pop_back();
+        SetFlow after;
+        after.dead = true;
+        if (!forever) after = entry;
+        for (auto& b : t.breaks) after = Join(after, b);
+        flow = after;
+    }
+    void S(const Stmt& st) {
+        if (st.line > 0) { line = st.line; column = st.column; }
+        switch (st.kind) {
+            case StmtKind::VarDecl: {
+                auto& s = static_cast<const VarDeclStmt&>(st);
+                if (s.init) E(*s.init);
+                if (s.noValue && !flow.dead) flow.unset.insert(s.n);
+                else Set(s.n);
+                return;
+            }
+            case StmtKind::Expr: {
+                auto& e = *static_cast<const ExprStmt&>(st).e;
+                E(e);
+                if (e.kind == ExprKind::Call && static_cast<const CallExpr&>(e).name == "panic") flow.dead = true;
+                return;
+            }
+            case StmtKind::Return: { auto& s = static_cast<const ReturnStmt&>(st); if (s.e) E(*s.e); flow.dead = true; return; }
+            case StmtKind::Throw: { auto& s = static_cast<const ThrowStmt&>(st); if (s.e) E(*s.e); flow.dead = true; return; }
+            case StmtKind::Break: case StmtKind::Continue: {
+                const bool brk = st.kind == StmtKind::Break;
+                const std::string& label = brk ? static_cast<const BreakStmt&>(st).label : static_cast<const ContinueStmt&>(st).label;
+                if (Target* t = Find(label, !brk)) (brk ? t->breaks : t->continues).push_back(flow);
+                flow.dead = true;
+                return;
+            }
+            case StmtKind::If: {
+                auto& s = static_cast<const IfStmt&>(st);
+                E(*s.cond);
+                const SetFlow before = flow;
+                List(s.thenB);
+                const SetFlow thenEnd = flow;
+                flow = before;
+                List(s.elseB);
+                flow = Join(thenEnd, flow);
+                return;
+            }
+            case StmtKind::While: {
+                auto& s = static_cast<const WhileStmt&>(st);
+                E(*s.cond);
+                const SetFlow entry = flow;
+                Loop(s.label, entry, IsTrue(s.cond.get()), [&] { List(s.body); });
+                return;
+            }
+            case StmtKind::DoWhile: {
+                auto& s = static_cast<const DoWhileStmt&>(st);
+                targets.push_back({s.label, false, {}, {}});
+                List(s.body);
+                for (auto& c : targets.back().continues) flow = Join(flow, c);
+                E(*s.cond);
+                Target t = std::move(targets.back());
+                targets.pop_back();
+                SetFlow after = flow;
+                if (IsTrue(s.cond.get())) after.dead = true;
+                for (auto& b : t.breaks) after = Join(after, b);
+                flow = after;
+                return;
+            }
+            case StmtKind::For: {
+                auto& s = static_cast<const ForStmt&>(st);
+                if (s.init) S(*s.init);
+                if (s.cond) E(*s.cond);
+                const SetFlow entry = flow;
+                Loop(s.label, entry, IsTrue(s.cond.get()), [&] {
+                    List(s.body);
+                    for (auto& c : targets.back().continues) flow = Join(flow, c);
+                    if (s.step) E(*s.step);
+                });
+                return;
+            }
+            case StmtKind::ForEach: {
+                auto& s = static_cast<const ForEachStmt&>(st);
+                if (s.rangeEnd) E(*s.rangeEnd);
+                if (s.iterable) E(*s.iterable);
+                const SetFlow entry = flow;
+                Loop(s.label, entry, false, [&] { List(s.body); });
+                return;
+            }
+            case StmtKind::Switch: {
+                auto& s = static_cast<const SwitchStmt&>(st);
+                E(*s.subject);
+                const SetFlow entry = flow;
+                bool hasDefault = false;
+                SetFlow after;
+                after.dead = true;
+                targets.push_back({"", true, {}, {}});
+                for (auto& c : s.cases) {
+                    hasDefault = hasDefault || c.isDefault;
+                    flow = entry;
+                    if (c.match) E(*c.match);
+                    if (c.body.empty()) continue;   // shares the next case's statements
+                    List(c.body);
+                    after = Join(after, flow);
+                }
+                Target t = std::move(targets.back());
+                targets.pop_back();
+                for (auto& b : t.breaks) after = Join(after, b);
+                if (!hasDefault) after = Join(after, entry);
+                flow = after;
+                return;
+            }
+            case StmtKind::Try: {
+                auto& s = static_cast<const TryStmt&>(st);
+                const SetFlow entry = flow;
+                List(s.body);
+                if (s.hasCatch) {
+                    const SetFlow bodyEnd = flow;
+                    flow = entry;   // an error may come before anything in the body was set
+                    List(s.catchB);
+                    flow = Join(bodyEnd, flow);
+                }
+                if (s.hasFinally) List(s.finallyB);
+                return;
+            }
+            case StmtKind::Block: List(static_cast<const BlockStmt&>(st).body); return;
+            case StmtKind::Multi: List(static_cast<const MultiStmt&>(st).list); return;
+            case StmtKind::Destructure: {
+                auto& s = static_cast<const DestructureStmt&>(st);
+                if (s.init) E(*s.init);
+                for (auto& n : s.names) if (!n.empty()) Set(n);
+                return;
+            }
+            default:
+                StmtChildren(st, [&](const Expr& e) { E(e); }, [&](const StmtList& l) { List(l); }, [&](const Stmt& x) { S(x); });
+                return;
+        }
+    }
+    // `e` worked out on one path only: what it sets is not set after it.
+    void Maybe(const Expr& e) {
+        const SetFlow before = flow;
+        E(e);
+        flow = Join(before, flow);
+    }
+    void E(const Expr& ex) {
+        switch (ex.kind) {
+            case ExprKind::Var: {
+                auto& e = static_cast<const VarExpr&>(ex);
+                Read(e.n, e.line, e.column);
+                return;
+            }
+            case ExprKind::Assign: {
+                auto& e = static_cast<const AssignExpr&>(ex);
+                E(*e.value);
+                if (e.plain) Set(e.n);
+                else Read(e.n, e.line, 0);
+                return;
+            }
+            case ExprKind::NullishAssign: {
+                auto& e = static_cast<const NullishAssignExpr&>(ex);
+                Read(e.n, e.line, 0);
+                Maybe(*e.value);
+                return;
+            }
+            case ExprKind::EventOrCompound: {
+                auto& e = static_cast<const EventOrCompoundExpr&>(ex);
+                Read(e.name, e.line, 0);
+                E(*e.rhs);
+                return;
+            }
+            case ExprKind::Logical: { auto& e = static_cast<const LogicalExpr&>(ex); E(*e.l); Maybe(*e.r); return; }
+            case ExprKind::Coalesce: { auto& e = static_cast<const CoalesceExpr&>(ex); E(*e.l); Maybe(*e.r); return; }
+            case ExprKind::Ternary: {
+                auto& e = static_cast<const TernaryExpr&>(ex);
+                E(*e.cond);
+                const SetFlow before = flow;
+                E(*e.a);
+                const SetFlow aEnd = flow;
+                flow = before;
+                E(*e.b);
+                flow = Join(aEnd, flow);
+                return;
+            }
+            case ExprKind::Call: {
+                auto& e = static_cast<const CallExpr&>(ex);
+                Read(e.name, e.line, 0);   // a lambda kept in a variable
+                for (auto& a : e.args) E(*a);
+                return;
+            }
+            case ExprKind::Lambda: {
+                auto& e = static_cast<const LambdaExpr&>(ex);
+                for (auto& d : e.defaults) if (d) E(*d);
+                if (!flow.dead && !flow.unset.empty()) {   // what it uses of the code around it must be set by now
+                    std::unordered_set<std::string> used;
+                    UseWalker w{&used, &used};
+                    w.List(e.body);
+                    std::vector<std::string> own(e.params.begin(), e.params.end());
+                    std::unordered_set<std::string> statics;
+                    CollectBodyLocals(e.body, own, statics);
+                    const std::unordered_set<std::string> mine(own.begin(), own.end());
+                    for (const std::string& n : flow.unset)
+                        if (used.count(n) && !mine.count(n)) Unset(n, e.line, e.column);
+                }
+                SetWalker inner;   // its own body: a function of its own
+                inner.line = e.line;
+                inner.List(e.body);
+                return;
+            }
+            default:
+                ExprChildren(ex, [&](const Expr& x) { E(x); });
+                return;
+        }
+    }
+};
+void CheckBody(const StmtList& body, int& bestLine, int& bestCol, std::string& bestMsg) {
+    try {
+        SetWalker w;
+        w.List(body);
+    } catch (const ScriptError& e) {
+        if (bestMsg.empty() || e.line < bestLine || (e.line == bestLine && e.column < bestCol)) {
+            bestLine = e.line;
+            bestCol = e.column;
+            bestMsg = e.what();
+        }
+    }
+}
+} // namespace
+
+void CheckSetBeforeUse(const Program& prog) {
+    int line = 0, col = 0;
+    std::string msg;
+    CheckBody(prog.top, line, col, msg);
+    for (auto& kv : prog.functions) CheckBody(kv.second.body, line, col, msg);
+    for (auto& kv : prog.classes) {
+        for (auto& m : kv.second.methods) CheckBody(m.second.decl.body, line, col, msg);
+        for (auto& m : kv.second.staticMethods) CheckBody(m.second.decl.body, line, col, msg);
+        for (auto& c : kv.second.ctors) CheckBody(c.second.decl.body, line, col, msg);
+    }
+    if (!msg.empty()) throw ScriptError(msg, line, col);
+}
 
 void CollectCapturedNames(const std::vector<std::string>& params, const StmtList& body, std::unordered_set<std::string>& out) {
     std::unordered_set<std::string> captured;

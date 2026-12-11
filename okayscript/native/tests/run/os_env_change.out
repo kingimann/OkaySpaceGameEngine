@@ -1,0 +1,23 @@
+OKAY_ENV_ONE=[first]
+OKAY_ENV_ONE=[second value é]
+OKAY_ENV_TWO=[]
+true
+true
+OKAY_ENV_GONE is not set
+false
+unset of a missing variable: ok
+empty name: invalid argument
+name with =: invalid argument
+unset name with =: invalid argument
+3
+OKAY_ENV_ONE=[second value é]
+OKAY_ENV_TWO=[]
+OKAY_ENV_GONE is not set
+folder okay_env_work
+OKAY_ENV_ONE=[second value é]
+OKAY_ENV_TWO=[]
+OKAY_ENV_GONE is not set
+folder okay_env_work
+3
+missing folder: no such file or folder
+file as folder: not a folder

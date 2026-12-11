@@ -138,14 +138,8 @@ inline bool VsRunCommand(VsEditState& st, const std::string& id, const std::stri
     if (id == "vs.straighten") return VsStraightenSelection(g, sel, rowH) > 0;
     if (id == "vs.autoArrange") {
         if (sel.size() < 2) return false;
-        std::vector<int> ids; std::vector<float> xs, ys, ws, hs;
-        boxes(ids, xs, ys, ws, hs);
-        std::vector<VsArrangeEdge> edges;
-        for (const auto& l : g.execLinks) if (sel.count(l.from) && sel.count(l.to)) edges.push_back({l.from, l.to});
-        for (const auto& l : g.dataLinks) if (sel.count(l.producer) && sel.count(l.consumer)) edges.push_back({l.producer, l.consumer});
-        const auto pos = VsAutoArrange(ids, xs, ys, ws, hs, edges, 60.0f, 24.0f);
-        for (std::size_t i = 0; i < ids.size(); ++i) { xs[i] = pos[i].first; ys[i] = pos[i].second; }
-        put(ids, xs, ys);
+        VsArrangeBlocks(g, sel, [&](const VsEditNode& n) { const VsBoxF b = VsLiveBox(st, n); return okay::vs::VsBlockSize{b.w, b.h}; });
+        g.dirty = true;
         return true;
     }
     if (id == "vs.collapseToFunction") {
@@ -291,14 +285,9 @@ inline bool VsTryWire(VsEditState& st, int bestNode, int bestIdx) {
 inline int VsCommentAround(VsEditState& st, float cx, float cy) {
     VsEditGraph& g = st.g;
     VsComment c;
-    if (!st.sel.empty()) {   // frame the selection
-        float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
-        for (const auto& n : g.nodes) if (st.sel.count(n.id)) {
-            x0 = std::min(x0, n.x); y0 = std::min(y0, n.y);
-            x1 = std::max(x1, n.x + 230.0f); y1 = std::max(y1, n.y + 140.0f);
-        }
-        c.x = x0 - 24.0f; c.y = y0 - 42.0f; c.w = (x1 - x0) + 48.0f; c.h = (y1 - y0) + 64.0f;
-    } else {
+    bool framed = false;
+    if (!st.sel.empty()) c = VsFrameAround(g, st.sel, &framed);   // frame the selection
+    if (!framed) {   // nothing selected (or the selection is gone): a frame where the menu was opened
         c.x = cx - 110.0f; c.y = cy - 70.0f; c.w = 220.0f; c.h = 140.0f;
     }
     g.comments.push_back(c); g.dirty = true;

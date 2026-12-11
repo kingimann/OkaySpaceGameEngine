@@ -1,0 +1,4 @@
+// `<` on enum cases (design note 193): natively "does not order Color values".
+enum Color { Red, Green }
+Color c = Color.Green
+print(c < Color.Red)

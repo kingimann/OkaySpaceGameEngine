@@ -1865,6 +1865,50 @@ Maths helpers.
 | `Okay.Behavior.Stop()` | `Okay.Behavior.Stop/0` | step | - | Result (Bool) | Stop the object's behavior tree. |
 | `Okay.Behavior.Stop(target)` | `Okay.Behavior.Stop/1` | step | target (Object) | Result (Bool) | Stop the object's behavior tree. |
 
+## Okay.World
+
+
+
+| In a script | Node | Kind | Inputs | Gives | What it does |
+|---|---|---|---|---|---|
+| `Okay.World.GroundHeight(x, z)` | `Okay.World.GroundHeight/2` | value | x (Number), z (Number) | Result (Number) | The height of the ground at x, z: the highest terrain, floor or other solid surface there (0 when there is none). |
+| `Okay.World.GroundSlope(x, z)` | `Okay.World.GroundSlope/2` | value | x (Number), z (Number) | Result (Number) | How steep the ground is at x, z in degrees (0 flat, 90 a wall; 0 when there is no ground). |
+| `Okay.World.HasGround(x, z)` | `Okay.World.HasGround/2` | value | x (Number), z (Number) | Result (Bool) | True when there is ground under x, z (not past the edge of the terrain or floor). |
+| `Okay.World.SizeOf()` | `Okay.World.SizeOf/0` | value | - | Result (Vector3) | The size of the object's box in metres (width, height, depth), with what is below it; zero for a light or an empty object. |
+| `Okay.World.SizeOf(target)` | `Okay.World.SizeOf/1` | value | target (Object) | Result (Vector3) | The size of the object's box in metres (width, height, depth), with what is below it; zero for a light or an empty object. |
+| `Okay.World.CenterOf()` | `Okay.World.CenterOf/0` | value | - | Result (Vector3) | The middle of the object's box in the world (its position when it has no size). |
+| `Okay.World.CenterOf(target)` | `Okay.World.CenterOf/1` | value | target (Object) | Result (Vector3) | The middle of the object's box in the world (its position when it has no size). |
+| `Okay.World.GapBetween(other)` | `Okay.World.GapBetween/1` | value | other (Object) | Result (Number) | The gap in metres between two objects' boxes (0 when they touch or overlap). |
+| `Okay.World.GapBetween(other, target)` | `Okay.World.GapBetween/2` | value | other (Object), target (Object) | Result (Number) | The gap in metres between two objects' boxes (0 when they touch or overlap). |
+| `Okay.World.Place(kind, position)` | `Okay.World.Place/2` | step | kind (Text), position (Vector3) | Result (Object) | Make a ready-made shape, light or empty object (a kind such as "mesh:Tree" or "cube"); with on_ground it rests on the ground under the position. |
+| `Okay.World.Place(kind, position, on_ground)` | `Okay.World.Place/3` | step | kind (Text), position (Vector3), on_ground (Bool) | Result (Object) | Make a ready-made shape, light or empty object (a kind such as "mesh:Tree" or "cube"); with on_ground it rests on the ground under the position. |
+| `Okay.World.RestOnGround()` | `Okay.World.RestOnGround/0` | step | - | Result (Bool) | Move the object straight up or down so it rests on the ground under it. False when there is no ground there. |
+| `Okay.World.RestOnGround(target)` | `Okay.World.RestOnGround/1` | step | target (Object) | Result (Bool) | Move the object straight up or down so it rests on the ground under it. False when there is no ground there. |
+| `Okay.World.Scatter(kind)` | `Okay.World.Scatter/1` | step | kind (Text) | Result (Number) | Plant copies of a nature shape (Tree, Pine, Bush, Rock ...) over this terrain, kept off roads, buildings and water. How many were planted. |
+| `Okay.World.Scatter(kind, count)` | `Okay.World.Scatter/2` | step | kind (Text), count (Number) | Result (Number) | Plant copies of a nature shape (Tree, Pine, Bush, Rock ...) over this terrain, kept off roads, buildings and water. How many were planted. |
+| `Okay.World.Scatter(kind, count, seed)` | `Okay.World.Scatter/3` | step | kind (Text), count (Number), seed (Number) | Result (Number) | Plant copies of a nature shape (Tree, Pine, Bush, Rock ...) over this terrain, kept off roads, buildings and water. How many were planted. |
+| `Okay.World.Scatter(kind, count, seed, target)` | `Okay.World.Scatter/4` | step | kind (Text), count (Number), seed (Number), target (Object) | Result (Number) | Plant copies of a nature shape (Tree, Pine, Bush, Rock ...) over this terrain, kept off roads, buildings and water. How many were planted. |
+| `Okay.World.MakeTerrain()` | `Okay.World.MakeTerrain/0` | step | - | Result (Object) | Make a terrain: hills, mountains, plains, plateau, islands, ridges, canyons or flat, size metres across and about height metres tall. |
+| `Okay.World.MakeTerrain(position)` | `Okay.World.MakeTerrain/1` | step | position (Vector3) | Result (Object) | Make a terrain: hills, mountains, plains, plateau, islands, ridges, canyons or flat, size metres across and about height metres tall. |
+| `Okay.World.MakeTerrain(position, size)` | `Okay.World.MakeTerrain/2` | step | position (Vector3), size (Number) | Result (Object) | Make a terrain: hills, mountains, plains, plateau, islands, ridges, canyons or flat, size metres across and about height metres tall. |
+| `Okay.World.MakeTerrain(position, size, shape)` | `Okay.World.MakeTerrain/3` | step | position (Vector3), size (Number), shape (Text) | Result (Object) | Make a terrain: hills, mountains, plains, plateau, islands, ridges, canyons or flat, size metres across and about height metres tall. |
+| `Okay.World.MakeTerrain(position, size, shape, height)` | `Okay.World.MakeTerrain/4` | step | position (Vector3), size (Number), shape (Text), height (Number) | Result (Object) | Make a terrain: hills, mountains, plains, plateau, islands, ridges, canyons or flat, size metres across and about height metres tall. |
+| `Okay.World.MakeTerrain(position, size, shape, height, seed)` | `Okay.World.MakeTerrain/5` | step | position (Vector3), size (Number), shape (Text), height (Number), seed (Number) | Result (Object) | Make a terrain: hills, mountains, plains, plateau, islands, ridges, canyons or flat, size metres across and about height metres tall. |
+| `Okay.World.MakeWater(position)` | `Okay.World.MakeWater/1` | step | position (Vector3) | Result (Object) | Make a water surface whose level is the position's height: lake, pond, ocean, stormy, river, swamp, tropical, icy or plain. |
+| `Okay.World.MakeWater(position, size)` | `Okay.World.MakeWater/2` | step | position (Vector3), size (Number) | Result (Object) | Make a water surface whose level is the position's height: lake, pond, ocean, stormy, river, swamp, tropical, icy or plain. |
+| `Okay.World.MakeWater(position, size, look)` | `Okay.World.MakeWater/3` | step | position (Vector3), size (Number), look (Text) | Result (Object) | Make a water surface whose level is the position's height: lake, pond, ocean, stormy, river, swamp, tropical, icy or plain. |
+| `Okay.World.MakeRoad(points)` | `Okay.World.MakeRoad/1` | step | points (Any) | Result (Object) | Lay a road along a list of points (vectors; only x and z count) so it lies on the ground, levelling a terrain under it. |
+| `Okay.World.MakeRoad(points, width)` | `Okay.World.MakeRoad/2` | step | points (Any), width (Number) | Result (Object) | Lay a road along a list of points (vectors; only x and z count) so it lies on the ground, levelling a terrain under it. |
+| `Okay.World.MakeBuilding(position)` | `Okay.World.MakeBuilding/1` | step | position (Vector3) | Result (Object) | Make a building from parts (walls, door, windows, roof) standing on the ground, its door facing north, south, east or west. |
+| `Okay.World.MakeBuilding(position, width)` | `Okay.World.MakeBuilding/2` | step | position (Vector3), width (Number) | Result (Object) | Make a building from parts (walls, door, windows, roof) standing on the ground, its door facing north, south, east or west. |
+| `Okay.World.MakeBuilding(position, width, depth)` | `Okay.World.MakeBuilding/3` | step | position (Vector3), width (Number), depth (Number) | Result (Object) | Make a building from parts (walls, door, windows, roof) standing on the ground, its door facing north, south, east or west. |
+| `Okay.World.MakeBuilding(position, width, depth, floors)` | `Okay.World.MakeBuilding/4` | step | position (Vector3), width (Number), depth (Number), floors (Number) | Result (Object) | Make a building from parts (walls, door, windows, roof) standing on the ground, its door facing north, south, east or west. |
+| `Okay.World.MakeBuilding(position, width, depth, floors, door)` | `Okay.World.MakeBuilding/5` | step | position (Vector3), width (Number), depth (Number), floors (Number), door (Text) | Result (Object) | Make a building from parts (walls, door, windows, roof) standing on the ground, its door facing north, south, east or west. |
+| `Okay.World.OnRoad(x, z)` | `Okay.World.OnRoad/2` | value | x (Number), z (Number) | Result (Bool) | True when x, z is on a road or path. |
+| `Okay.World.ProblemCount()` | `Okay.World.ProblemCount/0` | value | - | Result (Number) | How many placement problems the level has now: floating, sunk, overlapping, on a steep slope, under water, on a road. |
+| `Okay.World.Problems()` | `Okay.World.Problems/0` | value | - | Result (Any) | The placement problems as sentences, at most this many. |
+| `Okay.World.Problems(most)` | `Okay.World.Problems/1` | value | most (Number) | Result (Any) | The placement problems as sentences, at most this many. |
+
 ## Okay.Math
 
 

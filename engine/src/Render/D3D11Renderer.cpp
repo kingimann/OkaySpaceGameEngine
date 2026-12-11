@@ -1769,7 +1769,7 @@ const std::uint32_t* D3D11Renderer::RenderToPixels(const Scene& scene, const Mat
           cb.sky[4] = sky.horizon.x; cb.sky[5] = sky.horizon.y; cb.sky[6] = sky.horizon.z;
           cb.sky[8] = sky.bottom.x;  cb.sky[9] = sky.bottom.y;  cb.sky[10] = sky.bottom.z; }
         cb.tiling[0] = srv ? mr->tiling.x : 1.0f; cb.tiling[1] = srv ? mr->tiling.y : 1.0f;
-        cb.shaderMode = (cust || custBad) ? 0.0f : (float)(int)mr->shader;
+        cb.shaderMode = (cust || custBad || mr->shader == MeshRenderer::Shader::Hair) ? 0.0f : (float)(int)mr->shader;   // (Hair: OkayRenderer only)
         if (cust) { cb.tiling[0] = mr->tiling.x; cb.tiling[1] = mr->tiling.y; }   // a custom surface's uv is tiled with or without a picture
         if (custBad) {
             cb.color[0] = oshader::kErrorColor[0]; cb.color[1] = oshader::kErrorColor[1]; cb.color[2] = oshader::kErrorColor[2];

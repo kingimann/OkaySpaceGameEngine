@@ -90,6 +90,11 @@ public:
             lamb.U32((std::uint32_t)l.defaults.size());
             for (int d : l.defaults) lamb.I32(d);
             lamb.U32(l.body);
+            // format 1.4: the parameters' kinds and list or map item types (design note 135)
+            lamb.U32((std::uint32_t)l.kinds.size());
+            for (unsigned char k : l.kinds) lamb.U8(k);
+            lamb.U32((std::uint32_t)l.items.size());
+            for (unsigned char k : l.items) lamb.U8(k);
         }
         Out strs;
         strs.U32((std::uint32_t)m_strings.size());
@@ -123,7 +128,10 @@ public:
     }
 
 private:
-    struct LambdaRecord { int id; std::vector<std::uint32_t> params; std::vector<int> defaults; std::uint32_t body; };
+    struct LambdaRecord {
+        int id; std::vector<std::uint32_t> params; std::vector<int> defaults; std::uint32_t body;
+        std::vector<unsigned char> kinds, items;
+    };
     const Program& m_prog;
     std::vector<std::string> m_strings;
     std::unordered_map<std::string, std::uint32_t> m_stringIndex;
@@ -159,6 +167,8 @@ private:
         for (const std::string& p : l.params) r.params.push_back(S(p));
         for (const ChunkPtr& d : l.defaults) r.defaults.push_back(d ? (int)AddChunk(d) : -1);
         r.body = AddChunk(l.body);
+        for (unsigned char k : l.paramKinds) r.kinds.push_back(Kind(k));
+        r.items = l.paramItems;
         m_lambdas.push_back(std::move(r));
         return (std::uint32_t)m_lambdas.size() - 1;
     }
@@ -180,6 +190,20 @@ private:
         o.U8(Kind(fn.returnKind));
         o.I32(fn.line);
         o.U32(AddChunk(fn.code));
+        // format 1.3: the parameters' list and map item types (design note 131)
+        o.U32((std::uint32_t)fn.paramItems.size());
+        for (unsigned char k : fn.paramItems) o.U8(k);
+        o.U8((fn.refThis ? 1 : 0) | (fn.refResult ? 2 : 0));   // 1.4: `ref this` (note 134); 1.8: Get's `-> ref` (note 197)
+        o.U32((std::uint32_t)fn.paramRef.size());   // format 1.5: the `ref` parameters (design note 139)
+        for (unsigned char r : fn.paramRef) o.U8(r);
+        // format 1.6: type parameters (design note 153): name, constraint, line, column; each parameter's (0xFF none)
+        o.U32((std::uint32_t)fn.typeParams.size());
+        for (const auto& tp : fn.typeParams) { o.U32(S(tp.name)); o.U32(S(tp.constraint)); o.I32(tp.line); o.I32(tp.column); }
+        o.U32((std::uint32_t)fn.paramTypeParam.size());
+        for (signed char t : fn.paramTypeParam) o.U8((unsigned char)t);
+        o.U8((unsigned char)fn.resultTypeParam);
+        o.U32((std::uint32_t)fn.paramIface.size());   // the interface each parameter must implement (design note 156)
+        for (const std::string& i : fn.paramIface) o.U32(S(i));
     }
     // A member's visibility as one byte: 0 private, 1 public, 2 internal (design note 75; files written before it hold
     // only 0 and 1, which mean the same).
@@ -191,6 +215,8 @@ private:
             o.U8(Kind(f.kind));
             o.U8(Vis(f));
             o.I32(f.initCode ? (int)AddChunk(f.initCode) : -1);
+            o.U8(f.items);   // format 1.3: a list or map field's item type (design note 131)
+            o.U8((unsigned char)f.typeParam);   // format 1.6: `T v` in `struct Box<T>` (0xFF none; design note 153)
         }
     }
     void Methods(Out& o, const std::unordered_map<std::string, MethodDef>& ms) {
@@ -204,6 +230,7 @@ private:
         o.U32(S(name));
         o.U32(S(c.name));
         o.U32(S(c.base));
+        o.U8(c.isStruct ? 1 : 0);   // format 1.3: 1 = written `struct` (design note 129)
         Fields(o, c.fields);
         Methods(o, c.methods);
         std::vector<const std::pair<const int, MethodDef>*> ct;
@@ -213,6 +240,12 @@ private:
         for (auto* kv : ct) { o.I32(kv->first); o.U8(Vis(kv->second)); Function(o, kv->second.decl); }
         Methods(o, c.staticMethods);
         Fields(o, c.staticFields);
+        // format 1.6: the type parameters and the interfaces it implements (design notes 153, 156)
+        o.U32((std::uint32_t)c.typeParams.size());
+        for (const std::string& t : c.typeParams) o.U32(S(t));
+        o.U32((std::uint32_t)c.interfaces.size());
+        for (const std::string& i : c.interfaces) o.U32(S(i));
+        o.U8(c.isInterface ? 1 : 0);
     }
     void ChunkRecord(Out& o, const Chunk& c, const std::vector<std::uint32_t>& lams) {
         o.I32(c.maxStack);
@@ -300,6 +333,7 @@ struct RawChunk {
 struct RawLambda {
     int id = 0;
     std::vector<std::string> params;
+    std::vector<unsigned char> kinds, items;   // format 1.4 (design note 135)
     std::vector<int> defaults;
     std::uint32_t body = 0;
     int refs = 0;
@@ -337,6 +371,7 @@ public:
         std::uint32_t got = Crc32(reinterpret_cast<const unsigned char*>(copy.data()), copy.size());
         got = Crc32Continue(got, data + kBytecodeHeaderSize, n - kBytecodeHeaderSize);
         if (got != crc) throw BytecodeError("the checksum does not match: the file is damaged");
+        m_minor = minor;
         if (m_info) {
             m_info->formatMajor = (std::uint16_t)major;
             m_info->formatMinor = (std::uint16_t)minor;
@@ -380,6 +415,7 @@ private:
     const std::string& m_bytes;
     Program& m_out;
     BytecodeInfo* m_info;
+    unsigned m_minor = 0;   // the file's format minor (1.3 adds a class's struct byte)
     std::vector<std::string> m_strings;
     std::vector<RawChunk> m_chunks;
     std::vector<RawLambda> m_lambdas;
@@ -506,6 +542,14 @@ private:
             if (nd > l.params.size()) in.Bad("a lambda has more defaults than parameters");
             for (std::size_t i = 0; i < nd; ++i) l.defaults.push_back(in.I32());
             l.body = in.U32();
+            if (m_minor >= 4) {
+                const std::size_t nk = in.Count(1);
+                if (nk > l.params.size()) in.Bad("a lambda has more kinds than parameters");
+                for (std::size_t i = 0; i < nk; ++i) l.kinds.push_back((unsigned char)in.U8());
+                const std::size_t ni = in.Count(1);
+                if (ni > l.params.size()) in.Bad("a lambda has more item types than parameters");
+                for (std::size_t i = 0; i < ni; ++i) l.items.push_back(Items(in));
+            }
         }
         if (!in.Done()) in.Bad("extra bytes");
         // Each chunk's lambdas: in range, used once, and their chunks numbered after the chunk (so no chunk can reach
@@ -553,6 +597,51 @@ private:
         fn.returnKind = (unsigned char)in.U8();
         fn.line = in.I32();
         p.body = UseChunk(in, in.U32(), ChunkRole::Function, fn.params);
+        if (m_minor >= 3) {
+            const std::size_t ni = in.Count(1);
+            if (ni > fn.params.size()) in.Bad("a function has more item types than parameters");
+            for (std::size_t i = 0; i < ni; ++i) fn.paramItems.push_back(Items(in));
+        }
+        if (m_minor >= 4) {
+            const unsigned flags = in.U8();
+            if (flags > (m_minor >= 8 ? 3u : 1u)) in.Bad("a function's flags are not known");
+            fn.refThis = (flags & 1) != 0;
+            fn.refResult = (flags & 2) != 0;   // format 1.8 (design note 197)
+        }
+        if (m_minor >= 5) {
+            const std::size_t nr = in.Count(1);
+            if (nr > fn.params.size()) in.Bad("a function has more `ref` marks than parameters");
+            for (std::size_t i = 0; i < nr; ++i) {
+                const unsigned r = in.U8();
+                if (r > 1) in.Bad("a `ref` mark is " + std::to_string(r));
+                fn.paramRef.push_back((unsigned char)r);
+            }
+        }
+        if (m_minor >= 7) {   // type parameters (design note 153)
+            const std::size_t nt = in.Count(16);
+            if (nt > fn.params.size()) in.Bad("a function has more type parameters than parameters");
+            for (std::size_t i = 0; i < nt; ++i) {
+                FunctionDecl::TypeParam tp;
+                tp.name = Str(in);
+                tp.constraint = Str(in);
+                tp.line = in.I32();
+                tp.column = in.I32();
+                fn.typeParams.push_back(std::move(tp));
+            }
+            const std::size_t np = in.Count(1);
+            if (np > fn.params.size()) in.Bad("a function has more type-parameter marks than parameters");
+            auto typeParam = [&](unsigned v) -> signed char {
+                if (v == 0xFF) return -1;
+                if ((v & ~0x7Fu) || (v & 0x3F) >= nt) in.Bad("a type parameter mark is " + std::to_string(v));
+                return (signed char)v;
+            };
+            for (std::size_t i = 0; i < np; ++i) fn.paramTypeParam.push_back(typeParam(in.U8()));
+            fn.resultTypeParam = typeParam(in.U8());
+            if (fn.resultTypeParam > 0 && (fn.resultTypeParam & 0x40)) in.Bad("a result's type parameter mark has the items bit");
+            const std::size_t ni = in.Count(4);
+            if (ni > fn.params.size()) in.Bad("a function has more interface marks than parameters");
+            for (std::size_t i = 0; i < ni; ++i) fn.paramIface.push_back(Str(in));
+        }
         m_pending.push_back(std::move(p));
     }
     void ReadFunctions(std::pair<const unsigned char*, std::size_t> s) {
@@ -572,6 +661,17 @@ private:
         d.isPublic = v == 1;
         d.isInternal = v == 2;
     }
+    // A list or map's item type byte (CollectionItems): 0, or 0x40 with 0x20 for a map and a kind below 16; from format
+    // 1.5 also a `T?` (kOptionalItems and a kind below 16, design note 138); from 1.6 the items of a list or map may be a
+    // `T?` (kOptionalListItems, design note 192).
+    unsigned char Items(In& in) const {
+        const unsigned v = in.U8();
+        const bool optional = m_minor >= 5 && (v & 0xF0) == kOptionalItems;
+        if (v != 0 && !optional && (v & 0x80 || !(v & 0x40))) in.Bad("an item type is " + std::to_string(v));
+        if ((v & 0xC0) == 0x40 && (v & kOptionalListItems) && m_minor < 6)   // `List<T?>` items: format 1.6 (design note 192)
+            in.Bad("an item type is " + std::to_string(v));
+        return (unsigned char)v;
+    }
     void Fields(In& in, std::vector<FieldDef>& fields) {
         const std::size_t n = in.Count(10);
         fields.resize(n);
@@ -580,6 +680,12 @@ private:
             f.kind = (unsigned char)in.U8();
             ReadVis(in, f);
             m_pendingFields.push_back({&f, OptChunk(in, in.I32(), ChunkRole::Expression)});
+            if (m_minor >= 3) f.items = Items(in);
+            if (m_minor >= 7) {
+                const unsigned t = in.U8();
+                if (t != 0xFF && t > 0x3F) in.Bad("a field's type parameter is " + std::to_string(t));
+                f.typeParam = t == 0xFF ? (signed char)-1 : (signed char)t;
+            }
         }
     }
     void Methods(In& in, std::unordered_map<std::string, MethodDef>& ms) {
@@ -601,6 +707,11 @@ private:
             UserClass& c = m_out.classes[key];
             c.name = Str(in);
             c.base = Str(in);
+            if (m_minor >= 3) {
+                const unsigned kind = in.U8();
+                if (kind > 1) in.Bad("class '" + key + "': unknown kind " + std::to_string(kind));
+                c.isStruct = kind == 1;
+            }
             Fields(in, c.fields);
             Methods(in, c.methods);
             const std::size_t nc = in.Count(25);
@@ -613,6 +724,17 @@ private:
             }
             Methods(in, c.staticMethods);
             Fields(in, c.staticFields);
+            if (m_minor >= 7) {   // design notes 153, 156
+                const std::size_t nt = in.Count(4);
+                for (std::size_t k = 0; k < nt; ++k) c.typeParams.push_back(Str(in));
+                for (const FieldDef& f : c.fields)
+                    if (f.typeParam >= 0 && (std::size_t)f.typeParam >= nt) in.Bad("a field's type parameter is not the class's");
+                const std::size_t ni = in.Count(4);
+                for (std::size_t k = 0; k < ni; ++k) c.interfaces.push_back(Str(in));
+                const unsigned isInterface = in.U8();
+                if (isInterface > 1) in.Bad("class '" + key + "': unknown interface byte " + std::to_string(isInterface));
+                c.isInterface = isInterface == 1;
+            }
         }
         if (!in.Done()) in.Bad("extra bytes");
         if (m_info) m_info->classes = n;
@@ -650,6 +772,8 @@ private:
                 auto p = std::make_shared<LambdaProto>();
                 p->id = base + (int)((long long)l.id - lo);
                 p->params = l.params;
+                p->paramKinds = l.kinds;
+                p->paramItems = l.items;
                 for (int d : l.defaults) p->defaults.push_back(d < 0 ? nullptr : m_built[(std::size_t)d]);
                 p->body = m_built[l.body];
                 m_builtLambdas[li] = p;

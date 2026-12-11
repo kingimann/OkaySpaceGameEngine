@@ -102,12 +102,19 @@ struct PopupSlot { int id = 0; bool open = false; bool used = false; float x = 0
                    unsigned long long opened = 0, drawn = 0;   // the frame it was last opened, and the last frame its body was begun (ListOpenPopups)
                    char name[48] = {0};              // the name it was opened or begun with (empty when opened by id only)
                    bool combo = false; float boxTop = 0, boxRight = 0;
+                   bool atPointer = false;           // opened at the pointer (x, y): placed below and right of it, flipped at the display's edges
                    float fixedH = 0.0f;
                    bool leastW = false; float shownW = 0.0f;
                    unsigned long long defFocusFor = ~0ull; };   // defFocusFor: the opening (its `opened` frame) SetItemDefaultFocus already gave the focus for   // shownW: the width it was drawn at last frame   // an auto-resizing modal given a width: that width is its least (BeginPopupModal, beginPopupBody)   // a modal given a height (SetNextWindowSize): its box is that tall and GetContentRegionAvail ends at it   // a combo's list: placed around its box as Dear ImGui places one
 // Every combo box and menu keeps a slot. When all are taken (an editor with many hosted panels has more combos than slots), the closed
 // slot that was asked for longest ago is given to the new id: a closed popup has nothing worth keeping but its last place.
 PopupSlot* popupSlot(int id, bool create);
+// Open `p` at the pointer as a plain popup (a right-click menu): its place is worked out from the pointer when it is drawn
+// (popfit::PlaceAtPointer). OkayUI_Menus.cpp.
+void openPopupAtPointer(PopupSlot& p);
+// Move the overlay batch's triangles [i0, i1) to its end, each keeping its texture and clip, so they are drawn over everything drawn
+// after them so far (a sub-menu's list over the later rows of the menu it was opened from). OkayUI.cpp.
+void overlayRaise(int i0, int i1);
 extern int g_openPopupThisFrame;
 extern int g_hot, g_active;
 extern float g_dispW, g_dispH;
@@ -475,13 +482,16 @@ struct CurMenu {
     // popup's row height and padding (Dear ImGui's menu rows: one text line plus the item spacing), so it matches the popup.
     float rowH = 0.0f, textInset = 10.0f;
     bool  fromPopup = false;
-    // A chain of sub-menus opened from a popup's row: the lists are drawn in the order they are submitted, so the popup's later rows would
-    // be drawn over a list that lies on it (the editor's tab menu: "Add Tab > World & Gameplay" turned back onto the menu and both were
-    // unreadable). [chainX0, chainX1) is the width the popup's row and the open lists of the chain take; a new list goes beside all of
-    // them, on the side the chain was going (`leftward`: it turned left for want of room), and only overlaps them when neither side has room.
-    // `anchorR`: a list placed to the left ends there (it keeps that edge when it widens).
+    // Where a sub-menu's list goes (popfit::PlaceSubMenu): beside its own parent list, on the right when it fits, else flipped to the left
+    // of that list (`leftward`: the chain turned left for want of room, and keeps going left while that fits). `parentX0`: the parent
+    // list's left edge. `anchorR`: a list placed to the left ends there (it keeps that edge when it widens). A list may then lie on an
+    // older list of the chain (a third list flipped left of the second lies on the first), so it is raised over that list's later rows
+    // (raiseI0 / raiseI1) and the rows under it do not take the pointer (a deeper list covers them).
     bool  leftward = false;
-    float chainX0 = 0.0f, chainX1 = 0.0f, anchorR = 0.0f;
+    float parentX0 = 0.0f, anchorR = 0.0f;
+    // The overlay triangles of the sub-menu list opened from one of this list's rows ([raiseI0, raiseI1), -1: none this frame): raised
+    // over this list's later rows when this list ends, so a list that lies on it is drawn on top (overlayRaise).
+    int   raiseI0 = -1, raiseI1 = -1;
     // Kept inside the display: the list starts higher when last frame's height would run past the bottom; when it is taller than the
     // display it shows the band [clipY0, clipY1) and scrolls by whole rows (the wheel over it, or the keyboard highlight).
     float clipY0 = 0.0f, clipY1 = 0.0f;
@@ -527,6 +537,7 @@ struct PopupCtx { LayoutState lay; int id; float x, y, w; float* hSlot; float* w
                   int childTop = 0;      // g_childTop when it began: a child region begun inside it is deeper
                   bool capped = false;   // a modal as wide as the display allows: a text line too long for it wraps
                   bool natural = false; int tblId = 0;
+                  int raiseI0 = -1, raiseI1 = -1;   // the overlay triangles of a sub-menu list opened from its rows (CurMenu::raiseI0)
                   bool appearing = false; };   // appearing: its body was not begun in the frame before (IsWindowAppearing inside it)   // a list that fits its rows (not a modal): a Selectable right in it (not in a table begun in it; tblId: the table it was opened in) measures its label, not the whole row
 constexpr int kPopupStackMax = 8;   // popups and open menu lists, nested
 extern PopupCtx g_popupStack[kPopupStackMax];

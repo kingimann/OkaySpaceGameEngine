@@ -2,6 +2,7 @@
 #include <Okay.hpp>
 #include "okay/Render/Culling.hpp"
 #include <cmath>
+#include <cstring>
 
 using namespace okay;
 
@@ -52,6 +53,43 @@ int main() {
     CHECK(!CulledByFrustum(f, body, mr));
     bone->transform->localPosition = {40, 0, 0};       // the animation carried it away
     CHECK(CulledByFrustum(f, body, mr));
+
+    // The cached local box (MeshLocalBox): Mesh::Bounds' values without reading every vertex each time it is asked.
+    {
+        Mesh m = Mesh::Sphere(1.5f);
+        Vec3 lo, hi, clo, chi;
+        m.Bounds(lo, hi);
+        MeshLocalBox(m, clo, chi);
+        CHECK(std::memcmp(&lo, &clo, sizeof lo) == 0 && std::memcmp(&hi, &chi, sizeof hi) == 0);
+        Vec3 c; float r;
+        MeshLocalSphere(m, c, r);                       // the same cache entry gives the sphere
+        CHECK(std::fabs(r - 1.5f) < 0.05f);
+        // A probed vertex moved in place: seen at once.
+        m.vertices[0].y += 10.0f;
+        m.Bounds(lo, hi);
+        MeshLocalBox(m, clo, chi);
+        CHECK(std::memcmp(&hi, &chi, sizeof hi) == 0);
+        // A vertex no probe looks at moved in place: stale at first (the documented limit), right within 64 lookups.
+        const std::size_t odd = m.vertices.size() / 3;
+        CHECK(odd != 0 && odd != m.vertices.size() / 2 && odd != m.vertices.size() - 1);
+        m.vertices[odd].x -= 25.0f;
+        m.Bounds(lo, hi);
+        bool right = false;
+        int lookups = 0;
+        for (; lookups < 70 && !right; ++lookups) {
+            MeshLocalBox(m, clo, chi);
+            right = std::memcmp(&lo, &clo, sizeof lo) == 0;
+        }
+        CHECK(right && lookups <= 64);
+        // A new vertex array (the usual edit: the mesh is rebuilt): seen at once.
+        m = Mesh::Cube(3.0f);
+        m.Bounds(lo, hi);
+        MeshLocalBox(m, clo, chi);
+        CHECK(std::memcmp(&lo, &clo, sizeof lo) == 0 && std::memcmp(&hi, &chi, sizeof hi) == 0);
+        Mesh none;
+        MeshLocalBox(none, clo, chi);
+        CHECK(clo.x == 0.0f && chi.x == 0.0f);
+    }
 
     TEST_MAIN_RESULT();
 }

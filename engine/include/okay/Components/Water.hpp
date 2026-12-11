@@ -30,7 +30,7 @@ namespace okay {
 /// material: the sky reflects in it, the sun glints off the crests, and the UVs
 /// scroll like a current. Drop it on an object at your water level and the whole
 /// lake/ocean comes alive. Pairs naturally with Terrain / VoxelTerrain.
-class Water : public Behaviour {
+class Water final : public Behaviour {
 public:
     float size       = 100.0f;  ///< plane edge length (world units), centred on the object
     int   resolution = 48;      ///< grid subdivisions per side (more = smoother waves)

@@ -1,0 +1,1 @@
+bad/freestanding_no_entry.okay:1:1: error OS2242: a --freestanding executable has no main: name the function it starts at with `--entry NAME` (or build an object with `--emit obj`)

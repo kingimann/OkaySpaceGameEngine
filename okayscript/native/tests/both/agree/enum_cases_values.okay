@@ -1,0 +1,34 @@
+// An enum's case in a struct field, a parameter, a result, a `match`, a List, `==`, `!=` and `as int` (design note 142).
+enum Dir { North, East, South, West }
+struct Unit {
+    public Dir facing
+    public long hp
+}
+function Turn(Dir d) -> Dir {
+    return match (d) {
+        North => Dir.East
+        East => Dir.South
+        South => Dir.West
+        West => Dir.North
+    }
+}
+Unit u = Unit { facing = Dir.West, hp = 3 }
+print(u.facing)
+u.facing = Turn(u.facing)
+print(u.facing)
+List<Dir> path = [Dir.North, Dir.North, Dir.South]
+long norths = 0
+foreach (d in path) {
+    if (d == Dir.North) {
+        norths += 1
+    }
+}
+print(norths)
+print(path.Contains(Dir.South))
+print(Dir.South as int)
+print($"{u.facing} with {u.hp}")
+Map<string_view, int> seen = {}
+seen.Set("a", Dir.East as int)
+print(seen.Get("a"))
+var w = Dir.West
+print(w != Dir.East)

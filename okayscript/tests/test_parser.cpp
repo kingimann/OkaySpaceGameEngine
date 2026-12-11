@@ -76,6 +76,17 @@ int main() {
     CHECK_EQ(P("try { throw \"x\" } catch (e) { print(e) }"),
              std::string("(block (try (block (throw \"x\")) (catch e (block (call print e)))))"));
     CHECK_EQ(P("int a = 1, b = 2"), std::string("(block (multi (var an int a 1) (var an int b 2)))"));
+    // design note 137: `break name` / `continue name`; `<<= >>= &= |= ^=` are `x = x op n`
+    CHECK_EQ(P("rows: while (a) { break rows }"), std::string("(block (while a (block (break rows))))"));
+    // `if` as a value is the `?:` node; `defer` makes the rest of its block a try with that finally (design note 143)
+    CHECK_EQ(P("var m = if (a) 1 else 2"), std::string("(block (var m (? a 1 2)))"));
+    CHECK(Err("var m = if (a) 1\nprint(m)").find("OS2103") != std::string::npos);
+    CHECK(Err("function F() {\n  defer {\n    return\n  }\n}").find("OS2184") != std::string::npos);
+    // an unknown loop name is found while reading, not when the function first runs (design note 141)
+    CHECK(Err("function F() {\n  while (a) { break rows }\n}").find("OS2260: no loop around this `break` is named `rows`") != std::string::npos);
+    CHECK(Err("rows: while (a) {\n  var f = () => { while (b) { continue rows } }\n}").find("OS2260") != std::string::npos);
+    CHECK_EQ(P("x <<= 2"), std::string("(block (= x (<< x 2)))"));
+    CHECK_EQ(P("x |= 1"), std::string("(block (= x (| x 1)))"));
     TEST("functions are hoisted out of the top level, in all three spellings");
     {
         Program prog;
@@ -90,8 +101,8 @@ int main() {
         CHECK((bool)prog.functions.at("Half").defaults[1]);
         CHECK_EQ(prog.functions.at("Half").line, 3);
     }
-    TEST("enums become numbers");
-    CHECK_EQ(P("enum State { Idle, Run = 5, Jump }\nprint(State.Jump)"), std::string("(block (call print 6))"));
+    TEST("an enum's case is its number, with its names (design note 142: printed by name in the typed number model)");
+    CHECK_EQ(P("enum State { Idle, Run = 5, Jump }\nprint(State.Jump)"), std::string("(block (call print (call __enum \"State\" \"Jump\" 6)))"));
     TEST("statements and expressions remember their line");
     {
         Program prog;
@@ -130,18 +141,21 @@ int main() {
         CHECK_EQ(d.size(), (std::size_t)1);
         if (!d.empty()) { CHECK_EQ(d[0].line, 1); CHECK_EQ(d[0].column, 1); }
     }
-    TEST("repeat and ranges are refused until they exist");
-    CHECK_EQ(Err("repeat 3 {\n  print(1)\n}"),
-             std::string("1: `repeat` loops are not in OkayScript yet: write `for (var i = 0; i < n; i++) { ... }` or "
-                         "`while (...) { ... }`"));
-    CHECK_EQ(Err("var i = 0\nrepeat until (i == 3) { i++ }"), Err("repeat 3 { }").replace(0, 1, "2"));
+    TEST("repeat and ranges, as natively (design note 125); a range only after `in` in a loop");
+    CHECK_EQ(Err("repeat 3 {\n  print(1)\n}"), std::string("no error"));
+    CHECK_EQ(Err("var i = 0\nrepeat { i++ } until (i == 3)"), std::string("no error"));
+    CHECK_EQ(Err("var i = 0\nrepeat { i++ }"),
+             std::string("2: parse error: expected `until (condition)` after the body of `repeat { }` (or a count before "
+                         "the body: `repeat 3 { }`), got end of file"));
     CHECK_EQ(Err("var repeat = 1\nrepeat = repeat + 1\nprint(repeat)"), std::string("no error"));
-    CHECK_EQ(Err("var n = 3\nrepeat (n) { print(1) }"), Err("repeat 3 { }").replace(0, 1, "2"));   // not a function `repeat`
+    CHECK_EQ(Err("var n = 3\nrepeat (n) { print(1) }"), std::string("no error"));   // not a function `repeat`
     CHECK_EQ(Err("function repeat(n) { return n }\nprint(repeat(2))"), std::string("no error"));
-    CHECK_EQ(Err("for i in 0..3 { print(i) }"),
-             std::string("1: ranges (`0..3`) are not in OkayScript script files yet: use range(from, to) "
-                         "(`for i in range(0, 3)`)"));
-    CHECK_EQ(Err("print(0..3)").substr(0, 11), std::string("1: ranges ("));
+    CHECK_EQ(Err("for i in 0..3 { print(i) }"), std::string("no error"));
+    CHECK_EQ(Err("var n = 2\nforeach (var i in n..n + 2) { print(i) }"), std::string("no error"));
+    CHECK_EQ(Err("for i in 0..=3 { print(i) }").substr(0, 15), std::string("1: `..=` is for"));
+    CHECK_EQ(Err("print(0..3)"), std::string("1: a range (`a..b`) is written only after `in` in a loop: `for i in a..b { }` "
+                                             "(or use range(from, to))"));
+    CHECK_EQ(Err("var a = 1\nprint(a..3)").substr(0, 12), std::string("2: a range ("));
     CHECK_EQ(Err("print(1.2.3)"), std::string("1: '1.2.3' is not a number (more than one '.')"));
     CHECK_EQ(Err("var x = 1e5\nvar y = 0x10\nvar z = 0b11"), std::string("no error"));   // read by the shared lexer (U-2)
     CHECK_EQ(Err("var x = 1_000").substr(0, 11), std::string("1: '1_000' "));

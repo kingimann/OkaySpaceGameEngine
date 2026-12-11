@@ -1,0 +1,994 @@
+module okay.toml
+import okay.text
+
+// TOML documents (design note 181; tracker row L-92), written from the TOML 1.0.0 specification (toml.io/en/v1.0.0
+// and its ABNF grammar). `toml.Read(text)` gives the document as a `dynamic` map (okay.dynamic): tables are maps whose
+// keys keep the order they were written in, arrays and arrays of tables are lists, strings are text, integers are
+// longs, floats are doubles (inf and nan too), booleans are bools. TOML's four date and time types (offset date-time,
+// local date-time, local date, local time) are kept as the text written, after checking it is one (RFC 3339 forms,
+// the day inside its month, a leap second allowed): `dynamic` has no date kind, and okay.time.ParseIso reads the
+// offset forms.
+//
+// Every rule of the specification that makes a document invalid is a ReadError with its line and column (from 1,
+// columns in bytes): text that is not UTF-8, a key or a table defined twice, a [table] header for a table that dotted
+// keys made, dotted keys adding to a table a header made, anything added to an inline table or to an array that was
+// written as a value, an integer with a leading zero or out of a long's range, an underscore not between two digits,
+// a float with nothing before or after its point, an unknown escape, a control character in a string or a comment, a
+// lone CR, a newline inside an inline table, a missing value. Two choices where the specification leaves room: a UTF-8
+// byte order mark at the start is skipped, and the newlines inside multi-line strings are given as LF (CRLF too).
+// A float that overflows a double (1e400) is an error. Our own code.
+
+// What Read throws: where (line and column from 1, columns in bytes) and what was wrong.
+public enum ReadError {
+    Invalid(long line, long column, string_view reason)
+}
+
+// "line L, column C: reason".
+public function Describe(ReadError e) -> string {
+    string out = string("")
+    match (e) {
+        Invalid(line, column, reason) => out.Append($"line {line}, column {column}: {reason}")
+    }
+    return out
+}
+
+// What a key holds, for the rules about defining things twice (the `kinds` map of a document, by encoded path).
+const int kHeaderTable = 1   // [a] named it
+const int kImplicitTable = 2 // a header named a table below it ([a.b] makes a): a header may still define it once
+const int kDottedTable = 3   // dotted keys made it (a.b = 1 makes a): more dotted keys may add to it, no header
+const int kInlineTable = 4   // { ... }: closed
+const int kTableArray = 5    // [[a]]
+const int kStaticArray = 6   // a = [ ... ]: closed
+const int kValue = 7         // any other value
+
+struct Parser {
+    internal string_view s
+    internal unsigned long i
+    internal long line
+    internal unsigned long lineStart
+    internal Map<string, int> kinds      // encoded path -> what it holds
+    internal Map<string, long> counts    // encoded path of an array of tables -> its tables
+}
+
+function Fail(ref Parser p, string_view reason) -> ReadError {
+    return ReadError.Invalid(p.line, (p.i - p.lineStart + 1) as long, reason)
+}
+
+// The byte at i + k, or -1 past the end.
+function At(ref Parser p, unsigned long k) -> int {
+    if (p.i + k < p.s.length) {
+        return p.s[p.i + k] as int
+    }
+    return -1
+}
+
+function IsDigit(int c) -> bool { return c >= 48 && c <= 57 }
+function IsHex(int c) -> bool { return IsDigit(c) || (c >= 97 && c <= 102) || (c >= 65 && c <= 70) }
+function IsBare(int c) -> bool {
+    return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || IsDigit(c) || c == 95 || c == 45
+}
+// A control character a string or a comment may not hold: U+0000 to U+0008, U+000A to U+001F, U+007F (tab is allowed).
+function IsControl(int c) -> bool { return (c >= 0 && c <= 8) || (c >= 10 && c <= 31) || c == 127 }
+
+function SkipSpace(ref Parser p) {
+    while (At(ref p, 0) == 32 || At(ref p, 0) == 9) {
+        p.i++
+    }
+}
+
+// A line break at the cursor (LF or CRLF): taken, and true; false when there is none. A lone CR is an error.
+function TakeNewline(ref Parser p) -> bool throws ReadError {
+    int c = At(ref p, 0)
+    if (c == 13) {
+        if (At(ref p, 1) != 10) {
+            throw Fail(ref p, "a CR must be followed by LF")
+        }
+        p.i++
+        c = 10
+    }
+    if (c != 10) {
+        return false
+    }
+    p.i++
+    p.line++
+    p.lineStart = p.i
+    return true
+}
+
+// A comment from # to the end of the line (not the break itself).
+function SkipComment(ref Parser p) throws ReadError {
+    if (At(ref p, 0) != 35) {
+        return
+    }
+    while (p.i < p.s.length) {
+        int c = At(ref p, 0)
+        if (c == 10 || c == 13) {
+            return
+        }
+        if (IsControl(c)) {
+            throw Fail(ref p, "a control character in a comment")
+        }
+        p.i++
+    }
+}
+
+// Spaces, a comment, then the end of the line or of the text.
+function EndOfLine(ref Parser p) throws ReadError {
+    SkipSpace(ref p)
+    try SkipComment(ref p)
+    if (p.i >= p.s.length) {
+        return
+    }
+    if (!(try TakeNewline(ref p))) {
+        throw Fail(ref p, "expected the end of the line")
+    }
+}
+
+// Spaces, comments and line breaks (inside an array).
+function SkipBlank(ref Parser p) throws ReadError {
+    while (true) {
+        SkipSpace(ref p)
+        try SkipComment(ref p)
+        if (!(try TakeNewline(ref p))) {
+            return
+        }
+    }
+}
+
+// ---- strings
+// n hex digits at the cursor as a number (they are checked).
+function HexValue(ref Parser p, unsigned long n) -> unsigned int throws ReadError {
+    unsigned int v = 0
+    for k in 0..n {
+        int c = At(ref p, 0)
+        if (!IsHex(c)) {
+            throw Fail(ref p, "a \\u escape needs 4 hex digits and \\U 8")
+        }
+        v = (v << 4) | (HexDigitOf((c as unsigned int) as char) as unsigned int)
+        p.i++
+    }
+    return v
+}
+
+// An escape after a backslash in a basic string (the cursor on the letter): its text added to `out`.
+function Escape(ref Parser p, ref string out) throws ReadError {
+    int c = At(ref p, 0)
+    p.i++
+    if (c == 98) {
+        out.PushByte(8)
+    } else if (c == 116) {
+        out.PushByte(9)
+    } else if (c == 110) {
+        out.PushByte(10)
+    } else if (c == 102) {
+        out.PushByte(12)
+    } else if (c == 114) {
+        out.PushByte(13)
+    } else if (c == 34 || c == 92) {
+        out.PushByte(c as unsigned char)
+    } else if (c == 117 || c == 85) {
+        unsigned int cp = try HexValue(ref p, if (c == 117) 4 else 8)
+        if (cp > 1114111 || (cp >= 55296 && cp <= 57343)) {
+            throw Fail(ref p, "an escape names no Unicode scalar value (a surrogate, or above U+10FFFF)")
+        }
+        out.Push(cp as char)
+    } else {
+        p.i--
+        throw Fail(ref p, "an unknown escape")
+    }
+}
+
+// A string at the cursor (its first quote): basic "..", multi-line basic """..""", literal '..' or multi-line
+// literal '''..'''. `inKey`: a key may not be a multi-line string.
+function ReadString(ref Parser p, bool inKey) -> string throws ReadError {
+    int q = At(ref p, 0)
+    bool basic = q == 34
+    string out = string("")
+    if (At(ref p, 1) == q && At(ref p, 2) == q) {
+        if (inKey) {
+            throw Fail(ref p, "a key cannot be a multi-line string")
+        }
+        p.i = p.i + 3
+        try TakeNewline(ref p)  // a break right after the opening quotes is not part of the string
+        while (true) {
+            if (p.i >= p.s.length) {
+                throw Fail(ref p, "a multi-line string is not closed")
+            }
+            int c = At(ref p, 0)
+            if (c == q && At(ref p, 1) == q && At(ref p, 2) == q) {
+                unsigned long run = 3  // up to two more quotes belong to the string
+                while (At(ref p, run) == q) {
+                    run++
+                }
+                if (run > 5) {
+                    throw Fail(ref p, "too many quotes at the end of a multi-line string")
+                }
+                for k in 3..run {
+                    out.PushByte(q as unsigned char)
+                }
+                p.i = p.i + run
+                return out
+            }
+            if (c == 10 || c == 13) {
+                try TakeNewline(ref p)
+                out.PushByte(10)
+                continue
+            }
+            if (basic && c == 92) {
+                // a backslash at the end of a line takes the break and the spaces and breaks after it
+                unsigned long k = 1
+                while (At(ref p, k) == 32 || At(ref p, k) == 9) {
+                    k++
+                }
+                int after = At(ref p, k)
+                if (after == 10 || after == 13) {
+                    p.i = p.i + k
+                    while (true) {
+                        SkipSpace(ref p)
+                        if (!(try TakeNewline(ref p))) {
+                            break
+                        }
+                    }
+                    continue
+                }
+                p.i++
+                try Escape(ref p, ref out)
+                continue
+            }
+            if (IsControl(c)) {
+                throw Fail(ref p, "a control character in a string")
+            }
+            out.PushByte(c as unsigned char)
+            p.i++
+        }
+    }
+    p.i++
+    while (true) {
+        int c = At(ref p, 0)
+        if (c < 0 || c == 10 || c == 13) {
+            throw Fail(ref p, "a string is not closed on its line")
+        }
+        p.i++
+        if (c == q) {
+            return out
+        }
+        if (basic && c == 92) {
+            try Escape(ref p, ref out)
+            continue
+        }
+        if (IsControl(c)) {
+            p.i--
+            throw Fail(ref p, "a control character in a string")
+        }
+        out.PushByte(c as unsigned char)
+    }
+    return out
+}
+
+// ---- keys
+// A key at the cursor: bare (A-Z a-z 0-9 _ -) or quoted parts joined by dots, spaces allowed around the dots.
+function ReadKey(ref Parser p) -> List<string> throws ReadError {
+    List<string> keys = List<string>()
+    while (true) {
+        SkipSpace(ref p)
+        int c = At(ref p, 0)
+        if (c == 34 || c == 39) {
+            keys.Push(try ReadString(ref p, true))
+        } else {
+            unsigned long start = p.i
+            while (IsBare(At(ref p, 0))) {
+                p.i++
+            }
+            if (p.i == start) {
+                throw Fail(ref p, "expected a key")
+            }
+            keys.Push(string(ByteRange(p.s, start, p.i)))
+        }
+        SkipSpace(ref p)
+        if (At(ref p, 0) != 46) {
+            return keys
+        }
+        p.i++
+    }
+    return keys
+}
+
+// A path's encoding for `kinds`: each key as its length, ':' and itself (so no two paths share one).
+function AddKey(ref string enc, string_view key) {
+    enc.AppendI64(key.length as long)
+    enc.Append(":")
+    enc.Append(key)
+}
+
+function KindOf(ref Parser p, ref string enc) -> int {
+    if (p.kinds.Has(enc.Copy())) {
+        return p.kinds.Get(enc.Copy())
+    }
+    return 0
+}
+
+// The table `path` names below `node` (a list on the way is an array of tables: its last table).
+function Walk(ref dynamic node, ref List<string> path, unsigned long at) -> ref dynamic {
+    if (at == path.Length()) {
+        return node
+    }
+    return Into(ref node.AtKey(path.Get(at).AsStr()), ref path, at + 1)
+}
+function Into(ref dynamic node, ref List<string> path, unsigned long at) -> ref dynamic {
+    if (node.IsList()) {
+        return Walk(ref node.At((node.Count() - 1) as long), ref path, at)
+    }
+    return Walk(ref node, ref path, at)
+}
+
+// key = value in the table `base` below `root` (whose encoding is baseEnc): the dotted keys before the last make or
+// go into tables that dotted keys made; the last must be new.
+function Assign(ref Parser p, ref dynamic root, ref List<string> base, ref string baseEnc, ref List<string> keys,
+                own dynamic value, int kind, long line, long column) throws ReadError {
+    string enc = baseEnc.Copy()
+    List<string> path = base.Copy()
+    unsigned long n = keys.Length()
+    for k in 0..n {
+        AddKey(ref enc, keys.Get(k).AsStr())
+        int st = KindOf(ref p, ref enc)
+        if (k + 1 < n) {
+            if (st == 0) {
+                p.kinds.Set(enc.Copy(), kDottedTable)
+            } else if (st == kInlineTable || st == kStaticArray) {
+                throw ReadError.Invalid(line, column, "an inline table or an array written as a value cannot be added to")
+            } else if (st == kHeaderTable || st == kImplicitTable || st == kTableArray) {
+                throw ReadError.Invalid(line, column, "dotted keys cannot add to a table that a [header] made")
+            } else if (st == kValue) {
+                throw ReadError.Invalid(line, column, "a dotted key goes through a value that is not a table")
+            }
+            path.Push(keys.Get(k).Copy())
+        } else {
+            if (st != 0) {
+                throw ReadError.Invalid(line, column, "the key is defined twice")
+            }
+            p.kinds.Set(enc.Copy(), kind)
+        }
+    }
+    Walk(ref root, ref path, 0).Set(keys.Get(n - 1).AsStr(), value)
+}
+
+// [a.b] or [[a.b]]: checks the rules, makes the table (or adds one to the array of tables) and gives its encoding.
+function Header(ref Parser p, ref dynamic root, ref List<string> keys, bool array, long line,
+                long column) -> string throws ReadError {
+    string enc = string("")
+    unsigned long n = keys.Length()
+    for k in 0..n {
+        AddKey(ref enc, keys.Get(k).AsStr())
+        int st = KindOf(ref p, ref enc)
+        if (st == kInlineTable || st == kStaticArray) {
+            throw ReadError.Invalid(line, column, "an inline table or an array written as a value cannot be added to")
+        }
+        if (st == kValue) {
+            throw ReadError.Invalid(line, column, "a [header] names a key that holds a value, not a table")
+        }
+        if (k + 1 < n) {
+            if (st == 0) {
+                p.kinds.Set(enc.Copy(), kImplicitTable)
+            } else if (st == kTableArray) {
+                long last = p.counts.Get(enc.Copy()) - 1  // its last table
+                enc.Append("#")
+                enc.AppendI64(last)
+            }
+            continue
+        }
+        List<string> parent = keys.Copy()
+        string last = parent.Pop()
+        if (array) {
+            if (st != 0 && st != kTableArray) {
+                throw ReadError.Invalid(line, column, "[[array]] names a table, not an array of tables")
+            }
+            if (st == 0) {
+                p.kinds.Set(enc.Copy(), kTableArray)
+                p.counts.Set(enc.Copy(), 0)
+                Walk(ref root, ref parent, 0).Set(last.AsStr(), DynamicList())
+            }
+            long count = p.counts.Get(enc.Copy()) + 1
+            p.counts.Set(enc.Copy(), count)
+            Walk(ref root, ref parent, 0).AtKey(last.AsStr()).Push(DynamicMap())
+            enc.Append("#")
+            enc.AppendI64(count - 1)
+            return enc
+        }
+        if (st == kHeaderTable) {
+            throw ReadError.Invalid(line, column, "the table is defined twice")
+        }
+        if (st == kDottedTable) {
+            throw ReadError.Invalid(line, column, "the table was made by dotted keys; a [header] cannot define it again")
+        }
+        if (st == kTableArray) {
+            throw ReadError.Invalid(line, column, "[table] names an array of tables")
+        }
+        p.kinds.Set(enc.Copy(), kHeaderTable)
+        if (st == 0) {
+            Walk(ref root, ref parent, 0).Set(last.AsStr(), DynamicMap())
+        }
+    }
+    return enc
+}
+
+// ---- numbers, dates and times
+// The digits of `t` from `from` to `to` (exclusive) without underscores, each underscore between two digits of the
+// kind `digit` accepts; false when an underscore is not, or a character is no such digit, or there are none.
+function Digits(string_view t, unsigned long from, unsigned long to, int base, ref string out) -> bool {
+    if (from >= to) {
+        return false
+    }
+    for k in from..to {
+        int c = t[k] as int
+        if (c == 95) {
+            if (k == from || k + 1 == to || !IsDigitOf(t[k - 1] as int, base) || !IsDigitOf(t[k + 1] as int, base)) {
+                return false
+            }
+            continue
+        }
+        if (!IsDigitOf(c, base)) {
+            return false
+        }
+        out.PushByte(c as unsigned char)
+    }
+    return true
+}
+function IsDigitOf(int c, int base) -> bool {
+    if (base == 16) {
+        return IsHex(c)
+    }
+    return c >= 48 && c < 48 + base
+}
+
+// Two digits at t[k] as a number, or -1.
+function Two(string_view t, unsigned long k) -> int {
+    if (k + 2 > t.length || !IsDigit(t[k] as int) || !IsDigit(t[k + 1] as int)) {
+        return -1
+    }
+    return ((t[k] - 48) as int) * 10 + ((t[k + 1] - 48) as int)
+}
+
+// Whether t[k..] starts with a date YYYY-MM-DD whose day is inside its month.
+function IsDate(string_view t, unsigned long k) -> bool {
+    if (k + 10 > t.length || Two(t, k) < 0 || Two(t, k + 2) < 0 || t[k + 4] != 45 || t[k + 7] != 45) {
+        return false
+    }
+    long year = (Two(t, k) * 100 + Two(t, k + 2)) as long
+    int month = Two(t, k + 5)
+    int day = Two(t, k + 8)
+    if (month < 1 || month > 12 || day < 1) {
+        return false
+    }
+    int days = if (month == 2) (if ((year % 4 == 0 && year % 100 != 0) || year % 400 == 0) 29 else 28)
+        else if (month == 4 || month == 6 || month == 9 || month == 11) 30 else 31
+    return day <= days
+}
+
+// The length of a time HH:MM:SS(.fraction) at t[k..], or 0 when there is none (a leap second, 60, is allowed).
+function TimeLength(string_view t, unsigned long k) -> unsigned long {
+    if (k + 8 > t.length || t[k + 2] != 58 || t[k + 5] != 58) {
+        return 0
+    }
+    int h = Two(t, k)
+    int m = Two(t, k + 3)
+    int sec = Two(t, k + 6)
+    if (h < 0 || h > 23 || m < 0 || m > 59 || sec < 0 || sec > 60) {
+        return 0
+    }
+    unsigned long n = 8
+    if (k + n < t.length && t[k + n] == 46) {
+        unsigned long f = n + 1
+        while (k + f < t.length && IsDigit(t[k + f] as int)) {
+            f++
+        }
+        if (f == n + 1) {
+            return 0  // a point with no digits
+        }
+        n = f
+    }
+    return n
+}
+
+// One of TOML's date and time forms, exactly: a local date, a local time, a local date-time or an offset date-time.
+function IsDateTime(string_view t) -> bool {
+    if (IsDate(t, 0)) {
+        if (t.length == 10) {
+            return true
+        }
+        if (t.length < 11 || !(t[10] == 84 || t[10] == 116 || t[10] == 32)) {
+            return false
+        }
+        unsigned long n = TimeLength(t, 11)
+        if (n == 0) {
+            return false
+        }
+        unsigned long rest = 11 + n
+        if (rest == t.length) {
+            return true
+        }
+        if (rest + 1 == t.length && (t[rest] == 90 || t[rest] == 122)) {
+            return true
+        }
+        if (rest + 6 != t.length || !(t[rest] == 43 || t[rest] == 45) || t[rest + 3] != 58) {
+            return false
+        }
+        int oh = Two(t, rest + 1)
+        int om = Two(t, rest + 4)
+        return oh >= 0 && oh <= 23 && om >= 0 && om <= 59
+    }
+    return TimeLength(t, 0) == t.length && t.length > 0
+}
+
+// An integer: decimal with an optional sign and no leading zero, or 0x, 0o, 0b with no sign; underscores between
+// digits; within a long.
+function ReadInteger(ref Parser p, string_view t) -> long throws ReadError {
+    string digits = string("")
+    if (t.length > 2 && t[0] == 48 && (t[1] == 120 || t[1] == 111 || t[1] == 98)) {
+        int base = if (t[1] == 120) 16 else if (t[1] == 111) 8 else 2
+        if (!Digits(t, 2, t.length, base, ref digits)) {
+            throw Fail(ref p, "an integer has a digit its base does not have, or an underscore not between two digits")
+        }
+        unsigned long v = 0
+        string_view d = digits.AsStr()
+        for k in 0..d.length {
+            unsigned long digit = HexDigitOf(d[k] as char) as unsigned long
+            if (v > (9223372036854775807 - digit) / (base as unsigned long)) {
+                throw Fail(ref p, "an integer is out of a long's range")
+            }
+            v = v * (base as unsigned long) + digit
+        }
+        return v as long
+    }
+    unsigned long start = if (t.length > 0 && (t[0] == 43 || t[0] == 45)) 1 else 0
+    if (start < t.length) {
+        digits.PushByte(t[0])
+    }
+    string unsigned = string("")
+    if (!Digits(t, start, t.length, 10, ref unsigned)) {
+        throw Fail(ref p, "not a number: an integer is digits, with underscores only between two of them")
+    }
+    if (unsigned.Length() > 1 && unsigned.AsStr()[0] == 48) {
+        throw Fail(ref p, "an integer cannot start with 0 (write 0x, 0o or 0b for another base)")
+    }
+    string all = string("")
+    if (start == 1) {
+        all.PushByte(t[0])
+    }
+    all.Append(unsigned.AsStr())
+    long v = 0
+    if (!ParseI64(all.AsStr(), ref v)) {
+        throw Fail(ref p, "an integer is out of a long's range")
+    }
+    return v
+}
+
+// A float: an integer part (as an integer's, no leading zero), then a fraction, an exponent or both; or inf, nan.
+function ReadFloat(ref Parser p, string_view t) -> double throws ReadError {
+    unsigned long start = if (t.length > 0 && (t[0] == 43 || t[0] == 45)) 1 else 0
+    string_view body = ByteRange(t, start, t.length)
+    if (body == "inf" || body == "nan") {
+        double v = if (body == "inf") 1.0 / 0.0 else 0.0 / 0.0
+        return if (start == 1 && t[0] == 45) -v else v
+    }
+    unsigned long n = t.length
+    unsigned long point = n
+    unsigned long exp = n
+    for k in start..n {
+        if (t[k] == 46 && point == n && exp == n) {
+            point = k
+        } else if ((t[k] == 101 || t[k] == 69) && exp == n) {
+            exp = k
+        }
+    }
+    string clean = string("")
+    if (start == 1) {
+        clean.PushByte(t[0])
+    }
+    unsigned long intEnd = if (point < exp) point else exp
+    string intPart = string("")
+    if (!Digits(t, start, intEnd, 10, ref intPart) || (intPart.Length() > 1 && intPart.AsStr()[0] == 48)) {
+        throw Fail(ref p, "not a number: a float needs digits before its point or exponent, and no leading zero")
+    }
+    clean.Append(intPart.AsStr())
+    if (point < exp) {
+        clean.Append(".")
+        if (!Digits(t, point + 1, exp, 10, ref clean)) {
+            throw Fail(ref p, "not a number: a float's point needs digits after it")
+        }
+    }
+    if (exp < n) {
+        clean.Append("e")
+        unsigned long e0 = exp + 1
+        if (e0 < n && (t[e0] == 43 || t[e0] == 45)) {
+            clean.PushByte(t[e0])
+            e0++
+        }
+        if (!Digits(t, e0, n, 10, ref clean)) {
+            throw Fail(ref p, "not a number: an exponent needs digits")
+        }
+    }
+    double v = 0.0
+    int status = ParseF64Status(clean.AsStr(), ref v)
+    if (status == 1) {
+        throw Fail(ref p, "not a number")
+    }
+    if (status == 2 && (v == 1.0 / 0.0 || v == -1.0 / 0.0)) {
+        throw Fail(ref p, "a float too large for a double")
+    }
+    return v
+}
+
+// A number, a date or a time at the cursor: the run of characters such values use (a date's space before its time
+// joins it), then what it is.
+function ReadScalar(ref Parser p, ref int kind) -> dynamic throws ReadError {
+    unsigned long start = p.i
+    while (true) {
+        int c = At(ref p, 0)
+        if (IsBare(c) || c == 43 || c == 46 || c == 58) {
+            p.i++
+            continue
+        }
+        // "1979-05-27 07:32:00": a space between a date and a time
+        if (c == 32 && p.i - start == 10 && IsDate(p.s, start) && Two(p.s, p.i + 1) >= 0 && At(ref p, 3) == 58) {
+            p.i++
+            continue
+        }
+        break
+    }
+    string_view t = ByteRange(p.s, start, p.i)
+    kind = kValue
+    unsigned long saved = p.i
+    p.i = start  // mistakes point at the value's start
+    if (t == "true" || t == "false") {
+        p.i = saved
+        return FromBool(t == "true")
+    }
+    if (t.length >= 8 && (IsDate(t, 0) || (t.length > 2 && t[2] == 58))) {
+        if (!IsDateTime(t)) {
+            throw Fail(ref p, "not a date or time of TOML's forms (YYYY-MM-DD, HH:MM:SS, both, an offset)")
+        }
+        p.i = saved
+        return FromText(t)
+    }
+    bool isFloat = false
+    bool prefixed = t.length > 1 && t[0] == 48 && (t[1] == 120 || t[1] == 111 || t[1] == 98)
+    if (!prefixed) {
+        for k in 0..t.length {
+            if (t[k] == 46 || t[k] == 101 || t[k] == 69 || t[k] == 105 || t[k] == 110) {
+                isFloat = true
+            }
+        }
+    }
+    if (t.length == 0) {
+        throw Fail(ref p, "expected a value")
+    }
+    if (isFloat) {
+        double f = try ReadFloat(ref p, t)
+        p.i = saved
+        return FromDouble(f)
+    }
+    long v = try ReadInteger(ref p, t)
+    p.i = saved
+    return FromLong(v)
+}
+
+// ---- values
+// A value at the cursor; `kind` says what it is for the rules (inline table, array, other). `enc`: the value's own
+// encoding, under which an inline table records its keys.
+function ReadValue(ref Parser p, ref int kind, ref string enc) -> dynamic throws ReadError {
+    int c = At(ref p, 0)
+    if (c == 34 || c == 39) {
+        kind = kValue
+        return FromString(try ReadString(ref p, false))
+    }
+    if (c == 91) {  // [ an array: values, commas, a comma after the last allowed, comments and breaks between
+        kind = kStaticArray
+        p.i++
+        dynamic list = DynamicList()
+        long index = 0
+        while (true) {
+            try SkipBlank(ref p)
+            if (At(ref p, 0) == 93) {
+                p.i++
+                return list
+            }
+            string itemEnc = enc.Copy()
+            itemEnc.Append("#a")
+            itemEnc.AppendI64(index)
+            int itemKind = 0
+            list.Push(try ReadValue(ref p, ref itemKind, ref itemEnc))
+            index++
+            try SkipBlank(ref p)
+            if (At(ref p, 0) == 44) {
+                p.i++
+            } else if (At(ref p, 0) != 93) {
+                throw Fail(ref p, "expected ',' or ']' in an array")
+            }
+        }
+        return list
+    }
+    if (c == 123) {  // { an inline table: key = value pairs on one line, no comma after the last
+        kind = kInlineTable
+        p.i++
+        dynamic table = DynamicMap()
+        List<string> none = List<string>()
+        SkipSpace(ref p)
+        if (At(ref p, 0) == 125) {
+            p.i++
+            return table
+        }
+        while (true) {
+            SkipSpace(ref p)
+            long keyLine = p.line
+            long keyColumn = (p.i - p.lineStart + 1) as long
+            List<string> keys = try ReadKey(ref p)
+            if (At(ref p, 0) != 61) {
+                throw Fail(ref p, "expected '=' after a key")
+            }
+            p.i++
+            SkipSpace(ref p)
+            string valueEnc = enc.Copy()
+            for k in 0..keys.Length() {
+                AddKey(ref valueEnc, keys.Get(k).AsStr())
+            }
+            int valueKind = 0
+            dynamic v = try ReadValue(ref p, ref valueKind, ref valueEnc)
+            try Assign(ref p, ref table, ref none, ref enc, ref keys, v, valueKind, keyLine, keyColumn)
+            SkipSpace(ref p)
+            if (At(ref p, 0) == 125) {
+                p.i++
+                return table
+            }
+            if (At(ref p, 0) != 44) {
+                throw Fail(ref p, "expected ',' or '}' in an inline table (it stays on one line)")
+            }
+            p.i++
+        }
+        return table
+    }
+    return try ReadScalar(ref p, ref kind)
+}
+
+// The document `text` as a dynamic map (see the top of this file).
+public function Read(string_view text) -> dynamic throws ReadError {
+    var p = Parser { s = text, i = 0, line = 1, lineStart = 0, kinds = Map<string, int>(), counts = Map<string, long>() }
+    if (!IsValidUtf8(text)) {
+        foreach (line in Lines(text)) {  // the first line that is not UTF-8
+            if (!IsValidUtf8(line)) {
+                break
+            }
+            p.line++
+        }
+        throw ReadError.Invalid(p.line, 1, "the line is not UTF-8")
+    }
+    if (text.length >= 3 && text[0] == 239 && text[1] == 187 && text[2] == 191) {
+        p.i = 3  // a UTF-8 byte order mark
+        p.lineStart = 3
+    }
+    dynamic root = DynamicMap()
+    List<string> current = List<string>()  // the table the key/value lines go to
+    string currentEnc = string("")
+    while (p.i < text.length) {
+        SkipSpace(ref p)
+        int c = At(ref p, 0)
+        if (c == 35 || c == 10 || c == 13 || c < 0) {
+            try EndOfLine(ref p)
+            continue
+        }
+        long line = p.line
+        long column = (p.i - p.lineStart + 1) as long
+        if (c == 91) {
+            bool array = At(ref p, 1) == 91
+            p.i = p.i + (if (array) 2 else 1)
+            List<string> keys = try ReadKey(ref p)
+            if (At(ref p, 0) != 93 || (array && At(ref p, 1) != 93)) {
+                throw Fail(ref p, if (array) "expected ']]' after the key" else "expected ']' after the key")
+            }
+            p.i = p.i + (if (array) 2 else 1)
+            currentEnc = try Header(ref p, ref root, ref keys, array, line, column)
+            current = keys
+            try EndOfLine(ref p)
+            continue
+        }
+        List<string> keys = try ReadKey(ref p)
+        if (At(ref p, 0) != 61) {
+            throw Fail(ref p, "expected '=' after a key")
+        }
+        p.i++
+        SkipSpace(ref p)
+        string valueEnc = currentEnc.Copy()
+        for k in 0..keys.Length() {
+            AddKey(ref valueEnc, keys.Get(k).AsStr())
+        }
+        int kind = 0
+        dynamic v = try ReadValue(ref p, ref kind, ref valueEnc)
+        try Assign(ref p, ref root, ref current, ref currentEnc, ref keys, v, kind, line, column)
+        try EndOfLine(ref p)
+    }
+    return root
+}
+
+// ---- writing (design note 185): a dynamic map as a TOML document that Read gives back the same. Each table's plain
+// keys first (`key = value`), then its tables (`[a.b]`) and its arrays of tables (`[[a.b]]`, a list of maps), in the
+// order of the keys; anything inside an array is written inline (`[1, 2]`, `{ x = 1 }`). Keys are bare when they can be
+// (A-Z a-z 0-9 _ -), else quoted; text is a basic string with TOML's escapes (control characters as \uXXXX); a long as
+// its digits; a double as its shortest text that reads back the same (inf, -inf, nan as TOML writes them); a bool as
+// true or false. Dates and times, which Read keeps as text, are written as text (so they read back as text).
+
+// What Write throws: the value is not a map (a document is a table), or a null somewhere in it (TOML has no null).
+public enum WriteError {
+    NotATable,
+    HasNull
+}
+
+// The document as TOML text.
+public function Write(dynamic doc) -> string throws WriteError {
+    if (!doc.IsMap()) {
+        throw WriteError.NotATable
+    }
+    string out = string("")
+    List<string> path = List<string>()
+    try WriteTable(ref out, doc, ref path)
+    return out
+}
+
+// A key as TOML writes it: bare, or a basic string.
+function AppendKey(ref string out, string_view key) {
+    bool bare = key.length > 0
+    for k in 0..key.length {
+        if (!IsBare(key[k] as int)) {
+            bare = false
+        }
+    }
+    if (bare) {
+        out.Append(key)
+    } else {
+        AppendBasic(ref out, key)
+    }
+}
+
+// Text as a basic string: \" \\ \b \t \n \f \r, other control characters and DEL as \uXXXX, the rest as it is.
+function AppendBasic(ref string out, string_view s) {
+    string_view hex = "0123456789ABCDEF"
+    out.PushByte(34)
+    for k in 0..s.length {
+        unsigned char c = s[k]
+        if (c == 34) {
+            out.Append("\\\"")
+        } else if (c == 92) {
+            out.Append("\\\\")
+        } else if (c == 8) {
+            out.Append("\\b")
+        } else if (c == 9) {
+            out.Append("\\t")
+        } else if (c == 10) {
+            out.Append("\\n")
+        } else if (c == 12) {
+            out.Append("\\f")
+        } else if (c == 13) {
+            out.Append("\\r")
+        } else if (c < 32 || c == 127) {
+            out.Append("\\u00")
+            out.PushByte(hex[(c >> 4) as unsigned long])
+            out.PushByte(hex[(c & 15) as unsigned long])
+        } else {
+            out.PushByte(c)
+        }
+    }
+    out.PushByte(34)
+}
+
+// Whether a value is written as an array of tables: a list of maps, at least one.
+function IsTableArray(dynamic v) -> bool {
+    if (!v.IsList() || v.Count() == 0) {
+        return false
+    }
+    for k in 0..v.Count() {
+        if (!v.Get(k as long).IsMap()) {
+            return false
+        }
+    }
+    return true
+}
+
+// One value inline.
+function AppendValue(ref string out, dynamic v) throws WriteError {
+    if (v.IsNull()) {
+        throw WriteError.HasNull
+    }
+    if (v.IsBool()) {
+        out.Append(if (v.AsBool()) "true" else "false")
+    } else if (v.IsLong()) {
+        out.AppendI64(v.AsLong())
+    } else if (v.IsDouble()) {
+        double d = v.AsDouble()
+        if (d != d) {
+            out.Append("nan")
+        } else if (d == 1.0 / 0.0) {
+            out.Append("inf")
+        } else if (d == -1.0 / 0.0) {
+            out.Append("-inf")
+        } else {
+            out.Append($"{d}")
+        }
+    } else if (v.IsString()) {
+        AppendBasic(ref out, v.AsString())
+    } else if (v.IsList()) {
+        out.Append("[")
+        for k in 0..v.Count() {
+            if (k > 0) {
+                out.Append(", ")
+            }
+            try AppendValue(ref out, v.Get(k as long))
+        }
+        out.Append("]")
+    } else {
+        if (v.Count() == 0) {
+            out.Append("{}")
+            return
+        }
+        out.Append("{ ")
+        for k in 0..v.Count() {
+            if (k > 0) {
+                out.Append(", ")
+            }
+            string_view key = v.KeyAt(k)
+            AppendKey(ref out, key)
+            out.Append(" = ")
+            try AppendValue(ref out, v.GetKey(key))
+        }
+        out.Append(" }")
+    }
+}
+
+// The header of the table at `path`: [a.b] or [[a.b]].
+function AppendHeader(ref string out, ref List<string> path, bool array) {
+    if (out.Length() > 0) {
+        out.Append("\n")
+    }
+    out.Append(if (array) "[[" else "[")
+    for k in 0..path.Length() {
+        if (k > 0) {
+            out.Append(".")
+        }
+        AppendKey(ref out, path.Get(k).AsStr())
+    }
+    out.Append(if (array) "]]\n" else "]\n")
+}
+
+// A table's plain keys, then its tables and arrays of tables under their headers.
+function WriteTable(ref string out, dynamic t, ref List<string> path) throws WriteError {
+    for k in 0..t.Count() {
+        string_view key = t.KeyAt(k)
+        if (!t.GetKey(key).IsMap() && !IsTableArray(t.GetKey(key))) {
+            AppendKey(ref out, key)
+            out.Append(" = ")
+            try AppendValue(ref out, t.GetKey(key))
+            out.Append("\n")
+        }
+    }
+    for k in 0..t.Count() {
+        string_view key = t.KeyAt(k)
+        if (t.GetKey(key).IsMap()) {
+            path.Push(string(key))
+            AppendHeader(ref out, ref path, false)
+            try WriteTable(ref out, t.GetKey(key), ref path)
+            path.Pop()
+        } else if (IsTableArray(t.GetKey(key))) {
+            path.Push(string(key))
+            for j in 0..t.GetKey(key).Count() {
+                AppendHeader(ref out, ref path, true)
+                try WriteTable(ref out, t.GetKey(key).Get(j as long), ref path)
+            }
+            path.Pop()
+        }
+    }
+}
+
+// What a WriteError means, in words.
+public function DescribeWriteError(WriteError e) -> string_view {
+    return match (e) {
+        NotATable => "a TOML document is a table: give Write a map"
+        HasNull => "TOML has no null: a value in the map is null"
+    }
+}

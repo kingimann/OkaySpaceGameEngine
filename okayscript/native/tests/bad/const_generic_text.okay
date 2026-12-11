@@ -1,0 +1,7 @@
+module b
+
+function Greet<const string_view S>() {
+}
+
+function main() {
+}

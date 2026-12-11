@@ -115,6 +115,25 @@ int main() {
         CHECK(ApplyModifier(cube, arr, ctx, out, &err));
         MeshBounds(out, lo, hi);
         CHECK_NEAR(hi.z - lo.z, 5.0f, 1e-4f);
+        {   // Array and Curve Array are on the shared triangle budget (Mesh::CopiesFit): 100,352 triangles
+            // times 1000 copies is refused with a reason and the mesh comes back as it was.
+            const Mesh big = Mesh::Grid(100.0f, 100.0f, 224, 224);
+            MeshModifier many = MeshModifier::Make(MeshModifier::Type::Array);
+            many.count = 1000; many.relative = false; many.offset = {0, 0, 2.0f};
+            Mesh bigOut; std::string why;
+            CHECK(!ApplyModifier(big, many, ctx, bigOut, &why));
+            CHECK(why.find("Too many triangles") != std::string::npos);
+            CHECK_EQ(bigOut.TriangleCount(), big.TriangleCount());
+            many.count = 14; why.clear();                              // 1,404,928: inside the budget
+            CHECK(ApplyModifier(big, many, ctx, bigOut, &why));
+            CHECK_EQ(bigOut.TriangleCount(), 14 * big.TriangleCount());
+            MeshModifier along = MeshModifier::Make(MeshModifier::Type::CurveArray);
+            along.count = 1000; along.path = {Vec3{0, 0, 0}, Vec3{50, 0, 0}};
+            why.clear();
+            CHECK(!ApplyModifier(big, along, ctx, bigOut, &why));
+            CHECK(why.find("Too many triangles") != std::string::npos);
+            CHECK_EQ(bigOut.TriangleCount(), big.TriangleCount());
+        }
         // Subdivision: quads, smooth normals, rounder.
         MeshModifier sub = MeshModifier::Make(MeshModifier::Type::Subdivision);
         sub.levels = 2;
@@ -325,6 +344,131 @@ int main() {
         Scene q("q");
         CHECK(SceneSerializer::Deserialize(q, SceneSerializer::Serialize(p), &err));
         CHECK(q.Find("Box") && !q.Find("Box")->GetComponent<MeshRenderer>()->enabled);
+    }
+
+    // --- The later types: weld, smooth, shrink wrap, lattice, weighted normals, UV project, triangulate, edge split -----
+    {
+        using T = MeshModifier::Type;
+        ModifierContext none;
+        auto run = [&](const Mesh& in, MeshModifier m, Mesh& out, const ModifierContext& ctx) {
+            std::string err;
+            const bool ok = ApplyModifier(in, m, ctx, out, &err);
+            if (!ok) std::cout << "  (" << MeshModifier::TypeName(m.type) << ": " << err << ")\n";
+            return ok;
+        };
+        // Weld: two copies of a cube side by side touching share their touching corners after it.
+        Mesh two = Mesh::Cube(1.0f);
+        Mesh other = Mesh::Cube(1.0f);
+        for (Vec3& v : other.vertices) v.x += 1.0f;
+        two.Combine(other);
+        Mesh welded;
+        MeshModifier weld = MeshModifier::Make(T::Weld);
+        weld.distance = 1e-4f;
+        CHECK(run(two, weld, welded, none) && welded.vertices.size() < two.vertices.size());
+        // Smooth: a subdivided cube's corners pull in; limited to a part, the other part does not move.
+        Mesh round = Mesh::Cube(1.0f);
+        round.Subdivide(); round.Subdivide();
+        round.SetWholePart("body");
+        Mesh lid = Mesh::Cube(0.4f);
+        for (Vec3& v : lid.vertices) v.y += 1.0f;
+        lid.SetWholePart("lid");
+        Mesh both = round;
+        both.Combine(lid);
+        MeshModifier sm = MeshModifier::Make(T::Smooth);
+        sm.iterations = 4; sm.factor = 0.5f;
+        Mesh smoothed;
+        CHECK(run(round, sm, smoothed, none));
+        { Vec3 lo, hi; smoothed.Bounds(lo, hi); CHECK(hi.x < 0.5f - 1e-3f); }   // shrank toward the middle
+        sm.parts = "lid";
+        Mesh onlyLid;
+        CHECK(run(both, sm, onlyLid, none));
+        int bodyMoved = 0, lidMoved = 0;
+        for (int t = 0; t < both.TriangleCount(); ++t)
+            for (int k = 0; k < 3; ++k) {
+                const int v = both.triangles[(std::size_t)t * 3 + k];
+                const bool moved = (onlyLid.vertices[(std::size_t)v] - both.vertices[(std::size_t)v]).Magnitude() > 1e-6f;
+                (both.PartNameOf(t) == "lid" ? lidMoved : bodyMoved) += moved ? 1 : 0;
+            }
+        CHECK(bodyMoved == 0 && lidMoved > 0);
+        // Shrink wrap: a subdivided box wrapped onto a ball of radius 1 ends up on its surface.
+        Scene sw("wrap");
+        Mesh blob = Mesh::Cube(1.0f);
+        blob.Subdivide(); blob.Subdivide();
+        GameObject* wrapped = MakeObj(sw, "Wrapped", blob);
+        MakeObj(sw, "Ball", Mesh::Sphere(1.0f, 24, 32));
+        ModifierContext wctx; wctx.scene = &sw; wctx.owner = wrapped;
+        MeshModifier wrap = MeshModifier::Make(T::Shrinkwrap);
+        wrap.target = "Ball";
+        Mesh onBall;
+        CHECK(run(blob, wrap, onBall, wctx));
+        float worst = 0;
+        for (const Vec3& v : onBall.vertices) worst = std::fmax(worst, std::fabs(v.Magnitude() - 1.0f));
+        CHECK(worst < 0.02f);
+        wrap.target = "Nobody";
+        CHECK(!run(blob, wrap, onBall, wctx));
+        // Lattice: lifting the cage's four top corners by 0.5 makes the cube 0.5 taller; the bottom stays.
+        MeshModifier lat = MeshModifier::Make(T::Lattice);
+        for (int c = 0; c < 8; ++c) if (c & 2) lat.path[(std::size_t)c] = Vec3{0, 0.5f, 0};
+        Mesh tall;
+        CHECK(run(Mesh::Cube(1.0f), lat, tall, none));
+        { Vec3 lo, hi; tall.Bounds(lo, hi); CHECK_NEAR(hi.y - lo.y, 1.5f, 1e-4f); CHECK_NEAR(lo.y, -0.5f, 1e-4f); }
+        // Weighted normals: a cube's side normals point straight out (no rounding across its sharp edges).
+        MeshModifier wn = MeshModifier::Make(T::WeightedNormals);
+        Mesh shaded;
+        CHECK(run(Mesh::Cube(1.0f), wn, shaded, none) && shaded.normals.size() == shaded.vertices.size());
+        int straight = 0;
+        for (const Vec3& n : shaded.normals) straight += (std::fabs(n.x) > 0.999f || std::fabs(n.y) > 0.999f || std::fabs(n.z) > 0.999f) ? 1 : 0;
+        CHECK(straight == (int)shaded.normals.size());
+        // UV project: a mesh with no picture wrap gets one.
+        MeshModifier uv = MeshModifier::Make(T::UVProject);
+        Mesh bare = Mesh::Cube(1.0f);
+        bare.uvs.clear();
+        Mesh wrappedUV;
+        CHECK(run(bare, uv, wrappedUV, none) && wrappedUV.HasUVs());
+        // Triangulate: every triangle is its own polygon (six quads become twelve triangles in the polygon form).
+        Mesh tri;
+        CHECK(run(Mesh::Cube(1.0f), MeshModifier::Make(T::Triangulate), tri, none));
+        CHECK_EQ((int)PolyMesh::FromMesh(tri).faces.size(), 12);
+        CHECK_EQ((int)PolyMesh::FromMesh(Mesh::Cube(1.0f)).faces.size(), 6);
+        // Edge split: a smooth-shaded cylinder keeps a smooth side and gets sharp cap rims (corners split there).
+        Mesh cyl = Mesh::Cylinder(0.5f, 1.0f, 16);
+        cyl.ComputeSmoothNormals();
+        MeshModifier es = MeshModifier::Make(T::EdgeSplit);
+        es.angle = 30.0f;
+        Mesh split;
+        CHECK(run(cyl, es, split, none) && split.vertices.size() >= cyl.vertices.size());
+        int capUp = 0;
+        for (const Vec3& n : split.normals) capUp += n.y > 0.999f ? 1 : 0;
+        CHECK(capUp >= 16);
+        // Order matters: lattice then mirror is not mirror then lattice when the cage leans one way.
+        MeshModifier lean = MeshModifier::Make(T::Lattice);
+        for (int c = 0; c < 8; ++c) if (c & 2) lean.path[(std::size_t)c] = Vec3{0.5f, 0, 0};
+        MeshModifier mir = MeshModifier::Make(T::Mirror);
+        Mesh half = Mesh::Cube(1.0f);
+        for (Vec3& v : half.vertices) v.x += 0.5f;   // sits on the + side of the mirror plane
+        const Mesh a = EvaluateModifiers(half, {lean, mir}, none), b = EvaluateModifiers(half, {mir, lean}, none);
+        Vec3 alo, ahi, blo, bhi;
+        a.Bounds(alo, ahi); b.Bounds(blo, bhi);
+        CHECK(std::fabs(alo.x + ahi.x) < 1e-3f);            // mirrored last: symmetric
+        CHECK(std::fabs(blo.x + bhi.x) > 0.1f);             // leaned last: not
+        // Save and reload keep the later types' settings.
+        Scene s("later");
+        GameObject* g = MakeObj(s, "Stack", Mesh::Cube(1.0f));
+        auto* mm = g->AddComponent<MeshModifiers>();
+        MeshModifier l2 = lean; l2.factor = 0.75f; l2.parts = "lid, body";
+        MeshModifier s2 = MeshModifier::Make(T::Smooth); s2.iterations = 7; s2.factor = 0.3f;
+        MeshModifier u2 = MeshModifier::Make(T::UVProject); u2.mode = 2; u2.factor = 3.0f;
+        MeshModifier w2 = MeshModifier::Make(T::Shrinkwrap); w2.target = "Ball"; w2.distance = 0.05f;
+        mm->modifiers = {l2, s2, u2, w2, MeshModifier::Make(T::Weld), MeshModifier::Make(T::Triangulate)};
+        std::string err;
+        Scene r2("r2");
+        CHECK(SceneSerializer::Deserialize(r2, SceneSerializer::Serialize(s), &err));
+        auto* back = r2.Find("Stack") ? r2.Find("Stack")->GetComponent<MeshModifiers>() : nullptr;
+        CHECK(back && back->modifiers.size() == 6);
+        if (back && back->modifiers.size() == 6) {
+            CHECK(SameModifiers(back->modifiers, mm->modifiers));
+            CHECK(back->modifiers[0].path.size() == 8 && back->modifiers[0].parts == "lid, body");
+        }
     }
 
     TEST_MAIN_RESULT();

@@ -12,6 +12,7 @@
 
 #include "okay/Components/Decal.hpp"
 #include "okay/Components/MeshRenderer.hpp"
+#include "okay/Components/Terrain.hpp"
 #include "okay/Render/Culling.hpp"
 #include "okay/Scene/GameObject.hpp"
 #include "okay/Scene/Scene.hpp"
@@ -57,6 +58,9 @@ void SceneRenderer::UpdateDecals(const Scene& scene, const Mat4& vp, const Vec3&
                 for (const std::string* m : {&mr->clearCoatMap, &mr->clearCoatRoughnessMap, &mr->sheenColorMap, &mr->sheenRoughnessMap, &mr->anisotropyMap,
                                              &mr->heightMap})   // (round 11: the height picture of parallax occlusion mapping)
                     if (!m->empty()) mapNames.push_back(m);
+        if (const Terrain* tr = go->GetComponent<Terrain>())   // round 14: the painted layers' normal pictures
+            for (const TerrainLayer& l : tr->layers)
+                if (!l.normalMap.empty()) mapNames.push_back(&l.normalMap);
     }
     std::stable_sort(cands.begin(), cands.end(), [](const Cand& a, const Cand& b) { return a.importance > b.importance; });
     const bool toClusters = m_clusterOn && ClusteredLighting();

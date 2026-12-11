@@ -12,6 +12,8 @@
 //
 // No ImGui: tests run it. Included from inside VisualScriptModel.hpp after the graph model. Written for this project
 // from its own function rules (Function / Call Function / Return, VsTypes.hpp FunctionSig).
+#include "okay/VisualScript/Builder/OkayBuilder.hpp"   // ReleaseBlocks: collapsed blocks become the person's
+
 #include <algorithm>
 #include <cctype>
 #include <map>
@@ -30,16 +32,7 @@ struct VsCollapseResult {
     int params = 0, returns = 0;
 };
 
-/// A function name not used by any Function block in `g`: `base`, then base2, base3...
-inline std::string VsUniqueFunctionName(const VsEditGraph& g, const std::string& base = "NewFunction") {
-    auto used = [&](const std::string& n) {
-        for (const auto& x : g.nodes) if (x.type == "FunctionStart" && okay::vs::FunctionNameOf(x.arg) == n) return true;
-        return false;
-    };
-    if (!used(base)) return base;
-    for (int i = 2; i < 10000; ++i) if (!used(base + std::to_string(i))) return base + std::to_string(i);
-    return base + "_";
-}
+using okay::vs::VsUniqueFunctionName;   // moved to the engine's VsEditGraph.hpp (OkayBuilder's FN uses it too)
 
 /// A pin label as a parameter / return name: letters, digits and _, starting with a letter, lower-case first letter.
 inline std::string VsSigIdent(const std::string& label, const char* fallback) {
@@ -222,6 +215,9 @@ inline VsCollapseResult VsCollapseToFunction(VsEditGraph& g, const std::set<int>
         const int i = portIndex(rets, l.producer, l.outPin);
         g.linkData(l.consumer, l.inPin, r.callNode, i);
     }
+    // Blocks OkayBuilder made that moved into the function are the person's now: it never changes or makes them again
+    // (docs/design/okaybuilder.md 6.4).
+    okay::vs::builder::ReleaseBlocks(g, sel);
     g.dirty = true;
     r.ok = true;
     return r;

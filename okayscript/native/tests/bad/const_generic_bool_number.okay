@@ -1,0 +1,9 @@
+module b
+
+struct Checked<const bool Strict> {
+    public int value
+}
+
+function main() {
+    var c = Checked<1>()
+}

@@ -1,0 +1,4 @@
+// A call's declared result beside `&&` (design note 190).
+function F() -> long { return 3 }
+bool b = true && F()
+print(b)

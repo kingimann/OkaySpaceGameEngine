@@ -4,8 +4,12 @@ Internal record. Owner request 2026-12-09: "a system called OkayBuilder that aut
 user selections. This is NOT an AI system. It must be entirely deterministic, rule-based, offline and require no external services."
 The audit of what exists is in [okaybuilder_audit.md](okaybuilder_audit.md). Feature map: 14.10.
 
-**State.** This is a design. Stage 0 (measure) and the file-safety half of Stage 1 were built and run on 2026-12-09; section 11.1
-says exactly what, with the numbers. Nothing generates a script yet. Other claims about existing code come from reading it; line
+**State.** This is a design. Stage 0 (measure) and Stage 1 (names and marks) were built and run on Linux on 2026-12-09; sections
+11.1 and 11.2 say exactly what, with the numbers. Stage 2 (11.3) and Stage 3 (11.4) were built and run on Linux the same day: the
+first three rules generate scripts through `vs.build` and the tests. Stage 4 (11.5), the architecture gate, was built and run on Linux
+on 2026-12-10: a section is rebuilt with new answers and the person's changes survive, with every property of 6.5 and every row of 6.4
+under test; Stage 6 (11.6), the page "Build it for me" with the overlap of the recipes and templates removed, was built and run on Linux on
+2026-12-10, before Stage 5 (mass testing), which is not done. Other claims about existing code come from reading it; line
 numbers are from branch `claude/okaybuilder` before that work. The design was reviewed three times for flaws; section 14 lists
 each flaw and where it is answered.
 
@@ -666,7 +670,7 @@ Counts are not a hope. The rules:
 ### 9.7 The regression store and compatibility
 
 - `tests/builder/cases/`: every shrunk failure as a setup plus its expected result. Replayed in the fast tier for ever.
-- `tests/builder/golden/`: for each built-in rule with default answers, the generated `.okayvs`. Compared on Linux **and** in the
+- `tests/golden/okaybuilder/`: for each built-in rule with default answers, the generated `.okayvs`. Compared on Linux **and** in the
   Windows test job, so the output is the same text on both.
 - `tests/builder/versions/<rule>@<n>/`: when a rule's version goes up, the earlier generation is frozen with a seeded hand edit. The
   fast tier regenerates it with the newest rule; the hand edit must survive and the scenario must pass. A version bump without a
@@ -790,10 +794,537 @@ Built on Linux, Release, and run there. Not run on Windows; the editor program i
 **What the owner's request does not get until when.** A page to click: Stage 6. Functions made automatically: Stage 3.
 "Thousands of graphs": Stage 5. General-purpose logic and the larger areas: Stage 8. Developer-made rules: Stage 9.
 
+### 11.2 The rest of Stages 0 and 1 as built (2026-12-09, second pass)
+
+Built on Linux, Release, and run there. Not run on Windows; the editor program was not built or opened. Earlier sections are left
+as written; where this pass did something they do not say, it is here.
+
+**Stage 0: one score or two. Answer: two, recorded as a known gap.** The test was written first expecting one shared score, and
+failed in both directions (`vs_builder`):
+
+- A visual script's score blocks (Add To Score, Set Score, Get Score; `GpScoreAdd`, `NodesGameplay.hpp`) keep the **scene
+  variable** `score`.
+- The ready-made Collectible (`NoCode.hpp`) and the HUD text `Score: {score}` (`UITextBind`) use the **Action List variable**
+  `score`.
+- So a script's score does not show on the ready-made HUD text, and a ready-made pickup's points are not seen by a script's "Win
+  when score reaches". The test now keeps "two scores" true (`kOneScore = false`), so the change that joins them must flip it.
+- **Not fixed here.** The design asked only for the test, which store should win is a decision, and OkayBuilder's own rules do not
+  depend on it (their score is a scene-variable slot, 3.3). Decision to take: join the two (suggested: the score blocks and the HUD
+  read one store), or document them as two.
+
+**Stage 1: block names (owner decision 2; default taken: rename, with aliases).** Six blocks, the ones the first three rules use
+whose names copy another engine's script API, plus the two other area events so the family reads alike. The new words are the
+OkayEngine API's own (`docs/scripting/okay_api.md`, `scripts/okay_api.json` removed-name table):
+
+| Old block (still loads) | New block | Title now | From the API word |
+|---|---|---|---|
+| `OnTrigger` | `OnOverlapBegin` | On Area Entered | `on_overlap_begin` |
+| `OnTriggerStay` | `OnOverlapContinue` | On Still in Area | `on_overlap_continue` |
+| `OnTriggerExit` | `OnOverlapEnd` | On Area Left | `on_overlap_end` |
+| `SetActive` | `SetOn` | Switch On Or Off | `Okay.Objects.set_on` |
+| `Translate` | `MoveByXYZ` | Move By X Y Z | `Okay.Transform.move_by` (`MoveBy` is already the one-vector block) |
+| `DeltaTime` | `FrameTime` | Frame Time | its own plain title, "Get Frame Time" |
+
+- **One alias table** (`CanonicalNodeType`, `engine/src/VisualScript/VsBuiltins.cpp`). The game builds the old names; an old
+  file's `entry OnTrigger 3` runs under the new event name (`NodeGraph::Parse`); the checker and the pin table read an old name as
+  the new one (`ValidateGraphText`, `SignatureFor`); the editor turns an old name into the new one when it adds or loads a block,
+  so the next save writes the new name (a load-time upgrade, as 6.1 expects). A saved Move Turn Or Resize block that chose
+  "Translate" now shows "MoveByXYZ" (`QbUpgradeFields`). The old titles stay as search words.
+- **Left as they are, on purpose:** the repository's example graphs and scenes (they load through the aliases, which tests them,
+  and are converted when someone saves them in the editor); the engine-API blocks such as `Transform.Translate/3` (made from our
+  own C++ `Transform::Translate` by the bindings); C++ class names; Action List step names.
+- **Not renamed yet** (the rest of the family named in decision 2): `SetTimeScale`, `LoadScene`, the collision events
+  (`OnCollision...`), the mouse events, `OnLateUpdate`, `OnFixedUpdate`, `OnDestroy`, `OnEnable`, `OnDisable`, `SendMessage`.
+  `OnUpdate` and `OnStart` are already the API's own words (`on_update`, `on_start`). Each is renamed the same way with the rule
+  that first uses it (Stage 5), before a rule file holds it.
+- **What it costs:** a graph saved by this editor uses the new names, which a game built before this change does not know. That is
+  true of every new block: an exported game ships its own matching player; Live Updates content that uses a newer block needs
+  `--min-app` set to this release (`docs/design/live_updates.md`). Opening and saving an old graph is enough to make it use the
+  new names.
+
+**Stage 1: `#ob` records stripped on export.** `vs::IsEditorRecordLine` / `vs::StripEditorRecords` (`VsTypes.hpp`) remove every
+`#ob` line and keep every other byte. `buildpipe::ShipFile` (`BuildPipeline.hpp`) copies a file into a game being built: a `.okayvs`
+without its records, anything else byte for byte; both copy loops of Build Game use it (the desktop build and the data-only exports).
+
+- **Publish (Live Updates)** sends a folder's files exactly as they are, because the manifest signs each file's SHA-256. The folder
+  is normally an exported game's data, which has no records. A hand-made folder is published as it is; its records are comment
+  lines every reader skips (11.1). Changing the files under a signed manifest was not done.
+- **Not stripped:** a graph embedded in a scene file (the scene's `visualscript` field) keeps its records in the exported scene, as
+  comments the game skips. Today the only record any code writes is `#ob ids <n>`.
+
+**Tests** (all in `vs_builder`): the score check above; for each of the six names, old and new resolve the same way in the alias
+table, the pin table, the game's node maker and the editor (add, load, save writes only the new name, no editor entry left under
+the old name); an old-name graph with a trigger event, Translate, SetActive and DeltaTime checks with the same number of problems
+as its renamed copy, loads, and runs (the frame time adds up, the event fires under the new name, the object moves by 2 and
+switches off); the Quick block field upgrade; the record line rule; strip keeps every other line byte for byte, with Windows line
+ends too; `ShipFile` strips a graph, copies another file byte for byte, over an existing file, and fails on a missing one; the
+content check passes the marked and the shipped graph.
+
+**Results.** First run of `vs_builder` with the one-score expectation: 120 checks, 2 failures (exactly the two score directions;
+every name and strip check passed). After recording the gap: 120 checks, 0 failures. 68 test programs that use the graph model,
+the score blocks, the node table, export or the content check were built and run (every `vs_*` program, `content_validators`,
+`build_pipeline`, `physics_queries_ext` (it loads the old `OnTriggerStay` name), `action_graph`, `visualscript`, the OkayUI
+Visual Script app tests, `examples_work`, `okay_api`, `automation` and others): all pass, after one fix. `vs_names` failed first on
+the title "On Still In Area" (its rule: small words stay lowercase); the title is now "On Still in Area" and `vs_names` passes.
+Syntax-checked with g++ and MinGW: the changed engine, editor and shared files. Not built: the editor, launcher and player
+programs; nothing run on Windows; Build Game itself was not run (`ShipFile` is tested directly).
+
+**Stage 2 not started.** It is a large, separate change (the model's move to the engine, one block table for about 1,100 block
+types, checked calls, the merge function, undo begin / commit, the shared test helpers). It was not begun, so no stage is half built.
+
+### 11.3 Stage 2 as built (2026-12-09)
+
+Built on Linux, Release, and run there. Not run on Windows; the editor, launcher and player programs were not built or opened.
+Changed files were syntax-checked with g++ and MinGW. All six items were done, each as its own commit, in the stage's order.
+Nothing changed in what a person sees or what a game does, except the three new checker warnings below.
+
+1. **The editable graph is in the engine.** `VsEditGraph` with its blocks, wires, frames and knots, the `.okayvs` reader and
+   writer, the pin types of a block in a graph (`VsOutPinType`, `VsInPinType`), `VsFind`, the Switch and function helpers,
+   `VsEntryName`, copy and paste moved unchanged to `engine/include/okay/VisualScript/VsEditGraph.hpp` (`okay::vs`). The editor
+   keeps its names as using-declarations, so no caller changed. One change inside: `add()` no longer asks the editor's registry
+   before giving a block its starting text; the list is `VsEditGraph::StartArgs()` and a test checks that every type in it is a
+   block the editor lists (it is). A program with no editor code now builds, saves, reloads and runs a graph (`vs_types`).
+   Not moved: the editor's node registry (`VsDef`, `Registry()`, `FindDef`: titles, plain words, levels stay the editor's),
+   `VsWireOk` (its refusal words are the editor's), `VsEstBox` (sizes of drawn blocks).
+2. **One block table.** The editor's hand-written node list (titles, topics, flow exits, pin labels, text fields), the engine's
+   pin-type rows and the 24 pin renames in `VisualScriptNames.hpp` are now one row per block in `engine/src/VisualScript/VsTypes.cpp`:
+   `{"Branch", "Branch", CAT_FLOW, true, "True;False;", "B!:Condition;", "", 0, nullptr}` (per pin its type letter, `!` when the
+   block does not work without a value there, its label). `BlockInfo`, `BlockTable()`, `FindBlock()` (an old name finds its new
+   one) and `PinIndex(type, side, label)` read it; Quick blocks are in it too. The editor builds its rows from it and keeps only
+   titles, plain words and levels. The logic and gameplay library generators write the new rows (the editor's generated
+   `*_reg.inc` files are gone); `scripts/gen_vs_node_docs.py` reads the table and writes the same `VisualScriptNodeDocs.inc` byte
+   for byte. The editor's start-up warning when the two lists disagreed is gone (there is one list) and the Target-pin warning is
+   a failing check in `vs_types`. **Checked:** every row of the editor's registry (type, title, topic, flow in, exits, inputs,
+   outputs, text field, hint, level; 4,276 rows with the engine-API, builtin and Quick rows) printed before and after the change is
+   identical, and the pin letters of all 1,111 rows are the same as the old table's. Required flags mark only what the checker
+   already required (Branch's Condition, Move Towards' object, and the text field of Play Clip, Move Towards, Load Scene, Get Var,
+   Set Var). Not in the table: engine-API blocks, text-script builtins, the nine escape-hatch blocks (Get Property ...) and custom
+   blocks, which keep their own single sources.
+3. **Checked edits.** `VsAddChecked`, `VsLinkExecChecked`, `VsLinkDataChecked` do what `add`, `linkExec`, `linkData` do, or refuse
+   and change nothing: `block.unknown`, `block.missing`, `flow.exit.missing`, `flow.input.missing`, `wire.input.missing`,
+   `wire.output.missing`, `wire.type.mismatch`, `wire.loop` (a block reading its own output). Flow exits are counted by the game's
+   own node built from the block's line (`VsExitCount`), as the checker counts them; function blocks' pins from their signature.
+4. **`VsMergeFragment`.** Merges a piece of graph with fresh ids and returns the id map; a variable or record type the graph already
+   has keeps the graph's version and is listed when the fragment's differs (paste hid this); frames and (when asked) knots come
+   along. `VsPasteText` is built on it and behaves as before.
+5. **Checker codes and new rules.** Every problem `ValidateGraphText` reports has a code now (29 checks got one; for example
+   `block.unreached`, `event.empty`, `variable.unset`, `function.unknown`, `key.unknown`, `prefab.missing`). New warnings:
+   `value.type.mismatch` (a word typed into a number or true-or-false input; the game reads it as 0 or false without a word) and
+   `wire.loop` (value wires in a loop, which the game could never finish reading; found without recursion). Required inputs and
+   text fields come from the table's flags, with the six blocks' own words kept (`input.required`, `field.required`). The tests
+   were written first: `vs_types` with the old checker gave 10 failures (16 problems with no code, and each new rule missing).
+   **Over the repository's graphs:** all 72 `.okayvs` files, the 16 + 5 recipes and the 30 templates give neither new warning
+   (`vs_saved_graphs`: 7,241 checks, 0 failures). Not added: flow loops (a loop is fine when a block in it waits; the table has no "waits"
+   flag yet), required inputs beyond the six blocks (flags for more blocks are a per-block decision).
+6. **The rest.**
+   - Hand-kept lists tested against the table: every event block has an entry name (72 of 72); the variable blocks a rename follows
+     (`VsEditGraph::VarBlockScope`, which `renameVar` now uses) are all blocks except `ToggleVar`, **a dead entry found** (the toggle
+     block is `Toggle`, which names a saved value); kept as a known gap the test only lets shrink. The starting texts: item 1.
+   - Pure layout: auto-arrange moved to `okay/VisualScript/VsArrange.hpp`; `VsArrangeBlocks` (arrange blocks by flow, sizes from the
+     caller) and `VsFrameAround` (the frame around blocks) work on a graph with no drawing. The Arrange command and Comment Around
+     use them. One fix in passing: Comment Around with a selection whose blocks are all gone made a frame of nonsense size; it now
+     makes the frame where the menu was opened.
+   - Undo as one named step: `VsUndoBegin` / `VsUndoCommit` (frames in between commit nothing), `VsUndoName`.
+   - `okay::testing::ResetProcessState()` and `LiftAllFingers()` (`PlayTest.hpp`) replace the copies in `test_vs_registry_effect`;
+     `tests/vs_test_helpers.hpp` replaces the Attach / Keys / Updates copies in `test_vs_runtime`, `test_vs_templates` and
+     `test_vs_recipes`. About ten other test programs still keep their own small Attach (not in the audit's list).
+
+**Found on the way (not fixed, not part of this stage):** `tools/gen_gameplay_library.py` no longer reproduces the committed
+`NodesGameplayLib.hpp` (two health actions were changed by hand in the generated file); running the generator would undo them.
+Only the row output of the generator was used here.
+
+**Tests.** 92 test programs were built and run: every `vs_*` program and every program that uses the graph model, the node table,
+the checker or the Visual Script app (found by following includes and links), with `content_validators`, `build_pipeline`,
+`physics_queries_ext`, `action_graph`, `visualscript`, `okay_api`, `automation`, `examples_work` and the OkayUI Visual Script app
+tests. Some counts: `vs_types` 6,539 checks, `vs_names` 27,419, `vs_saved_graphs` 7,241, `vs_editor_model` 2,137, `automation`
+1,135, `okay_api` 782, `examples_work` 459, `vs_templates` 381, `vs_recipes` 256, `okayui_visual_script_app` 248,
+`vs_registry_effect` 237, `vs_builder` 120; all with 0 failures in the end. Failed first, and fixed: `vs_types` (the 10 failures
+written on purpose before item 5, then one wrong expectation of mine: a number into a true-or-false input is allowed);
+`vs_names` (228: it linted every label in the table, also the groups whose labels are not renamed yet such as "B"; it now lints
+the finished groups, as the title check does); `vs_registry_effect` (1: with `ResetProcessState` between passes the save store no
+longer leaks from one pass into the next, so Quick block Save Number is now proven and leaves the known-gaps list).
+`engine_registry` failed on the branch's starting point for a reason outside this work (12 modeling commands missing from
+`scripts/okay_registry.json`; main had already fixed it); after merging main it passes (38 checks). After the merge these were built and run again: `automation` 1,173 checks, `engine_registry` 38,
+`vs_editor_model` 2,137, `vs_saved_graphs` 7,289, `vs_start` 303, `vs_types` 6,592, `okayui_visual_script_app` 555,
+`okayui_visual_script_work` 67, all 0 failures; `vs_types` first failed once because main's new `Okay.World` bindings were missing
+from `docs/engine_api.md` (main has the same failure); the file was rewritten from the binding table. The other 84 programs were
+not run again after the merge (main's changes do not touch the files this stage changed).
+
+### 11.4 Stage 3 as built (2026-12-09)
+
+Built on Linux, Release, and run there. Not run on Windows; the editor, launcher and player programs were not built or opened; the
+Windows golden check was not run. Changed engine and editor files were syntax-checked with g++ and MinGW. All the stage's items were
+done, in the stage's order; one part of the design is changed on purpose (marked **Changed**).
+
+**Files.** `engine/include/okay/VisualScript/Builder/OkayBuilder.hpp` (the entry: rules, setups, resolver, build, limits),
+`Builder/RuleBody.hpp` (the one body language), `engine/src/VisualScript/Builder/RuleBody.cpp`, `Rules.cpp` (loader, registry, names,
+part table, answers, setups), `Build.cpp` (resolver, writer, layout, records, gate), the rule files in
+`engine/src/VisualScript/Builder/rules/` (`names.okayrule`, `okay.core/score.keep`, `move.keys`, `pickup.score`), compiled into the
+engine as a string table by `engine/CMakeLists.txt` (the way the UI data and the renderer's shaders are; no rule folder is shipped).
+
+1. **Rule loader.** Reads the format of 3.1 with the graphs' own tokenizer. Refuses, with the file and line: a file over 64 KB, over
+   2,000 lines or with a line over 2,000 characters; an id not under the owner's prefix (`okay.core/` for built-in rules); an unknown
+   block, a banned block (the escape hatches, `Fn.*`, Quick blocks); a variable block that names anything but `{slot:<capability>}`
+   (with the slot's scope) or `{var:<local>}`; an event block that names anything but an event slot; a graph that moves the object
+   without `claims moves:position`; a capability not in `names.okayrule`; a placeholder that names no answer (numbered ones such as
+   `{0}` are refused in rules); a condition that reads no question; an unknown question kind or part; a default that does not fit
+   its own question; a `!` line. The body must expand with the defaults and with every choice and yes / no answer changed on its own,
+   so a mistake in an IF branch the defaults skip is still found at load. Pin labels become numbers here, once (`D add Amount ...` is
+   stored as `D add 0 ...`); a label that is a different pin on the two types an IF can give a block is refused. The footprint is
+   worked out here (the shared variables and events a body writes; whether it moves the object). Nothing in a file runs.
+2. **One body parser; Quick blocks switched to it.** `builder::ExpandBody` reads both: the old numbered placeholders, and names,
+   `IF` / `ELSE` / `END` (one level), `FN` / `ENDFN`, `REPEAT <list> AS <x>` / `ENDREPEAT` (locals numbered `_1`, `_2`; `x@prev`
+   leaves the line out in the first pass; `x@first`, `x@last` after the block; at most 64 items, at most 4,000 lines made). The
+   placeholder filler moved out of `QuickBlocks.hpp` into it; `qb_detail::Emit` writes the parser's lines. **One body per
+   behaviour:** `QbMoveWithKeys` and `QbCollectOnTouch` lost their `body` and point at `okay.core/move.keys` and
+   `okay.core/pickup.score`; their fields answer the questions of the same name (`Keys` answers `keys`). Move With Keys expands to the
+   same text, byte for byte, as its old body for arrows, W A S D and both (a test keeps the old body to compare). Collect Coin On
+   Touch now writes `AddSceneVar score` where it wrote `ScoreAdd`: the same scene variable (`GpScoreAdd`), so the same score.
+   `vs_quick_blocks` is unchanged and passes (1,632 checks). `QbPatrol` and `QbJumpOnKey` (3.2) wait for their rules (Stage 5).
+3. **Setups.** `okaybuilder 1 setup`, `use <label> <rule> [version]`, `set <label> <question> <value>`; at most 64 rules, 64 KB,
+   1,000 characters an answer; `SetupText` writes one fixed order, and reading it back gives the same text.
+4. **Resolver** (5, steps 1-4, 6-8; step 5, the ban list, waits for Stage 5). Providers are added for `requires ... auto` and marked
+   "added for"; two providers of one capability, a missing provider, an unknown rule, a newer saved version, an unknown question, an
+   answer of the wrong kind or out of range, two equal claims ("Moving this object is already used by 'Move with keys'"),
+   `conflicts` lines and parts that cannot sit together are problems in plain sentences with a code. Answers are filled in plan order
+   (so `default from` can read a provider), checked and normalised; a hidden question keeps its default, so it changes nothing, and
+   is left out of the plan's answers. A key a body reads but its rule does not claim is a problem (`footprint.undeclared`). Order:
+   providers first, then `after` / `before`, then `order`, rule id, label; never the order things were picked.
+5. **Writer.** One scratch graph per section built only with the checked edits (`VsAddChecked`, `VsLinkExecChecked`,
+   `VsLinkDataChecked`; a value on a pin the block does not have and an `E` line that is not the block's own entry are refused too),
+   then merged with `VsMergeFragment`. Shared variables are declared once by their provider; a variable of the person's with the same
+   name, type and scope is adopted (its start value kept, the record says `adopted`), another type or scope refuses the build.
+   Private variables are named from their plain name, with `_2` only on a clash. Each `FN` gets a name no Function block has
+   (`VsUniqueFunctionName`, moved from the editor to `VsEditGraph.hpp` for this) and `{fn:Name}` / a function slot give callers that name.
+6. **Layout.** Blocks are arranged by flow (`VsArrangeBlocks`, sizes estimated from pins and exits, whole numbers), framed
+   (`VsFrameAround`, the `NOTE` text, a colour from the topic), and the section's lane goes 80 units below everything in the graph,
+   at its left edge. Nothing of the person's moves.
+7. **Gate (4.1).** All six checks run on every build, on a copy; on any problem the person's graph is left exactly as it was: the
+   game reads it; no new problem on a made block or on the whole graph (problems that were there and problems on the person's
+   blocks never block); no banned block; save / load / save the same; the same build twice the same; entries in plan order.
+8. **Records (6.1), written.** `#ob 1 ids <n> s <k>` (the model reads and writes it; section ids are never given twice), then per
+   section `#ob section`, `#ob node <id> <section> <local> <type> live "<base text field>" "<Label=value;...>"` (a shared or private
+   variable stored as `{slot:...}` / `{var:...}`), `#ob wire ... live`, `#ob frame ... <hash>`, and one `#ob var` per shared
+   variable. Nothing reads them back yet except the id counters; reconciling them is Stage 4.
+9. **`vs.build`** (editor automation, `editor/AutomationVs.cpp`): a graph file and setup text, optionally an object whose parts
+   `object has` reads; one undo step; returns the sections, their block ids, the parts the setup needs and those the object lacks.
+   Parts are never added (Stage 4 adds them with the paired undo). A setup with a problem changes nothing and says why.
+
+**Found on the way, and fixed.**
+
+- **The game read a Key block saved by the editor as the wrong key.** The editor's model saves a text field with a space in it as one
+  quoted word (`node 2 Key "right exact"`); the game took that whole word as the key name, fell back to its first letter (`r`), and
+  lost "exact". Every generated Move with keys read `down` as `d`, which the right arrow also holds. The game now reads
+  `"right exact"` like `right exact` (`NodeGraph.cpp`, the Key block), as the checker already did. Hand-made graphs never had the
+  word "exact" in the editor, so nothing that worked before changes.
+- **The editor's load turned a made block into a Quick block.** A Switch On Or Off with only a typed value is upgraded on load to
+  the Show Or Hide This Quick block (`QbConvertOldNode`); the gate's save / load / save caught it on Collect on touch's hide block.
+  A block that a `#ob node` record names is now left as it is (rules never hold Quick blocks).
+
+**Changed from the design.** The first three rules use `OnOverlapBegin` and `SetOn` (the Stage 1 names) where 3.3 wrote `OnTrigger`
+and `SetActive`. Keep a score alone makes no block (only the shared variable), and the content check that players and Live Updates
+use refuses a graph with no block ("the graph has no nodes"); every other generated graph passes it. Left as is: Keep a score is
+always used with a rule that makes blocks.
+
+**Tests.** `vs_builder` (332 checks, all written for this stage except the 120 of Stages 0 and 1): the built-in rules load with no
+problem, topics are headings of the app's "What do you want to do?" list; the body language (IF, conditions, ten malformed bodies
+each with its line, REPEAT numbering and `@prev` / `@first` / `@last`, an empty list, the 64-item limit, FN); 24 rule files the loader
+must refuse, each for its stated reason, and an error hidden in a branch the defaults skip; a duplicate id refused; Move With Keys
+byte for byte; Collect Coin On Touch still scores and hides; setups; the resolver (auto-added provider first, hidden questions,
+parts, plan order independent of setup order, ten problem cases); eight goldens (`tests/golden/okaybuilder/*.okayvs`, text graphs:
+`OKAY_UPDATE_GOLDENS=1` rewrites them), each with no checker problem, a byte-identical round trip, records, and the content check;
+section ids across two builds; the person's blocks kept in place with their own problems not blocking; a refused setup and a clashing
+variable changing nothing; an adopted variable; the gate refusing a build whose own On Start does nothing (REPEAT over an empty list);
+FN and REPEAT through a test rule (`tests/builder/count.points.okayrule`) built twice into one graph (`AddUp`, `AddUp2`,
+`counted_total`, `counted_total_2`) and run (6 and 30); and in a scene: the score starts at 5, the arrows / own keys / W A S D left
+and right only move the object the right way and not otherwise, a coin gives 2 and hides, two pickups with tags A and B on one
+object add 1 and 10 to one score and ignore tag C, all three together. One setup's resolve, build and gate costs about 1 ms (the seven
+goldens in 6-9 ms on the shared build machine). `automation` (`vs.build`: two sections, parts and needs, a refused setup leaves the
+file alone, Undo puts it back). `okayui_visual_script_app` opens four generated graphs and Frame All shows every block.
+**Results.** First runs failed, and each was fixed: `vs_builder` 32 failures on its first run (the gate's save / load / save caught
+the Quick-block upgrade on load; the Key block's quoted text field; my own wrong expectations: the arrow keys are fed by
+`Input::KeyFromName`, not the letter `r`, a frame step is limited, so the distances were lowered, and "both" gives W A S D as the second
+key), then 25, 6, 3, 0. After merging main (with Stage 2 merged as #1708), built and run again: `vs_builder` 332 checks,
+`vs_quick_blocks` 1,632, `automation` 1,181, `engine_registry` 38 (after `scripts/okay_registry.json` got `vs.build`),
+`okayui_visual_script_app` 575, `okayui_visual_script_work` 67, and the other 60 programs of 11.3's list (every `vs_*` program,
+`content_validators`, `build_pipeline`, `physics_queries_ext`, `action_graph`, `visualscript`, `examples_work`, `templates_work`,
+`okay_api`, `scripting_examples`, `save_nocode`, `scripting_density`, `inventory_script`, `module_vs_weapons`): all 0 failures except
+two, which fail the same way on main and are not this stage's: `vs_categories` (91) and `vs_palette_categories` (90), every one an
+`Okay.World.*` engine-API block that main's #1705 added with no palette place. `capi` was not built (not a target in this build
+folder, which has the editor programs off). Not run: anything on Windows.
+
+**Not done in Stage 3.** Scenarios are read and kept, not run (the harness is Stage 5); the ban list (step 5); the typed part table
+replacing `VsAddTemplateComponents`'s word matching, and adding parts (Stage 4, with the paired undo); reading the records back
+(Stage 4); `vs.build_preview`, `vs.build_rules`, `vs.build_test` (only `vs.build` was in this stage); the Windows run of the goldens.
+
+### 11.5 Stage 4 as built (2026-12-10): regeneration, the architecture gate
+
+Built on Linux, Release, and run there. Not run on Windows; the editor, launcher and player programs were not built or opened.
+Changed engine and editor files were syntax-checked with g++ and MinGW. The items were done in the stage's order.
+
+**Files.** `engine/src/VisualScript/Builder/Records.cpp` (records read back and written), `Regenerate.cpp` (analyze, regenerate,
+remove, make it mine, release), `Parts.cpp` (the typed part table), `BuildDetail.hpp` (the writer's parts shared by the three, not part
+of the interface); `Build.cpp` now makes each section as a draft; the entry `OkayBuilder.hpp` has the new calls; rules
+`okay.core/game.end` and `okay.core/move.waypoints`; the test rule `tests/builder/end.on.key.okayrule`; `vs.build_section`.
+
+1. **Analyze.** `ReadRecords` reads every `#ob` record back and reconciles it with the graph (6.1, "trust on load"): a node mark
+   whose block is gone becomes `deleted` (ids are never given twice, so a missing id is the person's delete, whatever editor did it);
+   a mark whose block has another type after the alias table is dropped; a type an old name loaded under is re-based to its current
+   name; a generated wire whose two blocks are there but the wire is not becomes `cut`; a frame is found by its place and hash, else
+   by the one frame with that hash, else by its place when only its text or only its size changed, else by the one frame with that
+   text, else dropped. `WriteRecords` writes them in one order: sections in the graph's plan order, each with its section line,
+   private variables, blocks, wires and frame, then the shared variables; every other comment line is kept. `Analyze` lists per
+   section the person's changes (edited units, deleted, released, cut, wires of theirs on a made block, frame text or size, start
+   values), the problems with its variables, and the answers that sit on a block ("changed on the block: 5", by filling each answer
+   with a marker and seeing which pin it lands on).
+2. **Per-unit merge** (6.3). `Regenerate(graph, section, changed answers)` resolves the graph's own setup (every section, with the
+   target's answers changed), makes a fresh draft of the section in a scratch graph with the names the graph uses now (shared
+   variables by capability, private variables and functions by their records), and compares MINE / BASE / NEW per unit: a block's
+   type, its text field, each typed value, each generated wire, each start value, the frame's text and size. Mine = base takes new;
+   new = base keeps mine; both the same is kept; both different asks, and no answer keeps mine ("Use new" through `choices`). Ids are
+   kept when section, local and type match. After it, the stored base is the new generation, so a kept hand value is still a hand
+   value next time.
+3. **Tombstones.** A deleted local is never made again, whatever the answers or rule version, until "Bring back" (`bringBack`); a
+   local the rule newly makes has no record, so it is made. A new block that only a deleted or cut block would run is skipped with a
+   row ("would have nothing to run it"), and `source:<local>` = `restore` brings back what ran it.
+4. **Wire scan.** Before a block is removed (the rule no longer makes it) or replaced (the rule now makes another type there), every
+   wire on all four sides is looked at: one that is not the section's own generated wire is the person's, and the block is kept and
+   released ("not made by the rule any more, but you changed it; it stays, as yours"). A type change on a touched block is a
+   both-changed unit: Keep mine keeps the old block, released; Use new replaces it and lists each wire of the person's that goes. A
+   value input the person already feeds is not taken over silently (ask; Keep mine leaves the rule's wire unmade and records it cut).
+   Generated wires merge as sets by local names; a released block of another type keeps the rule's wires by pin label or they are
+   listed as "will not be connected".
+5. **Variables by slot.** A shared variable is found by its capability through its `var` record. `renameVar` now updates that record
+   in the same call, so a rename is not an edit of every block; a rename by an editor that keeps but does not maintain the records is
+   found again through the blocks that name it. A type or scope changed by hand, or a variable deleted, is a problem
+   (`var.changed`, `var.missing`) and nothing is rebuilt over it. Start values are three-way units; an adopted variable's start value
+   is never written. A build into a graph that already has sections resolves them too: a provider in the graph is used, not added
+   again (one score for a coin added later), its users' list grows, and a second provider of the same capability is refused.
+6. **Frames.** Text and size are units. The frame only grows by itself, to hold new blocks, and only when its size is still the
+   generated one; a resized frame keeps its size and the record keeps the generated size as the base.
+7. **Parts with a paired undo** (7.4). One typed part table (`Parts.cpp`: per part, how it shows on an object and how it is added,
+   in the recipes' old order) replaces the word matching in `VsAddTemplateComponents`, which now reads it; the rule loader and the
+   resolver read its names. `vs.build` and `vs.build_section` with an object add the parts it lacks inside the same automation
+   command, which is one editor undo step with the graph file: Undo takes both back and the object is exactly as it was. Nothing
+   removes a part except that Undo or the person.
+8. **Layout after regeneration** (7.1). New blocks go where a fresh layout puts them relative to the section's frame (or a kept block
+   of it), moved right in steps, then below the section, while they overlap a block or another frame; existing blocks never move. If
+   the frame grows down, everything below its old bottom moves down by the same amount, as a whole ("N blocks and frames below will
+   move down"). On every write the made blocks of all sections are put in plan order on the places they hold in the block list (the
+   person's blocks keep theirs), and a section's flow wires on one exit come before the person's.
+9. **Rules 4 and 7.** `okay.core/game.end` provides `game.end`, a graph function `EndGame(result: Text)` that remembers the result in
+   the shared scene variable `game_result` and then pauses (`PauseGame`) or starts the scene again (`RestartScene`); `test/end.on.key`
+   calls it from a key with `CallFunction {slot:game.end}`, so the gate runs with a shared function and a second section calling it.
+   `okay.core/move.waypoints` makes one Follow Path block per point through REPEAT, chained by their Done exits from one Every Frame.
+   **Changed from the design (10.4):** "stop time or load a scene" became "pause or start the scene again": `SetTimeScale` and
+   `LoadScene` are in the family of names decision 2 renames before a rule file holds them, and `PauseGame` and `RestartScene` are our
+   own words already.
+10. **Other editor actions (6.4).** Collapse to Function releases the made blocks it moves (`ReleaseBlocks`); the other rows need no
+    code of their own, because the records reconcile against the graph: a move is not a unit; a delete (with or without its
+    neighbours rejoined) leaves a missing id, a tombstone; a copy gets new ids with no record; a block put on a generated wire leaves
+    that wire missing, so it is cut, and the two new wires have no record; a quick fix changes a unit like any hand edit; an old name
+    re-bases on load.
+11. **`vs.build_section`** (editor automation): `list` (sections, answers, the person's changes, answers on blocks, dropped marks),
+    `preview` (the rows; nothing changes), `change` (new answers), `rebuild`, `remove`, `mine`, `release`; `choices` and `bring_back`
+    as in 2 and 3; with an object, the parts the section now needs are added in the same undo step. One undo step.
+
+**Changed from the design, or made more exact while building** (each found by a failing test first):
+
+- **The gate knows a made block's problem by its section and local name**, not its id (4.1 item 2): a block rebuilt as another type
+  has a new id, and the problem its predecessor had (an event whose wire the person cut does nothing, before and after) is not new.
+- **"A new block whose source is gone" is decided on the merged graph**: a new block that no event, function or running chain reaches
+  after the merge is not made (one step back, as 6.3 sketched, missed a source that is itself cut off by a deletion).
+- **A wire the rule no longer makes stays when one of its blocks is the person's now** (released), as theirs; removing it left what
+  they kept cut off.
+- **A frame is also found at its place in the list when it still sits where it was made**, so changing both its text and its size is
+  two kept units, not a dropped frame. A frame changed in text, size and position at once counts as the person's.
+- **The frame grows only to hold new blocks**, not because the person moved blocks out of it.
+- **All made blocks (not only events) are kept in plan order** in the block list on every write; that is what makes "in place equals
+  fresh" hold for the block order.
+- **Make it mine is refused for a section other sections need** (it provides their shared variable or function); its private
+  variables simply lose their records (a later section's private variables are named so they never clash, so nothing can adopt them).
+- Rule 4's ending is pause or restart (item 9 above).
+
+**Tests** (`tests/test_vs_builder.cpp`, `TestStage4`; 250 checks of the 582, the rest Stages 0 to 3). Ten setups cover every built-in rule
+and the FN + REPEAT test rule. Each property of 6.5 is a counted property over generated cases:
+
+| Property (6.5) | Cases | Held |
+|---|---|---|
+| Rebuilding with the same answers changes nothing: every section of every setup; after save and reload; and from a file of the old block names (the alias upgrade path), which rebuilds to the fresh text exactly | 42 | 42 |
+| A seeded hand edit, then one changed answer, is still there: every edit (change a value on each made block, delete each made block, with and without its neighbours rejoined, cut each generated wire, drop a loose block of the person's below the sections, wire a block of theirs to every made output and every made flow input, move every made block, rename the shared variable) times every other answer of every shown question; every result passed the gate | 1,430 | 1,430 |
+| No block of the person's loses a wire without a preview row (the same cases) | 1,385 | 1,385 |
+| The same, with "Use new" on every both-changed unit | 45 | 45 |
+| Delete or release one made block, save, reload, rebuild twice: the block count does not change (every made block of every setup) | 194 | 194 |
+| Layout after a rebuild (7.1): no two blocks overlap by the estimate, every made block is inside its frame, no frame overlaps another frame or a block of the person's | 1,340 | 1,340 |
+| Deep tier: 40 random histories of 8 steps (add a section, remove one, change one answer) on the five built-in rules; for the 35 that end with sections, the made blocks, their values and their wires in place equal a fresh build of the same sections, in the same block order, and the layout holds | 70 | 70 |
+| Undo returns the exact earlier text (one change between `VsUndoBegin` / `VsUndoCommit`; Redo gives the result again) | 1 | 1 |
+
+Each row of 6.4 has its own test on the coin: a move is not an edit; a rename keeps the record (also a rename the records did not
+follow); a type, scope or deleted variable refuses the rebuild and changes nothing; a delete with its neighbours rejoined is a tombstone
+and the rejoining wire stays, Bring back makes it again, and a deleted block stays deleted when the answers change; a copy has no records; a block
+put on a generated wire leaves it cut and keeps the person's two wires; Collapse to Function releases what it moved and a rebuild makes
+nothing twice; the checker's quick fix (plugging in an unreached block) is the person's change and survives; the frame's text and size
+are kept, its text as a both-changed unit. Also: Remove (refused while others need the section; edited blocks and a variable still in use
+stay), Make it mine, a later section using the graph's own score, answers read back, the part table, rules 4 and 7 in a scene (the key
+ends the game with "won"; the object reaches the last point), two providers of `game.end` and Go between points with Move with keys
+refused. Two new goldens: `game_end`, `waypoints`; the seven of Stage 3 are unchanged. The seeded cases take about 2.6 s, the deep tier
+about 0.2 s (shared build machine, Release).
+
+`automation`: `vs.build` with an object adds Audio and Trigger, Undo gives the object back exactly as it was (its saved form compared)
+and the file, Redo both; `vs.build_section` lists the hand edit, a preview asks about it and changes nothing, a change keeps it (7) and
+drops the sound, Undo puts the file back; an unknown section is refused. `okayui_visual_script_app` opens a hand-edited generated graph
+and the same graph rebuilt with new answers; Frame All shows every block of both.
+
+**Results.** The first run of the new tests: 9 failures (a call of a function another section provides was refused a value, because the
+scratch graph did not know the function; a released block lost the generated wire to the block after it; the gate counted a rebuilt
+event's old problem as new; a new block that only a deleted event would run was made; a frame changed in text and size was dropped; the
+part words came back in text order), then 8 and 5 (a call to a function the person deleted; the frame grew around moved blocks and pushed
+the next section down; a call's block was sized without its pins, so it stuck out of its frame by the estimate; two mistakes of mine in
+the test: a dangling pointer and the order a message was built in), then 0. `dup_lint` found four copies (a string splitter, two pieces
+of `vs.build`, the app test's open-and-show), all replaced by one shared helper each. Built and run, all after merging main (Stage 3
+squashed as #1711): `vs_builder` 582 checks, `vs_quick_blocks` 1,632, `automation` 1,200, `engine_registry` 38 (after
+`scripts/okay_registry.json` got `vs.build_section`; it failed first, as expected), `vs_categories` 46,441, `vs_palette_categories` 26,874,
+`okayui_visual_script_app` 588, `okayui_visual_script_work` 67, and 63 more: every other `vs_*` program, `content_validators`,
+`build_pipeline`, `physics_queries_ext`, `action_graph`, `visualscript`, `examples_work`, `templates_work`, `okay_api`,
+`scripting_examples`, `save_nocode`, `scripting_density`, `inventory_script`, `module_vs_weapons`: all 0 failures.
+
+**Is the gate reliable?** On Linux, for everything tested: yes. Every property of 6.5 held in every generated case and every row of 6.4
+has a passing test, so work on rules can go on (Stage 5). What it rests on, and its limits: ids are never given twice (a missing id is the
+person's delete); a record that does not reconcile is dropped and the thing becomes the person's, never the reverse; a regeneration that
+would leave a new problem on a made block is refused as a whole and says why, so the worst outcome of an unforeseen case is "nothing
+changed", not a damaged graph. Not proven: combinations of two hand edits at once (each was seeded alone), rule versions (all five rules are
+version 1; a newer version goes through the same code as changed answers), packs, and anything on Windows. The deep tier ran 40 histories,
+not the nightly thousands of Stage 5.
+
+**Not done in Stage 4.** The page (Stage 6), so no "asks first" before Collapse to Function releases owned blocks, and the Visual Script
+app's own Apply with the paired scene step (only the automation commands pair them now); a setup saved from a graph with kept hand edits
+does not list them yet; `vs.build_rules`, `vs.build_test`; the Windows run of the goldens; the score gap of 11.2 (still two scores).
+
+### 11.6 Stage 6 as built (2026-12-10): the page, with the overlap removed
+
+Built on Linux, Release, and run there, before Stage 5 (the owner wanted to see OkayBuilder first; nothing here needs Stage 5). Not run
+on Windows; the editor and the Visual Script program were not built or opened: everything below was driven through the app's own
+drawing in the headless app test. It stays unverified until it is seen running in the editor on Windows. Changed engine, app and editor
+files were syntax-checked with g++ and MinGW.
+
+**Files.** `engine/src/VisualScript/Builder/Session.cpp` (the page's session, words for the page, saved setups; declared in the entry
+`OkayBuilder.hpp`), `shared/VisualScriptAppBuilder.cpp` (the page), small changes in `shared/VisualScriptApp.cpp` / `.hpp` /
+`VisualScriptAppImpl.hpp` / `VisualScriptAppAids.cpp` / `VisualScriptAppCanvas.cpp` (the menu item, the start screen's button, Undo and
+Redo through the page's pairing, the frame colours as one helper), `editor/VisualScriptAppHost.cpp` (`startPlay`), and for item 3
+`editor/VisualScriptRecipes.hpp`, `VisualScriptTemplates.hpp`, `VsEditorActions.hpp`, `AutomationVs.cpp`.
+
+1. **The session (7.2) is the engine's.** `builder::Session` holds the picks as setup lines (labels from the rule id, `pickup_score`,
+   `pickup_score_2`); `Cards` resolves the graph's own sections plus the picks and gives per pick the questions shown now (a question
+   whose `when` is false is hidden and keeps its default), every answer, the resolver's problems about that card in the rule's own
+   sentence, and "also adds" (the providers added for it). `Preview` builds a scratch copy with `BuildSetup` and words the result:
+   "Adds "Collect on touch" (2, Only things with a tag, Gem, yes): 4 blocks in one frame", the blocks by title, "Also adds "Keep a
+   score", which "Collect on touch" needs", "Uses the "Keep a score" this script already has (not made twice)", "Adds the saved value
+   score (Number, shared by the whole scene, starts at 0)", "Nothing already in this script is moved or changed", "The object that runs it
+   needs: Audio, Trigger". `Apply` is `BuildSetup` on the graph, so a preview and its Apply give the same text (tested). No logic is in
+   the page; `vs.build` and `vs.build_section` are the same calls headless.
+2. **The page** (Graph > Build it for me..., and a "Build it for me" button on the empty-graph start screen beside Start empty). One box
+   over the canvas with four steps: *What it should do* (every rule but test rules, under the app's "What do you want to do?" headings,
+   a tick box and its sentence; saved setups below), *Questions* (one card per pick, each shown question with the app's widget for its
+   kind: the key field for Key, a list for Choice, a tick box for yes / no, a text box for numbers, tags, names and lists of points;
+   "Take out"; problems in red beside the card), *Look before you build* (the result drawn small and read-only from the scratch graph,
+   frames and blocks with their titles, the new blocks outlined, beside the change list; under it in a narrow window), and *In this
+   script* (Check and Play, then a row per built part: its answers in words, its blocks, how many of them the person changed; Change
+   answers, Rebuild, Remove, Make it mine, Make selected blocks mine). Its sizes follow the UI scale; tested at 1280 x 800, 640 x 720
+   and 1280 x 800 at 150%, every button inside the window.
+3. **Apply is one undo step, with the parts (7.4).** The page's Apply, Change answers, Rebuild, Remove, Make it mine and Make selected
+   blocks mine each run between `VsUndoBegin` and `VsUndoCommit` (the editor's name-to-reference upgrade of a shown graph is run inside
+   the step, so it is not a second step). With the editor and a selected object, the parts it lacks are added after the step and
+   recorded on it: Undo of that step removes exactly the components it added (by pointer, only if still on the object), Redo adds them
+   again. Tested: apply, undo: the graph's text and the object's component list are exactly as before; redo: both again.
+4. **Change answers** goes back to the questions with the section's answers, the preview is `Regenerate(..., apply = false)` on a
+   scratch copy with its rows, Apply is `Regenerate`. Rebuild, Remove (`RemoveSection`), Make it mine (`MakeSectionMine`), Make
+   selected blocks mine (`ReleaseBlocks` on the selected blocks of that part) are the Stage 4 calls; a refusal (removing the score the
+   coin needs, making it mine while others use it, nothing selected) says why and changes nothing.
+5. **Check and Play (7.6).** Check is the checker's problems as the Problems panel words them (`problemLines`, now one function for the
+   page and `ProblemLines`). Play attaches the graph to the selected object (Attach to Selected Object, which saves it) and calls the new
+   host hook `Config::startPlay`, which the editor sets to its Play. The Visual Script program has no game: the page says playing needs
+   the editor.
+6. **Saved setups (7.5).** `okaybuilder 1 setup` files in `<project>/Assets/Builder/setups/<name>.okayrule` (`SetupFolder`,
+   `SavedSetups`, `SaveSetup`, `ReadSetup`): the picks, or with nothing picked the script's own parts (`GraphSetupText`, built again into
+   an empty graph it gives the same text). Names are letters, digits, spaces, - and _ (at most 60), so a name cannot leave the folder; a
+   file that is not a setup is not listed; loading checks the text with `ParseSetup` and a bad file changes nothing. **Not done:** the
+   per-user folder (only the project's), and listing setups of packs.
+7. **The overlap removed (item 3).** The behaviours a built rule fully covers now point at their rules, and their old entries are
+   deleted: the recipes **Move with arrow keys** (was a Quick block; now `okay.core/move.keys`, arrows, 5) and **Collect coins and
+   score** (was a Quick block; now `okay.core/pickup.score`, 1 point, sound), and the templates **Move with WASD** (was `tpl::MoveWasd`,
+   deleted; now `move.keys` with W A S D and the arrows, 5) and **Pickup** (was `tpl::Pickup`, deleted; now `pickup.score` without
+   sound). A recipe or template keeps its name, sentence and parts and gets `setup`; its `graph` is what the rule makes in an empty graph
+   (`VsRuleGraph`), computed, never kept. Putting such a recipe on a graph builds the rule there (`VsPlaceRecipe`: below what is there,
+   framed, with its records, so the page can change its answers later); the start cards, Pick a Recipe and `vs.add_recipe` use it; a
+   template replaces the graph with the rule's text as before. **Same result, tested** (`vs_recipes`): the converted Move with arrow keys
+   and the old Quick block move the object to the same place for right, left, up, down, right with up, D and no key; the converted coin
+   and the old Quick block give the same score and both hide. The templates' tests: W A S D and the arrows move it; the coin adds 1 to the
+   scene's score and hides.
+   **Not converted, because no built rule covers them:** Jump with Space and the Jump template (no jump rule yet, 10.8), Guard walks back
+   and forth, Patrol and Moving platform (Go between points stops at the last point; they turn back for ever), Win at score, Win or lose,
+   Health, Game over when health is 0 (goal.score and health.hurt are not built), and the More recipes' "Collect coins and score" (an
+   On Start that adds a point plus a Collect block on the tag coin: a different behaviour under the same name).
+   **What changes for a person** (accepted limit 14, owner decision 3's default): these four now give several real blocks in a frame
+   instead of one Quick block or a hand-made graph; the Move with WASD template no longer prints "Ready. Move with W A S D." on start and
+   no longer has a `speed` variable in the Inspector (the speed is on its Multiply blocks, and Change answers sets it); the Pickup
+   template keeps no object variable `score` or `points` (the score is the scene's `score`, which the template's sentence already called
+   "also a scene variable"). Quick blocks stay in the Add Block list.
+
+**Changed from the design, or made more exact while building.**
+
+- **The preview is its own small drawing, not the canvas's drawing split out** (7.3 said "a drawing function split out of drawCanvas").
+  Splitting `drawCanvas` (1,300 lines with input, plugs and live values) for a picture was a large change for a small gain; the sketch
+  draws frames, blocks with their titles and the wires from the same estimated sizes the layout uses. A full read-only canvas can follow.
+- **The page is a box over the canvas,** like Pick a Recipe and Templates, not a page in their place: those two stay (Stage 7 turns the
+  rest into rules) and the page is reached from the Graph menu and the start screen.
+- **Problems beside the card have no one-click fix yet** (7.2 "with a one-click fix where one exists").
+- **The parts are paired by the app, not through the editor's scene undo** (7.4 "a host hook that adds the parts through the editor's
+  scene undo"): the app removes and re-adds exactly the components of its own step. The editor's own scene Undo (in the Scene window)
+  does not know about them; Undo in the Visual Script window does. The automation commands keep their pairing through the editor's undo.
+- **"If Apply would turn a solid object into a trigger, the page says so"**: the part table never turns a solid box into a trigger (it
+  adds no second box), so the page says instead that the object is solid and a touch zone needs its box changed first.
+
+**Tests.** `vs_builder` TestStage6 (76 checks of 658): the page's rule list (built-in only, topic order), labels, cards (shown and hidden
+questions, defaults, also adds, a wrong answer on its own card), setup text round trip and a bad text changing nothing, preview rows word
+for word, the preview not touching the graph and equal to Apply, a second coin using the graph's score, a refused setup changing nothing,
+`GraphSetupText` rebuilding the same script, saved setups (names refused, overwrite, a rule file not listed, read back). The app test
+(`okayui_visual_script_app`, 918 checks, about 110 new per size times three sizes and the program): the whole flow above through the
+start screen's button, the tick boxes, the page's buttons and its hooks, at three sizes, with every step's field on screen; the program
+without an editor. `vs_recipes` and `vs_templates`: item 7.
+
+**Results.** Failed first, and fixed: `vs_builder` 1 (the "uses the score this script already has" row was looked for in the plan that
+includes the graph's own sections, where the score is not "added"; it is now looked for in the picks' own plan); the app test 129, then
+18, then 0: the Details pane emptied the list of drawn fields every frame, so the page's and the start button's places were lost (the
+page's now stay); the editor's name-to-reference upgrade of a shown graph made a second undo step after Apply (now inside the step); in a
+640 px window the start screen's stacked buttons were pushed up over the cards and the click landed on a card (the cards now leave room
+for the extra row); at 150% Check and Play were below the part rows, out of view (now first). Looking at the pictures found two more:
+the preview's blocks had no words at small sizes (now at least 8 px, cut to the block), and a wrong typed answer was replaced by the
+default in its box, so emptying a box to type a new number undid itself (a typed answer now stays, with its problem beside it; tested).
+`vs_easy_ops` 1: a test pasted the coin recipe's text as plain blocks and expected it to load back the same; with no records, the editor's
+load turns the hide block into the Show Or Hide Quick block (11.4's known upgrade, harmless here: same behaviour); the recipe is now put
+on a graph through its rule (`VsPlaceRecipe`), as the app does, and that round-trips. `dup_lint`: one copy (the app test's
+count of blocks on screen), now one helper.
+Built and run after merging main (Stage 4 squashed as #1713): `okayui_visual_script_app` 918, `vs_builder` 658, `vs_recipes` 257,
+`vs_templates` 383, `automation` 1,200, `engine_registry` 38, `vs_saved_graphs` 7,663, `vs_quick_blocks` 1,632, `vs_start` 535,
+`vs_easy_ops` 70, `okayui_visual_script_work` 67, `vs_types` 6,592: all 0 failures. Before the merge, on this branch, also the other 59
+programs of 11.5's list (every other `vs_*` program, `action_graph`, `build_pipeline`, `content_validators`, `examples_work`,
+`inventory_script`, `module_vs_weapons`, `okay_api`, `physics_queries_ext`, `save_nocode`, `scripting_density`, `scripting_examples`,
+`templates_work`, `visualscript`): all 0 failures; they were not run again after the merge (main's changes since were OkayScript and the
+squashed Stage 4). No golden picture changed (the start screen's button is not in any golden). Not run: anything on Windows.
+
+**Pictures** (never in the repository; `OKAY_SHOT_DIR`, in the session's scratch folder `okb6/shots/`): each step at the three sizes,
+`okb6_<size>_<step>.png`: 0 the start screen with its button, 1 picking, 2 the questions (and with a wrong answer), 3 the preview,
+4 In this script after Apply, 5 the built script on the canvas, 6 the preview of changed answers, 7 the rows after it, 8 saved setups,
+9 Check and Play.
+
+**Not done in Stage 6.** Stage 5 (mass testing) as a whole; the per-user setups folder; one-click fixes beside a card; a full read-only
+canvas for the preview; the editor's scene Undo knowing about the added parts; `vs.build_rules`, `vs.build_test`, `vs.build_preview`;
+asking first before Collapse to Function releases made blocks; anything on Windows or in the real editor window.
+
 ## 12. Accepted limits
 
-1. Only Stage 0 and the file-safety half of Stage 1 were built and run (11.1). Still unverified: Action List score vs scene
-   score, open claims on #422, most pin labels beyond the worked example.
+1. Only Stages 0 to 4 and 6 were built and run, on Linux (11.1 to 11.6); the page was driven headless, never in a real window. Still unverified: open claims on #422, most pin labels beyond the
+   worked example, anything on Windows. Action List score and scene score are two scores (11.2), not joined.
 2. A lot of groundwork lands before the owner can try anything. Stages 1 and 2 touch a 3,910-line header used by about 30 files
    and 60 tests. The page arrives at Stage 6.
 3. A test build from before Stage 1 strips the marks when it saves a generated graph. The result is safe (everything becomes
@@ -889,5 +1420,6 @@ No outside code, names or testing library.
 
 ## Possible IP conflicts
 
-One item, flagged, not new code: the block names listed in owner decision 2 may copy another engine's script API (rule 19g). They
-are settled in Stage 1, before any rule uses them. Otherwise none found.
+One item, flagged, not new code: the block names listed in owner decision 2 may copy another engine's script API (rule 19g). The
+six the first three rules use were renamed in Stage 1 to the OkayEngine API's own words (11.2); the rest are renamed with the rules
+that first use them, before a rule file holds them. Otherwise none found.

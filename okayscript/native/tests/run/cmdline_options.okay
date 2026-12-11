@@ -1,0 +1,65 @@
+module cmdline_options
+import okay.os.cmdline as cmdline
+
+// design note 172: okay.os.cmdline's CommandLine (moved from the engine port, design note 87). Every accepted form
+// (--flag, --key=value, --key value, -k value, -kvalue, -abc, positionals, --, a lone -), the getters with defaults,
+// repeated options, the errors (unknown options, a missing value, a value given to a flag, a range check) and Usage.
+// Expected output worked out by hand from the rules in okay/os/cmdline.okay.
+
+function Args(string_view line) -> List<string> {
+    List<string> out = List<string>()
+    foreach (piece in line.Split(" ")) {
+        out.Push(string(piece))
+    }
+    return out
+}
+
+function Declare() -> cmdline.CommandLine {
+    var c = cmdline.CommandLine()
+    c.Flag("verbose", "say more")
+    c.Short('v')
+    c.Flag("fast")
+    c.Short('f')
+    c.Value("width", "N", "window width", "1280")
+    c.Short('w')
+    c.Value("define", "NAME=VALUE", "set a variable (repeatable)")
+    c.Short('D')
+    c.OptionalValue("color", "WHEN", "colour the output")
+    c.Value("scale", "X", "", "1.5")
+    return c
+}
+
+function main() {
+    var c = Declare()
+    bool ok = c.Parse(Args("-vf --width=800 -D a=1 -Db=2 --color input.txt --scale 0x1p-2 -- --not-an-option -"))
+    print($"parsed: {ok}")
+    print($"verbose {c.Has("verbose")} fast {c.GetBool("fast")} width {c.GetInt("width")} long {c.GetLong("width", 7)}")
+    foreach (d in c.GetAll("define")) {
+        print($"define {d}")
+    }
+    print($"color [{c.Get("color", "none")}] has {c.Has("color")}")
+    foreach (p in c.Positionals()) {
+        print($"positional {p}")
+    }
+    print($"scale {c.GetDouble("scale")} (hexadecimal, as strtod reads it)")
+    var d = Declare()
+    print($"empty: {d.Parse(List<string>())} width {d.GetInt("width")} scale {d.GetFloat("scale")} missing {d.Get("nothing", "def")}")
+    // errors
+    string_view[5] bad = ["--speed 3", "-x", "--width", "--verbose=", "-w"]
+    foreach (b in bad) {
+        var e = Declare()
+        bool r = e.Parse(Args(b))
+        print($"{b} -> {r}: {e.Error()}")
+    }
+    var r = Declare()
+    r.Parse(Args("--width 99999"))
+    int w = 0
+    print($"range: {r.TryGetInt("width", 1, 8192, ref w)}: {r.Error()}")
+    var n = Declare()
+    n.Parse(Args("--width 12abc"))
+    print($"not a number: {n.GetInt("width", -1)}")
+    var u = Declare()
+    u.AllowUnknown()
+    print($"unknown kept: {u.Parse(Args("--extra=3 --solo"))} {u.Get("extra")} {u.Get("solo")}")
+    print(Declare().Usage("game", "Runs the game.").AsStr())
+}

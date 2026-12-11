@@ -2,7 +2,7 @@
 
 # Code index: engine-Modeling
 
-Back to the [code index](../code_index.md). 21 headers, 199 names.
+Back to the [code index](../code_index.md). 35 headers, 390 names.
 
 ## `engine/include/okay/Modeling/Arrange.hpp`
 
@@ -11,17 +11,68 @@ Back to the [code index](../code_index.md). 21 headers, 199 names.
 - `AlignShifts` function, line 16: How far to move each object so all of them line up on the smallest low edge, the common centre, or the
 - `DistributeShifts` function, line 33: How far to move each object so the gaps between neighbours (in order along the axis) are equal; the first and
 
+## `engine/include/okay/Modeling/Bake.hpp`
+
+- `BakeMap` enum, line 30
+- `BakeOptions` struct, line 32
+- `BakeResult` struct, line 40
+- `BakeTextures` function, line 52: Bake 'what' (BakeMap bits) for 'low' from 'high' (null = 'low' itself; then normal and displacement are flat).
+
+## `engine/include/okay/Modeling/Boolean.hpp`
+
+- `BooleanOptions` struct, line 34
+- `BooleanReport` struct, line 41
+- `ResolveSelfCrossings` function, line 62: One mesh whose parts cross each other or itself (two boxes pushed into each other, a tube through a wall): the
+
+## `engine/include/okay/Modeling/Constraints.hpp`
+
+- `Item` struct, line 22: One part as the solver sees it.
+- `Kind` enum, line 29
+- `KindWord` function, line 30
+- `Constraint` struct, line 44: One constraint. 'a' and 'b' are part ids; 'axis' 0 X, 1 Y, 2 Z, -1 = the kind's default.
+- `Unmet` struct, line 55: One constraint's state after solving.
+- `Placement` struct, line 63: How one part was placed: moved by 'move', resized by 'scale' about its middle (1, 1, 1 when not resizable).
+- `Report` struct, line 69
+- `Options` struct, line 81
+- `Solve` function, line 92: Solve: place the items so every constraint holds, moving them as little as it can (a part that is never a constraint's
+- `Read` function, line 97: Read constraints from JSON: [{"kind": "on_top", "a": "cushion", "b": "seat"}, {"kind": "range", "a": "seat",
+- `ToJson` function, line 99: One constraint as JSON (as Read takes it).
+
 ## `engine/include/okay/Modeling/Curve.hpp`
 
-- `CurvePoint` struct, line 12: One control point. The handles are offsets from the point (the curve leaves along 'outH' and arrives along 'inH').
-- `BezierCurve` struct, line 16
-- `CurveThrough` function, line 24: A smooth curve through 'points' (handles set from the neighbours, Catmull-Rom style; 'tension' 0.5 is the usual look,
-- `SmoothHandles` function, line 26: Recompute every handle of the curve the same way (after the points moved).
-- `SampleCurve` function, line 30: Points along the curve: 'perSpan' samples per span (clamped 1..256), the end points included; a closed curve does not
-- `CurveLength` function, line 32: Length of the sampled curve.
-- `CurvePipe` function, line 35: A round pipe along the curve ('sides' 3..64). Open curves get end caps when 'caps' is set. Empty on bad input.
-- `CurveSweep` function, line 38: Any 2D 'profile' (x across, y up from the curve) swept along it; 'closedProfile' joins the last profile point to the first.
-- `CurveRibbon` function, line 41: A flat strip 'width' wide following the curve (it faces up where the curve runs along X).
+- `CurvePoint` struct, line 21: One control point. The handles are offsets from the point (the curve leaves along 'outH' and arrives along 'inH').
+- `BezierCurve` struct, line 25
+- `CurveThrough` function, line 33: A smooth curve through 'points' (handles set from the neighbours, Catmull-Rom style; 'tension' 0.5 is the usual look,
+- `SmoothHandles` function, line 35: Recompute every handle of the curve the same way (after the points moved).
+- `SampleCurve` function, line 39: Points along the curve: 'perSpan' samples per span (clamped 1..256), the end points included; a closed curve does not
+- `CurveLength` function, line 41: Length of the sampled curve.
+- `CurvePipe` function, line 44: A round pipe along the curve ('sides' 3..64). Open curves get end caps when 'caps' is set. Empty on bad input.
+- `CurveSweep` function, line 47: Any 2D 'profile' (x across, y up from the curve) swept along it; 'closedProfile' joins the last profile point to the first.
+- `CurveRibbon` function, line 50: A flat strip 'width' wide following the curve (it faces up where the curve runs along X).
+- `RationalCurve` struct, line 57: A rational B-spline curve: 'degree' 1..3, control points with a weight each (above 0), and a clamped knot list of
+- `CurvePointAt` function, line 68: The point at parameter 'u' (held to Start..End), by de Boor's steps on the weighted (homogeneous) points.
+- `SampleRational` function, line 70: 'samples' + 1 points evenly spread in the parameter (a closed curve drops the repeated last one). Empty when invalid.
+- `ConicCurve` function, line 78: A conic through 'a' and 'b' pulled toward 'apex' by its middle 'weight': under 1 an ellipse arc, 1 a parabola, over 1 a
+- `AsRational` function, line 80: The Bezier curve as a rational cubic (weights 1, every inner knot three times), so both kinds sample the same way.
+- `OffsetPoints` function, line 92: The list moved sideways by 'distance' in the plane square to 'normal' (positive: to the left going along, seen from
+- `MirrorPoints` function, line 94: The list mirrored across the plane 'axis' (0 X, 1 Y, 2 Z) = 'at'.
+- `EvenPoints` function, line 97: 'count' points evenly spaced by length along the list (an open list keeps both ends; a closed one starts at its first
+- `PathFrames` struct, line 104: Rotation-minimizing frames along points by double reflection (Wang et al. 2008): tangent t, normal n and side b at
+- `FramesAlong` function, line 105
+- `SurfaceOptions` struct, line 110: What every surface maker shares.
+- `GridSurface` function, line 119: A surface through 'sections' (each a list of points; all the same count). 'closedSection': each section is a loop;
+- `StickSkeleton` struct, line 150: A stick skeleton: joints with a radius each, and bones between two joints.
+- `SkinSticks` function, line 161: Skin: a closed tube over every chain of the skeleton (a chain runs between joints that are not simple two-bone
+- `ClosedVolume` function, line 164: The enclosed volume of a closed mesh (divergence theorem over its triangles; negative when it faces inward).
+
+## `engine/include/okay/Modeling/Deform.hpp`
+
+- `LatticeDeform` function, line 25: Lattice: the corner k of the model's box (x = k & 1, y = k & 2, z = k & 4: 0 the low side, 1 the high side) moves by
+- `DeformCage` struct, line 28: A closed cage of triangles (facing out).
+- `BoxCage` function, line 34: A box cage round 'm': its box grown by 'margin' of its longest side on every side, each side cut into 'cuts' x 'cuts'
+- `MeanValueWeights` function, line 38: The mean value coordinates of 'x' in the closed cage: one weight per cage corner, summing to 1, with
+- `CageDeform` function, line 41: Move every vertex of 'm' by the cage: 'moved' is the cage's corners after (one per cage corner). False (mesh as it
+- `HandleMoveReport` struct, line 44: What a handle move did.
 
 ## `engine/include/okay/Modeling/EditTransform.hpp`
 
@@ -65,56 +116,72 @@ Back to the [code index](../code_index.md). 21 headers, 199 names.
 - `ClearCache` function, line 152: Forget every cached build (tests; after registering a changed template).
 - `Create` function, line 153
 - `ValidationReport` struct, line 158: What is wrong, if anything, with a generated model.
-- `Validate` function, line 167: Checks every part: finite positions, no degenerate faces, closed (watertight), outward faces (positive volume), valid indices;
-- `Randomise` function, line 171: A repeatable variation of 'base' (the start design's recipe): every setting moves within +-'strength' of its range (default 15 percent),
-- `RigJoint` struct, line 178: ---- Skeleton for animation (humans only) ------------------------------------------------------------------------------
-- `HumanoidSkeleton` function, line 180: The skeleton that fits this human's proportions. False for templates without one (only "human" has it).
-- `PartState` enum, line 187
-- `PartInfo` struct, line 188
-- `Analysis` struct, line 193
-- `Analyze` function, line 201
-- `Decision` enum, line 203
-- `RegenOptions` struct, line 204
-- `RegenResult` struct, line 208
-- `Regenerate` function, line 218: Change a model from 'stored' to 'next'. 'current' is the mesh as it is now (with the user's edits).
-- `UntouchedAnalysis` function, line 220: The analysis of a mesh that is exactly the recipe's design (every part intact), without building or reading any mesh.
-- `IsUntouched` function, line 222: True when an analysis found nothing of the user's: every part intact, none edited or removed, no faces of their own.
-- `RegenerateUntouched` function, line 225: What Regenerate() gives for an untouched model, without reading the mesh back or matching faces (needs only the recipes).
-- `DetachPart` function, line 227: One part stops following the recipe; the mesh is untouched. False if the id is not a part of the recipe.
-- `SidecarPath` function, line 232: The sidecar next to a model asset: "<dir>/Fence.okaymesh" -> "<dir>/Fence.okayguided".
-- `SaveRecipe` function, line 233
-- `LoadRecipe` function, line 234
-- `ConvertToRegular` function, line 237: "Convert to regular mesh": the mesh file is not touched; only the recipe (sidecar) is deleted, so the model is an
-- `UserTemplate` struct, line 240: A named recipe saved for reuse ('.okaytemplate').
-- `SerializeUserTemplate` function, line 241
-- `ParseUserTemplate` function, line 242
-- `SaveUserTemplate` function, line 244: Write / read a file in a folder, and list a folder's templates / parts (sorted by file name, bad files skipped).
-- `SaveUserPart` function, line 245
-- `LoadUserTemplates` function, line 246
-- `LoadUserParts` function, line 247
-- `GuidedState` struct, line 253: One undo state. A model nobody touched is exactly its recipe's design, so only the recipe is kept ('fromRecipe', 'mesh' empty) and the
-- `StateMesh` function, line 255: The mesh of a state: the stored one, or the design built again for a 'fromRecipe' state.
-- `GuidedHistory` class, line 256
-- `TriangleCount` function, line 269: Number of triangles a mesh turns into (a face with n corners makes n - 2).
-- `DetailOf` function, line 272
-- `PreviewDetail` function, line 277: ---- Live preview while a slider is dragged ------------------------------------------------------------------------
-- `PreviewThrottle` class, line 281: Decides when a drag preview may be rebuilt: not more often than 'minInterval' seconds, and never so often that rebuilding
-- `Detail` function, line 301: The detail the parts being generated are built at, 0 to 3 continuous: 0 Low (blocky, few segments), 1 Medium (rounded),
-- `DetailF` function, line 302
-- `Scale` function, line 304: 'base' segments at Medium: half at Low, double at High, four times at Ultra (never below 'minimum').
-- `Box` function, line 306: A box filling the frame: 6 quads, outward.
-- `Prism` function, line 308: A prism with 'sides' corners along the frame's up axis, fitted to the frame (cx, cz radius = size/2).
-- `Pyramid` function, line 310: A cone / pyramid with 'sides' corners and a flat base, apex at the top of the frame.
-- `Ball` function, line 312: A low-poly ball filling the frame.
-- `ExtrudeProfile` function, line 314: A flat profile (counter-clockwise corners in a,b = along t and up, within the frame's box) pushed through the frame's n size.
-- `Append` function, line 315
-- `ExtrudeAxes` function, line 318: A closed solid: 'profile' (counter-clockwise in the a,b plane, positions o + a*pa + b*pb) pushed along 'nrm'
-- `OrientOutward` function, line 320: Flip faces whose normal points toward 'centre' (right for convex shapes only).
-- `Paint` function, line 321
+- `Validate` function, line 170: Checks every part: finite positions, no degenerate faces, closed (watertight), outward faces (positive volume), valid indices;
+- `Randomise` function, line 174: A repeatable variation of 'base' (the start design's recipe): every setting moves within +-'strength' of its range (default 15 percent),
+- `RigJoint` struct, line 183: ---- Skeleton for animation (humans only) ------------------------------------------------------------------------------
+- `HumanoidSkeleton` function, line 185: The skeleton that fits this human's proportions. False for templates without one (only "human" has it).
+- `PartState` enum, line 192
+- `PartInfo` struct, line 193
+- `Analysis` struct, line 198
+- `Analyze` function, line 206
+- `Decision` enum, line 208
+- `RegenOptions` struct, line 209
+- `RegenResult` struct, line 213
+- `Regenerate` function, line 223: Change a model from 'stored' to 'next'. 'current' is the mesh as it is now (with the user's edits).
+- `UntouchedAnalysis` function, line 225: The analysis of a mesh that is exactly the recipe's design (every part intact), without building or reading any mesh.
+- `IsUntouched` function, line 227: True when an analysis found nothing of the user's: every part intact, none edited or removed, no faces of their own.
+- `RegenerateUntouched` function, line 230: What Regenerate() gives for an untouched model, without reading the mesh back or matching faces (needs only the recipes).
+- `DetachPart` function, line 232: One part stops following the recipe; the mesh is untouched. False if the id is not a part of the recipe.
+- `SidecarPath` function, line 237: The sidecar next to a model asset: "<dir>/Fence.okaymesh" -> "<dir>/Fence.okayguided".
+- `SaveRecipe` function, line 238
+- `LoadRecipe` function, line 239
+- `ConvertToRegular` function, line 242: "Convert to regular mesh": the mesh file is not touched; only the recipe (sidecar) is deleted, so the model is an
+- `UserTemplate` struct, line 245: A named recipe saved for reuse ('.okaytemplate').
+- `SerializeUserTemplate` function, line 246
+- `ParseUserTemplate` function, line 247
+- `SaveUserTemplate` function, line 249: Write / read a file in a folder, and list a folder's templates / parts (sorted by file name, bad files skipped).
+- `SaveUserPart` function, line 250
+- `LoadUserTemplates` function, line 251
+- `LoadUserParts` function, line 252
+- `GuidedState` struct, line 258: One undo state. A model nobody touched is exactly its recipe's design, so only the recipe is kept ('fromRecipe', 'mesh' empty) and the
+- `StateMesh` function, line 260: The mesh of a state: the stored one, or the design built again for a 'fromRecipe' state.
+- `GuidedHistory` class, line 261
+- `TriangleCount` function, line 274: Number of triangles a mesh turns into (a face with n corners makes n - 2).
+- `DetailOf` function, line 277
+- `PreviewDetail` function, line 282: ---- Live preview while a slider is dragged ------------------------------------------------------------------------
+- `PreviewThrottle` class, line 286: Decides when a drag preview may be rebuilt: not more often than 'minInterval' seconds, and never so often that rebuilding
+- `Detail` function, line 306: The detail the parts being generated are built at, 0 to 3 continuous: 0 Low (blocky, few segments), 1 Medium (rounded),
+- `DetailF` function, line 307
+- `Scale` function, line 309: 'base' segments at Medium: half at Low, double at High, four times at Ultra (never below 'minimum').
+- `Box` function, line 311: A box filling the frame: 6 quads, outward.
+- `Prism` function, line 313: A prism with 'sides' corners along the frame's up axis, fitted to the frame (cx, cz radius = size/2).
+- `Pyramid` function, line 315: A cone / pyramid with 'sides' corners and a flat base, apex at the top of the frame.
+- `Ball` function, line 317: A low-poly ball filling the frame.
+- `ExtrudeProfile` function, line 319: A flat profile (counter-clockwise corners in a,b = along t and up, within the frame's box) pushed through the frame's n size.
+- `Append` function, line 320
+- `ExtrudeAxes` function, line 323: A closed solid: 'profile' (counter-clockwise in the a,b plane, positions o + a*pa + b*pb) pushed along 'nrm'
+- `OrientOutward` function, line 325: Flip faces whose normal points toward 'centre' (right for convex shapes only).
+- `Paint` function, line 326
 
 ## `engine/include/okay/Modeling/GuidedRig.hpp`
 
-- `BuildRiggedHuman` function, line 13: Build the model from 'recipe' (a "human") as a skinned character: a root object with a "Body" object (MeshRenderer +
+- `BuildRiggedHuman` function, line 19: Build the model from 'recipe' (a "human") as a skinned character: a root object with a "Body" object (MeshRenderer +
+- `ChainSkeleton` function, line 23: A chain of 'bones' bones (1 to 64) through the middle of 'mesh' along 'axis' (0 X, 1 Y, 2 Z), from its low end to
+- `HumanoidSkeletonFor` function, line 26: The 15-bone humanoid skeleton of the default Guided human, scaled to the bounds of 'mesh' (which should stand on +Y,
+- `CheckSkeleton` function, line 29: Plain checks of a bone list: a name for every bone, each name once, parents earlier in the list (or -1), real
+- `SkinReport` struct, line 32: What the skin weights look like.
+- `CheckSkinWeights` function, line 41
+- `RigObject` function, line 47: Give 'object' (it must have a MeshRenderer) a skeleton: one child object per bone (bone positions are in the
+- `SkinWeighting` enum, line 50: How skin weights are worked out.
+- `SliceBlob` struct, line 59: ---- Skeletons from the shape (body plans) --------------------------------------------------------------------------------
+- `SliceMesh` function, line 60
+- `BodyPlanSkeletonFor` function, line 67: Joints placed from the shape of 'mesh' (standing on +y, facing +z) for a body plan, found from slices: "quadruped"
+- `PartsSkeletonFor` function, line 74: A machine's skeleton from its parts (Mesh::triPart): a root bone, then one bone per moving part, named after the
+- `BoneNameForPart` function, line 76: The bone name a part gets ("door/2" -> "door_2").
+- `HeatWeightReport` struct, line 81: What HeatSkinWeights did.
+- `JointBend` struct, line 100: One joint of the deformation test.
+- `RigTestReport` struct, line 110: The deformation test of a rigged object.
+- `ChooseSkinMethod` function, line 138: Run TestRig with linear blending and with dual-quaternion blending (Kavan et al., "Skinning with Dual Quaternions",
 
 ## `engine/include/okay/Modeling/MaterialLibrary.hpp`
 
@@ -126,16 +193,18 @@ Back to the [code index](../code_index.md). 21 headers, 199 names.
 
 ## `engine/include/okay/Modeling/Measure.hpp`
 
-- `Measurement` struct, line 16
-- `MeasureMesh` function, line 30: The whole mesh: bounding box, area, volume.
-- `SnapTarget` enum, line 36
-- `SnapTargetName` function, line 37
-- `SnapHit` struct, line 39
-- `SnapToGeometry` function, line 48: The nearest vertex, point on an edge, or point on a face of 'm' within 'radius' of 'p'.
-- `ClosestOnSegment` function, line 51: The closest point to 'p' on the segment a-b / on the triangle abc (exposed for tests).
-- `ClosestOnTriangle` function, line 52
-- `RayHit` struct, line 55: Where a ray (origin + direction, in the mesh's own space) first hits the mesh, for dropping new objects onto a surface.
-- `RayMeshHit` function, line 56
+- `Measurement` struct, line 17
+- `MeasureMesh` function, line 31: The whole mesh: bounding box, area, volume.
+- `AngleBetweenFaces` function, line 40: The angle in degrees between the ways two triangles face: 0 = the same way (flat across them), 90 = a square
+- `AngleBetweenEdges` function, line 44: The angle in degrees between two edges, each given by its two vertex numbers. When they share a corner it is
+- `SnapTarget` enum, line 46
+- `SnapTargetName` function, line 47
+- `SnapHit` struct, line 49
+- `SnapToGeometry` function, line 58: The nearest vertex, point on an edge, or point on a face of 'm' within 'radius' of 'p'.
+- `ClosestOnSegment` function, line 61: The closest point to 'p' on the segment a-b / on the triangle abc (exposed for tests).
+- `ClosestOnTriangle` function, line 62
+- `RayHit` struct, line 65: Where a ray (origin + direction, in the mesh's own space) first hits the mesh, for dropping new objects onto a surface.
+- `RayMeshHit` function, line 66
 
 ## `engine/include/okay/Modeling/MeshAsset.hpp`
 
@@ -143,7 +212,29 @@ Back to the [code index](../code_index.md). 21 headers, 199 names.
 - `MeshFile` struct, line 22: A decoded mesh file as the asset streamer keeps it (AssetManager type "MeshFile"): the geometry and an OBJ's
 - `DecodeMeshFile` function, line 27: Decode a mesh file without looking in the streamer's cache (the "MeshFile" loader).
 - `SaveMeshAsset` function, line 30: Save 'mesh' as a .okaymesh file (quads recovered from triangle pairs).
-- `GeometryHash` function, line 34: A fingerprint of the geometry (positions, triangles, UVs, face colours), to
+- `MeshAssetText` function, line 33: The text SaveMeshAsset writes, without writing it: for a caller that writes files its own way (an automation
+- `GeometryHash` function, line 37: A fingerprint of the geometry (positions, triangles, UVs, face colours), to
+
+## `engine/include/okay/Modeling/MeshDescribe.hpp`
+
+- `FaceInfo` struct, line 43: ---- Faces as a short list ---------------------------------------------------------------------------
+- `FaceList` struct, line 54
+- `DescribeFaces` function, line 66: Faces 'first' .. 'first + max - 1' (max is held to 1..kMaxFaceRows, first to 0 or more). Ask again with
+- `FaceRule` struct, line 71: ---- Pick faces by rule ------------------------------------------------------------------------------
+- `SideDirection` function, line 89: The unit direction of a side word ("+x" .. "-z", also "x" for "+x"). False for any other word.
+- `PickFaces` function, line 94: The triangle numbers of every face the rule picks, in rising order, whole faces only (both triangles of a
+- `MeshFaces` class, line 104: ---- The polygons, worked out once ---------------------------------------------------------------------
+- `SlotColourUse` struct, line 128: ---- Summary -----------------------------------------------------------------------------------------
+- `MeshSummary` struct, line 129
+- `SummariseMesh` function, line 142
+- `MeshCheckLimits` struct, line 146: ---- Health report -----------------------------------------------------------------------------------
+- `MeshCheckRow` struct, line 162
+- `MeshCheckReport` struct, line 172
+- `CheckMesh` function, line 216: A mesh over Mesh::kMaxTriangles (kMaxDetailTriangles with highDetail), or one with a corner that is not a number, is not walked further: the rows
+- `WeldIds` function, line 223: The high-detail geometry the checks use, shared with the rig test (GuidedRig.hpp TestRig) and heat weights:
+- `SegmentCrossesTriangle` function, line 224
+- `MeshRepairReport` struct, line 229: What RepairMesh did and what is left.
+- `RepairMesh` function, line 242: Fix what can be fixed safely, in this order: join corners at one place, remove triangles with no area, remove
 
 ## `engine/include/okay/Modeling/MeshExport.hpp`
 
@@ -167,20 +258,87 @@ Back to the [code index](../code_index.md). 21 headers, 199 names.
 
 - `SameMesh` function, line 16: True when two meshes hold the same geometry and the same per-vertex / per-face data that the modeling buttons change.
 
+## `engine/include/okay/Modeling/ModelOps.hpp`
+
+- `ModelOpNeeds` enum, line 32: What has to be picked before an operation can run.
+- `ModelOpUnit` enum, line 35: What a setting's number means. Axis and Choice settings are a position in 'choices' (0 = the first word).
+- `ModelOpNeedsWord` function, line 37
+- `ModelOpUnitWord` function, line 38
+- `ModelOpParam` struct, line 41: One setting of an operation.
+- `ModelOpArgs` struct, line 54: The numbers a caller gives. A setting that is not given takes its default.
+- `ModelOpSelection` struct, line 66: What is picked: triangle numbers, edges as pairs of vertex numbers, and vertex numbers.
+- `ModelOpResult` struct, line 73: What one operation did.
+- `ModelOpCall` struct, line 90: What a row's function is handed: the checked values (every one finite and inside its range) and the checked
+- `ModelOpDef` struct, line 102: One row of the table.
+- `ModelOps` function, line 124: Every operation, in a fixed order. Built once.
+- `FindModelOp` function, line 126: The row with this id, or with this older id (for example "shape.subdiv_+_smooth" and "push.out"). Null when unknown.
+- `ModelStep` struct, line 138: One entry of a step list.
+- `RunModelSteps` function, line 146: Run many operations as one call, in order. Stops at the first step that fails and puts the starting mesh
+- `DefaultAmountFor` function, line 151: A default that fits the model's size: for a setting with 'sizeShare', that share of the longest side of
+- `GridArray` function, line 187: Copies in rows: 'countX' x 'countY' x 'countZ' copies, 'spacing' apart on each axis (uses Mesh::Array once
+
+## `engine/include/okay/Modeling/ModelViews.hpp`
+
+- `ViewSide` enum, line 36: The sides a model can be looked at from. "front" looks at the +Z side (the way a model faces), "right" at +X, "top" at +Y.
+- `ViewSideName` function, line 37
+- `ViewSideFromName` function, line 39: "front", "back", "right", "left", "top", "bottom", "corner" (any case). False for another word.
+- `ModelView` struct, line 41
+- `ViewLook` struct, line 56: How ViewModel shades. The default is the plain look used for measuring (each face flat, one light).
+- `ViewModel` function, line 72: Draw 'mesh' from 'side' into a grid of at most 'cells' across the longer side (8 to 1024). The model is fitted into
+- `CornerFacings` function, line 77: Per-corner facings (3 per triangle) for shading: the mesh's own normals when it has them, else faces around a point
+- `ViewText` function, line 80: The covered cells as text: one line per row, ' ' for empty and ".:-=+*#%@" from far to near.
+- `SilhouetteFromImage` function, line 86: A reference picture as a covered grid (only 'covered', 'width', 'height' and 'coveredCells' are set). When the
+- `SilhouetteFromText` function, line 88: The same from rows of text: any character other than ' ' and '.' is covered. All rows are padded to the longest.
+- `SilhouetteMatch` struct, line 90
+- `CompareSilhouettes` function, line 99: Compare two outlines (from ViewModel, SilhouetteFromImage or SilhouetteFromText). Each is cropped to its bounds and
+
 ## `engine/include/okay/Modeling/Modifiers.hpp`
 
 - `MeshModifier` struct, line 19
-- `SameModifiers` function, line 66: True when two stacks have the same modifiers with the same settings.
-- `ModifierContext` struct, line 69: What a modifier may need besides the mesh.
-- `SamplePath` function, line 86: 'count' points spaced evenly by length along the polyline (a lone point stays put), each with the
-- `ModifierInputHash` function, line 89: A fingerprint of everything that decides a stack's result: the base mesh, the
+- `SameModifiers` function, line 81: True when two stacks have the same modifiers with the same settings.
+- `ModifierContext` struct, line 84: What a modifier may need besides the mesh.
+- `SamplePath` function, line 101: 'count' points spaced evenly by length along the polyline (a lone point stays put), each with the
+- `ModifierInputHash` function, line 104: A fingerprint of everything that decides a stack's result: the base mesh, the
+
+## `engine/include/okay/Modeling/Morph.hpp`
+
+- `BodyPlan` enum, line 33
+- `BodyPlanFromWord` function, line 35: "human", "quadruped", "bird", "fish". False for another word.
+- `BodyPlanWord` function, line 36
+- `SliderInfo` struct, line 39: One slider of a body plan: its range and default, and what it does in plain words.
+- `SlidersOf` function, line 41: The sliders of a plan, in order. Every plan has "size" (human: "height", in metres).
+- `Preset` struct, line 43: Named slider settings ("child", "elderly", "heavy"; "dog", "cat", "horse"; "eagle", "sparrow"; "trout" ...).
+- `PresetsOf` function, line 44
+- `ShapeTarget` struct, line 47: One shape target: an offset per base corner (and per joint head and tail of the plan's skeleton).
+- `BodyBase` struct, line 54: A body plan's base mesh (the neutral shape), its skeleton and its targets. Built once per plan and kept.
+- `BaseOf` function, line 61
+- `TargetWeights` function, line 65: The target weights that slider values give (sliders not named take their default). Unknown slider names and values
+- `MixTargets` function, line 67: The base with the targets mixed in (unknown target names are skipped), the skeleton moved the same way.
+- `Character` struct, line 71: A body from slider values: the targets mixed, then scaled evenly so its height (human) or its size slider is met,
+- `MakeCharacter` function, line 77
+- `GarmentInfo` struct, line 82: The garments FitClothing knows, and the body parts each covers (on a human).
+- `Garments` function, line 83
+- `ClothingOptions` struct, line 85
+
+## `engine/include/okay/Modeling/Multires.hpp`
+
+- `Multires` struct, line 30
+- `MultiresReport` struct, line 39
+- `MultiresAddLevels` function, line 51: Add 'count' levels on top (making the stack from the mesh when it has none; the mesh is welded into a polygon base
+- `MultiresShow` function, line 53: Take in any edit made to the level shown, then show 'level' (0 = the base, the stack's 'levels' = the top).
+- `MultiresApply` function, line 55: Take in edits, show the top and drop the stack: the mesh is the full-detail model, with no stack.
+- `MultiresDeleteHigher` function, line 57: Take in edits, then drop the levels above the one shown; the shown level becomes the top (its detail is kept).
+- `MultiresOff` function, line 59: Drop the stack and keep the mesh exactly as it is.
+- `MultiresSync` function, line 62: Take in the edit made to the level shown (the steps above do this first). False with the reason when the mesh
+- `MultiresToText` function, line 65: The stack as one line of text (space-separated numbers and words; no line breaks), and back.
+- `MultiresFromText` function, line 66
 
 ## `engine/include/okay/Modeling/PolyMesh.hpp`
 
 - `PolyFace` struct, line 26
-- `PolyFromMeshOptions` struct, line 35
-- `PolyMesh` class, line 41
-- `IsOkayMeshPath` function, line 112: True for paths ending in ".okaymesh" (any case).
+- `PolyFromMeshOptions` struct, line 36
+- `PolyMesh` class, line 42
+- `IsOkayMeshPath` function, line 118: True for paths ending in ".okaymesh" (any case).
 
 ## `engine/include/okay/Modeling/PolyOps.hpp`
 
@@ -189,27 +347,58 @@ Back to the [code index](../code_index.md). 21 headers, 199 names.
 - `EdgeRing` function, line 43: The edge ring through a-b: the opposite edges of the quads on either side,
 - `EdgeChain` struct, line 46: Split connected edges into chains of vertices (in order along each chain).
 - `OrderChains` function, line 47
-- `LoopCut` function, line 52: Loop cut: cut the ring through a-b with 'cuts' new edge loops, evenly
-- `EdgeSlide` function, line 62: Edge slide: move each vertex of the edge loop(s) along the edge leaving it
-- `DissolveEdges` function, line 67: Dissolve edges: merge the two faces on each edge into one (border edges are
-- `DissolveVerts` function, line 69: Dissolve vertices: merge the faces around each vertex into one, without it.
-- `BridgeEdgeLoops` function, line 74: Bridge two open borders (edge loops on the mesh's edge, e.g. the ends of two
-- `BridgeFaces` function, line 80: Bridge two groups of faces (for example the facing sides of two boxes): the
-- `SplitEdge` function, line 93: Split the edge a-b at t (0 = a, 1 = b): a new vertex is added to every face
-- `SplitFace` function, line 96: Split face f along a new edge between its corners u and v (which must not
-- `KnifePoint` struct, line 100: Knife: a cut through a sequence of points, each on an edge (a, b, t) or a
-- `KnifeCut` function, line 101
-- `FillFaces` function, line 107: Fill: make a face from each selected loop of border edges (a hole's rim), or
-- `GridFill` function, line 112: Grid fill: close a hole whose rim is one loop of an even number of edges
-- `MergeVerts` function, line 116: Merge vertices into one at 'at' (faces that collapse are removed). The first
-- `CompactVerts` function, line 120: Drop vertices no face uses. Returns old index -> new index (-1 = removed),
-- `CatmullClark` function, line 127: Catmull-Clark subdivision surface, 'levels' times. Every face becomes one quad
-- `ShortestVertPath` function, line 153: Shortest path between two vertices along the mesh's edges, by edge length. Returns the vertices
-- `ShortestFacePath` function, line 156: Shortest path between two faces through faces that share an edge, by the distance between face
-- `CheckerVerts` function, line 162: Checker deselect: keep every other element of the selection. Each connected part of the selection
-- `CheckerFaces` function, line 163
-- `RegionOutline` function, line 166: The outline of a group of faces: every edge used by exactly one of them (Select Boundary Loop).
-- `ProblemEdges` function, line 169: Edges with a face on one side only ('borders') and / or used by three or more faces
+- `LoopCut` function, line 56
+- `EdgeSlide` function, line 66: Edge slide: move each vertex of the edge loop(s) along the edge leaving it
+- `DissolveEdges` function, line 71: Dissolve edges: merge the two faces on each edge into one (border edges are
+- `DissolveVerts` function, line 73: Dissolve vertices: merge the faces around each vertex into one, without it.
+- `BridgeEdgeLoops` function, line 78: Bridge two open borders (edge loops on the mesh's edge, e.g. the ends of two
+- `BridgeFaces` function, line 84: Bridge two groups of faces (for example the facing sides of two boxes): the
+- `SplitEdge` function, line 97: Split the edge a-b at t (0 = a, 1 = b; t outside 0..1 is pulled back onto the edge): a new vertex is added to every face
+- `SplitFace` function, line 100: Split face f along a new edge between its corners u and v (which must not
+- `KnifePoint` struct, line 104: Knife: a cut through a sequence of points, each on an edge (a, b, t) or a
+- `KnifeCut` function, line 105
+- `FillFaces` function, line 111: Fill: make a face from each selected loop of border edges (a hole's rim), or
+- `GridFill` function, line 116: Grid fill: close a hole whose rim is one loop of an even number of edges
+- `MergeVerts` function, line 120: Merge vertices into one at 'at' (faces that collapse are removed). The first
+- `CompactVerts` function, line 124: Drop vertices no face uses. Returns old index -> new index (-1 = removed),
+- `CatmullClark` function, line 136: Catmull-Clark subdivision surface, 'levels' times. Every face becomes one quad
+- `CatmullClarkFits` function, line 140: True when 'levels' rounds of CatmullClark stay inside 'maxTriangles'. The first round makes one four-sided
+- `ShortestVertPath` function, line 166: Shortest path between two vertices along the mesh's edges, by edge length. Returns the vertices
+- `ShortestFacePath` function, line 169: Shortest path between two faces through faces that share an edge, by the distance between face
+- `CheckerVerts` function, line 175: Checker deselect: keep every other element of the selection. Each connected part of the selection
+- `CheckerFaces` function, line 176
+- `RegionOutline` function, line 179: The outline of a group of faces: every edge used by exactly one of them (Select Boundary Loop).
+- `ProblemEdges` function, line 182: Edges with a face on one side only ('borders') and / or used by three or more faces
+
+## `engine/include/okay/Modeling/PositionKey.hpp`
+
+- `PositionIsNumber` function, line 19: True when all three numbers of a position are real numbers (not "not a number", not infinite).
+- `GridCoord` function, line 22: One coordinate as a whole number of 1/stepsPerUnit steps. The same on every platform.
+- `PositionKey` struct, line 32
+- `KeyOfPosition` function, line 38: The key of a position on a grid of 'stepsPerUnit' steps per unit (1e5 = corners closer than 0.00001 are one).
+- `PositionKeyHash` struct, line 42: For std::unordered_map<PositionKey, ...>. Unsigned arithmetic only, so it cannot overflow.
+
+## `engine/include/okay/Modeling/Predicates.hpp`
+
+- `Orient2d` function, line 23: The sign (+1, 0, -1) of the determinant /a-c, b-c/ : +1 when a, b, c turn counter-clockwise. Always exact.
+- `Orient2dValue` function, line 25: The same as a plain double (only the sign is exact; the size is the floating-point value).
+- `Orient3d` function, line 29: The sign (+1, 0, -1) of det[a-d, b-d, c-d]: +1 when d is behind the plane through a, b, c (on the side away from
+
+## `engine/include/okay/Modeling/Recipe.hpp`
+
+- `Problem` struct, line 44: Where a recipe is wrong ("parts[2].at[1]") and what is wrong there, in plain words.
+- `Param` struct, line 50: One parameter a recipe takes.
+- `Node` struct, line 60: One thing Expand made: a part (a mesh of its own) or a group (a "use" of another recipe, holding its parts).
+- `Options` struct, line 79
+- `Expansion` struct, line 92
+- `Expand` function, line 104: Work a recipe out (see the file comment). Never throws; a wrong recipe gives ok = false and the problem's path.
+- `ReadParams` function, line 106: A recipe's parameters (in their order). False with 'problem' for a malformed "params".
+- `Describe` function, line 108: A short description: {name, about, kind, params: [{id, kind, default, min, max, choices, about}], parts, uses}.
+- `Builtin` struct, line 111: The built-in recipes (the props model.build used to keep as parts lists, a chair, a table, a table set ...).
+- `Builtins` function, line 112
+- `FindBuiltin` function, line 114: A built-in recipe by id or word ("table lamp", "table_lamp", "Table-Lamp"). False when there is none.
+- `WordKey` function, line 116: "Table Lamp", "table_lamp" and "table-lamp" all read as "table lamp".
+- `IdUnder` function, line 119: True when 'id' is 'key' or inside it ("leg/2" is inside "leg"; "chair/1/seat" is inside "chair/1").
 
 ## `engine/include/okay/Modeling/Reference.hpp`
 
@@ -219,10 +408,12 @@ Back to the [code index](../code_index.md). 21 headers, 199 names.
 
 ## `engine/include/okay/Modeling/Remesh.hpp`
 
-- `TrisToQuads` function, line 21: Pair triangles into quads. Two triangles that share an edge become one quad when the four corners are all convex, the two
-- `QuadRemeshOptions` struct, line 23
-- `QuadRemeshReport` struct, line 29
-- `QuadRemesh` function, line 35: Build a new PolyMesh from the surface of 'src'. An empty mesh, or one with no valid triangle, gives ok = false and an empty result.
+- `TrisToQuads` function, line 33: Pair triangles into quads. Two triangles that share an edge become one quad when the four corners are all convex, the two
+- `RemeshQuality` struct, line 36: How close a rebuilt surface is to its source and how well its faces are shaped.
+- `QuadRemeshOptions` struct, line 47
+- `QuadRemeshReport` struct, line 58
+- `QuadRemesh` function, line 65: Build a new PolyMesh from the surface of 'src'. An empty mesh, or one with no valid triangle, gives ok = false and an empty result.
+- `MeasureRemesh` function, line 68: Measure 'low' against 'high' (about 'samples' source points are measured back onto the low model).
 
 ## `engine/include/okay/Modeling/ScreenSelect.hpp`
 
@@ -232,29 +423,53 @@ Back to the [code index](../code_index.md). 21 headers, 199 names.
 - `SelectVerticesIn` function, line 33: Vertices whose projected position is inside the shape. 'proj' is one entry per vertex.
 - `SelectFacesIn` function, line 35: Triangles whose polygon (a quad counts as one) has its middle inside the shape; whole polygons are returned.
 
+## `engine/include/okay/Modeling/Sculpt.hpp`
+
+- `SculptBrushKind` enum, line 32: The brushes. The numbers of the first five are frozen: Mesh::SculptBrush's 'mode' (0 grab ... 4 pinch).
+- `SculptBrushWord` function, line 45: Lower-case word of a brush ("grab" ... "mask"), and back (-1 when unknown).
+- `SculptBrushFromWord` function, line 46
+- `SculptFalloff` enum, line 49: How the weight falls off from the middle (1) to the radius (0). t = 1 - distance / radius.
+- `SculptFalloffWord` function, line 57
+- `SculptFalloffFromWord` function, line 58
+- `SculptWeight` function, line 60: The weight at 'distance' from the middle of a brush of 'radius' (0 at or past the radius).
+- `SculptSnap` enum, line 64: How a stroke's points are put on the surface before the stroke, so a point given roughly (in front of a face, beside
+- `SculptSnapWord` function, line 73: "off", "nearest", "along_x", "along_y", "along_z", "toward_axis", and back (-1 when unknown).
+- `SculptSnapFromWord` function, line 74
+- `SculptStrokeOptions` struct, line 76
+- `SculptStrokeReport` struct, line 90
+- `SculptStroke` function, line 103: One stroke along 'path' (one point = one dab). The mesh is changed in place. A NaN in any number, a radius of 0
+- `SculptPanelLine` function, line 109: A panel line (hard-surface detail): a groove 'width' wide and 'depth' deep where the surface crosses the plane
+- `SculptDisplaceImage` function, line 115: Detail from a height picture: every corner moves along its facing by 'amount' x (grey - 'mid'), the grey (0..1, the
+- `SculptMaskClear` function, line 119: Mask helpers on Mesh::sculptMask: clear it, invert it, or hold every corner whose facing is within 'degrees' of 'dir'.
+- `SculptMaskInvert` function, line 120
+- `SculptMaskByFacing` function, line 121
+
 ## `engine/include/okay/Modeling/SelectOps.hpp`
 
-- `GrowFaces` function, line 16: The selection plus every triangle that shares a corner (a position, so welded or not) with it.
-- `ShrinkFaces` function, line 18: The selection without its rim: triangles that touch no unselected triangle are kept.
-- `SimilarKind` enum, line 20
-- `SimilarKindName` function, line 21
-- `SelectSimilar` function, line 26: Every triangle like the selected ones. Normal: facing within 'tolerance' degrees. Area: within
-- `SelectByNormal` function, line 28: Triangles whose normal is within 'angleDegrees' of 'dir' (e.g. all that face up).
-- `SelectByArea` function, line 30: Triangles with an area between 'minArea' and 'maxArea' (negative max = no limit).
-- `LooseParts` function, line 34: The separate pieces of the mesh: triangles that touch (share a corner position) are one piece. Each piece is a
-- `BakeTransform` function, line 39: Bake an object's scale and rotation into its mesh (Blender's Apply Scale / Rotation): the vertices
-- `MakeWindowHole` function, line 44: ---- "How do I" recipes: each runs the same tools as the buttons ----------------------------------
-- `RoundEdges` function, line 47: Round the given edges (vertex pairs) with a bevel 'width' wide and 'segments' steps. Returns how many edges
-- `MakeTable` function, line 49: A four-legged table: a top slab and four legs, slot 0 for the top and slot 1 for the legs. Sizes are clamped to sensible values.
-- `WrapMode` enum, line 52: ---- Shrinkwrap / snap to surface ------------------------------------------------------------------
-- `WrapReport` struct, line 53
+- `GrowFaces` function, line 18: The selection plus every triangle that shares a corner (a position, so welded or not) with it.
+- `ShrinkFaces` function, line 20: The selection without its rim: triangles that touch no unselected triangle are kept.
+- `SimilarKind` enum, line 22
+- `SimilarKindName` function, line 23
+- `SelectSimilar` function, line 28: Every triangle like the selected ones. Normal: facing within 'tolerance' degrees. Area: within
+- `SelectByNormal` function, line 30: Triangles whose normal is within 'angleDegrees' of 'dir' (e.g. all that face up).
+- `SelectByArea` function, line 32: Triangles with an area between 'minArea' and 'maxArea' (negative max = no limit).
+- `LooseParts` function, line 36: The separate pieces of the mesh: triangles that touch (share a corner position) are one piece. Each piece is a
+- `BakeTransform` function, line 41: Bake an object's scale and rotation into its mesh (Blender's Apply Scale / Rotation): the vertices
+- `MakeWindowHole` function, line 46: ---- "How do I" recipes: each runs the same tools as the buttons ----------------------------------
+- `CarryHiddenFaces` function, line 49: Copy the hidden faces (Hide / Isolate in mesh edit mode) of 'from' onto 'to', for an operation that builds a
+- `ReplaceWithPoly` function, line 53: Put the result of a polygon tool back into 'm': 'pm' is tidied (unused vertices dropped) and triangulated, and
+- `MakeTable` function, line 59: A four-legged table: a top slab and four legs, slot 0 for the top and slot 1 for the legs. Sizes are clamped to sensible values.
+- `WrapMode` enum, line 62: ---- Shrinkwrap / snap to surface ------------------------------------------------------------------
+- `WrapReport` struct, line 63
 
 ## `engine/include/okay/Modeling/ShapeOps.hpp`
 
-- `ShapeOp` enum, line 13
-- `ShapeOpLabel` function, line 16: The button label (without an ImGui id) and the undo-history name of each operation.
-- `ShapeOpTip` function, line 30: The tooltip of each operation.
-- `ApplyShapeOp` function, line 45: Run one operation on 'm'. 'selFaces' limits Subdivide to those faces (empty = whole mesh). Returns a line for
+- `ShapeOp` enum, line 15
+- `ShapeOpLabel` function, line 20: The short label on the button, which is also its ImGui id, the key the Modeling window's tool search finds it
+- `ShapeOpName` function, line 34: The plain name of each operation: what its row in the table of modeling operations is called.
+- `ShapeOpId` function, line 50: The stable id of each operation: lower case, letters and '_' only. It is the id of the operation's row in the
+- `ShapeOpTip` function, line 65: The tip of each operation: the button's tooltip and the row's description are this one text. It starts with
+- `ShapeAmounts` struct, line 80: The amounts of the operations that have any. The defaults are what the buttons have always used; a row of the
 
 ## `engine/include/okay/Modeling/UVUnwrap.hpp`
 
@@ -265,3 +480,21 @@ Back to the [code index](../code_index.md). 21 headers, 199 names.
 - `MarkSeamsByAngle` function, line 52: Mark a seam on every edge (between two of 'faces') whose faces meet at
 - `PackUVIslands` function, line 56: Pack the UV islands of 'faces' into the 0..1 square. 'rescale' first gives
 - `UVAngleDistortion` function, line 61: Angle distortion of the UVs of 'faces': the mean absolute difference, in
+
+## `engine/include/okay/Modeling/Volume.hpp`
+
+- `VolumeShapeKind` enum, line 32
+- `VolumeShape` struct, line 35: One simple shape. Units are the mesh's own; rotation is in degrees (box, cylinder, torus; their axis is +y before it).
+- `VolumeBlend` enum, line 51
+- `VolumeStep` struct, line 53
+- `MeshDistance` class, line 60: The distance of a closed model (each closed piece its own solid, joined). Built once, asked many times.
+- `VolumeOptions` struct, line 75
+- `VolumeReport` struct, line 82
+- `BuildVolume` function, line 97: The shapes blended in order (the first is added; Subtract cuts, Intersect keeps the overlap), as a closed mesh.
+- `VolumeBounds` function, line 99: A box around the shapes that add (false when none adds).
+- `VolumeDistance` function, line 101: The distance of a list of steps at p.
+- `OffsetMesh` function, line 105: The model grown (distance > 0) or shrunk (< 0) by 'distance', rebuilt as one closed surface. Parts that overlap
+- `RemeshByVolume` function, line 109: The model rebuilt from its volume at the given cell size (closes holes between closed parts, joins overlapping
+- `HollowOptions` struct, line 111
+- `HollowReport` struct, line 117
+- `HollowSolid` function, line 128: A closed solid made hollow: the outer surface kept exactly, an inner wall at 'thickness' inside it (from the volume,

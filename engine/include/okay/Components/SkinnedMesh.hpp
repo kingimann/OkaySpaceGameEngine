@@ -37,7 +37,7 @@
 
 namespace okay {
 
-class SkinnedMesh : public Behaviour {
+class SkinnedMesh final : public Behaviour {
 public:
     Mesh bind;                                   ///< bind-pose mesh (positions/normals/uvs/triangles)
     std::vector<std::array<int, 4>>   jointIdx;  ///< per-vertex joint indices (into `joints`)
@@ -231,6 +231,20 @@ public:
 
     /// True once it has joints + a bind mesh to deform.
     bool Ready() const { return !joints.empty() && !bind.vertices.empty(); }
+
+    /// The skin in the bones' current pose, deformed on the CPU (by `method`) into `out`, a copy of `bind` with its
+    /// corners moved; the renderer's mesh, the palette and the skip-when-idle state are left as they were. For tools
+    /// that measure a pose (the rig deformation test, Modeling/GuidedRig.hpp TestRig).
+    void DeformInto(Mesh& out) {
+        const std::vector<Mat4> saved = palette;
+        const Mat4 meshInv = transform ? transform->LocalToWorldMatrix().Inverse() : Mat4::Identity();
+        palette.resize(joints.size());
+        for (std::size_t j = 0; j < joints.size(); ++j)
+            palette[j] = meshInv * (joints[j] ? joints[j]->LocalToWorldMatrix() : Mat4::Identity()) * (j < inverseBind.size() ? inverseBind[j] : Mat4::Identity());
+        out = bind;
+        DeformSkin(out, bind.normals.size() == bind.vertices.size());
+        palette = saved;
+    }
 
     /// Recompute the deformed mesh from the current joint poses. Skips the whole
     /// deform when nothing moved since the last call (byte-exact hash of the mesh

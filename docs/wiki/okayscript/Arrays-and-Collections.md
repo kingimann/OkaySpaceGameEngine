@@ -19,6 +19,7 @@ All of it is **Implemented** on linux-x64, linux-arm64 and windows-x64, for modu
 - [string_view as bytes and characters](#string_view-as-bytes-and-characters)
 - [List](#list)
 - [Sorting](#sorting)
+- [Set and Deque](#set-and-deque)
 - [Map](#map)
 - [Map keys and hashing](#map-keys-and-hashing)
 - [string](#string)
@@ -191,7 +192,7 @@ main.okay:3:13: error OS2157: this returns a view of `a`, which ends with this f
 
 ## Ranges
 
-**Status: Implemented.**
+**Status: Implemented** (in the script VM too since 2026-12-10, design note 125; queries on a range are native only).
 
 `for i in a..b` walks the whole numbers from `a` up to, not including, `b` (round E6). `b` is worked out once, before
 the loop; `i` is read only in the body; its type is the ends' (int when both are literals). `foreach (i in a..b)` is the
@@ -384,8 +385,12 @@ cleaned up.
 |---|---|---|
 | `List<T>()` | an empty list | |
 | `function Length(this) -> unsigned long` | the number of items | |
-| `function Push(ref this, own T value)` | adds at the end (the value moves in) | |
-| `function Pop(ref this) -> T` | takes the last item out | `Pop on an empty List` |
+| `function Add(ref this, own T value)`, `function Push(ref this, own T value)` | adds at the end (the value moves in); the same | |
+| `function RemoveLast(ref this) -> T`, `function Pop(ref this) -> T` | takes the last item out | `RemoveLast on an empty List`, `Pop on an empty List` |
+| `function Remove(ref this, T value) -> bool` | takes out the first item equal to `value` (it is cleaned up); `false` if there is none | |
+| `function Contains(this, T value) -> bool` | is an item equal to `value`? | |
+| `Count()`, `Count(f)` | how many items (for which `f(x)` is true), an `unsigned long`: `Count()` is `Length()`, `Count(f)` the query `CountOf(f)` | |
+| `Find(f)` | the first item for which `f(x)` is true, or None (`T?`): the query `FindFirst(f)`; write `xs.Find(f) ?? other` (a found 0 is kept; the script VM the same since 2026-12-10, design note 130); `print(xs.Find(f))` prints `Has(3)` or `None`, and `is None` / `is Has` test it, in `okayscript script` too since design note 135 | |
 | `function Get(this, unsigned long i) -> ref T` | item i, to read | `index out of bounds (index i, length n)` |
 | `function At(ref this, unsigned long i) -> ref T` | item i, to change in place | same |
 | `list[i]`, `list[i] = v`, `list[i] += v` | `Get` / `At` through the index operator | same |
@@ -483,6 +488,115 @@ panic: Pop on an empty List
   at main (main.okay:2:14)
 ```
 
+### List and Map literals
+
+**Status: Implemented** (2026-12-10, design note 126), in module files and in the script VM (`okayscript script`),
+with the same meaning.
+
+`[a, b, c]` where a `List<T>` is wanted (a declaration, an argument, a result) makes a new List with those items, in
+order; `[]` an empty one. `{k: v, ..}` makes a new Map with those entries, in order (a key written twice keeps its last
+value); where no Map type is wanted, K and V are the first entry's types (`var m = {"a": 1}` is a
+`Map<string_view, int>`), and `{}` needs its type (`Map<string_view, int> m = {}`). Each item is checked against T,
+K and V (OS2002 at the item that does not fit); text in quotes is made a `string` where the items are `string`s. A
+key that is a bare name is OS2002 (the script VM reads `{a: 1}` as the text "a"): write `"a"`, or `(a)` for the
+variable's value. `[a, b]` where no List is wanted is still a [fixed array](#fixed-arrays-tn).
+
+```okayscript run
+List<long> xs = [3, 1, 4, 1, 5]
+xs.Add(9)
+print(xs.Count())
+print(xs.Contains(4))
+print(xs.Remove(1))
+print(xs.RemoveLast())
+print(xs.Count((x) => x > 2))
+print(xs.Find((x) => x > 3) ?? -1)
+print(xs)
+List<string> names = ["ann", "bob"]
+print(names.Length())
+Map<string_view, int> stock = {"apple": 3, "fig": 12}
+print(stock.Add("apple", 7))
+print(stock.Add("pear", 1))
+print(stock["apple"] + stock["pear"])
+print(stock.Contains("fig"))
+stock.Clear()
+print(stock.Count())
+```
+
+```output
+6
+true
+true
+9
+3
+4
+[3, 4, 1, 5]
+2
+false
+true
+4
+true
+0
+```
+
+```okayscript error=OS2002
+List<int> xs = [1, 2]
+xs.Add("three")
+```
+
+```text
+main.okay:2:8: error OS2002: expected int, found string_view
+    xs.Add("three")
+           ^
+```
+
+The script VM (`okayscript script`) prints the same:
+
+```okayscript vm
+List<long> xs = [3, 1, 4, 1, 5]
+xs.Add(9)
+print(xs.Count())
+print(xs.Contains(4))
+print(xs.Remove(1))
+print(xs.RemoveLast())
+print(xs.Count((x) => x > 2))
+print(xs.Find((x) => x > 3) ?? -1)
+print(xs)
+List<string> names = ["ann", "bob"]
+print(names.Length())
+Map<string_view, int> stock = {"apple": 3, "fig": 12}
+print(stock.Add("apple", 7))
+print(stock.Add("pear", 1))
+print(stock["apple"] + stock["pear"])
+print(stock.Contains("fig"))
+stock.Clear()
+print(stock.Count())
+```
+
+```output
+6
+true
+true
+9
+3
+4
+[3, 4, 1, 5]
+2
+false
+true
+4
+true
+0
+```
+
+Its `List<int> xs = ..` keeps the item type with the list, so `xs.Add("three")` is an error at that line there too,
+while it runs. Since 2026-12-10 (design note 131) a parameter or a field written `List<long> xs` and `List<long>()`
+give the item type too, and a `List<long>` where a `List<int>` is wanted is an error ("expected List<int>, found
+List<long>", natively OS2002). Since design note 135 a variable given a new list later (`xs = [1, 2]`), a lambda's
+parameter (`(List<long> ys) =>`) and a static field keep and check their item type as well, and a list with no item
+type yet given to a `List<long>` parameter is copied for the parameter, so the caller's own list keeps no new type.
+Still different there (design note 126.3): `var xs = [1, 2]` is a growable list in the VM and a fixed array natively; `m[k] = v` adds a missing key in the VM
+and panics natively; `Map<string, V>` natively wants `string` keys (write `Map<string_view, V>`).
+
 ## Sorting
 
 **Status: Implemented.**
@@ -528,6 +642,109 @@ cy
 ann
 ```
 
+**Stable sort and binary search** (design note 118, **Implemented** on all three targets). `StableSort()` and
+`StableSortBy(before)` keep items that compare equal in the order they had (a merge sort with a buffer of n items, O(n log
+n) for every input; items are moved, never copied). On a slice sorted ascending by `<`, `LowerBound(a, v)` is the first
+index whose item is not below `v`, `UpperBound(a, v)` the first above it, and `BinarySearch(a, v)` the first index of an
+item equal to `v` or -1. A List gives its slice with `Items()`. For a slice sorted by an order function instead of `<`,
+`LowerBoundBy(a, v, before)`, `UpperBoundBy` and `BinarySearchBy` take the same `before` as `SortBy` (design note 175,
+**Implemented**).
+
+```okayscript run
+struct Entry {
+    public string_view team
+    public int points
+}
+
+List<Entry> table = List<Entry>()
+table.Push(Entry { team = "red", points = 3 })
+table.Push(Entry { team = "blue", points = 5 })
+table.Push(Entry { team = "gold", points = 3 })
+table.Push(Entry { team = "teal", points = 5 })
+table.StableSortBy((a, b) => a.points > b.points)
+foreach (e in table) {
+    print($"{e.team} {e.points}")
+}
+List<int> ids = List<int>()
+foreach (x in [2, 4, 4, 9]) {
+    ids.Push(x)
+}
+print($"{LowerBound(ids.Items(), 4)} {UpperBound(ids.Items(), 4)} {BinarySearch(ids.Items(), 9)} {BinarySearch(ids.Items(), 5)}")
+var probe = Entry { team = "", points = 3 }
+print(BinarySearchBy(table.Items(), probe, (a, b) => a.points > b.points))
+```
+
+```output
+blue 5
+teal 5
+red 3
+gold 3
+1 3 3 -1
+2
+```
+
+**The first n in order** (design note 184, **Implemented** on all three targets and in `okayscript script`).
+`xs.PartialSort(n)` puts the `n` smallest items first, smallest first, and leaves the rest after them in no promised
+order; it takes about length × log n steps, so the top ten of a long leaderboard cost far less than sorting it all.
+`PartialSortBy(n, before)` takes an order function as `SortBy` does; `Reverse()` turns a List around in place.
+
+```okayscript vm
+List<long> scores = [40, 95, 12, 77, 95, 63, 8, 88]
+scores.PartialSortBy(3, (long a, long b) => a > b)
+print($"{scores[0]} {scores[1]} {scores[2]}")
+List<long> order = [1, 2, 3]
+order.Reverse()
+print(order.Join(","))
+```
+
+```output
+95 95 88
+3,2,1
+```
+
+## Set and Deque
+
+**Status: Implemented** (design note 118) on all three targets; in the prelude. `Deque<T>`, `PriorityQueue<T>` and
+`PriorityQueueBy<T>` are in `okayscript script` too (design note 184).
+
+`Set<T>` holds each value at most once and finds it by its hash (a `Map<T, bool>` underneath, so the same keys work:
+numbers, text, and structs with `Hash` and `==`). `Add(value)` gives `true` when the value is new. It has no order;
+`SortedSet<K>` keeps one. `Deque<T>` is a queue open at both ends (a ring buffer): `PushFront`, `PushBack`, `PopFront`,
+`PopBack`, `Front`, `Back` and `At(i)` (from the front) take constant time. A Pop, Front or Back of an empty Deque
+panics (`PopFront on an empty Deque`). Sets combine with `Union`, `Intersection`, `Difference` and
+`SymmetricDifference` (each a new Set; design note 175, **Implemented**), and compare with `IsSubsetOf` and `IsDisjoint`.
+
+```okayscript run
+Set<string> seen = Set<string>()
+foreach (w in "to be or not to be".Split(" ")) {
+    if (!seen.Add(string(w))) {
+        print($"again: {w}")
+    }
+}
+print(seen.Length())
+Set<string> other = Set<string>()
+other.Add(string("be"))
+other.Add(string("free"))
+print($"{seen.Intersection(other).Length()} {seen.Union(other).Length()} {other.IsSubsetOf(seen)}")
+
+Deque<int> recent = Deque<int>()
+for i in 1..8 {
+    recent.PushBack(i as int)
+    if (recent.Length() > 3) {
+        recent.PopFront()
+    }
+}
+print($"{recent.Front()} {recent.At(1)} {recent.Back()}")
+```
+
+```output
+again: to
+again: be
+4
+1 5 false
+5 6 7
+```
+
 ## Map
 
 **Status: Implemented.**
@@ -545,7 +762,11 @@ slots are in use. A Map owns its keys and values.
 | `function Get(this, K key) -> ref V` | the value, to read | `the Map has no such key` |
 | `function At(ref this, K key) -> ref V` | the value, to change in place | same |
 | `map[key]`, `map[key] = v`, `map[key] += v` | `Get` / `At` through the index operator: **the key must already be there** | same |
+| `function Add(ref this, own K key, own V value) -> bool` | sets the key only when it is missing: `true` when added; otherwise nothing changes (the key and value passed are cleaned up) | |
+| `function Contains(this, K key) -> bool` | the same as `Has` | |
+| `Count()` | the number of keys (the same as `Length()`) | |
 | `function Remove(ref this, K key) -> bool` | removes the key and cleans up its key and value; `false` if it was not there | |
+| `function Clear(ref this)` | removes every key and value (they are cleaned up); the room stays | |
 | `function Slots(this) -> unsigned long`, `function Filled(this, unsigned long s) -> bool` | to walk every entry: slots 0 to Slots()-1, the filled ones hold an entry | `index out of bounds` |
 | `function KeyAt(this, unsigned long s) -> ref K`, `function ValueAt(ref this, unsigned long s) -> ref V` | the key and value in a filled slot | `this slot of the Map is empty` |
 
@@ -814,6 +1035,8 @@ main.okay:2:14: error OS2165: a query view is walked where it is written: walk i
 | look up by a key | `Map<K, V>` |
 | keys kept in order, "the first key at or after x" | `SortedMap<K, V>`, `SortedSet<K>` ([Standard Library Reference](Standard-Library-Reference#okaycollections-prelude)) |
 | always take out the smallest (or the first by your own order) | `PriorityQueue<T>`, `PriorityQueueBy<T>` (same page) |
+| "have I seen this value?" | `Set<T>` ([Set and Deque](#set-and-deque)) |
+| add and take at both ends (a queue, a window of the last n items) | `Deque<T>` |
 | text that is built or changed | `string`; pass it on as `string_view` with `AsStr()` |
 | one value on the heap, or a recursive type | `Box<T>` ([Memory Management](Memory-Management#box)) |
 | objects that several owners share | a `class` and `List<C>` ([Structures and Objects](Structures-and-Objects#classes)) |
@@ -830,7 +1053,7 @@ main.okay:2:14: error OS2165: a query view is walked where it is written: walk i
 - Arrays over 1 MiB, growable byte buffers other than `List<unsigned char>` (design note 23.2 row 23).
 - `==` on arrays (OS2012).
 - Allocators as a type parameter of the collections (design note 3.3).
-- `Set<T>`, double-ended queues and other collections: not in the library.
+- Collections not in the library: linked lists, bit sets, a multi-map (a `Map<K, List<V>>` does that job).
 
 ## Sources
 

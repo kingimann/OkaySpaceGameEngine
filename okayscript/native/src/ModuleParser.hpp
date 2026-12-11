@@ -11,6 +11,7 @@
 #include "ModuleAst.hpp"
 #include "okayscript/Token.hpp"
 
+#include <map>
 #include <string>
 #include <vector>
 
@@ -32,6 +33,10 @@ struct BuildConstants {
     bool panicHook = false;    // `okayscript build --emit obj --panic-hook`: the host program handles panics (design note 58)
     bool object = false;       // `--emit obj` or `--emit runtime`: linked into a C or C++ program, whose C library owns
                                // the threads and the thread pointer (design note 96)
+    bool freestanding = false;  // `--freestanding` (design note 123): no operating system layer
+    // `-D NAME=VALUE` (design note 157; C-8): each sets the program file's top-level `const NAME` to VALUE (a bool, a
+    // number or text); a `const bool` set this way, or written in the file, is a build flag `when` can test.
+    std::map<std::string, std::string> flags;
 };
 
 // What the file is to the program (design note 65). Module: a module file (`module name`, declarations only; the

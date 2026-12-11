@@ -19,6 +19,7 @@
 #include <map>
 #include <string>
 #include <vector>
+#include <type_traits>
 
 using namespace okay;
 using namespace okay::editor::vsed;
@@ -429,7 +430,7 @@ int main() {
         const std::string text =
             "node 1 OnStart\nentry OnStart 1\n"
             "node 2 SetVar s\ndefault 2 0 \"a\"\n"
-            "node 3 Translate\ndefault 3 3 \"nobody_here\"\n"   // its Target object does not exist: reported and skipped
+            "node 3 MoveByXYZ\ndefault 3 3 \"nobody_here\"\n"   // its Target object does not exist: reported and skipped
             "node 4 SetVar t\ndefault 4 0 \"c\"\n"
             "exec 1 0 2\nexec 1 0 3\nexec 1 0 4\n";
         CHECK(RunVar(text, "s").s == "a");
@@ -1115,6 +1116,58 @@ int main() {
 
     Log::sink = sink;
     CHECK(sandbox.Verify());   // nothing was written into the source tree
+
+    // ---- The editable graph moved to the engine (OkayBuilder Stage 2): the editor's names are the same types and functions ----
+    {
+        static_assert(std::is_same<VsEditGraph, okay::vs::VsEditGraph>::value, "the editor's graph is the engine's");
+        static_assert(std::is_same<VsEditNode, okay::vs::VsEditNode>::value, "the editor's block is the engine's");
+        // The hand-kept list of starting texts names only blocks the editor lists (the move dropped a registry lookup in add();
+        // this keeps that lookup from having mattered), and add() gives each its text.
+        int unknown = 0;
+        for (const auto& kv : VsEditGraph::StartArgs()) {
+            if (FindDef(kv.first)) continue;
+            ++unknown;
+            std::printf("  starting text for %s, which the editor does not list\n", kv.first.c_str());
+        }
+        CHECK(unknown == 0);
+        VsEditGraph g;
+        for (const auto& kv : VsEditGraph::StartArgs()) CHECK(g.find(g.add(kv.first, 0, 0))->arg == kv.second);
+    }
+
+
+    // ---- Undo as one named step (OkayBuilder Stage 2): VsUndoBegin / VsUndoCommit around many edits ----
+    {
+        VsEditState st;
+        VsTrackUndo(st, true);
+        const int a = st.g.add("OnStart", 0, 0);
+        VsTrackUndo(st, true);                                  // an ordinary edit: one step, no name
+        CHECK(st.undo.size() == 1 && VsUndoName(st).empty());
+        CHECK(VsUndoBegin(st, "Build: Keep a score"));
+        CHECK(!VsUndoBegin(st, "inner"));                       // one step at a time
+        const int b = st.g.add("Print", 0, 0);
+        VsTrackUndo(st, true);                                  // frames go by: nothing is committed inside the step
+        st.g.linkExec(a, 0, b);
+        const int c = st.g.add("Const", 0, 0);
+        VsTrackUndo(st, true);
+        CHECK(st.undo.size() == 1);
+        CHECK(VsUndoCommit(st));
+        CHECK(st.undo.size() == 2 && VsUndoName(st) == "Build: Keep a score");
+        CHECK(!VsUndoCommit(st));                               // nothing open
+        CHECK(VsUndo(st));                                      // one Undo takes back all three edits
+        CHECK(st.g.find(b) == nullptr && st.g.find(c) == nullptr && st.g.find(a) != nullptr && st.g.execLinks.empty());
+        CHECK(VsRedo(st));
+        CHECK(st.g.find(b) && st.g.find(c) && st.g.execLinks.size() == 1 && VsUndoName(st) == "Build: Keep a score");
+        // A step with no change adds nothing; an edit not yet committed before Begin becomes its own step.
+        CHECK(VsUndoBegin(st, "nothing") && !VsUndoCommit(st) && st.undo.size() == 2);
+        st.g.add("Print", 0, 0);
+        VsTrackUndo(st, false);                                 // noted, not settled
+        CHECK(VsUndoBegin(st, "after a drag"));
+        st.g.add("Print", 0, 0);
+        CHECK(VsUndoCommit(st));
+        CHECK(st.undo.size() == 4 && VsUndoName(st) == "after a drag");
+        CHECK(VsUndo(st) && VsUndoName(st).empty());
+    }
+
     TEST_MAIN_RESULT();
 }
 

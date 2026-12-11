@@ -1,0 +1,30 @@
+// Values whose type comes from a call, a field, a method's result or a `var`'s value (design note 190): what the native
+// compiler allows reads the same on both sides.
+struct P {
+    public long x
+    public float f
+    public function Twice() -> long { return x * 2 }
+    public function Scaled() -> float { return f * 2.0 }
+}
+function Half(double d) -> double { return d / 2 }
+function Count() -> int { return 3 }
+var p = P { x = 4, f = 1.5 }
+long n = p.x + Count()
+print(n)
+print(p.Twice() + 1)
+print(p.f * 2.0)
+print(p.Scaled())
+double h = Half(3) + p.f
+print(h)
+var c = 'a'
+print(c == 'a')
+print(c < 'b')
+var k = Count()
+k = k + 1
+print(k)
+long wide = k
+print(wide)
+if (p.x > 3 && Count() == 3) { print("yes") }
+var t = 0.5
+t = t * 2
+print(t)

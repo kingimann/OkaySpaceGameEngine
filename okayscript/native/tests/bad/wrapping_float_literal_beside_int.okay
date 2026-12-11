@@ -1,0 +1,4 @@
+// A float literal beside a whole number in `+%` is a mix of two types (design note 146: it was compiled as the
+// double's bits read as a whole number).
+long x = 1
+print(x +% 1.5)

@@ -1,0 +1,6 @@
+// A parameter of a function type, `(long) => long f`, reads the same on both sides (design note 193; the script VM
+// refused it with a parse error).
+function Apply((long) => long f, long v) -> long { return f(v) }
+function Twice((long, long) => long g, long a, long b) -> long { return g(a, b) * 2 }
+print(Apply((long a) => a * 2, 4))
+print(Twice((long a, long b) => a + b, 1, 2))

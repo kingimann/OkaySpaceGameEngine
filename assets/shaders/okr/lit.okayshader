@@ -95,7 +95,7 @@
 //          to send each water pixel's mirror ray along the normal lit shades with.)
 //
 // Engine uniforms (the renderer fills them; vec4 unless noted):
-//   u_eye.xyz camera position          u_time.x seconds
+//   u_eye.xyz camera position          u_time.x seconds, y (round 15) the frame in a 16-frame cycle
 //   u_lightCount.x lights in use (0..16; CLUSTERED: the buffer's lights)
 //   CLUSTERED: u_clusterX / u_clusterY / u_clusterW the camera's view-projection rows 0, 1 and 3 (world -> clip x, y,
 //   w), u_clusterD the depth plane (xyz forward, w -forward.eye), u_clusterGrid x tiles across, y tiles up, z depth
@@ -226,7 +226,15 @@ uniform vec4 u_decalFade[8];      // x cos(max angle): none below, y cos(max ang
                                   // distance (0: none)
 uniform vec4 u_ldDecals;          // the data picture's picture tiles (8 x 4 tiles of 128: decals and material maps): xy
                                   // origin, zw size
-uniform vec4 u_refract;           // transmission: x 1 the scene behind is in screenAo (the copy), z 1 where texture rows start at the top
+uniform vec4 u_refract;           // transmission: x 1 the scene behind is in screenAo (the copy), z 1 where texture rows start at the top;
+                                  // y (round 13, oit.okayshader): 1 the see-through surfaces' weighted sum (colour x alpha x
+                                  // weight, alpha x weight), 2 what they let through (1 - alpha, multiplied);
+                                  // w (round 15; round 16: any number of waters, also the colour pass's panes) in a frame
+                                  // with water, which side of the waters: 0 all; w > 0 only what lies behind a water seen
+                                  // from the eye (the line from the eye to the point crosses one of u_waterCut's squares),
+                                  // w < 0 only the rest
+uniform vec4 u_waterCut[8];       // round 16: up to four waters, two vectors each: (centre x, z, level, 1 when used), (the
+                                  // square's x axis in the ground plane x, z, its half sizes along that axis and across it)
 uniform vec4 u_refractRect[3];    // the copy's full, half and quarter size copies: xy origin, zw size (texture coordinates)
 uniform mat4 u_refractVP;         // the colour pass's view-projection (OpenGL clip space): where the refracted ray leaves
 uniform vec4 u_ldTable;
@@ -245,7 +253,8 @@ uniform vec4 u_tintMap[4];        // round 11, shadows from see-through things (
                                   // picture): [0] the sun's map (xy origin, zw size; its cascades side by side), [1] the
                                   // local lights' (their tiles in the depth atlas's layout), [2] x the sun's cascades in
                                   // its map (0: none this frame), y 1: the local map is drawn, zw one texel of a cascade's
-                                  // tile (0..1 across the tile), [3] x one texel of a local tile
+                                  // tile (0..1 across the tile), [3] x one texel of a local tile, y (round 14) a
+                                  // cascade's depth range less four of its radii (a see-through receiver's gap)
 uniform mat4 u_waterLocal;        // WATER: world -> the water's own space
 uniform vec4 u_water;             // WATER: x waves (0 none, 1 Gerstner, 2 short Gerstner waves on the mesh, 3 FFT), y the
                                   // water's time, z Gerstner waves (0..8), w 1 when the camera is under this surface
@@ -302,9 +311,22 @@ property vec4 matTiles = (-1, -1, -1, -1);     // picture tiles of the material 
                                                // roughness (G), z sheen colour (RGB), w sheen roughness (A); -1 none
 property vec4 matTiles2 = (-1, -1, -1, -1);    // x anisotropy (RG direction, B strength: KHR_materials_anisotropy),
                                                // y the height picture (R: 1 the top, 0 the deepest; round 11)
+                                               // zw (round 14, a terrain's painted layers) the layers' normal pictures'
+                                               // tiles, two a number: (tile + 1) + 64 x (the next's + 1)
 property vec4 matRelief = (0, 1, 0, 0);        // parallax occlusion mapping (MeshRenderer::heightMap; round 11): x Depth
                                                // (a share of one repeat of the texture; 0: flat), y 1: Depth Shadows,
-                                               // z 1: Cut Off At Edges
+                                               // z 1: Cut Off At Edges; w the cut-out level (round 12,
+                                               // MeshRenderer::alphaCutoff; 0: none)
+property vec4 matLayers = (0, 0, 2, 0);         // round 13, a Terrain's painted layers per pixel: x layers (0: not a
+                                                // terrain; then the colour slot is the weights picture, the gloss,
+                                                // occlusion, metal-roughness and emission slots the layers' pictures),
+                                                // y Height Blend, z the weights picture's size (Terrain::Dim),
+                                                // w (round 14) a uv unit in metres (negative: the cliffs' switch off;
+                                                // positive: cliffs read the layers along x and z too)
+property vec4 matLayer0 = (1, 1, 1, 1);         // each layer: rgb its tint, w its repeats across the terrain (negative:
+property vec4 matLayer1 = (1, 1, 1, 1);         // the picture's alpha is its height, else the tinted colour's brightness)
+property vec4 matLayer2 = (1, 1, 1, 1);
+property vec4 matLayer3 = (1, 1, 1, 1);
 
 texture albedoMap;
 texture normalMap;
@@ -375,6 +397,21 @@ fragment {
         if (lodMine < 0.5) discard;
     }
     // ---- LOD cross-fade: end ----
+    if (abs(u_refract.w) > 0.5) {   // round 15 / 16: one side of the waters (SceneRenderer, "Round 15" (a), "Round 16" (d))
+        // dup-allow: .okayshader has no shared functions; particles.okayshader's same test of the line from the eye
+        float behind = 0.0;
+        for wk in 0..4 {
+            vec4 wa = u_waterCut[wk * 2.0];
+            vec4 wb = u_waterCut[wk * 2.0 + 1.0];
+            float wdy = v_world.y - u_eye.y;
+            if (wa.w > 0.5 && abs(wdy) > 0.00001) {
+                float wt = (wa.z - u_eye.y) / wdy;
+                vec2 wq = u_eye.xz + (v_world.xz - u_eye.xz) * wt - wa.xy;
+                if (wt > 0.0 && wt < 1.0 && abs(dot(wq, wb.xy)) <= wb.z && abs(dot(wq, vec2(-wb.y, wb.x))) <= wb.w) behind = 1.0;
+            }
+        }
+        if ((u_refract.w > 0.0 ? behind : 1.0 - behind) < 0.5) discard;
+    }
     float mClearCoat = matCoat.x;
     float mClearCoatRough = matCoat.y;
     float mSheenRough = matCoat.z;
@@ -474,8 +511,114 @@ fragment {
             if (length(pn) > 0.00001) N = normalize(pn);
         }
     }
+    // ---- round 12: a cut-out material (MeshRenderer::alphaCutoff, matRelief.w): cut away where the opacity times the
+    // colour picture's alpha is under the level; solid everywhere else (its alpha below is 1) ----
+    vec4 albedoTexel = vec4(1.0);
+    if (useAlbedoMap > 0.5) albedoTexel = sampleBias(albedoMap, puv, u_mipBias.x);
+    float cutLevel = matRelief.w;
+    if (shadingMode > 9.5 && shadingMode < 10.5 && cutLevel > 0.0) {
+        // Round 15, a hair picture's strands (MeshRenderer::Shader::Hair with a Cut-Out Level): above the level solid as
+        // any cut-out; below it a pixel stays with the chance alpha / level (the level times a noise per pixel and frame:
+        // interleaved gradient noise, J. Jimenez 2014, stepped by u_time.y), so the strands' thin, fading ends stay in
+        // the picture and TAA smooths them into soft ends instead of cutting them off at one hard level.
+        float hn = fract(52.9829189 * fract(dot(fragcoord.xy + vec2(5.588238, 5.588238) * u_time.y, vec2(0.06711056, 0.00583715))));
+        cutLevel *= hn;
+    }
+    if (WATER < 0.5 && matRelief.w > 0.0 && opacity * albedoTexel.a < cutLevel) discard;
     vec3 base = baseColor * v_color.rgb;
-    if (useAlbedoMap > 0.5) base *= sampleBias(albedoMap, puv, u_mipBias.x).rgb;
+    if (WATER < 0.5 && matLayers.x > 0.5) {
+        // ---- round 13: a Terrain's painted layers, blended per pixel (Terrain::BlendLayers: the rule its baked ground
+        // picture uses). The weights picture has one texel per height-grid vertex, layer k in channel k. ----
+        vec4 lw = sampleLevel(albedoMap, (v_uv * (matLayers.z - 1.0) + vec2(0.5)) / matLayers.z, 0.0);
+        vec4 lt0 = sampleBias(glossMap, puv * abs(matLayer0.w), u_mipBias.x);
+        vec4 lt1 = sampleBias(aoMap, puv * abs(matLayer1.w), u_mipBias.x);
+        vec4 lt2 = sampleBias(mrMap, puv * abs(matLayer2.w), u_mipBias.x);
+        vec4 lt3 = sampleBias(emissiveMap, puv * abs(matLayer3.w), u_mipBias.x);
+        // Round 14: on a cliff the layers are also read along the world's x and z (triplanar projection: a picture on each
+        // axis's plane, mixed by the surface normal's share of that axis to the 4th power), so a steep face no longer shows
+        // the pictures stretched down it. Only where the face is steeper than about 40 degrees (the plane's share under
+        // 0.98); matLayers.w is a uv unit in metres (the terrain's side; negative: "Pictures on cliffs" off), so the
+        // pictures keep their size.
+        vec3 ltw = pow(abs(n0), vec3(4.0));
+        ltw = ltw / max(ltw.x + ltw.y + ltw.z, 0.00001);
+        if (matLayers.w > 0.0 && ltw.y < 0.98) {
+            vec2 lpx = v_world.zy / matLayers.w;
+            vec2 lpz = v_world.xy / matLayers.w;
+            lt0 = lt0 * ltw.y + sampleBias(glossMap, lpx * abs(matLayer0.w), u_mipBias.x) * ltw.x + sampleBias(glossMap, lpz * abs(matLayer0.w), u_mipBias.x) * ltw.z;
+            lt1 = lt1 * ltw.y + sampleBias(aoMap, lpx * abs(matLayer1.w), u_mipBias.x) * ltw.x + sampleBias(aoMap, lpz * abs(matLayer1.w), u_mipBias.x) * ltw.z;
+            lt2 = lt2 * ltw.y + sampleBias(mrMap, lpx * abs(matLayer2.w), u_mipBias.x) * ltw.x + sampleBias(mrMap, lpz * abs(matLayer2.w), u_mipBias.x) * ltw.z;
+            lt3 = lt3 * ltw.y + sampleBias(emissiveMap, lpx * abs(matLayer3.w), u_mipBias.x) * ltw.x + sampleBias(emissiveMap, lpz * abs(matLayer3.w), u_mipBias.x) * ltw.z;
+        }
+        vec3 lc0 = lt0.rgb * matLayer0.rgb;
+        vec3 lc1 = lt1.rgb * matLayer1.rgb;
+        vec3 lc2 = lt2.rgb * matLayer2.rgb;
+        vec3 lc3 = lt3.rgb * matLayer3.rgb;
+        vec4 lwk = vec4(lw.r, matLayers.x > 1.5 ? lw.g : 0.0, matLayers.x > 2.5 ? lw.b : 0.0, matLayers.x > 3.5 ? lw.a : 0.0);
+        vec4 lsh = lwk;
+        if (matLayers.y > 0.0) {   // Height Blend: each layer scores its weight + Height Blend x its height; within 0.1 of the best they mix
+            vec3 lum = vec3(0.2126, 0.7152, 0.0722);
+            vec4 lh = vec4(matLayer0.w < 0.0 ? lt0.a : dot(lc0, lum), matLayer1.w < 0.0 ? lt1.a : dot(lc1, lum),
+                           matLayer2.w < 0.0 ? lt2.a : dot(lc2, lum), matLayer3.w < 0.0 ? lt3.a : dot(lc3, lum));
+            vec4 lsc = lwk + matLayers.y * clamp(lh, vec4(0.0), vec4(1.0));
+            float lbest = max(max(lwk.x > 0.0 ? lsc.x : -1000.0, lwk.y > 0.0 ? lsc.y : -1000.0),
+                              max(lwk.z > 0.0 ? lsc.z : -1000.0, lwk.w > 0.0 ? lsc.w : -1000.0));
+            vec4 lb = max(lsc - vec4(lbest - 0.1), vec4(0.0)) * lwk;
+            float lbs = lb.x + lb.y + lb.z + lb.w;
+            if (lbs > 0.0) lsh = lb / lbs;
+        }
+        base *= lc0 * lsh.x + lc1 * lsh.y + lc2 * lsh.z + lc3 * lsh.w;
+        // Round 14: each layer's own normal picture (128 x 128 tiles of the data picture, matTiles2.zw: two tiles a number,
+        // (tile + 1) + 64 x (the next's + 1)), read at the layer's repeats and mixed by the same shares; a layer without
+        // one is flat. Faded to flat where a texel of the tile gets smaller than about a pixel (the tiles have no smaller
+        // levels: they would shimmer), a pixel taken as 0.0015 x the distance (a 60-degree view about 800 pixels high).
+        if (matTiles2.z > 0.5 || matTiles2.w > 0.5) {
+            vec4 lnt = vec4(mod(matTiles2.z, 64.0), floor(matTiles2.z / 64.0 + 0.01), mod(matTiles2.w, 64.0), floor(matTiles2.w / 64.0 + 0.01)) - vec4(1.0);
+            vec4 lrep = abs(vec4(matLayer0.w, matLayer1.w, matLayer2.w, matLayer3.w));
+            vec2 lK = u_ldDecals.zw / vec2(8.0, 4.0);
+            float lpix = 0.0015 * max(length(u_eye.xyz - v_world), 0.01);
+            vec3 lnSum = vec3(0.0);
+            // Round 15: on a cliff (the triplanar band above) the normal pictures are read on the world's x and z planes too,
+            // as the colours are: lnX and lnZ their bends (u, v) on those planes, mixed by the same normal shares.
+            bool lSides = matLayers.w > 0.0 && ltw.y < 0.98;
+            vec2 lnX = vec2(0.0);
+            vec2 lnZ = vec2(0.0);
+            for k in 0..4 {
+                float lt = k < 0.5 ? lnt.x : k < 1.5 ? lnt.y : k < 2.5 ? lnt.z : lnt.w;
+                float lwt = k < 0.5 ? lsh.x : k < 1.5 ? lsh.y : k < 2.5 ? lsh.z : lsh.w;
+                float lr = k < 0.5 ? lrep.x : k < 1.5 ? lrep.y : k < 2.5 ? lrep.z : lrep.w;
+                vec3 ln = vec3(0.0, 0.0, 1.0);
+                if (lt > -0.5 && lwt > 0.0) {
+                    vec2 lo = vec2(mod(lt, 8.0), floor(lt / 8.0 + 0.01));
+                    vec2 lu = clamp(fract(puv * lr), vec2(0.5 / 128.0), vec2(1.0 - 0.5 / 128.0));
+                    ln = sampleLevel(lightData, u_ldDecals.xy + (lo + lu) * lK, 0.0).xyz * 2.0 - 1.0;
+                    float lfade = clamp((abs(matLayers.w) / (lr * 128.0) / lpix - 0.25) / 0.75, 0.0, 1.0);
+                    ln = vec3(ln.xy * (lfade * normalStrength), ln.z);
+                    if (lSides) {
+                        vec2 lux = clamp(fract(v_world.zy / matLayers.w * lr), vec2(0.5 / 128.0), vec2(1.0 - 0.5 / 128.0));
+                        vec2 luz = clamp(fract(v_world.xy / matLayers.w * lr), vec2(0.5 / 128.0), vec2(1.0 - 0.5 / 128.0));
+                        vec2 bx = sampleLevel(lightData, u_ldDecals.xy + (lo + lux) * lK, 0.0).xy * 2.0 - 1.0;
+                        vec2 bz = sampleLevel(lightData, u_ldDecals.xy + (lo + luz) * lK, 0.0).xy * 2.0 - 1.0;
+                        lnX += bx * (lfade * normalStrength * lwt);
+                        lnZ += bz * (lfade * normalStrength * lwt);
+                    }
+                }
+                lnSum += ln * lwt;
+            }
+            if (lSides) lnSum = vec3(lnSum.xy * ltw.y, lnSum.z);   // (the flat map's share; the sides' below)
+            vec3 lT = v_tangent - N * dot(N, v_tangent);
+            if (length(lT) > 0.00001 && length(lnSum) > 0.00001) {
+                lT = normalize(lT);
+                vec3 lpn = lT * lnSum.x + cross(N, lT) * lnSum.y + N * lnSum.z;
+                if (length(lpn) > 0.00001) N = normalize(lpn);
+            }
+            if (lSides) {   // the sides' bends in world space (u along z or x, v up), added as a whiteout-style blend
+                vec3 lpn = N + vec3(0.0, lnX.y, lnX.x * (n0.x < 0.0 ? -1.0 : 1.0)) * ltw.x + vec3(lnZ.x * (n0.z < 0.0 ? -1.0 : 1.0), lnZ.y, 0.0) * ltw.z;
+                if (length(lpn) > 0.00001) N = normalize(lpn);
+            }
+        }
+    } else if (useAlbedoMap > 0.5) {
+        base *= albedoTexel.rgb;
+    }
     vec3 emis = emissiveColor;
     if (useEmissiveMap > 0.5) emis *= sampleBias(emissiveMap, puv, u_mipBias.x).rgb;
     float shiny = glossExponent;
@@ -503,7 +646,7 @@ fragment {
     }
     bool holo = shadingMode > 5.5 && shadingMode < 6.5;
     if (holo) base *= 0.18 * (0.55 + 0.45 * sin(v_world.y * 40.0));
-    if (shadingMode > 6.5) base = floor(base * 5.0) / 5.0;   // posterize (the OpenGL text applies it to Velvet too)
+    if (shadingMode > 6.5 && shadingMode < 8.5) base = floor(base * 5.0) / 5.0;   // posterize (the OpenGL text applies it to Velvet too)
     bool toon = shadingMode > 1.5 && shadingMode < 2.5 && toonBands > 0.5;
 
     // A custom surface decides what goes into the lighting: it reads and writes these names.
@@ -514,7 +657,7 @@ fragment {
     float time = u_time.x;
     vec3 albedo = base;
     vec3 emission = emis;
-    float alpha = opacity;
+    float alpha = matRelief.w > 0.0 ? 1.0 : opacity;
     vec3 normal = N;
     float metallic = metalK;
     float specular = specK;
@@ -737,6 +880,7 @@ fragment {
         }
     }
 
+    vec3 baseShown = base;   // (round 14: what a see-through surface lets through is reckoned in display values, as the tint maps)
     bool lin = u_frame.x > 0.5;   // filmic: light in linear space, encode at the end
     if (lin) {
         base = pow(max(base, vec3(0.0)), vec3(2.2));
@@ -744,6 +888,7 @@ fragment {
     }
     emis *= max(mEmissiveStrength, 0.0);   // glTF's emissive strength: above 1 the glow passes white and blooms
     vec3 col = base + emis;
+    float sssShare = -1.0;   // round 13: a subsurface pixel's diffuse share of its colour (written as alpha with u_frame.w)
     bool flat = unlit > 0.5 || SURFACE_UNLIT > 0.5;
     if (flat) {
         if (lin && u_frame.y < 0.5) col = pow(max(col, vec3(0.0)), vec3(1.0 / 2.2));
@@ -839,6 +984,44 @@ fragment {
             anT = normalize(t0 * anRd.x + b0 * anRd.y);
             anB = cross(N, anT);
             anAt = max(galpha, galpha + (1.0 - galpha) * anK * anK);
+        }
+        // Hair (round 13, MeshRenderer::Shader::Hair, shadingMode 10): strands along the Brushed Highlights direction (the
+        // tangent turned by anisotropyRotation, as the anisotropy above) lit by Kajiya and Kay's model (J. Kajiya, T. Kay,
+        // "Rendering Fur with Three Dimensional Textures", SIGGRAPH 1989): diffuse by the sine between the strand and the
+        // light, highlights by the sine between the strand and the half vector; two highlights as in Scheuermann's
+        // practical hair shading (T. Scheuermann, "Hair Rendering and Shading", GDC 2004, after Marschner et al. 2003's
+        // measurements): a white one shifted toward the root, a wider one in the hair's colour shifted toward the tip.
+        // Round 14: a noise per strand in the highlights and the light through the strands (below).
+        bool hair = shadingMode > 9.5 && shadingMode < 10.5;
+        vec3 hT = anT;
+        float hE = clamp(2.0 / max(galpha * galpha, 0.0001) - 2.0, 4.0, 2000.0);   // the Blinn-Phong exponent of the roughness
+        if (hair && !anOn) {
+            vec3 h0 = v_tangent - N * dot(N, v_tangent);
+            if (length(h0) < 0.00001) h0 = abs(N.y) < 0.99 ? cross(vec3(0.0, 1.0, 0.0), N) : cross(vec3(1.0, 0.0, 0.0), N);
+            h0 = normalize(h0);
+            vec3 hb0 = cross(N, h0);
+            float hR = radians(mAnisoRotation);
+            hT = normalize(h0 * cos(hR) + hb0 * sin(hR));
+        }
+        // Round 14: each strand its own (no picture): a value noise across the strands (256 strands a picture repeat, across
+        // the Brushed Highlights direction in uv), -1..1, that moves both highlights along the strand and changes their
+        // strength, so the highlight breaks into strands as real hair's does (strands differ in tilt and in shape).
+        float hNoise = 0.0;
+        if (hair && useAlbedoMap > 0.5) {
+            // Round 15: a hair picture's strands drive the noise: the picture's brightness here against its mean (its
+            // smallest level), so a strand drawn lighter or darker in the picture moves and strengthens its highlight.
+            vec3 hMean = sampleLevel(albedoMap, puv, 12.0).rgb;
+            float hm = dot(hMean, vec3(0.2126, 0.7152, 0.0722));
+            float hl = dot(albedoTexel.rgb, vec3(0.2126, 0.7152, 0.0722));
+            hNoise = clamp((hl - hm) / max(hm, 0.05) * 2.0, -1.0, 1.0);
+        } else if (hair) {
+            float hRot = radians(mAnisoRotation);
+            float hAcross = dot(puv, vec2(-sin(hRot), cos(hRot))) * 256.0;
+            float hCell = floor(hAcross);
+            float hN0 = fract(hCell * 0.618034 + fract(hCell * hCell * 0.0137) * 3.7);
+            float hN1 = fract((hCell + 1.0) * 0.618034 + fract((hCell + 1.0) * (hCell + 1.0) * 0.0137) * 3.7);
+            float hFr = fract(hAcross);
+            hNoise = mix(hN0, hN1, hFr * hFr * (3.0 - 2.0 * hFr)) * 2.0 - 1.0;
         }
         vec3 coat = vec3(0.0);
         vec3 sheen = vec3(0.0);
@@ -1127,16 +1310,22 @@ fragment {
                                 float z0 = q.z + dot(grad, tp - q.xy);
                                 float l1 = 1.2 * pow(2.6, fract(k * 0.618034 + 0.5));
                                 float c0 = 1.0 - sampleCompare(shadowMap, at, z0);
-                                float c1 = 1.0 - sampleCompare(shadowMap, at, z0 + dzm * mpt * l1);
-                                float c2 = 1.0 - sampleCompare(shadowMap, at, z0 + dzm * mpt * l1 * 2.6);
-                                float c3 = 1.0 - sampleCompare(shadowMap, at, z0 + dzm * mpt * l1 * 6.76);
-                                float c4 = 1.0 - sampleCompare(shadowMap, at, z0 + dzm * mpt * l1 * 17.576);
-                                float c5 = 1.0 - sampleCompare(shadowMap, at, z0 + dzm * mpt * l1 * 45.6976);
-                                float c6 = 1.0 - sampleCompare(shadowMap, at, z0 + dzm * mpt * l1 * 118.8138);
                                 b0 += c0;
-                                // This tap's share of the integral over w of "still blocked at a penumbra of w" (trapezoids).
-                                integ += l1 * (0.5 * (c0 + c1) + 0.5 * (c1 + c2) * 1.6 + 0.5 * (c2 + c3) * 4.16 + 0.5 * (c3 + c4) * 10.816
-                                             + 0.5 * (c4 + c5) * 28.1216 + 0.5 * (c5 + c6) * 73.1162);
+                                // The ladder's depths are nearer the sun than the receiver's (dzm < 0), so a tap not blocked
+                                // at the receiver is not blocked at any of them: its six compares are 0 and its share of the
+                                // integral is 0. They are made only for a blocked tap (editor speed, 2026-12-11: a lit pixel
+                                // made 119 compares, now 17; the result is the same).
+                                if (c0 > 0.0) {
+                                    float c1 = 1.0 - sampleCompare(shadowMap, at, z0 + dzm * mpt * l1);
+                                    float c2 = 1.0 - sampleCompare(shadowMap, at, z0 + dzm * mpt * l1 * 2.6);
+                                    float c3 = 1.0 - sampleCompare(shadowMap, at, z0 + dzm * mpt * l1 * 6.76);
+                                    float c4 = 1.0 - sampleCompare(shadowMap, at, z0 + dzm * mpt * l1 * 17.576);
+                                    float c5 = 1.0 - sampleCompare(shadowMap, at, z0 + dzm * mpt * l1 * 45.6976);
+                                    float c6 = 1.0 - sampleCompare(shadowMap, at, z0 + dzm * mpt * l1 * 118.8138);
+                                    // This tap's share of the integral over w of "still blocked at a penumbra of w" (trapezoids).
+                                    integ += l1 * (0.5 * (c0 + c1) + 0.5 * (c1 + c2) * 1.6 + 0.5 * (c2 + c3) * 4.16 + 0.5 * (c3 + c4) * 10.816
+                                                 + 0.5 * (c4 + c5) * 28.1216 + 0.5 * (c5 + c6) * 73.1162);
+                                }
                             }
                             s = 12.0;   // no blocker found: lit
                             if (b0 > 0.02) {
@@ -1184,6 +1373,29 @@ fragment {
                     }
                 }
                 float lit0 = mix(sPick, sNext, blendF);
+                if (hair && lit0 < 0.999) {
+                    // Round 15: light inside the hair (a deep-opacity approximation from the one depth map: T. Lokovic,
+                    // E. Veach, "Deep Shadow Maps", SIGGRAPH 2000, and Kim and Neumann's opacity maps, the idea only):
+                    // the sun's depth compared four times, the receiver moved 1..4 steps of a quarter of Thickness (1 cm
+                    // when 0) toward the sun, weighted 0.4, 0.3, 0.2, 0.1. A strand just under the hair's lit outside
+                    // keeps most of the light, one a whole Thickness in none; never darker than the shadow above. (Thickness is
+                    // 0.1 m by default: 2.5 cm steps.)
+                    float hStep = mThickness > 0.0 ? mThickness * 0.25 : 0.01;
+                    for c in 0..4 {
+                        if (c == pick) {
+                            vec3 hq = (u_cascadeMatrix[c] * vec4(v_world, 1.0)).xyz;
+                            float hdz = (u_cascadeMatrix[c] * vec4(v_world + u_sunDir.xyz, 1.0)).z - hq.z;
+                            if (hq.z < 1.0) {
+                                vec2 hat = vec2((c + clamp(hq.x, 0.0, 1.0)) / u_shadow.y, clamp(hq.y, 0.0, 1.0));
+                                float hs = 0.0;
+                                for j in 0..4 {
+                                    hs += sampleCompare(shadowMap, hat, hq.z + hdz * hStep * (j + 1.0)) * (4.0 - j) * 0.1;
+                                }
+                                lit0 = max(lit0, hs);
+                            }
+                        }
+                    }
+                }
                 float fd = length(v_world - u_eye.xyz);
                 float fade = 1.0;
                 if (u_shadowSun.w > 0.0) fade = 1.0 - smoothstep(u_shadowSun.w * 0.8, u_shadowSun.w, fd);
@@ -1222,7 +1434,25 @@ fragment {
         else sunShadow = min(sunShadow, 1.0 - u_shadowSun.y * (1.0 - contactSh.b));
 
         // ---- round 11: what the see-through casters let through of the sun (the tint map of the cascade the point is in) ----
-        bool tintHere = receiveShadows > 0.5 && alpha > 0.999 && mTransmission <= 0.0 && WATER < 0.5;
+        bool tintSolid = receiveShadows > 0.5 && alpha > 0.999 && mTransmission <= 0.0 && WATER < 0.5;
+        // Round 14: a see-through surface takes the tint too, but only of the casters in front of it: the map's alpha holds
+        // 1 - the nearest see-through caster's depth per texel; where that is nearer the light than this point (by a gap),
+        // the tint counts, less this surface's own share (receiveShadows 3: it casts, so it is in the map itself; Pbr.hpp
+        // ShadowTransmittance, the share u_stAdd + u_stMul gives it). What lies between this surface and the opaque
+        // caster behind it is in the map too and tints it (not told apart: one depth a texel).
+        bool tintSee = !tintSolid && receiveShadows > 0.5 && WATER < 0.5;
+        bool tintHere = tintSolid || tintSee;
+        vec3 tintOwn = vec3(1.0);
+        if (tintSee && receiveShadows > 2.5) {
+            float oa = clamp(alpha * (useAlbedoMap > 0.5 && mTransmission <= 0.0 ? albedoTexel.a : 1.0), 0.0, 1.0);
+            float ot = clamp(mTransmission, 0.0, 1.0);
+            vec3 oc = clamp(baseShown, vec3(0.0), vec3(1.0));
+            float oior = max(mIor, 1.0);
+            float of0 = ((oior - 1.0) / (oior + 1.0)) * ((oior - 1.0) / (oior + 1.0));
+            vec3 ovol = vec3(1.0);
+            if (matVolume.w > 0.0) ovol = pow(max(matVolume.rgb, vec3(0.0001)), vec3(max(mThickness, 0.0) / matVolume.w));
+            tintOwn = max(mix((1.0 - oa) * mix(vec3(1.0), oc, oa), vec3(1.0 - oa) + oa * (1.0 - of0) * oc * ovol, ot), vec3(0.02));
+        }
         vec3 sunTint = vec3(1.0);
         if (u_tintMap[2].x > 0.5 && tintHere) {
             // The cascade as the shadow picks it: the tightest that holds the point; in the outer 18 % of its radius the
@@ -1246,13 +1476,17 @@ fragment {
                     vec3 tacc = vec3(4.0);
                     if (tq.z < 1.0 && tq.x >= 0.0 && tq.x <= 1.0 && tq.y >= 0.0 && tq.y <= 1.0) {
                         vec2 te = u_tintMap[2].zw;
+                        // (round 14: a see-through receiver's key, 1 - its depth, less a gap of 5 cm in the cascade's
+                        // depth units and two steps of the map's half floats)
+                        float tkey = 1.0 - tq.z + 0.05 / max(4.0 * u_cascadeSphere[c].w + u_tintMap[3].y, 0.1) + 0.001;
                         tacc = vec3(0.0);
                         for k in 0..9 {   // 3 x 3 taps a texel apart, weights 1 2 1 each way (with the bilinear read: a 4 x 4 tent)
                             float tkx = mod(k, 3.0) - 1.0;
                             float tky = floor(k / 3.0 + 0.01) - 1.0;
                             vec2 tp = clamp(tq.xy + vec2(tkx, tky) * te, te, vec2(1.0) - te);
-                            tacc += sampleLevel(lightData, u_tintMap[0].xy + vec2((c + tp.x) / u_tintMap[2].x, tp.y) * u_tintMap[0].zw, 0.0).rgb
-                                  * ((2.0 - abs(tkx)) * (2.0 - abs(tky)) * 0.25);
+                            vec4 tsm = sampleLevel(lightData, u_tintMap[0].xy + vec2((c + tp.x) / u_tintMap[2].x, tp.y) * u_tintMap[0].zw, 0.0);
+                            if (tintSee) tsm.rgb = tsm.a > tkey ? min(tsm.rgb / tintOwn, vec3(1.0)) : vec3(1.0);
+                            tacc += tsm.rgb * ((2.0 - abs(tkx)) * (2.0 - abs(tky)) * 0.25);
                         }
                     }
                     if (c == tpick) tintPick = tacc * 0.25; else tintNext = tacc * 0.25;
@@ -1523,17 +1757,20 @@ fragment {
                                     float l1 = 1.2 * pow(2.6, fract(j * 0.618034 + 0.5));
                                     float cprev = 1.0 - sampleCompare(localShadowMap, lat, lq.z + zr);
                                     lb0 += cprev;
-                                    float wprev = 0.0;
-                                    float wk = l1;
-                                    for k in 0..6 {   // the compare depths of the six gaps (perspective: moved along the ray to the light)
-                                        float gk = min(wk * tw * dl / (lsz + wk * tw), dl * 0.98);
-                                        vec3 pk = sp0 + Lp * gk;
-                                        vec4 hk = tileM0 * pk.x + tileM1 * pk.y + tileM2 * pk.z + tileM3;
-                                        float ck = 1.0 - sampleCompare(localShadowMap, lat, hk.z / max(hk.w, 0.00001) + zr);
-                                        linteg += 0.5 * (cprev + ck) * (wk - wprev);
-                                        cprev = ck;
-                                        wprev = wk;
-                                        wk *= 2.6;
+                                    // (as the sun's: the gaps' depths are nearer the lamp, so an unblocked tap's six are 0)
+                                    if (cprev > 0.0) {
+                                        float wprev = 0.0;
+                                        float wk = l1;
+                                        for k in 0..6 {   // the compare depths of the six gaps (perspective: moved along the ray to the light)
+                                            float gk = min(wk * tw * dl / (lsz + wk * tw), dl * 0.98);
+                                            vec3 pk = sp0 + Lp * gk;
+                                            vec4 hk = tileM0 * pk.x + tileM1 * pk.y + tileM2 * pk.z + tileM3;
+                                            float ck = 1.0 - sampleCompare(localShadowMap, lat, hk.z / max(hk.w, 0.00001) + zr);
+                                            linteg += 0.5 * (cprev + ck) * (wk - wprev);
+                                            cprev = ck;
+                                            wprev = wk;
+                                            wk *= 2.6;
+                                        }
                                     }
                                 }
                                 ls = 12.0;
@@ -1575,15 +1812,40 @@ fragment {
                             }
                             }
                             lsh = 1.0 - linfo.y * (1.0 - ls / 12.0);
+                            if (hair && lsh < 0.999) {
+                                // Round 16: light inside the hair for a lamp too (the sun's round 15 ladder): the receiver
+                                // moved 1..4 steps of a quarter of Thickness toward the lamp, along its ray (so the same
+                                // texel), compared with the tile's depth there; never darker than the shadow above.
+                                float hStepL = mThickness > 0.0 ? mThickness * 0.25 : 0.01;
+                                vec3 hLp = normalize(lp.xyz - sp0);
+                                vec2 hlat = org + clamp(lq.xy, vec2(le), vec2(1.0 - le)) / lgrid;
+                                float hsl = 0.0;
+                                for j in 0..4 {
+                                    vec4 hpk = vec4(sp0 + hLp * (hStepL * (j + 1.0)), 1.0);
+                                    vec4 hkc = vec4(0.0);
+                                    if (CLUSTERED > 0.5) {
+                                        float htr = u_clusterGrid.w * 8.0 + tile * 4.0;
+                                        hkc = lights[htr] * hpk.x + lights[htr + 1.0] * hpk.y + lights[htr + 2.0] * hpk.z + lights[htr + 3.0];
+                                    } else {
+                                        hkc = u_localMatrix[tile] * hpk;
+                                    }
+                                    hsl += sampleCompare(localShadowMap, hlat, hkc.z / max(hkc.w, 0.00001)) * (4.0 - j) * 0.1;
+                                }
+                                lsh = max(lsh, 1.0 - linfo.y * (1.0 - hsl));
+                            }
                             if (u_tintMap[2].y > 0.5 && tintHere) {   // the lamp's tint tile (the depth tile's own place)
                                 float lte = u_tintMap[3].x;
                                 vec3 lacc = vec3(0.0);
+                                // (round 14: a see-through receiver's key; the map's 1 - depth is about near / distance
+                                // here, so the gap is 2 % of the distance)
+                                float lkey = (1.0 - lq.z) * 1.02 + 0.00001;
                                 for k in 0..9 {   // (the sun's 3 x 3 taps and weights)
                                     float lkx = mod(k, 3.0) - 1.0;
                                     float lky = floor(k / 3.0 + 0.01) - 1.0;
                                     vec2 ltp = clamp(lq.xy + vec2(lkx, lky) * lte, vec2(lte), vec2(1.0 - lte));
-                                    lacc += sampleLevel(lightData, u_tintMap[1].xy + (org + ltp / lgrid) * u_tintMap[1].zw, 0.0).rgb
-                                          * ((2.0 - abs(lkx)) * (2.0 - abs(lky)) * 0.0625);
+                                    vec4 lsm = sampleLevel(lightData, u_tintMap[1].xy + (org + ltp / lgrid) * u_tintMap[1].zw, 0.0);
+                                    if (tintSee) lsm.rgb = lsm.a > lkey ? min(lsm.rgb / tintOwn, vec3(1.0)) : vec3(1.0);
+                                    lacc += lsm.rgb * ((2.0 - abs(lkx)) * (2.0 - abs(lky)) * 0.0625);
                                 }
                                 ltint = mix(vec3(1.0), clamp(lacc, vec3(0.0), vec3(1.0)), linfo.y);
                             }
@@ -1708,9 +1970,39 @@ fragment {
                     }
                     float fm = 1.0 - vh;
                     fl = f0 + (vec3(f90) - f0) * (fm * fm * fm * fm * fm);
-                    spec += lc.rgb * fl * (3.14159265 * ggxD * vis * nl * sAt * lsh * msBoost);
+                    if (hair) {
+                        // The two shifted highlights (Kajiya-Kay, normalised by (e + 2) / 2 pi), faded where the light is
+                        // behind the strands: the primary's colour is the surface's reflectance, the secondary's the hair's.
+                        vec3 hT1 = normalize(hT - N * (0.08 + 0.05 * hNoise));   // (round 14: each strand tilted a little)
+                        vec3 hT2 = normalize(hT + N * (0.12 + 0.05 * hNoise));
+                        float th1 = dot(hT1, H);
+                        float th2 = dot(hT2, H);
+                        float hE2 = max(hE * 0.25, 2.0);
+                        float hs1 = pow(sqrt(max(1.0 - th1 * th1, 0.0)), hE) * (hE + 2.0) / 6.2831853;
+                        float hs2 = pow(sqrt(max(1.0 - th2 * th2, 0.0)), hE2) * (hE2 + 2.0) / 6.2831853;
+                        float hFace = clamp(dot(N, sL) + 0.25, 0.0, 1.0);
+                        spec += lc.rgb * (fl * hs1 + base * fl.g * hs2 * 2.0) * (hFace * sAt * lsh * (1.0 + 0.4 * hNoise));
+                    } else {
+                        spec += lc.rgb * fl * (3.14159265 * ggxD * vis * nl * sAt * lsh * msBoost);
+                    }
                 }
                 vec3 dif = vec3(ndl);
+                if (hair) {   // Kajiya-Kay's diffuse, the sine of the strand and the light, wrapped by N.L (0.25 .. 1)
+                    float htl = dot(hT, L);
+                    dif = vec3(sqrt(max(1.0 - htl * htl, 0.0)) * clamp(mix(0.25, 1.0, dot(N, L)), 0.0, 1.0));
+                    // Round 14: the light that passes through the strands (Marschner et al. 2003's TT lobe, in a simple form):
+                    // along the strand it leaves on the mirrored cone (the sines of the light's and the view's angles to the
+                    // strand add to about 0: a Gaussian of their sum, width 0.2), around it mostly straight on (the light and
+                    // the view on opposite sides of the strand: the cosine between them across the strand, toward -1, to the
+                    // 4th), seen where the hair is thin, toward its outline (1 - |N.V|); twice through the fibre: the hair's
+                    // colour again (here, and times the colour where `trans` is added). Not shadowed (as light through skin).
+                    float ttS = htl + dot(hT, V);
+                    vec3 ttL = L - hT * htl;
+                    vec3 ttV = V - hT * dot(hT, V);
+                    float ttC = dot(ttL, ttV) / max(length(ttL) * length(ttV), 0.00001);
+                    float ttEdge = 1.0 - abs(dot(N, V));
+                    trans += lc.rgb * base * (1.5 * exp(-ttS * ttS / 0.08) * pow(max(-ttC, 0.0), 4.0) * ttEdge * at);
+                }
                 if (sssK > 0.0) {
                     // Wrapped diffuse (light reaching past the terminator, in the subsurface colour), and transmission:
                     // a back-lit side glows, less through thicker parts (exp(-10 x metres)), most toward the light.
@@ -1740,7 +2032,7 @@ fragment {
             }
         }
         lit += amb * (vec3(1.0) - envE) * sao;   // the ambient, less what the surface reflects of its surroundings
-        if (shadingMode > 7.5) lit += fz0 * fz0 * lit * 0.6;   // velvet: a fuzzy sheen at grazing angles
+        if (shadingMode > 7.5 && shadingMode < 8.5) lit += fz0 * fz0 * lit * 0.6;   // velvet: a fuzzy sheen at grazing angles
         float ao = 1.0;
         if (useAoMap > 0.5) ao = 1.0 - aoStrength * (1.0 - luminance(sampleBias(aoMap, puv, u_mipBias.x).rgb));
         lit *= ao;
@@ -1906,6 +2198,12 @@ fragment {
             col = col * ccAtt + coat + ccEnv * (ccK * (0.04 * cab.x + cab.y) * ao * sao);
         }
         col += emis;
+        if (u_frame.w > 0.5 && sssK > 0.0 && trK <= 0.0 && alpha >= 0.999 && WATER < 0.5) {
+            // Round 13: the share of this pixel's light that is diffuse (the subsurface blur spreads only that; the
+            // highlights, the clear coat's and the glow stay where they are).
+            vec3 sssDif = (base * lit * (1.0 - metal) + base * trans * (1.0 - metal)) * (ccK > 0.0 ? ccAtt : 1.0);
+            sssShare = clamp(luminance(sssDif) / max(luminance(col), 0.000001), 0.0, 1.0);
+        }
         float fz = 1.0 - max(dot(N, V), 0.0);   // the rim glow at grazing angles
         float rimK = rimGlowStrength;
         if ((fres || holo) && rimK < 0.8) rimK = 1.6;
@@ -1931,6 +2229,14 @@ fragment {
             col = pow(max(col, vec3(0.0)), vec3(1.0 / 2.2));
         }
     }
-    color = vec4(col, alpha);
+    color = vec4(col, sssShare >= 0.0 ? sssShare : alpha);
+    if (u_refract.y > 0.5) {
+        // Round 13: weighted blended order-independent transparency (M. McGuire, L. Bavoil, JCGT 2013): the weight falls
+        // with the distance (their equation 7), so a nearer surface counts more where several overlap.
+        float oa = clamp(alpha, 0.0, 1.0);
+        float od = length(u_eye.xyz - v_world);
+        float ow = oa * clamp(10.0 / (0.00001 + pow(od / 5.0, 2.0) + pow(od / 200.0, 6.0)), 0.01, 3000.0);
+        color = u_refract.y < 1.5 ? vec4(col * ow, ow) : vec4(1.0 - oa);
+    }
     if (WATER > 1.5) color = vec4(N, 1.0);   // WATER 2: the normal the water is shaded with (the traced reflections' rays)
 }

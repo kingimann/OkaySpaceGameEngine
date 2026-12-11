@@ -1,0 +1,30 @@
+// Lists: a literal where a List is wanted, and the methods both sides have (design note 126)
+List<long> xs = [1, 2, 3]
+xs.Add(4)
+xs.Push(5)
+print(xs.Count())
+print(xs.Length())
+print(xs.Contains(3))
+print(xs.Contains(9))
+print(xs.Remove(2))
+print(xs.Remove(2))
+print(xs.RemoveAt(0))
+print(xs.RemoveLast())
+print(xs.Pop())
+xs.Insert(0, 8)
+print(xs.Count((x) => x > 3))
+print(xs.Find((x) => x > 3) ?? -1)
+print(xs.Find((x) => x > 30) ?? -1)
+xs[0] = 7
+xs[1] += 10
+print(xs[0] + xs[1])
+print(xs)
+xs.Clear()
+print(xs.Count())
+List<long> big = [2147483647]
+print(big[0] + 1)
+List<int> made = List<int>()
+made.Add(6)
+print(made.Count())
+List<int> none = []
+print(none.Count())

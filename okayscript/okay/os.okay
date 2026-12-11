@@ -31,6 +31,19 @@ public function Env(string_view name, ref string out) -> bool {
     return layer.Env(name, ref out)
 }
 
+// Set environment variable `name` to `value` (made when it is missing) for this program and the programs it starts
+// with Run. InvalidArgument for an empty name, a name with '=' in it, or a 0 byte in either. Linux keeps the program's
+// own copy of its environment (made at the first change; reading and changing it from several threads is safe);
+// Windows changes the process's environment (SetEnvironmentVariableW), where names are compared without case.
+public function SetEnv(string_view name, string_view value) throws IoError {
+    try Checked(layer.SetEnv(name, value))
+}
+
+// Remove environment variable `name` (nothing happens when it is not set); InvalidArgument as for SetEnv.
+public function UnsetEnv(string_view name) throws IoError {
+    try Checked(layer.UnsetEnv(name))
+}
+
 // Every variable of the environment as "NAME=value", in the order the system keeps them. (Windows keeps a few hidden
 // ones whose names start with '=', for the current folder of each drive; they are left out.)
 public function EnvList() -> List<string> {
@@ -68,12 +81,38 @@ public function Exit(int code) {
 // PATH, and adds ".exe" when the name has no extension. A program ended by a signal (Linux) gives 128 + the signal.
 public function Run(string_view program, List<string> args) -> long throws IoError {
     string none = string("")
-    return try Checked(layer.Run(program, args, false, ref none))
+    return try Checked(layer.Run(program, args, "", false, ref none))
 }
 
 // Run as Run does, but what the program writes to its standard output is appended to `output`.
 public function RunCapture(string_view program, List<string> args, ref string output) -> long throws IoError {
-    return try Checked(layer.Run(program, args, true, ref output))
+    return try Checked(layer.Run(program, args, "", true, ref output))
+}
+
+// NotFound when `folder` is missing, NotAFolder when it is a file (asked before the program starts, so every target
+// gives the same error; Windows' CreateProcessW would say "invalid folder name" for both).
+function CheckFolder(string_view folder) throws IoError {
+    long size = 0
+    bool isDir = false
+    long when = 0
+    try Checked(layer.Stat(folder, ref size, ref isDir, ref when))
+    if (!isDir) {
+        throw IoError.NotAFolder
+    }
+}
+
+// Run as Run does, with `folder` as the program's current folder. A relative `program` with a separator in it is from
+// `folder` on Linux; Windows looks for it as it documents (so give a full path, or a name found through PATH).
+public function RunIn(string_view folder, string_view program, List<string> args) -> long throws IoError {
+    try CheckFolder(folder)
+    string none = string("")
+    return try Checked(layer.Run(program, args, folder, false, ref none))
+}
+
+// RunIn, with what the program writes to its standard output appended to `output`.
+public function RunCaptureIn(string_view folder, string_view program, List<string> args, ref string output) -> long throws IoError {
+    try CheckFolder(folder)
+    return try Checked(layer.Run(program, args, folder, true, ref output))
 }
 
 // The current folder (a full path).
@@ -81,6 +120,12 @@ public function CurrentDir() -> string throws IoError {
     string out = string("")
     try Checked(layer.CurrentDir(ref out))
     return out
+}
+
+// Make `path` the current folder (design note 171): relative paths, and programs started after this, start there.
+// NotFound when it does not exist, NotADirectory when it is a file; Linux: chdir(2), Windows: SetCurrentDirectoryW.
+public function SetCurrentDir(string_view path) throws IoError {
+    try Checked(layer.SetCurrentDir(path))
 }
 
 // How many CPUs this program can run on (at least 1).

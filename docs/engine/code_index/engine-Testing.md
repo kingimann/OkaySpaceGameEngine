@@ -2,7 +2,7 @@
 
 # Code index: engine-Testing
 
-Back to the [code index](../code_index.md). 5 headers, 43 names.
+Back to the [code index](../code_index.md). 5 headers, 45 names.
 
 ## `engine/include/okay/Testing/ObjectPath.hpp`
 
@@ -16,25 +16,27 @@ Back to the [code index](../code_index.md). 5 headers, 43 names.
 - `PlayTest` class, line 60
 - `EventRecorder` class, line 192: Records every event of type E published on a bus, for assertions:
 - `EventProbe` class, line 212: A component that records the engine messages its object receives, so a test can
+- `ResetProcessState` function, line 252: Put back the process-wide state a game run can change, so one run in a test program cannot leak into the next (OkayBuilder
+- `LiftAllFingers` function, line 254: Lift every finger still on the touch screen where it is (part of ResetProcessState; a gesture test uses it alone).
 
 ## `engine/include/okay/Testing/Regression.hpp`
 
-- `GoldenUpdateRequested` function, line 35: True when OKAY_UPDATE_GOLDEN is set to anything but "" or "0".
-- `GoldenResult` struct, line 37
-- `TextGoldenOptions` struct, line 48
-- `CompareText` function, line 61: Compare two texts line by line under the options (no files involved).
-- `BinaryGoldenOptions` struct, line 69
-- `SceneHashOptions` struct, line 90
-- `SceneDigest` struct, line 104: A fingerprint of a scene: one line per object (path, active, layer, tag, rounded world
-- `DigestScene` function, line 113
-- `HashScene` function, line 114
-- `DiffDigests` function, line 119: The lines that were removed ("- ...") and added ("+ ...") between two digests, at most
-- `ImageCompareOptions` struct, line 126
-- `ImageCompareResult` struct, line 136
-- `CompareImages` function, line 148
-- `LoadImageFile` function, line 152: Read / write an image by file extension: ".ppm" is binary PPM (P6; ASCII P3 can be read),
-- `SaveImageFile` function, line 153
-- `SceneRenderOptions` struct, line 161
+- `GoldenUpdateRequested` function, line 37: True when OKAY_UPDATE_GOLDEN is set to anything but "" or "0".
+- `GoldenResult` struct, line 39
+- `TextGoldenOptions` struct, line 50
+- `CompareText` function, line 63: Compare two texts line by line under the options (no files involved).
+- `BinaryGoldenOptions` struct, line 71
+- `SceneHashOptions` struct, line 92
+- `SceneDigest` struct, line 106: A fingerprint of a scene: one line per object (path, active, layer, tag, rounded world
+- `DigestScene` function, line 115
+- `HashScene` function, line 116
+- `DiffDigests` function, line 121: The lines that were removed ("- ...") and added ("+ ...") between two digests, at most
+- `ImageCompareOptions` struct, line 128
+- `ImageCompareResult` struct, line 138
+- `CompareImages` function, line 150
+- `LoadImageFile` function, line 154: Read / write an image by file extension: ".ppm" is binary PPM (P6; ASCII P3 can be read),
+- `SaveImageFile` function, line 155
+- `SceneRenderOptions` struct, line 163
 
 ## `engine/include/okay/Testing/SceneValidator.hpp`
 

@@ -1,5 +1,6 @@
 // Writes one object's Transform and every component record (WriteComponentRecords). Moved unchanged from
 // SceneSerializer.cpp (docs/engine/modularization_plan.md, section 3.1, S1).
+#include "okay/Modeling/Multires.hpp"
 #include "okay/Scene/SceneSerializer.hpp"
 #include "okay/Scene/ComponentSerializer.hpp"
 #include "okay/Modules/ModuleRegistry.hpp"
@@ -387,6 +388,14 @@ void WriteComponentRecords(std::ostream& out, GameObject* go, const ObjectNumber
             for (const Color& c : mr->mesh.slotColors) out << " " << c.r << " " << c.g << " " << c.b << " " << c.a;
             out << "\n";
         }
+        // Parts (which named part each triangle belongs to, Mesh::triPart, and the names). Separate records so older
+        // scenes still load; a name is the rest of its line.
+        if (mr->mesh.HasParts() && !generated) {
+            out << "  meshparts " << mr->mesh.triPart.size();
+            for (int p : mr->mesh.triPart) out << " " << p;
+            out << "\n";
+            for (std::size_t i = 0; i < mr->mesh.partNames.size(); ++i) out << "  meshpartname " << i << " " << mr->mesh.partNames[i] << "\n";
+        }
         // Bevel weights (vertex pairs + weight), optional record.
         if (!mr->mesh.bevelWeights.empty() && !generated) {
             out << "  meshbevelw " << mr->mesh.bevelWeights.size();
@@ -399,6 +408,13 @@ void WriteComponentRecords(std::ostream& out, GameObject* go, const ObjectNumber
             for (const EdgeCrease& c : mr->mesh.creases) out << " " << c.a << " " << c.b << " " << c.w;
             out << "\n";
         }
+        // Sculpt mask (one number per vertex) and the multiresolution stack (Modeling/Multires.hpp): optional records.
+        if (mr->mesh.sculptMask.size() == mr->mesh.vertices.size() && !mr->mesh.sculptMask.empty() && !generated) {
+            out << "  meshmask " << mr->mesh.sculptMask.size();
+            for (float v : mr->mesh.sculptMask) out << " " << v;
+            out << "\n";
+        }
+        if (mr->mesh.multires && !generated) out << "  meshmultires " << modeling::MultiresToText(*mr->mesh.multires) << "\n";
         // Per-vertex colours (smooth painting): optional record, follows the geometry so the count lines up.
         if (mr->mesh.HasVertexColors() && !generated) {
             out << "  meshvcolors " << mr->mesh.vertexColors.size();
@@ -455,6 +471,7 @@ void WriteComponentRecords(std::ostream& out, GameObject* go, const ObjectNumber
             auto SameColor = [](const Color& a, const Color& b) { return a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a; };
             if (mr->clearCoat != d.clearCoat || mr->clearCoatRoughness != d.clearCoatRoughness || !SameColor(mr->sheenColor, d.sheenColor) ||
                 mr->sheenRoughness != d.sheenRoughness || mr->subsurface != d.subsurface || !SameColor(mr->subsurfaceColor, d.subsurfaceColor) ||
+                mr->subsurfaceRadius != d.subsurfaceRadius ||
                 mr->thickness != d.thickness || mr->anisotropy != d.anisotropy || mr->anisotropyRotation != d.anisotropyRotation ||
                 mr->emissiveStrength != d.emissiveStrength || mr->emissiveNits != d.emissiveNits ||
                 mr->transmission != d.transmission || mr->ior != d.ior || !SameColor(mr->attenuationColor, d.attenuationColor) ||
@@ -466,6 +483,7 @@ void WriteComponentRecords(std::ostream& out, GameObject* go, const ObjectNumber
                     ("thick", mr->thickness)("aniso", mr->anisotropy)("anisoRot", mr->anisotropyRotation)("emisStr", mr->emissiveStrength)("nits", mr->emissiveNits)
                     ("trans", mr->transmission)("ior", mr->ior).col("attCol", mr->attenuationColor)("attDist", mr->attenuationDistance);
                 KvOut k{out};
+                if (mr->subsurfaceRadius != d.subsurfaceRadius) k("sssRad", mr->subsurfaceRadius);   // round 13
                 if (!mr->clearCoatMap.empty()) k.str("coatMap", mr->clearCoatMap);
                 if (!mr->clearCoatRoughnessMap.empty()) k.str("coatRoughMap", mr->clearCoatRoughnessMap);
                 if (!mr->sheenColorMap.empty()) k.str("sheenMap", mr->sheenColorMap);
@@ -485,6 +503,13 @@ void WriteComponentRecords(std::ostream& out, GameObject* go, const ObjectNumber
                 k("scale", mr->heightScale).b("shadows", mr->heightShadows).b("clip", mr->heightClipEdges);
                 out << "\n";
             }
+        }
+        // Round 12, a cut-out material (leaves, fences): its own record, only when set.
+        if (mr->alphaCutoff != 0.0f) {
+            out << "  cutout";
+            KvOut k{out};
+            k("level", mr->alphaCutoff);
+            out << "\n";
         }
         // Specular/gloss map (separate record so older scenes still load).
         if (!mr->specularMap.empty())
@@ -542,7 +567,9 @@ void WriteComponentRecords(std::ostream& out, GameObject* go, const ObjectNumber
              ("w", m.width)("seg", m.segments)("ang", m.angle)
              .str("tgt", m.target)("op", m.boolOp)("vox", m.voxel)("cell", m.cellSize)
              ("str", m.strength)("freq", m.frequency)("seed", m.seed).b("bw", m.useBevelWeights);
-            if (m.type == MeshModifier::Type::CurveArray) {      // the curve: "x,y,z;x,y,z;..."
+            if (m.type >= MeshModifier::Type::Weld)               // the settings the later types added
+                k("dist", m.distance)("it", m.iterations)("fac", m.factor)("mode", m.mode).str("parts", m.parts);
+            if (m.type == MeshModifier::Type::CurveArray || m.type == MeshModifier::Type::Lattice) {      // the curve (the cage's offsets): "x,y,z;x,y,z;..."
                 std::ostringstream pt;
                 for (std::size_t i = 0; i < m.path.size(); ++i)
                     pt << (i ? ";" : "") << m.path[i].x << "," << m.path[i].y << "," << m.path[i].z;
@@ -3198,10 +3225,18 @@ void WriteComponentRecords(std::ostream& out, GameObject* go, const ObjectNumber
         if (ps->windInfluence != 1.0f) out << "  particleswind " << ps->windInfluence << "\n";
         // Collide with Terrain (own record, written only when on; older files and readers do without it).
         if (ps->collideTerrain) out << "  particlesterrain 1\n";
+        // Round 16: collide with what the camera sees (own record, only when on).
+        if (ps->collideSeen) out << "  particlesseen 1\n";
         // The scene's light on the particles and their soft edges (round 10; own record, only when not the defaults:
         // a file from before loads lit, with the sun's shadow and a 0.3 m soft edge).
         if (ps->lighting != 1.0f || !ps->receiveShadows || ps->softness != 0.3f)
             out << "  particleslight " << ps->lighting << " " << (ps->receiveShadows ? 1 : 0) << " " << ps->softness << "\n";
+        // Round 12: no shadow from the particles (own record, only when off: a file from before loads casting).
+        if (!ps->castShadows) out << "  particlesshadow 0\n";
+        // Round 15: a flipbook (own record, only when the picture has more than one frame).
+        if (ps->Flipbook())
+            out << "  particlessheet " << ps->SheetColumns() << " " << ps->SheetRows() << " " << ps->sheetCycles << " "
+                << (ps->sheetBlend ? 1 : 0) << "\n";
     }
     // Sequence player (cutscenes). key=value record; the playback state is not saved.
     for (auto* sp : go->GetComponents<SequencePlayer>()) {   // every instance

@@ -188,23 +188,23 @@ inline std::vector<VsNextStep> VsNextSteps(const VsDef& from, const std::vector<
     struct Pair { const char* type; const char* follows; };   // space separated, best first
     static const Pair kPairs[] = {
         {"OnStart", "Print SetText Spawn PlaySound"},
-        {"OnUpdate", "Translate Rotate SetPosition Branch"},
-        {"OnKey", "Translate Rotate PlaySound Spawn"},
+        {"OnUpdate", "MoveByXYZ Rotate SetPosition Branch"},
+        {"OnKey", "MoveByXYZ Rotate PlaySound Spawn"},
         {"OnClick", "PlaySound Spawn Destroy ScoreAdd"},
-        {"Branch", "Print PlaySound Destroy SetActive"},
+        {"Branch", "Print PlaySound Destroy SetOn"},
         {"Delay", "Print Spawn Destroy PlaySound"},
         {"Sequence", "Print Delay Spawn"},
-        {"Const", "Print Translate SetText"},
-        {"Key", "Branch Translate"},
+        {"Const", "Print MoveByXYZ SetText"},
+        {"Key", "Branch MoveByXYZ"},
         {"Compare", "Branch"},
         {"GetVar", "Print SetText Compare"},
         {"SetVar", "Print GetVar"},
         {"AddVar", "Print SetText GetVar"},
-        {"DeltaTime", "Translate Rotate"},
+        {"FrameTime", "MoveByXYZ Rotate"},
         {"Add", "Print SetVar SetText"},
         {"GetPosition", "Print Compare SetPosition"},
         {"Spawn", "Print Delay Destroy"},
-        {"Translate", "Print Delay PlaySound"},
+        {"MoveByXYZ", "Print Delay PlaySound"},
     };
     std::vector<VsNextStep> out;
     auto find = [&](const char* type) -> const VsDef* {

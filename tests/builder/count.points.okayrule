@@ -1,0 +1,29 @@
+okaybuilder 1 rule
+id test/count.points
+version 1
+title "Count points"
+says "When the game starts, adds each listed amount to a counter through a graph function."
+topic "Do maths"
+ask amounts List "1;2;3" "Which amounts?"
+var total Number scene 0 "Counted total"
+graph
+FN AddUp(amount: Number)
+N add AddSceneVar {var:total}
+W add Amount AddUp 0
+X AddUp 0 add
+ENDFN
+N start OnStart
+E OnStart start
+REPEAT amounts AS a
+N call CallFunction {fn:AddUp}
+D call 0 {v:a}
+X call@prev 0 call
+ENDREPEAT
+X start 0 call@first
+NOTE "Count points: {amounts}"
+end
+scenario adds_them
+frames 2
+expect var {var:total} == 6
+holds alone
+end

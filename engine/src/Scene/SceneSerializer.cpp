@@ -578,7 +578,13 @@ std::string SceneSerializer::Serialize(const Scene& scene) {
     };
     std::unordered_map<const GameObject*, int> indexOf;
     indexOf.reserve(objs.size());
-    for (std::size_t i = 0; i < objs.size(); ++i) indexOf[objs[i].get()] = (int)i;
+    // Numbered over the written objects only: with the scene's own positions a skipped object (a plant layer's chunks,
+    // a generated rig) left a gap, so a scene read back from this text was numbered differently and wrote a different
+    // text, and the editor could not redo a step over it (undo and redo replay the scene as text).
+    {
+        int next = 0;
+        for (std::size_t i = 0; i < objs.size(); ++i) if (!skipped(objs[i].get())) indexOf[objs[i].get()] = next++;
+    }
     // Sibling order. Loading attaches children in file order, so a parent whose
     // children were reordered later needs the real position written (`sibling`).
     std::unordered_map<const GameObject*, int> siblingPos;
@@ -605,7 +611,7 @@ std::string SceneSerializer::Serialize(const Scene& scene) {
         GameObject* go = objs[i].get();
         if (skipped(go)) continue;
         Transform* t = go->transform;
-        out << "gameobject " << i << " " << Quote(go->name) << "\n";
+        out << "gameobject " << indexOf[go] << " " << Quote(go->name) << "\n";
         out << "  guid " << Quote(go->Guid()) << "\n";
         out << "  active " << (go->active ? 1 : 0) << "\n";
         if (!go->tag.empty()) out << "  tag " << Quote(go->tag) << "\n";
@@ -615,6 +621,9 @@ std::string SceneSerializer::Serialize(const Scene& scene) {
         if (go->uiDrawOrder != 0) out << "  uiorder " << go->uiDrawOrder << "\n";
         if (!go->sourceScene.empty()) out << "  srcscene " << Quote(go->sourceScene) << "\n";
         if (!go->prefabSource.empty()) out << "  prefab " << Quote(go->prefabSource) << "\n";
+        if (!go->modelRecipe.empty()) out << "  modelrecipe " << Quote(go->modelRecipe) << "\n";
+        if (!go->modelCurve.empty()) out << "  modelcurve " << Quote(go->modelCurve) << "\n";
+        if (!go->modelConstraints.empty()) out << "  modelconstraints " << Quote(go->modelConstraints) << "\n";
         for (const auto& ov : go->prefabOverrides) out << "  override " << ov.object << " " << Quote(ov.line) << "\n";
         int parent = -1;
         if (t->Parent()) { auto pit = indexOf.find(t->Parent()->gameObject); if (pit != indexOf.end()) parent = pit->second; }
@@ -916,6 +925,9 @@ std::string SceneSerializer::SerializeObject(const GameObject& root) {
             if (it != localIndex.end()) pIdx = it->second;
         }
         if (!go->prefabSource.empty()) out << "  prefab " << Quote(go->prefabSource) << "\n";
+        if (!go->modelRecipe.empty()) out << "  modelrecipe " << Quote(go->modelRecipe) << "\n";
+        if (!go->modelCurve.empty()) out << "  modelcurve " << Quote(go->modelCurve) << "\n";
+        if (!go->modelConstraints.empty()) out << "  modelconstraints " << Quote(go->modelConstraints) << "\n";
         for (const auto& ov : go->prefabOverrides) out << "  override " << ov.object << " " << Quote(ov.line) << "\n";
         out << "  parent " << pIdx << "\n";
         WriteComponents(out, go, &localIndex);

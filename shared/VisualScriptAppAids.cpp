@@ -29,32 +29,58 @@ bool VisualScriptApp::Impl::overCanvasCard(float x, float y) const {
     return false;
 }
 
-// A menu of rows over the app (a tab's, a comment frame's, Connect to...): "" is a separator. The row picked this frame (-1 none);
-// `close` is set when it should go away (a pick, a click outside, Escape).
-int VisualScriptApp::Impl::menuBox(const std::string& id, float px, float py, const std::vector<std::string>& rows, bool& close) {
-    const float lh = UI::GetTextLineHeight() + 6;
-    float w = 180, total = 8;
-    for (const std::string& r : rows) { w = std::max(w, UI::CalcTextWidth(r.c_str()) + 30); total += r.empty() ? 7 : lh; }
-    const float x = std::min(px, std::max(canvas.x0, canvas.x1 - w - 4)), y = std::min(py, std::max(canvas.y0 - 60, canvas.y1 - total - 4));
+// A menu of rows over the app (a block's, a tab's, a comment frame's, Connect to...): "" is a separator, a row starting with
+// kMenuHeading a heading (dim, not picked). The row picked this frame (-1 none); `close` is set when it should go away (a pick, a click
+// outside, Escape). UI round 24 (audit items VS-09, VS-16): the menu stays inside the app (FitMenuBox); when its rows are taller than
+// the app it is cut to the app's height and its rows scroll with the wheel, with a thin bar showing where. Its sizes follow the UI
+// scale. Before, a block's menu opened near the bottom ran off the window and its last rows could not be reached.
+int VisualScriptApp::Impl::menuBox(const std::string& id, float px0, float py0, const std::vector<std::string>& rows, bool& close) {
+    const float lh = UI::GetTextLineHeight() + px(6.0f), sepH = px(7.0f), pad = px(4.0f);
+    float w = px(180.0f), content = 2.0f * pad;
+    for (const std::string& r : rows) {
+        const bool head = !r.empty() && r[0] == kMenuHeading[0];
+        w = std::max(w, UI::CalcTextWidth(head ? r.c_str() + 1 : r.c_str()) + px(30.0f));
+        content += r.empty() ? sepH : lh;
+    }
+    const Rect area = app.x1 > app.x0 ? app : canvas;
+    const MenuBoxFit f = FitMenuBox(px0, py0, w, content, area.x0, area.y0, area.x1, area.y1, px(4.0f));
+    const float x = f.x, y = f.y, h = f.h;
+    w = f.w;
+    float& scroll = menuScroll[id];
+    const float maxScroll = std::max(0.0f, content - h);
     int pick = -1;
     close = false;
     UI::BareNextWindow();
-    if (UI::Begin((cfg.idPrefix + id).c_str(), x, y, w, total)) {
+    if (UI::Begin((cfg.idPrefix + id).c_str(), x, y, w, h)) {
         const auto& dl = UI::GetWindowDrawList();
-        dl->AddRectFilled(UI::Vec2(x, y), UI::Vec2(x + w, y + total), kOverlay, 4.0f);
-        dl->AddRect(UI::Vec2(x, y), UI::Vec2(x + w, y + total), kLine, 4.0f, 1.0f);
+        dl->AddRectFilled(UI::Vec2(x, y), UI::Vec2(x + w, y + h), kOverlay, 4.0f);
+        dl->AddRect(UI::Vec2(x, y), UI::Vec2(x + w, y + h), kLine, 4.0f, 1.0f);
         const UI::Vec2 m = UI::GetMousePos();
-        float ry = y + 4;
+        const bool inside = m.x >= x && m.x < x + w && m.y >= y && m.y < y + h;
+        if (inside && UI::GetFrameInput().wheel != 0.0f) scroll -= UI::GetFrameInput().wheel * lh * 3.0f;
+        scroll = std::clamp(scroll, 0.0f, maxScroll);
+        dl->PushClipRect(UI::Vec2(x, y), UI::Vec2(x + w, y + h));
+        float ry = y + pad - scroll;
+        const float rowRight = f.scrolls ? x + w - px(8.0f) : x + w - px(3.0f);
         for (std::size_t i = 0; i < rows.size(); ++i) {
-            if (rows[i].empty()) { dl->AddLine(UI::Vec2(x + 6, ry + 3), UI::Vec2(x + w - 6, ry + 3), kLine); ry += 7; continue; }
-            const bool over = m.x >= x && m.x < x + w && m.y >= ry && m.y < ry + lh;
-            if (over) dl->AddRectFilled(UI::Vec2(x + 3, ry), UI::Vec2(x + w - 3, ry + lh), kHover, 3.0f);
-            dl->AddText(UI::Vec2(x + 12, ry + 3), kText, rows[i].c_str());
+            if (rows[i].empty()) { dl->AddLine(UI::Vec2(x + px(6.0f), ry + sepH * 0.5f), UI::Vec2(x + w - px(6.0f), ry + sepH * 0.5f), kLine); ry += sepH; continue; }
+            const bool head = rows[i][0] == kMenuHeading[0];
+            const bool over = !head && inside && m.y >= ry && m.y < ry + lh;
+            if (over) dl->AddRectFilled(UI::Vec2(x + px(3.0f), ry), UI::Vec2(rowRight, ry + lh), kHover, 3.0f);
+            dl->AddText(UI::Vec2(x + px(12.0f), ry + px(3.0f)), head ? kDim : kText, head ? rows[i].c_str() + 1 : rows[i].c_str());
             if (over && UI::IsMouseReleased(0)) pick = (int)i;
             ry += lh;
         }
-        const bool outside = !(m.x >= x && m.x < x + w && m.y >= y && m.y < y + total);
-        if (pick >= 0 || (outside && (UI::IsMouseClicked(0) || UI::IsMouseClicked(1))) || UI::IsKeyPressed(UI::KeyId_Escape, false)) close = true;
+        if (f.scrolls) {   // the position bar
+            const float t0 = y + h * scroll / content, t1 = y + h * std::min(1.0f, (scroll + h) / content);
+            dl->AddRectFilled(UI::Vec2(x + w - px(5.0f), y + 2.0f), UI::Vec2(x + w - px(2.0f), y + h - 2.0f), UI::ColorMulAlpha(kLine, 0.5f), 1.5f);
+            dl->AddRectFilled(UI::Vec2(x + w - px(5.0f), t0 + 2.0f), UI::Vec2(x + w - px(2.0f), std::max(t0 + px(8.0f), t1 - 2.0f)), kDim, 1.5f);
+        }
+        dl->PopClipRect();
+        lastMenu = Rect{x, y, x + w, y + h};
+        lastMenuScrolls = f.scrolls;
+        if (pick >= 0 || (!inside && (UI::IsMouseClicked(0) || UI::IsMouseClicked(1))) || UI::IsKeyPressed(UI::KeyId_Escape, false)) close = true;
+        if (close) scroll = 0.0f;
     }
     UI::End();
     return pick;
@@ -87,14 +113,39 @@ void VisualScriptApp::Impl::drawStartCards(float X, float Y, float W, float H, b
     const auto& dl = UI::GetWindowDrawList();
     const float fs = UI::GetFontSize();
     const UI::Font* font = UI::GetFont();
-    auto centred = [&](const char* t, float size, float y, UI::Color32 col) {
-        const float tw = UI::CalcTextWidth(t) * size / std::max(1.0f, fs);   // the proportional font's width, scaled to `size`
-        dl->AddText(font, size, UI::Vec2(X + (W - tw) * 0.5f, Y + y), col, t);
+    // UI round 24 (audit item VS-12): the headings wrap to the canvas, the cards' columns follow its width (4, 2 or 1) and every
+    // size follows the UI scale; a card's title and sentence wrap inside it. Before, in a narrow or 150% window the heading ran off
+    // both sides and four squeezed cards cut their words.
+    auto wrapAt = [&](const std::string& t, float size, float maxW, int maxLines) {
+        return vsed::searchnav::WrapLines(t, [size](const std::string& x) { return TextW(size, x.c_str()); }, maxW, maxLines);
     };
-    centred("What do you want to make?", fs * 1.6f, 22.0f, kText);
-    centred("Pick one. It appears already connected, and you can change it.", fs, 22.0f + fs * 2.3f, kDim);
+    float ty = px(22.0f);
+    auto centred = [&](const std::string& t, float size, UI::Color32 col, float lineStep) {
+        for (const std::string& line : wrapAt(t, size, std::max(px(80.0f), W - px(32.0f)), 3)) {
+            dl->AddText(font, size, UI::Vec2(X + (W - TextW(size, line.c_str())) * 0.5f, Y + ty), col, line.c_str());
+            ty += size * lineStep;
+        }
+    };
+    centred("What do you want to make?", fs * 1.6f, kText, 1.2f);
+    ty += fs * 0.38f;   // the second heading 2.3 lines under the first, as before
+    centred("Pick one. It appears already connected, and you can change it.", fs, kDim, 1.25f);
+    const float headerH100 = std::max(110.0f, (ty + px(16.0f)) / uiScale);   // the cards start under the headings
     const std::vector<vsed::VsStartCard> cards = vsed::VsStartCards();
-    const std::vector<vsed::VsStartRect> rects = vsed::VsStartLayout((int)cards.size(), W, H);
+    // as many cards as fit above the buttons (a short window at 150% showed eight cards too small to read, under "Start empty")
+    // under the cards: "Build it for me" (OkayBuilder's page), start empty, and never show them again; side by side under the middle
+    // when all fit, else one under another (then the cards leave room for the extra row)
+    const char* build = "Build it for me";
+    const char* empty = "Start empty";
+    const char* never = "Do not show this again";
+    const float bw = UI::CalcTextWidth(empty) + px(36.0f), bh = px(30.0f), buildW = UI::CalcTextWidth(build) + px(36.0f);
+    const float box = px(16.0f), neverW = box + px(8.0f) + UI::CalcTextWidth(never);
+    const bool stacked = buildW + bw + neverW + px(36.0f) > W - px(16.0f);
+    const float buttonsH = px(66.0f) + (stacked ? 2.0f * bh + px(16.0f) : 0.0f);
+    std::vector<vsed::VsStartRect> rects;
+    for (int shown = (int)cards.size(); shown > 0; --shown) {
+        rects = vsed::VsStartLayout(shown, W, H, headerH100, 70.0f + (buttonsH - px(66.0f)) / uiScale, 4, 14.0f, uiScale);
+        if (shown == 1 || rects.back().y + rects.back().h + buttonsH <= H) break;
+    }
     const UI::Vec2 m = UI::GetMousePos();
     const bool click = !overlay && UI::IsMouseClicked(0);
     int picked = -1;
@@ -103,42 +154,68 @@ void VisualScriptApp::Impl::drawStartCards(float X, float Y, float W, float H, b
         const Rect r{X + q.x, Y + q.y, X + q.x + q.w, Y + q.y + q.h};
         startCards.push_back(r);
         const bool hot = !overlay && r.in(m.x, m.y);
-        dl->AddRectFilled(UI::Vec2(r.x0, r.y0), UI::Vec2(r.x1, r.y1), hot ? kHover : kTabOn, 10.0f);
-        dl->AddRect(UI::Vec2(r.x0, r.y0), UI::Vec2(r.x1, r.y1), hot ? kAccent : kLine, 10.0f, hot ? 2.0f : 1.0f);
+        dl->AddRectFilled(UI::Vec2(r.x0, r.y0), UI::Vec2(r.x1, r.y1), hot ? kHover : kTabOn, px(10.0f));
+        dl->AddRect(UI::Vec2(r.x0, r.y0), UI::Vec2(r.x1, r.y1), hot ? kAccent : kLine, px(10.0f), hot ? 2.0f : 1.0f);
+        dl->PushClipRect(UI::Vec2(r.x0, r.y0), UI::Vec2(r.x1, r.y1));
         // a small sketch of the recipe: one coloured block per step, joined by a line
         const int blocks = std::min(5, std::max(2, vsed::VsGraphNodeCount(vsed::VsRecipes()[(std::size_t)cards[i].recipe].graph)));
-        float bx = r.x0 + 14.0f;
-        const float by = r.y0 + 14.0f;
+        float bx = r.x0 + px(14.0f);
+        const float by = r.y0 + px(14.0f);
         for (int b = 0; b < blocks; ++b) {
-            if (b) dl->AddLine(UI::Vec2(bx - 10.0f, by + 6.0f), UI::Vec2(bx, by + 6.0f), Rgb(220, 224, 232), 2.0f);
-            dl->AddRectFilled(UI::Vec2(bx, by), UI::Vec2(bx + 22.0f, by + 12.0f), b == 0 ? Rgb(236, 120, 96) : Rgb(96, 160, 236), 3.0f);
-            bx += 32.0f;
+            if (b) dl->AddLine(UI::Vec2(bx - px(10.0f), by + px(6.0f)), UI::Vec2(bx, by + px(6.0f)), Rgb(220, 224, 232), 2.0f);
+            dl->AddRectFilled(UI::Vec2(bx, by), UI::Vec2(bx + px(22.0f), by + px(12.0f)), b == 0 ? Rgb(236, 120, 96) : Rgb(96, 160, 236), 3.0f);
+            bx += px(32.0f);
         }
-        dl->PushClipRect(UI::Vec2(r.x0, r.y0), UI::Vec2(r.x1, r.y1));
-        dl->AddText(font, fs * 1.05f, UI::Vec2(r.x0 + 14.0f, r.y0 + 36.0f), kText, cards[i].title.c_str(), nullptr, q.w - 28.0f);
-        const float th = font->CalcTextSizeA(fs * 1.05f, FLT_MAX, q.w - 28.0f, cards[i].title.c_str()).y;
-        dl->AddText(font, fs * 0.92f, UI::Vec2(r.x0 + 14.0f, r.y0 + 40.0f + th), kDim, cards[i].line.c_str(), nullptr, q.w - 28.0f);
+        const float tw = q.w - px(28.0f), ts = fs * 1.05f, ls = fs * 0.92f;
+        float cy = r.y0 + px(36.0f);
+        const std::vector<std::string> titleLines = wrapAt(cards[i].title, ts, tw, 2);
+        for (const std::string& line : titleLines) {
+            dl->AddText(font, ts, UI::Vec2(r.x0 + px(14.0f), cy), kText, line.c_str());
+            cy += ts * 1.2f;
+        }
+        cy = r.y0 + px(40.0f) + ts * (float)titleLines.size() + ts * 0.2f * (float)std::max<std::size_t>(1, titleLines.size()) - ts * 0.2f;
+        const int room = std::max(1, (int)((r.y1 - px(6.0f) - cy) / (ls * 1.2f)));
+        for (const std::string& line : wrapAt(cards[i].line, ls, tw, room)) {
+            dl->AddText(font, ls, UI::Vec2(r.x0 + px(14.0f), cy), kDim, line.c_str());
+            cy += ls * 1.2f;
+        }
         dl->PopClipRect();
         if (hot && click) picked = cards[i].recipe;
     }
-    // under the cards: start empty, and never show them again
-    float by = rects.empty() ? 140.0f : rects.back().y + rects.back().h + 20.0f;
-    by = std::min(by, H - 46.0f);
-    const char* empty = "Start empty";
-    const float bw = UI::CalcTextWidth(empty) + 36.0f;
-    startEmpty = {X + W * 0.5f - bw - 12.0f, Y + by, X + W * 0.5f - 12.0f, Y + by + 30.0f};
+    float by = rects.empty() ? px(140.0f) : rects.back().y + rects.back().h + px(20.0f);
+    by = std::min(by, H - px(46.0f) - (stacked ? 2.0f * bh + px(8.0f) : 0.0f));
+    Rect startBuild;
+    if (!stacked) {
+        startEmpty = {X + W * 0.5f - bw - px(12.0f), Y + by, X + W * 0.5f - px(12.0f), Y + by + bh};
+        startBuild = {startEmpty.x0 - px(12.0f) - buildW, Y + by, startEmpty.x0 - px(12.0f), Y + by + bh};
+    } else {
+        startBuild = {X + (W - buildW) * 0.5f, Y + by, X + (W + buildW) * 0.5f, Y + by + bh};
+        startEmpty = {X + (W - bw) * 0.5f, startBuild.y1 + px(8.0f), X + (W + bw) * 0.5f, startBuild.y1 + px(8.0f) + bh};
+    }
+    fieldRects["okb.start"] = startBuild;
+    const bool overBuild = !overlay && startBuild.in(m.x, m.y);
+    dl->AddRectFilled(UI::Vec2(startBuild.x0, startBuild.y0), UI::Vec2(startBuild.x1, startBuild.y1), overBuild ? kHover : kTabOn, px(5.0f));
+    dl->AddRect(UI::Vec2(startBuild.x0, startBuild.y0), UI::Vec2(startBuild.x1, startBuild.y1), kAccent, px(5.0f), overBuild ? 2.0f : 1.0f);
+    dl->AddText(UI::Vec2(startBuild.x0 + px(18.0f), startBuild.y0 + (bh - UI::GetTextLineHeight()) * 0.5f), kText, build);
+    if (overBuild) UI::SetTooltip("Answer a few questions and get a visual script you can edit.");
+    if (click && overBuild) openBuilder(0);
     const bool overEmpty = !overlay && startEmpty.in(m.x, m.y);
-    dl->AddRectFilled(UI::Vec2(startEmpty.x0, startEmpty.y0), UI::Vec2(startEmpty.x1, startEmpty.y1), overEmpty ? kHover : kTabOn, 5.0f);
-    dl->AddText(UI::Vec2(startEmpty.x0 + 18.0f, startEmpty.y0 + (30.0f - UI::GetTextLineHeight()) * 0.5f), kText, empty);
-    const char* never = "Do not show this again";
-    startNever = {X + W * 0.5f + 12.0f, Y + by + 6.0f, X + W * 0.5f + 40.0f + UI::CalcTextWidth(never), Y + by + 24.0f};
+    dl->AddRectFilled(UI::Vec2(startEmpty.x0, startEmpty.y0), UI::Vec2(startEmpty.x1, startEmpty.y1), overEmpty ? kHover : kTabOn, px(5.0f));
+    dl->AddText(UI::Vec2(startEmpty.x0 + px(18.0f), startEmpty.y0 + (bh - UI::GetTextLineHeight()) * 0.5f), kText, empty);
+    const float ny = stacked ? startEmpty.y1 + px(8.0f) : Y + by + px(6.0f);   // beside "Start empty", or under it
+    const float nx = stacked ? X + (W - neverW) * 0.5f : X + W * 0.5f + px(12.0f);
+    startNever = {nx, ny, nx + px(28.0f) + UI::CalcTextWidth(never), ny + px(18.0f)};
     const bool hidden = vsed::VsPrefs().hideStart;
-    dl->AddRect(UI::Vec2(startNever.x0, startNever.y0), UI::Vec2(startNever.x0 + 16, startNever.y0 + 16), kDim, 3.0f, 1.0f);
-    if (hidden) dl->AddRectFilled(UI::Vec2(startNever.x0 + 4, startNever.y0 + 4), UI::Vec2(startNever.x0 + 12, startNever.y0 + 12), kAccent, 2.0f);
-    dl->AddText(UI::Vec2(startNever.x0 + 24.0f, startNever.y0), kText, never);
+    dl->AddRect(UI::Vec2(startNever.x0, startNever.y0), UI::Vec2(startNever.x0 + box, startNever.y0 + box), kDim, 3.0f, 1.0f);
+    if (hidden) dl->AddRectFilled(UI::Vec2(startNever.x0 + px(4.0f), startNever.y0 + px(4.0f)), UI::Vec2(startNever.x0 + px(12.0f), startNever.y0 + px(12.0f)), kAccent, 2.0f);
+    dl->AddText(UI::Vec2(startNever.x0 + px(24.0f), startNever.y0), kText, never);
     if (click && overEmpty) s.startedEmpty = true;
     if (click && startNever.in(m.x, m.y)) { vsed::VsPrefs().hideStart = !hidden; vsed::VsPrefsSave(); }
-    if (picked >= 0) { vsed::VsStartInsertRecipe(ed(), s, picked); note("Added the recipe: press Play to see it work"); }
+    if (picked >= 0) {
+        std::string why;
+        if (vsed::VsStartInsertRecipe(ed(), s, picked, &why)) note("Added the recipe: press Play to see it work");
+        else note("Could not add the recipe: " + why, 1);
+    }
 }
 
 // ---- the "What is this?" card of the selected block ---------------------------------------------------------------------------
@@ -199,8 +276,10 @@ void VisualScriptApp::Impl::drawHelpCard(bool modal) {
                 if (!next.empty()) {
                     UI::Spacing(4);
                     UI::TextUnformatted("Next steps (click to add and connect)");
-                    for (std::size_t i = 0; i < next.size(); ++i) {
-                        if (i) UI::SameLine();
+                    for (std::size_t i = 0; i < next.size(); ++i) {   // a chip goes on the line only when it fits (UI round 24, VS-23)
+                        if (i && okaypanels::FitsOnLine(UI::GetItemRectMax().x, px(6.0f), UI::CalcTextWidth(next[i].title.c_str()) + 12.0f,
+                                                         UI::GetWindowPos().x + w - px(40.0f)))
+                            UI::SameLine(0.0f, px(6.0f));
                         const bool hit = UI::SmallButton((next[i].title + "##vsapp_chip" + std::to_string(i)).c_str());
                         const UI::Vec2 a = UI::GetItemRectMin(), b = UI::GetItemRectMax();
                         chips.push_back({Rect{a.x, a.y, b.x, b.y}, i});
@@ -275,13 +354,18 @@ void VisualScriptApp::Impl::drawHintBar(float X, float Y, float W, float H) {
     hintLine = vsed::VsHintText(guide.hint);
     const auto& dl = UI::GetWindowDrawList();
     const float lh = UI::GetTextLineHeight();
-    const float maxW = std::max(120.0f, W - 220.0f);
-    const float bw = std::min(maxW, UI::CalcTextWidth(hintLine.c_str()) + 44.0f);
-    const UI::Vec2 b0(X + 12.0f, Y + H - lh - 24.0f), b1(X + 12.0f + bw, Y + H - 10.0f);
-    dl->AddRectFilled(b0, b1, kCard, 10.0f);
-    dl->AddRect(b0, b1, kAccent, 10.0f, 1.0f);
-    dl->AddCircleFilled(UI::Vec2(b0.x + 16.0f, (b0.y + b1.y) * 0.5f), 4.5f, kAccent);
-    dl->AddText(UI::Vec2(b0.x + 30.0f, b0.y + (b1.y - b0.y - lh) * 0.5f), kText, Fit(hintLine, bw - 40.0f).c_str());
+    // UI round 24 (VS-11): the hint takes the room the minimap leaves (its real width at the UI scale; the whole canvas when it is
+    // not drawn), and its sizes follow the scale. It kept a fixed 220 px, too little at 150% and too much with no minimap.
+    const float mapRoom = minimapShown(W, H) ? minimapW() + 2.0f * minimapGap() : 0.0f;
+    const float maxW = std::max(px(120.0f), W - px(12.0f) - mapRoom - px(8.0f));
+    const float bw = std::min(maxW, UI::CalcTextWidth(hintLine.c_str()) + px(44.0f));
+    const UI::Vec2 b0(X + px(12.0f), Y + H - lh - px(24.0f)), b1(X + px(12.0f) + bw, Y + H - px(10.0f));
+    dl->AddRectFilled(b0, b1, kCard, px(10.0f));
+    dl->AddRect(b0, b1, kAccent, px(10.0f), 1.0f);
+    dl->AddCircleFilled(UI::Vec2(b0.x + px(16.0f), (b0.y + b1.y) * 0.5f), px(4.5f), kAccent);
+    const std::string shownHint = Fit(hintLine, bw - px(40.0f));
+    dl->AddText(UI::Vec2(b0.x + px(30.0f), b0.y + (b1.y - b0.y - lh) * 0.5f), kText, shownHint.c_str());
+    if (shownHint != hintLine && UI::IsMouseHoveringRect(b0, b1)) UI::SetTooltip("%s", hintLine.c_str());
 }
 
 // ---- Pick a Recipe and Templates ------------------------------------------------------------------------------------------------
@@ -299,7 +383,11 @@ bool VisualScriptApp::Impl::pickRecipe(std::size_t index) {
     const auto& more = vsed::VsExtraRecipes();
     if (index >= main.size() + more.size()) return false;
     const UI::Vec2 c = toWorld(canvas.x0 + 60.0f, (canvas.y0 + canvas.y1) * 0.5f - 60.0f);
-    if (index < main.size()) {
+    if (index < main.size() && main[index].setup[0]) {   // a recipe an OkayBuilder rule covers: the rule is built below what is there
+        std::string why;
+        if (!vsed::VsStartInsertRecipe(ed(), s, (int)index, &why)) { note("Could not add the recipe " + std::string(main[index].name) + ": " + why, 1); return false; }
+        note(std::string("Added the recipe ") + main[index].name + ". Graph > Build it for me... can change its answers.");
+    } else if (index < main.size()) {
         vsed::VsPasteTemplate(s, main[index].graph, c.x, c.y);
         if (okay::editor::EditorState* e = ed()) if (okay::GameObject* go = e->selected()) vsed::VsAddTemplateComponents(go, main[index].add);
         note(std::string("Added the recipe ") + main[index].name);
@@ -492,10 +580,10 @@ void VisualScriptApp::Impl::drawConnectMenu() {
     const vsed::VsEditNode* n = s.g.find(connectNode);
     const vsed::VsDef* d = n ? vsed::VsDefFor(s.g, *n) : nullptr;
     if (!d) { connectNode = -1; return; }
-    std::vector<std::string> rows = {"Pick a plug to see what fits it"};
+    std::vector<std::string> rows = {std::string(kMenuHeading) + "Pick a plug to see what fits it"};   // headings: dim, never picked
     std::vector<ConnectRow> cr = ConnectRowsFor(s.g, *n, *d);
     for (const ConnectRow& r : cr) rows.push_back(r.label);
-    if (cr.empty()) rows.push_back("(this block has no plugs)");
+    if (cr.empty()) rows.push_back(std::string(kMenuHeading) + "(this block has no plugs)");
     bool close = false;
     const int pick = menuBox("_connectmenu", popX, popY, rows, close);
     const int node = connectNode;

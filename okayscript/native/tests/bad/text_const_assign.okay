@@ -1,0 +1,4 @@
+// Design note 150: a text constant cannot be changed. OS2022.
+const string_view NAME = "hero"
+NAME = "villain"
+print(NAME)

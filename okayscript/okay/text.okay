@@ -1432,8 +1432,8 @@ public function CountOf(string_view s, string_view t) -> unsigned long {
     return n
 }
 
-// Space for Trim: ' ', tab, line feed, vertical tab, form feed and carriage return (ASCII).
-function IsSpace(unsigned char c) -> bool {
+// Space for Trim: ' ', tab, line feed, vertical tab, form feed and carriage return (ASCII; IsSpace below for a char).
+function SpaceByte(unsigned char c) -> bool {
     return c == 32 || (c >= 9 && c <= 13)
 }
 // `s` without the spaces at its start and its end (a view of the same bytes). The cuts are next to ASCII spaces, so on
@@ -1444,14 +1444,14 @@ public function Trim(string_view s) -> string_view {
 }
 public function TrimStart(string_view s) -> string_view {
     unsigned long i = 0
-    while (i < s.length && IsSpace(s[i])) {
+    while (i < s.length && SpaceByte(s[i])) {
         i++
     }
     return ByteRange(s, i, s.length)
 }
 public function TrimEnd(string_view s) -> string_view {
     unsigned long n = s.length
-    while (n > 0 && IsSpace(s[n - 1])) {
+    while (n > 0 && SpaceByte(s[n - 1])) {
         n--
     }
     return ByteRange(s, 0, n)
@@ -1547,6 +1547,61 @@ public function Repeat(string_view s, unsigned long n) -> string {
     }
     return out
 }
+// ---- alignment and digit groups (design note 184): text in a field of `width` characters for tables, scores and
+// menus. A character is what `foreach (c in s)` visits (CharCount), not a byte, so UTF-8 text lines up too; text as
+// wide or wider than the field comes back as it is (never cut). `fill` is the character the field is filled with.
+
+// `s` and then `fill` up to `width` characters: AlignLeft("ab", 5) is "ab   ".
+public function AlignLeft(string_view s, unsigned long width, char fill = ' ') -> string {
+    return Aligned(s, width, fill, 0)
+}
+// `fill` and then `s`, `width` characters in all: AlignRight("42", 5, '0') is "00042".
+public function AlignRight(string_view s, unsigned long width, char fill = ' ') -> string {
+    return Aligned(s, width, fill, 1)
+}
+// `s` in the middle of `width` characters; an odd extra character goes on the right: AlignCenter("ab", 5, '*') is
+// "*ab**".
+public function AlignCenter(string_view s, unsigned long width, char fill = ' ') -> string {
+    return Aligned(s, width, fill, 2)
+}
+function Aligned(string_view s, unsigned long width, char fill, int where) -> string {
+    unsigned long have = CharCount(s)
+    string out = string()
+    if (have >= width) {
+        out.Append(s)
+        return out
+    }
+    unsigned long pad = width - have
+    unsigned long before = if (where == 1) pad else if (where == 2) pad / 2 else 0
+    for i in 0..before {
+        out.Push(fill)
+    }
+    out.Append(s)
+    for i in before..pad {
+        out.Push(fill)
+    }
+    return out
+}
+// The digits of `n` in groups of three from the right, `separator` between them: GroupDigits(-1234567) is
+// "-1,234,567" (GroupDigits(n, '.') or ' ' for other customs).
+public function GroupDigits(long n, char separator = ',') -> string {
+    unsigned long v = if (n < 0) 0 as unsigned long -% (n as unsigned long) else n as unsigned long
+    string digits = string()
+    digits.AppendU64(v)
+    string_view d = digits.AsStr()
+    string out = string()
+    if (n < 0) {
+        out.PushByte(45)
+    }
+    for i in 0..d.length {
+        if (i > 0 && (d.length - i) % 3 == 0) {
+            out.Push(separator)
+        }
+        out.PushByte(d[i])
+    }
+    return out
+}
+
 // A new string with the ASCII letters a-z made A-Z (other bytes as they are).
 public function ToUpper(string_view s) -> string {
     string out = string(s)
@@ -1629,4 +1684,198 @@ public function ParseHex(string_view s) -> unsigned long throws ParseError {
         v = (v << 4) | d
     }
     return v
+}
+
+// ---- characters (2026-12-08, design note 118). A character is a Unicode code point as `foreach (c in s)` reads it, with
+// okay.core's one UTF-8 decoder (Utf8Decode): a broken sequence is one U+FFFD each, the bytes that were right so far
+// taken with it. Written from RFC 3629 (UTF-8) and the Unicode Standard's chapter 3 (U+FFFD substitution).
+
+// How many characters `s` has (what `foreach (c in s)` visits), not its bytes (`s.length`).
+public function CharCount(string_view s) -> unsigned long {
+    unsigned long n = 0
+    unsigned long at = 0
+    unsafe {
+        unsigned int cp = 0
+        while (at < s.length) {
+            at = at + Utf8Decode(s.Data() + at, s.length - at, &cp)
+            n++
+        }
+    }
+    return n
+}
+
+// Is `s` whole UTF-8 (RFC 3629: no overlong forms, no surrogates, nothing above U+10FFFF, nothing cut short)? Text that
+// came from a file or the operating system may not be; text the compiler made always is.
+public function IsValidUtf8(string_view s) -> bool {
+    unsigned long at = 0
+    unsafe {
+        unsigned int cp = 0
+        while (at < s.length) {
+            ptr<unsigned char> p = s.Data() + at
+            unsigned long n = Utf8Decode(p, s.length - at, &cp)
+            // the decoder gives U+FFFD for a broken piece; a real U+FFFD is the three bytes EF BF BD
+            if (cp == 65533 && !(n == 3 && p[0] == 239 && p[1] == 191 && p[2] == 189)) {
+                return false
+            }
+            at = at + n
+        }
+    }
+    return true
+}
+
+// The characters of `s` in a List, as `foreach` reads them (a broken piece is U+FFFD).
+public function Chars(string_view s) -> List<char> {
+    List<char> out = List<char>()
+    foreach (c in s) {
+        out.Push(c)
+    }
+    return out
+}
+
+// ASCII character classes (code points 0..127 only: every other character is in none of them; Unicode's tables are
+// left out, CLAUDE.md rule 19a). The same sets as the C standard's <ctype.h> functions in the "C" locale (C23 7.4.1).
+public function IsAscii(char c) -> bool {
+    return (c as unsigned int) < 128
+}
+public function IsDigit(char c) -> bool {
+    unsigned int v = c as unsigned int
+    return v >= 48 && v <= 57
+}
+public function IsUpper(char c) -> bool {
+    unsigned int v = c as unsigned int
+    return v >= 65 && v <= 90
+}
+public function IsLower(char c) -> bool {
+    unsigned int v = c as unsigned int
+    return v >= 97 && v <= 122
+}
+public function IsLetter(char c) -> bool {
+    return IsUpper(c) || IsLower(c)
+}
+public function IsLetterOrDigit(char c) -> bool {
+    return IsLetter(c) || IsDigit(c)
+}
+public function IsHexDigit(char c) -> bool {
+    unsigned int v = c as unsigned int
+    return IsDigit(c) || (v >= 65 && v <= 70) || (v >= 97 && v <= 102)
+}
+// ' ', tab, line feed, vertical tab, form feed, carriage return.
+public function IsSpace(char c) -> bool {
+    unsigned int v = c as unsigned int
+    return v == 32 || (v >= 9 && v <= 13)
+}
+// The 33 control characters: 0..31 and 127 (delete).
+public function IsControl(char c) -> bool {
+    unsigned int v = c as unsigned int
+    return v < 32 || v == 127
+}
+// The 32 printable marks that are neither letters, digits nor space: !"#$%&'()*+,-./ :;<=>?@ [\]^_` {|}~
+public function IsPunctuation(char c) -> bool {
+    unsigned int v = c as unsigned int
+    return v > 32 && v < 127 && !IsLetterOrDigit(c)
+}
+// A lower-case ASCII letter as upper case; any other character as it is.
+public function UpperChar(char c) -> char {
+    return if (IsLower(c)) ((c as unsigned int) - 32) as char else c
+}
+// An upper-case ASCII letter as lower case; any other character as it is.
+public function LowerChar(char c) -> char {
+    return if (IsUpper(c)) ((c as unsigned int) + 32) as char else c
+}
+// The value of a decimal digit, or -1.
+public function DigitOf(char c) -> int {
+    return if (IsDigit(c)) ((c as unsigned int) - 48) as int else -1
+}
+// The value of a hex digit (0-9, a-f, A-F), or -1.
+public function HexDigitOf(char c) -> int {
+    unsigned int v = c as unsigned int
+    if (v > 127) {
+        return -1
+    }
+    return HexValue(v as unsigned char)
+}
+
+// ---- hex and percent-encoding of bytes (design note 176; tracker row L-93). Hex: two digits a byte (RFC 4648 section
+// 8's base 16, lower case unless asked). Percent-encoding: RFC 3986 section 2.1 and 2.3, every byte except the
+// unreserved ones (A-Z a-z 0-9 - . _ ~) as %XX with upper-case digits; decoding is strict: a '%' not followed by two hex
+// digits is refused, and '+' becomes a space only when asked (HTML forms, application/x-www-form-urlencoded).
+
+// Each byte of `bytes` as two hex digits.
+public function HexEncode(string_view bytes, bool upper = false) -> string {
+    string_view digits = if (upper) "0123456789ABCDEF" else "0123456789abcdef"
+    string out = string("")
+    out.Reserve(bytes.length * 2)
+    for (unsigned long i = 0; i < bytes.length; i++) {
+        unsigned char b = bytes[i]
+        out.PushByte(digits[(b >> 4) as unsigned long])
+        out.PushByte(digits[(b & 15) as unsigned long])
+    }
+    return out
+}
+
+// The bytes of hex text (either case) added to `out`; false, and `out` as it was, when the text has an odd length or
+// a character that is not a hex digit.
+public function HexDecode(string_view text, ref string out) -> bool {
+    if (text.length % 2 != 0) {
+        return false
+    }
+    for (unsigned long i = 0; i < text.length; i++) {
+        if (HexValue(text[i]) < 0) {
+            return false
+        }
+    }
+    for (unsigned long i = 0; i < text.length; i = i + 2) {
+        out.PushByte((HexValue(text[i]) * 16 + HexValue(text[i + 1])) as unsigned char)
+    }
+    return true
+}
+
+function Unreserved(unsigned char c) -> bool {
+    return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 45 || c == 46 || c == 95 || c == 126
+}
+
+// `bytes` with every byte but the unreserved ones as %XX (a space too: %20; `spaceAsPlus` writes '+' for it, as forms do).
+public function PercentEncode(string_view bytes, bool spaceAsPlus = false) -> string {
+    string_view digits = "0123456789ABCDEF"
+    string out = string("")
+    for (unsigned long i = 0; i < bytes.length; i++) {
+        unsigned char b = bytes[i]
+        if (Unreserved(b)) {
+            out.PushByte(b)
+        } else if (b == 32 && spaceAsPlus) {
+            out.PushByte(43)
+        } else {
+            out.PushByte(37)
+            out.PushByte(digits[(b >> 4) as unsigned long])
+            out.PushByte(digits[(b & 15) as unsigned long])
+        }
+    }
+    return out
+}
+
+// The bytes of percent-encoded text added to `out` (%XX in either case; with `plusIsSpace` a '+' is a space); false, and
+// `out` as it was, when a '%' is not followed by two hex digits.
+public function PercentDecode(string_view text, ref string out, bool plusIsSpace = false) -> bool {
+    string got = string("")
+    unsigned long i = 0
+    while (i < text.length) {
+        unsigned char c = text[i]
+        if (c == 37) {
+            if (i + 2 >= text.length) {
+                return false
+            }
+            int hi = HexValue(text[i + 1])
+            int lo = HexValue(text[i + 2])
+            if (hi < 0 || lo < 0) {
+                return false
+            }
+            got.PushByte((hi * 16 + lo) as unsigned char)
+            i = i + 3
+            continue
+        }
+        got.PushByte(if (c == 43 && plusIsSpace) 32 as unsigned char else c)
+        i++
+    }
+    out.Append(got.AsStr())
+    return true
 }

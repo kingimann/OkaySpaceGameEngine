@@ -164,6 +164,9 @@ struct ValidationReport {
 };
 /// Checks every part: finite positions, no degenerate faces, closed (watertight), outward faces (positive volume), valid indices;
 /// and counts the connected groups of parts (bounding boxes that touch). `checkVolume` is off for subdivided (Ultra) models.
+/// This is the check for generated parts while they are still named polygon parts. For any finished Mesh (hand-made, imported,
+/// or the assembled result) use modeling::CheckMesh (MeshDescribe.hpp): it adds where each problem is, loose parts and the
+/// triangle budget. Both stand on PolyMesh::Check and PositionIsNumber; a check both need goes there, not into either report.
 ValidationReport Validate(const std::vector<GeneratedPart>& parts, bool checkVolume = true);
 
 /// A repeatable variation of `base` (the start design's recipe): every setting moves within +-`strength` of its range (default 15 percent),
@@ -175,7 +178,9 @@ Recipe Randomise(const Template& t, const Recipe& base, uint32_t seed, float str
 /// (the next joint, or past the hand, foot or head); the bones are in the engine's 15-bone humanoid order and use plain names
 /// (pelvis, spine_01, head, upperarm_l, lowerarm_l, hand_l, ..., thigh_l, calf_l, foot_l, ...) that the humanoid retarget maps.
 /// The model faces +Z; "_l" is on +X.
-struct RigJoint { std::string name; int parent = -1; Vec3 pos, tail; };
+/// `axis` (optional, zero = none): the axis the bone turns about, for hinges, doors and wheels; the bone object is turned
+/// so its own x axis is this one, which is the axis the deformation test (GuidedRig.hpp TestRig) bends it about.
+struct RigJoint { std::string name; int parent = -1; Vec3 pos, tail; Vec3 axis{0, 0, 0}; };
 /// The skeleton that fits this human's proportions. False for templates without one (only "human" has it).
 bool HumanoidSkeleton(const Recipe& r, std::vector<RigJoint>& out);
 /// Skin weights by distance to the bones: every vertex is bound to its three nearest bones (4 slots, sum 1).

@@ -198,6 +198,9 @@ add_library(okay_engine
     src/Scene/GameObject.cpp
     src/Scene/Transform.cpp
     src/Scene/Scene.cpp
+    src/Scene/WorldBuild.cpp           # World Building: kinds with sizes, the scene read back, ground and box queries, batch placing, the placement check
+    src/Scene/WorldBuildLand.cpp       # World Building: terrain, water, the land's height, roads and paths on the ground
+    src/Scene/WorldBuildStructures.cpp # World Building: buildings from parts, streets along a road, the lighting report
     src/Scene/SceneTemplatesBuilders.cpp
     src/Scene/SceneManager.cpp
     src/Scene/ObjectPool.cpp
@@ -265,6 +268,13 @@ add_library(okay_engine
     src/VisualScript/VsDecl.cpp
     src/VisualScript/VsQuote.cpp
     src/VisualScript/VsDebug.cpp
+    src/VisualScript/Builder/RuleBody.cpp
+    src/VisualScript/Builder/Rules.cpp
+    src/VisualScript/Builder/Build.cpp
+    src/VisualScript/Builder/Records.cpp
+    src/VisualScript/Builder/Regenerate.cpp
+    src/VisualScript/Builder/Parts.cpp
+    src/VisualScript/Builder/Session.cpp
     src/VisualScript/ActionGraph.cpp
     src/Components/VisualScriptComponent.cpp
     src/Components/UIAnimation.cpp
@@ -536,16 +546,34 @@ add_library(okay_engine
     src/Modeling/EditTransform.cpp
     src/Modeling/Measure.cpp
     src/Modeling/SelectOps.cpp
+    src/Modeling/ModelOps.cpp
+    src/Modeling/ModelOpsRowsMesh.cpp       # the table's rows, one file per area (ModelOpsRows.hpp)
+    src/Modeling/ModelOpsRowsSculpt.cpp
+    src/Modeling/ModelOpsRowsGeometry.cpp
+    src/Modeling/ModelOpsRowsLooks.cpp
+    src/Modeling/ModelOpsRowsCurves.cpp
+    src/Modeling/MeshDescribe.cpp
+    src/Modeling/Bake.cpp
+    src/Modeling/ModelViews.cpp
     src/Modeling/ScreenSelect.cpp
     src/Modeling/MeshLibrary.cpp
     src/Modeling/Curve.cpp
+    src/Modeling/CurveSurfaces.cpp
+    src/Modeling/Constraints.cpp
+    src/Modeling/Deform.cpp
     src/Modeling/Remesh.cpp
+    src/Modeling/Predicates.cpp
+    src/Modeling/Boolean.cpp
+    src/Modeling/Volume.cpp
+    src/Modeling/Sculpt.cpp
+    src/Modeling/Multires.cpp
     src/Modeling/PolyMesh.cpp
     src/Modeling/MeshAsset.cpp
     src/Modeling/PolyOps.cpp
     src/Modeling/Modifiers.cpp
     src/Modeling/UVUnwrap.cpp
     src/Modeling/Guided.cpp
+    src/Modeling/Recipe.cpp
     src/Modeling/GuidedFence.cpp
     src/Modeling/GuidedArchitecture.cpp
     src/Modeling/GuidedVehicles.cpp
@@ -554,6 +582,7 @@ add_library(okay_engine
     src/Modeling/GuidedProps.cpp
     src/Modeling/GuidedHuman.cpp
     src/Modeling/GuidedRig.cpp
+    src/Modeling/Morph.cpp                  # body plans, base meshes, shape targets, fitted clothing (M-42 to M-44)
     src/Components/LODGroup.cpp
     src/Render/Visibility.cpp
     src/Render/SurfaceRaycast.cpp
@@ -586,6 +615,11 @@ add_library(okay_engine
     src/Automation/Mcp.cpp             # the table served over MCP (JSON-RPC 2.0); okay mcp and the editor's link use it
     src/Automation/SystemCommands.cpp  # job.*, light.*, nav.*, material.*, terrain.*, animgraph.*, timeline.* (each on its own system)
     src/Automation/ScriptRun.cpp       # script.run: OkayScript, Lua or JavaScript run inside the host, with automation_call
+    src/Automation/ScriptCommands.cpp  # script.read / write / edit / check / attach / detach: a project's script files as commands
+    src/Automation/ScriptTools.cpp     # api.describe / check, script.project / impact / sandbox / test / make_test / modules / add_module
+    src/Automation/ScriptModules.cpp   # the tested gameplay script modules (health, score, pickup, inventory, door, patrol ...)
+    src/Automation/WorldCommands.cpp   # world.*, scene.environment, view.*: World Building as commands (okay/Scene/WorldBuild.hpp)
+    src/Automation/EngineRegistry.cpp  # the engine registry: commands, components, script API, kinds, settings as one document (registry.get)
     src/Automation/Chat.cpp            # the AI chat's model: SSE parser, stream assembly, chats, Markdown, settings (no UI)
     src/Automation/Agent.cpp           # the AI agent: a Messages API tool-use loop over the command table (AI Agent panel, okay agent)
     src/Automation/Link.cpp            # the editor's automation link: 127.0.0.1 only, a per-session token (okay mcp's bridge)
@@ -637,6 +671,33 @@ string(APPEND _okay_okr_text "    return nullptr;\n}\n}}\n")
 file(WRITE "${_okay_okr_cpp}.new" "${_okay_okr_text}")
 execute_process(COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_okay_okr_cpp}.new" "${_okay_okr_cpp}")
 target_sources(okay_engine PRIVATE "${_okay_okr_cpp}")
+
+# OkayBuilder's built-in rule files (src/VisualScript/Builder/rules/**/*.okayrule, docs/design/okaybuilder.md 3) are compiled into
+# the engine the same way, so no program depends on a rule folder being shipped. In pieces of at most 8000 characters.
+set(_okay_okb_cpp "${CMAKE_CURRENT_BINARY_DIR}/okaybuilder_rules.cpp")
+file(GLOB_RECURSE _okay_okb_files CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/VisualScript/Builder/rules/*.okayrule")
+list(SORT _okay_okb_files)
+set(_okay_okb_text "// Generated by engine/CMakeLists.txt from engine/src/VisualScript/Builder/rules. Do not edit.\nnamespace okay { namespace vs { namespace builder {\nstruct EmbeddedRuleFile { const char* path; const char* text; };\nstatic const EmbeddedRuleFile kFiles[] = {\n")
+set(_okay_okb_count 0)
+foreach(_f ${_okay_okb_files})
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_f}")   # an edited rule is embedded again
+    file(RELATIVE_PATH _rel "${CMAKE_CURRENT_SOURCE_DIR}/src/VisualScript/Builder/rules" "${_f}")
+    file(READ "${_f}" _c)
+    string(LENGTH "${_c}" _len)
+    string(APPEND _okay_okb_text "    {\"${_rel}\",\n")
+    set(_at 0)
+    while(_at LESS _len)
+        string(SUBSTRING "${_c}" ${_at} 8000 _piece)
+        string(APPEND _okay_okb_text "        R\"OKRULE(${_piece})OKRULE\"\n")
+        math(EXPR _at "${_at} + 8000")
+    endwhile()
+    string(APPEND _okay_okb_text "    },\n")
+    math(EXPR _okay_okb_count "${_okay_okb_count} + 1")
+endforeach()
+string(APPEND _okay_okb_text "    {nullptr, nullptr}\n};\nconst EmbeddedRuleFile* EmbeddedRuleFiles(int& count) { count = ${_okay_okb_count}; return kFiles; }\n}}}\n")
+file(WRITE "${_okay_okb_cpp}.new" "${_okay_okb_text}")
+execute_process(COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_okay_okb_cpp}.new" "${_okay_okb_cpp}")
+target_sources(okay_engine PRIVATE "${_okay_okb_cpp}")
 
 target_include_directories(okay_engine PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>

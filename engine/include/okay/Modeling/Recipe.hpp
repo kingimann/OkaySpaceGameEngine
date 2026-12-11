@@ -20,6 +20,10 @@
 // '=' is ("=width/2"), as those also take words. Each "ops" step may have an "id": the steps are the part's features,
 // which can be changed or removed later without touching the other parts.
 //
+// A recipe may carry "constraints" (Constraints.hpp: on_top, centred, symmetric, ranges ...) over its top-level parts:
+// after every part is placed they are solved and each part's `at` moves as little as they allow, so a changed parameter
+// keeps them true; a set that cannot be met fails with the path "constraints[i]".
+//
 // Expand() works every expression out, in order, and asks a builder for each part's mesh box (the editor builds the
 // mesh there: model.shape's shapes, model.apply's steps, a guided template). The answer is the list of parts and groups
 // (a "use" of another recipe is a group) with plain numbers and a signature each: two expansions that give a part the
@@ -91,6 +95,7 @@ struct Expansion {
     std::string name, kind, about;
     std::vector<Node> nodes;          ///< groups before their parts, in recipe order
     json::Value values;               ///< the top recipe's parameters as used: {param: value}
+    json::Value constraints;          ///< the recipe's "constraints" as solved (Constraints.hpp Report::Json); null when it has none
     int Parts() const { int n = 0; for (const Node& x : nodes) n += x.group ? 0 : 1; return n; }
     const Node* Find(const std::string& id) const { for (const Node& x : nodes) if (x.id == id) return &x; return nullptr; }
 };

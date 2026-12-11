@@ -551,12 +551,16 @@ add_library(okay_engine
     src/Modeling/ModelOpsRowsSculpt.cpp
     src/Modeling/ModelOpsRowsGeometry.cpp
     src/Modeling/ModelOpsRowsLooks.cpp
+    src/Modeling/ModelOpsRowsCurves.cpp
     src/Modeling/MeshDescribe.cpp
     src/Modeling/Bake.cpp
     src/Modeling/ModelViews.cpp
     src/Modeling/ScreenSelect.cpp
     src/Modeling/MeshLibrary.cpp
     src/Modeling/Curve.cpp
+    src/Modeling/CurveSurfaces.cpp
+    src/Modeling/Constraints.cpp
+    src/Modeling/Deform.cpp
     src/Modeling/Remesh.cpp
     src/Modeling/Sculpt.cpp
     src/Modeling/Multires.cpp

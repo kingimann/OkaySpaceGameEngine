@@ -601,6 +601,8 @@ bool ParseStep(Scene& scene, ParseSession& S, bool clear,
                 else if (field == "srcscene") { go->sourceScene = ReadQuoted(in); }
                 else if (field == "prefab") { go->prefabSource = ReadQuoted(in); }
                 else if (field == "modelrecipe") { go->modelRecipe = ReadQuoted(in); }
+                else if (field == "modelcurve") { go->modelCurve = ReadQuoted(in); }
+                else if (field == "modelconstraints") { go->modelConstraints = ReadQuoted(in); }
                 else if (field == "parent") { int p = -1; in >> p; if (p >= 0) parentLinks.push_back({idx, p}); }
                 else if (field == "transform") {
                     Vec3 p, s; Quat q;

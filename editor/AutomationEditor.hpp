@@ -108,8 +108,18 @@ okay::automation::Result Faces(const okay::Mesh& mesh, const okay::json::Value& 
 okay::automation::Result Pick(const okay::Mesh& mesh, const okay::json::Value& params);
 okay::automation::Result Check(const okay::Mesh& mesh, const okay::json::Value& params);
 okay::json::Value Info(const okay::Mesh& mesh, const okay::Vec3& scale = okay::Vec3{1, 1, 1});
-/// model.shape: the mesh its parameters describe (`out` is set only on success).
-okay::automation::Result Shape(const okay::json::Value& params, okay::Mesh& out);
+/// A curve object's definition by its name (model.shape's loft, sweep and patch may name curve objects): false with `why`
+/// when there is no such object or it is not a curve.
+using CurveLookup = std::function<bool(const std::string& name, okay::json::Value& spec, std::string& why)>;
+/// model.shape: the mesh its parameters describe (`out` is set only on success). `curves` answers curve object names
+/// (none: only points and curve definitions are taken).
+okay::automation::Result Shape(const okay::json::Value& params, okay::Mesh& out, const CurveLookup& curves = {});
+/// The surfaces from curves (AutomationModelCurves.cpp): loft, sweep, revolve, patch, skin. IsCurveShape says whether
+/// model.shape's `kind` is one; CurveShape makes it. CurvePoints samples a curve definition ({kind, points ...}, as
+/// model.curve.make takes) into points.
+bool IsCurveShape(const std::string& kind);
+okay::automation::Result CurveShape(const std::string& kind, const okay::json::Value& params, const CurveLookup& curves, okay::Mesh& out);
+bool CurvePoints(const okay::json::Value& spec, std::vector<okay::Vec3>& pts, bool& closed, std::string& why);
 /// model.template.list; the design model.template.make's parameters describe (`out` set only on success); a
 /// design with changes laid over it (model.template.set's "setting"/"value" or "values", "designs"); its mesh;
 /// and model.template.check's report for a design.

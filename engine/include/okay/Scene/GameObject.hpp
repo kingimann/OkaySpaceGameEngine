@@ -110,6 +110,13 @@ public:
     /// and seed it was built with, per-part overrides and what each part was built from. Set by model.recipe.make on the model's
     /// root; empty for every other object. Saved with the scene, so the model can be changed later by editing the recipe.
     std::string modelRecipe;
+    /// The curve this object stands for (okay/Modeling/Curve.hpp), as compact JSON: its kind, points and edits. Set by
+    /// model.curve.make; the object's mesh is a thin tube drawn along it. Empty for every other object. Saved with the scene,
+    /// so the curve can be edited later and lofts, sweeps and patches can be made from it by name.
+    std::string modelCurve;
+    /// The constraints kept over this model's parts (okay/Modeling/Constraints.hpp), as a compact JSON list. Set by
+    /// model.constrain on the model's root; empty for every other object. Saved with the scene.
+    std::string modelConstraints;
     /// If this object was instantiated from a .okayprefab file, the path to that
     /// file (empty otherwise). Links the instance to its source prefab so the
     /// editor can Apply changes back, Revert to the saved prefab, or reload every

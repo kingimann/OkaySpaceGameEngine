@@ -1983,6 +1983,13 @@ add_test(NAME voxel_chunks COMMAND test_voxel_chunks)
 add_executable(test_curve_formulas test_curve_formulas.cpp)
 target_link_libraries(test_curve_formulas PRIVATE okay::engine)
 add_test(NAME curve_formulas COMMAND test_curve_formulas)
+
+# Constraints kept true and shape-keeping deform (docs/design/automation_capabilities.md, rows M-38, M-39): the part
+# placement solver (every kind, conflicts, free directions, a recipe's constraints), mean value coordinates, the lattice,
+# cage and handle-move rows. With OKAY_SHOT_DIR set it saves pictures of the deformed models.
+add_executable(test_model_constraints test_model_constraints.cpp)
+target_link_libraries(test_model_constraints PRIVATE okay::engine)
+add_test(NAME model_constraints COMMAND test_model_constraints)
 # One Base64 (engine/include/okay/Core/Base64.hpp, #422 audit item 24): the same bytes as the copies it replaced.
 # Engine systems compiled from OkayScript against their C++ versions (docs/status/okayscript_migration.md).
 add_executable(test_okayscript_systems test_okayscript_systems.cpp)
@@ -6420,6 +6427,18 @@ if(WIN32)
 endif()
 add_test(NAME model_recipe COMMAND test_model_recipe)
 set_tests_properties(model_recipe PROPERTIES TIMEOUT 300)
+
+# Curves, surfaces from curves and constraints through the command table (docs/design/automation_capabilities.md, rows
+# M-36 to M-39): model.curve.*, model.shape's loft / sweep / revolve / patch / skin, curve shapes and deform steps in
+# recipes, recipe constraints kept through an edit, model.constrain. With OKAY_SHOT_DIR set it saves pictures.
+add_executable(test_model_curves test_model_curves.cpp)
+target_include_directories(test_model_curves PRIVATE ${PROJECT_SOURCE_DIR}/editor ${PROJECT_SOURCE_DIR}/shared)
+target_link_libraries(test_model_curves PRIVATE okay_editor_core okay::engine)
+if(WIN32)
+    target_link_libraries(test_model_curves PRIVATE comdlg32 ole32 shell32 user32)
+endif()
+add_test(NAME model_curves COMMAND test_model_curves)
+set_tests_properties(model_curves PROPERTIES TIMEOUT 300)
 
 # Low poly to high poly and back (docs/design/automation_capabilities.md, rows M-18 to M-23, MV-11, MV-12): creased subdivision,
 # multiresolution levels, sculpt strokes on a million triangles with dynamic detail, detail generators, retopology and

@@ -252,6 +252,29 @@ model.apply one part. `model.feature.list / set / remove` change one part's ops 
 wrap, lattice, weighted normals, UV project, triangulate, edge split; smooth, shrink wrap and lattice can be limited to
 parts). Not done: a "recipe" modifier (the part builder lives in the editor, so a player could not rebuild it).
 
+## Curves, surfaces from curves, constraints and shape-keeping deform (modeling lane C, 2026-12-11)
+
+`model.curve.make` makes a curve object: a smooth curve through points, straight runs with rounded corners (`fillets`,
+exact arcs), an exact circle arc or an exact conic (rational quadratics, `Modeling/Curve.hpp`), moved sideways
+(`offset`) or mirrored. It shows as a thin tube and keeps its definition on the object (`GameObject::modelCurve`, scene
+record `modelcurve`); `model.curve.edit` moves, adds or removes a point, rounds a corner, offsets or mirrors it, or lays
+new fields over it; `model.curve.list` lists the curve objects or gives one's definition. `model.shape` makes surfaces
+from curves: `loft` (through sections: point lists, curve objects by name or curve definitions; matched point counts,
+smooth in-between rings, closed or open, a section of one point is a tip), `sweep` (a profile along a path on
+rotation-minimizing frames, with `twist` and `scales`), `revolve` (with `from` / `to` limits; the cut sides are closed),
+`patch` (a four-curve Coons patch) and `skin` (a closed tube over each chain of a stick skeleton, one part per chain).
+Faces are four-sided, UVs follow the curve parameters, open ends are capped and the result faces out. The same shapes
+are recipe parts (`"shape": "loft"` with the same fields; numbers may be expressions). The ModelOps rows `lattice`,
+`cage_deform` (mean value coordinates) and `handle_move` (as-rigid-as-possible) reshape a model and keep its detail;
+they are recipe part steps like any row. Constraints: a recipe's `"constraints"` list (distance, gap, on_top, centred,
+symmetric, aligned, equal, ratio, height, range) is solved over its top-level parts every time it is worked out, so a
+changed parameter keeps them true; a set that cannot be met refuses the recipe with `constraints[i]` and what is off.
+`model.constrain` (add, list, remove, solve, clear) keeps the same kinds over any model's part objects, stored on the
+root (`GameObject::modelConstraints`, scene record `modelconstraints`); a conflict is refused (code Refused) with each
+unmet constraint in `details.unmet` and nothing moves. Not done: constraints over recipe parameters (only part
+placements and sizes are solved), constraints between parts inside a used recipe, and surface ops on an existing model
+(the surfaces are new shapes).
+
 ## The real picture (round 6)
 
 `viewport.screenshot` asks `Host::CaptureView` first: the running editor draws with OkayRenderer

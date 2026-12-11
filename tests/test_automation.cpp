@@ -231,7 +231,7 @@ void TestRegistry() {
                              "model.part.list", "model.part.name", "model.part.select", "model.part.edit", "model.feature.list", "model.feature.set", "model.feature.remove",
                              "model.modifier.list", "model.modifier.add", "model.modifier.set", "model.modifier.move", "model.modifier.remove", "model.modifier.apply"})
         if (!all.Find(need)) { std::cout << "  missing: " << need << "\n"; CHECK(false); }
-    CHECK(all.List("model.").size() == 48);   // 29, and 19 for recipes, parts, features and the modifier stack (modeling lane B)
+    CHECK(all.List("model.").size() == 52);   // 29, 19 for recipes, parts, features and the modifier stack (modeling lane B), 4 for curves and constraints (lane C)
 }
 
 /// Run a command on the editor host, report a failure in the test output.

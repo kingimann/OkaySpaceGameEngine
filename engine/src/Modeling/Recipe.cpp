@@ -8,6 +8,7 @@
 #include "okay/Core/StringUtil.hpp"
 #include "okay/Math/Bounds.hpp"
 #include "okay/Math/Quat.hpp"
+#include "okay/Modeling/Constraints.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -34,11 +35,20 @@ namespace {
 
 // The fields a part node may have. Number fields take expressions as plain strings; word fields are kept as given.
 const std::set<std::string>& NumberKeys() {
-    static const std::set<std::string> k = {"width", "height", "depth", "radius", "sides", "rings", "steps"};
+    static const std::set<std::string> k = {"width", "height", "depth", "radius", "sides", "rings", "steps",
+                                            // the surfaces from curves (Curve.hpp; model.shape loft, sweep, revolve, patch, skin)
+                                            "twist", "from", "to", "nu", "nv", "match", "between", "per_bone"};
+    return k;
+}
+// Curve fields of the surfaces from curves: lists (of lists) of numbers or expressions, and curve definitions whose
+// number fields are numbers or expressions ({"kind": "arc", "radius": "r"}).
+const std::set<std::string>& CurveKeys() {
+    static const std::set<std::string> k = {"sections", "path", "profile", "scales", "bottom", "top", "left", "right", "joints", "bones"};
     return k;
 }
 const std::set<std::string>& WordKeys() {
-    static const std::set<std::string> k = {"shape", "pivot", "color", "closed", "straight", "template", "start", "designs", "strength"};
+    static const std::set<std::string> k = {"shape", "pivot", "color", "closed", "straight", "template", "start", "designs", "strength",
+                                            "loop", "caps", "closed_profile", "both_sides", "names"};
     return k;
 }
 const std::set<std::string>& NodeKeys() {
@@ -50,6 +60,7 @@ std::string KnownNodeKeys() {
     std::set<std::string> all = NodeKeys();
     for (const auto& x : NumberKeys()) all.insert(x);
     for (const auto& x : WordKeys()) all.insert(x);
+    for (const auto& x : CurveKeys()) all.insert(x);
     std::string s;
     for (const auto& x : all) s += (s.empty() ? "" : ", ") + x;
     return s;
@@ -196,6 +207,74 @@ public:
         out = in;
         return true;
     }
+    /// A curve field: every number or expression in its lists worked out; in a curve definition the word fields (kind,
+    /// plane, mirror) and true/false stay as they are.
+    bool NumTree(const Scope& sc, const Value& in, const std::string& path, Value& out) {
+        if (in.IsArray()) {
+            out = Value::Arr();
+            for (std::size_t i = 0; i < in.array.size(); ++i) { Value x; if (!NumTree(sc, in.array[i], path + Idx(i), x)) return false; out.Push(std::move(x)); }
+            return true;
+        }
+        if (in.IsObject()) {
+            out = Value::Obj();
+            for (const auto& kv : in.object) {
+                Value x;
+                if (kv.first == "kind" || kv.first == "plane" || kv.first == "mirror" || kv.second.IsBool()) x = kv.second;
+                else if (!NumTree(sc, kv.second, path + "." + kv.first, x)) return false;
+                out.Set(kv.first, std::move(x));
+            }
+            return true;
+        }
+        float f = 0;
+        if (!Num(sc, &in, path, f)) return false;
+        out = Value::Num(f);
+        return true;
+    }
+    /// The recipe's "constraints" (Constraints.hpp), solved over its top-level parts after they are all placed: each
+    /// part's `at` moves as little as the constraints allow. Numbers may be expressions over the parameters and vars. A
+    /// constraint that cannot be met fails the recipe with what is off; the report goes to the expansion.
+    bool Constrain(const Value& list, const Scope& sc) {
+        if (!list.IsArray()) return Fail("constraints", "a list of constraints such as {\"kind\": \"on_top\", \"a\": \"lamp\", \"b\": \"table\"}");
+        Value worked = Value::Arr();
+        for (std::size_t i = 0; i < list.array.size(); ++i) {
+            const Value& c = list.array[i];
+            if (!c.IsObject()) return Fail("constraints" + Idx(i), "a constraint is an object: {kind, a, b, ...}");
+            Value one = Value::Obj();
+            for (const auto& kv : c.object) {
+                if ((kv.first == "value" || kv.first == "min" || kv.first == "max") && kv.second.IsString()) {
+                    float f = 0;
+                    if (!Num(sc, &kv.second, "constraints" + Idx(i) + "." + kv.first, f)) return false;
+                    one.Set(kv.first, Value::Num(f));
+                } else one.Set(kv.first, kv.second);
+            }
+            worked.Push(std::move(one));
+        }
+        std::vector<constraints::Constraint> cs;
+        std::string why;
+        int where = -1;
+        if (!constraints::Read(worked, cs, why, &where)) return Fail("constraints" + (where >= 0 ? Idx((std::size_t)where) : std::string()), why);
+        std::vector<constraints::Item> items;
+        std::vector<std::size_t> nodeOf;
+        for (std::size_t i = 0; i < out_.nodes.size(); ++i) {
+            const Node& n = out_.nodes[i];
+            if (n.group || !n.parent.empty()) continue;   // the top-level parts
+            const Box b = Placed(n.lo, n.hi, n.at, n.rotation);
+            constraints::Item it;
+            it.id = n.id; it.lo = b.lo; it.hi = b.hi;
+            items.push_back(it);
+            nodeOf.push_back(i);
+        }
+        const constraints::Report rep = constraints::Solve(items, cs);
+        out_.constraints = rep.Json();
+        if (!rep.error.empty()) return Fail("constraints" + Idx((std::size_t)std::max(0, rep.errorIndex)), rep.error + " (constraints work on the recipe's top-level parts by id)");
+        if (!rep.ok) {
+            std::string text;
+            for (const auto& u : rep.unmet) text += (text.empty() ? "" : "; ") + u.text;
+            return Fail("constraints" + Idx((std::size_t)rep.unmet.front().index), "they cannot all be met together: " + text);
+        }
+        for (std::size_t k = 0; k < items.size(); ++k) out_.nodes[nodeOf[k]].at += rep.placed[k].move;
+        return true;
+    }
     static bool Truthy(const uivars::Value& v) {
         if (!v.found) return false;
         if (v.isNumber) return v.number != 0.0f;
@@ -327,8 +406,8 @@ public:
     bool Recipe(const Value& recipe, const Value& given, Scope& sc, Value* used) {
         if (!recipe.IsObject()) return Fail(sc.path, "a recipe is an object: {\"params\": {...}, \"parts\": [...]}");
         for (const auto& kv : recipe.object) {
-            static const std::set<std::string> top = {"name", "about", "kind", "params", "vars", "parts", "recipes", "seed"};
-            if (!top.count(kv.first)) return Fail(sc.path + kv.first, "a recipe has name, about, kind, params, vars, parts and recipes ('" + kv.first + "' is not one of them)");
+            static const std::set<std::string> top = {"name", "about", "kind", "params", "vars", "parts", "recipes", "seed", "constraints"};
+            if (!top.count(kv.first)) return Fail(sc.path + kv.first, "a recipe has name, about, kind, params, vars, parts, recipes and constraints ('" + kv.first + "' is not one of them)");
         }
         if (const Value* rs = recipe.Get("recipes")) {
             if (!rs->IsObject()) return Fail(sc.path + "recipes", "an object of recipes by name");
@@ -355,7 +434,7 @@ public:
     bool NodeAt(const Value& n, Scope& sc, const std::string& path) {
         if (!n.IsObject()) return Fail(path, "a part is an object: {\"name\": ..., \"shape\": ...}");
         for (const auto& kv : n.object)
-            if (!NodeKeys().count(kv.first) && !NumberKeys().count(kv.first) && !WordKeys().count(kv.first))
+            if (!NodeKeys().count(kv.first) && !NumberKeys().count(kv.first) && !WordKeys().count(kv.first) && !CurveKeys().count(kv.first))
                 return Fail(path + "." + kv.first, "a part has no field '" + kv.first + "' (it may have: " + KnownNodeKeys() + ")");
         const Value* nm = n.Get("name");
         if (!nm || !nm->IsString() || nm->string.empty()) return Fail(path + ".name", "every part needs a name");
@@ -455,6 +534,7 @@ public:
                 else { float f = 0; if (!Num(sc, &kv.second, where, f)) return false; spec.Set("smooth", Value::Num(f)); }
             } else if (k == "values") { Value v; if (!Eq(sc, kv.second, where, v)) return false; spec.Set("values", std::move(v)); }
             else if (k == "seed") { float f = 0; if (!Num(sc, &kv.second, where, f)) return false; spec.Set("seed", Value::Num(std::floor(f))); }
+            else if (CurveKeys().count(k)) { Value v; if (!NumTree(sc, kv.second, where, v)) return false; spec.Set(k, std::move(v)); }
             else if (WordKeys().count(k) && k != "shape") spec.Set(k, kv.second);
         }
         // The ops steps are its features: each has an id (given, or op1, op2 ...), changed or left out by an override.
@@ -660,6 +740,7 @@ Expansion Expand(const Value& recipe, const Options& opt) {
     Scope top;
     const Value given = opt.values.IsObject() ? opt.values : Value::Obj();
     out.ok = ex.Recipe(recipe, given, top, &out.values);
+    if (out.ok) if (const Value* cs = recipe.Get("constraints")) out.ok = ex.Constrain(*cs, top);
     if (!out.ok) out.nodes.clear();
     return out;
 }

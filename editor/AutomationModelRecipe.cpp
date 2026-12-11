@@ -30,12 +30,17 @@ namespace {
 // ---- One part's mesh ----------------------------------------------------------------------------------------------------
 
 bool RoundShape(const std::string& shape) {
-    return shape == "cylinder" || shape == "sphere" || shape == "cone" || shape == "lathe" || shape == "pipe";
+    return shape == "cylinder" || shape == "sphere" || shape == "cone" || shape == "lathe" || shape == "pipe" || modelcmd::IsCurveShape(shape);
 }
 
 /// model.shape's settings for a part, every length and point times `k`.
 Value ShapeParams(const Value& spec, float k) {
     Value p = Value::Obj();
+    const Value* kindOf = spec.Get("shape");
+    if (kindOf && kindOf->IsString() && modelcmd::IsCurveShape(kindOf->string)) {   // taken whole; the mesh is scaled by k after
+        for (const auto& kv : spec.object) p.Set(kv.first == "shape" ? "kind" : kv.first, kv.second);
+        return p;
+    }
     for (const auto& kv : spec.object) {
         const std::string& key = kv.first;
         if (key == "shape") p.Set("kind", kv.second);
@@ -75,6 +80,8 @@ Result PartMesh(const rc::Node& n, float k, Mesh& out) {
     } else {
         Result r = modelcmd::Shape(ShapeParams(spec, k), m);
         if (!r.ok) return r;
+        const Value* kindOf = spec.Get("shape");
+        if (k != 1.0f && kindOf && kindOf->IsString() && modelcmd::IsCurveShape(kindOf->string)) for (Vec3& v : m.vertices) v = v * k;
         if (pv == "bottom") m.GroundPivot(); else m.RecenterToOrigin();
         m.SetWholePart(n.id);
     }
@@ -832,10 +839,10 @@ Result FeatureChange(Call& c, EditorState& ed, bool remove) {
 
 const okay::automation::Param kRecipeArg = Arg("recipe", ParamType::Any,
     "The recipe: {name, kind, params: {id: default | {default, min, max, type: number|int|bool|choice, choices, vary, about}}, vars: {id: expression}, "
-    "parts: [{name, shape (box, cylinder, sphere, cone, prism, stairs, lathe, outline, pipe) with its sizes (width, height, depth, radius, sides, rings, steps, points; size: [w, h, d]) "
+    "parts: [{name, shape (box, cylinder, sphere, cone, prism, stairs, lathe, outline, pipe, or from curves: loft, sweep, revolve, patch, skin) with its sizes (width, height, depth, radius, sides, rings, steps, points; size: [w, h, d]; for curve shapes the fields model.shape takes: sections, path, profile, twist, scales, from, to, bottom, top, left, right, joints, bones ...) "
     "or template (a guided template, with start, values, designs), at: [x, y, z] (the middle of its box, or its bottom with pivot: bottom, from the model's foot; +y up, front +z), rotation, on (rest on an earlier part), "
     "color, smooth, ops (model.apply steps, each with an id: its features), repeat (a count, {count, as}, {values, as}, or a list of those), if (a condition), "
-    "use (another recipe) with {its values}}], recipes: {name: recipe}}. Numbers may be expressions over the params, vars, the repeat's variable (i) and earlier parts (seat.top, seat.x, leg.height): "
+    "use (another recipe) with {its values}}], recipes: {name: recipe}, constraints: [{kind: distance|gap|on_top|centred|symmetric|aligned|equal|ratio|height|range, a, b, axis, value, min, max, side, measure}] (kept true over the top-level parts each time the recipe is worked out; a set that cannot be met is refused)}. Numbers may be expressions over the params, vars, the repeat's variable (i) and earlier parts (seat.top, seat.x, leg.height): "
     "+ - * / %, min, max, abs, floor, round, sqrt, sin, cos (degrees), clamp, lerp, if(c, a, b), rand(lo, hi) (from the seed and the part). In ops and template values only a string starting with = is an expression. "
     "Or a recipe's name (model.recipe.list).");
 

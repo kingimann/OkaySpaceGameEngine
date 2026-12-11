@@ -6,7 +6,7 @@
 #include "okay/Modeling/Curve.hpp"
 #include "okay/Render/MeshHash.hpp"
 #include "okay/Modeling/MeshDescribe.hpp"
-#include "okay/Modeling/ModelViews.hpp"
+#include "model_shots.hpp"
 #include <cstdlib>
 #include <string>
 #include <cmath>
@@ -73,12 +73,7 @@ std::uint64_t HashVecs(const std::vector<Vec3>& v, std::uint64_t h = meshhash::k
 namespace surf {
 using namespace okay::modeling;
 
-void Shot(const Mesh& m, const std::string& name) {
-    const char* dir = std::getenv("OKAY_SHOT_DIR");
-    if (!dir || !*dir) return;
-    ViewModel(m, ViewSide::Corner, 192, ViewLook::Picture()).ToImage(2).SavePNG(std::string(dir) + "/" + name + "_corner.png");
-    ViewModel(m, ViewSide::Front, 192, ViewLook::Picture()).ToImage(2).SavePNG(std::string(dir) + "/" + name + "_front.png");
-}
+void Shot(const Mesh& m, const std::string& name) { modeltest::SaveViews(m, name); }
 bool Sound(const Mesh& m, bool open = false) {
     MeshCheckLimits lim;
     lim.allowOpenEdges = open;

@@ -112,7 +112,7 @@ void BestRotation(const double S[3][3], double R[3][3]) {
         if (c == 1) { u[1] = u[1] - u[0] * u[1].Dot(u[0]); const double l = u[1].Len(); u[1] = l > 1e-12 ? u[1] * (1.0 / l) : u[1]; }
     }
     for (int i = 0; i < 3; ++i) for (int j = 0; j < 3; ++j) R[i][j] = v[0][i] * u[0][j] + v[1][i] * u[1][j] + v[2][i] * u[2][j];
-    const double det = R[0][0] * (R[1][1] * R[2][2] - R[1][2] * R[2][1]) - R[0][1] * (R[1][0] * R[2][2] - R[1][2] * R[2][0]) + R[0][2] * (R[1][0] * R[2][1] - R[1][1] * R[2][0]);
+    const double det = D3(R[0][0], R[0][1], R[0][2]).Dot(D3(R[1][0], R[1][1], R[1][2]).Cross(D3(R[2][0], R[2][1], R[2][2])));   // row 0 . (row 1 x row 2)
     if (det < 0) for (int i = 0; i < 3; ++i) for (int j = 0; j < 3; ++j) R[i][j] -= 2.0 * v[2][i] * u[2][j];
 }
 

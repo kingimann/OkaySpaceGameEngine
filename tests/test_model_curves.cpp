@@ -23,13 +23,7 @@ using json::Value;
 
 namespace {
 
-void Shot(const Mesh& m, const std::string& name) {
-    const char* dir = modeltest::ShotDir();
-    if (!dir) return;
-    using namespace okay::modeling;
-    ViewModel(m, ViewSide::Corner, 192, ViewLook::Picture()).ToImage(2).SavePNG(std::string(dir) + "/" + name + "_corner.png");
-    ViewModel(m, ViewSide::Front, 192, ViewLook::Picture()).ToImage(2).SavePNG(std::string(dir) + "/" + name + "_front.png");
-}
+void Shot(const Mesh& m, const std::string& name) { modeltest::SaveViews(m, name); }
 bool Sound(const Mesh& m) {
     const modeling::MeshCheckReport r = modeling::CheckMesh(m);
     if (!r.ok) std::printf("    check: %s\n", r.Text().c_str());

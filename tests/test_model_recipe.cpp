@@ -148,13 +148,7 @@ float KeptShare(const Mesh& before, const Mesh& after, const std::vector<std::st
 
 Vec3 BoxSize(const Mesh& m) { Vec3 lo, hi; m.Bounds(lo, hi); return hi - lo; }
 
-void SavePicture(const Mesh& m, const std::string& name) {
-    const char* dir = modeltest::ShotDir();
-    if (!dir) return;
-    using namespace okay::modeling;
-    ViewModel(m, ViewSide::Corner, 192, ViewLook::Picture()).ToImage(2).SavePNG(std::string(dir) + "/" + name + "_corner.png");
-    ViewModel(m, ViewSide::Front, 192, ViewLook::Picture()).ToImage(2).SavePNG(std::string(dir) + "/" + name + "_front.png");
-}
+void SavePicture(const Mesh& m, const std::string& name) { modeltest::SaveViews(m, name); }
 
 // ---- The expression language ----
 

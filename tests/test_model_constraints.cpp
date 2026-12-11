@@ -6,6 +6,7 @@
 // Laplacian keeps its size), and the lattice, cage_deform and handle_move rows leave a sound model.
 // With OKAY_SHOT_DIR set it saves pictures of the deformed models.
 #include "test_framework.hpp"
+#include "model_shots.hpp"
 #include "okay/Modeling/Constraints.hpp"
 #include "okay/Modeling/Curve.hpp"
 #include "okay/Modeling/Deform.hpp"
@@ -26,12 +27,7 @@ namespace cn = okay::modeling::constraints;
 
 namespace {
 
-void Shot(const Mesh& m, const std::string& name) {
-    const char* dir = std::getenv("OKAY_SHOT_DIR");
-    if (!dir || !*dir) return;
-    ViewModel(m, ViewSide::Corner, 192, ViewLook::Picture()).ToImage(2).SavePNG(std::string(dir) + "/" + name + "_corner.png");
-    ViewModel(m, ViewSide::Front, 192, ViewLook::Picture()).ToImage(2).SavePNG(std::string(dir) + "/" + name + "_front.png");
-}
+void Shot(const Mesh& m, const std::string& name) { modeltest::SaveViews(m, name); }
 cn::Item ItemBox(const char* id, Vec3 lo, Vec3 hi, bool fixed = false, bool resizable = false) {
     cn::Item it; it.id = id; it.lo = lo; it.hi = hi; it.fixed = fixed; it.resizable = resizable; return it;
 }
@@ -184,17 +180,12 @@ void Constraints() {
 
 // A grid in x and z with small bumps, (n + 1) x (n + 1) points, `size` across.
 Mesh BumpyPlane(int n, float size) {
-    Mesh m;
-    for (int j = 0; j <= n; ++j)
-        for (int i = 0; i <= n; ++i) {
-            const float x = size * (float)i / n, z = size * (float)j / n;
-            m.vertices.push_back(Vec3{x, 0.02f * size * std::sin(x * 12.0f / size * 3.14159f) * std::sin(z * 12.0f / size * 3.14159f), z});
-        }
-    for (int j = 0; j < n; ++j)
-        for (int i = 0; i < n; ++i) {
-            const int a = j * (n + 1) + i, b = a + 1, c = a + n + 1, d = c + 1;
-            m.triangles.insert(m.triangles.end(), {a, c, b, b, c, d});
-        }
+    Mesh m = Mesh::Grid(size, size, n, n);   // point (i, j) is number j * (n + 1) + i
+    for (Vec3& p : m.vertices) {
+        p.x += size * 0.5f; p.z += size * 0.5f;
+        p.y = 0.02f * size * std::sin(p.x * 12.0f / size * 3.14159f) * std::sin(p.z * 12.0f / size * 3.14159f);
+    }
+    m.name.clear();
     m.RefreshNormals();
     return m;
 }

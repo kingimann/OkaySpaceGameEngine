@@ -83,6 +83,38 @@ std::string OkayApiUnknownName(const std::string& first, const std::string& seco
 /// places of one script; `spelled` is the call as the language writes it. True when the warning was written now.
 bool WarnApiCallOnce(std::set<std::string>& warnedAt, const ScriptApiEntry& e, int line, const std::string& objectName,
                      const std::string& spelled, const std::string& err);
+/// The word scripts/okay_api.json uses for a value kind: "number", "int", "bool", "text", "vector", "object", "list",
+/// "any", "none".
+const char* OkayApiTypeWord(ScriptApiType t);
+/// An entry's whole signature as a language writes it, with every parameter's kind and default and the result:
+/// "Okay.Transform.move_by(offset: vector, target: object = self) -> none" (JavaScript: moveBy, C#: MoveBy).
+std::string OkayApiSignature(const ScriptApiEntry& e, ApiCase c);
+/// The entry a full API name spells in any language's case ("Okay.Transform.move_by", "Okay.Transform.MoveBy",
+/// "Okay.Transform.moveBy", "Okay.log"), or null.
+const ScriptApiEntry* FindOkayApi(const std::string& fullName);
+
+/// One use of an OkayEngine API name in a script (CheckOkayApiCalls): the full name as written, its entry (null when it
+/// is not part of the API), where it is, how many arguments a call gives, and each argument that is written as one text
+/// literal ("ping" in Okay.Events.send("ping", n, "Target")), for reference lists.
+struct OkayApiCallUse {
+    std::string name;
+    const ScriptApiEntry* entry = nullptr;
+    int line = 0, column = 0;
+    int args = -1;                    ///< -1: not a call (the name is read, not called)
+    std::vector<std::string> texts;   ///< by argument position: the text of a text literal, "" for any other argument
+    std::string Text(std::size_t i) const { return i < texts.size() ? texts[i] : std::string(); }
+};
+/// The static check of a script's calls into the OkayEngine API, for every language (OkayScript, Lua, JavaScript, C#),
+/// before it runs: a name after `Okay.` that is not part of the API (with "did you mean"), a call with too few or too
+/// many arguments for the entry, a component type given as text that no component has (Okay.Objects.component("Ligth")),
+/// and in OkayScript a plain call of a function that is defined nowhere (not in the script, not a built-in of the
+/// language and not in the shared table). Every problem is an error with its 1-based line and column. `builtins` are
+/// the language's own names (IScriptVM::BuiltinNames) for the OkayScript check; `uses` gets every API name the script
+/// writes. Comments and text are skipped as FindRemovedApiUses skips them.
+std::vector<ScriptDiagnostic> CheckOkayApiCalls(const std::string& source, const std::string& language,
+                                                const std::vector<std::string>& builtins = {},
+                                                std::vector<OkayApiCallUse>* uses = nullptr);
+
 /// True when `source` uses no removed name; otherwise false with "line L, column C: <message> (and N more)" in `error`.
 bool RemovedApiNamesOk(const std::string& source, const std::string& language, std::string* error);
 

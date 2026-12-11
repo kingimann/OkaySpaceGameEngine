@@ -241,6 +241,24 @@ int main() {
         const std::string got = oktest::Run(typedBytes, &in);
         CHECK(got.find("Has(4)\nNone\nHas(3)\nERROR runtime 11: expected long?, found text") == 0);
     }
+    TEST("a `List<T?>` parameter's item byte survives a bytecode file (format 1.6, design note 192)");
+    {
+        const char* src = "function Show(List<long?> xs) {\n    print(xs)\n}\nShow([4, None])\n";
+        std::string typedBytes;
+        {
+            okayscript::detail::TypedNumbersScope on(true);
+            okayscript::Program p;
+            okayscript::ParseSource(src, p);
+            typedBytes = okayscript::WriteBytecode(p, "optlist.okay");
+        }
+        okayscript::Program p;
+        okayscript::ReadBytecode(typedBytes, p);
+        CHECK_EQ((int)p.functions.at("Show").paramItems.at(0), (int)(0x40 | okayscript::kOptionalListItems | okayscript::KI64));
+        okayscript::Interpreter in;
+        okayscript::InstallStandardLibrary(in);
+        in.GetLimits().nativeNumbers = true;
+        CHECK_EQ(oktest::Run(typedBytes, &in), std::string("[Has(4), None]\n"));
+    }
     TEST("`ref` parameters survive a bytecode file (format 1.5, design note 139)");
     {
         const std::string b = Compile("function Bump(int a, ref int n) {\n  n += a\n}\nvar x = 1\nBump(2, ref x)\nprint(x)\n");
@@ -249,6 +267,42 @@ int main() {
         CHECK_EQ(p.functions.at("Bump").paramRef.size(), (std::size_t)2);
         CHECK(!p.functions.at("Bump").IsRefParam(0) && p.functions.at("Bump").IsRefParam(1));
         CHECK_EQ(RunText(b), std::string("3\n"));
+    }
+    TEST("a Get method's `ref` result survives a bytecode file (format 1.8, design note 197)");
+    {
+        const std::string b = Compile("struct C {\n    public List<long> v\n    public function Get(this, unsigned long i) -> ref long { return v[i] }\n}\n"
+                                      "var xs = List<long>()\nxs.Add(4)\nvar c = C(xs)\nprint(c.Get(0))\n");
+        okayscript::Program p;
+        okayscript::ReadBytecode(b, p);
+        CHECK(p.classes.at("C").methods.at("Get").decl.refResult);
+        CHECK(!p.classes.at("C").methods.at("Get").decl.refThis);
+        CHECK_EQ(RunText(b), std::string("4\n"));
+    }
+    TEST("type parameters survive a bytecode file (format 1.7, design note 153)");
+    {
+        const char* src = "function Max<T: Ordered>(T a, T b) -> T {\n    if (a > b) return a\n    return b\n}\n"
+                          "struct Box<T> {\n    public T v\n}\nprint(Max(2, 5))\nvar b = Box<double> { v = 3 }\nprint(b.v)\nprint(Max(1, \"x\"))\n";
+        std::string typedBytes;
+        {
+            okayscript::detail::TypedNumbersScope on(true);
+            okayscript::Program p;
+            okayscript::ParseSource(src, p);
+            typedBytes = okayscript::WriteBytecode(p, "gen.okay");
+        }
+        okayscript::Program p;
+        okayscript::ReadBytecode(typedBytes, p);
+        const okayscript::FunctionDecl& mx = p.functions.at("Max");
+        CHECK_EQ(mx.typeParams.size(), (std::size_t)1);
+        CHECK_EQ(mx.typeParams.at(0).constraint, std::string("Ordered"));
+        CHECK_EQ((int)mx.paramTypeParam.at(1), 0);
+        CHECK_EQ((int)mx.resultTypeParam, 0);
+        CHECK_EQ((int)p.classes.at("Box").fields.at(0).typeParam, 0);
+        CHECK_EQ(p.classes.at("Box").typeParams.size(), (std::size_t)1);
+        okayscript::Interpreter in;
+        okayscript::InstallStandardLibrary(in);
+        in.GetLimits().nativeNumbers = true;
+        const std::string got = oktest::Run(typedBytes, &in);
+        CHECK(got.find("5\n3.0\nERROR runtime 11: error OS2002: expected string_view, found int") == 0);
     }
     TEST("loaded chunks hold the same instructions as compiled ones");
     {

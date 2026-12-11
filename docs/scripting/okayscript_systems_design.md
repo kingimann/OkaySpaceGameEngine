@@ -11577,6 +11577,173 @@ script VM either refused it or, worse, gave a different answer without a word:
 Management pages, `Check.cpp`'s OS2103, OS2184, OS2002 and OS2016 messages) and the VM's existing `?:` and `finally`
 code, in our own words. **Possible IP conflicts:** none found.
 
+## 144. One syntax for native and VM: blocks are scopes, and no name hides another, in the script VM (2026-12-10)
+
+`LANGUAGE_COMPLETENESS.md` S-23: natively a block (`{ }`) is a scope, its names end with it, and a new name may never
+hide one the code already sees (OS2004, "There is no shadowing"); the script VM let a second `long x` set `x` again, an
+inner block's `long x` change the outer `x`, and a block's names stay after it (a function's locals have one slot each
+for the whole body; the top level's names are globals).
+
+- With the typed number model on (`okayscript script`, `okayscript --compile`, and an embedding host whose
+  `Limits::nativeNumbers` is set: `Interpreter::Parse` now reads under it), the VM parser keeps the names of the scopes
+  around the code it reads (Parser.cpp, `NameScopes`, `BlockScope`, `BodyScope`): one set per block, also for a loop's
+  head (`for (var i ..)`, `foreach`, `for i in a..b`), a `catch (e)`, each `switch` case, a body without braces and a
+  `repeat` body, and one list of sets per function, method, constructor, property accessor and lambda.
+- **OS2004** while reading, with the native messages, at the name's line and column (`CheckNewName`): a name one of the
+  scopes around it already has; a parameter twice ("parameter `a` is already defined"); a parameter or local named like
+  a top-level `const`, from a function ("... at the top of the module" for a parameter); a lambda's parameter or local
+  named like a variable of the code around it (natively OuterVar); a method's, constructor's or accessor's parameter or
+  local named like a field of its class ("`x` is already a field of P (line 2)", checked when the class ends, as a
+  field may come after the method; a static method and an operator are left out: they have no fields); a pattern's
+  name (`n =>` in a `match`, `is Has(v)`).
+- **OS2001** for a name read after the only blocks that declared it have ended (`NoteRead`, "unknown name `y`"), unless
+  the name is a function, a class or an enum of the file. A function does not see the top level's variables natively,
+  so it may reuse their names (and is not checked against them); a block's name may be declared again once the block
+  has ended, as natively.
+- Nothing changes at run time: the compiler still gives a function's locals one slot per name, which is right now that
+  no two live names can be the same; a name declared again in a later block starts again from its declaration
+  (`DefineTyped`).
+- **Under the engine's rules nothing changes:** the parser checks only when the typed model is on, so the engine's game
+  scripts keep their old behaviour. **What relied on the old behaviour:** nothing found. Every tracked `.okay` file
+  outside the native compiler's own test folders (534, of which 255 are script files the VM compiles) and the 68
+  OkayScript scripts in the tracked `.okayscene` and `.okayprefab` files were compiled with `okayscript --compile`
+  before and after this change: none that compiled before is refused now. The editor's templates (`ScriptAssist.cpp`,
+  `VisualScriptModel.hpp`, `SceneTemplatesBuilders.cpp`) make engine scripts, which are not checked.
+- **Still different:** a function can still read a top-level variable in the VM (natively a function sees only module
+  variables, S-79), including one declared in a top-level block that has ended; a constructor's parameter named like a
+  field (`constructor(long x) { this.x = x }`) is now OS2004 in `okayscript script` as natively, where before it ran.
+
+**Tests.** `tests/both/agree/block_scopes`; `tests/both/refuse/redeclare_same_block`, `redeclare_inner_block`,
+`redeclare_parameter`, `redeclare_loop_name`, `redeclare_range_loop_name`, `redeclare_foreach_name`,
+`redeclare_in_foreach_body`, `redeclare_in_repeat_body`, `lambda_parameter_hides`, `lambda_local_hides`,
+`parameter_twice`, `top_const_parameter`, `top_const_local`, `local_hides_field`, `parameter_hides_field`,
+`constructor_parameter_hides_field`, `block_name_after_block`, `block_name_after_block_in_function`,
+`loop_name_after_loop`, `switch_case_name_after`, `match_name_hides`, `is_has_name_hides` (each refused by both at the
+same line, and the VM at the native column); `okayscript/tests/test_errors.cpp` "blocks are scopes in the typed model"
+(and the engine's rules unchanged). `run_both.sh`: 570 passed, 0 failed; the VM's own tests and the 78 CLI cases pass.
+
+**Written from, and IP.** Written from our native compiler's rules (`Check.cpp` CheckNewName, Lookup, OuterVar,
+ThisField and their OS2004 and OS2001 messages; the wiki's Data Types and Variables page) and the VM's parser, in our
+own words. **Possible IP conflicts:** none found.
+
+## 145. One syntax for native and VM: a variable is set before it is read, in the script VM (2026-12-10)
+
+`LANGUAGE_COMPLETENESS.md` S-21, and design note 138's "still different": natively a variable declared without a value
+must be set on every path before it is read (OS2007); the script VM read it as 0 (`long x` then `print(x)` printed 0),
+and a `long? x` with no value started as None.
+
+- With the typed number model on, after the program is read, `CheckSetBeforeUse` (Ast.cpp) walks the top level, each
+  function, method and constructor, and each lambda as a body of its own, with the native checker's rule (`Check.cpp`
+  IsSet, MarkSet and its Merge): a variable declared with a type and no value (`VarDeclStmt::noValue`: `long x`,
+  `long? x`, `List<long> xs`; not `var x`, which natively needs a value, and not `static`) is "unset" until each path
+  to a read has set it. `if` and `?:` join their sides; a loop's body may run no time, so the flow after
+  `while (c)`, `for`, `foreach` and `repeat N` is the one before it (and its `break`s), while `while (true)` and
+  `for (;;)` end only through `break`; `do` and `repeat .. until` run their body once; a `switch` without `default` may
+  run no case; `return`, `break`, `continue`, `throw` and `panic(..)` end a path; what `&&`, `||`, `??` or `??=` set on
+  one side is not set after them; a `catch` starts from the flow before its `try`.
+- A read is a name (`x`, `x.f`, `x[i]`, `x.M()`), `x += 1`, `x ??= v`, `x++`, `F(ref x)` (the call passes the place's
+  value) and a call of a lambda kept in the variable; a lambda may be made only once every unset name it uses has been
+  set (natively a capture must be set). The error is the native one, at the read's line and column (a lambda's own
+  line and column for a capture): "error OS2007: `x` is used before it is set"; the earliest in the file is reported.
+- Under the engine's rules nothing is checked. No tracked `.okay` file or scene script that compiled before is refused.
+
+**Tests.** `tests/both/agree/set_before_use` (both sides of an `if`, `while (true)` with `break`, `do`, `repeat .. until`,
+a `switch` with `default`, `for (;;)`, `long? f` set later, a `match` value); `tests/both/refuse/use_before_set`,
+`use_before_set_loop`, `use_before_set_switch`, `use_before_set_lambda`, `use_before_set_compound`,
+`use_before_set_ref`, `optional_read_before_set`; `okayscript/tests/test_errors.cpp` (and the engine's rules unchanged).
+
+**Written from, and IP.** Written from our native compiler's rule (`Check.cpp` IsSet, MarkSet, Merge, its OS2007 message;
+the wiki's Data Types and Variables page "Used before set") and the VM's syntax tree, in our own words. Definite
+assignment by joining the paths of a flow graph is a general compiler technique. **Possible IP conflicts:** none found.
+
+## 146. One syntax for native and VM: errors found while reading, two `ref`s to one List item, `defer`'s other rules (2026-12-10)
+
+The leftovers of design notes 138 to 143: what the script VM found only while a line ran (or not at all) that the native
+compiler finds while compiling.
+
+- **A `T?` used as its item** (S-98). The VM parser keeps what each declaration said of a name (`NameInfo`: its exact
+  number type, "Optional<T>" for a `T?`), and refuses, with the native messages and columns: a `T?` variable beside an
+  operator (`a + 1`, `a > 2`, `a & 1`, `-a`, `!a`: OS2012 "`+` needs integers, found Optional<long>"); given to a variable
+  of its item type in a declaration or an assignment, as an `if` or `while` condition, to `xs.Add` of a `List<T>`, and
+  to a parameter of a program's function that wants its item (OS2002 "expected long, found Optional<long>"; functions
+  are checked when the whole file is read, as they may come after the call). Before, `long? a = 3` then `a + 1` printed
+  3, `a > 2` was false and `-a` printed -2. `==` and `!=` are allowed, as natively, and now compare the item:
+  `Has(3) == 3` is true (`ValuesEqual`; it was false). A `T?` from anything but a variable's name (a call, a field) is
+  still found while running.
+- **A `ref` argument's type** (S-80): `F(ref x)` with `x` declared `int` and the parameter `ref long` is OS2002 while
+  reading ("... (a `ref` argument has exactly the parameter's type)"), where it was found when the call ran.
+- **A float beside `+% -% *%`** (S-34): a side whose type the reader knows (a float literal, a variable declared `float`
+  or `double`) is OS2012 while reading: "wraps whole numbers, found double (write `+` for float and double)", or
+  "mixes long and double: convert one side with `as`" beside a whole number; `x +%= 1.5` is OS2002 and `d +%= 1` OS2012.
+  **A native wrong-code bug found on the way:** `long x = 1` then `x +% 1.5` compiled and printed 4609434218613702657
+  (the double's bits read as a whole number): a literal beside a whole number in a wrapping operator was checked
+  against the whole type but its own type was never compared. `Check.cpp` (Binary) now unifies the two types, so it is
+  OS2012 "`+%` mixes long and double" (and "mixes double and long" for `1.5 +% x`).
+- **Two `ref`s to one List item** (S-80): `Swap(ref xs[i], ref xs[j])` with `i == j` is the native panic "the same List
+  item is given twice to one call that changes it with `ref`" (exit code 70): the parser wraps the second index in
+  `__ref_index_check(first, second)`, a builtin of the shared set; with two equal literal indexes (`ref xs[1], ref xs[1]`)
+  it is OS2049 while reading, as natively. Only items of the same List variable are compared (natively two variables
+  are two lists).
+- **`defer`** (S-104): OS2183 for a `defer` that is not directly in a block (`if (c) defer f()`; it read as an unknown
+  name) and for a declaration or a `defer` as its statement; OS2186 for a `defer` that uses a local `string_view` or a
+  local holding a lambda (natively a view of what may change before it runs); OS2185 for a `ref string_view` parameter
+  the `defer` uses that the rest of the block sets again. A `defer` in a `switch` case runs when the case ends, as
+  natively (it was an unknown name). Not checked, as script files do not have them: moves (`own`), `ref var` locals,
+  and a pattern's name pointing into a List.
+- Under the engine's rules nothing changes except OS2183 (a single-statement `defer` meant nothing there either) and
+  `defer` in a `switch` case. No tracked `.okay` file or scene script that compiled before is refused; three
+  `both/refuse/` programs (`optional_as_number`, `ref_wrong_type`, `wrapping_float`) are now refused while reading,
+  at the same line.
+
+**Tests.** `tests/both/refuse/optional_plus`, `optional_compare`, `optional_negate`, `optional_not`,
+`optional_condition`, `optional_to_item_declaration`, `optional_to_item_assign`, `optional_to_item_argument`,
+`optional_list_add`, `wrapping_float_var`, `wrapping_mixes`, `wrapping_float_literal_beside_int`,
+`wrapping_assign_float_value`, `wrapping_assign_float_name`, `ref_same_item_twice`, `defer_not_in_block`,
+`defer_declaration`, `defer_of_defer`, `defer_uses_lambda`, `defer_uses_view`, `defer_view_param_set`;
+`tests/both/agree/optional_equals_item`, `defer_in_switch_case`; `tests/both/panic/ref_same_item_twice`; native
+`tests/bad/wrapping_float_literal_beside_int`; `okayscript/tests/test_errors.cpp`. `run_both.sh`: 634 passed, 0 failed.
+
+**Written from, and IP.** Written from our native compiler's rules (`Check.cpp` Binary, Unary, the `ref` argument and
+`defer` checks and their OS2002, OS2012, OS2049, OS2183, OS2185 and OS2186 messages; the wiki's Memory Management and
+Data Types and Variables pages) and the VM's parser, in our own words. **Possible IP conflicts:** none found.
+
+## 147. One syntax for native and VM: number mixes, conditions and one name twice, found while reading in the script VM (2026-12-10)
+
+The third batch of this round: the remaining Inconsistent S rows, taken in the order a game script meets them. Every
+game script does arithmetic and comparisons, tests values in `if`, and grows its functions, so the rows where the
+script VM gave an answer that the native compiler refuses come first: `1 == 1.0` and number mixes (S-47, and S-25's
+mix of signs), chained comparisons (S-46), a number as a condition (S-26), and a function declared twice (S-71, the
+last one silently won). Left for later, with the reason: number suffixes `42L`, `3.0f` (S-7: a shipped example,
+`examples/okayscript_bytecode/bytecode_demo.okay`, writes `9007199254740993L`, and the engine's C#-style scripts use
+`1.5f`; a decision for the owner first), `var` keeping its first type (S-18: the VM converts where the native compiler
+refuses, S-17, so the rule needs the one checker, U-4), and the larger splits (S-59 `for x in xs`, S-79 globals in
+functions, S-93 operator methods, S-97 tuples, S-106 the exit code, S-112 `print` with several values) that need a
+language decision or a new native feature.
+
+- With the typed number model on, the VM parser uses what it knows of a value's type from design note 146
+  (`KnownKind`: a name's declared type, a float literal) at each binary operator (`CheckOperands`, at the operator's
+  line and column, the native messages): a whole number beside a float is OS2012 "`+` mixes long and double: convert
+  one side with `as`" (arithmetic) or "`==` compares int and double" (comparisons), a signed beside an unsigned whole
+  number "mixes unsigned int and int"; a whole literal takes the other side's type (`d + 1`, `a > 2`), except beside a
+  float literal in a comparison (`1 == 1.0` is "compares int and double", as natively); signed numbers of different
+  widths and float with double are allowed, as natively. `char` beside a number is left to the running check.
+- A comparison, `!`, `&&`, `||` or a `bool` name beside `<`, `>`, `<=`, `>=` is "`<` needs integers, found bool"
+  (`1 < 2 < 3` was true); `Box<long> { .. }`, which the VM reads as comparisons, keeps its own "is a type" error.
+- A name declared with a number or text type as an `if` or `while` condition or a side of `&&`/`||` is OS2002
+  "expected bool, found long", and after `!` OS2012 "`!` needs a bool, found long" (they were truthy).
+- A second top-level `function` with a name already used is OS2004 "`F` is already defined (line 1)" at its name.
+- Under the engine's rules nothing changes. No tracked `.okay` file or scene script that compiled before is refused;
+  `tests/both/vm_refuses/generic_struct_literal` keeps its error.
+
+**Tests.** `tests/both/agree/number_mixes_allowed`; `tests/both/refuse/mix_long_double`, `mix_long_float_literal`,
+`mix_signed_unsigned`, `compare_int_double`, `compare_literals_int_double`, `compare_chained`, `condition_number`,
+`while_number`, `not_number`, `and_number`, `function_twice`; `okayscript/tests/test_errors.cpp` (and the engine's rules
+unchanged). `run_both.sh`: 658 passed, 0 failed.
+
+**Written from, and IP.** Written from our native compiler's rules (`Check.cpp` Binary, Unify, Unary and the condition
+check, their OS2012, OS2002 and OS2004 messages) and the VM's parser, in our own words. **Possible IP conflicts:** none
+found.
+
 ## 150. Type aliases in the script VM, `AlignOf<T>()`, sizes as array sizes, text constants (2026-12-10)
 
 Rows T-55, T-5, C-4 and C-1 of `okayscript/LANGUAGE_COMPLETENESS.md` (section T/C), in the order: what makes a row
@@ -11735,6 +11902,322 @@ value was one call.
 code, a constant made of a call and arithmetic as an array size, compared with the compiled code's bits),
 `bad/ct_math_variable` (OS2112), `bad/ct_math_negative_size` (OS2021). **Written from** the IEEE 754 definitions of
 square root and floor and our own evaluator; no other project's code. **Possible IP conflicts:** none found.
+
+## 153. Generics in the script VM: generic functions, structs, classes and methods, the built-in constraints (2026-12-10)
+
+Rows T-17, T-28, T-30, T-46, T-47, T-48 (section T/C). Unification step 8 (VM runtime parity), its generics part.
+
+### 153.1 Existing code (rules 19c, 19d)
+
+- The VM parser read `struct Box<T>` and skipped its type arguments (`SkipTypeSuffix`), so a generic struct ran with
+  its types erased; `function Max<T>(..)` was a parse error; `Box<long> { v = 5 }` was refused (`Box` is a type, not a
+  value; `both/vm_refuses/generic_struct_literal`).
+- Each call binds its arguments in `BasicRuntime::InvokeCall` (`PlaceArgs`, `BindParam`), and a typed parameter or
+  result is converted by `CoerceToKind`; the parser's lowerings call hidden builtins (`InstallSyntaxBuiltins`:
+  `__optional`, `__typed_items`, ...). A struct is made by `MakeInstance` (literal, constructor or from its fields).
+- The typed number model keeps each number's type (`IntKind`, `RealKind`, `IntKind::Lit` for a bare literal), so the
+  VM can say what type a value has, as natively.
+- Native rules copied in behaviour (not code): `TypeArgsOf` and `Unify` (Check.cpp; the first argument that is not a
+  bare literal decides, then literals), `BuiltinMeets` and the OS2062 message, OS2053, OS2056, OS2005.
+
+### 153.2 What changed
+
+- **One body, a type per call.** A generic function keeps its one body. Each type parameter gets a hidden last
+  parameter `__tp_<name>` holding the type it stands for as text (`"long"`, `"string_view"`, a struct's name). The
+  parser passes `Max<long>(..)` (and `b.Echo<long>(..)`, `Id<T>(..)` inside a generic) as named arguments to those
+  parameters; with none written, `BindTypeParams` (detail/Support.hpp) works the type out from the arguments when the
+  call runs, as natively: the first argument written as the type parameter that is not a bare literal decides, else
+  the first literal (`Max(3, 7)` is int); `T[] xs` and `List<T> xs` look at the first item. No argument shows it:
+  OS2053. More arguments than parameters: OS2005 (the hidden parameters would have taken them).
+- **Checks and conversions.** `GenericArg` accepts what the native compiler accepts for the copy: the same type, a
+  bare literal that fits (an int literal for any number type but `char`, a float literal for `float`/`double`), a whole
+  number widened to a larger one of the same signedness; anything else is OS2002 with the native words ("expected
+  long, found string_view"). Each argument, `T x = v` (`__tp_as`), and a `-> T` result go through it; `T()` and `T x`
+  are T's zero (`__tp_zero`), `v as T` the native `as` (`__tp_cast`).
+- **Constraints.** `function F<T: C>`: `Ordered` (numbers, char, text, a struct or class with `Compare`),
+  `math.Number`, `math.Integer`, `math.Floating` (`CheckGenericConstraint`, OS2062 at the constraint's line, as
+  natively); a function-type constraint (`F: (T) => R`) is checked where it is called. `math.*` needs
+  `import okay.math`, which the VM now accepts (it has none of okay.math's functions yet: a call of one is "call to
+  undefined function"); without it, OS2001 as natively. An unknown constraint name is OS2001. `const` type parameters
+  are refused with their line (`both/vm_refuses/const_generic`).
+- **Generic structs and classes.** `Box<long> { v = 5 }`, `Box<long>(..)`, `Box<long>()` pass the type arguments to
+  `MakeInstance` the same way; each field written as a type parameter (`FieldDef::typeParam`) and each constructor
+  parameter written as one is checked and converted, and a field with no value gets the type's zero. `Box { v = 5 }`
+  without type arguments is OS2053, as natively; `Cell(7)` takes the constructor's argument as it is.
+- **`this` is no parameter.** A method written `function Plus(this, long k)` took the call's first argument for
+  `this` (only `ref this` was skipped), so `b.Plus(4)` ran with `k` unset: `1` instead of `5`, a silent wrong answer.
+  Found writing the method tests; `this` is now skipped like `ref this`.
+- **Bytecode files**, format 1.7 (1.6 when written; renumbered when merged with design note 192's 1.6): a function's type parameters (name, constraint, line, column), each parameter's and
+  the result's (0xFF none, 0x40 its items), a struct's type parameters and each field's, and a class's interfaces (for
+  design note 156). The reader refuses a mark that names no type parameter.
+
+### 153.3 Not done
+
+- Type arguments from where the result goes (`long x = Make()`, design note 151) and a generic as a function value:
+  the VM works out a call's types from its arguments only, and has no function values (T-34).
+- A method's parameter or result written as its struct's type parameter is not converted (the object keeps no type
+  arguments); generic enums (with enums with data, batch 2).
+- The VM checks a call when it runs, so a call that never runs is never checked, and it checks the body's operations as
+  it checks any operation: an operation a constraint does not give (natively OS2124, `+` on `T: Ordered`) runs.
+- Interfaces as constraints (design note 156).
+
+### 153.4 Tests
+
+- `both/agree/generic_functions` (inference, written types, literals, widening, text, char, `T[]`, `T x`, `T()`,
+  `v as T`, a generic calling a generic with `<T>`, two type parameters, all four constraints' types),
+  `both/agree/generic_structs` (literals, `Box<int>()`, constructor parameters, inferred constructor, methods with their
+  own type parameter worked out and written, `this` as the first parameter), `both/agree/generic_struct_literal` (moved
+  from `vm_refuses/`).
+- `both/refuse/generic_mismatch`, `generic_literal_mismatch`, `generic_no_widening`, `generic_explicit_wrong` (OS2002),
+  `generic_type_arg_count` (OS2056), `generic_cannot_infer` (OS2053), `generic_constraint_unmet`,
+  `generic_number_unmet` (OS2062), `generic_too_many_args` (OS2005), `generic_struct_needs_args` (OS2053),
+  `generic_struct_field_wrong` (OS2002), `generic_constraint_unknown` (OS2001): both sides refuse each at the same line.
+  `both/vm_refuses/const_generic`.
+- VT `test_bytecode` (type parameters survive a bytecode file and are still checked), `test_errors` (`import okay.math`
+  accepted, `math.Sqrt` refused, another `okay.*` import still refused).
+- The wiki's VM example in [Functions and Control Flow](../wiki/okayscript/Functions-and-Control-Flow.md#generic-functions).
+
+### 153.5 Written from, and IP
+
+Written from our own native compiler's rules (design notes 2.2, 22, 151) as its tests show them, and the general idea
+of passing type arguments as hidden parameters (dictionary passing, as in papers on implementing generics). No other
+project's code. **Possible IP conflicts:** none found.
+
+## 154. Enums with values in the script VM; `E.Count`, `E.Cases()`, `E.FromValue`, `T[E]` and `T[N]` arrays (2026-12-10)
+
+Rows S-96 (taken by this batch, the types and compile-time lane), T-24, T-25, T-28, T-29 (sections S and T).
+
+### 154.1 Existing code (rules 19c, 19d)
+
+- `ScanEnums` (src/Parser.cpp) read each enum's cases and numbers before the parse; it did not know a case's values,
+  and a case such as `Rect(long w, long h)` made "cases" of the words inside the parentheses.
+- A plain case is `__enum("Color", "Green", 5)`, a map {"__enum", "name", "value"} that prints its name (design note
+  142); `match` is lowered to an `if` chain (design note 138: `ParsePattern`, `PatternTest`, `ParseArms`, `Uncovered`)
+  and refused `Rect(w, h)` with "script files do not have yet".
+- `GenericArg` (design note 153) converts a value to a named type with the native rules; `TypedCollection` gives a list
+  its item type; `MakeOptional` makes a `T?`.
+- Natively: `Check.cpp` (enum cases, OS2005 "carries", OS2052, OS2134, E3's `Cases`/`FromValue`/`T[E]`).
+
+### 154.2 What changed
+
+- **`ScanEnums`** keeps each case's declared value types (`EnumInfo`, `EnumCase`) and the enum's type parameters.
+- **A case with values** is `__enum_case("Shape", "Rect", 1, "long\x1flong", 2, 3)`: the map gets "items", each value
+  converted by `GenericArg` to the type the case declares (a type parameter of a generic enum: the written type
+  argument, `Maybe<long>.Some(4)`, else unchecked). Wrong count, a case with values written alone, `( )` after a case
+  without: OS2005 with the native words. `ToNum` no longer reads such a case as a number; `ValuesEqual` compares two
+  cases of one enum by case and values (plain cases still by number); `AsString` prints `Rect(2, 3)`.
+- **Patterns** `Rect(w, h)`, `Shape.Rect(_, 0)`: `__enum_is(x, "Shape", "Rect")` and, per value, the inner pattern on
+  `__enum_item(x, i)`. A case covers `match` only when every inner pattern takes anything (as natively: `Circle(1)`
+  leaves Circle uncovered, OS2050). Count mismatch and an unknown case are OS2052.
+- **What an enum tells**: `E.Count` (a literal), `E.Cases()` (a list of every case), `E.FromValue(n)`
+  (`__enum_from`: an `E?`), `E.Case.Name()`, and OS2134 for `Cases`/`FromValue` on an enum with values.
+- **`T[E]` and `T[N]`**: `double[Stat] stats` reads as a type (`SkipTypeSuffix` takes `[Enum]`); a declaration of
+  `T[N]` or `T[E]` (local or field) is `__fixed_array(n, kind, "double[Stat]"[, value])`: n zeros of T, or the value,
+  which must have n items (OS2002, the native words), its items kept as T. Before, `long[3] cells` started as null.
+- **Interpolation** parses its holes with the outer parser's names: a pattern's renamed names (`Has(v) => $"{v}"`
+  read an unknown `v`), enums, generics and classes (found writing the tests).
+
+### 154.3 Not done
+
+- `Hash()`, `Compare` and `Copy()` on enums with values in the VM (T-60); a generic enum's case keeps no type arguments.
+- The VM does not refuse a number as a `T[E]` index (natively OS2135); a fixed array is still a shared list (natively a
+  value copied on assignment, T-29); `T[N][M]` is not zeroed.
+- The VM has one text type, so `Token.Word("hi")` where the case holds a `string` is accepted (natively OS2002, T-4).
+
+### 154.4 Tests
+
+- `both/agree/enum_with_values` (making, `match` statement and value with guards and `_`, equality, printing,
+  `Name()`, a list of cases, a generic enum in a generic function), `both/agree/enum_reflect_arrays` (`Count`,
+  `Cases()`, `FromValue`, `E.Case.Name()`, `T[E]` in a local, a field and a parameter, zeros for `T[E]` and `T[N]`).
+- `both/refuse/enum_case_value_count`, `enum_case_needs_values`, `enum_case_no_values` (OS2005),
+  `enum_case_value_type`, `enum_array_literal_count`, `fixed_array_literal_count` (OS2002), `enum_cases_with_values`,
+  `enum_from_value_with_values` (OS2134), `enum_pattern_value_count` (OS2052), `enum_pattern_not_covered`,
+  `enum_pattern_partial_value` (OS2050). `both/panic/fixed_array_past_end`.
+- The wiki's VM example in [Structures and Objects](../wiki/okayscript/Structures-and-Objects.md#enums-with-data).
+
+### 154.5 Written from, and IP
+
+Written from our own native compiler's rules and messages (design note 2.2, round E3) as its tests show them, and the
+general idea of tagged unions. No other project's code. **Possible IP conflicts:** none found.
+
+## 155. `const assert` and constant values in the script VM; constant arrays inside functions (2026-12-10)
+
+Rows C-1, C-2, C-7 (section C).
+
+### 155.1 Existing code (rules 19c, 19d)
+
+- Natively: `const assert` (design note 116.4: `ConstAssertParts`, `ConstAssert`, OS2262, OS2012, OS1002), constant
+  arrays at module level (design note 82: `GlobalDecl::constArray`, `ConstArrayRoot`, `ConstArrayChanged`, OS2022),
+  refused inside a function with OS2011 (`ConstStatement`).
+- The VM: `const` names were refused only when assigned while running ("'K' is const"); an item of a constant array
+  could be changed, and a constant could hold anything (a list, a variable's value). `const assert(..)` read as an old
+  function declaration (OS2101).
+- The VM parser keeps each function's declared names (`m_itemVars`, `ItemScope`, design note 135) and lowers to hidden
+  builtins (`InstallSyntaxBuiltins`).
+
+### 155.2 What changed
+
+- **Native: constant arrays inside functions.** The module-level reading moved into `ConstDeclRest`, used by both.
+  Inside a function the array is the same module data, kept as a global under a name no program can write (`L$1`),
+  which `L` means from its declaration to the end of its block (`localConstArrays_`, one map per open block; read where
+  a name expression is made); messages say `L` (`GlobalDecl::shownName`). A variable of the function in its value is
+  OS2020 (the global's value is checked in the module, where the variable is unknown), a name declared twice in a
+  block OS2004; one in a `when` block that is not chosen is dropped.
+- **VM: constants.** The parser keeps each scope's constants (`m_consts`: 1 a value, 2 an array) next to its other
+  names, and refuses while reading what natively is refused: a variable in a constant's value (OS2112 at the top level,
+  OS2020 in a function, `VariableIn`), a list, map or object as a constant (OS2002), `const T[] K = []` or one not from
+  a literal (OS2020), and any change of a constant array's item (`=`, `+=`, `++`, `<<=`, `+%=`, `??=`: OS2022 with the
+  native words, `ConstArrayTarget`). `var t = K` is a copy (`__new_list`). `T[N]` with a constant array checks its
+  length (design note 154).
+- **VM: `const assert(condition, "message")`** (`ParseConstAssert`): a variable in the condition is OS2262 and a message
+  that is not a text in quotes OS1002, while reading; the check is `__const_assert` (OS2012 for a condition that is not
+  a bool, OS2262 with the message for a false one). The checks that read only constants, literals and calls are moved
+  before the program's statements, after its top-level constants (the parser puts those first), so a failing one stops
+  the program before it prints anything, even one in a function that never runs; one that reads a constant of its own
+  function, or in a generic function, runs where it stands.
+
+### 155.3 Not done
+
+- The VM has no `SizeOf` (T-5), stops at the first failing check (natively all in one report), and a panic inside a
+  check is a panic (natively OS2020); a call in a constant's value runs when its line runs.
+- Constant arrays in the VM are lists like the others: passed on or kept in a field, it is the same list (T-29).
+
+### 155.4 Tests
+
+- Native: `run/const_array_local` (in functions, two blocks with the same name, structs, `foreach`, `length`, a copy
+  changed, in a lambda); `bad/const_array_local` (now a write inside a function, OS2022), `const_array_local_variable`
+  (OS2020), `const_array_local_scope` (OS2001 after its block), `const_array_local_twice` (OS2004),
+  `const_array_local_empty` (OS2020).
+- Both sides: `both/agree/const_assert`, `const_array_local`; `both/refuse/const_assert_fails`, `_no_message`,
+  `_not_bool`, `_not_const`, `_message_not_text`, `_call`, `_function_not_run`, `const_array_write`,
+  `const_array_local_write`, `const_array_empty`, `const_value_variable`, `const_value_local_variable`,
+  `const_value_list`, `const_value_object`.
+- The wiki's examples in [Data Types and Variables](../wiki/okayscript/Data-Types-and-Variables.md#constant-arrays).
+
+### 155.5 Written from, and IP
+
+Written from our own design notes 82 and 116.4 and the native compiler's messages. No other project's code.
+**Possible IP conflicts:** none found.
+
+## 156. Interfaces in the script VM; a generic function value worked out from the function type it goes to (2026-12-10)
+
+Rows T-38 to T-42, T-57 (the VM), T-30 (native). Unification step 8, its interfaces part.
+
+### 156.1 Existing code (rules 19c, 19d)
+
+- The VM parser refused `interface` ("isn't part of OkayScript: use a class"); a class `: Base` had to extend a plain
+  class of the file (anything else made it the engine's component script). Its calls already dispatch on the object
+  (`BasicRuntime::CallMethod`, `FindMethod`), and `x is P` walked a class and its bases (`IsType`).
+- Design note 153 left `ClassImplements` and `UserClass::interfaces` ready for constraints, and its bytecode format 1.7.
+- Natively: interfaces (design notes 2.3, 47; OS2063, OS2062, OS2004), `FuncName` (design note 151: a generic needs
+  its written type arguments to be a value), `Unify` and `TypeArgsOf`.
+
+### 156.2 What changed
+
+- **VM interfaces** (`ScanInterfaces`, `ParseInterface`): an interface is kept as a `UserClass` marked `isInterface`,
+  its default bodies its methods; the methods without a body are what an implementing struct needs. `struct S : I, J`
+  and `class C : Base, I` read the interfaces after the colon. After the file is read, `CheckInterfaces` refuses a
+  missing method (OS2063, with its bases') and an interface that extends itself (OS2004).
+- **Defaults and dispatch**: `FindMethod` falls back to the default bodies of the interfaces a class names (then
+  theirs). `ClassImplements` and `IsType` follow interfaces and what they extend, so `x is Shape`, the constraints
+  `T: Shape` and `T: Shape + Named` (`CheckGenericConstraint` takes each part) see them.
+- **Interface values**: `Shape s = v` and a parameter `Shape s` (`FunctionDecl::paramIface`, checked in `InvokeCall`
+  where the call is) go through `IfaceValue`: an object that does not implement it is OS2062, another value OS2002,
+  with the native words.
+- **`if (x is S name)`** binds `name` as a pattern's name (hidden local, only in an `if`/`while` condition), and
+  **`x as S`** is `S?`: `Has(x)` when `x is S`, else None.
+- **Bytecode** format 1.7 (not yet released, so not bumped again): each parameter's interface, and a class's interface
+  byte.
+- **Native: a generic function value from the wanted function type.** `FuncName` takes the `want` type: given a
+  function type with as many parameters, `Unify` works the type arguments out from its parameters and result, then the
+  copy is made as for `Twice<long>` (constraints, depth limit). `(long) => long f = Twice`, `Apply(xs, Twice)`,
+  `Holder { op = Twice }`. Without a function type, or when it does not name a type parameter: OS2011 as before.
+
+### 156.3 Not done
+
+- **Methods as values** (also generic ones, the task's "generic methods as values"): natively no method is a value
+  (`b.Plus` is "has no field `Plus`", OS2010), so a bound method value would come first; not started.
+- The VM: what a default body may use is not checked (natively OS2063 for a field or a method only the struct has); a
+  generic interface's type arguments are erased; an interface value returned or kept in a list is not checked; an `is`
+  that can never hold is not refused.
+- **Found, not fixed (U section, the VM's dynamic scope):** in a method, a field read finds a caller's local of the same
+  name first (`AreaOf(Cube s)` calling `s.Area()`, whose body reads the field `s`, gave 24 instead of 6). The tests use
+  other names; one scoping rule for the VM is the unification lane's.
+
+### 156.4 Tests
+
+- Native: `run/generic_value_infer` (a declared variable, a parameter, a field, two type parameters);
+  `bad/func_value_generic` (now `var f = Id`: nothing tells T), `generic_value_infer_unknown` (OS2011),
+  `generic_value_infer_mismatch` (OS2002), `generic_value_infer_constraint` (OS2062).
+- Both sides: `both/agree/interfaces` (two interfaces, extending, defaults, a struct and a class, values in a List,
+  a parameter and a result, both constraints, `is`, `is .. name`, `as`); `both/refuse/interface_method_missing`,
+  `interface_base_needed` (OS2063), `interface_not_implemented`, `interface_param_not_implemented`,
+  `interface_constraint_unmet` (OS2062), `interface_extends_cycle` (OS2004).
+- The wiki's VM example in [Structures and Objects](../wiki/okayscript/Structures-and-Objects.md#interfaces).
+
+### 156.5 Written from, and IP
+
+Written from our own design notes (2.3, 47, 151) and the native compiler's messages; the general ideas of interfaces
+with default methods and of type inference by unification. No other project's code. **Possible IP conflicts:** none
+found.
+
+## 157. Build values as values, `-D` build flags, and `when` in the script VM (2026-12-10)
+
+Rows C-8, C-18 (section C).
+
+### 157.1 Existing code (rules 19c, 19d)
+
+- Natively `when` (design note 48: `WhenOr`/`WhenAnd`/`WhenNot`, `BuildConstants`, OS2099) chose code from `os`,
+  `arch`, `release`, `debug`, `panic_hook`, `object`, `freestanding`; `os` as a value was "unknown name" (OS2001), and
+  there were no build flags. The VM refused `when` as a parse error.
+- Module-level constants (`ConstDeclRest`, design note 155), the driver's options (`NativeMain`), `CheckFiles`.
+
+### 157.2 What changed
+
+- **`-D NAME=VALUE`** (`-DNAME=VALUE`, `-D NAME` meaning `true`) on `build`, `check` and `run`: the driver keeps them
+  (`SetBuildFlags`), `CheckFiles` puts them in `BuildConstants::flags`, and the program file's top-level `const NAME`
+  takes VALUE as its value (`ApplyBuildFlag`: `true`/`false`, a whole number, a number with a fraction, or text). A name
+  with no top-level constant is OS2099 at 1:1 (so a misspelled flag is never ignored); a value that does not suit the
+  constant's type is the usual OS2002; the compiler's own constants cannot be set (exit 64).
+- **Build flags in `when`**: a top-level `const bool NAME = true|false` of the file (`ScanBuildFlags`, after `-D`) may be
+  tested by `when` like `release`. Typo safety stays: a flag must be declared.
+- **`os` and `arch` as values** (C-18): where a name is no local, constant, global or function, `os` and `arch` are the
+  target's text (`linux`/`windows`, `x64`/`arm64`), so `print(os)` and `if (os == "windows")` work.
+- **The VM**: `when` at the top level and in functions (`WhenChain`, the same condition grammar and refusals), from
+  what the VM runs on (`debug` true, the others false) and the file's `const bool` flags; the blocks not chosen are
+  skipped. `os` and `arch` are values there too.
+
+### 157.3 Not done
+
+- `-D` for `okayscript script`; `release`/`debug` as values; numbers and text in `when` (`when LEVEL > 2`); the VM does
+  not parse a block it skips (natively every branch is parsed).
+
+### 157.4 Tests
+
+- Native: `run/build_flags` (with its `.flags`: a bool flag in `when`, a long, a text and a negative double set),
+  `run/build_values` (outputs per target); `bad/build_flag_unknown`, `build_flag_wrong_type` (with `.flags`),
+  `when_flag_not_bool`; `bad/when_unknown_constant`'s message names the flags now.
+- Both sides: `both/agree/when_build_values`; `both/refuse/when_unknown_constant`, `when_unknown_value`,
+  `when_flag_not_bool`.
+- The wiki's examples in [Functions and Control Flow](../wiki/okayscript/Functions-and-Control-Flow.md#when-choices-made-while-compiling)
+  and [Compiler Commands and Options](../wiki/okayscript/Compiler-Commands-and-Options.md#build-flags--d).
+
+### 157.5 Written from, and IP
+
+Written from our own design note 48 and the general idea of command-line defines (as compilers offer them). No other
+project's code. **Possible IP conflicts:** none found.
+
+## 158. Tracker rows brought up to date (2026-12-10)
+
+Batch 6 of the types branch, chosen because the T/C section still described the VM as it was on 2026-12-08: rows
+T-12 (wrapping operators: in the VM since design note 142, Complete), T-27 (`T?`, `None`, `??`, `?.`, `is Has`: in the
+VM since design notes 135 and 138, Complete) and T-33 (`ref` parameters in the VM since design note 139; still
+Incomplete: no `ref` locals or results there) now name the `tests/both/` programs that show it, and the section's
+introduction and work-order step 8 say what notes 153 to 157 added. No code changed; the tests named were run with
+`run_both.sh` on this branch. Not taken up, with the reason: methods as values (natively no method is a value yet, so
+it is a language decision first), `SizeOf`/`AlignOf` in the VM (the VM has no memory layout), the VM's dynamic scope
+found in design note 156 (the unification lane's), `T[N]` copies in the VM (needs a fixed-array mark on the VM's list
+value, which the engine's value type shares).
 
 ## 170. okay.math: Expm1, Log1p, the hyperbolic functions and their inverses, Cbrt, Ldexp, Frexp, NextAfter (2026-12-10)
 
@@ -12355,3 +12838,371 @@ Not done: an XML writer; namespaces (a prefixed name is kept as written); other 
 ranges are the specification's own grammar productions [4] and [4a], written from its text like every other
 production (fifteen ranges of the grammar, not a data table from elsewhere); no other XML or TOML implementation or test suite was looked at or run.
 **Possible IP conflicts:** none found.
+
+## 190. One checker for native and VM: the plan, and the type of calls, fields and `var`s while reading in the script VM (2026-12-10)
+
+`LANGUAGE_COMPLETENESS.md` U-4 and S-18 (work order step 7). Design notes 144 to 147 made the script VM's reader refuse,
+before the script runs, what the native compiler refuses, but only where a name's declaration or a literal says the
+type. Every value from a call or a field was still found while running, or not at all: `F() + 1.5` with `F` giving a
+`long` printed 4.5, `p.x = 2.5` for a `long` field kept 2, `var x = 1` then `x = 2.5` changed the variable's type,
+`c + 1` for a `char` printed `b`, and `if (F())` was true. Natively each is refused while compiling.
+
+**How far the VM can share the native checker.** The native checker (`native/src/Check.cpp`, about 14,900 lines) reads
+the module syntax tree (`ModuleAst.hpp`) made by its own parser (`ModuleParser.cpp`) and works with full `Type`
+objects (structs, generics, interfaces, borrows). The VM has its own parser (`src/Parser.cpp`) and tree (`Ast.hpp`).
+Three ways were weighed:
+
+- *Run `Check.cpp` on script files.* Not possible yet: script files have what the native language does not (untyped
+  parameters, `new`, inheritance, statics, `?:`, `x++` inside expressions, a function reading the top level's
+  variables) and the module parser refuses them. This needs the one parser (U-8) and a decision on each split first.
+- *Translate the VM tree to the module tree and check that.* Two large trees kept in step, and the VM-only features
+  still have no native meaning; a second copy of the work the one parser will do anyway.
+- *One set of type rules, used by both checkers* (chosen). The rules that decide an expression's type and whether a
+  value may go to a place are small and the same on both sides: what a literal is, what `+` makes of two whole
+  numbers, when an `int` may go into a `long`. They are written once, in the VM reader now (`KnownType`, `Combined`,
+  `Mismatch`, `CheckOperands`), with the native compiler's answers and messages, and checked against it by
+  `tests/both/`. No huge rewrite: each step removes a class of run-time-only errors and can merge alone.
+
+**The steps.**
+
+1. (this note) The reader knows the type of more values: a call of the file's function, a method's result, a field
+   (`p.x`, `p.a.x`, `this.x`, a field by its name in its class's method), a `var`'s value, `as`, and what an operator
+   makes of known sides. Declarations, assignments, `+=`, `return`s, arguments and conditions are checked with the
+   native rule; `char` and `bool` with the native operator rules.
+2. Move the rule functions into one shared header (`okayscript/include/okayscript/TypeRules.hpp`) that `Check.cpp`'s
+   `Unify` and `Require` call for the number, `char` and `bool` types, so the rules exist once. Not done here:
+   `Check.cpp` works with `Type*` objects and needs a small adapter from them to the VM's kinds.
+3. Known types for list and map items (`xs[i]` from the declared `List<long>`), lambdas' results, and the library
+   methods with fixed results.
+4. The one parser (U-8, step 6); then the native checker reads script files and the VM reader's own checks are
+   deleted (work order step 9).
+
+**What changed (step 1).** With the typed number model on (`okayscript script`, `okayscript --compile`):
+
+- Before the program is read, `ScanDeclaredTypes` (`src/Parser.cpp`) reads every top-level function's and every
+  method's `-> T` (also `-> T?`) and every class's and struct's field types (not statics), so a call or a field has its
+  type wherever it is written; `class Dog : Animal` finds Animal's fields and methods too.
+- A declaration remembers the class or struct a name holds (`P p`, `var p = P(1)`, `P { .. }`, a parameter `P p`).
+- `KnownType` gives the type of a literal (whole: takes the type it meets; with a fraction: a double that fits a float
+  too; text, `char`, `bool`), a name, a call, a field, a method's result, `as`, `-x`, `!x`, a comparison, `&&`/`||`,
+  `?:` with two sides of one type, and `+ - * / % & | ^ << >>` of known sides (as natively: one sign, the wider; float
+  and double a double; a float literal beside a `float` stays a `float`).
+- `Mismatch` is the native rule for giving a value to a place (`Check.cpp` Require): the same type; a whole number of
+  one sign into one as wide or wider; `float` into `double`; a whole literal into any number; a float literal into
+  `float` or `double`. Anything else of known type is OS2002 "expected long, found double" at the value, for a
+  declaration, an assignment (a name or a field), `x += v`, a `return` in a function with `-> T`, an argument of the
+  file's function (checked once every function is known), and a condition (`if`, `while`, a side of `&&`/`||`:
+  "expected bool, found long"; `if (1)` is "found int"). A text literal is "found string_view", as natively.
+- `var x = value` takes the value's known type (a whole literal an `int`, a float literal a `double`), so a later value
+  of another type is refused (S-18); a value of unknown type leaves it dynamic, as before.
+- `char` beside `+ - * / % & | ^` is "`+` needs integers, found char", beside a number in a comparison "`==` compares
+  char and int" (a whole literal is an int there); `bool` beside `+ - * / %` is "needs integers, found bool".
+- Under the engine's rules nothing changes (the reader checks only in the typed model), and nothing changes while
+  running: no new instruction, no bytecode change.
+- **Compiled before and after:** every tracked `.okay` file (2,057, native test folders included) and the 68 OkayScript
+  scripts in the tracked `.okayscene` and `.okayprefab` files with `okayscript --compile`: nothing that compiled before
+  is refused, except `tests/both/refuse/long_assign_text` and `long_from_text`, which are now refused while reading at
+  the same line.
+- **Still found while running:** a value of unknown type (a lambda's result, a list item, a library call, an untyped
+  function's result); a method's argument; a call through a name the reader does not know the class of.
+
+**Tests.** `tests/both/agree/known_types_allowed`; `tests/both/refuse/call_result_mix`, `field_mix`,
+`method_result_condition`, `call_result_condition`, `var_keeps_type`, `var_from_call_assign`, `char_plus_number`,
+`char_compare_number`, `char_compare_long`, `bool_plus_number`, `assign_narrower`, `assign_field_double`,
+`declare_from_field`, `compound_double`, `argument_double`, `return_double`, `condition_literal`, `and_call`, `not_call`,
+`optional_call_plus`, `field_in_method_mix`, `unsigned_from_signed`, `double_from_int_var` (each refused by both at the
+same line and column); `okayscript/tests/test_errors.cpp` (and the engine's rules unchanged). `run_both.sh`: 706
+passed, 0 failed.
+
+**Written from, and IP.** Written from our native compiler's rules (`Check.cpp` Unify, Require, FloatLiteralSide and
+the comparison rules, their OS2002 and OS2012 messages) and the VM's parser, in our own words. **Possible IP
+conflicts:** none found.
+
+## 191. One syntax for native and VM: `print(a, b)`, `for x in xs`, operator methods and the exit code (2026-12-10)
+
+The rows design note 147 left, taken in the order a game script meets them (`LANGUAGE_COMPLETENESS.md` S-112, S-59,
+S-93, S-106; S-79 and S-97 below). For each, the side that refused something the other ran was given the other's
+meaning where that was safe, so no working script or program changes.
+
+- **`print(a, b, c)`** (S-112; 36 uses in tracked scripts, CLI cases and scenes). The VM wrote the values with a space
+  between them; natively it was OS2005. The native checker (`Check.cpp`, the `print` call) now makes it
+  `print($"{a} {b} {c}")`: one interpolated string whose holes are the values, so each is written as interpolation
+  writes it, which is the text `print` writes and the VM's (the same digits for floats, `true`, characters).
+- **`for x in xs`** (S-59). The VM walked a collection; natively the head needed `..`. The module parser
+  (`ModuleParser.cpp` ForStatement) now takes a head without `..` as the collection of a `foreach`, the same node, so
+  everything `foreach (x in xs)` does applies (the name is read only, OS2006 on both sides).
+- **Operator methods** (S-93, U-13; a silent wrong answer). Natively `a + b` on a struct is `a.Plus(b)` (Minus, Times,
+  Divide, Remainder, Negate, Equals, Compare). The VM knew only `static T operator +(T a, T b)`, and on a struct with
+  `Plus` it added the two objects' maps: `a + a` printed 4 where natively 2. `BasicRuntime::ClassOperator`
+  (`Runtime.ipp`) now calls the left side's method of the native name after the older `operator` form: `==` is
+  `Equals`, `!=` its opposite, `<`, `<=`, `>`, `>=` compare `Compare`'s result with 0; `-a` calls `Negate`
+  (`NegateObject`, from the `unary` instruction when the value is no number). In `okayscript script` a struct with no
+  such method is the native OS2012 message when the line runs (before the script runs natively; the same line).
+  **A second wrong answer found on the way:** the native spelling `function Plus(this, V o)` gave the VM a parameter
+  named `this`, so the first argument went to it and `o` got nothing (`(a + a).x` printed 1). The VM parser
+  (`ParseParamsAndBody`) now reads a first `this` in a class's method as the object, as `ref this` was already read.
+- **The exit code** (S-106). Natively `return n` at the top level is the exit code; the VM stopped there and ended
+  with 0. The interpreter now keeps whether the top level ended with `return` (`Interpreter::TopReturned`, the value's
+  low eight bits as a process's exit status, 0 for a bare `return`), and the command line ends with it. In
+  `okayscript script` a `return`'s value is on its line, as natively (a bare `return` at the end of a file was "unexpected
+  end of file"). `exit(n)` stays in scripts (the script library's, U-16).
+- **Not changed, with the reason.** S-79 (a function reads the top level's variables): every game script's functions
+  do (the engine's `on_update` reads the script's variables), natively a program file's top-level variables are its
+  `main`'s locals (OS2112). Either the native compiler gives program files module variables, or `okayscript script`
+  refuses them; that is the owner's decision, so both stay as they are (the safe default: nothing that runs stops
+  running). Only the part both sides already agree on is done, in design note 192: a variable of a top-level block
+  that has ended. S-97 (tuples): the VM has no tuple value; it needs a value kind with printing, `==`, order and
+  hashing of its own, larger than this batch, and is left for a later round (`var [a, b]` stays the VM's spelling).
+- Under the engine's rules: `print`, `for x in xs` and `return` read as before; the operator methods apply there too
+  (they gave a wrong answer before), and nothing else changes. Speed: the `unary` instruction looks at a value that is
+  no number only; numbers take the path they took.
+- **Compiled before and after:** every tracked `.okay` file and the 68 scene and prefab scripts: nothing that compiled
+  before is refused; `tests/run/toplevel_return.okay`, which the VM refused (a bare `return` at the end), now compiles.
+
+**Tests.** `tests/both/agree/print_several`, `for_in_collection`, `operator_methods`, `method_this_parameter`;
+`tests/both/refuse/for_in_name_assign`, `operator_no_method`; `tests/commands.sh` (`return 3` and a bare `return`, run
+and script); the CLI cases' usage text (`tests/okayscript_cli/*.err`). `run_both.sh`: 718 passed, 0 failed; the native
+suite (linux-x64) and the VM's own tests pass.
+
+**Written from, and IP.** Written from our native compiler's rules (`Check.cpp` OperatorCall, the `print` call and its
+interpolation; the wiki's Structures and Objects "Operators" and Functions and Control Flow pages) and the VM's
+runtime, in our own words. **Possible IP conflicts:** none found.
+
+## 192. One syntax for native and VM: what `defer` did not check, bare blocks, `List<T?>`, and a function reading an ended block (2026-12-10)
+
+Design note 146 left three `defer` rules unchecked in the script VM because "script files do not have them": moves
+(`own`), `ref var` locals, and a pattern's name pointing into a List. Probing them showed script files do reach all
+three, and each gave an answer the native compiler refuses (`LANGUAGE_COMPLETENESS.md` S-104, S-98, S-23, S-64, S-79).
+
+- **Moves (`own`, OS2185).** The VM read `function Take(own List<long> xs)` and ignored `own`, so `defer print(xs)`
+  then `Take(xs)` ran. The prepass (`ScanDeclaredTypes`) now records which parameters of the file's functions take
+  ownership (`own` before a type that is no number, `bool` or `char`: those are copied). A call with a local name in
+  such a place is a move (`CheckMoves`): of a name a waiting `defer` uses, while the rest of its block is read, "`xs` is
+  used by the `defer` on line 4, which runs when its block ends: its value cannot move out before then"; from inside a
+  `defer`, of a name declared outside it, "a `defer` cannot move `xs`" (both natively's text, at the argument). Using
+  a name after it was moved (OS2059) is not checked in the VM yet.
+- **Pattern names (OS2186).** Natively `if (a is Has(p)) { defer print(p.x) }` is refused when the item is a struct or
+  class: `p` points into `a` (or "a place", for a list item), which may change before the `defer` runs; a whole number
+  is copied and allowed. The VM now records, for each pattern's hidden local bound inside `Has(..)`, what it points
+  into (`PointsInto`, `m_pointsInto`), and `CheckDeferUses` refuses it with the native message.
+- **`List<T?>` and `Map<K, V?>`** (needed for the list case; S-98). The VM refused `List<long?>` ("unexpected '>'").
+  A `?` touching the type inside `<..>` is now read (`SkipTypeSuffix`, `ItemKindAt`); the item byte carries a new bit,
+  `kOptionalListItems` (0x10, `Environment.hpp`), so `TypedCollection` keeps such a list's items as `T?`
+  (`AsItem` makes each a `T?` with `OptionalValue`): `[3, None]` prints `[Has(3), None]`, `xs.Add(5)` adds `Has(5)`, as
+  natively. **Bytecode format 1.6** (a parameter's or field's item byte may have that bit; a 1.5 reader refuses it).
+- **A list's item type is known while reading** (design note 190's step 3, started): a declaration or parameter
+  `List<T>` / `Map<K, V>` records T (or V), so `xs[i]` has that type (`ItemTypeAt`, `NameInfo::item`).
+- **`ref var` locals.** The VM read `ref var r = xs[0]` as a copy (`r = 5` did not change the list) and inside a block
+  as a parse error. A `ref` local is not in script files yet; it is now refused with a message that says what to write
+  instead (keep a copy and write it back), at its line (`both/vm_refuses/ref_local`). Seven native test programs that
+  use `ref` locals, which the VM compiled into that wrong answer, are now refused by `okayscript --compile`.
+- **A bare `{ .. }` statement is a block** (found on the way): the VM read a statement starting with `{` as a map
+  literal, so `{ long y = 2 }` was a parse error everywhere. It is now a block with its own scope, as natively
+  (`{"key": v}` stays a map). This also applies under the engine's rules (it was an error there). A deeply nested
+  bare block now meets the block-depth limit instead of the expression-depth limit (`test_errors.cpp` updated).
+- **`match` on a struct or class** is OS2012 in the VM too, at the value, with the native message (it matched).
+- **A function reading a variable of a top-level block that has ended** (S-79's part both sides agree on): natively
+  every such read is OS2001; the VM read the variable. Each name a function or method reads that its own scopes do not
+  declare (and that is not a field of its class) is kept, and once the file is read, one that only an ended top-level
+  block declared is OS2001 at the read (`CheckFreeReads`), whether the function comes before or after the block. A
+  function reading the top level's live variables is left as it is (S-79, design note 191).
+- Speed: nothing changes while running except a bit test where a typed list's item is converted.
+
+**Tests.** `tests/both/agree/block_statements`, `list_optional_items`, `defer_allowed_uses`; `tests/both/refuse/
+defer_moves_used_name`, `defer_moves_outer_name`, `defer_pattern_into_variable`, `defer_pattern_into_list`,
+`match_struct_subject`, `function_reads_ended_block`, `function_reads_ended_block_before`; `tests/both/vm_refuses/
+ref_local`; `okayscript/tests/test_errors.cpp` (and the engine's rules), `test_bytecode.cpp` "a `List<T?>` parameter's
+item byte survives a bytecode file". `run_both.sh`: 740 passed, 0 failed.
+
+**Written from, and IP.** Written from our native compiler's rules (`Check.cpp` DeferStmt, DeferMoveCheck and the
+`match` subject check, their OS2185, OS2186, OS2012 and OS2001 messages; the wiki's Memory Management page) and the
+VM's parser, in our own words. **Possible IP conflicts:** none found.
+
+## 193. One syntax for native and VM: `as string`, `int(x)`, enum cases and function-type parameters in the script VM (2026-12-10)
+
+The fourth batch of this round: Inconsistent and Incomplete rows where the same text meant two things, chosen by how
+often a game script meets them (`LANGUAGE_COMPLETENESS.md` S-50, S-51, S-95, S-75), each found while reading with the
+type knowledge of design note 190.
+
+- **`as string`, `as bool`** (S-50): natively OS2016 from a number or a `char` ("cannot convert long to string with
+  `as`", at the `as`); the VM wrote the digits or gave `true`. Refused while reading where the value's type is known (a
+  whole literal is a `long` there, as natively). `bool as int` stays allowed on both sides.
+- **`int(3.9)`** (S-51): natively a number type's call makes a zero and takes no value (OS2005, "`int()` makes a value
+  that starts as zeros and takes no arguments"); the VM converted. In `okayscript script` a number type's name called
+  with a value is now that error at the name (no tracked script outside the native tests writes it); `x as int`
+  converts on both sides. Under the engine's rules `int(x)` still converts (the engine scripts' spelling).
+- **Enum cases** (S-95): the reader knows a value is a case of enum E (`Color.Green`, a variable declared `Color c`
+  or `var c = Color.Green`), and, as natively: a case beside `+ - * / % & | ^` or compared with a number is "`+` needs
+  integers, found Color"; `< <= > >=` "does not order Color values"; cases of two enums compared "compares Color and
+  Size"; a case given to a number or a condition "expected long, found Color" (write `c as long`). `==` and `!=`
+  between cases of one enum, `as int`, `switch` and `match` are unchanged.
+- **A function-type parameter** (S-75): `function Apply((long) => long f, long v)` was a parse error in the VM; the type
+  is now read and stepped over (`SkipFunctionType`, also `own (..) => ..`), the function value's arguments being checked
+  when it is called, as for any lambda. A local or field of a function type is still native only.
+- Under the engine's rules nothing changes. Nothing changes while running.
+- **Compiled before and after:** every tracked `.okay` file and the 68 scene and prefab scripts: nothing that compiled
+  before is refused; `tests/run/toplevel_lambda.okay` (a function-type parameter) now compiles in the VM.
+
+**Tests.** `tests/both/agree/function_type_params`; `tests/both/refuse/as_number_to_string`, `as_number_to_bool`,
+`as_char_to_string`, `conversion_call`, `enum_plus_number`, `enum_equals_number`, `enum_order`, `enum_two_kinds`,
+`enum_to_long`; `okayscript/tests/test_errors.cpp` (and the engine's rules unchanged). `run_both.sh`: 760 passed, 0
+failed.
+
+**Written from, and IP.** Written from our native compiler's rules (`Check.cpp` the `as` conversions, a type's call,
+the enum comparison rules, their OS2016, OS2005 and OS2012 messages) and the VM's parser, in our own words. **Possible
+IP conflicts:** none found.
+
+## 194. The types branch merged; a method's field is not a caller's local; a thrown error's view (2026-12-10)
+
+**Existing code (rules 19c, 19d).** The types branch (design notes 153 to 158) and the S/U batches 8 to 10 (notes 138 to
+147, 190 to 193) both changed the VM reader (`okayscript/src/Parser.cpp`), the bytecode file and the trackers; this
+note records how they were put together, and two holes found on the way. Nothing new was added beside them: the VM's
+one name lookup (`BasicRuntime::Lookup`, `Assign`, `AssignCached`) and the native checker's one view rule (`ReturnView`)
+were extended.
+
+**The merge.**
+- **The reader:** both sides kept. The file's first scan reads the enums, interfaces, classes and generics (types
+  branch) before the declared types (note 190). A parameter list reads the type parameters and the interface of a
+  parameter (153, 156) and the block-scoped names and `ref` views (144, 139). A method's `this` (`(this, V o)`, note 191)
+  is stepped over in a class, a struct and an interface's default body alike (the note 191 version was for classes and
+  structs only, so an interface's default `Area(this)` would have taken `this` as a parameter again). A declaration
+  checks its value's known type (note 190) before the types branch's conversions (a `T x` of a generic function, an
+  interface value, a copy of a constant array, a fixed-size array's zeros); `long[3] cells` with no value is not
+  marked "set before it is read" (note 145), since its zeros are its value.
+- **The bytecode file:** both branches had bumped the format to 1.6 (192: a `List<T?>`'s item byte; 153 and 156: type
+  parameters and interfaces). Merged: **1.6** keeps the item byte only, **1.7** adds the type parameters and interfaces;
+  the reader reads them from 1.7 on, so 1.0 to 1.6 files still load (`test_bytecode`).
+- The design notes stay one each, in number order; the tracker rows took both sides' words (row 7, row 8, S-64, S-95,
+  S-96); the roadmap page lists this branch (`claude/okayscript-lang-11`) as Planned.
+
+**A method's field read found a caller's local (note 156's open bug).** The VM looked for a plain name in every scope
+on the stack, innermost first (dynamic scoping, as the engine's rules have it), and a method's field comes only after
+that. So `AreaOf(Cube s)` calling `s.Area()`, whose body reads the field `s`, read the caller's `s` (the Cube): the
+merged reader then stopped with "`*` on Cube needs a method `Times`", and `c.Area() + s` with a local `long s = 3` gave
+12 instead of 7. Batches 9 and 10's block scopes are the reader's, not the machine's, so they had not fixed it. Now,
+under the typed number model (`okayscript script`), a named function's or method's call is a boundary
+(`BasicRuntime::CallBoundary`, from the scope's function name, so a call costs nothing more): after its own scopes the lookup and the two assignments go to the globals, then the statics and
+the object's fields, as natively. A lambda's call is no boundary (its captures are boxes, but nothing else was
+checked); the engine's rules keep dynamic scoping. Top-level variables read from a function (S-79) are globals and are
+unchanged.
+
+**A thrown error could hold a view of a string that had ended (rule 2b, M-41).** `throw Fail(n, $"line {n}")`, where
+`Fail` makes an error whose case has a `string_view reason`, compiled natively: the new string ends with the `throw`
+statement, the `catch` read the reason afterwards, and the message printed garbage (reproduced first with
+`bad/throw_view_new_string`, which compiled and printed "9: 9:          is as as a"). `return` already had the rule
+(OS2157); `throw` had none. Now `throw` runs `ReturnView` too: a view of a new string or list is refused always (even
+when a `try` of the same function catches it, since the statement has ended by then); when the error leaves the
+function, a view of the function's own string, list or array variable is refused as for `return`
+(`bad/throw_view_local`). **Not refused yet:** a view the error takes through a call on a struct or enum variable
+(`r.Fail("..")` with a local `json.Reader r`, which `okay.json` and `okay.dynamic` throw with static text): the checker
+only knows that a call's result may look into what it was given, so refusing it would refuse correct library code; a
+per-function summary of what a result looks into is the fix. An error passed on with `try F()` is not checked either.
+
+**Tests.** `tests/both/agree/method_field_not_caller_local` (a field read and a field write in a method, a caller's
+local of the same name, an interface value, a parameter named like the field); `tests/bad/throw_view_new_string`,
+`throw_view_local`; `test_bytecode` (format 1.7).
+
+**Written from, and IP.** Written from our own VM's lookup, our native checker's view rule and the two branches' notes,
+in our own words. **Possible IP conflicts:** none found.
+
+## 195. `-D` build flags for `okayscript script` (2026-12-10)
+
+Row C-8. **Existing code (rules 19c, 19d):** natively `-D NAME=VALUE` (design note 157: the driver's option, the module
+parser's `ApplyBuildFlag`); the VM's `when` reads a file's top-level `const bool` flags from its tokens (`BoolFlag`).
+Note 157 left "`-D` for `okayscript script`" not done.
+
+**What changed.**
+- One reader of the option for both commands: `okayscript::ReadBuildFlag` (Parser.hpp: the name and the value, `true`
+  when there is none, and the usage refusals: no plain name, a build constant the compiler sets), used by the native
+  driver and by the VM command line; and one reading of the value, `BuildFlagValueKind` (Lexer.hpp: `true`/`false`, a
+  whole number, a number with a fraction, else text), used by the native `ApplyBuildFlag` and the VM. Both copies of
+  that code in `Driver.cpp` and `ModuleParser.cpp` were replaced by the calls.
+- `okayscript script -D NAME=VALUE file.okay` (also `-DNAME=VALUE`, `-D NAME`): the flags go to the next parse only
+  (`NextProgramBuildFlags`, taken by `ParseSource`), so a module the program imports later is not changed. Before the
+  program is read, the value tokens of its top-level `const [type] NAME = ..` become VALUE's, placed where the written
+  value was: a `const bool` flag then steers `when` as it does natively, a value that does not suit the type is the
+  reader's own OS2002 at that place (`2:20: expected long, found string_view`, as natively), and a name with no
+  top-level constant is OS2099 at 1:1 with the native words.
+- `run_both.sh` gives a test's `.flags` file to both commands.
+- Nothing changes while running; speed is unchanged (the tokens are changed only when a flag is given).
+
+**Tests.** `tests/both/agree/build_flags` (with `.flags`: a bool flag in `when`, a long, a text and a negative
+double), `tests/both/refuse/build_flag_unknown`, `build_flag_wrong_type` (with `.flags`); the CLI usage cases
+(`tests/okayscript_cli/usage_no_args`, `script_alone`, `limit_bad_value`) show the new option.
+
+**Written from, and IP.** Written from our own design note 157 and the general idea of command-line defines. No other
+project's code. **Possible IP conflicts:** none found.
+
+## 196. Locals and fields of a function type, and a function as a value, in the script VM (2026-12-10)
+
+Row S-75. **Existing code (rules 19c, 19d):** design note 193 read a parameter of a function type
+(`SkipFunctionType`); the VM's function values (`{"__fn": name}`, `CallValue`, the module exports and event
+subscriptions of design note 73 already make them); a field holding a lambda is called as `o.apply(v)` (CallMethod).
+
+**What changed.**
+- **Locals:** `(long) => long f = (long x) => x + 1` was read as a lambda statement followed by `f = ..`, which made
+  `f` a new global with no declaration (no name checks, and outside the block rules of note 144). `FunctionTypeDeclAhead`
+  steps over the type when a name follows it and then `=`, `;`, `}` or the line's end, and the declaration is read as a
+  `var` one; with no value it is "set before it is read" (note 145), as natively.
+- **Fields:** `public (long) => long apply` in a struct or class was "'public' doesn't start a field"; modifiers before
+  `(` are stepped over and the field is kept (its value any function value; `Op((long x) => x * x, "square")` and
+  `o.apply = Twice` work).
+- **A function named on its own is a value** under the typed number model: where a name is no variable, a script
+  function's name gives `{"__fn": name}` (`LoadName`), so `f = Twice`, `var h = Twice` and `Apply(Twice, 7)` run as
+  natively. A generic one without type arguments is OS2011 with the native words. The engine's rules are unchanged
+  (a function there is still not a value: `test_errors`).
+- Speed: only the path of a name that is no variable changed (before: an error).
+
+**Not done:** a method as a value (`p.Scaled`) is in neither compiler yet (natively OS2010 "P has no field"); it needs
+the native checker to bind a copy of a struct (or the object of a class) first. `List<(long) => long>` is a parse error
+on both sides.
+
+**Tests.** `tests/both/agree/function_type_values` (locals with and without a value, two parameters, a struct's and a
+class's field, a function given to a function-type parameter, `var h = Twice`); `function_value` moved from
+`vm_refuses/` to `agree/`; `tests/both/refuse/function_value_generic` (OS2011).
+
+**Written from, and IP.** Written from our native compiler's rules for function values (design notes 151 and 156) and
+the VM's own function values, in our own words. **Possible IP conflicts:** none found.
+
+## 197. `x[i]` through `Get`, the OS2065 shape checks in the script VM; `import okay.math` after main's library (2026-12-10)
+
+Row S-93. **Existing code (rules 19c, 19d):** design note 191 made the operator methods (`Plus` .. `Compare`,
+`Negate`) the VM's operators (`ClassOperator`, `NegateObject`) and left `Get`/`At` and the OS2065 checks native only;
+the native rules are `Check.cpp` `OperatorCall` and the `Index` case.
+
+**What changed.**
+- **One shape check**, `BasicRuntime::OperatorShape` (Runtime.ipp), used by `ClassOperator`, `NegateObject` and the
+  index read under the typed number model, with the native words: one parameter (none for `Negate`) read through
+  `this`, not `ref this`; `Equals` returns bool; `Compare` a signed whole number; `Get` has a `ref` result. It runs when
+  the operator runs (the native compiler checks while compiling), so a refusal names the same line.
+- **`x[i]` on a struct or class with `Get`** reads `x.Get(i)` (`IndexRead`); the engine's rules keep reading a field by
+  its name. `function Get(this, unsigned long i) -> ref long` is read (`-> ref T` is kept as `FunctionDecl::refResult`
+  and the value is returned, which for a read is the same); a `ref` result on any other function is refused at the
+  word `ref`, rather than run on a copy. `x[i] = v` and `x[i] += v` through `At` are refused with their line: the VM
+  has no `ref` results yet.
+- **Bytecode format 1.8:** a function's flags byte may have 2 (a `Get` method's `ref` result); 1.0 to 1.7 files load.
+- **Merging main (#1724, the library in the VM) found:** the types branch read `import okay.math` as nothing (its
+  constraint names only), so after main's library came in, `math.Sqrt` in a script was "call to undefined function".
+  `import okay.math` now goes to the library import like the other `okay.` modules; its constraint names are still read
+  from the file first (`both/agree/lib_math`, `refuse/lib_math_whole_number`, `panic/lib_math_abs_smallest`, the
+  wiki's example in Scripts and Programs).
+
+- **Found on the way (a VM bug, also under the engine's rules):** a field followed on the next line by a method
+  without `public` (`public long x` then `function Twice(this) ..`) was dropped: the member reader took the field's
+  words for the modifiers of the next line's `function`, so the struct had no fields (`P(1)` was "made from its fields
+  in order ()"). The words are modifiers only on the line of `function` or `var` now.
+
+- **Speed (rule 2b).** Measured with callgrind on five script loops (arithmetic, calls, a read 50 calls deep, a list,
+  text), against this branch's start (bf19dcfbb): the merged generic-call setup (design note 153) built an empty text
+  and two empty lists on every call (+1% on the call loop); it is now made only for a generic function's call
+  (`InvokeCall`'s `GenericCall`). Result: arithmetic -1.0%, calls +0.35%, the deep read -63% (design note 194's
+  lookup stops at the call), the list -0.2%, text +0.04%.
+
+**Tests.** `tests/both/agree/operator_get_shape` (`g[0]`, `g[i]`, `==`, `!=`, `<`), `field_before_private_method`;
+`test_bytecode` (format 1.8); `tests/both/refuse/
+operator_compare_shape`, `operator_equals_shape`, `operator_get_shape` (OS2065 on both sides);
+`tests/both/vm_refuses/operator_at` (`c[1] = 20`), `ref_result_not_get`.
+
+**Written from, and IP.** Written from our native compiler's `OperatorCall` and index rules, in our own words.
+**Possible IP conflicts:** none found.
+

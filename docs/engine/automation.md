@@ -201,21 +201,131 @@ same functions as the Okay API's `World` area. A road's SplineMesh is rebuilt wh
 numbered over the written ones only (a plant layer's chunks left gaps), so undo and redo (which replay the scene as
 text) work over a scene with roads and forests.
 
+## Coding: script files end to end (round 6, owner 2026-12-10)
+
+Owner, 2026-12-10: "I want it to work so well it can model stuff and code." Audit part C3. The `script.*` group grew
+from running throw-away code (script.run) to writing the game's own scripts:
+- `script.write` (create or replace a file; a new one starts from the starter script), `script.edit` (exact text or
+  line ranges, all or none), `script.read` (numbered lines): each change is ONE undo step (the file rides on it through
+  `Host::RecordFileEdit`, with the objects that run the file), the answer is a diff (our own line diff: the longest
+  common run of lines) and the check. Objects that run the file take the new text (`ScriptComponent::LoadSource`, or
+  `HotSwap` while playing); text that does not compile is saved but never replaces a working script on an object.
+- `script.check` (moved here from the command-line group; works with no project and on text): the language's own parser
+  (`IScriptVM::ValidateAll`, every error with line and column), the API check shared with api.check
+  (`CheckOkayApiCalls`: unknown `Okay.<Area>.<name>` names with the nearest real one or the area's calls, argument counts,
+  component types, OkayScript functions defined nowhere), another engine's names (`FindRemovedApiUses`), and an event function one
+  or two letters off a real hook (`on_clik`). Each problem carries the line's code.
+- `script.attach` / `script.detach`: a Script component that runs the file, with per-object settings.
+- `play.test` (editor): Play, N frames or seconds with keys, clicks on objects (pressed at the object's middle as the
+  main camera sees it, so `Scene::DispatchPointer` sends `on_click`) and the mouse, then the run's errors, warnings and
+  script output from the log, the watched objects' position, turn and colour, and Stop. It is play.step's job with a
+  report added (one job class).
+- The registry's `scriptApi` section lists the hooks too (`hook.on_click` ...); the summary (the assistant's prompt and
+  MCP's instructions) teaches write - check - attach - play.test - read - fix, the OkayScript shape (variables, event
+  functions, `Okay.<Area>.<name>(args, target)`), every hook and area, and `registry_get {section: scriptApi, filter}`.
+- C# goes through the same commands where the build has it (`CreateScriptVM("csharp")`); not built here.
+
+## Modeling things people recognise (round 6)
+
+Audit part C4. `model.build` (parts with real sizes, colours, smooth shading and model.apply steps under one object,
+ONE undo step), `model.measure` (sizes from the model's foot, floating parts, mesh checks, the real thing's usual sizes
+with `as`), `model.template.make` taking a plain word ("chair", "car", "table lamp": a template's start design or a
+parts recipe; `model.template.list` lists the words), and `viewport.screenshot` `sides` (up to six framed views in one
+picture). The prompt teaches block out - measure - look - refine. Geometry the modeling system lacks is listed in the
+audit's C4 for the modeling system's own work.
+
+## The real picture (round 6)
+
+`viewport.screenshot` asks `Host::CaptureView` first: the running editor draws with OkayRenderer
+(`ViewCaptureHook()`, set in `editor/main.cpp`; at most 1280 x 720 a view; between frames), with the same view maths as
+the software picture (`testing::SceneViewFor`). Headless hosts, bigger pictures and failures use the software renderer;
+the answer names the renderer (`renderer` asks for one). Audit part C5. `isolate` draws the framed object alone on
+grey (every other Mesh Renderer off while it draws); `compareTo` compares with an earlier picture of the same size
+(changed pixels, the changed box, a picture of the change: `testing::CompareImages`).
+
+## Transactions and checkpoints (round 6, Core lane)
+
+Tracker rows C-3 to C-5 (`docs/design/automation_capabilities.md`). `automation.batch`: several commands in one call
+as ONE undo step; atomic by default: every step is checked first (it exists, its parameters fit the schema, it can be
+undone: `scene.save`, `play.*` and other changing commands without undo are refused unless `atomic` is false), and when
+a step fails the steps before it are undone (one Undo of the batch's step). `undo.checkpoint {name}` marks the history;
+`undo.rollback {name}` undoes everything after it, refused when the history no longer reaches it (a new scene, steps
+undone past it, or more steps than the history keeps). Both are in `editor/AutomationEditor.cpp` on `EditorState`'s undo.
+
+## Scripting tools (round 6, the Scripting lane, owner 2026-12-10)
+
+Deep access to scripts and visual scripts for an outside AI, OkayBuilder, scripts and other programs
+(`docs/design/automation_capabilities.md`, section S). Every piece is a command in the one table and calls the system that
+does the work:
+- **Discovery.** `api.describe` gives one OkayEngine API entry with its whole signature in every language
+  (`OkayApiSignature`: `Okay.Transform.move_by(offset: vector, target: object = self) -> none`, `moveBy` in JavaScript,
+  `MoveBy` in C#), an area's functions or a hook; any spelling finds it, a wrong one answers with the nearest real name.
+  `api.functions` takes a `language` and then adds each entry's name and signature in that language.
+- **A call to an API that does not exist is always caught before it runs.** `CheckOkayApiCalls` (okay/Scripting/OkayApi.hpp,
+  on the same tokens as `FindRemovedApiUses`) flags, for every language, a name after `Okay.` that the API lacks (with "did
+  you mean"), too few or too many arguments (a vector may be three numbers), a component type given as text that no
+  component has, and in OkayScript a plain call of a function defined nowhere (not in the script, the language's built-ins
+  or the shared table). `api.check` adds the language's own parser (`IScriptVM::ValidateAll`) and lists every API call
+  with its place. `script.sandbox` and `script.make_test` refuse a script with check errors unless `check` is false. The
+  repository's example game scripts are checked in the test so the check does not cry wolf.
+- **Structure and references.** `script.project` scans the project's scripts, graphs, scenes and prefabs: what each script
+  defines (functions, hooks), which API functions it calls, which events, stored values, objects, tags, component types,
+  prefabs and scenes it names (text arguments of the API calls), its check errors, the scenes that name it and the open
+  scene's objects that run it; for graphs their blocks by type, wires, variables and checker errors. `script.impact <name>`
+  lists every use of a name (any API spelling, a function, an event, a stored value, an object, a tag, a file, a block
+  type) with file and line, where it is defined, and the open scene's objects that run it or carry it: what can break.
+- **A controlled place.** `script.sandbox` runs a game script on one object in a scene of its own (empty, or a copy of the
+  open scene, which is never changed) through `okay::testing::PlayTest` (deterministic frames, injected keys, the log
+  caught): N frames, calls of its functions and keys at given frames, settings applied as the Inspector applies them, a
+  step budget per frame (OkayScript's `StepBudget`; Lua and JavaScript per call) and a wall-clock limit between frames.
+  The answer: output by frame, each error with its frame, line, the call stack and the variables where it happened (the
+  script debugger's stop on errors, `okay/Scripting/ScriptDebug.hpp`, borrowed for the run and given back), the script's
+  variables at the end, its object's state and the time per frame. The process-wide store (`Okay.Store.set_global`) is not
+  reset between runs; the scene store is new for every run.
+- **Profiling.** `profile: true` steps through every statement with the same debugger: statements per function and line
+  are exact; times are taken between statements while stepping, so they are slower than a normal run (said in the answer).
+- **Tests.** `.okaytest` files are JSON (our own format): the sandbox's parameters (`script` file, `source`, or `module`;
+  `frames`, `objects`, `settings`, `input`, `calls` ...) and `expect`: `no_errors`, `global` (equals / above / below, numbers
+  within `within`), `output_has` / `output_lacks`, `store`, `call` (a function's answer at the end), `exists`, `active`,
+  `position`, `tag` (the script's object or a named one). `script.test` runs files, one inline test, a module's own test or
+  every `.okaytest` of the project and answers with each check's wanted and got. `script.make_test` writes a test from a
+  clean run (its variables and its object's place at the end), checks that it passes, and is one undo step.
+- **Modules.** `script.modules` is one list: the tested OkayScript modules (`engine/src/Automation/ScriptModules.cpp`:
+  health, score, pickup, inventory, door, patrol, checkpoint, dialogue trigger; each with its settings, parts, functions,
+  events and its own test) and OkayBuilder's rules (`vs.build`). `script.add_module` writes one into the project and, with
+  an object, puts it there with its settings and parts, one undo step.
+- **Graphs.** `vs.generate` makes a whole graph (or a part beside what is there) in one call: blocks with names of your own,
+  typed input values by pin label, wires by pin number or label checked as `vs.connect` checks them (one function,
+  `Wire`), laid out in columns along the flow (`VsArrangeBlocks` with OkayBuilder's size estimate); then the graph checker
+  runs, and any error on the new blocks refuses the whole call with nothing written. `vs.arrange` lays out a graph;
+  `vs.to_script` is the editor's OkayScript export (`CompileToOkayScript`) with its own `api.check`. There is no
+  script-to-graph command yet.
+
 ## Where the commands live (each calls the system that already does the work)
 
 | Group | File | Calls |
 |---|---|---|
 | automation, api, script, scene (info, hierarchy, find, validate), object.inspect, component, transform, physics, anim, viewport, log | `engine/src/Automation/EngineCommands.cpp` | ScriptApiRegistry, ScriptBindings (generated classes), PropertyRegistry, Scene, Physics3D/2D, Animator, AnimStateMachine, `testing::RenderSceneToImage` + `ImageWrite` |
 | scene (new, open, save, state), object, editor.select, prefab, undo, play, ui | `editor/AutomationEditor.cpp` | EditorState, SceneSerializer, `GetUIScreenRect`, PlayTest's input order |
-| model (guide, ops, apply, info, faces, pick, check, shape, template.list / make / set / randomise / check, save, parts) | `editor/AutomationModeling.cpp` | the table of modeling operations (`modeling::RunModelOp`), read-back (`DescribeFaces`, `PickFaces`, `SummariseMesh`, `CheckMesh`), the Mesh shapes, Guided creation (`guided::Create`, `Regenerate`, `Validate`), Model Files, `FitColliders`; the mesh-only half of each is `oked::automation::modelcmd` (feature map 3.14) |
+| model (guide, ops, apply, info, faces, pick, check, shape, template.list / make / set / randomise / check, save, parts, repair, views, compare, bake, lod, collision, separate, rig, material) | `editor/AutomationModeling.cpp` | the table of modeling operations (`modeling::RunModelOp`), read-back (`DescribeFaces`, `PickFaces`, `SummariseMesh`, `CheckMesh`, `RepairMesh`), the Mesh shapes, Guided creation (`guided::Create`, `Regenerate`, `Validate`), Model Files, `FitColliders`, views and outline comparison (`ViewModel`, `CompareSilhouettes`), baking (`BakeTextures`, `BakeVertexAO`), `LODGroup::Generate`, the 3D colliders, `guided::RigObject`, `ProcTexture`; the mesh-only half of each is `oked::automation::modelcmd` (feature map 3.14; what is tested is tracked in `docs/design/automation_capabilities.md`, M and MV) |
 | vs (node_types, inspect, create, add_node, connect, set_node, remove_node) | `editor/AutomationVs.cpp` | the Visual Script editor's model (`VsEditGraph`, pin types), `vs::ValidateGraphText` |
+| project, scene.list/check, vs.list/check, asset, build, cli.run | `tools/okay-cli/AutomationCli.cpp` | `okaycli::Main` with `--json` (the okay command line's own code) |
+
+| model (guide, ops, apply, info, faces, pick, check, shape, template.list / make / set / randomise / check, save, parts) | `editor/AutomationModeling.cpp` | the table of modeling operations (`modeling::RunModelOp`), read-back (`DescribeFaces`, `PickFaces`, `SummariseMesh`, `CheckMesh`), the Mesh shapes, Guided creation (`guided::Create`, `Regenerate`, `Validate`), Model Files, `FitColliders`; the mesh-only half of each is `oked::automation::modelcmd` (feature map 3.14) |
+| vs (node_types, inspect, create, add_node, connect, set_node, remove_node, generate, arrange, to_script) | `editor/AutomationVs.cpp` | the Visual Script editor's model (`VsEditGraph`, pin types), `vs::ValidateGraphText`, `VsArrangeBlocks`, `CompileToOkayScript` |
 | project, scene.list/check, script.check, vs.list/check, asset, build, cli.run | `tools/okay-cli/AutomationCli.cpp` | `okaycli::Main` with `--json` (the okay command line's own code) |
 | op.list, op.run, op.<menu item id> | `editor/AutomationOps.cpp` | the menu models, main.cpp's menu functions (`Hooks()`), `editor/MenuActions.cpp`, the toolbar model (`ToolbarModel.hpp`) |
 | job, light, nav, material, terrain, animgraph, timeline | `engine/src/Automation/SystemCommands.cpp` | the host's JobTable, SceneLightBake, NavMeshSurface::StartBake / PollBake, Material (.okaymat), Terrain's brushes, AnimStateMachine, Sequence (.okayseq) |
+| automation.batch, undo.checkpoint / rollback | `editor/AutomationEditor.cpp` | `Registry::Validate` / `Run`, `EditorHost::BeginEdit` / `EndEdit`, `EditorState::Undo` |
 | prefab.open / save / revert / close / state, editor.tools | `editor/AutomationEditor.cpp` | EditorState's prefab mode (OpenPrefab, SavePrefab, RevertPrefab, ClosePrefab), the toolbar model |
 | world.*, scene.environment, view.* | `engine/src/Automation/WorldCommands.cpp` | `okay::world` (WorldBuild.hpp), `Scene::RenderSettings`, `Host::EditorView` / `SetEditorView` |
 | registry.get | `engine/src/Automation/EngineRegistry.cpp` | the command table, component.types / describe, `OkayApiEntries`, `world::Kinds`, the asset type table |
 | script.run | `engine/src/Automation/ScriptRun.cpp` | `CreateScriptVM` (OkayScriptVM, LuaScriptVM, JavaScriptVM), the shared script table |
+| script.read / write / edit / check / attach / detach | `engine/src/Automation/ScriptCommands.cpp` | `CreateScriptVM` + `ValidateAll`, `OkayApiUnknownName`, `FindRemovedApiUses`, `OkayApiHooks`, `StarterScriptSource`, `ScriptComponent`, `WriteAssetText` |
+| model.build, model.measure, the words model.template.make takes | `editor/AutomationModelBuild.cpp` | `modelcmd::Shape` / `Apply`, `Mesh::ComputeAutoSmoothNormals`, `CheckMesh`, `world::ObjectBounds`, the guided templates |
+| play.test | `editor/AutomationEditor.cpp` | play.step's `PlayStepJob` with clicks and a report, `Camera::WorldToScreen`, the log ring |
+
+| api.describe / check, script.project / impact / sandbox / test / make_test / modules / add_module | `engine/src/Automation/ScriptTools.cpp`, `ScriptModules.cpp` | `OkayApiSignature`, `CheckOkayApiCalls`, `IScriptVM::ValidateAll`, `testing::PlayTest`, `scriptdbg::ScriptDebugger`, `VsEditGraph`, OkayBuilder's rules |
 
 `component.call`, `component.get/set` and `script.call` reach every bound class and method (the generated script
 bindings, the same table OkayScript, C# and visual scripts use) and every Inspector property, so most of the engine

@@ -1,0 +1,5 @@
+// `when` tests a `const bool`, not another constant (OS2099)
+const long LEVEL = 2
+when LEVEL {
+    print(LEVEL)
+}

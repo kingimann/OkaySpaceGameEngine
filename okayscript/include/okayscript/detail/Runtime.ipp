@@ -267,10 +267,14 @@ template <class V> bool AssignIn(BasicEnvironment<V>& e, const std::string& n, c
 }
 } // namespace detail
 // Every scope on the stack is searched, innermost first, then the globals (dynamic scoping, as in the engine): a
-// function also sees the locals of the functions that called it, and a lambda the locals of whoever calls it.
-// Then the shared statics, then (inside a method) the fields of the object it runs on.
+// function also sees the locals of the functions that called it, and a lambda the locals of whoever calls it. Under
+// the typed number model a named function's call is a boundary (CallBoundary, design note 194): after it come
+// the globals only, as natively. Then the shared statics, then (inside a method) the fields of the object it runs on.
 template <class V> void BasicRuntime<V>::Assign(const std::string& n, const V& v) {
-    for (auto it = scopes.rbegin(); it != scopes.rend(); ++it) if (detail::AssignIn(*it, n, v)) return;
+    for (auto it = scopes.rbegin(); it != scopes.rend(); ++it) {
+        if (detail::AssignIn(*it, n, v)) return;
+        if (CallBoundary(*it)) it = std::prev(scopes.rend(), 2);   // next: the globals
+    }
     if (statics && detail::AssignIn(*statics, n, v)) return;
     if (auto* f = SelfField(n)) { WriteField(self, *f, v); return; }
     if (SelfProperty(n)) { SetMember(self, n, v, false); return; }   // design note 75: `Hp = 4` in a method runs its `set`
@@ -299,7 +303,10 @@ template <class V> int DeclaredSlot(const BasicEnvironment<V>& e, const std::str
 } // namespace detail
 template <class V> void BasicRuntime<V>::AssignCached(const std::string& n, const V& v, NameCache& cache) {
     for (auto it = scopes.rbegin(); it != scopes.rend(); ++it) {
-        if (!detail::AssignIn(*it, n, v)) continue;
+        if (!detail::AssignIn(*it, n, v)) {
+            if (CallBoundary(*it)) it = std::prev(scopes.rend(), 2);   // next: the globals (design note 194)
+            continue;
+        }
         const int i = it->chunk ? detail::DeclaredSlot(*it, n) : -1;
         if (i >= 0) { detail::FillCache(&cache, &it->slots[i], it->slotState[i] == kDeclared, varEpoch); return; }
         auto f = it->vars.find(n);
@@ -343,6 +350,7 @@ template <class V> const V* BasicRuntime<V>::Lookup(const std::string& n, NameCa
             unsigned char kind = 0;
             if (V* b = detail::BoxFind(it->env, n, &kind)) { detail::FillCache(cache, b, kind == 0, varEpoch); return b; }
         }
+        if (CallBoundary(*it)) it = std::prev(scopes.rend(), 2);   // next: the globals (design note 194)
     }
     if (statics && !statics->vars.empty()) { auto f = statics->vars.find(n); if (f != statics->vars.end()) return &f->second; }
     return nullptr;
@@ -394,14 +402,38 @@ template <class V> const UserClass* BasicRuntime<V>::FindClass(const std::string
     auto it = classes.find(name);
     return it == classes.end() ? nullptr : it->second;
 }
+template <class V> bool BasicRuntime<V>::ClassImplements(const std::string& type, const std::string& iface) const {
+    std::vector<const UserClass*> todo;   // its classes, then the interfaces they name and those extend (design note 156)
+    for (const UserClass* c = FindClass(type); c && todo.size() < 64; c = BaseOf(*c)) todo.push_back(c);
+    for (std::size_t n = 0; n < todo.size() && n < 256; ++n) {
+        if (todo[n]->isInterface && todo[n]->name == iface) return true;
+        for (const std::string& i : todo[n]->interfaces) {
+            if (i == iface) return true;
+            if (const UserClass* ic = FindClass(i)) todo.push_back(ic);
+        }
+    }
+    return false;
+}
 template <class V> const UserClass* BasicRuntime<V>::BaseOf(const UserClass& c) const {
     return c.base.empty() ? nullptr : FindClass(c.base);
 }
 template <class V>
 const MethodDef* BasicRuntime<V>::FindMethod(const UserClass* c, const std::string& name, const UserClass** owner) const {
+    const UserClass* first = c;
     for (int guard = 0; c && guard < 64; c = BaseOf(*c), ++guard) {
         auto it = c->methods.find(name);
         if (it != c->methods.end()) { if (owner) *owner = c; return &it->second; }
+    }
+    // a default body of an interface it implements (design note 156), the nearest first: its own, then their bases
+    std::vector<const UserClass*> todo;
+    for (const UserClass* k = first; k && todo.size() < 64; k = BaseOf(*k))
+        for (const std::string& i : k->interfaces)
+            if (const UserClass* ic = FindClass(i)) todo.push_back(ic);
+    for (std::size_t n = 0; n < todo.size() && n < 256; ++n) {
+        auto it = todo[n]->methods.find(name);
+        if (it != todo[n]->methods.end()) { if (owner) *owner = todo[n]; return &it->second; }
+        for (const std::string& b : todo[n]->interfaces)
+            if (const UserClass* ic = FindClass(b)) todo.push_back(ic);
     }
     return nullptr;
 }
@@ -535,6 +567,31 @@ template <class V> V BasicRuntime<V>::MakeInstance(const std::string& type, std:
         }));
     }
     (*inst.AsMap())["__class"] = V{type};
+    // `Box<long> { v = 5 }`, `Box<long>(5)` (design note 153): the type arguments come last, named "__tp_<name>"
+    std::vector<std::string> typeArgs, ownNames;
+    if (names && !c.typeParams.empty()) {
+        ownNames = *names;
+        typeArgs.assign(c.typeParams.size(), std::string());
+        while (!ownNames.empty() && ownNames.back().compare(0, 5, "__tp_") == 0 && !args.empty()) {
+            for (std::size_t t = 0; t < c.typeParams.size(); ++t)
+                if (ownNames.back() == "__tp_" + c.typeParams[t]) typeArgs[t] = args.back().IsString() ? args.back().AsString() : "";
+            ownNames.pop_back();
+            args.pop_back();
+        }
+        names = &ownNames;
+    }
+    struct TypedFields {   // once the object is made, each field written as a type parameter is converted
+        const UserClass& c; V& inst; const std::vector<std::string>& types;
+        void Apply() const {
+            if (types.empty()) return;
+            for (const FieldDef& f : c.fields)
+                if (f.typeParam >= 0 && (std::size_t)f.typeParam < types.size()) {
+                    auto& slotV = (*inst.AsMap())[f.name];
+                    const std::string& t = types[(std::size_t)f.typeParam];
+                    slotV = IsNullish(slotV) && !f.HasInit() ? detail::GenericZero<V>(t) : detail::GenericArg<V>(t, slotV);
+                }
+        }
+    } typedFields{c, inst, typeArgs};
     // `P { x = 1 }` (design note 127): the parser marks a struct literal with the first name "{"
     const bool literal = names && !names->empty() && (*names)[0] == "{";
     // The fields of the classes it extends first (the furthest base first), each starting value worked out with
@@ -556,6 +613,7 @@ template <class V> V BasicRuntime<V>::MakeInstance(const std::string& type, std:
         std::vector<V> values(args.begin() + 1, args.end());
         std::vector<std::string> fieldNames(names->begin() + 1, names->end());
         FromFields(c, inst, values, &fieldNames);
+        typedFields.Apply();
         return inst;
     }
     // Its constructor for this many values; a class with no constructors of its own uses its base's.
@@ -582,6 +640,14 @@ template <class V> V BasicRuntime<V>::MakeInstance(const std::string& type, std:
         detail::SelfScope<V> scope(*this, inst, type, withCtors);
         FunctionDecl& decl = const_cast<MethodDef&>(ct->second).decl;
         if (decl.name.empty()) decl.name = withCtors->name;
+        if (!typeArgs.empty() && withCtors == &c)   // `Cell<double>(2)`: a parameter written `T x` takes T's type (note 153)
+            for (std::size_t a = 0, next = 0; a < args.size(); ++a) {
+                const std::string nm = names && a < names->size() ? (*names)[a] : std::string();
+                std::size_t i = nm.empty() ? next++ : std::find(decl.params.begin(), decl.params.end(), nm) - decl.params.begin();
+                if (i < decl.paramTypeParam.size() && decl.paramTypeParam[i] >= 0 && !(decl.paramTypeParam[i] & 0x40) &&
+                    (std::size_t)decl.paramTypeParam[i] < typeArgs.size())
+                    args[a] = detail::GenericArg<V>(typeArgs[(std::size_t)decl.paramTypeParam[i]], args[a]);
+            }
         Invoke(decl, args, names);
     } else if (!args.empty() && withCtors->ctors.empty() && c.base.empty()) {
         FromFields(c, inst, args, names);   // `P(1, 2)`, `P(y: 2)`: no constructor, made from its fields (as natively)
@@ -589,6 +655,7 @@ template <class V> V BasicRuntime<V>::MakeInstance(const std::string& type, std:
         throw RuntimeError(type + " has no constructor that takes " + std::to_string(args.size()) +
                            (args.size() == 1 ? " value" : " values"), 0);
     }
+    typedFields.Apply();
     return inst;
 }
 // A class with no constructor (and no base) made from values for its fields, as the native compiler makes a struct or
@@ -837,11 +904,69 @@ template <class V> bool BasicRuntime<V>::ClassOperator(Tok op, const V& a, const
             return true;
         }
     }
-    return false;
+    // The native spelling (design note 191, as natively Check.cpp OperatorCall): a method of the left side with a fixed
+    // name. `a + b` is a.Plus(b) (Minus, Times, Divide, Remainder), `a == b` a.Equals(b) (`!=` its opposite), and
+    // `a < b` a.Compare(b) < 0 (`<= > >=` the same way).
+    if (!detail::IsClassInstance(a)) return false;
+    const char* method = nullptr;
+    switch (op) {
+        case Tok::Plus: method = "Plus"; break; case Tok::Minus: method = "Minus"; break;
+        case Tok::Star: method = "Times"; break; case Tok::Slash: method = "Divide"; break;
+        case Tok::Percent: method = "Remainder"; break; case Tok::Eq: case Tok::Ne: method = "Equals"; break;
+        case Tok::Lt: case Tok::Gt: case Tok::Le: case Tok::Ge: method = "Compare"; break;
+        default: return false;
+    }
+    if (!FindMethod(ClassOf(a), method)) {
+        // natively OS2012 while compiling; the engine's rules keep their old answer
+        if (detail::TypedNumbersOn() && op != Tok::Eq && op != Tok::Ne && !b.IsString())
+            throw RuntimeError(std::string("error OS2012: `") + (sym + 8) + "` on " + ClassOf(a)->name +
+                               " needs a method `" + method + "` (operators on structs are methods with fixed names: Plus, "
+                               "Minus, Times, Divide, Remainder, Negate, Equals and Compare)", 0);
+        return false;
+    }
+    if (detail::TypedNumbersOn()) OperatorShape(ClassOf(a), method, sym + 8);   // OS2065, as natively (note 197)
+    std::vector<V> args{b};
+    V r = CallMethod(a, method, args, true);
+    if (op == Tok::Eq) out = V{r.AsBool()};
+    else if (op == Tok::Ne) out = V{!r.AsBool()};
+    else if (op == Tok::Lt || op == Tok::Gt || op == Tok::Le || op == Tok::Ge) {
+        const double n = r.AsFloat();
+        out = V{op == Tok::Lt ? n < 0 : op == Tok::Gt ? n > 0 : op == Tok::Le ? n <= 0 : n >= 0};
+    } else out = std::move(r);
+    return true;
+}
+// The shape a method must have to be an operator (natively Check.cpp OperatorCall, OS2065; design note 197): one
+// parameter (none for Negate, `[ ]`'s Get one index) read through `this`, not `ref this`; Equals returns bool, Compare
+// a signed whole number. `op` is the operator's spelling for the message.
+template <class V> void BasicRuntime<V>::OperatorShape(const UserClass* c, const char* method, const char* op) {
+    const UserClass* owner = nullptr;
+    const MethodDef* m = FindMethod(c, method, &owner);
+    if (!m) return;
+    const FunctionDecl& d = m->decl;
+    const std::string display = (owner ? owner->name : c->name) + "." + method;
+    const std::string name(method);
+    const bool unary = name == "Negate";
+    if (d.params.size() != (unary ? 0u : 1u) || d.refThis || (name == "Get") != d.refResult)
+        throw RuntimeError("error OS2065: `" + display + "` cannot be the `" + op + "` operator: it is written `function " +
+                           name + (name == "Get" ? "(this, I index) -> T`" : unary ? "(this) -> T`" : "(this, T other) -> T`"), 0);
+    const unsigned char k = (unsigned char)(d.returnKind & 0x0F);
+    if (name == "Equals" && k != KBool)
+        throw RuntimeError("error OS2065: `" + display + "` cannot be the `" + op + "` operator: it must return bool", 0);
+    if (name == "Compare" && k != KInt && (k < KI8 || k > KI64))
+        throw RuntimeError("error OS2065: `" + display + "` cannot be the `" + op + "` operator: it must return a signed "
+                           "integer (below 0, 0 or above 0)", 0);
+}
+template <class V> bool BasicRuntime<V>::NegateObject(V& v) {
+    if (classes.empty() || !detail::IsClassInstance(v) || !FindMethod(ClassOf(v), "Negate")) return false;
+    if (detail::TypedNumbersOn()) OperatorShape(ClassOf(v), "Negate", "-");   // design note 197
+    std::vector<V> none;   // `-a` is a.Negate() (design note 191, as natively)
+    v = CallMethod(v, "Negate", none, true);
+    return true;
 }
 template <class V> bool BasicRuntime<V>::IsType(const V& v, const std::string& type) {
     if (detail::IsClassInstance(v)) {
         for (const UserClass* c = ClassOf(v); c; c = BaseOf(*c)) if (c->name == type) return true;
+        if (const UserClass* c = ClassOf(v); c && ClassImplements(c->name, type)) return true;   // an interface (note 156)
         return type == "object";
     }
     if (type == "null") return IsNullish(v) && !v.IsBool();
@@ -1111,7 +1236,29 @@ V BasicRuntime<V>::InvokeCall(const FunctionDecl& fn, const V* args, std::size_t
     BumpVars();
     detail::PopScope<V> pop{*this};
     const std::size_t np = fn.params.size();
-    if (!names) {
+    // A generic function's call (design note 153): its arguments in their places and the type `-> T` stands for. Kept
+    // apart so a plain call builds none of it (design note 197: three empty containers per call were 1% of a call loop).
+    struct GenericCall {
+        std::string resultType;
+        std::vector<char> present;
+        std::vector<V> slot;
+    };
+    std::unique_ptr<GenericCall> generic;
+    if (!fn.typeParams.empty()) {
+        generic = std::make_unique<GenericCall>();
+        std::vector<V> given(args, args + argc);
+        detail::PlaceArgs<V>(fn.params, given, names, generic->present, generic->slot, what());
+        generic->resultType = detail::BindTypeParams<V>(fn, generic->slot, generic->present, argc,
+            [this](const std::string& t, const char* m) { return ClassHasMethod(t, m); },
+            [this](const std::string& t, const std::string& i) { return ClassImplements(t, i); });
+    }
+    if (!fn.paramIface.empty())   // `Shape s` (design note 156): checked where the call is
+        for (std::size_t i = 0, next = 0; i < argc; ++i) {
+            const std::string nm = names && i < names->size() ? (*names)[i] : std::string();
+            const std::size_t p = nm.empty() ? next++ : (std::size_t)(std::find(fn.params.begin(), fn.params.end(), nm) - fn.params.begin());
+            if (p < fn.paramIface.size() && !fn.paramIface[p].empty()) IfaceValue(args[i], fn.paramIface[p]);
+        }
+    if (!names && !generic) {
         // Positional arguments (nearly every call): bind them straight, no slot lists.
         for (std::size_t i = 0; i < np; ++i) {
             const unsigned char k = i < fn.paramKinds.size() ? fn.paramKinds[i] : 0;
@@ -1125,8 +1272,14 @@ V BasicRuntime<V>::InvokeCall(const FunctionDecl& fn, const V* args, std::size_t
         }
     } else {
         std::vector<char> present;
-        std::vector<V> slot, given(args, args + argc);
-        detail::PlaceArgs<V>(fn.params, given, names, present, slot, what());
+        std::vector<V> slot;
+        if (generic) {
+            present.swap(generic->present);
+            slot.swap(generic->slot);
+        } else {
+            std::vector<V> given(args, args + argc);
+            detail::PlaceArgs<V>(fn.params, given, names, present, slot, what());
+        }
         for (std::size_t i = 0; i < np; ++i) {
             const unsigned char k = i < fn.paramKinds.size() ? fn.paramKinds[i] : 0;
             V v;
@@ -1152,6 +1305,7 @@ V BasicRuntime<V>::InvokeCall(const FunctionDecl& fn, const V* args, std::size_t
     if (RunChunk(code, frame.slots, frame.state) == Flow::Return) ret = std::move(retVal);
     curLine = callerLine; curCol = callerCol;
     if (fn.returnKind & 0x0F) ret = CoerceToKind<V>(fn.returnKind, ret, what());
+    if (generic && !generic->resultType.empty()) ret = detail::GenericArg<V>(generic->resultType, ret);
     if (fn.paramRef.empty()) return ret;
     // `ref` parameters (design note 139): their last values go back with the result, one per argument of the call,
     // for the caller's code to write into its places (__ref_result, __ref_out)
@@ -1294,8 +1448,23 @@ V BasicRuntime<V>::Call(const std::string& name, std::vector<V>& args, const std
         V out;
         if (hooks && hooks->CallUnknown(*this, name, args, out)) return out;
         if (name == "delay") return Delay(args, line);   // a task that ends after this many milliseconds (design note 73)
+        if (name == "__iface_value" && args.size() == 2) return IfaceValue(args[0], args[1].AsString());
         throw RuntimeError("call to undefined function '" + name + "'", line);
     }
+}
+// `Shape s = v` and a parameter `Shape s` (design note 156): v must be an object that implements the interface (or
+// nothing); natively OS2062 / OS2002.
+template <class V> V BasicRuntime<V>::IfaceValue(const V& v, const std::string& iface) {
+    const UserClass* c = detail::IsClassInstance(v) ? ClassOf(v) : nullptr;
+    if (c && !IsType(v, iface))
+        throw RuntimeError("error OS2062: expected " + iface + ", found " + c->name + ", which does not implement it (write `" +
+                           (c->isStruct ? "struct " : "class ") + c->name + " : " + iface + "`)", 0);
+    if (!detail::IsClassInstance(v) && !IsNullish(v) && !(v.AsMap() && v.AsMap()->count("__optional"))) {
+        bool lit = false;
+        const std::string t = detail::GenericTypeOf(v, lit);
+        throw RuntimeError("error OS2002: expected " + iface + ", found " + (t.empty() ? std::string(detail::ValueKindName(v)) : t), 0);
+    }
+    return v;
 }
 
 template <class V> V BasicRuntime<V>::CallLambda(const V& f, std::vector<V>& args, const std::vector<std::string>* names) {
@@ -1322,7 +1491,7 @@ template <class V> V BasicRuntime<V>::CallLambdaBody(const V& f, std::vector<V>&
     detail::Frame<V> frame(code);
     V closure = ClosureOf(f);   // the box of the code it was made in (closures)
     scopes.push_back(Env{});
-    { static const std::string kLambda("lambda"); scopes.back().fnName = &kLambda; }
+    scopes.back().fnName = &detail::LambdaScopeName();
     scopes.back().callerLine = callerLine; scopes.back().callerCol = callerCol;
     frame.Attach(scopes.back(), code);
     if (!code.boxNames.empty()) {

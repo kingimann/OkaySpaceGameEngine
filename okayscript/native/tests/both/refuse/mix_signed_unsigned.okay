@@ -1,0 +1,4 @@
+// A signed and an unsigned whole number are not mixed (OS2012, design note 147).
+unsigned int u = 1
+int i = 2
+print(u + i)

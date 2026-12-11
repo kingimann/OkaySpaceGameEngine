@@ -1,0 +1,15 @@
+// `x[i] = v` changes the place At gives (a `ref` result): natively it runs; the VM has no `ref` results yet and
+// refuses it with its line (design note 197).
+struct Cells {
+    public List<long> v
+    public function Get(this, unsigned long i) -> ref long { return v[i] }
+    function At(ref this, unsigned long i) -> ref long { return v[i] }
+}
+function main() {
+    List<long> xs = List<long>()
+    xs.Add(1)
+    xs.Add(2)
+    Cells c = Cells(xs)
+    c[1] = 20
+    print(c[0] + c[1])
+}

@@ -1,5 +1,6 @@
 // Writes one object's Transform and every component record (WriteComponentRecords). Moved unchanged from
 // SceneSerializer.cpp (docs/engine/modularization_plan.md, section 3.1, S1).
+#include "okay/Modeling/Multires.hpp"
 #include "okay/Scene/SceneSerializer.hpp"
 #include "okay/Scene/ComponentSerializer.hpp"
 #include "okay/Modules/ModuleRegistry.hpp"
@@ -399,6 +400,13 @@ void WriteComponentRecords(std::ostream& out, GameObject* go, const ObjectNumber
             for (const EdgeCrease& c : mr->mesh.creases) out << " " << c.a << " " << c.b << " " << c.w;
             out << "\n";
         }
+        // Sculpt mask (one number per vertex) and the multiresolution stack (Modeling/Multires.hpp): optional records.
+        if (mr->mesh.sculptMask.size() == mr->mesh.vertices.size() && !mr->mesh.sculptMask.empty() && !generated) {
+            out << "  meshmask " << mr->mesh.sculptMask.size();
+            for (float v : mr->mesh.sculptMask) out << " " << v;
+            out << "\n";
+        }
+        if (mr->mesh.multires && !generated) out << "  meshmultires " << modeling::MultiresToText(*mr->mesh.multires) << "\n";
         // Per-vertex colours (smooth painting): optional record, follows the geometry so the count lines up.
         if (mr->mesh.HasVertexColors() && !generated) {
             out << "  meshvcolors " << mr->mesh.vertexColors.size();

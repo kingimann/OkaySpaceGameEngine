@@ -1,0 +1,6 @@
+// A repeat body may not hide a variable (OS2004, design note 144).
+long x = 1
+repeat 2 {
+    long x = 2
+    print(x)
+}

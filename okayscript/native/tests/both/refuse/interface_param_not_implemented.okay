@@ -1,0 +1,11 @@
+// The same for a parameter (OS2062)
+interface Shape {
+    function Area(this) -> double
+}
+struct Rock {
+    public long w
+}
+function Look(Shape s) -> double {
+    return s.Area()
+}
+print(Look(Rock { w = 1 }))

@@ -1,0 +1,14 @@
+// A field followed on the next line by a method without `public` (design note 197): the VM read the field's words as
+// modifiers of the method and dropped the field, so `P(1)` was "made from its fields in order ()".
+struct P {
+    public long x
+    function Twice(this) -> long { return x * 2 }
+    public function Show(this) -> long { return Twice() }
+}
+function main() {
+    P a = P(3)
+    print(a.x)
+    print(a.Show())
+    P b = P { x = 5 }
+    print(b.Show())
+}

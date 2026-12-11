@@ -27,6 +27,7 @@ void LODGroup::Generate(const Mesh& src, const std::vector<float>& ratios) {
         levels[(std::size_t)i].ratio = have ? chain.levels[(std::size_t)i].ratio : 1.0f;
         if (i > 0 && have) lodMeshes.push_back(chain.levels[(std::size_t)i].mesh);
     }
+    for (Mesh& m : lodMeshes) m.InheritParts(src);   // each level keeps the model's parts (Mesh::triPart)
     // Distances must grow, or SelectLod never walks down the chain.
     for (int i = 1; i < (int)levels.size(); ++i)
         if (!(levels[(std::size_t)i].distance > levels[(std::size_t)i - 1].distance + 0.05f))

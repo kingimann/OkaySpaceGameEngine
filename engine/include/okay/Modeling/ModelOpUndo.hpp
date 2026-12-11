@@ -38,6 +38,7 @@ inline bool SameMesh(const Mesh& a, const Mesh& b) {
         return true;
     };
     return a.name == b.name && a.triangles == b.triangles && a.polyFace == b.polyFace && a.triSlot == b.triSlot &&
+           a.triPart == b.triPart && a.partNames == b.partNames &&
            eqV3(a.vertices, b.vertices) && eqV3(a.normals, b.normals) && eqV2(a.uvs, b.uvs) &&
            eqV2(a.cornerUVs, b.cornerUVs) && eqC(a.triColors, b.triColors) && eqC(a.vertexColors, b.vertexColors) &&
            a.autoSmoothAngle == b.autoSmoothAngle && a.sculptMask == b.sculptMask && a.multires == b.multires &&

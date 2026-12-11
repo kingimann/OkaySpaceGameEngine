@@ -213,7 +213,7 @@ int RoundEdges(Mesh& m, const std::vector<std::pair<int, int>>& edges, float wid
 }
 
 void CarryHiddenFaces(Mesh& to, const Mesh& from) {
-    to.hiddenPos = from.hiddenPos; to.hiddenUV = from.hiddenUV; to.hiddenSlot = from.hiddenSlot; to.hiddenPoly = from.hiddenPoly; to.hiddenColor = from.hiddenColor;
+    to.hiddenPos = from.hiddenPos; to.hiddenUV = from.hiddenUV; to.hiddenSlot = from.hiddenSlot; to.hiddenPoly = from.hiddenPoly; to.hiddenColor = from.hiddenColor; to.hiddenPart = from.hiddenPart;
 }
 
 void ReplaceWithPoly(Mesh& m, PolyMesh& pm) {

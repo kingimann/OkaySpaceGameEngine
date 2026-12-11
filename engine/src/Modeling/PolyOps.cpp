@@ -12,7 +12,7 @@ namespace okay::modeling {
 namespace {
 // The look (material slot and colour) a face made out of nothing takes: that of the first of the first `limit` faces
 // that uses one of `verts`, so a bridge, a fill, a grid fill, a spin or a bevel cap matches the surface it joins.
-struct Look { int material = 0; bool hasColor = false; Color color{1, 1, 1, 1}; };
+struct Look { int material = 0; bool hasColor = false; Color color{1, 1, 1, 1}; int part = -1; };
 Look LookNear(const PolyMesh& pm, const std::vector<int>& verts, int limit) {
     Look lk;
     const int n = std::min(limit, (int)pm.faces.size());
@@ -20,12 +20,12 @@ Look LookNear(const PolyMesh& pm, const std::vector<int>& verts, int limit) {
         for (int v : pm.faces[(std::size_t)f].verts)
             if (std::find(verts.begin(), verts.end(), v) != verts.end()) {
                 const PolyFace& F = pm.faces[(std::size_t)f];
-                lk.material = F.material; lk.hasColor = F.hasColor; lk.color = F.color; return lk;
+                lk.material = F.material; lk.hasColor = F.hasColor; lk.color = F.color; lk.part = F.part; return lk;
             }
-    if (n > 0) { const PolyFace& F = pm.faces[0]; lk.material = F.material; lk.hasColor = F.hasColor; lk.color = F.color; }   // nothing touches those vertices: match the mesh
+    if (n > 0) { const PolyFace& F = pm.faces[0]; lk.material = F.material; lk.hasColor = F.hasColor; lk.color = F.color; lk.part = F.part; }   // nothing touches those vertices: match the mesh
     return lk;
 }
-void ApplyLook(PolyFace& f, const Look& lk) { f.material = lk.material; f.hasColor = lk.hasColor; f.color = lk.color; }
+void ApplyLook(PolyFace& f, const Look& lk) { f.material = lk.material; f.hasColor = lk.hasColor; f.color = lk.color; f.part = lk.part; }
 
 std::pair<int, int> Key(int a, int b) { return a < b ? std::make_pair(a, b) : std::make_pair(b, a); }
 
@@ -92,7 +92,7 @@ bool MergeAcross(PolyMesh& pm, int a, int b) {
     const PolyFace& B = pm.faces[f1];
     const bool uv = HasUV(A) && HasUV(B);
     PolyFace m;
-    m.material = A.material; m.hasColor = A.hasColor; m.color = A.color;
+    m.material = A.material; m.hasColor = A.hasColor; m.color = A.color; m.part = A.part;
     // A from b round to a, then B from just after a round to just before b.
     const int ib = CornerIn(A, b), n = A.Size();
     for (int k = 0; k < n; ++k) {
@@ -365,7 +365,7 @@ EdgeList LoopCut(PolyMesh& pm, int a, int b, int cuts, float position, std::stri
         };
         for (int j = 0; j <= cuts; ++j) {
             PolyFace F;
-            F.material = Q.material; F.hasColor = Q.hasColor; F.color = Q.color;
+            F.material = Q.material; F.hasColor = Q.hasColor; F.color = Q.color; F.part = Q.part;
             const int ja = fwd ? j : j + 1, jb = fwd ? j + 1 : j;
             F.verts = {along[i][ja], along[i][jb], along[i2][jb], along[i2][ja]};
             if (uv) F.uvs = {uvAt(i, ja), uvAt(i, jb), uvAt(i2, jb), uvAt(i2, ja)};
@@ -493,7 +493,7 @@ int DissolveEdges(PolyMesh& pm, const EdgeList& edges, bool cleanVerts) {
         const int a = e.first, b = e.second;
         const bool uv = HasUV(A) && HasUV(B);
         PolyFace m;
-        m.material = A.material; m.hasColor = A.hasColor; m.color = A.color;
+        m.material = A.material; m.hasColor = A.hasColor; m.color = A.color; m.part = A.part;
         const int ib = CornerIn(A, b), n = A.Size();
         for (int k = 0; k < n; ++k) {
             const int c = (ib + k) % n;
@@ -722,7 +722,7 @@ int SplitFace(PolyMesh& pm, int f, int u, int v) {
     const bool uv = HasUV(F);
     auto part = [&](int from, int to) {
         PolyFace P;
-        P.material = F.material; P.hasColor = F.hasColor; P.color = F.color;
+        P.material = F.material; P.hasColor = F.hasColor; P.color = F.color; P.part = F.part;
         for (int k = from;; k = (k + 1) % n) {
             P.verts.push_back(F.verts[k]);
             if (uv) P.uvs.push_back(F.uvs[k]);
@@ -936,7 +936,7 @@ int BevelEdges(PolyMesh& pm, const EdgeList& edgesIn, float width, std::string* 
         const PolyFace& F = old[f];
         const bool uv = HasUV(F);
         PolyFace N;
-        N.material = F.material; N.hasColor = F.hasColor; N.color = F.color;
+        N.material = F.material; N.hasColor = F.hasColor; N.color = F.color; N.part = F.part;
         for (int c = 0; c < F.Size(); ++c) {
             auto it = rep.find({F.verts[c], f});
             if (it == rep.end()) { N.verts.push_back(F.verts[c]); if (uv) N.uvs.push_back(F.uvs[c]); continue; }
@@ -1004,7 +1004,7 @@ int BevelEdges(PolyMesh& pm, const EdgeList& edgesIn, float width, std::string* 
         const Vec2 uvR = uvIn(fR, rvR.front()), uvX = uvIn(fR, rwR.back()), uvY = uvIn(fL, rwL.front()), uvL = uvIn(fL, rvL.back());
         for (int i = 0; i + 1 < (int)rimV.size() && i + 1 < (int)rimW.size(); ++i) {
             PolyFace B;
-            B.material = src.material; B.hasColor = src.hasColor; B.color = src.color;
+            B.material = src.material; B.hasColor = src.hasColor; B.color = src.color; B.part = src.part;
             B.verts = {rimV[i], rimW[i], rimW[i + 1], rimV[i + 1]};
             if (uvFace) {
                 const float t0 = (float)i / (float)segments, t1 = (float)(i + 1) / (float)segments;
@@ -1465,7 +1465,7 @@ PolyMesh CatmullClarkOnce(const PolyMesh& pm) {
                 const Vec2& a = src.uvs[(std::size_t)i]; const Vec2& b = src.uvs[(std::size_t)next]; const Vec2& c = src.uvs[(std::size_t)prev];
                 q.uvs = {a, Vec2{(a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f}, uvc, Vec2{(a.x + c.x) * 0.5f, (a.y + c.y) * 0.5f}};
             }
-            q.material = src.material; q.hasColor = src.hasColor; q.color = src.color;
+            q.material = src.material; q.hasColor = src.hasColor; q.color = src.color; q.part = src.part;
             out.faces.push_back(std::move(q));
         }
     }
@@ -1613,7 +1613,7 @@ int ExtrudeAlongPath(PolyMesh& pm, const std::vector<int>& faces, const std::vec
                 PolyFace w;
                 w.verts = {ring[r][slot[a]], ring[r][slot[b]], ring[r + 1][slot[b]], ring[r + 1][slot[a]]};
                 if (againstNormal) std::reverse(w.verts.begin(), w.verts.end());
-                w.material = F.material; w.hasColor = F.hasColor; w.color = F.color;
+                w.material = F.material; w.hasColor = F.hasColor; w.color = F.color; w.part = F.part;
                 pm.faces.push_back(w);
                 ++made;
             }

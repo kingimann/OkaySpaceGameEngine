@@ -100,6 +100,9 @@ std::uint64_t GeometryHash(const Mesh& mesh) {
     if (!mesh.vertexColors.empty()) mix(mesh.vertexColors.data(), mesh.vertexColors.size() * sizeof(Color));
     if (!mesh.triSlot.empty()) mix(mesh.triSlot.data(), mesh.triSlot.size() * sizeof(int));
     if (!mesh.slotColors.empty()) mix(mesh.slotColors.data(), mesh.slotColors.size() * sizeof(Color));
+    // Parts only when there are some, for the same reason.
+    if (!mesh.triPart.empty()) mix(mesh.triPart.data(), mesh.triPart.size() * sizeof(int));
+    for (const std::string& n : mesh.partNames) mix(n.data(), n.size() + 1);
     // Polygon grouping, per-corner UVs, UV seams and hidden faces are part of the model too: an edit that
     // only changes one of them must still count as an edit (it is what makes leaving edit mode keep an undo step).
     if (!mesh.polyFace.empty()) mix(mesh.polyFace.data(), mesh.polyFace.size() * sizeof(int));

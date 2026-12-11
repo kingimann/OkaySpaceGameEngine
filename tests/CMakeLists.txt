@@ -6434,3 +6434,16 @@ if(WIN32)
 endif()
 add_test(NAME automation_model_quality COMMAND test_automation_model_quality)
 set_tests_properties(automation_model_quality PROPERTIES TIMEOUT 900)
+
+# The modeling benchmark (docs/design/modeling_expansion.md section 3, MV-19): 45 models in nine categories built only
+# through the commands (recipes in tests/model_bench/), each scored on integrity, proportions, outlines, UVs, game
+# readiness, rigging and editability. A baseline: low scores are recorded, not failed; the test checks the harness
+# (fixtures score as expected, every recipe builds). OKAY_BENCH_OUT writes the table as Markdown; OKAY_SHOT_DIR saves pictures.
+add_executable(test_model_benchmark test_model_benchmark.cpp)
+target_include_directories(test_model_benchmark PRIVATE ${PROJECT_SOURCE_DIR}/editor ${PROJECT_SOURCE_DIR}/shared)
+target_link_libraries(test_model_benchmark PRIVATE okay_editor_core okay::engine)
+if(WIN32)
+    target_link_libraries(test_model_benchmark PRIVATE comdlg32 ole32 shell32 user32)
+endif()
+add_test(NAME model_benchmark COMMAND test_model_benchmark)
+set_tests_properties(model_benchmark PROPERTIES TIMEOUT 1200)

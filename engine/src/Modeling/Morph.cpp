@@ -1024,10 +1024,10 @@ bool FitClothing(const PolyMesh& body, const std::string& garment, const Clothin
     for (Vec3& n : nrm) n = n.SqrMagnitude() > 1e-20f ? n.Normalized() : Vec3{0, 1, 0};
     // Smoothed a few times over the corners' neighbours, so in a crease (the crotch, under the arms) the two sides push
     // out the same way instead of into each other.
+    std::vector<std::vector<int>> nb(body.verts.size());   // each corner's neighbours along the edges
+    for (const PolyFace& f : body.faces)
+        for (std::size_t k = 0; k < f.verts.size(); ++k) { nb[(std::size_t)f.verts[k]].push_back(f.verts[(k + 1) % f.verts.size()]); nb[(std::size_t)f.verts[(k + 1) % f.verts.size()]].push_back(f.verts[k]); }
     {
-        std::vector<std::vector<int>> nb(body.verts.size());
-        for (const PolyFace& f : body.faces)
-            for (std::size_t k = 0; k < f.verts.size(); ++k) { nb[(std::size_t)f.verts[k]].push_back(f.verts[(k + 1) % f.verts.size()]); nb[(std::size_t)f.verts[(k + 1) % f.verts.size()]].push_back(f.verts[k]); }
         for (int it = 0; it < 6; ++it) {
             std::vector<Vec3> next(nrm.size());
             for (std::size_t v = 0; v < nrm.size(); ++v) {
@@ -1046,23 +1046,26 @@ bool FitClothing(const PolyMesh& body, const std::string& garment, const Clothin
     auto cellKey = [&](long long x, long long y, long long z) { return (x * 73856093LL) ^ (y * 19349663LL) ^ (z * 83492791LL); };
     auto cellOf = [&](float v) { return (long long)std::floor(v / reach); };
     for (std::size_t v = 0; v < body.verts.size(); ++v) cells[cellKey(cellOf(body.verts[v].x), cellOf(body.verts[v].y), cellOf(body.verts[v].z))].push_back((int)v);
+    // Every entry of `grid` in the 27 cells around p.
+    auto forNear = [&](const std::unordered_map<long long, std::vector<int>>& grid, const Vec3& p, const std::function<void(int)>& fn) {
+        const long long cx = cellOf(p.x), cy = cellOf(p.y), cz = cellOf(p.z);
+        for (long long dx = -1; dx <= 1; ++dx) for (long long dy = -1; dy <= 1; ++dy) for (long long dz = -1; dz <= 1; ++dz) {
+            auto it = grid.find(cellKey(cx + dx, cy + dy, cz + dz));
+            if (it != grid.end()) for (int q : it->second) fn(q);
+        }
+    };
     std::vector<float> room(body.verts.size(), 1.0f);
     for (int f : faces)
         for (int v : body.faces[(std::size_t)f].verts) {
             if (room[(std::size_t)v] < 1.0f) continue;
             const Vec3 p = body.verts[(std::size_t)v], n = nrm[(std::size_t)v];
             float gap = 1e30f;
-            const long long cx = cellOf(p.x), cy = cellOf(p.y), cz = cellOf(p.z);
-            for (long long dx = -1; dx <= 1; ++dx) for (long long dy = -1; dy <= 1; ++dy) for (long long dz = -1; dz <= 1; ++dz) {
-                auto it = cells.find(cellKey(cx + dx, cy + dy, cz + dz));
-                if (it == cells.end()) continue;
-                for (int q : it->second) {
-                    const Vec3 d = body.verts[(std::size_t)q] - p;
-                    const float len = d.Magnitude();
-                    if (len < 1e-6f || len > reach) continue;
-                    if (Vec3::Dot(d, n) > 0.5f * len && Vec3::Dot(nrm[(std::size_t)q], n) < -0.3f) gap = std::min(gap, len);
-                }
-            }
+            forNear(cells, p, [&](int q) {
+                const Vec3 d = body.verts[(std::size_t)q] - p;
+                const float len = d.Magnitude();
+                if (len < 1e-6f || len > reach) return;
+                if (Vec3::Dot(d, n) > 0.5f * len && Vec3::Dot(nrm[(std::size_t)q], n) < -0.3f) gap = std::min(gap, len);
+            });
             if (gap < 1e29f) room[(std::size_t)v] = std::min(1.0f, 0.45f * gap / (opt.ease + 2.0f * opt.thickness));
         }
     // Also along each corner's own push direction: the nearest body face a ray from the corner meets within reach (the
@@ -1096,25 +1099,17 @@ bool FitClothing(const PolyMesh& body, const std::string& garment, const Clothin
         for (int v : corners) {
             const Vec3 p = body.verts[(std::size_t)v], n = nrm[(std::size_t)v];
             float best = reach;
-            const long long cx = cellOf(p.x), cy = cellOf(p.y), cz = cellOf(p.z);
-            for (long long dx = -1; dx <= 1; ++dx) for (long long dy = -1; dy <= 1; ++dy) for (long long dz = -1; dz <= 1; ++dz) {
-                auto it = faceCells.find(cellKey(cx + dx, cy + dy, cz + dz));
-                if (it == faceCells.end()) continue;
-                for (int f : it->second) {
-                    const std::vector<int>& fv = body.faces[(std::size_t)f].verts;
-                    if (std::find(fv.begin(), fv.end(), v) != fv.end()) continue;
-                    for (std::size_t k = 1; k + 1 < fv.size(); ++k) {
-                        float t = 0;
-                        if (rayHit(p, n, body.verts[(std::size_t)fv[0]], body.verts[(std::size_t)fv[k]], body.verts[(std::size_t)fv[k + 1]], t) && t > 1e-5f && t < best) best = t;
-                    }
+            forNear(faceCells, p, [&](int f) {
+                const std::vector<int>& fv = body.faces[(std::size_t)f].verts;
+                if (std::find(fv.begin(), fv.end(), v) != fv.end()) return;
+                for (std::size_t k = 1; k + 1 < fv.size(); ++k) {
+                    float t = 0;
+                    if (rayHit(p, n, body.verts[(std::size_t)fv[0]], body.verts[(std::size_t)fv[k]], body.verts[(std::size_t)fv[k + 1]], t) && t > 1e-5f && t < best) best = t;
                 }
-            }
+            });
             // (at least 0.15 of the offset: the cloth never lies on the skin; what still crosses is joined below)
             if (best < reach) room[(std::size_t)v] = std::min(room[(std::size_t)v], std::clamp(0.45f * best / (opt.ease + 2.0f * opt.thickness), 0.15f, 1.0f));
         }
-        std::vector<std::vector<int>> nb(body.verts.size());
-        for (const PolyFace& f : body.faces)
-            for (std::size_t k = 0; k < f.verts.size(); ++k) { nb[(std::size_t)f.verts[k]].push_back(f.verts[(k + 1) % f.verts.size()]); nb[(std::size_t)f.verts[(k + 1) % f.verts.size()]].push_back(f.verts[k]); }
         for (int it = 0; it < 2; ++it) {
             std::vector<float> next = room;
             for (int v : corners) { float lo = room[(std::size_t)v]; for (int q : nb[(std::size_t)v]) lo = std::min(lo, room[(std::size_t)q]); next[(std::size_t)v] = 0.5f * (room[(std::size_t)v] + lo); }
@@ -1173,12 +1168,7 @@ bool FitClothing(const PolyMesh& body, const std::string& garment, const Clothin
                 for (std::size_t v = 0; v < fixed.verts.size(); ++v) {
                     const Vec3 p = fixed.verts[v];
                     float best = 1e30f;
-                    const long long cx = cellOf(p.x), cy = cellOf(p.y), cz = cellOf(p.z);
-                    for (long long dx = -1; dx <= 1; ++dx) for (long long dy = -1; dy <= 1; ++dy) for (long long dz = -1; dz <= 1; ++dz) {
-                        auto it = grid.find(cellKey(cx + dx, cy + dy, cz + dz));
-                        if (it == grid.end()) continue;
-                        for (int q : it->second) { const float d = (out.verts[(std::size_t)q] - p).SqrMagnitude(); if (d < best) { best = d; from2[v] = from[(std::size_t)q]; } }
-                    }
+                    forNear(grid, p, [&](int q) { const float d = (out.verts[(std::size_t)q] - p).SqrMagnitude(); if (d < best) { best = d; from2[v] = from[(std::size_t)q]; } });
                 }
                 out = std::move(fixed);
                 from = std::move(from2);

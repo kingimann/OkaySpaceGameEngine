@@ -159,6 +159,16 @@ leaves every other part exactly where it was. Still failing more: the heavy adul
 three garments) fail the bend test), the eagle (7 of 14 joints lose more than 10% of their volume) and the trees (grown
 branches are separate tubes that pass through each other where they join; the other four trees are unchanged).
 
+## Lanes A, C and D together (2026-12-11)
+
+Same harness, on the branch that joins lanes A, C and D on top of main (lane B merged as #1738), built with -O1.
+Result: **45 models, 8 passed, average 0.811** (lane C alone: 8, 0.772; lane D alone: 7, 0.81). By category: humans
+0/5 at 0.85, animals 0/5 at 0.85, vehicles 0/5 at 0.76, furniture 1/5 at 0.83, buildings 2/5 at 0.81, machinery 0/5 at
+0.80, vegetation 1/5 at 0.77, clothing 4/5 at 0.87, unfamiliar 0/5 at 0.77. The passes are the dining chair, the shop
+front, the stone tower, the potted plant, the t-shirt, the trousers, the jacket and the hat. Lane A's exact boolean and
+crossing repair are not used by the recipes yet (`OKAY_BENCH_REPAIR=1` runs model.repair on every part first, to measure
+it; not run for this table), so the many integrity failures from parts passing through each other are unchanged.
+
 ## What it says (in plain words)
 
 - Only the stone tower passes. Most models fail on two things: **parts that pass through each other** (32 of 45

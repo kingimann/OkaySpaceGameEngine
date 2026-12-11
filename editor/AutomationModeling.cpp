@@ -1507,8 +1507,9 @@ void AddModelingCommands(Registry& registry) {
                ArgDefault("cells", ParamType::Integer, "Text columns across the longer side, 8 to 96.", Value::Num(32)),
                ArgDefault("text", ParamType::Boolean, "Include the outlines as text.", Value::Boolean(true)),
                Arg("folder", ParamType::String, "Save each side as <object>_<side>.png in this folder (inside the project when relative)."),
-               ArgDefault("pixels", ParamType::Integer, "Picture size along the longer side when saving, 64 to 1024.", Value::Num(384))},
-              "{views: [{side, width, height, across, up, cell, coverage, text}], key, files: [path]}", 0, [](Call& c, EditorState& ed) {
+               ArgDefault("pixels", ParamType::Integer, "Picture size along the longer side when saving, 64 to 1024.", Value::Num(384)),
+               ArgDefault("look", ParamType::Boolean, "Pictures as a game shows the model: smooth facings (sharp and creased edges stay sharp), the Mesh Renderer's normal map, ambient occlusion map and colour picture, three lights and smooth edges. false: flat faces and one light.", Value::Boolean(true))},
+              "{views: [{side, width, height, across, up, cell, coverage, text}], key, files: [path], maps: {normal, ao, colour}}", 0, [](Call& c, EditorState& ed) {
                   Error e;
                   GameObject* g = nullptr;
                   okay::MeshRenderer* mr = MeshOf(c, ed, e, &g);
@@ -1526,14 +1527,32 @@ void AddModelingCommands(Registry& registry) {
                   Mesh scaled = mr->mesh;
                   for (Vec3& p : scaled.vertices) p = Vec3{p.x * scale.x, p.y * scale.y, p.z * scale.z};
                   if (!scaled.HasFaceColors() && !scaled.HasSlots() && !scaled.HasVertexColors()) scaled.triColors.assign((std::size_t)scaled.TriangleCount(), mr->color);
+                  // The Mesh Renderer's pictures, read as a game would (a file that cannot be read is left out and named).
+                  const bool look = c.Bool("look", true);
+                  okay::Image normalMap, aoMap, colourMap;
+                  Value unread = Value::Arr();
+                  auto load = [&](const std::string& file, okay::Image& into) {
+                      if (!look || file.empty()) return;
+                      std::string why;
+                      if (into.Load(file, &why)) return;
+                      if (into.Load(ProjectFile(ed, file, false), &why)) return;
+                      if (fs::exists(fs::u8path(file), ec) || fs::exists(fs::u8path(ProjectFile(ed, file, false)), ec)) unread.Push(Value::Str(file));
+                  };
+                  load(mr->normalMap, normalMap);
+                  load(mr->aoMap, aoMap);
+                  load(mr->texture, colourMap);
+                  om::ViewLook viewLook = look ? om::ViewLook::Picture(normalMap.Valid() ? &normalMap : nullptr, aoMap.Valid() ? &aoMap : nullptr, colourMap.Valid() ? &colourMap : nullptr) : om::ViewLook();
+                  if (look) viewLook.normalStrength = mr->normalStrength;
                   Value files = Value::Arr();
                   for (om::ViewSide s : sides) {
-                      const om::ModelView v = om::ViewModel(scaled, s, (int)std::min(1024LL, px / 2));
+                      const om::ModelView v = look ? om::ViewModel(scaled, s, (int)px, viewLook) : om::ViewModel(scaled, s, (int)std::min(1024LL, px / 2));
                       const std::string path = (fs::u8path(folder) / (g->name + "_" + om::ViewSideName(s) + ".png")).generic_u8string();
-                      if (!v.ToImage(2).SavePNG(path)) return Result::Fail(code::Failed, "The picture " + path + " could not be written.");
+                      if (!v.ToImage(look ? 1 : 2).SavePNG(path)) return Result::Fail(code::Failed, "The picture " + path + " could not be written.");
                       files.Push(Value::Str(path));
                   }
                   res.data.Set("files", std::move(files));
+                  if (look) res.data.Set("maps", Value::Obj().Set("normal", Value::Boolean(normalMap.Valid())).Set("ao", Value::Boolean(aoMap.Valid())).Set("colour", Value::Boolean(colourMap.Valid())));
+                  if (!unread.array.empty()) res.data.Set("unreadPictures", std::move(unread));
                   return res;
               }, {code::NotFound, code::InvalidParams, code::Failed}));
 
@@ -1619,7 +1638,8 @@ void AddModelingCommands(Registry& registry) {
                ArgDefault("spacing", ParamType::Number, "Distance between dabs as a share of the radius, 0.01 to 4.", Value::Num(0.25)),
                ArgChoice("mirror", {"none", "x", "y", "z"}, "Also stroke the mirror image across x = 0 (or y = 0, z = 0).", "none"),
                ArgDefault("detail", ParamType::Number, "Above 0: dynamic detail, the longest edge left under the brush in units (the picture wrap is not kept). 0 = off.", Value::Num(0)),
-               ArgDefault("useMask", ParamType::Boolean, "Masked corners are held.", Value::Boolean(true))},
+               ArgDefault("useMask", ParamType::Boolean, "Masked corners are held.", Value::Boolean(true)),
+               ArgChoice("snap", {"off", "nearest", "along_x", "along_y", "along_z", "toward_axis"}, "Put every path point on the surface first: nearest corner, straight along x, y or z (the hit nearest the point), or along the line to the up axis (rings round a trunk).", "off")},
               "{message, dabs, moved, split, collapsed, trianglesBefore, trianglesAfter, setupSeconds, dabSeconds, seconds}", flag::Undoable, [](Call& c, EditorState& ed) {
                   GameObject* g = nullptr;
                   Result refused;
@@ -1635,6 +1655,7 @@ void AddModelingCommands(Registry& registry) {
                   o.radius = (float)c.Num("radius", 0.1); o.strength = (float)c.Num("strength", 0.01);
                   o.spacing = (float)c.Num("spacing", 0.25); o.detail = (float)c.Num("detail", 0);
                   o.useMask = c.Bool("useMask", true);
+                  o.snap = (om::SculptSnap)std::max(0, om::SculptSnapFromWord(c.Str("snap", "off")));
                   if (c.Has("direction") && !ReadVec3(c.Get("direction"), o.dir)) return Bad("'direction' is [x, y, z].");
                   const std::string mirror = c.Str("mirror", "none");
                   o.symmetryAxis = mirror == "x" ? 0 : mirror == "y" ? 1 : mirror == "z" ? 2 : -1;
@@ -1720,6 +1741,9 @@ void AddModelingCommands(Registry& registry) {
                   opSteps.Push(Value::Obj().Set("op", Value::Str("pack_uvs")));
                   Result r2;
                   if (!run("model.apply", Value::Obj().Set("object", Value::Str(low->Guid())).Set("steps", std::move(opSteps)).Set("check", Value::Boolean(false)), r2)) return fail("Rebuilding with fewer faces", r2);
+                  // Smooth facings across the new faces (edges sharper than 60 degrees stay hard) before the bake, so the
+                  // normal map holds only the sculpt's detail and the game model shades round where the sculpt is round.
+                  if (!lmr->mesh.HasNormals()) { lmr->mesh.ComputeAutoSmoothNormals(60.0f); lmr->modifiedMesh.reset(); }
                   Value bake = Value::Obj().Set("object", Value::Str(low->Guid())).Set("from", Value::Str(high->Guid())).Set("size", Value::Num((double)size));
                   if (const Value* maps = c.Get("maps")) bake.Set("maps", *maps);
                   Result r3;

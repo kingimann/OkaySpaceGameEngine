@@ -6410,3 +6410,17 @@ if(WIN32)
 endif()
 add_test(NAME automation_highpoly COMMAND test_automation_highpoly)
 set_tests_properties(automation_highpoly PROPERTIES TIMEOUT 600)
+
+# How good the models made through the automation commands look (docs/design/automation_capabilities.md, rows M-24 to M-26,
+# MV-13): model.views' picture look (smooth facings, the baked normal map applied), retopology measured against its source
+# (gap both ways, quads, corner angles, slivers), and the sculpt recipes (a head, a layered rock, a tree stump) with their
+# landmarks measured and their game models compared with the sculpts in pictures. With OKAY_SHOT_DIR set it saves the
+# low block, the sculpt and the game model of each recipe.
+add_executable(test_automation_model_quality test_automation_model_quality.cpp)
+target_include_directories(test_automation_model_quality PRIVATE ${PROJECT_SOURCE_DIR}/editor ${PROJECT_SOURCE_DIR}/shared)
+target_link_libraries(test_automation_model_quality PRIVATE okay_editor_core okay::engine)
+if(WIN32)
+    target_link_libraries(test_automation_model_quality PRIVATE comdlg32 ole32 shell32 user32)
+endif()
+add_test(NAME automation_model_quality COMMAND test_automation_model_quality)
+set_tests_properties(automation_model_quality PROPERTIES TIMEOUT 900)

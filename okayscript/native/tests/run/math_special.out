@@ -41,6 +41,41 @@ LogGamma(10000000000.0) exact
 LogGamma(-0.5) exact
 LogGamma(-2.5) 1 ulp
 LogGamma(-10.3) exact
+LogGamma(-2.4570247382208006) exact
+LogGamma(-2.4570247382208) exact
+LogGamma(-2.457024738220801) exact
+LogGamma(-2.4570247372208005) exact
+LogGamma(-2.4570250382208005) exact
+LogGamma(-2.4560247382208007) exact
+LogGamma(-2.4670247382208004) exact
+LogGamma(-2.7476826467274127) 1 ulp
+LogGamma(-2.7476826467274122) exact
+LogGamma(-2.747682646727413) exact
+LogGamma(-2.7476826457274126) exact
+LogGamma(-2.7476829467274126) exact
+LogGamma(-2.746682646727413) exact
+LogGamma(-2.7576826467274125) exact
+LogGamma(-3.14358088834998) 1 ulp
+LogGamma(-3.1435808883499794) exact
+LogGamma(-3.1435808883499803) 1 ulp
+LogGamma(-3.1435808873499798) exact
+LogGamma(-3.14358118834998) exact
+LogGamma(-3.14258088834998) exact
+LogGamma(-3.1535808883499796) exact
+LogGamma(-3.955294284858598) 1 ulp
+LogGamma(-3.9552942848585975) exact
+LogGamma(-3.9552942848585984) exact
+LogGamma(-3.955294283858598) exact
+LogGamma(-3.955294584858598) exact
+LogGamma(-3.954294284858598) exact
+LogGamma(-3.9652942848585977) exact
+Erfc(26.553597583253595) exact
+Erfc(26.562255652750576) exact
+Erfc(26.57651246741526) exact
+Erfc(26.6) exact
+Erfc(26.9) exact
+Erfc(27.0) exact
+Erfc(27.2) exact
 0.0 -0.0 1.0 -1.0 1.0
 0.0 2.0 1.0 0.0 2.0
 inf -inf nan inf nan inf -0.0 0.0

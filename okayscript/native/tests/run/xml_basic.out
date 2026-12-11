@@ -1,0 +1,47 @@
+<a> x=[1] y=[two words]
+  text [t1]
+  <b>
+  text [t2<☺☺]
+  <c> z=["q' &]
+    text [
+inner
+end]
+  text [<raw> & ]]
+  <d>
+<root> a=[line break tab end]
+<r>
+  <日本> 語=[値]
+    text [テキスト]
+<r:x> xmlns:r=[urn:a]
+  <r:y>
+2 3 shield 1
+12 -1 true -1
+true false [none] swordshield12
+7 true |
+line 1, column 1: no root element
+line 1, column 3: text before the root element
+line 1, column 4: an element is not closed (no end tag)
+line 1, column 6: the end tag's name is not the start tag's
+line 1, column 9: the end tag's name is not the start tag's
+line 1, column 10: the attribute is given twice
+line 1, column 6: an attribute's value is in quotes
+line 1, column 9: expected a space, '>' or '/>' after the name or attribute
+line 1, column 7: '<' in an attribute's value (write &lt;)
+line 1, column 9: an entity no DTD declared (without one only &lt; &gt; &amp; &apos; &quot;)
+line 1, column 7: a character reference to a character XML does not allow
+line 1, column 11: a character reference to a character XML does not allow
+line 1, column 8: a character reference is digits and ';' (&#65; or &#x41;)
+line 1, column 4: ']]>' in text (write ]]&gt;)
+line 1, column 11: '--' inside a comment
+line 1, column 5: a second root element (a document has one)
+line 1, column 5: text after the root element
+line 1, column 1: a DOCTYPE is not read (no DTD: write the document without one)
+line 1, column 6: a processing instruction named xml (the XML declaration comes first, once)
+line 1, column 7: the version is 1. and digits (1.0)
+line 1, column 21: only UTF-8 documents are read
+line 1, column 4: a processing instruction named xml (the XML declaration comes first, once)
+line 1, column 2: expected a name
+line 2, column 1: a character XML does not allow
+line 2, column 18: a CDATA section is not closed
+line 1, column 4: a declaration inside an element (only comments and CDATA sections start with <!)
+line 3, column 3: the attribute is given twice

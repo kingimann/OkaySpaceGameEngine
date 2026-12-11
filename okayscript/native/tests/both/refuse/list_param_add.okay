@@ -1,0 +1,7 @@
+// A List parameter without `ref` can be read, not changed (OS2006, design note 139).
+function Add(List<int> xs) {
+    xs.Add(1)
+}
+List<int> a = [1]
+Add(a)
+print(a)

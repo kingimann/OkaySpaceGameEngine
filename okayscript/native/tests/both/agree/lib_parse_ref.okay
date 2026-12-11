@@ -1,0 +1,51 @@
+import okay.text
+import okay.time
+import okay.math
+import okay.random
+print($"{"123".ParseLong() catch -1} {text.ParseLong("-9223372036854775808") catch -1} {text.ParseLong("9223372036854775808") catch -1}")
+long bad = text.ParseLong("12a") catch -2
+print(bad)
+text.ParseError why = text.ParseError.OutOfRange
+try {
+    long x = try text.ParseLong("1e5")
+    print(x)
+} catch (text.ParseError e) {
+    why = e
+}
+print(why)
+print($"{text.ParseHex("ff") catch 0} {text.ParseHex("FFFFFFFFFFFFFFFF") catch 0} {text.ParseHex("10000000000000000") catch 7} {text.ParseHex("g") catch 9}")
+print($"{text.ParseDouble("2.5e3") catch 0.0} {text.ParseDouble("-0.125") catch 0.0} {text.ParseDouble("1e400") catch -1.0} {text.ParseDouble("x") catch -2.0} {text.ParseDouble(".5") catch 0.0}")
+string out = string("ab")
+bool ok = text.HexDecode("4142", ref out)
+print($"{ok} {out}")
+ok = text.HexDecode("414", ref out)
+print($"{ok} {out}")
+string p = string("")
+ok = text.PercentDecode("a%20b+c", ref p, true)
+print($"{ok} [{p}]")
+time.DateTime t = time.DateTime()
+print(time.ParseIso("2023-11-14T22:13:20.5+01:00", ref t))
+print(t.Iso())
+print(time.ParseIso("2023-02-29", ref t))
+print(t.Iso())
+long ex = 0
+double m = math.Frexp(48.0, ref ex)
+print($"{m} {ex}")
+float mf = math.Frexp(0.75 as float, ref ex)
+print($"{mf} {ex}")
+random.Rng r = random.Rng(42, 3)
+r.NextUInt32()
+List<unsigned char> buf = List<unsigned char>()
+for i in 0..73 {
+    buf.Push(0)
+}
+unsigned long n = r.GetState(buf.Items())
+random.Rng back = random.Rng(0)
+print($"state: {n} {back.SetState(buf.Items())} {back.Equals(r)} {back.NextUInt32() == r.NextUInt32()}")
+random.Rng copy = back
+copy.NextUInt32()
+print(copy.Equals(back))
+buf[6] = 103
+print(back.SetState(buf.Items()))
+long v = 0
+print($"{text.ParseI64("77", ref v)} {v}")

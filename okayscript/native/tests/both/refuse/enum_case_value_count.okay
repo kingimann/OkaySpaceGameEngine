@@ -1,0 +1,8 @@
+// A case given more values than it carries (OS2005; design note 154)
+enum Shape {
+    Circle(long r),
+    Rect(long w, long h),
+    Dot
+}
+var s = Shape.Circle(1, 2)
+print(s)

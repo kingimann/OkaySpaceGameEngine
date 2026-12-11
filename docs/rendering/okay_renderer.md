@@ -583,7 +583,11 @@ it was drawn with (`OcclusionBuffer::Test`, 2 % depth margin) are left out of th
 has just come into view shows when the next picture arrives. It runs in frames with at least
 `OcclusionMinItems()` (256) visible items, and after a test that hides less than 1 / 20 of them it rests
 `OcclusionRestFrames()` (30) frames: bgfx's read-back waits for the GPU on OpenGL and Direct3D, so a view with nothing in
-front pays for one occluder pass in 30 frames. Measured in `okay_renderer_gl` (a 40 m wall, 400 balls behind it, 20 in
+front pays for one occluder pass in 30 frames. A picture is tested only in frames of the view it was drawn for (the
+same size and `SceneRenderer::SameView`, the view-slot rule): the editor draws several views through one renderer (the
+Scene view, the Game view, a camera preview, `viewport.screenshot`), and another view's occluders left the Scene view's
+meshes out on some frames, a flicker in big scenes (fixed 2026-12-11; `okay_renderer_gl` draws a front and a back view
+in turn and checks the front one loses nothing). Measured in `okay_renderer_gl` (a 40 m wall, 400 balls behind it, 20 in
 front, OpenGL on llvmpipe): 418 items drawn without it, 45 with it (373 left out), 61.9 against 49.3 ms per frame, the
 pictures identical. The bench scenes have no big occluders: `check_backend.py` PASS, 9 of 9 close; in paired runs of
 `many_objects` and `many_lights` the difference was inside this machine's noise. Not done here: the hierarchy on the GPU
@@ -2395,7 +2399,13 @@ and is unchanged.
   `OKAY_TERRAIN_LAYERS=0`: the baked picture, as before), on at every level, under "Surfaces" in the editor's Graphics
   features window; `ScreenSettings::terrainLayers`; `Stats::terrainLayerDraws`. `check_backend.py` sets the variable to 0
   (the old renderers draw the bake). The benchmark's `terrain` scene now has three painted layers (`proc:grass`,
-  `proc:sand`, `proc:stone`, Height Blend 0.5).
+  `proc:sand`, `proc:stone`, Height Blend 0.5). Its stored picture in `tests/render_bench/baseline/gl` was not taken
+  again with that change, so it still showed the old scene (green auto colours, no sand or stone) and the WARP job's
+  Direct3D 11 bench failed on `terrain` (46.67 % bad, "DIFFERENT"; CI run 48669846649) while drawing the new scene
+  correctly. The `terrain` picture and its `results.json` entry were taken again with the old OpenGL renderer on Mesa
+  llvmpipe (`okay-render-bench --renderer gl --scenes terrain`, the baseline's settings). Against it: OkayRenderer on
+  OpenGL "close" (mean 0.00, 0 % bad); that run's Direct3D 11 picture (the job's uploaded one) "close (edges only)"
+  (mean 0.40, 1.06 % bad, 0.02 % flat bad). No renderer code changed.
 - **Not in:** per-layer normal maps (the terrain's one normal map covers all layers), triplanar layers on cliffs (the
   layers run along the terrain's uv as the bake does), more than four layers, the rays' hits and the GI probes (they see
   the baked picture's colour as before), the old renderers (the bake).

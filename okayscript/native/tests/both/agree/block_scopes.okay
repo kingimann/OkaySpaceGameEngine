@@ -1,0 +1,53 @@
+// Blocks are scopes on both sides (design note 144): a name of a block that has ended may be declared again, a
+// function may reuse the top level's names, and each switch case and loop has its own.
+long total = 0
+if (true) {
+    long y = 2
+    total += y
+}
+if (true) {
+    long y = 3
+    total += y
+}
+for (var i = 0; i < 3; i++) {
+    long step = i * 10
+    total += step
+}
+for (var i = 0; i < 2; i++) {
+    total += i
+}
+long i = 100
+total += i
+foreach (var x in [1, 2, 3]) {
+    total += x
+}
+long x = 7
+total += x
+long n = 2
+switch (n) {
+    case 1:
+        long z = 1
+        total += z
+    case 2:
+        long z = 2
+        total += z
+}
+function Uses() -> long {
+    long total = 5
+    long x = 6
+    return total + x
+}
+var add = (long a) => {
+    long b = a + 1
+    return b
+}
+long b = 40
+print(total)
+print(Uses())
+print(add(1) + b)
+repeat 2 {
+    long w = 1
+    total += w
+}
+long w = 0
+print(total + w)

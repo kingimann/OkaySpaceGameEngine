@@ -1,0 +1,4 @@
+// `x += 1` reads x first (OS2007, design note 145).
+long x
+x += 1
+print(x)

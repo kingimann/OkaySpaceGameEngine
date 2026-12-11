@@ -1,0 +1,91 @@
+// Interfaces on both sides (design note 156): methods without and with a default body, an interface that extends
+// another, structs and classes that implement several, interface values in a List, a parameter and a result,
+// `T: Shape` and `T: Shape + Named`, `is`, `if (x is S name)` and `x as S` (an `S?`).
+interface Shape {
+    function Area(this) -> double
+    function Grow(ref this, double by)
+    function Name(this) -> string_view {
+        return "shape"
+    }
+    function Double(this) -> double {
+        return Area() * 2.0
+    }
+}
+interface Named {
+    function Label(this) -> string_view
+}
+interface Solid : Shape {
+    function Volume(this) -> double
+}
+struct Circle : Shape, Named {
+    public double r
+    public function Area(this) -> double { return 3.0 * r * r }
+    public function Grow(ref this, double by) { r = r + by }
+    public function Label(this) -> string_view { return "circle" }
+}
+struct Square : Shape {
+    public double side
+    public function Area(this) -> double { return side * side }
+    public function Grow(ref this, double by) { side = side + by }
+    public function Name(this) -> string_view { return "square" }
+}
+struct Cube : Solid {
+    public double s
+    public function Area(this) -> double { return 6.0 * s * s }
+    public function Grow(ref this, double by) { s = s + by }
+    public function Volume(this) -> double { return s * s * s }
+}
+class Dot : Shape {
+    public function Area(this) -> double { return 0.0 }
+    public function Grow(ref this, double by) { }
+}
+function Total(List<Shape> shapes) -> double {
+    double t = 0.0
+    foreach (s in shapes) {
+        t = t + s.Area()
+    }
+    return t
+}
+function AreaOf<T: Shape>(T shape) -> double {
+    return shape.Area()
+}
+function Describe<T: Shape + Named>(T s) -> string_view {
+    return s.Label()
+}
+function Look(Shape s) -> double {
+    return s.Double()
+}
+function Make(bool round) -> Shape {
+    if (round) {
+        return Circle { r = 1.0 }
+    }
+    return Square { side = 3.0 }
+}
+List<Shape> shapes = [Circle { r = 1.0 }, Square { side = 2.0 }]
+print(Total(shapes))
+print(AreaOf(Circle { r = 2.0 }))
+print(AreaOf(Cube { s = 1.0 }))
+print(Describe(Circle { r = 1.0 }))
+Circle c = Circle { r = 3.0 }
+print(Look(c))
+print(c.Name())
+Shape one = Square { side = 5.0 }
+print(one.Name())
+print(one is Square)
+print(one is Circle)
+if (one is Square q) {
+    print(q.side)
+}
+Circle? maybe = Make(true) as Circle
+match (maybe) {
+    Has(v) => print(v.r)
+    None => print("none")
+}
+print((Make(false) as Circle) is None)
+Cube k = Cube { s = 2.0 }
+print(k.Volume())
+print(Look(k))
+print(Look(Dot()))
+var sq = Square { side = 1.0 }
+sq.Grow(2.0)
+print(sq.Area())

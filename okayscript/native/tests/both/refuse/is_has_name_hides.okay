@@ -1,0 +1,6 @@
+// The name of `is Has(v)` may not hide a variable (OS2004, design note 144).
+long? a = 2
+long v = 1
+if (a is Has(v)) {
+    print(v)
+}

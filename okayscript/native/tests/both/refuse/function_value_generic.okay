@@ -1,0 +1,8 @@
+// A generic function as a value needs its type arguments, on both sides (design note 196; natively design note 156).
+function Id<T>(T x) -> T {
+    return x
+}
+function main() {
+    var f = Id
+    print(f(1))
+}

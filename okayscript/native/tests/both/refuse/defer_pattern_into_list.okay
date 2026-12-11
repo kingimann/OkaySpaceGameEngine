@@ -1,0 +1,7 @@
+// The same with an item of a `List<P?>` (design note 192): natively OS2186 ("points into `a place`").
+struct P { public long x }
+List<P?> xs = [P { x = 1 }]
+if (xs[0] is Has(p)) {
+    defer print(p.x)
+    print("in")
+}

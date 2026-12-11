@@ -139,19 +139,48 @@ for k, c0, deg in ((1, -g, 14), (2, 1 - g, 11)):
     rep.append((f"LGAMMA_G{k} deg {deg} abs", err(G, cg, "-0.125", "0.125", 0, lambda t: D(1))))
     a, b = split(c0); const(f"LGAMMA_C{k}_HI", a); const(f"LGAMMA_C{k}_LO", b)
     table(f"LGAMMA_G{k}", cg)
-# sin(pi r) = r (pi + r^2 T(r^2)) and cos(pi u) = 1 + u^2 (-pi^2/2 + u^2 C(u^2)) for |r|, |u| <= 1/4 (Gamma and LogGamma
-# below 0); sin and cos by their Taylor series
+# sin(pi r) and cos(pi u) for |r|, |u| <= 1/4 (Gamma and LogGamma below 0) by their Taylor series in z = r^2 (design note
+# 183): sin(pi r) = r (c0 - c1 z + c2 z^2 - z^3 (c3 - c4 z + ...)) with c_k = pi^(2k+1) / (2k+1)!, cos(pi u) = 1 - d1 z +
+# d2 z^2 - z^3 (d3 - d4 z + ...) with d_k = pi^(2k) / (2k)!; c1, c2 and d2 as hi + lo (d1 is PI2O2), the rest doubles.
+# The terms after z^9 are below 1e-22 of the value at z = 1/16.
+from math import factorial
+cs = [PI ** (2 * k + 1) / factorial(2 * k + 1) for k in range(10)]
+ds = [PI ** (2 * k) / factorial(2 * k) for k in range(10)]
+a, b = split(cs[1]); const("SINPI_C1_HI", a); const("SINPI_C1_LO", b)
+a, b = split(cs[2]); const("SINPI_C2_HI", a); const("SINPI_C2_LO", b)
+a, b = split(ds[2]); const("COSPI_D2_HI", a); const("COSPI_D2_LO", b)
+table("SINPI_P", [float(cs[k] if k % 2 == 1 else -cs[k]) for k in range(3, 10)])
+table("COSPI_Q", [float(ds[k] if k % 2 == 1 else -ds[k]) for k in range(3, 10)])
+a, b = split(PI * PI / 2); const("PI2O2_HI", a); const("PI2O2_LO", b)
+# lgamma next to its four zeros below 0, where |Gamma x| = 1 (design note 183): ln |Gamma(z + e)| = e (C + e G(e)) with
+# z the zero as hi + lo (found by Newton's method on the reflection formula), C = digamma(z) as hi + lo (by the
+# reflection psi(x) = psi(1 - x) - pi cot(pi x)) and G fitted on |e| <= w (smaller next to the pole at -4); an even
+# number of nodes, so no node falls on e = 0.
 def sinD(x):
     x = D(x); t = x; s = x; k = 1
     while abs(t) > D(10) ** -78:
         t = -t * x * x / D((2 * k) * (2 * k + 1)); s += t; k += 1
     return s
-T = lambda z: ((sinD(PI * D(z).sqrt()) / D(z).sqrt() - PI) / D(z)) if D(z) > D(10) ** -30 else -PI ** 3 / 6
-ct = fit(T, 0, "0.0625", 8, 0); rep.append(("SINPI_T deg 8 abs", err(T, ct, 0, "0.0625", 0, lambda t: D(1))))
-C = lambda z: (((cos(PI * D(z).sqrt()) - 1) / D(z) + PI * PI / 2) / D(z)) if D(z) > D(10) ** -30 else PI ** 4 / 24
-cc = fit(C, 0, "0.0625", 8, 0); rep.append(("COSPI_C deg 8 abs", err(C, cc, 0, "0.0625", 0, lambda t: D(1))))
-table("SINPI_T", ct); table("COSPI_C", cc)
-a, b = split(PI * PI / 2); const("PI2O2_HI", a); const("PI2O2_LO", b)
+def lgneg(x):
+    x = D(x); return PI.ln() - abs(sinD(PI * x)).ln() - lgammaD(1 - x)
+def psineg(x):
+    x = D(x); return digammaD(1 - x) - PI * cos(PI * x) / sinD(PI * x)
+zh, zl, chs, cls, ws, gs = [], [], [], [], [], []
+NZ = 18  # coefficients per zero
+for start, w in (("-2.4570247382208", "0.015625"), ("-2.7476826467274", "0.015625"), ("-3.1435808883499", "0.015625"),
+                 ("-3.9552942848585", "0.00390625")):
+    z = D(start)
+    for _ in range(12):
+        z = z - lgneg(z) / psineg(z)
+    c = psineg(z)
+    G = lambda e, z=z, c=c: (lgneg(z + D(e)) / D(e) - c) / D(e) if D(e) != 0 else G(D(10) ** -25)
+    cg = fit(G, "-" + w, w, NZ - 1, 0)
+    rep.append((f"LGAMMA_ZG at {float(z)} deg {NZ - 1} abs", err(G, cg, "-" + w, w, 0, lambda t: D(1))))
+    a, b = split(z); zh.append(a); zl.append(b)
+    a, b = split(c); chs.append(a); cls.append(b)
+    ws.append(float(D(w))); gs += cg
+table("LGAMMA_Z_HI", zh); table("LGAMMA_Z_LO", zl); table("LGAMMA_ZC_HI", chs); table("LGAMMA_ZC_LO", cls)
+table("LGAMMA_ZW", ws); table("LGAMMA_ZG", gs)
 a, b = split((2 * PI).ln() / 2); const("LN_SQRT2PI_HI", a); const("LN_SQRT2PI_LO", b)
 a, b = split(PI.ln()); const("LN_PI_HI", a); const("LN_PI_LO", b)
 st = [float(Fr(BN[2*k].numerator, BN[2*k].denominator) / (2*k*(2*k-1))) for k in range(2, 9)]

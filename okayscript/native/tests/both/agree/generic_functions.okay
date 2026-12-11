@@ -1,0 +1,52 @@
+// Generic functions on both sides (design note 153): the type each type parameter stands for is written
+// (`Max<long>(..)`) or worked out from the arguments (the first that is not a bare literal, else the first literal);
+// `T x = v`, `T()`, `v as T` and a `-> T` result take that type; a generic function calls another with `<T>`.
+import okay.math
+function Max<T>(T a, T b) -> T {
+    if (a > b) return a
+    return b
+}
+function Half<T: math.Number>(T x) -> T { return x / 2 }
+function Lowest<T: Ordered>(T[] xs) -> T {
+    T best = xs[0]
+    foreach (x in xs) {
+        if (x < best) best = x
+    }
+    return best
+}
+function Sum<T>(T[] xs) -> T {
+    T total = T()
+    foreach (x in xs) total += x
+    return total
+}
+function Id<T>(T x) -> T { return x }
+function Twice<T: math.Number>(T x) -> T { return Id<T>(x) * 2 }
+function FromLong<T: math.Number>(long v) -> T { return v as T }
+function Pick<A, B>(A a, B b, bool first) -> string {
+    if (first) return $"{a}"
+    return $"{b}"
+}
+long l = 4
+int i = 3
+print(Max(3, 7))
+print(Max<long>(10, -2))
+print(Max(2.5, 1.5))
+print(Max(2.5, 1))
+print(Max("apple", "pear"))
+print(Max('a', 'z'))
+print(Max(l, i))
+print(Max(l, 2) + l)
+print(Half(7))
+print(Half(7.0))
+print(Half<double>(7))
+long[4] a = [4, 2, 9, 1]
+print(Lowest(a))
+print(Sum(a))
+double[2] d = [0.5, 0.25]
+print(Sum(d))
+print(Twice(21))
+print(Twice<double>(1))
+print(FromLong<double>(3))
+print(FromLong<unsigned char>(300))
+print(Pick(1, "b", true))
+print(Pick<long, bool>(1, false, false))

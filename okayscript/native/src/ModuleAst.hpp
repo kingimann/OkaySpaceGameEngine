@@ -517,6 +517,7 @@ struct GlobalDecl {
     // stays false: it is data in memory, indexed at run time, not a number folded in)
     bool constArray = false;
     std::string name;
+    std::string shownName;  // a constant array declared inside a function (design note 155): its name as written
     int line = 0;
     int col = 0;
     std::unique_ptr<TypeRef> type;  // null: from the value

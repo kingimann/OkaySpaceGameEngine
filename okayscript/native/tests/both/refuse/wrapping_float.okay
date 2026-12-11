@@ -1,0 +1,3 @@
+// `+%` wraps whole numbers only (design note 142).
+double d = 1.5
+print(d +% 1.0)

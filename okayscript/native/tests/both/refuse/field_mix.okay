@@ -1,0 +1,5 @@
+// A field's declared type beside another number type (design note 190).
+struct P { public double x }
+var p = P { x = 1.0 }
+long n = 2
+print(p.x + n)

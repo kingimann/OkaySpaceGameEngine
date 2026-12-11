@@ -1,0 +1,1 @@
+bad/toml_write_without_try.okay:7:19: error OS2090: `Write` can fail with WriteError, and the error cannot be ignored: write `try Write(..)` to pass it on, or `Write(..) catch value` to use a value instead

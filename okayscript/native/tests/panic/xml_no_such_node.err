@@ -1,0 +1,4 @@
+panic: xml: no such node in this document
+  at okay.xml.Document.At (okay/xml.okay:69:13)
+  at okay.xml.Document.Name (okay/xml.okay:89:26)
+  at main (panic/xml_no_such_node.okay:8:13)

@@ -1,0 +1,11 @@
+// A match over a case with values must cover every case (OS2050)
+enum Shape {
+    Circle(long r),
+    Rect(long w, long h),
+    Dot
+}
+var s = Shape.Circle(2)
+match (s) {
+    Circle(r) => print(r)
+    Rect(w, h) => print(w * h)
+}

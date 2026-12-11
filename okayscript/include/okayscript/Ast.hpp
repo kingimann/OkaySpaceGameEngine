@@ -41,7 +41,8 @@ enum class ExprKind {
     Lambda,
     New,
     EventOrCompound,
-    Map
+    Map,
+    Catch
 };
 enum class StmtKind {
     Expr,
@@ -110,10 +111,29 @@ struct FunctionDecl {
     bool isAsync = false;
     /// A method written `function M(ref this, ..)`: it may change the object it is called on (design note 134).
     bool refThis = false;
+    /// `-> ref T` on a method named Get (the `[ ]` operator's read, design note 197): the VM returns the value; only
+    /// for the OS2065 shape check, as natively Get must have a `ref` result.
+    bool refResult = false;
+    /// `ref long n` (design note 139): 1 for each parameter the caller lends to be changed (`F(ref x)`); empty when none.
+    /// The call gives back the parameters' last values, which the caller's code writes into its places.
+    std::vector<unsigned char> paramRef;
+    bool IsRefParam(std::size_t i) const { return i < paramRef.size() && paramRef[i]; }
     /// A method of a `struct` written without `ref this` (design note 134): with the typed number model on, its body
     /// may not change the struct, as natively (OS2006). `selfFields` are the struct's field names and
     /// `selfRefMethods` its `ref this` methods, which such a body may not call on itself. Empty otherwise.
     std::vector<std::string> selfFields, selfRefMethods;
+    /// `function Max<T: Ordered>(..)` (design note 153): its type parameters, each with its constraint as written
+    /// ("" none; "Ordered", "math.Number", ...) and where it stands. Each has a hidden last parameter "__tp_<name>"
+    /// that holds the type it stands for in a call (its name as text: "long", "string_view", "P"): given as
+    /// `Max<long>(..)` (the parser passes it by name), or worked out from the arguments when the call runs.
+    struct TypeParam { std::string name, constraint; int line = 0, column = 0; };
+    std::vector<TypeParam> typeParams;
+    /// Per parameter: the type parameter it is written as (`T a`: its index), with 0x40 added for `List<T> xs` or
+    /// `T[] xs` (its items); -1 for any other parameter. Empty when the function has no type parameters.
+    std::vector<signed char> paramTypeParam;
+    signed char resultTypeParam = -1;   ///< `-> T`: what it returns is converted to the type T stands for
+    /// `Shape s` (design note 156): per parameter, the interface its argument must implement ("" none; empty: none).
+    std::vector<std::string> paramIface;
     /// `body` as bytecode, compiled the first time it runs; set when loaded from a bytecode file (body then empty).
     mutable ChunkPtr code;
     /// The defaults as bytecode (null: none), compiled the first time they are used, or loaded with the program.
@@ -132,6 +152,7 @@ struct FieldDef {
     unsigned char items = 0;   ///< `List<int> xs`: the item type its values are converted to and checked against (CollectionItems)
     bool isPublic = false;
     bool isInternal = false;   ///< `internal` (design note 75): any code of the script file (not shown in the Inspector)
+    signed char typeParam = -1;   ///< `T v` in `struct Box<T>`: the index of T (design note 153)
     ExprPtr init;
     mutable ChunkPtr initCode;   ///< `init` as bytecode, once used (or loaded: init is then null)
     bool HasInit() const { return init || initCode; }
@@ -152,6 +173,13 @@ struct UserClass {
     std::unordered_map<int, MethodDef> ctors;   ///< one constructor per number of arguments
     std::unordered_map<std::string, MethodDef> staticMethods;   ///< `static` methods and `operator +` (named "operator+")
     std::vector<FieldDef> staticFields;         ///< `static` fields: one copy per class (ClassName.field)
+    /// `struct Box<T>` (design note 153): its type parameters. `Box<long> { v = 5 }` and `Box<long>(5)` pass the types
+    /// as arguments named "__tp_<name>"; each field written as a type parameter is converted to its type.
+    std::vector<std::string> typeParams;
+    /// `struct P : Shape` (design note 156): the interfaces it implements, as written (an interface: those it extends).
+    std::vector<std::string> interfaces;
+    /// An `interface` (design note 156): its default bodies are its methods; no object is made of it.
+    bool isInterface = false;
 };
 
 /// A parsed source file: its top-level statements, its functions (hoisted: callable before their definition) and
@@ -176,6 +204,10 @@ void CollectLocalNames(Program& prog);
 /// The names a function or lambda body declares (var, typed declarations, foreach, catch), in the order they first
 /// appear, not looking into lambdas; `statics` gets the ones declared `static`. The compiler gives these slots.
 void CollectBodyLocals(const StmtList& body, std::vector<std::string>& names, std::unordered_set<std::string>& statics);
+/// With the typed number model on (design note 145, as natively): every variable declared with a type and no value
+/// (VarDeclStmt::noValue) is set on every path before it is read, and before a lambda that uses it is made. Throws
+/// ScriptError OS2007 at the first read that is not (the earliest in the file).
+void CheckSetBeforeUse(const Program& prog);
 /// The locals of a function or lambda (its parameters and the names its body declares) that a lambda inside it uses:
 /// they live in a shared box, so the lambda still has them after the function returns (closures, by reference).
 void CollectCapturedNames(const std::vector<std::string>& params, const StmtList& body, std::unordered_set<std::string>& out);
@@ -300,6 +332,12 @@ struct TernaryExpr : ExprOf<ExprKind::Ternary> {
     TernaryExpr(ExprPtr c, ExprPtr x, ExprPtr y) : cond(std::move(c)), a(std::move(x)), b(std::move(y)) {}
     std::string Dump() const override;
 };
+/// `F(x) catch v` (as natively): the call's value, or v when it throws (design note 182)
+struct CatchExpr : ExprOf<ExprKind::Catch> {
+    ExprPtr e, orElse;
+    CatchExpr(ExprPtr x, ExprPtr y) : e(std::move(x)), orElse(std::move(y)) {}
+    std::string Dump() const override;
+};
 /// [a, b, c] and { a, b, c }
 struct ArrayExpr : ExprOf<ExprKind::Array> { std::vector<ExprPtr> elems; std::string Dump() const override; };
 /// {"key": value, name: value}: a new map (a bare name before ':' is the key as text). `{}` stays an empty list.
@@ -329,6 +367,7 @@ struct IndexCompoundAssignExpr : ExprOf<ExprKind::IndexCompoundAssign> {
 /// x => x * 2, (a, b) => { ... }. A lambda does not capture: it runs on top of the scopes of the code that calls it.
 struct LambdaExpr : ExprOf<ExprKind::Lambda> {
     int id = 0;
+    int column = 0;   ///< where it starts (0: not known), for OS2007 on a name it uses that is not set yet
     std::vector<std::string> params;
     /// `(long n, List<int> xs) =>`: each parameter's declared kind and list or map item type (CollectionItems), as a
     /// function's (design note 135); empty when none is written.
@@ -360,6 +399,9 @@ struct VarDeclStmt : StmtOf<StmtKind::VarDecl> {
     /// The first part of `for (int i = 0; ...)`: the engine's rules keep its variable untyped, as they always did; the
     /// typed number model gives it its type (`for (long i ...)` is a long).
     bool loopInit = false;
+    /// Written with a type and no value (`long x`, `long? x`, `List<int> xs`): with the typed number model on it must be
+    /// set on every path before it is read, as natively (OS2007, design note 145; CheckSetBeforeUse).
+    bool noValue = false;
     VarDeclStmt(std::string s, ExprPtr e, unsigned char k = KAny) : n(std::move(s)), init(std::move(e)), kind(k) {}
     std::string Dump() const override;
 };

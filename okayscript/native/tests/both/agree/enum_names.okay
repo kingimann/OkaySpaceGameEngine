@@ -1,0 +1,20 @@
+// A plain enum's case prints its name on both sides (design note 142; the VM printed its number), in `print`, in
+// `$".."` and in a List; `as int` gives the number; `e.Name()` the name.
+enum Color { Red, Green = 5, Blue }
+Color c = Color.Green
+print(c)
+print(Color.Blue)
+print(c == Color.Green)
+print(c as int)
+print($"color {c}")
+var d = Color.Red
+print(d)
+print(c.Name())
+switch (c) {
+    case Color.Green:
+        print("g")
+    default:
+        print("other")
+}
+List<Color> cs = [Color.Red, Color.Blue]
+print(cs)

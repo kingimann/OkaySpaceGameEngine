@@ -1,0 +1,1 @@
+bad/build_flag_wrong_type.okay:2:20: error OS2002: expected long, found string_view

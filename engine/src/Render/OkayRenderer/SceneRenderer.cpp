@@ -1488,6 +1488,18 @@ std::uint64_t SceneRenderer::OpaqueDistanceKey(const Mat4& vp, const Vec3& eye, 
 // The view slot of this frame's camera: the slot of the same size whose last view-projection is close to this one (a
 // camera moves a little between its frames; the editor's Scene and Game cameras differ a lot), else the least recently
 // used slot, started afresh (its TAA history and matrices forgotten).
+bool SceneRenderer::SameView(const Mat4& a, const Mat4& b, float* distance) {
+    float d = 0.0f;
+    bool close = true;
+    for (int k = 0; k < 16; ++k) {
+        const float diff = std::fabs(a.m[k] - b.m[k]);
+        if (!(diff <= 0.25f * (1.0f + std::fabs(b.m[k])))) close = false;
+        d += diff;
+    }
+    if (distance) *distance = d;
+    return close;
+}
+
 int SceneRenderer::FindViewSlot(const Mat4& vp, int w, int h) const {
     int best = -1;
     float bestD = 1e30f;
@@ -1495,13 +1507,7 @@ int SceneRenderer::FindViewSlot(const Mat4& vp, int w, int h) const {
         const ViewState& v = m_views[i];
         if (!v.lastFrame || v.w != w || v.h != h) continue;
         float d = 0.0f;
-        bool close = true;
-        for (int k = 0; k < 16; ++k) {
-            const float diff = std::fabs(v.vp.m[k] - vp.m[k]);
-            if (diff > 0.25f * (1.0f + std::fabs(vp.m[k]))) close = false;
-            d += diff;
-        }
-        if (close && d < bestD) { bestD = d; best = i; }
+        if (SameView(v.vp, vp, &d) && d < bestD) { bestD = d; best = i; }
     }
     return best;
 }
@@ -2156,7 +2162,7 @@ void SceneRenderer::DrawOpaqueItems(std::uint16_t view, PassProgram& prog, PassP
 }
 
 const std::vector<visibility::Item>& SceneRenderer::OcclusionCull(const std::vector<visibility::Item>& items, const Mat4& vp,
-                                                                  const Vec3& eye) {
+                                                                  const Vec3& eye, int w, int h) {
     constexpr int kOccW = 160, kOccH = 90;   // the OcclusionBuffer's size: a 16:9 view at about 1 / 8 of 1280 x 720
     if (m_occPause > 0 && !m_occReading) {   // resting: nothing drawn, nothing tested (the last picture is too old)
         --m_occPause;
@@ -2180,11 +2186,16 @@ const std::vector<visibility::Item>& SceneRenderer::OcclusionCull(const std::vec
         m_occ.SetDepthBias(0.02f);
         m_occ.LoadInverseDepth(m_occInv.data(), true);
         m_occValid = true;
+        m_occPicVp = m_occReadVp; m_occPicW = m_occReadW; m_occPicH = m_occReadH;
     }
     // 2. Test this frame's items against it (in the view it was drawn with: a box that has come into view since shows
-    //    when the next picture arrives, a frame or two later).
+    //    when the next picture arrives, a frame or two later). Only in a frame of that view: the editor draws several
+    //    views through one renderer (the Scene view, the Game view, a camera preview, viewport.screenshot), and another
+    //    view's occluders hid what this one shows (the Scene view's meshes flickered away, 2026-12-11).
+    const bool sameView = m_occValid && m_occPicW == w && m_occPicH == h && SameView(m_occPicVp, vp);
+    if (m_occValid && !sameView) ++m_stats.occlusionOtherView;
     const std::vector<visibility::Item>* out = &items;
-    if (m_occValid) {
+    if (sameView) {
         m_stats.occlusionReady = true;
         m_occItems.clear();
         for (const visibility::Item& it : items) {
@@ -2209,6 +2220,7 @@ const std::vector<visibility::Item>& SceneRenderer::OcclusionCull(const std::vec
         if (m_occRt.Valid()) {
             DrawLinearDepth(view, m_occRt, vp, eye, kOccW, kOccH, OccluderScreenSize());
             m_occReadVp = vp;
+            m_occReadW = w; m_occReadH = h;
             m_occReading = m_dev.StartRead(m_occRt);
         }
     }
@@ -3991,7 +4003,7 @@ bool SceneRenderer::Draw(const Scene& scene, const Mat4& vp, const Vec3& eye, in
     // Occlusion culling (stage 5, piece 3): needs the linear depth program.
     const bool occOn = !m_bakingProbe && OcclusionCulling() && caps.backend != Backend::Noop && vis.items.size() >= OcclusionMinItems() &&
                        linearDepthReady();   // Noop draws no pixels
-    const std::vector<visibility::Item>& items = occOn ? OcclusionCull(vis.items, vp, eye) : vis.items;
+    const std::vector<visibility::Item>& items = occOn ? OcclusionCull(vis.items, vp, eye, outW, outH) : vis.items;
     Material matA, matB;
     m_drawn.assign(items.size(), 0);
     // A reflection probe's pictures leave out every object whose box holds the probe (a mirror ball the probe sits in would

@@ -1088,7 +1088,7 @@ MeshRepairReport RepairMesh(Mesh& mesh, bool fillHoles, const MeshCheckLimits& l
             const MeshCheckRow* ca = now.Find("self_intersections");
             const MeshCheckRow* cb = then.Find("self_intersections");
             if (ca && cb && cb->count >= ca->count) { better = false; why += std::string(why.empty() ? "" : ", ") + "self_intersections"; }
-            if (!better) rep.left.push_back(std::to_string(br.crossingPairs) + " pairs of faces pass through each other; cutting them would have made " + why + " worse (the parts are not closed), so they were left as they are.");
+            if (!better) rep.left.push_back(std::to_string(br.crossingPairs) + " pairs of faces pass through each other; cutting them would have made " + why + " worse (the parts are not closed), so they were left as they are." + (br.note.empty() ? std::string() : " (" + br.note + ")"));
         }
         if (better) {
             mesh = std::move(merged);

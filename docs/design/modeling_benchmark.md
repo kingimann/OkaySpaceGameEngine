@@ -377,6 +377,62 @@ reference is not changed here), the heavy adult (0.77 / 0.76 / 0.80), the soldie
 joints, slivers 1.5% at low detail), the eagle's rig (7 of 14: moving its leg and wing joints off the body did not help), the
 dog, horse, cat and fish outlines (0.77, 0.76, 0.59, 0.78), the bus's crossings, the oak's crossings.
 
+## Round I: the child reference, cut lines where three faces meet, the four-legged bodies (2026-12-11)
+
+Same harness, built with -O1. "Before" is this branch's start (round H's last commit) re-run here with the recipes of
+that commit (`OKAY_BENCH_DIR`), "after" this branch, normal and `OKAY_BENCH_FIX=1`.
+
+<!-- round I table -->
+| Category | Passed before | after | Average before | after | With model.fix first: passed before | after | Average before | after |
+|---|---|---|---|---|---|---|---|---|
+| animals | 0/5 | 0/5 | 0.92 | 0.92 | 0/5 | 0/5 | 0.92 | 0.92 |
+| buildings | 2/5 | 2/5 | 0.85 | 0.89 | 2/5 | 2/5 | 0.85 | 0.89 |
+| clothing | 5/5 | 5/5 | 0.94 | 0.94 | 5/5 | 5/5 | 0.94 | 0.94 |
+| furniture | 1/5 | 2/5 | 0.88 | 0.88 | 1/5 | 2/5 | 0.88 | 0.87 |
+| humans | 2/5 | 3/5 | 0.93 | 0.93 | 2/5 | 3/5 | 0.93 | 0.93 |
+| machinery | 5/5 | 5/5 | 0.93 | 0.93 | 5/5 | 5/5 | 0.93 | 0.93 |
+| unfamiliar | 1/5 | 1/5 | 0.86 | 0.86 | 1/5 | 1/5 | 0.86 | 0.86 |
+| vegetation | 1/5 | 2/5 | 0.85 | 0.87 | 1/5 | 2/5 | 0.82 | 0.85 |
+| vehicles | 2/5 | 2/5 | 0.91 | 0.91 | 2/5 | 2/5 | 0.91 | 0.91 |
+| **all 45** | **19** | **22** | **0.895** | **0.904** | **19** | **22** | **0.892** | **0.900** |
+
+Outline score over all 45: 0.832 -> 0.838.
+<!-- end round I table -->
+
+What changed:
+- The child's reference was wrong, not the model (coordinator decision): it gave a six-year-old an adult's arms, 3.5 of
+  its heads (0.70 m). It now has a `reach` (shoulder joint to fingertip) of 0.41 of the height, 0.47 m (a young child's
+  arm span is a little under its height), and limbs 0.65 as thick per head as an adult's (a child's head is large for
+  its body; its upper arm is about 17 cm round, thigh 30 cm, calf 22 cm), from general knowledge of child growth, worked
+  out without looking at the model. The harness's human plan takes `reach` (default 3.5 heads, as before). The child
+  passes (outlines 0.82 / 0.80 / 0.80, was 0.61 / 0.84 / 0.81).
+- The exact boolean and the crossing repair: where three faces cross each other at one point (a board in a case, a
+  wall on its base, a branch at a fork), the cut line of the first two and the cut line of the first and the third
+  cross inside the first face. The old code had no point there, so one of the two lines could not become an edge and
+  was dropped ("cut lines could not be placed after rounding"): the joined surface had holes, and model.fix refused the
+  repair. Now each such point is made once for the three faces and every cut line through it is split there (two
+  faces in parallel planes never make one). A new test, three bars crossing, failed before (6 lines dropped, not
+  closed, volume 0.934 for 0.834) and passes now. The bookshelf and the bush now pass; the cottage's repair drops no line
+  any more (304 before) but is still refused (29 open edges at the left wall's foot: not done).
+- Recipes at the reference's sizes: the cottage 9 by 7 m with a 40 degree roof (height 4.84 m was under its range),
+  the shed 2.4 by 1.8 m with an apex roof over its door (it was the template's 4 by 3 m; the building template now
+  takes a width and depth down to 1.5 m, was 3), the pine 18 m (9.96 m was under its range). The cottage and the shed
+  now fail only their crossings.
+- Four-legged bodies: the body is rounded toward an oval across (it was a box with rounded corners: the front outline's
+  top corners were model only) and the legs stand under the outer part of the chest and hips (they stood near the
+  middle; the gap between them was model only). Dog front 0.78 -> 0.84, horse 0.72 -> 0.78, cat 0.61 -> 0.66.
+- Harness: `OKAY_BENCH_WHERE=1` also prints what a recipe's model.fix would not change and why, and which joints lose
+  their shape in model.rig.test; the repair's refusal now says how many cut lines could not be placed.
+
+Not done in this round (so far): the cottage, townhouse and shed crossings (the cottage's repair is refused for 29 open
+edges where the left wall stands on the base: a piece of the base's top under the wall stays joined to the rest of the
+top); the bus (2 cut lines still unplaced) and the bed (27); the grown oak; the eagle's rig (7 of 14: model.rig.test
+now names them, chest, thighs, feet and wings lose 11 to 24% of their volume); the dog, horse, cat and fish outlines
+(sides 0.72, 0.65, 0.42, 0.77); the heavy adult and the soldier; the bicycle, the unfamiliar models; the desk (after the
+repair now cuts its crossings it keeps 6 faces with no area; its "storage" part is the template's "drawers"); the wind
+turbine's "long" range (75 to 95 m) cannot be met by its own reference, whose 41 m blades span 71 m across: flagged,
+not changed.
+
 ## What it says (in plain words)
 
 - Only the stone tower passes. Most models fail on two things: **parts that pass through each other** (32 of 45

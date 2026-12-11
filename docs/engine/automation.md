@@ -252,6 +252,22 @@ model.apply one part. `model.feature.list / set / remove` change one part's ops 
 wrap, lattice, weighted normals, UV project, triangulate, edge split; smooth, shrink wrap and lattice can be limited to
 parts). Not done: a "recipe" modifier (the part builder lives in the editor, so a player could not rebuild it).
 
+## Organic modeling and rigging (modeling lane D, 2026-12-11)
+
+`model.rig` gives skin weights by heat diffusion by default (`weights: heat`; Baran and Popovic 2007, our own
+cotangent Laplacian and conjugate-gradient solver in `Modeling/SparseSolve.hpp`), with `distance` and `parts` as
+choices, and places skeletons from the shape: `skeleton: quadruped / bird / fish` (slices of the model: feet near
+the ground, legs traced up, spine, neck, head and tail traced along it) and `parts` (a machine: wheels turn on their
+axles, doors and lids on an edge). `model.rig.test` bends every joint 90 degrees both ways and answers, per joint, the
+volume kept by the faces that follow it and the faces that pass through other parts (folds of the joint's own crease
+counted apart); nothing is changed. `model.character.make` builds a human, quadruped, bird or fish as one closed model
+of four-sided faces from sliders or a preset (`okay/Modeling/Morph.hpp`: our own base meshes and shape targets),
+rigged with heat weights and the blending (linear or dual quaternion) that keeps more joints in the test; the
+targets stay on the object (BlendShapes), so `model.target.mix` changes them later and `model.target.make` adds one
+from another object with the same corners. `model.character.dress` fits a garment (shirt, longsleeve, jacket,
+trousers, shorts, boots, hat) over the body's parts as a closed shell with a hem that follows the body's skeleton.
+The tree template has a `grown` start (branches by space colonisation). Tested headless on Linux only.
+
 ## The real picture (round 6)
 
 `viewport.screenshot` asks `Host::CaptureView` first: the running editor draws with OkayRenderer

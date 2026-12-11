@@ -103,15 +103,16 @@ then this file gets updated. Keep this file short and true.
    a PR, so two open PRs never edit the same line.
    Keep it under 200 lines; `scripts/check_status_page.py` (precheck and branch-lint) checks it.
 
-5c. **OkayScript for backends and game logic; web frontends in TypeScript until OkayScript runs in the browser.** (Owner,
-   2026-12-12: "Use OkayScript for all backend systems and game logic. If OkayScript does not currently support browser
+5c. **OkayScript for every kind of development; backends and game logic in OkayScript now; web frontends in TypeScript until
+   OkayScript runs in the browser.** (Owner, 2026-12-12: "i want okayscript to be able to support all types of development", "Use OkayScript for all backend systems and game logic. If OkayScript does not currently support browser
    execution, use TypeScript, HTML and CSS for the frontend", "Develop any missing backend functionality as reusable libraries",
    "establish a roadmap for native OkayScript web development, including WebAssembly compilation, JavaScript interoperability,
    browser APIs and DOM bindings", "eventually replace the TypeScript frontend with OkayScript without rewriting the backend or
    game architecture".) Backend services and game logic are written in OkayScript; a missing backend piece becomes a reusable
    OkayScript library in this repository (rule 5b applies). A web frontend talks to the backend only through a contract defined
    once in OkayScript (messages over HTTP/WebSocket), so it can later be swapped for an OkayScript one. The audit and roadmap:
-   `docs/design/okayscript_web.md`.
+   `docs/design/okayscript_web.md`; the audit and roadmap for every other kind of development (desktop, mobile, CLI, systems,
+   embedded, data, databases, tooling, packaging): `docs/design/okayscript_domains.md`.
 
 ## Pull requests and CI
 

@@ -1582,6 +1582,8 @@ private:
                     if (decl.typeParams[k].name == Peek().text) decl.resultTypeParam = (signed char)k;
             decl.returnKind = ParseResultType(arrow);
         }
+        // `throws E` (design note 182): the error type is the native checker's; a script lets any error go on
+        if (Check(Tok::Ident) && Peek().text == "throws" && m_toks[m_pos + 1].type == Tok::Ident) m_pos += 2;
         {   // the body: `await` is for an async function's body (or the top level), not a plain function's
             struct KeepResult { unsigned char& r; unsigned char v; ~KeepResult() { r = v; } } keepResult{m_resultOptional, m_resultOptional};
             KeepResult keepKind{m_returnKind, m_returnKind};
@@ -2557,7 +2559,7 @@ private:
             return std::make_unique<ThrowStmt>(std::move(e));
         }
         // try { ... } catch (e) { ... }  (catch clause optional)
-        if (Check(Tok::Ident) && Peek().text == "try") {
+        if (Check(Tok::Ident) && Peek().text == "try" && m_toks[m_pos + 1].type == Tok::LBrace) {
             ++m_pos;
             auto st = std::make_unique<TryStmt>();
             st->body = ParseBlock();
@@ -3619,6 +3621,13 @@ private:
             return std::make_unique<UnaryExpr>(at.type, std::move(e));
         }
         if (AwaitAhead()) return ParseAwait();   // design note 73
+        // `try F(x)` (design note 182, as natively): the error F throws goes on to the caller or the `catch` around
+        // it, which is what any error does in a script; the word only marks the call
+        if (Check(Tok::Ident) && Peek().text == "try" && m_toks[m_pos + 1].line == Peek().line &&
+            m_toks[m_pos + 1].type != Tok::LBrace && m_toks[m_pos + 1].type != Tok::End) {
+            ++m_pos;
+            return ParseUnary();
+        }
         // Prefix ++x / --x  ->  x = x + 1 / x = x - 1.
         if (Check(Tok::Inc) || Check(Tok::Dec)) {
             Tok bin = Peek().type == Tok::Inc ? Tok::Plus : Tok::Minus; ++m_pos;
@@ -3710,7 +3719,7 @@ private:
             }
             std::string type;
             const int n = BuiltinTypeAt(m_pos + 1, type);
-            if (!n || type == "void" || type == "string_view") break;
+            if (!n || type == "void") break;
             if (m_scoped && (type == "string" || type == "bool")) {   // natively OS2016 (design note 193)
                 const KnownTy k = KnownType(e.get());
                 const std::string from = k.wholeLit ? std::string("long") : k.opt.empty() && (IsWholeKind(k.kind) || IsFloatKind(k.kind))
@@ -3720,6 +3729,7 @@ private:
                                       Peek().column);
             }
             m_pos += 1 + (std::size_t)n;
+            if (type == "string_view") type = "string";   // a script's text is one type (`d as string_view` of a dynamic)
             e = std::make_unique<CastExpr>(type, std::move(e));
         }
         return e;
@@ -3757,6 +3767,18 @@ private:
                 }
                 Expect(Tok::RParen, "')'");
                 e = std::move(call);
+            } else if (Check(Tok::Ident) && Peek().text == "catch" && Peek().line == Prev().line) {
+                // `F(x) catch v` (design note 182, as natively): v when the call throws
+                const Token cw = m_toks[m_pos++];
+                const bool call = e->kind == ExprKind::Call || e->kind == ExprKind::MethodCall;
+                if (!call)
+                    throw ScriptError("error OS2089: `catch` goes after a call of a function that can fail: F(x) catch 0",
+                                      cw.line, cw.column);
+                if (Check(Tok::Return) || Check(Tok::Break) || Check(Tok::Continue))
+                    throw ScriptError("parse error: `catch " + Peek().text + "` is not in script files yet: use `catch` with "
+                                      "a value, or `try { .. } catch (E e) { .. }`", Peek().line, Peek().column);
+                ExprPtr orElse = ParseUnary();
+                return std::make_unique<CatchExpr>(std::move(e), std::move(orElse));
             } else if (Match(Tok::QuestionDot)) {
                 safe = true;
                 e = ParseMemberStep(std::move(e), true);
@@ -4654,6 +4676,22 @@ private:
                     ExprPtr item = ParseExpression();
                     Expect(Tok::RParen, "')'");
                     return TypedItemsInit(std::move(item), {(unsigned char)(kOptionalItems | kind), false});
+                }
+            }
+            // `Deque<T>()`, `PriorityQueue<T>()`, `PriorityQueueBy<T>(before)`: the library's (StdlibModules.cpp, design
+            // note 184), a call of the native okay.collections.<Name>
+            if ((name == "Deque" || name == "PriorityQueue" || name == "PriorityQueueBy") && Check(Tok::Lt)) {
+                const std::size_t after = SkipTypeSuffix(m_pos);
+                if (after != m_pos && m_toks[after].type == Tok::LParen) {
+                    CheckTypeWords(m_pos - 1, after);
+                    m_pos = after + 1;
+                    auto call = std::make_unique<CallExpr>("okay.collections." + name);
+                    call->line = nameLine;
+                    if (!Check(Tok::RParen)) {
+                        do { call->args.push_back(ParseExpression()); } while (Match(Tok::Comma));
+                    }
+                    Expect(Tok::RParen, "')'");
+                    return call;
                 }
             }
             // `List<int>()`, `Map<string, int>()`: a new empty list or map without `new`, as natively (design note 126)

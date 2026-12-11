@@ -1,0 +1,689 @@
+module okay.xml
+import okay.text
+
+// XML documents (design note 185; tracker row L-92), read as the XML 1.0 specification (Fifth Edition, W3C 2008) says
+// a well-formed document is, without a DTD: `xml.Read(text)` gives a Document, a tree of elements and text.
+//
+// What is read: the XML declaration (version 1.x; an encoding other than UTF-8 is refused), comments, processing
+// instructions (passed over), elements with attributes, character data, CDATA sections, the five predefined entities
+// (&lt; &gt; &amp; &apos; &quot;) and character references (&#65; &#x41;). Line ends are given as LF (CRLF and a lone
+// CR too, section 2.11); attribute values are normalized as section 3.3.3 says for undeclared attributes (each space,
+// tab, CR and LF becomes a space; references are put in). Names are compared exactly (a prefix with ':' is part of the
+// name: no namespace processing).
+//
+// Every rule that makes a document not well-formed is a ReadError with its line and column (from 1, columns in bytes):
+// text that is not UTF-8 or holds a character XML does not allow, a name that starts or goes on with a character no
+// name may have, an end tag that does not match, an attribute given twice or written without a value in quotes, '<'
+// in an attribute value, a reference to an entity no DTD declared, a character reference to a character XML does not
+// allow, ']]>' in text, '--' inside a comment, a second root element or text after the root, a processing instruction
+// named xml after the start. A DOCTYPE is refused (no DTD is read: no entity of a document's own, nothing fetched from
+// outside). Elements are nested at most 512 deep. Our own code.
+
+// What Read throws: where (line and column from 1, columns in bytes) and what was wrong (`reason` is fixed text).
+public enum ReadError {
+    Invalid(long line, long column, string_view reason)
+}
+
+// "line L, column C: reason".
+public function Describe(ReadError e) -> string {
+    string out = string("")
+    match (e) {
+        Invalid(line, column, reason) => out.Append($"line {line}, column {column}: {reason}")
+    }
+    return out
+}
+
+const int kElement = 1
+const int kText = 2
+const long kMaxDepth = 512
+
+struct Node {
+    internal int kind
+    internal string name       // an element's name
+    internal string text       // a text node's text
+    internal long parent       // -1 for the root
+    internal List<long> children
+    internal unsigned long attrFirst
+    internal unsigned long attrCount
+}
+
+struct Attr {
+    internal string name
+    internal string value
+}
+
+// A document: its nodes (elements and text) by number, the root element first. A node number is a `long`; asking for
+// one the document does not have is a panic.
+public struct Document {
+    internal List<Node> nodes
+    internal List<Attr> attrs
+    internal long root
+
+    public constructor() {
+        nodes = List<Node>()
+        attrs = List<Attr>()
+        root = -1
+    }
+    function At(this, long node) -> unsigned long {
+        if (node < 0 || (node as unsigned long) >= nodes.Length()) {
+            panic("xml: no such node in this document")
+        }
+        return node as unsigned long
+    }
+    // The root element's number.
+    public function Root(this) -> long {
+        return root
+    }
+    // How many nodes (elements and text) there are.
+    public function Count(this) -> unsigned long {
+        return nodes.Length()
+    }
+    public function IsElement(this, long node) -> bool {
+        return nodes.Get(At(node)).kind == kElement
+    }
+    public function IsText(this, long node) -> bool {
+        return nodes.Get(At(node)).kind == kText
+    }
+    // An element's name ("" for text).
+    public function Name(this, long node) -> string {
+        return nodes.Get(At(node)).name.Copy()
+    }
+    // The element a node is in (-1 for the root).
+    public function Parent(this, long node) -> long {
+        return nodes.Get(At(node)).parent
+    }
+    // The nodes inside an element, elements and text in document order (none for text).
+    public function Children(this, long node) -> List<long> {
+        return nodes.Get(At(node)).children.Copy()
+    }
+    // The elements inside an element, only those named `name` when it is not empty.
+    public function Elements(this, long node, string_view name = "") -> List<long> {
+        List<long> out = List<long>()
+        unsigned long at = At(node)
+        for k in 0..nodes.Get(at).children.Length() {
+            long c = nodes.Get(at).children.Get(k)
+            if (nodes.Get(c as unsigned long).kind == kElement && (name.length == 0 || nodes.Get(c as unsigned long).name.AsStr() == name)) {
+                out.Push(c)
+            }
+        }
+        return out
+    }
+    // The first element inside an element named `name`, or -1.
+    public function First(this, long node, string_view name) -> long {
+        unsigned long at = At(node)
+        for k in 0..nodes.Get(at).children.Length() {
+            long c = nodes.Get(at).children.Get(k)
+            if (nodes.Get(c as unsigned long).kind == kElement && nodes.Get(c as unsigned long).name.AsStr() == name) {
+                return c
+            }
+        }
+        return -1
+    }
+    // A text node's text, or all the text inside an element (its own and its elements', in document order).
+    public function Text(this, long node) -> string {
+        string out = string()
+        TextInto(At(node), ref out)
+        return out
+    }
+    function TextInto(this, unsigned long at, ref string out) {
+        if (nodes.Get(at).kind == kText) {
+            out.Append(nodes.Get(at).text.AsStr())
+            return
+        }
+        for k in 0..nodes.Get(at).children.Length() {
+            TextInto(nodes.Get(at).children.Get(k) as unsigned long, ref out)
+        }
+    }
+    function FindAttr(this, unsigned long at, string_view name) -> long {
+        unsigned long first = nodes.Get(at).attrFirst
+        for k in first..first + nodes.Get(at).attrCount {
+            if (attrs.Get(k).name.AsStr() == name) {
+                return k as long
+            }
+        }
+        return -1
+    }
+    // Whether an element has the attribute `name`.
+    public function HasAttribute(this, long node, string_view name) -> bool {
+        return FindAttr(At(node), name) >= 0
+    }
+    // The value of an element's attribute `name`, or `def` when it has none.
+    public function Attribute(this, long node, string_view name, string_view def = "") -> string {
+        long k = FindAttr(At(node), name)
+        if (k < 0) {
+            return string(def)
+        }
+        return attrs.Get(k as unsigned long).value.Copy()
+    }
+    // An element's attribute names, in the order they were written.
+    public function AttributeNames(this, long node) -> List<string> {
+        List<string> out = List<string>()
+        unsigned long at = At(node)
+        unsigned long first = nodes.Get(at).attrFirst
+        for k in first..first + nodes.Get(at).attrCount {
+            out.Push(attrs.Get(k).name.Copy())
+        }
+        return out
+    }
+}
+
+struct Parser {
+    internal string_view s
+    internal unsigned long i
+    internal long line
+    internal unsigned long lineStart
+}
+
+function Fail(ref Parser p, string_view reason) -> ReadError {
+    return ReadError.Invalid(p.line, (p.i - p.lineStart + 1) as long, reason)
+}
+
+// The byte at i + k, or -1 past the end.
+function At(ref Parser p, unsigned long k) -> int {
+    if (p.i + k < p.s.length) {
+        return p.s[p.i + k] as int
+    }
+    return -1
+}
+
+// Past one byte, counting lines (LF, a CR not followed by LF, and CRLF once).
+function Step(ref Parser p) {
+    int c = At(ref p, 0)
+    p.i++
+    if (c == 10 || (c == 13 && At(ref p, 0) != 10)) {
+        p.line++
+        p.lineStart = p.i
+    }
+}
+
+// Whether the bytes at the cursor are `w`.
+function Looking(ref Parser p, string_view w) -> bool {
+    if (p.i + w.length > p.s.length) {
+        return false
+    }
+    for k in 0..w.length {
+        if (p.s[p.i + k] != w[k]) {
+            return false
+        }
+    }
+    return true
+}
+
+// The code point at the cursor and its length in bytes (the text was checked to be UTF-8 first).
+function CodeAt(ref Parser p, ref unsigned long n) -> unsigned int {
+    unsigned int b = p.s[p.i] as unsigned int
+    if (b < 128) {
+        n = 1
+        return b
+    }
+    n = if (b >= 240) 4 else if (b >= 224) 3 else 2
+    unsigned int cp = if (n == 4) b & 7 else if (n == 3) b & 15 else b & 31
+    for k in 1..n {
+        cp = (cp << 6) | ((p.s[p.i + k] as unsigned int) & 63)
+    }
+    return cp
+}
+
+// Char (production [2]): tab, LF, CR, and U+0020 up but the surrogates, U+FFFE and U+FFFF.
+function IsChar(unsigned int c) -> bool {
+    return c == 9 || c == 10 || c == 13 || (c >= 32 && c <= 55295) || (c >= 57344 && c <= 65533) ||
+        (c >= 65536 && c <= 1114111)
+}
+// NameStartChar (production [4]).
+function IsNameStart(unsigned int c) -> bool {
+    return c == 58 || (c >= 65 && c <= 90) || c == 95 || (c >= 97 && c <= 122) || (c >= 192 && c <= 214) ||
+        (c >= 216 && c <= 246) || (c >= 248 && c <= 767) || (c >= 880 && c <= 893) || (c >= 895 && c <= 8191) ||
+        (c >= 8204 && c <= 8205) || (c >= 8304 && c <= 8591) || (c >= 11264 && c <= 12271) ||
+        (c >= 12289 && c <= 55295) || (c >= 63744 && c <= 64975) || (c >= 65008 && c <= 65533) ||
+        (c >= 65536 && c <= 983039)
+}
+// NameChar (production [4a]).
+function IsNameChar(unsigned int c) -> bool {
+    return IsNameStart(c) || c == 45 || c == 46 || (c >= 48 && c <= 57) || c == 183 || (c >= 768 && c <= 879) ||
+        (c >= 8255 && c <= 8256)
+}
+function IsSpace(int c) -> bool {
+    return c == 32 || c == 9 || c == 13 || c == 10
+}
+function SkipSpace(ref Parser p) {
+    while (IsSpace(At(ref p, 0))) {
+        Step(ref p)
+    }
+}
+
+// A Name at the cursor.
+function ReadName(ref Parser p) -> string throws ReadError {
+    string out = string()
+    unsigned long n = 0
+    if (p.i >= p.s.length || !IsNameStart(CodeAt(ref p, ref n))) {
+        throw Fail(ref p, "expected a name")
+    }
+    while (p.i < p.s.length) {
+        unsigned int c = CodeAt(ref p, ref n)
+        if (!IsNameChar(c)) {
+            break
+        }
+        out.Append(ByteRange(p.s, p.i, p.i + n))
+        p.i = p.i + n
+    }
+    return out
+}
+
+// One character of text into `out`, with CRLF and a lone CR given as LF (section 2.11).
+function TakeChar(ref Parser p, ref string out) throws ReadError {
+    unsigned long n = 0
+    unsigned int c = CodeAt(ref p, ref n)
+    if (!IsChar(c)) {
+        throw Fail(ref p, "a character XML does not allow")
+    }
+    if (c == 13) {
+        out.PushByte(10)
+        Step(ref p)
+        if (At(ref p, 0) == 10) {
+            Step(ref p)
+        }
+        return
+    }
+    out.Append(ByteRange(p.s, p.i, p.i + n))
+    if (c == 10) {
+        Step(ref p)
+    } else {
+        p.i = p.i + n
+    }
+}
+
+// A reference after '&' (the cursor on it): a character reference or one of the five predefined entities, its text
+// added to `out`.
+function Reference(ref Parser p, ref string out) throws ReadError {
+    p.i++
+    if (At(ref p, 0) == 35) {  // '#'
+        p.i++
+        bool hex = At(ref p, 0) == 120
+        if (hex) {
+            p.i++
+        }
+        unsigned long from = p.i
+        unsigned long v = 0
+        unsigned long base = if (hex) 16 else 10
+        while (true) {
+            int c = At(ref p, 0)
+            int d = -1
+            if (c >= 48 && c <= 57) {
+                d = c - 48
+            } else if (hex && c >= 97 && c <= 102) {
+                d = c - 87
+            } else if (hex && c >= 65 && c <= 70) {
+                d = c - 55
+            }
+            if (d < 0) {
+                break
+            }
+            if (v < 1114112) {
+                v = v * base + (d as unsigned long)
+            }
+            p.i++
+        }
+        if (p.i == from || At(ref p, 0) != 59) {
+            throw Fail(ref p, "a character reference is digits and ';' (&#65; or &#x41;)")
+        }
+        if (v > 1114111 || !IsChar(v as unsigned int)) {
+            throw Fail(ref p, "a character reference to a character XML does not allow")
+        }
+        p.i++
+        out.Push((v as unsigned int) as char)
+        return
+    }
+    string name = try ReadName(ref p)
+    if (At(ref p, 0) != 59) {
+        throw Fail(ref p, "expected ';' after the entity's name")
+    }
+    string_view n = name.AsStr()
+    if (n == "lt") {
+        out.PushByte(60)
+    } else if (n == "gt") {
+        out.PushByte(62)
+    } else if (n == "amp") {
+        out.PushByte(38)
+    } else if (n == "apos") {
+        out.PushByte(39)
+    } else if (n == "quot") {
+        out.PushByte(34)
+    } else {
+        throw Fail(ref p, "an entity no DTD declared (without one only &lt; &gt; &amp; &apos; &quot;)")
+    }
+    p.i++
+}
+
+// A comment after "<!--" (the cursor past it) up to "-->"; "--" may not be inside.
+function Comment(ref Parser p) throws ReadError {
+    string none = string()
+    while (true) {
+        if (p.i >= p.s.length) {
+            throw Fail(ref p, "a comment is not closed")
+        }
+        if (Looking(ref p, "--")) {
+            if (At(ref p, 2) != 62) {
+                throw Fail(ref p, "'--' inside a comment")
+            }
+            p.i = p.i + 3
+            return
+        }
+        none.Clear()
+        try TakeChar(ref p, ref none)
+    }
+}
+
+// A processing instruction after "<?" (passed over); its target may not be xml in any case.
+function Instruction(ref Parser p) throws ReadError {
+    unsigned long at = p.i
+    string target = try ReadName(ref p)
+    string low = ToLower(target.AsStr())
+    if (low.AsStr() == "xml") {
+        p.i = at
+        throw Fail(ref p, "a processing instruction named xml (the XML declaration comes first, once)")
+    }
+    if (Looking(ref p, "?>")) {
+        p.i = p.i + 2
+        return
+    }
+    if (!IsSpace(At(ref p, 0))) {
+        throw Fail(ref p, "expected a space or '?>' after the target")
+    }
+    string none = string()
+    while (true) {
+        if (p.i >= p.s.length) {
+            throw Fail(ref p, "a processing instruction is not closed")
+        }
+        if (Looking(ref p, "?>")) {
+            p.i = p.i + 2
+            return
+        }
+        none.Clear()
+        try TakeChar(ref p, ref none)
+    }
+}
+
+// Comments, processing instructions and spaces (Misc, production [27]); a DOCTYPE is refused.
+function SkipMisc(ref Parser p) throws ReadError {
+    while (true) {
+        SkipSpace(ref p)
+        if (Looking(ref p, "<!--")) {
+            p.i = p.i + 4
+            try Comment(ref p)
+        } else if (Looking(ref p, "<?")) {
+            p.i = p.i + 2
+            try Instruction(ref p)
+        } else if (Looking(ref p, "<!DOCTYPE")) {
+            throw Fail(ref p, "a DOCTYPE is not read (no DTD: write the document without one)")
+        } else {
+            return
+        }
+    }
+}
+
+// `name = "value"` or 'value' of the XML declaration, the cursor on the name; the value's text.
+function DeclValue(ref Parser p, string_view name) -> string throws ReadError {
+    if (!Looking(ref p, name)) {
+        throw Fail(ref p, "expected version, encoding or standalone in the XML declaration, in that order")
+    }
+    p.i = p.i + name.length
+    SkipSpace(ref p)
+    if (At(ref p, 0) != 61) {
+        throw Fail(ref p, "expected '='")
+    }
+    p.i++
+    SkipSpace(ref p)
+    int q = At(ref p, 0)
+    if (q != 34 && q != 39) {
+        throw Fail(ref p, "expected a value in quotes")
+    }
+    p.i++
+    unsigned long from = p.i
+    while (p.i < p.s.length && At(ref p, 0) != q) {
+        if (At(ref p, 0) == 10 || At(ref p, 0) == 60) {
+            throw Fail(ref p, "a value of the XML declaration is not closed")
+        }
+        p.i++
+    }
+    if (p.i >= p.s.length) {
+        throw Fail(ref p, "a value of the XML declaration is not closed")
+    }
+    string out = string(ByteRange(p.s, from, p.i))
+    p.i++
+    return out
+}
+
+// The XML declaration (production [23]) after "<?xml" and a space.
+function Declaration(ref Parser p) throws ReadError {
+    SkipSpace(ref p)
+    unsigned long at = p.i
+    string version = try DeclValue(ref p, "version")
+    string_view v = version.AsStr()
+    bool ok = v.length > 2 && v[0] == 49 && v[1] == 46
+    for k in 2..v.length {
+        if (v[k] < 48 || v[k] > 57) {
+            ok = false
+        }
+    }
+    if (!ok) {
+        p.i = at
+        throw Fail(ref p, "the version is 1. and digits (1.0)")
+    }
+    bool spaced = IsSpace(At(ref p, 0))
+    SkipSpace(ref p)
+    if (spaced && Looking(ref p, "encoding")) {
+        at = p.i
+        string enc = try DeclValue(ref p, "encoding")
+        string low = ToLower(enc.AsStr())
+        if (low.AsStr() != "utf-8" && low.AsStr() != "utf8") {
+            p.i = at
+            throw Fail(ref p, "only UTF-8 documents are read")
+        }
+        spaced = IsSpace(At(ref p, 0))
+        SkipSpace(ref p)
+    }
+    if (spaced && Looking(ref p, "standalone")) {
+        at = p.i
+        string sa = try DeclValue(ref p, "standalone")
+        if (sa.AsStr() != "yes" && sa.AsStr() != "no") {
+            p.i = at
+            throw Fail(ref p, "standalone is yes or no")
+        }
+        SkipSpace(ref p)
+    }
+    if (!Looking(ref p, "?>")) {
+        throw Fail(ref p, "expected '?>' to end the XML declaration")
+    }
+    p.i = p.i + 2
+}
+
+// Text gathered so far in an element goes in as one text node.
+function FlushText(ref Document doc, long parent, ref string text) {
+    if (text.Length() == 0) {
+        return
+    }
+    doc.nodes.Push(Node { kind = kText, name = string(), text = text.Copy(), parent = parent, children = List<long>(),
+                          attrFirst = 0, attrCount = 0 })
+    long k = (doc.nodes.Length() - 1) as long
+    doc.nodes.At(parent as unsigned long).children.Push(k)
+    text.Clear()
+}
+
+// An element at '<' (the cursor on it), its attributes and its content; its number.
+function Element(ref Parser p, ref Document doc, long parent, long depth) -> long throws ReadError {
+    if (depth > kMaxDepth) {
+        throw Fail(ref p, "elements are nested more than 512 deep")
+    }
+    p.i++
+    string name = try ReadName(ref p)
+    unsigned long attrFirst = doc.attrs.Length()
+    doc.nodes.Push(Node { kind = kElement, name = name.Copy(), text = string(), parent = parent, children = List<long>(),
+                          attrFirst = attrFirst, attrCount = 0 })
+    long me = (doc.nodes.Length() - 1) as long
+    if (parent >= 0) {
+        doc.nodes.At(parent as unsigned long).children.Push(me)
+    }
+    // attributes
+    while (true) {
+        bool spaced = IsSpace(At(ref p, 0))
+        SkipSpace(ref p)
+        if (Looking(ref p, "/>")) {
+            p.i = p.i + 2
+            doc.nodes.At(me as unsigned long).attrCount = doc.attrs.Length() - attrFirst
+            return me
+        }
+        if (At(ref p, 0) == 62) {
+            p.i++
+            break
+        }
+        if (p.i >= p.s.length) {
+            throw Fail(ref p, "a start tag is not closed")
+        }
+        if (!spaced) {
+            throw Fail(ref p, "expected a space, '>' or '/>' after the name or attribute")
+        }
+        unsigned long at = p.i
+        long atLine = p.line
+        unsigned long atStart = p.lineStart
+        string an = try ReadName(ref p)
+        for k in attrFirst..doc.attrs.Length() {
+            if (doc.attrs.Get(k).name.AsStr() == an.AsStr()) {
+                p.i = at
+                p.line = atLine
+                p.lineStart = atStart
+                throw Fail(ref p, "the attribute is given twice")
+            }
+        }
+        SkipSpace(ref p)
+        if (At(ref p, 0) != 61) {
+            throw Fail(ref p, "expected '=' after the attribute's name")
+        }
+        p.i++
+        SkipSpace(ref p)
+        int q = At(ref p, 0)
+        if (q != 34 && q != 39) {
+            throw Fail(ref p, "an attribute's value is in quotes")
+        }
+        p.i++
+        string value = string()
+        while (true) {
+            int c = At(ref p, 0)
+            if (c < 0) {
+                throw Fail(ref p, "an attribute's value is not closed")
+            }
+            if (c == q) {
+                p.i++
+                break
+            }
+            if (c == 60) {
+                throw Fail(ref p, "'<' in an attribute's value (write &lt;)")
+            }
+            if (c == 38) {
+                try Reference(ref p, ref value)
+            } else if (IsSpace(c)) {
+                value.PushByte(32)  // section 3.3.3: each white space character becomes a space; CRLF is one
+                Step(ref p)
+                if (c == 13 && At(ref p, 0) == 10) {
+                    Step(ref p)
+                }
+            } else {
+                try TakeChar(ref p, ref value)
+            }
+        }
+        doc.attrs.Push(Attr { name = an.Copy(), value = value.Copy() })
+    }
+    doc.nodes.At(me as unsigned long).attrCount = doc.attrs.Length() - attrFirst
+    // content
+    string text = string()
+    while (true) {
+        if (p.i >= p.s.length) {
+            throw Fail(ref p, "an element is not closed (no end tag)")
+        }
+        int c = At(ref p, 0)
+        if (c == 60) {
+            if (At(ref p, 1) == 47) {  // "</": the end tag
+                FlushText(ref doc, me, ref text)
+                p.i = p.i + 2
+                unsigned long at = p.i
+                string end = try ReadName(ref p)
+                if (end.AsStr() != name.AsStr()) {
+                    p.i = at
+                    throw Fail(ref p, "the end tag's name is not the start tag's")
+                }
+                SkipSpace(ref p)
+                if (At(ref p, 0) != 62) {
+                    throw Fail(ref p, "expected '>' to end the end tag")
+                }
+                p.i++
+                return me
+            }
+            if (Looking(ref p, "<!--")) {
+                p.i = p.i + 4
+                try Comment(ref p)
+            } else if (Looking(ref p, "<![CDATA[")) {
+                p.i = p.i + 9
+                while (true) {
+                    if (p.i >= p.s.length) {
+                        throw Fail(ref p, "a CDATA section is not closed")
+                    }
+                    if (Looking(ref p, "]]>")) {
+                        p.i = p.i + 3
+                        break
+                    }
+                    try TakeChar(ref p, ref text)
+                }
+            } else if (Looking(ref p, "<?")) {
+                p.i = p.i + 2
+                try Instruction(ref p)
+            } else if (At(ref p, 1) == 33) {  // "<!" of anything else
+                throw Fail(ref p, "a declaration inside an element (only comments and CDATA sections start with <!)")
+            } else {
+                FlushText(ref doc, me, ref text)
+                try Element(ref p, ref doc, me, depth + 1)
+            }
+        } else if (c == 38) {
+            try Reference(ref p, ref text)
+        } else {
+            if (Looking(ref p, "]]>")) {
+                throw Fail(ref p, "']]>' in text (write ]]&gt;)")
+            }
+            try TakeChar(ref p, ref text)
+        }
+    }
+    return me
+}
+
+// The document `text`: its root element and everything in it (see the top of this file).
+public function Read(string_view text) -> Document throws ReadError {
+    var p = Parser { s = text, i = 0, line = 1, lineStart = 0 }
+    if (!IsValidUtf8(text)) {
+        foreach (line in Lines(text)) {  // the first line that is not UTF-8
+            if (!IsValidUtf8(line)) {
+                break
+            }
+            p.line++
+        }
+        throw ReadError.Invalid(p.line, 1, "the line is not UTF-8")
+    }
+    if (text.length >= 3 && text[0] == 239 && text[1] == 187 && text[2] == 191) {
+        p.i = 3  // a UTF-8 byte order mark
+        p.lineStart = 3
+    }
+    var doc = Document()
+    if (Looking(ref p, "<?xml") && IsSpace(At(ref p, 5))) {
+        p.i = p.i + 6
+        try Declaration(ref p)
+    }
+    try SkipMisc(ref p)
+    if (p.i >= text.length || At(ref p, 0) != 60) {
+        string_view why = if (p.i >= text.length) "no root element" else "text before the root element"
+        throw Fail(ref p, why)
+    }
+    doc.root = try Element(ref p, ref doc, -1, 1)
+    try SkipMisc(ref p)
+    if (p.i < text.length) {
+        string_view why = if (At(ref p, 0) == 60) "a second root element (a document has one)" else "text after the root element"
+        throw Fail(ref p, why)
+    }
+    return doc
+}

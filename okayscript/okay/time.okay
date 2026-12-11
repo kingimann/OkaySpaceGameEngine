@@ -84,6 +84,62 @@ public struct DateTime : Equality, Copying {
         o.Append("Z")
         return o
     }
+    // The time as text by a pattern (design note 184): each `%` and a letter is a field, everything else is copied.
+    // %Y the year (4 digits at least, a '-' before a negative one), %m month 01-12, %d day 01-31, %H hour 00-23,
+    // %I hour 01-12, %p AM or PM, %M minute, %S second, %L milliseconds 000-999, %j day of the year 001-366, %a the
+    // weekday Mon-Sun, %A Monday-Sunday, %b the month Jan-Dec, %B January-December, %% a '%'. Any other `%x` is kept
+    // as written. English names, UTC (no time zones, L-12): t.Format("%a %d %b %Y %H:%M") is "Tue 14 Nov 2023 22:13".
+    public function Format(this, string_view pattern) -> string {
+        string o = string()
+        unsigned long i = 0
+        while (i < pattern.length) {
+            unsigned char c = pattern[i]
+            if (c != 37 || i + 1 >= pattern.length) {  // not '%', or a '%' at the end
+                o.PushByte(c)
+                i++
+                continue
+            }
+            unsigned char f = pattern[i + 1]
+            i = i + 2
+            if (f == 89) {  // Y
+                if (year < 0) {
+                    o.Append("-")
+                }
+                Pad(ref o, if (year < 0) 0 - year else year, 4)
+            } else if (f == 109) {  // m
+                Pad(ref o, month as long, 2)
+            } else if (f == 100) {  // d
+                Pad(ref o, day as long, 2)
+            } else if (f == 72) {  // H
+                Pad(ref o, hour as long, 2)
+            } else if (f == 73) {  // I
+                long h12 = (hour as long) % 12
+                Pad(ref o, if (h12 == 0) 12 else h12, 2)
+            } else if (f == 112) {  // p
+                o.Append(if (hour < 12) "AM" else "PM")
+            } else if (f == 77) {  // M
+                Pad(ref o, minute as long, 2)
+            } else if (f == 83) {  // S
+                Pad(ref o, second as long, 2)
+            } else if (f == 76) {  // L
+                Pad(ref o, (nanosecond as long) / 1000000, 3)
+            } else if (f == 106) {  // j
+                Pad(ref o, DayOfYear() as long, 3)
+            } else if (f == 97 || f == 65) {  // a, A
+                string_view name = DayName(Weekday())
+                o.Append(if (f == 97) name[0..3] else name)
+            } else if (f == 98 || f == 66) {  // b, B
+                string_view name = MonthName(month)
+                o.Append(if (f == 98) name[0..3] else name)
+            } else if (f == 37) {
+                o.PushByte(37)
+            } else {
+                o.PushByte(37)
+                o.PushByte(f)
+            }
+        }
+        return o
+    }
     // HTTP's date text (RFC 9110 5.6.7, IMF-fixdate): "Sun, 06 Nov 1994 08:49:37 GMT"; the nanoseconds are left out.
     // A year outside 0000 to 9999 is written as it is (the format has no room for it).
     public function HttpDate(this) -> string {
@@ -122,6 +178,36 @@ public struct DateTime : Equality, Copying {
         Pad(ref o, second as long, 2)
         o.Append(" GMT")
         return o
+    }
+}
+
+// The English name of ISO weekday `w` (1 Monday to 7 Sunday) and of month `m` (1 to 12; anything else December), for
+// Format.
+function DayName(int w) -> string_view {
+    return match (w) {
+        1 => "Monday"
+        2 => "Tuesday"
+        3 => "Wednesday"
+        4 => "Thursday"
+        5 => "Friday"
+        6 => "Saturday"
+        _ => "Sunday"
+    }
+}
+function MonthName(int m) -> string_view {
+    return match (m) {
+        1 => "January"
+        2 => "February"
+        3 => "March"
+        4 => "April"
+        5 => "May"
+        6 => "June"
+        7 => "July"
+        8 => "August"
+        9 => "September"
+        10 => "October"
+        11 => "November"
+        _ => "December"
     }
 }
 

@@ -2330,7 +2330,22 @@ public function Erfc<T: Floating>(T x) -> T {
             if (m >= -1000) {
                 return (c.hi + c.lo) * Pow2(m)
             }
-            return Ldexp(c.hi + c.lo, m)  // a subnormal answer: rounded again on the subnormal grid
+            // A subnormal answer is rounded once on the subnormal grid (units of 2^-1074), from hi and lo apart: hi in
+            // those units is exact, its rounding RoundEven, and lo only decides a tie (it is below half an ulp of hi, so
+            // it cannot move a value that is not halfway). Rounding hi + lo first and then again would round twice.
+            double q = Ldexp(c.hi, m + 1074)
+            if (!(q < 4503599627370496.0)) {
+                return Ldexp(c.hi + c.lo, m)  // a normal answer: the scaling is exact
+            }
+            double n = RoundEven(q)
+            double rest = q - n
+            double lo = Ldexp(c.lo, m + 1074)
+            if (rest == 0.5 && lo > 0.0) {
+                n = n + 1.0
+            } else if (rest == -0.5 && lo < 0.0) {
+                n = n - 1.0
+            }
+            return Ldexp(n, -1074)
         }
         double sc = Pow2(m)
         double ch = c.hi * sc
@@ -2422,25 +2437,43 @@ function GammaPos(double x, double xl, ref DD out) -> long {
 }
 
 // sin(pi x) as hi + lo for |x| < 2^52, x not a whole number: x = k + r with |r| <= 1/2 exact; for |r| <= 1/4,
-// r (pi + r^2 T(r^2)); above, cos(pi u) with u = 1/2 - |r| (exact) as 1 - (pi^2/2) u^2 + u^4 C(u^2); times (-1)^k.
+// r (pi - c1 z + c2 z^2 - z^3 P(z)) with z = r^2, and above cos(pi u) with u = 1/2 - |r| (exact) as 1 - d1 z + d2 z^2 -
+// z^3 Q(z), z = u^2: the Taylor series of sin and cos at pi r. z, the first three terms and their coefficients are hi +
+// lo, only the rest (below 5e-5 of the value) plain doubles, so the result is good to about 1e-20 relative (design note
+// 183; the fitted polynomials before were good to about 1e-17, which LogGamma below 0 lost next to its zeros); times
+// (-1)^k.
 function SinPi(double x, ref DD out) {
     double k = Round(x)
     double r = x - k
     double ar = AbsNumber(r)
     double h = 0.0
     double l = 0.0
+    double v = if (ar <= 0.25) r else 0.5 - ar
+    double z = v * v
+    double zl = TwoProdLo(v, v, z)
+    double z2 = z * z
+    double z2l = TwoProdLo(z, z, z2) + 2.0 * z * zl
     if (ar <= 0.25) {
-        double z = r * r
-        h = r * PI_HI
-        l = TwoProdLo(r, PI_HI, h) + r * (PI_LO + z * Horner(SINPI_T, 0, 9, z))
+        double t1 = SINPI_C1_HI * z
+        double t1l = TwoProdLo(SINPI_C1_HI, z, t1) + (SINPI_C1_HI * zl + SINPI_C1_LO * z)
+        double t2 = SINPI_C2_HI * z2
+        double t2l = TwoProdLo(SINPI_C2_HI, z2, t2) + (SINPI_C2_HI * z2l + SINPI_C2_LO * z2)
+        double tail = z * z2 * Horner(SINPI_P, 0, 7, z)
+        double bh = PI_HI - t1
+        double bl = QuickSumLo(PI_HI, -t1, bh)
+        double ch = bh + t2
+        double low = ((bl + QuickSumLo(bh, t2, ch)) + ((PI_LO - t1l) + t2l)) - tail
+        h = r * ch
+        l = TwoProdLo(r, ch, h) + r * low
     } else {
-        double u = 0.5 - ar
-        double z = u * u
-        double zl = TwoProdLo(u, u, z)
-        double ph = z * PI2O2_HI
-        double pl = TwoProdLo(z, PI2O2_HI, ph) + (z * PI2O2_LO + zl * PI2O2_HI)
-        h = 1.0 - ph
-        l = (QuickSumLo(1.0, -ph, h) - pl) + z * z * Horner(COSPI_C, 0, 9, z)
+        double p1 = z * PI2O2_HI
+        double p1l = TwoProdLo(z, PI2O2_HI, p1) + (z * PI2O2_LO + zl * PI2O2_HI)
+        double p2 = COSPI_D2_HI * z2
+        double p2l = TwoProdLo(COSPI_D2_HI, z2, p2) + (COSPI_D2_HI * z2l + COSPI_D2_LO * z2)
+        double tail = z * z2 * Horner(COSPI_Q, 0, 7, z)
+        double h1 = 1.0 - p1
+        h = h1 + p2
+        l = ((QuickSumLo(1.0, -p1, h1) + QuickSumLo(h1, p2, h)) + (p2l - p1l)) - tail
         if (r < 0.0) {
             h = -h
             l = -l
@@ -2456,7 +2489,8 @@ function SinPi(double x, ref DD out) {
 
 // ln |Gamma(x)| (C's lgamma): for x > 0 from LogGammaPos, with ln Gamma(1 + e) = e (-gamma + e G1(e)) and ln Gamma(2 +
 // e) = e ((1 - gamma) + e G2(e)) for |e| <= 1/8 (where the value goes through 0); for x < 0 ln pi - ln |sin pi x| -
-// ln Gamma(1 - x), every part as hi + lo. +inf at 0, at the negative whole numbers and at the infinities.
+// ln Gamma(1 - x), every part as hi + lo, and next to the four zeros below 0 (-2.457, -2.748, -3.144, -3.955) the same
+// form as at 1 and 2, e (C + e G(e)) with the zero and C = digamma(zero) as hi + lo (design note 183). +inf at 0, at the negative whole numbers and at the infinities.
 public function LogGamma<T: Floating>(T x) -> T {
     when T == float {
         return LogGamma(x as double) as float
@@ -2493,6 +2527,19 @@ public function LogGamma<T: Floating>(T x) -> T {
         }
         if (ax >= 4503599627370496.0 || x == Trunc(x)) {
             return INF  // a pole (every double from 2^52 on is a whole number)
+        }
+        if (x < -2.25 && x > -4.0) {  // next to a zero z (|Gamma z| = 1): e (C + e G(e)), e = x - z as hi + lo
+            for i in 0..4 {
+                double eh = x - LGAMMA_Z_HI[i]  // exact (Sterbenz)
+                if (AbsNumber(eh) <= LGAMMA_ZW[i]) {
+                    double es = eh - LGAMMA_Z_LO[i]
+                    double esl = TwoSumLo(eh, -LGAMMA_Z_LO[i], es)
+                    double ch = LGAMMA_ZC_HI[i]
+                    double ph = es * ch
+                    return ph + (TwoProdLo(es, ch, ph) + ((es * LGAMMA_ZC_LO[i] + esl * ch) +
+                        es * es * Horner(LGAMMA_ZG, i * 18, 18, es)))
+                }
+            }
         }
         var s = DD { hi = 0.0, lo = 0.0 }
         SinPi(x, ref s)
@@ -2618,16 +2665,53 @@ double[12] LGAMMA_G2 = [
     -0.0011927539116529044, 0.0005096695542256825, -0.00022315477219722382, 9.945387730802947e-05,
     -4.492454203844993e-05, 2.071360325213438e-05, -9.535696732434743e-06
 ]
-double[9] SINPI_T = [
-    -5.16771278004997, 2.5501640398773455, -0.5992645293207921, 0.08214588661112822, -0.0073704309457134605,
-    0.00046630280572645375, -2.1915352329974315e-05, 7.951877018928386e-07, -2.2797244652616036e-08
+const double SINPI_C1_HI = 5.16771278004997
+const double SINPI_C1_LO = -2.2665622825789447e-16
+const double SINPI_C2_HI = 2.5501640398773455
+const double SINPI_C2_LO = -7.931006345326556e-17
+const double COSPI_D2_HI = 4.0587121264167685
+const double COSPI_D2_LO = -2.6602000824298645e-16
+double[7] SINPI_P = [
+    0.5992645293207921, -0.08214588661112823, 0.0073704309457143504, -0.00046630280576761255, 2.1915353447830217e-05,
+    -7.952054001475513e-07, 2.2948428997269873e-08
 ]
-double[9] COSPI_C = [
-    4.0587121264167685, -1.3352627688545895, 0.2353306303588932, -0.025806891390014058, 0.0019295743094037959,
-    -0.00010463810491896576, 4.303069427340065e-06, -1.3878699642153237e-07, 3.583135969851693e-09
+double[7] COSPI_Q = [
+    1.3352627688545895, -0.2353306303588932, 0.02580689139001406, -0.0019295743094039231, 0.0001046381049248457,
+    -4.303069587032947e-06, 1.3878952462213771e-07
 ]
 const double PI2O2_HI = 4.934802200544679
 const double PI2O2_LO = 3.1326477543698557e-16
+double[4] LGAMMA_Z_HI = [
+    -2.4570247382208006, -2.7476826467274127, -3.14358088834998, -3.955294284858598
+]
+double[4] LGAMMA_Z_LO = [
+    -3.7075610815513266e-17, 9.055340329338315e-17, -2.1818179852331714e-16, -1.999428391746348e-17
+]
+double[4] LGAMMA_ZC_HI = [
+    1.5156034480216574, -1.9143501856115988, 7.781884658131351, -20.725060845803707
+]
+double[4] LGAMMA_ZC_LO = [
+    -4.0695290379659363e-17, -6.288473508186805e-17, -1.2366266971852707e-16, 1.4319348367658305e-15
+]
+double[4] LGAMMA_ZW = [
+    0.015625, 0.015625, 0.015625, 0.00390625
+]
+double[72] LGAMMA_ZG = [
+    4.8583209516339965, 1.41129114307798, 8.721782583815346, 5.800414566599873, 24.824942121894072,
+    24.038823062292956, 82.22915682704253, 100.6481235455116, 296.4364135076137, 425.1798456843831, 1130.457858171657,
+    1811.2054187903611, 4487.21849388176, 7776.158182328362, 18347.005927247923, 33630.13318800488, 77080.66025334933,
+    147138.84108903547, 9.575189475709667, -20.095134916842603, 62.627282713513715, -194.76615530344623,
+    646.9059997129283, -2193.112776480624, 7610.397986658325, -26804.578420618098, 95617.45164341974,
+    -344497.5934350973, 1251567.4456967292, -4578716.591454804, 16850490.023651335, -62330706.548429266,
+    231570088.88505605, -863785411.3518428, 3284231370.6338453, -12332219776.759602, 25.831338372387957,
+    112.268986297176, 588.8907422380014, 3277.1937854953417, 19023.061984356365, 113559.6642371352, 692049.6022895037,
+    4284377.443644182, 26855525.061278403, 170037345.85957593, 1085573154.2028716, 6979114949.73365,
+    45136050388.90539, 293402484300.89984, 1913844597741.009, 12545152262880.271, 86677746199593.45,
+    572058547662016.2, 251.7146825868894, -3730.6047156806126, 62588.08191876606, -1119991.501665522,
+    20877114.72650333, -400276998.18746364, 7834398183.738102, -155772242416.56757, 3135952925366.2266,
+    -63769616183820.85, 1307561699859950.5, -2.69983384991486e+16, 5.607773951977777e+17, -1.1707502345193017e+19,
+    2.454122062679315e+20, -5.166567059433671e+21, 1.1263115534833199e+23, -2.3871824315566982e+24
+]
 const double LN_SQRT2PI_HI = 0.9189385332046728
 const double LN_SQRT2PI_LO = -3.8782941580672414e-17
 const double LN_PI_HI = 1.1447298858494002

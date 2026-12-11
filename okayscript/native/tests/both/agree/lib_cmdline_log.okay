@@ -1,0 +1,48 @@
+import okay.os.cmdline
+import okay.log
+import okay.fs
+import okay.os
+
+// okay.os.cmdline and a Logger's ToFile on both sides (design note 182)
+var cl = cmdline.CommandLine()
+cl.Flag("verbose", "say more")
+cl.Short('v')
+cl.Value("level", "N", "start level", "1")
+cl.Short('l')
+cl.OptionalValue("log", "FILE", "write a log")
+cl.Value("scale", "X")
+List<string> given = ["-vl", "3", "--log", "--scale=1.5", "map.txt", "--", "--not-an-option"]
+print(cl.Parse(given))
+print($"{cl.Has("verbose")} {cl.GetBool("verbose")} {cl.GetInt("level")} [{cl.Get("log")}] {cl.GetDouble("scale")}")
+print(cl.Positionals().Join(" | "))
+int level = 0
+print($"{cl.TryGetInt("level", 1, 2, ref level)} {cl.Error()}")
+List<string> wrong = ["--colour"]
+print($"{cl.Parse(wrong)} {cl.Error()}")
+List<string> missing = ["--level"]
+print($"{cl.Parse(missing)} {cl.Error()}")
+print(cl.Usage("game", "Runs the game."))
+var parts = cmdline.Split("prog a \"two words\" c\\\"d")
+print(parts.Join("|"))
+List<string> args = ["a b", "c\"d", "e"]
+print(cmdline.Join("my prog", args))
+
+try {
+    string dir = try fs.MakeTempDir("okay_both_log")
+    string file = fs.Join(dir, "game.log")
+    var lg = log.Logger()
+    lg.ToFile(file, 40, 2)
+    for i in 1..8 {
+        lg.Info($"line 0{i}")
+    }
+    string now = try fs.ReadAll(file)
+    string older = try fs.ReadAll($"{file}.1")
+    string oldest = try fs.ReadAll($"{file}.2")
+    print(now)
+    print(older)
+    print(oldest)
+    print(fs.Exists($"{file}.3"))
+    try fs.RemoveAll(dir)
+} catch (os.IoError e) {
+    print("unexpected")
+}

@@ -6380,6 +6380,19 @@ add_executable(test_model_ops test_model_ops.cpp)
 target_link_libraries(test_model_ops PRIVATE okay::engine)
 add_test(NAME model_ops COMMAND test_model_ops)
 
+# The exact mesh boolean (okay/Modeling/Boolean.hpp, M-27): exact volumes on boxes, the volume identities on spheres,
+# faces in one plane, touching boxes, a cube cut by many cylinders, random placements (always closed), surface data
+# carried, slightly open inputs, self-crossing repair, and the time against the old voxel sampling.
+add_executable(test_model_boolean test_model_boolean.cpp)
+target_link_libraries(test_model_boolean PRIVATE okay::engine)
+add_test(NAME model_boolean COMMAND test_model_boolean)
+
+# Volume modeling (okay/Modeling/Volume.hpp, M-28, M-29) and hole filling that follows the surface (M-30): shapes and
+# blends with their volumes, closed and two-manifold; offsets; rebuilt shells; hollowing with a measured wall.
+add_executable(test_model_volume test_model_volume.cpp)
+target_link_libraries(test_model_volume PRIVATE okay::engine)
+add_test(NAME model_volume COMMAND test_model_volume)
+
 # Reading a model back and checking it (okay/Modeling/MeshDescribe.hpp): faces as polygons a page at a time, faces
 # picked by rule, the summary, the health report (holes, shared edges, no-area faces, inside-out parts, loose parts,
 # budget, damaged vertex numbers) and the angle between two faces or edges.

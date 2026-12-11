@@ -746,6 +746,7 @@ void AddModelingCommands(Registry& registry) {
     AddModelMaterialCommands(r);
     AddModelOrganicCommands(r);
     AddModelGameReadyCommands(r);
+    AddModelGeometryCommands(r);
     AddModelBuildCommands(registry);
 }
 

@@ -2498,6 +2498,121 @@
    ]
   },
   {
+   "name": "model.blob",
+   "summary": "Make a new object from simple shapes blended into one smooth solid (a volume, signed distances): spheres, capsules, boxes, cylinders, cones and tori are added, cut away or overlapped in order, each with a blend radius that rounds the join. Good for creatures, rocks, cushions and organic blocks (a dog from 20 capsules and spheres in one call). The surface is closed and two-manifold; sharp keeps flat sides and edges sharp, smooth rounds them.",
+   "flags": [
+    "mutates",
+    "undoable",
+    "needs_editor"
+   ],
+   "params": [
+    {
+     "name": "shapes",
+     "type": "array",
+     "required": true,
+     "description": "1 to 64 shapes in order: {kind: sphere|capsule|box|cylinder|cone|torus, blend: add|subtract|intersect (default add), smooth: blend radius, position: [x,y,z] (capsule and cone: one end), end: [x,y,z] (the other end), size: [w,h,d] (box), radius, radius2 (cone: at the end; torus: the tube), height (cylinder), rounding (box, cylinder edges), rotation: [x,y,z] degrees}."
+    },
+    {
+     "name": "cell",
+     "type": "number",
+     "required": false,
+     "description": "The grid's cell size in units (default: 1/100 of the shape's longest side; at most 384 cells a side)."
+    },
+    {
+     "name": "mode",
+     "type": "string",
+     "required": false,
+     "description": "sharp: flat sides, edges and corners stay sharp (dual contouring). smooth: rounded everywhere.",
+     "options": [
+      "sharp",
+      "smooth"
+     ],
+     "default": "sharp"
+    },
+    {
+     "name": "name",
+     "type": "string",
+     "required": false,
+     "description": "The object's name (default Blob)."
+    },
+    {
+     "name": "parent",
+     "type": "string",
+     "required": false,
+     "description": "Put it under this object."
+    },
+    {
+     "name": "position",
+     "type": "vec3",
+     "required": false,
+     "description": "Its local position (default: on clear ground near the view)."
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "shapes": {
+      "type": "array",
+      "description": "1 to 64 shapes in order: {kind: sphere|capsule|box|cylinder|cone|torus, blend: add|subtract|intersect (default add), smooth: blend radius, position: [x,y,z] (capsule and cone: one end), end: [x,y,z] (the other end), size: [w,h,d] (box), radius, radius2 (cone: at the end; torus: the tube), height (cylinder), rounding (box, cylinder edges), rotation: [x,y,z] degrees}."
+     },
+     "cell": {
+      "type": "number",
+      "description": "The grid's cell size in units (default: 1/100 of the shape's longest side; at most 384 cells a side)."
+     },
+     "mode": {
+      "type": "string",
+      "description": "sharp: flat sides, edges and corners stay sharp (dual contouring). smooth: rounded everywhere.",
+      "enum": [
+       "sharp",
+       "smooth"
+      ],
+      "default": "sharp"
+     },
+     "name": {
+      "type": "string",
+      "description": "The object's name (default Blob)."
+     },
+     "parent": {
+      "type": "string",
+      "description": "Put it under this object."
+     },
+     "position": {
+      "type": "object",
+      "properties": {
+       "x": {
+        "type": "number"
+       },
+       "y": {
+        "type": "number"
+       },
+       "z": {
+        "type": "number"
+       }
+      },
+      "required": [
+       "x",
+       "y",
+       "z"
+      ],
+      "description": "Its local position (default: on clear ground near the view)."
+     }
+    },
+    "required": [
+     "shapes"
+    ],
+    "additionalProperties": false
+   },
+   "result": "{id, name, path, components, triangles, cell, summary}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "unavailable",
+    "refused",
+    "not_found",
+    "failed"
+   ]
+  },
+  {
    "name": "model.build",
    "summary": "Build a model from parts in one call and ONE undo step: each part is a shape with real sizes in metres (box, cylinder, sphere, cone, prism, stairs, lathe profile, outline pushed into depth, pipe), placed by the middle of its box (or its bottom with pivot bottom) at a point from the model's foot, turned, coloured, smooth-shaded when round, and changed further with model.apply's steps; the parts go under one object. Or a recipe's parts (table_lamp, floor_lamp, bench, stool, bottle, mug, vase, traffic_cone), whose answer is model.measure's. Or a sculpt recipe (sculpt_head, sculpt_rock, sculpt_stump: a low block, detail levels, brush strokes through model.apply, then model.to_game_ready), whose answer lists the steps run and the game model.",
    "flags": [
@@ -2907,6 +3022,107 @@
    ]
   },
   {
+   "name": "model.cut",
+   "summary": "Cut a hole, a slot or a pocket out of an object's model with an exact boolean: the faces are cut along the exact lines where the cutter crosses them, flat faces stay flat, picture wrap, slots and parts are kept, and the result is closed when both were closed. The cutter is another object where it stands ('with', switched off afterwards unless keepCutter) or a shape made for the cut ('shape': model.shape's settings plus position and rotation in the object's own space). One undo step.",
+   "flags": [
+    "mutates",
+    "undoable",
+    "needs_editor"
+   ],
+   "params": [
+    {
+     "name": "object",
+     "type": "string",
+     "required": true,
+     "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+    },
+    {
+     "name": "with",
+     "type": "string",
+     "required": false,
+     "description": "The cutter: another object, used where it stands."
+    },
+    {
+     "name": "shape",
+     "type": "object",
+     "required": false,
+     "description": "The cutter as a shape: {kind, width, height, depth, radius, sides, ..., position: [x,y,z], rotation: [x,y,z] degrees}, in the object's own space. Example: a bolt hole {kind: \"cylinder\", radius: 0.01, height: 0.2, position: [0.1, 0.45, 0.1]}."
+    },
+    {
+     "name": "operation",
+     "type": "string",
+     "required": false,
+     "description": "cut: remove the cutter's volume. overlap: keep only where the two overlap.",
+     "options": [
+      "cut",
+      "overlap"
+     ],
+     "default": "cut"
+    },
+    {
+     "name": "part",
+     "type": "string",
+     "required": false,
+     "description": "The part the faces made by the cutter (the hole's walls) belong to (default: the cutter's name or kind)."
+    },
+    {
+     "name": "keepCutter",
+     "type": "boolean",
+     "required": false,
+     "description": "Leave the 'with' object switched on.",
+     "default": false
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "object": {
+      "type": "string",
+      "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+     },
+     "with": {
+      "type": "string",
+      "description": "The cutter: another object, used where it stands."
+     },
+     "shape": {
+      "type": "object",
+      "description": "The cutter as a shape: {kind, width, height, depth, radius, sides, ..., position: [x,y,z], rotation: [x,y,z] degrees}, in the object's own space. Example: a bolt hole {kind: \"cylinder\", radius: 0.01, height: 0.2, position: [0.1, 0.45, 0.1]}."
+     },
+     "operation": {
+      "type": "string",
+      "description": "cut: remove the cutter's volume. overlap: keep only where the two overlap.",
+      "enum": [
+       "cut",
+       "overlap"
+      ],
+      "default": "cut"
+     },
+     "part": {
+      "type": "string",
+      "description": "The part the faces made by the cutter (the hole's walls) belong to (default: the cutter's name or kind)."
+     },
+     "keepCutter": {
+      "type": "boolean",
+      "description": "Leave the 'with' object switched on.",
+      "default": false
+     }
+    },
+    "required": [
+     "object"
+    ],
+    "additionalProperties": false
+   },
+   "result": "{message, triangles, summary, problems}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "unavailable",
+    "refused",
+    "not_found",
+    "failed"
+   ]
+  },
+  {
    "name": "model.detail_image",
    "summary": "Add detail to an object's model from a height picture: every corner moves along its facing by amount x (grey - mid), the grey read at its picture-wrap position. Needs a picture wrap (op unwrap or project_wrap) and enough corners to hold the picture (op subdivide_surface first).",
    "flags": [
@@ -3092,6 +3308,68 @@
     "internal",
     "unavailable",
     "not_found"
+   ]
+  },
+  {
+   "name": "model.join",
+   "summary": "Join other objects' models onto an object's model with an exact boolean union: where they pass into each other the faces are cut along the exact crossing lines and the faces inside are removed, so the result is one closed skin (when each was closed) with no faces passing through each other. Each joined model's faces keep their part (or go into a part named after its object). The joined objects are switched off unless keepOthers. One undo step.",
+   "flags": [
+    "mutates",
+    "undoable",
+    "needs_editor"
+   ],
+   "params": [
+    {
+     "name": "object",
+     "type": "string",
+     "required": true,
+     "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+    },
+    {
+     "name": "with",
+     "type": "array",
+     "required": true,
+     "description": "The objects to join on (names, paths or ids), used where they stand."
+    },
+    {
+     "name": "keepOthers",
+     "type": "boolean",
+     "required": false,
+     "description": "Leave the joined objects switched on.",
+     "default": false
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "object": {
+      "type": "string",
+      "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+     },
+     "with": {
+      "type": "array",
+      "description": "The objects to join on (names, paths or ids), used where they stand."
+     },
+     "keepOthers": {
+      "type": "boolean",
+      "description": "Leave the joined objects switched on.",
+      "default": false
+     }
+    },
+    "required": [
+     "object",
+     "with"
+    ],
+    "additionalProperties": false
+   },
+   "result": "{message, joined, triangles, summary, problems}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "unavailable",
+    "refused",
+    "not_found",
+    "failed"
    ]
   },
   {
@@ -3399,7 +3677,7 @@
   },
   {
    "name": "model.repair",
-   "summary": "Fix an object's model in one step, as far as it safely can: join corners at one place, remove faces with no area and doubled faces, turn faces to point out, fill holes. Corners are never moved. The answer says what was done and what is left, with the health check before and after.",
+   "summary": "Fix an object's model in one step, as far as it safely can: join corners at one place, remove faces with no area and doubled faces, turn faces to point out, fill holes, and cut faces that pass through each other (parts pushed into each other) where they cross, removing the faces left inside. Corners are never moved. The answer says what was done and what is left, with the health check before and after.",
    "flags": [
     "mutates",
     "undoable",
@@ -3425,6 +3703,13 @@
      "required": false,
      "description": "The model is meant to be open (a plane, a leaf card): holes are left alone.",
      "default": false
+    },
+    {
+     "name": "crossings",
+     "type": "boolean",
+     "required": false,
+     "description": "Cut faces that pass through each other and remove the faces left inside (parts keep their names).",
+     "default": true
     }
    ],
    "inputSchema": {
@@ -3443,6 +3728,11 @@
       "type": "boolean",
       "description": "The model is meant to be open (a plane, a leaf card): holes are left alone.",
       "default": false
+     },
+     "crossings": {
+      "type": "boolean",
+      "description": "Cut faces that pass through each other and remove the faces left inside (parts keep their names).",
+      "default": true
      }
     },
     "required": [

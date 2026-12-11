@@ -471,12 +471,39 @@ void Commands(Driver& d, const std::string& scratch) {
     // A boolean through model.apply: a 1-cube minus a 1-cube moved by half along x leaves half the volume, closed.
     CHECK(d.Run("model.shape", R"({"kind":"box","name":"Block","position":{"x":10,"y":0,"z":0}})").ok);
     CHECK(d.Run("model.shape", R"({"kind":"box","name":"Cutter","position":{"x":10.5,"y":0,"z":0}})").ok);
-    r = d.Run("model.apply", R"({"object":"Block","op":"boolean","other":"Cutter","args":{"operation":"cut","detail":0.05}})");
+    r = d.Run("model.apply", R"({"object":"Block","op":"boolean","other":"Cutter","args":{"operation":"cut"}})");
     CHECK(r.ok && r.data.Get("problems")->array.empty());
     CHECK(Closed(*d.MeshOf("Block")));
-    CHECK_NEAR(Volume(*d.MeshOf("Block")), 0.5f, 0.03f);
+    CHECK_NEAR(Volume(*d.MeshOf("Block")), 0.5f, 1e-5f);   // exact: the faces are cut, not rebuilt from blocks
     r = d.Run("model.apply", R"({"object":"Block","op":"boolean","other":"Nobody"})");
     CHECK(!r.ok);
+    // model.cut with a shape made for the cut: a bolt hole through a plate, its walls in the part named for it.
+    CHECK(d.Run("model.shape", R"({"kind":"box","width":1,"height":0.2,"depth":1,"name":"Plate","position":{"x":20,"y":0,"z":0}})").ok);
+    // (a 1 x 0.2 x 1 box's sides already have a stretched picture wrap: only that row may be listed, before and after)
+    auto onlyStretch = [](const okay::json::Value* problems) {
+        if (!problems) return false;
+        for (const okay::json::Value& p : problems->array) if (!p.Get("code") || p.Get("code")->string != "uv_stretch") return false;
+        return true;
+    };
+    r = d.Run("model.cut", R"({"object":"Plate","shape":{"kind":"cylinder","radius":0.1,"height":1,"sides":24,"position":[0.2,0,0.2]},"part":"bolt_hole"})");
+    CHECK(r.ok && onlyStretch(r.data.Get("problems")));
+    CHECK(Closed(*d.MeshOf("Plate")) && d.MeshOf("Plate")->FindPart("bolt_hole") >= 0);
+    const double hole = 0.5 * 24 * 0.01 * std::sin(2 * 3.14159265358979 / 24) * 0.2;
+    CHECK_NEAR(Volume(*d.MeshOf("Plate")), (float)(0.2 - hole), 1e-5f);
+    // model.cut with another object, which is switched off afterwards; model.join of two boxes into one closed skin.
+    CHECK(d.Run("model.shape", R"({"kind":"box","name":"Slot","width":0.2,"height":1,"depth":0.6,"position":{"x":19.6,"y":0,"z":0}})").ok);
+    CHECK(d.Run("model.cut", R"({"object":"Plate","with":"Slot"})").ok);
+    CHECK(d.ed.scene().Find("Slot") && !d.ed.scene().Find("Slot")->active);
+    CHECK(d.Run("model.shape", R"({"kind":"box","name":"JoinA","position":{"x":30,"y":0,"z":0}})").ok);
+    CHECK(d.Run("model.shape", R"({"kind":"box","name":"JoinB","position":{"x":30.5,"y":0.5,"z":0}})").ok);
+    r = d.Run("model.join", R"({"object":"JoinA","with":["JoinB"]})");
+    CHECK(r.ok && Closed(*d.MeshOf("JoinA")));
+    CHECK_NEAR(Volume(*d.MeshOf("JoinA")), 1.75f, 1e-5f);
+    CHECK(d.MeshOf("JoinA")->FindPart("JoinB") >= 0);
+    // model.blob: a capsule body and a ball head blended into one closed solid.
+    r = d.Run("model.blob", R"({"shapes":[{"kind":"capsule","position":[-0.3,0,0],"end":[0.3,0,0],"radius":0.2},{"kind":"sphere","position":[0.45,0.2,0],"radius":0.18,"smooth":0.1}],"name":"Blob1","position":{"x":40,"y":0,"z":0}})");
+    CHECK(r.ok && Closed(*d.MeshOf("Blob1")));
+    CHECK(!d.Run("model.blob", R"({"shapes":[{"kind":"pyramid"}]})").ok);
 
     // Views: real sizes across and up, outlines as text; pictures into a folder.
     CHECK(d.Run("model.shape", R"({"kind":"box","width":2,"height":1,"depth":0.5,"name":"Bench","position":{"x":-10,"y":0.5,"z":0}})").ok);
@@ -616,7 +643,7 @@ void Pictures(Driver& d) {
     // Results: a cut block, a smoothed cube, a sculpted ball, a simplified ball.
     CHECK(d.Run("model.shape", R"({"kind":"box","name":"CutBlock","position":{"x":0,"y":0,"z":0}})").ok);
     CHECK(d.Run("model.shape", R"({"kind":"box","name":"CutTool","position":{"x":0.5,"y":0.5,"z":0}})").ok);
-    CHECK(d.Run("model.apply", R"({"object":"CutBlock","op":"boolean","other":"CutTool","args":{"operation":"cut","detail":0.03}})").ok);
+    CHECK(d.Run("model.apply", R"({"object":"CutBlock","op":"boolean","other":"CutTool","args":{"operation":"cut"}})").ok);
     CHECK(d.Run("model.shape", R"({"kind":"box","name":"SmoothCube"})").ok);
     CHECK(d.Run("model.apply", R"({"object":"SmoothCube","op":"subdivide_surface","args":{"levels":3}})").ok);
     CHECK(d.Run("model.shape", R"({"kind":"sphere","sides":48,"rings":32,"name":"SculptBall"})").ok);

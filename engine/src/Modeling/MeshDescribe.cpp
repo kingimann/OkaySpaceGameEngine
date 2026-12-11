@@ -2,6 +2,7 @@
 // and shared edges from PolyMesh::Check (and the edges it walked), picking from SelectOps, sizes and volume from MeasureMesh.
 // Written from plain polygon geometry; our own code.
 #include "okay/Modeling/MeshDescribe.hpp"
+#include "okay/Modeling/Boolean.hpp"
 #include "okay/Core/StringUtil.hpp"
 #include "okay/Modeling/Measure.hpp"
 #include "okay/Modeling/PolyMesh.hpp"
@@ -880,7 +881,7 @@ MeshCheckReport CheckMesh(const Mesh& mesh, const MeshCheckLimits& limits) {
     return r;
 }
 
-MeshRepairReport RepairMesh(Mesh& mesh, bool fillHoles, const MeshCheckLimits& limits) {
+MeshRepairReport RepairMesh(Mesh& mesh, bool fillHoles, const MeshCheckLimits& limits, bool crossings) {
     MeshRepairReport rep;
     rep.before = CheckMesh(mesh, limits);
     if (rep.before.badTriangles > 0 || rep.before.badPositions > 0 || mesh.TriangleCount() > (int)Mesh::kMaxTriangles) {
@@ -912,6 +913,16 @@ MeshRepairReport RepairMesh(Mesh& mesh, bool fillHoles, const MeshCheckLimits& l
     if (rep.removedOverlaps) rep.done.push_back(Count(rep.removedOverlaps, "doubled triangle was removed.", "doubled triangles were removed."));
     if (rep.turnedFaces) rep.done.push_back(Count(rep.turnedFaces, "triangle was turned to point out.", "triangles were turned to point out."));
     if (rep.filledHoles) rep.done.push_back(Count(rep.filledHoles, "hole was filled.", "holes were filled."));
+    if (crossings) {
+        BooleanReport br;
+        Mesh merged = ResolveSelfCrossings(mesh, BooleanOptions(), &br);
+        if (br.crossingPairs > 0 && !merged.triangles.empty()) {
+            mesh = std::move(merged);
+            rep.resolvedCrossings = br.crossingPairs;
+            rep.done.push_back(Count(rep.resolvedCrossings, "pair of faces passed through each other: cut where they cross, the faces inside removed.",
+                                     "pairs of faces passed through each other: cut where they cross, the faces inside removed."));
+        }
+    }
     rep.after = CheckMesh(mesh, limits);
     for (const MeshCheckRow& row : rep.after.checks) if (!row.passed) rep.left.push_back(row.message);
     return rep;

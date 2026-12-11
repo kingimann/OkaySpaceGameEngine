@@ -9,6 +9,7 @@
 //   AutomationModelOrganic.cpp      sculpt strokes and rigging: sculpt, rig
 //   AutomationModelGameReady.cpp    the game copy: to_game_ready, lod, collision
 //   AutomationModelBuild.cpp        model.build, model.measure and the recipes
+//   AutomationModelGeometry.cpp     exact booleans and volumes: model.cut, model.join, model.blob
 // These helpers were the top of AutomationModeling.cpp; they are unchanged. Internal to those files.
 // Written on those APIs; the only logic here is reading JSON and writing JSON. Our own code and names.
 #include "AutomationEditor.hpp"
@@ -569,6 +570,7 @@ void AddModelInspectCommands(ModelCommandAdder& r);     ///< AutomationModelInsp
 void AddModelMaterialCommands(ModelCommandAdder& r);    ///< AutomationModelMaterial.cpp
 void AddModelOrganicCommands(ModelCommandAdder& r);     ///< AutomationModelOrganic.cpp
 void AddModelGameReadyCommands(ModelCommandAdder& r);   ///< AutomationModelGameReady.cpp
+void AddModelGeometryCommands(ModelCommandAdder& r);    ///< AutomationModelGeometry.cpp
 
 } // namespace modelkit
 

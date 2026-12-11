@@ -2,6 +2,7 @@
 #include "okay/Modeling/Volume.hpp"
 #include "okay/Modeling/Boolean.hpp"
 #include "okay/Math/Quat.hpp"
+#include "okay/Math/SymmetricEigen.hpp"
 #include "okay/Physics/TriMesh.hpp"
 #include <algorithm>
 #include <array>
@@ -196,10 +197,8 @@ MeshDistance::MeshDistance(const Mesh& mesh) : impl(new Impl) {
         pc->cornerN.assign(m.vertices.size(), Vec3{0, 0, 0});
         for (int t = 0; t < nt; ++t) {
             const int i0 = m.triangles[(std::size_t)t * 3], i1 = m.triangles[(std::size_t)t * 3 + 1], i2 = m.triangles[(std::size_t)t * 3 + 2];
-            const Vec3 &a = m.vertices[(std::size_t)i0], &b = m.vertices[(std::size_t)i1], &c = m.vertices[(std::size_t)i2];
-            Vec3 n = Vec3::Cross(b - a, c - a);
-            const float l = Len(n);
-            n = l > 0 ? n * (1.0f / l) : Vec3{0, 1, 0};
+            Vec3 n = m.FaceNormal(t);   // zero for a face with no area: then any unit direction
+            if (n.x == 0 && n.y == 0 && n.z == 0) n = Vec3{0, 1, 0};
             pc->faceN[(std::size_t)t] = n;
             const int idx[3] = {i0, i1, i2};
             for (int k = 0; k < 3; ++k) {
@@ -302,35 +301,13 @@ Vec3 SolvePlanes(const std::vector<Vec3>& pts, const std::vector<Vec3>& nrm, con
         const double d = n[0] * (pts[i].x - mass.x) + n[1] * (pts[i].y - mass.y) + n[2] * (pts[i].z - mass.z);
         for (int r = 0; r < 3; ++r) { b[r] += n[r] * d; for (int c = 0; c < 3; ++c) A[r][c] += n[r] * n[c]; }
     }
-    // Jacobi eigenvalue rotations on the symmetric A.
-    double V[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
-    for (int sweep = 0; sweep < 12; ++sweep) {
-        double off = std::fabs(A[0][1]) + std::fabs(A[0][2]) + std::fabs(A[1][2]);
-        if (off < 1e-14) break;
-        for (int p = 0; p < 2; ++p)
-            for (int q = p + 1; q < 3; ++q) {
-                if (std::fabs(A[p][q]) < 1e-18) continue;
-                const double theta = 0.5 * (A[q][q] - A[p][p]) / A[p][q];
-                const double t = (theta >= 0 ? 1.0 : -1.0) / (std::fabs(theta) + std::sqrt(theta * theta + 1.0));
-                const double c = 1.0 / std::sqrt(t * t + 1.0), s = t * c;
-                for (int k = 0; k < 3; ++k) {   // A = J^T A J
-                    const double akp = A[k][p], akq = A[k][q];
-                    A[k][p] = c * akp - s * akq; A[k][q] = s * akp + c * akq;
-                }
-                for (int k = 0; k < 3; ++k) {
-                    const double apk = A[p][k], aqk = A[q][k];
-                    A[p][k] = c * apk - s * aqk; A[q][k] = s * apk + c * aqk;
-                }
-                for (int k = 0; k < 3; ++k) {
-                    const double vkp = V[k][p], vkq = V[k][q];
-                    V[k][p] = c * vkp - s * vkq; V[k][q] = s * vkp + c * vkq;
-                }
-            }
-    }
-    const double big = std::max({std::fabs(A[0][0]), std::fabs(A[1][1]), std::fabs(A[2][2])});
+    // Its eigen pairs (the shared Jacobi rotations, Math/SymmetricEigen.hpp).
+    double lamAll[3], V[3][3];
+    SymmetricEigen3(A, lamAll, V);
+    const double big = std::max({std::fabs(lamAll[0]), std::fabs(lamAll[1]), std::fabs(lamAll[2])});
     double x[3] = {0, 0, 0};
     for (int e = 0; e < 3; ++e) {
-        const double lam = A[e][e];
+        const double lam = lamAll[e];
         if (!(std::fabs(lam) > 0.08 * big) || big <= 0) continue;   // a direction the planes do not pin down
         double proj = 0;
         for (int k = 0; k < 3; ++k) proj += V[k][e] * b[k];

@@ -383,7 +383,7 @@ Mesh VolumeSurface(const std::function<float(const Vec3&)>& distance, const Vec3
     // both cells that share the side), as in G. M. Nielson, "Dual Marching Cubes" (IEEE Visualization 2004). So a cell
     // that two sheets pass through gets two corners, and the result has no edge shared by more than two faces.
     static const int corner[8][3] = {{0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {1, 1, 0}, {0, 0, 1}, {1, 0, 1}, {0, 1, 1}, {1, 1, 1}};
-    static const int edge[12][2] = {{0, 1}, {2, 3}, {4, 5}, {6, 7}, {0, 2}, {1, 3}, {4, 6}, {5, 7}, {0, 4}, {1, 5}, {2, 6}, {3, 7}};
+    static const int edge[12][2] = {{0, 1}, {2, 3}, {4, 5}, {6, 7}, {0, 2}, {1, 3}, {4, 6}, {5, 7}, {0, 4}, {1, 5}, {2, 6}, {3, 7}};   // dup-allow: the twelve edges of a cube by corner number, a fixed fact (the same table as the Scene view box)
     int edgeOf[8][8];
     for (auto& row : edgeOf) for (int& e : row) e = -1;
     for (int e = 0; e < 12; ++e) { edgeOf[edge[e][0]][edge[e][1]] = e; edgeOf[edge[e][1]][edge[e][0]] = e; }

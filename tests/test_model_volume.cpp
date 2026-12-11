@@ -177,7 +177,7 @@ void HolesFollowTheSurface() {
         m.WeldVertices(1e-5f);
         std::vector<int> keep;
         for (int t = 0; t < m.TriangleCount(); ++t) {
-            const Vec3 c = (m.vertices[(std::size_t)m.triangles[(std::size_t)t * 3]] + m.vertices[(std::size_t)m.triangles[(std::size_t)t * 3 + 1]] + m.vertices[(std::size_t)m.triangles[(std::size_t)t * 3 + 2]]) * (1.0f / 3.0f);
+            const Vec3 c = m.FaceCenter(t);
             if ((kind == 0 && c.y > 0.75f) || (kind == 1 && c.y > 0.49f)) continue;
             for (int k = 0; k < 3; ++k) keep.push_back(m.triangles[(std::size_t)t * 3 + (std::size_t)k]);
         }

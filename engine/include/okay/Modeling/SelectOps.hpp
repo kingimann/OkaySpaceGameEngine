@@ -53,7 +53,8 @@ void CarryHiddenFaces(Mesh& to, const Mesh& from);
 void ReplaceWithPoly(Mesh& m, PolyMesh& pm);
 /// Round the given edges (vertex pairs) with a bevel `width` wide and `segments` steps. Returns how many edges
 /// were rounded, or 0 with the reason in `error`.
-int RoundEdges(Mesh& m, const std::vector<std::pair<int, int>>& edges, float width, int segments, std::string* error = nullptr);
+int RoundEdges(Mesh& m, const std::vector<std::pair<int, int>>& edges, float width, int segments, std::string* error = nullptr,
+               float profile = 0.5f);   ///< profile: 0.5 round, lower flatter, 1 pulled out to the old corner (BevelEdges)
 /// A four-legged table: a top slab and four legs, slot 0 for the top and slot 1 for the legs. Sizes are clamped to sensible values.
 Mesh MakeTable(float width = 1.6f, float depth = 0.9f, float height = 0.75f, float legSize = 0.07f, float topThickness = 0.06f);
 

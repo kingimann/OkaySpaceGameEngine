@@ -1,0 +1,5 @@
+// A loop's names end with it (OS2001, design note 144).
+for (var i = 0; i < 2; i++) {
+    print(i)
+}
+print(i)

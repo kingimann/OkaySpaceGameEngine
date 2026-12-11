@@ -1,0 +1,3 @@
+// design note 157: the value a `-D` gives must suit the constant's type (this test's .flags)
+const long LEVEL = 2
+print(LEVEL)

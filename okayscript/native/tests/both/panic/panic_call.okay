@@ -1,0 +1,7 @@
+// `panic("message")` stops the program with exit code 70 on both sides (design note 143; the VM had no `panic`).
+print(1)
+long n = 3
+if (n > 2) {
+    panic("too many")
+}
+print(2)

@@ -1,0 +1,7 @@
+// A function reading a variable of a top-level block that has ended (design note 192): natively OS2001; the script
+// VM read the variable.
+if (true) {
+    long y = 2
+}
+function F() -> long { return y }
+print(F())

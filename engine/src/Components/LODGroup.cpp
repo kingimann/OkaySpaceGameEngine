@@ -7,8 +7,10 @@
 
 namespace okay {
 
-void LODGroup::Generate(const Mesh& src) {
-    optimize::LodChain chain = optimize::GenerateLodChain(src, {1.0f, 0.5f, 0.25f, 0.1f});
+void LODGroup::Generate(const Mesh& src, const std::vector<float>& ratios) {
+    std::vector<float> use(ratios.begin(), ratios.begin() + (std::ptrdiff_t)std::min<std::size_t>(ratios.size(), (std::size_t)kMaxLevels));
+    if (use.empty()) use = {1.0f};
+    optimize::LodChain chain = optimize::GenerateLodChain(src, use);
     levels.clear();
     lodMeshes.clear();
     const int n = std::max(1, (int)chain.levels.size());

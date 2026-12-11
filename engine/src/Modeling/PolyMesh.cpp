@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <fstream>
 #include <map>
@@ -459,23 +460,37 @@ Mesh PolyMesh::ToMesh(std::vector<int>* triFace, bool splitSeams) const {
     }
     if (!slotColors.empty()) anySlot = true;
     if (anySlot && !slotColors.empty()) anyColor = true;   // slot colours are drawn as face colours
-    // One mesh vertex per (polygon vertex, UV): shared unless a seam splits it.
-    std::map<std::tuple<int, long, long>, int> slot;
-    auto vertexFor = [&](int pv, const Vec2& uv) {
-        const auto key = (anyUV && splitSeams) ? std::make_tuple(pv, std::lround(uv.x * 1e6f), std::lround(uv.y * 1e6f))
-                                               : std::make_tuple(pv, 0L, 0L);
-        auto it = slot.find(key);
-        if (it != slot.end()) return it->second;
+    // One mesh vertex per (polygon vertex, UV): shared unless a seam splits it. Mesh vertex i is polygon vertex i
+    // (with the UV of its first corner), so a welded mesh keeps its vertex numbering through FromMesh / ToMesh;
+    // extra copies split off by UV seams come after, looked up in a hash table (a few per seam vertex).
+    const bool split = anyUV && splitSeams;
+    using UvKey = std::pair<long, long>;
+    auto keyOf = [](const Vec2& uv) { return UvKey(std::lround(uv.x * 1e6f), std::lround(uv.y * 1e6f)); };
+    std::vector<UvKey> primaryKey;
+    struct CopyHash { std::size_t operator()(const std::tuple<int, long, long>& k) const {
+        std::uint64_t h = (std::uint64_t)(std::uint32_t)std::get<0>(k) * 0x9E3779B97F4A7C15ull;
+        h ^= (std::uint64_t)std::get<1>(k) * 0xC2B2AE3D27D4EB4Full + (h << 6) + (h >> 2);
+        h ^= (std::uint64_t)std::get<2>(k) * 0x165667B19E3779F9ull + (h << 6) + (h >> 2);
+        return (std::size_t)h; } };
+    std::unordered_map<std::tuple<int, long, long>, int, CopyHash> copies;
+    auto addVertex = [&](int pv, const Vec2& uv) {
         const int id = (int)m.vertices.size();
         m.vertices.push_back(verts[pv]);
         if (anyUV) m.uvs.push_back(uv);
         if (!vertColors.empty()) m.vertexColors.push_back(pv < (int)vertColors.size() ? vertColors[pv] : Color{1, 1, 1, 1});
-        slot.emplace(key, id);
         return id;
     };
-    // Mesh vertex i is polygon vertex i (with the UV of its first corner), so a
-    // welded mesh keeps its vertex numbering through FromMesh / ToMesh; extra
-    // copies split off by UV seams come after.
+    auto vertexFor = [&](int pv, const Vec2& uv) {
+        if (!split) return pv;
+        const UvKey k = keyOf(uv);
+        if (k == primaryKey[(std::size_t)pv]) return pv;
+        const auto key = std::make_tuple(pv, k.first, k.second);
+        auto it = copies.find(key);
+        if (it != copies.end()) return it->second;
+        const int id = addVertex(pv, uv);
+        copies.emplace(key, id);
+        return id;
+    };
     {
         std::vector<char> seen(verts.size(), 0);
         std::vector<Vec2> firstUV(verts.size(), Vec2{0, 0});
@@ -486,7 +501,12 @@ Mesh PolyMesh::ToMesh(std::vector<int>* triFace, bool splitSeams) const {
                 seen[v] = 1;
                 if (f.uvs.size() == f.verts.size()) firstUV[v] = f.uvs[c];
             }
-        for (int v = 0; v < (int)verts.size(); ++v) vertexFor(v, firstUV[v]);
+        m.vertices.reserve(verts.size());
+        if (split) primaryKey.resize(verts.size());
+        for (int v = 0; v < (int)verts.size(); ++v) {
+            addVertex(v, split || anyUV ? firstUV[v] : Vec2{0, 0});
+            if (split) primaryKey[(std::size_t)v] = keyOf(firstUV[v]);
+        }
     }
     for (int fi = 0; fi < (int)faces.size(); ++fi) {
         const PolyFace& f = faces[fi];
@@ -512,18 +532,23 @@ Mesh PolyMesh::ToMesh(std::vector<int>* triFace, bool splitSeams) const {
         }
     }
     if (anySlot) m.slotColors = slotColors;
-    // Seams that are still edges of some face (vertex i of the mesh is polygon vertex i).
-    if (!seams.empty()) {
-        std::set<std::pair<int, int>> edges;
+    // Seams, creases and bevel weights that are still edges of some face (vertex i of the mesh is polygon vertex i).
+    // Only the marked edges go in a table; every face edge is looked up in it once.
+    if (!seams.empty() || !creases.empty() || !bevelWeights.empty()) {
+        auto code = [](int a, int b) { const auto k = Key(a, b); return ((std::uint64_t)(std::uint32_t)k.first << 32) | (std::uint32_t)k.second; };
+        std::unordered_map<std::uint64_t, char> marked;   // edge -> still an edge?
+        for (const auto& e : seams) marked.emplace(code(e.first, e.second), 0);
+        for (const EdgeCrease& c : creases) marked.emplace(code(c.a, c.b), 0);
+        for (const EdgeCrease& c : bevelWeights) marked.emplace(code(c.a, c.b), 0);
         for (const PolyFace& f : faces)
-            for (std::size_t c = 0; c < f.verts.size(); ++c) edges.insert(Key(f.verts[c], f.verts[(c + 1) % f.verts.size()]));
-        for (const auto& e : seams) if (edges.count(Key(e.first, e.second))) m.seams.push_back(Key(e.first, e.second));
-    }
-    if (!creases.empty() || !bevelWeights.empty()) {      // creases and bevel weights that are still edges of some face
-        std::set<std::pair<int, int>> edgeSet;
-        for (const PolyFace& f : faces) for (std::size_t c = 0; c < f.verts.size(); ++c) edgeSet.insert(Key(f.verts[c], f.verts[(c + 1) % f.verts.size()]));
-        for (const EdgeCrease& c : creases) if (edgeSet.count(Key(c.a, c.b))) m.creases.push_back(c);
-        for (const EdgeCrease& c : bevelWeights) if (edgeSet.count(Key(c.a, c.b))) m.bevelWeights.push_back(c);
+            for (std::size_t c = 0; c < f.verts.size(); ++c) {
+                auto it = marked.find(code(f.verts[c], f.verts[(c + 1) % f.verts.size()]));
+                if (it != marked.end()) it->second = 1;
+            }
+        auto still = [&](int a, int b) { auto it = marked.find(code(a, b)); return it != marked.end() && it->second; };
+        for (const auto& e : seams) if (still(e.first, e.second)) m.seams.push_back(Key(e.first, e.second));
+        for (const EdgeCrease& c : creases) if (still(c.a, c.b)) m.creases.push_back(c);
+        for (const EdgeCrease& c : bevelWeights) if (still(c.a, c.b)) m.bevelWeights.push_back(c);
     }
     if (triFace) *triFace = m.polyFace;
     return m;

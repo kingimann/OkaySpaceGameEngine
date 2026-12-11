@@ -1,0 +1,3 @@
+// The message is a text in quotes (OS1002)
+const int LIMIT = 8
+const assert(LIMIT == 8, LIMIT)

@@ -70,8 +70,8 @@ int main() {
             return src;
         };
         const std::string msg = "parse error: blocks nested too deeply (more than 200 levels)";
-        auto err = oktest::Run(nested("{ ", " }", 4000));   // a bare { } reads as a list initializer: the expression cap
-        CHECK(err.find("parse error: expression nested too deeply") != std::string::npos);
+        auto err = oktest::Run(nested("{ ", " }", 4000));   // a bare { } is a block (design note 192): the block cap
+        CHECK(err.find(msg) != std::string::npos);
         err = oktest::Run(nested("if (true) { ", " }", 4000));
         CHECK(err.find(msg) != std::string::npos);
         err = oktest::Run("var f = " + nested("() => { return ", "; }", 4000));
@@ -167,14 +167,23 @@ int main() {
         CHECK_EQ(column, 12);   // the backslash
     }
 
-    TEST("`ref` parameters are refused, not ignored (a script function gets a copy)");
-    CHECK_EQ(Run("function Bump(ref int n) {\n  n += 1\n}"),
-             std::string("ERROR syntax 1: `ref` parameters are not in script files yet: a script function gets a copy, so the change would not reach the caller; return the new value instead (`n = F(n)`), or compile the program with `okayscript run`"));
-    CHECK_EQ(Run("function F(int a, ref string s) {\n}"),
-             std::string("ERROR syntax 1: `ref` parameters are not in script files yet: a script function gets a copy, so the change would not reach the caller; return the new value instead (`n = F(n)`), or compile the program with `okayscript run`"));
+    TEST("`ref` parameters: the caller's place gets the parameter's last value (design note 139)");
+    CHECK_EQ(Run("function Bump(ref int n) {\n  n += 1\n}\nvar a = 1\nBump(ref a)\nprint(a)"), std::string("2\n"));
+    CHECK_EQ(Run("function Bump(ref int n) {\n  n += 1\n}\nvar a = 1\nBump(a)"),
+             std::string("ERROR runtime 5: error OS2048: `Bump` changes this argument: write `ref` before it"));
+    CHECK_EQ(Run("function F(int n) {\n}\nvar a = 1\nF(ref a)"),
+             std::string("ERROR runtime 4: error OS2048: this parameter of `F` is not `ref`: leave `ref` out"));
+    CHECK_EQ(Run("var f = function (int a, ref string s) {\n}"),
+             std::string("ERROR syntax 1: `ref` parameters are for named functions and methods (`function F(ref long n)`): a local function, a function value, a constructor or an operator gets a copy; return the new value instead (`n = F(n)`)"));
     CHECK_EQ(Run("function F(ref) {\n  return ref + 1\n}\nprint(F(1))"), std::string("2\n"));   // `ref` alone is a name
     CHECK_EQ(Run("class C {\n  public int n = 1\n  public function Up(ref this) {\n    n += 1\n  }\n}\nvar c = new C()\nc.Up()\nprint(c.n)"),
              std::string("2\n"));   // `ref this`: a script's objects are shared already
+
+    TEST("a program's variable named like a library builtin is the one called (design note 140)");
+    CHECK_EQ(Run("var sum = (a) => a + 1\nprint(sum(1))"), std::string("2\n"));
+    CHECK_EQ(Run("function F() {\n  var min = (a, b) => a * b\n  return min(3, 4)\n}\nprint(F())"), std::string("12\n"));
+    CHECK_EQ(Run("var abs = 7\nprint(abs(3))"),
+             std::string("ERROR runtime 2: 'abs' is a number, not a function, so it can't be called"));
 
     TEST("`import name` (a module file's import) is refused, not read as a variable");
     CHECK_EQ(Run("import util\nprint(util)"),
@@ -194,6 +203,88 @@ int main() {
         in.GetLimits().nativeNumbers = true;
         return Run(src, &in);
     };
+    TEST("blocks are scopes in the typed model: no name hides another, a block's names end with it (design note 144)");
+    CHECK_EQ(Typed("long x = 1\nif (x == 1) {\n  long x = 2\n}"),
+             std::string("ERROR syntax 3: error OS2004: `x` is already defined (line 1)"));
+    CHECK_EQ(Typed("if (true) {\n  long y = 2\n}\nprint(y)"), std::string("ERROR syntax 4: error OS2001: unknown name `y`"));
+    CHECK_EQ(Typed("function F(long a) -> long {\n  long a = 2\n  return a\n}"),
+             std::string("ERROR syntax 2: error OS2004: `a` is already defined (line 1)"));
+    CHECK_EQ(Typed("struct P {\n  public long x = 0\n  public function Get(long x) -> long { return x }\n}"),
+             std::string("ERROR syntax 3: error OS2004: `x` is already a field of P"));
+    CHECK_EQ(Typed("if (true) {\n  long y = 2\n  print(y)\n}\nif (true) {\n  long y = 3\n  print(y)\n}\nlong g = 1\n"
+                   "function F() -> long {\n  long g = 5\n  return g\n}\nprint(F())"), std::string("2\n3\n5\n"));
+    // the engine's rules: as before (a second declaration sets the name again; a block's names stay)
+    CHECK_EQ(Run("var x = 1\nvar x = 2\nif (true) { var y = 3 }\nprint(x + y)"), std::string("5\n"));
+
+    TEST("set before it is read, `defer` rules, a `T?` is not its item, one List item lent twice (design notes 145, 146)");
+    CHECK_EQ(Typed("long y\nif (true) {\n  y = 1\n}\nprint(y)"),
+             std::string("ERROR syntax 5: error OS2007: `y` is used before it is set"));
+    CHECK_EQ(Typed("long y\nif (true) {\n  y = 1\n} else {\n  y = 2\n}\nprint(y)"), std::string("1\n"));
+    CHECK_EQ(Typed("long? x\nprint(x ?? 3)"), std::string("ERROR syntax 2: error OS2007: `x` is used before it is set"));
+    CHECK_EQ(Typed("if (true) defer print(1)"),
+             std::string("ERROR syntax 1: error OS2183: `defer` goes directly in a block (`{ .. }`): here it would run at once"));
+    CHECK_EQ(Typed("long? a = 3\nprint(a + 1)"), std::string("ERROR syntax 2: error OS2012: `+` needs integers, found Optional<long>"));
+    CHECK_EQ(Typed("long? a = 3\nprint(a == 3)"), std::string("true\n"));
+    CHECK_EQ(Typed("double d = 1\nprint(d +% 1)"),
+             std::string("ERROR syntax 2: error OS2012: `+%` wraps whole numbers, found double (write `+` for float and double)"));
+    CHECK_EQ(Typed("function S(ref long a, ref long b) { a = b }\nList<long> xs = [1, 2]\nunsigned long i = 1\n"
+                   "S(ref xs[i], ref xs[i])"),
+             std::string("ERROR runtime 4: the same List item is given twice to one call that changes it with `ref`"));
+    // the engine's rules: as before (an unset name reads as nothing; no reading-time type checks)
+    CHECK_EQ(Run("int y\nif (y == 0) { print(1) }"), std::string("1\n"));
+
+    TEST("`as string`, `int(x)`, enum cases and function-type parameters in the typed model (design note 193)");
+    CHECK_EQ(Typed("long n = 65\nprint(n as string)"), std::string("ERROR syntax 2: error OS2016: cannot convert long to string with `as`"));
+    CHECK_EQ(Typed("print(int(3.9))"),
+             std::string("ERROR syntax 1: error OS2005: `int()` makes a value that starts as zeros and takes no arguments"));
+    CHECK_EQ(Typed("enum C { A, B }\nvar c = C.B\nprint(c + 1)"), std::string("ERROR syntax 3: error OS2012: `+` needs integers, found C"));
+    CHECK_EQ(Typed("function Apply((long) => long f, long v) -> long { return f(v) }\nprint(Apply((long a) => a + 1, 1))"),
+             std::string("2\n"));
+    // the engine's rules: as before
+    CHECK_EQ(Run("print(int(3.9))\nenum C { A, B }\nvar c = C.B\nprint(c + 1)"), std::string("3\n2\n"));
+
+    TEST("blocks, `List<T?>`, `defer` with moves and pattern names, ended blocks in the typed model (design note 192)");
+    CHECK_EQ(Typed("{\n  long y = 2\n  print(y)\n}\nList<long?> xs = [3, None]\nprint(xs)"), std::string("2\n[Has(3), None]\n"));
+    CHECK_EQ(Typed("function Take(own List<long> xs) -> long { return 1 }\nList<long> a = [1]\n{\n  defer print(a)\n  Take(a)\n}"),
+             std::string("ERROR syntax 5: error OS2185: `a` is used by the `defer` on line 4, which runs when its block ends: its "
+                         "value cannot move out before then"));
+    CHECK_EQ(Typed("if (true) {\n  long y = 2\n}\nfunction F() -> long { return y }"),
+             std::string("ERROR syntax 4: error OS2001: unknown name `y`"));
+    // the engine's rules: a bare block runs there too (it was a parse error), nothing else is checked
+    CHECK_EQ(Run("{\n  var y = 2\n  print(y)\n}\nif (true) {\n  var z = 3\n}\nfunction F() { return z }\nprint(F())"),
+             std::string("2\n3\n"));
+
+    TEST("a call's, a field's and a `var`'s type are known while reading in the typed model (design note 190)");
+    CHECK_EQ(Typed("function F() -> long { return 3 }\nprint(F() + 1.5)"),
+             std::string("ERROR syntax 2: error OS2012: `+` mixes long and double: convert one side with `as`"));
+    CHECK_EQ(Typed("struct P { public long x }\nvar p = P { x = 1 }\np.x = 2.5"),
+             std::string("ERROR syntax 3: error OS2002: expected long, found double"));
+    CHECK_EQ(Typed("var x = 1\nx = 2.5"), std::string("ERROR syntax 2: error OS2002: expected int, found double"));
+    CHECK_EQ(Typed("char c = 'a'\nprint(c == 97)"), std::string("ERROR syntax 2: error OS2012: `==` compares char and int"));
+    CHECK_EQ(Typed("function F(long a) -> long { return a }\nprint(F(2.5))"),
+             std::string("ERROR syntax 2: error OS2002: expected long, found double"));
+    CHECK_EQ(Typed("struct P {\n  public float f\n  public function S() -> float { return f * 2.0 }\n}\nvar p = P { f = 1.5 }\n"
+                   "double d = p.S() + p.f\nprint(d)"), std::string("4.5\n"));
+    // the engine's rules: as before (a `var` changes its type, a double goes into a long parameter)
+    CHECK_EQ(Run("var x = 1\nx = 2.5\nprint(x)\nfunction F(long a) { return a }\nprint(F(2.5))"), std::string("2.5\n2\n"));
+
+    TEST("number mixes, conditions and one function name twice are refused while reading in the typed model (design note 147)");
+    CHECK_EQ(Typed("long a = 3\ndouble d = 2\nprint(a + d)"),
+             std::string("ERROR syntax 3: error OS2012: `+` mixes long and double: convert one side with `as`"));
+    CHECK_EQ(Typed("print(1 < 2 < 3)"), std::string("ERROR syntax 1: error OS2012: `<` needs integers, found bool"));
+    CHECK_EQ(Typed("long n = 1\nif (n) { print(1) }"), std::string("ERROR syntax 2: error OS2002: expected bool, found long"));
+    CHECK_EQ(Typed("function F() -> long { return 1 }\nfunction F() -> long { return 2 }"),
+             std::string("ERROR syntax 2: error OS2004: `F` is already defined (line 1)"));
+    CHECK_EQ(Typed("long a = 3\nint i = 2\ndouble d = 1.5\nprint(a + i)\nprint(d + 1)"), std::string("5\n2.5\n"));
+    // the engine's rules: as before
+    CHECK_EQ(Run("var n = 1\nif (n) { print(1 < 2 < 3) }\nfunction F() { return 1 }\nfunction F() { return 2 }\nprint(F())"),
+             std::string("true\n2\n"));
+
+    TEST("an enum's case prints its name and `+%` wraps in the typed model; the engine's rules keep numbers (design note 142)");
+    CHECK_EQ(Typed("enum C { A, B = 4 }\nvar c = C.B\nprint(c)\nprint(c as int)\nprint(c == C.B)\nint x = 2147483647\nprint(x +% 1)"),
+             std::string("B\n4\ntrue\n-2147483648\n"));
+    CHECK_EQ(Run("enum C { A, B = 4 }\nvar c = C.B\nprint(c)\nprint(c == C.B)\nprint(3 +% 4)"), std::string("4\ntrue\n7\n"));
+
     TEST("typed numbers: integer division, declared types, exact whole numbers");
     CHECK_EQ(Typed("print(7 / 2)\nprint(-7 / 2)\nprint(-7 % 2)"), std::string("3\n-3\n-1\n"));
     CHECK_EQ(Typed("long a = 7\nprint(a / 2)"), std::string("3\n"));

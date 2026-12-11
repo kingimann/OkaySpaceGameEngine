@@ -1,0 +1,3 @@
+// `panic` takes a literal message (OS2002, design note 143).
+long n = 3
+panic(n)

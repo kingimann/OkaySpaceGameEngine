@@ -1,0 +1,8 @@
+// A switch case is a block: its names end with it (OS2001, design note 144).
+long n = 1
+switch (n) {
+    case 1:
+        long y = 1
+        print(y)
+}
+print(y)

@@ -1,0 +1,6 @@
+// A whole-number literal decides int, so a float literal does not fit it (OS2002)
+function Max<T>(T a, T b) -> T {
+    if (a > b) return a
+    return b
+}
+print(Max(1, 2.5))

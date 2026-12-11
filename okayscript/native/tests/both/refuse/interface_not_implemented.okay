@@ -1,0 +1,9 @@
+// A struct is an interface value only if it says it implements it (OS2062)
+interface Shape {
+    function Area(this) -> double
+}
+struct Rock {
+    public long w
+}
+Shape s = Rock { w = 1 }
+print(1)

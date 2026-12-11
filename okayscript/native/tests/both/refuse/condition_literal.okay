@@ -1,0 +1,2 @@
+// A whole literal as a condition (design note 190): natively "expected bool, found int".
+if (1) { print("yes") }

@@ -48,6 +48,13 @@ expect "check a program file" 0 "" "$OK" check hello.okay
 expect "check a mistake" 2 "bad.okay:3:12: error OS2112: \`x\` is a variable of the program's top-level code; a function cannot use it: pass it as a parameter, or make it a \`const\`
         return x
                ^" "$OK" check bad.okay
+# Design note 191: `return n` at the top level is the exit code on both sides (the VM ended with 0), a bare `return` 0.
+printf 'print("a")\nif (true) {\n    return 3\n}\nprint("b")\n' > "$W/exit.okay"
+printf 'print("a")\nreturn\n' > "$W/exit0.okay"
+expect "run: return n is the exit code" 3 "a" "$OK" run exit.okay
+expect "script: return n is the exit code" 3 "a" "$OK" script exit.okay
+expect "run: a bare return" 0 "a" "$OK" run exit0.okay
+expect "script: a bare return" 0 "a" "$OK" script exit0.okay
 expect "run: native integer division" 0 "3" "$OK" run div.okay
 expect "script: the VM agrees" 0 "3" "$OK" script div.okay
 expect "no command: the VM, as script" 0 "3" "$OK" div.okay

@@ -1,0 +1,8 @@
+// A `ref` local names a place natively (round E6); script files do not have it yet, and the script VM says so with the
+// line (design note 192; before, it read `ref var r` as a copy, so `r = 5` did not change the list).
+List<long> xs = [3]
+{
+    ref var r = xs[0]
+    r = 5
+}
+print(xs[0])

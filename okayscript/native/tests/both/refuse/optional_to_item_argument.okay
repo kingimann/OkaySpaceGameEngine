@@ -1,0 +1,6 @@
+// A `T?` given where a parameter wants its item (OS2002, design note 146).
+function F(long n) -> long {
+    return n
+}
+long? a = 3
+print(F(a))

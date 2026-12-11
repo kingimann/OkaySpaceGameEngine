@@ -17,11 +17,15 @@
 #include <memory>
 #include <set>
 #include <tuple>
+#include <unordered_map>
+#include <cstdint>
 #include <sstream>
 #include <string>
 #include <unordered_map>
 #include <utility>
 #include <vector>
+
+namespace okay::modeling { struct Multires; }
 
 namespace okay {
 
@@ -57,6 +61,12 @@ struct Mesh {
     std::vector<Color> vertexColors; // optional per-vertex colours (parallel to vertices); the renderers blend them smoothly
                                   // across each face and multiply them with the face colour and material colour.
                                   // Ignored when its size doesn't match the vertex count.
+    std::vector<float> sculptMask; // optional sculpt mask per vertex (parallel to vertices; 0 = free, 1 = held): the sculpt
+                                  // brushes move a held corner less (modeling::SculptStroke). Ignored when its size doesn't
+                                  // match the vertex count, so a tool that changes the corners simply leaves it unused.
+    std::shared_ptr<const modeling::Multires> multires; // optional multiresolution stack (Modeling/Multires.hpp): a low
+                                  // base, subdivision levels and sculpted detail; this mesh shows one of the levels.
+                                  // Never changed in place (a change makes a new one), so copies of the mesh may share it.
     std::vector<int>  triSlot;    // optional per-triangle material slot (parallel to faces).
                                   // Ignored when its size doesn't match the triangle count.
     std::vector<Color> slotColors;// the colour of each material slot (slot i -> slotColors[i]).
@@ -587,7 +597,13 @@ struct Mesh {
     void ComputeSmoothNormals() {
         autoSmoothAngle = 0.0f;               // fully smooth supersedes auto-smooth
         normals.assign(vertices.size(), Vec3{0, 0, 0});
-        std::map<std::tuple<int, int, int>, int> rep;
+        struct KeyHash { std::size_t operator()(const std::tuple<int, int, int>& k) const {
+            std::uint64_t h = (std::uint64_t)(std::uint32_t)std::get<0>(k) * 0x9E3779B97F4A7C15ull;
+            h ^= (std::uint64_t)(std::uint32_t)std::get<1>(k) * 0xC2B2AE3D27D4EB4Full + (h << 6) + (h >> 2);
+            h ^= (std::uint64_t)(std::uint32_t)std::get<2>(k) * 0x165667B19E3779F9ull + (h << 6) + (h >> 2);
+            return (std::size_t)h; } };
+        std::unordered_map<std::tuple<int, int, int>, int, KeyHash> rep;   // (a hash table: a dense sculpt has millions of corners)
+        rep.reserve(vertices.size());
         std::vector<int> grp(vertices.size());
         auto key = [](const Vec3& p) {
             return std::make_tuple((int)std::lround(p.x * 2048.0f),
@@ -733,6 +749,10 @@ struct Mesh {
     /// so a few clicks or a script loop cannot freeze the editor or run it out of memory. The same number the
     /// Subdivision modifier has always used.
     static constexpr int kMaxTriangles = 1500000;
+    /// The larger budget of the high-detail tools only (smooth subdivision, multiresolution levels, sculpting with
+    /// dynamic detail): a sculpt may be this dense, and is brought back under kMaxTriangles for a game by
+    /// retopology or simplify (modeling::ToGameReady). Every other tool keeps kMaxTriangles.
+    static constexpr int kMaxDetailTriangles = 4000000;
     /// True when a result of `resultTriangles` triangles is over the budget (a negative count, from an
     /// overflowed sum, counts as over).
     static constexpr bool WouldExceedBudget(long long resultTriangles) {
@@ -2594,7 +2614,11 @@ public:
     /// noise sampled at its position — instant organic bumpiness (rocks, terrain,
     /// bark). `frequency` sets the noise scale, `seed` picks the pattern; both are
     /// deterministic. Subdivide first for finer detail.
-    void Displace(float amount, float frequency = 1.0f, int seed = 0);
+    /// Layers (fractal noise): `octaves` > 1 adds finer copies, each at twice the frequency and `roughness` times the
+    /// amount of the one before (written from the general sum-of-octaves idea); `ridged` folds each layer to
+    /// 1 - 2|n| (sharp crests, for rock and cliffs) instead of the smooth bumps. One octave, not ridged, is the
+    /// original single layer exactly.
+    void Displace(float amount, float frequency = 1.0f, int seed = 0, int octaves = 1, float roughness = 0.5f, bool ridged = false);
 
     /// Cast modifier (to a cylinder): pull each vertex's radius (perpendicular to
     /// `axis`: 0=X,1=Y,2=Z) toward `radius`, by `amount` (0 = none, 1 = full). Rounds

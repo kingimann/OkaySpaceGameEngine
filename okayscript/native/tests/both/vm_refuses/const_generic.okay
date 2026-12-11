@@ -1,0 +1,5 @@
+// A `const` type parameter (natively since design note 122): not in the script VM yet (design note 153)
+function Times<const long N>(long x) -> long {
+    return x * N
+}
+print(Times<3>(5))

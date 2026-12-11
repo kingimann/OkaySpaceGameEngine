@@ -386,6 +386,11 @@ private:
         ts.resize(o);
     }
 
+    // Scratch lists for Evaluate and BuildWedgeMap, reused so a candidate costs no allocation.
+    std::vector<int> scratchNa_, scratchNb_, scratchCommon_, scratchApex_, scratchWa_, scratchWb_;
+    mutable std::vector<int> scratchMine_;
+    std::vector<std::pair<int, int>> scratchMap_;
+
     void Neighbors(int v, std::vector<int>& out) {
         Compact(v);
         out.clear();
@@ -421,7 +426,7 @@ private:
             }
             if (!seen) map.emplace_back(wf, wt);
         }
-        std::vector<int> mine;
+        std::vector<int>& mine = scratchMine_;   // (scratch lists kept between calls: no allocation per candidate)
         WedgesOf(from, mine);
         for (int w : mine) {
             bool ok = false;
@@ -463,7 +468,8 @@ private:
         if (ne < 1 || ne > 2 || locked_[a] || locked_[b]) return best;
         // Link condition: the common neighbours of a and b are exactly the apexes of the edge's triangles.
         {
-            std::vector<int> na, nb, common, apex;
+            std::vector<int>& na = scratchNa_; std::vector<int>& nb = scratchNb_; std::vector<int>& common = scratchCommon_; std::vector<int>& apex = scratchApex_;
+            common.clear(); apex.clear();
             Neighbors(a, na); Neighbors(b, nb);
             std::set_intersection(na.begin(), na.end(), nb.begin(), nb.end(), std::back_inserter(common));
             for (int i = 0; i < ne; ++i)
@@ -478,7 +484,7 @@ private:
         auto consider = [&](int from, int to) {
             if (border_[from]) { if (ne != 1 || !border_[to] || opt_.lockBoundary) return; }
             if (opt_.lockSeams && seamV_[from]) return;
-            std::vector<std::pair<int, int>> map;
+            std::vector<std::pair<int, int>>& map = scratchMap_;
             double uv2 = 0.0;
             if (!BuildWedgeMap(from, to, E, ne, map, uv2)) return;
             const D3 pos = P_[to];
@@ -504,7 +510,7 @@ private:
                 const D3 mid = (pa + pb) * 0.5;
                 if (Len(w - mid) <= 1.5 * el) {
                     const double err = q.Eval(w);
-                    std::vector<int> wa, wb;
+                    std::vector<int>& wa = scratchWa_; std::vector<int>& wb = scratchWb_;
                     WedgesOf(a, wa); WedgesOf(b, wb);
                     if (wa.size() == 1 && wb.size() == 1 && err < best.cost * (1.0 - 1e-6) - 1e-18) {
                         bool ok = true;

@@ -1,0 +1,3 @@
+// `as bool` from a double (design note 193): natively OS2016; the script VM gave true.
+double d = 3.5
+print(d as bool)

@@ -11,7 +11,9 @@
 #include "okay/Automation/Agent.hpp"
 #include "okay/Automation/Automation.hpp"
 #include "okay/Components/MeshRenderer.hpp"
+#include "okay/Modeling/Bake.hpp"
 #include "okay/Modeling/Guided.hpp"
+#include "okay/Modeling/ModelViews.hpp"
 
 #include <functional>
 #include <memory>
@@ -113,6 +115,17 @@ okay::automation::Result TemplateDesign(const okay::json::Value& params, okay::m
 okay::automation::Result TemplateChange(const okay::modeling::guided::Recipe& stored, const okay::json::Value& params, okay::modeling::guided::Recipe& out);
 okay::automation::Result TemplateMesh(const okay::modeling::guided::Recipe& design, okay::Mesh& out);
 okay::automation::Result TemplateCheck(const okay::modeling::guided::Recipe& design);
+/// model.repair on `mesh` (fixes in place; the answer lists what was done and what is left).
+okay::automation::Result Repair(okay::Mesh& mesh, const okay::json::Value& params);
+/// model.views on `mesh` (sizes times `scale`): each side's outline as text; the drawn views go to `views` when given.
+okay::automation::Result Views(const okay::Mesh& mesh, const okay::json::Value& params, const okay::Vec3& scale = okay::Vec3{1, 1, 1},
+                               std::vector<okay::modeling::ModelView>* views = nullptr);
+/// model.compare on `mesh`: sizes, proportions, budget, symmetry and reference outlines. `loadImage` reads a picture
+/// file a reference names (false with a reason when it cannot).
+okay::automation::Result Compare(const okay::Mesh& mesh, const okay::json::Value& params, const okay::Vec3& scale,
+                                 const std::function<bool(const std::string&, okay::Image&, std::string&)>& loadImage);
+/// model.bake's maps for `low` from `high` (null = from `low` itself); the pictures go to `out`.
+okay::automation::Result Bake(const okay::Mesh& low, const okay::Mesh* high, const okay::json::Value& params, okay::modeling::BakeResult& out);
 /// model.guide's text.
 const char* Guide();
 /// A common prop's word ("chair", "car", "table lamp", "chairs"): the guided template and start design that make it, or

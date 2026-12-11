@@ -1,0 +1,8 @@
+// ... or with `return` (OS2184, design note 143).
+function F() -> long {
+    defer {
+        return 3
+    }
+    return 1
+}
+print(F())

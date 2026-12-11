@@ -548,10 +548,14 @@ add_library(okay_engine
     src/Modeling/SelectOps.cpp
     src/Modeling/ModelOps.cpp
     src/Modeling/MeshDescribe.cpp
+    src/Modeling/Bake.cpp
+    src/Modeling/ModelViews.cpp
     src/Modeling/ScreenSelect.cpp
     src/Modeling/MeshLibrary.cpp
     src/Modeling/Curve.cpp
     src/Modeling/Remesh.cpp
+    src/Modeling/Sculpt.cpp
+    src/Modeling/Multires.cpp
     src/Modeling/PolyMesh.cpp
     src/Modeling/MeshAsset.cpp
     src/Modeling/PolyOps.cpp
@@ -599,6 +603,8 @@ add_library(okay_engine
     src/Automation/SystemCommands.cpp  # job.*, light.*, nav.*, material.*, terrain.*, animgraph.*, timeline.* (each on its own system)
     src/Automation/ScriptRun.cpp       # script.run: OkayScript, Lua or JavaScript run inside the host, with automation_call
     src/Automation/ScriptCommands.cpp  # script.read / write / edit / check / attach / detach: a project's script files as commands
+    src/Automation/ScriptTools.cpp     # api.describe / check, script.project / impact / sandbox / test / make_test / modules / add_module
+    src/Automation/ScriptModules.cpp   # the tested gameplay script modules (health, score, pickup, inventory, door, patrol ...)
     src/Automation/WorldCommands.cpp   # world.*, scene.environment, view.*: World Building as commands (okay/Scene/WorldBuild.hpp)
     src/Automation/EngineRegistry.cpp  # the engine registry: commands, components, script API, kinds, settings as one document (registry.get)
     src/Automation/Chat.cpp            # the AI chat's model: SSE parser, stream assembly, chats, Markdown, settings (no UI)

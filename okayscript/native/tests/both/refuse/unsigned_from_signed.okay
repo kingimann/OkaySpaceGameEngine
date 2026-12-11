@@ -1,0 +1,4 @@
+// An int given to an unsigned int (design note 190): natively "expected unsigned int, found int".
+int i = 1
+unsigned int u = i
+print(u)

@@ -4434,43 +4434,43 @@
      "name": "name",
      "type": "string",
      "required": false,
-     "description": "The model's name (default: the recipe's)."
-    },
-    {
-     "name": "scale",
-     "type": "number",
-     "required": false,
-     "description": "Every size and place times this (0.01 to 100). Default 1."
-    },
-    {
-     "name": "color",
-     "type": "any",
-     "required": false,
-     "description": "The colour of parts that give none: \"#rrggbb\"."
-    },
-    {
-     "name": "colors",
-     "type": "object",
-     "required": false,
-     "description": "Colours by part name or id, over the parts' own: {\"seat\": \"#aa3333\"}."
-    },
-    {
-     "name": "parent",
-     "type": "string",
-     "required": false,
-     "description": "Put it under this object."
+     "description": "What to call the model's object (default: the recipe's name)."
     },
     {
      "name": "position",
      "type": "vec3",
      "required": false,
-     "description": "Where its foot goes (default: on clear ground near the view)."
+     "description": "Where the model's foot goes; default: on clear ground near the view."
     },
     {
      "name": "rotation",
      "type": "vec3",
      "required": false,
-     "description": "Turn the whole model, degrees [x, y, z]."
+     "description": "Turn the model as a whole: [x, y, z] in degrees."
+    },
+    {
+     "name": "parent",
+     "type": "string",
+     "required": false,
+     "description": "An object to put the model under."
+    },
+    {
+     "name": "scale",
+     "type": "number",
+     "required": false,
+     "description": "Sizes and places multiplied by this, from 0.01 to 100 (default 1)."
+    },
+    {
+     "name": "color",
+     "type": "any",
+     "required": false,
+     "description": "A colour (\"#rrggbb\") for every part whose node has none."
+    },
+    {
+     "name": "colors",
+     "type": "object",
+     "required": false,
+     "description": "Colours by a part's name or id, laid over the recipe's: {\"seat\": \"#aa3333\"}."
     }
    ],
    "inputSchema": {
@@ -4493,22 +4493,7 @@
      },
      "name": {
       "type": "string",
-      "description": "The model's name (default: the recipe's)."
-     },
-     "scale": {
-      "type": "number",
-      "description": "Every size and place times this (0.01 to 100). Default 1."
-     },
-     "color": {
-      "description": "The colour of parts that give none: \"#rrggbb\"."
-     },
-     "colors": {
-      "type": "object",
-      "description": "Colours by part name or id, over the parts' own: {\"seat\": \"#aa3333\"}."
-     },
-     "parent": {
-      "type": "string",
-      "description": "Put it under this object."
+      "description": "What to call the model's object (default: the recipe's name)."
      },
      "position": {
       "type": "object",
@@ -4528,7 +4513,7 @@
        "y",
        "z"
       ],
-      "description": "Where its foot goes (default: on clear ground near the view)."
+      "description": "Where the model's foot goes; default: on clear ground near the view."
      },
      "rotation": {
       "type": "object",
@@ -4548,7 +4533,22 @@
        "y",
        "z"
       ],
-      "description": "Turn the whole model, degrees [x, y, z]."
+      "description": "Turn the model as a whole: [x, y, z] in degrees."
+     },
+     "parent": {
+      "type": "string",
+      "description": "An object to put the model under."
+     },
+     "scale": {
+      "type": "number",
+      "description": "Sizes and places multiplied by this, from 0.01 to 100 (default 1)."
+     },
+     "color": {
+      "description": "A colour (\"#rrggbb\") for every part whose node has none."
+     },
+     "colors": {
+      "type": "object",
+      "description": "Colours by a part's name or id, laid over the recipe's: {\"seat\": \"#aa3333\"}."
      }
     },
     "additionalProperties": false

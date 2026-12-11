@@ -2405,6 +2405,16 @@ void TestWorld(Driver& d, const TempDir& tmp) {
     CHECK(viaMenu && viaBatch && viaMenu->GetComponent<MeshRenderer>()->mesh.name == "Tree" && viaMenu->GetComponent<BoxCollider3D>() && viaBatch->GetComponent<BoxCollider3D>());
 }
 
+/// The system prompt of a request body: one text block with its cache breakpoint (a plain string before).
+std::string SystemText(const Value& body) {
+    std::string out;
+    if (const Value* sys = body.Get("system")) {
+        if (sys->IsString()) return sys->string;
+        for (const Value& b : sys->array) if (const Value* t = b.Get("text")) out += t->string;
+    }
+    return out;
+}
+
 void TestAgentStability(Driver& d) {
     RUN_SUITE("AI agent stability: a big turn is spread over ticks, old pictures leave the conversation, the prompt tells the world's facts (fake API)");
     using automation::Agent;
@@ -2433,7 +2443,7 @@ void TestAgentStability(Driver& d) {
         CHECK(a.state() == Agent::State::Done && ticks >= 59 && a.finalText() == "Looked 60 times.");
         CHECK(f->sent.size() == 2 && J(f->sent[1].body).Get("messages")->array[2].Get("content")->array.size() == 60);   // all 60 results in one message
         // The world's facts are in the system prompt, built from the registry.
-        const std::string system = J(f->sent[0].body).Get("system")->string;
+        const std::string system = SystemText(J(f->sent[0].body));
         CHECK(system.find("1 unit = 1 metre") != std::string::npos && system.find("mesh:House") != std::string::npos && system.find("world_place") != std::string::npos);
         CHECK(system.find("world_check") != std::string::npos && system.find("registry_get") != std::string::npos && system.size() < 9500);   // about 2,500 tokens: the world facts plus the script and model commands
         if (system.size() >= 9500) std::cout << "  system prompt is " << system.size() << " characters\n";
@@ -2448,13 +2458,17 @@ void TestAgentStability(Driver& d) {
         CHECK(Agent::SystemPrompt(st).find("WORLD NOTES") != std::string::npos);
     }
     {
-        // A build that looks at its work: every screenshot's picture goes to the model as an image block, and only the
-        // newest few stay in the conversation (each old one was sent again with every later request).
+        // A build that looks at its work: every screenshot's picture goes to the model as an image block. During the reply
+        // the history only grows (Claude's thinking is tied to it; an edit would make it invalid): old answers and pictures
+        // are cleared on the API's side (context editing). When the next message starts, the old pictures leave here,
+        // with every thinking block.
         auto api = std::make_unique<FakeApi>();
         FakeApi* f = api.get();
         for (int i = 0; i < 7; ++i)
-            f->replies.push_back({200, Answer(ToolUse("s" + std::to_string(i), "viewport_screenshot", R"({"frame":"scene","width":32,"height":32})"), "tool_use")});
+            f->replies.push_back({200, Answer(std::string(i == 0 ? "{\"type\":\"thinking\",\"thinking\":\"\",\"signature\":\"sig\"}," : "") +
+                                              ToolUse("s" + std::to_string(i), "viewport_screenshot", R"({"frame":"scene","width":32,"height":32})"), "tool_use")});
         f->replies.push_back({200, Answer("{\"type\":\"text\",\"text\":\"Looked.\"}", "end_turn")});
+        f->replies.push_back({200, Answer("{\"type\":\"text\",\"text\":\"Yes.\"}", "end_turn")});
         automation::AgentSettings st;
         st.askFirst = false;
         st.keepImages = 2;
@@ -2463,12 +2477,31 @@ void TestAgentStability(Driver& d) {
         RunAgent(a, 200000);
         CHECK(a.state() == Agent::State::Done && a.steps().size() == 7);
         auto images = [](const std::string& body) { int n = 0; for (std::size_t at = 0; (at = body.find("\"type\":\"image\"", at)) != std::string::npos; ++at) ++n; return n; };
-        CHECK(f->sent.size() == 8 && images(f->sent[1].body) == 1 && images(f->sent[4].body) == 4);   // 1, 2, 3, 4 pictures: all kept up to twice the limit
-        CHECK(images(f->sent[5].body) == 2 && images(f->sent[7].body) == 4);                              // the fifth made it 5: cut to the newest 2, then growing again
-        CHECK(f->sent[5].body.find(Agent::kRemovedImage) != std::string::npos);
-        const Value last = J(f->sent[7].body);
+        CHECK(f->sent.size() == 8 && images(f->sent[1].body) == 1 && images(f->sent[4].body) == 4 && images(f->sent[7].body) == 7);   // never edited during the reply
+        for (std::size_t i = 1; i < f->sent.size(); ++i) {
+            const Value prev = J(f->sent[i - 1].body), cur = J(f->sent[i].body);
+            const auto& p = prev.Get("messages")->array;
+            const auto& c = cur.Get("messages")->array;
+            bool prefix = c.size() > p.size();
+            for (std::size_t k = 0; prefix && k < p.size(); ++k) prefix = okay::json::Write(p[k]) == okay::json::Write(c[k]);
+            CHECK(prefix);   // the earlier conversation is a prefix of the next one, byte for byte
+        }
+        const Value seventh = J(f->sent[7].body);
+        const Value* cm = seventh.Get("context_management");
+        CHECK(cm && cm->Get("edits")->array[0].Get("type")->string == "clear_tool_uses_20250919" &&
+              cm->Get("edits")->array[0].Get("keep")->Get("value")->number >= 1 && cm->Get("edits")->array[0].Get("clear_at_least"));
+        bool beta = false;
+        for (const std::string& h : f->sent[7].headers) beta |= h.find("anthropic-beta:") == 0 && h.find(Agent::kContextEditingBeta) != std::string::npos;
+        CHECK(beta);
+        const Value last = seventh;
         const Value& block = last.Get("messages")->array.back().Get("content")->array[0];
         CHECK(block.Get("type")->string == "tool_result" && block.Get("content")->array.size() == 2 && block.Get("content")->array[1].Get("source")->Get("media_type")->string == "image/png");
+        CHECK(f->sent[7].body.find("\"signature\":\"sig\"") != std::string::npos);   // the thinking goes back unchanged during the reply
+        // The next message: the old pictures leave (the newest 2 stay), and so does every thinking block.
+        CHECK(a.Continue("did it look right?"));
+        RunAgent(a, 200000);
+        CHECK(a.state() == Agent::State::Done && f->sent.size() == 9);
+        CHECK(images(f->sent[8].body) == 2 && f->sent[8].body.find(Agent::kRemovedImage) != std::string::npos && f->sent[8].body.find("\"signature\"") == std::string::npos);
         for (const automation::AgentStep& s : a.steps()) CHECK(s.result.attachments.empty());   // no second copy of each picture per step
     }
     {
@@ -2477,6 +2510,223 @@ void TestAgentStability(Driver& d) {
         Value text = J(R"("not an array")");
         CHECK(Agent::DropOldImages(text, 1) == 0);
     }
+}
+
+// ---- Token use: one scripted build, measured ----------------------------------------------------------------------------
+
+/// A representative build as a model sends it: look, look up the shapes, place a group, check, look at a picture, change
+/// things one at a time, check and look again, a summary; then a follow-up. 22 requests, 22 commands, 5 pictures.
+void ScriptBuild(FakeApi& f) {
+    auto add = [&](const std::string& blocks, const char* stop = "tool_use") { f.replies.push_back({200, Answer(blocks, stop)}); };
+    const std::string shot = R"({"frame":"scene","width":256,"height":256})";
+    add("{\"type\":\"text\",\"text\":\"1. Look at the scene\\n2. Build the arena\\n3. Check and look\"}," + ToolUse("b1", "scene_hierarchy", "{}"));
+    add(ToolUse("b2", "world_objects", "{}") + "," + ToolUse("b3", "registry_get", R"({"section":"kinds"})"));
+    std::string items;
+    for (int i = 0; i < 12; ++i)
+        items += std::string(i ? "," : "") + "{\"kind\":\"cylinder\",\"name\":\"Pillar " + std::to_string(i) + "\",\"position\":[" + std::to_string(i * 2) + ",1,4],\"color\":\"#c0b090\"}";
+    add("{\"type\":\"text\",\"text\":\"Step 2: building.\"}," + ToolUse("b4", "world_place", "{\"items\":[" + items + "],\"parent\":\"Arena\"}"));
+    add(ToolUse("b5", "world_check", "{}"));
+    add(ToolUse("b6", "viewport_screenshot", shot));
+    add(ToolUse("b7", "object_inspect", R"({"object":"Cube"})"));
+    add(ToolUse("b8", "transform_set", R"({"object":"Cube","position":{"x":0,"y":2,"z":0}})"));
+    add(ToolUse("b9", "viewport_screenshot", shot));
+    add(ToolUse("b10", "world_objects", "{}"));
+    for (int i = 0; i < 7; ++i)
+        add(ToolUse("p" + std::to_string(i), "object_create", "{\"kind\":\"cube\",\"name\":\"Wall " + std::to_string(i) + "\",\"position\":{\"x\":" + std::to_string(i) + ",\"y\":0.5,\"z\":-6}}"));
+    add("{\"type\":\"text\",\"text\":\"Step 3: checking.\"}," + ToolUse("b17", "world_check", "{}"));
+    add(ToolUse("b18", "viewport_screenshot", shot));
+    add(ToolUse("b19", "scene_hierarchy", "{}"));
+    add("{\"type\":\"text\",\"text\":\"Built an arena of 12 pillars and 7 walls.\"}", "end_turn");
+    add(ToolUse("f1", "viewport_screenshot", shot) + "," + ToolUse("f2", "world_objects", "{}"));
+    add("{\"type\":\"text\",\"text\":\"It looks right.\"}", "end_turn");
+}
+
+struct BuildTokens { long long total = 0, perTurn = 0, maxTurn = 0, results = 0; int requests = 0, steps = 0; double ms = 0; };
+
+BuildTokens MeasureBuild(Driver& d, automation::AgentSettings st, std::vector<std::string>* bodies = nullptr, automation::Agent** keep = nullptr) {
+    using automation::Agent;
+    CHECK(d.Run("scene.new", R"({"template":"3d","discard":true})").ok);
+    auto api = std::make_unique<FakeApi>();
+    FakeApi* f = api.get();
+    ScriptBuild(*f);
+    st.askFirst = false;
+    st.maxSteps = 100;
+    st.maxTokens = 0;
+    st.maxCostUsd = 0;
+    auto* a = new Agent(automation::Commands(), d.host, st, std::move(api), "k");
+    BuildTokens out;
+    const auto t0 = std::chrono::steady_clock::now();
+    CHECK(a->Start("build a small arena and check it"));
+    RunAgent(*a, 200000);
+    CHECK(a->state() == Agent::State::Done);
+    std::vector<automation::AgentRequestStats> all = a->requestStats();
+    for (const automation::AgentStep& s : a->steps()) out.results += s.sentChars / 4;
+    out.steps = (int)a->steps().size();
+    CHECK(a->Continue("does it look right?"));
+    RunAgent(*a, 200000);
+    CHECK(a->state() == Agent::State::Done);
+    out.ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    for (const automation::AgentRequestStats& r : a->requestStats()) all.push_back(r);
+    for (const automation::AgentStep& s : a->steps()) out.results += s.sentChars / 4;
+    out.steps += (int)a->steps().size();
+    for (const automation::AgentRequestStats& r : all) { out.total += r.EstimatedInput(); out.maxTurn = std::max(out.maxTurn, r.EstimatedInput()); }
+    out.requests = (int)all.size();
+    out.perTurn = out.requests ? out.total / out.requests : 0;
+    if (bodies) for (const automation::AgentHttpRequest& r : f->sent) bodies->push_back(r.body);
+    if (keep) *keep = a; else delete a;
+    return out;
+}
+
+/// A long build: `n` requests, each looking at the whole scene (world_objects) and placing one more group, so the
+/// history grows by a big answer per request.
+BuildTokens MeasureLongBuild(Driver& d, automation::AgentSettings st, int n) {
+    using automation::Agent;
+    CHECK(d.Run("scene.new", R"({"template":"3d","discard":true})").ok);
+    auto api = std::make_unique<FakeApi>();
+    FakeApi* f = api.get();
+    for (int i = 0; i < n; ++i) {
+        std::string items;
+        for (int k = 0; k < 6; ++k)
+            items += std::string(k ? "," : "") + "{\"kind\":\"cube\",\"name\":\"Block " + std::to_string(i) + "-" + std::to_string(k) + "\",\"position\":[" +
+                     std::to_string(k * 2) + ",0.5," + std::to_string(i * 2) + "]}";
+        f->replies.push_back({200, Answer(ToolUse("o" + std::to_string(i), "world_objects", "{}") + "," +
+                                          ToolUse("w" + std::to_string(i), "world_place", "{\"items\":[" + items + "]}"), "tool_use")});
+    }
+    f->replies.push_back({200, Answer("{\"type\":\"text\",\"text\":\"Built.\"}", "end_turn")});
+    st.askFirst = false;
+    st.maxSteps = 1000;
+    st.maxTokens = 0;
+    st.maxCostUsd = 0;
+    Agent a(automation::Commands(), d.host, st, std::move(api), "k");
+    CHECK(a.Start("build rows of blocks"));
+    RunAgent(a, 2000000);
+    CHECK(a.state() == Agent::State::Done);
+    BuildTokens out;
+    for (const automation::AgentRequestStats& r : a.requestStats()) { out.total += r.EstimatedInput(); out.maxTurn = std::max(out.maxTurn, r.EstimatedInput()); }
+    out.requests = (int)a.requestStats().size();
+    out.perTurn = out.requests ? out.total / out.requests : 0;
+    return out;
+}
+
+void TestAgentTokens(Driver& d) {
+    RUN_SUITE("AI agent token use: a scripted 22-request build measured per request; fewer tokens, cache markers, old answers and pictures leave, progress (fake API)");
+    using automation::Agent;
+    automation::Agent* a = nullptr;
+    std::vector<std::string> bodies;
+    const BuildTokens now = MeasureBuild(d, automation::AgentSettings(), &bodies, &a);
+    std::cout << "  scripted build: " << now.requests << " requests, " << now.steps << " commands, " << now.total << " tokens read in all (about " << now.perTurn
+              << " per request, the biggest " << now.maxTurn << "), command answers " << now.results << " tokens, " << (int)now.ms << " ms\n";
+    CHECK(now.requests == 22 && now.steps == 22);
+    // The same build with the answers sent as they are and nothing cleared (how it was before): the measured saving.
+    automation::AgentSettings old;
+    old.compactResults = false;
+    old.clearOverTokens = 0;
+    const BuildTokens before = MeasureBuild(d, old);
+    std::cout << "  the same build, answers not compacted: " << before.total << " tokens (" << before.perTurn << " per request), command answers " << before.results << " tokens\n";
+    CHECK(now.total < before.total && now.results * 10 < before.results * 9);   // the answers are at least 10% smaller
+    // The breakdown the chat shows.
+    const std::string report = a->TokenReport();
+    std::cout << "  " << report << "\n";
+    CHECK(report.find("requests") != std::string::npos && report.find("tool list") != std::string::npos && report.find("Biggest answers") != std::string::npos);
+    const automation::AgentRequestStats first = Agent::EstimateRequest(J(bodies[0]));
+    std::cout << "  first request: system " << first.systemTokens << ", tools " << first.toolsTokens << " (" << first.toolsSent - first.toolsDeferred << " of " << first.toolsSent
+              << " loaded), messages " << first.messagesTokens << "\n";
+    CHECK(first.toolsSent > 100 && first.toolsDeferred == first.toolsSent - 1);
+    // Cache markers: the system prompt is one block with its own breakpoint, and the request caches the conversation too;
+    // the tools and the system prompt are the same bytes on every request of the chat.
+    for (const std::string& b : bodies) {
+        const Value v = J(b);
+        const Value* sys = v.Get("system");
+        CHECK(sys && sys->IsArray() && sys->array.size() == 1 && sys->array[0].Get("cache_control") && sys->array[0].Get("cache_control")->Get("type")->string == "ephemeral");
+        CHECK(v.Get("cache_control") && v.Get("cache_control")->Get("type")->string == "ephemeral");
+        CHECK(okay::json::Write(*v.Get("tools")) == okay::json::Write(*J(bodies[0]).Get("tools")) && okay::json::Write(*sys) == okay::json::Write(*J(bodies[0]).Get("system")));
+    }
+    // Compact answers: data only, rounded numbers, no empty child lists, a repeated long text sent once.
+    {
+        const Value v = J(bodies[19]);
+        std::string results;
+        for (const Value& m : v.Get("messages")->array) if (const Value* c = m.Get("content")) if (c->IsArray())
+            for (const Value& b : c->array) if (b.Get("type")->string == "tool_result") for (const Value& x : b.Get("content")->array)
+                if (x.Get("type")->string == "text") results += x.Get("text")->string + "\n";
+        CHECK(results.find("{\"ok\":true") == std::string::npos && results.find("\"children\":[]") == std::string::npos);
+        bool longFraction = false;   // no 1.100000023841858: at most 4 digits after a decimal point
+        for (std::size_t i = 1; i + 5 < results.size(); ++i)
+            if (results[i] == '.' && std::isdigit((unsigned char)results[i - 1]) && std::isdigit((unsigned char)results[i + 1]) && std::isdigit((unsigned char)results[i + 2]) &&
+                std::isdigit((unsigned char)results[i + 3]) && std::isdigit((unsigned char)results[i + 4]) && std::isdigit((unsigned char)results[i + 5]))
+                longFraction = true;
+        CHECK(!longFraction);
+        CHECK(results.find("(the same text as in an earlier answer)") != std::string::npos);
+    }
+    {
+        // An answer with a long list: cut, with how many more there are. A failure keeps its error.
+        automation::Result r = automation::Result::Ok(J(R"({"rows":[1,2,3,4,5,6,7,8,9,10],"x":0.1234567,"children":[]})"));
+        const std::string t = Agent::ResultText(r, true, 8000, 4, nullptr);
+        CHECK(t.find("[1,2,3,4,\"... 6 more not shown (10 in all)") != std::string::npos && t.find("\"x\":0.1235") != std::string::npos && t.find("children") == std::string::npos);
+        const std::string e = Agent::ResultText(automation::Result::Fail("not_found", "No object called X."), true, 8000, 50, nullptr);
+        CHECK(e == "{\"error\":{\"code\":\"not_found\",\"message\":\"No object called X.\"}}");
+        CHECK(Agent::ResultText(r, false, 8000, 4, nullptr).find("{\"ok\":true,\"data\":") == 0);   // compactResults off: as before
+        automation::Result rows = automation::Result::Ok(J(R"({"objects":[{"name":"A","n":1},{"name":"B","n":2},{"name":"C","n":3}],"mixed":[{"a":1},{"b":2},{"a":3}]})"));
+        CHECK(Agent::ResultText(rows, true, 8000, 50, nullptr) ==
+              R"({"objects":{"columns":["name","n"],"rows":[["A",1],["B",2],["C",3]]},"mixed":[{"a":1},{"b":2},{"a":3}]})");
+    }
+    // Progress: the events of the build, in order; the plan's checklist from "Step N:".
+    {
+        const std::vector<automation::AgentEvent>& ev = a->events();
+        CHECK(!ev.empty() && ev.front().kind == automation::AgentEvent::Kind::Started && ev.back().kind == automation::AgentEvent::Kind::Finished);
+        // Every step: started then done, between its request's answer and the next request.
+        bool ordered = true;
+        int lastStarted = 0;
+        double t = 0.0;
+        for (const automation::AgentEvent& e : ev) {
+            ordered &= e.seconds >= t;
+            t = e.seconds;
+            if (e.kind == automation::AgentEvent::Kind::StepStarted) { ordered &= e.step == lastStarted + 1; lastStarted = e.step; }
+            if (e.kind == automation::AgentEvent::Kind::StepDone) ordered &= e.step == lastStarted;
+        }
+        CHECK(ordered && lastStarted == 2);   // the follow-up's two steps (events start again with each message)
+        CHECK(Agent::PlanItems("Plan:\n1. Look at the scene\n2) **Build** the arena\n3. Check") == std::vector<std::string>({"Look at the scene", "Build** the arena", "Check"}));
+        CHECK(Agent::PlanItems("1. only one").empty() && Agent::StepMarker("Step 2: building.\nStep 3: checking") == 3 && Agent::StepMarker("no steps") == 0);
+        delete a;
+        a = nullptr;
+        // A run stopped in the middle: the plan, the current step, then Stop: the waiting steps are skipped and the run ends.
+        CHECK(d.Run("scene.new", R"({"template":"3d","discard":true})").ok);
+        auto api = std::make_unique<FakeApi>();
+        FakeApi* f = api.get();
+        f->replies.push_back({200, Answer("{\"type\":\"text\",\"text\":\"1. Look\\n2. Build\\n3. Check\"}," + ToolUse("q1", "world_objects", "{}"), "tool_use")});
+        f->replies.push_back({200, Answer("{\"type\":\"text\",\"text\":\"Step 2: building.\"}," + ToolUse("q2", "object_create", R"({"kind":"cube","name":"P1"})") + "," +
+                                          ToolUse("q3", "object_create", R"({"kind":"cube","name":"P2"})"), "tool_use")});
+        automation::AgentSettings st;   // asks before each change
+        Agent g(automation::Commands(), d.host, st, std::move(api), "k");
+        CHECK(g.Start("build"));
+        RunAgent(g);
+        CHECK(g.state() == Agent::State::WaitingApproval);
+        automation::AgentProgress p = g.progress();
+        CHECK(p.plan.size() == 3 && p.planCurrent == 2 && p.planDone == 1 && p.stepsTotal == 3 && p.stepsDone == 1 && p.requests == 2);
+        CHECK(p.current.find("Waiting for your approval: Create a cube called \"P1\"") == 0 && p.tokens == 300 && p.costUsd > 0.0 && p.seconds >= 0.0);
+        const int undo = d.ed.UndoDepth();
+        g.Stop();
+        CHECK(g.state() == Agent::State::Stopped && d.ed.UndoDepth() == undo && d.ed.scene().Find("P1") == nullptr);
+        const std::vector<automation::AgentEvent>& e2 = g.events();
+        std::vector<std::string> kinds;
+        for (const automation::AgentEvent& e : e2) kinds.push_back(automation::AgentEventName(e.kind));
+        const std::vector<std::string> want = {"started", "request", "answer", "step started", "step done", "request", "answer", "step waiting",
+                                               "step skipped", "step skipped", "finished"};
+        CHECK(kinds == want);
+        if (kinds != want) { for (const std::string& k : kinds) std::cout << "  event: " << k << "\n"; }
+        CHECK(g.progress().current == "Stopped" && f->sent.size() == 2);
+    }
+    // A long build (30 requests, a whole-scene look and a group per request): the answers sent the old way and nothing
+    // cleared, against today's (compacted, and cleared on the API's side once a request is over 30,000 tokens).
+    {
+        automation::AgentSettings oldLong;
+        oldLong.compactResults = false;
+        oldLong.clearOverTokens = 0;
+        const BuildTokens b0 = MeasureLongBuild(d, oldLong, 30);
+        const BuildTokens b1 = MeasureLongBuild(d, automation::AgentSettings(), 30);
+        std::cout << "  long build (30 requests): before " << b0.total << " tokens (biggest request " << b0.maxTurn << "), now " << b1.total << " (biggest " << b1.maxTurn << ")\n";
+        CHECK(b1.total < b0.total && b1.maxTurn < b0.maxTurn);
+    }
+    delete a;
 }
 
 // ---- Coding: script files, the check, attach, play.test, and the agent's write - check - play - fix loop ----------------
@@ -2908,6 +3158,7 @@ int main() {
         TestChatAgent(d);
         TestWorld(d, tmp);
         TestAgentStability(d);
+        TestAgentTokens(d);
         TestScriptCoding(d, tmp);
         TestAgentCodingLoop(d, tmp);
         TestModelingProps(d, tmp);

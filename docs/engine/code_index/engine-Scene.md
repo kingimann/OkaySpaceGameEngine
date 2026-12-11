@@ -72,9 +72,9 @@ Back to the [code index](../code_index.md). 33 headers, 220 names.
 - `ActiveFlag` class, line 43: The type of GameObject::active: a bool that notes every change of its value, so
 - `ComponentRules` class, line 64: Process-wide, data-driven rules for AddComponent: components a type needs next to
 - `GameObject` class, line 84: A named container of Components living in a Scene — the engine's primary
-- `FirstComponentToSearch` function, line 399: Component lookups run every frame all over the engine. Every object's first
-- `RequireComponent` function, line 432: Declare that every 'T' needs a 'Req' on its object: AddComponent<T> adds one first
-- `DisallowMultipleComponent` function, line 443: Declare that an object holds at most one 'T': a second AddComponent<T> returns the
+- `FirstComponentToSearch` function, line 415: Component lookups run every frame all over the engine. Every object's first
+- `RequireComponent` function, line 448: Declare that every 'T' needs a 'Req' on its object: AddComponent<T> adds one first
+- `DisallowMultipleComponent` function, line 459: Declare that an object holds at most one 'T': a second AddComponent<T> returns the
 
 ## `engine/include/okay/Scene/Layers.hpp`
 

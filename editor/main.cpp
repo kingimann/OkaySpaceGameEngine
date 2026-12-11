@@ -506,6 +506,7 @@ int main(int argc, char** argv) {
 #include "HierarchyPanelModel.hpp" // okaypanels::HierDraw*: the Hierarchy row marks (one copy with the OkayUI screen), sized by HierMetrics
 #include "OkayUIPen.hpp"           // the shared marks drawn on the editor's (OkayUI) draw list
 #include "okay/Graphics/Image.hpp"
+#include "okay/Testing/Regression.hpp"   // SceneRenderOptions, SceneViewFor: viewport.screenshot through OkayRenderer
 #include "SceneManagerPanel.hpp"   // Scene Manager window + build-list bridge
 #include "NetSimPanel.hpp"         // net simulator + per-object traffic
 #include "DeviceEmulator.hpp"      // the Game view's device emulator (phones and tablets)
@@ -1022,6 +1023,40 @@ okay::ui2d::Tex Render3DTexture(const Scene& scene, const Mat4& vp, const Vec3& 
     EnsureViewStreamTexture(slot, rw, rh);
     { OKAY_PROFILE("Render3D.Upload"); okay::pb::UpdateTexture(g_sdlRenderer, g_view3DTex[slot], nullptr, px, rw * 4); }
     return g_view3DTex[slot];
+}
+
+// viewport.screenshot in the running editor (Automation, docs/design/claude_integration_audit.md C5): OkayRenderer draws the
+// asked view at the asked size (at most 1280 x 720 a view; the command keeps bigger ones on the software renderer), with the
+// same view maths as the software picture (testing::SceneViewFor). It runs when the command runs, between frames (the link
+// and the AI agent run commands there), never inside Render3DTexture; the GL contexts are handled as the camera-stack pass
+// handles them. The software renderer stays the headless fallback (okay mcp --headless, a failure here).
+static bool CaptureViewForAutomation(Scene& scene, const okay::testing::SceneRenderOptions& o, okay::Image& out, std::string& renderer, std::string& why) {
+    okay::okr::OkayRenderer* okr = OkayRendererForViews();
+    if (!okr || !okr->Draws()) { why = "OkayRenderer is not drawing the views here (OKAY_RENDERER=legacy, or it could not start)"; return false; }
+    const int w = o.width, h = o.height;
+    okay::Mat4 vp;
+    okay::Vec3 eye;
+    const okay::GameObject* ignore = nullptr;
+    if (!okay::testing::SceneViewFor(scene, o, w, h, vp, eye, ignore, &why)) return false;
+    const float clear[4] = {o.background.r, o.background.g, o.background.b, 1.0f};
+    okay::platform::Backend* glb = okay::platform::Default();
+    const okay::platform::GLCurrent prevGL = glb->CurrentGL();
+    glb->ReleaseCurrent();   // bgfx's OpenGL context and the painter's are never current together
+    okr->SetDrawParticles(true);
+    const std::uint32_t* px = okr->RenderScene(scene, vp, eye, w, h, clear, ignore, 4);
+    glb->RestoreGL(prevGL);
+    if (!px) { why = "OkayRenderer drew nothing"; return false; }
+    out = okay::Image(w, h);
+    std::uint8_t* d = out.Data();
+    for (int i = 0; i < w * h; ++i) {
+        const std::uint32_t p = px[i];
+        d[i * 4 + 0] = (std::uint8_t)(p & 255u);
+        d[i * 4 + 1] = (std::uint8_t)((p >> 8) & 255u);
+        d[i * 4 + 2] = (std::uint8_t)((p >> 16) & 255u);
+        d[i * 4 + 3] = 255;
+    }
+    renderer = okr->FrameLabel();
+    return true;
 }
 
 // One camera pass, read back as ABGR. Mirrors Render3DTexture's backend choice
@@ -11686,6 +11721,15 @@ void DrawInspector(EditorState& ed) {
                 if (ImGui::DragFloat("Stretch##ps", &ps->stretchScale, 0.01f, 0.0f, 10.0f)) ed.dirty = true;
                 oked::FieldTip("Stretch##ps");
             }
+            // The scene's light on the particles and their soft edges (OkayRenderer, round 10).
+            if (ImGui::SliderFloat("Lit by Lights##ps", &ps->lighting, 0.0f, 1.0f, "%.2f")) ed.dirty = true;
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("How much the scene's light colours the particles.\n1 = lit like smoke, dust, rain or snow: the sun, the lamps near them and the ambient light.\n0 = they shine by themselves (fire, sparks, magic).");
+            if (ps->lighting > 0.0f) {
+                if (ImGui::Checkbox("In Sun's Shadow##ps", &ps->receiveShadows)) ed.dirty = true;
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Lit particles go dark where something stands between them and the sun.");
+            }
+            if (ImGui::DragFloat("Soft Edge##ps", &ps->softness, 0.01f, 0.0f, 10.0f, "%.2f m")) ed.dirty = true;
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("The particles fade out over this distance where they meet the ground or an object,\ninstead of being cut off along a hard line. 0 = the hard line.");
             char ptex[260];
             std::strncpy(ptex, ps->texture.c_str(), sizeof(ptex) - 1);
             ptex[sizeof(ptex) - 1] = '\0';
@@ -11853,8 +11897,8 @@ void DrawInspector(EditorState& ed) {
             // Unlit flag into the selector; the renderer treats Unlit-shader == unlit.
             int sh = (int)mr->shader;
             if (mr->unlit && mr->shader == MeshRenderer::Shader::Standard) sh = 1;  // legacy unlit flag
-            const char* shaders[] = {"Standard", "Unlit", "Toon", "Gradient", "Fresnel", "Iridescent", "Hologram", "Posterize", "Velvet", "Custom"};
-            if (ImGui::Combo("Shader##mesh", &sh, shaders, 10)) {
+            const char* shaders[] = {"Standard", "Unlit", "Toon", "Gradient", "Fresnel", "Iridescent", "Hologram", "Posterize", "Velvet", "Custom", "Hair"};
+            if (ImGui::Combo("Shader##mesh", &sh, shaders, (int)(sizeof shaders / sizeof shaders[0]))) {
                 mr->shader = (MeshRenderer::Shader)sh;
                 mr->unlit = (mr->shader == MeshRenderer::Shader::Unlit);  // keep legacy flag in sync
                 ed.dirty = true;
@@ -14020,8 +14064,7 @@ void DrawInspector(EditorState& ed) {
                             oked::FieldTip("Operation##bo");
                             if (ObjNamePicker("bt", m.target, &ed.scene(), false)) ed.dirty = true;
                             ImGui::SameLine(); ImGui::TextDisabled("cutter");
-                            if (ImGui::DragFloat("Voxel size##bv", &m.voxel, 0.002f, 0.005f, 5.0f, "%.3f")) ed.dirty = true;
-                            if (ImGui::IsItemHovered()) ImGui::SetTooltip("The boolean is built on a voxel grid: smaller = crisper seams, slower.\nIt re-runs whenever the cutter moves.");
+                            if (ImGui::IsItemHovered()) ImGui::SetTooltip("The faces are cut along the exact lines where the two models cross.\nIt re-runs whenever the cutter moves.");
                             if (GameObject* cut = ed.scene().Find(m.target))
                                 if (auto* cmr = cut->GetComponent<MeshRenderer>()) {
                                     bool vis = cmr->enabled;
@@ -14185,6 +14228,12 @@ void DrawInspector(EditorState& ed) {
                 int fo = (int)li->falloff;
                 if (ImGui::Combo("Falloff##light", &fo, falls, 2)) { li->falloff = (Light::Falloff)fo; ed.dirty = true; }
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("Linear = predictable (1-d/range)^2 rolloff.\nInverse Square = physically-based 1/d^2, brighter near the source.");
+            }
+            if (li->type == Light::Type::Point || li->type == Light::Type::Spot) {   // the lamp's own size (round 10)
+                if (ImGui::DragFloat("Bulb Radius##light", &li->sourceRadius, 0.005f, 0.0f, 100.0f, "%.3f m")) ed.dirty = true;
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("How big the lamp itself is. A larger bulb makes a larger, rounder highlight on shiny things\nand softer shadow edges. 0 = a pinpoint.");
+                if (ImGui::DragFloat("Tube Length##light", &li->sourceLength, 0.02f, 0.0f, 1000.0f, "%.2f m")) ed.dirty = true;
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Above 0 the lamp is a tube this long, lying along the light's red (right) arrow, like a fluorescent tube:\nits highlight is a streak and its light spreads along the tube. 0 = a round bulb.\nRange is measured from the tube's middle.");
             }
             if (li->type == Light::Type::Area) {
                 if (ImGui::DragFloat("Panel Width##light", &li->areaWidth, 0.05f, 0.0f, 100.0f, "%.2f m")) ed.dirty = true;
@@ -26610,7 +26659,8 @@ int main(int argc, char** argv) {
     okay::editor::EditorState::onObjectsRebuilt = &okay::filedialog::CancelBuiltin;   // a scene rebuild drops queued built-in dialogs (#732)
 #if defined(OKAY_HAVE_CLI_PANEL)
     oked::automation::MoreEditorCommands() = &okaycli::AddAutomationCommands;   // okay's own commands join the editor's
-    oked::automation::ShapeEditedObject() = []() -> okay::GameObject* { return g_meshEdit ? g_meshEditObj : nullptr; };   // model.* leaves a shape that is being edited alone
+    oked::automation::ShapeEditedObject() = []() -> okay::GameObject* { return g_meshEdit ? g_meshEditObj : nullptr; };
+    oked::automation::ViewCaptureHook() = &CaptureViewForAutomation;   // viewport.screenshot draws with OkayRenderer here   // model.* leaves a shape that is being edited alone
 #endif
     okay::StartupMark("[startup] editor", "main() entered");   // OKAY_STARTUP_REPORT: the start-up milestones (okay/Core/Memory.hpp)
     okay::editor::ExamplesExeDir() = OkayExeDir();   // File > Examples finds the shipped "examples" folder beside the program

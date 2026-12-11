@@ -59,4 +59,46 @@ inline TallBox FitTallPopup(float y, float contentH, float padY, float dispH, fl
     return r;
 }
 
+/// Where a popup opened at the pointer goes (a right-click menu): its box `w` x `h` starts `gap` pixels right of and below the pointer
+/// (`px`, `py`). Only an axis that does not fit the display (`dispW` x `dispH`) flips to the other side of the pointer (left of it, or
+/// above it); one that fits on neither side is pushed inside the display. A display of 0 or less on an axis leaves that axis as it is.
+/// Written for OkayUI (owner's report 2026-12-10: near the right edge the editor's tab menu was pushed in over the tab under the pointer).
+struct PointerBox { float x = 0.0f; float y = 0.0f; bool flippedX = false; bool flippedY = false; };
+inline float PlaceAlong(float at, float size, float room, float gap, bool& flipped) {
+    flipped = false;
+    if (!std::isfinite(at) || !std::isfinite(size)) return at;
+    const float after = at + gap;
+    if (!(std::isfinite(room) && room > 0.0f) || after + size <= room) return after;
+    const float before = at - gap - size;
+    if (before >= 0.0f) { flipped = true; return before; }
+    return std::max(0.0f, room - size);   // fits on neither side: as far in as the display allows
+}
+inline PointerBox PlaceAtPointer(float px, float py, float w, float h, float dispW, float dispH, float gap) {
+    PointerBox b;
+    const float g = std::isfinite(gap) ? std::max(0.0f, gap) : 0.0f;
+    b.x = PlaceAlong(px, w, dispW, g, b.flippedX);
+    b.y = PlaceAlong(py, h, dispH, g, b.flippedY);
+    return b;
+}
+
+/// Which side of its parent list a sub-menu's list goes on. The parent list spans [parentX0, parentX1); the new list is `w` wide.
+/// It goes right against the parent's right edge when it fits the display (`dispW`), and is flipped to the left against the parent's
+/// left edge when it does not; a chain that already turned left (`leftward`) keeps going left while that fits. It is placed against its
+/// own parent list only, never against the whole chain: a third list that does not fit on the right goes to the left of the second list
+/// (as a desktop menu does), not to the left of the first one, far from the row it was opened from (owner's report 2026-12-10). With no
+/// room on either side it goes on the side with more room, pushed inside the display.
+struct SubSide { float x = 0.0f; bool leftward = false; };
+inline SubSide PlaceSubMenu(float parentX0, float parentX1, float w, float dispW, bool leftward) {
+    SubSide s;
+    const float rx = parentX1, lx = parentX0 - w;
+    const bool hasW = std::isfinite(dispW) && dispW > 0.0f;
+    const bool rightFits = !hasW || rx + w <= dispW + 0.5f, leftFits = lx >= -0.5f;
+    if (leftward && leftFits) { s.x = std::max(0.0f, lx); s.leftward = true; }
+    else if (rightFits) { s.x = rx; s.leftward = false; }
+    else if (leftFits) { s.x = std::max(0.0f, lx); s.leftward = true; }
+    else if (hasW && dispW - parentX1 >= parentX0) { s.x = std::max(0.0f, dispW - w); s.leftward = false; }
+    else { s.x = 0.0f; s.leftward = true; }
+    return s;
+}
+
 } // namespace OkayUI::popfit

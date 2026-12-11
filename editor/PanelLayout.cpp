@@ -659,6 +659,9 @@ static void DrawPanelTabMenu() {
             if (!ImGui::IsMouseHoveringRect(w->DC.DockTabItemRect.Min, w->DC.DockTabItemRect.Max, false)) continue;
             s_tabWin = w->ID;
             ImGui::OpenPopup("##paneltabmenu");
+            // Under the tab strip, at the pointer's x: the menu no longer covers the tab just clicked and its neighbours (owner's
+            // report 2026-12-10: it opened at the pointer, its "Hierarchy" header on the tab strip). Kept inside the display by OkayUI.
+            ImGui::SetNextWindowPos(ImVec2(ImGui::GetMousePos().x, w->DC.DockTabItemRect.Max.y + 2.0f), ImGuiCond_Appearing);
             break;
         }
     }

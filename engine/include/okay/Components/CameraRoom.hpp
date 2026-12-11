@@ -12,7 +12,7 @@
 
 namespace okay {
 
-class CameraRoom : public Behaviour {
+class CameraRoom final : public Behaviour {
 public:
     /// Width and height of the room in world units.
     Vec2 size{20.0f, 12.0f};

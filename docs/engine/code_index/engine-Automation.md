@@ -2,64 +2,70 @@
 
 # Code index: engine-Automation
 
-Back to the [code index](../code_index.md). 7 headers, 102 names.
+Back to the [code index](../code_index.md). 7 headers, 108 names.
 
 ## `engine/include/okay/Automation/Agent.hpp`
 
-- `AgentBackend` enum, line 44: Which way the agent reaches Claude.
-- `DefaultAgentEndpoint` function, line 51: The Messages API address: ANTHROPIC_BASE_URL + "/v1/messages" when that variable is set (a company gateway, as the
-- `AgentSettings` struct, line 53
-- `AgentHttpRequest` struct, line 88: One HTTP request and its answer, for AgentTransport.
-- `AgentHttpResponse` struct, line 94
-- `AgentTransport` class, line 102: How the agent sends a request. Start sends one (only one at a time); Poll is true once the answer is there.
-- `MakeHttpAgentTransport` function, line 114: The real transport: okay::http::Send on a worker of okay::EngineJobs().
-- `AgentApiKey` function, line 117: The API key and where it came from (OKAY_AI_API_KEY, then ANTHROPIC_API_KEY, "saved for this user"); "" when there is none.
-- `AgentKeyFile` function, line 119: The per-user file the key is saved in (protected by the operating system), and saving it ("" removes it).
-- `SaveAgentKey` function, line 120
-- `AgentPrices` function, line 123: The estimated price of 'model' in US dollars per million input and output tokens (list prices; 0 when unknown).
-- `ApprovalGate` class, line 128: Steps that wait for the person before they run, for the Claude Code backend: Claude Code calls the editor's commands
-- `AgentProcess` class, line 162: A program the agent runs and reads (the Claude Code backend's 'claude -p'): Start never waits, Poll appends what it
-- `AgentStep` struct, line 172
-- `Agent` class, line 187
+- `AgentBackend` enum, line 45: Which way the agent reaches Claude.
+- `DefaultAgentEndpoint` function, line 52: The Messages API address: ANTHROPIC_BASE_URL + "/v1/messages" when that variable is set (a company gateway, as the
+- `AgentSettings` struct, line 54
+- `AgentHttpRequest` struct, line 104: One HTTP request and its answer, for AgentTransport.
+- `AgentHttpResponse` struct, line 110
+- `AgentTransport` class, line 118: How the agent sends a request. Start sends one (only one at a time); Poll is true once the answer is there.
+- `MakeHttpAgentTransport` function, line 130: The real transport: okay::http::Send on a worker of okay::EngineJobs().
+- `AgentApiKey` function, line 133: The API key and where it came from (OKAY_AI_API_KEY, then ANTHROPIC_API_KEY, "saved for this user"); "" when there is none.
+- `AgentKeyFile` function, line 135: The per-user file the key is saved in (protected by the operating system), and saving it ("" removes it).
+- `SaveAgentKey` function, line 136
+- `AgentPrices` function, line 139: The estimated price of 'model' in US dollars per million input and output tokens (list prices; 0 when unknown).
+- `ApprovalGate` class, line 144: Steps that wait for the person before they run, for the Claude Code backend: Claude Code calls the editor's commands
+- `AgentProcess` class, line 178: A program the agent runs and reads (the Claude Code backend's 'claude -p'): Start never waits, Poll appends what it
+- `AgentRequestStats` struct, line 191: What one request sent and cost, for the token report (Agent::requestStats): the estimates are made from the request
+- `AgentEvent` struct, line 206: One thing that happened in a reply, in order (Agent::events): the chat's progress view and the tests read them.
+- `AgentEventName` function, line 213
+- `AgentProgress` struct, line 216: Where a reply is, for the chat's progress view (Agent::progress).
+- `AgentStep` struct, line 230
+- `Agent` class, line 247
 
 ## `engine/include/okay/Automation/Automation.hpp`
 
-- `ParamType` enum, line 40: What a parameter holds. Vec3 is {"x":..,"y":..,"z":..} or [x, y, z]; Object is a JSON object; Any is anything.
-- `ParamTypeName` function, line 41
-- `Param` struct, line 43
-- `Error` struct, line 78
-- `Attachment` struct, line 85: A picture a command made, for MCP image content (base64 of the file bytes).
-- `Result` struct, line 90
-- `JobInfo` struct, line 106: A long command's state, as job.status reports it and MCP's progress notifications carry it.
-- `JobStateName` function, line 124
-- `Job` class, line 130: The work of a long command, done a slice at a time on the thread that runs commands (the editor's main thread,
-- `JobTable` class, line 141: The long commands of one host. Commands start jobs through Call::StartJob; whoever runs commands pumps the table
-- `RunOptions` struct, line 169: How Registry::Run may run a command.
-- `Host` class, line 176: Where commands act. EditorHost (editor/AutomationEditor.hpp) is the real one; tests make small ones.
-- `Call` class, line 224: What a handler gets: the host and the checked parameters, with readers that fill in the schema's defaults.
-- `Command` struct, line 256
-- `Registry` class, line 268
-- `AddProvider` function, line 311: A system hands over the function that adds its commands. Called once, the first time Commands() is used after it;
-- `Commands` function, line 313: The process's command table: the engine's providers (Automation.cpp) and every AddProvider so far.
-- `Arg` function, line 317: ---- Helpers the command files share (EngineCommands.cpp, editor/Automation*.cpp, tools/okay-cli/AutomationCli.cpp) ---
-- `ArgChoice` function, line 318
-- `ArgDefault` function, line 319
-- `Fail` function, line 323: The failure an Error describes (from FindObject and the like).
-- `WriteAssetText` function, line 326: Write an asset text file for an Undoable command: its old text (if any) and the new one are handed to
-- `ReadAssetText` function, line 328: A whole text file (UTF-8 path). False when it cannot be read.
-- `ProjectPath` function, line 332: A file a command names, inside the project when it is not found as given: as given when it exists (or there is no
-- `FindObject` function, line 336: The object a parameter names: its GUID, else a hierarchy path ("Level/Door"), else a unique name. Null with 'error'
-- `ObjectSummary` function, line 338: {id (GUID), name, path, active, components: [type names]}; with 'deep' also transform and children ids.
-- `Vec3Json` function, line 339
-- `JsonToVec3` function, line 341: Read {x, y, z} or [x, y, z]: false unless all three are numbers that are finite as floats.
-- `ScriptValueToJson` function, line 345: Script values <-> JSON (EngineCommands.cpp): numbers, true/false, text, {x,y,z} (Vec3), {r,g,b,a} (Color),
-- `JsonToScriptValue` function, line 346
-- `PropertyToJson` function, line 349: A property value as JSON (vectors as {x,y,z(,w)}, colours as {r,g,b,a}, an enum as its option name), and a JSON value
-- `JsonToPropertyText` function, line 350
-- `LogLine` struct, line 354: The engine log's last lines, kept for log.read: InstallLogRing chains onto Log::sink (the sink that was there still
-- `InstallLogRing` function, line 355
-- `LogRingInstalled` function, line 356
-- `LogSince` function, line 357
+- `ParamType` enum, line 43: What a parameter holds. Vec3 is {"x":..,"y":..,"z":..} or [x, y, z]; Object is a JSON object; Any is anything.
+- `ParamTypeName` function, line 44
+- `Param` struct, line 46
+- `Error` struct, line 81
+- `Attachment` struct, line 88: A picture a command made, for MCP image content (base64 of the file bytes).
+- `Result` struct, line 93
+- `JobInfo` struct, line 109: A long command's state, as job.status reports it and MCP's progress notifications carry it.
+- `JobStateName` function, line 127
+- `Job` class, line 133: The work of a long command, done a slice at a time on the thread that runs commands (the editor's main thread,
+- `JobTable` class, line 144: The long commands of one host. Commands start jobs through Call::StartJob; whoever runs commands pumps the table
+- `RunOptions` struct, line 172: How Registry::Run may run a command.
+- `Host` class, line 179: Where commands act. EditorHost (editor/AutomationEditor.hpp) is the real one; tests make small ones.
+- `Call` class, line 236: What a handler gets: the host and the checked parameters, with readers that fill in the schema's defaults.
+- `Command` struct, line 268
+- `Registry` class, line 280
+- `AddProvider` function, line 323: A system hands over the function that adds its commands. Called once, the first time Commands() is used after it;
+- `Commands` function, line 325: The process's command table: the engine's providers (Automation.cpp) and every AddProvider so far.
+- `Arg` function, line 329: ---- Helpers the command files share (EngineCommands.cpp, editor/Automation*.cpp, tools/okay-cli/AutomationCli.cpp) ---
+- `ArgChoice` function, line 330
+- `ArgDefault` function, line 331
+- `Fail` function, line 335: The failure an Error describes (from FindObject and the like).
+- `WriteAssetText` function, line 338: Write an asset text file for an Undoable command: its old text (if any) and the new one are handed to
+- `ReadAssetText` function, line 340: A whole text file (UTF-8 path). False when it cannot be read.
+- `ProjectPath` function, line 344: A file a command names, inside the project when it is not found as given: as given when it exists (or there is no
+- `FindObject` function, line 348: The object a parameter names: its GUID, else a hierarchy path ("Level/Door"), else a unique name. Null with 'error'
+- `ObjectSummary` function, line 350: {id (GUID), name, path, active, components: [type names]}; with 'deep' also transform and children ids.
+- `Vec3Json` function, line 351
+- `ReadColor` function, line 353: A colour parameter: "#rrggbb" / "#rrggbbaa", [r, g, b(, a)] or {r, g, b(, a)} with parts from 0 to 1 (WorldCommands.cpp).
+- `ColorJson` function, line 355: A colour as "#rrggbb".
+- `JsonToVec3` function, line 357: Read {x, y, z} or [x, y, z]: false unless all three are numbers that are finite as floats.
+- `ScriptValueToJson` function, line 361: Script values <-> JSON (EngineCommands.cpp): numbers, true/false, text, {x,y,z} (Vec3), {r,g,b,a} (Color),
+- `JsonToScriptValue` function, line 362
+- `PropertyToJson` function, line 365: A property value as JSON (vectors as {x,y,z(,w)}, colours as {r,g,b,a}, an enum as its option name), and a JSON value
+- `JsonToPropertyText` function, line 366
+- `LogLine` struct, line 370: The engine log's last lines, kept for log.read: InstallLogRing chains onto Log::sink (the sink that was there still
+- `InstallLogRing` function, line 371
+- `LogRingInstalled` function, line 372
+- `LogSince` function, line 373
 
 ## `engine/include/okay/Automation/Chat.hpp`
 

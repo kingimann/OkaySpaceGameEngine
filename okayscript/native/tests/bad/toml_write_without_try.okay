@@ -1,0 +1,9 @@
+module toml_write_without_try
+import okay.toml
+
+// design note 185: Write can fail (a null, or not a map), so its error must be passed on or caught
+function main() {
+    dynamic d = DynamicMap()
+    string text = toml.Write(d)
+    print(text)
+}

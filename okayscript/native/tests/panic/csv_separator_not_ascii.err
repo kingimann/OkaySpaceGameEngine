@@ -1,0 +1,4 @@
+panic: csv: the separator must be one ASCII character other than '"', CR and LF
+  at okay.csv.SeparatorByte (okay/csv.okay:31:9)
+  at okay.csv.Read (okay/csv.okay:39:25)
+  at main (panic/csv_separator_not_ascii.okay:8:28)

@@ -274,6 +274,7 @@ add_library(okay_engine
     src/VisualScript/Builder/Records.cpp
     src/VisualScript/Builder/Regenerate.cpp
     src/VisualScript/Builder/Parts.cpp
+    src/VisualScript/Builder/Session.cpp
     src/VisualScript/ActionGraph.cpp
     src/Components/VisualScriptComponent.cpp
     src/Components/UIAnimation.cpp
@@ -546,17 +547,33 @@ add_library(okay_engine
     src/Modeling/Measure.cpp
     src/Modeling/SelectOps.cpp
     src/Modeling/ModelOps.cpp
+    src/Modeling/ModelOpsRowsMesh.cpp       # the table's rows, one file per area (ModelOpsRows.hpp)
+    src/Modeling/ModelOpsRowsSculpt.cpp
+    src/Modeling/ModelOpsRowsGeometry.cpp
+    src/Modeling/ModelOpsRowsLooks.cpp
+    src/Modeling/ModelOpsRowsCurves.cpp
     src/Modeling/MeshDescribe.cpp
+    src/Modeling/Bake.cpp
+    src/Modeling/ModelViews.cpp
     src/Modeling/ScreenSelect.cpp
     src/Modeling/MeshLibrary.cpp
     src/Modeling/Curve.cpp
+    src/Modeling/CurveSurfaces.cpp
+    src/Modeling/Constraints.cpp
+    src/Modeling/Deform.cpp
     src/Modeling/Remesh.cpp
+    src/Modeling/Predicates.cpp
+    src/Modeling/Boolean.cpp
+    src/Modeling/Volume.cpp
+    src/Modeling/Sculpt.cpp
+    src/Modeling/Multires.cpp
     src/Modeling/PolyMesh.cpp
     src/Modeling/MeshAsset.cpp
     src/Modeling/PolyOps.cpp
     src/Modeling/Modifiers.cpp
     src/Modeling/UVUnwrap.cpp
     src/Modeling/Guided.cpp
+    src/Modeling/Recipe.cpp
     src/Modeling/GuidedFence.cpp
     src/Modeling/GuidedArchitecture.cpp
     src/Modeling/GuidedVehicles.cpp
@@ -565,6 +582,7 @@ add_library(okay_engine
     src/Modeling/GuidedProps.cpp
     src/Modeling/GuidedHuman.cpp
     src/Modeling/GuidedRig.cpp
+    src/Modeling/Morph.cpp                  # body plans, base meshes, shape targets, fitted clothing (M-42 to M-44)
     src/Components/LODGroup.cpp
     src/Render/Visibility.cpp
     src/Render/SurfaceRaycast.cpp
@@ -597,6 +615,9 @@ add_library(okay_engine
     src/Automation/Mcp.cpp             # the table served over MCP (JSON-RPC 2.0); okay mcp and the editor's link use it
     src/Automation/SystemCommands.cpp  # job.*, light.*, nav.*, material.*, terrain.*, animgraph.*, timeline.* (each on its own system)
     src/Automation/ScriptRun.cpp       # script.run: OkayScript, Lua or JavaScript run inside the host, with automation_call
+    src/Automation/ScriptCommands.cpp  # script.read / write / edit / check / attach / detach: a project's script files as commands
+    src/Automation/ScriptTools.cpp     # api.describe / check, script.project / impact / sandbox / test / make_test / modules / add_module
+    src/Automation/ScriptModules.cpp   # the tested gameplay script modules (health, score, pickup, inventory, door, patrol ...)
     src/Automation/WorldCommands.cpp   # world.*, scene.environment, view.*: World Building as commands (okay/Scene/WorldBuild.hpp)
     src/Automation/EngineRegistry.cpp  # the engine registry: commands, components, script API, kinds, settings as one document (registry.get)
     src/Automation/Chat.cpp            # the AI chat's model: SSE parser, stream assembly, chats, Markdown, settings (no UI)

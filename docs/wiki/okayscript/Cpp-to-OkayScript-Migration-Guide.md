@@ -78,8 +78,8 @@ Hello, world!
 ```
 
 There is no `main` to write: the program's top-level statements run in order, and `return n` there gives the exit
-code (an explicit `function main()` returning nothing or `int` also works). `print` takes one value (an integer, float, `bool`,
-`char` or `string_view`) and adds a newline; it is always there, no import.
+code (an explicit `function main()` returning nothing or `int` also works). `print` takes a value (an integer, float, `bool`,
+`char` or `string_view`; several are written with a space between them) and adds a newline; it is always there, no import.
 
 ## Variables, numbers and casts
 
@@ -529,7 +529,8 @@ text (a pointer and a length, like `std::string_view`); `string` owns its bytes 
 
 | C++ | OkayScript |
 |---|---|
-| `v.push_back(x)`, `v.pop_back()`, `v.size()` | `l.Push(x)`, `l.Pop()`, `l.Length()` |
+| `v.push_back(x)`, `v.pop_back()`, `v.size()` | `l.Add(x)` (or `Push`), `l.RemoveLast()` (or `Pop`), `l.Count()` (or `Length()`) |
+| `std::vector<int> v = {1, 2}`, `std::find(..) != end` | `List<int> l = [1, 2]`, `l.Contains(x)` (design note 126) |
 | `v[i]` (read), `v[i] = x` | `l[i]` or `l.Get(i)`; `l.At(i) = x` or `l[i] = x` |
 | `v.insert`, `v.erase(v.begin()+i)` | `l.Insert(i, x)`, `l.RemoveAt(i)` |
 | `std::sort(v.begin(), v.end())`, with a comparator | `l.Sort()`, `l.SortBy((a, b) => a > b)` |

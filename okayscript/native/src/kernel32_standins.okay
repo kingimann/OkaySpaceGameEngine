@@ -391,6 +391,19 @@ export "C" function __okay_standin_GetCurrentDirectoryW(ptr<unsigned long> a) ->
     }
 }
 
+// SetCurrentDirectoryW(name): chdir(2) (a file gives ENOTDIR, ERROR_DIRECTORY as on Windows).
+export "C" function __okay_standin_SetCurrentDirectoryW(ptr<unsigned long> a) -> long {
+    unsafe {
+        string path = Path(a[0])
+        path.PushByte(0)
+        long r = sys.Syscall1(sys.CHDIR, path.AsStr().Data() as long)
+        if (r < 0) {
+            return FailErrno(r)
+        }
+    }
+    return 1
+}
+
 // SYSTEM_INFO (48 bytes): dwPageSize at 4, dwNumberOfProcessors at 32 (here: the CPUs this process may use).
 export "C" function __okay_standin_GetSystemInfo(ptr<unsigned long> a) -> long {
     unsafe {

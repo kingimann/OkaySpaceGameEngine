@@ -99,7 +99,7 @@ const std::unordered_set<std::string>& KnownObjectKeys() {
     "mrmap", "emissivemap", "customshader",
     "meshseams", "meshshade", "meshshadows", "meshuv", "meshvar", "minimap", "minimapblip",
     "mod", "modelanim", "modelanimair", "modelanimblend", "modelanimcubic", "modelanimdir", "modelanimdrive",
-    "modelanimevents", "modelanimlegs", "modelanimroot", "modelanimsmooth", "modelanimstance", "modelanimstride", "modstack",
+    "modelanimevents", "modelanimlegs", "modelanimroot", "modelanimsmooth", "modelanimstance", "modelanimstride", "modelrecipe", "modstack",
     "mover", "music", "navagent", "navlink", "navmod", "navobstacle", "navsurface", "netinventory", "netobject",
     "netprefab", "netsync", "nettransform", "netvalidator", "network", "normalmap", "npc",
     "npcstance", "npcwp", "npspawner", "objholding", "outline", "override", "p25ctrl",
@@ -144,8 +144,8 @@ int GlobalRank(const std::string& key) {
 // The writer's order for an object's bookkeeping records; everything else ranks last.
 int ObjectRank(const std::string& key) {
     static const char* order[] = {"guid", "active", "tag", "static", "locked", "layer", "uiorder",
-                                  "srcscene", "prefab", "override", "parent", "sibling"};
-    for (int i = 0; i < 12; ++i) if (key == order[i]) return i;
+                                  "srcscene", "prefab", "modelrecipe", "override", "parent", "sibling"};
+    for (int i = 0; i < 13; ++i) if (key == order[i]) return i;
     return 100;
 }
 

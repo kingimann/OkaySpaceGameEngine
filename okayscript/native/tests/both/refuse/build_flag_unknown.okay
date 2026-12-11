@@ -1,0 +1,3 @@
+// design notes 157 and 195, both sides: a `-D` name with no top-level constant is refused (the .flags file)
+const bool LOGGING = false
+print(LOGGING)

@@ -1,0 +1,9 @@
+// A `ref` parameter keeps the caller's exact type: 255 + 1 overflows an unsigned char on both sides (design note 139).
+function Inc(ref unsigned char n) {
+    n += 1
+}
+unsigned char b = 254
+Inc(ref b)
+print(b)
+Inc(ref b)
+print(b)

@@ -135,6 +135,8 @@ public:
     struct Stats {
         std::uint32_t items = 0;           ///< visible items drawn in the colour pass
         std::uint32_t shadowCasters = 0;   ///< draws in the shadow views
+        std::uint32_t casterList = 0;      ///< the frame's shadow casters (GatherCasters: the scene is walked once a frame)
+        std::uint32_t casterTests = 0;     ///< caster x shadow view tests, at most (the cache keys and the draws walk only the casters)
         std::uint32_t cascades = 0;
         std::uint32_t fogCascades = 0;           ///< a traced frame's sun cascades, drawn for the volumetric fog only (views 62-65)
         std::uint32_t lights = 0;
@@ -170,6 +172,20 @@ public:
         std::uint32_t samples = 1;         ///< MSAA samples asked for the colour pass
         std::uint32_t particles = 0;       ///< particles drawn inside the frame
         std::uint32_t particleBatches = 0;
+        // Round 10: of those batches, the ones drawn with the scene's light, with the sun's shadow and with soft edges.
+        std::uint32_t particlesLit = 0, particlesShadowed = 0, particlesSoft = 0;
+        // Round 11, shadows from see-through things: the see-through shadow casters of the frame (alpha under 1, glass),
+        // and their draws into the sun's and the local lights' tint maps (shadow_tint.okayshader).
+        std::uint32_t tintCasters = 0, sunTintDraws = 0, localTintDraws = 0;
+        std::uint32_t reliefDraws = 0;     ///< colour-pass draws with a height picture (parallax occlusion mapping)
+        // Round 12, cut-out materials (MeshRenderer::alphaCutoff): their draws into the depth atlases (shadow_cutout) and
+        // into the other depth-like passes (the distances, the motion pictures, the traced passes: their CUTOUT variants),
+        // and the cut-out casters a traced frame draws into the tint maps instead of the shadow rays.
+        std::uint32_t cutoutShadowDraws = 0, cutoutPassDraws = 0, cutoutTintCasters = 0;
+        // Round 12, particle shadows: the batches drawn into the sun's and the local lights' tint maps.
+        std::uint32_t particleShadowBatches = 0;
+        std::uint32_t particleMotionBatches = 0;   ///< round 12: particle batches drawn into the motion picture
+        std::uint32_t terrainLayerDraws = 0;       ///< round 13: colour-pass draws of a terrain's layers blended per pixel
         std::uint32_t contactShadows = 0;  ///< flat ground shadows drawn (shadow maps off)
         std::uint32_t shaderReloads = 0;   ///< programs rebuilt from OKAY_SHADER_DIR this frame
         std::uint32_t colorDraws = 0;      ///< draws in the colour pass for the items (instanced groups count once)
@@ -192,6 +208,15 @@ public:
         bool upscaled = false;                 ///< TAA brought a smaller frame to the output's size
         bool sharpened = false;                ///< the adaptive sharpening ran after the upscale
         bool ssr = false;                      ///< screen-space reflections drawn this frame
+        bool subsurfaceBlur = false;           ///< round 13: the light under subsurface materials spread (sss.okayshader)
+        bool screenGi = false;                 ///< round 13: the light bounced on the screen (ssgi.okayshader)
+        bool screenGiRestart = false;          ///< round 15: ... with its history started afresh (not drawn in this view's last frame)
+        std::uint32_t oitItems = 0;            ///< round 13: see-through items mixed in any order (oit.okayshader)
+        std::uint32_t oitGlass = 0;            ///< round 14: of them, glass with transmission (the sums after the frame copy)
+        std::uint32_t oitParticleBatches = 0;  ///< round 14: alpha-blended particle systems drawn into the sums
+        bool waterSplit = false;               ///< round 15: see-through things split at the water's level (ScreenSettings::waterSplit)
+        std::uint32_t hairDraws = 0;           ///< round 13: colour-pass draws with the Hair shader
+        bool cloudMotion = false;              ///< round 13: the clouds' own motion drawn into the motion picture
         std::uint32_t screenPasses = 0;        ///< the motion / surface passes, SSR, TAA and the volumetric fog's passes
         bool volumetricFog = false;            ///< the froxel fog replaced lit's analytic fog this frame
         bool volumetricFogKept = false;        ///< ... with last frame's cells (nothing they are made from changed)
@@ -201,6 +226,7 @@ public:
         std::uint32_t occluders = 0;             ///< items drawn into this frame's occluder depth (OcclusionCulling)
         std::uint32_t occlusionCulled = 0;       ///< items left out of the colour pass: behind last frame's occluders
         bool occlusionReady = false;             ///< an occluder depth from an earlier frame was there to test against
+        std::uint32_t occlusionOtherView = 0;    ///< 1: the occluder depth there was another view's, so nothing was tested
         std::uint32_t gpuCasters = 0;            ///< sun casters handed to the GPU culling pass (GpuShadowCulling)
         std::uint32_t gpuCasterGroups = 0;       ///< their mesh groups: one indirect draw per group and cascade
         std::uint64_t meshUploadBytes = 0;       ///< mesh bytes sent to the device this frame
@@ -386,6 +412,45 @@ public:
         bool skyMotion = true;
         /// The water pieces (DisplaySettings' water switches).
         WaterSettings water;
+        /// Round 10, the particles: the scene's light and the sun's shadow on systems that ask for it
+        /// (ParticleSystem::lighting; OKAY_PARTICLE_LIGHTING=0: every system shines by itself, as before), and soft edges
+        /// where a particle meets a surface (ParticleSystem::softness; OKAY_SOFT_PARTICLES=0: the hard line).
+        bool particleLighting = true;
+        bool softParticles = true;
+        /// Round 11: see-through and glass shadow casters cast partial, tinted shadows (the shadow tint maps,
+        /// shadow_tint.okayshader; OKAY_SEETHROUGH_SHADOWS=0: as before, alpha under 1 casts nothing and glass a full
+        /// shadow), and surfaces with a height picture show depth (parallax occlusion mapping, MeshRenderer::heightMap;
+        /// OKAY_RELIEF=0: flat).
+        bool seeThroughShadows = true;
+        bool relief = true;
+        /// Round 12: particle systems with ParticleSystem::castShadows draw their puffs into the shadow tint maps
+        /// (OKAY_PARTICLE_SHADOWS=0: particles cast no shadow, as before).
+        bool particleShadows = true;
+        /// Round 12: moving particles write their own motion into the motion picture (TAA and motion blur follow them
+        /// instead of what is behind them). No player switch: it is part of TAA being right; off only for comparisons.
+        bool particleMotion = true;
+        /// Round 13: a Terrain's painted layers are blended per pixel from its weights and the layer pictures (Terrain::
+        /// BlendLayers, lit.okayshader matLayers; OKAY_TERRAIN_LAYERS=0: the baked ground picture, as before).
+        bool terrainLayers = true;
+        /// Round 14: with terrainLayers, cliffs read the layers along the world's axes too (triplanar; OKAY_TERRAIN_CLIFFS=0:
+        /// along the terrain's flat map only, as round 13).
+        bool terrainCliffs = true;
+        /// Round 13: the diffuse light of Subsurface materials is spread across their surface in screen space by their
+        /// Light Spread (sss.okayshader; OKAY_SUBSURFACE_BLUR=0: lit's wrapped light only, as before).
+        bool subsurfaceBlur = true;
+        /// Round 13: light bounced off nearby surfaces found on the screen (ssgi.okayshader; OKAY_SCREEN_GI=0: none).
+        ScreenGiSettings screenGi;
+        /// Round 13: see-through (alpha-blended) surfaces mixed by weighted blended order-independent transparency
+        /// (OKAY_BLENDED_TRANSPARENCY=0: sorted back to front by their centres, as before).
+        bool blendedTransparency = true;
+        /// Round 15: in a frame with water, the see-through items, glass and particles are split at the water's level: the
+        /// far side of it is mixed and composited before the water's frame copy (so the water refracts it), the near side
+        /// after the water (so it shows in front of it). No player switch: part of "See-through in any order" being right
+        /// (particles are split also when that switch is off); off only for comparisons (round 14's order).
+        bool waterSplit = true;
+        /// Round 13: the clouds' own motion (their drift) written into the motion picture over the sky's, so TAA and motion
+        /// blur follow them. No player switch: part of TAA being right; off only for comparisons.
+        bool cloudMotion = true;
         /// From DisplaySettings' renderer switches (the quality level, the player's own choices, the environment
         /// variables); a renderer then follows the switches whenever DisplaySettings::Generation() moves.
         ScreenSettings();
@@ -397,6 +462,12 @@ public:
     /// The seconds eye adaptation (automatic exposure) counts per frame: -1 (the default) Time::DeltaTime(), clamped to
     /// 0..0.25 (1/60 while it is 0); a value >= 0 is used as it is (tests, recordings at a fixed rate).
     static float& ExposureFrameSeconds() { static float s = -1.0f; return s; }
+    /// Start afresh in time: forget what every view keeps from earlier frames (the histories of the temporal
+    /// anti-aliasing, the ambient occlusion, the contact shadows and the ray tracing's denoise, the ray-traced probes'
+    /// light, the adapted exposure) and begin the frame-by-frame sequences again (the TAA jitter cycle, the noise's
+    /// turns: SequenceFrame). The next frames then come out as on a renderer that has drawn nothing yet. For a cut to
+    /// another scene or camera, and for tests whose numbers must not depend on the frames drawn before them.
+    void RestartHistory();
     /// Forget the adapted exposure of every view (the next frame measures afresh).
     void ResetExposure() { for (int i = 0; i < 4; ++i) m_post.ResetExposure(i); }
     /// The post chain's look-up table (its size, 0 when none loaded, and why).
@@ -444,6 +515,26 @@ private:
     void BindEntry(const MeshEntry& e, std::uint32_t first = 0, std::uint32_t count = 0xffffffffu);
     /// A mesh object stops using its entry; the entry is freed when no object uses it.
     void DropLinkEntry(MeshLink& l);
+    /// The frame's shadow casters, gathered once a frame (GatherCasters, when shadows are on): every object that casts
+    /// into some shadow view (visibility::Frame::ShadowCasterAnyView) with what each view's tests need. DrawCasters,
+    /// ShadowViewKey and GpuCastersPrepare walk this list instead of the whole scene: they ran once per cascade and per
+    /// local light tile, each looking up the object's components and working out its matrix and sphere again (editor
+    /// speed, 2026-12-11: every object and every shadowed light added that work to every view).
+    void GatherCasters(const Scene& scene, const GameObject* ignore);
+public:
+    struct FrameCaster {
+        GameObject* go = nullptr;
+        const Mesh* mesh = nullptr;             ///< the mesh it casts with (the camera's LOD, ShadowLodBias)
+        const MeshRenderer* mr = nullptr;
+        Mat4 model;                             ///< object -> world
+        Vec3 c; float r = 0.0f;                 ///< world bounding sphere (ObjectWorldSphere) when `sphere`
+        bool sphere = false;                    ///< false: no sphere, never culled (as CulledByFrustum)
+        bool deformed = false;                  ///< a Character or SkinnedMesh on it: never instanced, never cached
+        bool seeThrough = false;                ///< drawn into the tint maps instead in a frame that has them
+        bool onGpu = false;                     ///< GpuCastersPrepare took it: the GPU culls and draws it in the cascades
+    };
+private:
+    std::vector<FrameCaster> m_frameCasters;
     /// The shadow casters of one view (a cascade or a local tile): `lightVp` the light's view-projection, `range` the
     /// light whose range limits the casters (local tiles), null for the sun. Copies of one static mesh draw instanced.
     /// `minDiameter` (world units, sun cascades only; 0 = none): casters whose bounding sphere is narrower are left out.
@@ -477,14 +568,18 @@ private:
     bool BindDrawGeometry(GameObject* go, const Mesh& mesh, bool batched, const MeshEntry** entry = nullptr);
     /// Opaque items' distance from `eye` into `target` (w x h) in `view`; `minScreen` > 0 keeps only the items covering at
     /// least that fraction of the view height (the occluders).
-    /// `skipWater`: leave the Water surfaces out (the water's own picture of what is behind it).
+    /// `skipWater`: leave the Water surfaces out (the water's own picture of what is behind it). `onlyWater` (round 15):
+    /// the Water surfaces alone (the particles drawn after the water fade against them).
     void DrawLinearDepth(std::uint16_t view, RenderTargetHandle target, const Mat4& vp, const Vec3& eye, int w, int h, float minScreen,
-                         bool skipWater = false);
+                         bool skipWater = false, bool onlyWater = false);
     /// m_fogDepthRt at w x h (the frame's full-size distance picture: the volumetric fog's and the water's).
     bool EnsureFullDepthTarget(int w, int h);
     /// Occlusion culling: the occluder depth that has arrived becomes m_occ; the items it hides are left out of m_occItems;
-    /// this frame's occluders are drawn and their read-back started. Returns the colour pass's item list.
-    const std::vector<visibility::Item>& OcclusionCull(const std::vector<visibility::Item>& items, const Mat4& vp, const Vec3& eye);
+    /// this frame's occluders are drawn and their read-back started. Returns the colour pass's item list. A picture is only
+    /// tested in frames of the view it was drawn for (`vp` close to its camera, the same `w` x `h`, SameView): another
+    /// view's occluders (the editor's Game view, a camera preview, viewport.screenshot) would hide what this one shows.
+    const std::vector<visibility::Item>& OcclusionCull(const std::vector<visibility::Item>& items, const Mat4& vp, const Vec3& eye,
+                                                       int w, int h);
     bool EnsureShadowAtlas(int w, int h);
     void Uniform(const char* name, const float* v, std::uint16_t n = 1);
     bool MakeProgram(int which, const ProgramBinaries& b);   // 0 lit, 1 shadow
@@ -597,8 +692,12 @@ private:
     bool m_distanceEarly = false;
     std::uint64_t m_earlyDistKey = 0;  // OpaqueDistanceKey of what m_fogDepthRt holds (0: nothing known; any other draw into it)
     int m_fdw = 0, m_fdh = 0;
-    PassProgram m_motionProg[3], m_motionSkinProg[3];   // motion.okayshader MODE 0 / 1 / 2, plain and SKINNED
-    PassProgram m_motionInstProg[3];                    // ... and INSTANCED (Caps::instancing)
+    RenderTargetHandle m_waterSoftRt;   // round 15: the water surfaces' distances (the near side's particles fade against them)
+    int m_wsw = 0, m_wsh = 0;
+    // motion.okayshader MODE 0 / 1 / 2 (and round 13's MODE 3, the subsurface widths), plain and SKINNED
+    static constexpr int kMotionModes = 5;   // 4: round 13's diffuse colour (the bounced light)
+    PassProgram m_motionProg[kMotionModes], m_motionSkinProg[kMotionModes];
+    PassProgram m_motionInstProg[kMotionModes];         // ... and INSTANCED (Caps::instancing)
     std::vector<std::uint8_t> m_motionDone;             // DrawMotion, per item: 0 not asked, 1 did not move, 2 moved
     std::vector<Mat4> m_motionPrev;                     // ... its world now -> world last frame
     PassProgram m_motionDeformProg;                     // MODE 0 with DEFORMED: CPU-deformed meshes' own motion
@@ -606,6 +705,19 @@ private:
                             const Vec3& eye, bool water = false);
     void DrawSkyMotion(std::uint16_t view, const Mat4& jitDevice, const Mat4& vp, const Mat4& prevVp, const Vec3& eye, const Vec3& prevEye);
     bool m_screenTried = false, m_screenOk = false;
+    bool m_sssTried = false, m_sssOk = false;   // round 13: the subsurface blur's programs (motion MODE 3, sss.okayshader)
+    bool m_sssFrame = false;                    // ... drawn this frame (lit writes the diffuse share into alpha: u_frame.w)
+    bool m_ssgiTried = false, m_ssgiOk = false; // round 13: the bounced light's programs (motion MODE 4, ssgi.okayshader)
+    // Round 13: weighted blended see-through surfaces (oit.okayshader): the sums and the share left, drawn against the
+    // colour pass's depth, and the composite.
+    bool m_oitTried = false, m_oitOk = false;
+    PassProgram m_oitProg;
+    RenderTargetHandle m_oitAccum, m_oitReveal, m_oitDepthOf;
+    int m_oitW = 0, m_oitH = 0;
+    std::vector<std::size_t> m_oitItems;
+    std::vector<std::size_t> m_oitGlass;   // round 14: glass with transmission mixed in too (the sums after the frame copy)
+    bool EnsureOitTargets(int w, int h);
+    void DestroyOitTargets();
     // Per view (one renderer draws the editor's Scene and Game views in turn): the last camera and object matrices that
     // view drew with, matched by the camera (a slot whose last view-projection is close) and the size.
     struct PrevModel { Mat4 model; std::uint64_t frame = 0; };
@@ -614,6 +726,7 @@ private:
         Vec3 eye{0, 0, 0};             // the camera's place last frame (the sky's motion: round 8)
         int w = 0, h = 0;
         std::uint64_t lastFrame = 0;   // 0: free
+        std::uint64_t giFrame = 0;     // round 15: the frame the bounced light was last drawn in for this view (0: none)
         std::unordered_map<const GameObject*, PrevModel> models;
         struct PrevJoints { std::vector<float> m; std::uint64_t frame = 0; };   // a GPU-skinned object's joint matrices
         std::unordered_map<const GameObject*, PrevJoints> joints;
@@ -630,6 +743,9 @@ private:
     int PickViewSlot(const Mat4& vp, int w, int h);
     /// The slot PickViewSlot would pick for this camera, without taking one (-1: none matches).
     int FindViewSlot(const Mat4& vp, int w, int h) const;
+    /// Whether two view-projections are one camera a frame or so apart (every element within a quarter of its size, plus a
+    /// quarter): FindViewSlot's rule. `distance` gets the sum of the differences.
+    static bool SameView(const Mat4& a, const Mat4& b, float* distance = nullptr);
     PassProgram* BindOpaqueItem(const visibility::Item& it, PassProgram& plain, PassProgram& skinned, bool seeThrough = false);
     void DrawMotion(std::uint16_t view, int mode, const Mat4& jitteredVp, const Mat4& vp, const Vec3& eye, int w, int h);
 
@@ -666,6 +782,9 @@ private:
     RenderTargetHandle m_occRt;               // the occluders' distance (kOccW x kOccH), read back without waiting
     bool m_occReading = false;                // a read-back of m_occRt is under way
     Mat4 m_occReadVp;                         // the view the picture under way was drawn with
+    int m_occReadW = 0, m_occReadH = 0;       // and the size of the frame it was drawn for
+    Mat4 m_occPicVp;                          // the view of the picture in m_occ (tested only in frames of that view)
+    int m_occPicW = 0, m_occPicH = 0;
     bool m_occValid = false;                  // m_occ holds an arrived picture
     int m_occPause = 0;                       // frames left without occlusion (the last test hid almost nothing)
     optimize::OcclusionBuffer m_occ{160, 90};
@@ -805,6 +924,39 @@ private:
     int ProbesAt(const Vec3& p, const ProbeCube* out[2]) const;
     bool m_envTried = false, m_envOk = false;
     PostPasses m_post;
+    // ---- round 11: shadows from see-through things (shadow_tint.okayshader; LightDataTarget regions 5 and 6) ----
+    /// A see-through shadow caster of the frame: its mesh for the shadow passes and its bounding sphere (radius 0: none known).
+    /// `cutout` (round 12): a cut-out caster of a frame the rays may trace (black where solid, the sun's map only).
+    struct TintCaster { GameObject* go; const Mesh* mesh; const MeshRenderer* mr; Vec3 centre; float radius; bool cutout; };
+    std::vector<TintCaster> m_tintCasters;
+    bool m_tintFrame = false;        // this frame's see-through casters go into the tint maps (not the depth atlases)
+    PassProgram m_tintProg, m_tintSkinProg;
+    bool m_tintTried = false, m_tintOk = false;
+    bool m_tintParticles = false;
+    const Scene* m_frameScene = nullptr;        // round 12: the scene and the hidden object of the Draw under way
+    const GameObject* m_frameIgnore = nullptr;    // round 12: this frame's particle systems that cast shadows go into the tint maps
+    // ---- round 12: cut-out materials (MeshRenderer::alphaCutoff) ----
+    PassProgram m_cutShadowProg, m_cutShadowSkinProg;   // shadow_cutout.okayshader (plain, SKINNED), built on first use
+    bool m_cutShadowTried = false;
+    /// The CUTOUT variants of the opaque meshes' pass programs (lineardepth, motion, raytrace), built on first use for
+    /// each base program; rebuilt when the base was rebuilt (its handle changed). Null: that program has none.
+    struct CutVariant { std::uint32_t baseGeneration = 0; std::unique_ptr<PassProgram> prog; bool failed = false; };
+    std::unordered_map<const PassProgram*, CutVariant> m_cutVariants;
+    PassProgram* CutVariantOf(PassProgram& base);
+    /// Bind a cut-out material's picture and level to `p` (a CUTOUT program) for its next draw.
+    void BindCutout(PassProgram& p, const MeshRenderer& mr);
+    void PrepareCutouts(const Scene& scene);
+    /// The frame's see-through casters (m_tintCasters), when the switch is on and the tint programs were built.
+    /// `cutouts` (round 12): also the cut-out casters, when the frame may be traced (TintCaster::cutout).
+    void GatherTintCasters(const Scene& scene, const GameObject* ignore, bool cutouts);
+    void DropTintCutouts();
+    /// Whether a see-through caster lies within a local light's reach (its tile is then drawn, never traced).
+    bool TintCasterInRange(const LightSample& light) const;
+    /// One light view's see-through casters into the tint map in `view`: `lightVp` the light's view-projection,
+    /// `tileToDevice` the tile's place in the view's clip space, `toMap` world -> the depth tile's (u, v, depth),
+    /// `atlas` the tile's rectangle in the depth atlas `depth`, `halfTexel` half a depth texel of the tile. Returns its draws.
+    std::uint32_t DrawShadowTint(std::uint16_t view, const Mat4& lightVp, const Mat4& tileToDevice, const Mat4& toMap,
+                                 const float atlas[4], float halfTexel, TextureHandle depth, const LightSample* range);
     ParticleFramePass m_particles;
     PassProgram m_depthProg;
     PassProgram m_contactProg;
@@ -832,6 +984,16 @@ private:
     /// `groupKey` (optional): fills the values `set` gives an item besides its matrix; copies share a draw only when
     /// theirs are equal, and an item it returns false for draws alone (the motion passes).
     using PassKey = std::array<float, 8>;
+    /// Per visible item of this frame (visibility::Current().items, by place), worked out once: kItemDecal (a Decal's cut
+    /// mesh), kItemDeformed (a Character or SkinnedMesh on it). The passes that walk the items (DrawOpaqueItems for the
+    /// colour, distance, motion and traced passes, DrawDeformedMotion) read these instead of asking every object for its
+    /// components again in each pass (editor speed, 2026-12-11).
+    enum : std::uint8_t { kItemDecal = 1, kItemDeformed = 2 };
+    const std::vector<std::uint8_t>& ItemFacts();
+    std::vector<std::uint8_t> m_itemFacts;
+    const void* m_itemFactsOf = nullptr;
+    std::size_t m_itemFactsCount = 0;
+    std::uint64_t m_itemFactsFrame = ~std::uint64_t{0};
     void DrawOpaqueItems(std::uint16_t view, PassProgram& prog, PassProgram& skinProg,
                          const std::function<bool(const visibility::Item&)>& pick,
                          const std::function<void(PassProgram&, const visibility::Item&)>& set,
@@ -929,6 +1091,10 @@ private:
     // ---- end of the ray tracing block ----
     std::vector<float> m_scratch;
     std::uint64_t m_frame = 0;
+    std::uint64_t m_sequenceStart = 0;   // m_frame at the last RestartHistory
+    /// The frame's number in the frame-by-frame sequences (the jitter cycle, the noise's turns): frames since the
+    /// renderer started or since RestartHistory. m_frame itself only ages the caches.
+    std::uint64_t SequenceFrame() const { return m_frame - m_sequenceStart; }
     Stats m_stats;
 };
 

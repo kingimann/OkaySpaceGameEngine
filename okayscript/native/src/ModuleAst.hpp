@@ -62,7 +62,8 @@ enum class ExprKind {
     Index,      // kids[0][kids[1]]
     Cast,       // kids[0] as type
     StructLit,  // text: struct name; fieldNames[i] = kids[i]
-    ArrayLit,   // [a, b, c]: kids are the elements
+    ArrayLit,   // [a, b, c]: kids are the elements; with op ":" a map literal {k: v, ..}: kids are key, value, key, ..
+                // (design note 126; where a List<T> or a Map<K, V> is wanted the checker makes it a Query that fills one)
     Slice,      // kids[0][kids[1] .. kids[2]]: kids[1] or kids[2] may be null (`a[..n]`, `a[i..]`)
     IsType,     // kids[0] is T: `type` is T; `text` names the struct it is seen as, in `if (x is T name)`
     Lambda,     // (T a, U b) => expr, (a, b) => { ... }, own (..) => ..: `lambda`; after checking, kids are the names it
@@ -516,6 +517,7 @@ struct GlobalDecl {
     // stays false: it is data in memory, indexed at run time, not a number folded in)
     bool constArray = false;
     std::string name;
+    std::string shownName;  // a constant array declared inside a function (design note 155): its name as written
     int line = 0;
     int col = 0;
     std::unique_ptr<TypeRef> type;  // null: from the value

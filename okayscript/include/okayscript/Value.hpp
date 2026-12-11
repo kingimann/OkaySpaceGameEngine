@@ -68,11 +68,14 @@ void SetHandleHooks(HandleNameFn name, HandleAliveFn alive);
 std::string HandleName(std::uint64_t id);
 bool HandleAlive(std::uint64_t id);
 
+struct ValueList;
+struct ValueMap;
+
 class Value {
 public:
-    using Array = std::vector<Value>;
+    using Array = ValueList;   // a std::vector<Value> (below)
     using ArrayRef = std::shared_ptr<Array>;
-    using Map = std::map<std::string, Value>;
+    using Map = ValueMap;      // a std::map<std::string, Value> (below)
     using MapRef = std::shared_ptr<Map>;
 
     Value() : m_data(Number{0}) {}
@@ -90,9 +93,9 @@ public:
 
     static Value Color(float r, float g, float b, float a = 1.0f) { return Value(Color4{r, g, b, a}); }
     static Value Object(std::uint64_t id) { return Value(Handle{id}); }
-    static Value MakeArray() { return Value(std::make_shared<Array>()); }
-    static Value MakeMap() { return Value(std::make_shared<Map>()); }
-    static Value List(std::vector<Value> items) { return Value(std::make_shared<Array>(std::move(items))); }
+    static Value MakeArray();
+    static Value MakeMap();
+    static Value List(std::vector<Value> items);
     static Value Int(std::int64_t i) { Value v; v.m_data = Int64{i}; return v; }
     /// A whole number of the typed number model (an unsigned long passes its bits).
     static Value Int(std::int64_t i, IntKind kind) { Value v; v.m_data = Int64{i, kind}; return v; }
@@ -166,5 +169,24 @@ public:
 private:
     std::variant<Number, bool, Vec3, std::string, ArrayRef, MapRef, Handle, Color4, Int64, Real> m_data;
 };
+
+/// A list's items. `itemKind` is the type every item must have (a VarKind: KI32 for `List<int> xs = ..`, KString for
+/// `List<string>`; KAny, the default, holds anything): the typed number model of `okayscript script` converts and
+/// checks each item put in (design note 126). The engine's rules never set it.
+struct ValueList : std::vector<Value> {
+    using std::vector<Value>::vector;
+    ValueList() = default;
+    ValueList(std::vector<Value> items) : std::vector<Value>(std::move(items)) {}
+    ValueList& operator=(const std::vector<Value>& items) { std::vector<Value>::operator=(items); return *this; }
+    unsigned char itemKind = 0;
+};
+/// A map's entries. `valueKind` is the type every value must have (`Map<string, int> m = ..`), as ValueList's itemKind.
+struct ValueMap : std::map<std::string, Value> {
+    using std::map<std::string, Value>::map;
+    unsigned char valueKind = 0;
+};
+inline Value Value::MakeArray() { return Value(std::make_shared<Array>()); }
+inline Value Value::MakeMap() { return Value(std::make_shared<Map>()); }
+inline Value Value::List(std::vector<Value> items) { return Value(std::make_shared<Array>(std::move(items))); }
 
 } // namespace okayscript

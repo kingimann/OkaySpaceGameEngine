@@ -126,7 +126,7 @@ struct ParticleCurve {
 /// Deterministic for a given seed. Particles are drawn as
 /// small world-space quads (position + size + colour), so the renderer only
 /// needs those three fields and nothing here breaks the existing draw path.
-class ParticleSystem : public Behaviour {
+class ParticleSystem final : public Behaviour {
 public:
     /// Where new particles spawn and which way they're flung.
     ///   Point  — all from the emitter origin (classic).
@@ -199,6 +199,35 @@ public:
     enum class RenderMode { Billboard, Stretch };
     RenderMode renderMode = RenderMode::Billboard;
     float stretchScale = 0.15f;   // length added per unit of speed
+
+    // ---- Light on the particles (OkayRenderer, round 10; docs/rendering/okay_renderer.md "Round 10") ----
+    /// How much the scene's light colours the particles. 1 = lit like smoke, dust, rain or snow: the sun, the lamps in
+    /// reach and the ambient light, brighter on the side that faces each light. 0 = they shine by themselves, as they
+    /// always did (fire, sparks, magic). Between: a mix of both.
+    float lighting = 1.0f;
+    /// Lit particles in the sun's shadow lose the sun's light (a smoke column half in a building's shadow).
+    bool  receiveShadows = true;
+    /// Soft edges: a particle fades out over this many metres where it meets the ground or an object, instead of
+    /// being cut off along a hard line. 0 = the hard line.
+    float softness = 0.3f;
+    /// Round 12: the particles block part of the sun's and the lamps' light (a puff lets through 1 - its opacity), so
+    /// smoke and dust cast soft, partial shadows. Off for what glows (fire, sparks, magic) and thin streaks (rain).
+    bool  castShadows = true;
+
+    // ---- Flipbook (round 15; docs/rendering/okay_renderer.md "Round 15" (b)) ----
+    /// The picture is a grid of frames, sheetColumns across and sheetRows down, read left to right and top to bottom
+    /// (fire, smoke or explosion sheets). Each particle plays the frames over its life, sheetCycles times. 1 x 1: the
+    /// whole picture, as before.
+    int   sheetColumns = 1;
+    int   sheetRows = 1;
+    float sheetCycles = 1.0f;
+    /// Mix each frame into the next as the particle ages, so the animation runs smoothly instead of stepping (OkayRenderer;
+    /// the old renderers step).
+    bool  sheetBlend = true;
+    /// The frame grid held to 1..64 a side; whether the picture is a flipbook (more than one frame).
+    int SheetColumns() const { return sheetColumns < 1 ? 1 : (sheetColumns > 64 ? 64 : sheetColumns); }
+    int SheetRows() const { return sheetRows < 1 ? 1 : (sheetRows > 64 ? 64 : sheetRows); }
+    bool Flipbook() const { return SheetColumns() * SheetRows() > 1; }
 
     // ---- Over-lifetime ----
     Color endColor = Color::White;
@@ -317,9 +346,13 @@ public:
         noiseStrength = 0.0f; noiseFrequency = 1.0f; noiseScroll = 0.5f;
         orbitSpeed = 0.0f; orbitAxis = {0.0f, 1.0f, 0.0f}; vortexStrength = 0.0f; vortexPull = 0.0f;
         collision = false; collideTerrain = false;
+        // Smoke, rain, snow and dust take the scene's light; what glows by itself (below) does not.
+        lighting = 1.0f; receiveShadows = true; softness = 0.3f; castShadows = true;
         auto& G = colorGradient;
         switch (which) {
             case Preset::Fire:   // rising tongues: white-hot core -> orange -> red smoke, flickering
+                lighting = 0.0f;   // it shines by itself
+                castShadows = false;   // (light, not smoke: no shadow)
                 emissionRate = 60; maxParticles = 400;
                 shape = Shape::Circle; shapeRadius = 0.25f;
                 startLifetime = 0.9f; startLifetimeRandom = 0.3f;
@@ -347,6 +380,8 @@ public:
                 rotationSpeed = 20.0f; startRotationRandom = 180.0f;
                 break;
             case Preset::Sparks: // fast streaks that arc down under gravity and cool
+                lighting = 0.0f; softness = 0.0f;   // glowing, and too thin for a soft edge
+                castShadows = false;
                 emissionRate = 90; maxParticles = 500;
                 startLifetime = 0.6f; startLifetimeRandom = 0.2f;
                 startSize = 0.08f; startSizeRandom = 0.03f;
@@ -358,6 +393,8 @@ public:
                 renderMode = RenderMode::Stretch;
                 break;
             case Preset::Explosion: // one big burst every 2 s: flash -> fireball -> drifting smoke
+                lighting = 0.0f;   // the fireball shines by itself (its last smoke with it: one setting per system)
+                castShadows = false;
                 emissionRate = 0; maxParticles = 300;
                 burstCount = 150; burstTime = 0.0f; duration = 2.0f; loop = true;
                 shape = Shape::Sphere; shapeRadius = 0.3f;
@@ -373,6 +410,8 @@ public:
                 noiseStrength = 0.5f; noiseFrequency = 1.0f; noiseScroll = 0.8f;
                 break;
             case Preset::Rain:   // fast streaks falling through a wide box
+                softness = 0.0f;   // thin streaks: a soft edge would only hide them near the ground
+                castShadows = false;   // (and too thin for a shadow worth drawing)
                 emissionRate = 300; maxParticles = 2000;
                 shape = Shape::Box; boxSize = {12, 0.1f, 12};
                 startLifetime = 1.6f; startLifetimeRandom = 0.2f;
@@ -393,6 +432,8 @@ public:
                 noiseStrength = 0.5f; noiseFrequency = 0.8f; noiseScroll = 0.3f;
                 break;
             case Preset::Magic:  // violet-to-cyan motes circling and twinkling around the emitter
+                lighting = 0.0f;
+                castShadows = false;   // glowing motes
                 emissionRate = 40; maxParticles = 400;
                 shape = Shape::Sphere; shapeRadius = 0.6f;
                 startLifetime = 1.6f; startLifetimeRandom = 0.5f;
@@ -427,7 +468,11 @@ public:
         Restart();
     }
 
+    /// The seconds of the last Update (runtime; the renderer's motion picture moves each particle back by its velocity
+    /// times this, round 12).
+    float LastStep() const { return m_lastStep; }
     void Update(float dt) override {
+        m_lastStep = std::isfinite(dt) && dt > 0.0f ? dt : 0.0f;
         EnsurePool();   // Max Particles (or the game's particle limit) changed since the pool was made
 
         // Track the emitter's motion: its velocity (for inheritVelocity) and, in
@@ -735,6 +780,7 @@ private:
     bool  m_burstFired = false;
     Random m_rng;
     // Emitter motion tracking (inheritVelocity + Local space).
+    float m_lastStep = 0.0f;   // round 12: LastStep()
     float m_time = 0.0f;       // total simulated seconds (scrolls the noise field)
     bool  m_hasLast = false;
     Vec3  m_lastOrigin{0.0f, 0.0f, 0.0f};

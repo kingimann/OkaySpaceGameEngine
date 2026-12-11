@@ -1,0 +1,23 @@
+// `Find` with `?? other` on both sides (design note 130): an item that was found is kept even when it is 0, 0.0
+// or false; `other` only when nothing was found.
+List<long> xs = [0, 3, 5]
+print(xs.Find((x) => x == 0) ?? 9)
+print(xs.Find((x) => x > 100) ?? 9)
+print(xs.Find((x) => x > 1) ?? 9)
+List<bool> bs = [false]
+print(bs.Find((b) => !b) ?? true)
+List<double> ds = [0.0, 2.5]
+print(ds.Find((d) => d < 1.0) ?? 7.5)
+print(ds.Find((d) => d > 9.0) ?? 7.5)
+List<char> cs = ['a', 'b']
+print(cs.Find((c) => c == 'b') ?? 'z')
+struct P {
+    public long x
+}
+List<P> ps = [P { x = 0 }, P { x = 4 }]
+print((ps.Find((p) => p.x == 0) ?? P { x = 9 }).x)
+print((ps.Find((p) => p.x == 5) ?? P { x = 9 }).x)
+long n = 0
+List<long> ys = [n]
+var got = ys.Find((x) => x == n) ?? 1
+print(got + 1)

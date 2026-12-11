@@ -686,7 +686,7 @@ View FrameView(const Bounds& box, float yaw, float pitch, float fovDegrees, floa
     if (!(aspect > 0.05f && aspect < 20.0f)) aspect = 16.0f / 9.0f;
     const Vec3 c = box.IsEmpty() || !Finite(box.center) ? Vec3{0, 0, 0} : box.center;
     Vec3 half = box.IsEmpty() || !Finite(box.extents) ? Vec3{5, 5, 5} : box.extents;
-    for (float* h : {&half.x, &half.y, &half.z}) *h = std::min(1.0e6f, std::max(0.15f, *h));
+    for (float* h : {&half.x, &half.y, &half.z}) *h = std::min(1.0e6f, std::max(0.02f, *h));   // 2 cm: a mug or a coin still fills the picture
     const float vHalf = fovDegrees * 0.5f * Mathf::Deg2Rad;
     const float tanV = std::tan(vHalf), tanH = tanV * aspect;
     const float yr = yaw * Mathf::Deg2Rad, pr = pitch * Mathf::Deg2Rad;
@@ -699,7 +699,7 @@ View FrameView(const Bounds& box, float yaw, float pitch, float fovDegrees, floa
     const float rl = right.Magnitude();
     right = rl > 1e-4f ? right * (1.0f / rl) : Vec3{1, 0, 0};
     const Vec3 up{right.y * dir.z - right.z * dir.y, right.z * dir.x - right.x * dir.z, right.x * dir.y - right.y * dir.x};
-    float dist = 0.3f;
+    float dist = 0.05f;
     for (int i = 0; i < 8; ++i) {
         const Vec3 p{(i & 1) ? half.x : -half.x, (i & 2) ? half.y : -half.y, (i & 4) ? half.z : -half.z};
         const float along = Vec3::Dot(p, dir), side = std::fabs(Vec3::Dot(p, right)), rise = std::fabs(Vec3::Dot(p, up));

@@ -64,7 +64,7 @@ std::uint64_t MaterialKey(const MeshRenderer& mr) {
         {mr.subsurfaceColor.g, 0.35f}, {mr.subsurfaceColor.b, 0.25f}, {mr.thickness, 0.1f}, {mr.anisotropy, 0.0f},
         {mr.anisotropyRotation, 0.0f}, {mr.emissiveStrength, 1.0f}, {mr.emissiveNits, 0.0f}, {mr.transmission, 0.0f},
         {mr.ior, 1.5f}, {mr.attenuationColor.r, 1.0f}, {mr.attenuationColor.g, 1.0f}, {mr.attenuationColor.b, 1.0f},
-        {mr.attenuationDistance, 0.0f}};
+        {mr.attenuationDistance, 0.0f}, {mr.subsurfaceRadius, 0.01f}};   // (round 13's Light Spread last: the older places stay)
     for (std::uint64_t i = 0; i < sizeof rich / sizeof rich[0]; ++i)
         if (rich[i][0] != rich[i][1]) { h = Mix(h, i + 1); h = MixF(h, rich[i][0]); }
     h = MixF(h, mr.reflectivity); h = MixF(h, mr.tiling.x); h = MixF(h, mr.tiling.y);
@@ -82,6 +82,13 @@ std::uint64_t MaterialKey(const MeshRenderer& mr) {
         ++mapPlace;
         if (!m->empty()) { h = Mix(h, mapPlace); h = Mix(h, std::hash<std::string>{}(*m)); }
     }
+    // Round 11, the height picture: its name and values only when one is set (a material without one keeps its key).
+    if (!mr.heightMap.empty()) {
+        h = Mix(h, 200); h = Mix(h, std::hash<std::string>{}(mr.heightMap)); h = MixF(h, mr.heightScale);
+        h = Mix(h, (mr.heightShadows ? 1u : 0u) | (mr.heightClipEdges ? 2u : 0u));
+    }
+    // Round 12, a cut-out material: its level only when set (a material without one keeps its key).
+    if (mr.alphaCutoff != 0.0f) { h = Mix(h, 300); h = MixF(h, mr.alphaCutoff); }
     return h;
 }
 
@@ -217,10 +224,17 @@ const Mesh* Frame::ShadowCasterAnyView(const GameObject* go, const GameObject* i
 }
 
 const Mesh* Frame::OpaqueAnyView(const GameObject* go, const GameObject* ignore, const MeshRenderer** mrOut) const {
+    const MeshRenderer* mr = nullptr;
+    const Mesh* mesh = SolidAnyView(go, ignore, &mr);
+    if (!mesh || mr->Blended()) return nullptr;   // transparent meshes don't cast (a cut-out one does)
+    if (mrOut) *mrOut = mr;
+    return mesh;
+}
+
+const Mesh* Frame::SolidAnyView(const GameObject* go, const GameObject* ignore, const MeshRenderer** mrOut) const {
     if (!go || !go->ActiveInHierarchy() || go->firstPersonOnly || go->HiddenFromCamera(ignore)) return nullptr;
     const auto* mr = go->GetComponent<MeshRenderer>();
     if (!mr || mr->wireframe || !mr->enabled) return nullptr;
-    if (mr->color.a < 0.999f) return nullptr;   // transparent meshes don't cast
     const Mesh* mesh = ShadowMesh(go, mr);
     if (!mesh || mesh->vertices.empty() || mesh->triangles.size() < 3) return nullptr;   // LOD dropped it, or nothing to draw
     if (mrOut) *mrOut = mr;
@@ -273,7 +287,7 @@ const Frame& Build(const Scene& scene, const Mat4& vp, const Vec3& eye, int view
                 if (!go || !go->ActiveInHierarchy()) continue;
                 auto* oc = go->GetComponent<Occluder>();
                 auto* mr = go->GetComponent<MeshRenderer>();
-                if (!oc || !mr || !mr->enabled || mr->wireframe || mr->color.a < 0.999f) continue;
+                if (!oc || !mr || !mr->enabled || mr->wireframe || mr->Blended() || mr->CutOut()) continue;
                 if (CulledByFrustum(fr, go, mr)) continue;
                 const Mesh& mesh = mr->DisplayMesh();
                 if (mesh.triangles.size() < 3) continue;
@@ -321,7 +335,7 @@ const Frame& Build(const Scene& scene, const Mat4& vp, const Vec3& eye, int view
         c.lod = lod; c.box = WorldBox(go, *mesh);
         const bool skinned = go->GetComponent<SkinnedMesh>() || go->GetComponent<Character>();
         const bool movingUv = mr->uvScroll.x != 0.0f || mr->uvScroll.y != 0.0f;
-        const bool opaque = mr->color.a >= 0.999f;
+        const bool opaque = !mr->Blended();
         const bool planar = mr->groundShadow && mr->castShadows && !ShadowsEnabled();
         anyPlanar = anyPlanar || planar;
         c.batchable = opaque && !skinned && !movingUv && !mr->outline && !mr->triplanar && !planar
@@ -449,7 +463,7 @@ const Frame& Build(const Scene& scene, const Mat4& vp, const Vec3& eye, int view
         for (std::size_t i = 0; i < keys.size(); ++i) {
             const Item& it = st.frame.items[i];
             optimize::DrawItem& d = keys[i];
-            d.transparent = !(it.mr && it.mr->color.a >= 0.999f);
+            d.transparent = !it.mr || it.mr->Blended();
             d.stateKey = it.mr && it.mr->shader == MeshRenderer::Shader::Custom
                          ? (std::hash<std::string>{}(it.mr->customShader) | 1u) : 0u;   // the program: main, or a custom one
             const std::uint64_t mk = it.materialKey;

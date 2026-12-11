@@ -1320,7 +1320,11 @@ private:
         }
         case ExprKind::Name: {
             int raw = Lookup(e.text);
-            if (raw <= -2) return localConsts[static_cast<std::size_t>(-2 - raw)].value;
+            auto notText = [&](const ConstInfo& c) {  // design note 150
+                if (c.isText) FailAt("OS2020", e, "`" + e.text + "` is a text constant: " + sizeWhat_ + " is a whole number");
+                return c.value;
+            };
+            if (raw <= -2) return notText(localConsts[static_cast<std::size_t>(-2 - raw)]);
             if (raw == -1)
                 if (const Type* cv = ConstParamValue(e.text)) {  // a `const` type parameter (note 122)
                     if (!cv->elem->IsInt())  // note 123: a `const bool` or `const char` one
@@ -1331,12 +1335,15 @@ private:
             auto it = ms.consts.find(e.text);
             if (raw == -1 && it != ms.consts.end()) {
                 EnsureConst(it->second);
-                return P.consts[static_cast<std::size_t>(it->second)].value;
+                return notText(P.consts[static_cast<std::size_t>(it->second)]);
             }
             FailAt("OS2020", e, "`" + e.text + "` is not a constant: " + sizeWhat_ + " is known while compiling");
         }
         case ExprKind::Field:
-            if (const ConstInfo* q = QualConst(e, true)) return q->value;
+            if (const ConstInfo* q = QualConst(e, true)) {
+                if (q->isText) FailAt("OS2020", e, "`" + e.text + "` is a text constant: " + sizeWhat_ + " is a whole number");
+                return q->value;
+            }
             break;
         case ExprKind::Unary:
             if (e.op == "-") return -SizeConst(*e.kids[0], ms);
@@ -1360,7 +1367,10 @@ private:
             break;
         }
         case ExprKind::Call:
-            if (AsksMeta(e)) {  // round E4: `meta.Count<T>()`, answered while compiling
+            // `SizeOf<T>()` and `AlignOf<T>()` (design note 150): constants, so an array size may be one directly
+            if (AsksMeta(e) || (e.kids.size() == 1 && e.kids[0]->kind == ExprKind::Name && e.kids[0]->typeArgs.size() == 1 &&
+                                (e.kids[0]->text == "SizeOf" || e.kids[0]->text == "AlignOf") && Lookup(e.kids[0]->text) == -1)) {
+                // round E4: `meta.Count<T>()`, answered while compiling
                 std::unique_ptr<Expr> c = CloneExpr(&e);
                 Check(*c, u64);
                 if (c->isConst) return c->value;
@@ -3571,10 +3581,47 @@ private:
     }
     // A function named as a value (section 29): {its code, no env}. Only a plain function of this program's own
     // convention, with read parameters, can be called through a value.
-    const Type* FuncName(Expr& e, int fi) {
-        const FuncInfo& g = P.funcs[static_cast<std::size_t>(fi)];
+    const Type* FuncName(Expr& e, int fi, const Type* want = nullptr) {
         auto refuse = [&](const std::string& why) { FailAt("OS2011", e, "`" + e.text + "` cannot be used as a value: " + why); };
-        if (g.isGeneric) refuse("it is generic (a value names one function; wrap a call in a lambda)");
+        if (P.funcs[static_cast<std::size_t>(fi)].isGeneric) {
+            // design note 151: `Twice<long>` names one copy of a generic function, which is a value like any function
+            const FuncInfo& tp = P.funcs[static_cast<std::size_t>(fi)];
+            const std::vector<TypeParam>& tps = tp.decl->typeParams;
+            for (const TypeParam& p : tps)
+                for (const auto& c : p.constraints)
+                    if (c && c->kind == TypeRef::Kind::Func)  // `F: (T) => R`: a copy per lambda (round E6, X12)
+                        refuse("its type parameter `" + p.name + "` is a function type, made from the lambda a call gives "
+                               "it; call it instead");
+            std::vector<const Type*> targs;
+            if (e.typeArgs.empty()) {
+                // design note 156: `(long) => long f = Twice`, a parameter or a field of a function type: the type
+                // arguments are worked out from that function type, its parameters and its result
+                const bool fromWant = want && want->kind == Type::Kind::Func && want->fparams.size() == tp.decl->params.size();
+                std::map<std::string, const Type*> got;
+                if (fromWant) {
+                    const ModScope& gms = ScopeOf(tp.module);
+                    for (std::size_t i = 0; i < want->fparams.size(); ++i)
+                        if (tp.decl->params[i].type) Unify(*tp.decl->params[i].type, want->fparams[i], tps, gms, got);
+                    if (tp.decl->result && want->fresult && want->fresult != voidT) Unify(*tp.decl->result, want->fresult, tps, gms, got);
+                }
+                for (const TypeParam& p : tps) {
+                    auto it = got.find(p.name);
+                    if (it == got.end() || p.isConst)
+                        refuse(std::string(fromWant ? "the function type it goes to does not say what `" + p.name + "` is"
+                                                    : "it is generic, and a value names one copy of it") +
+                               ": write its type arguments (`" + e.text + "<" + ParamList(tps) + ">`), or wrap a call in a lambda");
+                    targs.push_back(it->second);
+                }
+            } else {
+                if (!ArityFits(tps, e.typeArgs.size()))
+                    FailAt("OS2056", e, "`" + tp.name + "` takes " + ArityText(tps) + " (" + tp.name + "<" + ParamList(tps) +
+                                            ">), got " + std::to_string(e.typeArgs.size()));
+                targs = TypeArgList(tps, e.typeArgs, *mod, ScopeOf(tp.module), tp.name);
+            }
+            InstanceDepthCheck(e, fi, targs);
+            fi = InstFunc(fi, targs, Where(e));
+        }
+        const FuncInfo& g = P.funcs[static_cast<std::size_t>(fi)];
         if (g.cAbi) {  // its address, a C function pointer (design note 41)
             if (g.decl && g.decl->variadic) refuse("it takes `...`; a C function pointer to one is not done yet");
             for (std::size_t i = 0; i < g.params.size(); ++i)
@@ -3766,10 +3813,23 @@ private:
     // The type and value of `const [Type] name = init`: a whole number or a bool, known while compiling. Without a
     // type, a whole-number constant is like a literal: it takes the type where it is used.
     void ComputeConst(ConstInfo& c, const TypeRef* declType, Expr& init) {
+        const Type* textT = declType ? Resolve(*declType, *mod) : nullptr;
+        if ((textT && textT == strT) || (!declType && init.kind == ExprKind::Str)) {
+            // design note 150: a text constant is a literal, or another text constant (which reads as its literal)
+            Require(init, Check(init, strT), strT);
+            if (init.kind != ExprKind::Str)
+                FailAt("OS2020", init, "a text constant is a literal \"...\" or another text constant, known while "
+                                       "compiling (a variable or a call is not)");
+            c.type = strT;
+            c.isText = true;
+            c.text = init.text;
+            return;
+        }
         if (declType) {
-            const Type* t = Resolve(*declType, *mod);
+            const Type* t = textT;
             if (!IsConstType(t))
-                Fail("OS2002", declType->line, declType->col, "a constant is a number, a bool or a char, not " + t->name);
+                Fail("OS2002", declType->line, declType->col,
+                     "a constant is a number, a bool, a char or a string_view, not " + t->name);
             Require(init, Check(init, t), t);
             c.type = t;
         } else if (IsLiteralConst(init)) {
@@ -3787,10 +3847,11 @@ private:
         } else {
             c.type = Check(init, nullptr);
             if (!IsConstType(c.type))
-                FailAt("OS2002", init, "a constant is a number, a bool or a char, not " + c.type->name);
+                FailAt("OS2002", init, "a constant is a number, a bool, a char or a string_view, not " + c.type->name);
         }
-        if (!init.isConst && init.kind == ExprKind::Call && init.builtin == 0 && init.callee >= 0)
-            ConstFromCall(c, init);  // round E3 (X26): `const long K = Table(5)`, run while compiling
+        // round E3 (X26): `const long K = Table(5)`, run while compiling; design note 152: any value made of calls,
+        // constants and literals (`Table(5) + 1`, `math.Sqrt(2.0) / 2.0`)
+        if (!init.isConst && CallsSomething(init) && !NotKnownEarly(init)) ConstFromCall(c, init);
         if (!init.isConst) FailAt("OS2020", init, "`" + c.name + "` needs a value known while compiling");
         c.value = init.value;
         c.fvalue = init.fvalue;
@@ -3894,7 +3955,18 @@ private:
                     if (ContainsSlice(t))
                         Fail("OS2011", d.type->line, d.type->col,
                              "a variable of the module cannot be a slice yet (stage 5: borrows)");
-                    if (d.init) Require(*d.init, Check(*d.init, t), t);
+                    if (d.init && !d.shownName.empty()) {   // a constant array inside a function (design note 155)
+                        try {
+                            Require(*d.init, Check(*d.init, t), t);
+                        } catch (const CompileError& e) {
+                            if (e.code != "OS2001" || e.silent) throw;
+                            Fail("OS2020", e.line, e.col, "`" + d.shownName + "` needs a value known while compiling: "
+                                                          "constants, literals and calls, not a variable of the function (" +
+                                                          std::string(e.what()) + ")");
+                        }
+                    } else if (d.init) {
+                        Require(*d.init, Check(*d.init, t), t);
+                    }
                 } else {
                     t = Check(*d.init, nullptr);
                     if (t == voidT) FailAt("OS2002", *d.init, "expected a value, found void");
@@ -4067,8 +4139,8 @@ private:
             NeedPublic(P.consts[static_cast<std::size_t>(c->second)].decl->isPublic, n, t, e.line, e.col);
         } else if (g != t.globals.end()) {
             NeedPublic(P.globals[static_cast<std::size_t>(g->second)].decl->isPublic, n, t, e.line, e.col);
-        } else if (t.funcs.count(n)) {
-            Fail("OS2011", e.line, e.col, "function values are not in the language yet (stage 4)");
+        } else if (t.funcs.count(n)) {  // `alias.F` as a function value (design note 151); QualifiedName names it
+            NeedPublic(P.funcs[static_cast<std::size_t>(t.funcs.at(n))].decl->isPublic, n, t, e.line, e.col);
         } else if (t.structs.count(n)) {
             Fail("OS2001", e.line, e.col, "`" + alias + "." + n + "` is a type, not a value");
         } else {
@@ -4085,12 +4157,17 @@ private:
         if (c != t.consts.end()) {
             EnsureConst(c->second);
             const ConstInfo& ci = P.consts[static_cast<std::size_t>(c->second)];
+            if (ci.isText) return TextConstUse(e, ci);
             e.isConst = true;
             e.value = ci.value;
             e.fvalue = ci.fvalue;
             return ci.type;
         }
         auto g = t.globals.find(e.text);
+        if (g == t.globals.end()) {  // a function of that module (ResolveQualified checked it is one, and public)
+            auto f = t.funcs.find(e.text);
+            if (f != t.funcs.end()) return FuncName(e, f->second);
+        }
         EnsureGlobal(g->second);
         e.global = g->second;
         return P.globals[static_cast<std::size_t>(g->second)].type;
@@ -5828,6 +5905,7 @@ private:
             const Type* et = Check(*s.expr, want);
             if (!want && TakesTopLevelError()) ErrorType(et, s.expr->line, s.expr->col);
             if (want) Require(*s.expr, et, want);
+            if (fn && s.expr->ty && SeesText(s.expr->ty)) ReturnView(*s.expr, true, !tries.empty());   // design note 194
             Consume(*s.expr, true);
             PassError(et, s.line, s.col, "`throw`");
             flow.dead = true;
@@ -6235,8 +6313,10 @@ private:
         return nullptr;
     }
     [[noreturn]] void ConstArrayChanged(const Expr& root, const Expr& at, const std::string& how) {
-        FailAt("OS2022", at, "`" + root.text + "` is a constant array: " + how + " (copy it into a variable to change "
-                             "the copy: `var t = " + root.text + "`)");
+        const GlobalDecl& d = *P.globals[static_cast<std::size_t>(root.global)].decl;
+        const std::string& name = d.shownName.empty() ? root.text : d.shownName;   // one inside a function (note 155)
+        FailAt("OS2022", at, "`" + name + "` is a constant array: " + how + " (copy it into a variable to change "
+                             "the copy: `var t = " + name + "`)");
     }
 
     // The checked expression `e` names storage that may be changed here: a variable that is not read-only, or a
@@ -6652,6 +6732,15 @@ private:
     }
     bool IsAnyLiteral(const Expr& e) { return IsLiteralConst(e) || IsFloatLiteralConst(e); }
     bool IsConstType(const Type* t) const { return t->IsInt() || t == boolT || t->IsFloat() || t->IsChar(); }
+    // A use of a text constant (design note 150) becomes the literal itself: lowered, folded and run while compiling
+    // exactly as `"text"` written there would be.
+    const Type* TextConstUse(Expr& e, const ConstInfo& c) {
+        e.kind = ExprKind::Str;
+        e.text = c.text;
+        e.qual.clear();
+        e.kids.clear();
+        return strT;
+    }
 
     // ---- float constants. A float is held as its IEEE 754 bits; arithmetic on constants is done at the type's own
     // precision (float results are rounded to float after each step), and an overflow gives inf like the hardware does.
@@ -7113,6 +7202,7 @@ private:
             }
             if (v <= -2) {  // a local `const` that has a type
                 const ConstInfo& c = localConsts[static_cast<std::size_t>(-2 - v)];
+                if (c.isText) return TextConstUse(e, c);
                 e.isConst = true;
                 e.value = c.value;
                 e.fvalue = c.fvalue;
@@ -7128,6 +7218,7 @@ private:
             if (v == -1 && ci != mod->consts.end()) {
                 EnsureConst(ci->second);
                 const ConstInfo& c = P.consts[static_cast<std::size_t>(ci->second)];
+                if (c.isText) return TextConstUse(e, c);
                 e.isConst = true;
                 e.value = c.value;
                 e.fvalue = c.fvalue;
@@ -7141,8 +7232,15 @@ private:
             }
             if (v < 0) {
                 int fi = FindNamed(e.text, *mod, kFindFunc, e.line, e.col);
-                if (fi >= 0) return FuncName(e, fi);
+                if (fi >= 0) return FuncName(e, fi, want);
                 if (e.text == "None") return NoneValue(e, want);  // round E1 (X13)
+                if (e.text == "os" || e.text == "arch") {  // design note 157 (C-18): the build values as text
+                    e.kind = ExprKind::Str;
+                    e.text = e.text == "os" ? (target == Target::WindowsX64 ? "windows" : "linux")
+                                            : (target == Target::LinuxArm64 ? "arm64" : "x64");
+                    e.qual.clear();
+                    return strT;
+                }
                 if (mod->imports.count(e.text))
                     Fail("OS2001", e.line, e.col, "`" + e.text + "` is a module, not a value");
                 DefaultUnseenField(e.text, e.line, e.col);
@@ -7180,7 +7278,10 @@ private:
         case ExprKind::Binary: return Binary(e, want);
         case ExprKind::Lambda: return LambdaExpr(e, want);
         case ExprKind::IsType: return IsType(e);
-        case ExprKind::Call: return e.spawn ? Spawn(e) : AsyncCall(e, Call(e));
+        case ExprKind::Call: {
+            callWant_ = want;  // design note 151: a generic call may work out a type parameter from its result's place
+            return e.spawn ? Spawn(e) : AsyncCall(e, Call(e));
+        }
         case ExprKind::Await: return Await(e);
         case ExprKind::Field: {
             if (e.caseField >= 0) return CaseFieldRead(e);  // round E3: f.Get(v) over a case's values
@@ -7339,6 +7440,7 @@ private:
             return bt == strT ? strT : SliceOf(bt->elem);
         }
         case ExprKind::ArrayLit: {
+            if (e.op == ":" || CollectionKind(want) == 1) return CollectionLiteral(e, want);  // design note 126
             const Type* elemWant = want && (want->kind == Type::Kind::Array || want->kind == Type::Kind::Slice) ? want->elem : nullptr;
             if (e.kids.empty()) Fail("OS2002", e.line, e.col, "an array needs at least one value");
             const Type* et = elemWant;
@@ -7509,13 +7611,22 @@ private:
         }
         if (WrapOpName(op)) {  // round E1 (X23): `+%` `-%` `*%` wrap (two's complement), also in a debug build
             const Type* t = nullptr;
+            // a literal beside a whole number takes its type; one that cannot (`x +% 1.5`) is the mix of the two (it
+            // was compiled as the double's bits read as a whole number; design note 146)
             if (IsAnyLiteral(l) && !IsAnyLiteral(r)) {
                 t = Check(r, want);
-                if (t->IsInt()) Check(l, t);
+                if (t->IsInt()) {
+                    const Type* lt = Check(l, t);
+                    if (lt != t) t = Unify(e, lt, t);
+                }
             } else {
                 t = Check(l, want);
-                if (t->IsInt() && IsAnyLiteral(r)) Check(r, t);
-                else if (t->IsInt()) t = Unify(e, t, Check(r, want));
+                if (t->IsInt() && IsAnyLiteral(r)) {
+                    const Type* rt = Check(r, t);
+                    if (rt != t) t = Unify(e, t, rt);
+                } else if (t->IsInt()) {
+                    t = Unify(e, t, Check(r, want));
+                }
             }
             if (t->kind == Type::Kind::Param) return ParamBinary(e, want);
             if (!t->IsInt())
@@ -7837,8 +7948,20 @@ private:
             if (ThisField(name) && ToThisField(callee)) return Call(e);  // a field holding a function value: this.f(..)
             if (mod->globals.count(name) && !mod->funcs.count(name)) return CallVariable(e);  // a module variable
             if (name == "print" && !mod->funcs.count(name)) {
-                if (nargs > 1)
-                    Fail("OS2005", callee.line, callee.col, "`print` takes 1 argument, got " + std::to_string(nargs));
+                if (nargs > 1) {
+                    // `print(a, b, c)` writes the values with a space between them, as the script VM does (design note
+                    // 191): it is `print($"{a} {b} {c}")`, so each value is written as a hole of an interpolated string
+                    auto text = std::make_unique<Expr>(MakeNode(ExprKind::Interp, e.kids[1]->line, e.kids[1]->col));
+                    for (std::size_t i = 1; i < e.kids.size(); ++i) {
+                        text->fieldNames.push_back(i == 1 ? "" : " ");
+                        text->kids.push_back(std::move(e.kids[i]));
+                        text->marks.push_back(FormatMarks{});
+                    }
+                    text->fieldNames.push_back("");
+                    e.kids.resize(1);
+                    e.kids.push_back(std::move(text));
+                    nargs = 1;
+                }
                 if (nargs == 0) {
                     e.callee = printFn["PrintNewline"];
                     return voidT;
@@ -9526,7 +9649,7 @@ private:
                           ? P.funcs[static_cast<std::size_t>(t->lambdaFn)].envSize : 0;
             return u64;
         }
-        if (name == "SizeOf" || name == "NeedsCleanup") {
+        if (name == "SizeOf" || name == "NeedsCleanup" || name == "AlignOf") {
             if (callee.typeArgs.size() != 1)
                 Fail("OS2056", callee.line, callee.col, "`" + name + "` takes one type argument: " + name + "<T>()");
             if (nargs != 0) Fail("OS2005", callee.line, callee.col, "`" + name + "<T>()` takes no arguments");
@@ -9535,9 +9658,9 @@ private:
             e.isConst = true;
             if (t->kind == Type::Kind::Struct) Layout(t->structId);
             if (t->kind == Type::Kind::Enum) LayoutEnum(t->enumId);
-            if (name == "SizeOf") {
+            if (name == "SizeOf" || name == "AlignOf") {  // AlignOf: design note 150
                 e.builtin = kSizeOf;
-                e.value = t->size;
+                e.value = name == "SizeOf" ? t->size : t->align;
                 return u64;
             }
             e.builtin = kNeedsCleanup;
@@ -10164,7 +10287,8 @@ private:
     std::vector<const Type*> TypeArgsOf(Expr& e, const Expr& callee, const std::vector<TypeParam>& tps,
                                         const std::vector<const TypeRef*>& params, std::size_t first,
                                         const ModScope& gms, const std::string& shown, std::vector<const Type*>& pre,
-                                        const std::map<std::string, const Type*>* outer = nullptr) {
+                                        const std::map<std::string, const Type*>* outer = nullptr,
+                                        const TypeRef* resultPat = nullptr, const Type* resultWant = nullptr) {
         std::size_t nargs = e.kids.size() - 1;
         pre.assign(nargs, nullptr);
         std::vector<const Type*> targs;
@@ -10193,6 +10317,7 @@ private:
                 }
                 Unify(pr, pre[i], tps, gms, got);
             }
+            if (pass == 0) ResultPlaceTypes(tps, gms, resultPat, resultWant, got);  // before literals decide (note 151)
         }
         // round E6: a lambda whose parameter types are left out (`(x) => x > 3`) gets them from the parameter's function
         // type once the other arguments have told what its type parameters are; its result then tells the rest
@@ -10231,6 +10356,7 @@ private:
                 Unify(*params[first + i], pre[i], tps, gms, got);
             }
         }
+        ResultPlaceTypes(tps, gms, resultPat, resultWant, got);
         for (const TypeParam& tp : tps) {
             auto it = got.find(tp.name);
             if (it == got.end() && tp.constDefault) {  // design note 123: `Mark()` with `const char C = '-'`
@@ -10258,6 +10384,20 @@ private:
         return targs;
     }
 
+    // Design note 151: what the arguments (other than bare literals) leave open, the place the result goes may tell
+    // (`long x = Make()`, `List<int> xs = Empty()`, `long big = Id(3000000000)`); an argument that is not a literal wins
+    // where both speak, and a mismatch is reported at the argument as before.
+    void ResultPlaceTypes(const std::vector<TypeParam>& tps, const ModScope& gms, const TypeRef* resultPat,
+                          const Type* resultWant, std::map<std::string, const Type*>& got) {
+        if (!resultPat || !resultWant || resultWant == voidT) return;
+        for (const TypeParam& tp : tps)
+            if (!got.count(tp.name) && !tp.isConst) {
+                std::map<std::string, const Type*> fromResult;
+                Unify(*resultPat, resultWant, tps, gms, fromResult);
+                for (const auto& kv : fromResult) got.emplace(kv.first, kv.second);
+                return;
+            }
+    }
     static bool IsTypeParamName(const std::string& name, const std::vector<TypeParam>& tps) {
         for (const TypeParam& tp : tps)
             if (tp.name == name) return true;
@@ -10285,7 +10425,8 @@ private:
     // The instance of the generic function (or, round E6, generic method: `method`, whose struct's type parameters are
     // bound already) that a call uses: the arguments counted, the type arguments written or worked out from them (the
     // arguments checked on the way are left in `pre`).
-    int GenericCall(Expr& e, int idx, const Expr& callee, const std::string& shown, std::vector<const Type*>& pre, bool method) {
+    int GenericCall(Expr& e, int idx, const Expr& callee, const std::string& shown, std::vector<const Type*>& pre, bool method,
+                    const Type* want = nullptr) {
         const FuncInfo& tp = P.funcs[static_cast<std::size_t>(idx)];
         const std::size_t nargs = e.kids.size() - 1;
         if (nargs > tp.decl->params.size() || nargs < RequiredArgs(tp, 0))
@@ -10305,7 +10446,7 @@ private:
         std::vector<const Type*> targs;
         try {
             targs = TypeArgsOf(e, callee, tp.decl->typeParams, params, 0, ScopeOf(tp.module), method ? tp.display : tp.name,
-                               pre, method ? &tp.tbind : nullptr);
+                               pre, method ? &tp.tbind : nullptr, tp.decl->result.get(), want);
         } catch (...) {
             taskArg_ = nullptr;
             throw;
@@ -10521,12 +10662,15 @@ private:
              what + " takes its arguments by position only: leave out `" + (i < e.argNames.size() ? e.argNames[i] : "") + ":`");
     }
 
+    const Type* callWant_ = nullptr;  // the type the place of the call being checked wants (null: none), for its result
     const Type* CallFunction(Expr& e, int idx, const Expr& callee, const std::string& name) {
+        const Type* want = callWant_;
+        callWant_ = nullptr;
         NameArgs(e, ParamsOf(*P.funcs[static_cast<std::size_t>(idx)].decl), name, callee.line, callee.col);
         std::size_t nargs = e.kids.size() - 1;
         std::vector<const Type*> pre;
         if (P.funcs[static_cast<std::size_t>(idx)].isGeneric) {
-            idx = GenericCall(e, idx, callee, name, pre, false);
+            idx = GenericCall(e, idx, callee, name, pre, false, want);
         } else if (!callee.typeArgs.empty()) {
             Fail("OS2056", callee.line, callee.col, "`" + name + "` takes no type arguments");
         }
@@ -12112,25 +12256,37 @@ private:
         for (int r : roots)
             if (r != target) AddRoot(tv.viewRoots, r);
     }
-    // `return v` of a value that can hold a view: only views of what the caller gave (parameters, captures).
-    void ReturnView(const Expr& e) {
+    // `return v` of a value that can hold a view: only views of what the caller gave (parameters, captures). `throw v`
+    // too (design note 194: `throw r.Fail($"..")` threw an error whose `string_view` looked into a string that had
+    // ended, and the message printed garbage): a new string ends with the statement even when a `try` of this function
+    // catches it (`local`), and when it leaves the function the rules of `return` hold.
+    void ReturnView(const Expr& e, bool isThrow = false, bool local = false) {
         std::vector<int> roots;
         ViewRoots(e, roots);
         const bool sl = e.ty && HoldsSlice(e.ty);  // round E6: a slice's words
+        const std::string does = isThrow ? "this throws an error holding a view of " : "this returns a view of ";
+        const std::string give = isThrow ? "give the error a string (string(..)) instead" : "return a string (string(..)) instead";
         for (int r : roots) {
             if (r == kRootShared || r == kRootCaller) continue;  // the caller's (an object it gave is shared there)
-            if (r == kRootFrame)
-                FailAt("OS2157", e, "this returns a view of an array made here, which ends with this function: return a List "
-                                    "(`.ToList()`) instead");
             if (r == kRootTemp)
-                FailAt("OS2157", e, sl ? "this returns a view of a new List or array that ends with this statement: return "
-                                         "a List (`.ToList()`) instead"
-                                       : "this returns a view of a new string that ends with this statement: return a string "
-                                         "(string(..)) instead");
+                FailAt("OS2157", e, sl ? does + "a new List or array that ends with this statement: " +
+                                             (isThrow ? "give it a List (`.ToList()`) instead" : "return a List (`.ToList()`) instead")
+                                       : does + "a new string that ends with this statement: " + give);
+            if (local) continue;  // caught in this function: its variables are still there
+            if (r == kRootFrame)
+                FailAt("OS2157", e, does + "an array made here, which ends with this function: " +
+                                        (isThrow ? "give it a List (`.ToList()`) instead" : "return a List (`.ToList()`) instead"));
+            if (isThrow && !OutsideForReturn(r)) {
+                // a thrown error: refused when it looks into a string or list variable of this function itself; a
+                // struct or an enum variable a call was given (`r.Fail("..")`) is passed, as the call's result may
+                // only be said to look into it (no per-function summary yet, design note 194)
+                const Type* vt = fn->vars[static_cast<std::size_t>(r)].type;
+                if (vt && !IsTextString(vt) && (vt->kind == Type::Kind::Struct || vt->kind == Type::Kind::Enum) && !vt->isClass) continue;
+            }
             if (!OutsideForReturn(r))
-                FailAt("OS2157", e, "this returns a view of `" + fn->vars[static_cast<std::size_t>(r)].name + "`, which ends "
-                                    "with this function: " + (sl ? std::string("return a List (`.ToList()`) instead, or take the items as a parameter")
-                                                                 : std::string("return a string (string(..)) instead, or take the text as a parameter")));
+                FailAt("OS2157", e, does + "`" + fn->vars[static_cast<std::size_t>(r)].name + "`, which ends "
+                                    "with this function: " + (sl ? std::string(isThrow ? "give it a List (`.ToList()`) instead" : "return a List (`.ToList()`) instead") + ", or take the items as a parameter"
+                                                                 : give + ", or take the text as a parameter"));
         }
     }
     // v changed, moved or was lent with `ref`: the variables that look into it cannot be read until they are set again.
@@ -12561,13 +12717,18 @@ private:
         return n == "Keep" || n == "Convert" || n == "Indexed" || n == "First" || n == "After" || n == "Reversed" ||
                n == "Paired";
     }
+    // Design note 126: `Count` and `Find`, the names the script VM and the roadmap use, are CountOf and FindFirst.
+    static std::string QueryOpName(const std::string& n) {
+        return n == "Count" ? "CountOf" : n == "Find" ? "FindFirst" : n;
+    }
     static bool QueryResultOp(const std::string& n) {
-        return n == "Total" || n == "Combine" || n == "CountOf" || n == "Any" || n == "All" || n == "FindFirst" ||
+        return n == "Count" || n == "Find" || n == "Total" || n == "Combine" || n == "CountOf" || n == "Any" || n == "All" || n == "FindFirst" ||
                n == "IndexOf" || n == "Smallest" || n == "Largest" || n == "SmallestBy" || n == "LargestBy" ||
                n == "ToList" || n == "Sorted" || n == "SortedBy" || n == "Unique" || n == "Grouped" || n == "Joined";
     }
     struct QStep {
-        std::string op;
+        std::string op;       // the step (QueryOpName: CountOf for `Count`)
+        std::string written;  // the name as written
         Expr* call = nullptr;
         std::size_t args() const { return call->kids.size() - 1; }
         Expr& arg(std::size_t i) const { return *call->kids[i + 1]; }
@@ -12602,7 +12763,8 @@ private:
                (QueryViewOp(cur->kids[0]->text) || QueryResultOp(cur->kids[0]->text)) && !cur->tryKind && !cur->spawn &&
                cur->kids[0]->typeArgs.empty() && !NamesNoValue(*cur->kids[0]->kids[0])) {
             QStep st;
-            st.op = cur->kids[0]->text;
+            st.written = cur->kids[0]->text;
+            st.op = QueryOpName(st.written);
             st.call = cur;
             steps.insert(steps.begin(), st);
             cur = cur->kids[0]->kids[0].get();
@@ -13256,7 +13418,7 @@ private:
         for (const QStep& st : q.steps)
             if (!QueryViewOp(st.op)) return false;  // a result (`xs.Keep(..).ToList()`) is a value: walked as one
         QSource src;
-        if (!QuerySourceOf(*srcE, q.steps[0].op, src)) return false;
+        if (!QuerySourceOf(*srcE, q.steps[0].written, src)) return false;
         src.slot = &q.steps[0].call->kids[0]->kids[0];
         if (s.byRef)
             Fail("OS2161", s.nameLine, s.nameCol, "a query's items are read: `foreach (ref ..)` changes the items of a "
@@ -13324,8 +13486,15 @@ private:
         for (std::size_t k = 0; k + 1 < q.steps.size(); ++k)
             if (!QueryViewOp(q.steps[k].op)) return nullptr;
         QSource src;
-        if (!QuerySourceOf(*srcE, q.steps[0].op, src)) return nullptr;
+        if (!QuerySourceOf(*srcE, q.steps[0].written, src)) return nullptr;
         src.slot = &q.steps[0].call->kids[0]->kids[0];
+        if (q.steps.size() == 1 && q.steps[0].op == "CountOf" && q.steps[0].args() == 0 &&
+            (src.kind == kQList || src.kind == kQMap)) {  // `xs.Count()` of a List or Map is its Length() (design note 126)
+            auto len = QCall(std::move(*src.slot), "Length", {}, *q.steps[0].call->kids[0]);
+            Expr made = std::move(*len);
+            e = std::move(made);
+            return Check(e, nullptr);
+        }
         const QStep last = q.steps.back();
         const Expr& at = *last.call->kids[0];
         if (QueryViewOp(last.op))
@@ -13612,6 +13781,75 @@ private:
     }
     const Type* CollectionArg(const Type* t, std::size_t i) const {
         return P.structs[static_cast<std::size_t>(t->structId)].targs[i];
+    }
+    // Design note 126 (one language with the script VM, roadmap point 5): `[a, b]` where a List<T> is wanted, and the
+    // map literal `{k: v, ..}` (a Map<K, V> where one is wanted; anywhere else K and V are the first entry's types).
+    // Written out as the code a person writes: a new List (room for every item, once) with each item pushed in order,
+    // or a new Map with each entry set in order (a key written twice keeps its last value, as Set does), in a hidden
+    // variable that is the value (a Query node, as a query's result is). Each item is checked against T (or K and V)
+    // where it is pushed, so a wrong one is named at its own line and column.
+    const Type* CollectionLiteral(Expr& e, const Type* want) {
+        const bool isMap = e.op == ":";
+        if (isMap) {
+            for (std::size_t i = 0; i < e.kids.size(); i += 2) {
+                const Expr& k = *e.kids[i];
+                if (k.kind == ExprKind::Name && !k.parens && k.qual.empty())
+                    FailAt("OS2002", k, "a map key that is a bare name is text in the script VM and a variable here: write "
+                                        "it in quotes (\"" + k.text + "\"), or in parentheses (`(" + k.text + ")`) for the "
+                                        "variable's value");
+            }
+            if (CollectionKind(want) != 2) {
+                if (want) FailAt("OS2002", e, "expected " + want->name + ", found a map literal");
+                if (e.kids.empty())
+                    FailAt("OS2002", e, "an empty map literal needs its type: `Map<string_view, int> m = {}`");
+                const Type* kt = Check(*e.kids[0], nullptr);
+                const Type* vt = Check(*e.kids[1], nullptr);
+                if (kt == voidT) FailAt("OS2002", *e.kids[0], "expected a value, found void");
+                if (vt == voidT) FailAt("OS2002", *e.kids[1], "expected a value, found void");
+                e.kids[0]->prechecked = e.kids[1]->prechecked = true;
+                e.kids[0]->ty = kt;
+                e.kids[1]->ty = vt;
+                want = CollectionOf("Map", {kt, vt}, e.line, e.col);
+            }
+        }
+        if (!fn)
+            FailAt("OS2165", e, std::string("a ") + (isMap ? "map" : "List") + " literal is made while the program runs: it "
+                                "cannot be the value of a module variable or a constant");
+        const Expr at = MakeNode(ExprKind::Name, e.line, e.col);
+        scopes.emplace_back();
+        const std::string lv = "$literal" + std::to_string(++queryCount_);
+        const int v = NewVar(lv, want, e.line, false, e.col);
+        MarkSet(v);  // a List or Map of all zeros is an empty one
+        std::vector<std::unique_ptr<Stmt>> all;
+        if (!isMap && !e.kids.empty()) {
+            std::vector<std::unique_ptr<Expr>> n;
+            n.push_back(MetaLiteral(ExprKind::Int, at, std::to_string(e.kids.size())));
+            all.push_back(QExprStmt(QCall(QName(lv, at), "Reserve", std::move(n), at), at));
+        }
+        // text written in quotes where the items are `string`s is made one (`string("a")`), as the script VM's text is
+        auto item = [&](std::unique_ptr<Expr> x, const Type* t) {
+            if (x->kind != ExprKind::Str || !IsTextString(t)) return x;
+            auto c = std::make_unique<Expr>(MakeNode(ExprKind::Call, x->line, x->col));
+            c->kids.push_back(QName("string", *x));
+            c->kids.push_back(std::move(x));
+            return c;
+        };
+        for (std::size_t i = 0; i < e.kids.size(); i += isMap ? 2 : 1) {
+            std::vector<std::unique_ptr<Expr>> a;
+            a.push_back(item(std::move(e.kids[i]), CollectionArg(want, 0)));
+            if (isMap) a.push_back(item(std::move(e.kids[i + 1]), CollectionArg(want, 1)));
+            const Expr item = MakeNode(ExprKind::Name, a[0]->line, a[0]->col);
+            all.push_back(QExprStmt(QCall(QName(lv, item), isMap ? "Set" : "Push", std::move(a), item), item));
+        }
+        auto block = QBlock(std::move(all), at);
+        Statement(*block);
+        scopes.pop_back();
+        e.kind = ExprKind::Query;
+        e.op.clear();
+        e.stmt = std::shared_ptr<Stmt>(std::move(block));
+        e.var = v;
+        e.kids.clear();
+        return want;
     }
     // `foreach (x in walk)` where walk is a struct with `Next(ref this) -> T?` (round E5: okay.text's Pieces, what Split
     // and Lines give): `{ var $walk = walk  while ($walk.Next() is Has(x)) body }`.

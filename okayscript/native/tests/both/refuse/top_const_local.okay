@@ -1,0 +1,7 @@
+// A function's local may not hide a top-level const (OS2004, design note 144).
+const long K = 1
+function F() -> long {
+    long K = 3
+    return K
+}
+print(F())

@@ -1,0 +1,1 @@
+bad/generic_value_infer_constraint.okay:4:18: error OS2062: bool does not implement math.Number (the integer types, float and double), which Half needs of `T` (used at bad/generic_value_infer_constraint.okay:8:24)

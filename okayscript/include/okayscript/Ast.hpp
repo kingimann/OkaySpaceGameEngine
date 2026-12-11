@@ -41,7 +41,8 @@ enum class ExprKind {
     Lambda,
     New,
     EventOrCompound,
-    Map
+    Map,
+    Catch
 };
 enum class StmtKind {
     Expr,
@@ -98,6 +99,9 @@ struct FunctionDecl {
     std::string name;
     std::vector<std::string> params;
     std::vector<unsigned char> paramKinds;   ///< `int dmg` converts / checks its argument
+    /// `List<int> xs`: the item type its argument is converted to and checked against (CollectionItems; empty, or
+    /// one per parameter, 0 for most)
+    std::vector<unsigned char> paramItems;
     std::vector<ExprPtr> defaults;           ///< null unless the parameter was written `a = expr`
     StmtList body;
     unsigned char returnKind = 0;            ///< `int Score()` converts what it returns
@@ -105,6 +109,31 @@ struct FunctionDecl {
     /// `async function F()` (design note 73): a call makes a task that runs on the script's own scheduler; `await`
     /// inside it waits for another task without holding up the others.
     bool isAsync = false;
+    /// A method written `function M(ref this, ..)`: it may change the object it is called on (design note 134).
+    bool refThis = false;
+    /// `-> ref T` on a method named Get (the `[ ]` operator's read, design note 197): the VM returns the value; only
+    /// for the OS2065 shape check, as natively Get must have a `ref` result.
+    bool refResult = false;
+    /// `ref long n` (design note 139): 1 for each parameter the caller lends to be changed (`F(ref x)`); empty when none.
+    /// The call gives back the parameters' last values, which the caller's code writes into its places.
+    std::vector<unsigned char> paramRef;
+    bool IsRefParam(std::size_t i) const { return i < paramRef.size() && paramRef[i]; }
+    /// A method of a `struct` written without `ref this` (design note 134): with the typed number model on, its body
+    /// may not change the struct, as natively (OS2006). `selfFields` are the struct's field names and
+    /// `selfRefMethods` its `ref this` methods, which such a body may not call on itself. Empty otherwise.
+    std::vector<std::string> selfFields, selfRefMethods;
+    /// `function Max<T: Ordered>(..)` (design note 153): its type parameters, each with its constraint as written
+    /// ("" none; "Ordered", "math.Number", ...) and where it stands. Each has a hidden last parameter "__tp_<name>"
+    /// that holds the type it stands for in a call (its name as text: "long", "string_view", "P"): given as
+    /// `Max<long>(..)` (the parser passes it by name), or worked out from the arguments when the call runs.
+    struct TypeParam { std::string name, constraint; int line = 0, column = 0; };
+    std::vector<TypeParam> typeParams;
+    /// Per parameter: the type parameter it is written as (`T a`: its index), with 0x40 added for `List<T> xs` or
+    /// `T[] xs` (its items); -1 for any other parameter. Empty when the function has no type parameters.
+    std::vector<signed char> paramTypeParam;
+    signed char resultTypeParam = -1;   ///< `-> T`: what it returns is converted to the type T stands for
+    /// `Shape s` (design note 156): per parameter, the interface its argument must implement ("" none; empty: none).
+    std::vector<std::string> paramIface;
     /// `body` as bytecode, compiled the first time it runs; set when loaded from a bytecode file (body then empty).
     mutable ChunkPtr code;
     /// The defaults as bytecode (null: none), compiled the first time they are used, or loaded with the program.
@@ -120,8 +149,10 @@ struct FunctionDecl {
 struct FieldDef {
     std::string name;
     unsigned char kind = 0;
+    unsigned char items = 0;   ///< `List<int> xs`: the item type its values are converted to and checked against (CollectionItems)
     bool isPublic = false;
     bool isInternal = false;   ///< `internal` (design note 75): any code of the script file (not shown in the Inspector)
+    signed char typeParam = -1;   ///< `T v` in `struct Box<T>`: the index of T (design note 153)
     ExprPtr init;
     mutable ChunkPtr initCode;   ///< `init` as bytecode, once used (or loaded: init is then null)
     bool HasInit() const { return init || initCode; }
@@ -134,11 +165,21 @@ struct MethodDef {
 struct UserClass {
     std::string name;
     std::string base;                           ///< `class Dog : Animal`: the plain class it extends ("" = none)
+    /// Written `struct`: a value, copied where it is assigned, passed, returned or put in a list or field, as natively
+    /// (Op::CopyValue, design note 129); a `class` is shared.
+    bool isStruct = false;
     std::vector<FieldDef> fields;
     std::unordered_map<std::string, MethodDef> methods;   ///< also properties: get_Name / set_Name (parameter `value`)
     std::unordered_map<int, MethodDef> ctors;   ///< one constructor per number of arguments
     std::unordered_map<std::string, MethodDef> staticMethods;   ///< `static` methods and `operator +` (named "operator+")
     std::vector<FieldDef> staticFields;         ///< `static` fields: one copy per class (ClassName.field)
+    /// `struct Box<T>` (design note 153): its type parameters. `Box<long> { v = 5 }` and `Box<long>(5)` pass the types
+    /// as arguments named "__tp_<name>"; each field written as a type parameter is converted to its type.
+    std::vector<std::string> typeParams;
+    /// `struct P : Shape` (design note 156): the interfaces it implements, as written (an interface: those it extends).
+    std::vector<std::string> interfaces;
+    /// An `interface` (design note 156): its default bodies are its methods; no object is made of it.
+    bool isInterface = false;
 };
 
 /// A parsed source file: its top-level statements, its functions (hoisted: callable before their definition) and
@@ -163,6 +204,10 @@ void CollectLocalNames(Program& prog);
 /// The names a function or lambda body declares (var, typed declarations, foreach, catch), in the order they first
 /// appear, not looking into lambdas; `statics` gets the ones declared `static`. The compiler gives these slots.
 void CollectBodyLocals(const StmtList& body, std::vector<std::string>& names, std::unordered_set<std::string>& statics);
+/// With the typed number model on (design note 145, as natively): every variable declared with a type and no value
+/// (VarDeclStmt::noValue) is set on every path before it is read, and before a lambda that uses it is made. Throws
+/// ScriptError OS2007 at the first read that is not (the earliest in the file).
+void CheckSetBeforeUse(const Program& prog);
 /// The locals of a function or lambda (its parameters and the names its body declares) that a lambda inside it uses:
 /// they live in a shared box, so the lambda still has them after the function returns (closures, by reference).
 void CollectCapturedNames(const std::vector<std::string>& params, const StmtList& body, std::unordered_set<std::string>& out);
@@ -287,6 +332,12 @@ struct TernaryExpr : ExprOf<ExprKind::Ternary> {
     TernaryExpr(ExprPtr c, ExprPtr x, ExprPtr y) : cond(std::move(c)), a(std::move(x)), b(std::move(y)) {}
     std::string Dump() const override;
 };
+/// `F(x) catch v` (as natively): the call's value, or v when it throws (design note 182)
+struct CatchExpr : ExprOf<ExprKind::Catch> {
+    ExprPtr e, orElse;
+    CatchExpr(ExprPtr x, ExprPtr y) : e(std::move(x)), orElse(std::move(y)) {}
+    std::string Dump() const override;
+};
 /// [a, b, c] and { a, b, c }
 struct ArrayExpr : ExprOf<ExprKind::Array> { std::vector<ExprPtr> elems; std::string Dump() const override; };
 /// {"key": value, name: value}: a new map (a bare name before ':' is the key as text). `{}` stays an empty list.
@@ -316,7 +367,11 @@ struct IndexCompoundAssignExpr : ExprOf<ExprKind::IndexCompoundAssign> {
 /// x => x * 2, (a, b) => { ... }. A lambda does not capture: it runs on top of the scopes of the code that calls it.
 struct LambdaExpr : ExprOf<ExprKind::Lambda> {
     int id = 0;
+    int column = 0;   ///< where it starts (0: not known), for OS2007 on a name it uses that is not set yet
     std::vector<std::string> params;
+    /// `(long n, List<int> xs) =>`: each parameter's declared kind and list or map item type (CollectionItems), as a
+    /// function's (design note 135); empty when none is written.
+    std::vector<unsigned char> paramKinds, paramItems;
     std::vector<ExprPtr> defaults;
     StmtList body;   ///< compiled with the code that makes the lambda (LambdaProto in Bytecode.hpp)
     std::string Dump() const override;
@@ -344,12 +399,16 @@ struct VarDeclStmt : StmtOf<StmtKind::VarDecl> {
     /// The first part of `for (int i = 0; ...)`: the engine's rules keep its variable untyped, as they always did; the
     /// typed number model gives it its type (`for (long i ...)` is a long).
     bool loopInit = false;
+    /// Written with a type and no value (`long x`, `long? x`, `List<int> xs`): with the typed number model on it must be
+    /// set on every path before it is read, as natively (OS2007, design note 145; CheckSetBeforeUse).
+    bool noValue = false;
     VarDeclStmt(std::string s, ExprPtr e, unsigned char k = KAny) : n(std::move(s)), init(std::move(e)), kind(k) {}
     std::string Dump() const override;
 };
 struct ReturnStmt : StmtOf<StmtKind::Return> { ExprPtr e; explicit ReturnStmt(ExprPtr x) : e(std::move(x)) {} std::string Dump() const override; };
-struct BreakStmt : StmtOf<StmtKind::Break> { std::string Dump() const override; };
-struct ContinueStmt : StmtOf<StmtKind::Continue> { std::string Dump() const override; };
+/// `break` / `continue`, or `break rows` for the loop named `rows: for ..` (design note 137).
+struct BreakStmt : StmtOf<StmtKind::Break> { std::string label; std::string Dump() const override; };
+struct ContinueStmt : StmtOf<StmtKind::Continue> { std::string label; std::string Dump() const override; };
 struct ThrowStmt : StmtOf<StmtKind::Throw> { ExprPtr e; explicit ThrowStmt(ExprPtr x) : e(std::move(x)) {} std::string Dump() const override; };
 /// try { ... } catch (e) { ... } finally { ... }. The catch variable holds the error's message, or the value a script
 /// threw when that is not text; `catch (Error e)` (any type word) holds an error object {message, line, value}.
@@ -362,19 +421,29 @@ struct TryStmt : StmtOf<StmtKind::Try> {
 };
 struct BlockStmt : StmtOf<StmtKind::Block> { StmtList body; std::string Dump() const override; };
 struct IfStmt : StmtOf<StmtKind::If> { ExprPtr cond; StmtList thenB, elseB; std::string Dump() const override; };
-struct WhileStmt : StmtOf<StmtKind::While> { ExprPtr cond; StmtList body; std::string Dump() const override; };
-struct DoWhileStmt : StmtOf<StmtKind::DoWhile> { ExprPtr cond; StmtList body; std::string Dump() const override; };
-/// switch (x) { case 1: ...; break; default: ... } with C-style fall-through.
+// `label`: the loop's name, `rows: while (..)` (design note 137; empty when it has none).
+struct WhileStmt : StmtOf<StmtKind::While> { ExprPtr cond; StmtList body; std::string label; std::string Dump() const override; };
+struct DoWhileStmt : StmtOf<StmtKind::DoWhile> { ExprPtr cond; StmtList body; std::string label; std::string Dump() const override; };
+/// switch (x) { case 1: ...; default: ... }: a case with statements ends the switch (no fall-through, design notes
+/// 128 and 136); a case with none shares the next one's.
 struct SwitchStmt : StmtOf<StmtKind::Switch> {
     struct Case { ExprPtr match; StmtList body; bool isDefault = false; };
     ExprPtr subject; std::vector<Case> cases;
     std::string Dump() const override;
 };
 /// for (init; cond; step) body. The init runs in the current scope (function-level scoping).
-struct ForStmt : StmtOf<StmtKind::For> { StmtPtr init; ExprPtr cond; ExprPtr step; StmtList body; std::string Dump() const override; };
+struct ForStmt : StmtOf<StmtKind::For> { StmtPtr init; ExprPtr cond; ExprPtr step; StmtList body; std::string label; std::string Dump() const override; };
 /// for x in list / foreach (var x in list): a list's items, or a map's keys (or {Key, Value} pairs).
 struct ForEachStmt : StmtOf<StmtKind::ForEach> {
     std::string var; ExprPtr iterable; StmtList body; bool pairs = false;
+    std::string label;   ///< `cells: foreach (..)` (design note 137)
+    /// `for i in lo..hi` and `repeat n` (owner point 6, design note 125), as the native compiler has them: when set,
+    /// `iterable` is lo and this is hi (b not included). hi is worked out first and once, then lo; both must be whole
+    /// numbers and get one type (Op::RangeStart); `var` (empty for `repeat`) is read only in the body. The two hidden
+    /// locals hold the next number and the end.
+    ExprPtr rangeEnd;
+    std::string counterVar, endVar;
+    bool repeatCount = false;   ///< `repeat n`: the errors name `repeat`
     std::string Dump() const override;
 };
 /// int a = 1, b = 2;
@@ -396,6 +465,7 @@ struct DestructureStmt : StmtOf<StmtKind::Destructure> {
 /// to a map of its globals and functions.
 struct ImportStmt : StmtOf<StmtKind::Import> {
     std::string path, alias;
+    bool library = false;   ///< `import okay.<name>`: a standard library module (path is "okay.<name>")
     std::string Dump() const override;
 };
 /// The S-expression of a statement list: "(block s1 s2 ...)".

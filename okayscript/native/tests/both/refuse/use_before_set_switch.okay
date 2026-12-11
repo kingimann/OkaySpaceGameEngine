@@ -1,0 +1,8 @@
+// A switch with no `default` may run no case (OS2007, design note 145).
+long x
+long n = 1
+switch (n) {
+    case 1:
+        x = 1
+}
+print(x)

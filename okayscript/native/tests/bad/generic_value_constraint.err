@@ -1,0 +1,1 @@
+bad/generic_value_constraint.okay:5:21: error OS2062: Point does not implement Ordered (numbers, char and text, and structs with Compare), which Largest needs of `T` (used at bad/generic_value_constraint.okay:8:9)

@@ -182,7 +182,10 @@ bool Fail(std::string* e, int line, const std::string& why) {
     return false;
 }
 
-// Planar UVs for faces that have none (projected on the face's dominant axis, one unit per metre).
+// Planar UVs for faces that have none (projected on the face's dominant axis, one unit per metre). Each of the six
+// directions has its own projection, mirrored by the side it faces, so the picture reads the right way round from
+// outside on every side: a face that looks down and one that looks up never share picture places along their edge
+// (that would lay one over the other in the picture, a fold; model.check's uv_stretch row counts it).
 void AutoUV(PolyMesh& m) {
     for (int i = 0; i < (int)m.faces.size(); ++i) {
         PolyFace& f = m.faces[i];
@@ -192,9 +195,9 @@ void AutoUV(PolyMesh& m) {
         f.uvs.clear();
         for (int v : f.verts) {
             const Vec3& p = m.verts[v];
-            if (ay >= ax && ay >= az) f.uvs.push_back({p.x, p.z});
-            else if (ax >= az) f.uvs.push_back({p.z, p.y});
-            else f.uvs.push_back({p.x, p.y});
+            if (ay >= ax && ay >= az) f.uvs.push_back({p.x, n.y >= 0 ? -p.z : p.z});
+            else if (ax >= az) f.uvs.push_back({n.x >= 0 ? -p.z : p.z, p.y});
+            else f.uvs.push_back({n.z >= 0 ? p.x : -p.x, p.y});
         }
     }
 }
@@ -578,9 +581,34 @@ std::vector<GeneratedPart> GenerateUncached(const Recipe& in, std::string* error
 }
 } // namespace
 
+namespace {
+// A generated part joined into a model: its faces carry the part's id ("post/3") as their part (PolyFace::part,
+// Mesh::triPart), so the part can still be found after the parts are joined, cut, bevelled or welded.
+void AppendPart(PolyMesh& dst, const GeneratedPart& p) {
+    int id = -1;
+    for (std::size_t i = 0; i < dst.partNames.size(); ++i) if (dst.partNames[i] == p.id) id = (int)i;
+    if (id < 0) { dst.partNames.push_back(p.id); id = (int)dst.partNames.size() - 1; }
+    const std::size_t first = dst.faces.size();
+    shapes::Append(dst, p.mesh);
+    for (std::size_t f = first; f < dst.faces.size(); ++f) dst.faces[f].part = id;
+}
+// Part ids numbered by their first face, unused names dropped: the same model always gets the same table, however it
+// was put together (a rebuild keeps the faces of the old table, then adds fresh parts).
+void CompactPartNames(PolyMesh& m) {
+    std::vector<int> map(m.partNames.size(), -1);
+    std::vector<std::string> names;
+    for (PolyFace& f : m.faces) {
+        if (f.part < 0 || f.part >= (int)map.size()) { f.part = -1; continue; }
+        if (map[(std::size_t)f.part] < 0) { map[(std::size_t)f.part] = (int)names.size(); names.push_back(m.partNames[(std::size_t)f.part]); }
+        f.part = map[(std::size_t)f.part];
+    }
+    m.partNames = std::move(names);
+}
+} // namespace
+
 PolyMesh Assemble(const std::vector<GeneratedPart>& parts) {
     PolyMesh m;
-    for (const GeneratedPart& p : parts) shapes::Append(m, p.mesh);
+    for (const GeneratedPart& p : parts) AppendPart(m, p);
     return m;
 }
 
@@ -949,6 +977,7 @@ RegenResult Regenerate(const PolyMesh& current, const Recipe& stored, const Reci
     if (nx.detached != stored.detached) { fresh = Generate(nx, &err); }
 
     PolyMesh out;
+    out.partNames = current.partNames;   // kept faces keep their part ids
     std::map<int, int> remap;
     auto mapVert = [&](int v) {
         auto it = remap.find(v);
@@ -979,9 +1008,10 @@ RegenResult Regenerate(const PolyMesh& current, const Recipe& stored, const Reci
     for (int c = 0; c < d.comps; ++c) if (d.compParts[c].empty()) R.customFaces += (int)d.compFaces[c].size();
     for (const GeneratedPart& p : fresh) {
         if (preserved.count(p.id)) continue;
-        shapes::Append(out, p.mesh);
+        AppendPart(out, p);
         ++R.regenerated;
     }
+    CompactPartNames(out);
     R.mesh = std::move(out);
     R.recipe = nx;
     R.ok = true;

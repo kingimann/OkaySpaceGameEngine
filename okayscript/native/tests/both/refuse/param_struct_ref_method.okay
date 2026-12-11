@@ -1,0 +1,11 @@
+// Calling a `ref this` method on a struct parameter would change it (OS2006, design note 134).
+struct P {
+    public long x
+    public function Bump(ref this) { x = x + 1 }
+}
+function Change(P p) {
+    p.Bump()
+}
+var a = P { x = 1 }
+Change(a)
+print(a.x)

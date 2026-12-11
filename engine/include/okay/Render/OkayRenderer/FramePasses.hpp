@@ -21,6 +21,7 @@ namespace okay {
 
 class Scene;
 class GameObject;
+struct LightSample;
 
 namespace okr {
 
@@ -41,6 +42,14 @@ public:
     /// Build the engine program `builtin` (EngineShaderSource name: "sky", "post", ...) with `surface` (surface text, may be empty) and `defines`. False with Error().
     bool Build(Device& dev, const char* builtin, const std::string& surface = std::string(),
                const std::vector<std::pair<std::string, float>>& defines = {});
+    /// Build `base`'s engine program again with `define` set to `value` (added, or replacing its value): a variant of it
+    /// (round 12: the CUTOUT variants of the opaque meshes' passes). False with Error() when `base` was never built.
+    bool BuildVariant(Device& dev, const PassProgram& base, const char* define, float value);
+    /// The engine program it was built from ("" before a Build).
+    const std::string& Builtin() const { return m_builtin; }
+    /// Changes with every successful Build of any pass program (0: never built): a variant made from this one is stale
+    /// when this one's number moved.
+    std::uint32_t Generation() const { return m_generation; }
     void Destroy();
     bool Valid() const { return m_prog.Valid(); }
     ProgramHandle Handle() const { return m_prog; }
@@ -74,6 +83,9 @@ private:
     std::uint32_t m_unboundDraws = 0;
     std::uint32_t m_present = 0;        // the slots whose sampler the built program has (found once)
     std::string m_name;                 // the engine program and its defines (for the log)
+    std::string m_builtin, m_surface;   // what it was built from (BuildVariant)
+    std::vector<std::pair<std::string, float>> m_defines;
+    std::uint32_t m_generation = 0;
     bool m_presentKnown = false;
     Device* m_dev = nullptr;
     ProgramHandle m_prog;
@@ -123,6 +135,8 @@ public:
     /// view-projection in the device's clip space.
     bool DrawCloudsInFrame(std::uint16_t view, const Mat4& deviceVp, bool linearOut);
     bool CloudsInFrame() const { return m_cloudsInFrame; }
+    /// Round 13: the clouds' own motion into the motion picture's view (CloudLayer::DrawMotion), when this frame drew clouds.
+    bool DrawCloudsMotion(std::uint16_t view, const Mat4& jitDevice, const Mat4& vp, const Mat4& prevVp);
     /// Whether the environment bake puts the volumetric clouds in (its key: a change bakes it again).
     bool CloudsInEnvironment() const;
     /// The parts (tests, the fog, lit's cloud shadow); null before Init.
@@ -169,6 +183,44 @@ private:
 bool ReadTextureBack(Device& dev, PassProgram& copy, ScreenQuad& quad, TextureHandle tex, int w, int h,
                      std::vector<std::uint8_t>& rgba);
 
+/// The frame's light for the particles (round 10; particles.okayshader). A system with ParticleSystem::lighting takes the
+/// ambient light and the first 16 lights of the frame (the lit program's fixed list: position and type, direction and
+/// range, colour and falloff, cone), each brighter on the side of the puff that faces it, and the sun's shadow through its
+/// cascades where the frame has them. A system with ParticleSystem::softness fades where it meets the opaque scene (the
+/// frame's distance picture, lineardepth.okayshader's packing). Everything is optional: a default one draws the
+/// particles as they were (unlit, hard).
+struct ParticleFrameLight {
+    bool lighting = false;              ///< the renderer's switch (ScreenSettings::particleLighting)
+    float ambientSky[3] = {1, 1, 1};    ///< the ambient light from above and from below (lit's u_ambientSky / u_ambientGround)
+    float ambientGround[3] = {1, 1, 1};
+    int lights = 0;                     ///< how many of the arrays' entries count (at most 16)
+    const float* pos = nullptr;         ///< 16 x (xyz position, w type: 0 directional, 1 point, 2 spot, 3 area)
+    const float* dir = nullptr;         ///< 16 x (xyz direction, w range)
+    const float* color = nullptr;       ///< 16 x (rgb colour x intensity, w falloff: 1 inverse square)
+    const float* cone = nullptr;        ///< 16 x (x cos of the outer angle, y of the inner)
+    int sun = -1;                       ///< the place of the light whose shadow the cascades hold (-1: none)
+    int cascades = 0;                   ///< the sun's cascades (0: no shadow on the particles)
+    const float* cascadeMatrices = nullptr;   ///< 4 x world -> a cascade's (u, v, depth)
+    const float* cascadeSpheres = nullptr;    ///< 4 x (centre, radius)
+    TextureHandle shadowMap;            ///< the cascades' depth atlas (side by side); always a depth texture when valid
+    float shadowStrength = 1.0f;
+    bool soft = false;                  ///< the renderer's switch (ScreenSettings::softParticles): soft edges (against the
+                                        ///< distance picture where there is one, and near the camera always; round 15)
+    TextureHandle distance;             ///< the opaque scene's distances at the frame's size (invalid: hard edges)
+    float distanceFar = 1.0f;           ///< the distance its value 1 stands for
+    /// Round 15: the water surfaces' distances (the same packing and far distance; invalid: none), for the puffs drawn
+    /// after the water: they fade against its surface too.
+    TextureHandle waterDistance;
+    /// Round 14, see-through in any order (oit.okayshader): 0 every system drawn over the frame, back to front; 1 and 2
+    /// the alpha-blended systems only, into the weighted sums (added up) and the share let through (multiplied); 3 the
+    /// added-light systems only (after the composite: adding light does not depend on the order). 2 and 3 draw what the
+    /// call before them gathered.
+    int oit = 0;
+    /// Round 15: only the part of each puff on one side of the water's level (lit.okayshader's u_refract.w: 0 all; else
+    /// |value| - 10000 the level, > 0 the part below it, < 0 the part above).
+    float waterSide = 0.0f;
+};
+
 /// Particle Systems inside the frame (particles.okayshader): every live particle as one instance of a camera-facing
 /// quad, one instanced draw per system, alpha blended back to front, depth-tested against the frame's depth without
 /// writing it (the RHI particle pass's rules; the gathering and sorting is rhi::ParticlePass's, run on the CPU).
@@ -181,18 +233,46 @@ public:
     /// Gather and submit into `view` (after the meshes). textureFor: the picture of a ParticleSystem::texture name
     /// (invalid: the soft round puff). Returns the particles drawn.
     std::size_t Draw(std::uint16_t view, const Scene& scene, const Mat4& vp, const Vec3& eye, bool linearOut,
-                     const GameObject* ignore, TextureHandle (*textureFor)(void*, const std::string&), void* user);
+                     const GameObject* ignore, TextureHandle (*textureFor)(void*, const std::string&), void* user,
+                     const ParticleFrameLight& light = ParticleFrameLight());
     std::size_t LastBatches() const { return m_lastBatches; }
+    /// Of the last Draw: the batches drawn with the scene's light, with the sun's shadow, and with soft edges.
+    std::size_t LastLit() const { return m_lastLit; }
+    std::size_t LastShadowed() const { return m_lastShadowed; }
+    std::size_t LastSoft() const { return m_lastSoft; }
+    /// Whether any live system of `scene` asks for soft edges (the renderer then draws the distance picture first).
+    static bool WantsSoftEdges(const Scene& scene);
+    /// Round 12: whether any live system of `scene` casts shadows (ParticleSystem::castShadows).
+    static bool WantsShadows(const Scene& scene);
+    /// Round 12, the particles' shadow: the live particles of the systems that cast shadows, as quads facing the light
+    /// (`lightVp`, the light view's view-projection), into a shadow tint map in `view` (particles.okayshader TINT,
+    /// Multiply blending: each pixel lets through 1 - its alpha). `tileToDevice`: the tile's place in the view's clip space;
+    /// `toMap`, `atlas`, `halfTexel`, `depth`: the depth tile to compare with (SceneRenderer::DrawShadowTint's). `range`: a
+    /// lamp's reach (null: the sun). Returns the batches drawn.
+    std::size_t DrawShadowTint(std::uint16_t view, const Scene& scene, const Mat4& lightVp, const Mat4& tileToDevice,
+                               const Mat4& toMap, const float atlas[4], float halfTexel, TextureHandle depth, const LightSample* range,
+                               const GameObject* ignore, TextureHandle (*textureFor)(void*, const std::string&), void* user);
+    bool ShadowsReady() const { return m_tintProg.Valid(); }
+    /// Round 12: the particles into the motion picture (particles.okayshader MOTION; `view` is the motion pass's, its
+    /// depth holds the opaque meshes): `jitDevice` the jittered view-projection in the device's clip space, `vp` and
+    /// `prevVp` this and last frame's without the jitter (OpenGL clip space). Returns the batches drawn.
+    std::size_t DrawMotion(std::uint16_t view, const Scene& scene, const Mat4& jitDevice, const Mat4& vp, const Mat4& prevVp,
+                           const Vec3& eye, const GameObject* ignore, TextureHandle (*textureFor)(void*, const std::string&), void* user);
     const std::string& Error() const { return m_error; }
 private:
     struct Impl;
     Impl* m_impl = nullptr;
     PassProgram m_prog;
+    PassProgram m_tintProg;   // round 12: particles.okayshader TINT
+    PassProgram m_motionProg; // round 12: particles.okayshader MOTION
+    /// Begin the gathering from `vp` / `eye` and gather `scene`'s live particles (Draw's, DrawShadowTint's, DrawMotion's).
+    void Gather(const Scene& scene, const Mat4& vp, const Vec3& eye, bool linearOut, const GameObject* ignore,
+                TextureHandle (*textureFor)(void*, const std::string&), void* user);
     Device* m_dev = nullptr;
     VertexBufferHandle m_corners;
     IndexBufferHandle m_indices;
     TextureHandle m_white;
-    std::size_t m_lastBatches = 0;
+    std::size_t m_lastBatches = 0, m_lastLit = 0, m_lastShadowed = 0, m_lastSoft = 0;
     std::string m_error;
 };
 

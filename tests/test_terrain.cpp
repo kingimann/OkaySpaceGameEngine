@@ -453,5 +453,61 @@ int main() {
         }
     }
 
+    // --- Round 13: the layers' blend rule (Terrain::BlendLayers), Height Blend saved, the weights picture -----------------
+    {
+        float out[4];
+        const float w[4] = {0.5f, 0.5f, 0.0f, 0.0f}, h[4] = {1.0f, 0.32f, 0.0f, 0.0f};
+        Terrain::BlendLayers(w, h, 2, 0.0f, out);   // no Height Blend: the weights
+        CHECK_NEAR(out[0], 0.5f, 1e-6f); CHECK_NEAR(out[1], 0.5f, 1e-6f);
+        Terrain::BlendLayers(w, h, 2, 0.5f, out);   // scores 1.0 and 0.66: 0.34 apart, more than 0.1: the high one alone
+        CHECK_NEAR(out[0], 1.0f, 1e-6f); CHECK_NEAR(out[1], 0.0f, 1e-6f);
+        const float h2[4] = {0.6f, 0.5f, 0.0f, 0.0f};
+        Terrain::BlendLayers(w, h2, 2, 0.5f, out);  // scores 0.80 and 0.75: kept 0.05 x 0.5 and 0.05 x 0.5... by hand:
+        // best 0.80; layer 0 keeps (0.80 - 0.70) x 0.5 = 0.05, layer 1 (0.75 - 0.70) x 0.5 = 0.025: shares 2/3 and 1/3
+        CHECK_NEAR(out[0], 2.0f / 3.0f, 1e-5f); CHECK_NEAR(out[1], 1.0f / 3.0f, 1e-5f);
+        const float w3[4] = {0.0f, 1.0f, 0.0f, 0.0f}, h3[4] = {1.0f, 0.0f, 0.0f, 0.0f};
+        Terrain::BlendLayers(w3, h3, 2, 1.0f, out); // a layer without weight never shows, however high
+        CHECK_NEAR(out[0], 0.0f, 1e-6f); CHECK_NEAR(out[1], 1.0f, 1e-6f);
+        CHECK_NEAR(Terrain::LayerHeight(Color(1.0f, 0.0f, 0.0f, 0.25f), true), 0.25f, 1e-6f);
+        CHECK_NEAR(Terrain::LayerHeight(Color(1.0f, 0.0f, 0.0f, 0.25f), false), 0.2126f, 1e-5f);
+
+        Scene s("LAYERS13");
+        auto* t = s.CreateGameObject("Ground")->AddComponent<Terrain>();
+        t->Resize(8);
+        TerrainLayer a, b; b.tint = Color(0.2f, 0.3f, 0.9f, 1.0f);
+        t->AddLayer(a); t->AddLayer(b);
+        t->layerHeightBlend = 0.4f;
+        t->PaintLayerAt(1, 0.0f, 0.0f, 10.0f, 1.0f, 1.0f);
+        t->Apply();
+        // The weights picture: Dim() x Dim(), layer k in channel k, the bytes of `splat`.
+        const TextureHandle wh = textures::Find(t->WeightsName());
+        const Image* wi = wh.Valid() ? wh.GetImage() : nullptr;
+        CHECK(wi && wi->Width() == t->Dim() && wi->Height() == t->Dim());
+        if (wi) {
+            const std::size_t n = (std::size_t)t->Dim() * t->Dim(), v = (std::size_t)4 * t->Dim() + 4;
+            CHECK(wi->Data()[v * 4] == t->splat[v] && wi->Data()[v * 4 + 1] == t->splat[n + v] && wi->Data()[v * 4 + 2] == 0);
+        }
+        Scene s2("x"); SceneSerializer::Deserialize(s2, SceneSerializer::Serialize(s));
+        auto* t2 = s2.Find("Ground") ? s2.Find("Ground")->GetComponent<Terrain>() : nullptr;
+        CHECK(t2 && std::fabs(t2->layerHeightBlend - 0.4f) < 1e-4f);
+        t->layerHeightBlend = 0.0f;   // 0 is not written: an older reader sees what it knows
+        const std::string txt = SceneSerializer::Serialize(s);
+        CHECK(txt.find(" hb=") == std::string::npos && txt.find("terrainlayers") != std::string::npos);
+        const std::string bad = SceneSerializer::Serialize(s2);
+        std::string hostile = bad;
+        const std::size_t at = hostile.find("hb=");
+        CHECK(at != std::string::npos);
+        if (at != std::string::npos) hostile.replace(at, hostile.find(' ', at) - at, "hb=nan");
+        Scene s3("x"); SceneSerializer::Deserialize(s3, hostile);
+        auto* t3 = s3.Find("Ground") ? s3.Find("Ground")->GetComponent<Terrain>() : nullptr;
+        CHECK(t3 && t3->layerHeightBlend >= 0.0f && t3->layerHeightBlend <= 1.0f);
+        // Round 14: a layer's normal picture is saved (only when set) and read back.
+        CHECK(txt.find("l0nm=") == std::string::npos && txt.find("l1nm=") == std::string::npos);
+        t->layers[1].normalMap = "rocks_normal.png";
+        Scene s4("x"); SceneSerializer::Deserialize(s4, SceneSerializer::Serialize(s));
+        auto* t4 = s4.Find("Ground") ? s4.Find("Ground")->GetComponent<Terrain>() : nullptr;
+        CHECK(t4 && t4->layers.size() == 2 && t4->layers[0].normalMap.empty() && t4->layers[1].normalMap == "rocks_normal.png");
+    }
+
     TEST_MAIN_RESULT();
 }

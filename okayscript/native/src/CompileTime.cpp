@@ -777,6 +777,23 @@ private:
             WriteInt(out.data(), rt->size, IntIntrinsicValue(e.builtin, t->size, t->isSigned, x, n));
             return out;
         }
+        case kMathSqrt: case kMathFloor: {  // design note 152: math.Sqrt and math.Floor of float and double, as compiled
+            // (both are exact in IEEE 754: the square root correctly rounded, the floor a whole number), at the
+            // operand's own precision
+            const Type* t = Eff(*e.kids[1]);
+            const double x = ReadFloat(Eval(*e.kids[1]).data(), t->size);
+            const bool sqrtOp = e.builtin == kMathSqrt;
+            double r;
+            if (t->size == 4) {
+                const float f = static_cast<float>(x);
+                r = sqrtOp ? std::sqrt(f) : std::floor(f);
+            } else {
+                r = sqrtOp ? std::sqrt(x) : std::floor(x);
+            }
+            Bytes out(static_cast<std::size_t>(t->size), 0);
+            WriteFloat(out.data(), t->size, r);
+            return out;
+        }
         case kPanic: Stop(e, "it panics: " + (e.kids.size() > 1 ? e.kids[1]->text : std::string()));
         case kCleanupAt: Eval(*e.kids[1]); return Bytes();  // nothing to give back while compiling
         case kStrLength:

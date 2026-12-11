@@ -110,6 +110,8 @@ bool DrawRendererSwitches() {
     const int detailed = 2;   // Shading in corners: "Detailed" (the contact rays ride on its horizon pass)
     changed |= DrawSwitch(RendererSwitch::ContactShadows, RendererSwitch::AmbientOcclusion, detailed);
     changed |= DrawSwitch(RendererSwitch::ShadowCache, RendererSwitch::ShadowQuality);
+    changed |= DrawSwitch(RendererSwitch::SeeThroughShadows);
+    changed |= DrawSwitch(RendererSwitch::ScreenGi);
     changed |= DrawSwitch(RendererSwitch::ManyLights);
     changed |= DrawSwitch(RendererSwitch::VolumetricFog);
     ImGui::TextDisabled("Speed and memory");
@@ -133,6 +135,16 @@ bool DrawRendererSwitches() {
     changed |= DrawSwitch(RendererSwitch::MotionBlur);
     changed |= DrawSwitch(RendererSwitch::FilmGrain);
     changed |= DrawSwitch(RendererSwitch::LensFlare);
+    ImGui::TextDisabled("Surfaces");
+    changed |= DrawSwitch(RendererSwitch::Relief);
+    changed |= DrawSwitch(RendererSwitch::TerrainLayers);
+    changed |= DrawSwitch(RendererSwitch::TerrainCliffs);
+    changed |= DrawSwitch(RendererSwitch::SubsurfaceBlur);
+    changed |= DrawSwitch(RendererSwitch::BlendedTransparency);
+    ImGui::TextDisabled("Particles");
+    changed |= DrawSwitch(RendererSwitch::ParticleLighting);
+    changed |= DrawSwitch(RendererSwitch::SoftParticles);
+    changed |= DrawSwitch(RendererSwitch::ParticleShadows);
     ImGui::TextDisabled("Resolution");
     const int overTime = 3;   // Smooth edges: "Over time" (TAA brings the smaller picture to full size)
     changed |= DrawSwitch(RendererSwitch::RenderScale, RendererSwitch::AntiAliasing, overTime);

@@ -15,6 +15,7 @@ Status: both ways are **Implemented**. Making them one language (one parser, one
 - [Which one to use](#which-one-to-use)
 - [The same text, the same numbers](#the-same-text-the-same-numbers)
 - [What works where](#what-works-where)
+- [Library modules in scripts](#library-modules-in-scripts)
 - [Side by side: the same job both ways](#side-by-side-the-same-job-both-ways)
 - [Game scripts in the engine](#game-scripts-in-the-engine)
 - [Both kinds in the Script Editor](#both-kinds-in-the-script-editor)
@@ -113,46 +114,161 @@ explains it.
 | Named arguments `F(1, b: 5)` | yes | yes | |
 | `if`, `while`, `for`, `do`-`while`, `switch`, `break`, `continue` | yes | yes | |
 | `foreach` | yes | yes | |
-| `for i in a..b` | yes | no (`for i in range(a, b)`) | |
+| `for x in xs` (the items of a collection) | yes since 2026-12-10 (design note 191; before, OS1002) | yes | the same loop as `foreach (x in xs)`: the name is read only |
+| `for i in a..b`, `foreach (i in a..b)` | yes | yes (since 2026-12-10; before, refused) | the same rules: `b` worked out once and first, `i` read only, the ends' type (a script finds a wrong type or a float end while running) |
+| `repeat N { }`, `repeat { } until (c)` | yes | yes (since 2026-12-10; before, refused) | [Functions and Control Flow](Functions-and-Control-Flow#repeat) |
 | `~x` (bitwise not) | yes | yes | [Language Reference](Language-Reference#operators-and-precedence) |
-| Constant arrays `const int[] K = [..]` | yes | no | [Data Types and Variables](Data-Types-and-Variables#constant-arrays) |
+| Constant arrays `const int[] K = [..]` | yes, also inside functions (2026-12-10) | `okayscript script`: yes since 2026-12-10 (design note 155): changes refused, `var t = K` a copy | [Data Types and Variables](Data-Types-and-Variables#constant-arrays) |
+| `const assert(condition, "message")` | yes, while compiling | `okayscript script`: yes since 2026-12-10, before the program's statements run (design note 155) | [Data Types and Variables](Data-Types-and-Variables#checks-while-compiling-const-assert) |
 | `a ? b : c` | no (use `if` as a value) | yes | [Functions and Control Flow](Functions-and-Control-Flow#if-and-match-as-values) |
-| `??`, `?.` | yes (on `T?`) | yes (on `null`) | |
-| `match`, enums with data | yes | no | [Functions and Control Flow](Functions-and-Control-Flow) |
+| `T?`, `None`, `??`, `?.`, `is Has(v)` | yes | `okayscript script`: yes since 2026-12-10 (design note 138), and a `T?` variable used as its item is refused before the script runs (design note 146); in the engine `None` is `null` | [Data Types and Variables](Data-Types-and-Variables#shorter-optionals) |
+| `match` (statement and value) | yes | yes since 2026-12-10, the same patterns and checks (OS2050, OS2051) | [Functions and Control Flow](Functions-and-Control-Flow#match) |
+| Plain enums (`enum Color { Red, Green }`) | yes; a case prints its name | yes; `okayscript script` prints the name since 2026-12-10 (design note 142), and refuses a case in arithmetic, ordered or compared with a number before the script runs (design note 193); the engine prints the number | [Structures and Objects](Structures-and-Objects#enums) |
+| Operators on structs: methods `Plus`, `Minus`, `Times`, `Divide`, `Remainder`, `Negate`, `Equals`, `Compare` | yes | yes since 2026-12-10 (design note 191; before, `a + b` gave a wrong answer without a word), also `function Plus(this, V o)`; the older `static V operator +(V a, V b)` still works in scripts | [Structures and Objects](Structures-and-Objects); `+` on a struct with no `Plus` is OS2012 on both sides, a method of the wrong shape (an `Equals` that returns no bool, a `Compare` that returns no signed whole number) OS2065 on both sides since design note 197 |
+| `x[i]` on a struct: methods `Get` (read) and `At` (change) | yes | reading through `function Get(this, I index) -> ref T` since 2026-12-10 (design note 197); `x[i] = v` through `At` is refused with its line (the VM has no `ref` results yet), and a `ref` result on any other function too | `[ ]` on a struct whose Get has no `ref` result is OS2065 on both sides |
+| `print(a, b, c)` | yes since 2026-12-10 (design note 191; before, OS2005): the values with a space between them | yes | |
+| `return n` at the top level: the exit code | yes | `okayscript script`: yes since 2026-12-10 (design note 191; before, the script ended with 0); `exit(n)` too | |
+| Wrapping operators `+% -% *%` (and `+%=` ..) | yes | `okayscript script`: yes since 2026-12-10, the same results; in the engine plain `+ - *` | [Data Types and Variables](Data-Types-and-Variables) |
+| Enums with data | yes | `okayscript script`: yes since 2026-12-10 (design note 154): made, matched, compared and printed as natively | [Structures and Objects](Structures-and-Objects#enums-with-data) |
 | Escapes `\n \t \r \0 \\ \" \'`, `\u{263A}` and `\xHH` (one byte) in text | yes | yes (since 2026-12-08; before, `\r`, `\0`, `\'` and `\u{..}` lost their backslash) | any other escape (`\q`) and a `\x` without two hex digits are an error on both sides (OS1001); one reader of escapes for both |
 | Number literals: `42`, `2.5`, `.5`, `1e3`, `1.5e-7`, `0xFF`, `0b1010` | yes | yes (since 2026-12-08; before, a script refused exponents, hex and binary) | the same lexer reads them for both, and refuses `1.2.3`, `12abc`, `1_000`, `0x12G4` and `1e999` the same way; a script's number model still differs (below) |
 | Character literals `'a'`, `'é'`, `'\u{1F600}'` | yes, a `char` (a code point) | yes, read the same (exactly one character, the same errors); `okayscript script`: a `char` (a code point) since 2026-12-08; in the engine, text of that one character | `'ab'`, `''`, `'\q'` and `'\u{D800}'` are errors on both sides |
 | Number types `signed char` ... `unsigned long`, `float`, `double`; overflow and divide-by-zero panics | yes | `okayscript script`: yes, the same rules and messages, exit code 70 (since 2026-12-08); in the engine every number is a 32-bit float | [above](#the-same-text-the-same-numbers); a script's `try` does not catch a panic |
-| `x as T` (numbers, `char`, `bool`, `string`) | yes | yes (since 2026-12-08), the same conversions in `okayscript script` | `(int)x` and `int(x)` are the script's older spellings |
+| `x as T` (numbers, `char`, `bool`, `string`) | yes | yes (since 2026-12-08), the same conversions in `okayscript script`; a number or `char` `as string` or `as bool` is OS2016 there too since 2026-12-10 (design note 193) | `(int)x` is the script's older spelling; `int(x)` makes a zero natively and is OS2005 in `okayscript script` since design note 193 (the engine's scripts still convert with it) |
 | `$"..{x}.."` interpolation | yes | yes | the format marks differ: `{v:x16}` in programs, `{hp:.1f}` in scripts |
-| Typed variables `int`, `long`, `string` ... | yes, required | yes, optional | [Data Types and Variables](Data-Types-and-Variables) |
-| `var`, `let`, `const` | `var` (type worked out), `const` | `var`, `let`, `const` | `let` is not a word in programs (OS2001) |
-| `struct` (values) | yes | read as a class | [Structures and Objects](Structures-and-Objects) |
-| `class`, `constructor`, `destructor` | yes (`P(3)`) | yes (`new P(3)`) | |
+| Typed variables `int`, `long`, `string` ... | yes, required | yes, optional; in `okayscript script` a value of known type that the native compiler would not put there (`int i = l` for a long, `long x = d` for a double, a `char` beside a number) is refused before the script runs since 2026-12-10 (design note 190) | [Data Types and Variables](Data-Types-and-Variables) |
+| A variable with no value is set before it is read (OS2007) | yes | `okayscript script`: yes since 2026-12-10 (design note 145), before the script runs; in the engine an unset name reads as nothing | [Data Types and Variables](Data-Types-and-Variables#used-before-set) |
+| Numbers of two kinds mixed (`long + double`, `unsigned + int`, `1 == 1.0`), `1 < 2 < 3`, a number as a condition, one function name twice | refused while compiling (OS2012, OS2002, OS2004) | `okayscript script`: refused before the script runs where the types are known, since 2026-12-10: a name's declaration (design note 147), and a call of the file's function or method, a field, a `var`'s value and `as` (design note 190); a value of unknown type (a call of an untyped function, a library call) is not checked yet; in the engine, as before (the last function wins, a number is a condition) | [Data Types and Variables](Data-Types-and-Variables) |
+| `{ .. }` as a statement (a block of its own) | yes | yes since 2026-12-10 (design note 192; before, it was read as a map literal) | |
+| A `ref` local, `ref var r = xs[i]` | yes | not yet: refused with a message (design note 192; before, `r` was a copy) | keep a copy and write it back |
+| `List<T?>`, `Map<K, V?>` | yes | `okayscript script`: yes since 2026-12-10 (design note 192; before, a parse error) | |
+| A block is a scope; no name hides another (OS2004) | yes | `okayscript script`: yes since 2026-12-10 (design note 144), the same messages, before the script runs; in the engine a second `var x` sets `x` again and a block's names stay after it | [Data Types and Variables](Data-Types-and-Variables#variables); a function may reuse the top level's names on both sides |
+| `var`, `let`, `const` | `var` (type worked out), `const` | `var`, `let`, `const`; in `okayscript script` a `var` keeps the type of its first value when the reader knows it (`var x = 1` then `x = 2.5` is OS2002, as natively; design note 190) | `let` is not a word in programs (OS2001) |
+| `struct` (values) | yes | `okayscript script`: a value since 2026-12-10, copied where it is assigned, passed, returned or stored (its struct fields too), as natively; in the engine, shared like a class | [Structures and Objects](Structures-and-Objects); natively a parameter or a `foreach` name cannot change a struct (OS2006), a script may |
+| `class`, `constructor`, `destructor` | yes (`P(3)`) | yes: `P(3)` since 2026-12-10, and still `new P(3)` | with no constructor, `P(1, 2)` and `P(y: 2)` fill the fields on both sides (a field with no starting value must be given) |
 | `public` / `private` on members | enforced while compiling (OS2190) | enforced while running | |
 | Properties `get` / `set` | yes | yes | [Structures and Objects](Structures-and-Objects#properties-get-and-set) |
-| `interface`, generics `<T>`, `extend` | yes | no | |
-| `ref` parameters, `F(ref x)` | yes | refused (an error since 2026-12-08; before, the word was ignored and the caller's variable never changed) | in a script, return the new value: `n = F(n)` |
+| Generics `<T>`: generic functions, structs and classes, built-in constraints | yes | `okayscript script`: yes since 2026-12-10 (design note 153), the same answers and refusals; checked when the call runs | [Functions and Control Flow](Functions-and-Control-Flow#generic-functions): not yet in the VM: types from where the result goes, a generic as a value, `const` type parameters |
+| `interface` | yes | `okayscript script`: yes since 2026-12-10 (design note 156): methods, defaults, extending, `is`, `as`, constraints | [Structures and Objects](Structures-and-Objects#interfaces) |
+| `extend` | yes | no | |
+| `ref` parameters, `F(ref x)` | yes | yes since 2026-12-10 on named functions and methods: the place gets the parameter's last value when the call ends (design note 139); a List or Map parameter without `ref` is read only in `okayscript script`, as natively | before 2026-12-10 refused, and before 2026-12-08 the word was ignored |
 | A function's name as a value, `var f = Add` | yes | refused (an error since 2026-12-08; before, it read as `0`) | in a script, wrap the call in a lambda: `(a, b) => Add(a, b)` |
+| A parameter of a function type, `(long) => long f` | yes | yes since 2026-12-10 (design note 193; before, a parse error) | a local of a function type is native only |
 | Lambdas and closures | yes | yes | a script's closures see later changes; a program's copy or borrow, checked |
-| Typed errors `throws` / `try` / `catch` | yes (errors are enums) | `try`/`catch`/`finally`, throw any value | the `try F(..)` expression is refused in a script (before 2026-12-08 `return try F(..)` returned `0` without calling F) |
-| `defer` | yes | no | [Memory Management](Memory-Management) |
+| A program's own function or variable named like a library function (`var sum = ..`) | the program's | the program's since 2026-12-10 (design note 140; before, a variable lost to the script library's `sum`, `min`, `abs` ...); a native the host defines comes first | |
+| Typed errors `throws` / `try` / `catch` | yes (errors are enums) | `try`/`catch`/`finally`, throw any value; since 2026-12-10 (design note 182) also `throws E`, `try F(..)` (the error goes on), `F(..) catch v`, and `catch (E e)` gives the enum case | a script does not refuse a throwing call without `try` or `catch` (natively OS2090); `F(..) catch return v` is refused in a script |
+| `defer` | yes | yes since 2026-12-10 (design note 143), with OS2183, OS2184 and (for views and lambdas) OS2185 and OS2186 since design note 146; moves of what it uses (OS2185) and pattern names that point into a struct (OS2186) since design note 192 | [Memory Management](Memory-Management) |
+| `if (c) a else b` as a value, `panic("..")` | yes | yes since 2026-12-10 (design note 143) | |
 | `yield` generators | no | yes | |
 | `async function`, `await` | yes (worker threads) | yes (one thread, its own scheduler) | [Multithreading and Async](Multithreading-and-Async#async-and-await) |
 | Events `event`, `emit`, `+=`, `-=` | yes | yes | [Structures and Objects](Structures-and-Objects) |
 | Threads `spawn`, `Mutex`, `Channel`, `thread.Gather` | yes | no | [Multithreading and Async](Multithreading-and-Async) |
 | `List<T>`, `Map<K, V>` | yes (`Push`, `Set`, `Length()`) | lists `[1, 2]` and maps `{"a": 1}` (`Add`, `Count`) | [Arrays and Collections](Arrays-and-Collections) |
 | Queries (`Keep`, `Convert`, `Total` ...) | yes | lists have `map`, `filter`, `reduce`, `find` | |
-| `okay.json`, `okay.binary` from a type's fields | yes | no | [Standard Library Reference](Standard-Library-Reference#okayjson) |
-| Files, folders, processes | yes (`okay.fs`, `okay.os`) | command line only; never in the engine | |
+| Library modules `import okay.math` ... | every module | `okayscript script` (since 2026-12-10): `okay.math`, `okay.text`, `okay.random`, `okay.time`, `okay.json` (`Write`), `okay.log`, `okay.csv`, `okay.ini`, `okay.toml`, and on the command line `okay.fs`, `okay.os`, `okay.os.cmdline`; the prelude's `Set<T>()`; the same names and answers; in the engine, no | [below](#library-modules-in-scripts) |
+| `okay.json`, `okay.binary` from a type's fields | yes | `json.Write` of numbers, text, lists and maps only | [Standard Library Reference](Standard-Library-Reference#okayjson) |
+| Files, folders, processes | yes (`okay.fs`, `okay.os`) | command line only (`import okay.fs`, `okay.os` since 2026-12-10, without File handles or processes); never in the engine | |
 | Network | yes (`okay.net`) | no | [Standard Library Reference](Standard-Library-Reference#okaynet) |
 | C functions (`extern "C"`, `export "C"`) | yes | no | [Native Library Interoperability](Native-Library-Interoperability) |
 | `unsafe`, pointers | yes | no (the word is ignored, with a note) | |
 | `when` blocks per OS or build | yes | no | |
-| `import` | `import okay.math`, other module files | `import "file.okay" as name`; not in the engine | a script accepts `import okay.async` (nothing to load: async is built in) and refuses any other `import name` |
+| `import` | `import okay.math`, other module files | `import "file.okay" as name`, and the library modules [below](#library-modules-in-scripts); not in the engine | a script accepts `import okay.async` (nothing to load: async is built in); a library module the VM does not have (`import okay.fs`) stops the script at the import, naming the ones it has; any other `import name` is refused |
 | Engine calls (`Okay.Transform`, `on_update` ...) | no | yes, in the engine | `docs/scripting/okay_api.md` |
 | Hot reload while the game runs | no | yes | |
 | Debugger | gdb can follow the stack | breakpoints and stepping in the editor and `--debug` | |
+
+## Library modules in scripts
+
+`okayscript script` has the parts of the standard library a game script uses, under the native names (design notes 178
+and 182, tracker row U-16): `import okay.math`, `okay.text`, `okay.random`, `okay.time`, `okay.json`, `okay.log`,
+`okay.csv`, `okay.ini` and `okay.toml`, and the prelude's `Set<T>()`; the command line's scripts also have `okay.fs`,
+`okay.os` and `okay.os.cmdline`. The same program prints the same through `okayscript run` and `okayscript script`:
+
+```okayscript vm
+import okay.math
+import okay.random
+import okay.time
+random.Rng dice = random.Rng(2026)
+long total = 0
+for i in 0..100 {
+    total += dice.Between(1, 6)
+}
+print(total)
+print(math.Sqrt(2.0))
+print(math.Clamp(15, 0, 10))
+print(time.FromUnix(1700000000).Iso())
+print("banana".CountOf("an"))
+```
+
+```output
+335
+1.4142135623730951
+10
+2023-11-14T22:13:20Z
+2
+```
+
+Functions that can fail and `ref` parameters work as natively: `F(..) catch v` gives v when F throws, `try F(..)` passes
+the error on to the `catch` around it, and `catch (E e)` gets the error's case:
+
+```okayscript vm
+import okay.text
+import okay.time
+print("42".ParseLong() catch -1)
+print("4x".ParseLong() catch -1)
+try {
+    long n = try text.ParseLong("99999999999999999999")
+    print(n)
+} catch (text.ParseError e) {
+    print(e)
+}
+string bytes = string("")
+print(text.HexDecode("4f4b", ref bytes))
+print(bytes)
+time.DateTime t = time.DateTime()
+print(time.ParseIso("2026-12-10T08:30:00+01:00", ref t))
+print(t.Iso())
+```
+
+```output
+42
+-1
+OutOfRange
+true
+OK
+true
+2026-12-10T07:30:00Z
+```
+
+What a script has of each, with the native rules (the [Standard Library Reference](Standard-Library-Reference) gives
+each function):
+
+| Module | In a script |
+|---|---|
+| `okay.math` | `PI`, `TAU`, `E`, `INF`, `NAN`; `Sqrt`, `Floor`, `Ceil`, `Trunc`, `Round`, `RoundEven`, `Abs`, `Min`, `Max`, `Clamp`, `CopySign`, `Fmod`, `Hypot`, `Exp`, `Exp2`, `Log`, `Log2`, `Log10`, `Pow`, `Sin`, `Cos`, `Tan`, `Asin`, `Acos`, `Atan`, `Atan2`, `Sinh`, `Cosh`, `Tanh`, `Asinh`, `Acosh`, `Atanh`, `Cbrt`, `Expm1`, `Log1p`, `Erf`, `Erfc`, `Gamma`, `LogGamma`, `Fma`, `Ldexp`, `NextAfter`, `IsNan`, `IsInf`, `IsFinite`. A whole number where a float is wanted stops the script (natively it is refused, OS2002) |
+| `okay.text` | `Find`, `FindLast`, `Contains`, `StartsWith`, `EndsWith`, `CountOf`, `Trim`, `TrimStart`, `TrimEnd`, `Split`, `Lines` (a list of pieces), `Replace`, `Repeat`, `ToUpper`, `ToLower`, `CharCount`, `HexEncode`, `PercentEncode`, `ParseLong`, `ParseDouble`, `ParseHex` (they throw `text.ParseError`), `ParseI64`, `ParseF64`, `HexDecode`, `PercentDecode` (`ref`), `AlignLeft`, `AlignRight`, `AlignCenter`, `GroupDigits`; each is also a method of text (`s.CountOf(t)`), as natively. `string(s)` makes a string; `s.AsStr()` and `s.Copy()` give the text; a list's `xs.Join(", ")` |
+| `okay.random` | `random.Rng(seed, stream)` and its methods: `Seed`, `NextUInt32`, `NextUInt64`, `Value`, `ValueDouble`, `RangeF32`, `RangeF64`, `RangeI32`, `RangeI64`, `Between`, `Below`, `Below64`, `Bool`, `Chance`, `Gaussian`, `Pick`, `Shuffle`, `ShuffleList`, `WeightedIndex`, `Fork`, `ForkNamed`, `Equals`, `GetState`, `SetState` (on a list of bytes: `buf.Items()`): the same numbers for the same seed |
+| `okay.time` | `IsLeapYear`, `DaysInMonth`, `DaysFromCivil`, `FromDays`, `FromUnix`, `FromUnixNs`, `DateTime()`, the fields (`t.year` ...) and `UnixSeconds`, `UnixNs`, `Weekday`, `DayOfYear`, `Valid`, `Iso`, `HttpDate`, `Format(pattern)`; `ParseIso(s, ref t)` |
+| `okay.json` | `Write` of `bool`, numbers, text, lists and `Map<string, T>` (a script's map writes its keys in text order) |
+| `okay.log` | `log.Level`, `LevelName`, `log.Logger(level)` and `SetLevel`, `WithTimes`, `ToStdout`, `Enabled`, `Line`, `Log`, `Debug`, `Info`, `Warning`, `Error`; on the command line `ToFile(file, rotateAtBytes, keepFiles)` |
+| `okay.csv`, `okay.ini`, `okay.toml` | csv `Read`, `Write`, `AppendField`, `AppendRow`; ini `Read`, `ini.Ini()` and `Set`, `Has`, `Get`, `Remove`, `Sections`, `Keys`, `Write`; toml `Read` (the document as maps and lists: `cfg["window"]["size"][0] as long`) and `Write` (keys in sorted order); each `Describe(e)` of its `ReadError`, with the same line, column and reason |
+| `okay.fs`, `okay.os`, `okay.os.cmdline` (command line only) | fs `ReadAll`, `WriteAll`, `Append`, `Stat`, `Exists`, `IsDir`, `MakeDir`, `MakeDirs`, `Remove`, `RemoveAll`, `Rename`, `ListDir`, `Copy`, `TempDir`, `MakeTempDir`, `Walk`, `Join`, `FileName`, `Parent`, `Extension`, `IsSeparator`, `IsAbsolute`, `Normalize`, `Absolute`, `Relative`; os `Args`, `Env`, `MonotonicNs`, `UnixTimeNs`, `CurrentDir`, `SetCurrentDir`, `ErrorText`, `IoError`; cmdline `Split`, `Join`, `AppendArgument`, `ParseIntStrict`, `ParseFloatStrict` and `CommandLine` with all its methods |
+| `Set<T>()` | `Add`, `Has`, `Remove`, `Clear`, `Length`, `IsEmpty`, `Copy`, `Equals`, `Union`, `Intersection`, `Difference`, `SymmetricDifference`, `IsSubsetOf`, `IsDisjoint` |
+| `Deque<T>()`, `PriorityQueue<T>()`, `PriorityQueueBy<T>(before)`; a list's `PartialSort`, `PartialSortBy`, `Join`; `LowerBound`, `UpperBound`, `BinarySearch` on `xs.Items()` | the native methods and panics; the heaps take the native steps, so equal items come out in the same order (`SortedMap` and `SortedSet` are not in scripts yet) |
+
+Where they still differ:
+
+- A `Rng`, a `DateTime` and an `fs.Info` are copied where they are assigned, as natively (since design note 182). A
+  `Logger`, a `Set`, an `Ini` and a `CommandLine` stay shared in a script; natively they move where they are assigned,
+  so no program the compiler accepts can tell the difference.
+- `okay.math`'s functions in a script are the C++ library's, worked out in `long double` and rounded once: the exact
+  ones (`Sqrt`, `Floor`, `Fma`, `Ldexp` ...) give the same bits; the others agree with okay.math on nearly every input
+  and are never more than 1 ulp apart (on 3,000 random inputs, `Sin`, `Cos` and `Tan` differed in the last bit on 1.5
+  to 2% of them, and the script's was the correctly rounded one each time; the rest on under 0.4%).
+- `json.Read<T>` is not in scripts: a script has no explicit type arguments yet.
+- A TOML document's maps give their keys sorted in a script; okay.dynamic keeps the order they were written in.
+- okay.fs's `File` handles, `CreateTemp`, `os.Run` and the processes are not in scripts. Any other module (`okay.hash`,
+  `okay.net` ...) stops the script at its `import`, naming the ones it has.
 
 ## Side by side: the same job both ways
 

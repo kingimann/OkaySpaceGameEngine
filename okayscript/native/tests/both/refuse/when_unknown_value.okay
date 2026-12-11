@@ -1,0 +1,4 @@
+// A misspelled value is refused rather than silently false (OS2099)
+when os == linxu {
+    print(1)
+}

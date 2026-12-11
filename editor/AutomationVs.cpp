@@ -26,6 +26,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <map>
 #include <set>
 
 namespace oked::automation {
@@ -55,6 +56,14 @@ const Param kGraph = okay::automation::Arg("graph", ParamType::String, "The .oka
 
 /// The graph file a parameter names (a new one goes in the project's Assets).
 std::string GraphPath(Call& c, EditorState& ed) { return ProjectFile(ed, c.Str("graph"), true); }
+
+/// The graph file a command names, read and loaded. False with `fail` (not_found) when there is none.
+bool ReadGraph(Call& c, EditorState& ed, std::string& path, std::string& text, VsEditGraph& g, Result& fail) {
+    path = GraphPath(c, ed);
+    if (!EditorState::ReadTextFile(path, text)) { fail = Result::Fail(code::NotFound, "There is no graph file " + path + "."); return false; }
+    g.fromText(text);
+    return true;
+}
 
 Value IssuesJson(const std::string& text, const std::string& baseDir, int* errors) {
     Value out = Value::Arr();
@@ -242,6 +251,132 @@ Result BuilderRefused(const std::vector<okay::vs::builder::Problem>& problems) {
     return Result::Fail(code::Refused, "Nothing was changed: " + words, Value::Obj().Set("problems", std::move(ps)));
 }
 
+/// One wire, checked as the canvas checks it: a flow wire (exec: `from`'s flow output `pin` to `to`) or a data wire (`from`'s
+/// output `pin` into `to`'s input `toPin`, refused when the types cannot fit, with the conversion to use). vs.connect and
+/// vs.generate both wire through here.
+Result Wire(VsEditGraph& g, const std::string& kind, int from, int pin, int to, int toPin) {
+    const VsEditNode* a = g.find(from);
+    const VsEditNode* b = g.find(to);
+    if (!a || !b) return Result::Fail(code::NotFound, "The graph has no node " + std::to_string(!a ? from : to) + ".");
+    if (from == to) return Result::Fail(code::Refused, "A node cannot be wired to itself.");
+    const VsDef* da = vsed::VsDefFor(g, *a);
+    const VsDef* db = vsed::VsDefFor(g, *b);
+    if (kind == "exec") {
+        if (!da || pin < 0 || pin >= (int)da->execOut.size()) return Result::Fail(code::Refused, a->type + " has no flow output " + std::to_string(pin) + ".");
+        if (!db || !db->execIn) return Result::Fail(code::Refused, b->type + " takes no flow input.");
+        g.linkExec(from, pin, to);
+    } else {
+        if (!da || pin < 0 || pin >= (int)da->dataOut.size()) return Result::Fail(code::Refused, a->type + " has no data output " + std::to_string(pin) + ".");
+        if (!db || toPin < 0 || toPin >= (int)db->dataIn.size()) return Result::Fail(code::Refused, b->type + " has no data input " + std::to_string(toPin) + ".");
+        const okay::vs::PinType out = vsed::VsOutPinType(g, from, pin), in = vsed::VsInPinType(g, to, toPin);
+        if (!okay::vs::PinCompatible(out, in)) {
+            const std::string hint = okay::vs::ConversionHint(out, in);
+            return Result::Fail(code::Refused, std::string("A ") + okay::vs::PinTypeName(out) + " cannot go into a " + okay::vs::PinTypeName(in) + " input." + (hint.empty() ? "" : " " + hint));
+        }
+        g.linkData(to, toPin, from, pin);
+    }
+    return Result::Ok();
+}
+
+/// A pin named by its number or by its label on the block (any letter case): its index in `labels`, -1 when none fits.
+int PinIndex(const std::vector<const char*>& labels, const Value& v) {
+    if (v.IsNumber()) return v.number >= 0 && v.number < (double)labels.size() ? (int)v.number : -1;
+    if (!v.IsString()) return -1;
+    auto low = [](std::string s) { for (char& ch : s) ch = (char)std::tolower((unsigned char)ch); return s; };
+    for (std::size_t i = 0; i < labels.size(); ++i) if (labels[i] && low(labels[i]) == low(v.string)) return (int)i;
+    return -1;
+}
+
+/// Lay out blocks in columns along the flow (the editor's Arrange, VsArrangeBlocks) with OkayBuilder's estimate of each
+/// block's size, so no window is needed. How many blocks moved.
+int ArrangeHeadless(VsEditGraph& g, const std::set<int>& ids) {
+    return okay::vs::VsArrangeBlocks(g, ids, [&](const VsEditNode& n) {
+        const auto wh = okay::vs::builder::EstimatedBlockSize(g, n.id);
+        return okay::vs::VsBlockSize{wh.first, wh.second};
+    });
+}
+
+/// vs.generate: a whole graph (or a part beside what is there) from a list of blocks with local names and the wires
+/// between them, all checked before anything is written.
+Result Generate(Call& c, VsEditGraph& g, const std::string& base) {
+    if (c.Bool("replace", false)) g = VsEditGraph();
+    float y0 = 40.0f;
+    for (const VsEditNode& n : g.nodes) y0 = std::max(y0, n.y + 160.0f);
+    std::map<std::string, int> local;
+    std::set<int> made;
+    const Value* nodes = c.Get("nodes");
+    int k = 0;
+    for (const Value& spec : nodes->array) {
+        const std::string where = "nodes[" + std::to_string(k++) + "]";
+        const Value* id = spec.Get("id");
+        const Value* type = spec.Get("type");
+        if (!id || !id->IsString() || id->string.empty()) return Result::Fail(code::InvalidParams, where + " needs an id (a name for it in this call).");
+        if (!type || !type->IsString()) return Result::Fail(code::InvalidParams, where + " needs a type (vs.node_types lists them).");
+        if (local.count(id->string)) return Result::Fail(code::InvalidParams, "Two blocks are called '" + id->string + "'.");
+        if (!vsed::FindDef(type->string)) return Result::Fail(code::NotFound, where + ": there is no block type '" + type->string + "' (vs.node_types lists them).");
+        const int nid = g.add(type->string, 40.0f + 260.0f * (float)(made.size() % 6), y0 + 140.0f * (float)(made.size() / 6));
+        local[id->string] = nid;
+        made.insert(nid);
+        VsEditNode* n = g.find(nid);
+        if (const Value* arg = spec.Get("arg")) n->arg = arg->IsString() ? arg->string : okay::json::Write(*arg);
+        if (const Value* vals = spec.Get("values")) {
+            const VsDef* d = vsed::VsDefFor(g, *n);
+            for (const auto& kv : vals->object) {
+                const Value key = !kv.first.empty() && std::isdigit((unsigned char)kv.first[0]) ? Value::Num(std::atof(kv.first.c_str())) : Value::Str(kv.first);
+                const int pin = d ? PinIndex(d->dataIn, key) : -1;
+                if (pin < 0) return Result::Fail(code::InvalidParams, "Block '" + id->string + "' (" + type->string + ") has no input '" + kv.first + "'.");
+                n->pinDefault[pin] = kv.second.IsString() ? kv.second.string : okay::json::Write(kv.second);
+            }
+        }
+    }
+    auto nodeOf = [&](const Value* v, int& out) {
+        if (!v) return false;
+        if (v->IsString()) { auto it = local.find(v->string); if (it == local.end()) return false; out = it->second; return true; }
+        if (v->IsNumber() && g.find((int)v->number)) { out = (int)v->number; return true; }
+        return false;
+    };
+    int wires = 0;
+    k = 0;
+    if (const Value* ws = c.Get("wires"))
+        for (const Value& w : ws->array) {
+            const std::string where = "wires[" + std::to_string(k++) + "]";
+            int from = -1, to = -1;
+            if (!nodeOf(w.Get("from"), from) || !nodeOf(w.Get("to"), to))
+                return Result::Fail(code::InvalidParams, where + ": from and to must name blocks of this call (their id) or of the graph (their number).");
+            const VsDef* da = vsed::VsDefFor(g, *g.find(from));
+            const VsDef* db = vsed::VsDefFor(g, *g.find(to));
+            const std::string kind = w.Get("kind") && w.Get("kind")->IsString() ? w.Get("kind")->string : w.Get("toPin") ? "data" : "exec";
+            if (kind != "exec" && kind != "data") return Result::Fail(code::InvalidParams, where + ": kind must be exec or data.");
+            const Value pinV = w.Get("pin") ? *w.Get("pin") : Value::Num(0);
+            const Value toPinV = w.Get("toPin") ? *w.Get("toPin") : Value::Num(0);
+            const int pin = da ? PinIndex(kind == "exec" ? da->execOut : da->dataOut, pinV) : -1;
+            const int toPin = kind == "data" && db ? PinIndex(db->dataIn, toPinV) : 0;
+            if (pin < 0 || toPin < 0)
+                return Result::Fail(code::Refused, where + ": " + (pin < 0 ? g.find(from)->type + " has no " + (kind == "exec" ? "flow" : "data") + " output " + okay::json::Write(pinV)
+                                                                     : g.find(to)->type + " has no data input " + okay::json::Write(toPinV)) + ".");
+            Result r = Wire(g, kind, from, pin, to, toPin);
+            if (!r.ok) { r.error.message = where + ": " + r.error.message; return r; }
+            ++wires;
+        }
+    if (c.Bool("layout", true)) ArrangeHeadless(g, made);
+    // The graph checker on the result: errors on the new blocks refuse the whole call (nothing is written).
+    Value problems = Value::Arr();
+    int errors = 0;
+    for (const okay::vs::VsIssue& i : okay::vs::ValidateGraphText(g.toText(), base)) {
+        if (i.severity != 0 || !made.count(i.node)) continue;
+        ++errors;
+        std::string who;
+        for (const auto& kv : local) if (kv.second == i.node) who = kv.first;
+        problems.Push(Value::Obj().Set("block", Value::Str(who)).Set("node", Value::Num(i.node)).Set("pin", Value::Num(i.pin)).Set("message", Value::Str(i.message)));
+    }
+    if (errors && c.Bool("strict", true))
+        return Result::Fail(code::Refused, "Nothing was written: the graph checker found " + std::to_string(errors) + " error(s) on the new blocks.",
+                            Value::Obj().Set("problems", std::move(problems)));
+    Value ids = Value::Obj();
+    for (const auto& kv : local) ids.Set(kv.first, Value::Num(kv.second));
+    return Result::Ok(Value::Obj().Set("nodes", std::move(ids)).Set("made", Value::Num((double)made.size())).Set("wires", Value::Num(wires)));
+}
+
 } // namespace
 
 void AddVsCommands(Registry& reg) {
@@ -265,11 +400,9 @@ void AddVsCommands(Registry& reg) {
     r.Add(EditorCommand("vs.inspect", "Read a visual script graph: its nodes, flow and data wires, variables, and the checker's problems. With details: what the canvas draws for each block (title, colour, badge, plain sentence, problem, setting, plugs with their typed values).",
               {kGraph, okay::automation::Arg("details", ParamType::Boolean, "Also each block's drawing details (a phone's canvas draws from them).")},
               "{graph, nodes, exec, data, variables, issues, errors}", 0, [](Call& c, EditorState& ed) {
-                  const std::string path = GraphPath(c, ed);
-                  std::string text;
-                  if (!EditorState::ReadTextFile(path, text)) return Result::Fail(code::NotFound, "There is no graph file " + path + ".");
+                  std::string path, text;
                   VsEditGraph g;
-                  g.fromText(text);
+                  if (Result fail; !ReadGraph(c, ed, path, text, g, fail)) return fail;
                   const std::string base = ed.projectDir().empty() ? fs::u8path(path).parent_path().string() : ed.projectDir();
                   std::vector<okay::vs::VsIssue> found;
                   if (c.Bool("details", false)) found = okay::vs::ValidateGraphText(text, base);
@@ -317,29 +450,9 @@ void AddVsCommands(Registry& reg) {
                   if (kind != "exec" && kind != "data") return Result::Fail(code::InvalidParams, "kind must be exec or data.");
                   return EditGraph(c, ed, false, [&](VsEditGraph& g) {
                       const int from = (int)c.Int("from", -1), pin = (int)c.Int("pin", 0), to = (int)c.Int("to", -1), toPin = (int)c.Int("toPin", 0);
-                      const VsEditNode* a = g.find(from);
-                      const VsEditNode* b = g.find(to);
-                      if (!a || !b) return Result::Fail(code::NotFound, "The graph has no node " + std::to_string(!a ? from : to) + ".");
-                      if (from == to) return Result::Fail(code::Refused, "A node cannot be wired to itself.");
-                      const VsDef* da = vsed::VsDefFor(g, *a);
-                      const VsDef* db = vsed::VsDefFor(g, *b);
-                      if (kind == "exec") {
-                          if (!da || pin < 0 || pin >= (int)da->execOut.size()) return Result::Fail(code::Refused, a->type + " has no flow output " + std::to_string(pin) + ".");
-                          if (!db || !db->execIn) return Result::Fail(code::Refused, b->type + " takes no flow input.");
-                          g.linkExec(from, pin, to);
-                      } else {
-                          if (!da || pin < 0 || pin >= (int)da->dataOut.size()) return Result::Fail(code::Refused, a->type + " has no data output " + std::to_string(pin) + ".");
-                          if (!db || toPin < 0 || toPin >= (int)db->dataIn.size()) return Result::Fail(code::Refused, b->type + " has no data input " + std::to_string(toPin) + ".");
-                          const okay::vs::PinType out = vsed::VsOutPinType(g, from, pin), in = vsed::VsInPinType(g, to, toPin);
-                          if (!okay::vs::PinCompatible(out, in)) {
-                              const std::string hint = okay::vs::ConversionHint(out, in);
-                              return Result::Fail(code::Refused, std::string("A ") + okay::vs::PinTypeName(out) + " cannot go into a " + okay::vs::PinTypeName(in) + " input." + (hint.empty() ? "" : " " + hint));
-                          }
-                          g.linkData(to, toPin, from, pin);
-                      }
-                      return Result::Ok();
+                      return Wire(g, kind, from, pin, to, toPin);
                   });
-              }, {code::NotFound, code::Refused}));
+              }, {code::NotFound}));
     r.Add(EditorCommand("vs.set_node", "Change a node's text field, a typed value on one of its unwired inputs, or where it sits.",
               {kGraph, okay::automation::Arg("node", ParamType::Integer, "The node.", true), okay::automation::Arg("arg", ParamType::String, "Its new text field."),
                okay::automation::Arg("input", ParamType::Integer, "The input pin whose typed value `value` sets."), okay::automation::Arg("value", ParamType::String, "That value, as typed in the editor."),
@@ -510,8 +623,12 @@ void AddVsCommands(Registry& reg) {
                   }
                   Result r = EditGraph(c, ed, false, [&](VsEditGraph& g) {
                       Value ids = Value::Arr();
-                      const std::set<int> made = c.Has("x") && c.Has("y") ? vsed::VsPasteText(g, rc->graph, (float)c.Num("x", 40.0), (float)c.Num("y", 40.0))
-                                                                         : vsed::VsInsertRecipe(g, rc->graph);
+                      std::string why;
+                      // a recipe an OkayBuilder rule covers is built there (below what is there; x and y are not used)
+                      const std::set<int> made = rc->setup[0] ? vsed::VsPlaceRecipe(g, *rc, &why)
+                                                 : c.Has("x") && c.Has("y") ? vsed::VsPasteText(g, rc->graph, (float)c.Num("x", 40.0), (float)c.Num("y", 40.0))
+                                                                            : vsed::VsInsertRecipe(g, rc->graph);
+                      if (made.empty() && !why.empty()) return Result::Fail(code::Refused, "The recipe could not be built here: " + why);
                       for (int id : made) ids.Push(Value::Num(id));
                       return Result::Ok(Value::Obj().Set("nodes", std::move(ids)));
                   });
@@ -544,7 +661,7 @@ void AddVsCommands(Registry& reg) {
                   });
                   if (r.ok) r.data.Set("added", AddMissingParts(go, built.parts, has));
                   return r;
-              }, {code::NotFound, code::Refused}));
+              }, {code::NotFound}));
     r.Add(EditorCommand("vs.build_section", "OkayBuilder: change one part a setup made (vs.build), keeping what the person changed by hand: `change` rebuilds it with new answers (the rest keep theirs) or a newer rule; `rebuild` with the same answers; `preview` says what either would do and changes nothing; `remove` takes the part out (blocks the person edited or wired stay, as theirs); `mine` makes the whole part the person's; `release` makes some blocks the person's; `list` says what each part is and what was changed by hand. A both-changed value keeps the person's unless `choices` says new. With an object, parts the change needs are added in the same undo step. One undo step.",
               {kGraph, okay::automation::Arg("action", ParamType::String, "list, preview, change, rebuild, remove, mine or release.", true),
                okay::automation::Arg("section", ParamType::String, "The part: s1, s2 ... (list gives them)."),
@@ -633,7 +750,47 @@ void AddVsCommands(Registry& reg) {
                   });
                   if (r.ok) r.data.Set("added", AddMissingParts(preview ? nullptr : go, res.parts, has));
                   return r;
+              }, {code::NotFound}));
+    r.Add(EditorCommand("vs.generate", "Make a whole visual script in one call: blocks with names of your own, their settings and typed input values, and the wires between them (by pin number or label), laid out in columns along the flow. Every block type and wire is checked as the canvas checks it, and then the graph checker runs on the result: any problem refuses the whole call and nothing is written. Adds beside what is there, or replaces the graph. A new file is made when there is none. One undo step.",
+              {kGraph,
+               okay::automation::Arg("nodes", ParamType::Array, "[{id: a name of your own, type: a block type (vs.node_types), arg: its text field, values: {input number or label: value}}].", true),
+               okay::automation::Arg("wires", ParamType::Array, "[{from, pin, to, toPin, kind: exec|data}]: from and to are ids from nodes (or block numbers already in the graph); pins by number or label; kind defaults to data when toPin is given, else exec."),
+               okay::automation::Arg("replace", ParamType::Boolean, "Replace the whole graph instead of adding beside what is there."),
+               okay::automation::ArgDefault("layout", ParamType::Boolean, "Lay the new blocks out along the flow.", Value::Boolean(true)),
+               okay::automation::ArgDefault("strict", ParamType::Boolean, "Refuse when the graph checker finds an error on the new blocks.", Value::Boolean(true))},
+              "{nodes: {id: block number}, made, wires, graph, issues, errors}", flag::Undoable, [](Call& c, EditorState& ed) {
+                  std::error_code ec;
+                  const bool exists = fs::exists(fs::u8path(GraphPath(c, ed)), ec);
+                  const std::string base = ed.projectDir().empty() ? fs::u8path(GraphPath(c, ed)).parent_path().u8string() : ed.projectDir();
+                  return EditGraph(c, ed, !exists, [&](VsEditGraph& g) { return Generate(c, g, base); });
               }, {code::NotFound, code::Refused}));
+    r.Add(EditorCommand("vs.arrange", "Lay a graph's blocks out in columns along the flow, as the editor's Arrange does (all blocks, or the ones given). One undo step.",
+              {kGraph, okay::automation::Arg("nodes", ParamType::Array, "Only these block numbers (default: every block).")},
+              "{moved, graph, issues, errors}", flag::Undoable, [](Call& c, EditorState& ed) {
+                  return EditGraph(c, ed, false, [&](VsEditGraph& g) {
+                      std::set<int> ids;
+                      if (const Value* n = c.Get("nodes")) { for (const Value& v : n->array) if (v.IsNumber() && g.find((int)v.number)) ids.insert((int)v.number); }
+                      else for (const VsEditNode& n : g.nodes) ids.insert(n.id);
+                      return Result::Ok(Value::Obj().Set("moved", Value::Num(ArrangeHeadless(g, ids))));
+                  });
+              }, {code::NotFound}));
+    r.Add(EditorCommand("vs.to_script", "Turn a visual script into OkayScript text, the way the Visual Script editor exports it (CompileToOkayScript), with the blocks it could not turn into text, and the text's own check (api.check). Nothing is written.",
+              {kGraph},
+              "{source, lines, exportIssues: [{node, message}], check}", 0, [](Call& c, EditorState& ed) {
+                  std::string path, text;
+                  VsEditGraph g;
+                  if (Result fail; !ReadGraph(c, ed, path, text, g, fail)) return fail;
+                  std::vector<okay::vs::VsIssue> exportIssues;
+                  const std::string source = vsed::CompileToOkayScript(g, &exportIssues);
+                  Value issues = Value::Arr();
+                  for (const okay::vs::VsIssue& i : exportIssues)
+                      issues.Push(Value::Obj().Set("node", Value::Num(i.node)).Set("severity", Value::Str(i.severity == 0 ? "error" : "warning")).Set("message", Value::Str(i.message)));
+                  int lines = source.empty() ? 0 : 1;
+                  for (char ch : source) if (ch == '\n') ++lines;
+                  const Result check = okay::automation::Commands().Run(c.host(), "api.check", Value::Obj().Set("source", Value::Str(source)).Set("language", Value::Str("okayscript")));
+                  return Result::Ok(Value::Obj().Set("graph", Value::Str(path)).Set("source", Value::Str(source)).Set("lines", Value::Num(lines))
+                                        .Set("exportIssues", std::move(issues)).Set("check", check.ok ? check.data : Value()));
+              }, {code::NotFound}));
 }
 
 } // namespace oked::automation

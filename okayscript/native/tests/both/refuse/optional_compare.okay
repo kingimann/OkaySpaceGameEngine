@@ -1,0 +1,5 @@
+// `<` on a `T?` is refused (OS2012, design note 146).
+long? a = 3
+if (a > 2) {
+    print(1)
+}

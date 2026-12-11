@@ -1,0 +1,6 @@
+// Design note 150: refused on both sides, at the same line.
+type A = B
+type B = C
+type C = A
+A x = 1
+print(x)

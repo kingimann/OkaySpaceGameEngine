@@ -1,0 +1,2 @@
+// `1 < 2 < 3` compares a bool (OS2012, design note 147).
+print(1 < 2 < 3)

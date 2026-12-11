@@ -1,0 +1,8 @@
+module time_parse_iso_without_ref
+import okay.time
+
+// ParseIso writes the date into a DateTime passed with `ref` (and gives false for text it refuses)
+function main() {
+    time.DateTime t = time.DateTime()
+    print(time.ParseIso("2024-02-29", t))
+}

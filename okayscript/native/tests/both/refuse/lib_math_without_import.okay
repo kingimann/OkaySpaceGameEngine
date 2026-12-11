@@ -1,0 +1,2 @@
+// a library module needs its import, on both sides
+print(math.Sqrt(2.0))

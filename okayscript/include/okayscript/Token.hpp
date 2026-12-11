@@ -1,7 +1,9 @@
 #pragma once
 // OkayScript tokens: what the lexer (Lexer.hpp) turns source text into. Engine-independent (C++17 standard library only).
 // Moved unchanged from engine/src/Scripting/OkayScriptVMInternal.hpp (the engine's OkayScriptVM uses these same types).
+#include <cstddef>
 #include <string>
+#include <vector>
 
 namespace okayscript {
 
@@ -49,5 +51,31 @@ struct Token {
 
 /// A short readable name for a token kind ("number", "'+'", "end of file"), for error messages and tests.
 const char* TokName(Tok t);
+
+/// Whether the word `repeat` at t[at] starts a loop (`repeat N { }`, `repeat { } until (c)`; design notes 112 and 125),
+/// for the native compiler's parser and the script VM's alike: followed, on its line, by `{`, a number, a name other
+/// than `in`, `-`, `~`, or a `(` when a `{` outside brackets comes later on that line before any `=`. So `repeat`
+/// stays a usable name: `repeat = 1`, `repeat += 2`, `repeat(x)`. The caller checks the word and the statement start;
+/// the token list ends with Tok::End.
+inline bool RepeatStartsLoop(const std::vector<Token>& t, std::size_t at) {
+    if (at + 1 >= t.size()) return false;
+    const Token& n = t[at + 1];
+    const int line = t[at].line;
+    if (n.line != line) return false;
+    if (n.type == Tok::LBrace || n.type == Tok::Number || n.type == Tok::Minus || n.type == Tok::BitNot) return true;
+    if (n.type == Tok::Ident) return n.text != "in";
+    if (n.type != Tok::LParen) return false;
+    int depth = 0;
+    for (std::size_t i = at + 1; i < t.size() && t[i].type != Tok::End && t[i].line == line; ++i) {
+        const Tok k = t[i].type;
+        if (k == Tok::LParen || k == Tok::LBracket) ++depth;
+        else if (k == Tok::RParen || k == Tok::RBracket) --depth;
+        else if (depth == 0 && k == Tok::LBrace) return true;
+        else if (depth == 0 && (k == Tok::Assign || k == Tok::PlusEq || k == Tok::MinusEq || k == Tok::StarEq ||
+                                k == Tok::SlashEq || k == Tok::PercentEq))
+            return false;
+    }
+    return false;
+}
 
 } // namespace okayscript

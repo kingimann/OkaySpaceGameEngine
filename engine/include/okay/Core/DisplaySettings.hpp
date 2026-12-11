@@ -49,6 +49,21 @@ enum class RendererSwitch : int {
     Underwater,           ///< the view from under the surface: absorption and the water's colour (OKAY_UNDERWATER)
     // Round 9: a camera effect added at the end (the keys and their order stay).
     LensFlare,            ///< lens flare: ghosts and a halo of the brightest light, the sun's star (OKAY_LENS_FLARE)
+    // Round 10: the particles (ParticleSystem::lighting / softness choose per system; these allow it).
+    ParticleLighting,     ///< particles take the scene's light and the sun's shadow (OKAY_PARTICLE_LIGHTING)
+    SoftParticles,        ///< particles fade where they meet a surface instead of a hard line (OKAY_SOFT_PARTICLES)
+    // Round 11: shadows from see-through objects, and depth in flat surfaces (MeshRenderer::heightMap).
+    SeeThroughShadows,    ///< see-through and glass objects cast partial, tinted shadows (OKAY_SEETHROUGH_SHADOWS)
+    Relief,               ///< surfaces with a height picture show real depth (parallax occlusion mapping) (OKAY_RELIEF)
+    // Round 12: particles cast shadows (ParticleSystem::castShadows chooses per system; this allows it).
+    ParticleShadows,      ///< smoke and dust cast soft, partial shadows (OKAY_PARTICLE_SHADOWS)
+    // Round 13: a terrain's painted layers blended per pixel (Terrain::layers).
+    TerrainLayers,        ///< painted ground layers sharp up close, with height blending (OKAY_TERRAIN_LAYERS)
+    SubsurfaceBlur,       ///< light spreads under skin, wax and leaves, blurred across the screen (OKAY_SUBSURFACE_BLUR)
+    ScreenGi,             ///< light bounced off nearby surfaces, found on the screen (OKAY_SCREEN_GI)
+    BlendedTransparency,  ///< see-through surfaces mixed in any order (weighted blended; OKAY_BLENDED_TRANSPARENCY)
+    // Round 14: a terrain's painted layers on cliffs read along the world's axes (triplanar; lit.okayshader matLayers.w).
+    TerrainCliffs,        ///< painted ground layers on cliffs keep their size instead of stretching (OKAY_TERRAIN_CLIFFS)
     Count
 };
 constexpr int kRendererSwitches = (int)RendererSwitch::Count;

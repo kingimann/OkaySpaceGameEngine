@@ -1,0 +1,4 @@
+// A `T?` given to a variable of its item type (OS2002, design note 146).
+long? a = 3
+long b = a
+print(b)

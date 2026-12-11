@@ -1,0 +1,29 @@
+// OkayRenderer: see-through surfaces mixed in any order (round 13; weighted blended order-independent transparency).
+// lit.okayshader drew every see-through (alpha-blended) surface twice against the colour pass's depth (u_refract.y): into
+// `accum`, added up, its colour times its alpha times a weight that falls with distance (premultiplied) and its alpha times
+// the weight; into `reveal`, multiplied, 1 - its alpha (how much of what is behind still shows). This pass puts them over
+// the opaque frame: the weighted mean colour accum.rgb / accum.a covers 1 - reveal of it (alpha blending). The order the
+// surfaces were drawn in does not change either sum, so overlapping glass, leaves and ghosts do not swap as they move.
+// Written from: M. McGuire, L. Bavoil, "Weighted Blended Order-Independent Transparency", Journal of Computer Graphics
+// Techniques 2(2), 2013 (its equations 6 and 7 for the composite and the weight); our own code.
+shader "Okay/BlendedTransparency";
+program;
+
+attribute vec2 a_position;
+varying vec2 v_uv;
+uniform vec4 u_uvFlip;     // x = 1 when texture row 0 is the top
+texture accum;
+texture reveal;
+
+vertex {
+    v_uv = a_position * 0.5 + 0.5;
+    clip = vec4(a_position, 0.0, 1.0);
+}
+fragment {
+    vec2 fl = vec2(0.0, u_uvFlip.x);
+    vec2 one = vec2(1.0, 1.0 - 2.0 * u_uvFlip.x);
+    vec4 a = sampleLevel(accum, fl + v_uv * one, 0.0);
+    float r = clamp(sampleLevel(reveal, fl + v_uv * one, 0.0).r, 0.0, 1.0);
+    if (r >= 0.9999) discard;   // no see-through surface here
+    color = vec4(a.rgb / max(a.a, 0.00001), 1.0 - r);
+}

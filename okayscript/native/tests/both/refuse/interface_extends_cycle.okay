@@ -1,0 +1,8 @@
+// An interface cannot extend itself (OS2004)
+interface A : B {
+    function F(this) -> long
+}
+interface B : A {
+    function G(this) -> long
+}
+print(1)

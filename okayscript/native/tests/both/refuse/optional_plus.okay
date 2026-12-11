@@ -1,0 +1,4 @@
+// A `T?` is not its item: `+` on it is refused while compiling (OS2012, design note 146).
+long? a = 3
+long b = a + 1
+print(b)

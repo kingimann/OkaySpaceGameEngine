@@ -1,0 +1,8 @@
+// A `defer` that uses a pattern's name taken out of a struct `T?` variable (design note 192): natively OS2186, as the
+// name points into the variable, which may change before the `defer` runs.
+struct P { public long x }
+P? a = P { x = 1 }
+if (a is Has(p)) {
+    defer print(p.x)
+    print("in")
+}

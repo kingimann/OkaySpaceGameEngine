@@ -1,0 +1,6 @@
+// A block's names end with it (OS2001, design note 144).
+if (true) {
+    long y = 2
+    print(y)
+}
+print(y)

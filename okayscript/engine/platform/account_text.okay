@@ -1,4 +1,5 @@
 module engine.platform.account_text
+import okay.text
 import engine.core.json as js
 import engine.okayinput.text_bytes as tb
 
@@ -270,19 +271,10 @@ public function ParseIsoUtc(string_view t) -> long {
     return ((n * 24 + h as long) * 60 + mi as long) * 60 + se as long
 }
 
-// PercentEncode: RFC 3986 percent-encoding of everything but the unreserved characters, upper-case hex.
+// PercentEncode: RFC 3986 percent-encoding of everything but the unreserved characters, upper-case hex: the
+// library's (okay.text, design note 176; one copy).
 public function PercentEncode(string_view s) -> string {
-    string o = string()
-    for (unsigned long i = 0; i < s.length; i++) {
-        unsigned char c = s[i]
-        if (IsAlnum(c) || c == 45 || c == 95 || c == 46 || c == 126) {
-            o.PushByte(c)
-        } else {
-            o.PushByte(37)
-            o.AppendHex(c as unsigned long, 2, true)
-        }
-    }
-    return o
+    return text.PercentEncode(s)
 }
 
 // PlainNetReason: why a request got no answer, in plain words, from the HTTP seam's low-level reason; the reason itself

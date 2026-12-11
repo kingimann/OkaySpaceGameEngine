@@ -900,7 +900,9 @@ if(NOT EMSCRIPTEN)
     target_link_libraries(test_okay_renderer_gl PRIVATE okay::engine okay::platform)
     if(NOT WIN32)
         add_test(NAME okay_renderer_gl COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/run_under_xvfb.sh $<TARGET_FILE:test_okay_renderer_gl>)
-        set_tests_properties(okay_renderer_gl PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+        # 900 s: the program draws every step on llvmpipe in one process. Measured here on 4 busy cores (2026-12-09): 203 s
+        # with round 10, 310 s with round 11, more with the LOD steps; 300 s was no longer enough.
+        set_tests_properties(okay_renderer_gl PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 900)
     endif()
 endif()
 # The shader pipeline's programs through bgfx itself: every program and target on the Noop renderer (bgfx's own reader and
@@ -1981,6 +1983,13 @@ add_test(NAME voxel_chunks COMMAND test_voxel_chunks)
 add_executable(test_curve_formulas test_curve_formulas.cpp)
 target_link_libraries(test_curve_formulas PRIVATE okay::engine)
 add_test(NAME curve_formulas COMMAND test_curve_formulas)
+
+# Constraints kept true and shape-keeping deform (docs/design/automation_capabilities.md, rows M-38, M-39): the part
+# placement solver (every kind, conflicts, free directions, a recipe's constraints), mean value coordinates, the lattice,
+# cage and handle-move rows. With OKAY_SHOT_DIR set it saves pictures of the deformed models.
+add_executable(test_model_constraints test_model_constraints.cpp)
+target_link_libraries(test_model_constraints PRIVATE okay::engine)
+add_test(NAME model_constraints COMMAND test_model_constraints)
 # One Base64 (engine/include/okay/Core/Base64.hpp, #422 audit item 24): the same bytes as the copies it replaced.
 # Engine systems compiled from OkayScript against their C++ versions (docs/status/okayscript_migration.md).
 add_executable(test_okayscript_systems test_okayscript_systems.cpp)
@@ -3856,6 +3865,16 @@ if(WIN32)
 endif()
 add_test(NAME automation COMMAND test_automation)
 set_tests_properties(automation PROPERTIES TIMEOUT 300)
+
+# Automation, the Scripting lane (docs/design/automation_capabilities.md, section S): api.describe / api.check, script.project /
+# impact / sandbox / test / make_test / modules / add_module, vs.generate / arrange / to_script, each on the editor host headless
+# against the real systems; the examples/ scripts are checked for false alarms.
+add_executable(test_automation_scripting test_automation_scripting.cpp)
+target_include_directories(test_automation_scripting PRIVATE ${PROJECT_SOURCE_DIR}/editor ${PROJECT_SOURCE_DIR}/shared)
+target_compile_definitions(test_automation_scripting PRIVATE OKAY_TEST_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+target_link_libraries(test_automation_scripting PRIVATE okay_editor_core okay::engine)
+add_test(NAME automation_scripting COMMAND test_automation_scripting)
+set_tests_properties(automation_scripting PROPERTIES TIMEOUT 300)
 
 # World Building (okay/Scene/WorldBuild.hpp): the engine functions scripts, the automation commands (world.*) and a rule-based map
 # generator share: kinds with measured sizes, the scene read back, the ground under a point, batch placing, the placement check and fix.
@@ -6368,6 +6387,19 @@ add_executable(test_model_ops test_model_ops.cpp)
 target_link_libraries(test_model_ops PRIVATE okay::engine)
 add_test(NAME model_ops COMMAND test_model_ops)
 
+# The exact mesh boolean (okay/Modeling/Boolean.hpp, M-27): exact volumes on boxes, the volume identities on spheres,
+# faces in one plane, touching boxes, a cube cut by many cylinders, random placements (always closed), surface data
+# carried, slightly open inputs, self-crossing repair, and the time against the old voxel sampling.
+add_executable(test_model_boolean test_model_boolean.cpp)
+target_link_libraries(test_model_boolean PRIVATE okay::engine)
+add_test(NAME model_boolean COMMAND test_model_boolean)
+
+# Volume modeling (okay/Modeling/Volume.hpp, M-28, M-29) and hole filling that follows the surface (M-30): shapes and
+# blends with their volumes, closed and two-manifold; offsets; rebuilt shells; hollowing with a measured wall.
+add_executable(test_model_volume test_model_volume.cpp)
+target_link_libraries(test_model_volume PRIVATE okay::engine)
+add_test(NAME model_volume COMMAND test_model_volume)
+
 # Reading a model back and checking it (okay/Modeling/MeshDescribe.hpp): faces as polygons a page at a time, faces
 # picked by rule, the summary, the health report (holes, shared edges, no-area faces, inside-out parts, loose parts,
 # budget, damaged vertex numbers) and the angle between two faces or edges.
@@ -6382,3 +6414,98 @@ add_executable(test_model_commands test_model_commands.cpp)
 target_include_directories(test_model_commands PRIVATE ${PROJECT_SOURCE_DIR}/editor ${PROJECT_SOURCE_DIR}/shared)
 target_link_libraries(test_model_commands PRIVATE okay_editor_core okay::engine)
 add_test(NAME model_commands COMMAND test_model_commands)
+
+# The Modeling lane of the automation system (docs/design/automation_capabilities.md, M and MV): the modeling commands
+# on the editor host with no window (repair, views, compare, bake, lod, collision, separate, rig, material, booleans)
+# and the engine functions under them (the new ModelOps rows, the health check's new rows, RepairMesh, Bake, ModelViews,
+# rigging), each checked on its result. With OKAY_SHOT_DIR set it also saves pictures of the props from several sides.
+add_executable(test_automation_modeling test_automation_modeling.cpp)
+target_include_directories(test_automation_modeling PRIVATE ${PROJECT_SOURCE_DIR}/editor ${PROJECT_SOURCE_DIR}/shared)
+target_link_libraries(test_automation_modeling PRIVATE okay_editor_core okay::engine)
+if(WIN32)
+    target_link_libraries(test_automation_modeling PRIVATE comdlg32 ole32 shell32 user32)
+endif()
+add_test(NAME automation_modeling COMMAND test_automation_modeling)
+set_tests_properties(automation_modeling PROPERTIES TIMEOUT 300)
+
+# Modeling recipes as data, parts and features (docs/design/automation_capabilities.md, rows M-32 to M-34): the recipe
+# graph worked out with no editor (parameters, repeats, conditions, uses, seeds, overrides, errors with their path),
+# then model.recipe.*, model.part.* and model.feature.* on the editor with no window. With OKAY_SHOT_DIR set it saves
+# pictures of the recipe models.
+add_executable(test_model_recipe test_model_recipe.cpp)
+target_include_directories(test_model_recipe PRIVATE ${PROJECT_SOURCE_DIR}/editor ${PROJECT_SOURCE_DIR}/shared)
+target_link_libraries(test_model_recipe PRIVATE okay_editor_core okay::engine)
+if(WIN32)
+    target_link_libraries(test_model_recipe PRIVATE comdlg32 ole32 shell32 user32)
+endif()
+add_test(NAME model_recipe COMMAND test_model_recipe)
+set_tests_properties(model_recipe PROPERTIES TIMEOUT 300)
+
+# Curves, surfaces from curves and constraints through the command table (docs/design/automation_capabilities.md, rows
+# M-36 to M-39): model.curve.*, model.shape's loft / sweep / revolve / patch / skin, curve shapes and deform steps in
+# recipes, recipe constraints kept through an edit, model.constrain. With OKAY_SHOT_DIR set it saves pictures.
+add_executable(test_model_curves test_model_curves.cpp)
+target_include_directories(test_model_curves PRIVATE ${PROJECT_SOURCE_DIR}/editor ${PROJECT_SOURCE_DIR}/shared)
+target_link_libraries(test_model_curves PRIVATE okay_editor_core okay::engine)
+if(WIN32)
+    target_link_libraries(test_model_curves PRIVATE comdlg32 ole32 shell32 user32)
+endif()
+add_test(NAME model_curves COMMAND test_model_curves)
+set_tests_properties(model_curves PROPERTIES TIMEOUT 300)
+
+# Rigging and organic modeling (docs/design/automation_capabilities.md, rows M-40 to M-44): heat-diffusion skin weights
+# and the deformation test (model.rig weights heat, model.rig.test), rigs for more body plans, base meshes with shape
+# targets mixed by sliders, animals, grown trees and fitted clothing, through the engine functions and the commands on
+# the editor with no window. With OKAY_SHOT_DIR set it saves pictures of the models and the bent joints.
+foreach(_okay_rig_test test_model_rig test_model_morph)
+    add_executable(${_okay_rig_test} ${_okay_rig_test}.cpp)
+    target_include_directories(${_okay_rig_test} PRIVATE ${PROJECT_SOURCE_DIR}/editor ${PROJECT_SOURCE_DIR}/shared)
+    target_link_libraries(${_okay_rig_test} PRIVATE okay_editor_core okay::engine)
+    if(WIN32)
+        target_link_libraries(${_okay_rig_test} PRIVATE comdlg32 ole32 shell32 user32)
+    endif()
+endforeach()
+add_test(NAME model_rig COMMAND test_model_rig)
+set_tests_properties(model_rig PROPERTIES TIMEOUT 300)
+add_test(NAME model_morph COMMAND test_model_morph)
+set_tests_properties(model_morph PROPERTIES TIMEOUT 300)
+
+# Low poly to high poly and back (docs/design/automation_capabilities.md, rows M-18 to M-23, MV-11, MV-12): creased subdivision,
+# multiresolution levels, sculpt strokes on a million triangles with dynamic detail, detail generators, retopology and
+# baking back to a game-ready model, and the high-detail checks, each checked on its result. With OKAY_SHOT_DIR set it
+# saves the low block, the sculpt and the game model from several sides.
+add_executable(test_automation_highpoly test_automation_highpoly.cpp)
+target_include_directories(test_automation_highpoly PRIVATE ${PROJECT_SOURCE_DIR}/editor ${PROJECT_SOURCE_DIR}/shared)
+target_link_libraries(test_automation_highpoly PRIVATE okay_editor_core okay::engine)
+if(WIN32)
+    target_link_libraries(test_automation_highpoly PRIVATE comdlg32 ole32 shell32 user32)
+endif()
+add_test(NAME automation_highpoly COMMAND test_automation_highpoly)
+set_tests_properties(automation_highpoly PROPERTIES TIMEOUT 600)
+
+# How good the models made through the automation commands look (docs/design/automation_capabilities.md, rows M-24 to M-26,
+# MV-13): model.views' picture look (smooth facings, the baked normal map applied), retopology measured against its source
+# (gap both ways, quads, corner angles, slivers), and the sculpt recipes (a head, a layered rock, a tree stump) with their
+# landmarks measured and their game models compared with the sculpts in pictures. With OKAY_SHOT_DIR set it saves the
+# low block, the sculpt and the game model of each recipe.
+add_executable(test_automation_model_quality test_automation_model_quality.cpp)
+target_include_directories(test_automation_model_quality PRIVATE ${PROJECT_SOURCE_DIR}/editor ${PROJECT_SOURCE_DIR}/shared)
+target_link_libraries(test_automation_model_quality PRIVATE okay_editor_core okay::engine)
+if(WIN32)
+    target_link_libraries(test_automation_model_quality PRIVATE comdlg32 ole32 shell32 user32)
+endif()
+add_test(NAME automation_model_quality COMMAND test_automation_model_quality)
+set_tests_properties(automation_model_quality PROPERTIES TIMEOUT 900)
+
+# The modeling benchmark (docs/design/modeling_expansion.md section 3, MV-19): 45 models in nine categories built only
+# through the commands (recipes in tests/model_bench/), each scored on integrity, proportions, outlines, UVs, game
+# readiness, rigging and editability. A baseline: low scores are recorded, not failed; the test checks the harness
+# (fixtures score as expected, every recipe builds). OKAY_BENCH_OUT writes the table as Markdown; OKAY_SHOT_DIR saves pictures.
+add_executable(test_model_benchmark test_model_benchmark.cpp)
+target_include_directories(test_model_benchmark PRIVATE ${PROJECT_SOURCE_DIR}/editor ${PROJECT_SOURCE_DIR}/shared)
+target_link_libraries(test_model_benchmark PRIVATE okay_editor_core okay::engine)
+if(WIN32)
+    target_link_libraries(test_model_benchmark PRIVATE comdlg32 ole32 shell32 user32)
+endif()
+add_test(NAME model_benchmark COMMAND test_model_benchmark)
+set_tests_properties(model_benchmark PROPERTIES TIMEOUT 1200)

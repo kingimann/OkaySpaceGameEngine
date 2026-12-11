@@ -1,0 +1,6 @@
+// A variable with no value is set before it is read (OS2007, design note 145).
+long y
+if (true) {
+    y = 1
+}
+print(y)

@@ -10,7 +10,7 @@ namespace okay {
 /// scale. Conceptually the same role as SpriteRenderer. With a `texture`
 /// path set, the windowed runtimes draw that image (tinted by `color`); the
 /// console backend always falls back to the `glyph`.
-class SpriteRenderer : public Component {
+class SpriteRenderer final : public Component {
 public:
     /// Base size of the sprite in world units, before Transform scale.
     Vec2  size = Vec2::One;

@@ -206,6 +206,11 @@ std::uint64_t StateBits(const RenderState& s) {
             st |= BGFX_STATE_BLEND_FUNC_SEPARATE(BGFX_STATE_BLEND_DST_COLOR, BGFX_STATE_BLEND_ZERO,
                                                  BGFX_STATE_BLEND_DST_ALPHA, BGFX_STATE_BLEND_ZERO);
             break;
+        case RenderState::Blend::MultiplyMax:   // (the factors of a max equation are not used)
+            st |= BGFX_STATE_BLEND_FUNC_SEPARATE(BGFX_STATE_BLEND_DST_COLOR, BGFX_STATE_BLEND_ZERO,
+                                                 BGFX_STATE_BLEND_ONE, BGFX_STATE_BLEND_ONE)
+                | BGFX_STATE_BLEND_EQUATION_SEPARATE(BGFX_STATE_BLEND_EQUATION_ADD, BGFX_STATE_BLEND_EQUATION_MAX);
+            break;
     }
     return st;
 }
@@ -539,7 +544,17 @@ public:
                                             MsaaFlag(samples) | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
             att[n++] = t.color;
         }
-        if (d.depth) {
+        if (d.depthOf.Valid()) {   // round 13: another target's depth buffer, shared (not destroyed with this one)
+            const Target* o = TargetOf(d.depthOf);
+            if (!o || !bgfx::isValid(o->depth) || o->width != d.width || o->height != d.height || o->samples != samples) {
+                FreeTarget(t);
+                m_error = "depthOf: no target of the same size and samples with a depth buffer";
+                return {};
+            }
+            t.depth = o->depth;
+            t.borrowedDepth = true;
+            att[n++] = t.depth;
+        } else if (d.depth) {
             const std::uint64_t df = d.depthSampled && samples <= 1
                 ? (BGFX_TEXTURE_RT | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP | BGFX_SAMPLER_COMPARE_LEQUAL)
                 : (BGFX_TEXTURE_RT_WRITE_ONLY | (samples > 1 ? MsaaFlag(samples) : 0));
@@ -835,7 +850,7 @@ public:
         return true;
     }
     bool SetTransientInstances(const void* data, std::uint32_t count, std::uint16_t stride) override {
-        if (!m_caps.instancing || !data || count == 0 || stride == 0 || (stride % 16) != 0 || stride > 64) return false;
+        if (!m_caps.instancing || !data || count == 0 || stride == 0 || (stride % 16) != 0 || stride > 80) return false;
         if (bgfx::getAvailInstanceDataBuffer(count, stride) < count) return false;
         bgfx::InstanceDataBuffer idb;
         bgfx::allocInstanceDataBuffer(&idb, count, stride);
@@ -962,6 +977,7 @@ private:
         bool used = false;
         bool present = false;   // a window's swap chain or the host's texture (drawn without a read-back)
         bool borrowedColor = false;   // `color` is a cube's (CubeFaceTarget): not destroyed with the target
+        bool borrowedDepth = false;   // `depth` is another target's (RenderTargetDesc::depthOf): not destroyed with this one
         int width = 0, height = 0, samples = 1;
         TextureFormat colorFormat = TextureFormat::RGBA8;
         bgfx::FrameBufferHandle fb = BGFX_INVALID_HANDLE;
@@ -989,7 +1005,7 @@ private:
     static void FreeTarget(Target& t) {
         if (bgfx::isValid(t.fb)) bgfx::destroy(t.fb);
         if (bgfx::isValid(t.color) && !t.borrowedColor) bgfx::destroy(t.color);
-        if (bgfx::isValid(t.depth)) bgfx::destroy(t.depth);
+        if (bgfx::isValid(t.depth) && !t.borrowedDepth) bgfx::destroy(t.depth);
         if (bgfx::isValid(t.readback)) bgfx::destroy(t.readback);
         t.fb = BGFX_INVALID_HANDLE; t.color = t.depth = t.readback = BGFX_INVALID_HANDLE;
     }

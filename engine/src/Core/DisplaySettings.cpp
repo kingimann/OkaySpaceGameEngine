@@ -57,12 +57,13 @@ const DisplayResolution kStandard[] = {
 // Shadows: soft shadows (widening with the gap to the caster) from Medium, contact shadows from High (they need the detailed
 // corner shading, which starts there), the shadow cache at every level (the same picture, less drawing).
 // The water: the FFT ocean and the caustics from High (Gerstner waves per pixel below), its screen-space reflections from
-// Medium, refraction, foam and the underwater view at every level. The lens flare (round 9) at every level.
+// Medium, refraction, foam and the underwater view at every level. The lens flare (round 9) at every level. The particles'
+// light and soft edges (round 10) at every level.
 const QualityPreset kPresets[DisplaySettings::kQualityLevels] = {
-    {"Low",    false, false, false, false, false, 1024,  40.0f, 1, 1.0f, {3, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 1, 1, 0, 0, 1, 2, 1, 0, 0, 0, 1, 0, 1, 0, 1, 0, 1, 1}},
-    {"Medium", true,  false, false, false, true,  2048,  80.0f, 3, 2.5f, {3, 0, 0, 1, 1, 1, 2, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 1, 0, 1, 1, 1, 0, 1, 1}},
-    {"High",   true,  true,  true,  true,  true,  4096, 120.0f, 4, 3.0f, {3, 1, 1, 2, 1, 1, 3, 1, 0, 0, 0, 1, 1, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1}},
-    {"Ultra",  true,  true,  true,  true,  true,  4096, 200.0f, 4, 3.0f, {3, 1, 1, 2, 1, 1, 4, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1}},
+    {"Low",    false, false, false, false, false, 1024,  40.0f, 1, 1.0f, {3, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 1, 1, 0, 0, 1, 2, 1, 0, 0, 0, 1, 0, 1, 0, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 1, 0}},
+    {"Medium", true,  false, false, false, true,  2048,  80.0f, 3, 2.5f, {3, 0, 0, 1, 1, 1, 2, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 1, 0, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1}},
+    {"High",   true,  true,  true,  true,  true,  4096, 120.0f, 4, 3.0f, {3, 1, 1, 2, 1, 1, 3, 1, 0, 0, 0, 1, 1, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1}},
+    {"Ultra",  true,  true,  true,  true,  true,  4096, 200.0f, 4, 3.0f, {3, 1, 1, 2, 1, 1, 4, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1}},
 };
 
 // OkayRenderer's switches: their keys, labels (what they do, in plain words) and the accurate names for the tooltips.
@@ -184,6 +185,52 @@ const RendererSwitchInfo kSwitches[kRendererSwitches] = {
      "Lens flare: faint coloured copies and a ring of the brightest light, reflected inside the camera's lens, and a star of "
      "rays around the sun while it is in view and not hidden. Used where the scene keeps it on (on in a new scene).",
      nullptr, "OKAY_LENS_FLARE"},
+    {"particle_lighting", 2, "Light and shadow on particles",
+     "Lit particles: smoke, dust, rain and snow take the colour and brightness of the sun, the lamps near them and the "
+     "ambient light, and go dark in the sun's shadow. Used by the particle effects that ask for it (Lit by Lights); "
+     "fire and sparks shine by themselves either way.", nullptr, "OKAY_PARTICLE_LIGHTING"},
+    {"soft_particles", 2, "Soft particle edges",
+     "Soft particles: a particle fades out where it meets the ground or an object (its distance behind it is read from "
+     "the depth picture) instead of being cut off along a hard line. Used by the particle effects that set a Soft Edge.",
+     nullptr, "OKAY_SOFT_PARTICLES"},
+    {"seethrough_shadows", 2, "Shadows from see-through objects",
+     "Tinted shadows: a see-through object lets part of the light through, so its shadow is lighter, and coloured glass "
+     "colours the light that passes it (a second shadow picture holds what each such object lets through). Off: a "
+     "see-through object casts no shadow and glass casts a solid black one.", nullptr, "OKAY_SEETHROUGH_SHADOWS"},
+    {"relief", 2, "Depth in flat surfaces",
+     "Parallax occlusion mapping: a surface with a Height Picture (bricks, cobbles, bark) shows real depth as the camera "
+     "moves, with the high parts hiding and shading the low parts, though the mesh stays flat. Off: such a surface is "
+     "drawn flat.", nullptr, "OKAY_RELIEF"},
+    {"particle_shadows", 2, "Shadows from particles",
+     "Particle shadows: smoke, dust and other see-through particles block part of the sun's and the lamps' light, so they "
+     "cast a soft, partial shadow on the ground and objects (each puff is drawn into the shadow picture of see-through "
+     "objects, facing the light). Used by the particle effects that keep Cast Shadows on; glowing ones (added light) cast "
+     "none. Off: particles cast no shadow.", nullptr, "OKAY_PARTICLE_SHADOWS"},
+    {"terrain_layers", 2, "Sharp painted ground",
+     "Terrain layers per pixel: the ground layers painted on a terrain (grass, sand, rock) are mixed for every pixel from "
+     "their own pictures and the painted weights, so they stay sharp up close, and with Height Blend the stones of one "
+     "layer stand out of the other where they meet. Off: the layers are baked into one ground picture of the terrain's "
+     "Detail size, which blurs up close.", nullptr, "OKAY_TERRAIN_LAYERS"},
+    {"subsurface_blur", 2, "Soft light in skin",
+     "Screen-space subsurface scattering: in materials with Subsurface (skin, wax, marble, leaves) the light that soaks in "
+     "comes out a little further on, so shadow edges and fine bumps soften and glow red in skin, by the material's Light "
+     "Spread. The highlights stay sharp. From Medium. Off: only the softer lighting the material already has.", nullptr,
+     "OKAY_SUBSURFACE_BLUR"},
+    {"screen_gi", 2, "Bounced light on screen",
+     "Screen-space global illumination: light that falls on a surface bounces on to the surfaces near it, so a sunlit red "
+     "wall tints the floor beside it, found from what is on the screen (rays through the picture's depths), without ray "
+     "tracing. What is off screen or hidden sends no bounce. From High; with ray-traced bounced light on, that is used "
+     "instead.", nullptr, "OKAY_SCREEN_GI"},
+    {"blended_transparency", 2, "See-through in any order",
+     "Weighted blended order-independent transparency: overlapping see-through surfaces (glass panes, leaves, ghostly "
+     "objects) are mixed by how see-through and how near each is, so the result does not flicker or swap as the camera "
+     "moves and the order they are drawn in no longer matters. Off: they are sorted back to front by their centres, which "
+     "can show the wrong one in front where they cross.", nullptr, "OKAY_BLENDED_TRANSPARENCY"},
+    {"terrain_cliffs", 2, "Pictures on cliffs",
+     "Triplanar mapping on steep slopes: on a terrain's cliffs the painted layers' pictures are also laid along the "
+     "world's two upright axes and mixed by the slope, so rock on a cliff keeps its size instead of stretching down it. "
+     "Costs two more picture reads per layer on steep ground only. Needs Sharp painted ground. From Medium. Off: the "
+     "pictures follow the terrain's flat map and stretch on cliffs.", nullptr, "OKAY_TERRAIN_CLIFFS"},
 };
 
 int  g_switch[kRendererSwitches] = {};
@@ -205,7 +252,7 @@ int ClampSwitch(int i, int v) { return std::clamp(v, 0, kSwitches[i].values - 1)
 
 // The renderer as it ships, while nobody chose a level: every feature on (rule 17), the shadows and textures at High,
 // each camera effect as the scene sets it, full render scale, no dynamic resolution.
-const int kShipped[kRendererSwitches] = {3, 1, 1, 2, 1, 1, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1};
+const int kShipped[kRendererSwitches] = {3, 1, 1, 2, 1, 1, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1};
 
 // Shadow quality levels: off, then texels per cascade, reach, cascades and softness.
 struct ShadowLevel { int resolution; float distance; int cascades; float softness; };

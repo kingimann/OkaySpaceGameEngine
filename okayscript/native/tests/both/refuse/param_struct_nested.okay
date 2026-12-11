@@ -1,0 +1,14 @@
+// A struct inside a struct parameter is part of it: its field cannot be set (OS2006, design note 134).
+struct P {
+    public long x
+}
+struct Line {
+    public P a
+    public P b
+}
+function Move(Line l) {
+    l.a.x = 9
+}
+var l = Line { a = P { x = 1 }, b = P { x = 2 } }
+Move(l)
+print(l.a.x)

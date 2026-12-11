@@ -12,7 +12,16 @@
 #include "okay/Core/DisplaySettings.hpp"
 #include "okay/Components/WorldStreamer.hpp"
 #include "okay/Components/LODGroup.hpp"
+#include "okay/Components/MeshRenderer.hpp"
+#include "okay/Components/Camera.hpp"
+#include "okay/Components/Occluder.hpp"
+#include "okay/Components/Decal.hpp"
+#include "okay/Components/SkinnedMesh.hpp"
+#include "okay/Components/Character.hpp"
 #include "okay/Components/Water.hpp"
+#include "okay/Components/Light.hpp"
+#include "okay/Components/ParticleSystem.hpp"
+#include "okay/Render/RHI/ParticlePass.hpp"
 #include "okay/Render/OkayRenderer/ShaderCompile.hpp"
 #include "okay/Render/OkayRenderer/RayTracing.hpp"
 #include "okay/Render/ModelImport.hpp"
@@ -21,7 +30,11 @@
 #include "okay/Render/DofMath.hpp"
 #include "okay/Render/Atmosphere.hpp"
 #include "okay/Scene/SceneSerializer.hpp"
+#include <algorithm>
+#include <chrono>
+#include <cmath>
 #include <filesystem>
+#include <type_traits>
 #include <fstream>
 #include "okay/Render/OkayRenderer/Textures.hpp"
 #include "okay/Optimize/MipBudget.hpp"
@@ -211,7 +224,7 @@ int main() {
         std::vector<float> v;
         ExpandMesh(cube, v);
         CHECK(v.size() == cube.triangles.size() * kSceneFloatsPerVertex);
-        CHECK(v.size() >= 15 && v[14] == 1.0f);   // colour alpha
+        CHECK(v.size() >= 15 && (v[14] == 1.0f || v[14] == 0.0f));   // the colour's alpha: which way v grows (round 11, below)
         // The face tangent is a unit vector along the face (perpendicular to its normal).
         CHECK(std::fabs(v[6] * v[6] + v[7] * v[7] + v[8] * v[8] - 1.0f) < 1e-4f);
         CHECK(std::fabs(v[3] * v[6] + v[4] * v[7] + v[5] * v[8]) < 1e-4f);
@@ -476,9 +489,15 @@ int main() {
                 SceneRenderer::ScreenSettings keep = sc->Screen();
                 sc->Screen().antiAliasing = AntiAliasing::Temporal;
                 sc->Screen().ssr.on = true;
+                sc->Screen().screenGi.on = false;   // (round 13's bounced light adds three passes; counted below)
                 for (int f = 0; f < 2; ++f) CHECK(r->RenderScene(b.s, b.vp, b.eye, b.W, b.H, clear) != nullptr);
                 std::printf("  taa %d, ssr %d, screen passes %u\n", (int)sc->LastStats().taa, (int)sc->LastStats().ssr, sc->LastStats().screenPasses);
                 CHECK(sc->LastStats().taa && sc->LastStats().ssr && sc->LastStats().screenPasses == 7);   // motion, surface, weight, two blurs, SSR, TAA
+                sc->Screen().screenGi.on = true;   // round 13: + the diffuse colour, the gather and the apply; round 14: the history
+                for (int f = 0; f < 2; ++f) CHECK(r->RenderScene(b.s, b.vp, b.eye, b.W, b.H, clear) != nullptr);
+                std::printf("  with the bounced light: %d, screen passes %u\n", (int)sc->LastStats().screenGi, sc->LastStats().screenPasses);
+                CHECK(sc->LastStats().screenGi && sc->LastStats().screenPasses == 11);
+                sc->Screen().screenGi.on = false;
                 CHECK(sc->LastStats().samples == 1);   // MSAA off with TAA
                 // Volumetric fog: with the scene's fog on and compute on the device it replaces the analytic fog.
                 b.s.renderSettings.fog = true;
@@ -577,7 +596,9 @@ int main() {
             TEST_STEP("geometry streaming: an upload cap per frame, coarse LOD levels meanwhile, a memory budget, loaded cells first");
             {
                 const std::uint64_t cap0 = SceneRenderer::MeshUploadCapBytes(), budget0 = SceneRenderer::MeshBudgetBytes();
-                auto distinct = [](int i) { Mesh m = Mesh::Sphere(0.4f, 24); for (Vec3& v : m.vertices) v.y += 0.001f * (float)i; return m; };
+                // (No uvs: round 14's smooth tangents would share more corners and make the upload smaller than MeshFor's
+                // estimate, which this step's cap is counted in.)
+                auto distinct = [](int i) { Mesh m = Mesh::Sphere(0.4f, 24); m.uvs.clear(); for (Vec3& v : m.vertices) v.y += 0.001f * (float)i; return m; };
                 const std::uint64_t one = (std::uint64_t)distinct(0).triangles.size() * 64u;   // MeshFor's estimate of one
                 // 1. The cap: 30 different meshes, room for about 4 a frame.
                 Scene cs{"cap"};
@@ -603,6 +624,7 @@ int main() {
                     GameObject* go = ls.CreateGameObject("Rock");
                     auto* mr = go->AddComponent<MeshRenderer>();
                     mr->mesh = Mesh::Sphere(0.5f + 0.1f * (float)i, 48);
+                    mr->mesh.uvs.clear();   // (as above)
                     go->AddComponent<LODGroup>()->Generate(mr->mesh);
                     go->transform->localPosition = Vec3{(float)i * 2.0f - 1.0f, 0.0f, 0.0f};
                 }
@@ -669,6 +691,8 @@ int main() {
                 for (const auto& up : b.s.Objects()) if (up->name == "Box") boxMr = up->GetComponent<MeshRenderer>();
                 CHECK(boxMr != nullptr);
                 if (boxMr && sc) {
+                    const bool keepGi = sc->Screen().screenGi.on;
+                    sc->Screen().screenGi.on = false;   // (round 13: its motion pass draws a deformed mesh on its own path)
                     CHECK(r->RenderScene(b.s, b.vp, b.eye, b.W, b.H, clear) != nullptr);   // the box scene's own draw count
                     const std::uint32_t draws0 = dev->LastFrame().draws;
                     for (int f = 0; f < 6; ++f) {   // a wave: every vertex moves each frame
@@ -683,6 +707,7 @@ int main() {
                         CHECK(sc->LastStats().meshUploads == 0);
                     }
                     for (Vec3& v : boxMr->mesh.vertices) v.y -= 0.06f;   // as it was
+                    sc->Screen().screenGi.on = keepGi;
                     CHECK(r->RenderScene(b.s, b.vp, b.eye, b.W, b.H, clear) != nullptr);
                     // A new mesh object at the same address each frame (what a freed mesh's address reused by a new scene
                     // looks like): new arrays every time, so it is not animation; the in-place change above is.
@@ -777,6 +802,73 @@ int main() {
                 CHECK(r->RenderScene(isl, ivp, info.eye, 160, 90, clear) != nullptr);   // it stands again
                 CHECK(passDraws() == still);
                 sc->Screen() = saved;
+            }
+
+            TEST_STEP("editor speed: each added object and light costs the shadow passes its own work only (counted and timed)");
+            if (sc) {
+                // The components every object is asked for every frame are final: a lookup is a type compare per component,
+                // never a dynamic_cast (the casts were a third of a 5000-object frame's CPU time, bench_okr_frame --scaling).
+                static_assert(std::is_final<MeshRenderer>::value && std::is_final<SkinnedMesh>::value && std::is_final<Character>::value &&
+                              std::is_final<Decal>::value && std::is_final<Water>::value && std::is_final<LODGroup>::value &&
+                              std::is_final<Occluder>::value && std::is_final<ParticleSystem>::value && std::is_final<Camera>::value,
+                              "the per-frame component lookups must not dynamic_cast");
+                // A ground, `cubes` cubes as the editor's Add Cube makes them, a sun and `lamps` point lights as Add Light
+                // makes them (range 12, shadows on), and as many empty objects: every frame's median CPU time on Noop.
+                struct Grid { Scene s{"grid"}; Vec3 eye; };
+                auto build = [](Grid& g, int cubes, int lamps) {
+                    const int side = std::max(1, (int)std::ceil(std::sqrt((double)cubes)));
+                    GameObject* ground = g.s.CreateGameObject("Ground");
+                    ground->AddComponent<MeshRenderer>()->mesh = Mesh::Cube(1.0f);
+                    ground->transform->localScale = Vec3{1.6f * (float)side + 8.0f, 1.0f, 1.6f * (float)side + 8.0f};
+                    ground->transform->localPosition = Vec3{0.0f, -0.5f, 0.0f};
+                    for (int i = 0; i < cubes; ++i) {
+                        GameObject* go = g.s.CreateGameObject("Cube");
+                        go->AddComponent<MeshRenderer>()->mesh = Mesh::Cube(1.0f);
+                        go->transform->localPosition = Vec3{((float)(i % side) - 0.5f * (float)side) * 1.6f, 0.5f, ((float)(i / side) - 0.5f * (float)side) * 1.6f};
+                    }
+                    for (int i = 0; i < lamps; ++i) {
+                        GameObject* go = g.s.CreateGameObject("Point Light");
+                        auto* l = go->AddComponent<Light>();
+                        l->type = Light::Type::Point; l->range = 12.0f;
+                        go->transform->localPosition = Vec3{(float)(i % 8) * 3.0f - 10.5f, 3.0f, (float)(i / 8) * 3.0f - 10.5f};
+                        g.s.CreateGameObject("Empty");
+                    }
+                    g.eye = Vec3{0.0f, 0.8f * 1.6f * (float)side + 6.0f, 1.6f * (float)side + 8.0f};
+                    SunAndStart(g.s);
+                };
+                auto frameMs = [&](Grid& g, SceneRenderer::Stats& st) {
+                    const Mat4 gvp = Mat4::Perspective(60.0f, 16.0f / 9.0f, 0.1f, 500.0f) * Mat4::LookAt(g.eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+                    ApplySceneLight(g.s);   // (as the editor does before each view: this scene's lights)
+                    std::vector<double> ms;
+                    for (int f = 0; f < 9; ++f) {
+                        const auto t0 = std::chrono::steady_clock::now();
+                        CHECK(r->RenderScene(g.s, gvp, g.eye, 160, 90, clear) != nullptr);
+                        if (f >= 2) ms.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+                    }
+                    st = sc->LastStats();
+                    std::sort(ms.begin(), ms.end());
+                    return ms[ms.size() / 2];
+                };
+                SceneRenderer::Stats few{}, many{}, lamp1{}, lamps{};
+                Grid g1, g2, g3, g4;
+                build(g1, 200, 0); build(g2, 2000, 0); build(g3, 100, 1); build(g4, 100, 64);
+                const double t1 = frameMs(g1, few), t2 = frameMs(g2, many), t3 = frameMs(g3, lamp1), t4 = frameMs(g4, lamps);
+                std::printf("  200 cubes %.2f ms, 2000 cubes %.2f ms (x%.1f); 100 cubes with 1 lamp %.2f ms, with 64 lamps %.2f ms (x%.1f)\n"
+                            "  64 lamps: %u casters listed, %u caster tests, %u cascades, %u lamp tiles, %u lights\n",
+                            t1, t2, t2 / t1, t3, t4, t4 / t3, lamps.casterList, lamps.casterTests, lamps.cascades, lamps.localShadowTiles, lamps.lights);
+                // Counted: the scene is walked once a frame for the shadows; each view tests only the casters (the lamps and
+                // the empty objects are never in that work), at most twice (its cache key and its draw).
+                CHECK(few.casterList == 201 && many.casterList == 2001 && lamps.casterList == 101);
+                CHECK(lamps.casterTests <= lamps.casterList * 2u * (lamps.cascades + lamps.localShadowTiles));
+                CHECK(lamps.localShadowTiles > 0);
+#if defined(NDEBUG) && !defined(__SANITIZE_ADDRESS__) && !defined(__SANITIZE_THREAD__)
+                // Timed (optimised builds only), generous for a busy machine: ten times the objects at most 30 times the
+                // frame (it is about 15 here: the per-object work grows a little with the scene's memory; a pass that
+                // walked the scene once per object would be about 100), and 64 shadowed lamps at most 3 times one lamp's
+                // frame (about 1.2 here).
+                CHECK(t2 <= 30.0 * t1);
+                CHECK(t4 <= 3.0 * t3);
+#endif
             }
 
             TEST_STEP("clustered lighting: past 16 lights where the device has compute (the fixed list of 16 elsewhere)");
@@ -1658,6 +1750,320 @@ int main() {
             CHECK(SceneSerializer::Deserialize(bad, hostile) && !bad.renderSettings.post.lensFlare &&
                   bad.renderSettings.post.lensFlareStrength == 4.0f);
         }
+    }
+
+    TEST_STEP("round 10: lamps with a size (Pbr.hpp), the particles' light and soft edge: maths, save and load, presets");
+    {
+        // A ball lamp 2 m straight up, the mirror ray passing 0.5 m beside its centre: the ball's nearest point is on the
+        // line from the centre to the ray, `radius` out; a ray through the ball keeps its own point.
+        const Vec3 c{0, 2, 0};
+        const Vec3 ray = Vec3{0.5f, 2.0f, 0.0f}.Normalized();
+        const Vec3 foot = ray * Vec3::Dot(c, ray);   // the ray's point nearest the centre
+        const float miss = (foot - c).Magnitude();
+        const Vec3 p1 = pbr::SphereLightPoint(c, ray, 0.2f), p2 = pbr::SphereLightPoint(c, ray, 1.0f);
+        CHECK(std::fabs((p1 - c).Magnitude() - 0.2f) < 1e-5f && Vec3::Dot((p1 - c).Normalized(), (foot - c).Normalized()) > 0.9999f);
+        CHECK(miss < 1.0f && (p2 - foot).Magnitude() < 1e-5f);
+        CHECK((pbr::SphereLightPoint(c, Vec3{0, 1, 0}, 0.2f) - c).Magnitude() < 1e-6f);   // straight at the centre
+        CHECK((pbr::SphereLightPoint(c, ray, 0.0f) - c).Magnitude() < 1e-6f);             // a pinpoint
+        // A tube from (-1, 2, 0) to (1, 2, 0): the mirror ray toward (0.4, 2, 0) meets it there; one aimed past its end
+        // gets the end; a ray that passes over it (z off) gets the point under the ray: a brute-force search agrees.
+        const Vec3 a{-1, 2, 0}, b{1, 2, 0};
+        CHECK((pbr::TubeLightPoint(a, b, Vec3{0.4f, 2, 0}.Normalized()) - Vec3{0.4f, 2, 0}).Magnitude() < 1e-4f);
+        CHECK((pbr::TubeLightPoint(a, b, Vec3{3.0f, 2, 0}.Normalized()) - b).Magnitude() < 1e-5f);
+        double worst = 0.0;
+        for (const Vec3 rd : {Vec3{0.3f, 2.0f, 0.7f}, Vec3{-0.8f, 1.0f, -0.2f}, Vec3{0.1f, 0.5f, 2.0f}}) {
+            const Vec3 rr = rd.Normalized();
+            float best = 1e9f, bestT = 0.0f;
+            for (int k = 0; k <= 2000; ++k) {
+                const float t = (float)k / 2000.0f;
+                const Vec3 q = a + (b - a) * t;
+                const float d = (q - rr * Vec3::Dot(q, rr)).Magnitude();
+                if (d < best) { best = d; bestT = t; }
+            }
+            worst = std::max(worst, (double)(pbr::TubeLightPoint(a, b, rr) - (a + (b - a) * bestT)).Magnitude());
+        }
+        std::printf("  the tube's nearest point against a search over 2001 points: worst %.5f m apart\n", worst);
+        CHECK(worst < 2e-3);
+        CHECK(std::fabs(pbr::LampAlpha(0.1f, 0.5f, 2.5f) - 0.2f) < 1e-6f && pbr::LampAlpha(0.9f, 5.0f, 1.0f) == 1.0f &&
+              pbr::LampAlpha(0.3f, 0.0f, 1.0f) == 0.3f);
+
+        // The light's sample carries the lamp's size for point and spot lights only, hostile values held.
+        Scene s{"lamps"};
+        GameObject* lg = s.CreateGameObject("Lamp");
+        Light* l = lg->AddComponent<Light>();
+        l->type = Light::Type::Point; l->sourceRadius = 0.15f; l->sourceLength = 1.2f;
+        GameObject* sg = s.CreateGameObject("Sun");
+        Light* sl = sg->AddComponent<Light>();
+        sl->sourceRadius = 0.5f; sl->sourceLength = 2.0f;   // a directional light has no size
+        GameObject* pg = s.CreateGameObject("Smoke");
+        ParticleSystem* ps = pg->AddComponent<ParticleSystem>();
+        CHECK(ps->lighting == 1.0f && ps->receiveShadows && ps->softness == 0.3f);   // on by default (rule 17)
+        CHECK(SceneSerializer::Serialize(s).find("particleslight") == std::string::npos);   // nothing written for the defaults
+        ps->lighting = 0.25f; ps->receiveShadows = false; ps->softness = 0.8f;
+        ApplySceneLight(s);
+        bool sawLamp = false, sawSun = false;
+        for (const LightSample& ls : SceneLights::List()) {
+            if (ls.type == 1) { sawLamp = true; CHECK(std::fabs(ls.sourceRadius - 0.15f) < 1e-6f && std::fabs(ls.sourceHalfLength - 0.6f) < 1e-6f); }
+            if (ls.type == 0) { sawSun = true; CHECK(ls.sourceRadius == 0.0f && ls.sourceHalfLength == 0.0f); }
+        }
+        CHECK(sawLamp && sawSun);
+        const std::string text = SceneSerializer::Serialize(s);
+        CHECK(text.find("lightsize 0.15 1.2") != std::string::npos && text.find("particleslight 0.25 0 0.8") != std::string::npos);
+        Scene back{"back"};
+        CHECK(SceneSerializer::Deserialize(back, text));
+        const Light* bl = nullptr;
+        const ParticleSystem* bp = nullptr;
+        for (const auto& go : back.Objects()) {
+            if (go->name == "Lamp") bl = go->GetComponent<Light>();
+            if (auto* q = go->GetComponent<ParticleSystem>()) bp = q;
+        }
+        CHECK(bl && bl->sourceRadius == 0.15f && bl->sourceLength == 1.2f);
+        CHECK(bp && bp->lighting == 0.25f && !bp->receiveShadows && bp->softness == 0.8f);
+        CHECK(SceneSerializer::Serialize(back) == text);
+        {   // a file from before round 10 (no such records): a pinpoint lamp, particles lit with a 0.3 m soft edge; a
+            // hand-edited file's endless or negative values are held
+            auto without = [](std::string t, const char* key) {
+                const std::size_t at = t.find(key);
+                if (at == std::string::npos) return t;
+                const std::size_t line = t.rfind('\n', at), end = t.find('\n', at);
+                return t.substr(0, line) + t.substr(end);
+            };
+            auto replaced = [](std::string t, const char* key, const char* with) {
+                const std::size_t at = t.find(key), end = t.find('\n', at);
+                return at == std::string::npos ? t : t.substr(0, at) + with + t.substr(end);
+            };
+            Scene old{"old"}, bad{"bad"};
+            CHECK(SceneSerializer::Deserialize(old, without(without(text, "lightsize"), "particleslight")));
+            CHECK(SceneSerializer::Deserialize(bad, replaced(replaced(text, "lightsize", "lightsize -3 1e30"), "particleslight", "particleslight 7 1 -2")));
+            for (const auto& go : old.Objects()) {
+                if (go->name == "Lamp") CHECK(go->GetComponent<Light>()->sourceRadius == 0.0f && go->GetComponent<Light>()->sourceLength == 0.0f);
+                if (auto* q = go->GetComponent<ParticleSystem>()) CHECK(q->lighting == 1.0f && q->receiveShadows && q->softness == 0.3f);
+            }
+            for (const auto& go : bad.Objects()) {
+                if (go->name == "Lamp") CHECK(go->GetComponent<Light>()->sourceRadius == 0.0f && go->GetComponent<Light>()->sourceLength == 1000.0f);
+                if (auto* q = go->GetComponent<ParticleSystem>()) CHECK(q->lighting == 1.0f && q->receiveShadows && q->softness == 0.0f);
+            }
+        }
+        // The presets: what shines by itself is not lit by the scene; smoke, dust, rain and snow are.
+        ParticleSystem preset;
+        using PP = ParticleSystem::Preset;
+        for (PP which : {PP::Fire, PP::Sparks, PP::Explosion, PP::Magic}) { preset.ApplyPreset(which); CHECK(preset.lighting == 0.0f); }
+        for (PP which : {PP::Smoke, PP::Rain, PP::Snow, PP::Dust}) { preset.ApplyPreset(which); CHECK(preset.lighting == 1.0f && preset.receiveShadows); }
+        // The switches reach the renderer's settings (DisplaySettings; OKAY_PARTICLE_LIGHTING, OKAY_SOFT_PARTICLES).
+        {
+            SceneRenderer::ScreenSettings on;
+            CHECK(on.particleLighting && on.softParticles);
+            CHECK(DisplaySettings::SetRendererSwitch(RendererSwitch::ParticleLighting, 0));
+            CHECK(DisplaySettings::SetRendererSwitch(RendererSwitch::SoftParticles, 0));
+            SceneRenderer::ScreenSettings off;
+            CHECK(!off.particleLighting && !off.softParticles);
+            DisplaySettings::ClearRendererChoices();
+            SceneRenderer::ScreenSettings again;
+            CHECK(again.particleLighting && again.softParticles);
+        }
+    }
+
+    TEST_STEP("round 11: what a see-through caster lets through (ShadowTransmittance), the height picture saved and loaded, the switches");
+    {
+        // Hand-worked values of the rule (Pbr.hpp): add + mul x the picture (white here).
+        auto through = [](float r, float g, float b, float alpha, float transmission, float ior, const float att[3], float attDist,
+                          float thickness, float out[3]) {
+            const float c[3] = {r, g, b};
+            float add[3], mul[3];
+            pbr::ShadowTransmittance(c, alpha, transmission, ior, att, attDist, thickness, add, mul);
+            for (int k = 0; k < 3; ++k) out[k] = add[k] + mul[k];
+        };
+        const float white[3] = {1, 1, 1};
+        float t[3];
+        through(1, 1, 1, 1.0f, 0.0f, 1.5f, white, 0.0f, 0.1f, t);            // opaque: nothing
+        CHECK(t[0] == 0.0f && t[1] == 0.0f && t[2] == 0.0f);
+        through(1, 1, 1, 0.0f, 0.0f, 1.5f, white, 0.0f, 0.1f, t);            // invisible: everything
+        CHECK(t[0] == 1.0f && t[1] == 1.0f && t[2] == 1.0f);
+        through(1, 1, 1, 0.5f, 0.0f, 1.5f, white, 0.0f, 0.1f, t);            // half see-through white: half
+        CHECK(std::fabs(t[0] - 0.5f) < 1e-6f && std::fabs(t[2] - 0.5f) < 1e-6f);
+        through(1, 0, 0, 0.5f, 0.0f, 1.5f, white, 0.0f, 0.1f, t);            // half see-through red: 0.5 x mix(1, c, 0.5)
+        CHECK(std::fabs(t[0] - 0.5f) < 1e-6f && std::fabs(t[1] - 0.25f) < 1e-6f && std::fabs(t[2] - 0.25f) < 1e-6f);
+        through(0.2f, 0.8f, 0.3f, 1.0f, 1.0f, 1.5f, white, 0.0f, 0.1f, t);   // clear glass: (1 - 0.04) x its colour
+        CHECK(std::fabs(t[0] - 0.96f * 0.2f) < 1e-6f && std::fabs(t[1] - 0.96f * 0.8f) < 1e-6f && std::fabs(t[2] - 0.96f * 0.3f) < 1e-6f);
+        const float amber[3] = {1.0f, 0.5f, 0.25f};
+        through(1, 1, 1, 1.0f, 1.0f, 1.0f, amber, 0.2f, 0.4f, t);            // absorbing glass, twice the tint distance thick, no Fresnel loss
+        CHECK(std::fabs(t[0] - 1.0f) < 1e-6f && std::fabs(t[1] - 0.25f) < 1e-6f && std::fabs(t[2] - 0.0625f) < 1e-6f);
+        through(1, 1, 1, 1.0f, 0.5f, 1.5f, white, 0.0f, 0.1f, t);            // half glass, half solid: half of the glass's share
+        CHECK(std::fabs(t[0] - 0.48f) < 1e-6f);
+        float lo[3], hi[3];
+        through(0.3f, 0.6f, 0.9f, 0.3f, 0.0f, 1.5f, white, 0.0f, 0.1f, hi);
+        through(0.3f, 0.6f, 0.9f, 0.7f, 0.0f, 1.5f, white, 0.0f, 0.1f, lo);  // more opaque: less through, in every channel
+        CHECK(lo[0] < hi[0] && lo[1] < hi[1] && lo[2] < hi[2] && lo[0] >= 0.0f && hi[2] <= 1.0f);
+
+        // The height picture's record ("relief"): written only when a picture is set, read back, the same text again.
+        Scene s{"wall scene"};
+        GameObject* wall = s.CreateGameObject("Wall");
+        auto* mr = wall->AddComponent<MeshRenderer>();
+        mr->heightMap = "bricks height.png"; mr->heightScale = 0.08f; mr->heightShadows = false; mr->heightClipEdges = true;
+        s.CreateGameObject("Plain")->AddComponent<MeshRenderer>();
+        const std::string text = SceneSerializer::Serialize(s);
+        CHECK(text.find("  relief") != std::string::npos && text.find("  relief") == text.rfind("  relief"));   // one record: the wall's
+        Scene back{"back"};
+        CHECK(SceneSerializer::Deserialize(back, text));
+        CHECK(SceneSerializer::Serialize(back) == text);
+        for (const auto& go : back.Objects()) {
+            const MeshRenderer* m = go->GetComponent<MeshRenderer>();
+            if (go->name == "Wall") CHECK(m && m->heightMap == "bricks height.png" && m->heightScale == 0.08f && !m->heightShadows && m->heightClipEdges);
+            if (go->name == "Plain") CHECK(m && m->heightMap.empty() && m->heightScale == 0.05f && m->heightShadows && !m->heightClipEdges);
+        }
+        // Hostile values: a depth that is not a number or far too large is held to 0..0.5.
+        auto replaced = [](std::string txt, const char* key, const char* with) {
+            const std::size_t at = txt.find(key), end = txt.find('\n', at);
+            return at == std::string::npos ? txt : txt.substr(0, at) + with + txt.substr(end);
+        };
+        Scene bad{"bad"}, nan{"nan"};
+        CHECK(SceneSerializer::Deserialize(bad, replaced(text, "  relief", "  relief map=\"h.png\" scale=1e30 shadows=1 clip=0")));
+        CHECK(SceneSerializer::Deserialize(nan, replaced(text, "  relief", "  relief map=\"h.png\" scale=nan")));
+        for (const auto& go : bad.Objects())
+            if (go->name == "Wall") CHECK(go->GetComponent<MeshRenderer>()->heightScale == 0.5f && go->GetComponent<MeshRenderer>()->heightMap == "h.png");
+        for (const auto& go : nan.Objects())
+            if (go->name == "Wall") { const float v = go->GetComponent<MeshRenderer>()->heightScale; CHECK(v >= 0.0f && v <= 0.5f); }
+        // Round 13: Light Spread (MeshRenderer::subsurfaceRadius) in the "matx" record, only when it differs from 0.01;
+        // held to 0..0.5 m, a NaN back to 0.01.
+        {
+            Scene k{"skin"};
+            auto* sk = k.CreateGameObject("Skin")->AddComponent<MeshRenderer>();
+            sk->subsurface = 1.0f; sk->subsurfaceRadius = 0.025f;
+            k.CreateGameObject("Plain")->AddComponent<MeshRenderer>();
+            const std::string kt = SceneSerializer::Serialize(k);
+            CHECK(kt.find(" sssRad=0.025") != std::string::npos && kt.find("sssRad") == kt.rfind("sssRad"));
+            Scene kb{"skin back"};
+            CHECK(SceneSerializer::Deserialize(kb, kt) && SceneSerializer::Serialize(kb) == kt);
+            for (const auto& go : kb.Objects()) {
+                if (go->name == "Skin") CHECK(go->GetComponent<MeshRenderer>()->subsurfaceRadius == 0.025f);
+                if (go->name == "Plain") CHECK(go->GetComponent<MeshRenderer>()->subsurfaceRadius == 0.01f);
+            }
+            auto swapped = [](std::string txt, const char* from, const char* to) { const std::size_t at = txt.find(from);
+                return at == std::string::npos ? txt : txt.substr(0, at) + to + txt.substr(at + std::strlen(from)); };
+            Scene kh{"skin hostile"}, kn{"skin nan"};
+            CHECK(SceneSerializer::Deserialize(kh, swapped(kt, "sssRad=0.025", "sssRad=1e30")));
+            CHECK(SceneSerializer::Deserialize(kn, swapped(kt, "sssRad=0.025", "sssRad=nan")));
+            for (const auto& go : kh.Objects()) if (go->name == "Skin") CHECK(go->GetComponent<MeshRenderer>()->subsurfaceRadius == 0.5f);
+            for (const auto& go : kn.Objects()) if (go->name == "Skin") CHECK(go->GetComponent<MeshRenderer>()->subsurfaceRadius == 0.01f);
+        }
+        // Round 12: a cut-out material ("cutout" record, only when set) and a particle system that casts no shadow
+        // ("particlesshadow 0", only when off); old files load with no cut-out and casting particles; hostile levels held.
+        {
+            Scene c{"cutouts"};
+            GameObject* fence = c.CreateGameObject("Fence");
+            auto* fm = fence->AddComponent<MeshRenderer>();
+            fm->texture = "fence.png"; fm->alphaCutoff = 0.4f; fm->color.a = 0.5f;
+            c.CreateGameObject("Plain")->AddComponent<MeshRenderer>();
+            auto* smoke = c.CreateGameObject("Smoke")->AddComponent<ParticleSystem>();
+            auto* fire = c.CreateGameObject("Fire")->AddComponent<ParticleSystem>();
+            fire->castShadows = false;
+            CHECK(smoke->castShadows && !fm->Blended() && fm->CutOut());   // a cut-out with alpha 0.5 is still solid where not cut
+            const std::string ct = SceneSerializer::Serialize(c);
+            CHECK(ct.find("  cutout level=0.4") != std::string::npos && ct.find("  cutout") == ct.rfind("  cutout"));
+            CHECK(ct.find("  particlesshadow 0") != std::string::npos && ct.find("particlesshadow") == ct.rfind("particlesshadow"));
+            Scene cb{"cutouts back"};
+            CHECK(SceneSerializer::Deserialize(cb, ct));
+            CHECK(SceneSerializer::Serialize(cb) == ct);
+            for (const auto& go : cb.Objects()) {
+                if (go->name == "Fence") CHECK(go->GetComponent<MeshRenderer>()->alphaCutoff == 0.4f);
+                if (go->name == "Plain") CHECK(go->GetComponent<MeshRenderer>()->alphaCutoff == 0.0f && !go->GetComponent<MeshRenderer>()->CutOut());
+                if (go->name == "Smoke") CHECK(go->GetComponent<ParticleSystem>()->castShadows);
+                if (go->name == "Fire") CHECK(!go->GetComponent<ParticleSystem>()->castShadows);
+            }
+            auto without = [](std::string txt, const char* key) {
+                for (std::size_t at; (at = txt.find(key)) != std::string::npos;) txt.erase(txt.rfind('\n', at), txt.find('\n', at) - txt.rfind('\n', at));
+                return txt;
+            };
+            Scene old{"old"}, hostile{"hostile"};
+            CHECK(SceneSerializer::Deserialize(old, without(without(ct, "  cutout"), "  particlesshadow")));
+            for (const auto& go : old.Objects()) {
+                if (go->name == "Fence") CHECK(go->GetComponent<MeshRenderer>()->alphaCutoff == 0.0f);
+                if (go->name == "Fire") CHECK(go->GetComponent<ParticleSystem>()->castShadows);
+            }
+            CHECK(SceneSerializer::Deserialize(hostile, replaced(ct, "  cutout", "  cutout level=1e30")));
+            for (const auto& go : hostile.Objects())
+                if (go->name == "Fence") CHECK(go->GetComponent<MeshRenderer>()->alphaCutoff == 1.0f);
+            Scene hn{"hostile nan"};
+            CHECK(SceneSerializer::Deserialize(hn, replaced(ct, "  cutout", "  cutout level=nan")));
+            for (const auto& go : hn.Objects())
+                if (go->name == "Fence") CHECK(go->GetComponent<MeshRenderer>()->alphaCutoff == 0.0f);
+            // The presets: what glows (fire, sparks, magic, the explosion's fireball) and thin rain cast none; smoke, snow, dust do.
+            ParticleSystem pp;
+            const std::pair<ParticleSystem::Preset, bool> want[] = {
+                {ParticleSystem::Preset::Fire, false}, {ParticleSystem::Preset::Smoke, true}, {ParticleSystem::Preset::Sparks, false},
+                {ParticleSystem::Preset::Explosion, false}, {ParticleSystem::Preset::Rain, false}, {ParticleSystem::Preset::Snow, true},
+                {ParticleSystem::Preset::Magic, false}, {ParticleSystem::Preset::Dust, true}};
+            for (const auto& w : want) { pp.ApplyPreset(w.first); CHECK(pp.castShadows == w.second); }
+            // Round 15: a flipbook ("particlessheet", only when the picture has more than one frame); hostile grids held.
+            Scene fb{"flipbook"};
+            auto* sheet = fb.CreateGameObject("Sheet")->AddComponent<ParticleSystem>();
+            sheet->sheetColumns = 4; sheet->sheetRows = 2; sheet->sheetCycles = 1.5f; sheet->sheetBlend = false;
+            fb.CreateGameObject("Plain")->AddComponent<ParticleSystem>();
+            const std::string ft = SceneSerializer::Serialize(fb);
+            CHECK(ft.find("  particlessheet 4 2 1.5 0") != std::string::npos && ft.find("particlessheet") == ft.rfind("particlessheet"));
+            Scene fbb{"flipbook back"};
+            CHECK(SceneSerializer::Deserialize(fbb, ft));
+            CHECK(SceneSerializer::Serialize(fbb) == ft);
+            for (const auto& go : fbb.Objects()) {
+                const ParticleSystem* q = go->GetComponent<ParticleSystem>();
+                if (go->name == "Sheet") CHECK(q->sheetColumns == 4 && q->sheetRows == 2 && q->sheetCycles == 1.5f && !q->sheetBlend && q->Flipbook());
+                if (go->name == "Plain") CHECK(!q->Flipbook() && q->sheetBlend);
+            }
+            Scene fh{"flipbook hostile"};
+            CHECK(SceneSerializer::Deserialize(fh, replaced(ft, "  particlessheet", "  particlessheet -3 9999 nan 1")));
+            for (const auto& go : fh.Objects())
+                if (go->name == "Sheet") {
+                    const ParticleSystem* q = go->GetComponent<ParticleSystem>();
+                    CHECK(q->sheetColumns == 1 && q->sheetRows == 64 && q->sheetCycles == 1.0f && q->sheetBlend);
+                }
+            // The gathering: a two-frame sheet a quarter through a 10 s life gives frame 0's cell and the next frame half mixed.
+            {
+                Scene gs{"flipbook gather"};
+                GameObject* go = gs.CreateGameObject("Book");
+                auto* ps = go->AddComponent<ParticleSystem>();
+                ps->emissionRate = 0.0f; ps->burstCount = 1; ps->startLifetime = 10.0f; ps->startLifetimeRandom = 0.0f;
+                ps->startVelocity = Vec3{0, 0, 0}; ps->velocityRandom = 0.0f; ps->gravityModifier = 0.0f; ps->windInfluence = 0.0f;
+                ps->sheetColumns = 2; ps->sheetRows = 1;
+                gs.Start(); gs.Update(0.01f);
+                for (int k = 0; k < 25; ++k) gs.Update(0.1f);
+                rhi::ParticlePass gather;
+                gather.Begin(rhi::ParticleView::FromCamera(Mat4::Perspective(60.0f, 1.0f, 0.1f, 50.0f) * Mat4::LookAt(Vec3{0, 0, 5}, Vec3{0, 0, 0}, Vec3{0, 1, 0}), Vec3{0, 0, 5}));
+                gather.AddScene(gs, nullptr, nullptr);
+                CHECK(gather.InstanceData().size() == 1 && gather.SheetData().size() == 3 && gather.BatchData().size() == 1);
+                if (gather.InstanceData().size() == 1 && gather.SheetData().size() == 3) {
+                    const rhi::ParticleInstance& q = gather.InstanceData()[0];
+                    std::printf("  flipbook gather: cell %.2f %.2f %.2f %.2f, next +%.2f, mixed %.2f\n", q.uv[0], q.uv[1], q.uv[2], q.uv[3],
+                                gather.SheetData()[0], gather.SheetData()[2]);
+                    CHECK(q.uv[0] == 0.0f && q.uv[2] == 0.5f && q.uv[1] == 0.0f && q.uv[3] == 1.0f);
+                    CHECK(gather.SheetData()[0] == 0.5f && std::fabs(gather.SheetData()[2] - 0.5f) < 0.03f && gather.BatchData()[0].sheetBlend);
+                }
+            }
+        }
+        // Which way v grows across a face, in the vertex colour's alpha (ExpandMesh; lit's parallax march reads it): 1 where
+        // it is along normal x tangent, 0 where the uvs are mirrored. A panel facing up with u along +x: v along -z is the
+        // first kind, v along +z the second.
+        {
+            Mesh panel = Mesh::Plane(2.0f);
+            std::vector<float> pv;
+            panel.uvs = {{0, 1}, {1, 1}, {1, 0}, {0, 0}};   // v = 0.5 - z / 2
+            ExpandMesh(panel, pv);
+            bool allOne = !pv.empty(), allZero = true;
+            for (std::size_t c = 0; c < pv.size() / kSceneFloatsPerVertex; ++c) allOne = allOne && pv[c * kSceneFloatsPerVertex + 14] == 1.0f;
+            panel.uvs = {{0, 0}, {1, 0}, {1, 1}, {0, 1}};   // v = 0.5 + z / 2: mirrored
+            ExpandMesh(panel, pv);
+            for (std::size_t c = 0; c < pv.size() / kSceneFloatsPerVertex; ++c) allZero = allZero && pv[c * kSceneFloatsPerVertex + 14] == 0.0f;
+            CHECK(allOne && allZero && pv.size() == 6 * (std::size_t)kSceneFloatsPerVertex);
+        }
+        // The switches reach the renderer's settings (DisplaySettings; OKAY_SEETHROUGH_SHADOWS, OKAY_RELIEF).
+        SceneRenderer::ScreenSettings on;
+        CHECK(on.seeThroughShadows && on.relief);
+        CHECK(DisplaySettings::SetRendererSwitch(RendererSwitch::SeeThroughShadows, 0));
+        CHECK(DisplaySettings::SetRendererSwitch(RendererSwitch::Relief, 0));
+        SceneRenderer::ScreenSettings off;
+        CHECK(!off.seeThroughShadows && !off.relief);
+        DisplaySettings::ClearRendererChoices();
+        SceneRenderer::ScreenSettings again;
+        CHECK(again.seeThroughShadows && again.relief);
     }
 
     TEST_STEP("soft shadows' maths (ShadowMath.hpp): the light's size, the penumbra by similar triangles, a round light's edge");

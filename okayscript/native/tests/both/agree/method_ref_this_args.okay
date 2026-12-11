@@ -1,0 +1,20 @@
+// A method written `(ref this, long by)` takes its arguments after `this` (design note 139: the VM gave the first
+// argument to `this` before, and `x += by` added nothing).
+struct Counter {
+    public long n
+    public function Add(ref this, long by) {
+        n += by
+    }
+    public function Reset(ref this) {
+        n = 0
+    }
+    public function Get() -> long {
+        return n
+    }
+}
+Counter c = Counter { n = 1 }
+c.Add(2)
+c.Add(by: 4)
+print(c.Get())
+c.Reset()
+print(c.n)

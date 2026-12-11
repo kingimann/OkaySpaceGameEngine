@@ -267,14 +267,18 @@ template <class V> bool AssignIn(BasicEnvironment<V>& e, const std::string& n, c
 }
 } // namespace detail
 // Every scope on the stack is searched, innermost first, then the globals (dynamic scoping, as in the engine): a
-// function also sees the locals of the functions that called it, and a lambda the locals of whoever calls it.
-// Then the shared statics, then (inside a method) the fields of the object it runs on.
+// function also sees the locals of the functions that called it, and a lambda the locals of whoever calls it. Under
+// the typed number model a named function's call is a boundary (CallBoundary, design note 194): after it come
+// the globals only, as natively. Then the shared statics, then (inside a method) the fields of the object it runs on.
 template <class V> void BasicRuntime<V>::Assign(const std::string& n, const V& v) {
-    for (auto it = scopes.rbegin(); it != scopes.rend(); ++it) if (detail::AssignIn(*it, n, v)) return;
+    for (auto it = scopes.rbegin(); it != scopes.rend(); ++it) {
+        if (detail::AssignIn(*it, n, v)) return;
+        if (CallBoundary(*it)) it = std::prev(scopes.rend(), 2);   // next: the globals
+    }
     if (statics && detail::AssignIn(*statics, n, v)) return;
     if (auto* f = SelfField(n)) { WriteField(self, *f, v); return; }
     if (SelfProperty(n)) { SetMember(self, n, v, false); return; }   // design note 75: `Hp = 4` in a method runs its `set`
-    if (methodClass) if (V* sf = StaticField(methodClass, n)) { *sf = v; return; }   // a static field of the class
+    if (methodClass) if (V* sf = StaticField(methodClass, n)) { *sf = StaticValue(methodClass, n, v); return; }   // a static field of the class
     Global().vars[n] = v;   // a new name becomes a global
 }
 namespace detail {
@@ -299,7 +303,10 @@ template <class V> int DeclaredSlot(const BasicEnvironment<V>& e, const std::str
 } // namespace detail
 template <class V> void BasicRuntime<V>::AssignCached(const std::string& n, const V& v, NameCache& cache) {
     for (auto it = scopes.rbegin(); it != scopes.rend(); ++it) {
-        if (!detail::AssignIn(*it, n, v)) continue;
+        if (!detail::AssignIn(*it, n, v)) {
+            if (CallBoundary(*it)) it = std::prev(scopes.rend(), 2);   // next: the globals (design note 194)
+            continue;
+        }
         const int i = it->chunk ? detail::DeclaredSlot(*it, n) : -1;
         if (i >= 0) { detail::FillCache(&cache, &it->slots[i], it->slotState[i] == kDeclared, varEpoch); return; }
         auto f = it->vars.find(n);
@@ -314,7 +321,7 @@ template <class V> void BasicRuntime<V>::AssignCached(const std::string& n, cons
     if (statics && detail::AssignIn(*statics, n, v)) return;
     if (auto* f = SelfField(n)) { WriteField(self, *f, v); return; }
     if (SelfProperty(n)) { SetMember(self, n, v, false); return; }   // design note 75
-    if (methodClass) if (V* sf = StaticField(methodClass, n)) { *sf = v; return; }
+    if (methodClass) if (V* sf = StaticField(methodClass, n)) { *sf = StaticValue(methodClass, n, v); return; }
     auto& slot = Global().vars[n];   // a new name becomes a global
     slot = v;
     detail::FillCache(&cache, Global(), n, &slot, GlobalEpochFor(n));
@@ -343,6 +350,7 @@ template <class V> const V* BasicRuntime<V>::Lookup(const std::string& n, NameCa
             unsigned char kind = 0;
             if (V* b = detail::BoxFind(it->env, n, &kind)) { detail::FillCache(cache, b, kind == 0, varEpoch); return b; }
         }
+        if (CallBoundary(*it)) it = std::prev(scopes.rend(), 2);   // next: the globals (design note 194)
     }
     if (statics && !statics->vars.empty()) { auto f = statics->vars.find(n); if (f != statics->vars.end()) return &f->second; }
     return nullptr;
@@ -394,14 +402,38 @@ template <class V> const UserClass* BasicRuntime<V>::FindClass(const std::string
     auto it = classes.find(name);
     return it == classes.end() ? nullptr : it->second;
 }
+template <class V> bool BasicRuntime<V>::ClassImplements(const std::string& type, const std::string& iface) const {
+    std::vector<const UserClass*> todo;   // its classes, then the interfaces they name and those extend (design note 156)
+    for (const UserClass* c = FindClass(type); c && todo.size() < 64; c = BaseOf(*c)) todo.push_back(c);
+    for (std::size_t n = 0; n < todo.size() && n < 256; ++n) {
+        if (todo[n]->isInterface && todo[n]->name == iface) return true;
+        for (const std::string& i : todo[n]->interfaces) {
+            if (i == iface) return true;
+            if (const UserClass* ic = FindClass(i)) todo.push_back(ic);
+        }
+    }
+    return false;
+}
 template <class V> const UserClass* BasicRuntime<V>::BaseOf(const UserClass& c) const {
     return c.base.empty() ? nullptr : FindClass(c.base);
 }
 template <class V>
 const MethodDef* BasicRuntime<V>::FindMethod(const UserClass* c, const std::string& name, const UserClass** owner) const {
+    const UserClass* first = c;
     for (int guard = 0; c && guard < 64; c = BaseOf(*c), ++guard) {
         auto it = c->methods.find(name);
         if (it != c->methods.end()) { if (owner) *owner = c; return &it->second; }
+    }
+    // a default body of an interface it implements (design note 156), the nearest first: its own, then their bases
+    std::vector<const UserClass*> todo;
+    for (const UserClass* k = first; k && todo.size() < 64; k = BaseOf(*k))
+        for (const std::string& i : k->interfaces)
+            if (const UserClass* ic = FindClass(i)) todo.push_back(ic);
+    for (std::size_t n = 0; n < todo.size() && n < 256; ++n) {
+        auto it = todo[n]->methods.find(name);
+        if (it != todo[n]->methods.end()) { if (owner) *owner = todo[n]; return &it->second; }
+        for (const std::string& b : todo[n]->interfaces)
+            if (const UserClass* ic = FindClass(b)) todo.push_back(ic);
     }
     return nullptr;
 }
@@ -442,6 +474,7 @@ template <class V> const FieldDef* BasicRuntime<V>::SelfField(const std::string&
 template <class V> void BasicRuntime<V>::WriteField(const V& inst, const FieldDef& f, const V& v) {
     auto mp = inst.AsMap();
     if (!mp) throw RuntimeError("can't set '" + f.name + "': the object is null", 0);
+    if (f.items) { (*mp)[f.name] = detail::TypedCollection<V>(v, f.items); return; }   // design note 131
     (*mp)[f.name] = (f.kind & 0x0F) ? CoerceToKind<V>(f.kind, v, f.name) : v;
 }
 template <class V> V BasicRuntime<V>::GetMember(const V& inst, const std::string& name, bool external) {
@@ -534,6 +567,33 @@ template <class V> V BasicRuntime<V>::MakeInstance(const std::string& type, std:
         }));
     }
     (*inst.AsMap())["__class"] = V{type};
+    // `Box<long> { v = 5 }`, `Box<long>(5)` (design note 153): the type arguments come last, named "__tp_<name>"
+    std::vector<std::string> typeArgs, ownNames;
+    if (names && !c.typeParams.empty()) {
+        ownNames = *names;
+        typeArgs.assign(c.typeParams.size(), std::string());
+        while (!ownNames.empty() && ownNames.back().compare(0, 5, "__tp_") == 0 && !args.empty()) {
+            for (std::size_t t = 0; t < c.typeParams.size(); ++t)
+                if (ownNames.back() == "__tp_" + c.typeParams[t]) typeArgs[t] = args.back().IsString() ? args.back().AsString() : "";
+            ownNames.pop_back();
+            args.pop_back();
+        }
+        names = &ownNames;
+    }
+    struct TypedFields {   // once the object is made, each field written as a type parameter is converted
+        const UserClass& c; V& inst; const std::vector<std::string>& types;
+        void Apply() const {
+            if (types.empty()) return;
+            for (const FieldDef& f : c.fields)
+                if (f.typeParam >= 0 && (std::size_t)f.typeParam < types.size()) {
+                    auto& slotV = (*inst.AsMap())[f.name];
+                    const std::string& t = types[(std::size_t)f.typeParam];
+                    slotV = IsNullish(slotV) && !f.HasInit() ? detail::GenericZero<V>(t) : detail::GenericArg<V>(t, slotV);
+                }
+        }
+    } typedFields{c, inst, typeArgs};
+    // `P { x = 1 }` (design note 127): the parser marks a struct literal with the first name "{"
+    const bool literal = names && !names->empty() && (*names)[0] == "{";
     // The fields of the classes it extends first (the furthest base first), each starting value worked out with
     // `self` the new object.
     std::vector<const UserClass*> chain;
@@ -543,8 +603,18 @@ template <class V> V BasicRuntime<V>::MakeInstance(const std::string& type, std:
         for (auto& f : (*k)->fields) {
             V v = f.HasInit() ? EvalCode(f.init.get(), f.initCode) : DefaultForKind<V>(f.kind);
             if (f.kind & 0x0F) v = CoerceToKind<V>(f.kind, v, f.name);
+            if (f.items) v = detail::TypedCollection<V>(std::move(v), f.items);   // design note 131
             (*inst.AsMap())[f.name] = std::move(v);
         }
+    }
+    if (literal) {   // the fields by name, as natively: no constructor runs, every field without a starting value is set
+        if (!c.base.empty())
+            throw RuntimeError("`" + type + " { .. }` sets the fields of a class that extends none; " + type + " extends " + c.base, 0);
+        std::vector<V> values(args.begin() + 1, args.end());
+        std::vector<std::string> fieldNames(names->begin() + 1, names->end());
+        FromFields(c, inst, values, &fieldNames);
+        typedFields.Apply();
+        return inst;
     }
     // Its constructor for this many values; a class with no constructors of its own uses its base's.
     const UserClass* withCtors = &c;
@@ -570,12 +640,175 @@ template <class V> V BasicRuntime<V>::MakeInstance(const std::string& type, std:
         detail::SelfScope<V> scope(*this, inst, type, withCtors);
         FunctionDecl& decl = const_cast<MethodDef&>(ct->second).decl;
         if (decl.name.empty()) decl.name = withCtors->name;
+        if (!typeArgs.empty() && withCtors == &c)   // `Cell<double>(2)`: a parameter written `T x` takes T's type (note 153)
+            for (std::size_t a = 0, next = 0; a < args.size(); ++a) {
+                const std::string nm = names && a < names->size() ? (*names)[a] : std::string();
+                std::size_t i = nm.empty() ? next++ : std::find(decl.params.begin(), decl.params.end(), nm) - decl.params.begin();
+                if (i < decl.paramTypeParam.size() && decl.paramTypeParam[i] >= 0 && !(decl.paramTypeParam[i] & 0x40) &&
+                    (std::size_t)decl.paramTypeParam[i] < typeArgs.size())
+                    args[a] = detail::GenericArg<V>(typeArgs[(std::size_t)decl.paramTypeParam[i]], args[a]);
+            }
         Invoke(decl, args, names);
+    } else if (!args.empty() && withCtors->ctors.empty() && c.base.empty()) {
+        FromFields(c, inst, args, names);   // `P(1, 2)`, `P(y: 2)`: no constructor, made from its fields (as natively)
     } else if (!args.empty() || !withCtors->ctors.empty()) {
         throw RuntimeError(type + " has no constructor that takes " + std::to_string(args.size()) +
                            (args.size() == 1 ? " value" : " values"), 0);
     }
+    typedFields.Apply();
     return inst;
+}
+// A class with no constructor (and no base) made from values for its fields, as the native compiler makes a struct or
+// class with none (owner point 4, design note 125; okayscript/native/src/Check.cpp): the values in the fields' order,
+// then by name (`P(1, y: 2)`); a field left out keeps its starting value, and one with none must be given; the code
+// making it must be allowed to see each field it sets (point 3).
+template <class V> void BasicRuntime<V>::FromFields(const UserClass& c, V& inst, std::vector<V>& args,
+                                                   const std::vector<std::string>* names) {
+    std::vector<bool> given(c.fields.size(), false);
+    auto put = [&](std::size_t i, const V& v) {
+        const FieldDef& f = c.fields[i];
+        if (given[i]) throw RuntimeError("the field `" + f.name + "` of " + c.name + " is given twice", 0);
+        if (!MaySee(f.isPublic, f.isInternal, &c)) Private(f.name, c);
+        given[i] = true;
+        WriteField(inst, f, v);
+    };
+    std::size_t next = 0;
+    for (std::size_t a = 0; a < args.size(); ++a) {
+        const std::string name = names && a < names->size() ? (*names)[a] : std::string();
+        if (name.empty()) {
+            if (next >= c.fields.size()) {
+                std::string list;
+                for (const FieldDef& f : c.fields) list += (list.empty() ? "" : ", ") + f.name;
+                throw RuntimeError("`" + c.name + "(..)` is made from its fields in order (" + list + "): it takes at most " +
+                                   std::to_string(c.fields.size()) + (c.fields.size() == 1 ? " argument" : " arguments") +
+                                   ", got " + std::to_string(args.size()), 0);
+            }
+            put(next++, args[a]);
+            continue;
+        }
+        std::size_t i = 0;
+        while (i < c.fields.size() && c.fields[i].name != name) ++i;
+        if (i == c.fields.size()) throw RuntimeError(c.name + " has no field `" + name + "`", 0);
+        put(i, args[a]);
+    }
+    for (std::size_t i = 0; i < c.fields.size(); ++i)
+        if (!given[i] && !c.fields[i].HasInit())
+            throw RuntimeError("field `" + c.fields[i].name + "` of " + c.name + " is not set (and has no starting value)", 0);
+}
+// `v with { y = 0 }` (design note 127, as natively): a new object of v's struct with v's fields, those named changed
+// (each set as `p.y = 0` sets it: its declared type converts the value; a field the calling code may not see is
+// refused). `vals` holds each name as text, then its value. The copy runs no constructor (natively a struct value).
+template <class V> V BasicRuntime<V>::WithFields(const V& v, std::vector<V>& vals) {
+    if (!detail::IsClassInstance(v))
+        throw RuntimeError(std::string("`with` makes a copy of an object with some fields changed, not of ") + detail::ValueKindName(v), 0);
+    const UserClass* c = FindClass(v.AsMap()->at("__class").AsString());
+    if (!c) throw RuntimeError("`with`: this object's class is not known", 0);
+    if (!c->isStruct)   // as natively (OS2107): a class object is shared, so a changed copy is not what it means
+        throw RuntimeError(c->name + " is a class (its values refer to one shared object): `with` copies only struct "
+                           "values (make a new object with " + c->name + "(..))", 0);
+    V copy = V::MakeMap();
+    *copy.AsMap() = *v.AsMap();
+    for (auto& kv : *copy.AsMap()) kv.second = CopyStruct(kv.second);   // its struct fields too (design note 129)
+    std::vector<std::string> seen;
+    for (std::size_t i = 0; i + 1 < vals.size(); i += 2) {
+        const std::string name = vals[i].AsString();
+        if (std::find(seen.begin(), seen.end(), name) != seen.end())
+            throw RuntimeError("the field `" + name + "` is changed twice in this `with`", 0);
+        seen.push_back(name);
+        const FieldDef* f = nullptr;
+        const UserClass* owner = c;
+        for (int guard = 0; owner && !f && guard < 64; owner = f ? owner : BaseOf(*owner), ++guard)
+            for (const FieldDef& fd : owner->fields) if (fd.name == name) f = &fd;
+        if (!f) throw RuntimeError(c->name + " has no field `" + name + "`", 0);
+        if (!MaySee(f->isPublic, f->isInternal, owner)) Private(name, *owner);
+        WriteField(copy, *f, vals[i + 1]);
+    }
+    return copy;
+}
+template <class V> V BasicRuntime<V>::CopyStruct(const V& v) {
+    auto m = v.AsMap();
+    if (!m) return v;
+    if (OptionalState(v) == 2) {   // a `T?` holds its own copy of a struct (design note 135)
+        const V item = OptionalItem(v);
+        const V copied = CopyStruct(item);
+        return copied.AsMap() == item.AsMap() ? v : MakeOptional(&copied);
+    }
+    auto tag = m->find("__class");
+    if (tag == m->end() && m->count("__copies")) {   // a library object that is a value natively (a Rng, a DateTime)
+        V copy = V::MakeMap();
+        *copy.AsMap() = *m;
+        return copy;
+    }
+    if (tag == m->end() || !tag->second.IsString()) return v;
+    const UserClass* c = FindClass(tag->second.AsString());
+    if (!c || !c->isStruct) return v;
+    detail::CallDepthGuard guard(CallDepth(), limits.maxCallDepth, [&] { return "a copy of " + c->name; });
+    V copy = V::MakeMap();
+    auto& into = *copy.AsMap();
+    into = *m;
+    for (auto& kv : into)
+        if (kv.second.IsMap()) kv.second = CopyStruct(kv.second);
+    return copy;
+}
+template <class V> bool BasicRuntime<V>::GuardWalk(const std::string& path, int kind, V& obj) {
+    std::size_t at = 0, dot = path.find('.');
+    std::string first = path.substr(0, dot);
+    if (kind == 2) {   // the `this` of a struct method: `this.a`, or a field written alone (`a.x`)
+        obj = self;
+        if (first == "this") first.clear();
+    } else {
+        if (!Has(first)) return false;
+        obj = Get(first);
+        first.clear();
+        // a List or Map a parameter or a `foreach` name holds (not in a struct) is read only too, as natively: `ref`
+        // lends it to be changed (design note 139)
+        if (dot == std::string::npos && detail::IsPlainCollection(obj)) return true;
+    }
+    const UserClass* c = ClassOf(obj);
+    if (!c || !c->isStruct) return false;
+    for (;;) {
+        std::string part;
+        if (!first.empty()) { part = first; first.clear(); }
+        else if (dot == std::string::npos) return true;
+        else {
+            at = dot + 1;
+            dot = path.find('.', at);
+            part = path.substr(at, dot == std::string::npos ? std::string::npos : dot - at);
+        }
+        auto m = obj.AsMap();
+        if (!m) return false;
+        auto f = m->find(part);
+        if (f == m->end()) return false;   // a property: what its accessor does is its own
+        const V next = f->second;
+        obj = next;
+        const UserClass* k = ClassOf(obj);
+        if (k && !k->isStruct) return false;   // a class object: its fields can be changed through any reference
+    }
+}
+template <class V> void BasicRuntime<V>::GuardEnd(bool on, const V& obj, const std::string& root, int kind,
+                                                  const std::string* method, int line) {
+    if (!on) return;
+    const UserClass* c = ClassOf(obj);
+    if (method) {
+        if (!c) {   // `xs.Add(1)` on a List or Map that can only be read (design note 139)
+            if (!detail::IsPlainCollection(obj) || !detail::ChangesCollection(*method)) return;
+        } else {
+            if (!c->isStruct) return;
+            auto m = c->methods.find(*method);
+            if (m == c->methods.end() || !m->second.decl.refThis) return;
+        }
+    } else if (c ? !c->isStruct : !(obj.IsArray() || obj.IsMap())) {
+        return;
+    }
+    const std::string name = root.substr(0, root.find('.'));
+    std::string msg;
+    if (kind == 2) msg = "error OS2006: this method borrows `this` to read: write `ref this` to change it";
+    else if (kind == 1)
+        msg = "error OS2006: `" + name + "` is a `foreach` name: it can be read, not changed (change the item through "
+              "the list, `xs[i] = ..`)";
+    else
+        msg = "error OS2006: `" + name + "` is a parameter: it can be read, not changed (`ref` lends it to be changed)";
+    throw RuntimeError(msg, Ln(line));
 }
 template <class V> bool BasicRuntime<V>::HasDestructor(const UserClass* c) const {
     for (int guard = 0; c && guard < 64; c = BaseOf(*c), ++guard)
@@ -621,12 +854,23 @@ template <class V> V* BasicRuntime<V>::StaticField(const UserClass* c, const std
             for (auto& sf : c->staticFields) {
                 V v = sf.HasInit() ? EvalCode(sf.init.get(), sf.initCode) : DefaultForKind<V>(sf.kind);
                 if (sf.kind & 0x0F) v = CoerceToKind<V>(sf.kind, v, sf.name);
+                if (sf.items) v = detail::TypedCollection<V>(std::move(v), sf.items);   // design note 135
                 (*box.AsMap())[sf.name] = std::move(v);
             }
         }
         return &(*box.AsMap())[name];
     }
     return nullptr;
+}
+template <class V> V BasicRuntime<V>::StaticValue(const UserClass* c, const std::string& name, const V& v) {
+    if (!detail::TypedNumbersOn()) return v;   // the engine's rules: stored as given, as before
+    for (int guard = 0; c && guard < 64; c = BaseOf(*c), ++guard)
+        for (const FieldDef& sf : c->staticFields)
+            if (sf.name == name) {   // design note 135: the declared type converts, a List<T> checks its items
+                V out = (sf.kind & 0x0F) ? CoerceToKind<V>(sf.kind, v, sf.name) : v;
+                return sf.items ? detail::TypedCollection<V>(std::move(out), sf.items) : out;
+            }
+    return v;
 }
 template <class V> bool BasicRuntime<V>::CallStatic(const std::string& cls, const std::string& method, std::vector<V>& args, V& out) {
     for (const UserClass* c = FindClass(cls); c; c = BaseOf(*c)) {
@@ -660,14 +904,75 @@ template <class V> bool BasicRuntime<V>::ClassOperator(Tok op, const V& a, const
             return true;
         }
     }
-    return false;
+    // The native spelling (design note 191, as natively Check.cpp OperatorCall): a method of the left side with a fixed
+    // name. `a + b` is a.Plus(b) (Minus, Times, Divide, Remainder), `a == b` a.Equals(b) (`!=` its opposite), and
+    // `a < b` a.Compare(b) < 0 (`<= > >=` the same way).
+    if (!detail::IsClassInstance(a)) return false;
+    const char* method = nullptr;
+    switch (op) {
+        case Tok::Plus: method = "Plus"; break; case Tok::Minus: method = "Minus"; break;
+        case Tok::Star: method = "Times"; break; case Tok::Slash: method = "Divide"; break;
+        case Tok::Percent: method = "Remainder"; break; case Tok::Eq: case Tok::Ne: method = "Equals"; break;
+        case Tok::Lt: case Tok::Gt: case Tok::Le: case Tok::Ge: method = "Compare"; break;
+        default: return false;
+    }
+    if (!FindMethod(ClassOf(a), method)) {
+        // natively OS2012 while compiling; the engine's rules keep their old answer
+        if (detail::TypedNumbersOn() && op != Tok::Eq && op != Tok::Ne && !b.IsString())
+            throw RuntimeError(std::string("error OS2012: `") + (sym + 8) + "` on " + ClassOf(a)->name +
+                               " needs a method `" + method + "` (operators on structs are methods with fixed names: Plus, "
+                               "Minus, Times, Divide, Remainder, Negate, Equals and Compare)", 0);
+        return false;
+    }
+    if (detail::TypedNumbersOn()) OperatorShape(ClassOf(a), method, sym + 8);   // OS2065, as natively (note 197)
+    std::vector<V> args{b};
+    V r = CallMethod(a, method, args, true);
+    if (op == Tok::Eq) out = V{r.AsBool()};
+    else if (op == Tok::Ne) out = V{!r.AsBool()};
+    else if (op == Tok::Lt || op == Tok::Gt || op == Tok::Le || op == Tok::Ge) {
+        const double n = r.AsFloat();
+        out = V{op == Tok::Lt ? n < 0 : op == Tok::Gt ? n > 0 : op == Tok::Le ? n <= 0 : n >= 0};
+    } else out = std::move(r);
+    return true;
+}
+// The shape a method must have to be an operator (natively Check.cpp OperatorCall, OS2065; design note 197): one
+// parameter (none for Negate, `[ ]`'s Get one index) read through `this`, not `ref this`; Equals returns bool, Compare
+// a signed whole number. `op` is the operator's spelling for the message.
+template <class V> void BasicRuntime<V>::OperatorShape(const UserClass* c, const char* method, const char* op) {
+    const UserClass* owner = nullptr;
+    const MethodDef* m = FindMethod(c, method, &owner);
+    if (!m) return;
+    const FunctionDecl& d = m->decl;
+    const std::string display = (owner ? owner->name : c->name) + "." + method;
+    const std::string name(method);
+    const bool unary = name == "Negate";
+    if (d.params.size() != (unary ? 0u : 1u) || d.refThis || (name == "Get") != d.refResult)
+        throw RuntimeError("error OS2065: `" + display + "` cannot be the `" + op + "` operator: it is written `function " +
+                           name + (name == "Get" ? "(this, I index) -> T`" : unary ? "(this) -> T`" : "(this, T other) -> T`"), 0);
+    const unsigned char k = (unsigned char)(d.returnKind & 0x0F);
+    if (name == "Equals" && k != KBool)
+        throw RuntimeError("error OS2065: `" + display + "` cannot be the `" + op + "` operator: it must return bool", 0);
+    if (name == "Compare" && k != KInt && (k < KI8 || k > KI64))
+        throw RuntimeError("error OS2065: `" + display + "` cannot be the `" + op + "` operator: it must return a signed "
+                           "integer (below 0, 0 or above 0)", 0);
+}
+template <class V> bool BasicRuntime<V>::NegateObject(V& v) {
+    if (classes.empty() || !detail::IsClassInstance(v) || !FindMethod(ClassOf(v), "Negate")) return false;
+    if (detail::TypedNumbersOn()) OperatorShape(ClassOf(v), "Negate", "-");   // design note 197
+    std::vector<V> none;   // `-a` is a.Negate() (design note 191, as natively)
+    v = CallMethod(v, "Negate", none, true);
+    return true;
 }
 template <class V> bool BasicRuntime<V>::IsType(const V& v, const std::string& type) {
     if (detail::IsClassInstance(v)) {
         for (const UserClass* c = ClassOf(v); c; c = BaseOf(*c)) if (c->name == type) return true;
+        if (const UserClass* c = ClassOf(v); c && ClassImplements(c->name, type)) return true;   // an interface (note 156)
         return type == "object";
     }
     if (type == "null") return IsNullish(v) && !v.IsBool();
+    // `T?` (design notes 135, 138); under the engine's rules, which have no `T?`, None is its null and Has anything else
+    if (type == "None") return OptionalState(v) == 1 || (IsNullish(v) && !v.IsBool());
+    if (type == "Has") return detail::TypedNumbersOn() ? OptionalState(v) == 2 : !(IsNullish(v) && !v.IsBool());
     if (type == "number" || type == "float" || type == "double") return v.IsNumber();
     if (type == "int" || type == "long" || type == "short" || type == "signed char" || type == "unsigned char" ||
         type == "unsigned short" || type == "unsigned int" || type == "unsigned long") {
@@ -861,7 +1166,7 @@ template <class V> bool BasicRuntime<V>::SetDotted(const std::string& name, cons
     if (base.find('.') == std::string::npos) {
         if (base == "this" && detail::IsClassInstance(self)) { SetMember(self, field, v, false); return true; }
         if (!classes.empty() && !Has(base))
-            if (const UserClass* c = FindClass(base)) if (V* sf = StaticField(c, field)) { *sf = v; return true; }
+            if (const UserClass* c = FindClass(base)) if (V* sf = StaticField(c, field)) { *sf = StaticValue(c, field, v); return true; }
         if (Has(base) && detail::IsClassInstance(Get(base))) { SetMember(Get(base), field, v, true); return true; }
     }
     if (hooks && hooks->WriteName(*this, name, v)) return true;
@@ -921,7 +1226,7 @@ template <class V>
 V BasicRuntime<V>::InvokeCall(const FunctionDecl& fn, const V* args, std::size_t argc, const std::vector<std::string>* names) {
     auto what = [&fn] { return fn.name + "()"; };
     detail::CallDepthGuard depthGuard(CallDepth(), limits.maxCallDepth, what);
-    const Chunk& code = CodeFor(fn.params, fn.body, fn.code, fn.isAsync);
+    const Chunk& code = CodeFor(fn.params, fn.body, fn.code, fn.isAsync, &fn);
     detail::Frame<V> frame(code);   // the locals: slots, not a scope map
     const int callerLine = curLine, callerCol = curCol;
     scopes.push_back(Env{});
@@ -931,26 +1236,58 @@ V BasicRuntime<V>::InvokeCall(const FunctionDecl& fn, const V* args, std::size_t
     BumpVars();
     detail::PopScope<V> pop{*this};
     const std::size_t np = fn.params.size();
-    if (!names) {
+    // A generic function's call (design note 153): its arguments in their places and the type `-> T` stands for. Kept
+    // apart so a plain call builds none of it (design note 197: three empty containers per call were 1% of a call loop).
+    struct GenericCall {
+        std::string resultType;
+        std::vector<char> present;
+        std::vector<V> slot;
+    };
+    std::unique_ptr<GenericCall> generic;
+    if (!fn.typeParams.empty()) {
+        generic = std::make_unique<GenericCall>();
+        std::vector<V> given(args, args + argc);
+        detail::PlaceArgs<V>(fn.params, given, names, generic->present, generic->slot, what());
+        generic->resultType = detail::BindTypeParams<V>(fn, generic->slot, generic->present, argc,
+            [this](const std::string& t, const char* m) { return ClassHasMethod(t, m); },
+            [this](const std::string& t, const std::string& i) { return ClassImplements(t, i); });
+    }
+    if (!fn.paramIface.empty())   // `Shape s` (design note 156): checked where the call is
+        for (std::size_t i = 0, next = 0; i < argc; ++i) {
+            const std::string nm = names && i < names->size() ? (*names)[i] : std::string();
+            const std::size_t p = nm.empty() ? next++ : (std::size_t)(std::find(fn.params.begin(), fn.params.end(), nm) - fn.params.begin());
+            if (p < fn.paramIface.size() && !fn.paramIface[p].empty()) IfaceValue(args[i], fn.paramIface[p]);
+        }
+    if (!names && !generic) {
         // Positional arguments (nearly every call): bind them straight, no slot lists.
         for (std::size_t i = 0; i < np; ++i) {
             const unsigned char k = i < fn.paramKinds.size() ? fn.paramKinds[i] : 0;
             V v;
-            if (i < argc) v = args[i];
+            if (i < argc) v = args[i].IsMap() || fn.IsRefParam(i) ? detail::RefArgument(fn, i, args[i], k) : args[i];
+            else if (fn.IsRefParam(i)) detail::RefArgument(fn, i, V{}, k);   // a `ref` parameter left out
             else if (fn.HasDefault(i)) v = detail::DefaultArg(*this, fn, i);
             else if (k) v = DefaultForKind<V>(k);
+            if (i < fn.paramItems.size() && fn.paramItems[i]) v = detail::TypedCollection<V>(std::move(v), fn.paramItems[i], true);
             detail::BindParam(*this, code, frame, i, std::move(v), k, fn.params[i]);
         }
     } else {
         std::vector<char> present;
-        std::vector<V> slot, given(args, args + argc);
-        detail::PlaceArgs<V>(fn.params, given, names, present, slot, what());
+        std::vector<V> slot;
+        if (generic) {
+            present.swap(generic->present);
+            slot.swap(generic->slot);
+        } else {
+            std::vector<V> given(args, args + argc);
+            detail::PlaceArgs<V>(fn.params, given, names, present, slot, what());
+        }
         for (std::size_t i = 0; i < np; ++i) {
             const unsigned char k = i < fn.paramKinds.size() ? fn.paramKinds[i] : 0;
             V v;
-            if (present[i]) v = slot[i];
+            if (present[i]) v = slot[i].IsMap() || fn.IsRefParam(i) ? detail::RefArgument(fn, i, slot[i], k) : slot[i];
+            else if (fn.IsRefParam(i)) detail::RefArgument(fn, i, V{}, k);
             else if (fn.HasDefault(i)) v = detail::DefaultArg(*this, fn, i);
             else v = k ? DefaultForKind<V>(k) : V{};
+            if (i < fn.paramItems.size() && fn.paramItems[i]) v = detail::TypedCollection<V>(std::move(v), fn.paramItems[i], true);
             detail::BindParam(*this, code, frame, i, std::move(v), k, fn.params[i]);
         }
     }
@@ -967,8 +1304,33 @@ V BasicRuntime<V>::InvokeCall(const FunctionDecl& fn, const V* args, std::size_t
     // A stray break/continue (no loop around it) ends the function, like return.
     if (RunChunk(code, frame.slots, frame.state) == Flow::Return) ret = std::move(retVal);
     curLine = callerLine; curCol = callerCol;
-    if (fn.returnKind & 0x0F) return CoerceToKind<V>(fn.returnKind, ret, what());
-    return ret;
+    if (fn.returnKind & 0x0F) ret = CoerceToKind<V>(fn.returnKind, ret, what());
+    if (generic && !generic->resultType.empty()) ret = detail::GenericArg<V>(generic->resultType, ret);
+    if (fn.paramRef.empty()) return ret;
+    // `ref` parameters (design note 139): their last values go back with the result, one per argument of the call,
+    // for the caller's code to write into its places (__ref_result, __ref_out)
+    V outs = V::MakeArray();
+    outs.AsArray()->resize(argc);
+    for (std::size_t i = 0; i < np; ++i) {
+        if (!fn.IsRefParam(i)) continue;
+        std::size_t at = i;
+        if (names) {   // the argument that named it, or the one in its place
+            std::size_t positional = 0;
+            while (positional < names->size() && (*names)[positional].empty()) ++positional;
+            if (i >= positional)
+                for (at = positional; at < names->size() && (*names)[at] != fn.params[i]; ++at) {}
+        }
+        if (at >= argc) continue;
+        const int s = i < code.paramSlot.size() ? code.paramSlot[i] : -1;
+        V last;
+        if (s >= 0) last = frame.slots[(std::size_t)s];
+        else if (auto box = scopes.back().env.AsMap()) {
+            auto f = box->find(fn.params[i]);
+            if (f != box->end()) last = f->second;
+        }
+        (*outs.AsArray())[at] = std::move(last);
+    }
+    return detail::RefResult(std::move(ret), std::move(outs));
 }
 
 template <class V> V BasicRuntime<V>::ClosureOf(const V& f) const {
@@ -992,10 +1354,18 @@ V BasicRuntime<V>::Call(const std::string& name, std::vector<V>& args, const std
     line = Ln(line);
     if (methodClass && name.compare(0, 5, "super") == 0 && (name.size() == 5 || name[5] == '.'))
         return CallSuper(name, args, line);   // super(args) / super.Method(args)
+    // The program's own names before the library's builtins, as natively (design note 140); a native the host
+    // defined still comes first (the embedding API's rule).
     if (scriptFunctionsFirst && (natives.empty() || !natives.count(name))) {
         if (HasMethod(name)) return CallMethod(self, name, args, false);
         auto f = functions.find(name);
         if (f != functions.end()) return Invoke(*f->second, args, names);
+        if (name.find('.') == std::string::npos && builtins.count(name) && Has(name)) {
+            const V held = Get(name);   // `var sum = (a) => ..`: the variable, not the library's `sum`
+            if (IsLambda(held)) return CallLambda(held, args, names);
+            if (detail::IsCallableValue(held)) return CallValue(held, args, names);
+            throw RuntimeError("'" + name + "' is " + detail::ValueKindName(held) + ", not a function, so it can't be called", line);
+        }
     }
     {
         auto bi = builtins.find(name);
@@ -1049,15 +1419,20 @@ V BasicRuntime<V>::Call(const std::string& name, std::vector<V>& args, const std
             if (ok && hooks && hooks->CallMember(*this, obj, method, args, out)) return out;
             if (ok && GeneratorMethod(obj, method, args, out)) return out;
             if (ok && TaskMethod(obj, method, args, out)) return out;
+            if (ok && !obj.IsString() && !obj.IsArray() && LibraryMethod(obj, method, args, out)) return out;
             if (ok && obj.AsMap()) {   // a lambda kept in a map (m.handler(1)), a module's function (mod.add(1, 2))
                 auto it = obj.AsMap()->find(method);
                 if (it != obj.AsMap()->end() && detail::IsCallableValue(it->second)) return CallValue(it->second, args, names);
             }
             detail::LambdaInvoker<V> inv = [this](const V& fv, std::vector<V>& xs) { return CallLambda(fv, xs); };
             if (ok && detail::CallValueMethod<V>(obj, method, args, out, &inv)) return out;
+            if (ok && (obj.IsString() || obj.IsArray()) && LibraryMethod(obj, method, args, out)) return out;   // after its own
             if (ok && !obj.IsObject() && base.find('.') == std::string::npos && Has(base)) {   // a script variable
                 V hostOut;
                 if (hooks && hooks->CallUnknown(*this, name, args, hostOut)) return hostOut;
+                if (auto lm = obj.AsMap(); lm && lm->count("__okay"))   // a library module (`import okay.math`)
+                    throw RuntimeError("`" + base + "." + method + "` is not in okay." + (*lm)["__okay"].AsString() +
+                                       " (in the script VM)", line);
                 throw RuntimeError("'" + method + "' isn't a method of " + base + " (" + detail::ValueKindName(obj) + ")", line);
             }
         }
@@ -1073,8 +1448,23 @@ V BasicRuntime<V>::Call(const std::string& name, std::vector<V>& args, const std
         V out;
         if (hooks && hooks->CallUnknown(*this, name, args, out)) return out;
         if (name == "delay") return Delay(args, line);   // a task that ends after this many milliseconds (design note 73)
+        if (name == "__iface_value" && args.size() == 2) return IfaceValue(args[0], args[1].AsString());
         throw RuntimeError("call to undefined function '" + name + "'", line);
     }
+}
+// `Shape s = v` and a parameter `Shape s` (design note 156): v must be an object that implements the interface (or
+// nothing); natively OS2062 / OS2002.
+template <class V> V BasicRuntime<V>::IfaceValue(const V& v, const std::string& iface) {
+    const UserClass* c = detail::IsClassInstance(v) ? ClassOf(v) : nullptr;
+    if (c && !IsType(v, iface))
+        throw RuntimeError("error OS2062: expected " + iface + ", found " + c->name + ", which does not implement it (write `" +
+                           (c->isStruct ? "struct " : "class ") + c->name + " : " + iface + "`)", 0);
+    if (!detail::IsClassInstance(v) && !IsNullish(v) && !(v.AsMap() && v.AsMap()->count("__optional"))) {
+        bool lit = false;
+        const std::string t = detail::GenericTypeOf(v, lit);
+        throw RuntimeError("error OS2002: expected " + iface + ", found " + (t.empty() ? std::string(detail::ValueKindName(v)) : t), 0);
+    }
+    return v;
 }
 
 template <class V> V BasicRuntime<V>::CallLambda(const V& f, std::vector<V>& args, const std::vector<std::string>* names) {
@@ -1101,7 +1491,7 @@ template <class V> V BasicRuntime<V>::CallLambdaBody(const V& f, std::vector<V>&
     detail::Frame<V> frame(code);
     V closure = ClosureOf(f);   // the box of the code it was made in (closures)
     scopes.push_back(Env{});
-    { static const std::string kLambda("lambda"); scopes.back().fnName = &kLambda; }
+    scopes.back().fnName = &detail::LambdaScopeName();
     scopes.back().callerLine = callerLine; scopes.back().callerCol = callerCol;
     frame.Attach(scopes.back(), code);
     if (!code.boxNames.empty()) {
@@ -1117,6 +1507,10 @@ template <class V> V BasicRuntime<V>::CallLambdaBody(const V& f, std::vector<V>&
         V v;
         if (present[i]) v = slot[i];
         else if (i < proto->defaults.size() && proto->defaults[i]) { RunChunk(*proto->defaults[i]); v = std::move(retVal); }
+        if (detail::TypedNumbersOn()) {   // `(long n, List<int> xs) =>` (design note 135; the engine's rules: as before)
+            if (i < proto->paramKinds.size() && proto->paramKinds[i]) v = CoerceToKind<V>(proto->paramKinds[i], v, ps[i]);
+            if (i < proto->paramItems.size() && proto->paramItems[i]) v = detail::TypedCollection<V>(std::move(v), proto->paramItems[i], true);
+        }
         Define(ps[i], v);
     }
     if (code.generator) {

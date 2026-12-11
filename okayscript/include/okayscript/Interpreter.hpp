@@ -50,6 +50,10 @@ public:
     /// that nobody awaited is thrown here.
     void RunTasks(bool waitForDelays);
 
+    /// The last Run's top-level code ended with `return` (design note 191): true, with `code` the returned whole number's
+    /// low eight bits (0 for a bare `return`), as a native program's exit code.
+    bool TopReturned(int& code) const;
+
     bool HasFunction(const std::string& name) const;
     /// Parameters of a script function (empty when there is none).
     std::vector<std::string> FunctionParams(const std::string& name) const;
@@ -73,6 +77,8 @@ public:
 private:
     const Program& Parse(const std::string& source);
     BasicRuntime<V> m_rt;
+    bool m_topReturned = false;   // the last Run's top level ended with `return`, giving m_topValue
+    V m_topValue;
     std::vector<std::unique_ptr<Program>> m_programs;
 };
 

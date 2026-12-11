@@ -181,22 +181,38 @@ namespace okay {
         sectors = Sectors(sectors);
         const float kPi = 3.14159265358979323846f;
         float h = height * 0.5f;
+        // The side's picture wrap keeps the real proportions: the longer of the way round and the height spans 0..1,
+        // the other its share of it, so a flat disc or a thin rod is not stretched one way.
+        const float round = 2.0f * kPi * std::fabs(radius), span = std::fmax(1e-6f, std::fmax(round, std::fabs(height)));
+        const float uMax = round / span, vMax = std::fabs(height) / span;
         for (int s = 0; s <= sectors; ++s) {            // interleaved top/bottom ring
             float th = 2.0f * kPi * (float)s / sectors;
             float x = radius * std::cos(th), z = radius * std::sin(th);
-            float u = (float)s / sectors;
-            m.vertices.push_back({x, h, z});  m.uvs.push_back({u, 1.0f});
+            float u = uMax * (float)s / sectors;
+            m.vertices.push_back({x, h, z});  m.uvs.push_back({u, vMax});
             m.vertices.push_back({x, -h, z}); m.uvs.push_back({u, 0.0f});
         }
         for (int s = 0; s < sectors; ++s) {             // side quads
             int t0 = s * 2, b0 = s * 2 + 1, t1 = (s + 1) * 2, b1 = (s + 1) * 2 + 1;
             m.triangles.insert(m.triangles.end(), {t0, b0, t1, t1, b0, b1});
         }
-        int topC = (int)m.vertices.size(); m.vertices.push_back({0, h, 0});  m.uvs.push_back({0.5f, 0.5f});
-        int botC = (int)m.vertices.size(); m.vertices.push_back({0, -h, 0}); m.uvs.push_back({0.5f, 0.5f});
+        // The caps have their own corners: a flat picture of the disc seen from outside (top from above, bottom from
+        // below), so the round edge is a seam between the side's wrap and the caps'.
+        const float inv = radius != 0.0f ? 0.5f / radius : 0.0f;
+        const int topC = (int)m.vertices.size(); m.vertices.push_back({0, h, 0});  m.uvs.push_back({0.5f, 0.5f});
+        for (int s = 0; s < sectors; ++s) {
+            const Vec3 p = m.vertices[(std::size_t)s * 2];
+            m.vertices.push_back(p); m.uvs.push_back({0.5f + p.x * inv, 0.5f - p.z * inv});
+        }
+        const int botC = (int)m.vertices.size(); m.vertices.push_back({0, -h, 0}); m.uvs.push_back({0.5f, 0.5f});
+        for (int s = 0; s < sectors; ++s) {
+            const Vec3 p = m.vertices[(std::size_t)s * 2 + 1];
+            m.vertices.push_back(p); m.uvs.push_back({0.5f + p.x * inv, 0.5f + p.z * inv});
+        }
         for (int s = 0; s < sectors; ++s) {             // caps
-            m.triangles.insert(m.triangles.end(), {topC, s * 2, (s + 1) * 2});
-            m.triangles.insert(m.triangles.end(), {botC, (s + 1) * 2 + 1, s * 2 + 1});
+            const int n = (s + 1) % sectors;
+            m.triangles.insert(m.triangles.end(), {topC, topC + 1 + s, topC + 1 + n});
+            m.triangles.insert(m.triangles.end(), {botC, botC + 1 + n, botC + 1 + s});
         }
         m.FlipWinding();   // the rows above wind inward: turn every face to point outward
         return m;
@@ -1109,14 +1125,31 @@ namespace okay {
             for (const Vec2& p : profile)
                 m.vertices.push_back({p.x * c, p.y, p.x * sn});  // x = radius, y = height
         }
+        // A profile point on the axis (radius 0) is one place for every segment: all
+        // segments use segment 0's copy of it, and the triangle that would shrink to a
+        // line there is left out, so the ends close as a fan with no zero-area faces.
+        auto onAxis = [&](int r) { return std::fabs(profile[r].x) < 1e-6f; };
+        auto at = [&](int s, int r) { return (onAxis(r) ? 0 : s) * rows + r; };
         for (int s = 0; s < segments; ++s) {
             int s1 = (s + 1) % segments;
             for (int r = 0; r + 1 < rows; ++r) {
-                int a = s * rows + r,  b = s * rows + r + 1;
-                int c = s1 * rows + r, d = s1 * rows + r + 1;
-                if (up) m.triangles.insert(m.triangles.end(), {a, b, c, b, d, c});
-                else    m.triangles.insert(m.triangles.end(), {a, c, b, b, c, d});
+                if (onAxis(r) && onAxis(r + 1)) continue;
+                int a = at(s, r),  b = at(s, r + 1);
+                int c = at(s1, r), d = at(s1, r + 1);
+                if (!onAxis(r))     { if (up) m.triangles.insert(m.triangles.end(), {a, b, c}); else m.triangles.insert(m.triangles.end(), {a, c, b}); }
+                if (!onAxis(r + 1)) { if (up) m.triangles.insert(m.triangles.end(), {b, d, c}); else m.triangles.insert(m.triangles.end(), {b, c, d}); }
             }
+        }
+        // Drop the unused copies of the axis points (segments 1 and up).
+        bool anyAxis = false;
+        for (int r = 0; r < rows; ++r) anyAxis |= onAxis(r);
+        if (anyAxis) {
+            std::vector<int> remap(m.vertices.size(), -1);
+            std::vector<Vec3> kept;
+            for (int i = 0; i < (int)m.vertices.size(); ++i)
+                if (i / rows == 0 || !onAxis(i % rows)) { remap[i] = (int)kept.size(); kept.push_back(m.vertices[i]); }
+            for (int& t : m.triangles) t = remap[t];
+            m.vertices.swap(kept);
         }
         return m;
     }

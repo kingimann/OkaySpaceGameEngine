@@ -1,0 +1,10 @@
+// A struct method without `ref this` reads its struct: a field cannot be set (OS2006, design note 134).
+struct P {
+    public long x
+    public function Reset() {
+        x = 0
+    }
+}
+var a = P { x = 1 }
+a.Reset()
+print(a.x)

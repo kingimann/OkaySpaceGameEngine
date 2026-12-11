@@ -143,7 +143,8 @@ normal build, use the wrapping operators `a +% b`, `a -% b` and `a *% b` (and `+
 native compiler, all three targets, expressiveness round E1). They take whole numbers with the same rules as `+`
 (the narrower side widens; a float is OS2012) and cut the result to the type's width (two's complement). They replace
 `math.WrappingAdd`, `WrappingSub` and `WrappingMul`, which are refused with OS2109; `scripts/okayscript_migrate_types.py`
-rewrites old calls. The script VM does not have them.
+rewrites old calls. The script VM (`okayscript script`) has them since 2026-12-10, with the same results (design note
+142); in the engine's game scripts they are `+`, `-` and `*` on its 32-bit floats.
 
 ```okayscript run
 unsigned int h = 4000000000
@@ -572,7 +573,9 @@ not found
 ### Shorter optionals
 
 Status: **Implemented** in the native compiler (linux-x64, linux-arm64, windows-x64), expressiveness round E1
-(2026-12-05). The script VM does not have these forms.
+(2026-12-05), and in the script VM (`okayscript script`) since 2026-12-10: `T?` variables, parameters, fields and
+results, `None`, `Optional<T>.None` and `.Has(x)`, `??`, `?.`, `is None` and `is Has(v)`, and `match` (design note 138).
+The VM finds a `T?` used where its item is wanted while running; the engine's game scripts read `None` as `null`.
 
 - A `T` where a `T?` is wanted becomes `Has(it)`: `return i`, `T? x = v`, an argument, a field. A value that needs
   cleanup moves in, as it would into `Optional<T>.Has(v)`.
@@ -628,6 +631,33 @@ function main() {
 3
 12
 -1
+true
+```
+
+The same forms in a script file, run by the script VM:
+
+```okayscript vm
+function Half(long n) -> long? {
+    if (n % 2 == 0) {
+        return n / 2
+    }
+    return None
+}
+
+long? best = Half(10)
+print(best)
+print(Half(3) ?? -1)
+if (best is Has(b) && b > 2) {
+    print(b)
+}
+best = None
+print(best is None)
+```
+
+```output
+Has(5)
+-1
+5
 true
 ```
 
@@ -836,7 +866,10 @@ min and max) go one lane at a time on x86-64 and are slower there.
 
 ## Type aliases
 
-Status: **Implemented** in the native compiler (design note 116, 2026-12-09); the script VM does not have them.
+Status: **Implemented** in the native compiler (design note 116, 2026-12-09) and in the script VM (`okayscript script`,
+design note 150, 2026-12-10). The VM swaps each use of an alias for the type it names before it reads the file, so the
+same aliases work and the same mistakes are refused, at the same line, on both sides. The VM cannot use an alias of a
+type it does not have itself (a function type, `T?`).
 
 `type Name = Existing` gives a type another name. It goes in the module, outside functions, and may be `public`. The
 alias **is** the type it names, not a new one: values pass between the two with no conversion, and the alias has
@@ -939,7 +972,10 @@ Status: **Implemented**. These sizes are the same on every target (linux-x64, li
 | `T[]` (slice) | 16 | a pointer and a length |
 
 Signed integers are two's complement. `SizeOf<T>()` gives the size of a type in bytes, as an `unsigned long` known
-while compiling.
+while compiling. `AlignOf<T>()` (2026-12-10, design note 150) gives its alignment: the number of bytes its address is
+always a multiple of (a whole number or float is aligned to its size, a struct to its largest field, or more with
+`@align(n)`, an array to its item). Both are constants, so either may be an array size directly. The script VM has
+neither (it does not lay values out in memory).
 
 ```okayscript run
 print(SizeOf<signed char>())
@@ -971,6 +1007,24 @@ print(SizeOf<(int) => int>())
 16
 ```
 
+```okayscript run
+struct Mixed {
+    public unsigned char tag
+    public double value
+}
+
+print(AlignOf<Mixed>())          // its largest field is a double
+print(SizeOf<Mixed>())           // 1, then 7 bytes of padding, then 8
+unsigned char[SizeOf<Mixed>() * 2] bytes
+print(bytes.length)
+```
+
+```output
+8
+16
+32
+```
+
 ## Variables
 
 Status: **Implemented**.
@@ -985,7 +1039,7 @@ var name = value    a variable whose type is the value's type
   ...) are cleaned up there, newest first ([Memory Management](Memory-Management)).
 - A variable's type never changes: `var x = 1` then `x = "s"` is OS2002.
 - A name can be declared only once in a function: an inner block cannot declare a name the outer one already has
-  (OS2004). There is no shadowing.
+  (OS2004). There is no shadowing. `okayscript script` checks the same since 2026-12-10, before the script runs.
 - A variable declared in a `for` loop's first part lives only inside the loop; using it after the loop is OS2001.
 - Parameters are read-only unless they are `ref` (OS2006 when assigned); `foreach` names are read-only too.
 
@@ -1012,6 +1066,8 @@ Status: **Implemented**.
 
 A variable declared without a value must be set on **every** path before it is read. The compiler follows `if`,
 `else`, loops, `break`, `continue`, `return`, `switch`, `match` and `try` blocks to prove it; otherwise OS2007.
+`okayscript script` checks the same since 2026-12-10 (design note 145), before the script runs; a `long? x` with no value
+is not None there either: it must be set before it is read.
 
 ```okayscript error=OS2007
 module beforeset
@@ -1038,8 +1094,9 @@ Fix: give it a value when it is declared (`int x = 0`), or add an `else` that se
 
 Status: **Implemented**.
 
-`const NAME = value` and `const T NAME = value`, at module level or inside a function. The value is worked out while
-compiling: literals, other constants, arithmetic, `SizeOf<T>()`, and (round E3, module level) a call of the program's
+`const NAME = value` and `const T NAME = value`, at module level or inside a function. A constant is a whole number,
+a float, a `bool`, a `char` or (2026-12-10, design note 150) a `string_view`. The value is worked out while
+compiling: literals, other constants, arithmetic, `SizeOf<T>()`, `AlignOf<T>()`, and (round E3, module level) a call of the program's
 functions, run while compiling as a module variable's starting value is ([below](#starting-values-computed-while-compiling)):
 `const long K = Table(5)` is a constant like any other, so it can be an array size. A constant cannot be assigned
 (OS2022) or lent with `ref` (OS2022), and a name cannot hide a module constant (OS2004).
@@ -1068,12 +1125,41 @@ print(limit)
 300
 ```
 
+A text constant, `const string_view NAME = "text"` (or `const NAME = "text"`), is a literal or another text constant;
+each use reads as the literal itself, so it works wherever a literal does (a module variable's starting value, a call
+run while compiling, another module through `public`). It is not a number, so it is no array size (OS2020), and a
+call or a variable is not known while compiling (OS2020). `const string` is OS2002: a `string` owns its text, and a
+constant owns nothing. Text constants work the same way in the script VM.
+
+```okayscript run
+const string_view TITLE = "Okay Quest"
+const GREETING = "hello"
+
+function Rank() -> string_view {
+    const string_view R = "Captain"
+    return R
+}
+
+print(TITLE)
+print(GREETING)
+print(Rank())
+print(TITLE.Length())
+```
+
+```output
+Okay Quest
+hello
+Captain
+10
+```
+
 ### Constant arrays
 
-Status: **Implemented** (2026-12-06, design note 82), native compiler, linux-x64, linux-arm64 and windows-x64; not in
-game scripts.
+Status: **Implemented** (2026-12-06, design note 82), native compiler, linux-x64, linux-arm64 and windows-x64; inside
+functions since 2026-12-10 (design note 155); in the script VM (`okayscript script`) since 2026-12-10 too, the same
+refusals at the same line; not in the engine's game scripts.
 
-`const T[N] NAME = value` and `const T[] NAME = [a, b, c]` declare, at module level, an array the program only reads: a
+`const T[N] NAME = value` and `const T[] NAME = [a, b, c]` declare, in the module or inside a function, an array the program only reads: a
 lookup table, a list of names, a CRC table. With `T[]` the length is the number of items in the literal; with `T[N]`
 the value may be a literal or a call run while compiling ([below](#starting-values-computed-while-compiling)). The
 items are numbers, `bool`, `char`, `string_view` or structs of them, as for a module variable's starting value.
@@ -1085,7 +1171,13 @@ items are numbers, `bool`, `char`, `string_view` or structs of them, as for a mo
   an item, `&NAME[i]`, lending it where a slice `T[]` is wanted (a slice can change its items) and `NAME[a..b]`. Copy it
   into a variable first.
 - `const T[] NAME = []` and `const T[] NAME = F()` are OS2020 (the length comes from a literal with at least one item;
-  write `T[N]` for a call). Inside a function a constant array is OS2011: declare it in the module.
+  write `T[N]` for a call).
+- Inside a function (2026-12-10, design note 155) it is the same module data, seen from its declaration to the end of
+  its block; its value may use constants, literals and calls, not a variable of the function (OS2020), and a block
+  declares a name once (OS2004). Before, it was OS2011.
+- The script VM refuses the same changes (OS2022) while reading the file, makes `var t = NAME` a copy, and refuses a
+  constant whose value reads a variable (OS2112 at the top level, OS2020 in a function) or is a list, map or object
+  (OS2002). Its other arrays are still shared where natively they are copied.
 
 ```okayscript run
 const int[] kPrimes = [2, 3, 5, 7, 11]
@@ -1116,9 +1208,23 @@ const int[] kTable = [1, 2, 3]
 kTable[0] = 9
 ```
 
+```okayscript run
+function Digit(int i) -> char {
+    const char[] kHex = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f']
+    return kHex[i]
+}
+
+print(Digit(11))
+```
+
+```output
+b
+```
+
 ### Checks while compiling: const assert
 
-Status: **Implemented** in the native compiler (design note 116, 2026-12-09); the script VM does not have it.
+Status: **Implemented** in the native compiler (design note 116, 2026-12-09) and the script VM (design note 155,
+2026-12-10).
 
 `const assert(condition, "message")` is checked while the program is compiled. When the condition is false the
 compile stops with OS2262 and the message; when it is true nothing of it is left in the program. The condition is a
@@ -1188,6 +1294,28 @@ sizes.okay:9:18: error OS2262: const assert failed: Small takes values of at mos
 A condition that reads a variable is OS2262 too ("`n` is a variable"): for a check when the program runs, write
 `if` and `panic`. A condition that is not a `bool` is OS2012. In a generic function with constraints, the body is
 also checked once without real types; a `const assert` is only worked out for real ones.
+
+The script VM (`okayscript script`) has no compile step: it makes every check that reads only constants, literals
+and calls before the program's statements run (after its top-level constants), so a failing one stops the program
+before it prints anything, with the same message at the same line; one in a function that reads a constant of that
+function, or in a generic function, is made where it stands, when it runs. `SizeOf` is not in the VM. A panic
+inside a check is a panic there (natively OS2020).
+
+```okayscript vm
+const int LIMIT = 64
+
+function IsPowerOfTwo(int n) -> bool {
+    return n > 0 && (n & (n - 1)) == 0
+}
+
+const assert(LIMIT % 8 == 0, "LIMIT must be a multiple of 8")
+const assert(IsPowerOfTwo(LIMIT), "LIMIT must be a power of two")
+print(LIMIT / 8)
+```
+
+```output
+8
+```
 
 ## Module variables
 
@@ -1320,8 +1448,26 @@ against its block, at most 256 MiB). The checks of a debug build apply. These ar
 they happen (a mistake inside the library is shown at the call in the program's code, with the library's place after
 the message): reading another module variable, functions that throw, lambdas, interface values, classes, the OS
 (printing, files), a panic (the message is the one the program would print), more than 20,000,000 steps, and a result
-that holds memory made while compiling (a text, a pointer, a List: the program's data cannot point at it). Only a
-whole call is run: `five() + 1` is still OS2020.
+that holds memory made while compiling (a text, a pointer, a List: the program's data cannot point at it). The
+okay.math built-ins `math.Sqrt` and `math.Floor` run too (2026-12-10, design note 152; the rest of okay.math is
+OkayScript code and always did), with the same bits as the compiled code. A module variable's starting value is
+one whole call (`five() + 1` is OS2020 there); a `const` may be any value made of calls, constants and literals
+(`const long K = Five() + 1`, `const double HALF = math.Sqrt(2.0) / 2.0`; 2026-12-10).
+
+```okayscript run
+import okay.math
+
+const double HALF_ROOT2 = math.Sqrt(2.0) / 2.0
+const long STEPS = math.Floor(10.0 / 3.0) as long + 1
+long[STEPS] slots
+print(HALF_ROOT2)
+print(slots.length)
+```
+
+```output
+0.7071067811865476
+4
+```
 
 ```okayscript error=OS2020
 module forever

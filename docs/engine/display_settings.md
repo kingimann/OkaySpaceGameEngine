@@ -153,6 +153,10 @@ the next frame after `Generation()` moves).
 | `caustics` | Light patterns under water | off | off | on | on |
 | `underwater` | Underwater view (fading and colour under the surface, a clean waterline) | on | on | on | on |
 | `lens_flare` | Lens flare (ghosts and a halo of the brightest light, the sun's star while it shows; round 9, where the scene keeps it on: on in a new scene) | on | on | on | on |
+| `particle_lighting` | Light and shadow on particles (round 10: smoke, dust, rain and snow take the sun's, the lamps' and the ambient light and the sun's shadow; for the effects that keep "Lit by Lights") | on | on | on | on |
+| `soft_particles` | Soft particle edges (round 10: a particle fades where it meets a surface; for the effects with a "Soft Edge") | on | on | on | on |
+| `seethrough_shadows` | Shadows from see-through objects (round 11: a see-through object casts a lighter shadow, coloured glass a coloured one; off: none, and glass a black one) | on | on | on | on |
+| `relief` | Depth in flat surfaces (round 11: a surface with a Height Picture shows real depth, parallax occlusion mapping; off: flat) | on | on | on | on |
 
 The camera effects' switches allow what the scene's post settings ask for: a scene with no motion blur or film grain
 (the default for a new scene; grain is an artistic choice) draws none at any level. Low smooths edges over time (TAA)

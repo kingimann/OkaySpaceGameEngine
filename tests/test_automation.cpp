@@ -20,6 +20,7 @@
 #include "okay/Components/Light.hpp"
 #include "okay/Components/AnimStateMachine.hpp"
 #include "okay/Components/MeshRenderer.hpp"
+#include "okay/Components/ScriptComponent.hpp"
 #include "okay/Components/NavMeshSurface.hpp"
 #include "okay/Components/Terrain.hpp"
 #include "okay/Components/Water.hpp"
@@ -33,6 +34,8 @@
 #include "okay/Modeling/Guided.hpp"
 #include "okay/Platform/Account/AccountDetail.hpp"   // NapMs
 #include "okay/Scene/PropertyRegistry.hpp"
+#include "okay/Render/OkayRenderer/OkayRenderer.hpp"   // the capture hook in the test, on OkayRenderer's software backend
+#include "okay/Testing/Regression.hpp"
 #include "okay/Scene/SceneSerializer.hpp"
 #include "okay/Scene/WorldBuild.hpp"
 #include "okay/Automation/EngineRegistry.hpp"
@@ -222,9 +225,15 @@ void TestRegistry() {
     CHECK(oked::automation::ModelingCommandsRefused() == 0);
     for (const char* need : {"model.guide", "model.ops", "model.apply", "model.info", "model.faces", "model.pick", "model.check", "model.shape",
                              "model.template.list", "model.template.make", "model.template.set", "model.template.randomise",
-                             "model.template.check", "model.save", "model.parts"})
+                             "model.template.check", "model.save", "model.parts", "model.repair", "model.views", "model.compare",
+                             "model.bake", "model.lod", "model.collision", "model.separate", "model.rig", "model.material", "model.build", "model.measure", "model.sculpt", "model.detail_image", "model.to_game_ready",
+                             "model.recipe.make", "model.recipe.run", "model.recipe.edit", "model.recipe.list", "model.recipe.save", "model.recipe.describe",
+                             "model.part.list", "model.part.name", "model.part.select", "model.part.edit", "model.feature.list", "model.feature.set", "model.feature.remove",
+                             "model.modifier.list", "model.modifier.add", "model.modifier.set", "model.modifier.move", "model.modifier.remove", "model.modifier.apply",
+                             "model.rig.test", "model.character.make", "model.character.dress", "model.target.make", "model.target.mix",
+                             "model.cut", "model.join", "model.blob", "model.curve.make", "model.curve.edit", "model.curve.list", "model.constrain"})
         if (!all.Find(need)) { std::cout << "  missing: " << need << "\n"; CHECK(false); }
-    CHECK(all.List("model.").size() == 15);
+    CHECK(all.List("model.").size() == 60);   // 29, 19 for recipes, parts, features and the modifier stack (modeling lane B), 3 for exact cuts, joins and blobs (lane A), 4 for curves and constraints (lane C), 5 for rig tests, characters, targets and clothing (lane D)
 }
 
 /// Run a command on the editor host, report a failure in the test output.
@@ -494,7 +503,7 @@ void TestModeling(Driver& d, const TempDir& tmp) {
     CHECK(d.Run("model.apply", R"({"object":"House","op":"push.out","faces":[0]})").ok);
     CHECK(d.Run("model.apply", R"({"object":"House","op":"shape.subdiv_+_smooth"})").ok);
     r = d.Run("model.check", R"({"object":"House"})");
-    CHECK(r.ok && r.data.Get("checks")->array.size() == 9);
+    CHECK(r.ok && r.data.Get("checks")->array.size() == 12);
     r = d.Run("model.info", R"({"object":"House"})");
     CHECK(r.ok && r.data.Get("faces")->number > 6 && r.data.Get("text")->string.size() > 5);
     r = d.Run("model.guide");
@@ -2398,6 +2407,16 @@ void TestWorld(Driver& d, const TempDir& tmp) {
     CHECK(viaMenu && viaBatch && viaMenu->GetComponent<MeshRenderer>()->mesh.name == "Tree" && viaMenu->GetComponent<BoxCollider3D>() && viaBatch->GetComponent<BoxCollider3D>());
 }
 
+/// The system prompt of a request body: one text block with its cache breakpoint (a plain string before).
+std::string SystemText(const Value& body) {
+    std::string out;
+    if (const Value* sys = body.Get("system")) {
+        if (sys->IsString()) return sys->string;
+        for (const Value& b : sys->array) if (const Value* t = b.Get("text")) out += t->string;
+    }
+    return out;
+}
+
 void TestAgentStability(Driver& d) {
     RUN_SUITE("AI agent stability: a big turn is spread over ticks, old pictures leave the conversation, the prompt tells the world's facts (fake API)");
     using automation::Agent;
@@ -2426,9 +2445,10 @@ void TestAgentStability(Driver& d) {
         CHECK(a.state() == Agent::State::Done && ticks >= 59 && a.finalText() == "Looked 60 times.");
         CHECK(f->sent.size() == 2 && J(f->sent[1].body).Get("messages")->array[2].Get("content")->array.size() == 60);   // all 60 results in one message
         // The world's facts are in the system prompt, built from the registry.
-        const std::string system = J(f->sent[0].body).Get("system")->string;
+        const std::string system = SystemText(J(f->sent[0].body));
         CHECK(system.find("1 unit = 1 metre") != std::string::npos && system.find("mesh:House") != std::string::npos && system.find("world_place") != std::string::npos);
-        CHECK(system.find("world_check") != std::string::npos && system.find("registry_get") != std::string::npos && system.size() < 6000);
+        CHECK(system.find("world_check") != std::string::npos && system.find("registry_get") != std::string::npos && system.size() < 9500);   // about 2,500 tokens: the world facts plus the script and model commands
+        if (system.size() >= 9500) std::cout << "  system prompt is " << system.size() << " characters\n";
     }
     {
         // A chat with no tools keeps the short prompt.
@@ -2440,13 +2460,17 @@ void TestAgentStability(Driver& d) {
         CHECK(Agent::SystemPrompt(st).find("WORLD NOTES") != std::string::npos);
     }
     {
-        // A build that looks at its work: every screenshot's picture goes to the model as an image block, and only the
-        // newest few stay in the conversation (each old one was sent again with every later request).
+        // A build that looks at its work: every screenshot's picture goes to the model as an image block. During the reply
+        // the history only grows (Claude's thinking is tied to it; an edit would make it invalid): old answers and pictures
+        // are cleared on the API's side (context editing). When the next message starts, the old pictures leave here,
+        // with every thinking block.
         auto api = std::make_unique<FakeApi>();
         FakeApi* f = api.get();
         for (int i = 0; i < 7; ++i)
-            f->replies.push_back({200, Answer(ToolUse("s" + std::to_string(i), "viewport_screenshot", R"({"frame":"scene","width":32,"height":32})"), "tool_use")});
+            f->replies.push_back({200, Answer(std::string(i == 0 ? "{\"type\":\"thinking\",\"thinking\":\"\",\"signature\":\"sig\"}," : "") +
+                                              ToolUse("s" + std::to_string(i), "viewport_screenshot", R"({"frame":"scene","width":32,"height":32})"), "tool_use")});
         f->replies.push_back({200, Answer("{\"type\":\"text\",\"text\":\"Looked.\"}", "end_turn")});
+        f->replies.push_back({200, Answer("{\"type\":\"text\",\"text\":\"Yes.\"}", "end_turn")});
         automation::AgentSettings st;
         st.askFirst = false;
         st.keepImages = 2;
@@ -2455,12 +2479,31 @@ void TestAgentStability(Driver& d) {
         RunAgent(a, 200000);
         CHECK(a.state() == Agent::State::Done && a.steps().size() == 7);
         auto images = [](const std::string& body) { int n = 0; for (std::size_t at = 0; (at = body.find("\"type\":\"image\"", at)) != std::string::npos; ++at) ++n; return n; };
-        CHECK(f->sent.size() == 8 && images(f->sent[1].body) == 1 && images(f->sent[4].body) == 4);   // 1, 2, 3, 4 pictures: all kept up to twice the limit
-        CHECK(images(f->sent[5].body) == 2 && images(f->sent[7].body) == 4);                              // the fifth made it 5: cut to the newest 2, then growing again
-        CHECK(f->sent[5].body.find(Agent::kRemovedImage) != std::string::npos);
-        const Value last = J(f->sent[7].body);
+        CHECK(f->sent.size() == 8 && images(f->sent[1].body) == 1 && images(f->sent[4].body) == 4 && images(f->sent[7].body) == 7);   // never edited during the reply
+        for (std::size_t i = 1; i < f->sent.size(); ++i) {
+            const Value prev = J(f->sent[i - 1].body), cur = J(f->sent[i].body);
+            const auto& p = prev.Get("messages")->array;
+            const auto& c = cur.Get("messages")->array;
+            bool prefix = c.size() > p.size();
+            for (std::size_t k = 0; prefix && k < p.size(); ++k) prefix = okay::json::Write(p[k]) == okay::json::Write(c[k]);
+            CHECK(prefix);   // the earlier conversation is a prefix of the next one, byte for byte
+        }
+        const Value seventh = J(f->sent[7].body);
+        const Value* cm = seventh.Get("context_management");
+        CHECK(cm && cm->Get("edits")->array[0].Get("type")->string == "clear_tool_uses_20250919" &&
+              cm->Get("edits")->array[0].Get("keep")->Get("value")->number >= 1 && cm->Get("edits")->array[0].Get("clear_at_least"));
+        bool beta = false;
+        for (const std::string& h : f->sent[7].headers) beta |= h.find("anthropic-beta:") == 0 && h.find(Agent::kContextEditingBeta) != std::string::npos;
+        CHECK(beta);
+        const Value last = seventh;
         const Value& block = last.Get("messages")->array.back().Get("content")->array[0];
         CHECK(block.Get("type")->string == "tool_result" && block.Get("content")->array.size() == 2 && block.Get("content")->array[1].Get("source")->Get("media_type")->string == "image/png");
+        CHECK(f->sent[7].body.find("\"signature\":\"sig\"") != std::string::npos);   // the thinking goes back unchanged during the reply
+        // The next message: the old pictures leave (the newest 2 stay), and so does every thinking block.
+        CHECK(a.Continue("did it look right?"));
+        RunAgent(a, 200000);
+        CHECK(a.state() == Agent::State::Done && f->sent.size() == 9);
+        CHECK(images(f->sent[8].body) == 2 && f->sent[8].body.find(Agent::kRemovedImage) != std::string::npos && f->sent[8].body.find("\"signature\"") == std::string::npos);
         for (const automation::AgentStep& s : a.steps()) CHECK(s.result.attachments.empty());   // no second copy of each picture per step
     }
     {
@@ -2469,6 +2512,624 @@ void TestAgentStability(Driver& d) {
         Value text = J(R"("not an array")");
         CHECK(Agent::DropOldImages(text, 1) == 0);
     }
+}
+
+// ---- Token use: one scripted build, measured ----------------------------------------------------------------------------
+
+/// A representative build as a model sends it: look, look up the shapes, place a group, check, look at a picture, change
+/// things one at a time, check and look again, a summary; then a follow-up. 22 requests, 22 commands, 5 pictures.
+void ScriptBuild(FakeApi& f) {
+    auto add = [&](const std::string& blocks, const char* stop = "tool_use") { f.replies.push_back({200, Answer(blocks, stop)}); };
+    const std::string shot = R"({"frame":"scene","width":256,"height":256})";
+    add("{\"type\":\"text\",\"text\":\"1. Look at the scene\\n2. Build the arena\\n3. Check and look\"}," + ToolUse("b1", "scene_hierarchy", "{}"));
+    add(ToolUse("b2", "world_objects", "{}") + "," + ToolUse("b3", "registry_get", R"({"section":"kinds"})"));
+    std::string items;
+    for (int i = 0; i < 12; ++i)
+        items += std::string(i ? "," : "") + "{\"kind\":\"cylinder\",\"name\":\"Pillar " + std::to_string(i) + "\",\"position\":[" + std::to_string(i * 2) + ",1,4],\"color\":\"#c0b090\"}";
+    add("{\"type\":\"text\",\"text\":\"Step 2: building.\"}," + ToolUse("b4", "world_place", "{\"items\":[" + items + "],\"parent\":\"Arena\"}"));
+    add(ToolUse("b5", "world_check", "{}"));
+    add(ToolUse("b6", "viewport_screenshot", shot));
+    add(ToolUse("b7", "object_inspect", R"({"object":"Cube"})"));
+    add(ToolUse("b8", "transform_set", R"({"object":"Cube","position":{"x":0,"y":2,"z":0}})"));
+    add(ToolUse("b9", "viewport_screenshot", shot));
+    add(ToolUse("b10", "world_objects", "{}"));
+    for (int i = 0; i < 7; ++i)
+        add(ToolUse("p" + std::to_string(i), "object_create", "{\"kind\":\"cube\",\"name\":\"Wall " + std::to_string(i) + "\",\"position\":{\"x\":" + std::to_string(i) + ",\"y\":0.5,\"z\":-6}}"));
+    add("{\"type\":\"text\",\"text\":\"Step 3: checking.\"}," + ToolUse("b17", "world_check", "{}"));
+    add(ToolUse("b18", "viewport_screenshot", shot));
+    add(ToolUse("b19", "scene_hierarchy", "{}"));
+    add("{\"type\":\"text\",\"text\":\"Built an arena of 12 pillars and 7 walls.\"}", "end_turn");
+    add(ToolUse("f1", "viewport_screenshot", shot) + "," + ToolUse("f2", "world_objects", "{}"));
+    add("{\"type\":\"text\",\"text\":\"It looks right.\"}", "end_turn");
+}
+
+struct BuildTokens { long long total = 0, perTurn = 0, maxTurn = 0, results = 0; int requests = 0, steps = 0; double ms = 0; };
+
+BuildTokens MeasureBuild(Driver& d, automation::AgentSettings st, std::vector<std::string>* bodies = nullptr, automation::Agent** keep = nullptr) {
+    using automation::Agent;
+    CHECK(d.Run("scene.new", R"({"template":"3d","discard":true})").ok);
+    auto api = std::make_unique<FakeApi>();
+    FakeApi* f = api.get();
+    ScriptBuild(*f);
+    st.askFirst = false;
+    st.maxSteps = 100;
+    st.maxTokens = 0;
+    st.maxCostUsd = 0;
+    auto* a = new Agent(automation::Commands(), d.host, st, std::move(api), "k");
+    BuildTokens out;
+    const auto t0 = std::chrono::steady_clock::now();
+    CHECK(a->Start("build a small arena and check it"));
+    RunAgent(*a, 200000);
+    CHECK(a->state() == Agent::State::Done);
+    std::vector<automation::AgentRequestStats> all = a->requestStats();
+    for (const automation::AgentStep& s : a->steps()) out.results += s.sentChars / 4;
+    out.steps = (int)a->steps().size();
+    CHECK(a->Continue("does it look right?"));
+    RunAgent(*a, 200000);
+    CHECK(a->state() == Agent::State::Done);
+    out.ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    for (const automation::AgentRequestStats& r : a->requestStats()) all.push_back(r);
+    for (const automation::AgentStep& s : a->steps()) out.results += s.sentChars / 4;
+    out.steps += (int)a->steps().size();
+    for (const automation::AgentRequestStats& r : all) { out.total += r.EstimatedInput(); out.maxTurn = std::max(out.maxTurn, r.EstimatedInput()); }
+    out.requests = (int)all.size();
+    out.perTurn = out.requests ? out.total / out.requests : 0;
+    if (bodies) for (const automation::AgentHttpRequest& r : f->sent) bodies->push_back(r.body);
+    if (keep) *keep = a; else delete a;
+    return out;
+}
+
+/// A long build: `n` requests, each looking at the whole scene (world_objects) and placing one more group, so the
+/// history grows by a big answer per request.
+BuildTokens MeasureLongBuild(Driver& d, automation::AgentSettings st, int n) {
+    using automation::Agent;
+    CHECK(d.Run("scene.new", R"({"template":"3d","discard":true})").ok);
+    auto api = std::make_unique<FakeApi>();
+    FakeApi* f = api.get();
+    for (int i = 0; i < n; ++i) {
+        std::string items;
+        for (int k = 0; k < 6; ++k)
+            items += std::string(k ? "," : "") + "{\"kind\":\"cube\",\"name\":\"Block " + std::to_string(i) + "-" + std::to_string(k) + "\",\"position\":[" +
+                     std::to_string(k * 2) + ",0.5," + std::to_string(i * 2) + "]}";
+        f->replies.push_back({200, Answer(ToolUse("o" + std::to_string(i), "world_objects", "{}") + "," +
+                                          ToolUse("w" + std::to_string(i), "world_place", "{\"items\":[" + items + "]}"), "tool_use")});
+    }
+    f->replies.push_back({200, Answer("{\"type\":\"text\",\"text\":\"Built.\"}", "end_turn")});
+    st.askFirst = false;
+    st.maxSteps = 1000;
+    st.maxTokens = 0;
+    st.maxCostUsd = 0;
+    Agent a(automation::Commands(), d.host, st, std::move(api), "k");
+    CHECK(a.Start("build rows of blocks"));
+    RunAgent(a, 2000000);
+    CHECK(a.state() == Agent::State::Done);
+    BuildTokens out;
+    for (const automation::AgentRequestStats& r : a.requestStats()) { out.total += r.EstimatedInput(); out.maxTurn = std::max(out.maxTurn, r.EstimatedInput()); }
+    out.requests = (int)a.requestStats().size();
+    out.perTurn = out.requests ? out.total / out.requests : 0;
+    return out;
+}
+
+void TestAgentTokens(Driver& d) {
+    RUN_SUITE("AI agent token use: a scripted 22-request build measured per request; fewer tokens, cache markers, old answers and pictures leave, progress (fake API)");
+    using automation::Agent;
+    automation::Agent* a = nullptr;
+    std::vector<std::string> bodies;
+    const BuildTokens now = MeasureBuild(d, automation::AgentSettings(), &bodies, &a);
+    std::cout << "  scripted build: " << now.requests << " requests, " << now.steps << " commands, " << now.total << " tokens read in all (about " << now.perTurn
+              << " per request, the biggest " << now.maxTurn << "), command answers " << now.results << " tokens, " << (int)now.ms << " ms\n";
+    CHECK(now.requests == 22 && now.steps == 22);
+    // The same build with the answers sent as they are and nothing cleared (how it was before): the measured saving.
+    automation::AgentSettings old;
+    old.compactResults = false;
+    old.clearOverTokens = 0;
+    const BuildTokens before = MeasureBuild(d, old);
+    std::cout << "  the same build, answers not compacted: " << before.total << " tokens (" << before.perTurn << " per request), command answers " << before.results << " tokens\n";
+    CHECK(now.total < before.total && now.results * 10 < before.results * 9);   // the answers are at least 10% smaller
+    // The breakdown the chat shows.
+    const std::string report = a->TokenReport();
+    std::cout << "  " << report << "\n";
+    CHECK(report.find("requests") != std::string::npos && report.find("tool list") != std::string::npos && report.find("Biggest answers") != std::string::npos);
+    const automation::AgentRequestStats first = Agent::EstimateRequest(J(bodies[0]));
+    std::cout << "  first request: system " << first.systemTokens << ", tools " << first.toolsTokens << " (" << first.toolsSent - first.toolsDeferred << " of " << first.toolsSent
+              << " loaded), messages " << first.messagesTokens << "\n";
+    CHECK(first.toolsSent > 100 && first.toolsDeferred == first.toolsSent - 1);
+    // Cache markers: the system prompt is one block with its own breakpoint, and the request caches the conversation too;
+    // the tools and the system prompt are the same bytes on every request of the chat.
+    for (const std::string& b : bodies) {
+        const Value v = J(b);
+        const Value* sys = v.Get("system");
+        CHECK(sys && sys->IsArray() && sys->array.size() == 1 && sys->array[0].Get("cache_control") && sys->array[0].Get("cache_control")->Get("type")->string == "ephemeral");
+        CHECK(v.Get("cache_control") && v.Get("cache_control")->Get("type")->string == "ephemeral");
+        CHECK(okay::json::Write(*v.Get("tools")) == okay::json::Write(*J(bodies[0]).Get("tools")) && okay::json::Write(*sys) == okay::json::Write(*J(bodies[0]).Get("system")));
+    }
+    // Compact answers: data only, rounded numbers, no empty child lists, a repeated long text sent once.
+    {
+        const Value v = J(bodies[19]);
+        std::string results;
+        for (const Value& m : v.Get("messages")->array) if (const Value* c = m.Get("content")) if (c->IsArray())
+            for (const Value& b : c->array) if (b.Get("type")->string == "tool_result") for (const Value& x : b.Get("content")->array)
+                if (x.Get("type")->string == "text") results += x.Get("text")->string + "\n";
+        CHECK(results.find("{\"ok\":true") == std::string::npos && results.find("\"children\":[]") == std::string::npos);
+        bool longFraction = false;   // no 1.100000023841858: at most 4 digits after a decimal point
+        for (std::size_t i = 1; i + 5 < results.size(); ++i)
+            if (results[i] == '.' && std::isdigit((unsigned char)results[i - 1]) && std::isdigit((unsigned char)results[i + 1]) && std::isdigit((unsigned char)results[i + 2]) &&
+                std::isdigit((unsigned char)results[i + 3]) && std::isdigit((unsigned char)results[i + 4]) && std::isdigit((unsigned char)results[i + 5]))
+                longFraction = true;
+        CHECK(!longFraction);
+        CHECK(results.find("(the same text as in an earlier answer)") != std::string::npos);
+    }
+    {
+        // An answer with a long list: cut, with how many more there are. A failure keeps its error.
+        automation::Result r = automation::Result::Ok(J(R"({"rows":[1,2,3,4,5,6,7,8,9,10],"x":0.1234567,"children":[]})"));
+        const std::string t = Agent::ResultText(r, true, 8000, 4, nullptr);
+        CHECK(t.find("[1,2,3,4,\"... 6 more not shown (10 in all)") != std::string::npos && t.find("\"x\":0.1235") != std::string::npos && t.find("children") == std::string::npos);
+        const std::string e = Agent::ResultText(automation::Result::Fail("not_found", "No object called X."), true, 8000, 50, nullptr);
+        CHECK(e == "{\"error\":{\"code\":\"not_found\",\"message\":\"No object called X.\"}}");
+        CHECK(Agent::ResultText(r, false, 8000, 4, nullptr).find("{\"ok\":true,\"data\":") == 0);   // compactResults off: as before
+        automation::Result rows = automation::Result::Ok(J(R"({"objects":[{"name":"A","n":1},{"name":"B","n":2},{"name":"C","n":3}],"mixed":[{"a":1},{"b":2},{"a":3}]})"));
+        CHECK(Agent::ResultText(rows, true, 8000, 50, nullptr) ==
+              R"({"objects":{"columns":["name","n"],"rows":[["A",1],["B",2],["C",3]]},"mixed":[{"a":1},{"b":2},{"a":3}]})");
+    }
+    // Progress: the events of the build, in order; the plan's checklist from "Step N:".
+    {
+        const std::vector<automation::AgentEvent>& ev = a->events();
+        CHECK(!ev.empty() && ev.front().kind == automation::AgentEvent::Kind::Started && ev.back().kind == automation::AgentEvent::Kind::Finished);
+        // Every step: started then done, between its request's answer and the next request.
+        bool ordered = true;
+        int lastStarted = 0;
+        double t = 0.0;
+        for (const automation::AgentEvent& e : ev) {
+            ordered &= e.seconds >= t;
+            t = e.seconds;
+            if (e.kind == automation::AgentEvent::Kind::StepStarted) { ordered &= e.step == lastStarted + 1; lastStarted = e.step; }
+            if (e.kind == automation::AgentEvent::Kind::StepDone) ordered &= e.step == lastStarted;
+        }
+        CHECK(ordered && lastStarted == 2);   // the follow-up's two steps (events start again with each message)
+        CHECK(Agent::PlanItems("Plan:\n1. Look at the scene\n2) **Build** the arena\n3. Check") == std::vector<std::string>({"Look at the scene", "Build** the arena", "Check"}));
+        CHECK(Agent::PlanItems("1. only one").empty() && Agent::StepMarker("Step 2: building.\nStep 3: checking") == 3 && Agent::StepMarker("no steps") == 0);
+        delete a;
+        a = nullptr;
+        // A run stopped in the middle: the plan, the current step, then Stop: the waiting steps are skipped and the run ends.
+        CHECK(d.Run("scene.new", R"({"template":"3d","discard":true})").ok);
+        auto api = std::make_unique<FakeApi>();
+        FakeApi* f = api.get();
+        f->replies.push_back({200, Answer("{\"type\":\"text\",\"text\":\"1. Look\\n2. Build\\n3. Check\"}," + ToolUse("q1", "world_objects", "{}"), "tool_use")});
+        f->replies.push_back({200, Answer("{\"type\":\"text\",\"text\":\"Step 2: building.\"}," + ToolUse("q2", "object_create", R"({"kind":"cube","name":"P1"})") + "," +
+                                          ToolUse("q3", "object_create", R"({"kind":"cube","name":"P2"})"), "tool_use")});
+        automation::AgentSettings st;   // asks before each change
+        Agent g(automation::Commands(), d.host, st, std::move(api), "k");
+        CHECK(g.Start("build"));
+        RunAgent(g);
+        CHECK(g.state() == Agent::State::WaitingApproval);
+        automation::AgentProgress p = g.progress();
+        CHECK(p.plan.size() == 3 && p.planCurrent == 2 && p.planDone == 1 && p.stepsTotal == 3 && p.stepsDone == 1 && p.requests == 2);
+        CHECK(p.current.find("Waiting for your approval: Create a cube called \"P1\"") == 0 && p.tokens == 300 && p.costUsd > 0.0 && p.seconds >= 0.0);
+        const int undo = d.ed.UndoDepth();
+        g.Stop();
+        CHECK(g.state() == Agent::State::Stopped && d.ed.UndoDepth() == undo && d.ed.scene().Find("P1") == nullptr);
+        const std::vector<automation::AgentEvent>& e2 = g.events();
+        std::vector<std::string> kinds;
+        for (const automation::AgentEvent& e : e2) kinds.push_back(automation::AgentEventName(e.kind));
+        const std::vector<std::string> want = {"started", "request", "answer", "step started", "step done", "request", "answer", "step waiting",
+                                               "step skipped", "step skipped", "finished"};
+        CHECK(kinds == want);
+        if (kinds != want) { for (const std::string& k : kinds) std::cout << "  event: " << k << "\n"; }
+        CHECK(g.progress().current == "Stopped" && f->sent.size() == 2);
+    }
+    // A long build (30 requests, a whole-scene look and a group per request): the answers sent the old way and nothing
+    // cleared, against today's (compacted, and cleared on the API's side once a request is over 30,000 tokens).
+    {
+        automation::AgentSettings oldLong;
+        oldLong.compactResults = false;
+        oldLong.clearOverTokens = 0;
+        const BuildTokens b0 = MeasureLongBuild(d, oldLong, 30);
+        const BuildTokens b1 = MeasureLongBuild(d, automation::AgentSettings(), 30);
+        std::cout << "  long build (30 requests): before " << b0.total << " tokens (biggest request " << b0.maxTurn << "), now " << b1.total << " (biggest " << b1.maxTurn << ")\n";
+        CHECK(b1.total < b0.total && b1.maxTurn < b0.maxTurn);
+    }
+    delete a;
+}
+
+// ---- Coding: script files, the check, attach, play.test, and the agent's write - check - play - fix loop ----------------
+
+const char* kSpinBroken =
+    "// Spin, and turn red when clicked\n"
+    "var speed = 90\n"
+    "var clicks = 0\n"
+    "\n"
+    "function on_update(dt) {\n"
+    "    Okay.Transform.spin(vec3(0, speed * dt, 0))\n"
+    "}\n"
+    "\n"
+    "function on_click() {\n"
+    "    clicks = clicks + 1\n"
+    "    Okay.UI.set_color(vec3(1, 0, 0))\n"
+    "    Okay.log(\"clicked \" + clicks)\n"
+    "}\n";
+
+
+void TestScriptCoding(Driver& d, const TempDir& tmp) {
+    RUN_SUITE("Coding: script.write / edit / read / check / attach / detach, one undo step each, play.test with clicks and watched objects");
+    CHECK(d.Run("scene.new", R"({"template":"3d","discard":true})").ok);
+    CHECK(d.ed.scene().Find("Cube") != nullptr);
+    const std::string file = tmp.Sub("Spin.okay");
+    // A new file from the starter script, then the whole text replaced: the answer is a diff and the check.
+    Result r = automation::Commands().Run(d.host, "script.write", Value::Obj().Set("file", Value::Str(tmp.Sub("Starter"))));
+    CHECK(r.ok && r.data.Get("created")->boolean && r.data.Get("compiles")->boolean && r.data.Get("path")->string.size() > 5 &&
+          r.data.Get("path")->string.find("Starter.okay") != std::string::npos);
+    const int undo0 = d.ed.UndoDepth();
+    r = automation::Commands().Run(d.host, "script.write", Value::Obj().Set("file", Value::Str(file)).Set("source", Value::Str(kSpinBroken)));
+    CHECK(r.ok && r.data.Get("created")->boolean && !r.data.Get("compiles")->boolean && r.data.Get("errors")->number >= 1);
+    const Value* p = nullptr;
+    for (const Value& q : r.data.Get("problems")->array) if (!p && q.Get("line")->number == 6) p = &q;
+    CHECK(p && p->Get("line")->number == 6 && p->Get("column")->number > 10 && p->Get("message")->string.find("turn_by") != std::string::npos &&
+          p->Get("code")->string.find("spin") != std::string::npos);
+    if (p) std::cout << "  check: line " << p->Get("line")->number << ", column " << p->Get("column")->number << ": " << p->Get("message")->string << "\n";
+    CHECK(r.data.Get("diff")->string.find("+ function on_click() {") != std::string::npos);
+    CHECK(d.ed.UndoDepth() == undo0 + 1);   // the new file is one undo step
+    // script.read numbers the lines; script.edit by exact text, all or nothing.
+    r = automation::Commands().Run(d.host, "script.read", Value::Obj().Set("file", Value::Str(file)).Set("first", Value::Num(6)).Set("count", Value::Num(1)));
+    CHECK(r.ok && r.data.Get("text")->string == "   6|     Okay.Transform.spin(vec3(0, speed * dt, 0))\n" && r.data.Get("lines")->number == 13);
+    r = automation::Commands().Run(d.host, "script.edit", Value::Obj().Set("file", Value::Str(file))
+                                         .Set("edits", Value::Arr().Push(Value::Obj().Set("find", Value::Str("Okay.Transform.spin(")).Set("replace", Value::Str("Okay.Transform.turn_by(")))
+                                                                   .Push(Value::Obj().Set("find", Value::Str("not in the file")).Set("replace", Value::Str("x")))));
+    CHECK(!r.ok && r.error.code == "invalid_params" && r.error.message.find("Edit 2") == 0);
+    std::string text;
+    automation::ReadAssetText(file, text);
+    CHECK(text == kSpinBroken);   // nothing changed
+    r = automation::Commands().Run(d.host, "script.edit", Value::Obj().Set("file", Value::Str(file))
+                                         .Set("edits", Value::Arr().Push(Value::Obj().Set("find", Value::Str("Okay.Transform.spin(")).Set("replace", Value::Str("Okay.Transform.turn_by(")))));
+    CHECK(r.ok && r.data.Get("compiles")->boolean && r.data.Get("errors")->number == 0 && r.data.Get("added")->number == 1 && r.data.Get("removed")->number == 1);
+    CHECK(r.data.Get("diff")->string.find("-     Okay.Transform.spin(") != std::string::npos && r.data.Get("diff")->string.find("+     Okay.Transform.turn_by(") != std::string::npos);
+    std::cout << "  diff:\n" << r.data.Get("diff")->string;
+    CHECK(d.ed.UndoDepth() == undo0 + 2);
+    // One Undo puts the old text back; Redo the new one.
+    CHECK(d.Run("undo.undo").ok);
+    automation::ReadAssetText(file, text);
+    CHECK(text == kSpinBroken);
+    CHECK(d.Run("undo.redo").ok);
+    automation::ReadAssetText(file, text);
+    CHECK(text.find("turn_by") != std::string::npos);
+    // Line edits: insert a line before line 2, then take it out again.
+    r = automation::Commands().Run(d.host, "script.edit", J(R"({"file":")" + file + R"(","edits":[{"line":2,"endLine":1,"text":"// a note"}]})"));
+    automation::ReadAssetText(file, text);
+    CHECK(r.ok && text.find("// Spin, and turn red when clicked\n// a note\nvar speed") == 0);
+    r = automation::Commands().Run(d.host, "script.edit", J(R"({"file":")" + file + R"(","edits":[{"line":2,"text":""}]})"));
+    automation::ReadAssetText(file, text);
+    CHECK(r.ok && text.find("turn_by") != std::string::npos && text.find("// a note") == std::string::npos);
+    // script.check: text in each language, with line and column; another engine's name; a hook spelled wrong.
+    r = d.Run("script.check", R"({"source":"local x = 1\nlocal y = (2 +\n","language":"lua"})");
+    CHECK(r.ok && !r.data.Get("ok")->boolean && r.data.Get("files")->array[0].Get("problems")->array[0].Get("line")->number >= 2);
+    r = d.Run("script.check", R"({"source":"let a = 1;\nlet b = ;\n","language":"javascript"})");
+    CHECK(r.ok && r.data.Get("errors")->number >= 1);
+    r = d.Run("script.check", R"({"source":"function on_clik() {\n    Okay.log(\"hi\")\n}\n"})");
+    bool hook = false;
+    if (r.ok) for (const Value& q : r.data.Get("files")->array[0].Get("problems")->array) hook |= q.Get("severity")->string == "warning" && q.Get("message")->string.find("'on_click'") != std::string::npos;
+    CHECK(r.ok && r.data.Get("ok")->boolean && hook);
+    r = d.Run("script.check", R"({"source":"function on_update(dt) {\n    Okay.Physics.add_forse(vec3(0, 1, 0))\n    Okay.Bogus.x()\n}\n"})");
+    CHECK(r.ok && r.data.Get("errors")->number >= 2 && r.data.Get("text")->string.find("'Okay.Physics.add_forse' is not part") != std::string::npos && r.data.Get("text")->string.find("push") != std::string::npos);
+    std::cout << "  " << r.data.Get("text")->string;
+    r = automation::Commands().Run(d.host, "script.check", Value::Obj().Set("files", Value::Arr().Push(Value::Str(file))));
+    CHECK(r.ok && r.data.Get("ok")->boolean && r.data.Get("errors")->number == 0);
+    // Attach: a Script component that runs the file; its source is the file's.
+    const int undo1 = d.ed.UndoDepth();
+    r = automation::Commands().Run(d.host, "script.attach", Value::Obj().Set("object", Value::Str("Cube")).Set("file", Value::Str(file)).Set("settings", J(R"({"speed": 180})")));
+    CHECK(r.ok && r.data.Get("attached")->boolean && r.data.Get("compiles")->boolean && d.ed.UndoDepth() == undo1 + 1);
+    GameObject* cube = d.ed.scene().Find("Cube");
+    ScriptComponent* sc = cube ? cube->GetComponent<ScriptComponent>() : nullptr;
+    CHECK(sc && sc->Path() == file && sc->Source().find("turn_by") != std::string::npos && sc->fields["speed"] == "180");
+    r = automation::Commands().Run(d.host, "script.attach", Value::Obj().Set("object", Value::Str("Cube")).Set("file", Value::Str(file)));
+    CHECK(r.ok && !r.data.Get("attached")->boolean && cube->GetComponents<ScriptComponent>().size() == 1);
+    // play.test: Play, two seconds, a click on the cube, the cube read back, Stop.
+    const Vec3 colorBefore = cube->GetComponent<MeshRenderer>() ? Vec3{cube->GetComponent<MeshRenderer>()->color.r, cube->GetComponent<MeshRenderer>()->color.g, cube->GetComponent<MeshRenderer>()->color.b} : Vec3{};
+    r = d.Run("play.test", R"({"seconds":0.5,"clicks":[{"object":"Cube","frame":20}],"watch":["Cube"]})");
+    if (!r.job.empty()) r = d.host.jobs().RunToEnd(d.host, r.job);
+    CHECK(r.ok && r.data.Get("ok")->boolean && r.data.Get("frames")->number == 30 && !r.data.Get("playing")->boolean && !d.ed.isPlaying());
+    if (r.ok) {
+        std::cout << "  play.test: " << json::Write(r.data) << "\n";
+        const Value& w = r.data.Get("watch")->array[0];
+        CHECK(std::fabs(w.Get("rotation")->Get("y")->number) > 60.0);                    // it turned (180 degrees a second for half a second)
+        CHECK(w.Get("color")->array[0].number > 0.99 && w.Get("color")->array[1].number < 0.01);   // red after the click
+        CHECK(r.data.Get("clicks")->array[0].Get("onScreen")->boolean);
+        bool said = false;
+        for (const Value& l : r.data.Get("output")->array) said |= l.string.find("clicked 1") != std::string::npos;
+        CHECK(said);
+    }
+    cube = d.ed.scene().Find("Cube");   // Stop put the scene back: the colour is the old one
+    CHECK(cube && cube->GetComponent<MeshRenderer>() && std::fabs(cube->GetComponent<MeshRenderer>()->color.r - colorBefore.x) < 1e-4f);
+    // A script that fails while it runs: play.test reports it.
+    const std::string bad = tmp.Sub("Broken.okay");
+    r = automation::Commands().Run(d.host, "script.write", Value::Obj().Set("file", Value::Str(bad))
+                                         .Set("source", Value::Str("function on_update(dt) {\n    Okay.UI.set_color(vec3(1, 0, 0), \"NoSuchThing\")\n}\n")));
+    CHECK(r.ok && r.data.Get("compiles")->boolean);
+    CHECK(automation::Commands().Run(d.host, "script.attach", Value::Obj().Set("object", Value::Str("Cube")).Set("file", Value::Str(bad))).ok);
+    r = d.Run("play.test", R"({"frames":10})");
+    CHECK(r.ok && r.data.Get("errors")->number + r.data.Get("warnings")->number >= 1);
+    if (r.ok) std::cout << "  a failing script: " << json::Write(*r.data.Get("warningLines")) << json::Write(*r.data.Get("errorLines")) << "\n";
+    CHECK(automation::Commands().Run(d.host, "script.detach", Value::Obj().Set("object", Value::Str("Cube")).Set("file", Value::Str(bad))).ok);
+    CHECK(d.ed.scene().Find("Cube")->GetComponents<ScriptComponent>().size() == 1);
+    // A file that does not compile is saved, but the object keeps its working text.
+    r = automation::Commands().Run(d.host, "script.write", Value::Obj().Set("file", Value::Str(file)).Set("source", Value::Str("function on_update(dt) {\n")));
+    CHECK(r.ok && !r.data.Get("compiles")->boolean && d.ed.scene().Find("Cube")->GetComponent<ScriptComponent>()->Source().find("turn_by") != std::string::npos);
+    CHECK(d.Run("undo.undo").ok);
+    // Bad input.
+    CHECK(d.Run("script.read", R"({"file":"/no/such/dir/x.okay"})").error.code == "not_found");
+    CHECK(automation::Commands().Run(d.host, "script.write", J(R"({"file":"Relative.okay","source":"x"})")).error.code == "invalid_params");   // no project: a full path only
+    CHECK(d.Run("play.test", R"({"frames":5,"clicks":[{"object":"Cube","frame":9}]})").error.code == "invalid_params");
+}
+
+/// The agent with a fake Messages API on "make the cube spin and turn red when clicked": the replies are what a model
+/// would send (a first version with a wrong name, the fix, attach, a test run, the answer); the loop must reach a script
+/// that compiles and runs with no errors within a bounded number of requests, and the prompt must teach the loop.
+void TestAgentCodingLoop(Driver& d, const TempDir& tmp) {
+    RUN_SUITE("AI agent writes a game script: write -> check -> fix -> attach -> play.test -> answer, bounded (fake API)");
+    using automation::Agent;
+    CHECK(d.Run("scene.new", R"({"template":"3d","discard":true})").ok);
+    const std::string file = tmp.Sub("AgentSpin.okay");
+    auto str = [](const std::string& s) { return json::Write(Value::Str(s)); };
+    auto api = std::make_unique<FakeApi>();
+    FakeApi* f = api.get();
+    f->replies.push_back({200, Answer("{\"type\":\"text\",\"text\":\"1. Write the script\\n2. Check and fix it\\n3. Put it on the cube\\n4. Test it\"}," +
+                                      ToolUse("c1", "script_write", "{\"file\":" + str(file) + ",\"source\":" + str(kSpinBroken) + "}"), "tool_use")});
+    f->replies.push_back({200, Answer(ToolUse("c2", "script_edit", "{\"file\":" + str(file) + ",\"edits\":[{\"find\":\"Okay.Transform.spin(\",\"replace\":\"Okay.Transform.turn_by(\"}]}"), "tool_use")});
+    f->replies.push_back({200, Answer(ToolUse("c3", "script_attach", "{\"object\":\"Cube\",\"file\":" + str(file) + "}"), "tool_use")});
+    f->replies.push_back({200, Answer(ToolUse("c4", "play_test", R"({"seconds":1,"clicks":[{"object":"Cube","frame":20}],"watch":["Cube"]})"), "tool_use")});
+    f->replies.push_back({200, Answer("{\"type\":\"text\",\"text\":\"The cube spins and turns red when clicked.\"}", "end_turn")});
+    automation::AgentSettings st;
+    st.askFirst = false;
+    const int undoBefore = d.ed.UndoDepth();
+    Agent a(automation::Commands(), d.host, st, std::move(api), "sk-test-key");
+    CHECK(a.Start("make the cube spin and change colour when clicked"));
+    RunAgent(a, 20000);
+    CHECK(a.state() == Agent::State::Done && a.requests() == 5 && a.requests() <= 8);
+    // The prompt teaches the loop and the API.
+    const Value first = J(f->sent[0].body);
+    std::string system;
+    if (const Value* sys = first.Get("system")) {
+        if (sys->IsString()) system = sys->string;
+        else for (const Value& b : sys->array) if (const Value* t = b.Get("text")) system += t->string;
+    }
+    CHECK(system.find("script_write") != std::string::npos && system.find("play_test") != std::string::npos &&
+          system.find("on_click") != std::string::npos && system.find("Transform") != std::string::npos);
+    // What each step answered, as the model saw it.
+    auto resultOf = [&](std::size_t request) {
+        const Value sent = J(f->sent[request].body);
+        const Value& last = sent.Get("messages")->array.back();
+        std::string t;
+        for (const Value& b : last.Get("content")->array)
+            if (const Value* c = b.Get("content")) for (const Value& part : c->array) if (const Value* x = part.Get("text")) t += x->string;
+        return t;
+    };
+    CHECK(resultOf(1).find("\"compiles\":false") != std::string::npos && resultOf(1).find("turn_by") != std::string::npos);
+    CHECK(resultOf(2).find("\"compiles\":true") != std::string::npos);
+    const std::string played = resultOf(4);
+    CHECK(played.find("\"ok\":true") != std::string::npos && played.find("\"errors\":0") != std::string::npos && played.find("clicked 1") != std::string::npos);
+    std::cout << "  play_test as the model saw it: " << played.substr(0, 400) << "\n";
+    GameObject* cube = d.ed.scene().Find("Cube");
+    CHECK(cube && cube->GetComponent<ScriptComponent>() && cube->GetComponent<ScriptComponent>()->Source().find("turn_by") != std::string::npos);
+    // The whole run undoes together: the script comes off the cube and the new file goes away.
+    CHECK(a.UndoRun());
+    CHECK(d.ed.UndoDepth() == undoBefore && !d.ed.scene().Find("Cube")->GetComponent<ScriptComponent>());
+    std::error_code ec;
+    CHECK(!fs::exists(file, ec));
+}
+
+// ---- Modeling things people recognise: recipes, model.build, model.measure, pictures from named sides ------------------
+
+void TestModelingProps(Driver& d, const TempDir& tmp) {
+    RUN_SUITE("Modeling props: common words make templates or parts, model.measure against real sizes, model.check, pictures from four sides");
+    CHECK(d.Run("scene.new", R"({"template":"empty","discard":true})").ok);
+    const char* env = std::getenv("OKAY_SHOT_DIR");
+    const std::string shots = env && *env ? std::string(env) : tmp.Sub("shots");
+    std::error_code ec;
+    fs::create_directories(shots, ec);
+    struct Prop { const char* word; float x; };
+    const Prop props[] = {{"chair", 0}, {"table", 3}, {"lamp", 6}, {"car", 12}, {"tree", 24}, {"house", 44}, {"bench", -4}, {"mug", -7}};
+    for (const Prop& pr : props) {
+        Result r = automation::Commands().Run(d.host, "model.template.make", Value::Obj().Set("template", Value::Str(pr.word))
+                                                    .Set("position", Value::Arr().Push(Value::Num(pr.x)).Push(Value::Num(0)).Push(Value::Num(0))));
+        CHECK(r.ok);
+        if (!r.ok) { std::cout << "  " << pr.word << ": " << r.error.message << "\n"; continue; }
+        const std::string id = r.data.Get("id")->string;
+        Result m = automation::Commands().Run(d.host, "model.measure", Value::Obj().Set("object", Value::Str(id)).Set("as", Value::Str(pr.word)));
+        CHECK(m.ok && m.data.Get("real") && m.data.Get("real")->IsObject());
+        if (!m.ok) continue;
+        const bool plausible = m.data.Get("real")->Get("plausible")->boolean;
+        CHECK(plausible && m.data.Get("ok")->boolean);
+        std::cout << "  " << pr.word << ": " << m.data.Get("text")->string << (plausible ? "; plausible" : "; NOT plausible") << "\n";
+        if (!plausible || !m.data.Get("ok")->boolean) std::cout << "    " << json::Write(*m.data.Get("real")) << json::Write(*m.data.Get("problems")) << "\n";
+        // model.check passes on every mesh of it.
+        for (const Value& part : m.data.Get("parts")->array) CHECK(part.Get("meshOk")->boolean);
+        GameObject* g = d.ed.scene().FindByGuid(id);
+        if (g && g->GetComponent<MeshRenderer>()) {
+            Result ch = automation::Commands().Run(d.host, "model.check", Value::Obj().Set("object", Value::Str(id)));
+            CHECK(ch.ok && ch.data.Get("ok")->boolean);
+        } else if (g && g->transform && g->transform->ChildCount() > 0) {
+            Result ch = automation::Commands().Run(d.host, "model.check", Value::Obj().Set("object", Value::Str(g->transform->GetChild(0)->gameObject->Guid())));
+            CHECK(ch.ok && ch.data.Get("ok")->boolean);
+        }
+        // A picture of it from four sides, for the owner to look at.
+        Result shot = automation::Commands().Run(d.host, "viewport.screenshot", Value::Obj().Set("frame", Value::Str(id))
+                                                      .Set("sides", Value::Arr().Push(Value::Str("front")).Push(Value::Str("right")).Push(Value::Str("top")).Push(Value::Str("corner")))
+                                                      .Set("width", Value::Num(640)).Set("height", Value::Num(480)).Set("supersample", Value::Num(2))
+                                                      .Set("inline", Value::Boolean(false)).Set("path", Value::Str(shots + "/prop_" + std::string(pr.word) + ".png")));
+        CHECK(shot.ok && shot.data.Get("sides")->array.size() == 4 && shot.data.Get("drawnPixels")->number > 640 * 480 * 0.05);
+        if (shot.ok) std::cout << "    picture: " << shot.data.Get("path")->string << " (" << shot.data.Get("drawnPixels")->number << " pixels drawn)\n";
+    }
+    // model.build from parts: a snowman, one undo step; a part that floats is reported; a bad part changes nothing.
+    const int undo0 = d.ed.UndoDepth();
+    Result r = d.Run("model.build", R"({"name":"Snowman","position":[-12,0,0],"parts":[
+        {"name":"Bottom","shape":"sphere","radius":0.5,"rings":12,"sides":16,"at":[0,0.5,0],"color":"#ffffff"},
+        {"name":"Middle","shape":"sphere","radius":0.35,"rings":12,"sides":16,"at":[0,1.25,0],"color":"#ffffff"},
+        {"name":"Head","shape":"sphere","radius":0.25,"rings":12,"sides":16,"at":[0,1.8,0],"color":"#ffffff"},
+        {"name":"Nose","shape":"cone","radius":0.05,"height":0.25,"at":[0,1.8,0.33],"rotation":[90,0,0],"color":"#ff8a00"},
+        {"name":"Hat","shape":"cylinder","radius":0.2,"height":0.3,"at":[0,2.3,0],"color":"#202020","ops":[{"op":"taper","args":{"axis":"y","end_scale":0.8}}]}]})");
+    CHECK(r.ok && d.ed.UndoDepth() == undo0 + 1);
+    if (r.ok) {
+        std::cout << "  snowman: " << r.data.Get("text")->string << " " << json::Write(*r.data.Get("problems")) << "\n";
+        CHECK(std::fabs(r.data.Get("height")->number - 2.45) < 0.06 && r.data.Get("parts")->array.size() == 5);
+        bool hatFloats = false;
+        for (const Value& p : r.data.Get("problems")->array) hatFloats |= p.string.find("Hat floats") == 0;
+        CHECK(hatFloats);   // the head's top is 2.05, the hat's bottom 2.15
+        GameObject* sm = d.ed.scene().Find("Snowman");
+        CHECK(sm && sm->transform->ChildCount() == 5 && sm->transform->GetChild(0)->gameObject->GetComponent<MeshRenderer>()->color.g > 0.99f);
+        automation::Commands().Run(d.host, "viewport.screenshot", Value::Obj().Set("frame", Value::Str("Snowman")).Set("sides", Value::Arr().Push(Value::Str("front")).Push(Value::Str("corner")))
+                                       .Set("width", Value::Num(640)).Set("height", Value::Num(320)).Set("inline", Value::Boolean(false)).Set("path", Value::Str(shots + "/prop_snowman.png")));
+    }
+    CHECK(d.Run("undo.undo").ok && !d.ed.scene().Find("Snowman") && d.ed.UndoDepth() == undo0);
+    const std::size_t objects = d.ed.scene().Objects().size();
+    r = d.Run("model.build", R"({"parts":[{"shape":"box","width":1},{"shape":"sphere","radius":-1}]})");
+    CHECK(!r.ok && r.error.code == "invalid_params" && r.error.message.find("Part 2") == 0 && d.ed.scene().Objects().size() == objects);
+    r = d.Run("model.build", R"({"recipe":"spaceship"})");
+    CHECK(!r.ok && r.error.message.find("table_lamp") != std::string::npos);
+    // The words are listed; a word that a template makes says how; measure knows sizes too small for the real thing.
+    r = d.Run("model.template.list");
+    CHECK(r.ok && r.data.Get("words") && r.data.Get("words")->array.size() > 40);
+    r = d.Run("model.build", R"({"name":"TinyChair","position":[30,0,30],"as":"chair","parts":[{"shape":"box","width":0.1,"height":0.1,"depth":0.1,"at":[0,0.05,0]}]})");
+    CHECK(r.ok && !r.data.Get("ok")->boolean && r.data.Get("real")->Get("checks")->array[0].Get("text")->string.find("too small") != std::string::npos);
+}
+
+// ---- Stage 3: viewport.screenshot through the host's own renderer (the editor's OkayRenderer), software as the fallback --
+
+bool OkrCapture(Scene& scene, const testing::SceneRenderOptions& o, Image& out, std::string& renderer, std::string& why) {
+    // What editor/main.cpp's hook does, with OkayRenderer's own software backend (no graphics card here).
+    static std::unique_ptr<okr::OkayRenderer> r = [] {
+        okr::Config cfg;
+        cfg.backend = okr::Backend::Software;
+        cfg.readEnvironment = false;
+        return okr::OkayRenderer::Create(cfg);
+    }();
+    Mat4 vp;
+    Vec3 eye;
+    const GameObject* ignore = nullptr;
+    if (!testing::SceneViewFor(scene, o, o.width, o.height, vp, eye, ignore, &why)) return false;
+    const float clear[4] = {o.background.r, o.background.g, o.background.b, 1.0f};
+    const std::uint32_t* px = r->RenderScene(scene, vp, eye, o.width, o.height, clear, ignore, 1);
+    if (!px) { why = "nothing drawn"; return false; }
+    out = Image(o.width, o.height);
+    for (int i = 0; i < o.width * o.height; ++i) {
+        out.Data()[i * 4] = (std::uint8_t)(px[i] & 255u);
+        out.Data()[i * 4 + 1] = (std::uint8_t)((px[i] >> 8) & 255u);
+        out.Data()[i * 4 + 2] = (std::uint8_t)((px[i] >> 16) & 255u);
+        out.Data()[i * 4 + 3] = 255;
+    }
+    renderer = r->FrameLabel();
+    return true;
+}
+bool FailingCapture(Scene&, const testing::SceneRenderOptions&, Image&, std::string&, std::string& why) { why = "the test said no"; return false; }
+
+void TestHostCapture(Driver& d, const TempDir& tmp) {
+    RUN_SUITE("viewport.screenshot through the host's renderer (OkayRenderer's hook, as the editor sets it), the software renderer as the fallback");
+    CHECK(d.Run("scene.new", R"({"template":"3d","discard":true})").ok);
+    auto shot = [&](const std::string& extra) {
+        Value p = J(R"({"frame":"Cube","side":"corner","width":320,"height":180,"inline":false})");
+        for (auto& kv : J(extra).object) p.Set(kv.first, kv.second);
+        p.Set("path", Value::Str(tmp.Sub("capture.png")));
+        return automation::Commands().Run(d.host, "viewport.screenshot", p);
+    };
+    // Headless with no hook: software; asking for the editor's renderer is refused.
+    oked::automation::ViewCaptureHook() = nullptr;
+    Result soft = shot("{}");
+    CHECK(soft.ok && soft.data.Get("renderer")->string.rfind("software", 0) == 0);
+    CHECK(shot(R"({"renderer":"editor"})").error.code == "unavailable");
+    // The hook: OkayRenderer draws it.
+    oked::automation::ViewCaptureHook() = &OkrCapture;
+    Result okr = shot("{}");
+    CHECK(okr.ok && okr.data.Get("renderer")->string.find("OkayRenderer") != std::string::npos && !okr.data.Get("note"));
+    if (okr.ok && soft.ok) {
+        std::cout << "  OkayRenderer: " << okr.data.Get("renderer")->string << ", " << okr.data.Get("drawnPixels")->number << " pixels drawn; software "
+                  << soft.data.Get("drawnPixels")->number << "\n";
+        const double a = okr.data.Get("drawnPixels")->number, b = soft.data.Get("drawnPixels")->number;
+        CHECK(a > 500 && b > 500);   // both see the scene (the ground and the cube fill the framed view)
+    }
+    // Several sides go through it too; a picture too big for it is drawn in software; software can be asked for.
+    Result four = shot(R"({"sides":["front","top","right","corner"]})");
+    CHECK(four.ok && four.data.Get("renderer")->string.find("OkayRenderer") != std::string::npos);
+    Result big = automation::Commands().Run(d.host, "viewport.screenshot", J(R"({"frame":"Cube","width":1600,"height":900,"inline":false})"));
+    CHECK(big.ok && big.data.Get("renderer")->string.rfind("software", 0) == 0);
+    CHECK(shot(R"({"renderer":"software"})").data.Get("renderer")->string.rfind("software", 0) == 0);
+    // A hook that fails: auto falls back with a note; editor-only is refused.
+    oked::automation::ViewCaptureHook() = &FailingCapture;
+    Result fb = shot("{}");
+    CHECK(fb.ok && fb.data.Get("renderer")->string.rfind("software", 0) == 0 && fb.data.Get("note")->string.find("the test said no") != std::string::npos);
+    CHECK(shot(R"({"renderer":"editor"})").error.code == "unavailable");
+    oked::automation::ViewCaptureHook() = nullptr;
+    // isolate: the cube alone on grey (the ground is left out, then switched back on).
+    Result whole = shot(R"({"renderer":"software","side":"front"})");
+    Result alone = shot(R"({"renderer":"software","side":"front","isolate":true})");
+    CHECK(whole.ok && alone.ok && alone.data.Get("drawnPixels")->number > 100 && alone.data.Get("drawnPixels")->number < whole.data.Get("drawnPixels")->number);
+    bool allOn = true;
+    for (const auto& up : d.ed.scene().Objects()) if (auto* mr = up->GetComponent<MeshRenderer>()) allOn &= mr->enabled;
+    CHECK(allOn);
+    CHECK(shot(R"({"isolate":true,"frame":"scene"})").error.code == "invalid_params");
+    // Before and after: the cube moves; the second picture says what changed and where.
+    const std::string before = tmp.Sub("before.png"), after = tmp.Sub("after.png");
+    auto pic = [&](const std::string& path, const std::string& compareTo) {
+        Value p = J(R"({"view":"custom","eye":[6,4,6],"target":[0,0,0],"width":320,"height":180,"inline":false,"renderer":"software"})");
+        p.Set("path", Value::Str(path));
+        if (!compareTo.empty()) p.Set("compareTo", Value::Str(compareTo));
+        return automation::Commands().Run(d.host, "viewport.screenshot", p);
+    };
+    CHECK(pic(before, "").ok);
+    CHECK(d.Run("transform.set", R"({"object":"Cube","position":[1.5,0.5,0]})").ok);
+    Result ba = pic(after, before);
+    CHECK(ba.ok && ba.data.Get("comparison") && !ba.data.Get("comparison")->Get("same")->boolean &&
+          ba.data.Get("comparison")->Get("changedPixels")->number > 50 && ba.data.Get("comparison")->Get("changedBox"));
+    if (ba.ok) std::cout << "  before / after: " << json::Write(*ba.data.Get("comparison")) << "\n";
+    Result same = pic(tmp.Sub("again.png"), after);
+    CHECK(same.ok && same.data.Get("comparison")->Get("same")->boolean);
+    CHECK(pic(tmp.Sub("x.png"), tmp.Sub("missing.png")).error.code == "not_found");
+}
+
+// ---- Transactions: automation.batch (all or nothing, one undo step) and undo.checkpoint / undo.rollback -----------------
+
+void TestTransactions(Driver& d) {
+    RUN_SUITE("Transactions: automation.batch all or nothing in one undo step, checked first; checkpoints and rollback across commands");
+    CHECK(d.Run("scene.new", R"({"template":"empty","discard":true})").ok);
+    const int d0 = d.ed.UndoDepth();
+    Result r = d.Run("automation.batch", R"({"steps":[
+        {"command":"object.create","params":{"kind":"cube","name":"TxA"}},
+        {"command":"transform.set","params":{"object":"TxA","position":[0,2,0]}},
+        {"command":"scene.info"},
+        {"command":"object.create","params":{"kind":"sphere","name":"TxB"}}]})");
+    CHECK(r.ok && r.data.Get("undoSteps")->number == 1 && r.data.Get("results")->array.size() == 4 && d.ed.UndoDepth() == d0 + 1);
+    CHECK(d.ed.scene().Find("TxA") && d.ed.scene().Find("TxB") && std::fabs(d.ed.scene().Find("TxA")->transform->localPosition.y - 2.0f) < 1e-4f);
+    CHECK(d.Run("undo.undo").ok && !d.ed.scene().Find("TxA") && !d.ed.scene().Find("TxB"));
+    CHECK(d.Run("undo.redo").ok && d.ed.scene().Find("TxA") && d.ed.scene().Find("TxB"));
+    // A step that fails: the ones before it are taken back.
+    const int d1 = d.ed.UndoDepth();
+    const std::size_t n1 = d.ed.scene().Objects().size();
+    r = d.Run("automation.batch", R"({"steps":[
+        {"command":"object.create","params":{"kind":"cube","name":"TxC"}},
+        {"command":"object.rename","params":{"object":"TxA","name":"Renamed"}},
+        {"command":"object.rename","params":{"object":"NoSuchThing","name":"X"}}]})");
+    CHECK(!r.ok && r.error.code == "not_found" && r.error.details.Get("failedStep")->number == 3 && r.error.details.Get("rolledBack")->boolean);
+    CHECK(!d.ed.scene().Find("TxC") && d.ed.scene().Find("TxA") && !d.ed.scene().Find("Renamed") && d.ed.UndoDepth() == d1 && d.ed.scene().Objects().size() == n1);
+    // Checked before anything runs: an unknown command, bad parameters, something that cannot be undone.
+    r = d.Run("automation.batch", R"({"steps":[{"command":"object.create","params":{"kind":"cube","name":"TxD"}},{"command":"object.create","params":{"kind":"cube","bogus":1}}]})");
+    CHECK(!r.ok && r.error.code == "invalid_params" && r.error.message.find("Step 2") == 0 && !d.ed.scene().Find("TxD"));
+    r = d.Run("automation.batch", R"({"steps":[{"command":"object.create","params":{"kind":"cube","name":"TxD"}},{"command":"scene.save","params":{"path":"/tmp/x.okayscene"}}]})");
+    CHECK(!r.ok && r.error.message.find("cannot be undone") != std::string::npos && !d.ed.scene().Find("TxD"));
+    CHECK(d.Run("automation.batch", R"({"steps":[{"command":"no.such"}]})").error.code == "invalid_params");
+    // Not atomic: runs on, reports each.
+    r = d.Run("automation.batch", R"({"atomic":false,"steps":[
+        {"command":"object.create","params":{"kind":"cube","name":"TxE"}},
+        {"command":"object.rename","params":{"object":"NoSuchThing","name":"X"}},
+        {"command":"object.create","params":{"kind":"cube","name":"TxF"}}]})");
+    CHECK(r.ok && !r.data.Get("ok")->boolean && !r.data.Get("results")->array[1].Get("ok")->boolean && d.ed.scene().Find("TxE") && d.ed.scene().Find("TxF"));
+    // Checkpoints: three separate commands, then one rollback takes them all back.
+    CHECK(d.Run("undo.checkpoint", R"({"name":"try"})").ok);
+    const int d2 = d.ed.UndoDepth();
+    CHECK(d.Run("object.create", R"({"kind":"cube","name":"Cp1"})").ok && d.Run("object.create", R"({"kind":"cube","name":"Cp2"})").ok &&
+          d.Run("transform.set", R"({"object":"Cp1","position":[5,0,0]})").ok);
+    r = d.Run("undo.rollback", R"({"name":"try"})");
+    CHECK(r.ok && r.data.Get("undone")->number == 3 && d.ed.UndoDepth() == d2 && !d.ed.scene().Find("Cp1") && !d.ed.scene().Find("Cp2") && d.ed.scene().Find("TxE"));
+    CHECK(d.Run("undo.rollback", R"({"name":"try"})").ok);   // nothing since: nothing undone
+    CHECK(d.Run("undo.rollback", R"({"name":"never"})").error.code == "not_found");
+    CHECK(d.Run("scene.new", R"({"template":"empty","discard":true})").ok);
+    CHECK(d.Run("object.create", R"({"kind":"cube","name":"Other"})").ok);
+    CHECK(d.Run("undo.rollback", R"({"name":"try"})").error.code == "refused");   // a new scene: the history no longer reaches it
 }
 
 int main() {
@@ -2499,6 +3160,12 @@ int main() {
         TestChatAgent(d);
         TestWorld(d, tmp);
         TestAgentStability(d);
+        TestAgentTokens(d);
+        TestScriptCoding(d, tmp);
+        TestAgentCodingLoop(d, tmp);
+        TestModelingProps(d, tmp);
+        TestHostCapture(d, tmp);
+        TestTransactions(d);
 #if !defined(_WIN32) && defined(OKAY_TEST_PYTHON)
         TestClaudeCodeBackend(d, tmp);
 #endif

@@ -1,0 +1,4 @@
+// An enum's case compared with a number (design note 193): natively OS2012.
+enum Color { Red, Green }
+var c = Color.Green
+print(c == 1)

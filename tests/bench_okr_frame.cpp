@@ -17,6 +17,10 @@
 //                                                  RGBA8 rows, for comparing two runs byte by byte; never into the repo)
 //          bench_okr_frame --quality 1             the Medium level (0 Low .. 3 Ultra); without it no level is chosen,
 //                                                  which is how the editor starts: every feature on, ray tracing included
+//          bench_okr_frame --scaling               instead of the island: what each added object and light costs. A
+//                                                  ground, a sun and N editor cubes (1, 100, 1000, 5000), then 100 cubes
+//                                                  and M point and spot lights as the editor makes them (1, 8, 32, 128;
+//                                                  shadows on). --cubes N / --lights M run one such scene.
 // Each line is one variant of the scene: plain, with the sea, with fog, with both, and without the trees (what the
 // frame costs before the objects).
 // Honest limits: no Windows and no graphics card here. Noop measures the CPU work to submit a frame, not Direct3D's
@@ -30,6 +34,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -52,20 +57,57 @@ double Median(std::vector<double> v) {
 struct Args {
     Backend backend = Backend::Noop;
     int frames = 30, warmup = 10, w = 1072, h = 473, trees = 300;
-    bool profile = false, moving = false, views = false;
+    bool profile = false, moving = false, views = false, scaling = false;
+    int cubes = -1, lights = 0;   // --cubes / --lights: one scaling scene
     std::string save;   // a folder for the last frame's picture ("" = none)
     int quality = -1;   // -1: no level chosen (the renderer as it ships: every feature on); 0 Low .. 3 Ultra
 };
 
-struct Variant { const char* name; bool trees, water, fog; };
+struct Variant { const char* name; bool trees, water, fog; int cubes = -1, lights = 0; };
+
+// The scaling scene (--scaling): a ground, a sun, `cubes` cubes on a grid (each its own Mesh::Cube, as the editor's Add
+// Cube makes them), and `lights` point and spot lights above them as the editor's Add Light makes them (range 12 and 16,
+// shadows on). Returns the camera position; the camera looks at the middle.
+Vec3 BuildGrid(Scene& s, int cubes, int lights, int& meshObjects) {
+    const int side = std::max(1, (int)std::ceil(std::sqrt((double)std::max(cubes, 1))));
+    const float step = 1.6f, half = 0.5f * step * (float)(side - 1);
+    benchutil::AddMesh(s, "Ground", Mesh::Cube(1.0f), Vec3{0.0f, -0.5f, 0.0f}, Color::FromBytes(110, 150, 90),
+                       Vec3{2.0f * half + 8.0f, 1.0f, 2.0f * half + 8.0f});
+    meshObjects = 1;
+    for (int i = 0; i < cubes; ++i) {
+        const float x = (float)(i % side) * step - half, z = (float)(i / side) * step - half;
+        benchutil::AddMesh(s, "Cube", Mesh::Cube(1.0f), Vec3{x, 0.5f, z}, Color::FromBytes(196, 128, 96));
+        ++meshObjects;
+    }
+    GameObject* sun = s.CreateGameObject("Sun");
+    sun->transform->localRotation = Quat::Euler(50.0f, -30.0f, 0.0f);
+    sun->AddComponent<Light>();
+    const int lside = std::max(1, (int)std::ceil(std::sqrt((double)std::max(lights, 1))));
+    const float lstep = std::max(4.0f, 2.0f * half / (float)lside);
+    for (int i = 0; i < lights; ++i) {
+        GameObject* go = s.CreateGameObject(i % 2 ? "Spot Light" : "Point Light");
+        auto* l = go->AddComponent<Light>();
+        const float x = ((float)(i % lside) - 0.5f * (float)(lside - 1)) * lstep, z = ((float)(i / lside) - 0.5f * (float)(lside - 1)) * lstep;
+        if (i % 2) { l->type = Light::Type::Spot; l->range = 16.0f; l->spotAngle = 50.0f; go->transform->localPosition = {x, 5.0f, z};
+                     go->transform->localRotation = Quat::Euler(90.0f, 0.0f, 0.0f); }
+        else { l->type = Light::Type::Point; l->range = 12.0f; go->transform->localPosition = {x, 3.0f, z}; }
+        l->color = Color::FromBytes((std::uint8_t)(160 + (i * 37) % 96), (std::uint8_t)(160 + (i * 53) % 96), (std::uint8_t)(160 + (i * 71) % 96));
+    }
+    const float back = std::max(6.0f, half * 1.4f);
+    return Vec3{0.0f, back * 0.8f + 2.0f, back + 4.0f};
+}
 
 void Run(OkayRenderer& r, const Args& a, const Variant& v) {
     Scene s{v.name};
-    islandscene::Options o;
-    o.trees = v.trees ? a.trees : 0;
-    o.water = v.water;
-    o.fog = v.fog;
-    const islandscene::Island isl = islandscene::Build(s, o);
+    islandscene::Island isl;
+    if (v.cubes >= 0) isl.eye = BuildGrid(s, v.cubes, v.lights, isl.meshObjects);
+    else {
+        islandscene::Options o;
+        o.trees = v.trees ? a.trees : 0;
+        o.water = v.water;
+        o.fog = v.fog;
+        isl = islandscene::Build(s, o);
+    }
     s.Start();
     s.Update(0.0f);
     ApplySceneLight(s);
@@ -104,7 +146,7 @@ void Run(OkayRenderer& r, const Args& a, const Variant& v) {
         }
         for (const auto& kv : sum) { pass[kv.first].first.push_back(kv.second.first); pass[kv.first].second.push_back(kv.second.second); }
     }
-    std::printf("  %-14s objects %3d  device draws %5u  (colour %3u, shadow %3u, depth+motion %4u; instanced %3u with %5u copies)  "
+    std::printf("  %-14s objects %4d  device draws %5u  (colour %3u, shadow %3u, depth+motion %4u; instanced %3u with %5u copies)  "
                 "shadow views drawn %u kept %u  frame %.2f ms  device %.2f ms",
                 v.name, isl.meshObjects, fs.draws, st.colorDraws, st.shadowDraws, (st.distanceDraws + st.motionDraws), st.instancedDraws, st.instances,
                 st.shadowViewsDrawn, st.shadowViewsCached, Median(ms), Median(devMs));
@@ -113,8 +155,8 @@ void Run(OkayRenderer& r, const Args& a, const Variant& v) {
                 st.rtDraws ? "  [traced frame]" : "", st.distanceKept ? "  [distances kept]" : "");
     std::printf("      views: shadow cascades %u, fog-only cascades %u, screen passes %u, post passes %u, traced draws %u (instanced %u), items %u\n",
                 st.cascades, st.fogCascades, st.screenPasses, st.postPasses, st.rtDraws, st.rtInstancedDraws, st.items);
-    std::printf("BENCH okr_frame %s draws=%u colour=%u shadow=%u pass=%u frame_ms=%.3f\n", v.name, fs.draws, st.colorDraws,
-                st.shadowDraws, (st.distanceDraws + st.motionDraws), Median(ms));
+    std::printf("BENCH okr_frame %s draws=%u colour=%u shadow=%u pass=%u lights=%u frame_ms=%.3f\n", v.name, fs.draws, st.colorDraws,
+                st.shadowDraws, (st.distanceDraws + st.motionDraws), st.lights, Median(ms));
     if (a.views)
         for (const ViewTiming& vt : fs.viewTimes)
             if (vt.cpuMs > 0.05 || vt.gpuMs > 0.05)
@@ -141,6 +183,9 @@ int main(int argc, char** argv) {
         else if (k == "--profile") a.profile = true;
         else if (k == "--views") a.profile = a.views = true;   // --profile, and every view of the last frame on its own line
         else if (k == "--moving") a.moving = true;
+        else if (k == "--scaling") a.scaling = true;
+        else if (k == "--cubes") { a.cubes = std::max(0, std::atoi(v)); ++i; }
+        else if (k == "--lights") { a.lights = std::max(0, std::atoi(v)); if (a.cubes < 0) a.cubes = 100; ++i; }
         else { std::printf("unknown argument %s\n", argv[i]); return 2; }
     }
     if (!BackendCompiled(a.backend)) { std::printf("SKIP: %s is not in this build\n", BackendName(a.backend)); return 77; }
@@ -163,6 +208,19 @@ int main(int argc, char** argv) {
         {"no_trees", false, false, false}, {"island", true, false, false}, {"island_sea", true, true, false},
         {"island_fog", true, false, true}, {"island_sea_fog", true, true, true},
     };
-    for (const Variant& v : variants) Run(*r, a, v);
+    if (a.cubes >= 0) {
+        static char name[48];
+        std::snprintf(name, sizeof name, "cubes%d_lights%d", a.cubes, a.lights);
+        Run(*r, a, Variant{name, false, false, false, a.cubes, a.lights});
+    } else if (a.scaling) {
+        const Variant scaling[] = {
+            {"cubes1", false, false, false, 1, 0},       {"cubes100", false, false, false, 100, 0},
+            {"cubes1000", false, false, false, 1000, 0}, {"cubes5000", false, false, false, 5000, 0},
+            {"lights1", false, false, false, 100, 1},    {"lights8", false, false, false, 100, 8},
+            {"lights32", false, false, false, 100, 32},  {"lights128", false, false, false, 100, 128},
+        };
+        for (const Variant& v : scaling) Run(*r, a, v);
+    } else
+        for (const Variant& v : variants) Run(*r, a, v);
     return 0;
 }

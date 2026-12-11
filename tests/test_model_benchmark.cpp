@@ -653,12 +653,22 @@ struct Scorer {
         Box b;
         for (const Vec3& v : all.vertices) b.Add(v);
         const Vec3 s = b.Size(), mid = (b.lo + b.hi) * 0.5f;
-        const bool pivot = std::fabs(mid.x) <= 0.05f * std::max(s.x, 0.01f) && std::fabs(mid.z) <= 0.05f * std::max(s.z, 0.01f) && std::fabs(b.lo.y) <= std::max(0.01f, 0.01f * s.y);
+        // (a millionth of the size more: a model exactly at a limit must not fail on the rounding of moving its parts into
+        // the root's space, which differs with where the root stands: the lathe's middle is exactly 5% off its centre,
+        // and it was scored "off" only when earlier models had pushed its root away from the origin)
+        const float slack = 1e-6f * std::max({s.x, s.y, s.z, 1.0f});
+        const bool pivot = std::fabs(mid.x) <= 0.05f * std::max(s.x, 0.01f) + slack && std::fabs(mid.z) <= 0.05f * std::max(s.z, 0.01f) + slack && std::fabs(b.lo.y) <= std::max(0.01f, 0.01f * s.y) + slack;
         x.score = ((inBudget ? 1 : 0) + (lodCount ? 1 : 0) + (lodShape ? 1 : 0) + (collision ? 1 : 0) + (pivot ? 1 : 0)) / 5.0f;
         x.gatePassed = inBudget && lodCount;
         char buf[200];
         std::snprintf(buf, sizeof buf, "tris %d/%d lods %d%s collision x%.2f pivot %s", tris, budget, levels == 99 ? 0 : levels, lodNote.c_str(), fit, pivot ? "foot" : "off");
         x.note = buf;
+        if (!pivot && std::getenv("OKAY_BENCH_WHERE")) {
+            const Vec3 rp = root->transform->localPosition, rs = root->transform->localScale;
+            std::printf("    pivot: bottom %.3f, middle x %.3f z %.3f, size %.2f x %.2f x %.2f; root at %.2f %.2f %.2f scale %.3f %.3f %.3f, parent %s\n", (double)b.lo.y, (double)mid.x, (double)mid.z,
+                        (double)s.x, (double)s.y, (double)s.z, (double)rp.x, (double)rp.y, (double)rp.z, (double)rs.x, (double)rs.y, (double)rs.z, root->transform->Parent() ? root->transform->Parent()->gameObject->name.c_str() : "none");
+            for (GameObject* g : objects) { const Vec3 p = g->transform->localPosition; std::printf("      %s at %.3f %.3f %.3f\n", g->name.c_str(), (double)p.x, (double)p.y, (double)p.z); }
+        }
     }
 
     void Deformation(bool rigged, const std::vector<GameObject*>& objects) {

@@ -563,8 +563,8 @@ void BuildBird(Build& B, const BirdDims& d) {
         const float x = sx * d.bodyR * 0.4f;
         const float z = at(0.45f).z;
         std::vector<Ring> lr = {
-            {{x, d.legH + 0.02f, z}, d.bodyR * 0.32f, d.bodyR * 0.36f, leg},
-            {{x, d.legH * 0.7f, z + 0.005f}, d.bodyR * 0.14f, d.bodyR * 0.15f, leg},
+            {{x, d.legH + 0.02f, z}, d.bodyR * 0.4f, d.bodyR * 0.44f, leg},   // (feathered thighs: broad where they leave the body)
+            {{x, d.legH * 0.7f, z + 0.005f}, d.bodyR * 0.24f, d.bodyR * 0.26f, leg},
             {{x, d.legH * 0.35f, z - 0.01f}, d.bodyR * 0.1f, d.bodyR * 0.1f, leg},
             {{x, d.legH * 0.08f, z}, d.bodyR * 0.11f, d.bodyR * 0.11f, foot},
             {{x, d.legH * 0.04f, z + d.bodyR * 0.55f}, d.bodyR * 0.22f, d.bodyR * 0.06f, foot}};
@@ -799,8 +799,8 @@ const PlanInfo& Info(BodyPlan plan) {
                     {"tailLength", 0.3f, 1.0f, "long_tail", 1.0f}, {"tailLength", 0.3f, 0.0f, "long_tail", -0.5f},
                     {"tailUp", 0.0f, 1.0f, "tail_up", 1.0f}, {"tailHang", 0.0f, 1.0f, "tail_down", 1.0f}, {"bodyLength", 0.0f, 1.0f, "long_body", 1.0f},
                     {"weight", 0.5f, 1.0f, "heavy", 1.0f}, {"weight", 0.5f, 0.0f, "thin", 1.0f}};
-        p.presets = {{"dog", {{"size", 0.98f}, {"bodyLength", 0.4f}, {"weight", 0.55f}}, "a medium dog"},
-                     {"cat", {{"size", 0.62f}, {"legLength", 0.55f}, {"headLength", 0.0f}, {"tailLength", 0.6f}, {"tailUp", 0.8f}, {"weight", 0.45f}}, "a house cat"},
+        p.presets = {{"dog", {{"size", 0.95f}, {"weight", 0.55f}}, "a medium dog"},
+                     {"cat", {{"size", 0.6f}, {"legLength", 0.55f}, {"headLength", 0.0f}, {"tailLength", 0.7f}, {"tailUp", 0.9f}, {"weight", 0.6f}}, "a house cat"},
                      {"horse", {{"size", 2.45f}, {"legLength", 1.0f}, {"neckLength", 1.0f}, {"headLength", 1.0f}, {"tailLength", 0.6f}, {"tailHang", 1.0f}, {"bodyLength", 1.0f}, {"weight", 1.0f}}, "a horse"},
                      {"cow", {{"size", 2.3f}, {"legLength", 0.55f}, {"neckLength", 0.3f}, {"headLength", 0.9f}, {"tailLength", 0.9f}, {"tailHang", 1.0f}, {"bodyLength", 0.8f}, {"weight", 1.0f}}, "a cow"}};
         return p;

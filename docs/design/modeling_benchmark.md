@@ -321,13 +321,13 @@ re-run here), "after" two full runs of this branch (normal and `OKAY_BENCH_FIX=1
 | clothing | 5/5 | 5/5 | 0.94 | 0.94 | 5/5 | 5/5 | 0.94 | 0.94 |
 | furniture | 1/5 | 1/5 | 0.88 | 0.88 | 1/5 | 1/5 | 0.88 | 0.88 |
 | humans | 0/5 | 2/5 | 0.91 | 0.93 | 0/5 | 2/5 | 0.91 | 0.93 |
-| machinery | 5/5 | 5/5 | 0.92 | 0.92 | 5/5 | 5/5 | 0.92 | 0.92 |
+| machinery | 5/5 | 5/5 | 0.92 | 0.93 | 5/5 | 5/5 | 0.92 | 0.93 |
 | unfamiliar | 1/5 | 1/5 | 0.86 | 0.86 | 1/5 | 1/5 | 0.86 | 0.86 |
 | vegetation | 1/5 | 1/5 | 0.83 | 0.85 | 1/5 | 1/5 | 0.81 | 0.82 |
 | vehicles | 2/5 | 2/5 | 0.88 | 0.91 | 2/5 | 2/5 | 0.88 | 0.91 |
-| **all 45** | **17** | **19** | **0.887** | **0.894** | **17** | **19** | **0.884** | **0.892** |
+| **all 45** | **17** | **19** | **0.887** | **0.895** | **17** | **19** | **0.884** | **0.892** |
 
-Outline score over all 45: 0.818 -> 0.831. Newly passing: the average adult (outlines 0.80 / 0.84 / 0.84) and the
+Outline score over all 45: 0.818 -> 0.832. Newly passing: the average adult (outlines 0.80 / 0.84 / 0.84) and the
 elderly adult (0.82 / 0.84 / 0.85).
 
 What changed (each read from the outline overlays, red model only, blue reference only):
@@ -340,8 +340,8 @@ What changed (each read from the outline overlays, red model only, blue referenc
   (was 0.91 m, range 0.5 to 0.8).
 - Quadruped: a new `tail_down` target and `tailHang` slider (the horse's and cow's tails hang from the dock), legs
   thinner and nearer the ends and the middle of the body, the body narrower at the hips and shoulders, a `headDrop`
-  (the horse's head points down), the cat on a shorter neck with a shorter, lower tail, the dog and horse with longer
-  bodies. The dog, horse and cat still miss the outline gate (0.74, 0.76, 0.58).
+  (the horse's head points down), the cat on a shorter neck with a shorter tail, the horse with a longer body. The
+  dog, horse and cat still miss the outline gate (0.77, 0.76, 0.59).
 - `model.character.make` takes `detail: low` (one round of smoothing fewer, about a quarter of the faces); the soldier
   is made at low detail, so body and three garments are 7,800 triangles (was 30,336, over its 15,000 budget). The
   model is now set to what its blend shapes mix (base plus each weighted target), so a later model.target.mix moves
@@ -362,13 +362,20 @@ What changed (each read from the outline overlays, red model only, blue referenc
 - Bicycle: rebuilt from a road bike's usual geometry (0.65 m wheels drawn round, 0.41 m chainstays, 73.5 and 72.5
   degree seat and head tubes, each tube its own part): integrity passes (it had two zero-area faces), outlines 0.57 ->
   0.52 (thin tubes a cell off the reference's own layout score near nothing; not done).
-- Harness: `OKAY_BENCH_WHERE=1` prints which parts the crossing faces belong to and which parts an edit moved.
+- Harness: `OKAY_BENCH_WHERE=1` prints which parts the crossing faces belong to, which parts an edit moved and, when
+  the pivot is off, where the model and its parts stand.
+- The lathe's "pivot off" after model.fix: no state leaked from the fan or the gear box. The lathe's middle is exactly
+  5% of its depth off its centre (the carriage stands 5 cm forward), the limit of the pivot check; built third, its
+  root stands on free ground away from the origin (z -1.8 m, the earlier models hold the first spots), and the rounding
+  of moving its parts into the root's space tipped 0.025 over 0.025. The check now allows a millionth of the size for
+  that rounding; the lathe scores "foot" in both runs.
+- Eagle: broader feathered thighs (volume change of the thighs 26% -> 23%); still 7 of 14 joints (not done).
 
 Not done in this round: the child (front outline 0.61: the reference gives a six-year-old arms 3.5 of its heads long,
 0.70 m, an adult's proportion; a real six-year-old's are about 0.45 m, so the model keeps real arms; flagged, the
 reference is not changed here), the heavy adult (0.77 / 0.76 / 0.80), the soldier (outline front 0.74, 55 of 56
-joints, slivers 1.5% at low detail), the eagle's rig (7 of 14), the dog, horse, cat and fish outlines, the oak's
-crossings, and the "pivot off" lathe after model.fix (reproduced in the run with model.fix first; not fixed yet).
+joints, slivers 1.5% at low detail), the eagle's rig (7 of 14: moving its leg and wing joints off the body did not help), the
+dog, horse, cat and fish outlines (0.77, 0.76, 0.59, 0.78), the bus's crossings, the oak's crossings.
 
 ## What it says (in plain words)
 

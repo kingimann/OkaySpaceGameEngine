@@ -139,6 +139,31 @@ client (Unverified (editor window, Windows, real client) for all rows). The test
 | M-21 | Dynamic detail (dynamic topology) under the brush | `model.sculpt` / op `sculpt` with `detail` | Tested: a coarse ball gets triangles only under the stroke (edges there at most 1.6 x the detail size, far edges untouched), stays closed with no parts passing through each other; a detail far too small for the brush is refused | `automation_highpoly` |
 | M-22 | High-poly detail generators: noise layers, a height picture, panel lines, bevel with segments and profile | op `displace` (layers, roughness, ridged), `model.detail_image`, op `panel_line`, op `bevel_edges` `profile` | Tested: one smooth layer is the old displace exactly, more layers and ridged differ and stay closed; a half-white picture raises and lowers by exactly amount / 2; a panel line is the depth deep on its line and nothing 0.2 away; a flatter bevel profile has less volume than a fuller one | `automation_highpoly` |
 | M-23 | Back down to game-ready: retopology to a face count, decimate, bake from the high model, LODs, in one recipe | `model.to_game_ready` (object.duplicate, model.apply quad_remesh or simplify + unwrap + pack_uvs, model.bake, model.lod, model.check); `quad_remesh` now simplifies again when its count misses by more than 4% | Tested: a sculpted head of 196,608 triangles becomes 1,488 faces for 1500 asked (within 10%), with a normal map where 3,282 texels are tilted away from flat (the whole recipe takes about 64 s in the test build, mostly retopology and baking), four LODs, closed; simplify as the other way; Incomplete: the retopology follows the simplifier's triangle layout, not flow lines or a curvature field, and decimate weighs borders, seams and hard edges but not the outline (silhouette) on its own | `automation_highpoly` |
+| M-27 | Exact mesh booleans that keep flat faces, UVs, slots and part ids (replaces the voxel boolean in place) | op `boolean`, `model.cut`, `model.join` | Missing (today voxel based, M-5) | planned `test_model_boolean` |
+| M-28 | Volume (signed distance) modeling: primitives with smooth blends, offset, a sharp or smooth surface out | ops `sdf_build`, `offset`, `voxel_remesh` modes; `model.blob` | Missing | planned `test_model_volume` |
+| M-29 | Hollowing a closed solid (inner wall at a set thickness, drain holes) | op `hollow_solid` | Missing (op `hollow` only thickens a surface) | planned `test_model_volume` |
+| M-30 | Repair of self-crossing faces and non-manifold edges; hole fill that follows the surface | `model.repair`, op `repair` | Incomplete (welds, flat hole fill and outward facing only; MV-11 finds crossings but nothing fixes them) | |
+| M-31 | Retopology along flow lines (loops around eyes, along limbs) | op `quad_remesh` | Incomplete (follows even triangles, not a direction field) | |
+| M-32 | Recipes as data: a part graph with parameters, expressions, repeats, conditions, sub-recipes and seeded variation, stored with the asset | `model.recipe.make / get / set / save / list / vary` (extends the guided Recipe; the parts JSON table folds into it) | Missing (templates are C++ code; parts recipes are flat lists) | planned `test_model_recipe` |
+| M-33 | Semantic parts on the mesh: a part id per face that every op carries | `model.part.list / name / select / edit`; `Mesh::triPart` | Missing (guided parts only, lost once joined or cut) | planned `test_model_recipe` |
+| M-34 | Feature-level editing: change or remove one feature (a bevel, a hole) without rebuilding the rest | `model.feature.list / set / remove` | Missing | planned `test_model_recipe` |
+| M-35 | New modifier types: weld, smooth, remesh, shrink-wrap, lattice, real hollow, weighted normals, UV project, triangulate, edge split, recipe; a modifier limited to parts | `model.modifier.add` | Missing | `modifiers` |
+| M-36 | Curves as commands: make, edit, fillet a corner, offset; rational arcs | `model.curve.make / edit` | Missing (Bezier curves exist in `Curve.hpp` but only shapes and a modifier reach them) | `curve_formulas` |
+| M-37 | Loft through profiles, sweep with twist and scale, revolve, four-curve patch, skin a stick skeleton | ops `loft`, `sweep`, `revolve`, `patch`, `skin` | Incomplete (pipe, ribbon, profile sweep with a straight taper, lathe) | `curve_formulas` |
+| M-38 | Constraints kept true: distances, on top of, centred, symmetric, ratios, real-world ranges | `model.constrain` | Missing (judged after the fact by `model.measure`) | planned `test_model_constraints` |
+| M-39 | Shape-keeping deform: lattice, cage, handle edit that keeps detail | ops `lattice`, `cage_deform`, `handle_move` | Missing (soft radius on `move_corners`, bend, twist, taper) | planned `test_model_constraints` |
+| M-40 | Heat-diffusion skin weights and a deformation test (bend each joint, volume and crossing faces) | `model.rig` `weights: heat`, `model.rig.test` | Missing (weights by distance) | `rig_sweep` |
+| M-41 | Rigs for quadrupeds, birds, wheels, doors and hinges; joints placed from the shape | `model.rig` `body` | Missing (chain, humanoid from bounds, custom) | |
+| M-42 | Base meshes with clean loops and shape targets mixed by sliders (age, weight, muscle, height) | `model.character.make`, `model.target.make / mix` | Missing (lofted sections with size parameters) | planned `test_model_morph` |
+| M-43 | Body plans for animals (quadruped, bird, fish) | `model.character.make` | Incomplete (one creature template: dog, horse) | `guided_characters` |
+| M-44 | Plant growth by rule (space colonisation, branching) and fitted clothing with hems | `model.plant.make`; clothing designs | Incomplete (tree template; clothes as fitted shells) | `guided_environment` |
+| M-45 | Seams by part and on hidden sides; packing that rotates and keeps a part's islands together | `model.uv.seams`, op `pack_uvs` | Incomplete (seams by angle and shortest paths, shelf packing) | `uv` |
+| M-46 | Curvature, thickness and part-ID bakes | `model.bake` | Missing (normal, displacement, AO only) | |
+| M-47 | Layered procedural materials (base, wear on edges, dirt in hollows, masks by height, facing or part) baked to the model's pictures | `model.material` `layers` | Missing (12 fixed `proc:` pictures) | planned `test_model_material` |
+
+Rows M-27 to M-47 and MV-14 to MV-20 come from the expansion audit of 2026-12-11 (`docs/design/modeling_expansion.md`,
+which gives the reasons, the published sources and the lanes). M-24 to M-26 and MV-13 are taken by the quality round on
+`claude/automation-modeling-3`.
 
 ## MV. Modeling intelligence (part 2)
 
@@ -156,6 +181,13 @@ client (Unverified (editor window, Windows, real client) for all rows). The test
 | MV-10 | Refine step by step without rebuilding | `model.apply` on the existing model, `model.template.set` keeps hand edits, `model.compare` after each step | Tested | `model_commands`, `automation` |
 | MV-11 | High-detail checks: parts passing through each other after sculpting, very thin triangles, spikes, the budget of a sculpt | `model.check` with `limits.highDetail` (walked up to 4,000,000 triangles; rows `self_intersections`, `thin_triangles`, `spikes`) | Tested: two boxes pushed into each other are found and two apart are not; a pulled-out corner is a spike and a smooth ball has none; a sliver is thin; a 1,523,712 triangle model (checked in about 10 s) is walked with highDetail and not without it; a sculpted head and a dynamic-detail ball pass | `automation_highpoly` |
 | MV-12 | Pictures before and after (low block, high sculpt, game model with its baked maps) | `model.views` with `folder` at each stage of the test | Tested (pictures saved when OKAY_SHOT_DIR is set; looked at by hand, see the report) | `automation_highpoly` |
+| MV-14 | One-call inspection: a score card (integrity, proportions, topology, outlines, UVs, budgets, LODs, collision, pivot) with the worst problems and their fixes | `model.inspect` | Missing | planned `test_model_benchmark` |
+| MV-15 | Fix and check again, choosing the fix for each failing row | `model.fix` | Missing (`model.repair` runs one fixed set) | |
+| MV-16 | New checks: thin walls, tiny features, shading breaks, pivot, texel density across parts, LOD error | `model.check` rows | Missing | `mesh_describe` |
+| MV-17 | Surface distance between two versions (both ways, largest and mean) | `model.compare` `surface` | Missing (the quality round measures it inside its test only) | |
+| MV-18 | Proportion rules per part (seat height and depth, wheel to body, head to height) | `model.measure as` | Incomplete (overall size and a note for about 30 kinds) | `automation_modeling` |
+| MV-19 | Benchmark of 45 models in nine categories, built only by commands, scored with pass thresholds | `tests/test_model_benchmark.cpp`, `tests/model_bench/` | Missing | planned `test_model_benchmark` |
+| MV-20 | Few-token MCP use: a modeling prompt, recipe and part resources, `brief` answers | prompt `modeling`, `okay://model/<object>/recipe` | Missing | `automation_mcp` |
 
 ## S. Scripting (part 3)
 

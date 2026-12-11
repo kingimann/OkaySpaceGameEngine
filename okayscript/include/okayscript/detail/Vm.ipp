@@ -649,6 +649,10 @@ Flow BasicRuntime<V>::RunChunkLoop(const Chunk& c, V* const slots, unsigned char
                 else bp[sp++] = V{std::string(ex.what())};
                 continue;
             }
+            if (thrown) {   // catch (E e) of a thrown enum case: e is the case, as natively (design note 182)
+                auto tm = thrown->value.AsMap();
+                if (tm && tm->count("__enum")) { bp[sp++] = thrown->value; continue; }
+            }
             V err = V::MakeMap();   // catch (Error e): {message, line, value}
             (*err.AsMap())["message"] = V{std::string(ex.what())};
             (*err.AsMap())["line"] = V{(float)(se && se->line ? se->line : Ln(curLine))};

@@ -1,0 +1,2 @@
+1
+panic: PopFront on an empty Deque

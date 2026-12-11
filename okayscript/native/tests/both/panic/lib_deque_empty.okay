@@ -1,0 +1,5 @@
+// design note 184: PopFront on an empty Deque panics on both sides
+var d = Deque<int>()
+d.PushBack(1)
+print(d.PopFront())
+print(d.PopFront())

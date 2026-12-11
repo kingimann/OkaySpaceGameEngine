@@ -12639,6 +12639,206 @@ error), `bad/log_to_file_size_text` (OS2002). Three targets.
 code written from its text and grammar, and no other TOML parser or test suite was looked at or run (the invalid
 cases are the specification's own examples and our reading of its rules).
 
+## 182. The library in the script VM, second part: errors, `ref`, files, the command line and the data formats (2026-12-10)
+
+Tracker rows U-16 (the VM side of the library), S-99 and S-100 (the parts the library needs), L-5, L-6, L-19, L-22 to
+L-25, L-92, L-93, L-101, L-102 and L-108. Design note 178 left out every library function that throws, takes `ref` or
+needs a type argument, and every module but six. This note adds them, except `json.Read<T>` (below).
+
+- **`F(x) catch v` and `try F(x)` in the VM.** The parser reads `catch` after a call on the same line (natively the
+  same place, `Postfix`) as a new node, `CatchExpr`; the compiler makes it a try handler around the call that drops
+  the error and gives v (`TryBegin` mode 0, no new instruction; the verifier's existing rule covers it). `catch` after
+  anything but a call is OS2089 with the native message. `catch return` / `catch break` / `catch continue` are refused
+  with their place (a `vm_refuses` case). `try` before a value is the value itself: in a script any error goes on to
+  the caller or the `catch` around it, which is what `try` asks for. `throws E` after a function's result type is read
+  and needs nothing more. `catch (E e)` of a thrown enum case (the typed number model) gives `e` the case itself, as
+  natively; any other thrown value still gives the error object `{message, line, value}`. Still different: the VM
+  does not refuse a throwing call without `try` or `catch` (natively OS2090), and its `catch` also takes the VM's own
+  errors (a wrong argument), which natively are refused while compiling; neither changes a program the native
+  compiler accepts.
+- **The library's errors.** A library function throws its module's enum case (`text.ParseError.NotANumber`,
+  `os.IoError.NotFound`, `csv.ReadError.Invalid(line, column, reason)`): the case prints its name, `==` compares its
+  number, and each module has the enum as a constant (`text.ParseError.OutOfRange`). A data case keeps its fields, so
+  `csv.Describe(e)` and `toml.Describe(e)` give the native text. `os.ErrorText(e)` too.
+- **`ref` arguments to library functions.** A native receives `ref x` marked (design note 139) and gives back the
+  changed values with its result (`RefIn`, `RefReturn` in `src/StdlibShared.hpp`), so `text.HexDecode(t, ref out)`
+  changes the caller's `out` as natively; without `ref` it is OS2048, as natively.
+- **Library objects copy where native ones do.** A `Rng`, a `DateTime`, an `fs.Info` and an `fs.WalkEntry` are plain
+  values natively, so they are copied where they are kept (`random.Rng b = a` gives two generators), through the same
+  copy a program's struct takes (`CopyStruct`; the object carries `__copies`). A `Logger`, a `Set`, an `Ini` and a
+  `CommandLine` hold lists natively and move where they are assigned; in a script they stay shared (no program the
+  native compiler accepts can tell, since natively the old name can no longer be used).
+- **What was added** (each written from its native module's rules, sharing the VM's helpers):
+  - okay.text: `ParseLong`, `ParseDouble`, `ParseHex` (throwing `ParseError`), `ParseI64` and `ParseF64` (`ref`),
+    `HexDecode` and `PercentDecode` (`ref`, the strict rules), and `s.AsStr()`, `s.Copy()` of a string; a list's
+    `xs.Join(sep)`. `ParseDouble` checks the native form first, then uses the C library's `strtod` (correctly
+    rounded, and its ERANGE is the native "out of range", which is how the native rule was written).
+  - okay.time `ParseIso(s, ref t)`; okay.math `Frexp(x, ref e)`; okay.random `GetState(bytes)` / `SetState(bytes)` on a
+    list of bytes (natively a slice: `buf.Items()` on both sides).
+  - okay.csv (`Read`, `Write`, `AppendField`, `AppendRow`, `Describe`), okay.ini (`Read`, `Ini()` and its `Set`,
+    `Has`, `Get`, `Remove`, `Sections`, `Keys`, `Write`, `Describe`) and okay.toml (`Read`, `Describe`), in
+    `src/StdlibData.cpp`, for every script. A TOML document becomes the VM's maps and lists (`cfg["window"]["size"][0]
+    as long` on both sides; `d as string_view` of a text value is now read by the VM as `as string`). Still different:
+    a script's map gives its keys sorted, okay.dynamic in the order they were written.
+  - For the command line only (`InstallSystemModules`, installed by `InstallSystemLibrary`; the engine never has it):
+    okay.fs (`ReadAll`, `WriteAll`, `Append`, `Stat`, `Exists`, `IsDir`, `MakeDir`, `MakeDirs`, `Remove`, `RemoveAll`,
+    `Rename`, `ListDir`, `Copy`, `TempDir`, `MakeTempDir`, `Walk`, and the text-only `IsSeparator`, `Join`, `FileName`,
+    `Parent`, `Extension`, `IsAbsolute`, `Normalize`, `Absolute`, `Relative`, Windows' forms on Windows), okay.os
+    (`Args`, `Env`, `MonotonicNs`, `UnixTimeNs`, `CurrentDir`, `SetCurrentDir`, `ErrorText`, `IoError`; errors from
+    the C++ library's error codes, Linux numbers and Windows codes as okay.os.layer maps them), okay.os.cmdline (`Split`,
+    `Join`, `AppendArgument`, `ParseIntStrict`, `ParseFloatStrict` and the whole `CommandLine`: the forms, messages and
+    `Usage` table; numbers by C's `strtoll` and `strtod` on the whole text, as the native functions were written to
+    match), and a Logger's `ToFile` with rotation (design note 181). `os.Args()[0]` is the script's file as it was
+    given. The native test `run/cmdline_options` runs unchanged in `okayscript script` and prints the same.
+- **Not done.** `json.Read<T>`: the VM has no explicit type arguments (`F<T>(..)`, a T row), and the reader's messages
+  (line, column in characters, the path in the document) would need okay.json's reader rule for rule; left for that row.
+  okay.fs's `File` handles, `CreateTemp`, `os.Run` and processes, `os.SetEnv`. The string builder's changing methods
+  (`Append`, `PushByte` on a `string`) are the S-107 row's.
+
+Tests: `tests/both/agree/catch_values`, `try_expression` (was `vm_refuses/`), `lib_parse_ref`, `lib_csv_ini`,
+`lib_toml`, `lib_fs_os`, `lib_cmdline_log` (each byte for byte the same through `okayscript run` and `okayscript
+script`; the expected texts worked out by hand from the modules' rules: the rotated log files, the CSV and TOML error
+places, the paths); `refuse/catch_not_a_call` (OS2089 at the same place); `panic/catch_not_panic` (`catch` does not take
+a panic); `vm_refuses/catch_return`; `okayscript/tests/test_errors.cpp` (`catch`, `try`, `catch (E e)`, OS2048 for a
+library `ref` parameter, a csv ReadError, OS2089, and `return try Div(a, 0)` now calling Div).
+
+**Written from, and IP.** The native library modules' own rules (okay.text, okay.time, okay.math, okay.random, okay.csv,
+okay.ini, okay.toml, okay.fs, okay.os, okay.os.cmdline, okay.log) and the native parser's `catch` rule, in our own
+words; the C and C++ standard libraries' `strtod`, `strtoll` and `<filesystem>` (part of every C++ compiler, already
+used by the VM). The VM's CommandLine follows the same rules as the engine's `okay::CommandLine`, which the VM cannot
+include (`okayscript_lang` may not depend on the engine), so it is a second implementation of one documented behaviour
+in another program, checked by the same native test. **Possible IP conflicts:** none found.
+
+## 183. okay.math: LogGamma below 0 next to its zeros, and Erfc's subnormal answers rounded once (2026-12-10)
+
+Tracker row L-47. Design note 180 left two known faults: `LogGamma` below 0 lost digits where its value goes through 0
+(up to 7.5 ulp from the true value on 300,000 inputs over [-40, 200], the C library 3.6), and `Erfc`'s subnormal
+answers (from x = 26.55 on) were rounded twice.
+
+- **SinPi** (used by `Gamma` and `LogGamma` below 0). The fitted polynomials `r (pi + r^2 T(r^2))` and `1 - (pi^2/2)
+  u^2 + u^4 C(u^2)` had their leading coefficients as plain doubles: `T`'s first one alone is off by up to 4e-16, which
+  is about 1e-17 of sin(pi r). They are replaced by the Taylor series of sin and cos at pi r in z = r^2 (u^2): the
+  first three terms with their coefficients pi^3/6, pi^5/120 and pi^4/24 as hi + lo (pi^2/2 already was) and z, z^2
+  as hi + lo; the rest (at most 5e-5 of the value at z = 1/16) in plain doubles, to z^9 (the next term is below 1e-22).
+  About 1e-20 relative now. The coefficients are pi^(2k+1)/(2k+1)! and pi^(2k)/(2k)!, worked out by
+  `tests/math/fit_special.py` from its 80-digit pi; no fit.
+- **The zeros below 0.** That alone took the worst case on 300,000 inputs from 7.45 to 3.64 ulp, but on 1,000,000 an
+  input 1e-13 from the zero at -3.1436 was 24.6 ulp off: the reflection formula ln pi - ln |sin pi x| - ln Gamma(1 - x)
+  adds parts of size 1 to 10, each good to about 1e-20 absolute, to a value that can be as small as one wants. So next
+  to each of the four zeros below 0 (where |Gamma x| = 1: -2.457, -2.748, -3.144, -3.955; below -4, |Gamma x| < 1),
+  LogGamma takes the form it already used at 1 and 2: ln |Gamma(z + e)| = e (C + e G(e)), with the zero z and C =
+  digamma(z) as hi + lo and G fitted (degree 17) on |e| <= 1/64 (1/256 next to the pole at -4). `fit_special.py` finds
+  each zero by Newton's method on the reflection formula in 80-digit arithmetic, C by digamma's reflection psi(x) =
+  psi(1 - x) - pi cot(pi x), and G at an even number of Chebyshev nodes (no node at e = 0). e = (x - z_hi) - z_lo is
+  kept as hi + lo (x - z_hi is exact by Sterbenz's lemma), so the result is good to well under an ulp of itself
+  however close x is to the zero.
+- **Erfc below the smallest normal.** The answer was `Ldexp(hi + lo, m)`: hi + lo rounded to 53 bits, then again to
+  the subnormal grid. Now hi is scaled to units of 2^-1074 (exact), rounded with RoundEven, and lo decides only a tie
+  (it is below half an ulp of hi, so it cannot move a value that is not halfway). On 400,000 random x in [26.55, 27.25]
+  the old way differed from the correctly rounded answer (the C library's long double erfcl, rounded once) on 2,735,
+  the new one on 17 (those 17 are the last bit of hi + lo itself).
+
+**Accuracy** (`run_math.sh`, 1,000,000 inputs; id 48 now draws from [-40, 200] and compares `lgamma(x)` itself, no
+longer |x|): LogGamma 1.411 ulp largest true error (it was 7.45 below 0; the C library 4.02), 0 records worse than the
+C library; LogGammaF32 0.500; Gamma 0.69 (unchanged within noise); Erfc 0.88. `run/math_special` gains 28 values next
+to the four zeros (the zero as a double, the doubles either side, and 1e-9 to 1e-2 off) and 7 subnormal Erfc answers
+(three of which the old code rounded one subnormal ulp wrong), worked out by the same 80-digit functions: all exact
+but four at the doubles nearest a zero (value about 1e-16), which are 1 ulp off.
+
+**Speed** (`run_math.sh --bench`, --release, ns per call on this shared machine, the C library in brackets): Erfc 56
+(28), Gamma 64 (97), LogGamma 65 (15; its inputs now include [-40, 0), the reflection path). SinPi does about ten more
+multiplications; the C library's own times moved by 50% between runs here, so no slowdown can be told from the noise.
+
+**Possible IP conflicts:** none found. Taylor series, the reflection formulas for Gamma and digamma, Newton's method
+and interpolation at Chebyshev nodes are textbook mathematics; every constant was computed here by our own script.
+
+## 184. Text alignment, digit groups, partial sorting, time patterns, and queues in the script VM (2026-12-10)
+
+Tracker rows L-33, L-41, L-52, L-55, L-56, L-57, L-58 and L-11; chosen as the gaps a game maker meets first: a score
+table or a menu needs text lined up in columns and big numbers with separators, a leaderboard needs its top ten
+without sorting thousands of entries, a save slot shows a date, and path finding (A*) and breadth-first searches need
+a priority queue and a deque in scripts too, which the native library had and the VM did not.
+
+- **okay.text `AlignLeft`, `AlignRight`, `AlignCenter`** `(s, width, fill = ' ')`: `s` in a field of `width`
+  characters, filled with `fill` (a `char`) after, before, or around it (an odd one on the right). Characters as
+  `foreach` counts them (CharCount), so UTF-8 lines up; text at least as wide comes back unchanged (never cut). The
+  names say what they do; `string.PadStart` (the builder's) keeps its own meaning. **`GroupDigits(n, separator =
+  ',')`**: "-1,234,567"; the smallest long too.
+- **`List.PartialSort(n)`, `PartialSortBy(n, before)`**: the n first items in order, the rest after them unordered:
+  a max-heap of the first n (Floyd's construction), each later item that goes before the top swapped in and sifted
+  down, then the heap sorted, O(length log n), reusing the collections' sift-down; n at or above the length is a full
+  sort. **`List.Reverse()`** in place.
+- **`DateTime.Format(pattern)`**: `%Y %m %d %H %I %p %M %S %L %j %a %A %b %B %%`, anything else kept as written; the
+  letters follow the C standard's strftime conversion names where it has one (%L, milliseconds, is ours: C has none);
+  English names, UTC (L-12: no time zones).
+- **In the script VM** (StdlibModules.cpp): all of the above under the same names, and `Deque<T>()`,
+  `PriorityQueue<T>()`, `PriorityQueueBy<T>(before)` (the parser makes `Name<T>(..)` a call of the native
+  `okay.collections.Name`), and `LowerBound`, `UpperBound`, `BinarySearch` on a list (natively a slice: `xs.Items()`
+  on both sides; these three are builtins, so a program's own function of the name still wins, design note 140). The
+  heaps take the native code's steps exactly (HeapUp, HeapDown, the partial sort's heap), so items that are equal by
+  the order come out in the same order on both sides; a full sort (n at or above the length) is the C++ library's
+  `std::sort` there, so equal items may differ in order from the native introsort. Not yet in the VM: `SortedMap`,
+  `SortedSet` (their positions are tree nodes natively) and the `...By` binary searches.
+
+Tests: `run/partial_sort_align` (500 random lists, PartialSort and PartialSortBy against a full sort, the items only
+moved; Reverse; the Align functions with UTF-8 and a box-drawing fill; GroupDigits including the smallest long; Format
+with every letter, a leap day at noon and a year before 0; the texts worked out by hand; 3 targets);
+`bad/text_align_width_text` (OS2002), `bad/time_format_no_pattern` (OS2005); `tests/both/agree/lib_align_sort_format`,
+`lib_queues` (equal priorities in the native order), `panic/lib_deque_empty`, `refuse/lib_queue_by_no_order`.
+
+**Written from, and IP.** Heaps and partial sorting by a heap are textbook algorithms (Floyd 1964; Knuth volume 3,
+5.2.3); the strftime letters are the C standard's names for the fields (7.27.3.5), an interface, used here for a
+function of our own. **Possible IP conflicts:** none found.
+
+## 185. okay.xml, an XML reader, and toml.Write (2026-12-10)
+
+Tracker row L-92 (XML was missing; TOML could only be read, design note 181).
+
+- **okay.xml** (`okay/xml.okay`), written from the XML 1.0 specification, Fifth Edition (W3C, 2008), its productions
+  and well-formedness constraints, without a DTD: `xml.Read(text) -> xml.Document throws xml.ReadError`. A Document
+  is a tree of numbered nodes, elements and text (`Root`, `Count`, `IsElement`, `IsText`, `Name`, `Parent`,
+  `Children`, `Elements(node, name)`, `First(node, name)`, `Text` (an element's text is all the text inside it),
+  `HasAttribute`, `Attribute(node, name, def)`, `AttributeNames`); numbers instead of nested structs, so a document is
+  two flat lists (nodes and attributes) and reading never makes a deep copy. What is read: the XML declaration
+  (version `1.` and digits; standalone; an encoding other than UTF-8 refused), comments (`--` inside refused),
+  processing instructions (passed over; the target `xml` in any case refused after the start), elements and
+  attributes (an attribute twice, without quotes, with `<` in its value refused; values normalized as section 3.3.3
+  says for undeclared attributes), character data (`]]>` refused), CDATA sections, the five predefined entities and
+  character references (to a Char only, production [2]); line ends given as LF (section 2.11); Char, NameStartChar
+  and NameChar as productions [2], [4] and [4a] give them; one root element with only Misc around it. A DOCTYPE is
+  refused: without a DTD no general entity of the document's own can be expanded, and nothing is ever fetched from
+  outside (no external entities). Nesting at most 512 deep. Errors carry the line and column (bytes, as okay.toml).
+- **toml.Write(dynamic) -> string throws WriteError**, written from the TOML 1.0.0 specification: a table's plain
+  keys first, then its sub-tables under `[a.b]` headers and its arrays of tables (lists of maps) under `[[a.b]]`
+  (a `[a.b]` after `[[a]]` names the last element's table, as the specification says), values inside arrays inline;
+  keys bare when every byte is a bare-key character, else basic strings; basic strings with the specification's
+  escapes and `\uXXXX` for the other control characters; doubles by the shortest round-trip text (which always has a
+  `.` or an `e`, both TOML floats) or `inf`, `-inf`, `nan`. `NotATable` (not a map) and `HasNull` (TOML has no null)
+  are the errors. Read(Write(d)) gives d back for every d Read can give, since dates come back from Read as text and
+  are written as text.
+- **A compiler finding on the way** (not fixed here; another lane's): a `$"..."` interpolation passed straight to an
+  enum case's `string_view` field (`throw Fail(ref p, $"the end tag </{a}> ...")`, where Fail builds
+  `ReadError.Invalid(line, column, reason)`) compiled, and the message printed garbage: the view outlived the
+  interpolation's string. okay.xml's messages are fixed text now.
+
+Tests: `run/xml_basic` (a tree with every construct: a declaration, comments and a processing instruction around the
+root, attributes in both quotes, references of each kind, CRLF and CR inside text and attributes, a CDATA section with
+`]]]>`, non-ASCII names, a prefixed name; finding by name; then 27 documents that are not well-formed, each with its
+line and column worked out by hand), `bad/xml_read_without_try` (OS2090), `panic/xml_no_such_node`; `run/toml_write`
+(two documents whose text was worked out by hand, then 300 random documents with every kind of value, nested tables,
+arrays of tables, keys that need quotes and text that needs escapes: all read back equal), `bad/toml_write_without_try`
+(OS2090). Three targets for the run tests.
+
+`toml.Write` and `DescribeWriteError` are in the script VM too (StdlibData.cpp, the same rules; a script's map gives
+its keys sorted, so the text has them in that order; `tests/both/agree/lib_toml_write`).
+
+Not done: an XML writer; namespaces (a prefixed name is kept as written); other encodings; okay.xml in the script VM.
+
+**Written from, and IP.** XML 1.0 (Fifth Edition) and TOML 1.0.0 are published specifications; the name-character
+ranges are the specification's own grammar productions [4] and [4a], written from its text like every other
+production (fifteen ranges of the grammar, not a data table from elsewhere); no other XML or TOML implementation or test suite was looked at or run.
+**Possible IP conflicts:** none found.
+
 ## 190. One checker for native and VM: the plan, and the type of calls, fields and `var`s while reading in the script VM (2026-12-10)
 
 `LANGUAGE_COMPLETENESS.md` U-4 and S-18 (work order step 7). Design notes 144 to 147 made the script VM's reader refuse,

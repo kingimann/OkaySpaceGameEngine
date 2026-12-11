@@ -156,7 +156,7 @@ explains it.
 | A parameter of a function type, `(long) => long f` | yes | yes since 2026-12-10 (design note 193; before, a parse error) | a local of a function type is native only |
 | Lambdas and closures | yes | yes | a script's closures see later changes; a program's copy or borrow, checked |
 | A program's own function or variable named like a library function (`var sum = ..`) | the program's | the program's since 2026-12-10 (design note 140; before, a variable lost to the script library's `sum`, `min`, `abs` ...); a native the host defines comes first | |
-| Typed errors `throws` / `try` / `catch` | yes (errors are enums) | `try`/`catch`/`finally`, throw any value | the `try F(..)` expression is refused in a script (before 2026-12-08 `return try F(..)` returned `0` without calling F) |
+| Typed errors `throws` / `try` / `catch` | yes (errors are enums) | `try`/`catch`/`finally`, throw any value; since 2026-12-10 (design note 182) also `throws E`, `try F(..)` (the error goes on), `F(..) catch v`, and `catch (E e)` gives the enum case | a script does not refuse a throwing call without `try` or `catch` (natively OS2090); `F(..) catch return v` is refused in a script |
 | `defer` | yes | yes since 2026-12-10 (design note 143), with OS2183, OS2184 and (for views and lambdas) OS2185 and OS2186 since design note 146; moves of what it uses (OS2185) and pattern names that point into a struct (OS2186) since design note 192 | [Memory Management](Memory-Management) |
 | `if (c) a else b` as a value, `panic("..")` | yes | yes since 2026-12-10 (design note 143) | |
 | `yield` generators | no | yes | |
@@ -165,9 +165,9 @@ explains it.
 | Threads `spawn`, `Mutex`, `Channel`, `thread.Gather` | yes | no | [Multithreading and Async](Multithreading-and-Async) |
 | `List<T>`, `Map<K, V>` | yes (`Push`, `Set`, `Length()`) | lists `[1, 2]` and maps `{"a": 1}` (`Add`, `Count`) | [Arrays and Collections](Arrays-and-Collections) |
 | Queries (`Keep`, `Convert`, `Total` ...) | yes | lists have `map`, `filter`, `reduce`, `find` | |
-| Library modules `import okay.math` ... | every module | `okayscript script` (since 2026-12-10): `okay.math`, `okay.text`, `okay.random`, `okay.time`, `okay.json` (`Write`), `okay.log`, and the prelude's `Set<T>()`, with the same names and answers; in the engine, no | [below](#library-modules-in-scripts) |
+| Library modules `import okay.math` ... | every module | `okayscript script` (since 2026-12-10): `okay.math`, `okay.text`, `okay.random`, `okay.time`, `okay.json` (`Write`), `okay.log`, `okay.csv`, `okay.ini`, `okay.toml`, and on the command line `okay.fs`, `okay.os`, `okay.os.cmdline`; the prelude's `Set<T>()`; the same names and answers; in the engine, no | [below](#library-modules-in-scripts) |
 | `okay.json`, `okay.binary` from a type's fields | yes | `json.Write` of numbers, text, lists and maps only | [Standard Library Reference](Standard-Library-Reference#okayjson) |
-| Files, folders, processes | yes (`okay.fs`, `okay.os`) | command line only; never in the engine | |
+| Files, folders, processes | yes (`okay.fs`, `okay.os`) | command line only (`import okay.fs`, `okay.os` since 2026-12-10, without File handles or processes); never in the engine | |
 | Network | yes (`okay.net`) | no | [Standard Library Reference](Standard-Library-Reference#okaynet) |
 | C functions (`extern "C"`, `export "C"`) | yes | no | [Native Library Interoperability](Native-Library-Interoperability) |
 | `unsafe`, pointers | yes | no (the word is ignored, with a note) | |
@@ -179,9 +179,10 @@ explains it.
 
 ## Library modules in scripts
 
-`okayscript script` has the parts of the standard library a game script uses, under the native names (design note 178,
-tracker row U-16): `import okay.math`, `okay.text`, `okay.random`, `okay.time`, `okay.json` and `okay.log`, and the
-prelude's `Set<T>()`. The same program prints the same through `okayscript run` and `okayscript script`:
+`okayscript script` has the parts of the standard library a game script uses, under the native names (design notes 178
+and 182, tracker row U-16): `import okay.math`, `okay.text`, `okay.random`, `okay.time`, `okay.json`, `okay.log`,
+`okay.csv`, `okay.ini` and `okay.toml`, and the prelude's `Set<T>()`; the command line's scripts also have `okay.fs`,
+`okay.os` and `okay.os.cmdline`. The same program prints the same through `okayscript run` and `okayscript script`:
 
 ```okayscript vm
 import okay.math
@@ -207,30 +208,67 @@ print("banana".CountOf("an"))
 2
 ```
 
+Functions that can fail and `ref` parameters work as natively: `F(..) catch v` gives v when F throws, `try F(..)` passes
+the error on to the `catch` around it, and `catch (E e)` gets the error's case:
+
+```okayscript vm
+import okay.text
+import okay.time
+print("42".ParseLong() catch -1)
+print("4x".ParseLong() catch -1)
+try {
+    long n = try text.ParseLong("99999999999999999999")
+    print(n)
+} catch (text.ParseError e) {
+    print(e)
+}
+string bytes = string("")
+print(text.HexDecode("4f4b", ref bytes))
+print(bytes)
+time.DateTime t = time.DateTime()
+print(time.ParseIso("2026-12-10T08:30:00+01:00", ref t))
+print(t.Iso())
+```
+
+```output
+42
+-1
+OutOfRange
+true
+OK
+true
+2026-12-10T07:30:00Z
+```
+
 What a script has of each, with the native rules (the [Standard Library Reference](Standard-Library-Reference) gives
 each function):
 
 | Module | In a script |
 |---|---|
 | `okay.math` | `PI`, `TAU`, `E`, `INF`, `NAN`; `Sqrt`, `Floor`, `Ceil`, `Trunc`, `Round`, `RoundEven`, `Abs`, `Min`, `Max`, `Clamp`, `CopySign`, `Fmod`, `Hypot`, `Exp`, `Exp2`, `Log`, `Log2`, `Log10`, `Pow`, `Sin`, `Cos`, `Tan`, `Asin`, `Acos`, `Atan`, `Atan2`, `Sinh`, `Cosh`, `Tanh`, `Asinh`, `Acosh`, `Atanh`, `Cbrt`, `Expm1`, `Log1p`, `Erf`, `Erfc`, `Gamma`, `LogGamma`, `Fma`, `Ldexp`, `NextAfter`, `IsNan`, `IsInf`, `IsFinite`. A whole number where a float is wanted stops the script (natively it is refused, OS2002) |
-| `okay.text` | `Find`, `FindLast`, `Contains`, `StartsWith`, `EndsWith`, `CountOf`, `Trim`, `TrimStart`, `TrimEnd`, `Split`, `Lines` (a list of pieces), `Replace`, `Repeat`, `ToUpper`, `ToLower`, `CharCount`, `HexEncode`, `PercentEncode`; each is also a method of text (`s.CountOf(t)`), as natively. `string(s)` makes a string |
-| `okay.random` | `random.Rng(seed, stream)` and its methods: `Seed`, `NextUInt32`, `NextUInt64`, `Value`, `ValueDouble`, `RangeF32`, `RangeF64`, `RangeI32`, `RangeI64`, `Between`, `Below`, `Below64`, `Bool`, `Chance`, `Gaussian`, `Pick`, `Shuffle`, `ShuffleList`, `WeightedIndex`, `Fork`, `ForkNamed`, `Equals`: the same numbers for the same seed |
-| `okay.time` | `IsLeapYear`, `DaysInMonth`, `DaysFromCivil`, `FromDays`, `FromUnix`, `FromUnixNs`, `DateTime()`, the fields (`t.year` ...) and `UnixSeconds`, `UnixNs`, `Weekday`, `DayOfYear`, `Valid`, `Iso`, `HttpDate` |
+| `okay.text` | `Find`, `FindLast`, `Contains`, `StartsWith`, `EndsWith`, `CountOf`, `Trim`, `TrimStart`, `TrimEnd`, `Split`, `Lines` (a list of pieces), `Replace`, `Repeat`, `ToUpper`, `ToLower`, `CharCount`, `HexEncode`, `PercentEncode`, `ParseLong`, `ParseDouble`, `ParseHex` (they throw `text.ParseError`), `ParseI64`, `ParseF64`, `HexDecode`, `PercentDecode` (`ref`), `AlignLeft`, `AlignRight`, `AlignCenter`, `GroupDigits`; each is also a method of text (`s.CountOf(t)`), as natively. `string(s)` makes a string; `s.AsStr()` and `s.Copy()` give the text; a list's `xs.Join(", ")` |
+| `okay.random` | `random.Rng(seed, stream)` and its methods: `Seed`, `NextUInt32`, `NextUInt64`, `Value`, `ValueDouble`, `RangeF32`, `RangeF64`, `RangeI32`, `RangeI64`, `Between`, `Below`, `Below64`, `Bool`, `Chance`, `Gaussian`, `Pick`, `Shuffle`, `ShuffleList`, `WeightedIndex`, `Fork`, `ForkNamed`, `Equals`, `GetState`, `SetState` (on a list of bytes: `buf.Items()`): the same numbers for the same seed |
+| `okay.time` | `IsLeapYear`, `DaysInMonth`, `DaysFromCivil`, `FromDays`, `FromUnix`, `FromUnixNs`, `DateTime()`, the fields (`t.year` ...) and `UnixSeconds`, `UnixNs`, `Weekday`, `DayOfYear`, `Valid`, `Iso`, `HttpDate`, `Format(pattern)`; `ParseIso(s, ref t)` |
 | `okay.json` | `Write` of `bool`, numbers, text, lists and `Map<string, T>` (a script's map writes its keys in text order) |
-| `okay.log` | `log.Level`, `LevelName`, `log.Logger(level)` and `SetLevel`, `WithTimes`, `ToStdout`, `Enabled`, `Line`, `Log`, `Debug`, `Info`, `Warning`, `Error` |
+| `okay.log` | `log.Level`, `LevelName`, `log.Logger(level)` and `SetLevel`, `WithTimes`, `ToStdout`, `Enabled`, `Line`, `Log`, `Debug`, `Info`, `Warning`, `Error`; on the command line `ToFile(file, rotateAtBytes, keepFiles)` |
+| `okay.csv`, `okay.ini`, `okay.toml` | csv `Read`, `Write`, `AppendField`, `AppendRow`; ini `Read`, `ini.Ini()` and `Set`, `Has`, `Get`, `Remove`, `Sections`, `Keys`, `Write`; toml `Read` (the document as maps and lists: `cfg["window"]["size"][0] as long`) and `Write` (keys in sorted order); each `Describe(e)` of its `ReadError`, with the same line, column and reason |
+| `okay.fs`, `okay.os`, `okay.os.cmdline` (command line only) | fs `ReadAll`, `WriteAll`, `Append`, `Stat`, `Exists`, `IsDir`, `MakeDir`, `MakeDirs`, `Remove`, `RemoveAll`, `Rename`, `ListDir`, `Copy`, `TempDir`, `MakeTempDir`, `Walk`, `Join`, `FileName`, `Parent`, `Extension`, `IsSeparator`, `IsAbsolute`, `Normalize`, `Absolute`, `Relative`; os `Args`, `Env`, `MonotonicNs`, `UnixTimeNs`, `CurrentDir`, `SetCurrentDir`, `ErrorText`, `IoError`; cmdline `Split`, `Join`, `AppendArgument`, `ParseIntStrict`, `ParseFloatStrict` and `CommandLine` with all its methods |
 | `Set<T>()` | `Add`, `Has`, `Remove`, `Clear`, `Length`, `IsEmpty`, `Copy`, `Equals`, `Union`, `Intersection`, `Difference`, `SymmetricDifference`, `IsSubsetOf`, `IsDisjoint` |
+| `Deque<T>()`, `PriorityQueue<T>()`, `PriorityQueueBy<T>(before)`; a list's `PartialSort`, `PartialSortBy`, `Join`; `LowerBound`, `UpperBound`, `BinarySearch` on `xs.Items()` | the native methods and panics; the heaps take the native steps, so equal items come out in the same order (`SortedMap` and `SortedSet` are not in scripts yet) |
 
 Where they still differ:
 
-- A script's library object (a `Rng`, a `DateTime`, a `Logger`, a `Set`) is shared where it is assigned, like a class
-  object; natively these are values, copied. `random.Rng b = a` then draws from the same generator in a script.
+- A `Rng`, a `DateTime` and an `fs.Info` are copied where they are assigned, as natively (since design note 182). A
+  `Logger`, a `Set`, an `Ini` and a `CommandLine` stay shared in a script; natively they move where they are assigned,
+  so no program the compiler accepts can tell the difference.
 - `okay.math`'s functions in a script are the C++ library's, worked out in `long double` and rounded once: the exact
   ones (`Sqrt`, `Floor`, `Fma`, `Ldexp` ...) give the same bits; the others agree with okay.math on nearly every input
   and are never more than 1 ulp apart (on 3,000 random inputs, `Sin`, `Cos` and `Tan` differed in the last bit on 1.5
   to 2% of them, and the script's was the correctly rounded one each time; the rest on under 0.4%).
-- Functions that throw (`text.ParseLong`, `json.Read<T>`), take `ref` (`text.HexDecode`, `time.ParseIso`) or need a
-  type argument are not in scripts: a script has no typed errors, `ref` or explicit type arguments yet.
-- Any other module (`okay.fs`, `okay.hash` ...) stops the script at its `import`, naming the ones it has.
+- `json.Read<T>` is not in scripts: a script has no explicit type arguments yet.
+- A TOML document's maps give their keys sorted in a script; okay.dynamic keeps the order they were written in.
+- okay.fs's `File` handles, `CreateTemp`, `os.Run` and the processes are not in scripts. Any other module (`okay.hash`,
+  `okay.net` ...) stops the script at its `import`, naming the ones it has.
 
 ## Side by side: the same job both ways
 

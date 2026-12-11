@@ -117,7 +117,7 @@ __attribute__((noinline)) static double Ref64(int f, double x, double y) {
     case 45: return std::erf(x);
     case 46: return std::erfc(x);
     case 47: return std::tgamma(x);
-    case 48: return std::lgamma(std::fabs(x));  // LogGamma of |x| (fns.okay)
+    case 48: return std::lgamma(x);  // below 0 too (design note 183)
     }
     return 0;
 }
@@ -172,7 +172,7 @@ __attribute__((noinline)) static float Ref32(int f, float x, float y) {
     case 45: return std::erf(x);
     case 46: return std::erfc(x);
     case 47: return std::tgamma(x);
-    case 48: return std::lgamma(std::fabs(x));  // LogGamma of |x| (fns.okay)
+    case 48: return std::lgamma(x);  // below 0 too (design note 183)
     }
     return 0;
 }
@@ -207,7 +207,7 @@ static bool Precise(int f, long double x, long double y, long double& out) {
     case 45: out = erfl(x); return true;
     case 46: out = erfcl(x); return true;
     case 47: out = tgammal(x); return true;
-    case 48: out = lgammal(fabsl(x)); return true;
+    case 48: out = lgammal(x); return true;
     }
     return false;
 }

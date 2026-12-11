@@ -28,5 +28,10 @@ void InstallCoreLibrary(Interpreter& interp);
 void InstallStandardLibrary(Interpreter& interp);
 void InstallSystemLibrary(Interpreter& interp);
 void InstallLibraryModules(Interpreter& interp);
+/// `import okay.csv`, `okay.ini` and `okay.toml` (StdlibData.cpp), installed by InstallLibraryModules (design note 182).
+void InstallDataModules(Interpreter& interp);
+/// `import okay.fs`, `okay.os`, `okay.os.cmdline` and a Logger's ToFile (StdlibSystem.cpp): installed by
+/// InstallSystemLibrary, so the command line's scripts have them and the engine's never do (design note 182).
+void InstallSystemModules(Interpreter& interp);
 
 } // namespace okayscript

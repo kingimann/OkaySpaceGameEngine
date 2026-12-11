@@ -72,7 +72,7 @@ function Run64(long f, double x, double y) -> double {
     case 45: return math.Erf(x)
     case 46: return math.Erfc(x)
     case 47: return math.Gamma(x)
-    case 48: return math.LogGamma(math.Abs(x))  // x > 0: below 0 see run/math_special (design note 180)
+    case 48: return math.LogGamma(x)  // below 0 too since design note 183
     }
     return 0.0
 }
@@ -154,7 +154,7 @@ function Run32(long f, float x, float y) -> float {
     case 45: return math.Erf(x)
     case 46: return math.Erfc(x)
     case 47: return math.Gamma(x)
-    case 48: return math.LogGamma(math.Abs(x))  // x > 0: below 0 see run/math_special (design note 180)
+    case 48: return math.LogGamma(x)  // below 0 too since design note 183
     }
     return 0.0
 }

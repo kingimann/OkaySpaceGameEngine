@@ -1547,6 +1547,61 @@ public function Repeat(string_view s, unsigned long n) -> string {
     }
     return out
 }
+// ---- alignment and digit groups (design note 184): text in a field of `width` characters for tables, scores and
+// menus. A character is what `foreach (c in s)` visits (CharCount), not a byte, so UTF-8 text lines up too; text as
+// wide or wider than the field comes back as it is (never cut). `fill` is the character the field is filled with.
+
+// `s` and then `fill` up to `width` characters: AlignLeft("ab", 5) is "ab   ".
+public function AlignLeft(string_view s, unsigned long width, char fill = ' ') -> string {
+    return Aligned(s, width, fill, 0)
+}
+// `fill` and then `s`, `width` characters in all: AlignRight("42", 5, '0') is "00042".
+public function AlignRight(string_view s, unsigned long width, char fill = ' ') -> string {
+    return Aligned(s, width, fill, 1)
+}
+// `s` in the middle of `width` characters; an odd extra character goes on the right: AlignCenter("ab", 5, '*') is
+// "*ab**".
+public function AlignCenter(string_view s, unsigned long width, char fill = ' ') -> string {
+    return Aligned(s, width, fill, 2)
+}
+function Aligned(string_view s, unsigned long width, char fill, int where) -> string {
+    unsigned long have = CharCount(s)
+    string out = string()
+    if (have >= width) {
+        out.Append(s)
+        return out
+    }
+    unsigned long pad = width - have
+    unsigned long before = if (where == 1) pad else if (where == 2) pad / 2 else 0
+    for i in 0..before {
+        out.Push(fill)
+    }
+    out.Append(s)
+    for i in before..pad {
+        out.Push(fill)
+    }
+    return out
+}
+// The digits of `n` in groups of three from the right, `separator` between them: GroupDigits(-1234567) is
+// "-1,234,567" (GroupDigits(n, '.') or ' ' for other customs).
+public function GroupDigits(long n, char separator = ',') -> string {
+    unsigned long v = if (n < 0) 0 as unsigned long -% (n as unsigned long) else n as unsigned long
+    string digits = string()
+    digits.AppendU64(v)
+    string_view d = digits.AsStr()
+    string out = string()
+    if (n < 0) {
+        out.PushByte(45)
+    }
+    for i in 0..d.length {
+        if (i > 0 && (d.length - i) % 3 == 0) {
+            out.Push(separator)
+        }
+        out.PushByte(d[i])
+    }
+    return out
+}
+
 // A new string with the ASCII letters a-z made A-Z (other bytes as they are).
 public function ToUpper(string_view s) -> string {
     string out = string(s)

@@ -2366,7 +2366,7 @@
   },
   {
    "name": "model.bake",
-   "summary": "Bake detail into an object's model: with 'from' (a detailed model where it stands), a normal map, a displacement (height) map and an ambient occlusion map in this model's picture wrap, saved as PNGs in the project's Assets and set on its Mesh Renderer; with target vertex_colours, ambient occlusion into the vertex colours (no picture wrap needed). Software only, the same every time.",
+   "summary": "Bake detail into an object's model: with 'from' (a detailed model where it stands), a normal map, a displacement (height) map and an ambient occlusion map in this model's picture wrap, saved as PNGs in the project's Assets and set on its Mesh Renderer; with target vertex_colours, ambient occlusion into the vertex colours (no picture wrap needed). Masks for painting layers can be baked too: curvature (grey 0.5 flat, lighter on edges that stick out, darker in hollows), thickness (black thin), ids (each part in its own colour) and height (black at the bottom, white at the top); they are saved but not set on the Mesh Renderer. Software only, the same every time.",
    "flags": [
     "mutates",
     "undoable",
@@ -2383,13 +2383,25 @@
      "name": "from",
      "type": "string",
      "required": false,
-     "description": "The detailed object to take the surface from (used where it stands). Without it only ao is baked, from this model itself."
+     "description": "The detailed object to take the surface from (used where it stands). Without it the maps come from this model itself (normal and displacement are then flat)."
     },
     {
      "name": "maps",
      "type": "array",
      "required": false,
-     "description": "Any of normal, displacement, ao (default: all three with 'from', else ao)."
+     "description": "Any of normal, displacement, ao, curvature, thickness, ids, height (default: normal, displacement and ao with 'from', else ao)."
+    },
+    {
+     "name": "edgeWidth",
+     "type": "number",
+     "required": false,
+     "description": "Curvature: how wide the band along a hard edge is, in units (default 2% of the size)."
+    },
+    {
+     "name": "thicknessRange",
+     "type": "number",
+     "required": false,
+     "description": "Thickness: the distance through the model that is white, in units (default a quarter of the size)."
     },
     {
      "name": "target",
@@ -2432,7 +2444,7 @@
      "name": "name",
      "type": "string",
      "required": false,
-     "description": "File name start (default the object's name): <name>_normal.png, _height.png, _ao.png."
+     "description": "File name start (default the object's name): <name>_normal.png, _height.png, _ao.png, _curvature.png, _thickness.png, _ids.png, _gradient.png."
     }
    ],
    "inputSchema": {
@@ -2444,11 +2456,19 @@
      },
      "from": {
       "type": "string",
-      "description": "The detailed object to take the surface from (used where it stands). Without it only ao is baked, from this model itself."
+      "description": "The detailed object to take the surface from (used where it stands). Without it the maps come from this model itself (normal and displacement are then flat)."
      },
      "maps": {
       "type": "array",
-      "description": "Any of normal, displacement, ao (default: all three with 'from', else ao)."
+      "description": "Any of normal, displacement, ao, curvature, thickness, ids, height (default: normal, displacement and ao with 'from', else ao)."
+     },
+     "edgeWidth": {
+      "type": "number",
+      "description": "Curvature: how wide the band along a hard edge is, in units (default 2% of the size)."
+     },
+     "thicknessRange": {
+      "type": "number",
+      "description": "Thickness: the distance through the model that is white, in units (default a quarter of the size)."
      },
      "target": {
       "type": "string",
@@ -2479,7 +2499,7 @@
      },
      "name": {
       "type": "string",
-      "description": "File name start (default the object's name): <name>_normal.png, _height.png, _ao.png."
+      "description": "File name start (default the object's name): <name>_normal.png, _height.png, _ao.png, _curvature.png, _thickness.png, _ids.png, _gradient.png."
      }
     },
     "required": [
@@ -4396,7 +4416,7 @@
   },
   {
    "name": "model.material",
-   "summary": "Set how an object's model looks: its colour, a picture (one of the built-in made-in-code textures such as wood, brick, stone, metal, marble, grass, or a picture file), metal and roughness, and how often the picture repeats. A model with no picture wrap gets one laid on from six sides first.",
+   "summary": "Set how an object's model looks: its colour, a picture (one of the built-in made-in-code textures such as wood, brick, stone, metal, marble, grass, or a picture file), metal and roughness, and how often the picture repeats. A model with no picture wrap gets one laid on from six sides first. With a 'preset' (painted_metal, worn_wood, stone, leather, cloth, plastic, rubber, glass_like) or 'layers', a layered material is baked into the model's own pictures instead: a base (colour, roughness, metal, a built-in texture) and layers on top, each laid where its mask says (edges that stick out, hollows, faces turned a way, low or high places, some parts, noise laid in space), saved as PNGs (colour, metal-roughness, normal, ao) in the project's Assets and set on the Mesh Renderer. A model with no picture wrap is unwrapped first (cut between parts, at sharp edges and on the hidden sides).",
    "flags": [
     "mutates",
     "undoable",
@@ -4413,7 +4433,7 @@
      "name": "colour",
      "type": "object",
      "required": false,
-     "description": "{r, g, b} from 0 to 1, multiplied with the picture."
+     "description": "{r, g, b} from 0 to 1, multiplied with the picture (with a preset or layers: the base colour)."
     },
     {
      "name": "texture",
@@ -4438,6 +4458,43 @@
      "type": "number",
      "required": false,
      "description": "How many times the picture repeats across the model, when a wrap is laid on (default 1)."
+    },
+    {
+     "name": "preset",
+     "type": "string",
+     "required": false,
+     "description": "A layered material to start from: painted_metal, worn_wood, stone, leather, cloth, plastic, rubber, glass_like."
+    },
+    {
+     "name": "layers",
+     "type": "array",
+     "required": false,
+     "description": "Layers over the base (replace the preset's): each {name, colour {r,g,b}, roughness, metallic, strength 0..1, bump -1..1, mask {convex [from,to], cavity [from,to], height [from,to] (0 bottom, 1 top), thin [from,to], facing [from,to] or {direction, from, to} (-1 away .. 1 towards; default up), parts [names], noise {kind gradient|cellular, scale (cycles across the model), from, to}, invert}}. Every mask given is multiplied."
+    },
+    {
+     "name": "size",
+     "type": "integer",
+     "required": false,
+     "description": "With a preset or layers: texels along each side of the pictures, 16 to 2048.",
+     "default": 512
+    },
+    {
+     "name": "from",
+     "type": "string",
+     "required": false,
+     "description": "With a preset or layers: a detailed object to take the surface (normal map) from, used where it stands."
+    },
+    {
+     "name": "seed",
+     "type": "integer",
+     "required": false,
+     "description": "With a preset or layers: another seed gives the same material with other noise."
+    },
+    {
+     "name": "name",
+     "type": "string",
+     "required": false,
+     "description": "With a preset or layers: file name start (default the object's name): <name>_colour.png, _orm.png, _normal.png, _ao.png."
     }
    ],
    "inputSchema": {
@@ -4449,7 +4506,7 @@
      },
      "colour": {
       "type": "object",
-      "description": "{r, g, b} from 0 to 1, multiplied with the picture."
+      "description": "{r, g, b} from 0 to 1, multiplied with the picture (with a preset or layers: the base colour)."
      },
      "texture": {
       "type": "string",
@@ -4466,6 +4523,31 @@
      "tile": {
       "type": "number",
       "description": "How many times the picture repeats across the model, when a wrap is laid on (default 1)."
+     },
+     "preset": {
+      "type": "string",
+      "description": "A layered material to start from: painted_metal, worn_wood, stone, leather, cloth, plastic, rubber, glass_like."
+     },
+     "layers": {
+      "type": "array",
+      "description": "Layers over the base (replace the preset's): each {name, colour {r,g,b}, roughness, metallic, strength 0..1, bump -1..1, mask {convex [from,to], cavity [from,to], height [from,to] (0 bottom, 1 top), thin [from,to], facing [from,to] or {direction, from, to} (-1 away .. 1 towards; default up), parts [names], noise {kind gradient|cellular, scale (cycles across the model), from, to}, invert}}. Every mask given is multiplied."
+     },
+     "size": {
+      "type": "integer",
+      "description": "With a preset or layers: texels along each side of the pictures, 16 to 2048.",
+      "default": 512
+     },
+     "from": {
+      "type": "string",
+      "description": "With a preset or layers: a detailed object to take the surface (normal map) from, used where it stands."
+     },
+     "seed": {
+      "type": "integer",
+      "description": "With a preset or layers: another seed gives the same material with other noise."
+     },
+     "name": {
+      "type": "string",
+      "description": "With a preset or layers: file name start (default the object's name): <name>_colour.png, _orm.png, _normal.png, _ao.png."
      }
     },
     "required": [
@@ -4473,13 +4555,14 @@
     ],
     "additionalProperties": false
    },
-   "result": "{texture, colour, metallic, roughness, wrapped}",
+   "result": "{texture, colour, metallic, roughness, wrapped} or, layered, {preset, layers: [{name, coverage}], size, texelsUsed, files, wrapped, texture}",
    "errors": [
     "invalid_params",
     "internal",
     "unavailable",
     "refused",
-    "not_found"
+    "not_found",
+    "failed"
    ]
   },
   {
@@ -7557,6 +7640,129 @@
     "additionalProperties": false
    },
    "result": "{object, triangles, steps: [{command, ok, answer}], check}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "unavailable",
+    "refused",
+    "not_found",
+    "failed"
+   ]
+  },
+  {
+   "name": "model.uv.seams",
+   "summary": "Place an object's picture-wrap cuts (UV seams) where a person rarely looks and where the surface changes anyway: between parts and material slots, along sharp and creased edges; then (by default) flatten and pack it again, with the cuts the unwrapper adds itself laid on the hidden sides (under and behind), each part's pieces packed together and uneven pieces split by facing. Answers how even the wrap is before and after: the share of stretched triangles and the spread of texel density.",
+   "flags": [
+    "mutates",
+    "undoable",
+    "needs_editor"
+   ],
+   "params": [
+    {
+     "name": "object",
+     "type": "string",
+     "required": true,
+     "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+    },
+    {
+     "name": "parts",
+     "type": "boolean",
+     "required": false,
+     "description": "Cut between parts.",
+     "default": true
+    },
+    {
+     "name": "slots",
+     "type": "boolean",
+     "required": false,
+     "description": "Cut between material slots.",
+     "default": true
+    },
+    {
+     "name": "sharp",
+     "type": "number",
+     "required": false,
+     "description": "Cut along edges whose faces meet at this many degrees or sharper (0 = no).",
+     "default": 60
+    },
+    {
+     "name": "creased",
+     "type": "boolean",
+     "required": false,
+     "description": "Cut along creased edges.",
+     "default": true
+    },
+    {
+     "name": "clear",
+     "type": "boolean",
+     "required": false,
+     "description": "Remove the cuts already marked first.",
+     "default": false
+    },
+    {
+     "name": "unwrap",
+     "type": "boolean",
+     "required": false,
+     "description": "Flatten and pack the model again with the new cuts.",
+     "default": true
+    },
+    {
+     "name": "margin",
+     "type": "number",
+     "required": false,
+     "description": "The gap between packed pieces, as a share of the picture (0 to 0.2).",
+     "default": 0.02
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "object": {
+      "type": "string",
+      "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+     },
+     "parts": {
+      "type": "boolean",
+      "description": "Cut between parts.",
+      "default": true
+     },
+     "slots": {
+      "type": "boolean",
+      "description": "Cut between material slots.",
+      "default": true
+     },
+     "sharp": {
+      "type": "number",
+      "description": "Cut along edges whose faces meet at this many degrees or sharper (0 = no).",
+      "default": 60
+     },
+     "creased": {
+      "type": "boolean",
+      "description": "Cut along creased edges.",
+      "default": true
+     },
+     "clear": {
+      "type": "boolean",
+      "description": "Remove the cuts already marked first.",
+      "default": false
+     },
+     "unwrap": {
+      "type": "boolean",
+      "description": "Flatten and pack the model again with the new cuts.",
+      "default": true
+     },
+     "margin": {
+      "type": "number",
+      "description": "The gap between packed pieces, as a share of the picture (0 to 0.2).",
+      "default": 0.02
+     }
+    },
+    "required": [
+     "object"
+    ],
+    "additionalProperties": false
+   },
+   "result": "{seams: {parts, slots, sharp, creased, total}, islands, split, turned, before: {stretched, densitySpread} | null, after: {stretched, densitySpread}}",
    "errors": [
     "invalid_params",
     "internal",

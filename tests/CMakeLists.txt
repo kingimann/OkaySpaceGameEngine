@@ -1108,6 +1108,10 @@ add_executable(test_uv test_uv.cpp)
 target_link_libraries(test_uv PRIVATE okay::engine)
 add_test(NAME uv COMMAND test_uv)
 
+add_executable(test_model_material test_model_material.cpp)
+target_link_libraries(test_model_material PRIVATE okay::engine)
+add_test(NAME model_material COMMAND test_model_material)
+
 add_executable(test_savedata test_savedata.cpp)
 target_link_libraries(test_savedata PRIVATE okay::engine)
 add_test(NAME savedata COMMAND test_savedata)

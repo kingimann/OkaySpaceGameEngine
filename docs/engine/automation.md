@@ -272,6 +272,15 @@ built-in recipe; `model.template.list` lists the words), and `viewport.screensho
 picture). The prompt teaches block out - measure - look - refine. Geometry the modeling system lacks is listed in the
 audit's C4 for the modeling system's own work.
 
+## Inspect, fix and short answers (modeling lane F, 2026-12-11)
+
+`model.inspect` judges a whole model (an object and its part objects) in one read-only call: a score 0..1 and the
+problems ordered broken / off / polish, each with where it is by part and the fixing command; `detail` brief (default,
+under 1 KB), normal or full. `model.fix` runs the safe fixes (repair, shading, slot colours, unwrap, LODs, collision,
+pivot) as one undo step and answers the brief card before and after, plus what it would not change and why. Every
+model.* command takes `brief` (counts instead of lists). The MCP prompt `modeling` and the resource `okay://model/guide`
+(model.guide's text) teach build in one call, inspect, fix, change one feature, inspect again.
+
 ## Recipes as data, parts, features and the modifier stack (modeling lane B, 2026-12-11)
 
 `model.recipe.make` builds a whole model from ONE call: a JSON part graph (`okay/Modeling/Recipe.hpp`) with
@@ -419,6 +428,7 @@ does the work:
 | script.read / write / edit / check / attach / detach | `engine/src/Automation/ScriptCommands.cpp` | `CreateScriptVM` + `ValidateAll`, `OkayApiUnknownName`, `FindRemovedApiUses`, `OkayApiHooks`, `StarterScriptSource`, `ScriptComponent`, `WriteAssetText` |
 | model.build, model.measure, the words model.template.make takes | `editor/AutomationModelBuild.cpp` | `modelcmd::Shape` / `Apply`, `Mesh::ComputeAutoSmoothNormals`, `CheckMesh`, `world::ObjectBounds`, the guided templates |
 | model.recipe.*, model.part.*, model.feature.* (and model.build's builder) | `editor/AutomationModelRecipe.cpp` | `okay::modeling::recipe::Expand` (Recipe.hpp), `modelcmd::Shape` / `Apply` / `TemplateMesh`, `Mesh::triPart` (AssignPart, DeleteFaces), `PickFaces` (FaceRule::part), `GameObject::modelRecipe` |
+| model.inspect, model.fix (and model.info, check, repair, views, compare) | `editor/AutomationModelInspect.cpp` | `CheckMesh` (highDetail, shapeChecks), `RepairMesh`, `MeasureSurfaceDistance`, `ViewModel` / `CompareSilhouettes`, model.measure / model.apply / model.lod / model.collision through the table |
 | model.modifier.* | `editor/AutomationModelModifiers.cpp` | the MeshModifiers component (`Modeling/Modifiers.hpp`: ApplyModifier, EvaluateModifiers, Apply, ApplyAll, Move) |
 | play.test | `editor/AutomationEditor.cpp` | play.step's `PlayStepJob` with clicks and a report, `Camera::WorldToScreen`, the log ring |
 

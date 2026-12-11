@@ -923,7 +923,7 @@ void Fixtures(Driver& d) {
     Card b = BuildAndScore(d, "fixture", 5000, bad);
     PrintNotes(b);
     CHECK(b.built);
-    if (!std::getenv("OKAY_BENCH_REPAIR"))   // (with the repair run first, its hole is filled)
+    if (!std::getenv("OKAY_BENCH_REPAIR") && !std::getenv("OKAY_BENCH_FIX"))   // (with the repair or model.fix run first, its hole is filled)
         CHECK(!b.Get("integrity").gatePassed && b.Get("integrity").note.find("open_edges") != std::string::npos);
     CHECK(!b.Get("proportions").gatePassed && b.Get("proportions").score == 0.0f);
     CHECK(!b.Get("silhouette").gatePassed && b.Get("silhouette").score < g.Get("silhouette").score);

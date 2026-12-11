@@ -169,6 +169,58 @@ front, the stone tower, the potted plant, the t-shirt, the trousers, the jacket 
 crossing repair are not used by the recipes yet (`OKAY_BENCH_REPAIR=1` runs model.repair on every part first, to measure
 it; not run for this table), so the many integrity failures from parts passing through each other are unchanged.
 
+## Lane F: references from real proportions, model.inspect, model.fix (2026-12-11)
+
+**References.** The hand-typed outline rows (5 to 46 rows, front, side and top typed apart, so they disagreed: the harp's
+side and top slanted opposite ways, the boots' front and top asked for different widths) are gone. Each model now has a
+`reference`: a rough 3D stand-in of the real thing in metres, facing +Z, and its three outlines are drawn from that one
+stand-in with the same ViewModel the model is drawn with, so they always agree. How each was made is its `from` line:
+humans from the `human` body plan (height, heads tall: an adult 7.5, a six-year-old about 5.75; shoulder, hip and waist
+breadths; chest depth; inside leg 0.47 of the height; arms 10 degrees out; the elderly with a 12 degree stoop), dogs,
+horses and cats from the `quadruped` plan (withers height, body length against it, chest depth, neck and head lengths and
+angles, tail), everything else from a few boxes, balls, rods, rings and extruded outlines with real sizes (a sedan 4.8 x
+1.85 x 1.45 m on 0.66 m wheels, a dining chair seat at 0.46 m with 35 mm legs, a 2 MW turbine's 40 m tapered blades).
+For the machinery and the unfamiliar five, which are given as written specs, the layout (which side the lamp or the hand
+wheel is on) follows the spec and the sizes are real ones. No reference was adjusted to a model's result. With
+OKAY_SHOT_DIR the harness saves each view as an overlay picture (grey both, red model only, blue reference only).
+
+Same build, old rows against new references (OKAY_BENCH_DIR scores the old files): **45 models, 8 passed, average
+0.811 -> 8 passed, average 0.826**; outline score over all 45: 0.700 -> 0.772.
+
+| Category | Passed | Average score | Outline score |
+|---|---|---|---|
+| animals | 0/5 -> 0/5 | 0.85 -> 0.86 | 0.64 -> 0.70 |
+| buildings | 2/5 -> 2/5 | 0.81 -> 0.81 | 0.89 -> 0.91 |
+| clothing | 4/5 -> 2/5 | 0.87 -> 0.87 | 0.87 -> 0.86 |
+| furniture | 1/5 -> 0/5 | 0.83 -> 0.82 | 0.78 -> 0.75 |
+| humans | 0/5 -> 0/5 | 0.85 -> 0.87 | 0.67 -> 0.75 |
+| machinery | 0/5 -> 2/5 | 0.80 -> 0.84 | 0.66 -> 0.86 |
+| unfamiliar | 0/5 -> 1/5 | 0.77 -> 0.82 | 0.51 -> 0.75 |
+| vegetation | 1/5 -> 1/5 | 0.78 -> 0.78 | 0.67 -> 0.71 |
+| vehicles | 0/5 -> 0/5 | 0.76 -> 0.76 | 0.62 -> 0.65 |
+
+Passing now: shop front, stone tower, gear box, lathe, potted plant, boots, hat, sewing machine. What changed and why
+(read from the overlay pictures): the people and animals overlap more (0.67 to 0.75 for people) because the references
+now have real head and limb sizes; they still miss 0.80 mainly on pose (the template horse holds its tail straight out,
+the reference's hangs) and limb thickness. The dining chair falls from 0.93 to 0.58 and leaves the passing set: its legs
+are 10 cm square, a real dining chair's about 3.5 cm, which the old 9-column rows could not show. The t-shirt, trousers
+and jacket fall under 0.80: they are boxes, the references are garments as worn (round body, sleeves hanging 10 degrees
+out). Thin things (bicycle, telescope, wind turbine, bench with lamp) rise a lot, since their references are now the
+real thin shapes at the same scale as the model. The palm (0.30) and the aircraft (0.47) are the worst: the template
+palm's fronds and the plane's mid wing differ from a coconut palm and a low-wing light aircraft.
+
+**model.inspect** runs on every model after scoring: its brief card is 374 bytes on average, 478 at most (all under
+1 KB). **model.repair keeps the picture wrap now**: with OKAY_BENCH_REPAIR=1 the materials score is 0.594 against 0.600
+without the repair (the old weld took it from 0.75 to 0.25), integrity 0.907 -> 0.921, 10 models pass (8 without).
+
+**model.fix** (`OKAY_BENCH_FIX=1`: one model.fix call on each model before the finish): **45 models, 10 passed, average
+0.837** (without it 8 passed, 0.826); integrity 0.907 -> 0.921, materials 0.600 -> 0.672, game readiness 0.680 -> 0.693;
+model.inspect's own score over the 45 fixes went 0.709 -> 0.827 on average. Newly passing: the desk fan and the robot arm.
+Not fixed by it, and said so in its answer: sizes, outlines, thin walls, tiny pieces, and crossings whose cut would open
+the model. Known problem: the crossing cut (lane A's ResolveSelfCrossings, run by model.repair and so by model.fix) takes
+551 s on the bed, 131 s on the palm and 39 s on the shed (the plain model.repair takes as long); every other model takes
+seconds.
+
 ## What it says (in plain words)
 
 - Only the stone tower passes. Most models fail on two things: **parts that pass through each other** (32 of 45
@@ -193,5 +245,5 @@ it; not run for this table), so the many integrity failures from parts passing t
 
 ## Not done yet
 
-model.inspect (MV-14), model.fix (MV-15), the new check rows (MV-16), answer bytes per model
-are recorded but not gated, and the benchmark is not yet the gate for any tracker row turning Tested.
+Answer bytes per model are recorded but not gated, and the benchmark is not yet the gate for any tracker row turning
+Tested.

@@ -63,6 +63,9 @@ if(Python3_Interpreter_FOUND)
     # scripts/module_sizes.py (bytes of each module in a linked program) on a made-up linker map.
     add_test(NAME module_sizes_script COMMAND ${Python3_EXECUTABLE} -I ${PROJECT_SOURCE_DIR}/tests/scripts/test_module_sizes.py
              ${PROJECT_SOURCE_DIR}/scripts/module_sizes.py)
+    # scripts/dist_file_sizes.py (each published file against the publish scripts' per-file limit) on made-up PE files.
+    add_test(NAME dist_file_sizes_script COMMAND ${Python3_EXECUTABLE} -I ${PROJECT_SOURCE_DIR}/tests/scripts/test_dist_file_sizes.py
+             ${PROJECT_SOURCE_DIR}/scripts/dist_file_sizes.py)
     # scripts/web_package.py (the web game folder: index.html, the gzip program and game pack, the itch.io zip) on a made-up build.
     add_test(NAME web_package_script COMMAND ${Python3_EXECUTABLE} -I ${PROJECT_SOURCE_DIR}/tests/scripts/test_web_package.py
              ${PROJECT_SOURCE_DIR}/scripts/web_package.py)

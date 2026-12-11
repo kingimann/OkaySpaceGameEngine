@@ -442,6 +442,24 @@ jobs:
           name: dev-dist
           path: dev-dist
 
+      # Every program against the publish scripts' per-file limit (MAX_MB, read from scripts/publish-supabase-dev.sh, never typed here):
+      # a warning from 80% of it, so growth shows runs before it stops a test build (OkayEngine.exe crept from 94 to 100.2 MB between
+      # 2026-12-06 and 2026-12-10 and stopped every test build after that), and a red step with the table when one is over. The table
+      # also says how much of each program is its symbol table (kept on purpose for crash-report names) and goes into the run summary.
+      # continue-on-error: this step only reports; the publish below is what refuses a file over the limit, so a problem in the check
+      # itself can never be a new reason for a test build not to go out.
+      - name: Check each file's size against the upload limit
+        continue-on-error: true
+        run: |
+          rc=0
+          python3 -I scripts/dist_file_sizes.py \
+            dev-dist/OkaySpace.exe dev-dist/Tools/OkayEngine.exe dev-dist/Tools/OkaySpacePlayer.exe dev-dist/Tools/OkaySpaceBrowser.exe \
+            dev-dist/Tools/OkaySpaceScriptEditor.exe dev-dist/Tools/OkaySpaceVisualScript.exe dev-dist/Tools/OkayConsole.exe \
+            dev-dist/Tools/okay.exe dev-dist/OkaySpace-Setup.exe > sizes.txt 2>&1 || rc=$?
+          cat sizes.txt
+          { echo '### File sizes (MB = 1048576 bytes)'; echo '```'; grep -v '^::' sizes.txt || true; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
+
       - name: Publish to the dev folder
         env:
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}

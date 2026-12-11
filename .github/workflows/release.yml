@@ -350,6 +350,22 @@ jobs:
         if: env.UPDATE_SIGNING == 'true' && env.SUPABASE_PUBLISH == 'true'
         run: scripts/sign-release.sh check-key
 
+      # Each program against publish-supabase.sh's per-file limit (MAX_MB, read from that script): a warning from 80% of it, an error
+      # annotation over it, with each program's size and symbol-table share in the run summary. It only reports (continue-on-error):
+      # publish-supabase.sh itself refuses a file over the limit before it uploads anything.
+      - name: Check each file's size against the upload limit
+        continue-on-error: true
+        run: |
+          rc=0
+          python3 -I scripts/dist_file_sizes.py --from scripts/publish-supabase.sh \
+            build-win-dist/OkaySpace.exe build-win-dist/Tools/OkayEngine.exe build-win-dist/Tools/OkaySpacePlayer.exe \
+            build-win-dist/Tools/OkaySpaceBrowser.exe build-win-dist/Tools/OkaySpaceScriptEditor.exe \
+            build-win-dist/Tools/OkaySpaceVisualScript.exe build-win-dist/Tools/OkayConsole.exe build-win-dist/Tools/okay.exe \
+            OkaySpace-Setup.exe > sizes.txt 2>&1 || rc=$?
+          cat sizes.txt
+          { echo '### File sizes (MB = 1048576 bytes)'; echo '```'; grep -v '^::' sizes.txt || true; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
+
       - name: Publish to Supabase
         env:
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}

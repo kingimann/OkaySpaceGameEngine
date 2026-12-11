@@ -59,9 +59,12 @@ the build and key without uploading.
 Limits: each program must be at most 100 MB (the script checks `MAX_MB`, default 100). The installer `OkaySpace-Setup.exe` has its own limit,
 `INSTALLER_MAX_MB` (default 500): the publish scripts raise the bucket's file size limit to match and upload the installer first; if the
 project-wide upload limit (Supabase Settings > Storage, owner only) is still lower, the server refuses it, the release goes out without it
-with a warning, and versions.json does not list it (the launcher offers Repair). The editor is
-about 23 MB because its debug info is split into `build-win-symbols/OkayEngine.debug`
-(keep that file to decode crash addresses; it isn't uploaded to Supabase).
+with a warning, and versions.json does not list it (the launcher offers Repair). The editor's DWARF debug info is split into
+`build-win-symbols/OkayEngine.debug` (keep that file to decode crash addresses; it isn't uploaded to Supabase), but every program keeps
+its COFF symbol table, which the crash handler's dbghelp names functions from. On 2026-12-10 the editor was about 100 MB (OkayEngine.exe
+crossed 100 MB that evening and stopped every test build) and the other programs 70 to 80 MB, growing about 1 MB a day with the code.
+`scripts/dist_file_sizes.py` checks each file against `MAX_MB` (read from the publish script) in dev-build.yml and release.yml before the
+publish: a warning from 80% of the limit, an error over it, and each program's size and symbol-table share in the run summary.
 Storage and download traffic count against the Supabase plan's quotas.
 
 Never commit either key. For a Claude cloud session, add `SUPABASE_ACCESS_TOKEN`

@@ -48,6 +48,16 @@ void Frame(const Vec3& n, Vec3& t, Vec3& b) {
     b = Vec3::Cross(n, t);
 }
 
+// Every usable triangle's three corner numbers and its cross product (twice its area along its facing), for
+// area-weighted facings at the corners.
+template <class F> void ForTriangleCross(const Mesh& m, F fn) {
+    for (int t = 0; t < m.TriangleCount(); ++t) {
+        if (!m.TriangleUsable(t)) continue;
+        const int* i = &m.triangles[(std::size_t)t * 3];
+        fn(i, Vec3::Cross(m.vertices[(std::size_t)i[1]] - m.vertices[(std::size_t)i[0]], m.vertices[(std::size_t)i[2]] - m.vertices[(std::size_t)i[0]]));
+    }
+}
+
 // The share of `rays` cosine-weighted rays above (p, n) that travel `dist` without a hit on any of `trees`.
 float Openness(const std::vector<const TriMesh*>& trees, const Vec3& p, const Vec3& n, int rays, float dist, std::uint32_t seed) {
     Vec3 t, b;
@@ -133,12 +143,9 @@ struct CurvatureField {
         const float cosSharp = std::cos(30.0f * kPi / 180.0f);
         // Per joined corner: facing (area-weighted) and the smooth neighbours.
         std::unordered_map<int, Vec3> facing, place;
-        for (int t = 0; t < nt; ++t) {
-            if (!m.TriangleUsable(t)) continue;
-            const int* i = &m.triangles[(std::size_t)t * 3];
-            const Vec3 c = Vec3::Cross(m.vertices[(std::size_t)i[1]] - m.vertices[(std::size_t)i[0]], m.vertices[(std::size_t)i[2]] - m.vertices[(std::size_t)i[0]]);
+        ForTriangleCross(m, [&](const int* i, const Vec3& c) {
             for (int k = 0; k < 3; ++k) { facing[weld[(std::size_t)i[k]]] += c; place[weld[(std::size_t)i[k]]] = m.vertices[(std::size_t)i[k]]; }
-        }
+        });
         std::unordered_map<int, std::vector<int>> smoothNb;
         for (const auto& [key, ts] : edges) {
             const int a = (int)(key >> 32), b = (int)(key & 0xFFFFFFFFu);
@@ -427,12 +434,7 @@ float BakeVertexAO(Mesh& m, int rays, float distance, const std::vector<const Me
     std::vector<Vec3> n(m.vertices.size(), Vec3{0, 0, 0});
     if (m.HasNormals()) n = m.normals;
     else
-        for (int t = 0; t < m.TriangleCount(); ++t) {
-            if (!m.TriangleUsable(t)) continue;
-            const int* i = &m.triangles[(std::size_t)t * 3];
-            const Vec3 c = Vec3::Cross(m.vertices[(std::size_t)i[1]] - m.vertices[(std::size_t)i[0]], m.vertices[(std::size_t)i[2]] - m.vertices[(std::size_t)i[0]]);
-            for (int k = 0; k < 3; ++k) n[(std::size_t)i[k]] += c;
-        }
+        ForTriangleCross(m, [&](const int* i, const Vec3& c) { for (int k = 0; k < 3; ++k) n[(std::size_t)i[k]] += c; });
     m.vertexColors.assign(m.vertices.size(), tint);
     double sum = 0;
     for (std::size_t v = 0; v < m.vertices.size(); ++v) {

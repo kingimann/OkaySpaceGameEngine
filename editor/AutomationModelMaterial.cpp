@@ -54,6 +54,36 @@ Result Bake(const Mesh& low, const Mesh* high, const Value& params, om::BakeResu
 // ---- Layered materials: reading a layer list ----
 namespace {
 
+// 'metallic' and 'roughness' from the call (each 0..1), into `metal` and `rough`; false with `bad` set otherwise.
+bool ReadMetalRough(Call& c, float& metal, float& rough, Result& bad) {
+    for (const char* key : {"metallic", "roughness"}) {
+        if (!c.Has(key)) continue;
+        double v = 0;
+        if (!FiniteNumber(c.Get(key), v) || v < 0 || v > 1) { bad = Bad(std::string("'") + key + "' is a number from 0 to 1."); return false; }
+        (std::string(key) == "metallic" ? metal : rough) = (float)v;
+    }
+    return true;
+}
+
+// Pictures written next to the model as <stem><suffix>.png, each path set in a Mesh Renderer field and listed.
+struct PictureFiles {
+    std::string folder, stem;
+    Value files = Value::Arr();
+    PictureFiles(Call& c, const std::string& dir, GameObject* g) : folder(dir), stem(c.Str("name", g->name.empty() ? std::string("model") : g->name)) {
+        std::error_code ec;
+        std::filesystem::create_directories(std::filesystem::u8path(folder), ec);
+    }
+    /// An empty picture is skipped (true); false when it could not be written.
+    bool Save(const okay::Image& img, const char* suffix, std::string& field) {
+        if (!img.Valid()) return true;
+        const std::string path = (std::filesystem::u8path(folder) / (stem + suffix)).generic_u8string();
+        if (!img.SavePNG(path)) return false;
+        field = path;
+        files.Push(Value::Str(path));
+        return true;
+    }
+};
+
 bool ReadRamp(const Value* v, om::MaskRamp& out, const char* what, std::string& why) {
     if (!v) return true;
     double a = 0, b = 0;
@@ -153,12 +183,8 @@ Result ApplyLayered(Call& c, EditorState& ed, GameObject* g, okay::MeshRenderer*
     std::string why;
     if (const Value* col = c.Get("colour")) { if (!ReadColour(col, mat.base, why)) return Bad("'colour' is {r, g, b}, each from 0 to 1."); }
     else mat.faceColours = mr->mesh.HasFaceColors();   // the model's own paint is the base, and moves into the picture
-    for (const char* key : {"metallic", "roughness"}) {
-        if (!c.Has(key)) continue;
-        double v = 0;
-        if (!FiniteNumber(c.Get(key), v) || v < 0 || v > 1) return Bad(std::string("'") + key + "' is a number from 0 to 1.");
-        (std::string(key) == "metallic" ? mat.metallic : mat.roughness) = (float)v;
-    }
+    Result bad;
+    if (!ReadMetalRough(c, mat.metallic, mat.roughness, bad)) return bad;
     if (c.Has("texture")) {
         const std::string t = c.Str("texture");
         const std::string id = t.empty() ? t : (t.rfind("proc:", 0) == 0 ? t : "proc:" + t);
@@ -206,20 +232,9 @@ Result ApplyLayered(Call& c, EditorState& ed, GameObject* g, okay::MeshRenderer*
     mr->mesh.RefreshNormals();
     const om::LayeredResult res = om::BakeLayeredMaterial(mr->mesh, high.get(), mat, opt);
     if (!res.ok) return Result::Fail(code::Failed, res.error);
-    namespace fs = std::filesystem;
-    std::error_code ec;
-    fs::create_directories(fs::u8path(folder), ec);
-    const std::string stem = c.Str("name", g->name.empty() ? std::string("model") : g->name);
-    Value files = Value::Arr();
-    auto save = [&](const okay::Image& img, const char* suffix, std::string& field) {
-        const std::string path = (fs::u8path(folder) / (stem + suffix)).generic_u8string();
-        if (!img.SavePNG(path)) return false;
-        field = path;
-        files.Push(Value::Str(path));
-        return true;
-    };
-    if (!save(res.albedo, "_colour.png", mr->texture) || !save(res.metalRough, "_orm.png", mr->metallicRoughnessMap) ||
-        !save(res.normal, "_normal.png", mr->normalMap) || !save(res.ao, "_ao.png", mr->aoMap))
+    PictureFiles pics(c, folder, g);
+    if (!pics.Save(res.albedo, "_colour.png", mr->texture) || !pics.Save(res.metalRough, "_orm.png", mr->metallicRoughnessMap) ||
+        !pics.Save(res.normal, "_normal.png", mr->normalMap) || !pics.Save(res.ao, "_ao.png", mr->aoMap))
         return Result::Fail(code::Failed, "A picture could not be written in " + folder + ".");
     // The pictures carry the look (the face colours too, when they were the base); the factors they are multiplied
     // with stay at one.
@@ -232,7 +247,7 @@ Result ApplyLayered(Call& c, EditorState& ed, GameObject* g, okay::MeshRenderer*
     for (std::size_t i = 0; i < mat.layers.size(); ++i)
         layers.Push(Value::Obj().Set("name", Value::Str(mat.layers[i].name)).Set("coverage", R3(i < res.coverage.size() ? res.coverage[i] : 0.0f)));
     return Result::Ok(Value::Obj().Set("preset", Value::Str(c.Has("preset") ? mat.name : std::string())).Set("layers", std::move(layers))
-                          .Set("size", Value::Num(opt.size)).Set("texelsUsed", Value::Num(res.texelsUsed)).Set("files", std::move(files))
+                          .Set("size", Value::Num(opt.size)).Set("texelsUsed", Value::Num(res.texelsUsed)).Set("files", std::move(pics.files))
                           .Set("wrapped", Value::Boolean(wrapped)).Set("texture", Value::Str(mr->texture)));
 }
 
@@ -280,25 +295,14 @@ void modelkit::AddModelMaterialCommands(ModelCommandAdder& r) {
                   if (!res.ok) return res;
                   const std::string folder = ModelFolder(ed);
                   if (folder.empty()) return Result::Fail(code::Refused, "There is no project or saved scene to put the pictures in. Open a project first, or use target vertex_colours.");
-                  namespace fs = std::filesystem;
-                  std::error_code ec;
-                  fs::create_directories(fs::u8path(folder), ec);
-                  const std::string stem = c.Str("name", g->name.empty() ? std::string("model") : g->name);
-                  Value files = Value::Arr();
-                  auto save = [&](const okay::Image& img, const char* suffix, std::string& field) {
-                      if (!img.Valid()) return true;
-                      const std::string path = (fs::u8path(folder) / (stem + suffix)).generic_u8string();
-                      if (!img.SavePNG(path)) return false;
-                      field = path;
-                      files.Push(Value::Str(path));
-                      return true;
-                  };
+                  modelcmd::PictureFiles pics(c, folder, g);
+                  auto save = [&](const okay::Image& img, const char* suffix, std::string& field) { return pics.Save(img, suffix, field); };
                   std::string unused;
                   if (!save(baked.normal, "_normal.png", mr->normalMap) || !save(baked.displacement, "_height.png", mr->heightMap) || !save(baked.ao, "_ao.png", mr->aoMap) ||
                       !save(baked.curvature, "_curvature.png", unused) || !save(baked.thickness, "_thickness.png", unused) || !save(baked.partIds, "_ids.png", unused) ||
                       !save(baked.height, "_gradient.png", unused))
                       return Result::Fail(code::Failed, "A picture could not be written in " + folder + ".");
-                  res.data.Set("files", std::move(files));
+                  res.data.Set("files", std::move(pics.files));
                   return res;
               }, {code::NotFound, code::InvalidParams, code::Failed, code::Refused}));
 
@@ -346,17 +350,13 @@ void modelkit::AddModelMaterialCommands(ModelCommandAdder& r) {
                   }
                   bool wrapped = false;
                   if (const Value* col = c.Get("colour")) {
-                      double rr = 0, gg = 0, bb = 0;
-                      if (!col->IsObject() || !FiniteNumber(col->Get("r"), rr) || !FiniteNumber(col->Get("g"), gg) || !FiniteNumber(col->Get("b"), bb) ||
-                          rr < 0 || rr > 1 || gg < 0 || gg > 1 || bb < 0 || bb > 1) return Bad("'colour' is {r, g, b}, each from 0 to 1.");
-                      mr->color = okay::Color{(float)rr, (float)gg, (float)bb, mr->color.a};
+                      okay::Color rgb;
+                      std::string why;
+                      if (!modelcmd::ReadColour(col, rgb, why)) return Bad("'colour' is {r, g, b}, each from 0 to 1.");
+                      mr->color = okay::Color{rgb.r, rgb.g, rgb.b, mr->color.a};
                   }
-                  for (const char* key : {"metallic", "roughness"}) {
-                      if (!c.Has(key)) continue;
-                      double v = 0;
-                      if (!FiniteNumber(c.Get(key), v) || v < 0 || v > 1) return Bad(std::string("'") + key + "' is a number from 0 to 1.");
-                      (std::string(key) == "metallic" ? mr->metallic : mr->roughness) = (float)v;
-                  }
+                  Result bad;
+                  if (!modelcmd::ReadMetalRough(c, mr->metallic, mr->roughness, bad)) return bad;
                   if (c.Has("texture")) {
                       const std::string t = c.Str("texture");
                       const auto& names = okay::ProcTextureNames();

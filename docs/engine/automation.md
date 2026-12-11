@@ -340,7 +340,7 @@ answers the stretched share and density spread before and after. The `unwrap` op
 marked only` for the old way). `model.bake` gains `curvature`, `thickness`, `ids` and `height` maps (saved, not set on
 the Mesh Renderer). `model.material` with `preset` or `layers` bakes a layered material (`Modeling/MaterialLayers`): a
 base (colour, or the model's own face paint, which then moves into the picture), layers masked by convexity, cavity,
-height, facing, thinness, part names and noise laid in space (`proctex_detail::Noise3`), written to colour,
+height, facing, thinness, part names and noise laid in space (the engine's NoiseField, Math/Noise.hpp), written to colour,
 metal-roughness, normal and AO pictures in Assets and set on the Mesh Renderer. Presets are data in MaterialLayers.cpp.
 
 ## The real picture (round 6)

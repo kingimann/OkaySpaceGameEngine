@@ -10,8 +10,6 @@
 // first use, so they work in the editor, every GPU renderer and the shipped
 // player, and serialize as plain texture strings. All textures are 256x256,
 // seamlessly tileable (noise wraps), and deterministic (same every run).
-// proctex_detail::Noise3 is the noise in space (gradient and cellular) the
-// layered materials (Modeling/MaterialLayers.hpp) lay on a model.
 // ---------------------------------------------------------------------------
 #include "okay/Graphics/Image.hpp"
 #include <cmath>
@@ -78,80 +76,6 @@ inline float Worley(float u, float v, int period, std::uint32_t seed = 0,
     if (outCell) *outCell = cell;
     return best > 1.0f ? 1.0f : best;
 }
-
-// ---- Noise in space (3D), for patterns laid on a model by its surface places, so they run on across the cuts of
-// its picture wrap. Written from the papers, our own code:
-//   Gradient noise: Ken Perlin, "An Image Synthesizer" (SIGGRAPH 1985) and "Improving Noise" (SIGGRAPH 2002): a
-//   pseudo-random gradient at every whole-number point, chosen from the twelve directions to the edges of a cube; the
-//   value at a place is the blend of each of the eight surrounding gradients dotted with the offset from its point,
-//   weighted by the curve 6t^5 - 15t^4 + 10t^3 (flat first and second derivative at 0 and 1). The permutation is our
-//   own, shuffled from `seed` with our hash (no table from the paper). Result about -1..1.
-//   Cellular noise: Steven Worley, "A Cellular Texture Basis Function" (SIGGRAPH 1996): one feature point at a
-//   pseudo-random place in every unit cube; F1 and F2 are the distances to the nearest and second-nearest point.
-struct Noise3 {
-    std::uint8_t perm[512];
-    explicit Noise3(std::uint32_t seed = 0) {
-        for (int i = 0; i < 256; ++i) perm[i] = (std::uint8_t)i;
-        std::uint32_t h = seed * 2654435761u + 0x9E3779B9u;
-        for (int i = 255; i > 0; --i) {   // Fisher-Yates shuffle with our integer hash
-            h ^= h >> 15; h *= 0x2C1B3C6Du; h ^= h >> 12; h *= 0x297A2D39u; h ^= h >> 15;
-            const int j = (int)(h % (std::uint32_t)(i + 1));
-            const std::uint8_t t = perm[i]; perm[i] = perm[j]; perm[j] = t;
-        }
-        for (int i = 0; i < 256; ++i) perm[256 + i] = perm[i];
-    }
-    static float Fade(float t) { return t * t * t * (t * (t * 6.0f - 15.0f) + 10.0f); }
-    static float Grad(int h, float x, float y, float z) {
-        // The twelve cube-edge directions (two of the three axes, each + or -), picked by the low four bits.
-        switch (h & 15) {
-            case 0: return x + y;   case 1: return -x + y;  case 2: return x - y;   case 3: return -x - y;
-            case 4: return x + z;   case 5: return -x + z;  case 6: return x - z;   case 7: return -x - z;
-            case 8: return y + z;   case 9: return -y + z;  case 10: return y - z;  case 11: return -y - z;
-            case 12: return x + y;  case 13: return -y + z; case 14: return -x + y; default: return -y - z;
-        }
-    }
-    int Hash3(int x, int y, int z) const { return perm[perm[perm[x & 255] + (y & 255)] + (z & 255)]; }
-    /// Gradient noise at (x, y, z), about -1..1, 0 at every whole-number point.
-    float Gradient(float x, float y, float z) const {
-        const float fx = std::floor(x), fy = std::floor(y), fz = std::floor(z);
-        const int X = (int)fx, Y = (int)fy, Z = (int)fz;
-        x -= fx; y -= fy; z -= fz;
-        const float u = Fade(x), v = Fade(y), w = Fade(z);
-        auto L = [](float a, float b, float t) { return a + (b - a) * t; };
-        return L(L(L(Grad(Hash3(X, Y, Z), x, y, z), Grad(Hash3(X + 1, Y, Z), x - 1, y, z), u),
-                   L(Grad(Hash3(X, Y + 1, Z), x, y - 1, z), Grad(Hash3(X + 1, Y + 1, Z), x - 1, y - 1, z), u), v),
-                 L(L(Grad(Hash3(X, Y, Z + 1), x, y, z - 1), Grad(Hash3(X + 1, Y, Z + 1), x - 1, y, z - 1), u),
-                   L(Grad(Hash3(X, Y + 1, Z + 1), x, y - 1, z - 1), Grad(Hash3(X + 1, Y + 1, Z + 1), x - 1, y - 1, z - 1), u), v), w);
-    }
-    /// `octaves` of gradient noise, each twice the frequency and half the strength, mapped to 0..1.
-    float Fractal(float x, float y, float z, int octaves = 4) const {
-        float sum = 0, amp = 1, tot = 0, f = 1;
-        for (int o = 0; o < octaves; ++o) {
-            sum += Gradient(x * f + 17.3f * o, y * f - 9.1f * o, z * f + 5.7f * o) * amp;
-            tot += amp; amp *= 0.5f; f *= 2.0f;
-        }
-        const float v = 0.5f + 0.5f * sum / tot * 1.4f;
-        return v < 0 ? 0 : (v > 1 ? 1 : v);
-    }
-    /// Cellular noise: F1 (returned) and F2 (in `f2`) in cell units, and a 0..1 random per nearest cell (`cell`).
-    float Cellular(float x, float y, float z, float* f2 = nullptr, float* cell = nullptr) const {
-        const int X = (int)std::floor(x), Y = (int)std::floor(y), Z = (int)std::floor(z);
-        float best = 1e9f, second = 1e9f, id = 0;
-        for (int dz = -1; dz <= 1; ++dz)
-            for (int dy = -1; dy <= 1; ++dy)
-                for (int dx = -1; dx <= 1; ++dx) {
-                    const int cx = X + dx, cy = Y + dy, cz = Z + dz;
-                    const int h = Hash3(cx, cy, cz);
-                    const float px = cx + perm[(h + 1) & 255] / 255.0f, py = cy + perm[(h + 2) & 255] / 255.0f, pz = cz + perm[(h + 3) & 255] / 255.0f;
-                    const float d = std::sqrt((x - px) * (x - px) + (y - py) * (y - py) + (z - pz) * (z - pz));
-                    if (d < best) { second = best; best = d; id = perm[(h + 4) & 255] / 255.0f; }
-                    else if (d < second) second = d;
-                }
-        if (f2) *f2 = second;
-        if (cell) *cell = id;
-        return best;
-    }
-};
 
 inline Color Lerp(const Color& a, const Color& b, float t) {
     return Color(a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t,

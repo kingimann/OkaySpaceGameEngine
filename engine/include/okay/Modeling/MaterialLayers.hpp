@@ -11,8 +11,8 @@
 //   - The masks come from a bake of the model itself (Bake.hpp BakeTextures with BakeTexels): curvature (sticking out
 //     or hollow), ambient occlusion (closed in), the place (height), the facing, the thickness and the part of every
 //     texel. A mask term is a ramp: 0 below `from`, 1 above `to`, smooth between (to < from turns it round).
-//   - Noise is laid in space, at the texel's place on the model (ProcTexture.hpp proctex_detail::Noise3: gradient
-//     noise from Perlin 1985/2002, cellular noise from Worley 1996), so it runs on across the cuts of the wrap.
+//   - Noise is laid in space, at the texel's place on the model (the engine's one noise library, Math/Noise.hpp
+//     NoiseField: fractal gradient noise and cellular noise), so it runs on across the cuts of the wrap.
 //   - Layers are blended in order over the base: colour, roughness and metal mix by the layer's mask times its
 //     strength; its bump raises a height that becomes the normal map's slope (added to the detailed model's normal map
 //     when there is one).

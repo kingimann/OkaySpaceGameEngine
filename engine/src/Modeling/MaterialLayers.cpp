@@ -1,5 +1,6 @@
 // MaterialLayers.cpp: layered materials baked into a model's pictures (see MaterialLayers.hpp for the method).
 #include "okay/Modeling/MaterialLayers.hpp"
+#include "okay/Math/Noise.hpp"
 #include "okay/Render/ProcTexture.hpp"
 #include <algorithm>
 #include <cmath>
@@ -66,7 +67,13 @@ LayeredResult BakeLayeredMaterial(const Mesh& low, const Mesh* high, const Layer
     surface.Bounds(lo, hi);
     const float size = std::max(1e-6f, std::max(hi.x - lo.x, std::max(hi.y - lo.y, hi.z - lo.z)));
     const float tall = std::max(1e-6f, hi.y - lo.y);
-    const proctex_detail::Noise3 noise(mat.seed);
+    const NoiseField field(mat.seed);
+    // Smooth blotches 0..1 (fractal gradient noise) and cells (cellular noise) laid in space.
+    auto fractal = [&](float x, float y, float z, int octaves) {
+        FractalParams fp;
+        fp.octaves = octaves;
+        return std::clamp(0.5f + 0.7f * field.Fbm3(NoiseType::Perlin, x, y, z, fp), 0.0f, 1.0f);
+    };
     const Image texture = mat.texture.empty() ? Image() : GenerateProcTexture(mat.texture);
 
     std::vector<Color> albedo(n, mat.base);
@@ -84,14 +91,14 @@ LayeredResult BakeLayeredMaterial(const Mesh& low, const Mesh* high, const Layer
             c = Color{c.r * t.r, c.g * t.g, c.b * t.b, 1.0f};
         }
         float wander = 0;
-        if (mat.variation > 0) wander += mat.variation * (noise.Fractal(q.x * mat.variationScale, q.y * mat.variationScale, q.z * mat.variationScale) - 0.5f) * 0.8f;
+        if (mat.variation > 0) wander += mat.variation * (fractal(q.x * mat.variationScale, q.y * mat.variationScale, q.z * mat.variationScale, 4) - 0.5f) * 0.8f;
         if (mat.partVariation > 0) wander += mat.partVariation * 0.25f * PartHash(tx.part[i], mat.seed);
         if (wander != 0) c = Color{std::clamp(c.r * (1 + wander), 0.0f, 1.0f), std::clamp(c.g * (1 + wander), 0.0f, 1.0f), std::clamp(c.b * (1 + wander), 0.0f, 1.0f), 1.0f};
         float h = 0;
         if (mat.grain > 0) {
             const float gs = mat.grainScale;
-            if (mat.cellGrain) { float f2 = 0; const float f1 = noise.Cellular(q.x * gs, q.y * gs, q.z * gs, &f2); h += mat.grain * std::clamp(f2 - f1, 0.0f, 1.0f); }
-            else h += mat.grain * noise.Fractal(q.x * gs, q.y * gs, q.z * gs, 3);
+            if (mat.cellGrain) { const WorleyResult w = field.Worley3(q.x * gs, q.y * gs, q.z * gs); h += mat.grain * std::clamp(w.f2 - w.f1, 0.0f, 1.0f); }
+            else h += mat.grain * fractal(q.x * gs, q.y * gs, q.z * gs, 3);
         }
         float rr = mat.roughness, mm = mat.metallic;
         const float curv = tx.curvature[i], ao = tx.ao[i];
@@ -110,8 +117,8 @@ LayeredResult BakeLayeredMaterial(const Mesh& low, const Mesh* high, const Layer
             if (M.noise.on && m > 0) {
                 const float s = M.noise.scale;
                 float nv;
-                if (M.noise.cellular) nv = std::clamp(noise.Cellular(q.x * s + 31.0f * (float)li, q.y * s, q.z * s), 0.0f, 1.0f);
-                else nv = noise.Fractal(q.x * s + 13.0f * (float)li, q.y * s, q.z * s, M.noise.octaves);
+                if (M.noise.cellular) nv = std::clamp(field.Worley3(q.x * s + 31.0f * (float)li, q.y * s, q.z * s).f1, 0.0f, 1.0f);
+                else nv = fractal(q.x * s + 13.0f * (float)li, q.y * s, q.z * s, M.noise.octaves);
                 m *= M.noise.ramp.At(nv);
             }
             if (M.invert) m = 1.0f - m;

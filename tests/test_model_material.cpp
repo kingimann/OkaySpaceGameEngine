@@ -1,6 +1,6 @@
 // test_model_material.cpp: the surface look of a model (lane E of the modeling expansion): cuts placed by part and on
-// the hidden sides, packing by part, the new bakes (curvature, thickness, part ids, height), noise in space and
-// layered materials with their presets.
+// the hidden sides, packing by part, the new bakes (curvature, thickness, part ids, height) and layered materials
+// with their presets.
 #include "test_framework.hpp"
 #include <Okay.hpp>
 #include "okay/Modeling/Bake.hpp"
@@ -8,7 +8,6 @@
 #include "okay/Modeling/PolyMesh.hpp"
 #include "okay/Modeling/SelectOps.hpp"
 #include "okay/Modeling/UVUnwrap.hpp"
-#include "okay/Render/ProcTexture.hpp"
 #include <cmath>
 #include <map>
 #include <set>
@@ -221,29 +220,6 @@ int main() {
         CHECK(std::fabs(c0.r - c1.r) + std::fabs(c0.g - c1.g) + std::fabs(c0.b - c1.b) > 0.5f);
         CHECK(colours.count({(int)std::lround(c0.r * 20), (int)std::lround(c0.g * 20), (int)std::lround(c0.b * 20)}) == 1);
         CHECK(colours.count({(int)std::lround(c1.r * 20), (int)std::lround(c1.g * 20), (int)std::lround(c1.b * 20)}) == 1);
-    }
-
-    RUN_SUITE("Noise in space: gradient noise (Perlin 1985/2002) and cellular noise (Worley 1996)");
-    {
-        const proctex_detail::Noise3 n(7), n2(7), other(8);
-        float lo = 9, hi = -9;
-        bool zeroAtPoints = true, same = true, differs = false, cellsOk = true;
-        for (int i = 0; i < 4000; ++i) {
-            const float x = (float)(i % 37) * 0.37f, y = (float)(i % 53) * 0.21f, z = (float)i * 0.013f;
-            const float v = n.Gradient(x, y, z);
-            lo = std::min(lo, v); hi = std::max(hi, v);
-            if (v != n2.Gradient(x, y, z)) same = false;
-            if (std::fabs(v - other.Gradient(x, y, z)) > 1e-3f) differs = true;
-            float f2 = 0, cell = 0;
-            const float f1 = n.Cellular(x, y, z, &f2, &cell);
-            if (!(f1 >= 0 && f1 <= f2 && f1 < 1.8f && cell >= 0 && cell <= 1)) cellsOk = false;
-        }
-        for (int i = -3; i <= 3; ++i) if (std::fabs(n.Gradient((float)i, (float)(i * 2), (float)(-i))) > 1e-6f) zeroAtPoints = false;
-        std::printf("  gradient noise range %.2f .. %.2f\n", (double)lo, (double)hi);
-        CHECK(lo >= -1.05f && hi <= 1.05f && lo < -0.3f && hi > 0.3f);
-        CHECK(zeroAtPoints && same && differs && cellsOk);
-        const float f = n.Fractal(0.3f, 0.7f, 0.1f);
-        CHECK(f >= 0 && f <= 1);
     }
 
     RUN_SUITE("Layered materials: wear on the edges, dirt in the hollows, presets as data");

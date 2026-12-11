@@ -232,6 +232,7 @@
 #include <algorithm>
 #include <vector>
 #include "SceneSerializerInternal.hpp"
+#include "okay/Modeling/Multires.hpp"
 
 namespace okay {
 namespace sceneser {
@@ -845,6 +846,21 @@ bool ParseStep(Scene& scene, ParseSession& S, bool clear,
                     if (!in || bn < 0 || !countOk(bn, 6)) return bad("meshbevelw: bad count");
                     mr->mesh.bevelWeights.clear();
                     for (int i = 0; i < bn && in; ++i) { EdgeCrease c; in >> c.a >> c.b >> c.w; if (c.a >= 0 && c.b >= 0 && std::isfinite(c.w) && c.w > 0.0f) { c.w = std::min(c.w, 1.0f); mr->mesh.bevelWeights.push_back(c); } }
+                } else if (field == "meshmask") {
+                    auto* mr = LastOf(go->GetComponents<MeshRenderer>());
+                    if (!mr) mr = go->AddComponent<MeshRenderer>();
+                    int mn = 0; in >> mn;
+                    if (!in || mn < 0 || !countOk(mn, 1)) return bad("meshmask: bad count");
+                    mr->mesh.sculptMask.assign((std::size_t)mn, 0.0f);
+                    for (int i = 0; i < mn && in; ++i) { float v = 0; in >> v; mr->mesh.sculptMask[(std::size_t)i] = std::isfinite(v) ? std::min(std::max(v, 0.0f), 1.0f) : 0.0f; }
+                } else if (field == "meshmultires") {
+                    auto* mr = LastOf(go->GetComponents<MeshRenderer>());
+                    if (!mr) mr = go->AddComponent<MeshRenderer>();
+                    std::string rest; std::getline(in, rest);
+                    auto stack = std::make_shared<modeling::Multires>();
+                    std::string why;
+                    if (!modeling::MultiresFromText(rest, *stack, &why)) return bad("meshmultires: " + why);
+                    mr->mesh.multires = std::move(stack);
                 } else if (field == "meshcreases") {
                     auto* mr = LastOf(go->GetComponents<MeshRenderer>());
                     if (!mr) mr = go->AddComponent<MeshRenderer>();

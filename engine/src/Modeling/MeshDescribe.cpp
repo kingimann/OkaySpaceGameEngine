@@ -8,8 +8,13 @@
 #include "okay/Modeling/PositionKey.hpp"
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
+#include <array>
+#include <functional>
 #include <map>
+#include <tuple>
+#include <unordered_map>
 
 namespace okay::modeling {
 
@@ -43,7 +48,7 @@ void Say(std::string* error, const char* text) { if (error) *error = text; }
 // ---- The polygons, worked out once ---------------------------------------------------------------------
 MeshFaces::MeshFaces(const Mesh& mesh, int maxTriangles) : mesh_(&mesh) {
     const int nt = mesh.TriangleCount();
-    overBudget_ = nt > std::clamp(maxTriangles, 0, (int)Mesh::kMaxTriangles);
+    overBudget_ = nt > std::clamp(maxTriangles, 0, (int)Mesh::kMaxDetailTriangles);
     faceStart_.assign(1, 0);
     if (overBudget_) return;                                     // not walked: a mesh this big would stall the caller
     polygons_ = PolyMesh::FromMesh(mesh, PolyMesh::FromMeshOptions(), &triFace_);
@@ -295,11 +300,394 @@ std::vector<int> Samples(std::vector<int> all, int max) {
 }
 } // namespace
 
+namespace {
+
+// ---- The last three checks (plain geometry; see MeshDescribe.hpp) ----
+Vec3 Corner(const Mesh& m, int t, int k) { return m.vertices[(std::size_t)m.triangles[(std::size_t)t * 3 + k]]; }
+
+// Triangles that are an exact double of an earlier one (the same three places, wound the same way): the later ones.
+// A back-to-back pair (the same places wound the other way) is a two-sided sheet on purpose (a leaf, a card), not a double.
+std::vector<int> DoubledTriangles(const Mesh& m) {
+    Vec3 lo, hi;
+    m.Bounds(lo, hi);
+    const float size = std::max(1e-6f, std::max(hi.x - lo.x, std::max(hi.y - lo.y, hi.z - lo.z)));
+    const double steps = 1e5 / (double)size;
+    std::map<std::array<std::int64_t, 9>, int> seen;
+    std::vector<int> out;
+    for (int t = 0; t < m.TriangleCount(); ++t) {
+        if (!m.TriangleUsable(t)) continue;
+        std::array<PositionKey, 3> k{KeyOfPosition(Corner(m, t, 0), steps), KeyOfPosition(Corner(m, t, 1), steps), KeyOfPosition(Corner(m, t, 2), steps)};
+        // Start the loop at its lowest corner and keep its order, so the winding stays part of the key.
+        auto less = [](const PositionKey& a, const PositionKey& b) { return std::tie(a.x, a.y, a.z) < std::tie(b.x, b.y, b.z); };
+        const int first = less(k[1], k[0]) ? (less(k[2], k[1]) ? 2 : 1) : (less(k[2], k[0]) ? 2 : 0);
+        std::rotate(k.begin(), k.begin() + first, k.end());
+        const std::array<std::int64_t, 9> key{k[0].x, k[0].y, k[0].z, k[1].x, k[1].y, k[1].z, k[2].x, k[2].y, k[2].z};
+        if (!seen.emplace(key, t).second) out.push_back(t);
+    }
+    return out;
+}
+
+// Triangles in one plane, facing the same way, whose insides overlap: they fight for the same place on screen.
+// Back-to-back faces (two parts that touch, a two-sided sheet) face opposite ways and are not counted. Triangles go
+// into buckets by their plane (the unit facing and the distance of the plane from the middle, rounded); within a
+// bucket every pair is tested with the separating-axis test in the plane (the three edge normals of each triangle).
+// Touching along an edge or at a corner is not an overlap: the overlap must be deeper than 1e-4 of the model's size.
+std::vector<int> OverlappingTriangles(const Mesh& m) {
+    const int nt = m.TriangleCount();
+    Vec3 lo, hi;
+    m.Bounds(lo, hi);
+    const float size = std::max(1e-6f, std::max(hi.x - lo.x, std::max(hi.y - lo.y, hi.z - lo.z)));
+    const float eps = size * 1e-4f;
+    const Vec3 mid = (lo + hi) * 0.5f;
+    struct Key { std::int64_t a, b, c, d; bool operator<(const Key& o) const { return std::tie(a, b, c, d) < std::tie(o.a, o.b, o.c, o.d); } };
+    std::map<Key, std::vector<int>> buckets;
+    std::vector<Vec3> normal((std::size_t)nt);
+    for (int t = 0; t < nt; ++t) {
+        if (!m.TriangleUsable(t)) continue;
+        const Vec3 a = Corner(m, t, 0) - mid;
+        Vec3 n = Vec3::Cross(Corner(m, t, 1) - Corner(m, t, 0), Corner(m, t, 2) - Corner(m, t, 0));
+        const float len = n.Magnitude();
+        if (!(len > 1e-12f)) continue;
+        n = n * (1.0f / len);
+        const Vec3 u = n;
+        normal[(std::size_t)t] = n;
+        const double q = 200.0;   // facing to about 0.3 degrees
+        buckets[{(std::int64_t)std::llround(u.x * q), (std::int64_t)std::llround(u.y * q), (std::int64_t)std::llround(u.z * q),
+                 (std::int64_t)std::llround((double)Vec3::Dot(u, a) / (double)(eps * 4.0f))}].push_back(t);
+    }
+    std::vector<char> hit((std::size_t)nt, 0);
+    long long budget = 4000000;
+    auto separated = [&](int s, int t, const Vec3& n) {
+        // Axes: in the plane, perpendicular to each edge of both triangles.
+        for (int which = 0; which < 2; ++which) {
+            const int owner = which == 0 ? s : t;
+            for (int k = 0; k < 3; ++k) {
+                const Vec3 e = Corner(m, owner, (k + 1) % 3) - Corner(m, owner, k);
+                Vec3 axis = Vec3::Cross(n, e);
+                const float len = axis.Magnitude();
+                if (!(len > 1e-12f)) continue;
+                axis = axis * (1.0f / len);
+                float a0 = 1e30f, a1 = -1e30f, b0 = 1e30f, b1 = -1e30f;
+                for (int c = 0; c < 3; ++c) {
+                    // Measured from the model's middle, so a model far from 0,0,0 keeps its small differences.
+                    const float pa = Vec3::Dot(Corner(m, s, c) - mid, axis), pb = Vec3::Dot(Corner(m, t, c) - mid, axis);
+                    a0 = std::min(a0, pa); a1 = std::max(a1, pa); b0 = std::min(b0, pb); b1 = std::max(b1, pb);
+                }
+                if (std::min(a1, b1) - std::max(a0, b0) <= eps) return true;   // apart, or only touching
+            }
+        }
+        return false;
+    };
+    for (const auto& kv : buckets) {
+        const std::vector<int>& list = kv.second;
+        for (std::size_t i = 0; i < list.size() && budget > 0; ++i)
+            for (std::size_t j = i + 1; j < list.size() && budget > 0; ++j, --budget) {
+                const int s = list[i], t = list[j];
+                if (hit[(std::size_t)s] && hit[(std::size_t)t]) continue;
+                if (!separated(s, t, normal[(std::size_t)s])) hit[(std::size_t)s] = hit[(std::size_t)t] = 1;
+            }
+    }
+    std::vector<int> out;
+    for (int t = 0; t < nt; ++t) if (hit[(std::size_t)t]) out.push_back(t);
+    return out;
+}
+
+// Edges (corners joined by place) that two triangles both run in the same direction. `edges` gets their number;
+// the answer is one triangle of each.
+std::vector<int> FlippedNeighbourTriangles(const Mesh& m, int* edges) {
+    Vec3 lo, hi;
+    m.Bounds(lo, hi);
+    const float size = std::max(1e-6f, std::max(hi.x - lo.x, std::max(hi.y - lo.y, hi.z - lo.z)));
+    const double steps = 1e5 / (double)size;
+    std::unordered_map<PositionKey, int, PositionKeyHash> idOf;
+    auto id = [&](const Vec3& p) { return idOf.emplace(KeyOfPosition(p, steps), (int)idOf.size()).first->second; };
+    std::map<std::pair<int, int>, std::vector<int>> runs;   // directed edge -> triangles running it
+    for (int t = 0; t < m.TriangleCount(); ++t) {
+        if (!m.TriangleUsable(t)) continue;
+        const int v[3] = {id(Corner(m, t, 0)), id(Corner(m, t, 1)), id(Corner(m, t, 2))};
+        if (v[0] == v[1] || v[1] == v[2] || v[0] == v[2]) continue;
+        for (int k = 0; k < 3; ++k) runs[{v[k], v[(k + 1) % 3]}].push_back(t);
+    }
+    int count = 0;
+    std::vector<int> out;
+    for (const auto& kv : runs) {
+        // A doubled triangle runs every edge twice the same way: that is an overlap (the row above), not a flip.
+        if (kv.second.size() < 2 || runs.count({kv.first.second, kv.first.first})) continue;
+        ++count;
+        out.push_back(kv.second[1]);
+    }
+    std::sort(out.begin(), out.end());
+    out.erase(std::unique(out.begin(), out.end()), out.end());
+    if (edges) *edges = count;
+    return out;
+}
+
+struct UvStretch {
+    bool hasUvs = false;
+    float angleError = 0.0f;
+    std::vector<int> stretched;
+};
+// Per triangle: picture area / surface area against its piece's ratio (see below); a triangle more than `limit` times
+// off, flat in the picture, or turned over against most of its neighbours in the picture (the triangles that share
+// one of its edges with the same picture places: a fold) counts. A whole piece laid mirrored is fine (box wraps do it). The angle error is the mean absolute
+// difference between each corner's angle on the surface and in the picture.
+UvStretch MeasureUvStretch(const Mesh& m, float limit) {
+    UvStretch r;
+    const bool corner = m.HasCornerUVs();
+    r.hasUvs = corner || m.HasUVs();
+    if (!r.hasUvs) return r;
+    if (!(limit > 1.0f) || !std::isfinite(limit)) limit = 4.0f;
+    const int nt = m.TriangleCount();
+    auto uvOf = [&](int t, int k) { return corner ? m.cornerUVs[(std::size_t)t * 3 + k] : m.uvs[(std::size_t)m.triangles[(std::size_t)t * 3 + k]]; };
+    std::vector<double> area3((std::size_t)nt, 0.0), areaUv((std::size_t)nt, 0.0), aniso((std::size_t)nt, 1.0);
+    double sum3 = 0, sumUv = 0, angleSum = 0;
+    int angleCount = 0, positive = 0, negative = 0;
+    auto angleAt = [](double ax, double ay, double bx, double by) {
+        const double la = std::sqrt(ax * ax + ay * ay), lb = std::sqrt(bx * bx + by * by);
+        if (!(la > 0) || !(lb > 0)) return -1.0;
+        return std::acos(std::clamp((ax * bx + ay * by) / (la * lb), -1.0, 1.0));
+    };
+    for (int t = 0; t < nt; ++t) {
+        if (!m.TriangleUsable(t)) continue;
+        const Vec3 a = Corner(m, t, 0), b = Corner(m, t, 1), c = Corner(m, t, 2);
+        area3[(std::size_t)t] = 0.5 * (double)Vec3::Cross(b - a, c - a).Magnitude();
+        const Vec2 ua = uvOf(t, 0), ub = uvOf(t, 1), uc = uvOf(t, 2);
+        const double signedUv = 0.5 * ((double)(ub.x - ua.x) * (uc.y - ua.y) - (double)(uc.x - ua.x) * (ub.y - ua.y));
+        areaUv[(std::size_t)t] = signedUv;
+        if (signedUv > 0) ++positive; else if (signedUv < 0) ++negative;
+        sum3 += area3[(std::size_t)t];
+        sumUv += std::fabs(signedUv);
+        if (area3[(std::size_t)t] <= 0) continue;
+        {   // How unevenly the wrap stretches this triangle: the ratio of the two singular values of the map from the
+            // triangle's own flat frame to the picture (1 = the same stretch every way; texture stretch as in Sander,
+            // Snyder, Gortler and Hoppe, "Texture Mapping Progressive Meshes", 2001).
+            const Vec3 e1 = b - a, e2 = c - a;
+            const double l1 = e1.Magnitude();
+            const Vec3 x = e1 * (float)(1.0 / l1);
+            const double px2 = Vec3::Dot(e2, x), py2 = (e2 - x * (float)px2).Magnitude();
+            if (l1 > 0 && py2 > 0) {
+                // J * [[l1, px2], [0, py2]] = [[q1x, q2x], [q1y, q2y]]
+                const double q1x = ub.x - ua.x, q1y = ub.y - ua.y, q2x = uc.x - ua.x, q2y = uc.y - ua.y;
+                const double j00 = q1x / l1, j10 = q1y / l1;
+                const double j01 = (q2x - j00 * px2) / py2, j11 = (q2y - j10 * px2) / py2;
+                const double E = j00 * j00 + j10 * j10, F = j00 * j01 + j10 * j11, G = j01 * j01 + j11 * j11;
+                const double root = std::sqrt((E - G) * (E - G) + 4.0 * F * F);
+                const double big = std::sqrt(std::max(0.0, (E + G + root) * 0.5)), small = std::sqrt(std::max(0.0, (E + G - root) * 0.5));
+                aniso[(std::size_t)t] = small > 0 ? big / small : 1e30;
+            }
+        }
+        // Corner angles: on the surface (3D) and in the picture (2D).
+        const Vec3 p[3] = {a, b, c};
+        const Vec2 q[3] = {ua, ub, uc};
+        for (int k = 0; k < 3; ++k) {
+            const Vec3 e1 = p[(k + 1) % 3] - p[k], e2 = p[(k + 2) % 3] - p[k];
+            const double l1 = e1.Magnitude(), l2 = e2.Magnitude();
+            if (!(l1 > 0) || !(l2 > 0)) continue;
+            const double surf = std::acos(std::clamp((double)Vec3::Dot(e1, e2) / (l1 * l2), -1.0, 1.0));
+            const double pic = angleAt(q[(k + 1) % 3].x - q[k].x, q[(k + 1) % 3].y - q[k].y, q[(k + 2) % 3].x - q[k].x, q[(k + 2) % 3].y - q[k].y);
+            if (pic < 0) continue;
+            angleSum += std::fabs(surf - pic) * 180.0 / 3.14159265358979;
+            ++angleCount;
+        }
+    }
+    r.angleError = angleCount ? (float)(angleSum / angleCount) : 0.0f;
+    if (!(sum3 > 0)) return r;
+    const double density = sumUv / sum3;
+    (void)positive; (void)negative;
+    // Neighbours in the picture: triangles that share an edge on the model (its two places, rounded to the model's
+    // size) with the same two picture places (rounded to 1e-6), either way round. Faces of a tiling wrap that only
+    // happen to use the same picture places elsewhere on the model are not neighbours.
+    Vec3 lo, hi;
+    m.Bounds(lo, hi);
+    const double steps = 1e5 / (double)std::max(1e-6f, std::max(hi.x - lo.x, std::max(hi.y - lo.y, hi.z - lo.z)));
+    using EdgeKey = std::array<std::int64_t, 10>;
+    auto uvKey = [&](int t, int k) {
+        const int k2 = (k + 1) % 3;
+        const Vec2 a = uvOf(t, k), b = uvOf(t, k2);
+        const PositionKey pa = KeyOfPosition(Corner(m, t, k), steps), pb = KeyOfPosition(Corner(m, t, k2), steps);
+        EdgeKey e{std::llround((double)a.x * 1e6), std::llround((double)a.y * 1e6), pa.x, pa.y, pa.z,
+                  std::llround((double)b.x * 1e6), std::llround((double)b.y * 1e6), pb.x, pb.y, pb.z};
+        if (std::lexicographical_compare(e.begin() + 5, e.end(), e.begin(), e.begin() + 5)) std::rotate(e.begin(), e.begin() + 5, e.end());
+        return e;
+    };
+    std::map<EdgeKey, std::vector<int>> uvEdges;
+    for (int t = 0; t < nt; ++t) {
+        if (!m.TriangleUsable(t) || areaUv[(std::size_t)t] == 0.0) continue;
+        for (int k = 0; k < 3; ++k) uvEdges[uvKey(t, k)].push_back(t);
+    }
+    auto turnedAgainstNeighbours = [&](int t) {
+        int same = 0, other = 0;
+        for (int k = 0; k < 3; ++k) {
+            const auto it = uvEdges.find(uvKey(t, k));
+            if (it == uvEdges.end()) continue;
+            for (int u : it->second) {
+                if (u == t) continue;
+                ((areaUv[(std::size_t)u] > 0) == (areaUv[(std::size_t)t] > 0) ? same : other) += 1;
+            }
+        }
+        return other > same;
+    };
+    // Pieces of the picture wrap (triangles joined by an edge with the same picture places): each piece is judged
+    // against its own density, so pieces laid at different scales on purpose (a tiling wrap per part) are fine.
+    std::vector<int> piece((std::size_t)nt);
+    for (int t = 0; t < nt; ++t) piece[(std::size_t)t] = t;
+    std::function<int(int)> root = [&](int t) { while (piece[(std::size_t)t] != t) t = piece[(std::size_t)t] = piece[(std::size_t)piece[(std::size_t)t]]; return t; };
+    for (const auto& kv : uvEdges)
+        for (std::size_t i = 1; i < kv.second.size(); ++i) piece[(std::size_t)root(kv.second[i])] = root(kv.second[0]);
+    std::vector<double> piece3((std::size_t)nt, 0.0), pieceUv((std::size_t)nt, 0.0);
+    for (int t = 0; t < nt; ++t) { piece3[(std::size_t)root(t)] += area3[(std::size_t)t]; pieceUv[(std::size_t)root(t)] += std::fabs(areaUv[(std::size_t)t]); }
+    for (int t = 0; t < nt; ++t) {
+        if (!(area3[(std::size_t)t] > sum3 * 1e-9)) continue;   // a face with no area is the zero_area row's
+        const double uv = areaUv[(std::size_t)t];
+        const int p = root(t);
+        const double pieceDensity = piece3[(std::size_t)p] > 0 ? pieceUv[(std::size_t)p] / piece3[(std::size_t)p] : density;
+        const double ratio = pieceDensity > 0 ? std::fabs(uv) / area3[(std::size_t)t] / pieceDensity : 0.0;
+        const bool flatInPicture = std::fabs(uv) <= sumUv * 1e-9;
+        const bool turned = uv != 0.0 && turnedAgainstNeighbours(t);
+        if (flatInPicture || turned || ratio > limit || ratio < 1.0 / limit || aniso[(std::size_t)t] > limit) r.stretched.push_back(t);
+    }
+    return r;
+}
+} // namespace
+
+// ---- High-detail checks (our own geometry) -----------------------------------------------------------------
+namespace {
+// Corners joined by place (1e-5 of a unit), so triangles that meet at a UV seam count as neighbours.
+std::vector<int> WeldIds(const Mesh& m) {
+    std::unordered_map<PositionKey, int, PositionKeyHash> ids;
+    ids.reserve(m.vertices.size() * 2 + 1);
+    std::vector<int> out(m.vertices.size());
+    for (std::size_t i = 0; i < m.vertices.size(); ++i) out[i] = ids.emplace(KeyOfPosition(m.vertices[i], 1e5), (int)ids.size()).first->second;
+    return out;
+}
+// Does the segment p-q cross the inside of triangle a, b, c? (The plane crossing of the segment, then the three
+// edge sides of the crossing point; touching at a corner or along an edge does not count.)
+bool SegmentCrossesTriangle(const Vec3& p, const Vec3& q, const Vec3& a, const Vec3& b, const Vec3& c) {
+    const Vec3 n = Vec3::Cross(b - a, c - a);
+    const float dp = Vec3::Dot(p - a, n), dq = Vec3::Dot(q - a, n);
+    const float scale = n.Magnitude() * ((q - p).Magnitude() + 1e-30f);
+    if (!(scale > 0.0f)) return false;
+    if ((dp > 1e-6f * scale && dq > 1e-6f * scale) || (dp < -1e-6f * scale && dq < -1e-6f * scale)) return false;   // both on one side
+    if (std::fabs(dp - dq) <= 1e-12f * scale) return false;                                                  // in the plane: not judged
+    const float t = dp / (dp - dq);
+    if (t <= 1e-5f || t >= 1.0f - 1e-5f) return false;
+    const Vec3 x = p + (q - p) * t;
+    const float e = 1e-6f * n.SqrMagnitude();
+    return Vec3::Dot(Vec3::Cross(b - a, x - a), n) > e && Vec3::Dot(Vec3::Cross(c - b, x - b), n) > e && Vec3::Dot(Vec3::Cross(a - c, x - c), n) > e;
+}
+// Triangles that pass through another triangle that is not their neighbour (sharing no corner place). A grid of cells
+// about two edges wide; each pair is tested once, in the cell that holds the low corner of the overlap of their boxes.
+std::vector<int> SelfIntersectingTriangles(const Mesh& m, const std::vector<int>& weld, long long maxPairs) {
+    const int nt = m.TriangleCount();
+    std::vector<int> out;
+    if (nt < 2) return out;
+    double edgeSum = 0; long long edges = 0;
+    Vec3 lo, hi;
+    m.Bounds(lo, hi);
+    std::vector<Vec3> bl((std::size_t)nt), bh((std::size_t)nt);
+    for (int t = 0; t < nt; ++t) {
+        const Vec3& a = m.vertices[(std::size_t)m.triangles[(std::size_t)t * 3]];
+        const Vec3& b = m.vertices[(std::size_t)m.triangles[(std::size_t)t * 3 + 1]];
+        const Vec3& c = m.vertices[(std::size_t)m.triangles[(std::size_t)t * 3 + 2]];
+        bl[(std::size_t)t] = Vec3{std::fmin(a.x, std::fmin(b.x, c.x)), std::fmin(a.y, std::fmin(b.y, c.y)), std::fmin(a.z, std::fmin(b.z, c.z))};
+        bh[(std::size_t)t] = Vec3{std::fmax(a.x, std::fmax(b.x, c.x)), std::fmax(a.y, std::fmax(b.y, c.y)), std::fmax(a.z, std::fmax(b.z, c.z))};
+        edgeSum += (double)((b - a).Magnitude() + (c - b).Magnitude() + (a - c).Magnitude()); edges += 3;
+    }
+    const Vec3 ext = hi - lo;
+    float cell = (float)(2.0 * edgeSum / (double)std::max<long long>(1, edges));
+    const float longest = std::fmax(ext.x, std::fmax(ext.y, ext.z));
+    cell = std::fmax(cell, longest / 512.0f);
+    if (!(cell > 0.0f)) return out;
+    auto idx = [&](float v, float o) { return (long long)std::floor((v - o) / cell); };
+    auto key = [](long long x, long long y, long long z) { return ((std::uint64_t)(x & 0x1FFFFF) << 42) | ((std::uint64_t)(y & 0x1FFFFF) << 21) | (std::uint64_t)(z & 0x1FFFFF); };
+    std::unordered_map<std::uint64_t, std::vector<int>> cells;
+    for (int t = 0; t < nt; ++t)
+        for (long long x = idx(bl[(std::size_t)t].x, lo.x); x <= idx(bh[(std::size_t)t].x, lo.x); ++x)
+            for (long long y = idx(bl[(std::size_t)t].y, lo.y); y <= idx(bh[(std::size_t)t].y, lo.y); ++y)
+                for (long long z = idx(bl[(std::size_t)t].z, lo.z); z <= idx(bh[(std::size_t)t].z, lo.z); ++z) cells[key(x, y, z)].push_back(t);
+    std::vector<char> hit((std::size_t)nt, 0);
+    long long pairs = 0;
+    for (const auto& kv : cells) {
+        const std::vector<int>& list = kv.second;
+        for (std::size_t i = 0; i < list.size(); ++i)
+            for (std::size_t j = i + 1; j < list.size(); ++j) {
+                const int s = list[i], u = list[j];
+                const Vec3 ol{std::fmax(bl[(std::size_t)s].x, bl[(std::size_t)u].x), std::fmax(bl[(std::size_t)s].y, bl[(std::size_t)u].y), std::fmax(bl[(std::size_t)s].z, bl[(std::size_t)u].z)};
+                const Vec3 oh{std::fmin(bh[(std::size_t)s].x, bh[(std::size_t)u].x), std::fmin(bh[(std::size_t)s].y, bh[(std::size_t)u].y), std::fmin(bh[(std::size_t)s].z, bh[(std::size_t)u].z)};
+                if (ol.x > oh.x || ol.y > oh.y || ol.z > oh.z) continue;                     // boxes apart
+                if (key(idx(ol.x, lo.x), idx(ol.y, lo.y), idx(ol.z, lo.z)) != kv.first) continue;   // tested in another cell
+                bool shares = false;
+                for (int k = 0; k < 3 && !shares; ++k) for (int l = 0; l < 3; ++l)
+                    if (weld[(std::size_t)m.triangles[(std::size_t)s * 3 + k]] == weld[(std::size_t)m.triangles[(std::size_t)u * 3 + l]]) { shares = true; break; }
+                if (shares) continue;
+                if (++pairs > maxPairs) goto done;
+                const Vec3* A[3]; const Vec3* B[3];
+                for (int k = 0; k < 3; ++k) { A[k] = &m.vertices[(std::size_t)m.triangles[(std::size_t)s * 3 + k]]; B[k] = &m.vertices[(std::size_t)m.triangles[(std::size_t)u * 3 + k]]; }
+                bool cross = false;
+                for (int k = 0; k < 3 && !cross; ++k) cross = SegmentCrossesTriangle(*A[k], *A[(k + 1) % 3], *B[0], *B[1], *B[2]) || SegmentCrossesTriangle(*B[k], *B[(k + 1) % 3], *A[0], *A[1], *A[2]);
+                if (cross) { hit[(std::size_t)s] = 1; hit[(std::size_t)u] = 1; }
+            }
+    }
+done:
+    for (int t = 0; t < nt; ++t) if (hit[(std::size_t)t]) out.push_back(t);
+    return out;
+}
+// Triangles with a corner angle below `degrees` (but with an area: those are zero_area_faces).
+std::vector<int> ThinTriangles(const Mesh& m, float degrees, float minArea) {
+    std::vector<int> out;
+    const float cosLimit = std::cos(degrees * 3.14159265f / 180.0f);
+    for (int t = 0; t < m.TriangleCount(); ++t) {
+        const Vec3 p[3] = {m.vertices[(std::size_t)m.triangles[(std::size_t)t * 3]], m.vertices[(std::size_t)m.triangles[(std::size_t)t * 3 + 1]], m.vertices[(std::size_t)m.triangles[(std::size_t)t * 3 + 2]]};
+        if (Vec3::Cross(p[1] - p[0], p[2] - p[0]).Magnitude() * 0.5f <= minArea) continue;
+        for (int k = 0; k < 3; ++k) {
+            const Vec3 u = p[(k + 1) % 3] - p[k], v = p[(k + 2) % 3] - p[k];
+            const float lu = u.Magnitude(), lv = v.Magnitude();
+            if (lu > 0 && lv > 0 && Vec3::Dot(u, v) / (lu * lv) > cosLimit) { out.push_back(t); break; }
+        }
+    }
+    return out;
+}
+// Corners (joined by place) that stick out of their ring of neighbours: the distance from the middle (mean) of the
+// neighbours is more than `ratio` times the ring's own size (the neighbours' mean distance from that middle). Returns one triangle at each such corner; `count` gets the corners.
+std::vector<int> SpikeTriangles(const Mesh& m, const std::vector<int>& weld, float ratio, int* count) {
+    int nw = 0;
+    for (int w : weld) nw = std::max(nw, w + 1);
+    std::vector<Vec3> at((std::size_t)nw);
+    for (std::size_t i = 0; i < weld.size(); ++i) at[(std::size_t)weld[i]] = m.vertices[i];
+    std::vector<std::vector<int>> nb((std::size_t)nw);
+    std::vector<int> triAt((std::size_t)nw, -1);
+    for (int t = 0; t < m.TriangleCount(); ++t)
+        for (int k = 0; k < 3; ++k) {
+            const int a = weld[(std::size_t)m.triangles[(std::size_t)t * 3 + k]], b = weld[(std::size_t)m.triangles[(std::size_t)t * 3 + (k + 1) % 3]];
+            if (a == b) continue;
+            nb[(std::size_t)a].push_back(b); nb[(std::size_t)b].push_back(a);
+            if (triAt[(std::size_t)a] < 0) triAt[(std::size_t)a] = t;
+        }
+    std::vector<int> out;
+    int n = 0;
+    for (int v = 0; v < nw; ++v) {
+        std::vector<int>& l = nb[(std::size_t)v];
+        std::sort(l.begin(), l.end()); l.erase(std::unique(l.begin(), l.end()), l.end());
+        if (l.size() < 3) continue;
+        Vec3 mean{0, 0, 0}; float ring = 0;
+        for (int o : l) mean += at[(std::size_t)o];
+        mean = mean * (1.0f / (float)l.size());
+        for (int o : l) ring += (at[(std::size_t)o] - mean).Magnitude();
+        ring /= (float)l.size();
+        if (ring > 0 && (at[(std::size_t)v] - mean).Magnitude() > ratio * ring) { ++n; if (triAt[(std::size_t)v] >= 0) out.push_back(triAt[(std::size_t)v]); }
+    }
+    std::sort(out.begin(), out.end()); out.erase(std::unique(out.begin(), out.end()), out.end());
+    if (count) *count = n;
+    return out;
+}
+} // namespace
+
 MeshCheckReport CheckMesh(const Mesh& mesh, const MeshCheckLimits& limits) {
     MeshCheckReport r;
     const int nt = mesh.TriangleCount();
     const int maxSamples = std::clamp(limits.maxSamples, 0, 64);
-    const int budget = std::clamp(limits.maxTriangles, 0, (int)Mesh::kMaxTriangles);
+    const int walkLimit = limits.highDetail ? (int)Mesh::kMaxDetailTriangles : (int)Mesh::kMaxTriangles;
+    const int budget = std::clamp(limits.maxTriangles, 0, walkLimit);
     r.vertices = (int)mesh.vertices.size();
     r.triangles = nt;
     auto add = [&](const char* code, int count, bool passed, std::string message, std::vector<int> where = {}) {
@@ -340,7 +728,7 @@ MeshCheckReport CheckMesh(const Mesh& mesh, const MeshCheckLimits& limits) {
         badPlace);
 
     // A mesh over the engine's own budget is not walked: the report says so on every row it skipped.
-    const bool tooBig = nt > (int)Mesh::kMaxTriangles;
+    const bool tooBig = nt > walkLimit;
     const char* skipped = tooBig ? "Not checked: the model is over the triangle budget."
                         : r.badPositions > 0 ? "Not checked: some corners are not numbers. Fix those first." : nullptr;
     if (skipped) {
@@ -348,7 +736,7 @@ MeshCheckReport CheckMesh(const Mesh& mesh, const MeshCheckLimits& limits) {
     } else {
         const Measurement whole = MeasureMesh(mesh);
         r.size = whole.size; r.volume = whole.volume;
-        const MeshFaces p(mesh);
+        const MeshFaces p(mesh, walkLimit);
         const PolyMesh& pm = p.Polygons();
         r.faces = p.Count();
         std::vector<PolyMesh::Edge> edges;                       // the edges Check walked: not walked a second time here
@@ -434,7 +822,99 @@ MeshCheckReport CheckMesh(const Mesh& mesh, const MeshCheckLimits& limits) {
     add("triangle_budget", nt, nt <= budget,
         nt <= budget ? Words("%d triangles, inside the budget of %d.", nt, budget)
                      : Words("%d triangles, over the budget of %d. Use fewer segments or reduce the model.", nt, budget));
+
+    if (skipped) {
+        for (const char* code : {"overlapping_faces", "flipped_neighbours", "uv_stretch"}) add(code, 0, true, skipped);
+        if (limits.highDetail) for (const char* code : {"self_intersections", "thin_triangles", "spikes"}) add(code, 0, true, skipped);
+        return r;
+    }
+    const std::vector<int> overlap = OverlappingTriangles(mesh);
+    r.overlappingFaces = (int)overlap.size();
+    add("overlapping_faces", r.overlappingFaces, overlap.empty(),
+        overlap.empty() ? "No faces lie on top of each other."
+                        : Words("%d triangles lie on top of another one in the same plane (a doubled face, or two faces fighting for one place: they flicker). Delete one of each pair, or repair.", r.overlappingFaces),
+        overlap);
+    const std::vector<int> flipped = FlippedNeighbourTriangles(mesh, &r.flippedNeighbours);
+    add("flipped_neighbours", r.flippedNeighbours, r.flippedNeighbours == 0,
+        r.flippedNeighbours == 0 ? "Every face points the same way as its neighbours."
+                                 : Words("%d edges join a face to a neighbour that points the other way (one of them is turned over). Use face_out or repair.", r.flippedNeighbours),
+        flipped);
+    const UvStretch uv = MeasureUvStretch(mesh, limits.maxUvStretch);
+    r.hasUvs = uv.hasUvs;
+    r.stretchedUvFaces = (int)uv.stretched.size();
+    r.uvAngleError = uv.angleError;
+    char angle[64];
+    std::snprintf(angle, sizeof angle, "%.1f", (double)uv.angleError);
+    add("uv_stretch", r.stretchedUvFaces, uv.stretched.empty(),
+        !uv.hasUvs ? std::string("No picture wrap to judge (the model has no UVs).")
+        : uv.stretched.empty() ? "The picture wrap is even: no triangle is stretched more than the limit (angles differ by " + std::string(angle) + " degrees on average)."
+                               : Words("%d triangles have a stretched, flat or turned-over picture wrap", r.stretchedUvFaces) + " (angles differ by " + angle +
+                                     " degrees on average). Unwrap again (op unwrap, then pack_uvs).",
+        uv.stretched);
+    if (limits.highDetail) {
+        const std::vector<int> weld = WeldIds(mesh);
+        const std::vector<int> crossing = SelfIntersectingTriangles(mesh, weld, 50000000LL);
+        r.selfIntersecting = (int)crossing.size();
+        add("self_intersections", r.selfIntersecting, crossing.empty(),
+            crossing.empty() ? "No part of the surface passes through another part."
+                             : Words("%d triangles pass through another part of the surface (a fold or a pinch from sculpting). Smooth there, or rebuild the surface (voxel_remesh).", r.selfIntersecting),
+            crossing);
+        const float thinDeg = std::isfinite(limits.thinDegrees) ? std::clamp(limits.thinDegrees, 0.0f, 59.0f) : 1.0f;
+        const float flatLimit = std::isfinite(limits.minFaceArea) ? std::max(0.0f, limits.minFaceArea) : 0.0f;
+        const std::vector<int> thin = ThinTriangles(mesh, thinDeg, flatLimit);
+        r.thinTriangles = (int)thin.size();
+        char deg[32]; std::snprintf(deg, sizeof deg, "%g", (double)thinDeg);
+        add("thin_triangles", r.thinTriangles, thin.empty(),
+            thin.empty() ? std::string("No triangle has a corner sharper than ") + deg + " degrees."
+                         : Words("%d triangles are very thin", r.thinTriangles) + " (a corner under " + deg + " degrees): they shade badly and bake poorly. Smooth, or rebuild with quad_remesh.",
+            thin);
+        int spikes = 0;
+        const float ratio = std::isfinite(limits.spikeRatio) && limits.spikeRatio > 0 ? limits.spikeRatio : 2.0f;
+        const std::vector<int> spikeAt = SpikeTriangles(mesh, weld, ratio, &spikes);
+        r.spikes = spikes;
+        add("spikes", spikes, spikes == 0,
+            spikes == 0 ? std::string("No corner sticks out of the surface around it.")
+                        : Words("%d corners stick out of the surface around them like spikes. Smooth there.", spikes),
+            spikeAt);
+    }
     return r;
+}
+
+MeshRepairReport RepairMesh(Mesh& mesh, bool fillHoles, const MeshCheckLimits& limits) {
+    MeshRepairReport rep;
+    rep.before = CheckMesh(mesh, limits);
+    if (rep.before.badTriangles > 0 || rep.before.badPositions > 0 || mesh.TriangleCount() > (int)Mesh::kMaxTriangles) {
+        rep.after = rep.before;
+        rep.left.push_back("The model has damaged numbers or is over the budget; it was not changed. Bring it in again.");
+        return rep;
+    }
+    // Triangles to drop: no area, or an exact double (same three places, either way round) of an earlier one.
+    auto dropWhere = [&](const std::vector<int>& tris) {
+        if (tris.empty()) return;
+        std::vector<char> gone((std::size_t)mesh.TriangleCount(), 0);
+        for (int t : tris) gone[(std::size_t)t] = 1;
+        std::vector<int> drop;
+        for (int t = 0; t < mesh.TriangleCount(); ++t) if (gone[(std::size_t)t]) drop.push_back(t);
+        mesh.DeleteFaces(drop);
+    };
+    const std::vector<int> flat = SelectByArea(mesh, 0.0f, std::max(0.0f, limits.minFaceArea));
+    rep.removedFlatFaces = (int)flat.size();
+    dropWhere(flat);
+    const std::vector<int> doubles = DoubledTriangles(mesh);
+    rep.removedOverlaps = (int)doubles.size();
+    dropWhere(doubles);
+    const Mesh::RepairReport fix = mesh.Repair(1e-5f, fillHoles);
+    rep.weldedCorners = fix.mergedVerts;
+    rep.turnedFaces = fix.flippedFaces;
+    rep.filledHoles = fix.holesFilled;
+    if (rep.weldedCorners) rep.done.push_back(Count(rep.weldedCorners, "corner was joined to another at the same place.", "corners were joined to others at the same place."));
+    if (rep.removedFlatFaces) rep.done.push_back(Count(rep.removedFlatFaces, "triangle with no area was removed.", "triangles with no area were removed."));
+    if (rep.removedOverlaps) rep.done.push_back(Count(rep.removedOverlaps, "doubled triangle was removed.", "doubled triangles were removed."));
+    if (rep.turnedFaces) rep.done.push_back(Count(rep.turnedFaces, "triangle was turned to point out.", "triangles were turned to point out."));
+    if (rep.filledHoles) rep.done.push_back(Count(rep.filledHoles, "hole was filled.", "holes were filled."));
+    rep.after = CheckMesh(mesh, limits);
+    for (const MeshCheckRow& row : rep.after.checks) if (!row.passed) rep.left.push_back(row.message);
+    return rep;
 }
 
 const MeshCheckRow* MeshCheckReport::Find(const std::string& code) const {

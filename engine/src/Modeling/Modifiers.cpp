@@ -396,7 +396,7 @@ static bool ApplyModifierImpl(const Mesh& in, const MeshModifier& mod, const Mod
             for (Vec3& v : cutter.vertices) v = m.MultiplyPoint(v);
             const Mesh::BoolOp op = mod.boolOp == 0 ? Mesh::BoolOp::Union
                                   : mod.boolOp == 2 ? Mesh::BoolOp::Intersect : Mesh::BoolOp::Difference;
-            Mesh r = Mesh::Boolean(in, cutter, op, std::max(0.005f, mod.voxel));
+            Mesh r = Mesh::Boolean(in, cutter, op);
             if (r.vertices.empty() && op != Mesh::BoolOp::Intersect) {
                 if (error) *error = "The boolean produced nothing";
                 return false;

@@ -11,6 +11,9 @@
 //   AutomationModelBuild.cpp        model.build, model.measure and the sculpt recipes
 //   AutomationModelRecipe.cpp       recipes as data, parts and features: model.recipe.*, model.part.*, model.feature.*
 //   AutomationModelModifiers.cpp    the modifier stack: model.modifier.*
+//   AutomationModelCurves.cpp       curves and surfaces from them, constraints: model.curve.*, model.constrain, model.shape's
+//                                   loft / sweep / revolve / patch / skin
+//   AutomationModelGeometry.cpp     exact booleans and volumes: model.cut, model.join, model.blob
 // These helpers were the top of AutomationModeling.cpp; they are unchanged. Internal to those files.
 // Written on those APIs; the only logic here is reading JSON and writing JSON. Our own code and names.
 #include "AutomationEditor.hpp"
@@ -577,6 +580,10 @@ void AddModelOrganicCommands(ModelCommandAdder& r);     ///< AutomationModelOrga
 void AddModelGameReadyCommands(ModelCommandAdder& r);   ///< AutomationModelGameReady.cpp
 void AddModelRecipeCommands(ModelCommandAdder& r);      ///< AutomationModelRecipe.cpp (model.recipe.*, model.part.*, model.feature.*)
 void AddModelModifierCommands(ModelCommandAdder& r);    ///< AutomationModelModifiers.cpp (model.modifier.*)
+void AddModelCurveCommands(ModelCommandAdder& r);       ///< AutomationModelCurves.cpp (model.curve.*, model.constrain)
+/// The curve objects of the open scene by name, for model.shape's loft, sweep and patch (AutomationModelCurves.cpp).
+modelcmd::CurveLookup SceneCurves(EditorState& ed);
+void AddModelGeometryCommands(ModelCommandAdder& r);    ///< AutomationModelGeometry.cpp
 
 } // namespace modelkit
 

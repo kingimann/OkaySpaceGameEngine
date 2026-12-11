@@ -99,6 +99,76 @@ side 0.89, top 0.72: the hand-typed front and top outlines ask for different boo
 one mesh), and editability because a recipe edit rebuilds only the parts it changes. The cat, the unfamiliar five and
 the other stand-ins were not rewritten (not done: their outlines need more shaping work than this round had).
 
+## After lane C (curves, constraints, deform, 2026-12-11)
+
+Same harness, same machine, on lane C's branch (on top of lane B). Before any model was rewritten, the new curve
+code (the sweep under pipes now uses double-reflection frames) left the result unchanged: 45 models, 7 passed, average
+0.768. Two models were then rewritten with the new shapes, each one model.recipe.make call with one model.recipe.edit
+as its change: the potted plant (the pot and the foliage as `revolve` shapes, the foliage given a slight `lattice` twist
+as a part step) and the harp (the sound box as a `loft` through four sections that narrow toward the neck, the neck as
+a `sweep` with a scale list). Result: **45 models, 8 passed, average 0.772**. The potted plant passes (0.80 to 0.91:
+integrity 1.00, outlines 0.90); the harp scores 0.84 (was 0.79; its parts are now sound, integrity 1.00) but still misses
+the outline gate (front 0.72, side 0.85, top 0.56: its hand-typed side and top outlines ask for opposite slants of the
+sound box, so mirroring it trades one for the other). `OKAY_BENCH_ONLY=id,id` builds and scores only those models while
+working on them. Not done: the vehicles, the palm, the boots and the other stand-ins were not rewritten with the new
+shapes in this round.
+
+## After lane D (organic modeling and rigging, 2026-12-11)
+
+Same harness, same machine. The humans and animals are now made with `model.character.make` (our own base meshes of
+four-sided faces, shape targets mixed by sliders and presets, the plan's skeleton with heat weights and the skin
+blending the bend test picks); their edit is one `model.target.mix` (a bigger head; a longer tail). The soldier is the
+average adult in a fitted shirt, boots and a cap (`model.character.dress`). The oak is the tree template's new
+`grown` start (branches by space colonisation). `model.rig.test` now exists, so the deformation gate is judged. Two
+harness fixes: the deformation measure runs `model.rig.test` on every skinned object, and the combined mesh keeps
+its polygons (Mesh::Combine into an empty mesh dropped `polyFace`, so the topology measure saw triangles where the
+model has four-sided faces).
+
+Before (lane B's run): **45 models, 7 passed, average 0.77**; humans 0/5 at 0.73, animals 0/5 at 0.63, vegetation 0/5 at
+0.73, clothing 4/5 at 0.87. After: **45 models, 7 passed, average 0.81**; humans 0/5 at 0.85, animals 0/5 at 0.85,
+vegetation 0/5 at 0.75, clothing 4/5 at 0.87 (unchanged: the clothing rows are lane B's garments).
+
+| Category | Model | Pass | Score | Integrity | Proportions | Silhouette | Materials | Game ready | Edit | Tris | Cmds | Failing gates |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| humans | adult_standing | no | 0.87 | 1.00 | 1.00 | 0.67 | 0.50 | 0.80 | 1.00 | 14944 | 6 | silhouette |
+| humans | child | no | 0.87 | 1.00 | 1.00 | 0.69 | 0.50 | 0.80 | 1.00 | 14944 | 6 | silhouette |
+| humans | heavy_adult | no | 0.81 | 0.83 | 0.80 | 0.74 | 0.50 | 0.80 | 1.00 | 14944 | 6 | integrity, proportions, silhouette, deformation |
+| humans | elderly | no | 0.87 | 1.00 | 1.00 | 0.69 | 0.50 | 0.80 | 1.00 | 14944 | 6 | silhouette |
+| humans | armoured_soldier | no | 0.82 | 1.00 | 1.00 | 0.55 | 0.50 | 0.60 | 1.00 | 30304 | 21 | silhouette, game_ready, deformation |
+| animals | dog | no | 0.85 | 1.00 | 1.00 | 0.67 | 0.50 | 0.60 | 1.00 | 14336 | 6 | silhouette |
+| animals | horse | no | 0.85 | 1.00 | 1.00 | 0.59 | 0.50 | 0.80 | 1.00 | 14336 | 6 | silhouette |
+| animals | cat | no | 0.85 | 1.00 | 1.00 | 0.58 | 0.50 | 0.80 | 1.00 | 14336 | 6 | silhouette |
+| animals | bird_perched | no | 0.81 | 1.00 | 1.00 | 0.66 | 0.50 | 0.60 | 1.00 | 10880 | 6 | topology, silhouette, deformation |
+| animals | fish | no | 0.87 | 1.00 | 1.00 | 0.68 | 0.50 | 0.80 | 1.00 | 5632 | 6 | silhouette |
+| vegetation | oak | no | 0.71 | 0.50 | 1.00 | 0.56 | 0.75 | 0.60 | 1.00 | 7160 | 5 | integrity, silhouette |
+| vegetation | pine | no | 0.71 | 0.67 | 0.67 | 0.73 | 0.75 | 0.60 | 1.00 | 210 | 5 | integrity, proportions, silhouette |
+| vegetation | palm | no | 0.71 | 0.83 | 1.00 | 0.32 | 0.75 | 0.40 | 1.00 | 344 | 5 | integrity, silhouette |
+| vegetation | bush | no | 0.84 | 0.83 | 1.00 | 0.84 | 1.00 | 0.40 | 1.00 | 192 | 5 | integrity |
+| vegetation | potted_plant | no | 0.80 | 0.83 | 1.00 | 0.78 | 0.75 | 0.40 | 1.00 | 236 | 5 | integrity, silhouette |
+| clothing | t_shirt | yes | 0.87 | 1.00 | 1.00 | 0.88 | 0.50 | 0.80 | 1.00 | 36 | 11 | - |
+| clothing | trousers | yes | 0.87 | 1.00 | 1.00 | 0.88 | 0.50 | 0.80 | 1.00 | 36 | 11 | - |
+| clothing | jacket | yes | 0.88 | 1.00 | 1.00 | 0.92 | 0.50 | 0.80 | 1.00 | 48 | 14 | - |
+| clothing | boots | no | 0.86 | 1.00 | 1.00 | 0.80 | 0.50 | 0.80 | 1.00 | 48 | 14 | silhouette |
+| clothing | hat | yes | 0.86 | 1.00 | 1.00 | 0.87 | 0.50 | 0.60 | 1.00 | 204 | 8 | - |
+
+What it says: the adult, child, elderly, dog, horse, cat and fish now pass every gate except the outline (overlap 0.58
+to 0.69 against our coarse hand-typed outlines, which draw, for example, a head a third as wide as the body); they are
+closed, made of four-sided faces, in their real size ranges, keep every joint bent 90 degrees, and their one edit
+leaves every other part exactly where it was. Still failing more: the heavy adult (arms pass through the body at rest,
+13 of 14 joints, wider than its range), the soldier (two models' triangles add up past the 15,000 budget; 6 of the 56 joints of its four skins (body and
+three garments) fail the bend test), the eagle (7 of 14 joints lose more than 10% of their volume) and the trees (grown
+branches are separate tubes that pass through each other where they join; the other four trees are unchanged).
+
+## Lanes A, C and D together (2026-12-11)
+
+Same harness, on the branch that joins lanes A, C and D on top of main (lane B merged as #1738), built with -O1.
+Result: **45 models, 8 passed, average 0.811** (lane C alone: 8, 0.772; lane D alone: 7, 0.81). By category: humans
+0/5 at 0.85, animals 0/5 at 0.85, vehicles 0/5 at 0.76, furniture 1/5 at 0.83, buildings 2/5 at 0.81, machinery 0/5 at
+0.80, vegetation 1/5 at 0.77, clothing 4/5 at 0.87, unfamiliar 0/5 at 0.77. The passes are the dining chair, the shop
+front, the stone tower, the potted plant, the t-shirt, the trousers, the jacket and the hat. Lane A's exact boolean and
+crossing repair are not used by the recipes yet (`OKAY_BENCH_REPAIR=1` runs model.repair on every part first, to measure
+it; not run for this table), so the many integrity failures from parts passing through each other are unchanged.
+
 ## What it says (in plain words)
 
 - Only the stone tower passes. Most models fail on two things: **parts that pass through each other** (32 of 45
@@ -123,5 +193,5 @@ the other stand-ins were not rewritten (not done: their outlines need more shapi
 
 ## Not done yet
 
-model.inspect (MV-14), model.fix (MV-15), the new check rows (MV-16), model.rig.test (M-40), answer bytes per model
+model.inspect (MV-14), model.fix (MV-15), the new check rows (MV-16), answer bytes per model
 are recorded but not gated, and the benchmark is not yet the gate for any tracker row turning Tested.

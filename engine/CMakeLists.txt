@@ -551,13 +551,20 @@ add_library(okay_engine
     src/Modeling/ModelOpsRowsSculpt.cpp
     src/Modeling/ModelOpsRowsGeometry.cpp
     src/Modeling/ModelOpsRowsLooks.cpp
+    src/Modeling/ModelOpsRowsCurves.cpp
     src/Modeling/MeshDescribe.cpp
     src/Modeling/Bake.cpp
     src/Modeling/ModelViews.cpp
     src/Modeling/ScreenSelect.cpp
     src/Modeling/MeshLibrary.cpp
     src/Modeling/Curve.cpp
+    src/Modeling/CurveSurfaces.cpp
+    src/Modeling/Constraints.cpp
+    src/Modeling/Deform.cpp
     src/Modeling/Remesh.cpp
+    src/Modeling/Predicates.cpp
+    src/Modeling/Boolean.cpp
+    src/Modeling/Volume.cpp
     src/Modeling/Sculpt.cpp
     src/Modeling/Multires.cpp
     src/Modeling/PolyMesh.cpp
@@ -575,6 +582,7 @@ add_library(okay_engine
     src/Modeling/GuidedProps.cpp
     src/Modeling/GuidedHuman.cpp
     src/Modeling/GuidedRig.cpp
+    src/Modeling/Morph.cpp                  # body plans, base meshes, shape targets, fitted clothing (M-42 to M-44)
     src/Components/LODGroup.cpp
     src/Render/Visibility.cpp
     src/Render/SurfaceRaycast.cpp

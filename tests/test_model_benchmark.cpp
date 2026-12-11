@@ -12,7 +12,8 @@
 //                 every slot has a colour
 //   game ready    triangle budget per category and 3 levels of detail below the full one (gate), LOD outlines 0.95 /
 //                 0.90 / 0.80, collision boxes at most 25% over the model, pivot at the foot centre
-//   deformation   (rigged models) needs model.rig.test (tracker M-40), which does not exist yet    gate: fails
+//   deformation   (rigged models) model.rig.test: every joint bent 90 degrees keeps its volume within 10% and adds no
+//                 crossing face                                                                    gate
 //   editability   one recipe change (model.template.set, or model.apply on one part): faces of the parts it should not
 //                 touch stay where they were (share >= 0.95)                                        gate
 //   appearance    (no gate) smooth shading where round, colour set
@@ -33,6 +34,7 @@
 
 #include "okay/Components/LODGroup.hpp"
 #include "okay/Components/MeshRenderer.hpp"
+#include "okay/Components/SkinnedMesh.hpp"
 #include "okay/Core/Game.hpp"
 #include "okay/Core/Log.hpp"
 #include "okay/Core/StringUtil.hpp"
@@ -107,7 +109,8 @@ Mesh Combined(GameObject* root, const std::vector<GameObject*>& objects, int lod
         if (!m.HasParts()) m.SetWholePart(g->name);
         for (Vec3& v : m.vertices) v = root->transform->InverseTransformPoint(g->transform->TransformPoint(v));
         m.normals.clear();
-        all.Combine(m);
+        if (all.vertices.empty()) all = std::move(m);   // the first one whole (Combine into an empty mesh drops polyFace)
+        else all.Combine(m);
     }
     return all;
 }
@@ -429,14 +432,29 @@ struct Scorer {
         x.note = buf;
     }
 
-    void Deformation(bool rigged) {
+    void Deformation(bool rigged, const std::vector<GameObject*>& objects) {
         Measure& x = card.Get("deformation");
         x.applies = rigged;
         if (!rigged) return;
-        // Bending each joint and measuring volume and crossing faces needs model.rig.test (tracker M-40): not built yet.
-        x.score = automation::Commands().Find("model.rig.test") ? 0.5f : 0.0f;
-        x.gatePassed = false;
-        x.note = "no model.rig.test yet (M-40)";
+        // model.rig.test on every skinned object: each joint bent 90 degrees, volume kept within 10%, no new crossing faces.
+        int tested = 0, passed = 0, crossings = 0, skins = 0;
+        double worst = 0;
+        bool ran = true;
+        for (GameObject* g : objects) {
+            if (!g->GetComponent<SkinnedMesh>()) continue;
+            ++skins;
+            const Result r = Run("model.rig.test", Value::Obj().Set("object", Value::Str(g->Guid())));
+            if (!r.ok) { ran = false; continue; }
+            tested += (int)Num(r.data.Get("tested"));
+            if (const Value* js = r.data.Get("joints")) for (const Value& j : js->array) if (j.Get("passed") && j.Get("passed")->boolean) ++passed;
+            crossings += (int)Num(r.data.Get("newCrossings"));
+            worst = std::max(worst, Num(r.data.Get("worstVolumeChange")));
+        }
+        x.score = tested ? (float)passed / (float)tested : 0.0f;
+        x.gatePassed = ran && skins > 0 && tested > 0 && passed == tested;
+        char buf[128];
+        std::snprintf(buf, sizeof buf, "%d/%d joints keep their shape bent 90 degrees (worst volume %.1f%%, %d new crossing faces)%s", passed, tested, worst * 100.0, crossings, skins ? "" : "; no skin");
+        x.note = buf;
     }
 
     void Appearance(const std::vector<GameObject*>& objects) {
@@ -509,6 +527,14 @@ Card BuildAndScore(Driver& d, const std::string& category, int budget, const Val
     }
     // The finish every model gets (counted as its commands): picture wrap on every part, then levels of detail.
     const bool finish = !spec.Get("finish") || !spec.Get("finish")->IsBool() || spec.Get("finish")->boolean;
+    // OKAY_BENCH_REPAIR=1: run model.repair (which cuts parts that pass through each other) on every part first, to
+    // measure what the repair fixes; not part of the scored recipe.
+    const bool repairFirst = std::getenv("OKAY_BENCH_REPAIR") != nullptr;
+    if (repairFirst)
+        for (GameObject* g : objects) {
+            const Result r = sc.Run("model.repair", Value::Obj().Set("object", Value::Str(g->Guid())));
+            if (r.ok && r.data.Get("left")) for (const Value& l : r.data.Get("left")->array) std::printf("    repair left: %s\n", Str(&l).c_str());
+        }
     if (finish)
         for (GameObject* g : objects) {
             sc.Run("model.apply", Value::Obj().Set("object", Value::Str(g->Guid())).Set("op", Value::Str("unwrap")));
@@ -533,7 +559,7 @@ Card BuildAndScore(Driver& d, const std::string& category, int budget, const Val
     sc.Silhouette(all);
     sc.Materials(objects);
     sc.GameReady(root, objects, all);
-    sc.Deformation(rigged);
+    sc.Deformation(rigged, objects);
     sc.Appearance(objects);
     SavePictures(card, all);
     // Editability last (it changes the model): one change, and the parts it should not touch must stay.
@@ -656,7 +682,8 @@ void Fixtures(Driver& d) {
     Card b = BuildAndScore(d, "fixture", 5000, bad);
     PrintNotes(b);
     CHECK(b.built);
-    CHECK(!b.Get("integrity").gatePassed && b.Get("integrity").note.find("open_edges") != std::string::npos);
+    if (!std::getenv("OKAY_BENCH_REPAIR"))   // (with the repair run first, its hole is filled)
+        CHECK(!b.Get("integrity").gatePassed && b.Get("integrity").note.find("open_edges") != std::string::npos);
     CHECK(!b.Get("proportions").gatePassed && b.Get("proportions").score == 0.0f);
     CHECK(!b.Get("silhouette").gatePassed && b.Get("silhouette").score < g.Get("silhouette").score);
     CHECK(!b.Get("editability").gatePassed);   // no edit given
@@ -690,6 +717,12 @@ void Benchmark(Driver& d) {
         if (!list) continue;
         const int budget = (int)Num(doc.Get("budget"), 5000);
         for (const Value& spec : list->array) {
+            // OKAY_BENCH_ONLY=id,id: build and score only those models (for working on a few; the full run checks all 45).
+            if (const char* only = std::getenv("OKAY_BENCH_ONLY")) {
+                const std::string ids = std::string(",") + only + ",";
+                const Value* idv = spec.Get("id");
+                if (!idv || !idv->IsString() || ids.find("," + idv->string + ",") == std::string::npos) { ++models; continue; }
+            }
             Card c = BuildAndScore(d, cat, budget, spec);
             PrintNotes(c);
             // The harness's own check: the recipe's commands run (a recipe that no longer builds is a data error).

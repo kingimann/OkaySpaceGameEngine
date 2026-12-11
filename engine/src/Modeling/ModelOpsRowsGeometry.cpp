@@ -1,6 +1,8 @@
 // ModelOpsRowsGeometry.cpp: retopology and optimizing (fewer triangles, remeshing, holes, facing) and combining two models.
 // Rows of the one ModelOps table (ModelOps.hpp); ModelOps.cpp gathers them in order (ModelOpsRows.hpp).
 #include "ModelOpsRows.hpp"
+#include "okay/Modeling/Boolean.hpp"
+#include "okay/Modeling/Volume.hpp"
 
 namespace okay::modeling::oprows {
 
@@ -50,10 +52,21 @@ void AddRemeshRows(std::vector<ModelOpDef>& t) {
         t.push_back(std::move(d));
     }
     {
-        ModelOpDef d = Row("voxel_remesh", "Rebuild from blocks", "Rebuild the whole surface from small blocks of one size: closes holes and joins overlapping parts into one closed shell. Picture wrap, slots and colours are not kept.", N::Nothing,
-            {Len("size", "Block size", "The size of the blocks, in units (at most 64 a side; a big model gets bigger blocks).", 0.001, 100, 0.05, 0.04)},
+        ModelOpDef d = Row("voxel_remesh", "Rebuild from a volume", "Rebuild the whole surface from the model's volume on a grid of one cell size: closes holes and joins overlapping parts into one closed shell. sharp keeps flat sides, edges and corners sharp (dual contouring); smooth rounds them; blocks gives the old blocky look. Picture wrap, slots and colours are not kept.", N::Nothing,
+            {Len("size", "Cell size", "The size of the grid's cells, in units (at most 256 a side, or 64 for blocks; a big model gets bigger cells and the result says the size used).", 0.001, 100, 0.05, 0.02),
+             Pick(U::Choice, "mode", "Surface", "sharp: flat sides and sharp edges stay sharp. smooth: a rounded surface. blocks: cubes, as the old rebuild.", {"sharp", "smooth", "blocks"}, 0)},
             [](Mesh& m, const ModelOpCall& c, std::string& msg) {
-                Mesh out = Mesh::VoxelRemesh(m, c.F("size"), 64);
+                Mesh out;
+                if (c.Int("mode") == 2) out = Mesh::VoxelRemesh(m, c.F("size"), 64);
+                else {
+                    VolumeOptions o;
+                    o.cell = c.F("size");
+                    o.maxCells = 256;
+                    o.sharp = c.Int("mode") == 0;
+                    VolumeReport rep;
+                    out = RemeshByVolume(m, o, &rep);
+                    if (!out.triangles.empty()) msg = "Rebuilt from cells " + Num(rep.cell) + " wide: " + std::to_string(out.TriangleCount()) + " triangles.";
+                }
                 if (out.triangles.empty()) { msg = "The model has no inside to rebuild (it may be open or flat)."; return false; }
                 CarryHiddenFaces(out, m);
                 m = std::move(out);
@@ -62,6 +75,53 @@ void AddRemeshRows(std::vector<ModelOpDef>& t) {
         d.dropsSurfaceData = true;
         t.push_back(std::move(d));
     }
+    {
+        ModelOpDef d = Row("offset", "Grow or shrink", "Move the whole surface out (a positive distance) or in (negative) by the same distance everywhere, rebuilt as one closed surface from the model's volume: corners round off when growing and stay sharp when shrinking; parts that pass into each other join. Picture wrap, slots and colours are not kept.", N::Nothing,
+            {Len("distance", "Distance", "How far the surface moves, in units: + grows, - shrinks.", -100, 100, 0.02, 0.02),
+             Len("detail", "Cell size", "The grid's cell size, in units (0 = a third of the distance, at least 1/200 of the model).", 0, 100, 0),
+             Pick(U::Choice, "mode", "Surface", "sharp: flat sides and edges stay sharp where they can. smooth: rounded.", {"sharp", "smooth"}, 0)},
+            [](Mesh& m, const ModelOpCall& c, std::string& msg) {
+                const float dist = c.F("distance");
+                if (dist == 0) { msg = "A distance of 0 changes nothing."; return false; }
+                Vec3 lo, hi;
+                m.Bounds(lo, hi);
+                const Vec3 ext = hi - lo;
+                const float longest = std::max(ext.x, std::max(ext.y, ext.z)) + 2 * std::max(0.0f, dist);
+                VolumeOptions o;
+                o.cell = c.F("detail") > 0 ? c.F("detail") : std::max(std::fabs(dist) / 3.0f, longest / 200.0f);
+                o.maxCells = 256;
+                o.sharp = c.Int("mode") == 0;
+                VolumeReport rep;
+                Mesh out = OffsetMesh(m, dist, o, &rep);
+                if (out.triangles.empty()) { msg = dist < 0 ? "Nothing is left: the model is thinner than twice that distance everywhere." : "The model has no inside to grow (it may be open or flat)."; return false; }
+                CarryHiddenFaces(out, m);
+                m = std::move(out);
+                msg = std::string(dist > 0 ? "Grown" : "Shrunk") + " by " + Num(std::fabs(dist)) + " units (cells " + Num(rep.cell) + " wide): " + std::to_string(m.TriangleCount()) + " triangles.";
+                return true;
+            });
+        d.dropsSurfaceData = true;
+        t.push_back(std::move(d));
+    }
+    t.push_back(Row("hollow_solid", "Hollow out a solid", "Make a closed solid hollow: the outside stays exactly as it is and an inner wall is made at the given thickness inside it (where the solid is thinner than two walls it stays solid), with optional drain holes through the bottom (for printing). Not the same as Make hollow (hollow), which gives a thin surface a thickness.", N::Nothing,
+        {Len("thickness", "Wall", "The wall's thickness, in units.", 0.0001, 100, 0.02, 0.05),
+         Val(U::Count, "holes", "Drain holes", "0, 1 or 2 holes through the bottom into the hollow.", 0, 2, 0),
+         Len("hole_radius", "Hole radius", "The drain holes' radius (0 = the wall's thickness).", 0, 100, 0),
+         Len("detail", "Cell size", "The inner wall's grid cell size (0 = a third of the wall, at least 1/256 of the model).", 0, 100, 0)},
+        [](Mesh& m, const ModelOpCall& c, std::string& msg) {
+            HollowOptions o;
+            o.thickness = c.F("thickness");
+            o.drainHoles = c.Int("holes");
+            o.drainRadius = c.F("hole_radius");
+            o.cell = c.F("detail");
+            HollowReport rep;
+            Mesh out = HollowSolid(m, o, &rep);
+            if (!rep.ok) { msg = rep.note; return false; }
+            CarryHiddenFaces(out, m);
+            m = std::move(out);
+            msg = "Hollowed: the wall is " + Num(rep.meanWall) + " units on average (thinnest " + Num(rep.minWall) + "); " + Num(rep.innerVolume) + " of " + Num(rep.outerVolume) +
+                  " cubic units are now empty" + (o.drainHoles ? ", " + std::to_string(rep.drainHoles) + " drain holes." : ".");
+            return true;
+        }));
     t.push_back(Row("fill_holes", "Fill holes", "Close every hole (a loop of open edges) with new faces that point the same way as their neighbours.", N::Nothing, {},
         [](Mesh& m, const ModelOpCall&, std::string& msg) {
             const int n = m.FillHoles();
@@ -78,24 +138,24 @@ void AddRemeshRows(std::vector<ModelOpDef>& t) {
 
 void AddBooleanRows(std::vector<ModelOpDef>& t) {
     {
-        ModelOpDef d = Row("boolean", "Combine two models", "Join a second model on, cut it away, or keep only where the two overlap. This rebuilds the whole surface out of small blocks, so picture wrap, slots, face colours and sharp low-poly faces are not kept.", N::Nothing,
+        ModelOpDef d = Row("boolean", "Combine two models", "Join a second model on, cut it away, or keep only where the two overlap. The faces are cut along the exact lines where the two models cross (exact tests, so touching and flush faces are handled): flat faces stay flat, and picture wrap, slots, face colours and parts are kept. The result is closed when both models were closed.", N::Nothing,
             {Pick(U::Choice, "operation", "What to do", "Join adds the second model, Cut removes it from this one, Overlap keeps only the shared part.", {"join", "cut", "overlap"}, 0),
-             Len("detail", "Block size", "The size of the blocks the result is built from, in units. Smaller is sharper and slower, but there are never more than 96 blocks along the longest side, so on a big model the blocks are bigger than asked; the result says the size that was used.", 0.005, 100, 0.04, 0.03)},
+             Pick(U::Choice, "keep", "Keep", "all: keep picture wrap (UVs), slots, colours and parts on the cut faces. shape: only the shape.", {"all", "shape"}, 0)},
             [](Mesh& m, const ModelOpCall& c, std::string& msg) {
                 const Mesh::BoolOp ops[] = {Mesh::BoolOp::Union, Mesh::BoolOp::Difference, Mesh::BoolOp::Intersect};
-                float used = 0;
-                Mesh out = Mesh::Boolean(m, *c.other, ops[c.Int("operation")], c.F("detail"), 96, &used);
+                BooleanOptions opt;
+                opt.keepSurface = c.Int("keep") == 0;
+                BooleanReport rep;
+                Mesh out = BooleanMeshes(m, *c.other, ops[c.Int("operation")], opt, &rep);
                 if (out.triangles.empty()) { msg = "Nothing would be left of the model."; return false; }
                 CarryHiddenFaces(out, m);
                 m = std::move(out);
-                // The size that was really used: the grid is capped, so a big model gets bigger blocks than asked.
-                const bool asAsked = used <= c.F("detail") * 1.001f;
-                msg = "The surface was rebuilt from blocks " + (asAsked ? Num(c.Num("detail")) : Num(used) + " wide, not " + Num(c.Num("detail")) + " (a model this big is cut into at most 96 blocks a side)");
-                msg += asAsked ? " wide: picture wrap, slots and face colours were not kept." : ": picture wrap, slots and face colours were not kept.";
+                msg = rep.crossingPairs == 0 ? std::string("The two models do not cross; ") : std::to_string(rep.cutFaces) + " faces were cut along " + std::to_string(rep.crossingPairs) + " crossing face pairs; ";
+                msg += rep.closed ? "the result is closed." : rep.inputsClosed ? "the result has open edges." : "the result is open (an input was open).";
+                if (!rep.note.empty()) msg += " " + rep.note;
                 return true;
             });
         d.needsOther = true;
-        d.dropsSurfaceData = true;
         t.push_back(std::move(d));
     }
 }

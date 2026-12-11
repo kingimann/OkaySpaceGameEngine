@@ -2498,6 +2498,121 @@
    ]
   },
   {
+   "name": "model.blob",
+   "summary": "Make a new object from simple shapes blended into one smooth solid (a volume, signed distances): spheres, capsules, boxes, cylinders, cones and tori are added, cut away or overlapped in order, each with a blend radius that rounds the join. Good for creatures, rocks, cushions and organic blocks (a dog from 20 capsules and spheres in one call). The surface is closed and two-manifold; sharp keeps flat sides and edges sharp, smooth rounds them.",
+   "flags": [
+    "mutates",
+    "undoable",
+    "needs_editor"
+   ],
+   "params": [
+    {
+     "name": "shapes",
+     "type": "array",
+     "required": true,
+     "description": "1 to 64 shapes in order: {kind: sphere|capsule|box|cylinder|cone|torus, blend: add|subtract|intersect (default add), smooth: blend radius, position: [x,y,z] (capsule and cone: one end), end: [x,y,z] (the other end), size: [w,h,d] (box), radius, radius2 (cone: at the end; torus: the tube), height (cylinder), rounding (box, cylinder edges), rotation: [x,y,z] degrees}."
+    },
+    {
+     "name": "cell",
+     "type": "number",
+     "required": false,
+     "description": "The grid's cell size in units (default: 1/100 of the shape's longest side; at most 384 cells a side)."
+    },
+    {
+     "name": "mode",
+     "type": "string",
+     "required": false,
+     "description": "sharp: flat sides, edges and corners stay sharp (dual contouring). smooth: rounded everywhere.",
+     "options": [
+      "sharp",
+      "smooth"
+     ],
+     "default": "sharp"
+    },
+    {
+     "name": "name",
+     "type": "string",
+     "required": false,
+     "description": "The object's name (default Blob)."
+    },
+    {
+     "name": "parent",
+     "type": "string",
+     "required": false,
+     "description": "Put it under this object."
+    },
+    {
+     "name": "position",
+     "type": "vec3",
+     "required": false,
+     "description": "Its local position (default: on clear ground near the view)."
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "shapes": {
+      "type": "array",
+      "description": "1 to 64 shapes in order: {kind: sphere|capsule|box|cylinder|cone|torus, blend: add|subtract|intersect (default add), smooth: blend radius, position: [x,y,z] (capsule and cone: one end), end: [x,y,z] (the other end), size: [w,h,d] (box), radius, radius2 (cone: at the end; torus: the tube), height (cylinder), rounding (box, cylinder edges), rotation: [x,y,z] degrees}."
+     },
+     "cell": {
+      "type": "number",
+      "description": "The grid's cell size in units (default: 1/100 of the shape's longest side; at most 384 cells a side)."
+     },
+     "mode": {
+      "type": "string",
+      "description": "sharp: flat sides, edges and corners stay sharp (dual contouring). smooth: rounded everywhere.",
+      "enum": [
+       "sharp",
+       "smooth"
+      ],
+      "default": "sharp"
+     },
+     "name": {
+      "type": "string",
+      "description": "The object's name (default Blob)."
+     },
+     "parent": {
+      "type": "string",
+      "description": "Put it under this object."
+     },
+     "position": {
+      "type": "object",
+      "properties": {
+       "x": {
+        "type": "number"
+       },
+       "y": {
+        "type": "number"
+       },
+       "z": {
+        "type": "number"
+       }
+      },
+      "required": [
+       "x",
+       "y",
+       "z"
+      ],
+      "description": "Its local position (default: on clear ground near the view)."
+     }
+    },
+    "required": [
+     "shapes"
+    ],
+    "additionalProperties": false
+   },
+   "result": "{id, name, path, components, triangles, cell, summary}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "unavailable",
+    "refused",
+    "not_found",
+    "failed"
+   ]
+  },
+  {
    "name": "model.build",
    "summary": "Build a model from parts in one call and ONE undo step: each part is a shape with real sizes in metres (box, cylinder, sphere, cone, prism, stairs, lathe profile, outline pushed into depth, pipe), placed by the middle of its box (or its bottom with pivot bottom) at a point from the model's foot, turned, coloured, smooth-shaded when round, and changed further with model.apply's steps; the parts go under one object. Or a recipe's parts (table_lamp, floor_lamp, bench, stool, bottle, mug, vase, traffic_cone), whose answer is model.measure's. Or a sculpt recipe (sculpt_head, sculpt_rock, sculpt_stump: a low block, detail levels, brush strokes through model.apply, then model.to_game_ready), whose answer lists the steps run and the game model.",
    "flags": [
@@ -2682,6 +2797,239 @@
     "refused",
     "not_found",
     "failed"
+   ]
+  },
+  {
+   "name": "model.character.dress",
+   "summary": "Fit a garment to a body made by model.character.make: the faces of the parts it covers, stood off the skin by 'ease', given a thickness, and every open edge finished with a hem, as a closed shell under the body object; on a rigged body it takes the skin weights of the body corners under it, so it follows the same skeleton. Garments: shirt, longsleeve, jacket, trousers, shorts, boots, hat.",
+   "flags": [
+    "mutates",
+    "undoable",
+    "needs_editor"
+   ],
+   "params": [
+    {
+     "name": "object",
+     "type": "string",
+     "required": true,
+     "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+    },
+    {
+     "name": "garment",
+     "type": "string",
+     "required": false,
+     "description": "What to make.",
+     "options": [
+      "shirt",
+      "longsleeve",
+      "jacket",
+      "trousers",
+      "shorts",
+      "boots",
+      "hat"
+     ],
+     "default": "shirt"
+    },
+    {
+     "name": "ease",
+     "type": "number",
+     "required": false,
+     "description": "How far it stands off the skin, in units (0.002 to 0.2).",
+     "default": 0.012
+    },
+    {
+     "name": "thickness",
+     "type": "number",
+     "required": false,
+     "description": "The cloth's thickness in units (0.001 to 0.05).",
+     "default": 0.004
+    },
+    {
+     "name": "color",
+     "type": "any",
+     "required": false,
+     "description": "The cloth's colour: \"#rrggbb\" or [r, g, b]."
+    },
+    {
+     "name": "name",
+     "type": "string",
+     "required": false,
+     "description": "The garment object's name."
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "object": {
+      "type": "string",
+      "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+     },
+     "garment": {
+      "type": "string",
+      "description": "What to make.",
+      "enum": [
+       "shirt",
+       "longsleeve",
+       "jacket",
+       "trousers",
+       "shorts",
+       "boots",
+       "hat"
+      ],
+      "default": "shirt"
+     },
+     "ease": {
+      "type": "number",
+      "description": "How far it stands off the skin, in units (0.002 to 0.2).",
+      "default": 0.012
+     },
+     "thickness": {
+      "type": "number",
+      "description": "The cloth's thickness in units (0.001 to 0.05).",
+      "default": 0.004
+     },
+     "color": {
+      "description": "The cloth's colour: \"#rrggbb\" or [r, g, b]."
+     },
+     "name": {
+      "type": "string",
+      "description": "The garment object's name."
+     }
+    },
+    "required": [
+     "object"
+    ],
+    "additionalProperties": false
+   },
+   "result": "{object, garment, faces, rigged, size: [x, y, z]}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "unavailable",
+    "refused",
+    "not_found",
+    "failed"
+   ]
+  },
+  {
+   "name": "model.character.make",
+   "summary": "Make a body from a body plan and sliders as one closed model of four-sided faces with clean loops (around the joints, the eyes and the mouth): a human (sliders height in metres, age in years, weight, muscle, legLength, armLength, headSize, shoulders), a quadruped (size, legLength, neckLength, headLength, tailLength, tailUp, bodyLength, weight), a bird or a fish; or a preset (human: average, child, heavy, elderly, athlete, tall; quadruped: dog, cat, horse, cow; bird: eagle, sparrow, heron; fish: trout, bream) with sliders laid over it. The sliders mix our own shape targets into the base (model.target.mix changes them later), the model gets the plan's skeleton with heat weights and the skin blending (linear or dual quaternion) that keeps more joints in model.rig.test (rig: false leaves it unrigged), and its faces carry part names (torso, arm_l, leg_r, head, tail ...). Answers the target weights, the size and the joints.",
+   "flags": [
+    "mutates",
+    "undoable",
+    "needs_editor"
+   ],
+   "params": [
+    {
+     "name": "body",
+     "type": "string",
+     "required": false,
+     "description": "The body plan.",
+     "options": [
+      "human",
+      "quadruped",
+      "bird",
+      "fish"
+     ],
+     "default": "human"
+    },
+    {
+     "name": "preset",
+     "type": "string",
+     "required": false,
+     "description": "A preset of the plan (see above)."
+    },
+    {
+     "name": "sliders",
+     "type": "object",
+     "required": false,
+     "description": "{slider: number}: each within its range (model.character.make with no sliders answers the ranges in 'sliders')."
+    },
+    {
+     "name": "rig",
+     "type": "boolean",
+     "required": false,
+     "description": "Give it the plan's skeleton and heat weights.",
+     "default": true
+    },
+    {
+     "name": "color",
+     "type": "any",
+     "required": false,
+     "description": "The skin, fur or scale colour: \"#rrggbb\" or [r, g, b] (default per plan)."
+    },
+    {
+     "name": "name",
+     "type": "string",
+     "required": false,
+     "description": "The new object's name."
+    },
+    {
+     "name": "parent",
+     "type": "string",
+     "required": false,
+     "description": "An object to put it under."
+    },
+    {
+     "name": "position",
+     "type": "array",
+     "required": false,
+     "description": "[x, y, z] in its parent's space (default: on clear ground)."
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "body": {
+      "type": "string",
+      "description": "The body plan.",
+      "enum": [
+       "human",
+       "quadruped",
+       "bird",
+       "fish"
+      ],
+      "default": "human"
+     },
+     "preset": {
+      "type": "string",
+      "description": "A preset of the plan (see above)."
+     },
+     "sliders": {
+      "type": "object",
+      "description": "{slider: number}: each within its range (model.character.make with no sliders answers the ranges in 'sliders')."
+     },
+     "rig": {
+      "type": "boolean",
+      "description": "Give it the plan's skeleton and heat weights.",
+      "default": true
+     },
+     "color": {
+      "description": "The skin, fur or scale colour: \"#rrggbb\" or [r, g, b] (default per plan)."
+     },
+     "name": {
+      "type": "string",
+      "description": "The new object's name."
+     },
+     "parent": {
+      "type": "string",
+      "description": "An object to put it under."
+     },
+     "position": {
+      "type": "array",
+      "description": "[x, y, z] in its parent's space (default: on clear ground)."
+     }
+    },
+    "additionalProperties": false
+   },
+   "result": "{object, body, preset, weights, size: [x, y, z], faces, quadShare, joints, rig: {skinning, jointsKeepShape, joints, message}, sliders: [{id, min, max, default, about}]}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "unavailable",
+    "refused",
+    "failed",
+    "not_found"
    ]
   },
   {
@@ -2902,6 +3250,667 @@
     "invalid_params",
     "internal",
     "unavailable",
+    "not_found",
+    "failed"
+   ]
+  },
+  {
+   "name": "model.constrain",
+   "summary": "Constraints kept over a model's parts: add some (they are solved at once and the parts are moved as little as they allow), list them, remove one, or solve again after an edit. Kinds: distance, gap, on_top, centred, symmetric, aligned, equal, ratio, height (above the floor), range (a real-world size or place). A set that cannot all be met is refused with each one that is off and by how much; nothing moves then. Parts are named by their part id (a recipe's \"leg/2\") or their object name. A recipe can carry the same list as its \"constraints\", solved every time it is built.",
+   "flags": [
+    "mutates",
+    "undoable",
+    "needs_editor"
+   ],
+   "params": [
+    {
+     "name": "object",
+     "type": "string",
+     "required": true,
+     "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+    },
+    {
+     "name": "action",
+     "type": "string",
+     "required": false,
+     "description": "What to do.",
+     "options": [
+      "add",
+      "list",
+      "remove",
+      "solve",
+      "clear"
+     ],
+     "default": "solve"
+    },
+    {
+     "name": "constraints",
+     "type": "array",
+     "required": false,
+     "description": "add: [{kind, a, b, axis (x|y|z), value, min, max, side (min|max|centre), measure (width|height|depth|x|y|z|bottom|top), label}]."
+    },
+    {
+     "name": "index",
+     "type": "integer",
+     "required": false,
+     "description": "remove: the constraint's number (from 0, as list shows)."
+    },
+    {
+     "name": "fixed",
+     "type": "array",
+     "required": false,
+     "description": "Parts that must not move (by part id or name)."
+    },
+    {
+     "name": "resize",
+     "type": "array",
+     "required": false,
+     "description": "Parts that may be resized (per axis, about their middle) to meet a ratio, equal or range of size."
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "object": {
+      "type": "string",
+      "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+     },
+     "action": {
+      "type": "string",
+      "description": "What to do.",
+      "enum": [
+       "add",
+       "list",
+       "remove",
+       "solve",
+       "clear"
+      ],
+      "default": "solve"
+     },
+     "constraints": {
+      "type": "array",
+      "description": "add: [{kind, a, b, axis (x|y|z), value, min, max, side (min|max|centre), measure (width|height|depth|x|y|z|bottom|top), label}]."
+     },
+     "index": {
+      "type": "integer",
+      "description": "remove: the constraint's number (from 0, as list shows)."
+     },
+     "fixed": {
+      "type": "array",
+      "description": "Parts that must not move (by part id or name)."
+     },
+     "resize": {
+      "type": "array",
+      "description": "Parts that may be resized (per axis, about their middle) to meet a ratio, equal or range of size."
+     }
+    },
+    "required": [
+     "object"
+    ],
+    "additionalProperties": false
+   },
+   "result": "{ok, worst, freeDirections, moved: [{id, move, scale}], unmet: [{index, kind, a, b, off, text}], parts, constraints} or {constraints: [...]}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "unavailable",
+    "refused",
+    "not_found"
+   ]
+  },
+  {
+   "name": "model.curve.edit",
+   "summary": "Change a curve object: lay new fields over its definition ('set', as in model.curve.make; null removes one), move, add or remove a point, round a corner, offset or mirror it. The tube is redrawn; surfaces made from it earlier are not changed (make them again).",
+   "flags": [
+    "mutates",
+    "undoable",
+    "needs_editor"
+   ],
+   "params": [
+    {
+     "name": "object",
+     "type": "string",
+     "required": true,
+     "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+    },
+    {
+     "name": "set",
+     "type": "object",
+     "required": false,
+     "description": "Fields to lay over the definition, such as {\"tension\": 0.2} or {\"kind\": \"polyline\"}."
+    },
+    {
+     "name": "move",
+     "type": "object",
+     "required": false,
+     "description": "{point (from 0), to: [x,y,z]} or {point, by: [x,y,z]}."
+    },
+    {
+     "name": "insert",
+     "type": "object",
+     "required": false,
+     "description": "{after (a point number, -1 = before the first), at: [x,y,z]}."
+    },
+    {
+     "name": "remove",
+     "type": "integer",
+     "required": false,
+     "description": "Remove this point (from 0)."
+    },
+    {
+     "name": "fillet",
+     "type": "object",
+     "required": false,
+     "description": "{corner, radius, segments}: round this corner (the curve becomes a polyline: straight runs between the points)."
+    },
+    {
+     "name": "offset",
+     "type": "number",
+     "required": false,
+     "description": "Move every point sideways by this much (the points themselves change)."
+    },
+    {
+     "name": "mirror",
+     "type": "string",
+     "required": false,
+     "description": "Mirror every point across the plane through 0 (the points themselves change).",
+     "options": [
+      "x",
+      "y",
+      "z"
+     ],
+     "default": "x"
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "object": {
+      "type": "string",
+      "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+     },
+     "set": {
+      "type": "object",
+      "description": "Fields to lay over the definition, such as {\"tension\": 0.2} or {\"kind\": \"polyline\"}."
+     },
+     "move": {
+      "type": "object",
+      "description": "{point (from 0), to: [x,y,z]} or {point, by: [x,y,z]}."
+     },
+     "insert": {
+      "type": "object",
+      "description": "{after (a point number, -1 = before the first), at: [x,y,z]}."
+     },
+     "remove": {
+      "type": "integer",
+      "description": "Remove this point (from 0)."
+     },
+     "fillet": {
+      "type": "object",
+      "description": "{corner, radius, segments}: round this corner (the curve becomes a polyline: straight runs between the points)."
+     },
+     "offset": {
+      "type": "number",
+      "description": "Move every point sideways by this much (the points themselves change)."
+     },
+     "mirror": {
+      "type": "string",
+      "description": "Mirror every point across the plane through 0 (the points themselves change).",
+      "enum": [
+       "x",
+       "y",
+       "z"
+      ],
+      "default": "x"
+     }
+    },
+    "required": [
+     "object"
+    ],
+    "additionalProperties": false
+   },
+   "result": "{id, name, path, components, kind, samples, closed, length, boxMin, boxMax}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "unavailable",
+    "refused",
+    "not_found",
+    "failed"
+   ]
+  },
+  {
+   "name": "model.curve.list",
+   "summary": "The curve objects in the scene (name, kind, closed, length), or with 'object' one curve's whole definition and its size.",
+   "flags": [
+    "needs_editor"
+   ],
+   "params": [
+    {
+     "name": "object",
+     "type": "string",
+     "required": false,
+     "description": "One curve object: its id, path or unique name."
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "object": {
+      "type": "string",
+      "description": "One curve object: its id, path or unique name."
+     }
+    },
+    "additionalProperties": false
+   },
+   "result": "{curves: [{id, name, path, kind, samples, closed, length, boxMin, boxMax}]} or {curve: {...}, definition}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "unavailable",
+    "not_found",
+    "failed"
+   ]
+  },
+  {
+   "name": "model.curve.make",
+   "summary": "Make a curve object: a smooth curve through points, straight runs with rounded corners, an exact arc or an exact conic. It shows as a thin tube, keeps its definition (model.curve.edit changes it later), and model.shape's loft, sweep and patch can use it by name. kind: through (default), polyline, arc or conic. points: [[x,y,z], ...] (through, polyline; conic: start, bend corner, end). closed: a loop. tension: 0..1 (through, 0.5). samples: per span (through, 8) or in all (arc 32, conic 24). arc: centre [x,y,z], radius, from and to in degrees, plane xz|xy|yz. conic: weight (under 1 an ellipse, 1 a parabola, over 1 a hyperbola; 0.7071 with a square corner is a circle quarter). fillets: [{corner, radius, segments}] (polyline: round those corners with exact arcs; a radius that does not fit is cut down). offset: move the whole curve sideways by this much (left of the way it runs, seen from 'normal', default [0,1,0] = from above). mirror: x|y|z. thickness: of the tube it is drawn as.",
+   "flags": [
+    "mutates",
+    "undoable",
+    "needs_editor"
+   ],
+   "params": [
+    {
+     "name": "kind",
+     "type": "string",
+     "required": false,
+     "description": "What kind of curve.",
+     "options": [
+      "through",
+      "polyline",
+      "arc",
+      "conic"
+     ],
+     "default": "through"
+    },
+    {
+     "name": "points",
+     "type": "array",
+     "required": false,
+     "description": "through, polyline: [[x, y, z], ...]; conic: start, bend corner, end."
+    },
+    {
+     "name": "closed",
+     "type": "boolean",
+     "required": false,
+     "description": "A loop: the end joins the start."
+    },
+    {
+     "name": "tension",
+     "type": "number",
+     "required": false,
+     "description": "through: 0 (straight runs) to 1. Default 0.5."
+    },
+    {
+     "name": "samples",
+     "type": "integer",
+     "required": false,
+     "description": "Points drawn per span (through, 8) or in all (arc 32, conic 24)."
+    },
+    {
+     "name": "centre",
+     "type": "vec3",
+     "required": false,
+     "description": "arc: its centre."
+    },
+    {
+     "name": "radius",
+     "type": "number",
+     "required": false,
+     "description": "arc: its radius."
+    },
+    {
+     "name": "from",
+     "type": "number",
+     "required": false,
+     "description": "arc: start angle in degrees (0 = +x)."
+    },
+    {
+     "name": "to",
+     "type": "number",
+     "required": false,
+     "description": "arc: end angle in degrees (360 = a full circle)."
+    },
+    {
+     "name": "plane",
+     "type": "string",
+     "required": false,
+     "description": "arc: the plane it lies in (xz = flat on the ground).",
+     "options": [
+      "xz",
+      "xy",
+      "yz"
+     ],
+     "default": "xz"
+    },
+    {
+     "name": "weight",
+     "type": "number",
+     "required": false,
+     "description": "conic: how hard it bends toward the corner."
+    },
+    {
+     "name": "fillets",
+     "type": "array",
+     "required": false,
+     "description": "polyline: [{corner, radius, segments}] corners rounded with exact arcs."
+    },
+    {
+     "name": "offset",
+     "type": "number",
+     "required": false,
+     "description": "Move the whole curve sideways by this much."
+    },
+    {
+     "name": "normal",
+     "type": "vec3",
+     "required": false,
+     "description": "offset: seen from this direction (default up)."
+    },
+    {
+     "name": "mirror",
+     "type": "string",
+     "required": false,
+     "description": "Mirror it across the plane through 0.",
+     "options": [
+      "x",
+      "y",
+      "z"
+     ],
+     "default": "x"
+    },
+    {
+     "name": "thickness",
+     "type": "number",
+     "required": false,
+     "description": "The drawn tube's radius (default 1% of the curve's size)."
+    },
+    {
+     "name": "name",
+     "type": "string",
+     "required": false,
+     "description": "The object's name (default Curve)."
+    },
+    {
+     "name": "parent",
+     "type": "string",
+     "required": false,
+     "description": "Put it under this object."
+    },
+    {
+     "name": "position",
+     "type": "vec3",
+     "required": false,
+     "description": "Its local position (default 0,0,0: the points are where they are)."
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "kind": {
+      "type": "string",
+      "description": "What kind of curve.",
+      "enum": [
+       "through",
+       "polyline",
+       "arc",
+       "conic"
+      ],
+      "default": "through"
+     },
+     "points": {
+      "type": "array",
+      "description": "through, polyline: [[x, y, z], ...]; conic: start, bend corner, end."
+     },
+     "closed": {
+      "type": "boolean",
+      "description": "A loop: the end joins the start."
+     },
+     "tension": {
+      "type": "number",
+      "description": "through: 0 (straight runs) to 1. Default 0.5."
+     },
+     "samples": {
+      "type": "integer",
+      "description": "Points drawn per span (through, 8) or in all (arc 32, conic 24)."
+     },
+     "centre": {
+      "type": "object",
+      "properties": {
+       "x": {
+        "type": "number"
+       },
+       "y": {
+        "type": "number"
+       },
+       "z": {
+        "type": "number"
+       }
+      },
+      "required": [
+       "x",
+       "y",
+       "z"
+      ],
+      "description": "arc: its centre."
+     },
+     "radius": {
+      "type": "number",
+      "description": "arc: its radius."
+     },
+     "from": {
+      "type": "number",
+      "description": "arc: start angle in degrees (0 = +x)."
+     },
+     "to": {
+      "type": "number",
+      "description": "arc: end angle in degrees (360 = a full circle)."
+     },
+     "plane": {
+      "type": "string",
+      "description": "arc: the plane it lies in (xz = flat on the ground).",
+      "enum": [
+       "xz",
+       "xy",
+       "yz"
+      ],
+      "default": "xz"
+     },
+     "weight": {
+      "type": "number",
+      "description": "conic: how hard it bends toward the corner."
+     },
+     "fillets": {
+      "type": "array",
+      "description": "polyline: [{corner, radius, segments}] corners rounded with exact arcs."
+     },
+     "offset": {
+      "type": "number",
+      "description": "Move the whole curve sideways by this much."
+     },
+     "normal": {
+      "type": "object",
+      "properties": {
+       "x": {
+        "type": "number"
+       },
+       "y": {
+        "type": "number"
+       },
+       "z": {
+        "type": "number"
+       }
+      },
+      "required": [
+       "x",
+       "y",
+       "z"
+      ],
+      "description": "offset: seen from this direction (default up)."
+     },
+     "mirror": {
+      "type": "string",
+      "description": "Mirror it across the plane through 0.",
+      "enum": [
+       "x",
+       "y",
+       "z"
+      ],
+      "default": "x"
+     },
+     "thickness": {
+      "type": "number",
+      "description": "The drawn tube's radius (default 1% of the curve's size)."
+     },
+     "name": {
+      "type": "string",
+      "description": "The object's name (default Curve)."
+     },
+     "parent": {
+      "type": "string",
+      "description": "Put it under this object."
+     },
+     "position": {
+      "type": "object",
+      "properties": {
+       "x": {
+        "type": "number"
+       },
+       "y": {
+        "type": "number"
+       },
+       "z": {
+        "type": "number"
+       }
+      },
+      "required": [
+       "x",
+       "y",
+       "z"
+      ],
+      "description": "Its local position (default 0,0,0: the points are where they are)."
+     }
+    },
+    "additionalProperties": false
+   },
+   "result": "{id, name, path, components, kind, samples, closed, length, boxMin, boxMax}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "unavailable",
+    "refused",
+    "not_found",
+    "failed"
+   ]
+  },
+  {
+   "name": "model.cut",
+   "summary": "Cut a hole, a slot or a pocket out of an object's model with an exact boolean: the faces are cut along the exact lines where the cutter crosses them, flat faces stay flat, picture wrap, slots and parts are kept, and the result is closed when both were closed. The cutter is another object where it stands ('with', switched off afterwards unless keepCutter) or a shape made for the cut ('shape': model.shape's settings plus position and rotation in the object's own space). One undo step.",
+   "flags": [
+    "mutates",
+    "undoable",
+    "needs_editor"
+   ],
+   "params": [
+    {
+     "name": "object",
+     "type": "string",
+     "required": true,
+     "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+    },
+    {
+     "name": "with",
+     "type": "string",
+     "required": false,
+     "description": "The cutter: another object, used where it stands."
+    },
+    {
+     "name": "shape",
+     "type": "object",
+     "required": false,
+     "description": "The cutter as a shape: {kind, width, height, depth, radius, sides, ..., position: [x,y,z], rotation: [x,y,z] degrees}, in the object's own space. Example: a bolt hole {kind: \"cylinder\", radius: 0.01, height: 0.2, position: [0.1, 0.45, 0.1]}."
+    },
+    {
+     "name": "operation",
+     "type": "string",
+     "required": false,
+     "description": "cut: remove the cutter's volume. overlap: keep only where the two overlap.",
+     "options": [
+      "cut",
+      "overlap"
+     ],
+     "default": "cut"
+    },
+    {
+     "name": "part",
+     "type": "string",
+     "required": false,
+     "description": "The part the faces made by the cutter (the hole's walls) belong to (default: the cutter's name or kind)."
+    },
+    {
+     "name": "keepCutter",
+     "type": "boolean",
+     "required": false,
+     "description": "Leave the 'with' object switched on.",
+     "default": false
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "object": {
+      "type": "string",
+      "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+     },
+     "with": {
+      "type": "string",
+      "description": "The cutter: another object, used where it stands."
+     },
+     "shape": {
+      "type": "object",
+      "description": "The cutter as a shape: {kind, width, height, depth, radius, sides, ..., position: [x,y,z], rotation: [x,y,z] degrees}, in the object's own space. Example: a bolt hole {kind: \"cylinder\", radius: 0.01, height: 0.2, position: [0.1, 0.45, 0.1]}."
+     },
+     "operation": {
+      "type": "string",
+      "description": "cut: remove the cutter's volume. overlap: keep only where the two overlap.",
+      "enum": [
+       "cut",
+       "overlap"
+      ],
+      "default": "cut"
+     },
+     "part": {
+      "type": "string",
+      "description": "The part the faces made by the cutter (the hole's walls) belong to (default: the cutter's name or kind)."
+     },
+     "keepCutter": {
+      "type": "boolean",
+      "description": "Leave the 'with' object switched on.",
+      "default": false
+     }
+    },
+    "required": [
+     "object"
+    ],
+    "additionalProperties": false
+   },
+   "result": "{message, triangles, summary, problems}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "unavailable",
+    "refused",
     "not_found",
     "failed"
    ]
@@ -3272,6 +4281,68 @@
     "internal",
     "unavailable",
     "not_found"
+   ]
+  },
+  {
+   "name": "model.join",
+   "summary": "Join other objects' models onto an object's model with an exact boolean union: where they pass into each other the faces are cut along the exact crossing lines and the faces inside are removed, so the result is one closed skin (when each was closed) with no faces passing through each other. Each joined model's faces keep their part (or go into a part named after its object). The joined objects are switched off unless keepOthers. One undo step.",
+   "flags": [
+    "mutates",
+    "undoable",
+    "needs_editor"
+   ],
+   "params": [
+    {
+     "name": "object",
+     "type": "string",
+     "required": true,
+     "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+    },
+    {
+     "name": "with",
+     "type": "array",
+     "required": true,
+     "description": "The objects to join on (names, paths or ids), used where they stand."
+    },
+    {
+     "name": "keepOthers",
+     "type": "boolean",
+     "required": false,
+     "description": "Leave the joined objects switched on.",
+     "default": false
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "object": {
+      "type": "string",
+      "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+     },
+     "with": {
+      "type": "array",
+      "description": "The objects to join on (names, paths or ids), used where they stand."
+     },
+     "keepOthers": {
+      "type": "boolean",
+      "description": "Leave the joined objects switched on.",
+      "default": false
+     }
+    },
+    "required": [
+     "object",
+     "with"
+    ],
+    "additionalProperties": false
+   },
+   "result": "{message, joined, triangles, summary, problems}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "unavailable",
+    "refused",
+    "not_found",
+    "failed"
    ]
   },
   {
@@ -4410,7 +5481,7 @@
      "name": "recipe",
      "type": "any",
      "required": false,
-     "description": "The recipe: {name, kind, params: {id: default | {default, min, max, type: number|int|bool|choice, choices, vary, about}}, vars: {id: expression}, parts: [{name, shape (box, cylinder, sphere, cone, prism, stairs, lathe, outline, pipe) with its sizes (width, height, depth, radius, sides, rings, steps, points; size: [w, h, d]) or template (a guided template, with start, values, designs), at: [x, y, z] (the middle of its box, or its bottom with pivot: bottom, from the model's foot; +y up, front +z), rotation, on (rest on an earlier part), color, smooth, ops (model.apply steps, each with an id: its features), repeat (a count, {count, as}, {values, as}, or a list of those), if (a condition), use (another recipe) with {its values}}], recipes: {name: recipe}}. Numbers may be expressions over the params, vars, the repeat's variable (i) and earlier parts (seat.top, seat.x, leg.height): + - * / %, min, max, abs, floor, round, sqrt, sin, cos (degrees), clamp, lerp, if(c, a, b), rand(lo, hi) (from the seed and the part). In ops and template values only a string starting with = is an expression. Or a recipe's name (model.recipe.list)."
+     "description": "The recipe: {name, kind, params: {id: default | {default, min, max, type: number|int|bool|choice, choices, vary, about}}, vars: {id: expression}, parts: [{name, shape (box, cylinder, sphere, cone, prism, stairs, lathe, outline, pipe, or from curves: loft, sweep, revolve, patch, skin) with its sizes (width, height, depth, radius, sides, rings, steps, points; size: [w, h, d]; for curve shapes the fields model.shape takes: sections, path, profile, twist, scales, from, to, bottom, top, left, right, joints, bones ...) or template (a guided template, with start, values, designs), at: [x, y, z] (the middle of its box, or its bottom with pivot: bottom, from the model's foot; +y up, front +z), rotation, on (rest on an earlier part), color, smooth, ops (model.apply steps, each with an id: its features), repeat (a count, {count, as}, {values, as}, or a list of those), if (a condition), use (another recipe) with {its values}}], recipes: {name: recipe}, constraints: [{kind: distance|gap|on_top|centred|symmetric|aligned|equal|ratio|height|range, a, b, axis, value, min, max, side, measure}] (kept true over the top-level parts each time the recipe is worked out; a set that cannot be met is refused)}. Numbers may be expressions over the params, vars, the repeat's variable (i) and earlier parts (seat.top, seat.x, leg.height): + - * / %, min, max, abs, floor, round, sqrt, sin, cos (degrees), clamp, lerp, if(c, a, b), rand(lo, hi) (from the seed and the part). In ops and template values only a string starting with = is an expression. Or a recipe's name (model.recipe.list)."
     },
     {
      "name": "values",
@@ -4477,7 +5548,7 @@
     "type": "object",
     "properties": {
      "recipe": {
-      "description": "The recipe: {name, kind, params: {id: default | {default, min, max, type: number|int|bool|choice, choices, vary, about}}, vars: {id: expression}, parts: [{name, shape (box, cylinder, sphere, cone, prism, stairs, lathe, outline, pipe) with its sizes (width, height, depth, radius, sides, rings, steps, points; size: [w, h, d]) or template (a guided template, with start, values, designs), at: [x, y, z] (the middle of its box, or its bottom with pivot: bottom, from the model's foot; +y up, front +z), rotation, on (rest on an earlier part), color, smooth, ops (model.apply steps, each with an id: its features), repeat (a count, {count, as}, {values, as}, or a list of those), if (a condition), use (another recipe) with {its values}}], recipes: {name: recipe}}. Numbers may be expressions over the params, vars, the repeat's variable (i) and earlier parts (seat.top, seat.x, leg.height): + - * / %, min, max, abs, floor, round, sqrt, sin, cos (degrees), clamp, lerp, if(c, a, b), rand(lo, hi) (from the seed and the part). In ops and template values only a string starting with = is an expression. Or a recipe's name (model.recipe.list)."
+      "description": "The recipe: {name, kind, params: {id: default | {default, min, max, type: number|int|bool|choice, choices, vary, about}}, vars: {id: expression}, parts: [{name, shape (box, cylinder, sphere, cone, prism, stairs, lathe, outline, pipe, or from curves: loft, sweep, revolve, patch, skin) with its sizes (width, height, depth, radius, sides, rings, steps, points; size: [w, h, d]; for curve shapes the fields model.shape takes: sections, path, profile, twist, scales, from, to, bottom, top, left, right, joints, bones ...) or template (a guided template, with start, values, designs), at: [x, y, z] (the middle of its box, or its bottom with pivot: bottom, from the model's foot; +y up, front +z), rotation, on (rest on an earlier part), color, smooth, ops (model.apply steps, each with an id: its features), repeat (a count, {count, as}, {values, as}, or a list of those), if (a condition), use (another recipe) with {its values}}], recipes: {name: recipe}, constraints: [{kind: distance|gap|on_top|centred|symmetric|aligned|equal|ratio|height|range, a, b, axis, value, min, max, side, measure}] (kept true over the top-level parts each time the recipe is worked out; a set that cannot be met is refused)}. Numbers may be expressions over the params, vars, the repeat's variable (i) and earlier parts (seat.top, seat.x, leg.height): + - * / %, min, max, abs, floor, round, sqrt, sin, cos (degrees), clamp, lerp, if(c, a, b), rand(lo, hi) (from the seed and the part). In ops and template values only a string starting with = is an expression. Or a recipe's name (model.recipe.list)."
      },
      "values": {
       "type": "object",
@@ -4574,7 +5645,7 @@
      "name": "recipe",
      "type": "any",
      "required": false,
-     "description": "The recipe: {name, kind, params: {id: default | {default, min, max, type: number|int|bool|choice, choices, vary, about}}, vars: {id: expression}, parts: [{name, shape (box, cylinder, sphere, cone, prism, stairs, lathe, outline, pipe) with its sizes (width, height, depth, radius, sides, rings, steps, points; size: [w, h, d]) or template (a guided template, with start, values, designs), at: [x, y, z] (the middle of its box, or its bottom with pivot: bottom, from the model's foot; +y up, front +z), rotation, on (rest on an earlier part), color, smooth, ops (model.apply steps, each with an id: its features), repeat (a count, {count, as}, {values, as}, or a list of those), if (a condition), use (another recipe) with {its values}}], recipes: {name: recipe}}. Numbers may be expressions over the params, vars, the repeat's variable (i) and earlier parts (seat.top, seat.x, leg.height): + - * / %, min, max, abs, floor, round, sqrt, sin, cos (degrees), clamp, lerp, if(c, a, b), rand(lo, hi) (from the seed and the part). In ops and template values only a string starting with = is an expression. Or a recipe's name (model.recipe.list)."
+     "description": "The recipe: {name, kind, params: {id: default | {default, min, max, type: number|int|bool|choice, choices, vary, about}}, vars: {id: expression}, parts: [{name, shape (box, cylinder, sphere, cone, prism, stairs, lathe, outline, pipe, or from curves: loft, sweep, revolve, patch, skin) with its sizes (width, height, depth, radius, sides, rings, steps, points; size: [w, h, d]; for curve shapes the fields model.shape takes: sections, path, profile, twist, scales, from, to, bottom, top, left, right, joints, bones ...) or template (a guided template, with start, values, designs), at: [x, y, z] (the middle of its box, or its bottom with pivot: bottom, from the model's foot; +y up, front +z), rotation, on (rest on an earlier part), color, smooth, ops (model.apply steps, each with an id: its features), repeat (a count, {count, as}, {values, as}, or a list of those), if (a condition), use (another recipe) with {its values}}], recipes: {name: recipe}, constraints: [{kind: distance|gap|on_top|centred|symmetric|aligned|equal|ratio|height|range, a, b, axis, value, min, max, side, measure}] (kept true over the top-level parts each time the recipe is worked out; a set that cannot be met is refused)}. Numbers may be expressions over the params, vars, the repeat's variable (i) and earlier parts (seat.top, seat.x, leg.height): + - * / %, min, max, abs, floor, round, sqrt, sin, cos (degrees), clamp, lerp, if(c, a, b), rand(lo, hi) (from the seed and the part). In ops and template values only a string starting with = is an expression. Or a recipe's name (model.recipe.list)."
     },
     {
      "name": "values",
@@ -4605,7 +5676,7 @@
     "type": "object",
     "properties": {
      "recipe": {
-      "description": "The recipe: {name, kind, params: {id: default | {default, min, max, type: number|int|bool|choice, choices, vary, about}}, vars: {id: expression}, parts: [{name, shape (box, cylinder, sphere, cone, prism, stairs, lathe, outline, pipe) with its sizes (width, height, depth, radius, sides, rings, steps, points; size: [w, h, d]) or template (a guided template, with start, values, designs), at: [x, y, z] (the middle of its box, or its bottom with pivot: bottom, from the model's foot; +y up, front +z), rotation, on (rest on an earlier part), color, smooth, ops (model.apply steps, each with an id: its features), repeat (a count, {count, as}, {values, as}, or a list of those), if (a condition), use (another recipe) with {its values}}], recipes: {name: recipe}}. Numbers may be expressions over the params, vars, the repeat's variable (i) and earlier parts (seat.top, seat.x, leg.height): + - * / %, min, max, abs, floor, round, sqrt, sin, cos (degrees), clamp, lerp, if(c, a, b), rand(lo, hi) (from the seed and the part). In ops and template values only a string starting with = is an expression. Or a recipe's name (model.recipe.list)."
+      "description": "The recipe: {name, kind, params: {id: default | {default, min, max, type: number|int|bool|choice, choices, vary, about}}, vars: {id: expression}, parts: [{name, shape (box, cylinder, sphere, cone, prism, stairs, lathe, outline, pipe, or from curves: loft, sweep, revolve, patch, skin) with its sizes (width, height, depth, radius, sides, rings, steps, points; size: [w, h, d]; for curve shapes the fields model.shape takes: sections, path, profile, twist, scales, from, to, bottom, top, left, right, joints, bones ...) or template (a guided template, with start, values, designs), at: [x, y, z] (the middle of its box, or its bottom with pivot: bottom, from the model's foot; +y up, front +z), rotation, on (rest on an earlier part), color, smooth, ops (model.apply steps, each with an id: its features), repeat (a count, {count, as}, {values, as}, or a list of those), if (a condition), use (another recipe) with {its values}}], recipes: {name: recipe}, constraints: [{kind: distance|gap|on_top|centred|symmetric|aligned|equal|ratio|height|range, a, b, axis, value, min, max, side, measure}] (kept true over the top-level parts each time the recipe is worked out; a set that cannot be met is refused)}. Numbers may be expressions over the params, vars, the repeat's variable (i) and earlier parts (seat.top, seat.x, leg.height): + - * / %, min, max, abs, floor, round, sqrt, sin, cos (degrees), clamp, lerp, if(c, a, b), rand(lo, hi) (from the seed and the part). In ops and template values only a string starting with = is an expression. Or a recipe's name (model.recipe.list)."
      },
      "values": {
       "type": "object",
@@ -4692,7 +5763,7 @@
   },
   {
    "name": "model.repair",
-   "summary": "Fix an object's model in one step, as far as it safely can: join corners at one place, remove faces with no area and doubled faces, turn faces to point out, fill holes. Corners are never moved. The answer says what was done and what is left, with the health check before and after.",
+   "summary": "Fix an object's model in one step, as far as it safely can: join corners at one place, remove faces with no area and doubled faces, turn faces to point out, fill holes, and cut faces that pass through each other (parts pushed into each other) where they cross, removing the faces left inside. Corners are never moved. The answer says what was done and what is left, with the health check before and after.",
    "flags": [
     "mutates",
     "undoable",
@@ -4718,6 +5789,13 @@
      "required": false,
      "description": "The model is meant to be open (a plane, a leaf card): holes are left alone.",
      "default": false
+    },
+    {
+     "name": "crossings",
+     "type": "boolean",
+     "required": false,
+     "description": "Cut faces that pass through each other and remove the faces left inside (parts keep their names).",
+     "default": true
     }
    ],
    "inputSchema": {
@@ -4736,6 +5814,11 @@
       "type": "boolean",
       "description": "The model is meant to be open (a plane, a leaf card): holes are left alone.",
       "default": false
+     },
+     "crossings": {
+      "type": "boolean",
+      "description": "Cut faces that pass through each other and remove the faces left inside (parts keep their names).",
+      "default": true
      }
     },
     "required": [
@@ -4754,7 +5837,7 @@
   },
   {
    "name": "model.rig",
-   "summary": "Give an object's model a skeleton and skin weights so it can be animated: a chain of bones along its length (tails, ropes, plants), the 15-bone humanoid skeleton fitted to its size (stands on +y, faces +z), or your own bones. Each corner follows its nearest bones; the answer checks the weights (every corner moved, weights add up to 1, bones that move nothing).",
+   "summary": "Give an object's model a skeleton and skin weights so it can be animated: a chain of bones along its length (tails, ropes, plants), the 15-bone humanoid skeleton fitted to its size (stands on +y, faces +z), a quadruped, bird or fish skeleton placed from the shape (feet found near the ground, legs traced up, the spine, neck, head and tail traced along slices), a machine's parts (wheels turn on their axles, doors and lids on an edge, each part moves whole), or your own bones. Weights by heat (the default: spread over the surface from the bones each corner can see, so close parts such as the thighs do not pull on each other) or by distance to the nearest bones; the answer checks the weights (every corner moved, weights add up to 1, bones that move nothing). model.rig.test bends each joint to check the shape holds.",
    "flags": [
     "mutates",
     "undoable",
@@ -4771,13 +5854,29 @@
      "name": "skeleton",
      "type": "string",
      "required": false,
-     "description": "chain, humanoid, or custom with 'bones'.",
+     "description": "chain, humanoid, quadruped, bird, fish (placed from the shape), parts (a machine's moving parts), or custom with 'bones'.",
      "options": [
       "chain",
       "humanoid",
+      "quadruped",
+      "bird",
+      "fish",
+      "parts",
       "custom"
      ],
      "default": "chain"
+    },
+    {
+     "name": "weights",
+     "type": "string",
+     "required": false,
+     "description": "heat: spread over the surface from the bones each corner sees (Baran and Popovic 2007); distance: the three nearest bones; parts: each corner follows its part's bone (the default for skeleton parts).",
+     "options": [
+      "heat",
+      "distance",
+      "parts"
+     ],
+     "default": "heat"
     },
     {
      "name": "count",
@@ -4814,13 +5913,27 @@
      },
      "skeleton": {
       "type": "string",
-      "description": "chain, humanoid, or custom with 'bones'.",
+      "description": "chain, humanoid, quadruped, bird, fish (placed from the shape), parts (a machine's moving parts), or custom with 'bones'.",
       "enum": [
        "chain",
        "humanoid",
+       "quadruped",
+       "bird",
+       "fish",
+       "parts",
        "custom"
       ],
       "default": "chain"
+     },
+     "weights": {
+      "type": "string",
+      "description": "heat: spread over the surface from the bones each corner sees (Baran and Popovic 2007); distance: the three nearest bones; parts: each corner follows its part's bone (the default for skeleton parts).",
+      "enum": [
+       "heat",
+       "distance",
+       "parts"
+      ],
+      "default": "heat"
      },
      "count": {
       "type": "integer",
@@ -4847,12 +5960,82 @@
     ],
     "additionalProperties": false
    },
-   "result": "{bones: [{name, parent, vertices}], vertices, unweighted, badSums, maxInfluences, unusedBones, sound}",
+   "result": "{bones: [{name, parent, vertices}], weights, vertices, unweighted, badSums, maxInfluences, unusedBones, sound, seconds}",
    "errors": [
     "invalid_params",
     "internal",
     "unavailable",
     "refused",
+    "not_found",
+    "failed"
+   ]
+  },
+  {
+   "name": "model.rig.test",
+   "summary": "The deformation test of a rigged object: bend each joint (every bone with a parent bone) by 'degrees' one way and then the other about the bone's own x axis, deform the skin as the game would, and measure the faces that follow that bone, its children or its parent: how much of their volume is kept and how many faces newly pass through another face. A joint passes when one direction keeps the volume within 'maxVolumeChange' and adds no crossing face. The pose is put back; nothing is changed.",
+   "flags": [
+    "needs_editor"
+   ],
+   "params": [
+    {
+     "name": "object",
+     "type": "string",
+     "required": true,
+     "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+    },
+    {
+     "name": "degrees",
+     "type": "number",
+     "required": false,
+     "description": "How far each joint is bent, 1 to 180.",
+     "default": 90
+    },
+    {
+     "name": "maxVolumeChange",
+     "type": "number",
+     "required": false,
+     "description": "The most volume change a joint may have, as a share (0.1 = 10%).",
+     "default": 0.1
+    },
+    {
+     "name": "bones",
+     "type": "array",
+     "required": false,
+     "description": "Only these bones (names); default every joint."
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "object": {
+      "type": "string",
+      "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+     },
+     "degrees": {
+      "type": "number",
+      "description": "How far each joint is bent, 1 to 180.",
+      "default": 90
+     },
+     "maxVolumeChange": {
+      "type": "number",
+      "description": "The most volume change a joint may have, as a share (0.1 = 10%).",
+      "default": 0.1
+     },
+     "bones": {
+      "type": "array",
+      "description": "Only these bones (names); default every joint."
+     }
+    },
+    "required": [
+     "object"
+    ],
+    "additionalProperties": false
+   },
+   "result": "{passed, tested, joints: [{bone, faces, volumeChange, newCrossings, otherWay: {volumeChange, newCrossings}, passed}], worstVolumeChange, newCrossings, message, seconds}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "unavailable",
     "not_found",
     "failed"
    ]
@@ -5225,7 +6408,7 @@
   },
   {
    "name": "model.shape",
-   "summary": "Make a new object from a shape with real sizes (in units; +y is up): a box, cylinder, sphere, cone, prism, stairs, a lathe profile turned around the middle, an outline pushed into depth, or a pipe along points. It gets a fitted collider and is selected.",
+   "summary": "Make a new object from a shape with real sizes (in units; +y is up): a box, cylinder, sphere, cone, prism, stairs, a lathe profile turned around the middle, an outline pushed into depth, a pipe along points, or a surface from curves: a loft through sections, a profile swept along a path (twist, scales), a revolve with limits, a four-curve patch, or a skin over a stick skeleton. Curves are points, a curve object's name (model.curve.make) or a curve definition. It gets a fitted collider and is selected.",
    "flags": [
     "mutates",
     "undoable",
@@ -5246,7 +6429,12 @@
       "stairs",
       "lathe",
       "outline",
-      "pipe"
+      "pipe",
+      "loft",
+      "sweep",
+      "revolve",
+      "patch",
+      "skin"
      ],
      "default": "box"
     },
@@ -5272,13 +6460,13 @@
      "name": "radius",
      "type": "number",
      "required": false,
-     "description": "cylinder, sphere, cone, prism: default 0.5. pipe: its thickness, default 0.1."
+     "description": "cylinder, sphere, cone, prism: default 0.5. pipe, sweep (round profile): its thickness, default 0.1."
     },
     {
      "name": "sides",
      "type": "integer",
      "required": false,
-     "description": "How many sides around (cylinder 12, sphere 12, cone 16, prism 6, lathe 16, pipe 8). Fewer is more low-poly."
+     "description": "How many sides around (cylinder 12, sphere 12, cone 16, prism 6, lathe 16, pipe 8, sweep 12, revolve 24, skin 12). Fewer is more low-poly."
     },
     {
      "name": "rings",
@@ -5296,19 +6484,157 @@
      "name": "points",
      "type": "array",
      "required": false,
-     "description": "lathe: [[distance from the middle, height], ...] from bottom to top. outline: [[x, y], ...] around the shape, no dents. pipe: [[x, y, z], ...] along it."
+     "description": "lathe: [[distance from the middle, height], ...] from bottom to top. outline: [[x, y], ...] around the shape, no dents. pipe: [[x, y, z], ...] along it. revolve: [[distance from the middle, height], ...]."
     },
     {
      "name": "closed",
      "type": "boolean",
      "required": false,
-     "description": "pipe: join the end back to the start."
+     "description": "pipe: join the end back to the start. loft: the sections are loops (default true for loops and point lists). revolve: the profile is a loop."
     },
     {
      "name": "straight",
      "type": "boolean",
      "required": false,
-     "description": "pipe: straight runs between the points instead of a smooth curve."
+     "description": "pipe, sweep: straight runs between the points instead of a smooth curve."
+    },
+    {
+     "name": "sections",
+     "type": "array",
+     "required": false,
+     "description": "loft: 2 to 256 sections in order, each a list of points [[x,y,z], ...], a curve object's name or a curve definition ({kind: arc, centre, radius ...}); a section of one point is a tip."
+    },
+    {
+     "name": "match",
+     "type": "integer",
+     "required": false,
+     "description": "loft: bring every section to this many points, spaced evenly (default: keep them when they agree, else the most given)."
+    },
+    {
+     "name": "between",
+     "type": "integer",
+     "required": false,
+     "description": "loft: smooth in-between rings per gap (0 = straight runs between sections)."
+    },
+    {
+     "name": "loop",
+     "type": "boolean",
+     "required": false,
+     "description": "loft: the last section joins the first. sweep: the path is a loop."
+    },
+    {
+     "name": "caps",
+     "type": "boolean",
+     "required": false,
+     "description": "loft, sweep, revolve: close the open ends (default true)."
+    },
+    {
+     "name": "path",
+     "type": "any",
+     "required": false,
+     "description": "sweep: the path, as points, a curve object's name or a curve definition."
+    },
+    {
+     "name": "profile",
+     "type": "array",
+     "required": false,
+     "description": "sweep: the shape carried along, [[across, up], ...] (default: a circle of 'radius' and 'sides')."
+    },
+    {
+     "name": "closed_profile",
+     "type": "boolean",
+     "required": false,
+     "description": "sweep: the profile is a loop (default true)."
+    },
+    {
+     "name": "twist",
+     "type": "number",
+     "required": false,
+     "description": "sweep: turn the profile by this many degrees from start to end."
+    },
+    {
+     "name": "scales",
+     "type": "array",
+     "required": false,
+     "description": "sweep: size factors spread from start to end, such as [1, 0.4, 1]."
+    },
+    {
+     "name": "from",
+     "type": "number",
+     "required": false,
+     "description": "revolve: the start angle in degrees (default 0)."
+    },
+    {
+     "name": "to",
+     "type": "number",
+     "required": false,
+     "description": "revolve: the end angle in degrees (default 360, a full turn; less leaves the cut sides closed)."
+    },
+    {
+     "name": "bottom",
+     "type": "any",
+     "required": false,
+     "description": "patch: the bottom curve (points, a curve object's name or a definition)."
+    },
+    {
+     "name": "top",
+     "type": "any",
+     "required": false,
+     "description": "patch: the top curve, running the same way as the bottom."
+    },
+    {
+     "name": "left",
+     "type": "any",
+     "required": false,
+     "description": "patch: the left curve, from the bottom's start to the top's start."
+    },
+    {
+     "name": "right",
+     "type": "any",
+     "required": false,
+     "description": "patch: the right curve, from the bottom's end to the top's end."
+    },
+    {
+     "name": "nu",
+     "type": "integer",
+     "required": false,
+     "description": "patch: faces across (default 12)."
+    },
+    {
+     "name": "nv",
+     "type": "integer",
+     "required": false,
+     "description": "patch: faces up (default 12)."
+    },
+    {
+     "name": "both_sides",
+     "type": "boolean",
+     "required": false,
+     "description": "patch: add the back faces too."
+    },
+    {
+     "name": "joints",
+     "type": "array",
+     "required": false,
+     "description": "skin: [[x, y, z, radius], ...]."
+    },
+    {
+     "name": "bones",
+     "type": "array",
+     "required": false,
+     "description": "skin: [[joint, joint], ...] (joints count from 0)."
+    },
+    {
+     "name": "names",
+     "type": "array",
+     "required": false,
+     "description": "skin: a part name per joint for the chain that starts there."
+    },
+    {
+     "name": "per_bone",
+     "type": "integer",
+     "required": false,
+     "description": "skin: rings along each bone (default 4)."
     },
     {
      "name": "pivot",
@@ -5355,7 +6681,12 @@
        "stairs",
        "lathe",
        "outline",
-       "pipe"
+       "pipe",
+       "loft",
+       "sweep",
+       "revolve",
+       "patch",
+       "skin"
       ],
       "default": "box"
      },
@@ -5373,11 +6704,11 @@
      },
      "radius": {
       "type": "number",
-      "description": "cylinder, sphere, cone, prism: default 0.5. pipe: its thickness, default 0.1."
+      "description": "cylinder, sphere, cone, prism: default 0.5. pipe, sweep (round profile): its thickness, default 0.1."
      },
      "sides": {
       "type": "integer",
-      "description": "How many sides around (cylinder 12, sphere 12, cone 16, prism 6, lathe 16, pipe 8). Fewer is more low-poly."
+      "description": "How many sides around (cylinder 12, sphere 12, cone 16, prism 6, lathe 16, pipe 8, sweep 12, revolve 24, skin 12). Fewer is more low-poly."
      },
      "rings": {
       "type": "integer",
@@ -5389,15 +6720,102 @@
      },
      "points": {
       "type": "array",
-      "description": "lathe: [[distance from the middle, height], ...] from bottom to top. outline: [[x, y], ...] around the shape, no dents. pipe: [[x, y, z], ...] along it."
+      "description": "lathe: [[distance from the middle, height], ...] from bottom to top. outline: [[x, y], ...] around the shape, no dents. pipe: [[x, y, z], ...] along it. revolve: [[distance from the middle, height], ...]."
      },
      "closed": {
       "type": "boolean",
-      "description": "pipe: join the end back to the start."
+      "description": "pipe: join the end back to the start. loft: the sections are loops (default true for loops and point lists). revolve: the profile is a loop."
      },
      "straight": {
       "type": "boolean",
-      "description": "pipe: straight runs between the points instead of a smooth curve."
+      "description": "pipe, sweep: straight runs between the points instead of a smooth curve."
+     },
+     "sections": {
+      "type": "array",
+      "description": "loft: 2 to 256 sections in order, each a list of points [[x,y,z], ...], a curve object's name or a curve definition ({kind: arc, centre, radius ...}); a section of one point is a tip."
+     },
+     "match": {
+      "type": "integer",
+      "description": "loft: bring every section to this many points, spaced evenly (default: keep them when they agree, else the most given)."
+     },
+     "between": {
+      "type": "integer",
+      "description": "loft: smooth in-between rings per gap (0 = straight runs between sections)."
+     },
+     "loop": {
+      "type": "boolean",
+      "description": "loft: the last section joins the first. sweep: the path is a loop."
+     },
+     "caps": {
+      "type": "boolean",
+      "description": "loft, sweep, revolve: close the open ends (default true)."
+     },
+     "path": {
+      "description": "sweep: the path, as points, a curve object's name or a curve definition."
+     },
+     "profile": {
+      "type": "array",
+      "description": "sweep: the shape carried along, [[across, up], ...] (default: a circle of 'radius' and 'sides')."
+     },
+     "closed_profile": {
+      "type": "boolean",
+      "description": "sweep: the profile is a loop (default true)."
+     },
+     "twist": {
+      "type": "number",
+      "description": "sweep: turn the profile by this many degrees from start to end."
+     },
+     "scales": {
+      "type": "array",
+      "description": "sweep: size factors spread from start to end, such as [1, 0.4, 1]."
+     },
+     "from": {
+      "type": "number",
+      "description": "revolve: the start angle in degrees (default 0)."
+     },
+     "to": {
+      "type": "number",
+      "description": "revolve: the end angle in degrees (default 360, a full turn; less leaves the cut sides closed)."
+     },
+     "bottom": {
+      "description": "patch: the bottom curve (points, a curve object's name or a definition)."
+     },
+     "top": {
+      "description": "patch: the top curve, running the same way as the bottom."
+     },
+     "left": {
+      "description": "patch: the left curve, from the bottom's start to the top's start."
+     },
+     "right": {
+      "description": "patch: the right curve, from the bottom's end to the top's end."
+     },
+     "nu": {
+      "type": "integer",
+      "description": "patch: faces across (default 12)."
+     },
+     "nv": {
+      "type": "integer",
+      "description": "patch: faces up (default 12)."
+     },
+     "both_sides": {
+      "type": "boolean",
+      "description": "patch: add the back faces too."
+     },
+     "joints": {
+      "type": "array",
+      "description": "skin: [[x, y, z, radius], ...]."
+     },
+     "bones": {
+      "type": "array",
+      "description": "skin: [[joint, joint], ...] (joints count from 0)."
+     },
+     "names": {
+      "type": "array",
+      "description": "skin: a part name per joint for the chain that starts there."
+     },
+     "per_bone": {
+      "type": "integer",
+      "description": "skin: rings along each bone (default 4)."
      },
      "pivot": {
       "type": "string",
@@ -5440,6 +6858,116 @@
     "additionalProperties": false
    },
    "result": "{id, name, path, components, kind, summary}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "unavailable",
+    "refused",
+    "not_found",
+    "failed"
+   ]
+  },
+  {
+   "name": "model.target.make",
+   "summary": "Add a shape target to an object: the difference between its model and another object's model with the same corners (a copy you sculpted or moved), kept as a named target that model.target.mix mixes in by a weight. The object's model itself does not change (the new target starts at weight 0).",
+   "flags": [
+    "mutates",
+    "undoable",
+    "needs_editor"
+   ],
+   "params": [
+    {
+     "name": "object",
+     "type": "string",
+     "required": true,
+     "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+    },
+    {
+     "name": "name",
+     "type": "string",
+     "required": true,
+     "description": "The target's name."
+    },
+    {
+     "name": "from",
+     "type": "string",
+     "required": true,
+     "description": "The object whose model is the target shape (the same number of corners)."
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "object": {
+      "type": "string",
+      "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+     },
+     "name": {
+      "type": "string",
+      "description": "The target's name."
+     },
+     "from": {
+      "type": "string",
+      "description": "The object whose model is the target shape (the same number of corners)."
+     }
+    },
+    "required": [
+     "object",
+     "name",
+     "from"
+    ],
+    "additionalProperties": false
+   },
+   "result": "{target, moved, targets}",
+   "errors": [
+    "invalid_params",
+    "internal",
+    "unavailable",
+    "refused",
+    "not_found"
+   ]
+  },
+  {
+   "name": "model.target.mix",
+   "summary": "Set how much of each shape target is mixed into an object's model (a body from model.character.make, or targets added with model.target.make): {target: weight}, 0 = none, 1 = all of it (below 0 or above 1 goes past it). Targets not named keep their weight. A rigged model's skin is bound again to the new shape (the bones stay where they are). Answers every target's weight.",
+   "flags": [
+    "mutates",
+    "undoable",
+    "needs_editor"
+   ],
+   "params": [
+    {
+     "name": "object",
+     "type": "string",
+     "required": true,
+     "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+    },
+    {
+     "name": "weights",
+     "type": "object",
+     "required": true,
+     "description": "{target: weight}."
+    }
+   ],
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "object": {
+      "type": "string",
+      "description": "The object: its id (GUID), a path such as Parent/Child, or a unique name."
+     },
+     "weights": {
+      "type": "object",
+      "description": "{target: weight}."
+     }
+    },
+    "required": [
+     "object",
+     "weights"
+    ],
+    "additionalProperties": false
+   },
+   "result": "{weights, moved}",
    "errors": [
     "invalid_params",
     "internal",

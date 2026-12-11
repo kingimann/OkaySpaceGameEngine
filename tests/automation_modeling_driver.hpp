@@ -9,6 +9,7 @@
 #include "okay/Modeling/Measure.hpp"
 #include "okay/Modeling/ModelOps.hpp"
 #include "okay/Render/Mesh.hpp"
+#include "model_shots.hpp"   // ShotDir, SaveViews
 
 #include <cstdio>
 #include <cstdlib>
@@ -35,7 +36,6 @@ inline okay::modeling::ModelOpResult Op(okay::Mesh& m, const char* id, okay::mod
     if (!r.ok) std::cout << "  (" << id << ": " << r.message << ")\n";
     return r;
 }
-inline const char* ShotDir() { const char* d = std::getenv("OKAY_SHOT_DIR"); return d && *d ? d : nullptr; }
 
 // The editor with no window, and the one command table every caller uses. A refusal is printed, so a failing check
 // shows why; refusals the test expects are printed too, which is harmless.

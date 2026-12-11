@@ -34,6 +34,7 @@
 #include "okay/Render/Mesh.hpp"
 #include <string>
 #include <vector>
+#include <utility>
 
 namespace okay::modeling {
 
@@ -214,16 +215,30 @@ struct MeshCheckReport {
 ///     neighbours' mean distance from that middle).
 MeshCheckReport CheckMesh(const Mesh& mesh, const MeshCheckLimits& limits = MeshCheckLimits());
 
+/// The high-detail geometry the checks use, shared with the rig test (GuidedRig.hpp TestRig) and heat weights:
+/// corners joined by place (1e-5 of a unit) as one id per corner; whether segment p-q crosses the inside of triangle
+/// a, b, c (touching at a corner or an edge does not count); and the triangles that pass through another triangle sharing
+/// no joined corner with it (at most `maxPairs` pairs tested; `crossingPairs`, when given, receives each crossing pair,
+/// lower triangle first).
+std::vector<int> WeldIds(const Mesh& m);
+bool SegmentCrossesTriangle(const Vec3& p, const Vec3& q, const Vec3& a, const Vec3& b, const Vec3& c);
+std::vector<int> SelfIntersectingTriangles(const Mesh& m, const std::vector<int>& weld, long long maxPairs,
+                                           std::vector<std::pair<int, int>>* crossingPairs = nullptr);
+
 /// What RepairMesh did and what is left.
 struct MeshRepairReport {
     MeshCheckReport before, after;
     int weldedCorners = 0, removedFlatFaces = 0, removedOverlaps = 0, turnedFaces = 0, filledHoles = 0;
+    int resolvedCrossings = 0;   ///< face pairs that passed through each other, cut and the faces inside removed
     std::vector<std::string> done;       ///< one plain line per fix that changed something
     std::vector<std::string> left;       ///< one plain line per problem it could not fix, with what to do
 };
 /// Fix what can be fixed safely, in this order: join corners at one place, remove triangles with no area, remove
 /// exact doubles of a triangle (the same places wound the same way), turn faces to agree with their neighbours and point out,
-/// fill holes (`fillHoles`). A back-to-back pair (a two-sided sheet) is kept. Never moves a corner. Picture wrap is kept on the faces that stay.
-MeshRepairReport RepairMesh(Mesh& mesh, bool fillHoles = true, const MeshCheckLimits& limits = MeshCheckLimits());
+/// fill holes (`fillHoles`), then (`crossings`) cut faces that pass through each other along the lines where they cross and
+/// remove the faces left inside (the exact boolean's union of the model with itself, Modeling/Boolean.hpp; parts that
+/// cross nothing are left as they are). A back-to-back pair (a two-sided sheet) is kept. Never moves a corner (cutting
+/// adds corners on the crossing lines). Picture wrap, slots and parts are kept on the faces that stay.
+MeshRepairReport RepairMesh(Mesh& mesh, bool fillHoles = true, const MeshCheckLimits& limits = MeshCheckLimits(), bool crossings = true);
 
 } // namespace okay::modeling

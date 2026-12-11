@@ -213,7 +213,7 @@ Result Pick(const Mesh& mesh, const Value& params) {
     return Result::Ok(std::move(out));
 }
 
-Result Shape(const Value& params, Mesh& out) {
+Result Shape(const Value& params, Mesh& out, const CurveLookup& curves) {
     const Value* k = params.Get("kind");
     const std::string kind = k && k->IsString() ? k->string : std::string("box");
     ShapeReader in{params, {}};
@@ -285,7 +285,10 @@ Result Shape(const Value& params, Mesh& out) {
             const bool loop = closed && closed->IsBool() && closed->boolean;
             m = om::CurvePipe(om::CurveThrough(path, loop, isStraight ? 0.0f : 0.5f), r, sides, isStraight ? 1 : 6, !loop);
         }
-    } else return Bad("'kind' is one of box, cylinder, sphere, cone, prism, stairs, lathe, outline, pipe.");
+    } else if (IsCurveShape(kind)) {
+        const Result r = CurveShape(kind, params, curves, m);
+        if (!r.ok) return r;
+    } else return Bad("'kind' is one of box, cylinder, sphere, cone, prism, stairs, lathe, outline, pipe, loft, sweep, revolve, patch, skin.");
     if (!in.why.empty()) return Bad(in.why);
     if (m.triangles.empty()) return Result::Fail(code::Failed, "Those sizes and points did not make a shape.");
     if (Mesh::WouldExceedBudget(m.TriangleCount())) return Result::Fail(code::Refused, "That shape would have too many triangles.");
@@ -520,25 +523,46 @@ void AddModelingCommands(Registry& registry) {
                   return modelcmd::Pick(mr->mesh, c.params());
               }, {code::NotFound, code::InvalidParams}));
 
-    r.Add(EditorCommand("model.shape", "Make a new object from a shape with real sizes (in units; +y is up): a box, cylinder, sphere, cone, prism, stairs, a lathe profile turned around the middle, an outline pushed into depth, or a pipe along points. It gets a fitted collider and is selected.",
-              {ArgChoice("kind", {"box", "cylinder", "sphere", "cone", "prism", "stairs", "lathe", "outline", "pipe"}, "The shape.", "box"),
+    r.Add(EditorCommand("model.shape", "Make a new object from a shape with real sizes (in units; +y is up): a box, cylinder, sphere, cone, prism, stairs, a lathe profile turned around the middle, an outline pushed into depth, a pipe along points, or a surface from curves: a loft through sections, a profile swept along a path (twist, scales), a revolve with limits, a four-curve patch, or a skin over a stick skeleton. Curves are points, a curve object's name (model.curve.make) or a curve definition. It gets a fitted collider and is selected.",
+              {ArgChoice("kind", {"box", "cylinder", "sphere", "cone", "prism", "stairs", "lathe", "outline", "pipe", "loft", "sweep", "revolve", "patch", "skin"}, "The shape.", "box"),
                Arg("width", ParamType::Number, "box, stairs: the size along x. Default 1."),
                Arg("height", ParamType::Number, "box, cylinder, cone, prism, stairs: the size along y (up). Default 1."),
                Arg("depth", ParamType::Number, "box, stairs: the size along z; outline: how far it is pushed. Default 1."),
-               Arg("radius", ParamType::Number, "cylinder, sphere, cone, prism: default 0.5. pipe: its thickness, default 0.1."),
-               Arg("sides", ParamType::Integer, "How many sides around (cylinder 12, sphere 12, cone 16, prism 6, lathe 16, pipe 8). Fewer is more low-poly."),
+               Arg("radius", ParamType::Number, "cylinder, sphere, cone, prism: default 0.5. pipe, sweep (round profile): its thickness, default 0.1."),
+               Arg("sides", ParamType::Integer, "How many sides around (cylinder 12, sphere 12, cone 16, prism 6, lathe 16, pipe 8, sweep 12, revolve 24, skin 12). Fewer is more low-poly."),
                Arg("rings", ParamType::Integer, "sphere: bands from top to bottom, 2 to 64. Default 8."),
                Arg("steps", ParamType::Integer, "stairs: how many steps, 1 to 200. Default 5."),
-               Arg("points", ParamType::Array, "lathe: [[distance from the middle, height], ...] from bottom to top. outline: [[x, y], ...] around the shape, no dents. pipe: [[x, y, z], ...] along it."),
-               Arg("closed", ParamType::Boolean, "pipe: join the end back to the start."),
-               Arg("straight", ParamType::Boolean, "pipe: straight runs between the points instead of a smooth curve."),
+               Arg("points", ParamType::Array, "lathe: [[distance from the middle, height], ...] from bottom to top. outline: [[x, y], ...] around the shape, no dents. pipe: [[x, y, z], ...] along it. revolve: [[distance from the middle, height], ...]."),
+               Arg("closed", ParamType::Boolean, "pipe: join the end back to the start. loft: the sections are loops (default true for loops and point lists). revolve: the profile is a loop."),
+               Arg("straight", ParamType::Boolean, "pipe, sweep: straight runs between the points instead of a smooth curve."),
+               Arg("sections", ParamType::Array, "loft: 2 to 256 sections in order, each a list of points [[x,y,z], ...], a curve object's name or a curve definition ({kind: arc, centre, radius ...}); a section of one point is a tip."),
+               Arg("match", ParamType::Integer, "loft: bring every section to this many points, spaced evenly (default: keep them when they agree, else the most given)."),
+               Arg("between", ParamType::Integer, "loft: smooth in-between rings per gap (0 = straight runs between sections)."),
+               Arg("loop", ParamType::Boolean, "loft: the last section joins the first. sweep: the path is a loop."),
+               Arg("caps", ParamType::Boolean, "loft, sweep, revolve: close the open ends (default true)."),
+               Arg("path", ParamType::Any, "sweep: the path, as points, a curve object's name or a curve definition."),
+               Arg("profile", ParamType::Array, "sweep: the shape carried along, [[across, up], ...] (default: a circle of 'radius' and 'sides')."),
+               Arg("closed_profile", ParamType::Boolean, "sweep: the profile is a loop (default true)."),
+               Arg("twist", ParamType::Number, "sweep: turn the profile by this many degrees from start to end."),
+               Arg("scales", ParamType::Array, "sweep: size factors spread from start to end, such as [1, 0.4, 1]."),
+               Arg("from", ParamType::Number, "revolve: the start angle in degrees (default 0)."),
+               Arg("to", ParamType::Number, "revolve: the end angle in degrees (default 360, a full turn; less leaves the cut sides closed)."),
+               Arg("bottom", ParamType::Any, "patch: the bottom curve (points, a curve object's name or a definition)."),
+               Arg("top", ParamType::Any, "patch: the top curve, running the same way as the bottom."),
+               Arg("left", ParamType::Any, "patch: the left curve, from the bottom's start to the top's start."),
+               Arg("right", ParamType::Any, "patch: the right curve, from the bottom's end to the top's end."),
+               Arg("nu", ParamType::Integer, "patch: faces across (default 12)."), Arg("nv", ParamType::Integer, "patch: faces up (default 12)."),
+               Arg("both_sides", ParamType::Boolean, "patch: add the back faces too."),
+               Arg("joints", ParamType::Array, "skin: [[x, y, z, radius], ...]."), Arg("bones", ParamType::Array, "skin: [[joint, joint], ...] (joints count from 0)."),
+               Arg("names", ParamType::Array, "skin: a part name per joint for the chain that starts there."),
+               Arg("per_bone", ParamType::Integer, "skin: rings along each bone (default 4)."),
                ArgChoice("pivot", {"centre", "bottom"}, "Where the object's own 0,0,0 sits: the shape's own (the middle for most) or the middle of its bottom, so it stands on its position.", "centre"),
                Arg("name", ParamType::String, "The object's name (default: the kind)."),
                Arg("parent", ParamType::String, "Put it under this object."),
                Arg("position", ParamType::Vec3, "Its local position (default: on clear ground near the view).")},
               "{id, name, path, components, kind, summary}", flag::Undoable, [](Call& c, EditorState& ed) {
                   Mesh mesh;
-                  Result made = modelcmd::Shape(c.params(), mesh);
+                  Result made = modelcmd::Shape(c.params(), mesh, SceneCurves(ed));
                   if (!made.ok) return made;
                   GameObject* go = nullptr;
                   std::string name = c.Str("kind", "box");
@@ -748,6 +772,8 @@ void AddModelingCommands(Registry& registry) {
     AddModelGameReadyCommands(r);
     AddModelRecipeCommands(r);
     AddModelModifierCommands(r);
+    AddModelCurveCommands(r);
+    AddModelGeometryCommands(r);
     AddModelBuildCommands(registry);
 }
 

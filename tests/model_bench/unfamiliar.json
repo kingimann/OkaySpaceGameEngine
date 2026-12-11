@@ -178,116 +178,205 @@
    "object": "BenchHarp",
    "steps": [
     {
-     "command": "model.build",
+     "command": "model.recipe.make",
      "args": {
       "name": "BenchHarp",
-      "parts": [
-       {
-        "name": "Pillar",
-        "shape": "cylinder",
-        "radius": 0.035,
-        "height": 1.62,
-        "sides": 12,
-        "at": [
-         -0.4,
-         0.87,
-         0
-        ],
-        "color": "#8b5a2b"
+      "recipe": {
+       "name": "Harp",
+       "params": {
+        "base_w": {
+         "default": 0.25,
+         "min": 0.15,
+         "max": 0.35
+        }
        },
-       {
-        "name": "Soundbox",
-        "shape": "box",
-        "width": 0.16,
-        "height": 1.45,
-        "depth": 0.3,
-        "ops": [
-         {
-          "op": "taper",
-          "args": {
-           "axis": "y",
-           "end_scale": 0.45
-          }
-         }
-        ],
-        "at": [
-         0.02,
-         0.8,
-         0
-        ],
-        "rotation": [
-         0,
-         0,
-         33
-        ],
-        "color": "#a0522d"
-       },
-       {
-        "name": "Neck",
-        "shape": "pipe",
-        "radius": 0.035,
-        "sides": 10,
-        "points": [
-         [
-          -0.4,
-          1.66,
+       "parts": [
+        {
+         "name": "base",
+         "shape": "box",
+         "size": [
+          "base_w",
+          0.1,
+          0.45
+         ],
+         "at": [
+          -0.35,
+          0.05,
+          -0.056
+         ],
+         "color": "#6b4226"
+        },
+        {
+         "name": "pillar",
+         "shape": "cylinder",
+         "radius": 0.032,
+         "height": 1.47,
+         "sides": 12,
+         "at": [
+          -0.38,
+          0.835,
           0
          ],
-         [
-          -0.15,
-          1.72,
+         "color": "#8b5a2b"
+        },
+        {
+         "name": "soundbox",
+         "shape": "loft",
+         "sections": [
+          [
+           [
+            -0.4597,
+            0.1,
+            -0.28
+           ],
+           [
+            -0.3197,
+            0.1,
+            -0.28
+           ],
+           [
+            -0.3197,
+            0.1,
+            0.17
+           ],
+           [
+            -0.4597,
+            0.1,
+            0.17
+           ]
+          ],
+          [
+           [
+            -0.0796,
+            0.8,
+            -0.17
+           ],
+           [
+            0.0604,
+            0.8,
+            -0.17
+           ],
+           [
+            0.0604,
+            0.8,
+            0.17
+           ],
+           [
+            -0.0796,
+            0.8,
+            0.17
+           ]
+          ],
+          [
+           [
+            0.1154,
+            1.15,
+            -0.17
+           ],
+           [
+            0.2454,
+            1.15,
+            -0.17
+           ],
+           [
+            0.2454,
+            1.15,
+            0.056
+           ],
+           [
+            0.1154,
+            1.15,
+            0.056
+           ]
+          ],
+          [
+           [
+            0.2942,
+            1.47,
+            -0.056
+           ],
+           [
+            0.4142,
+            1.47,
+            -0.056
+           ],
+           [
+            0.4142,
+            1.47,
+            0.056
+           ],
+           [
+            0.2942,
+            1.47,
+            0.056
+           ]
+          ]
+         ],
+         "match": 16,
+         "between": 2,
+         "at": [
+          -0.02,
+          0.785,
+          -0.055
+         ],
+         "color": "#a0522d"
+        },
+        {
+         "name": "neck",
+         "shape": "sweep",
+         "path": [
+          [
+           -0.38,
+           1.55,
+           0
+          ],
+          [
+           -0.3,
+           1.66,
+           0
+          ],
+          [
+           -0.1,
+           1.7,
+           0
+          ],
+          [
+           0.15,
+           1.67,
+           0
+          ],
+          [
+           0.33,
+           1.65,
+           0
+          ],
+          [
+           0.43,
+           1.6,
+           0
+          ],
+          [
+           0.46,
+           1.52,
+           0
+          ]
+         ],
+         "radius": 0.035,
+         "sides": 10,
+         "scales": [
+          0.8,
+          1.0,
+          1.1
+         ],
+         "at": [
+          0.02,
+          1.625,
           0
          ],
-         [
-          0.15,
-          1.62,
-          0
-         ],
-         [
-          0.42,
-          1.68,
-          0
-         ],
-         [
-          0.48,
-          1.55,
-          0
-         ]
-        ],
-        "at": [
-         0.05,
-         1.62,
-         0
-        ],
-        "color": "#8b5a2b"
-       },
-       {
-        "name": "Feet",
-        "shape": "box",
-        "width": 0.42,
-        "height": 0.06,
-        "depth": 0.34,
-        "at": [
-         -0.28,
-         0.03,
-         0
-        ],
-        "color": "#6b4a2a"
-       },
-       {
-        "name": "Strings",
-        "shape": "box",
-        "width": 0.62,
-        "height": 0.9,
-        "depth": 0.004,
-        "at": [
-         0.0,
-         1.05,
-         0
-        ],
-        "color": "#e8d9a8"
-       }
-      ]
+         "color": "#8b5a2b"
+        }
+       ]
+      }
      }
     }
    ],
@@ -347,17 +436,15 @@
     ]
    },
    "edit": {
-    "command": "model.apply",
+    "command": "model.recipe.edit",
     "args": {
-     "object": "BenchHarp/Feet",
-     "op": "stretch",
-     "args": {
-      "axis": "x",
-      "factor": 1.2
+     "object": "BenchHarp",
+     "values": {
+      "base_w": 0.3
      }
     },
     "changes": [
-     "Feet"
+     "base"
     ]
    },
    "note": "Spec: a concert harp about 1.75 m high; a straight pillar, a curved neck along the top, a sound box slanting from the base to the neck, strings in the triangle."

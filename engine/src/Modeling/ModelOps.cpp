@@ -222,6 +222,7 @@ std::vector<ModelOpDef> BuildTable() {
     AddBooleanRows(t);
     AddCleanupRows(t);
     AddLookRows(t);
+    AddDeformRows(t);
     return t;
 }
 

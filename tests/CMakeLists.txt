@@ -1983,6 +1983,13 @@ add_test(NAME voxel_chunks COMMAND test_voxel_chunks)
 add_executable(test_curve_formulas test_curve_formulas.cpp)
 target_link_libraries(test_curve_formulas PRIVATE okay::engine)
 add_test(NAME curve_formulas COMMAND test_curve_formulas)
+
+# Constraints kept true and shape-keeping deform (docs/design/automation_capabilities.md, rows M-38, M-39): the part
+# placement solver (every kind, conflicts, free directions, a recipe's constraints), mean value coordinates, the lattice,
+# cage and handle-move rows. With OKAY_SHOT_DIR set it saves pictures of the deformed models.
+add_executable(test_model_constraints test_model_constraints.cpp)
+target_link_libraries(test_model_constraints PRIVATE okay::engine)
+add_test(NAME model_constraints COMMAND test_model_constraints)
 # One Base64 (engine/include/okay/Core/Base64.hpp, #422 audit item 24): the same bytes as the copies it replaced.
 # Engine systems compiled from OkayScript against their C++ versions (docs/status/okayscript_migration.md).
 add_executable(test_okayscript_systems test_okayscript_systems.cpp)
@@ -6380,6 +6387,19 @@ add_executable(test_model_ops test_model_ops.cpp)
 target_link_libraries(test_model_ops PRIVATE okay::engine)
 add_test(NAME model_ops COMMAND test_model_ops)
 
+# The exact mesh boolean (okay/Modeling/Boolean.hpp, M-27): exact volumes on boxes, the volume identities on spheres,
+# faces in one plane, touching boxes, a cube cut by many cylinders, random placements (always closed), surface data
+# carried, slightly open inputs, self-crossing repair, and the time against the old voxel sampling.
+add_executable(test_model_boolean test_model_boolean.cpp)
+target_link_libraries(test_model_boolean PRIVATE okay::engine)
+add_test(NAME model_boolean COMMAND test_model_boolean)
+
+# Volume modeling (okay/Modeling/Volume.hpp, M-28, M-29) and hole filling that follows the surface (M-30): shapes and
+# blends with their volumes, closed and two-manifold; offsets; rebuilt shells; hollowing with a measured wall.
+add_executable(test_model_volume test_model_volume.cpp)
+target_link_libraries(test_model_volume PRIVATE okay::engine)
+add_test(NAME model_volume COMMAND test_model_volume)
+
 # Reading a model back and checking it (okay/Modeling/MeshDescribe.hpp): faces as polygons a page at a time, faces
 # picked by rule, the summary, the health report (holes, shared edges, no-area faces, inside-out parts, loose parts,
 # budget, damaged vertex numbers) and the angle between two faces or edges.
@@ -6420,6 +6440,35 @@ if(WIN32)
 endif()
 add_test(NAME model_recipe COMMAND test_model_recipe)
 set_tests_properties(model_recipe PROPERTIES TIMEOUT 300)
+
+# Curves, surfaces from curves and constraints through the command table (docs/design/automation_capabilities.md, rows
+# M-36 to M-39): model.curve.*, model.shape's loft / sweep / revolve / patch / skin, curve shapes and deform steps in
+# recipes, recipe constraints kept through an edit, model.constrain. With OKAY_SHOT_DIR set it saves pictures.
+add_executable(test_model_curves test_model_curves.cpp)
+target_include_directories(test_model_curves PRIVATE ${PROJECT_SOURCE_DIR}/editor ${PROJECT_SOURCE_DIR}/shared)
+target_link_libraries(test_model_curves PRIVATE okay_editor_core okay::engine)
+if(WIN32)
+    target_link_libraries(test_model_curves PRIVATE comdlg32 ole32 shell32 user32)
+endif()
+add_test(NAME model_curves COMMAND test_model_curves)
+set_tests_properties(model_curves PROPERTIES TIMEOUT 300)
+
+# Rigging and organic modeling (docs/design/automation_capabilities.md, rows M-40 to M-44): heat-diffusion skin weights
+# and the deformation test (model.rig weights heat, model.rig.test), rigs for more body plans, base meshes with shape
+# targets mixed by sliders, animals, grown trees and fitted clothing, through the engine functions and the commands on
+# the editor with no window. With OKAY_SHOT_DIR set it saves pictures of the models and the bent joints.
+foreach(_okay_rig_test test_model_rig test_model_morph)
+    add_executable(${_okay_rig_test} ${_okay_rig_test}.cpp)
+    target_include_directories(${_okay_rig_test} PRIVATE ${PROJECT_SOURCE_DIR}/editor ${PROJECT_SOURCE_DIR}/shared)
+    target_link_libraries(${_okay_rig_test} PRIVATE okay_editor_core okay::engine)
+    if(WIN32)
+        target_link_libraries(${_okay_rig_test} PRIVATE comdlg32 ole32 shell32 user32)
+    endif()
+endforeach()
+add_test(NAME model_rig COMMAND test_model_rig)
+set_tests_properties(model_rig PROPERTIES TIMEOUT 300)
+add_test(NAME model_morph COMMAND test_model_morph)
+set_tests_properties(model_morph PROPERTIES TIMEOUT 300)
 
 # Low poly to high poly and back (docs/design/automation_capabilities.md, rows M-18 to M-23, MV-11, MV-12): creased subdivision,
 # multiresolution levels, sculpt strokes on a million triangles with dynamic detail, detail generators, retopology and

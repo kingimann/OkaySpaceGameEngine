@@ -2,6 +2,7 @@
 // and shared edges from PolyMesh::Check (and the edges it walked), picking from SelectOps, sizes and volume from MeasureMesh.
 // Written from plain polygon geometry; our own code.
 #include "okay/Modeling/MeshDescribe.hpp"
+#include "okay/Modeling/Boolean.hpp"
 #include "okay/Core/StringUtil.hpp"
 #include "okay/Modeling/Measure.hpp"
 #include "okay/Modeling/PolyMesh.hpp"
@@ -562,7 +563,6 @@ UvStretch MeasureUvStretch(const Mesh& m, float limit) {
 } // namespace
 
 // ---- High-detail checks (our own geometry) -----------------------------------------------------------------
-namespace {
 // Corners joined by place (1e-5 of a unit), so triangles that meet at a UV seam count as neighbours.
 std::vector<int> WeldIds(const Mesh& m) {
     std::unordered_map<PositionKey, int, PositionKeyHash> ids;
@@ -588,7 +588,7 @@ bool SegmentCrossesTriangle(const Vec3& p, const Vec3& q, const Vec3& a, const V
 }
 // Triangles that pass through another triangle that is not their neighbour (sharing no corner place). A grid of cells
 // about two edges wide; each pair is tested once, in the cell that holds the low corner of the overlap of their boxes.
-std::vector<int> SelfIntersectingTriangles(const Mesh& m, const std::vector<int>& weld, long long maxPairs) {
+std::vector<int> SelfIntersectingTriangles(const Mesh& m, const std::vector<int>& weld, long long maxPairs, std::vector<std::pair<int, int>>* crossingPairs) {
     const int nt = m.TriangleCount();
     std::vector<int> out;
     if (nt < 2) return out;
@@ -636,13 +636,14 @@ std::vector<int> SelfIntersectingTriangles(const Mesh& m, const std::vector<int>
                 for (int k = 0; k < 3; ++k) { A[k] = &m.vertices[(std::size_t)m.triangles[(std::size_t)s * 3 + k]]; B[k] = &m.vertices[(std::size_t)m.triangles[(std::size_t)u * 3 + k]]; }
                 bool cross = false;
                 for (int k = 0; k < 3 && !cross; ++k) cross = SegmentCrossesTriangle(*A[k], *A[(k + 1) % 3], *B[0], *B[1], *B[2]) || SegmentCrossesTriangle(*B[k], *B[(k + 1) % 3], *A[0], *A[1], *A[2]);
-                if (cross) { hit[(std::size_t)s] = 1; hit[(std::size_t)u] = 1; }
+                if (cross) { hit[(std::size_t)s] = 1; hit[(std::size_t)u] = 1; if (crossingPairs) crossingPairs->push_back({std::min(s, u), std::max(s, u)}); }
             }
     }
 done:
     for (int t = 0; t < nt; ++t) if (hit[(std::size_t)t]) out.push_back(t);
     return out;
 }
+namespace {
 // Triangles with a corner angle below `degrees` (but with an area: those are zero_area_faces).
 std::vector<int> ThinTriangles(const Mesh& m, float degrees, float minArea) {
     std::vector<int> out;
@@ -891,7 +892,7 @@ MeshCheckReport CheckMesh(const Mesh& mesh, const MeshCheckLimits& limits) {
     return r;
 }
 
-MeshRepairReport RepairMesh(Mesh& mesh, bool fillHoles, const MeshCheckLimits& limits) {
+MeshRepairReport RepairMesh(Mesh& mesh, bool fillHoles, const MeshCheckLimits& limits, bool crossings) {
     MeshRepairReport rep;
     rep.before = CheckMesh(mesh, limits);
     if (rep.before.badTriangles > 0 || rep.before.badPositions > 0 || mesh.TriangleCount() > (int)Mesh::kMaxTriangles) {
@@ -923,6 +924,34 @@ MeshRepairReport RepairMesh(Mesh& mesh, bool fillHoles, const MeshCheckLimits& l
     if (rep.removedOverlaps) rep.done.push_back(Count(rep.removedOverlaps, "doubled triangle was removed.", "doubled triangles were removed."));
     if (rep.turnedFaces) rep.done.push_back(Count(rep.turnedFaces, "triangle was turned to point out.", "triangles were turned to point out."));
     if (rep.filledHoles) rep.done.push_back(Count(rep.filledHoles, "hole was filled.", "holes were filled."));
+    if (crossings) {
+        BooleanReport br;
+        Mesh merged = ResolveSelfCrossings(mesh, BooleanOptions(), &br);
+        // Kept only when it is better: fewer crossing faces and no check row failing that passed before (a model whose
+        // pieces are not closed can come out with open or shared edges; then it is left as it was and said so).
+        bool better = br.crossingPairs > 0 && !merged.triangles.empty();
+        std::string why;
+        if (better) {
+            MeshCheckLimits deep = limits;
+            deep.highDetail = true;
+            const MeshCheckReport now = CheckMesh(mesh, deep), then = CheckMesh(merged, deep);
+            for (const char* code : {"open_edges", "shared_edges", "inside_out"}) {   // (cut lines can leave a few needle faces: not counted)
+                const MeshCheckRow* a = now.Find(code);
+                const MeshCheckRow* b = then.Find(code);
+                if (b && !b->passed && (!a || a->passed || b->count > a->count)) { better = false; why += std::string(why.empty() ? "" : ", ") + code; }
+            }
+            const MeshCheckRow* ca = now.Find("self_intersections");
+            const MeshCheckRow* cb = then.Find("self_intersections");
+            if (ca && cb && cb->count >= ca->count) { better = false; why += std::string(why.empty() ? "" : ", ") + "self_intersections"; }
+            if (!better) rep.left.push_back(std::to_string(br.crossingPairs) + " pairs of faces pass through each other; cutting them would have made " + why + " worse (the parts are not closed), so they were left as they are.");
+        }
+        if (better) {
+            mesh = std::move(merged);
+            rep.resolvedCrossings = br.crossingPairs;
+            rep.done.push_back(Count(rep.resolvedCrossings, "pair of faces passed through each other: cut where they cross, the faces inside removed.",
+                                     "pairs of faces passed through each other: cut where they cross, the faces inside removed."));
+        }
+    }
     rep.after = CheckMesh(mesh, limits);
     for (const MeshCheckRow& row : rep.after.checks) if (!row.passed) rep.left.push_back(row.message);
     return rep;

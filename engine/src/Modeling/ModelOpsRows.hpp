@@ -6,6 +6,7 @@
 //   ModelOpsRowsSculpt.cpp    smooth subdivision, creases, sculpting, detail levels, panel lines, cutting, bumps
 //   ModelOpsRowsGeometry.cpp  retopology and optimizing (fewer triangles, remeshing, holes, facing) and booleans
 //   ModelOpsRowsLooks.cpp     picture wrap (UVs), packing, slots and face colours
+//   ModelOpsRowsCurves.cpp    shape-keeping deform: lattice, cage, handle move
 // The helpers here were the top of ModelOps.cpp; they are unchanged.
 
 #include "okay/Modeling/ModelOps.hpp"
@@ -185,5 +186,6 @@ void AddCopyRows(std::vector<ModelOpDef>& t);      ///< ModelOpsRowsMesh.cpp: ro
 void AddBooleanRows(std::vector<ModelOpDef>& t);   ///< ModelOpsRowsGeometry.cpp: combining two models
 void AddCleanupRows(std::vector<ModelOpDef>& t);   ///< ModelOpsRowsMesh.cpp: the Shape buttons, repair, pivot
 void AddLookRows(std::vector<ModelOpDef>& t);      ///< ModelOpsRowsLooks.cpp
+void AddDeformRows(std::vector<ModelOpDef>& t);    ///< ModelOpsRowsCurves.cpp: shape-keeping deform (lattice, cage, handle move)
 
 } // namespace okay::modeling::oprows

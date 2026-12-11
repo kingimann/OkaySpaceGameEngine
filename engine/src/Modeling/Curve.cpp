@@ -1,5 +1,4 @@
 #include "okay/Modeling/Curve.hpp"
-#include "okay/Modeling/PolyMesh.hpp"
 #include "okay/Math/Curves.hpp"
 #include <algorithm>
 #include <cmath>
@@ -10,10 +9,24 @@ namespace {
 bool Finite(const Vec3& v) { return std::isfinite(v.x + v.y + v.z); }
 // Math/Curves' cubic Bezier (the same formula, bit for bit: test curve_formulas).
 Vec3 Bez(const Vec3& a, const Vec3& b, const Vec3& c, const Vec3& d, float t) { return Curves::CubicBezier(a, b, c, d, t); }
-// Frames along the samples: tangents and a normal carried along without twisting.
-struct Frames { std::vector<Vec3> t, n, b; };
-Frames MakeFrames(const std::vector<Vec3>& p, bool closed) {
-    Frames f; const int n = (int)p.size();
+Vec3 Turn(const Vec3& v, const Vec3& axis, float a) {   // v turned by angle a (radians) about the unit axis (Rodrigues)
+    const float c = std::cos(a), s = std::sin(a);
+    return v * c + Vec3::Cross(axis, v) * s + axis * (Vec3::Dot(axis, v) * (1.0f - c));
+}
+Vec3 Reflect(const Vec3& x, const Vec3& v, float c) { return c > 1e-20f ? x - v * (2.0f / c * Vec3::Dot(v, x)) : x; }
+}
+
+float ClosedVolume(const Mesh& m) {
+    double v = 0;
+    for (int t = 0; t < m.TriangleCount(); ++t)
+        v += Vec3::Dot(m.vertices[m.triangles[t * 3]], Vec3::Cross(m.vertices[m.triangles[t * 3 + 1]], m.vertices[m.triangles[t * 3 + 2]])) / 6.0;
+    return (float)v;
+}
+
+PathFrames FramesAlong(const std::vector<Vec3>& p, bool closed, const Vec3* firstNormal) {
+    PathFrames f;
+    const int n = (int)p.size();
+    if (n == 0) return f;
     f.t.resize(n); f.n.resize(n); f.b.resize(n);
     for (int i = 0; i < n; ++i) {
         const Vec3 prev = p[closed ? (i + n - 1) % n : std::max(0, i - 1)], next = p[closed ? (i + 1) % n : std::min(n - 1, i + 1)];
@@ -22,23 +35,30 @@ Frames MakeFrames(const std::vector<Vec3>& p, bool closed) {
         f.t[i] = d.Normalized();
     }
     Vec3 up = std::fabs(f.t[0].y) < 0.95f ? Vec3{0, 1, 0} : Vec3{1, 0, 0};
-    Vec3 nrm = (up - f.t[0] * Vec3::Dot(up, f.t[0]));
-    nrm = nrm.SqrMagnitude() > 1e-14f ? nrm.Normalized() : Vec3{0, 0, 1};
-    for (int i = 0; i < n; ++i) {
-        if (i > 0) {                                            // carry the normal to the next tangent by the smallest turn
-            nrm = nrm - f.t[i] * Vec3::Dot(nrm, f.t[i]);
-            nrm = nrm.SqrMagnitude() > 1e-14f ? nrm.Normalized() : Vec3::Cross(f.t[i], Vec3{1, 0, 0}).Normalized();
-        }
-        f.n[i] = nrm;
-        f.b[i] = Vec3::Cross(f.t[i], nrm).Normalized();
+    if (firstNormal && Finite(*firstNormal) && Vec3::Cross(*firstNormal, f.t[0]).SqrMagnitude() > 1e-10f) up = *firstNormal;
+    Vec3 r = up - f.t[0] * Vec3::Dot(up, f.t[0]);
+    r = r.SqrMagnitude() > 1e-14f ? r.Normalized() : Vec3{0, 0, 1};
+    f.n[0] = r;
+    // Double reflection: reflect the frame in the plane square to the chord, then in the plane that takes the reflected
+    // tangent onto the next tangent. Each step is exact for a circle arc and its error is fourth order in the step.
+    auto step = [&](const Vec3& x0, const Vec3& x1, const Vec3& t0, const Vec3& t1, const Vec3& r0) {
+        const Vec3 v1 = x1 - x0;
+        const float c1 = Vec3::Dot(v1, v1);
+        const Vec3 rL = Reflect(r0, v1, c1), tL = Reflect(t0, v1, c1);
+        const Vec3 v2 = t1 - tL;
+        Vec3 r1 = Reflect(rL, v2, Vec3::Dot(v2, v2));
+        r1 = r1 - t1 * Vec3::Dot(r1, t1);   // keep it square to the tangent against rounding
+        return r1.SqrMagnitude() > 1e-14f ? r1.Normalized() : Vec3::Cross(t1, Vec3{1, 0, 0}).Normalized();
+    };
+    for (int i = 1; i < n; ++i) f.n[i] = step(p[i - 1], p[i], f.t[i - 1], f.t[i], f.n[i - 1]);
+    if (closed && n > 2) {
+        // Carried once round, the normal comes back turned by the curve's total twist; spread the correction evenly.
+        const Vec3 back = step(p[n - 1], p[0], f.t[n - 1], f.t[0], f.n[n - 1]);
+        const float ang = std::atan2(Vec3::Dot(Vec3::Cross(back, f.n[0]), f.t[0]), Vec3::Dot(back, f.n[0]));
+        for (int i = 1; i < n; ++i) f.n[i] = Turn(f.n[i], f.t[i], ang * (float)i / (float)n);
     }
+    for (int i = 0; i < n; ++i) f.b[i] = Vec3::Cross(f.t[i], f.n[i]).Normalized();
     return f;
-}
-float Volume(const Mesh& m) {
-    float v = 0;
-    for (int t = 0; t < m.TriangleCount(); ++t) v += Vec3::Dot(m.vertices[m.triangles[t * 3]], Vec3::Cross(m.vertices[m.triangles[t * 3 + 1]], m.vertices[m.triangles[t * 3 + 2]])) / 6.0f;
-    return v;
-}
 }
 
 void SmoothHandles(BezierCurve& c, float tension) {
@@ -86,41 +106,12 @@ float CurveLength(const BezierCurve& c, int perSpan) {
 }
 
 Mesh CurveSweep(const BezierCurve& c, const std::vector<Vec2>& profile, bool closedProfile, int perSpan, float scaleEnd, bool caps) {
-    Mesh none;
-    if (profile.size() < 2 || !std::isfinite(scaleEnd)) return none;
-    for (const Vec2& q : profile) if (!std::isfinite(q.x + q.y)) return none;
+    if (profile.size() < 2 || !std::isfinite(scaleEnd)) return Mesh{};
     const std::vector<Vec3> p = SampleCurve(c, perSpan);
-    if (p.size() < 2) return none;
-    const bool ring = c.closed;
-    const Frames fr = MakeFrames(p, ring);
-    const int rings = (int)p.size(), pn = (int)profile.size();
-    PolyMesh pm;
-    for (int i = 0; i < rings; ++i) {
-        const float t = rings > 1 ? (float)i / (float)(ring ? rings : rings - 1) : 0.0f;
-        const float sc = 1.0f + (scaleEnd - 1.0f) * t;
-        for (int k = 0; k < pn; ++k) pm.verts.push_back(p[i] + fr.n[i] * (profile[k].x * sc) + fr.b[i] * (profile[k].y * sc));
-    }
-    const int spans = ring ? rings : rings - 1;
-    const int segs = closedProfile ? pn : pn - 1;
-    for (int i = 0; i < spans; ++i) {
-        const int j = (i + 1) % rings;
-        for (int k = 0; k < segs; ++k) {
-            const int k2 = (k + 1) % pn;
-            PolyFace f; f.verts = {i * pn + k, j * pn + k, j * pn + k2, i * pn + k2};
-            pm.faces.push_back(f);
-        }
-    }
-    if (caps && !ring && closedProfile && pn >= 3) {
-        PolyFace a, b;
-        for (int k = 0; k < pn; ++k) { a.verts.push_back(k); b.verts.push_back((rings - 1) * pn + (pn - 1 - k)); }
-        pm.faces.push_back(a); pm.faces.push_back(b);
-    }
-    Mesh m = pm.ToMesh();
-    m.name = "";
-    if (closedProfile && !ring && caps && Volume(m) < 0) m.FlipWinding();     // outward
-    else if (closedProfile && ring && Volume(m) < 0) m.FlipWinding();
-    m.RefreshNormals();
-    return m;
+    if (p.size() < 2) return Mesh{};
+    SurfaceOptions o;
+    o.caps = caps;
+    return SweepAlong(p, c.closed, profile, closedProfile, 0.0f, {1.0f, scaleEnd}, o);   // the one sweep (CurveSurfaces.cpp)
 }
 
 Mesh CurvePipe(const BezierCurve& c, float radius, int sides, int perSpan, bool caps) {
@@ -146,6 +137,208 @@ Mesh CurveRibbon(const BezierCurve& c, float width, int perSpan, bool bothSides)
         for (std::size_t i = 0; i + 2 < n0; i += 3) { m.triangles.push_back(m.triangles[i]); m.triangles.push_back(m.triangles[i + 2]); m.triangles.push_back(m.triangles[i + 1]); }
     }
     return m;
+}
+
+// ---- Rational curves ---------------------------------------------------------------------------------------------------
+
+bool RationalCurve::Valid() const {
+    if (degree < 1 || degree > 3 || ctrl.size() < (std::size_t)degree + 1 || weights.size() != ctrl.size()) return false;
+    if (knots.size() != ctrl.size() + (std::size_t)degree + 1) return false;
+    for (std::size_t i = 0; i < ctrl.size(); ++i) if (!Finite(ctrl[i]) || !(weights[i] > 0.0f) || !std::isfinite(weights[i])) return false;
+    for (std::size_t i = 0; i < knots.size(); ++i) {
+        if (!std::isfinite(knots[i])) return false;
+        if (i > 0 && knots[i] < knots[i - 1]) return false;
+    }
+    return End() > Start();
+}
+
+Vec3 CurvePointAt(const RationalCurve& c, float u) {
+    const int p = c.degree, last = (int)c.ctrl.size() - 1;
+    u = std::clamp(u, c.Start(), c.End());
+    // The span: the k with knots[k] <= u < knots[k+1], held inside p..last (u at the very end uses the last span).
+    int k = p;
+    while (k < last && c.knots[(std::size_t)k + 1] <= u) ++k;
+    // de Boor on (w x, w y, w z, w): p rounds of blending neighbouring points.
+    double d[4][4];
+    for (int j = 0; j <= p; ++j) {
+        const int i = k - p + j;
+        const double w = c.weights[(std::size_t)i];
+        d[j][0] = c.ctrl[(std::size_t)i].x * w; d[j][1] = c.ctrl[(std::size_t)i].y * w; d[j][2] = c.ctrl[(std::size_t)i].z * w; d[j][3] = w;
+    }
+    for (int r = 1; r <= p; ++r)
+        for (int j = p; j >= r; --j) {
+            const int i = k - p + j;
+            const double lo = c.knots[(std::size_t)i], hi = c.knots[(std::size_t)(i + p + 1 - r)];
+            const double a = hi > lo ? (u - lo) / (hi - lo) : 0.0;
+            for (int q = 0; q < 4; ++q) d[j][q] = (1.0 - a) * d[j - 1][q] + a * d[j][q];
+        }
+    const double w = d[p][3] != 0.0 ? d[p][3] : 1.0;
+    return Vec3{(float)(d[p][0] / w), (float)(d[p][1] / w), (float)(d[p][2] / w)};
+}
+
+std::vector<Vec3> SampleRational(const RationalCurve& c, int samples) {
+    std::vector<Vec3> out;
+    if (!c.Valid()) return out;
+    samples = std::clamp(samples, 1, 4096);
+    const float a = c.Start(), b = c.End();
+    for (int i = 0; i <= samples; ++i) {
+        if (c.closed && i == samples) break;
+        out.push_back(CurvePointAt(c, a + (b - a) * (float)i / (float)samples));
+    }
+    return out;
+}
+
+RationalCurve ArcCurve(const Vec3& centre, float radius, float fromDeg, float toDeg, const Vec3& xAxis, const Vec3& yAxis) {
+    RationalCurve c;
+    if (!(radius > 0.0f) || !std::isfinite(radius) || !std::isfinite(fromDeg) || !std::isfinite(toDeg) || !Finite(centre)) return c;
+    float sweep = toDeg - fromDeg;
+    if (std::fabs(sweep) < 1e-4f) return c;
+    if (std::fabs(sweep) > 360.0f) sweep = sweep > 0 ? 360.0f : -360.0f;
+    if (!Finite(xAxis) || !Finite(yAxis) || xAxis.SqrMagnitude() < 1e-12f) return c;
+    const Vec3 X = xAxis.Normalized();
+    Vec3 Y = yAxis - X * Vec3::Dot(yAxis, X);
+    if (Y.SqrMagnitude() < 1e-12f) return c;
+    Y = Y.Normalized();
+    // Pieces of at most 90 degrees: each is a rational quadratic whose middle point sits where the end tangents cross,
+    // at radius / cos(half the piece's angle), with that cosine as its weight.
+    const int pieces = std::max(1, (int)std::ceil(std::fabs(sweep) / 90.0f - 1e-5f));
+    const double step = (double)sweep / pieces * 3.14159265358979323846 / 180.0, a0 = (double)fromDeg * 3.14159265358979323846 / 180.0;
+    const double wMid = std::cos(step * 0.5);
+    auto on = [&](double a, double rad) { return centre + X * (float)(std::cos(a) * rad) + Y * (float)(std::sin(a) * rad); };
+    c.degree = 2;
+    c.ctrl.push_back(on(a0, radius)); c.weights.push_back(1.0f);
+    for (int i = 0; i < pieces; ++i) {
+        const double a = a0 + step * i;
+        c.ctrl.push_back(on(a + step * 0.5, radius / wMid)); c.weights.push_back((float)wMid);
+        c.ctrl.push_back(on(a + step, radius)); c.weights.push_back(1.0f);
+    }
+    c.knots = {0, 0, 0};
+    for (int i = 1; i < pieces; ++i) { c.knots.push_back((float)i / pieces); c.knots.push_back((float)i / pieces); }
+    c.knots.insert(c.knots.end(), {1, 1, 1});
+    c.closed = std::fabs(sweep) >= 360.0f;
+    return c;
+}
+
+RationalCurve ConicCurve(const Vec3& a, const Vec3& apex, const Vec3& b, float weight) {
+    RationalCurve c;
+    if (!(weight > 0.0f) || !std::isfinite(weight) || !Finite(a) || !Finite(apex) || !Finite(b)) return c;
+    c.degree = 2;
+    c.ctrl = {a, apex, b};
+    c.weights = {1.0f, weight, 1.0f};
+    c.knots = {0, 0, 0, 1, 1, 1};
+    return c;
+}
+
+RationalCurve AsRational(const BezierCurve& bc) {
+    RationalCurve c;
+    const int spans = bc.Spans(), n = (int)bc.pts.size();
+    if (spans < 1) return c;
+    c.degree = 3;
+    c.ctrl.push_back(bc.pts[0].p);
+    for (int s = 0; s < spans; ++s) {
+        const CurvePoint& a = bc.pts[(std::size_t)s]; const CurvePoint& b = bc.pts[(std::size_t)((s + 1) % n)];
+        c.ctrl.push_back(a.p + a.outH); c.ctrl.push_back(b.p + b.inH); c.ctrl.push_back(b.p);
+    }
+    c.weights.assign(c.ctrl.size(), 1.0f);
+    c.knots = {0, 0, 0, 0};
+    for (int s = 1; s < spans; ++s) c.knots.insert(c.knots.end(), 3, (float)s);
+    c.knots.insert(c.knots.end(), 4, (float)spans);
+    c.closed = bc.closed;
+    return c;
+}
+
+// ---- Curve edits ---------------------------------------------------------------------------------------------------------
+
+bool FilletCorner(std::vector<Vec3>& pts, int corner, float radius, int segments, bool closed, float* usedRadius, std::string* error) {
+    auto fail = [&](const char* why) { if (error) *error = why; return false; };
+    const int n = (int)pts.size();
+    if (usedRadius) *usedRadius = 0.0f;
+    if (n < 3 || corner < 0 || corner >= n) return fail("There is no such corner (corners count from 0).");
+    if (!closed && (corner == 0 || corner == n - 1)) return fail("The ends of an open curve are not corners.");
+    if (!(radius > 0.0f) || !std::isfinite(radius)) return fail("The radius must be above 0.");
+    segments = std::clamp(segments, 1, 64);
+    const Vec3 P = pts[(std::size_t)corner], A = pts[(std::size_t)((corner + n - 1) % n)], B = pts[(std::size_t)((corner + 1) % n)];
+    const float la = (A - P).Magnitude(), lb = (B - P).Magnitude();
+    if (la < 1e-9f || lb < 1e-9f) return fail("The corner has a side of no length.");
+    const Vec3 u = (A - P) * (1.0f / la), v = (B - P) * (1.0f / lb);
+    const float cosT = std::clamp(Vec3::Dot(u, v), -1.0f, 1.0f);
+    if (cosT < -0.9999f) return fail("The corner is straight: there is nothing to round.");
+    if (cosT > 0.9999f) return fail("The corner folds back on itself.");
+    const float half = 0.5f * std::acos(cosT);                  // half the angle between the two sides
+    float r = radius;
+    float back = r / std::tan(half);                             // how far along each side the arc starts
+    const float room = 0.5f * std::min(la, lb);
+    if (back > room) { back = room; r = back * std::tan(half); }
+    const Vec3 t1 = P + u * back, t2 = P + v * back;
+    const Vec3 mid = (u + v).Normalized();
+    const Vec3 centre = P + mid * (r / std::sin(half));
+    const Vec3 x = (t1 - centre).Normalized();
+    Vec3 y = (t2 - centre) - x * Vec3::Dot(t2 - centre, x);
+    if (y.SqrMagnitude() < 1e-14f) return fail("The corner is too flat to round.");
+    y = y.Normalized();
+    const float sweepDeg = (3.14159265358979f - 2.0f * half) * 180.0f / 3.14159265358979f;
+    const std::vector<Vec3> arc = SampleRational(ArcCurve(centre, r, 0.0f, sweepDeg, x, y), segments);
+    if (arc.size() < 2) return fail("The arc could not be made.");
+    std::vector<Vec3> out(pts.begin(), pts.begin() + corner);
+    out.insert(out.end(), arc.begin(), arc.end());
+    out.insert(out.end(), pts.begin() + corner + 1, pts.end());
+    pts = std::move(out);
+    if (usedRadius) *usedRadius = r;
+    return true;
+}
+
+std::vector<Vec3> OffsetPoints(const std::vector<Vec3>& pts, float distance, const Vec3& normal, bool closed) {
+    const int n = (int)pts.size();
+    if (n < 2 || !std::isfinite(distance) || !Finite(normal) || normal.SqrMagnitude() < 1e-12f) return {};
+    const Vec3 N = normal.Normalized();
+    auto side = [&](int i, int j) {   // the left of the run i -> j, in the plane
+        Vec3 d = pts[(std::size_t)j] - pts[(std::size_t)i];
+        d = d - N * Vec3::Dot(d, N);
+        const Vec3 l = Vec3::Cross(N, d);
+        return l.SqrMagnitude() > 1e-18f ? l.Normalized() : Vec3{0, 0, 0};
+    };
+    std::vector<Vec3> out(pts.size());
+    for (int i = 0; i < n; ++i) {
+        const bool hasPrev = closed || i > 0, hasNext = closed || i < n - 1;
+        const Vec3 a = hasPrev ? side((i + n - 1) % n, i) : Vec3{0, 0, 0}, b = hasNext ? side(i, (i + 1) % n) : Vec3{0, 0, 0};
+        Vec3 move = hasPrev && hasNext ? a + b : (hasPrev ? a : b);
+        if (hasPrev && hasNext) {
+            const float d = std::max(0.25f, 1.0f + Vec3::Dot(a, b)) * 0.5f;   // mitre: (a + b) / (1 + a.b), held at 4x
+            move = (a + b) * (0.5f / d);
+        }
+        out[(std::size_t)i] = pts[(std::size_t)i] + move * distance;
+    }
+    return out;
+}
+
+std::vector<Vec3> MirrorPoints(const std::vector<Vec3>& pts, int axis, float at) {
+    std::vector<Vec3> out = pts;
+    if (axis < 0 || axis > 2) return out;
+    for (Vec3& p : out) (&p.x)[axis] = 2.0f * at - (&p.x)[axis];
+    return out;
+}
+
+std::vector<Vec3> EvenPoints(const std::vector<Vec3>& pts, int count, bool closed) {
+    const int n = (int)pts.size();
+    if (n < 2 || count < 2) return {};
+    std::vector<float> at(1, 0.0f);
+    const int runs = closed ? n : n - 1;
+    for (int i = 0; i < runs; ++i) at.push_back(at.back() + (pts[(std::size_t)((i + 1) % n)] - pts[(std::size_t)i]).Magnitude());
+    const float total = at.back();
+    std::vector<Vec3> out;
+    if (!(total > 0.0f)) { out.assign((std::size_t)count, pts[0]); return out; }
+    const int steps = closed ? count : count - 1;
+    int run = 0;
+    for (int k = 0; k < count; ++k) {
+        const float want = total * (float)k / (float)steps;
+        while (run < runs - 1 && at[(std::size_t)run + 1] < want) ++run;
+        const float len = at[(std::size_t)run + 1] - at[(std::size_t)run];
+        const float f = len > 0.0f ? std::clamp((want - at[(std::size_t)run]) / len, 0.0f, 1.0f) : 0.0f;
+        const Vec3& a = pts[(std::size_t)run]; const Vec3& b = pts[(std::size_t)((run + 1) % n)];
+        out.push_back(a + (b - a) * f);
+    }
+    if (!closed) out.back() = pts.back();
+    return out;
 }
 
 } // namespace okay::modeling

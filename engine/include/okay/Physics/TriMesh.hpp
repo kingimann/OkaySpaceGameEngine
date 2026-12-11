@@ -3,6 +3,7 @@
 #include "okay/Math/Mat4.hpp"
 #include "okay/Render/Mesh.hpp"
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <vector>
 
@@ -100,6 +101,10 @@ public:
         return best;
     }
 
+    /// The triangle nearest to the point p (Nearest with point-to-box and point-to-triangle distances): its distance,
+    /// or `limit` with `bestTri` -1 when none is within `limit`. Defined after trimesh::ClosestPointOnTriangle below.
+    float NearestToPoint(const Vec3& p, float limit, int& bestTri) const;
+
     /// +1 when the triangles are a closed surface wound outward (every edge shared by exactly two triangles, one in
     /// each direction), -1 when wound inward, 0 when the mesh is open or not a clean surface: only a closed mesh has
     /// an inside. Worked out once (the first time it is asked) and kept until the next Build.
@@ -130,6 +135,23 @@ bool RayTri(const Vec3& o, const Vec3& d, const Vec3& a, const Vec3& b, const Ve
 
 /// Closest point on triangle (a,b,c) to p (Ericson, Real-Time Collision Detection).
 Vec3 ClosestPointOnTriangle(const Vec3& p, const Vec3& a, const Vec3& b, const Vec3& c);
+} // namespace trimesh
+
+inline float TriMesh::NearestToPoint(const Vec3& p, float limit, int& bestTri) const {
+    return Nearest(limit,
+        [&](const Vec3& mn, const Vec3& mx) {
+            const float dx = std::max(std::max(mn.x - p.x, 0.0f), p.x - mx.x), dy = std::max(std::max(mn.y - p.y, 0.0f), p.y - mx.y),
+                        dz = std::max(std::max(mn.z - p.z, 0.0f), p.z - mx.z);
+            return std::sqrt(dx * dx + dy * dy + dz * dz);
+        },
+        [&](int i) {
+            Vec3 a, b, c;
+            Triangle(i, a, b, c);
+            return (trimesh::ClosestPointOnTriangle(p, a, b, c) - p).Magnitude();
+        }, bestTri);
+}
+
+namespace trimesh {
 
 /// Result of a shape-vs-mesh contact: `normal` points from the mesh surface toward
 /// the shape, `penetration` is how far to push the shape along it to separate.

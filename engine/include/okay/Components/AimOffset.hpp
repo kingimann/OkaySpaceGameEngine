@@ -25,7 +25,7 @@
 
 namespace okay {
 
-class AimOffset : public Component {
+class AimOffset final : public Component {
 public:
     int ExecutionOrder() const override { return 102; }   // after grips (90) and full-body IK (100)
 

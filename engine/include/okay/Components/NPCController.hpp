@@ -41,7 +41,7 @@ namespace okay {
 /// optionally drives a sibling Character's animation (idle/walk/run) and head-look,
 /// and broadcasts messages (`npc_alert`, `npc_lost`, `npc_search`, `npc_waypoint`,
 /// `npc_attack`, `npc_flee`, `npc_arrived`, `npc_died`) ActionLists can react to.
-class NPCController : public Behaviour {
+class NPCController final : public Behaviour {
 public:
     /// Runs before the animation components (Character, ModelAnimator,
     /// AnimStateMachine at 0, IK at 100), so they pose this frame's movement and

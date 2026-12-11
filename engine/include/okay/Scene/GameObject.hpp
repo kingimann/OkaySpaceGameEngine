@@ -399,6 +399,11 @@ T* GameObject::AddComponent(Args&&... args) {
 // component is its Transform, so a lookup for a type that can't be a Transform
 // starts after it (a bone object with nothing but a Transform then costs no
 // dynamic_cast at all), and an exact type match skips the dynamic_cast walk.
+// The components the renderers and the editor look up for every object every frame (MeshRenderer, SkinnedMesh,
+// Character, Decal, Water, LODGroup, Occluder, ParticleSystem, Terrain, ReflectionProbe, Camera, SpriteRenderer, and
+// the ones the Scene view's gizmos ask every object for: the IK parts, cameras' zones and rooms, Seat, Spawner, the
+// controllers) are `final`: a lookup for one is a type compare per component, never a dynamic_cast (editor speed,
+// 2026-12-11: the casts were a third of OkayRenderer's CPU frame with 5000 objects). Light is not (a test subclasses it).
 template <typename T>
 inline std::size_t FirstComponentToSearch(const std::vector<std::unique_ptr<Component>>& cs, const Transform* t) {
     return component_list::FirstToSearch(std::is_base_of<T, Transform>::value,

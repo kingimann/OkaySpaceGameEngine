@@ -34,7 +34,7 @@ namespace okay {
 /// Setup: attach to the player; have a perspective main Camera (a high, angled
 /// follow camera reads best). No colliders needed for the ground pick — it uses a
 /// flat plane — so it works on any flat-ish floor out of the box.
-class ClickToMoveController : public Behaviour {
+class ClickToMoveController final : public Behaviour {
 public:
     /// Runs before the animation components (Character, ModelAnimator,
     /// AnimStateMachine at 0, IK at 100), so they pose this frame's movement and

@@ -12,7 +12,7 @@
 
 namespace okay {
 
-class Seat : public Behaviour {
+class Seat final : public Behaviour {
 public:
     float seatHeight = 0.45f;          ///< metres; the chair clips are baked for this
     Vec3  sitPoint{0.0f, 0.0f, 0.0f};  ///< local point the body moves to

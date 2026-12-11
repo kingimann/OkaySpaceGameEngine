@@ -37,7 +37,7 @@
 
 namespace okay {
 
-class SkinnedMesh : public Behaviour {
+class SkinnedMesh final : public Behaviour {
 public:
     Mesh bind;                                   ///< bind-pose mesh (positions/normals/uvs/triangles)
     std::vector<std::array<int, 4>>   jointIdx;  ///< per-vertex joint indices (into `joints`)

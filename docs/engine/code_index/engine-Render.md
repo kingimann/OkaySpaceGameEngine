@@ -249,8 +249,8 @@ Back to the [code index](../code_index.md). 82 headers, 805 names.
 
 ## `engine/include/okay/Render/Mesh.hpp`
 
-- `EdgeCrease` struct, line 33: A simple indexed triangle mesh (positions + triangle indices). Enough to
-- `Mesh` struct, line 35
+- `EdgeCrease` struct, line 37: A simple indexed triangle mesh (positions + triangle indices). Enough to
+- `Mesh` struct, line 39
 
 ## `engine/include/okay/Render/MeshHash.hpp`
 

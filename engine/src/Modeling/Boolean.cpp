@@ -3,6 +3,7 @@
 // winding numbers are written here from the papers named in Boolean.hpp and Predicates.hpp.
 #include "okay/Modeling/Boolean.hpp"
 #include "okay/Modeling/Predicates.hpp"
+#include "okay/Core/StringId.hpp"
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -11,6 +12,7 @@
 #include <cstring>
 #include <functional>
 #include <numeric>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -543,8 +545,7 @@ struct FaceCut {
         const std::size_t keepStates = std::max<std::size_t>(64, (std::size_t)2000000 / (tris.size() + 1));
         for (int step = 0; step < limit; ++step) {
             if (seen.size() < keepStates) {
-                std::uint64_t h = 1469598103934665603ull;
-                for (const auto& t : tris) for (int k = 0; k < 3; ++k) { h ^= (std::uint64_t)(std::uint32_t)t[(std::size_t)k]; h *= 1099511628211ull; }
+                const std::uint64_t h = okay::StringId::HashOf(std::string_view(reinterpret_cast<const char*>(tris.data()), tris.size() * sizeof(tris[0])));
                 auto& at = seenAt[h];
                 int was = -1;
                 for (int i : at) if (seen[(std::size_t)i] == tris) { was = i; break; }

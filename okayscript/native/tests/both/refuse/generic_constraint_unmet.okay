@@ -1,0 +1,3 @@
+// bool is not Ordered (OS2062, named at the constraint)
+function Lowest<T: Ordered>(T a) -> T { return a }
+print(Lowest(true))

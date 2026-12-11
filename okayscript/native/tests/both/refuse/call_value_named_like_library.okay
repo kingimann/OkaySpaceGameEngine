@@ -1,0 +1,3 @@
+// A variable that holds a number cannot be called, even when the library has a function of its name (design note 140).
+long abs = 7
+print(abs(3))

@@ -1,0 +1,4 @@
+// A `T?` added to a List of its item type (OS2002, design note 146).
+long? a = 3
+List<long> xs = [1]
+xs.Add(a)

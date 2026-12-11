@@ -158,7 +158,16 @@ template <class V> V Arith(Tok op, const V& a, const V& b) {
 // SkipUnlessIndexable before it).
 template <class V> V BasicRuntime<V>::IndexRead(const V& a, const V& index) {
     using detail::SafeInt;
-    if (detail::IsClassInstance(a)) return GetMember(a, index.AsString(), true);
+    if (detail::IsClassInstance(a)) {
+        // `x[i]` on a struct or class with a method Get is x.Get(i), as natively (design note 197); the engine's rules
+        // keep reading a field by its name
+        if (detail::TypedNumbersOn() && FindMethod(ClassOf(a), "Get")) {
+            OperatorShape(ClassOf(a), "Get", "[ ]");
+            std::vector<V> args{index};
+            return CallMethod(a, "Get", args, true);
+        }
+        return GetMember(a, index.AsString(), true);
+    }
     if (auto v = a.AsArray()) {
         if (detail::IsWordKey(index))
             throw RuntimeError("a list's places are numbered, so it has no key \"" + index.AsString() +
@@ -185,7 +194,13 @@ template <class V> V BasicRuntime<V>::IndexRead(const V& a, const V& index) {
 }
 template <class V> void BasicRuntime<V>::IndexWrite(const V& a, const V& val, const V& index) {
     using detail::SafeInt;
-    if (detail::IsClassInstance(a)) { SetMember(a, index.AsString(), val, true); return; }
+    if (detail::IsClassInstance(a)) {
+        if (detail::TypedNumbersOn() && (FindMethod(ClassOf(a), "At") || FindMethod(ClassOf(a), "Get")))
+            throw RuntimeError("`x[i] = v` on " + ClassOf(a)->name + " changes the place its method At gives (a `ref` "
+                               "result), which the script VM does not have yet: call a method that sets it", 0);
+        SetMember(a, index.AsString(), val, true);
+        return;
+    }
     if (auto v = a.AsArray()) {
         if (detail::IsWordKey(index))
             throw RuntimeError("a list's places are numbered, so it can't take the key \"" + index.AsString() +
@@ -271,6 +286,14 @@ template <class V> void BasicRuntime<V>::LoadName(const std::string& n, NameCach
     }
     V v;
     if (hooks && hooks->ReadName(*this, n, v)) { out = std::move(v); return; }
+    if (limits.nativeNumbers && functions.count(n)) {   // `f = Twice`: the function as a value, as natively (note 196)
+        if (!functions.at(n)->typeParams.empty())
+            throw RuntimeError("error OS2011: `" + n + "` cannot be used as a value: it is generic, and a value names one "
+                               "copy of it: write its type arguments (`" + n + "<T>`), or wrap a call in a lambda", 0);
+        out = V::MakeMap();
+        (*out.AsMap())["__fn"] = V{n};
+        return;
+    }
     if (limits.unknownNamesAreErrors) {
         if (n == "null") { out = V{}; return; }   // the script word for no value (nothing declares it)
         throw RuntimeError(UnknownNameMessage(n), 0);
@@ -439,7 +462,7 @@ template <class V> bool BasicRuntime<V>::Resume(Generator<V>& g, V& out) {
     detail::CallDepthGuard depthGuard(CallDepth(), limits.maxCallDepth, [] { return std::string("a generator"); });
     const int callerLine = curLine, callerCol = curCol;
     scopes.push_back(Env{});
-    { static const std::string kGen("generator"); scopes.back().fnName = &kGen; }
+    scopes.back().fnName = &detail::GeneratorScopeName();
     scopes.back().callerLine = callerLine; scopes.back().callerCol = callerCol;
     Env& e = scopes.back();
     if (!g.slots.empty()) { e.chunk = g.code.get(); e.slots = g.slots.data(); e.slotState = g.state.data(); }
@@ -834,6 +857,9 @@ V BasicRuntime<V>::IndexCompound(const V& a, const V& rhs, const V& index, Tok o
         }
     };
     if (detail::IsClassInstance(a)) {
+        if (detail::TypedNumbersOn() && (FindMethod(ClassOf(a), "At") || FindMethod(ClassOf(a), "Get")))
+            throw RuntimeError("`x[i] op= v` on " + ClassOf(a)->name + " changes the place its method At gives (a `ref` "
+                               "result), which the script VM does not have yet: call a method that sets it", 0);
         const std::string k = index.AsString();
         V next = apply(GetMember(a, k, true));
         SetMember(a, k, next, true);

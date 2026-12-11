@@ -1,0 +1,6 @@
+// `match` on a struct (design note 192): natively OS2012; the script VM matched it.
+struct P { public long x }
+P a = P { x = 1 }
+match (a) {
+    q => print(q.x)
+}

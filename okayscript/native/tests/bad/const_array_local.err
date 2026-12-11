@@ -1,1 +1,1 @@
-bad/const_array_local.okay:4:11: error OS2011: a constant array is declared in the module, outside functions: `const T[] name = [...]` (design note 82)
+bad/const_array_local.okay:6:5: error OS2022: `L` is a constant array: its items cannot be changed (copy it into a variable to change the copy: `var t = L`)

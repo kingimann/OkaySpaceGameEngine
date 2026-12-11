@@ -1,0 +1,10 @@
+module bad_const_array
+
+// design note 155: a constant array declared inside a block is seen to the end of that block
+function main() {
+    if (true) {
+        const int[] L = [1, 2]
+        print(L[0])
+    }
+    print(L[1])
+}

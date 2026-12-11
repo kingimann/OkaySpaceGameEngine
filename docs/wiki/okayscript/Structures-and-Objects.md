@@ -445,6 +445,12 @@ OS2003.
 - Round E3: `T[E]` is an array with one element per case of E, indexed by E's values (`stats[Stat.Mana]`); E's cases
   must be numbered 0, 1, 2 ... in order (OS2134), an index that is a number is OS2135, and an array literal for it gives
   every case. The index is still checked while running (a value made with `as` from a number could be out of range).
+- The script VM (since 2026-12-10, design note 142): in `okayscript script` a case prints its name (`print(c)`,
+  `$"{c}"`, a List of cases) and has `c.Name()`; `==`, `!=`, `as int`, `switch` and `match` work on it as natively.
+  Since design note 154 `E.Count`, `E.Cases()`, `E.FromValue(n)`, `E.Case.Name()` and `T[E]` arrays are there too (a
+  `T[E]` or `T[N]` declared without a value starts as zeros, and a literal must give every item, OS2002, on both
+  sides); the VM does not refuse a number as a `T[E]` index, and its arrays are shared where natively they are copied.
+  In the engine's game scripts a case is its number.
 
 ```okayscript run
 enum Color { Red, Green = 5, Blue }
@@ -512,6 +518,41 @@ case (okay.core's EnumEquals and the others, made with okay.meta for each enum; 
 method is OS2132). An enum that holds a value that needs cleanup needs cleanup itself. A recursive enum goes through `Box<T>` (see [Memory Management](Memory-Management#box)).
 
 Generic enums work the same way: `enum Maybe<T> { Some(T value), Nothing }`.
+
+The script VM has them too since 2026-12-10 (design note 154): `Shape.Circle(2)` (each value converted to the case's
+declared type, OS2002 otherwise), `match` with `Rect(w, h)`, guards, `_` and literals inside and the same coverage
+rules (OS2050, OS2052), `==` by case and values, `print` and `Name()`, and generic enums (`Maybe<long>.Some(4)`). Not
+in the VM: `Hash()`, `Compare` and `Copy()` on them.
+
+```okayscript vm
+enum Shape {
+    Circle(long r),
+    Rect(long w, long h),
+    Dot
+}
+
+function Area(Shape s) -> long {
+    match (s) {
+        Circle(r) => return 3 * r * r
+        Rect(w, h) if w == h => return w * w
+        Rect(w, h) => return w * h
+        Dot => return 0
+    }
+}
+
+var s = Shape.Rect(2, 3)
+print(s)
+print(Area(s))
+print(Area(Shape.Circle(2)))
+print(s == Shape.Rect(2, 3))
+```
+
+```output
+Rect(2, 3)
+6
+12
+true
+```
 
 ## match
 
@@ -737,6 +778,40 @@ were added on 2026-12-03 (design note section 47).
 
 An interface lists methods, usually without bodies (a body is a [default](#default-method-bodies)). A struct (or class) says which interfaces it implements after a colon, and
 must have each method with the same `this` mode, parameters and result (OS2063).
+
+The script VM (`okayscript script`) has them too since 2026-12-10 (design note 156): interfaces with methods and
+default bodies, an interface that extends others, `struct S : I, J`, interface values in variables, parameters and
+lists, constraints `T: Shape` and `T: Shape + Named`, `x is S`, `if (x is S name)` and `x as S`. A missing method is
+OS2063 while the file is read, and a value that does not implement the interface OS2062 where it is declared or passed,
+as natively. Not checked there: what a default body may use (natively only the interface's own methods), a generic
+interface's type arguments, an interface value returned or put in a list.
+
+```okayscript vm
+interface Shape {
+    function Area(this) -> double
+    function Name(this) -> string_view {
+        return "shape"
+    }
+}
+
+struct Square : Shape {
+    public double side
+    public function Area(this) -> double { return side * side }
+}
+
+function Show(Shape s) {
+    print($"{s.Name()} {s.Area()}")
+}
+
+Shape one = Square { side = 3.0 }
+Show(one)
+print(one is Square)
+```
+
+```output
+shape 9.0
+true
+```
 
 A variable whose type is an interface holds **any** struct that implements it, and its method calls go through a table
 of functions chosen while the program runs ("dynamic dispatch"). The interface value **owns** its struct in a heap
@@ -1332,6 +1407,10 @@ A struct (or class) gets an operator by having a method with a fixed name. There
 `a += b` means `a = a + b` (the same for the other compound operators). The other operand may be of another type
 (`function Times(this, float s) -> V2` gives `v * 2.0`). An operator a struct does not have is OS2012, which lists the names.
 `List` and `Map` have `Get` and `At`, so `list[i]` and `map[key] = v` work.
+
+In the script VM (`okayscript script`) the same methods are the operators since 2026-12-10 (design note 191), except
+`Get` and `At` (not yet; a script's `x[i]` on an object reads a map entry), and the OS2065 shape checks: a missing
+method is OS2012 when the line runs. Before, `a + b` on two structs gave a wrong answer without a word.
 
 ```okayscript run
 struct V2 {

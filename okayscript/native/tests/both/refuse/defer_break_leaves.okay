@@ -1,0 +1,9 @@
+// A `defer` cannot leave itself with `break` (OS2184, design note 143).
+function F() {
+    for i in 0..2 {
+        defer {
+            break
+        }
+    }
+}
+F()

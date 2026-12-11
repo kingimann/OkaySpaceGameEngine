@@ -47,8 +47,14 @@ const char* KindName(unsigned char kind, bool exact = false);
 /// The item type of a `List<T>` or `Map<K, V>` declaration in one byte (design note 131): 0 when there is nothing to
 /// check (not a list or map, or a list of a type the VM does not check), else 0x40, plus 0x20 for a map, plus the kind
 /// of T (V for a map; KAny = any). detail::TypedCollection converts and checks a value with it.
+/// The same byte for a `T?` (design note 138: `long? best`, a `T?` parameter or field): 0x80 plus the kind of T (KAny for
+/// a class, a struct or a list). detail::OptionalValue makes the value a `T?`.
+constexpr unsigned char kOptionalItems = 0x80;
+/// In a list's or map's item byte (and in the kind given to CollectionItems): its items are a `T?` of that kind
+/// (`List<long?>`, `Map<string, P?>`; design note 192, bytecode format 1.6).
+constexpr unsigned char kOptionalListItems = 0x10;
 inline unsigned char CollectionItems(unsigned char kind, bool isMap) {
-    return (kind == 0 && !isMap) ? (unsigned char)0 : (unsigned char)(0x40 | (isMap ? 0x20 : 0) | (kind & 0x0F));
+    return (kind == 0 && !isMap) ? (unsigned char)0 : (unsigned char)(0x40 | (isMap ? 0x20 : 0) | (kind & 0x1F));
 }
 
 } // namespace okayscript

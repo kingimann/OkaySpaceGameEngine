@@ -3581,24 +3581,43 @@ private:
     }
     // A function named as a value (section 29): {its code, no env}. Only a plain function of this program's own
     // convention, with read parameters, can be called through a value.
-    const Type* FuncName(Expr& e, int fi) {
+    const Type* FuncName(Expr& e, int fi, const Type* want = nullptr) {
         auto refuse = [&](const std::string& why) { FailAt("OS2011", e, "`" + e.text + "` cannot be used as a value: " + why); };
         if (P.funcs[static_cast<std::size_t>(fi)].isGeneric) {
             // design note 151: `Twice<long>` names one copy of a generic function, which is a value like any function
             const FuncInfo& tp = P.funcs[static_cast<std::size_t>(fi)];
             const std::vector<TypeParam>& tps = tp.decl->typeParams;
-            if (e.typeArgs.empty())
-                refuse("it is generic, and a value names one copy of it: write its type arguments (`" + e.text + "<" +
-                       ParamList(tps) + ">`), or wrap a call in a lambda");
-            if (!ArityFits(tps, e.typeArgs.size()))
-                FailAt("OS2056", e, "`" + tp.name + "` takes " + ArityText(tps) + " (" + tp.name + "<" + ParamList(tps) +
-                                        ">), got " + std::to_string(e.typeArgs.size()));
             for (const TypeParam& p : tps)
                 for (const auto& c : p.constraints)
                     if (c && c->kind == TypeRef::Kind::Func)  // `F: (T) => R`: a copy per lambda (round E6, X12)
                         refuse("its type parameter `" + p.name + "` is a function type, made from the lambda a call gives "
                                "it; call it instead");
-            const std::vector<const Type*> targs = TypeArgList(tps, e.typeArgs, *mod, ScopeOf(tp.module), tp.name);
+            std::vector<const Type*> targs;
+            if (e.typeArgs.empty()) {
+                // design note 156: `(long) => long f = Twice`, a parameter or a field of a function type: the type
+                // arguments are worked out from that function type, its parameters and its result
+                const bool fromWant = want && want->kind == Type::Kind::Func && want->fparams.size() == tp.decl->params.size();
+                std::map<std::string, const Type*> got;
+                if (fromWant) {
+                    const ModScope& gms = ScopeOf(tp.module);
+                    for (std::size_t i = 0; i < want->fparams.size(); ++i)
+                        if (tp.decl->params[i].type) Unify(*tp.decl->params[i].type, want->fparams[i], tps, gms, got);
+                    if (tp.decl->result && want->fresult && want->fresult != voidT) Unify(*tp.decl->result, want->fresult, tps, gms, got);
+                }
+                for (const TypeParam& p : tps) {
+                    auto it = got.find(p.name);
+                    if (it == got.end() || p.isConst)
+                        refuse(std::string(fromWant ? "the function type it goes to does not say what `" + p.name + "` is"
+                                                    : "it is generic, and a value names one copy of it") +
+                               ": write its type arguments (`" + e.text + "<" + ParamList(tps) + ">`), or wrap a call in a lambda");
+                    targs.push_back(it->second);
+                }
+            } else {
+                if (!ArityFits(tps, e.typeArgs.size()))
+                    FailAt("OS2056", e, "`" + tp.name + "` takes " + ArityText(tps) + " (" + tp.name + "<" + ParamList(tps) +
+                                            ">), got " + std::to_string(e.typeArgs.size()));
+                targs = TypeArgList(tps, e.typeArgs, *mod, ScopeOf(tp.module), tp.name);
+            }
             InstanceDepthCheck(e, fi, targs);
             fi = InstFunc(fi, targs, Where(e));
         }
@@ -3936,7 +3955,18 @@ private:
                     if (ContainsSlice(t))
                         Fail("OS2011", d.type->line, d.type->col,
                              "a variable of the module cannot be a slice yet (stage 5: borrows)");
-                    if (d.init) Require(*d.init, Check(*d.init, t), t);
+                    if (d.init && !d.shownName.empty()) {   // a constant array inside a function (design note 155)
+                        try {
+                            Require(*d.init, Check(*d.init, t), t);
+                        } catch (const CompileError& e) {
+                            if (e.code != "OS2001" || e.silent) throw;
+                            Fail("OS2020", e.line, e.col, "`" + d.shownName + "` needs a value known while compiling: "
+                                                          "constants, literals and calls, not a variable of the function (" +
+                                                          std::string(e.what()) + ")");
+                        }
+                    } else if (d.init) {
+                        Require(*d.init, Check(*d.init, t), t);
+                    }
                 } else {
                     t = Check(*d.init, nullptr);
                     if (t == voidT) FailAt("OS2002", *d.init, "expected a value, found void");
@@ -5875,6 +5905,7 @@ private:
             const Type* et = Check(*s.expr, want);
             if (!want && TakesTopLevelError()) ErrorType(et, s.expr->line, s.expr->col);
             if (want) Require(*s.expr, et, want);
+            if (fn && s.expr->ty && SeesText(s.expr->ty)) ReturnView(*s.expr, true, !tries.empty());   // design note 194
             Consume(*s.expr, true);
             PassError(et, s.line, s.col, "`throw`");
             flow.dead = true;
@@ -6282,8 +6313,10 @@ private:
         return nullptr;
     }
     [[noreturn]] void ConstArrayChanged(const Expr& root, const Expr& at, const std::string& how) {
-        FailAt("OS2022", at, "`" + root.text + "` is a constant array: " + how + " (copy it into a variable to change "
-                             "the copy: `var t = " + root.text + "`)");
+        const GlobalDecl& d = *P.globals[static_cast<std::size_t>(root.global)].decl;
+        const std::string& name = d.shownName.empty() ? root.text : d.shownName;   // one inside a function (note 155)
+        FailAt("OS2022", at, "`" + name + "` is a constant array: " + how + " (copy it into a variable to change "
+                             "the copy: `var t = " + name + "`)");
     }
 
     // The checked expression `e` names storage that may be changed here: a variable that is not read-only, or a
@@ -7199,8 +7232,15 @@ private:
             }
             if (v < 0) {
                 int fi = FindNamed(e.text, *mod, kFindFunc, e.line, e.col);
-                if (fi >= 0) return FuncName(e, fi);
+                if (fi >= 0) return FuncName(e, fi, want);
                 if (e.text == "None") return NoneValue(e, want);  // round E1 (X13)
+                if (e.text == "os" || e.text == "arch") {  // design note 157 (C-18): the build values as text
+                    e.kind = ExprKind::Str;
+                    e.text = e.text == "os" ? (target == Target::WindowsX64 ? "windows" : "linux")
+                                            : (target == Target::LinuxArm64 ? "arm64" : "x64");
+                    e.qual.clear();
+                    return strT;
+                }
                 if (mod->imports.count(e.text))
                     Fail("OS2001", e.line, e.col, "`" + e.text + "` is a module, not a value");
                 DefaultUnseenField(e.text, e.line, e.col);
@@ -7571,13 +7611,22 @@ private:
         }
         if (WrapOpName(op)) {  // round E1 (X23): `+%` `-%` `*%` wrap (two's complement), also in a debug build
             const Type* t = nullptr;
+            // a literal beside a whole number takes its type; one that cannot (`x +% 1.5`) is the mix of the two (it
+            // was compiled as the double's bits read as a whole number; design note 146)
             if (IsAnyLiteral(l) && !IsAnyLiteral(r)) {
                 t = Check(r, want);
-                if (t->IsInt()) Check(l, t);
+                if (t->IsInt()) {
+                    const Type* lt = Check(l, t);
+                    if (lt != t) t = Unify(e, lt, t);
+                }
             } else {
                 t = Check(l, want);
-                if (t->IsInt() && IsAnyLiteral(r)) Check(r, t);
-                else if (t->IsInt()) t = Unify(e, t, Check(r, want));
+                if (t->IsInt() && IsAnyLiteral(r)) {
+                    const Type* rt = Check(r, t);
+                    if (rt != t) t = Unify(e, t, rt);
+                } else if (t->IsInt()) {
+                    t = Unify(e, t, Check(r, want));
+                }
             }
             if (t->kind == Type::Kind::Param) return ParamBinary(e, want);
             if (!t->IsInt())
@@ -7899,8 +7948,20 @@ private:
             if (ThisField(name) && ToThisField(callee)) return Call(e);  // a field holding a function value: this.f(..)
             if (mod->globals.count(name) && !mod->funcs.count(name)) return CallVariable(e);  // a module variable
             if (name == "print" && !mod->funcs.count(name)) {
-                if (nargs > 1)
-                    Fail("OS2005", callee.line, callee.col, "`print` takes 1 argument, got " + std::to_string(nargs));
+                if (nargs > 1) {
+                    // `print(a, b, c)` writes the values with a space between them, as the script VM does (design note
+                    // 191): it is `print($"{a} {b} {c}")`, so each value is written as a hole of an interpolated string
+                    auto text = std::make_unique<Expr>(MakeNode(ExprKind::Interp, e.kids[1]->line, e.kids[1]->col));
+                    for (std::size_t i = 1; i < e.kids.size(); ++i) {
+                        text->fieldNames.push_back(i == 1 ? "" : " ");
+                        text->kids.push_back(std::move(e.kids[i]));
+                        text->marks.push_back(FormatMarks{});
+                    }
+                    text->fieldNames.push_back("");
+                    e.kids.resize(1);
+                    e.kids.push_back(std::move(text));
+                    nargs = 1;
+                }
                 if (nargs == 0) {
                     e.callee = printFn["PrintNewline"];
                     return voidT;
@@ -12195,25 +12256,37 @@ private:
         for (int r : roots)
             if (r != target) AddRoot(tv.viewRoots, r);
     }
-    // `return v` of a value that can hold a view: only views of what the caller gave (parameters, captures).
-    void ReturnView(const Expr& e) {
+    // `return v` of a value that can hold a view: only views of what the caller gave (parameters, captures). `throw v`
+    // too (design note 194: `throw r.Fail($"..")` threw an error whose `string_view` looked into a string that had
+    // ended, and the message printed garbage): a new string ends with the statement even when a `try` of this function
+    // catches it (`local`), and when it leaves the function the rules of `return` hold.
+    void ReturnView(const Expr& e, bool isThrow = false, bool local = false) {
         std::vector<int> roots;
         ViewRoots(e, roots);
         const bool sl = e.ty && HoldsSlice(e.ty);  // round E6: a slice's words
+        const std::string does = isThrow ? "this throws an error holding a view of " : "this returns a view of ";
+        const std::string give = isThrow ? "give the error a string (string(..)) instead" : "return a string (string(..)) instead";
         for (int r : roots) {
             if (r == kRootShared || r == kRootCaller) continue;  // the caller's (an object it gave is shared there)
-            if (r == kRootFrame)
-                FailAt("OS2157", e, "this returns a view of an array made here, which ends with this function: return a List "
-                                    "(`.ToList()`) instead");
             if (r == kRootTemp)
-                FailAt("OS2157", e, sl ? "this returns a view of a new List or array that ends with this statement: return "
-                                         "a List (`.ToList()`) instead"
-                                       : "this returns a view of a new string that ends with this statement: return a string "
-                                         "(string(..)) instead");
+                FailAt("OS2157", e, sl ? does + "a new List or array that ends with this statement: " +
+                                             (isThrow ? "give it a List (`.ToList()`) instead" : "return a List (`.ToList()`) instead")
+                                       : does + "a new string that ends with this statement: " + give);
+            if (local) continue;  // caught in this function: its variables are still there
+            if (r == kRootFrame)
+                FailAt("OS2157", e, does + "an array made here, which ends with this function: " +
+                                        (isThrow ? "give it a List (`.ToList()`) instead" : "return a List (`.ToList()`) instead"));
+            if (isThrow && !OutsideForReturn(r)) {
+                // a thrown error: refused when it looks into a string or list variable of this function itself; a
+                // struct or an enum variable a call was given (`r.Fail("..")`) is passed, as the call's result may
+                // only be said to look into it (no per-function summary yet, design note 194)
+                const Type* vt = fn->vars[static_cast<std::size_t>(r)].type;
+                if (vt && !IsTextString(vt) && (vt->kind == Type::Kind::Struct || vt->kind == Type::Kind::Enum) && !vt->isClass) continue;
+            }
             if (!OutsideForReturn(r))
-                FailAt("OS2157", e, "this returns a view of `" + fn->vars[static_cast<std::size_t>(r)].name + "`, which ends "
-                                    "with this function: " + (sl ? std::string("return a List (`.ToList()`) instead, or take the items as a parameter")
-                                                                 : std::string("return a string (string(..)) instead, or take the text as a parameter")));
+                FailAt("OS2157", e, does + "`" + fn->vars[static_cast<std::size_t>(r)].name + "`, which ends "
+                                    "with this function: " + (sl ? std::string(isThrow ? "give it a List (`.ToList()`) instead" : "return a List (`.ToList()`) instead") + ", or take the items as a parameter"
+                                                                 : give + ", or take the text as a parameter"));
         }
     }
     // v changed, moved or was lent with `ref`: the variables that look into it cannot be read until they are set again.

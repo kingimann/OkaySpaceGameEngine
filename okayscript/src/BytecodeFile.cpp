@@ -193,7 +193,17 @@ private:
         // format 1.3: the parameters' list and map item types (design note 131)
         o.U32((std::uint32_t)fn.paramItems.size());
         for (unsigned char k : fn.paramItems) o.U8(k);
-        o.U8(fn.refThis ? 1 : 0);   // format 1.4: written `ref this` (design note 134)
+        o.U8((fn.refThis ? 1 : 0) | (fn.refResult ? 2 : 0));   // 1.4: `ref this` (note 134); 1.8: Get's `-> ref` (note 197)
+        o.U32((std::uint32_t)fn.paramRef.size());   // format 1.5: the `ref` parameters (design note 139)
+        for (unsigned char r : fn.paramRef) o.U8(r);
+        // format 1.6: type parameters (design note 153): name, constraint, line, column; each parameter's (0xFF none)
+        o.U32((std::uint32_t)fn.typeParams.size());
+        for (const auto& tp : fn.typeParams) { o.U32(S(tp.name)); o.U32(S(tp.constraint)); o.I32(tp.line); o.I32(tp.column); }
+        o.U32((std::uint32_t)fn.paramTypeParam.size());
+        for (signed char t : fn.paramTypeParam) o.U8((unsigned char)t);
+        o.U8((unsigned char)fn.resultTypeParam);
+        o.U32((std::uint32_t)fn.paramIface.size());   // the interface each parameter must implement (design note 156)
+        for (const std::string& i : fn.paramIface) o.U32(S(i));
     }
     // A member's visibility as one byte: 0 private, 1 public, 2 internal (design note 75; files written before it hold
     // only 0 and 1, which mean the same).
@@ -206,6 +216,7 @@ private:
             o.U8(Vis(f));
             o.I32(f.initCode ? (int)AddChunk(f.initCode) : -1);
             o.U8(f.items);   // format 1.3: a list or map field's item type (design note 131)
+            o.U8((unsigned char)f.typeParam);   // format 1.6: `T v` in `struct Box<T>` (0xFF none; design note 153)
         }
     }
     void Methods(Out& o, const std::unordered_map<std::string, MethodDef>& ms) {
@@ -229,6 +240,12 @@ private:
         for (auto* kv : ct) { o.I32(kv->first); o.U8(Vis(kv->second)); Function(o, kv->second.decl); }
         Methods(o, c.staticMethods);
         Fields(o, c.staticFields);
+        // format 1.6: the type parameters and the interfaces it implements (design notes 153, 156)
+        o.U32((std::uint32_t)c.typeParams.size());
+        for (const std::string& t : c.typeParams) o.U32(S(t));
+        o.U32((std::uint32_t)c.interfaces.size());
+        for (const std::string& i : c.interfaces) o.U32(S(i));
+        o.U8(c.isInterface ? 1 : 0);
     }
     void ChunkRecord(Out& o, const Chunk& c, const std::vector<std::uint32_t>& lams) {
         o.I32(c.maxStack);
@@ -587,8 +604,43 @@ private:
         }
         if (m_minor >= 4) {
             const unsigned flags = in.U8();
-            if (flags > 1) in.Bad("a function's flags are not known");
-            fn.refThis = flags == 1;
+            if (flags > (m_minor >= 8 ? 3u : 1u)) in.Bad("a function's flags are not known");
+            fn.refThis = (flags & 1) != 0;
+            fn.refResult = (flags & 2) != 0;   // format 1.8 (design note 197)
+        }
+        if (m_minor >= 5) {
+            const std::size_t nr = in.Count(1);
+            if (nr > fn.params.size()) in.Bad("a function has more `ref` marks than parameters");
+            for (std::size_t i = 0; i < nr; ++i) {
+                const unsigned r = in.U8();
+                if (r > 1) in.Bad("a `ref` mark is " + std::to_string(r));
+                fn.paramRef.push_back((unsigned char)r);
+            }
+        }
+        if (m_minor >= 7) {   // type parameters (design note 153)
+            const std::size_t nt = in.Count(16);
+            if (nt > fn.params.size()) in.Bad("a function has more type parameters than parameters");
+            for (std::size_t i = 0; i < nt; ++i) {
+                FunctionDecl::TypeParam tp;
+                tp.name = Str(in);
+                tp.constraint = Str(in);
+                tp.line = in.I32();
+                tp.column = in.I32();
+                fn.typeParams.push_back(std::move(tp));
+            }
+            const std::size_t np = in.Count(1);
+            if (np > fn.params.size()) in.Bad("a function has more type-parameter marks than parameters");
+            auto typeParam = [&](unsigned v) -> signed char {
+                if (v == 0xFF) return -1;
+                if ((v & ~0x7Fu) || (v & 0x3F) >= nt) in.Bad("a type parameter mark is " + std::to_string(v));
+                return (signed char)v;
+            };
+            for (std::size_t i = 0; i < np; ++i) fn.paramTypeParam.push_back(typeParam(in.U8()));
+            fn.resultTypeParam = typeParam(in.U8());
+            if (fn.resultTypeParam > 0 && (fn.resultTypeParam & 0x40)) in.Bad("a result's type parameter mark has the items bit");
+            const std::size_t ni = in.Count(4);
+            if (ni > fn.params.size()) in.Bad("a function has more interface marks than parameters");
+            for (std::size_t i = 0; i < ni; ++i) fn.paramIface.push_back(Str(in));
         }
         m_pending.push_back(std::move(p));
     }
@@ -609,10 +661,15 @@ private:
         d.isPublic = v == 1;
         d.isInternal = v == 2;
     }
-    // A list or map's item type byte (CollectionItems): 0, or 0x40 with 0x20 for a map and a kind below 16.
-    static unsigned char Items(In& in) {
+    // A list or map's item type byte (CollectionItems): 0, or 0x40 with 0x20 for a map and a kind below 16; from format
+    // 1.5 also a `T?` (kOptionalItems and a kind below 16, design note 138); from 1.6 the items of a list or map may be a
+    // `T?` (kOptionalListItems, design note 192).
+    unsigned char Items(In& in) const {
         const unsigned v = in.U8();
-        if (v != 0 && (v & 0x80 || !(v & 0x40))) in.Bad("an item type is " + std::to_string(v));
+        const bool optional = m_minor >= 5 && (v & 0xF0) == kOptionalItems;
+        if (v != 0 && !optional && (v & 0x80 || !(v & 0x40))) in.Bad("an item type is " + std::to_string(v));
+        if ((v & 0xC0) == 0x40 && (v & kOptionalListItems) && m_minor < 6)   // `List<T?>` items: format 1.6 (design note 192)
+            in.Bad("an item type is " + std::to_string(v));
         return (unsigned char)v;
     }
     void Fields(In& in, std::vector<FieldDef>& fields) {
@@ -624,6 +681,11 @@ private:
             ReadVis(in, f);
             m_pendingFields.push_back({&f, OptChunk(in, in.I32(), ChunkRole::Expression)});
             if (m_minor >= 3) f.items = Items(in);
+            if (m_minor >= 7) {
+                const unsigned t = in.U8();
+                if (t != 0xFF && t > 0x3F) in.Bad("a field's type parameter is " + std::to_string(t));
+                f.typeParam = t == 0xFF ? (signed char)-1 : (signed char)t;
+            }
         }
     }
     void Methods(In& in, std::unordered_map<std::string, MethodDef>& ms) {
@@ -662,6 +724,17 @@ private:
             }
             Methods(in, c.staticMethods);
             Fields(in, c.staticFields);
+            if (m_minor >= 7) {   // design notes 153, 156
+                const std::size_t nt = in.Count(4);
+                for (std::size_t k = 0; k < nt; ++k) c.typeParams.push_back(Str(in));
+                for (const FieldDef& f : c.fields)
+                    if (f.typeParam >= 0 && (std::size_t)f.typeParam >= nt) in.Bad("a field's type parameter is not the class's");
+                const std::size_t ni = in.Count(4);
+                for (std::size_t k = 0; k < ni; ++k) c.interfaces.push_back(Str(in));
+                const unsigned isInterface = in.U8();
+                if (isInterface > 1) in.Bad("class '" + key + "': unknown interface byte " + std::to_string(isInterface));
+                c.isInterface = isInterface == 1;
+            }
         }
         if (!in.Done()) in.Bad("extra bytes");
         if (m_info) m_info->classes = n;

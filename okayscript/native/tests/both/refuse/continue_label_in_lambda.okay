@@ -1,0 +1,8 @@
+// A lambda's `continue` cannot name a loop outside the lambda (OS2260, design note 141).
+rows: for i in 0..3 {
+    var f = () => {
+        for j in 0..2 {
+            continue rows
+        }
+    }
+}

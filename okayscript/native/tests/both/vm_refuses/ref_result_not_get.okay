@@ -1,0 +1,10 @@
+// A `ref` result other than a Get method's: natively it runs; the script VM refuses it with its line rather than
+// change a copy (design note 197).
+function First(List<long> xs) -> ref long {
+    return xs[0]
+}
+function main() {
+    List<long> xs = List<long>()
+    xs.Add(1)
+    print(First(xs))
+}

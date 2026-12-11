@@ -1,0 +1,3 @@
+// A float literal beside a long (OS2012, design note 147).
+long a = 3
+print(a / 2.0)

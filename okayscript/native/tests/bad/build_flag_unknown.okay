@@ -1,0 +1,3 @@
+// design note 157: a `-D` name the program has no top-level constant for is refused (this test's .flags)
+const bool LOGGING = false
+print(LOGGING)

@@ -1,0 +1,21 @@
+// `for x in xs` walks a collection on both sides, the same loop as `foreach (x in xs)` (design note 191).
+List<long> xs = [3, 1, 4, 1, 5]
+long total = 0
+for x in xs {
+    total += x
+}
+print(total)
+List<string> names = ["ann", "bo"]
+for n in names {
+    print(n)
+}
+rows: for x in xs {
+    for y in xs {
+        if (y == 4) continue rows
+        if (x == 5) break rows
+        print(x * 10 + y)
+    }
+}
+for i in 0..2 {
+    print(i)
+}

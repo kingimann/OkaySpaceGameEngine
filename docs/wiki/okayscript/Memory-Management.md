@@ -509,6 +509,10 @@ new block, and when it ends they are freed, so the compiler checks **the view ru
    (`Make().AsStr()`), and not from a string inside a class object (any holder of the object can change it).
 3. **A function returns only views of what its caller gave it** (OS2157): a `string_view` parameter, a string
    parameter (not given with `own`), a field of `this`. A view of its own local string, or of a new string, is refused.
+   A thrown error follows the same rule (OS2157): `throw Fail($"line {n}")` with a `string_view` reason is refused,
+   since the new string ends with the `throw` statement before any `catch` reads it; keep the reason static text, or
+   give the error a `string`. (A view the error takes through a call on a struct variable, `r.Fail("..")`, is not
+   refused yet.)
 4. **A call cannot be given a view of a string it is also lent to change** (OS2155), and a function value that looks
    into a local string cannot be given away with `own` (OS2158).
 
@@ -902,7 +906,11 @@ them with any pointer.
 ## defer: code that runs when a block is left
 
 **Status: Implemented** (round E8, 2026-12-05; native compiler, linux-x64, linux-arm64, windows-x64; also while
-compiling; not in the script VM).
+compiling; the script VM since 2026-12-10, design note 143: the same ways out and order, OS2184; OS2183, OS2186 for a
+local view or a local holding a lambda, and OS2185 for a `ref string_view` parameter set again since design note 146,
+and a `defer` in a `switch` case; since design note 192 also OS2185 for an `own` argument that moves a name a waiting
+`defer` uses (or moves one from inside a `defer`) and OS2186 for a pattern's name taken out of a struct `T?`; a `ref`
+local is not in script files yet, and the VM says so).
 
 `defer statement` runs the statement at every way out of the block it is written in: its end, `return`, `break`,
 `continue` and an error that leaves it, the latest `defer` first, mixed in that order with the cleanup of the block's

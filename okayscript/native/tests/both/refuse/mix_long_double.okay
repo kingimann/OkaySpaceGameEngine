@@ -1,0 +1,4 @@
+// A whole number and a float are not mixed (OS2012, design note 147): convert one side with `as`.
+long a = 3
+double d = 2
+print(a + d)

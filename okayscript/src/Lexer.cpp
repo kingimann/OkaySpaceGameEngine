@@ -822,4 +822,16 @@ void Lexer::EngineInterp(std::vector<Token>& out) {
     out.push_back(MakeTok(Tok::InterpEnd, "", m_line, m_col));
 }
 
+int BuildFlagValueKind(const std::string& v) {
+    if (v == "true" || v == "false") return 0;
+    bool whole = !v.empty(), real = !v.empty(), dot = false;
+    for (std::size_t k = 0; k < v.size(); ++k) {
+        const char ch = v[k];
+        if (ch == '-' && k == 0 && v.size() > 1) continue;
+        if (ch == '.' && !dot) { dot = true; whole = false; continue; }
+        if (!std::isdigit(static_cast<unsigned char>(ch))) whole = real = false;
+    }
+    return whole ? 1 : real ? 2 : 3;
+}
+
 } // namespace okayscript

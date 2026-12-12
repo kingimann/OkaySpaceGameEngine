@@ -1,0 +1,15 @@
+// A type argument of two words in a script (`MaxValue<unsigned char>()`, `sync.Atomic<unsigned char>(v)`), as natively
+// (design note 241).
+import okay.math
+import okay.sync
+
+print(math.MaxValue<unsigned char>())
+print(math.MinValue<unsigned short>())
+print(math.MaxValue<long>())
+unsigned char? n = math.Narrow<unsigned char>(300)
+print(n is None)
+unsigned long? u = math.Narrow<unsigned long>(-1)
+print(u is None)
+sync.Atomic<unsigned char> a = sync.Atomic<unsigned char>(250)
+print(a.Add(10, sync.Order.Relaxed))
+print(a.Load(sync.Order.Relaxed))

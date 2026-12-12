@@ -191,7 +191,7 @@ private:
             case Op::StoreSlot:
                 if (!Slot(pc, in.a) || !Str(pc, in.k) || !Cache(pc, in.b) || !Need(pc, s, 1)) return false;
                 break;
-            case Op::StoreSlotPop:
+            case Op::StoreSlotPop: case Op::AppendSlot:
                 if (!Slot(pc, in.a) || !Str(pc, in.k) || !Cache(pc, in.b) || !Effect(pc, s, 1, 0)) return false;
                 break;
             case Op::Define:

@@ -136,18 +136,13 @@ struct RuleDay : Equality, Copying {
             return jan1 + (n as long)
         }
         long first = time.DaysFromCivil(year, month, 1)
-        long firstWeekday = Mod7(first + 4)                         // 1970-01-01 was a Thursday (4)
-        long day = first + Mod7((weekday as long) - firstWeekday) + ((week - 1) as long) * 7
+        long firstWeekday = (time.FromDays(first).Weekday() % 7) as long  // ISO 1 Monday .. 7 Sunday to 0 Sunday
+        long day = first + ((weekday as long) - firstWeekday + 7) % 7 + ((week - 1) as long) * 7
         if (day >= first + (time.DaysInMonth(year, month) as long)) {  // week 5 in a month with 4 of that weekday
             day = day - 7
         }
         return day
     }
-}
-
-function Mod7(long v) -> long {
-    long r = v % 7
-    return if (r < 0) r + 7 else r
 }
 
 // A whole POSIX TZ rule: standard time, and daylight saving time with the days it starts and ends (when `dst`).
@@ -211,38 +206,39 @@ function RuleName(string_view s, ref unsigned long i, ref string out) -> bool {
     if (i < s.length && s[i] == 60) {  // '<'
         i++
         from = i
-        while (i < s.length && (IsLetter(s[i]) || IsDigit(s[i]) || s[i] == 43 || s[i] == 45)) {
+        while (i < s.length && (Letter(s[i]) || Digit(s[i]) || s[i] == 43 || s[i] == 45)) {
             i++
         }
         if (i - from < 3 || i >= s.length || s[i] != 62) {  // '>'
             return false
         }
-        out = string(s[from..i])
+        out = string(ByteRange(s, from, i))
         i++
         return true
     }
-    while (i < s.length && IsLetter(s[i])) {
+    while (i < s.length && Letter(s[i])) {
         i++
     }
     if (i - from < 3) {
         return false
     }
-    out = string(s[from..i])
+    out = string(ByteRange(s, from, i))
     return true
 }
 
-function IsLetter(unsigned char c) -> bool {
-    return (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+// okay.text's ASCII classes for a byte.
+function Letter(unsigned char c) -> bool {
+    return IsLetter(c as char)
 }
-function IsDigit(unsigned char c) -> bool {
-    return c >= 48 && c <= 57
+function Digit(unsigned char c) -> bool {
+    return IsDigit(c as char)
 }
 
 // A number of 1 to `most` digits at s[i] (i moves past them); -1 when there is none.
 function Number(string_view s, ref unsigned long i, unsigned long most) -> long {
     unsigned long from = i
     long v = 0
-    while (i < s.length && IsDigit(s[i]) && i - from < most) {
+    while (i < s.length && Digit(s[i]) && i - from < most) {
         v = v * 10 + ((s[i] - 48) as long)
         i++
     }
@@ -620,7 +616,7 @@ function Header(string_view b, unsigned long at, ref unsigned char version, ref 
     if (b.length < 44 || at > b.length - 44) {
         throw ZoneError.Damaged("too short for a header")
     }
-    if (b[at..at + 4] != "TZif") {
+    if (ByteRange(b, at, at + 4) != "TZif") {
         throw ZoneError.Damaged("no \"TZif\" at the start")
     }
     version = b[at + 4]
@@ -663,7 +659,7 @@ function Block(string_view b, unsigned long at, unsigned long[6] c, unsigned lon
     unsigned long kindsAt = at + count * size
     unsigned long typesAt = kindsAt + count
     unsigned long charsAt = typesAt + typecnt * 6
-    string_view chars = b[charsAt..charsAt + charcnt]
+    string_view chars = ByteRange(b, charsAt, charsAt + charcnt)
     List<Offset> types = List<Offset>()
     for (unsigned long k = 0; k < typecnt; k++) {
         unsigned long p = typesAt + k * 6
@@ -686,7 +682,7 @@ function Block(string_view b, unsigned long at, unsigned long[6] c, unsigned lon
         Offset o = Offset()
         o.seconds = utoff as int
         o.daylight = dst == 1
-        o.abbreviation = string(chars[index..end])
+        o.abbreviation = string(ByteRange(chars, index, end))
         types.Push(o)
     }
     List<long> times = List<long>()
@@ -758,7 +754,7 @@ public function FromBytes(string_view name, string_view bytes) -> Zone throws Zo
         throw ZoneError.Damaged("bytes after the footer")
     }
     if (end > footer + 1) {
-        string_view wrong = ParseRule(bytes[footer + 1..end], ref z.rule)
+        string_view wrong = ParseRule(ByteRange(bytes, footer + 1, end), ref z.rule)
         if (wrong.length != 0) {
             throw ZoneError.Damaged("the footer is not a POSIX TZ rule")
         }
@@ -784,7 +780,7 @@ function GoodName(string_view name) -> bool {
     unsigned long partStart = 0
     for (unsigned long i = 0; i <= name.length; i++) {
         if (i == name.length || name[i] == 47) {
-            string_view part = name[partStart..i]
+            string_view part = ByteRange(name, partStart, i)
             if (part.length == 0 || part == "." || part == "..") {
                 return false
             }
@@ -792,7 +788,7 @@ function GoodName(string_view name) -> bool {
             continue
         }
         unsigned char c = name[i]
-        if (!(IsLetter(c) || IsDigit(c) || c == 95 || c == 45 || c == 43 || c == 46)) {
+        if (!(Letter(c) || Digit(c) || c == 95 || c == 45 || c == 43 || c == 46)) {
             return false
         }
     }
@@ -855,7 +851,7 @@ public function Local() -> Zone throws ZoneError {
         return Utc()
     }
     if (v[0] == 58) {  // ':'
-        string_view rest = v[1..v.length]
+        string_view rest = ByteRange(v, 1, v.length)
         if (OnWindows()) {
             throw ZoneError.NotSupported("Windows has no TZif zone files")
         }

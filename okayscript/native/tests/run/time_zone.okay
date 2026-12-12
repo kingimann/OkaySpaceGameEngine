@@ -363,15 +363,15 @@ function main() {
     Bytes("empty", "")
     Bytes("bad magic", Patched(good.AsStr(), 2, 106).AsStr())
     Bytes("version 9", Patched(good.AsStr(), 4, 57).AsStr())
-    Bytes("cut short", good.AsStr()[0..60])
-    Bytes("cut in the second block", good.AsStr()[0..140])
+    Bytes("cut short", ByteRange(good.AsStr(), 0, 60))
+    Bytes("cut in the second block", ByteRange(good.AsStr(), 0, 140))
     Bytes("type 3", File(50, "", 1711846800, 3).AsStr())
     Bytes("times go back", File(50, "", -5).AsStr())
     Bytes("no types", File(50, "", 1711846800, 0, 0, 0).AsStr())
     Bytes("leap seconds", File(50, "", 1711846800, 2, 1).AsStr())
     Bytes("leap seconds, version 1", File(0, "", 1711846800, 2, 1).AsStr())
     Bytes("name without its 0 byte", File(50, "", 1711846800, 2, 0, 3, false).AsStr())
-    Bytes("footer without its newline", good.AsStr()[0..good.Length() - 1])
+    Bytes("footer without its newline", ByteRange(good.AsStr(), 0, good.Length() - 1))
     string extra = good.Copy()
     extra.Append("x")
     Bytes("bytes after the footer", extra.AsStr())
@@ -380,6 +380,29 @@ function main() {
     v1extra.Append("x")
     Bytes("bytes after version 1 data", v1extra.AsStr())
     Bytes("two versions", Patched(good.AsStr(), 4, 51).AsStr())
+    // every cut of the file and every byte set to 0, 255 or a newline: each is read or refused, none crashes (an
+    // out-of-range index would panic) or loops
+    long tried = 0
+    long read = 0
+    for (unsigned long n = 0; n < good.Length(); n++) {
+        tried++
+        try {
+            zone.Zone z = try zone.FromBytes("cut", ByteRange(good.AsStr(), 0, n))
+            read++
+        } catch (zone.ZoneError e) {}
+    }
+    unsigned char[3] values = [0, 255, 10]
+    for (unsigned long at = 0; at < good.Length(); at++) {
+        foreach (v in values) {
+            tried++
+            try {
+                zone.Zone z = try zone.FromBytes("patched", Patched(good.AsStr(), at, v).AsStr())
+                z.OffsetAt(1711846800)
+                read++
+            } catch (zone.ZoneError e) {}
+        }
+    }
+    print($"{tried} changed files tried, none crashed")
 
     // ---- bad rules
     Rule("")
@@ -400,6 +423,8 @@ function main() {
     Rule("<+0>0")
     Rule("<+03-3")
     Rule("EST5EDT4,M3.2.0/2:00:00,M11.1.0/2:00")
+    Rule("ABC\u{e9}5")
+    Rule("<AB\u{e9}>5")
 
     // ---- from the operating system
     FromSystem()

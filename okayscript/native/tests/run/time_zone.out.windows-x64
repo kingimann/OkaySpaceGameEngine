@@ -76,6 +76,7 @@ bytes after the footer: damaged zone file: bytes after the footer
 footer not a rule: damaged zone file: the footer is not a POSIX TZ rule
 bytes after version 1 data: damaged zone file: bytes after the data
 two versions: damaged zone file: the two headers give different versions
+824 changed files tried, none crashed
 rule : bad TZ rule: no standard time name (3 or more letters, or <...>)
 rule ES5: bad TZ rule: no standard time name (3 or more letters, or <...>)
 rule EST: bad TZ rule: no standard time offset
@@ -94,6 +95,8 @@ rule EST5EDT,M3.2.0,M11.1.0x: bad TZ rule: text after the rule
 rule <+0>0: bad TZ rule: no standard time name (3 or more letters, or <...>)
 rule <+03-3: bad TZ rule: no standard time name (3 or more letters, or <...>)
 rule EST5EDT4,M3.2.0/2:00:00,M11.1.0/2:00: read
+rule ABCé5: bad TZ rule: no standard time offset
+rule <ABé>5: bad TZ rule: no standard time name (3 or more letters, or <...>)
 Load Test/Zone: not supported: Windows has no TZif zone files
 Load Test/Missing: not supported: Windows has no TZif zone files
 Load Test: not supported: Windows has no TZif zone files

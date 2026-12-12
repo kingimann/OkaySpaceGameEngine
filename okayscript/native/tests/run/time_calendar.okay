@@ -112,6 +112,7 @@ function main() {
     Read("monday, March 04 2024", "%A, %B %d %Y")       // case counts
     Read("2024-1-5", "%Y-%m-%d")                         // 2 digits each
     Read("24:00", "%H:%M")
+    Read("Mo\u{e9}", "%a")                            // not English, and the name's end inside a character
     Read("100%x 2024", "100%x %Y")                       // an unknown mark is read as Format writes it
     string_view pattern = "%A, %B %d %Y %I:%M:%S.%L %p (day %j)"
     time.DateTime w = D(2023, 11, 14, 22, 13, 20, 123000000)

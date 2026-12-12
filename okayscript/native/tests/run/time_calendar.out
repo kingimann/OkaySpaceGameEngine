@@ -55,5 +55,6 @@ Monday, March 04 2024 | %A, %B %d %Y -> 2024-03-04T00:00:00Z
 monday, March 04 2024 | %A, %B %d %Y -> refused (0001-01-01T00:00:00Z kept)
 2024-1-5 | %Y-%m-%d -> refused (0001-01-01T00:00:00Z kept)
 24:00 | %H:%M -> refused (0001-01-01T00:00:00Z kept)
+Moé | %a -> refused (0001-01-01T00:00:00Z kept)
 100%x 2024 | 100%x %Y -> 2024-01-01T00:00:00Z
 Tuesday, November 14 2023 10:13:20.123 PM (day 318) read back: true

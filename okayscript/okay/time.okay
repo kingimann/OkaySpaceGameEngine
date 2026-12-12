@@ -669,7 +669,7 @@ function DigitMark(unsigned char f) -> bool {
 
 // Does s[i..] start with `word` (i moves past it when it does)?
 function TakeWord(string_view s, ref unsigned long i, string_view word) -> bool {
-    if (s.length - i < word.length || s[i..i + word.length] != word) {
+    if (s.length - i < word.length || ByteRange(s, i, i + word.length) != word) {
         return false
     }
     i = i + word.length

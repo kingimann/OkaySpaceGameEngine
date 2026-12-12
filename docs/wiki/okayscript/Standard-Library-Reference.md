@@ -986,8 +986,8 @@ y = -2.0
 
 File: `okayscript/okay/xml.okay`; `import okay.xml`. **Implemented** on all three targets (design note 185; tracker
 row L-92). XML 1.0 documents read as the specification (Fifth Edition) says a well-formed document is, **without a
-DTD**: elements, attributes, text, CDATA sections, comments and processing instructions (passed over), the five
-predefined entities and character references. Line ends are given as LF; attribute values are normalized (each space,
+DTD**: elements, attributes, text, CDATA sections, comments and processing instructions (`Read` passes them over; a
+`Pull` gives them), the five predefined entities and character references. Line ends are given as LF; attribute values are normalized (each space,
 tab and line end a space). Only UTF-8 is read (an encoding declaration naming another is refused). A DOCTYPE is refused,
 so no entity of a document's own is expanded and nothing is fetched from outside. Every rule that makes a document not
 well-formed is a `ReadError` with its line and column (columns in bytes): an end tag that does not match, an attribute
@@ -1006,7 +1006,69 @@ The document is a tree of numbered nodes (`long`), elements and text; a number t
 | `Children`, `Elements`, `First` | `function Elements(this, long node, string_view name = "") -> List<long>` | every node inside an element in order; only its elements (only those named `name`); the first element named `name` or -1 | as above |
 | `Text` | `function Text(this, long node) -> string` | a text node's text, or all the text inside an element, in order | as above |
 | `HasAttribute`, `Attribute`, `AttributeNames` | `function Attribute(this, long node, string_view name, string_view def = "") -> string` | an element's attribute (or `def`), whether it has one, their names in order | as above |
-| `ReadError`, `Describe` | `enum ReadError { Invalid(long line, long column, string_view reason) }` | "line L, column C: reason" | |
+| `ReadError`, `Describe` | `enum ReadError { Invalid(long line, long column, string_view reason), Unreadable(os.IoError error) }` | "line L, column C: reason"; "the input could not be read: E" (a Pull's Source failed) | |
+
+**The pull reader** (2026-12-12, **Implemented**, tests `run/xml_pull_*`): `Pull` reads a document one event at a time
+instead of as a tree, so a file of many gigabytes (an OpenStreetMap `.osm` file) is read element by element in bounded
+memory. `Read` is built on it, so both apply the same rules with the same code: a document `Read` refuses gives the same
+`ReadError`, line and column from a `Pull`. A `Pull` reads a text given whole in place (`PullOf`), or takes the document
+in pieces from an `okay.io` `Reader` (`PullReader`) or from a `Source` of your own (`PullSource`), whose `More` may hand
+over any number of bytes at a time (tags, references and UTF-8 characters cut between pieces are fine). From pieces it
+keeps one buffer, takes 64 KiB at a time and drops what it has read, so the buffer stays near 64 to 128 KiB (65542
+bytes measured over a 24 MB file); one name or reference longer than that grows it to fit (no fixed limit). What an
+event gives (its text, its attributes) is held besides, so one text of 1 GB takes 1 GB. A text given whole is checked to
+be UTF-8 first (a line that is not is the error, as for `Read`, even after an error of another kind); pieces are checked
+as they come, so an earlier error of another kind is given first, after the events before it.
+
+`Next` gives an `Event`: `StartElement`, `EndElement`, `Text` (character data up to the next markup, references put in,
+line ends as LF), `CData` (a section of its own), `Comment`, `ProcessingInstruction` (target in `Name`, data after the
+spaces in `Text`), then `EndDocument` (again on every later call). `<a/>` gives a start and an end at the same place.
+The XML declaration and the spaces around the root give no events. What `Name`, `Text` and the attribute methods give
+is valid until the next `Next` (the compiler refuses a view read after it; copy with `string(..)` to keep it).
+
+| Name | Signature | What it does | Fails |
+|---|---|---|---|
+| `PullOf` | `function PullOf(string_view text) -> Pull` | a reader of a text given whole (it looks into `text`) | |
+| `PullReader` | `function PullReader(own io.Reader reader) -> Pull` | a reader of what the Reader reads (closed with the Pull) | |
+| `PullSource`, `Source` | `function PullSource(own Source source) -> Pull`; `interface Source { function More(ref this, ref string out, unsigned long most) -> unsigned long throws os.IoError }` | a reader of a Source: `More` adds 1 to `most` bytes to `out` and gives how many, 0 at the end | |
+| `Next` | `function Next(ref this) -> Event throws ReadError` | the next event | `ReadError` as `Read`; `Unreadable` when the Source throws |
+| `Name`, `Text` | `function Name(this) -> string_view` | the event's element name or instruction target; its text | |
+| `AttributeCount`, `AttributeName`, `AttributeValue` | `function AttributeValue(this, unsigned long k) -> string_view` | a StartElement's attributes in the order written (0 for other events) | `xml: no such attribute in this start tag` past the count |
+| `Attribute`, `HasAttribute` | `function Attribute(this, string_view key, string_view def = "") -> string_view` | an attribute by name, or `def` | |
+| `Depth`, `Line`, `Column` | `function Depth(this) -> long` | the elements open around the event (an element's start and end count it: the root is 1); the place of its first byte (from 1, columns in bytes) | |
+| `SkipSpaceText`, `SkipComments`, `SkipInstructions` | `function SkipSpaceText(ref this, bool on)` | leave out Text of only spaces and line ends, comments, processing instructions (still checked) | |
+| `BufferPeak` | `function BufferPeak(this) -> unsigned long` | the most bytes the buffer has held (0 for a text given whole) | |
+
+```okayscript run
+import okay.xml
+
+var r = xml.PullOf("<osm><node id=\"1\" lat=\"51.5\"><tag k=\"name\" v=\"A &amp; B\"/></node><way id=\"2\"><nd ref=\"1\"/></way></osm>")
+try {
+    while (true) {
+        xml.Event e = try r.Next()
+        if (e == xml.Event.EndDocument) {
+            break
+        }
+        if (e == xml.Event.StartElement) {
+            print($"{r.Depth()} {r.Name()} {r.AttributeCount()} {r.Attribute("v", "-")}")
+        }
+    }
+    var bad = xml.PullOf("<a>\n<b></a>")
+    while (try bad.Next() != xml.Event.EndDocument) {
+    }
+} catch (xml.ReadError e) {
+    print(xml.Describe(e))
+}
+```
+
+```output
+1 osm 0 -
+2 node 2 -
+3 tag 2 A & B
+2 way 1 -
+3 nd 1 -
+line 2, column 6: the end tag's name is not the start tag's
+```
 
 ```okayscript run
 import okay.xml
@@ -2836,6 +2898,9 @@ now the name without `F32`, and `PI_F32`, `TAU_F32`, `E_F32`, `INF_F32`, `NAN_F3
   `math.okay`, `meta.okay`, `time.okay`, `checksum.okay`, `base64.okay`, `csv.okay`, `ini.okay`, `toml.okay`, `log.okay`, `os.okay`, `fs.okay`, `io.okay`,
   `sync.okay`, `thread.okay`, `os/cmdline.okay`, `os/linux.okay`, `os/windows.okay`: every public name, its comment
   and its code.
+- `okayscript/okay/xml.okay`'s pull reader (2026-12-12): its code and comments; XML 1.0 (Fifth Edition) for the events
+  it gives (sections 2.4 to 2.8, 3.1, 4.1) and RFC 3629 for checking pieces as UTF-8; tests `run/xml_pull_events`,
+  `xml_pull_errors`, `xml_pull_pieces`, `xml_pull_osm`, `xml_pull_file`.
 - `okayscript/native/src/Check.cpp`: `print`, `panic`, `SizeOf`, `NeedsCleanup`, `Hash`, `Equal`, `CheckIndex`,
   `CleanupAt`, `CleanupAndFree`, the `math.` intrinsics, the `string_view` methods and `okay.arch.linux_x64`;
   `okayscript/native/src/Target.cpp` (the system-call table).

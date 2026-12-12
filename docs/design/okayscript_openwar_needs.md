@@ -106,7 +106,7 @@ module is kept in the table below.
 
 | Module | Status | Tests | Written from |
 |---|---|---|---|
-| `okay.protobuf` | Not implemented | — | protobuf encoding documentation (wire format) |
+| `okay.protobuf` | Tested and functional | `run/protobuf_wire`, `run/protobuf_read` | protobuf encoding documentation (wire format) |
 | `okay.tiles` | Not implemented | — | EPSG:3857, OSM wiki "Slippy map tilenames", Bing Maps tile system (quadkeys) |
 | `okay.geometry` | Not implemented | — | Douglas & Peucker 1973; Visvalingam & Whyatt 1993; Sutherland & Hodgman 1974; Liang & Barsky 1984; shoelace formula; even-odd rule |
 | `okay.mvt` | Not implemented | — | Mapbox Vector Tile Specification 2.1 |

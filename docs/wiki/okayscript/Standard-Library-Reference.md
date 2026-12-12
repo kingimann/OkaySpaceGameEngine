@@ -33,6 +33,7 @@ library. The list was made from the source files (every line that starts with `p
 - [okay.dynamic](#okaydynamic)
 - [okay.json](#okayjson)
 - [okay.binary](#okaybinary)
+- [okay.protobuf](#okayprotobuf)
 - [okay.math](#okaymath)
 - [okay.meta](#okaymeta)
 - [okay.random](#okayrandom)
@@ -2790,6 +2791,88 @@ written by a system call
 -9
 ```
 
+## okay.protobuf
+
+File: `okayscript/okay/protobuf.okay`; `import okay.protobuf`. **Implemented** (built and tested on linux-x64; nothing in it
+is target-specific). The Protocol Buffers wire format without a schema, written from the "Encoding" page of the Protocol Buffers
+documentation: records of a tag (field number << 3 | wire type) and a value; varints of 7 bits a byte, lowest first,
+at most 10 bytes; wire types 0 VARINT, 1 I64, 2 LEN, 5 I32 (3 and 4, groups, are deprecated: the reader skips a whole
+group and decodes none); negative `int32`/`int64` as 10-byte varints; ZigZag for `sint32`/`sint64`; field numbers 1 to
+2^29 - 1; packed repeated fields as one LEN record. The program knows its own message layout and calls the matching
+write or read for each field.
+
+`Writer` (its bytes are the public field `bytes`, or `AsStr()`). A field number of 0 or above `MAX_FIELD` panics (a
+mistake in the program).
+
+| Name | Signature | What it does |
+|---|---|---|
+| `UInt64`, `UInt32`, `Int64`, `Int32`, `SInt64`, `SInt32`, `Bool`, `Enum` | `function UInt64(ref this, unsigned int field, unsigned long v)` (the value's own type for each) | one VARINT record |
+| `Fixed32`, `Fixed64`, `SFixed32`, `SFixed64`, `Float`, `Double` | `function Double(ref this, unsigned int field, double v)` | one I32 or I64 record (little-endian) |
+| `Bytes`, `String` | `function Bytes(ref this, unsigned int field, string_view v)` | one LEN record |
+| `Message` | `function Message(ref this, unsigned int field, Writer sub)` | another Writer's bytes as a LEN record |
+| `BeginMessage`, `EndMessage` | `function BeginMessage(ref this, unsigned int field)` | an embedded message written in place: its length goes in front at `EndMessage` (nothing is written twice); they nest. `EndMessage` with none open panics |
+| `BeginPacked`, `EndPacked`, `RawVarint`, `RawFixed32`, `RawFixed64` | | a packed field written value by value |
+| `PackedUInt64`, `PackedUInt32`, `PackedInt64`, `PackedInt32`, `PackedSInt64`, `PackedSInt32`, `PackedFixed32`, `PackedFixed64`, `PackedFloat`, `PackedDouble` | `function PackedUInt32(ref this, unsigned int field, unsigned int[] values)` | one packed LEN record (nothing for no values) |
+| `Tag`, `Clear`, `Length`, `OpenCount` | | a tag alone; empty the writer (keeps its room); its size; open `BeginMessage`s |
+
+`Reader` over a `string_view`. `Next` checks each record whole before anything is read from it, so no input makes it
+panic or read outside the bytes; every mistake is a `ReadError` with the byte offset.
+
+| Name | Signature | What it does | Fails |
+|---|---|---|---|
+| `Reader` | `Reader(string_view bytes)` | a reader over a whole message | |
+| `Next` | `function Next(ref this) -> bool throws ReadError` | moves to the next record (past an unread value: that is how unknown fields are skipped); false at the end | truncated or too-long varints, a length past the end, a cut fixed value, wire type 6 or 7, field 0 or above 2^29 - 1, an end group with no matching start, groups over 64 deep |
+| `Number`, `Wire`, `Offset`, `AtEnd` | | the record's field number, `WireType`, the offset of its tag; whether all is read | |
+| `ReadUInt64`, `ReadUInt32`, `ReadInt64`, `ReadInt32`, `ReadSInt64`, `ReadSInt32`, `ReadBool`, `ReadEnum` | `function ReadUInt64(this) -> unsigned long throws ReadError` | a VARINT value (the 32-bit ones keep the low 32 bits) | `WrongWireType` for another wire type |
+| `ReadFixed32`, `ReadFixed64`, `ReadSFixed32`, `ReadSFixed64`, `ReadFloat`, `ReadDouble` | | an I32 or I64 value | `WrongWireType` |
+| `ReadBytes` | `function ReadBytes(this) -> string_view throws ReadError` | a LEN value's bytes (a view of the input; not checked as UTF-8) | `WrongWireType` |
+| `ReadMessage` | `function ReadMessage(this) -> Reader throws ReadError` | a reader over an embedded message; its errors keep the outer offsets | `WrongWireType` |
+| `ReadPackedVarints`, `ReadPackedUInt32`, `ReadPackedFixed32`, `ReadPackedFixed64` | `function ReadPackedVarints(this, ref List<unsigned long> out) throws ReadError` | a packed field's values added to `out`; an unpacked record of the same field gives its one value | truncated varint; `BadPackedLength` (fixed sizes) |
+| `Decode`, `Dump` | `function Decode(string_view message) -> List<Record> throws ReadError` | every record (number, wire type, offset, value or bytes), and the same as text, one line each, to look at a message | as `Next` |
+| `ZigZag32`, `ZigZag64`, `UnZigZag32`, `UnZigZag64`, `VarintSize`, `AppendVarint` | | the encodings on their own | |
+| `ReadError`, `ErrorKind`, `Describe`, `KindText` | `enum ReadError { Invalid(unsigned long offset, ErrorKind kind) }` | "byte N: what was wrong" | |
+
+```okayscript run
+import okay.protobuf
+import okay.text
+
+var w = protobuf.Writer()
+w.UInt64(1, 150)
+w.String(2, "testing")
+w.BeginMessage(3)
+w.SInt32(1, -2)
+w.EndMessage()
+print(text.HexEncode(w.AsStr()))
+try {
+    var r = protobuf.Reader(w.AsStr())
+    while (try r.Next()) {
+        if (r.Number() == 1) {
+            print("id", try r.ReadUInt64())
+        } else if (r.Number() == 2) {
+            print("name", try r.ReadBytes())
+        } else {
+            print("skipped field", r.Number(), "at byte", r.Offset())
+        }
+    }
+    var cut = protobuf.Reader("\x12\x07test")
+    while (try cut.Next()) {}
+} catch (protobuf.ReadError e) {
+    print(protobuf.Describe(e))
+}
+```
+
+```output
+089601120774657374696e671a020803
+id 150
+name testing
+skipped field 3 at byte 12
+byte 1: a length is more than the bytes left
+```
+
+Tests: `run/protobuf_wire` (the Encoding page's examples, boundary values, ZigZag, every writer, in-place and separate
+sub-messages), `run/protobuf_read` (the examples read back, packed and unpacked, groups skipped, every error with its
+offset, 2000 random records written and read back).
+
 ## Not in the library
 
 Planned or missing; none of these exist today (the design note's section 8 lists the planned modules):
@@ -2842,5 +2925,6 @@ now the name without `F32`, and `PI_F32`, `TAU_F32`, `E_F32`, `INF_F32`, `NAN_F3
 - Design: `docs/scripting/okayscript_systems_design.md` sections 8, 22, 24 (okay.math), 28 (okay.os, okay.fs), 30
   (okay.sync, okay.thread), 35 (IoError), 43 (`float` math), 62 (okay.dynamic), 67 (okay.meta), 68 (okay.json,
   okay.binary).
+- `okayscript/okay/protobuf.okay`: written from the Protocol Buffers documentation, "Encoding" (wire format).
 - Tests: `okayscript/native/tests/run/` (`string_basic`, `list_basic`, `map_basic`, `std_math`, `fs_files`, `os_*`,
   `thread_*`, `io_buffered`, `fs_seek`, `parse_f64_exact`, `dynamic_*`, `json_fields`, `json_rfc`, `json_fuzz`, `binary_fields`), `okayscript/native/tests/math/` (the comparison with the C library).

@@ -123,8 +123,8 @@ other files are found through `import` ("one source file at a time" is a usage e
 
 | Option | Meaning | Default |
 |---|---|---|
-| `-o <file>` | the output file | the input name without `.okay`; `.exe` added for windows-x64; `.o` for `--emit obj` |
-| `--target <t>` | `linux-x64`, `linux-arm64` or `windows-x64` | the machine the compiler runs on (`windows-x64` for `okayscript.exe`, `linux-x64` everywhere else, also on ARM64 Linux) |
+| `-o <file>` | the output file | the input name without `.okay`; `.exe` added for windows-x64, `.wasm` for wasm32 (its loader `.js` beside it); `.o` for `--emit obj` |
+| `--target <t>` | `linux-x64`, `linux-arm64`, `windows-x64` or `wasm32` | the machine the compiler runs on (`windows-x64` for `okayscript.exe`, `linux-x64` everywhere else, also on ARM64 Linux) |
 | `--release` | integer overflow wraps (two's complement) instead of panicking; the optimizer also inlines and moves loop-invariant code | off (a debug build) |
 | `-O` (also `--optimize`) | the full optimizer (inlining, loop-invariant code motion), as `--release`, but integer overflow still panics: a debug build's checks with release speed elsewhere | off |
 | `--no-opt` | skip the optimizer (every pass); wins over `-O` and `--release`'s optimizing | off |
@@ -143,6 +143,7 @@ Options can come before or after the file name. The output name rules, exactly a
 |---|---|---|
 | `game.okay` | linux-x64 or linux-arm64 | `game` |
 | `game.okay` | windows-x64 | `game.exe` |
+| `game.okay` | wasm32 | `game.wasm` and `game.js` (the loader) |
 | `game.okay --emit obj` | any | `game.o` (also for a windows-x64 COFF object) |
 | `game.txt` (no `.okay`) | linux | `game.txt.out` |
 
@@ -234,14 +235,16 @@ word of the language, gives `program`). The program's `main` is always the symbo
 ## Targets: --target
 
 **Status:** linux-x64 **Implemented**; linux-arm64 and windows-x64 **Experimental** (every test passes in our
-simulator and with stand-ins; a selection also runs on real machines in CI). Details per target:
-[Platform Compatibility](Platform-Compatibility).
+simulator and with stand-ins; a selection also runs on real machines in CI); wasm32 **Experimental** (since 2026-12-12:
+642 of the 674 test programs run in headless Chromium with the native output; no files or sockets in a page). Details
+per target: [Platform Compatibility](Platform-Compatibility).
 
 | Target | Output | Operating system calls |
 |---|---|---|
 | `linux-x64` | static x86-64 ELF executable | the `syscall` instruction |
 | `linux-arm64` | static AArch64 ELF executable | `svc #0` with the arm64 numbers |
 | `windows-x64` | PE32+ console `.exe`, imports only `kernel32.dll` | kernel32 functions through small adapters |
+| `wasm32` | WebAssembly module `.wasm` and its JavaScript loader `.js` | the loader's `syscall` function (output, exit, memory, clocks; ENOSYS for files, processes and sockets) |
 
 The standard library calls the operating system through one interface; on linux-arm64 and windows-x64 the compiler
 turns each call into the target's own. A raw system call that the target does not have is refused while compiling
@@ -260,9 +263,58 @@ function main() {
 
 The same program checks cleanly for linux-x64.
 
-`--target` also sets the build constants `os` (`linux` or `windows`) and `arch` (`x64` or `arm64`) that `when` blocks
-test, so a program can choose code per target without any option of its own
+`--target` also sets the build constants `os` (`linux`, `windows` or `web`) and `arch` (`x64`, `arm64` or `wasm32`) that
+`when` blocks test, so a program can choose code per target without any option of its own
 ([when](Functions-and-Control-Flow#when-choices-made-while-compiling)).
+
+### WebAssembly: --target wasm32
+
+**Status: Experimental** (2026-12-12). `okayscript build --target wasm32 game.okay` writes `game.wasm` and `game.js`.
+A page imports the loader as an ES module and runs the program; what it prints goes to the browser's console unless
+the page gives its own `stdout` and `stderr` functions:
+
+```text
+<script type="module">
+  import { runOkayScript } from "./game.js";
+  const code = await runOkayScript("game.wasm", { stdout: (line) => console.log(line) });
+</script>
+```
+
+The program's `export "C"` functions are the module's exports, which JavaScript calls; its `extern "C"` functions are
+JavaScript functions the page gives in `imports`. Whole numbers of 32 bits or fewer, `bool`, `char`, plain enums and
+pointers are JavaScript numbers, `long` and `unsigned long` are BigInts, `float` and `double` are numbers, and a
+`string_view` is a JavaScript string (the loader copies one from JavaScript into the program's heap for the call; an
+export's `string_view` result must point at text that stays, such as a literal). Anything else is refused with OS2264,
+and so is a JavaScript function that gives back a `string_view`. Calling an `extern "C"` function needs an
+`unsafe` block, as on every target:
+
+```okayscript check target=wasm32
+module page
+
+extern "C" function show_score(int score)
+
+export "C" function AddPoints(int score, int points) -> int {
+    int total = score + points
+    unsafe {
+        show_score(total)
+    }
+    return total
+}
+
+function main() {
+    print(AddPoints(0, 10))
+}
+```
+
+```text
+const game = await loadOkayScript("page.wasm", { imports: { show_score: (n) => console.log("score", n) } });
+game.run();                          // main: prints 10 (and calls show_score)
+game.exports.AddPoints(10, 5);       // 15
+```
+
+Not yet on wasm32: files, sockets and processes (the browser has none: an IoError), structs and arrays
+across the JavaScript boundary, a stack trace of OkayScript frames on a panic (the message and the failed check's
+position are printed). Design and status: `docs/design/okayscript_wasm.md`.
 
 ## Debug and release builds: --release, -O, --no-opt
 
@@ -967,7 +1019,8 @@ shapes_test.okay
 ```
 
 A test file may not have a `main` of its own, and must be a module file; a `@test` function with parameters or a result
-is refused. Not done yet: a time limit for a test that never ends; tests of other targets (`--target`); running tests
+is refused. A test may say `throws E` (since 2026-12-12, design note 211): it uses `try` like any function, and an error
+that leaves it fails the test with "the test ended with the error E.Case" at the test's own line. Not done yet: a time limit for a test that never ends; tests of other targets (`--target`); running tests
 at the same time.
 
 | Exit code | Meaning |

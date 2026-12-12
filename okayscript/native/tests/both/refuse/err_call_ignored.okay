@@ -1,0 +1,11 @@
+// A call of a function that throws, with nothing done about its error (OS2090, S-99).
+enum E {
+    Fail,
+}
+
+function Get() -> int throws E {
+    return 1
+}
+
+int v = Get()
+print(v)

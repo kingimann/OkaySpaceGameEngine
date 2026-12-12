@@ -17,8 +17,8 @@ file to use per job. Methods are not listed: open the class. Plain rules: [no_du
 | engine-Backend | 10 | 80 | [code_index/engine-Backend.md](code_index/engine-Backend.md) |
 | engine-Browser | 15 | 206 | [code_index/engine-Browser.md](code_index/engine-Browser.md) |
 | engine-Combat | 2 | 31 | [code_index/engine-Combat.md](code_index/engine-Combat.md) |
-| engine-Components | 262 | 762 | [code_index/engine-Components.md](code_index/engine-Components.md) |
-| engine-Core | 88 | 599 | [code_index/engine-Core.md](code_index/engine-Core.md) |
+| engine-Components | 262 | 763 | [code_index/engine-Components.md](code_index/engine-Components.md) |
+| engine-Core | 88 | 600 | [code_index/engine-Core.md](code_index/engine-Core.md) |
 | engine-Crypto | 2 | 21 | [code_index/engine-Crypto.md](code_index/engine-Crypto.md) |
 | engine-Debug | 11 | 89 | [code_index/engine-Debug.md](code_index/engine-Debug.md) |
 | engine-Environment | 5 | 69 | [code_index/engine-Environment.md](code_index/engine-Environment.md) |
@@ -34,7 +34,7 @@ file to use per job. Methods are not listed: open the class. Plain rules: [no_du
 | engine-Optimize | 8 | 70 | [code_index/engine-Optimize.md](code_index/engine-Optimize.md) |
 | engine-Physics | 30 | 158 | [code_index/engine-Physics.md](code_index/engine-Physics.md) |
 | engine-Platform | 46 | 495 | [code_index/engine-Platform.md](code_index/engine-Platform.md) |
-| engine-Render | 82 | 805 | [code_index/engine-Render.md](code_index/engine-Render.md) |
+| engine-Render | 82 | 812 | [code_index/engine-Render.md](code_index/engine-Render.md) |
 | engine-Scene | 33 | 220 | [code_index/engine-Scene.md](code_index/engine-Scene.md) |
 | engine-Script | 1 | 12 | [code_index/engine-Script.md](code_index/engine-Script.md) |
 | engine-Scripting | 11 | 162 | [code_index/engine-Scripting.md](code_index/engine-Scripting.md) |

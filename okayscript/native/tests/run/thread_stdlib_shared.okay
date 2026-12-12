@@ -1,0 +1,44 @@
+// The standard library from several threads at once (design note 210): number parsing and printing, okay.math (its
+// tables are constant arrays, lent to its helpers as read-only slices), okay.json, okay.base64, okay.checksum and a
+// name lookup. The race check (OS2084) runs on every program: it is what refused this before.
+import okay.thread
+import okay.math
+import okay.json
+import okay.net
+import okay.base64
+import okay.checksum
+
+// Each thread parses and prints numbers, calls okay.math, reads and writes JSON and looks up a name.
+struct Point : json.Fields {
+    public double x
+    public long n
+}
+
+function Work(long i) -> string {
+    string out = string("")
+    double v = 0.0
+    ParseF64("2.5e1", ref v)
+    double w = 0.0
+    int status = ParseF64Status("-0.125e-3", ref w)  // what okay.db.postgres reads float8 and numeric with
+    out.Append($"{i}: {v} {math.Log(10.0)} {math.Exp(1.0)} {math.Sin(1.0)} {math.Erfc(0.7)} {math.LogGamma(3.5)} ")
+    out.Append($"{math.Gamma(4.5)} {math.LogGamma(-2.5)} {math.Gamma(-1.5)} {math.Pow(2.0, 0.5)} {math.Atan(0.3)} ")
+    Point p = json.Read<Point>("{\"x\": 1.25, \"n\": 7}") catch Point { x = 0.0, n = 0 }
+    out.Append(json.Write(p))
+    out.Append($" {status} {w}")
+    string b = base64.EncodeText("okay thread")
+    string back = string("")
+    bool decoded = base64.DecodeText(b.AsStr(), ref back)
+    out.Append($" {b} {decoded} {back} {checksum.Crc32Str("okay")}")
+    List<net.Address> a = net.Lookup("localhost") catch List<net.Address>()
+    out.Append($" {a.Length() > 0}")
+    return out
+}
+
+var h0 = spawn Work(0)
+var h1 = spawn Work(1)
+var h2 = spawn Work(2)
+var h3 = spawn Work(3)
+print(h0.Join())
+print(h1.Join())
+print(h2.Join())
+print(h3.Join())

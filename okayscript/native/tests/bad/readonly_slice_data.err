@@ -1,0 +1,1 @@
+bad/readonly_slice_data.okay:5:22: error OS2019: the `Data` of a `const long[]` is taken only in `unsafe` code: a pointer could change its items, and a read-only slice's items are only read

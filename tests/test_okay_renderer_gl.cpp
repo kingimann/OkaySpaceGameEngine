@@ -134,6 +134,13 @@ float Luma(const std::vector<std::uint8_t>& px, std::size_t at) {
     return at + 2 < px.size() ? 0.2126f * px[at] + 0.7152f * px[at + 1] + 0.0722f * px[at + 2] : -1.0f;
 }
 
+// Where the world point `p` lands in a picture of W x H drawn with `vp` (rows from the top): the byte offset of its pixel.
+std::size_t ScenePixel(const Mat4& vp, int W, int H, Vec3 p) {
+    const Vec4 c = vp * Vec4{p, 1.0f};
+    const int x = (int)((c.x / c.w * 0.5f + 0.5f) * W), y = (int)((0.5f - c.y / c.w * 0.5f) * H);
+    return ((std::size_t)std::min(std::max(y, 0), H - 1) * W + (std::size_t)std::min(std::max(x, 0), W - 1)) * 4;
+}
+
 // A sea of still waves (wave speed 0: a fixed pattern of foam and glints) under a sun, no sky and no tone mapping: the scene
 // of the water's TAA and motion-blur steps, which carry it sideways or set its waves running. Gives the sea's object.
 GameObject* StillSea(Scene& sc) {
@@ -920,20 +927,25 @@ void MeasuringFrame(SceneRenderer* fs) {
     fs->Screen().screenGi.on = false;   // (round 13: its rays turn every frame; its own part turns it on)
 }
 
-// The standard deviation of the luma over a w x h window centred on world point `p`.
-double LumaSpread(const std::vector<std::uint8_t>& px, int W, int H, const Mat4& vp, const Vec3& p, int half) {
-    int cx = 0, cy = 0;
-    PixelAt(vp, p, W, H, cx, cy);
+// The standard deviation of the luma over the pixels x0..x1, y0..y1 (held to the picture).
+double LumaSpreadIn(const std::vector<std::uint8_t>& px, int W, int H, int x0, int x1, int y0, int y1) {
     double s = 0.0, s2 = 0.0;
     int n = 0;
-    for (int y = std::max(cy - half, 0); y <= std::min(cy + half, H - 1); ++y)
-        for (int x = std::max(cx - half, 0); x <= std::min(cx + half, W - 1); ++x) {
+    for (int y = std::max(std::min(y0, y1), 0); y <= std::min(std::max(y0, y1), H - 1); ++y)
+        for (int x = std::max(std::min(x0, x1), 0); x <= std::min(std::max(x0, x1), W - 1); ++x) {
             const std::uint8_t* q = &px[((std::size_t)y * (std::size_t)W + (std::size_t)x) * 4];
             const double l = 0.2126 * q[0] + 0.7152 * q[1] + 0.0722 * q[2];
             s += l; s2 += l * l; ++n;
         }
     const double m = n ? s / n : 0.0;
     return n ? std::sqrt(std::max(0.0, s2 / n - m * m)) : 0.0;
+}
+
+// The standard deviation of the luma over a w x h window centred on world point `p`.
+double LumaSpread(const std::vector<std::uint8_t>& px, int W, int H, const Mat4& vp, const Vec3& p, int half) {
+    int cx = 0, cy = 0;
+    PixelAt(vp, p, W, H, cx, cy);
+    return LumaSpreadIn(px, W, H, cx - half, cx + half, cy - half, cy + half);
 }
 
 void SaveRound13Shot(const char* shots, const char* name, const std::vector<std::uint8_t>& px, int W, int H) {
@@ -965,6 +977,44 @@ void PictureShot(OkayRenderer& r, Scene& s, const Mat4& pvp, const Vec3& pe, int
     std::printf("  (picture %s: %.1f ms a frame at 640 x 400)\n", name, FrameMs(r, s, pvp, pe, PW, PH, 6));
 }
 
+// Rounds 13 to 15's pictures: start `s` (one update of `dt`, its light applied), then PictureShot at 640 x 400 after two frames
+// from `pe` looking at `at` (`fov` degrees, the far plane `farPlane`) over the clear colour `bg`.
+void StartAndShoot(OkayRenderer& r, Scene& s, float dt, const Vec3& pe, const Vec3& at, float fov, float farPlane, const float bg[4],
+                   const char* shots, const char* name) {
+    s.Start(); s.Update(dt); ApplySceneLight(s);
+    const int PW = 640, PH = 400;
+    const Mat4 pvp = Mat4::Perspective(fov, (float)PW / PH, 0.05f, farPlane) * Mat4::LookAt(pe, at, Vec3{0, 1, 0});
+    PictureShot(r, s, pvp, pe, PW, PH, bg, 2, shots, name);
+}
+
+// Rounds 14 to 16's picture scenes: still smoke, `count` puffs of `size` and colour `c` spread over `box` around `at` (the
+// spread fixed by `seed`).
+ParticleSystem* StillSmoke(Scene& s, const Vec3& at, int count, std::uint64_t seed, float size, const Color& c, const Vec3& box) {
+    GameObject* go = s.CreateGameObject("Smoke");
+    go->transform->localPosition = at;
+    auto* ps = go->AddComponent<ParticleSystem>();
+    ps->emissionRate = 0.0f; ps->burstCount = count; ps->startLifetime = 100.0f; ps->seed = seed;
+    ps->startVelocity = Vec3{0, 0, 0}; ps->velocityRandom = 0.0f; ps->gravityModifier = 0.0f; ps->windInfluence = 0.0f;
+    ps->fadeOverLife = false; ps->startSize = size; ps->startColor = c;
+    ps->shape = ParticleSystem::Shape::Box; ps->boxSize = box;
+    return ps;
+}
+
+// Rounds 13 to 15's hair pictures: a point lamp at `lampAt` and a ball of hair (strands from its top down) at (0, 0.5, 0).
+MeshRenderer* HairBall(Scene& s, float lampIntensity, const Vec3& lampAt, int rings, int segments, const Color& c,
+                       MeshRenderer::Shader shader) {
+    GameObject* lamp = s.CreateGameObject("Lamp");
+    Light* ll = lamp->AddComponent<Light>();
+    ll->type = Light::Type::Point; ll->range = 6.0f; ll->intensity = lampIntensity;
+    lamp->transform->localPosition = lampAt;
+    GameObject* g = s.CreateGameObject("Hair");
+    auto* m = g->AddComponent<MeshRenderer>();
+    m->mesh = Mesh::Sphere(0.5f, rings, segments); m->color = c;
+    m->shader = shader; m->roughness = 0.35f; m->anisotropyRotation = 90.0f;
+    g->transform->localPosition = Vec3{0, 0.5f, 0};
+    return m;
+}
+
 // A sun from above at `elevation` degrees with some ambient light.
 void R13Sun(Scene& s, float elevation, float yaw, float intensity) {
     GameObject* sun = s.CreateGameObject("Sun");
@@ -972,6 +1022,23 @@ void R13Sun(Scene& s, float elevation, float yaw, float intensity) {
     sl->intensity = intensity; sl->ambient = 0.3f;
     sun->transform->localRotation = Quat::Euler(elevation, yaw, 0.0f);
     if (sun->transform->Forward().y > 0.0f) sun->transform->localRotation = Quat::Euler(-elevation, yaw, 0.0f);
+}
+
+// Rounds 15 and 16's water steps: the Water surfaces drawn for the step, the setting put back at its end.
+struct WaterOnForStep {
+    bool keep = SceneRenderer::WaterSurfaces();
+    WaterOnForStep() { SceneRenderer::WaterSurfaces() = true; }
+    ~WaterOnForStep() { SceneRenderer::WaterSurfaces() = keep; }
+    WaterOnForStep(const WaterOnForStep&) = delete; WaterOnForStep& operator=(const WaterOnForStep&) = delete;
+};
+
+// A lit box (a floor, a wall, a tube) of colour `c` at `at`, scaled by `scl`.
+MeshRenderer* LitBox(Scene& s, const char* name, const Color& c, const Vec3& at, const Vec3& scl) {
+    GameObject* g = s.CreateGameObject(name);
+    auto* m = g->AddComponent<MeshRenderer>();
+    m->mesh = Mesh::Cube(1.0f); m->color = c;
+    g->transform->localPosition = at; g->transform->localScale = scl;
+    return m;
 }
 
 // Round 13's bounce scene (round 14's and 15's bounced-light parts): a white floor, a wall of colour `wall` along z at
@@ -982,14 +1049,8 @@ void R13BounceScene(Scene& s, const Color& wall) {
     Light* sl = sun->AddComponent<Light>();
     sl->intensity = 1.0f; sl->ambient = 0.1f;
     sun->transform->LookAt(Vec3{-1.0f, -0.35f, 0.0f});
-    GameObject* fl = s.CreateGameObject("Floor");
-    auto* fm = fl->AddComponent<MeshRenderer>();
-    fm->mesh = Mesh::Cube(1.0f); fm->color = Color(0.9f, 0.9f, 0.9f, 1.0f);
-    fl->transform->localPosition = Vec3{2.0f, -0.05f, 0.0f}; fl->transform->localScale = Vec3{6.0f, 0.1f, 6.0f};
-    GameObject* wl = s.CreateGameObject("Wall");
-    auto* wm = wl->AddComponent<MeshRenderer>();
-    wm->mesh = Mesh::Cube(1.0f); wm->color = wall;
-    wl->transform->localPosition = Vec3{-0.1f, 1.0f, 0.0f}; wl->transform->localScale = Vec3{0.2f, 2.0f, 4.0f};
+    LitBox(s, "Floor", Color(0.9f, 0.9f, 0.9f, 1.0f), Vec3{2.0f, -0.05f, 0.0f}, Vec3{6.0f, 0.1f, 6.0f});
+    LitBox(s, "Wall", wall, Vec3{-0.1f, 1.0f, 0.0f}, Vec3{0.2f, 2.0f, 4.0f});
     s.Start(); s.Update(0.0f); ApplySceneLight(s);
 }
 
@@ -1272,7 +1333,6 @@ void Round13Subsurface(OkayRenderer& r, const char* shots) {
     CHECK(st.subsurfaceBlur && !stOff.subsurfaceBlur);
     CHECK(changedPlain == 0);
     if (shots) {   // before / after for people to look at: a skin-coloured head-sized ball and a wax candle in low light
-        const int PW = 640, PH = 400;
         auto picture = [&](bool blur, const char* name) {
             fs->Screen().subsurfaceBlur = blur;
             Scene s{"skin picture"};
@@ -1293,11 +1353,8 @@ void Round13Subsurface(OkayRenderer& r, const char* shots) {
                                        Color(0.95f, 0.9f, 0.75f, 1), 1.0f, 0.03f);
             candle->subsurfaceColor = Color(1.0f, 0.7f, 0.4f, 1.0f);
             put(Mesh::Cube(1.0f), Vec3{-0.05f, 0.35f, 0.45f}, Vec3{0.04f, 0.7f, 0.04f}, Color(0.2f, 0.2f, 0.2f, 1), 0.0f, 0.0f);   // a rod's shadow across both
-            s.Start(); s.Update(0.0f); ApplySceneLight(s);
-            const Vec3 pe{0.0f, 0.45f, 1.5f};
-            const Mat4 pvp = Mat4::Perspective(40.0f, (float)PW / PH, 0.05f, 50.0f) * Mat4::LookAt(pe, Vec3{0, 0.22f, 0}, Vec3{0, 1, 0});
             const float bg[4] = {0.05f, 0.05f, 0.06f, 1};
-            PictureShot(r, s, pvp, pe, PW, PH, bg, 2, shots, name);
+            StartAndShoot(r, s, 0.0f, Vec3{0.0f, 0.45f, 1.5f}, Vec3{0, 0.22f, 0}, 40.0f, 50.0f, bg, shots, name);
         };
         picture(false, "okr_r13_skin_before.png");
         picture(true, "okr_r13_skin_after.png");
@@ -1531,16 +1588,9 @@ void Round13Hair(OkayRenderer& r, const char* shots) {
             Scene s{"hair picture"};
             s.renderSettings.skybox = false; s.renderSettings.tonemap = true;
             R13Sun(s, 30.0f, 200.0f, 1.3f);
-            GameObject* lamp = s.CreateGameObject("Lamp");   // and a lamp up and to the right of the camera
-            Light* ll = lamp->AddComponent<Light>();
-            ll->type = Light::Type::Point; ll->range = 6.0f; ll->intensity = 1.0f;
-            lamp->transform->localPosition = Vec3{0.7f, 1.4f, 1.4f};
-            // A head of hair: a ball whose strands run from its top down (its texture's v around a sphere), dark brown.
-            GameObject* g = s.CreateGameObject("Hair");
-            auto* m = g->AddComponent<MeshRenderer>();
-            m->mesh = Mesh::Sphere(0.5f, 48, 64); m->color = Color(0.32f, 0.18f, 0.08f, 1.0f);
-            m->shader = shader; m->roughness = 0.35f; m->specular = 1.0f; m->anisotropyRotation = 90.0f;
-            g->transform->localPosition = Vec3{0, 0.5f, 0};
+            // A lamp up and to the right of the camera; a head of hair: a ball whose strands run from its top down (its
+            // texture's v around a sphere), dark brown.
+            HairBall(s, 1.0f, Vec3{0.7f, 1.4f, 1.4f}, 48, 64, Color(0.32f, 0.18f, 0.08f, 1.0f), shader)->specular = 1.0f;
             s.Start(); s.Update(0.0f); ApplySceneLight(s);
             const Vec3 pe{0.0f, 0.8f, 1.8f};
             const Mat4 pvp = Mat4::Perspective(40.0f, (float)PW / PH, 0.05f, 50.0f) * Mat4::LookAt(pe, Vec3{0, 0.5f, 0}, Vec3{0, 1, 0});
@@ -1869,13 +1919,7 @@ void Round14BlendedMore(OkayRenderer& r, const char* shots) {
             box(Color(1, 0.2f, 0.2f, 0.45f), Vec3{0, 0.6f, 0}, Vec3{2.0f, 1.2f, 0.02f}, 0.0f, 0.0f);
             box(Color(0.3f, 0.6f, 1.0f, 1.0f), Vec3{0, 0.6f, 0}, Vec3{2.0f, 1.2f, 0.02f}, 60.0f, 1.0f);    // glass
             box(Color(0.3f, 1.0f, 0.4f, 1.0f), Vec3{0, 0.6f, 0}, Vec3{2.0f, 1.2f, 0.02f}, 120.0f, 1.0f);   // glass
-            GameObject* go = s.CreateGameObject("Smoke");
-            go->transform->localPosition = Vec3{0, 0.2f, 0};
-            auto* ps = go->AddComponent<ParticleSystem>();
-            ps->emissionRate = 0.0f; ps->burstCount = 24; ps->startLifetime = 100.0f; ps->seed = 7;
-            ps->startVelocity = Vec3{0, 0, 0}; ps->velocityRandom = 0.0f; ps->gravityModifier = 0.0f; ps->windInfluence = 0.0f;
-            ps->fadeOverLife = false; ps->startSize = 0.5f; ps->startColor = Color(0.9f, 0.9f, 0.9f, 0.35f);
-            ps->shape = ParticleSystem::Shape::Box; ps->boxSize = Vec3{1.6f, 1.0f, 1.6f};
+            StillSmoke(s, Vec3{0, 0.2f, 0}, 24, 7, 0.5f, Color(0.9f, 0.9f, 0.9f, 0.35f), Vec3{1.6f, 1.0f, 1.6f});
             s.Start(); s.Update(0.01f); ApplySceneLight(s);
             const Vec3 pe{1.2f, 1.6f, 2.6f};
             const Mat4 pvp = Mat4::Perspective(50.0f, (float)PW / PH, 0.05f, 50.0f) * Mat4::LookAt(pe, Vec3{0, 0.5f, 0}, Vec3{0, 1, 0});
@@ -2135,16 +2179,8 @@ void Round14Hair(OkayRenderer& r, const char* shots) {
             Scene s{"hair picture"};
             s.renderSettings.skybox = false; s.renderSettings.tonemap = true;
             R13Sun(s, 15.0f, 10.0f, 1.6f);   // low, behind the ball (the light through the strands)
-            GameObject* lamp = s.CreateGameObject("Lamp");
-            Light* ll = lamp->AddComponent<Light>();
-            ll->type = Light::Type::Point; ll->range = 6.0f; ll->intensity = 1.0f;
-            lamp->transform->localPosition = Vec3{0.7f, 1.4f, 1.4f};
-            GameObject* g = s.CreateGameObject("Hair");
-            auto* m = g->AddComponent<MeshRenderer>();
-            m->mesh = Mesh::Sphere(0.5f, 24, 32); m->color = Color(0.32f, 0.18f, 0.08f, 1.0f);
-            m->shader = MeshRenderer::Shader::Hair; m->roughness = 0.35f; m->specular = 1.0f; m->anisotropyRotation = 90.0f;
-            m->tiling = Vec2{1.0f, 1.0f};
-            g->transform->localPosition = Vec3{0, 0.5f, 0};
+            MeshRenderer* m = HairBall(s, 1.0f, Vec3{0.7f, 1.4f, 1.4f}, 24, 32, Color(0.32f, 0.18f, 0.08f, 1.0f), MeshRenderer::Shader::Hair);
+            m->specular = 1.0f; m->tiling = Vec2{1.0f, 1.0f};
             s.Start(); s.Update(0.0f); ApplySceneLight(s);
             const Vec3 pe{0.0f, 0.8f, 1.8f};
             const Mat4 pvp = Mat4::Perspective(40.0f, (float)PW / PH, 0.05f, 50.0f) * Mat4::LookAt(pe, Vec3{0, 0.5f, 0}, Vec3{0, 1, 0});
@@ -2334,23 +2370,29 @@ void Round14(OkayRenderer& r, const char* shots) {
 // ---- Round 15 (docs/rendering/okay_renderer.md "Round 15"). As round 14's: each part sets what it needs and puts it
 // back; with OKAY_TEST_ROUND15_ONLY set main runs only these, right after starting the renderer. ----
 
-// A calm, clear water square at y = 0 over a white floor 1 m down, lit by a sun from above (round 15's water scenes).
-Water* R15Lake(Scene& s) {
-    s.renderSettings.skybox = false; s.renderSettings.tonemap = false;
-    R13Sun(s, 70.0f, 20.0f, 0.5f);
+// A calm, clear water square of side `size` centred on `at`, over a white floor 1 m under it (round 16: several in a scene).
+Water* R15Water(Scene& s, const Vec3& at, float size) {
     GameObject* bed = s.CreateGameObject("Bed");
     auto* bm = bed->AddComponent<MeshRenderer>();
     bm->mesh = Mesh::Cube(1.0f); bm->unlit = true; bm->color = Color(0.9f, 0.9f, 0.9f, 1.0f);
-    bed->transform->localScale = Vec3{30.0f, 0.2f, 30.0f};
-    bed->transform->localPosition = Vec3{0.0f, -1.1f, 0.0f};
+    bed->transform->localScale = Vec3{size, 0.2f, size};
+    bed->transform->localPosition = Vec3{at.x, at.y - 1.1f, at.z};
     GameObject* go = s.CreateGameObject("Lake");
+    go->transform->localPosition = at;
     auto* w = go->AddComponent<Water>();
-    w->size = 30.0f; w->resolution = 32; w->realisticLook = true; w->ripples = 0.0f;
+    w->size = size; w->resolution = 32; w->realisticLook = true; w->ripples = 0.0f;
     w->style = Water::WaveStyle::Calm; w->waveHeight = 0.0f;
     w->shallowColor = Color(0.05f, 0.2f, 0.25f, 1.0f); w->deepColor = Color(0.02f, 0.08f, 0.15f, 1.0f);
     w->clarity = 8.0f; w->foamAmount = 0.0f; w->shoreFoamWidth = 0.0f; w->causticStrength = 0.0f;
     w->underwaterEffect = false; w->interactive = false;
     return w;
+}
+
+// A calm, clear water square at y = 0 over a white floor 1 m down, lit by a sun from above (round 15's water scenes).
+Water* R15Lake(Scene& s) {
+    s.renderSettings.skybox = false; s.renderSettings.tonemap = false;
+    R13Sun(s, 70.0f, 20.0f, 0.5f);
+    return R15Water(s, Vec3{0.0f, 0.0f, 0.0f}, 30.0f);
 }
 
 // An unlit see-through box (a pane when thin).
@@ -2387,8 +2429,7 @@ void Round15WaterSplit(OkayRenderer& r, const char* shots) {
     fs->Screen().ao = false; fs->Screen().softParticles = false; fs->Screen().particleLighting = false;
     fs->Screen().blendedTransparency = true;
     ShadowsEnabled() = false;
-    const bool waterKeep = SceneRenderer::WaterSurfaces();
-    SceneRenderer::WaterSurfaces() = true;
+    const WaterOnForStep waterOn;
     const int W = 200, H = 120;
     const Vec3 eye{0.0f, 3.0f, 5.0f};
     const Mat4 vp = Mat4::Perspective(50.0f, (float)W / H, 0.1f, 60.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
@@ -2432,7 +2473,6 @@ void Round15WaterSplit(OkayRenderer& r, const char* shots) {
     }
     // The cost: the lake picture scene with glass, split against round 14's order.
     if (shots) {
-        const int PW = 640, PH = 400;
         auto picture = [&](bool split, const char* name) {
             fs->Screen().waterSplit = split;
             Scene s{"lake, glass and smoke"};
@@ -2440,24 +2480,14 @@ void Round15WaterSplit(OkayRenderer& r, const char* shots) {
             R15Box(s, Color(1.0f, 0.3f, 0.2f, 0.45f), Vec3{-1.2f, 0.5f, 0.6f}, Vec3{1.4f, 1.2f, 0.03f}, 0.0f);
             R15Box(s, Color(0.2f, 0.5f, 1.0f, 0.5f), Vec3{0.6f, -0.45f, -0.3f}, Vec3{1.6f, 0.03f, 1.6f}, 0.0f);
             R15Box(s, Color(0.7f, 1.0f, 0.8f, 1.0f), Vec3{1.5f, 0.6f, 0.9f}, Vec3{0.9f, 1.2f, 0.9f}, 1.0f);
-            GameObject* go = s.CreateGameObject("Smoke");
-            go->transform->localPosition = Vec3{-0.4f, 0.9f, -1.0f};
-            auto* ps = go->AddComponent<ParticleSystem>();
-            ps->emissionRate = 0.0f; ps->burstCount = 24; ps->startLifetime = 100.0f; ps->seed = 3;
-            ps->startVelocity = Vec3{0, 0, 0}; ps->velocityRandom = 0.0f; ps->gravityModifier = 0.0f; ps->windInfluence = 0.0f;
-            ps->fadeOverLife = false; ps->startSize = 0.6f; ps->startColor = Color(0.95f, 0.95f, 0.95f, 0.4f);
-            ps->shape = ParticleSystem::Shape::Box; ps->boxSize = Vec3{2.0f, 0.8f, 1.0f};
-            s.Start(); s.Update(0.01f); ApplySceneLight(s);
-            const Vec3 pe{0.5f, 2.4f, 4.4f};
-            const Mat4 pvp = Mat4::Perspective(50.0f, (float)PW / PH, 0.05f, 60.0f) * Mat4::LookAt(pe, Vec3{0, 0.1f, 0}, Vec3{0, 1, 0});
+            StillSmoke(s, Vec3{-0.4f, 0.9f, -1.0f}, 24, 3, 0.6f, Color(0.95f, 0.95f, 0.95f, 0.4f), Vec3{2.0f, 0.8f, 1.0f});
             const float bg[4] = {0.45f, 0.6f, 0.8f, 1};
-            PictureShot(r, s, pvp, pe, PW, PH, bg, 2, shots, name);
+            StartAndShoot(r, s, 0.01f, Vec3{0.5f, 2.4f, 4.4f}, Vec3{0, 0.1f, 0}, 50.0f, 60.0f, bg, shots, name);
         };
         picture(false, "okr_r15_water_before.png");
         picture(true, "okr_r15_water_after.png");
     }
     r.SetDrawParticles(false);
-    SceneRenderer::WaterSurfaces() = waterKeep;
 }
 
 // (b) Soft particles everywhere (near the camera, against the water's surface), the sun's shadow softer on a puff,
@@ -2471,8 +2501,7 @@ void Round15Particles(OkayRenderer& r, const char* shots) {
     MeasuringFrame(fs);
     fs->Screen().ao = false; fs->Screen().particleLighting = false; fs->Screen().softParticles = true;
     ShadowsEnabled() = false;
-    const bool waterKeep = SceneRenderer::WaterSurfaces();
-    SceneRenderer::WaterSurfaces() = true;
+    const WaterOnForStep waterOn;
     r.SetDrawParticles(true);
     const float black[4] = {0, 0, 0, 1};
     // 1. A small white puff straight ahead at `d` metres, Soft Edge 0.3 m: it keeps clamp((d - 0.1) / 0.3, 0, 1).
@@ -2586,33 +2615,55 @@ void Round15Particles(OkayRenderer& r, const char* shots) {
         ShadowsEnabled() = false;
     }
     if (shots) {   // smoke over the lake: before (round 14: drawn before the water, cut by its surface) and after
-        const int PW = 640, PH = 400;
         auto picture = [&](bool after, const char* name) {
             fs->Screen().waterSplit = after;
             fs->Screen().particleLighting = true;
             Scene s{"smoke over the lake"};
             R15Lake(s);
-            GameObject* go = s.CreateGameObject("Smoke");
-            go->transform->localPosition = Vec3{0.0f, 0.2f, 0.0f};
-            auto* ps = go->AddComponent<ParticleSystem>();
-            ps->emissionRate = 0.0f; ps->burstCount = 40; ps->startLifetime = 100.0f; ps->seed = 11;
-            ps->startVelocity = Vec3{0, 0, 0}; ps->velocityRandom = 0.0f; ps->gravityModifier = 0.0f; ps->windInfluence = 0.0f;
-            ps->fadeOverLife = false; ps->startSize = 0.7f; ps->startColor = Color(0.9f, 0.9f, 0.92f, 0.45f);
-            ps->shape = ParticleSystem::Shape::Box; ps->boxSize = Vec3{3.0f, 0.5f, 2.0f}; ps->softness = 0.6f;
-            s.Start(); s.Update(0.01f); ApplySceneLight(s);
-            const Vec3 pe{0.0f, 1.2f, 4.0f};
-            const Mat4 pvp = Mat4::Perspective(50.0f, (float)PW / PH, 0.05f, 60.0f) * Mat4::LookAt(pe, Vec3{0, 0.1f, 0}, Vec3{0, 1, 0});
+            StillSmoke(s, Vec3{0.0f, 0.2f, 0.0f}, 40, 11, 0.7f, Color(0.9f, 0.9f, 0.92f, 0.45f), Vec3{3.0f, 0.5f, 2.0f})->softness = 0.6f;
             const float bg[4] = {0.45f, 0.6f, 0.8f, 1};
-            PictureShot(r, s, pvp, pe, PW, PH, bg, 2, shots, name);
+            StartAndShoot(r, s, 0.01f, Vec3{0.0f, 1.2f, 4.0f}, Vec3{0, 0.1f, 0}, 50.0f, 60.0f, bg, shots, name);
         };
         picture(false, "okr_r15_smoke_lake_before.png");
         picture(true, "okr_r15_smoke_lake_after.png");
     }
     r.SetDrawParticles(false);
-    SceneRenderer::WaterSurfaces() = waterKeep;
 }
 
 // (c) Hair: a picture's strands (their fading ends kept, their brightness in the highlights) and light inside the hair.
+// Round 15's two sheets (round 16's light inside the hair for lamps and traced frames shares them): a 3 m sheet on the
+// ground, a 2 m one `gap` higher over its left part (Thickness 1.2 m: 30 cm steps), lit at 45 degrees toward +x by the sun
+// or (`lamp`) by a spot light 5.7 m back along the same line. The lower sheet's luma where the upper's shadow falls.
+double R15HairSheets(OkayRenderer& r, const Mat4& vp, const Vec3& eye, int W, int H, float gap, MeshRenderer::Shader shader, bool lamp) {
+    const float black[4] = {0, 0, 0, 1};
+    Scene s{"hair sheets"};
+    s.renderSettings.skybox = false; s.renderSettings.tonemap = false;
+    GameObject* sun = s.CreateGameObject("Sun");
+    Light* sl = sun->AddComponent<Light>();
+    sl->intensity = lamp ? 0.0005f : 1.0f; sl->ambient = 0.1f; sl->castShadows = !lamp;
+    sun->transform->LookAt(Vec3{1.0f, -1.0f, 0.0f});   // toward +x and down: shadows fall gap metres toward +x
+    if (lamp) {
+        GameObject* lg = s.CreateGameObject("Lamp");
+        Light* l = lg->AddComponent<Light>();
+        l->type = Light::Type::Spot; l->spotAngle = 60.0f; l->range = 12.0f; l->intensity = 3.0f;
+        lg->transform->localPosition = Vec3{-3.75f, 4.0f, 0.3f};
+        lg->transform->LookAt(Vec3{0.25f, 0.0f, 0.3f});
+    }
+    auto sheet = [&](float x, float y, float size) {
+        GameObject* g = s.CreateGameObject("Sheet");
+        auto* m = g->AddComponent<MeshRenderer>();
+        m->mesh = Mesh::Cube(1.0f); m->color = Color(0.6f, 0.45f, 0.3f, 1.0f); m->shader = shader;
+        m->roughness = 0.6f; m->thickness = 1.2f;
+        g->transform->localPosition = Vec3{x, y, 0}; g->transform->localScale = Vec3{size, 0.01f, 3.0f};
+    };
+    sheet(0.5f, 0.0f, 3.0f);   // the lower sheet, x -1 .. 2
+    if (gap > 0.0f) sheet(-1.0f, gap, 2.0f);   // the upper one, x -2 .. 0, `gap` higher
+    s.Start(); s.Update(0.0f); ApplySceneLight(s);
+    std::vector<std::uint8_t> px;
+    for (int k = 0; k < 4; ++k) px = rhitest::Bytes(r.RenderScene(s, vp, eye, W, H, black), W, H);   // (the traced history settles)
+    return MeanAt(px, W, H, vp, Vec3{0.25f, 0.005f, 0.3f}, 3, 1);   // (in the shadow, not under the upper sheet)
+}
+
 void Round15Hair(OkayRenderer& r, const char* shots) {
     SceneRenderer* fs = r.Scene3D();
     if (!fs) return;
@@ -2671,26 +2722,7 @@ void Round15Hair(OkayRenderer& r, const char* shots) {
         const int W = 160, H = 120;
         const Vec3 eye{2.0f, 2.5f, 2.5f};
         const Mat4 vp = Mat4::Perspective(45.0f, (float)W / H, 0.05f, 50.0f) * Mat4::LookAt(eye, Vec3{0.3f, 0, 0}, Vec3{0, 1, 0});
-        auto sheets = [&](float gap, MeshRenderer::Shader shader) {
-            Scene s{"hair sheets"};
-            s.renderSettings.skybox = false; s.renderSettings.tonemap = false;
-            GameObject* sun = s.CreateGameObject("Sun");
-            Light* sl = sun->AddComponent<Light>();
-            sl->intensity = 1.0f; sl->ambient = 0.1f;
-            sun->transform->LookAt(Vec3{1.0f, -1.0f, 0.0f});   // toward +x and down: shadows fall gap metres toward +x
-            auto sheet = [&](float x, float y, float size) {
-                GameObject* g = s.CreateGameObject("Sheet");
-                auto* m = g->AddComponent<MeshRenderer>();
-                m->mesh = Mesh::Cube(1.0f); m->color = Color(0.6f, 0.45f, 0.3f, 1.0f); m->shader = shader;
-                m->roughness = 0.6f; m->thickness = 1.2f;
-                g->transform->localPosition = Vec3{x, y, 0}; g->transform->localScale = Vec3{size, 0.01f, 3.0f};
-            };
-            sheet(0.5f, 0.0f, 3.0f);   // the lower sheet, x -1 .. 2
-            if (gap > 0.0f) sheet(-1.0f, gap, 2.0f);   // the upper one, x -2 .. 0, `gap` higher
-            s.Start(); s.Update(0.0f); ApplySceneLight(s);
-            const std::vector<std::uint8_t> px = TwoFrames(r, s, vp, eye, W, H, black);
-            return MeanAt(px, W, H, vp, Vec3{0.25f, 0.005f, 0.3f}, 3, 1);   // (in the shadow, not under the upper sheet)
-        };
+        auto sheets = [&](float gap, MeshRenderer::Shader shader) { return R15HairSheets(r, vp, eye, W, H, gap, shader, false); };
         const double open = sheets(0.0f, MeshRenderer::Shader::Hair);
         const double nearHair = sheets(0.45f, MeshRenderer::Shader::Hair), farHair = sheets(1.8f, MeshRenderer::Shader::Hair);
         const double nearStd = sheets(0.45f, MeshRenderer::Shader::Standard), openStd = sheets(0.0f, MeshRenderer::Shader::Standard);
@@ -2720,15 +2752,7 @@ void Round15Hair(OkayRenderer& r, const char* shots) {
             Light* sl = sun->AddComponent<Light>();
             sl->intensity = 1.6f; sl->ambient = 0.35f;
             sun->transform->LookAt(Vec3{-0.4f, -0.7f, -0.6f});   // from above, in front and to the right
-            GameObject* lamp = s.CreateGameObject("Lamp");
-            Light* ll = lamp->AddComponent<Light>();
-            ll->type = Light::Type::Point; ll->range = 6.0f; ll->intensity = 0.8f;
-            lamp->transform->localPosition = Vec3{0.7f, 1.2f, 1.6f};
-            GameObject* b = s.CreateGameObject("Head");
-            auto* bm = b->AddComponent<MeshRenderer>();
-            bm->mesh = Mesh::Sphere(0.5f, 32, 48); bm->color = Color(0.45f, 0.27f, 0.12f, 1.0f);
-            bm->shader = MeshRenderer::Shader::Hair; bm->roughness = 0.35f; bm->anisotropyRotation = 90.0f; bm->thickness = 0.08f;
-            b->transform->localPosition = Vec3{0, 0.5f, 0};
+            HairBall(s, 0.8f, Vec3{0.7f, 1.2f, 1.6f}, 32, 48, Color(0.45f, 0.27f, 0.12f, 1.0f), MeshRenderer::Shader::Hair)->thickness = 0.08f;
             for (int k = 0; k < 7; ++k) {   // a fringe of cards hanging in front of the ball, facing the camera
                 GameObject* c = s.CreateGameObject("Card");
                 auto* cm = c->AddComponent<MeshRenderer>();
@@ -2795,15 +2819,8 @@ void Round15Cliff(OkayRenderer& r, const char* shots) {
         int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
         PixelAt(vp, Vec3{-0.25f, 1.5f, -1.2f}, W, H, x0, y0);
         PixelAt(vp, Vec3{-0.25f, 1.5f, 1.8f}, W, H, x1, y1);
-        double sm = 0.0, s2 = 0.0;
-        int n = 0;
-        for (int x = std::max(std::min(x0, x1), 0); x <= std::min(std::max(x0, x1), W - 1); ++x) {
-            const std::uint8_t* q = &px[((std::size_t)y0 * (std::size_t)W + (std::size_t)x) * 4];
-            const double l = 0.2126 * q[0] + 0.7152 * q[1] + 0.0722 * q[2];
-            sm += l; s2 += l * l; ++n;
-        }
-        const double m = n ? sm / n : 0.0;
-        return n ? std::sqrt(std::max(0.0, s2 / n - m * m)) : 0.0;
+        (void)y1;
+        return LumaSpreadIn(px, W, H, x0, x1, y0, y0);
     };
     const double with = rowSpread(cliff(true)), without = rowSpread(cliff(false));
     std::printf("  a 3 m cliff with a ridged normal picture: luma spread across its face %.1f with it, %.1f without\n", with, without);
@@ -2861,6 +2878,415 @@ void Round15(OkayRenderer& r, const char* shots) {
     Round15Hair(r, shots);
     Round15Cliff(r, shots);
     Round15GiHistory(r, shots);
+}
+
+
+// ---- Round 16 (docs/rendering/okay_renderer.md "Round 16"). Each part sets the settings it needs and puts them back;
+// with OKAY_TEST_ROUND16_ONLY set main runs only these, right after starting the renderer. ----
+
+// Round 16: the ray-traced passes on after FollowSettingsNow (its quality level may have them off): the switch through its
+// environment variable for that one call, the reflections' own setting. R11Keep puts RayTracing() back.
+void R16RaysOn(SceneRenderer* fs) {
+    PutEnv("OKAY_RAYTRACING", "1");
+    fs->FollowSettingsNow();
+    PutEnv("OKAY_RAYTRACING", nullptr);
+    SceneRenderer::RayTracing() = true;
+    SceneRenderer::RayTracedReflections() = true;
+}
+
+// (a) The ray-traced hits blend a Terrain's painted layers (raytrace.okayshader's layer block), not only its baked picture.
+void Round16TerrainRays(OkayRenderer& r, const char* shots) {
+    SceneRenderer* fs = r.Scene3D();
+    if (!fs) return;
+    TEST_STEP("round 16: the ray-traced reflection of a painted terrain shows its layers per hit, and a repaint reaches the rays");
+    R11Keep keep(fs);
+    R16RaysOn(fs);
+    MeasuringFrame(fs);
+    fs->Screen().ao = false;
+    fs->Screen().terrainLayers = true;
+    SceneRenderer::RayTracedGI() = false; ShadowsEnabled() = true;
+    // A 16 x 16 checker (8 x 8 texel blocks), 128 repeats over a 32 m terrain: 12.5 cm blocks; the 64-texel bake (50 cm a
+    // texel) cannot hold them.
+    Image checker(16, 16);
+    for (int y = 0; y < 16; ++y)
+        for (int x = 0; x < 16; ++x)
+            checker.SetPixel(x, y, ((x / 8) + (y / 8)) % 2 == 0 ? Color(0.95f, 0.95f, 0.95f, 1.0f) : Color(0.05f, 0.05f, 0.05f, 1.0f));
+    textures::Register("@r16checker", checker);
+    // A periscope: the camera looks level at a mirror turned 45 degrees down, which shows the ground right under it.
+    Scene s{"terrain in the rays"};
+    s.renderSettings.skybox = false; s.renderSettings.tonemap = false;
+    R13Sun(s, 90.0f, 0.0f, 0.6f);
+    GameObject* g = s.CreateGameObject("Terrain");
+    g->AddComponent<MeshRenderer>();
+    auto* t = g->AddComponent<Terrain>();
+    t->size = 32.0f; t->Resize(16); t->splatResolution = 64;
+    TerrainLayer a; a.texture = "@r16checker"; a.tiling = 128.0f;
+    TerrainLayer b; b.tint = Color(0.2f, 0.3f, 0.9f, 1.0f);
+    t->AddLayer(a); t->AddLayer(b);
+    t->FillLayer(0);
+    GameObject* m = s.CreateGameObject("Mirror");
+    auto* mm = m->AddComponent<MeshRenderer>();
+    mm->mesh = Mesh::Cube(1.0f); mm->color = Color::FromBytes(230, 230, 230);
+    mm->metallic = 1.0f; mm->specular = 1.0f; mm->shininess = 2000.0f; mm->castShadows = false;
+    m->transform->localPosition = Vec3{0.0f, 1.0f, -2.0f};
+    m->transform->localScale = Vec3{2.0f, 0.04f, 2.0f};
+    m->transform->localRotation = Quat::Euler(-45.0f, 0.0f, 0.0f);
+    s.Start(); s.Update(0.0f); ApplySceneLight(s);
+    const int W = 200, H = 120;
+    const Vec3 eye{0.0f, 1.0f, 0.5f}, at{0.0f, 1.0f, -2.0f};
+    const Mat4 vp = Mat4::Perspective(40.0f, (float)W / H, 0.05f, 100.0f) * Mat4::LookAt(eye, at, Vec3{0, 1, 0});
+    const float black[4] = {0, 0, 0, 1};
+    auto frames = [&](int n, const Mat4& v, const Vec3& e, int w, int h) {
+        std::vector<std::uint8_t> px;
+        for (int k = 0; k < n; ++k) px = rhitest::Bytes(r.RenderScene(s, v, e, w, h, black), w, h);
+        return px;
+    };
+    fs->Screen().rayTerrainLayers = false;
+    const std::vector<std::uint8_t> bakeOnly = frames(6, vp, eye, W, H);
+    fs->Screen().rayTerrainLayers = true;
+    const std::vector<std::uint8_t> layered = frames(6, vp, eye, W, H);
+    const SceneRenderer::Stats st = fs->LastStats();
+    const double sBake = LumaSpread(bakeOnly, W, H, vp, at, 10), sLayer = LumaSpread(layered, W, H, vp, at, 10);
+    std::printf("  traced %s, terrains with layers in the rays %u; in the mirror: luma spread %.1f with the layers per hit, %.1f"
+                " with the baked picture (mean luma %.1f / %.1f)\n", st.rayTraced ? "yes" : "no", st.rtTerrainLayers, sLayer, sBake,
+                MeanAt(layered, W, H, vp, at, 3, 10), MeanAt(bakeOnly, W, H, vp, at, 3, 10));
+    CHECK(st.rayTraced && st.rtTerrainLayers == 1);
+    CHECK(sLayer > 25.0 && sBake < 10.0);
+    // The whole terrain painted blue (a brush stroke's PublishSplat: the weights picture's serial moves): the rays see it.
+    t->FillLayer(1); t->Apply();
+    const std::vector<std::uint8_t> blue = frames(6, vp, eye, W, H);
+    const double bR = MeanAt(blue, W, H, vp, at, 0, 10), bB = MeanAt(blue, W, H, vp, at, 2, 10);
+    std::printf("  painted blue: the mirror's red %.1f, blue %.1f (before %.1f / %.1f)\n", bR, bB, MeanAt(layered, W, H, vp, at, 0, 10),
+                MeanAt(layered, W, H, vp, at, 2, 10));
+    CHECK(bB > bR + 30.0);
+    if (shots) {
+        t->FillLayer(0); t->Apply();
+        const int PW = 640, PH = 400;
+        const Mat4 pvp = Mat4::Perspective(40.0f, (float)PW / PH, 0.05f, 100.0f) * Mat4::LookAt(eye, at, Vec3{0, 1, 0});
+        for (int on = 0; on < 2; ++on) {
+            fs->Screen().rayTerrainLayers = on != 0;
+            PictureShot(r, s, pvp, eye, PW, PH, black, 6, shots, on ? "okr_r16_terrain_rays_after.png" : "okr_r16_terrain_rays_before.png");
+        }
+    }
+}
+
+// A lit puff (round 15's R15Puff, taking the scene's light and its shadows).
+ParticleSystem* R16LitPuff(Scene& s, const Vec3& at, float size) {
+    ParticleSystem* ps = R15Puff(s, at, size, Color(1.0f, 1.0f, 1.0f, 1.0f));
+    ps->lighting = 1.0f; ps->receiveShadows = true; ps->castShadows = false;
+    return ps;
+}
+
+// (b) Particles: per-pixel light inside a large puff, a lamp's shadow, the clouds' shadow, collisions with what is seen.
+void Round16Particles(OkayRenderer& r, const char* shots) {
+    SceneRenderer* fs = r.Scene3D();
+    if (!fs) return;
+    TEST_STEP("round 16: particles lit per pixel, in a lamp's and the clouds' shadow, and bouncing off what the camera sees");
+    R11Keep keep(fs);
+    fs->FollowSettingsNow();
+    MeasuringFrame(fs);
+    fs->Screen().ao = false;
+    fs->Screen().particleLighting = true;
+    SceneRenderer::RayTracing() = false;   // (the lamps' shadow tiles: a lamp the rays trace has none)
+    r.SetDrawParticles(true);
+    const int W = 200, H = 120;
+    const float black[4] = {0, 0, 0, 1};
+    const Vec3 eye{0.0f, 1.0f, 4.0f}, at{0.0f, 1.0f, 0.0f};
+    const Mat4 vp = Mat4::Perspective(50.0f, (float)W / H, 0.05f, 100.0f) * Mat4::LookAt(eye, at, Vec3{0, 1, 0});
+    const float dim[2] = {3.0f, 4.0f};
+    // 1. A 3 m puff with a small point light 0.4 m in front of its middle (reach 1 m): every corner is out of its reach.
+    {
+        Scene s{"puff lit per pixel"};
+        s.renderSettings.skybox = false; s.renderSettings.tonemap = false;
+        ShadowTestLights(s, 2, 0.0f, dim, 60.0f, Vec3{0.0f, 1.0f, 0.4f});
+        for (Light* l : s.FindObjectsOfType<Light>()) if (l->type == Light::Type::Point) { l->range = 1.0f; l->castShadows = false; }
+        R16LitPuff(s, at, 3.0f);
+        s.Start(); s.Update(0.0f); ApplySceneLight(s);
+        ShadowsEnabled() = false;
+        const std::vector<std::uint8_t> px = TwoFrames(r, s, vp, eye, W, H, black);
+        const double mid = MeanAt(px, W, H, vp, at, 3, 2), side = MeanAt(px, W, H, vp, Vec3{0.6f, 1.0f, 0.0f}, 3, 2);
+        std::printf("  a 3 m puff, a lamp 0.4 m in front of its middle (reach 1 m): luma %.1f in the middle, %.1f 0.6 m aside\n", mid, side);
+        CHECK(mid > side + 30.0);
+        if (shots) PictureShot(r, s, Mat4::Perspective(50.0f, 1.6f, 0.05f, 100.0f) * Mat4::LookAt(eye, at, Vec3{0, 1, 0}), eye, 640, 400,
+                               black, 2, shots, "okr_r16_puff_lamp.png");
+    }
+    // 2. A spot light 2.2 m above a 3 m puff, a board between them over the puff's left half: that half is in the lamp's shadow.
+    {
+        Scene s{"puff in a lamp's shadow"};
+        s.renderSettings.skybox = false; s.renderSettings.tonemap = false;
+        ShadowTestLights(s, 1, 0.0f, dim, 70.0f, Vec3{0.0f, 3.2f, 0.0f});
+        GameObject* bd = s.CreateGameObject("Board");
+        auto* bm = bd->AddComponent<MeshRenderer>();
+        bm->mesh = Mesh::Cube(1.0f); bm->color = Color(0.5f, 0.5f, 0.5f, 1.0f);
+        bd->transform->localPosition = Vec3{-1.0f, 2.4f, 0.0f}; bd->transform->localScale = Vec3{2.0f, 0.05f, 3.0f};
+        R16LitPuff(s, at, 3.0f);   // (its four shadow points a quarter of its half size apart: 0.375 m)
+        s.Start(); s.Update(0.0f); ApplySceneLight(s);
+        ShadowsEnabled() = true;
+        const std::vector<std::uint8_t> px = TwoFrames(r, s, vp, eye, W, H, black);
+        const SceneRenderer::Stats st = fs->LastStats();
+        const double left = MeanAt(px, W, H, vp, Vec3{-0.6f, 1.0f, 0.0f}, 3, 2), right = MeanAt(px, W, H, vp, Vec3{0.6f, 1.0f, 0.0f}, 3, 2);
+        std::printf("  a puff under a spot light, a board over its left half: luma left %.1f, right %.1f; batches with the lamps'"
+                    " shadows %u (traced %s, lamp shadow tiles %u)\n", left, right, st.particlesLampShadowed, st.rayTraced ? "yes" : "no",
+                    st.localShadowTiles);
+        CHECK(st.particlesLampShadowed >= 1);
+        CHECK(right > left + 20.0);
+        if (shots) PictureShot(r, s, Mat4::Perspective(50.0f, 1.6f, 0.05f, 100.0f) * Mat4::LookAt(eye, at, Vec3{0, 1, 0}), eye, 640, 400,
+                               black, 2, shots, "okr_r16_puff_spot_shadow.png");
+    }
+    // 3. Under a full cloud cover the sun on a puff is dimmed by the clouds' shadow (as on the ground). Seven puffs 4 m apart
+    //    along x: none may get brighter, and the most shaded one must lose a clear share of its light.
+    //    The sky's clock is pinned (as the physical sky's step does): unpinned, the clouds drift with the wind for as long as the
+    //    test has run before this step, and the shadow map's square here is 8 km over 128 texels, so all seven puffs read the
+    //    same one or two texels of it; in a gap there every puff kept exactly 1.00 of its light (WARP, run 48899896587).
+    {
+        const double clockWas = fs->Screen().sky.clockSeconds;
+        fs->Screen().sky.clockSeconds = 0.0;   // pinned: the same clouds on every run and every backend
+        fs->Screen().sky.atmosphere = true; fs->Screen().sky.clouds = true;
+        const Vec3 e3{0.0f, 1.0f, 16.0f};
+        const Mat4 v3 = Mat4::Perspective(90.0f, (float)W / H, 0.05f, 200.0f) * Mat4::LookAt(e3, at, Vec3{0, 1, 0});
+        double luma[2][7] = {};
+        SceneRenderer::Stats st{};
+        for (int on = 0; on < 2; ++on) {
+            fs->Screen().sky.cloudShadows = on != 0;
+            Scene s{"puffs under clouds"};
+            GameObject* sun = s.CreateGameObject("Sun");
+            sun->AddComponent<Light>()->ambient = 0.05f;
+            sun->transform->localRotation = Quat::Euler(60.0f, 90.0f, 0.0f);
+            auto& rs = s.renderSettings;
+            rs.skybox = true; rs.skyMode = Scene::RenderSettings::SkyProcedural; rs.tonemap = false;
+            rs.cloudCover = 1.0f; rs.cloudDensity = 1.0f; rs.cloudSpeed = 0.0f;
+            for (int k = 0; k < 7; ++k) R16LitPuff(s, Vec3{(float)(k - 3) * 4.0f, 1.0f, 0.0f}, 2.0f);
+            s.Start(); s.Update(0.0f); ApplySceneLight(s);
+            const std::vector<std::uint8_t> px = TwoFrames(r, s, v3, e3, W, H, black);
+            if (on) st = fs->LastStats();
+            for (int k = 0; k < 7; ++k) luma[on][k] = MeanAt(px, W, H, v3, Vec3{(float)(k - 3) * 4.0f, 1.0f, 0.0f}, 3, 1);
+            if (on) {   // what the particles read: the clouds' shadow map (its middle texel: the puffs are near the square's middle)
+                SkyPhysical* ph = fs->SkyPasses().Parts();
+                std::vector<std::uint8_t> sh;
+                int shSize = 0;
+                if (ph && ph->clouds.DebugReadShadow(sh, shSize) && shSize > 0) {
+                    const float* rc = ph->clouds.ShadowRect();
+                    double sum = 0.0;
+                    for (std::size_t i = 0; i < sh.size(); i += 4) sum += sh[i];
+                    std::printf("   the clouds' shadow map: middle %u, mean %.1f of 255; its square x %.0f z %.0f side %.0f\n",
+                                (unsigned)sh[((std::size_t)(shSize / 2) * shSize + shSize / 2) * 4u], sum / (double)(sh.size() / 4),
+                                rc[0], rc[1], rc[2]);
+                }
+            }
+        }
+        double most = 1.0, least = 0.0;
+        for (int k = 0; k < 7; ++k) {
+            const double ratio = luma[1][k] / std::max(luma[0][k], 1.0);
+            most = std::min(most, ratio); least = std::max(least, ratio);
+        }
+        std::printf("  seven puffs under a full cloud cover: with the clouds' shadow they keep %.2f to %.2f of their light (batches %u)\n",
+                    most, least, st.particlesCloudShadowed);
+        std::printf("   their luma without / with the clouds' shadow:");
+        for (int k = 0; k < 7; ++k) std::printf(" %.1f/%.1f", luma[0][k], luma[1][k]);
+        std::printf("\n");
+        CHECK(st.clouds && st.particlesCloudShadowed >= 1);
+        CHECK(most < 0.85 && least < 1.02);
+        fs->Screen().sky.atmosphere = false; fs->Screen().sky.clouds = false;
+        fs->Screen().sky.clockSeconds = clockWas;
+    }
+    // 4. Sparks falling onto a slab the camera sees (no Terrain, the plane far below): with "Collide with What the Camera
+    //    Sees" they come to rest on it, without it they fall through to the plane.
+    {
+        int onSlab[2] = {0, 0}, alive[2] = {0, 0};
+        std::uint64_t hits = 0;
+        std::uint32_t pictures = 0;
+        for (int seen = 0; seen < 2; ++seen) {
+            Scene s{"sparks on a slab"};
+            s.renderSettings.skybox = false; s.renderSettings.tonemap = false;
+            R13Sun(s, 60.0f, 20.0f, 0.6f);
+            GameObject* sl = s.CreateGameObject("Slab");
+            auto* sm = sl->AddComponent<MeshRenderer>();
+            sm->mesh = Mesh::Cube(1.0f); sm->color = Color(0.6f, 0.6f, 0.6f, 1.0f);
+            sl->transform->localScale = Vec3{3.0f, 0.2f, 3.0f};   // its top at y = 0.1
+            GameObject* go = s.CreateGameObject("Sparks");
+            go->transform->localPosition = Vec3{0.0f, 2.0f, 0.0f};
+            auto* ps = go->AddComponent<ParticleSystem>();
+            ps->emissionRate = 0.0f; ps->burstCount = 40; ps->startLifetime = 100.0f; ps->startSize = 0.05f;
+            ps->startVelocity = Vec3{0.0f, -1.0f, 0.0f}; ps->velocityRandom = 0.6f; ps->windInfluence = 0.0f;
+            ps->collision = true; ps->collisionY = -5.0f; ps->bounce = 0.0f; ps->collisionFriction = 1.0f;
+            ps->collideSeen = seen != 0;
+            s.Start(); s.Update(0.0f); ApplySceneLight(s);
+            const Vec3 e2{0.0f, 3.0f, 4.0f};
+            const Mat4 v2 = Mat4::Perspective(50.0f, (float)W / H, 0.05f, 100.0f) * Mat4::LookAt(e2, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+            for (int f = 0; f < 45; ++f) {
+                s.Update(1.0f / 30.0f);
+                r.RenderScene(s, v2, e2, W, H, black);
+                pictures += seen ? fs->LastStats().particleSeenDepth : 0u;
+            }
+            for (const auto& p : ps->Particles()) {
+                if (!p.alive) continue;
+                ++alive[seen];
+                if (p.position.y > -0.1f && p.position.y < 0.4f && std::fabs(p.position.x) < 1.5f && std::fabs(p.position.z) < 1.5f) ++onSlab[seen];
+            }
+            if (seen) hits = ps->SeenHits();
+        }
+        std::printf("  40 sparks onto a slab: %d of %d on it without, %d of %d with \"Collide with What the Camera Sees\""
+                    " (%llu put back; %u pictures arrived)\n", onSlab[0], alive[0], onSlab[1], alive[1], (unsigned long long)hits, pictures);
+        CHECK(onSlab[0] == 0 && alive[1] > 0 && onSlab[1] >= alive[1] * 8 / 10);
+        CHECK(pictures >= 10 && hits > 0);
+    }
+    r.SetDrawParticles(false);
+}
+
+// (c) Light inside hair for lamps (their shadow tiles) and in ray-traced frames (the sun's and the lamps' traced rays).
+void Round16Hair(OkayRenderer& r, const char* shots) {
+    SceneRenderer* fs = r.Scene3D();
+    if (!fs) return;
+    TEST_STEP("round 16: light inside the hair also from a lamp's shadow tile and from the traced sun and lamp");
+    R11Keep keep(fs);
+    fs->FollowSettingsNow();
+    MeasuringFrame(fs);
+    fs->Screen().ao = false; fs->Screen().softShadows = false;
+    ShadowsEnabled() = true;
+    SceneRenderer::RayTracedGI() = false;
+    R16RaysOn(fs);
+    MeasuringFrame(fs);
+    fs->Screen().ao = false; fs->Screen().softShadows = false;
+    const int W = 160, H = 120;
+    const Vec3 eye{2.0f, 2.5f, 2.5f};
+    const Mat4 vp = Mat4::Perspective(45.0f, (float)W / H, 0.05f, 50.0f) * Mat4::LookAt(eye, Vec3{0.3f, 0, 0}, Vec3{0, 1, 0});
+    struct Way { const char* name; bool traced, lamp; };
+    const Way ways[3] = {{"a lamp's shadow tile", false, true}, {"the traced sun", true, false}, {"a traced lamp", true, true}};
+    for (const Way& w : ways) {
+        SceneRenderer::RayTracing() = w.traced;
+        auto sheets = [&](float gap, MeshRenderer::Shader shader) { return R15HairSheets(r, vp, eye, W, H, gap, shader, w.lamp); };
+        const double open = sheets(0.0f, MeshRenderer::Shader::Hair);
+        const double nearHair = sheets(0.45f, MeshRenderer::Shader::Hair), farHair = sheets(1.8f, MeshRenderer::Shader::Hair);
+        const double nearStd = sheets(0.45f, MeshRenderer::Shader::Standard), openStd = sheets(0.0f, MeshRenderer::Shader::Standard);
+        const SceneRenderer::Stats st = fs->LastStats();
+        std::printf("  hair sheets, %s (traced %s, traced lamps %u): the lower one in the upper's shadow %.1f with a 45 cm gap,"
+                    " %.1f with 1.8 m, %.1f open; Standard %.1f / %.1f open\n", w.name, st.rayTraced ? "yes" : "no", st.rtLocalLights,
+                    nearHair, farHair, open, nearStd, openStd);
+        CHECK(st.rayTraced == w.traced && (!w.traced || !w.lamp || st.rtLocalLights >= 1));
+        CHECK(nearHair > farHair + 0.2 * (open - farHair));
+        CHECK(nearStd < openStd - 0.5 * (open - farHair));
+    }
+    (void)shots;
+}
+
+// (d) Two waters at different levels in one frame, and the panes split by them also without "See-through in any order".
+void Round16Waters(OkayRenderer& r, const char* shots) {
+    SceneRenderer* fs = r.Scene3D();
+    if (!fs) return;
+    TEST_STEP("round 16: see-through things split by two waters at different levels, also with \"See-through in any order\" off");
+    R11Keep keep(fs);
+    fs->FollowSettingsNow();
+    MeasuringFrame(fs);
+    fs->Screen().ao = false;
+    ShadowsEnabled() = false;
+    const WaterOnForStep waterOn;
+    const int W = 200, H = 120;
+    const Vec3 eye{0.5f, 6.0f, 6.0f};   // (nearer the right water: round 15's one level would be its)
+    const Mat4 vp = Mat4::Perspective(50.0f, (float)W / H, 0.1f, 60.0f) * Mat4::LookAt(eye, Vec3{0, 0.5f, 0}, Vec3{0, 1, 0});
+    const float black[4] = {0, 0, 0, 1};
+    // A low pond on the left (level 0) with a red pane 0.5 m above it; a high pond on the right (level 1.5) with a red pane
+    // 0.5 m under its surface.
+    const Vec3 aboveLow{-3.0f, 0.5f, 0.0f}, underHigh{3.0f, 1.0f, 0.0f};
+    auto build = [&](Scene& s) {
+        s.renderSettings.skybox = false; s.renderSettings.tonemap = false;
+        R13Sun(s, 70.0f, 20.0f, 0.5f);
+        R15Water(s, Vec3{-3.0f, 0.0f, 0.0f}, 4.0f);
+        R15Water(s, Vec3{3.0f, 1.5f, 0.0f}, 4.0f);
+        R15Box(s, Color(1.0f, 0.0f, 0.0f, 0.6f), aboveLow, Vec3{1.5f, 0.02f, 1.5f}, 0.0f);
+        R15Box(s, Color(1.0f, 0.0f, 0.0f, 0.6f), underHigh, Vec3{1.5f, 0.02f, 1.5f}, 0.0f);
+        s.Start(); s.Update(0.01f); ApplySceneLight(s);
+    };
+    auto rg = [&](const std::vector<std::uint8_t>& px, const Vec3& p) { return MeanAt(px, W, H, vp, p, 0, 2) - MeanAt(px, W, H, vp, p, 1, 2); };
+    for (int anyOrder = 1; anyOrder >= 0; --anyOrder) {
+        fs->Screen().blendedTransparency = anyOrder != 0;
+        double above[2], under[2];
+        SceneRenderer::Stats st{};
+        for (int split = 0; split < 2; ++split) {
+            fs->Screen().waterSplit = split != 0;
+            Scene s{"two ponds"};
+            build(s);
+            const std::vector<std::uint8_t> px = TwoFrames(r, s, vp, eye, W, H, black);
+            if (split) st = fs->LastStats();
+            above[split] = rg(px, aboveLow); under[split] = rg(px, underHigh);
+        }
+        std::printf("  %s: red minus green on the pane above the low pond %.1f split, %.1f not; under the high pond's surface %.1f / %.1f"
+                    " (waters in the split %u, panes split without the sums %u)\n", anyOrder ? "in any order" : "sorted", above[1],
+                    above[0], under[1], under[0], st.waterSplitWaters, st.waterSplitPanes);
+        CHECK(st.waterSplit && st.waterSplitWaters == 2 && st.waterItems == 2);
+        CHECK(st.waterSplitPanes == (anyOrder ? 0u : 2u));
+        CHECK(above[1] > 60.0 && above[1] > above[0] + 30.0);   // over its water, not under it
+        CHECK(under[1] < above[1] - 30.0);                       // under its water's surface: seen through it
+    }
+    if (shots) {
+        const int PW = 640, PH = 400;
+        const Mat4 pvp = Mat4::Perspective(50.0f, (float)PW / PH, 0.1f, 60.0f) * Mat4::LookAt(eye, Vec3{0, 0.5f, 0}, Vec3{0, 1, 0});
+        fs->Screen().blendedTransparency = false;
+        for (int split = 0; split < 2; ++split) {
+            fs->Screen().waterSplit = split != 0;
+            Scene s{"two ponds"};
+            build(s);
+            PictureShot(r, s, pvp, eye, PW, PH, black, 2, shots, split ? "okr_r16_ponds_after.png" : "okr_r16_ponds_before.png");
+        }
+    }
+}
+
+// (e) A glowing object's light has the object's size and shape (a neon tube lights the floor along its length).
+void Round16Glow(OkayRenderer& r, const char* shots) {
+    SceneRenderer* fs = r.Scene3D();
+    if (!fs) return;
+    TEST_STEP("round 16: a glowing tube lights the floor along its whole length, from its middle, not as a pinpoint at its pivot");
+    R11Keep keep(fs);
+    fs->FollowSettingsNow();
+    MeasuringFrame(fs);
+    fs->Screen().ao = false;
+    ShadowsEnabled() = false;
+    const int W = 200, H = 120;
+    const Vec3 eye{0.0f, 3.0f, 3.5f};
+    const Mat4 vp = Mat4::Perspective(50.0f, (float)W / H, 0.05f, 50.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+    const float black[4] = {0, 0, 0, 1};
+    auto scene = [&](Scene& s, bool sized) {
+        s.renderSettings.skybox = false; s.renderSettings.tonemap = false;
+        GameObject* sun = s.CreateGameObject("Sun");
+        Light* sl = sun->AddComponent<Light>();
+        sl->intensity = 0.0005f; sl->ambient = 0.05f;
+        LitBox(s, "Floor", Color(0.8f, 0.8f, 0.8f, 1.0f), Vec3{0.0f, -0.05f, 0.0f}, Vec3{8.0f, 0.1f, 8.0f});
+        MeshRenderer* tm = LitBox(s, "Neon", Color(0.2f, 0.9f, 1.0f, 1.0f), Vec3{0.0f, 0.4f, 0.0f}, Vec3{3.0f, 0.08f, 0.08f});
+        tm->emissive = Color(0.4f, 1.8f, 2.0f, 1.0f); tm->glowLightRange = 2.5f; tm->castShadows = false;
+        s.Start(); s.Update(0.0f); ApplySceneLight(s);
+        if (!sized)   // round 15's lamp: a pinpoint at the pivot
+            for (LightSample& l : SceneLights::List())
+                if (l.range == 2.5f) { l.sourceRadius = 0.0f; l.sourceHalfLength = 0.0f; }
+    };
+    double mid[2], end[2];
+    for (int sized = 0; sized < 2; ++sized) {
+        Scene s{"neon"};
+        scene(s, sized != 0);
+        // (ApplySceneLight runs once here; RenderScene draws with the list as it is.)
+        const std::vector<std::uint8_t> px = rhitest::Bytes(r.RenderScene(s, vp, eye, W, H, black), W, H);
+        mid[sized] = MeanAt(px, W, H, vp, Vec3{0.0f, 0.0f, 0.3f}, 3, 2);
+        end[sized] = MeanAt(px, W, H, vp, Vec3{1.0f, 0.0f, 0.3f}, 3, 2);
+    }
+    std::printf("  a 3 m glowing tube 0.4 m over the floor: the floor under its middle / 1 m along %.1f / %.1f as a tube,"
+                " %.1f / %.1f as a point\n", mid[1], end[1], mid[0], end[0]);
+    CHECK(end[1] > 0.6 * mid[1] && end[0] < 0.5 * mid[0]);
+    if (shots) {
+        const int PW = 640, PH = 400;
+        const Mat4 pvp = Mat4::Perspective(50.0f, (float)PW / PH, 0.05f, 50.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0}, Vec3{0, 1, 0});
+        for (int sized = 0; sized < 2; ++sized) {
+            Scene s{"neon"};
+            scene(s, sized != 0);
+            std::vector<std::uint8_t> px = rhitest::Bytes(r.RenderScene(s, pvp, eye, PW, PH, black), PW, PH);
+            SaveRound13Shot(shots, sized ? "okr_r16_neon_after.png" : "okr_r16_neon_before.png", px, PW, PH);
+        }
+    }
+}
+
+void Round16(OkayRenderer& r, const char* shots) {
+    Round16TerrainRays(r, shots);
+    Round16Particles(r, shots);
+    Round16Hair(r, shots);
+    Round16Waters(r, shots);
+    Round16Glow(r, shots);
 }
 
 } // namespace
@@ -2928,6 +3354,11 @@ int main() {
         sc0->Screen().blendedTransparency = false; sc0->Screen().cloudMotion = false;
     }
 
+    if (std::getenv("OKAY_TEST_ROUND16_ONLY")) {   // round 16's parts alone
+        Round16(*r, shots);
+        r.reset();
+        TEST_MAIN_RESULT();
+    }
     if (std::getenv("OKAY_TEST_ROUND15_ONLY")) {   // round 15's parts alone
         Round15(*r, shots);
         r.reset();
@@ -7110,6 +7541,305 @@ int main() {
         CHECK(framesNoCap == 1 && framesCap > 1 && framesCap < 40);
     }
 
+    TEST_STEP("LOD: a far object drawn with a coarse level looks like its full mesh");
+    {
+        // A bumpy rock with the levels the import makes (chosen by screen size), far enough that a coarse level is
+        // chosen. Its picture against the same view with the full mesh forced.
+        const int LW = 480, LH = 360;
+        Scene s{"far rock"};
+        AddLightFloor(s, 60.0f);
+        GameObject* rock = s.CreateGameObject("Rock");
+        auto* mr = rock->AddComponent<MeshRenderer>();
+        mr->mesh = Mesh::Sphere(1.0f, 90);
+        for (Vec3& v : mr->mesh.vertices) {
+            const float k = 1.0f + 0.07f * std::sin(v.x * 5.0f) * std::cos(v.y * 4.0f) + 0.05f * std::sin(v.z * 7.0f + v.x * 3.0f);
+            v = v * k;
+        }
+        mr->mesh.normals.clear();
+        mr->color = Color::FromBytes(170, 140, 110);
+        rock->transform->localPosition = Vec3{0, 1.0f, 0};
+        auto* g = rock->AddComponent<LODGroup>();
+        g->Generate(mr->mesh);
+        g->useScreenSize = true; g->cullScreen = 0.0f; g->cullDistance = 0.0f;
+        GameObject* sun = s.CreateGameObject("Sun");
+        sun->AddComponent<Light>();
+        sun->transform->localRotation = Quat::Euler(50.0f, 35.0f, 0);
+        s.Start(); s.Update(0.0f);
+        ApplySceneLight(s);
+        const bool wasOn = ShadowsEnabled();
+        ShadowsEnabled() = true;
+        const float bias0 = visibility::LodBias();
+        visibility::LodBias() = 1.0f;
+        auto shot = [&](const Vec3& eye, int force, int& level) {
+            const Mat4 vp = Mat4::Perspective(45.0f, (float)LW / (float)LH, 0.1f, 200.0f) * Mat4::LookAt(eye, Vec3{0, 1, 0}, Vec3{0, 1, 0});
+            g->forceLevel = force; g->ForgetLevels();
+            std::vector<std::uint8_t> px;
+            for (int f = 0; f < 3; ++f) px = rhitest::Bytes(r->RenderScene(s, vp, eye, LW, LH, clear), LW, LH);
+            level = g->activeLevel;
+            return px;
+        };
+        const Vec3 farEye{0, 5, 26}, nearEye{0, 2.2f, 4.2f};
+        int lvFull = 0, lvAuto = 0, lvNear = 0, lvNearForced = 0;
+        const std::vector<std::uint8_t> full = shot(farEye, 0, lvFull);
+        const std::vector<std::uint8_t> coarse = shot(farEye, -1, lvAuto);
+        int big = 0;
+        const double mean = MeanAbs(full, coarse, &big);
+        // The same level up close (forced there) against the full mesh: what that level looks like when it matters.
+        const std::vector<std::uint8_t> nearFull = shot(nearEye, 0, lvNear);
+        const std::vector<std::uint8_t> nearCoarse = shot(nearEye, lvAuto, lvNearForced);
+        int bigNear = 0;
+        const double meanNear = MeanAbs(nearFull, nearCoarse, &bigNear);
+        g->forceLevel = -1;
+        const int trisFull = mr->mesh.TriangleCount();
+        const int trisAuto = lvAuto >= 1 && lvAuto <= (int)g->lodMeshes.size() ? g->lodMeshes[(std::size_t)lvAuto - 1].TriangleCount() : trisFull;
+        std::printf("  far: level %d chosen, %d triangles against %d of the full mesh; pictures: mean difference %.3f,"
+                    " %d of %d pixels off by more than 40\n  near, the same level forced against the full mesh: mean difference %.3f,"
+                    " %d pixels off by more than 40\n", lvAuto, trisAuto, trisFull, mean, big, LW * LH, meanNear, bigNear);
+        CHECK(lvAuto >= 1);
+        CHECK(trisAuto < trisFull / 2);
+        // Measured on OpenGL / llvmpipe: mean 0.058, 29 pixels (the rock's outline and its shadow's edge). The limits leave
+        // room for Direct3D 11 on WARP, whose edges and shadow filter land a little differently (unverified there).
+        CHECK(mean < 0.5);
+        CHECK(big < LW * LH / 400);                  // under a quarter of a per cent of the picture
+        CHECK(meanNear > 4.0 * mean);                // the same level up close is a visible change: the choice matters
+        if (shots) {
+            rhitest::SaveUpright(std::string(shots) + "/okr_lod_far_full.png", rhitest::FlipRows(full.data(), LW, LH), LW, LH);
+            rhitest::SaveUpright(std::string(shots) + "/okr_lod_far_coarse.png", rhitest::FlipRows(coarse.data(), LW, LH), LW, LH);
+            rhitest::SaveUpright(std::string(shots) + "/okr_lod_near_full.png", rhitest::FlipRows(nearFull.data(), LW, LH), LW, LH);
+            rhitest::SaveUpright(std::string(shots) + "/okr_lod_near_coarse.png", rhitest::FlipRows(nearCoarse.data(), LW, LH), LW, LH);
+        }
+
+        // The cross-fade. The camera stands close and still; the detail setting's bias takes the rock from its full
+        // mesh to a coarse level, where the change shows. For 8 frames both levels draw, each the pixels the other
+        // leaves out (a fixed 4 x 4 dither, no blending). Checked without anti-aliasing and with TAA (whose history
+        // must not keep a trace of the pattern): the picture moves from the old level's to the new one's, no pixel
+        // shows what is behind the rock (a hole: unlike both levels' pictures), and when it is over the picture is the
+        // one a hard switch gives.
+        SceneRenderer* fsc = r->Scene3D();
+        const int fadeFrames0 = visibility::LodFadeFrames();
+        visibility::LodFadeFrames() = visibility::kLodFadeFrames;
+        g->forceLevel = -1;
+        for (int pass = 0; pass < 2 && fsc; ++pass) {
+            const AntiAliasing aa0 = fsc->Screen().antiAliasing;
+            fsc->Screen().antiAliasing = pass == 0 ? AntiAliasing::Off : AntiAliasing::Temporal;
+            const Mat4 vp = Mat4::Perspective(45.0f, (float)LW / (float)LH, 0.1f, 200.0f) * Mat4::LookAt(nearEye, Vec3{0, 1, 0}, Vec3{0, 1, 0});
+            auto frame = [&]() { return rhitest::Bytes(r->RenderScene(s, vp, nearEye, LW, LH, clear), LW, LH); };
+            auto settle = [&](float bias, int& level) {
+                visibility::LodBias() = bias;
+                std::vector<std::uint8_t> px;
+                // TAA: two turns of its eight-frame jitter, so every settled picture is drawn at the same sub-pixel place.
+                for (int f = 0; f < (pass == 0 ? 3 : 16); ++f) px = frame();
+                level = g->activeLevel;
+                return px;
+            };
+            g->ForgetLevels();
+            int levelA = -1, levelB = -1, levelFresh = -1;
+            const std::vector<std::uint8_t> a = settle(20.0f, levelA);
+            visibility::LodBias() = 0.05f;
+            std::vector<std::vector<std::uint8_t>> fade;
+            int fading = 0;
+            for (int f = 0; f < visibility::kLodFadeFrames; ++f) { fade.push_back(frame()); fading += fsc->LastStats().lodFades == 1; }
+            const std::vector<std::uint8_t> b = settle(0.05f, levelB);
+            const bool over = fsc->LastStats().lodFades == 0;
+            g->ForgetLevels();   // a hard switch: no memory, so no fade
+            const std::vector<std::uint8_t> fresh = settle(0.05f, levelFresh);
+            int bigAB = 0, bigFresh = 0, worstHoles = 0;
+            const double dAB = MeanAbs(a, b, &bigAB), dFresh = MeanAbs(b, fresh, &bigFresh);
+            double toA[visibility::kLodFadeFrames] = {}, toB[visibility::kLodFadeFrames] = {};
+            for (int f = 0; f < (int)fade.size(); ++f) {
+                toA[f] = MeanAbs(fade[(std::size_t)f], a, nullptr);
+                toB[f] = MeanAbs(fade[(std::size_t)f], b, nullptr);
+                int holes = 0;
+                for (std::size_t i = 0; i + 3 < a.size(); i += 4) {
+                    int da = 0, db = 0;
+                    for (int k = 0; k < 3; ++k) {
+                        da = std::max(da, std::abs((int)fade[(std::size_t)f][i + k] - (int)a[i + k]));
+                        db = std::max(db, std::abs((int)fade[(std::size_t)f][i + k] - (int)b[i + k]));
+                    }
+                    holes += da > 40 && db > 40;
+                }
+                worstHoles = std::max(worstHoles, holes);
+            }
+            const int last = visibility::kLodFadeFrames - 1;
+            std::printf("  cross-fade, %s: level %d to %d (pictures %.3f apart, %d pixels by more than 40); frames 1, 4, 8 of the fade are"
+                        " %.3f, %.3f, %.3f from the old level and %.3f, %.3f, %.3f from the new; at most %d pixels unlike both;"
+                        " afterwards %.3f from a hard switch (%d pixels)\n", pass == 0 ? "no anti-aliasing" : "TAA", levelA, levelB,
+                        dAB, bigAB, toA[0], toA[3], toA[last], toB[0], toB[3], toB[last], worstHoles, dFresh, bigFresh);
+            CHECK(levelA == 0 && levelB >= 1 && levelFresh == levelB);
+            CHECK(fading == visibility::kLodFadeFrames && over);        // both levels for 8 frames, then one
+            CHECK(dAB > 0.3);                                           // the two levels differ enough here to tell
+            CHECK(toA[0] < toA[last] && toB[last] < toB[0]);            // from the old picture toward the new one
+            CHECK(toB[last] < 0.6 * dAB && toA[0] < 0.6 * dAB);
+            CHECK(worstHoles <= bigAB / 2 + 40);                        // nothing shows through between the two levels
+            CHECK(dFresh < 0.1 && bigFresh <= 20);                      // no trace of the fade left (TAA's history too)
+            if (shots) {
+                const std::string tag = pass == 0 ? "" : "_taa";
+                rhitest::SaveUpright(std::string(shots) + "/okr_lod_fade" + tag + "_0_old.png", rhitest::FlipRows(a.data(), LW, LH), LW, LH);
+                rhitest::SaveUpright(std::string(shots) + "/okr_lod_fade" + tag + "_1_mid.png", rhitest::FlipRows(fade[3].data(), LW, LH), LW, LH);
+                rhitest::SaveUpright(std::string(shots) + "/okr_lod_fade" + tag + "_2_new.png", rhitest::FlipRows(b.data(), LW, LH), LW, LH);
+            }
+            fsc->Screen().antiAliasing = aa0;
+        }
+        visibility::LodFadeFrames() = fadeFrames0;
+        visibility::LodBias() = bias0;
+        ShadowsEnabled() = wasOn;
+    }
+
+    TEST_STEP("geometry streaming: while the upload cap delays meshes nothing flickers");
+    {
+        // 60 different meshes appear at once; the cap lets about two balls through a frame. Meanwhile an object with no LOD
+        // Group is not drawn until its mesh arrives; one with an LOD Group ("rock") is drawn with the coarsest level it has
+        // on the device, then finer ones. Every frame is compared with the settled picture: a pixel that has reached its
+        // final colour must keep it (an object once drawn stays drawn), and the count of unfinished pixels must only fall.
+        // Run twice: balls only (exact: nothing may go back), then every fifth a rock (a few pixels at a rock's outline
+        // and its shadow's edge change again as its levels refine).
+        const int LW = 480, LH = 270;
+        const bool wasOn = ShadowsEnabled();
+        ShadowsEnabled() = true;
+        const std::uint64_t cap0 = SceneRenderer::MeshUploadCapBytes();
+        struct CapRun { int settled = -1, first = 0, mid = 0, went = 0, rose = 0, worstRise = 0, bigFresh = 0; double meanFresh = 0;
+                        int pairs = 0, pairsApart = 0, latest = 0;   // balls whose own pixel and shadow pixel were watched
+                        std::uint32_t drawnFirst = 0, drawnLast = 0, maxCoarser = 0; bool neverFewer = true; };
+        auto capRun = [&](bool rocks, float salt, const char* shotName) {
+            CapRun out;
+            Scene s{"cap"};
+            AddLightFloor(s, 40.0f);
+            for (int i = 0; i < 60; ++i) {
+                const bool isRock = rocks && (i % 5) == 2;
+                Mesh m = Mesh::Sphere(isRock ? 0.6f : 0.42f, isRock ? 40 : 24);
+                for (Vec3& v : m.vertices) v.y += 0.0002f * (float)i + salt;   // each its own content, new to the device
+                GameObject* go = s.CreateGameObject(isRock ? "Rock" : "Ball");
+                auto* mr = go->AddComponent<MeshRenderer>();
+                mr->mesh = m;
+                mr->color = isRock ? Color::FromBytes(150, 130, 110) : Color::FromBytes(90, 150, 210);
+                go->transform->localPosition = Vec3{(float)(i % 10) * 1.6f - 7.2f, 0.6f, (float)(i / 10) * 1.6f - 4.0f};
+                if (isRock) {
+                    auto* g = go->AddComponent<LODGroup>();
+                    g->Generate(mr->mesh);
+                    g->useScreenSize = true; g->cullScreen = 0.0f; g->cullDistance = 0.0f;
+                }
+            }
+            GameObject* sun = s.CreateGameObject("Sun");
+            sun->AddComponent<Light>();
+            sun->transform->localRotation = Quat::Euler(55.0f, 30.0f, 0);
+            s.Start(); s.Update(0.0f);
+            ApplySceneLight(s);
+            const Vec3 eye{0, 7, 12};
+            const Mat4 vp = Mat4::Perspective(50.0f, (float)LW / (float)LH, 0.1f, 200.0f) * Mat4::LookAt(eye, Vec3{0, 0, 0.5f}, Vec3{0, 1, 0});
+            SceneRenderer::MeshUploadCapBytes() = (std::uint64_t)Mesh::Sphere(0.42f, 24).triangles.size() * 64u * 2u;
+            std::vector<std::vector<std::uint8_t>> frames;
+            std::vector<std::uint32_t> drawn;
+            for (int f = 0; f < 80; ++f) {
+                frames.push_back(rhitest::Bytes(r->RenderScene(s, vp, eye, LW, LH, clear), LW, LH));
+                const SceneRenderer::Stats st = r->Scene3D() ? r->Scene3D()->LastStats() : SceneRenderer::Stats{};
+                drawn.push_back(st.items);
+                out.maxCoarser = std::max(out.maxCoarser, st.lodFallbacks);
+                if (out.settled < 0 && st.meshDeferred == 0) out.settled = f;
+                if (out.settled >= 0 && f >= out.settled + 3) break;
+            }
+            SceneRenderer::MeshUploadCapBytes() = cap0;
+            const std::vector<std::uint8_t>& last = frames.back();
+            std::vector<char> prev((std::size_t)LW * LH, 1), now((std::size_t)LW * LH, 0);
+            int before = 0;
+            for (std::size_t f = 0; f < frames.size(); ++f) {
+                int count = 0;
+                for (std::size_t i = 0; i + 3 < last.size(); i += 4) {
+                    int m = 0;
+                    for (int k = 0; k < 3; ++k) m = std::max(m, std::abs((int)frames[f][i + k] - (int)last[i + k]));
+                    now[i / 4] = m > 24;
+                    count += m > 24;
+                }
+                if (f == 0) out.first = count;
+                if (f == frames.size() / 2) out.mid = count;
+                if (f > 0) {
+                    for (std::size_t p = 0; p < now.size(); ++p) out.went += now[p] && !prev[p];   // finished, then off again
+                    if (count > before) { ++out.rose; out.worstRise = std::max(out.worstRise, count - before); }
+                    if (drawn[f] < drawn[f - 1]) out.neverFewer = false;   // something that was drawn stopped being drawn
+                }
+                before = count;
+                prev = now;
+            }
+            out.drawnFirst = drawn.front(); out.drawnLast = drawn.back();
+            // An object with no LOD Group and its shadow arrive in the same frame: for every ball, a pixel on the ball
+            // and a pixel in its shadow (beside the ball, on the side the camera sees). Balls whose two pixels both start
+            // unlike the settled picture are watched; each pixel's first settled frame must be the same frame.
+            {
+                const Vec3 travel = sun->transform->Forward();   // the way the light goes
+                const Vec3 onGround = Vec3{travel.x, 0.0f, travel.z}.Normalized();
+                const Vec3 side{onGround.z, 0.0f, -onGround.x};
+                auto settledAt = [&](std::size_t at) {
+                    int f = (int)frames.size() - 1;
+                    for (; f > 0; --f) {
+                        int m = 0;
+                        for (int k = 0; k < 3; ++k) m = std::max(m, std::abs((int)frames[(std::size_t)f - 1][at + k] - (int)last[at + k]));
+                        if (m > 24) break;
+                    }
+                    return f;   // the first frame from which the pixel keeps its settled colour
+                };
+                for (const auto& up : s.Objects()) {
+                    if (!up || up->name != "Ball") continue;
+                    const Vec3 c = up->transform->Position();
+                    const float reach = c.y / std::max(-travel.y, 0.05f) * std::sqrt(travel.x * travel.x + travel.z * travel.z);
+                    const Vec3 shadowAt = Vec3{c.x, 0.0f, c.z} + onGround * reach + side * 0.3f;   // in the shadow, clear of the ball
+                    const std::size_t shadowPx = ScenePixel(vp, LW, LH, shadowAt);
+                    const int ballFrame = settledAt(ScenePixel(vp, LW, LH, c + Vec3{0, 0.25f, 0.3f}));
+                    const int shadowFrame = settledAt(shadowPx);
+                    if (ballFrame == 0 || shadowFrame == 0) continue;   // settled from the first frame: nothing to watch
+                    // The shadow's pixel must end as shaded floor: grey and darker than the lit floor it started as (from
+                    // this camera a ball of the next row stands in front of some of these places).
+                    const bool grey = std::abs((int)last[shadowPx] - (int)last[shadowPx + 2]) < 16;
+                    if (!grey || Luma(last, shadowPx) > Luma(frames[0], shadowPx) - 24.0f) continue;
+                    ++out.pairs;
+                    out.pairsApart += ballFrame != shadowFrame;
+                    out.latest = std::max(out.latest, ballFrame);
+                }
+            }
+            // The settled picture is the picture without the cap's history: the same view with the shadow cache off (a
+            // cascade kept from a frame in which a caster was still waiting would show here as a missing shadow).
+            const bool cacheWas = r->Scene3D() ? r->Scene3D()->Screen().shadowCache : false;
+            if (r->Scene3D()) r->Scene3D()->Screen().shadowCache = false;
+            std::vector<std::uint8_t> fresh;
+            for (int f = 0; f < 2; ++f) fresh = rhitest::Bytes(r->RenderScene(s, vp, eye, LW, LH, clear), LW, LH);
+            if (r->Scene3D()) r->Scene3D()->Screen().shadowCache = cacheWas;
+            out.meanFresh = MeanAbs(last, fresh, &out.bigFresh);
+            if (shots && shotName) {
+                const std::string base = std::string(shots) + "/" + shotName;
+                rhitest::SaveUpright(base + "_frame01.png", rhitest::FlipRows(frames[0].data(), LW, LH), LW, LH);
+                rhitest::SaveUpright(base + "_half.png", rhitest::FlipRows(frames[(std::size_t)std::max(1, out.settled / 2)].data(), LW, LH), LW, LH);
+                rhitest::SaveUpright(base + "_settled.png", rhitest::FlipRows(last.data(), LW, LH), LW, LH);
+            }
+            return out;
+        };
+        const CapRun balls = capRun(false, 0.05f, nullptr);
+        const CapRun mixed = capRun(true, 0.09f, "okr_stream_cap");
+        ShadowsEnabled() = wasOn;
+        for (const CapRun* c : {&balls, &mixed})
+            std::printf("  %s: frame 1 draws %u items, settled after %d frames (%u items); unfinished pixels %d, %d half way, 0 at the"
+                        " end; pixels that finished and changed again: %d; frames whose unfinished count rose: %d (worst by %d);"
+                        " objects drawn with a coarser level at most %u a frame; settled picture against a fresh one: mean %.3f,"
+                        " %d off by more than 40\n", c == &balls ? "60 balls" : "48 balls and 12 rocks", c->drawnFirst, c->settled + 1,
+                        c->drawnLast, c->first, c->mid, c->went, c->rose, c->worstRise, c->maxCoarser, c->meanFresh, c->bigFresh);
+        for (const CapRun* c : {&balls, &mixed}) {
+            CHECK(c->settled > 3 && c->settled < 70);          // the cap really spread the uploads
+            CHECK(c->drawnFirst < c->drawnLast && c->drawnLast == 61);
+            CHECK(c->neverFewer);                              // nothing that was drawn stops being drawn
+            CHECK(c->first > 2000);
+            CHECK(c->rose == 0);                               // the picture only ever gets nearer the settled one
+            // The shadows are the settled ones: a cascade drawn while a caster waited is not kept by the shadow cache.
+            CHECK(c->meanFresh < 0.1 && c->bigFresh <= LW * LH / 2000);
+            // A ball (no LOD Group) arrives late under the spent cap, but never without its shadow or after it.
+            std::printf("  %s: %d balls watched with their shadows, the last arriving in frame %d; ball and shadow in different frames: %d\n",
+                        c == &balls ? "60 balls" : "48 balls and 12 rocks", c->pairs, c->latest + 1, c->pairsApart);
+            CHECK(c->pairs >= 15 && c->latest > 3);
+            CHECK(c->pairsApart == 0);
+        }
+        // Measured on OpenGL / llvmpipe: 0 pixels with balls only, 45 with rocks. A few are allowed for Direct3D 11 on
+        // WARP (a shadow edge filtered differently as casters arrive; unverified there).
+        CHECK(balls.went <= LW * LH / 4000);
+        CHECK(mixed.went <= LW * LH / 500);
+        CHECK(balls.maxCoarser == 0 && mixed.maxCoarser >= 1);   // rocks drew with a coarse level while their full mesh waited
+    }
+
     TEST_STEP("clustered lighting: the lights sorted into clusters on the GPU; past 16 lights, every one shows");
     {
         // A floor under a grid of coloured point lights. `lamps` lights; the fixed-list renderer (a second SceneRenderer on
@@ -7378,11 +8108,7 @@ int main() {
     std::printf("  ray tracing on by default: %s; programs built: %s\n", rtDefault ? "yes" : "no", rtReady ? "yes" : "no");
     CHECK(rtDefault);
     // A top-down view of a floor and what stands on it, for the shadow steps.
-    auto rtScenePixel = [](const Mat4& vp, int W, int H, Vec3 p) {
-        const Vec4 c = vp * Vec4{p, 1.0f};
-        const int x = (int)((c.x / c.w * 0.5f + 0.5f) * W), y = (int)((0.5f - c.y / c.w * 0.5f) * H);
-        return ((std::size_t)std::min(std::max(y, 0), H - 1) * W + (std::size_t)std::min(std::max(x, 0), W - 1)) * 4;
-    };
+    const auto rtScenePixel = &ScenePixel;
     auto rtSun = [](Scene& s, float pitch, float yaw, float soft) {
         GameObject* sun = s.CreateGameObject("Sun");
         Light* l = sun->AddComponent<Light>();
@@ -10326,12 +11052,14 @@ int main() {
         const double shMid = grey(shadow, mid), noRecvMid = grey(noRecv, mid), rtMid = grey(shadowRt, mid);
         double swDiff = 0.0;
         for (std::size_t i = 0; i < self.size(); ++i) swDiff = std::max(swDiff, std::fabs((double)self[i] - (double)switched[i]));
-        // The CPU form of particles.okayshader's corner light: the corner's made-up facing is the direction to the camera
-        // plus 1.5 x the corner's own offset; a light counts 0.25 + 0.75 max(N . L, 0). The sun here comes from -x, the
-        // camera looks along -z: the two left corners get 0.25 + 0.75 x 1.5 / sqrt(1.5^2 + 1.5^2 + 1), the right ones 0.25;
-        // across the quad (half size 0.8 x the particle's size = 1.2 m) the value is linear.
-        const double cornerL = 0.25 + 0.75 * 1.5 / std::sqrt(1.5 * 1.5 * 2.0 + 1.0), cornerR = 0.25;
-        auto sunAt = [&](double x) { const double k = x / 1.2; return 0.5 * (cornerL + cornerR) + 0.5 * (cornerR - cornerL) * k; };
+        // The CPU form of particles.okayshader's light: the corners' made-up facing is the direction to the camera plus 1.5 x
+        // the corner's own offset, blended across the quad (half size 0.8 x the particle's size = 1.2 m) and, since round 16,
+        // normalised and lit per pixel: a light counts 0.25 + 0.75 max(N . L, 0). The sun here comes from -x, the camera
+        // looks along -z: on the middle row at k = x / 1.2 the facing is (1.5 k, 0, 1), so N . L = -1.5 k / sqrt(2.25 k^2 + 1).
+        auto sunAt = [&](double x) {
+            const double k = x / 1.2;
+            return 0.25 + 0.75 * std::max(0.0, -1.5 * k / std::sqrt(2.25 * k * k + 1.0));
+        };
         const double wantMid = 255.0 * sunAt(0.0), wantSide = 255.0 * (sunAt(-0.3) - sunAt(0.3));
         std::printf("  shining by itself: middle %.1f, left - right %.1f; lit: middle %.1f (ambient alone %.1f; the sun adds %.1f, the"
                     " formula %.1f), left - right %.1f (formula %.1f)\n", selfMid, selfDiff, litMid, ambMid, litMid - ambMid, wantMid,
@@ -11450,6 +12178,7 @@ int main() {
     Round13(*r, shots);
     Round14(*r, shots);
     Round15(*r, shots);
+    Round16(*r, shots);
 
     TEST_STEP("every pass program bound every texture it samples, for each of its draws (Direct3D reads nothing otherwise)");
     std::printf("  draws with a sampled texture slot left unbound, over every pass program: %u\n", PassProgram::AllUnboundDraws());

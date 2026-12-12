@@ -298,7 +298,7 @@ unsigned int GLRenderer::RenderFrame(const Scene& scene, const Mat4& vp, const V
 
     // LOD / occlusion / batching for this camera, before shadows so casters use
     // the same mesh the colour pass will (a culled LOD does not cast).
-    visibility::Build(scene, vp, eye, w, h, visibility::RenderViewFovY(), ignore);
+    visibility::Build(scene, vp, eye, w, h, visibility::RenderViewFovY(), ignore, visibility::RenderViewId());
 
     // ---- Shadow-map depth pre-passes -------------------------------------------
     // Sun: one ortho cascade per tile of the sun atlas. Local lights: one

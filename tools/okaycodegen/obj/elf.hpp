@@ -41,8 +41,8 @@ std::vector<unsigned char> writeElfExecutable(const std::vector<unsigned char>& 
 
 // ---- debug information (additive: nothing above changes)
 
-// The address of byte 0 of an executable's payload (writeElfExecutable puts the payload after the headers of its one
-// loadable segment). An offset into Image::bytes is at this address + the offset.
+// The address of byte 0 of an executable's payload (writeElfExecutable puts the payload after the ELF header and room
+// for 8 program headers). An offset into Image::bytes is at this address + the offset.
 std::uint64_t executablePayloadAddress();
 
 // A section named in the section header table. Not loaded (addr 0): its bytes are written after the segment. Loaded
@@ -54,6 +54,12 @@ struct ElfExtraSection {
     std::uint64_t addr = 0;
     std::uint64_t size = 0;
     std::uint32_t type = 1;  // SHT_PROGBITS
+    // A loaded section's flags (SHF_ALLOC 2, | SHF_WRITE 1, | SHF_EXECINSTR 4), the section its sh_link names (by name;
+    // "" for none), sh_info and sh_entsize.
+    std::uint64_t flags = 2;
+    std::string link;
+    std::uint32_t info = 0;
+    std::uint64_t entsize = 0;
 };
 
 // writeElfExecutable, plus the extra sections after the loadable segment with a section header table (the null section,
@@ -69,7 +75,8 @@ std::vector<unsigned char> writeElfExecutable(const std::vector<unsigned char>& 
 //  - unwindTables: .eh_frame (obj/eh_frame.hpp, the same rules as in an object) and .eh_frame_hdr (its sorted search
 //    table) loaded after the payload, with a PT_GNU_EH_FRAME program header, so debuggers and profilers (gdb, perf) walk
 //    the stack of an OkayScript program. The code's addresses do not change: the payload still starts at
-//    executablePayloadAddress(); the program header table then moves to the end of the loaded bytes (two entries).
+//    executablePayloadAddress(), after the ELF header and room for 8 program headers (two entries here; a hosted program
+//    has six), so `strip` keeps the table where it is.
 struct ExecutableOptions {
     bool debugLine = false;
     bool unwindTables = false;
@@ -77,6 +84,12 @@ struct ExecutableOptions {
     // initializers and then this function instead of main, with no arguments and no system call at all; if it returns,
     // the finalizers run and the start code then loops for ever (there is no operating system to end the process).
     std::string entry;
+    // A hosted program (OkayScript's linux-x64 programs that load libraries, design note 60): not empty, these shared
+    // libraries (DT_NEEDED, "libc.so.6") are loaded with the program by the system's loader (PT_INTERP `interpreter`),
+    // the start code goes through the C library's own start (__libc_start_main), and the C functions the code calls
+    // (Image::imports) are bound when the program is loaded (DF_BIND_NOW). x86-64 only. Empty: a static program, as before.
+    std::vector<std::string> needed;
+    std::string interpreter = "/lib64/ld-linux-x86-64.so.2";
 };
 
 // The executable of an Image whose code and data are laid out and resolved (resolveAll), for its machine (im.arch),

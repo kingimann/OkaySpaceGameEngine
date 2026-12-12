@@ -48,6 +48,7 @@
 #include "x64/linux_elf.hpp"
 #include "x64/listing.hpp"
 #include "x64/windows_pe.hpp"
+#include "wasm/module.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -234,6 +235,38 @@ std::vector<std::string> Kernel32Imports(const Program& p, std::map<std::string,
     return names;
 }
 
+// wasm32 (docs/design/okayscript_wasm.md, "JavaScript interop"): the program's `export "C"` functions are the module's
+// exports and its `extern "C"` functions JavaScript functions it imports, each with the JavaScript-facing kind of every
+// parameter and of the result (WasmOptions::Boundary). The checker allowed only one-value types there (OS2264).
+using WasmBoundary = okaycodegen::wasm::WasmOptions::Boundary;
+char WasmKind(const Type* t) {
+    switch (t->kind) {
+    case Type::Kind::Void: return 'v';
+    case Type::Kind::Float: return t->size == 4 ? 'f' : 'd';
+    case Type::Kind::Str: return 's';  // a string_view: its address and length, a JavaScript string to the page
+    case Type::Kind::Int: case Type::Kind::Enum:
+        if (t->size == 8) return 'I';
+        return t->isSigned ? 'i' : 'u';
+    default: return 'u';  // bool, char, ptr<T>, a C function's address
+    }
+}
+std::vector<WasmBoundary> WasmBoundaries(const Program& p, bool imports) {
+    std::vector<WasmBoundary> out;
+    for (const FuncInfo& fi : p.funcs) {
+        if (!fi.cAbi || fi.kernel32 || fi.isExtern != imports) continue;
+        if (!imports && !OwnModule(p, fi)) continue;
+        WasmBoundary b;
+        b.symbol = fi.symbol;
+        b.name = fi.symbol;
+        for (const Type* t : fi.params) b.params.push_back(WasmKind(t));
+        b.result = WasmKind(fi.result);
+        out.push_back(b);
+    }
+    return out;
+}
+std::vector<WasmBoundary> WasmExports(const Program& p) { return WasmBoundaries(p, false); }
+std::vector<WasmBoundary> WasmImports(const Program& p) { return WasmBoundaries(p, true); }
+
 // --windows-stand-ins for a program that imports more than the compiler's own layer without threads does: the stand-ins of those
 // kernel32 functions are OkayScript (okayscript/native/src/kernel32_standins.okay, built into the compiler), compiled
 // here for linux-x64 as an object (its `export "C"` functions are `__okay_standin_<Name>`, which OkayCodegen's stand-in
@@ -378,7 +411,16 @@ int Compile(const Options& o, std::vector<unsigned char>& exe, std::string& modu
         }
         entrySymbol = entry;
         if (o.command == "check") return 0;
-    } else if (!o.emitObj) PruneExecutable(m);
+    } else if (!o.emitObj) {
+        std::set<std::string> roots;  // wasm32: the program's `export "C"` functions are the module's exports
+        if (o.target == Target::Wasm32)
+            for (const WasmBoundary& b : WasmExports(*p)) {
+                roots.insert(b.symbol);
+                // a string_view from JavaScript is copied into the heap by the loader (the module exports these)
+                if (b.params.find('s') != std::string::npos) roots.insert({"okay.mem.Alloc", "okay.mem.Free"});
+            }
+        PruneExecutable(m, roots);
+    }
     // A normal build keeps every call, so a panic's stack trace lists every frame (design note 16.2, 19); -O and
     // --release also inline small calls and move loop-invariant code, and an inlined call has no frame of its own
     // (section 25). -O keeps the overflow checks; --release also turns them off (design note 115).
@@ -444,8 +486,17 @@ int Compile(const Options& o, std::vector<unsigned char>& exe, std::string& modu
                                                po.pdbSourceDir[po.pdbSourceDir.size() - 2] == '\\')))
             po.pdbSourceDir.resize(po.pdbSourceDir.size() - 2);
         exe = o.standIns ? okaycodegen::x64::standInElf(m, error, po) : okaycodegen::x64::peExecutable(m, error, po, pdb);
+    } else if (o.target == Target::Wasm32) {
+        // a WebAssembly module for a browser (docs/design/okayscript_wasm.md); the loader is written beside it
+        okaycodegen::wasm::WasmOptions wo;
+        wo.exports = WasmExports(*p);
+        wo.imports = WasmImports(*p);
+        exe = okaycodegen::wasm::wasmModule(m, error, wo);
     } else {
         xo.entry = entrySymbol;
+        // A hosted program (Program::hosted, design note 60): dynamically linked with the C library. glibc 2.34 and
+        // later have dlopen in libc.so.6; older ones in libdl.so.2, which the newer ones keep as an empty library.
+        if (p->hosted) xo.needed = {"libc.so.6", "libdl.so.2"};
         exe = okaycodegen::x64::elfExecutable(m, error, xo);
     }
     if (exe.empty()) {
@@ -480,8 +531,9 @@ bool WriteExecutable(const std::string& path, const std::vector<unsigned char>& 
 std::string DefaultOutput(const std::string& input, Target target) {
     std::string out = input;
     if (out.size() > 5 && out.compare(out.size() - 5, 5, ".okay") == 0) out.resize(out.size() - 5);
-    else if (target != Target::WindowsX64) out += ".out";
+    else if (target != Target::WindowsX64 && target != Target::Wasm32) out += ".out";
     if (target == Target::WindowsX64) out += ".exe";
+    if (target == Target::Wasm32) out += ".wasm";
     return out;
 }
 
@@ -658,6 +710,9 @@ int NativeMain(int argc, char** argv) {
     if (o.freestanding && (o.emitRuntime || o.sharedRuntime || o.panicHook))
         return Usage("--freestanding has no shared runtime or panic hook: the program sets its own panic handler "
                      "(SetPanicHandler)");
+    if (o.target == Target::Wasm32 && (o.emitObj || o.sharedRuntime || o.freestanding || o.panicHook))
+        return Usage("--target wasm32 writes a WebAssembly module and its JavaScript loader; --emit obj, --emit runtime, "
+                     "--shared-runtime, --freestanding and --panic-hook are not done for it yet");
     if ((o.command == "run" || o.command == "profile" || o.command == "debug") && o.target != HostTarget())
         return Usage(std::string("`run` runs ") + TargetName(HostTarget()) + " programs on this machine; build a " +
                      TargetName(o.target) +
@@ -693,6 +748,19 @@ int NativeMain(int argc, char** argv) {
         if (!WriteExecutable(o.output, exe)) {
             std::cerr << "okayscript: can't write " << o.output << "\n";
             return 73;
+        }
+        if (o.target == Target::Wasm32 && o.output != "/dev/null") {
+            // the loader beside the module: prog.wasm, prog.js (an ES module: loadOkayScript, runOkayScript)
+            std::string js = o.output;
+            if (js.size() > 5 && js.compare(js.size() - 5, 5, ".wasm") == 0) js.resize(js.size() - 5);
+            js += ".js";
+            std::ofstream jf(js, std::ios::binary);
+            jf << WebLoaderSource();
+            jf.close();
+            if (!jf) {
+                std::cerr << "okayscript: can't write " << js << "\n";
+                return 73;
+            }
         }
         if (!pdb.empty()) {
             std::ofstream pf(o.pdbPath, std::ios::binary);

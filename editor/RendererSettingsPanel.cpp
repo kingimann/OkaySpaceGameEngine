@@ -34,22 +34,14 @@ bool SwitchBox(const char* label, bool* on) {
     return hit;
 }
 
-// One switch: a tick box (on / off) or a list; greyed out with the reason where the device cannot run it, or while the
-// switch it is part of (`parent`: ray-traced shadows, volumetric clouds) is off, or (`parentNeeds` >= 0) not at that
-// value (the render scale's rows need Smooth edges at "Over time").
-bool DrawSwitch(RendererSwitch s, RendererSwitch parent = RendererSwitch::Count, int parentNeeds = -1) {
+// One switch (a row of DisplaySettings::SwitchRow): a tick box (on / off) or a list; greyed out with the reason where the
+// device cannot run it, or while the switch it works with is off or not at the value it needs (SwitchRowUsable).
+bool DrawSwitch(const okay::RendererSwitchRow& row) {
+    const RendererSwitch s = row.s;
     const okay::RendererSwitchInfo& info = DisplaySettings::SwitchInfo(s);
     std::string reason;
     bool supported = DisplaySettings::RendererSupported(s, &reason);
-    if (supported && parent != RendererSwitch::Count) {
-        const okay::RendererSwitchInfo& p = DisplaySettings::SwitchInfo(parent);
-        const int pv = DisplaySettings::RendererSwitchValue(parent);
-        if (parentNeeds < 0 ? pv == 0 : pv != parentNeeds) {
-            supported = false;
-            reason = std::string("it works with \"") + p.label + "\" " +
-                     (parentNeeds < 0 || !p.choices ? std::string("on.") : std::string("at \"") + p.choices[parentNeeds] + "\".");
-        }
-    }
+    if (supported) supported = DisplaySettings::SwitchRowUsable(row, &reason);
     const char* env = info.env ? std::getenv(info.env) : nullptr;
     const bool overridden = env && DisplaySettings::EnvOverride(s, env) >= 0;
     std::string tip = info.tooltip;
@@ -99,64 +91,17 @@ bool DrawRendererSwitches() {
         if (ImGui::SmallButton("Back to the level")) { DisplaySettings::ClearRendererChoices(); changed = true; }
         Tip("Forget the switches you set yourself: every switch takes the level's value again.");
     }
-    ImGui::TextDisabled("Edges and surfaces");
-    changed |= DrawSwitch(RendererSwitch::AntiAliasing);
-    changed |= DrawSwitch(RendererSwitch::Reflections);
-    changed |= DrawSwitch(RendererSwitch::AmbientOcclusion);
-    changed |= DrawSwitch(RendererSwitch::Decals);
-    ImGui::TextDisabled("Light and shadow");
-    changed |= DrawSwitch(RendererSwitch::ShadowQuality);
-    changed |= DrawSwitch(RendererSwitch::SoftShadows, RendererSwitch::ShadowQuality);
-    const int detailed = 2;   // Shading in corners: "Detailed" (the contact rays ride on its horizon pass)
-    changed |= DrawSwitch(RendererSwitch::ContactShadows, RendererSwitch::AmbientOcclusion, detailed);
-    changed |= DrawSwitch(RendererSwitch::ShadowCache, RendererSwitch::ShadowQuality);
-    changed |= DrawSwitch(RendererSwitch::SeeThroughShadows);
-    changed |= DrawSwitch(RendererSwitch::ScreenGi);
-    changed |= DrawSwitch(RendererSwitch::ManyLights);
-    changed |= DrawSwitch(RendererSwitch::VolumetricFog);
-    ImGui::TextDisabled("Speed and memory");
-    changed |= DrawSwitch(RendererSwitch::GpuCulling);
-    changed |= DrawSwitch(RendererSwitch::TextureMemory);
-    ImGui::TextDisabled("Ray tracing (Ultra)");
-    changed |= DrawSwitch(RendererSwitch::RayTracing);
-    changed |= DrawSwitch(RendererSwitch::RayTracedOcclusion, RendererSwitch::RayTracing);
-    changed |= DrawSwitch(RendererSwitch::RayTracedReflections, RendererSwitch::RayTracing);
-    changed |= DrawSwitch(RendererSwitch::RayTracedGi, RendererSwitch::RayTracing);
-    changed |= DrawSwitch(RendererSwitch::RayTracedDenoise, RendererSwitch::RayTracing);
-    ImGui::TextDisabled("Sky");
-    changed |= DrawSwitch(RendererSwitch::Atmosphere);
-    changed |= DrawSwitch(RendererSwitch::Clouds);
-    changed |= DrawSwitch(RendererSwitch::CloudShadows, RendererSwitch::Clouds);
-    ImGui::TextDisabled("Camera");
-    changed |= DrawSwitch(RendererSwitch::AutoExposure);
-    changed |= DrawSwitch(RendererSwitch::Bloom);
-    changed |= DrawSwitch(RendererSwitch::ColourGrading);
-    changed |= DrawSwitch(RendererSwitch::DepthOfField);
-    changed |= DrawSwitch(RendererSwitch::MotionBlur);
-    changed |= DrawSwitch(RendererSwitch::FilmGrain);
-    changed |= DrawSwitch(RendererSwitch::LensFlare);
-    ImGui::TextDisabled("Surfaces");
-    changed |= DrawSwitch(RendererSwitch::Relief);
-    changed |= DrawSwitch(RendererSwitch::TerrainLayers);
-    changed |= DrawSwitch(RendererSwitch::TerrainCliffs);
-    changed |= DrawSwitch(RendererSwitch::SubsurfaceBlur);
-    changed |= DrawSwitch(RendererSwitch::BlendedTransparency);
-    ImGui::TextDisabled("Particles");
-    changed |= DrawSwitch(RendererSwitch::ParticleLighting);
-    changed |= DrawSwitch(RendererSwitch::SoftParticles);
-    changed |= DrawSwitch(RendererSwitch::ParticleShadows);
-    ImGui::TextDisabled("Resolution");
-    const int overTime = 3;   // Smooth edges: "Over time" (TAA brings the smaller picture to full size)
-    changed |= DrawSwitch(RendererSwitch::RenderScale, RendererSwitch::AntiAliasing, overTime);
-    changed |= DrawSwitch(RendererSwitch::Sharpening, RendererSwitch::AntiAliasing, overTime);
-    changed |= DrawSwitch(RendererSwitch::DynamicResolution, RendererSwitch::AntiAliasing, overTime);
-    ImGui::TextDisabled("Water");
-    changed |= DrawSwitch(RendererSwitch::OceanWaves);
-    changed |= DrawSwitch(RendererSwitch::WaterRefraction);
-    changed |= DrawSwitch(RendererSwitch::WaterReflections);
-    changed |= DrawSwitch(RendererSwitch::WaterFoam);
-    changed |= DrawSwitch(RendererSwitch::Caustics);
-    changed |= DrawSwitch(RendererSwitch::Underwater);
+    // Every switch, by group, from the one table the game's Settings screen reads too (DisplaySettings::SwitchRow).
+    int group = -1;
+    for (int i = 0; i < okay::kRendererSwitches; ++i) {
+        const okay::RendererSwitchRow& row = DisplaySettings::SwitchRow(i);
+        if (row.group != group) {
+            group = row.group;
+            const std::string heading = std::string(DisplaySettings::SwitchGroupName(group)) + (group == 3 ? " (Ultra)" : "");
+            ImGui::TextDisabled("%s", heading.c_str());
+        }
+        changed |= DrawSwitch(row);
+    }
     return changed;
 }
 

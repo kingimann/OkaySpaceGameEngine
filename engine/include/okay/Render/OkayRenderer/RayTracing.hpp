@@ -56,6 +56,15 @@ struct RayMaterial {
     float tiling[2] = {1, 1};
     float offset[2] = {0, 0};
     Vec3 emission{0, 0, 0};   ///< light it gives off (the probes' rays see it)
+    /// Round 16: a Terrain's painted layers, as lit blends them (Terrain::BlendLayers). layers: x how many (0: none; then
+    /// the picture tile above is not used), y Height Blend, z the weights picture's size (Terrain::Dim). weightsTile: the
+    /// weights picture's tile in the atlas (layer k in channel k, box-filtered to the tile: a lower resolution than lit's).
+    /// layerTile[k]: layer k's picture tile (width 0: its tint alone); layerInfo[k]: rgb its tint, w its repeats across the
+    /// terrain (negative where the picture's alpha is its height).
+    float layers[4] = {0, 0, 0, 0};
+    float weightsTile[4] = {0, 0, 0, 0};
+    float layerTile[4][4] = {};
+    float layerInfo[4][4] = {};
 };
 
 struct RayHit {
@@ -73,9 +82,10 @@ class RayScene {
 public:
     /// vec4 records per node, per triangle and per instance in Data(). A triangle: its corners (xyz) with the uv of
     /// corner 0 in the first two w's, then the corners' normals with the uvs of corners 1 and 2 in their w's. An
-    /// instance: three world-to-local rows, (tree root, tree end, flags, index), (albedo, 0), (picture tile),
-    /// (tiling, offset), (emission, 0).
-    static constexpr std::uint32_t kNodeRecords = 2, kTriangleRecords = 6, kInstanceRecords = 8;
+    /// instance: three world-to-local rows, (tree root, tree end, flags, index), (albedo, terrain layers' first record or 0),
+    /// (picture tile), (tiling, offset), (emission, 0). Round 16: after the instances, one block of kLayerRecords for each
+    /// instance with painted terrain layers: (layers), (weights tile), then (layer tile), (layer info) for each of four.
+    static constexpr std::uint32_t kNodeRecords = 2, kTriangleRecords = 6, kInstanceRecords = 8, kLayerRecords = 10;
     /// Bottom-level trees not used for this many frames are dropped (their space is packed away at the next change).
     static constexpr std::uint32_t kKeepFrames = 120;
 

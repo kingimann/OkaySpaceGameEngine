@@ -50,7 +50,7 @@ public struct Library {
         unsigned long at = 0
         unsafe {
             when os == windows {
-                at = GetProcAddress(handle, c.AsStr().Data()) as unsigned long
+                at = layer.ProcAddress(handle, c.AsStr().Data()) as unsigned long
             } else {
                 at = dlsym(handle as ptr<unsigned char>, c.AsStr().Data()) as unsigned long
             }
@@ -74,7 +74,7 @@ public struct Library {
         when os == windows {
             int ok = 0
             unsafe {
-                ok = FreeLibrary(h)
+                ok = layer.UnloadLibrary(h)
             }
             if (ok == 0) {
                 throw WindowsError(layer.LastErrorCode())
@@ -103,7 +103,7 @@ public function Open(string_view path) -> Library throws LibraryError {
         }
         unsigned long h = 0
         unsafe {
-            h = LoadLibraryW(layer.Units(ref w))
+            h = layer.LoadLibrary(layer.Units(ref w))
         }
         if (h == 0) {
             unsigned int code = layer.LastErrorCode()  // read first: the folder check below makes system calls too
@@ -156,12 +156,8 @@ function CName(string_view name, ref string out) -> bool {
 }
 
 when os == windows {
-    extern "C" {
-        function LoadLibraryW(ptr<unsigned short> name) -> unsigned long
-        function GetProcAddress(unsigned long module, ptr<unsigned char> name) -> ptr<unsigned char>
-        function FreeLibrary(unsigned long module) -> int
-    }
-
+    // LoadLibraryW, GetProcAddress and FreeLibrary are declared once, in okay.os.layer's Windows file (LoadLibrary,
+    // ProcAddress, UnloadLibrary there), which okay.window's Windows part uses too.
     // A Windows error code ("System Error Codes") as a LibraryError.
     function WindowsError(unsigned int code) -> LibraryError {
         if (code == 126) {

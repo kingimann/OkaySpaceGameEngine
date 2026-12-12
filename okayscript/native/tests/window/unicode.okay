@@ -1,0 +1,40 @@
+import okay.window
+
+// Text beyond Latin-1 on X11: with a Unicode (ISO 10646) font (run_window.sh names one through $OKAY_WINDOW_FONT) a
+// character such as 'Ł' is drawn with its own glyph (PolyText16), not as '?'; a character above U+FFFF still shows
+// as '?'. The cells are read back and compared. With a font name the server does not have, the "fixed" font (Latin-1)
+// is used instead: then 'Ł' is a '?' too (unicode_fallback.out).
+
+// The pixels of the character cell at column `col` of the text line drawn at (4, baseline), as one string.
+function Cell(window.Canvas c, int col, int width, int top, int bottom) -> string {
+    string out = string("")
+    for y in top..bottom {
+        for x in 0..width {
+            out.Append(if (c.Pixel(4 + col * width + (x as int), y as int) != 0) "#" else ".")
+        }
+    }
+    return out
+}
+
+try {
+    window.Display d = try window.Open()
+    window.Window w = try d.NewWindow("Unicode", 200, 60)
+    window.Canvas c = window.Canvas(200, 60)
+    c.Fill(0x000000)
+    int base = 10 + d.fontAscent
+    c.Text(4, base, "Ł?😀Œ", 0xffffff)
+    try d.Show(w, c)
+    window.Canvas back = try d.Capture(w)
+    int top = base - d.fontAscent
+    int bottom = base + d.fontDescent
+    string l = Cell(back, 0, d.charWidth, top, bottom)
+    string q = Cell(back, 1, d.charWidth, top, bottom)
+    string emoji = Cell(back, 2, d.charWidth, top, bottom)
+    string o = Cell(back, 3, d.charWidth, top, bottom)
+    print($"Ł drawn {l.AsStr() != q.AsStr() && l.AsStr().Find("#") >= 0}")
+    print($"Œ drawn {o.AsStr() != q.AsStr() && o.AsStr().Find("#") >= 0}")
+    print($"above U+FFFF is ? {emoji.AsStr() == q.AsStr()}")
+    d.Close()
+} catch (window.WindowError e) {
+    print(window.ErrorText(e))
+}

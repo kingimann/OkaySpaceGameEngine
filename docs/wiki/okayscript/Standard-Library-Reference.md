@@ -19,6 +19,7 @@ library. The list was made from the source files (every line that starts with `p
 - [okay.core (prelude)](#okaycore-prelude)
 - [okay.mem (prelude)](#okaymem-prelude)
 - [okay.dylib](#okaydylib)
+- [okay.crypto](#okaycrypto)
 - [okay.collections (prelude)](#okaycollections-prelude)
 - [okay.cache](#okaycache)
 - [okay.text (prelude)](#okaytext-prelude)
@@ -59,8 +60,11 @@ library. The list was made from the source files (every line that starts with `p
 - [okay.metrics](#okaymetrics)
 - [okay.net](#okaynet)
 - [okay.http](#okayhttp)
+- [okay.tls](#okaytls)
+- [okay.https](#okayhttps)
 - [okay.supabase](#okaysupabase)
 - [okay.net.dns](#okaynetdns)
+- [okay.web](#okayweb)
 - [okay.os.cmdline](#okayoscmdline)
 - [okay.window](#okaywindow)
 - [okay.window.controls](#okaywindowcontrols)
@@ -103,7 +107,7 @@ These are handled by the compiler itself; they are not in any `.okay` file. **Im
 | Function | What it does | Errors and panics |
 |---|---|---|
 | `print(x)` | writes `x` and a newline to standard output. `x` is a whole number, a float (the shortest text that reads back as the same value), a `char`, a `bool` (`true`/`false`) or a `string_view`; since round E3 also anything with text: a `string`, an enum (its case's name, then its values), an array, a `List`, a `Map`, a `T?`, and a struct or class with `AppendText` (okay.core's Text), through okay.core's `PrintText`. `print()` writes only a newline. | anything else is OS2002 |
-| `panic("message")` | stops the program: `panic: message` and a stack trace on standard error, exit code 70. Takes a `string_view` literal only (OS2002). A function may end with it instead of `return`. | always panics |
+| `panic("message")` | stops the program: `panic: message` and a stack trace on standard error, exit code 70. Takes any text: a literal, a `string_view`, a `string` or `$".."` (since 2026-12-12, design note 211; a number is OS2002). A function may end with it instead of `return`. | always panics |
 | `SizeOf<T>()` | the size of `T` in bytes (an `unsigned long` constant) | |
 | `NeedsCleanup<T>()` | `true` when `T` needs cleanup (a `bool` constant) | |
 | `Hash(x)` | an `unsigned long` hash of a whole number, `bool`, `char`, plain enum or `string_view` (okay.collections' `HashU64` / `HashStr`), a float (`HashF32` / `HashF64`, round E3), or `x.Hash()` for a struct, an array or an enum with values | OS2002 for other types |
@@ -247,11 +251,13 @@ File: `okayscript/okay/mem.okay`. The heap allocator, `Box<T>`, and the live cou
 ## okay.dylib
 
 File: `okayscript/okay/dylib.okay`. Libraries loaded while the program runs: a DLL on Windows, a shared object (`.so`)
-on Linux. **Where:** Windows programs and objects (kernel32's LoadLibraryW, GetProcAddress, FreeLibrary); Linux x64
-and ARM64 **objects only** (`--emit obj`, through the C or C++ program's dlopen, dlsym, dlclose). A Linux program
-OkayScript writes has no C library, so `import okay.dylib` there is refused (OS2040). Real Windows and ARM64 runs are
-partly done: the `plugin` interop program runs on real Windows in CI (`okaycodegen-run`); ARM64 is checked with the
-simulator only. Details: [Native Library
+on Linux. **Where:** Windows programs and objects (kernel32's LoadLibraryW, GetProcAddress, FreeLibrary, declared once in okay.os.layer's Windows file, which okay.window's Windows part uses too); linux-x64
+programs (**Tested and functional** since 2026-12-12: a program that imports okay.dylib is *hosted*, dynamically linked
+to the C library, which starts it, so dlopen, dlsym and dlclose work; its threads are started by the C library too);
+Linux x64 and ARM64 objects (`--emit obj`, through the C or C++ program's dlopen). A linux-arm64 program has no C
+library yet, so `import okay.dylib` there is refused (OS2040). Real Windows and ARM64 runs are partly done: the
+`plugin` interop program runs on real Windows in CI (`okaycodegen-run`); ARM64 is checked with the simulator only.
+Details: [Native Library
 Interoperability](Native-Library-Interoperability#loading-libraries-while-running).
 
 | Name | Signature | What it does | Fails |
@@ -262,6 +268,76 @@ Interoperability](Native-Library-Interoperability#loading-libraries-while-runnin
 | `Library.IsOpen` | `function IsOpen(this) -> bool` | whether it is loaded | |
 | `ErrorText` | `function ErrorText(LibraryError e) -> string_view` | the error in words | |
 | `LibraryError` | `NotFound`, `NotALibrary`, `NoSuchSymbol`, `InvalidName`, `Closed`, `Failed(string reason)` | why | |
+
+## okay.crypto
+
+File: `okayscript/okay/crypto.okay` (design note 198). **Status: Tested and functional** on linux-x64 (published test
+vectors, `tests/run/crypto_vectors.okay`); **Implemented but untested** on windows-x64 (libsodium.dll and the system's
+bcrypt.dll; nothing was run on Windows); refused in linux-arm64 programs (it loads libraries: OS2040, see okay.dylib).
+OkayScript never implements a cryptographic algorithm itself: everything here is a call into a vetted library loaded
+while the program runs (the owner allowed third-party code for cryptography only, 2026-12-12):
+
+- **libsodium** (ISC licence) for hashes, HMAC, Argon2id, Ed25519, X25519 and XChaCha20-Poly1305: `libsodium.so.26`,
+  `.so.23` or `libsodium.so` on Linux (`apt install libsodium23`), `libsodium.dll` beside the program or on `PATH` on
+  Windows.
+- **libcrypto** (OpenSSL, Apache 2.0) on Linux for `Sha1` and `Pbkdf2Sha256` (`libcrypto.so.3` or `.so.1.1`); the
+  system's own `bcrypt.dll` on Windows instead.
+- **No library** for `RandomBytes` and `RandomBelow`: the operating system's source (Linux `getrandom`, Windows
+  `BCryptGenRandom`).
+
+A missing library is the error `Unavailable` with its name; nothing is loaded until a function needs it, and then once
+per program (safe on several threads). Byte strings go in as `string_view` and come out as `string` (any bytes; use
+`HexEncode` or `okay.base64` to show them).
+
+| Name | Signature | What it does | Fails |
+|---|---|---|---|
+| `RandomBytes` | `function RandomBytes(unsigned long n) -> string throws CryptoError` | `n` secure random bytes (tokens, keys, salts, nonces) | `Failed` if the system's source fails |
+| `RandomBelow` | `function RandomBelow(unsigned long upper) -> unsigned long throws CryptoError` | a uniform secure random number in `[0, upper)` (no modulo bias) | `BadInput` for 0 |
+| `Sha256`, `Sha512` | `function Sha256(string_view data) -> string throws CryptoError` | SHA-256 (32 bytes), SHA-512 (64 bytes), FIPS 180-4 | `Unavailable` |
+| `Blake2b` | `function Blake2b(string_view data, unsigned long size = 32, string_view key = "") -> string throws CryptoError` | BLAKE2b (RFC 7693), 16 to 64 bytes, optionally keyed (16 to 64 bytes) | `BadInput`, `Unavailable` |
+| `HmacSha256`, `HmacSha512` | `function HmacSha256(string_view key, string_view data) -> string throws CryptoError` | HMAC (RFC 2104) with a key of any length | `Unavailable` |
+| `Sha1` | `function Sha1(string_view data) -> string throws CryptoError` | SHA-1, 20 bytes. **Not for security** (collisions can be made): only for protocols that require it, such as the WebSocket handshake (RFC 6455) | `Unavailable` |
+| `Pbkdf2Sha256` | `function Pbkdf2Sha256(string_view password, string_view salt, unsigned int iterations, unsigned long size) -> string throws CryptoError` | PBKDF2-HMAC-SHA-256 (RFC 8018), 1 to 1024 bytes: SCRAM-SHA-256's `Hi()` (RFC 7677). To store passwords use `PasswordHash` | `BadInput`, `Unavailable` |
+| `PasswordHash` | `function PasswordHash(string_view password) -> string throws CryptoError` | an Argon2id storage string with its own salt and cost (`$argon2id$v=19$m=65536,t=2,p=1$...`) | `Failed` (out of memory) |
+| `PasswordVerify` | `function PasswordVerify(string_view stored, string_view password) -> bool throws CryptoError` | whether `password` matches `stored` (false for a damaged string) | `Unavailable` |
+| `PasswordNeedsRehash` | `function PasswordNeedsRehash(string_view stored) -> bool throws CryptoError` | whether `stored` uses another cost than `PasswordHash` now does | `Unavailable` |
+| `DeriveKey` | `function DeriveKey(string_view password, string_view salt, unsigned long size = 32) -> string throws CryptoError` | an Argon2id key from a password and a 16-byte salt | `BadInput`, `Failed` |
+| `SignKeyPair`, `SignKeyPairFromSeed` | `function SignKeyPairFromSeed(string_view seed) -> SignKeys throws CryptoError` | an Ed25519 key pair (`publicKey` 32 bytes, `secretKey` 64), random or from a 32-byte seed (RFC 8032) | `BadInput` |
+| `Sign` | `function Sign(string_view secretKey, string_view message) -> string throws CryptoError` | the 64-byte Ed25519 signature | `BadInput` |
+| `Verify` | `function Verify(string_view publicKey, string_view message, string_view signature) -> bool throws CryptoError` | whether the signature is valid (false for wrong sizes) | `Unavailable` |
+| `ExchangeKeyPair`, `ExchangeKeyPairFromSecret` | `function ExchangeKeyPairFromSecret(string_view secret) -> ExchangeKeys throws CryptoError` | an X25519 key pair (RFC 7748), 32 bytes each | `BadInput` |
+| `SharedSecret` | `function SharedSecret(string_view mySecret, string_view theirPublic) -> string throws CryptoError` | the 32-byte X25519 shared secret (hash it before use) | `BadInput`, `Failed` for a weak public key |
+| `NewKey`, `NewNonce` | `function NewKey() -> string throws CryptoError` | a random 32-byte key, a random 24-byte nonce | |
+| `Encrypt` | `function Encrypt(string_view key, string_view nonce, string_view plain, string_view extra = "") -> string throws CryptoError` | XChaCha20-Poly1305: the ciphertext and a 16-byte tag; `extra` is authenticated, not encrypted. Never reuse a nonce with one key | `BadInput` |
+| `Decrypt` | `function Decrypt(string_view key, string_view nonce, string_view sealed, string_view extra = "") -> string throws CryptoError` | the plain text after checking the tag | `NotAuthentic`, `BadInput` |
+| `Seal`, `Open` | `function Seal(string_view key, string_view plain, string_view extra = "") -> string throws CryptoError` | `Encrypt` with a new random nonce put first; `Open` reads it back | `NotAuthentic` |
+| `Equal` | `function Equal(string_view a, string_view b) -> bool throws CryptoError` | comparison in constant time (for tags and tokens) | `Unavailable` |
+| `Wipe` | `function Wipe(ref string s)` | zeroes the string's bytes and empties it | |
+| `ErrorText` | `function ErrorText(CryptoError e) -> string_view` | the error in words | |
+| `CryptoError` | `Unavailable(string why)`, `BadInput(string why)`, `NotAuthentic`, `Failed(string why)` | why | |
+| sizes | `kSha256Size` 32, `kSha512Size` 64, `kSha1Size` 20, `kSignPublicSize` 32, `kSignSecretSize` 64, `kSignatureSize` 64, `kSeedSize` 32, `kExchangeSize` 32, `kKeySize` 32, `kNonceSize` 24, `kTagSize` 16, `kSaltSize` 16 | | |
+
+```okayscript run
+import okay.crypto as crypto
+
+function main() throws crypto.CryptoError {
+    print(HexEncode(try crypto.Sha256("abc")))
+    string stored = try crypto.PasswordHash("correct horse")
+    print(try crypto.PasswordVerify(stored, "correct horse"))
+    string key = try crypto.NewKey()
+    string box = try crypto.Seal(key, "a secret")
+    print(try crypto.Open(key, box))
+}
+```
+
+```output
+ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+true
+a secret
+```
+
+Not there yet: streaming (incremental) hashing, RSA and ECDSA (P-256) signatures, AES-GCM, HKDF, certificates. TLS is
+planned on the same libraries ([Language Development Roadmap](Language-Development-Roadmap)).
 
 ## okay.collections (prelude)
 
@@ -2542,7 +2618,7 @@ simple "run and wait" forms.
 | Name | Signature | What it does | Fails |
 |---|---|---|---|
 | `kInput`, `kOutput`, `kError` | `const long` (1, 2, 4) | which of the program's standard handles come through pipes (join with `|`; 0: it shares this program's) | |
-| `Start` | `function Start(string_view program, List<string> args, long pipes) -> Process throws os.IoError` | starts it (found as `os.Run` finds a program) and does not wait | `NotFound`, ... |
+| `Start` | `function Start(string_view program, List<string> args, long pipes) -> Process throws os.IoError` | starts it (found as `os.Run` finds a program) and does not wait; it gets the current environment, `os.SetEnv` and `os.UnsetEnv` changes included (on Linux since 2026-12-12; before, the start environment) | `NotFound`, ... |
 | `Process` | `.Write(string_view)`, `.CloseInput()`, `.Read(ref string out, unsigned long max) -> unsigned long`, `.ReadError(...)`, `.Wait() -> long`, `.WaitTimeout(long ms, ref long code) -> bool`, `.Done() -> bool`, `.Kill()`, `.Id()`, `.IsStarted()` | `Read` gives 0 when the program closed its output. `Wait` gives the exit code (Linux: 128 + the signal when one ended it). `WaitTimeout` is false when it still runs after `ms`. `Kill` ends it (exit code 137 on every system); a program that has ended is not an error. When the Process ends the pipes close; the program is not stopped | `NotOpen` (not piped), `PipeClosed` |
 | `.WaitAsync()`, `.ReadAsync(max)`, `.ReadErrorAsync(max)`, `.WriteAsync(data)` | `-> async.TaskThrows<long / string / Nothing, os.IoError>` | the same as tasks, run on okay.async's blocking pool | as above |
 
@@ -2576,8 +2652,9 @@ piped through cat
 
 File: `okayscript/okay/net.okay`; `import okay.net`. Networking (stage 14): IPv4 and IPv6 addresses, TCP connections
 and listeners, UDP sockets, name lookup and a readiness poller. All three targets; the work is done by `okay.net.layer`
-(one file per system: Linux system calls, Windows Winsock in `ws2_32.dll`). Not in the script VM. No TLS (encrypted
-connections are not part of it).
+(one file per system: Linux system calls, Windows Winsock in `ws2_32.dll`). Not in the script VM. TLS on a
+`TcpStream` comes from [okay.tls](#okaytls) (2026-12-12): the stream stays a `TcpStream`, its reads and writes go through
+TLS. Unix domain sockets (2026-12-12): `ConnectUnix`, `ListenUnix` (below).
 
 Every call that waits blocks its thread, unless the socket was made non-blocking (`SetNonBlocking(true)`): then a call
 that would wait throws `NetError.WouldBlock`, and a `Poller` says when to call again. `SetTimeout(ms)` bounds each wait
@@ -2607,6 +2684,10 @@ may wait on a socket. Not yet: time limits on the async calls, UDP async calls, 
 | `TcpStream` | `.Read(ref string out, unsigned long max) -> unsigned long`, `.ReadExact(ref string out, unsigned long n)`, `.Write(string_view)`, `.SetTimeout(ms)`, `.SetNoDelay(bool)`, `.SetNonBlocking(bool)`, `.ShutdownWrite()`, `.LocalAddress()`, `.PeerAddress()`, `.Handle()`, `.IsOpen()`, `.Close()` | `Read` appends up to `max` bytes and gives how many: **0 means the other end closed**. `ReadExact` reads exactly `n` (`Reset` if the stream ends first). `Write` writes all. `SetNoDelay(true)`: small writes go out at once | `Reset`, `BrokenPipe`, `TimedOut`, `WouldBlock`, `Closed` |
 | `Listen` | `function Listen(Address at) -> TcpListener throws NetError` | listens (backlog 128). Port 0: the system picks one (`LocalAddress` says which). An IPv6 address takes IPv6 only | `AddressInUse`, ... |
 | `TcpListener` | `.Accept() -> TcpStream`, `.SetTimeout(ms)`, `.SetNonBlocking(bool)`, `.LocalAddress()`, `.Handle()`, `.IsOpen()`, `.Close()` | the next connection (a blocking stream even when the listener is non-blocking) | `TimedOut`, `WouldBlock` |
+| `ConnectUnix` | `function ConnectUnix(string_view name, long ms = -1) -> TcpStream throws NetError` | **Tested and functional** on linux-x64 (2026-12-12; Windows 10+ AF_UNIX written, not run; the ARM64 simulator not run): a stream to the Unix domain socket `name`, a path, or `@` and an abstract name (Linux only, no file); `ms` becomes the stream's timeout | `NotFound` (no such path), `Refused` (a socket with no listener, or a file that is no socket), `InvalidArgument` (empty, a 0 byte, longer than `kUnixPathMax` = 107 bytes), `NotSupported` (an abstract name on Windows) |
+| `ListenUnix` | `function ListenUnix(string_view name, bool replace = false) -> TcpListener throws NetError` | listens on a Unix socket (backlog 128). Listening makes the socket file and closing leaves it; with `replace` an old socket file there is removed first (any other file is left: `AddressInUse`) | `AddressInUse`, `InvalidArgument`, ... |
+| `RemoveUnixPath` | `function RemoveUnixPath(string_view path) -> bool` | removes the socket file at `path` (only a socket file: Linux tells one by open(2) refusing it with ENXIO); true when one was removed | |
+| `.AttachTls`, `.IsTls`, `.WaitReady` | `unsafe function AttachTls(ref this, unsigned long session, ptr<unsigned long> ops) throws NetError`, `function IsTls(this) -> bool`, `function WaitReady(this, bool write) -> bool throws NetError` | for [okay.tls](#okaytls): a TLS session attached to the stream (its reads and writes then go through it; `Close` sends close_notify); whether one is; a wait for the socket within the timeout (false: it ran out). Async reads and writes do not go through TLS | |
 | `BindUdp` | `function BindUdp(Address at) -> UdpSocket throws NetError` | a UDP socket on `at` (port 0: picked) | `AddressInUse`, ... |
 | `OpenUdp` | `function OpenUdp(bool v6) -> UdpSocket throws NetError` | a UDP socket not bound yet (IPv4, or IPv6 only): `.Bind(at)` binds it, else its first `SendTo` binds a port the system picks | `NotSupported`, ... |
 | `UdpSocket` | `.SendTo(string_view data, Address to) -> unsigned long`, `.ReceiveFrom(ref string out, unsigned long max, ref Address from) -> unsigned long`, `.Bind(Address at)`, `.WaitReadable(long ms) -> bool`, `.SetBroadcast(bool)`, `.SetTimeout(ms)`, `.SetNonBlocking(bool)`, `.LocalAddress()`, `.Handle()`, `.Close()` | one datagram each way; a datagram longer than `max` is cut short (the rest is lost). `WaitReadable`: true when a datagram waits within `ms` (less than 0: no limit), false when the time ran out. `SetBroadcast(true)`: sends to 255.255.255.255 are allowed (LAN discovery). On Windows a UDP socket does not report an earlier datagram's "port unreachable" on a later receive (`SIO_UDP_CONNRESET` off), as on Linux | `MessageTooLong`, `TimedOut`, `InvalidArgument` (a second `Bind`) |
@@ -2627,7 +2708,8 @@ may wait on a socket. Not yet: time limits on the async calls, UDP async calls, 
 `NetError` cases: `Refused`, `TimedOut`, `Reset`, `Aborted`, `BrokenPipe` (a write after the other end closed or after
 `ShutdownWrite`), `NotConnected`, `AddressInUse`, `AddressNotAvailable`, `NetworkUnreachable`, `HostUnreachable`,
 `NotFound` (a name with no address), `BadAddress`, `BadReply`, `MessageTooLong`, `WouldBlock`, `Closed`, `TooManyOpen`,
-`NotAllowed`, `InvalidArgument`, `NotSupported` (for example a machine with no IPv6), `Other(int number)`. Windows'
+`NotAllowed`, `InvalidArgument`, `NotSupported` (for example a machine with no IPv6), `Tls` (okay.tls: a handshake or a
+TLS record failed, also an end without close_notify; `tls.LastError()` says why), `Other(int number)`. Windows'
 Winsock codes are turned into these first.
 
 An echo over loopback in one thread (the system finishes a connection to a listening socket and keeps what was
@@ -2716,8 +2798,14 @@ File: `okayscript/okay/http.okay`; `import okay.http`. **Implemented** (design n
 windows-x64 (Windows checked through the stand-ins, not yet on a real Windows PC). On branch
 `claude/okayscript-http`, **not merged yet**. HTTP/1.1 (RFC 9112 and RFC 9110) over `okay.net`'s TCP: a client
 (`Get`, `Post`, `Send`), a server (`Serve`, `ServeConnection`), and `Connection` for both sides by hand. Not in the
-script VM. **No https**: TLS needs cryptography, which is never written by us, so `https://` URLs are refused with
-`Unsupported`.
+script VM. **https** is [okay.https](#okayhttps) (the same messages over [okay.tls](#okaytls), 2026-12-12); here an
+`https://` URL is refused with `Unsupported`, which says so. **Streamed bodies** (2026-12-12, **Tested and functional**
+on linux-x64; Windows through the stand-ins): `Open`/`OpenGet`/`Stream` give a `BodyReader` that hands out a response's
+body a part at a time, and `WriteRequestHead`/`WriteRequestChunk`/`EndChunks` send a request body in chunks.
+
+Network bytes need not be UTF-8: every cut of a read buffer, a line or a field is a byte range (`ByteRange`), so a read
+that ends inside a character, or a field value with stray bytes, does not panic (since 2026-12-12, design note 211;
+before, `s[a..b]`'s character check stopped the program: `run/http_split_utf8`).
 
 **What it reads.** Bodies framed by `Content-Length`, by the chunked transfer coding (extensions skipped, trailer
 fields read and dropped) or, for a response only, by the end of the connection. No body for a response to `HEAD` or
@@ -2762,6 +2850,13 @@ once, accept on your own and give each connection to `ServeConnection` on a thre
 | `ReasonFor` | `function ReasonFor(int status) -> string_view` | RFC 9110's phrase (`Not Found`), and RFC 6585's for 428, 429, 431; `""` for one it does not name |
 | `IsToken`, `IsTokenChar`, `ListHas`, `SameNoCase` | | RFC 9110's token rule, a comma-separated list holding a token, ASCII letters in any case |
 | `kMaxLine`, `kMaxHead`, `kMaxFields`, `kDefaultMaxBody` | `public const` | 8192, 65536, 100, 16777216 |
+| `Open` | `function Open(string_view url, own Request r, long ms = 10000) -> BodyReader throws HttpError` | `r` sent as `Send` sends it; the response with its body still to read |
+| `OpenGet` | `function OpenGet(string_view url, long ms = 10000) -> BodyReader throws HttpError` | GET with the body to read a part at a time |
+| `StreamBody` | `function StreamBody(own Connection c, string_view method) -> BodyReader throws HttpError` | the response to a request already written on `c` (which the reader then owns) |
+| `BodyReader` | `.head` (the `Response` without its body), `.Read(ref string out, unsigned long max) -> unsigned long`, `.ReadAll(ref string out) -> unsigned long`, `.Done() -> bool`, `.Close()` | `Read` appends up to `max` bytes, **0 only at the body's end**; Content-Length, chunked (sizes, extensions, trailer and CRLFs checked) and to-the-end bodies; never more than one read held. The same limits: a Content-Length over `maxBody` is refused at once, a chunked or to-the-end body once the bytes handed out pass it (`BodyTooLarge`); each wait ends after the timeout (`Net(TimedOut)`). `Close` stops early (closes the connection) |
+| `.ReadResponseHead` | `Connection.ReadResponseHead(string_view method, ref bool hasBody) -> Response` | the status line and fields only (`ReadResponse`'s rules); `hasBody` says whether a body follows |
+| `.WriteRequestHead`, `.WriteRequestChunk`, `.EndChunks` | `Connection.WriteRequestHead(ref Request r)`, `.WriteRequestChunk(string_view data)`, `.EndChunks()` | a streamed upload: the head with `Transfer-Encoding: chunked` (HTTP/1.1 only), each chunk (empty data sends nothing), the last chunk |
+| `PrepareRequest` | `function PrepareRequest(ref Request r, Url u)` | what `Send` does to `r` for `u` (target, `Host`, `Connection: close`), for a connection made elsewhere (okay.https) |
 
 A request and its answer over loopback in one thread (the system keeps what one end writes in its buffers, so one
 thread can be both client and server):
@@ -2821,7 +2916,82 @@ POST /greet lang=en Ada
 200 OK: hello, Ada
 10
 ::1 8080 /a?b
-not supported: https (okay.http has no TLS)
+not supported: https here: import okay.https (https.Get, https.Send) for TLS
+```
+
+A large body read a part at a time (`body` holds at most 4,096 bytes at once):
+
+```okayscript check
+module download
+import okay.http
+
+function main() throws http.HttpError {
+    http.BodyReader r = try http.OpenGet("http://127.0.0.1:8080/big.bin", 10000)
+    print(r.head.status)
+    unsigned long total = 0
+    string body = string("")
+    while (try r.Read(ref body, 4096) > 0) {
+        total = total + body.Length()
+        body.Clear()
+    }
+    print($"{total} bytes")
+}
+```
+
+## okay.tls
+
+File: `okayscript/okay/tls.okay` (design note 198); `import okay.tls`. TLS 1.2 and 1.3, client **and** server, over
+`okay.net`'s streams, through the system's OpenSSL (`libssl.so.3` or `libssl.so.1.1`) loaded while the program runs:
+OkayScript never implements TLS or a cipher itself (the owner allowed third-party code for cryptography only,
+2026-12-12). **Status:** **Tested and functional** on linux-x64 (`okayscript/native/tests/tls/run_tls.sh`: OkayScript
+servers and clients, and `openssl s_server` as an independent server, with a test CA made for the run); linux-arm64:
+programs refused (it loads a library, OS2040); **Not implemented** on Windows (SChannel): every function throws
+`NotSupported` there.
+
+The client follows the engine's client (TLS 1.2 or newer; SNI; the chain verified against the system's CA store, or
+`ClientConfig`'s CA file and folder, or `SSL_CERT_FILE`/`SSL_CERT_DIR`, a file that cannot be loaded being an error,
+never a fallback; the host name or IP address always checked, no partial wildcards; a verified peer certificate required
+after the handshake). **There is no way to turn verification off.** The server: TLS 1.2 or newer, a PEM chain and its
+key (checked to match); no client certificates. A failure is `net.NetError.Tls`, and `tls.LastError()` gives the
+library's reason and, for a certificate, its verification error. After the handshake the stream is still a
+`net.TcpStream`: `Read`, `Write`, timeouts and `Close` (which sends close_notify) go through TLS, so any protocol on
+okay.net gets TLS the same way (STARTTLS: `StartClient` on a connection that spoke plain text first). Not async.
+
+| Name | Signature | What it does | Fails |
+|---|---|---|---|
+| `Connect` | `function Connect(string_view host, unsigned short port, long ms = 10000, ClientConfig cfg = ClientConfig()) -> net.TcpStream throws net.NetError` | a verified TLS connection (`ms` per step and as the stream's timeout) | `Tls`, `TimedOut`, the connection's errors |
+| `StartClient` | `function StartClient(ref net.TcpStream s, string_view host, ClientConfig cfg = ClientConfig()) throws net.NetError` | an open connection made a TLS client one, verified for `host` (a name or an address); closed on failure | `Tls`, `TimedOut` |
+| `ClientConfig` | `struct ClientConfig { public string caFile; public string caDir }` | the CAs to trust instead of the system's (empty: the environment's, else the system's) | |
+| `NewServer` | `function NewServer(string_view certFile, string_view keyFile) -> Server throws net.NetError` | a server context from a PEM chain and its key | `Tls` (missing file, key that does not match) |
+| `StartServer` | `function StartServer(ref net.TcpStream s, Server server) throws net.NetError` | an accepted connection made a TLS server one; closed on failure | `Tls`, `TimedOut` |
+| `Accept` | `function Accept(net.TcpListener listener, Server server, long ms = 10000) -> net.TcpStream throws net.NetError` | the next connection, its handshake done | `Tls` (that client only: accept again) |
+| `Server` | `.IsOpen() -> bool`; `Close(ref Server)` | a context any number of threads may use; `Close` frees it | |
+| `LastError` | `function LastError() -> string` | this thread's last TLS failure in the library's words | |
+
+## okay.https
+
+File: `okayscript/okay/https.okay` (design note 198); `import okay.https`. okay.http's messages over okay.tls: the
+same rules, limits and streamed bodies, with `https://` URLs (port 443 when none is written). **Status** as okay.tls.
+
+| Name | Signature | What it does |
+|---|---|---|
+| `Get`, `Post`, `Send` | `function Get(string_view url, long ms = 10000, tls.ClientConfig cfg = tls.ClientConfig()) -> http.Response throws http.HttpError` | as okay.http's, over a verified TLS connection; a refused server is `Net(Tls)` |
+| `Open`, `OpenGet` | `function OpenGet(string_view url, long ms = 10000, tls.ClientConfig cfg = tls.ClientConfig()) -> http.BodyReader throws http.HttpError` | the body read a part at a time |
+| `Serve` | `function Serve<F: (http.Request) => http.Response>(net.TcpListener listener, tls.Server server, F handler, unsigned long connections, long ms = 10000) -> unsigned long throws http.HttpError` | an HTTPS server: each connection's handshake, then `http.ServeConnection`; a client whose handshake fails is passed over |
+| `ParseUrl` | `function ParseUrl(string_view text) -> http.Url throws http.HttpError` | an `https://` URL's parts |
+
+```okayscript check
+module secure
+import okay.net
+import okay.http
+import okay.https
+import okay.tls
+
+function main() throws net.NetError {
+    tls.Server srv = try tls.NewServer("cert.pem", "key.pem")
+    net.TcpListener l = try net.Listen(net.Any4(8443))
+    https.Serve(l, srv, (http.Request q) => http.NewResponse(200, "hello over TLS"), 0, 10000) catch 0
+}
 ```
 
 ## okay.net.dns
@@ -2842,6 +3012,49 @@ compression), RFC 3596 (AAAA), RFC 4343 (case), and the man pages hosts(5) and r
 | `SameName` | `function SameName(string_view a, string_view b) -> bool` | names equal without ASCII case, a final `.` ignored |
 | `HostsLookup` | `function HostsLookup(string_view text, string_view name, ref List<string> out) -> unsigned long` | the addresses a hosts file gives a name or alias |
 | `ReadResolvConf` | `function ReadResolvConf(string_view text, ref List<string> servers, ref List<string> search)` | `nameserver` lines (at most 3) and the last `search`/`domain` line |
+
+## okay.web
+
+File: `okayscript/okay/web.okay`; `import okay.web`. **Experimental** (2026-12-12, branch `claude/okayscript-wasm`,
+**not merged yet**): only for `--target wasm32` (importing it for another target is OS2265); tested in headless
+Chromium (`okayscript/native/tests/wasm/web/`, and the to-do application `examples/okayscript_web/todo/`), not yet in
+Firefox, Safari or on a phone. The web page the program runs
+in: its elements (the DOM), events, timers, a call every frame, the page's storage and the browser's console. The
+JavaScript loader `okayscript build --target wasm32` writes does the work; text crosses as UTF-8. Not in the script VM.
+
+A handler (`On`, `After`, `EachFrame`) is a `() => void` given away with `own`; it is kept for as long as the page
+lives (its captures are never freed). `Run()` at the end of main leaves the program running for its handlers: main's
+end-of-program cleanup and a debug build's leak report do not run. Without `Run()` the program ends when main returns
+and later events do nothing. A panic in a handler ends the program (the page's `onExit` hears its exit code).
+
+```okayscript check target=wasm32
+import okay.web as web
+
+web.Element button = web.Make("button")
+button.SetText("Say hello")
+web.Body().Append(button)
+button.On("click", own () => {
+    web.Body().SetAttribute("data-said", "hello")
+    web.Log("hello")
+})
+web.Run()
+```
+
+| Name | Signature | What it does |
+|---|---|---|
+| `Element` | `struct Element` with `.Exists()`, `.SetText(text)`, `.Text() -> string`, `.SetAttribute(name, value)`, `.Attribute(name, ref string out) -> bool`, `.RemoveAttribute(name)`, `.SetStyle(property, value)`, `.AddClass(name)`, `.RemoveClass(name)`, `.HasClass(name) -> bool`, `.Value() -> string`, `.SetValue(text)`, `.Append(child)`, `.Remove()`, `.Focus()`, `.On(event, own () => void handler)`, `.Release()` | an element of the page; copies are the same element. `Text` is DOM `textContent`; `Value` a form field's value; `SetStyle` with an empty value removes the property; `Release` lets the loader forget it |
+| `Body` | `function Body() -> Element` | `document.body` |
+| `Find` | `function Find(string_view selector) -> Element` | the first element a CSS selector matches; one that does not exist when none does |
+| `ById` | `function ById(string_view id) -> Element` | the element with this id, or one that does not exist |
+| `Make` | `function Make(string_view tag) -> Element` | a new element, off the page until appended |
+| `Title`, `SetTitle` | `function Title() -> string`, `function SetTitle(string_view text)` | the page's title |
+| `Store`, `Stored`, `Forget` | `function Store(key, value) -> bool`, `function Stored(key, ref string out) -> bool`, `function Forget(key)` | the page's storage (`localStorage`); `Store` is false when the browser refuses, `Stored` false when nothing is kept |
+| `Now` | `function Now() -> double` | milliseconds since the page started (`performance.now`) |
+| `After` | `function After(double ms, own () => void handler)` | the handler once, after `ms` milliseconds |
+| `EachFrame` | `function EachFrame(own () => void handler)` | the handler before every frame the browser draws |
+| `EventTarget`, `EventKey`, `PreventDefault` | `function EventTarget() -> Element`, `function EventKey() -> string`, `function PreventDefault()` | inside a handler of `On`: the element the event happened on (one handler on a list hears clicks on its items), a keyboard event's key (`"Enter"`; `""` otherwise), and stopping the browser's own action; outside a handler: no element, `""`, nothing |
+| `Log` | `function Log(string_view text)` | a line on the browser's console |
+| `Run` | `function Run()` | ends main here and leaves the program running for its handlers |
 
 ## okay.os.cmdline
 
@@ -2935,24 +3148,41 @@ Options:
 
 File: `okayscript/okay/window.okay`; `import okay.window`. Windows for programs, without OkayEngine: a `Display` (one
 connection to the system's window server) makes `Window`s, gives their `Event`s, shows a `Canvas` of pixels and text in
-a window, and reads and writes the clipboard. **Incomplete**: on branch `local/okayscript-domains`, **not merged yet**.
+a window, and reads and writes the clipboard. **Incomplete**: on branches `local/okayscript-domains` and
+`local/okayscript-desktop`, **not merged yet**.
 Works on Linux with an X11 server that listens on TCP, tested against a private Xvfb display
-(`okayscript/native/tests/window/run_window.sh`, 6 checks); our own code speaks the X11 protocol (no Xlib or xcb).
+(`okayscript/native/tests/window/run_window.sh`, 12 checks with the controls and the reference text editor); our own
+code speaks the X11 protocol (no Xlib or xcb).
+**Windows: Experimental, unverified.** The same API over user32, gdi32 and comdlg32, which a program loads while it runs
+(okay.os.layer's loader, as okay.dylib does) and calls through C function pointers. A program cannot give Windows a
+function of its own to call, so the windows use user32's `DefWindowProcW` and the Display reads each message before it is
+dispatched: keys, the mouse and `WM_PAINT` become events; the close button, Alt+F4 and `RequestClose` give `Close` events
+and leave the window open; sizes and the focus are read after each message. `Show` draws into a DIB section with a
+fixed-pitch font (Consolas, or another fixed-pitch font) and copies it in at once; `ChooseFile` shows the system's Open
+and Save As dialogs. It is built for windows-x64 and its start runs through the kernel32 stand-ins, which have no
+user32 (`tests/run/window_windows.okay` stops there with that error); everything after that has **not run on Windows
+yet** (the same test's `window_windows.real.out` is for the real Windows run of `okaycodegen-run`). A window closed
+while `DefWindowProcW` runs (from the taskbar) is gone at once; its `Close` event comes after.
 **Not yet:** a local X server reached only through its Unix domain socket (`:0` on most desktops; okay.net has no Unix
-sockets yet, another branch adds them), Wayland, Windows (a Windows program reaches kernel32 only; `Open` throws
-`Unsupported` there), macOS (parked), screens whose pixels are not 32 bits, and text beyond Latin-1 (the server's
-`fixed` font draws it; other characters show as `?`). Not in the script VM.
+sockets yet, another branch adds them; the place is marked SEAM in `Connect`), Wayland, macOS (parked), screens whose
+pixels are not 32 bits, and characters above U+FFFF (shown as `?`). Not in the script VM.
+**Text on X11** is drawn by the server with a fixed-width font: the one `$OKAY_WINDOW_FONT` names (an X logical font
+description) when it is set and the server has it, else the misc-fixed 6x13 font with Unicode glyphs
+(`-misc-fixed-medium-r-semicondensed--13-120-75-75-c-60-iso10646-1`, on most desktops), else `fixed` (Latin-1, in
+every X server; other characters show as `?`). With a Unicode font, text is sent as 16-bit characters, so a character
+the font has is drawn with its glyph (`tests/window/unicode.okay`, with the server's Type1 Courier 10 Pitch).
 
 | Name | Signature | What it does | Fails |
 |---|---|---|---|
-| `Open` | `function Open() -> Display throws WindowError` | connects to the display named by `$DISPLAY` | `NoDisplay`, `Refused`, `Lost`, `Protocol`, `Unsupported` |
+| `Open` | `function Open() -> Display throws WindowError` | connects to the display named by `$DISPLAY` (Windows: loads user32, gdi32 and comdlg32) | `NoDisplay`, `Refused`, `Lost`, `Protocol`, `Unsupported` |
 | `OpenNamed` | `function OpenNamed(string_view name) -> Display throws WindowError` | connects to `host:N` (TCP port 6000 + N) or `:N` (tried at 127.0.0.1); sends the MIT-MAGIC-COOKIE-1 of `$XAUTHORITY` or `~/.Xauthority` when it has one | as `Open` |
 | `Display.NewWindow` | `function NewWindow(ref this, string_view title, int width, int height) -> Window throws WindowError` | a top-level window, shown at once; its close button gives a `Close` event | |
 | `Display.SetTitle` | `function SetTitle(ref this, Window w, string_view title) throws WindowError` | the title (UTF-8) | |
 | `Display.Place` | `function Place(ref this, ref Window w, int x, int y, int width, int height) throws WindowError` | moves and sizes it (a window manager may change both; a `Resize` event says the size it got) | |
 | `Display.CloseWindow` | `function CloseWindow(ref this, Window w) throws WindowError` | removes the window | |
-| `Display.Show` | `function Show(ref this, Window w, Canvas c) throws WindowError` | the canvas in the window, then its text | |
-| `Display.Capture` | `function Capture(ref this, Window w) -> Canvas throws WindowError` | what the window shows now, read back (for tests) | |
+| `Display.Show` | `function Show(ref this, Window w, Canvas c) throws WindowError` | the canvas in the window with its text: both are drawn into a pixmap of the window first and copied in at once, so the window never shows pixels without their text | |
+| `Display.Capture`, `CaptureScreen` | `function Capture(ref this, Window w) -> Canvas throws WindowError`, `function CaptureScreen(ref this) -> Canvas throws WindowError` | what the window (or the whole screen) shows now, read back (for tests and screenshots) | |
+| `Display.HasSystemFileDialog`, `ChooseFile` | `function ChooseFile(ref this, Window w, bool save, string_view title, string_view folder, string_view name, ref string path) -> bool throws WindowError` | the system's own Open or Save As dialog, where it has one (Windows: `GetOpenFileNameW`, `GetSaveFileNameW`); X11 has none (`Unsupported`): `okay.window.controls.FileDialog` draws one | `Unsupported` |
 | `Display.Wait` | `function Wait(ref this, ref Event e, long ms) -> bool throws WindowError` | the next event, or false after `ms` milliseconds (below 0: wait for one); answers other programs' clipboard requests meanwhile | `Lost` |
 | `Display.Sync` | `function Sync(ref this) throws WindowError` | waits until the server has done every request so far | |
 | `Display.SetClipboard` | `function SetClipboard(ref this, Window w, string_view text) throws WindowError` | offers `text` as the clipboard (UTF-8 and Latin-1) | |
@@ -2961,9 +3191,11 @@ sockets yet, another branch adds them), Wayland, Windows (a Windows program reac
 | `Display.SimulateKey`, `SimulateMove`, `SimulateButton`, `RequestClose` | | input as if a person typed, moved the mouse, clicked or pressed a window's close button (the server's XTEST extension), for tests and automation | `Unsupported` without XTEST |
 | `Display.Close` | `function Close(ref this)` | ends the connection; the server removes its windows | |
 | `Canvas` | `Canvas(int width, int height)` | pixels `0xRRGGBB`, all 0 at first; `width`, `height` | |
-| `Canvas.Fill`, `FillRect`, `Frame`, `SetPixel`, `Pixel` | `function FillRect(ref this, int x, int y, int w, int h, unsigned int color)` and so on | draw; everything outside the canvas is left out | |
+| `Canvas.Fill`, `FillRect`, `Frame`, `SetPixel`, `Pixel` | `function FillRect(ref this, int x, int y, int w, int h, unsigned int color)` and so on | draw; everything outside the canvas and its clip rectangle is left out | |
+| `Canvas.Clip`, `NoClip`, `ClipArea` | `function Clip(ref this, int x, int y, int w, int h)` | drawing (pixels and text) only inside a rectangle from now on; the whole canvas again; the rectangle now | |
+| `Canvas.Cover` | `function Cover(ref this, int x, int y, int w, int h)` | text drawn before it does not show inside the rectangle: for something laid over what is drawn (an open menu) | |
 | `Canvas.Text` | `function Text(ref this, int x, int y, string_view text, unsigned int color)` | text whose baseline starts at (x, y), drawn by the server when shown | |
-| `Event` | `kind`, `window`, `x`, `y`, `width`, `height`, `button`, `key`, `text`, `mods` | `EventKind`: `None`, `Redraw`, `KeyDown`, `KeyUp`, `MouseDown`, `MouseUp`, `MouseMove`, `Resize`, `Close`, `FocusIn`, `FocusOut`; `key` is the key's keysym (`'a'`, `KEY_ENTER`, `KEY_LEFT` ...), `text` what it types; `mods` has `MOD_SHIFT`, `MOD_CONTROL`, `MOD_ALT` | |
+| `Event` | `kind`, `window`, `x`, `y`, `width`, `height`, `button`, `key`, `text`, `mods`, `time` | `EventKind`: `None`, `Redraw`, `KeyDown`, `KeyUp`, `MouseDown`, `MouseUp`, `MouseMove`, `Resize`, `Close`, `FocusIn`, `FocusOut`; `key` is the key's keysym (`'a'`, `KEY_ENTER`, `KEY_LEFT`, `KEY_PAGE_UP`, `KEY_F1` + n ...), `text` what it types; `mods` has `MOD_SHIFT`, `MOD_CONTROL`, `MOD_ALT`; `time` is when (milliseconds of the window server's clock, for double clicks); button 4 and 5 are the wheel | |
 | `WindowError`, `ErrorText` | `NoDisplay(string why)`, `Refused(string why)`, `Lost`, `Protocol(string what)`, `Unsupported(string what)` | why, and the error in words | |
 
 A canvas needs no display (the window parts need a running X server, so this page only compiles them):
@@ -3010,25 +3242,49 @@ try {
 
 ## okay.window.controls
 
-File: `okayscript/okay/window/controls.okay`; `import okay.window.controls`. Buttons, labels, text fields and check
-boxes drawn into a `Form`'s canvas, in immediate mode: each frame the program calls the controls in order, and each call
-draws itself and says what happened to it. **Incomplete**: on branch `local/okayscript-domains`, **not merged yet**;
-tested on Linux against Xvfb with simulated clicks and keys (`tests/window/controls.okay`). Not yet: menus, lists,
-scroll areas, selecting text in a field, the clipboard in a field, keyboard focus moved with Tab, file dialogs.
-Layout: one control per line, or side by side between `Row` and `EndRow`; a text field with `columns` 0 reaches the
-window's right edge, so it follows the window's width. A control is known by its label (a text field by its name).
+File: `okayscript/okay/window/controls.okay`; `import okay.window.controls`. The controls of a window, drawn into a
+`Form`'s canvas in immediate mode: each frame the program calls the controls in order, and each call draws itself and
+says what happened to it. What a control must remember between frames (a text area's text, a list's selection, a scroll
+position, a file dialog) is a value the program keeps and passes with `ref`. **Incomplete**: on branches
+`local/okayscript-domains` and `local/okayscript-desktop`, **not merged yet**; tested on Linux against Xvfb with
+simulated clicks, the wheel and keys (`tests/window/controls.okay`, `tests/window/widgets.okay`), and in a whole
+program, the reference text editor `examples/okayscript_desktop/text_editor`, driven from outside
+(`tests/window/editor_driver.okay`). `TextEdit` is also tested without a display on every target
+(`tests/run/window_textedit.okay`). **Not yet:** a caret or selection in the one-line `TextField` (it adds and removes
+at its end), keyboard focus moved with Tab, menus opened from the keyboard (Alt), a horizontal scroll bar (a long line
+scrolls with the caret), right-to-left text, wide characters (each character is one cell wide; see okay.window for
+which characters show).
+Layout: one control per line, or side by side between `Row` and `EndRow`; a width of 0 reaches the right edge and a
+`TextArea`, `ListBox` or scroll area height of 0 reaches the bottom (above the status line), so they follow the window's
+size. A control is known by its label (a text field, text area, list or scroll area by its name).
 
 | Name | Signature | What it does |
 |---|---|---|
 | `Form` | `Form(window.Display d)` | a form for the display's font; `canvas` is what to show |
-| `Feed` | `function Feed(ref this, window.Event e)` | give it each event of its window (mouse and keys) |
-| `Begin`, `End` | `function Begin(ref this, int width, int height)`, `function End(ref this)` | start a frame (the canvas cleared at that size), end it (the input of the frame is used up) |
+| `Feed` | `function Feed(ref this, window.Event e)` | give it each event of its window (mouse, wheel and keys) |
+| `SyncClipboard` | `function SyncClipboard(ref this, ref window.Display d, window.Window w) throws window.WindowError` | after `Feed`, before `Begin`: offers what a text area copied or cut, and fetches the clipboard when Ctrl+V was pressed |
+| `Begin`, `End` | `function Begin(ref this, int width, int height)`, `function End(ref this)` | start a frame (the canvas cleared at that size), end it (open menus drawn on top; the input of the frame used up) |
 | `Label` | `function Label(ref this, string_view text)` | text on one line |
 | `Button` | `function Button(ref this, string_view label) -> bool` | true on the frame it was clicked (pressed and released on it) |
 | `Check` | `function Check(ref this, string_view label, ref bool on) -> bool` | a check box: a click turns `on` over; true on that frame |
 | `TextField` | `function TextField(ref this, string_view name, ref string value, int columns = 0) -> bool` | a one-line field: a click gives it the keys, typing adds at the end, Backspace removes the last character; true on the frame Enter was pressed in it |
-| `Row`, `EndRow` | `function Row(ref this)`, `function EndRow(ref this)` | the controls between them go side by side |
-| `Focused` | `function Focused(this) -> string_view` | the text field that has the keys, or `""` |
+| `TextArea` | `function TextArea(ref this, string_view name, ref TextEdit t, int width = 0, int height = 0, bool lineNumbers = false) -> bool` | multi-line text: a click puts the caret, dragging, Shift with a click or an arrow key and a double click (a word) select; arrows, Home, End (with Ctrl: the whole text), Page Up and Down move; Backspace, Delete, Enter (keeping the indentation) and Tab edit; Ctrl+A, C, X, V select all, copy, cut, paste; Ctrl+Z undoes, Ctrl+Y and Ctrl+Shift+Z redo; the wheel and its scroll bar scroll; true on a frame the text changed |
+| `ListBox` | `function ListBox(ref this, string_view name, List<string> items, ref ListState s, int width = 0, int rows = 0) -> ListAction` | a list: a click chooses (`Selected`), a double click or Enter opens (`Opened`), Up, Down, Home, End, Page Up and Down choose; the wheel and its scroll bar scroll |
+| `BeginScroll`, `EndScroll` | `function BeginScroll(ref this, string_view name, ref ScrollState s, int width = 0, int height = 0)`, `function EndScroll(ref this, ref ScrollState s)` | the controls between them go into an area that scrolls up and down (the wheel, its scroll bar) |
+| `MenuBar`, `Menu`, `EndMenuBar` | `function Menu(ref this, string_view label) -> bool` | a menu bar along the top; `Menu` is true while that menu is open (a click on its label opens and closes it) |
+| `ContextMenu` | `function ContextMenu(ref this, string_view name) -> bool` | a menu a right click on the control placed last opens at the mouse; true while open |
+| `MenuItem`, `MenuSeparator`, `EndMenu` | `function MenuItem(ref this, string_view label, string_view shortcut = "", bool enabled = true) -> bool` | the open menu's items: true on the frame one was chosen (the menu closes); a disabled item is grey and does nothing; a press outside the menu or Escape closes it, and that press goes no further |
+| `StatusLine` | `function StatusLine(ref this, string_view text)` | a line of text along the bottom of the window |
+| `Shortcut` | `function Shortcut(ref this, unsigned int key, unsigned int modifiers) -> bool` | true once for a key pressed on this frame with exactly these modifiers (`window.MOD_CONTROL` ...); no control sees the key afterwards |
+| `SetFocus`, `Focused` | `function SetFocus(ref this, string_view name)`, `function Focused(this) -> string_view` | the control that takes the keys |
+| `SetSpacing` | `function SetSpacing(ref this, int pixels)` | the gap between controls and around them (6 at first) |
+| `ShowFileDialog` | `function ShowFileDialog(ref this, ref FileDialog dlg) -> DialogResult` | the file dialog laid out in the whole window: its folders and files (folders first), Up, a name field, Open or Save, Cancel; `Waiting`, `Chosen` (`dlg.path`) or `Cancelled` (Cancel or Escape) |
+| `TextEdit` | `TextEdit()`; `SetText`, `Text`, `Saved`, `modified`, `LineCount`, `Line`, `LineStart`, `LineEnd`, `LineOf`, `CaretLine`, `CaretColumn`, `caret`, `anchor`, `Select`, `SelectAll`, `SelectWord`, `SelectedText`, `HasSelection`, `Insert`, `DeleteSelection`, `Undo`, `Redo`, `CanUndo`, `CanRedo`, `Find(what, matchCase = true)`, `Press(e, page, clipboard, ref copied)` | the text of a text area: places are byte offsets into its UTF-8 (the caret moves over whole characters); typing joins one undo step; `modified` comes back to false when undo reaches the saved text; `Find` selects the next match after the selection, from the start again when none is after it; a tab reaches the next multiple of `TAB_WIDTH` (4) columns |
+| `ListState`, `ListAction` | `selected` (-1 none), `top`; `None`, `Selected`, `Opened` | a list's state, and what it did |
+| `ScrollState` | `offset`, `content` | how far a scroll area is scrolled, and how tall its content was |
+| `FileDialog`, `DialogMode`, `DialogResult` | `function Start(ref this, ref window.Display d, window.Window w, DialogMode how, string_view startFolder, string_view startName) throws window.WindowError`; `Open`, `Save`; `Waiting`, `Chosen`, `Cancelled` | a file dialog: X11 has none of the system's, so the form draws one from the folder's listing (okay.fs); where the system has one (`Display.HasSystemFileDialog`), `Start` shows it |
+
+A form with a label, a field and a button:
 
 ```okayscript check
 import okay.window
@@ -3059,6 +3315,87 @@ try {
             greeting = $"Hello, {name}!"
         }
         f.Label(greeting.AsStr())
+        f.End()
+        try d.Show(w, f.canvas)
+    }
+    d.Close()
+} catch (window.WindowError e) {
+    print(window.ErrorText(e))
+}
+```
+
+A `TextEdit` needs no display: here keys are given to it as a text area gives them.
+
+```okayscript run
+import okay.window
+import okay.window.controls
+
+controls.TextEdit t = controls.TextEdit()
+t.SetText("one\ntwo")
+window.Event e = window.Event()
+e.kind = window.EventKind.KeyDown
+e.key = window.KEY_END
+string copied = string("")
+t.Press(e, 10, "", ref copied)
+e.key = 's' as unsigned int
+e.text = string("s")
+t.Press(e, 10, "", ref copied)
+print($"[{t.Line(0)}] line {t.CaretLine()} column {t.CaretColumn()} modified {t.modified}")
+print(t.Find("two"))
+print(t.SelectedText())
+t.Undo()
+print($"[{t.Text()}] modified {t.modified}")
+```
+
+```output
+[ones] line 0 column 4 modified true
+true
+two
+[one
+two] modified false
+```
+
+A small editor: a menu bar, a text area that fills the window, a context menu and a status line (the reference text
+editor, `examples/okayscript_desktop/text_editor/text_editor.okay`, adds files, find, more windows and the rest):
+
+```okayscript check
+import okay.window
+import okay.window.controls
+
+try {
+    window.Display d = try window.Open()
+    window.Window w = try d.NewWindow("Notes", 480, 320)
+    controls.Form f = controls.Form(d)
+    controls.TextEdit t = controls.TextEdit()
+    f.SetFocus("text")
+    window.Event e = window.Event()
+    bool open = true
+    while (open) {
+        while (try d.Wait(ref e, 30)) {
+            f.Feed(e)
+            open = e.kind != window.EventKind.Close
+        }
+        try f.SyncClipboard(ref d, w)
+        f.Begin(w.width, w.height)
+        f.MenuBar()
+        if (f.Menu("Edit")) {
+            if (f.MenuItem("Undo", "Ctrl+Z", t.CanUndo())) {
+                t.Undo()
+            }
+            if (f.MenuItem("Select all", "Ctrl+A")) {
+                t.SelectAll()
+            }
+            f.EndMenu()
+        }
+        f.EndMenuBar()
+        f.TextArea("text", ref t, 0, 0, true)
+        if (f.ContextMenu("text menu")) {
+            if (f.MenuItem("Select all")) {
+                t.SelectAll()
+            }
+            f.EndMenu()
+        }
+        f.StatusLine($"Line {t.CaretLine() + 1}, Column {t.CaretColumn() + 1}")
         f.End()
         try d.Show(w, f.canvas)
     }
@@ -4057,8 +4394,8 @@ file format and SQL engine), PostgreSQL (protocol 3.0) and Redis (RESP2/RESP3). 
 
 Planned or missing; none of these exist today (the design note's section 8 lists the planned modules):
 
-- Windows on Windows and macOS, Wayland, a local X server through its Unix socket, menus, lists, file dialogs,
-  notifications, a system tray icon, printing and accessibility for okay.window (the capability tracker's section 2).
+- Windows on macOS, Wayland, a local X server through its Unix socket, notifications, a system tray icon, printing,
+  drag and drop and accessibility for okay.window (the capability tracker's section 2).
 - TLS (encrypted connections; encryption stays with libsodium), so no https in okay.http; HTTP/2 and HTTP/3; gzip or deflate bodies in okay.http; time zones and local time (okay.time is UTC only:
   no time-zone database, rule 19a).
 - In okay.regex: back-references and look-arounds (no linear-time matcher can do them), named groups, flags such as

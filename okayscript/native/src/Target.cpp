@@ -9,12 +9,25 @@ const char* TargetName(Target t) {
     switch (t) {
     case Target::LinuxArm64: return "linux-arm64";
     case Target::WindowsX64: return "windows-x64";
+    case Target::Wasm32: return "wasm32";
     default: return "linux-x64";
     }
 }
 
+const char* TargetOs(Target t) {
+    if (t == Target::WindowsX64) return "windows";
+    if (t == Target::Wasm32) return "web";
+    return "linux";
+}
+
+const char* TargetArch(Target t) {
+    if (t == Target::LinuxArm64) return "arm64";
+    if (t == Target::Wasm32) return "wasm32";
+    return "x64";
+}
+
 bool ParseTarget(const std::string& name, Target& t) {
-    for (Target c : {Target::LinuxX64, Target::LinuxArm64, Target::WindowsX64})
+    for (Target c : {Target::LinuxX64, Target::LinuxArm64, Target::WindowsX64, Target::Wasm32})
         if (name == TargetName(c)) {
             t = c;
             return true;
@@ -22,7 +35,7 @@ bool ParseTarget(const std::string& name, Target& t) {
     return false;
 }
 
-std::string TargetNames() { return "linux-x64, linux-arm64, windows-x64"; }
+std::string TargetNames() { return "linux-x64, linux-arm64, windows-x64, wasm32"; }
 
 const std::vector<OsCall>& OsCalls() {
     static const std::vector<OsCall> calls = {
@@ -111,6 +124,8 @@ const std::vector<OsCall>& OsCalls() {
         {"EPOLL_CTL", 233, 21, nullptr, 4, nullptr},
         {"EPOLL_PWAIT", 281, 22, nullptr, 6, nullptr},
         {"EVENTFD2", 290, 19, nullptr, 2, nullptr},
+        // okay.crypto's secure random bytes (getrandom(2), Linux 3.17): buffer, length, flags. Windows: BCryptGenRandom.
+        {"GETRANDOM", 318, 278, nullptr, 3, nullptr},
     };
     return calls;
 }

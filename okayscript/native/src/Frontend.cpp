@@ -105,6 +105,8 @@ bool FindModule(const std::string& module, const std::string& importer, const st
     }
     if (IsLibraryModule(module)) {
         std::string stdRel = rel.substr(5);
+        // wasm32 uses the Linux layer: its system calls (by their Linux numbers) are answered by the JavaScript loader
+        // (okayscript/native/src/web/okay_loader.js), which does the ones a browser can and says ENOSYS to the rest
         if (module == kOsLayer) stdRel = target == Target::WindowsX64 ? "os/windows.okay" : "os/linux.okay";
         if (module == kNetLayer) stdRel = target == Target::WindowsX64 ? "net/windows.okay" : "net/linux.okay";
         for (const StdFile& f : StdFiles())
@@ -239,16 +241,18 @@ std::map<std::string, std::string>& BuildFlags() {
 
 FrontendResult CheckFiles(const std::string& path, const std::string& source, Target target, bool objectMode,
                           const ReadSource& read, bool release, bool panicHook, const std::vector<ImportDecl>& extra,
-                          const std::map<std::string, std::string>* known, const FreestandingBuild& free) {
+                          const std::map<std::string, std::string>* known, const FreestandingBuild& free,
+                          bool hosted = false) {
     FrontendResult r;
     BuildConstants build;  // what `when` blocks test (design note 48)
     build.flags = BuildFlags();   // `-D NAME=VALUE` (design note 157)
-    build.os = target == Target::WindowsX64 ? "windows" : "linux";
-    build.arch = target == Target::LinuxArm64 ? "arm64" : "x64";
+    build.os = TargetOs(target);
+    build.arch = TargetArch(target);
     build.release = release;
     build.panicHook = panicHook;
     build.object = objectMode && !free.on;  // design note 123: no C library's malloc or threads either
     build.freestanding = free.on;
+    build.hosted = hosted;
     const StdFile* core = nullptr;
     for (const StdFile& f : StdFiles())
         if (std::strcmp(f.name, "core.okay") == 0) core = &f;
@@ -297,6 +301,14 @@ FrontendResult CheckFiles(const std::string& path, const std::string& source, Ta
         SetError(r, f.index, f.error);
         return r;
     }
+    // A linux-x64 program that loads libraries (okay.dylib, design note 60) is hosted: it starts through the C library
+    // and the system's loader, which dlopen needs. The files are read again with `hosted` true, so `when hosted`
+    // blocks (okay.thread's) choose the C library's way.
+    if (!hosted && target == Target::LinuxX64 && !objectMode && !free.on) {
+        for (const SourceFile& f : files)
+            if (f.tree && f.tree->name == "okay.dylib")
+                return CheckFiles(path, source, target, objectMode, read, release, panicHook, extra, known, free, true);
+    }
     // The warnings that need no types (Warn.hpp), found on the trees as the parser made them: the program's own files
     // (a standard library file only when it is the file being checked).
     std::vector<WarnList> warn(files.size());
@@ -313,7 +325,7 @@ FrontendResult CheckFiles(const std::string& path, const std::string& source, Ta
     report.warn = &warn;
     std::unique_ptr<Program> program;
     try {
-        program = CheckProgram(std::move(trees), target, objectMode, &report, free);
+        program = CheckProgram(std::move(trees), target, objectMode, &report, free, hosted);
     } catch (const CompileError& e) {  // not expected with a report; kept as the one mistake
         report.errors.insert(report.errors.begin(), e);
         report.bodiesOnly = false;
@@ -367,8 +379,8 @@ FrontendResult CheckRuntimeSources(const std::vector<std::string>& systems, Targ
                                    bool release, bool panicHook) {
     FrontendResult r;
     BuildConstants build;
-    build.os = target == Target::WindowsX64 ? "windows" : "linux";
-    build.arch = target == Target::LinuxArm64 ? "arm64" : "x64";
+    build.os = TargetOs(target);
+    build.arch = TargetArch(target);
     build.release = release;
     build.panicHook = panicHook;
     build.object = true;

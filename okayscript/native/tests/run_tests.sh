@@ -16,7 +16,11 @@
 #                  executable must pass check_exe (static ELF, no interpreter, no dynamic section, no C library, only our
 #                  own code in the map). run/NAME.flags, if there, holds extra `okayscript build` options (the programs
 #                  that wrap on purpose use --release). run/NAME.only, if there, lists the targets the program is for
-#                  (okay.dylib in a program is Windows only, design note 60); the others leave it out.
+#                  (okay.dylib in a linux-arm64 program is refused, design note 60); the others leave it out.
+#                  run/NAME.strip, if there: on linux-x64 a `strip --strip-all` copy must give the same output and
+#                  exit code.
+#                  run/NAME.hosted, if there, marks a linux-x64 program that loads libraries: check_exe --hosted
+#                  (dynamically linked to the C library) instead of the static check.
 # panic/NAME.okay  is built and run the same way, but must end with exit code 70; its standard error must equal
 #                  panic/NAME.err exactly ("panic: message", then one "  at function (file:line:col)" line per frame,
 #                  innermost first), and its standard output (what it printed before the panic) panic/NAME.out (a missing
@@ -109,6 +113,17 @@ build_and_run() {
     OKAY_TEST_DIR="$exe.dir" "$exe" > "$exe.got" 2> "$exe.goterr"
   fi
   code=$?
+  # run/NAME.strip: a copy of the program stripped by `strip --strip-all` (binutils) must give the same output and exit
+  # code (every loaded byte is in a section, design note 198; strip used to zero the code); skipped without strip
+  if [[ "$TARGET" == linux-x64 && -f "$base.strip" ]] && command -v strip > /dev/null; then
+    cp "$exe" "$exe.stripped" && strip --strip-all "$exe.stripped"
+    rm -rf "$exe.dir" && mkdir -p "$exe.dir"
+    OKAY_TEST_DIR="$exe.dir" "$exe.stripped" > "$exe.sgot" 2> /dev/null
+    local scode=$?
+    if [[ $scode -ne $code ]] || ! cmp -s "$exe.got" "$exe.sgot"; then problem="stripped copy: exit code $scode, output differs or not"; fi
+  fi
+  # a program that loads libraries (okay.dylib) on linux-x64 is hosted: dynamically linked to the C library (note 60)
+  [[ "$TARGET" == linux-x64 && -f "$base.hosted" ]] && machine=(--hosted)
   if ! check_out="$("$CHECK" "$exe" "$exe.map" "${machine[@]}" 2>&1)"; then problem="executable check: $check_out"; fi
   if [[ "$TARGET" == windows-x64 ]]; then
     local pe="$exe.exe"

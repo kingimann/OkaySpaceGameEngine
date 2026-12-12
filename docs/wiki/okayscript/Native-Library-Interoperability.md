@@ -37,7 +37,7 @@ test program next to the C++ original and compared on the same inputs (see the e
 |---|---|---|---|
 | `--emit obj` (an object for C/C++) | **Implemented**: ELF object, System V AMD64 convention | **Implemented**: ELF object, AAPCS64 convention | **Implemented**: COFF object for MinGW, Microsoft x64 convention |
 | `export "C"` in an executable | **Implemented** (OkayScript calls it with the C convention) | refused (OS2040) | refused (OS2040) |
-| `extern "C"` in an executable | refused (OS2040): there is no C library in OkayScript executables | refused | refused |
+| `extern "C"` in an executable | refused (OS2040) in the program's own files; the standard library's are the C library's in a hosted program (one that imports okay.dylib) | refused | refused |
 | linked and run by the tests | g++ and the system linker, natively | our ARM64 simulator, with okay-cc compiling the C++ side; real ARM64 in the `okaycodegen-run` workflow | linked with MinGW's g++ here; run on Linux through stand-ins of kernel32; real Windows in the `okaycodegen-run` workflow (**unverified** here) |
 | shared library (`.so`) | **Implemented** (`g++ -shared`) | objects are position-independent; an AArch64 shared library was **not linked** here | DLL: not tried |
 
@@ -641,9 +641,23 @@ frames and catches in `main`.
 
 ## Loading libraries while running
 
-**Status:** Windows programs and objects, and Linux x64 and ARM64 objects: **Experimental** (checked with the kernel32
-stand-ins and our ARM64 simulator; not yet run on real Windows or ARM64). Linux programs: refused (OS2040: no C
-library to load with).
+**Status:** linux-x64 programs: **Tested and functional** (2026-12-12, `tests/run/dylib_linux.okay`). Windows programs
+and objects, and Linux x64 and ARM64 objects: **Experimental** (checked with the kernel32 stand-ins and our ARM64
+simulator; not yet run on real Windows or ARM64). linux-arm64 programs: refused (OS2040: no C library to load with).
+
+**Hosted linux-x64 programs.** A linux-x64 program that imports `okay.dylib` (directly or through a module such as
+`okay.crypto`) is built *hosted*, chosen by the compiler, with no option: it is a dynamically linked ELF program whose
+interpreter is `/lib64/ld-linux-x86-64.so.2`, which needs `libc.so.6` and `libdl.so.2` and starts through the C
+library's own start (`__libc_start_main`), so `dlopen` works. Every other program stays static with no C library. In a
+hosted program the standard library's `extern "C"` functions come from the C library (bound when the program loads), the
+threads `spawn` starts are the C library's (`pthread_create`; the thread pointer of OkayScript's own blocks is GS's
+base, as the C library owns FS), and the build constant `hosted` is true in `when` blocks. A program's own `extern "C"`
+declarations are still refused (OS2040); load the library with `okay.dylib`. A hosted program (and a static one) may be stripped:
+`strip --strip-all` leaves it working (every loaded byte is in a section, and the program header table sits right after
+the ELF header, where strip keeps it; 2026-12-12). What a hosted program needs on the machine
+that runs it: glibc on x86-64 (any distribution of the last decade). Not done: musl-based systems (Alpine), hosted
+linux-arm64 programs, a stack-overflow panic on a hosted program's own threads (a thread that overflows its stack ends
+the process with a plain SIGSEGV).
 
 `okay.dylib` loads a DLL or `.so` while the program runs ([Standard Library Reference](Standard-Library-Reference#okaydylib)).
 An address from `Library.Symbol` becomes a C function pointer with `as`, inside `unsafe` (nothing can check that the

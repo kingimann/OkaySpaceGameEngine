@@ -24,7 +24,11 @@ namespace {
 constexpr std::uint64_t kBase = 0x400000;
 constexpr std::size_t kHeader = 64;
 constexpr std::size_t kPhdr = 56;
-constexpr std::size_t kLoadOff = kHeader + kPhdr;
+// Room for 8 program headers between the ELF header and the payload (a hosted program has 6): the table is always
+// right after the ELF header, where `strip` and objcopy put it when they rewrite a file (with the table at the end of
+// the payload, strip wrote it over the first code bytes and the program crashed at its start).
+constexpr std::size_t kPhdrRoom = 8;
+constexpr std::size_t kLoadOff = kHeader + kPhdrRoom * kPhdr;
 
 struct StrTab {
     std::string bytes = std::string(1, '\0');
@@ -533,7 +537,10 @@ std::vector<unsigned char> withSections(std::vector<unsigned char> o, const std:
     shdr(headers, 0, 0, 0, 0, 0, 0, 0, 0, 0);
     for (std::size_t i = 0; i < extras.size(); ++i) {
         const ElfExtraSection& e = extras[i];
-        if (e.addr != 0) shdr(headers, nameAt[i], e.type, 2, offsets[i], e.size, 0, 0, 4, 0, e.addr);  // SHF_ALLOC
+        std::uint32_t link = 0;
+        for (std::size_t k = 0; k < extras.size() && !e.link.empty(); ++k)
+            if (extras[k].name == e.link) link = static_cast<std::uint32_t>(k + 1);
+        if (e.addr != 0) shdr(headers, nameAt[i], e.type, e.flags, offsets[i], e.size, link, e.info, 4, e.entsize, e.addr);
         else shdr(headers, nameAt[i], e.type, 0, offsets[i], e.bytes.size(), 0, 0, 1, 0);           // not allocated
     }
     shdr(headers, shstrName, 3, 0, strOff, names.bytes.size(), 0, 0, 1, 0);              // SHT_STRTAB
@@ -578,72 +585,224 @@ std::vector<unsigned char> writeElfExecutable(const Image& im, std::size_t entry
             extras.push_back(std::move(l));
         }
     }
-    if (!options.unwindTables || im.frames.empty()) return writeElfExecutable(im.bytes, entryOff, extras, im.arch);
-    EhFrame eh = ehFrame(im);
-    if (!eh.error.empty()) return writeElfExecutable(im.bytes, entryOff, extras, im.arch);  // a frame it cannot describe
-    // The loaded tail after the code and data: .eh_frame (its pc_begin fields resolved here, 4-byte place-relative), the
-    // 4-byte zero terminator that ends the section, .eh_frame_hdr, then the two program headers.
+    const bool hosted = !options.needed.empty();
+    EhFrame eh;
+    // Every loaded byte in a section: `strip` and objcopy keep a segment's bytes only where a section covers them (they
+    // wrote zeros over the code of a program whose code and data had none, and it crashed at its start).
+    {
+        ElfExtraSection text, data;
+        text.name = ".text";
+        text.addr = executablePayloadAddress();
+        text.size = codeEnd;
+        text.flags = 6;  // SHF_ALLOC | SHF_EXECINSTR
+        data.name = ".data";
+        data.addr = executablePayloadAddress() + codeEnd;
+        data.size = im.bytes.size() - codeEnd;
+        data.flags = 3;  // SHF_ALLOC | SHF_WRITE (read-only data, the trace table and a hosted program's slots too)
+        extras.insert(extras.begin(), data);
+        extras.insert(extras.begin(), text);
+    }
+    const bool unwind = options.unwindTables && !im.frames.empty() && (eh = ehFrame(im)).error.empty();
+    if (!unwind && !hosted) return writeElfExecutable(im.bytes, entryOff, extras, im.arch);
+    // The loaded tail after the code and data, then the program header table at its end (e_phoff points at it; it is
+    // loaded, so AT_PHDR is the address of a mapped table). The code's addresses do not change: the payload still
+    // starts at executablePayloadAddress(), and the one PT_LOAD written at kHeader is copied to the new table.
     const std::uint64_t base = executablePayloadAddress();
     std::vector<unsigned char> payload = im.bytes;
-    while (payload.size() % 8) payload.push_back(0);
-    const std::size_t ehOff = payload.size();
-    payload.insert(payload.end(), eh.bytes.begin(), eh.bytes.end());
-    for (const auto& ref : eh.textRefs) {
-        std::int64_t v = static_cast<std::int64_t>(ref.second) - static_cast<std::int64_t>(ehOff + ref.first);
-        put(payload, ehOff + ref.first, static_cast<std::uint64_t>(v), 4);
+    struct Phdr {
+        std::uint32_t type, flags;
+        std::size_t off, size;
+        std::uint64_t align;
+    };
+    std::vector<Phdr> before, after;  // around the PT_LOAD: PT_PHDR and PT_INTERP must come before it (gABI)
+    if (unwind) {
+        // .eh_frame (its pc_begin fields resolved here, 4-byte place-relative), the 4-byte zero terminator that ends the
+        // section, then .eh_frame_hdr.
+        while (payload.size() % 8) payload.push_back(0);
+        const std::size_t ehOff = payload.size();
+        payload.insert(payload.end(), eh.bytes.begin(), eh.bytes.end());
+        for (const auto& ref : eh.textRefs) {
+            std::int64_t v = static_cast<std::int64_t>(ref.second) - static_cast<std::int64_t>(ehOff + ref.first);
+            put(payload, ehOff + ref.first, static_cast<std::uint64_t>(v), 4);
+        }
+        au32(payload, 0);
+        const std::size_t ehSize = payload.size() - ehOff;
+        // .eh_frame_hdr (Linux Standard Base Core, ".eh_frame_hdr"): version 1; eh_frame_ptr pc-relative sdata4 (0x1b);
+        // fde_count udata4 (0x03); the table data-relative sdata4 (0x3b, from the start of .eh_frame_hdr): one
+        // (initial location, FDE address) pair per FDE, sorted by initial location.
+        const std::size_t hdrOff = payload.size();
+        std::vector<std::pair<std::int64_t, std::int64_t>> table;
+        for (const auto& ref : eh.textRefs)  // an FDE starts 8 bytes before its pc_begin (length, CIE pointer)
+            table.push_back({static_cast<std::int64_t>(ref.second) - static_cast<std::int64_t>(hdrOff),
+                             static_cast<std::int64_t>(ehOff + ref.first - 8) - static_cast<std::int64_t>(hdrOff)});
+        std::sort(table.begin(), table.end());
+        payload.push_back(1);
+        payload.push_back(0x1b);
+        payload.push_back(0x03);
+        payload.push_back(0x3b);
+        ai32(payload, static_cast<std::int64_t>(ehOff) - static_cast<std::int64_t>(hdrOff + 4));
+        au32(payload, static_cast<std::uint32_t>(table.size()));
+        for (const auto& t : table) {
+            ai32(payload, t.first);
+            ai32(payload, t.second);
+        }
+        const std::size_t hdrSize = payload.size() - hdrOff;
+        after.push_back({0x6474e550u, 4, hdrOff, hdrSize, 4});  // PT_GNU_EH_FRAME, read only
+        ElfExtraSection ehs;
+        ehs.name = ".eh_frame";
+        ehs.addr = base + ehOff;
+        ehs.size = ehSize;
+        ehs.type = im.arch == Arch::Arm64 ? 1u : 0x70000001u;  // SHT_X86_64_UNWIND on x86-64 (psABI), PROGBITS on AArch64
+        ElfExtraSection hdr;
+        hdr.name = ".eh_frame_hdr";
+        hdr.addr = base + hdrOff;
+        hdr.size = hdrSize;
+        extras.push_back(ehs);
+        extras.push_back(hdr);
     }
-    au32(payload, 0);
-    const std::size_t ehSize = payload.size() - ehOff;
-    // .eh_frame_hdr (Linux Standard Base Core, ".eh_frame_hdr"): version 1; eh_frame_ptr pc-relative sdata4 (0x1b);
-    // fde_count udata4 (0x03); the table data-relative sdata4 (0x3b, from the start of .eh_frame_hdr): one
-    // (initial location, FDE address) pair per FDE, sorted by initial location.
-    const std::size_t hdrOff = payload.size();
-    std::vector<std::pair<std::int64_t, std::int64_t>> table;
-    for (const auto& ref : eh.textRefs)  // an FDE starts 8 bytes before its pc_begin (length, CIE pointer)
-        table.push_back({static_cast<std::int64_t>(ref.second) - static_cast<std::int64_t>(hdrOff),
-                         static_cast<std::int64_t>(ehOff + ref.first - 8) - static_cast<std::int64_t>(hdrOff)});
-    std::sort(table.begin(), table.end());
-    payload.push_back(1);
-    payload.push_back(0x1b);
-    payload.push_back(0x03);
-    payload.push_back(0x3b);
-    ai32(payload, static_cast<std::int64_t>(ehOff) - static_cast<std::int64_t>(hdrOff + 4));
-    au32(payload, static_cast<std::uint32_t>(table.size()));
-    for (const auto& t : table) {
-        ai32(payload, t.first);
-        ai32(payload, t.second);
+    if (hosted) {
+        // A dynamically linked program (System V gABI chapter 5, "Program Loading and Dynamic Linking"; x86-64 psABI
+        // 4.4 and 5.2): the interpreter's path (PT_INTERP), the dynamic symbols of the imported C functions (undefined,
+        // global functions), their string table with the needed libraries' names, an empty symbol hash table (the
+        // program defines nothing for others: one bucket, no chain), one R_X86_64_GLOB_DAT (6) relocation per slot of
+        // Image::imports, and the dynamic section. Everything is bound when the program is loaded (DF_BIND_NOW, DF_1_NOW),
+        // so a function no library has stops the program before it starts, with the loader's message.
+        auto align8 = [&] {
+            while (payload.size() % 8) payload.push_back(0);
+        };
+        const std::size_t interpOff = payload.size();
+        payload.insert(payload.end(), options.interpreter.begin(), options.interpreter.end());
+        payload.push_back(0);
+        const std::size_t interpSize = payload.size() - interpOff;
+        StrTab dynstr;
+        std::vector<std::uint32_t> neededAt, symName;
+        for (const std::string& n : options.needed) neededAt.push_back(dynstr.add(n));
+        for (const auto& imp : im.imports) symName.push_back(dynstr.add(imp.first));
+        align8();
+        const std::size_t strOff = payload.size();
+        payload.insert(payload.end(), dynstr.bytes.begin(), dynstr.bytes.end());
+        align8();
+        const std::size_t symOff = payload.size();
+        payload.resize(payload.size() + 24, 0);  // symbol 0
+        for (std::uint32_t name : symName) {
+            au32(payload, name);
+            payload.push_back(0x12);  // STB_GLOBAL, STT_FUNC
+            payload.push_back(0);     // STV_DEFAULT
+            payload.push_back(0);     // SHN_UNDEF
+            payload.push_back(0);
+            au64(payload, 0);
+            au64(payload, 0);
+        }
+        const std::size_t hashOff = payload.size();
+        const std::uint32_t nsyms = static_cast<std::uint32_t>(im.imports.size() + 1);
+        au32(payload, 1);      // nbucket
+        au32(payload, nsyms);  // nchain
+        au32(payload, 0);      // bucket[0]: empty
+        for (std::uint32_t i = 0; i < nsyms; ++i) au32(payload, 0);
+        align8();
+        const std::size_t relaOff = payload.size();
+        for (std::size_t i = 0; i < im.imports.size(); ++i) {
+            au64(payload, base + im.imports[i].second);
+            au64(payload, (static_cast<std::uint64_t>(i + 1) << 32) | 6u);
+            au64(payload, 0);
+        }
+        const std::size_t relaSize = payload.size() - relaOff;
+        const std::size_t dynOff = payload.size();
+        auto dyn = [&](std::uint64_t tag, std::uint64_t v) {
+            au64(payload, tag);
+            au64(payload, v);
+        };
+        for (std::uint32_t at : neededAt) dyn(1, at);  // DT_NEEDED
+        dyn(4, base + hashOff);                         // DT_HASH
+        dyn(5, base + strOff);                          // DT_STRTAB
+        dyn(6, base + symOff);                          // DT_SYMTAB
+        dyn(10, dynstr.bytes.size());                   // DT_STRSZ
+        dyn(11, 24);                                    // DT_SYMENT
+        if (relaSize) {
+            dyn(7, base + relaOff);  // DT_RELA
+            dyn(8, relaSize);        // DT_RELASZ
+            dyn(9, 24);              // DT_RELAENT
+        }
+        dyn(21, 0);           // DT_DEBUG: a debugger finds the loader's list of libraries through it
+        dyn(30, 8);           // DT_FLAGS: DF_BIND_NOW
+        dyn(0x6ffffffb, 1);   // DT_FLAGS_1: DF_1_NOW
+        dyn(0, 0);            // DT_NULL
+        const std::size_t dynSize = payload.size() - dynOff;
+        before.push_back({3, 4, interpOff, interpSize, 1});   // PT_INTERP
+        after.insert(after.begin(), Phdr{2, 6, dynOff, dynSize, 8});  // PT_DYNAMIC
+        after.push_back({0x6474e551u, 6, 0, 0, 16});           // PT_GNU_STACK: the stack is not executable
+        ElfExtraSection is, ds;
+        is.name = ".interp";
+        is.addr = base + interpOff;
+        is.size = interpSize;
+        ds.name = ".dynamic";
+        ds.addr = base + dynOff;
+        ds.size = dynSize;
+        ds.type = 6;  // SHT_DYNAMIC
+        ds.flags = 3;
+        ds.link = ".dynstr";
+        ds.entsize = 16;
+        ElfExtraSection str, sym, hash, rela;
+        str.name = ".dynstr";
+        str.addr = base + strOff;
+        str.size = dynstr.bytes.size();
+        str.type = 3;  // SHT_STRTAB
+        sym.name = ".dynsym";
+        sym.addr = base + symOff;
+        sym.size = 24 * static_cast<std::uint64_t>(nsyms);
+        sym.type = 11;  // SHT_DYNSYM; sh_info: the first global symbol
+        sym.link = ".dynstr";
+        sym.info = 1;
+        sym.entsize = 24;
+        hash.name = ".hash";
+        hash.addr = base + hashOff;
+        hash.size = 4 * (3 + static_cast<std::uint64_t>(nsyms));
+        hash.type = 5;  // SHT_HASH
+        hash.link = ".dynsym";
+        hash.entsize = 4;
+        extras.push_back(is);
+        extras.push_back(str);
+        extras.push_back(sym);
+        extras.push_back(hash);
+        if (relaSize) {
+            rela.name = ".rela.dyn";
+            rela.addr = base + relaOff;
+            rela.size = relaSize;
+            rela.type = 4;  // SHT_RELA
+            rela.link = ".dynsym";
+            rela.entsize = 24;
+            rela.flags = 2;
+            extras.push_back(rela);
+        }
+        extras.push_back(ds);
     }
-    const std::size_t hdrSize = payload.size() - hdrOff;
     while (payload.size() % 8) payload.push_back(0);
-    const std::size_t phOff = payload.size();
-    payload.resize(payload.size() + 2 * kPhdr, 0);
+    const std::size_t count = before.size() + after.size() + 1 + (hosted ? 1 : 0);
+    // the table right after the ELF header (kPhdrRoom); its offsets below are file offsets
+    const auto fileOff = [&](std::size_t payloadOff) { return kLoadOff + payloadOff; };
+    if (hosted) before.insert(before.begin(), Phdr{6, 4, 0, count * kPhdr, 8});  // PT_PHDR: the table itself
     std::vector<unsigned char> o = writeElfExecutable(payload, entryOff, std::vector<ElfExtraSection>(), im.arch);
-    // Two program headers at the end of the segment: its PT_LOAD (as written at kHeader, now covering the tail) and
-    // PT_GNU_EH_FRAME (0x6474e550, read only) over .eh_frame_hdr. e_phoff points at them; they are loaded, so AT_PHDR
-    // is the address of a mapped table.
-    const std::size_t at = kLoadOff + phOff;
-    for (std::size_t i = 0; i < kPhdr; ++i) o[at + i] = o[kHeader + i];
-    put(o, at + kPhdr, 0x6474e550u, 4);
-    put(o, at + kPhdr + 4, 4, 4);
-    put(o, at + kPhdr + 8, kLoadOff + hdrOff, 8);
-    put(o, at + kPhdr + 16, base + hdrOff, 8);
-    put(o, at + kPhdr + 24, base + hdrOff, 8);
-    put(o, at + kPhdr + 32, hdrSize, 8);
-    put(o, at + kPhdr + 40, hdrSize, 8);
-    put(o, at + kPhdr + 48, 4, 8);
-    put(o, 32, at, 8);  // e_phoff
-    put(o, 56, 2, 2);   // e_phnum
-    ElfExtraSection ehs;
-    ehs.name = ".eh_frame";
-    ehs.addr = base + ehOff;
-    ehs.size = ehSize;
-    ehs.type = im.arch == Arch::Arm64 ? 1u : 0x70000001u;  // SHT_X86_64_UNWIND on x86-64 (psABI), PROGBITS on AArch64
-    ElfExtraSection hdr;
-    hdr.name = ".eh_frame_hdr";
-    hdr.addr = base + hdrOff;
-    hdr.size = hdrSize;
-    extras.push_back(ehs);
-    extras.push_back(hdr);
+    std::size_t at = kHeader;
+    auto phdr = [&](const Phdr& p) {
+        const bool stack = p.type == 0x6474e551u;
+        const bool table = p.type == 6;
+        const std::uint64_t off = stack ? 0 : table ? kHeader : fileOff(p.off);
+        put(o, at, p.type, 4);
+        put(o, at + 4, p.flags, 4);
+        put(o, at + 8, off, 8);
+        put(o, at + 16, stack ? 0 : kBase + off, 8);
+        put(o, at + 24, stack ? 0 : kBase + off, 8);
+        put(o, at + 32, p.size, 8);
+        put(o, at + 40, p.size, 8);
+        put(o, at + 48, p.align, 8);
+        at += kPhdr;
+    };
+    std::vector<unsigned char> load(o.begin() + kHeader, o.begin() + kHeader + kPhdr);  // the PT_LOAD, covering the tail
+    for (const Phdr& p : before) phdr(p);
+    for (std::size_t i = 0; i < kPhdr; ++i) o[at + i] = load[i];
+    at += kPhdr;
+    for (const Phdr& p : after) phdr(p);
+    put(o, 56, count, 2);  // e_phnum (e_phoff stays kHeader)
     return withSections(std::move(o), extras);
 }
 

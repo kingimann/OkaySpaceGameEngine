@@ -1,0 +1,13 @@
+node 1 at 51.5007, -0.1246 (line 3)
+  tag name = A & B
+  tag name:ja = ビッグ・ベン
+node 2 at 48.8584, 2.2945 (line 7)
+  tag note = x < y
+way 3: 1 2
+-- 5-byte pieces
+node 1 at 51.5007, -0.1246 (line 3)
+  tag name = A & B
+  tag name:ja = ビッグ・ベン
+node 2 at 48.8584, 2.2945 (line 7)
+  tag note = x < y
+way 3: 1 2

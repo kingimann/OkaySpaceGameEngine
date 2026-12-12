@@ -1,5 +1,5 @@
 driver:
-  started: pid 4242, server_version 16.0, status I
+  started: pid 4242, secret 4 bytes, server_version 16.0, status I
   columns: i f n b y t s o r; affected 3; lastId 0
   row: -5 2.5 1.2345678901234567e19 1 X'00FF41' NULL 7 4000000000 -inf
   row: 9223372036854775807 nan nan 0 X'' 'hé' -32768 0 0.001

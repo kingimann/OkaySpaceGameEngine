@@ -37,6 +37,7 @@ import okay.math
 // Not done: COPY (COPY FROM STDIN and COPY TO STDOUT throw db.DbError.Unsupported and leave the connection usable),
 // LISTEN/NOTIFY messages (skipped), cancel requests (the key is kept: BackendPid, BackendSecret).
 //
+// Message bytes are cut with ByteRange, not s[a..b]: binary fields (lengths, keys, salts) need not be UTF-8.
 // Our own code, written from PostgreSQL's documentation, chapter "Frontend/Backend Protocol": "Message Flow" (start-up,
 // simple query, extended query, termination), "Message Data Types", "Message Formats" and "Error and Notice Message
 // Fields", plus "Appendix A. PostgreSQL Error Codes" (SQLSTATE class 23, integrity constraint violation), the chapter
@@ -223,7 +224,7 @@ public struct Client : db.Driver {
     // More bytes from the server into inbox (what was taken is dropped first).
     function Fill(ref this) throws db.DbError {
         if (taken > 0) {
-            string rest = string(inbox.AsStr()[taken..inbox.Length()])
+            string rest = string(inbox.AsStr().ByteRange(taken, inbox.Length()))
             inbox = rest
             taken = 0
         }
@@ -255,7 +256,7 @@ public struct Client : db.Driver {
         }
         unsigned char kind = inbox.AsStr()[taken]
         body.Clear()
-        body.Append(inbox.AsStr()[taken + 5..taken + 1 + length])
+        body.Append(inbox.AsStr().ByteRange(taken + 5, taken + 1 + length))
         taken = taken + 1 + length
         return kind
     }
@@ -266,8 +267,8 @@ public struct Client : db.Driver {
             return
         }
         unsigned long valueEnd = TextEnd(m, nameEnd + 1)
-        string name = string(m[0..nameEnd])
-        string value = string(m[nameEnd + 1..valueEnd])
+        string name = string(m.ByteRange(0, nameEnd))
+        string value = string(m.ByteRange(nameEnd + 1, valueEnd))
         for (unsigned long i = 0; i < names.Length(); i++) {
             if (names[i].AsStr() == name.AsStr()) {
                 values.At(i) = value
@@ -308,7 +309,7 @@ public struct Client : db.Driver {
             } else if (kind == 'D') {
                 try ReadRow(m, ref cur, types)
             } else if (kind == 'C') {
-                Finish(m[0..TextEnd(m, 0)], ref cur)
+                Finish(m.ByteRange(0, TextEnd(m, 0)), ref cur)
                 last = cur
                 cur = db.Result()
                 types.Clear()
@@ -507,7 +508,7 @@ public function Start(own net.TcpStream s, Options o) -> Client throws db.DbErro
             }
             if (code == 5) {
                 try Need(m, 4, 4)
-                string answer = try Md5Answer(o.password.AsStr(), o.user.AsStr(), m[4..8])
+                string answer = try Md5Answer(o.password.AsStr(), o.user.AsStr(), m.ByteRange(4, 8))
                 string body2 = string("")
                 PutText(ref body2, answer.AsStr())
                 string framed = Frame('p', body2.AsStr())
@@ -515,7 +516,7 @@ public function Start(own net.TcpStream s, Options o) -> Client throws db.DbErro
                 continue
             }
             if (code == 10) {
-                try ScramStart(m[4..m.length], o.password.AsStr())
+                try ScramStart(m.ByteRange(4, m.length), o.password.AsStr())
                 continue
             }
             throw db.DbError.Unsupported($"the server asks for an authentication method okay.db.postgres does not have (number {code}: Kerberos, GSSAPI or SSPI)")
@@ -529,7 +530,7 @@ public function Start(own net.TcpStream s, Options o) -> Client throws db.DbErro
         } else if (kind == 'K') {
             try Need(m, 0, 8)
             c.pid = U32(m, 0) as long
-            c.secret = string(m[4..m.length])
+            c.secret = string(m.ByteRange(4, m.length))
         } else if (kind == 'Z') {
             try Need(m, 0, 1)
             c.status = m[0]
@@ -566,7 +567,7 @@ function ReadColumns(string_view m, ref db.Result r, ref List<unsigned long> typ
     for (unsigned long i = 0; i < n; i++) {
         unsigned long end = TextEnd(m, at)
         try Need(m, end, 19)  // the zero, then table (4), column (2), type (4), size (2), modifier (4), format (2)
-        r.columns.Push(string(m[at..end]))
+        r.columns.Push(string(m.ByteRange(at, end)))
         types.Push(U32(m, end + 7))
         at = end + 19
     }
@@ -590,7 +591,7 @@ function ReadRow(string_view m, ref db.Result r, List<unsigned long> types) thro
             continue
         }
         try Need(m, at, length)
-        row.Push(ValueOf(m[at..at + length], types[i]))
+        row.Push(ValueOf(m.ByteRange(at, at + length), types[i]))
         at = at + length
     }
     r.rows.Push(row)
@@ -630,7 +631,7 @@ public function ValueOf(string_view t, unsigned long type) -> db.Value {
     if (type == 17) {  // bytea in the hex format: \x and two hex digits a byte
         if (t.length >= 2 && t[0] == '\\' && t[1] == 'x') {
             string bytes = string("")
-            if (HexDecode(t[2..t.length], ref bytes)) {
+            if (HexDecode(t.ByteRange(2, t.length), ref bytes)) {
                 return db.Value.Blob(bytes)
             }
         }
@@ -653,10 +654,10 @@ function Finish(string_view tag, ref db.Result r) {
     if (space < 0) {
         return
     }
-    string_view word = tag[0..Find(tag, " ") as unsigned long]
+    string_view word = tag.ByteRange(0, Find(tag, " ") as unsigned long)
     if (word == "INSERT" || word == "UPDATE" || word == "DELETE" || word == "SELECT" || word == "MERGE" || word == "FETCH" || word == "MOVE" || word == "COPY") {
         long n = 0
-        if (ParseI64(tag[(space as unsigned long) + 1..tag.length], ref n)) {
+        if (ParseI64(tag.ByteRange((space as unsigned long) + 1, tag.length), ref n)) {
             r.affected = n
         }
     }
@@ -690,7 +691,7 @@ function ErrorFields(string_view m, ref string code, ref string text) {
     while (at < m.length && m[at] != 0) {
         unsigned char field = m[at]
         unsigned long end = TextEnd(m, at + 1)
-        string_view value = m[at + 1..end]
+        string_view value = m.ByteRange(at + 1, end)
         if (field == 'C') {
             code = string(value)
         } else if (field == 'M') {

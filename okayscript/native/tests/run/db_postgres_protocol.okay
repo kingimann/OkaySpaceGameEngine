@@ -156,7 +156,7 @@ function Z(string_view b, ref unsigned long at, ref string out) {
         at++
     }
     out.Append("\"")
-    Shown(ref out, b[start..at])
+    Shown(ref out, b.ByteRange(start, at))
     out.Append("\"")
     at++
 }
@@ -176,7 +176,7 @@ function Decode(string_view all) {
     while (at < all.length) {
         unsigned char kind = all[at]
         unsigned long size = U32(all, at + 1)
-        string_view b = all[at + 5..at + 1 + size]
+        string_view b = all.ByteRange(at + 5, at + 1 + size)
         at = at + 1 + size
         string l = string("  ")
         l.PushByte(kind)
@@ -215,7 +215,7 @@ function Decode(string_view all) {
                     l.Append(" NULL")
                 } else {
                     l.Append(" [")
-                    Shown(ref l, b[i..i + vl])
+                    Shown(ref l, b.ByteRange(i, i + vl))
                     l.Append("]")
                     i = i + vl
                 }
@@ -299,7 +299,7 @@ function Driver(ref net.TcpListener server) throws net.NetError {
     Param(ref a, "client_encoding", "UTF8")
     string key = string("")
     Put32(ref key, 4242)
-    Put32(ref key, 99)
+    Put32(ref key, 2155971203)  // 0x80818283: bytes that are not UTF-8 (cut at any byte)
     Msg(ref a, 'K', key.AsStr())
     Error(ref a, 'N', "NOTICE", "00000", "hello", "")
     Ready(ref a, 'I')
@@ -354,7 +354,7 @@ function Driver(ref net.TcpListener server) throws net.NetError {
     net.TcpStream s = try Pair(ref server, a.AsStr(), ref client)
     try {
         pg.Client c = try pg.Start(client, Opts("open sesame"))
-        print($"  started: pid {c.BackendPid()}, server_version {c.ServerParameter("server_version")}, status {c.TransactionStatus()}")
+        print($"  started: pid {c.BackendPid()}, secret {c.BackendSecret().Length()} bytes, server_version {c.ServerParameter("server_version")}, status {c.TransactionStatus()}")
         List<db.Value> none = List<db.Value>()
         db.Result r = try c.Execute("SELECT 1 AS a; SELECT * FROM types", none)
         ShowResult(ref r)
